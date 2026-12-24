@@ -3052,8 +3052,9 @@ fn device_sizing_derives_a_tcp_plan() {
         checkpoint_image(&image, &completed)
     };
 
-    // The 1,680-byte baseline includes the savings over 14-word events. Four channel,
-    // four service and two generator slots save (4 × 3 + 4 × 9 + 2 × 4) × 8 = 448 bytes.
+    // The 1,520-byte baseline includes the savings over 14-word events. Four channel and four
+    // service slots save (4 × 3 + 4 × 9) × 8 = 384 bytes. A finished flow has no packet arrival
+    // left, so the plan has no generator slots (two of ten words, 160 bytes, for a running flow).
     // Size round scratch separately, including two cached root words per LP.
     #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
     let round_scratch_bytes =
@@ -3089,7 +3090,7 @@ fn device_sizing_derives_a_tcp_plan() {
         assert_eq!(metal.memory_layout.channel_stream_event_slots, 4);
         assert_eq!(
             metal.memory_layout.total_event_arena_bytes(),
-            1_680 + round_scratch_bytes - generator_id_bytes - staging_id_bytes
+            1_520 + round_scratch_bytes - generator_id_bytes - staging_id_bytes
         );
     }
 
@@ -3107,7 +3108,7 @@ fn device_sizing_derives_a_tcp_plan() {
         assert_eq!(cuda.memory_layout.channel_stream_event_slots, 4);
         assert_eq!(
             cuda.memory_layout.total_event_arena_bytes(),
-            1_680 + round_scratch_bytes - generator_id_bytes - staging_id_bytes
+            1_520 + round_scratch_bytes - generator_id_bytes - staging_id_bytes
         );
     }
 }
@@ -3863,6 +3864,192 @@ fn three_duplicates_after_a_partial_ack_do_not_repeat_fast_retransmit() {
             )
             .unwrap();
             assert_device_full_result_eq(&cuda.result, &scalar, control.label());
+        }
+    }
+}
+
+/// One flow whose whole demand is one window. The transmissions in `losses`, each a segment number and
+/// whether it is a retransmission, never arrive. The image starts right after the last loss.
+fn lossy_window_image(
+    mut control: TcpCongestionControl,
+    total_bytes: u64,
+    losses: &[(u64, bool)],
+) -> SimulationImage {
+    let window = total_bytes.next_multiple_of(MSS);
+    match &mut control {
+        TcpCongestionControl::Reno(c) | TcpCongestionControl::Dctcp(c, _) => c.cwnd_bytes = window,
+        TcpCongestionControl::Cubic(c) => c.cwnd_scaled = window / MSS * CUBIC_WINDOW_SCALE,
+    }
+    let mut image = tcp_image(control, total_bytes);
+    image.flows[0].dctcp = matches!(control, TcpCongestionControl::Dctcp(..));
+    image.stop_time_ns = 10_000_000_000;
+    // A packet in flight has left the transmitter, so a lost one leaves no trace in a checkpoint.
+    for link in &mut image.links {
+        link.propagation_ns = 100;
+    }
+    image.channels = vec![
+        RemoteChannel::for_packet_link(image.links[0], 1).unwrap(),
+        RemoteChannel::for_packet_link(image.links[1], ACK_BYTES).unwrap(),
+    ];
+    for &(segment, resent) in losses {
+        loop {
+            let lost = image.initial_events.iter().position(|event| {
+                event.kind == EventKind::RemoteArrival
+                    && !image.initial_events.iter().any(|other| {
+                        other.kind == EventKind::TxComplete && other.payload == event.payload
+                    })
+                    && image.initial_packets.iter().any(|packet| {
+                        packet.id == event.payload
+                            && matches!(packet.kind, PacketKind::TcpData(header)
+                                if header.sequence == segment * MSS && header.retransmission == resent)
+                    })
+            });
+            if let Some(lost) = lost {
+                image.initial_events.remove(lost);
+                break;
+            }
+            let next = image.initial_events[0].key.time_ns + 1;
+            let prefix =
+                run_scalar_with_observations(&image, Some(next), ObservationMode::Full).unwrap();
+            image = checkpoint_image(&image, &prefix);
+        }
+    }
+    image
+}
+
+/// After a timeout every ACK that advances below the recovery point sends the segment at that ACK, so all
+/// holes of the window are filled within a few round trips. Only a second loss needs a second timeout.
+#[test]
+fn holes_after_a_timeout_are_resent_on_each_partial_ack() {
+    type Losses = &'static [(u64, bool)];
+    type Resent = &'static [(u64, u64)];
+    let cases: [(&str, u64, Losses, Resent, usize); 4] = [
+        (
+            "two duplicates do not start fast recovery",
+            6 * MSS,
+            &[(1, false), (2, false), (4, false)],
+            &[(1, MSS), (2, MSS), (4, MSS)],
+            1,
+        ),
+        (
+            "the fast retransmission is lost as well",
+            8 * MSS,
+            &[(1, false), (2, false), (5, false), (1, true)],
+            &[(1, MSS), (2, MSS), (5, MSS)],
+            1,
+        ),
+        (
+            "a segment sent again is lost",
+            6 * MSS,
+            &[(1, false), (2, false), (4, false), (2, true)],
+            &[(2, MSS), (4, MSS)],
+            1,
+        ),
+        (
+            "holes up to a short last segment",
+            5 * MSS + 100,
+            &[(1, false), (4, false), (5, false)],
+            &[(1, MSS), (4, MSS), (5, 100)],
+            1,
+        ),
+    ];
+    for control in [
+        TcpCongestionControl::reno(MSS),
+        TcpCongestionControl::cubic(MSS),
+        TcpCongestionControl::dctcp(MSS),
+    ] {
+        for (case, total, losses, resent, timeouts) in cases {
+            let case = format!("{}: {case}", control.label());
+            let image = lossy_window_image(control, total, losses);
+            let scalar = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
+            let rows = &diagnostics(&scalar).tcp_transitions;
+            let expired: Vec<_> = rows
+                .iter()
+                .filter(|row| matches!(row.input, TcpTransitionInput::Timeout { .. }))
+                .map(|row| row.key.time_ns)
+                .collect();
+            assert_eq!(expired.len(), timeouts, "{case}: timeouts at {expired:?}");
+            let sent: Vec<_> = scalar
+                .observed_packets
+                .iter()
+                .filter_map(|packet| match packet.kind {
+                    PacketKind::TcpData(header)
+                        if header.retransmission && header.sent_time_ns >= expired[0] =>
+                    {
+                        Some((header.sequence / MSS, packet.size_bytes))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(sent, resent, "{case}");
+            let FlowGeneratorKind::Tcp(sender) = scalar.host_states[0].generators[0].kind else {
+                unreachable!()
+            };
+            assert_eq!(sender.highest_ack, total, "{case}");
+            // A round trip is below 1 us on this path.
+            let end = rows.last().unwrap().key.time_ns;
+            assert!(end < expired[0] + 5_000, "{case}: ends at {end}");
+            assert!(scalar.pending_events.is_empty(), "{case}");
+
+            // Every state on the way is a checkpoint that validation accepts, and the run goes on from it.
+            for row in rows {
+                let cut = Some(row.key.time_ns + 1);
+                let prefix =
+                    run_scalar_with_observations(&image, cut, ObservationMode::Full).unwrap();
+                let resumed = checkpoint_image(&image, &prefix);
+                for backend in [
+                    Backend::Scalar,
+                    Backend::Cpu { workers: 2 },
+                    Backend::Metal,
+                    Backend::Cuda,
+                ] {
+                    validate(&resumed, backend)
+                        .unwrap_or_else(|error| panic!("{case} at {cut:?}: {error}"));
+                }
+                let suffix =
+                    run_scalar_with_observations(&resumed, None, ObservationMode::Full).unwrap();
+                assert_eq!(
+                    stitch_checkpoint_run(&prefix, &suffix),
+                    scalar,
+                    "{case} at {cut:?}"
+                );
+            }
+
+            for workers in [1, 2] {
+                let cpu = run_cpu_with_observations(
+                    &image,
+                    None,
+                    CpuConfig {
+                        workers,
+                        ..CpuConfig::default()
+                    },
+                    ObservationMode::Full,
+                )
+                .unwrap();
+                assert_eq!(cpu.result, scalar, "{case}: {workers} workers");
+            }
+            #[cfg(all(feature = "metal", target_vendor = "apple"))]
+            {
+                let metal = run_metal_with_observations(
+                    &image,
+                    None,
+                    MetalConfig::default(),
+                    ObservationMode::Full,
+                )
+                .unwrap();
+                assert_device_full_result_eq(&metal.result, &scalar, &case);
+            }
+            #[cfg(feature = "cuda")]
+            {
+                let cuda = run_cuda_with_observations(
+                    &image,
+                    None,
+                    CudaConfig::default(),
+                    ObservationMode::Full,
+                )
+                .unwrap();
+                assert_device_full_result_eq(&cuda.result, &scalar, &case);
+            }
         }
     }
 }

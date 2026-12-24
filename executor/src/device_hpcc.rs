@@ -255,39 +255,45 @@ pub(crate) fn hpcc_data_packet_estimate(
         .saturating_sub(generator.bytes_emitted))
     .div_ceil(mtu);
     let resend = (generator.bytes_emitted.saturating_sub(hpcc.snd_una)).div_ceil(mtu);
-    let ticks = crate::validate::hpcc_grid_ticks(image.stop_time_ns, generator, &hpcc);
+    let ticks = crate::validate::hpcc_frame_slots(image.stop_time_ns, generator, &hpcc);
     usize::try_from((u128::from(fresh) + u128::from(resend) + 1).min(ticks)).unwrap_or(usize::MAX)
 }
 
 /// Outward-safe transition bound for one HPCC queue pair (matching `roce_transition_bound`).
+/// `releases` bounds the RESUMEs or credit returns, each of which can restart the pair.
 pub(crate) fn hpcc_transition_bound(
     image: &SimulationImage,
     generator: &FlowGeneratorState,
     hpcc: HpccGenerator,
+    releases: usize,
 ) -> usize {
     let stop = image.stop_time_ns;
-    let Ok(pacing) = u64::try_from(crate::validate::hpcc_grid_ticks(
+    let Ok(frames) = u64::try_from(crate::validate::hpcc_frame_slots(
         image.stop_time_ns,
         generator,
         &hpcc,
     )) else {
         return usize::MAX;
     };
-    let restarts = pacing;
     let timeouts = crate::validate::ticks_from(0, stop, hpcc.rto_ns);
+    let ticks = crate::validate::hpcc_ticks(
+        stop,
+        &hpcc,
+        frames,
+        frames.saturating_add(image.initial_packets.len() as u64),
+        u64::try_from(timeouts).unwrap_or(u64::MAX),
+        releases as u128,
+    );
     let hops = image
         .flows
         .get(generator.flow.0 as usize)
         .map_or(0, |flow| {
             flow.route.len().max(flow.reverse_route.len()) as u64
         });
-    let packet_transitions = pacing
+    let packet_transitions = frames
         .saturating_mul(2)
         .saturating_mul(1_u64.saturating_add(hops.saturating_mul(3)));
-    usize::try_from(
-        u128::from(pacing) + u128::from(restarts) + timeouts + u128::from(packet_transitions),
-    )
-    .unwrap_or(usize::MAX)
+    usize::try_from(ticks + timeouts + u128::from(packet_transitions)).unwrap_or(usize::MAX)
 }
 
 /// Planned sizes of the flat `hpcc_region` appended to `tcp_state`.

@@ -27,11 +27,10 @@ theorem ack_gap {s t : Sender} {a : Action} {now : U64} {h : AckHeader} {k : U64
   rw [← ctrl] at r
   unfold onAck TcpHost.feedback at r d
   dsimp only at r d
-  split_ifs at d r <;> simp only [History, respond] at d r
+  split_ifs at d r <;> simp only [History, respond, again] at d r
   · split at r
     · rename_i condition
-      have := p.state.control.2.2 condition.1
-      have := condition.2
+      have := p.state.control.2.2
       exact ⟨UScalar.eq_of_val_eq ((Option.some.inj r).trans d.1.symm), by have := d.1; omega⟩
     · contradiction
   · split at r

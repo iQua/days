@@ -18,22 +18,25 @@ Sources:
   `RecoverQueue` sets `snd_nxt = snd_una`, and `IsWinBound` stops the sender while
   `snd_nxt - snd_una >= W`. `QpComplete` removes a completed queue pair from the map of the host,
   so later replies find no queue pair and have no effect.
-* **Pacing and restarts.** Days' queue pair: `docs/content/docs/configuration/flows.mdx`, "RoCE
-  queue pairs", and `LeanGuard.Days.Roce` (`onTick`, `onFeedback`, `onTimeout`, `restart`), with the
-  floor rule of days-gpu `evidence/P18/f2park-impl/qp-schema-amendment-9.md`.
+* **Pacing.** The same simulator. After a packet, `UpdateNextAvail` delays the next one by the
+  transmission time of the last packet at rate `R` (`m_nextAvail`). `ChangeRate` computes this time
+  again when an ACK changes `R`.
+* **Waiting and timeouts.** Days' queue pair: `docs/content/docs/configuration/flows.mdx`, "RoCE queue
+  pairs".
 
 ## Differences from the sources
 
 These are the differences that we know of. "ns-3" is the authors' simulator.
 
-* **Pacing grid.** The ns-3 model delays the next packet by the transmission time of the last
-  packet at rate `R`. Days gives the sender a tick every `interval` ns, where `interval` is the time
-  of a full packet at the maximum rate. Each tick adds `R * interval` of credit. A packet leaves
-  when the credit covers it. A tick sends at most one packet.
-* **No credit while the link is closed.** While the link is paused or has no credit, the sender adds
-  no pacing credit, and it starts again on its grid. So the wait for the link and the wait for the
-  pacing credit add up. In ns-3 the pacing delay runs from the last packet (`m_nextAvail`), also
-  while the class is paused, so a packet can leave when the pause ends.
+* **Pacing tick.** In both, the next packet leaves when the time of the last packet at the present rate
+  `R` has passed (`Sender.turn`), and at once if the sender had to wait longer than that for its
+  window, for a pause or for link credit. In ns-3 an ACK that changes `R` moves the event of a waiting
+  packet. In Days a scheduled tick never moves. The sender sets it at most one base RTT `T` ahead. When
+  the tick comes, the sender looks at the present `R`: it sends, or it sets the next tick. So a packet
+  never leaves too early, and it is late only if `R` rose while its tick was scheduled, by at most `T`.
+  Days rounds the time of a packet up to a full ns, and ns-3 rounds it down.
+* **A short last packet.** Days waits the time of a full packet after every packet, so a sender that goes
+  back after a short last packet waits longer than in ns-3, where the wait is the time of that packet.
 * **Packet size.** Days paces on the payload and the telemetry bytes. ns-3 paces on the whole
   packet, with all its headers.
 * **Busy port.** A tick puts its packet into the queue of the host even if the port is busy. The
@@ -41,18 +44,11 @@ These are the differences that we know of. "ns-3" is the authors' simulator.
   queue pair only when the port is idle, in round-robin order. Only then does it move `snd_nxt` and
   start the pacing delay.
 * **Waiting for the window.** The ns-3 model asks every queue pair of the port again after each
-  event. In Days the sender cancels its tick when the window closes and an ACK starts it again. It
-  remembers the time of the cancelled tick, the *floor*. A sender that an ACK releases by the floor
-  ticks at the floor. A sender released later ticks at once, and its grid starts again there. The
-  tick is not cancelled if the retransmission timeout is due at the same instant.
-* **Credit of the wait for the window.** Pacing runs on while the window is closed, as in both
-  sources: the NIC of the paper gives credit to every flow in proportion to its rate, and sends a
-  packet when the credit suffices and the window permits (§4.2), and in ns-3 the pacing delay runs
-  from the last packet. Days adds this credit when an ACK releases the sender after its floor
-  (`Sender.waited`): the time since the floor at the rate after this ACK. `ChangeRate` of ns-3 also
-  counts the whole delay at the new rate. The wait never raises the credit of the tick at the
-  release above the cost of the next packet, so a long wait does not lead to a burst. A timeout
-  adds no credit for the wait. The ns-3 model has no timeout.
+  event. In Days a sender has no tick while its window is closed, and the ACK that opens the window
+  sets one. The time of the wait counts as pacing time, as in both sources: the NIC of the paper gives
+  credit to every flow in proportion to its rate, and sends a packet when the credit suffices and the
+  window permits (§4.2), and in ns-3 the pacing delay runs from the last packet. A long wait does not
+  lead to a burst, because only the time of the last packet counts.
 * **ACKs that release a waiting sender.** Every ACK can raise `W`, also one that acknowledges no new
   bytes. So a waiting sender starts again at any reply after which the window is open, and it
   waits while the window is closed. (In the DCQCN queue pair a late reply starts a waiting sender
@@ -70,7 +66,8 @@ These are the differences that we know of. "ns-3" is the authors' simulator.
   rate, because the controller of the paper reacts only to telemetry. The ns-3 model has no timeout.
 * **Duplicates.** The receiver of Days answers a duplicate packet with an ACK, unless
   `duplicate_ack` is false. The receiver of ns-3 sends nothing.
-* **Stop.** A tick after the end of the simulation is not scheduled.
+* **Stop.** A tick after the end of the simulation is not scheduled, and the sender stops for good. If a
+  later ACK raises `R`, ns-3 can still send in the last base RTT before the end.
 -/
 
 namespace HpccSpec
@@ -82,7 +79,7 @@ structure Flow where
   mtu : Nat
   /-- Payload bytes of the flow. -/
   total : Nat
-  /-- Time between two ticks of the pacer. -/
+  /-- The pacing interval: the time of a full packet at the maximum rate. -/
   interval : Nat
   /-- Telemetry bytes that every packet of the flow carries. -/
   overhead : Nat
@@ -94,8 +91,8 @@ structure Flow where
 inductive Pacer where
   /-- A tick is scheduled. -/
   | armed (tick : Nat)
-  /-- The window is closed. The cancelled tick was due at `floor`. -/
-  | held (floor : Nat)
+  /-- The window is closed. The ACK that opens it sets the next tick. -/
+  | held
   /-- Nothing is scheduled: no data left, a paused link, no link credit, or not started. -/
   | idle
   /-- The next tick is after the end of the simulation. -/
@@ -113,12 +110,10 @@ structure Sender where
   sent : Nat
   /-- Packets sent, without retransmissions. -/
   packets : Nat
-  /-- Pacing credit. -/
-  credit : Nat
   /-- When the retransmission timeout is due. -/
   deadline : Option Nat
-  /-- One time on the pacing grid. -/
-  anchor : Nat
+  /-- When the last packet left, or when the flow starts if it has sent nothing. -/
+  last : Nat
   pacer : Pacer
   deriving Repr, DecidableEq
 
@@ -140,22 +135,31 @@ structure Data where
 /-- Whether the window is closed. -/
 def Sender.closed (s : Sender) : Bool := windowBound s.next s.una s.control.windowBytes
 
-/-- The credit that one tick adds. -/
-def Sender.earned (f : Flow) (s : Sender) : Nat := s.control.currentRateBps * f.interval
-
 /-- Bytes of the packet at `psn` on the wire. -/
 def Flow.wire (f : Flow) (psn : Nat) : Nat := packetPayloadBytes f.mtu f.total psn + f.overhead
 
-/-- Whether the next tick will send a packet if nothing changes before it. -/
-def Sender.ready (f : Flow) (s : Sender) : Bool :=
-  s.next < f.total && !s.closed && s.credit + s.earned f ≤ maxU128 &&
-    packetCreditCost (f.wire s.next) ≤ s.credit + s.earned f
+/-- What a full packet of the flow costs. -/
+def Flow.full (f : Flow) : Nat := packetCreditCost (f.mtu + f.overhead)
+
+/-- The time of a full packet at the present rate, rounded up. -/
+def Sender.gap (f : Flow) (s : Sender) : Nat :=
+  (f.full + s.control.currentRateBps - 1) / s.control.currentRateBps
+
+/-- When the pacing permits the next packet. -/
+def Sender.turn (f : Flow) (s : Sender) : Nat := if s.sent = 0 then s.last else s.last + s.gap f
+
+/-- How far ahead a tick can lie: one base RTT. The proofs use only that it is positive (`look_pos`). -/
+@[irreducible] def Flow.look (f : Flow) : Nat := f.control.baseRttNs
+
+/-- Whether a tick at `t` will send a packet if nothing changes before it. -/
+def Sender.ready (f : Flow) (t : Nat) (s : Sender) : Bool :=
+  s.next < f.total && !s.closed && s.turn f ≤ t
 
 def Sender.status (f : Flow) (s : Sender) : Status :=
   if f.total ≤ s.una then .finished
   else match s.pacer with
-    | .armed _ => if s.ready f then .scheduled else .blocked
-    | .held _ | .idle => .blocked
+    | .armed t => if s.ready f t then .scheduled else .blocked
+    | .held | .idle => .blocked
     | .stopped _ => .stopped
 
 /-- Schedule a tick at `t` unless the simulation ends before. -/
@@ -166,24 +170,19 @@ def Pacer.due : Pacer → Option Nat
   | .armed t => some t
   | _ => none
 
-/-- The first point of the grid after `now`. -/
-def grid (f : Flow) (anchor now : Nat) : Nat :=
-  if now < anchor then anchor else anchor + ((now - anchor) / f.interval + 1) * f.interval
+/-- When a sender that may send looks again: when its turn comes, but at most `look` ahead. -/
+def Sender.aim (f : Flow) (now : Nat) (s : Sender) : Nat := max now (min (s.turn f) (now + f.look))
 
-/-- The pacer of a flow with nothing to send. Only a flow that is not finished stays stopped. -/
-def Sender.rest (f : Flow) (s : Sender) : Pacer :=
-  match s.pacer with
-  | .armed t => .armed t
-  | .stopped t => if f.total ≤ s.una then .idle else .stopped t
-  | _ => .idle
-
-/-- Start the pacer on its grid. A scheduled tick stays. -/
+/-- Set the next tick. A scheduled tick stays, and a stopped sender stays stopped. A sender with nothing
+to send or with a closed window has no tick. Ticks, replies, timeouts and the link all use this step. -/
 def Sender.restart (f : Flow) (now stop : Nat) (s : Sender) : Sender :=
   match s.pacer with
   | .armed _ => s
-  | _ =>
-    if f.total ≤ s.next ∨ f.total ≤ s.una then { s with pacer := s.rest f }
-    else { s with pacer := schedule stop (grid f s.anchor now) }
+  | .stopped _ => if f.total ≤ s.next then { s with pacer := .idle } else s
+  | .held | .idle =>
+    if f.total ≤ s.next then { s with pacer := .idle }
+    else if s.closed then { s with pacer := .held }
+    else { s with pacer := schedule stop (s.aim f now) }
 
 /-- The tick that a step scheduled. -/
 def scheduled (before after : Sender) : Option Nat :=
@@ -193,32 +192,21 @@ def scheduled (before after : Sender) : Option Nat :=
 
 /-! ## A pacing tick -/
 
-/-- Add the credit of one tick and send the next packet if the credit covers it. The result has the
+/-- Send the next packet if there is one, the window is open and its turn has come. The result has the
 packet and the time of a new retransmission timeout. -/
 def Sender.send (f : Flow) (now : Nat) (s : Sender) : Sender × Option Data × Option Nat :=
-  if f.total ≤ s.next then (s, none, none)
-  else
-    let credit := s.credit + s.earned f
-    let cost := packetCreditCost (f.wire s.next)
-    if credit < cost then ({ s with credit := credit }, none, none)
-    else
-      let after := s.next + packetPayloadBytes f.mtu f.total s.next
-      let again := decide (s.next < s.sent)
-      let timer := if f.rto ≠ 0 ∧ s.sent ≤ s.una then some (now + f.rto) else none
-      ({ s with
-          credit := credit - cost
-          next := after
-          sent := if again then s.sent else after
-          packets := if again then s.packets else s.packets + 1
-          deadline := timer.or s.deadline },
-        some ⟨s.next, packetPayloadBytes f.mtu f.total s.next, f.wire s.next, again⟩, timer)
-
-/-- The pacer after a tick at `now`. -/
-def Sender.after (f : Flow) (now stop : Nat) (sent : Bool) (s : Sender) : Pacer :=
-  if f.total ≤ s.next then .idle
-  else if stop < now + f.interval then .stopped (now + f.interval)
-  else if sent ∧ s.closed ∧ s.deadline ≠ some (now + f.interval) then .held (now + f.interval)
-  else .armed (now + f.interval)
+  if s.ready f now then
+    let after := s.next + packetPayloadBytes f.mtu f.total s.next
+    let again := decide (s.next < s.sent)
+    let timer := if f.rto ≠ 0 ∧ s.sent ≤ s.una then some (now + f.rto) else none
+    ({ s with
+        last := now
+        next := after
+        sent := if again then s.sent else after
+        packets := if again then s.packets else s.packets + 1
+        deadline := timer.or s.deadline },
+      some ⟨s.next, packetPayloadBytes f.mtu f.total s.next, f.wire s.next, again⟩, timer)
+  else (s, none, none)
 
 structure Tick where
   sender : Sender
@@ -229,20 +217,19 @@ structure Tick where
   tick : Option Nat
   deriving Repr, DecidableEq
 
-/-- A tick at `now` on an open link. While the window is closed the sender does not send. The reply
-that opens the window adds the credit of the wait (`Sender.waited`). -/
+/-- A tick at `now` on an open link: send if the turn has come, and set the next tick. -/
 def Sender.tick (f : Flow) (now stop : Nat) (s : Sender) : Tick :=
-  if s.next < f.total ∧ s.closed then ⟨{ s with pacer := .held now }, none, none, none⟩
-  else
-    let (sent, data, timer) := s.send f now
-    let pacer := sent.after f now stop data.isSome
-    ⟨{ sent with pacer := pacer }, data, timer, pacer.due⟩
+  let (sent, data, timer) := ({ s with pacer := .idle } : Sender).send f now
+  let after := sent.restart f now stop
+  ⟨after, data, timer, after.pacer.due⟩
 
 /-- A tick on a link that is paused or has no credit. The sender does nothing until the link
-restarts it. -/
+restarts it. The wait counts as pacing time. -/
 def Sender.pause (s : Sender) : Sender := { s with pacer := .idle }
 
-/-- Whether a flow on a paused link has to be restarted. -/
+/-- Whether a flow on a paused link has to be restarted. The host lists such a sender for its link. It does
+not list a sender that waits for its window (`.held`): the ACK that opens the window restarts that one,
+and its tick then finds the link closed. -/
 def Sender.waits (f : Flow) (s : Sender) : Bool := s.next < f.total && s.una < f.total
 
 /-! ## An ACK or a NACK -/
@@ -264,26 +251,10 @@ def Sender.learn (f : Flow) (ack : Nat) (samples : List LinkSample) (s : Sender)
   if f.total ≤ s.una then some s
   else (onAck f.control s.control ack s.next samples).map fun c => { s with control := c }
 
-/-- The credit of a sender whose window opens at `now`, after its floor. Pacing runs on while the
-window is closed, so the sender adds the credit of the time since the floor at its current rate.
-The wait never raises the credit of the tick that follows at once above the cost of the next
-packet. -/
-def Sender.waited (f : Flow) (floor now : Nat) (s : Sender) : Nat :=
-  s.credit + min (s.control.currentRateBps * (now - floor))
-    (packetCreditCost (f.wire s.next) - s.earned f - s.credit)
-
-/-- The pacer after a reply. A sender that waits for the window starts again when the window is
-open: at its floor, or at once with the credit of its wait if the floor has passed. Any other
-sender starts again on its grid if the reply was fresh. -/
+/-- The pacer after a reply. A sender that waits for the window looks at it again after every reply. Any
+other sender without a tick gets one if the reply was fresh. A scheduled tick stays. -/
 def Sender.release (f : Flow) (now stop : Nat) (fresh : Bool) (s : Sender) : Sender :=
-  if f.total ≤ s.next ∨ f.total ≤ s.una then { s with pacer := s.rest f }
-  else match s.pacer with
-    | .armed _ => s
-    | .held floor =>
-      if s.closed then s
-      else if now ≤ floor then { s with pacer := schedule stop floor }
-      else { s with credit := s.waited f floor now, anchor := now, pacer := schedule stop now }
-    | .idle | .stopped _ => if fresh then s.restart f now stop else s
+  if fresh ∨ s.pacer = .held then s.restart f now stop else s
 
 structure Reply where
   sender : Sender
@@ -313,7 +284,7 @@ def Sender.timeout (f : Flow) (now stop : Nat) (s : Sender) : Sender :=
   { s with next := s.una, deadline := some (now + f.rto) }.restart f now stop
 
 /-- A stage of a collective starts its flow at `now`. -/
-def Sender.start (now : Nat) (s : Sender) : Sender := { s with anchor := now, pacer := .armed now }
+def Sender.start (now : Nat) (s : Sender) : Sender := { s with last := now, pacer := .armed now }
 
 /-! ## Valid senders -/
 
@@ -331,7 +302,7 @@ structure Sender.Valid (f : Flow) (hops : Nat) (s : Sender) : Prop where
   sent_total : s.sent ≤ f.total
   una_next : s.una ≤ s.next
   next_total : s.next ≤ f.total
-  held : ∀ t, s.pacer = .held t → s.next < f.total
+  held : s.pacer = .held → s.next < f.total
   stopped : ∀ t, s.pacer = .stopped t → s.una < f.total
   deadline : s.deadline.isSome = true ↔ f.rto ≠ 0 ∧ s.una < s.sent
 

@@ -188,21 +188,21 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
     );
 }
 
-/// Pacing runs on while the window is closed. When a reply opens the window after the pacing floor,
-/// the sender has the credit of the whole time since its last tick, at the rate after the reply. If
-/// this credit covers the next packet, the packet leaves with the reply.
+/// Pacing runs on while the window is closed. When a reply opens the window and the time of a full
+/// packet has passed since the last one, at the rate after the reply, a packet leaves with the
+/// reply. Otherwise the sender gets a tick for later.
 #[test]
 fn a_reply_that_opens_the_window_sends_the_paced_packet_at_once() {
     let image = compile_config("configs/roce/hpcc_int.toml").expect("shipped HPCC config lowers");
-    // Flow 0 before the first event at `time`: packets sent, pacing floor and sender.
+    // Flow 0 before the first event at `time`: packets sent, last tick and sender.
     let before = |time: u64| {
         let run = run_scalar(&image, Some(time)).expect("scalar prefix succeeds");
         let generator = run.host_states[0].generators[0];
         let FlowGeneratorKind::Hpcc(sender) = generator.kind else {
             panic!("expected an HPCC sender");
         };
-        let floor = generator.next_emission.departure_time_ns;
-        (generator.packets_emitted, floor, sender)
+        let tick = generator.next_emission.departure_time_ns;
+        (generator.packets_emitted, tick, sender)
     };
     let full = run_scalar_with_observations(&image, None, ObservationMode::Full)
         .expect("scalar full succeeds");
@@ -215,36 +215,31 @@ fn a_reply_that_opens_the_window_sends_the_paced_packet_at_once() {
                 )
         })
     };
-    let (mut at_once, mut later) = (Vec::new(), 0);
+    let (mut at_once, mut later) = (0, 0);
     let early = full.arrivals.iter().filter(|a| a.time_ns < 150_000);
     for arrival in early.filter(|a| reply(a.payload)) {
         let now = arrival.time_ns;
-        let (waiting, floor, held) = before(now);
-        let (sent, _, sender) = before(now + 1);
-        if !held.window_parked || sender.window_parked && sent == waiting || now <= floor {
+        let (waiting, _, held) = before(now);
+        let (sent, tick, sender) = before(now + 1);
+        if !held.window_parked || sender.window_parked && sent == waiting {
             continue;
         }
-        let rate = u128::from(sender.current_rate_bps);
-        let tick = held.pacer.credit_quanta + rate * u128::from(held.pacer.pacing_interval_ns);
-        let credit = tick + rate * u128::from(now - floor);
-        let wire = 1_000.min(held.pacer.total_bytes - held.next_psn) + held.int_wire_bytes;
-        let cost = u128::from(wire) * 8_000_000_000;
-        assert_eq!(
-            sent,
-            waiting + u64::from(credit >= cost),
-            "reply at {now} ns"
-        );
-        if credit >= cost {
-            // The wait leaves nothing for a second packet. One tick can have more than the cost.
-            let left = tick.saturating_sub(cost);
-            assert_eq!(sender.pacer.credit_quanta, left, "reply at {now} ns");
-            at_once.push(now);
+        let packet = u128::from(1_000 + sender.int_wire_bytes) * 8_000_000_000;
+        let interval = packet.div_ceil(u128::from(sender.current_rate_bps)) as u64;
+        let turn = held.pacer.first_pacing_time_ns + interval;
+        if turn <= now {
+            assert_eq!(sent, waiting + 1, "reply at {now} ns");
+            at_once += 1;
         } else {
-            assert_eq!(sender.pacer.credit_quanta, credit, "reply at {now} ns");
+            let look = now + sender.config.base_rtt_ns;
+            assert_eq!((sent, tick), (waiting, turn.min(look)), "reply at {now} ns");
             later += 1;
         }
     }
-    assert!(at_once.len() > 10 && later > 0);
+    assert!(
+        at_once > 10 && later > 0,
+        "{at_once} at once, {later} later"
+    );
 }
 
 #[test]

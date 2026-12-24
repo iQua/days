@@ -139,10 +139,8 @@ theorem same_sprays {g : Start.State} {plan : spray.SprayImage} {y : scalar.Spra
 
 variable [Ord M] {HPCC SPRAY SWIFT : Bool} {d : Driver A Start.State Y} {sides : Sides} {x : Start.State} {log : List (Visit HeapT M Start.State)} {last' : Notes}
 
-/-- **The two engines return the same result**: all fields of `RunResult`, for an image that the validator accepts, in `Summary` mode. The premises up to
-    `delivered` are those of `accepted_threads`. `last` and `final` are what the serial engine has at the end of its loop, and `coordinator` is the coordinator of the
-    multicore engine at the end of its loop. -/
-theorem same_result (a : Accepted HPCC SPRAY SWIFT im last') (packets : im.initial_packets.val.length ≤ 2 ^ 30) (wire : (placed im).length ≤ 2 ^ 30)
+/-- `same_result`, with the list of the calls of the serial engine. -/
+theorem same_of_calls (a : Accepted HPCC SPRAY SWIFT im last')
     -- the serial engine
     (new : scalar.TransitionState.new im .Summary = ok (.Ok x)) {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
     (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) (tables : Tables' last' t)
@@ -173,7 +171,7 @@ theorem same_result (a : Accepted HPCC SPRAY SWIFT im last') (packets : im.initi
     -- the multicore engine builds its result
     (multicore : cpu.end.assemble_result c.store.heap c.store.map im coordinator.lps .Summary = ok (.Ok r')) :
     r = r' := by
-  obtain ⟨net, mode, _, after, z, P, L⟩ := accepted_last a packets wire new o tables ops startup calls memory every run deals locates starts full least ends fits pushes hears leads runs leading
+  obtain ⟨net, mode, _, after, z, P, L⟩ := last_of_calls a new o tables ops startup calls memory every run deals locates starts full least ends fits pushes hears leads runs leading
     delivered
   obtain ⟨hs, rs, sp, hosts, resume, sprays, serial⟩ := finish_parts mode serial
   obtain ⟨g, hs', ws', rs', gathered, hosts', switches', merge, multicore⟩ := assemble_is multicore
@@ -236,5 +234,44 @@ theorem same_result (a : Accepted HPCC SPRAY SWIFT im last') (packets : im.initi
         rw [net] at at'
         obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp at'
         simpa [slice_val, eq] using flow_ids_dense a.flowIds i (by simpa [slice_val] using inside)
+
+/-- **The two engines return the same result**: all fields of `RunResult`, for an image that the validator accepts, in `Summary` mode. The premises up to
+    `delivered` are those of `accepted_threads`. `last` and `final` are what the serial engine has at the end of its loop, and `coordinator` is the coordinator of the
+    multicore engine at the end of its loop. -/
+theorem same_result (a : Accepted HPCC SPRAY SWIFT im last')
+    -- the serial engine
+    {hot : Bool} {copy : core.marker.Copy A} {callback : core.ops.function.FnMut Y (ObservationArgs Start.State) Unit} {horizon : Option U64} {q last : Queue HeapT M} {y₀ : Y} {final : Start.State}
+    (new : scalar.TransitionState.new im .Summary = ok (.Ok x))
+    (load : fel.ScalarFutureEvents.load c.store.heap c.store.map copy c.alloc im.initial_events.deref c.env = ok (.Ok q))
+    (loop : scalar.drive hot c.store.heap c.store.map c.search.ops (scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT) c.storage callback copy c.alloc q im.nodes.deref
+      im.stop_time_ns horizon x y₀ c.env = ok (.Ok (), last, final))
+    (memory : LiveStorage c (scalarDriver HPCC SPRAY SWIFT hot copy callback im horizon) q x y₀ last final)
+    -- the tables of links and channels that the validator made; they do not depend on the log, so `[]` stands for any log (`same_tables`)
+    {t : Tables (scalarDriver HPCC SPRAY SWIFT hot copy callback im horizon) (Start.first HPCC SPRAY c (scalarDriver HPCC SPRAY SWIFT hot copy callback im horizon) sides im x []).setting.image}
+    (tables : Tables' last' t) (tabled : Wiring.Tabled _ _ im t)
+    -- the loader
+    {B : Type} {OP : core.ops.function.Fn B Usize Bool} {owned : B} (every : ∀ k, OP.call owned k = ok true) {lps : alloc.vec.Vec (cpu.CpuLp HeapT M)} {count : U64}
+    (run : cpu.start.build_owned_lps c.store.heap c.store.map OP im .Summary owned = ok (.Ok (lps, count)))
+    -- the threads
+    {n : Usize} {loads : Option (Slice U128)} {lists : alloc.vec.Vec (alloc.vec.Vec (cpu.CpuLp HeapT M))} (deals : cpu.start.deal (dealing c) lps loads n = ok lists)
+    {many : Usize} {foreign : Bool} (locates : cpu.start.locate (dealing c) (alloc.vec.Vec.deref lists) many foreign = ok (.Ok p))
+    {parts : Fin n.val → alloc.vec.Vec (cpu.CpuLp HeapT M)} (starts : ∀ w, lists.val[w.val]? = some (parts w))
+    (full : ∀ t ∈ horizon.map (·.val), im.stop_time_ns.val < t) {delay : Option U64} {stop : U128}
+    (least : delay.map (·.val) = (im.channels.val.map (·.min_delay_ns.val)).min?) (ends : stop.val = im.stop_time_ns.val + 1) (fits : stop.val ≤ U64.max)
+    {L : cpu.rounds.WorkerLinks T} {out : T → List (Usize × cpu.rounds.Batch)} {said : T → List cpu.rounds.RoundReply} {heard : T → List cpu.rounds.Inbound}
+    {C : cpu.rounds.CoordinatorLinks U (cpu.CpuLp HeapT M)} {told : U → List (Usize × cpu.rounds.Command)} {took : U → List (cpu.rounds.Reply (cpu.CpuLp HeapT M))}
+    {h : Fin n.val → Worker.History HeapT M} {k : Coordinator.History HeapT M} {workers : Fin n.val → cpu.rounds.Worker HeapT M} {coordinator : cpu.rounds.Coordinator (cpu.CpuLp HeapT M)}
+    (pushes : Pushes c) (hears : Hears L out said heard) (leads : Leads C told took)
+    (runs : ∀ w, Worker.Thread c p HPCC SPRAY L out said heard n (number w) (parts w) (h w) (workers w))
+    (leading : Coordinator.Thread C told took n delay stop k coordinator) (delivered : Delivered n h k)
+    -- the serial engine sorts the events that are left, and builds its result
+    {E : Type} {sort : Live.Sorter E} {env : E} (sorts : Live.Sorts sort env) {pending : alloc.vec.Vec Raw}
+    (drained : fel.ScalarFutureEvents.into_sorted_with c.store.heap c.store.map c.storage sort last env = ok (.Ok pending))
+    {r r' : scalar.RunResult} (serial : scalar.TransitionState.finish final pending = ok r)
+    -- the multicore engine builds its result
+    (multicore : cpu.end.assemble_result c.store.heap c.store.map im coordinator.lps .Summary = ok (.Ok r')) :
+    r = r' := by
+  obtain ⟨log, t', o, tables', ⟨startup⟩, calls, memory'⟩ := looped (sides := sides) a (new_starts new) load loop memory tables tabled
+  exact same_of_calls a new o tables' rfl startup calls memory' every run deals locates starts full least ends fits pushes hears leads runs leading delivered sorts drained serial multicore
 
 end EndCode

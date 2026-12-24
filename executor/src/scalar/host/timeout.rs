@@ -227,11 +227,7 @@ impl TransitionState<'_> {
             return Ok(false);
         }
         let (deadline, tick_ns) = hpcc::timeout(generator, &mut sender, flow, now, stop_time_ns)?;
-        let keep_parked = !sender.pacer_armed
-            && !matches!(generator.next_emission.status, GeneratorStatus::Stopped)
-            && sender.next_psn < sender.pacer.total_bytes
-            && sender.snd_una < sender.pacer.total_bytes;
-        if !keep_parked {
+        if !hpcc::keep_parked(generator, &sender) {
             unpark(state.pfc, class, position);
         }
         qp::timers(

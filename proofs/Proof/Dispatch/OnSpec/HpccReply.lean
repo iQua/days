@@ -54,7 +54,7 @@ theorem Holding.reacts {packet : image.PacketDescriptor} {header : image.RoceAck
     HpccProof.feedback_refines ((holding.noted count).with old.val) fed
   refine ⟨⟨flow, links, old, new, back (some new), samples, r, count, own ▸ look, wires, own ▸ remembered find, reads, reply, state, is, cancelled,
     timer, tick, more, still, ?_⟩, ?_⟩
-  · rw [← state, ← still.same, ← parks_pending holds]; exact unpark
+  · rw [← state, ← still.same, ← parks_pending]; exact unpark
   · rw [before, still.total] at room
     refine ⟨fun some' => ?_, fun ends => room ends.1 ends.2⟩
     rw [ended] at some'

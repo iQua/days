@@ -106,7 +106,7 @@ theorem hpcc_acked_link {net : image.SimulationImage} {sel : Option roce_selecti
   have agree := reply_resting reply
   rw [← state] at agree
   have waits : Halted out.generator out.sender ↔ Halted g q ∧ parks out.generator out.sender = true := by
-    rw [parks_pending holds, still.same]
+    rw [parks_pending _ _ new.val, still.same]
     unfold Halted; rw [still.same]; exact agree
   have class' : ∀ {cls₀}, scalar.image_flow_priority net g.flow = ok (.Ok cls₀) → flow.priority = cls₀ := fun run => by
     unfold scalar.image_flow_priority at run

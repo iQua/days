@@ -71,7 +71,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      # The compiler has a fixed version, here and in the other jobs: a new stable release brings new
+      # lints, which would stop every open pull request. Move all of them together.
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
@@ -103,7 +105,7 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
 
       - name: Check the shard layout covers every test target once
         id: plan
@@ -127,7 +129,7 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
       # Each shard warms its own cache: the matrix entries share one job id, so without `key`
       # they would race to save a single entry holding whichever shard's dependencies finished
       # first.
@@ -207,7 +209,7 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
 
       - name: Run executor smoke examples
@@ -232,7 +234,7 @@ jobs:
       - name: Remove unused toolchains from the runner
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet && df -h /
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
 
       - name: Run host-only CUDA planner tests
@@ -268,7 +270,7 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
 
       # Complexity gate for host-side work. Each case times a phase at two sizes and bounds the
@@ -317,7 +319,7 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
 
       - name: Check Metal backend

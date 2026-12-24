@@ -65,9 +65,9 @@ scheduler, capacity and device boundaries below still apply.
   `count_loop`, `count_closed` and the step lemmas.
 - Domain preservation (H4b, [Domain](Domain.lean)): `Control.Valid mss nxt`
   is validation's whole controller domain (the admitted windows, the
-  generator's MSS, and in fast recovery a recovery point within the sent
-  bytes). `Control.newAck_valid`, `dupAck_valid` (recovery point at most
-  `nxt`) and `timeout_valid` keep it. `initial_valid` and `dctcp_initial_valid`
+  generator's MSS, and in every phase a recovery point within the sent
+  bytes). `Control.newAck_valid`, and `dupAck_valid` and `timeout_valid` with
+  a new recovery point at most `nxt`, keep it. `initial_valid` and `dctcp_initial_valid`
   establish it. `new_ack_valid`, `dup_ack_valid` and `timeout_valid` state
   it for the shipped controller, so the refinement theorems apply to every
   event of a run.
@@ -122,11 +122,15 @@ scheduler, capacity and device boundaries below still apply.
 - [Dispatch](Dispatch.lean) proves the ACK step, including stale, clipped,
   duplicate and advancing ACKs, the update with the old flight and a
   positive sample, the recovery point, partial recovery, cancellation,
-  ledger trim and append of the Full record. `Host.effect` gives the
+  ledger trim and append of the Full record. `TcpHost.again` ([Host](Host.lean))
+  states which segment is sent again, and when. `Host.hole_asked`: below the
+  recovery point an ACK of new data asks for the segment at its number, in
+  every phase, so after a timeout too. `Host.effect` gives the
   exact stage-completion and plan decisions. [Expire](Expire.lean)
   selects the first matching active attempt and deadline in the table.
   A miss has no TCP effect. A hit clears the timer, uses the expired
-  timer's RTO for backoff and requests the gap at the cumulative ACK.
+  timer's RTO for backoff and requests the gap at the cumulative ACK, as
+  `TcpHost.again` says (`Host.LossResult.again`).
 - [Send](Send.lean) proves the ordered selection, preparation and ledger
   writes. The selected retry uses the stored length at the current gap.
   It precedes new data. The window rule permits one new segment in
@@ -266,7 +270,7 @@ rejects a trim inside a segment.
 
 ## Vacuity
 
-- `tests/tcp_witness.rs` (pinned `PASS 21 TCP transitions`): the first
+- `tests/tcp_witness.rs` (pinned `PASS 20 TCP transitions`): the first
   controller transition of each class from three real Scalar runs;
   `TcpWitness.applies` proves every state admitted, and `CheckTcp.lean`
   replays each row through the extracted controller.

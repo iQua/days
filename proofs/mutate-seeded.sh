@@ -2,7 +2,7 @@
 # Change one Rust expression at a time. Only the corresponding Lean proof may reject it.
 set -euo pipefail
 case "$#:${1-}" in
-  0:) "$0" matrix && exec "$0" walker ;;
+  0:) failed=0; "$0" matrix || failed=1; "$0" walker || failed=1; exit $failed ;;
   1:matrix|1:walker) ;;
   *) echo "usage: $0 [matrix|walker]" >&2; exit 2 ;;
 esac

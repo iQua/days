@@ -12,6 +12,7 @@ fi
 export CI=true
 python3 -I groups.py generate
 ./extract.sh
+(cd .. && python3 -I proofs/plant.py)
 bash ../lean/scripts/scan-proof-sources.sh Proof ./*.lean ../tests ../lean/KernelAudit.lean
 lake --no-cache build +Proof.Result +KernelAudit
 

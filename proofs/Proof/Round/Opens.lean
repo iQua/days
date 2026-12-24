@@ -235,18 +235,18 @@ omit [Ord M] in
 /-- **The workers together are the serial engine at the start of a run.** `new` returned the state `x` of the serial engine, and for each LP `new_local` returned the state `y n` for the packets
     `resident n` and the segments `segments n`. If the loader gave each LP the packets that `Handed` names, then `Shipped.multicore` applies: `Whole`, `Formed` and `Pinned` hold for the states `y`, each
     with the events of its LP. -/
-theorem opens (a : DispatchProof.Accept.Accepted HPCC SPRAY SWIFT im last') (packets : im.initial_packets.val.length ≤ 2 ^ 30) (wire : (placed im).length ≤ 2 ^ 30)
+theorem opens (a : DispatchProof.Accept.Accepted HPCC SPRAY SWIFT im last')
     (new : scalar.TransitionState.new im mode = ok (.Ok x)) {T : Type} {src : Node → TcpProof.Bank.Next T Packet} {it : Node → T}
-    (locals : ∀ n ∈ im.nodes.val, TcpProof.Bank.Reads (src n) (it n) (resident n) ∧ (resident n).length ≤ 2 ^ 30 ∧
+    (locals : ∀ n ∈ im.nodes.val, TcpProof.Bank.Reads (src n) (it n) (resident n) ∧
       scalar.TransitionState.new_local (src n) im n (it n) (segments n) mode = ok (.Ok (y n))) :
     let r := (Start.first HPCC SPRAY c d sides im x log).setting
     ∀ {t : Tables r.d r.image}, Handed im (Left r) resident pin segments → Point r last final x before log → InitialMachine r.image before → Shipped r t SWIFT →
       Whole r.c.marks (Left r) pin (x, y) x before.pending [] (seated r.c.marks before.pending y) ∧ (∀ n ∈ x.image.nodes.val, Formed SWIFT n (seated r.c.marks before.pending y n).state) ∧ Pinned r pin := by
   intro r t H P init E
-  have start : Starts im mode x := new_starts packets wire new
+  have start : Starts im mode x := new_starts new
   have X := new_loads new
-  have Z : ∀ n ∈ im.nodes.val, StartsLocal im n (resident n) mode (y n) := fun n mem => new_local_starts (locals n mem).1 (locals n mem).2.1 (locals n mem).2.2
-  have L : ∀ n ∈ im.nodes.val, LoadsLocal im n (segments n) (y n) := fun n mem => new_local_loads (locals n mem).2.2
+  have Z : ∀ n ∈ im.nodes.val, StartsLocal im n (resident n) mode (y n) := fun n mem => new_local_starts (locals n mem).1 (locals n mem).2
+  have L : ∀ n ∈ im.nodes.val, LoadsLocal im n (segments n) (y n) := fun n mem => new_local_loads (locals n mem).2
   obtain ⟨⟨_, _, _, _, _, rep⟩, _, sync⟩ := id P
   have S := E.settled sync rep.machine
   have approved : Screened HPCC SPRAY im := by

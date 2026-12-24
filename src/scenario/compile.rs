@@ -6114,15 +6114,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                         let status = if gated {
                             GeneratorStatus::Blocked
                         } else {
-                            let first_wire = flow.traffic.packet_size_bytes.min(total) + int_wire;
-                            let tick_credit =
-                                u128::from(init.current_rate_bps) * u128::from(interval_ns);
-                            let cost = u128::from(first_wire) * u128::from(hpcc::BITS_PER_BYTE_NS);
-                            if tick_credit >= cost {
-                                GeneratorStatus::Scheduled
-                            } else {
-                                GeneratorStatus::Blocked
-                            }
+                            GeneratorStatus::Scheduled
                         };
                         let emission = ScheduledEmission {
                             status,
