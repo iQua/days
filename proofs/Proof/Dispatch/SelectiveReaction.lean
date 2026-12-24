@@ -249,18 +249,6 @@ private theorem refused {r : image.RoceGenerator} {s : roce_selective.RoceSelect
 
 /-! ## The end of the pair -/
 
-/-- The receiver has every packet, by the count of packets. -/
-theorem received_iff {r : image.RoceGenerator} {s : roce_selective.RoceSelectiveSenderState} :
-    Received r s ↔ ∃ n, roce_selective.total_packets r.pacer.mtu_bytes r.pacer.total_bytes = ok n ∧ n.val ≤ s.una_ord.val := by
-  unfold Received roce_selective.is_complete
-  constructor
-  · intro run
-    obtain ⟨n, count, all⟩ := bound run
-    exact ⟨n, count, by simpa using same all⟩
-  · rintro ⟨n, count, all⟩
-    rw [count, bind_ok]
-    exact congrArg ok (decide_eq_true all)
-
 /-- A packet of the flow starts before its end. -/
 private theorem ordinal_starts {mtu total n : U64} (run : roce_selective.total_packets mtu total = ok n) {ord : Nat}
     (inside : ord < n.val) : ord * mtu.val < total.val := by

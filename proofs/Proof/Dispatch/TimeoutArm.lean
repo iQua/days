@@ -179,10 +179,14 @@ theorem anyQp_live {net : image.SimulationImage} {flow : event.FlowId}
     split at live <;> [skip; simp at live]
     split at live <;> [scalar_tac; simp at live]
 
-/-- **What a live timeout keeps of the pair and of the host's selective records.** -/
-def Spares (sel : Option roce_selective.HostSelectiveRoceState) (g : image.FlowGeneratorState) (new : Renewal) : Prop :=
-  fixedOf new.generator = fixedOf g ∧ recorded new.selective = recorded sel ∧
-    (∀ other, Counted sel other → Counted new.selective other) ∧ Counted new.selective new.generator
+/-- **What a timer keeps of the pair and of the host's selective records.** -/
+structure Spares (sel : Option roce_selective.HostSelectiveRoceState) (g : image.FlowGeneratorState) (new : Renewal) : Prop where
+  fixed : fixedOf new.generator = fixedOf g
+  records : recorded new.selective = recorded sel
+  others : ∀ other, Counted sel other → Counted new.selective other
+  counted : Counted new.selective new.generator
+  /-- A pair that was done is still done. -/
+  rests : Idle g → Idle new.generator
 
 /-- **The card of the host stays in order**: the pair at `position` took its step, and `reseat` set its place. -/
 theorem Placed.carded {kept after : Kept} {flow : event.FlowId} {position : Usize} {g : image.FlowGeneratorState} {a : Raw}
@@ -198,24 +202,25 @@ theorem Placed.carded {kept after : Kept} {flow : event.FlowId} {position : Usiz
   · change turnsOf (kept.state.generators.set position new.generator).val.length pfc = true
     rw [alloc.vec.Vec.set_val_eq, List.length_set]; exact card.2 _ turns
 
-/-- **A timer keeps what the run says of the senders**, if the step of the pair spares its record and the pair was not
-    done. -/
+/-- **A timer keeps what the run says of the senders**, if the step of the pair spares its record. -/
 theorem renewed_step {flow : event.FlowId} {position : Usize} {g : image.FlowGeneratorState} {a : Raw} {new : Renewal}
     {kept after : Kept} (placed : Placed kept flow position g a new after)
     (here : kept.state.generators.val[position.val]? = some g) (own : g.flow = flow)
     (spares : Spares kept.state.roce_selective g new)
-    (busy : ¬Idle g) (pair : ∀ t, g.kind ≠ .Tcp t) : Renewed kept after := by
-  obtain ⟨fixed, records, others, mine⟩ := spares
+    (pair : ∀ t, g.kind ≠ .Tcp t) : Renewed kept after := by
+  obtain ⟨fixed, records, others, mine, rests⟩ := spares
   have card := placed.carded here own (congrArg Prod.fst fixed)
   obtain ⟨class', waited, pfc, prio, was, run, rfl⟩ := placed
   refine .sends (fun j g0 there idle => ?_) (fun all g0 mem => ?_) ?_ records rfl rfl
     (fun j g0 g1 there now ⟨t, kind⟩ => ?_) card
-  · have away : position.val ≠ j := by
-      rintro rfl
+  · by_cases same' : position.val = j
+    · subst same'
       obtain rfl := Option.some.inj (here.symm.trans there)
-      exact busy idle
+      refine ⟨new.generator, ?_, congrArg Prod.fst fixed, rests idle⟩
+      simp only [alloc.vec.Vec.set_val_eq]
+      exact List.getElem?_set_self (List.getElem?_eq_some_iff.mp here).1
     refine ⟨g0, ?_, rfl, idle⟩
-    simp only [alloc.vec.Vec.set_val_eq, List.getElem?_set_ne away]
+    simp only [alloc.vec.Vec.set_val_eq, List.getElem?_set_ne same']
     exact there
   · simp only [alloc.vec.Vec.set_val_eq] at mem
     rcases List.mem_or_eq_of_mem_set mem with old | rfl
@@ -231,13 +236,14 @@ theorem renewed_step {flow : event.FlowId} {position : Usize} {g : image.FlowGen
     obtain rfl := Option.some.inj (there.symm.trans now)
     exact .same
 
-/-- **A timeout keeps what the run says of the senders.** -/
-theorem renewed_of {net : image.SimulationImage} {x : Rust} (still : Still net x)
-    (spares : ∀ {net flow sel position g a new}, anyQp net flow sel position g a (some new) →
+/-- **A timer of a pair keeps what the run says of the senders.** -/
+theorem renewed_of {qp : Qp} {net : image.SimulationImage} {x : Rust} (still : Still net x)
+    (spares : ∀ {net flow sel position g a new}, qp net flow sel position g a (some new) →
       g.flow = flow → Counted sel g → Spares sel g new)
+    (pair : ∀ {net flow sel position g a out}, qp net flow sel position g a out → ∀ t, g.kind ≠ .Tcp t)
     {flowOf : Raw → Nat} {slot : Nat} {R : Row Kept} {a : Raw}
     {after : Kept} {ops : List (event.EventKind × U64)} {token : Option Nat} (at' : (hosts sentBits x)[slot]? = some R)
-    (step : Renews flowOf anyQp .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a after ops token) :
+    (step : Renews flowOf qp .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a after ops token) :
     Renewed R.rest after := by
   obtain ⟨flow, position, i, g, out, _, index, first, here, step, result⟩ := step
   change R.rest.index = some i at index
@@ -250,7 +256,7 @@ theorem renewed_of {net : image.SimulationImage} {x : Rust} (still : Still net x
     have own : g.flow = flow :=
       still.finds.row at' (by unfold othersOf; rw [index]; rfl) (first_position_of first) here
     have counted := still.counted.row at' g (List.mem_of_getElem? here)
-    exact renewed_step result.2.1 here own (spares step own counted) (anyQp_live step own counted) (anyQp_pair step)
+    exact renewed_step result.2.1 here own (spares step own counted) (pair step)
 
 /-- **Which handler ran.** The dispatcher picks one of the four by the token's
     packet and, for RoCE, by the host's selective records. -/
@@ -385,7 +391,7 @@ theorem queue_pair_timeouts {image : SimulationImage (family (Role Kept))} {A Y 
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (Alarms image (Renews (tokenFlow image) anyQp)) fix.marks .HostRetransmissionTimeout := by
   refine timer_arm (.inr ⟨rfl, rfl⟩) owned ids oracle distinct (fun {x _ _ _ a _ _} there live due real host owner ran => ?_)
-    (fun still => renewed_of still spares) run buf held rest'
+    (fun still => renewed_of still spares anyQp_pair) run buf held rest'
   obtain ⟨blank, z, empty, ⟨e, token, data⟩, same, ran⟩ := routed there live due real host ran
   have store : packets z = packets x := by obtain ⟨_, _, _, rfl, _⟩ := same; rfl
   have named : ∀ e, packets x a.payload.val = some e → image.packetIdentity a.payload.val =

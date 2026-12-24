@@ -1,5 +1,6 @@
 import Proof.Dispatch.HpccFeedback
 import Proof.Dispatch.SelectiveReaction
+import Proof.Dispatch.SelectiveSpares
 
 /-! # Feedback of selective repeat at its sender, on the shipped code
 
@@ -122,57 +123,23 @@ theorem selective_spared {net : image.SimulationImage} {packet : image.PacketDes
   obtain ⟨said, flow, r, s, back, res, g1, r1, s1, _, _, kind, found, react, rfl⟩ := reacts
   obtain ⟨kind1, S, steps, ends⟩ := said.parts react |>.2
   rw [← own] at found
-  obtain ⟨records, before, back1, now⟩ := found_before found (s' := s1) steps.flow
+  obtain ⟨_, _, back1, now⟩ := found_before found (s' := s1) steps.flow
   have counted0 := counted
   unfold Counted at counted0
   rw [kind] at counted0
-  obtain ⟨total, count, C, order, timed⟩ := counted0.2 _ _ found
-  have count1 : roce_selective.total_packets r1.pacer.mtu_bytes r1.pacer.total_bytes = ok total := by
-    rw [steps.mtu, steps.total]; exact count
-  have received : Received r1 s1 ↔ total.val ≤ s1.una_ord.val :=
-    received_iff.trans ⟨fun ⟨n, two, all⟩ => by cases same (count1.symm.trans two); exact all, fun all => ⟨total, count1, all⟩⟩
+  obtain ⟨total, count, C, _, timed⟩ := counted0.2 _ _ found
   obtain ⟨timed1, turns⟩ := steps.timer timed
-  have within : s1.high_ord.val ≤ total.val := by rw [steps.high]; exact C.within
-  have una := steps.una
+  have K : Spares sel g ⟨g1, back (some s1), res.timers.tick_ns, none⟩ := selective_kept counted kind found
+    ⟨steps.token, steps.mtu, steps.total, steps.flow, steps.high, steps.una, steps.order, fun old => (steps.timer old).1⟩ kind1 S rfl id
   exact
-    { fixed := by
-        unfold fixedOf
-        dsimp only
-        rw [kind, kind1, S.flow]
-        dsimp only
-        rw [steps.token, steps.mtu, steps.total]
-      over := fun idle => S.done (received.mpr ((C.all idle).trans una))
+    { fixed := K.fixed
+      over := K.rests
       pair := fun t tcp => by rw [kind] at tcp; cases tcp
       token := by unfold fixedOf; rw [kind]; exact congrArg some steps.token.symm
-      records
+      records := K.records
       kept := fun f other => records_kept found steps.flow other
-      others := fun h old => by
-        unfold Counted at old ⊢
-        dsimp only
-        split at old <;> try exact old
-        refine ⟨fun back' none' => ?_, fun t back' some' => ?_⟩
-        · obtain ⟨_, back0, was, rel⟩ := before none'
-          cases rel
-          exact old.1 back0 was
-        · obtain ⟨_, back0, was, rel⟩ := before some'
-          cases rel with
-          | some rel =>
-          obtain ⟨total', count', C', order', timed'⟩ := old.2 _ back0 was
-          rcases rel with rfl | ⟨rfl, rfl⟩
-          · exact ⟨total', count', C', order', timed'⟩
-          · exact ⟨total', count', ⟨by rw [steps.high]; exact C'.within, fun idle => (C'.all idle).trans una⟩, steps.order order',
-              timed'.1, timed1.2⟩
-      counted := by
-        unfold Counted
-        dsimp only
-        rw [kind1, S.flow]
-        dsimp only
-        refine ⟨fun _ none' => (nomatch same (now.symm.trans none')), fun t back2 some' => ?_⟩
-        have e := same (now.symm.trans some')
-        simp only [Prod.mk.injEq, Option.some.injEq] at e
-        obtain ⟨rfl, _⟩ := e
-        refine ⟨total, count1, ⟨within, fun idle => ?_⟩, steps.order order, timed1⟩
-        exact (S.just idle).elim received.mp fun old => (C.all old).trans una
+      others := K.others
+      counted := K.counted
       swap := fun seq => by
         have rule := turns.swap (seq := seq) (token := r1.pacing_timer_payload) (tick := res.timers.tick_ns) timed.1
         unfold armedOf
@@ -185,7 +152,10 @@ theorem selective_spared {net : image.SimulationImage} {packet : image.PacketDes
         obtain ⟨all, left⟩ := ends ended
         refine ⟨S.done all, ?_⟩
         have rests := timed1.2 left
-        have all := received.mp all
+        obtain ⟨total1, count1, all⟩ := received_iff.mp all
+        rw [steps.mtu, steps.total] at count1
+        obtain rfl := same (count.symm.trans count1)
+        have within : s1.high_ord.val ≤ total.val := by rw [steps.high]; exact C.within
         unfold armedOf
         dsimp only
         rw [kind1, S.flow]
