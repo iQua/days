@@ -30,12 +30,10 @@ theorem durations : Durations compiled := by
 /-- **An image for which `whole_run` has its premises about the image is accepted**, if the calls of `Accepted` that the
     premises do not list returned too. The main lane proved the premises of three such images. -/
 theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off : im.spray = none) (p : Admissible HPCC SPRAY SWIFT im) {claimed : List (Nat × Nat × Nat)}
-    (watching : Watching im claimed) (received : OnSpec.Attended im) (parking : Parking im) (vetted : OnSpec.Vetted im) (constants : OnSpec.ConstantsAll im)
+    (watching : Watching im claimed) (listened : Listened im) (received : Attended im) (parking : Parking im) (vetted : OnSpec.Vetted im) (constants : OnSpec.ConstantsAll im)
     (rates : OnSpec.RatesAll im) (shaped : Shaped im) (depending : Depending im) (rested : Rested im) (awake : Awake im) (timed : Timed im) (numbered : Numbered im)
     (durations : Durations im) (flows : RoutedBy im) (packets : Noted im last)
-    (answered : ∀ s ∈ im.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
-      ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf im g.flow = some f →
-        ∃ bytes caused, validate.packets.reply (reads (replyBytes im)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val)
+    (answered : Answered im)
     (alone : ∃ used, validate.hpcc.alone im = ok (.Ok used)) (tokened : Start.Tokened im) (hears : Hears im) (ticked : Ticked im) (paused : Paused im)
     (unstarted : Unstarted im) (attempted : Attempted im) (recorded : Recorded im) (plain : Plain im) (replied : Replied im) (driven : ∃ h, scalar.handlers im = ok h ∧ flagsOf h = (HPCC, SPRAY, SWIFT))
     (questioned : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, Questioned s.roce_selective g)
@@ -48,6 +46,7 @@ theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off :
   exact { screened, watching with
     flows, packets, received, parking, vetted, constants, rates, shaped, depending, rested, awake, timed, numbered, durations, answered, alone, tokened, hears, ticked, paused, unstarted, attempted, recorded, plain, replied, driven, typed, streamed, swifts, metered
     arrivals := arrivals_of screened.lanes screened.stands calm
+    heard := listened
     asked := fun s ms g mg _ => questioned s ms g mg
     bound := screened.bound.toBounded
     sets := fun s ms q mq p is => (screened.bound.paused s ms q mq p is).sets
@@ -85,7 +84,7 @@ macro "accepted_with" packets:term:max paths:term:max spraying:term:max : term =
     planned := by first | exact plan_accepted | exact fun _ is => absurd (show none = some _ from is) (by simp)
     sends := sends
     asked := fun s ms g mg _ => questioned s ms g mg
-    heard := heard
+    heard := listened
     bound := bound.toBounded
     sets := fun s ms q mq p is => (bound.paused s ms q mq p is).sets
     received := received

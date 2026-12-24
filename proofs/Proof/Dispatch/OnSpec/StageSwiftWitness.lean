@@ -67,7 +67,7 @@ theorem vetted : OnSpec.Vetted compiled := by
       · rintro _ ⟨⟩; look []
       · check []
 
-theorem received : OnSpec.Attended compiled := by unfold OnSpec.Attended; look []
+theorem received : DispatchProof.Accept.Attended compiled := by unfold DispatchProof.Accept.Attended; look []
 parking_premise
 theorem rates : OnSpec.RatesAll compiled := rates_of (by look [])
 
@@ -76,25 +76,9 @@ theorem constants : OnSpec.ConstantsAll compiled := by
   each [List.zipIdx_cons, List.zipIdx_nil]
   all_goals left; look []
 
-theorem answered : ∀ s ∈ compiled.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
-    ∃ t ∈ compiled.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf compiled g.flow = some f →
-      ∃ bytes caused, validate.packets.reply (reads (replyBytes compiled)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val := by
-  apply answered_of
-  each [Edges.replies, HostArm.receiversOf, HostArm.Receivers.fixed, HostArm.recorded]
-  all_goals
-    look [replyBytes, HostArm.receiversOf, HostArm.recorded]
-    try compute [reads, replyBytes, HostArm.receiversOf, HostArm.recorded]
+replies_premise
 
 theorem flag : scalar.image_has_hpcc compiled = ok false := by compute [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]
-theorem heard : Heard compiled := by
-  unfold Heard
-  each [HostArm.receiversOf]
-  all_goals
-    try intro same'
-    first
-      | exact absurd same' (by decide)
-      | exact ⟨0#u64, by compute⟩
-      | (compute; done)
 theorem sequenced : Sequenced compiled := by
   constructor
   · each []

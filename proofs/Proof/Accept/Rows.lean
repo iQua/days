@@ -152,35 +152,6 @@ theorem inputs_data (lanes : Lanes im) (unique : (im.initial_packets.val.map (·
 
 /-! ## Swift -/
 
-/-- **`senders::hears` accepted each Swift receiver at the host that has it.** -/
-def Hears (im : Image) : Prop :=
-  ∀ d ∈ im.nodes.val, d.kind = .Host → ∀ s, im.host_states.val[d.state_slot.val]? = some s → ∀ r ∈ (receiversOf s).swift,
-    validate.senders.hears im.flows.deref d.id r.flow = ok true
-
-/-- **No host sends a flow that it receives.** -/
-theorem Hears.sided (h : Hears im) (hosts : Slots.Exact .Host im.nodes.val im.host_states.val.length) (sends : Sends im) :
-    HostArm.OneSided im := by
-  intro s mem r mr g mg flow
-  obtain ⟨i, here⟩ := List.getElem?_of_mem mem
-  obtain ⟨m, at'⟩ := List.getElem?_of_mem mg
-  obtain ⟨d, md, kind, slot, f, source, _, there, _⟩ := Senders.placed hosts sends here at'
-  have run := h d md kind s (slot ▸ here) r mr
-  unfold validate.senders.hears at run
-  simp only [lift, bind_ok, ← flow] at run
-  split at run
-  · simp at run
-  obtain ⟨g', read, run⟩ := bound run
-  have at' := slice_at read
-  have : g' = f := Option.some.inj ((show im.flows.val[_]? = some g' by simpa using at').symm.trans there)
-  subst this
-  obtain ⟨_, _, run⟩ := bound run
-  split at run
-  · simp at run
-  obtain ⟨_, _, run⟩ := bound run
-  split at run
-  · simp [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default, event.NodeId.Insts.CoreCmpPartialEqNodeId.eq, source] at run
-  · simp at run
-
 /-- **The packet of each drain timer is in the image** (`validate_receiver_drain`). -/
 theorem drained_of (vetted : OnSpec.Vetted im) : Drained im := by
   intro s mem r mr

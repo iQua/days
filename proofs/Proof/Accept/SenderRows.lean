@@ -138,13 +138,29 @@ theorem Typed.sequenced (c : Typed im) (streamed : Streamed im) (fit : Fit im) :
     obtain ⟨t, tcp⟩ := (c.segment mq is).2 s ms g mg flow
     cases kind.symm.trans tcp
 
-/-- **`swift::validate_packet` accepted each Swift data packet**, with the sender of its flow. -/
+/-- The data and the replies of Swift. -/
+def swiftKind : image.PacketKind → Bool
+  | .SwiftData _ | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ => true
+  | _ => false
+
+/-- **`swift::validate_packet` accepted each packet of Swift**, with the sender of its flow. -/
 def Swifts (im : Image) : Prop :=
-  ∀ q ∈ im.initial_packets.val, ∀ h, q.kind = .SwiftData h → ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, g.flow = q.flow →
+  ∀ q ∈ im.initial_packets.val, swiftKind q.kind = true → ∃ s ∈ im.host_states.val, ∃ g ∈ s.generators.val, g.flow = q.flow ∧
     ∃ expected size arrival, validate.swift.validate_packet q g expected size arrival = ok (.Ok ())
 
+/-- A flow has one sender. -/
+theorem sender_once (lone : Start.Lone im) {s t : image.HostState} (ms : s ∈ im.host_states.val) (mt : t ∈ im.host_states.val)
+    {g h : image.FlowGeneratorState} (mg : g ∈ s.generators.val) (mh : h ∈ t.generators.val) (flow : g.flow = h.flow) : s = t ∧ g = h := by
+  obtain ⟨i, one⟩ := List.getElem?_of_mem ms
+  obtain ⟨j, two⟩ := List.getElem?_of_mem mt
+  obtain ⟨m, at'⟩ := List.getElem?_of_mem mg
+  obtain ⟨n, there⟩ := List.getElem?_of_mem mh
+  obtain ⟨rfl, rfl⟩ := lone one two at' there flow
+  cases Option.some.inj (one.symm.trans two)
+  exact ⟨rfl, Option.some.inj (at'.symm.trans there)⟩
+
 /-- **The data of a TCP flow is TCP segments.** -/
-theorem Typed.segments (c : Typed im) (fit : Fit im) (swifts : Swifts im) : ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data →
+theorem Typed.segments (c : Typed im) (fit : Fit im) (swifts : Swifts im) (lone : Lone im) : ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data →
     ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, g.flow = q.flow → (∃ t, g.kind = .Tcp t) → ∃ d, q.kind = .TcpData d := by
   rintro q mq data s ms g mg flow ⟨t, tcp⟩
   have check := fit q mq s ms g mg flow
@@ -156,7 +172,8 @@ theorem Typed.segments (c : Typed im) (fit : Fit im) (swifts : Swifts im) : ∀ 
     · exact absurd run ((no_pair tcp).1 f arg peer read)
     · exact absurd run ((no_pair tcp).2 record receiver)
   case SwiftData h =>
-    obtain ⟨_, _, _, run⟩ := swifts q mq h is s ms g mg flow
+    obtain ⟨s', ms', g', mg', flow', _, _, _, run⟩ := swifts q mq (by rw [is]; rfl)
+    obtain ⟨_, rfl⟩ := sender_once lone ms ms' mg mg' (flow.trans flow'.symm)
     unfold validate.swift.validate_packet at run
     rw [tcp] at run
     cases same run
