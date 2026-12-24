@@ -1,0 +1,191 @@
+import Proof.Local.State
+import Proof.Dispatch.Queue
+
+/-! # What all workers together keep of the serial run
+
+The serial engine handles its events in the order of their keys. So the events before the horizon of a round are a prefix of
+its log, and at a barrier all workers together are the serial state `g` after such a prefix, with its pending events.
+`Whole` says this. Each clause speaks of one LP and of `g`, but for the messages on the way and the records. So a call for one
+LP has to be checked at this LP only ([Turn.lean](Turn.lean)).
+
+Nothing here names the loop of a worker: `Turn` and `Turns` say what its code does to one LP. -/
+
+namespace RoundProof
+
+open Aeneas Aeneas.Std Result RustTime DaysExecutor EventProof FelProof FelProof.Live DispatchProof LocalProof
+open DispatchProof.SwitchArm (packets)
+open StoreProof (storeView specOf)
+
+/-! ## Where the serial engine has a packet -/
+
+/-- The packets that wait at LP `n`. -/
+def lines (g : State) (n : Node) : List Nat := match n.kind with
+  | .Host => (seats g.hosts (home n).val).elim [] (·.1.queue.contents.map (·.val))
+  | .Switch => (vec g.switch_states (home n).val).elim [] (·.queues.val.flatMap fun u => u.queue.contents.map (·.val))
+
+/-- How many transmissions of packet `q` LP `n` has in service. -/
+def serves (g : State) (n : Node) (q : Nat) : Nat := match n.kind with
+  | .Host => (seats g.hosts (home n).val).elim 0 fun s => if s.1.in_service.map (·.val) = some q then 1 else 0
+  | .Switch => (vec g.switch_states (home n).val).elim 0 (·.queues.val.countP fun u => u.in_service.map (·.val) = some q)
+
+/-- The event brings a packet to its LP: an arrival, the first packet of a source, or a timer that carries a packet for later. The
+    timer of a token does not. `left` are the packets of the image that wait nowhere and that no event brings, as each token. -/
+def Brings (left : Nat → Prop) (e : Event) : Prop :=
+  e.kind = .remoteArrival ∨ e.kind = .packetArrival ∨ e.kind = .pacingTimer ∧ ¬left e.payload
+
+/-- A place of a packet: it waits at an LP, an event brings it, or it was left over in the image. -/
+inductive Place
+  | line (n : Nat)
+  | way (e : Event)
+  | left
+
+/-- Packet `q` is at this place. -/
+def At (left : Nat → Prop) (g : State) (pending : List Event) (q : Nat) : Place → Prop
+  | .line i => ∃ n ∈ g.image.nodes.val, n.id.val = i ∧ q ∈ lines g n
+  | .way e => e ∈ pending ∧ Brings left e ∧ e.payload = q
+  | .left => left q
+
+/-- **What holds in the serial engine between two events**, for the state `g` and the pending events. -/
+structure Settled (left : Nat → Prop) (g : State) (pending : List Event) : Prop where
+  order : CanonicalPending pending
+  known : ∀ e ∈ pending, ∃ n ∈ g.image.nodes.val, n.id.val = e.target
+  clean : g.superseded_timers.val = []
+  /-- A packet that has not ended has exactly one place. -/
+  every : ∀ q x, packets g q = some x → x.resident.terminal = false → ∃ s, At left g pending q s
+  one : ∀ q s t, At left g pending q s → At left g pending q t → s = t
+  stored : ∀ q s, At left g pending q s → ∃ x, packets g q = some x ∧ x.resident.terminal = false
+  /-- The store counts the transmissions that the LPs have in service. -/
+  counted : ∀ q, sent (packets g q) = (g.image.nodes.val.map fun n => serves g n q).sum
+  /-- An LP does not transmit a packet that waits there, or that an event has for it. Nobody transmits the packet of a timer, or one
+      that starts at a source. -/
+  rests : ∀ n ∈ g.image.nodes.val, ∀ q ∈ lines g n, serves g n q = 0
+  quiet : ∀ e ∈ pending, e.kind = .remoteArrival ∨ e.kind = .packetArrival ∨ e.kind = .pacingTimer → ∀ n ∈ g.image.nodes.val,
+    n.id.val = e.target ∨ e.kind ≠ .remoteArrival → serves g n e.payload = 0
+
+/-! ## What the workers have -/
+
+/-- What a worker keeps for one LP: its state and its pending events. -/
+structure Seat where
+  state : State
+  events : List Event
+
+/-- An event for another LP, with a copy of its packet and the path choice of the packet, if it has one. -/
+structure Mail where
+  event : Raw
+  packet : Packet
+  choice : Option scalar.SprayPacketEntry
+
+section
+variable (m : Mark)
+
+def Mail.shown (f : Mail) : Event := project m f.event
+
+/-- The place is at LP `n`, and `n` knows it: no message on the way has the event, and the packet is pinned at `n` if it was left over. -/
+def Here (pin : Nat → Prop) (flight : List Mail) (n : Node) (q : Nat) : Place → Prop
+  | .line i => i = n.id.val
+  | .way e => e.target = n.id.val ∧ e ∉ flight.map (Mail.shown m)
+  | .left => pin q
+
+open Classical in
+/-- The pending events of `n`, without those on the way. -/
+noncomputable def here (pending : List Event) (flight : List Mail) (n : Node) : List Event :=
+  pending.filter fun e => e.target = n.id.val ∧ e ∉ flight.map (Mail.shown m)
+
+/-- The copy in a message is the packet of the serial engine, with its path choice. -/
+def Exact (g : State) (f : Mail) : Prop :=
+  ∃ x, packets g f.event.payload.val = some x ∧ x.descriptor = f.packet ∧ x.resident.terminal = false ∧ f.choice = picked g.spray f.event.payload.val
+
+/-- The workers together wrote the records of the serial engine since the states `o`. Each wrote those of its LPs, in its own order. -/
+def Kept (o : State × (Node → State)) (g : State) (x : Node → Seat) : Prop :=
+  ∃ (all all' : List Record) (r : Node → List Record), Completion.Wrote all o.1 g ∧ List.Forall₂ Alike all all' ∧
+    all'.Perm (g.image.nodes.val.flatMap r) ∧ ∀ n ∈ g.image.nodes.val, Completion.Wrote (r n) (o.2 n) (x n).state
+
+/-- **All workers together are the serial engine.** `x n` is what the worker of LP `n` has for it. The messages in `flight` are sent and
+    not merged yet. `pin n` are the packets that this worker pinned at the start of the run, and `o` are the states there. -/
+structure Whole (left : Nat → Prop) (pin : Node → Nat → Prop) (o : State × (Node → State)) (g : State) (pending : List Event) (flight : List Mail)
+    (x : Node → Seat) : Prop where
+  part : ∀ n ∈ g.image.nodes.val, Part n g (x n).state
+  clean : ∀ n ∈ g.image.nodes.val, (x n).state.superseded_timers.val = []
+  events : ∀ n ∈ g.image.nodes.val, (x n).events = here m pending flight n
+  /-- The worker counts the transmissions of its own LP. -/
+  counts : ∀ n ∈ g.image.nodes.val, ∀ q, sent (packets (x n).state q) = serves g n q
+  /-- A copy that the LP does not transmit is there for a reason: the packet waits there, an event of the LP brings it, or it is pinned. -/
+  reason : ∀ n ∈ g.image.nodes.val, ∀ q, Idle (x n).state q → ∃ s, At left g pending q s ∧ Here m (pin n) flight n q s
+  /-- Each pinned packet is there, and it is the packet of the serial engine. -/
+  pins : ∀ n ∈ g.image.nodes.val, ∀ q, pin n q → left q ∧ picked g.spray q = none ∧
+    ∃ y, packets (x n).state q = some y ∧ ∀ z, packets g q = some z → y.descriptor = z.descriptor
+  /-- A message brings a pending event and an exact copy of its packet. -/
+  flies : (flight.map (Mail.shown m)).Nodup ∧ ∀ f ∈ flight, f.shown m ∈ pending ∧ f.event.kind = .RemoteArrival ∧ Exact g f
+  books : Kept o g x
+
+/-! ## One event -/
+
+variable (S : Bool)
+
+/-- The engine calls the handler of event `a` for LP `n`. -/
+def Calls (n : Node) (a : Raw) (l l' : State) (children : List Raw) : Prop :=
+  ∃ h cs, scalar.dispatch_target l.image.nodes.deref a = ok (.Ok (n, h)) ∧
+    scalar.TransitionState.dispatch_selected false S l n h a (alloc.vec.Vec.new _) none = ok (.Ok (), l', cs, none) ∧ children = cs.val
+
+/-- The engine takes the timers that the call replaced out of the state. -/
+def untimed (l : State) : State := { l with superseded_timers := alloc.vec.Vec.new _ }
+
+/-- The pending events without the first one that the timer `t` names. -/
+def withdraw (t : scalar.SupersededTimer) (es : List Event) : List Event := es.eraseP fun e =>
+  e.kind = .retransmissionTimeout ∧ e.target = t.target.val ∧ e.payload = t.payload.val ∧ e.key.timeNs = t.deadline_ns.val
+
+/-- The pending events after a call: without the replaced timers, and with the children. -/
+def settle (children : List Raw) (timers : List scalar.SupersededTimer) (es : List Event) : List Event :=
+  insertEvents (children.map (project m)) (timers.foldr withdraw es)
+
+/-- A step of the serial engine: the event, the state and the pending events before it, and what the call did. -/
+structure Step where
+  before : State
+  pending : List Event
+  parent : Raw
+  called : State
+  children : List Raw
+
+namespace Step
+def timers (s : Step) : List scalar.SupersededTimer := s.called.superseded_timers.val
+def after (s : Step) : State := untimed s.called
+def next (s : Step) : List Event := settle m s.children s.timers (s.pending.erase (project m s.parent))
+/-- The events that the step sends to other LPs. -/
+def sent (s : Step) : List Raw := s.children.filter fun b => b.target ≠ s.parent.target
+end Step
+
+/-- **The serial steps before `horizon`**, from the state `g` with these pending events. -/
+inductive Serial (horizon : Nat) : State → List Event → List Step → State → List Event → Prop
+  | over {g es} (late : ∀ e ∈ es, horizon ≤ e.key.timeNs) : Serial horizon g es [] g es
+  | step {g es log g' es'} (s : Step) (n : Node) (first : s.before = g ∧ s.pending = es) (least : es.head? = some (project m s.parent))
+      (early : s.parent.key.time_ns.val < horizon) (call : Calls S n s.parent g s.called s.children)
+      (rest : Serial horizon s.after (s.next m) log g' es') : Serial horizon g es (s :: log) g' es'
+
+/-- The packet `d` enters the table of a worker that does not have it. A worker that has it keeps its copy. -/
+def Puts (l l' : State) (d : Packet) : Prop := ∃ ps, l' = { l with packets := ps } ∧ StoreProof.StoreInv StoreProof.payloadOf ps ∧
+  ∀ q, specOf storeView ps q = if q = d.id.val ∧ packets l q = none then some ⟨d, none, ⟨0, false⟩⟩ else packets l q
+
+/-- The worker hands over the packets of the events for other LPs, one after the other. It keeps the packet `kept`. -/
+inductive Hands (kept : Option event.PayloadId) : State → List Raw → List Mail → State → Prop
+  | nil (l) : Hands kept l [] [] l
+  | cons {l b bs d ps fs l'} (run : scalar.residency.hand_over StoreProof.shippedStore l.packets b.payload (kept = some b.payload) = ok (.Ok d, ps))
+      (rest : Hands kept { l with packets := ps } bs fs l') : Hands kept l (b :: bs) (⟨b, d, picked l.spray b.payload.val⟩ :: fs) l'
+
+/-- **A worker handles event `a` for LP `n`.** It calls the handler, puts the packet of the event back if it is pinned, removes the
+    replaced timers, and then the children: those for `n` go into its own list, the others into messages. -/
+def Turn (pin : Nat → Prop) (n : Node) (a : Raw) (x x' : Seat) (fs : List Mail) : Prop := ∃ l₁ l₂ kept cs,
+  x.events.head? = some (project m a) ∧ Calls S n a x.state l₁ cs ∧
+  (pin a.payload.val ∧ kept = some a.payload ∧ (∃ y, packets x.state a.payload.val = some y ∧ Puts l₁ l₂ y.descriptor) ∨
+    ¬pin a.payload.val ∧ kept = none ∧ l₂ = l₁) ∧
+  Hands kept (untimed l₂) (cs.filter fun b => b.target ≠ n.id) fs x'.state ∧
+  x'.events = settle m (cs.filter fun b => b.target = n.id) l₂.superseded_timers.val (x.events.erase (project m a))
+
+/-- **A worker handles the events of LP `n` before `horizon`** and sends the messages `fs`. -/
+inductive Turns (horizon : Nat) (pin : Nat → Prop) (n : Node) : Seat → List Mail → Seat → Prop
+  | over {x} (late : ∀ e ∈ x.events, horizon ≤ e.key.timeNs) : Turns horizon pin n x [] x
+  | turn {x a y fs hs z} (early : a.key.time_ns.val < horizon) (turn : Turn m S pin n a x y fs) (rest : Turns horizon pin n y hs z) :
+      Turns horizon pin n x (fs ++ hs) z
+
+end
+
+end RoundProof
