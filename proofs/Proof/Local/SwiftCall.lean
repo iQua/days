@@ -28,20 +28,24 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch core.result.Re
 
 The serial engine looks for the state of Swift at this host, finds none, and returns an error. -/
 
-/-- Host `n` has no sender and no receiver of Swift. -/
+/-- Host `n` has no sender and no receiver of Swift. Its table of receivers may be there and empty. -/
 def Without (n : Node) (g : State) : Prop :=
-  ∀ s, (states g.hosts)[n.state_slot.val]? = some s → s.swift_receivers = none ∧ ∀ x ∈ s.generators.val, ∀ q, x.kind ≠ .Swift q
+  ∀ s, (states g.hosts)[n.state_slot.val]? = some s → (HostArm.receiversOf s).swift = [] ∧ ∀ x ∈ s.generators.val, ∀ q, x.kind ≠ .Swift q
 
 theorem no_data {header} (whole : g.local_node = none) (inv : StoreInv payloadOf g.packets) (W : Without n g) :
     scalar.host.TransitionState.host_swift_data_arrival g n parent p header children ≠ ok (.Ok (), y, c) := by
   intro run
-  obtain ⟨s, rs, _, _, _, _, _, _, _, _, _, _, _, _, _, has, _, _, _, _, _, _, T, _⟩ := HostArm.swift_data_does whole inv run
-  exact nomatch (W s T.host).1.symm.trans has
+  obtain ⟨s, rs, _, _, _, _, _, _, _, _, _, _, _, _, _, has, _, at', _, _, _, _, T, _⟩ := HostArm.swift_data_does whole inv run
+  have empty := (W s T.host).1
+  simp only [HostArm.receiversOf, has, Option.map_some, Option.getD_some] at empty
+  rw [empty] at at'; cases at'
 
 theorem no_drain (whole : g.local_node = none) (W : Without n g) : scalar.host.TransitionState.host_swift_drain_timer g n parent p children ≠ ok (.Ok (), y, c) := by
   intro run
-  obtain ⟨s, rs, _, _, _, _, _, _, _, here, has, _⟩ := HostArm.drain_does whole run
-  exact nomatch (W s here).1.symm.trans has
+  obtain ⟨s, rs, _, _, _, _, _, _, _, here, has, _, at', _⟩ := HostArm.drain_does whole run
+  have empty := (W s here).1
+  simp only [HostArm.receiversOf, has, Option.map_some, Option.getD_some] at empty
+  rw [empty] at at'; cases at'
 
 theorem no_sender {flow at' v back} (whole : g.local_node = none) (W : Without n g) (run : scalar.TransitionState.flow_source_mut g n flow = ok (.Ok (some (at', v)), back)) (q) :
     v.generator.kind ≠ .Swift q := by
