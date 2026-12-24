@@ -193,11 +193,10 @@ LeanGuard's existing checkers interact with Swift traffic:
   of 130 entries. The test also changes one value, and the check then fails.
   No LeanGuard checker reads the rows of Swift, so this is the only check of
   the specification against real runs.
-- **Mutation suite (`proofs/mutate-swift.sh`).** Exercises four semantic
-  mutations (target tie `<=` -> `<`, omitted fabric RTT guard, omitted
-  NIC RTT guard on `ResourceNack`, and sub-unity IPG boundary `>=` -> `>`),
-  requiring re-extraction to change `Funs.lean` and the named theorem in
-  `Proof/Swift/Sender.lean` to fail.
+- **Planted errors (`proofs/mutate-swift.sh`).** Six changes of the Rust,
+  one at a time, must each break the named theorem: a delay at the target,
+  the two RTT guards, the cut after a loss, the gap of a window of exactly
+  one packet, and the test whether something is on its way.
 - **Backends and boundaries.** CPU-1, CPU-16, Metal, and CUDA
   implementations are verified by complete-state byte-identity tests
   against Scalar across ordinary runs, Full mode, intermediate cuts, and

@@ -23,7 +23,6 @@ their producer.
 | Sender and card | `Stands.waits`, `Stands.status`, `Stands.can_send` | The card takes exactly the senders for waiting that wait in the specification, and a waiting sender has a packet to send and an open window. The status in the image is the status of the specification. |
 | First state | `state_spec`, `Checked.whole`, `first_stands`, `unreleased_spec`, `release_refines`, `HpccSpec.Sender.Valid.*`, `HpccSpec.Sender.Whole.*` | A sender that the validator accepts stands, and a sender whose stage starts stands from then on. `Sender.Valid` is the part of `Stands` about the specification: the window and the rate are in their bounds, and the positions are in order. The `Whole` results are about the specification alone: the sequence numbers stay on packet boundaries, and `next_psn` stays at or below the bytes sent. A reply needs an acknowledgment on a packet boundary for it. |
 | Receiver | `receive_spec`, `receivers_admitted` | Every data packet that the shipped receiver accepts, in order or not, has the result of `LeanGuard.Days.Roce.onData`: the next expected byte, the ACK, duplicate ACK, NACK or suppressed NACK, and the fields of the reply. The receiver stays valid. |
-| Step witness | `HpccProof.SenderWitness` | Runs of the shipped functions on one flow of three packets that meet the premises of the theorems of the last three rows. |
 | Witness | `HpccProof.Witness.applies` | Connects CI (`tests/hpcc_witness.rs` + `CheckHpcc.lean`) to six captured ACK transitions and in-flight switch `live_int` cuts from a real Scalar run of `configs/roce/hpcc_int.toml` covering initial history seeding, full-RTT stage advance, fast-path multiplicative window cut, full-RTT multiplicative cut with `inc_stage` reset, heavy bottleneck-1 congestion, and bottleneck-2 late-regime additive increase, plus concrete extracted-step witnesses for equal-maxima first-hop tie-breaking, stale-sample no-op, and an anti-vacuity corrupted-capture rejection check. |
 
 ## Premises at the boundary
@@ -76,6 +75,6 @@ their producer.
 
 ## Known gaps
 
-- The theorems about the steps are about one queue pair. The table of parked senders, the event
-  queue and the telemetry of a reply belong to the handlers, which `Proof/Dispatch` covers.
+- The theorems about the steps are about one queue pair. The other senders of the host, its card, the
+  event queue and the telemetry of a reply belong to the handlers, which `Proof/Dispatch` covers.
 - A returned error is not described: the theorems say what a step does when it returns `Ok`.

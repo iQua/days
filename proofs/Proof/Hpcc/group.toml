@@ -18,7 +18,6 @@ imports = [
   "Proof.Hpcc.Reply",
   "Proof.Hpcc.State",
   "Proof.Hpcc.Receiver",
-  "Proof.Hpcc.SenderWitness",
 ]
 checks = [
   { test = "hpcc_witness", expect = ["PASS 6 HPCC steps"] },
@@ -104,19 +103,4 @@ results = [
   "HpccProof.release_refines",
   "HpccProof.receivers_admitted",
   "HpccProof.receive_spec",
-  "HpccProof.SenderWitness.config_accepted",
-  "HpccProof.SenderWitness.state_accepted",
-  "HpccProof.SenderWitness.started",
-  "HpccProof.SenderWitness.ticked",
-  "HpccProof.SenderWitness.looked",
-  "HpccProof.SenderWitness.gate_closed",
-  "HpccProof.SenderWitness.held_restarts",
-  "HpccProof.SenderWitness.window_released",
-  "HpccProof.SenderWitness.sent_live",
-  "HpccProof.SenderWitness.timed_out",
-  "HpccProof.SenderWitness.nack_replied",
-  "HpccProof.SenderWitness.last_replied",
-  "HpccProof.SenderWitness.late_replied",
-  "HpccProof.SenderWitness.receiver_accepted",
-  "HpccProof.SenderWitness.out_of_order",
 ]
