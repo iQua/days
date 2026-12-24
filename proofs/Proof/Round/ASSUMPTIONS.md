@@ -66,8 +66,8 @@ The main theorem joins these parts:
   steps and of the workers. In the round, the host draws the path choices of its first two packets and sends the first one to a switch port, and the worker of this port enters
   the packet with its path choice.
 
-There is no case with Swift. The premises about the serial run hold in `swift_run` ([StagesSwiftRun.lean](../Accept/StagesSwiftRun.lean)), and no run here meets them together with
-those about the workers.
+There is no case with Swift. `swift_run` ([StagesSwiftRun.lean](../Accept/StagesSwiftRun.lean)) meets the premises about the serial run except `full`: it ends before the stop of its
+image. No run here meets them together with those about the workers.
 
 ## Premises of the main theorem
 
