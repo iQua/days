@@ -14,6 +14,7 @@ namespace RoundProof
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor EventProof FelProof FelProof.Live DispatchProof LocalProof
 open DispatchProof.SwitchArm (packets)
+open DispatchProof.Completion (choiceOf)
 open StoreProof (storeView specOf)
 
 /-! ## Where the serial engine has a packet -/
@@ -185,6 +186,27 @@ inductive Turns (horizon : Nat) (pin : Nat → Prop) (n : Node) : Seat → List 
   | over {x} (late : ∀ e ∈ x.events, horizon ≤ e.key.timeNs) : Turns horizon pin n x [] x
   | turn {x a y fs hs z} (early : a.key.time_ns.val < horizon) (turn : Turn m S pin n a x y fs) (rest : Turns horizon pin n y hs z) :
       Turns horizon pin n x (fs ++ hs) z
+
+/-! ## The messages of a round -/
+
+/-- The path choice `c` enters the table of a worker. -/
+def Picks (l l' : State) (c : scalar.SprayPacketEntry) : Prop := ∃ sp, l' = { l with spray := sp } ∧ sp.isSome = l.spray.isSome ∧
+  (∀ r, sp = some r → StoreProof.StoreInv choiceOf r.packets) ∧ (∀ f, flowed sp f = flowed l.spray f) ∧
+  ∀ q, picked sp q = if q = c.payload.val ∧ l.spray.isSome then some c else picked l.spray q
+
+/-- These path choices enter, one after the other. -/
+inductive Chosen : List scalar.SprayPacketEntry → State → State → Prop
+  | nil (l) : Chosen [] l l
+  | cons {c cs l l₁ l'} (one : Picks l l₁ c) (rest : Chosen cs l₁ l') : Chosen (c :: cs) l l'
+
+/-- These messages enter, one after the other, each with its packet and its event. -/
+inductive Enters : List Mail → Seat → Seat → Prop
+  | nil (x) : Enters [] x x
+  | cons {f fs x l y} (one : Puts x.state l f.packet) (rest : Enters fs ⟨l, insertEvents [f.shown m] x.events⟩ y) : Enters (f :: fs) x y
+
+/-- **A worker merges the messages `fs` for one of its LPs**: first all path choices, in any order, and then the packets and events. -/
+def Merge (fs : List Mail) (x y : Seat) : Prop :=
+  ∃ cs l, cs.Perm (fs.filterMap Mail.choice) ∧ Chosen cs x.state l ∧ Enters m fs ⟨l, x.events⟩ y
 
 end
 
