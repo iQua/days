@@ -170,24 +170,20 @@ fn gather_lp<H: PendingHeap, M: TimerMap>(
     all: &mut GatheredLps,
     sprayed: &mut Vec<SprayRuntime>,
 ) -> Result<(), ExecutionError> {
-    let mut referenced = lp.pinned_packets;
+    let mut used = lp.pinned_packets;
     let mut pending = lp.futures.into_events();
-    refer_events(&pending, &mut referenced);
+    refer_events(&pending, &mut used);
     all.pending_events.append(&mut pending);
     let mut local = lp.transitions.finish_local();
     match &local.state {
         LocalNodeState::Host(state) => {
-            refer_port(state.queue.as_slices(), state.in_service, &mut referenced);
+            refer_port(state.queue.as_slices(), state.in_service, &mut used);
         }
-        LocalNodeState::Switch(state) => refer_ports(&state.queues, &mut referenced),
+        LocalNodeState::Switch(state) => refer_ports(&state.queues, &mut used),
     }
     install_state(local.node, local.state, all)?;
     add_summary_checked(&mut all.summary, local.summary, local.node.id)?;
-    install_residents(
-        &local.resident_packets,
-        &referenced,
-        &mut all.resident_packets,
-    );
+    install_residents(&local.resident_packets, &used, &mut all.resident_packets);
     install_flows(local.tcp_segments, &mut all.tcp_segment_ledger);
     install_observed(local.observed_packets, &mut all.observed_packets)?;
     all.departures.append(&mut local.departures);
