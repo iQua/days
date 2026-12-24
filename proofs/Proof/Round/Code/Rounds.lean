@@ -380,24 +380,24 @@ theorem no_owner {n : Usize} {s : cpu.OwnerSet} (run : cpu.OwnerSet.new n = ok s
 /-- **`send_batches` sends each batch with a message**, in the order of the owners, and leaves empty batches. -/
 theorem sent_batches {L : cpu.rounds.WorkerLinks T} {out said} (links : Links L out said) {n : U64} : ∀ {v v' : alloc.vec.Vec cpu.rounds.Batch} {k k' : cpu.rounds.Counters}
     {t t' : T} {s s' : cpu.OwnerSet} {o : Usize}, cpu.rounds.send_batches_loop L v k n t s o = ok (.Ok s', v', k', t') →
-    (∀ b ∈ v.val, b.envelopes.val = [] → sprayed b = [] ∧ telemetry b = []) →
     ∃ bs, out t' = out t ++ bs ∧ said t' = said t ∧ v'.val.length = v.val.length ∧ (bs.Pairwise fun a b => a.1.val < b.1.val) ∧
       (∀ b ∈ bs, o.val ≤ b.1.val ∧ ∃ b₀, v.val[b.1.val]? = some b₀ ∧ b₀.envelopes.val ≠ [] ∧ b.2 = { b₀ with round := n }) ∧
       (∀ (i : Usize) b, o.val ≤ i.val → v.val[i.val]? = some b → b.envelopes.val ≠ [] → ∃ e ∈ bs, e.1 = i) ∧ (∀ i, Has s' i ↔ Has s i ∨ ∃ b ∈ bs, b.1.val = i) ∧
-      (∀ i, i < o.val → v'.val[i]? = v.val[i]?) ∧ ∀ i b, o.val ≤ i → v'.val[i]? = some b → b.envelopes.val = [] ∧ sprayed b = [] ∧ telemetry b = [] := by
+      (∀ i, i < o.val → v'.val[i]? = v.val[i]?) ∧ ((∀ b ∈ v.val, b.envelopes.val = [] → sprayed b = [] ∧ telemetry b = []) →
+        ∀ i b, o.val ≤ i → v'.val[i]? = some b → b.envelopes.val = [] ∧ sprayed b = [] ∧ telemetry b = []) := by
   intro v v' k k' t t' s s' o
   generalize size : v.val.length - o.val = j
   induction j generalizing v k t s o with
   | zero =>
-    intro run calm
+    intro run
     rw [cpu.rounds.send_batches_loop.eq_def] at run
     dsimp only at run
     rw [ite_eq_right (by simp; omega)] at run
     cases same run
-    refine ⟨[], by simp, rfl, rfl, .nil, by simp, fun i b le get => ?_, by simp, fun _ _ => rfl, fun i b le get => ?_⟩ <;>
+    refine ⟨[], by simp, rfl, rfl, .nil, by simp, fun i b le get => ?_, by simp, fun _ _ => rfl, fun _ i b le get => ?_⟩ <;>
     · have := (List.getElem?_eq_some_iff.mp get).1; omega
   | succ j ih =>
-    intro run calm
+    intro run
     rw [cpu.rounds.send_batches_loop.eq_def] at run
     dsimp only at run
     rw [ite_eq_left (by simp; omega)] at run
@@ -412,9 +412,9 @@ theorem sent_batches {L : cpu.rounds.WorkerLinks T} {out said} (links : Links L 
       have is := of_decide_eq_true is
       obtain ⟨o', inc, run⟩ := bound run
       have inc := step_is inc
-      obtain ⟨bs, sent, say, len, order, each, every, owners, low, clear⟩ := ih (by omega) run calm
+      obtain ⟨bs, sent, say, len, order, each, every, owners, low, clear⟩ := ih (by omega) run
       refine ⟨bs, sent, say, len, order, fun e mem => ⟨by have := (each e mem).1; omega, (each e mem).2⟩, fun i b' le get some' => ?_, owners,
-        fun i lt => low i (by omega), fun i b' le get => ?_⟩
+        fun i lt => low i (by omega), fun calm i b' le get => ?_⟩
       · by_cases eq : i = o
         · subst eq; rw [here] at get; cases get; exact absurd is some'
         · exact every i b' (by have : i.val ≠ o.val := fun h => eq (UScalar.eq_of_val_eq h); omega) get some'
@@ -422,7 +422,7 @@ theorem sent_batches {L : cpu.rounds.WorkerLinks T} {out said} (links : Links L 
         · subst eq
           rw [low o.val (by omega), here] at get; cases get
           exact ⟨is, calm b (List.mem_of_getElem? here) is⟩
-        · exact clear i b' (by omega) get
+        · exact clear calm i b' (by omega) get
     · next some' =>
       have some' : b.envelopes.val ≠ [] := by simpa using some'
       obtain ⟨⟨b', back⟩, write, run⟩ := bound run
@@ -443,17 +443,12 @@ theorem sent_batches {L : cpu.rounds.WorkerLinks T} {out said} (links : Links L 
       obtain ⟨o', inc, run⟩ := bound run
       have inc := step_is inc
       have inside := (List.getElem?_eq_some_iff.mp here).1
-      obtain ⟨bs, sent, say, len, order, each, every, owners, low, clear⟩ := ih (by rw [alloc.vec.Vec.set_val_eq, List.length_set]; omega) run (by
-        intro e mem nil
-        rw [alloc.vec.Vec.set_val_eq] at mem
-        rcases List.mem_or_eq_of_mem_set mem with mem | rfl
-        · exact calm e mem nil
-        · exact ⟨rfl, rfl⟩)
+      obtain ⟨bs, sent, say, len, order, each, every, owners, low, clear⟩ := ih (by rw [alloc.vec.Vec.set_val_eq, List.length_set]; omega) run
       have other {i : Nat} {e : cpu.rounds.Batch} (lt : o.val < i) : (v.val.set o.val e)[i]? = v.val[i]? := List.getElem?_set_ne (by omega)
-      simp only [alloc.vec.Vec.set_val_eq] at each every low len
+      simp only [alloc.vec.Vec.set_val_eq] at each every low len clear
       refine ⟨(o, { b with round := n }) :: bs, by rw [sent, out₁]; simp, say.trans said₁, by rw [len, List.length_set],
         List.pairwise_cons.mpr ⟨fun e mem => by have := (each e mem).1; change o.val < e.1.val; omega, order⟩, fun e mem => ?_, fun i b' le get full => ?_, fun i => ?_,
-        fun i lt => ?_, fun i b' le get => ?_⟩
+        fun i lt => ?_, fun calm i b' le get => ?_⟩
       · rcases List.mem_cons.mp mem with rfl | mem
         · exact ⟨le_rfl, b, here, some', rfl⟩
         · obtain ⟨le, b₁, get, rest⟩ := each e mem
@@ -472,6 +467,9 @@ theorem sent_batches {L : cpu.rounds.WorkerLinks T} {out said} (links : Links L 
         · subst eq
           rw [low o.val (by omega), List.getElem?_set_self inside] at get
           cases get; exact ⟨rfl, rfl, rfl⟩
-        · exact clear i b' (by omega) get
+        · refine clear (fun e mem nil => ?_) i b' (by omega) get
+          rcases List.mem_or_eq_of_mem_set mem with mem | rfl
+          · exact calm e mem nil
+          · exact ⟨rfl, rfl⟩
 
 end RoundCode

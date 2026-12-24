@@ -288,8 +288,8 @@ def finish (L : cpu.rounds.WorkerLinks T) (state1 : cpu.rounds.Worker H M) (link
 def Clear (o : cpu.rounds.Outgoing) : Prop := ∀ b ∈ o.batches.val ++ o.spare.val, b.envelopes.val = [] ∧ sprayed b = [] ∧ telemetry b = []
 
 theorem finished {L : cpu.rounds.WorkerLinks T} {out said} (links : Links L out said) {t t' : T} {b : cpu.rounds.Batch} {n : U64}
-    (clear : Clear w.outgoing) (empty : sprayed b = [] ∧ telemetry b = []) (run : finish L w t b n = ok (.Ok (), w', t')) :
-    Clear w'.outgoing ∧ out t' = out t ∧ said t' = said t ∧ w'.merged.val = w.merged.val + 1 ∧ w'.outgoing.batches = w.outgoing.batches ∧
+    (run : finish L w t b n = ok (.Ok (), w', t')) :
+    (Clear w.outgoing → sprayed b = [] ∧ telemetry b = [] → Clear w'.outgoing) ∧ out t' = out t ∧ said t' = said t ∧ w'.merged.val = w.merged.val + 1 ∧ w'.outgoing.batches = w.outgoing.batches ∧
       w' = { w with outgoing := w'.outgoing, counters := w'.counters, merged := w'.merged } := by
   obtain ⟨⟨b₁, t₁⟩, back, run⟩ := bound run
   dsimp only at run
@@ -302,7 +302,7 @@ theorem finished {L : cpu.rounds.WorkerLinks T} {out said} (links : Links L out 
   obtain ⟨nil, side, out₁, said₁⟩ := links.emptied back
   obtain ⟨out₂, said₂⟩ := links.now now
   obtain ⟨batches, spare⟩ := keep_is keep
-  have clear' : Clear o := fun e mem => by
+  have clear' (clear : Clear w.outgoing) (empty : sprayed b = [] ∧ telemetry b = []) : Clear o := fun e mem => by
     rw [batches] at mem
     rcases spare with is | is <;> rw [is] at mem
     · exact clear e mem
@@ -358,8 +358,8 @@ theorem merge_batch : MergeBatch (T := T) c p S := by
     obtain ⟨z, Z, kin₂, enters, every⟩ := merged_envelopes push Y (by simpa [alloc.vec.Vec.deref] using envelopes) envs
     have kin' := kin.trans kin₂
     have eq := kin'.1
-    obtain ⟨clear', out₂, said₂, more, batches, is⟩ := finished links (by rw [eq]; exact clear) empty fin
-    refine ⟨z, fun lp mem => ?_, holds_iff.mpr ⟨?_, ?_, clear'⟩, out₂.trans out₁, said₂.trans said₁, fun f mem => ?_, ⟨?_, ?_, ?_, ?_⟩, ?_, ?_, ?_, ?_⟩
+    obtain ⟨clear', out₂, said₂, more, batches, is⟩ := finished links fin
+    refine ⟨z, fun lp mem => ?_, holds_iff.mpr ⟨?_, ?_, clear' (by rw [eq]; exact clear) empty⟩, out₂.trans out₁, said₂.trans said₁, fun f mem => ?_, ⟨?_, ?_, ?_, ?_⟩, ?_, ?_, ?_, ?_⟩
     · have mem : lp.node ∈ nodes w := List.mem_map_of_mem mem
       obtain ⟨events, chosen⟩ := chosen _ mem
       refine ⟨_, _, ?_, chosen, ?_⟩

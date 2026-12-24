@@ -92,7 +92,7 @@ theorem run_round : RunRound (T := T) c p S := by
     rw [w₂is] at mem
     obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp mem
     exact (carries_nil (F.carries i b at') nil).2
-  obtain ⟨bs, out₄, said₄, len₂, order, each, every, has, _, clean⟩ := sent_batches links loop calm
+  obtain ⟨bs, out₄, said₄, len₂, order, each, every, has, _, clean⟩ := sent_batches links loop
   obtain ⟨⟨ended, t₆⟩, now', run⟩ := bound run
   obtain ⟨out₅, said₅⟩ := links.now now'
   dsimp only at run
@@ -157,7 +157,7 @@ theorem run_round : RunRound (T := T) c p S := by
   · intro b mem
     rcases List.mem_append.mp mem with mem | mem
     · obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp mem
-      exact clean i b (Nat.zero_le _) at'
+      exact clean calm i b (Nat.zero_le _) at'
     · change b ∈ w₂.outgoing.spare.val at mem
       rw [batches] at mem; exact F.spare b mem
   · rw [out₆, out₅, out₄, out₃, out₂, out₁]
