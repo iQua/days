@@ -1554,10 +1554,21 @@ fn disabled_priority_waiting_bytes_remain_zero_in_a_checkpoint() {
             kind: EventKind::TxComplete,
             payload: DATA_0,
         },
+        Event {
+            key: EventKey {
+                time_ns: 100,
+                phase: event_phase(EventKind::RemoteArrival),
+                origin_node: DOWNSTREAM,
+                origin_seq: 1,
+            },
+            target: SINK,
+            kind: EventKind::RemoteArrival,
+            payload: DATA_0,
+        },
     ]);
     image.initial_events.sort_unstable_by_key(|event| event.key);
     image.switch_states[0].next_origin_seq = 1;
-    image.switch_states[1].next_origin_seq = 1;
+    image.switch_states[1].next_origin_seq = 2;
 
     validate(&image, Backend::Scalar).expect("pre-checkpoint image must validate");
     let result = run_scalar_with_observations(&image, None, ObservationMode::Full)

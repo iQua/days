@@ -537,17 +537,6 @@ struct WorkerShard<'image> {
     lps: Vec<CpuLp<'image>>,
 }
 
-impl<'image> WorkerShard<'image> {
-    fn new(worker: usize, lps: Vec<CpuLp<'image>>) -> Self {
-        Self {
-            worker,
-            hpcc_enabled: lps.first().is_some_and(|lp| lp.transitions.has_hpcc()),
-            has_spray: lps.first().is_some_and(|lp| lp.transitions.has_spray()),
-            lps,
-        }
-    }
-}
-
 struct StaticPlacement {
     owner_workers: Vec<usize>,
     owner_slots: Vec<usize>,
@@ -626,10 +615,18 @@ fn place_static_ownership<'image>(
     lps.shrink_to_fit();
     let owned = start::deal(lps, loads.as_deref(), config.workers);
     let placement = start::locate(&owned, lp_count, foreign_owner)?;
+    // The same for all workers, also for one without processes.
+    let hpcc_enabled = crate::scalar::image_has_hpcc(image);
+    let has_spray = image.spray.is_some();
     let shards = owned
         .into_iter()
         .enumerate()
-        .map(|(worker, lps)| WorkerShard::new(worker, lps))
+        .map(|(worker, lps)| WorkerShard {
+            worker,
+            hpcc_enabled,
+            has_spray,
+            lps,
+        })
         .collect();
     Ok((shards, placement))
 }

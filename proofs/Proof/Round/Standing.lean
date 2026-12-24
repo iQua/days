@@ -4,8 +4,8 @@ import Proof.Local.SwiftCall
 /-! # Each handler does the same at the worker
 
 `Shipped.agree`: on a step of the shipped serial run, the call of the worker does what the serial call does, for each of the nine handlers. So the premises
-of step 3 (`Proof/Local`) hold there. This file is about runs without HPCC and Swift. One premise is open: `Pinned`, a
-fact about the start of the workers. -/
+of step 3 (`Proof/Local`) hold there. This file is about runs without HPCC and Swift; [Swifts.lean](Swifts.lean) and [Hpccs.lean](Hpccs.lean) are about the
+others. One premise is open: `Pinned`, a fact about the start of the workers. -/
 
 namespace RoundProof
 
@@ -413,7 +413,7 @@ theorem Shipped.usual (E : Shipped r t SWIFT) (T : Taken r SWIFT s before b f) (
 
 /-- **Each handler does the same at the worker**, in a run without HPCC and Swift. -/
 theorem Shipped.agree_plain (E : Shipped r t false) (off : r.HPCC = false) (pinned : Pinned r pin) :
-    Agree r.c.marks r.SPRAY false (Left r) pin (Stands r false) := by
+    AgreeOff r.c.marks r.SPRAY false (Left r) pin (Stands r false) := by
   intro n s l l' cs P form stands owner idle keeps call call'
   obtain ⟨before, b, f, T⟩ := stands
   have on := E.sprayer T

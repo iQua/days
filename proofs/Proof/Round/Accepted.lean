@@ -23,7 +23,7 @@ theorem accepted_shipped (a : Accepted HPCC SPRAY SWIFT im last')
     (start : Start.Starts im mode x) {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
     (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) (tables : Tables' last' t)
     (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT)
-    (fallback : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind) {q last : Queue HeapT M} {y : Y} {final : Start.State}
+    {q last : Queue HeapT M} {y : Y} {final : Start.State}
     (startup : Startup c (Start.first HPCC SPRAY c d sides im x log).setting.image q)
     (calls : DispatchProof.Calls c d q x y (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final)
     (memory : ∀ visit ∈ log, StorageOK c visit) :
@@ -33,7 +33,7 @@ theorem accepted_shipped (a : Accepted HPCC SPRAY SWIFT im last')
     rcases tables.owners with ⟨plain, eq⟩ | ⟨plain, eq⟩ <;> rw [eq]
     · exact a.watching.1 plain
     · exact a.watching.2 plain
-  exact shipped_run a.premises.1 start o ops tables.used a.walks watching tables.channels (tables.marked ▸ a.premises.2) fallback startup calls memory
+  exact shipped_run a.premises.1 start o ops tables.used a.walks watching tables.channels (tables.marked ▸ a.premises.2) startup calls memory
 
 omit [Ord M] in
 /-- The least delay that the code computes from the channels of the image is the one of the model. -/
@@ -82,7 +82,7 @@ theorem evaluated (k : Checks im last) (a : Accepted HPCC false SWIFT im last) {
   have startup := started_up (HPCC := HPCC) (SPRAY := false) (SWIFT := SWIFT) (horizon := horizon) (log := log) start load
   obtain ⟨calls, memory⟩ := run (marking (HPCC := HPCC) im x log)
   let _ : Ord L := ⟨fun _ _ => .eq⟩
-  obtain ⟨before, init, point, shipped⟩ := accepted_shipped a start (k.driven a) (k.agree a) rfl (k.fallback (HPCC := HPCC) (SPRAY := false) (SWIFT := SWIFT) (horizon := horizon) (x := x) (log := log)) startup calls memory
+  obtain ⟨before, init, point, shipped⟩ := accepted_shipped a start (k.driven a) (k.agree a) rfl startup calls memory
   exact ⟨start, _, before, init, point, shipped⟩
 
 end

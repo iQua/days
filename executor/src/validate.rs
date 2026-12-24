@@ -7455,11 +7455,9 @@ fn validate_initial_payload_positions(
     credit: &CreditValidation<'_>,
 ) -> Result<(), ValidationError> {
     use placement::PositionRefusal;
-    placement::positions(
-        &image.initial_events,
-        |payload| packet(image, payload).is_some_and(|p| matches!(p.kind, PacketKind::TcpData(_))),
-        |completion, arrival| same_transmission_siblings(image, completion, arrival),
-    )
+    placement::positions(&image.initial_events, |completion, arrival| {
+        same_transmission_siblings(image, completion, arrival)
+    })
     .map_err(|refusal| {
         ValidationError::new(match refusal {
             PositionRefusal::Ready(index) => format!(
@@ -7480,8 +7478,8 @@ fn validate_initial_payload_positions(
             PositionRefusal::Pacer(payload) => {
                 format!("PacingTimer payload {payload:?} also has a live packet placement")
             }
-            PositionRefusal::Segment(payload) => {
-                format!("payload {payload:?} TCP data completion has no RemoteArrival")
+            PositionRefusal::Lone(payload) => {
+                format!("payload {payload:?} completion has no RemoteArrival")
             }
         })
     })

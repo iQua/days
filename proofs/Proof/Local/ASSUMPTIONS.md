@@ -71,7 +71,8 @@ At the barrier each worker installs the records that it got. [Manifest.lean](Man
 record adds its message (`Manifest.mails`). `Part.receives` is one installation: the state of this worker is then its part of the serial state without the records of the other
 messages, and so are the states of the other workers. The messages may come in any order. When none is left, each state is its part of `g` itself (`Manifest.over`).
 These theorems speak of `install_hpcc_int_at`, which the loop of a worker calls for each message. That it does so for each message, and that no message is lost, belongs to the theorem about rounds.
-[HpccCase.lean](HpccCase.lean) has a switch where a packet starts while the record of an earlier one is on its way, and the barrier at the next switch. No other call with HPCC is evaluated.
+[HpccCase.lean](HpccCase.lean) has a switch where a packet starts while the record of an earlier one is on its way, and the barrier at the next switch. The case `hpcc_multicore` of [Round](../Round/ASSUMPTIONS.md) evaluates
+a whole run with HPCC.
 
 ## Limits of the statements
 

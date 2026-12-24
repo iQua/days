@@ -28,7 +28,7 @@ mutate loader-waits executor/src/cpu/start.rs Setup.Hold.hold_run \
   'Use::Waits => found.waits = true,' \
   'Use::Waits => found.in_service = true,' ''
 # Only a retransmission timeout names no packet.
-mutate loader-timeouts executor/src/cpu/start.rs Setup.Events.not_timeout \
+mutate loader-timeouts executor/src/cpu/start.rs Setup.Events.share_events_loop \
   'if pending.kind != EventKind::RetransmissionTimeout {' \
   'if pending.kind != EventKind::PacingTimer {' ''
 # The result of the run counts the packets of each switch port, not only those of the hosts.

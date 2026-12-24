@@ -201,8 +201,8 @@ pub(super) enum PositionRefusal {
     /// Two events that place the packet at different points of its route.
     Incompatible(PayloadId, usize, usize),
     Pacer(PayloadId),
-    /// A TCP segment whose completion has no arrival.
-    Segment(PayloadId),
+    /// A completion without the arrival of the packet.
+    Lone(PayloadId),
 }
 
 fn first(slot: &mut Option<usize>, index: usize) {
@@ -271,13 +271,11 @@ fn apart(
     Ok(())
 }
 
-/// `segment` tells TCP data, and `siblings` whether a completion and an arrival are of one
-/// transmission.
+/// `siblings` tells whether a completion and an arrival are of one transmission.
 fn compatible(
     events: &[Event],
     payload: PayloadId,
     named: Named,
-    segment: &impl Fn(PayloadId) -> bool,
     siblings: &impl Fn(Event, Event) -> bool,
 ) -> Result<(), PositionRefusal> {
     apart(payload, named.input, named.other)?;
@@ -291,9 +289,8 @@ fn compatible(
     apart(payload, named.completion, named.second_completion)?;
     apart(payload, named.arrival, named.second_arrival)?;
     match (named.completion, named.arrival) {
-        // TCP sends always emit both siblings. Without the arrival there
-        // is no delivery to retire the wire copy (including its CE mark).
-        (Some(_), None) if segment(payload) => Err(PositionRefusal::Segment(payload)),
+        // The start of a transmission always makes both events, and the completion is due first.
+        (Some(_), None) => Err(PositionRefusal::Lone(payload)),
         (Some(completion), Some(arrival)) if !siblings(events[completion], events[arrival]) => {
             Err(PositionRefusal::Incompatible(payload, completion, arrival))
         }
@@ -305,13 +302,12 @@ fn compatible(
 #[allow(clippy::while_let_on_iterator)] // The proofs do not extract a `for` loop over a map.
 pub(super) fn positions(
     events: &[Event],
-    segment: impl Fn(PayloadId) -> bool,
     siblings: impl Fn(Event, Event) -> bool,
 ) -> Result<(), PositionRefusal> {
     let packets = by_packet(events)?;
     let mut rest = packets.range(PayloadId(0)..);
     while let Some((payload, named)) = rest.next() {
-        compatible(events, *payload, *named, &segment, &siblings)?;
+        compatible(events, *payload, *named, &siblings)?;
     }
     Ok(())
 }
