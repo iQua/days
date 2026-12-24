@@ -1,4 +1,4 @@
-import Proof.Dispatch.SelectiveArrival
+import Proof.Dispatch.SelectiveFeedback
 import Proof.Dispatch.SelectiveData
 import Proof.Dispatch.ReceiverLaws
 import Proof.Selective.Receiver
