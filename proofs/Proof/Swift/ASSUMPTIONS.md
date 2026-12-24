@@ -8,7 +8,7 @@ inverted-denominator discrepancy). The unit is the shipped Swift protocol
 module ([swift.rs](../../../executor/src/swift.rs)) and its validator
 ([validate/swift.rs](../../../executor/src/validate/swift.rs)), extracted
 directly from `days-executor` through Charon and Aeneas with no external
-stubs. [Registration](group.toml) lists the 70 audited theorems.
+stubs. [Registration](group.toml) lists all audited results.
 
 ## What the caller supplies
 
