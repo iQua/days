@@ -3,14 +3,13 @@ use days_executor::partition::{PartitionPolicy, PartitionedConfig};
 use days_executor::viz::{self, Record, VizObserver};
 
 fn final_tick() -> SimulationImage {
-    // A 1 ns link send requires a service horizon beyond stop_time_ns, limiting it to u64::MAX - 1.
     let mut refused = image(u64::MAX, u64::MAX - 1, 1);
     add_sink_owned_egress(&mut refused);
     assert!(
         validate(&refused, Backend::Scalar)
             .unwrap_err()
             .to_string()
-            .contains("service and timer horizon")
+            .contains("must be less than the largest 64-bit time")
     );
     let mut model = image(u64::MAX - 1, u64::MAX - 2, 1);
     add_sink_owned_egress(&mut model);
@@ -20,88 +19,77 @@ fn final_tick() -> SimulationImage {
 }
 
 fn last_tick_arrival() -> SimulationImage {
-    // A packet whose only placement is its destination arrival has zero remaining service bound,
-    // so stop_time_ns = u64::MAX is admissible and exercises h = 2^64.
+    // A packet whose only placement is its destination arrival needs no service after the stop.
     let mut model = in_flight_image(0);
-    model.stop_time_ns = u64::MAX;
+    model.stop_time_ns = u64::MAX - 1;
     model.host_states[0].in_service = None;
     model.host_states[0].departed_packets = 1;
     model
         .initial_events
         .retain(|event| event.kind == EventKind::RemoteArrival);
-    model.initial_events[0].key.time_ns = u64::MAX;
+    model.initial_events[0].key.time_ns = model.stop_time_ns;
     validate(&model, Backend::Scalar).unwrap();
     validate(&model, Backend::Cpu { workers: 2 }).unwrap();
     model
 }
 
 #[test]
-fn observed_cpu_modes_include_the_last_tick_and_keep_totals() {
+fn observed_cpu_runs_include_the_last_tick_and_keep_totals() {
     let model = final_tick();
     let oracle = days_executor::run_scalar(&model, None).unwrap();
     let arrival = last_tick_arrival();
     let arrival_oracle = days_executor::run_scalar(&arrival, None).unwrap();
-    for (granularity, straggler_threshold_events) in [
-        (ChunkGranularity::Static, None),
-        (ChunkGranularity::Static, Some(0)),
-        (ChunkGranularity::Fixed(1), None),
-    ] {
-        let config = CpuConfig {
-            workers: 2,
-            granularity,
-            straggler_threshold_events,
-            ..Default::default()
-        };
-        let (tap, mut rx) = VizObserver::channel(vec![], 4);
-        let mut tap = tap.with_host_headroom(1 << 20);
-        let run = viz::run_cpu(&model, None, config, Some(&mut tap)).unwrap();
-        assert_eq!(run.result, oracle);
-        assert_eq!(run.totals.rounds, 2);
-        tap.confirm(&run.result);
-        assert!(matches!(rx.try_recv(), Some(Record::Start { attempt: 0 })));
-        let Some(Record::Round(first)) = rx.try_recv() else {
-            panic!("missing first round")
-        };
-        assert_eq!(
-            (first.f, first.h, first.events, first.messages),
-            (u64::MAX - 2, u128::from(u64::MAX - 1), 2, 1)
-        );
-        assert_eq!((first.rows[0].busy, first.rows[0].wait), (1, 0));
-        assert!(first.last_drain <= first.completed);
-        let Some(Record::Round(last)) = rx.try_recv() else {
-            panic!("missing final round")
-        };
-        assert_eq!(
-            (last.f, last.h, last.events, last.messages),
-            (u64::MAX - 1, u128::from(u64::MAX), 2, 0)
-        );
-        assert!(last.rows.iter().all(|row| *row == viz::Sample::default()));
-        let expected = last.digest;
-        assert!(
-            matches!(rx.try_recv(),Some(Record::End{rounds:2,digest,..}) if *digest == expected)
-        );
-        assert!(rx.try_recv().is_none());
+    let config = CpuConfig {
+        workers: 2,
+        ..Default::default()
+    };
+    let (tap, mut rx) = VizObserver::channel(vec![], 4);
+    let mut tap = tap.with_host_headroom(1 << 20);
+    let run = viz::run_cpu(&model, None, config, Some(&mut tap)).unwrap();
+    assert_eq!(run.result, oracle);
+    assert_eq!(run.totals.rounds, 2);
+    tap.confirm(&run.result);
+    assert!(matches!(rx.try_recv(), Some(Record::Start { attempt: 0 })));
+    let Some(Record::Round(first)) = rx.try_recv() else {
+        panic!("missing first round")
+    };
+    assert_eq!(
+        (first.f, first.h, first.events, first.messages),
+        (u64::MAX - 2, u128::from(u64::MAX - 1), 2, 1)
+    );
+    assert_eq!((first.rows[0].busy, first.rows[0].wait), (1, 0));
+    assert!(first.last_drain <= first.completed);
+    let Some(Record::Round(last)) = rx.try_recv() else {
+        panic!("missing final round")
+    };
+    assert_eq!(
+        (last.f, last.h, last.events, last.messages),
+        (u64::MAX - 1, u128::from(u64::MAX), 2, 0)
+    );
+    assert!(last.rows.iter().all(|row| *row == viz::Sample::default()));
+    let expected = last.digest;
+    assert!(matches!(rx.try_recv(),Some(Record::End{rounds:2,digest,..}) if *digest == expected));
+    assert!(rx.try_recv().is_none());
 
-        let (tap, mut rx) = VizObserver::channel(vec![], 4);
-        let mut tap = tap.with_host_headroom(1 << 20);
-        let run = viz::run_cpu(&arrival, None, config, Some(&mut tap)).unwrap();
-        assert_eq!(run.result, arrival_oracle);
-        assert_eq!(run.totals.rounds, 1);
-        tap.confirm(&run.result);
-        assert!(matches!(rx.try_recv(), Some(Record::Start { attempt: 0 })));
-        let Some(Record::Round(last)) = rx.try_recv() else {
-            panic!("missing u64::MAX arrival round")
-        };
-        assert_eq!(
-            (last.f, last.h, last.events, last.messages),
-            (u64::MAX, 1 << 64, 1, 0)
-        );
-        let expected = last.digest;
-        assert!(
-            matches!(rx.try_recv(), Some(Record::End { rounds: 1, digest, .. }) if *digest == expected)
-        );
-        assert!(rx.try_recv().is_none());
-    }
+    let (tap, mut rx) = VizObserver::channel(vec![], 4);
+    let mut tap = tap.with_host_headroom(1 << 20);
+    let run = viz::run_cpu(&arrival, None, config, Some(&mut tap)).unwrap();
+    assert_eq!(run.result, arrival_oracle);
+    assert_eq!(run.totals.rounds, 1);
+    tap.confirm(&run.result);
+    assert!(matches!(rx.try_recv(), Some(Record::Start { attempt: 0 })));
+    let Some(Record::Round(last)) = rx.try_recv() else {
+        panic!("missing arrival round")
+    };
+    assert_eq!(
+        (last.f, last.h, last.events, last.messages),
+        (u64::MAX - 1, u128::from(u64::MAX), 1, 0)
+    );
+    let expected = last.digest;
+    assert!(
+        matches!(rx.try_recv(), Some(Record::End { rounds: 1, digest, .. }) if *digest == expected)
+    );
+    assert!(rx.try_recv().is_none());
 }
 
 #[test]
@@ -150,9 +138,9 @@ fn partition_roots_and_real_maximum_send_survive_the_boundary() {
     );
     assert!(matches!(rx.try_recv(), Some(Record::Start { .. })));
     let Some(Record::Round(last)) = rx.try_recv() else {
-        panic!("missing u64::MAX partitioned arrival round")
+        panic!("missing partitioned arrival round")
     };
-    assert_eq!((last.f, last.h), (u64::MAX, 1 << 64));
+    assert_eq!((last.f, last.h), (u64::MAX - 1, u128::from(u64::MAX)));
     assert!(matches!(rx.try_recv(), Some(Record::End { rounds: 1, .. })));
 }
 
@@ -540,40 +528,32 @@ fn windows_do_not_publish_one_page_per_round() {
     let mut model = direct_packets(1, 201);
     add_sink_owned_egress(&mut model);
     let oracle = days_executor::run_scalar(&model, None).unwrap();
-    for (granularity, straggler_threshold_events) in [
-        (ChunkGranularity::Static, None),
-        (ChunkGranularity::Static, Some(0)),
-        (ChunkGranularity::Fixed(1), None),
-    ] {
-        let config = CpuConfig {
-            workers: 2,
-            granularity,
-            straggler_threshold_events,
-            ..Default::default()
-        };
-        let (tap, mut rx) = VizObserver::with_slots(vec![], 1);
-        let mut tap = tap.with_host_headroom(1 << 20).with_windows();
-        let run = viz::run_cpu(&model, None, config, Some(&mut tap)).unwrap();
-        assert_eq!(run.result, oracle);
-        tap.confirm(&run.result);
-        assert!(matches!(rx.try_recv(), Some(Record::Start { .. })));
-        let Some(Record::Window(a)) = rx.try_recv() else {
-            panic!("missing first sample")
-        };
-        assert_eq!((a.first, a.next), (0, 1));
-        let bytes = a.rows[0].completed_bytes;
-        let Some(Record::Window(b)) = rx.try_recv() else {
-            panic!("missing Finish")
-        };
-        assert_eq!((b.first, b.next), (1, run.totals.rounds));
-        assert_eq!(
-            bytes + b.rows[0].completed_bytes,
-            oracle.summary.departed_bytes
-        );
-        let expected = b.digest;
-        assert!(
-            matches!(rx.try_recv(),Some(Record::End{rounds,digest,..}) if *digest == expected && *rounds == run.totals.rounds)
-        );
-        assert!(rx.try_recv().is_none() && rx.is_closed());
-    }
+    let config = CpuConfig {
+        workers: 2,
+        ..Default::default()
+    };
+    let (tap, mut rx) = VizObserver::with_slots(vec![], 1);
+    let mut tap = tap.with_host_headroom(1 << 20).with_windows();
+    let run = viz::run_cpu(&model, None, config, Some(&mut tap)).unwrap();
+    assert_eq!(run.result, oracle);
+    tap.confirm(&run.result);
+    assert!(matches!(rx.try_recv(), Some(Record::Start { .. })));
+    let Some(Record::Window(a)) = rx.try_recv() else {
+        panic!("missing first sample")
+    };
+    assert_eq!((a.first, a.next), (0, 1));
+    let bytes = a.rows[0].completed_bytes;
+    let Some(Record::Window(b)) = rx.try_recv() else {
+        panic!("missing Finish")
+    };
+    assert_eq!((b.first, b.next), (1, run.totals.rounds));
+    assert_eq!(
+        bytes + b.rows[0].completed_bytes,
+        oracle.summary.departed_bytes
+    );
+    let expected = b.digest;
+    assert!(
+        matches!(rx.try_recv(),Some(Record::End{rounds,digest,..}) if *digest == expected && *rounds == run.totals.rounds)
+    );
+    assert!(rx.try_recv().is_none() && rx.is_closed());
 }

@@ -34,10 +34,12 @@ theorem Paused.either (p : Paused im) : Creditless im ∨ Pauseless im :=
 /-- `spray::plan` accepted the spray plan, if the image has one. -/
 def Planned (im : Image) : Prop := ∀ plan, im.spray = some plan → validate.spray.plan im plan = ok (.Ok ())
 
-/-- **An accepted spray plan** is in an image without Swift and without HPCC, with a valid configuration and a size that the tables hold. -/
+/-- **An accepted spray plan** is in an image without Swift and without HPCC, with a valid configuration, a size that the tables hold, a valid shape
+    and an entry for each host. -/
 theorem plan_checked {plan : spray.SprayImage} (run : validate.spray.plan im plan = ok (.Ok ())) :
     scalar.image_has_swift im = ok false ∧ scalar.image_has_hpcc im = ok false ∧ spray.config_valid plan.config = ok true ∧
-      validate.spray.plan_fits plan.fabric.param_b plan.packet_choices.len = ok true := by
+      validate.spray.plan_fits plan.fabric.param_b plan.packet_choices.len = ok true ∧ spray.fabric_shape_valid plan.fabric = ok true ∧
+      plan.fabric.host_switch.val.length = im.host_states.val.length := by
   unfold validate.spray.plan at run
   obtain ⟨swift, one, run⟩ := bound run
   cases swift with
@@ -51,10 +53,17 @@ theorem plan_checked {plan : spray.SprayImage} (run : validate.spray.plan im pla
   cases valid with
   | false => simp at run
   | true =>
-  obtain ⟨fits, four, _⟩ := bound run
+  obtain ⟨fits, four, run⟩ := bound run
   cases fits with
   | false => simp_all
-  | true => exact ⟨one, two, three, four⟩
+  | true =>
+  obtain ⟨shape, five, run⟩ := bound run
+  cases shape with
+  | false => simp at run
+  | true =>
+  refine ⟨one, two, three, four, five, ?_⟩
+  by_contra other
+  simp [UScalar.neq_to_neq_val, other] at run
 
 /-- For the images of this folder, whose fabrics have up to four links in a row. -/
 theorem four_fit : ¬Usize.max < 4 := by
@@ -64,8 +73,9 @@ theorem four_fit : ¬Usize.max < 4 := by
 
 theorem plan_accepted_of {plan : spray.SprayImage} (swift : scalar.image_has_swift im = ok false) (hpcc : scalar.image_has_hpcc im = ok false)
     (valid : spray.config_valid plan.config = ok true) (fits : validate.spray.plan_fits plan.fabric.param_b plan.packet_choices.len = ok true)
-    (shape : spray.fabric_shape_valid plan.fabric = ok true) : validate.spray.plan im plan = ok (.Ok ()) := by
-  simp [validate.spray.plan, swift, hpcc, valid, fits, shape]
+    (shape : spray.fabric_shape_valid plan.fabric = ok true) (size : plan.fabric.host_switch.len = im.host_states.len) :
+    validate.spray.plan im plan = ok (.Ok ()) := by
+  simp [validate.spray.plan, swift, hpcc, valid, fits, shape, size]
 
 /-- **An image that `hpcc::alone` accepted** has no selective recovery and no Swift, if it has HPCC. -/
 theorem alone_checked {used : Bool} (run : validate.hpcc.alone im = ok (.Ok used)) (on : scalar.image_has_hpcc im = ok true) :
@@ -83,16 +93,27 @@ theorem alone_checked {used : Bool} (run : validate.hpcc.alone im = ok (.Ok used
 
 /-! ## Packets -/
 
-/-- **The packet of each pending pacing timer passed `senders::tick`.** -/
+/-- **The packet of each pending pacing timer passed `senders::tick`, and with its flow and the host of the event `senders::ticks_at`.** -/
 def Ticked (im : Image) : Prop :=
-  ∀ e ∈ im.initial_events.val, e.kind = .PacingTimer → ∃ q ∈ im.initial_packets.val, q.id = e.payload ∧ validate.senders.tick q = ok true
+  ∀ e ∈ im.initial_events.val, e.kind = .PacingTimer → ∃ q ∈ im.initial_packets.val, q.id = e.payload ∧ validate.senders.tick q = ok true ∧
+    ∃ f ∈ im.flows.val, f.id = q.flow ∧ validate.senders.ticks_at f q e.target = ok true
 
 theorem Ticked.claims (t : Ticked im) : Claims im := by
   intro e mem kind
-  obtain ⟨q, mq, id, run⟩ := t e mem kind
+  obtain ⟨q, mq, id, run, -⟩ := t e mem kind
   refine ⟨q, mq, id, ?_⟩
   unfold validate.senders.tick at run
   cases k : q.kind <;> cases mark : q.ecn_marked <;> simp_all [kindOf, image.PacketKind.is_timer_token]
+
+/-- **A pending pacing timer fires at the host that owns it**: the drain timer of a Swift receiver at the target of its flow, each other one at the
+source. -/
+theorem Ticked.owner (t : Ticked im) (unique : (im.initial_packets.val.map (·.id.val)).Nodup) :
+    ∀ e ∈ im.initial_events.val, e.kind = .PacingTimer → ∀ q ∈ im.initial_packets.val, q.id = e.payload →
+      ∃ f ∈ im.flows.val, f.id = q.flow ∧ e.target = match q.kind with | .SwiftDrainTimer => f.target | _ => f.source := by
+  intro e mem kind d md id
+  obtain ⟨q, mq, same', _, f, mf, flow, run⟩ := t e mem kind
+  obtain rfl := List.inj_on_of_nodup_map unique md mq (by rw [id, same'])
+  exact ⟨f, mf, flow, Check.ticks_at run⟩
 
 /-- **`reserve::issued` accepted each packet at the LP that made it.** -/
 def Allocated (im : Image) : Prop :=
@@ -141,35 +162,6 @@ theorem inputs_data (lanes : Lanes im) (unique : (im.initial_packets.val.map (·
   | true => cases k : d.kind <;> simp_all [kindOf, image.PacketKind.is_data, HostArm.forward]
 
 /-! ## Swift -/
-
-/-- **`senders::hears` accepted each Swift receiver at the host that has it.** -/
-def Hears (im : Image) : Prop :=
-  ∀ d ∈ im.nodes.val, d.kind = .Host → ∀ s, im.host_states.val[d.state_slot.val]? = some s → ∀ r ∈ (receiversOf s).swift,
-    validate.senders.hears im.flows.deref d.id r.flow = ok true
-
-/-- **No host sends a flow that it receives.** -/
-theorem Hears.sided (h : Hears im) (hosts : Slots.Exact .Host im.nodes.val im.host_states.val.length) (sends : Sends im) :
-    HostArm.OneSided im := by
-  intro s mem r mr g mg flow
-  obtain ⟨i, here⟩ := List.getElem?_of_mem mem
-  obtain ⟨m, at'⟩ := List.getElem?_of_mem mg
-  obtain ⟨d, md, kind, slot, f, source, _, there, _⟩ := Senders.placed hosts sends here at'
-  have run := h d md kind s (slot ▸ here) r mr
-  unfold validate.senders.hears at run
-  simp only [lift, bind_ok, ← flow] at run
-  split at run
-  · simp at run
-  obtain ⟨g', read, run⟩ := bound run
-  have at' := slice_at read
-  have : g' = f := Option.some.inj ((show im.flows.val[_]? = some g' by simpa using at').symm.trans there)
-  subst this
-  obtain ⟨_, _, run⟩ := bound run
-  split at run
-  · simp at run
-  obtain ⟨_, _, run⟩ := bound run
-  split at run
-  · simp [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default, event.NodeId.Insts.CoreCmpPartialEqNodeId.eq, source] at run
-  · simp at run
 
 /-- **The packet of each drain timer is in the image** (`validate_receiver_drain`). -/
 theorem drained_of (vetted : OnSpec.Vetted im) : Drained im := by

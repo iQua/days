@@ -360,7 +360,7 @@ pub(crate) mod tests {
                 .departure_time_ns = stop - lead_ns;
             image
         };
-        let error = crate::validate(&build(u64::MAX), backend).unwrap_err();
+        let error = crate::validate(&build(u64::MAX - 1), backend).unwrap_err();
         assert!(
             error.to_string().contains("service and timer horizon"),
             "{error}"
@@ -371,7 +371,7 @@ pub(crate) mod tests {
     }
 
     /// A terminal reply has no outstanding service. Translate its checkpoint
-    /// to MAX while preserving the lane delay and the completed stage times.
+    /// to the largest stop time while preserving the lane delay and the completed stage times.
     pub(crate) fn terminal_reply_at_max() -> crate::SimulationImage {
         let mut image = late_request_reply(crate::Backend::Scalar, REQUEST_REPLY_NS);
         let prefix = crate::run_scalar(&image, Some(image.stop_time_ns)).unwrap();
@@ -381,15 +381,16 @@ pub(crate) mod tests {
         image.initial_events = prefix.pending_events;
         assert_eq!(image.initial_events.len(), 1);
         assert_eq!(image.initial_events[0].key.time_ns, image.stop_time_ns);
-        image.stop_time_ns = u64::MAX;
-        image.initial_events[0].key.time_ns = u64::MAX;
+        let shift_ns = u64::MAX - 1 - image.stop_time_ns;
+        image.stop_time_ns += shift_ns;
+        image.initial_events[0].key.time_ns = image.stop_time_ns;
         for host in &mut image.host_states {
             for generator in &mut host.generators {
                 assert_eq!(
                     generator.next_emission.status,
                     crate::GeneratorStatus::Finished
                 );
-                generator.next_emission.departure_time_ns += HEADROOM_NS;
+                generator.next_emission.departure_time_ns += shift_ns;
             }
         }
         image
@@ -478,9 +479,9 @@ pub(crate) mod tests {
             let mut builder = FrameBuilder::new(2, 1, 0, Vec::new());
             builder.push(1, &record).unwrap();
             let frame = Frame::parse(builder.finish().into_words()).unwrap();
-            if image.stop_time_ns == u64::MAX {
-                assert_eq!(last.exclusive_horizon_ns, 1_u128 << 64);
-                assert_eq!(frame.header().min_time_ns, Some(u64::MAX));
+            if image.stop_time_ns == u64::MAX - 1 {
+                assert_eq!(last.exclusive_horizon_ns, u128::from(u64::MAX));
+                assert_eq!(frame.header().min_time_ns, Some(u64::MAX - 1));
             } else {
                 assert_eq!(frame.fnv1a64(), cpu.rounds[2].frames[1].fnv1a64);
                 assert_eq!(frame.header().min_time_ns, Some(image.stop_time_ns));

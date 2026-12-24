@@ -143,6 +143,12 @@ def alloc.vec.Vec.Insts.CoreDefaultDefault.default (T : Type v) : Result (alloc.
 def alloc.vec.Vec.clear (A : Type v) (_ : alloc.vec.Vec T) : Result (alloc.vec.Vec T) :=
   ok (alloc.vec.Vec.new T)
 
+/-- The number of zero bits below the lowest one bit, 64 for zero. -/
+def core.num.U64.trailing_zeros (x : U64) : Result U32 := ok ⟨x.bv.ctz.setWidth 32⟩
+
+/-- A reference to one value as a slice. -/
+def core.slice.raw.from_ref (x : T) : Result (Slice T) := sliceOf [x]
+
 def core.slice.Slice.first (s : Slice T) : Result (Option T) := ok s.val.head?
 
 /-- `pop` takes the last element off. An empty vector stays empty. -/
@@ -332,6 +338,9 @@ def remove (_ : core.alloc.AllocatorClone A) (key : core.borrow.Borrow K Q) (_ :
 def is_empty (_ : core.alloc.AllocatorClone A) (m : BTreeMap K V A) : Result Bool :=
   ok m.entries.isEmpty
 
+def into_values (_ : core.alloc.AllocatorClone A) (m : BTreeMap K V A) :
+    Result (IntoValues K V A) := ok ⟨m.entries⟩
+
 def pop_last (_ : core.alloc.AllocatorClone A) (_ : core.cmp.Ord K) (m : BTreeMap K V A) :
     Result (Option (K × V) × BTreeMap K V A) :=
   ok (m.entries.getLast?, ⟨m.entries.dropLast⟩)
@@ -405,6 +414,10 @@ def BTreeMap.range {T R : Type} (_ : core.alloc.AllocatorClone A) (ord : core.cm
 
 def Range.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.next (it : Range K V) :
     Result (Option (K × V) × Range K V) := ok (it.rest.head?, ⟨it.rest.tail⟩)
+
+def IntoValues.Insts.CoreIterTraitsIteratorIterator.next (_ : core.alloc.AllocatorClone A)
+    (it : IntoValues K V A) : Result (Option V × IntoValues K V A) :=
+  ok (it.rest.head?.map Prod.snd, ⟨it.rest.tail⟩)
 
 end alloc.collections.btree.map
 

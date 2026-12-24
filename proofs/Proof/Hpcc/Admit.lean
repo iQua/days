@@ -560,4 +560,44 @@ theorem live_int_matches_iff
   live_int_matches_loop_spec table payload expected_hops hsorted table.val.length 0#usize
     (by simp) (fun j hj => by simp at hj)
 
+/-- **`live_int_is`**: the table has as many records as `expected` has packets, and `live_int_matches` found the record of each. -/
+theorem live_int_is_checked {table : Slice hpcc.HpccPacketInt} {expected : Slice (event.PayloadId × Usize)}
+    (run : validate.hpcc.live_int_is table expected = ok true) :
+    table.val.length = expected.val.length ∧ ∀ e ∈ expected.val, validate.hpcc.live_int_matches table e.1 e.2 = ok true := by
+  have loop : ∀ (n : Nat) {i : Usize}, expected.val.length - i.val = n → validate.hpcc.live_int_is_loop table expected i = ok true →
+      ∀ (k : Nat) e, i.val ≤ k → expected.val[k]? = some e → validate.hpcc.live_int_matches table e.1 e.2 = ok true := by
+    intro n
+    induction n with
+    | zero => intro i gap _ k e le at'; exact absurd (List.getElem?_eq_some_iff.mp at').1 (by omega)
+    | succ n ih =>
+      intro i gap run k e le at'
+      have low : i.val < expected.val.length := by omega
+      rw [validate.hpcc.live_int_is_loop] at run
+      have inside : i < Slice.len expected := (UScalar.lt_equiv i (Slice.len expected)).mpr (by rw [slice_len_val]; exact low)
+      obtain ⟨j, next, val⟩ := usize_add i 1#usize (by have := expected.property; rw [show (1#usize).val = 1 from rfl]; omega)
+      rw [show (1#usize).val = 1 from rfl] at val
+      have read : Slice.index_usize expected i = ok expected.val[i.val] := by
+        simp [Slice.index_usize, List.getElem?_eq_getElem low]; rfl
+      rcases pair : expected.val[i.val] with ⟨payload, hops⟩
+      simp only [inside, ↓reduceIte, read, pair, bind_ok, next] at run
+      change (do let b ← validate.hpcc.live_int_matches table payload hops; if b = true then validate.hpcc.live_int_is_loop table expected j else ok false) = ok true at run
+      cases here : validate.hpcc.live_int_matches table payload hops with
+      | div => simp [here] at run
+      | vis e k => cases e; simp [here] at run
+      | ret b =>
+        cases b with
+        | false => simp [here] at run
+        | true =>
+          rcases Nat.eq_or_lt_of_le le with rfl | less
+          · cases Option.some.inj (at'.symm.trans ((List.getElem?_eq_getElem low).trans (congrArg some pair))); exact here
+          · exact ih (i := j) (by omega) (by simpa [here] using run) k e (by omega) at'
+  unfold validate.hpcc.live_int_is at run
+  dsimp only at run
+  split at run
+  · simp at run
+  · rename_i same
+    refine ⟨by simpa [UScalar.neq_to_neq_val] using same, fun e mem => ?_⟩
+    obtain ⟨k, at'⟩ := List.getElem?_of_mem mem
+    exact loop _ rfl run k e (Nat.zero_le _) at'
+
 end HpccProof

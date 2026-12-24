@@ -22,20 +22,38 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "cpu.rs",
         predicate: r#"feature = "viz""#,
-        count: 69,
-        purpose: "CPU worker and merge specializations (including const-SPRAY and const-SWIFT drain dispatch), exact drain counters, window requests and Finish samples, observation entry point and tests",
+        count: 1,
+        purpose: "Entry point of a run with the tap of the viewer",
+    },
+    AllowedFeatureGate {
+        path: "cpu/pool.rs",
+        predicate: r#"feature = "viz""#,
+        count: 15,
+        purpose: "The tap of the viewer beside the channels of a worker and of the coordinator: exact drain counters, window requests, samples and the end of a round",
+    },
+    AllowedFeatureGate {
+        path: "cpu/pool.rs",
+        predicate: r#"not(feature = "viz")"#,
+        count: 10,
+        purpose: "Empty stand-ins for the types of the tap, so that a build without visualization carries nothing",
+    },
+    AllowedFeatureGate {
+        path: "cpu/rounds.rs",
+        predicate: r#"feature = "viz""#,
+        count: 6,
+        purpose: "The viewer's wrapper of a process in the drain, and the hooks of a worker for its tap and its samples",
     },
     AllowedFeatureGate {
         path: "cpu/partitioned.rs",
         predicate: r#"feature = "viz""#,
-        count: 14,
-        purpose: "CPU partition worker counters, local and sent minima, message tally and rank-zero publication. Partition wakes request no window",
+        count: 4,
+        purpose: "Rank-zero publication of the rounds of a partition. Partition wakes request no window",
     },
     AllowedFeatureGate {
-        path: "cpu.rs",
+        path: "cpu/partitioned.rs",
         predicate: r#"not(feature = "viz")"#,
         count: 1,
-        purpose: "Use the original CPU dispatch call directly without visualization",
+        purpose: "The unused tap parameter of a build without visualization",
     },
     AllowedFeatureGate {
         path: "scalar.rs",
@@ -76,8 +94,8 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "partition/run.rs",
         predicate: r#"not(feature = "viz")"#,
-        count: 1,
-        purpose: "Use the original singleton CPU call without visualization",
+        count: 2,
+        purpose: "Call the CPU engine without a tap when visualization is compiled out",
     },
     AllowedFeatureGate {
         path: "partition/run.rs",
@@ -154,8 +172,8 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "partition/run.rs",
         predicate: r#"feature = "cuda""#,
-        count: 32,
-        purpose: "CUDA builds support a single device partition or one runner per device for grouped partitions. Device partitions combine channel faults, share retry state and report retry traces on success or device error",
+        count: 34,
+        purpose: "CUDA builds support a single device partition or one runner per device for grouped partitions. Device partitions combine channel faults, share retry state and report retry traces on success or device error. The error for a plan that does not fit on its device, and its message, exist only with devices",
     },
     AllowedFeatureGate {
         path: "partition/protocol.rs",
@@ -364,14 +382,14 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "cpu.rs",
         predicate: r#"feature = "planner-test-hooks""#,
-        count: 14,
-        purpose: "Planner test hooks count new and discarded CPU batch buffers, and the packets that a logical process still holds at the end of a run without a reference to them. Partition workers report each round's post-merge minimum in their Finished replies",
+        count: 2,
+        purpose: "Planner test hooks count the packets that a logical process still holds at the end of a run without a reference to them",
     },
     AllowedFeatureGate {
-        path: "cpu/partitioned.rs",
+        path: "cpu/end.rs",
         predicate: r#"feature = "planner-test-hooks""#,
-        count: 2,
-        purpose: "With planner test hooks each CPU partition records the least post-merge time across its workers for each round using their Finished replies",
+        count: 1,
+        purpose: "The count of these packets where the end of a run leaves them out",
     },
     AllowedFeatureGate {
         path: "phase_marks.rs",
@@ -503,11 +521,13 @@ const CPU_TABLE_SCANNERS: &[AllowedTableScanner] = &[
         scope: "route_load_estimator_uses_only_declared_routes_and_generator_rates",
         reason: "unit test that installs a fixture generator table",
     },
-    AllowedTableScanner {
-        scope: "queue_pair_tokens",
-        reason: "once per CPU run when the image holds a timer token, at pool build: maps every RoCE queue pair's two tokens to its source LP, so token import is keyed",
-    },
 ];
+
+/// `executor/src/cpu/start.rs` builds the processes of a run once, before the first round.
+const CPU_START_TABLE_SCANNERS: &[AllowedTableScanner] = &[AllowedTableScanner {
+    scope: "queue_pair_tokens",
+    reason: "once per CPU run, before the first round: maps every RoCE queue pair's two tokens to its source LP, so token import is keyed",
+}];
 
 /// `executor/src/stage_index.rs` derives the index from the tables and keeps the retired scans as
 /// test oracles; a lookup helper added there must be keyed like the rest.
@@ -628,6 +648,9 @@ fn run_audits(workspace: &Path) {
         ("executor/src/scalar/pfc/order.rs", &[][..]),
         ("executor/src/scalar/pfc/egress.rs", &[][..]),
         ("executor/src/cpu.rs", CPU_TABLE_SCANNERS),
+        ("executor/src/cpu/start.rs", CPU_START_TABLE_SCANNERS),
+        ("executor/src/cpu/rounds.rs", &[][..]),
+        ("executor/src/cpu/end.rs", &[][..]),
         ("executor/src/stage_index.rs", STAGE_INDEX_TABLE_SCANNERS),
     ] {
         if let Err(error) = audit_table_scans(&workspace.join(file), allow_list) {
@@ -641,7 +664,9 @@ fn run_audits(workspace: &Path) {
         println!(
             "scalar table-access audit (scalar.rs, scalar/host.rs, scalar/host/pair.rs, scalar/host/timeout.rs, PFC host steps): PASS"
         );
-        println!("host-table scan audit (scalar/switch.rs, cpu.rs, stage_index.rs): PASS");
+        println!(
+            "host-table scan audit (scalar/switch.rs, cpu.rs, cpu/start.rs, cpu/rounds.rs, cpu/end.rs, stage_index.rs): PASS"
+        );
     } else {
         eprintln!("{}", failures.join("\n\n"));
         std::process::exit(1);

@@ -40,7 +40,8 @@ mutate() {
   echo "MUTATE $label in $file: $old -> $new"
   test -f "$file" && test ! -L "$file" || exit 1
   cp "$file" "$work/original.rs"
-  echo "proof    $(git hash-object "proofs/Proof/$proof_dir/${proof%.*}.lean") $proof"
+  local module=${proof%.*}  # Module, or Folder.Module
+  echo "proof    $(git hash-object "proofs/Proof/$proof_dir/${module//.//}.lean") $proof"
   echo "original $(git hash-object "$file")"
   python3 - "$file" "$old" "$new" <<'PY'
 from pathlib import Path
@@ -64,7 +65,7 @@ PY
   echo "extracted $(git hash-object "$generated")"
   # Only the module of the named theorem and its imports: another module may break as well.
   cp "$work/extract.log" "$log"
-  if (cd proofs && CI=true lake --no-cache build "+Proof.$proof_dir.${proof%.*}") >> "$log" 2>&1; then
+  if (cd proofs && CI=true lake --no-cache build "+Proof.$proof_dir.$module") >> "$log" 2>&1; then
     echo "Mutation survived: $label" >&2
     exit 1
   fi
@@ -73,9 +74,9 @@ PY
 from pathlib import Path
 import re, sys
 log = Path(sys.argv[1]).read_text()
-module, lemma = sys.argv[2].split(".")
+module, lemma = sys.argv[2].rsplit(".", 1)
 group, reason, proof_dir = sys.argv[3:]
-source = f"Proof/{proof_dir}/{module}.lean"
+source = f"Proof/{proof_dir}/{module.replace('.', '/')}.lean"
 failure = f"Some required targets logged failures:\n- Proof.{proof_dir}.{module}\nerror: build failed"
 error = re.search(r"^error: (.+\.lean):(\d+):\d+: (.+)", log, re.M)
 package = Path("proofs", "Proof", group, "roots").read_text().split()[0]

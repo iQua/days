@@ -3495,7 +3495,8 @@ fn prepare_streams(
         crate::device_capacity::channel_capacity_distribution(&channel_caps);
     let service_caps =
         vec![2_usize.max(config.capacity_floors.service_events_per_stream); node_count];
-    let generator_capacity = 2_usize.max(config.capacity_floors.generator_events_per_stream);
+    let generator_capacity = crate::device_sizing::generator_ring_records(image)
+        .max(config.capacity_floors.generator_events_per_stream);
     let mut lp_streams = vec![Vec::<u64>::new(); node_count];
     for (channel, descriptor) in image.channels.iter().enumerate() {
         lp_streams[descriptor.target.0 as usize].push(channel as u64);
@@ -7610,7 +7611,7 @@ mod tests {
         assert_eq!(tcp_short.tcp_state.len(), tcp_long.tcp_state.len());
 
         // One event at the inclusive endpoint still yields three rounds
-        // of capacity, including a terminal reply exactly at MAX.
+        // of capacity, including a terminal reply at the largest stop time.
         for endpoint in [
             crate::partition::frame::tests::late_request_reply(crate::Backend::Metal, 0),
             crate::partition::frame::tests::terminal_reply_at_max(),

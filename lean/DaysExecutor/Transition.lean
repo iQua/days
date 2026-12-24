@@ -158,7 +158,7 @@ def releasedTcpTimersMatch (image : SimulationImage State) (node : NodeDescripto
 /-- An active TCP attempt may have no packet left. When represented, it belongs
 to its data flow and cannot alias a pinned RoCE token (`validate_generators` and
 `validate_blocked_tcp_timer` in `executor/src/validate.rs`). A RoCE token stays pinned between
-ticks (`build_owned_lps` in `executor/src/cpu.rs`). -/
+ticks (`build_owned_lps` in `executor/src/cpu/start.rs`). -/
 def timerTokenOwned (image : SimulationImage State) (node : NodeDescriptor)
     (state : RoleState State node.kind) (flow : FlowId) : TimerToken → Bool
   | .roce id =>
@@ -521,7 +521,7 @@ instance (image : SimulationImage State) (node : NodeDescriptor) (event : Event)
 
 /--
 Acquisitions, releases and Full observations agree on immutable attempt identity.
-A wire observation can differ in CE (`install_local_result` in `executor/src/cpu.rs`).
+A wire observation can differ in CE (`install_observed` in `executor/src/cpu/end.rs`).
 -/
 def TransitionDescriptorEffectsCoherent
     (image : SimulationImage State)

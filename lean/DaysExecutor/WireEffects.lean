@@ -42,8 +42,8 @@ def emittedMark (before : RoleState State kind) (child : Event) : Bool :=
     before.marked.contains child.payload
 
 /-- One local contribution to the Full observation map, before the global
-payload-wise OR (`observe` in `executor/src/scalar/record.rs`, `install_local_result` in
-`executor/src/cpu.rs`).
+payload-wise OR (`observe` in `executor/src/scalar/record.rs`, `install_observed` in
+`executor/src/cpu/end.rs`).
 A simultaneous upstream completion can still have the pre-hop snapshot. -/
 def observedMark (event : Event) (before after : RoleState State kind)
     (p : PayloadId) : Bool :=

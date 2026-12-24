@@ -55,6 +55,10 @@ cannot establish that it came from a particular simulation.
   extracted function uses either result. The random test does not call
   `BigUint`'s identities, parity, `lcm` or `div_rem`, the pairs' `<=`,
   `flatten`, `?`, `into_boxed_slice` or the `default` functions.
+- The theorems about the loop of a multicore worker (`RoundProof.Pushes`)
+  assume that a push on the standard library's `BinaryHeap` that returns has
+  added its element, also when the heap has more than 512 events. For the
+  serial engine the contract of the heap has this only up to 512 events.
 - The specifications. Review their cited standards, papers and Days
   semantics, especially the documented differences from each standard.
 

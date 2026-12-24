@@ -1,6 +1,5 @@
 cpu::OwnerFrontierIndex::new
 cpu::OwnerFrontierIndex::update
 cpu::OwnerFrontierIndex::peek_min
-cpu::OwnerFrontierIndex::pop_before
 cpu::next_horizon
 --include=core::option::_::branch

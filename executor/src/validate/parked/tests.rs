@@ -8,6 +8,12 @@ use crate::{
     ScheduledEmission, StageDependencies, StagePredecessors, StageRole,
 };
 
+impl Visit for Vec<(usize, usize)> {
+    fn visit(&mut self, class: usize, position: usize) {
+        self.push((class, position));
+    }
+}
+
 fn pair(id: usize) -> FlowGeneratorState {
     let token = PayloadId(100 + id as u64);
     FlowGeneratorState {
@@ -101,10 +107,11 @@ fn inventory_visits_only_active_parked_pairs_in_generator_order() {
     sender(&mut generators[10]).snd_una = 1200;
 
     let lookups = Cell::new(0);
-    let mut visits = Vec::new();
+    let mut visits: Vec<(usize, usize)> = Vec::new();
     inventory(
         &generators,
         &stages,
+        &None,
         None,
         |id| {
             lookups.set(lookups.get() + 1);
@@ -117,9 +124,9 @@ fn inventory_visits_only_active_parked_pairs_in_generator_order() {
             }
         },
         |class| class != 1,
-        &mut |class, position| visits.push((class, position)),
+        &mut visits,
     );
-    assert_eq!(lookups.get(), 10);
+    assert_eq!(lookups.get(), 5);
     assert_eq!(visits, [(7, 0), (0, 2), (7, 11)]);
 }
 
@@ -133,14 +140,38 @@ fn credit_uses_next_packet_size_on_a_host_without_stages() {
         initial_credits: 2,
         unit_bytes: 512,
     };
-    let mut visits = Vec::new();
+    let mut visits: Vec<(usize, usize)> = Vec::new();
     inventory(
         &generators,
         &[],
+        &None,
         Some(credit),
         |_| Some(6),
         |_| panic!("read pause state on credit link"),
-        &mut |class, position| visits.push((class, position)),
+        &mut visits,
     );
     assert_eq!(visits, [(6, 0)]);
+}
+
+#[test]
+fn lists_agree_only_with_the_same_pairs_in_the_same_classes() {
+    let lists = |pairs: &[(usize, usize)]| {
+        let mut sets: [BTreeSet<usize>; 8] = Default::default();
+        for &(class, position) in pairs {
+            sets[class].insert(position);
+        }
+        sets
+    };
+    let found = lists(&[(0, 2), (7, 1), (7, 4)]);
+    assert!(agrees(&found, &found.clone()));
+    for stored in [
+        lists(&[(0, 2), (7, 1)]),
+        lists(&[(0, 2), (7, 4)]),
+        lists(&[(0, 2), (7, 1), (7, 4), (7, 5)]),
+        lists(&[(0, 2), (6, 1), (7, 4)]),
+        lists(&[(0, 3), (7, 1), (7, 4)]),
+        lists(&[]),
+    ] {
+        assert!(!agrees(&stored, &found) && !agrees(&found, &stored));
+    }
 }

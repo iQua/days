@@ -7,8 +7,7 @@
 //!
 //! **Exactness.** `EventKey`s are unique by construction (`origin_seq` is allocated per origin
 //! node), so every correct min-queue pops the same sequence, and the heap's internal layout can
-//! reach no output: the only ways out are `pop` and `into_sorted_vec`, both in key order, and
-//! `count_below`, an order-free count.
+//! reach no output: the only ways out are `pop` and `into_sorted_vec`, both in key order.
 //!
 //! **Duplicate keys.** The ordered map refused a duplicate on insert; the heap cannot see one
 //! there. In a valid run the popped keys are strictly increasing: a child is strictly later than
@@ -190,6 +189,11 @@ fn pop_heads(
     Ok(Some(item))
 }
 
+/// Sorts the pending events of a run by key and rejects a duplicate.
+pub(crate) fn sort_events(events: Vec<Event>) -> Result<Vec<Event>, ExecutionError> {
+    sorted(events, sort_by_key)
+}
+
 /// The sort of a final drain. No two pending events of a valid run have equal keys.
 fn sort_by_key(mut events: Vec<Event>) -> Vec<Event> {
     events.sort_unstable_by_key(|event| event.key);
@@ -238,13 +242,18 @@ impl<H: PendingHeap, M: TimerMap> FutureEvents<H, M> {
         }
     }
 
+    /// The pending events in no particular order.
+    pub(crate) fn into_events(self) -> Vec<Event> {
+        let mut events = self.heap.into_events();
+        self.timers.append_to(&mut events);
+        events
+    }
+
     fn into_sorted_with(
         self,
         sort: impl FnOnce(Vec<Event>) -> Vec<Event>,
     ) -> Result<Vec<Event>, ExecutionError> {
-        let mut events = self.heap.into_events();
-        self.timers.append_to(&mut events);
-        sorted(events, sort)
+        sorted(self.into_events(), sort)
     }
 
     #[inline]
@@ -301,17 +310,8 @@ impl<H, M: TimerSearch> FutureEvents<H, M> {
     }
 }
 
+#[cfg(test)]
 impl FutureEvents {
-    /// The pending events whose time is below `exclusive_horizon_ns`: an exact, order-free count.
-    pub(crate) fn count_below(&self, exclusive_horizon_ns: u128) -> usize {
-        let below = |key: &EventKey| u128::from(key.time_ns) < exclusive_horizon_ns;
-        self.heap
-            .iter()
-            .filter(|pending| below(&pending.0.key))
-            .count()
-            + self.timers.keys().take_while(|key| below(key)).count()
-    }
-
     /// The pending events in ascending key order. Two adjacent equal keys are a duplicate.
     ///
     /// The `Vec` is the heap's own buffer and keeps its capacity: a caller that holds it beyond
@@ -978,16 +978,6 @@ mod tests {
                 queue.insert(child).expect("a fresh key");
                 assert!(model.insert(child.key, child).is_none());
             }
-            if !step.is_multiple_of(64) {
-                continue;
-            }
-            assert_eq!(
-                queue.count_below(u128::from(now) + 2_500),
-                model
-                    .keys()
-                    .take_while(|key| u128::from(key.time_ns) < u128::from(now) + 2_500)
-                    .count()
-            );
         }
         assert!(removals > 100, "the churn removed {removals} timers");
         assert!(model.len() > 100, "the churn left {} pending", model.len());

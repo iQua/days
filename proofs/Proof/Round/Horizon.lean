@@ -1,4 +1,5 @@
-import Proof.Round.Passing
+import Proof.Round.Leaving
+import Proof.Round.Sprayed
 import Proof.Round.Round
 
 /-! # The serial run up to the horizon of a round
@@ -18,14 +19,6 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {t : Tables r.d r.image}
 
 /-- The step is one of the shipped run, and the model takes the same step. This is all that the theorems about the handlers know of the serial side. -/
 def Stands (r : Setting HeapT M A Y) (SWIFT : Bool) (_ : Node) (s : Step) : Prop := ∃ before b f, Taken r SWIFT s before b f
-
-/-- **Open, for Swift.** In a run with Swift nobody transmits a packet that waits at a host. -/
-def Resting (r : Setting HeapT M A Y) (SWIFT : Bool) : Prop := SWIFT = true → ∀ n s, Stands r SWIFT n s → n ∈ s.before.image.nodes.val → n.kind = .Host →
-  ∀ q ∈ lines s.before n, ∀ k ∈ s.before.image.nodes.val, serves s.before k q = 0
-
-/-- **Open, for spraying.** In a run with spraying, a packet that goes to another LP and is not transmitted has no path choice: it is a control packet. -/
-def Unrouted (r : Setting HeapT M A Y) (SWIFT : Bool) : Prop := r.SPRAY = true → ∀ n s, Stands r SWIFT n s → n ∈ s.before.image.nodes.val → n.id = s.parent.target →
-  ∀ c ∈ s.sent, serves s.called n c.payload.val = 0 → picked s.called.spray c.payload.val = none
 
 /-- A child is not before its cause. -/
 theorem Backed.after' (T : Taken r SWIFT s before b f) {c : Raw} (mem : c ∈ s.children) : s.parent.key.time_ns.val ≤ c.key.time_ns.val := by
@@ -78,7 +71,7 @@ theorem Serial.nonempty {m : Mark} {S F : Bool} {horizon : Nat} {g g' : State} {
 
 /-- **The serial engine up to the horizon of a round.** From any point of the shipped run without HPCC: the driver takes the steps before a horizon that is not
     behind `globalHorizon`, and they meet the premises of `Whole.round`. -/
-theorem Shipped.course (E : Shipped r t SWIFT) (off : r.HPCC = false) (resting : Resting r SWIFT) (unrouted : Unrouted r SWIFT)
+theorem Shipped.course (E : Shipped r t SWIFT) (off : r.HPCC = false)
     {last : Queue HeapT M} {final x : State} {before : MachineState Rows} {log : List (Visit HeapT M State)} (P : Point r last final x before log)
     {horizon : Nat} (within : ∀ t ∈ r.d.cut, horizon ≤ t) (bound : horizon ≤ globalHorizon r.image before) :
     ∃ done rest steps x' after, log = done ++ rest ∧ Serial r.c.marks r.SPRAY SWIFT horizon x before.pending steps x' after.pending ∧
@@ -95,7 +88,8 @@ theorem Shipped.course (E : Shipped r t SWIFT) (off : r.HPCC = false) (resting :
     obtain ⟨q, R⟩ := T.queue
     exact T.pending ▸ E.settled T.sync R.machine
   · obtain ⟨m, b, f, T⟩ := taken s mem
-    exact ⟨E.passes T member owner (fun on host => resting on n s ⟨_, _, _, T⟩ member host) (fun on => unrouted on n s ⟨_, _, _, T⟩ member owner), _, _, _, T⟩
+    obtain ⟨q, R⟩ := T.queue
+    exact ⟨E.passes T member owner (fun on host due q leaves => (E.alone T member owner (E.ends on).2 host due (T.pending ▸ E.settled T.sync R.machine) leaves).2) (fun _ => E.unrouted T member owner), _, _, _, T⟩
   · obtain ⟨m, b, f, T⟩ := taken s mem
     obtain ⟨channel, declared, delay⟩ := Backed.delayed T inside
     obtain ⟨l, is, le⟩ := minimumChannelDelay_le_of_mem r.image declared

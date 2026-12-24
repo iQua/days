@@ -2265,9 +2265,9 @@ fn metal_full_path_matches_scalar_from_a_rich_mid_state() {
 }
 
 #[test]
-fn metal_full_domain_stop_uses_the_one_past_u64_sentinel() {
+fn metal_runs_to_the_largest_stop_time() {
     let mut image = generator_image(GeneratorTermination::Bytes(2));
-    image.stop_time_ns = u64::MAX;
+    image.stop_time_ns = u64::MAX - 1;
     image.host_states[0].generators.clear();
     image.initial_events[0] = Event {
         key: EventKey {
@@ -2373,7 +2373,7 @@ fn metal_serialization_uses_the_full_u128_numerator() {
 fn metal_final_bytes_emission_does_not_compute_an_unused_overflowing_successor() {
     let departure = u64::MAX - 4;
     let mut image = generator_image(GeneratorTermination::Bytes(2));
-    image.stop_time_ns = u64::MAX;
+    image.stop_time_ns = u64::MAX - 1;
     image.initial_events[0].key.time_ns = departure;
     let generator = &mut image.host_states[0].generators[0];
     generator.next_emission.departure_time_ns = departure;

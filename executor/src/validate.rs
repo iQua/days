@@ -854,6 +854,13 @@ fn validate_passes(
             "parallel backend Cpu requires at least one worker",
         ));
     }
+    // A run ends one nanosecond after its stop time, and every engine keeps that end in 64 bits.
+    if image.stop_time_ns == u64::MAX {
+        return Err(ValidationError::new(format!(
+            "stop time {} ns must be less than the largest 64-bit time",
+            u64::MAX
+        )));
+    }
 
     validate_node_ids(image)?;
     validate_link_ids(image)?;
@@ -1430,7 +1437,7 @@ fn validate_pfc<'image>(
             )));
         }
         let parked = expected_pause_parked(image, state, pfc);
-        if pfc.pause_parked != parked {
+        if !parked::agrees(&pfc.pause_parked, &parked) {
             return Err(ValidationError::new(format!(
                 "host node {:?} PFC parked list {:?} differs from its paused, parked, restartable queue pairs {:?}",
                 owner.id, pfc.pause_parked, parked
@@ -1575,7 +1582,7 @@ fn validate_credit<'image>(
                     )));
                 }
                 let parked = expected_pause_parked(image, state, pfc);
-                if pfc.pause_parked != parked {
+                if !parked::agrees(&pfc.pause_parked, &parked) {
                     return Err(ValidationError::new(format!(
                         "host node {:?} credit parked list {:?} differs from its credit-blocked, parked, restartable queue pairs {:?}",
                         owner.id, pfc.pause_parked, parked
@@ -1849,13 +1856,13 @@ fn validate_credit_conservation(
     Ok(())
 }
 
-/// Whether `priority` (or next packet under credit flow control) is blocked at host `owner`'s egress.
-fn host_roce_pacer_blocked(
+/// Whether the egress link of the host `owner` stops the next packet of the pair.
+fn host_link_stops(
     image: &SimulationImage,
     owner: NodeId,
     priority: u8,
-    roce: crate::RoceGenerator,
-    selective: Option<&crate::RoceSelectiveSenderState>,
+    generator: &crate::FlowGeneratorState,
+    record: Option<&crate::RoceSelectiveSenderState>,
 ) -> bool {
     node(image, owner)
         .filter(|descriptor| descriptor.kind == NodeKind::Host)
@@ -1864,26 +1871,7 @@ fn host_roce_pacer_blocked(
                 .pfc
                 .as_deref()
         })
-        .is_some_and(|pfc| {
-            if let Some(credit) = pfc.credit_state().copied() {
-                if let Some(sel) = selective {
-                    let needed = crate::roce_selective::next_ordinal(&roce, sel).map_or(0, |ord| {
-                        credit.packet_units(crate::roce_selective::size_of_ord(
-                            roce.pacer.mtu_bytes,
-                            roce.pacer.total_bytes,
-                            ord,
-                        ))
-                    });
-                    credit.available_credits < needed
-                } else {
-                    credit::blocked(credit, &roce)
-                }
-            } else if pfc.is_pfc() {
-                pfc.is_paused(usize::from(priority))
-            } else {
-                false
-            }
-        })
+        .is_some_and(|link| parked::stops(link, usize::from(priority), generator, record))
 }
 
 /// The bytes a link can put on the wire during a PFC reaction window: one controlled-link
@@ -1930,68 +1918,13 @@ pub(crate) fn expected_pause_parked(
     state: &crate::HostState,
     pfc: &crate::HostPfcState,
 ) -> [BTreeSet<usize>; 8] {
-    let mut expected: [BTreeSet<usize>; 8] = Default::default();
-    if state.roce_selective.is_none() {
-        parked::inventory(
-            &state.generators,
-            &state.stages,
-            pfc.credit_state().copied(),
-            |id| flow(image, id).map(|flow| flow.priority),
-            |class| pfc.is_pfc() && pfc.is_paused(class),
-            &mut |class, position| {
-                expected[class].insert(position);
-            },
-        );
-        return expected;
-    }
-    for (position, (generator, stage)) in state.generators_with_stages().enumerate() {
-        let FlowGeneratorKind::Roce(sender) = generator.kind else {
-            continue;
-        };
-        if stage.is_some_and(|s| !s.activated)
-            || sender.pacer_armed
-            || sender.window_parked
-            || generator.next_emission.status != GeneratorStatus::Blocked
-        {
-            continue;
-        }
-        let Some(class) = flow(image, generator.flow).map(|f| usize::from(f.priority)) else {
-            continue;
-        };
-        let (has_work, blocked) = match state.selective_sender(generator.flow) {
-            Some(sel) => {
-                let work = crate::roce_selective::has_send_work(&sender, sel);
-                let blk = match pfc.credit_state().copied() {
-                    Some(credit) => {
-                        let needed =
-                            crate::roce_selective::next_ordinal(&sender, sel).map_or(0, |ord| {
-                                credit.packet_units(crate::roce_selective::size_of_ord(
-                                    sender.pacer.mtu_bytes,
-                                    sender.pacer.total_bytes,
-                                    ord,
-                                ))
-                            });
-                        credit.available_credits < needed
-                    }
-                    None => pfc.is_paused(class),
-                };
-                (work, blk)
-            }
-            None => {
-                let work = sender.next_psn < sender.pacer.total_bytes
-                    && sender.snd_una < sender.pacer.total_bytes;
-                let blk = match pfc.credit_state().copied() {
-                    Some(credit) => credit::blocked(credit, &sender),
-                    None => pfc.is_paused(class),
-                };
-                (work, blk)
-            }
-        };
-        if has_work && blocked {
-            expected[class].insert(position);
-        }
-    }
-    expected
+    parked::expected(
+        pfc,
+        &state.generators,
+        &state.stages,
+        &state.roce_selective,
+        |id| flow(image, id).map(|flow| flow.priority),
+    )
 }
 
 /// Pending `PacingTimer` events at `owner` that carry `payload`, at any time: a range of the
@@ -2049,7 +1982,7 @@ fn validate_roce_generator(
                 Some(ns) => pacing_counts.get(&(owner, token, ns)).copied().unwrap_or(0),
                 None => pending_ticks_with_payload(pacing_counts, owner, token),
             },
-            || host_roce_pacer_blocked(image, owner, flow.priority, roce, Some(sel)),
+            || host_link_stops(image, owner, flow.priority, generator.generator, Some(sel)),
             |time| match time {
                 Some(ns) => flow_index.retransmission_timeout_events(owner, token, ns),
                 None => flow_index.retransmission_timeout_events_with_payload(owner, token),
@@ -2070,7 +2003,7 @@ fn validate_roce_generator(
             Some(ns) => pacing_counts.get(&(owner, token, ns)).copied().unwrap_or(0),
             None => pending_ticks_with_payload(pacing_counts, owner, token),
         },
-        || host_roce_pacer_blocked(image, owner, flow.priority, roce, None),
+        || host_link_stops(image, owner, flow.priority, generator.generator, None),
         |time| match time {
             Some(ns) => flow_index.retransmission_timeout_events(owner, token, ns),
             None => flow_index.retransmission_timeout_events_with_payload(owner, token),
@@ -2621,7 +2554,7 @@ fn validate_generators(
         let state = &image.host_states[owner.state_slot as usize];
         let mut previous_receiver = None;
         for receiver in &state.tcp_receivers {
-            if previous_receiver.is_some_and(|flow| flow >= receiver.flow) {
+            if !senders::ascends(previous_receiver, receiver.flow) {
                 return Err(ValidationError::new(format!(
                     "host node {:?} has duplicate receiver state or non-increasing TCP receiver flow {:?}",
                     owner.id, receiver.flow
@@ -2663,7 +2596,7 @@ fn validate_generators(
         }
         let mut previous_dcqcn_receiver = None;
         for receiver in state.dcqcn_receivers_slice() {
-            if previous_dcqcn_receiver.is_some_and(|flow| flow >= receiver.flow) {
+            if !senders::ascends(previous_dcqcn_receiver, receiver.flow) {
                 return Err(ValidationError::new(format!(
                     "host node {:?} has duplicate or non-increasing DCQCN receiver flow {:?}",
                     owner.id, receiver.flow
@@ -2676,7 +2609,7 @@ fn validate_generators(
                     owner.id, receiver.flow
                 ))
             })?;
-            if receiver.cnp_size_bytes != 64 {
+            if !dcqcn::cnp(receiver.cnp_size_bytes) {
                 return Err(ValidationError::new(format!(
                     "flow {:?} DCQCN receiver requires a 64-byte CNP",
                     receiver.flow
@@ -2703,7 +2636,7 @@ fn validate_generators(
             let mut previous_roce_receiver = None;
             for receiver in receivers.iter() {
                 let receiver_flow = receiver.flow;
-                if previous_roce_receiver.is_some_and(|flow| flow >= receiver_flow) {
+                if !senders::ascends(previous_roce_receiver, receiver_flow) {
                     return Err(ValidationError::new(format!(
                         "host node {:?} has duplicate or non-increasing RoCE receiver flow {receiver_flow:?}",
                         owner.id
@@ -2747,7 +2680,7 @@ fn validate_generators(
             let mut previous_receiver = None;
             for receiver in selective.receivers.iter() {
                 let receiver_flow = receiver.flow;
-                if previous_receiver.is_some_and(|f| f >= receiver_flow) {
+                if !senders::ascends(previous_receiver, receiver_flow) {
                     return Err(ValidationError::new(format!(
                         "host node {:?} has duplicate or non-increasing selective RoCE receiver flow {receiver_flow:?}",
                         owner.id
@@ -2777,7 +2710,7 @@ fn validate_generators(
             let mut previous_swift_receiver = None;
             for receiver in swift.receivers.iter() {
                 let receiver_flow = receiver.flow;
-                if previous_swift_receiver.is_some_and(|flow| flow >= receiver_flow) {
+                if !senders::ascends(previous_swift_receiver, receiver_flow) {
                     return Err(ValidationError::new(format!(
                         "host node {:?} has duplicate or non-increasing Swift receiver flow {receiver_flow:?}",
                         owner.id
@@ -3004,7 +2937,7 @@ fn validate_generators(
                 })?;
                 validate_tcp_sequences(image, flow_index, generator, &tcp, receiver)?;
                 validate_tcp_timer_capacity(image, flow_index, generator, tcp)?;
-                if receiver.ack_size_bytes != tcp.ack_size_bytes {
+                if !tcp::acked_by(&tcp, receiver.ack_size_bytes) {
                     return Err(ValidationError::new(format!(
                         "flow {:?} TCP receiver ACK size {} does not match generator ACK size {}",
                         flow.id, receiver.ack_size_bytes, tcp.ack_size_bytes
@@ -3136,7 +3069,7 @@ fn validate_generators(
                         flow.id, flow.target
                     ))
                 })?;
-                if dcqcn.cnp_size_bytes != 64 {
+                if !dcqcn::cnp(dcqcn.cnp_size_bytes) {
                     return Err(ValidationError::new(format!(
                         "flow {:?} DCQCN sender requires a 64-byte CNP",
                         flow.id
@@ -3240,7 +3173,7 @@ fn validate_generators(
                     "host node {receiver_owner:?} owns TCP receiver state for flow {receiver_flow:?}, but the flow has no generator"
                 )));
             }
-            Some((.., transport)) if *transport != GeneratorTransport::Tcp => {
+            Some((.., sender)) if !sender.serves(GeneratorTransport::Tcp) => {
                 return Err(ValidationError::new(format!(
                     "host node {receiver_owner:?} owns TCP receiver state for flow {receiver_flow:?}, but the flow generator is not TCP"
                 )));
@@ -3251,7 +3184,7 @@ fn validate_generators(
     for (receiver_flow, receiver_owner) in dcqcn_receiver_owners {
         let is_dcqcn = owners
             .get(&receiver_flow)
-            .is_some_and(|(.., transport)| *transport == GeneratorTransport::Dcqcn);
+            .is_some_and(|(.., sender)| sender.serves(GeneratorTransport::Dcqcn));
         if !is_dcqcn {
             return Err(ValidationError::new(format!(
                 "host node {receiver_owner:?} owns DCQCN receiver state for flow {receiver_flow:?}, but the flow generator is not DCQCN"
@@ -3261,7 +3194,7 @@ fn validate_generators(
     for (receiver_flow, receiver_owner) in roce_receiver_owners {
         let is_roce = owners
             .get(&receiver_flow)
-            .is_some_and(|(.., transport)| *transport == GeneratorTransport::Roce);
+            .is_some_and(|(.., sender)| sender.serves(GeneratorTransport::Roce));
         if !is_roce
             || selective::recorded(
                 &image.flows,
@@ -3278,7 +3211,7 @@ fn validate_generators(
     for (sender_flow, sender_owner) in &roce_selective_sender_owners {
         let is_roce = owners
             .get(sender_flow)
-            .is_some_and(|(.., transport)| *transport == GeneratorTransport::Roce);
+            .is_some_and(|(.., sender)| sender.serves(GeneratorTransport::Roce));
         if !is_roce {
             return Err(ValidationError::new(format!(
                 "host node {sender_owner:?} owns selective RoCE sender state for flow {sender_flow:?}, but the flow generator is not a RoCE queue pair"
@@ -3288,7 +3221,7 @@ fn validate_generators(
     for (receiver_flow, receiver_owner) in roce_selective_receiver_owners {
         let is_roce = owners
             .get(&receiver_flow)
-            .is_some_and(|(.., transport)| *transport == GeneratorTransport::Roce);
+            .is_some_and(|(.., sender)| sender.serves(GeneratorTransport::Roce));
         if !is_roce
             || !selective::recorded(
                 &image.flows,
@@ -3305,7 +3238,7 @@ fn validate_generators(
     for (receiver_flow, receiver_owner) in swift_receiver_owners {
         let is_swift = owners
             .get(&receiver_flow)
-            .is_some_and(|(.., transport)| *transport == GeneratorTransport::Swift);
+            .is_some_and(|(.., sender)| sender.serves(GeneratorTransport::Swift));
         if !is_swift {
             return Err(ValidationError::new(format!(
                 "host node {receiver_owner:?} owns Swift receiver state for flow {receiver_flow:?}, but the flow generator is not a Swift queue pair"
@@ -4442,12 +4375,12 @@ fn validate_notify_timer(
             stage.activated
                 && emission.departure_time_ns <= image.stop_time_ns
                 && notify(emission.payload).is_some()
-                && events(
+                && senders::ticks_once(Some(events(
                     crate::EventKind::PacingTimer,
                     flow.source,
                     emission.payload,
                     Some(emission.departure_time_ns),
-                ) == 1
+                )))
                 && events(
                     crate::EventKind::RemoteArrival,
                     flow.target,
@@ -4564,12 +4497,13 @@ fn validate_compute_stage(
                     flow.id
                 )));
             }
+            let ticks =
+                pacing_counts.get(&(flow.source, emission.payload, emission.departure_time_ns));
             stage.activated
                 && emission.departure_time_ns <= image.stop_time_ns
                 && packet(image, emission.payload)
                     .is_some_and(|token| senders::compute_token(token, flow.id))
-                && pacing_counts.get(&(flow.source, emission.payload, emission.departure_time_ns))
-                    == Some(&1)
+                && senders::ticks_once(ticks.copied())
         }
     };
     if !consistent {
@@ -4964,11 +4898,7 @@ fn validate_owned_service_state(
     flow_index: &FlowIndex,
     backend: Backend,
 ) -> Result<(), ValidationError> {
-    let pending_event_frontier = image
-        .initial_events
-        .iter()
-        .map(|event| event.key.time_ns)
-        .min();
+    let pending_event_frontier = spray::earliest(&image.initial_events);
     for owner in image
         .nodes
         .iter()
@@ -5774,46 +5704,39 @@ fn validate_scheduler_state(
                     ),
                 })
             })?;
-            if state.virtual_time.denom() == &BigUint::from(0_u8) {
+            if !wfq::defined(&state.virtual_time) {
                 return Err(ValidationError::new(format!(
                     "switch node {owner:?} queue {queue_index} WFQ virtual time has a zero denominator"
                 )));
             }
             for (class, finish) in state.finish_times.iter().enumerate() {
-                if finish.denom() == &BigUint::from(0_u8) {
+                if !wfq::defined(finish) {
                     return Err(ValidationError::new(format!(
                         "switch node {owner:?} queue {queue_index} WFQ finish state for class {class} has a zero denominator"
                     )));
                 }
             }
             for (payload, finish) in &state.packet_finish_times {
-                if finish.denom() == &BigUint::from(0_u8) {
+                if !wfq::defined(finish) {
                     return Err(ValidationError::new(format!(
                         "switch node {owner:?} queue {queue_index} WFQ finish tag for packet {payload:?} has a zero denominator"
                     )));
                 }
             }
-            if let Some(frontier) =
-                pending_event_frontier.filter(|frontier| state.last_updated_ns > *frontier)
-            {
+            if let Some(frontier) = wfq::overtaken(state, pending_event_frontier) {
                 return Err(ValidationError::new(format!(
                     "switch node {owner:?} queue {queue_index} WFQ last update time {} exceeds pending event frontier {frontier}",
                     state.last_updated_ns
                 )));
             }
 
-            let active = queue
-                .queue
-                .iter()
-                .copied()
-                .chain(queue.in_service)
-                .collect::<BTreeSet<_>>();
-            let tagged = state
-                .packet_finish_times
-                .keys()
-                .copied()
-                .collect::<BTreeSet<_>>();
-            if active != tagged {
+            let (left, right) = queue.queue.as_slices();
+            let blocks = [left, right, queue.in_service.as_slice()];
+            // Each packet of the port has a tag, and no other packet has one.
+            let active = blocks.into_iter().flatten().collect::<BTreeSet<_>>();
+            if !blocks.into_iter().all(|block| wfq::tagged(state, block))
+                || active.len() != state.packet_finish_times.len()
+            {
                 return Err(ValidationError::new(format!(
                     "switch node {owner:?} queue {queue_index} WFQ finish tags must name exactly the waiting plus in-service packets"
                 )));
@@ -5821,15 +5744,14 @@ fn validate_scheduler_state(
 
             let mut expected_active = vec![0_u64; state.weights.len()];
             let flow_of = |id| packet(image, id).expect("validated queue payload").flow;
-            let (left, right) = queue.queue.as_slices();
-            for block in [left, right, queue.in_service.as_slice()] {
+            for block in blocks {
                 wfq::count(&mut expected_active, block, &flow_of).map_err(|class| {
                     ValidationError::new(format!(
                         "switch node {owner:?} queue {queue_index} WFQ active count overflows for class {class}"
                     ))
                 })?;
             }
-            if state.active_packets != expected_active {
+            if !wfq::agrees(&state.active_packets, &expected_active) {
                 return Err(ValidationError::new(format!(
                     "switch node {owner:?} queue {queue_index} WFQ active counts {:?} do not match queued plus in-service counts {expected_active:?}",
                     state.active_packets
@@ -6419,15 +6341,11 @@ fn validate_events(
                     }
                 }
                 EventKind::PacingTimer => {
-                    let expected_owner = if packet.kind == PacketKind::SwiftDrainTimer {
-                        flow.target
-                    } else {
-                        flow.source
-                    };
-                    if origin.id != event.target || event.target != expected_owner {
+                    if origin.id != event.target || !senders::ticks_at(flow, packet, event.target) {
                         return Err(ValidationError::new(format!(
                             "PacingTimer event {index} for payload {:?} must be owned by host {:?}",
-                            event.payload, expected_owner
+                            event.payload,
+                            senders::tick_owner(flow, packet)
                         )));
                     }
                     if !senders::tick(packet) {
@@ -6955,6 +6873,13 @@ fn validate_hpcc_generator(
     {
         return Err(invalid("credit_quanta overflows u128 over remaining ticks"));
     }
+    if !gated
+        && host.pfc.as_deref().is_some_and(|link| {
+            parked::stuck(link, usize::from(flow.priority), generator.generator, None)
+        })
+    {
+        return Err(invalid("parked pacer has packets left to send"));
+    }
     Ok(())
 }
 
@@ -6964,7 +6889,17 @@ fn validate_hpcc_state(
     image: &SimulationImage,
     _flow_index: &FlowIndex,
 ) -> Result<(), ValidationError> {
-    if !hpcc::alone(image).map_err(ValidationError::new)? {
+    let used = hpcc::alone(image).map_err(ValidationError::new)?;
+    for owner in image.nodes.iter().filter(|n| n.kind == NodeKind::Host) {
+        let host = &image.host_states[owner.state_slot as usize];
+        if let Some(link) = host.pfc.as_deref().filter(|link| !parked::vacant(link)) {
+            return Err(ValidationError::new(format!(
+                "host {:?} has parked queue pairs {:?} on a link without PFC and credits",
+                owner.id, link.pause_parked
+            )));
+        }
+    }
+    if !used {
         return Ok(());
     }
 
@@ -7260,11 +7195,7 @@ fn validate_hpcc_state(
             .range((owner.id, PayloadId(0))..=(owner.id, PayloadId(u64::MAX)))
             .map(|(&(_, pid), &h)| (pid, h))
             .collect();
-        if actual.len() != expected_for_host.len()
-            || !expected_for_host
-                .iter()
-                .all(|&(pid, h)| hpcc::live_int_matches(actual, pid, h))
-        {
+        if !hpcc::live_int_is(actual, &expected_for_host) {
             return Err(ValidationError::new(format!(
                 "host {:?} HPCC live_int does not match live packets at this host",
                 owner.id
@@ -7286,11 +7217,7 @@ fn validate_hpcc_state(
                 .range((owner.id, q_slot, PayloadId(0))..=(owner.id, q_slot, PayloadId(u64::MAX)))
                 .map(|(&(_, _, pid), &h)| (pid, h))
                 .collect();
-            if actual.len() != expected_for_q.len()
-                || !expected_for_q
-                    .iter()
-                    .all(|&(pid, h)| hpcc::live_int_matches(actual, pid, h))
-            {
+            if !hpcc::live_int_is(actual, &expected_for_q) {
                 return Err(ValidationError::new(format!(
                     "switch {:?} queue {q_slot} HPCC live_int does not match live packets at this queue",
                     owner.id

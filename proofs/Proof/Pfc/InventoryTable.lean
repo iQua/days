@@ -112,7 +112,7 @@ theorem inventory_table (f : Frame)
     (insert : ∀ v x y, y.1 < 8 → y.2 < generators.val.length →
       (contains (put v y) x ↔ x = y ∨ contains v x))
     (accepted : Nat × Nat → Prop)
-    (checked : ∀ out, inventory lookup gate visit generators stages none p b initial = ok out →
+    (checked : ∀ out, inventory lookup gate visit generators stages none none p b initial = ok out →
       ∀ e, contains out e ↔ accepted e)
     (positions : List Nat) (strict : positions.Pairwise (· < ·))
     (stored : ∀ i, i ∈ positions ↔ accepted (f.header.priority, i))

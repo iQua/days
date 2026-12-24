@@ -7,14 +7,14 @@ mod admission;
 use std::collections::{BTreeMap, VecDeque};
 
 use days_executor::{
-    Backend, CUBIC_WINDOW_SCALE, ChunkGranularity, ConstantGenerator, CpuConfig, DcqcnCnpHeader,
-    DcqcnReceiverState, DiagnosticPlanes, EcnCodepoint, Event, EventFelClass, EventKey, EventKind,
-    FlowDescriptor, FlowGeneratorKind, FlowGeneratorState, FlowId, GeneratorFeedbackState,
-    GeneratorStatus, GeneratorTermination, HostState, LinkDescriptor, LinkId, NodeDescriptor,
-    NodeId, NodeKind, ObservationMode, PacketDescriptor, PacketKind, PayloadId, PfcHeader,
-    RemoteChannel, ScheduledEmission, SchedulerKind, SimulationImage, StaticPartitionPolicy,
-    SwitchQueueState, SwitchState, TcpAckHeader, TcpCongestionControl, TcpDataHeader, TcpGenerator,
-    TcpPhase, TcpReceiverState, TcpTimerState, TcpTransitionInput, event_fel_class, event_phase,
+    Backend, CUBIC_WINDOW_SCALE, ConstantGenerator, CpuConfig, DcqcnCnpHeader, DcqcnReceiverState,
+    DiagnosticPlanes, EcnCodepoint, Event, EventFelClass, EventKey, EventKind, FlowDescriptor,
+    FlowGeneratorKind, FlowGeneratorState, FlowId, GeneratorFeedbackState, GeneratorStatus,
+    GeneratorTermination, HostState, LinkDescriptor, LinkId, NodeDescriptor, NodeId, NodeKind,
+    ObservationMode, PacketDescriptor, PacketKind, PayloadId, PfcHeader, RemoteChannel,
+    ScheduledEmission, SchedulerKind, SimulationImage, StaticPartitionPolicy, SwitchQueueState,
+    SwitchState, TcpAckHeader, TcpCongestionControl, TcpDataHeader, TcpGenerator, TcpPhase,
+    TcpReceiverState, TcpTimerState, TcpTransitionInput, event_fel_class, event_phase,
     run_cpu_with_observations, run_scalar_rounds_with_observations, run_scalar_with_observations,
     size_default_device_plan, validate,
 };
@@ -1081,41 +1081,11 @@ fn cubic_wide_magnitude_transition_is_byte_identical_on_all_available_backends()
 }
 
 #[test]
-fn retransmission_timeout_is_a_phase_one_fallback_classified_event() {
+fn retransmission_timeout_is_a_phase_one_fallback_event() {
     assert_eq!(event_phase(EventKind::RetransmissionTimeout), 1);
     assert_eq!(
         event_fel_class(EventKind::RetransmissionTimeout),
         EventFelClass::FallbackHeap
-    );
-
-    let image = tcp_image(TcpCongestionControl::reno(MSS), 2 * MSS);
-    let scalar = run_scalar_rounds_with_observations(&image, None, ObservationMode::Full)
-        .expect("scalar rounds should execute the stale timer");
-    assert!(
-        scalar
-            .rounds
-            .iter()
-            .flat_map(|round| &round.lp_work)
-            .any(|work| work.fallback_classified_pushes > 0),
-        "scalar must classify generic-FEL TCP timer insertions as fallback events"
-    );
-
-    let cpu = run_cpu_with_observations(
-        &image,
-        None,
-        days_executor::CpuConfig {
-            round_records: days_executor::CpuRoundRecords::PerRound,
-            ..days_executor::CpuConfig::default()
-        },
-        ObservationMode::Full,
-    )
-    .expect("CPU should execute the stale timer");
-    assert!(
-        cpu.rounds()
-            .iter()
-            .flat_map(|round| &round.semantic.lp_work)
-            .any(|work| work.fallback_classified_pushes > 0),
-        "CPU must classify generic-FEL TCP timer insertions as fallback events"
     );
 }
 
@@ -1216,33 +1186,30 @@ fn tcp_cartesian_matrix_is_byte_identical_across_all_available_backends() {
                 StaticPartitionPolicy::RouteLoad,
             ] {
                 for workers in [1, 2, 4] {
-                    for granularity in [ChunkGranularity::Static, ChunkGranularity::Fixed(1)] {
-                        for (horizon, expected) in [(None, &full), (partial_horizon, &partial)] {
-                            let actual = run_cpu_with_observations(
-                                &image,
-                                horizon,
-                                CpuConfig {
-                                    workers,
-                                    granularity,
-                                    static_partition: partition,
-                                    ..CpuConfig::default()
-                                },
-                                ObservationMode::Full,
-                            )
-                            .unwrap_or_else(|error| {
-                                panic!(
-                                    "{} {discipline} {partition:?}/{workers}/{granularity:?}/{horizon:?} failed: {error}",
-                                    control.label()
-                                )
-                            });
-                            assert_eq!(
-                                &actual.result,
-                                expected,
-                                "{} {discipline} {partition:?}/{workers}/{granularity:?}/{horizon:?}",
+                    for (horizon, expected) in [(None, &full), (partial_horizon, &partial)] {
+                        let actual = run_cpu_with_observations(
+                            &image,
+                            horizon,
+                            CpuConfig {
+                                workers,
+                                static_partition: partition,
+                                ..CpuConfig::default()
+                            },
+                            ObservationMode::Full,
+                        )
+                        .unwrap_or_else(|error| {
+                            panic!(
+                                "{} {discipline} {partition:?}/{workers}/{horizon:?} failed: {error}",
                                 control.label()
-                            );
-                            comparisons += 1;
-                        }
+                            )
+                        });
+                        assert_eq!(
+                            &actual.result,
+                            expected,
+                            "{} {discipline} {partition:?}/{workers}/{horizon:?}",
+                            control.label()
+                        );
+                        comparisons += 1;
                     }
                 }
             }
@@ -1328,7 +1295,7 @@ fn tcp_cartesian_matrix_is_byte_identical_across_all_available_backends() {
             }
         }
     }
-    assert_eq!(comparisons, 2 * 4 * 2 * 3 * 2 * 2);
+    assert_eq!(comparisons, 2 * 4 * 2 * 3 * 2);
     #[cfg(all(feature = "metal", target_vendor = "apple"))]
     assert_eq!(metal_comparisons, 2 * 3 * 2 * 2 * 2);
     #[cfg(feature = "cuda")]

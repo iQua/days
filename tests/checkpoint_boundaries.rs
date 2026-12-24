@@ -1,9 +1,9 @@
 //! Check timing, event ordering and resource bounds in initial images and resumed checkpoints.
 use days::scenario::compile_config;
 use days_executor::{
-    Backend, CpuConfig, Event, EventKey, EventKind, FlowGeneratorKind, GeneratorStatus,
-    MechanismTransitionRecord, ObservationMode, PacketKind, SimulationImage, ValidatedImage,
-    event_phase, run_cpu, run_scalar, run_scalar_with_observations, validate,
+    Backend, CpuConfig, Event, EventKey, EventKind, ExecutionError, FlowGeneratorKind,
+    GeneratorStatus, MechanismTransitionRecord, ObservationMode, PacketKind, SimulationImage,
+    ValidatedImage, event_phase, run_cpu, run_scalar, run_scalar_with_observations, validate,
 };
 
 fn checkpoint(mut image: SimulationImage, end: u64) -> SimulationImage {
@@ -90,21 +90,23 @@ fn notify_cannot_arrive_before_crossing_its_lane() {
 }
 
 #[test]
-fn inclusive_pacing_grid_exceeding_u64_is_rejected() {
+fn the_largest_time_is_refused_as_stop_time_on_every_backend() {
     let mut image = compile_config("configs/host_priority/roce_ack_first.toml").unwrap();
     image.stop_time_ns = u64::MAX;
-    for generator in image
-        .host_states
-        .iter_mut()
-        .flat_map(|host| &mut host.generators)
-    {
-        let FlowGeneratorKind::Roce(qp) = &mut generator.kind else {
-            unreachable!()
-        };
-        qp.pacer.pacing_interval_ns = 1;
-        generator.next_emission.status = GeneratorStatus::Blocked;
+    for backend in [
+        Backend::Scalar,
+        Backend::Cpu { workers: 2 },
+        Backend::Metal,
+        Backend::Cuda,
+    ] {
+        let error = validate(&image, backend).unwrap_err().to_string();
+        assert!(
+            error.contains("must be less than the largest 64-bit time"),
+            "{backend:?}: {error}"
+        );
     }
-    validate(&image, Backend::Scalar).expect_err("the inclusive 1 ns grid has 2^64 ticks");
+    let error = run_cpu(&image, None, CpuConfig::default()).unwrap_err();
+    assert!(matches!(error, ExecutionError::InvalidCpuConfig(_)));
 }
 
 #[test]

@@ -77,6 +77,7 @@ mod splitmix;
 pub mod spray;
 mod stage_index;
 mod stage_sizing;
+mod state_digest;
 pub mod swift;
 pub mod tcp;
 mod tcp_ledger;
@@ -105,23 +106,21 @@ pub use certificate_capture::{
     TransportWitnesses, ecmp_transitions_csv, ensure_from_zero_image,
     run_scalar_with_certificate_capture, run_scalar_with_witnesses, taildrop_transitions_csv,
 };
-pub use cpu::{
-    ChunkGranularity, CpuConfig, CpuFaultInjection, CpuFaultKind, CpuRoundMetrics, CpuRoundRecords,
-    CpuRun, CpuRunTotals, LpExecutionTiming, LpWorkEstimate, StaticPartitionPolicy, WorkClass,
-    WorkPartition, WorkerRoundTiming, run_cpu, run_cpu_with_observations,
-};
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]
+pub use cpu::take_unreferenced_cpu_packets_for_testing;
 pub use cpu::{
-    take_cpu_batch_buffer_counts_for_testing, take_unreferenced_cpu_packets_for_testing,
+    CpuConfig, CpuFaultInjection, CpuFaultKind, CpuRoundMetrics, CpuRoundRecords, CpuRun,
+    CpuRunTotals, StaticPartitionPolicy, run_cpu, run_cpu_with_observations,
 };
 #[cfg(all(feature = "cuda", feature = "planner-test-hooks"))]
 #[doc(hidden)]
 pub use cuda::assert_cuda_planner_bit_equal_for_testing;
 #[cfg(feature = "cuda")]
 pub use cuda::{
-    CudaArena, CudaConfig, CudaError, CudaExecutor, CudaInitializationTimings, CudaMemoryLayout,
-    CudaRun, cuda_device_count, run_cuda, run_cuda_with_observations,
+    CudaArena, CudaConfig, CudaDevicePlan, CudaError, CudaExecutor, CudaInitializationTimings,
+    CudaMemoryLayout, CudaRun, cuda_device_count, cuda_device_plans, run_cuda,
+    run_cuda_with_observations,
 };
 #[cfg(all(feature = "cuda", feature = "planner-test-hooks"))]
 #[doc(hidden)]
@@ -255,6 +254,7 @@ pub use spray::{
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]
 pub use stage_sizing::stage_widths_for_testing;
+pub use state_digest::state_digest;
 pub use swift::{
     SWIFT_MAX_CWND_PACKETS, SWIFT_MAX_RX_LEVEL, SWIFT_MAX_RX_PACKETS, SWIFT_MAX_TIME_NS,
     SWIFT_NIC_DECREASE, SWIFT_NIC_INCREASE, SWIFT_Q16, SWIFT_RETRANSMIT_LIMIT,

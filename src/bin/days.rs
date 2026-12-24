@@ -18,9 +18,9 @@ mod ui;
 use output::Output;
 #[cfg(test)]
 use output::fingerprint;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::str::FromStr;
 use std::time::Instant;
 
 use clap::{Parser, ValueEnum};
@@ -33,8 +33,8 @@ use days::topos::route::RouteWorkers;
 ))]
 use days_executor::CapacityRetryRecord;
 use days_executor::{
-    Backend, ChunkGranularity, CpuConfig, CpuRunTotals, DeviceCapacityCaps, ObservationMode,
-    RunResult, SimulationImage, StaticPartitionPolicy, ValidatedImage, cpu::run_cpu_with_progress,
+    Backend, CpuConfig, CpuRunTotals, DeviceCapacityCaps, ObservationMode, RunResult,
+    SimulationImage, StaticPartitionPolicy, ValidatedImage, cpu::run_cpu_with_progress,
     scalar::run_scalar_with_progress,
 };
 
@@ -60,40 +60,15 @@ enum Observe {
     Full,
 }
 
-/// `--chunk static|N`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Chunk(ChunkGranularity);
-
-impl FromStr for Chunk {
-    type Err = String;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        if value == "static" {
-            return Ok(Self(ChunkGranularity::Static));
-        }
-        value
-            .parse()
-            .map(|size| Self(ChunkGranularity::Fixed(size)))
-            .map_err(|error| format!("expected `static` or a chunk size: {error}"))
-    }
-}
-
-/// `--straggler-threshold none|N`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct StragglerThreshold(Option<u64>);
-
-impl FromStr for StragglerThreshold {
-    type Err = String;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        if value == "none" {
-            return Ok(Self(None));
-        }
-        value
-            .parse()
-            .map(|events| Self(Some(events)))
-            .map_err(|error| format!("expected `none` or an event count: {error}"))
-    }
+/// How the result record identifies the complete state.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
+enum Digest {
+    /// The byte count and FNV-1a hash of the state's text form, on one core.
+    #[default]
+    Text,
+    /// One hash per host, switch, packet and event and a hash over them, on all cores.
+    Parallel,
+    Both,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -127,6 +102,10 @@ struct Cli {
     /// Allow replacing results in a non-empty output directory.
     #[arg(long, requires = "output")]
     force: bool,
+    /// Hash of the complete state to print: of its text form (slow for large networks), the
+    /// parallel digest, or both. Compare runs that used the same one.
+    #[arg(long, value_enum, default_value_t)]
+    digest: Digest,
     /// Optional exclusive endpoint for a shorter partial run (every engine).
     #[arg(long)]
     exclusive_horizon_ns: Option<u64>,
@@ -134,18 +113,12 @@ struct Cli {
     /// CPU: worker threads (N >= 1; `--workers 1` is the serial round path). Required.
     #[arg(long, help_heading = "CPU engine")]
     workers: Option<usize>,
-    /// CPU: bulk chunking, `static` or a fixed chunk size.
-    #[arg(long, help_heading = "CPU engine")]
-    chunk: Option<Chunk>,
-    /// CPU: straggler threshold in events, or `none`.
-    #[arg(long, help_heading = "CPU engine")]
-    straggler_threshold: Option<StragglerThreshold>,
-    /// CPU: workers dedicated to stragglers.
-    #[arg(long, help_heading = "CPU engine")]
-    dedicated: Option<usize>,
     /// CPU: spin iterations before a worker parks.
     #[arg(long, help_heading = "CPU engine")]
     spin_before_park: Option<u32>,
+    /// CPU: measure where the worker threads spend their time, and print it.
+    #[arg(long, help_heading = "CPU engine")]
+    timings: bool,
     /// CPU: static partition policy.
     #[arg(long, value_enum, help_heading = "CPU engine")]
     static_partition: Option<StaticPartition>,
@@ -176,6 +149,19 @@ struct Cli {
     /// CUDA: device ordinal to run on. Default 0.
     #[arg(long, help_heading = "CUDA engine")]
     cuda_device: Option<usize>,
+    /// CUDA: comma-separated device ordinals of one run, for example `0,1,2,3`. Several cards
+    /// share the network by leaf switches; the result does not depend on their number.
+    #[arg(
+        long,
+        value_delimiter = ',',
+        value_name = "LIST",
+        help_heading = "CUDA engine"
+    )]
+    cuda_devices: Option<Vec<usize>>,
+    /// CUDA: print the memory plan of each card and the memory it has free, then stop. Exits 1
+    /// if a plan does not fit.
+    #[arg(long, help_heading = "CUDA engine")]
+    plan_only: bool,
 
     /// Test hook: run this `days_round` build instead of the one the image selects. The plain
     /// build fails closed on an image with DCQCN or PFC state; the mechanisms build runs every
@@ -226,13 +212,11 @@ impl Cli {
             .min(image.stop_time_ns)
     }
 
-    fn cpu_options(&self) -> [(&'static str, bool); 7] {
+    fn cpu_options(&self) -> [(&'static str, bool); 5] {
         [
             ("--workers", self.workers.is_some()),
-            ("--chunk", self.chunk.is_some()),
-            ("--straggler-threshold", self.straggler_threshold.is_some()),
-            ("--dedicated", self.dedicated.is_some()),
             ("--spin-before-park", self.spin_before_park.is_some()),
+            ("--timings", self.timings),
             ("--static-partition", self.static_partition.is_some()),
             ("--repetitions", self.repetitions.is_some()),
         ]
@@ -260,12 +244,61 @@ impl Cli {
         ]
     }
 
-    fn cuda_options(&self) -> [(&'static str, bool); 1] {
-        [("--cuda-device", self.cuda_device.is_some())]
+    fn cuda_options(&self) -> [(&'static str, bool); 3] {
+        [
+            ("--cuda-device", self.cuda_device.is_some()),
+            ("--cuda-devices", self.cuda_devices.is_some()),
+            ("--plan-only", self.plan_only),
+        ]
     }
 
-    fn cuda_device(&self) -> usize {
-        self.cuda_device.unwrap_or(0)
+    /// The CUDA devices of the run, in the order of its partitions.
+    fn cuda_devices(&self) -> Vec<usize> {
+        self.cuda_devices
+            .clone()
+            .unwrap_or_else(|| vec![self.cuda_device.unwrap_or(0)])
+    }
+
+    /// The device list as the protocol record prints it.
+    fn cuda_device_list(&self) -> String {
+        let devices = self.cuda_devices();
+        let names: Vec<_> = devices.iter().map(usize::to_string).collect();
+        names.join(",")
+    }
+
+    /// Refuses a wrong device list, and the options a run on several cards does not have.
+    fn check_cuda_devices(&self) -> Result<(), String> {
+        if self.cuda_device.is_some() && self.cuda_devices.is_some() {
+            return Err("--cuda-devices and --cuda-device exclude each other".to_owned());
+        }
+        let devices = self.cuda_devices();
+        if let Some(twice) =
+            (1..devices.len()).find(|&index| devices[..index].contains(&devices[index]))
+        {
+            return Err(format!(
+                "--cuda-devices names device {} twice",
+                devices[twice]
+            ));
+        }
+        if self.plan_only && self.output.is_some() {
+            return Err("--plan-only writes no results: remove --output".to_owned());
+        }
+        if devices.len() > 1 {
+            let one_card = [
+                ("--capacity-warm-start", self.capacity_warm_start.is_some()),
+                (
+                    "--dump-capacity-warm-start",
+                    self.dump_capacity_warm_start.is_some(),
+                ),
+                ("--observe", self.observe.is_some()),
+                #[cfg(any(feature = "metal-test-hooks", feature = "cuda-test-hooks"))]
+                ("--round-kernel", self.round_kernel.is_some()),
+            ];
+            if let Some((flag, _)) = one_card.iter().find(|(_, given)| *given) {
+                return Err(format!("{flag} needs a run on one card"));
+            }
+        }
+        Ok(())
     }
 
     /// Refuses options that do not apply to the selected engine, rather than ignoring them.
@@ -280,6 +313,11 @@ impl Cli {
             )),
             None => Ok(()),
         };
+        if self.digest == Digest::Parallel && self.output.is_some() {
+            return Err(
+                "--output saves the text form of the state: use --digest text or both".to_owned(),
+            );
+        }
         match self.engine {
             Engine::Scalar => {
                 refuse(&self.cpu_options(), "CPU-engine")?;
@@ -303,7 +341,10 @@ impl Cli {
                 refuse(&self.cpu_options(), "CPU-engine")?;
                 refuse(&self.cuda_options(), "CUDA-engine")
             }
-            Engine::Cuda => refuse(&self.cpu_options(), "CPU-engine"),
+            Engine::Cuda => {
+                refuse(&self.cpu_options(), "CPU-engine")?;
+                self.check_cuda_devices()
+            }
         }
     }
 
@@ -320,15 +361,13 @@ impl Cli {
         let default = CpuConfig::default();
         CpuConfig {
             workers: self.workers.unwrap_or(default.workers),
-            granularity: self.chunk.map_or(ChunkGranularity::Static, |chunk| chunk.0),
             static_partition: match self.static_partition {
                 None => default.static_partition,
                 Some(StaticPartition::Modulo) => StaticPartitionPolicy::Modulo,
                 Some(StaticPartition::RouteLoad) => StaticPartitionPolicy::RouteLoad,
             },
-            straggler_threshold_events: self.straggler_threshold.and_then(|threshold| threshold.0),
-            dedicated_straggler_workers: self.dedicated.unwrap_or(1),
             spin_before_park: self.spin_before_park.unwrap_or(default.spin_before_park),
+            timings: self.timings,
             ..default
         }
     }
@@ -619,14 +658,34 @@ fn print_result(
     run_ns: u128,
 ) -> Result<(), String> {
     let engine = output.cli.engine_name();
-    let fingerprint = output.fingerprint(result)?;
+    let (mut hashes, mut state) = (Vec::new(), Vec::new());
+    if output.cli.digest != Digest::Parallel {
+        let text = output.fingerprint(result)?;
+        hashes.push(format!(
+            "result_bytes={} result_fnv1a64={:016x}",
+            text.bytes, text.fnv1a64
+        ));
+        state.push(format!(
+            "Complete state {} bytes, FNV-1a 0x{:016x}",
+            text.bytes, text.fnv1a64
+        ));
+    }
+    if output.cli.digest != Digest::Text {
+        let threads = std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
+        let started = Instant::now();
+        let digest = days_executor::state_digest(result, threads);
+        hashes.push(format!(
+            "state_digest={digest:016x} digest_ns={}",
+            started.elapsed().as_nanos()
+        ));
+        state.push(format!("Complete state digest 0x{digest:016x}"));
+    }
+    let hashes = hashes.join(" ");
     output.record(format_args!(
         "record=days_result engine={engine} lowering_ns={lowering_ns} \
-         run_ns={run_ns} result_bytes={} result_fnv1a64={:016x} pending_events={} \
+         run_ns={run_ns} {hashes} pending_events={} \
          resident_packets={} sourced_packets={} departed_packets={} received_packets={} \
          dropped_packets={}",
-        fingerprint.bytes,
-        fingerprint.fnv1a64,
         result.pending_events.len(),
         result.resident_packets.len(),
         result.summary.sourced_packets,
@@ -635,14 +694,7 @@ fn print_result(
         result.summary.dropped_packets,
     ));
     if !output.cli.quiet {
-        ui::summary(
-            result,
-            events,
-            simulated_ns,
-            lowering_ns,
-            run_ns,
-            fingerprint,
-        );
+        ui::summary(result, events, simulated_ns, lowering_ns, run_ns, &state);
     }
     Ok(())
 }
@@ -654,10 +706,7 @@ const EXIT_ARGUMENT_ERROR: u8 = 2;
 fn main() -> ExitCode {
     let cli = Cli::parse();
     // Refuse a wrong invocation, including an unbuilt device engine, before doing any work.
-    if let Err(error) = cli
-        .check_options()
-        .and_then(|()| engine_available(cli.engine))
-    {
+    if let Err(error) = cli.check_options().and_then(|()| engine_available(&cli)) {
         eprintln!("error: {error}");
         return ExitCode::from(EXIT_ARGUMENT_ERROR);
     }
@@ -670,10 +719,10 @@ fn main() -> ExitCode {
     }
 }
 
-fn engine_available(engine: Engine) -> Result<(), String> {
-    match engine {
+fn engine_available(cli: &Cli) -> Result<(), String> {
+    match cli.engine {
         Engine::Metal => metal_available(),
-        Engine::Cuda => cuda_available(),
+        Engine::Cuda => cuda_available().and_then(|()| cuda_devices_exist(cli)),
         Engine::Scalar | Engine::Cpu => Ok(()),
     }
 }
@@ -801,10 +850,6 @@ fn run_cpu_engine(
     lowering_ns: u128,
 ) -> Result<(), String> {
     let config = cli.cpu_config();
-    let chunk = match config.granularity {
-        ChunkGranularity::Static => "static".to_owned(),
-        ChunkGranularity::Fixed(size) => size.to_string(),
-    };
     let static_partition = match config.static_partition {
         StaticPartitionPolicy::Modulo => "modulo",
         StaticPartitionPolicy::RouteLoad => "route-load",
@@ -812,14 +857,7 @@ fn run_cpu_engine(
     if !cli.quiet {
         let workers = config.workers;
         let unit = if workers == 1 { "worker" } else { "workers" };
-        match config.granularity {
-            ChunkGranularity::Static => {
-                eprintln!("CPU · {workers} {unit} · static {static_partition} partition")
-            }
-            ChunkGranularity::Fixed(size) => {
-                eprintln!("CPU · {workers} {unit} · dynamic chunks of {size}")
-            }
-        }
+        eprintln!("CPU · {workers} {unit} · static {static_partition} partition");
     }
     for repetition in 0..cli.repetitions.unwrap_or(1) {
         let mut running = ui::running(cli, image, repetition);
@@ -841,11 +879,8 @@ fn run_cpu_engine(
             output,
             &cli.config,
             repetition,
-            config.workers,
-            &chunk,
+            config,
             static_partition,
-            config.straggler_threshold_events,
-            config.spin_before_park,
             wall_ns,
             &run.totals,
             run.result.summary,
@@ -867,137 +902,74 @@ fn print_cpu_record(
     output: &mut Output,
     path: &Path,
     repetition: usize,
-    workers: usize,
-    chunk: &str,
+    config: CpuConfig,
     static_partition: &str,
-    straggler_threshold: Option<u64>,
-    spin_before_park: u32,
     wall_ns: u128,
     totals: &CpuRunTotals,
     summary: days_executor::RunSummary,
 ) {
-    let path = path.display();
-    let round_count = totals.rounds;
-    let total_events = totals.events;
-    let total_active_lps = totals.active_lps;
-    let total_horizon_advance = totals.horizon_advance_ns;
-    let maximum_events = totals.max_events_per_round;
-    let maximum_active_lps = totals.max_active_lps;
-    let maximum_lp_events = totals.max_lp_events;
-    let mean_efficiency = mean(totals.parallel_efficiency_sum, round_count);
-    let minimum_efficiency = totals.min_parallel_efficiency.unwrap_or(1.0);
-    let remote_events = totals.remote_events;
-    let same_time_continuations = totals.same_time_continuations;
-    let physical_lp_probes = totals.physical_lp_probes;
-    let round_divisor = u128::from(round_count.max(1));
-    let cpu_fields = if round_count == 0 {
-        String::new()
-    } else {
-        let mean_lp_time_efficiency = mean(totals.lp_time_parallel_efficiency_sum, round_count);
-        let mean_worker_efficiency = mean(totals.worker_parallel_efficiency_sum, round_count);
-        let mean_worker_utilization = mean(totals.worker_utilization_sum, round_count);
-        let straggler_lps = totals.straggler_lps;
-        let bulk_chunks = totals.bulk_chunks;
-        let owner_batches = totals.owner_batch_messages;
-        let worker_wakes = totals.worker_wake_messages;
-        let worker_completions = totals.worker_completion_messages;
-        let chunk_requests = totals.chunk_request_messages;
-        let classification_presence_messages = totals.classification_presence_messages;
-        let classification_work_messages = totals.classification_work_messages;
-        let classification_return_messages = totals.classification_return_messages;
-        let owner_deliveries = totals.owner_delivery_messages;
-        let owner_batches_merged = totals.owner_batches_merged;
-        let early_owner_batches_merged = totals.early_owner_batches_merged;
-        let owner_merge_ns = totals.owner_merge_ns;
-        let early_owner_merge_ns = totals.early_owner_merge_ns;
-        let pool_messages = totals.pool_messages;
-        let worker_busy_ns = totals.worker_busy_ns;
-        let worker_idle_ns = totals.worker_idle_ns;
-        let timed_active_lps = totals.timed_active_lps;
-        let timed_physical_lp_probes = totals.timed_physical_lp_probes;
-        let timed_worker_busy_ns = totals.timed_worker_busy_ns;
-        let lp_busy_ns = totals.lp_busy_ns;
-        let worker_machinery_ns = timed_worker_busy_ns.saturating_sub(lp_busy_ns);
-        let coordinator_partition_ns = totals.coordinator_partition_ns;
-        let worker_wait_ns = totals.worker_wait_ns;
-        let coordinator_exchange_ns = totals.coordinator_exchange_ns;
-        let chunks = straggler_lps.saturating_add(bulk_chunks);
-        let legacy_protocol_messages_estimate = 4_u128
-            .saturating_mul(workers as u128)
-            .saturating_mul(u128::from(round_count))
-            .saturating_add(3_u128.saturating_mul(chunks))
-            .saturating_add(owner_batches);
+    let per_round = |total: u128| total as f64 / totals.rounds.max(1) as f64;
+    let timings = if config.timings {
         format!(
-            " spin_before_park={spin_before_park} mean_lp_time_efficiency={mean_lp_time_efficiency:.6} \
-             mean_worker_efficiency={mean_worker_efficiency:.6} \
-             mean_worker_utilization={mean_worker_utilization:.6} \
-             straggler_lps={straggler_lps} bulk_chunks={bulk_chunks} \
-             owner_batches={owner_batches} worker_wakes={worker_wakes} \
-             worker_completions={worker_completions} chunk_requests={chunk_requests} \
-             classification_presence_messages={classification_presence_messages} \
-             classification_work_messages={classification_work_messages} \
-             classification_return_messages={classification_return_messages} \
-             owner_deliveries={owner_deliveries} owner_batches_merged={owner_batches_merged} \
-             early_owner_batches_merged={early_owner_batches_merged} \
-             owner_merge_ns={owner_merge_ns} early_owner_merge_ns={early_owner_merge_ns} \
-             legacy_protocol_messages_estimate={legacy_protocol_messages_estimate} \
-             pool_messages_actual={pool_messages} \
-             mean_pool_messages_per_round={:.3} \
-             timed_rounds={} lp_busy_ns={lp_busy_ns} \
-             worker_machinery_ns={worker_machinery_ns} \
-             lp_busy_ns_per_timed_active_lp={:.3} \
-             machinery_ns_per_timed_physical_probe={:.3} \
-             wall_ns_per_physical_probe={:.3} \
-             worker_busy_ns={worker_busy_ns} worker_idle_ns={worker_idle_ns} \
-             coordinator_partition_ns={coordinator_partition_ns} \
-             worker_wait_ns={worker_wait_ns} coordinator_exchange_ns={coordinator_exchange_ns} \
-             mean_coordinator_partition_ns={:.3} mean_worker_wait_ns={:.3} \
-             mean_coordinator_exchange_ns={:.3}",
-            pool_messages as f64 / round_divisor as f64,
-            totals.timed_rounds,
-            lp_busy_ns as f64 / timed_active_lps.max(1) as f64,
-            worker_machinery_ns as f64 / timed_physical_lp_probes.max(1) as f64,
-            wall_ns as f64 / physical_lp_probes.max(1) as f64,
-            coordinator_partition_ns as f64 / round_divisor as f64,
-            worker_wait_ns as f64 / round_divisor as f64,
-            coordinator_exchange_ns as f64 / round_divisor as f64,
+            "owner_merge_ns={} worker_busy_ns={} worker_idle_ns={} coordinator_partition_ns={} \
+             worker_wait_ns={} ",
+            totals.owner_merge_ns,
+            totals.worker_busy_ns,
+            totals.worker_idle_ns,
+            totals.coordinator_partition_ns,
+            totals.worker_wait_ns,
         )
+    } else {
+        String::new()
     };
-
     output.record(format_args!(
-        "record=days_cpu config={path} repetition={repetition} mode=cpu workers={workers} \
-         chunk={chunk} static_partition={static_partition} straggler_threshold={} \
-         rounds={round_count} events={total_events} \
-         mean_events_per_round={:.3} max_events_per_round={maximum_events} \
-         mean_active_lps={:.3} max_active_lps={maximum_active_lps} \
-         max_lp_events={maximum_lp_events} \
-         mean_horizon_advance_ns={:.3} mean_parallel_efficiency={mean_efficiency:.6} \
-         min_parallel_efficiency={minimum_efficiency:.6} \
-         remote_events={remote_events} same_time_continuations={same_time_continuations} \
-         physical_lp_probes={physical_lp_probes} \
-         {cpu_fields} \
+        "record=days_cpu config={} repetition={repetition} mode=cpu workers={} \
+         static_partition={static_partition} \
+         rounds={} events={} \
+         mean_events_per_round={:.3} max_events_per_round={} \
+         mean_active_lps={:.3} max_active_lps={} \
+         max_lp_events={} \
+         mean_horizon_advance_ns={:.3} \
+         remote_events={} same_time_continuations={} \
+         physical_lp_probes={} spin_before_park={} \
+         owner_batches={} worker_wakes={} worker_completions={} \
+         owner_deliveries={} owner_batches_merged={} early_owner_batches_merged={} \
+         pool_messages_actual={} mean_pool_messages_per_round={:.3} {timings}\
          sourced_packets={} received_packets={} dropped_packets={} wall_ns={wall_ns}",
-        straggler_threshold.map_or_else(|| "none".to_owned(), |value| value.to_string()),
-        total_events as f64 / round_divisor as f64,
-        total_active_lps as f64 / round_divisor as f64,
-        total_horizon_advance as f64 / round_divisor as f64,
+        path.display(),
+        config.workers,
+        totals.rounds,
+        totals.events,
+        per_round(totals.events),
+        totals.max_events_per_round,
+        per_round(totals.active_lps),
+        totals.max_active_lps,
+        totals.max_lp_events,
+        per_round(totals.horizon_advance_ns),
+        totals.remote_events,
+        totals.same_time_continuations,
+        totals.physical_lp_probes,
+        config.spin_before_park,
+        totals.owner_batch_messages,
+        totals.worker_wake_messages,
+        totals.worker_completion_messages,
+        totals.owner_delivery_messages,
+        totals.owner_batches_merged,
+        totals.early_owner_batches_merged,
+        totals.pool_messages,
+        per_round(totals.pool_messages),
         summary.sourced_packets,
         summary.received_packets,
         summary.dropped_packets,
     ));
 }
 
-/// The mean of `count` values whose round-ordered sum is `sum`; 1.0 for no values.
-fn mean(sum: f64, count: u64) -> f64 {
-    if count == 0 { 1.0 } else { sum / count as f64 }
-}
-
-/// The `record=days_protocol` line for a device engine. `cuda_device` names the CUDA ordinal the
-/// run uses, and `none` on Metal.
+/// The `record=days_protocol` line for a device engine. `cuda_device` names the CUDA ordinals
+/// the run uses, and `none` on Metal.
 fn protocol_record(cli: &Cli) -> String {
     let (cuda_device, default_threads) = match cli.engine {
         Engine::Cuda => (
-            cli.cuda_device().to_string(),
+            cli.cuda_device_list(),
             days_executor::device_sizing::DEFAULT_CUDA_ROUND_THREADS_PER_BLOCK,
         ),
         Engine::Scalar | Engine::Cpu | Engine::Metal => {
@@ -1065,6 +1037,28 @@ fn metal_available() -> Result<(), String> {
 
 #[cfg(feature = "cuda")]
 fn cuda_available() -> Result<(), String> {
+    Ok(())
+}
+
+/// Checks a `--cuda-devices` list before the scenario is compiled. `--cuda-device` keeps its own
+/// error from the device's context.
+#[cfg(feature = "cuda")]
+fn cuda_devices_exist(cli: &Cli) -> Result<(), String> {
+    let Some(devices) = &cli.cuda_devices else {
+        return Ok(());
+    };
+    let count = days_executor::cuda_device_count().map_err(|error| error.to_string())?;
+    match devices.iter().find(|&&device| device >= count) {
+        Some(device) => Err(format!(
+            "--cuda-devices names device {device}, but the driver reports {count} devices \
+             (numbered from 0)"
+        )),
+        None => Ok(()),
+    }
+}
+
+#[cfg(not(feature = "cuda"))]
+fn cuda_devices_exist(_cli: &Cli) -> Result<(), String> {
     Ok(())
 }
 
@@ -1176,7 +1170,11 @@ fn run_cuda(
 ) -> Result<(), String> {
     use days_executor::{CudaConfig, CudaExecutor};
 
-    let executor = CudaExecutor::on_device(cli.cuda_device())
+    let devices = cli.cuda_devices();
+    if cli.plan_only || devices.len() > 1 {
+        return run_cuda_cards(output, cli, image, lowering_ns, &devices);
+    }
+    let executor = CudaExecutor::on_device(devices[0])
         .map_err(|error| format!("CUDA executor failed: {error:?}"))?;
     let warm_start = cli
         .capacity_warm_start
@@ -1184,7 +1182,7 @@ fn run_cuda(
         .map(warm_start::load)
         .transpose()?;
     let mut config = CudaConfig {
-        device_index: cli.cuda_device(),
+        device_index: devices[0],
         capacity_caps: effective_caps(cli),
         max_capacity_retries: cli.max_capacity_retries(),
         ..CudaConfig::default()
@@ -1248,6 +1246,139 @@ fn run_cuda(
     )
 }
 
+/// `--plan-only`, and a run whose network several cards share by leaf switches: partition `i`
+/// runs on `devices[i]`.
+#[cfg(feature = "cuda")]
+fn run_cuda_cards(
+    output: &mut Output,
+    cli: &Cli,
+    image: ValidatedImage,
+    lowering_ns: u128,
+    devices: &[usize],
+) -> Result<(), String> {
+    use days_executor::CudaConfig;
+    use days_executor::partition::{
+        PartitionError, PartitionKind, PartitionMap, PartitionPolicy, PartitionedConfig,
+        run_partitioned,
+    };
+
+    let cards = devices.len();
+    let mut config = CudaConfig {
+        capacity_caps: effective_caps(cli),
+        max_capacity_retries: cli.max_capacity_retries(),
+        ..CudaConfig::default()
+    };
+    config.round_threads_per_block = effective_round_threads(cli, config.round_threads_per_block);
+    let policy = PartitionPolicy::RailAligned;
+    if cli.plan_only {
+        let map = PartitionMap::compute(&image, cards, policy, None)
+            .map_err(|error| format!("cannot divide the network: {error}"))?;
+        let plans = days_executor::cuda_device_plans(
+            &image,
+            cli.exclusive_horizon_ns,
+            config,
+            cli.observation_mode(),
+            &map,
+            devices,
+        )
+        .map_err(|error| format!("planning failed: {error}"))?;
+        for plan in &plans {
+            output.record(format_args!(
+                "record=days_plan device={} lps={} planned_bytes={} free_bytes={} fits={}",
+                plan.device,
+                plan.lps,
+                plan.planned_bytes,
+                plan.available_bytes,
+                plan.fits()
+            ));
+        }
+        return match plans.iter().find(|plan| !plan.fits()) {
+            None => Ok(()),
+            Some(plan) => Err(PartitionError::DeviceMemory {
+                device: plan.device,
+                planned_bytes: plan.planned_bytes,
+                limit_bytes: plan.available_bytes,
+                restarts: Vec::new(),
+            }
+            .to_string()),
+        };
+    }
+    let config = PartitionedConfig {
+        kinds: devices
+            .iter()
+            .map(|&device_index| PartitionKind::Cuda {
+                config: CudaConfig {
+                    device_index,
+                    ..config
+                },
+            })
+            .collect(),
+        policy,
+        hint: None,
+        round_records: false,
+        timing: true,
+        cross_channel_capacity: None,
+    };
+    // The partitioned runner reports no progress, so the bar would stand still.
+    let stop = cli.stop_ns(&image);
+    if !cli.quiet {
+        eprintln!("Running to {:?}", std::time::Duration::from_nanos(stop));
+    }
+    let started = Instant::now();
+    let run = run_partitioned(
+        &image,
+        cli.exclusive_horizon_ns,
+        &config,
+        cli.observation_mode(),
+    )
+    .map_err(|error| format!("CUDA run failed: {error}"))?;
+    let run_ns = started.elapsed().as_nanos();
+    let totals = &run.totals;
+    for (partition, device) in devices.iter().enumerate() {
+        let clock = totals.partition_clocks[partition];
+        let memory = totals.partition_memory[partition];
+        output.record(format_args!(
+            "record=days_card device={device} lps={} planned_bytes={} device_ns={} loop_ns={} \
+             wait_ns={} copy_ns={} exchange_ns={} \
+             heap_peak={}/{} channel_peak={}/{} channel_peaks={}",
+            run.map.owned_count(partition),
+            memory.planned_bytes,
+            clock.graph_device_ns.unwrap_or(0),
+            clock.loop_wall_ns,
+            clock.exchange_wait_ns,
+            clock.frame_copy_ns.unwrap_or(0),
+            clock.exchange_host_ns,
+            memory.heap_peak,
+            memory.heap_capacity,
+            memory.channel_peak,
+            memory.channel_capacity,
+            days_executor::partition::CHANNEL_KINDS
+                .iter()
+                .zip(memory.channel_peaks)
+                .map(|(kind, peak)| format!("{kind}:{peak}"))
+                .collect::<Vec<_>>()
+                .join(","),
+        ));
+    }
+    output.record(format_args!(
+        "record=days_cards engine=cuda cards={cards} wall_ns={run_ns} rounds={} transitions={} \
+         cross_records={} continuation_relaunches={} retry_count={} retry_trace={:?}",
+        totals.rounds,
+        totals.events,
+        totals.cross_records,
+        totals.relaunches,
+        totals.capacity_restarts,
+        run.device_retry_trace,
+    ));
+    let events = totals.events;
+    let result = run
+        .result
+        .into_run_result(&image)
+        .map_err(|error| format!("cannot join the results of the cards: {error}"))?;
+    drop(image);
+    print_result(output, &result, events, stop, lowering_ns, run_ns)
+}
+
 #[cfg(not(feature = "cuda"))]
 fn run_cuda(
     _output: &mut Output,
@@ -1263,8 +1394,7 @@ mod tests {
     use clap::Parser;
     use days_executor::scalar::run_scalar_with_event_count;
     use days_executor::{
-        CapacityRetryRecord, CapacityWarmStart, ChunkGranularity, DeviceCapacityFloors,
-        StaticPartitionPolicy,
+        CapacityRetryRecord, CapacityWarmStart, DeviceCapacityFloors, StaticPartitionPolicy,
     };
 
     use super::{
@@ -1328,6 +1458,21 @@ mod tests {
     }
 
     #[test]
+    fn the_parallel_digest_is_an_option_and_saves_no_text() {
+        assert_eq!(parse(&["--engine", "scalar"]).digest, super::Digest::Text);
+        let parallel = ["--engine", "scalar", "--digest", "parallel"];
+        assert_eq!(parse(&parallel).check_options(), Ok(()));
+        let mut saving = parallel.to_vec();
+        saving.extend(["--output", "o"]);
+        assert_eq!(
+            parse(&saving).check_options().unwrap_err(),
+            "--output saves the text form of the state: use --digest text or both"
+        );
+        saving[3] = "both";
+        assert_eq!(parse(&saving).check_options(), Ok(()));
+    }
+
+    #[test]
     fn measurement_overrides_are_exact() {
         for engine in ["metal", "cuda"] {
             let default = parse(&["--engine", engine]);
@@ -1361,51 +1506,29 @@ mod tests {
         assert_eq!(stock.check_options(), Ok(()));
         let config = stock.cpu_config();
         assert_eq!(config.workers, 3);
-        assert_eq!(config.granularity, ChunkGranularity::Static);
         assert_eq!(config.static_partition, StaticPartitionPolicy::RouteLoad);
-        assert_eq!(config.straggler_threshold_events, None);
-        assert_eq!(config.dedicated_straggler_workers, 1);
         assert_eq!(config.spin_before_park, 4_096);
+        assert!(!config.timings);
 
         let tuned = parse(&[
             "--engine",
             "cpu",
             "--workers",
             "4",
-            "--chunk",
-            "8",
-            "--straggler-threshold",
-            "100",
-            "--dedicated",
-            "2",
             "--spin-before-park",
             "0",
             "--static-partition",
             "modulo",
             "--repetitions",
             "3",
+            "--timings",
         ]);
         assert_eq!(tuned.check_options(), Ok(()));
         let config = tuned.cpu_config();
-        assert_eq!(config.granularity, ChunkGranularity::Fixed(8));
-        assert_eq!(config.straggler_threshold_events, Some(100));
-        assert_eq!(config.dedicated_straggler_workers, 2);
         assert_eq!(config.spin_before_park, 0);
+        assert!(config.timings);
         assert_eq!(config.static_partition, StaticPartitionPolicy::Modulo);
         assert_eq!(tuned.repetitions, Some(3));
-
-        let none = parse(&[
-            "--engine",
-            "cpu",
-            "--workers",
-            "1",
-            "--straggler-threshold",
-            "none",
-        ]);
-        assert_eq!(none.cpu_config().straggler_threshold_events, None);
-        assert!(
-            Cli::try_parse_from(["days", "f.toml", "--engine", "cpu", "--chunk", "big"]).is_err()
-        );
     }
 
     #[test]
@@ -1468,11 +1591,74 @@ mod tests {
 
     /// `--cuda-device` selects a CUDA device, defaults to 0, and is refused for every other
     /// engine; the protocol record names it on both device engines (`none` on Metal).
+    /// `--cuda-devices` takes distinct ordinals, on CUDA only, and refuses what a run on several
+    /// cards does not have.
+    #[test]
+    fn the_cuda_devices_option_refuses_wrong_lists() {
+        for list in ["", ",", "0,", "0,x", "-1,2", "0;1"] {
+            let argv = ["days", "f.toml", "--engine", "cuda", "--cuda-devices", list];
+            assert!(Cli::try_parse_from(argv).is_err(), "{list:?}");
+        }
+        let refused = |arguments: &[&str]| {
+            let mut argv = vec!["--engine", "cuda"];
+            argv.extend_from_slice(arguments);
+            parse(&argv).check_options().unwrap_err()
+        };
+        assert_eq!(
+            refused(&["--cuda-devices", "0,1,0"]),
+            "--cuda-devices names device 0 twice"
+        );
+        assert_eq!(
+            refused(&["--plan-only", "--output", "o"]),
+            "--plan-only writes no results: remove --output"
+        );
+        assert_eq!(
+            refused(&["--cuda-devices", "0,1", "--cuda-device", "0"]),
+            "--cuda-devices and --cuda-device exclude each other"
+        );
+        for option in [
+            &["--capacity-warm-start", "w"][..],
+            &["--dump-capacity-warm-start", "w"],
+            &["--observe", "full", "--output", "o"],
+        ] {
+            let mut arguments = vec!["--cuda-devices", "0,1"];
+            arguments.extend_from_slice(option);
+            assert_eq!(
+                refused(&arguments),
+                format!("{} needs a run on one card", option[0])
+            );
+        }
+        for engine in ["scalar", "metal"] {
+            for option in [&["--cuda-devices", "0,1"][..], &["--plan-only"]] {
+                let mut argv = vec!["--engine", engine];
+                argv.extend_from_slice(option);
+                assert_eq!(
+                    parse(&argv).check_options().unwrap_err(),
+                    format!(
+                        "{} is a CUDA-engine option and does not apply to --engine {engine}",
+                        option[0]
+                    )
+                );
+            }
+        }
+        let several = parse(&["--engine", "cuda", "--cuda-devices", "2,0,1"]);
+        assert_eq!(several.check_options(), Ok(()));
+        assert_eq!(several.cuda_devices(), [2, 0, 1]);
+        assert!(protocol_record(&several).ends_with(" cuda_device=2,0,1"));
+        // A list of one card is that card.
+        let one = parse(&["--engine", "cuda", "--cuda-devices", "2"]);
+        assert_eq!(one.cuda_devices(), [2]);
+        assert_eq!(
+            protocol_record(&one),
+            protocol_record(&parse(&["--engine", "cuda", "--cuda-device", "2"]))
+        );
+    }
+
     #[test]
     fn the_cuda_device_option_is_cuda_only_and_is_printed_in_the_protocol_record() {
         let default = parse(&["--engine", "cuda"]);
         assert_eq!(default.check_options(), Ok(()));
-        assert_eq!(default.cuda_device(), 0);
+        assert_eq!(default.cuda_devices(), [0]);
         assert!(
             protocol_record(&default).ends_with(" round_threads_per_block=64 cuda_device=0"),
             "{}",
@@ -1481,7 +1667,7 @@ mod tests {
 
         let second = parse(&["--engine", "cuda", "--cuda-device", "2"]);
         assert_eq!(second.check_options(), Ok(()));
-        assert_eq!(second.cuda_device(), 2);
+        assert_eq!(second.cuda_devices(), [2]);
         assert!(protocol_record(&second).ends_with(" cuda_device=2"));
 
         let metal = parse(&["--engine", "metal"]);

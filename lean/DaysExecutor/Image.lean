@@ -267,15 +267,15 @@ structure SimulationImage (State : StateFamily) where
   -/
   packetIdentity : PayloadId → PacketIdentity
   /-- Initial packet-table CE, consulted only for imports and permanent pins
-  (`import_packets` in `executor/src/scalar.rs`, `build_owned_lps` in `executor/src/cpu.rs`). -/
+  (`import_packets` in `executor/src/scalar.rs`, `build_owned_lps` in `executor/src/cpu/start.rs`). -/
   initialCE : PayloadId → Bool := fun _ => false
   /-- Permanent LP holds from image preparation, separate from dispatch
   reference counts. These include the RoCE pacer and imported orphan packets
-  (`build_owned_lps` in `executor/src/cpu.rs`). -/
+  (`build_owned_lps` in `executor/src/cpu/start.rs`). -/
   pinnedPayloads : NodeId → List PayloadId := fun _ => []
   /--
   Per-LP initial descriptor owners derived from futures, queues, and in-service state by
-  `build_owned_lps` in `executor/src/cpu.rs`; this is semantic prepared-image data, not an
+  `build_owned_lps` in `executor/src/cpu/start.rs`; this is semantic prepared-image data, not an
   added Rust field.
   -/
   initialPacketStore : NodeId → List PacketStoreEntry
@@ -638,7 +638,7 @@ instance
 /--
 Prepared initial descriptor stores are strictly payload-sorted, contain nonempty duplicate-free
 owner multisets and unique oracle values, and contain every future, queue, and in-service owner
-derived during CPU preparation (`build_owned_lps` in `executor/src/cpu.rs`). Aggregate per-payload
+derived during CPU preparation (`build_owned_lps` in `executor/src/cpu/start.rs`). Aggregate per-payload
 counts are therefore derived from the owner multiset rather than supplied independently.
 -/
 def InitialPacketStoresWellFormed (image : SimulationImage State) : Prop :=

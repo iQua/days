@@ -233,4 +233,7 @@ def Merge (fs : List Mail) (x y : Seat) : Prop :=
 
 end
 
+/-- The timer packet of a queue pair, RoCE or Swift. -/
+def Paces (k : image.PacketKind) : Prop := k = .RocePacingTimer ∨ k = .SwiftPacingTimer
+
 end RoundProof
