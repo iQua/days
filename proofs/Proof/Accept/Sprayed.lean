@@ -80,7 +80,7 @@ theorem plan_accepted : ∀ p, compiled.spray = some p → validate.spray.plan c
   intro p is
   rw [planned] at is
   cases is
-  refine plan_accepted_of ?_ flag ?_ ((plan_fits_iff _ _).mpr ⟨?_, ?_⟩) ?_ ?_
+  refine plan_accepted_of ?_ flag ?_ ((plan_fits_iff _ _).mpr ⟨?_, ?_⟩) ?_ ?_ ?_
   · compute [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]
   · unfold plan
     compute
@@ -88,6 +88,7 @@ theorem plan_accepted : ∀ p, compiled.spray = some p → validate.spray.plan c
   · look [plan]
   · unfold plan
     compute [four_fit]
+  · exact UScalar.eq_of_val_eq rfl
   · exact UScalar.eq_of_val_eq rfl
 theorem forward : ∀ f ∈ compiled.flows.val, Start.forwardHops compiled f =
     some $hops := by
