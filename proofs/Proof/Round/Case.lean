@@ -29,9 +29,9 @@ def flying (count : U64) (time : Option U64) : scalar.ResidentPacket := ⟨⟨10
 def crossing (count : U64) (time : Option U64) : scalar.ResidentPacket := ⟨⟨11#u64, 0#u64, 1000#u64, false, .Data⟩, time, count, false⟩
 def behind (time : Option U64) : scalar.ResidentPacket := ⟨⟨12#u64, 0#u64, 1000#u64, false, .Data⟩, time, 0#u64, false⟩
 
-def serial : scalar.TransitionState := { state .Full none (.Table ⟨vec [p₀, p₁], vec [listed 0#u64, listed 1#u64]⟩) [port 1#u64 11#u64 [], port 2#u64 10#u64 [12#u64]] [vec [0#u64], vec [1000#u64]]
+def serial : scalar.TransitionState := { state .Full none (.Table ⟨vec [queues, p₁], vec [listed 0#u64, listed 1#u64]⟩) [port 1#u64 11#u64 [], port 2#u64 10#u64 [12#u64]] [vec [0#u64], vec [1000#u64]]
   [token', LocalCase.first, waits, flying 1#u64 (some 4000#u64), crossing 1#u64 (some 5000#u64), behind (some 4000#u64)] (by decide) (by decide) (by decide) with has_selective_roce := true, image := pairs }
-def host₀ : scalar.TransitionState := { state .Full (some n₀) (.Local ⟨p₀, listed 0#u64⟩) [] [] [token', waits] (by decide) (by decide) (by decide) with has_selective_roce := true, image := pairs }
+def host₀ : scalar.TransitionState := { state .Full (some n₀) (.Local ⟨queues, listed 0#u64⟩) [] [] [token', waits] (by decide) (by decide) (by decide) with has_selective_roce := true, image := pairs }
 def host₁ : scalar.TransitionState := { state .Full (some n₁) (.Local ⟨p₁, listed 1#u64⟩) [] [] [first] (by decide) (by decide) (by decide) with image := pairs }
 def switch₂ : scalar.TransitionState := { state .Full (some n₂) .Empty [port 1#u64 11#u64 []] [vec [0#u64]] [crossing 1#u64 none] (by decide) (by decide) (by decide) with image := pairs }
 def switch₃ : scalar.TransitionState := { state .Full (some n₃) .Empty [port 2#u64 10#u64 [12#u64]] [vec [1000#u64]] [flying 1#u64 none, crossing 0#u64 none, behind none] (by decide) (by decide) (by decide) with image := pairs }
@@ -77,7 +77,7 @@ theorem all_nodes {n : Node} : n ∈ serial.image.nodes.val ↔ n = n₀ ∨ n =
   change n ∈ [n₀, n₁, n₂, n₃] ↔ _
   simp
 
-theorem seat₀ : seats serial.hosts 0 = some (p₀, listed 0#u64) := by simp [seats, HostArm.states, HostArm.indices, serial, state, vec_val]
+theorem seat₀ : seats serial.hosts 0 = some (queues, listed 0#u64) := by simp [seats, HostArm.states, HostArm.indices, serial, state, vec_val]
 theorem seat₁ : seats serial.hosts 1 = some (p₁, listed 1#u64) := by simp [seats, HostArm.states, HostArm.indices, serial, state, vec_val]
 theorem port₂ : LocalProof.vec serial.switch_states 0 = some (port 1#u64 11#u64 []) := by simp [LocalProof.vec, serial, state, vec_val]
 theorem port₃ : LocalProof.vec serial.switch_states 1 = some (port 2#u64 10#u64 [12#u64]) := by simp [LocalProof.vec, serial, state, vec_val]
@@ -233,13 +233,13 @@ theorem part₀ : Part n₀ serial host₀ where
   segments := rfl
   sorted := .nil
   finds := fun _ i h f p r => by
-    cases (show seats host₀.hosts 0 = some (p₀, listed 0#u64) from rfl).symm.trans h
+    cases (show seats host₀.hosts 0 = some (queues, listed 0#u64) from rfl).symm.trans h
     cases sole r; exact owners.1
   level := rfl
   scales := fun _ => rfl
   role := by constructor <;> rfl
   hosts := fun a h => by
-    cases (show seats host₀.hosts 0 = some (p₀, listed 0#u64) from rfl).symm.trans h
+    cases (show seats host₀.hosts 0 = some (queues, listed 0#u64) from rfl).symm.trans h
     rw [homes.1]; exact seat₀
   switches := fun a h => by simp [LocalProof.vec, host₀, state, vec_val] at h
   bytes := fun a h => by simp [LocalProof.slice, host₀, state, slice_val'] at h
@@ -340,7 +340,7 @@ theorem whole : Whole m left pin (serial, fun n => (seat n).state) serial pendin
   seated := by
     intro n mem host
     rcases all_nodes.mp mem with rfl | rfl | rfl | rfl
-    · rw [at₀]; exact Option.some_ne_none (p₀, listed 0#u64)
+    · rw [at₀]; exact Option.some_ne_none (queues, listed 0#u64)
     · rw [at₁]; exact Option.some_ne_none (p₁, listed 1#u64)
     · cases host
     · cases host
