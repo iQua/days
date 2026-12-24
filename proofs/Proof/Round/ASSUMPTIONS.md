@@ -9,8 +9,8 @@ proves that such a run ends in the state of the serial engine. The [threat model
 `Shipped.multicore` ([Rounds.lean](Rounds.lean)) is the main theorem. It takes the run of the shipped serial driver on an accepted image, at any
 point where all workers together have its state and no message is on the way. Then it takes the rounds of the workers. When `next_horizon`, the
 shipped function, returns no further horizon, the serial run is at its end too, and all workers together have its last state: the packets, the
-queues, the ports, the path choices, the pending events and the records. The theorem covers runs with Swift, runs with per-packet spraying, and runs
-with neither. It does not cover HPCC.
+queues, the ports, the path choices, the pending events and the records. The theorem covers runs with Swift, runs with HPCC, runs with per-packet spraying, and runs
+with none of them.
 
 `accepted_multicore` ([Multicore.lean](Multicore.lean)) begins at the start of a run. `scalar::TransitionState::new` returns the state of the serial engine, and
 `new_local` returns the state of the worker of each LP. If the loader gave each LP the right packets, then the workers together have the state of the serial engine
@@ -37,6 +37,8 @@ the coordinator has these processes. Its premises about the code between the loa
 - It has each packet that one of its pending events brings.
 - Each pinned packet is there, equals the packet of the serial engine, and has no path choice.
 - Each message carries a pending arrival and an exact copy of its packet with its path choice. No event is in two messages.
+- In a run with HPCC, "the serial state" in this list is the serial state without the telemetry records that are still in a message (`Behind`, [Behind.lean](Behind.lean)). When no
+  message is on the way, it is the serial state itself.
 - The records of all workers together are those of the serial engine: the totals, the observed packets, the departures and the arrivals. Each
   worker made the entries of its LPs, in the same order.
 
@@ -49,6 +51,7 @@ The main theorem joins these parts:
 | With spraying, each packet that waits or arrives has the path choice that it needs, and no other kind of packet has one ([Sprayed.lean](Sprayed.lean)) | `Shipped.lined`, `Shipped.comes`, `Shipped.plainly`, `Shipped.unrouted` |
 | With Swift, a packet that waits at a host is not in transmission anywhere, so the time stamp that the host writes changes no other copy ([Leaving.lean](Leaving.lean)) | `Shipped.alone`, `Shipped.plain` |
 | Each of the nine event handlers does on the worker's state what it does on the serial state | `Shipped.agree` |
+| With HPCC, the messages of a round carry exactly the telemetry records that the serial engine has already installed at another LP, and no call of the round reads one of them | `Behind`, `Ferried.mails`, `Settled.unsent` |
 | One event, one round and one merge keep `Whole` | `Once.turn`, `Whole.round`, `Whole.merge`, `Merged.whole` |
 
 ## Cases
@@ -74,12 +77,18 @@ The main theorem joins these parts:
   at 499 ns ([SwiftShort.lean](../Accept/Images/SwiftShort.lean)). It has one Swift flow and six LPs. Lean evaluates the shipped code of the two serial steps and of the workers. In the round,
   the worker of the host handles the pacing timer with the handlers for Swift and puts the pinned timer packet back. Then the host marks its first Swift packet as departed and sends it to a
   switch port, whose worker enters it. The run has only this one round: no receiver of Swift and no switch port handles an event in it.
+- `hpcc_multicore` ([Hpcc/Case.lean](Hpcc/Case.lean)): the whole of `accepted_multicore` with `HPCC = true`, for the image of `tests/accept/Hpcc.toml` with its stop at 1499 ns
+  ([HpccShort.lean](../Accept/Images/HpccShort.lean)). It has one queue pair and six LPs. Lean evaluates the seven steps of the serial driver, and the shipped loops of two workers and of the
+  coordinator, so the case is one for `ThreadCode.threads` too. In the second round, a switch port of worker 0 starts to send a packet and makes a telemetry record for the next port, which is
+  at worker 1. `record_travels` says that the record goes through a batch, and that worker 1 installs it: the table of the port is empty at the start and has this record at the end, as in the serial
+  engine.
 
 ## Premises of the main theorem
 
 1. **The serial run is one of the shipped driver on an accepted image** (`Shipped`, `Point`). `accepted_shipped` ([Accepted.lean](Accepted.lean)) proves both from the
    premises of `accepted_run`, the theorem about the serial engine ([Accept](../Accept/ASSUMPTIONS.md)). They include that the serial run returns without an error.
-2. **The run has no HPCC** (`off`).
+2. **Only for a run with HPCC: each table of telemetry records is in the order of the packets, with one record for a packet** (`clear`). The binary search of the code needs this. `accepted_ahead`
+   ([Ahead.lean](Ahead.lean)) proves it for the start of a run on an accepted image, so `accepted_multicore` does not have this premise. Each round keeps it.
 3. **The run goes to the stop time of the image** (`full`). A caller that stops it earlier is not covered.
 4. **The workers start with the state of the image** (`P`, `W`, `form`). Each worker has the states, packets and events of its LPs and nothing else.
    `Opening.opens` proves this from what the loader gives to each LP, see the next section.
@@ -168,11 +177,19 @@ A worker calls the handlers of Swift only if the store of its LP has a table of 
 | | nobody transmits a packet that waits at a host | `Shipped.alone` |
 | timeout | the host has the sender of the packet's flow | `swift_timeout_sends`, from the serial call |
 
+In a run with HPCC, `Shipped.agree_hpcc` ([Hpccs.lean](Hpccs.lean)) uses the one theorem `call_hpcc` for all handlers. It has the premises of the first table, and these:
+
+| Handler | Premise of the theorem in `Local` | Where it comes from |
+|---|---|---|
+| all nine | the worker's state is a part of the serial state without the records in the messages | `During`, from `Behind` |
+| all nine | the run has no spraying, no Swift and no selective repeat | `Shipped.single`, from the validator |
+| all nine | the call reads no record that is still in a message | `Settled.unsent` |
+| pacing timer, timeout | the host has the sender of the packet's flow | `paced_sends`, `hpcc_timeout_sends`, from the serial call |
+
 ## What is not shown
 
 - **That the multicore engine returns.** The theorem says: if the serial run and all workers return without an error, then the results are equal. It does not say that a worker
   returns when the serial engine does.
-- **Runs with HPCC.** They are still open.
 - **Some tables of a run in `Full` mode.** `Part` leaves the tables of TCP, AQM and mechanism transitions free, and the list of path choices of packets that left. So the theorem says
   nothing about these rows. [Local](../Local/ASSUMPTIONS.md) says what else `Part` leaves free. For the same reason `same_result` is about the `Summary` mode only.
 - **The result of a run over several partitions.** The other parts of `RunResult` that such a run joins are not covered.
@@ -184,7 +201,9 @@ This part is about the loop in [rounds.rs](../../../executor/src/cpu/rounds.rs) 
 proves what this loop does. `RunRound` and `MergeBatch` ([Shipped.lean](Shipped.lean)) are the statements.
 
 `run_round` ([Run.lean](Code/Run.lean)) and `merge_batch` ([Merges.lean](Code/Merges.lean)) prove them for the translated code. Both speak of a
-call that returns `Ok`. That a call returns is not shown. HPCC is not covered.
+call that returns `Ok`. That a call returns is not shown. In a run with HPCC, `run_round` needs that no route comes back to an LP and that each pending event is for its LP (`Suited`): a worker puts
+a telemetry record into the batch for the next LP, and it sends a batch only if it has an envelope. `Straight.of` ([Straight.lean](Straight.lean)) proves the first from the validator, and `Whole` contains the
+second. So `Shipped.threads` and `accepted_threads` do not have this premise.
 
 ### Premises about the code around the loop
 
@@ -235,7 +254,7 @@ the order of the replies. So each list is sorted afterwards.
 
 - Both calls return: `finish` returns a result (`serial`), and `assemble_result` returns `Ok` (`multicore`). That either engine returns `Ok` is not shown. `assemble_result` can return an error, for
   example if two LPs hold different packets with the same id. The theorem does not say that this never happens.
-- The mode is `Summary`, there is no HPCC, and one process of the program has all LPs (no partition).
+- The mode is `Summary`, and one process of the program has all LPs (no partition).
 - `events_sorts` ([Sorts.lean](End/Sorts.lean)) proves that the sort of the events meets its contract (`sorts`).
 
 These parts of the code are read and not proved: `run_scalar_event_loop` ends with `into_sorted_vec`, `run_scalar` calls `finish` with its result, and `pool.rs` calls `assemble_result` with the

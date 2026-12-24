@@ -12,11 +12,11 @@ open DispatchProof.Assembly
 variable {HeapT M A Y T U : Type} {r : Setting HeapT M A Y} {t : Tables r.d r.image} {last : Queue HeapT M} {final a : State}
   {before : MachineState Rows} {log : List (Visit HeapT M State)} {SWIFT : Bool}
 
-/-- **The threads of the multicore engine give the state of the serial engine**, for a run without HPCC. At a point of the serial run all workers
-    together have its state, and no message is on the way. Then the threads run until each returns `Ok`. At the end, the state of the LPs of all workers
+/-- **The threads of the multicore engine give the state of the serial engine.** At a point of the serial run all workers
+    together have its state, and no message is on the way. In a run with HPCC the tables of telemetry records are in order there (`Clear`). Then the threads run until each returns `Ok`. At the end, the state of the LPs of all workers
     is the last state of the serial engine, and the coordinator has these LPs, one for each node of the image. -/
 theorem Shipped.threads
-    (E : Shipped r t SWIFT) (off : r.HPCC = false) (full : ∀ t ∈ r.d.cut, r.image.stopTimeNs < t) (pinned : Pinned r pin)
+    (E : Shipped r t SWIFT) (clear : Clear r.HPCC a) (full : ∀ t ∈ r.d.cut, r.image.stopTimeNs < t) (pinned : Pinned r pin)
     {delay : Option U64} {stop : U128} (least : delay.map (·.val) = minimumChannelDelay r.image) (ends : stop.val = r.image.stopTimeNs + 1)
     (P : Point r last final a before log) (W : Whole r.c.marks (Left r) pin o a before.pending [] x) (form : ∀ n ∈ a.image.nodes.val, Formed SWIFT n (x n).state)
     {L : cpu.rounds.WorkerLinks T} {out : T → List (Usize × cpu.rounds.Batch)} {said : T → List cpu.rounds.RoundReply} {heard : T → List cpu.rounds.Inbound}
@@ -30,8 +30,14 @@ theorem Shipped.threads
     (ended : SWIFT = true → HostArm.SwiftEnds r.net := by nofun) :
     ∃ after z, Point r last final final after [] ∧ Whole r.c.marks (Left r) pin o final after.pending [] z ∧ (∀ w, Holds r.c p (workers w) z pin) ∧
       coordinator.lps.val.Perm ((List.finRange n.val).flatMap fun w => (workers w).lps.val) ∧ (coordinator.lps.val.map (·.node)).Perm r.net.nodes.val := by
-  obtain ⟨z, rounds, holds, lps⟩ := ThreadCode.threads (c := r.c) (p := p) (HPCC := r.HPCC) (S := r.SPRAY) L out said heard C told took pushes hears leads fits placed split (fun on => by rw [off] at on; cases on) runs leading delivered
-  obtain ⟨after, point, whole⟩ := E.multicore off full pinned least ends rounds P W form ended
+  have image : a.image = r.net := (still_of P.sync).image
+  have suited : Suited r.HPCC r.SPRAY r.net.nodes.val x := fun on => ⟨(E.single on).2.1, fun n mem => by
+    have mem : n ∈ a.image.nodes.val := image ▸ mem
+    refine ⟨by rw [(W.part n mem).net, image]; exact E.straight on, fun e inside => ?_⟩
+    rw [W.events n mem] at inside
+    simpa using ((List.mem_filter.mp inside).2 : decide _ = true) |> of_decide_eq_true |>.1⟩
+  obtain ⟨z, rounds, holds, lps⟩ := ThreadCode.threads (c := r.c) (p := p) (HPCC := r.HPCC) (S := r.SPRAY) L out said heard C told took pushes hears leads fits placed split suited runs leading delivered
+  obtain ⟨after, point, whole⟩ := E.multicore clear full pinned least ends rounds P W form ended
   exact ⟨after, z, point, whole, holds, lps⟩
 
 end RoundProof

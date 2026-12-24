@@ -104,13 +104,13 @@ variable {HeapT A Y D : Type} [Ord D] {c : Containers HeapT D A} {d : Driver A S
 
 /-- **The multicore engine from its loader to its end gives the state of the serial engine**, for an image that the validator accepted. `run` is the call of the loader that builds the LPs of all nodes,
     and `y` reads the state of each LP. The rounds start from these states, and the LPs pin the packets that the loader pinned. The other premises are those of `accepted_multicore`. -/
-theorem loaded_multicore (a : Accept.Accepted false SPRAY SWIFT im last') (packets : im.initial_packets.val.length ≤ 2 ^ 30) (wire : (placed im).length ≤ 2 ^ 30)
+theorem loaded_multicore (a : Accept.Accepted HPCC SPRAY SWIFT im last') (packets : im.initial_packets.val.length ≤ 2 ^ 30) (wire : (placed im).length ≤ 2 ^ 30)
     -- the serial engine
-    (new : scalar.TransitionState.new im mode = ok (.Ok x)) {t : Tables d (Start.first false SPRAY c d sides im x log).setting.image}
-    (o : Start.Driven (Start.first false SPRAY c d sides im x log).setting t) (tables : Accept.Tables' last' t)
-    (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch false SPRAY SWIFT)
+    (new : scalar.TransitionState.new im mode = ok (.Ok x)) {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
+    (o : Start.Driven (Start.first HPCC SPRAY c d sides im x log).setting t) (tables : Accept.Tables' last' t)
+    (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT)
     (fallback : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind) {q last : Queue HeapT D} {y₀ : Y} {final : Start.State}
-    (startup : Startup c (Start.first false SPRAY c d sides im x log).setting.image q)
+    (startup : Startup c (Start.first HPCC SPRAY c d sides im x log).setting.image q)
     (calls : DispatchProof.Calls c d q x y₀ (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final)
     (memory : ∀ visit ∈ log, StorageOK c visit)
     -- the loader
@@ -120,13 +120,13 @@ theorem loaded_multicore (a : Accept.Accepted false SPRAY SWIFT im last') (packe
     -- the rounds
     (full : ∀ t ∈ d.cut, im.stop_time_ns.val < t) {delay : Option U64} {stop : U128} {w : Node → Seat}
     (least : delay.map (·.val) = (im.channels.val.map (·.min_delay_ns.val)).min?) (ends : stop.val = im.stop_time_ns.val + 1)
-    (rounds : Rounds c.marks false SPRAY im.nodes.val (pinOf lps.val) delay stop (seated c.marks (canonicalizeEvents (im.initial_events.val.map (project c.marks))) y) w) :
-    let r := (Start.first false SPRAY c d sides im x log).setting
+    (rounds : Rounds c.marks HPCC SPRAY im.nodes.val (pinOf lps.val) delay stop (seated c.marks (canonicalizeEvents (im.initial_events.val.map (project c.marks))) y) w) :
+    let r := (Start.first HPCC SPRAY c d sides im x log).setting
     ∃ after, Point r last final final after [] ∧ Whole c.marks (Left r) (pinOf lps.val) (x, y) final after.pending [] w := by
   obtain ⟨_, V⟩ := passed_of a
   have start : Start.Starts im mode x := Start.new_starts packets wire new
-  have stays : ∀ p ∈ imported im, (Left (Start.first false SPRAY c d sides im x log).setting p.id.val ↔ Loose im p) := fun p mem =>
-    V.spare_iff (l := Start.first false SPRAY c d sides im x log) start mem
+  have stays : ∀ p ∈ imported im, (Left (Start.first HPCC SPRAY c d sides im x log).setting p.id.val ↔ Loose im p) := fun p mem =>
+    V.spare_iff (l := Start.first HPCC SPRAY c d sides im x log) start mem
   obtain ⟨_, _, ⟨it, resident, segments, locals, handed⟩, _⟩ := started a arriving packets stays every run reads
   exact accepted_multicore a packets wire new o tables ops fallback startup calls memory locals handed arriving full least ends rounds
 

@@ -107,20 +107,20 @@ theorem dealt_placed (pushes : Pushes c) {pending : List Event} (valid : Canonic
 /-! ## The run -/
 
 section
-variable [Ord M] {SPRAY SWIFT : Bool} {d : Driver A Start.State Y} {sides : Sides} {x : Start.State} {log : List (Visit HeapT M Start.State)} {mode : scalar.ObservationMode} {last' : Notes}
+variable [Ord M] {HPCC SPRAY SWIFT : Bool} {d : Driver A Start.State Y} {sides : Sides} {x : Start.State} {log : List (Visit HeapT M Start.State)} {mode : scalar.ObservationMode} {last' : Notes}
 
-/-- **The threads of the multicore engine end in the state of the serial engine**, for an image without HPCC that the validator accepted.
+/-- **The threads of the multicore engine end in the state of the serial engine**, for an image that the validator accepted.
 
     The serial engine starts with the state `x` that `new` returns, and it makes the calls `log` until its queue is `last` and its state `final`. The loader of the multicore engine returns the LPs `lps`.
     `deal` gives them to `n` workers, and `locate` makes the placement. Each worker runs a thread with its list, the coordinator runs another, and each of them returns `Ok`. Then the LPs of all workers together have the last state of the serial
     engine, and the coordinator has these LPs, one for each node of the image. -/
-theorem accepted_threads (a : Accepted false SPRAY SWIFT im last') (packets : im.initial_packets.val.length ≤ 2 ^ 30) (wire : (placed im).length ≤ 2 ^ 30)
+theorem accepted_threads (a : Accepted HPCC SPRAY SWIFT im last') (packets : im.initial_packets.val.length ≤ 2 ^ 30) (wire : (placed im).length ≤ 2 ^ 30)
     -- the serial engine
-    (new : scalar.TransitionState.new im mode = ok (.Ok x)) {t : Tables d (Start.first false SPRAY c d sides im x log).setting.image}
-    (o : Driven (Start.first false SPRAY c d sides im x log).setting t) (tables : Tables' last' t)
-    (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch false SPRAY SWIFT)
+    (new : scalar.TransitionState.new im mode = ok (.Ok x)) {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
+    (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) (tables : Tables' last' t)
+    (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT)
     (fallback : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind) {q last : Queue HeapT M} {y₀ : Y} {final : Start.State}
-    (startup : Startup c (Start.first false SPRAY c d sides im x log).setting.image q)
+    (startup : Startup c (Start.first HPCC SPRAY c d sides im x log).setting.image q)
     (calls : DispatchProof.Calls c d q x y₀ (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final)
     (memory : ∀ visit ∈ log, StorageOK c visit)
     -- the loader
@@ -136,16 +136,16 @@ theorem accepted_threads (a : Accepted false SPRAY SWIFT im last') (packets : im
     {C : cpu.rounds.CoordinatorLinks U (cpu.CpuLp HeapT M)} {told : U → List (Usize × cpu.rounds.Command)} {took : U → List (cpu.rounds.Reply (cpu.CpuLp HeapT M))}
     {h : Fin n.val → Worker.History HeapT M} {k : Coordinator.History HeapT M} {workers : Fin n.val → cpu.rounds.Worker HeapT M} {coordinator : cpu.rounds.Coordinator (cpu.CpuLp HeapT M)}
     (pushes : Pushes c) (hears : Hears L out said heard) (leads : Leads C told took)
-    (runs : ∀ w, Worker.Thread c p false SPRAY L out said heard n (number w) (parts w) (h w) (workers w))
+    (runs : ∀ w, Worker.Thread c p HPCC SPRAY L out said heard n (number w) (parts w) (h w) (workers w))
     (leading : Coordinator.Thread C told took n delay stop k coordinator) (delivered : Delivered n h k) :
-    let r := (Start.first false SPRAY c d sides im x log).setting
+    let r := (Start.first HPCC SPRAY c d sides im x log).setting
     ∃ y : Node → Start.State, (∀ lp ∈ lps.val, y lp.node = lp.transitions) ∧
       ∃ after z, Point r last final final after [] ∧ Whole c.marks (Left r) (pinOf lps.val) (x, y) final after.pending [] z ∧ (∀ w, Holds c p (workers w) z (pinOf lps.val)) ∧
         coordinator.lps.val.Perm ((List.finRange n.val).flatMap fun w => (workers w).lps.val) ∧ (coordinator.lps.val.map (·.node)).Perm im.nodes.val := by
   intro r
   obtain ⟨_, V⟩ := SetupProof.passed_of a
   have start : Start.Starts im mode x := new_starts packets wire new
-  have stays : ∀ p ∈ imported im, (Left r p.id.val ↔ Loose im p) := fun p mem => V.spare_iff (l := Start.first false SPRAY c d sides im x log) start mem
+  have stays : ∀ p ∈ imported im, (Left r p.id.val ↔ Loose im p) := fun p mem => V.spare_iff (l := Start.first HPCC SPRAY c d sides im x log) start mem
   obtain ⟨_, once⟩ := SetupProof.node_order a every run
   -- the state of each LP
   obtain ⟨y, reads⟩ : ∃ y : Node → Start.State, ∀ lp ∈ lps.val, y lp.node = lp.transitions := by
@@ -166,7 +166,7 @@ theorem accepted_threads (a : Accepted false SPRAY SWIFT im last') (packets : im
   obtain ⟨⟨_, _, _, _, _, rep⟩, _, sync⟩ := id P
   have S := E.settled sync rep.machine
   refine ⟨y, reads, ?_⟩
-  refine E.threads rfl full pinned (least.trans least_delay.symm) ends P W form pushes hears leads fits
+  refine E.threads (fun _ => ⟨_, accepted_ahead a start⟩) full pinned (least.trans least_delay.symm) ends P W form pushes hears leads fits
     (fun w => dealt_placed pushes S.order (by rw [same]; simpa [canonicalizeEvents] using insertEvents_perm_append (im.initial_events.val.map (project c.marks)) []) once reads futures dealt w) ?_ runs leading delivered fun _ => a.swift_ends
   change im.nodes.val.Perm _
   rw [← order]
