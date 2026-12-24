@@ -27,7 +27,7 @@ use crate::{
 
 const G_ROCE_NEXT_PSN: usize = 16;
 const G_ROCE_SND_UNA: usize = 17;
-const G_ROCE_PACER_ARMED: usize = 40;
+const G_PACER_ARMED: usize = 40;
 const G_ROCE_RTO_DEADLINE: usize = 41;
 const G_ROCE_RTO: usize = 42;
 
@@ -154,7 +154,7 @@ pub(crate) fn encode_hpcc_generator(hpcc: &HpccGenerator, row: &mut [u64]) {
     for word in HPCC_ZERO_TAIL {
         row[word] = 0;
     }
-    row[G_ROCE_PACER_ARMED] = u64::from(hpcc.pacer_armed);
+    row[G_PACER_ARMED] = u64::from(hpcc.pacer_armed);
     row[G_ROCE_RTO_DEADLINE] = hpcc.rto_deadline_ns;
     row[G_ROCE_RTO] = hpcc.rto_ns;
 }
@@ -175,8 +175,7 @@ pub(crate) fn decode_hpcc_generator(
 ) -> Result<(), &'static str> {
     let mut expected = [0_u64; 43];
     encode_hpcc_generator(hpcc, &mut expected);
-    // An HPCC pair is always windowed (so feedback past the pacing floor or a stage release may
-    // move `G_RATE_FIRST`).
+    // `G_RATE_FIRST` moves with every frame, and when a stage is released.
     let immutable = [
         G_RATE_INTERVAL,
         G_RATE_PACKET_SIZE,
@@ -228,7 +227,7 @@ pub(crate) fn decode_hpcc_generator(
     hpcc.last_update_seq = row[G_HPCC_LAST_UPDATE_SEQ];
     hpcc.smoothed_u_q32 = row[G_HPCC_SMOOTHED_U];
     hpcc.inc_stage = inc_stage;
-    hpcc.pacer_armed = flag_word(row[G_ROCE_PACER_ARMED])?;
+    hpcc.pacer_armed = flag_word(row[G_PACER_ARMED])?;
     hpcc.rto_deadline_ns = row[G_ROCE_RTO_DEADLINE];
     Ok(())
 }
@@ -855,7 +854,7 @@ mod tests {
         decode_hpcc_generator(&row, &mut decoded).expect("valid HPCC row must decode");
         assert_eq!(decoded, original);
 
-        // Moving `G_RATE_FIRST` is allowed (window park restart / stage release).
+        // Moving `G_RATE_FIRST` is allowed (a frame, or a stage release).
         let mut moved_anchor = row;
         moved_anchor[G_RATE_FIRST] = 777;
         decode_hpcc_generator(&moved_anchor, &mut decoded).expect("re-anchored HPCC row decodes");

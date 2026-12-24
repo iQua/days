@@ -282,22 +282,19 @@ pub(crate) fn stage_row_words(image: &SimulationImage) -> usize {
 }
 
 /// Restores every stage's dependency state, in place, from the rows read back from the region
-/// start, and returns which flows' stages the run released (indexed by flow).
+/// start.
 ///
 /// `host_states` contains the original input states or a clone. Read each stage before
 /// overwriting it. The image supplies the flow count and the join table. Reject changes to
 /// immutable flags or requirements. Local completions and inbound bytes must never decrease
 /// or exceed their requirements, and each completion bit must agree with its count.
 ///
-/// Readback derives `activated` from `prerequisites_complete`. Only a transition from inactive
-/// to active marks the stage as released during this run. Release can move a RoCE queue pair's
-/// pacing anchor from zero to the release time. Windowed pairs can also change anchors when
-/// feedback restarts a parked pacer.
+/// Readback derives `activated` from `prerequisites_complete`.
 pub(crate) fn decode_stage_rows(
     rows: &[u64],
     image: &SimulationImage,
     host_states: &mut [HostState],
-) -> Result<Vec<bool>, &'static str> {
+) -> Result<(), &'static str> {
     // The predecessors of inbound joins, whose rows carry the immutable credit bit that
     // `encode_stage_region` sets; none (and no allocation) in an image without joins.
     // A borrowed image still has every host's stages, a consumed one has moved them all into
@@ -319,7 +316,6 @@ pub(crate) fn decode_stage_rows(
         credited.sort_unstable();
         credited.dedup();
     }
-    let mut released = vec![false; image.flows.len()];
     for state in host_states.iter_mut() {
         for position in 0..state.stages.len() {
             let Some(stage) = state.stage(position) else {
@@ -377,10 +373,9 @@ pub(crate) fn decode_stage_rows(
                 .ok_or("stage table changed shape")?;
             record.dependencies = dependencies;
             record.activated = dependencies.prerequisites_complete();
-            released[index] = !stage.activated && record.activated;
         }
     }
-    Ok(released)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -586,14 +581,8 @@ mod tests {
         // All 700: released.
         rows[4 * STAGE_ROW_WORDS + SR_FLAGS] |= SR_INBOUND_COMPLETE;
         rows[4 * STAGE_ROW_WORDS + SR_INBOUND_RECEIVED] = 700;
-        let released = decode_stage_rows(&rows, &image, &mut decoded).unwrap();
+        decode_stage_rows(&rows, &image, &mut decoded).unwrap();
         assert!(decoded[0].stage(2).unwrap().activated);
-        assert!(released[4], "flow 4's stage is released during the run");
-        assert!(
-            !released[decoded[0].generators[0].flow.0 as usize],
-            "a stage already released in the input is not released during the run"
-        );
-        assert_eq!(released.iter().filter(|released| **released).count(), 1);
     }
 
     /// Flow 3 on host B joins two TCP flows from host A, each carrying 500 bytes.
