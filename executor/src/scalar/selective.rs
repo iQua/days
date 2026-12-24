@@ -57,7 +57,7 @@ pub(super) fn find_sender_mut(
 }
 
 #[inline(always)]
-pub(super) fn find_sender(
+pub(crate) fn find_sender(
     selective: &Option<Box<crate::HostSelectiveRoceState>>,
     flow: FlowId,
 ) -> Option<&RoceSelectiveSenderState> {

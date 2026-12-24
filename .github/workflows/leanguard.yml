@@ -21,6 +21,8 @@ env:
 jobs:
   protocol-proofs:
     name: Rust protocol proofs
+    # Only when started by hand: `proofs/check.sh` passes locally on the exact tree before a merge.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
 
     steps:

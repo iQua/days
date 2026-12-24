@@ -136,7 +136,7 @@ private theorem fifoLookup_zero_of_not_mem {q : List FifoEntry} {ev : Nat}
     simp only [List.map_cons, List.mem_cons, not_or] at h
     rw [fifoLookup_cons_eq]; simp only [Ne.symm h.1, ↓reduceIte]; exact ih h.2
 
-private theorem fifoLookup_mem_eq {q : List FifoEntry} {e : FifoEntry}
+theorem fifoLookup_mem_eq {q : List FifoEntry} {e : FifoEntry}
     (hnd : (q.map (·.ev)).Nodup) (hm : e ∈ q) : fifoLookup q e.ev = e.untilNs := by
   induction q with
   | nil => cases hm

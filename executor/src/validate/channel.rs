@@ -191,7 +191,7 @@ impl LaneRefusal {
 }
 
 /// Whether the channel has the ends of its link.
-fn direct(links: &[LinkDescriptor], channel: &RemoteChannel) -> bool {
+pub(super) fn direct(links: &[LinkDescriptor], channel: &RemoteChannel) -> bool {
     let Some(link) = link_at(links, channel.link) else {
         return false;
     };

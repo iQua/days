@@ -16,16 +16,16 @@ namespace DispatchProof.OnSpec.SprayModesWitness
 /-- **The premises of `spraying_on_spec` about the image hold together in the mode `Permute`.** -/
 theorem permute_applies : Woven Accept.Spray.compiled Accept.Spray.plan ∧ Accept.Spray.compiled.spray = some Accept.Spray.plan ∧
     Accept.Spray.plan.packet_choices.val.length ≤ 2 ^ 30 ∧ (Accept.Spray.plan.config.mode = .Feedback →
-      spray.config_valid Accept.Spray.plan.config = ok true ∧ Unblocked Accept.Spray.plan) :=
+      spray.config_valid Accept.Spray.plan.config = ok true) :=
   ⟨Accept.Spray.woven, Accept.Spray.planned, by decide +kernel, nofun⟩
 
 /-- **And in the mode `Feedback`.** -/
 theorem feedback_applies : Woven Accept.SprayFeedback.compiled Accept.SprayFeedback.plan ∧
     Accept.SprayFeedback.compiled.spray = some Accept.SprayFeedback.plan ∧
     Accept.SprayFeedback.plan.packet_choices.val.length ≤ 2 ^ 30 ∧ (Accept.SprayFeedback.plan.config.mode = .Feedback →
-      spray.config_valid Accept.SprayFeedback.plan.config = ok true ∧ Unblocked Accept.SprayFeedback.plan) := by
-  obtain ⟨woven, has, _, valid, unblocked, few⟩ := Accept.SprayFeedback.feedback_applies
-  exact ⟨woven, has, few, fun _ => ⟨valid, unblocked⟩⟩
+      spray.config_valid Accept.SprayFeedback.plan.config = ok true) := by
+  obtain ⟨woven, has, _, valid, few⟩ := Accept.SprayFeedback.feedback_applies
+  exact ⟨woven, has, few, fun _ => valid⟩
 
 /-- The plan of the image in the mode `Feedback`, with another mode. -/
 def inMode (mode : spray.SprayMode) : spray.SprayImage :=

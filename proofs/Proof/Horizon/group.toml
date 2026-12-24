@@ -1,0 +1,23 @@
+imports = [
+  "Proof.Horizon.Witness",
+  "Proof.Horizon.RoundsWitness",
+]
+checks = []
+
+results = [
+  "HorizonProof.index_case",
+  "HorizonProof.rule_case",
+  "HorizonProof.reno_coordinated",
+  "HorizonProof.accepted_coordinated",
+  "HorizonProof.coordinated_result",
+  "HorizonProof.Coordinated.rounds",
+  "HorizonProof.next_horizon_is_global",
+  "HorizonProof.Reports.frontier",
+  "HorizonProof.next_horizon_refines",
+  "HorizonProof.pop_before_refines",
+  "HorizonProof.peek_min_refines",
+  "HorizonProof.update_refines",
+  "HorizonProof.new_refines",
+  "HorizonProof.Valid.least",
+  "HorizonProof.Least.eq",
+]

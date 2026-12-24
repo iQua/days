@@ -48,6 +48,18 @@ pub fn take_cpu_batch_buffer_counts_for_testing() -> (u64, u64) {
     )
 }
 
+/// Process-wide count of the packets that a logical process still holds at the end of a run
+/// although neither its state nor a pending event refers to them.
+#[cfg(feature = "planner-test-hooks")]
+static UNREFERENCED_PACKETS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Test hook: the packets left without a reference since the last call; resets the count.
+#[cfg(feature = "planner-test-hooks")]
+#[doc(hidden)]
+pub fn take_unreferenced_cpu_packets_for_testing() -> u64 {
+    UNREFERENCED_PACKETS.swap(0, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// LP count per dispatch request.
 ///
 /// `Static` computes `ceil(active_bulk_LPs / bulk_workers)` each round. `Fixed` uses the supplied
@@ -1337,7 +1349,15 @@ impl CpuLp<'_> {
                             capacity: outbox_capacity.expect("capacity was checked"),
                         });
                     }
-                    let packet = self.transitions.packet_descriptor(child.payload)?;
+                    // A packet that leaves without a transmission is the event's own or a new one, so
+                    // only the event's own can be pinned.
+                    let pinned = preserved_packet.is_some_and(|packet| packet.id == child.payload);
+                    let packet = self.transitions.hand_over(child.payload, pinned)?;
+                    debug_assert!(
+                        !self.pinned_packets.contains(&child.payload)
+                            || self.transitions.packet_descriptor(child.payload).is_ok(),
+                        "a pinned packet stays"
+                    );
                     #[cfg(feature = "viz")]
                     tap.remote(event.kind, child.kind, &packet);
                     if SPRAY {
@@ -3311,6 +3331,35 @@ fn run_coordinator<'image>(
     }
     finish_workers(image, commands, replies, observation_mode, metrics)
 }
+
+/// The least pending time in `minima`, and the exclusive horizon of the round that starts there:
+/// that time plus the least channel delay, but at most `run_end` and 2^64. `None` when nothing is
+/// pending before `run_end`: the run is over.
+#[inline]
+fn next_horizon(
+    minima: &[Option<u64>],
+    minimum_lookahead_ns: Option<u64>,
+    run_end: u128,
+) -> Option<(u64, u128)> {
+    let mut least = None;
+    for minimum_ns in minima {
+        least = match (least, *minimum_ns) {
+            (Some(left), Some(right)) => Some(u64::min(left, right)),
+            (None, right) => right,
+            (left, None) => left,
+        };
+    }
+    let frontier_ns = least?;
+    if u128::from(frontier_ns) >= run_end {
+        return None;
+    }
+    let lookahead_end = match minimum_lookahead_ns {
+        Some(delay) => (u128::from(frontier_ns) + u128::from(delay)).min(TIME_AFTER_U64_MAX),
+        None => TIME_AFTER_U64_MAX,
+    };
+    Some((frontier_ns, run_end.min(lookahead_end)))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_owned_static_coordinator<'image>(
     image: &'image SimulationImage,
@@ -3345,15 +3394,10 @@ fn run_owned_static_coordinator<'image>(
     let mut previous_horizon = None;
     let mut metrics = CpuMetricsCollector::new(config.round_records);
     let mut round_number = 0_u64;
-    while let Some(frontier_ns) = minima.iter().copied().flatten().min() {
-        if u128::from(frontier_ns) >= run_end {
-            break;
-        }
+    while let Some((frontier_ns, exclusive_horizon_ns)) =
+        next_horizon(&minima, minimum_lookahead_ns, run_end)
+    {
         let round_start = Instant::now();
-        let lookahead_end = minimum_lookahead_ns.map_or(TIME_AFTER_U64_MAX, |delay| {
-            (u128::from(frontier_ns) + u128::from(delay)).min(TIME_AFTER_U64_MAX)
-        });
-        let exclusive_horizon_ns = run_end.min(lookahead_end);
         let horizon_advance_ns = exclusive_horizon_ns
             .saturating_sub(previous_horizon.unwrap_or(u128::from(frontier_ns)));
         let partition_started = Instant::now();
@@ -4979,6 +5023,13 @@ fn install_local_result(
         }
     }
     add_summary_checked(summary, local.summary, local.node.id)?;
+    #[cfg(feature = "planner-test-hooks")]
+    UNREFERENCED_PACKETS.fetch_add(
+        (local.resident_packets.iter())
+            .filter(|packet| !referenced.contains(&packet.id))
+            .count() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     for packet in local
         .resident_packets
         .into_iter()

@@ -1,5 +1,5 @@
 import Proof.Hpcc.Sender
-import Proof.Hpcc.Admit
+import Proof.Hpcc.SenderStart
 import Proof.Roce.Stream
 
 /-!
@@ -155,21 +155,48 @@ theorem receive_spec {node count r packet header now received next sourced idle 
       exact ⟨pos, by rw [← bytesv]; exact inside, rest.1, rest.2.1, rest.2.2.1, rest.2.2.2.1, rest.2.2.2.2.1,
         rest.2.2.2.2.2, id, alloc, by rw [nack, size]; rfl, readyv, pendv⟩
 
-/-- **The start state of the receiver.** `count` and `mark` hold in every compiled image, where both
-are empty. `validate_receiver` does not check them. -/
-theorem receiver_admitted {r : image.RoceReceiverState} {q : hpcc.HpccGenerator}
-    (admitted : validate.hpcc.validate_receiver r q = ok none)
-    (count : r.packets_since_ack.val < r.ack_every_packets.val)
-    (mark : ∀ m, r.last_nack = some m → m.expected_psn.val ≤ r.expected_psn.val) :
-    validReceiverState (receiverConfig r) (receiverState r) := by
-  obtain ⟨_, _, _, front⟩ := validate_receiver_sound r q admitted
-  simp only [validReceiverState, Bool.and_eq_true, decide_eq_true_eq]
-  refine ⟨⟨front, count⟩, ?_⟩
-  cases last : r.last_nack with
-  | none => simp [receiverState, last]
-  | some m =>
-    simp only [receiverState, last, Option.map_some, Option.all_some, mark m last, decide_true, Bool.true_and,
-      decide_eq_true_eq]
-    exact U64.le_max _
+private theorem admitted_from {rows : Slice image.RoceReceiverState} : ∀ (n : Nat) (i : Usize), rows.val.length - i.val = n →
+    validate.hpcc.wrong_receiver_loop rows i = ok none → ∀ j (h : j < rows.val.length), i.val ≤ j →
+      validReceiverState (receiverConfig rows.val[j]) (receiverState rows.val[j]) = true := by
+  intro n
+  induction n with
+  | zero => intro i size _ j h le; omega
+  | succ n ih =>
+    intro i size run j h le
+    have inside : i.val < rows.val.length := by omega
+    rw [validate.hpcc.wrong_receiver_loop] at run
+    simp only [UScalar.lt_equiv, Slice.len_val, Slice.length, inside, ite_true] at run
+    obtain ⟨row, at', run⟩ := bound run
+    obtain rfl : rows.val[i.val] = row := by
+      obtain ⟨r, get, is⟩ := Protocols.success (Slice.index_usize_spec rows i inside)
+      exact is.symm.trans (same (get.symm.trans at'))
+    obtain ⟨nacked, last, run⟩ := bound run
+    obtain ⟨front, run⟩ := passed run
+    obtain ⟨count, run⟩ := passed run
+    obtain ⟨mark, run⟩ := passed run
+    obtain ⟨k, next, run⟩ := bound run
+    have next : k.val = i.val + 1 := by
+      obtain ⟨r, add, is⟩ := Protocols.success (Usize.add_spec (x := i) (y := 1#usize) (by scalar_tac))
+      rw [← same (add.symm.trans next)]; simpa using is
+    by_cases here : j = i.val
+    · subst here
+      simp only [gt_iff_lt, ge_iff_le, UScalar.lt_equiv, UScalar.le_equiv, not_lt, not_le] at front count mark
+      simp only [validReceiverState, Bool.and_eq_true, decide_eq_true_eq]
+      refine ⟨⟨front, count⟩, ?_⟩
+      cases is : rows.val[i.val].last_nack with
+      | none => simp [receiverState, is]
+      | some m =>
+        rw [is] at last
+        cases same last
+        simp only [receiverState, is, Option.map_some, Option.all_some, mark, decide_true, Bool.true_and, decide_eq_true_eq]
+        exact U64.le_max _
+    · exact ih k (by omega) run j h (by omega)
+
+/-- **The start states of the receivers.** `validate_hpcc_state` refuses a host for which `wrong_receiver` finds a receiver. -/
+theorem receivers_admitted {rows : Slice image.RoceReceiverState} (run : validate.hpcc.wrong_receiver rows = ok none) :
+    ∀ r ∈ rows.val, validReceiverState (receiverConfig r) (receiverState r) = true := by
+  intro r mem
+  obtain ⟨j, h, rfl⟩ := List.mem_iff_getElem.mp mem
+  exact admitted_from _ 0#usize rfl run j h (Nat.zero_le _)
 
 end HpccProof

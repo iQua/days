@@ -21,15 +21,10 @@ attribute [local congr] lazy
 
 /-- **The premises of `spraying_on_spec` about the image hold together.** -/
 theorem feedback_applies : Woven compiled plan ∧ compiled.spray = some plan ∧ plan.config.mode = .Feedback ∧
-    spray.config_valid plan.config = ok true ∧ Unblocked plan ∧ plan.packet_choices.val.length ≤ 2 ^ 30 := by
-  refine ⟨woven, planned, rfl, ?_, ?_, by decide +kernel⟩
+    spray.config_valid plan.config = ok true ∧ plan.packet_choices.val.length ≤ 2 ^ 30 := by
+  refine ⟨woven, planned, rfl, ?_, by decide +kernel⟩
   · obtain ⟨b, run, iff⟩ := config_valid_iff plan.config
     rw [run, show b = true from iff.mpr (show _ ∧ _ by decide +kernel)]
-  · intro f mem fb is
-    look [plan] at mem
-    subst mem
-    cases is
-    rfl
 
 /-- The entry of the flow of the image. -/
 def entry : spray.SprayFlowState := plan.flows.val.head (by simp [plan, compiled, Small.vec_val])

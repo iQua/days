@@ -34,30 +34,61 @@ One line for each fact that a theorem here takes and that no extracted function 
 - **The closures.** [Readers.lean](Readers.lean) and [Notes.lean](Notes.lean) say what a closure of `validate.rs` reads and writes, and
   `forwardHops` ([PacketWalks.lean](../Dispatch/PacketWalks.lean)) what `for_each_forward_hop` lists. They are reviewed against the Rust.
 - **The rows.** A field under "Rows" says that the check of one row returned `Ok` for each row. The loop and the lookup around it are not extracted.
-- **Rows that state a fact and not a call.** `unreleased`, `issued`, `tokens`, `claims`, `separate`, `inputs`, `named`, `made`, `policy`, `either`,
-  `apart`, `unmixed` and `transport`. `validate.rs` checks them, in its text or with a function that the field does not name.
+- **`unstarted` and `attempted`.** That `validate_generators` calls `tcp::unreleased` for each TCP sender whose stage has not started, `senders::scheduled`
+  for each one that has its next packet, and `tcp::attempts` for each other one that waits, with the number of LPs and the counter of the host.
+  No image here has a TCP sender with a stage, or one that waits at the start, so these images say nothing about `tcp::unreleased` and `tcp::attempts`.
+- **`recorded`, `plain` and `replied`.** That `validate_generators` calls `selective::records` for each host with selective state and refuses a
+  Go-back-N receiver for which `selective::recorded` returns `true`, and that `validate_roce_packets` checks each Go-back-N reply with `qp::packet` or
+  `selective::packet`. The closure of `qp::packet` reads a receiver of the flow. No image here has such a reply at the start, so these images
+  say nothing about `replied`.
+- **`alone`, `planned` and `paused`.** That `validate_hpcc_state` calls `hpcc::alone`, `validate_spray_image` calls `spray::plan` for the plan of
+  the image, and `validate_credit` calls `image_has_credit` and then `credit::pausing` for each switch.
 - **`driven`.** That `run_scalar_event_loop` calls `scalar::handlers` for its image and takes the flags of `flagsOf`. This is the driver of the
   Scalar engine. The drivers of the other engines choose their handlers in their own text.
-- **`bound.paused`.** That each PFC threshold is in order. `pfc::monitor` checks it (`PfcControl.Validated.monitors_valid`); the field has the fact.
+- **`metered`.** That `validate_pfc` calls `pfc::monitor` for each monitor of a port, with the packets that wait there and the link that the
+  monitor controls.
 - **`bound.waits`.** That the sets of a host's link hold the queue pairs that wait. `expected_pause_parked` checks it, and is extracted only in part.
-- **`bound.windows`.** That `validate_hpcc_generator` makes its two calls for each HPCC sender. Only the compiler guarantees that a sender with a closed
-  window is `Blocked`: it starts each sender with an open window.
+- **`bound.windows`.** That `validate_hpcc_generator` makes its two calls for each HPCC sender. The second one also refuses a sender with a
+  closed window that is not `Blocked`.
 - **`recovery.receivers`.** That each selective receiver has its sender. `validate_generators` refuses a receiver without one, and
   `selective::sender` calls the check in the field.
 - **`recovery.waits`.** That the sets of a host's link hold the selective pairs that wait. It joins two checks: `expected_pause_parked` puts in a
   pair that the link stops, and `selective::schedule` refuses a waiting pair that nothing stops.
-- **`vetted`.** That the four calls reach each Swift sender and each Swift receiver.
+- **`vetted`.** That the four calls reach each Swift sender and each Swift receiver, and that the packet given to the check of a receiver is the
+  packet of the image with the number of its drain timer.
 - **`constants` and `rates`.** That the calls reach each constant source without a stage, and each token bucket source. `constants.whole`
   also says that `full_packet` accepted each packet of such a source.
-- **`hpcc`.** The facts of `HpccChecked` about each receiver. `validate_receiver` bounds its bytes. Only the compiler guarantees that its count of packets
-  and its notification mark fit: it starts each receiver at zero.
-- **`numbered`.** The numbers of the initial packets. `positions` and `validate_payload_sequences` check them.
-- **`stages`.** The facts of `Startable`. `validate_stage_dependencies`, `stages::locals`, `unreleased` and `validate_packets` check them in their text.
+- **`hpcc`.** That `validate_hpcc_state` calls `wrong_receiver` for each host with Go-back-N receivers. It checks the bytes, the count of packets and the
+  notification mark of each receiver, also of one that no HPCC sender has.
+- **`numbered`.** That `validate_payload_sequences` calls `reserve::owner` and `reserve::issued` for each packet of the image.
+- **`shaped` and `depending`.** That `validate_stage_tables` calls `canonical_stages` for each host, and that `validate_stage_dependencies` calls for each
+  stage `stages::join` for a list of predecessors, with the result of `is_sorted_by`, and `stages::locals` with what `localRead` reads of each local
+  one. No image here has a stage with two or more predecessors on one
+  side, so these images say nothing about `stages::join`.
+- **`rested` and `awake`.** That the check of each queue pair whose stage has not started calls `unreleased`, and that `validate_packets` calls
+  `senders::awake` for each data or feedback packet with the sender of its flow and its stage.
+- **`timed`.** That `validate_compute_stage` and `validate_notify_timer` check the packet of each scheduled timer, and find its event.
+- **`asked`.** That `validate_generators` makes the calls of `Questioned` for each sender, for a TCP sender from `tcp::positive_sizes` to `tcp::armed`.
+- **`typed`, `streamed` and `swifts`.** That `validate_generators` calls `senders::carries` for each packet other than a timer token, with the
+  transport that `GeneratorTransport::of` gives to the sender of its flow, `tcp::sequences` for each TCP sender, with an iterator over the packets
+  of its flow, and that `validate_roce_packets` calls `swift::validate_packet` for each Swift segment.
+- **`arrivals`.** That `validate_payload_egress` calls `placement::leaving` for each packet at an LP, and that `validate_events` calls `senders::input` for
+  each `PacketArrival`, `senders::notice` for each stage notice, `placement::onward` for each other arrival over a link, and `senders::served` for each
+  completion. The path in these calls is the route or the stored path of the packet (`Way`).
+- **`arrivals.framing` and `arrivals.lone`.** That `validate_events` calls `control::record` or `credit::returned` for each arrival of a control frame, with a
+  table in which each monitor has the source of its controlled link as the target of its lane (`validate_pfc`, `validate_credit`), and that both
+  functions refuse a frame whose arrivals `Origin::unique` does not count as one. No image here has a control frame at the start, so these images say
+  nothing about the three functions.
+- **`durations`.** That `validate_compute_stage` calls `senders::compute_timer` for each compute stage, that `validate_notify_timer` calls
+  `senders::notice_timer` for each stage notify, and that `validate_generators` accepts a stage notice only if `senders::notified` returned `true` for the
+  sender of its flow. The latency in the second call comes from `FlowIndex::notify_lane`. That map holds the latencies of channels for which
+  `channel::direct` returned `true`, under the two hosts that each joins.
+- **`paced`.** For a WFQ port: its tags are those of its packets and in order, and its clock is not ahead of an event. `validate_owned_service_state`
+  checks them with big integers.
+- **`spraying`.** The wiring of the fabric, the slot of each choice and the first path of each packet. `validate_spray_image` checks them.
 - **The order of a set.** That a `BTreeSet` of the image is in ascending order. It is a property of the type, and no check reads it.
-- **`unblocked`, a premise of `accepted_spraying_on_spec` and not a field.** That no value of a flow is blocked at the start, in the mode `Feedback`.
-  Only the compiler guarantees it (`SprayFeedbackState::new`). The validator accepts a flow with blocked values (`blocked_accepted`), because
-  a checkpoint of a run can have them.
-- **`configured` and `fits`.** That `validate_spray_image` calls `config_valid` with the configuration of the plan, and `plan_fits` with its size.
+- **`spraying`.** That `validate_spray_image` calls `earliest` for the events of the image and gives its result to the check of each flow. So a value can be
+  blocked at the start, as in a checkpoint, but not for longer than the hold time after the earliest event (`blocked_accepted`).
 - **`Tables'`.** That the tables of the driver are those of the validator, and that `validate_channels` read the notes of `Accepted`.
 - **`Driven` and `ops`.** That the driver runs `im.nodes` to `im.stop_time_ns` with the shipped handlers, and with the flags of `Accepted`.
 - **`Starts`.** That `new(image)` returned the state `x`. `accepted_spraying_on_spec` takes the call itself (`made`).

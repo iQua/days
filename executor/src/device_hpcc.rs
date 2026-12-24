@@ -21,8 +21,8 @@ use crate::hpcc::{
     HpccSenderHistory,
 };
 use crate::{
-    FlowGeneratorKind, FlowGeneratorState, FlowId, HostState, LinkId, NodeKind, PacketKind,
-    PayloadId, SimulationImage, SwitchState,
+    FlowGeneratorKind, FlowGeneratorState, FlowId, HostState, LinkId, NodeKind, PayloadId,
+    SimulationImage, SwitchState,
 };
 
 const G_ROCE_NEXT_PSN: usize = 16;
@@ -125,29 +125,7 @@ pub(crate) const fn hpcc_data_header_of_words(metadata: &[u64]) -> Option<HpccDa
     })
 }
 
-/// Whether the image carries any HPCC state, generator, switch INT queue, or packet.
-pub(crate) fn image_has_hpcc(image: &SimulationImage) -> bool {
-    image.host_states.iter().any(|host| {
-        host.hpcc_state().is_some()
-            || host
-                .generators
-                .iter()
-                .any(|generator| matches!(generator.kind, FlowGeneratorKind::Hpcc(_)))
-    }) || image.switch_states.iter().any(|switch| {
-        switch
-            .queues
-            .iter()
-            .any(|queue| queue.int_state().is_some())
-    }) || image.initial_packets.iter().any(|packet| {
-        matches!(
-            packet.kind,
-            PacketKind::HpccData(_)
-                | PacketKind::HpccAck(_)
-                | PacketKind::HpccNack(_)
-                | PacketKind::HpccPacingTimer
-        )
-    })
-}
+pub(crate) use crate::scalar::image_has_hpcc;
 
 /// Encode one `HpccGenerator` into its 43-word device generator row.
 pub(crate) fn encode_hpcc_generator(hpcc: &HpccGenerator, row: &mut [u64]) {

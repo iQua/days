@@ -22,16 +22,11 @@ open HostArm (kindOf pathsOf Known)
 
 variable {HeapT M A Y : Type} {im : Image} {l : Launch HeapT M A Y}
 
-/-- **What the validator checks of the senders** (`validate_generators`), beyond `Asked`: the data of a
-    TCP flow are TCP segments, both ends of it agree on DCTCP, a TCP receiver has the sender of its flow and holds
-    ranges of the bytes of the flow (`heard`), and the calls for a queue pair and
-    for a DCQCN source returned without a refusal, and each PFC monitor of a switch has its thresholds in order (`paused`),
-    and the queue pairs in the sets of the link of a host are the ones that wait for it (`waits`, by `expected_pause_parked` and
-    `qp::schedule`). The last two also say that a set is in ascending order, as in each `BTreeSet`. The calls for an HPCC sender returned without a refusal (`windows`). The validator does not
-    check the last part of `windows`: a sender whose window is closed is `Blocked`. The compiler starts each sender with an open window. -/
-structure Bound (im : Image) : Prop where
-  segments : ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data → ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val,
-    g.flow = q.flow → (∃ t, g.kind = .Tcp t) → ∃ d, q.kind = .TcpData d
+/-- **What the validator checks of the senders** (`validate_generators`), beyond `Asked`: both ends of a TCP flow agree on DCTCP, a TCP
+    receiver has the sender of its flow and holds ranges of the bytes of the flow (`heard`), the calls for a queue pair, for a DCQCN source and for
+    an HPCC sender (`windows`) returned without a refusal, and the queue pairs in the sets of the link of a host are the ones that wait for it
+    (`waits`, by `expected_pause_parked` and `qp::schedule`). `waits` also says that a set is in ascending order, as in each `BTreeSet`. -/
+structure Bounded (im : Image) : Prop where
   echoes : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ t, g.kind = .Tcp t → ∀ f,
     scalar.image_flow im g.flow = ok (.Ok f) → validate.tcp.dctcp t f.dctcp = ok true
   heard : ∀ s ∈ im.host_states.val, ∀ r ∈ s.tcp_receivers.val, ∃ h ∈ im.host_states.val, ∃ g ∈ h.generators.val,
@@ -43,13 +38,18 @@ structure Bound (im : Image) : Prop where
     ∃ (P T : Type) (read : core.ops.function.Fn P event.PayloadId (Option image.PacketDescriptor))
       (count : core.ops.function.Fn T (event.PayloadId × U64) Usize) (packets : P) (ticks : T) (active : Bool),
       validate.dcqcn.sender read count g d im.stop_time_ns packets ticks = ok (.Ok active)
-  paused : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ p, pfcOf q.pfc = some p → PauseSound p
   waits : ∀ s ∈ im.host_states.val, ∀ l, s.pfc = some l → HostArm.LinkSound im s s.generators.val s.stages.deref l
   windows : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ q, g.kind = .Hpcc q →
     (∃ path every, validate.hpcc.validate_config q.config path q.pacer.mtu_bytes q.pacer.total_bytes q.rto_ns every q.pacer.pacing_interval_ns
       q.int_wire_bytes = ok none) ∧
-    (∃ hops history, validate.hpcc.validate_generator_state g q hops history = ok none) ∧
-    (q.window_parked = true → g.next_emission.status = .Blocked)
+    (∃ hops history, validate.hpcc.validate_generator_state g q hops history = ok none)
+
+/-- `Bounded`, and two facts that follow from other calls (`Accept.Accepted.bounds`): the data of a TCP flow is TCP segments, and each PFC
+    monitor of a switch has its thresholds in order. -/
+structure Bound (im : Image) : Prop extends Bounded im where
+  segments : ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data → ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val,
+    g.flow = q.flow → (∃ t, g.kind = .Tcp t) → ∃ d, q.kind = .TcpData d
+  paused : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ p, pfcOf q.pfc = some p → PauseSound p
 
 /-- **Each TCP sender runs the congestion control of its flow.** -/
 theorem Bound.controlled (bound : Bound im) : HostArm.Controlled im := fun s inS g inG t f kind flow =>

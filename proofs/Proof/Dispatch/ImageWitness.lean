@@ -210,9 +210,6 @@ theorem few : ∀ plan, compiled.spray = some plan → plan.packet_choices.val.l
 
 theorem tokens : Start.Tokens compiled := by unfold Start.Tokens; look [Start.tokenOf, kindOf]
 
-theorem named : ∀ e ∈ compiled.initial_events.val, e.kind ≠ .RetransmissionTimeout →
-    ∃ q ∈ compiled.initial_packets.val, q.id = e.payload := by look []
-
 theorem separate : Edges.Separate compiled := by
   constructor <;> look [kindOf, edgeOf, HostArm.receiversOf, Edges.Cumulative, Edges.Unrecorded, HostArm.recorded]
 
@@ -250,9 +247,11 @@ theorem flows_of {id : event.FlowId} {f : image.FlowDescriptor} (found : HostArm
   exact this
 
 theorem bound : Bound compiled := by
-  constructor
-  · look [kindOf]
-  · intro s ms g mg t kind f found
+  refine ⟨⟨?echoes, ?heard, ?pairs, ?rated, ?waits, ?windows⟩, ?segments, ?paused⟩
+  case segments =>
+    look [kindOf]
+  case echoes =>
+    intro s ms g mg t kind f found
     look [] at ms
     rcases ms with rfl | rfl <;> look [] at mg
     rcases mg with rfl | rfl <;> simp at kind
@@ -261,14 +260,16 @@ theorem bound : Bound compiled := by
     look [alloc.vec.Vec.deref] at this
     obtain ⟨rfl | rfl, same⟩ := this <;> simp at same
     evaluate
-  · intro s ms r mr
+  case heard =>
+    intro s ms r mr
     look [] at ms
     rcases ms with rfl | rfl <;> look [] at mr
     subst mr
     refine ⟨hosts[0], by look [], (hosts[0].generators.val[0]'(by look [])), List.getElem_mem _, by look [], ?_⟩
     refine ⟨_, by simp only [hosts, List.getElem_cons_zero, vec_val]; rfl, ?_⟩
     evaluate
-  · intro s ms g mg r kind
+  case pairs =>
+    intro s ms g mg r kind
     look [] at ms
     rcases ms with rfl | rfl <;> look [] at mg
     rcases mg with rfl | rfl <;> simp at kind
@@ -546,7 +547,6 @@ theorem approved : Approved false false compiled where
   few := few
   slots := slots
   tokens := tokens
-  named := named
   reserved := reserved
   bound := bound
   paced := paced

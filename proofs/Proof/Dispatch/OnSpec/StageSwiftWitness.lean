@@ -62,8 +62,9 @@ theorem vetted : OnSpec.Vetted compiled := by
            · check [])
   · each [HostArm.receiversOf]
     all_goals
-      refine ⟨hosts[1], List.mem_cons_of_mem _ List.mem_cons_self, _, List.mem_cons_self, _, ?_, rfl, some packets[2], 0#usize, 0#usize, ?_⟩
+      refine ⟨hosts[1], List.mem_cons_of_mem _ List.mem_cons_self, _, List.mem_cons_self, _, ?_, rfl, some packets[2], 0#usize, 0#usize, ?_, ?_⟩
       · rfl
+      · rintro _ ⟨⟩; look []
       · check []
 
 theorem recovery : OnSpec.Recovery compiled := by apply OnSpec.Recovery.bare; look []
@@ -106,18 +107,22 @@ theorem sequenced : Sequenced compiled := by
            · compute [segmentsOf, TcpProof.Bank.Model.iterator])
   · look []
 theorem bound : Bound compiled := by
-  constructor
-  · look [kindOf]
-  · apply echoes_of
+  refine ⟨⟨?echoes, ?heard, ?pairs, ?rated, ?waits, ?windows⟩, ?segments, ?paused⟩
+  case segments =>
+    look [kindOf]
+  case echoes =>
+    apply echoes_of
     each []
     all_goals
       intro t kind
       first
         | (simp at kind; done)
         | (cases kind; look []; try compute)
-  · look []
+  case heard =>
+    look []
     try compute
-  · each []
+  case pairs =>
+    each []
     all_goals
       intro r kind
       first
@@ -131,8 +136,10 @@ theorem bound : Bound compiled := by
            · unfold validate.dcqcn.controller_state
              simp only [Dcqcn.scale]
              compute [Dcqcn.one, lit_sat])
-  · look []
-  · each [pfcOf]
+  case rated =>
+    look []
+  case paused =>
+    each [pfcOf]
     all_goals
       intro p which
       first
@@ -144,29 +151,24 @@ theorem bound : Bound compiled := by
              intro i h
              have cases8 : i.val = 0 ∨ i.val = 1 ∨ i.val = 2 ∨ i.val = 3 ∨ i.val = 4 ∨ i.val = 5 ∨ i.val = 6 ∨ i.val = 7 := by omega
              rcases cases8 with e | e | e | e | e | e | e | e <;> simp [PfcControl.Threshold.Valid, PfcControl.Threshold.monitor, Small.eight, e])
-  · each []
+  case waits =>
+    each []
     all_goals
       intro l has
       first
         | (simp at has; done)
         | (cases has
            exact quiet_link (by look [Small.eight]) (by look [Small.eight]) (by look []) (by look []))
-  · look []
-
-/-- No host has a Swift receiver and a sender of its flow. -/
-theorem sided : HostArm.OneSided compiled := by unfold HostArm.OneSided; look [HostArm.receiversOf]
-
-theorem drained : Drained compiled := by unfold Drained; look [HostArm.receiversOf]
-
-theorem ticks : (∀ d ∈ compiled.initial_packets.val, d.kind ≠ .HpccPacingTimer) ∧ HostArm.OneSided compiled ∧
-    Drained compiled := ⟨by look [], sided, drained⟩
+  case windows =>
+    look []
 
 list_premises
 extra_premises
 table_premises 10#u64
 notes_premise
 path_premises
-staging_premise
+sender_premises asked
+durations_premise
 /-- **The validator accepted the image.** -/
 theorem image_accepted : ∃ last, Accepted false false true compiled last := by accepted
 /-- **No state of a shipped run from this image has a packet of a pair that waits for its stage.** -/
@@ -182,7 +184,7 @@ theorem resting_run {HeapT M A Y : Type} [Ord M] {c : Containers HeapT M A} {d :
   obtain ⟨_, a⟩ := image_accepted
   obtain ⟨_, _, p⟩ := a.premises.1
   intro f mem
-  obtain ⟨s, rests, _, rest⟩ := OnSpec.swift_resting p a.recovery a.stages start o run f mem
+  obtain ⟨s, rests, _, rest⟩ := OnSpec.swift_resting p a.recovery a.startable start o run f mem
   exact ⟨s, rests, rest⟩
 
 end DispatchProof.Accept.StagesSwift

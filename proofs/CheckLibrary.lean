@@ -182,6 +182,21 @@ def slice : Step Unit := fun _ step j => do
   let (first, back) ← run what step (core.option.Option.as_mut input.head?)
   let written := (back (first.map fun x => word (x.val + 1))).map (·.val)
   equal what step written (← maybe j 4)
+  let ends ← item (← item j 5) 0
+  equal what step ((← run what step (core.slice.Slice.first boxed)).map (·.val)) (← maybe ends 0)
+  let (last, left) ← run what step (alloc.vec.Vec.pop Unit ⟨boxed⟩)
+  equal what step (last.map (·.val)) (← maybe ends 1)
+  equal what step (left.val.map (·.val)) (← nats (← item ends 2))
+  let products ← item (← item j 5) 1
+  let wide := index (← nat products 0)
+  equal what step (← run what step (core.num.Usize.saturating_mul wide (index 1))).val (← nat products 1)
+  equal what step (← run what step (core.num.Usize.saturating_mul wide (index 2))).val (← nat products 2)
+  let order ← item (← item j 5) 2
+  let pair (i : Nat) : Except String Key := do
+    let x ← item order i
+    return (index (← nat x 0), index (← nat x 1))
+  let w := (words .Usize).partialOrdInst
+  equal what step (← run what step (Pair.Insts.CoreCmpPartialOrdPair.ge w w (← pair 0) (← pair 1))) (← (← item order 2).getBool?)
 
 open num_bigint.biguint.BigUint.Insts in
 def natural : Step Unit := fun _ step j => do

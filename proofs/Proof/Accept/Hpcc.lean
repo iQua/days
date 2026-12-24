@@ -23,9 +23,12 @@ notes_premise
 path_premises
 asked_premises
 transport_premises true
-staging_premise
+sender_premises asked
+durations_premise
 theorem hpcc_checked : OnSpec.HpccChecked compiled where
-  receivers := by unfold OnSpec.Receiving; look [RoceProof.receiverConfig, RoceProof.receiverState, LeanGuard.Days.Roce.validReceiverState]
+  receivers := by
+    look []
+    compute
 /-- **The validator accepted the image.** -/
 theorem image_accepted : ∃ last, Accepted true false false compiled last := by accepted
 

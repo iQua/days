@@ -101,7 +101,7 @@ results = [
   "HpccProof.restart_spec",
   "HpccProof.live_spec",
   "HpccProof.timeout_spec",
-  "HpccProof.receiver_admitted",
+  "HpccProof.receivers_admitted",
   "HpccProof.receive_spec",
   "HpccProof.SenderWitness.config_accepted",
   "HpccProof.SenderWitness.state_accepted",

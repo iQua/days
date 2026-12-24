@@ -4,7 +4,8 @@
 //! A transmission start counts one more transmitter and reads the descriptor; its completion
 //! counts one fewer. A packet is released, removed from the store, once no transmission of it is
 //! in progress and it is terminal or the owner is partitioned (a CPU LP, whose next hop holds its
-//! own copy).
+//! own copy). A CPU LP also releases a packet that it hands over without a transmission: a pause,
+//! a resume, a credit return or a stage notify, which no completion follows.
 
 use super::*;
 
@@ -77,6 +78,25 @@ pub(in crate::scalar) fn finish(
             })?;
     let descriptor = packet.descriptor;
     if packet.transmitters == 0 && (packet.terminal || partitioned) {
+        packets.remove(payload);
+    }
+    Ok(descriptor)
+}
+
+/// An event for another CPU LP takes `payload` along: the descriptor for the copy of that LP. The
+/// packet is released when no transmission of it is in progress, since no completion follows,
+/// unless it is `pinned`.
+#[inline(always)]
+pub(in crate::scalar) fn hand_over(
+    packets: &mut impl Store,
+    payload: PayloadId,
+    pinned: bool,
+) -> Result<PacketDescriptor, ExecutionError> {
+    let Some(packet) = packets.get_mut(payload) else {
+        return Err(ExecutionError::UnknownPacket(payload));
+    };
+    let descriptor = packet.descriptor;
+    if packet.transmitters == 0 && !pinned {
         packets.remove(payload);
     }
     Ok(descriptor)

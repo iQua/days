@@ -7,8 +7,9 @@ use crate::roce_selective::{
     ring_zero_outside, selective_armed_status, total_packets, valid_data_packet,
 };
 use crate::{
-    DcqcnController, FlowGeneratorKind, FlowGeneratorState, GeneratorStatus, PacketDescriptor,
-    PacketKind, RoceGenerator,
+    DcqcnController, FlowDescriptor, FlowGeneratorKind, FlowGeneratorState, FlowId,
+    GeneratorStatus, HostState, NodeDescriptor, NodeId, PacketDescriptor, PacketKind,
+    RoceGenerator,
 };
 
 use super::qp::{self, SenderRefusal};
@@ -442,6 +443,46 @@ pub(super) fn validate_sender<'a>(
     }
     let other = peer().ok_or(Invalid("has no selective receiver at its target"))?;
     receiver(sender, selective, other)
+}
+
+/// A sender record out of place in the table of its host.
+pub(super) enum RecordRefusal {
+    /// The table is not in ascending order of the flows.
+    Order(FlowId),
+    /// Another host sends the flow.
+    Owner(FlowId),
+}
+
+/// The sender records of the host `owner` are of flows that it sends, in ascending order.
+pub(super) fn records(
+    senders: &[RoceSelectiveSenderState],
+    flows: &[FlowDescriptor],
+    owner: NodeId,
+) -> Result<(), RecordRefusal> {
+    let mut index = 0;
+    while index < senders.len() {
+        let flow = senders[index].flow;
+        if index > 0 && senders[index - 1].flow.0 >= flow.0 {
+            return Err(RecordRefusal::Order(flow));
+        }
+        let Ok(_) = super::senders::own_flow(flows, owner, flow) else {
+            return Err(RecordRefusal::Owner(flow));
+        };
+        index += 1;
+    }
+    Ok(())
+}
+
+/// The host that sends the flow `id` of the image has a record for it.
+pub(super) fn recorded(
+    flows: &[FlowDescriptor],
+    nodes: &[NodeDescriptor],
+    hosts: &[HostState],
+    id: FlowId,
+) -> bool {
+    let source = &nodes[flows[id.0 as usize].source.0 as usize];
+    let host = &hosts[source.state_slot as usize];
+    crate::scalar::selective::find_sender(&host.roce_selective, id).is_some()
 }
 
 /// Validates resident RoCE data and selective feedback packets against selective QP endpoints.

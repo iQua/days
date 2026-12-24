@@ -42,18 +42,19 @@ cannot establish that it came from a particular simulation.
   | `VecDeque` | its contents, and a wrap point of which nothing is known | `push_back`, `pop_front`, `front`, `remove`, `insert`, `len`, `as_slices`, `clone`, `default` |
   | `BTreeMap` | its entries in ascending key order | `new`, `default`, `get`, `get_mut`, `insert`, `remove`, `split_off`, `pop_last`, `is_empty`, `clone`, `entry` with `or_default`, `range` from a key |
   | `BTreeSet`, its iterator | its elements in ascending order | `new`, `default`, `insert`, `remove`, `contains`, `len`, `iter`, `next`, `clone` |
-  | `Box<[T]>`, `Vec`, slices | Aeneas's slices and vectors | `Box` `default` and `clone`, `Vec::default`, `Vec::append`, `Vec::clear`, `into_boxed_slice`, `sort_unstable` |
+  | `Box<[T]>`, `Vec`, slices | Aeneas's slices and vectors | `Box` `default` and `clone`, `Vec::default`, `Vec::append`, `Vec::clear`, `Vec::pop`, `first`, `into_boxed_slice`, `sort_unstable` |
   | `num_bigint::BigUint` | a natural number | `+`, `*`, `-`, `/`, `%`, comparison, `clone`, conversion from words, zero, one, `gcd`, `lcm`, `num-integer` division |
 
   From core, they define equality and `Debug` of `Option`, comparison
   and `Debug` of pairs, equality and `reverse` of `Ordering`,
-  `Option::flatten` and `Option::as_mut`. `sort_unstable` keeps equal
+  `Option::flatten`, `Option::as_mut`, `?` on `None` and
+  `usize::saturating_mul`. `sort_unstable` keeps equal
   elements in order here, which the library does not promise. It is
   sound only where equal elements are identical, as for words.
   `Debug` output and the parsing of a `BigUint` are not modelled. No
   extracted function uses either result. The random test does not call
   `BigUint`'s identities, parity, `lcm` or `div_rem`, the pairs' `<=`,
-  `flatten`, `into_boxed_slice` or the `default` functions.
+  `flatten`, `?`, `into_boxed_slice` or the `default` functions.
 - The specifications. Review their cited standards, papers and Days
   semantics, especially the documented differences from each standard.
 
@@ -436,9 +437,11 @@ not all possible inputs.
 ## Verdicts
 
 Regenerate the extraction and build the project's proofs from clean
-sources for each verdict, locally and in CI. Cache only dependencies
+sources for each verdict. `check.sh` does all of it. Before a merge it
+runs locally on the exact tree of the pull request. In CI it runs only
+when the LeanGuard workflow is started by hand. Cache only dependencies
 and tools. Never reuse our proof results, build outputs or a previous
-successful check. Real-run witnesses in CI check the premises. Milestone
+successful check. Real-run witnesses check the premises. Milestone
 mutation tests change shipped semantics, regenerate the extraction and
 require the affected proof to fail. Neither check enlarges a theorem's
 domain.

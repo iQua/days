@@ -364,8 +364,8 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "cpu.rs",
         predicate: r#"feature = "planner-test-hooks""#,
-        count: 11,
-        purpose: "Planner test hooks count new and discarded CPU batch buffers. Partition workers report each round's post-merge minimum in their Finished replies",
+        count: 14,
+        purpose: "Planner test hooks count new and discarded CPU batch buffers, and the packets that a logical process still holds at the end of a run without a reference to them. Partition workers report each round's post-merge minimum in their Finished replies",
     },
     AllowedFeatureGate {
         path: "cpu/partitioned.rs",

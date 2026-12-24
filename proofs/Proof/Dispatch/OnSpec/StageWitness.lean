@@ -88,7 +88,7 @@ theorem DispatchProof.Accept.accepted_resting {HeapT M A Y : Type} [Ord M] {HPCC
       f.input = s.localState f.node := by
   subst plain
   intro f mem
-  obtain ⟨s, rests, _, rest⟩ := OnSpec.shipped_resting a.premises.1 a.recovery a.stages start o run f mem
+  obtain ⟨s, rests, _, rest⟩ := OnSpec.shipped_resting a.premises.1 a.recovery a.startable start o run f mem
   exact ⟨s, rests, rest⟩
 
 /-- What `accepted_resting` says of each shipped run from the image `im`, in short. -/
@@ -177,7 +177,8 @@ notes_premise
 path_premises
 selective_premises
 transport_premises false
-staging_premise
+sender_premises asked
+durations_premise
 /-- **The validator accepted the image.** -/
 theorem image_accepted : ∃ last, Accepted false false false compiled last := by accepted
 /-- **No state of a shipped run from this image has a packet of a pair that waits for its stage.** -/
@@ -197,8 +198,8 @@ theorem linked_run {HeapT M A Y : Type} [Ord M] {c : Containers HeapT M A} {d : 
     ∀ f ∈ frames, HostLinks compiled f.node f.input := by
   obtain ⟨_, a⟩ := image_accepted
   have p := a.premises.1
-  exact linking (r := (Start.first false false c d sides compiled x log).setting) p.toPassed p.bound a.recovery p.separate a.stages rfl rfl
-    (shipped_sided p a.recovery a.stages start o run) start run
+  exact linking (r := (Start.first false false c d sides compiled x log).setting) p.toPassed p.bound a.recovery p.separate a.startable rfl rfl
+    (shipped_sided p a.recovery a.startable start o run) start run
 
 /-- **The condition on the stage is needed**: at the first host, the second pair has data to send and no next tick, and its stage has not
     started. It is in no waiting set. -/

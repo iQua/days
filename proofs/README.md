@@ -58,8 +58,8 @@ image that the shipped validator accepted
   makes them. In the modes `random`, `permute` and `ecmp` this fixes the path
   of each packet. In the mode `feedback` it fixes the number and the order of
   the draws, and each value is one that the specification gives at the time of
-  the event. It does not fix which packet of the call gets which value. This
-  mode also needs one more premise: the image starts without a blocked value.
+  the event. It does not fix which packet of the call gets which value. The
+  image can start with blocked values, as a checkpoint does.
   The validator refuses spraying together with HPCC or Swift.
 
 The theorems do not say everything about a run:
@@ -77,12 +77,13 @@ The theorems do not say everything about a run:
 - The extracted code has debug assertions on. The theorems leave out a release
   build that would fail one.
 
-`Accepted` lists what the validator checked. More than half of its fields
-follow by theorem from the return of an extracted check. Other fields state
-what `validate.rs` checks, and only reading joins the two. Three facts about HPCC
-senders and receivers, and one about spraying in the mode `feedback`, come from
-the scenario compiler alone: an edited image can pass the validator and break
-them. The other premises are about the driver and its tables, which are
+`Accepted` lists what the validator checked. Each of its fields has the returns
+of extracted checks, for a table or for each of its rows. Four fields also
+state facts that `validate.rs` checks in text that is not extracted: `bound`,
+`recovery`, `paced` and `spraying`. Only reading joins the calls and
+these facts to `validate.rs`. No field comes from the scenario compiler alone,
+so the theorems also cover checkpoints and edited images that the validator
+accepts. The other premises are about the driver and its tables, which are
 reviewed, and about the containers of the event queue and the memory, which are
 contracts. The ledgers of [Accept](Proof/Accept/ASSUMPTIONS.md) and
 [Dispatch](Proof/Dispatch/ASSUMPTIONS.md) list every premise. The event queue
@@ -99,6 +100,21 @@ arrives in the HPCC run, so its window does not change. A fourth run,
 image and meets all premises of `accepted_rounds_exist`. Run
 `./proofs/mutate-dispatch.sh` and `./proofs/mutate-fel.sh` separately for the
 mutation tests.
+
+## The horizon of a round in the multicore engine
+
+[Horizon](Proof/Horizon/ASSUMPTIONS.md) is about two parts of
+`executor/src/cpu.rs`. `OwnerFrontierIndex` is a map from the processes of one
+worker to their least pending times, and it returns the least entry first
+([Index](Proof/Horizon/Index.lean)). `next_horizon` is the rule by which the
+coordinator chooses the horizon of each round: the least pending time plus the
+least channel delay, but not after the end of the run
+([Rule](Proof/Horizon/Rule.lean)). If the replies of the workers name the
+least pending time, rounds with this horizon end in the result of the serial
+run of an accepted image: `accepted_coordinated`
+([Accepted](Proof/Horizon/Accepted.lean)). It is not shown that the replies do
+so, or that the threads perform these rounds. Run
+`./proofs/mutate-horizon.sh` separately for the mutation tests.
 
 ## Priority flow control
 

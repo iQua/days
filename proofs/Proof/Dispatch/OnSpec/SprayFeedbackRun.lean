@@ -5,7 +5,7 @@ import Proof.Dispatch.OnSpec.SprayRun
 
 /-! # The start of a sprayed run, and the paths of its packets
 
-`new` makes the sprayer of an accepted image. In the mode `Feedback` its table is good if the image has no blocked value (`feedback_start`), and
+`new` makes the sprayer of an accepted image. In the mode `Feedback` its table is good at the time of the earliest pending event (`feedback_start`), and
 in each mode it holds only the choices of the image (`first_held`). The events of a run come in the order of time, which the mode `Feedback`
 needs. `path_of_choice` says that the path of a packet is `packetLinks` of the choice that the sprayer holds for it. -/
 
@@ -93,14 +93,97 @@ theorem runtime_flows {runtime : scalar.SprayRuntime} (few : plan.packet_choices
   cases Completion.same clone
   exact (by simpa using dense : plan.flows = flows ∧ caches' = caches).1.symm
 
-/-- **The image is at its start**: no flow has a blocked value. The compiler makes only such images. -/
-def Unblocked (plan : spray.SprayImage) : Prop := ∀ f ∈ plan.flows.val, ∀ fb, f.feedback = some fb → fb.fifo_count = 0#u32
+private theorem earliest_from {events : Slice Raw} : ∀ (n : Nat) (first : Option U64) (i : Usize) {last : Option U64}, events.val.length - i.val = n →
+    validate.spray.earliest_loop events first i = ok last →
+      (∀ t, last = some t → (∀ s, first = some s → t.val ≤ s.val) ∧
+        ∀ j (h : j < events.val.length), i.val ≤ j → t.val ≤ events.val[j].key.time_ns.val) ∧
+      (last = none → first = none ∧ events.val.length ≤ i.val) := by
+  intro n
+  induction n with
+  | zero =>
+    intro first i last size run
+    rw [validate.spray.earliest_loop] at run
+    simp only [UScalar.lt_equiv, Slice.len_val, Slice.length, show ¬ i.val < events.val.length by omega, ite_false] at run
+    obtain rfl := Completion.same run
+    exact ⟨fun t is => ⟨fun s is' => by rw [is] at is'; cases is'; exact Nat.le_refl _, fun j h le => by omega⟩, fun is => ⟨is, by omega⟩⟩
+  | succ n ih =>
+    intro first i last size run
+    have inside : i.val < events.val.length := by omega
+    rw [validate.spray.earliest_loop] at run
+    simp only [UScalar.lt_equiv, Slice.len_val, Slice.length, inside, ite_true] at run
+    obtain ⟨e, at', run⟩ := Completion.bound run
+    obtain rfl : events.val[i.val] = e := by
+      obtain ⟨r, get, is⟩ := Protocols.success (Slice.index_usize_spec events i inside)
+      exact is.symm.trans (Completion.same (get.symm.trans at'))
+    obtain ⟨now, least, run⟩ := Completion.bound run
+    obtain ⟨k, next, run⟩ := Completion.bound run
+    have next : k.val = i.val + 1 := by
+      obtain ⟨r, add, is⟩ := Protocols.success (Usize.add_spec (x := i) (y := 1#usize) (by scalar_tac))
+      rw [← Completion.same (add.symm.trans next)]; simpa using is
+    obtain ⟨found, empty⟩ := ih (some now) k (by omega) run
+    have low : now.val ≤ events.val[i.val].key.time_ns.val ∧ ∀ s, first = some s → now.val ≤ s.val := by
+      cases first with
+      | none => cases Completion.same least; exact ⟨Nat.le_refl _, nofun⟩
+      | some b =>
+        by_cases h : b ≤ events.val[i.val].key.time_ns
+        · rw [show now = b from (Completion.same ((if_pos h).symm.trans least)).symm]
+          exact ⟨(UScalar.le_equiv _ _).mp h, fun s is => by cases is; exact Nat.le_refl _⟩
+        · rw [show now = events.val[i.val].key.time_ns from (Completion.same ((if_neg h).symm.trans least)).symm]
+          have := mt (UScalar.le_equiv _ _).mpr h
+          exact ⟨Nat.le_refl _, fun s is => by cases is; omega⟩
+    refine ⟨fun t is => ?_, fun is => nomatch (empty is).1⟩
+    obtain ⟨before, after⟩ := found t is
+    have before := before now rfl
+    refine ⟨fun s is => before.trans (low.2 s is), fun j h le => ?_⟩
+    by_cases here : j = i.val
+    · subst here; exact before.trans low.1
+    · exact after j h (by omega)
 
-/-- **`new` gives an accepted image a good table**, whatever the time of the first event is. -/
+/-- **`earliest` finds the first time of the events**, or none if there is no event. -/
+theorem earliest_least {events : Slice Raw} {first : Option U64} (run : validate.spray.earliest events = ok first) :
+    (∀ t, first = some t → ∀ e ∈ events.val, t.val ≤ e.key.time_ns.val) ∧ (first = none → events.val = []) := by
+  obtain ⟨found, empty⟩ := earliest_from _ none 0#usize rfl run
+  refine ⟨fun t is e mem => ?_, fun is => List.length_eq_zero_iff.mp (Nat.le_zero.mp (empty is).2)⟩
+  obtain ⟨j, h, rfl⟩ := List.mem_iff_getElem.mp mem
+  exact (found t is).2 j h (Nat.zero_le _)
+
+/-- The time from which the hold time counts. Without an event it is after each time of a run. -/
+def cutTime (first : Option U64) : Nat := (first.map (·.val)).getD (2 ^ 64)
+
+theorem cutTime_least {events : Slice Raw} {first : Option U64} (run : validate.spray.earliest events = ok first) :
+    ∀ e ∈ events.val, cutTime first ≤ e.key.time_ns.val := by
+  intro e mem
+  obtain ⟨least, empty⟩ := earliest_least run
+  cases first with
+  | none => rw [empty rfl] at mem; cases mem
+  | some t => exact least t rfl e mem
+
+/-- A blocked value of an accepted flow ends within the hold time after the earliest event. -/
+theorem blocks_admitted {fb : spray.SprayFeedbackState} {E : U32} {hold : U64} {first : Option U64} (bounded : E.val ≤ maxEntropyCount)
+    (fifo : spray.feedback_fifo_valid fb E hold first = ok true) : Blocks E.val hold.val (cutTime first) fb := by
+  obtain ⟨q, linked, ends⟩ := feedback_fifo_valid_sound fb _ _ _ bounded fifo
+  refine ⟨q, linked, fun e mem => ?_⟩
+  have small : e.untilNs < 2 ^ 64 := by
+    have inside : e.ev < fb.blocked_until.length := by rw [linked.len_until]; exact (linked.links.valid.1 e mem).1
+    have is := linked.until_eq e.ev inside
+    rw [show fifoLookup q e.ev = e.untilNs from fifoLookup_mem_eq linked.links.valid.2.1 mem] at is
+    rw [← is]
+    exact (fb.blocked_until.val[e.ev]'inside).hBounds
+  cases first with
+  | none => show _ ≤ 2 ^ 64 + _; omega
+  | some t =>
+    show _ ≤ t.val + _
+    by_cases room : t.val + hold.val < SeededSpec.word
+    · exact ends t rfl room e mem
+    · have : SeededSpec.word = 2 ^ 64 := by decide
+      omega
+
+/-- **`new` gives an accepted image a good table** at the time of the earliest pending event, also with blocked values. So a checkpoint of a run
+    can have them. -/
 theorem feedback_start {mode : scalar.ObservationMode} {x : Rust} (woven : Woven im plan) (has : im.spray = some plan)
-    (feedback : plan.config.mode = .Feedback) (valid : spray.config_valid plan.config = ok true) (unblocked : Unblocked plan)
-    (few : plan.packet_choices.val.length ≤ 2 ^ 30) (run : scalar.TransitionState.new im mode = ok (.Ok x)) :
-    FeedbackTable im plan 0 x := by
+    (feedback : plan.config.mode = .Feedback) (valid : spray.config_valid plan.config = ok true)
+    (few : plan.packet_choices.val.length ≤ 2 ^ 30) (run : scalar.TransitionState.new im mode = ok (.Ok x)) {first : Option U64}
+    (least : validate.spray.earliest im.initial_events.deref = ok first) : FeedbackTable im plan (cutTime first) x := by
   obtain ⟨net, runtime, made, sprayer⟩ := new_runtime has run
   obtain ⟨inv, caches, dense, size, off⟩ := runtime_flows few made
   have bounded : plan.config.entropy_count.val ≤ maxEntropyCount := by
@@ -110,8 +193,9 @@ theorem feedback_start {mode : scalar.ObservationMode} {x : Rust} (woven : Woven
     simp only [Config.valid, cfgToSpec, modeToSpec, feedback] at this
     exact this.2.1
   refine ⟨net, runtime, plan.flows, caches, sprayer, dense, size, rfl, inv, fun i f c atF atC routed => ⟨?_, fun on => ?_⟩⟩
-  · have mem := List.mem_of_getElem? atF
-    obtain ⟨empty, gbn, first, check⟩ := woven.flows f mem
+  · obtain ⟨first', least', flows⟩ := woven.flows
+    obtain rfl := Completion.same (least.symm.trans least')
+    obtain ⟨empty, gbn, check⟩ := flows f (List.mem_of_getElem? atF)
     have sound := validate_flow_spray_state_sound _ _ _ _ _ _ woven.joined.wired.params_match check
     cases empty with
     | true => rw [sound.2.1] at routed; cases routed
@@ -119,11 +203,7 @@ theorem feedback_start {mode : scalar.ObservationMode} {x : Rust} (woven : Woven
       obtain ⟨_, _, _, _, _, back⟩ := sound
       rw [feedback] at back
       obtain ⟨fb, is, fifo⟩ := back
-      obtain ⟨q, linked, _⟩ := feedback_fifo_valid_sound fb _ _ _ bounded fifo
-      refine ⟨fb, is, q, linked, fun e mem' => ?_⟩
-      have none' : q.length = 0 := by rw [← linked.links.count_eq, unblocked f mem fb is]; rfl
-      rw [List.length_eq_zero_iff.mp none'] at mem'
-      cases mem'
+      exact ⟨fb, is, blocks_admitted bounded fifo⟩
   · rw [off c (List.mem_of_getElem? atC)] at on; cases on
 
 /-! ## The calls of the driver -/
@@ -144,6 +224,27 @@ theorem times_sorted {q last : Queue HeapT M} {before after : MachineState S} {x
     simpa [List.map_map, Function.comp_def, Visit.view, Frame.observation] using this
   rw [← eq] at order
   exact (List.pairwise_map.mp order).imp fun less => key_time less
+
+/-- **No event of a run is before the first pending one.** -/
+theorem times_from {q last : Queue HeapT M} {before after : MachineState S} {x final : Rust} {y : Y} {log : List (Visit HeapT M Rust)}
+    {frames : List (Frame S)} (run : Execution c d net body v q before x y last final log frames after) {T : Nat}
+    (early : ∀ e ∈ before.pending, T ≤ e.key.timeNs) : ∀ v ∈ log, T ≤ v.parent.key.time_ns.val := by
+  have eq : log.map (fun v => project c.marks v.parent) = frames.map Frame.parent := by
+    have := congrArg (List.map Prod.fst) run.batches
+    simpa [List.map_map, Function.comp_def, Visit.view, Frame.observation] using this
+  have sorted := times_sorted run
+  have serial := run.serial.1.1
+  rw [← eq] at serial
+  cases log with
+  | nil => exact fun _ mem => nomatch mem
+  | cons first rest =>
+    have here : T ≤ first.parent.key.time_ns.val := by
+      cases serial with
+      | step one _ => exact early _ one.2.1
+    intro v mem
+    rcases List.mem_cons.mp mem with rfl | mem
+    · exact here
+    · exact here.trans ((List.pairwise_cons.mp sorted).1 v mem)
 
 private theorem choices_mem (l : List spray.SprayPacketChoice) : ∀ (m : StoreSpec.Map scalar.SprayPacketEntry) (n : Nat) {e},
     l.foldl (fun m c => m.put c.payload.val ⟨c.payload, c.value⟩) m n = some e →

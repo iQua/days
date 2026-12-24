@@ -16,10 +16,144 @@ theorem paired {α β : Type} {l : List α} {m : List β} {i : Nat} {a : α} {b 
     (a, b) ∈ l.zip m := by
   rw [List.mem_iff_getElem?]; exact ⟨i, by simp [List.getElem?_zip_eq_some, one, two]⟩
 
-theorem unreleased_of {l : List image.FlowGeneratorState} {stages : List (Option image.CollectiveStage)}
-    (each : ∀ p ∈ l.zip stages, ∀ s, p.2 = some s → s.activated = false → ∀ t, p.1.kind = .Tcp t →
-      p.1.next_emission.status = .Blocked ∧ t.next_sequence.val = 0) : Unreleased l stages :=
-  fun _ _ s t one two off kind => each _ (paired one two) s rfl off t kind
+theorem allocated_of {im : Start.Image} (made : ∀ q ∈ im.initial_packets.val, ∀ d ∈ im.nodes.val, d.id.val = q.id.val % im.nodes.val.length →
+    q.id.val / im.nodes.val.length < Start.nextId im d) : Allocated im := by
+  intro q mq d md own sequence eq
+  have low := made q mq d md own
+  rw [← eq] at low
+  unfold validate.pfc.reserve.issued
+  cases kind : d.kind with
+  | Switch => simp
+  | Host =>
+    simp only [Start.nextId, kind] at low
+    cases at' : im.host_states.val[d.state_slot.val]? with
+    | none => simp [at'] at low
+    | some h =>
+      rw [at'] at low
+      have read : Slice.index_usize im.host_states.deref (UScalar.cast .Usize d.state_slot) = ok h := by
+        simp [Slice.index_usize, at']
+      simp only [bind_ok, ↓reduceIte, lift, read]
+      rw [ite_eq_right (by simpa [UScalar.le_equiv] using low)]
+
+/-- `Unstarted`, for an image where no TCP sender has a stage that has not started. -/
+theorem unstarted_of {im : Start.Image} (each : ∀ s ∈ im.host_states.val, ∀ p ∈ s.generators.val.zip s.stages.val, ∀ stage, p.2 = some stage →
+    stage.activated = false → ∀ t, p.1.kind ≠ .Tcp t) : Unstarted im :=
+  fun s ms _ _ t stage one two off kind => absurd kind (each s ms _ (paired one two) stage rfl off t)
+
+theorem scheduled_of {p : event.PayloadId} {owner : event.NodeId} {nodes next emitted : U64} (above : owner.val ≤ p.val) (some' : nodes.val ≠ 0)
+    (grid : (p.val - owner.val) % nodes.val = 0) (below : (p.val - owner.val) / nodes.val < next.val) (new : emitted.val ≤ (p.val - owner.val) / nodes.val) :
+    validate.senders.scheduled p owner nodes next emitted = ok (.Ok ()) := by
+  obtain ⟨o, sub, offset, _⟩ := Protocols.success (U64.sub_spec (x := p) (y := owner) above)
+  obtain ⟨r, rem, rest⟩ := Protocols.success (UScalar.rem_spec o some')
+  obtain ⟨q, div, quotient⟩ := UScalar.div_spec o some'
+  have zero : r = 0#u64 := UScalar.eq_of_val_eq (by rw [rest, offset]; simpa using grid)
+  unfold validate.senders.scheduled
+  rw [ite_eq_right (by simpa [UScalar.lt_equiv] using above), ite_eq_right (fun is => some' (congrArg UScalar.val is)), sub, bind_ok, rem, bind_ok, zero]
+  simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, div, bind_ok]
+  rw [ite_eq_right (by rw [ge_iff_le, UScalar.le_equiv, quotient, offset]; omega), ite_eq_right (by rw [UScalar.lt_equiv, quotient, offset]; omega)]
+
+/-- `Attempted`, for an image where no TCP sender waits. -/
+theorem attempted_of {im : Start.Image} (some' : im.nodes.val.length ≠ 0) (each : ∀ d ∈ im.nodes.val, d.kind = .Host → ∀ s,
+    im.host_states.val[d.state_slot.val]? = some s → ∀ g ∈ s.generators.val, (∃ t, g.kind = .Tcp t) → g.next_emission.status ≠ .Blocked ∧
+      (g.next_emission.status = .Scheduled → let p := g.next_emission.payload.val; d.id.val ≤ p ∧ (p - d.id.val) % im.nodes.val.length = 0 ∧
+        (p - d.id.val) / im.nodes.val.length < s.next_payload_seq.val ∧ g.packets_emitted.val ≤ (p - d.id.val) / im.nodes.val.length)) : Attempted im := by
+  intro d md host s at' i g t there kind nodes eq
+  obtain ⟨awake, first⟩ := each d md host s at' g (List.mem_of_getElem? there) ⟨t, kind⟩
+  refine ⟨fun is => ?_, fun is => absurd is awake⟩
+  obtain ⟨above, grid, below, new⟩ := first is
+  exact scheduled_of above (eq ▸ some') (eq ▸ grid) (eq ▸ below) (eq ▸ new)
+
+theorem parents_none {joins : Slice event.FlowId} : HostArm.parents joins .None = [] := by
+  unfold HostArm.parents image.StagePredecessors.join_run
+  simp [Std.Array.empty]
+
+theorem parents_one {joins : Slice event.FlowId} {flow : event.FlowId} : HostArm.parents joins (.One flow) = [flow] := rfl
+
+/-- `Rested` and `Awake`, from one check for each sender with a stage. -/
+theorem rested_of {im : Start.Image} (each : ∀ s ∈ im.host_states.val, ∀ p ∈ s.generators.val.zip s.stages.val, ∀ stage, p.2 = some stage →
+    stage.activated = false → (∀ r, p.1.kind = .Roce r → validate.qp.unreleased p.1 r = ok (.Ok ()) ∨ ∃ record, validate.selective.unreleased p.1 r record = ok (.Ok ())) ∧
+      ∀ q, p.1.kind = .Hpcc q → validate.hpcc.unreleased p.1 q = ok true) : Rested im :=
+  fun s ms _ _ stage one two off => each s ms _ (paired one two) stage rfl off
+
+theorem awake_of {im : Start.Image} (each : ∀ s ∈ im.host_states.val, ∀ p ∈ s.generators.val.zip s.stages.val, ∀ stage, p.2 = some stage →
+    stage.activated = false → ((∃ r, p.1.kind = .Roce r) ∨ ∃ q, p.1.kind = .Hpcc q) → ∀ q ∈ im.initial_packets.val, OnSpec.travels q = true → p.1.flow ≠ q.flow) :
+    Awake im := by
+  intro q mq moves s ms i g stage at' there _ flow
+  unfold validate.senders.awake
+  have free (pair : (∃ r, g.kind = .Roce r) ∨ ∃ x, g.kind = .Hpcc x) : ∀ t, stage = some t → t.activated = true := fun t is => by
+    by_contra off
+    exact each s ms _ (paired at' there) t is (by simpa using off) pair q mq moves flow
+  obtain ⟨data, one⟩ : ∃ b, image.PacketKind.is_data q.kind = ok b := by cases q.kind <;> exact ⟨_, rfl⟩
+  obtain ⟨feedback, two⟩ : ∃ b, image.PacketKind.is_feedback q.kind = ok b := by cases q.kind <;> exact ⟨_, rfl⟩
+  simp only [one, two, bind_ok]
+  cases stage with
+  | none => cases data <;> cases feedback <;> cases g.kind <;> simp
+  | some t =>
+  by_cases on : t.activated = true
+  · cases data <;> cases feedback <;> cases g.kind <;> simp [on]
+  · cases kind : g.kind with
+    | Roce r => exact absurd (free (.inl ⟨r, kind⟩) t rfl) on
+    | Hpcc r => exact absurd (free (.inr ⟨r, kind⟩) t rfl) on
+    | _ => cases data <;> cases feedback <;> simp
+
+/-- A loop that reads a list. -/
+def feeder {A : Type} : StageProof.Feed (List A) A := ⟨⟨fun l _ => ok l.head?⟩, fun l _ => ok (l.head?, l.tail)⟩
+
+theorem feeder_reads {A : Type} : ∀ l : List A, StageProof.Reads feeder l l
+  | [] => ⟨[], rfl⟩
+  | _ :: l => ⟨l, rfl, feeder_reads l⟩
+
+/-- `Depending`, for an image without a stage that has two or more predecessors on one side. -/
+theorem depending_of {im : Start.Image} (each : ∀ d ∈ im.nodes.val, d.kind = .Host → ∀ s, im.host_states.val[d.state_slot.val]? = some s →
+    (s.generators.val.zip s.stages.val).Forall fun p => ∀ stage, p.2 = some stage →
+      (∀ side ∈ [stage.dependencies.local, stage.dependencies.inbound], ∀ first n, side ≠ .Join first n) ∧
+        validate.stages.locals feeder p.1.flow d.id stage.dependencies.local_completed
+          ((HostArm.parents im.stage_joins.deref stage.dependencies.local).map (localRead im)) = ok (.Ok ())) : Depending im := by
+  intro d md host s here i g stage at' there
+  obtain ⟨none', run⟩ := List.forall_iff_forall_mem.mp (each d md host s here) _ (paired at' there) stage rfl
+  exact ⟨fun side mem first n is => absurd is (none' side mem first n), _, feeder, _, feeder_reads _, run⟩
+
+theorem timed_of {im : Start.Image} (each : ∀ s ∈ im.host_states.val, ∀ p ∈ s.generators.val.zip s.stages.val, ∀ stage, p.2 = some stage →
+    (∃ c, p.1.kind = .Constant c) → p.1.next_emission.status = .Scheduled →
+      (∃ q ∈ im.initial_packets.val, q.id = p.1.next_emission.payload ∧ match stage.role with
+        | .Compute _ => validate.senders.compute_token q p.1.flow = ok true
+        | .Collective w => validate.senders.stage_notice q p.1.flow w.chunk_bytes = ok true) ∧
+      ∃ e ∈ im.initial_events.val, e.kind = .PacingTimer ∧ e.payload = p.1.next_emission.payload) : Timed im :=
+  fun s ms _ _ stage c one two kind status => each s ms _ (paired one two) stage rfl ⟨c, kind⟩ status
+
+/-- `Numbered`, for an image without control frames. -/
+theorem numbered_of {im : Start.Image} (made : ∀ q ∈ im.initial_packets.val, ∀ d ∈ im.nodes.val,
+      d.id.val = q.id.val % im.nodes.val.length → q.id.val / im.nodes.val.length < Start.nextId im d)
+    (some' : im.nodes.val.length ≠ 0) (owned : ∀ q ∈ im.initial_packets.val, image.PacketKind.is_control_frame q.kind = ok false ∧
+      ∃ f ∈ im.flows.val, f.id = q.flow ∧
+        (image.PacketKind.is_data q.kind = ok true → f.source.val = q.id.val % im.nodes.val.length) ∧
+        (image.PacketKind.is_feedback q.kind = ok true → f.target.val = q.id.val % im.nodes.val.length)) : Numbered im := by
+  intro q mq
+  obtain ⟨plain, f, mf, flow, source, target⟩ := owned q mq
+  have small : im.nodes.val.length < 2 ^ 64 := by
+    have := im.nodes.property
+    have : Usize.max < 2 ^ 64 := by cases h : System.Platform.numBits_eq <;> simp_all [Usize.max, Usize.numBits]
+    omega
+  obtain ⟨nodes, count⟩ : ∃ n : U64, n.val = im.nodes.val.length := ⟨⟨BitVec.ofNat _ im.nodes.val.length⟩, by simpa [UScalar.val] using small⟩
+  have some' : nodes.val ≠ 0 := count ▸ some'
+  obtain ⟨owner, rem, rest⟩ := Protocols.success (UScalar.rem_spec q.id some')
+  obtain ⟨sequence, div, quotient⟩ := UScalar.div_spec q.id some'
+  obtain ⟨data, one⟩ : ∃ b, image.PacketKind.is_data q.kind = ok b := by cases q.kind <;> exact ⟨_, rfl⟩
+  obtain ⟨feedback, two⟩ : ∃ b, image.PacketKind.is_feedback q.kind = ok b := by cases q.kind <;> exact ⟨_, rfl⟩
+  have source (is : data = true) : owner = f.source := UScalar.eq_of_val_eq (by rw [source (by rw [one, is]), rest, count])
+  have target (is : feedback = true) : owner = f.target := UScalar.eq_of_val_eq (by rw [target (by rw [two, is]), rest, count])
+  refine ⟨f, mf, flow, _, Small.answers _ _ .Absent, (), nodes, owner, sequence, count, ?_, fun d md own => ?_⟩
+  · unfold validate.pfc.reserve.owner
+    simp only [rem, div, plain, one, two, bind_ok, Bool.false_eq_true, ↓reduceIte]
+    cases data <;> cases feedback
+    · rfl
+    · rw [target rfl]; simp
+    · rw [source rfl]; simp
+    · have both := (source rfl).symm.trans (target rfl)
+      rw [source rfl, both]; simp
+  · exact allocated_of made q mq d md (by rw [own, rest, count]) sequence (by rw [quotient, count])
+
+theorem half : (1#u64 <<< 63#i32 : Result U64) = ok 9223372036854775808#u64 := rfl
 
 set_option hygiene false in
 /-- One goal for each sender of the image with its stage. -/
@@ -32,33 +166,68 @@ macro "extra_premises" : command => `(
 theorem routed : RoutedBy compiled :=
   ⟨Unit, Unit, answers' _ _ (.Ok ()), (), (), by
     compute [answers', reads, carrier, senderOf, staged, computes, notifies, no_places, validate.PhysicalLocation.read_discriminant]⟩
-theorem inputs : ∀ e ∈ compiled.initial_events.val, e.kind = .PacketArrival → ∀ d ∈ compiled.initial_packets.val, d.id = e.payload →
-    kindOf d.kind = .data := by look [kindOf]
-theorem either : Creditless compiled ∨ Pauseless compiled := by
+theorem ticked : Ticked compiled := by unfold Ticked; look [validate.senders.tick, image.PacketKind.is_timer_token]
+theorem unstarted : Unstarted compiled := by
+  refine unstarted_of ?_
+  pairs; look []
+theorem attempted : Attempted compiled := by
+  refine attempted_of ?_ ?_ <;> look []
+theorem recorded : Recorded compiled := by
+  unfold Recorded
+  look []
+  try compute
+theorem plain : Plain compiled := by
+  unfold Plain
+  look [HostArm.receiversOf]
+  try compute [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]
+theorem replied : Replied compiled := by unfold Replied; look []
+theorem shaped : Shaped compiled := by
+  intro s ms
+  refine ⟨Unit, ⟨fun _ _ => ok (s.stages.val.any Option.isSome)⟩, (), rfl, ?_⟩
+  revert s
+  look [image.canonical_stages]
+theorem rested : Rested compiled := by
+  refine rested_of ?_
+  pairs
+  look [] <;> (repeat' with_reducible apply And.intro) <;> first | exact .inl (by compute [half]; done) | (compute; done)
+theorem awake : Awake compiled := by
+  refine awake_of ?_
+  pairs
+  look [OnSpec.travels, OnSpec.Carrying, HostArm.kindOf]
+theorem depending : Depending compiled := by
+  refine depending_of ?_
+  look [List.Forall, parents_none, parents_one, localRead, sourceOf, senderOf, staged, feeder]
+  try compute
+theorem timed : Timed compiled := by
+  refine timed_of ?_
+  pairs
+  look []
+  try compute
+theorem numbered : Numbered compiled := by
+  refine numbered_of (by look [nextId]) (by look []) ?_
+  look [image.PacketKind.is_control_frame, image.PacketKind.is_data, image.PacketKind.is_feedback]
+theorem tokened : Start.Tokened compiled := by
+  unfold Start.Tokened
+  look [Start.tokenOf]
+  try compute
+theorem hears : Hears compiled := by
+  unfold Hears
+  look [HostArm.receiversOf]
+  try compute
+theorem alone : ∃ used, validate.hpcc.alone compiled = ok (.Ok used) := by
+  refine ⟨?used, ?run⟩
+  case run => compute [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]; rfl
+theorem paused : Paused compiled := by
   first
-    | (left; unfold Creditless; look [creditOf]; done)
-    | (right; unfold Pauseless; look [pfcOf]))
+    | (left; compute [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]; done)
+    | (right; look []; try compute))
 
 set_option hygiene false in
 /-- The premises that are facts about the lists. -/
 macro "list_premises" : command => `(
-theorem claims : Claims compiled := by unfold Claims; look [kindOf]
 theorem made : ∀ q ∈ compiled.initial_packets.val, ∀ d ∈ compiled.nodes.val, d.id.val = q.id.val % compiled.nodes.val.length →
     q.id.val / compiled.nodes.val.length < nextId compiled d := by look [nextId]
-theorem unreleased : ∀ s ∈ compiled.host_states.val, HostArm.Unreleased s.generators.val s.stages.val := by
-  intro s ms
-  refine unreleased_of ?_
-  revert s
-  pairs; look []
-theorem issued : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val,
-    HostArm.IdsIssued compiled.nodes.val.length s.next_payload_seq.val g := by
-  unfold HostArm.IdsIssued; look []
-theorem tokens : Start.Tokens compiled := by unfold Start.Tokens; look [Start.tokenOf, kindOf]
-theorem named : ∀ e ∈ compiled.initial_events.val, e.kind ≠ .RetransmissionTimeout →
-    ∃ q ∈ compiled.initial_packets.val, q.id = e.payload := by look []
 theorem ranked : Ranked compiled := by look [Ranked]
-theorem separate : Edges.Separate compiled := by
-  constructor <;> look [kindOf, edgeOf, HostArm.receiversOf, Edges.Cumulative, Edges.Unrecorded, HostArm.recorded]
 theorem segments : ∀ q ∈ compiled.initial_packets.val, kindOf q.kind = .data → ∀ s ∈ compiled.host_states.val,
     ∀ g ∈ s.generators.val, g.flow = q.flow → (∃ t, g.kind = .Tcp t) → ∃ d, q.kind = .TcpData d := by look [kindOf])
 
