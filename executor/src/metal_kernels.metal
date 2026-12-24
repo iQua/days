@@ -2824,7 +2824,8 @@ inline bool controller_duplicate_ack(thread ulong *control, ulong flight) {
 }
 
 // RFC 8257 section 3.3. Only an advancing ACK contributes. Return true if
-// this observation replaces the ordinary Reno growth with a reduction.
+// this observation replaces the ordinary Reno growth: with a reduction, or,
+// for an ACK with ECE (RFC 3168 section 6.1.2), with the same window.
 inline bool dctcp_observe(
     thread ulong *control,
     ulong bytes,
@@ -2834,10 +2835,15 @@ inline bool dctcp_observe(
 ) {
     ulong total = saturating_add_u64(control[CTL_DCTCP_BYTES_ACKED], bytes);
     ulong marked = saturating_add_u64(control[CTL_DCTCP_BYTES_MARKED], ece ? bytes : 0ul);
+    bool recovering = control[CTL_RECOVERY_HIGH] != 0 || control[CTL_PHASE] == TCP_FAST_RECOVERY;
     if (acknowledgment <= control[CTL_DCTCP_WINDOW_END]) {
         control[CTL_DCTCP_BYTES_ACKED] = total;
         control[CTL_DCTCP_BYTES_MARKED] = marked;
-        return false;
+        if (!ece || recovering) {
+            return false;
+        }
+        control[CTL_DUP_ACKS] = 0;
+        return true;
     }
     // Include the crossing ACK and capture SND.NXT before the sender refills.
     // Fast path for ordinary windows, full-width division for large byte counts.
@@ -2853,7 +2859,7 @@ inline bool dctcp_observe(
     control[CTL_DCTCP_WINDOW_END] = next_sequence;
     control[CTL_DCTCP_BYTES_ACKED] = 0;
     control[CTL_DCTCP_BYTES_MARKED] = 0;
-    if (marked == 0 || control[CTL_RECOVERY_HIGH] != 0 || control[CTL_PHASE] == TCP_FAST_RECOVERY) {
+    if (marked == 0 || recovering) {
         return false;
     }
     // Floor the full product divided by 2 * SCALE = 2^17.
@@ -8713,6 +8719,11 @@ inline bool swift_stamp_tx_ready(
     ulong fmarker_next = (fcwnd_next < fprev || fcwnd_next == w_min)
         ? now
         : swift_update_time_marker(row[G_SWIFT_FABRIC_MARKER], now, rtt);
+    // A loss cuts the window by max_cut, at most once per RTT, as the first timeout does.
+    if (fb_kind == SWIFT_NACK_PACKET && swift_has_rtt_elapsed(fmarker_next, now, rtt)) {
+        fcwnd_next = swift_clamp_u64((fcwnd_next * (SWIFT_Q16 - max_cut)) >> 16, w_min, w_max);
+        fmarker_next = now;
+    }
 
     // NIC window update.
     ulong nprev = row[G_SWIFT_NCWND];
@@ -11301,12 +11312,12 @@ inline bool dispatch_host_tcp_remote(
             generators[generator + G_TCP_RTO] = update_rto(srtt, rtt_var, rtt_sample);
             generators[generator + G_TCP_SRTT] = srtt;
             generators[generator + G_TCP_RTTVAR] = rtt_var;
-            bool reduced = DAYS_MECHANISMS && control[CTL_KIND] == 0 &&
+            bool no_growth = DAYS_MECHANISMS && control[CTL_KIND] == 0 &&
                 control[CTL_DCTCP_ALPHA] != 0 && dctcp_observe(
                     control, acknowledged_bytes, acknowledgment,
                     generators[generator + G_TCP_NEXT], (event[PK_KIND] & PK_ECN_FLAG) != 0
                 );
-            if (!reduced) {
+            if (!no_growth) {
                 controller_new_ack(
                     control, acknowledged_bytes, event[E_TIME], rtt_sample, acknowledgment
                 );
