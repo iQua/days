@@ -1,5 +1,4 @@
 import Proof.Local.Barrier
-import Proof.Hpcc.Admit
 
 /-! # The records on their way are those in the outboxes
 
@@ -22,12 +21,6 @@ inductive Manifest (net : image.SimulationImage) : Way → List Message → Prop
   | cons {V V' : Way} {m : Message} {ms : List Message} {t : Node} : t ∈ net.nodes.val → t.id = m.target → Lands net V t m.packet m.record V' → Manifest net V' ms → Manifest net V (m :: ms)
 
 /-! ## The start of a run -/
-
-/-- The validator accepted a table with this check, so its records are in the order of their packets. -/
-theorem Sorted.checked {v : Telemetry} (run : validate.hpcc.live_int_is_sorted (alloc.vec.Vec.deref v) = ok true) : Sorted v.val := by
-  obtain ⟨b, run', is⟩ := HpccProof.live_int_is_sorted_iff (alloc.vec.Vec.deref v)
-  cases same (run.symm.trans run')
-  exact sorted_iff.mpr (by simpa [alloc.vec.Vec.deref, Slice.from_val] using is.mp rfl)
 
 /-- No record is on its way. The ports have the links that they have in `g`. -/
 def Way.start (g : State) : Way := ⟨fun _ _ => none, fun i => ⟨fun _ _ => none, (g.switch_states.val[i]?).elim [] (·.queues.val.map (·.egress_link))⟩⟩

@@ -155,7 +155,7 @@ These theorems speak of `install_hpcc_int_at`, which the loop of a worker calls 
   - `off`, `plain`: the run has no sprayer, and the image no spraying. The validator refuses HPCC together with spraying.
   - `alone`: the serial engine has no selective repeat. The validator refuses HPCC together with selective repeat and with Swift.
   - `Ahead W g k` contains that each table of telemetry is in the order of the packets, with one record for a packet. Each call keeps this, so it is needed only at the start of a run (`Ahead.start`).
-    There the validator checks each table with `live_int_is_sorted` (`Sorted.checked`). The proofs about the validator do not say yet that it makes this check.
+    There the validator has checked each table with `live_int_is_sorted`. `Accepted.sorted` says so for the image, and `accepted_ahead` ([Ahead.lean](../Round/Ahead.lean)) for the state at the start.
   - `Unsent`: no record that the call may read is on its way. For an arrival this is the record of the packet that arrives, and for a start those of the packets that wait there.
     `Settled.unsent` in [Telemetry.lean](../Round/Telemetry.lean) proves it from two facts. The first is `Settled`, which holds between two events of the serial run: a packet waits at one LP, or it has one pending arrival. The
     second is `Ferried`: each record in `W` has the arrival of its packet pending at that LP, and not before the horizon. `Ferried.mails` says that a call keeps it. The theorem about rounds must still show that the new events of a call are not before the horizon.
