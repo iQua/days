@@ -55,8 +55,7 @@ def selectiveDataReplies (sent : Sent) : Replies (Role Kept)
       first = settles input a { st with
         roce_selective := some { sel with receivers := sel.receivers.set position r' }, received_packets := total
         next_payload_seq := next, sourced_packets := sourced } wake out (ends := some .Delivered) ∧
-      Arrived input.privateState.rest.net a.target a.key.time_ns
-        (some { sel with receivers := sel.receivers.set position r' }) packet.flow
+      Arrived input.privateState.rest.net a.target a.key.time_ns packet.flow
         (.Segment header.psn packet.size_bytes arrival.outcome.frontier_advance) (boardAfter input first i) ms c ∧
       plan = withStarts first i c ms ∧ timer = none
 
