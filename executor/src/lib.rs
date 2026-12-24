@@ -105,13 +105,15 @@ pub use certificate_capture::{
     TransportWitnesses, ecmp_transitions_csv, ensure_from_zero_image,
     run_scalar_with_certificate_capture, run_scalar_with_witnesses, taildrop_transitions_csv,
 };
-#[cfg(feature = "planner-test-hooks")]
-#[doc(hidden)]
-pub use cpu::take_cpu_batch_buffer_counts_for_testing;
 pub use cpu::{
     ChunkGranularity, CpuConfig, CpuFaultInjection, CpuFaultKind, CpuRoundMetrics, CpuRoundRecords,
     CpuRun, CpuRunTotals, LpExecutionTiming, LpWorkEstimate, StaticPartitionPolicy, WorkClass,
     WorkPartition, WorkerRoundTiming, run_cpu, run_cpu_with_observations,
+};
+#[cfg(feature = "planner-test-hooks")]
+#[doc(hidden)]
+pub use cpu::{
+    take_cpu_batch_buffer_counts_for_testing, take_unreferenced_cpu_packets_for_testing,
 };
 #[cfg(all(feature = "cuda", feature = "planner-test-hooks"))]
 #[doc(hidden)]

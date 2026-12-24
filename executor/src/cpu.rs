@@ -48,6 +48,18 @@ pub fn take_cpu_batch_buffer_counts_for_testing() -> (u64, u64) {
     )
 }
 
+/// Process-wide count of the packets that a logical process still holds at the end of a run
+/// although neither its state nor a pending event refers to them.
+#[cfg(feature = "planner-test-hooks")]
+static UNREFERENCED_PACKETS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Test hook: the packets left without a reference since the last call; resets the count.
+#[cfg(feature = "planner-test-hooks")]
+#[doc(hidden)]
+pub fn take_unreferenced_cpu_packets_for_testing() -> u64 {
+    UNREFERENCED_PACKETS.swap(0, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// LP count per dispatch request.
 ///
 /// `Static` computes `ceil(active_bulk_LPs / bulk_workers)` each round. `Fixed` uses the supplied
@@ -1337,7 +1349,15 @@ impl CpuLp<'_> {
                             capacity: outbox_capacity.expect("capacity was checked"),
                         });
                     }
-                    let packet = self.transitions.packet_descriptor(child.payload)?;
+                    // A packet that leaves without a transmission is the event's own or a new one, so
+                    // only the event's own can be pinned.
+                    let pinned = preserved_packet.is_some_and(|packet| packet.id == child.payload);
+                    let packet = self.transitions.hand_over(child.payload, pinned)?;
+                    debug_assert!(
+                        !self.pinned_packets.contains(&child.payload)
+                            || self.transitions.packet_descriptor(child.payload).is_ok(),
+                        "a pinned packet stays"
+                    );
                     #[cfg(feature = "viz")]
                     tap.remote(event.kind, child.kind, &packet);
                     if SPRAY {
@@ -5003,6 +5023,13 @@ fn install_local_result(
         }
     }
     add_summary_checked(summary, local.summary, local.node.id)?;
+    #[cfg(feature = "planner-test-hooks")]
+    UNREFERENCED_PACKETS.fetch_add(
+        (local.resident_packets.iter())
+            .filter(|packet| !referenced.contains(&packet.id))
+            .count() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     for packet in local
         .resident_packets
         .into_iter()
