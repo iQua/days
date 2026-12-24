@@ -63,14 +63,14 @@ The main theorem joins these parts:
   sends it, and an LP pins it.
 - `three_placed` ([Setup/DealingCase.lean](Setup/DealingCase.lean)): the premises of `dealt_run` for three processes with the loads 1, 5 and 3, and two workers. Lean evaluates the shipped `deal` and
   `locate`, with the sort by load in each order that it could start from. The first worker gets the process with the load 5, and the second gets the other two.
-
 - `spray_multicore` ([SprayTcp/Rounds.lean](SprayTcp/Rounds.lean)): the whole of `accepted_multicore` with `SPRAY = true`, for the image of `tests/accept/SprayTcp.toml` with its
   stop at 499 ns ([SprayShort.lean](../Accept/Images/SprayShort.lean)). It has one TCP flow over two paths, and twelve LPs. Lean evaluates the shipped code of the two serial
   steps and of the workers. In the round, the host draws the path choices of its first two packets and sends the first one to a switch port, and the worker of this port enters
   the packet with its path choice.
-
-There is no case with Swift. `swift_run` ([StagesSwiftRun.lean](../Accept/StagesSwiftRun.lean)) meets the premises about the serial run except `full`: it ends before the stop of its
-image. No run here meets them together with those about the workers.
+- `swift_multicore` ([SwiftRun/Rounds.lean](SwiftRun/Rounds.lean)): the whole of `accepted_multicore` with `SWIFT = true`, for the image of `tests/swift_image_witness.toml` with its stop
+  at 499 ns ([SwiftShort.lean](../Accept/Images/SwiftShort.lean)). It has one Swift flow and six LPs. Lean evaluates the shipped code of the two serial steps and of the workers. In the round,
+  the worker of the host handles the pacing timer with the handlers for Swift and puts the pinned timer packet back. Then the host marks its first Swift packet as departed and sends it to a
+  switch port, whose worker enters it. No switch port handles an event in this run.
 
 ## Premises of the main theorem
 
