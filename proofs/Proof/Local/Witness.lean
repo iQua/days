@@ -29,13 +29,14 @@ theorem part₀ : Part n₀ G L₀ where
   mine := rfl
   net := rfl
   mode := rfl
-  sprays := trivial
+  sprays := bare
   selective := rfl
   segments := rfl
   sorted := .nil
   finds := fun _ i h f p r => by
     cases (show seats (L₀).hosts 0 = some (h₀, seat) from rfl).symm.trans h
     cases Completion.same ((unlisted f).symm.trans r)
+  level := rfl
   scales := fun _ => rfl
   role := by constructor <;> rfl
   hosts := fun a h => by simpa [seats, HostArm.states, HostArm.indices, home, g, l₀, state, n₀, vec_val] using h
@@ -44,6 +45,7 @@ theorem part₀ : Part n₀ G L₀ where
   orders := nofun
   store := store
   lstore := by stores [l₀]
+  rests := nofun
   held := each (by rw [queue₀]; simp only [g, l₀, entries]; exact gone (by decide))
     (by simp only [g, l₀, entries]; exact both ⟨⟨_, rfl, id⟩, Nat.le_refl _, nofun⟩ fun w => absurd w (by decide))
     (by simp only [g, l₀, entries]; exact both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun _ => ⟨rfl, rfl⟩) fun p a b c => by
@@ -54,11 +56,12 @@ theorem part₂ : Part n₂ G L₂ where
   mine := rfl
   net := rfl
   mode := rfl
-  sprays := trivial
+  sprays := bare
   selective := rfl
   segments := rfl
   sorted := .nil
   finds := fun _ _ h => by simp [seats, HostArm.states, l₂, state] at h
+  level := rfl
   scales := nofun
   role := rfl
   hosts := fun a h => by simp [seats, HostArm.states, l₂, state] at h
@@ -67,6 +70,7 @@ theorem part₂ : Part n₂ G L₂ where
   orders := fun _ _ => rfl
   store := store
   lstore := by stores [l₂]
+  rests := nofun
   held := each (by simp only [g, l₂, entries]; exact both ⟨⟨_, rfl, id⟩, Nat.le_refl _, nofun⟩ nofun) (by simp only [g, l₂, entries]; exact gone (quiet _)) (by simp only [g, l₂, entries]; exact gone (quiet _)) fun p a b c => by
     simp only [g, l₂, entries]; simp [held, segment, Ne.symm a, Ne.symm b, Ne.symm c]; exact gone (quiet _)
 
@@ -75,11 +79,12 @@ theorem part₃ : Part n₃ G L₃ where
   mine := rfl
   net := rfl
   mode := rfl
-  sprays := trivial
+  sprays := bare
   selective := rfl
   segments := rfl
   sorted := .nil
   finds := fun _ _ h => by simp [seats, HostArm.states, l₃, state] at h
+  level := rfl
   scales := nofun
   role := rfl
   hosts := fun a h => by simp [seats, HostArm.states, l₃, state] at h
@@ -88,6 +93,7 @@ theorem part₃ : Part n₃ G L₃ where
   orders := fun _ _ => rfl
   store := store
   lstore := by stores [l₃]
+  rests := nofun
   held := each (by simp only [g, l₃, entries]; exact both ⟨⟨_, rfl, id⟩, Nat.zero_le _, fun _ => ⟨rfl, rfl⟩⟩ nofun) (by simp only [g, l₃, entries]; exact gone (quiet _)) (by simp only [g, l₃, entries]; exact gone (quiet _)) fun p a b c => by
     simp only [g, l₃, entries]; simp [held, segment, Ne.symm a, Ne.symm b, Ne.symm c]; exact gone (quiet _)
 
@@ -118,8 +124,8 @@ theorem switch_case : ∃ g' l' c, arrival G n₃ arrives (vec []) = ok (.Ok (),
     Part n₃ g' l' ∧ Part n₂ g' L₂ := by
   obtain ⟨g', c, serial⟩ := arrival_serial
   obtain ⟨l', c', local'⟩ := arrival_local
-  obtain ⟨rfl, T⟩ := switch_remote_arrival_same part₃ rfl rfl fresh serial local'
-  exact ⟨g', l', c, serial, local', T.part, switch_remote_arrival_elsewhere part₂ part₃ rfl ⟨by decide, fun _ => by simp [home, n₂, n₃]⟩ rfl fresh share₃ away serial local'⟩
+  obtain ⟨rfl, T⟩ := switch_remote_arrival_same part₃ rfl rfl fresh nofun (needless rfl) (unpicked rfl) serial local'
+  exact ⟨g', l', c, serial, local', T.part, switch_remote_arrival_elsewhere part₂ part₃ rfl ⟨by decide, fun _ => by simp [home, n₂, n₃]⟩ rfl fresh nofun (needless rfl) (unpicked rfl) share₃ away serial local'⟩
 
 /-- The completion of packet 7 at switch 2, in the same words. Switch 3 has received the packet already. -/
 theorem departure_case : ∃ g' l' c, departure G n₂ leaves (vec []) = ok (.Ok (), g', c) ∧ departure L₂ n₂ leaves (vec []) = ok (.Ok (), l', c) ∧

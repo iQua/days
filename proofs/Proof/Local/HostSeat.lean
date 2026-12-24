@@ -1,4 +1,4 @@
-import Proof.Local.SwitchState
+import Proof.Local.Spray
 import Proof.Dispatch.StageDone
 
 /-! # The functions that lend a host
@@ -25,6 +25,10 @@ section index
 variable {i j : stage_index.HostStageIndex} {f : event.FlowId}
 
 theorem list_sender {r} (run : stage_index.HostStageIndex.first_generator i f = ok (r, j)) : j.generators_by_flow = i.generators_by_flow := by
+  obtain ⟨_, _, run⟩ := bound run; obtain ⟨_, _, run⟩ := bound run; cases same run; rfl
+
+/-- A search changes nothing. -/
+theorem index_same {r} (run : stage_index.HostStageIndex.first_generator i f = ok (r, j)) : j = i := by
   obtain ⟨_, _, run⟩ := bound run; obtain ⟨_, _, run⟩ := bound run; cases same run; rfl
 
 theorem list_receiver {r} (run : stage_index.HostStageIndex.first_receiver i f = ok (r, j)) : j.generators_by_flow = i.generators_by_flow := by
@@ -69,7 +73,7 @@ macro "listed" : tactic => `(tactic| (
 
 /-! ## A lent host -/
 
-variable {n : Node} {A : Nat → Prop} {o : State × State} {g l : State} {R : Type} {q : Library.Ids} {like : R → R → Prop} {queue : R → Library.Ids}
+variable {n : Node} {A : Owned} {o : State × State} {g l : State} {R : Type} {q : Library.Ids} {like : R → R → Prop} {queue : R → Library.Ids}
   {h h' : R → scalar.HostStore} {r r' : R}
 
 /-- Both stores lent the host with the queue `q`. They store the same host when they take back two values
@@ -165,6 +169,31 @@ theorem Wholes.of {s k k'} (K : Hosts g k) (K' : Hosts l k') (B : Borrow n g.hos
   · refine .of (by rintro (_ | _) <;> rfl) (by rintro (_ | _) <;> rfl) ⟨_, _, _, _, ‹_›, ‹_›, rfl, ?_⟩
     rintro (_ | _) (_ | _) h <;> first | exact h.elim | (cases h; exact ⟨_, _, rfl, rfl, rfl, rfl⟩)
 
+theorem state_found {h : scalar.HostStore} {k : Usize} {s} (run : scalar.HostStore.state h k = ok (some s)) : (HostArm.states h)[k.val]? = some s := by
+  unfold scalar.HostStore.state at run
+  have read : ∀ {v : alloc.vec.Vec image.HostState}, core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice image.HostState) v.deref k = ok (some s) → v.val[k.val]? = some s := fun run => by
+    simpa [core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice, core.slice.index.Usize.get, alloc.vec.Vec.deref] using run
+  cases h <;> dsimp only at run
+  · cases same run
+  · split at run <;> cases same run; subst k; rfl
+  · exact read run
+  · split at run <;> cases same run; subst k; rfl
+  · exact read run
+
+/-- Both engines read the same state of the host. -/
+@[agree] theorem state_agree (T : Twin n A o g l) : Agree (Both Eq) (scalar.TransitionState.host_state g n) (scalar.TransitionState.host_state l n) := by
+  have one : Agree (fun a b => ∀ s t, a = some s → b = some t → s = t) (scalar.HostStore.state g.hosts (home n)) (scalar.HostStore.state l.hosts 0#usize) := by
+    rintro _ _ x y s t rfl rfl
+    have here := T.level.symm.trans (state_found y)
+    obtain ⟨⟨_, i⟩, seat, rfl⟩ := Option.map_eq_some_iff.mp here
+    have there := T.hosts.mine _ seat
+    simp only [seats, Option.bind_eq_some_iff, state_found x] at there
+    obtain ⟨_, e, there⟩ := there
+    cases e; obtain ⟨_, _, there⟩ := Option.map_eq_some_iff.mp there
+    exact (congrArg Prod.fst there)
+  unfold scalar.TransitionState.host_state
+  walk; rename_i alike; exact alike _ _ rfl rfl
+
 /-- A flow that the index finds starts at this host. -/
 theorem owned {s i b j p flow} (T : Twin n A o g l) (F : HostArm.Entered l.hosts 0#usize s i b)
     (hit : stage_index.HostStageIndex.first_generator i.index flow = ok (some p, j)) : owns o.1.image n flow = true :=
@@ -182,7 +211,7 @@ inductive Senders (n : Node) (o : State × State) (flow : event.FlowId) (g l : S
   | host {at' gen next sent pfc sel q serv pend seq h h'} : owns o.1.image n flow = true → Borrow n g.hosts l.hosts q likeSender queueSender h h' →
       Senders n o flow g l (.Ok (some (at', ⟨gen, next, sent, pfc, sel, ⟨q, g.packets, serv, pend, seq⟩⟩)), fun r => { g with hosts := h r })
         (.Ok (some (at', ⟨gen, next, sent, pfc, sel, ⟨q, l.packets, serv, pend, seq⟩⟩)), fun r => { l with hosts := h' r })
-  | none {k k'} : Senders n o flow g l (.Ok none, k) (.Ok none, k')
+  | none : Senders n o flow g l (.Ok none, fun _ => g) (.Ok none, fun _ => l)
   | left {e k y} : Senders n o flow g l (.Err e, k) y
   | right {e k x} : Senders n o flow g l x (.Err e, k)
 
@@ -192,10 +221,17 @@ theorem Senders.of {flow at' gen next sent pfc sel q serv pend seq k k'} (own : 
       (.Ok (some (at', ⟨gen, next, sent, pfc, sel, ⟨q, l.packets, serv, pend, seq⟩⟩)), k') := by
   rw [K.eq, K'.eq]; exact .host own B
 
+/-- A flow that the host does not send. The host is stored as it was read. -/
+theorem Senders.missing {flow} {gh lh : scalar.HostStore} (one : gh = g.hosts) (two : lh = l.hosts) :
+    Senders n o flow g l (.Ok .none, fun _ => { g with hosts := gh }) (.Ok .none, fun _ => { l with hosts := lh }) := by
+  subst one two; exact .none
+
 @[agree] theorem sender_agree {flow} (T : Twin n A o g l) :
     Agree (Senders n o flow g l) (scalar.TransitionState.flow_source_mut g n flow) (scalar.TransitionState.flow_source_mut l n flow) := by
   unfold scalar.TransitionState.flow_source_mut
   walk
+  · obtain rfl := index_same ‹_›
+    exact .missing ‹_› ‹_›
   · refine .of (owned ‹_› ‹_› ‹_›) (by rintro ((_ | _) | _) <;> rfl) (by rintro ((_ | _) | _) <;> rfl) ⟨_, _, _, _, ‹_›, ‹_›, rfl, ?_⟩
     rintro ((_ | _) | _) ((_ | _) | _) h <;> first | exact h.elim | (obtain ⟨_, h⟩ := h; cases h; exact ⟨_, _, rfl, rfl, by listed, rfl⟩)
 
@@ -208,17 +244,17 @@ abbrev queueView : View → Library.Ids
   | _ => ⟨[], 0⟩
 
 /-- Each flow that the index finds starts at `n`. -/
-def Owned (n : Node) (o : State × State) (i : stage_index.HostStageIndex) : Prop :=
+def Sends (n : Node) (o : State × State) (i : stage_index.HostStageIndex) : Prop :=
   ∀ f p j, stage_index.HostStageIndex.first_generator i f = ok (some p, j) → owns o.1.image n f = true
 
 inductive Views (n : Node) (o : State × State) (g l : State) : View × (View → State) → View × (View → State) → Prop
-  | host {gen st rec q serv pend next seq sent got link pfc rr rs sr i h h'} : Owned n o i → Borrow n g.hosts l.hosts q (likeView i) queueView h h' →
+  | host {gen st rec q serv pend next seq sent got link pfc rr rs sr i h h'} : Sends n o i → Borrow n g.hosts l.hosts q (likeView i) queueView h h' →
       Views n o g l (.Ok (⟨gen, st, rec, q, serv, pend, next, seq, g.packets, sent, got, link, pfc, rr, rs, sr⟩, i), fun r => { g with hosts := h r })
         (.Ok (⟨gen, st, rec, q, serv, pend, next, seq, l.packets, sent, got, link, pfc, rr, rs, sr⟩, i), fun r => { l with hosts := h' r })
   | left {e k y} : Views n o g l (.Err e, k) y
   | right {e k x} : Views n o g l x (.Err e, k)
 
-theorem Views.of {gen st rec q serv pend next seq sent got link pfc rr rs sr i k k'} (own : Owned n o i) (K : Hosts g k) (K' : Hosts l k')
+theorem Views.of {gen st rec q serv pend next seq sent got link pfc rr rs sr i k k'} (own : Sends n o i) (K : Hosts g k) (K' : Hosts l k')
     (B : Borrow n g.hosts l.hosts q (likeView i) queueView (fun r => (k r).hosts) (fun r => (k' r).hosts)) :
     Views n o g l (.Ok (⟨gen, st, rec, q, serv, pend, next, seq, g.packets, sent, got, link, pfc, rr, rs, sr⟩, i), k)
       (.Ok (⟨gen, st, rec, q, serv, pend, next, seq, l.packets, sent, got, link, pfc, rr, rs, sr⟩, i), k') := by

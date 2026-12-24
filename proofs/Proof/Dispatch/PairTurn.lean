@@ -232,7 +232,7 @@ theorem pair_turn {PAIR : U8} {HPCC S SPRAY : Bool} {found : Option roce_selecti
     · obtain ⟨r, kind⟩ := roce_ticked ticked'
       have plain := (flow ▸ unrouted g (List.mem_of_getElem? L.generator) (finds L.index L.first L.generator) ⟨r, kind⟩ :
         Unrouted x.image d.flow).plain
-      exact ⟨drawn.adds, drawn.stays, drawn.noted, fun is => by simp [plain] at is⟩
+      exact ⟨drawn.adds, drawn.stays, drawn.noted, fun is => by simp [plain] at is, drawn.drops⟩
   rw [spoken names ticked'] at ticked'
   obtain ⟨quiet, records⟩ := tick_quiet ticked'
   have made := ticked ticked'

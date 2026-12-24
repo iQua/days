@@ -30,10 +30,11 @@ the residency steps are proved for every state reachable from `PacketStore::new`
   updates, insertions and removals with fewer than `2^30` insertions gives the same answers,
   the map's.
 - **The residency steps.** `executor/src/scalar/residency.rs`: `enter_refines`,
-  `start_refines`, `finish_refines` and `terminal_refines` give every result as
-  `StoreSpec.enter`, `start`, `finish` and `drop` with the executor error the specification
-  names, for every store meeting `StoreOps`; `shipped_start`, `shipped_finish`,
-  `shipped_terminal` and `shipped_enter` are the one-line transports to the shipped store.
+  `start_refines`, `finish_refines`, `terminal_refines` and `hand_over_refines` give every
+  result as `StoreSpec.enter`, `start`, `finish`, `drop` and `handOver` with the executor error
+  the specification names, for every store meeting `StoreOps`; `shipped_start`,
+  `shipped_finish`, `shipped_terminal`, `shipped_hand_over` and `shipped_enter` are the
+  one-line transports to the shipped store.
 - **The record sink's resident lookup.** `Sink.lean`: the shipped store's `get_mut` meets
   Q1b's `QueueRecord.ResidentAt` on every store meeting `StoreInv` (`shipped_resident`), so the
   CE write holds for a sink over the shipped store (`shipped_decided_marked`,

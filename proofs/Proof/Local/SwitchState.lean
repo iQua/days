@@ -12,8 +12,9 @@ open Aeneas Aeneas.Std Result RustTime DispatchProof
 open DispatchProof.SwitchArm (packets)
 open DispatchProof.Completion (bound same sink)
 open StoreProof (StoreInv payloadOf storeView specOf Refines)
+open DispatchProof.HostArm (sprays)
 
-variable {n : Node} {A : Nat → Prop} {o : State × State} {g l : State}
+variable {n : Node} {A : Owned} {o : State × State} {g l : State}
 
 abbrev Packets := packet_store.PacketStore scalar.ResidentPacket
 
@@ -153,30 +154,78 @@ theorem Orders.back {t₀ t t' : Option scalar.PfcClassOrders} {q a b b'} (T : O
 
 /-! ## Writes -/
 
+/-- The packets that wait at the switch `v` waited at `a`, or the worker has them and does not transmit them. -/
+inductive Lined (l : State) (a v : image.SwitchState) : Prop
+  | same : v.queues = a.queues → Lined l a v
+  | put {i : Usize} {u u' c} : v.queues = c u' → alloc.vec.Vec.index_mut one a.queues i = ok (u, c) → u'.queue = u.queue → Lined l a v
+  | joins {i : Usize} {u u' c} : v.queues = c u' → alloc.vec.Vec.index_mut one a.queues i = ok (u, c) → (∀ p ∈ u'.queue.contents, p ∈ u.queue.contents ∨ Idle l p.val) → Lined l a v
+  | sub : (∀ p ∈ lined v, p ∈ lined a) → Lined l a v
+
+/-- The packets of the queue that is stored come from its old content, or have the property `P`. -/
+theorem lined_put {a v : image.SwitchState} {i : Usize} {u u' : image.SwitchQueueState} {c} {P : Nat → Prop} (now : v.queues = c u')
+    (lent : alloc.vec.Vec.index_mut one a.queues i = ok (u, c)) (sub : ∀ p ∈ u'.queue.contents, p ∈ u.queue.contents ∨ P p.val) : ∀ p ∈ lined v, p ∈ lined a ∨ P p := fun p mem => by
+  have ⟨at', put⟩ := SwitchArm.taken lent
+  simp only [lined, now, put, List.mem_flatMap, List.mem_map] at mem ⊢
+  obtain ⟨x, inside, p, mem, rfl⟩ := mem
+  rcases List.mem_or_eq_of_mem_set inside with old | rfl
+  · exact .inl ⟨x, old, p, mem, rfl⟩
+  · exact (sub p mem).imp_left fun h => ⟨u, List.mem_of_getElem? at', p, h, rfl⟩
+
+theorem lined_same {a v : image.SwitchState} {i : Usize} {u u' : image.SwitchQueueState} {c} (now : v.queues = c u')
+    (lent : alloc.vec.Vec.index_mut one a.queues i = ok (u, c)) (same : u'.queue = u.queue) : lined v = lined a := by
+  have ⟨at', put⟩ := SwitchArm.taken lent
+  obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp at'
+  simp only [lined, now, put, List.flatMap_def, List.map_set, same, ← eq]
+  rw [← List.getElem_map (f := fun q : image.SwitchQueueState => q.queue.contents.map (·.val)) (h := by simpa using fits), List.set_getElem_self]
+
+theorem Lined.within {a v : image.SwitchState} (L : Lined l a v) : ∀ p ∈ lined v, p ∈ lined a ∨ Idle l p := fun p mem => by
+  cases L with
+  | same h => rw [lined, h] at mem; exact .inl mem
+  | put h lent keep => exact lined_put h lent (fun p h => .inl (keep ▸ h)) p mem
+  | joins h lent sub => exact lined_put h lent sub p mem
+  | sub h => exact .inl (h p mem)
+
 section writes
 variable {a : image.SwitchState} {b b' : image.SwitchState → alloc.vec.Vec image.SwitchState}
   {c : alloc.vec.Vec U64} {d d' : alloc.vec.Vec U64 → Slice (alloc.vec.Vec U64)}
   {e : Option Order} {f f' : Option Order → Option scalar.PfcClassOrders} {q : Nat}
 
-@[write] theorem Twin.switch (T : Twin n A o g l) (K : Kept n vec g.switch_states l.switch_states a b b') (v) :
+/-- A write that keeps the packets that wait. -/
+theorem queued_same {g₀ l' : State} {v} {i : Usize} {u u' c₁} (K : Kept n vec g₀.switch_states l.switch_states a b b') (put : l'.switch_states = b' v)
+    (lent : alloc.vec.Vec.index_mut one a.queues i = ok (u, c₁)) (now : v.queues = c₁ u') (same : u'.queue = u.queue) : queued l' = queued l := by
+  unfold queued
+  rw [put, K.put' v, K.was]; exact lined_same now lent same
+
+/-- The clause after a write of the switch. Each packet that waits now did so before, or the worker has it and does not transmit it. -/
+theorem Twin.rested {A' : Owned} {l' : State} {v} (T : Twin n A' o g l) (K : Kept n vec g.switch_states l.switch_states a b b') (put : l'.switch_states = b' v) (same : l'.packets = l.packets)
+    (queue : ∀ p ∈ lined v, (p ∈ lined a ∧ (A'.busy p → A.busy p)) ∨ Idle l p) : ∀ p ∈ queued l', A.busy p ∨ Idle l' p := fun p mem => by
+  have idle : Idle l' p ↔ Idle l p := by unfold Idle packets; rw [same]
+  rw [idle]
+  unfold queued at mem
+  rw [put, K.put' v] at mem
+  rcases queue p mem with ⟨old, free⟩ | h
+  · exact (T.rests p (by unfold queued; rw [K.was]; exact old)).imp_left free
+  · exact .inr h
+
+@[write] theorem Twin.switch (T : Twin n A o g l) (K : Kept n vec g.switch_states l.switch_states a b b') (v) (L : Lined l a v) :
     Twin n A o { g with switch_states := b v } { l with switch_states := b' v } :=
-  { T with switches := T.switches.back K v }
+  { T with switches := T.switches.back K v, rests := T.rested K rfl rfl fun p mem => (L.within p mem).imp_left (⟨·, id⟩) }
 
 @[write] theorem Twin.bytes_back (T : Twin n A o g l) (K : Kept n slice g.switch_queue_bytes l.switch_queue_bytes c d d') (v) :
     Twin n A o { g with switch_queue_bytes := d v } { l with switch_queue_bytes := d' v } :=
   { T with bytes := T.bytes.back K v }
 
 @[write] theorem Twin.port (T : Twin n A o g l) (K : Kept n vec g.switch_states l.switch_states a b b')
-    (B : Kept n slice g.switch_queue_bytes l.switch_queue_bytes c d d') (v w) :
+    (B : Kept n slice g.switch_queue_bytes l.switch_queue_bytes c d d') (v w) (L : Lined l a v) :
     Twin n A o { g with switch_states := b v, switch_queue_bytes := d w } { l with switch_states := b' v, switch_queue_bytes := d' w } :=
-  { T with switches := T.switches.back K v, bytes := T.bytes.back B w }
+  { T with switches := T.switches.back K v, bytes := T.bytes.back B w, rests := T.rested K rfl rfl fun p mem => (L.within p mem).imp_left (⟨·, id⟩) }
 
 @[write] theorem Twin.port_order (T : Twin n A o g l) (K : Kept n vec g.switch_states l.switch_states a b b')
     (B : Kept n slice g.switch_queue_bytes l.switch_queue_bytes c d d') (O : KeptOrder n q g.switch_pfc_orders l.switch_pfc_orders e f f')
-    (v w u) (at' : n.kind = .Switch) :
+    (v w u) (at' : n.kind = .Switch) (L : Lined l a v) :
     Twin n A o { g with switch_states := b v, switch_queue_bytes := d w, switch_pfc_orders := f u }
       { l with switch_states := b' v, switch_queue_bytes := d' w, switch_pfc_orders := f' u } :=
-  { T with switches := T.switches.back K v, bytes := T.bytes.back B w, orders := T.orders.back O at' u }
+  { T with switches := T.switches.back K v, bytes := T.bytes.back B w, orders := T.orders.back O at' u, rests := T.rested K rfl rfl fun p mem => (L.within p mem).imp_left (⟨·, id⟩) }
 
 /-- The rows about queues and mechanisms are outside the relation. -/
 @[write] theorem Twin.aqm (T : Twin n A o g l) (v w) : Twin n A o { g with aqm_transitions := v } { l with aqm_transitions := w } := { T with }
@@ -193,20 +242,29 @@ end writes
 /-! ## Packets -/
 
 /-- Both engines store a new packet. -/
-theorem new_cell {owned w : Prop} {a₀ b₀ : Option Entry} {d : Packet} {t : Option Nat} (M : Moved owned a₀ b₀ none none) :
-    Held w (some ⟨d, t, 0, false⟩) (some ⟨d, t, 0, false⟩) ∧ Moved owned a₀ b₀ (some ⟨d, t, 0, false⟩) (some ⟨d, t, 0, false⟩) := by
+theorem new_cell {owned st en w : Prop} {a₀ b₀ : Option Entry} {d : Packet} {t : Option Nat} (M : Moved owned st en a₀ b₀ none none) :
+    Held w (some ⟨d, t, 0, false⟩) (some ⟨d, t, 0, false⟩) ∧ Moved owned st en a₀ b₀ (some ⟨d, t, 0, false⟩) (some ⟨d, t, 0, false⟩) := by
   have count := M.count
-  refine ⟨⟨fun _ h => ⟨_, rfl, by cases h; exact ⟨.refl _, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩⟩, fun _ => ⟨_, _, rfl, rfl, rfl, rfl⟩⟩, count, fun h x₀ e => .inl ?_, fun _ _ _ => .inl ?_, fun _ _ h => by cases h; rfl, fun _ _ _ _ => nofun⟩
+  refine ⟨⟨fun _ h => ⟨_, rfl, by cases h; exact ⟨.refl _, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩⟩, fun _ => ⟨_, _, rfl, rfl, rfl, rfl⟩⟩, count, fun h x₀ e => .inl ?_, fun _ _ _ => .inl ?_, fun _ _ h => by cases h; rfl,
+    fun h y₀ e z => (by obtain ⟨_, no, _⟩ := M.stays h y₀ e z; cases no), fun _ _ _ h => (by cases h; exact ⟨_, rfl, rfl⟩), fun h x₀ e live => ?_⟩
   · rcases M.other h x₀ e with old | ⟨_, no, _⟩
     · exact old
     · cases no
   · simp only [sent, Option.elim_none] at count ⊢; omega
+  · rcases M.other h x₀ e with ⟨_, _, dead⟩ | ⟨_, no, _⟩
+    · cases live.symm.trans dead
+    · cases no
 
 /-- Both packet tables have the packet, and nobody transmits it. -/
 def New (ps ps' : Packets) (p : event.PayloadId) : Prop := Held True (specOf storeView ps p.val) (specOf storeView ps' p.val)
 
-@[agree] theorem enter_agree {ps ps' : Packets} {packet time} (T : Twin n A o g l) (h : g.packets = ps) (h' : l.packets = ps') :
-    Agree (Step fun _ _ x y => Twin n A o { g with packets := x } { l with packets := y } ∧ New x y packet.id)
+/-- The packet starts at this host, or it was in no table when the call began. So the call may choose its path. -/
+def Fresh (A : Owned) (o : State × State) (p : Nat) : Prop := A.first p ∨ ∀ x, packets o.1 p = some x → Alone (A p) (packets o.1 p) (packets o.2 p)
+
+/-- `plain`: at a switch, no data packet comes into the table during a call. -/
+@[agree] theorem enter_agree {ps ps' : Packets} {packet time} (T : Twin n A o g l) (h : g.packets = ps) (h' : l.packets = ps')
+    (plain : n.kind = .Host ∨ sprays o.1.image packet = false) :
+    Agree (Step fun _ _ x y => Twin n A o { g with packets := x } { l with packets := y } ∧ New x y packet.id ∧ Fresh A o packet.id.val)
       (scalar.residency.enter StoreProof.shippedStore ps packet time) (scalar.residency.enter StoreProof.shippedStore ps' packet time) := by
   subst h h'
   rintro ⟨_, ps⟩ ⟨_, ps'⟩ x y _ _ rfl rfl
@@ -219,21 +277,37 @@ def New (ps ps' : Packets) (p : event.PayloadId) : Prop := Held True (specOf sto
     exact ⟨rfl, fun p => rfl⟩
   have ⟨gone, x⟩ := put one
   have ⟨gone', y⟩ := put two
-  refine ⟨T.restore inv inv' fun q H M => ?_, ?_⟩
-  swap
+  have M := T.moved packet.id.val
+  refine ⟨T.restore' inv inv' (fun q H M => ?_) (fun q z h => ?_)
+    (.at' (fun ⟨_, _, h, _⟩ => by cases h.symm.trans gone') fun q h => (y q).trans (ite_eq_right h)) (fun q h => ?_) (fun q h => ?_), ?_, .inr fun x₀ was => ?_⟩
+  · rw [x, y]
+    by_cases h : q = packet.id.val
+    · subst h
+      rw [ite_eq_left rfl, ite_eq_left rfl]
+      rw [show packets g _ = _ from gone, show packets l _ = _ from gone'] at M
+      exact new_cell M
+    · rw [ite_eq_right h, ite_eq_right h]; exact ⟨H, M⟩
+  · rw [y] at h
+    split at h
+    · subst q; cases h; exact .inr ⟨gone, gone', fun at' => plain.resolve_left (by rw [at']; nofun)⟩
+    · exact .inl ⟨z, h, rfl⟩
+  · rw [x] at h; split at h <;> first | exact h | cases h
+  · rw [y] at h; split at h <;> first | exact h | cases h
   · unfold New; rw [x, y, ite_eq_left rfl, ite_eq_left rfl]
-    exact (new_cell (owned := True) ⟨rfl, nofun, nofun, nofun, nofun⟩).1
-  rw [x, y]
-  by_cases h : q = packet.id.val
-  · subst h
-    rw [ite_eq_left rfl, ite_eq_left rfl]
-    rw [show packets g _ = _ from gone, show packets l _ = _ from gone'] at M
-    exact new_cell M
-  · rw [ite_eq_right h, ite_eq_right h]; exact ⟨H, M⟩
+    exact (new_cell (owned := True) (st := False) (en := False) (b₀ := none) (a₀ := none) ⟨rfl, nofun, nofun, nofun, nofun, nofun, nofun⟩).1
+  · by_cases mine : A packet.id.val
+    · exact ⟨(M.mine mine x₀ was).elim id fun ⟨_, some', _⟩ => (by cases gone.symm.trans some'), .inl mine⟩
+    · exact (M.other mine x₀ was).elim (fun h => ⟨h.2.1, .inr ⟨x₀, was, h.2.2⟩⟩) fun ⟨_, some', _⟩ => (by cases gone.symm.trans some')
+
+/-- No packet waits at the switch of a host. -/
+theorem Twin.free (T : Twin n A o g l) (kind : n.kind = .Host) (p : Nat) : p ∉ queued l := by
+  have := T.role
+  simp only [Role, kind] at this
+  simp [queued, T.switches.same.mpr this.1]
 
 /-- Both engines drop or deliver a packet that arrived and does not wait here. -/
-theorem terminal_agree {p : event.PayloadId} (T : Twin n A o g l) (mine : A p.val) (out : p.val ∉ waiting l) :
-    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.TransitionState.mark_terminal g p) (scalar.TransitionState.mark_terminal l p) := by
+theorem terminal_shed {p : event.PayloadId} (T : Twin n A o g l) (mine : A p.val) (out : p.val ∉ waiting l) (out' : n.kind = .Host ∨ p.val ∉ queued l) :
+    Agree (Step fun _ _ x y => Shed n A o p.val x y ∧ x.spray = g.spray ∧ y.spray = l.spray) (scalar.TransitionState.mark_terminal g p) (scalar.TransitionState.mark_terminal l p) := by
   rintro ⟨_, _⟩ ⟨_, _⟩ x y _ _ rfl rfl
   unfold scalar.TransitionState.mark_terminal at x y
   obtain ⟨⟨_, ps⟩, i, e⟩ := bound x; cases same e
@@ -250,7 +324,10 @@ theorem terminal_agree {p : event.PayloadId} (T : Twin n A o g l) (mine : A p.va
     by_cases at' : p = k <;> split <;> simp_all [StoreSpec.Map.erase, StoreSpec.Map.put]
   obtain ⟨a, hereG, x⟩ := gone one
   obtain ⟨b, hereL, y⟩ := gone two
-  refine T.restore inv inv' fun q H M => ?_
+  refine ⟨T.shed inv inv' (fun q H M => ?_) (.at' hereL (fun z h => ?_) fun q h => (y q).trans (ite_eq_right h)) (.at' (fun h => out'.elim (fun kind => T.free kind _ h.1) (· h.1)) fun q h => (y q).trans (ite_eq_right h))
+    (fun q h => (x q).trans (ite_eq_right h)) (fun q h => (y q).trans (ite_eq_right h)) (.inl mine), rfl, rfl⟩
+  swap
+  · rw [y, ite_eq_left rfl] at h; split at h <;> cases h; rfl
   rw [x, y]
   by_cases h : q = p.val
   · subst h
@@ -260,31 +337,84 @@ theorem terminal_agree {p : event.PayloadId} (T : Twin n A o g l) (mine : A p.va
     exact drop_cell M mine out (by unfold QueueSpec.Resident.released QueueSpec.Resident.drop; split <;> simp_all) (by simp [QueueSpec.Resident.released, QueueSpec.Resident.drop, zero])
   · rw [ite_eq_right h, ite_eq_right h]; exact ⟨H, M⟩
 
+/-- A packet that has no choice, for example a pause. -/
+theorem terminal_bare {p : event.PayloadId} {s} (T : Twin n A o g l) (mine : A p.val) (out : p.val ∉ waiting l) (out' : n.kind = .Host ∨ p.val ∉ queued l) (bare : picked s p.val = none) (now : g.spray = s) :
+    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.TransitionState.mark_terminal g p) (scalar.TransitionState.mark_terminal l p) := by
+  subst now
+  intro a b x y v w i j
+  obtain ⟨S, e, f⟩ := terminal_shed T mine out out' a b x y v w i j
+  exact S.bare (e ▸ bare) (by rw [f, T.sprays.same, bare]; split <;> rfl)
+
+theorem terminal_agree {S : Bool} {p : event.PayloadId} (T : Twin n A o g l) (mine : A p.val) (out : p.val ∉ waiting l) (out' : n.kind = .Host ∨ p.val ∉ queued l) (on : S = o.1.spray.isSome) :
+    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.TransitionState.mark_terminal_mode S g p) (scalar.TransitionState.mark_terminal_mode S l p) := by
+  unfold scalar.TransitionState.mark_terminal_mode
+  refine Agree.call (terminal_shed T mine out out') ?_
+  rintro ⟨r, x⟩ ⟨r', y⟩ both ⟨_, _⟩ ⟨_, _⟩ one two _ _ rfl rfl
+  cases r with
+  | Err _ => simp [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at one
+  | Ok _ =>
+  cases r' with
+  | Err _ => simp [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at two
+  | Ok _ =>
+  have ⟨D, _⟩ := both _ _ rfl rfl
+  simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at one two
+  obtain ⟨_, s, rfl, t⟩ := settle_tidy D.store D.choices D.rest (on.trans D.on.symm) one
+  obtain ⟨_, s', rfl, t'⟩ := settle_tidy D.lstore D.lchoices D.lrest (on.trans D.lon.symm) two
+  exact D.goes _ _ t t'
+
 /-- No packet waits at the host of a switch. -/
 theorem Twin.quiet (T : Twin n A o g l) (kind : n.kind = .Switch) (p : Nat) : p ∉ waiting l := by
   have := T.role
   simp only [Role, kind] at this
   simp [waiting, T.hosts.same.mpr this]
 
-@[agree] theorem dropped_agree {p : event.PayloadId} (T : Twin n A o g l) (mine : A p.val) (kind : n.kind = .Switch) :
-    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.TransitionState.mark_terminal g p) (scalar.TransitionState.mark_terminal l p) :=
-  terminal_agree T mine (T.quiet kind _)
+@[agree] theorem dropped_agree {S : Bool} {p : event.PayloadId} (T : Twin n A o g l) (mine : A p.val) (kind : n.kind = .Switch) (out : p.val ∉ queued l) (on : S = o.1.spray.isSome) :
+    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.TransitionState.mark_terminal_mode S g p) (scalar.TransitionState.mark_terminal_mode S l p) :=
+  terminal_agree T mine (T.quiet kind _) (.inr out) on
 
-/-- `record::decided` marks the packet that arrived and writes the same record. -/
-@[agree] theorem decided_agree {at' : event.NodeId} {parent : event.Event} {p : Packet} {kept mark : Bool} (T : Twin n A o g l) (mine : A parent.payload.val) :
-    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.record.decided sink g at' parent p kept mark) (scalar.record.decided sink l at' parent p kept mark) := by
+@[agree] theorem dropped_bare {p : event.PayloadId} {s} (T : Twin n A o g l) (mine : A p.val) (kind : n.kind = .Switch) {w} (still : queued l = w) (out : p.val ∉ w) (bare : picked s p.val = none) (now : g.spray = s) :
+    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.TransitionState.mark_terminal g p) (scalar.TransitionState.mark_terminal l p) :=
+  terminal_bare T mine (T.quiet kind _) (.inr (still ▸ out)) bare now
+
+/-- A host has no switch, so no packet waits at one. -/
+theorem host_terminal_bare {p : event.PayloadId} {s} (T : Twin n A o g l) (mine : A p.val) (out : p.val ∉ waiting l) (host : n.kind = .Host) (bare : picked s p.val = none) (now : g.spray = s) :
+    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.TransitionState.mark_terminal g p) (scalar.TransitionState.mark_terminal l p) :=
+  terminal_bare T mine out (.inl host) bare now
+
+theorem host_terminal_agree {S : Bool} {p : event.PayloadId} (T : Twin n A o g l) (mine : A p.val) (out : p.val ∉ waiting l) (host : n.kind = .Host) (on : S = o.1.spray.isSome) :
+    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.TransitionState.mark_terminal_mode S g p) (scalar.TransitionState.mark_terminal_mode S l p) :=
+  terminal_agree T mine out (.inl host) on
+
+/-- `record::decided` marks the packet that arrived and writes the same record. The queues stay. -/
+@[agree] theorem decided_agree {at' : event.NodeId} {parent : event.Event} {p : Packet} {kept mark : Bool} (T : Twin n A o g l) (mine : A parent.payload.val) (named : p.id = parent.payload) :
+    Agree (Step fun _ _ x y => Twin n A o x y ∧ y.switch_states = l.switch_states) (scalar.record.decided sink g at' parent p kept mark) (scalar.record.decided sink l at' parent p kept mark) := by
   rintro ⟨_, _⟩ ⟨_, _⟩ x y _ _ rfl rfl
   have books := T.books.wrote (.arrived (.refl _)) (Completion.decided_wrote x) (Completion.decided_wrote y)
   obtain ⟨ps, ⟨_, _, _, _, _, _, rfl⟩, inv, one⟩ := SwitchArrive.decided T.store x
   obtain ⟨ps', ⟨_, _, _, _, _, _, rfl⟩, inv', two⟩ := SwitchArrive.decided T.lstore y
-  have S := T.restore inv inv' fun q H M => by
+  have before : ∀ (t : StoreSpec.Map Entry) q, SwitchArrive.marking t parent.payload.val mark q = none → t q = none := fun t q h => by
+    unfold SwitchArrive.marking at h; split at h
+    · exact Option.map_eq_none_iff.mp h
+    · exact h
+  have marked : (if mark then { p with ecn_marked := true } else p).id = parent.payload := by split <;> exact named
+  have S := T.restore' inv inv' (comes := fun q z h => by
+      rw [two] at h
+      unfold SwitchArrive.marking at h
+      split at h
+      · obtain ⟨y, was, rfl⟩ := Option.map_eq_some_iff.mp h; exact .inl ⟨y, was, rfl⟩
+      · exact .inl ⟨z, h, rfl⟩) (calm := fun q _ idle => .inr (by
+      obtain ⟨y, h, zero⟩ := idle
+      rw [two]; unfold SwitchArrive.marking
+      split
+      · rw [h]; exact ⟨_, rfl, zero⟩
+      · exact ⟨y, h, zero⟩)) (stay := fun q h => by rw [one] at h; exact before _ _ h) (stay' := fun q h => by rw [two] at h; exact before _ _ h) (cell := fun q H M => by
     rw [one, two]
     unfold SwitchArrive.marking
     by_cases h : q = parent.payload.val
     · subst h
       rw [ite_eq_left rfl, ite_eq_left rfl]
       exact mark_cell H M mine mark
-    · rw [ite_eq_right h, ite_eq_right h]; exact ⟨H, M⟩
-  exact { S with books }
+    · rw [ite_eq_right h, ite_eq_right h]; exact ⟨H, M⟩)
+  exact ⟨{ S with books := books (.inl (by simpa only [Change.packet, marked] using mine)) fun q h => before _ _ ((congrFun two q).symm.trans h) }, rfl⟩
 
 end LocalProof

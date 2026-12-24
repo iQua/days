@@ -171,6 +171,8 @@ theorem timeouts_lawful {image : SimulationImage (family (Role Kept))} {choice :
   starts call := by
     have due := call.2.2.1
     exact ⟨fun h => absurd (due.symm.trans h) (by simp), fun h => absurd (due.symm.trans h) (by simp),
-      fun _ _ => (Alarms.still call).2.1⟩
+      fun _ _ => (Alarms.still call).2.1, fun _ => carried_none fun c mem is => by
+        obtain ⟨_, _, _, _, _, _, _, _, _, rest, ops, _, _, _, kinds, _, _, _, rfl⟩ := call
+        rcases (child_of kinds c mem).1 with eq | eq <;> cases eq.symm.trans is⟩
 
 end DispatchProof.HostArm

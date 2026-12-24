@@ -1,6 +1,6 @@
 import Proof.Local.Network
 import Proof.Local.Returns
-import Proof.Local.TcpArrival
+import Proof.Local.HostRoute
 
 /-! # An acknowledgment at a TCP sender
 
@@ -68,7 +68,7 @@ theorem owners : owns net n₀ 0#u64 = true ∧ owns net n₀ 1#u64 = false ∧ 
   have zero : (UScalar.cast .Usize 0#u64 : Usize).val = 0 := by simp [UScalar.cast_val_eq]
   have one : (UScalar.cast .Usize 1#u64 : Usize).val = 1 := by
     rcases System.Platform.numBits_eq with h | h <;> simp [UScalar.cast_val_eq, h]
-  simp [owns, zero, one, net, flows, vec_val, LocalProof.hosts, n₀, n₁]
+  simp [owns, fits, zero, one, net, flows, vec_val, LocalProof.hosts, n₀, n₁]
 
 theorem ack_store : StoreProof.StoreInv StoreProof.payloadOf a.packets := by stores [a, wait, sent', ack]
 
@@ -77,13 +77,14 @@ theorem sender₀ : Part n₀ a b₀ where
   mine := rfl
   net := rfl
   mode := rfl
-  sprays := trivial
+  sprays := bare
   selective := rfl
   segments := by simp [TcpLedger.slice, a, b₀, rows₀, rows₁, state, owners]
   sorted := by simp [TcpLedger.Ordered, a, rows₀, rows₁]
   finds := fun _ i h f p r => by
     cases (show seats b₀.hosts 0 = some (source 0#u64 0#u64 9#u64, listed 0#u64) from rfl).symm.trans h
     cases sole r; exact owners.1
+  level := rfl
   scales := fun _ => rfl
   role := by constructor <;> rfl
   hosts := fun a h => by simpa [seats, HostArm.states, HostArm.indices, home, LocalCase.a, b₀, state, n₀, vec_val] using h
@@ -92,6 +93,7 @@ theorem sender₀ : Part n₀ a b₀ where
   orders := nofun
   store := ack_store
   lstore := by stores [b₀, wait, sent', ack]
+  rests := nofun
   held := each (gone (by decide)) (gone (by decide)) (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun _ => ⟨rfl, rfl⟩) fun p x y z => by
     rw [show waiting b₀ = [9] from rfl]; simp only [a, b₀, logged]; simp [wait, sent', ack, Ne.symm x, Ne.symm y, Ne.symm z]; exact gone (by simpa using z)
 
@@ -100,13 +102,14 @@ theorem sender₁ : Part n₁ a b₁ where
   mine := rfl
   net := rfl
   mode := rfl
-  sprays := trivial
+  sprays := bare
   selective := rfl
   segments := by simp [TcpLedger.slice, a, b₁, rows₀, rows₁, state, owners]
   sorted := by simp [TcpLedger.Ordered, a, rows₀, rows₁]
   finds := fun _ i h f p r => by
     cases (show seats b₁.hosts 0 = some (source 1#u64 9#u64 8#u64, listed 1#u64) from rfl).symm.trans h
     cases sole r; exact owners.2.2.2
+  level := rfl
   scales := fun _ => rfl
   role := by constructor <;> rfl
   hosts := fun a h => by simpa [seats, HostArm.states, HostArm.indices, home, LocalCase.a, b₁, state, n₁, vec_val] using h
@@ -115,6 +118,7 @@ theorem sender₁ : Part n₁ a b₁ where
   orders := nofun
   store := ack_store
   lstore := by stores [b₁, wait, sent', ack]
+  rests := nofun
   held := each (both ⟨⟨_, rfl, id⟩, Nat.zero_le _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd w (by decide)) (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun _ => ⟨rfl, rfl⟩) (gone (by decide)) fun p x y z => by
     rw [show waiting b₁ = [8] from rfl]; simp only [a, b₁, logged]; simp [wait, sent', ack, Ne.symm x, Ne.symm y, Ne.symm z]; exact gone (by simpa using y)
 
@@ -122,8 +126,11 @@ theorem ack_share (p : ℕ) : sent (packets b₀ p) + sent (packets b₁ p) ≤ 
   revert p; exact each (by decide) (by decide) (by decide) fun p x y z => by
     simp only [a, b₀, b₁, logged]; simp [wait, sent', ack, Ne.symm x, Ne.symm y, Ne.symm z, sent]
 
-theorem acked {y} (h : packets b₁ acks.payload.val = some y) : y.resident.transmitters = 0 ∧ Tcp y.descriptor.kind := by
-  simp only [b₁, logged] at h; cases h; exact ⟨rfl, .ack⟩
+theorem acked {y} (h : packets b₁ acks.payload.val = some y) : y.resident.transmitters = 0 := by
+  simp only [b₁, logged] at h; cases h; rfl
+
+/-- No host uses selective repeat. -/
+theorem usual : Chosen n₁ a := ⟨nofun, fun _ s h => by cases (show (HostArm.states a.hosts)[1]? = some _ from rfl).symm.trans h; rfl⟩
 
 /-- The acknowledgment at host 1: both calls return, schedule the same events, and leave the state of the
     worker of host 1 and the state of the worker of host 0 as parts of the serial state. -/
@@ -131,10 +138,8 @@ theorem ack_case : ∃ g' l' c, feedback a n₁ acks (vec []) = ok (.Ok (), g', 
     Part n₁ g' l' ∧ Part n₀ g' b₀ := by
   obtain ⟨g', c, serial⟩ := ack_serial
   obtain ⟨l', c', local'⟩ := ack_local
-  have fresh := fun y h => (acked (y := y) h).1
-  have tcp := fun y h => (acked (y := y) h).2
-  obtain ⟨rfl, T⟩ := tcp_arrival_same sender₁ rfl fresh (by decide) tcp serial local'
-  exact ⟨g', l', c, serial, local', T.part, tcp_arrival_elsewhere sender₀ sender₁ rfl ⟨by decide, fun _ => by simp [home, n₀, n₁]⟩ ack_share
-    (fun y h => by simp only [b₀, logged] at h; cases h) fresh (by decide) tcp serial local'⟩
+  obtain ⟨rfl, T⟩ := remote_arrival_same sender₁ rfl rfl usual (fun _ => acked) (by decide) (unpicked rfl) nofun serial local'
+  exact ⟨g', l', c, serial, local', T.part, remote_arrival_elsewhere sender₀ sender₁ rfl rfl usual ⟨by decide, fun _ => by simp [home, n₀, n₁]⟩ ack_share
+    (fun y h => by simp only [b₀, logged] at h; cases h) (fun _ => acked) (by decide) (unpicked rfl) nofun serial local'⟩
 
 end LocalCase

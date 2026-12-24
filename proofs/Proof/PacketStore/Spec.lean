@@ -114,4 +114,12 @@ def drop {D : Type} (m : Map (Entry D)) (k : Nat) (partitioned : Bool) :
   | none => .error .unknown
   | some e => .ok (settle m k { e with resident := e.resident.drop } partitioned)
 
+/-- A message to another owner takes the packet: the descriptor that it carries. The sender
+keeps the entry only while it transmits the packet, or if the packet is pinned. -/
+def handOver {D : Type} (m : Map (Entry D)) (k : Nat) (pinned : Bool) :
+    Except Error (D × Map (Entry D)) :=
+  match m k with
+  | none => .error .unknown
+  | some e => .ok (e.descriptor, if e.resident.transmitters = 0 ∧ pinned = false then m.erase k else m)
+
 end StoreSpec

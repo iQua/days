@@ -15,7 +15,7 @@ open DispatchProof.SwitchArm (packets)
 open DispatchProof.Completion (bound same sink)
 open StoreProof (StoreInv payloadOf storeView specOf)
 
-variable {n : Node} {A : Nat → Prop} {o : State × State} {g l : State}
+variable {n : Node} {A : Owned} {o : State × State} {g l : State}
 
 /-! ## The place in the queue -/
 
@@ -109,7 +109,7 @@ end place
 /-! ## The records of a host -/
 
 /-- `record::sourced` writes the same record. -/
-@[agree] theorem sourced_agree {at' : event.NodeId} {p : Packet} (T : Twin n A o g l) :
+@[agree] theorem sourced_agree {at' : event.NodeId} {p : Packet} (T : Twin n A o g l) (new : New g.packets l.packets p.id) :
     Agree (Step fun _ _ x y => ∃ s b d m s' b' d' m', x = { g with summary := s, observed_packets := b, departures := d, mechanism_transitions := m } ∧
       y = { l with summary := s', observed_packets := b', departures := d', mechanism_transitions := m' } ∧ Twin n A o x y)
       (scalar.record.sourced sink g at' p) (scalar.record.sourced sink l at' p) := by
@@ -117,10 +117,10 @@ end place
   have books := T.books.wrote (.sourced (.refl p)) (Completion.sourced_wrote x) (Completion.sourced_wrote y)
   obtain ⟨_, _, _, _, rfl⟩ := SourceTick.recorded x
   obtain ⟨_, _, _, _, rfl⟩ := SourceTick.recorded y
-  exact ⟨_, _, _, _, _, _, _, _, rfl, rfl, { T with books }⟩
+  exact ⟨_, _, _, _, _, _, _, _, rfl, rfl, { T with books := books (.inr (.inr (by obtain ⟨_, _, _, here, _⟩ := new.waits trivial; exact fun gone => nomatch here.symm.trans gone))) fun _ h => h }⟩
 
 /-- `record::arrival` writes the same record of a delivery or feedback. -/
-@[agree] theorem arrival_agree {at' : event.NodeId} {p : Packet} {key} {d : scalar.ArrivalDisposition} (T : Twin n A o g l) (ends : d = .Delivered ∨ d = .Feedback) :
+@[agree] theorem arrival_agree {at' : event.NodeId} {p : Packet} {key} {d : scalar.ArrivalDisposition} (T : Twin n A o g l) (mine : A p.id.val) (ends : d = .Delivered ∨ d = .Feedback) :
     Agree (Step fun _ _ x y => ∃ a s b e m a' s' b' e' m',
       x = { g with arrivals := a, summary := s, observed_packets := b, departures := e, mechanism_transitions := m } ∧
       y = { l with arrivals := a', summary := s', observed_packets := b', departures := e', mechanism_transitions := m' } ∧ Twin n A o x y)
@@ -129,23 +129,23 @@ end place
   have books := T.books.wrote (.arrived (.refl p)) (Completion.arrival_wrote x) (Completion.arrival_wrote y)
   obtain ⟨_, _, _, _, _, rfl⟩ := HostReply.noted ends x
   obtain ⟨_, _, _, _, _, rfl⟩ := HostReply.noted ends y
-  exact ⟨_, _, _, _, _, _, _, _, _, _, rfl, rfl, { T with books }⟩
+  exact ⟨_, _, _, _, _, _, _, _, _, _, rfl, rfl, { T with books := books (.inl mine) fun _ h => h }⟩
 
 /-- A host records a delivery or feedback and gives up the packet, which arrived and does not wait. -/
-@[agree] theorem delivered_agree {at' : event.NodeId} {parent : event.Event} {p : Packet} {d : scalar.ArrivalDisposition} (T : Twin n A o g l) (mine : A p.id.val)
-    (ends : d = .Delivered ∨ d = .Feedback) (out : p.id.val ∉ waiting l) :
-    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.host.TransitionState.deliver false g at' parent p d) (scalar.host.TransitionState.deliver false l at' parent p d) := by
-  unfold scalar.host.TransitionState.deliver scalar.TransitionState.mark_terminal_mode
-  have := @terminal_agree n A
+@[agree] theorem delivered_agree {S : Bool} {at' : event.NodeId} {parent : event.Event} {p : Packet} {d : scalar.ArrivalDisposition} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val)
+    (ends : d = .Delivered ∨ d = .Feedback) (out : p.id.val ∉ waiting l) (on : S = o.1.spray.isSome) :
+    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.host.TransitionState.deliver S g at' parent p d) (scalar.host.TransitionState.deliver S l at' parent p d) := by
+  unfold scalar.host.TransitionState.deliver
+  have := fun (g l : State) S p (T : Twin n A o g l) mine out => host_terminal_agree (S := S) (p := p) T mine out host
   walk; exact out
 
 variable {parent : event.Event} {children : alloc.vec.Vec event.Event}
 
-/-- A host answers a packet: the reply joins its queue. -/
-@[agree] theorem send_reply_agree {reply : Packet} {echoed ready} (T : Twin n A o g l) :
+/-- A host answers a packet: the reply takes the path choice of the packet and joins the queue. -/
+@[agree] theorem send_reply_agree {S : Bool} {reply : Packet} {echoed ready} (T : Twin n A o g l) (host : n.kind = .Host) :
     Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
-      (scalar.host.TransitionState.send_reply false g n parent reply echoed ready children)
-      (scalar.host.TransitionState.send_reply false l n parent reply echoed ready children) := by
+      (scalar.host.TransitionState.send_reply S g n parent reply echoed ready children)
+      (scalar.host.TransitionState.send_reply S l n parent reply echoed ready children) := by
   unfold scalar.host.TransitionState.send_reply
   walk
 

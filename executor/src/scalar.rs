@@ -2493,6 +2493,16 @@ impl<'image> TransitionState<'image> {
         self.packet(payload)
     }
 
+    /// The descriptor of `payload`, which an event takes to another LP (`residency::hand_over`).
+    #[inline(always)]
+    pub(crate) fn hand_over(
+        &mut self,
+        payload: PayloadId,
+        pinned: bool,
+    ) -> Result<PacketDescriptor, ExecutionError> {
+        residency::hand_over(&mut self.packets, payload, pinned)
+    }
+
     pub(crate) fn node_descriptor(&self, id: NodeId) -> Result<NodeDescriptor, ExecutionError> {
         self.node(id)
     }

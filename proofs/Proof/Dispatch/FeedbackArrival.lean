@@ -35,7 +35,8 @@ theorem path_noted {SPRAY : Bool} {x y : Rust} {packet : image.PacketDescriptor}
       ⟨fun _ eq => by cases eq; exact before.table rt has, steers before.steered⟩
     exact ⟨choosing, fun before d _ _ => path_congr (x := x) (y := { x with spray := some { rt with flows := fs } }) rfl
       before (choosing before) (by change some _ = Option.map _ x.spray; rw [has]; rfl), by simp [has],
-      fun _ p drawn => .inl (by simpa [drawnFor, has, choiceAt] using drawn), fun before => counts before.steered⟩
+      fun _ p drawn => .inl (by simpa [drawnFor, has, choiceAt] using drawn), fun before => counts before.steered,
+      fun _ _ ⟨_, is, was⟩ => .inl ⟨rt, has, by cases is; exact was⟩⟩
   have whole : (∃ sp, x = { x with spray := sp }) ∧ KeepsPaths x x := ⟨⟨x.spray, rfl⟩, .of rfl rfl⟩
   unfold scalar.host.TransitionState.note_marked_choice at run
   split at run

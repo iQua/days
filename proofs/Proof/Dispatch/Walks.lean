@@ -219,7 +219,7 @@ theorem covered_run {A Y : Type} {d : Driver A Rust Y} {image : SimulationImage 
       rw [flow] at all
       rw [sprays_fanned, Bool.and_eq_true, forward_kind, data, flow] at on
       exact fan all size.le on.2 on.1
-  · have fits := fits.2
+  · have fits := fits.2.2
     dsimp only at fits
     split at fits
     · rename_i kind
