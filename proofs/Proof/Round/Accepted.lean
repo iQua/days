@@ -51,11 +51,11 @@ end
 /-! ## A concrete run -/
 
 section
-variable {HPCC SWIFT : Bool} {im : Image} {horizon : U64} {last : Notes} {x : Start.State} {log : List (Visit L L Start.State)}
+variable {HPCC SPRAY SWIFT : Bool} {im : Image} {horizon : U64} {last : Notes} {x : Start.State} {log : List (Visit L L Start.State)}
 
 /-- The queue of the serial engine at the start of an evaluated run. -/
 def started_up (start : Start.Starts im .Summary x) {q : Pending} (load : loaded im = ok q) :
-    Startup (containers (marking (HPCC := HPCC) im x log)) (launch (HPCC := HPCC) SWIFT im horizon x log).setting.image q where
+    Startup (containers (marking (HPCC := HPCC) im x log)) (launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting.image q where
   events := im.initial_events.deref
   same := by
     rw [slice_val]
@@ -79,10 +79,10 @@ theorem evaluated (k : Checks im last) (a : Accepted HPCC false SWIFT im last) {
     cases r with
     | Err => simp at same
     | Ok => cases ok_injective same; exact new_starts k.packets k.placed new
-  have startup := started_up (HPCC := HPCC) (SWIFT := SWIFT) (horizon := horizon) (log := log) start load
+  have startup := started_up (HPCC := HPCC) (SPRAY := false) (SWIFT := SWIFT) (horizon := horizon) (log := log) start load
   obtain ⟨calls, memory⟩ := run (marking (HPCC := HPCC) im x log)
   let _ : Ord L := ⟨fun _ _ => .eq⟩
-  obtain ⟨before, init, point, shipped⟩ := accepted_shipped a start (k.driven a) (k.agree a) rfl (k.fallback (HPCC := HPCC) (SWIFT := SWIFT) (horizon := horizon) (x := x) (log := log)) startup calls memory
+  obtain ⟨before, init, point, shipped⟩ := accepted_shipped a start (k.driven a) (k.agree a) rfl (k.fallback (HPCC := HPCC) (SPRAY := false) (SWIFT := SWIFT) (horizon := horizon) (x := x) (log := log)) startup calls memory
   exact ⟨start, _, before, init, point, shipped⟩
 
 end
