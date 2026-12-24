@@ -54,6 +54,20 @@ theorem dctcp_progress_window (s : Dctcp.State) (n ack nxt : ℕ) (ece : Bool) :
   simp only [Dctcp.progress]
   split_ifs <;> rfl
 
+theorem dctcp_reduced_le (cwnd smss alpha : ℕ) : Dctcp.reduced cwnd smss alpha ≤ max smss cwnd :=
+  max_le_max le_rfl (Nat.div_le_of_le_mul (by
+    rw [Nat.mul_comm (2 * Dctcp.scale)]; exact Nat.mul_le_mul_left _ (Nat.sub_le _ _)))
+
+/-- **An ACK with ECE never grows the window outside loss recovery** (RFC 3168 §6.1.2). Only a window below one segment
+rises, to one segment, when the observation ends with a cut. -/
+theorem dctcp_ece_window (s : Dctcp.State) (n ack nxt : ℕ) (none : s.reno.recover = 0)
+    (calm : s.reno.phase ≠ .recovery) :
+    (Dctcp.progress s n ack nxt true).reno.cwnd ≤ max s.reno.smss s.reno.cwnd := by
+  simp only [Dctcp.progress, none, calm, ne_eq, not_false_eq_true, and_self, and_true, ↓reduceIte]
+  split_ifs
+  · exact dctcp_reduced_le ..
+  · exact le_max_right ..
+
 theorem dctcp_alpha {w : Dctcp.Window} (h : w.alpha ≤ Dctcp.scale)
     (n ack nxt : ℕ) (ece : Bool) :
     (Dctcp.observe w n ack nxt ece).1.alpha ≤ Dctcp.scale := by
@@ -197,23 +211,46 @@ theorem dctcp_on_ack (w : tcp.DctcpWindow) (r : tcp.TcpReno) (bytes ack flight :
   unfold nxt at run
   simp only [tcp.DctcpWindow.on_ack, lift, bind_ok, run, uncurry_apply_pair, different_phase,
     raw, decide_eq_true_eq]
-  by_cases reduce : bit = true ∧ r.recovery_high_sequence.val = 0 ∧ phaseOf r.phase ≠ .recovery
-  · obtain ⟨b, z, p⟩ := reduce
-    obtain ⟨d, f, q, mul, sub, ratio, val⟩ := scaled_reduction v.alpha r.cwnd_bytes r.mss_bytes hv
-    refine ⟨v, _, by
-      simp only [b, z, ite_eq_left p, ↓reduceIte, mul, sub, ratio, bind_ok]
-      rfl, vv, ?_⟩
-    · simp only [next, Dctcp.progress, ← sem, renoOf]
-      rw [ite_eq_left (show bit = true ∧ r.recovery_high_sequence.val = 0 ∧
-          phaseOf r.phase ≠ .recovery from ⟨b, z, p⟩)]
-      simp only [windowOf, val, zero_val]
-      rfl
-  · refine ⟨v, s, ?_, vv, ?_⟩
-    · split_ifs with b z p
-      · exact (reduce ⟨b, z, p⟩).elim
-      all_goals simp only [reno, bind_ok]
-    · simp only [next, Dctcp.progress, ← sem, renoOf, reduce, ↓reduceIte]
+  by_cases calm : r.recovery_high_sequence.val = 0 ∧ phaseOf r.phase ≠ .recovery
+  swap
+  · have off (b : Bool) : ¬(b = true ∧ r.recovery_high_sequence.val = 0 ∧ phaseOf r.phase ≠ .recovery) :=
+      fun h => calm h.2
+    refine ⟨v, s, ?_, vv, ?_⟩
+    · simp only [reno, bind_ok]
+      split_ifs <;> first | rfl | exact (calm ⟨by assumption, by assumption⟩).elim
+    · simp only [next, Dctcp.progress, ← sem, renoOf, off, ↓reduceIte]
       exact eq
+  have out : (r.recovery_high_sequence.val = 0 ∧ phaseOf r.phase ≠ .recovery) = True := eq_true calm
+  obtain ⟨z, p⟩ := calm
+  cases bit
+  · cases ece
+    · refine ⟨v, s, by simp only [reno, bind_ok, Bool.false_eq_true, ↓reduceIte], vv, ?_⟩
+      simp only [next, Dctcp.progress, ← sem, renoOf, Bool.false_eq_true, false_and, ↓reduceIte]
+      exact eq
+    · refine ⟨v, { r with duplicate_acks := 0#u64 }, by
+        simp only [z, ite_eq_left p, Bool.false_eq_true, ↓reduceIte], vv, ?_⟩
+      simp only [next, Dctcp.progress, ← sem, renoOf, Bool.false_eq_true, false_and, true_and, out, ↓reduceIte]
+      rfl
+  · obtain ⟨d, f, q, mul, sub, ratio, val⟩ := scaled_reduction v.alpha r.cwnd_bytes r.mss_bytes hv
+    refine ⟨v, _, by
+      simp only [z, ite_eq_left p, ↓reduceIte, mul, sub, ratio, bind_ok]
+      rfl, vv, ?_⟩
+    simp only [next, Dctcp.progress, ← sem, renoOf, true_and, out, ↓reduceIte]
+    simp only [windowOf, val, zero_val]
+    rfl
+
+/-- `dctcp_ece_window` for the code. -/
+theorem dctcp_on_ack_ece {w v : tcp.DctcpWindow} {r s : tcp.TcpReno} {bytes ack flight : U64}
+    (h : w.alpha.val ≤ Dctcp.scale) (none : r.recovery_high_sequence.val = 0)
+    (calm : phaseOf r.phase ≠ .recovery) (run : w.on_ack r bytes ack flight true = ok (v, s)) :
+    s.cwnd_bytes.val ≤ max r.mss_bytes.val r.cwnd_bytes.val := by
+  obtain ⟨v', s', eq, -, rs⟩ := dctcp_on_ack w r bytes ack flight true h
+  simp only [eq, ok.injEq, Prod.mk.injEq] at run
+  obtain ⟨rfl, rfl⟩ := run
+  have win := dctcp_ece_window ⟨renoOf r, windowOf w⟩ bytes.val ack.val
+    (sat (ack.val + (flight.val - bytes.val))) none calm
+  have same := congrArg Reno.cwnd rs
+  exact same.trans_le win
 
 def EchoValid (s : image.TcpGenerator) (echo : Bool) : Prop :=
   match s.control with

@@ -22,8 +22,13 @@ ECN semantics. It specifies the startup boundary, strict comparison, fixed
 gain, every rounding point, loss precedence and the immediate ACK profile.
 [DctcpStep](DctcpStep.lean) connects the existing Q1 ramp to the single
 threshold and proves the shipped estimate, byte accounting, reduction and
-the representation check. `data_arrival` proves the reply on an arbitrary
-arrival, including a duplicate or gap. `dctcp_immediate` shows why neither
+the representation check. `dctcp_ece_window` states RFC 3168 §6.1.2 and
+`dctcp_on_ack_ece` states it for the shipped `on_ack`: outside loss
+recovery (phase not fast recovery, no recovery point pending) an ACK with
+ECE leaves `cwnd` at most at the larger of `cwnd` and one SMSS. So only a
+window below one SMSS can rise. Validation admits one in an imported
+image, and an SMSS above the first threshold of 65,535 bytes can make one.
+`data_arrival` proves the reply on an arbitrary arrival, including a duplicate or gap. `dctcp_immediate` shows why neither
 the previous CE value nor a pending delayed ACK needs storage. The
 descriptor bit is CE for data and ECE for a DCTCP ACK. `dctcp_ack_unmarked`
 uses Q1 to show that a pure ACK cannot acquire a queue mark. The AQM record

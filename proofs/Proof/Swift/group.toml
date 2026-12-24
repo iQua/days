@@ -10,6 +10,8 @@ results = [
   "SwiftSpec.flowScaleDelay_at_max",
   "SwiftSpec.quantizePool_le_max",
   "SwiftSpec.rxBufferLevel_le_max",
+  "SwiftSpec.cutForLoss_cuts",
+  "SwiftSpec.nack_cuts_window",
   "SwiftProof.div_ceil_u128_refines",
   "SwiftProof.div_ceil_u64_refines",
   "SwiftProof.clamp_u64_refines",
@@ -53,6 +55,7 @@ results = [
   "SwiftProof.update_time_marker_refines",
   "SwiftProof.compute_ipg_refines",
   "SwiftProof.compute_fabric_window_refines",
+  "SwiftProof.cut_for_loss_refines",
   "SwiftProof.compute_nic_window_refines",
   "SwiftProof.compute_nic_resource_nack_refines",
   "SwiftProof.compute_nic_for_feedback_refines",
@@ -75,4 +78,5 @@ results = [
   "SwiftProof.taildrop_swift_priorities",
   "SwiftProof.link_replay_swift_priorities",
   "SwiftProof.Witness.applies",
+  "SwiftProof.Witness.nack_applies",
 ]

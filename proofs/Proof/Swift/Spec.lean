@@ -122,6 +122,16 @@ independently of the Rust implementation.
    `effective_cwnd ≥ 1`, `inter_packet_gap_ns = 0` and sends are gated only by
    `in_flight_packets < floor(effective_cwnd / Q16)` and host link flow control.
    The simulation stop time `stop_time_ns` is inclusive.
+8. **A NACK that reports a loss cuts the window.**
+   Kumar et al., Algorithm 1 (lines 3 and 22-25): on fast recovery the window is cut by the largest factor if one RTT
+   has passed since the last cut. Falcon has the same cut in `ProcessRetransmit` (§10.3.2), which it calls for an early
+   retransmission too (§10.6.2.1). Falcon starts it from the bitmap of an ACK; here the Go-Back-N NACK starts it
+   (`SwiftNack`, not `SwiftResourceNack`). One feedback packet is then two events of Falcon, in this order: the ACK
+   rule, then the cut. If the ACK rule already cut the window, this is the only cut of the step.
+   Both events decide with the RTT that the NACK measured. The paper has one `rtt`, and in Falcon §10.3.4
+   `HasRttElapsed` and `UpdateTimeMarker` use the same one. Falcon uses the smoothed RTT for a retransmission only
+   because that event has no measurement (Table 24, `rtt_state`); `onTimeout` does so.
+   The retransmission count becomes 0, as in the paper. Falcon sets it to 1, so its next timeout counts as the second.
 -/
 
 namespace SwiftSpec
@@ -682,6 +692,15 @@ def computeFabricWindow (c : SenderConfig) (fcwndQ16 markerNs smoothedDelayNs rt
     else updateTimeMarker markerNs nowNs rttNs
   (next, marker')
 
+/-- The window after a cut by the largest factor. -/
+def lossCut (c : SenderConfig) (fcwndQ16 : Nat) : Nat :=
+  clampNat (fcwndQ16 * (Q16 - c.maxCutQ16) / Q16) c.minCwndQ16 c.maxCwndQ16
+
+/-- **A loss cuts the window, at most once per RTT** (Kumar et al., Algorithm 1, lines 20-25; Falcon §10.3.2). Gives the
+window and its time marker. -/
+def cutForLoss (c : SenderConfig) (window : Nat × Nat) (rttNs nowNs : Nat) : Nat × Nat :=
+  if hasRttElapsed window.2 nowNs rttNs then (lossCut c window.1, nowNs) else window
+
 /-- NIC congestion window update on non-resource-exhaustion ACK/NACK (Falcon §§10.3.1, 10.3.6). -/
 def computeNicWindow (c : SenderConfig) (ncwndQ16 : Nat) (dir : NicDirection)
     (markerNs rxLevel rttNs nowNs : Nat) : Nat × NicDirection × Nat :=
@@ -805,7 +824,8 @@ structure FeedbackStepResult where
   deriving DecidableEq, Repr
 
 /-- Sender feedback transition on `SwiftAck`, `SwiftNack`, or `SwiftResourceNack` at `nowNs = T4`
-    (Falcon §§9.2.4, 10.1, 10.3.1, 10.3.3–10.3.6). -/
+    (Falcon §§9.2.4, 10.1, 10.3.1–10.3.6). A `SwiftNack` also starts a repair, so the window is cut for the loss after the
+    rule for each ACK (point 8 of the list above). -/
 def onFeedback (c : SenderConfig) (s : SenderState) (stopTimeNs nowNs : Nat)
     (h : FeedbackHeader) : Except Refusal FeedbackStepResult :=
   if !h.departed then .error .unstampedPacket
@@ -870,8 +890,11 @@ def onFeedback (c : SenderConfig) (s : SenderState) (stopTimeNs nowNs : Nat)
           paceTimerNs := none
           completedNow := completedNow }
     else
+      let ackWindow := computeFabricWindow c s.fcwndQ16 s.fabricMarkerNs sdelay' rtt nowNs numAcked
       let (fcwnd', fabricMarker') :=
-        computeFabricWindow c s.fcwndQ16 s.fabricMarkerNs sdelay' rtt nowNs numAcked
+        match h.kind with
+        | .nack => cutForLoss c ackWindow rtt nowNs
+        | .ack | .resourceNack => ackWindow
       let (ncwnd', nicDir', nicMarker') :=
         match h.kind with
         | .resourceNack =>
@@ -922,12 +945,8 @@ def onTimeout (c : SenderConfig) (s : SenderState) (stopTimeNs nowNs : Nat) :
     let retxCount' :=
       if !s.inRetransmit then 1
       else if s.retransmitCount < maxU32 then s.retransmitCount + 1 else maxU32
-    let guardRtt := s.smoothedRttNs
     let (fcwnd', fabricMarker') :=
-      if retxCount' = 1 ∧ hasRttElapsed s.fabricMarkerNs nowNs guardRtt then
-        let factor := Q16 - c.maxCutQ16
-        let cut := clampNat ((s.fcwndQ16 * factor) / Q16) c.minCwndQ16 c.maxCwndQ16
-        (cut, nowNs)
+      if retxCount' = 1 then cutForLoss c (s.fcwndQ16, s.fabricMarkerNs) s.smoothedRttNs nowNs
       else if retxCount' ≥ retransmitLimit then
         (c.minCwndQ16, nowNs)
       else

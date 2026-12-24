@@ -77,9 +77,9 @@ theorem reno_ack_recover (x : Reno) (a k : ℕ) : (x.newAck a k).recover = passe
 theorem dctcp_progress_recover (s : Dctcp.State) (a k n : ℕ) (ece : Bool) :
     (Dctcp.progress s a k n ece).reno.recover = passed s.reno.recover k := by
   simp only [Dctcp.progress]
-  split_ifs with h
-  · simp only [h.2.1, passed, ne_eq, not_true_eq_false, false_and, ↓reduceIte]
-  · exact reno_ack_recover _ _ _
+  split_ifs with h h
+  iterate 2 simp only [h.2.1, passed, ne_eq, not_true_eq_false, false_and, ↓reduceIte]
+  exact reno_ack_recover _ _ _
 
 theorem cubic_ack_recover (x : Cubic) (a n r k : ℕ) :
     (x.newAck a n r k).recover = passed x.recover k := by
