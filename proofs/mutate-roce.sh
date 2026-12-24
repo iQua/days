@@ -2,10 +2,11 @@
 # Run one edit or the entire suite. Each snapshot must fail at the named proof.
 set -euo pipefail
 if [[ $# == 0 ]]; then
+  failed=0
   for case_name in opening frontier nack deadline feedback timers window first; do
-    "$0" "$case_name"
+    "$0" "$case_name" || failed=1
   done
-  exit 0
+  exit $failed
 fi
 
 case "$#:$1" in

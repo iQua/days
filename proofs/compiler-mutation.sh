@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
 # Sourced by each mutation script. Work only in a private copy.
 # MUTANTS="label ..." runs only these. EXTRACTED=DIR keeps the extraction of the unchanged tree
-# in DIR, by the hash of its inputs, for the next run.
+# in DIR, by the hash of its inputs, for the next run. LOOK=1 only lists the errors for plant.py.
 set -euo pipefail
+if [[ -n ${LOOK:-} ]]; then
+  mutate() { printf '%s\0' "$1" "$2" "$4" "$5"; }
+  return
+fi
 group=${1:?expected an extraction group}
 proof_dir=${2:-$group}
 # shellcheck source=snapshot.sh
 source "$(dirname "${BASH_SOURCE[0]}")/snapshot.sh"
+# An error that cannot be planted does not stop the others, but the run fails at its end.
+missing=
+trap 'rm -rf "$work"; [[ -z $missing ]] || { echo "FAIL not planted:$missing" >&2; exit 1; }' EXIT
 echo "snapshot base $(git -C "$root" rev-parse HEAD), group $group"
 generated=proofs/Proof/$group/Funs.lean
 only=$group
@@ -38,21 +45,11 @@ mutate() {
   local label=$1 file=$2 proof=$3 old=$4 new=$5 reason=$6 log="$work/check.log"
   [[ -z ${MUTANTS:-} || " $MUTANTS " == *" $label "* ]] || return 0
   echo "MUTATE $label in $file: $old -> $new"
-  test -f "$file" && test ! -L "$file" || exit 1
-  cp "$file" "$work/original.rs"
   local module=${proof%.*}  # Module, or Folder.Module
   echo "proof    $(git hash-object "proofs/Proof/$proof_dir/${module//.//}.lean") $proof"
   echo "original $(git hash-object "$file")"
-  python3 - "$label" "$file" "$old" "$new" <<'PY'
-from pathlib import Path
-import sys
-label, path, old, new = sys.argv[1:]
-p = Path(path)
-text = p.read_text()
-if text.count(old) != 1 or old == new:
-    raise SystemExit(f"FAIL {label}: its text must occur exactly once in {p} and change, but occurs {text.count(old)} times: {old}")
-p.write_text(text.replace(old, new))
-PY
+  cp "$file" "$work/original.rs" && python3 -I proofs/plant.py "$label" "$file" "$old" "$new" ||
+    { missing+=" $label"; return 0; }
   echo "mutated  $(git hash-object "$file")"
   if ! ./proofs/extract.sh --write "$only" > "$work/extract.log" 2>&1; then
     tail -60 "$work/extract.log" >&2
