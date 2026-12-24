@@ -1,113 +1,38 @@
 import Proof.Dispatch.OnSpec.SwiftCalls
 
-/-! # The senders and the receivers in every state of a run with Swift
+/-! # The receivers in every state of a run with Swift
 
-The checks of the validator put each Swift sender and each Swift receiver in a valid state (`Vetted`), and each step of
-the run keeps it so. The same holds for the receivers of TCP, because the Swift steps do not write them. `healthy` says all of it for
-every step of a run. `swift_sided` says it of the senders of the other transports. -/
+The checks of the validator put each Swift receiver in a valid state (`Vetted`), and each step of the run keeps it so. The same holds for the
+receivers of TCP. `healthy` says both for every step of a run. `swift_stands` says it of the senders and of the other receivers. -/
 
 namespace DispatchProof.OnSpec
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
 open Model Completion SwitchArm HostArm Assembly
-open SwiftProof (SenderInv RingInv senderConfigOf)
+open SwiftProof (RingInv)
 
-/-- **The LP is in a good state**: each Swift sender and each Swift receiver of the host is valid, and what the steps of
-    the other transports need holds too. A switch has none of them. -/
+/-- **The receivers of the LP are in a good state.** A switch has none. -/
 def Healthy (net : image.SimulationImage) : ∀ n : NodeDescriptor, RoleState Rows n.kind → Prop
-  | ⟨_, .host, slot⟩, st =>
-    (∀ s₀, net.host_states.val[slot]? = some s₀ → List.Forall₂ SwiftKept s₀.generators.val st.privateState.rest.state.generators.val) ∧
-      Rings net st.privateState.rest ∧ Listens net st.privateState.rest.state.tcp_receivers
+  | ⟨_, .host, _⟩, st => Rings net st.privateState.rest ∧ Listens net st.privateState.rest.state.tcp_receivers
   | ⟨_, .switch, _⟩, _ => True
-
-private theorem compose {T : Type} {P Q : T → T → Prop} (step : ∀ {x y z}, P x y → Q y z → P x z) {l m n : List T}
-    (one : List.Forall₂ P l m) (two : List.Forall₂ Q m n) : List.Forall₂ P l n := by
-  induction one generalizing n with
-  | nil => cases two; exact .nil
-  | cons h _ ih => cases two with | cons h' t => exact .cons (step h h') (ih t)
 
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {h : model.TransitionHandler} {id slot : Nat} {a : Raw} {mark : Bool}
   {input : RoleState Rows .host} {seq : U64} {rows : List Recorded} {req : Option scalar.SupersededTimer}
   {res : TransitionResult Rows .host}
 
-/-- **Each step keeps the receivers of TCP.** A segment is a step of a run without Swift. -/
-theorem swift_listens (now : OccursAt r.net slot input.privateState.rest) (told : a.kind = .RemoteArrival → Told r.net r.values.content a)
-    (call : SwiftCall r h id slot a mark input seq rows req res)
-    (old : Listens r.net input.privateState.rest.state.tcp_receivers) : Listens r.net res.nextState.privateState.rest.state.tcp_receivers := by
-  have keep : ∀ {k : HostArm.Kept}, k.state.tcp_receivers = input.privateState.rest.state.tcp_receivers → Listens r.net k.state.tcp_receivers := by
-    intro k same; rw [same]; exact old
-  cases call with
-  | common call _ _ =>
-    rcases host_hears call with kept | ⟨kind, _, _, _, _, _, _, takes, wrote⟩
-    · exact keep kept
-    · obtain ⟨_, _, _, _, position, r0, r', _, n, ⟨named, transfer⟩, at', writes, reception, _⟩ :=
-        takes.refines (Listens.ready now (told kind) old)
-      rw [wrote, writes]
-      intro r1 mem
-      rcases List.mem_or_eq_of_mem_set (by simpa using mem) with mem | rfl
-      · exact old r1 mem
-      · exact ⟨n, by rw [reception.1, named]; exact transfer, reception.2.2.2.1⟩
-  | sends call =>
-    obtain ⟨p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩ := call
-    split at pick
-    · obtain ⟨_, rfl⟩ := pick; exact old
-    · obtain ⟨_, _, _, _, _, _, _, rfl⟩ := pick; exact old
-  | data _ does follows =>
-    rw [follows.rest]
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, _⟩ := does
-    exact old
-  | feedback _ does follows =>
-    rw [follows.rest]
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, at', step, rfl, _⟩ := does
-    exact old
-  | reopens _ does follows =>
-    rw [follows.rest]
-    obtain ⟨packet, first, gens, ticks, came, base, opens, rfl⟩ := does
-    refine keep (k := { first.rest with state := { first.rest.state with generators := gens } }) ((replies_swift base).2.2.resolve_right ?_)
-    rintro ⟨p, header, came', kind⟩
-    cases came.once came'
-    rw [kind] at opens; exact opens.elim
-  | drain _ _ does follows =>
-    rw [follows.rest]
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, rfl⟩ := does
-    exact old
-  | alarm _ _ _ does follows =>
-    rw [follows.rest]
-    cases does with
-    | stale => exact old
-    | due R => exact old
-
-/-- **Each step of a host keeps it in a good state.** -/
-theorem Healthy.step (hpcc : r.HPCC = false) (now : OccursAt r.net slot input.privateState.rest)
-    (told : a.kind = .RemoteArrival → Told r.net r.values.content a) (call : SwiftCall r h id slot a mark input seq rows req res)
-    (old : Healthy r.net ⟨id, .host, slot⟩ input) :
-    Healthy r.net ⟨id, .host, slot⟩ res.nextState := by
-  obtain ⟨pairs, rings, hears⟩ := old
-  refine ⟨fun s₀ first => ?_, swift_rings call rings, swift_listens now told call hears⟩
-  have path := swift_moves hpcc (fun finds at' => now.occurs.named finds.choose_spec.1 finds.choose_spec.2 at') call
-  refine compose (P := SwiftKept) (Q := Relation.ReflTransGen (SwiftMoved input.privateState.rest a)) (fun {_ _ _} kept path => ?_)
-    (pairs s₀ first) path
-  induction path with
-  | refl => exact kept
-  | tail _ last ih => exact ih.moved last
-
 /-- **The first state of a host is good**: the validator checked it. -/
 theorem Healthy.start {im : image.SimulationImage} (bound : Start.Bound im)
-    (vetted : Vetted im) {s₀ : image.HostState} {st : RoleState Rows .host} (first : im.host_states.val[slot]? = some s₀)
-    (senders : st.privateState.rest.state.generators = s₀.generators)
+    (valid : ∀ s ∈ im.host_states.val, ∀ r ∈ (receiversOf s).swift, RingInv r) {s₀ : image.HostState} {st : RoleState Rows .host} (inS : s₀ ∈ im.host_states.val)
     (rings : st.privateState.rest.state.swift_receivers = s₀.swift_receivers)
     (tcp : st.privateState.rest.state.tcp_receivers = s₀.tcp_receivers) : Healthy im ⟨id, .host, slot⟩ st := by
-  have inS := List.mem_of_getElem? first
-  refine ⟨fun s₁ first' => ?_, ?_, ?_⟩
-  · cases first.symm.trans first'
-    rw [senders]; exact List.forall₂_same.mpr fun g mem => vetted.sender inS mem
+  refine ⟨?_, ?_⟩
   · unfold Rings receiversOf
-    rw [rings]; exact fun r mem => ⟨vetted.receiver inS mem, s₀, inS, r, mem, rfl⟩
+    rw [rings]; exact fun r mem => ⟨valid s₀ inS r mem, s₀, inS, r, mem, rfl⟩
   · rw [tcp]; exact heard bound s₀ inS
 
 /-- **In every state of a run with Swift, each host is in a good state.** -/
 theorem healthy {im : image.SimulationImage} {mode : scalar.ObservationMode} {c : Containers HeapT M A}
-    {d : Driver A Rust Y} (bound : Start.Bound im) (vetted : Vetted im) (own : r.net = im)
+    {d : Driver A Rust Y} (bound : Start.Bound im) (valid : ∀ s ∈ im.host_states.val, ∀ r ∈ (receiversOf s).swift, RingInv r) (own : r.net = im)
     (hpcc : r.HPCC = false) (fits : r.fits = Edges.Fits r.net)
     {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust}
     {y : Y} {log : List (Visit HeapT M Rust)} {frames : List (Frame Rows)} (start : Start.Starts im mode x)
@@ -126,21 +51,21 @@ theorem healthy {im : image.SimulationImage} {mode : scalar.ObservationMode} {c 
         have := (List.forall₂_iff_get.mp start.hosts).2 slot inside' inside
         simp only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp host).2] at this
         exact ⟨_, List.getElem?_eq_getElem inside', this⟩
-      have same : (before.localState ⟨id, .host, slot⟩).privateState.rest.state.generators = s₀.generators ∧
-          (before.localState ⟨id, .host, slot⟩).privateState.rest.state.swift_receivers = s₀.swift_receivers ∧
+      have same : (before.localState ⟨id, .host, slot⟩).privateState.rest.state.swift_receivers = s₀.swift_receivers ∧
           (before.localState ⟨id, .host, slot⟩).privateState.rest.state.tcp_receivers = s₀.tcp_receivers := by
-        rw [state, copy.1]; exact ⟨rfl, rfl, rfl⟩
-      exact Healthy.start bound vetted first same.1 same.2.1 same.2.2
+        rw [state, copy.1]; exact ⟨rfl, rfl⟩
+      exact Healthy.start bound valid (List.mem_of_getElem? first) same.1 same.2
   · intro f mem old
-    obtain ⟨member, h, a, mark, seq, rows, req, parent, _, called, _⟩ := run.loop.called f mem
+    obtain ⟨member, h, a, mark, seq, rows, req, parent, branch, called, _⟩ := run.loop.called f mem
     obtain ⟨x, s, sync, pending, eq⟩ := run.shown f mem
     obtain ⟨⟨id, role, slot⟩, e, input, res⟩ := f
-    simp only at member parent called pending eq
+    simp only at member parent branch called pending eq
     subst parent
     cases role with
     | switch => trivial
     | host =>
       subst eq
-      exact Healthy.step hpcc (occurs sync member) (fun kind => told fits sync pending (.inl (by simp only [wire, kind]; rfl))) (swift_call hpcc called) old
+      have call := swift_call hpcc branch called
+      exact ⟨swift_rings call old.1, swift_listens (occurs sync member) (fun kind => told fits sync pending (.inl (by simp only [wire, kind]; rfl))) call old.2⟩
 
 end DispatchProof.OnSpec

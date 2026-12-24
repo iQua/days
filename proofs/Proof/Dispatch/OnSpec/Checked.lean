@@ -15,7 +15,8 @@ open HostArm (Staffed)
     for each field what the shipped code checks, and what only the compiler guarantees. -/
 structure Checked (im : image.SimulationImage) : Prop extends HostsStart im where
   hpcc : scalar.image_has_hpcc im = ok true → HpccChecked im
-  vetted : Vetted im
+  /-- Each Swift receiver starts in a valid state (`Vetted.rings`). -/
+  rings : ∀ s ∈ im.host_states.val, ∀ r ∈ (HostArm.receiversOf s).swift, SwiftProof.RingInv r
 
 /-- `Startable` for an image without stages. -/
 theorem Startable.flat {im : image.SimulationImage} (none' : ∀ s ∈ im.host_states.val, ∀ o ∈ s.stages.val, o = none) : Startable im := by

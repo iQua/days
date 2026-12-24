@@ -91,6 +91,22 @@ theorem host_hears {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq :
   · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, starts, rfl, _⟩ := does
     exact .inl (by rw [eq]; rfl)
 
+/-- **Each call keeps the receivers of TCP.** -/
+theorem host_listens {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq : U64}
+    {rows : List Recorded} {req : Option scalar.SupersededTimer} {res : TransitionResult Rows .host}
+    (now : OccursAt r.net slot input.privateState.rest) (told : a.kind = .RemoteArrival → Told r.net r.values.content a)
+    (call : bodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res)
+    (old : Listens r.net input.privateState.rest.state.tcp_receivers) : Listens r.net res.nextState.privateState.rest.state.tcp_receivers := by
+  rcases host_hears call with kept | ⟨kind, _, _, _, _, _, _, takes, wrote⟩
+  · rw [kept]; exact old
+  · obtain ⟨_, _, _, _, position, r0, r', _, n, ⟨named, transfer⟩, at', writes, reception, _⟩ :=
+      takes.refines (Listens.ready now (told kind) old)
+    rw [wrote, writes]
+    intro r1 mem
+    rcases List.mem_or_eq_of_mem_set (by simpa using mem) with mem | rfl
+    · exact old r1 mem
+    · exact ⟨n, by rw [reception.1, named]; exact transfer, reception.2.2.2.1⟩
+
 /-- The first host states of a run hold the receivers of the image. -/
 theorem heard {im : image.SimulationImage} (checked : Start.Bound im) : ∀ s ∈ im.host_states.val, Listens im s.tcp_receivers := by
   intro s inS r inR
@@ -134,17 +150,7 @@ theorem listens {im : image.SimulationImage} {mode : scalar.ObservationMode} {c 
     | switch => trivial
     | host =>
       have now : OccursAt r.net slot input.privateState.rest := by subst eq; exact occurs sync member
-      change Listens r.net res.nextState.privateState.rest.state.tcp_receivers
-      rcases host_hears called with kept | ⟨kind, _, _, _, _, _, _, takes, wrote⟩
-      · rw [kept]; exact old
-      · have heard := told fits sync pending (.inl (by simp only [wire, kind]; rfl))
-        obtain ⟨_, _, _, _, position, r0, r', _, n, ⟨named, transfer⟩, at', writes, reception, _⟩ :=
-          takes.refines (Listens.ready now heard old)
-        rw [wrote, writes]
-        intro r1 mem
-        rcases List.mem_or_eq_of_mem_set (by simpa using mem) with mem | rfl
-        · exact old r1 mem
-        · exact ⟨n, by rw [reception.1, named]; exact transfer, reception.2.2.2.1⟩
+      exact host_listens now (fun kind => told fits sync pending (.inl (by simp only [wire, kind]; rfl))) called old
 
 /-- **Each TCP segment of a run is a step of the specification.** -/
 theorem tcp_segment {seq : Nat} {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} {res : TransitionResult Rows .host}

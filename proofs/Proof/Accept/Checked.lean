@@ -35,6 +35,7 @@ theorem Attended.sound (a : Attended im) : OnSpec.ReceiversFit im := by
 theorem Accepted.checked (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.Checked im :=
   { a with
     senders := senders_of a.bound a.carded a.rested a.asked
+    rings := a.vetted.rings fun s ms g mg q kind => by have := a.asked s ms g mg; simp only [kind] at this; exact this.1
     receivers := a.received.sound, silent := a.staging.notices, numbered := a.apart, stages := a.startable }
 
 end DispatchProof.Accept
