@@ -23,11 +23,11 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 /-! ## One arm from one handler theorem -/
 
 /-- The two timers of a pair, and their handlers. -/
-def Timed (h : model.TransitionHandler) (k : event.EventKind) : Prop :=
+def PairTimer (h : model.TransitionHandler) (k : event.EventKind) : Prop :=
   h = .HostPacingTimer ∧ k = .PacingTimer ∨ h = .HostRetransmissionTimeout ∧ k = .RetransmissionTimeout
 
 /-- **The arm of a timer**, from the handler's row theorem. -/
-theorem timer_arm {h : model.TransitionHandler} {timer : event.EventKind} (timed : Timed h timer) {image : SimulationImage (family (Role Kept))} {A Y : Type} {d : Driver A Rust Y}
+theorem timer_arm {h : model.TransitionHandler} {timer : event.EventKind} (timed : PairTimer h timer) {image : SimulationImage (family (Role Kept))} {A Y : Type} {d : Driver A Rust Y}
     {flowOf : Raw → Nat} {qp : Qp}
     {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
     {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)}
@@ -52,7 +52,7 @@ theorem timer_arm {h : model.TransitionHandler} {timer : event.EventKind} (timed
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (Alarms image (Renews flowOf qp)) fix.marks h := by
   refine ⟨Alarms.protocol ids oracle, ?_⟩
-  intro x shown before n slotOf a old children slot this sync wf live mem owner role call read ran
+  intro x shown before n arm a old children slot this sync wf live mem owner role call read ran
   subst this
   have there := sync.valid.2.2.2.2.2.2.2.2.2
   have stays := fun {seq rows req r} => run.next (seq := seq) (rows := rows) (req := req) (r := r) there
@@ -60,7 +60,7 @@ theorem timer_arm {h : model.TransitionHandler} {timer : event.EventKind} (timed
   have quiet : ∀ e : Raw, e.kind = .PacingTimer ∨ e.kind = .RetransmissionTimeout ∨ e.kind = .TxReady → fix.marks e = false := by
     rintro e (kind | kind | kind) <;> exact run.quiet e (by simp [kind]) (by simp [kind]) (by simp [kind])
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
-  have shape : handler h = (.host, kind timer) := by rcases timed with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> rfl
+  have shape : handler arm = (.host, kind timer) := by rcases timed with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> rfl
   rw [shape] at role
   have kindN : (descriptor n).kind = .host := (Prod.mk.inj role).1.symm
   have kindA : a.kind = timer := by

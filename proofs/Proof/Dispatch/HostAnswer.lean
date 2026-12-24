@@ -149,9 +149,9 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
   let result := answered image (n := mid) a (marks a) seq.val (before.localState mid).privateState R.busy
     ((before.localState mid).marked) plan timer
   have after : result.nextState =
-      seated (before.localState mid) ((hostStorage sentBits).table y) a (marks a) R N plan.join := by
+      hostAfter (before.localState mid) ((hostStorage sentBits).table y) a (marks a) R N plan.join := by
     have cursor : N.cursor = seq.val + plan.ops.length := by rw [E.same]
-    simp only [result, answered, queued, seated, waiting, wake, rest, cursor]
+    simp only [result, answered, queued, hostAfter, waiting, wake, rest, cursor]
   have phases : ∀ row ∈ rows, row.event.key.phase.val = eventPhase (kind row.event.kind) := by
     intro row inside
     have there : row.wire ∈ emits a seq.val plan.ops := wires ▸ List.mem_map_of_mem inside

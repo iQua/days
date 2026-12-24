@@ -55,6 +55,14 @@ variable {c : scalar.host.pair.Context} {g g' : image.FlowGeneratorState} {r r' 
 /-- The same call without a trace. -/
 def muted (c : scalar.host.pair.Context) : scalar.host.pair.Context := { c with full := false, node_count := 0#u64 }
 
+/-- Without a view of the sender before the step there is no record. -/
+private theorem no_record {key : event.EventKey} {node : event.NodeId} {flow : event.FlowId} {kind : roce.RoceSenderKind}
+    {class' : U8} {ends : Option U64} {input : Option image.RoceAckHeader} {emitted : Option roce.RoceEmission} :
+    scalar.roce_sender_record key node flow kind class' r ends input emitted none g = ok none := by
+  unfold scalar.roce_sender_record
+  simp [core.option.Option.Insts.CoreOpsTry_traitTry.branch,
+    core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual]
+
 private theorem go_back_n_quiet (run : scalar.host.pair.go_back_n_tick c g r rows = ok (.Ok tick, g', r', rows')) :
     g'.flow = g.flow ∧ scalar.host.pair.go_back_n_tick (muted c) g r ⟨none, none⟩ = ok (.Ok tick, g', r', ⟨none, none⟩) := by
   unfold scalar.host.pair.go_back_n_tick at run ⊢
@@ -76,7 +84,7 @@ private theorem go_back_n_quiet (run : scalar.host.pair.go_back_n_tick c g r row
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run ⊢
   obtain ⟨o1, _, run⟩ := bound run
   cases same run
-  exact ⟨(settled_flow settle).trans rfl, by simp [scalar.roce_sender_record]⟩
+  exact ⟨(settled_flow settle).trans rfl, by rw [no_record, bind_ok]⟩
 
 private theorem selective_quiet {s : roce_selective.RoceSelectiveSenderState}
     (run : scalar.host.pair.selective_tick c g r s rows = ok (.Ok tick, g', r', rows')) :
@@ -135,7 +143,7 @@ private theorem expected_quiet {armed : Bool} {token : event.PayloadId}
   | true =>
     simp only [ite_true] at run ⊢
     split at run
-    · next due => exact ⟨rfl, if_pos due⟩
+    · next due => exact ⟨trivial, if_pos due⟩
     · obtain ⟨_, _, run⟩ := bound run
       cases same run
 
@@ -165,13 +173,13 @@ theorem tick_quiet {sel sel' : Option roce_selective.HostSelectiveRoceState}
       dsimp only [uncurry] at run
       cases same run
       obtain ⟨kept, ran⟩ := go_back_n_quiet ran
-      exact ⟨kept, by simp [armed], _, by rw [ran]; rfl⟩
+      exact ⟨kept, by simp [armed], _, by dsimp only; rw [ran, bind_ok]; rfl⟩
     | some s =>
       obtain ⟨⟨r1, g1, q1, rows1⟩, ran, run⟩ := bound run
       dsimp only [uncurry] at run
       cases same run
       obtain ⟨kept, ran⟩ := selective_quiet ran
-      exact ⟨kept, by simp [armed], _, by rw [ran]; rfl⟩
+      exact ⟨kept, by simp [armed], _, by dsimp only; rw [ran, bind_ok]; rfl⟩
   case Swift q =>
     obtain ⟨o, due, run⟩ := bound run
     cases o with
@@ -286,7 +294,7 @@ theorem pair_tick_rung {flowOf : Raw → Nat} {x y : Rust} {node : image.NodeDes
       | Ok _ =>
       simp only [bind_ok, uncurry] at run
       obtain ⟨z, publish, ask⟩ := bound run
-      exact ⟨pfc, cursor, middle, z, by rw [← c_class]; simpa using seat, sent, publish, ask⟩
+      exact ⟨pfc, cursor, middle, z, by rw [← c_class, ite_eq_right (by simp)]; exact seat, sent, publish, ask⟩
     | false =>
       simp only [Bool.false_eq_true, ite_false] at run
       obtain ⟨⟨r4, cursor, middle⟩, sent, run⟩ := bound run
