@@ -8,7 +8,7 @@ use predicates::str::{contains, starts_with};
 
 const MECHANISMS: &str = "days_mechanisms_check";
 const ROCE: &str = "days_roce_check";
-const PFC: &str = "roce_pending_timeout_twin.pfc.csv";
+const PFC: &str = "fifo_propagated_handoff_accept.pfc.csv";
 
 fn checker(binary: &str) -> Command {
     Command::new(
@@ -262,7 +262,10 @@ fn transport_and_companion_schemas() {
     );
     check(
         ROCE,
-        &["receiver", "roce_pending_timeout_twin.receiver.csv"],
+        &[
+            "receiver",
+            "roce_trace_witness_executor_accept.receiver.csv",
+        ],
         &[],
     );
     let sender = "roce_trace_nocc_lossy_executor_accept.sender.csv";

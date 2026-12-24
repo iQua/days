@@ -34,22 +34,38 @@ fn trace(stem: &str, edits: &[(&str, &str, &str)], accepted: bool) {
     );
 }
 
-const TWIN: &str = "roce_pending_timeout_twin";
+/// The run of `tests/roce_witness.toml`: one pair, two packets, one timeout.
+const WITNESS: &str = "roce_trace_witness_executor_accept";
 
 #[test]
 #[ignore = "requires lake build days_roce_check"]
 fn receiver_event_bounds_pending_timers_even_without_an_explicit_stop() {
-    trace(TWIN, &[], true);
-    // Only the original tick remains. By the receiver event at 3200 the RTO at 2500 was due.
-    let sender =
-        include_str!("../lean/fixtures/days/protocols/roce_pending_timeout_twin.sender.csv");
-    let dcqcn = include_str!("../lean/fixtures/days/protocols/roce_pending_timeout_twin.dcqcn.csv");
+    trace(WITNESS, &[], true);
+    // Only the first tick and the first frame remain. When the receiver gets this frame at 32000,
+    // the timeout at 30000 was due.
+    let sender = include_str!(
+        "../lean/fixtures/days/protocols/roce_trace_witness_executor_accept.sender.csv"
+    );
+    let receiver = include_str!(
+        "../lean/fixtures/days/protocols/roce_trace_witness_executor_accept.receiver.csv"
+    );
+    let dcqcn = include_str!(
+        "../lean/fixtures/days/protocols/roce_trace_witness_executor_accept.dcqcn.csv"
+    );
     trace(
-        TWIN,
+        WITNESS,
         &[
-            ("sender", &sender[sender.find("2500,1,1,1,").unwrap()..], ""),
+            (
+                "sender",
+                &sender[sender.find("30000,1,0,2,").unwrap()..],
+                "",
+            ),
+            (
+                "receiver",
+                &receiver[receiver.find("62000,").unwrap()..],
+                "",
+            ),
             ("dcqcn", dcqcn.split_once('\n').unwrap().1, ""),
-            ("receiver", "1000,3000,1,", "1000,1000,0,"),
         ],
         false,
     );
@@ -58,14 +74,10 @@ fn receiver_event_bounds_pending_timers_even_without_an_explicit_stop() {
 #[test]
 #[ignore = "requires lake build days_roce_check"]
 fn data_requires_positive_transit_time_and_a_representable_echo_size() {
-    trace(TWIN, &[("receiver", "3200,0,", "3000,0,")], false);
+    trace(WITNESS, &[("receiver", "32000,0,", "0,0,")], false);
     trace(
-        TWIN,
-        &[(
-            "sender",
-            ",0,0,0,1000,1000,1000,1000,1500,",
-            ",0,0,0,4294967296,1000,1000,1000,1500,",
-        )],
+        WITNESS,
+        &[("sender", ",3,1000,1500,", ",3,4294967296,1500,")],
         false,
     );
 }
@@ -77,7 +89,7 @@ fn inbound_stage_credit_must_have_the_receivers_dispatch_key() {
     trace(mixed, &[], true);
     trace(
         mixed,
-        &[("collective", "39000,0,12,2,", "39000,0,12,77,")],
+        &[("collective", "32000,0,12,2,", "32000,0,12,77,")],
         false,
     );
 }
