@@ -70,7 +70,7 @@ theorem ConstantsAll.size (check : ConstantsAll net) (one : OneSender net) (now 
   rcases told with ⟨⟨q, inQ, facts⟩, _⟩ | fits
   · rw [← show q.size_bytes = packet.size_bytes from congrArg Facts.size facts]
     exact full_size (check.whole q inQ s₀ inS i g₀ at₀ free c₀ old (own.trans (congrArg Facts.flow facts).symm)) ((congrArg Facts.kind facts).trans data)
-  · have sends := fits.2
+  · have sends := fits.2.2
     simp only [factsOf, data] at sends
     obtain ⟨s₁, inS₁, g₁, inG₁, flow₁, _, _, whole⟩ := sends
     obtain rfl := one.single s₁ inS₁ g₁ inG₁ s₀ inS g₀ (List.mem_of_getElem? at₀) (flow₁.trans own.symm)

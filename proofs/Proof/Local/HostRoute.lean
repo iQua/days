@@ -241,7 +241,7 @@ theorem feedback_owned {echo y c} (host : n.kind = .Host) (dense : Dense g.image
 theorem feedback_of {k : image.PacketKind} (run : image.PacketKind.Insts.CoreCmpPartialEqPacketKind.eq k .Feedback = ok true) : k = .Feedback := by
   cases k <;> simp [image.PacketKind.Insts.CoreCmpPartialEqPacketKind.eq] at run ⊢
 
-@[agree] theorem plainly_agree {flow} (T : Twin n A o g l) (mine : A p.id.val) (here : packets l p.id.val ≠ none) (out : p.id.val ∉ waiting l)
+@[agree] theorem plainly_agree {flow} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (here : packets l p.id.val ≠ none) (out : p.id.val ∉ waiting l)
     (on : S = o.1.spray.isSome) (start : n.id = flow.source → S = false ∨ owns o.1.image n p.flow = true) :
     Agree (Step fun _ _ x y => Alongside n A o x y) (plainly S g n parent flow p children) (plainly S l n parent flow p children) := by
   unfold plainly

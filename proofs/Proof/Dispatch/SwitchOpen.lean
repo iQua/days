@@ -47,7 +47,7 @@ structure Switching (r : Setting HeapT M A Y) : Prop where
   sprayed : r.net.spray.isSome = r.SPRAY
   ported : r.good = Ported r.HPCC r.image r.net
   /-- A control frame of a switch is an admitted packet. -/
-  frames : ∀ flow h, r.fits ⟨64#u64, flow, .pfc h, none⟩
+  frames : ∀ flow h, r.fits ⟨64#u64, flow, .pfc h, none, false⟩
 
 /-- **The facts about control frames** follow from the accepted tables. -/
 theorem Switching.controls (o : Switching r) (given : Accepted r) {t : Tables r.d r.image} (mapped : Mapped r t) :

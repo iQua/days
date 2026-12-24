@@ -385,7 +385,7 @@ theorem hpcc_data
     have mem : r' ∈ (receiversOf s₁).roce := by
       simp only [receiversOf, s₁, Option.map_some, Option.getD_some, Slice.set_val_eq]
       exact List.mem_of_getElem? (List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1)
-    refine hears.answer_fits sized run there T.host stored (by rw [data]; rfl) kind' flow ?_ fun k is =>
+    refine hears.answer_fits sized run there T.host stored (by rw [data]; rfl) kind' flow (fun is => nomatch (undated (Edges.hpcc_reply data receive answer)).symm.trans is) ?_ fun k is =>
       ⟨separate, r', mem, flow'.trans (called.trans flow.symm), ?_⟩
     · rw [show (reply.flow, reply.size_bytes) = (r'.flow, r'.ack_size_bytes) from Prod.ext
         (flow.trans (called.symm.trans flow'.symm)) ((Sizes.hpcc_answer receive answer).trans size'.symm)]

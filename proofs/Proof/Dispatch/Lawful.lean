@@ -22,6 +22,12 @@ def carried (image : SimulationImage S) (kind : EventKind) (children : List Even
   (children.filter fun c => c.kind = kind ∧
     (image.packetIdentity c.payload).kind.deliveryLane = some .service).map Event.payload
 
+theorem carried_none {image : SimulationImage S} {kind : EventKind} {children : List Event}
+    (none : ∀ c ∈ children, c.kind = kind → (image.packetIdentity c.payload).kind.deliveryLane ≠ some .service) :
+    carried image kind children = [] := by
+  simp only [carried, List.map_eq_nil_iff, List.filter_eq_nil_iff, decide_eq_true_eq]
+  exact fun c mem ⟨is, lane⟩ => none c mem is lane
+
 /-- **How a call may start service.** A ready token finds the port free. The packet
     that the discipline names goes into service, or none, and the completion and
     the arrival of this call carry it. It stays there until its own completion: no
@@ -35,6 +41,8 @@ structure Starts (image : SimulationImage S) (choice : Choice S) (n : NodeDescri
   done : a.kind = .TxComplete → a.payload.val ∈ input.committedService ∧
     r.nextState.committedService = input.committedService.erase a.payload.val
   other : a.kind ≠ .TxReady → a.kind ≠ .TxComplete → r.nextState.committedService = input.committedService
+  /-- No other event sends a packet of the service lane over a link. -/
+  quiet : a.kind ≠ .TxReady → carried image .remoteArrival r.children = []
 
 /-- **What each body owes for F1 to F5.** -/
 structure Lawful (image : SimulationImage S) (choice : Choice S) (body : Body S) : Prop where
@@ -66,7 +74,7 @@ theorem Model.Serves.starts {image : SimulationImage (family R)} {port : Port R}
     {r : TransitionResult (family R) n.kind} (same : choice n = port.choice n)
     (call : Serves image port h n a mark input seq rows req r) : Starts image choice n a input r := by
   obtain ⟨p, q, marks, _, _, kindA, _, _, _, rfl, _, _, _, call⟩ := call
-  refine ⟨fun _ => ⟨rfl, ?_⟩, fun done => absurd (kindA.symm.trans done) (by simp), fun other => absurd kindA other⟩
+  refine ⟨fun _ => ⟨rfl, ?_⟩, fun done => absurd (kindA.symm.trans done) (by simp), fun other => absurd kindA other, fun other => absurd kindA other⟩
   rw [same]
   split at call
   · rename_i none
@@ -90,7 +98,8 @@ theorem Model.Completes.starts {image : SimulationImage (family R)} {disc : Disc
     {r : TransitionResult (family R) n.kind} (call : Completes image disc h n a mark input seq rows req r) :
     Starts image choice n a input r := by
   obtain ⟨p, q, marks, next, reserve, _, _, done, _, _, _, rfl, _, _, _, _, _, _, rfl⟩ := call
-  exact ⟨fun ready => absurd (done.symm.trans ready) (by simp), fun _ => by simp [Egress.finishFrame], fun _ other => absurd done other⟩
+  exact ⟨fun ready => absurd (done.symm.trans ready) (by simp), fun _ => by simp [Egress.finishFrame], fun _ other => absurd done other,
+    fun _ => by cases reserve <;> simp [carried, Egress.finishFrame, Host.wake, Recorded.wire, wire, kind]⟩
 
 theorem Model.Completes.lawful {image : SimulationImage (family R)} {disc : Discipline R} {choice : Choice (family R)}
     (oracle : DescriptorOracleWellFormed image) (machine : MachineState (family R)) :

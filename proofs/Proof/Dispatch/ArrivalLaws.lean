@@ -38,8 +38,13 @@ theorem Model.Answers.lawful {R : NodeKind → Type} {image : SimulationImage (f
   starts := by
     rintro h n a mark input seq rows req r ⟨⟨_, _, _, _, _, _, _, _, call⟩, _⟩
     refine ⟨fun h => absurd (call.remote.symm.trans h) (by simp),
-      fun h => absurd (call.remote.symm.trans h) (by simp), fun _ _ => ?_⟩
-    rw [call.result, call.read]; rfl
+      fun h => absurd (call.remote.symm.trans h) (by simp), fun _ _ => ?_, fun _ => carried_none fun c mem is => ?_⟩
+    · rw [call.result, call.read]; rfl
+    · rw [call.result] at mem
+      replace mem : c ∈ emits a seq.val _ := mem
+      rw [← call.wires] at mem
+      obtain ⟨row, inside, rfl⟩ := List.mem_map.mp mem
+      exact call.joins.lane row inside is
 
 namespace HostArm
 

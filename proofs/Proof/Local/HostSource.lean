@@ -16,16 +16,16 @@ open StoreProof (specOf storeView)
 variable {n : Node} {A : Owned} {o : State × State} {g l : State} {S : Bool} {parent : event.Event} {children : alloc.vec.Vec event.Event}
 
 /-- Both engines give a waiting source packet its source time. -/
-theorem dated_cell {owned w : Prop} {a₀ b₀ : Option Entry} {x y : Entry} {t} (H : Held w (some x) (some y)) (M : Moved owned a₀ b₀ (some x) (some y)) (mine : owned) :
+theorem dated_cell {owned st en w : Prop} {a₀ b₀ : Option Entry} {x y : Entry} {t} (H : Held w (some x) (some y)) (M : Moved owned st en a₀ b₀ (some x) (some y)) (mine : owned) :
     let z := { x with sourceTime := t }
-    Held w (some z) (some { y with sourceTime := t }) ∧ Moved owned a₀ b₀ (some z) (some { y with sourceTime := t }) ∧
+    Held w (some z) (some { y with sourceTime := t }) ∧ Moved owned st en a₀ b₀ (some z) (some { y with sourceTime := t }) ∧
       Held True (some z) (some { y with sourceTime := t }) := by
   have idle := M.idle mine y rfl
   obtain ⟨_, e, C⟩ := H.copy y rfl
   cases e
   have all : Held True (some { x with sourceTime := t }) (some { y with sourceTime := t }) :=
     ⟨fun _ h => by cases h; exact ⟨_, rfl, C.near, C.fewer, C.exact⟩, fun _ => ⟨_, _, rfl, rfl, idle, rfl⟩⟩
-  refine ⟨⟨all.copy, fun _ => all.waits trivial⟩, ⟨M.count, fun h => (h mine).elim, fun h x₀ e => (M.mine h x₀ e).imp id ?_, fun _ _ h => by cases h; exact idle, fun h => (h mine).elim⟩, all⟩
+  refine ⟨⟨all.copy, fun _ => all.waits trivial⟩, ⟨M.count, fun h => (h mine).elim, fun h x₀ e => (M.mine h x₀ e).imp id ?_, fun _ _ h => by cases h; exact idle, fun h => (h mine).elim, fun h => (h mine).elim, fun h => (h mine).elim⟩, all⟩
   rintro ⟨_, h, near⟩; cases h; exact ⟨_, rfl, near⟩
 
 /-- A packet with a new source time waits at the host, if nobody transmits it. -/
@@ -38,7 +38,14 @@ theorem dated_twin {ps ps' : Packets} {e f : Entry} {p : event.PayloadId} {t} (T
   have M := T.moved p.val
   rw [hereG, hereL] at H M
   have cell := dated_cell (t := t) H M mine
-  refine ⟨T.restore' inv inv' (fun q H M => ?_) (fun q z h => .inl ?_) (fun q h => ?_) (fun q h => ?_), ?_⟩
+  refine ⟨T.restore' inv inv' (fun q H M => ?_) (fun q z h => .inl ?_) (fun q _ idle => .inr ?_) (fun q h => ?_) (fun q h => ?_), ?_⟩
+  rotate_left 2
+  · rw [y]
+    unfold StoreSpec.Map.put
+    by_cases h : q = p.val
+    · subst h; obtain ⟨_, eq, none'⟩ := idle; cases hereL.symm.trans eq; exact ⟨_, ite_eq_left rfl, none'⟩
+    · simpa [h] using show ∃ y, packets l q = some y ∧ y.resident.transmitters = 0 from idle
+  rotate_right 2
   · rw [x, y]
     unfold StoreSpec.Map.put
     by_cases h : q = p.val
@@ -47,8 +54,8 @@ theorem dated_twin {ps ps' : Packets} {e f : Entry} {p : event.PayloadId} {t} (T
   · rw [y] at h
     unfold StoreSpec.Map.put at h
     by_cases e : q = p.val
-    · subst e; simp only [ite_true, Option.some.injEq] at h; exact ⟨f, f.descriptor.ecn_marked, hereL, h ▸ rfl⟩
-    · simp only [e, ite_false] at h; exact ⟨z, z.descriptor.ecn_marked, h, rfl⟩
+    · subst e; simp only [ite_true, Option.some.injEq] at h; exact ⟨f, hereL, h ▸ rfl⟩
+    · simp only [e, ite_false] at h; exact ⟨z, h, rfl⟩
   · rw [x] at h
     unfold StoreSpec.Map.put at h
     by_cases e : q = p.val
@@ -176,7 +183,7 @@ local notation "ledger" => alloc.collections.btree.map.BTreeMapFlowIdBTreeMapU64
   walk
 
 @[agree] theorem queue_source_agree {packet : Packet} {time} (T : Twin n A o g l) (new : New g.packets l.packets packet.id) :
-    Agree (Step fun _ _ x y => Twin n A o x y)
+    Agree (Step fun _ _ x y => Twin n A o x y ∧ New x.packets y.packets packet.id)
       (scalar.host.TransitionState.enqueue_source_packet g n packet time) (scalar.host.TransitionState.enqueue_source_packet l n packet time) := by
   unfold scalar.host.TransitionState.enqueue_source_packet
   walk
