@@ -874,6 +874,13 @@ structure Facts where
   kind : PacketKind
   /-- The number of bytes to which this packet moves its receiver or its sender. -/
   edge : Option Nat
+  /-- Whether it is a packet of Swift. -/
+  dated : Bool
+
+/-- A packet of Swift. It carries the time of its departure. -/
+def dated : RustTime.image.PacketKind → Bool
+  | .SwiftData _ | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ => true
+  | _ => false
 
 /-- The end of the bytes that a TCP, RoCE or HPCC packet carries, or that a RoCE or HPCC
     answer acknowledges. Swift and TCP check their acknowledgments themselves. -/
@@ -885,12 +892,18 @@ def edgeOf (packet : RustTime.image.PacketDescriptor) : Option Nat :=
   | .RoceAck h | .RoceNack h | .HpccAck h | .HpccNack h => some h.acknowledgment.val
   | _ => none
 
+/-- A packet with such an end is none of Swift. -/
+theorem undated {packet : RustTime.image.PacketDescriptor} {n : Nat} (ends : edgeOf packet = some n) : dated packet.kind = false := by
+  unfold edgeOf at ends
+  unfold dated
+  split at ends <;> simp_all
+
 /-- Whether the packet goes over links. PFC frames, credit returns and stage
     notifications have lanes of their own, and a timer token stays at its LP. -/
 def Facts.travels (t : Facts) : Prop := t.kind.deliveryLane = some .service
 
 def factsOf (packet : RustTime.image.PacketDescriptor) : Facts :=
-  ⟨packet.size_bytes, packet.flow, kindOf packet.kind, edgeOf packet⟩
+  ⟨packet.size_bytes, packet.flow, kindOf packet.kind, edgeOf packet, dated packet.kind⟩
 
 /-- The path of a stored packet, `some none` if it needs none. A packet of a
     sprayed flow has no choice until it is injected. -/
@@ -999,8 +1012,9 @@ structure Alike (d d' : RustTime.image.PacketDescriptor) : Prop where
   flow : d.flow = d'.flow
   kind : kindOf d.kind = kindOf d'.kind
   edge : edgeOf d = edgeOf d'
+  dated : dated d.kind = dated d'.kind
 
-theorem Alike.refl (d : RustTime.image.PacketDescriptor) : Alike d d := ⟨rfl, rfl, rfl, rfl, rfl⟩
+theorem Alike.refl (d : RustTime.image.PacketDescriptor) : Alike d d := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem Alike.data {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d') :
     RustTime.image.PacketKind.is_data d.kind = RustTime.image.PacketKind.is_data d'.kind := by
@@ -1011,7 +1025,7 @@ theorem Alike.forward {d d' : RustTime.image.PacketDescriptor} (alike : Alike d 
   unfold HostArm.forward; rw [alike.data]
 
 theorem Alike.facts {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d') : factsOf d = factsOf d' := by
-  unfold factsOf; rw [alike.size, alike.flow, alike.kind, alike.edge]
+  unfold factsOf; rw [alike.size, alike.flow, alike.kind, alike.edge, alike.dated]
 
 theorem Alike.path {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d') (z : Rust) :
     scalar.TransitionState.spray_decoded_data_path z d = scalar.TransitionState.spray_decoded_data_path z d' := by

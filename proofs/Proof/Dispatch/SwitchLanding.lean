@@ -457,7 +457,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       | some i =>
         rw [T.joins (by rw [where']; rfl)] at now
         obtain rfl := Option.some.inj now
-        exact ⟨e, stored, ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl, .inl⟩
+        exact ⟨e, stored, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, .inl⟩
       | none =>
         obtain ⟨t, step, now'⟩ := T.ends where'
         have ended := PacketEnd.ended (S := hostStorage fix.sent) (image := image) (before := before) (course := course)
@@ -593,7 +593,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
           have goes := (T.waits placed).1
           refine ⟨⟨_, by change (packets shown a.payload.val).map _ = _; rw [now]; rfl, goes⟩, ?_⟩
           change chosenPath SPRAY shown a.payload.val ≠ none
-          rw [chosen_kept T.net still.choosing T.paths T.store stored now ⟨rfl, rfl, rfl, rfl, rfl⟩]
+          rw [chosen_kept T.net still.choosing T.paths T.store stored now ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩]
           exact arrived trace _ live.1 (by change kind a.kind = _; rw [kindA]; rfl) e stored goes
         · exact .inl (by rw [inputEq]; exact waits)
       records := fun m declared' p => (T.records m p).imp_right fun ⟨ours, eq'⟩ =>

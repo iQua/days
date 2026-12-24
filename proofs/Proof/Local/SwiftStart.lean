@@ -17,10 +17,7 @@ open StoreProof (StoreInv payloadOf specOf storeView)
 
 variable {n : Node} {A : Owned} {o : State × State} {g l x y : State} {p : event.PayloadId} {now : U64}
 
-/-- The packets that carry the time of their departure. -/
-def dated : image.PacketKind → Bool
-  | .SwiftData _ | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ => true
-  | _ => false
+export DispatchProof.SwitchArm (dated)
 
 /-- The changes of the records when packet `d` with the id `p` leaves at time `now`. -/
 def departs (p : event.PayloadId) (now : U64) (d : Packet) : List Change := if dated d.kind then [.stamp p (stamped now d)] else []

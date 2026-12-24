@@ -1,4 +1,6 @@
 import Proof.Round.Passing
+import Proof.Dispatch.SwiftImage
+import Proof.Local.SwiftCall
 
 /-! # The packet that leaves a host has no other copy
 
@@ -34,6 +36,19 @@ def First (r : Setting HeapT M A Y) : Prop :=
 /-- A run with Swift has no sprayer. -/
 theorem first_of {m : Machine r} (o : SwiftOpen m t) : First r := fun declared host next => by
   rw [o.mapped.course] at next ⊢; exact o.relayed.first o.unsprayed declared host next
+
+/-- The state of a host of the image, in a state of the run. -/
+theorem now_at {net : image.SimulationImage} {x : State} (still : HostArm.Still net x) {slot : Nat} {h₀ : image.HostState}
+    (at' : net.host_states.val[slot]? = some h₀) : ∃ h, (HostArm.states x.hosts)[slot]? = some h ∧
+      h₀.generators.val.map HostArm.fixedOf = h.generators.val.map HostArm.fixedOf ∧ (HostArm.receiversOf h₀).fixed = (HostArm.receiversOf h).fixed := by
+  have gens := congrArg (·[slot]?) still.fixed
+  have replies := congrArg (·[slot]?) still.replies
+  simp only [HostArm.senders, HostArm.others, List.getElem?_map, List.getElem?_mapIdx, at', Option.map_some] at gens replies
+  cases here : (HostArm.states x.hosts)[slot]? with
+  | none => rw [here] at gens; cases gens
+  | some h =>
+  rw [here] at gens replies
+  exact ⟨h, rfl, (Option.some.inj gens).symm, (Option.some.inj replies).symm⟩
 
 section
 variable (E : Shipped r t SWIFT) (T : Taken r SWIFT s before b f) (member : n ∈ s.before.image.nodes.val) (owner : n.id = s.parent.target)
@@ -113,6 +128,54 @@ theorem Shipped.alone (first : First r) (host : n.kind = .Host) (due : s.parent.
     rw [h, List.head?_cons] at start
     rw [h, Option.some.inj start, List.idxOf_cons_self] at less
     exact Nat.not_lt_zero _ less
+
+/-- **A packet that leaves a host without Swift is not one of Swift.** `SwiftEnds` says that both ends of a flow of Swift have a state of Swift. -/
+theorem Shipped.plain (first : First r) (ended : HostArm.SwiftEnds r.net) (host : n.kind = .Host) (due : s.parent.kind = .TxReady) (without : Without n s.before)
+    {q : Nat} (leaves : Leaving s.children q) {e : StoreSpec.Entry image.PacketDescriptor} (stored : SwitchArm.packets s.before q = some e) :
+    dated e.descriptor.kind = false := by
+  obtain ⟨c, head, rfl⟩ := leaves
+  obtain ⟨_, start⟩ := E.leaving T member owner first host due head
+  by_contra swift
+  have swift : dated e.descriptor.kind = true := by simpa using swift
+  have during := during_of T.sync
+  have still := still_of T.sync
+  have now : r.facts.identity s.before c.payload.val = some (SwitchArm.factsOf e.descriptor) := by change (SwitchArm.packets s.before _).map _ = _; rw [stored]; rfl
+  have known : r.values.identity c.payload.val = some (SwitchArm.factsOf e.descriptor) :=
+    identified_iff.mpr ⟨during.known _ _ now, (during.fits _ _ now).imp And.left _root_.id⟩
+  -- Its flow has a state of Swift at both ends.
+  have swifted : Edges.Swifted r.net e.descriptor.flow := by
+    rcases during.fits _ _ now with ⟨_, ⟨q, mem, same⟩, _⟩ | fits
+    · exact .inr ⟨q, mem, congrArg SwitchArm.Facts.flow same, (congrArg SwitchArm.Facts.dated same).trans swift⟩
+    · exact ((E.shared.remoteArrival.sized _).1 fits).2.1 swift
+  obtain ⟨f, mem, flow, source, target⟩ := ended _ swifted
+  -- The host is one of the two.
+  have is := E.shared.listed.packet known
+  have origin := Wiring.origin E.shared.mapped.tabled E.shared.mapped.decoded (p := c.payload.val) (f := f) (by rwa [deref_val])
+    (by rw [is, flow]; rfl) (by rw [is]; change (HostArm.kindOf e.descriptor.kind).deliveryLane = _; cases kind : e.descriptor.kind <;> simp [kind, dated] at swift <;> rfl)
+  rw [← E.shared.mapped.course, start] at origin
+  have own := Option.some.inj origin
+  -- The state of this host in the image, and in this state of the run.
+  have declared := E.declared T.sync member
+  have named : ∀ {d : Node}, d ∈ r.net.nodes.val → d.id.val = n.id.val → d = n := fun inside same => descriptor_injective
+    (List.inj_on_of_nodup_map E.machine.ids (E.declared T.sync (by rwa [still.image])) declared same)
+  split at own
+  · obtain ⟨d, inside, id, _, s₀, first, g₀, mem₀, q, kind⟩ := source
+    obtain rfl := named inside ((congrArg UScalar.val id).trans own.symm)
+    obtain ⟨h, here, gens, _⟩ := now_at still first
+    obtain ⟨g, mem, same⟩ := List.mem_map.mp (gens ▸ List.mem_map_of_mem (f := HostArm.fixedOf) mem₀)
+    have none' := (without h here).2 g mem
+    have same := congrArg Prod.snd same
+    unfold HostArm.fixedOf at same
+    cases is : g.kind <;> simp only [is, kind, reduceCtorEq] at same
+    exact none' _ is
+  · obtain ⟨d, inside, id, _, s₀, first, some'⟩ := target
+    obtain rfl := named inside ((congrArg UScalar.val id).trans own.symm)
+    obtain ⟨h, here, _, replies⟩ := now_at still first
+    have none' := (without h here).1
+    have same := congrArg Prod.snd replies
+    unfold HostArm.Receivers.fixed at same
+    rw [show (HostArm.receiversOf h).swift = [] by simp [HostArm.receiversOf, none']] at same
+    exact some' (List.map_eq_nil_iff.mp same)
 
 end
 

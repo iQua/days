@@ -314,7 +314,7 @@ structure Controls (image : SimulationImage (family (Role H))) (net : RustTime.i
     (course : Course) (fits : SwitchArm.Facts → Prop) : Prop where
   count : net.nodes.val.length = image.nodes.length
   small : ∀ n ∈ image.nodes, n.id < image.nodes.length
-  fits : ∀ flow h, fits ⟨64#u64, flow, .pfc h, none⟩
+  fits : ∀ flow h, fits ⟨64#u64, flow, .pfc h, none, false⟩
   course : ∀ {p h egress l}, (image.packetIdentity p).kind = .pfc h → egress.val = h.controlledLink →
     linkOf net egress = some l → l.source.val ∈ course p
 
@@ -352,8 +352,11 @@ theorem sent_allowed {course : Course} {fits : SwitchArm.Facts → Prop} (contro
     revert kind
     unfold SwitchArm.edgeOf
     cases d.kind <;> simp [HostArm.kindOf]
+  have swift : SwitchArm.dated d.kind = false := by
+    revert kind
+    cases d.kind <;> simp [HostArm.kindOf, SwitchArm.dated]
   refine { kind := rfl, packet := named, plain := rfl, bit := bit, id := ?_
-           fits := by unfold SwitchArm.factsOf; rw [size, kind, edge]; exact controls.fits _ _
+           fits := by unfold SwitchArm.factsOf; rw [size, kind, edge, swift]; exact controls.fits _ _
            lane := (by rw [kind]; simp [PacketKind.deliveryLane])
            away := away, peer := peer, onward := fun known => ?_ }
   · rw [← named, value]; exact ⟨idOf_mod small, idOf_div small⟩
