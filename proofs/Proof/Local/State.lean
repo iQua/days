@@ -130,7 +130,7 @@ theorem swifts_stored {h : scalar.HostStore} {k : Usize} {s i back} (E : HostArm
       unfold Level; rw [now, F.stored]
       simpa using List.getElem?_set_self fits
     scales := fun host => by rw [swifts_stored E, swifts_stored F]; exact T.scales host
-    scaled := (swifts_stored E v j).trans T.scaled
+    tables := ⟨(congrArg Prod.snd (E.formed v j)).trans T.tables.1, (congrArg Prod.snd (F.formed v j)).trans T.tables.2⟩
     held := fun p => ⟨(T.held p).copy, fun h => by
       simp only [waiting, now, Option.elim_some, List.mem_map] at h
       obtain ⟨q, mem, rfl⟩ := h
