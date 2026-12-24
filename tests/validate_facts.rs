@@ -491,3 +491,43 @@ fn a_receiver_has_a_sender_of_its_transport() {
         ]
     );
 }
+
+/// The flow keeps its valid sender, and its hosts also get the tables of another transport.
+#[test]
+fn a_receiver_has_no_sender_of_another_transport() {
+    const TCP: &str = "tests/accept/Reno.toml";
+    const ROCE: &str = "tests/accept/GoBackN.toml";
+    let refused = |tables: &str, config: &str, copy: &dyn Fn(HostState, &mut HostState)| {
+        let mut edited = image(config);
+        (image(tables).host_states.into_iter())
+            .zip(&mut edited.host_states)
+            .for_each(|(tables, host)| copy(tables, host));
+        error(&edited)
+    };
+    assert_eq!(
+        [
+            refused(TCP, ROCE, &|tables, host| {
+                host.tcp_receivers = tables.tcp_receivers;
+            }),
+            refused("tests/dcqcn_image_witness.toml", TCP, &|tables, host| {
+                host.dcqcn_receivers = tables.dcqcn_receivers;
+            }),
+            refused(ROCE, TCP, &|tables, host| {
+                host.roce_receivers = tables.roce_receivers;
+            }),
+            refused("tests/accept/Selective.toml", TCP, &|tables, host| {
+                host.roce_selective = tables.roce_selective;
+            }),
+            refused("tests/swift_image_witness.toml", TCP, &|tables, host| {
+                host.swift_receivers = tables.swift_receivers;
+            }),
+        ],
+        [
+            "host node NodeId(1) owns TCP receiver state for flow FlowId(0), but the flow generator is not TCP",
+            "host node NodeId(1) owns DCQCN receiver state for flow FlowId(0), but the flow generator is not DCQCN",
+            "host node NodeId(1) owns RoCE receiver state for flow FlowId(0), but the flow generator is not a Go-Back-N RoCE queue pair",
+            "host node NodeId(0) owns selective RoCE sender state for flow FlowId(0), but the flow generator is not a RoCE queue pair",
+            "host node NodeId(1) owns Swift receiver state for flow FlowId(0), but the flow generator is not a Swift queue pair",
+        ]
+    );
+}
