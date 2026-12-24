@@ -22,8 +22,13 @@ ECN semantics. It specifies the startup boundary, strict comparison, fixed
 gain, every rounding point, loss precedence and the immediate ACK profile.
 [DctcpStep](DctcpStep.lean) connects the existing Q1 ramp to the single
 threshold and proves the shipped estimate, byte accounting, reduction and
-the representation check. `data_arrival` proves the reply on an arbitrary
-arrival, including a duplicate or gap. `dctcp_immediate` shows why neither
+the representation check. `dctcp_ece_window` states RFC 3168 §6.1.2 and
+`dctcp_on_ack_ece` states it for the shipped `on_ack`: outside loss
+recovery (phase not fast recovery, no recovery point pending) an ACK with
+ECE leaves `cwnd` at most at the larger of `cwnd` and one SMSS. So only a
+window below one SMSS can rise. Validation admits one in an imported
+image, and an SMSS above the first threshold of 65,535 bytes can make one.
+`data_arrival` proves the reply on an arbitrary arrival, including a duplicate or gap. `dctcp_immediate` shows why neither
 the previous CE value nor a pending delayed ACK needs storage. The
 descriptor bit is CE for data and ECE for a DCTCP ACK. `dctcp_ack_unmarked`
 uses Q1 to show that a pure ACK cannot acquire a queue mark. The AQM record
@@ -65,9 +70,9 @@ scheduler, capacity and device boundaries below still apply.
   `count_loop`, `count_closed` and the step lemmas.
 - Domain preservation (H4b, [Domain](Domain.lean)): `Control.Valid mss nxt`
   is validation's whole controller domain (the admitted windows, the
-  generator's MSS, and in fast recovery a recovery point within the sent
-  bytes). `Control.newAck_valid`, `dupAck_valid` (recovery point at most
-  `nxt`) and `timeout_valid` keep it. `initial_valid` and `dctcp_initial_valid`
+  generator's MSS, and in every phase a recovery point within the sent
+  bytes). `Control.newAck_valid`, and `dupAck_valid` and `timeout_valid` with
+  a new recovery point at most `nxt`, keep it. `initial_valid` and `dctcp_initial_valid`
   establish it. `new_ack_valid`, `dup_ack_valid` and `timeout_valid` state
   it for the shipped controller, so the refinement theorems apply to every
   event of a run.
@@ -122,11 +127,15 @@ scheduler, capacity and device boundaries below still apply.
 - [Dispatch](Dispatch.lean) proves the ACK step, including stale, clipped,
   duplicate and advancing ACKs, the update with the old flight and a
   positive sample, the recovery point, partial recovery, cancellation,
-  ledger trim and append of the Full record. `Host.effect` gives the
+  ledger trim and append of the Full record. `TcpHost.again` ([Host](Host.lean))
+  states which segment is sent again, and when. `Host.hole_asked`: below the
+  recovery point an ACK of new data asks for the segment at its number, in
+  every phase, so after a timeout too. `Host.effect` gives the
   exact stage-completion and plan decisions. [Expire](Expire.lean)
   selects the first matching active attempt and deadline in the table.
   A miss has no TCP effect. A hit clears the timer, uses the expired
-  timer's RTO for backoff and requests the gap at the cumulative ACK.
+  timer's RTO for backoff and requests the gap at the cumulative ACK, as
+  `TcpHost.again` says (`Host.LossResult.again`).
 - [Send](Send.lean) proves the ordered selection, preparation and ledger
   writes. The selected retry uses the stored length at the current gap.
   It precedes new data. The window rule permits one new segment in
@@ -266,7 +275,7 @@ rejects a trim inside a segment.
 
 ## Vacuity
 
-- `tests/tcp_witness.rs` (pinned `PASS 21 TCP transitions`): the first
+- `tests/tcp_witness.rs` (pinned `PASS 20 TCP transitions`): the first
   controller transition of each class from three real Scalar runs;
   `TcpWitness.applies` proves every state admitted, and `CheckTcp.lean`
   replays each row through the extracted controller.

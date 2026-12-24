@@ -8,7 +8,7 @@ inverted-denominator discrepancy). The unit is the shipped Swift protocol
 module ([swift.rs](../../../executor/src/swift.rs)) and its validator
 ([validate/swift.rs](../../../executor/src/validate/swift.rs)), extracted
 directly from `days-executor` through Charon and Aeneas with no external
-stubs. [Registration](group.toml) lists the 70 audited theorems.
+stubs. [Registration](group.toml) lists all audited results.
 
 ## What the caller supplies
 
@@ -102,6 +102,14 @@ stubs. [Registration](group.toml) lists the 70 audited theorems.
   consecutive-timeout `fcwnd` reset after `SWIFT_RETRANSMIT_LIMIT = 5`,
   PFC pause parking/resume, completion settlement, and `SenderInv`
   preservation).
+- **A NACK that reports a loss cuts the window (`Loss.lean`).**
+  `cut_for_loss_refines` links the code to `cutForLoss`, for the first
+  timeout and for a `SwiftNack`. `nack_cuts_window` is the rule for one
+  step of `onFeedback`: if the RTT that the NACK measured has passed since
+  the time marker, the step moves the marker to now and cuts the window,
+  either by the rule for each ACK or by `maxCut`. Its premises: the NACK
+  is not stale and does not finish the flow, and `minCwnd ≤ maxCwnd`,
+  which validation checks (`SenderInv.min_le_max`).
 
 ## LeanGuard bridge and scope boundary
 

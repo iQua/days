@@ -10,8 +10,8 @@ import Proof.Tcp.Stream
 * RFC 5681 §§2, 3.1, 3.2, 4.2 give the definition of a duplicate ACK, the window
   limit on new data, fast retransmit and ACK generation. RFC 6582 §3.2 (steps 2–4)
   specifies the recovery point and retransmission of the oldest missing segment on
-  partial progress. The Reno and CUBIC response to each input is in `Spec.lean`
-  (RFC 9438 §§4.2–4.8 for the latter).
+  partial progress. `again` states which segment is sent again, and when. The Reno and
+  CUBIC response to each input is in `Spec.lean` (RFC 9438 §§4.2–4.8 for the latter).
 * RFC 8257 §§3.2–3.3 supply the echo on a DCTCP advance. See `Dctcp.lean`.
 * RFC 6298 §§2, 3, 5 give the estimator, timestamp samples, and start, stop,
   restart, expiry and backoff rules for the single retransmission timer.
@@ -32,6 +32,12 @@ import Proof.Tcp.Stream
   Old ACKs count as feedback but carry no controller input. A zero recovery point
   cannot identify a missing byte. A retry uses the actual queued length, even
   after an ACK inside a segment. Only new bytes consume window space.
+* Loss recovery after a timeout. RFC 5681 §3.1: "after retransmitting the dropped segment
+  the TCP sender uses the slow start algorithm to increase the window", which it calls
+  "slow-start-based loss recovery": an ordinary sender starts again at SND.UNA and sends
+  all later data once more. Days keeps SND.NXT. As with a partial ACK in fast recovery, it
+  sends one missing segment for each ACK of new data below the recovery point, and so
+  never data that the receiver has acknowledged cumulatively.
 * Sources are continuously backlogged. Reno may split the final segment of a
   window. CUBIC waits for the next whole segment or flow tail. Recovery allows
   at most one new segment per eligible ACK. A scheduled first packet already
@@ -67,8 +73,26 @@ def feedback (una nxt ack now echo : ℕ) (ece : Bool) : Option Input :=
   else if edge = una ∧ una < nxt then some (.duplicate (nxt - una) nxt)
   else none
 
-/-- The controller determines whether a duplicate started recovery. Its new
-phase and recovery point determine whether an advance still leaves a gap. -/
+/-- **Which segment is sent again, and when.** The result is its first byte. There are three
+signals of a loss, and nothing else is sent again.
+
+* An ACK of new data up to `ack`, below the recovery point `high` (the end of the data that
+  was sent when the last loss was found). RFC 6582 §3.2, step 3: "If this ACK does *not*
+  acknowledge all of the data up to and including recover, then this is a partial ACK. In
+  this case, retransmit the first unacknowledged segment". That segment begins at `ack`.
+  The rule holds in fast recovery and also after a timeout, where RFC 5681 §3.1 sends the
+  data from SND.UNA in slow start (see the differences above).
+* The third duplicate ACK, if no recovery point is pending (`entered`). RFC 5681 §3.2,
+  step 3: "The lost segment starting at SND.UNA MUST be retransmitted".
+* The expiry of the timer. RFC 6298 (5.4): "Retransmit the earliest segment that has not
+  been acknowledged". -/
+def again (una high : ℕ) (entered : Bool) : Input → Option ℕ
+  | .progress _ _ _ ack _ => if ack < high then some ack else none
+  | .duplicate .. => if entered then some una else none
+  | .expiry .. => some una
+
+/-- The controller determines whether a duplicate started recovery (`entered`), its new
+phase and its recovery point `high`, which is zero if none is pending. -/
 structure Response where
   retire : Option ℕ
   cancel : Bool
@@ -79,11 +103,11 @@ deriving DecidableEq, Repr
 def respond (una total : ℕ) (entered : Bool) (phase : Phase) (high : ℕ) :
     Option Input → Response
   | none => ⟨none, false, none, false⟩
-  | some (.progress _ _ _ ack _) =>
-    ⟨some ack, true, if phase = .recovery ∧ ack < high then some ack else none, decide (ack < total)⟩
-  | some (.duplicate ..) =>
-    ⟨none, entered, if entered then some una else none, !entered && phase == .recovery⟩
-  | some (.expiry ..) => ⟨none, false, some una, false⟩
+  | some (.progress bytes sample flight ack ece) =>
+    ⟨some ack, true, again una high entered (.progress bytes sample flight ack ece), decide (ack < total)⟩
+  | some (.duplicate flight nxt) =>
+    ⟨none, entered, again una high entered (.duplicate flight nxt), !entered && phase == .recovery⟩
+  | some (.expiry flight nxt) => ⟨none, false, again una high entered (.expiry flight nxt), false⟩
 
 /-- An ACK with a controller effect runs the sender unless the pending
 reservation owns all its work. The reservation always precludes fresh fill. -/

@@ -480,6 +480,41 @@ theorem compute_fabric_window_refines (s : image.SwiftGenerator) (table : swift.
       refine ⟨⟨nxt, m⟩, by rw [ite_eq_right hlt, ite_eq_right heq, hm, bind_ok],
         hspec_match m (by simp [hnot, hmv]), hnxt_bounds.1, hnxt_bounds.2⟩
 
+/-- `cut_for_loss` refines `SwiftSpec.cutForLoss`, and the window stays within its bounds. -/
+theorem cut_for_loss_refines (s : image.SwiftGenerator) (w : swift.SwiftFabricWindow) (rtt now : U64) (hinv : SenderInv s)
+    (low : s.min_cwnd_q16.val ≤ w.fcwnd_q16.val) (high : w.fcwnd_q16.val ≤ s.max_cwnd_packets.val * SwiftSpec.Q16) :
+    ∃ res, swift.cut_for_loss s w rtt now = ok res ∧
+      (res.fcwnd_q16.val, res.fabric_marker_ns.val) =
+        SwiftSpec.cutForLoss (senderConfigOf s) (w.fcwnd_q16.val, w.fabric_marker_ns.val) rtt.val now.val ∧
+      s.min_cwnd_q16.val ≤ res.fcwnd_q16.val ∧ res.fcwnd_q16.val ≤ s.max_cwnd_packets.val * SwiftSpec.Q16 := by
+  unfold swift.cut_for_loss SwiftSpec.cutForLoss
+  simp only [has_rtt_elapsed_refines, bind_ok]
+  cases SwiftSpec.hasRttElapsed w.fabric_marker_ns.val now.val rtt.val
+  · exact ⟨w, by simp, by simp, low, high⟩
+  · obtain ⟨w_max, hwmax, hwmaxv⟩ := success (U64.mul_spec (x := s.max_cwnd_packets) (y := swift.SWIFT_Q16) (by
+      rw [q16_val, u64_max_val]
+      have := hinv.max_cwnd_bound
+      have : SwiftSpec.maxCwndPacketsBound * SwiftSpec.Q16 ≤ SwiftSpec.maxU64 := by decide
+      nlinarith))
+    have hwmax_eq : w_max.val = s.max_cwnd_packets.val * SwiftSpec.Q16 := by rw [hwmaxv, q16_val]
+    obtain ⟨fac, hfac, hfacv, _⟩ := success (U128.sub_spec (x := UScalar.cast .U128 swift.SWIFT_Q16)
+      (y := UScalar.cast .U128 s.max_cut_q16) (by
+        rw [cast_u64_u128, cast_u32_u128, q16_val]; have := hinv.max_cut_lt; omega))
+    have hfc_le : w.fcwnd_q16.val ≤ 2 ^ 32 :=
+      high.trans ((Nat.mul_le_mul_right _ hinv.max_cwnd_bound).trans (by decide))
+    obtain ⟨prod, hprod, hprodv⟩ := success (U128.mul_spec (x := UScalar.cast .U128 w.fcwnd_q16) (y := fac) (by
+      rw [cast_u64_u128, hfacv, cast_u64_u128, cast_u32_u128, q16_val, u128_max_val]
+      exact (Nat.mul_le_mul hfc_le (Nat.sub_le _ _)).trans (by decide)))
+    obtain ⟨raw, hraw, hrawv⟩ := success (U128.div_spec prod (y := UScalar.cast .U128 swift.SWIFT_Q16) (by
+      rw [cast_u64_u128, q16_val]; decide))
+    obtain ⟨nxt, hnxt, hnxtv⟩ := clamp_u128_to_u64_refines raw s.min_cwnd_q16 w_max (by
+      rw [hwmax_eq]; exact hinv.min_le_max)
+    refine ⟨⟨nxt, now⟩, by simp [lift, hwmax, hfac, hprod, hraw, hnxt], ?_, ?_, ?_⟩
+    · simp [SwiftSpec.lossCut, senderConfigOf, SwiftSpec.SenderConfig.maxCwndQ16, hnxtv, hwmax_eq, hrawv, hprodv, hfacv,
+        q16_val]
+    all_goals
+      dsimp only; rw [hnxtv, hwmax_eq, SwiftSpec.clampNat]; have := hinv.min_le_max; omega
+
 /-- `compute_nic_window` refines `SwiftSpec.computeNicWindow` (Falcon §§10.3.1, 10.3.6). -/
 theorem compute_nic_window_refines (s : image.SwiftGenerator) (rx_level : U8)
     (rtt_ns now_ns : U64) (hinv : SenderInv s) :
@@ -910,6 +945,23 @@ theorem validate_feedback_header_refines (s : image.SwiftGenerator) (be : U64)
                 refine ⟨⟨rtt, fd, lvl⟩, by simp [hfd], hrttv, ?_, hlvlv⟩
                 rw [hfdv, hrttv, hturnv]
 
+private theorem bind_left {α β : Type} {x y : Result α} (same : x = y) (f : α → Result β) : Std.bind x f = Std.bind y f := by
+  rw [same]
+
+/-- The cut after the ACK rule in `apply_feedback_windows`: only a NACK that reports a loss cuts. -/
+private theorem feedback_cut (s : image.SwiftGenerator) (kind : swift.SwiftFeedbackKind) (w : swift.SwiftFabricWindow) (rtt now : U64)
+    (hinv : SenderInv s) (low : s.min_cwnd_q16.val ≤ w.fcwnd_q16.val) (high : w.fcwnd_q16.val ≤ s.max_cwnd_packets.val * SwiftSpec.Q16) :
+    ∃ b res, (match (generalizing := false) kind with | .Ack => ok false | .Nack => ok true | .ResourceNack => ok false) = ok b ∧
+      (if b then swift.cut_for_loss s w rtt now else ok w) = ok res ∧
+      (kind = .Nack → SwiftSpec.cutForLoss (senderConfigOf s) (w.fcwnd_q16.val, w.fabric_marker_ns.val) rtt.val now.val =
+        (res.fcwnd_q16.val, res.fabric_marker_ns.val)) ∧ (kind ≠ .Nack → res = w) ∧
+      s.min_cwnd_q16.val ≤ res.fcwnd_q16.val ∧ res.fcwnd_q16.val ≤ s.max_cwnd_packets.val * SwiftSpec.Q16 := by
+  cases kind with
+  | Ack | ResourceNack => exact ⟨false, w, rfl, rfl, nofun, fun _ => rfl, low, high⟩
+  | Nack =>
+    obtain ⟨res, run, same, bounds⟩ := cut_for_loss_refines s w rtt now hinv low high
+    exact ⟨true, res, rfl, run, fun _ => same.symm, fun no => absurd rfl no, bounds⟩
+
 /-- `on_feedback` refines `SwiftSpec.onFeedback` on every valid-metadata feedback packet
     (and refuses corrupted metadata reserved bits with `InconsistentPacket`), preserving `SenderInv`. -/
 theorem on_feedback_refines (s : image.SwiftGenerator) (be pe nt : U64)
@@ -1335,8 +1387,11 @@ theorem on_feedback_refines (s : image.SwiftGenerator) (be pe nt : U64)
                         · have hndone' : ¬ h.acknowledgment.val ≥ (senderConfigOf s).totalBytes := by
                             rw [← hs1_una]; simpa [senderConfigOf, ← hs1_tot] using hdone
                           simp only [hdone, hndone', ↓reduceIte]
-                          obtain ⟨fab, hfab, hfabv, hfab_lo, hfab_hi⟩ :=
+                          obtain ⟨grown, hfab, hfabv, hgrown_lo, hgrown_hi⟩ :=
                             compute_fabric_window_refines s1 table s1.smoothed_delay_ns sample.rtt_ns now fout.num_acked hinv1 htable1
+                          obtain ⟨loses, fab, hloses, hcut, hcut_nack, hcut_same, hfab_lo, hfab_hi⟩ :=
+                            feedback_cut s1 kind grown sample.rtt_ns now hinv1 hgrown_lo hgrown_hi
+                          rw [hs1_cfg, hrttv] at hcut_nack
                           obtain ⟨nic, hnic, hnicv, hnic_lo, hnic_hi, hnic_dir⟩ :=
                             compute_nic_for_feedback_refines s1 kind sample.rx_level sample.rtt_ns now hinv1
                           let eff := if fab.fcwnd_q16 ≤ nic.ncwnd_q16 then fab.fcwnd_q16 else nic.ncwnd_q16
@@ -1346,7 +1401,7 @@ theorem on_feedback_refines (s : image.SwiftGenerator) (be pe nt : U64)
                             dsimp only [eff]; split
                             · rename_i hle; have : fab.fcwnd_q16.val ≤ nic.ncwnd_q16.val := hle; omega
                             · rename_i hgt; have : nic.ncwnd_q16.val < fab.fcwnd_q16.val := Nat.lt_of_not_ge hgt; omega
-                          have hfab_spec : (fab.fcwnd_q16.val, fab.fabric_marker_ns.val) =
+                          have hfab_spec : (grown.fcwnd_q16.val, grown.fabric_marker_ns.val) =
                               SwiftSpec.computeFabricWindow (senderConfigOf s)
                                 (senderStateOf s be pe nt st).fcwndQ16 (senderStateOf s be pe nt st).fabricMarkerNs
                                 sdelay'.val (now.val - sh.t1Ns) now.val
@@ -1393,8 +1448,12 @@ theorem on_feedback_refines (s : image.SwiftGenerator) (be pe nt : U64)
                               (nic.ncwnd_q16.val, nicDirOf nic.ncwnd_direction, nic.nic_marker_ns.val) := by
                             intro hk; rw [hk] at hnic_spec; exact hnic_spec.symm
                           cases hk_k : kind
+                          on_goal 1 => obtain rfl := hcut_same (by rw [hk_k]; nofun)
+                          on_goal 3 => obtain rfl := hcut_same (by rw [hk_k]; nofun)
+                          on_goal 2 => replace hcut_nack := hcut_nack hk_k
+                          on_goal 2 => simp only [sh, feedbackHeaderOf] at hcut_nack
                           on_goal 1 => simp only [sh, feedbackHeaderOf, feedbackKindOf, hk_k, h_ack_eq hk_k] at hipg ⊢
-                          on_goal 2 => simp only [sh, feedbackHeaderOf, feedbackKindOf, hk_k, h_nack_eq hk_k] at hipg ⊢
+                          on_goal 2 => simp only [sh, feedbackHeaderOf, feedbackKindOf, hk_k, h_nack_eq hk_k, hcut_nack] at hipg ⊢
                           on_goal 3 => simp only [sh, feedbackHeaderOf, feedbackKindOf, hk_k, h_rn_eq hk_k] at hipg ⊢
                           all_goals (
                             cases hi2 : SwiftSpec.computeIpg (min fab.fcwnd_q16.val nic.ncwnd_q16.val) (now.val - h.t1_ns.val) with
@@ -1406,7 +1465,9 @@ theorem on_feedback_refines (s : image.SwiftGenerator) (be pe nt : U64)
                                 have hafw : swift.apply_feedback_windows s1 table kind sample now fout.num_acked =
                                     ok (core.result.Result.Err e, s1) := by
                                   unfold swift.apply_feedback_windows
-                                  rw [hfab, bind_ok, hnic, bind_ok, heff_ok, bind_ok, hi1, bind_ok]
+                                  rw [hfab, bind_ok]
+                                  refine (bind_left hloses _).trans ?_
+                                  rw [bind_ok, hcut, bind_ok, hnic, bind_ok, heff_ok, bind_ok, hi1, bind_ok]
                                   simp [core.result.Result.Insts.CoreOpsTry.branch,
                                     core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
                                 rw [hk_k] at hafw
@@ -1428,7 +1489,9 @@ theorem on_feedback_refines (s : image.SwiftGenerator) (be pe nt : U64)
                                 have hafw : swift.apply_feedback_windows s1 table kind sample now fout.num_acked =
                                     ok (core.result.Result.Ok (), s2) := by
                                   unfold swift.apply_feedback_windows
-                                  rw [hfab, bind_ok, hnic, bind_ok, heff_ok, bind_ok, hi1, bind_ok]
+                                  rw [hfab, bind_ok]
+                                  refine (bind_left hloses _).trans ?_
+                                  rw [bind_ok, hcut, bind_ok, hnic, bind_ok, heff_ok, bind_ok, hi1, bind_ok]
                                   simp [s2, core.result.Result.Insts.CoreOpsTry.branch]
                                 rw [hk_k] at hafw
                                 rw [hafw, bind_ok_pair]
@@ -1553,83 +1616,42 @@ theorem on_timeout_refines (s : image.SwiftGenerator) (be pe nt : U64)
               rwa [hmax_u32]
             exact ⟨core.num.U32.MAX, by simp [hlt], by simp [hge', hmax_u32]⟩
       obtain ⟨rc, hrc_ok, hrc_val⟩ := hretx
-      obtain ⟨w_max, hwmax, hwmaxv⟩ := success (U64.mul_spec (x := s.max_cwnd_packets) (y := swift.SWIFT_Q16) (by
-        rw [q16_val, u64_max_val]
-        have := hinv.max_cwnd_bound
-        have : SwiftSpec.maxCwndPacketsBound * SwiftSpec.Q16 ≤ SwiftSpec.maxU64 := by decide
-        nlinarith))
-      have hwmax_eq : w_max.val = s.max_cwnd_packets.val * SwiftSpec.Q16 := by rw [hwmaxv, q16_val]
-      have hfc_step : ∃ fc' fm' : U64,
-          (if rc = 1#u32 then do
-              let b1 ← swift.has_rtt_elapsed s.fabric_marker_ns now s.smoothed_rtt_ns
-              if b1 then
-                let i1 ← lift (UScalar.cast .U128 swift.SWIFT_Q16)
-                let i2 ← lift (UScalar.cast .U128 s.max_cut_q16)
-                let factor ← i1 - i2
-                let i3 ← lift (UScalar.cast .U128 s.fcwnd_q16)
-                let i4 ← i3 * factor
-                let i5 ← lift (UScalar.cast .U128 swift.SWIFT_Q16)
-                let raw ← i4 / i5
-                let fcwnd_next1 ← swift.clamp_u128_to_u64 raw s.min_cwnd_q16 w_max
-                ok (fcwnd_next1, now)
-              else if rc ≥ swift.SWIFT_RETRANSMIT_LIMIT then ok (s.min_cwnd_q16, now)
-              else ok (s.fcwnd_q16, s.fabric_marker_ns)
-            else if rc ≥ swift.SWIFT_RETRANSMIT_LIMIT then ok (s.min_cwnd_q16, now)
-            else ok (s.fcwnd_q16, s.fabric_marker_ns)) = ok (fc', fm') ∧
-          (fc'.val, fm'.val) =
-            (if rc.val = 1 ∧ SwiftSpec.hasRttElapsed s.fabric_marker_ns.val now.val s.smoothed_rtt_ns.val = true then
-              (SwiftSpec.clampNat ((s.fcwnd_q16.val * (SwiftSpec.Q16 - s.max_cut_q16.val)) / SwiftSpec.Q16)
-                s.min_cwnd_q16.val (s.max_cwnd_packets.val * SwiftSpec.Q16), now.val)
+      have hfc_step : ∃ fab : swift.SwiftFabricWindow,
+          (if rc = 1#u32 then
+              swift.cut_for_loss s { fcwnd_q16 := s.fcwnd_q16, fabric_marker_ns := s.fabric_marker_ns } s.smoothed_rtt_ns now
+            else do
+              let (i1, i2) ← if rc ≥ swift.SWIFT_RETRANSMIT_LIMIT then ok (s.min_cwnd_q16, now) else ok (s.fcwnd_q16, s.fabric_marker_ns)
+              ok ({ fcwnd_q16 := i1, fabric_marker_ns := i2 } : swift.SwiftFabricWindow)) = ok fab ∧
+          (fab.fcwnd_q16.val, fab.fabric_marker_ns.val) =
+            (if rc.val = 1 then
+              SwiftSpec.cutForLoss (senderConfigOf s) (s.fcwnd_q16.val, s.fabric_marker_ns.val) s.smoothed_rtt_ns.val now.val
             else if rc.val ≥ SwiftSpec.retransmitLimit then (s.min_cwnd_q16.val, now.val)
             else (s.fcwnd_q16.val, s.fabric_marker_ns.val)) ∧
-          s.min_cwnd_q16.val ≤ fc'.val ∧ fc'.val ≤ s.max_cwnd_packets.val * SwiftSpec.Q16 := by
+          s.min_cwnd_q16.val ≤ fab.fcwnd_q16.val ∧ fab.fcwnd_q16.val ≤ s.max_cwnd_packets.val * SwiftSpec.Q16 := by
         by_cases hrc1 : rc = 1#u32
         · have hrc1' : rc.val = 1 := by rw [hrc1]; rfl
-          simp only [hrc1, ↓reduceIte, has_rtt_elapsed_refines, bind_ok]
-          cases hel : SwiftSpec.hasRttElapsed s.fabric_marker_ns.val now.val s.smoothed_rtt_ns.val
-          · have hlt5 : ¬ (1#u32 ≥ swift.SWIFT_RETRANSMIT_LIMIT) := by
-              intro hc; have : SwiftSpec.retransmitLimit ≤ (1#u32).val := by simpa [retx_limit_val] using hc
-              simp [SwiftSpec.retransmitLimit] at this
-            have hlt5' : ¬ (1#u32).val ≥ SwiftSpec.retransmitLimit := by simp [SwiftSpec.retransmitLimit]
-            exact ⟨s.fcwnd_q16, s.fabric_marker_ns, by simp only [hlt5, Bool.false_eq_true, ↓reduceIte],
-              by simp only [hlt5', Bool.false_eq_true, and_false, ↓reduceIte],
-              hinv.fcwnd_lo, hinv.fcwnd_hi⟩
-          · obtain ⟨fac, hfac, hfacv, _⟩ := success (U128.sub_spec (x := UScalar.cast .U128 swift.SWIFT_Q16)
-              (y := UScalar.cast .U128 s.max_cut_q16) (by
-                rw [cast_u64_u128, cast_u32_u128, q16_val]; have := hinv.max_cut_lt; omega))
-            have hfc_le : s.fcwnd_q16.val ≤ 2 ^ 32 :=
-              hinv.fcwnd_hi.trans ((Nat.mul_le_mul_right _ hinv.max_cwnd_bound).trans (by decide))
-            obtain ⟨prod, hprod, hprodv⟩ := success (U128.mul_spec (x := UScalar.cast .U128 s.fcwnd_q16) (y := fac) (by
-              rw [cast_u64_u128, hfacv, cast_u64_u128, cast_u32_u128, q16_val, u128_max_val]
-              exact (Nat.mul_le_mul hfc_le (Nat.sub_le _ _)).trans (by decide)))
-            obtain ⟨raw, hraw, hrawv⟩ := success (U128.div_spec prod (y := UScalar.cast .U128 swift.SWIFT_Q16) (by
-              rw [cast_u64_u128, q16_val]; decide))
-            obtain ⟨nxt, hnxt, hnxtv⟩ := clamp_u128_to_u64_refines raw s.min_cwnd_q16 w_max (by
-              rw [hwmax_eq]; exact hinv.min_le_max)
-            refine ⟨nxt, now, by simp only [lift, hfac, hprod, hraw, hnxt, ↓reduceIte, bind_ok], ?_, ?_, ?_⟩
-            · simp [hrc1', hnxtv, hwmax_eq, hrawv, hprodv, hfacv, cast_u64_u128, cast_u32_u128, q16_val]
-            · rw [hnxtv, hwmax_eq, SwiftSpec.clampNat]; have := hinv.min_le_max; omega
-            · rw [hnxtv, hwmax_eq, SwiftSpec.clampNat]; have := hinv.min_le_max; omega
+          rw [ite_eq_left hrc1, ite_eq_left hrc1']
+          exact cut_for_loss_refines s _ s.smoothed_rtt_ns now hinv hinv.fcwnd_lo hinv.fcwnd_hi
         · have hrcne1 : rc.val ≠ 1 := fun e => hrc1 (UScalar.eq_of_val_eq (by rw [e]; rfl))
+          rw [ite_eq_right hrc1, ite_eq_right hrcne1]
           by_cases hge5 : rc ≥ swift.SWIFT_RETRANSMIT_LIMIT
           · have hge5' : rc.val ≥ SwiftSpec.retransmitLimit := by simpa [retx_limit_val] using hge5
-            exact ⟨s.min_cwnd_q16, now, by simp only [hrc1, hge5, ↓reduceIte], by simp only [hrcne1, hge5', false_and, ↓reduceIte],
-              le_refl _, hinv.min_le_max⟩
+            exact ⟨⟨s.min_cwnd_q16, now⟩, by rw [ite_eq_left hge5, bind_ok_pair], by rw [ite_eq_left hge5'], le_refl _, hinv.min_le_max⟩
           · have hlt5' : ¬ rc.val ≥ SwiftSpec.retransmitLimit := by simpa [retx_limit_val] using hge5
-            exact ⟨s.fcwnd_q16, s.fabric_marker_ns, by simp only [hrc1, hge5, ↓reduceIte], by simp only [hrcne1, hlt5', false_and, ↓reduceIte],
+            exact ⟨⟨s.fcwnd_q16, s.fabric_marker_ns⟩, by rw [ite_eq_right hge5, bind_ok_pair], by rw [ite_eq_right hlt5'],
               hinv.fcwnd_lo, hinv.fcwnd_hi⟩
-      obtain ⟨fc', fm', hfc_ok, hfc_val, hfc_lo, hfc_hi⟩ := hfc_step
+      obtain ⟨⟨fc', fm'⟩, hfc_ok, hfc_val, hfc_lo, hfc_hi⟩ := hfc_step
+      dsimp only at hfc_val hfc_lo hfc_hi
       have hrc_spec : (if !(senderStateOf s be pe nt st).inRetransmit then 1
           else if (senderStateOf s be pe nt st).retransmitCount < SwiftSpec.maxU32 then
             (senderStateOf s be pe nt st).retransmitCount + 1 else SwiftSpec.maxU32) = rc.val := hrc_val.symm
-      have hfc_spec : (if rc.val = 1 ∧ SwiftSpec.hasRttElapsed (senderStateOf s be pe nt st).fabricMarkerNs now.val
-            (senderStateOf s be pe nt st).smoothedRttNs = true then
-          (SwiftSpec.clampNat (((senderStateOf s be pe nt st).fcwndQ16 * (SwiftSpec.Q16 - (senderConfigOf s).maxCutQ16)) / SwiftSpec.Q16)
-            (senderConfigOf s).minCwndQ16 (senderConfigOf s).maxCwndQ16, now.val)
+      have hfc_spec : (if rc.val = 1 then
+          SwiftSpec.cutForLoss (senderConfigOf s) ((senderStateOf s be pe nt st).fcwndQ16, (senderStateOf s be pe nt st).fabricMarkerNs)
+            (senderStateOf s be pe nt st).smoothedRttNs now.val
         else if rc.val ≥ SwiftSpec.retransmitLimit then ((senderConfigOf s).minCwndQ16, now.val)
         else ((senderStateOf s be pe nt st).fcwndQ16, (senderStateOf s be pe nt st).fabricMarkerNs)) = (fc'.val, fm'.val) :=
         hfc_val.symm
-      rw [hrc_ok, bind_ok, hwmax, bind_ok, hfc_ok, bind_ok_pair]
+      rw [hrc_ok, bind_ok, hfc_ok, bind_ok]
       simp only [lift, hrc_spec, hfc_spec, bind_ok]
       cases hmul : U64.checked_mul s.smoothed_rtt_ns swift.SWIFT_RETRANSMIT_TIMEOUT_SCALAR with
       | none =>

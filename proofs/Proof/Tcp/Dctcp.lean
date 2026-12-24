@@ -40,6 +40,11 @@ import Proof.Queue.Spec
   zero credit. A nonzero NewReno recovery point or active recovery gives loss
   precedence for that observation. A timeout always uses the loss window.
   Loss leaves the estimate and observation intact.
+* The window is cut once, at the end of an observation with marks (RFC 8257
+  §3.3 steps 4–9). Before that end, an ACK with ECE leaves the window as it is
+  (RFC 3168 §6.1.2) and an ACK without ECE grows it. Linux and ns-3 cut at the
+  first ACK with ECE instead, and do not grow the window again until the data
+  sent before that cut is acknowledged.
 * The host and stream profiles, including checked capacity, timer errors and
   stale-event rules, apply unchanged. An imported observation must satisfy
   `Window.Valid`. On a valid advance, no word saturates and
@@ -103,13 +108,18 @@ deriving DecidableEq, Repr
 
 def initial (smss : ℕ) : State := ⟨Reno.initial smss, Window.initial⟩
 
-/-- §3.3 step 9 and §§3.4–3.5. Loss recovery and ECN share one response. -/
+/-- §3.3 step 9 and §§3.4–3.5. Loss recovery and ECN share one response.
+
+An ACK with ECE never grows the window outside loss recovery. RFC 3168 §6.1.2: "The sending TCP SHOULD NOT increase the
+congestion window in response to the receipt of an ECN-Echo ACK packet." RFC 8257 replaces the size of the cut, not this
+rule. Such an ACK still ends a series of duplicate ACKs, as each ACK of new data does. -/
 def progress (s : State) (bytes ack nxt : ℕ) (ece : Bool) : State :=
   let (w, congested) := observe s.window bytes ack nxt ece
   let r := s.reno
   if congested ∧ r.recover = 0 ∧ r.phase ≠ .recovery then
     let c := reduced r.cwnd r.smss w.alpha
     ⟨{ r with cwnd := c, ssthresh := c, phase := .avoidance, dupacks := 0, counted := 0 }, w⟩
+  else if ece ∧ r.recover = 0 ∧ r.phase ≠ .recovery then ⟨{ r with dupacks := 0 }, w⟩
   else ⟨r.newAck bytes ack, w⟩
 
 def duplicate (s : State) (flight high : ℕ) : State × Bool :=
