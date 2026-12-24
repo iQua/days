@@ -70,7 +70,7 @@ The main theorem joins these parts:
 - `swift_multicore` ([SwiftRun/Rounds.lean](SwiftRun/Rounds.lean)): the whole of `accepted_multicore` with `SWIFT = true`, for the image of `tests/swift_image_witness.toml` with its stop
   at 499 ns ([SwiftShort.lean](../Accept/Images/SwiftShort.lean)). It has one Swift flow and six LPs. Lean evaluates the shipped code of the two serial steps and of the workers. In the round,
   the worker of the host handles the pacing timer with the handlers for Swift and puts the pinned timer packet back. Then the host marks its first Swift packet as departed and sends it to a
-  switch port, whose worker enters it. No switch port handles an event in this run.
+  switch port, whose worker enters it. The run has only this one round: no receiver of Swift and no switch port handles an event in it.
 
 ## Premises of the main theorem
 
