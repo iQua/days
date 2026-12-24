@@ -183,6 +183,26 @@ fn dctcp_counts_crossing_bytes_and_never_reduces_twice_for_loss() {
     assert!(matches!(cc, TcpCongestionControl::Dctcp(_, same) if same == closed));
 }
 
+/// RFC 3168, section 6.1.2: "The sending TCP SHOULD NOT increase the congestion window in response
+/// to the receipt of an ECN-Echo ACK packet." The cut waits for the end of the observation window.
+#[test]
+fn dctcp_does_not_grow_its_window_on_an_ack_with_ece() {
+    let mut cc = TcpCongestionControl::dctcp(1000);
+    cc.on_ack(1000, 1, 1, 2000, 1000, false);
+    assert_eq!(cc.cwnd_bytes(1000), 3000);
+    assert!(!cc.on_duplicate_ack(3000, 2));
+    // Inside the window that ends at 2000: with ECE no growth, but the bytes count.
+    cc.on_ack(500, 3, 1, 3000, 1500, true);
+    let TcpCongestionControl::Dctcp(reno, window) = cc else {
+        unreachable!()
+    };
+    assert_eq!((reno.cwnd_bytes, reno.duplicate_acks), (3000, 0));
+    assert_eq!((window.bytes_acked, window.bytes_marked), (500, 500));
+    // The next ACK of the same window has no ECE and grows it as usual.
+    cc.on_ack(500, 4, 1, 2500, 2000, false);
+    assert_eq!(cc.cwnd_bytes(1000), 3500);
+}
+
 #[test]
 fn dctcp_reset_rounding_and_wide_products_are_exact() {
     for (alpha, next) in [(15, 0), (16, 15), (17, 16), (DCTCP_SCALE, 61440)] {
