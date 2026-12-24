@@ -70,7 +70,9 @@ theorem accepted_last (a : Accepted false SPRAY SWIFT im last') (packets : im.in
     {B : Type} {OP : core.ops.function.Fn B Usize Bool} {owned : B} (every : ∀ k, OP.call owned k = ok true) {lps : alloc.vec.Vec (cpu.CpuLp HeapT M)} {count : U64}
     (run : cpu.start.build_owned_lps c.store.heap c.store.map OP im mode owned = ok (.Ok (lps, count))) (arriving : im.spray.isSome = true → Opening.Arriving im)
     -- the threads
-    {n : Usize} {parts : Fin n.val → alloc.vec.Vec (cpu.CpuLp HeapT M)} (dealt : Dealt p lps.val parts)
+    {n : Usize} {loads : Option (Slice U128)} {lists : alloc.vec.Vec (alloc.vec.Vec (cpu.CpuLp HeapT M))} (deals : cpu.start.deal (dealing c) lps loads n = ok lists)
+    {many : Usize} {foreign : Bool} (locates : cpu.start.locate (dealing c) (alloc.vec.Vec.deref lists) many foreign = ok (.Ok p))
+    {parts : Fin n.val → alloc.vec.Vec (cpu.CpuLp HeapT M)} (starts : ∀ w, lists.val[w.val]? = some (parts w))
     (full : ∀ t ∈ d.cut, im.stop_time_ns.val < t) {delay : Option U64} {stop : U128}
     (least : delay.map (·.val) = (im.channels.val.map (·.min_delay_ns.val)).min?) (ends : stop.val = im.stop_time_ns.val + 1) (fits : stop.val ≤ U64.max)
     {L : cpu.rounds.WorkerLinks T} {out : T → List (Usize × cpu.rounds.Batch)} {said : T → List cpu.rounds.RoundReply} {heard : T → List cpu.rounds.Inbound}
@@ -87,7 +89,7 @@ theorem accepted_last (a : Accepted false SPRAY SWIFT im last') (packets : im.in
   have start : Start.Starts im mode x := new_starts packets wire new
   have stays : ∀ p ∈ imported im, (RoundProof.Left r p.id.val ↔ Loose im p) := fun p mem => V.spare_iff (l := Start.first false SPRAY c d sides im x log) start mem
   obtain ⟨order, _⟩ := SetupProof.node_order a every run
-  obtain ⟨y, reads, after, z, P, W, holds, dealt', nodes⟩ := accepted_threads a packets wire new o tables ops fallback startup calls memory every run arriving dealt full least ends fits pushes hears leads
+  obtain ⟨y, reads, after, z, P, W, holds, dealt', nodes⟩ := accepted_threads a packets wire new o tables ops fallback startup calls memory every run arriving deals locates starts full least ends fits pushes hears leads
     runs leading delivered
   obtain ⟨before, init, P₀, E⟩ := accepted_shipped a start o tables ops fallback startup calls memory
   obtain ⟨_, _, ⟨it, resident, segments, locals, _⟩, _⟩ := SetupProof.started a arriving packets stays every run reads

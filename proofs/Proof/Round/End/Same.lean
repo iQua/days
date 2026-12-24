@@ -154,9 +154,10 @@ theorem same_result (a : Accepted false SPRAY SWIFT im last') (packets : im.init
     -- the loader
     {B : Type} {OP : core.ops.function.Fn B Usize Bool} {owned : B} (every : ∀ k, OP.call owned k = ok true) {lps : alloc.vec.Vec (cpu.CpuLp HeapT M)} {count : U64}
     (run : cpu.start.build_owned_lps c.store.heap c.store.map OP im .Summary owned = ok (.Ok (lps, count))) (arriving : im.spray.isSome = true → Opening.Arriving im)
-    (sized : ∀ plan, im.spray = some plan → plan.flows.val.length = im.flows.val.length)
     -- the threads
-    {n : Usize} {parts : Fin n.val → alloc.vec.Vec (cpu.CpuLp HeapT M)} (dealt : Dealt p lps.val parts)
+    {n : Usize} {loads : Option (Slice U128)} {lists : alloc.vec.Vec (alloc.vec.Vec (cpu.CpuLp HeapT M))} (deals : cpu.start.deal (dealing c) lps loads n = ok lists)
+    {many : Usize} {foreign : Bool} (locates : cpu.start.locate (dealing c) (alloc.vec.Vec.deref lists) many foreign = ok (.Ok p))
+    {parts : Fin n.val → alloc.vec.Vec (cpu.CpuLp HeapT M)} (starts : ∀ w, lists.val[w.val]? = some (parts w))
     (full : ∀ t ∈ d.cut, im.stop_time_ns.val < t) {delay : Option U64} {stop : U128}
     (least : delay.map (·.val) = (im.channels.val.map (·.min_delay_ns.val)).min?) (ends : stop.val = im.stop_time_ns.val + 1) (fits : stop.val ≤ U64.max)
     {L : cpu.rounds.WorkerLinks T} {out : T → List (Usize × cpu.rounds.Batch)} {said : T → List cpu.rounds.RoundReply} {heard : T → List cpu.rounds.Inbound}
@@ -172,7 +173,7 @@ theorem same_result (a : Accepted false SPRAY SWIFT im last') (packets : im.init
     -- the multicore engine builds its result
     (multicore : cpu.end.assemble_result c.store.heap c.store.map im coordinator.lps .Summary = ok (.Ok r')) :
     r = r' := by
-  obtain ⟨net, mode, _, after, z, P, L⟩ := accepted_last a packets wire new o tables ops fallback startup calls memory every run arriving dealt full least ends fits pushes hears leads runs leading
+  obtain ⟨net, mode, _, after, z, P, L⟩ := accepted_last a packets wire new o tables ops fallback startup calls memory every run arriving deals locates starts full least ends fits pushes hears leads runs leading
     delivered
   obtain ⟨hs, rs, sp, hosts, resume, sprays, serial⟩ := finish_parts mode serial
   obtain ⟨g, hs', ws', rs', gathered, hosts', switches', merge, multicore⟩ := assemble_is multicore
@@ -231,7 +232,7 @@ theorem same_result (a : Accepted false SPRAY SWIFT im last') (packets : im.init
         obtain ⟨ids, s, eq', finish⟩ := sprays
         obtain ⟨_, _, _, _, _, starts⟩ := a.flows
         rw [eq, eq', Option.map_some, Option.map_some]
-        refine congrArg some (same_sprays still.choosing (net ▸ is) on (net ▸ sized plan is) (fun i w at' => ?_) (net ▸ flows_start starts) G.spray finish (net ▸ join))
+        refine congrArg some (same_sprays still.choosing (net ▸ is) on (net ▸ (plan_checked (a.planned plan is)).2.2.2.2.2.2) (fun i w at' => ?_) (net ▸ flows_start starts) G.spray finish (net ▸ join))
         rw [net] at at'
         obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp at'
         simpa [slice_val, eq] using flow_ids_dense a.flowIds i (by simpa [slice_val] using inside)
