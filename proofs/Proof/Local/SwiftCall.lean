@@ -469,7 +469,7 @@ theorem swift_pacing_same (P : Part n g l) (host : n.kind = .Host) (due : parent
     have own : Brings g parent.payload parent.payload.val := ⟨⟨rfl, x', h, plain⟩, fun x' h => by cases h.symm.trans hereG; exact kindG⟩
     exact ⟨own, own, by rw [off]; rfl⟩
   | true =>
-  cases is : y.descriptor.kind <;> rw [is] at kind <;> try cases kind
+  cases is : y.descriptor.kind <;> rw [is] at kind <;> cases kind
   · have one := Into.swift_pacing enters host due P.store hereG (alike ▸ is) serial.driven
     rw [alike] at one
     cases F with

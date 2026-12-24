@@ -2,7 +2,7 @@
 
 A worker of the multicore engine calls the same event handlers as the serial engine, on a state that
 holds one LP: `local_node = some n`, and the tables of `n` at slot 0. This folder proves, for all nine
-handlers, that such a call does what the serial call does, in runs without HPCC and Swift.
+handlers and for those of Swift, that such a call does what the serial call does, in runs without HPCC.
 It says nothing yet about a whole multicore run.
 
 ## What is proved
@@ -28,7 +28,7 @@ An arrival at a host covers all kinds of packets but those of HPCC: TCP and DCTC
 go-back-N and with selective repeat, pauses, credits, the end of a stage, and packets without a transport. It covers
 what follows the arrival at the host: the transition of the sender, new and repeated segments,
 the reply, the ledger of sent segments, timers, and the stages of a collective that it completes or starts.
-A packet of Swift is counted here as one without a transport, as the source does it.
+This handler treats a packet of Swift as one without a transport. In a run with Swift, another handler takes it (see below).
 [TcpCase.lean](TcpCase.lean) has an acknowledgment that takes a segment out of the ledger and sends a new one.
 
 The other handlers of a host cover the first packet of a source (constant, TCP, or put into the image), a pacing timer (of a queue pair with
@@ -44,6 +44,15 @@ choices. A worker has the flows that its host sends and the choices of the packe
 they belong together. [SprayCase.lean](SprayCase.lean) has a state of a run with spraying from which five calls start: a packet that gets its choice
 from a constant source, one that gets it from a pacing timer, the start of a packet that waits with its choice, an arrival at
 a switch where the choice decides the port, and an arrival at a host, where the choice is dropped. No call that carries the choice of a packet back in an acknowledgment is evaluated.
+
+In a run with Swift the serial engine calls another dispatcher (`dispatch_swift_selected`), which treats four events of a host in its own way: an arrival, a
+start, a pacing timer and a timeout. [SwiftCall.lean](SwiftCall.lean) has the theorems about them. A worker calls this dispatcher only
+if its LP is a host with a sender or a receiver of Swift, and the common dispatcher otherwise, so the theorems compare the
+serial call with both. They cover data and the reply of its receiver, acknowledgments and the two negative ones, pauses and credits that let a sender
+go on, the timers of the sender and of the receiver, a timeout, and the start of a transmission, where both engines write the departure time into the
+packet. All other calls go to the common dispatcher in both engines (`Handles.common`), and the theorems above apply to them.
+[SwiftCase.lean](SwiftCase.lean) has a state from which six calls start: a pacing timer, a timeout, a start, data, an acknowledgment, and at a host without Swift
+an arrival, where the engines use different dispatchers. No call with a pause, a credit or a negative acknowledgment of Swift is evaluated.
 
 ## Limits of the statements
 
@@ -65,8 +74,8 @@ a switch where the choice decides the port, and an arrival at a host, where the 
     sends one of these to another node: a token stays with its sender, and the others neither wait in a queue nor arrive. This is an argument about the
     code and not yet a theorem.
   - A worker takes a received packet into its table with the count 0. If it has the packet already, it accepts it when the
-    descriptor is the same, whatever the count is (`install_packet` in `scalar.rs`). So nothing at the receiver gives `fresh`. In
-    a statement about a round it follows from the fact behind `away`, if that also says that the worker of `m` does not transmit the packet.
+    descriptor is the same, whatever the count is (`install_packet` in `scalar.rs`). So nothing at the receiver gives `fresh`. It
+    follows from the fact behind `away`: while an arrival of a packet is pending, only its sender transmits it, so the worker of `m` does not.
 - **`out`: a packet that arrives does not wait at this LP.** A host, or a switch that drops the packet, takes it out of the worker's
   table, and `Part` says that each waiting packet is there. The two queues are equal, so this is a fact about the serial state alone, and
   the serial proofs have it (`away` in [ArrivalArm.lean](../Dispatch/ArrivalArm.lean) for a host, `absent` in
@@ -113,8 +122,18 @@ a switch where the choice decides the port, and an arrival at a host, where the 
   and the messages about a packet come after its start.
 - **What the worker does with the sprayer outside the handlers is not covered**: how a worker's tables are taken from the image,
   the choice that a message to another worker carries, and the list of departed choices (`departed`), which `Part` leaves free.
-- **No HPCC and no Swift.** All theorems are for `HPCC = false` where a handler has this parameter, and none is about a handler of Swift.
-  `Part` has a clause for the Swift tables (`scales`), which no theorem uses yet.
+- **What a run with Swift adds.** There are six more premises. The last one is for the theorem about another LP.
+  - `off`: the run has no sprayer. The serial engine uses the dispatcher of Swift only then, and no call makes one.
+  - `form`: the worker takes its dispatcher from its store (`swifted`). It does so at the start, and no call changes the form of the store (`Twin.same_form`).
+  - `idle`: a host whose worker has a store without Swift has no sender and no receiver of Swift. The worker is built this way
+    (`host_has_swift`), and no call adds one.
+  - `plain`, for a start: no packet of Swift waits at a host without Swift. If one did, only the serial engine would write the departure time into it. A
+    host puts such a packet into its queue only as a sender or receiver of Swift, and the validator asks the same of the packets of the image. This is a fact about the
+    serial state alone. The serial proofs do not have it yet.
+  - `known'`, for a timeout: the same as `Tokened`, for the token of a sender of Swift.
+  - `alone`, for a start at another host: only the worker of that host has the packet that leaves, because the serial call changes its header. It waited there when the call
+    began, so this is the same fact as `absent`.
+- **No HPCC.** All theorems are for `HPCC = false` where a handler has this parameter.
 
 ## What `Part` takes from the image
 
@@ -139,10 +158,15 @@ packets in its queues, and a worker takes them into its table with the count 0. 
 
 ## What a call does to the packets of others
 
-`Moved` in [Part.lean](Part.lean) compares the tables of both engines before and after a call. A statement about a round uses these parts of it for a
-packet `p` that the call does not own, which means that it neither arrived with the event nor starts here:
+`Twin` in [Part.lean](Part.lean) relates both states before and after a call. It says for each call which packets it may touch (`Owned`): those that it
+owns (they arrived with the event or start here), the packet whose transmission ends in the call (`ends`), and the packet into which a start writes the departure
+time (`stamped`, only with Swift). No other transmission ends, and no other header changes. `Books` says that both engines
+make the same changes to their records, in the same order, and that each change of the worker is about a packet that it owns or had in its table before or after the call.
 
-- `stays`: a copy that the worker had and did not transmit is still there, with the same descriptor.
+`Moved` compares the tables of both engines before and after a call. A statement about a round uses these parts of it for a packet `p` that the call does not own:
+
+- `stays`: a copy that the worker had and did not transmit is still there, with the same descriptor. If the call wrote the departure time into it, then
+  the new header is that of the serial table (last clause of `swift_ready_same`).
 - `comes`: if `p` was new, then the worker has it as well, with the same descriptor as in the serial table.
 - `was`: if `p` was in the serial table before and had not ended, then the worker got no new copy of it, and its own copy has the same descriptor as before.
   If the worker does not transmit its copy now, it did not transmit it before either: a sender removes its copy when it ends its last transmission.
