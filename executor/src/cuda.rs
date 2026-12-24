@@ -4599,7 +4599,8 @@ fn prepare_streams(
     let generator_capacity = injected_capacity(
         config,
         CudaArena::GeneratorStream,
-        2_usize.max(config.capacity_floors.generator_events_per_stream),
+        crate::device_sizing::generator_ring_records(image)
+            .max(config.capacity_floors.generator_events_per_stream),
     );
     let service_caps = (0..node_count)
         .map(|slot| {

@@ -838,7 +838,7 @@ pub fn size_default_device_plan(
         .checked_mul(2)
         .ok_or_else(|| sizing_error("service stream slots overflow usize"))?;
     let generator_stream_event_slots = flow_count
-        .checked_mul(2)
+        .checked_mul(generator_ring_records(image))
         .ok_or_else(|| sizing_error("generator stream slots overflow usize"))?;
     let stream_record_words = stream_record_words(
         channel_stream_event_slots,
@@ -2461,6 +2461,17 @@ fn derived_channel_stream_capacities(
                 .saturating_add(2)
         })
         .collect())
+}
+
+/// Records that a plan gives the generator ring of every flow. Only handling a `PacketArrival`
+/// schedules another one, so a run that starts without any leaves these rings empty.
+pub(crate) fn generator_ring_records(image: &SimulationImage) -> usize {
+    let arrives = |event: &crate::Event| event.kind == crate::EventKind::PacketArrival;
+    if image.initial_events.iter().any(arrives) {
+        2
+    } else {
+        0
+    }
 }
 
 pub(crate) fn stream_record_words(
