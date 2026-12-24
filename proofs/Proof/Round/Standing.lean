@@ -185,9 +185,28 @@ end
 
 /-! ## The premises that are left -/
 
-/-- **A fact about the start of the workers.** The worker of a host pins the tokens of its queue pairs. -/
-def Pinned (r : Setting HeapT M A Y) (pin : Node → Nat → Prop) : Prop := ∀ n ∈ r.net.nodes.val, n.kind = .Host → ∀ h, r.net.host_states.val[n.state_slot.val]? = some h →
-  ∀ v ∈ h.generators.val, ∀ q u, SwitchArm.content r.x₀ q = some u → u.2.kind = .RocePacingTimer → u.2.flow = v.flow → pin n q
+/-- **A fact about the start of the workers.** The worker of a host pins the tokens of its queue pairs, and only hosts pin packets. -/
+structure Pinned (r : Setting HeapT M A Y) (pin : Node → Nat → Prop) : Prop where
+  tokens : ∀ n ∈ r.net.nodes.val, n.kind = .Host → ∀ h, r.net.host_states.val[n.state_slot.val]? = some h →
+    ∀ v ∈ h.generators.val, ∀ q u, SwitchArm.content r.x₀ q = some u → u.2.kind = .RocePacingTimer → u.2.flow = v.flow → pin n q
+  hosts : ∀ n ∈ r.net.nodes.val, ∀ q, pin n q → n.kind = .Host
+
+/-- **What a run with spraying says between two events**, for the state `g` and the state `s` of the model. -/
+structure Spraying (g : State) (s : MachineState Rows) : Prop where
+  /-- A packet that waits at a host has the path choice that it needs. -/
+  waits : ∀ n ∈ g.image.nodes.val, n.kind = .Host → ∀ q ∈ lines g n, ∀ x, packets g q = some x → Decided g.image g.spray q x.descriptor
+  /-- So has a packet that arrives at an LP. A control packet has none. -/
+  comes : ∀ e ∈ s.pending, e.kind = .remoteArrival → ∀ x, packets g e.payload = some x →
+    Decided g.image g.spray e.payload x.descriptor ∧ (control x.descriptor.kind = true → picked g.spray e.payload = none)
+  /-- Nothing that arrives at a host belongs to a queue pair with go-back-N. -/
+  hears : ∀ e ∈ s.pending, e.kind = .remoteArrival → ∀ x, packets g e.payload = some x → ∀ n ∈ g.image.nodes.val, n.kind = .Host → n.id.val = e.target →
+    Hears n g x.descriptor.kind
+  /-- Data starts at the source of its flow. -/
+  starts : ∀ e ∈ s.pending, e.kind = .packetArrival → ∀ x, packets g e.payload = some x → ∀ n ∈ g.image.nodes.val, n.id.val = e.target →
+    LocalProof.Starts n g.image x.descriptor
+
+/-- **Open, for spraying.** Each state of the run has `Spraying`. -/
+def Spread (r : Setting HeapT M A Y) : Prop := r.SPRAY = true → ∀ g s, Synced r.image r.shape g s → Spraying g s
 
 /-- What step 3 needs of one step if the run has spraying: `s` is the step, `n` its LP and `l` the state of the worker. -/
 structure Steering (n : Node) (s : Step) (l : State) : Prop where
@@ -197,11 +216,6 @@ structure Steering (n : Node) (s : Step) (l : State) : Prop where
   hears : s.parent.kind = .RemoteArrival → n.kind = .Host → s.before.spray ≠ none → ∀ y, packets l s.parent.payload.val = some y → Hears n s.before y.descriptor.kind
   starts : s.parent.kind = .PacketArrival → s.before.spray ≠ none → ∀ y, packets l s.parent.payload.val = some y → LocalProof.Starts n s.before.image y.descriptor
   bare : s.parent.kind = .PacingTimer → Carried s.before s.parent.payload s.parent.payload.val → picked s.before.spray s.parent.payload.val = none
-
-/-- **Open, for spraying.** Each step has `Steering`. -/
-def Spread (r : Setting HeapT M A Y) (SWIFT : Bool) : Prop := r.SPRAY = true → ∀ n s l, Stands r SWIFT n s → Part n s.before l → n.id = s.parent.target →
-  (s.parent.kind = .RemoteArrival ∨ s.parent.kind = .PacketArrival ∨ s.parent.kind = .PacingTimer → ∀ y, packets l s.parent.payload.val = some y → y.resident.transmitters = 0) →
-  Steering n s l
 
 theorem Steering.off (none' : s.before.spray = none) (still : s.before.image.spray = none) : Steering n s l where
   wakes _ _ _ _ _ sprays' := by simp [HostArm.sprays, still] at sprays'
@@ -262,6 +276,66 @@ theorem Shipped.timed (E : Shipped r t false) (off : r.HPCC = false) (T : Taken 
     · cases eq
       rcases data with data | data <;> rw [show x.descriptor.kind = _ from data] <;> rfl
 
+omit pin in
+/-- **A packet that a pacing timer brings has no path choice yet.** It has not joined a queue. -/
+theorem Shipped.unsent (E : Shipped r t false) (off : r.HPCC = false) (T : Taken r false s before b f) (kind' : s.parent.kind = .PacingTimer)
+    (carried : Carried s.before s.parent.payload s.parent.payload.val) : picked s.before.spray s.parent.payload.val = none := by
+  have due : project r.c.marks s.parent ∈ before.pending := T.least.1
+  have brings := (E.brings T.sync due).mp ((E.timed off T kind' _).mp carried).1
+  have books : Books r.image (project r.c.marks s.parent) := brings.resolve_left fun h => by
+    rcases h with h | h <;> cases (congrArg kind kind').symm.trans h
+  by_contra some'
+  refine ((during_of T.sync).noted s.parent.payload.val ⟨s.parent.payload, rfl, fun no => some' ?_⟩).2 _ due (.inl books) rfl
+  unfold Completion.drawnFor at no
+  cases h : s.before.spray with
+  | none => rfl
+  | some sp =>
+    rw [h] at no
+    change Completion.choiceAt sp _ = none at no
+    unfold Completion.choiceAt at no
+    split at no
+    · cases no
+    · next none' => exact none'
+
+/-- **What step 3 needs of a step in a run with spraying**, from the state of the run and from what the worker's store shows. -/
+theorem Shipped.steering (E : Shipped r t false) (off : r.HPCC = false) (spread : Spread r) (T : Taken r false s before b f) (member : n ∈ s.before.image.nodes.val)
+    (owner : n.id = s.parent.target) (P : Part n s.before l) (form : Formed false n l)
+    (idle : s.parent.kind = .RemoteArrival ∨ s.parent.kind = .PacketArrival ∨ s.parent.kind = .PacingTimer → ∀ y, packets l s.parent.payload.val = some y → y.resident.transmitters = 0) :
+    Steering n s l := by
+  cases on : r.SPRAY with
+  | false =>
+    have none' : s.before.spray = none := by
+      have := E.sprayer T
+      rw [on] at this
+      exact Option.not_isSome_iff_eq_none.mp (by rw [← this]; exact Bool.false_ne_true)
+    refine .off none' ?_
+    have := (still_of T.sync).sprays
+    rw [none'] at this
+    rw [(still_of T.sync).image]
+    exact Option.not_isSome_iff_eq_none.mp (by rw [← this]; exact Bool.false_ne_true)
+  | true =>
+    have now := spread on _ _ T.sync
+    have due : project r.c.marks s.parent ∈ before.pending := T.least.1
+    have exact' : ∀ {q y}, packets l q = some y → y.resident.transmitters = 0 → ∃ x, packets s.before q = some x ∧ x.descriptor = y.descriptor := fun {q y} here zero => by
+      obtain ⟨x, there, C⟩ := (P.held q).copy y here
+      exact ⟨x, there, (C.exact zero).1⟩
+    have table : ∀ A, n.kind = .Switch → Ready n A (s.before, l) := fun A switch p y here _ =>
+      (Decided.part P (by simp [show packets l p = _ from here])).mp (form.routed switch p y here)
+    refine ⟨fun _ p y here read => ?_, fun _ switch => table _ switch, fun kind' y here control' => ?_, fun kind' host _ y here => ?_, fun kind' _ y here => ?_, E.unsent off T⟩
+    · rcases read with switch | ⟨_, waits, z, there, zero⟩
+      · exact table nothing.has switch p y here (.inl switch)
+      · cases there.symm.trans here
+        obtain ⟨x, at', eq⟩ := exact' here zero
+        cases h : n.kind with
+        | Switch => exact table nothing.has h p y here (.inl h)
+        | Host => rw [← eq]; exact now.waits n member h p (Part.lined P (.inl waits)) x at'
+    · obtain ⟨x, at', eq⟩ := exact' here (idle (.inl kind') y here)
+      exact (now.comes _ due (congrArg kind kind') x at').2 (eq ▸ control')
+    · obtain ⟨x, at', eq⟩ := exact' here (idle (.inl kind') y here)
+      exact eq ▸ now.hears _ due (congrArg kind kind') x at' n member host (congrArg UScalar.val owner)
+    · obtain ⟨x, at', eq⟩ := exact' here (idle (.inr (.inl kind')) y here)
+      exact eq ▸ now.starts _ due (congrArg kind kind') x at' n member (congrArg UScalar.val owner)
+
 /-- The worker has the token of a queue pair whose timeout is due. -/
 theorem Shipped.tokened (T : Taken r false s before b f) (E : Shipped r t false) (pinned : Pinned r pin) (member : n ∈ s.before.image.nodes.val) (host : n.kind = .Host)
     (keeps : ∀ q, pin n q → packets l q ≠ none) {S : Bool} {children c : alloc.vec.Vec event.Event}
@@ -284,7 +358,7 @@ theorem Shipped.tokened (T : Taken r false s before b f) (E : Shipped r t false)
   split at eq
   · cases eq
   cases eq
-  exact keeps _ (pinned n (still.image ▸ member) host h₀ there v₀ mem _ _ first token (flow.symm.trans own.symm))
+  exact keeps _ (pinned.tokens n (still.image ▸ member) host h₀ there v₀ mem _ _ first token (flow.symm.trans own.symm))
 
 /-- What a theorem of step 3 gives, in the form of a round. -/
 theorem handled {A : Owned} {left : Nat → Prop} {a : Event} {cs : List Raw} {g' l' : State} {c c' : alloc.vec.Vec event.Event} (both : c = c' ∧ Twin n A (g, l) g' l')
@@ -298,26 +372,13 @@ theorem host_kind {h : model.TransitionHandler} {k : NodeKind} {e : EventKind} (
   cases i : n.kind <;> simp [descriptor, i, role]
 
 /-- **Each handler does the same at the worker**, in a run without HPCC and Swift. -/
-theorem Shipped.agree (E : Shipped r t false) (off : r.HPCC = false) (pinned : Pinned r pin) (spread : Spread r false) :
+theorem Shipped.agree (E : Shipped r t false) (off : r.HPCC = false) (pinned : Pinned r pin) (spread : Spread r) :
     Agree r.c.marks r.SPRAY false (Left r) pin (Stands r false) := by
   intro n s l l' cs P form stands owner idle keeps call call'
-  have steering : Steering n s l := by
-    cases on : r.SPRAY with
-    | true => exact spread on n s l stands P owner idle
-    | false =>
-      obtain ⟨_, _, _, T⟩ := stands
-      have none' : s.before.spray = none := by
-        have := E.sprayer T
-        rw [on] at this
-        exact Option.not_isSome_iff_eq_none.mp (by rw [← this]; exact Bool.false_ne_true)
-      refine .off none' ?_
-      have := (still_of T.sync).sprays
-      rw [none'] at this
-      rw [(still_of T.sync).image]
-      exact Option.not_isSome_iff_eq_none.mp (by rw [← this]; exact Bool.false_ne_true)
   obtain ⟨before, b, f, T⟩ := stands
   have on := E.sprayer T
-  have form : swifted l = false := form
+  have shown := form
+  have form : swifted l = false := form.plain rfl
   obtain ⟨h, c, look, run, kids⟩ := call
   obtain ⟨h', c', look', run', rfl⟩ := call'
   rw [P.net, look] at look'
@@ -328,6 +389,7 @@ theorem Shipped.agree (E : Shipped r t false) (off : r.HPCC = false) (pinned : P
   obtain ⟨o', run'⟩ := run'
   obtain ⟨member, _, _, branch⟩ := dispatch_target look
   have member : n ∈ s.before.image.nodes.val := by simpa using member
+  have steering := E.steering off spread T member owner P shown idle
   have role := host_kind branch rfl
   have settled := E.settled' T
   have once := E.once T member

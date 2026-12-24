@@ -12,7 +12,8 @@ namespace RoundProof
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live DispatchProof LocalProof
 open DispatchProof.Assembly
-open HorizonProof (Reports next_horizon_is_global)
+open HorizonProof (Reports)
+open DispatchProof.SwitchArm (packets)
 open Model
 
 /-! ## The loop -/
@@ -44,35 +45,70 @@ end
 variable {m : Mark} {S F : Bool} {nodes : List Node} {left : Nat → Prop} {pin : Node → Nat → Prop} {o : State × (Node → State)} {g : State} {es : List Event}
   {flight fs : List Mail} {x y z w : Node → Seat} {n : Node}
 
-theorem Merge.hosts {a b : Seat} (merge : Merge m fs a b) : swifted b.state = swifted a.state := by
+/-- A merge puts the packets of the messages into the table, and nothing else. -/
+theorem Merge.brings {a b : Seat} (merge : Merge m fs a b) (stored : Stored a.state) : swifted b.state = swifted a.state ∧ b.state.image = a.state.image ∧
+    ∀ q z, packets b.state q = some z → packets a.state q = some z ∨ ∃ f ∈ fs, f.packet.id.val = q ∧ z.descriptor = f.packet := by
   obtain ⟨cs, l, -, chosen, enters⟩ := merge
-  have one : swifted l = swifted a.state := by
+  have one : swifted l = swifted a.state ∧ l.image = a.state.image ∧ l.packets = a.state.packets := by
     clear enters
     generalize a.state = k at chosen ⊢
     induction chosen with
-    | nil => rfl
+    | nil => exact ⟨rfl, rfl, rfl⟩
     | cons one _ ih => obtain ⟨_, rfl, _⟩ := one; exact ih
-  refine Eq.trans ?_ one
+  suffices swifted b.state = swifted l ∧ b.state.image = l.image ∧ ∀ q z, packets b.state q = some z → packets l q = some z ∨ ∃ f ∈ fs, f.packet.id.val = q ∧ z.descriptor = f.packet by
+    obtain ⟨two, image, all⟩ := this
+    refine ⟨two.trans one.1, image.trans one.2.1, fun q z h => (all q z h).imp_left fun h => ?_⟩
+    unfold SwitchArm.packets at h ⊢
+    rwa [one.2.2] at h
+  have stored : Stored l := by unfold Stored; rw [one.2.2]; exact stored
   clear one chosen
   generalize eq : (⟨l, a.events⟩ : Seat) = k at enters
-  have : swifted b.state = swifted k.state := by
-    clear eq
-    induction enters with
-    | nil => rfl
-    | cons one _ ih => obtain ⟨_, rfl, _⟩ := one; exact ih
-  rw [this, ← eq]
+  obtain rfl : k.state = l := eq ▸ rfl
+  clear eq
+  induction enters with
+  | nil => exact ⟨rfl, rfl, fun _ _ h => .inl h⟩
+  | @cons f fs x l y one _ ih =>
+    obtain ⟨ps, rfl, does⟩ := one
+    obtain ⟨inv, view⟩ := does stored
+    obtain ⟨two, image, all⟩ := ih inv
+    refine ⟨two, image, fun q z h => ?_⟩
+    rcases all q z h with old | ⟨f', mem, is⟩
+    · have old := (view q).symm.trans old
+      split at old
+      · next new => cases old; exact .inr ⟨f, List.mem_cons_self, new.1.symm, rfl⟩
+      · exact .inl old
+    · exact .inr ⟨f', List.mem_cons_of_mem _ mem, is⟩
 
+/-- A message has the packet of its event. -/
+theorem Whole.packet (W : Whole m left pin o g es flight x) (member : n ∈ g.image.nodes.val) {f : Mail} (mem : f ∈ flight) : f.packet.id.val = f.event.payload.val := by
+  obtain ⟨_, _, z, there, eq, _⟩ := W.flies.2 f mem
+  unfold SwitchArm.packets StoreProof.specOf at there
+  obtain ⟨r, i, rfl⟩ := Option.map_eq_some_iff.mp there
+  rw [← eq]; exact StoreProof.packet_store_ops.keys _ (W.part n member).store _ r i
+
+/-- **The merge of all messages.** Each message has the path choice that its packet needs (`steers`). -/
 theorem Merged.whole (merged : Merged m nodes flight x z) (W : Whole m left pin o g es flight x) (settled : Settled left g es) (image : g.image.nodes.val = nodes)
-    (ids : ∀ n ∈ g.image.nodes.val, ∀ k ∈ g.image.nodes.val, k ≠ n → k.id ≠ n.id) (form : ∀ n ∈ g.image.nodes.val, Formed F n g.image (x n).state) :
-    Whole m left pin o g es [] z ∧ ∀ n ∈ g.image.nodes.val, Formed F n g.image (z n).state := by
+    (ids : ∀ n ∈ g.image.nodes.val, ∀ k ∈ g.image.nodes.val, k ≠ n → k.id ≠ n.id) (steers : ∀ f ∈ flight, Decided g.image g.spray f.event.payload.val f.packet)
+    (form : ∀ n ∈ g.image.nodes.val, Formed F n (x n).state) : Whole m left pin o g es [] z ∧ ∀ n ∈ g.image.nodes.val, Formed F n (z n).state := by
   classical
   induction merged with
   | done => exact ⟨W, form⟩
   | @more flight fs rest n x y z split member own merge _ ih =>
     have member := image ▸ member
-    refine ih ((W.of split fun _ _ => rfl).merge settled member (ids n member) own merge) fun k mem => ?_
+    have W := W.of split fun _ _ => rfl
+    have next := W.merge settled member (ids n member) own merge
+    refine ih next (fun f mem => steers f (split.mem_iff.mpr (List.mem_append_right _ mem))) fun k mem => ?_
     by_cases eq : k = n
-    · subst eq; rw [Function.update_self]; unfold Formed; rw [merge.hosts]; exact form k mem
+    · subst eq
+      have after := next.part k mem
+      rw [Function.update_self] at after ⊢
+      obtain ⟨same, net, all⟩ := Merge.brings merge (W.part k mem).lstore
+      refine (form k mem).kept same net fun switch q u here => (Decided.part after (by simp [here])).mpr ?_
+      rcases all q u here with old | ⟨f, inside, rfl, is⟩
+      · exact (Decided.part (W.part k mem) (by simp [old])).mp ((form k mem).routed switch q u old)
+      · have inside := List.mem_append_left rest inside
+        rw [is, W.packet mem inside]
+        exact steers f (split.mem_iff.mpr inside)
     · rw [Function.update_of_ne eq]; exact form k mem
 
 /-! ## The whole run -/
@@ -126,10 +162,10 @@ theorem Whole.pending (W : Whole m left pin o g es [] x) (settled : Settled left
 
 /-- **The multicore engine reaches the state of the serial engine**, for a run without Swift and HPCC. At any point of the serial run all workers together are its
     state, and no message is on the way. After the rounds, they are its last state. -/
-theorem Shipped.multicore (E : Shipped r t false) (off : r.HPCC = false) (uncut : r.d.cut = none) (pinned : Pinned r pin) (spread : Spread r false) (unrouted : Unrouted r false)
+theorem Shipped.multicore (E : Shipped r t false) (off : r.HPCC = false) (uncut : r.d.cut = none) (pinned : Pinned r pin) (spread : Spread r) (unrouted : Unrouted r false)
     {delay : Option U64} {stop : U128} (least : delay.map (·.val) = minimumChannelDelay r.image) (ends : stop.val = r.image.stopTimeNs + 1)
     (rounds : Rounds r.c.marks r.SPRAY r.net.nodes.val pin delay stop x w) (P : Point r last final a before log) (W : Whole r.c.marks (Left r) pin o a before.pending [] x)
-    (form : ∀ n ∈ a.image.nodes.val, Formed false n a.image (x n).state) : ∃ after, Point r last final final after [] ∧ Whole r.c.marks (Left r) pin o final after.pending [] w := by
+    (form : ∀ n ∈ a.image.nodes.val, Formed false n (x n).state) : ∃ after, Point r last final final after [] ∧ Whole r.c.marks (Left r) pin o final after.pending [] w := by
   induction rounds generalizing a before log with
   | @over x minima reports told =>
     obtain ⟨⟨_, _, _, _, _, start⟩, _, sync⟩ := id P
@@ -162,9 +198,20 @@ theorem Shipped.multicore (E : Shipped r t false) (off : r.HPCC = false) (uncut 
     obtain ⟨⟨_, _, _, _, _, start'⟩, _, sync'⟩ := id P'
     have image' := (still_of sync').image
     have apart := E.apart sync
-    obtain ⟨W', form'⟩ := W.round (E.agree off pinned spread) apart (List.Nodup.of_map _ (nodup_nodes E sync)) (by simp) (E.unsprayed sync) form serial course (image ▸ turns)
+    obtain ⟨W', form'⟩ := W.round (E.agree off pinned spread) apart (List.Nodup.of_map _ (nodup_nodes E sync)) (by simp) (E.unsprayed sync) form (image ▸ pinned.hosts) serial course (image ▸ turns)
     rw [List.nil_append, image] at W'
-    obtain ⟨W'', form''⟩ := merged.whole W' (E.settled sync' start'.machine) (congrArg (·.nodes.val) image') (fun n mem k mem' other eq => (E.apart sync' n mem k mem' other).1 eq.symm) form'
+    have steers : ∀ f ∈ r.net.nodes.val.flatMap fs, Decided a'.image a'.spray f.event.payload.val f.packet := fun f mem => by
+      cases on : r.SPRAY with
+      | true =>
+        obtain ⟨pending, kind', u, there, eq, _⟩ := W'.flies.2 f mem
+        exact eq ▸ ((spread on _ _ sync').comes _ pending (congrArg kind kind') u there).1
+      | false =>
+        have none' := (still_of sync').sprays
+        rw [E.unsprayed sync' on, ← image'] at none'
+        have none' : a'.image.spray = none := Option.not_isSome_iff_eq_none.mp (by rw [← none']; exact Bool.false_ne_true)
+        intro no
+        simp [HostArm.sprays, none'] at no
+    obtain ⟨W'', form''⟩ := merged.whole W' (E.settled sync' start'.machine) (congrArg (·.nodes.val) image') (fun n mem k mem' other eq => (E.apart sync' n mem k mem' other).1 eq.symm) steers form'
     exact ih P' W'' form''
 
 end RoundProof
