@@ -11,7 +11,6 @@ validate::pfc::reserve::owned
 validate::route::delays
 validate::least_packet_bytes
 validate::hpcc_future_data_min_bytes
-scalar::swift::pace
 scalar::swift::receive_data
 scalar::swift::feedback
 --start-from={impl crate::scalar::ScalarDispatch for _}
