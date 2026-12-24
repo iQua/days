@@ -827,23 +827,9 @@ fn cross_transport_round_semantics_match_for_remote_and_finish_merges() {
                 round.lp_work.clone(),
                 round.parallel_efficiency,
                 round.messages_exchanged,
-                round.frontier_updates,
-                round.frontier_heap_pops,
             )
         };
         let expected_semantics = expected.rounds.iter().map(&semantics).collect::<Vec<_>>();
-        assert_eq!(
-            expected
-                .rounds
-                .iter()
-                .map(|round| round.frontier_updates)
-                .collect::<Vec<_>>(),
-            if exclusive_horizon_ns.is_some() {
-                vec![2]
-            } else {
-                vec![2, 1]
-            }
-        );
 
         for workers in [1, 2, 4] {
             let actual = run_cpu_with_observations(
@@ -914,12 +900,10 @@ fn cpu_batches_remote_events_once_per_source_and_target_owner_per_round() {
     assert_eq!(actual.result, expected);
     assert_eq!(actual.rounds()[0].semantic.active_lp_count, 8);
     assert_eq!(actual.rounds()[0].semantic.messages_exchanged, 8);
-    assert_eq!(actual.rounds()[0].owner_batch_messages, 1);
-    assert!(
-        actual
-            .rounds()
-            .iter()
-            .all(|round| round.owner_batch_messages <= 1)
+    let sending = |round: &&days_executor::CpuRoundMetrics| round.semantic.messages_exchanged > 0;
+    assert_eq!(
+        actual.totals.owner_batch_messages,
+        actual.rounds().iter().filter(sending).count() as u128
     );
 }
 
@@ -941,54 +925,50 @@ fn static_cpu_pool_publishes_one_horizon_and_delivers_owner_batches_directly() {
     .unwrap();
 
     assert_eq!(actual.result, expected);
-    for round in actual.rounds() {
-        assert_eq!(round.worker_wake_messages, workers as u64);
-        assert_eq!(round.worker_completion_messages, workers as u64);
-        assert_eq!(
-            round.owner_delivery_messages, round.owner_batch_messages,
-            "static owner batches must bypass the coordinator"
-        );
-        assert_eq!(
-            round.owner_batches_merged, round.owner_delivery_messages,
-            "the next publication must seal every direct owner batch"
-        );
-        assert!(round.early_owner_batches_merged <= round.owner_batches_merged);
-        assert!(round.early_owner_merge_ns <= round.owner_merge_ns);
-        assert_eq!(
-            round.pool_messages(),
-            2 * workers as u64 + round.owner_delivery_messages
-        );
-    }
+    let totals = actual.totals;
+    let crossings = u128::from(totals.rounds) * workers as u128;
+    assert_eq!(totals.worker_wake_messages, crossings);
+    assert_eq!(totals.worker_completion_messages, crossings);
+    assert!(totals.owner_batch_messages > 0);
+    assert_eq!(
+        totals.owner_delivery_messages, totals.owner_batch_messages,
+        "static owner batches must bypass the coordinator"
+    );
+    assert_eq!(
+        totals.owner_batches_merged, totals.owner_delivery_messages,
+        "every owner batch must be merged before the run ends"
+    );
+    assert!(totals.early_owner_batches_merged <= totals.owner_batches_merged);
+    assert_eq!(
+        totals.pool_messages,
+        2 * crossings + totals.owner_delivery_messages
+    );
 }
 
 #[test]
-fn summary_mode_samples_static_lp_wall_clock_buckets() {
+fn a_run_measures_times_only_on_request() {
     let image = direct_packets(1, 100);
-    let config = CpuConfig {
-        round_records: CpuRoundRecords::PerRound,
-        workers: 4,
-        ..CpuConfig::default()
-    };
-    let summary =
-        run_cpu_with_observations(&image, None, config, ObservationMode::Summary).unwrap();
-    let full = run_cpu_with_observations(&image, None, config, ObservationMode::Full).unwrap();
     let expected = run_scalar_with_observations(&image, None, ObservationMode::Summary).unwrap();
-
-    assert_eq!(summary.result, expected);
-    assert_eq!(summary.result.summary, full.result.summary);
-    assert!(summary.rounds().len() > 64);
-    assert!(
-        summary
-            .rounds()
-            .iter()
-            .enumerate()
-            .all(|(round, metrics)| { metrics.lp_timings.is_empty() == (round % 64 != 0) })
-    );
-    assert!(
-        full.rounds()
-            .iter()
-            .all(|round| { round.lp_timings.len() == round.semantic.active_lp_count })
-    );
+    for timings in [false, true] {
+        let config = CpuConfig {
+            workers: 4,
+            timings,
+            ..CpuConfig::default()
+        };
+        let run =
+            run_cpu_with_observations(&image, None, config, ObservationMode::Summary).unwrap();
+        assert_eq!(run.result, expected);
+        let totals = run.totals;
+        for (name, time_ns) in [
+            ("owner merge", totals.owner_merge_ns),
+            ("worker busy", totals.worker_busy_ns),
+            ("worker wait", totals.worker_wait_ns),
+            ("round wall", totals.round_wall_time_ns),
+        ] {
+            assert_eq!(time_ns > 0, timings, "{name}");
+        }
+        assert!(timings || totals.worker_idle_ns + totals.coordinator_partition_ns == 0);
+    }
 }
 
 #[test]
@@ -1615,8 +1595,6 @@ fn idle_lp_count_does_not_change_round_loop_operations() {
                     round.active_lp_count,
                     round.lp_work.clone(),
                     round.messages_exchanged,
-                    round.frontier_updates,
-                    round.frontier_heap_pops,
                 )
             })
             .collect::<Vec<_>>()
@@ -1642,35 +1620,15 @@ fn idle_lp_count_does_not_change_round_loop_operations() {
                     round.semantic.active_lp_count,
                     round.semantic.lp_work.clone(),
                     round.semantic.messages_exchanged,
-                    round.semantic.frontier_updates,
-                    round.semantic.frontier_heap_pops,
                 )
             })
             .collect::<Vec<_>>()
     };
     assert_eq!(cpu_operations(&cpu_small), cpu_operations(&cpu_large));
-    let physical_probes = |run: &days_executor::ScalarRoundRun| {
-        run.rounds
-            .iter()
-            .map(|round| round.physical_lp_probes)
-            .collect::<Vec<_>>()
-    };
-    let cpu_physical_probes = |run: &days_executor::CpuRun| {
-        run.rounds()
-            .iter()
-            .map(|round| round.semantic.physical_lp_probes)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        (
-            physical_probes(&scalar_small),
-            cpu_physical_probes(&cpu_small)
-        ),
-        (
-            physical_probes(&scalar_large),
-            cpu_physical_probes(&cpu_large)
-        )
-    );
+    // Every visit of a process through the index of its worker is counted.
+    let probes = cpu_small.totals.physical_lp_probes;
+    assert!(probes > 0);
+    assert_eq!(probes, cpu_large.totals.physical_lp_probes);
     assert_eq!(cpu_small.result, scalar_small.result);
     assert_eq!(cpu_large.result, scalar_large.result);
 }
@@ -3142,10 +3100,10 @@ fn cpu_configuration_matrix_preserves_complete_state_at_full_and_partial_horizon
                         });
                         let maximum_owner_batches =
                             u64::try_from(workers * workers).expect("worker bound must fit u64");
-                        assert!(actual.rounds().iter().all(|round| {
-                            round.owner_batch_messages <= maximum_owner_batches
-                                && round.owner_batch_messages <= round.semantic.messages_exchanged
-                        }));
+                        let totals = actual.totals;
+                        let batches = totals.owner_batch_messages;
+                        assert!(batches <= u128::from(totals.rounds * maximum_owner_batches));
+                        assert!(batches <= totals.remote_events);
                         assert_eq!(
                             &actual.result, expected,
                             "seed {seed}, scheduler {label}, horizon {horizon:?}, \
@@ -3635,16 +3593,11 @@ fn port_fault_image() -> SimulationImage {
     image
 }
 
-fn assert_clean_port_execution(
-    image: &SimulationImage,
-    expected: &days_executor::RunResult,
-    hot_port: NodeId,
-) {
+fn assert_clean_port_execution(image: &SimulationImage, expected: &days_executor::RunResult) {
     let clean = run_cpu_with_observations(
         image,
         None,
         CpuConfig {
-            round_records: CpuRoundRecords::PerRound,
             workers: 2,
             ..CpuConfig::default()
         },
@@ -3652,12 +3605,6 @@ fn assert_clean_port_execution(
     )
     .expect("a clean rerun after injected failures must succeed");
     assert_eq!(clean.result, *expected, "clean rerun");
-    let port_timing = clean.rounds()[0]
-        .lp_timings
-        .iter()
-        .find(|timing| timing.node == hot_port)
-        .expect("the active port LP must have a timing record");
-    assert_eq!(port_timing.worker, 0);
 }
 
 #[test]
@@ -3669,7 +3616,7 @@ fn cpu_worker_faults_and_capacity_errors_abort_without_a_partial_result() {
     validate(&image, Backend::Scalar).unwrap();
     validate(&image, Backend::Cpu { workers: 2 }).unwrap();
     let expected = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
-    assert_clean_port_execution(&image, &expected, hot_port);
+    assert_clean_port_execution(&image, &expected);
     let error = run_cpu_with_observations(
         &image,
         None,
@@ -3717,9 +3664,8 @@ fn cpu_worker_faults_and_capacity_errors_abort_without_a_partial_result() {
 #[test]
 fn cpu_panic_root_cause_beats_a_forced_earlier_disconnect() {
     let image = port_fault_image();
-    let hot_port = NodeId(2);
     let expected = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
-    assert_clean_port_execution(&image, &expected, hot_port);
+    assert_clean_port_execution(&image, &expected);
     let error = run_cpu_with_observations(
         &image,
         None,

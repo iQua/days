@@ -120,6 +120,17 @@ impl Watch {
     }
 }
 
+/// Clears a merged batch for reuse. A buffer far larger than its batch is cut, so a burst does not
+/// pin memory after it.
+fn emptied(mut batch: Batch) -> Batch {
+    let used = batch.envelopes.len().max(256);
+    batch.envelopes.clear();
+    if batch.envelopes.capacity() > 16 * used {
+        batch.envelopes.shrink_to(8 * used);
+    }
+    batch
+}
+
 struct WorkerChannels<'image, T> {
     commands: Receiver<ToWorker>,
     inbox: Receiver<Batch>,
@@ -190,14 +201,9 @@ impl<T: Drain> WorkerLinks for WorkerChannels<'_, T> {
         self.replies.send((Reply::Round(reply), sent)).is_ok()
     }
 
-    /// A buffer far larger than its batch is cut, so a burst does not pin memory after it.
-    fn emptied(&mut self, mut batch: Batch) -> Batch {
-        let used = batch.envelopes.len().max(256);
-        batch.envelopes.clear();
-        if batch.envelopes.capacity() > 16 * used {
-            batch.envelopes.shrink_to(8 * used);
-        }
-        batch
+    #[inline(always)]
+    fn emptied(&mut self, batch: Batch) -> Batch {
+        emptied(batch)
     }
 
     #[inline(always)]
@@ -232,7 +238,6 @@ impl<T: Drain> WorkerLinks for WorkerChannels<'_, T> {
                     node,
                     events_processed: events,
                     same_time_continuations: continuations,
-                    fallback_classified_pushes: 0,
                 },
                 sent,
             ),
@@ -380,8 +385,10 @@ fn worker_thread<'image, T: Drain>(
     let worker = shard.worker;
     let (hpcc, spray) = (shard.hpcc_enabled, shard.has_spray);
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        let mut state = open_worker(worker, channels.routes.len(), shard.into_lps()?)?;
+        let mut state = open_worker(worker, channels.routes.len(), shard.lps)?;
         let least_ns = least_pending(&mut state);
+        // The rounds are counted, not the entry of every process before them.
+        state.counters.probes = 0;
         let ready = Reply::Ready { worker, least_ns };
         let _ = channels.replies.send((ready, Sent::default()));
         // The one choice between the workers of this run. Validation refuses HPCC with spraying.
@@ -584,15 +591,39 @@ fn round_records(lines: Vec<RoundLine>, workers: Vec<Vec<WatchedRound>>) -> Vec<
                 ),
                 lp_work,
                 messages_exchanged: sent,
-                frontier_updates: 0,
-                frontier_heap_pops: 0,
-                physical_lp_probes: 0,
             },
             round_wall_time_ns: line.wall_ns,
-            ..CpuRoundMetrics::default()
         }
     };
     lines.into_iter().map(join).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn an_emptied_batch_keeps_its_buffer_unless_far_larger_than_the_batch() {
+    let image = super::target_interleaved_outbox_image();
+    let envelope = RemoteEnvelope {
+        event: image.initial_events[0],
+        packet: image.initial_packets[0],
+    };
+    // (envelopes, capacity before, least and most capacity after)
+    for (length, capacity, least, most) in [
+        (1_000, 10_000, 10_000, 10_000),
+        (1_000, 40_000, 8_000, 16_000),
+        (1, 4_000, 4_000, 4_000),
+        (1, 10_000, 2_048, 4_096),
+    ] {
+        let mut batch = rounds::empty_batch();
+        batch.envelopes.reserve_exact(capacity);
+        batch.envelopes.resize(length, envelope);
+        let kept = emptied(batch).envelopes;
+        assert!(kept.is_empty());
+        assert!(
+            (least..=most).contains(&kept.capacity()),
+            "{length} envelopes in a buffer for {capacity} left one for {}",
+            kept.capacity()
+        );
+    }
 }
 
 #[cfg(test)]

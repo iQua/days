@@ -109,7 +109,7 @@ def DescriptorStoreCoherent
 
 /--
 Acquire one exact owner, inserting its immutable descriptor entry when necessary. Rust creates
-pending-event and envelope owners in `drain_with_mode` in `executor/src/cpu.rs`; queue and
+pending-event and envelope owners in `run_process` in `executor/src/cpu/rounds.rs`; queue and
 in-service owners are established by the corresponding handler state transition in
 `executor/src/scalar/host.rs` and `executor/src/scalar/switch.rs`.
 -/
@@ -657,7 +657,7 @@ def NoEligibleEvent (eligible : Event → Prop) (pending : List Event) : Prop :=
 /--
 The processing LP releases only held references, applies acquisitions and holds
 packet-bearing children until local insertion or remote exchange. Retiring a timeout
-changes only its own futures (`drain_with_mode` in `executor/src/cpu.rs`).
+changes only its own futures (`run_process` in `executor/src/cpu/rounds.rs`).
 -/
 def AppliesTransitionResult
     (image : SimulationImage State)
@@ -684,8 +684,8 @@ def AppliesTransitionResult
 Scalar application releases the parent's pending hold if present. Queue and service
 changes use their structural owners. Packet-bearing children acquire their holds
 immediately at the target (`drive` in `executor/src/scalar.rs`). The CPU transfers remote
-holds via envelopes at exchange (`drain_with_mode` and `merge_envelopes` in
-`executor/src/cpu.rs`).
+holds via envelopes at exchange (`run_process` and `merge_envelopes` in
+`executor/src/cpu/rounds.rs`).
 -/
 def AppliesScalarTransitionResult
     (image : SimulationImage State)

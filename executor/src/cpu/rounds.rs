@@ -122,7 +122,6 @@ pub(super) struct Counters {
     pub(super) early_batches: u64,
     pub(super) busy_ns: u64,
     pub(super) merge_ns: u64,
-    pub(super) early_merge_ns: u64,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -762,12 +761,10 @@ fn merge_batch<const HPCC: bool, const SPRAY: bool, H: PendingHeap, M: TimerMap 
     merge_envelopes(state, &batch.envelopes, past_ns, placement)?;
     state.outgoing.keep(links.emptied(batch));
     state.merged += 1;
-    let spent = links.now() - started;
     state.counters.batches_merged += 1;
-    state.counters.merge_ns += spent;
+    state.counters.merge_ns += links.now() - started;
     if state.command.is_none() {
         state.counters.early_batches += 1;
-        state.counters.early_merge_ns += spent;
     }
     Ok(())
 }
@@ -1204,13 +1201,12 @@ fn add_report(totals: &mut CpuRunTotals, counters: &Counters) {
     totals.max_lp_events = totals.max_lp_events.max(counters.most_events);
     totals.remote_events += u128::from(counters.envelopes);
     totals.same_time_continuations += u128::from(counters.continuations);
-    totals.physical_lp_probes += u128::from(counters.active);
+    totals.physical_lp_probes += u128::from(counters.probes);
     totals.owner_batch_messages += u128::from(counters.batches_sent);
     totals.owner_delivery_messages += u128::from(counters.batches_sent);
     totals.owner_batches_merged += u128::from(counters.batches_merged);
     totals.early_owner_batches_merged += u128::from(counters.early_batches);
     totals.owner_merge_ns += u128::from(counters.merge_ns);
-    totals.early_owner_merge_ns += u128::from(counters.early_merge_ns);
     totals.worker_busy_ns += u128::from(counters.busy_ns) + u128::from(counters.merge_ns);
 }
 

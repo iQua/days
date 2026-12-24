@@ -1081,41 +1081,11 @@ fn cubic_wide_magnitude_transition_is_byte_identical_on_all_available_backends()
 }
 
 #[test]
-fn retransmission_timeout_is_a_phase_one_fallback_classified_event() {
+fn retransmission_timeout_is_a_phase_one_fallback_event() {
     assert_eq!(event_phase(EventKind::RetransmissionTimeout), 1);
     assert_eq!(
         event_fel_class(EventKind::RetransmissionTimeout),
         EventFelClass::FallbackHeap
-    );
-
-    let image = tcp_image(TcpCongestionControl::reno(MSS), 2 * MSS);
-    let scalar = run_scalar_rounds_with_observations(&image, None, ObservationMode::Full)
-        .expect("scalar rounds should execute the stale timer");
-    assert!(
-        scalar
-            .rounds
-            .iter()
-            .flat_map(|round| &round.lp_work)
-            .any(|work| work.fallback_classified_pushes > 0),
-        "scalar must classify generic-FEL TCP timer insertions as fallback events"
-    );
-
-    let cpu = run_cpu_with_observations(
-        &image,
-        None,
-        days_executor::CpuConfig {
-            round_records: days_executor::CpuRoundRecords::PerRound,
-            ..days_executor::CpuConfig::default()
-        },
-        ObservationMode::Full,
-    )
-    .expect("CPU should execute the stale timer");
-    assert!(
-        cpu.rounds()
-            .iter()
-            .flat_map(|round| &round.semantic.lp_work)
-            .any(|work| work.fallback_classified_pushes > 0),
-        "CPU must classify generic-FEL TCP timer insertions as fallback events"
     );
 }
 

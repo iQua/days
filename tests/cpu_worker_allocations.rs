@@ -1,9 +1,8 @@
-//! Static CPU workers return batch buffers to their senders even on one-way routes.
+//! The rounds of the CPU workers allocate next to nothing.
 //!
-//! Each sender and owner can have buffers being filled, in flight and on the way
-//! back. Requiring reverse traffic to return a buffer would force a fresh allocation
-//! each round on a one-way route. Count fresh allocations and dropped returns across
-//! the worker pool, allowing at most `4 * workers * workers` of each per run.
+//! A worker fills the batches that it merged before, so in balanced traffic no round
+//! needs a new buffer. A worker that only sends has nothing to reuse and allocates one
+//! buffer per batch. The owner keeps a bounded number of the buffers it gets.
 //!
 //! Compare exclusive horizons of 1 ms and 2 ms, about 1,000 rounds apart. Two
 //! workers handle bidirectional traffic on a k = 4 fat tree. Four workers with
@@ -12,15 +11,42 @@
 //! Run `cargo test -p days --features test --test cpu_worker_allocations`.
 #![cfg(feature = "test")]
 
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use days::scenario::compile_config_with_route_workers;
 use days::topos::route::RouteWorkers;
-use days_executor::{
-    CpuConfig, SimulationImage, StaticPartitionPolicy, run_cpu,
-    take_cpu_batch_buffer_counts_for_testing,
-};
+use days_executor::{CpuConfig, SimulationImage, StaticPartitionPolicy, run_cpu};
+
+/// Counts the allocations of the process. This file has one test, so nothing else runs.
+struct Counting;
+
+static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
+
+// SAFETY: every method forwards to `System` unchanged and only adds a count.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: forwarded with the caller's layout.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        // SAFETY: forwarded with the caller's pointer and layout.
+        unsafe { System.dealloc(pointer, layout) }
+    }
+
+    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: forwarded with the caller's pointer, layout and size.
+        unsafe { System.realloc(pointer, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
 
 const OPEN_LOOP_20MS_FIXTURE: &str =
     "configs/benchmarks/evaluation/open_loop_20ms_k32_load_30.toml";
@@ -88,33 +114,39 @@ fn open_loop_20ms_k4() -> SimulationImage {
     lower("open_loop_20ms_k4", &text)
 }
 
-/// Apply separate pool-wide limits to fresh and dropped buffers at each horizon.
-fn check(label: &str, image: &SimulationImage, config: CpuConfig, short_ns: u64) {
-    let cap = 4 * (config.workers * config.workers) as u64;
-    for horizon_ns in [short_ns, short_ns + 1_000_000] {
-        let _ = take_cpu_batch_buffer_counts_for_testing();
-        run_cpu(image, Some(horizon_ns), config).expect("the CPU run succeeds");
-        let (fresh, dropped) = take_cpu_batch_buffer_counts_for_testing();
-        println!("{label} to {horizon_ns} ns: fresh batch buffers {fresh}, dropped {dropped}");
-        assert!(
-            fresh <= cap && dropped <= cap,
-            "{label} to {horizon_ns} ns: {fresh} fresh and {dropped} dropped batch buffers, cap {cap}"
-        );
-    }
+/// The allocations and batches of the rounds between 1 ms and 2 ms.
+fn between(label: &str, image: &SimulationImage, config: CpuConfig) -> (u64, u64, u64) {
+    let [short, long] = [1_000_000, 2_000_000].map(|horizon_ns| {
+        let before = ALLOCATIONS.load(Ordering::Relaxed);
+        let run = run_cpu(image, Some(horizon_ns), config).expect("the CPU run succeeds");
+        let allocations = ALLOCATIONS.load(Ordering::Relaxed) - before;
+        let totals = run.totals;
+        (
+            allocations,
+            totals.rounds,
+            totals.owner_batch_messages as u64,
+        )
+    });
+    let rounds = long.1 - short.1;
+    let batches = long.2 - short.2;
+    let allocations = long.0.saturating_sub(short.0);
+    println!("{label}: {rounds} rounds, {batches} batches, {allocations} allocations");
+    (rounds, batches, allocations)
 }
 
 #[test]
-fn batch_buffers_come_back_to_their_senders() {
-    check(
+fn rounds_reuse_their_batch_buffers() {
+    let (rounds, batches, allocations) = between(
         "20 ms open-loop k4, 2 workers",
         &open_loop_20ms_k4(),
         CpuConfig {
             workers: 2,
             ..CpuConfig::default()
         },
-        1_000_000,
     );
-    check(
+    assert!(rounds > 500 && batches > rounds);
+    assert!(allocations < rounds / 10);
+    let (rounds, batches, allocations) = between(
         "one-way chain, 4 workers",
         &lower("one_way_chain", ONE_WAY_CHAIN),
         CpuConfig {
@@ -122,6 +154,7 @@ fn batch_buffers_come_back_to_their_senders() {
             static_partition: StaticPartitionPolicy::Modulo,
             ..CpuConfig::default()
         },
-        1_000_000,
     );
+    assert!(rounds > 500);
+    assert!(allocations <= 2 * batches);
 }

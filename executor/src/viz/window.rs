@@ -276,7 +276,6 @@ impl Windows<'_> {
 }
 
 impl Collect for &mut Windows<'_> {
-    const ENABLED: bool = true;
     fn worker(&mut self, worker: usize) -> impl Drain + Send + 'static {
         Owner(self.owners.clone(), worker)
     }
