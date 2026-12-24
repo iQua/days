@@ -74,7 +74,7 @@ theorem tcp_heard {DCTCP : Bool} {node : event.NodeId} {key : event.EventKey} {f
 theorem Sourced.dcqcn {stop : U64} {c : image.DcqcnGenerator} (kind : g.kind = .Dcqcn c) (kind' : ∃ c', g'.kind = .Dcqcn c')
     (step : Fed stop g c → ∃ c', g'.kind = .Dcqcn c' ∧ Fed stop g' c') : Sourced stop g g' := by
   have ⟨_, now⟩ := kind'
-  refine ⟨?_, fun fed c'' is => ?_, fun _ _ is => (by cases now.symm.trans is), fun _ _ is => by cases now.symm.trans is⟩
+  refine ⟨?_, fun fed c'' is => ?_, fun _ _ is => (by cases now.symm.trans is), fun _ is => by cases now.symm.trans is⟩
   · obtain ⟨_, kind'⟩ := kind'
     rintro (⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩) <;> cases kind'.symm.trans is
   · obtain ⟨_, is', good⟩ := step (fed c kind)
@@ -117,7 +117,7 @@ theorem Sourced.ticked {next sourced seq total : U64} {o : SourceTick.Decision} 
     obtain ⟨r, is⟩ := rate_due run
     obtain ⟨r', now⟩ := rate_ticked run
     refine ⟨?_, fun _ _ is => (by cases now.symm.trans is), fun old r'' is' => ?_,
-      fun _ _ is => by cases now.symm.trans is⟩
+      fun _ is => by cases now.symm.trans is⟩
     · rintro (⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩) <;> cases now.symm.trans is
     · obtain ⟨_, kind, good⟩ := (old r is.1).ticked run is.1
       cases is'.symm.trans kind; exact good

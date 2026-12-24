@@ -160,6 +160,7 @@ structure SenderTurn (r : Setting HeapT M A Y) (write : U64 → image.PacketDesc
   /-- The packet and the sender after it are those of the specification. -/
   frame : PairFrames (asking input.privateState.rest.net count a.target a g.flow class' false) link input.privateState.rest.state.roce_selective
     input.privateState.rest.state.next_payload_seq input.privateState.rest.state.sourced_packets g o
+  issued : o.next.val = input.privateState.rest.state.next_payload_seq.val + 1
   /-- The next round starts behind the sender. The packet pays its credits. -/
   link' : LinkStep input.privateState.rest.net (input.privateState.rest.state.generators.val.set place.val o.new.generator)
     (some (place.val + 1)) (some o.packet.size_bytes.val) input.privateState.rest.state.pfc (billed (some (some a.key.time_ns.val, o.packet)) port)
@@ -217,7 +218,7 @@ theorem turns_of {write} (writes : HeaderWrites write) {net : image.SimulationIm
   have start : due.val = a.key.time_ns.val + serializationTimeNs o.packet.size_bytes.val link.rate_bps.val := by
     rw [← (writes.alike a.key.time_ns o.packet).size]; exact start
   refine ⟨place, class', link, g, count, token, o, port, _, target,
-    ⟨call.ready, taken, sends.sender, sends.owned, sends.egress, frame,
+    ⟨call.ready, taken, sends.sender, sends.owned, sends.egress, frame, sends.issued,
       .served seats sends.sender left.own sends.priority waits sat round fits, path, ⟨?_, ?_⟩, ⟨mid, due, dest, next, start, land, ?_⟩, ?_⟩, left⟩
   · rw [call.read]
   all_goals rw [call.result]

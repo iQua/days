@@ -115,6 +115,22 @@ theorem swift_at_switch {input : RoleState Rows .switch} {res : TransitionResult
   | HostRemoteArrival => obtain ⟨⟨_, _, _, _, _, _, _, _, call⟩, _⟩ := call; exact absurd call.host (by simp)
   | _ => exact call
 
+/-- A step is at the LP that its event names. -/
+theorem swift_owned {n : NodeDescriptor} {input : RoleState Rows n.kind} {res : TransitionResult Rows n.kind}
+    (call : swiftBodies r h h n a mark input seq rows req res) : n.id = a.target.val := by
+  cases h with
+  | HostTxReady => exact Wakes.owned call
+  | HostRemoteArrival => obtain ⟨⟨_, _, _, _, _, _, _, _, call⟩, _⟩ := call; exact call.owner
+  | HostRetransmissionTimeout | HostPacingTimer =>
+    rcases call with ⟨_, _, owner, _⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
+    · exact owner
+    · exact call.owner
+  | HostPacketArrival => exact owned (h := .HostPacketArrival) call
+  | HostTxComplete => exact owned (h := .HostTxComplete) call
+  | SwitchTxReady => exact owned (h := .SwitchTxReady) call
+  | SwitchTxComplete => exact owned (h := .SwitchTxComplete) call
+  | SwitchRemoteArrival => exact owned (h := .SwitchRemoteArrival) call
+
 /-- **The calls of a run with Swift.** -/
 theorem swift_walks (r : Setting HeapT M A Y) : Walks r (swiftBodies r) where
   sends := swift_sent_on
@@ -123,7 +139,12 @@ theorem swift_walks (r : Setting HeapT M A Y) : Walks r (swiftBodies r) where
     obtain ⟨id, role, slot⟩ := n
     obtain rfl : role = .switch := switch
     exact switch_joins rfl (swift_at_switch call)
-  owner := fun call => by obtain ⟨_, _, _, _, _, _, _, call⟩ := call; exact call.owner
+  away := by
+    intro h n a mark input seq rows req res switch call
+    obtain ⟨id, role, slot⟩ := n
+    obtain rfl : role = .switch := switch
+    exact switch_away rfl (swift_at_switch call)
+  owner := swift_owned
   keeps := swift_steps
   adds := Adds.swift_step
 

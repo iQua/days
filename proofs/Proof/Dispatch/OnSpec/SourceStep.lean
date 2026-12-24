@@ -73,12 +73,13 @@ theorem found_once {k : HostArm.Kept} {flow : event.FlowId} {o o' : Option Usize
   exact (Prod.mk.inj (Completion.same (ran.symm.trans ran'))).1
 
 /-- **Each packet of a constant source is a step of the specification.** The premises are those of the constructor `constant` of `Sources`.
-    `sized` and `data` are what the run says of the arriving packet (`brought_sized`, `whole_packet`). `free` says that the packet comes from
-    a constant source, and not from a stage. A host without stages has it for each place. -/
+    `sized` and `data` are what the run says of the arriving packet (`brought_sized`, `whole_packet`). `fresh` says that no stage waits for this
+    packet, so it comes from a constant source (`shipped_stands`, `swift_stands`). -/
 theorem constant_sends {brings : Raw → Seen} {marks : Mark} {carried : Nat → Nat → Option Hops} {a : Raw} {mark : Bool} {seq slot : Nat}
     {input : RoleState Rows .host} {plan : Plan HostArm.Kept} {res : TransitionResult Rows .host} {time : Option Nat} {d : image.PacketDescriptor}
     {b : Born} {position : Usize} {net : image.SimulationImage} (now : OccursAt net slot input.privateState.rest)
-    (stands : HostStands net input.privateState.rest) (free : Ungated input.privateState.rest.state.stages.val position.val)
+    (stands : HostStands net input.privateState.rest)
+    (fresh : ¬OnTimer input.privateState.rest.state.generators.val input.privateState.rest.state.stages.val a.payload.val)
     (came : brings a = some (time, d)) (data : kindOf d.kind = .data) (sized : Whole input.privateState.rest d)
     (does : Sources input a { d with ecn_marked := marks a } b) (found : input.privateState.rest.finds d.flow (some position))
     (plain : ∀ header, d.kind ≠ .TcpData header)
@@ -92,6 +93,9 @@ theorem constant_sends {brings : Raw → Seen} {marks : Mark} {carried : Nat →
     cases found_once finds found
     have flow := now.occurs.named finds.choose_spec.1 finds.choose_spec.2 at'
     obtain ⟨c, kind, status, due, token⟩ := constant_due step
+    have free : Ungated input.privateState.rest.state.stages.val position.val := by
+      by_contra gate
+      exact fresh ⟨_, g, c, at', kind, gate, status, congrArg UScalar.val token⟩
     have length := sized at' flow kind free
     have good := stands.senders.constants at' kind free
     rw [now.occurs.image] at size step

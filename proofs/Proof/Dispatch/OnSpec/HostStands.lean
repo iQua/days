@@ -110,13 +110,24 @@ end SendersStand
 
 /-! ## The other senders -/
 
-/-- **A step of a TCP sender or of a source without a stage.** A DCQCN source stays admitted, and a rate source and a constant source stay
-    consistent. -/
+/-- **A step of a TCP sender or of a source without a stage.** A DCQCN source stays admitted, and a rate source stays
+    consistent. A constant source has a step of its own (`SendersStand.constant`). -/
 structure Sourced (stop : U64) (g g' : image.FlowGeneratorState) : Prop where
   other : ¬QueuePair g'
   fed : (∀ d, g.kind = .Dcqcn d → Fed stop g d) → ∀ d, g'.kind = .Dcqcn d → Fed stop g' d
   metered : (∀ r, g.kind = .Rate r → Metered stop g r) → ∀ r, g'.kind = .Rate r → Metered stop g' r
-  emits : (∀ c, g.kind = .Constant c → Emits stop g c) → ∀ c, g'.kind = .Constant c → Emits stop g' c
+  varies : ∀ c, g'.kind ≠ .Constant c
+
+/-- No step of these leaves a constant source, so each constant source after them was there before. -/
+theorem Path.constant (path : Path (Sourced stop) gens gens') {i : Nat} {c} (at' : gens'[i]? = some g) (kind : g.kind = .Constant c) :
+    gens[i]? = some g := by
+  obtain ⟨inside, rfl⟩ := List.getElem?_eq_some_iff.mp at'
+  have there : i < gens.length := List.Forall₂.length_eq path ▸ inside
+  have steps := (List.forall₂_iff_get.mp path).2 i there inside
+  simp only [List.get_eq_getElem] at steps
+  rcases Relation.ReflTransGen.cases_tail steps with eq | ⟨_, _, last⟩
+  · rw [eq]; exact List.getElem?_eq_getElem there
+  · exact absurd kind (last.varies c)
 
 theorem SendersStand.others (old : SendersStand stop sel gens stages) (path : Path (Sourced stop) gens gens') : SendersStand stop sel gens' stages := by
   have sizes : gens.length = gens'.length := List.Forall₂.length_eq path
@@ -132,19 +143,17 @@ theorem SendersStand.others (old : SendersStand stop sel gens stages) (path : Pa
     · exact absurd pair last.other
   have all : ∀ {g g' : image.FlowGeneratorState}, Relation.ReflTransGen (Sourced stop) g g' →
       ((∀ d, g.kind = .Dcqcn d → Fed stop g d) → ∀ d, g'.kind = .Dcqcn d → Fed stop g' d) ∧
-      ((∀ r, g.kind = .Rate r → Metered stop g r) → ∀ r, g'.kind = .Rate r → Metered stop g' r) ∧
-      ((∀ c, g.kind = .Constant c → Emits stop g c) → ∀ c, g'.kind = .Constant c → Emits stop g' c) := fun steps => by
+      ((∀ r, g.kind = .Rate r → Metered stop g r) → ∀ r, g'.kind = .Rate r → Metered stop g' r) := fun steps => by
     induction steps with
-    | refl => exact ⟨id, id, id⟩
-    | tail _ last ih => exact ⟨last.fed ∘ ih.1, last.metered ∘ ih.2.1, last.emits ∘ ih.2.2⟩
+    | refl => exact ⟨id, id⟩
+    | tail _ last ih => exact ⟨last.fed ∘ ih.1, last.metered ∘ ih.2⟩
   refine ⟨fun at' pair => old.fresh (same' at' pair) pair, fun at' pair => old.stands (same' at' pair) pair, fun at' => ?_, fun at' => ?_,
     fun at' kind free => ?_⟩
   · obtain ⟨g, was, steps⟩ := each at'
     exact (all steps).1 (fun d is => old.sources was is) _
   · obtain ⟨g, was, steps⟩ := each at'
-    exact (all steps).2.1 (fun r is => old.rates was is) _
-  · obtain ⟨g, was, steps⟩ := each at'
-    exact (all steps).2.2 (fun r is => old.constants was is free) _ kind
+    exact (all steps).2 (fun r is => old.rates was is) _
+  · exact old.constants (path.constant at' kind) kind free
 
 /-- **A step of a constant source.** `good` is about a source without a stage. The host also stores a compute interval and a message inside
     a server in this form, and such a sender has a stage. -/
@@ -167,7 +176,7 @@ theorem SendersStand.constant (old : SendersStand stop sel gens stages) {p : Nat
 /-- The other facts say nothing of a TCP sender. -/
 theorem Sourced.tcp {t} (kind : g'.kind = .Tcp t) : Sourced stop g g' :=
   ⟨(by rintro (⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩) <;> cases kind.symm.trans is), fun _ _ is => (by cases kind.symm.trans is),
-    fun _ _ is => (by cases kind.symm.trans is), fun _ _ is => (by cases kind.symm.trans is)⟩
+    fun _ _ is => (by cases kind.symm.trans is), fun _ is => (by cases kind.symm.trans is)⟩
 
 /-- A call that keeps the fixed part of a sender keeps its transport. -/
 theorem tcp_fixed {t} (same' : fixedOf g' = fixedOf g) (kind : g.kind = .Tcp t) : ∃ t', g'.kind = .Tcp t' := by

@@ -1,13 +1,10 @@
-import Proof.Dispatch.OnSpec.SelectiveSound
-import Proof.Dispatch.OnSpec.HpccReceiver
-import Proof.Dispatch.OnSpec.StageRate
-import Proof.Dispatch.OnSpec.StageSourceIds
-import Proof.Dispatch.OnSpec.SwiftSound
+import Proof.Dispatch.OnSpec.StageWaits
 
 /-! # What the validator checks of the senders and receivers
 
-The theorems about the steps of a run need more of the image than the theorem about the run does: each sender and each
-receiver starts in a state of its specification, and so does each stage. `Checked` joins these facts, one field for each part of the validator. -/
+The theorems about the steps of a run need more of the image than the theorem about the run does: each sender, each receiver and
+each stage starts in a state of its specification (`HostsStart`). `Checked` adds what the runs with HPCC and with Swift need of their
+receivers. -/
 
 namespace DispatchProof.OnSpec
 
@@ -16,15 +13,9 @@ open HostArm (Staffed)
 
 /-- **The checks of the validator hold for the senders and receivers of the image.** [ASSUMPTIONS.md](../ASSUMPTIONS.md) says
     for each field what the shipped code checks, and what only the compiler guarantees. -/
-structure Checked (im : image.SimulationImage) : Prop where
-  recovery : Recovery im
+structure Checked (im : image.SimulationImage) : Prop extends HostsStart im where
   hpcc : scalar.image_has_hpcc im = ok true → HpccChecked im
   vetted : Vetted im
-  constants : ConstantsAll im
-  numbered : PacketsApart im
-  rates : RatesAll im
-  stages : Startable im
-  silent : Silent im
 
 /-- `Startable` for an image without stages. -/
 theorem Startable.flat {im : image.SimulationImage} (none' : ∀ s ∈ im.host_states.val, ∀ o ∈ s.stages.val, o = none) : Startable im := by
@@ -34,7 +25,6 @@ theorem Startable.flat {im : image.SimulationImage} (none' : ∀ s ∈ im.host_s
     joined := ⟨fun s mem p r at' => absurd at' (off s mem p r), fun s mem p r at' => absurd at' (off s mem p r)⟩
     staffed := ⟨fun s mem _ _ _ _ _ at' => absurd at' (off s mem _ _)⟩
     within := fun s mem p r at' => absurd at' (off s mem p r)
-    idle := fun s mem _ _ ⟨r, at', _⟩ => absurd at' (off s mem _ r)
     unsent := fun _ _ _ s mem _ _ ⟨r, at', _⟩ => absurd at' (off s mem _ r) }
 
 end DispatchProof.OnSpec
