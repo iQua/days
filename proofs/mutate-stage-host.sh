@@ -17,8 +17,14 @@ case "$#:$1" in
   1:ordinal)
     mutate ordinal executor/src/scalar/stage.rs Loop.activation_loop \
       'let mut ordinal = 0_u64;' 'let mut ordinal = 1_u64;' 'Application type mismatch' ;;
+  # The Go-back-N sender. The one of HPCC has the same line.
   1:disarm)
     mutate disarm executor/src/scalar/stage.rs Pacing.start_roce \
-      'sender.pacer_armed = true;' 'sender.pacer_armed = false;' 'Tactic `rfl` failed' ;;
+      'FlowGeneratorKind::Roce(mut sender) => {
+            sender.pacer.first_pacing_time_ns = now;
+            sender.pacer_armed = true;' \
+      'FlowGeneratorKind::Roce(mut sender) => {
+            sender.pacer.first_pacing_time_ns = now;
+            sender.pacer_armed = false;' 'Tactic `rfl` failed' ;;
   *) echo "usage: $0 [short-join|ordinal|disarm]" >&2; exit 2 ;;
 esac

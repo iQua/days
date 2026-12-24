@@ -43,14 +43,14 @@ mutate() {
   local module=${proof%.*}  # Module, or Folder.Module
   echo "proof    $(git hash-object "proofs/Proof/$proof_dir/${module//.//}.lean") $proof"
   echo "original $(git hash-object "$file")"
-  python3 - "$file" "$old" "$new" <<'PY'
+  python3 - "$label" "$file" "$old" "$new" <<'PY'
 from pathlib import Path
 import sys
-path, old, new = sys.argv[1:]
+label, path, old, new = sys.argv[1:]
 p = Path(path)
 text = p.read_text()
 if text.count(old) != 1 or old == new:
-    raise SystemExit(f"Expected exactly one mutation site in {p}: {old}")
+    raise SystemExit(f"FAIL {label}: its text must occur exactly once in {p} and change, but occurs {text.count(old)} times: {old}")
 p.write_text(text.replace(old, new))
 PY
   echo "mutated  $(git hash-object "$file")"
