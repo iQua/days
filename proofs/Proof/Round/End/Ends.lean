@@ -1,4 +1,5 @@
 import Proof.Round.Engine
+import Proof.Round.Setup.Spare
 import Proof.Round.End.Totals
 
 /-! # The end of the threads, on an accepted image
@@ -76,10 +77,8 @@ theorem accepted_last (a : Accepted false SPRAY SWIFT im last') (packets : im.in
     {C : cpu.rounds.CoordinatorLinks U (cpu.CpuLp HeapT M)} {told : U → List (Usize × cpu.rounds.Command)} {took : U → List (cpu.rounds.Reply (cpu.CpuLp HeapT M))}
     {h : Fin n.val → Worker.History HeapT M} {k : Coordinator.History HeapT M} {workers : Fin n.val → cpu.rounds.Worker HeapT M} {coordinator : cpu.rounds.Coordinator (cpu.CpuLp HeapT M)}
     (pushes : Pushes c) (hears : Hears L out said heard) (leads : Leads C told took)
-    (runs : ∀ w, Worker.Thread c p SPRAY L out said heard n (number w) (parts w) (h w) (workers w))
-    (leading : Coordinator.Thread C told took n delay stop k coordinator) (delivered : Delivered n h k)
-    (spare : ∀ d ∈ imported im, Loose im d → ∃ n ∈ im.nodes.val, pinOf lps.val n d.id.val)
-    (one : ∀ z : Node → Seat, (∀ w, Holds c p (workers w) z (pinOf lps.val)) → ∀ n ∈ im.nodes.val, n.kind = .Switch → (z n).state.switch_states.val.length = 1) :
+    (runs : ∀ w, Worker.Thread c p false SPRAY L out said heard n (number w) (parts w) (h w) (workers w))
+    (leading : Coordinator.Thread C told took n delay stop k coordinator) (delivered : Delivered n h k) :
     let r := (Start.first false SPRAY c d sides im x log).setting
     final.image = im ∧ final.observation_mode = mode ∧
       ∃ o after z, Point r last final final after [] ∧ Last c (RoundProof.Left r) (pinOf lps.val) o final after.pending z coordinator.lps.val := by
@@ -119,7 +118,6 @@ theorem accepted_last (a : Accepted false SPRAY SWIFT im last') (packets : im.in
       have small := (workers w).lps.property
       obtain ⟨_, state, lists, pins, _⟩ := (holds w).lps (Usize.ofNatCore s (by scalar_tac)) lp (by simpa using at')
       exact ⟨state, lists, pins⟩
-    one := by rw [net]; exact one z holds
     hosts := by rw [net, ← sized]; exact exact'.1
     switches := by rw [net, ← sized']; exact exact'.2
     sizes := by rw [net]; exact ⟨sized, sized'⟩
@@ -145,7 +143,7 @@ theorem accepted_last (a : Accepted false SPRAY SWIFT im last') (packets : im.in
       obtain ⟨d, found, _⟩ := stored
       have mem := List.mem_of_find?_eq_some found
       have id : d.id.val = q := by simpa using List.find?_some found
-      exact id ▸ spare d mem ((stays d mem).mp (id ▸ left))
+      exact id ▸ SetupProof.spare_pinned a every run mem ((stays d mem).mp (id ▸ left))
     lack := fun q gone => no_choice E P₀ P (fun n mem => ⟨_, W.part n mem⟩) gone
     sources := fun e mem some' => by
       obtain ⟨h, mh, g, mg, flow⟩ := still.sent.sender e mem some'
