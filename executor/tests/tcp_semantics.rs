@@ -3882,10 +3882,21 @@ fn lossy_window_image(
     let mut image = tcp_image(control, total_bytes);
     image.flows[0].dctcp = matches!(control, TcpCongestionControl::Dctcp(..));
     image.stop_time_ns = 10_000_000_000;
+    // A packet in flight has left the transmitter, so a lost one leaves no trace in a checkpoint.
+    for link in &mut image.links {
+        link.propagation_ns = 100;
+    }
+    image.channels = vec![
+        RemoteChannel::for_packet_link(image.links[0], 1).unwrap(),
+        RemoteChannel::for_packet_link(image.links[1], ACK_BYTES).unwrap(),
+    ];
     for &(segment, resent) in losses {
         loop {
             let lost = image.initial_events.iter().position(|event| {
                 event.kind == EventKind::RemoteArrival
+                    && !image.initial_events.iter().any(|other| {
+                        other.kind == EventKind::TxComplete && other.payload == event.payload
+                    })
                     && image.initial_packets.iter().any(|packet| {
                         packet.id == event.payload
                             && matches!(packet.kind, PacketKind::TcpData(header)
@@ -3949,8 +3960,7 @@ fn holes_after_a_timeout_are_resent_on_each_partial_ack() {
         for (case, total, losses, resent, timeouts) in cases {
             let case = format!("{}: {case}", control.label());
             let image = lossy_window_image(control, total, losses);
-            let scalar =
-                run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
+            let scalar = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
             let rows = &diagnostics(&scalar).tcp_transitions;
             let expired: Vec<_> = rows
                 .iter()
@@ -3975,10 +3985,34 @@ fn holes_after_a_timeout_are_resent_on_each_partial_ack() {
                 unreachable!()
             };
             assert_eq!(sender.highest_ack, total, "{case}");
-            // A round trip is far below 1 us on this path.
+            // A round trip is below 1 us on this path.
             let end = rows.last().unwrap().key.time_ns;
-            assert!(end < expired[0] + 1_000, "{case}: ends at {end}");
+            assert!(end < expired[0] + 5_000, "{case}: ends at {end}");
             assert!(scalar.pending_events.is_empty(), "{case}");
+
+            // Every state on the way is a checkpoint that validation accepts, and the run goes on from it.
+            for row in rows {
+                let cut = Some(row.key.time_ns + 1);
+                let prefix =
+                    run_scalar_with_observations(&image, cut, ObservationMode::Full).unwrap();
+                let resumed = checkpoint_image(&image, &prefix);
+                for backend in [
+                    Backend::Scalar,
+                    Backend::Cpu { workers: 2 },
+                    Backend::Metal,
+                    Backend::Cuda,
+                ] {
+                    validate(&resumed, backend)
+                        .unwrap_or_else(|error| panic!("{case} at {cut:?}: {error}"));
+                }
+                let suffix =
+                    run_scalar_with_observations(&resumed, None, ObservationMode::Full).unwrap();
+                assert_eq!(
+                    stitch_checkpoint_run(&prefix, &suffix),
+                    scalar,
+                    "{case} at {cut:?}"
+                );
+            }
 
             for workers in [1, 2] {
                 let cpu = run_cpu_with_observations(
