@@ -6720,12 +6720,13 @@ __device__ __forceinline__ bool roce_timeout(
         return true;
     }
     // Apply controller changes through the timeout before rewinding the incomplete pair.
+    ulong bound = saturating_add_u64(now, 1);
 #if DAYS_HPCC
     if (row[G_KIND] != GENERATOR_KIND_HPCC) {
-        dcqcn_materialize_if_due(row, false, saturating_add_u64(now, 1));
+        dcqcn_materialize_if_due(row, false, bound);
     }
 #else
-    dcqcn_materialize_if_due(row, false, saturating_add_u64(now, 1));
+    dcqcn_materialize_if_due(row, false, bound);
 #endif
     bool waited = card_waits(row);
     bool emit_timeout = true;
@@ -6751,7 +6752,7 @@ __device__ __forceinline__ bool roce_timeout(
             row[G_ROCE_RTO_DEADLINE] = 0ull;
             sel_tx[STX_FLAGS] |= STX_FLAG_EXHAUSTED;
             if (row[G_ROCE_CONGESTION_CONTROL] == 0ull) {
-                dcqcn_settle(row, now);
+                dcqcn_settle(row, bound);
             }
         } else {
             sel_tx[STX_RETRY_COUNT] += 1ull;

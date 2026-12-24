@@ -9,9 +9,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use days::scenario::compile_config;
 use days_executor::{
-    Backend, CpuConfig, EventKind, FlowGeneratorKind, GeneratorStatus, ObservationMode,
-    PacketDescriptor, PacketKind, RunResult, SimulationImage, run_cpu_with_observations,
-    run_scalar, run_scalar_with_observations, validate,
+    Backend, CpuConfig, DcqcnController, DcqcnControllerConfig, EventKind, FlowGeneratorKind,
+    GeneratorStatus, ObservationMode, PacketDescriptor, PacketKind, RoceCongestionControl,
+    RunResult, SimulationImage, run_cpu_with_observations, run_scalar,
+    run_scalar_with_observations, validate,
 };
 
 const PLAIN: &str = r#"mode = "None""#;
@@ -557,6 +558,57 @@ fn a_chosen_sender_sends_although_a_timer_has_closed_its_window() {
         .collect();
     assert_eq!(starts, [0, 160]);
     run_everywhere("a cut while the sender waits", &image, None);
+}
+
+/// A selective sender whose retries are used up freezes its controller at the last timeout. A tick of
+/// alpha at this very time still counts, like every other change that was due by then. The frame
+/// starts at 0 ns and its repair at 1,000 ns, so the last timeout is at 2,000 ns. The first ACK comes
+/// later.
+#[test]
+fn a_sender_that_gives_up_counts_the_tick_of_alpha_at_that_time() {
+    let mut image = star(
+        2,
+        PLAIN,
+        0,
+        3_000,
+        &[flow(Sender::Selective, 0, 1, 0, 1_000)],
+    );
+    let host = &mut image.host_states[0];
+    let id = host.generators[0].flow;
+    let FlowGeneratorKind::Roce(sender) = &mut host.generators[0].kind else {
+        panic!("a RoCE sender");
+    };
+    let rate = sender.controller.current_rate_bps;
+    sender.rto_ns = 1_000;
+    sender.congestion_control = RoceCongestionControl::Dcqcn;
+    sender.controller = DcqcnController::pristine(DcqcnControllerConfig {
+        initial_rate_bps: rate,
+        minimum_rate_bps: 1_000_000,
+        maximum_rate_bps: rate,
+        additive_rate_bps: 1_000_000,
+        hyper_rate_bps: 1_000_000,
+        g_q63: 1 << 59,
+        alpha_interval_ns: 2_000,
+        decrease_interval_ns: 1_000_000,
+        increase_interval_ns: 1_000_000,
+        fast_recovery_steps: 1,
+        clamp_target_rate: false,
+    });
+    sender.controller.on_feedback(0);
+    let selective = host
+        .roce_selective
+        .as_deref_mut()
+        .expect("a selective host");
+    selective.senders[0].retry_limit = 1;
+
+    let run = run_everywhere("a tick of alpha at the last timeout", &image, None);
+    let host = &run.host_states[0];
+    assert!(host.selective_sender(id).expect("the sender").exhausted);
+    let FlowGeneratorKind::Roce(sender) = &host.generators[0].kind else {
+        panic!("a RoCE sender");
+    };
+    assert_eq!(sender.controller.next_alpha_ns, 4_000);
+    assert_eq!(sender.controller.alpha_q63, (1 << 63) - (1 << 59));
 }
 
 /// A run that is cut and continued ends in the same state, also while senders wait at the card.
