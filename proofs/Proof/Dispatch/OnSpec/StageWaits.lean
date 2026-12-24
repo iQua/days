@@ -1,5 +1,6 @@
 import Proof.Dispatch.OnSpec.StageQueue
 import Proof.Dispatch.OnSpec.StageIndex
+import Proof.Dispatch.OnSpec.SourceSound
 import Proof.Dispatch.Open
 
 /-! # No feedback before the stage of a pair starts
@@ -252,30 +253,6 @@ structure Resting (r : Setting HeapT M A Y) (s : MachineState Rows) : Prop where
   queues : ∀ {id slot : Nat}, (⟨id, .switch, slot⟩ : NodeDescriptor) ∈ r.image.nodes → ∀ p ∈ (s.localState ⟨id, .switch, slot⟩).serviceQueue, Free r s p
   links : ∀ b ∈ s.pending, b.kind = .remoteArrival → Free r s b.payload
 
-section
-variable {net : image.SimulationImage} {slot : Nat} {k : HostArm.Kept} {s₀ : image.HostState} {i : Nat}
-
-/-- The fixed part of a sender has its transport. -/
-theorem QueuePair.fixed {g g' : image.FlowGeneratorState} (same : fixedOf g' = fixedOf g) : QueuePair g' ↔ QueuePair g := by
-  unfold fixedOf at same
-  cases new : g'.kind <;> cases old : g.kind <;> simp_all [QueuePair]
-
-theorem OccursAt.before (now : OccursAt net slot k) (first : net.host_states.val[slot]? = some s₀) {g : image.FlowGeneratorState}
-    (at' : k.state.generators.val[i]? = some g) : ∃ g₀, s₀.generators.val[i]? = some g₀ ∧ g₀.flow = g.flow ∧ (QueuePair g₀ ↔ QueuePair g) := by
-  have same := congrArg (·[i]?) (now.fixed first)
-  simp only [List.getElem?_map, at', Option.map_some] at same
-  obtain ⟨g₀, at₀, eq⟩ := Option.map_eq_some_iff.mp same.symm
-  exact ⟨g₀, at₀, congrArg Prod.fst eq, QueuePair.fixed eq⟩
-
-theorem OccursAt.after (now : OccursAt net slot k) (first : net.host_states.val[slot]? = some s₀) {g₀ : image.FlowGeneratorState}
-    (at₀ : s₀.generators.val[i]? = some g₀) : ∃ g, k.state.generators.val[i]? = some g ∧ g.flow = g₀.flow ∧ (QueuePair g ↔ QueuePair g₀) := by
-  have same := congrArg (·[i]?) (now.fixed first)
-  simp only [List.getElem?_map, at₀, Option.map_some] at same
-  obtain ⟨g, at', eq⟩ := Option.map_eq_some_iff.mp same
-  exact ⟨g, at', congrArg Prod.fst eq, QueuePair.fixed eq⟩
-
-end
-
 /-- No stage goes back to the state before its start. -/
 theorem Slept.fewer {s s' : MachineState Rows} (less : ∀ {id slot : Nat}, (⟨id, .host, slot⟩ : NodeDescriptor) ∈ r.image.nodes → ∀ i,
     Dormant (s'.localState ⟨id, .host, slot⟩).privateState.rest.state.stages.val i → Dormant (s.localState ⟨id, .host, slot⟩).privateState.rest.state.stages.val i)
@@ -293,13 +270,13 @@ structure Walks (r : Setting HeapT M A Y) (B : model.TransitionHandler → Body 
   /-- `host_steps`. -/
   keeps : ∀ {h id slot a mark} {input : RoleState Rows .host} {seq rows req} {res : TransitionResult Rows .host},
     OccursAt r.net slot input.privateState.rest → OneSender r.net → Joined r.net → Controlled r.net → Staffed r.net →
-    Heeds r.net r.values.content a input.privateState.rest → HostStands r.net input.privateState.rest →
+    Heeds r a input.privateState.rest → HostStands r.net input.privateState.rest →
     B h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
     HostSteps r.net input.privateState.rest res.nextState.privateState.rest
   /-- `Adds.step`. -/
   adds : ∀ {W : event.FlowId → Prop} {h id slot a mark} {input : RoleState Rows .host} {seq rows req} {res : TransitionResult Rows .host},
     OccursAt r.net slot input.privateState.rest → OneSender r.net → Joined r.net → Controlled r.net → Staffed r.net →
-    Heeds r.net r.values.content a input.privateState.rest → HostStands r.net input.privateState.rest →
+    Heeds r a input.privateState.rest → HostStands r.net input.privateState.rest →
     Awake W input.privateState.rest → AllFound input.privateState.rest →
     (a.kind = .RemoteArrival → ∀ packet, Brings r.values.content a packet → Carrying (kindOf packet.kind) → ¬W packet.flow) →
     (a.kind = .PacketArrival → ∀ t d, r.brings a = some (t, d) → W d.flow → ∃ (i : Nat) (g : image.FlowGeneratorState),
@@ -317,7 +294,7 @@ theorem walks (r : Setting HeapT M A Y) : Walks r (bodies r) where
 
 /-- **Each step keeps it.** `mapped` says that the course of a packet starts at the source of its flow. -/
 theorem Resting.step {B : model.TransitionHandler → Body Rows} (W : Walks r B) {t : DispatchProof.Tables r.d r.image} (m : Machine r) (listed : Listed r.image r.values.identity) (mapped : Mapped r t) (one : OneSender r.net) (joined : Joined r.net)
-    (all : Controlled r.net) (staffed : Staffed r.net) (fits : r.fits = Edges.Fits r.net) {f : Frame Rows} {s s' : MachineState Rows} (old : Resting r s)
+    (all : Controlled r.net) (staffed : Staffed r.net) (check : ConstantsAll r.net) (silent : Silent r.net) (fits : r.fits = Edges.Fits r.net) {f : Frame Rows} {s s' : MachineState Rows} (old : Resting r s)
     (member : f.node ∈ r.image.nodes) (live : f.parent ∈ s.pending) (input : f.input = s.localState f.node)
     (here : s'.localState f.node = f.result.nextState) (away : ∀ n, n ≠ f.node → s'.localState n = s.localState n)
     (sent : ∀ b ∈ s'.pending, b ∈ f.result.children ∨ b ∈ s.pending)
@@ -409,7 +386,7 @@ theorem Resting.step {B : model.TransitionHandler → Body Rows} (W : Walks r B)
       have target : id' = id := by
         have owner : id = a.target.val := W.owner (by
           have is : handler h = (.host, .packetArrival) := branch.trans (congrArg _ arrival)
-          obtain rfl : h = .HostPacketArrival := by cases h <;> cases is <;> rfl
+          obtain rfl : h = .HostPacketArrival := by cases h <;> first | rfl | cases is
           exact called)
         have := Option.some.inj (head.symm.trans this)
         exact source.symm.trans (this.symm.trans owner.symm)
@@ -417,8 +394,9 @@ theorem Resting.step {B : model.TransitionHandler → Body Rows} (W : Walks r B)
       obtain rfl := Option.some.inj (first.symm.trans first')
       obtain ⟨g, at', same, _⟩ := now.after first at₀'
       exact ⟨i', g, at', same.trans flow'⟩
-    have heeds : Heeds r.net r.values.content a st.privateState.rest := by
-      refine ⟨time, fun remote => told fits sync pending (.inl (by change kind a.kind = _; rw [remote]; rfl)), fun remote packet brought feedback i g at' flow pair off => ?_⟩
+    have heeds : Heeds r a st.privateState.rest := by
+      refine ⟨time, fun remote => told fits sync pending (.inl (by change kind a.kind = _; rw [remote]; rfl)), fun remote packet brought feedback i g at' flow pair off => ?_,
+        fun arrives => whole_packet check one now listed fits sync pending arrives, noticed_timer fits silent sync pending⟩
       obtain ⟨g₀, at₀, same, kinds⟩ := now.before first at'
       exact came remote packet brought (.inr feedback) ⟨id, slot, s₀, i, g₀, member, first, at₀, same.trans flow, kinds.mpr pair, input ▸ off⟩
     have K := W.keeps now one joined all staffed heeds stands called
@@ -488,6 +466,8 @@ structure HostsStart (im : image.SimulationImage) : Prop where
   senders : ∀ s ∈ im.host_states.val, SendersStand im.stop_time_ns s.roce_selective s.generators.val s.stages.val
   receivers : ReceiversFit im
   stages : Startable im
+  constants : ConstantsAll im
+  silent : Silent im
 
 /-- The configuration of the sender is valid, whether its stage has started or not. So the receiver starts in a valid state too. -/
 theorem HostsStart.receivers_valid {im : image.SimulationImage} (start : HostsStart im) : ∀ s ∈ im.host_states.val, ∀ state,
@@ -591,7 +571,7 @@ theorem resting {B : model.TransitionHandler → Body Rows} (W : Walks r B) {im 
   refine run.loop.whole run.protocol.laws run.start (Resting r) (Resting.start first listed start run) ?_
   intro f mem s s' old _ member live input here away sent
   obtain ⟨_, h, a, mark, seq, rows, req, parent, branch, called, _⟩ := run.loop.called f mem
-  exact old.step W m listed mapped p.single first.stages.joined bound.controlled first.stages.staffed fits member live input here away sent
+  exact old.step W m listed mapped p.single first.stages.joined bound.controlled first.stages.staffed first.constants first.silent fits member live input here away sent
     ((Run.within run.serial f mem).trans_eq stop) ⟨h, a, mark, seq, rows, req, parent, branch, called⟩ (run.shown f mem)
 
 end DispatchProof.OnSpec

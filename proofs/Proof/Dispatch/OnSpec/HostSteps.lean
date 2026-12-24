@@ -174,14 +174,15 @@ theorem replies_steps {HPCC : Bool} (now : OccursAt net slot input.privateState.
 /-- **A pacing timer of a source or of a stage.** -/
 theorem paces_steps {image : SimulationImage Rows} {timed : Nat → Option Content} (now : OccursAt net slot input.privateState.rest)
     (one : OneSender net) (joined : Joined net) (staffed : Staffed net) (time : a.key.time_ns.val ≤ net.stop_time_ns.val)
-    (old : HostStands net input.privateState.rest) (does : Paces image timed .host input a plan) :
+    (noticed : Announced net image timed a) (old : HostStands net input.privateState.rest) (does : Paces image timed .host input a plan) :
     HostSteps net input.privateState.rest plan.rest := by
-  have ticks : ∀ {message flow b mark}, StageTicks message flow input.privateState.rest (portIn input) a b mark →
+  have ticks : ∀ {message flow b mark}, (message = true → Gated input.privateState.rest flow) →
+      StageTicks message flow input.privateState.rest (portIn input) a b mark →
       HostSteps net input.privateState.rest (tickPlan input a none b mark).rest := by
-    intro message flow b mark does
-    obtain ⟨i, position, g, g', op, c, ms, has, at', own, ⟨c', kind⟩, E, feeds, rfl, rfl⟩ := timer_feeds now one joined staffed old does
+    intro message flow b mark gate does
+    obtain ⟨i, position, g, g', op, c, ms, has, at', own, ⟨c', kind⟩, gated, E, feeds, rfl, rfl⟩ := timer_feeds now one joined staffed old gate does
     obtain ⟨_, kind'⟩ := constant_fixed (E.kept ⟨_, kind⟩ input.privateState.rest.state.roce_selective).1 kind
-    have step := HostSteps.fed (i := i) old feeds (old.senders.others (Path.set at' (.constant kind'))) rfl
+    have step := HostSteps.fed (i := i) old feeds (old.senders.constant at' kind' fun free => absurd free gated) rfl
     exact ⟨⟨step.stands.senders, step.stands.within, step.stands.receivers⟩, step.fewer⟩
   obtain ⟨own, b, mark, does, rfl⟩ := does
   cases does with
@@ -189,8 +190,8 @@ theorem paces_steps {image : SimulationImage Rows} {timed : Nat → Option Conte
     obtain ⟨_, _, _, _, _, _, _, _, at', step, _, rfl⟩ := does
     rw [now.occurs.image] at step
     exact .others old (Path.at at' (.ticked step time)) rfl rfl
-  | compute _ _ _ _ does => exact ticks does
-  | message _ _ _ does => exact ticks does
+  | compute _ _ _ _ does => exact ticks (by simp) does
+  | message carries known notice does => exact ticks (fun _ => now.gated one (noticed carries _ known notice)) does
 
 /-- **The timeout of the TCP senders of a host.** -/
 theorem expiry_steps (old : HostStands net input.privateState.rest) (does : TcpTimeout.Timeouts input a plan) :
@@ -203,15 +204,27 @@ theorem expiry_steps (old : HostStands net input.privateState.rest) (does : TcpT
     rw [← R.stores] at this
     exact (Path.expired_loop (fun due => .tcp (tcp_expired due).choose_spec) _ _ R.expires).trans this
 
+/-- **The packet has the size of its source**, if this is a constant source without a stage. -/
+def Whole (k : HostArm.Kept) (d : image.PacketDescriptor) : Prop := ∀ {i : Nat} {g : image.FlowGeneratorState} {c},
+  k.state.generators.val[i]? = some g → g.flow = d.flow → g.kind = .Constant c → Ungated k.state.stages.val i → d.size_bytes = c.packet_size_bytes
+
 /-- **A packet at its source.** -/
-theorem injects_steps {brings : Raw → Seen} {marks : Mark} (old : HostStands net input.privateState.rest)
+theorem injects_steps {brings : Raw → Seen} {marks : Mark} (now : OccursAt net slot input.privateState.rest)
+    (sized : ∀ t d, brings a = some (t, d) → Whole input.privateState.rest d) (old : HostStands net input.privateState.rest)
     (does : Injects brings marks carried .host input a plan) : HostSteps net input.privateState.rest plan.rest := by
-  obtain ⟨_, _, b, _, does, rfl⟩ := does
+  obtain ⟨_, _, b, came, does, rfl⟩ := does
   cases does with
   | preloaded => exact .quiet old rfl rfl rfl
-  | constant _ _ at' size step _ stored =>
-    refine .others old ?_ rfl rfl
-    exact stored ▸ .set at' (.constant (constant_made step).choose_spec)
+  | constant found _ at' _ step _ stored =>
+    rw [now.occurs.image] at step
+    obtain ⟨c, kind, _⟩ := constant_due step
+    obtain ⟨c', kind'⟩ := constant_made step
+    refine .written old ?_ rfl rfl
+    refine stored ▸ old.senders.constant at' kind' fun free => ?_
+    have good := constant_emits step kind (sized _ _ came at' (now.occurs.named found.choose_spec.1 found.choose_spec.2 at') kind free)
+      (old.senders.constants at' kind free)
+    cases kind'.symm.trans good.2.1
+    exact good.2.2
   | tcp _ _ at' first _ _ prepares _ stored =>
     refine .others old ?_ rfl rfl
     have two := (Path.set (R := Sourced net.stop_time_ns) at' (.tcp (tcp_first first).choose_spec)).trans
@@ -260,21 +273,23 @@ theorem alarms_steps (now : OccursAt net slot input.privateState.rest) (one : On
     · rw [fires.state]; exact .quiet old rfl rfl rfl
 
 /-- **What the run says of an event at the host `k`**, for the steps of its senders. -/
-structure Heeds (net : image.SimulationImage) (content : Sent) (a : Raw) (k : HostArm.Kept) : Prop where
-  time : a.key.time_ns.val ≤ net.stop_time_ns.val
-  told : a.kind = .RemoteArrival → Told net content a
-  quiet : a.kind = .RemoteArrival → Unheard content a k
+structure Heeds (r : Setting HeapT M A Y) (a : Raw) (k : HostArm.Kept) : Prop where
+  time : a.key.time_ns.val ≤ r.net.stop_time_ns.val
+  told : a.kind = .RemoteArrival → Told r.net r.values.content a
+  quiet : a.kind = .RemoteArrival → Unheard r.values.content a k
+  sized : a.kind = .PacketArrival → ∀ t d, r.brings a = some (t, d) → Whole k d
+  noticed : a.kind = .PacingTimer → Announced r.net r.image r.values.timed a
 
 /-- **Each step of a host keeps its state**, in a run without Swift. -/
-theorem host_steps (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net) (all : Controlled net)
-    (staffed : Staffed net) (heeds : Heeds net r.values.content a input.privateState.rest) (old : HostStands net input.privateState.rest)
+theorem host_steps (now : OccursAt r.net slot input.privateState.rest) (one : OneSender r.net) (joined : Joined r.net) (all : Controlled r.net)
+    (staffed : Staffed r.net) (heeds : Heeds r a input.privateState.rest) (old : HostStands r.net input.privateState.rest)
     (call : bodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
-    HostSteps net input.privateState.rest res.nextState.privateState.rest := by
+    HostSteps r.net input.privateState.rest res.nextState.privateState.rest := by
   have ready : Wakes r.image (fun _ d => d) (pathsOf r.values.chosen) r.port h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
-      HostSteps net input.privateState.rest res.nextState.privateState.rest := fun call =>
+      HostSteps r.net input.privateState.rest res.nextState.privateState.rest := fun call =>
     wakes_steps unwritten now one old (by rw [writing_none rfl]; exact call)
   have complete : Completes r.image (ports finishing) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
-      HostSteps net input.privateState.rest res.nextState.privateState.rest := by
+      HostSteps r.net input.privateState.rest res.nextState.privateState.rest := by
     rintro ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩
     exact .quiet old rfl rfl rfl
   cases h with
@@ -284,7 +299,7 @@ theorem host_steps (now : OccursAt net slot input.privateState.rest) (one : OneS
   | SwitchTxComplete => exact complete call
   | HostPacketArrival =>
     obtain ⟨p, q, busy, marks, _, _, plan, call⟩ := call
-    rw [(queued_follows call).rest]; exact injects_steps old call.does
+    rw [(queued_follows call).rest]; exact injects_steps now (heeds.sized (kind_injective (congrArg Prod.snd call.branch).symm)) old call.does
   | HostRetransmissionTimeout =>
     rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · exact alarms_steps now one old (.inr call)
@@ -296,7 +311,7 @@ theorem host_steps (now : OccursAt net slot input.privateState.rest) (one : OneS
   | HostPacingTimer =>
     rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · exact alarms_steps now one old (.inl call)
-    · rw [(queued_follows call).rest]; exact paces_steps now one joined staffed heeds.time old call.does
+    · rw [(queued_follows call).rest]; exact paces_steps now one joined staffed heeds.time (heeds.noticed (kind_injective (congrArg Prod.snd call.branch).symm)) old call.does
   | SwitchRemoteArrival =>
     obtain ⟨_, _, _, _, _, call⟩ := call
     exact absurd call.switch (by simp)
@@ -316,10 +331,10 @@ theorem swift_replies_steps (now : OccursAt net slot input.privateState.rest) (o
   cases kind : packet.kind <;> rw [kind] at does <;> first | exact data does | exact pairs does | exact rest does
 
 /-- **Each step of a host keeps its state**, in a run with Swift. -/
-theorem swift_steps (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net) (all : Controlled net)
-    (staffed : Staffed net) (heeds : Heeds net r.values.content a input.privateState.rest) (old : HostStands net input.privateState.rest)
+theorem swift_steps (now : OccursAt r.net slot input.privateState.rest) (one : OneSender r.net) (joined : Joined r.net) (all : Controlled r.net)
+    (staffed : Staffed r.net) (heeds : Heeds r a input.privateState.rest) (old : HostStands r.net input.privateState.rest)
     (call : swiftBodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
-    HostSteps net input.privateState.rest res.nextState.privateState.rest := by
+    HostSteps r.net input.privateState.rest res.nextState.privateState.rest := by
   cases h with
   | HostTxReady => exact wakes_steps stamped_writes now one old call
   | HostRetransmissionTimeout =>
@@ -336,7 +351,7 @@ theorem swift_steps (now : OccursAt net slot input.privateState.rest) (one : One
     · rw [(queued_follows call).rest]
       obtain ⟨own, b, mark, does, rfl⟩ := call.does
       cases does with
-      | sender does => exact paces_steps now one joined staffed heeds.time old ⟨own, b, mark, does, rfl⟩
+      | sender does => exact paces_steps now one joined staffed heeds.time (heeds.noticed (kind_injective (congrArg Prod.snd call.branch).symm)) old ⟨own, b, mark, does, rfl⟩
       | drain _ _ does => obtain ⟨_, _, _, _, _, _, _, _, _, _, rfl⟩ := does; exact .quiet old rfl rfl rfl
   | SwitchTxReady => exact host_steps (h := .SwitchTxReady) now one joined all staffed heeds old call
   | HostTxComplete => exact host_steps (h := .HostTxComplete) now one joined all staffed heeds old call

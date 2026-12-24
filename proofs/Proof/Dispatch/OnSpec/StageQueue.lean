@@ -425,14 +425,15 @@ theorem Adds.replies (now : OccursAt net slot input.privateState.rest) (one : On
 
 /-- The timers of a host queue only packets of senders that may send. -/
 theorem Adds.paces {image : SimulationImage Rows} {timed : Nat → Option Content} (now : OccursAt net slot input.privateState.rest) (one : OneSender net)
-    (joined : Joined net) (staffed : Staffed net) (old : HostStands net input.privateState.rest) (awake : Awake W input.privateState.rest)
-    (tame : Tame W input.privateState.waiting) (does : Paces image timed .host input a plan) :
+    (joined : Joined net) (staffed : Staffed net) (noticed : Announced net image timed a) (old : HostStands net input.privateState.rest)
+    (awake : Awake W input.privateState.rest) (tame : Tame W input.privateState.waiting) (does : Paces image timed .host input a plan) :
     Adds W input.privateState.rest plan.rest plan.waiting := by
-  have ticks : ∀ {message flow b mark}, StageTicks message flow input.privateState.rest (portIn input) a b mark →
+  have ticks : ∀ {message flow b mark}, (message = true → Gated input.privateState.rest flow) →
+      StageTicks message flow input.privateState.rest (portIn input) a b mark →
       Adds W input.privateState.rest (tickPlan input a none b mark).rest (tickPlan input a none b mark).waiting := by
-    intro message flow b mark does
+    intro message flow b mark gate does
     have table := ticks_table does
-    obtain ⟨i, position, g, g', op, c, ms, has, at', own, ⟨c', kind⟩, E, feeds, rfl, rfl⟩ := timer_feeds now one joined staffed old does
+    obtain ⟨i, position, g, g', op, c, ms, has, at', own, ⟨c', kind⟩, _, E, feeds, rfl, rfl⟩ := timer_feeds now one joined staffed old gate does
     obtain ⟨_, kind'⟩ := constant_fixed (E.kept ⟨_, kind⟩ input.privateState.rest.state.roce_selective).1 kind
     refine ⟨Tame.line tame fun d mem _ => feeds.bursts (awake.tcps.set _ fun t is => ?_) d mem, table⟩
     cases kind'.symm.trans is
@@ -447,8 +448,8 @@ theorem Adds.paces {image : SimulationImage Rows} {timed : Nat → Option Conten
     simp only [HostArm.joining, Option.toList_some, List.singleton_append, List.mem_singleton] at mem
     rw [mem, ← now.occurs.named has (owner_first read head) at']
     exact awake.plain at' (pair_sourceless step)
-  | compute _ _ _ _ does => exact ticks does
-  | message _ _ _ does => exact ticks does
+  | compute _ _ _ _ does => exact ticks (by simp) does
+  | message carries known notice does => exact ticks (fun _ => now.gated one (noticed carries _ known notice)) does
 
 /-- The timeout of the TCP senders of a host. -/
 theorem Adds.expires {plan : Plan HostArm.Kept} (tcps : Tcps W input.privateState.rest.state.generators.val) (tame : Tame W input.privateState.waiting)
@@ -532,8 +533,8 @@ theorem Adds.alarms {on} (tame : Tame W input.privateState.waiting)
   | some new => obtain ⟨_, ⟨_, _, _, _, _, _, rfl⟩, _⟩ := how; exact ⟨tame, rfl⟩
 
 /-- **Each step of a host queues only packets of flows that are not in `W`**, in a run without Swift. -/
-theorem Adds.step (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net) (all : Controlled net)
-    (staffed : Staffed net) (heeds : Heeds net r.values.content a input.privateState.rest) (old : HostStands net input.privateState.rest)
+theorem Adds.step (now : OccursAt r.net slot input.privateState.rest) (one : OneSender r.net) (joined : Joined r.net) (all : Controlled r.net)
+    (staffed : Staffed r.net) (heeds : Heeds r a input.privateState.rest) (old : HostStands r.net input.privateState.rest)
     (awake : Awake W input.privateState.rest) (covers : AllFound input.privateState.rest)
     (came : a.kind = .RemoteArrival → ∀ packet, Brings r.values.content a packet → Carrying (kindOf packet.kind) → ¬W packet.flow)
     (home : a.kind = .PacketArrival → ∀ t d, r.brings a = some (t, d) → W d.flow → ∃ (i : Nat) (g : image.FlowGeneratorState),
@@ -565,7 +566,7 @@ theorem Adds.step (now : OccursAt net slot input.privateState.rest) (one : OneSe
   | HostPacingTimer =>
     rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · exact .alarms tame call
-    · rw [call.result]; exact .paces now one joined staffed old awake tame call.does
+    · rw [call.result]; exact .paces now one joined staffed (heeds.noticed (kind_injective (congrArg Prod.snd call.branch).symm)) old awake tame call.does
   | SwitchRemoteArrival =>
     obtain ⟨_, _, _, _, _, call⟩ := call
     exact absurd call.switch (by simp)

@@ -1,113 +1,52 @@
-import Proof.Dispatch.HostMoves
-import Proof.Dispatch.OnSpec.HostStands
-import Proof.Source.Admit
-import Proof.Source.Preserve
+import Proof.Dispatch.OnSpec.HostSteps
 
-/-! # The state of a constant source in a run
+/-! # What the run says of the packets of the sources
 
-`SourceSpec.Constant.Consistent` says that the source counted its packets and bytes, and that its next emission is the
-one of the specification. Each packet that the source makes keeps it so (`constant_emits`), and no other call writes a constant source
-(`Steady.moved`). [StageSource.lean](StageSource.lean) proves from this that it holds in the whole run. -/
+`Whole` and `Announced` are premises of the steps of a host. The first says that a packet that arrives at a constant source has the size of
+the source, and the second that the timer of a message inside a server is for a flow of a stage. Both follow from the state of the run
+and from the checks of the validator (`whole_packet`, `noticed_timer`). -/
 
 namespace DispatchProof.OnSpec
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
 open Model Completion SwitchArm HostArm Assembly Start
 
-/-- **The sender `g` that started as `g₀` keeps to its specification**, if `g₀` is a constant source. The configuration
-    never changes. -/
-def Steady (stop : U64) (g₀ g : image.FlowGeneratorState) : Prop := ∀ c, g₀.kind = .Constant c → g.kind = .Constant c ∧
-  (SourceProof.spec c).Consistent stop.val g.packets_emitted.val g.bytes_emitted.val (SourceProof.next g.next_emission)
-
 section
-variable {g g' : image.FlowGeneratorState} {c : image.ConstantGenerator}
+variable {net : image.SimulationImage} {slot : Nat} {k : HostArm.Kept} {s₀ : image.HostState}
 
-/-- **A step of the source that returns was due.** -/
-theorem constant_due {node : event.NodeId} {nodes stop : U64} {a : Raw} {packet : image.PacketDescriptor} {seq seq' : U64} {out}
-    (step : scalar.source.constant node nodes stop a packet g seq = ok (.Ok out, g', seq')) : ∃ c, g.kind = .Constant c ∧
-      g.next_emission.status = .Scheduled ∧ g.next_emission.departure_time_ns = a.key.time_ns ∧ g.next_emission.payload = a.payload := by
-  obtain ⟨_, c, kind, _⟩ | ⟨c, kind⟩ : (∃ _ : Unit, ∃ c, g.kind = .Constant c ∧ True) ∨ ∃ c, g.kind = .Constant c := by
-    have all : Sizes.Holds (scalar.source.constant node nodes stop a packet g seq) fun res => ∀ t, res.1 = .Ok t → ∃ c, g.kind = .Constant c := by
-      unfold scalar.source.constant
-      unwind
-      all_goals intro t eq
-      all_goals first
-        | (simp at eq; done)
-        | exact ⟨_, ‹g.kind = .Constant _›⟩
-    exact .inr (all _ step _ rfl)
-  all_goals
-    refine ⟨c, kind, ?_⟩
-    unfold scalar.source.constant at step
-    simp only [SourceProof.ne_status, SourceProof.ne_payload, bind_ok] at step
-    by_cases status : g.next_emission.status = .Scheduled
-    case neg => cases is : g.next_emission.status <;> simp_all [SourceProof.status]
-    by_cases time : g.next_emission.departure_time_ns = a.key.time_ns
-    case neg => simp [status, time] at step
-    by_cases token : g.next_emission.payload = a.payload
-    case neg => simp [status, time, token] at step
-    exact ⟨status, time, token⟩
+/-- Data that passed the check has the size of its source. -/
+theorem full_size {q : image.PacketDescriptor} {size : U64} (full : validate.source.full_packet q size = ok true) (data : kindOf q.kind = .data) :
+    q.size_bytes = size := by
+  cases kind : q.kind <;> simp_all [validate.source.full_packet, image.PacketKind.is_data, kindOf]
 
-/-- **The step of a constant source is the one of the specification**, and it keeps the source consistent. -/
-theorem constant_emits {node : event.NodeId} {nodes stop : U64} {a : Raw} {packet : image.PacketDescriptor} {seq seq' : U64} {out}
-    (step : scalar.source.constant node nodes stop a packet g seq = ok (.Ok out, g', seq')) (kind : g.kind = .Constant c)
-    (size : packet.size_bytes = c.packet_size_bytes)
-    (good : (SourceProof.spec c).Consistent stop.val g.packets_emitted.val g.bytes_emitted.val (SourceProof.next g.next_emission)) :
-    SourceProof.Emitted c stop node nodes seq packet g g' out seq' ∧ g'.kind = .Constant c ∧
-      (SourceProof.spec c).Consistent stop.val g'.packets_emitted.val g'.bytes_emitted.val (SourceProof.next g'.next_emission) := by
-  obtain ⟨_, _, due⟩ := constant_due step
-  obtain ⟨_, _, _, run, spec⟩ := SourceProof.constant_refines node nodes stop a packet g c seq kind due size good
-  have eq := Completion.same (step.symm.trans run)
-  simp only [Prod.mk.injEq] at eq
-  obtain ⟨rfl, rfl, rfl⟩ := eq
-  have spec : SourceProof.Emitted c stop node nodes seq packet g g' out seq' := spec
-  have ⟨counted, sent, next, _, _, _, kind', _⟩ := spec
-  refine ⟨spec, kind'.trans kind, ?_⟩
-  rw [counted, sent, next]
-  exact SourceSpec.Constant.emit_consistent _ _ _
-
-/-! ## The other calls refuse a constant source -/
-
-/-- No rate source and no DCQCN source ticks for it. -/
-theorem constant_untimed {a : Raw} {d next sourced seq total o source} (kind : g.kind = .Constant c)
-    (step : SourceSteps net a d g next sourced o g' seq total source) : False := by
-  cases source with
-  | Compute => exact step.elim
-  | Dcqcn =>
-    obtain ⟨_, _, _, run, _⟩ := step
-    obtain ⟨_, is⟩ := due run
-    cases kind.symm.trans is.1
-  | Rate =>
-    obtain ⟨nodes, _, _, step, _⟩ := step
-    have all : Sizes.Holds (scalar.source.rate a.target nodes net.stop_time_ns a d g next sourced) fun res => ∀ t, res.1 = .Ok t → False := by
-      unfold scalar.source.rate
-      simp only [kind]
-      unwind
-      all_goals intro t eq; simp at eq
-    exact all _ step _ rfl
-
-/-- **No other listed call writes a constant source**, on a host without stages. The feedback counter is no part of its state. The
-    two exceptions are the arrival of its own packet and a pacing timer, which may be for a stage message. -/
-theorem Steady.moved {a : Raw} {stop : U64} {g₀ : image.FlowGeneratorState} (move : Moved k a g g')
-    (alone : ¬Staged k.state.stages.val) (other : a.kind ≠ .PacketArrival) (still : a.kind ≠ .PacingTimer) (old : Steady stop g₀ g) :
-    Steady stop g₀ g' := by
-  intro c is
-  obtain ⟨kind, good⟩ := old c is
-  cases move with
-  | start staged _ => exact absurd staged alone
-  | tallied one => exact ⟨kind, good⟩
-  | pair was => rcases was with ⟨_, kind'⟩ | ⟨_, kind'⟩ | ⟨_, kind'⟩ <;> cases kind.symm.trans kind'
-  | tcpAck route step => unfold scalar.tcp.feedback at step; simp [kind] at step
-  | tcpSend step => unfold scalar.tcp.prepare at step; simp [kind] at step
-  | tcpFirst step => unfold scalar.tcp.initial at step; simp [kind] at step
-  | tcpExpire step => unfold scalar.tcp.timeout at step; simp [kind] at step
-  | constant => exact absurd ‹a.kind = .PacketArrival› other
-  | source step => exact (constant_untimed kind step).elim
-  | cnp step => obtain ⟨_, is⟩ := noticed step; cases kind.symm.trans is
-  | ends => exact absurd ‹a.kind = .PacingTimer› still
+/-- **A packet that arrives at a constant source without a stage has the size of the source.** -/
+theorem ConstantsAll.size (check : ConstantsAll net) (one : OneSender net) (now : OccursAt net slot k)
+    (first : net.host_states.val[slot]? = some s₀) {i : Nat} (free : Ungated s₀.stages.val i) {g : image.FlowGeneratorState}
+    {c : image.ConstantGenerator} (at' : k.state.generators.val[i]? = some g) (kind : g.kind = .Constant c)
+    {packet : image.PacketDescriptor} (told : Given net (factsOf packet) ∨ Edges.Fits net (factsOf packet))
+    (data : kindOf packet.kind = .data) (flow : g.flow = packet.flow) : packet.size_bytes = c.packet_size_bytes := by
+  have inS := List.mem_of_getElem? first
+  have eq := congrArg (·[i]?) (now.fixed first)
+  simp only [List.getElem?_map, at', Option.map_some] at eq
+  obtain ⟨g₀, at₀, eq⟩ := Option.map_eq_some_iff.mp eq.symm
+  have own : g₀.flow = packet.flow := (congrArg Prod.fst eq).trans flow
+  have eq := congrArg Prod.snd eq
+  simp only [fixedOf, kind] at eq
+  cases old : g₀.kind <;> rw [old] at eq <;> try cases eq
+  rename_i c₀
+  have same : c₀.packet_size_bytes = c.packet_size_bytes := by simp only [Transport.constant.injEq] at eq; exact eq.1
+  rw [← same]
+  rcases told with ⟨⟨q, inQ, facts⟩, _⟩ | fits
+  · rw [← show q.size_bytes = packet.size_bytes from congrArg Facts.size facts]
+    exact full_size (check.whole q inQ s₀ inS i g₀ at₀ free c₀ old (own.trans (congrArg Facts.flow facts).symm)) ((congrArg Facts.kind facts).trans data)
+  · have sends := fits.2.2
+    simp only [factsOf, data] at sends
+    obtain ⟨s₁, inS₁, g₁, inG₁, flow₁, _, _, whole⟩ := sends
+    obtain rfl := one.single s₁ inS₁ g₁ inG₁ s₀ inS g₀ (List.mem_of_getElem? at₀) (flow₁.trans own.symm)
+    exact whole c₀.packet_size_bytes c₀.first_departure_ns (by simp [fixedOf, old])
+      (SourceProof.shape_ok c₀ (check.checked s₀ inS i g₁ at₀ free c₀ old).1).2.1
 
 end
-
-/-! ## The whole run -/
 
 /-- The image has no stage message if it has no stages. The validator accepts such a packet only for a stage. -/
 def Silent (im : image.SimulationImage) : Prop := ∀ q ∈ im.initial_packets.val, q.kind = .StageNotify → Edges.Noticed im q.flow
@@ -172,27 +111,36 @@ theorem brought_data (listed : Listed r.image r.values.identity) {x : Rust} {s :
       change (SwitchArm.packets x a.payload.val).map _ = _; rw [show SwitchArm.packets x a.payload.val = some e from stored]; rfl
     rwa [listed.packet (identified_iff.mpr ⟨during.known _ _ held, (during.fits _ _ held).imp (·.1) id⟩)] at data
 
-/-- A path of steps that each keep `P`. -/
-theorem kept_senders {T : Type} {R P : T → T → Prop} (step : ∀ {x y z}, P x y → R y z → P x z) {l m n : List T}
-    (old : List.Forall₂ P l m) (path : List.Forall₂ (Relation.ReflTransGen R) m n) : List.Forall₂ P l n := by
-  induction old generalizing n with
-  | nil => cases path; exact .nil
-  | cons h _ ih =>
-    cases path with
-    | cons first rest =>
-      refine .cons ?_ (ih rest)
-      induction first with
-      | refl => exact h
-      | tail _ last more => exact step more last
+/-- **A packet that arrives at its source is data**, and the run made it or the image has it. -/
+theorem brought_sized (listed : Listed r.image r.values.identity) (fits : r.fits = Edges.Fits r.net)
+    {x : Rust} {s : MachineState Rows} (sync : Synced r.image r.shape x s) {a : Raw} {mark : Bool} (pending : wire a mark ∈ s.pending)
+    (kind : a.kind = .PacketArrival) {time : Option Nat} {d : image.PacketDescriptor} (came : r.brings a = some (time, d)) :
+    kindOf d.kind = .data ∧ (Given r.net (factsOf d) ∨ Edges.Fits r.net (factsOf d)) := by
+  obtain ⟨⟨t, packet⟩, is, eq⟩ := Option.map_eq_some_iff.mp came
+  cases eq
+  have brings : Brings r.values.content a packet := ⟨t, is⟩
+  have data := brought_data listed sync pending kind brings
+  have made := told fits sync pending (.inr (congrArg EventProof.kind kind)) packet brings
+  exact ⟨data, made⟩
 
-/-- A change of one sender keeps the others. -/
-theorem replaced_sender {T : Type} {P : T → T → Prop} {l m : List T} {i : Nat} {g g' : T} (old : List.Forall₂ P l m) (at' : m[i]? = some g)
-    (one : ∀ g₀, l[i]? = some g₀ → P g₀ g → P g₀ g') : List.Forall₂ P l (m.set i g') := by
-  induction old generalizing i with
-  | nil => cases at'
-  | @cons g₀ _ _ _ h _ ih =>
-    cases i with
-    | zero => cases Option.some.inj at'; exact .cons (one g₀ rfl h) ‹_›
-    | succ i => exact .cons h (ih at' one)
+/-- **A packet that arrives at a constant source without a stage has the size of the source.** -/
+theorem whole_packet {slot : Nat} {k : HostArm.Kept} (check : ConstantsAll r.net) (one : OneSender r.net) (now : OccursAt r.net slot k)
+    (listed : Listed r.image r.values.identity) (fits : r.fits = Edges.Fits r.net) {x : Rust} {s : MachineState Rows}
+    (sync : Synced r.image r.shape x s) {a : Raw} {mark : Bool} (pending : wire a mark ∈ s.pending) (kind : a.kind = .PacketArrival)
+    (time : Option Nat) (d : image.PacketDescriptor) (came : r.brings a = some (time, d)) : Whole k d := by
+  intro i g c at' flow is free
+  obtain ⟨data, told⟩ := brought_sized listed fits sync pending kind came
+  obtain ⟨s₀, first⟩ := now.host
+  exact check.size one now first (planned_gate (now.planned first).symm free) at' is told data flow
+
+/-- **The timer of a message in a server is for a stage of a collective.** -/
+theorem noticed_timer (fits : r.fits = Edges.Fits r.net) (silent : Silent r.net) {x : Rust} {s : MachineState Rows}
+    (sync : Synced r.image r.shape x s) {a : Raw} {mark : Bool} (pending : wire a mark ∈ s.pending) (kind : a.kind = .PacingTimer) :
+    Announced r.net r.image r.values.timed a := by
+  intro carries u known is
+  rcases told_timed fits sync pending kind carries known with ⟨⟨q, inQ, facts⟩, _⟩ | fits
+  · rw [← show q.flow = u.2.flow from congrArg Facts.flow facts]
+    exact silent q inQ (notice_kind.mp ((congrArg Facts.kind facts).trans (notice_kind.mpr is)))
+  · exact fits.noticed (notice_kind.mpr is)
 
 end DispatchProof.OnSpec

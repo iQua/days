@@ -65,16 +65,39 @@ theorem segment_departure_refused {net : image.SimulationImage} {brings : Raw �
   cases Option.some.inj (came.symm.trans came')
   exact plain header is
 
-/-- What `sized` asks, for a packet as the run brings it. -/
-theorem brought_sized {HeapT M A Y : Type} {r : Setting HeapT M A Y} (listed : Listed r.image r.values.identity) (fits : r.fits = Edges.Fits r.net)
-    {x : Rust} {s : MachineState Rows} (sync : Synced r.image r.shape x s) {a : Raw} {mark : Bool} (pending : wire a mark ∈ s.pending)
-    (kind : a.kind = .PacketArrival) {time : Option Nat} {d : image.PacketDescriptor} (came : r.brings a = some (time, d)) :
-    kindOf d.kind = .data ∧ (Given r.net (factsOf d) ∨ Edges.Fits r.net (factsOf d)) := by
-  obtain ⟨⟨t, packet⟩, is, eq⟩ := Option.map_eq_some_iff.mp came
-  cases eq
-  have brings : Brings r.values.content a packet := ⟨t, is⟩
-  have data := brought_data listed sync pending kind brings
-  have made := told fits sync pending (.inr (congrArg EventProof.kind kind)) packet brings
-  exact ⟨data, made⟩
+/-- The index of a host gives one answer for a flow. -/
+theorem found_once {k : HostArm.Kept} {flow : event.FlowId} {o o' : Option Usize} (one : k.finds flow o) (two : k.finds flow o') : o = o' := by
+  obtain ⟨i, at', ran⟩ := one
+  obtain ⟨i', at2, ran'⟩ := two
+  obtain rfl := Option.some.inj (at'.symm.trans at2)
+  exact (Prod.mk.inj (Completion.same (ran.symm.trans ran'))).1
+
+/-- **Each packet of a constant source is a step of the specification.** The premises are those of the constructor `constant` of `Sources`.
+    `sized` and `data` are what the run says of the arriving packet (`brought_sized`, `whole_packet`). `free` says that the packet comes from
+    a constant source, and not from a stage. A host without stages has it for each place. -/
+theorem constant_sends {brings : Raw → Seen} {marks : Mark} {carried : Nat → Nat → Option Hops} {a : Raw} {mark : Bool} {seq slot : Nat}
+    {input : RoleState Rows .host} {plan : Plan HostArm.Kept} {res : TransitionResult Rows .host} {time : Option Nat} {d : image.PacketDescriptor}
+    {b : Born} {position : Usize} {net : image.SimulationImage} (now : OccursAt net slot input.privateState.rest)
+    (stands : HostStands net input.privateState.rest) (free : Ungated input.privateState.rest.state.stages.val position.val)
+    (came : brings a = some (time, d)) (data : kindOf d.kind = .data) (sized : Whole input.privateState.rest d)
+    (does : Sources input a { d with ecn_marked := marks a } b) (found : input.privateState.rest.finds d.flow (some position))
+    (plain : ∀ header, d.kind ≠ .TcpData header)
+    (is : plan = inject input a { d with ecn_marked := marks a } (carried a.payload.val a.target.val) b)
+    (follows : Follows input a mark seq plan res) : ConstantSends net brings marks carried a mark seq input res := by
+  subst is
+  cases does with
+  | preloaded alone => cases found_once alone found
+  | tcp _ kind => exact absurd kind (plain _)
+  | @constant place g g' nodes next count generators out finds _ at' size step counted stored =>
+    cases found_once finds found
+    have flow := now.occurs.named finds.choose_spec.1 finds.choose_spec.2 at'
+    obtain ⟨c, kind, status, due, token⟩ := constant_due step
+    have length := sized at' flow kind free
+    have good := stands.senders.constants at' kind free
+    rw [now.occurs.image] at size step
+    have timely := good.2
+    simp only [SourceProof.next, status, SourceProof.status] at timely
+    exact ⟨time, d, position, g, g', c, nodes, next, count, out, generators, came, data, plain, found, length, at', flow, kind, token, timely.1,
+      due ▸ timely.2, size, step, (constant_emits step kind length good).1, counted, stored, follows⟩
 
 end DispatchProof.OnSpec
