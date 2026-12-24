@@ -1,4 +1,5 @@
-import Proof.Dispatch.OnSpec.Senders
+import Proof.Dispatch.OnSpec.HostStands
+import Proof.Dispatch.OnSpec.Stageless
 import Proof.Dispatch.ReceiverLaws
 import Proof.Dispatch.AnswerCase
 

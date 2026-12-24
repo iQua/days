@@ -1,3 +1,4 @@
+import Proof.Dispatch.Occurs
 import Proof.Dispatch.OnSpec.DcqcnSound
 import Proof.Dispatch.OnSpec.PairStart
 import Proof.Dispatch.OnSpec.PairSteps
@@ -26,6 +27,12 @@ structure SendersStand (stop : U64) (sel : Option roce_selective.HostSelectiveRo
   stands : ∀ {i : Nat} {g}, gens[i]? = some g → QueuePair g → ¬Dormant stages i → PairStands sel g
   sources : ∀ {i : Nat} {g d}, gens[i]? = some g → g.kind = .Dcqcn d → Fed stop g d
 
+/-- **The state of a host between two events**: its senders, its stages and its receivers with selective recovery. -/
+structure HostStands (net : image.SimulationImage) (k : HostArm.Kept) : Prop where
+  senders : SendersStand net.stop_time_ns k.state.roce_selective k.state.generators.val k.state.stages.val
+  within : Within k.state.stages.val
+  receivers : ∀ state, k.state.roce_selective = some state → ∀ p ∈ state.receivers.val, SelectiveProof.ReceiverInv p
+
 variable {stop : U64} {sel sel' : Option roce_selective.HostSelectiveRoceState} {gens gens' : List image.FlowGeneratorState}
   {stages stages' : Records} {g g' : image.FlowGeneratorState}
 
@@ -40,13 +47,15 @@ theorem at_place {l : List image.FlowGeneratorState} {p i : Nat} {old new h : im
 
 namespace SendersStand
 
+/-- The stage of a pair that waits at the card has started. -/
+theorem awake (old : SendersStand stop sel gens stages) {i : Nat} (at' : gens[i]? = some g) (waits : scalar.card.waits g = ok true) :
+    ¬Dormant stages i := fun dormant => by
+  have := waits.symm.trans (old.fresh at' (.of_waits waits rfl) dormant).waits
+  simp at this
+
 /-- A pair that waits at the card stands. -/
 theorem waits (old : SendersStand stop sel gens stages) {i : Nat} (at' : gens[i]? = some g) (waits : scalar.card.waits g = ok true) :
-    PairStands sel g := by
-  have pair := QueuePair.of_waits waits rfl
-  refine old.stands at' pair fun dormant => ?_
-  have := waits.symm.trans (old.fresh at' pair dormant).waits
-  simp at this
+    PairStands sel g := old.stands at' (.of_waits waits rfl) (old.awake at' waits)
 
 /-- **One step of the pair at the position `p`.** -/
 theorem pair (old : SendersStand stop sel gens stages) {p : Nat} (at' : gens[p]? = some g) {new : Renewal} (left : Left g.flow sel new)
@@ -120,7 +129,20 @@ theorem SendersStand.others (old : SendersStand stop sel gens stages) (path : Pa
 theorem Sourced.tcp {t} (kind : g'.kind = .Tcp t) : Sourced stop g g' :=
   ⟨(by rintro (⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩) <;> cases kind.symm.trans is), fun _ _ is => (by cases kind.symm.trans is)⟩
 
+/-- A call that keeps the fixed part of a sender keeps its transport. -/
+theorem tcp_fixed {t} (same' : fixedOf g' = fixedOf g) (kind : g.kind = .Tcp t) : ∃ t', g'.kind = .Tcp t' := by
+  unfold fixedOf at same'; cases new : g'.kind <;> simp_all
+
+theorem constant_fixed {c} (same' : fixedOf g' = fixedOf g) (kind : g.kind = .Constant c) : ∃ c', g'.kind = .Constant c' := by
+  unfold fixedOf at same'; cases new : g'.kind <;> simp_all
+
+theorem rate_fixed {r} (same' : fixedOf g' = fixedOf g) (kind : g.kind = .Rate r) : ∃ r', g'.kind = .Rate r' := by
+  unfold fixedOf at same'; cases new : g'.kind <;> simp_all
+
 theorem Sourced.constant {c} (kind : g'.kind = .Constant c) : Sourced stop g g' :=
+  ⟨(by rintro (⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩) <;> cases kind.symm.trans is), fun _ _ is => (by cases kind.symm.trans is)⟩
+
+theorem Sourced.rate {r} (kind : g'.kind = .Rate r) : Sourced stop g g' :=
   ⟨(by rintro (⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩) <;> cases kind.symm.trans is), fun _ _ is => (by cases kind.symm.trans is)⟩
 
 /-! ## A feedback packet that the host only counts -/

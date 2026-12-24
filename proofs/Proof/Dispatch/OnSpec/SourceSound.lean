@@ -1,5 +1,5 @@
 import Proof.Dispatch.HostMoves
-import Proof.Dispatch.OnSpec.Senders
+import Proof.Dispatch.OnSpec.HostStands
 import Proof.Source.Admit
 import Proof.Source.Preserve
 
@@ -67,47 +67,6 @@ theorem constant_emits {node : event.NodeId} {nodes stop : U64} {a : Raw} {packe
 
 /-! ## The other calls refuse a constant source -/
 
-/-- The restart after a pause serves only queue pairs. -/
-theorem constant_unrestarted {C : Type} {read : core.ops.function.Fn C event.FlowId (core.result.Result U8 scalar.ExecutionError)} {ctx : C}
-    {a : Raw} {stop : U64} {pairs records o records'} (kind : g.kind = .Constant c)
-    (step : scalar.pfc.resume.restart_one read a stop g pairs ctx records = ok (.Ok o, g', records')) : False := by
-  have all : Sizes.Holds (scalar.pfc.resume.restart_one read a stop g pairs ctx records)
-      fun res => ∀ t, res.1 = .Ok t → False := by
-    unfold scalar.pfc.resume.restart_one scalar.selective.resume_one
-    simp only [kind]
-    unwind
-    all_goals intro t eq; simp at eq
-  exact all _ step _ rfl
-
-/-- No pair ticks for a constant source. -/
-theorem constant_unticked {HPCC some : Bool} {x next sourced pfc sel rows t seq total pfc' sel' rows'} (kind : g.kind = .Constant c)
-    (step : scalar.host.pair.tick (transportOf g.kind some) HPCC x g next sourced pfc sel rows =
-      ok (.Ok t, g', seq, total, pfc', sel', rows')) : False := by
-  rw [kind] at step
-  cases some with
-  | false =>
-    have all : Sizes.Holds (scalar.host.pair.go_back_n HPCC x g next sourced pfc rows) fun res => ∀ t, res.1 = .Ok t → False := by
-      unfold scalar.host.pair.go_back_n
-      simp only [kind]
-      unwind
-      all_goals intro t eq; simp at eq
-    change scalar.host.pair.tick scalar.host.pair.GO_BACK_N _ _ _ _ _ _ _ _ = _ at step
-    unfold scalar.host.pair.tick at step
-    rw [ite_eq_left rfl] at step
-    obtain ⟨⟨_, _, _, _, _, _⟩, step, done⟩ := Completion.bound step
-    cases Completion.same done
-    exact all _ step _ rfl
-  | true =>
-    have all : Sizes.Holds (scalar.host.pair.selective_repeat x g next sourced pfc sel rows) fun res => ∀ t, res.1 = .Ok t → False := by
-      unfold scalar.host.pair.selective_repeat
-      simp only [kind]
-      unwind
-      all_goals intro t eq; simp at eq
-    change scalar.host.pair.tick scalar.host.pair.SELECTIVE _ _ _ _ _ _ _ _ = _ at step
-    unfold scalar.host.pair.tick at step
-    rw [ite_eq_right (by simp [scalar.host.pair.GO_BACK_N, scalar.host.pair.SELECTIVE]), ite_eq_left rfl] at step
-    exact all _ step _ rfl
-
 /-- No rate source and no DCQCN source ticks for it. -/
 theorem constant_untimed {a : Raw} {d next sourced seq total o source} (kind : g.kind = .Constant c)
     (step : SourceSteps net a d g next sourced o g' seq total source) : False := by
@@ -128,7 +87,7 @@ theorem constant_untimed {a : Raw} {d next sourced seq total o source} (kind : g
 
 /-- **No other listed call writes a constant source**, on a host without stages. The feedback counter is no part of its state. The
     two exceptions are the arrival of its own packet and a pacing timer, which may be for a stage message. -/
-theorem Steady.moved {HPCC : Bool} {a : Raw} {stop : U64} {g₀ : image.FlowGeneratorState} (move : Moved HPCC k a g g')
+theorem Steady.moved {a : Raw} {stop : U64} {g₀ : image.FlowGeneratorState} (move : Moved k a g g')
     (alone : ¬Staged k.state.stages.val) (other : a.kind ≠ .PacketArrival) (still : a.kind ≠ .PacingTimer) (old : Steady stop g₀ g) :
     Steady stop g₀ g' := by
   intro c is
@@ -136,17 +95,7 @@ theorem Steady.moved {HPCC : Bool} {a : Raw} {stop : U64} {g₀ : image.FlowGene
   cases move with
   | start staged _ => exact absurd staged alone
   | tallied one => exact ⟨kind, good⟩
-  | roceAck what step => obtain ⟨_, _, _, _, _, kind', _⟩ := step; cases kind.symm.trans kind'
-  | restart step => exact (constant_unrestarted kind step).elim
-  | pairTimeout own step =>
-    rcases step with ⟨_, _, kind', _⟩ | ⟨_, _, _, kind', _⟩ | ⟨_, kind', _⟩ | ⟨_, kind', _⟩ <;> cases kind.symm.trans kind'
-  | pairTick here own which size step => exact (constant_unticked kind step).elim
-  | selectiveAck own step =>
-    obtain ⟨_, _, _, _, _, _, _, _, kind', _⟩ := step
-    cases kind.symm.trans kind'
-  | hpccAck on step =>
-    obtain ⟨_, _, _, _, _, _, _, _, _, kind', _⟩ := step
-    cases kind.symm.trans kind'
+  | pair was => rcases was with ⟨_, kind'⟩ | ⟨_, kind'⟩ | ⟨_, kind'⟩ <;> cases kind.symm.trans kind'
   | tcpAck route step => unfold scalar.tcp.feedback at step; simp [kind] at step
   | tcpSend step => unfold scalar.tcp.prepare at step; simp [kind] at step
   | tcpFirst step => unfold scalar.tcp.initial at step; simp [kind] at step
