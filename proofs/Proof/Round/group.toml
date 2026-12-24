@@ -4,6 +4,7 @@ imports = [
   "Proof.Round.Case",
   "Proof.Round.Shipping",
   "Proof.Round.Leaving",
+  "Proof.Round.Telemetry",
 ]
 checks = []
 
@@ -18,4 +19,6 @@ results = [
   "RoundProof.Shipped.plain",
   "RoundCase.settled",
   "RoundCase.whole",
+  "RoundProof.Settled.unsent",
+  "RoundProof.Ferried.mails",
 ]

@@ -1,6 +1,7 @@
 import Proof.Local.Network
 import Proof.Local.Returns
 import Proof.Local.Hpcc
+import Proof.Local.Manifest
 
 /-! # A start at a switch while a telemetry record is on its way
 
@@ -200,16 +201,25 @@ theorem outlet : Outlet net (W.port 1).links n₃ (piece 9#u64 1#u64) 0 := fun _
     obtain ⟨b, run', rfl⟩ := egress_links (v := m₃.queues) (v' := v) links 2#u64 0#usize _ run trivial
     exact ⟨_, run', rfl⟩
 
-/-- **The barrier at switch 3**: the worker installs the record, and then its state is its part of the serial state, telemetry included. -/
-theorem barrier_case : ∃ l', scalar.TransitionState.install_hpcc_int_at l₃ n₃ (piece 9#u64 1#u64) record₉ = ok (.Ok (), l') ∧ Part n₃ g l' := by
-  obtain ⟨l', run⟩ := install_local
+def message : Message := ⟨3#u64, piece 9#u64 1#u64, record₉⟩
+
+/-- The message for switch 3 has the only record on its way. -/
+theorem manifest : Manifest g.image W [message] := by
   have one : (home n₃).val = 1 := by simp [home, n₃]
-  obtain ⟨k', X, P⟩ := lanes₃.lands (packet := piece 9#u64 1#u64) (rec := record₉) ahead (.switch (c := 0) rfl (by rw [one]; exact outlet) (by rw [one]; rfl)) rfl
-    (fun h => by cases h) (fun _ h => by cases h) run
-  refine ⟨l', run, P.landed X (fun h => by cases h) fun _ c p => ?_⟩
+  refine .cons (t := n₃) (by simp [g, state, net, nodes, n₃, vec_val]) rfl (.switch (c := 0) rfl (by rw [one]; exact outlet) (by rw [one]; rfl)) (.nil (fun _ _ => rfl) fun i c q => ?_)
+  show (if i = (home n₃).val ∧ c = 0 then without (W.port i c) record₉ else W.port i c) q = none
   rw [one]
-  rcases c with _ | c
-  · by_cases h : p = 9 <;> simp [without, W, record₉, h]
-  · simp [W]
+  by_cases h : i = 1 ∧ c = 0
+  · rw [ite_eq_left h]; by_cases h' : q = 9 <;> simp [without, W, record₉, h']
+  · rw [ite_eq_right h]; simp only [W]; exact ite_eq_right fun a => h ⟨a.1, a.2.1⟩
+
+/-- **The barrier at switch 3**: the worker installs the record, and then its state is its part of the serial state, telemetry included. -/
+theorem barrier_case : ∃ l', scalar.TransitionState.install_hpcc_int_at l₃ n₃ message.packet message.record = ok (.Ok (), l') ∧ Part n₃ g l' := by
+  obtain ⟨l', run⟩ := install_local
+  obtain ⟨W', k', X, P, M, _⟩ := lanes₃.receives ahead manifest rfl (.refl _) (fun t mem same => by
+    have mem : t ∈ nodes := mem
+    simp only [nodes, List.mem_cons, List.not_mem_nil, or_false] at mem
+    rcases mem with rfl | rfl | rfl | rfl <;> first | rfl | cases same) run
+  exact ⟨l', run, M.over X P⟩
 
 end LocalCase.Hpcc

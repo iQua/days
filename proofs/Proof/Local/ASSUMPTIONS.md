@@ -65,8 +65,12 @@ the serial state `g` without the records `W`. The theorem [`call_hpcc`](Hpcc.lea
   outbox may differ in the congestion bit.
 - Each record that is sent has the arrival of its packet at the same LP among the new events. This is what the theorem about rounds needs: a record is on its way only while the arrival is pending.
 
-`call_hpcc_elsewhere` says that the call for another LP keeps the part of `n`. `Part.lands` ([Barrier.lean](Barrier.lean)) says that a worker which installs a record at the barrier takes it off `W`, and `Part.landed`
-that its state is its part of `g` itself when none is on its way to its LP. Both speak of `install_hpcc_int_at`.
+`call_hpcc_elsewhere` says that the call for another LP keeps the part of `n`.
+
+At the barrier each worker installs the records that it got. [Manifest.lean](Manifest.lean) says for the messages `ms` of a round that they have the records in `W`, each once (`Manifest`). A call that sends a
+record adds its message (`Manifest.mails`). `Part.receives` is one installation: the state of this worker is then its part of the serial state without the records of the other
+messages, and so are the states of the other workers. The messages may come in any order. When none is left, each state is its part of `g` itself (`Manifest.over`).
+These theorems speak of `install_hpcc_int_at`, which the loop of a worker calls for each message. That it does so for each message, and that no message is lost, belongs to the theorem about rounds.
 [HpccCase.lean](HpccCase.lean) has a switch where a packet starts while the record of an earlier one is on its way, and the barrier at the next switch. No other call with HPCC is evaluated.
 
 ## Limits of the statements
@@ -152,12 +156,9 @@ that its state is its part of `g` itself when none is on its way to its LP. Both
   - `alone`: the serial engine has no selective repeat. The validator refuses HPCC together with selective repeat and with Swift.
   - `Ahead W g k` contains that each table of telemetry is in the order of the packets, with one record for a packet. At the start of a run the validator's check of the tables gives it, and each
     call keeps it, so it is needed only there.
-  - `Unsent`: no record that the call may read is on its way. For an arrival this is the record of the packet that arrives, and for a start those of the packets that wait there. The
-    first follows from the horizon: records on their way were sent in this round, and their packets arrive in a later one. The second follows from the
-    same: a packet waits at an LP only after it arrived there or started there, and a record goes only to the next LP of a packet that has not arrived. Both need the invariant of the round that `W` has only
-    records whose arrivals are pending. They are not proved yet.
-  - `seated`, `placed`, at the barrier: the worker has the state of its host or switch.
-  - The theorems say nothing about the messages between the workers. That the record in a message is the one that the worker had put into its outbox belongs to the theorem about rounds.
+  - `Unsent`: no record that the call may read is on its way. For an arrival this is the record of the packet that arrives, and for a start those of the packets that wait there.
+    `Settled.unsent` in [Telemetry.lean](../Round/Telemetry.lean) proves it from two facts. The first is `Settled`, which holds between two events of the serial run: a packet waits at one LP, or it has one pending arrival. The
+    second is `Ferried`: each record in `W` has the arrival of its packet pending at that LP, and not before the horizon. `Ferried.mails` says that a call keeps it. The theorem about rounds must still show that the new events of a call are not before the horizon.
 
 ## What `Part` takes from the image
 
