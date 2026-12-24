@@ -1,0 +1,14 @@
+imports = [
+  "Proof.Round.Round",
+  "Proof.Round.Merge",
+  "Proof.Round.Case",
+]
+checks = []
+
+results = [
+  "RoundProof.Once.turn",
+  "RoundProof.Whole.round",
+  "RoundProof.Whole.merge",
+  "RoundCase.settled",
+  "RoundCase.whole",
+]
