@@ -197,12 +197,17 @@ theorem Shipped.placed {m : Node} (inside : m ∈ r.net.nodes.val) (host : m.kin
   simp only [owns, LocalProof.hosts, host', fits', cast, there, Bool.true_and, Option.any_some]
   exact decide_eq_decide.mpr ⟨fun eq => UScalar.eq_of_val_eq (source.symm.trans (congrArg UScalar.val eq)), fun eq => UScalar.eq_of_val_eq (source.trans (congrArg UScalar.val eq))⟩
 
-/-- The flow of each sender that the worker of a host has starts at this host. -/
-theorem Shipped.roots (host : n.kind = .Host) (P : Part n s.before l) : Roots s.before.image n l.hosts := fun h i seat v inside => by
+/-- The flow of each sender that the worker of a host has starts at this host. `alike`: the serial engine has the same senders there. -/
+theorem Shipped.rooted (host : n.kind = .Host) (alike : ∀ h i, seats l.hosts 0 = some (h, i) → ∃ h', (HostArm.states s.before.hosts)[(home n).val]? = some h' ∧ h'.generators = h.generators) :
+    Roots s.before.image n l.hosts := fun h i seat v inside => by
   have still := still_of T.sync
-  obtain ⟨h₀, there, v₀, mem, own⟩ := source_of still (seat_state (P.hosts _ seat)) inside
+  obtain ⟨h', at', same⟩ := alike h i seat
+  obtain ⟨h₀, there, v₀, mem, own⟩ := source_of still at' (same ▸ inside)
   rw [still.image, ← own, E.placed (still.image ▸ member) host (by rwa [show (home n).val = n.state_slot.val by simp [home]] at there) mem host]
   exact decide_eq_true rfl
+
+theorem Shipped.roots (host : n.kind = .Host) (P : Part n s.before l) : Roots s.before.image n l.hosts :=
+  E.rooted T member host fun h _ seat => ⟨h, seat_state (P.hosts _ seat), rfl⟩
 
 end
 
