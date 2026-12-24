@@ -60,7 +60,7 @@ def Choice.place (senders : Nat) : Choice → Nat
 structure Card where
   /-- The places that wait, by class. -/
   waiting : Class → Finset Nat := fun _ => ∅
-  /-- Where the round goes on: one after the place that was served last. -/
+  /-- Where the round goes on: one after the sender that was served last, or 0 after the queue. -/
   next : Nat := 0
 
 namespace Card
@@ -92,9 +92,12 @@ def sends (c : Card) (senders : Nat) (paused : Class → Bool) (front : Option P
     Option Choice :=
   (c.choose senders paused front).filter affords
 
-/-- The place `p` is served. A sender then leaves the card by `leave`, unless its next turn is at or before the
-    end of this transmission. A control packet does not change the card. -/
-def serve (c : Card) (p : Nat) : Card := { c with next := p + 1 }
+/-- The round goes on after a service. The queue has the last place, so after it the round starts again. A sender
+    then leaves the card by `leave`, unless its next turn is at or before the end of this transmission. A control
+    packet does not change the card. -/
+def serve (c : Card) : Choice → Card
+  | .queue => { c with next := 0 }
+  | .sender p => { c with next := p + 1 }
 
 end Card
 

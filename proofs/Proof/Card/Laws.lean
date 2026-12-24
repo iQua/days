@@ -18,12 +18,15 @@ namespace CardSpec
 /-- In the round that starts at `s`, the place `p` comes before `q`. -/
 def Before (s p q : Nat) : Prop := s ≤ p ∧ (q < s ∨ p < q) ∨ p < s ∧ q < s ∧ p < q
 
-/-- A place that has just been served comes after all others. -/
-theorem Before.served {p q : Nat} (other : q ≠ p) : Before (p + 1) q p := by unfold Before; omega
+/-- A place that has just been served comes after all others of the host. -/
+theorem Before.served {c : Card} {senders q : Nat} (s : Choice) (host : q ≤ senders) (other : q ≠ s.place senders) :
+    Before (c.serve s).next q (s.place senders) := by
+  cases s <;> simp only [Choice.place, Card.serve] at * <;> unfold Before <;> omega
 
-/-- If the card serves `r`, which comes before `q`, then `q` stays before `p`. -/
-theorem Before.step {s r q p : Nat} (first : Before s r q) (second : Before s q p) : Before (r + 1) q p := by
-  unfold Before at *; omega
+/-- If the card serves a place that comes before `q`, then `q` stays before `p`. -/
+theorem Before.step {c : Card} {senders q p : Nat} (s : Choice) (host : q ≤ senders)
+    (first : Before c.next (s.place senders) q) (second : Before c.next q p) : Before (c.serve s).next q p := by
+  cases s <;> simp only [Choice.place, Card.serve] at * <;> unfold Before at * <;> omega
 
 theorem Before.asymm {s p q : Nat} (h : Before s p q) : ¬Before s q p := by unfold Before at *; omega
 
@@ -129,8 +132,10 @@ theorem sends_eq_some {affords : Choice → Bool} {s : Choice} :
   simp [sends, Option.filter_eq_some_iff]
 
 /-- **The choice is that of the source.** `GetNextQindex` looks at the `n` queue pairs in the order
-    `(i + last) % n` for `i = 1, …, n`, where `last` is the one served last, and takes the first one that is ready. -/
-theorem first_eq_source {n last : Nat} (low : last < n) (all : ∀ p ∈ places, p < n) (next : c.next = last + 1) :
+    `(i + last) % n` for `i = 1, …, n`, where `last` is the one served last, and takes the first one that is ready.
+    The last place is that of the queue; after it the round goes on at 0. -/
+theorem first_eq_source {n last : Nat} (low : last < n) (all : ∀ p ∈ places, p < n)
+    (next : c.next = last + 1 ∨ c.next = 0 ∧ last + 1 = n) :
     c.first places = ((List.range n).map fun i => (i + 1 + last) % n).find? (· ∈ places) := by
   have value : ∀ i < n, (i + 1 + last) % n = if i + 1 + last < n then i + 1 + last else i + 1 + last - n := by
     intro i small
@@ -162,7 +167,7 @@ theorem first_eq_source {n last : Nat} (low : last < n) (all : ∀ p ∈ places,
       · exact absurd here other
       · exact more
     rw [value _ bound] at here
-    rw [value _ small, next]
+    rw [value _ small]
     unfold Before
     split at here <;> split <;> omega
 
@@ -177,15 +182,15 @@ inductive History (senders : Nat) (steady : Nat → Prop) : Card → List Nat �
   | join {c k p l d} : History senders steady (c.join k p) l d → History senders steady c l d
   | leave {c k p l d} : ¬steady p → History senders steady (c.leave k p) l d → History senders steady c l d
   | serve {c paused front s l d} : front ≠ some .control → (∀ q, steady q → q ∈ c.ready senders paused front) →
-      c.choose senders paused front = some s → History senders steady (c.serve (s.place senders)) l d →
+      c.choose senders paused front = some s → History senders steady (c.serve s) l d →
       History senders steady c (s.place senders :: l) d
 
 namespace History
 
-variable {senders : Nat} {steady : Nat → Prop} {c d : Card} {p q : Nat}
+variable {senders : Nat} {steady : Nat → Prop} {c d : Card} {p q : Nat} {s : Choice}
 
 /-- As long as a waiting place is not served, no place that comes after it is served. -/
-theorem unserved {l : List Nat} (h : History senders steady c l d) (waits : steady q) (not : q ∉ l)
+theorem unserved {l : List Nat} (h : History senders steady c l d) (waits : steady q) (host : q ≤ senders) (not : q ∉ l)
     (before : Before c.next q p) : p ∉ l := by
   induction h with
   | done => simp
@@ -195,7 +200,7 @@ theorem unserved {l : List Nat} (h : History senders steady c l d) (waits : stea
     simp only [List.mem_cons, not_or] at not
     have first := (Card.first_eq_some.mp (Card.choose_eq_some round chosen)).2 q (ready q waits) not.1
     simp only [List.mem_cons, not_or]
-    refine ⟨?_, ih not.2 (first.step before)⟩
+    refine ⟨?_, ih not.2 (first.step s host before)⟩
     rintro rfl
     exact first.asymm before
 
@@ -215,47 +220,50 @@ theorem split {l r : List Nat} (h : History senders steady c (l ++ r) d) :
       obtain ⟨e, a, b⟩ := ih tail
       exact ⟨e, .serve round ready chosen a, b⟩
 
-/-- **Nobody is passed over**: between two services of `p`, every other place that waits all the time is
+/-- **Nobody is passed over**: between two services of one place, every other place that waits all the time is
     served. -/
-theorem served_between {between : List Nat} (h : History senders steady (c.serve p) (between ++ [p]) d)
-    (waits : steady q) (other : q ≠ p) : q ∈ between := by
+theorem served_between {between : List Nat} (h : History senders steady (c.serve s) (between ++ [s.place senders]) d)
+    (waits : steady q) (host : q ≤ senders) (other : q ≠ s.place senders) : q ∈ between := by
   by_contra not
-  exact h.unserved waits (by simp [not, other]) (Before.served other) (by simp)
+  exact h.unserved waits host (by simp [not, other]) (Before.served s host other) (by simp)
 
 /-- What follows the service of a place in a history is a history. -/
-theorem after {l : List Nat} (h : History senders steady c (p :: l) d) : ∃ e : Card, History senders steady (e.serve p) l d := by
+theorem after {l : List Nat} (h : History senders steady c (p :: l) d) :
+    ∃ (e : Card) (s : Choice), p = s.place senders ∧ History senders steady (e.serve s) l d := by
   generalize whole : p :: l = s at h
   induction h with
   | done => cases whole
   | join _ ih => exact ih whole
   | leave _ _ ih => exact ih whole
-  | @serve c _ _ _ _ _ _ _ _ rest _ => cases whole; exact ⟨c, rest⟩
+  | @serve c _ _ s _ _ _ _ _ rest _ => cases whole; exact ⟨c, s, rfl, rest⟩
 
-/-- **In turn**: if `p` and `q` both wait all the time, then between a service of `p` and the next one the
-    card serves `q` exactly once. (If `p` leaves the card in between, `q` may be served more often.) -/
-theorem in_turn {between : List Nat} (h : History senders steady (c.serve p) (between ++ [p]) d)
-    (again : p ∉ between) (first : steady p) (waits : steady q) (other : q ≠ p) : between.count q = 1 := by
-  obtain ⟨front, back, rfl, fresh⟩ := List.eq_append_cons_of_mem (h.served_between waits other)
+/-- **In turn**: if two places wait all the time, then between a service of the one and its next service the card
+    serves the other exactly once. (If the first one leaves the card in between, the other may be served more often.) -/
+theorem in_turn {between : List Nat} (h : History senders steady (c.serve s) (between ++ [s.place senders]) d)
+    (again : s.place senders ∉ between) (first : steady (s.place senders)) (own : s.place senders ≤ senders)
+    (waits : steady q) (host : q ≤ senders) (other : q ≠ s.place senders) : between.count q = 1 := by
+  obtain ⟨front, back, rfl, fresh⟩ := List.eq_append_cons_of_mem (h.served_between waits host other)
   simp only [List.mem_append, List.mem_cons, not_or] at again
   obtain ⟨_, run, _⟩ := h.split
   obtain ⟨_, _, run⟩ := run.split
-  obtain ⟨_, run⟩ := run.after
-  have none := run.unserved first again.2.2 (Before.served other.symm)
+  obtain ⟨_, t, rfl, rest⟩ := run.after
+  have none := rest.unserved first own again.2.2 (Before.served t own other.symm)
   simp [List.count_append, List.count_eq_zero.mpr fresh, List.count_eq_zero.mpr none]
 
 /-- **A place that waits is served after at most one round**: until then no other place is served twice. -/
-theorem waits_one_round {l : List Nat} (h : History senders steady c l d) (waits : steady q) (not : q ∉ l) : l.Nodup := by
+theorem waits_one_round {l : List Nat} (h : History senders steady c l d) (waits : steady q) (host : q ≤ senders)
+    (not : q ∉ l) : l.Nodup := by
   induction h with
   | done => exact .nil
   | join _ ih => exact ih not
   | leave _ _ ih => exact ih not
   | @serve c _ _ s l d _ _ _ rest ih =>
     simp only [List.mem_cons, not_or] at not
-    exact List.nodup_cons.mpr ⟨rest.unserved waits not.2 (Before.served not.1), ih not.2⟩
+    exact List.nodup_cons.mpr ⟨rest.unserved waits host not.2 (Before.served s host not.1), ih not.2⟩
 
 /-- Why `in_turn` asks that `p` waits all the time as well: after its service, the place 0 leaves the card,
     1 is served twice, and 0 comes back. -/
-example : ∃ (c : Card) (d : Card), History 2 (· = 1) (c.serve 0) [1, 1, 0] d := by
+example : ∃ (c : Card) (d : Card), History 2 (· = 1) (c.serve (.sender 0)) [1, 1, 0] d := by
   have step : ∀ {c : Card} {p : Nat}, p ≠ 2 → p ∈ c.ready 2 (fun _ => false) none →
       (∀ q ∈ c.ready 2 (fun _ => false) none, q ≠ p → Before c.next p q) →
       c.choose 2 (fun _ => false) none = some (.sender p) := fun other mem first => by
