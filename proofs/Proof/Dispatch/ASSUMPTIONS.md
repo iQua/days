@@ -109,7 +109,7 @@ we know. *Contract* is an assumption about a library container or the memory.
 | `bound`, `separate`: TCP segments, receivers and DCTCP; the state of RoCE pairs and DCQCN sources; the pairs with selective records | Validator | A, only the TCP segments and DCTCP, and `separate` |
 | `ranked`: the order of static-priority queues | Validator, extracted | A |
 | `flag`: `HPCC` is the result of `image_has_hpcc` (so without HPCC no port has telemetry) | The extracted `scalar::handlers` calls it; for Swift the validator, which refuses HPCC with it | - |
-| `paced`: WFQ clocks and tags | Validator | A |
+| `paced`: WFQ clocks and tags | Validator, extracted (`wfq::classes`, `defined`, `tagged`, `count`, `follows`, `overtaken`) | A |
 | `apart`: HPCC without selective records | Validator, extracted (`hpcc::alone`) | A |
 | `spraying`: the spray plan, its fabric, hosts and stored choices | Validator | B |
 | `alone`: no HPCC state in a sprayed image | Validator, extracted (`spray::plan`) | A |

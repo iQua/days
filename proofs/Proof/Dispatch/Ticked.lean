@@ -23,13 +23,26 @@ variable {im : Image} {via : Wiring.Choices} {bits : SentBits} {c : Caches}
 def portPackets (q : image.SwitchQueueState) : List event.PayloadId := q.queue.contents ++ q.in_service.toList
 
 /-- **What the validator checks of the WFQ ports.** Each satisfies `Stamped`, where `flow` reads the
-    flow of a packet of the image, and no clock is ahead of a pending event. -/
+    flow of a packet of the image, and `overtaken` found no clock ahead of the first pending event. -/
 structure Paced (im : Image) : Prop where
   stamped : ∃ flow : event.PayloadId → event.FlowId, (∀ d ∈ im.initial_packets.val, flow d.id = d.flow) ∧
     ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w →
       Stamped w q.queue.contents q.in_service.toList flow
-  behind : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w →
-    ∀ e ∈ im.initial_events.val, w.last_updated_ns.val ≤ e.key.time_ns.val
+  first : ∃ first, validate.spray.earliest im.initial_events.deref = ok first ∧
+    ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w →
+      validate.wfq.overtaken w first = ok none
+
+/-- No clock is ahead of a pending event. -/
+theorem Paced.behind (paced : Paced im) : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w →
+    ∀ e ∈ im.initial_events.val, w.last_updated_ns.val ≤ e.key.time_ns.val := fun s ms q mq w is e mem => by
+  obtain ⟨first, run, over⟩ := paced.first
+  obtain ⟨z, rfl, le⟩ := earliest run e (by rwa [slice_val])
+  have over := over s ms q mq w is
+  unfold validate.wfq.overtaken at over
+  simp only at over
+  split at over
+  · cases same over
+  next low => exact (by simpa using low : w.last_updated_ns.val ≤ z.val).trans le
 
 theorem Paced.valid (paced : Paced im) : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w →
     WfqProof.Valid w := fun s ms q mq w is => by

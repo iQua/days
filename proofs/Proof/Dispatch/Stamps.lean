@@ -192,17 +192,112 @@ theorem Counted.counts {size : Nat} {blocks : List (Slice event.PayloadId)} {las
   have all := each blocks.length le_rfl last final
   rwa [List.take_length] at all
 
+/-! ## The tags -/
+
+/-- The validator refuses a zero denominator. -/
+theorem defined {x : WfqProof.Q} (run : validate.wfq.defined x = ok true) : WfqProof.Good x := by
+  unfold validate.wfq.defined at run
+  simp only [num_rational.Ratio.impl.denom, num_bigint.biguint.BigUint.Insts.CoreConvertFromU64.from, bind_ok,
+    core.cmp.PartialEq.ne.trait_default] at run
+  refine Nat.pos_of_ne_zero fun zero => ?_
+  simp [zero, core.cmp.PartialEq.ne.default, num_bigint.biguint.BigUint.Insts.CoreCmpPartialEqBigUint.eq] at run
+
+theorem tagged_loop {wfq : Wfq} {block : Slice event.PayloadId} (n : Nat) : ∀ {i : Usize}, block.val.length - i.val = n →
+    validate.wfq.tagged_loop Library.tagOps wfq block i = ok true →
+    ∀ p ∈ block.val.drop i.val, Library.tag wfq.packet_finish_times p.val ≠ none := by
+  induction n using Nat.strongRecOn with
+  | _ n ih =>
+    intro i left run p mem
+    rw [validate.wfq.tagged_loop] at run
+    simp only at run
+    split at run
+    · next more =>
+      have inside : i.val < block.val.length := by simpa using more
+      obtain ⟨x, read, run⟩ := bound run
+      obtain ⟨o, look, run⟩ := bound run
+      cases same (look.symm.trans (Library.table.read _ _))
+      split at run
+      · simp at run
+      next some' =>
+      obtain ⟨j, step, run⟩ := bound run
+      have at' := next step
+      rw [List.drop_eq_getElem_cons inside, List.mem_cons] at mem
+      rcases mem with rfl | mem
+      · cases Option.some.inj ((slice_at read).symm.trans (List.getElem?_eq_getElem inside))
+        intro none'
+        simp [none'] at some'
+      · exact ih _ (by omega) rfl run p (by rwa [at'])
+    · next past =>
+      rw [List.drop_eq_nil_of_le (by simpa using past)] at mem
+      cases mem
+
+/-- Each packet of an accepted block has a tag. -/
+theorem tagged {wfq : Wfq} {block : Slice event.PayloadId} (run : validate.wfq.tagged Library.tagOps wfq block = ok true) :
+    ∀ p ∈ block.val, Library.tag wfq.packet_finish_times p.val ≠ none := by
+  have := tagged_loop _ (i := 0#usize) rfl run
+  simpa using this
+
+/-! ## The first pending event -/
+
+theorem earliest_loop {events : Slice event.Event} {first : Option U64} (n : Nat) : ∀ {i : Usize} {o : Option U64},
+    events.val.length - i.val = n → validate.spray.earliest_loop events o i = ok first →
+    (∀ t, o = some t → ∃ z, first = some z ∧ z.val ≤ t.val) ∧
+    ∀ e ∈ events.val.drop i.val, ∃ z, first = some z ∧ z.val ≤ e.key.time_ns.val := by
+  induction n using Nat.strongRecOn with
+  | _ n ih =>
+    intro i o left run
+    rw [validate.spray.earliest_loop] at run
+    split at run
+    · next more =>
+      have inside : i.val < events.val.length := by simpa using more
+      obtain ⟨e, read, run⟩ := bound run
+      obtain ⟨t, least, run⟩ := bound run
+      obtain ⟨j, step, run⟩ := bound run
+      have at' := next step
+      obtain ⟨before, rest⟩ := ih _ (by omega) rfl run
+      obtain ⟨z, is, le⟩ := before t rfl
+      have small : t.val ≤ e.key.time_ns.val ∧ ∀ u, o = some u → t.val ≤ u.val := by
+        cases o with
+        | none => cases same least; exact ⟨le_rfl, by simp⟩
+        | some u =>
+          simp only at least
+          split at least
+          · next below => cases same least; exact ⟨by simpa using below, by simp⟩
+          · next above =>
+            cases same least
+            refine ⟨le_rfl, ?_⟩
+            rintro _ ⟨⟩
+            exact le_of_lt (by simpa using above)
+      refine ⟨fun u same' => ⟨z, is, le.trans (small.2 u same')⟩, fun x mem => ?_⟩
+      rw [List.drop_eq_getElem_cons inside, List.mem_cons] at mem
+      rcases mem with rfl | mem
+      · cases Option.some.inj ((slice_at read).symm.trans (List.getElem?_eq_getElem inside))
+        exact ⟨z, is, le.trans small.1⟩
+      · exact rest x (by rwa [at'])
+    · next past =>
+      cases same run
+      refine ⟨fun t same' => ⟨t, same', le_rfl⟩, fun e mem => ?_⟩
+      rw [List.drop_eq_nil_of_le (by simpa using past)] at mem
+      cases mem
+
+/-- No event is before the first one. -/
+theorem earliest {events : Slice event.Event} {first : Option U64} (run : validate.spray.earliest events = ok first) :
+    ∀ e ∈ events.val, ∃ z, first = some z ∧ z.val ≤ e.key.time_ns.val := by
+  have := (earliest_loop _ (i := 0#usize) rfl run).2
+  simpa using this
+
 /-! ## The clock and the order -/
 
-/-- **What the validator checks of a WFQ port** that holds the packets `waiting` and `busy`. The
-    denominators are read with `num_bigint`, outside the extraction. -/
+/-- **What the validator checks of a WFQ port** that holds the packets `waiting` and `busy`: the results of its calls for
+    the port. -/
 structure Stamped (wfq : Wfq) (waiting busy : List event.PayloadId) (flow : event.PayloadId → event.FlowId) :
     Prop where
   classes : validate.wfq.classes wfq = ok (.Ok ())
-  time : WfqProof.Good wfq.virtual_time
-  finishes : ∀ x ∈ wfq.finish_times.val, WfqProof.Good x
-  tags : ∀ p x, Library.tag wfq.packet_finish_times p = some x → WfqProof.Good x
-  named : ∀ p ∈ waiting ++ busy, Library.tag wfq.packet_finish_times p.val ≠ none
+  time : validate.wfq.defined wfq.virtual_time = ok true
+  finishes : ∀ x ∈ wfq.finish_times.val, validate.wfq.defined x = ok true
+  tags : ∀ p x, Library.tag wfq.packet_finish_times p = some x → validate.wfq.defined x = ok true
+  named : ∃ blocks : List (Slice event.PayloadId), blocks.flatMap (·.val) = waiting ++ busy ∧
+    ∀ block ∈ blocks, validate.wfq.tagged Library.tagOps wfq block = ok true
   counts : ∃ (T : Type) (read : core.ops.function.Fn T event.PayloadId event.FlowId) (s : T)
     (blocks : List (Slice event.PayloadId)) (last : Slice U64),
     (∀ block ∈ blocks, ∀ p ∈ block.val, read.call s p = ok (flow p)) ∧
@@ -216,12 +311,15 @@ variable {wfq : Wfq} {waiting busy : List event.PayloadId}
 
 theorem Stamped.valid (h : Stamped wfq waiting busy flow) : WfqProof.Valid wfq := by
   obtain ⟨some', positive, finishes, counts⟩ := Start.classes h.classes
-  exact ⟨some', positive, finishes, counts, h.time, h.finishes⟩
+  exact ⟨some', positive, finishes, counts, defined h.time, fun x mem => defined (h.finishes x mem)⟩
 
 theorem Stamped.bound (h : Stamped wfq waiting busy flow) {p : event.PayloadId} (mem : p ∈ waiting ++ busy) :
     WfqProof.Bound Library.tag wfq.packet_finish_times p.val := by
-  obtain ⟨x, is⟩ := Option.ne_none_iff_exists'.mp (h.named p mem)
-  exact ⟨x, is, h.tags _ x is⟩
+  obtain ⟨blocks, all, each⟩ := h.named
+  rw [← all, List.mem_flatMap] at mem
+  obtain ⟨block, inside, mem⟩ := mem
+  obtain ⟨x, is⟩ := Option.ne_none_iff_exists'.mp (tagged (each block inside) p mem)
+  exact ⟨x, is, defined (h.tags _ x is)⟩
 
 /-- **The clock counts each packet of the port once**, in the class of its flow. -/
 theorem Stamped.counted (h : Stamped wfq waiting busy flow) {ds : List image.PacketDescriptor}
@@ -250,7 +348,7 @@ theorem Stamped.ordered (h : Stamped wfq waiting busy flow) :
   unfold validate.wfq.follows at run
   simp only at run
   obtain ⟨b, less, run⟩ := Start.bound run
-  have less := same (less.symm.trans (Rational.exact.less (h.tags _ _ tagY) (h.tags _ _ tagX)))
+  have less := same (less.symm.trans (Rational.exact.less (defined (h.tags _ _ tagY)) (defined (h.tags _ _ tagX))))
   subst less
   simp only [List.getElem_map, WfqProof.tags, tagX, tagY, Option.map_some, Option.getD_some]
   simpa using run
