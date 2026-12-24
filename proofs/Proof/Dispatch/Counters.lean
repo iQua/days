@@ -349,8 +349,8 @@ theorem swift_counts {g : image.FlowGeneratorState} {q : image.SwiftGenerator} {
       simp only [bind_ok] at run
       exact ⟨⟨within, fun idle => ((swift_done run).mp idle ▸ le_rfl)⟩, edges⟩
 
-private theorem armed_going {q : hpcc.HpccGenerator} {s : image.GeneratorStatus}
-    (run : scalar.hpcc.armed_status q = ok s) : s ≠ .Finished := by
+private theorem armed_going {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {s : image.GeneratorStatus}
+    (run : scalar.hpcc.armed_status g q = ok s) : s ≠ .Finished := by
   unfold scalar.hpcc.armed_status at run
   repeat' first
     | (obtain rfl := same run; exact nofun)
@@ -386,6 +386,8 @@ theorem hpcc_sent {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator}
       Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.snd_una.val ∧
       Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.next_psn.val ∧ q.snd_una.val ≤ q.next_psn.val := by
   unfold validate.hpcc.validate_generator_counters at run
+  rcases either run with ⟨_, run⟩ | ⟨_, run⟩
+  · exact nomatch same run
   rcases either run with ⟨_, run⟩ | ⟨sent, run⟩
   · exact nomatch same run
   rcases either run with ⟨_, run⟩ | ⟨acked, run⟩

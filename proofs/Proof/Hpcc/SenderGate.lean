@@ -161,7 +161,8 @@ private theorem gated {hops : Nat} {position net flow g q closed g' link'} {hist
               ok (index_mut_back bs1)
             else ok host.pause_parked
           else ok host.pause_parked
-        let generator1 ← scalar.hpcc.settle_sender g (disarmed q) image.GeneratorStatus.Blocked
+        let generator1 ← scalar.hpcc.settle_sender
+          { g with next_emission := { g.next_emission with status := image.GeneratorStatus.Blocked } } (disarmed q)
         ok ((core.result.Result.Ok true : core.result.Result Bool scalar.ExecutionError),
           { generator1 with kind := image.FlowGeneratorKind.Hpcc (disarmed q) }, some (out parked1))
       else ok (core.result.Result.Ok false, g, some (out host.pause_parked))) = ok (.Ok closed, g', link')) :
@@ -180,11 +181,17 @@ private theorem gated {hops : Nat} {position net flow g q closed g' link'} {hist
     obtain ⟨parked1, park, run⟩ := bound run
     obtain ⟨g1, store, run⟩ := bound run
     cases same run
-    have core := settle (q := disarmed q) (hops := hops) (history := history) (s := (senderOf g q history).pause)
-      valid.flow (HpccSpec.pause_valid valid.sender) store rfl (fun h => by cases h)
-      (fun _ h => by rw [show (disarmed q).window_parked = q.window_parked from rfl, free] at h; cases h)
-      (fun _ _ _ => .inr ⟨rfl, rfl⟩) (fun _ _ _ => rfl) (fun _ _ => rfl) (fun h => by cases h) valid.quiet valid.token
-      (.Hpcc (disarmed q))
+    -- The sender without its tick.
+    have base : senderOf { g with next_emission := { g.next_emission with status := image.GeneratorStatus.Blocked } } (disarmed q)
+        history = (senderOf g q history).pause := by
+      have p : pacerOf .Blocked g.next_emission.departure_time_ns (disarmed q) = .idle := by
+        unfold pacerOf; simp only [free, Bool.false_eq_true, ite_false]
+      show { senderOf g q history with pacer := pacerOf .Blocked g.next_emission.departure_time_ns (disarmed q) } = _
+      rw [p]; rfl
+    have core := settle (q := disarmed q) (hops := hops) (history := history) valid.flow
+      (by rw [base]; exact HpccSpec.pause_valid valid.sender) store
+      ⟨fun _ => free, fun _ => rfl, fun _ _ => .inl rfl⟩ (by rw [base]; exact valid.quiet) valid.token (.Hpcc (disarmed q))
+    rw [base] at core
     have still := core.2.2
     refine .inr ⟨rfl, host, _, cls, rfl, rfl, prio, test.mp rfl, core.1, core.2.1, rfl,
       ⟨still.flow, still.rng, still.arrivals, still.payload, still.config, still.mtu, still.total, still.interval,

@@ -2,9 +2,10 @@
 # Every edit must survive extraction and fail at its own semantic theorem.
 set -euo pipefail
 if [[ $# == 0 ]]; then
-  "$0" inclusive-stop
-  "$0" arrival
-  exit 0
+  failed=0
+  "$0" inclusive-stop || failed=1
+  "$0" arrival || failed=1
+  exit $failed
 fi
 # shellcheck source=compiler-mutation.sh
 source "$(dirname "$0")/compiler-mutation.sh" Time Stage

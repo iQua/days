@@ -1399,11 +1399,11 @@ fn legacy_source_queue_packet_bound(
 /// - **Initial packets** (routed and live, counted exactly as `flow_packet_counts` counts them)
 ///   are kept whole.
 /// - **Paced emissions:** a constant, rate, DCQCN or queue-pair generator sends at most one packet
-///   per pacing tick, its ticks are at least one interval apart, and no tick precedes the image's
-///   earliest pending event, since a Blocked generator is released only by an event and nothing
-///   happens before the first one. Between `lo = max(next tick, earliest event)` and the planning
-///   end (`planning_horizon_ns`, inclusive) it therefore sends at most `(end - lo) / interval + 1`
-///   packets; one more covers a stage release that re-anchors a queue pair's grid off its old
+///   per pacing tick, its ticks (the packets, with HPCC) are at least one interval apart, and no
+///   tick precedes the image's earliest pending event, since a Blocked generator is released only
+///   by an event and nothing happens before the first one. Between
+///   `lo = max(next tick, earliest event)` and the planning end (`planning_horizon_ns`, inclusive)
+///   it therefore sends at most `(end - lo) / interval + 1` packets; one more covers a stage release that re-anchors a queue pair's grid off its old
 ///   points. A generator past its sending states sends none.
 /// - **TCP** senders have no pacing grid: their whole-run count stands.
 /// - **Feedback** is at most one packet per data packet for TCP, DCQCN and queue pairs (the

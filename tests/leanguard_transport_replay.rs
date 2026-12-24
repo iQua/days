@@ -90,6 +90,39 @@ fn tcp_replay_needs_the_segment_ack_ledger_and_live_timer() {
 
 #[test]
 #[ignore = "requires lake build days_roce_check"]
+fn tcp_replay_follows_every_hole_after_a_timeout() {
+    let toml = fs::read_to_string("tests/fixtures/leanguard_tcp_timeout.toml").unwrap();
+    for algorithm in ["TCPReno", "TCPCubic"] {
+        let config = tempfile::NamedTempFile::with_suffix(".toml").unwrap();
+        fs::write(&config, toml.replace("TCPReno", algorithm)).unwrap();
+        let dir = leanguard_transport::capture(&compile_config(config.path()).unwrap(), None);
+        leanguard_transport::accept(dir.path());
+        // One flow sends two different segments again within 100 us of its timeout.
+        let ledger = |stem: &str| fs::read_to_string(dir.path().join(format!("{stem}.csv")));
+        let events = ledger("tcp_events").unwrap();
+        let packets = ledger("packets").unwrap();
+        let resent = |flow: &str, from: u64| {
+            packets
+                .lines()
+                .map(|line| line.split(',').collect::<Vec<_>>())
+                .filter(|p| p[3] == "tcp_data" && p[2] == flow && p[8] == "1")
+                .filter(|p| (from..from + 100_000).contains(&p[7].parse().unwrap()))
+                .map(|p| p[6].to_owned())
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        assert!(
+            events
+                .lines()
+                .map(|line| line.split(',').collect::<Vec<_>>())
+                .filter(|e| e[4] == "timeout")
+                .any(|e| resent(e[6], e[0].parse().unwrap()).len() >= 2),
+            "{algorithm}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires lake build days_roce_check"]
 fn a_cut_preserves_resident_attempts_and_stages_preserve_timing() {
     let image = compile_config("configs/leanguard/tcp_reno.toml").unwrap();
     let trace = leanguard_transport::capture(&image, Some(33_281));

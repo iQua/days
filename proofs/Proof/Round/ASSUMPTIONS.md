@@ -21,7 +21,7 @@ If the call returns the processes, then their states, packets and events are the
 
 `accepted_threads` ([Engine.lean](Engine.lean)) joins all parts of this folder, from the accepted image to the last state of the threads. The loader makes the processes, `deal`
 gives them to the workers, and each worker runs a thread. If the serial run, the loader, the placement and all threads return without an error, then the processes of all workers together have the last state of the serial engine, and
-the coordinator has these processes. Its premises about the code between the loader and the threads are in the section on the threads.
+the coordinator has these processes. Its premises about the code between the loader and the threads are in the section on the threads, and those about the serial engine in the section on the serial engine.
 
 `EndCode.same_result` ([End/Same.lean](End/Same.lean)) goes on to the results. The serial engine sorts the events that are left and calls `finish`, and the multicore engine calls `assemble_result`
 ([end.rs](../../../executor/src/cpu/end.rs)) on the processes of the coordinator. If both return, then their two `RunResult`s are equal, in each field and in the order of each list. The section on the result says how.
@@ -117,10 +117,28 @@ The main theorem joins these parts:
    - a pinned packet is there, and nothing sends it anywhere (`pins`). With spraying, only hosts pin packets (`hosts`).
 
    `loaded_multicore` has the call of the loader in the place of this premise and of the next one.
-2. **`new_local` returned the states of the workers**, for an iterator that returns the packets of the LP one after the other (`locals`). At most 2^30 packets are in the image and at each LP.
+2. **`new_local` returned the states of the workers**, for an iterator that returns the packets of the LP one after the other (`locals`).
+
+There is no premise on the number of packets. A packet store takes at most 2^30 packets, and one more insertion panics. So if `new` or `new_local` returned, each insertion had room
+(`StoreProof.store_insert_room`).
 
 In a run with spraying, the proof also needs that a packet in transmission has its arrival among the events of the image (`Arriving`). This is not a premise: the validator refuses a completion
 without the arrival of its packet, and `arrives` ([Opens.lean](Opens.lean)) proves it for each accepted image.
+
+## The serial engine
+
+`accepted_threads`, `EndCode.accepted_last` and `EndCode.same_result` speak of the three calls that `run_scalar_event_loop_inner` ([scalar.rs](../../../executor/src/scalar.rs)) makes: `TransitionState::new` returned a
+state (`new`), `ScalarFutureEvents::load` returned a queue with the events of the image (`load`), and `drive` returned `Ok` (`loop`). The other theorems of this folder have the list of the calls of `drive` as a
+premise (`calls`). `looped` ([Loop.lean](Loop.lean)) proves that a `drive` that returned has such a list. The model reads the marks of the packets from the list. No table of the validator and no part of
+the event queue depends on them ([Loop.lean](Loop.lean), [Marks.lean](../Dispatch/Marks.lean)), so these premises do not name the list.
+
+Beside the three calls, two premises about the serial engine are left:
+
+1. **The tables of links and channels** (`t`, `tables`, `tabled`) are those that the validator checked. [Accept](../Accept/ASSUMPTIONS.md) says what is read there.
+2. **Memory** (`LiveStorage`): at each step, the events in the queue and the new ones together are at most `usize::MAX`.
+
+These lines of `scalar.rs` are read and not proved: `run_scalar` and `run_scalar_with_observations` pass their arguments on and call `finish`. `run_scalar_event_loop` calls the variant for the result of
+`handlers`, and this result is one of the conditions of `Accepted`. `run_scalar_event_loop_inner` passes the result of each call to the next one, and at the end it calls `into_sorted_vec`.
 
 ## The loader
 
@@ -140,10 +158,7 @@ Then it calls `new_local` for each share. All its functions are translated, and 
 ([Setup/Dealing.lean](Setup/Dealing.lean)) proves both: the lists of the workers together have each process once, and `owner_of` finds each process where it is. This holds for all loads, for any number
 of workers, and for a run over several partitions. The sort by load may leave processes of equal load in any order. That the load is shared well is not a part of the theorem, because no result depends on it.
 
-These premises are left:
-
-1. **The loader builds all processes** (`every`): `owned` accepts each place, as in `build_lps` (`cpu.rs`). A run over several partitions is not covered.
-2. **At most 2^30 packets** are in the image, and at most 2^30 on wires (`packets`, `wire`), as for the serial engine.
+One premise is left: **the loader builds all processes** (`every`). `owned` accepts each place, as in `build_lps` (`cpu.rs`). A run over several partitions is not covered.
 
 ## Premises about the handlers
 
@@ -268,5 +283,5 @@ processes of the coordinator.
   one message in each direction. One worker takes the message of the other worker before the command for the round in which it was sent. Lean evaluates the calls of all three threads
   (`runs₀`, `runs₁`, `runs₂`), and each returns `Ok`. The states are made by hand and are not from an accepted image, so this is no case for `Shipped.threads`.
 - `reno_same` ([End/CaseSame.lean](End/CaseSame.lean)): a run that meets all premises of `same_result`. The image is the one of `reno_loaded`, and one worker has all six processes. Lean evaluates `deal`,
-  `locate`, the threads of the worker and of the coordinator (`works`, `leads_run`), `finish` (`finishes`) and `assemble_result` (`assembles`). In the one round, the host sends a packet to a switch port of the same
+  `locate`, the threads of the worker and of the coordinator (`works`, `leads_run`), `finish` (`finishes`) and `assemble_result` (`assembles`). It evaluates the calls of the serial loop one by one, and `Calls.replay` joins them to the `drive` that returned. In the one round, the host sends a packet to a switch port of the same
   worker. So two processes have this packet, and three events are left. The premises therefore have a case together, and both calls return a result.

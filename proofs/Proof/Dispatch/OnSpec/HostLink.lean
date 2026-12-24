@@ -449,7 +449,7 @@ theorem hpcc_ticked_link {sel : Option roce_selective.HostSelectiveRoceState} {a
       cases kind2.symm.trans k2
       exact ⟨fun h => absurd (after.mp h) waits, fun h => absurd h awake⟩
   · subst same1 same2
-    obtain ⟨state, _, _, _, _, kind2, still, _⟩ := HpccProof.pace_spec holding armed now pace
+    obtain ⟨state, _, _, _, _, kind2, still, _⟩ := HpccProof.pace_spec holding armed pace
     refine ⟨l', is, rfl, 0#u8, id, .refl _ _ _, fun _ _ _ k1 => (nomatch kind.symm.trans k1), fun q1 q2 cls₀ k1 _ _ k2 => .inl ⟨rfl, ?_⟩⟩
     cases kind.symm.trans k1
     cases kind2.symm.trans k2
@@ -468,7 +468,7 @@ theorem hpcc_expired_link {sel : Option roce_selective.HostSelectiveRoceState} {
   obtain ⟨state, _, _, holds, kind2, still⟩ := HpccProof.timeout_spec holding live late
   have rests : Pending (HpccProof.flowOf q') (HpccProof.senderOf new.generator q' []) = false := by
     rw [state, still.same]; exact restart_pending _ _ _ _
-  rw [waits_parks, parks_pending holds, rests, ite_eq_right (by simp)] at free
+  rw [parks_pending _ _ [], rests, ite_eq_right (by simp)] at free
   intro l' is
   obtain ⟨l, was, same', edit⟩ := unparked (show scalar.host.timeout.unpark pfc cls position = ok new.pfc from free) l' is
   refine ⟨l, was, by rw [same'], cls, _, edit, fun _ _ _ k1 => (nomatch kind.symm.trans k1), fun q1 q2 cls₀ k1 _ c k2 => .inr ⟨?_, ?_⟩⟩

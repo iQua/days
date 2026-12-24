@@ -3,7 +3,10 @@
 `Accepted` ([Accepted.lean](Accepted.lean)) lists what `validate_passes`
 ([validate.rs](../../../executor/src/validate.rs)) checked of an image. `Accepted.premises`, `Accepted.watching` and `Accepted.walks`
 prove from it the premises of `whole_run` about the image. `accepted_run`, `accepted_on_spec` and `accepted_swift_on_spec`
-([Run.lean](Run.lean)) and `accepted_spraying_on_spec` ([SprayOnSpec.lean](SprayOnSpec.lean)) state the theorems about a run for an accepted image. `accepted_rounds_exist` says that a run of an accepted image can be
+([Run.lean](Run.lean)) and `accepted_spraying_on_spec` ([SprayOnSpec.lean](SprayOnSpec.lean)) state the theorems about a run for an accepted image.
+`accepted_hole_resent` and `accepted_swift_hole_resent` add one property of TCP in a run: below the recovery point each hole that an
+acknowledgment uncovers is in the queue of the host after the step of this acknowledgment, as a segment sent again
+([HoleResent.lean](../Dispatch/OnSpec/HoleResent.lean)). They say nothing about its delivery: the network may drop it again. `accepted_rounds_exist` says that a run of an accepted image can be
 executed in rounds ([Dispatch](../Dispatch/ASSUMPTIONS.md)). The [threat model](../../THREAT_MODEL.md) applies.
 
 ## Witnesses

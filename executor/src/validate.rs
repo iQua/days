@@ -6457,7 +6457,10 @@ pub(crate) fn roce_grid_ticks(
     ticks_from(start, stop, roce.pacer.pacing_interval_ns)
 }
 
-pub(crate) fn hpcc_grid_ticks(
+/// Upper bound on the frames that an HPCC sender can still send: they are at least one pacing
+/// interval apart. The device planner has no event index, so a sender without a tick counts from
+/// its last frame, or from the start of its flow.
+pub(crate) fn hpcc_frame_slots(
     stop: u64,
     generator: &crate::FlowGeneratorState,
     hpcc: &crate::HpccGenerator,
@@ -6715,60 +6718,55 @@ fn hpcc_future_data_min_bytes(sender: crate::HpccGenerator) -> u64 {
         .saturating_add(sender.int_wire_bytes)
 }
 
-fn remaining_hpcc_ticks(
+/// Upper bound on the frames that an HPCC sender can still send through the stop time. Two frames
+/// are at least one pacing interval apart, and none leaves before the first event.
+fn remaining_hpcc_frames(
     image: &SimulationImage,
     flow_index: &FlowIndex,
     generator: StagedGenerator<'_>,
     sender: crate::HpccGenerator,
 ) -> Result<u64, ValidationError> {
-    let gated = generator.stage.is_some_and(|stage| !stage.activated);
-    let stop = image.stop_time_ns;
-    let slots = if sender.pacer_armed || generator.next_emission.status != GeneratorStatus::Blocked
-    {
-        let start = if sender.pacer_armed {
-            generator.next_emission.departure_time_ns
-        } else if generator.next_emission.status == GeneratorStatus::Blocked {
-            sender.pacer.first_pacing_time_ns
-        } else {
-            return Ok(0);
-        };
-        ticks_from(start, stop, sender.pacer.pacing_interval_ns)
+    let start = if sender.pacer_armed {
+        generator.next_emission.departure_time_ns
+    } else if generator.next_emission.status != GeneratorStatus::Blocked {
+        return Ok(0);
     } else {
         let Some(first) = flow_index.first_admissible_event_time_ns else {
             return Ok(0);
         };
-        let start = if gated
-            || sender.window_parked && first >= generator.next_emission.departure_time_ns
-        {
-            first
-        } else {
-            let Some(next) = crate::scalar::hpcc::restart_time_ns(&sender, first) else {
-                return Ok(0);
-            };
-            next
-        };
-        ticks_from(start, stop, sender.pacer.pacing_interval_ns)
+        first
     };
+    let slots = ticks_from(start, image.stop_time_ns, sender.pacer.pacing_interval_ns);
     u64::try_from(slots).map_err(|_| {
         ValidationError::new(format!(
-            "flow {:?} HPCC pacing tick bound exceeds u64",
+            "flow {:?} HPCC frame bound exceeds u64",
             generator.flow
         ))
     })
 }
 
-fn hpcc_restart_ticks(sender: crate::HpccGenerator, grid_ticks: u64) -> u64 {
-    if grid_ticks == 0 {
+/// Upper bound on the ticks of an HPCC sender that can send at most `frames` frames.
+///
+/// A tick sends a frame, or it does not. One that does not was set by the tick before it, one base
+/// RTT ago, or something came in between: a reply lowered the rate, closed the window or
+/// acknowledged the rest, or the link closed. Each reply, timeout and release of the link also sets
+/// at most one tick.
+pub(crate) fn hpcc_ticks(
+    stop: u64,
+    sender: &crate::HpccGenerator,
+    frames: u64,
+    replies: u64,
+    timeouts: u64,
+    releases: u128,
+) -> u128 {
+    if frames == 0 {
         return 0;
     }
-    let unacknowledged = sender
-        .pacer
-        .total_bytes
-        .saturating_sub(sender.snd_una)
-        .div_ceil(sender.pacer.mtu_bytes.max(1));
-    grid_ticks
-        .saturating_add(unacknowledged)
-        .saturating_add(u64::from(sender.window_parked))
+    u128::from(frames)
+        + ticks_from(0, stop, crate::scalar::hpcc::look_ns(sender))
+        + 2 * u128::from(replies)
+        + u128::from(timeouts)
+        + releases
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6861,17 +6859,6 @@ fn validate_hpcc_generator(
         return Err(invalid(
             "unexpected RetransmissionTimeout for HPCC flow without armed RTO",
         ));
-    }
-    // Check credit-quanta overflow across the remaining pacing ticks.
-    let ticks = remaining_hpcc_ticks(image, flow_index, generator, sender)?;
-    let tick_credit =
-        u128::from(sender.config.max_rate_bps) * u128::from(sender.pacer.pacing_interval_ns);
-    if tick_credit
-        .checked_mul(u128::from(ticks))
-        .and_then(|total| total.checked_add(sender.pacer.credit_quanta))
-        .is_none()
-    {
-        return Err(invalid("credit_quanta overflows u128 over remaining ticks"));
     }
     if !gated
         && host.pfc.as_deref().is_some_and(|link| {
@@ -8034,7 +8021,7 @@ fn executable_generator_packets(
     }
     if let FlowGeneratorKind::Hpcc(hpcc_gen) = generator.kind {
         remaining_generator_packets(generator)?;
-        return remaining_hpcc_ticks(image, flow_index, generator, hpcc_gen);
+        return remaining_hpcc_frames(image, flow_index, generator, hpcc_gen);
     }
     match generator.next_emission.status {
         GeneratorStatus::Scheduled => remaining_generator_packets(generator),
@@ -8357,10 +8344,9 @@ fn validate_origin_sequences(
                     })?
                 }
                 FlowGeneratorKind::Hpcc(hpcc_gen) => {
-                    let pacing_ticks =
-                        remaining_hpcc_ticks(image, flow_index, generator, hpcc_gen)?;
+                    let frames = remaining_hpcc_frames(image, flow_index, generator, hpcc_gen)?;
                     let slot = generator.flow.0 as usize;
-                    paced.sender(work.data_by_flow[slot], pacing_ticks, hpcc_gen.rto_ns);
+                    paced.sender(work.data_by_flow[slot], frames, hpcc_gen.rto_ns);
                     let feedback_packets = work.feedback_by_flow[slot];
                     let timers = roce_timer_installations(
                         image.stop_time_ns,
@@ -8368,16 +8354,45 @@ fn validate_origin_sequences(
                         hpcc_gen.rto_ns,
                         (hpcc_gen.snd_una < generator.bytes_emitted)
                             .then_some(hpcc_gen.rto_deadline_ns),
-                        pacing_ticks,
+                        frames,
                         feedback_packets,
                     )
                     .ok_or_else(|| {
                         ValidationError::new("HPCC timer installation bound exceeds u64")
                     })?;
-                    let restarts = hpcc_restart_ticks(hpcc_gen, pacing_ticks);
-                    pacing_ticks
-                        .checked_add(timers)
-                        .and_then(|events| events.checked_add(restarts))
+                    // Each RESUME or credit return can release the sender.
+                    let releases = if state.credit_state().is_some() {
+                        credit::host_events(
+                            owner.id,
+                            &image.channels,
+                            transmissions_by_node[owner.id.0 as usize],
+                            |lane| {
+                                credit_inflight
+                                    .imported_returns_by_channel
+                                    .get(&lane)
+                                    .copied()
+                                    .unwrap_or(0)
+                            },
+                        )
+                    } else if state.pfc_state().is_some() {
+                        pfc_wakeups
+                            .get_or_insert_with(|| host_pfc_wakeup_bounds(image, work, actions))
+                            [owner.id.0 as usize]
+                            .0
+                    } else {
+                        0
+                    };
+                    let ticks = hpcc_ticks(
+                        image.stop_time_ns,
+                        &hpcc_gen,
+                        frames,
+                        feedback_packets,
+                        timers,
+                        releases,
+                    );
+                    u64::try_from(ticks)
+                        .ok()
+                        .and_then(|ticks| ticks.checked_add(timers))
                         .ok_or_else(|| {
                             ValidationError::new(format!(
                                 "flow {:?} HPCC timer event count exceeds u64",

@@ -5005,7 +5005,7 @@ fn derived_transition_bound(
                 .saturating_add(1)),
             FlowGeneratorKind::Hpcc(hpcc) => Ok(bound
                 .saturating_add(crate::device_hpcc::hpcc_transition_bound(
-                    image, generator, hpcc,
+                    image, generator, hpcc, pfc_frames,
                 ))
                 .saturating_add(1)),
             FlowGeneratorKind::Tcp(tcp) => {

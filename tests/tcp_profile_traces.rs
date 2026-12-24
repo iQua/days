@@ -101,7 +101,7 @@ fn fresh_tcp_histories_and_restarts() {
     for (algorithm, sources, rate, capacity) in [
         ("Reno", 3, 1_000_000_000, 12),
         ("CUBIC", 3, 1_000_000_000, 10),
-        ("CUBIC", 2, 1_000_000_000, 8),
+        ("CUBIC", 2, 1_000_000_000, 2),
         ("CUBIC", 1, 22_000, 200),
     ] {
         let image = star(algorithm, sources, rate, capacity, 512);

@@ -4,7 +4,7 @@
 
 use crate::tcp::{CUBIC_MAX_WINDOW_SCALED as MAX, CUBIC_WINDOW_SCALE as SCALE};
 use crate::tcp_ledger::Segments;
-use crate::{GeneratorStatus, TcpCongestionControl, TcpPhase, TcpReceiveRange};
+use crate::{GeneratorStatus, TcpCongestionControl, TcpReceiveRange};
 
 /// A receiver state outside the canonical form the receive merge keeps.
 pub(super) enum ReceiveRefusal {
@@ -329,12 +329,11 @@ pub(super) enum ControllerRefusal {
 
 /// The state of a sender's congestion controller, without its segment size.
 pub(super) fn controller(sender: &crate::TcpGenerator) -> Result<(), ControllerRefusal> {
-    // Partial-ACK recovery may request a retransmission at the new cumulative ACK.
-    // Keeping both recovery bounds inside the sent prefix guarantees that the
-    // normalized ledger contains that sequence whenever it is referenced.
-    if matches!(sender.control.phase(), TcpPhase::FastRecovery)
-        && (sender.recovery_high_sequence > sender.next_sequence
-            || sender.control.recovery_high_sequence() > sender.next_sequence)
+    // Below the recovery point an ACK requests a retransmission at the new cumulative
+    // ACK, in every phase. Keeping both recovery bounds inside the sent prefix guarantees
+    // that the normalized ledger contains that sequence whenever it is referenced.
+    if sender.recovery_high_sequence > sender.next_sequence
+        || sender.control.recovery_high_sequence() > sender.next_sequence
     {
         return Err(ControllerRefusal::Recovery);
     }

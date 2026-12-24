@@ -252,7 +252,7 @@ private theorem roce_busy (r : image.RoceGenerator) : Holds (roce.armed_status r
   unwind
   all_goals simp
 
-private theorem hpcc_busy (q : hpcc.HpccGenerator) : Holds (scalar.hpcc.armed_status q) (· ≠ .Finished) := by
+private theorem hpcc_busy (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator) : Holds (scalar.hpcc.armed_status g q) (· ≠ .Finished) := by
   unfold scalar.hpcc.armed_status
   unwind
   all_goals simp
@@ -351,7 +351,7 @@ theorem opened_kept {net : image.SimulationImage} {node : event.NodeId} {flow : 
         case Hpcc q =>
           obtain ⟨status, armed, start⟩ := bound start
           cases same start
-          exact ⟨rfl, rfl, hpcc_busy _ _ armed, ⟨_, _, rfl, by simp [tokenOf, fixedOf, kind]⟩, .inr ⟨q, rfl, _, _, rfl⟩⟩
+          exact ⟨rfl, rfl, hpcc_busy _ _ _ armed, ⟨_, _, rfl, by simp [tokenOf, fixedOf, kind]⟩, .inr ⟨q, rfl, _, _, rfl⟩⟩
         all_goals cases same start
       obtain ⟨flow1, bytes1, on1, ⟨token, time, rfl, own⟩, kinds⟩ := wrote
       -- The selective record may give another status.

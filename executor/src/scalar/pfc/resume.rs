@@ -189,8 +189,8 @@ fn restart_one(
         }
         FlowGeneratorKind::Hpcc(mut sender) => {
             let now = parent.key.time_ns;
-            let tick = hpcc::restart_pacer(generator, &mut sender, now, stop, false)?;
-            hpcc::settle_sender(generator, &sender, generator.next_emission.status);
+            let tick = hpcc::restart_pacer(generator, &mut sender, now, stop)?;
+            hpcc::settle_sender(generator, &sender);
             generator.kind = FlowGeneratorKind::Hpcc(sender);
             Ok(tick.map(|time| (sender.pacing_timer_payload, time)))
         }

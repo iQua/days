@@ -114,6 +114,9 @@ private theorem validate_generator_counters_total
         g.feedback.outstanding_bytes.val = g.bytes_emitted.val - sender.snd_una.val ∧
         g.feedback.unacknowledged_bytes.val = g.bytes_emitted.val - sender.snd_una.val) := by
   unfold validate.hpcc.validate_generator_counters
+  by_cases h0 : (sender.pacer.credit_quanta != 0#u128) = true
+  · exact ⟨some _, by simp only [h0, ite_true]; rfl, fun h => by cases h⟩
+  simp only [h0, Bool.false_eq_true, ite_false]
   by_cases h1 : g.bytes_emitted > sender.pacer.total_bytes
   · exact ⟨some _, by simp [h1]; rfl, fun h => by cases h⟩
   · by_cases h2 : sender.snd_una > g.bytes_emitted

@@ -1314,7 +1314,7 @@ fn flow_packet_counts(
                     let resend =
                         (generator.bytes_emitted.saturating_sub(hpcc.snd_una)).div_ceil(mtu);
                     let ticks =
-                        crate::validate::hpcc_grid_ticks(image.stop_time_ns, generator, &hpcc);
+                        crate::validate::hpcc_frame_slots(image.stop_time_ns, generator, &hpcc);
                     let est =
                         usize::try_from((u128::from(fresh) + u128::from(resend) + 1).min(ticks))
                             .unwrap_or(usize::MAX);
