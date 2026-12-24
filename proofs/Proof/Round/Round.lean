@@ -14,13 +14,12 @@ open DispatchProof.SwitchArm (packets)
 variable {m : Mark} {S F : Bool} {left : Nat → Prop} {pin : Node → Nat → Prop} {o : State × (Node → State)} {g g' : State} {es es' : List Event}
   {flight : List Mail} {x z : Node → Seat} {horizon : Nat} {log : List Step}
 
-/-- **What the theorems about the handlers give for a round.** `Stands` are their premises about the serial run alone. No handler gives the LP
-    another store of its host. The worker does not transmit the packet of an arrival or of a pacing timer, and it has the token of a timeout. -/
+/-- **What the theorems about the handlers give for a round.** `Stands` are their premises about the serial run alone. The worker does not transmit the packet of an arrival or of a pacing timer, and it has the token of a timeout. -/
 def Agree (m : Mark) (S F : Bool) (left : Nat → Prop) (pin : Node → Nat → Prop) (Stands : Node → Step → Prop) : Prop :=
   ∀ {n : Node} {s : Step} {l l' : State} {cs : List Raw}, Part n s.before l → Stands n s → n.id = s.parent.target →
     (s.parent.kind = .RemoteArrival ∨ s.parent.kind = .PacketArrival ∨ s.parent.kind = .PacingTimer → ∀ y, packets l s.parent.payload.val = some y → y.resident.transmitters = 0) →
     (∀ q, pin n q → packets l q ≠ none) → Calls S F n s.parent s.before s.called s.children → Calls S (flag S l) n s.parent l l' cs →
-    cs = s.children ∧ Handled F left n (project m s.parent) s.before l s.called l' ∧ swifted l' = swifted l
+    cs = s.children ∧ Handled F left n (project m s.parent) s.before l s.called l'
 
 /-- **What a round needs of the serial run**, for each of its steps and at its end. -/
 structure Course (m : Mark) (F : Bool) (left : Nat → Prop) (Stands : Node → Step → Prop) (horizon : Nat) (log : List Step) (g' : State) (es' : List Event) : Prop where
@@ -116,7 +115,7 @@ theorem Whole.steps {Stands : Node → Step → Prop} {s : Step} {n : Node} {y :
     obtain ⟨h', _, look', _⟩ := call'
     rw [(W.part n member).net] at look'
     exact (congrArg Prod.fst (core.result.Result.Ok.inj (ok_injective (look'.symm.trans look))))
-  obtain ⟨rfl, handled, still⟩ := agree (W.part k member) stands owner (fun kind' y here => by
+  obtain ⟨rfl, handled⟩ := agree (W.part k member) stands owner (fun kind' y here => by
       have := W.counts k member s.parent.payload.val
       rw [here] at this
       exact this.trans (settled.quiet _ due (kind'.imp (congrArg kind) (Or.imp (congrArg kind) (congrArg kind))) k member (.inl (congrArg UScalar.val owner))))
@@ -132,7 +131,8 @@ theorem Whole.steps {Stands : Node → Step → Prop} {s : Step} {n : Node} {y :
   refine ⟨O.turn back (sent ▸ hands) off' events', O.image, fun f mem => (sent ▸ hands).sends ▸ List.mem_map_of_mem mem, ?_, off'⟩
   have same : swifted l₂ = swifted l₁ := by
     rcases back with ⟨_, _, _, _, _, rfl, _⟩ | ⟨_, _, rfl⟩ <;> rfl
-  exact (Hands.hosts hands).trans (same.trans still)
+  obtain ⟨_, T, _⟩ := handled
+  exact (Hands.hosts hands).trans (same.trans T.same_form)
 
 /-- **A round.** At its start no message on the way is before the horizon. The serial engine takes its steps before the horizon, and the
     worker of each LP handles the events of this LP before the horizon. Then all workers together are the serial engine again, but for
