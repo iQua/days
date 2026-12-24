@@ -253,9 +253,9 @@ theorem swift_start_same (P : Part n g l) (host : n.kind = .Host) (once : (waiti
     cases first.symm.trans h; subst eq
     exact ⟨wait, x, y, hereG, hereL, alike.symm⟩
 
-/-- **The worker of a host without Swift does not call the stamp.** `plain`: no packet that waits there is one of Swift. -/
+/-- **The worker of a host without Swift does not call the stamp.** `plain`: the packet that leaves there is not one of Swift. -/
 theorem plain_start_same (P : Part n g l) (host : n.kind = .Host) (once : (waiting l).Nodup) (ready : Ready n nothing (g, l))
-    (plain : ∀ q ∈ waiting l, ∀ y, packets l q = some y → dated y.descriptor.kind = false)
+    (plain : ∀ q, Leaves c q → ∀ x, packets g q = some x → dated x.descriptor.kind = false)
     (serial : Started g n parent g' c) (local' : HostArm.step false false l n parent (alloc.vec.Vec.new _) = ok (.Ok (), l', c')) :
     c = c' ∧ Twin n nothing (g, l) g' l' ∧ ∀ q, Leaves c q → q ∈ waiting l ∧ ∃ x y, packets g' q = some x ∧ packets l' q = some y ∧ y.descriptor = x.descriptor := by
   obtain ⟨x₁, one, more⟩ := serial
@@ -265,10 +265,10 @@ theorem plain_start_same (P : Part n g l) (host : n.kind = .Host) (once : (waiti
   | some e =>
     simp only [first] at more
     obtain ⟨wait, x, y, hereG, hereL, alike⟩ := leaves e.payload.val ⟨e, first, rfl⟩
-    obtain ⟨_, y₀, _, was, idle, _⟩ := (P.held _).waits wait
-    obtain ⟨_, h, d⟩ := (T.moved e.payload.val).stays id y₀ was idle
-    cases hereL.symm.trans h
-    obtain ⟨T, still⟩ := T.unstamped hereG (by rw [alike, d id]; exact plain _ wait _ was) more
+    obtain ⟨x₀, _, was, _⟩ := (P.held _).waits wait
+    obtain ⟨_, h, d, _⟩ := ((T.moved e.payload.val).other id x₀ was).resolve_left fun no => no.1.elim
+    cases hereG.symm.trans h
+    obtain ⟨T, still⟩ := T.unstamped hereG (by rw [d id]; exact plain _ ⟨e, first, rfl⟩ _ was) more
     refine ⟨rfl, T, fun q ⟨e', h, eq⟩ => ?_⟩
     cases first.symm.trans h; subst eq
     exact ⟨wait, x, y, still ▸ hereG, hereL, alike.symm⟩
