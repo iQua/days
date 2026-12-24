@@ -86,7 +86,8 @@ structure Gathered (m : Mark) (g : State) (pending : List Event) (all : cpu.end.
   /-- The recorded packets, with the congestion bit if an LP has seen it. -/
   observed : retainedIn all.observed_packets = retainedIn g.observed_packets
   /-- Each packet of the serial engine is in the list. An LP that still transmits a packet may have a copy without the congestion bit. `distinct` returns an error if two
-      copies differ, so one copy is left, and it is the packet of the serial engine. -/
+      copies differ, so one copy is left, and it is the packet of the serial engine. A run does not end with two such copies: a packet arrives at the next hop at the time when
+      its transmission ends plus the propagation delay, so not before that end, and a run handles all events up to its last instant. -/
   residents : (∀ q x, packets g q = some x → x.descriptor ∈ all.resident_packets.val) ∧
     ∀ d ∈ all.resident_packets.val, ∃ x, packets g d.id.val = some x ∧ Near x.descriptor d
   segments : all.tcp_segment_ledger.val.Perm (segments g.tcp_sent_segments.entries)
