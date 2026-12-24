@@ -159,11 +159,11 @@ theorem pins_placed (tcp : isTcpData p = true) (pins : Pins im (uses im) toks p 
     · exact sends_placed (names_serves.mp names)
 
 /-- **In a run with spraying only hosts pin packets.** A switch would pin a packet in transmission whose arrival is not among the events. -/
-theorem pins_host (a : Accept.Accepted HPCC SPRAY SWIFT im last) (arriving : Arriving im) (names : ∀ q (j : Usize), (q, j) ∈ toks.entries → TokenAt im j.val q)
+theorem pins_host (a : Accept.Accepted HPCC SPRAY SWIFT im last) (names : ∀ q (j : Usize), (q, j) ∈ toks.entries → TokenAt im j.val q)
     (here : im.nodes.val[k]? = some n) (pins : Pins im (uses im) toks p k) : n.kind = .Host := by
   obtain ⟨_, V⟩ := passed_of a
   have sent : ∀ {j : Nat} {m : Node}, im.nodes.val[j]? = some m → p.id ∈ sendsAt im m → ∃ i, uses im i p.id .Waits := fun at' sends => by
-    obtain ⟨e, listed, kind, id⟩ := arriving _ (List.mem_of_getElem? at') _ sends
+    obtain ⟨e, listed, kind, id⟩ := arrives a _ (List.mem_of_getElem? at') _ sends
     have there := List.getElem?_eq_getElem (V.targets e listed)
     exact ⟨_, id ▸ uses_event listed there (UScalar.eq_of_val_eq (V.nodes _ _ there).symm) (.inl kind)⟩
   cases pins with
@@ -208,7 +208,7 @@ theorem seeds_of (a : Accept.Accepted HPCC SPRAY SWIFT im last) (here : im.nodes
 
 /-- **The loader gives each worker what `Handed` lists.** `shares` are the shares of the LPs in the order of the image. `resident`, `pin` and `segments` read them for a node. `left` are the packets that
     go nowhere in the serial engine. -/
-theorem handed_of (a : Accept.Accepted HPCC SPRAY SWIFT im last) (arriving : im.spray.isSome = true → Arriving im) {left : Nat → Prop}
+theorem handed_of (a : Accept.Accepted HPCC SPRAY SWIFT im last) {left : Nat → Prop}
     (stays : ∀ d ∈ imported im, (left d.id.val ↔ Loose im d)) (names : ∀ q (j : Usize), (q, j) ∈ toks.entries → TokenAt im j.val q) (all : ∀ k q, TokenAt im k q → ∃ j : Usize, (q, j) ∈ toks.entries)
     {resident : Node → List Packet} {pin : Node → Nat → Prop} {segments : Node → Slice Packet}
     (given : ∀ n ∈ im.nodes.val, ∃ (k : Nat) (s : cpu.start.Share H M), im.nodes.val[k]? = some n ∧ Share P F im toks k s ∧ resident n = s.packets.entries.map (·.2) ∧
@@ -305,7 +305,7 @@ theorem handed_of (a : Accept.Accepted HPCC SPRAY SWIFT im last) (arriving : im.
   · obtain ⟨k, s, here, S, res, pin', _⟩ := given n mn
     obtain ⟨id, kept, rfl⟩ := (pin' _).mp pinned
     obtain ⟨d, _, _, pins⟩ := S.pins _ kept
-    exact pins_host a (arriving on) names here pins
+    exact pins_host a names here pins
   · obtain ⟨k, s, here, S, _, _, segs⟩ := given n mn
     rw [segs, S.segments, seeds_of a here host]
 

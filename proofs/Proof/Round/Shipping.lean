@@ -94,6 +94,11 @@ theorem token_spare {s : MachineState Rows} (init : InitialMachine r.image s) (s
       rw [eq, away] at this; cases this
     · rw [eq, token] at later; rcases later with h | h <;> cases h
 
+/-- A state for an LP that the image does not have. The model needs some value there, and no theorem says anything about it. -/
+def unused (im : Image) : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind := fun n => ⟨⟨false, 0, 0, [], [], match n.kind with
+  | .host => ⟨⟨0#u64, ⟨[], 0⟩, none, false, alloc.vec.Vec.new _, alloc.vec.Vec.new _, Slice.new _, none, none, none, none, none, 0#u64, 0#u64, 0#u64, 0#u64, 0#u64⟩, none, [], im, fun _ => none⟩
+  | .switch => ⟨0#u64, [], 0#u64, 0#u64, none, none, im, fun _ => none⟩⟩, [], [], []⟩
+
 variable [Ord M] {HPCC SPRAY SWIFT : Bool} {c : Containers HeapT M A} {d : Driver A State Y} {sides : Sides} {im : Image} {x : State}
   {log : List (Visit HeapT M State)} {mode : scalar.ObservationMode}
 
@@ -107,7 +112,7 @@ theorem shipped_run (p : Admissible HPCC SPRAY SWIFT im)
     (ledger : Wiring.Used t.channels (n.limit notes) (n.needed notes)) (walks : Wiring.Walks n notes im)
     (watching : Watching im t.channels.controls.owners) (channels : t.channels.channels = im.channels.deref)
     (staging : Staging im t.channels.notifies.marked)
-    (fallback : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind) {q last : Queue HeapT M} {y : Y} {final : State}
+    {q last : Queue HeapT M} {y : Y} {final : State}
     (startup : Startup c (first HPCC SPRAY c d sides im x log).setting.image q)
     (calls : DispatchProof.Calls c d q x y (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final)
     (memory : ∀ visit ∈ log, StorageOK c visit) :
@@ -125,9 +130,9 @@ theorem shipped_run (p : Admissible HPCC SPRAY SWIFT im)
       simpa [slice_val, eq] using flow_ids_dense passed.flowIds i (by simpa [slice_val] using inside)
     have machine := Passed.machine (l := first HPCC SPRAY c d sides im x log) passed start inner
     obtain ⟨init, whole⟩ := Passed.whole (l := first HPCC SPRAY c d sides im x log) passed start inner p.paced p.flowing
-      (Passed.ported (l := first HPCC SPRAY c d sides im x log) passed start inner linking channels) fallback startup calls memory
+      (Passed.ported (l := first HPCC SPRAY c d sides im x log) passed start inner linking channels) (unused im) startup calls memory
     have arms := p.arms start o ops ledger walks linking channels staging machine
-    exact ⟨_, init, ⟨⟨_, _, _, _, whole.calls, whole.start⟩, whole.memory, whole.sync⟩, machine, arms.toShared, arms.proves (prepared r.image fallback), o.nodes, ops,
+    exact ⟨_, init, ⟨⟨_, _, _, _, whole.calls, whole.start⟩, whole.memory, whole.sync⟩, machine, arms.toShared, arms.proves (prepared r.image (unused im)), o.nodes, ops,
       fun p kind => by
         obtain ⟨u, is, token⟩ := arms.tokens p kind
         have away := arms.mapped.away p kind
@@ -142,9 +147,9 @@ theorem shipped_run (p : Admissible HPCC SPRAY SWIFT im)
       simpa [slice_val, eq] using flow_ids_dense passed.flowIds i (by simpa [slice_val] using inside)
     have machine := Passed.machine (l := first false false c d sides im x log) passed start inner
     obtain ⟨init, whole⟩ := Passed.whole (l := first false false c d sides im x log) passed start inner p.paced p.flowing
-      (Passed.ported (l := first false false c d sides im x log) passed start inner linking channels) fallback startup calls memory
+      (Passed.ported (l := first false false c d sides im x log) passed start inner linking channels) (unused im) startup calls memory
     have arms := p.arms start o ops ledger walks linking channels staging machine
-    exact ⟨_, init, ⟨⟨_, _, _, _, whole.calls, whole.start⟩, whole.memory, whole.sync⟩, machine, arms.toShared, arms.proves (prepared r.image fallback), o.nodes, ops,
+    exact ⟨_, init, ⟨⟨_, _, _, _, whole.calls, whole.start⟩, whole.memory, whole.sync⟩, machine, arms.toShared, arms.proves (prepared r.image (unused im)), o.nodes, ops,
       fun p kind => by
         obtain ⟨u, is, token⟩ := arms.tokens p kind
         have away := arms.mapped.away p kind

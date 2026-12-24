@@ -87,9 +87,8 @@ theorem reno_same : ∃ r r', scalar.TransitionState.finish two.state ⟨lit wai
   let _ : Ord L := ⟨fun _ _ => .eq⟩
   refine ⟨result₁, result₂, finishes, both, ?_⟩
   exact EndCode.same_result accepts checks.packets checks.placed new (checks.driven accepts) (checks.agree accepts) rfl
-    (checks.fallback (HPCC := false) (SPRAY := false) (SWIFT := false) (horizon := 500#u64) (x := start.state) (log := log))
     (started_up (HPCC := false) (SPRAY := false) (SWIFT := false) (horizon := 500#u64) (log := log) (new_starts checks.packets checks.placed new) start.out_eq)
-    moves memory (fun _ => rfl) loader_runs (fun on => by rw [spray_is] at on; cases on)
+    moves memory (fun _ => rfl) loader_runs
     (n := 1#usize) (lists := ⟨lit [lps]⟩) deals locates (parts := fun _ => lps) (fun w => by rw [sole w]; exact (congrArg (·[0]?) (vlit [lps] rfl)).trans rfl)
     (fun t cut => by cases cut; decide) (delay := some 1#u64) (stop := 500#u128) (by rw [channels_is]; rfl) rfl (by scalar_tac)
     (h := fun _ => heard₀) (workers := fun _ => took₂.2.1) (k := led) pushes ThreadCase.hears ThreadCase.leading thread₀ thread₁ delivered

@@ -242,8 +242,8 @@ theorem hpcc_multicore :
   obtain ⟨w, rounds, one', two'⟩ := threads_run r.c.marks
   obtain ⟨calls, memory⟩ := ran (marking compiled start.state log (HPCC := true))
   obtain ⟨after, point, whole⟩ := accepted_multicore accepts small wire new (checks.driven accepts) (checks.agree accepts) rfl
-    (checks.fallback (HPCC := true) (SPRAY := false) (SWIFT := false) (horizon := 1500#u64) (x := start.state) (log := log)) (started_up (HPCC := true) (SPRAY := false) (SWIFT := false) (horizon := 1500#u64) (log := log) started start.out_eq)
-    calls memory starts (handed stays) (fun on => by cases on) (fun t cut => by cases cut; decide) (delay := some 80#u64) (stop := 1500#u128) (by rw [channels_is]; rfl) rfl rounds
+    (started_up (HPCC := true) (SPRAY := false) (SWIFT := false) (horizon := 1500#u64) (log := log) started start.out_eq)
+    calls memory starts (handed stays) (fun t cut => by cases cut; decide) (delay := some 80#u64) (stop := 1500#u128) (by rw [channels_is]; rfl) rfl rounds
   exact ⟨w, after, rounds, one', two', point, whole⟩
 
 /-! ## The telemetry record -/

@@ -18,17 +18,12 @@ variable {HeapT M A Y : Type} [Ord M]
 variable {HPCC SPRAY SWIFT : Bool} {c : Containers HeapT M A} {d : Driver A Start.State Y} {sides : Sides} {im : Image} {x : Start.State}
   {log : List (Visit HeapT M Start.State)} {mode : scalar.ObservationMode} {last' : Notes}
 
-/-- A state for an LP that the image does not have. The model needs some value there, and no theorem says anything about it. -/
-def unused (im : Image) : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind := fun n => ⟨⟨false, 0, 0, [], [], match n.kind with
-  | .host => ⟨⟨0#u64, ⟨[], 0⟩, none, false, alloc.vec.Vec.new _, alloc.vec.Vec.new _, Slice.new _, none, none, none, none, none, 0#u64, 0#u64, 0#u64, 0#u64, 0#u64⟩, none, [], im, fun _ => none⟩
-  | .switch => ⟨0#u64, [], 0#u64, 0#u64, none, none, im, fun _ => none⟩⟩, [], [], []⟩
-
 /-- **The run of the shipped driver on an accepted image**, with what the theorems about rounds need of it. The premises are those of `accepted_run`. -/
 theorem accepted_shipped (a : Accepted HPCC SPRAY SWIFT im last')
     (start : Start.Starts im mode x) {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
     (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) (tables : Tables' last' t)
     (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT)
-    (fallback : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind) {q last : Queue HeapT M} {y : Y} {final : Start.State}
+    {q last : Queue HeapT M} {y : Y} {final : Start.State}
     (startup : Startup c (Start.first HPCC SPRAY c d sides im x log).setting.image q)
     (calls : DispatchProof.Calls c d q x y (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final)
     (memory : ∀ visit ∈ log, StorageOK c visit) :
@@ -38,7 +33,7 @@ theorem accepted_shipped (a : Accepted HPCC SPRAY SWIFT im last')
     rcases tables.owners with ⟨plain, eq⟩ | ⟨plain, eq⟩ <;> rw [eq]
     · exact a.watching.1 plain
     · exact a.watching.2 plain
-  exact shipped_run a.premises.1 start o ops tables.used a.walks watching tables.channels (tables.marked ▸ a.premises.2) fallback startup calls memory
+  exact shipped_run a.premises.1 start o ops tables.used a.walks watching tables.channels (tables.marked ▸ a.premises.2) startup calls memory
 
 omit [Ord M] in
 /-- The least delay that the code computes from the channels of the image is the one of the model. -/
@@ -87,7 +82,7 @@ theorem evaluated (k : Checks im last) (a : Accepted HPCC false SWIFT im last) {
   have startup := started_up (HPCC := HPCC) (SPRAY := false) (SWIFT := SWIFT) (horizon := horizon) (log := log) start load
   obtain ⟨calls, memory⟩ := run (marking (HPCC := HPCC) im x log)
   let _ : Ord L := ⟨fun _ _ => .eq⟩
-  obtain ⟨before, init, point, shipped⟩ := accepted_shipped a start (k.driven a) (k.agree a) rfl (k.fallback (HPCC := HPCC) (SPRAY := false) (SWIFT := SWIFT) (horizon := horizon) (x := x) (log := log)) startup calls memory
+  obtain ⟨before, init, point, shipped⟩ := accepted_shipped a start (k.driven a) (k.agree a) rfl startup calls memory
   exact ⟨start, _, before, init, point, shipped⟩
 
 end

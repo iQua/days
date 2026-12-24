@@ -118,8 +118,9 @@ The main theorem joins these parts:
 
    `loaded_multicore` has the call of the loader in the place of this premise and of the next one.
 2. **`new_local` returned the states of the workers**, for an iterator that returns the packets of the LP one after the other (`locals`). At most 2^30 packets are in the image and at each LP.
-3. **Only for a run with spraying: a packet that the image has in transmission has its arrival among the events of the image** (`Arriving`). `arrives` ([Opens.lean](Opens.lean))
-   proves it for each accepted image: the validator refuses a completion without the arrival of its packet. So this premise can be removed from the theorems.
+
+In a run with spraying, the proof also needs that a packet in transmission has its arrival among the events of the image (`Arriving`). This is not a premise: the validator refuses a completion
+without the arrival of its packet, and `arrives` ([Opens.lean](Opens.lean)) proves it for each accepted image.
 
 ## The loader
 
@@ -143,7 +144,6 @@ These premises are left:
 
 1. **The loader builds all processes** (`every`): `owned` accepts each place, as in `build_lps` (`cpu.rs`). A run over several partitions is not covered.
 2. **At most 2^30 packets** are in the image, and at most 2^30 on wires (`packets`, `wire`), as for the serial engine.
-3. **`Arriving`** for a run with spraying, as above.
 
 ## Premises about the handlers
 

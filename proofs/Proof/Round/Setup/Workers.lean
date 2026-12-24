@@ -37,7 +37,7 @@ theorem node_order {T : Type} {OP : core.ops.function.Fn T Usize Bool} {owned : 
   exact ⟨order, order ▸ (node_ids a).of_map _⟩
 
 /-- **What the workers have when the loader returns.** `y` reads the state of each LP. `left` are the packets that go nowhere in the serial engine. -/
-theorem started {T : Type} {OP : core.ops.function.Fn T Usize Bool} {owned : T} (a : Accept.Accepted HPCC SPRAY SWIFT im last') (arriving : im.spray.isSome = true → Arriving im)
+theorem started {T : Type} {OP : core.ops.function.Fn T Usize Bool} {owned : T} (a : Accept.Accepted HPCC SPRAY SWIFT im last')
     (packets : im.initial_packets.val.length ≤ 2 ^ 30) {left : Nat → Prop} (stays : ∀ d ∈ imported im, (left d.id.val ↔ Loose im d)) (every : ∀ k, OP.call owned k = ok true)
     {mode : scalar.ObservationMode} {lps : alloc.vec.Vec (cpu.CpuLp H M)} {count : U64} (run : cpu.start.build_owned_lps P F OP im mode owned = ok (.Ok (lps, count)))
     {y : Node → scalar.TransitionState} (reads : ∀ lp ∈ lps.val, y lp.node = lp.transitions) :
@@ -81,7 +81,7 @@ theorem started {T : Type} {OP : core.ops.function.Fn T Usize Bool} {owned : T} 
       rw [own, ← reads lp (List.mem_of_getElem? there), own] at this
       dsimp only
       rw [eq, eq']; exact this
-  · refine handed_of (toks := toks) (P := P) (F := F) a arriving stays names listed fun n mem => ?_
+  · refine handed_of (toks := toks) (P := P) (F := F) a stays names listed fun n mem => ?_
     obtain ⟨k, s, lp, here, there, own, S, B, eq, eq'⟩ := at' n mem
     refine ⟨k, s, here, S, by rw [eq], fun q => ⟨?_, fun ⟨id, pinned, is⟩ => ⟨lp, List.mem_of_getElem? there, own, id, B.pinned ▸ pinned, is⟩⟩, by rw [eq']; simp [alloc.vec.Vec.deref, Slice.from_val]⟩
     rintro ⟨lp', mem', own', id, pinned, is⟩
@@ -109,14 +109,13 @@ theorem loaded_multicore (a : Accept.Accepted HPCC SPRAY SWIFT im last') (packet
     (new : scalar.TransitionState.new im mode = ok (.Ok x)) {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
     (o : Start.Driven (Start.first HPCC SPRAY c d sides im x log).setting t) (tables : Accept.Tables' last' t)
     (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT)
-    (fallback : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind) {q last : Queue HeapT D} {y₀ : Y} {final : Start.State}
+    {q last : Queue HeapT D} {y₀ : Y} {final : Start.State}
     (startup : Startup c (Start.first HPCC SPRAY c d sides im x log).setting.image q)
     (calls : DispatchProof.Calls c d q x y₀ (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final)
     (memory : ∀ visit ∈ log, StorageOK c visit)
     -- the loader
     {T : Type} {OP : core.ops.function.Fn T Usize Bool} {owned : T} (every : ∀ k, OP.call owned k = ok true) {lps : alloc.vec.Vec (cpu.CpuLp H M)} {count : U64}
     (run : cpu.start.build_owned_lps P F OP im mode owned = ok (.Ok (lps, count))) {y : Node → Start.State} (reads : ∀ lp ∈ lps.val, y lp.node = lp.transitions)
-    (arriving : im.spray.isSome = true → Arriving im)
     -- the rounds
     (full : ∀ t ∈ d.cut, im.stop_time_ns.val < t) {delay : Option U64} {stop : U128} {w : Node → Seat}
     (least : delay.map (·.val) = (im.channels.val.map (·.min_delay_ns.val)).min?) (ends : stop.val = im.stop_time_ns.val + 1)
@@ -127,8 +126,8 @@ theorem loaded_multicore (a : Accept.Accepted HPCC SPRAY SWIFT im last') (packet
   have start : Start.Starts im mode x := Start.new_starts packets wire new
   have stays : ∀ p ∈ imported im, (Left (Start.first HPCC SPRAY c d sides im x log).setting p.id.val ↔ Loose im p) := fun p mem =>
     V.spare_iff (l := Start.first HPCC SPRAY c d sides im x log) start mem
-  obtain ⟨_, _, ⟨it, resident, segments, locals, handed⟩, _⟩ := started a arriving packets stays every run reads
-  exact accepted_multicore a packets wire new o tables ops fallback startup calls memory locals handed arriving full least ends rounds
+  obtain ⟨_, _, ⟨it, resident, segments, locals, handed⟩, _⟩ := started a packets stays every run reads
+  exact accepted_multicore a packets wire new o tables ops startup calls memory locals handed full least ends rounds
 
 end
 

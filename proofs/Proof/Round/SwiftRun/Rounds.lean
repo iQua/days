@@ -281,8 +281,8 @@ theorem swift_multicore :
   obtain ⟨_, V⟩ := SetupProof.passed_of accepts
   have stays : ∀ p ∈ imported compiled, (Left r p.id.val ↔ Loose compiled p) := fun p mem => V.spare_iff (l := launch true compiled 500#u64 start.state log) started mem
   obtain ⟨after, point, whole⟩ := accepted_multicore accepts small wire new (checks.driven accepts) (checks.agree accepts) rfl
-    (checks.fallback (HPCC := false) (SPRAY := false) (SWIFT := true) (horizon := 500#u64) (x := start.state) (log := log)) (started_up (HPCC := false) (SPRAY := false) (SWIFT := true) (horizon := 500#u64) (log := log) started start.out_eq)
-    calls memory starts (handed stays) (fun on => by rw [spray_is] at on; cases on) (fun t cut => by cases cut; decide) (delay := some 64#u64) (stop := 500#u128) (by rw [channels_is]; rfl) rfl rounds
+    (started_up (HPCC := false) (SPRAY := false) (SWIFT := true) (horizon := 500#u64) (log := log) started start.out_eq)
+    calls memory starts (handed stays) (fun t cut => by cases cut; decide) (delay := some 64#u64) (stop := 500#u128) (by rw [channels_is]; rfl) rfl rounds
   exact ⟨w, after, rounds, point, whole⟩
 
 end DispatchProof.Accept.Swift.Whole

@@ -96,12 +96,6 @@ theorem handed {left : Nat → Prop} : Handed compiled left given none' fun n =>
     rw [lit_val _ (by unfold given; split <;> rfl)]
     exact this n mem kind
 
-/-- The image has no packet in transmission. -/
-theorem arrives : RoundProof.Opening.Arriving compiled := by
-  have none' : ∀ n ∈ compiled.nodes.val, sendsAt compiled n = [] := by look [sendsAt, lined, home]
-  intro n mem p sends
-  rw [none' n mem] at sends; cases sends
-
 /-! ## The round -/
 
 variable (m : FelProof.Live.Mark)
@@ -290,8 +284,8 @@ theorem spray_multicore :
   obtain ⟨calls, memory⟩ := ran (marking compiled start.state log)
   let _ : Ord FelProof.Live.Lists.L := ⟨fun _ _ => .eq⟩
   obtain ⟨after, point, whole⟩ := accepted_multicore accepts small wire new (checks.driven accepts) (checks.agree accepts) rfl
-    (checks.fallback (HPCC := false) (SPRAY := true) (SWIFT := false) (horizon := 500#u64) (x := start.state) (log := log)) (started_up (HPCC := false) (SPRAY := true) (SWIFT := false) (horizon := 500#u64) (log := log) started start.out_eq)
-    calls memory starts handed (fun _ => arrives) (fun t cut => by cases cut; decide) (delay := some 101#u64) (stop := 500#u128) (by rw [channels_is]; rfl) rfl rounds
+    (started_up (HPCC := false) (SPRAY := true) (SWIFT := false) (horizon := 500#u64) (log := log) started start.out_eq)
+    calls memory starts handed (fun t cut => by cases cut; decide) (delay := some 101#u64) (stop := 500#u128) (by rw [channels_is]; rfl) rfl rounds
   exact ⟨w, after, rounds, point, whole⟩
 
 end DispatchProof.Accept.SprayTcp.Whole

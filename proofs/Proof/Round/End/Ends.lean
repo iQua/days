@@ -62,13 +62,13 @@ theorem accepted_last (a : Accepted HPCC SPRAY SWIFT im last') (packets : im.ini
     (new : scalar.TransitionState.new im mode = ok (.Ok x)) {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
     (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) (tables : Tables' last' t)
     (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT)
-    (fallback : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind) {q last : Queue HeapT M} {y₀ : Y} {final : Start.State}
+    {q last : Queue HeapT M} {y₀ : Y} {final : Start.State}
     (startup : Startup c (Start.first HPCC SPRAY c d sides im x log).setting.image q)
     (calls : DispatchProof.Calls c d q x y₀ (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final)
     (memory : ∀ visit ∈ log, StorageOK c visit)
     -- the loader
     {B : Type} {OP : core.ops.function.Fn B Usize Bool} {owned : B} (every : ∀ k, OP.call owned k = ok true) {lps : alloc.vec.Vec (cpu.CpuLp HeapT M)} {count : U64}
-    (run : cpu.start.build_owned_lps c.store.heap c.store.map OP im mode owned = ok (.Ok (lps, count))) (arriving : im.spray.isSome = true → Opening.Arriving im)
+    (run : cpu.start.build_owned_lps c.store.heap c.store.map OP im mode owned = ok (.Ok (lps, count)))
     -- the threads
     {n : Usize} {loads : Option (Slice U128)} {lists : alloc.vec.Vec (alloc.vec.Vec (cpu.CpuLp HeapT M))} (deals : cpu.start.deal (dealing c) lps loads n = ok lists)
     {many : Usize} {foreign : Bool} (locates : cpu.start.locate (dealing c) (alloc.vec.Vec.deref lists) many foreign = ok (.Ok p))
@@ -89,10 +89,10 @@ theorem accepted_last (a : Accepted HPCC SPRAY SWIFT im last') (packets : im.ini
   have start : Start.Starts im mode x := new_starts packets wire new
   have stays : ∀ p ∈ imported im, (RoundProof.Left r p.id.val ↔ Loose im p) := fun p mem => V.spare_iff (l := Start.first HPCC SPRAY c d sides im x log) start mem
   obtain ⟨order, _⟩ := SetupProof.node_order a every run
-  obtain ⟨y, reads, after, z, P, W, holds, dealt', nodes⟩ := accepted_threads a packets wire new o tables ops fallback startup calls memory every run arriving deals locates starts full least ends fits pushes hears leads
+  obtain ⟨y, reads, after, z, P, W, holds, dealt', nodes⟩ := accepted_threads a packets wire new o tables ops startup calls memory every run deals locates starts full least ends fits pushes hears leads
     runs leading delivered
-  obtain ⟨before, init, P₀, E⟩ := accepted_shipped a start o tables ops fallback startup calls memory
-  obtain ⟨_, _, ⟨it, resident, segments, locals, _⟩, _⟩ := SetupProof.started a arriving packets stays every run reads
+  obtain ⟨before, init, P₀, E⟩ := accepted_shipped a start o tables ops startup calls memory
+  obtain ⟨_, _, ⟨it, resident, segments, locals, _⟩, _⟩ := SetupProof.started a packets stays every run reads
   have still := still_of P.sync
   have net : final.image = im := still.image
   obtain ⟨⟨q, _, _, _, stop', rep⟩, _, sync⟩ := id P

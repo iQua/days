@@ -119,13 +119,13 @@ theorem accepted_threads (a : Accepted HPCC SPRAY SWIFT im last') (packets : im.
     (new : scalar.TransitionState.new im mode = ok (.Ok x)) {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
     (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) (tables : Tables' last' t)
     (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT)
-    (fallback : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind) {q last : Queue HeapT M} {y₀ : Y} {final : Start.State}
+    {q last : Queue HeapT M} {y₀ : Y} {final : Start.State}
     (startup : Startup c (Start.first HPCC SPRAY c d sides im x log).setting.image q)
     (calls : DispatchProof.Calls c d q x y₀ (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final)
     (memory : ∀ visit ∈ log, StorageOK c visit)
     -- the loader
     {B : Type} {OP : core.ops.function.Fn B Usize Bool} {owned : B} (every : ∀ k, OP.call owned k = ok true) {lps : alloc.vec.Vec (cpu.CpuLp HeapT M)} {count : U64}
-    (run : cpu.start.build_owned_lps c.store.heap c.store.map OP im mode owned = ok (.Ok (lps, count))) (arriving : im.spray.isSome = true → Opening.Arriving im)
+    (run : cpu.start.build_owned_lps c.store.heap c.store.map OP im mode owned = ok (.Ok (lps, count)))
     -- the threads
     {n : Usize} {loads : Option (Slice U128)} {lists : alloc.vec.Vec (alloc.vec.Vec (cpu.CpuLp HeapT M))} (deals : cpu.start.deal (dealing c) lps loads n = ok lists)
     {many : Usize} {foreign : Bool} (locates : cpu.start.locate (dealing c) (alloc.vec.Vec.deref lists) many foreign = ok (.Ok p))
@@ -156,10 +156,10 @@ theorem accepted_threads (a : Accepted HPCC SPRAY SWIFT im last') (packets : im.
     | some lp' =>
       cases List.inj_on_of_nodup_map once (List.mem_of_find?_eq_some found) mem (by simpa using List.find?_some found)
       simp only [found, Option.map_some, Option.getD_some]
-  obtain ⟨order, slots, ⟨it, resident, segments, locals, handed⟩, futures⟩ := SetupProof.started a arriving packets stays every run reads
+  obtain ⟨order, slots, ⟨it, resident, segments, locals, handed⟩, futures⟩ := SetupProof.started a packets stays every run reads
   have dealt := dealt_of order slots V.nodes deals locates starts
-  obtain ⟨before, init, P, E⟩ := accepted_shipped a start o tables ops fallback startup calls memory
-  obtain ⟨W, form, pinned⟩ := Opening.opens a packets wire new locals arriving handed P init E
+  obtain ⟨before, init, P, E⟩ := accepted_shipped a start o tables ops startup calls memory
+  obtain ⟨W, form, pinned⟩ := Opening.opens a packets wire new locals handed P init E
   have same : before.pending = canonicalizeEvents (im.initial_events.val.map (project c.marks)) := by
     rw [init.1, show c.marks = _ from E.machine.marks]
     exact congrArg canonicalizeEvents (List.map_congr_left fun e mem => congrArg (EventProof.wire e) (start.bits mem)).symm
