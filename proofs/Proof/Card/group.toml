@@ -1,0 +1,15 @@
+imports = [
+  "Proof.Card.Laws",
+]
+checks = []
+
+results = [
+  "CardSpec.Card.choose_eq_some",
+  "CardSpec.Card.choose_eq_none",
+  "CardSpec.Card.sends_eq_some",
+  "CardSpec.Card.serves_somebody",
+  "CardSpec.Card.choose_eq_source",
+  "CardSpec.History.served_between",
+  "CardSpec.History.in_turn",
+  "CardSpec.History.waits_one_round",
+]
