@@ -17,6 +17,25 @@ variable {H M : Type} {P : fel.PendingHeap H} {F : fel.TimerMap M} {HPCC SPRAY S
 /-- The packets that the worker of LP `n` pins: `pinned_packets` of its LP. -/
 def pinOf (lps : List (cpu.CpuLp H M)) (n : Node) (q : Nat) : Prop := ∃ lp ∈ lps, lp.node = n ∧ ∃ id ∈ lp.pinned_packets.entries, id.val = q
 
+theorem node_ids (a : Accept.Accepted HPCC SPRAY SWIFT im last') : (im.nodes.val.map (·.id)).Nodup := by
+  obtain ⟨_, V⟩ := passed_of a
+  have := V.ids
+  rw [show (fun d : Node => d.id.val) = UScalar.val ∘ (·.id) from rfl, ← List.map_map] at this
+  exact this.of_map _
+
+/-- **The loader makes one LP for each node**, in the order of the image. -/
+theorem node_order {T : Type} {OP : core.ops.function.Fn T Usize Bool} {owned : T} (a : Accept.Accepted HPCC SPRAY SWIFT im last') (every : ∀ k, OP.call owned k = ok true)
+    {mode : scalar.ObservationMode} {lps : alloc.vec.Vec (cpu.CpuLp H M)} {count : U64} (run : cpu.start.build_owned_lps P F OP im mode owned = ok (.Ok (lps, count))) :
+    lps.val.map (·.node) = im.nodes.val ∧ (lps.val.map (·.node)).Nodup := by
+  obtain ⟨_, _, _, long, _, all⟩ := built (node_ids a) every run
+  have order : lps.val.map (·.node) = im.nodes.val := by
+    refine List.ext_getElem (by simp [long]) fun k low low' => ?_
+    obtain ⟨s, _, _, B⟩ := all k _ (List.getElem?_eq_getElem (by simpa using low))
+    have := B.node
+    rw [List.getElem?_eq_getElem low'] at this
+    simpa using (Option.some.inj this).symm
+  exact ⟨order, order ▸ (node_ids a).of_map _⟩
+
 /-- **What the workers have when the loader returns.** `y` reads the state of each LP. `left` are the packets that go nowhere in the serial engine. -/
 theorem started {T : Type} {OP : core.ops.function.Fn T Usize Bool} {owned : T} (a : Accept.Accepted HPCC SPRAY SWIFT im last') (O : Owned im) (arriving : im.spray.isSome = true → Arriving im)
     (packets : im.initial_packets.val.length ≤ 2 ^ 30) {left : Nat → Prop} (stays : ∀ d ∈ imported im, (left d.id.val ↔ Loose im d)) (every : ∀ k, OP.call owned k = ok true)
@@ -28,19 +47,10 @@ theorem started {T : Type} {OP : core.ops.function.Fn T Usize Bool} {owned : T} 
         scalar.TransitionState.new_local (reader H M) im n (it n) (segments n) mode = ok (.Ok (y n))) ∧
       Handed im left resident (pinOf lps.val) segments) ∧
     ∀ lp ∈ lps.val, ∃ e, fel.FutureEvents.with_capacity P F 0#usize = ok e ∧ Filled P F (im.initial_events.val.filter fun e => decide (lp.node.id = e.target)) e lp.futures := by
-  obtain ⟨_, V⟩ := passed_of a
-  have ids : (im.nodes.val.map (·.id)).Nodup := by
-    have := V.ids
-    rw [show (fun d : Node => d.id.val) = UScalar.val ∘ (·.id) from rfl, ← List.map_map] at this
-    exact this.of_map _
+  have ids := node_ids a
   obtain ⟨toks, shares, tokens, long, long', all⟩ := built ids every run
   obtain ⟨_, names, listed⟩ := tokens_run tokens
-  have order : lps.val.map (·.node) = im.nodes.val := by
-    refine List.ext_getElem (by simp [long]) fun k low low' => ?_
-    obtain ⟨s, _, _, B⟩ := all k _ (List.getElem?_eq_getElem (by simpa using low))
-    have := B.node
-    rw [List.getElem?_eq_getElem low'] at this
-    simpa using (Option.some.inj this).symm
+  obtain ⟨order, _⟩ := node_order a every run
   have nodes : im.nodes.val.Nodup := ids.of_map _
   -- the packets and the segments of a node
   have find : ∀ n, ∃ (es : List (PacketId × Packet)) (segs : Slice Packet), n ∈ im.nodes.val → ∃ (k : Nat) (s : cpu.start.Share H M) (lp : cpu.CpuLp H M),

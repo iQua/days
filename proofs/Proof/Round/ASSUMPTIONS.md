@@ -16,6 +16,9 @@ with neither. It does not cover HPCC.
 `new_local` returns the state of the worker of each LP. If the loader gave each LP the right packets, then the workers together have the state of the serial engine
 (`Opening.opens`, `Opening.whole_start`), and the main theorem applies. It covers the same runs as the main theorem.
 
+`loaded_multicore` ([Setup/Workers.lean](Setup/Workers.lean)) begins at the call of the loader, `build_owned_lps` ([start.rs](../../../executor/src/cpu/start.rs)), which makes the process of each LP.
+If the call returns the processes, then their states, packets and events are the ones that `accepted_multicore` asks for. The section on the loader below says what it proves.
+
 "All workers together have the state" is `Whole` ([Whole.lean](Whole.lean)). It says, for each LP and its worker:
 
 - The worker's state is the part of the serial state that belongs to the LP (`Part`, [Local](../Local/ASSUMPTIONS.md)).
@@ -82,12 +85,33 @@ There is no such case for a run with spraying or with Swift.
    - for a host, the timer packets of its queue pairs, pinned (`tokens`), and the TCP segments of its flows (`segments`);
    - a pinned packet is there, and nothing sends it anywhere (`pins`). With spraying, only hosts pin packets (`hosts`).
 
-   The functions that do this are `build_owned_lps` and `queue_pair_tokens` in [cpu.rs](../../../executor/src/cpu.rs). They are read here and not translated.
+   `loaded_multicore` has the call of the loader in the place of this premise and of the next one.
 2. **`new_local` returned the states of the workers**, for an iterator that returns the packets of the LP one after the other (`locals`). At most 2^30 packets are in the image and at each LP.
 3. **Only for a run with spraying: a packet that the image has in transmission has its arrival among the events of the image** (`Arriving`). The images of the compiler have nothing in
    transmission, so this holds for every run from a configuration. An image from the middle of a run has both events of a transmission, because the start of the
    transmission schedules them together. The validator asks for the arrival only if the packet is a TCP segment. So a hand-made image can break this premise and be accepted.
 4. **Only for a run with Swift: `SwiftEnds`** (`ended`), as premise 8 of the main theorem.
+
+## The loader
+
+`build_owned_lps` goes through the events, the ports and the packets of the image and collects a share for each LP: its events, its packets, the packets that it pins, and the TCP segments of its host.
+Then it calls `new_local` for each share. All its functions are translated, and [Setup](Setup) proves what they return:
+
+| What | Theorem |
+|---|---|
+| One process for each node, in the order of the image, each with the state that `new_local` returned for its share | `SetupProof.built`, `SetupProof.node_order` |
+| An LP has the packets that an event brings it, that wait there or that it transmits, and those that it pins | `SetupProof.Share` (`has`, `pins`) |
+| Its event list got each event of the image for this LP by one call of `insert`, and no other event | `SetupProof.Share` (`futures`) |
+| Each timer packet is named by exactly one host, and it is pinned there | `SetupProof.named`, `SetupProof.named_once` |
+| The shares of an accepted image are what the workers need | `SetupProof.handed_of`, `SetupProof.started` |
+
+These premises are left:
+
+1. **The loader builds all processes** (`every`): `owned` accepts each place, as in `build_lps` (`cpu.rs`). A run over several partitions is not covered.
+2. **A pending pacing timer fires at the LP that owns it** (`Owned`, [Setup/Timers.lean](Setup/Timers.lean)): at the source of its flow, and for the drain timer of Swift at the target. `validate_events` checks
+   this for each such event, in code that is not translated yet.
+3. **At most 2^30 packets** are in the image, and at most 2^30 on wires (`packets`, `wire`), as for the serial engine.
+4. **`Arriving`** for a run with spraying, and **`SwiftEnds`** for a run with Swift, as above.
 
 ## Premises about the handlers
 
