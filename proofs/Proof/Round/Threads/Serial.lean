@@ -1,8 +1,8 @@
-import Proof.Round.Threads.Histories
+import Proof.Round.Threads.Open
 
 /-! # The threads of a run end in the last state of the serial engine
 
-`Shipped.threads` puts `Threads` and `Shipped.multicore` together. -/
+`Shipped.threads` puts `threads` ([Open.lean](Open.lean)) and `Shipped.multicore` together. -/
 
 namespace RoundProof
 
@@ -15,7 +15,7 @@ variable {HeapT M A Y T U : Type} {r : Setting HeapT M A Y} {t : Tables r.d r.im
 /-- **The threads of the multicore engine give the state of the serial engine**, for a run without Swift and HPCC. At a point of the serial run all workers
     together have its state, and no message is on the way. Then the threads run until each returns `Ok`. At the end, the state of the LPs of all workers
     is the last state of the serial engine, and the coordinator has these LPs. -/
-theorem Shipped.threads (threads : Threads (T := T) (U := U) r.c p r.SPRAY)
+theorem Shipped.threads
     (E : Shipped r t false) (off : r.HPCC = false) (uncut : r.d.cut = none) (pinned : Pinned r pin) (spread : Spread r) (unrouted : Unrouted r false)
     {delay : Option U64} {stop : U128} (least : delay.map (·.val) = minimumChannelDelay r.image) (ends : stop.val = r.image.stopTimeNs + 1)
     (P : Point r last final a before log) (W : Whole r.c.marks (Left r) pin o a before.pending [] x) (form : ∀ n ∈ a.image.nodes.val, Formed false n (x n).state)
@@ -29,7 +29,7 @@ theorem Shipped.threads (threads : Threads (T := T) (U := U) r.c p r.SPRAY)
     (leading : Coordinator.Thread C told took n delay stop k coordinator) (delivered : Delivered n h k) :
     ∃ after z, Point r last final final after [] ∧ Whole r.c.marks (Left r) pin o final after.pending [] z ∧ (∀ w, Holds r.c p (workers w) z pin) ∧
       coordinator.lps.val.Perm ((List.finRange n.val).flatMap fun w => (workers w).lps.val) := by
-  obtain ⟨z, rounds, holds, lps⟩ := threads L out said heard C told took pushes hears leads fits placed split runs leading delivered
+  obtain ⟨z, rounds, holds, lps⟩ := ThreadCode.threads (c := r.c) (p := p) (S := r.SPRAY) L out said heard C told took pushes hears leads fits placed split runs leading delivered
   obtain ⟨after, point, whole⟩ := E.multicore off uncut pinned spread unrouted least ends rounds P W form
   exact ⟨after, z, point, whole, holds, lps⟩
 
