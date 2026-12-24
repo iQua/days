@@ -63,7 +63,7 @@ structure Left (es : List Change) (r s : Records Unit) : Prop where
   arrivals : s.arrivals = r.arrivals ++ if r.full then es.flatMap lands else []
   retained : r.full = false → s.retained = r.retained
 
-private theorem count_is {x y : QueueSpec.Totals} {p : Nat × Nat} {n : Nat} {c} (h : QueueSpec.count p n = some c) : c = QueueSpec.add p n := by
+private theorem count_is {p : Nat × Nat} {n : Nat} {c} (h : QueueSpec.count p n = some c) : c = QueueSpec.add p n := by
   unfold QueueSpec.count at h; split at h
   · cases h
   · exact (Option.some.inj h).symm
@@ -121,7 +121,8 @@ theorem kept_records (books : Kept o g z) (once : g.image.nodes.val.Nodup) (star
     (∀ f : DaysExecutor.RunSummary → Nat, f .zero = 0 → (∀ x y, f (x.add y) = f x + f y) →
       f (Trace.summary (totalsOf g.summary)) = (g.image.nodes.val.map fun n => f (Trace.summary (totalsOf (z n).state.summary))).sum) ∧
     (g.image.nodes.val.flatMap fun n => (z n).state.departures.val).Perm g.departures.val ∧ (g.image.nodes.val.flatMap fun n => (z n).state.arrivals.val).Perm g.arrivals.val ∧
-    (g.observation_mode = .Summary → g.observed_packets.entries = [] ∧ ∀ n ∈ g.image.nodes.val, (z n).state.observed_packets.entries = []) := by
+    (g.observation_mode = .Summary → (g.observed_packets.entries = [] ∧ g.departures.val = [] ∧ g.arrivals.val = []) ∧
+      ∀ n ∈ g.image.nodes.val, (z n).state.observed_packets.entries = []) := by
   classical
   obtain ⟨all, all', serial, alike, inside, each⟩ := books
   have G := changes_leave serial
@@ -168,10 +169,14 @@ theorem kept_records (books : Kept o g z) (once : g.image.nodes.val.Nodup) (star
       rw [show (ledger o.1).arrivals = [] from start.1.arrivals, List.nil_append] at this
       exact this.symm
   · have off : (ledger o.1).full = false := by rw [← G.full]; simp [ledger, summary]
-    refine ⟨nothing_retained fun i => ?_, fun n mem => nothing_retained fun i => ?_⟩
+    refine ⟨⟨nothing_retained fun i => ?_, ?_, ?_⟩, fun n mem => nothing_retained fun i => ?_⟩
     · refine (congrFun (G.retained off) i).trans ?_
       change retainedIn o.1.observed_packets i = none
       unfold retainedIn; rw [start.1.observed]; rfl
+    · have := G.departures
+      rwa [show (ledger o.1).departures = [] from start.1.departures, off, ite_eq_right (by simp), List.append_nil] at this
+    · have := G.arrivals
+      rwa [show (ledger o.1).arrivals = [] from start.1.arrivals, off, ite_eq_right (by simp), List.append_nil] at this
     · refine (congrFun ((L n mem).retained ((full n mem).trans off)) i).trans ?_
       change retainedIn (o.2 n).observed_packets i = none
       unfold retainedIn; rw [(start.2 n mem).observed]; rfl

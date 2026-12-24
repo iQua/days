@@ -43,7 +43,7 @@ theorem deals (L : Last c left pin o g pending z lps) {α : Type} (f : Node → 
 /-! ## Where a packet is -/
 
 /-- The packets that wait at a node are at the port of its LP. -/
-theorem waits (L : Last c left pin o g pending z lps) {n : Node} (mem : n ∈ g.image.nodes.val) {q : Nat} (line : q ∈ lines g n) :
+theorem waits (L : Last c left pin o g pending z lps) {n : Node} (mem : n ∈ g.image.nodes.val) (some' : n.kind = .Switch → vec (z n).state.switch_states 0 ≠ none) {q : Nat} (line : q ∈ lines g n) :
     q ∈ waiting (z n).state ∨ q ∈ queued (z n).state := by
   have P := L.whole.part n mem
   unfold lines at line
@@ -55,13 +55,13 @@ theorem waits (L : Last c left pin o g pending z lps) {n : Node} (mem : n ∈ g.
     left; unfold waiting; rw [is]; exact line
   | Switch =>
     simp only [kind] at line
-    obtain ⟨w, is⟩ := List.length_eq_one_iff.mp (L.one n mem kind)
-    have is : vec (z n).state.switch_states 0 = some w := by unfold vec; rw [is]; rfl
+    obtain ⟨w, is⟩ := Option.ne_none_iff_exists'.mp (some' kind)
     rw [P.switches w is] at line
     right; unfold queued; rw [is]; exact line
 
 /-- **An LP has each packet of the serial engine**, and has a use for it. -/
-theorem holder (L : Last c left pin o g pending z lps) {q : Nat} {x : Entry} (here : packets g q = some x) : ∃ n ∈ g.image.nodes.val, ∃ y, packets (z n).state q = some y ∧
+theorem holder (L : Last c left pin o g pending z lps) (firsts : ∀ n ∈ g.image.nodes.val, n.kind = .Switch → vec (z n).state.switch_states 0 ≠ none)
+    {q : Nat} {x : Entry} (here : packets g q = some x) : ∃ n ∈ g.image.nodes.val, ∃ y, packets (z n).state q = some y ∧
     x.descriptor = y.descriptor ∧ (pin n q ∨ (∃ e ∈ (z n).events, e.payload = q) ∨ q ∈ waiting (z n).state ∨ q ∈ queued (z n).state) := by
   obtain ⟨s, at'⟩ := L.settled.every q x here (L.live q x here)
   have exact' {n y} (mem : n ∈ g.image.nodes.val) (has : packets (z n).state q = some y) (rest : y.resident.transmitters = 0) : x.descriptor = y.descriptor := by
@@ -71,7 +71,7 @@ theorem holder (L : Last c left pin o g pending z lps) {q : Nat} {x : Entry} (he
   cases s with
   | line i =>
     obtain ⟨n, mem, _, line⟩ := at'
-    have line := L.waits mem line
+    have line := L.waits mem (firsts n mem) line
     have : ∃ y, packets (z n).state q = some y ∧ y.resident.transmitters = 0 := by
       rcases line with line | line
       · obtain ⟨_, y, _, has, rest, _⟩ := ((L.whole.part n mem).held q).waits line
@@ -186,6 +186,11 @@ theorem gathers : Gathers c := by
     rw [← is] at own out has
     obtain rfl := Option.some.inj ((L.whole.part _ mem).mine.symm.trans own)
     exact ⟨lp, inside, rfl, is, s, es, out, drain, stands, has (L.whole.part _ mem).lstore⟩
+  have firsts : ∀ n ∈ g.image.nodes.val, n.kind = .Switch → vec (z n).state.switch_states 0 ≠ none := fun n mem kind => by
+    obtain ⟨_, _, _, _, s, _, out, _⟩ := at' mem
+    cases s with
+    | Host _ => rw [out.1] at kind; cases kind
+    | Switch w => rw [out.2]; nofun
   have sizes := adds.sizes
   rw [B.hosts, B.switches, List.length_replicate, List.length_replicate, L.sizes.1, L.sizes.2] at sizes
   obtain ⟨sums, departures, arrivals, silent⟩ := kept_records L.whole.books L.once L.start fun n mem => (L.whole.part n mem).mode
@@ -210,11 +215,7 @@ theorem gathers : Gathers c := by
       | Host h => obtain ⟨kind, _⟩ := out; rw [kind] at role; cases role
       | Switch w =>
         obtain ⟨kind, out⟩ := out
-        obtain ⟨w', single⟩ := List.length_eq_one_iff.mp (L.one n mem kind)
-        have eq : w' = w := by rw [single] at out; exact Option.some.inj out
-        rw [eq] at single
-        have := (L.whole.part n mem).switches w (by unfold vec; rw [single]; rfl)
-        cases is.symm.trans this
+        cases is.symm.trans ((L.whole.part n mem).switches w out)
         exact stands
     summary := counts_injective fun f count => by
       rw [adds.counts count, show f (counts blank.summary) = 0 from (congrArg f B.summary).trans count.zero, Nat.zero_add]
@@ -239,11 +240,12 @@ theorem gathers : Gathers c := by
     observed := fun mode => by
       obtain ⟨serial, own⟩ := silent mode
       rw [adds.observed fun lp mem => (L.lps lp mem).1 ▸ own _ (L.node mem)]
-      funext i; simp only [retainedIn, serial, B.observed]
+      funext i; simp only [retainedIn, serial.1, B.observed]
+    silent := fun mode => (silent mode).1
     residents := by
       constructor
       · intro q x here
-        obtain ⟨n, mem, y, has, eq, use⟩ := L.holder here
+        obtain ⟨n, mem, y, has, eq, use⟩ := L.holder firsts here
         obtain ⟨lp, inside, rfl, is, s, es, out, drain, _, gives⟩ := at' mem
         have id := RoundProof.Part.named (L.whole.part _ mem) has
         obtain ⟨r, stored, rfl⟩ := Option.map_eq_some_iff.mp has
@@ -274,14 +276,11 @@ theorem gathers : Gathers c := by
                 rw [queued, role.1] at line; cases line
             | Switch w =>
               obtain ⟨kind, out⟩ := out
-              obtain ⟨w', single⟩ := List.length_eq_one_iff.mp (L.one _ mem kind)
-              have eq : w' = w := by rw [single] at out; exact Option.some.inj out
-              rw [eq] at single
               rcases line with line | line
               · have role := (L.whole.part _ mem).role
                 simp only [Role, kind] at role
                 rw [waiting, role] at line; cases line
-              · rw [queued, vec, single] at line
+              · rw [queued, out] at line
                 obtain ⟨u, inside, line⟩ := List.mem_flatMap.mp line
                 obtain ⟨p, mem, eq⟩ := List.mem_map.mp line
                 exact ⟨p, List.mem_flatMap.mpr ⟨u, inside, List.mem_append_left _ mem⟩, eq⟩
@@ -334,7 +333,7 @@ theorem gathers : Gathers c := by
         obtain ⟨lp, inside, _, eq, _⟩ := at' mem
         rw [sprays]
         exact List.mem_flatMap.mpr ⟨lp, inside, by rw [← eq, is]; simp⟩
-      refine ⟨fun off => ?_, fun r on p e => ⟨fun has => ?_, ?_⟩, fun r on n mem f own => ?_⟩
+      refine ⟨fun off => ?_, fun r on p e => ⟨fun has => ?_, ?_⟩, fun r on n mem f own => ?_, fun y mem => ?_⟩
       · rw [sprays]
         refine List.flatMap_eq_nil_iff.mpr fun lp mem => ?_
         have := (L.whole.part _ (L.node mem)).sprays.both
@@ -346,7 +345,7 @@ theorem gathers : Gathers c := by
         obtain ⟨n, mem, x, here⟩ : ∃ n ∈ g.image.nodes.val, ∃ y, packets (z n).state p = some y := by
           cases there : packets g p with
           | none => cases picks.symm.trans (L.lack p there)
-          | some x => obtain ⟨n, mem, y, has, _⟩ := L.holder there; exact ⟨n, mem, y, has⟩
+          | some x => obtain ⟨n, mem, y, has, _⟩ := L.holder firsts there; exact ⟨n, mem, y, has⟩
         have same := (L.whole.part n mem).sprays.same p
         rw [here, picks] at same
         obtain ⟨y, is, has⟩ := Option.bind_eq_some_iff.mp same
@@ -365,6 +364,11 @@ theorem gathers : Gathers c := by
         rw [on] at flows
         cases is : (z n).state.spray with
         | none => rw [is] at flows; cases flows
-        | some y => rw [is] at flows; exact ⟨y, mine mem is, Option.some.inj flows⟩ }
+        | some y => rw [is] at flows; exact ⟨y, mine mem is, Option.some.inj flows⟩
+      · rw [sprays] at mem
+        obtain ⟨lp, inside, mem⟩ := List.mem_flatMap.mp mem
+        have is := Option.mem_toList.mp mem
+        rw [← (L.lps lp inside).1] at is
+        exact (L.whole.part _ (L.node inside)).sprays.lstore y is }
 
 end EndCode

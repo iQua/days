@@ -25,6 +25,11 @@ theorem AddsAll.sprays (all : AddsAll P F lps a b u v) : v = u ++ lps.flatMap (Â
   | nil => simp
   | cons first _ ih => rw [ih, first.spray, List.flatMap_cons, List.append_assoc]
 
+theorem AddsAll.apart (all : AddsAll P F lps a b u v) : b.spray = a.spray := by
+  induction all with
+  | nil => rfl
+  | cons first _ ih => rw [ih, first.apart]
+
 open Classical in
 /-- The pending events of an LP, in the order in which the code returns them. -/
 noncomputable def drained (P : fel.PendingHeap H) (F : fel.TimerMap M) (lp : cpu.CpuLp H M) : List event.Event :=

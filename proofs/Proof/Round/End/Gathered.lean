@@ -53,8 +53,6 @@ structure Last (c : Containers H M A) (left : Nat → Prop) (pin : Node → Nat 
   /-- The coordinator has one LP for each node of the image. -/
   nodes : (lps.map (·.node)).Perm g.image.nodes.val
   lps : ∀ lp ∈ lps, (z lp.node).state = lp.transitions ∧ Lists c lp.futures (z lp.node).events ∧ ∀ q : event.PayloadId, pin lp.node q.val ↔ q ∈ lp.pinned_packets.entries
-  /-- The worker of a switch has the state of one switch, and no other. -/
-  one : ∀ n ∈ g.image.nodes.val, n.kind = .Switch → (z n).state.switch_states.val.length = 1
   /-- Each state of the image belongs to one node. -/
   hosts : Slots.Exact .Host g.image.nodes.val (HostArm.states g.hosts).length
   switches : Slots.Exact .Switch g.image.nodes.val g.switch_states.val.length
@@ -77,6 +75,7 @@ structure Sprayed (net : image.SimulationImage) (x : Option scalar.SprayRuntime)
   none : x = none → ys = []
   choices : ∀ r, x = some r → ∀ p e, StoreProof.storeMap choiceOf r.packets p = some e ↔ ∃ y ∈ ys, StoreProof.storeMap choiceOf y.packets p = some e
   flows : ∀ r, x = some r → ∀ n ∈ net.nodes.val, ∀ f, owns net n f = true → ∃ y ∈ ys, sprayed y.flows f = sprayed r.flows f
+  stores : ∀ y ∈ ys, StoreProof.StoreInv choiceOf y.packets
 
 /-- **`all` has the parts of the last serial state `g`.** -/
 structure Gathered (m : Mark) (g : State) (pending : List Event) (all : cpu.end.GatheredLps) (ys : List scalar.SprayRuntime) : Prop where
@@ -89,6 +88,8 @@ structure Gathered (m : Mark) (g : State) (pending : List Event) (all : cpu.end.
   /-- Without `Full` observation nothing else is recorded. In `Full` mode `Whole` leaves two things open about the list of all packets: that the LP that writes the departure time
       into a packet has recorded this packet before, and that an LP has recorded each congestion bit that the serial engine has recorded. -/
   observed : g.observation_mode = .Summary → retainedIn all.observed_packets = retainedIn g.observed_packets
+  /-- In `Summary` mode the serial engine has recorded no packet, no departure and no arrival. -/
+  silent : g.observation_mode = .Summary → g.observed_packets.entries = [] ∧ g.departures.val = [] ∧ g.arrivals.val = []
   /-- Each packet of the serial engine is in the list. An LP that still transmits a packet may have a copy without the congestion bit. `distinct` returns an error if two
       copies differ, so one copy is left, and it is the packet of the serial engine. A run does not end with two such copies: a packet arrives at the next hop at the time when
       its transmission ends plus the propagation delay, so not before that end, and a run handles all events up to its last instant. -/
@@ -103,8 +104,5 @@ def Gathers (c : Containers H M A) : Prop :=
     {blank all : cpu.end.GatheredLps} {ys : alloc.vec.Vec scalar.SprayRuntime},
     Last c left pin o g pending z lps.val → Blank g.image blank →
     cpu.end.gather c.store.heap c.store.map lps blank (alloc.vec.Vec.new _) = ok (.Ok (), all, ys) → Gathered c.marks g pending all ys.val
-
-/-- One row for each event at most, so the sort of the rows by their keys has one result. -/
-def Single (g : State) : Prop := (g.departures.val.map (·.1)).Nodup ∧ (g.arrivals.val.map (·.1)).Nodup
 
 end EndCode
