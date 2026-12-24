@@ -126,6 +126,7 @@ imports = [
   "Proof.Dispatch.OnSpec.StageRate",
   "Proof.Dispatch.OnSpec.Run",
   "Proof.Dispatch.OnSpec.WrongSteps",
+  "Proof.Dispatch.OnSpec.HoleResent",
   "Proof.Dispatch.OnSpec.SwiftSound",
   "Proof.Dispatch.OnSpec.SwiftCalls",
   "Proof.Dispatch.OnSpec.SwiftStates",
