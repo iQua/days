@@ -1,98 +1,66 @@
-import Proof.Roce.Pace
+import Proof.Roce.Stands
+import Proof.Roce.Record
 
-/-! Ordinary pacing after phase one and an open egress gate. The
-independent window floor is absent on the pause path (see HostTick). -/
+/-!
+# The tick of a sender with Go-back-N
+
+`host::pair::go_back_n_tick` runs when the tick of a sender comes. It is `onTick` of the specification: the sender waits at the
+card, or it sets another tick, or it rests. No packet leaves with a tick.
+-/
 
 namespace RoceProof
 
-open Aeneas Aeneas.Std Result RustTime RustTime.scalar RustTime.event RustTime.image
-open RustTime.roce LeanGuard.Days.Roce
-open PfcControl.Grid (senderConfig senderState status pacerFor)
+open Aeneas Aeneas.Std Result RustTime RustTime.event RustTime.image LeanGuard.Days LeanGuard.Days.Roce
+open CardProof (ran)
 
-def openTick (g : FlowGeneratorState) (r : RoceGenerator) (now stop : U64) :=
-  RoceSpec.tick (senderConfig r) (senderState g r) r.controller.current_rate_bps.val now.val
-    (controllerDue r.controller) stop.val false
+variable {g g' : FlowGeneratorState} {r r' : RoceGenerator}
 
-theorem open_tick_parts (g : FlowGeneratorState) (r : RoceGenerator) (now stop : U64) :
-    openTick g r now stop = if held g r then
-      onWindowBlockedTick (senderConfig r) r.controller.current_rate_bps.val (senderState g r)
-    else proposed g r now stop := rfl
+/-- **What a tick does.** The controller first runs its timers up to and including the present. -/
+structure Ticks (context : scalar.host.pair.Context) (g : FlowGeneratorState) (r : RoceGenerator) (tick : Option U64)
+    (g' : FlowGeneratorState) (r' : RoceGenerator) (rows : scalar.host.RoceRows) : Prop where
+  controller : Advanced context.parent context.flow context.full (decide (r.pacer.total_bytes.val ≤ r.snd_una.val))
+    r.controller r'.controller rows.controller
+  state : senderState g' r' = onTick (senderConfig r) (rate r') context.parent.key.time_ns.val context.stop_time_ns.val
+    (senderState g r)
+  tick : tick.map (·.val) = (senderState g' r').pacer.due
+  moved : Moved g r g' r'
+  row : Rowed context.full rows.sender fun x => Shows x context.parent.key context.node context.flow .Tick context.class
+    g r g' r' none none none
 
-structure Paced (g : FlowGeneratorState) (r : RoceGenerator) (next sourced : U64)
-    (node : NodeId) (count now : U64) (priority : U8) (out : SenderResult)
-    (tick : qp.Tick) (post : FlowGeneratorState) (a : RoceGenerator) (k v : U64) : Prop where
-  installed : post.kind = .Roce a
-  flow : post.flow = g.flow
-  config : senderConfig a = senderConfig r
-  control : a.controller = r.controller
-  token : a.pacing_timer_payload = r.pacing_timer_payload
-  view : senderState post a = out.state
-  counters : mirrors post a
-  packet : tick.emission.map emitted = out.emission
-  fresh : charged node count next sourced k v (tick.emission.map RoceEmission.payload)
-  timeout : tick.timer_ns.map UScalar.val = if out.emission.isSome then sendTimer g r now else none
-  pace : tick.tick_ns.map UScalar.val = pendingTick out.state
-  floor : windowFloor post a =
-    RoceSpec.tickFloor (senderConfig r) now.val false (decide (held g r)) out
-  rate : tick.rate = if held g r then none else activeRate r
-  blocked : tick.blocked_class = if held g r then some priority else none
+/-- `card::release` -/
+theorem released (g : FlowGeneratorState) (r : RoceGenerator) (d : dcqcn.DcqcnController) (fixed : d.config = r.controller.config) :
+    let g₁ := { g with next_emission := { g.next_emission with status := .Blocked } }
+    let r₁ := { r with controller := d, pacer_armed := false }
+    senderState g₁ r₁ = { senderState g r with pacer := .resting } ∧ senderConfig r₁ = senderConfig r ∧ rate r₁ = d.current_rate_bps.val ∧
+      g₁.next_emission.status ≠ .Finished ∧ (r₁.pacer_armed = true → g₁.next_emission.status = .Scheduled) := by
+  refine ⟨by simp [senderState, CardProof.pacerOf], ?_, rfl, by simp, by simp⟩
+  simp [senderConfig, fixed]
 
-theorem blocked_view (g : FlowGeneratorState) (r : RoceGenerator) (off : r.pacer_armed = false) :
-    let out := onWindowBlockedTick (senderConfig r) r.controller.current_rate_bps.val (senderState g r)
-    readyView g {r with window_parked := true} .Blocked = out.state ∧
-    pendingTick out.state = none := by
-  by_cases complete : r.pacer.total_bytes.val ≤ r.snd_una.val <;>
-    simp [readyView, onWindowBlockedTick, settle, senderConfig, senderState, pendingTick,
-      updateStatus, status, off, pacerFor, complete] <;> rfl
-
-theorem pace_refines {P : Type} (lookup : ClassRead P) (ctx : P)
-    (g : FlowGeneratorState) (r old : RoceGenerator) (next sourced : U64)
-    (node : NodeId) (count : U64) (parent : Event) (flow : FlowId) (stop : U64)
-    (priority : U8) (read : held g r → lookup.call_once ctx () = ok (.Ok priority))
-    (kind : g.kind = .Roce old) (time : g.next_emission.departure_time_ns = parent.key.time_ns)
-    (ord : Sequence g r) (off : r.pacer_armed = false) (clear : r.window_parked = false)
-    (varOk : variableOk r)
-    (fits : ¬held g r → tickFits g r next sourced node count parent.key.time_ns) :
-    ∃ tick post a k v, qp.pace lookup g r next sourced node count parent flow stop ctx =
-      ok (.Ok tick, post, a, k, v) ∧ Paced g r next sourced node count parent.key.time_ns priority
-        (openTick g r parent.key.time_ns stop) tick post a k v := by
-  rw [open_tick_parts]
-  by_cases block : held g r
-  · rw [ite_eq_left block]
-    obtain ⟨post, step, view, counts, _, same, floor⟩ :=
-      settle_with g {r with window_parked := true} .Blocked varOk (ord.una.trans ord.high)
-    have run := pace_blocked lookup ctx g r next sourced node count parent flow stop varOk block
-      priority (read block) post step
-    obtain ⟨matchesView, tick⟩ := blocked_view g r off
-    refine ⟨_, _, _, _, _, run, rfl, same, rfl, rfl, rfl, view.trans matchesView, counts,
-      rfl, ⟨rfl, rfl⟩, rfl, tick.symm, ?_, ?_, ?_⟩
-    · apply floor.trans
-      simp [windowFloor, RoceSpec.tickFloor, block, time]
-    · simp [block]
-    · simp [block]
-  · rw [ite_eq_right block]
-    obtain ⟨e, t, j, a, k, v, send, sent, incomplete⟩ :=
-      attempt g r next sourced node count parent.key.time_ns flow ord (fits block)
-    obtain ⟨parked, tick, u, b, post, sched, settle, result⟩ :=
-      finish_refines j a flow e parent.key.time_ns stop (sent.armed.trans off)
-        (sent.floor.trans clear) (variable_transfer sent.config varOk) sent.before sent.live
-        incomplete (sent.advance (fits block))
-    have run := pace_open lookup ctx g r next sourced node count parent flow stop varOk block
-      e t tick j u post a b old k v parked send sched settle
-      (result.kind.trans (sent.kind.trans kind))
-    rw [← sent.finish stop]
-    have out : (finishAt j a e parent.key.time_ns stop).emission = e.map emitted := by
-      unfold finishAt finishTick
-      split
-      rfl
-    refine ⟨_, _, _, _, _, run, rfl, result.flow.trans sent.flow, result.config.trans sent.config,
-      result.control.trans sent.control, result.token.trans sent.token, result.view,
-      result.counters, out.symm, sent.fresh, ?_, result.timer, ?_, ?_, ?_⟩
-    · rw [out, Option.isSome_map]
-      exact sent.deadline
-    · apply result.floor.trans
-      simp [RoceSpec.tickFloor, block, sent.config]
-    · simp [block]
-    · simp [block]
+/-- **`go_back_n_tick` is `onTick`**, and the sender stands. -/
+theorem tick_spec {context : scalar.host.pair.Context} {rows rows' : scalar.host.RoceRows} {tick : Option U64} (stands : Stands g r)
+    (run : scalar.host.pair.go_back_n_tick context g r rows = ok (.Ok tick, g', r', rows')) :
+    Stands g' r' ∧ Ticks context g r tick g' r' rows' := by
+  unfold scalar.host.pair.go_back_n_tick scalar.card.release at run
+  obtain ⟨before, seen, run⟩ := ran run
+  simp only [bind_ok] at run
+  obtain ⟨⟨row, d⟩, phase, run⟩ := ran run
+  obtain ⟨⟨res, g₂, r₂⟩, decided, run⟩ := ran run
+  pass run as found
+  obtain ⟨line, written, run⟩ := ran run
+  cases CardProof.same run
+  have advanced := phase_one_spec stands.ready phase
+  obtain ⟨state, cfg, pace, live⟩ := released g r d advanced.config
+  have order := stands.order
+  have ready : Ready { r with controller := d, pacer_armed := false } := stands.ready.advance advanced cfg rfl
+  obtain ⟨stands', after, timer, settled⟩ := Stands.settled (by rw [state, cfg]; exact ⟨order.mtu, order.una, order.high,
+    order.total, order.left, order.cursor, order.right, order.count⟩) ready (fun _ => live) decided
+  have same : r'.controller = d := by rw [settled.sender]
+  refine ⟨stands', ⟨?_, ?_, ?_, ⟨?_, by rw [same]; exact advanced.config, ?_⟩, record_spec seen written⟩⟩
+  · rw [same]
+    simpa only [ge_iff_le, UScalar.le_equiv] using advanced
+  · rw [after, state, cfg, pace, onTick, rate, same]
+  · rw [timer, state]; rfl
+  · rw [settled.sender]
+  · rw [settled.generator]
 
 end RoceProof
