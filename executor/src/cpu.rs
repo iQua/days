@@ -1,6 +1,6 @@
 //! Persistent whole-LP CPU worker pool for exact safe-horizon rounds.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 use std::hint::spin_loop;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crossbeam::channel::{Receiver, RecvError, Select, Sender, TryRecvError, bounded, unbounded};
 
 use crate::event::{EventFelClass, event_fel_class, is_same_time_tx_ready_continuation};
-use crate::fel::FutureEvents;
+use crate::fel::{FutureEvents, Pending, PendingHeap, TimerMap};
 use crate::safe_horizon::{LpRoundWork, RoundMetrics};
 use crate::scalar::hpcc::OutboundHpccInt;
 use crate::scalar::{
@@ -21,6 +21,8 @@ use crate::{
 };
 
 pub(crate) mod partitioned;
+#[cfg(not(feature = "viz"))]
+mod rounds;
 
 const TIME_AFTER_U64_MAX: u128 = 1_u128 << 64;
 
@@ -103,6 +105,8 @@ pub struct CpuConfig {
     /// What the run keeps about its rounds: run totals only (the default), or also one record per
     /// round.
     pub round_records: CpuRoundRecords,
+    /// Read the clock on the path of a round (the new loop only).
+    pub timings: bool,
     #[doc(hidden)]
     pub fault_injection: Option<CpuFaultInjection>,
 }
@@ -130,6 +134,7 @@ impl Default for CpuConfig {
             spin_before_park: 4_096,
             max_outbox_events_per_lp: None,
             round_records: CpuRoundRecords::Totals,
+            timings: false,
             fault_injection: None,
         }
     }
@@ -715,6 +720,19 @@ fn run_owned_static_cpu_with_observations(
         .map(u128::from)
         .unwrap_or(TIME_AFTER_U64_MAX)
         .min(configured_stop);
+    #[cfg(not(feature = "viz"))]
+    if rounds::takes(config, run_end) {
+        return rounds::run(
+            image,
+            config,
+            run_end,
+            minimum_lookahead_ns,
+            shards,
+            &placement,
+            observation_mode,
+            progress,
+        );
+    }
 
     crossbeam::scope(|scope| {
         let (reply_tx, reply_rx) = bounded(config.workers.saturating_mul(2).max(1));
@@ -799,19 +817,21 @@ fn run_owned_static_cpu_with_observations(
     .map_err(|_| ExecutionError::WorkerChannelDisconnected)?
 }
 
-struct CpuLp<'image> {
+struct CpuLp<'image, H = BinaryHeap<Pending>, M = BTreeMap<EventKey, Event>> {
     lp_slot: usize,
     node: NodeDescriptor,
     transitions: TransitionState<'image>,
-    futures: FutureEvents,
+    futures: FutureEvents<H, M>,
     pinned_packets: BTreeSet<PayloadId>,
 }
 
-impl CpuLp<'_> {
+impl<H: PendingHeap, M: TimerMap> CpuLp<'_, H, M> {
     fn next_key(&self) -> Option<EventKey> {
         self.futures.peek_key()
     }
+}
 
+impl CpuLp<'_> {
     /// Drain below the horizon, leaving remote children in emission order in scratch.outbox.
     #[cfg_attr(feature = "viz", allow(clippy::too_many_arguments))]
     fn drain_with_mode<const HPCC: bool, const SPRAY: bool, const SWIFT: bool>(
@@ -1161,6 +1181,34 @@ impl OwnerFrontierIndex {
             (false, None) => {}
         }
         Ok(())
+    }
+
+    /// The least entry, without counting a probe.
+    #[cfg(not(feature = "viz"))]
+    fn first_ns(&self) -> Option<u64> {
+        match self.heap.first() {
+            Some(first) => Some(first.time_ns),
+            None => None,
+        }
+    }
+
+    /// A new event of a process: its entry falls to the time of `key` if that is earlier.
+    #[cfg(not(feature = "viz"))]
+    #[inline(always)]
+    fn lower(
+        &mut self,
+        owner_slot: usize,
+        node: NodeId,
+        key: EventKey,
+        physical_lp_probes: &mut u64,
+    ) -> Result<(), ExecutionError> {
+        if owner_slot < self.index_slot.len() {
+            let index = self.index_slot[owner_slot];
+            if index < self.heap.len() && self.heap[index].time_ns <= key.time_ns {
+                return Ok(());
+            }
+        }
+        self.update(owner_slot, node, Some(key), physical_lp_probes)
     }
 
     fn peek_min(
