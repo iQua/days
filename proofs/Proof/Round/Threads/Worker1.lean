@@ -67,4 +67,10 @@ theorem runs₁ : cpu.rounds.work false false lists.store.heap lists.store.map l
   takes rfl rfl take₄_eq (turns (by outside [take₄]) round₂_eq early₂_eq (takes rfl rfl take₅_eq (takes rfl rfl take₆_eq (turns (by outside [take₆]) round₃_eq early₃_eq
     (takes rfl rfl take₇_eq (stops (by outside [take₇])))))))
 
+-- What worker 1 tells the coordinator after each round, and at the end.
+literal said₁ := take₇.2.2.said
+literal reply₂ := match said₁ with | a :: _ => a | _ => silent
+literal reply₃ := match said₁ with | _ :: a :: _ => a | _ => silent
+literal report₁ := (⟨1#usize, take₇.2.1.lps, { take₇.2.1.counters with envelopes := take₇.2.1.outgoing.envelopes }⟩ : cpu.rounds.Report (cpu.CpuLp Lists.L Lists.L))
+
 end ThreadCase

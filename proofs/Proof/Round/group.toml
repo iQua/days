@@ -13,6 +13,7 @@ imports = [
   "Proof.Round.Swifts",
   "Proof.Round.Code.Case",
   "Proof.Round.Threads.Serial",
+  "Proof.Round.Threads.Case",
 ]
 checks = []
 
@@ -56,4 +57,8 @@ results = [
   "ThreadCode.led",
   "ThreadCode.threads",
   "RoundProof.Shipped.threads",
+  "ThreadCase.runs₀",
+  "ThreadCase.runs₁",
+  "ThreadCase.runs₂",
+  "ThreadCase.threads_case",
 ]

@@ -118,6 +118,14 @@ theorem other (n : ℕ) (small : Nat.ble n 4294967294 = true) : (Std.Usize.max =
   have : n + 1 ≤ Usize.max := of_eq_true (LocalCase.within (n + 1) (Nat.ble_eq_true_of_le (by omega)))
   exact eq_false (by omega)
 
+/-- The first worker in a set of workers. -/
+theorem bit₀ : (⟨BitVec.setWidth 32 (BitVec.ctz 1#64)⟩ : U32) = 0#u32 := by
+  have : BitVec.setWidth 32 (BitVec.ctz 1#64) = 0#32 := by decide +kernel
+  rw [this]; rfl
+theorem bit₁ : (⟨BitVec.setWidth 32 (BitVec.ctz 2#64)⟩ : U32) = 1#u32 := by
+  have : BitVec.setWidth 32 (BitVec.ctz 2#64) = 1#32 := by decide +kernel
+  rw [this]; rfl
+
 /-- Entry `i` of a list goes back after a change. -/
 theorem back₀ {A : Type} (a b : A) (l : List A) (h : Nat.ble (a :: l).length 4294967295 = true) : (lit (a :: l)).set_opt 0#usize (some b) = lit (b :: l) := by
   have small : (b :: l).length ≤ Usize.max := by have := lit_val (a :: l) h; have := (lit (a :: l)).property; simp_all
@@ -204,5 +212,8 @@ end
 scoped notation "take" => cpu.rounds.take false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires
 /-- The wire after the worker received this message. -/
 abbrev after (t : Wire) (a : cpu.rounds.Inbound) : Wire := { t with comes := t.comes.tail, heard := t.heard ++ [a] }
+
+/-- A reply without a content, for a place that does not occur. -/
+def silent : cpu.rounds.RoundReply := ⟨0#u32, 0#u32, 0#u64, none, .Inline 0#u64, 0#u64⟩
 
 end ThreadCase

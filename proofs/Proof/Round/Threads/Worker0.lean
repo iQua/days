@@ -47,4 +47,10 @@ value take₃ := take early₁.2.1 (.Command (.Finish 0#u64)) ThreadCase.owners 
 theorem runs₀ : cpu.rounds.work false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires start₀ ThreadCase.owners ⟨comes₀, [], [], []⟩ = ok (.Ok (), take₃.2.1, take₃.2.2) :=
   takes rfl rfl take₀_eq (takes rfl rfl take₁_eq (turns (by outside [take₁]) round₀_eq early₀_eq (takes rfl rfl take₂_eq (turns (by outside [take₂]) round₁_eq early₁_eq (takes rfl rfl take₃_eq (stops (by outside [take₃])))))))
 
+-- What worker 0 tells the coordinator after each round, and at the end.
+literal said₀ := take₃.2.2.said
+literal reply₀ := match said₀ with | a :: _ => a | _ => silent
+literal reply₁ := match said₀ with | _ :: a :: _ => a | _ => silent
+literal report₀ := (⟨0#usize, take₃.2.1.lps, { take₃.2.1.counters with envelopes := take₃.2.1.outgoing.envelopes }⟩ : cpu.rounds.Report (cpu.CpuLp Lists.L Lists.L))
+
 end ThreadCase

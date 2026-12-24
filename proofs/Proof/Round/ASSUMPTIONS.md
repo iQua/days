@@ -168,7 +168,10 @@ read and assumed, for the default run (no partition, no viewer):
 
 Only runs in which each thread returns `Ok` are covered. That a run ends is not shown. The assembly of the result from the processes (`assemble_result`) is not covered.
 
-### Witness
+### Cases
 
-[Case.lean](Code/Case.lean) has a worker with two switches that meets all premises of `run_round`. Lean evaluates the call (`round_runs`): it returns
-`Ok`, and the worker handles two events and sends one message to the other worker. `round_case` applies the theorem to this call.
+- `round_case` ([Case.lean](Code/Case.lean)): a worker with two switches that meets all premises of `run_round`. Lean evaluates the call (`round_runs`): it returns `Ok`, and the
+  worker handles two events and sends one message to the other worker.
+- `threads_case` ([Case.lean](Threads/Case.lean)): a run that meets all premises of `ThreadCode.threads`, with two workers and the coordinator. There are two rounds, and
+  one message in each direction. One worker takes the message of the other worker before the command for the round in which it was sent. Lean evaluates the calls of all three threads
+  (`runs₀`, `runs₁`, `runs₂`), and each returns `Ok`. The states are made by hand and are not from an accepted image, so this is no case for `Shipped.threads`.
