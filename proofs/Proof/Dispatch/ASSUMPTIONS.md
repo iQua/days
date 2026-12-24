@@ -135,9 +135,9 @@ we know. *Contract* is an assumption about a library container or the memory.
 | `Checked.vetted`: each Swift sender and receiver of the image passed the checks of its configuration, state and timers | Validator, extracted (`validate_swift_generator`); only review joins these calls to the validation of the image, and says that they reach every receiver | [SwiftWitness.lean](OnSpec/SwiftWitness.lean) |
 | `Checked.constants` (`ConstantsAll`): each constant source without a stage passed its checks | Validator, extracted (`constant_shape`, `constant_remaining`, `constant_emission`); only review joins these calls to the validation of the image | [SourceWitness.lean](OnSpec/SourceWitness.lean), the compiled image of `Constant.toml`; [StageSourceWitness.lean](OnSpec/StageSourceWitness.lean), a compiled image with a constant source and a compute stage at one host |
 | `Checked.constants.whole`: each data packet of the image has the size of its constant source. The run gives the same for the later packets (`ConstantsAll.size`) | Validator, extracted (`full_packet`); joined by review | The same |
-| `Checked.numbered` (`PacketsApart`): at the start, a packet that arrives at its source has a number of its host below the counter, the host does not give the number of a timer packet of a stage again, and no packet is both | Validator; joined by review | The same |
+| `Checked.numbered` (`PacketsApart`): at the start, a packet that arrives at its source has a number of its host below the counter, the host does not give the number of a timer packet of a stage again, and no packet is both | It follows from the checks of the validator (`Accepted.apart`) | The same |
 | `Checked.rates`: each token bucket source passed its checks | Validator, extracted (`rate`); joined by review as above | An image written by hand, in Lean. The compiler makes no such source |
-| `Checked.stages` (`Startable`): a stage lists each predecessor once, and its local predecessors are stages of the same host; a compute stage has a timer as its sender; no stage has counted more ends than it waits for; a pair whose stage has not started has sent nothing, and no packet of it is in the image | Validator (`validate_stage_dependencies`, `stages::locals`, `unreleased`, `validate_packets`); joined by review | The same 21 images. Two of them have pairs that wait for a stage |
+| `Checked.stages` (`Startable`): a stage lists each predecessor once, and its local predecessors are stages of the same host; a compute stage has a timer as its sender; no stage has counted more ends than it waits for; a pair whose stage has not started has sent nothing, and no packet of it is in the image | It follows from the checks of the validator (`Accepted.startable`) | The same 21 images. Two of them have pairs that wait for a stage |
 | `Checked.silent`: a stage notice of the image belongs to a flow of its stages. It follows from `Staging` | Validator | [SourceWitness.lean](OnSpec/SourceWitness.lean), both images |
 | *Only `injections_selected` and `injected_paths`*: `DrawsAll x y ps`, the call injects the packets `ps` in this order; each has no choice before, and no two have the same number | The proofs of the handlers (`Left.draws` in [HostInjected.lean](HostInjected.lean), `injects` in [TcpRows.lean](TcpRows.lean), [TcpAckStep.lean](TcpAckStep.lean) and [StageArrival.lean](StageArrival.lean)). `spraying_on_spec` does not need it: it gets the packets of each call from the run (`run_in_order`) | - |
 | *Only `injections_selected` and `injected_paths`*: the mode is not `feedback` | The configuration | [SprayWitness.lean](OnSpec/SprayWitness.lean), the compiled image of `Spray.toml`, mode `permute` |
@@ -581,10 +581,9 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      notice arrives at the target of its flow, which `validate.channel.off_fabric`
      accepted, a PFC or credit frame arrives at
      the LP that sends on the controlled link, and no token arrives
-     (`validate_events`; [Lanes.lean](Lanes.lean)). For inputs and notices the
-     field is the return of `validate.senders.input` and
-     `validate.senders.notice`, which are extracted
-     ([SenderChecks.lean](SenderChecks.lean)).
+     (`validate_events`; [Lanes.lean](Lanes.lean)). `Accepted.arrivals` has the
+     returns of the extracted checks, and `Arrivals.lanes` proves the field
+     ([ArrivalRows.lean](../Accept/ArrivalRows.lean)).
    - `claims`: a pending pacing timer carries a token, or an unmarked packet
      that is plain data or a stage notice (`validate_events`,
      `validate_generators`; `Accepted` has the return of `validate.senders.tick`). The packet is the token of a compute stage
@@ -594,11 +593,11 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      case, so `first_run` said nothing about an image with a plain DCQCN source.
    - `issued`: the host issued the ids that its TCP senders hold
      (`HostArm.IdsIssued`). A scheduled TCP sender has a packet id below the
-     counter of its host (`validate_scheduled_payload_sequence`). An active timer
+     counter of its host (`validate.senders.scheduled`). An active timer
      has the id of an attempt below the counter, and so has the last attempt of a
-     sender with data in flight (`validate_blocked_tcp_timer`). A sender with an
-     active timer is not scheduled (`validate.tcp.status`). The arms keep these
-     facts in the run (`Still.issued`).
+     sender with data in flight (`validate.tcp.attempts`). A sender with an
+     active timer is not scheduled (`validate.tcp.status`). `Accepted` has the
+     returns of the three calls. The arms keep these facts in the run (`Still.issued`).
 
    **One run, ready for its arms.** `Launch.setting` ([Setup.lean](Setup.lean))
    is the `Setting` of a real run, and `Passed.whole` proves `Whole` for it:
@@ -665,9 +664,9 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    their premise. For an accepted image `Accepted.walks`
    ([Accepted.lean](../Accept/Accepted.lean)) proves it. `Passed.nonempty` and `Bound.controlled` use
    `Bound`: the data packets of a TCP flow are TCP segments, and both ends of
-   the flow agree on DCTCP. `validate_generators` checks this, and
-   `validate_hpcc_state` for HPCC data. Only the part `validate.tcp.dctcp` is
-   extracted. `Launch.loaded` (with HPCC on or off) and `Passed.steady`
+   the flow agree on DCTCP. For an accepted image `Accepted.bounds` proves the
+   first from the checks of each packet, and the second is a call of
+   `validate.tcp.dctcp`. `Launch.loaded` (with HPCC on or off) and `Passed.steady`
    give the timer tokens of the queue pairs. `Launch.rooted` gives the link
    of each switch port from `Linking`.
 
@@ -737,7 +736,9 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    `Staging`, what the validator checks of a stage with a constant source:
    `validate.senders.compute_timer` accepted the timer of each compute stage,
    and the source of a stage without a transport keeps the delay of the channel
-   between its two hosts. The text of `validate_compute_stage`, which makes
+   between its two hosts, which `validate.senders.notice_timer` compares.
+   `Durations.staging` proves `Staging` from the returns in `Accepted`
+   ([NoticeRows.lean](../Accept/NoticeRows.lean)). The text of `validate_compute_stage`, which makes
    that call, `validate_notify_timer` and
    `FlowIndex::notify_lane` is not extracted. `validate.channel.notify_lanes`
    is, and with it `Launch.ways` proves the way of each notice. `made`, an
@@ -782,10 +783,9 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    - `Asked`: the counter checks of each sender. `validate_generators` skips
      them for the timers of compute and notify stages. These are `Constant`
      senders, for which `Asked` claims nothing. For a TCP sender `Asked` has
-     two more facts, `0 < mss_bytes` and `Control.Valid`. The text of
-     `validate_for` checks them (positive sizes, the packet size of the
-     controller, the recovery points and the CUBIC windows), and that text is
-     not extracted. For a selective pair `Asked` names two checks of
+     two more facts, `0 < mss_bytes` and `Control.Valid`. For an accepted image
+     `Questioned.asked` proves them from `tcp::positive_sizes`, `tcp::one_mss` and
+     `tcp::controller`. For a selective pair `Asked` names two checks of
      `selective::validate_sender`: `state`, and `timeout` with the count of the
      pair's timer events.
    - `Heard`: the check of each RoCE receiver against the sender of its flow.
@@ -804,12 +804,12 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      `validate_packets_and_derive_delays` refuses `size_bytes == 0`, which is
      the premise `full`.
    - `unreleased`, a premise of `Starts.still`: a TCP sender whose stage is not
-     released is `Blocked` and has sent nothing. The compiler builds it so.
-     `tcp::unreleased` checks the counters but not yet the status `Blocked`, so
-     this one is a premise about the image and not about a check.
+     released is `Blocked` and has sent nothing. `tcp::unreleased` checks it, and
+     `Accepted` has its return.
    - `Stands`: `validate_payload_egress` for each held packet and
      `validate_events` for each arrival. A PFC or credit frame of the image has
      one arrival event, and `validate_events` refuses a completion of one.
+     `Arrivals.stands` proves the field from the returns in `Accepted`.
    - `Siblings`: `same_transmission_siblings` calls `one_transmission` with the
      packet's route or its decoded path (`Way`).
    - `Decodes`: `validate_live_packet_choices` decoded the choice of each

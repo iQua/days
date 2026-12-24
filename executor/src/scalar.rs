@@ -10,7 +10,7 @@ mod queue;
 mod record;
 mod residency;
 mod round_robin;
-mod selective;
+pub(crate) mod selective;
 mod source;
 mod sp;
 mod stage;

@@ -29,7 +29,8 @@ path_premises
 selective_premises
 transport_premises false
 spray_premises [(0#u64, 3#u64), (3#u64, 9#u64), (9#u64, 5#u64), (0#u64, 4#u64), (4#u64, 11#u64), (11#u64, 5#u64), (5#u64, 1#u64)]
-staging_premise
+sender_premises asked
+durations_premise
 /-- **The validator accepted the image.** -/
 theorem image_accepted : ∃ last, Accepted false true false compiled last := by accepted_spray
 

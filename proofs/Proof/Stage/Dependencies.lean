@@ -52,7 +52,7 @@ attribute [local simp] core.option.Option.ok_or core.result.Result.Insts.CoreOps
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
   event.FlowId.Insts.CoreCmpPartialEqFlowId.eq event.NodeId.Insts.CoreCmpPartialEqNodeId.eq
 
-private theorem local_sum {S : Type} (read : Feed S LocalRead) (flow host : U64)
+theorem local_sum {S : Type} (read : Feed S LocalRead) (flow host : U64)
     (completed : U32) (s : S) (acc : U32) (xs : List LocalRead) (feed : Reads read s xs)
     (room : acc.val + xs.length ≤ U32.max)
     (ran : validate.stages.locals_loop read flow host completed s acc = ok (.Ok ())) :

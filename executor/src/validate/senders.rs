@@ -3,9 +3,57 @@
 //! and a timer token is no data packet.
 
 use crate::{
-    FlowDescriptor, FlowGeneratorKind, FlowGeneratorState, FlowId, GeneratorTermination, NodeId,
-    PacketDescriptor, PacketKind, PayloadId,
+    CollectiveStage, ConstantGenerator, FlowDescriptor, FlowGeneratorKind, FlowGeneratorState,
+    FlowId, GeneratorStatus, GeneratorTermination, NodeId, PacketDescriptor, PacketKind, PayloadId,
+    StageRole,
 };
+
+/// The transport of a flow's generator, as `validate_generators` records it per flow.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum GeneratorTransport {
+    Tcp,
+    Dcqcn,
+    Roce,
+    Swift,
+    /// A constant source without a stage, and the size of its packets.
+    Constant(u64),
+    Other,
+}
+
+impl GeneratorTransport {
+    pub(super) fn of(kind: FlowGeneratorKind, staged: bool) -> Self {
+        match kind {
+            FlowGeneratorKind::Constant(constant) => {
+                if staged {
+                    Self::Other
+                } else {
+                    Self::Constant(constant.packet_size_bytes)
+                }
+            }
+            FlowGeneratorKind::Tcp(_) => Self::Tcp,
+            FlowGeneratorKind::Dcqcn(_) => Self::Dcqcn,
+            FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_) => Self::Roce,
+            FlowGeneratorKind::Swift(_) => Self::Swift,
+            FlowGeneratorKind::Rate(_) => Self::Other,
+        }
+    }
+}
+
+/// The generator of a flow, if it has one, can have a packet of this kind: a TCP packet needs a TCP
+/// sender, and the data of a TCP, RoCE or Swift sender carries a header. The checks of the other
+/// transports cover their own packets.
+pub(super) const fn carries(kind: PacketKind, transport: Option<GeneratorTransport>) -> bool {
+    match kind {
+        PacketKind::TcpData(_) | PacketKind::TcpAck(_) => {
+            matches!(transport, Some(GeneratorTransport::Tcp))
+        }
+        PacketKind::Data => !matches!(
+            transport,
+            Some(GeneratorTransport::Tcp | GeneratorTransport::Roce | GeneratorTransport::Swift)
+        ),
+        _ => true,
+    }
+}
 
 /// Why a sender is not the one of its flow.
 pub(super) enum SenderRefusal<'a> {
@@ -17,7 +65,7 @@ pub(super) enum SenderRefusal<'a> {
 }
 
 /// The flow `id`, which starts at `owner`.
-fn own_flow(
+pub(super) fn own_flow(
     flows: &[FlowDescriptor],
     owner: NodeId,
     id: FlowId,
@@ -89,6 +137,58 @@ pub(super) const fn allocated(payload: PayloadId, owner: NodeId, nodes: u64, nex
     }
 }
 
+/// A scheduled payload that its host cannot emit next.
+pub(super) enum EmissionRefusal {
+    /// Another node issues it.
+    Owner,
+    /// The host has not issued the sequence.
+    Unissued(u64),
+    /// The flow has emitted more packets than the sequence.
+    Consumed(u64),
+}
+
+/// `payload` is one that `owner`, one of `nodes` LPs, issued below the `next` sequence, and none of the `emitted` packets.
+#[allow(clippy::manual_is_multiple_of)]
+pub(super) fn scheduled(
+    payload: PayloadId,
+    owner: NodeId,
+    nodes: u64,
+    next: u64,
+    emitted: u64,
+) -> Result<(), EmissionRefusal> {
+    if payload.0 < owner.0 || nodes == 0 || (payload.0 - owner.0) % nodes != 0 {
+        return Err(EmissionRefusal::Owner);
+    }
+    let sequence = (payload.0 - owner.0) / nodes;
+    if sequence >= next {
+        return Err(EmissionRefusal::Unissued(sequence));
+    }
+    if sequence < emitted {
+        return Err(EmissionRefusal::Consumed(sequence));
+    }
+    Ok(())
+}
+
+/// No data and no feedback of the packet's flow is on the way while the stage of its queue pair has
+/// not started. Even a zero-frontier NACK can arm the pacer of such a pair.
+pub(super) fn awake(
+    packet: &PacketDescriptor,
+    sender: &FlowGeneratorKind,
+    stage: Option<&CollectiveStage>,
+) -> bool {
+    !(packet.kind.is_data() || packet.kind.is_feedback())
+        || !matches!(
+            sender,
+            FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_)
+        )
+        || !matches!(stage, Some(stage) if !stage.activated)
+}
+
+/// A port serves no control frame: a frame is on the lane of its link, and arrives there once.
+pub(super) const fn served(packet: &PacketDescriptor) -> bool {
+    !packet.kind.is_control_frame()
+}
+
 /// A pending input is data at the source of its flow.
 pub(super) fn input(packet: &PacketDescriptor, source: NodeId, target: NodeId) -> bool {
     packet.kind.is_data() && target == source
@@ -111,6 +211,52 @@ pub(super) fn compute_token(packet: &PacketDescriptor, flow: FlowId) -> bool {
         && packet.size_bytes == 0
         && matches!(packet.kind, PacketKind::Data)
         && !packet.ecn_marked
+}
+
+/// A stage notify: a collective stage whose transport is a constant timer generator.
+/// Its timer names a `StageNotify` packet of the whole chunk, which then crosses out of band to
+/// the target host on the pair's lane. TCP and RoCE stages carry their own generators.
+pub(super) const fn notifies(sender: &FlowGeneratorKind, stage: Option<&CollectiveStage>) -> bool {
+    matches!(sender, FlowGeneratorKind::Constant(_))
+        && match stage {
+            Some(stage) => matches!(stage.role, StageRole::Collective(_)),
+            None => false,
+        }
+}
+
+/// The one emission of a stage notify that may credit its stage, still scheduled or in flight.
+pub(super) fn notified(
+    packet: &PacketDescriptor,
+    sender: &FlowGeneratorState,
+    stage: Option<&CollectiveStage>,
+) -> bool {
+    notifies(&sender.kind, stage)
+        && sender.next_emission.payload == packet.id
+        && matches!(
+            sender.next_emission.status,
+            GeneratorStatus::Scheduled | GeneratorStatus::Finished
+        )
+}
+
+/// The timer of a stage notify sends its chunk once. `lane` is the latency that the notice crosses
+/// after the lead, `interval_ns`.
+pub(super) fn notice_timer(
+    sender: &FlowGeneratorState,
+    timer: ConstantGenerator,
+    lane: Option<u64>,
+    chunk: u64,
+) -> bool {
+    let sent = if matches!(sender.next_emission.status, GeneratorStatus::Finished) {
+        (1, chunk)
+    } else {
+        (0, 0)
+    };
+    matches!(lane, Some(latency) if latency == timer.first_departure_ns)
+        && super::notify_duration_fits(timer.interval_ns, timer.first_departure_ns)
+        && timer.packet_size_bytes == chunk
+        && matches!(timer.termination, GeneratorTermination::Bytes(bytes) if bytes == chunk)
+        && sender.packets_emitted == sent.0
+        && sender.bytes_emitted == sent.1
 }
 
 /// The notice of a stage, unmarked and of the size of its chunk.
