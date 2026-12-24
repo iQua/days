@@ -1,11 +1,10 @@
-import Proof.Dispatch.CreditArrival
+import Proof.Dispatch.Controls
 import Proof.Dispatch.Pausing
 
 /-! # The arrival of a pause frame, as a case of `host_remote_arrival`
 
-The frame pauses or resumes one class of the host's link. A resume that empties the class's
-controller set releases the class: if the transmitter is idle, the host wakes it for the first
-packet whose class is open, and all queue pairs that waited for the class start again. -/
+The frame pauses or resumes one class of the host's link. If it empties the controller set of the class, the host asks its
+card, because a sender or a queued packet of the class may go now. -/
 
 namespace DispatchProof.HostArm
 
@@ -19,52 +18,37 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 
 /-! ## The step of the protocol -/
 
-/-- `restart_all` for the parked pairs of one class, as the pause arm calls it. -/
-abbrev restartClass (a : Raw) (net : image.SimulationImage) (gens : stage_index.ProbedTable image.FlowGeneratorState)
-    (pairs : Option roce_selective.HostSelectiveRoceState) (positions : alloc.vec.Vec Usize) :=
-  scalar.pfc.resume.restart_all
-    scalar.host.TransitionState.receive_pause.closure_1.Insts.CoreOpsFunctionFnMutTupleOptionUsize
-    scalar.host.TransitionState.receive_pause.closure_2.Insts.CoreOpsFunctionFnTupleFlowIdResultU8ExecutionError
-    a net.stop_time_ns gens pairs (positions, 0#usize) net
-    (alloc.vec.Vec.new mechanism_trace.MechanismTransitionRecord) (alloc.vec.Vec.new (event.PayloadId × U64))
+/-- **What a pause frame does to the link control**: it changes the controller set of its class, at a link with PFC. The host
+    asks its card if the frame releases the class. -/
+def pauseControls : Controls := fun packet a _ link link' asks =>
+  ∃ header change sets, packet.kind = .Pfc header ∧ link.is_pfc = ok true ∧
+    Commands a header link.paused_by_controller change sets ∧ link' = { link with paused_by_controller := sets } ∧
+    asks = change.released
 
-abbrev Parks := Array (alloc.collections.btree.set.BTreeSet Usize alloc.alloc.Global) 8#usize
+/-- **What a pause frame does to its host.** -/
+abbrev pauseReplies (sent : Sent) : Replies (Role Kept) := controlReplies sent pauseControls
 
-/-- **What the frame does besides the controller sets.** If it does not release the class, the
-    host keeps its ready bit, its pairs and the parked sets, and sends nothing. If it does, the
-    host may wake its transmitter, the class's parked set becomes empty, and its pairs start again. -/
-def Resumed (a : Raw) (net : image.SimulationImage) (p : Nat) (change : scalar.pfc.Change)
-    (queue : List Nat) (seen : List Seen) (busy : Option event.PayloadId) (pending : Bool) (parked : Parks)
-    (gens : stage_index.ProbedTable image.FlowGeneratorState) (pairs : Option roce_selective.HostSelectiveRoceState)
-    (ready : Option event.PayloadId) (wake : Bool) (left : Parks)
-    (after : stage_index.ProbedTable image.FlowGeneratorState) (timers : List (event.PayloadId × U64)) : Prop :=
-  if change.released then
-    ∃ candidate class' positions records timers', candidate.map UScalar.val = firstClear net change.paused queue seen ∧
-      (ready, wake) = rung busy pending candidate ∧ parked.val[p]? = some class' ∧
-      scalar.pfc.resume.members class' = ok positions ∧
-      restartClass a net gens pairs positions = ok (.Ok (), after, records, timers') ∧
-      timers = timers'.val ∧ left.val = parked.val.set p ⟨[]⟩
-  else ready = none ∧ wake = pending ∧ left = parked ∧ after = gens ∧ timers = []
+/-- **The state and the event fix the step of a pause frame.** -/
+theorem pause_once {sent : Sent} {k input a plan plan' timer timer'} (one : pauseReplies sent k input a plan timer)
+    (two : pauseReplies sent k input a plan' timer') : plan = plan' ∧ timer = timer' :=
+  controlReplies_once (fun one two => by
+    obtain ⟨header, change, sets, kind, _, commands, rfl, rfl⟩ := one
+    obtain ⟨header', change', sets', kind', _, commands', rfl, rfl⟩ := two
+    obtain rfl : header = header' := by simpa using kind.symm.trans kind'
+    obtain ⟨rfl, rfl⟩ := commands.once commands'
+    exact ⟨rfl, rfl⟩) one two
 
-/-- **What a pause frame does to its host.** The run fixes the packet with its header (`sent`). -/
-def pauseReplies (sent : Sent) : Replies (Role Kept)
-  | .switch, _, _, _, _ => False
-  | .host, input, a, plan, timer =>
-    ∃ packet header link change sets busy ready wake left after timers,
-      Brings sent a packet ∧ packet.kind = .Pfc header ∧
-      input.privateState.rest.state.pfc = some link ∧ link.is_pfc = ok true ∧
-      Commands a header link.paused_by_controller change sets ∧
-      busy.map UScalar.val = input.committedService.head? ∧
-      Resumed a input.privateState.rest.net header.priority.val change input.serviceQueue input.privateState.waiting
-        busy input.privateState.wake link.pause_parked (lentSenders input.privateState.rest.state.generators)
-        input.privateState.rest.state.roce_selective ready wake left after timers ∧
-      plan = { rest := { input.privateState.rest with state := { input.privateState.rest.state with
-                  generators := keptSenders after,
-                  pfc := some { link with paused_by_controller := sets, pause_parked := left } } }
-               wake := wake, waiting := input.privateState.waiting
-               join := ⟨false, [], [], [], input.serviceQueue⟩
-               ops := restartOps a.target a.key.time_ns ready timers } ∧
-      timer = none
+theorem pause_fair : pauseControls.Fair where
+  keeps := by
+    rintro packet a egress ⟨sets0, waiting, extra, next⟩ link' asks ⟨header, change, sets, _, _, _, rfl, _⟩
+    exact ⟨rfl, fun _ => rfl, by rcases extra with _ | (_ | _ | _) <;> rfl⟩
+  bare := by
+    rintro packet a egress ⟨sets0, waiting, extra, next⟩ link' asks ⟨header, change, sets, kind, pfc, commands, rfl, rfl⟩
+    rcases extra with _ | (_ | _ | _) <;>
+      exact ⟨_, _, rfl, rfl, header, change, sets, kind, pfc, commands, rfl, rfl⟩
+  plain := by
+    rintro packet a egress link link' asks ⟨header, change, sets, kind, _⟩
+    rw [kind]; simp [kindOf]
 
 /-! ## The shipped dispatch -/
 
@@ -102,268 +86,87 @@ theorem pause_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescript
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, frame] at run
     exact run
 
-/-! ## The port's decision -/
-
-/-- **`Port::receive_host` and `HostStep::store` on the shipped code**, from the success of the
-    receipt. -/
-theorem ported {x : Rust} (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets) {a : Raw} {header : image.PfcHeader}
-    {link : image.HostPfcState} {busy : Option event.PayloadId} {pending : Bool} {cursor : U64} {q : Contents}
-    {left right : Slice event.PayloadId} {class' : alloc.collections.btree.set.BTreeSet Usize alloc.alloc.Global}
-    {positions : alloc.vec.Vec Usize} {gens after : stage_index.ProbedTable image.FlowGeneratorState}
-    {pairs : Option roce_selective.HostSelectiveRoceState} {blank out : Children} {step : scalar.pfc.resume.HostStep}
-    {receipt : scalar.pfc.reception.Receipt} {sets : Paused} {parked : Parks} {wake : Bool} {last : U64}
-    (cut : alloc.collections.vec_deque.VecDeque.as_slices q = ok (left, right))
-    (here : link.pause_parked.val[header.priority.val]? = some class')
-    (members : scalar.pfc.resume.members class' = ok positions)
-    (run : scalar.pfc.reception.host setOps
-      scalar.host.TransitionState.receive_pause.closure.Insts.CoreOpsFunctionFnTuplePayloadIdResultUsizeExecutionError
-      scalar.host.TransitionState.receive_pause.closure_1.Insts.CoreOpsFunctionFnMutTupleOptionUsize
-      scalar.host.TransitionState.receive_pause.closure_2.Insts.CoreOpsFunctionFnTupleFlowIdResultU8ExecutionError
-      a header x.image.stop_time_ns link.paused_by_controller busy pending cursor (left, right) (x.image, x.packets)
-      gens pairs (positions, 0#usize) x.image blank = ok (step, after, out))
-    (store : scalar.pfc.reception.HostStep.store setOps
-      alloc.collections.btree.set.BTreeSetUsizeGlobal.Insts.Days_executorScalarPfcReceptionParked step
-      link.paused_by_controller link.pause_parked pending cursor = ok (receipt, sets, parked, wake, last))
-    (fine : receipt.result = .Ok ()) :
-    receipt.terminal = a.payload ∧ ∃ change ready timers, Commands a header link.paused_by_controller change sets ∧
-      Resumed a x.image header.priority.val change (q.contents.map UScalar.val) (seenOf x q.contents) busy pending
-        link.pause_parked gens pairs ready wake parked after timers ∧
-      ∃ rows, Batch a cursor blank rows last out ∧
-        rows.map Recorded.wire = emits a cursor.val (restartOps a.target a.key.time_ns ready timers) ∧
-        ∀ row ∈ rows, Resumes a timers row := by
-  unfold scalar.pfc.reception.host at run
-  simp only [lift, bind_ok] at run
-  obtain ⟨port, snap, run⟩ := bound run
-  unfold scalar.pfc.reception.snapshot at snap
-  obtain ⟨old, slot, snap⟩ := bound snap
-  obtain ⟨row, list, snap⟩ := bound snap
-  obtain ⟨bits, mask, snap⟩ := bound snap
-  cases same snap
-  have small : (core.convert.num.FromUsizeU8.from header.priority).val = header.priority.val := by simp
-  have old' : link.paused_by_controller.val[header.priority.val]? = some old := by
-    rw [Array.index_usize, Array.getElem?_Usize_eq, small] at slot
-    cases h : link.paused_by_controller.val[header.priority.val]? <;> simp [h] at slot; rw [slot]
-  unfold scalar.pfc.resume.Port.receive_host at run
-  try dsimp only [uncurry] at run
-  obtain ⟨change, apply, run⟩ := bound run
-  have priority : change.record.priority = header.priority := by
-    unfold scalar.pfc.apply at apply
-    obtain ⟨_, _, apply⟩ := bound apply
-    obtain ⟨_, _, apply⟩ := bound apply
-    obtain ⟨_, _, apply⟩ := bound apply
-    obtain ⟨_, _, apply⟩ := bound apply
-    obtain ⟨_, _, apply⟩ := bound apply
-    obtain ⟨⟨_, _⟩, _, apply⟩ := bound apply
-    try simp only [uncurry] at apply
-    split at apply <;> cases same apply <;> rfl
-  -- The write-back of the controller set.
-  have stored : ∀ {record drained records terminal result ready' cursor'},
-      step = ⟨record, terminal, ready', cursor', drained, records, result⟩ → record = change.record →
-      Commands a header link.paused_by_controller change sets ∧ receipt.terminal = terminal ∧
-        receipt.result = result ∧ wake = ready' ∧ last = cursor' ∧
-        if drained then parked.val = link.pause_parked.val.set header.priority.val ⟨[]⟩ else parked = link.pause_parked := by
-    rintro record drained records terminal result ready' cursor' rfl rfl
-    unfold scalar.pfc.reception.HostStep.store at store
-    simp only [lift, bind_ok, priority] at store
-    obtain ⟨⟨t, put⟩, lend, store1⟩ := bound store
-    clear store
-    try simp only [uncurry] at store1
-    obtain ⟨⟨held, t1⟩, commit, store2⟩ := bound store1
-    clear store1
-    unfold Array.index_mut_usize at lend
-    obtain ⟨t', again, lend⟩ := bound lend
-    cases same lend
-    obtain rfl := same (slot.symm.trans again)
-    have written : (link.paused_by_controller.set (core.convert.num.FromUsizeU8.from header.priority) t1).val =
-        link.paused_by_controller.val.set header.priority.val t1 := by simp [small]
-    try simp only [uncurry] at store2
-    split at store2
-    · rename_i yes
-      obtain ⟨⟨u, put2⟩, lend2, store3⟩ := bound store2
-      clear store2
-      try simp only [uncurry] at store3
-      obtain ⟨u1, clear', store4⟩ := bound store3
-      clear store3
-      cases same clear'
-      unfold Array.index_mut_usize at lend2
-      obtain ⟨_, _, lend2⟩ := bound lend2
-      cases same lend2
-      cases same store4
-      refine ⟨⟨old, row, bits, held, t1, old', list, mask, apply, commit, written⟩, rfl, rfl, rfl, rfl, ?_⟩
-      rw [ite_eq_left yes]; simp [small]
-    · rename_i no
-      cases same store2
-      refine ⟨⟨old, row, bits, held, t1, old', list, mask, apply, commit, written⟩, rfl, rfl, rfl, rfl, ?_⟩
-      rw [ite_eq_right no]
-  cases released : change.released with
-  | false =>
-    rw [released] at run
-    simp only [Bool.false_eq_true, ite_false] at run
-    cases same run
-    obtain ⟨commands, terminal, _, rfl, rfl, keeps⟩ := stored rfl rfl
-    simp only [Bool.false_eq_true, ite_false] at keeps
-    refine ⟨terminal, change, none, [], commands, ?_, [], .nil .., rfl, by simp⟩
-    unfold Resumed
-    rw [ite_eq_right (by simp [released])]
-    exact ⟨rfl, rfl, keeps, rfl, rfl⟩
-  | true =>
-    rw [released] at run
-    simp only [ite_true] at run
-    obtain ⟨r, scan, run⟩ := bound run
-    cases r with
-    | Err e =>
-      cases same run
-      obtain ⟨_, _, bad, _⟩ := stored rfl rfl
-      rw [bad] at fine; cases fine
-    | Ok pair =>
-    obtain ⟨hit, reads⟩ := pair
-    try simp only [uncurry] at run
-    have which := found_clear inv (fun _ => rfl) cut scan
-    obtain ⟨⟨b1, ready⟩, claim, run⟩ := bound run
-    have claim : (ready, b1) = rung busy pending (hit.map (·.2)) := by
-      unfold rung
-      cases busy <;> cases pending <;> cases hit <;>
-        simp [core.option.Option.is_none] at claim <;> obtain ⟨rfl, rfl⟩ := claim <;> rfl
-    obtain ⟨⟨r1, gens1, records, timers⟩, restart, run⟩ := bound run
-    try simp only [uncurry] at run
-    cases r1 with
-    | Err e =>
-      cases same run
-      obtain ⟨_, _, bad, _⟩ := stored rfl rfl
-      rw [bad] at fine; cases fine
-    | Ok _ =>
-    obtain ⟨⟨r2, last1, out1⟩, issue, run⟩ := bound run
-    cases same run
-    obtain ⟨commands, terminal, good, rfl, rfl, keeps⟩ := stored rfl rfl
-    obtain rfl : r2 = .Ok () := good.symm.trans fine
-    simp only [ite_true] at keeps
-    obtain ⟨rows, batch, wires, all⟩ := resumed issue
-    have list' : (alloc.vec.Vec.deref timers).val = timers.val := by simp [alloc.vec.Vec.deref]
-    rw [list'] at wires all
-    refine ⟨terminal, change, ready, timers.val, commands, ?_, rows, batch, wires, all⟩
-    unfold Resumed
-    rw [ite_eq_left released]
-    exact ⟨hit.map (·.2), class', positions, records, timers, by rw [Option.map_map]; exact which, claim, here, members,
-      restart, rfl, keeps⟩
-
 /-! ## The handler -/
 
-/-- **The link without its HPCC records** has the same controller sets and parked sets, and is a
-    PFC link if the link is one. -/
-theorem link_bare {link : image.HostPfcState} (pfc : link.is_pfc = ok true) :
-    ∃ bare, unrecorded (some link) = some bare ∧ bare.is_pfc = ok true ∧
-      bare.paused_by_controller = link.paused_by_controller ∧ bare.pause_parked = link.pause_parked ∧
-      ∀ sets parked, unrecorded (some { link with paused_by_controller := sets, pause_parked := parked }) =
-          some { bare with paused_by_controller := sets, pause_parked := parked } ∧
-        recordsOf (some { link with paused_by_controller := sets, pause_parked := parked }) = recordsOf (some link) := by
-  obtain ⟨sets, parked, extra⟩ := link
-  cases extra with
-  | none => exact ⟨_, rfl, pfc, rfl, rfl, fun _ _ => ⟨rfl, rfl⟩⟩
-  | some extra =>
-    cases extra with
-    | Hpcc h => exact ⟨⟨sets, parked, some (.Hpcc { h with live_int := alloc.vec.Vec.new _ })⟩, rfl, pfc, rfl, rfl,
-        fun _ _ => ⟨rfl, rfl⟩⟩
-    | Credit c => simp [image.HostPfcState.is_pfc] at pfc
-    | CreditHpcc c h => simp [image.HostPfcState.is_pfc] at pfc
-
-/-- **What a successful `host_pfc_remote_arrival` did.** -/
-structure Heard (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (header : image.PfcHeader)
-    (s s' : image.HostState) (link : image.HostPfcState) (change : scalar.pfc.Change) (sets : Paused)
-    (ready : Option event.PayloadId) (wake : Bool) (left : Parks)
-    (after : stage_index.ProbedTable image.FlowGeneratorState) (timers : List (event.PayloadId × U64))
-    (rows : List Recorded) (blank out : Children) : Prop where
-  host : (states x.hosts)[node.state_slot.val]? = some s
-  port : s.pfc = some link
-  pfc : link.is_pfc = ok true
-  commands : Commands a header link.paused_by_controller change sets
-  resumed : Resumed a x.image header.priority.val change (s.queue.contents.map UScalar.val) (seenOf x s.queue.contents)
-    s.in_service s.tx_ready_pending link.pause_parked (lentSenders s.generators) s.roce_selective ready wake left after timers
-  batch : Batch a s.next_origin_seq blank rows s'.next_origin_seq out
-  wires : rows.map Recorded.wire = emits a s.next_origin_seq.val (restartOps a.target a.key.time_ns ready timers)
-  rings : ∀ row ∈ rows, Resumes a timers row
-  row : s' = { s with generators := keptSenders after, tx_ready_pending := wake, next_origin_seq := s'.next_origin_seq
-                      pfc := some { link with paused_by_controller := sets, pause_parked := left } }
-  hosts : states y.hosts = (states x.hosts).set node.state_slot.val s'
-  slots : layout y.hosts = layout x.hosts
-  switches : y.switch_states = x.switch_states ∧ y.switch_queue_bytes = x.switch_queue_bytes ∧
-    y.switch_pfc_orders = x.switch_pfc_orders
-  whole : y.local_node = x.local_node
-  net : y.image = x.image
-  ledger : y.tcp_sent_segments = x.tcp_sent_segments
-  timers' : y.superseded_timers = x.superseded_timers
-  flag : y.has_selective_roce = x.has_selective_roce
-  spray : y.spray = x.spray
-  store : StoreProof.StoreInv StoreProof.payloadOf y.packets
-  ends : StoreSpec.drop (packets x) a.payload.val false = .ok (packets y)
-  /-- The call records nothing. -/
-  silent : Completion.ledger y = Completion.ledger x
-
-theorem pause_heard {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {header : image.PfcHeader}
-    {blank out : Children} (whole : x.local_node = none) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
-    (run : scalar.host.TransitionState.host_pfc_remote_arrival x node a header blank = ok (.Ok (), y, out)) :
-    ∃ s s' link change sets ready wake left after timers rows,
-      Heard x y node a header s s' link change sets ready wake left after timers rows blank out := by
-  unfold scalar.host.TransitionState.host_pfc_remote_arrival at run
-  obtain ⟨⟨r, x1, out1⟩, receive, rest⟩ := bound run
-  clear run
-  cases r with
-  | Err e => simp [uncurry] at rest
-  | Ok receipt =>
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at rest
-  obtain ⟨⟨r2, x2⟩, finish, run⟩ := bound rest
-  clear rest
+/-- `reception::host` on the shipped code is `Commands`. -/
+theorem host_commands {a : Raw} {header : image.PfcHeader} {sets sets' : Paused}
+    {record : mechanism_trace.PfcControlTransitionRecord} {released : Bool}
+    (run : scalar.pfc.reception.host setOps a header sets = ok ((record, released), sets')) :
+    ∃ change, Commands a header sets change sets' ∧ released = change.released := by
+  unfold scalar.pfc.reception.host at run
+  simp only [lift, bind_ok] at run
+  obtain ⟨old, slot, run⟩ := bound run
+  obtain ⟨row, list, run⟩ := bound run
+  obtain ⟨bits, mask, run⟩ := bound run
+  obtain ⟨change, apply, run⟩ := bound run
+  obtain ⟨⟨t, put⟩, lend, run⟩ := bound run
+  simp only [uncurry] at run
+  obtain ⟨⟨held, t1⟩, commit, run⟩ := bound run
   cases same run
-  unfold scalar.host.TransitionState.receive_pause at receive
-  obtain ⟨⟨r, back⟩, lend, rest⟩ := bound receive
-  clear receive
+  have small : (core.convert.num.FromUsizeU8.from header.priority).val = header.priority.val := by simp
+  unfold Array.index_mut_usize at lend
+  obtain ⟨t', again, lend⟩ := bound lend
+  cases same lend
+  obtain rfl := same (slot.symm.trans again)
+  refine ⟨change, ⟨old, row, bits, held, t1, ?_, list, mask, apply, commit, by simp [small]⟩, rfl⟩
+  rw [Array.index_usize, Array.getElem?_Usize_eq, small] at slot
+  cases h : sets.val[header.priority.val]? <;> simp [h] at slot; rw [slot]
+
+/-- **`host_pfc_remote_arrival` on the shipped code.** -/
+theorem pause_heard {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : image.PacketDescriptor}
+    {header : image.PfcHeader} {blank out : Children} (whole : x.local_node = none)
+    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (owner : node.id = a.target) (kind : packet.kind = .Pfc header)
+    (run : scalar.host.TransitionState.host_pfc_remote_arrival x node a header blank = ok (.Ok (), y, out)) :
+    ∃ z s link link' asks, Controlled pauseControls x y z node a packet s link link' asks blank out := by
+  unfold scalar.host.TransitionState.host_pfc_remote_arrival at run
+  obtain ⟨⟨r, back⟩, lend, run⟩ := bound run
   cases r with
-  | Err e => simp [uncurry] at rest
-  | Ok p =>
-  obtain ⟨v, index⟩ := p
-  obtain ⟨s, host, vgens, vpfc, vsel, vlink, vbusy, vwake, vqueue, vpackets, vseq, put⟩ := senders_lent whole lend
-  try simp only [uncurry] at rest
-  cases port : v.pfc with
-  | none => rw [port] at rest; cases same rest
+  | Err e => cases same run
+  | Ok s =>
+  obtain ⟨host, put⟩ := state_lent whole lend
+  simp only [uncurry] at run
+  cases port : s.pfc with
+  | none => rw [port] at run; cases same run
   | some link =>
-  rw [port] at rest
-  try dsimp only at rest
-  obtain ⟨b, pfc, rest1⟩ := bound rest
-  clear rest
-  split at rest1
-  case isFalse => cases same rest1
-  case isTrue yes =>
-  subst yes
-  simp only [lift, bind_ok] at rest1
-  obtain ⟨class', here, rest2⟩ := bound rest1
-  clear rest1
-  obtain ⟨positions, members, rest3⟩ := bound rest2
-  clear rest2
-  obtain ⟨⟨left', right⟩, cut, rest4⟩ := bound rest3
-  clear rest3
-  try simp only [uncurry] at rest4
-  obtain ⟨⟨step, after, out2⟩, take, rest5⟩ := bound rest4
-  clear rest4
-  try simp only [uncurry] at rest5
-  obtain ⟨⟨receipt1, sets, left, wake, last⟩, stores, rest6⟩ := bound rest5
-  clear rest5
-  try simp only [uncurry] at rest6
-  obtain ⟨hs, eq, slots, own⟩ := put after wake last (some { link with paused_by_controller := sets, pause_parked := left })
-  cases same rest6
-  have here' : link.pause_parked.val[header.priority.val]? = some class' := by
-    rw [Array.index_usize, Array.getElem?_Usize_eq] at here
-    have small : (core.convert.num.FromUsizeU8.from header.priority).val = header.priority.val := by simp
-    rw [small] at here
-    cases h : link.pause_parked.val[header.priority.val]? <;> simp [h] at here; rw [here]
-  try dsimp only at eq own
-  rw [eq] at finish
-  obtain ⟨good, trace, ps, rfl, store1, ends⟩ := finished (x := { x with hosts := hs }) store finish
-  rw [vpackets] at take
-  obtain ⟨terminal, change, ready, timers, commands, resumed, rows, batch, wires, rings⟩ :=
-    ported store cut here' members take stores good
-  rw [terminal] at ends
-  refine ⟨s, _, link, change, sets, ready, wake, left, after, timers, rows, host, vpfc.symm.trans port, pfc, commands,
-    ?_, vseq ▸ batch, vseq ▸ wires, rings, rfl, own, slots, ⟨rfl, rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl, rfl, store1, ends, rfl⟩
-  rw [← vqueue, ← vgens, ← vsel, ← vbusy, ← vwake]; exact resumed
+  rw [port] at run
+  dsimp only at run
+  obtain ⟨b, pfc, run⟩ := bound run
+  cases b with
+  | false => cases same run
+  | true =>
+  simp only [ite_true] at run
+  obtain ⟨⟨⟨record, released⟩, sets⟩, receive, run⟩ := bound run
+  obtain ⟨change, commands, rfl⟩ := host_commands receive
+  simp only [uncurry] at run
+  obtain ⟨hs, eq, slots, own⟩ := put { s with pfc := some { link with paused_by_controller := sets } }
+  rw [eq] at run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨trace, _, run⟩ := bound run
+  obtain ⟨⟨r, z⟩, mark, run⟩ := bound run
+  cases r with
+  | Err e => simp at run
+  | Ok _ =>
+  have mark' : scalar.TransitionState.mark_terminal_mode false ({ x with hosts := hs, mechanism_transitions := trace } : Rust)
+      a.payload = ok (.Ok (), z) := by
+    simp [scalar.TransitionState.mark_terminal_mode, mark, uncurry]
+  obtain ⟨⟨ps, rfl⟩, store', ends⟩ := SourceTick.retired (x := { x with hosts := hs, mechanism_transitions := trace }) store mark'
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
+  have slotted : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
+  refine ⟨_, s, link, _, change.released, port, ⟨header, change, sets, kind, pfc, commands, rfl, rfl⟩,
+    ⟨by rw [slotted]; exact host, by rw [slotted]; exact own, slots, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+      ⟨rfl, rfl, congrArg Prod.snd slots⟩, rfl⟩, store', ends, ?_⟩
+  cases yes : change.released with
+  | false =>
+    simp only [yes, Bool.false_eq_true, ite_false] at run ⊢
+    cases same run; exact ⟨rfl, rfl⟩
+  | true =>
+    simp only [yes, ite_true] at run ⊢
+    obtain ⟨⟨r, w, out1⟩, ask, run⟩ := bound run
+    cases r with
+    | Err e => simp at run
+    | Ok _ =>
+    simp only [bind_ok, uncurry] at run
+    cases same run; exact ask
 
 /-! ## The case -/
 
@@ -371,8 +174,8 @@ theorem pause_heard {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {header
 def Pauses (x : Rust) (_ : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
   ∃ e header, packets x a.payload.val = some e ∧ e.descriptor.kind = .Pfc header
 
-/-- **A pause or resume frame at a host** is the step `pauseReplies`, on the shipped
-    `host_remote_arrival`, in every run. `replies` is the step of the whole arm. -/
+/-- **A pause frame at a host** is the step `pauseReplies`, on the shipped `host_remote_arrival`, in every run. `replies` is the
+    step of the whole arm. -/
 theorem pause_frame {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type}
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
     {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
@@ -380,80 +183,17 @@ theorem pause_frame {image : SimulationImage (family (Role Kept))} {HPCC SPRAY :
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
     (listed : Listed image fix.identity)
-    (includes : ∀ {input a plan timer}, pauseReplies fix.content .host input a plan timer →
-      replies .host input a plan timer)
-    (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival
-      (Answers image replies) reached)
-    (given : Fits image net reached) (tokens : Tokens image net)
+    (includes : ∀ {input a plan timer}, pauseReplies fix.content .host input a plan timer → replies .host input a plan timer)
+    (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival (Answers image replies) reached)
+    (given : Fits image net reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival Pauses := by
-  intro x shown before n h a old children slot this case sync wf live mem owner role _ _ ran
-  subst this
-  have call := arrives role
-  have there := sync.valid.2.2.2.2.2.2.2.2.2
-  have real := sync.valid.2.2.1
-  have ran' := ran
+  refine control_arrival owned ids distinct listed includes run given pause_fair (fun real is own ran => ?_) buf held rest'
   obtain ⟨blank, empty, ran⟩ := routes ran
-  obtain ⟨e, header, stored', frame⟩ := case
-  obtain ⟨s, s', link, change, sets, ready, wake, left, after, timers, rows, F⟩ :=
-    pause_heard real.whole real.store (pause_routed real.store stored' frame ran)
-  have still := run.still there
-  have counted := at_host still.counted F.host
-  have R : Restarts s.roce_selective s.generators.val s'.generators.val timers := by
-    rw [F.row]
-    have step := F.resumed
-    unfold Resumed at step
-    split at step
-    · obtain ⟨_, _, _, _, _, _, _, _, _, restarts, rfl, _⟩ := step
-      exact restarted_all restarts counted
-    · obtain ⟨_, _, _, rfl, rfl⟩ := step
-      exact .none counted
-  obtain ⟨bare, port, pfc, paused, parked, link'⟩ := link_bare F.pfc
-  have records' : recordsOf s'.pfc = recordsOf s.pfc := by rw [F.row, F.port]; exact (link' sets left).2
-  have count : s'.next_origin_seq.val = s.next_origin_seq.val + (restartOps a.target a.key.time_ns ready timers).length := by
-    have := congrArg List.length F.wires
-    simp only [List.length_map, emits, List.length_mapIdx] at this
-    rw [(batch_result F.batch).2.1, this]
-  have rest := rest_of (sentBits := sentBits) (indices := indices x.hosts) (ledger := x.tcp_sent_segments)
-    (net := x.image) (slot := n.state_slot.val) (s := s) (s' := s') (by rw [F.row]) records' R.flows
-  have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
-    run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored']; rfl)
-  have other : (image.packetIdentity a.payload.val).kind ≠ .feedback := by
-    rw [listed.packet identity]; simp [factsOf, frame, kindOf]
-  refine answering (SPRAY := SPRAY) (mark := none) (reply := none) (echoes := false) (later := [])
-    (ops := restartOps a.target a.key.time_ns ready timers) (rows := rows) (req := none) (timer := none)
-    owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran'
-    (s := s) (s' := s') ⟨F.host, F.hosts, F.slots, F.switches, F.whole.trans real.whole, F.net, F.ledger, F.flag, F.store,
-      ⟨_, F.ends, by simp, rfl⟩, by rw [F.row]; rfl,
-      (KeepsPaths.of F.net F.spray).weaken fun _ => False.elim, by rw [F.row], by rw [F.row], by rw [F.row],
-      by rw [F.row]; exact count⟩ empty F.batch F.wires ?_
-    (R.renewed (by rw [F.row]) (by rw [F.row]; rfl) (by rw [F.row])) trivial (by rw [F.timers']; simp)
-    (fun silent _ => data_effect other silent) (by simp) (by simp) (by simp)
-    (fun m _ p => .inl (held_host F.host F.hosts F.switches.1 fun _ _ => by rw [records'])) ?_
-    (ends := none) (logged := ⟨e, stored', .silent F.silent⟩) (now := restartOps_due)
-  · intro row inside
-    obtain ⟨target, plain, kind'⟩ := F.rings row inside
-    refine ⟨target, plain, kind'.imp id fun ⟨timer, t, mem', payload⟩ => .inl ⟨timer, .inl ?_⟩⟩
-    obtain ⟨g, sender, token⟩ := R.tokens t mem'
-    exact payload ▸ tokens.here still (List.mem_of_getElem? F.host) sender token
-  · intro R' N l new
-    refine includes ⟨e.descriptor, header, bare, change, sets, s.in_service, ready, wake, left,
-      after, timers, (brought run there live.1 call stored').1, frame, ?_, pfc, paused ▸ F.commands, ?_, ?_, ?_, rfl⟩
-    · change unrecorded s.pfc = _; rw [F.port]; exact port
-    · change _ = (s.in_service.map UScalar.val).toList.head?
-      cases s.in_service <;> rfl
-    · rw [parked]
-      change Resumed a _ _ _ _ ((s.queue.contents.map UScalar.val).map _) _ _ _ _ _ _ _ _ _ _
-      rw [List.map_map]; exact F.resumed
-    · have state : erase s' = { erase s with
-          generators := keptSenders after
-          pfc := some { bare with paused_by_controller := sets, pause_parked := left } } := by
-        rw [F.row]; simp only [erase]; rw [(link' sets left).1]
-      have woke : N.wake = wake := by simp only [N, row]; rw [F.row]
-      rw [woke]
-      simp only [N, rest, state]
-      rfl
+  obtain ⟨e, header, stored, kind⟩ := is
+  obtain ⟨z, s, link, link', asks, C⟩ := pause_heard real.whole real.store own kind (pause_routed real.store stored kind ran)
+  exact ⟨blank, e, z, s, link, link', asks, empty, stored, C⟩
 
 end DispatchProof.HostArm

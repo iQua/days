@@ -11,28 +11,6 @@ The Swift arms of a host ask three things of a run.
   (`Passed.swift_tokens`, `Passed.drain_tokens`).
 * Each timer packet is loaded, and is one of RoCE or Swift (`Launch.swift_loaded`). -/
 
-namespace DispatchProof.HostArm
-
-open Aeneas Aeneas.Std Result RustTime
-open Model Completion SwitchArm
-
-/-- **The delay tables are right in each state of the run.** -/
-theorem Still.scaled {net : image.SimulationImage} {x : Rust} (still : Still net x) : Scaled x := by
-  intro slot p s g q t host at' kind read
-  obtain ⟨h, first, gens, _⟩ := still.host_at host
-  have here := congrArg (·[p.val]?) gens
-  simp only [List.getElem?_map, at', Option.map_some] at here
-  obtain ⟨g0, there, eq⟩ := Option.map_eq_some_iff.mp here
-  have eq := congrArg Prod.snd eq.symm
-  cases kind0 : g0.kind with
-  | Swift q0 =>
-    simp only [fixedOf, kind, kind0, Transport.swift.injEq] at eq
-    obtain ⟨_, _, _, one, two, three⟩ := eq
-    simpa only [scaleOf, one, two, three] using still.lists.scales first there kind0 read
-  | _ => simp [fixedOf, kind, kind0] at eq
-
-end DispatchProof.HostArm
-
 namespace DispatchProof.Start
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live

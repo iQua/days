@@ -472,10 +472,10 @@ private theorem swift_windows {q : image.SwiftGenerator} {table : swift.SwiftSca
   unwind
   all_goals rfl
 
-private theorem swift_frontier {q : image.SwiftGenerator} {bytes ack now : U64}
+private theorem swift_frontier {q : image.SwiftGenerator} {ack now : U64}
     {kind : swift.SwiftFeedbackKind} {sample : swift.SwiftFeedbackSample} (whole : (swift q).Whole)
     (edge : (swift q).edge ack.val) :
-    Holds (swift.apply_feedback_frontier q bytes kind ack sample now) fun res => Keeps (swift q) (swift res.2) := by
+    Holds (swift.apply_feedback_frontier q kind ack sample now) fun res => Keeps (swift q) (swift res.2) := by
   unfold swift.apply_feedback_frontier
   refine Holds.bind fun _ _ => Holds.pair (Holds.pair (Holds.bind fun _ _ => ?_))
   refine step (Q := fun una => (swift q).edge una.val) (by unwind; exacts [edge, whole.una]) fun una here => ?_
@@ -549,7 +549,7 @@ theorem swift_feedback {node : event.NodeId} {parent : event.Event} {packet : im
 theorem swift_timeout {node : event.NodeId} {parent : event.Event} {flow : event.FlowId} {stop : U64}
     {g : image.FlowGeneratorState} {q : image.SwiftGenerator} (whole : (swift q).Whole) :
     Holds (scalar.swift.timeout node parent flow stop g q) fun res => Keeps (swift q) (swift res.2.2) := by
-  have all : Holds (swift.on_timeout q g.bytes_emitted parent.key.time_ns) fun res => Keeps (swift q) (swift res.2) := by
+  have all : Holds (swift.on_timeout q parent.key.time_ns) fun res => Keeps (swift q) (swift res.2) := by
     unfold swift.on_timeout
     unwind
     all_goals first

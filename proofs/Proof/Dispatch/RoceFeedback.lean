@@ -139,7 +139,8 @@ theorem roce_parts {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator
 private theorem acknowledge_rearms {g : image.FlowGeneratorState} {r : image.RoceGenerator}
     {packet : image.PacketDescriptor} {ack now : U64} {nack : Bool} :
     Sizes.Holds (scalar.qp.acknowledge g r packet ack nack now) fun v => ∀ old new, v.1 = .Ok (old, new) →
-      Clock g.bytes_emitted now r.rto_ns r.snd_una r.rto_deadline_ns v.2.2.snd_una v.2.2.rto_deadline_ns old new := by
+      Clock now r.rto_ns (r.snd_una < g.bytes_emitted) (v.2.2.snd_una < g.bytes_emitted) r.rto_deadline_ns v.2.2.rto_deadline_ns
+        old new := by
   unfold scalar.qp.acknowledge
   repeat' first
     | refine Sizes.Holds.back fun _ => ?_
@@ -150,7 +151,7 @@ private theorem acknowledge_rearms {g : image.FlowGeneratorState} {r : image.Roc
   all_goals intro old' new' eq
   all_goals first
     | (cases eq; done)
-    | (cases eq; exact .inl ⟨rfl, rfl, rfl, rfl⟩)
+    | (cases eq; exact .inl ⟨rfl, rfl, .rfl, rfl⟩)
     | cases eq
   all_goals first
     | (have off : r.rto_ns = 0#u64 := by_contra fun some' => ‹¬(r.rto_ns != 0#u64) = true› (bne_iff_ne.mpr some')
@@ -212,7 +213,7 @@ theorem roce_spared {net : image.SimulationImage} {packet : image.PacketDescript
       counted := Edges.roce_counted (tally.keeps keeps ⟨by rw [bytes, keeps.total]; exact within,
         fun idle => by rw [keeps.total]; exact just idle⟩) kind1 (flow ▸ absent)
       swap := fun seq => by
-        have rule := clock.swap (seq := seq) (token := r.pacing_timer_payload) (tick := timers.tick_ns) grows
+        have rule := clock.swap (seq := seq) (token := r.pacing_timer_payload) (tick := timers.tick_ns) grows.trans_lt
         unfold armedOf
         dsimp only
         rw [kind, kind1]
@@ -435,7 +436,7 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival Feedback := by
   refine pair_feedback (hears := roceHears) owned ids distinct includes once listed armed run given begin' sized ?_
     roce_spared buf held rest'
-  intro x y before n a old children there real case own ran
+  intro x y before n a old children there real case own _ ran
   obtain ⟨blank, empty, ran⟩ := routes ran
   obtain ⟨e, header, nack, stored, said⟩ := case
   have still := run.still there

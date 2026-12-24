@@ -64,7 +64,7 @@ theorem Recovers.expires (old : Recovers HPCC net active gens sel pfc) (at' : ge
   subst own
   have look := recordFor_some found
   obtain ⟨r', s', cls, class', spec, stored, kind', live, named⟩ :=
-    (old.live _ g r s at' kind look).expires kind (anyQp_live (.inr (.inl step)) rfl counted) found step
+    (old.live _ g r s at' kind look).expires kind (selectiveQp_live step rfl counted) found step
   obtain ⟨mine, others, receivers⟩ := written_back found named
   obtain ⟨_, _, _, reacted, _, _, moves⟩ := spec.2 0
   refine old.one at' single (fun f other => by rw [stored]; exact others f other) (stored ▸ receivers old.receivers)

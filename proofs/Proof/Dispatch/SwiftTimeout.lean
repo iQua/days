@@ -13,17 +13,18 @@ open Model Completion SwitchArm Alarm
 variable {sentBits : SentBits}
 
 /-- The timer of the pair is armed for this event. -/
-def SwiftDue (q : image.SwiftGenerator) (g : image.FlowGeneratorState) (a : Raw) : Prop :=
-  swift.live_timeout q g.bytes_emitted a.key.time_ns = ok true ∧ q.pacing_timer_payload = a.payload
+def SwiftDue (q : image.SwiftGenerator) (a : Raw) : Prop :=
+  swift.live_timeout q a.key.time_ns = ok true ∧ q.pacing_timer_payload = a.payload
 
-/-- **Swift's timeout of one pair.** The window falls, and the pacer waits again for the time since the last frame. -/
+/-- **Swift's timeout of one pair.** The window falls, and the pair sends again from the first byte without an
+    acknowledgment. Nothing is on its way then, so the next frame starts the timer again, not the timeout. -/
 def swiftQp : Qp := fun net flow sel _ g a out =>
   ∃ q, g.kind = .Swift q ∧
     match out with
-    | none => ¬SwiftDue q g a
-    | some new => SwiftDue q g a ∧ ∃ deadline q1,
-        scalar.swift.timeout a.target a flow net.stop_time_ns g q = ok (.Ok (deadline, new.tick), new.generator, q1) ∧
-        new.selective = sel ∧ new.deadline = some deadline
+    | none => ¬SwiftDue q a
+    | some new => SwiftDue q a ∧ ∃ q1,
+        scalar.swift.timeout a.target a flow net.stop_time_ns g q = ok (.Ok new.tick, new.generator, q1) ∧
+        new.selective = sel ∧ new.deadline = none
 
 theorem swiftQp_unique {net : image.SimulationImage} {flow : event.FlowId} {sel : Option roce_selective.HostSelectiveRoceState}
     {position : Usize} {g : image.FlowGeneratorState} {a : Raw}
@@ -41,11 +42,11 @@ theorem swiftQp_unique {net : image.SimulationImage} {flow : event.FlowId} {sel 
   cases out' with
   | none => exact absurd left.1 right
   | some new' =>
-  obtain ⟨_, deadline, q1, late, sl, dl⟩ := left
-  obtain ⟨_, deadline', q1', late', sl', dl'⟩ := right
+  obtain ⟨_, q1, late, sl, dl⟩ := left
+  obtain ⟨_, q1', late', sl', dl'⟩ := right
   have e3 := same (late.symm.trans late')
   simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at e3
-  obtain ⟨⟨rfl, tick⟩, generator, _⟩ := e3
+  obtain ⟨tick, generator, _⟩ := e3
   cases new; cases new'
   simp_all
 
@@ -67,8 +68,8 @@ theorem swift_settled_flow {g g' : image.FlowGeneratorState} {q q' : image.Swift
   cases same run; rfl
 
 private theorem late_flow {node : event.NodeId} {a : Raw} {g g' : image.FlowGeneratorState} {q q' : image.SwiftGenerator}
-    {flow : event.FlowId} {stop deadline : U64} {tick : Option U64}
-    (run : scalar.swift.timeout node a flow stop g q = ok (.Ok (deadline, tick), g', q')) : g'.flow = g.flow := by
+    {flow : event.FlowId} {stop : U64} {tick : Option U64}
+    (run : scalar.swift.timeout node a flow stop g q = ok (.Ok tick, g', q')) : g'.flow = g.flow := by
   unfold scalar.swift.timeout at run
   obtain ⟨⟨r, q1⟩, _, run⟩ := bound run
   dsimp only [uncurry] at run
@@ -76,14 +77,7 @@ private theorem late_flow {node : event.NodeId} {a : Raw} {g g' : image.FlowGene
   | Err e =>
     obtain ⟨_, _, run⟩ := bound run
     cases same run
-  | Ok d =>
-  obtain ⟨⟨r1, g1, s1⟩, settle, run⟩ := bound run
-  cases r1 with
-  | Err e => simp at run
-  | Ok t =>
-    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
-    cases same run
-    exact swift_settled_flow settle
+  | Ok _ => exact swift_settled_flow run
 
 /-- **`host_swift_timeout` on the shipped code.** -/
 theorem swift_rung {flowOf : Raw → Nat} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
@@ -126,7 +120,7 @@ theorem swift_rung {flowOf : Raw → Nat} {x y : Rust} {node : image.NodeDescrip
   cases kind : g.kind <;> simp only [kind] at expire
   case Swift q =>
     obtain ⟨live, due, expire⟩ := bound expire
-    have quiet : ¬SwiftDue q g a → armed = false → x1 = back (.Ok (some (position, SourceTick.view s g x.packets))) →
+    have quiet : ¬SwiftDue q a → armed = false → x1 = back (.Ok (some (position, SourceTick.view s g x.packets))) →
         out1 = blank → Does sentBits flowOf swiftQp x y node a blank out := by
       intro stale off at' empty
       rw [off, ite_eq_right Bool.false_ne_true] at run
@@ -161,8 +155,7 @@ theorem swift_rung {flowOf : Raw → Nat} {x y : Rust} {node : image.NodeDescrip
         obtain ⟨⟨r2, g1, q1⟩, ran, expire⟩ := bound expire
         cases r2 with
         | Err e => simp at expire
-        | Ok new =>
-        obtain ⟨deadline, tick⟩ := new
+        | Ok tick =>
         simp only [bind_ok, uncurry] at expire
         obtain ⟨record1, _, expire⟩ := bound expire
         obtain ⟨⟨r3, pfc⟩, seat, expire⟩ := bound expire
@@ -187,8 +180,8 @@ theorem swift_rung {flowOf : Raw → Nat} {x y : Rust} {node : image.NodeDescrip
           | some row =>
             obtain ⟨v, _, publish⟩ := bound publish
             cases same publish; exact ⟨v, rfl⟩
-        exact L.does (new := ⟨g1, s.roce_selective, tick, some deadline⟩) real still owner (known e stored)
-          ⟨q, kind, ⟨due, names⟩, deadline, q1, by rw [← owner]; exact ran, rfl, rfl⟩ prio was (late_flow ran) seat sent ask
+        exact L.does (new := ⟨g1, s.roce_selective, tick, none⟩) real still owner (known e stored)
+          ⟨q, kind, ⟨due, names⟩, q1, by rw [← owner]; exact ran, rfl, rfl⟩ prio was (late_flow ran) seat sent ask
   all_goals cases same expire
 
 end DispatchProof.HostArm

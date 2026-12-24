@@ -1,14 +1,11 @@
 import Proof.Dispatch.PauseArrival
-import Proof.Dispatch.CreditLaws
 import Proof.Dispatch.HostChoice
 import Proof.Pfc.PortStateControllers
 
 /-! # What the scheduling theorems and the specification take from a pause frame
 
-`pause_once` says that the state and the event fix the step. `command_spec` and `ring_spec` say
-that the controller sets, the release of the class and the wake-up are those of the PFC
-specification, in every run. `resume_spec` says how the parked pairs start again, for a class of
-Go-back-N pairs. -/
+`command_spec` says that the controller sets and the release of the class are those of the PFC specification, in every run.
+`clear_spec` says the same of the test whether a queued packet may go. -/
 
 namespace DispatchProof.HostArm
 
@@ -18,52 +15,6 @@ open PfcControl.Reception (Holds)
 
 attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-
-/-- What a frame does besides the controller sets is fixed. -/
-theorem Resumed.once {a : Raw} {net : image.SimulationImage} {p : Nat} {change : scalar.pfc.Change}
-    {queue : List Nat} {seen : List Seen} {busy : Option event.PayloadId} {pending : Bool} {parked : Parks}
-    {gens : stage_index.ProbedTable image.FlowGeneratorState} {pairs : Option roce_selective.HostSelectiveRoceState}
-    {ready ready' : Option event.PayloadId} {wake wake' : Bool} {left left' : Parks}
-    {after after' : stage_index.ProbedTable image.FlowGeneratorState} {timers timers' : List (event.PayloadId × U64)}
-    (one : Resumed a net p change queue seen busy pending parked gens pairs ready wake left after timers)
-    (two : Resumed a net p change queue seen busy pending parked gens pairs ready' wake' left' after' timers') :
-    ready = ready' ∧ wake = wake' ∧ left = left' ∧ after = after' ∧ timers = timers' := by
-  unfold Resumed at one two
-  split at one
-  · rename_i yes
-    rw [ite_eq_left yes] at two
-    obtain ⟨c, s, ps, rs, ts, first, claim, here, members, restarts, rfl, is⟩ := one
-    obtain ⟨c', s', ps', rs', ts', first', claim', here', members', restarts', rfl, is'⟩ := two
-    obtain rfl := ids_once (first.trans first'.symm)
-    obtain ⟨rfl, rfl⟩ : ready = ready' ∧ wake = wake' := by simpa using claim.trans claim'.symm
-    obtain rfl := Option.some.inj (here.symm.trans here')
-    obtain rfl : ps = ps' := by simpa using members.symm.trans members'
-    obtain ⟨rfl, -, rfl⟩ : after = after' ∧ rs = rs' ∧ ts = ts' := by simpa using restarts.symm.trans restarts'
-    exact ⟨rfl, rfl, (Array.eq_iff ..).mpr (is.trans is'.symm), rfl, rfl⟩
-  · rename_i no
-    rw [ite_eq_right no] at two
-    obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := one
-    obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := two
-    exact ⟨rfl, rfl, rfl, rfl, rfl⟩
-
-/-- **The state and the event fix the step of a pause frame.** -/
-theorem pause_once {sent : Sent}
-    {k input a plan plan' timer timer'} (one : pauseReplies sent k input a plan timer)
-    (two : pauseReplies sent k input a plan' timer') : plan = plan' ∧ timer = timer' := by
-  cases k with
-  | switch => exact one.elim
-  | host =>
-  obtain ⟨p, header, link, change, sets, busy, ready, wake, left, after, timers,
-    came, kind, port, _, commands, serving, resumed, rfl, rfl⟩ := one
-  obtain ⟨p', header', link', change', sets', busy', ready', wake', left', after', timers',
-    came', kind', port', _, commands', serving', resumed', rfl, rfl⟩ := two
-  obtain rfl := came.once came'
-  obtain rfl : header = header' := by simpa using kind.symm.trans kind'
-  obtain rfl := Option.some.inj (port.symm.trans port')
-  obtain ⟨rfl, rfl⟩ := commands.once commands'
-  obtain rfl := ids_once (serving.trans serving'.symm)
-  obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := resumed.once resumed'
-  exact ⟨rfl, rfl⟩
 
 /-! ## The controller sets -/
 
@@ -238,25 +189,25 @@ theorem mask_exists (sets : Paused) : ∃ m : LeanGuard.Days.Semantics.Pfc.Pause
       · rw [Std.HashMap.getD_insert]; simp [show n ≠ i by omega, outside i (by omega)]
   exact fill 8 (Nat.le_refl _)
 
-/-! ## The wake-up -/
+/-! ## The queued packets -/
 
 /-- The class of a queued packet. A packet without a flow has no class, so nothing pauses it. -/
-def classOf (net : image.SimulationImage) (packet : Seen) : Nat :=
+def seenClass (net : image.SimulationImage) (packet : Seen) : Nat :=
   ((packet.bind fun p => (flowAt net p.2.flow).map fun f => PfcControl.Admission.packetClass f p.2.kind)).getD 8
 
 /-- The queue as the PFC specification reads it. -/
-def waitingOf (net : image.SimulationImage) (queue : List Nat) (seen : List Seen) : List PfcControl.Waiting :=
-  (queue.zip seen).map fun q => ⟨q.1, classOf net q.2⟩
+def queuedAs (net : image.SimulationImage) (queue : List Nat) (seen : List Seen) : List PfcControl.Waiting :=
+  (queue.zip seen).map fun q => ⟨q.1, seenClass net q.2⟩
 
 theorem clear_spec {net : image.SimulationImage} {bits : Array Bool 8#usize} {m : LeanGuard.Days.Semantics.Pfc.PauseMask}
     (gates : PfcControl.Switch.Mask bits m) (outside : ∀ i, 8 ≤ i → m.getD i [] = []) (packet : Seen) :
-    clear net bits packet = LeanGuard.Days.Semantics.Pfc.eligible m (classOf net packet) := by
+    clear net bits packet = LeanGuard.Days.Semantics.Pfc.eligible m (seenClass net packet) := by
   have none' : LeanGuard.Days.Semantics.Pfc.eligible m 8 = true := by
     simp [LeanGuard.Days.Semantics.Pfc.eligible, outside 8 (Nat.le_refl _)]
   cases packet with
-  | none => simp [clear, classOf, none']
+  | none => simp [clear, seenClass, none']
   | some p =>
-    simp only [clear, classOf, Option.all_some, Option.bind_some]
+    simp only [clear, seenClass, Option.all_some, Option.bind_some]
     cases flowAt net p.2.flow with
     | none => simp [none']
     | some f =>
@@ -266,99 +217,5 @@ theorem clear_spec {net : image.SimulationImage} {bits : Array Bool 8#usize} {m 
       · have past : bits.val.length ≤ PfcControl.Admission.packetClass f p.2.kind := by simpa using small
         rw [List.getElem?_eq_none past]
         simp [LeanGuard.Days.Semantics.Pfc.eligible, outside _ (Nat.not_lt.mp small)]
-
-/-- **The wake-up is the one of the PFC specification**: the ready event names the packet that
-    the specification chooses, and the ready bit is the specification's. -/
-theorem ring_spec {a : Raw} {net : image.SimulationImage} {n : Nat} {change : scalar.pfc.Change}
-    {queue : List Nat} {seen : List Seen} {busy : Option event.PayloadId} {pending : Bool} {parked : Parks}
-    {gens after : stage_index.ProbedTable image.FlowGeneratorState} {pairs : Option roce_selective.HostSelectiveRoceState}
-    {ready : Option event.PayloadId} {wake : Bool} {left : Parks} {timers : List (event.PayloadId × U64)}
-    {p : PfcControl.Port} {f : PfcControl.Frame} {owner : PfcControl.Owner}
-    (step : Resumed a net n change queue seen busy pending parked gens pairs ready wake left after timers)
-    (released : change.released = PfcControl.released p f)
-    (gates : PfcControl.Switch.Mask change.paused (f.maskAfter p.mask))
-    (outside : ∀ i, 8 ≤ i → p.mask.getD i [] = []) (small : f.header.priority < 8)
-    (waiting : p.waiting = waitingOf net queue seen) (serving : p.busy = busy.map UScalar.val) (bit : p.ready = pending) :
-    ready.map UScalar.val = PfcControl.wake p f ∧ wake = (PfcControl.step owner p f).port.ready := by
-  have port : (PfcControl.step owner p f).port.ready = (p.ready || (PfcControl.wake p f).isSome) := rfl
-  rw [port]
-  unfold Resumed at step
-  split at step
-  · rename_i yes
-    obtain ⟨c, _, _, _, _, first, claim, _⟩ := step
-    have outside' : ∀ i, 8 ≤ i → (f.maskAfter p.mask).getD i [] = [] := fun i big =>
-      (PfcControl.step_other_priority .switch p f (by omega)).trans (outside i big)
-    have chosen : (p.waiting.find? fun w => LeanGuard.Days.Semantics.Pfc.eligible (f.maskAfter p.mask) w.priority).map
-        PfcControl.Waiting.payload = c.map UScalar.val := by
-      rw [first, waiting, waitingOf, List.find?_map, Option.map_map, firstClear]
-      have : (fun q : Nat × Seen => clear net change.paused q.2) =
-          (fun w : PfcControl.Waiting => LeanGuard.Days.Semantics.Pfc.eligible (f.maskAfter p.mask) w.priority) ∘
-            (fun q => ⟨q.1, classOf net q.2⟩) := funext fun q => clear_spec gates outside' q.2
-      rw [this]; rfl
-    unfold PfcControl.wake
-    rw [← released, yes, chosen, serving, bit]
-    unfold rung at claim
-    cases busy <;> cases pending <;> cases c <;> simp at claim <;> obtain ⟨rfl, rfl⟩ := claim <;> simp
-  · rename_i no
-    obtain ⟨rfl, rfl, _⟩ := step
-    have silent : PfcControl.wake p f = none := by
-      unfold PfcControl.wake; rw [← released]; simp [no]
-    simp [silent, bit]
-
-/-! ## The restarts -/
-
-private theorem positions_from (it : alloc.collections.btree.set.Iter Usize) (row out : alloc.vec.Vec Usize)
-    (run : scalar.pfc.resume.members_loop it row = ok out) : out.val = row.val ++ it.rest := by
-  obtain ⟨rest⟩ := it
-  induction rest generalizing row with
-  | nil =>
-    rw [scalar.pfc.resume.members_loop.eq_def] at run
-    obtain ⟨_, step, run⟩ := bound run
-    cases same step
-    cases same run; simp
-  | cons x xs ih =>
-    rw [scalar.pfc.resume.members_loop.eq_def] at run
-    obtain ⟨_, step, run⟩ := bound run
-    cases same step
-    obtain ⟨row1, push, run⟩ := bound run
-    rw [ih _ run, DispatchProof.Route.pushed push]; simp
-
-/-- The positions that restart are the parked ones of the class, in the stored order. -/
-theorem positions_all {s : alloc.collections.btree.set.BTreeSet Usize alloc.alloc.Global}
-    {row : alloc.vec.Vec Usize} (run : scalar.pfc.resume.members s = ok row) : row.val = s.entries := by
-  unfold scalar.pfc.resume.members at run
-  obtain ⟨_, _, run⟩ := bound run
-  obtain ⟨_, iter, run⟩ := bound run
-  cases same iter
-  simpa [alloc.vec.Vec.with_capacity] using positions_from _ _ _ run
-
-/-- **How the pairs start again after a release**, for a class of Go-back-N pairs: each pair of
-    `qs`, in this order, takes the resume step of the PFC specification. `view` relates the
-    pairs to the parked senders of the class. If the frame does not release the class, no pair
-    changes (`Resumed`). -/
-theorem resume_spec {a : Raw} {net : image.SimulationImage} {n : Nat} {change : scalar.pfc.Change}
-    {queue : List Nat} {seen : List Seen} {busy : Option event.PayloadId} {pending : Bool} {parked : Parks}
-    {gens after : stage_index.ProbedTable image.FlowGeneratorState}
-    {ready : Option event.PayloadId} {wake : Bool} {left : Parks} {timers : List (event.PayloadId × U64)}
-    {waits : alloc.collections.btree.set.BTreeSet Usize alloc.alloc.Global} {qs : List PfcControl.Host.Pair}
-    (step : Resumed a net n change queue seen busy pending parked gens none ready wake left after timers)
-    (yes : change.released = true) (here : parked.val[n]? = some waits)
-    (which : qs.map (·.position) = waits.entries.map UScalar.val)
-    (view : PfcControl.Host.PairTable
-      scalar.host.TransitionState.receive_pause.closure_2.Insts.CoreOpsFunctionFnTupleFlowIdResultU8ExecutionError net
-      a.key.time_ns.val gens.items qs) (room : 2 * qs.length ≤ Usize.max) :
-    ∃ records timers', timers = timers'.val ∧
-      PfcControl.Host.Batch a gens.items (alloc.vec.Vec.new _) (alloc.vec.Vec.new _)
-        (qs.map fun q => q.resume a.key.time_ns.val net.stop_time_ns.val) (.Ok ()) after.items records timers' := by
-  unfold Resumed at step
-  rw [ite_eq_left yes] at step
-  obtain ⟨_, waits', positions, records, timers', _, _, here', members, run, rfl, _⟩ := step
-  obtain rfl := Option.some.inj (here.symm.trans here')
-  obtain ⟨status, final, out, timers1, ran, batch⟩ := PfcControl.Host.restart_all_refines (parent := a) gens net.stop_time_ns
-    (listed_from (turn := scalar.host.TransitionState.receive_pause.closure_1.Insts.CoreOpsFunctionFnMutTupleOptionUsize)
-      (fun _ => rfl) qs 0#usize (by rw [positions_all members]; simpa using which)) view room
-  obtain ⟨rfl, rfl, rfl, rfl⟩ : core.result.Result.Ok () = status ∧ after = final ∧ records = out ∧ timers' = timers1 := by
-    simpa using run.symm.trans ran
-  exact ⟨records, timers', rfl, batch⟩
 
 end DispatchProof.HostArm

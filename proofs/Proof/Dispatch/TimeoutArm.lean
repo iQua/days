@@ -143,41 +143,21 @@ theorem anyQp_pair {net : image.SimulationImage} {flow : event.FlowId}
 
 /-! ## A sender that is done -/
 
-/-- **A live timeout finds data in flight.** All four shipped tests ask for it, so
-    no sender that is done takes one. -/
-theorem anyQp_live {net : image.SimulationImage} {flow : event.FlowId}
+/-- **A live timeout of a selective pair finds a packet in flight**, so a pair that is done takes none. -/
+theorem selectiveQp_live {net : image.SimulationImage} {flow : event.FlowId}
     {sel : Option roce_selective.HostSelectiveRoceState} {position : Usize} {g : image.FlowGeneratorState}
-    {a : Raw} {new : Renewal} (step : anyQp net flow sel position g a (some new)) (own : g.flow = flow)
+    {a : Raw} {new : Renewal} (step : selectiveQp net flow sel position g a (some new)) (own : g.flow = flow)
     (counted : Counted sel g) : ¬Idle g := by
   intro idle
   subst own
-  have settled : ∀ {sent acked total : Nat}, Counts (Idle g) sent acked total → sent ≤ acked :=
-    fun counts => counts.within.trans (counts.all idle)
   unfold Counted at counted
-  rcases step with ⟨p, r, kind, live, _⟩ | ⟨r, s, back, kind, found, live, _⟩ | ⟨q, kind, live, _⟩ |
-    ⟨q, kind, ⟨live, _⟩, _⟩ <;> rw [kind] at counted <;> dsimp only at counted
-  · obtain ⟨back, absent⟩ : ∃ back, scalar.selective.find_sender_mut sel g.flow = ok (none, back) := by
-      unfold scalar.selective.find_sender_mut
-      cases sel with
-      | none => exact ⟨_, rfl⟩
-      | some state => dsimp only; rw [p state rfl, bind_ok]; exact ⟨_, rfl⟩
-    have none := settled (counted.1 back absent).1
-    unfold scalar.qp.live_timeout at live
-    split at live <;> [skip; simp at live]
-    split at live <;> [scalar_tac; simp at live]
-  · obtain ⟨total, _, counts, _, _⟩ := counted.2 s back found
-    have none := settled counts
-    unfold roce_selective.live_selective_timeout at live
-    split at live <;> [simp at live; skip]
-    split at live <;> [scalar_tac; simp at live]
-  · have none := settled counted.1
-    unfold scalar.hpcc.live_timeout at live
-    split at live <;> [skip; simp at live]
-    split at live <;> [scalar_tac; simp at live]
-  · have none := settled counted.1
-    unfold swift.live_timeout at live
-    split at live <;> [skip; simp at live]
-    split at live <;> [scalar_tac; simp at live]
+  obtain ⟨r, s, back, kind, found, live, _⟩ := step
+  rw [kind] at counted
+  obtain ⟨total, _, counts, _, _⟩ := counted.2 s back found
+  have none := counts.within.trans (counts.all idle)
+  unfold roce_selective.live_selective_timeout at live
+  split at live <;> [simp at live; skip]
+  split at live <;> [scalar_tac; simp at live]
 
 /-- **What a timer keeps of the pair and of the host's selective records.** -/
 structure Spares (sel : Option roce_selective.HostSelectiveRoceState) (g : image.FlowGeneratorState) (new : Renewal) : Prop where

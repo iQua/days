@@ -191,7 +191,7 @@ theorem pair_feedback {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
     (sized : ∀ t, fits t ↔ Edges.Fits net t)
     (heard : ∀ {x y : Rust} {before : MachineState (family (Role Kept))} {n : RustTime.image.NodeDescriptor} {a : Raw}
       {old children : Children}, reached x before → Real (hostStorage sentBits) x → case x n a →
-      n.id = a.target → d.ops.dispatch_into x n .HostRemoteArrival a old = ok (.Ok (), y, children) →
+      n.id = a.target → handler .HostRemoteArrival = ((descriptor n).kind, kind a.kind) → d.ops.dispatch_into x n .HostRemoteArrival a old = ok (.Ok (), y, children) →
       ∃ blank, blank.val = [] ∧ Heard SPRAY hears x y n a blank children)
     (spares : ∀ {net packet hops sel link position g a out}, hears net packet hops sel link position g a out →
       g.flow = packet.flow → Counted sel g →
@@ -207,7 +207,7 @@ theorem pair_feedback {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
   have real := sync.valid.2.2.1
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
   obtain ⟨blank, empty, e, z, w, after, mid, s, i, g, position, out, link, cursor, stored, back, R, asks', follow⟩ :=
-    heard there real is own ran
+    heard there real is own role ran
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
   have still := run.still there
   have still' : Still x.image x := by rw [still.image]; exact still

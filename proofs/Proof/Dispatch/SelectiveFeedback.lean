@@ -385,7 +385,7 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
     HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival SelectiveFeedback := by
   refine pair_feedback (hears := selectiveHears) owned ids distinct includes once listed armed run given begin' sized ?_
     selective_spared buf held rest'
-  intro x y before n a old children there real case own ran
+  intro x y before n a old children there real case own _ ran
   obtain ⟨blank, empty, ran⟩ := routes ran
   obtain ⟨e, said, s, stored, spoken, host, has⟩ := case
   have flag : x.has_selective_roce = true := by

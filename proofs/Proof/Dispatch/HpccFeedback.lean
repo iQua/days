@@ -115,7 +115,7 @@ private theorem advanced {sent ack now : U64} {q : hpcc.HpccGenerator} {flow : e
     Sizes.Holds (scalar.hpcc.feedback_advance sent q flow ack nack now) fun v => ∀ old new, v.1 = .Ok (old, new) →
       (v.2.pacing_timer_payload = q.pacing_timer_payload ∧ v.2.pacer = q.pacer ∧ v.2.int_wire_bytes = q.int_wire_bytes ∧
         v.2.rto_ns = q.rto_ns) ∧ q.snd_una.val ≤ v.2.snd_una.val ∧
-      Clock sent now q.rto_ns q.snd_una q.rto_deadline_ns v.2.snd_una v.2.rto_deadline_ns old new := by
+      Clock now q.rto_ns (q.snd_una < sent) (v.2.snd_una < sent) q.rto_deadline_ns v.2.rto_deadline_ns old new := by
   have most : ∀ {b c : U64}, lift (core.cmp.impls.OrdU64.max q.snd_una b) = ok c → q.snd_una.val ≤ c.val := by
     intro b c run
     rw [← same run, core.cmp.impls.OrdU64.max_val]
@@ -125,7 +125,7 @@ private theorem advanced {sent ack now : U64} {q : hpcc.HpccGenerator} {flow : e
   all_goals intro old new eq
   all_goals first
     | (cases eq; done)
-    | (cases eq; exact ⟨⟨rfl, rfl, rfl, rfl⟩, Nat.le_refl _, .inl ⟨rfl, rfl, rfl, rfl⟩⟩)
+    | (cases eq; exact ⟨⟨rfl, rfl, rfl, rfl⟩, Nat.le_refl _, .inl ⟨rfl, rfl, .rfl, rfl⟩⟩)
     | cases eq
   all_goals refine ⟨⟨rfl, rfl, rfl, rfl⟩, most ‹lift (core.cmp.impls.OrdU64.max q.snd_una _) = ok _›, ?_⟩
   all_goals first
@@ -159,7 +159,8 @@ private theorem hpcc_parts {g g' : image.FlowGeneratorState} {q q' : hpcc.HpccGe
     g'.kind = .Hpcc q' ∧ Settles (q.pacer.total_bytes.val ≤ q'.snd_una.val) g g' ∧
       (q'.pacing_timer_payload = q.pacing_timer_payload ∧ q'.pacer = q.pacer ∧ q'.rto_ns = q.rto_ns) ∧
       q.snd_una.val ≤ q'.snd_una.val ∧
-      Clock g.bytes_emitted now q.rto_ns q.snd_una q.rto_deadline_ns q'.snd_una q'.rto_deadline_ns timers.superseded_ns timers.timer_ns := by
+      Clock now q.rto_ns (q.snd_una < g.bytes_emitted) (q'.snd_una < g.bytes_emitted) q.rto_deadline_ns q'.rto_deadline_ns
+        timers.superseded_ns timers.timer_ns := by
   unfold scalar.hpcc.feedback at run
   split at run
   · cases same run
@@ -190,7 +191,7 @@ private theorem hpcc_parts {g g' : image.FlowGeneratorState} {q q' : hpcc.HpccGe
   · rw [pacer2, pacer]; exact done
   · rw [pacer2, pacer] at all; exact all
   · change _ ≤ q2.snd_una.val; rw [una2]; exact grows
-  · change Clock _ _ _ _ _ q2.snd_una q2.rto_deadline_ns _ _; rw [una2, due2]; exact clock
+  · change Clock _ _ _ (q2.snd_una < _) _ q2.rto_deadline_ns _ _; rw [una2, due2]; exact clock
 
 /-! ## What the reaction keeps -/
 
@@ -230,7 +231,7 @@ theorem hpcc_spared {net : image.SimulationImage} {packet : image.PacketDescript
       counted := Edges.hpcc_counted (tally.keeps keeps ⟨by rw [bytes, keeps.total]; exact within,
         fun idle => by rw [keeps.total]; exact just idle⟩) kind1
       swap := fun seq => by
-        have rule := clock.swap (seq := seq) (token := q1.pacing_timer_payload) (tick := timers.tick_ns) grows
+        have rule := clock.swap (seq := seq) (token := q1.pacing_timer_payload) (tick := timers.tick_ns) grows.trans_lt
         unfold armedOf
         dsimp only
         rw [kind, kind1]
@@ -469,7 +470,7 @@ theorem hpcc_feedback {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
   subst plain
   refine pair_feedback (hears := hpccHears) owned ids distinct includes once listed armed run given begin' sized ?_
     hpcc_spared buf held rest'
-  intro x y before n a old children _ real case own ran
+  intro x y before n a old children _ real case own _ ran
   obtain ⟨blank, empty, ran⟩ := routes ran
   obtain ⟨e, header, nack, stored, said⟩ := case
   exact ⟨blank, empty, hpcc_heard (sentBits := sentBits) real own stored said (hpcc_routed real.store stored said ran)⟩

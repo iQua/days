@@ -140,36 +140,27 @@ theorem hpcc_spares (step : hpccQp net flow sel position g a (some new)) (counte
   obtain ⟨armed, rfl, kind1, S⟩ := hpcc_settles settle
   exact hpcc_kept counted kind keeps rfl kind1 S rfl rfl id
 
-private theorem swift_una {q : image.SwiftGenerator} {sent now : U64} :
-    Holds (swift.on_timeout q sent now) fun res => res.2.snd_una = q.snd_una := by
+private theorem swift_una {q : image.SwiftGenerator} {now : U64} :
+    Holds (swift.on_timeout q now) fun res => res.2.snd_una = q.snd_una := by
   unfold swift.on_timeout
   unwind
   all_goals rfl
 
 /-- **What a live Swift timeout keeps.** -/
 theorem swift_spares (step : swiftQp net flow sel position g a (some new)) (counted : Counted sel g) : Spares sel g new := by
-  obtain ⟨q, kind, _, deadline, q1, late, records, _⟩ := step
+  obtain ⟨q, kind, _, q1, late, records, _⟩ := step
   have keeps : Edges.Keeps (Edges.swift q) (Edges.swift q1) := Edges.swift_timeout (Edges.swift_whole counted kind).2 _ late
   unfold scalar.swift.timeout at late
   obtain ⟨⟨res, q2⟩, expire, late⟩ := bound late
   dsimp only [uncurry] at late
   cases res with
   | Err e => obtain ⟨_, _, late⟩ := bound late; cases same late
-  | Ok due =>
+  | Ok _ =>
   have una := swift_una _ expire
-  dsimp only at una late
-  obtain ⟨⟨res, g1, q3⟩, settle, late⟩ := bound late
-  cases res with
-  | Err e => simp [uncurry] at late
-  | Ok t =>
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at late
   obtain ⟨g', s', t', d'⟩ := new
-  dsimp only at records late
+  dsimp only at una records late
   subst records
-  have e := same late
-  simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at e
-  obtain ⟨_, rfl, rfl⟩ := e
-  obtain ⟨armed, rfl, kind1, S⟩ := swift_settles settle
+  obtain ⟨armed, rfl, kind1, S⟩ := swift_settles late
   exact swift_kept counted kind keeps una kind1 S rfl rfl id
 
 /-- **What a live timeout keeps, for each of the four transports.** -/
