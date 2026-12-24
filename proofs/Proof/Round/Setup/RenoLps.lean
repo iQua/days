@@ -24,6 +24,17 @@ noncomputable def processes : Result (alloc.vec.Vec (cpu.CpuLp L L)) := do
 
 evaluation lps := processes using [processes, shares, accept, reads, heap, timers, Lists.storage, drain_lit, place_cons, place_nil, Lists.same, Lists.copy, host_again, switch_again, part_lit, List.slice, owner_lit, single_lit]
 
+/-- The two loops of the loader in one call: the first collects the shares, the second makes the processes. -/
+theorem builds {im : image.SimulationImage} {given : alloc.vec.Vec (cpu.start.Share L L) × U64} {o : cpu.start.Opened L L} {u : Unit} {s : Slice (cpu.start.Share L L)}
+    (first : cpu.start.share_all heap timers accept im () = ok (.Ok given))
+    (second : cpu.start.open_owned heap timers (cpu.start.Opened.Insts.Days_executorCpuStartOpen L L) accept { input := im, observation_mode := .Summary, lps := alloc.vec.Vec.new _ } ()
+      given.1.deref_mut.1 = ok (.Ok u, o, s)) :
+    cpu.start.build_owned_lps heap timers accept im .Summary () = ok (.Ok (o.lps, given.2)) := by
+  obtain ⟨given, events⟩ := given
+  rcases split : given.deref_mut with ⟨slice, back⟩
+  simp only [split] at second
+  simp only [cpu.start.build_owned_lps, first, bind_ok, core.result.Result.Insts.CoreOpsTry.branch, lift, Std.uncurry_apply_pair, split, second]
+
 /-- **The shipped loader returns these processes.** -/
 theorem loader_runs : cpu.start.build_owned_lps heap timers accept compiled .Summary () = ok (.Ok (lps, shares.2)) := by
   have first := shares_eq
@@ -39,10 +50,7 @@ theorem loader_runs : cpu.start.build_owned_lps heap timers accept compiled .Sum
     cases r with
     | Err => simp at same
     | Ok =>
-      have same := Start.same same
-      simp only [cpu.start.build_owned_lps, first, bind_ok, core.result.Result.Insts.CoreOpsTry.branch, lift]
-      rw [second]
-      simp only [bind_ok, core.result.Result.Insts.CoreOpsTry.branch]
-      rw [← same]
+      have same : o.lps = lps := Start.same same
+      exact same ▸ builds first second
 
 end DispatchProof.Accept.Reno.Whole
