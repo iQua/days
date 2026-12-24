@@ -11,12 +11,12 @@ use days_executor::partition::{
     PartitionKind, PartitionPolicy, PartitionedConfig, run_partitioned,
 };
 use days_executor::{
-    Backend, CaptureRequest, ChunkGranularity, CpuConfig, Event, FlowDescriptor,
-    FlowGeneratorState, HostHpccState, HostLinkExtra, HostPfcState, HostState,
-    MechanismTransitionRecord, NodeId, ObservationMode, PacketDescriptor, PacketKind, PayloadId,
-    RoceAckHeader, RunResult, SimulationImage, SprayImage, SprayPacketChoice, SwitchLinkControl,
-    SwitchQueueState, SwitchState, fifo_transitions_csv, observed_route, run_cpu_with_observations,
-    run_scalar_with_certificate_capture, run_scalar_with_observations, validate,
+    Backend, CaptureRequest, CpuConfig, Event, FlowDescriptor, FlowGeneratorState, HostHpccState,
+    HostLinkExtra, HostPfcState, HostState, MechanismTransitionRecord, NodeId, ObservationMode,
+    PacketDescriptor, PacketKind, PayloadId, RoceAckHeader, RunResult, SimulationImage, SprayImage,
+    SprayPacketChoice, SwitchLinkControl, SwitchQueueState, SwitchState, fifo_transitions_csv,
+    observed_route, run_cpu_with_observations, run_scalar_with_certificate_capture,
+    run_scalar_with_observations, validate,
 };
 
 static NEXT_TMP_ID: AtomicU64 = AtomicU64::new(0);
@@ -88,45 +88,6 @@ fn run_all_backends(image: &SimulationImage, label: &str) -> RunResult {
         "{label}: cpu-4 fingerprint mismatch"
     );
     assert_eq!(cpu4, scalar, "{label}: cpu-4 state mismatch");
-
-    let cpu4_dyn = run_cpu_with_observations(
-        image,
-        None,
-        CpuConfig {
-            workers: 4,
-            granularity: ChunkGranularity::Fixed(2),
-            ..CpuConfig::default()
-        },
-        ObservationMode::Summary,
-    )
-    .unwrap_or_else(|e| panic!("{label}: cpu-4 dynamic run: {e}"))
-    .result;
-    let cpu4_cls = run_cpu_with_observations(
-        image,
-        None,
-        CpuConfig {
-            workers: 4,
-            granularity: ChunkGranularity::Fixed(2),
-            straggler_threshold_events: Some(2),
-            dedicated_straggler_workers: 1,
-            ..CpuConfig::default()
-        },
-        ObservationMode::Summary,
-    )
-    .unwrap_or_else(|e| panic!("{label}: cpu-4 classified run: {e}"))
-    .result;
-    assert_eq!(
-        fingerprint(&cpu4_dyn),
-        fingerprint(&scalar),
-        "{label}: cpu-4 dynamic fingerprint mismatch"
-    );
-    assert_eq!(cpu4_dyn, scalar, "{label}: cpu-4 dynamic state mismatch");
-    assert_eq!(
-        fingerprint(&cpu4_cls),
-        fingerprint(&scalar),
-        "{label}: cpu-4 classified fingerprint mismatch"
-    );
-    assert_eq!(cpu4_cls, scalar, "{label}: cpu-4 classified state mismatch");
 
     #[cfg(all(feature = "metal", target_vendor = "apple"))]
     {

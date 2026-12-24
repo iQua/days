@@ -7,14 +7,14 @@ mod admission;
 use std::collections::{BTreeMap, VecDeque};
 
 use days_executor::{
-    Backend, CUBIC_WINDOW_SCALE, ChunkGranularity, ConstantGenerator, CpuConfig, DcqcnCnpHeader,
-    DcqcnReceiverState, DiagnosticPlanes, EcnCodepoint, Event, EventFelClass, EventKey, EventKind,
-    FlowDescriptor, FlowGeneratorKind, FlowGeneratorState, FlowId, GeneratorFeedbackState,
-    GeneratorStatus, GeneratorTermination, HostState, LinkDescriptor, LinkId, NodeDescriptor,
-    NodeId, NodeKind, ObservationMode, PacketDescriptor, PacketKind, PayloadId, PfcHeader,
-    RemoteChannel, ScheduledEmission, SchedulerKind, SimulationImage, StaticPartitionPolicy,
-    SwitchQueueState, SwitchState, TcpAckHeader, TcpCongestionControl, TcpDataHeader, TcpGenerator,
-    TcpPhase, TcpReceiverState, TcpTimerState, TcpTransitionInput, event_fel_class, event_phase,
+    Backend, CUBIC_WINDOW_SCALE, ConstantGenerator, CpuConfig, DcqcnCnpHeader, DcqcnReceiverState,
+    DiagnosticPlanes, EcnCodepoint, Event, EventFelClass, EventKey, EventKind, FlowDescriptor,
+    FlowGeneratorKind, FlowGeneratorState, FlowId, GeneratorFeedbackState, GeneratorStatus,
+    GeneratorTermination, HostState, LinkDescriptor, LinkId, NodeDescriptor, NodeId, NodeKind,
+    ObservationMode, PacketDescriptor, PacketKind, PayloadId, PfcHeader, RemoteChannel,
+    ScheduledEmission, SchedulerKind, SimulationImage, StaticPartitionPolicy, SwitchQueueState,
+    SwitchState, TcpAckHeader, TcpCongestionControl, TcpDataHeader, TcpGenerator, TcpPhase,
+    TcpReceiverState, TcpTimerState, TcpTransitionInput, event_fel_class, event_phase,
     run_cpu_with_observations, run_scalar_rounds_with_observations, run_scalar_with_observations,
     size_default_device_plan, validate,
 };
@@ -1216,33 +1216,30 @@ fn tcp_cartesian_matrix_is_byte_identical_across_all_available_backends() {
                 StaticPartitionPolicy::RouteLoad,
             ] {
                 for workers in [1, 2, 4] {
-                    for granularity in [ChunkGranularity::Static, ChunkGranularity::Fixed(1)] {
-                        for (horizon, expected) in [(None, &full), (partial_horizon, &partial)] {
-                            let actual = run_cpu_with_observations(
-                                &image,
-                                horizon,
-                                CpuConfig {
-                                    workers,
-                                    granularity,
-                                    static_partition: partition,
-                                    ..CpuConfig::default()
-                                },
-                                ObservationMode::Full,
-                            )
-                            .unwrap_or_else(|error| {
-                                panic!(
-                                    "{} {discipline} {partition:?}/{workers}/{granularity:?}/{horizon:?} failed: {error}",
-                                    control.label()
-                                )
-                            });
-                            assert_eq!(
-                                &actual.result,
-                                expected,
-                                "{} {discipline} {partition:?}/{workers}/{granularity:?}/{horizon:?}",
+                    for (horizon, expected) in [(None, &full), (partial_horizon, &partial)] {
+                        let actual = run_cpu_with_observations(
+                            &image,
+                            horizon,
+                            CpuConfig {
+                                workers,
+                                static_partition: partition,
+                                ..CpuConfig::default()
+                            },
+                            ObservationMode::Full,
+                        )
+                        .unwrap_or_else(|error| {
+                            panic!(
+                                "{} {discipline} {partition:?}/{workers}/{horizon:?} failed: {error}",
                                 control.label()
-                            );
-                            comparisons += 1;
-                        }
+                            )
+                        });
+                        assert_eq!(
+                            &actual.result,
+                            expected,
+                            "{} {discipline} {partition:?}/{workers}/{horizon:?}",
+                            control.label()
+                        );
+                        comparisons += 1;
                     }
                 }
             }
@@ -1328,7 +1325,7 @@ fn tcp_cartesian_matrix_is_byte_identical_across_all_available_backends() {
             }
         }
     }
-    assert_eq!(comparisons, 2 * 4 * 2 * 3 * 2 * 2);
+    assert_eq!(comparisons, 2 * 4 * 2 * 3 * 2);
     #[cfg(all(feature = "metal", target_vendor = "apple"))]
     assert_eq!(metal_comparisons, 2 * 3 * 2 * 2 * 2);
     #[cfg(feature = "cuda")]

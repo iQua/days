@@ -69,8 +69,7 @@ fn scalar_and_cpu_agree_on_the_complete_state_fingerprint() {
         for (repetition, line) in cpu.iter().enumerate() {
             assert!(line.starts_with(&format!(
                 "record=days_cpu config={SMOKE} repetition={repetition} mode=cpu \
-                 workers={workers} chunk=static static_partition=route-load \
-                 straggler_threshold=none rounds=64 events=8464 "
+                 workers={workers} static_partition=route-load rounds=64 events=8464 "
             )));
         }
         let results = record(&stdout, "days_result");
@@ -117,7 +116,25 @@ fn exit_codes_separate_argument_errors_from_run_failures() {
     let argument_errors: &[&[&str]] = &[
         &[SMOKE, "--engine", "bogus"],
         &[SMOKE],
-        &[SMOKE, "--engine", "cpu", "--workers", "1", "--chunk", "big"],
+        &[SMOKE, "--engine", "cpu", "--workers", "1", "--chunk", "8"],
+        &[
+            SMOKE,
+            "--engine",
+            "cpu",
+            "--workers",
+            "2",
+            "--dedicated",
+            "1",
+        ],
+        &[
+            SMOKE,
+            "--engine",
+            "cpu",
+            "--workers",
+            "2",
+            "--straggler-threshold",
+            "5",
+        ],
         &[SMOKE, "--engine", "cpu"],
         &[SMOKE, "--engine", "cpu", "--workers", "0"],
         &[
@@ -167,21 +184,6 @@ fn exit_codes_separate_argument_errors_from_run_failures() {
         days_exit_code(&["configs/does_not_exist.toml", "--engine", "scalar"]),
         Some(1),
         "a missing fixture is a run-time failure"
-    );
-    assert_eq!(
-        days_exit_code(&[
-            SMOKE,
-            "--engine",
-            "cpu",
-            "--workers",
-            "2",
-            "--dedicated",
-            "0",
-            "--straggler-threshold",
-            "5",
-        ]),
-        Some(1),
-        "a configuration the executor refuses at run time is a run-time failure"
     );
     assert_eq!(
         days_exit_code(&["configs/ci/executor_smoke.toml", "--engine", "scalar"]),
@@ -565,8 +567,7 @@ fn piped_stderr_has_phases_counts_and_the_result_location_without_a_bar() {
 #[test]
 fn cpu_progress_tracks_completed_rounds_on_the_driver() {
     use days_executor::{
-        ChunkGranularity, CpuConfig, CpuRoundRecords, Progress, cpu::run_cpu_with_progress,
-        run_cpu, run_scalar,
+        CpuConfig, CpuRoundRecords, Progress, cpu::run_cpu_with_progress, run_cpu, run_scalar,
     };
     use std::cell::Cell;
     use std::thread;
@@ -591,56 +592,48 @@ fn cpu_progress_tracks_completed_rounds_on_the_driver() {
 
     let image = days::scenario::compile_config(SMOKE).unwrap();
     let oracle = run_scalar(&image, None).unwrap();
-    for (granularity, threshold) in [
-        (ChunkGranularity::Static, None),
-        (ChunkGranularity::Static, Some(1)),
-        (ChunkGranularity::Fixed(2), None),
-    ] {
-        let config = CpuConfig {
-            workers: 2,
-            granularity,
-            straggler_threshold_events: threshold,
-            ..CpuConfig::default()
-        };
-        let reference = run_cpu(
-            &image,
-            None,
-            CpuConfig {
-                round_records: CpuRoundRecords::PerRound,
-                ..config
-            },
-        )
-        .unwrap();
-        let mut progress = Recorder {
-            driver: thread::current().id(),
-            polls: Cell::new(0),
-            updates: Vec::new(),
-        };
-        let run = run_cpu_with_progress(
-            &image,
-            None,
-            config,
-            days_executor::ObservationMode::Summary,
-            Some(&mut progress),
-        )
-        .unwrap();
-        assert_eq!(run.result, oracle);
-        assert_eq!(progress.polls.get(), run.totals.rounds);
-        assert_eq!(progress.updates.len() as u64, run.totals.rounds / 2);
-        let mut events = 0_u128;
-        for (index, round) in reference.rounds().iter().enumerate() {
-            events += u128::from(round.semantic.events_processed);
-            if index % 2 == 1 {
-                let horizon = round
-                    .semantic
-                    .exclusive_horizon_ns
-                    .min(u128::from(image.stop_time_ns));
-                assert_eq!(progress.updates[index / 2], (horizon as u64, events));
-            }
+    let config = CpuConfig {
+        workers: 2,
+        ..CpuConfig::default()
+    };
+    let reference = run_cpu(
+        &image,
+        None,
+        CpuConfig {
+            round_records: CpuRoundRecords::PerRound,
+            ..config
+        },
+    )
+    .unwrap();
+    let mut progress = Recorder {
+        driver: thread::current().id(),
+        polls: Cell::new(0),
+        updates: Vec::new(),
+    };
+    let run = run_cpu_with_progress(
+        &image,
+        None,
+        config,
+        days_executor::ObservationMode::Summary,
+        Some(&mut progress),
+    )
+    .unwrap();
+    assert_eq!(run.result, oracle);
+    assert_eq!(progress.polls.get(), run.totals.rounds);
+    assert_eq!(progress.updates.len() as u64, run.totals.rounds / 2);
+    let mut events = 0_u128;
+    for (index, round) in reference.rounds().iter().enumerate() {
+        events += u128::from(round.semantic.events_processed);
+        if index % 2 == 1 {
+            let horizon = round
+                .semantic
+                .exclusive_horizon_ns
+                .min(u128::from(image.stop_time_ns));
+            assert_eq!(progress.updates[index / 2], (horizon as u64, events));
         }
-        assert_eq!(events, run.totals.events);
-        assert!(progress.updates.windows(2).all(|w| w[0].0 <= w[1].0));
     }
+    assert_eq!(events, run.totals.events);
+    assert!(progress.updates.windows(2).all(|w| w[0].0 <= w[1].0));
 }
 
 #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]

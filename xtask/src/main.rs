@@ -22,7 +22,7 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "cpu.rs",
         predicate: r#"feature = "viz""#,
-        count: 69,
+        count: 39,
         purpose: "CPU worker and merge specializations (including const-SPRAY and const-SWIFT drain dispatch), exact drain counters, window requests and Finish samples, observation entry point and tests",
     },
     AllowedFeatureGate {
@@ -364,7 +364,7 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "cpu.rs",
         predicate: r#"feature = "planner-test-hooks""#,
-        count: 14,
+        count: 13,
         purpose: "Planner test hooks count new and discarded CPU batch buffers, and the packets that a logical process still holds at the end of a run without a reference to them. Partition workers report each round's post-merge minimum in their Finished replies",
     },
     AllowedFeatureGate {

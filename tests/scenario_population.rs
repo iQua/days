@@ -109,7 +109,6 @@ fn smoke_records_every_safe_horizon_and_static_worker_exchange() {
         );
         assert_eq!(round.worker_wake_messages, config.workers as u64);
         assert_eq!(round.worker_completion_messages, config.workers as u64);
-        assert_eq!(round.chunk_request_messages, 0);
         assert_eq!(round.owner_delivery_messages, round.owner_batch_messages);
         assert_eq!(round.owner_batches_merged, round.owner_delivery_messages);
     }
