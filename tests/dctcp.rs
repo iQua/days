@@ -43,7 +43,8 @@ fn dctcp_echoes_each_mark_and_reduces_once_at_a_strict_window_boundary() {
     assert_eq!(records.len(), 9);
     assert_eq!(records[0].before.cwnd_bytes(1000), 2000);
     assert_eq!(records[0].after.cwnd_bytes(1000), 1000);
-    assert_eq!(records[1].after.cwnd_bytes(1000), 2000);
+    // Its ACK has ECE and lies inside the window: no growth, no second cut.
+    assert_eq!(records[1].after.cwnd_bytes(1000), 1000);
     assert_eq!(records[2].after.cwnd_bytes(1000), 1000);
     let expected = run_scalar(&image, None).unwrap();
     assert_eq!(expected.summary.received_bytes, 8500);
@@ -162,7 +163,7 @@ fn dctcp_counts_crossing_bytes_and_never_reduces_twice_for_loss() {
     };
     assert_eq!(w.alpha, 61440);
     assert_eq!((w.bytes_acked, w.bytes_marked), (1000, 1000));
-    assert_eq!(before.cwnd_bytes, 4000);
+    assert_eq!(before.cwnd_bytes, 3000);
     for i in 1..=3 {
         assert_eq!(cc.on_duplicate_ack(4000, 2 + i), i == 3);
     }
@@ -181,6 +182,26 @@ fn dctcp_counts_crossing_bytes_and_never_reduces_twice_for_loss() {
     cc.on_timeout(2000, 7);
     assert_eq!(cc.cwnd_bytes(1000), 1000);
     assert!(matches!(cc, TcpCongestionControl::Dctcp(_, same) if same == closed));
+}
+
+/// RFC 3168, section 6.1.2: "The sending TCP SHOULD NOT increase the congestion window in response
+/// to the receipt of an ECN-Echo ACK packet." The cut waits for the end of the observation window.
+#[test]
+fn dctcp_does_not_grow_its_window_on_an_ack_with_ece() {
+    let mut cc = TcpCongestionControl::dctcp(1000);
+    cc.on_ack(1000, 1, 1, 2000, 1000, false);
+    assert_eq!(cc.cwnd_bytes(1000), 3000);
+    assert!(!cc.on_duplicate_ack(3000, 2));
+    // Inside the window that ends at 2000: with ECE no growth, but the bytes count.
+    cc.on_ack(500, 3, 1, 3000, 1500, true);
+    let TcpCongestionControl::Dctcp(reno, window) = cc else {
+        unreachable!()
+    };
+    assert_eq!((reno.cwnd_bytes, reno.duplicate_acks), (3000, 0));
+    assert_eq!((window.bytes_acked, window.bytes_marked), (500, 500));
+    // The next ACK of the same window has no ECE and grows it as usual.
+    cc.on_ack(500, 4, 1, 2500, 2000, false);
+    assert_eq!(cc.cwnd_bytes(1000), 3500);
 }
 
 #[test]

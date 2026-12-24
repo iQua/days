@@ -2647,10 +2647,11 @@ fn dctcp_device_cuts_preserve_ece_and_the_open_byte_window() {
             }
             None => {
                 // floor(65536 * 512 / 768) = 43690. The updated estimate is
-                // 65536 - 4096 + floor(43690 / 16), applied to 1024 pre-ACK bytes.
+                // 65536 - 4096 + floor(43690 / 16). The second ACK had ECE and did not grow the
+                // window, so the cut starts at 512 bytes and stops at the floor of one MSS.
                 assert_eq!(window.alpha, 64_170);
                 assert_eq!((window.bytes_acked, window.bytes_marked), (0, 0));
-                assert_eq!((reno.cwnd_bytes, reno.ssthresh_bytes), (522, 522));
+                assert_eq!((reno.cwnd_bytes, reno.ssthresh_bytes), (MSS, MSS));
             }
         }
         image = checkpoint_image(&image, &scalar);

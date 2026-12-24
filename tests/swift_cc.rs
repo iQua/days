@@ -1074,6 +1074,107 @@ rx_target = 16
     assert_eq!(sender.fcwnd_q16, sender.min_cwnd_q16);
 }
 
+/// Kumar et al., Algorithm 1, lines 22-24, and Falcon §10.3.2: a loss that a NACK reports cuts the
+/// window, at most once per RTT. In this incast the buffer drains in less than the target delay, so
+/// the measured delay alone does not stop the losses (1,299 drops without the cut).
+#[test]
+fn swift_cuts_its_window_when_a_nack_reports_a_loss() {
+    let mut cfg = String::from(
+        r#"
+seed = 41
+edges = [[0, 9], [1, 9], [2, 9], [3, 9], [4, 9], [5, 9], [6, 9], [7, 9], [8, 9]]
+hosts = [0, 1, 2, 3, 4, 5, 6, 7, 8]
+duration = 0.5
+[switch]
+port_rate = 100000000000
+capacity = 200
+discipline = "FIFO"
+drop = "TailDrop"
+[link]
+propagation_ns = 1000
+"#,
+    );
+    for sender in 0..8 {
+        cfg.push_str(&format!(
+            r#"
+[[flow]]
+flow_type = "RoCE"
+priority = 0
+graph = [[{sender}, 8]]
+[flow.traffic]
+initial_delay = {sender}e-6
+size = 10000000
+arr_dist = {{ type = "Uniform", low = 1, high = 1 }}
+pkt_size_dist = {{ type = "DiscreteUniform", low = 1000, high = 1000 }}
+[flow.traffic.roce]
+congestion_control = "swift"
+retransmit_timeout_ns = 1000000
+[flow.traffic.swift]
+"#
+        ));
+    }
+    let image = compile_str("incast_nack", &cfg).unwrap();
+    let run = assert_scalar_cpu_identical(&image, ObservationMode::Summary);
+    assert!(run.pending_events.is_empty());
+    let drops = run.summary.dropped_packets;
+    assert!(
+        (1..=400).contains(&drops),
+        "a NACK must cut the window: {drops} packets dropped"
+    );
+}
+
+/// The RTT that the NACK measured decides whether the last cut is an RTT ago. Here the RTT falls
+/// (sample below the average) and the last cut is long ago, so the NACK cuts.
+#[test]
+fn swift_nack_cuts_while_the_rtt_is_falling() {
+    use days_executor::{SwiftAckHeader, SwiftFeedbackKind, swift};
+    let image = compile_config(repo_path("configs/roce/swift_example.toml")).unwrap();
+    let FlowGeneratorKind::Swift(mut sender) = image.host_states[0].generators[0].kind else {
+        unreachable!()
+    };
+    let w_max = sender.max_cwnd_packets * SWIFT_Q16;
+    let table = swift::build_scale_table(sender.min_cwnd_q16, w_max, sender.flow_scale_ns);
+    sender.ema_q16 = SWIFT_Q16 as u32 / 2;
+    sender.has_sample = true;
+    sender.smoothed_rtt_ns = 2_600;
+    sender.smoothed_delay_ns = 2_600;
+    sender.fcwnd_q16 = 8 * SWIFT_Q16;
+    sender.ncwnd_q16 = 16 * SWIFT_Q16;
+    sender.next_psn = 4_000;
+    sender.rto_deadline_ns = 120_000;
+    let now = 100_000;
+    // RTT 2,000 ns; a gap at the first byte that is not acknowledged.
+    let nack = |sender: &mut _, now: u64| {
+        let header = SwiftAckHeader {
+            acknowledgment: 0,
+            t1_ns: now - 2_000,
+            meta: swift::pack_ack_meta(0, 0, true),
+        };
+        swift::on_feedback(
+            sender,
+            4_000,
+            &mut 0,
+            &mut days_executor::GeneratorStatus::Blocked,
+            &table,
+            SwiftFeedbackKind::Nack,
+            header,
+            10_000_000,
+            now,
+        )
+        .unwrap();
+    };
+    nack(&mut sender, now);
+    assert!(
+        sender.smoothed_rtt_ns > 2_000,
+        "the sample is below the average"
+    );
+    assert_eq!(sender.fcwnd_q16, 4 * SWIFT_Q16);
+    assert_eq!(sender.fabric_marker_ns, now);
+    // A second NACK within the RTT does not cut again.
+    nack(&mut sender, now + 1_999);
+    assert_eq!(sender.fcwnd_q16, 4 * SWIFT_Q16);
+}
+
 /// Witness 8: Positive `flow_scale_ns` shifts the delay target according to the exact quantized
 /// inverse-sqrt table across Scalar, CPU, Metal, and CUDA.
 #[test]

@@ -3,15 +3,15 @@
 set -euo pipefail
 if [[ $# == 0 ]]; then
   failed=0
-  for case_name in target_tie fabric_guard nic_guard sub_unity_ipg; do
+  for case_name in target_tie fabric_guard loss_cut nic_guard sub_unity_ipg; do
     "$0" "$case_name" || failed=1
   done
   exit $failed
 fi
 
 case "$#:$1" in
-  1:target_tie|1:fabric_guard|1:nic_guard|1:sub_unity_ipg) ;;
-  *) echo "usage: $0 [target_tie|fabric_guard|nic_guard|sub_unity_ipg]" >&2; exit 2 ;;
+  1:target_tie|1:fabric_guard|1:loss_cut|1:nic_guard|1:sub_unity_ipg) ;;
+  *) echo "usage: $0 [target_tie|fabric_guard|loss_cut|nic_guard|sub_unity_ipg]" >&2; exit 2 ;;
 esac
 
 # shellcheck source=compiler-mutation.sh
@@ -29,6 +29,11 @@ case "$1" in
       'else if has_rtt_elapsed(sender.fabric_marker_ns, now_ns, rtt_ns) {' \
       'else if true {' \
       'Tactic `rewrite` failed' ;;
+  loss_cut)
+    mutate loss_cut "$swift" Sender.on_feedback_refines \
+      'if matches!(kind, SwiftFeedbackKind::Nack) {' \
+      'if matches!(kind, SwiftFeedbackKind::ResourceNack) {' \
+      'Type mismatch' ;;
   nic_guard)
     mutate nic_guard "$swift" Sender.compute_nic_resource_nack_refines \
       $'if sender.ncwnd_direction == SWIFT_NIC_INCREASE\n        || has_rtt_elapsed(sender.nic_marker_ns, now_ns, rtt_ns)' \

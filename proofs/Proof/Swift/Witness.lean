@@ -1,3 +1,4 @@
+import Proof.Swift.Loss
 import Proof.Swift.Validate
 import Proof.Swift.LeanGuardBridge
 
@@ -1179,6 +1180,19 @@ private theorem tie_ack_ok : checkAckStep captured.tie_ack = true := by
   unfold checkAckStep SwiftSpec.onFeedback SwiftSpec.computeFabricWindow
   simp only [toSenderConfig, toSenderState, toFeedbackHeader, captured, fabricDelayTarget_zero]
   decide
+
+/-- The premises of `nack_cuts_window` hold together: the sender of the first row receives a NACK in place of its ACK. The
+rule for each ACK alone gives 163840, the window after the cut is 81920. -/
+theorem nack_applies :
+    let c := toSenderConfig captured.tie_ack.before
+    let s := toSenderState captured.tie_ack.before
+    let h := toFeedbackHeader 1 captured.tie_ack.header
+    c.minCwndQ16 ≤ c.maxCwndQ16 ∧ h.kind = .nack ∧ s.sndUna ≤ h.acknowledgment ∧ h.acknowledgment < c.totalBytes ∧
+      SwiftSpec.hasRttElapsed s.fabricMarkerNs 3408 (3408 - h.t1Ns) = true ∧ s.fcwndQ16 = 131072 ∧
+      ∃ r, SwiftSpec.onFeedback c s 1000000 3408 h = .ok r ∧ r.state.fcwndQ16 = 81920 ∧ r.state.fabricMarkerNs = 3408 := by
+  unfold SwiftSpec.onFeedback SwiftSpec.computeFabricWindow
+  simp only [toSenderConfig, toSenderState, toFeedbackHeader, captured, fabricDelayTarget_zero]
+  exact ⟨by decide, by decide, by decide, by decide, by decide, by decide, _, rfl, by decide, by decide⟩
 
 private theorem over_ack_ok : checkAckStep captured.over_ack = true := by
   unfold checkAckStep SwiftSpec.onFeedback SwiftSpec.computeFabricWindow

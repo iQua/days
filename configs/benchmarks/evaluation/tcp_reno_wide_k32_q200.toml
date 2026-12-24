@@ -12,8 +12,6 @@
 #   simulation stop       3 s
 #   total demand          8,589,934,592 B
 #   historical Scalar run 549 drops / 9,551 inferred excess data attempts
-# In a NewReno run, flow 3909 finished 353,231 ns past this stop.
-# The protocol CSV preserves the earlier recovery behavior.
 seed = 51001
 duration = 3.000000000
 threading = "single"

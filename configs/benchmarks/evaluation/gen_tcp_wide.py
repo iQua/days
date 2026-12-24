@@ -10,13 +10,6 @@ Expanding the same pairs into explicit flows rerouted 8,158 of 8,192 flows
 in the original comparison.
 
 The drop counts and excess data attempts in the headers are historical.
-The 200-packet Reno protocol reference is
-`tcp_reno_wide_k32_q200_protocol_golden.csv`. It records per-flow endpoints,
-timing, traffic, drops, retransmissions and final TCP state, then aggregates
-the work counters. With NewReno recovery, flow 3909 was measured finishing
-at 3,000,353,231 ns, beyond the 3 s stop used by these repository fixtures.
-The ignored full-observation check `tcp_reno_q200_protocol_golden_vectors_match`
-therefore cannot reproduce that reference. Keep `DAYS_UPDATE_TCP_PROTOCOL_GOLDEN` unset.
 """
 
 import argparse
@@ -78,9 +71,6 @@ def render(
         f"#   historical Scalar run {drops:,} drops / "
         f"{data_attempt_excess:,} inferred excess data attempts"
     )
-    if controller == "reno" and queue_packets == 200:
-        write("# In a NewReno run, flow 3909 finished 353,231 ns past this stop.")
-        write("# The protocol CSV preserves the earlier recovery behavior.")
     write(f"seed = {SEED}")
     write(f"duration = {DURATION_S}")
     write('threading = "single"')

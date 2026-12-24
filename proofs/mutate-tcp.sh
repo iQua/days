@@ -83,7 +83,7 @@ if [[ $selected == all || $selected == host ]]; then
     '.saturating_add(timer.rto_ns)' '.saturating_add(sender.rto_ns)' 'unsolved goals'
   mutate hole-after-timeout "$host" Action.progress \
     'let partial = ack < sender.recovery_high_sequence;' \
-    'let partial = sender.control.phase() == TcpPhase::FastRecovery && ack < sender.recovery_high_sequence;' ''
+    'let partial = sender.control.phase() == TcpPhase::FastRecovery && ack < sender.recovery_high_sequence;' 'Application type mismatch: The argument'
   mutate pending-ack "$admit" Admission.unreleased \
     'if acks.total != 0 {' 'if acks.total != 1 {' 'unsolved goals'
   mutate cubic-domain "$admit" ControllerCheck.controller_valid \

@@ -49,7 +49,7 @@ mutate_guard() {
   echo "mutated  $(git hash-object "$file")"
   rm -rf "$work/tree/lean/.lake/build" "$work/tree/proofs/.lake/build/lib/lean/$rel"* \
     "$work/tree/proofs/.lake/build/ir/$rel"*
-  if (cd proofs && LEAN_NUM_THREADS=4 lake --no-cache build "+$module") > "$log" 2>&1; then
+  if (cd proofs && CI=true LEAN_NUM_THREADS=4 lake --no-cache build "+$module") > "$log" 2>&1; then
     echo "Mutation survived: $label" >&2
     exit 1
   fi

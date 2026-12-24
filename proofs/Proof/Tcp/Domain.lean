@@ -211,8 +211,8 @@ theorem Control.newAck_valid {c : Control} {mss nxt : ℕ} (h : c.Valid mss nxt)
     have alpha := dctcp_alpha (w := s.window) adm.2 a k (sat (k + (f - a))) ece
     simp only [Control.newAck, Control.Admitted, Control.smss, Dctcp.progress, reno_newAck_core] at *
     split_ifs
-    · exact ⟨⟨adm.1, alpha⟩, rfl⟩
-    · exact ⟨⟨by rw [sm]; exact adm.1, alpha⟩, sm⟩
+    iterate 2 exact ⟨⟨adm.1, alpha⟩, rfl⟩
+    exact ⟨⟨by rw [sm]; exact adm.1, alpha⟩, sm⟩
 
 /-- A duplicate ACK, with the sender's next sequence as the recovery point, keeps it valid. -/
 theorem Control.dupAck_valid {c : Control} {mss nxt : ℕ} (h : c.Valid mss nxt)
