@@ -59,14 +59,16 @@ The main theorem joins these parts:
   of the serial engine.
 - `reno_loaded` ([Setup/RenoCase.lean](Setup/RenoCase.lean)): the whole of `loaded_multicore` for the same image and the same round. Lean evaluates the shipped loader (`loader_runs`): it returns
   six processes with the states of `reno_multicore`, and it pins no packet.
+- `spare_case` ([Setup/SpareCase.lean](Setup/SpareCase.lean)): the shipped loader on the image of `tests/accept/GoBackN.toml`. Its one packet is the timer packet of a queue pair. Nobody
+  sends it, and an LP pins it.
 
 - `spray_multicore` ([SprayTcp/Rounds.lean](SprayTcp/Rounds.lean)): the whole of `accepted_multicore` with `SPRAY = true`, for the image of `tests/accept/SprayTcp.toml` with its
   stop at 499 ns ([SprayShort.lean](../Accept/Images/SprayShort.lean)). It has one TCP flow over two paths, and twelve LPs. Lean evaluates the shipped code of the two serial
   steps and of the workers. In the round, the host draws the path choices of its first two packets and sends the first one to a switch port, and the worker of this port enters
   the packet with its path choice.
 
-There is no case with Swift. The premises about the serial run hold in `swift_run` ([StagesSwiftRun.lean](../Accept/StagesSwiftRun.lean)), and no run here meets them together with
-those about the workers.
+There is no case with Swift. `swift_run` ([StagesSwiftRun.lean](../Accept/StagesSwiftRun.lean)) meets the premises about the serial run except `full`: it ends before the stop of its
+image. No run here meets them together with those about the workers.
 
 ## Premises of the main theorem
 
@@ -116,6 +118,7 @@ Then it calls `new_local` for each share. All its functions are translated, and 
 | An LP has the packets that an event brings it, that wait there or that it transmits, and those that it pins | `SetupProof.Share` (`has`, `pins`) |
 | Its event list got each event of the image for this LP by one call of `insert`, and no other event | `SetupProof.Share` (`futures`) |
 | Each timer packet is named by exactly one host, and it is pinned there | `SetupProof.named`, `SetupProof.named_once` |
+| Some LP pins each packet that the serial engine keeps and that goes nowhere, so no packet of the serial engine is lost | `SetupProof.spare_pinned` |
 | The shares of an accepted image are what the workers need | `SetupProof.handed_of`, `SetupProof.started` |
 
 These premises are left:
