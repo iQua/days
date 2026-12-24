@@ -7,9 +7,9 @@ with the engine (`Time`, [roots.d/MC1](../Time/roots.d/MC1)). The [threat model]
 
 - **The index** ([Index.lean](Index.lean)). A state stands for a finite map from slots to pending least times (`entries`). `new` is the empty
   map, `update` sets or removes one entry, and `peek_min` returns the least entry in the order (time, node, slot). No call panics on a valid
-  state, and each call leaves a valid state. `update` refuses a slot that does not exist, and changes nothing. A worker also calls `lower`,
-  which updates a process whose new event is earlier than its least pending one, and `first_ns`, the time of the least entry. Nothing is
-  shown about these two.
+  state, and each call leaves a valid state. `update` refuses a slot that does not exist, and changes nothing. `lower` sets the entry
+  of a process to the time of a new event if it is earlier ([Seats.lean](../Round/Code/Seats.lean) of the group `Round`). Nothing is shown about
+  `first_ns`. A worker passes its result to a hook, and no decision reads it.
 - **The rule** ([Rule.lean](Rule.lean)). For the least pending time S, the least channel delay L and the end G, `next_horizon` returns S and
   `min G (S + L)`, with the sum capped at 2^64. It returns `None` exactly when nothing is pending before G.
 - **The rounds** ([Rounds.lean](Rounds.lean), [Accepted.lean](Accepted.lean)). If the replies are right (`Reports`), this value is the
@@ -25,8 +25,8 @@ with the engine (`Time`, [roots.d/MC1](../Time/roots.d/MC1)). The [threat model]
   replies `Ready` before the first round, and that `minima` has the replies of the last round and no older ones.
 - **The rounds of the threads.** That the workers perform the round of `Coordinated`: that each executes its processes up to the horizon in the
   command, sends the events for other processes, and merges what it receives before the next round. `RoundTo` is the round of the model.
-- **The use of the index.** That a worker calls `update` for each process whose least pending time changes, with that time, and that the slots of
-  `entries` are its processes.
+- **The use of the index.** That the slots of `entries` are the processes of a worker, each with its least pending time, is part of `Holds` in the
+  group [Round](../Round/ASSUMPTIONS.md). `run_round` and `merge_batch` keep it.
 - **The arguments of the rule.** `run_tapped` and `run_end` in `cpu.rs` compute L and G. They are read and not extracted. `least` and `ends` in `accepted_coordinated` say what they compute.
 - **The other coordinators.** `cpu/partitioned.rs` and `safe_horizon.rs` have the same rule in their own text. Nothing here is about them.
 - **The horizon of the caller.** `accepted_coordinated` needs a run that goes to the stop of its image (`full`), as `accepted_rounds_exist` does.
