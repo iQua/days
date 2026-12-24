@@ -9,6 +9,8 @@ imports = [
   "Proof.Round.Multicore",
   "Proof.Round.RenoRounds",
   "Proof.Round.Leaving",
+  "Proof.Round.Sprayed",
+  "Proof.Round.Swifts",
 ]
 checks = []
 
@@ -32,6 +34,15 @@ results = [
   "RoundProof.reno_serial",
   "RoundProof.Shipped.alone",
   "RoundProof.Shipped.plain",
+  "RoundProof.decided_of",
+  "RoundProof.Shipped.lined",
+  "RoundProof.Shipped.comes",
+  "RoundProof.Shipped.plainly",
+  "RoundProof.Shipped.sources",
+  "RoundProof.Shipped.unreturned",
+  "RoundProof.Shipped.unrouted",
+  "RoundProof.Shipped.agree_plain",
+  "RoundProof.Shipped.agree_swift",
   "RoundCase.settled",
   "RoundCase.whole",
   "DispatchProof.Accept.Reno.Whole.reno_multicore",

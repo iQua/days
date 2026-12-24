@@ -29,14 +29,6 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {t : Tables r.d r.image}
 /-- The packet of the first event that a call schedules (`LocalProof.Leaves`, for a list). -/
 def Leaving (sent : List Raw) (q : Nat) : Prop := ∃ e, sent.head? = some e ∧ q = e.payload.val
 
-/-- **A host is the first LP of the packets that it sends.** `HostArm.Relayed.first` gives it for a run without spraying. -/
-def First (r : Setting HeapT M A Y) : Prop :=
-  ∀ {p t : Nat} {m : NodeDescriptor}, m ∈ r.image.nodes → m.kind = .host → Next r.course p m.id t → (r.course p).head? = some m.id
-
-/-- A run with Swift has no sprayer. -/
-theorem first_of {m : Machine r} (o : SwiftOpen m t) : First r := fun declared host next => by
-  rw [o.mapped.course] at next ⊢; exact o.relayed.first o.unsprayed declared host next
-
 /-- The state of a host of the image, in a state of the run. -/
 theorem now_at {net : image.SimulationImage} {x : State} (still : HostArm.Still net x) {slot : Nat} {h₀ : image.HostState}
     (at' : net.host_states.val[slot]? = some h₀) : ∃ h, (HostArm.states x.hosts)[slot]? = some h ∧
@@ -174,7 +166,7 @@ theorem Shipped.plain (first : First r) (ended : HostArm.SwiftEnds r.net) (host 
     have none' := (without h here).1
     have same := congrArg Prod.snd replies
     unfold HostArm.Receivers.fixed at same
-    rw [show (HostArm.receiversOf h).swift = [] by simp [HostArm.receiversOf, none']] at same
+    rw [none'] at same
     exact some' (List.map_eq_nil_iff.mp same)
 
 end

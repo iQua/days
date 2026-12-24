@@ -102,7 +102,7 @@ theorem reno_serial :
   have least : minimumChannelDelay r.image = some 1 := by
     refine least_delay.trans ?_
     rw [channels_is]; rfl
-  obtain ⟨_, rest, steps, x, after, _, serial, course, P'⟩ := E.course rfl (fun no => nomatch no) (fun no => nomatch no) P (horizon := 1) (fun t cut => by cases cut; decide) (by
+  obtain ⟨_, rest, steps, x, after, _, serial, course, P'⟩ := E.course rfl P (horizon := 1) (fun t cut => by cases cut; decide) (by
     have stop : r.image.stopTimeNs = 499 := congrArg UScalar.val stop_is
     change 1 ≤ globalHorizon r.image before
     simp only [globalHorizon, least, stopExclusive, stop]

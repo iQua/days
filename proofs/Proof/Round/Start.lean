@@ -25,6 +25,11 @@ def sendsAt (im : image.SimulationImage) (n : Node) : List event.PayloadId := ma
   | .Host => (im.host_states.val[(home n).val]?).elim [] fun h => hostSends [h]
   | .Switch => (im.switch_states.val[(home n).val]?).elim [] fun s => switchSends [s]
 
+/-- **A packet that the image has in transmission has its arrival among the events.** An image from a configuration has nothing in transmission. In an image from the middle of a run the two events of
+    a transmission are both there: the start schedules them together, and the arrival is not the first. The validator asks this only of a TCP segment (`validate/placement.rs`, `Segment`). -/
+def Arriving (im : image.SimulationImage) : Prop :=
+  ∀ n ∈ im.nodes.val, ∀ p ∈ sendsAt im n, ∃ e ∈ im.initial_events.val, e.kind = .RemoteArrival ∧ e.payload = p
+
 /-- **What the loader gives to the worker of each LP.** -/
 structure Handed (im : image.SimulationImage) (left : Nat → Prop) (resident : Node → List Packet) (pin : Node → Nat → Prop) (segments : Node → Slice Packet) : Prop where
   /-- Each packet is one that the serial engine keeps. -/
@@ -36,11 +41,11 @@ structure Handed (im : image.SimulationImage) (left : Nat → Prop) (resident : 
     (∃ e ∈ im.initial_events.val, e.target = n.id ∧ (e.kind = .RemoteArrival ∨ e.kind = .PacketArrival ∨ e.kind = .PacingTimer ∧ ¬left p.id.val) ∧ e.payload = p.id) ∨ pin n p.id.val
   /-- A pinned packet is there, and it is one that goes nowhere. -/
   pins : ∀ n ∈ im.nodes.val, ∀ q, pin n q → left q ∧ ∃ p ∈ resident n, p.id.val = q
-  /-- The worker of a host pins the timer packets of its queue pairs. -/
+  /-- The worker of a host pins the timer packets of its queue pairs, RoCE or Swift. -/
   tokens : ∀ n ∈ im.nodes.val, n.kind = .Host → ∀ h, im.host_states.val[n.state_slot.val]? = some h → ∀ v ∈ h.generators.val, ∀ p ∈ im.initial_packets.val,
-    p.kind = .RocePacingTimer → p.flow = v.flow → pin n p.id.val
-  /-- In a run with spraying only hosts pin packets, and no packet that the image has in transmission is pinned. -/
-  calm : im.spray.isSome = true → ∀ n ∈ im.nodes.val, ∀ q, pin n q → n.kind = .Host ∧ ∀ m ∈ im.nodes.val, q ∉ (sendsAt im m).map (·.val)
+    Paces p.kind → p.flow = v.flow → pin n p.id.val
+  /-- In a run with spraying only hosts pin packets. -/
+  hosts : im.spray.isSome = true → ∀ n ∈ im.nodes.val, ∀ q, pin n q → n.kind = .Host
   /-- The worker of a host gets the TCP segments of the flows that start there. -/
   segments : ∀ n ∈ im.nodes.val, n.kind = .Host → (segments n).val = seeds im n
 

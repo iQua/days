@@ -115,7 +115,7 @@ theorem checked_of {m : Mark} {pending : List Event} (start : Starts im mode x) 
     (S : Settled left x pending) (events : ∀ e ∈ im.initial_events.val, project m e ∈ pending)
     (at' : ∀ n ∈ im.nodes.val, lines x n = waitsAt im n)
     (sources : ∀ e ∈ im.initial_events.val, e.kind = .PacketArrival ∨ e.kind = .PacingTimer → ∀ n ∈ im.nodes.val, e.target = n.id → n.kind = .Host)
-    (H : Handed im left resident pin segments) : Checked im resident pin x := by
+    (arriving : im.spray.isSome = true → Arriving im) (H : Handed im left resident pin segments) : Checked im resident pin x := by
   have declared : ∀ n, n ∈ im.nodes.val ↔ n ∈ x.image.nodes.val := fun n => by rw [start.image]
   refine ⟨dense, rooted, fun q none' => ?_, fun n mem q pinned => ?_, fun n mem switch p given need => ?_⟩
   · by_contra some'
@@ -136,7 +136,9 @@ theorem checked_of {m : Mark} {pending : List Event} (start : Starts im mode x) 
     have alone : ∀ {s}, At left x pending q s → s = .left := fun here => S.one q _ _ here gone
     rcases place with ⟨d, own, inside⟩ | ⟨d, own, inside⟩ | ⟨e, listed, kind, eq⟩
     · cases alone (s := .line d.id.val) ⟨d, (declared d).mp own, rfl, at' d own ▸ inside⟩
-    · exact (H.calm on n mem q pinned).2 d own inside
+    · obtain ⟨p, sends, eq⟩ := List.mem_map.mp inside
+      obtain ⟨e, listed, kind, is⟩ := arriving on d own p sends
+      cases alone (s := .way (project m e)) ⟨events e listed, .inl (congrArg EventProof.kind kind), (congrArg UScalar.val is).trans eq⟩
     · cases alone (s := .way (project m e)) ⟨events e listed, .inl (congrArg EventProof.kind kind), eq⟩
   · have initial : p ∈ im.initial_packets.val := (List.mem_filter.mp (H.known n mem p given)).1
     have on : im.spray.isSome = true := by
@@ -152,7 +154,7 @@ theorem checked_of {m : Mark} {pending : List Event} (start : Starts im mode x) 
         · exact .inr ⟨e, listed, kind, eq⟩
         · rw [sources e listed (.inl kind) n mem target] at switch; cases switch
         · rw [sources e listed (.inr kind) n mem target] at switch; cases switch
-      · rw [(H.calm on n mem _ pinned).1] at switch; cases switch) need
+      · rw [H.hosts on n mem _ pinned] at switch; cases switch) need
     intro none'
     rw [picked_start start few] at none'
     refine path ?_
@@ -226,9 +228,9 @@ theorem opens (a : DispatchProof.Accept.Accepted HPCC SPRAY false im last') (pac
     (locals : ∀ n ∈ im.nodes.val, TcpProof.Bank.Reads (src n) (it n) (resident n) ∧ (resident n).length ≤ 2 ^ 30 ∧
       scalar.TransitionState.new_local (src n) im n (it n) (segments n) mode = ok (.Ok (y n))) :
     let r := (Start.first HPCC SPRAY c d sides im x log).setting
-    ∀ {t : Tables r.d r.image}, Handed im (Left r) resident pin segments → Point r last final x before log → InitialMachine r.image before → Shipped r t false →
+    ∀ {t : Tables r.d r.image}, (im.spray.isSome = true → Arriving im) → Handed im (Left r) resident pin segments → Point r last final x before log → InitialMachine r.image before → Shipped r t false →
       Whole r.c.marks (Left r) pin (x, y) x before.pending [] (seated r.c.marks before.pending y) ∧ (∀ n ∈ x.image.nodes.val, Formed false n (seated r.c.marks before.pending y n).state) ∧ Pinned r pin := by
-  intro r t H P init E
+  intro r t arriving H P init E
   have start : Starts im mode x := new_starts packets wire new
   have X := new_loads new
   have Z : ∀ n ∈ im.nodes.val, StartsLocal im n (resident n) mode (y n) := fun n mem => new_local_starts (locals n mem).1 (locals n mem).2.1 (locals n mem).2.2
@@ -247,7 +249,7 @@ theorem opens (a : DispatchProof.Accept.Accepted HPCC SPRAY false im last') (pac
     simpa [slice_val, eq] using flow_ids_dense a.flowIds i (by simpa [slice_val] using inside)
   have C : Checked im resident pin x := by
     refine checked_of start few approved.spraying.lively dense (fun n mem kind => rooted_of (r := r) E dense (show Slots.Exact .Host im.nodes.val im.host_states.val.length by simpa [slice_val] using (Slots.state_slots a.slots).1) mem kind) S events
-      (fun n mem => (at_node start (Z n mem)).1) (fun e listed kind n mem target => ?_) H
+      (fun n mem => (at_node start (Z n mem)).1) (fun e listed kind n mem target => ?_) arriving H
     obtain ⟨m, member, own, supports⟩ := (rep.machine.2.2.2.1 _ (events e listed)).2
     have : m = descriptor n := List.inj_on_of_nodup_map E.machine.ids member (E.shared.declared n mem) (own.symm.trans (congrArg UScalar.val target))
     subst this
@@ -268,7 +270,7 @@ theorem opens (a : DispatchProof.Accept.Accepted HPCC SPRAY false im last') (pac
     obtain ⟨imports, id, _⟩ := initial_some ((congrFun start.table q).symm.trans is)
     rw [eq] at kind flow
     exact id ▸ H.tokens n mem host h at' v inside _ (List.mem_filter.mp imports).1 kind flow
-  · exact (H.calm (approved.moded.symm.trans on) n mem q pinned).1
+  · exact H.hosts (approved.moded.symm.trans on) n mem q pinned
 
 end
 

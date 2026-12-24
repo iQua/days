@@ -23,7 +23,7 @@ variable {SPRAY : Bool} {c : Containers HeapT M A} {d : Driver A Start.State Y} 
     `y n` for the packets that the loader gives it (`Handed`), and the worker has the events of the image for `n`. The workers make rounds until `next_horizon` returns no further horizon, and
     then they have `w`. Then all workers together have the last state of the serial engine, with its pending events and its records.
 
-    `full` says that the run goes to the stop time. `spread` and `unrouted` say something only about a run with spraying. -/
+    `full` says that the run goes to the stop time. -/
 theorem accepted_multicore (a : Accepted false SPRAY false im last') (packets : im.initial_packets.val.length ≤ 2 ^ 30) (wire : (placed im).length ≤ 2 ^ 30)
     -- the serial engine
     (new : scalar.TransitionState.new im mode = ok (.Ok x)) {t : Tables d (Start.first false SPRAY c d sides im x log).setting.image}
@@ -38,21 +38,21 @@ theorem accepted_multicore (a : Accepted false SPRAY false im last') (packets : 
     (locals : ∀ n ∈ im.nodes.val, TcpProof.Bank.Reads (src n) (it n) (resident n) ∧ (resident n).length ≤ 2 ^ 30 ∧
       scalar.TransitionState.new_local (src n) im n (it n) (segments n) mode = ok (.Ok (y n)))
     (handed : Handed im (Left (Start.first false SPRAY c d sides im x log).setting) resident pin segments)
+    (arriving : im.spray.isSome = true → Opening.Arriving im)
     -- the rounds
     (full : ∀ t ∈ d.cut, im.stop_time_ns.val < t) {delay : Option U64} {stop : U128} {w : Node → Seat}
     (least : delay.map (·.val) = (im.channels.val.map (·.min_delay_ns.val)).min?) (ends : stop.val = im.stop_time_ns.val + 1)
-    (rounds : Rounds c.marks SPRAY im.nodes.val pin delay stop (seated c.marks (canonicalizeEvents (im.initial_events.val.map (project c.marks))) y) w)
-    (spread : Spread (Start.first false SPRAY c d sides im x log).setting) (unrouted : Unrouted (Start.first false SPRAY c d sides im x log).setting false) :
+    (rounds : Rounds c.marks SPRAY im.nodes.val pin delay stop (seated c.marks (canonicalizeEvents (im.initial_events.val.map (project c.marks))) y) w) :
     let r := (Start.first false SPRAY c d sides im x log).setting
     ∃ after, Point r last final final after [] ∧ Whole c.marks (Left r) pin (x, y) final after.pending [] w := by
   intro r
   have start : Start.Starts im mode x := new_starts packets wire new
   obtain ⟨before, init, P, E⟩ := accepted_shipped a start o tables ops fallback startup calls memory
-  obtain ⟨W, form, pinned⟩ := Opening.opens a packets wire new locals handed P init E
+  obtain ⟨W, form, pinned⟩ := Opening.opens a packets wire new locals arriving handed P init E
   have same : before.pending = canonicalizeEvents (im.initial_events.val.map (project c.marks)) := by
     rw [init.1, show c.marks = _ from E.machine.marks]
     exact congrArg canonicalizeEvents (List.map_congr_left fun e mem => congrArg (EventProof.wire e) (start.bits mem)).symm
   rw [← same] at rounds
-  exact E.multicore rfl full pinned spread unrouted (least.trans least_delay.symm) ends rounds P W form
+  exact E.multicore rfl full pinned (least.trans least_delay.symm) ends rounds P W form
 
 end RoundProof

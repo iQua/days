@@ -25,6 +25,14 @@ theorem bound (m : Machine r) (each : ∀ h, Proves m choice h (arms h)) :
       m.distinct m.marks m.mode h)⟩
   exact Arms.binding_decoded m.buffer arm m.nodes m.stop m.static (Model.valid_decoded m.ids)
 
+/-- **A host is the first LP of the packets that it sends.** `HostArm.Relayed.first` gives it for a run without spraying. -/
+def First (r : Setting HeapT M A Y) : Prop :=
+  ∀ {p t : Nat} {m : NodeDescriptor}, m ∈ r.image.nodes → m.kind = .host → Next r.course p m.id t → (r.course p).head? = some m.id
+
+/-- A run with Swift has no sprayer. -/
+theorem first_of {t : Tables r.d r.image} {m : Machine r} (o : SwiftOpen m t) : First r := fun declared host next => by
+  rw [o.mapped.course] at next ⊢; exact o.relayed.first o.unsprayed declared host next
+
 /-- **The shipped serial engine on an accepted image**: its nine arms, and what they take from the validator. -/
 structure Shipped (r : Setting HeapT M A Y) (t : Tables r.d r.image) (SWIFT : Bool) : Prop where
   machine : Machine r
@@ -35,6 +43,10 @@ structure Shipped (r : Setting HeapT M A Y) (t : Tables r.d r.image) (SWIFT : Bo
   /-- The packet of a timer that carries no packet for later is there from the start, and it goes nowhere. -/
   tokens : ∀ p, (r.image.packetIdentity p).kind = .rocePacingTimer → Spare r.image r.facts r.x₀ p ∧ r.course p = [] ∧
     ∃ u, SwitchArm.content r.x₀ p = some u ∧ if SWIFT then HostArm.SwiftToken u.2.kind else HostArm.Token r.HPCC u.2.kind
+  /-- A run with Swift has no spraying. -/
+  ends : SWIFT = true → r.SPRAY = false ∧ First r
+  /-- The number of a flow is its place. -/
+  dense : ∀ (i : Nat) w, r.net.flows.val[i]? = some w → w.id.val = i
 
 /-- **A point of the run** between two calls, with the state `x`, the state `s` of the model, and the calls that are left. -/
 structure Point (r : Setting HeapT M A Y) (last : Queue HeapT M) (final x : State) (s : MachineState Rows) (rest : List (Visit HeapT M State)) : Prop where
@@ -103,6 +115,9 @@ theorem shipped_run (p : Admissible HPCC SPRAY SWIFT im)
     have linking := p.toScreened.linking watching
     have passed := p.passed start o
     have inner := p.decoding start o
+    have dense : ∀ (i : Nat) w, im.flows.val[i]? = some w → w.id.val = i := fun i w at' => by
+      obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp at'
+      simpa [slice_val, eq] using flow_ids_dense passed.flowIds i (by simpa [slice_val] using inside)
     have machine := Passed.machine (l := first HPCC SPRAY c d sides im x log) passed start inner
     obtain ⟨init, whole⟩ := Passed.whole (l := first HPCC SPRAY c d sides im x log) passed start inner p.paced p.flowing
       (Passed.ported (l := first HPCC SPRAY c d sides im x log) passed start inner linking channels) fallback startup calls memory
@@ -111,12 +126,15 @@ theorem shipped_run (p : Admissible HPCC SPRAY SWIFT im)
       fun p kind => by
         obtain ⟨u, is, token⟩ := arms.tokens p kind
         have away := arms.mapped.away p kind
-        exact ⟨token_spare init whole.sync kind (fun no => nomatch is.symm.trans no) away, away, u, is, token⟩⟩
+        exact ⟨token_spare init whole.sync kind (fun no => nomatch is.symm.trans no) away, away, u, is, token⟩, nofun, dense⟩
   | true =>
     obtain ⟨rfl, rfl, p⟩ := p
     have linking := p.toScreened.linking watching
     have passed := p.passed start o
     have inner := p.decoding start o
+    have dense : ∀ (i : Nat) w, im.flows.val[i]? = some w → w.id.val = i := fun i w at' => by
+      obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp at'
+      simpa [slice_val, eq] using flow_ids_dense passed.flowIds i (by simpa [slice_val] using inside)
     have machine := Passed.machine (l := first false false c d sides im x log) passed start inner
     obtain ⟨init, whole⟩ := Passed.whole (l := first false false c d sides im x log) passed start inner p.paced p.flowing
       (Passed.ported (l := first false false c d sides im x log) passed start inner linking channels) fallback startup calls memory
@@ -125,6 +143,6 @@ theorem shipped_run (p : Admissible HPCC SPRAY SWIFT im)
       fun p kind => by
         obtain ⟨u, is, token⟩ := arms.tokens p kind
         have away := arms.mapped.away p kind
-        exact ⟨token_spare init whole.sync kind (fun no => nomatch is.symm.trans no) away, away, u, is, token⟩⟩
+        exact ⟨token_spare init whole.sync kind (fun no => nomatch is.symm.trans no) away, away, u, is, token⟩, fun _ => ⟨arms.spray, first_of arms⟩, dense⟩
 
 end RoundProof
