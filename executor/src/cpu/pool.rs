@@ -36,7 +36,12 @@ type Sent = u64;
 type Sent = ();
 
 type ToWorker = (Command, Request);
-type FromWorker<'image> = (Reply<CpuLp<'image>>, Sent);
+type FromWorker<'image> = Line<(Reply<CpuLp<'image>>, Sent)>;
+
+/// A message with cache lines of its own. The coordinator reads the reply of every worker in every
+/// round; where replies share lines, rounds of a few events take up to 30% longer.
+#[repr(align(64))]
+struct Line<T>(T);
 
 /// Reads zero unless a caller asked for times.
 #[derive(Clone, Copy)]
@@ -198,7 +203,7 @@ impl<T: Drain> WorkerLinks for WorkerChannels<'_, T> {
         #[cfg(feature = "viz")]
         self.tap.reply(reply.round);
         let reply = (Reply::Round(reply), std::mem::take(&mut self.sent));
-        self.replies.send(reply).is_ok()
+        self.replies.send(Line(reply)).is_ok()
     }
 
     #[inline(always)]
@@ -340,7 +345,8 @@ impl<'image, C: Collect> CoordinatorLinks<CpuLp<'image>>
 
     #[inline(always)]
     fn next(&mut self) -> Option<Reply<CpuLp<'image>>> {
-        let (reply, _sent) = receive_spin_then_park(self.replies, self.spin_before_park).ok()?;
+        let replied = receive_spin_then_park(self.replies, self.spin_before_park);
+        let Line((reply, _sent)) = replied.ok()?;
         #[cfg(feature = "viz")]
         {
             self.sent += _sent;
@@ -390,7 +396,7 @@ fn worker_thread<'image, T: Drain>(
         // The rounds are counted, not the entry of every process before them.
         state.counters.probes = 0;
         let ready = Reply::Ready { worker, least_ns };
-        let _ = channels.replies.send((ready, Sent::default()));
+        let _ = channels.replies.send(Line((ready, Sent::default())));
         // The one choice between the workers of this run. Validation refuses HPCC with spraying.
         if hpcc {
             work::<true, false, _, _>(&mut state, placement, &mut channels)?;
@@ -410,9 +416,9 @@ fn worker_thread<'image, T: Drain>(
             counters: state.counters,
         })
     }));
-    let failed = |error| (Reply::Failed(Box::new(error)), Sent::default());
+    let failed = |error| Line((Reply::Failed(Box::new(error)), Sent::default()));
     let last = match outcome {
-        Ok(Ok(report)) => (Reply::Finished(Box::new(report)), Sent::default()),
+        Ok(Ok(report)) => Line((Reply::Finished(Box::new(report)), Sent::default())),
         Ok(Err(error)) => failed(error),
         Err(_) => {
             // An injected panic also tests that its own report wins over a disconnect.
@@ -490,7 +496,7 @@ impl<'scope, 'image> Pool<'scope, 'image> {
     pub(super) fn first_error(self, initial: ExecutionError) -> ExecutionError {
         drop(self.commands);
         let mut selected = initial;
-        while let Ok((reply, _)) = self.replies.recv() {
+        while let Ok(Line((reply, _))) = self.replies.recv() {
             if let Reply::Failed(error) = reply {
                 selected = prefer_worker_error(selected, *error);
             }
@@ -630,5 +636,6 @@ fn an_emptied_batch_keeps_its_buffer_unless_far_larger_than_the_batch() {
 #[test]
 fn messages_keep_their_size() {
     assert!(size_of::<Batch>() <= 40);
-    assert!(size_of::<Reply<CpuLp<'static>>>() <= 56);
+    assert_eq!(size_of::<FromWorker<'static>>(), 64);
+    assert_eq!(align_of::<FromWorker<'static>>(), 64);
 }
