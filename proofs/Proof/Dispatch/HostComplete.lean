@@ -103,10 +103,13 @@ theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Even
   obtain rfl := core.result.Result.Ok.inj res
   have E := entered enter
   let R : Row Kept := row sentBits (indices x.hosts) x.tcp_sent_segments x.image slot.val s
-  obtain ⟨given, named, _⟩ := asked (s := { s with in_service := none, departed_packets := count }) real.store
+  obtain ⟨given, named, _⟩ := ask_spec (s := { s with in_service := none, departed_packets := count }) real.store
     (by funext id; rfl) (fun f k => rfl) (fun link is => seats E.state link is) ask
   let may := (takes x.image s (seenOf x s.queue.contents)).isSome
-  have named : o.isSome = (!s.tx_ready_pending && may) := named
+  have due : tokenDue x.image { s with in_service := none, departed_packets := count } (seenOf x s.queue.contents) =
+      (!s.tx_ready_pending && may) := by
+    rw [asks_takes, takes_erase]; rfl
+  rw [show ({ s with in_service := none, departed_packets := count } : image.HostState).queue = s.queue from rfl, due] at given named
   have flag : (s.tx_ready_pending || (!s.tx_ready_pending && may)) = (s.tx_ready_pending || may) := by
     cases s.tx_ready_pending <;> rfl
   have given : after = { s with in_service := none, departed_packets := count,
