@@ -179,10 +179,9 @@ theorem departs {HPCC SPRAY : Bool} {x x1 x2 y : Rust} {node : image.NodeDescrip
     have := L.absent
     simp only [packets, kept1] at this ⊢; exact this
   case enter =>
-    refine ⟨_, ?_, ?_, ?_, ?_, ?_⟩
-    · change packets y o.packet.id.val = _
-      rw [sent.table]; exact ite_eq_left rfl
-    all_goals rfl
+    refine ⟨⟨o.packet, some a.key.time_ns.val, ⟨1, false⟩⟩, ?_, rfl, rfl, rfl, rfl⟩
+    change packets y o.packet.id.val = _
+    rw [sent.table]; exact ite_eq_left rfl
   case kept =>
     intro p other
     have other : p ≠ o.packet.id.val := other
