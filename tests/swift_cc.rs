@@ -1026,25 +1026,100 @@ rx_target = 16
     sender.has_sample = true;
     // Timeout #1: cuts fcwnd by max_cut (leaving ncwnd untouched per Falcon §10.3.2),
     // updates rto_ns = max(min_rto_ns, 2 * smoothed_rtt_ns) = 30_000.
-    let t1 = days_executor::swift::on_timeout(&mut sender, 4000, 20_000).unwrap();
+    days_executor::swift::on_timeout(&mut sender, 20_000).unwrap();
     assert_eq!(sender.retransmit_count, 1);
     assert_eq!(sender.fcwnd_q16, 4 * SWIFT_Q16);
     assert_eq!(sender.ncwnd_q16, 8 * SWIFT_Q16);
     assert_eq!(sender.rto_ns, 30_000);
-    assert_eq!(t1, 50_000);
-    // Timeouts #2, #3, #4: keep fcwnd unchanged while re-arming at now + rto_ns
+    assert_eq!((sender.next_psn, sender.rto_deadline_ns), (0, 0));
+    // Timeouts #2, #3, #4: keep fcwnd unchanged. The packet sent again starts the timer.
     let mut now = 50_000;
+    let mut expire = |sender: &mut days_executor::SwiftGenerator| {
+        let (_, timer) = days_executor::swift::emit(sender, &mut 4000, &mut 4, now).unwrap();
+        assert_eq!(timer, Some(now + 30_000));
+        now += 30_000;
+        days_executor::swift::on_timeout(sender, now).unwrap();
+        now += 1_000;
+    };
     for expected_cnt in 2..=4 {
-        let out = days_executor::swift::on_timeout(&mut sender, 4000, now).unwrap();
+        expire(&mut sender);
         assert_eq!(sender.retransmit_count, expected_cnt);
         assert_eq!(sender.fcwnd_q16, 4 * SWIFT_Q16);
         assert_eq!(sender.rto_ns, 30_000);
-        now = out;
     }
     // Timeout #5 (SWIFT_RETRANSMIT_LIMIT): resets fcwnd to min_cwnd_q16!
-    let _ = days_executor::swift::on_timeout(&mut sender, 4000, now).unwrap();
+    expire(&mut sender);
     assert_eq!(sender.retransmit_count, 5);
     assert_eq!(sender.fcwnd_q16, sender.min_cwnd_q16);
+}
+
+/// Falcon §9: the retransmission timer starts when the packet leaves. With a window below one
+/// packet, the gap before the packet is sent again is longer than the timeout. In that gap nothing is
+/// on its way, so there is no second timeout.
+#[test]
+fn swift_has_no_timeout_while_nothing_is_on_its_way() {
+    let mut cfg = String::from(
+        r#"
+seed = 28
+edges = [[0, 3], [1, 3], [2, 3], [3, 4]]
+hosts = [0, 1, 2, 4]
+duration = 0.01
+[switch]
+port_rate = 10000000000
+capacity = 1
+discipline = "FIFO"
+drop = "TailDrop"
+"#,
+    );
+    for sender in 0..3 {
+        cfg.push_str(&format!(
+            r#"
+[[flow]]
+flow_type = "RoCE"
+graph = [[{sender}, 4]]
+[flow.traffic]
+initial_delay = 0.0
+size = 40000
+arr_dist = {{ type = "Uniform", low = 0.000001, high = 0.000001 }}
+pkt_size_dist = {{ type = "DiscreteUniform", low = 1000, high = 1000 }}
+[flow.traffic.roce]
+congestion_control = "swift"
+retransmit_timeout_ns = 5000
+[flow.traffic.swift]
+base_target_ns = 100
+hop_ns = 0
+min_cwnd_packets = 0.125
+max_cwnd_packets = 4
+initial_cwnd_packets = 4
+ai = 0.001
+"#
+        ));
+    }
+    let image = compile_str("gap_beyond_timeout", &cfg).unwrap();
+    let full = assert_scalar_cpu_identical(&image, ObservationMode::Full);
+    assert!(full.pending_events.is_empty());
+    let mut on_its_way = [false; 3];
+    let mut timeouts = 0;
+    let mut waited = false;
+    for record in swift_records(&full) {
+        let flow = record.flow.0 as usize;
+        match record.kind {
+            SwiftTransitionKind::Frame => on_its_way[flow] = true,
+            SwiftTransitionKind::Timeout => {
+                timeouts += 1;
+                waited |= record.inter_packet_gap_ns > 5000;
+                assert!(
+                    on_its_way[flow],
+                    "flow {flow} times out at {} ns with nothing on its way",
+                    record.key.time_ns
+                );
+                on_its_way[flow] = false;
+            }
+            _ => {}
+        }
+    }
+    assert!(timeouts > 0, "the short queue must drop a packet");
+    assert!(waited, "a gap must be longer than the timeout");
 }
 
 /// Kumar et al., Algorithm 1, lines 22-24, and Falcon §10.3.2: a loss that a NACK reports cuts the

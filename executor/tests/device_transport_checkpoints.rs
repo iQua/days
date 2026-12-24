@@ -35,6 +35,7 @@ fn roce_image(start: u64, rto_ns: u64) -> SimulationImage {
         variable_window: false,
         congestion_control: RoceCongestionControl::None,
     });
+    image.host_states[0].pfc = Some(Box::default());
     image.host_states[1].tcp_receivers.clear();
     image.host_states[1].roce_receivers = Some(Box::new([RoceReceiverState {
         flow: FlowId(0),

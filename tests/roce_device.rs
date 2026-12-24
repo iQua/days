@@ -103,9 +103,9 @@ fn qp_images() -> Vec<(String, SimulationImage)> {
         1_000_000,
         10_000_000,
     ));
-    // Sample just after PAUSE at 320,512 ns and RESUME at 352,512 ns, while the window of a pair is
-    // closed. Such a pair rests and does not wait for the card.
-    for horizon in [320_513, 352_513] {
+    // Sample within 1 us after a PAUSE and after its RESUME, while the window of a pair is closed.
+    // Such a pair rests and does not wait for the card.
+    for horizon in [1_404_000, 1_443_000] {
         images.extend(checkpoints(
             "dcqcn_controller/dcqcn_mlx_window.toml",
             horizon,

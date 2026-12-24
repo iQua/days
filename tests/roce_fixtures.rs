@@ -491,35 +491,35 @@ fn scalar_anchor(name: &str) -> (u64, u64) {
 /// hosts both send and acknowledge data. RoCE ACKs take priority at the host and their
 /// queued bytes count toward the switch's 50,000-byte ECN threshold.
 const ANCHORS: [(&str, u64, u64); 7] = [
-    ("roce/roce_lossless_pfc.toml", 46_261, 0xaa03_bbd8_1cd7_b0c5),
-    ("roce/roce_gbn_lossy.toml", 46_488, 0x9159_37dc_3c0c_15fb),
-    ("roce/roce_timeout.toml", 35_202, 0xf44b_63d3_0ee8_dda7),
-    ("roce/roce_nack_only.toml", 35_181, 0xdd48_bebf_f7f0_7cb1),
+    ("roce/roce_lossless_pfc.toml", 47_193, 0x4a1c_1e35_44cc_f645),
+    ("roce/roce_gbn_lossy.toml", 47_393, 0x926a_cace_770d_0ecb),
+    ("roce/roce_timeout.toml", 35_665, 0x5637_7cdc_7ad4_12bf),
+    ("roce/roce_nack_only.toml", 35_636, 0xf759_ecdd_d601_78ac),
     (
         "roce/roce_cnp_under_pfc.toml",
-        57_734,
-        0x53db_c9e5_6ced_42d3,
+        59_597,
+        0x9edf_a99c_4548_32ec,
     ),
     (
         "roce/roce_feedback_priority.toml",
-        57_735,
-        0xcfc7_1a67_970b_d572,
+        59_598,
+        0xcfaa_8e22_be6d_1d1b,
     ),
     // The RoCE pairs acknowledge every four packets while sharing a bottleneck with TCP.
-    ("roce/roce_mixed_tcp.toml", 52_642, 0x4e3c_6abf_c4c7_e05d),
+    ("roce/roce_mixed_tcp.toml", 53_565, 0x679b_d112_f548_1d56),
 ];
 
 /// Frozen Scalar summary fingerprints for host-link PFC with and without competing TCP.
 const HOST_PFC_ANCHORS: [(&str, u64, u64); 2] = [
     (
         "host_pfc/host_pfc_incast_lossless.toml",
-        67_898,
-        0x2974_fef5_6bb8_bae3,
+        67_671,
+        0x5c72_fd6b_15e8_bd06,
     ),
     (
         "host_pfc/host_pfc_multi_qp_tcp.toml",
-        78_210,
-        0x1a69_bd0c_f289_d7e5,
+        77_783,
+        0xf38f_6418_78d5_02e8,
     ),
 ];
 
@@ -565,6 +565,6 @@ fn hpcc_fixture_matches_its_frozen_anchor() {
     assert_eq!(
         scalar_anchor("roce/hpcc_incast64_dragonfly.toml"),
         // The PFC ingress bound accounts for this fixture's 60-byte ACKs.
-        (1_279_643, 0x98b2_7c76_1370_cd5e)
+        (1_274_403, 0x611a_820b_85e0_2f49)
     );
 }

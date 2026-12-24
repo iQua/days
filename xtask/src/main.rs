@@ -118,8 +118,8 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "cuda.rs",
         predicate: r#"feature = "cuda-test-hooks""#,
-        count: 51,
-        purpose: "CUDA test hooks force either days_round kernel, inject capacity faults and panics, and record run steps, captured kernel handles and live module counts. They also probe memory selection, worklist compaction, RESUME scans, merges, frame packing and import order",
+        count: 49,
+        purpose: "CUDA test hooks force either days_round kernel, inject capacity faults and panics, and record run steps, captured kernel handles and live module counts. They also probe memory selection, worklist compaction, merges, frame packing and import order",
     },
     AllowedFeatureGate {
         path: "metal.rs",
@@ -188,16 +188,10 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
         purpose: "CUDA planner test hooks count both whole-fabric PFC scans in a thread-local counter that resets on read",
     },
     AllowedFeatureGate {
-        path: "device_pfc.rs",
-        predicate: r#"any(feature = "cuda-test-hooks", all(feature = "metal-test-hooks", target_vendor = "apple"))"#,
-        count: 5,
-        purpose: "CUDA and Apple Metal test hooks collect per-LP RESUME scan counts at readback and save the last run's totals per thread",
-    },
-    AllowedFeatureGate {
         path: "lib.rs",
         predicate: r#"any(feature = "cuda-test-hooks", all(feature = "metal-test-hooks", target_vendor = "apple"))"#,
-        count: 3,
-        purpose: "CUDA and Apple Metal test hooks expose RESUME scan counts and merge audit rows",
+        count: 2,
+        purpose: "CUDA and Apple Metal test hooks expose merge audit rows",
     },
     AllowedFeatureGate {
         path: "metal.rs",

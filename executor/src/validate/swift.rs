@@ -262,7 +262,7 @@ pub fn validate_sender_timers(
             return Err(Invalid(message));
         }
     }
-    if sender.rto_ns == 0 || sender.snd_una == generator.bytes_emitted {
+    if sender.rto_ns == 0 || !crate::swift::on_its_way(sender) {
         if rto_total != 0 || sender.rto_deadline_ns != 0 {
             return Err(Invalid("owns a retransmission timeout while none is armed"));
         }

@@ -12,7 +12,7 @@
 //! ring stages of 26,985 data packets each. See `tests/aicb_moe_1024.rs` for the larger run.
 //!
 //! The ignored release tests run both SimAI traces to completion on CPU (4 workers) and
-//! the enabled devices. `smoke_finish_time` pins the last stage's finish at 581,038,119 ns.
+//! the enabled devices. `smoke_finish_time` pins the last stage's finish at 581,058,736 ns.
 
 #[path = "support/aicb.rs"]
 mod aicb;
@@ -286,7 +286,7 @@ fn smoke_finish_time() {
         ObservationMode::Summary,
     );
     assert_eq!(unfinished(&next), 0);
-    assert_eq!(lo, 581_038_119, "smoke simulated finish moved");
+    assert_eq!(lo, 581_058_736, "smoke simulated finish moved");
     eprintln!(
         "SMOKE T_finish_ns={lo} (unfinished at horizon {lo}: {}; at {}: 0; pending at {}: {}) stop_time_ns={}",
         unfinished(&lo_result),
