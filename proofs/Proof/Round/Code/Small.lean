@@ -69,6 +69,30 @@ theorem step_is {i j : Usize} (run : i + 1#usize = ok j) : j.val = i.val + 1 := 
   rw [run] at this
   exact this.2.1
 
+theorem set_same {l : List α} {i : Nat} {e : α} (here : l[i]? = some e) : l.set i e = l := by
+  obtain ⟨lt, rfl⟩ := List.getElem?_eq_some_iff.mp here
+  exact List.set_getElem_self lt
+
+theorem put_back {v : alloc.vec.Vec α} {i : Usize} {e : α} : (⟨v.slice.set_opt i (some e)⟩ : alloc.vec.Vec α).val = v.val.set i.val e := by
+  change (v.slice.set_opt i (some e)).val = _
+  rw [Slice.set_opt_val_eq]
+  have all : ∀ (l : List α) i, l.set_opt i (some e) = l.set i e := by
+    intro l
+    induction l with
+    | nil => simp
+    | cons a l ih =>
+      intro i
+      cases i with
+      | zero => simp
+      | succ i => simp [List.set_opt, ih]
+  exact all _ _
+
+/-- `?` on an error returns an error. -/
+theorem broke {β E F : Type} {inst : core.convert.From F E} {e : E} {r : core.result.Result β F}
+    (run : core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual β inst (.Err e) = ok r) : ∃ f, r = .Err f := by
+  obtain ⟨f, _, run⟩ := bound run
+  exact ⟨f, (same run).symm⟩
+
 end
 
 /-! ## Times -/
