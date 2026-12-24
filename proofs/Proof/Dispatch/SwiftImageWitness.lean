@@ -76,8 +76,7 @@ theorem sends : Sends compiled := by
     look [] at inside
 
 theorem empty_table : Matched compiled (lit []) := by
-  refine ⟨?_, [], by simp, by simp [lit_val], by simp⟩
-  evaluate
+  refine ⟨?_, lit [], by simp [lit_val], ?_, by simp [lit_val]⟩ <;> evaluate
 
 theorem tables : Tabled compiled := by
   constructor

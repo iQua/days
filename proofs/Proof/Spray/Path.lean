@@ -44,7 +44,7 @@ def ParamsMatch (kind : spray.SprayFabricKind) (param_a param_b : U32) : Prop :=
   | .FatTree =>
       1 ≤ param_b.val ∧
       param_a.val = 2 * param_b.val * param_b.val ∧
-      2 * param_a.val ≤ U32.max
+      2 * param_a.val ≤ U32.max + 1
   | .Rail =>
       1 ≤ param_a.val ∧ 1 ≤ param_b.val
 

@@ -118,8 +118,28 @@ theorem timed_of {im : Start.Image} (each : ∀ s ∈ im.host_states.val, ∀ p 
       (∃ q ∈ im.initial_packets.val, q.id = p.1.next_emission.payload ∧ match stage.role with
         | .Compute _ => validate.senders.compute_token q p.1.flow = ok true
         | .Collective w => validate.senders.stage_notice q p.1.flow w.chunk_bytes = ok true) ∧
-      ∃ e ∈ im.initial_events.val, e.kind = .PacingTimer ∧ e.payload = p.1.next_emission.payload) : Timed im :=
-  fun s ms _ _ stage c one two kind status => each s ms _ (paired one two) stage rfl ⟨c, kind⟩ status
+      ∃ d ∈ im.nodes.val, im.initial_events.val.countP (fun e => e.kind = .PacingTimer ∧ e.target = d.id ∧ e.payload = p.1.next_emission.payload ∧
+        e.key.time_ns = p.1.next_emission.departure_time_ns) = 1) : Timed im := by
+  intro s ms _ _ stage c one two kind status
+  obtain ⟨packet, d, _, count⟩ := each s ms _ (paired one two) stage rfl ⟨c, kind⟩ status
+  exact ⟨packet, d.id, 1#usize, count.symm, by simp [validate.senders.ticks_once]⟩
+
+/-- `Hears`, from the checks of each receiver with the flow of the one before it. -/
+theorem hears_of {im : Start.Image} (each : ∀ d ∈ im.nodes.val, d.kind = .Host → ∀ s, im.host_states.val[d.state_slot.val]? = some s → ∀ table ∈ answering s,
+    ((none :: table.2.map fun row => some row.1).zip table.2).Forall fun p => validate.senders.hears im.flows.deref d.id p.2.1 = ok true ∧
+      validate.senders.ascends p.1 p.2.1 = ok true)
+    (serves : ∀ s ∈ im.host_states.val, ∀ table ∈ answering s, ∀ row ∈ table.2, ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ Serves g table.1) :
+    Hears im := by
+  intro d md kind s here ⟨transport, rows⟩ mr i row at'
+  refine and_assoc.mp ⟨List.forall_iff_forall_mem.mp (each d md kind s here _ mr) (if i = 0 then none else (rows[i - 1]?).map (·.1), row) (List.mem_of_getElem? (i := i) ?_),
+    serves s (List.mem_of_getElem? here) _ mr row (List.mem_of_getElem? at')⟩
+  rw [List.getElem?_zip_eq_some]
+  refine ⟨?_, at'⟩
+  cases i with
+  | zero => rfl
+  | succ i =>
+    have low : i < rows.length := Nat.lt_of_succ_lt (List.getElem?_eq_some_iff.mp at').1
+    simp [List.getElem?_eq_getElem low]
 
 /-- `Numbered`, for an image without control frames. -/
 theorem numbered_of {im : Start.Image} (made : ∀ q ∈ im.initial_packets.val, ∀ d ∈ im.nodes.val,
@@ -201,7 +221,7 @@ theorem depending : Depending compiled := by
 theorem timed : Timed compiled := by
   refine timed_of ?_
   pairs
-  look []
+  look [List.countP_cons]
   try compute
 theorem numbered : Numbered compiled := by
   refine numbered_of (by look [nextId]) (by look []) ?_
@@ -211,9 +231,11 @@ theorem tokened : Start.Tokened compiled := by
   look [Start.tokenOf]
   try compute
 theorem hears : Hears compiled := by
-  unfold Hears
-  look [HostArm.receiversOf]
-  try compute
+  refine hears_of ?_ ?_
+  · look [List.Forall, answering, HostArm.receiversOf, HostArm.recorded]
+    try compute
+  · each [answering, HostArm.receiversOf, HostArm.recorded, List.map_cons, List.map_nil]
+    all_goals sender_found (⟨rfl, false, _, rfl, rfl⟩)
 theorem alone : ∃ used, validate.hpcc.alone compiled = ok (.Ok used) := by
   refine ⟨?used, ?run⟩
   case run => compute [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]; rfl

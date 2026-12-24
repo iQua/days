@@ -288,6 +288,22 @@ pub(crate) fn live_int_matches(
     false
 }
 
+/// The table has one record for each of the `expected` packets, with its number of hops, and no other.
+pub(crate) fn live_int_is(table: &[HpccPacketInt], expected: &[(PayloadId, usize)]) -> bool {
+    if table.len() != expected.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < expected.len() {
+        let (payload, hops) = expected[i];
+        if !live_int_matches(table, payload, hops) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// What is wrong with a resident HPCC packet.
 pub(super) enum PacketRefusal {
     Data,

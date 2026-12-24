@@ -207,15 +207,24 @@ theorem Depending.joined (a : Depending im) (hosts : Slots.Exact .Host im.nodes.
 
 /-! ## The packets of the timers -/
 
-/-- **The timer of each compute interval and of each message that has started is pending**, and its packet passed `senders::compute_token`
-    or `senders::stage_notice`. -/
+/-- **The timer of each compute interval and of each message that has started is pending**: `senders::ticks_once` accepted the number of its events,
+    and its packet passed `senders::compute_token` or `senders::stage_notice`. -/
 def Timed (im : Image) : Prop :=
   ∀ s ∈ im.host_states.val, ∀ (i : Nat) g stage c, s.generators.val[i]? = some g → s.stages.val[i]? = some (some stage) → g.kind = .Constant c →
     g.next_emission.status = .Scheduled →
       (∃ q ∈ im.initial_packets.val, q.id = g.next_emission.payload ∧ match stage.role with
         | .Compute _ => validate.senders.compute_token q g.flow = ok true
         | .Collective w => validate.senders.stage_notice q g.flow w.chunk_bytes = ok true) ∧
-      ∃ e ∈ im.initial_events.val, e.kind = .PacingTimer ∧ e.payload = g.next_emission.payload
+      ∃ (at' : event.NodeId) (ticks : Usize), ticks.val = im.initial_events.val.countP (fun e => e.kind = .PacingTimer ∧ e.target = at' ∧
+          e.payload = g.next_emission.payload ∧ e.key.time_ns = g.next_emission.departure_time_ns) ∧
+        validate.senders.ticks_once (some ticks) = ok true
+
+/-- The event of a pending timer. -/
+theorem ticks_event {events : List Raw} {p : Raw → Prop} [DecidablePred p] {ticks : Usize} (count : ticks.val = events.countP p)
+    (run : validate.senders.ticks_once (some ticks) = ok true) : ∃ e ∈ events, p e := by
+  have one : ticks = 1#usize := by simpa [validate.senders.ticks_once] using run
+  have some' : 0 < events.countP p := by rw [← count, one]; decide
+  simpa using List.countP_pos_iff.mp some'
 
 /-- **`reserve::owner` and `reserve::issued` accepted each packet.** `arrival` finds the LPs that sent a control frame. -/
 def Numbered (im : Image) : Prop :=
@@ -329,7 +338,9 @@ theorem apart_of (numbered : Numbered im) (timed : Timed im) (lanes : Lanes im) 
     simp only [OnSpec.Sourced, not_forall, not_not] at some''
     obtain ⟨stage, there⟩ := some''
     obtain ⟨status, rfl⟩ := waits
-    obtain ⟨⟨q, mq, id, _⟩, e, me, timer, token⟩ := timed s ms i g stage c at' there kind status
+    obtain ⟨⟨q, mq, id, _⟩, _, _, count, run⟩ := timed s ms i g stage c at' there kind status
+    obtain ⟨e, me, is⟩ := ticks_event count run
+    obtain ⟨timer, _, token, _⟩ := is
     refine ⟨fun k above eq => ?_, fun e' me' comes home eq => ?_⟩
     · rw [← id] at eq
       have := below mq (by rw [eq, Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt low])

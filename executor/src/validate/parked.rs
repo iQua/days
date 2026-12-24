@@ -54,6 +54,30 @@ pub(super) fn expected(
     sets
 }
 
+/// The lists of a link hold the pairs that the scan found, by class.
+pub(super) fn agrees(lists: &[BTreeSet<usize>; 8], found: &[BTreeSet<usize>; 8]) -> bool {
+    let mut class = 0;
+    while class < 8 {
+        if !same(&lists[class], &found[class]) {
+            return false;
+        }
+        class += 1;
+    }
+    true
+}
+
+fn same(list: &BTreeSet<usize>, found: &BTreeSet<usize>) -> bool {
+    let mut list = list.iter();
+    let mut found = found.iter();
+    loop {
+        match (list.next(), found.next()) {
+            (None, None) => return true,
+            (Some(a), Some(b)) if *a == *b => {}
+            _ => return false,
+        }
+    }
+}
+
 /// Visit each parked pair once. The caller reads priorities and controller sets
 /// in place and inserts positions directly into the expected per-class sets.
 fn inventory(

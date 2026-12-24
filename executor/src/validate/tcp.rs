@@ -240,6 +240,11 @@ pub(super) const fn positive_sizes(tcp: &crate::TcpGenerator) -> bool {
     tcp.total_bytes != 0 && tcp.mss_bytes != 0 && tcp.ack_size_bytes != 0
 }
 
+/// The receiver sends ACKs of the size that the sender's flow declares.
+pub(super) const fn acked_by(tcp: &crate::TcpGenerator, bytes: u64) -> bool {
+    tcp.ack_size_bytes == bytes
+}
+
 /// The sender cuts segments of the size that its congestion controller counts in.
 pub(super) const fn one_mss(tcp: &crate::TcpGenerator) -> bool {
     tcp.mss_bytes == control_mss(tcp.control)

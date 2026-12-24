@@ -1430,7 +1430,7 @@ fn validate_pfc<'image>(
             )));
         }
         let parked = expected_pause_parked(image, state, pfc);
-        if pfc.pause_parked != parked {
+        if !parked::agrees(&pfc.pause_parked, &parked) {
             return Err(ValidationError::new(format!(
                 "host node {:?} PFC parked list {:?} differs from its paused, parked, restartable queue pairs {:?}",
                 owner.id, pfc.pause_parked, parked
@@ -1575,7 +1575,7 @@ fn validate_credit<'image>(
                     )));
                 }
                 let parked = expected_pause_parked(image, state, pfc);
-                if pfc.pause_parked != parked {
+                if !parked::agrees(&pfc.pause_parked, &parked) {
                     return Err(ValidationError::new(format!(
                         "host node {:?} credit parked list {:?} differs from its credit-blocked, parked, restartable queue pairs {:?}",
                         owner.id, pfc.pause_parked, parked
@@ -2547,7 +2547,7 @@ fn validate_generators(
         let state = &image.host_states[owner.state_slot as usize];
         let mut previous_receiver = None;
         for receiver in &state.tcp_receivers {
-            if previous_receiver.is_some_and(|flow| flow >= receiver.flow) {
+            if !senders::ascends(previous_receiver, receiver.flow) {
                 return Err(ValidationError::new(format!(
                     "host node {:?} has duplicate receiver state or non-increasing TCP receiver flow {:?}",
                     owner.id, receiver.flow
@@ -2589,7 +2589,7 @@ fn validate_generators(
         }
         let mut previous_dcqcn_receiver = None;
         for receiver in state.dcqcn_receivers_slice() {
-            if previous_dcqcn_receiver.is_some_and(|flow| flow >= receiver.flow) {
+            if !senders::ascends(previous_dcqcn_receiver, receiver.flow) {
                 return Err(ValidationError::new(format!(
                     "host node {:?} has duplicate or non-increasing DCQCN receiver flow {:?}",
                     owner.id, receiver.flow
@@ -2602,7 +2602,7 @@ fn validate_generators(
                     owner.id, receiver.flow
                 ))
             })?;
-            if receiver.cnp_size_bytes != 64 {
+            if !dcqcn::cnp(receiver.cnp_size_bytes) {
                 return Err(ValidationError::new(format!(
                     "flow {:?} DCQCN receiver requires a 64-byte CNP",
                     receiver.flow
@@ -2629,7 +2629,7 @@ fn validate_generators(
             let mut previous_roce_receiver = None;
             for receiver in receivers.iter() {
                 let receiver_flow = receiver.flow;
-                if previous_roce_receiver.is_some_and(|flow| flow >= receiver_flow) {
+                if !senders::ascends(previous_roce_receiver, receiver_flow) {
                     return Err(ValidationError::new(format!(
                         "host node {:?} has duplicate or non-increasing RoCE receiver flow {receiver_flow:?}",
                         owner.id
@@ -2673,7 +2673,7 @@ fn validate_generators(
             let mut previous_receiver = None;
             for receiver in selective.receivers.iter() {
                 let receiver_flow = receiver.flow;
-                if previous_receiver.is_some_and(|f| f >= receiver_flow) {
+                if !senders::ascends(previous_receiver, receiver_flow) {
                     return Err(ValidationError::new(format!(
                         "host node {:?} has duplicate or non-increasing selective RoCE receiver flow {receiver_flow:?}",
                         owner.id
@@ -2703,7 +2703,7 @@ fn validate_generators(
             let mut previous_swift_receiver = None;
             for receiver in swift.receivers.iter() {
                 let receiver_flow = receiver.flow;
-                if previous_swift_receiver.is_some_and(|flow| flow >= receiver_flow) {
+                if !senders::ascends(previous_swift_receiver, receiver_flow) {
                     return Err(ValidationError::new(format!(
                         "host node {:?} has duplicate or non-increasing Swift receiver flow {receiver_flow:?}",
                         owner.id
@@ -2930,7 +2930,7 @@ fn validate_generators(
                 })?;
                 validate_tcp_sequences(image, flow_index, generator, &tcp, receiver)?;
                 validate_tcp_timer_capacity(image, flow_index, generator, tcp)?;
-                if receiver.ack_size_bytes != tcp.ack_size_bytes {
+                if !tcp::acked_by(&tcp, receiver.ack_size_bytes) {
                     return Err(ValidationError::new(format!(
                         "flow {:?} TCP receiver ACK size {} does not match generator ACK size {}",
                         flow.id, receiver.ack_size_bytes, tcp.ack_size_bytes
@@ -3062,7 +3062,7 @@ fn validate_generators(
                         flow.id, flow.target
                     ))
                 })?;
-                if dcqcn.cnp_size_bytes != 64 {
+                if !dcqcn::cnp(dcqcn.cnp_size_bytes) {
                     return Err(ValidationError::new(format!(
                         "flow {:?} DCQCN sender requires a 64-byte CNP",
                         flow.id
@@ -3166,7 +3166,7 @@ fn validate_generators(
                     "host node {receiver_owner:?} owns TCP receiver state for flow {receiver_flow:?}, but the flow has no generator"
                 )));
             }
-            Some((.., transport)) if *transport != GeneratorTransport::Tcp => {
+            Some((.., sender)) if !sender.serves(GeneratorTransport::Tcp) => {
                 return Err(ValidationError::new(format!(
                     "host node {receiver_owner:?} owns TCP receiver state for flow {receiver_flow:?}, but the flow generator is not TCP"
                 )));
@@ -3177,7 +3177,7 @@ fn validate_generators(
     for (receiver_flow, receiver_owner) in dcqcn_receiver_owners {
         let is_dcqcn = owners
             .get(&receiver_flow)
-            .is_some_and(|(.., transport)| *transport == GeneratorTransport::Dcqcn);
+            .is_some_and(|(.., sender)| sender.serves(GeneratorTransport::Dcqcn));
         if !is_dcqcn {
             return Err(ValidationError::new(format!(
                 "host node {receiver_owner:?} owns DCQCN receiver state for flow {receiver_flow:?}, but the flow generator is not DCQCN"
@@ -3187,7 +3187,7 @@ fn validate_generators(
     for (receiver_flow, receiver_owner) in roce_receiver_owners {
         let is_roce = owners
             .get(&receiver_flow)
-            .is_some_and(|(.., transport)| *transport == GeneratorTransport::Roce);
+            .is_some_and(|(.., sender)| sender.serves(GeneratorTransport::Roce));
         if !is_roce
             || selective::recorded(
                 &image.flows,
@@ -3204,7 +3204,7 @@ fn validate_generators(
     for (sender_flow, sender_owner) in &roce_selective_sender_owners {
         let is_roce = owners
             .get(sender_flow)
-            .is_some_and(|(.., transport)| *transport == GeneratorTransport::Roce);
+            .is_some_and(|(.., sender)| sender.serves(GeneratorTransport::Roce));
         if !is_roce {
             return Err(ValidationError::new(format!(
                 "host node {sender_owner:?} owns selective RoCE sender state for flow {sender_flow:?}, but the flow generator is not a RoCE queue pair"
@@ -3214,7 +3214,7 @@ fn validate_generators(
     for (receiver_flow, receiver_owner) in roce_selective_receiver_owners {
         let is_roce = owners
             .get(&receiver_flow)
-            .is_some_and(|(.., transport)| *transport == GeneratorTransport::Roce);
+            .is_some_and(|(.., sender)| sender.serves(GeneratorTransport::Roce));
         if !is_roce
             || !selective::recorded(
                 &image.flows,
@@ -3231,7 +3231,7 @@ fn validate_generators(
     for (receiver_flow, receiver_owner) in swift_receiver_owners {
         let is_swift = owners
             .get(&receiver_flow)
-            .is_some_and(|(.., transport)| *transport == GeneratorTransport::Swift);
+            .is_some_and(|(.., sender)| sender.serves(GeneratorTransport::Swift));
         if !is_swift {
             return Err(ValidationError::new(format!(
                 "host node {receiver_owner:?} owns Swift receiver state for flow {receiver_flow:?}, but the flow generator is not a Swift queue pair"
@@ -4368,12 +4368,12 @@ fn validate_notify_timer(
             stage.activated
                 && emission.departure_time_ns <= image.stop_time_ns
                 && notify(emission.payload).is_some()
-                && events(
+                && senders::ticks_once(Some(events(
                     crate::EventKind::PacingTimer,
                     flow.source,
                     emission.payload,
                     Some(emission.departure_time_ns),
-                ) == 1
+                )))
                 && events(
                     crate::EventKind::RemoteArrival,
                     flow.target,
@@ -4490,12 +4490,13 @@ fn validate_compute_stage(
                     flow.id
                 )));
             }
+            let ticks =
+                pacing_counts.get(&(flow.source, emission.payload, emission.departure_time_ns));
             stage.activated
                 && emission.departure_time_ns <= image.stop_time_ns
                 && packet(image, emission.payload)
                     .is_some_and(|token| senders::compute_token(token, flow.id))
-                && pacing_counts.get(&(flow.source, emission.payload, emission.departure_time_ns))
-                    == Some(&1)
+                && senders::ticks_once(ticks.copied())
         }
     };
     if !consistent {
@@ -5743,7 +5744,7 @@ fn validate_scheduler_state(
                     ))
                 })?;
             }
-            if state.active_packets != expected_active {
+            if !wfq::agrees(&state.active_packets, &expected_active) {
                 return Err(ValidationError::new(format!(
                     "switch node {owner:?} queue {queue_index} WFQ active counts {:?} do not match queued plus in-service counts {expected_active:?}",
                     state.active_packets
@@ -7191,11 +7192,7 @@ fn validate_hpcc_state(
             .range((owner.id, PayloadId(0))..=(owner.id, PayloadId(u64::MAX)))
             .map(|(&(_, pid), &h)| (pid, h))
             .collect();
-        if actual.len() != expected_for_host.len()
-            || !expected_for_host
-                .iter()
-                .all(|&(pid, h)| hpcc::live_int_matches(actual, pid, h))
-        {
+        if !hpcc::live_int_is(actual, &expected_for_host) {
             return Err(ValidationError::new(format!(
                 "host {:?} HPCC live_int does not match live packets at this host",
                 owner.id
@@ -7217,11 +7214,7 @@ fn validate_hpcc_state(
                 .range((owner.id, q_slot, PayloadId(0))..=(owner.id, q_slot, PayloadId(u64::MAX)))
                 .map(|(&(_, _, pid), &h)| (pid, h))
                 .collect();
-            if actual.len() != expected_for_q.len()
-                || !expected_for_q
-                    .iter()
-                    .all(|&(pid, h)| hpcc::live_int_matches(actual, pid, h))
-            {
+            if !hpcc::live_int_is(actual, &expected_for_q) {
                 return Err(ValidationError::new(format!(
                     "switch {:?} queue {q_slot} HPCC live_int does not match live packets at this queue",
                     owner.id

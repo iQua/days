@@ -1,4 +1,5 @@
 import Proof.Accept.LinkRows
+import Proof.Accept.Receivers
 import Proof.Accept.Paths
 import Proof.Dispatch.DcqcnImageWitness
 
@@ -68,27 +69,14 @@ theorem asked_selective {selective : Option roce_selective.HostSelectiveRoceStat
     obtain ⟨rfl, _⟩ := found'
     exact ⟨state, _, _, count, (), timer⟩
 
-/-- `answered` of `Accepted`, from the check for each flow of the image. -/
-theorem answered_of {im : Image} (each : ∀ s ∈ im.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
-    ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f ∈ im.flows.val, f.id = g.flow →
-      ∃ bytes caused, validate.packets.reply (reads (replyBytes im)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val) :
-    ∀ s ∈ im.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
-      ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf im g.flow = some f →
-        ∃ bytes caused, validate.packets.reply (reads (replyBytes im)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val := by
-  intro s ms row mr
-  obtain ⟨t, mt, g, mg, own, rest⟩ := each s ms row mr
-  refine ⟨t, mt, g, mg, own, fun f found => ?_⟩
-  obtain ⟨mf, id⟩ := Wiring.flow_known found
-  exact rest f (by simpa [slice_val] using mf) id
-
 /-- `Attended`, with the engine's search for each record. -/
 theorem received_of {im : Image} (receivers : ∀ h ∈ im.host_states.val, ∀ state, h.roce_selective = some state →
-      ∀ p ∈ state.receivers.val, ∃ h' ∈ im.host_states.val, ∃ g ∈ h'.generators.val, ∃ r s, g.kind = .Roce r ∧
+      ∀ p ∈ state.receivers.val, ∃ h' ∈ im.host_states.val, ∃ g ∈ h'.generators.val, ∃ r s, g.flow = p.flow ∧ g.kind = .Roce r ∧
         (∃ back, scalar.selective.find_sender_mut h'.roce_selective g.flow = ok (some s, back)) ∧
-        validate.selective.receiver r s p = ok (.Ok ())) : OnSpec.Attended im := by
+        validate.selective.receiver r s p = ok (.Ok ())) : Attended im := by
   intro h mh state has p mp
-  obtain ⟨h', mh', g, mg, r, s, kind, ⟨_, look⟩, run⟩ := receivers h mh state has p mp
-  exact ⟨h', mh', g, mg, r, s, kind, HostArm.recordFor_some look, run⟩
+  obtain ⟨h', mh', g, mg, r, s, flow, kind, ⟨_, look⟩, run⟩ := receivers h mh state has p mp
+  exact ⟨h', mh', g, mg, r, s, flow, kind, HostArm.recordFor_some look, run⟩
 
 /-- `RatesAll` for an image without a token bucket source. No configuration makes one. -/
 theorem rates_of {im : Image} (none' : ∀ h ∈ im.host_states.val, ∀ g ∈ h.generators.val, ∀ r, g.kind ≠ .Rate r) : OnSpec.RatesAll im :=
@@ -118,6 +106,20 @@ theorem constants_of {im : Image} (each : ∀ h ∈ im.host_states.val, ∀ x �
 theorem vetted_of {im : Image} (none' : ∀ h ∈ im.host_states.val, (∀ g ∈ h.generators.val, ∀ q, g.kind ≠ .Swift q) ∧
     (HostArm.receiversOf h).swift = []) : OnSpec.Vetted im :=
   ⟨fun h mh g mg q is => absurd is ((none' h mh).1 g mg q), fun h mh r mr => by rw [(none' h mh).2] at mr; cases mr⟩
+
+/-- `Answered.swift`, from the check of each receiver with its sender. -/
+theorem swift_answered {im : Image} (vetted : OnSpec.Vetted im) (single : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val,
+      ∀ t ∈ im.host_states.val, ∀ h ∈ t.generators.val, g.flow = h.flow → g = h)
+    (has : ∀ t ∈ im.host_states.val, ∀ g ∈ t.generators.val, ∀ q, g.kind = .Swift q → ∃ s ∈ im.host_states.val, ∃ r ∈ (HostArm.receiversOf s).swift,
+      r.flow = g.flow) : ∀ t ∈ im.host_states.val, ∀ g ∈ t.generators.val, ∀ q, g.kind = .Swift q →
+        ∃ s ∈ im.host_states.val, ∃ r ∈ (HostArm.receiversOf s).swift, r.flow = g.flow ∧ ∃ (token : Option Packet) (ticks head : Usize),
+          RustSwift.validate.swift.validate_receiver_state q g.bytes_emitted r im.stop_time_ns token ticks head = ok (.Ok ()) := by
+  intro t mt g mg q kind
+  obtain ⟨s, ms, r, mr, flow⟩ := has t mt g mg q kind
+  obtain ⟨t', mt', g', mg', q', flow', kind', token, ticks, head, _, run⟩ := vetted.receivers s ms r mr
+  obtain rfl := single t mt g mg t' mt' g' mg' (flow.symm.trans flow'.symm)
+  cases kind.symm.trans kind'
+  exact ⟨s, ms, r, mr, flow, token, ticks, head, run⟩
 
 /-- A port that has paused no class. -/
 theorem quiet_port {p : image.PfcQueueState}
@@ -182,7 +184,7 @@ theorem parking_of {im : Image} (each : ∀ s ∈ im.host_states.val, ∀ l, s.p
         rintro rfl
         rfl
       · rw [List.getElem?_eq_none (by simpa using h), List.getElem?_eq_none (by simpa [blank, Array.make] using h)]
-    refine quiet_expected link same' fun i g at' => ?_
+    refine ⟨l.pause_parked, quiet_expected link same' fun i g at' => ?_, (agrees_iff _ _).mpr rfl⟩
     obtain ⟨record, look, rest, _⟩ := all (g, i) (List.mem_zipIdx_iff_getElem?.mpr (by simpa only [slice_val] using at'))
     exact ⟨record, look, rest⟩
   · obtain ⟨record', look', _, check⟩ := (each s ms l is).2.2.2.2 (g, i) (List.mem_zipIdx_iff_getElem?.mpr at')
@@ -245,12 +247,36 @@ theorem parking : Parking compiled := by
                | compute [Scheduled, PfcControl.Host.activeAt]))
 
 set_option hygiene false in
+/-- The checks of the receivers of Go-back-N, HPCC, TCP and DCQCN pairs, each with the sender of its flow. -/
+macro "replies_premise" : command => `(
+theorem listened : Listened compiled := by
+  unfold Listened
+  each [HostArm.receiversOf]
+  all_goals
+    try intro same'
+    first
+      | exact absurd same' (by decide)
+      | (constructor <;> intro q kind <;> first
+          | (cases kind; done)
+          | (cases kind; exact ⟨0#u64, by compute⟩)
+          | (cases kind; compute; done))
+theorem answered : Answered compiled := by
+  constructor
+  · each [HostArm.receiversOf]
+    all_goals sender_found (⟨rfl, ⟨false, _, rfl, rfl⟩, fun q kind => by cases kind; compute⟩)
+  · each [HostArm.receiversOf]
+    all_goals first
+      | sender_found (⟨rfl, ⟨false, _, rfl, rfl⟩, fun q kind => by cases kind; compute⟩)
+      | (compute; done)
+  · exact swift_answered vetted (by look []) (by look [HostArm.receiversOf]))
+
+set_option hygiene false in
 /-- The sender of each receiver, and the checks of selective recovery. -/
 macro "answered_premise" : command => `(
 parking_premise
-theorem received : OnSpec.Attended compiled := by
+theorem received : Attended compiled := by
   first
-    | (unfold OnSpec.Attended; look []; done)
+    | (unfold Attended; look []; done)
     | (apply received_of
        each []
        all_goals
@@ -258,8 +284,7 @@ theorem received : OnSpec.Attended compiled := by
          obtain rfl := Option.some.inj has
          each []
          all_goals
-           refine ⟨hosts[0], List.mem_cons_self, _, List.mem_cons_self, _, _, rfl, ⟨_, by compute; exact ⟨rfl, rfl⟩⟩, ?_⟩
-           compute [no_bits, first_word, first_bit])
+           sender_found (⟨_, _, rfl, rfl, ⟨_, by compute; exact ⟨rfl, rfl⟩⟩, by compute [no_bits, first_word, first_bit]⟩))
 theorem vetted : OnSpec.Vetted compiled := by
   first
     | exact Small.Swift.vetted
@@ -273,28 +298,12 @@ theorem constants : OnSpec.ConstantsAll compiled := by
     | (right
        refine ⟨_, rfl, by compute, _, by compute; rfl, answers _ _ (packets[0]?), answers _ _ 1#usize, _, by compute [answers]; rfl, ?_⟩
        look [validate.source.full_packet, image.PacketKind.is_data])
-theorem answered : ∀ s ∈ compiled.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
-    ∃ t ∈ compiled.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf compiled g.flow = some f →
-      ∃ bytes caused, validate.packets.reply (reads (replyBytes compiled)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val := by
-  apply answered_of
-  each [Edges.replies, HostArm.receiversOf, HostArm.Receivers.fixed, HostArm.recorded]
-  all_goals
-    look [replyBytes, HostArm.receiversOf, HostArm.recorded]
-    try compute [reads, replyBytes, HostArm.receiversOf, HostArm.recorded])
+replies_premise)
 
 set_option hygiene false in
 /-- The premises about the senders and receivers. The term says whether the image runs HPCC. -/
 macro "transport_premises" hpcc:term:max : command => `(
 theorem flag : scalar.image_has_hpcc compiled = ok $hpcc := by compute [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]
-theorem heard : Heard compiled := by
-  unfold Heard
-  each [HostArm.receiversOf]
-  all_goals
-    try intro same'
-    first
-      | exact absurd same' (by decide)
-      | exact ⟨0#u64, by compute⟩
-      | (compute; done)
 theorem sequenced : Sequenced compiled := by
   constructor
   · each []

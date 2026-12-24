@@ -73,4 +73,23 @@ elab "compute" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => withMainCon
   else evalTactic (← `(tactic| run [$turns,*] [$all,*]))
 macro "compute" : tactic => `(tactic| compute [])
 
+set_option hygiene false in
+/-- The sender of a flow is one of the first two of one of the first four hosts. -/
+macro "sender_found" "(" done':term ")" : tactic => `(tactic| first
+  | exact ⟨hosts[0], List.mem_of_getElem? (i := 0) rfl, _, List.mem_of_getElem? (i := 0) rfl, $done'⟩
+  | exact ⟨hosts[0], List.mem_of_getElem? (i := 0) rfl, _, List.mem_of_getElem? (i := 1) rfl, $done'⟩
+  | exact ⟨hosts[1], List.mem_of_getElem? (i := 1) rfl, _, List.mem_of_getElem? (i := 0) rfl, $done'⟩
+  | exact ⟨hosts[1], List.mem_of_getElem? (i := 1) rfl, _, List.mem_of_getElem? (i := 1) rfl, $done'⟩
+  | exact ⟨hosts[2], List.mem_of_getElem? (i := 2) rfl, _, List.mem_of_getElem? (i := 0) rfl, $done'⟩
+  | exact ⟨hosts[2], List.mem_of_getElem? (i := 2) rfl, _, List.mem_of_getElem? (i := 1) rfl, $done'⟩
+  | exact ⟨hosts[3], List.mem_of_getElem? (i := 3) rfl, _, List.mem_of_getElem? (i := 0) rfl, $done'⟩
+  | exact ⟨hosts[3], List.mem_of_getElem? (i := 3) rfl, _, List.mem_of_getElem? (i := 1) rfl, $done'⟩)
+
+set_option hygiene false in
+/-- One goal for each member of a list of the image. -/
+macro "each" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic| (
+  simp only [compiled, vec_val, slice_val', nodes, hosts, switches, flows, packets, events, List.forall_mem_cons, List.not_mem_nil, false_implies,
+    implies_true, and_true, true_and, Option.map_some, Option.map_none, Option.getD_some, Option.getD_none, $ls,*]
+  repeat' with_reducible apply And.intro))
+
 end DispatchProof.Accept

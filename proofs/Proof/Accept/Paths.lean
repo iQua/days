@@ -32,18 +32,10 @@ theorem brought_of {im : Image} (each : ∀ e ∈ im.initial_events.val, Start.B
       simp [validate.packet_terminal, validate.packet_route]
 
 set_option hygiene false in
-/-- One goal for each member of a list of the image. -/
-macro "each" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic| (
-  simp only [compiled, vec_val, slice_val', nodes, hosts, switches, flows, packets, events, List.forall_mem_cons, List.not_mem_nil, false_implies,
-    implies_true, and_true, true_and, Option.map_some, Option.map_none, Option.getD_some, Option.getD_none, $ls,*]
-  repeat' with_reducible apply And.intro))
-
-set_option hygiene false in
 /-- The premises of an image in which nothing has run. -/
 macro "path_premises" : command => `(
 theorem empty_table : Matched compiled (lit []) := by
-  refine ⟨?_, [], by simp, by simp [lit_val], by simp⟩
-  compute
+  refine ⟨?_, lit [], by simp [lit_val], ?_, by simp [lit_val]⟩ <;> compute
 theorem tables : Tabled compiled := by
   constructor
   · each []

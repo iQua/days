@@ -8,14 +8,16 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::scalar::indexed_lookup;
 use crate::spray::{
     SprayConfig, SprayFabric, SprayFabricKind, SprayFlowState, SprayImage, SprayMode,
     SprayPacketChoice, candidate_count, choice_domain, collect_pair_forward_hops, config_valid,
     decode_path_links, fabric_shape_valid, feedback_fifo_valid,
 };
 use crate::{
-    Event, EventKind, FlowDescriptor, FlowGeneratorKind, LinkId, NodeId, NodeKind, PacketKind,
-    PayloadId, SimulationImage, ValidationError,
+    Event, EventKind, FlowDescriptor, FlowGeneratorKind, LinkDescriptor, LinkId, NodeDescriptor,
+    NodeId, NodeKind, PacketDescriptor, PacketKind, PayloadId, SimulationImage, SwitchState,
+    ValidationError,
 };
 
 /// Pure admission check for one flow's spray state against `config` and `fabric`.
@@ -118,6 +120,166 @@ pub(super) fn plan_fits(planes: u32, choices: usize) -> bool {
     planes <= 1 << 15 && choices <= 1 << 30
 }
 
+fn link_of(links: &[LinkDescriptor], id: LinkId) -> Option<&LinkDescriptor> {
+    indexed_lookup(links, id.0, |link| link.id == id)
+}
+
+/// The physical switch of an LP, if the LP is a switch port.
+fn switch_of(nodes: &[NodeDescriptor], switches: &[SwitchState], id: NodeId) -> Option<u64> {
+    let node = indexed_lookup(nodes, id.0, |node| node.id == id)?;
+    match node.kind {
+        NodeKind::Host => None,
+        NodeKind::Switch => switches
+            .get(node.state_slot as usize)
+            .map(|state| state.physical_switch),
+    }
+}
+
+fn is_switch(found: Option<u64>, expected: u64) -> bool {
+    match found {
+        Some(switch) => switch == expected,
+        None => false,
+    }
+}
+
+pub(super) enum SwitchLinkRefusal {
+    Unknown,
+    Ends(Option<u64>, Option<u64>),
+}
+
+/// The link of a fabric table joins the switches `source` and `target`.
+pub(super) fn switch_link(
+    nodes: &[NodeDescriptor],
+    switches: &[SwitchState],
+    links: &[LinkDescriptor],
+    id: LinkId,
+    source: u64,
+    target: u64,
+) -> Result<(), SwitchLinkRefusal> {
+    let Some(link) = link_of(links, id) else {
+        return Err(SwitchLinkRefusal::Unknown);
+    };
+    let from = switch_of(nodes, switches, link.source);
+    let to = switch_of(nodes, switches, link.target);
+    if is_switch(from, source) && is_switch(to, target) {
+        Ok(())
+    } else {
+        Err(SwitchLinkRefusal::Ends(from, to))
+    }
+}
+
+pub(super) enum HostLinkRefusal {
+    Leaf(u32),
+    Egress(LinkId),
+    UnknownUplink(LinkId),
+    Uplink(LinkId, u32),
+    UnknownDownlink(LinkId),
+    Downlink(LinkId, u32),
+}
+
+/// The two links of the host in `slot` join it with its leaf switch.
+pub(super) fn host_links(
+    nodes: &[NodeDescriptor],
+    switches: &[SwitchState],
+    links: &[LinkDescriptor],
+    fabric: &SprayFabric,
+    slot: usize,
+    host: NodeId,
+    egress: LinkId,
+) -> Result<(), HostLinkRefusal> {
+    let leaf = fabric.host_switch[slot];
+    if leaf >= fabric.param_a {
+        return Err(HostLinkRefusal::Leaf(leaf));
+    }
+    let id = fabric.host_uplink[slot];
+    if id.0 != egress.0 {
+        return Err(HostLinkRefusal::Egress(id));
+    }
+    let Some(up) = link_of(links, id) else {
+        return Err(HostLinkRefusal::UnknownUplink(id));
+    };
+    if up.source.0 != host.0 || !is_switch(switch_of(nodes, switches, up.target), u64::from(leaf)) {
+        return Err(HostLinkRefusal::Uplink(id, leaf));
+    }
+    let id = fabric.host_downlink[slot];
+    let Some(down) = link_of(links, id) else {
+        return Err(HostLinkRefusal::UnknownDownlink(id));
+    };
+    if !is_switch(switch_of(nodes, switches, down.source), u64::from(leaf))
+        || down.target.0 != host.0
+    {
+        return Err(HostLinkRefusal::Downlink(id, leaf));
+    }
+    Ok(())
+}
+
+pub(super) enum SeatRefusal {
+    Slots,
+    Path,
+    Route,
+}
+
+/// The slots of a sprayed flow are those of its two hosts, and its route is the first path of the
+/// fabric between them.
+pub(super) fn seated(
+    fabric: &SprayFabric,
+    flow: &SprayFlowState,
+    source: u32,
+    target: u32,
+    route: &[LinkId],
+) -> Result<(), SeatRefusal> {
+    if flow.src_slot != source || flow.dst_slot != target {
+        return Err(SeatRefusal::Slots);
+    }
+    let Some(first) = decode_path_links(fabric, flow.src_slot as usize, flow.dst_slot as usize, 0)
+    else {
+        return Err(SeatRefusal::Path);
+    };
+    if route.len() != first.len as usize {
+        return Err(SeatRefusal::Route);
+    }
+    let mut i = 0;
+    while i < route.len() {
+        if route[i].0 != first.links[i].0 {
+            return Err(SeatRefusal::Route);
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+pub(super) enum ChoiceRefusal {
+    Missing,
+    Outside(u32, u32),
+}
+
+/// Whether a packet that is on its way has a choice. A packet of a sprayed flow needs one.
+pub(super) fn choice(plan: &SprayImage, packet: &PacketDescriptor) -> Result<bool, ChoiceRefusal> {
+    let Some(flow) = plan.flows.get(packet.flow.0 as usize) else {
+        return Ok(false);
+    };
+    if !flow.routed || !packet_needs_spray_choice(packet.kind) {
+        return Ok(false);
+    }
+    let Some(value) = lookup_packet_choice(&plan.packet_choices, packet.id) else {
+        return Err(ChoiceRefusal::Missing);
+    };
+    let paths = candidate_count(
+        plan.fabric.kind,
+        plan.fabric.param_a,
+        plan.fabric.param_b,
+        plan.fabric.host_switch[flow.src_slot as usize],
+        plan.fabric.host_switch[flow.dst_slot as usize],
+    );
+    if !valid_packet_choice(plan.config, paths, value) {
+        return Err(ChoiceRefusal::Outside(
+            value,
+            choice_domain(plan.config, paths),
+        ));
+    }
+    Ok(true)
+}
+
 /// The rules of a spray plan as a whole. A run has one set of handlers: for Swift, for HPCC or for
 /// spraying.
 fn plan(image: &SimulationImage, plan: &SprayImage) -> Result<(), &'static str> {
@@ -136,6 +298,9 @@ fn plan(image: &SimulationImage, plan: &SprayImage) -> Result<(), &'static str> 
     if !fabric_shape_valid(&plan.fabric) {
         return Err("invalid spray fabric dimensions or link-table lengths");
     }
+    if plan.fabric.host_switch.len() != image.host_states.len() {
+        return Err("spray fabric host table length disagrees with host_states");
+    }
     Ok(())
 }
 
@@ -147,11 +312,6 @@ pub(super) fn validate_spray_image(image: &SimulationImage) -> Result<(), Valida
         return Ok(());
     };
     plan(image, spray).map_err(ValidationError::new)?;
-    if spray.fabric.host_switch.len() != image.host_states.len() {
-        return Err(ValidationError::new(
-            "spray fabric host table length disagrees with host_states",
-        ));
-    }
     validate_fabric_links(image, &spray.fabric)?;
     if spray.flows.len() != image.flows.len() {
         return Err(ValidationError::new(
@@ -217,26 +377,22 @@ pub(super) fn validate_spray_image(image: &SimulationImage) -> Result<(), Valida
         if !sf.routed {
             continue;
         }
-        if sf.src_slot != src_node.state_slot || sf.dst_slot != dst_node.state_slot {
-            return Err(ValidationError::new(format!(
-                "spray flow {:?} host slots disagree with FlowDescriptor endpoints",
-                flow.id
-            )));
-        }
-        let Some(rank0) =
-            decode_path_links(&spray.fabric, sf.src_slot as usize, sf.dst_slot as usize, 0)
-        else {
-            return Err(ValidationError::new(format!(
-                "spray flow {:?} cannot decode canonical rank-0 path",
-                flow.id
-            )));
-        };
-        if flow.route.as_slice() != &rank0.links[..rank0.len as usize] {
-            return Err(ValidationError::new(format!(
-                "spray flow {:?} FlowDescriptor::route disagrees with canonical rank-0 path",
-                flow.id
-            )));
-        }
+        let route = flow.route.as_slice();
+        seated(
+            &spray.fabric,
+            sf,
+            src_node.state_slot,
+            dst_node.state_slot,
+            route,
+        )
+        .map_err(|refusal| {
+            let reason = match refusal {
+                SeatRefusal::Slots => "host slots disagree with FlowDescriptor endpoints",
+                SeatRefusal::Path => "cannot decode canonical rank-0 path",
+                SeatRefusal::Route => "FlowDescriptor::route disagrees with canonical rank-0 path",
+            };
+            ValidationError::new(format!("spray flow {:?} {reason}", flow.id))
+        })?;
     }
 
     validate_live_packet_choices(image, spray)
@@ -256,75 +412,60 @@ fn validate_fabric_links(
             }
         }
     }
-    let switch_of_node = |id: NodeId| -> Option<u64> {
-        let node = image.nodes.get(id.0 as usize)?;
-        if node.kind != NodeKind::Switch {
-            return None;
-        }
-        Some(
-            image
-                .switch_states
-                .get(node.state_slot as usize)?
-                .physical_switch,
-        )
-    };
     let check_switch_link = |link_id: LinkId, expected_src_sw: u64, expected_dst_sw: u64| {
-        let Some(link) = image
-            .links
-            .get(link_id.0 as usize)
-            .filter(|l| l.id == link_id)
-        else {
-            return Err(ValidationError::new(format!(
-                "spray fabric references unknown link {link_id:?}"
-            )));
-        };
-        let src_sw = switch_of_node(link.source);
-        let dst_sw = switch_of_node(link.target);
-        if src_sw != Some(expected_src_sw) || dst_sw != Some(expected_dst_sw) {
-            return Err(ValidationError::new(format!(
-                "spray fabric link {link_id:?} connects {src_sw:?}->{dst_sw:?}, expected S({expected_src_sw})->S({expected_dst_sw})"
-            )));
-        }
-        Ok(())
+        switch_link(
+            &image.nodes,
+            &image.switch_states,
+            &image.links,
+            link_id,
+            expected_src_sw,
+            expected_dst_sw,
+        )
+        .map_err(|refusal| {
+            ValidationError::new(match refusal {
+                SwitchLinkRefusal::Unknown => {
+                    format!("spray fabric references unknown link {link_id:?}")
+                }
+                SwitchLinkRefusal::Ends(src_sw, dst_sw) => format!(
+                    "spray fabric link {link_id:?} connects {src_sw:?}->{dst_sw:?}, expected S({expected_src_sw})->S({expected_dst_sw})"
+                ),
+            })
+        })
     };
 
-    for slot in 0..image.host_states.len() {
+    for (slot, host) in image.host_states.iter().enumerate() {
         let host_node = host_node_of_slot[slot]
             .ok_or_else(|| ValidationError::new(format!("missing host node for slot {slot}")))?;
-        let leaf = fabric.host_switch[slot];
-        if leaf >= fabric.param_a {
-            return Err(ValidationError::new(format!(
-                "spray host slot {slot} attachment switch {leaf} out of range {}",
-                fabric.param_a
-            )));
-        }
-        let up_id = fabric.host_uplink[slot];
-        if up_id != image.host_states[slot].egress_link {
-            return Err(ValidationError::new(format!(
-                "spray host slot {slot} uplink {up_id:?} disagrees with HostState::egress_link"
-            )));
-        }
-        let up = image
-            .links
-            .get(up_id.0 as usize)
-            .filter(|l| l.id == up_id)
-            .ok_or_else(|| ValidationError::new(format!("unknown spray uplink {up_id:?}")))?;
-        if up.source != host_node || switch_of_node(up.target) != Some(u64::from(leaf)) {
-            return Err(ValidationError::new(format!(
-                "spray host slot {slot} uplink {up_id:?} endpoints disagree with attachment switch {leaf}"
-            )));
-        }
-        let down_id = fabric.host_downlink[slot];
-        let down = image
-            .links
-            .get(down_id.0 as usize)
-            .filter(|l| l.id == down_id)
-            .ok_or_else(|| ValidationError::new(format!("unknown spray downlink {down_id:?}")))?;
-        if switch_of_node(down.source) != Some(u64::from(leaf)) || down.target != host_node {
-            return Err(ValidationError::new(format!(
-                "spray host slot {slot} downlink {down_id:?} endpoints disagree with attachment switch {leaf}"
-            )));
-        }
+        host_links(
+            &image.nodes,
+            &image.switch_states,
+            &image.links,
+            fabric,
+            slot,
+            host_node,
+            host.egress_link,
+        )
+        .map_err(|refusal| {
+            ValidationError::new(match refusal {
+                HostLinkRefusal::Leaf(leaf) => format!(
+                    "spray host slot {slot} attachment switch {leaf} out of range {}",
+                    fabric.param_a
+                ),
+                HostLinkRefusal::Egress(up) => format!(
+                    "spray host slot {slot} uplink {up:?} disagrees with HostState::egress_link"
+                ),
+                HostLinkRefusal::UnknownUplink(up) => format!("unknown spray uplink {up:?}"),
+                HostLinkRefusal::Uplink(up, leaf) => format!(
+                    "spray host slot {slot} uplink {up:?} endpoints disagree with attachment switch {leaf}"
+                ),
+                HostLinkRefusal::UnknownDownlink(down) => {
+                    format!("unknown spray downlink {down:?}")
+                }
+                HostLinkRefusal::Downlink(down, leaf) => format!(
+                    "spray host slot {slot} downlink {down:?} endpoints disagree with attachment switch {leaf}"
+                ),
+            })
+        })?;
     }
 
     match fabric.kind {
@@ -436,34 +577,20 @@ fn validate_live_packet_choices(
         let Some(&packet) = packets_by_id.get(&payload) else {
             continue;
         };
-        let Some(sf) = spray.flows.get(packet.flow.0 as usize) else {
-            continue;
-        };
-        if !sf.routed || !packet_needs_spray_choice(packet.kind) {
-            continue;
+        let chosen = choice(spray, packet).map_err(|refusal| {
+            ValidationError::new(match refusal {
+                ChoiceRefusal::Missing => format!(
+                    "live sprayed packet {payload:?} of flow {:?} is missing its spray choice",
+                    packet.flow
+                ),
+                ChoiceRefusal::Outside(value, domain) => format!(
+                    "live sprayed packet {payload:?} choice {value} outside domain {domain}"
+                ),
+            })
+        })?;
+        if chosen {
+            expected_payloads.insert(payload);
         }
-        let Some(value) = lookup_packet_choice(&spray.packet_choices, payload) else {
-            return Err(ValidationError::new(format!(
-                "live sprayed packet {payload:?} of flow {:?} is missing its spray choice",
-                packet.flow
-            )));
-        };
-        let src_sw = spray.fabric.host_switch[sf.src_slot as usize];
-        let dst_sw = spray.fabric.host_switch[sf.dst_slot as usize];
-        let m = candidate_count(
-            spray.fabric.kind,
-            spray.fabric.param_a,
-            spray.fabric.param_b,
-            src_sw,
-            dst_sw,
-        );
-        if !valid_packet_choice(spray.config, m, value) {
-            return Err(ValidationError::new(format!(
-                "live sprayed packet {payload:?} choice {value} outside domain {}",
-                choice_domain(spray.config, m)
-            )));
-        }
-        expected_payloads.insert(payload);
     }
 
     for entry in &spray.packet_choices {

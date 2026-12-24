@@ -288,6 +288,44 @@ theorem earliest {events : Slice event.Event} {first : Option U64} (run : valida
 
 /-! ## The clock and the order -/
 
+/-- `agrees` accepts only equal counts. -/
+theorem agrees {counts found : Slice U64} (run : validate.wfq.agrees counts found = ok true) : counts.val = found.val := by
+  have loop : ∀ (n : Nat) {i : Usize}, counts.val.length - i.val = n → validate.wfq.agrees_loop counts found i = ok true →
+      ∀ (k : Nat) a, i.val ≤ k → counts.val[k]? = some a → found.val[k]? = some a := by
+    intro n
+    induction n with
+    | zero => intro i gap _ k a le at'; exact absurd (List.getElem?_eq_some_iff.mp at').1 (by omega)
+    | succ n ih =>
+      intro i gap run k a le at'
+      rw [validate.wfq.agrees_loop] at run
+      rw [if_pos (by simp only [UScalar.lt_equiv, Slice.len_val]; have : i.val < counts.val.length := by omega
+                     simpa using this)] at run
+      obtain ⟨x, one, run⟩ := Start.bound run
+      obtain ⟨y, two, run⟩ := Start.bound run
+      have one := Start.slice_at one
+      have two := Start.slice_at two
+      split at run
+      · simp at run
+      · rename_i equal
+        obtain ⟨j, next, run⟩ := Start.bound run
+        obtain ⟨_, next', val⟩ := Protocols.success (Usize.add_spec (x := i) (y := 1#usize) (by have := counts.property; scalar_tac))
+        cases Start.same (next.symm.trans next')
+        rcases Nat.eq_or_lt_of_le le with rfl | less
+        · cases one.symm.trans at'
+          rw [two]; congr 1
+          have : a = y := UScalar.eq_of_val_eq (by simpa [UScalar.neq_to_neq_val] using equal)
+          exact this.symm
+        · exact ih (by scalar_tac) run k a (by scalar_tac) at'
+  unfold validate.wfq.agrees at run
+  dsimp only at run
+  split at run
+  · simp at run
+  · rename_i size
+    have size : counts.val.length = found.val.length := by simpa [UScalar.neq_to_neq_val] using size
+    refine List.ext_getElem size fun k one two => ?_
+    have := loop _ rfl run k _ (Nat.zero_le _) (List.getElem?_eq_getElem one)
+    exact (Option.some.inj ((List.getElem?_eq_getElem two).symm.trans this)).symm
+
 /-- **What the validator checks of a WFQ port** that holds the packets `waiting` and `busy`: the results of its calls for
     the port. -/
 structure Stamped (wfq : Wfq) (waiting busy : List event.PayloadId) (flow : event.PayloadId → event.FlowId) :
@@ -301,7 +339,7 @@ structure Stamped (wfq : Wfq) (waiting busy : List event.PayloadId) (flow : even
   counts : ∃ (T : Type) (read : core.ops.function.Fn T event.PayloadId event.FlowId) (s : T)
     (blocks : List (Slice event.PayloadId)) (last : Slice U64),
     (∀ block ∈ blocks, ∀ p ∈ block.val, read.call s p = ok (flow p)) ∧
-    blocks.flatMap (·.val) = waiting ++ busy ∧ last.val = wfq.active_packets.val ∧
+    blocks.flatMap (·.val) = waiting ++ busy ∧ validate.wfq.agrees wfq.active_packets.deref last = ok true ∧
     Counted read s wfq.weights.val.length blocks last
   order : ∀ (i : Nat) a b, waiting[i]? = some a → waiting[i + 1]? = some b →
     ∃ x y, Library.tag wfq.packet_finish_times a.val = some x ∧ Library.tag wfq.packet_finish_times b.val = some y ∧
@@ -328,7 +366,7 @@ theorem Stamped.counted (h : Stamped wfq waiting busy flow) {ds : List image.Pac
     (WfqProof.clock wfq).activePackets.getD c 0 = ds.countP fun d => WfqProof.classId wfq d = c := by
   obtain ⟨T, read, s, blocks, last, reads, all, active, counted⟩ := h.counts
   have sum := (counted.counts reads).2 c inside
-  rw [all, active] at sum
+  rw [all, show last.val = wfq.active_packets.val from (agrees active).symm.trans (by simp [alloc.vec.Vec.deref])] at sum
   change (wfq.active_packets.val.map UScalar.val).getD c 0 = _
   rw [sum, ← ids]
   unfold inClass

@@ -42,6 +42,8 @@ results = [
   "DispatchProof.Accept.Accepted.bounds",
   "DispatchProof.Accept.Parking.sound",
   "DispatchProof.Accept.Parking.recovers",
+  "DispatchProof.Accept.Sprayed.sprayable",
+  "DispatchProof.Accept.Accepted.spraying",
   "DispatchProof.Accept.flags_of",
   "DispatchProof.Accept.plan_fits_iff",
   "DispatchProof.Accept.accepted_run",
