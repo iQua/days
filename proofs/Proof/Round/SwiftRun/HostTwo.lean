@@ -3,7 +3,7 @@ import Proof.Round.SwiftRun.Two
 
 /-! # The second event of the host in the run with Swift
 
-The worker of the host starts to send the first Swift packet and hands it over to the switch port. -/
+The worker takes the replaced timers of the first event out of its state, and there are none. Then the worker of the host starts to send the first Swift packet and hands it over to the switch port. -/
 
 open Aeneas Aeneas.Std Result RustTime
 open DispatchProof Start
@@ -14,6 +14,10 @@ namespace DispatchProof.Accept.Swift.Whole
 attribute [local congr] lazy
 set_option maxHeartbeats 8000000
 set_option maxRecDepth 20000
+
+evaluation first.taken := scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.take_timers_into (HPCC := false) (SPRAY := false) (SWIFT := true) first.after start.requests
+  using [first.after, start.requests]
+literal first.state := first.taken.1
 
 evaluation second.shown := scalar.TransitionState.dispatch_swift_selected first.state two.node two.handler two.event (alloc.vec.Vec.new _)
   using [first.state, two.node, two.handler, two.event]
