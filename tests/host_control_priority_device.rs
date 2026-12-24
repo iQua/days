@@ -96,13 +96,30 @@ fn data_ahead_of_control(image: &SimulationImage) -> (SimulationImage, days_exec
     (moved, payload)
 }
 
-/// The first checkpoint of `dcqcn_cnp_first`, on a 500 ns grid, whose queue, with one data packet
+/// `dcqcn_cnp_first` with 100 B packets to host 0, so CNPs arrive while a data packet of its own
+/// waits in its queue. The first checkpoint, on a 500 ns grid, whose queue, with one data packet
 /// moved to its head, then takes a new CNP ahead of that data packet: the placement counts the
 /// leading run of control packets from the head, which is empty there; a tail scan would have put
-/// the CNP after the restored ones. RoCE data never wait in the queue, so this needs the plain
-/// DCQCN source of that fixture.
+/// the CNP after the restored ones. RoCE data never wait in the queue, so this needs a plain DCQCN
+/// source.
 fn data_first_image() -> (String, SimulationImage) {
-    let image = lower("dcqcn_cnp_first.toml");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("configs/host_priority/dcqcn_cnp_first.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let packet = "low = 1000, high = 1000";
+    assert_eq!(
+        text.matches(packet).count(),
+        3,
+        "two flows to host 0, then its own"
+    );
+    let directory = tempfile::TempDir::new().unwrap();
+    let small_path = directory.path().join("dcqcn_cnp_first_small.toml");
+    std::fs::write(
+        &small_path,
+        text.replacen(packet, "low = 100, high = 100", 2),
+    )
+    .unwrap();
+    let image = compile_config(&small_path).expect("the variant lowers");
     let mut horizon = 500;
     while horizon < 2_000_000 {
         let prefix = run_scalar_with_observations(&image, Some(horizon), ObservationMode::Summary)
@@ -127,7 +144,7 @@ fn data_first_image() -> (String, SimulationImage) {
                 })
             });
             if ahead {
-                return (format!("dcqcn_cnp_first@{horizon}-data-first"), moved);
+                return (format!("dcqcn_cnp_first_small@{horizon}-data-first"), moved);
             }
         }
         horizon += 500;
