@@ -105,8 +105,8 @@ theorem remote_arrival (m : Machine r) {choice : Choice Rows}
       rw [on] at calls
       exact hpcc_feedback m.owned m.ids m.distinct calls (o.alone on) (fun does => includes .hpccFeedback ⟨on, does⟩) once listed o.armed
         run fits begin' o.sized w.buffer w.held w.rest this case
-    | pause => exact pause_frame m.owned m.ids m.distinct routed listed (includes .pause) run fits given.steady w.buffer w.held w.rest
-    | credit => exact credit_return m.owned m.ids m.distinct routed listed (includes .credit) run fits given.steady w.buffer w.held w.rest
+    | pause => exact pause_frame m.owned m.ids m.distinct routed listed (includes .pause) run fits w.buffer w.held w.rest
+    | credit => exact credit_return m.owned m.ids m.distinct routed listed (includes .credit) run fits w.buffer w.held w.rest
     | notice =>
       exact stage_notice m.owned m.ids m.distinct routed given.count given.small listed given.steady given.one
         o.sprayer (fun there => mapped.opener listed (still there)) o.timers (fun t => (o.sized t).2)

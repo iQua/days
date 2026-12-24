@@ -107,18 +107,18 @@ theorem checkpoint_refines (check : ∀ s, empty.call ectx s = ok (ids s).isEmpt
     (waiting : p.waiting = packets.map Switch.waiter)
     (service : busy.map (·.val) = p.busy) (token : pending = p.ready) :
     ∃ work reject, ready.eligible empty read (left, right) sets ectx ctx = ok work ∧
-      work = (Host.eligible p.mask p.waiting).isSome ∧
+      work = (eligible p.mask p.waiting).isSome ∧
       ready.missing work busy pending = ok reject ∧ (reject = true ↔ uncovered p) := by
   have agrees : (left.val ++ right.val).any (available p.mask inventory) =
-      (Host.eligible p.mask p.waiting).isSome := by
-    rw [physical, waiting, Host.eligible, List.isSome_find?, List.any_map, List.any_map]
+      (eligible p.mask p.waiting).isSome := by
+    rw [physical, waiting, eligible, List.isSome_find?, List.any_map, List.any_map]
     apply Bool.eq_iff_iff.mpr
     simp only [List.any_eq_true, Function.comp_apply]
     exact exists_congr fun x => and_congr_right fun h => by
       simp [available, Admission.waitingFrame, descriptors x h, Switch.waiter]
   refine ⟨_, _, eligible_refines check controllers resolve, agrees, missing_refines _ _ _, ?_⟩
   rw [agrees]
-  simp [uncovered, Host.eligible, List.find?_isSome, ← service, ← token,
+  simp [uncovered, eligible, List.find?_isSome, ← service, ← token,
     and_left_comm, and_comm]
 
 end PfcControl.Ready

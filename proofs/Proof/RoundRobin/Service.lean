@@ -12,7 +12,7 @@ namespace RoundProof
 open Aeneas Aeneas.Std Result LeanGuard.Days.Semantics
 open Aeneas.Std.alloc.vec (Vec)
 open RustTime.event RustTime.scalar RustTime.image RustTime.model
-open PfcControl HostRole SwitchRole
+open PfcControl PortQueue SwitchRole
 
 variable {K Q T C P F : Type} {ops : pfc.host.Queue Q}
   {ctrl : pfc.reception.Controllers C} {sets : Option (Reception.Sets C)}

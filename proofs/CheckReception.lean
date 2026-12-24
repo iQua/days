@@ -6,7 +6,7 @@ instantiations of the two reception refinement theorems. -/
 
 open Lean PfcControl.Reception.Witness
 
-deriving instance FromJson for WaitingAt, ParkedAt, Capture
+deriving instance FromJson for WaitingAt, Capture
 
 private def check (cuts : Array Capture) (expected : Capture) (realized : Capture → Prop)
     (witness : realized expected) : IO Unit := do
@@ -22,7 +22,7 @@ def main (args : List String) : IO Unit := do
   let [path] := args | throw (IO.userError "expected a PFC trace")
   let lines ← IO.FS.lines path
   let cuts ← lines.mapM fun line => IO.ofExcept (Json.parse line >>= fromJson? (α := Capture))
-  check cuts (Fifo.pause.capture []) (Fifo.Realized Fifo.pause) Fifo.pause_applies
-  check cuts (Fifo.resume.capture []) (Fifo.Realized Fifo.resume) Fifo.resume_applies
-  check cuts Sender.captured Sender.Realized Sender.applies
+  check cuts Fifo.pause.capture (Fifo.Realized Fifo.pause) Fifo.pause_applies
+  check cuts Fifo.resume.capture (Fifo.Realized Fifo.resume) Fifo.resume_applies
+  check cuts Host.input.capture Host.Realized Host.applies
   IO.println "PASS PFC switch and host reception witnesses"

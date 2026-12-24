@@ -1,7 +1,7 @@
 import Proof.Dispatch.SwiftDrain
 import Proof.Dispatch.SwiftRoutes
 import Proof.Dispatch.Paces
-import Proof.Dispatch.RoceArrival
+import Proof.Dispatch.RoceFeedback
 
 /-! # The two timers of Swift, in the plan of the pacing timers
 

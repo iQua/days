@@ -166,15 +166,14 @@ theorem asked {a : Raw} {token : event.PayloadId} {tick deadline : Option U64} {
 
 /-! ## The timer of a queue pair -/
 
-/-- **What feedback does to the timer of a pair** that has sent `sent` bytes. `una` and `due`
-    are the acknowledged bytes and the deadline before the call, `una'` and `due'` those after
-    it. Feedback that is not new does nothing, and a pair without a timeout has no timer. Else
-    the timer of data in flight is released, and data that is still in flight gets a new one. -/
-abbrev Clock (sent now rto una due una' due' : U64) (released fresh : Option U64) : Prop :=
-  (released = none ∧ fresh = none ∧ una' = una ∧ due' = due) ∨
+/-- **What feedback does to the timer of a pair.** `flew` and `flies` say that data is in flight before the call and
+    after it. `due` and `due'` are the two deadlines. Feedback that is not new does nothing, and a pair without a
+    timeout has no timer. Else the timer of data in flight is released, and data that is still in flight gets a new one. -/
+abbrev Clock (now rto : U64) (flew flies : Prop) [Decidable flew] (due due' : U64) (released fresh : Option U64) : Prop :=
+  (released = none ∧ fresh = none ∧ (flies ↔ flew) ∧ due' = due) ∨
     (rto = 0#u64 ∧ released = none ∧ fresh = none) ∨
-    (rto ≠ 0#u64 ∧ released = (if una < sent then some due else none) ∧
-      ((una' < sent ∧ fresh = some due' ∧ due'.val = now.val + rto.val) ∨ (¬ una' < sent ∧ fresh = none)))
+    (rto ≠ 0#u64 ∧ released = (if flew then some due else none) ∧
+      ((flies ∧ fresh = some due' ∧ due'.val = now.val + rto.val) ∨ (¬flies ∧ fresh = none)))
 
 /-- The retransmission timers that a pair asks for. -/
 theorem asked_timer {a : Raw} {seq : Nat} {token : event.PayloadId} {tick fresh : Option U64} :
@@ -184,41 +183,33 @@ theorem asked_timer {a : Raw} {seq : Nat} {token : event.PayloadId} {tick fresh 
   cases tick <;> cases fresh <;> simp [emits, asks, kind]
 
 /-- **The rule of a pair is one that the model allows.** -/
-theorem Clock.swap {a : Raw} {seq : Nat} {token : event.PayloadId} {sent rto una due una' due' : U64}
-    {released fresh tick : Option U64} (rule : Clock sent a.key.time_ns rto una due una' due' released fresh)
-    (grows : una.val ≤ una'.val) :
-    Swap a.target.val a.key.time_ns.val (pinned token due (decide (rto.val ≠ 0 ∧ una.val < sent.val)))
-      (pinned token due' (decide (rto.val ≠ 0 ∧ una'.val < sent.val)))
+theorem Clock.swap {a : Raw} {seq : Nat} {token : event.PayloadId} {rto due due' : U64} {flew flies : Prop} [Decidable flew]
+    [Decidable flies] {released fresh tick : Option U64} (rule : Clock a.key.time_ns rto flew flies due due' released fresh)
+    (still : flies → flew) :
+    Swap a.target.val a.key.time_ns.val (pinned token due (decide (rto.val ≠ 0 ∧ flew)))
+      (pinned token due' (decide (rto.val ≠ 0 ∧ flies)))
       (released.map fun t => ⟨.roce token.val, t.val⟩)
       ((emits a seq (asks a.target token tick fresh)).filter fun child => child.kind == .retransmissionTimeout) := by
   rw [asked_timer]
-  rcases rule with ⟨rfl, rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩ | ⟨on, rfl, ⟨flies, rfl, value⟩ | ⟨rests, rfl⟩⟩
-  · exact .keep
-  · have none' : ∀ {d u : U64}, pinned token d (decide ((0#u64 : U64).val ≠ 0 ∧ u.val < sent.val)) = none := by
-      intro d u; simp [pinned]
+  rcases rule with ⟨rfl, rfl, same', rfl⟩ | ⟨rfl, rfl, rfl⟩ | ⟨on, rfl, ⟨flies, rfl, value⟩ | ⟨rests, rfl⟩⟩
+  · simp only [same']; exact .keep
+  · have none' : ∀ {d : U64} {p : Prop} [Decidable p], pinned token d (decide ((0#u64 : U64).val ≠ 0 ∧ p)) = none := by
+      intro d p _; simp [pinned]
     rw [none', none']
     exact .keep
   · have on : rto.val ≠ 0 := fun eq => on (UScalar.eq_of_val_eq eq)
-    have flies : una'.val < sent.val := flies
-    have flew : una.val < sent.val := by omega
-    have flew' : una < sent := flew
-    have some' : ∀ {d u : U64}, u.val < sent.val → pinned token d (decide (rto.val ≠ 0 ∧ u.val < sent.val)) =
+    have some' : ∀ {d : U64} {p : Prop} [Decidable p], p → pinned token d (decide (rto.val ≠ 0 ∧ p)) =
         some ⟨.roce token.val, d.val⟩ := by
-      intro d u less; simp [pinned, on, less]
-    rw [some' flew, some' flies, if_pos flew']
+      intro d p _ holds; simp [pinned, on, holds]
+    rw [some' (still flies), some' flies, ite_eq_left (still flies)]
     refine .renew (child := ⟨⟨due'.val, eventPhase .retransmissionTimeout, a.target.val, seq + tick.toList.length⟩,
       a.target.val, .retransmissionTimeout, token.val, false⟩) rfl ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ ?_
     change a.key.time_ns.val < due'.val; omega
   · have on : rto.val ≠ 0 := fun eq => on (UScalar.eq_of_val_eq eq)
-    have rests : ¬ una'.val < sent.val := rests
-    have none' : pinned token due' (decide (rto.val ≠ 0 ∧ una'.val < sent.val)) = none := by simp [pinned, rests]
-    have old : pinned token due (decide (rto.val ≠ 0 ∧ una.val < sent.val)) =
-        (if una < sent then some due else none).map fun t => ⟨.roce token.val, t.val⟩ := by
-      by_cases flew : una < sent
-      · have : una.val < sent.val := flew
-        rw [if_pos flew]; simp [pinned, on, this]
-      · have : ¬ una.val < sent.val := flew
-        rw [if_neg flew]; simp [pinned, this]
+    have none' : pinned token due' (decide (rto.val ≠ 0 ∧ flies)) = none := by simp [pinned, rests]
+    have old : pinned token due (decide (rto.val ≠ 0 ∧ flew)) =
+        (if flew then some due else none).map fun t => ⟨.roce token.val, t.val⟩ := by
+      by_cases flew : flew <;> simp [pinned, on, flew]
     rw [none', old]
     exact .stop
 

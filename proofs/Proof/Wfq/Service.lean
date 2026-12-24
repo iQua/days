@@ -9,7 +9,7 @@ to a selected packet through any number of intervening arrivals. -/
 namespace WfqProof
 
 open Aeneas Aeneas.Std Result RustTime RustTime.event RustTime.image RustTime.scalar
-open PfcControl.HostRole
+open PfcControl.PortQueue
 
 variable {A T D : Type} {a : wfq.Arithmetic A Q Nat} {table : wfq.Tags T Q} {get : Lookup T}
   {s : State T} {p : PacketDescriptor} {ids rest : List PayloadId} {busy : Option PayloadId}

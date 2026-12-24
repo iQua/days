@@ -77,21 +77,21 @@ theorem switch_refines (lib : SwitchOps ops view slot flows contents)
     (queue : Residents flows (view t).packets e.port.payloads p.waiting)
     (old : Indexed contents e.keys p.waiting e.port.cursor)
     (node : NodeDescriptor) (children : Children) (space : children.val.length < Usize.max)
-    (log : (view t).log.length ≤ Isize.max.toNat) :
+    (log : (view t).log.length < Usize.max) :
     ∃ actual out controllers keys reads updated noted status final,
-      let plan := step .switch p f
+      let plan := step p f
       let changed := { e.store (written controllers actual) with keys := keys }
       pfc.reception.switch ops t slot node parent header children = ok (status, final, out) ∧
       State ids controllers e.port.in_service actual.ready actual.cursor (committed p plan) ∧
       Numbered p plan children out actual.cursor ∧
       OrderResult contents e p f actual keys reads ∧
       ops.note updated node slot 0#usize reads = ok noted ∧
-      pfc.reception.Receipt.finish ops.SinkInst (switchReceipt actual) noted = ok (status, final) ∧
-      Delivered plan [] { view t with owner := some changed } (view final) status ∧
+      pfc.reception.Receipt.finish ops.SinkInst (receipt actual) noted = ok (status, final) ∧
+      Delivered plan { view t with owner := some changed } (view final) status ∧
       (view final).owner = some changed := by
   obtain ⟨q, actual, out, prepare, used, result⟩ :=
     prepare_refines lib ordered owner frame link active state room queue old node children space
-  obtain ⟨ready, numbered⟩ := switch_prefix result
+  obtain ⟨ready, numbered⟩ := step_receipt result
   obtain ⟨s, next, before, edit, _, after⟩ :=
     commit_refines ordered state.mask result.record frame.bound room
   let controllers := sets.set (core.convert.num.FromUsizeU8.from actual.record.priority) next
@@ -105,10 +105,7 @@ theorem switch_refines (lib : SwitchOps ops view slot flows contents)
     update_order lib binding queue (old.advance _ later) cost
   obtain ⟨noted, note, notedView⟩ := lib.note updated node reads
   rw [updatedView] at notedView
-  have roomLog : (view noted).log.length + 1 + (switchReceipt actual).restarts.val.length ≤
-      Usize.max := by
-    rw [notedView]
-    exact log_space log (by simp [switchReceipt])
+  have roomLog : (view noted).log.length < Usize.max := by rw [notedView]; exact log
   obtain ⟨status, final, finish, delivery⟩ := finish_refines lib.sink noted ready roomLog
   rw [notedView] at delivery
   refine ⟨actual, out, controllers, keys, reads, updated, noted, status, final, ?_,
@@ -116,7 +113,7 @@ theorem switch_refines (lib : SwitchOps ops view slot flows contents)
   · simp only [pfc.reception.switch, prepare, core.result.Result.Insts.CoreOpsTry.branch,
       lift, bind_ok, uncurry, write, Egress.fields, active, Array.index_mut_usize, Array.index_usize,
       Array.getElem?_Usize_eq, before, edit, bind_tc_ok]
-    unfold switchReceipt at finish
+    unfold receipt at finish
     unfold written controllers at refresh
     cases pause : f.header.pause with
     | false =>

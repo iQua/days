@@ -119,7 +119,7 @@ structure Lands.Call (image : SimulationImage (family R)) (landing : Landings R)
   /-- The call wakes this LP, and it may send one control frame. -/
   sends : ∀ c ∈ l.rows, Woken a c ∨ SentFirst image n a marks c
   single : ∀ c ∈ l.rows, ∀ d ∈ l.rows, Arrives c.wire → Arrives d.wire → c.wire.payload = d.wire.payload → c = d
-  sent : ∃ last out, Batch a seq Plain.blank rows last out
+  sent : ∃ last out, Batch a seq noChildren rows last out
   records : rows = l.rows
   result : r = landed image a mark seq.val p q busy marks l
 
@@ -300,7 +300,7 @@ theorem Lands.returned (call : Lands image landing h n a mark input seq rows req
   have resolved : model.resolve_transition (rustRole n.kind) a.kind = Result.ok (some h) := by
     refine (handler_iff ..).mpr ?_
     rw [role_round_trip, call.branch]
-  refine ⟨Plain.blank, last, out, call.owner, resolved, keep, rfl, batch, ?_, ?_⟩
+  refine ⟨noChildren, last, out, call.owner, resolved, keep, rfl, batch, ?_, ?_⟩
   · rw [call.result, call.records]; rfl
   · rw [call.timer, call.result]; trivial
 

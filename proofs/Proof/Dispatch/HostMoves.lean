@@ -121,14 +121,14 @@ inductive Moved (HPCC : Bool) (k : HostArm.Kept) (a : Raw) : image.FlowGenerator
   | ends {message flow stage g g' signal way} (staged : ∀ s, stage = some s → Staged k.state.stages.val) (step : StageEnds message a.target a flow stage g g' signal way)
       {timer : a.kind = .PacingTimer} : Moved HPCC k a g g'
   /-- The start of a sender of a stage. -/
-  | start {flow sel stage b m port g} (staged : Staged k.state.stages.val) (step : HostArm.Starts k.net a.target flow a.key.time_ns sel g stage b m port) :
+  | start {flow sel stage b m port g} (staged : Staged k.state.stages.val) (step : HostArm.Starts k.net a.target flow a.key.time_ns g stage b m port) :
       Moved HPCC k a g m.sender
 
 variable {HPCC : Bool} {k : HostArm.Kept} {a : Raw}
 
 theorem Moved.openings {sel} {b c : Board} {ms : List Begun}
     (has : Staged b.stages.val → Staged k.state.stages.val)
-    (all : Openings k.net a.target a.key.time_ns sel b ms c) : Path (Moved HPCC k a) b.senders.val c.senders.val := by
+    (all : Openings k.net a.target a.key.time_ns b ms c) : Path (Moved HPCC k a) b.senders.val c.senders.val := by
   induction all with
   | done => exact .refl _
   | more one _ ih =>
@@ -141,14 +141,14 @@ theorem Moved.openings {sel} {b c : Board} {ms : List Begun}
 
 theorem Moved.ensues {sel} {b c : Board} {ms : List Begun}
     (has : Staged b.stages.val → Staged k.state.stages.val)
-    (all : Ensues k.net a.target a.key.time_ns sel b ms c) : Path (Moved HPCC k a) b.senders.val c.senders.val := by
+    (all : Ensues k.net a.target a.key.time_ns b ms c) : Path (Moved HPCC k a) b.senders.val c.senders.val := by
   rcases all with ⟨_, _, rfl⟩ | ⟨_, all⟩
   · exact .refl _
   · exact Moved.openings has all
 
 theorem Moved.arrived {sel flow progress} {b c : Board} {ms : List Begun}
     (has : Staged b.stages.val → Staged k.state.stages.val)
-    (all : Arrived k.net a.target a.key.time_ns sel flow progress b ms c) : Path (Moved HPCC k a) b.senders.val c.senders.val := by
+    (all : Arrived k.net a.target a.key.time_ns flow progress b ms c) : Path (Moved HPCC k a) b.senders.val c.senders.val := by
   obtain ⟨_, _, _, counts, all⟩ := all
   obtain ⟨-, C, -, -⟩ := noted (fixed := plannedOf) (fun _ _ => rfl) counts
   have := Moved.ensues (HPCC := HPCC) (k := k) (fun is => has (Staged.planned (l := b.stages.val) C.same (by exact is))) all
@@ -172,7 +172,7 @@ theorem Moved.pairStep {net packet last} {b c : Board} (step : PairStep net pack
 
 theorem Moved.pairFollows {sel ended ack} {b c : Board} {ms : List Begun}
     (has : Staged b.stages.val → Staged k.state.stages.val)
-    (all : PairFollows k.net a.target a.key.time_ns sel ended ack b ms c) : Path (Moved HPCC k a) b.senders.val c.senders.val := by
+    (all : PairFollows k.net a.target a.key.time_ns ended ack b ms c) : Path (Moved HPCC k a) b.senders.val c.senders.val := by
   unfold PairFollows at all
   split at all
   · obtain ⟨_, rfl⟩ := all; exact .refl _

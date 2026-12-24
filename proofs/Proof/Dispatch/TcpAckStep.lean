@@ -34,7 +34,7 @@ def freed (note : scalar.tcp.Feedback) : Option ArmedTimer :=
 
 /-- **The sender reads the acknowledgment.** `brings` is the packet of the event, fixed by the
     run. The first sender of the flow takes it, and the ledger drops the acknowledged segments. -/
-structure Hears (brings : Raw → image.PacketDescriptor → Prop) (k : Kept) (a : Raw) (packet : image.PacketDescriptor)
+structure TcpHears (brings : Raw → image.PacketDescriptor → Prop) (k : Kept) (a : Raw) (packet : image.PacketDescriptor)
     (header : image.TcpAckHeader) (flow : image.FlowDescriptor) (i : stage_index.HostStageSlot) (position : Usize)
     (g g' : image.FlowGeneratorState) (note : scalar.tcp.Feedback) (l : TcpLedger.Table) : Prop where
   brought : brings a packet
@@ -55,13 +55,13 @@ inductive Credits (brings : Raw → image.PacketDescriptor → Prop) (input : Ro
     (a : Raw) : image.PacketDescriptor → image.TcpAckHeader → stage_index.HostStageSlot → alloc.vec.Vec image.FlowGeneratorState →
       scalar.tcp.Feedback → Plan Kept → Option ArmedTimer → Prop
   | rests {packet header flow i position g g' note l}
-      (hears : Hears brings input.privateState.rest a packet header flow i position g g' note l)
+      (hears : TcpHears brings input.privateState.rest a packet header flow i position g g' note l)
       (silent : note.request = none) :
       Credits brings input a packet header i (input.privateState.rest.state.generators.set position g') note (advances input a { input.privateState.rest.state with
         generators := input.privateState.rest.state.generators.set position g' } l [] none none) (freed note)
   | sends {packet header flow i position g g' note l r choice g'' cursor sourced plan} {nodes : U64} {sent : TcpLedger.Table}
       {ready : Option event.PayloadId}
-      (hears : Hears brings input.privateState.rest a packet header flow i position g g' note l)
+      (hears : TcpHears brings input.privateState.rest a packet header flow i position g g' note l)
       (asks : note.request = some r)
       (chooses : scalar.tcp.select ledger l packet.flow r.retry = ok (.Ok choice))
       (many : nodes.val = input.privateState.rest.net.nodes.val.length)
@@ -83,10 +83,10 @@ theorem Cleared.once {l l1 l2 : TcpLedger.Table} {flow : event.FlowId} {k : Opti
     have := same (Eq.trans (Eq.symm one) two)
     simpa using this
 
-theorem Hears.once {brings : Raw → image.PacketDescriptor → Prop} (single : ∀ a p q, brings a p → brings a q → p = q)
+theorem TcpHears.once {brings : Raw → image.PacketDescriptor → Prop} (single : ∀ a p q, brings a p → brings a q → p = q)
     {k : Kept} {a : Raw} {packet packet' header header' flow flow' i i' position position' g h g' h' note note' l l'}
-    (one : Hears brings k a packet header flow i position g g' note l)
-    (two : Hears brings k a packet' header' flow' i' position' h h' note' l') :
+    (one : TcpHears brings k a packet header flow i position g g' note l)
+    (two : TcpHears brings k a packet' header' flow' i' position' h h' note' l') :
     packet = packet' ∧ header = header' ∧ i = i' ∧ position = position' ∧ g' = h' ∧ note = note' ∧ l = l' := by
   obtain rfl := single _ _ _ one.brought two.brought
   obtain rfl : header = header' := by simpa using one.kind.symm.trans two.kind
@@ -234,7 +234,7 @@ theorem advanced {SPRAY : Bool} {brings : Raw → image.PacketDescriptor → Pro
     List.any_eq_true.mpr ⟨g, List.mem_of_getElem? generator, by simp [mine]⟩
   obtain ⟨aside, sorted', sliced⟩ := cleared.kept sorted
   have there := (List.getElem?_eq_some_iff.mp T.host).1
-  have hears : Hears brings (row sentBits (indices x.hosts) x.tcp_sent_segments x.image node.state_slot.val s).rest a packet
+  have hears : TcpHears brings (row sentBits (indices x.hosts) x.tcp_sent_segments x.image node.state_slot.val s).rest a packet
       header flow i position g g' note (TcpLedger.slice (sends s) l) :=
     { brought := brought, kind := kind, route := route, index := index, first := first, sender := generator
       step := own ▸ step, cleared := sliced _ on }

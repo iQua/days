@@ -30,20 +30,6 @@ def rung (rest : Kept) (wake : Bool) (next : Option event.PayloadId) (a : Raw) (
   { rest := rest, wake := wake, place := none, seen := none, mark := false
     rows := next.toList.map fun id => Host.wake { a with payload := id } seq }
 
-/-- The wake-up as it is sent. -/
-theorem rang {a : Raw} {next : Option event.PayloadId} {seq last : U64} {before out : alloc.vec.Vec event.Event}
-    (run : scalar.pfc.egress.Suffix.emit (.Wake next) a seq before = ok (.Ok (), last, out)) :
-    last.val = seq.val + next.toList.length ∧
-      Batch a seq before (next.toList.map fun id => Host.wake { a with payload := id } seq) last out := by
-  cases next with
-  | none => cases same run; exact ⟨rfl, .nil ..⟩
-  | some id =>
-    simp only [scalar.pfc.egress.Suffix.emit] at run
-    obtain ⟨phase, named, wrote⟩ := HostArm.emitted_one rfl run
-    have two : phase = 2#u16 := UScalar.eq_of_val_eq named
-    subst two
-    exact ⟨(wrote_spec wrote).2.1, .cons wrote (.nil ..)⟩
-
 /-- **A call that ends its packet and changes the link control of one port.** `order` is
     the class order of the port after the call. -/
 theorem ended {SPRAY : Bool} {image : SimulationImage (family (Role H))} {course : Course} {fits : SwitchArm.Facts → Prop}
@@ -78,7 +64,7 @@ theorem ended {SPRAY : Bool} {image : SimulationImage (family (Role H))} {course
         s.next_origin_seq) s.next_origin_seq blank out := by
   subst sent
   obtain ⟨hosts', segments, timers, whole, net, spray, flag⟩ := others
-  obtain ⟨counts, batch⟩ := rang sends
+  obtain ⟨counts, batch⟩ := HostArm.token_sent sends
   have old := row_at (sentBits := fix.sent) (hosts := HostArm.hosts fix.sent) at'
   obtain rfl := Option.some.inj (old.symm.trans faces.old)
   have M := moved_of (sentBits := fix.sent) at' states (fun i _ => by rw [bytes]) orders (by rw [one']; rfl)

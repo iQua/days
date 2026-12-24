@@ -6,7 +6,7 @@ ready token that the following service consumes. -/
 namespace PfcControl.Switch.Witness
 
 open Aeneas Aeneas.Std Result RustTime.event RustTime.image RustTime.scalar
-open SwitchRole HostRole Reception Reception.Witness
+open SwitchRole PortQueue Reception Reception.Witness
 open Reception.Witness.Fifo (flow0 flow1)
 open LeanGuard.Days.Semantics
 
@@ -20,7 +20,7 @@ private def before :=
 
 private theorem token : completion before = some 91 := by
   simp [before, completion, port, mask, trafficOf, bypassQueue, thirdQueue, Fifo.pause,
-    Host.eligible, Pfc.eligible, held, Std.HashMap.getD_insert, inputB, Fifo.data,
+    eligible, Pfc.eligible, held, Std.HashMap.getD_insert, inputB, Fifo.data,
     Traffic.waiter, traffic, show Admission.packetClass flow0 .Data = 3 from rfl,
     show Admission.packetClass flow1 .Data = 0 from rfl]
 

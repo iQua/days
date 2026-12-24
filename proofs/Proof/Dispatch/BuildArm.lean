@@ -133,7 +133,7 @@ theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role K
       seq rows req r := by
   obtain ⟨_, range, real, fine, sound, on, ticking, issued, lining, _⟩ := sync.valid
   let mid : NodeDescriptor := ⟨id, .host, place⟩
-  obtain rfl : blank = Plain.blank := alloc.vec.Vec.ext _ _ empty
+  obtain rfl : blank = noChildren := alloc.vec.Vec.ext _ _ empty
   have read : ∀ m ∈ image.nodes, ((hostStorage sentBits).rows x m.kind)[m.stateSlot]?.map
       (decode (R := Role Kept) ((hostStorage sentBits).table x)) = some (before.localState m) := by
     intro m declared

@@ -1,5 +1,4 @@
 import Proof.Pfc.Threshold
-import Proof.Pfc.Host
 
 /-!
 # A priority-controlled switch egress
@@ -108,7 +107,7 @@ def arrival (p : Port) (attached : Bool) (x : Traffic) (a : Threshold.Arrival) :
 /-- At completion, any eligible waiter can enable the next selection.
 The ready token is always the first of them in physical order. -/
 def completion (p : Port) : Option PayloadId :=
-  if p.ready then none else (Host.eligible p.mask p.waiting).map Waiting.payload
+  if p.ready then none else (eligible p.mask p.waiting).map Waiting.payload
 
 /-- Other mechanisms may append their own records after this projection. -/
 def rows (full : Bool) (u : Threshold.Update) : List Threshold.Record :=

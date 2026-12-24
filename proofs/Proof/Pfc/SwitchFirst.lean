@@ -1,6 +1,6 @@
 import Proof.Pfc.OrderView
 import Proof.Pfc.SwitchGate
-import Proof.Pfc.HostRoleQueue
+import Proof.Pfc.PortQueue
 
 /-! Selection re-reads the controller sets on each attempt. Even a
 previously issued token gives no authority to bypass the current mask. -/
@@ -8,7 +8,7 @@ previously issued token gives no authority to bypass the current mask. -/
 namespace PfcControl.Switch
 
 open Aeneas Aeneas.Std Result RustTime.event RustTime.image RustTime.scalar
-open LeanGuard.Days.Semantics Reception Storage HostRole
+open LeanGuard.Days.Semantics Reception Storage PortQueue
 open RustTime.scalar.pfc.order (Lane PfcClassOrder)
 
 variable {K Q C P F : Type}

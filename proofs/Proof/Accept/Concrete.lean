@@ -1,7 +1,7 @@
 import Proof.Accept.Interpret
 import Proof.Accept.Run
 import Proof.Accept.Evaluate
-import Proof.Dispatch.Projection
+import Proof.Fel.LiveWitness
 
 /-! # A run that exists
 

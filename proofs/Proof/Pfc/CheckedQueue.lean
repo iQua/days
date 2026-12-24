@@ -1,5 +1,4 @@
 import Proof.Pfc.AdmissionClass
-import Proof.Pfc.Host
 import Proof.Pfc.Scan
 
 /-! The host and switch use the same class lookup on resident packets.

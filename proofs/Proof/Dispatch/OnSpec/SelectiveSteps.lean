@@ -1,6 +1,6 @@
 import Proof.Dispatch.OnSpec.Stalled
 import Proof.Dispatch.Occurs
-import Proof.Dispatch.SelectiveArrival
+import Proof.Dispatch.SelectiveFeedback
 import Proof.Dispatch.SelectiveTimeout
 import Proof.Dispatch.SelectiveKeeps
 import Proof.Selective.Resume

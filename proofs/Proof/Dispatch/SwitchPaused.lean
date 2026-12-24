@@ -526,7 +526,7 @@ theorem paused_took {SPRAY : Bool} {image : SimulationImage (family (Role H))} {
         ordered header.pause q.scheduler x.image R.rest.order (seenIn x R.queue) := by
       rw [eqY, ← seenR, orderR]
       exact (orders _).trans (ite_eq_left rfl)
-    have later : R.cursor ≤ step.cursor.val := by rw [cursorR, (rang sends).1]; omega
+    have later : R.cursor ≤ step.cursor.val := by rw [cursorR, (HostArm.token_sent sends).1]; omega
     obtain ⟨N, touched⟩ := ended (image := image) (course := course) (fits := fits) (y := y) (next := next) (wake := step.ready)
       (control := port1) rfl faces real.single atState one (by rw [eqY, whole]; exact slotV ▸ statesV) rfl queuesV rfl records
       stay

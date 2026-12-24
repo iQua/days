@@ -1,33 +1,23 @@
 import Proof.Dispatch.HostChoice
 
-/-! # Which packet a host port serves
+/-! # What a service does at a host
 
-`pfc.host.ready` (`executor/src/scalar/pfc/host.rs`) spends the ready token.
-Under PFC it serves the first packet whose class is not paused. With credits
-it serves the head if they pay for all of it. Every lemma here reads that off
-a successful call. -/
+The network card of a host takes its choice in small steps (`executor/src/scalar/host.rs`). `host_choice` spends the
+ready token and asks the card. `next_round` starts the round again after a packet of the queue. `host_service` takes
+the packet off the queue and pays for it. Each lemma here reads one step off a successful call: only this host
+changes. -/
 
 namespace DispatchProof.HostArm
 
 open Aeneas Aeneas.Std Result RustTime RustTime.scalar
 open Model Completion SwitchArm
+open CardSpec (Choice)
 
 /-! ## The specification -/
 
-/-- The queue position that leaves, for given pause sets and credits. -/
-def choice (net : image.SimulationImage) (sets : Option Paused) (credit : Option image.CreditEgressState)
-    (seen : List Seen) : Option Nat :=
-  match credit, sets with
-  | some credit, _ => if seen.head?.any (affords credit) then some 0 else none
-  | none, some sets => seen.findIdx? (passes net sets)
-  | none, none => if seen.isEmpty then none else some 0
-
-/-- **The packet that a host port serves**, by its queue position. -/
-def serves (HPCC : Bool) (net : image.SimulationImage) (port : Option image.HostPfcState)
-    (seen : List Seen) : Option Nat :=
-  match gate HPCC port with
-  | none => choice net none none seen
-  | some (sets, credit) => choice net (some sets) credit seen
+/-- The position of the packet that leaves the queue, if the card takes the queue. -/
+def picked (kept : Kept) (seen : List Seen) : Option Nat :=
+  if takes kept.net kept.state seen = some .queue then firstOf kept.net kept.state.pfc seen else none
 
 /-- The credits left after a packet: a partly used unit is spent whole. -/
 def pay (credit : image.CreditEgressState) (packet : Seen) : image.CreditEgressState :=
@@ -37,418 +27,261 @@ def pay (credit : image.CreditEgressState) (packet : Seen) : image.CreditEgressS
       ⟨BitVec.ofNat _ (credit.available_credits.val - CreditSpec.cost credit.unit_bytes.val p.2.size_bytes.val)⟩ }
 
 /-- The link's flow control after a packet leaves: only credits change. -/
-def bill (HPCC : Bool) (packet : Seen) : Option image.HostLinkExtra → Option image.HostLinkExtra
+def bill (packet : Seen) : Option image.HostLinkExtra → Option image.HostLinkExtra
   | some (.Credit credit) => some (.Credit (pay credit packet))
-  | some (.CreditHpcc credit hpcc) =>
-    if HPCC then some (.CreditHpcc (pay credit packet) hpcc) else some (.CreditHpcc credit hpcc)
+  | some (.CreditHpcc credit hpcc) => some (.CreditHpcc (pay credit packet) hpcc)
   | extra => extra
 
-def billed (HPCC : Bool) (packet : Seen) (port : Option image.HostPfcState) : Option image.HostPfcState :=
-  port.map fun link => { link with extra := bill HPCC packet link.extra }
+def billed (packet : Seen) (port : Option image.HostPfcState) : Option image.HostPfcState :=
+  port.map fun link => { link with extra := bill packet link.extra }
 
-/-- HPCC's records do not matter for the choice, and paying keeps them. -/
-theorem serves_unrecorded (HPCC : Bool) (net : image.SimulationImage) (port : Option image.HostPfcState)
-    (seen : List Seen) : serves HPCC net (unrecorded port) seen = serves HPCC net port seen := by
-  simp only [serves, gate_unrecorded]
+/-- After a packet of the queue the round starts again. A control packet does not change the round. -/
+def rounded (packet : Seen) (port : Option image.HostPfcState) : Option image.HostPfcState :=
+  port.map fun link => if packet.any (control ·.2.kind) then link else { link with next := 0#usize }
 
-theorem billed_unrecorded (HPCC : Bool) (packet : Seen) (port : Option image.HostPfcState) :
-    billed HPCC packet (unrecorded port) = unrecorded (billed HPCC packet port) := by
-  rcases port with _ | ⟨_, _, _ | (_ | _ | _)⟩ <;> cases HPCC <;> rfl
+/-- HPCC's records do not matter for the credits, and paying keeps them. -/
+theorem billed_unrecorded (packet : Seen) (port : Option image.HostPfcState) :
+    billed packet (unrecorded port) = unrecorded (billed packet port) := by
+  rcases port with _ | ⟨_, _, _ | (_ | _ | _), _⟩ <;> rfl
 
-theorem billed_records (HPCC : Bool) (packet : Seen) (port : Option image.HostPfcState) :
-    recordsOf (billed HPCC packet port) = recordsOf port := by
-  rcases port with _ | ⟨_, _, _ | (_ | _ | _)⟩ <;> cases HPCC <;> rfl
+theorem billed_records (packet : Seen) (port : Option image.HostPfcState) :
+    recordsOf (billed packet port) = recordsOf port := by
+  rcases port with _ | ⟨_, _, _ | (_ | _ | _), _⟩ <;> rfl
 
-/-! ## The scan and its position -/
+theorem rounded_unrecorded (packet : Seen) (port : Option image.HostPfcState) :
+    rounded packet (unrecorded port) = unrecorded (rounded packet port) := by
+  rcases port with _ | ⟨_, _, _ | (_ | _ | _), _⟩ <;> simp only [rounded, unrecorded, Option.map_some, Option.map_none] <;>
+    split <;> rfl
 
-section Scan
+theorem rounded_records (packet : Seen) (port : Option image.HostPfcState) :
+    recordsOf (rounded packet port) = recordsOf port := by
+  rcases port with _ | ⟨_, _, _ | (_ | _ | _), _⟩ <;> simp only [rounded, Option.map_some, Option.map_none] <;> split <;> rfl
 
-variable {T : Type} {lookup : PfcControl.Switch.ClassRead T} {ctx : T}
-  {bits : Aeneas.Std.Array Bool 8#usize} {hit : Option (Usize × event.PayloadId)} {reads : Usize}
-  {may : event.PayloadId → Bool}
+/-! ## One step at a host -/
 
-theorem position_slice (agree : ∀ {b id}, Reads lookup ctx bits b id → may id = !b)
-    (part : Slice event.PayloadId) (base i : Usize)
-    (run : pfc.scan_slice_loop lookup part base bits ctx i = ok (.Ok (hit, reads))) :
-    hit.map (·.1.val) = ((part.val.drop i.val).findIdx? may).map (· + (base.val + i.val)) := by
-  rw [pfc.scan_slice_loop.eq_def] at run
-  dsimp only at run
+/-- The fields that no step here writes, and the one host that it does. -/
+structure Framed (x y : Rust) (slot : Usize) (s s' : image.HostState) : Prop where
+  read : (states x.hosts)[slot.val]? = some s
+  states : states y.hosts = (states x.hosts).set slot.val s'
+  indices : layout y.hosts = layout x.hosts
+  segments : y.tcp_sent_segments = x.tcp_sent_segments
+  switches : y.switch_states = x.switch_states
+  bytes : y.switch_queue_bytes = x.switch_queue_bytes
+  orders : y.switch_pfc_orders = x.switch_pfc_orders
+  timers : y.superseded_timers = x.superseded_timers
+  whole : y.local_node = x.local_node
+  net : y.image = x.image
+  choices : y.spray = x.spray
+  calm : Calm x y
+  silent : ledger y = ledger x
+
+variable {x y z : Rust} {slot : Usize} {s t u : image.HostState}
+
+/-- Two steps at one host. -/
+theorem Framed.trans (F : Framed x y slot s t) (G : Framed y z slot t u) : Framed x z slot s u where
+  read := F.read
+  states := by rw [G.states, F.states, List.set_set]
+  indices := G.indices.trans F.indices
+  segments := G.segments.trans F.segments
+  switches := G.switches.trans F.switches
+  bytes := G.bytes.trans F.bytes
+  orders := G.orders.trans F.orders
+  timers := G.timers.trans F.timers
+  whole := G.whole.trans F.whole
+  net := G.net.trans F.net
+  choices := G.choices.trans F.choices
+  calm := ⟨G.calm.1.trans F.calm.1, G.calm.2.trans F.calm.2, G.calm.3.trans F.calm.3⟩
+  silent := G.silent.trans F.silent
+
+/-- The host after the step. -/
+theorem Framed.now (F : Framed x y slot s t) : (HostArm.states y.hosts)[slot.val]? = some t := by
+  rw [F.states, List.getElem?_set_self (List.getElem?_eq_some_iff.mp F.read).1]
+
+/-- A call that borrows the host `slot` and gives back `t`. -/
+theorem borrowed {back} {i : stage_index.HostStageSlot}
+    (enter : scalar.HostStore.entry_mut x.hosts slot = ok (some (s, i), back)) (t : image.HostState) :
+    Framed x { x with hosts := back (some (t, i)) } slot s t := by
+  have E := entered enter
+  exact {
+    read := E.state, states := E.stored _ _, indices := E.kept _
+    segments := rfl, switches := rfl, bytes := rfl, orders := rfl, timers := rfl
+    whole := rfl, net := rfl, choices := rfl, calm := ⟨rfl, rfl, E.formed _ _⟩, silent := rfl }
+
+/-! ## The steps -/
+
+/-- **The token is spent, and the card chooses.** -/
+theorem chosen_at {node : image.NodeDescriptor} {o : Option card.Choice}
+    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
+    (seats : ∀ s link, (HostArm.states x.hosts)[slot.val]? = some s → s.pfc = some link → Orderly link s.generators.val.length)
+    (run : host.TransitionState.host_choice x node slot = ok (.Ok o, y)) :
+    ∃ s, s.in_service = none ∧ y.packets = x.packets ∧ Framed x y slot s { s with tx_ready_pending := false } ∧
+      o.map choice = takes x.image s (seenOf x s.queue.contents) ∧
+      (∀ i id, o = some (.Queue i id) → firstOf x.image s.pfc (seenOf x s.queue.contents) = some i.val ∧
+        s.queue.contents[i.val]? = some id) ∧
+      ∀ place c, o = some (.Sender place c) → ∃ link, s.pfc = some link ∧ ∃ k : CardSpec.Class, c.val = k.val ∧
+        place.val ∈ (card link).waiting k := by
+  unfold host.TransitionState.host_choice at run
+  obtain ⟨⟨o, back⟩, enter, run⟩ := bound run
+  cases o with
+  | none => obtain ⟨e, _, run⟩ := bound run; cases same run
+  | some pair =>
+  obtain ⟨s, i⟩ := pair
+  dsimp only [uncurry] at run
+  cases busy : s.in_service with
+  | some _ => rw [busy] at run; cases same run
+  | none =>
+  rw [show core.option.Option.is_some s.in_service = false by rw [busy]; rfl] at run
+  simp only [Bool.false_eq_true, ite_false] at run
+  obtain ⟨r, sends, run⟩ := bound run
+  cases same run
+  have E := entered enter
+  exact ⟨s, busy, rfl, borrowed enter _, sends_refines (s := { s with tx_ready_pending := false }) store
+    (by funext id; rfl) (fun f k => rfl) (fun link is => seats s link E.state is) sends⟩
+
+/-- **After a packet of the queue the round starts again.** -/
+theorem round_at {node : image.NodeDescriptor} {payload : event.PayloadId}
+    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
+    (run : host.TransitionState.next_round x node slot payload = ok (.Ok (), y)) :
+    ∃ s, y.packets = x.packets ∧ Framed x y slot s { s with pfc := rounded (seenAt x payload) s.pfc } := by
+  unfold host.TransitionState.next_round at run
+  obtain ⟨⟨o, back⟩, enter, run⟩ := bound run
+  cases o with
+  | none => obtain ⟨e, _, run⟩ := bound run; cases same run
+  | some pair =>
+  obtain ⟨s, i⟩ := pair
+  dsimp only [uncurry] at run
+  have unchanged : rounded (seenAt x payload) s.pfc = s.pfc →
+      Framed x { x with hosts := back (some (s, i)) } slot s { s with pfc := rounded (seenAt x payload) s.pfc } := by
+    intro eq
+    rw [eq]; exact borrowed enter s
+  cases port : s.pfc with
+  | none =>
+    rw [port] at run
+    cases same run
+    exact ⟨s, rfl, port ▸ unchanged (by rw [port]; rfl)⟩
+  | some link =>
+  rw [port] at run
+  dsimp only [uncurry] at run
   split at run
-  · rename_i more
-    have inside : i.val < part.val.length := by
-      have := (UScalar.lt_equiv _ _).mp more; simpa using this
-    obtain ⟨id, slot, run⟩ := bound run
-    have here : part.val[i.val] = id := by
-      rw [Slice.index_usize, Slice.getElem?_Usize_eq, List.getElem?_eq_getElem inside] at slot
-      exact same slot
-    obtain ⟨r, call, run⟩ := bound run
-    rw [List.drop_eq_getElem_cons inside, here, List.findIdx?_cons]
+  · obtain ⟨r, read, run⟩ := bound run
     cases r with
     | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch,
         core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-    | Ok p =>
+    | Ok d =>
     obtain ⟨cf, again, run⟩ := bound run
     cases same again
-    obtain ⟨b, bit, run⟩ := bound run
-    have read : may id = !b := by
-      refine agree ⟨p, call, ?_⟩
-      rw [Array.index_usize, Array.getElem?_Usize_eq] at bit
-      cases h : bits.val[p.val]? <;> simp [h] at bit; rw [bit]
-    rw [read]
+    obtain ⟨e, stored, rfl⟩ := packet_read store read
+    obtain ⟨b, kind, run⟩ := bound run
+    have shown : (seenAt x payload).any (control ·.2.kind) = b := by
+      simp only [seenAt, stored, Option.map_some, Option.any_some]; exact control_kind kind
     cases b with
     | true =>
-      obtain ⟨next, add, run⟩ := bound run
-      have eq : next.val = i.val + 1 := by
-        have := UScalar.add_equiv i 1#usize
-        rw [add] at this; simpa using this.2.1
-      rw [position_slice agree part base next run, eq]
-      cases (part.val.drop (i.val + 1)).findIdx? may <;> simp; omega
+      cases same run
+      exact ⟨s, rfl, port ▸ unchanged (by rw [port, rounded, Option.map_some, shown]; rfl)⟩
     | false =>
-      obtain ⟨pos, add, run⟩ := bound run
-      obtain ⟨_, _, run⟩ := bound run
+      simp only [Bool.false_eq_true, ite_false] at run
       cases same run
-      have := UScalar.add_equiv base i
-      rw [add] at this; simpa using this.2.1
-  · rename_i stop
-    obtain ⟨_, _, run⟩ := bound run
+      refine ⟨s, rfl, ?_⟩
+      rw [rounded, port, Option.map_some, shown]
+      exact borrowed enter _
+  · next zero =>
     cases same run
-    have past : part.val.length ≤ i.val := by
-      have := mt (UScalar.lt_equiv i (Slice.len part)).mpr stop
-      simpa using this
-    simp [List.drop_eq_nil_of_le past]
-termination_by part.val.length - i.val
-decreasing_by omega
+    have zero : link.next = 0#usize := UScalar.eq_of_val_eq (by simpa using zero)
+    refine ⟨s, rfl, port ▸ unchanged ?_⟩
+    rw [port, rounded, Option.map_some]
+    split
+    · rfl
+    · rw [← zero]
 
-/-- **The scan finds the first open packet of the whole ring.** -/
-theorem position (agree : ∀ {b id}, Reads lookup ctx bits b id → may id = !b)
-    {left right : Slice event.PayloadId}
-    (run : pfc.scan lookup left right bits ctx = ok (.Ok (hit, reads))) :
-    hit.map (·.1.val) = (left.val ++ right.val).findIdx? may := by
-  unfold pfc.scan at run
-  obtain ⟨r, first, run⟩ := bound run
+/-- **The packet at `position` leaves the queue, and the host pays for it.** -/
+theorem service_at {node : image.NodeDescriptor} {position : Usize} {egress : event.LinkId} {id : event.PayloadId}
+    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
+    (run : host.TransitionState.host_service x node slot position = ok (.Ok (egress, id), y)) :
+    ∃ s q, y.packets = x.packets ∧ s.queue.contents[position.val]? = some id ∧
+      q.contents = s.queue.contents.eraseIdx position.val ∧ egress = s.egress_link ∧
+      Framed x y slot s { s with queue := q, in_service := some id, pfc := billed (seenAt x id) s.pfc } := by
+  unfold host.TransitionState.host_service at run
+  obtain ⟨⟨o, back⟩, enter, run⟩ := bound run
+  cases o with
+  | none => obtain ⟨e, _, run⟩ := bound run; cases same run
+  | some pair =>
+  obtain ⟨s, i⟩ := pair
+  dsimp only [uncurry] at run
+  obtain ⟨⟨o1, q⟩, taken, run⟩ := bound run
+  cases o1 with
+  | none => cases same run
+  | some payload =>
+  -- The packet leaves the queue.
+  have left : s.queue.contents[position.val]? = some payload ∧ q.contents = s.queue.contents.eraseIdx position.val := by
+    unfold host.take at taken
+    split at taken
+    · next zero =>
+      subst zero
+      simp only [alloc.collections.vec_deque.VecDeque.pop_front, ok.injEq, Prod.mk.injEq] at taken
+      refine ⟨by rw [show (0#usize).val = 0 from rfl, ← List.head?_eq_getElem?]; exact taken.1, ?_⟩
+      rw [← taken.2]; exact List.eraseIdx_zero.symm
+    · cases found : s.queue.contents[position.val]? with
+      | none => simp [alloc.collections.vec_deque.VecDeque.remove, found] at taken
+      | some _ =>
+        simp only [alloc.collections.vec_deque.VecDeque.remove, found] at taken
+        cases same taken
+        exact ⟨rfl, rfl⟩
+  dsimp only [uncurry] at run
+  obtain ⟨⟨r, port⟩, paid, run⟩ := bound run
   cases r with
   | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch,
       core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-  | Ok pair =>
+  | Ok _ =>
   obtain ⟨cf, again, run⟩ := bound run
   cases same again
-  obtain ⟨hit1, reads1⟩ := pair
-  have one := position_slice agree left _ _ first
-  simp only [show (0#usize).val = 0 from rfl, List.drop_zero, Nat.add_zero, Option.map_id'] at one
-  rw [List.findIdx?_append, ← one]
-  cases hit1 with
-  | some _ =>
-    simp [core.option.Option.is_some] at run
-    obtain ⟨rfl, _⟩ := run
-    simp
-  | none =>
-    simp only [core.option.Option.is_some, Option.isSome_none, Bool.false_eq_true, ite_false] at run
-    have two := position_slice agree right _ _ run
-    simpa [show (0#usize).val = 0 from rfl] using two
-
-end Scan
-
-/-! ## The choice of the shipped run -/
-
-variable {x : Rust} {q : Contents} {sets : Paused}
-  {packetOps : core.ops.function.Fn (packet_store.PacketStore ResidentPacket) event.PayloadId
-    (core.result.Result image.PacketDescriptor ExecutionError)}
-  {classOps : PfcControl.Switch.KindRead image.SimulationImage}
-
-/-- What the queue shows of one packet. -/
-def seenAt (x : Rust) (id : event.PayloadId) : Seen := ((packets x id.val).map resident).map Resident.seen
-
-theorem first_position (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets) {hit : Option Usize}
-    (reads : packetOps.call x.packets = resident_packet x.packets)
-    (classes : ∀ f k, classOps.call x.image (f, k) = flow_class x.image f k)
-    (run : pfc.host.first hostQueue setOps packetOps classOps q sets x.packets x.image =
-      ok (.Ok hit)) :
-    hit.map (·.val) = (seenOf x q.contents).findIdx? (passes x.image sets) := by
-  unfold pfc.host.first at run
-  obtain ⟨⟨left, right⟩, cut, run⟩ := bound run
-  have whole : left.val ++ right.val = q.contents := by
-    change alloc.collections.vec_deque.VecDeque.as_slices q = _ at cut
-    unfold alloc.collections.vec_deque.VecDeque.as_slices at cut
-    split at cut
-    · cases same cut; simp [Slice.from_val]
-    · simp at cut
-  obtain ⟨bits, mask, run⟩ := bound run
-  obtain ⟨r, scan, run⟩ := bound run
-  cases r with
-  | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch,
-      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-  | Ok pair =>
-  obtain ⟨cf, again, run⟩ := bound run
-  cases same again
-  obtain ⟨found, count⟩ := pair
-  have hit' : hit.map (·.val) = found.map (·.1.val) := by
-    cases found with
-    | none => cases same run; rfl
-    | some p => cases same run; rfl
-  have open' : ∀ {b id}, Reads (pfc.host.first.closure.Insts.CoreOpsFunctionFnTuplePayloadIdResultUsizeExecutionError
-      hostQueue setOps packetOps classOps) (x.packets, x.image) bits b id →
-      passes x.image sets (seenAt x id) = !b := by
-    rintro b id ⟨p, call, bit⟩
-    change (do let r ← packetOps.call x.packets id; _) = _ at call
-    rw [reads] at call
-    obtain ⟨r, read, call⟩ := bound call
+  cases same run
+  refine ⟨s, q, rfl, left.1, left.2, rfl, ?_⟩
+  -- The credits.
+  suffices port = billed (seenAt x id) s.pfc by subst this; exact borrowed enter _
+  unfold credit.spend at paid
+  cases control : s.pfc with
+  | none => rw [control] at paid; cases same paid; rfl
+  | some link =>
+  rw [control] at paid
+  dsimp only [uncurry] at paid
+  obtain ⟨⟨o, back⟩, lent, paid⟩ := bound paid
+  -- What the packet costs.
+  have charge : ∀ {money : image.CreditEgressState}, o = some money →
+      port = some (back (some (pay money (seenAt x id)))) := by
+    rintro money rfl
+    dsimp only [uncurry] at paid
+    obtain ⟨r, read, paid⟩ := bound paid
     cases r with
     | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch,
-        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at call
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at paid
     | Ok d =>
-    obtain ⟨cf, again, call⟩ := bound call
+    obtain ⟨cf, again, paid⟩ := bound paid
     cases same again
-    obtain ⟨e, stored, rfl⟩ := packet_read inv read
-    obtain ⟨f, flow, value⟩ := class_read ((classes _ _).symm.trans call)
-    have small : p.val < 8 := by
-      have := (List.getElem?_eq_some_iff.mp bit).1
-      simpa using this
-    have gate := masked mask p.val small
-    rw [bit] at gate
-    have gate : b = !openAt sets p.val := Option.some.inj gate
-    simp only [passes, seenAt, stored, Option.map_some, Option.all_some, Resident.seen, resident, flow,
-      ← value, gate, Bool.not_not]
-  rw [hit', position (may := fun id => passes x.image sets (seenAt x id)) open' scan, whole, seenOf,
-    List.findIdx?_map]
-  rfl
-
-/-- With no class paused, the head is the first open packet. -/
-theorem idle_position (run : pfc.order.any_paused setOps sets = ok false) (net) (seen : List Seen) :
-    seen.findIdx? (passes net sets) = if seen.isEmpty then none else some 0 := by
-  cases seen with
-  | nil => rfl
-  | cons s rest =>
-    have := idle_any run net [s]
-    simp only [List.any_cons, List.any_nil, Bool.or_false, List.isEmpty_cons, Bool.not_false] at this
-    simp [List.findIdx?_cons, this]
-
-/-- A packet costs its bytes in units, rounded up. -/
-theorem cost_of {credit : image.CreditEgressState} {size n : U64}
-    (units : credit.packet_units size = ok n) : n.val = CreditSpec.cost credit.unit_bytes.val size.val := by
-  rcases Nat.eq_zero_or_pos credit.unit_bytes.val with none' | unit
-  · have zero : size = 0#u64 := by
-      by_contra a
-      have b : credit.unit_bytes = 0#u64 := UScalar.eq_of_val_eq (by simpa using none')
-      simp [image.CreditEgressState.packet_units, a, b, core.num.U64.div_ceil, UScalar.div_ceil] at units
-    simp only [image.CreditEgressState.packet_units, zero, ↓reduceIte] at units
-    cases same units
-    simp [CreditSpec.cost, DaysExecutor.ceilDiv, none', zero]
-  · obtain ⟨m, run, value⟩ := CreditProof.egress_units credit size unit
-    cases same (units.symm.trans run)
-    exact value
-
-/-- What one token does to the queue, the wire and the credits. -/
-def Readied (x : Rust) (link : event.LinkId) (sets : Option Paused) (credit : Option image.CreditEgressState)
-    (q : Contents) (chosen : Option (event.LinkId × event.PayloadId)) (q' : Contents)
-    (busy : Option event.PayloadId) (credit' : Option image.CreditEgressState) : Prop :=
-  match choice x.image sets credit (seenOf x q.contents) with
-  | none => chosen = none ∧ q'.contents = q.contents ∧ busy = none ∧ credit' = credit
-  | some i => ∃ id, q.contents[i]? = some id ∧ q'.contents = q.contents.eraseIdx i ∧ busy = some id ∧
-      chosen = some (link, id) ∧ credit' = credit.map (pay · (seenAt x id))
-
-/-- **One token at a host port**, from the call's success alone. -/
-theorem readied {node : event.NodeId} {link : event.LinkId} {busy busy' : Option event.PayloadId}
-    {pending token : Bool} {sets : Option Paused} {credit credit' : Option image.CreditEgressState}
-    {chosen : Option (event.LinkId × event.PayloadId)} {q' : Contents}
-    (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets)
-    (reads : packetOps.call x.packets = resident_packet x.packets)
-    (classes : ∀ f k, classOps.call x.image (f, k) = flow_class x.image f k)
-    (run : pfc.host.ready hostQueue setOps packetOps classOps node link q busy pending sets credit
-      x.packets x.image = ok (.Ok chosen, q', busy', token, credit')) :
-    busy = none ∧ token = false ∧ Readied x link sets credit q chosen q' busy' credit' := by
-  cases busy with
-  | some id => simp [pfc.host.ready, core.option.Option.is_some] at run
-  | none =>
-  simp only [pfc.host.ready, core.option.Option.is_some, Option.isSome_none, Bool.false_eq_true,
-    ite_false] at run
-  have popped : ∀ {o : Option event.PayloadId} {q1 : Contents}, hostQueue.pop q = ok (o, q1) →
-      q.contents.head? = o ∧ q1.contents = q.contents.tail := by
-    intro o q1 pop
-    simp [alloc.collections.vec_deque.VecDequePayloadIdGlobal.Insts.Days_executorScalarPfcHostQueue,
-      alloc.collections.vec_deque.VecDequePayloadIdGlobal.Insts.Days_executorScalarPfcHostQueue.pop,
-      alloc.collections.vec_deque.VecDeque.pop_front] at pop
-    exact ⟨pop.1, by rw [← pop.2]⟩
-  -- Without a paused class the head leaves.
-  have head : ∀ {sets}, choice x.image sets none (seenOf x q.contents) =
-        (if (seenOf x q.contents).isEmpty then none else some 0) →
-      (do let (o, q1) ← hostQueue.pop q
-          match o with
-          | none => ok (core.result.Result.Ok (E := ExecutionError) none, q1, none, false, none)
-          | some id => ok (core.result.Result.Ok (some (link, id)), q1, o, false, none)) =
-        ok (.Ok chosen, q', busy', token, credit') →
-      (none : Option event.PayloadId) = none ∧ token = false ∧
-        Readied x link sets none q chosen q' busy' credit' := by
-    intro sets which run
-    obtain ⟨⟨o, q1⟩, pop, run⟩ := bound run
-    obtain ⟨front, tail⟩ := popped pop
-    rw [Readied, which]
-    cases content : q.contents with
-    | nil =>
-      rw [content] at front tail
-      subst front
-      cases same run
-      exact ⟨rfl, rfl, rfl, tail, rfl, rfl⟩
-    | cons id rest =>
-      rw [content] at front tail
-      subst front
-      cases same run
-      exact ⟨rfl, rfl, id, rfl, tail, rfl, rfl, rfl⟩
-  cases credit with
-  | none =>
-    cases sets with
-    | none => exact head rfl run
-    | some sets =>
-      obtain ⟨blocked, any, run⟩ := bound run
-      cases blocked with
-      | false =>
-        simp only [Bool.false_eq_true, ite_false] at run
-        exact head (idle_position any _ _) run
-      | true =>
-      simp only [ite_true] at run
-      obtain ⟨r, first, run⟩ := bound run
-      cases r with
-      | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch,
-          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-      | Ok hit =>
-      obtain ⟨cf, again, run⟩ := bound run
-      cases same again
-      have which : choice x.image (some sets) none (seenOf x q.contents) = hit.map (·.val) :=
-        (first_position inv reads classes first).symm
-      rw [Readied, which]
-      cases hit with
-      | none => cases same run; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
-      | some place =>
-        dsimp only at run
-        obtain ⟨⟨o, q1⟩, take, run⟩ := bound run
-        change alloc.collections.vec_deque.VecDeque.remove q place = _ at take
-        cases found : q.contents[place.val]? with
-        | none =>
-          simp only [alloc.collections.vec_deque.VecDeque.remove, found] at take
-          cases same take
-          obtain ⟨_, made, run⟩ := bound run
-          cases same made
-          simp [core.result.Result.Insts.CoreOpsTry.branch,
-            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-        | some id =>
-          simp only [alloc.collections.vec_deque.VecDeque.remove, found] at take
-          cases same take
-          obtain ⟨_, made, run⟩ := bound run
-          cases same made
-          obtain ⟨_, again, run⟩ := bound run
-          cases same again
-          cases same run
-          exact ⟨rfl, rfl, id, found, rfl, rfl, rfl, rfl⟩
-  | some credit =>
-    obtain ⟨r, first, run⟩ := bound run
-    cases r with
-    | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch,
-        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-    | Ok hit =>
-    obtain ⟨cf, again, run⟩ := bound run
-    cases same again
-    unfold pfc.host.credit_head at first
-    rw [head_read, bind_ok] at first
-    have at' : choice x.image sets (some credit) (seenOf x q.contents) =
-        if (q.contents.head?.map (seenAt x)).any (affords credit) then some 0 else none := by
-      simp only [choice, seenOf, List.head?_map]; rfl
-    rw [Readied, at']
-    cases content : q.contents with
-    | nil =>
-      rw [content] at first
-      cases same first
-      cases same run
-      exact ⟨rfl, rfl, rfl, content, rfl, rfl⟩
-    | cons id rest =>
-    rw [content] at first
-    simp only [List.head?_cons] at first
-    rw [reads] at first
-    obtain ⟨r, read, first⟩ := bound first
-    cases r with
-    | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch,
-        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at first
-    | Ok d =>
-    obtain ⟨cf, again, first⟩ := bound first
-    cases same again
-    obtain ⟨e, stored, rfl⟩ := packet_read inv read
-    obtain ⟨n, units, first⟩ := bound first
-    obtain ⟨o, fit, first⟩ := bound first
-    cases same first
-    have paid := paid_iff units
+    obtain ⟨e, stored, rfl⟩ := packet_read store read
+    obtain ⟨n, units, paid⟩ := bound paid
+    simp only [lift, bind_ok] at paid
+    have sub := U64.checked_sub_bv_spec money.available_credits n
+    cases rest : U64.checked_sub money.available_credits n with
+    | none => rw [rest] at paid; cases same paid
+    | some new =>
+    rw [rest] at sub paid
+    obtain ⟨_, rfl⟩ := Prod.mk.inj (same paid)
     have seen : seenAt x id = some (e.sourceTime, { e.descriptor with ecn_marked := false }) := by
       simp [seenAt, stored, resident, Resident.seen]
-    have test : (Option.map (seenAt x) (id :: rest).head?).any (affords credit) =
-        decide (n.val ≤ credit.available_credits.val) := by
-      simp only [List.head?_cons, Option.map_some, Option.any_some, affords, seen, Option.all_some, ← paid]
-    rw [test]
-    simp only [core.bool.Bool.then_some] at fit
-    split at fit
-    · rename_i enough
-      have enough : n.val ≤ credit.available_credits.val := by simpa [UScalar.le_equiv] using enough
-      cases same fit
-      obtain ⟨_, lifted, run⟩ := bound run
-      cases same lifted
-      obtain ⟨r1, made, run⟩ := bound run
-      have made : core.option.Option.ok_or (U64.checked_sub credit.available_credits n)
-        (ExecutionError.InvalidSchedulerState node) = ok r1 := made
-      have sub := U64.checked_sub_bv_spec credit.available_credits n
-      cases left : U64.checked_sub credit.available_credits n with
-      | none => rw [left] at sub; simp at sub; omega
-      | some new =>
-      rw [left] at sub made
-      cases same made
-      obtain ⟨_, again, run⟩ := bound run
-      cases same again
-      obtain ⟨⟨o, q1⟩, pop, run⟩ := bound run
-      obtain ⟨front, tail⟩ := popped pop
-      rw [content] at front tail
-      subst front
-      obtain ⟨_, made, run⟩ := bound run
-      cases same made
-      obtain ⟨_, again, run⟩ := bound run
-      cases same again
-      cases same run
-      rw [decide_eq_true enough]
-      refine ⟨rfl, rfl, id, rfl, tail, rfl, rfl, ?_⟩
-      simp only [Option.map_some, pay, seen, Option.some.injEq]
-      congr 1
-      refine UScalar.eq_of_val_eq ?_
-      have value := cost_of units
-      have less := credit.available_credits.hBounds
-      change new.val = (BitVec.ofNat _ _).toNat
-      rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by simp at less ⊢; omega), ← value]
-      exact sub.2.1
-    · rename_i short
-      have short : ¬ n.val ≤ credit.available_credits.val := by simpa [UScalar.le_equiv] using short
-      cases same fit
-      cases same run
-      rw [decide_eq_false short]
-      exact ⟨rfl, rfl, rfl, content, rfl, rfl⟩
-
-/-! ## The link's flow control around the call -/
-
-/-- The two reads of the link, and the write-back of its credits. -/
-theorem controlled {HPCC : Bool} {link : image.HostPfcState} {sets : Option Paused}
-    {credit : Option image.CreditEgressState} {back}
-    (paused : image.HostPfcState.paused_in HPCC link.paused_by_controller link.extra = ok sets)
-    (lent : image.HostPfcState.credit_in_mut HPCC link.extra = ok (credit, back)) (net) (seen : List Seen) :
-    serves HPCC net (some link) seen = choice net sets credit seen ∧
-      some { link with extra := back credit } = some link ∧
-      ∀ packet, some { link with extra := back (credit.map (pay · packet)) } =
-        billed HPCC packet (some link) := by
-  obtain ⟨a, b, extra⟩ := link
-  cases extra with
-  | none => cases same paused; cases same lent; exact ⟨rfl, rfl, fun _ => rfl⟩
-  | some extra =>
-    cases extra with
-    | Credit credit => cases same paused; cases same lent; exact ⟨rfl, rfl, fun _ => rfl⟩
-    | Hpcc hpcc =>
-      cases same lent
-      unfold image.HostPfcState.paused_in at paused
-      refine ⟨?_, rfl, fun _ => rfl⟩
-      cases HPCC <;> cases on : hpcc.link_pfc <;> simp [on] at paused <;> subst paused <;>
-        simp [serves, gate, on]
-    | CreditHpcc credit hpcc =>
-      cases same paused
-      cases HPCC <;> cases same lent <;> exact ⟨rfl, rfl, fun _ => rfl⟩
+    simp only [pay, seen, Option.some.injEq]
+    congr 3
+    refine UScalar.eq_of_val_eq ?_
+    have value := CreditProof.egress_cost units
+    have less := money.available_credits.hBounds
+    change new.val = (BitVec.ofNat _ _).toNat
+    rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by simp at less ⊢; omega), ← value]
+    exact sub.2.1
+  obtain ⟨a, b, extra, c⟩ := link
+  unfold image.HostPfcState.credit_state_mut at lent
+  rcases extra with _ | (money | _ | ⟨money, _⟩) <;> cases same lent
+  · cases same paid; rfl
+  · rw [charge rfl]; rfl
+  · cases same paid; rfl
+  · rw [charge rfl]; rfl
 
 end DispatchProof.HostArm

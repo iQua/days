@@ -6,11 +6,11 @@ ingresses. Check all eight classes, including the disabled ones. -/
 namespace PfcControl.Switch.Witness
 
 open Aeneas Aeneas.Std Result RustTime.event RustTime.image RustTime.scalar
-open SwitchRole HostRole Reception Reception.Witness
+open SwitchRole PortQueue Reception Reception.Witness
 open Reception.Witness.Fifo (flow0 flow1)
 open LeanGuard.Days.Semantics
 
-def trafficOf (xs : HostRole.Packets) := xs.map (traffic incoming)
+def trafficOf (xs : PortQueue.Packets) := xs.map (traffic incoming)
 
 private theorem octet (i : Nat) (h : i < 8) :
     i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 ∨ i = 7 := by omega
@@ -70,8 +70,7 @@ theorem at_bypass : ∃ ks : Keys, ks.isSome ∧
   have current : step.cursor = 32#u64 := by
     apply UScalar.eq_of_val_eq
     rw [state.sequence]
-    simp [committed, emitted, Step.failure, PfcControl.step, wake, restartPairs, requests,
-      issue, Fifo.pause, Input.port, maxWord]
+    simp [committed, emitted, PfcControl.step, wake, released, Fifo.pause, Input.port]
   have valid : IndexAt Slice.val order (trafficOf thirdQueue) 32#u64 := current ▸ built.table
   have room : Space (trafficOf thirdQueue) := by
     change 6 < 2 ^ 63 ∧ 6 < Usize.max

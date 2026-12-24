@@ -764,8 +764,8 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
     let v : Service := ⟨a, link, payload, target, e.descriptor.size_bytes, cursor, 0,
       bits.contains payload.val⟩
     obtain ⟨nxt, sent⟩ := service_sent (v := v) arrives departs send
-    have wireless : blank = Plain.blank := alloc.vec.Vec.ext _ _ empty
-    have whole : Batch a first Plain.blank ((frame.map (·.1)).toList ++ servicePair v departure arrival nxt) last
+    have wireless : blank = noChildren := alloc.vec.Vec.ext _ _ empty
+    have whole : Batch a first noChildren ((frame.map (·.1)).toList ++ servicePair v departure arrival nxt) last
         children := batch_append (wireless ▸ prior) (pair_batch sent)
     obtain ⟨keys, count, grown⟩ := batch_result whole
     replace grown : children.val = ((frame.map (·.1)).toList ++ servicePair v departure arrival nxt).map

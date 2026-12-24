@@ -150,7 +150,7 @@ theorem hostPfc : Copies image.HostPfcState.Insts.CoreCloneClone := by
       image.CreditEgressState.Insts.CoreCloneClone.clone, hostInt]
   simp [image.HostPfcState.Insts.CoreCloneClone.clone,
     array controllers, array parked,
-    option extra]
+    option extra, lift]
 
 /-- **A cloned host is the host**, up to the wrap point of its queue. -/
 theorem host (h : image.HostState) :

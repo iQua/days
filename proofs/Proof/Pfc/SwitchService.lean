@@ -9,7 +9,7 @@ including fields not used by the PFC classifier. -/
 namespace PfcControl.Switch
 
 open Aeneas Aeneas.Std Result RustTime.event RustTime.image RustTime.scalar
-open SwitchRole HostRole
+open SwitchRole PortQueue
 open LeanGuard.Days.Semantics
 
 variable {K Q C P F H R : Type} {ops : pfc.host.Queue Q}

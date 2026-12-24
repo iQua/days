@@ -8,7 +8,7 @@ import Proof.Dispatch.Posted
 
 A pacing timer lets a sender take its next step: it may queue the packet that the timer
 carries, make new packets, and set timers. `Turn` collects what the shipped code leaves,
-for every shape of the host store, and `takes` is the plan. `turn_arm` turns them into
+for every shape of the host store, and `tickPlan` is the plan. `turn_arm` turns them into
 the arm of the body `Queues`; a sender adds only its own step. -/
 
 namespace DispatchProof.HostArm
@@ -42,7 +42,7 @@ theorem waking_ready (a : Raw) (free : Bool) (data : Option image.PacketDescript
 /-- **The plan of a timer event.** `own` is the packet of the timer, if it joins the
     queue. The records of HPCC stay, because no packet that joins has one. The transmitter wakes if the tick sends
     `TxReady`. `mark` is the new stage index of the host, if the tick changed it. -/
-def takes (st : Source) (a : Raw) (own : Option image.PacketDescriptor) (b : Born)
+def tickPlan (st : Source) (a : Raw) (own : Option image.PacketDescriptor) (b : Born)
     (mark : Option stage_index.HostStageSlot := none) : Plan Kept :=
   let p := st.privateState
   let l := line a.key.time_ns (st.serviceQueue, p.waiting) (joining own b)
@@ -174,9 +174,9 @@ abbrev tickRow (sentBits : SentBits) (x y : Rust) (slot : Nat) (h : image.HostSt
   row sentBits (reindexed x.hosts slot mark) y.tcp_sent_segments x.image slot h
 
 theorem Turn.queue (E : Turn SPRAY x y slot a h h' own b before out mark token goes) :
-    h'.queue.contents.map (·.val) = (takes (hostOf sentBits x slot h) a own b mark).join.queue := by
+    h'.queue.contents.map (·.val) = (tickPlan (hostOf sentBits x slot h) a own b mark).join.queue := by
   have := congrArg Prod.fst E.line
-  simp only [takes, waiting_sees]
+  simp only [tickPlan, waiting_sees]
   exact this
 
 /-- The row of the host after the call. -/
@@ -193,7 +193,7 @@ theorem Turn.rows (E : Turn SPRAY x y slot a h h' own b before out mark token go
 /-- The private rest of the new row is what the plan says. -/
 theorem Turn.rest (E : Turn SPRAY x y slot a h h' own b before out mark token goes)
     (clear : ∀ p ∈ (joining own b).map (·.id.val), recordIn (recordsOf h.pfc) p = none) :
-    (tickRow sentBits x y slot h' mark).rest = (takes (hostOf sentBits x slot h) a own b mark).rest := by
+    (tickRow sentBits x y slot h' mark).rest = (tickPlan (hostOf sentBits x slot h) a own b mark).rest := by
   have flows : (fun f => h'.generators.val.any fun g => decide (g.flow = f)) =
       fun f => h.generators.val.any fun g => decide (g.flow = f) := by
     funext f
@@ -223,8 +223,8 @@ theorem Turn.rest (E : Turn SPRAY x y slot a h h' own b before out mark token go
 theorem Turn.seats (E : Turn SPRAY x y slot a h h' own b before out mark token goes) (real : Real (hostStorage sentBits) x) (ce : Bool)
     (lone : ∀ i k, i ≠ slot → (HostArm.states x.hosts)[i]? = some k → ∀ g ∈ k.generators.val, ∀ g' ∈ h.generators.val, g.flow ≠ g'.flow) :
     Seats sentBits x y slot (rowOf sentBits x slot h) (tickRow sentBits x y slot h' mark)
-      (takes (hostOf sentBits x slot h) a own b mark).join ce h.next_origin_seq
-      (takes (hostOf sentBits x slot h) a own b mark).ops.length := by
+      (tickPlan (hostOf sentBits x slot h) a own b mark).join ce h.next_origin_seq
+      (tickPlan (hostOf sentBits x slot h) a own b mark).ops.length := by
   obtain ⟨rowsY, switchRows⟩ := E.rows (sentBits := sentBits) lone
   obtain ⟨whole, net, switches, _⟩ := E.other
   obtain ⟨_, _, _, _, count, _, _, _, fate⟩ := E.sends
@@ -241,14 +241,14 @@ theorem Turn.seats (E : Turn SPRAY x y slot a h h' own b before out mark token g
     have queue : (tickRow sentBits x y slot h' mark).queue = _ := E.queue (sentBits := sentBits)
     have cursor : (tickRow sentBits x y slot h' mark).cursor = _ := count
     change _ = ({ rowOf sentBits x slot h with
-      queue := (takes (hostOf sentBits x slot h) a own b mark).join.queue
+      queue := (tickPlan (hostOf sentBits x slot h) a own b mark).join.queue
       wake := (tickRow sentBits x y slot h' mark).wake
       cursor := h.next_origin_seq.val + b.ops.length
       rest := (tickRow sentBits x y slot h' mark).rest } : Row Kept)
     dsimp only
     rw [← queue, ← cursor, ← busy, ← sent, ← departed]
   · obtain ⟨d, time, at', _, _, _, _, plain⟩ := E.enters p mem
-    exact ⟨_, at', by rw [plain]; simp [takes], rfl, rfl⟩
+    exact ⟨_, at', by rw [plain]; simp [tickPlan], rfl, rfl⟩
   · by_cases eq : p = a.payload.val
     · subst eq
       cases fate with
@@ -295,8 +295,8 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
       (∀ {p}, p % x.image.nodes.val.length = a.target.val → h.next_payload_seq.val ≤ p / x.image.nodes.val.length → ¬Noted x p) →
       ∃ blank h' own b mark, blank.val = [] ∧ (∀ p ∈ b.ids, ∀ e, packets y p = some e → Edges.Fits net (factsOf e.descriptor)) ∧ Turn SPRAY x y n.state_slot.val a h h' own b blank out mark
         (fun p => (image.packetIdentity p).kind = .rocePacingTimer) (TickLeaves image course a) ∧
-        plans .host (hostOf sentBits x n.state_slot.val h) a (takes (hostOf sentBits x n.state_slot.val h) a own b mark) ∧
-        Renewed (rowOf sentBits x n.state_slot.val h).rest (takes (hostOf sentBits x n.state_slot.val h) a own b mark).rest)
+        plans .host (hostOf sentBits x n.state_slot.val h) a (tickPlan (hostOf sentBits x n.state_slot.val h) a own b mark) ∧
+        Renewed (rowOf sentBits x n.state_slot.val h).rest (tickPlan (hostOf sentBits x n.state_slot.val h) a own b mark).rest)
     (filled : ∀ {x s}, reached x s → Filled sentBits image x)
     (sized : ∀ t, Edges.Fits net t → fits t)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostPacingTimer (Queues image plans) reached)
@@ -431,18 +431,18 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
     fun p inside f at' => run.made there called p _ (by simp [reads, at']) (unissued p inside)
       (sized _ (meets p inside f at'))
   have old' : a.payload.val ∉ b.ids := fun inside => (E.absent _ inside).2 rfl
-  have perm : (takes (hostOf sentBits x n.state_slot.val h) a own b mark).join.queue.Perm
+  have perm : (tickPlan (hostOf sentBits x n.state_slot.val h) a own b mark).join.queue.Perm
       (h.queue.contents.map (·.val) ++ (joining own b).map (·.id.val)) := by
     rw [← E.queue (sentBits := sentBits)]
     exact (List.Perm.of_eq (congrArg Prod.fst E.line)).trans (line_perm (by simp))
-  have ids' : (joining own b).map (·.id.val) = (takes (hostOf sentBits x n.state_slot.val h) a own b mark).join.own a ++ b.fresh.map (·.id.val) := by
+  have ids' : (joining own b).map (·.id.val) = (tickPlan (hostOf sentBits x n.state_slot.val h) a own b mark).join.own a ++ b.fresh.map (·.id.val) := by
     unfold joining
     rw [List.map_append]
     congr 1
     cases d : own with
-    | none => simp [takes, Join.own]
-    | some d' => simp [takes, Join.own, (named d' d).1]
-  refine Seats.shown (plan := takes (hostOf sentBits x n.state_slot.val h) a own b mark) seats ?apart (filled there) owned ids
+    | none => simp [tickPlan, Join.own]
+    | some d' => simp [tickPlan, Join.own, (named d' d).1]
+  refine Seats.shown (plan := tickPlan (hostOf sentBits x n.state_slot.val h) a own b mark) seats ?apart (filled there) owned ids
     distinct run.quiet told buf held rest' sync wf live mem owner (by rw [shape, kindA]; rfl) ?event (by simp [kindA])
     (by simp [kindA]) (by simp [kindA]) (fun on => .inr (books_own on)) ?arrives ?order ?grows E.distinct ?counted rfl
     (brought _ rfl) ?own ?again ?starts ?heads ?home ?onward booked (run.carried there) empty batch wires (by rw [here]; exact does) ?wake rest ?waiting
@@ -499,7 +499,7 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
       refine ⟨r, inside, how.imp_right fun ticks => ⟨by simp [Recorded.wire, EventProof.wire, ticks, kind], ?_⟩, carries⟩
       change Deferred (image.packetIdentity r.event.payload.val).kind
       rw [carries]; exact deferred
-    | queued => simp [takes] at off
+    | queued => simp [tickPlan] at off
     | ended _ _ now => exact absurd (ended_content fun e' at' => (now e' at').2.2.2) alive
   case stored =>
     intro p inside
@@ -548,12 +548,12 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
         change (image.packetIdentity a.payload.val).kind = _ ∨ Deferred (image.packetIdentity a.payload.val).kind at which
         rw [← same] at which
         exact which.imp_right fun deferred =>
-          ⟨deferred, .inr ⟨by simp [takes, none'], ⟨by simp [EventProof.wire, kindA, kind], by
+          ⟨deferred, .inr ⟨by simp [tickPlan, none'], ⟨by simp [EventProof.wire, kindA, kind], by
             change Deferred (image.packetIdentity a.payload.val).kind
             rw [← same]; exact deferred⟩, same⟩⟩
       · exact .inl token
     · exact .inr
-        { kind := kind', plain := plain, gone := by simp [takes, none'], carries := same, away := away, peer := peer
+        { kind := kind', plain := plain, gone := by simp [tickPlan, none'], carries := same, away := away, peer := peer
           channel := channel, books := books_of stored carried, notice := notice }
   case again =>
     intro r inside r' inside' books books' here' here''
@@ -575,7 +575,7 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
   case home =>
     intro on _
     cases d : own with
-    | none => rw [takes, d] at on; cases on
+    | none => rw [tickPlan, d] at on; cases on
     | some d' =>
       obtain ⟨_, e, stored, eq, data, _⟩ := named d' d
       exact starts there mem rfl stateAt (identity _ e stored) (.inl (by change kindOf e.descriptor.kind = _; rw [eq]; exact data))
@@ -617,7 +617,7 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
       rcases List.mem_append.mp inside with mine | new
       · obtain ⟨on, rfl⟩ := Join.of_own mine
         cases d : own with
-        | none => rw [takes, d] at on; cases on
+        | none => rw [tickPlan, d] at on; cases on
         | some d' => simp [joining, (named d' d).1]
       · unfold joining; rw [List.map_append]; exact List.mem_append_right _ new
     refine ⟨?_, E.chosen p joined⟩

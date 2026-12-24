@@ -139,7 +139,7 @@ theorem selective_timeout_row {image : SimulationImage Rows} {h : model.Transiti
     | some new =>
       obtain ⟨rfl, rfl⟩ := how
       obtain ⟨r', s', cls, class', spec, stored, is', _, named⟩ := (good.live _ g r s at' is look).expires is
-        (anyQp_live (.inr (.inl step)) own (now.occurs.counted g mem)) found step
+        (selectiveQp_live step own (now.occurs.counted g mem)) found step
       exact .inl ⟨position, g, r, r', s, s', new, cls, at', is, look, own ▸ class', spec, is', own ▸ stored ▸ records_of found named, rfl, rfl, rfl⟩
   all_goals
     obtain ⟨_, is, _⟩ := step

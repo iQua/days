@@ -1,5 +1,5 @@
 import Proof.Dispatch.OnSpec.Senders
-import Proof.Dispatch.RoceArrival
+import Proof.Dispatch.RoceFeedback
 
 /-! # An acknowledgment or a NACK at a Go-back-N sender
 

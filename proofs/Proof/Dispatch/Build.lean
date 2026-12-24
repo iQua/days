@@ -78,7 +78,7 @@ structure Built (image : SimulationImage (family R)) (drafts : Drafts R) (h : mo
     (t.event.kind = .PacingTimer ∧ (image.packetIdentity t.event.payload.val).kind = .rocePacingTimer ∨
       t.event.kind = .RetransmissionTimeout)
   wires : timers.map Recorded.wire = emits a seq.val d.ops
-  sent : ∃ before last out, Batch a seq Plain.blank timers mid before ∧ Sent (d.service a mid) before due dest next last out
+  sent : ∃ before last out, Batch a seq noChildren timers mid before ∧ Sent (d.service a mid) before due dest next last out
   routed : Routed image (d.service a mid)
   rows' : rows = timers ++ servicePair (d.service a mid) due dest next
   result : r = built image a seq.val p q marks d (servicePair (d.service a mid) due dest next)
@@ -228,7 +228,7 @@ theorem Builds.returned (call : Builds image drafts h n a mark input seq rows re
   have children := call.children
   have rows' := call.rows'
   obtain rfl := call.timer
-  refine ⟨Plain.blank, last, out, call.owner, resolved, keep, rfl, ?_, ?_, ?_⟩
+  refine ⟨noChildren, last, out, call.owner, resolved, keep, rfl, ?_, ?_, ?_⟩
   · rw [rows']; exact batch_append prior (pair_batch sent)
   · rw [children, rows', List.map_append]
   · rw [call.result]; trivial

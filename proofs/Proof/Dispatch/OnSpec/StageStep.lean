@@ -118,7 +118,7 @@ theorem _root_.DispatchProof.HostArm.Counted.windowed {sel} {g : image.FlowGener
 /-- **One start of the shipped code.** -/
 theorem _root_.DispatchProof.HostArm.Starts.launches {net : image.SimulationImage} {node : event.NodeId} {flow : event.FlowId} {now : U64} {sel}
     {g : image.FlowGeneratorState} {s : image.CollectiveStage} {b : Board} {m : Begun} {port : TcpBurst.Port}
-    (S : HostArm.Starts net node flow now sel g (some (started s)) b m port) (own : g.flow = flow) (counted : Windowed g) :
+    (S : HostArm.Starts net node flow now g (some (started s)) b m port) (own : g.flow = flow) (counted : Windowed g) :
     Launches net node now sel g s b.next b.port m port := by
   subst own
   cases S with
@@ -209,7 +209,7 @@ theorem eligible_iff (b : Board) (p : Nat) :
 /-- **One release of the shipped code** is one start of the specification: the first eligible stage of the table, and its own
     sender. -/
 theorem _root_.DispatchProof.HostArm.Opens.launches {joins : Slice event.FlowId} {net : image.SimulationImage} {node : event.NodeId} {now : U64}
-    {sel} {b c : Board} {m : Begun} (one : Opens net node now sel b c m) (sound : HostArm.Sound b) (counted : ∀ g ∈ b.senders.val, Windowed g)
+    {sel} {b c : Board} {m : Begun} (one : Opens net node now b c m) (sound : HostArm.Sound b) (counted : ∀ g ∈ b.senders.val, Windowed g)
     (old : StageIndexed joins b.senders.val.length b.stages.val b.index) :
     ∃ (p : Nat) (g : image.FlowGeneratorState) (s : image.CollectiveStage), StageSpec.First (Eligible (tablesOf b)) (some p) ∧
       b.senders.val[p]? = some g ∧ b.stages.val[p]? = some (some s) ∧ Launches net node now sel g s b.next b.port m c.port ∧
@@ -232,7 +232,7 @@ theorem _root_.DispatchProof.HostArm.Opens.launches {joins : Slice event.FlowId}
 
 /-- What the search and the starts need of the tables stays after one start. -/
 theorem _root_.DispatchProof.HostArm.Opens.tabled {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {m : Begun}
-    (one : Opens net node now sel b c m) (sound : HostArm.Sound b) (counted : ∀ g ∈ b.senders.val, Windowed g) :
+    (one : Opens net node now b c m) (sound : HostArm.Sound b) (counted : ∀ g ∈ b.senders.val, Windowed g) :
     HostArm.Sound c ∧ (∀ g ∈ c.senders.val, Windowed g) ∧ c.senders.val.map fixedOf = b.senders.val.map fixedOf := by
   obtain ⟨position, place, stage, waiting, g, cause, _, _, _, refresh, take, _, at2, _, start, senders, _⟩ := one
   have known := counted g (List.mem_of_getElem? at2)
@@ -272,7 +272,7 @@ theorem _root_.DispatchProof.HostArm.Opens.tabled {net : image.SimulationImage} 
 
 /-- **The shipped loop starts exactly the stages of the specification**, in its order, until no stage is eligible. -/
 theorem _root_.DispatchProof.HostArm.Openings.launched {joins : Slice event.FlowId} {net : image.SimulationImage} {node : event.NodeId} {now : U64}
-    {sel} {b c : Board} {ms : List Begun} (all : Openings net node now sel b ms c) (sound : HostArm.Sound b)
+    {sel} {b c : Board} {ms : List Begun} (all : Openings net node now b ms c) (sound : HostArm.Sound b)
     (counted : ∀ g ∈ b.senders.val, Windowed g) (old : StageIndexed joins b.senders.val.length b.stages.val b.index) :
     Launched net node now sel (tablesOf b) ms (tablesOf c) := by
   induction all with
@@ -289,7 +289,7 @@ theorem _root_.DispatchProof.HostArm.Openings.launched {joins : Slice event.Flow
 
 /-- **The shipped end of an event** starts what the specification starts. -/
 theorem _root_.DispatchProof.HostArm.Ensues.launching {joins : Slice event.FlowId} {net : image.SimulationImage} {node : event.NodeId} {now : U64}
-    {sel} {b c : Board} {ms : List Begun} (all : Ensues net node now sel b ms c) (sound : HostArm.Sound b)
+    {sel} {b c : Board} {ms : List Begun} (all : Ensues net node now b ms c) (sound : HostArm.Sound b)
     (counted : ∀ g ∈ b.senders.val, Windowed g) (old : StageIndexed joins b.senders.val.length b.stages.val b.index) {moved : Prop}
     (quiet : b.causes.causes.val = [] → ¬moved) : Launching net node now sel moved (tablesOf b) ms (tablesOf c) := by
   rcases all with ⟨none', rfl, rfl⟩ | ⟨_, all⟩

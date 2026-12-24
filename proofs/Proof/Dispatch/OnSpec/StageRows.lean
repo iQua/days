@@ -330,7 +330,7 @@ theorem ack_feeds {packet : image.PacketDescriptor} {header : image.TcpAckHeader
     (credits : Credits (Brings content) input a packet header i gs note first timer)
     (counts : PairStep input.privateState.rest.net packet (lastAck note header)
       ⟨gs, input.privateState.rest.state.stages, input.privateState.rest.state.next_payload_seq, i.index, noCauses, portIn input⟩ b)
-    (starts : Ensues input.privateState.rest.net a.target a.key.time_ns input.privateState.rest.state.roce_selective
+    (starts : Ensues input.privateState.rest.net a.target a.key.time_ns
       { boardAfter input first i b.causes with stages := b.stages, index := b.index } ms c) (last : lastAck note header ≠ none) :
     Feeds net a.target a.key.time_ns input.privateState.rest.state.roce_selective (·.local) packet.flow .completed (tablesOf (boardAfter input first i)) ms
       (tablesOf c) := by
@@ -348,7 +348,7 @@ theorem ack_feeds {packet : image.PacketDescriptor} {header : image.TcpAckHeader
       ∃ g2, first.rest.state.generators.val = input.privateState.rest.state.generators.val.set position.val g2 ∧ fixedOf g2 = fixedOf g ∧
         Counted input.privateState.rest.state.roce_selective g2 := by
     have reads : ∀ {packet header flow i position g g' note l},
-        Hears (Brings content) input.privateState.rest a packet header flow i position g g' note l →
+        TcpHears (Brings content) input.privateState.rest a packet header flow i position g g' note l →
         Counted input.privateState.rest.state.roce_selective g' ∧ fixedOf g' = fixedOf g := by
       intro packet header flow i position g g' note l H
       have ⟨s, kind⟩ : ∃ s, g.kind = .Tcp s := by

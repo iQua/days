@@ -87,9 +87,9 @@ private theorem start_kind {timer : scalar.stage.Timer} {node : event.NodeId} {f
       rfl
 
 /-- **The packet of a start names the role of its stage.** -/
-theorem opened_role {net : image.SimulationImage} {node : event.NodeId} {flow : event.FlowId} {now : U64} {sel}
+theorem opened_role {net : image.SimulationImage} {node : event.NodeId} {flow : event.FlowId} {now : U64}
     {g : image.FlowGeneratorState} {stage : image.CollectiveStage} {seq : U64} {m : Begun}
-    (run : opened net node flow now sel g (some stage) seq = some m) {p : image.PacketDescriptor} (made : m.packet = some p) :
+    (run : opened net node flow now g (some stage) seq = some m) {p : image.PacketDescriptor} (made : m.packet = some p) :
     StartedBy p.kind stage.role := by
   unfold opened at run
   simp only [Option.bind_eq_bind] at run
@@ -113,14 +113,13 @@ theorem opened_role {net : image.SimulationImage} {node : event.NodeId} {flow : 
     · cases run
   · obtain ⟨⟨o, g1⟩, _, run⟩ := Option.bind_eq_some_iff.mp run
     split at run
-    · obtain ⟨g3, _, rfl⟩ := Option.map_eq_some_iff.mp run
-      simp [Begun.packet] at made
+    · cases run; simp [Begun.packet] at made
     · cases run
   · cases run
 
 /-- One release, for the packet that it makes. -/
-theorem Opens.begets {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {m : Begun}
-    (one : Opens net node now sel b c m) (sound : Sound b) {p : image.PacketDescriptor} (made : m.packet = some p) :
+theorem Opens.begets {net : image.SimulationImage} {node : event.NodeId} {now : U64} {b c : Board} {m : Begun}
+    (one : Opens net node now b c m) (sound : Sound b) {p : image.PacketDescriptor} (made : m.packet = some p) :
     Begets b.senders.val b.stages.val p.kind p.flow := by
   obtain ⟨position, place, stage, waiting, g, cause, ready, at', wait, refresh, take, first, at2, stages, start, senders, next⟩ := one
   obtain ⟨own, keyed⟩ := cause_taken sound.keyed take
@@ -140,7 +139,7 @@ theorem Opens.begets {net : image.SimulationImage} {node : event.NodeId} {now : 
   | plain start _ =>
   have role : StartedBy p.kind stage.role := opened_role start made
   have named : p.flow = cause.flow := by
-    obtain ⟨_, _, _, one⟩ := opened_kept start
+    obtain ⟨_, _, _, one⟩ := opened_kept (sel := none) start
     cases one with
     | nothing child _ => simp [Begun.packet, child] at made
     | window _ window => rw [show m.packet = none by rw [window]; rfl] at made; cases made
@@ -154,7 +153,7 @@ theorem Opens.begets {net : image.SimulationImage} {node : event.NodeId} {now : 
 
 /-- **All releases of one event**, for the packets that they make. -/
 theorem Openings.begets {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {ms : List Begun}
-    (all : Openings net node now sel b ms c) (sound : Sound b) (low : node.val < net.nodes.val.length)
+    (all : Openings net node now b ms c) (sound : Sound b) (low : node.val < net.nodes.val.length)
     (counted : ∀ g ∈ b.senders.val, Counted sel g) (unreleased : Unreleased b.senders.val b.stages.val) :
     ∀ p ∈ ms.filterMap Begun.packet, Begets b.senders.val b.stages.val p.kind p.flow := by
   induction all with

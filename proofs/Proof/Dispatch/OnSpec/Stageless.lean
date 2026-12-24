@@ -41,13 +41,13 @@ theorem unstaged_step {ended : Option (U64 × U64 × U64)} (alone : ended = none
   | none => exact step
   | some t => exact unstaged_ends (alone.resolve_left (by simp)) step
 
-theorem unstaged_ensues (none' : b.causes = noCauses) (starts : Ensues net node now sel b ms c) : ms = [] ∧ c = b := by
+theorem unstaged_ensues (none' : b.causes = noCauses) (starts : Ensues net node now b ms c) : ms = [] ∧ c = b := by
   rcases starts with ⟨_, rfl, rfl⟩ | ⟨some', _⟩
   · exact ⟨rfl, rfl⟩
   · exact absurd (by rw [none']; rfl) some'
 
 theorem unstaged_follows {ended : Option (U64 × U64 × U64)} (alone : ¬Staged b.stages.val) (none' : b.causes = noCauses)
-    (follows : PairFollows net node now sel ended ack b ms c) : ms = [] ∧ c = b := by
+    (follows : PairFollows net node now ended ack b ms c) : ms = [] ∧ c = b := by
   cases ended with
   | none => exact follows
   | some t =>
@@ -106,7 +106,7 @@ theorem unstaged_counts {gens gens' : stage_index.ProbedTable image.FlowGenerato
 
 /-- Data that arrives at a host without stages changes only the index of the stages, which counts the look-up. -/
 theorem unstaged_arrived {flow : event.FlowId} {progress : scalar.InboundProgress} (alone : ¬Staged b.stages.val)
-    (none' : b.causes = noCauses) (arrived : Arrived net node now sel flow progress b ms c) :
+    (none' : b.causes = noCauses) (arrived : Arrived net node now flow progress b ms c) :
     ms = [] ∧ ∃ index, c = { b with index := index } := by
   obtain ⟨stages, index, causes, run, starts⟩ := arrived
   obtain ⟨rfl, rfl⟩ := unstaged_counts (by exact alone) run

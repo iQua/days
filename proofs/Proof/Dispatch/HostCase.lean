@@ -2,7 +2,9 @@ import Proof.Dispatch.HostAnswer
 import Proof.Dispatch.HostArm
 import Proof.Dispatch.HostLogs
 import Proof.Dispatch.PacketEnd
-import Proof.Dispatch.RoceFeedback
+import Proof.Dispatch.HostTimeout
+import Proof.Dispatch.Inbound
+import Proof.Dispatch.HostRecords
 import Proof.Dispatch.Line
 import Proof.Dispatch.Split
 
@@ -272,7 +274,8 @@ theorem at_host {P} {x : Rust} (each : Each P x) {slot : Nat} {s : image.HostSta
     (host : (states x.hosts)[slot]? = some s) : P s.generators.val
       ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow, receiversOf s, s.stages.val,
         (indices x.hosts)[slot]?.map fun i => i.index.stage_views,
-        (indices x.hosts)[slot]?.map fun i => i.index.receivers_by_flow, s.next_payload_seq.val⟩ :=
+        (indices x.hosts)[slot]?.map fun i => i.index.receivers_by_flow, s.next_payload_seq.val,
+        waitingOf s.pfc, turnsOf s.generators.val.length s.pfc⟩ :=
   each.at' (slot := slot) (by unfold senders; rw [List.getElem?_map, host]; rfl)
     (by unfold others; rw [List.getElem?_mapIdx, host]; rfl)
 
@@ -349,13 +352,14 @@ theorem renewed_one {sentBits : SentBits} {indices indices' : List stage_index.H
     (counted : Counted s.roce_selective g → Counted s.roce_selective g')
     (receivers : receiversOf s' = receiversOf s)
     (keeps : ∀ t, g.kind = .Tcp t → TcpKept net.nodes.val.length s.next_payload_seq.val s'.next_payload_seq.val g g')
+    (card : Carded (row sentBits indices ledger net slot s).rest (row sentBits indices' ledger' net' slot s').rest)
     (stages : Progress s.stages.val s'.stages.val := by rfl) (finds : tableAt indices' slot = tableAt indices slot := by rfl)
     (indexed : Agreeing (row sentBits indices ledger net slot s).rest (row sentBits indices' ledger' net' slot s').rest := by exact .still rfl rfl) :
     Renewed (row sentBits indices ledger net slot s).rest (row sentBits indices' ledger' net' slot s').rest := by
   have list : s'.generators.val = s.generators.val.set position.val g' := by rw [write]; simp
   obtain ⟨inside, here⟩ := List.getElem?_eq_some_iff.mp at'
   refine .sends (fun i g0 old done => ?_) (fun all g0 mem => ?_) ?_ (congrArg recorded sel) finds receivers
-    (fun i g0 g1 old now tcp => ?_) stages indexed
+    (fun i g0 g1 old now tcp => ?_) card stages indexed
   · change s.generators.val[i]? = some g0 at old
     change ∃ g1 : image.FlowGeneratorState, s'.generators.val[i]? = some g1 ∧ _
     rw [list]
@@ -388,6 +392,18 @@ theorem renewed_one {sentBits : SentBits} {indices indices' : List stage_index.H
     · rw [List.getElem?_set_ne eq] at now
       obtain rfl := Option.some.inj (old.symm.trans now)
       exact .same
+
+/-- A call that rewrites one sender leaves the card alone if the sender has the same place there. -/
+theorem carded_one {sentBits : SentBits} {indices indices' : List stage_index.HostStageSlot} {ledger ledger' : Ledger}
+    {net net' : image.SimulationImage} {slot : Nat} {s s' : image.HostState} {position : Usize}
+    {g g' : image.FlowGeneratorState} (at' : s.generators.val[position.val]? = some g)
+    (write : s'.generators = s.generators.set position g') (same : standing g' = standing g)
+    (port : waitingOf s'.pfc = waitingOf s.pfc ∧ ∀ n, turnsOf n s'.pfc = turnsOf n s.pfc := by exact ⟨rfl, fun _ => rfl⟩) :
+    Carded (row sentBits indices ledger net slot s).rest (row sentBits indices' ledger' net' slot s').rest :=
+  .still (by change s'.generators.val.map standing = s.generators.val.map standing
+             rw [write, alloc.vec.Vec.set_val_eq]; exact set_view at' standing same)
+    ((waiting_unrecorded _).trans (port.1.trans (waiting_unrecorded _).symm))
+    fun n round => (turns_unrecorded n _).trans ((port.2 n).trans ((turns_unrecorded n _).symm.trans round))
 
 /-- What a call keeps that writes no sender, of the selective records: the senders, and the
     flow and the ACK size of each receiver. -/
@@ -441,12 +457,16 @@ structure Reception (net : image.SimulationImage) (s s' : image.HostState) : Pro
     ∀ r ∈ (receiversOf s').roce, Edged net r.flow r.expected_psn.val
   replies : (receiversOf s').fixed = (receiversOf s).fixed
   stages : Progress s.stages.val s'.stages.val := by rfl
+  /-- The card has the same senders. -/
+  card : waitingOf s'.pfc = waitingOf s.pfc ∧ ∀ n, turnsOf n s'.pfc = turnsOf n s.pfc := by exact ⟨rfl, fun _ => rfl⟩
 
 /-- A call that writes no receiver either. -/
 theorem Reception.same {net : image.SimulationImage} {s s' : image.HostState} (senders : s'.generators = s.generators)
     (selective : s'.roce_selective = s.roce_selective) (receivers : receiversOf s' = receiversOf s)
-    (stages : Progress s.stages.val s'.stages.val := by rfl) : Reception net s s' :=
-  ⟨senders, congrArg senderSide selective, by rw [receivers]; exact id, by rw [receivers], stages⟩
+    (stages : Progress s.stages.val s'.stages.val := by rfl)
+    (card : waitingOf s'.pfc = waitingOf s.pfc ∧ ∀ n, turnsOf n s'.pfc = turnsOf n s.pfc := by exact ⟨rfl, fun _ => rfl⟩) :
+    Reception net s s' :=
+  ⟨senders, congrArg senderSide selective, by rw [receivers]; exact id, by rw [receivers], stages, card⟩
 
 theorem Reception.renewed {sentBits : SentBits} {indices indices' : List stage_index.HostStageSlot} {ledger ledger' : Ledger}
     {net net' : image.SimulationImage} {slot : Nat} {s s' : image.HostState} (own : Reception net s s')
@@ -458,6 +478,9 @@ theorem Reception.renewed {sentBits : SentBits} {indices indices' : List stage_i
     change ∀ g ∈ s'.generators.val, Counted s'.roce_selective g
     rw [own.senders]
     exact fun g mem => (all g mem).heard own.selective
+  attended := .still (congrArg (·.val.map standing) own.senders)
+    ((waiting_unrecorded _).trans (own.card.1.trans (waiting_unrecorded _).symm))
+    fun n round => (turns_unrecorded n _).trans ((own.card.2 n).trans ((turns_unrecorded n _).symm.trans round))
   fixed := congrArg (·.val.map fixedOf) own.senders
   records := congrArg Prod.snd own.selective
   planned := own.stages.planned

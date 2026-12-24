@@ -1,5 +1,4 @@
 import Proof.Dispatch.StageProgress
-import Proof.Dispatch.CreditLaws
 
 /-! # The causes of a release
 
@@ -15,6 +14,36 @@ open Model Completion SwitchArm Sizes
 
 attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+
+private theorem insert_perm {T : Type} {cmp : T → T → Result Ordering} {x : T} : ∀ {l r : List T},
+    Sorted.insert cmp x l = ok r → r.Perm (x :: l)
+  | [], r, run => by cases same run; exact .refl _
+  | y :: rest, r, run => by
+    unfold Sorted.insert at run
+    obtain ⟨order, _, run⟩ := bound run
+    split at run
+    · cases same run; exact .refl _
+    · obtain ⟨tail, insert, run⟩ := bound run
+      cases same run
+      exact ((insert_perm insert).cons y).trans (.swap x y rest)
+
+private theorem of_perm {T : Type} {cmp : T → T → Result Ordering} : ∀ {l done r : List T},
+    Sorted.of cmp done l = ok r → r.Perm (done ++ l)
+  | [], done, r, run => by cases same run; simp
+  | x :: rest, done, r, run => by
+    unfold Sorted.of at run
+    obtain ⟨next, insert, run⟩ := bound run
+    exact (of_perm run).trans (((insert_perm insert).append_right rest).trans List.perm_middle.symm)
+
+/-- Sorting keeps the elements. -/
+private theorem sorted_perm {T : Type} {ord : core.cmp.Ord T} {s r : Slice T}
+    (run : core.slice.Slice.sort_unstable ord s = ok r) : r.val.Perm s.val := by
+  unfold core.slice.Slice.sort_unstable at run
+  obtain ⟨l, sort, run⟩ := bound run
+  unfold sliceOf at run
+  split at run
+  · cases same run; simpa using of_perm sort
+  · simp at run
 
 /-- The search takes the first cause under `flow` and leaves the others. -/
 private theorem take_loop {flow : event.FlowId} {causes after : Slice (Option scalar.PendingCollectiveProgress)}

@@ -6,7 +6,7 @@ namespace SpProof
 
 open Aeneas Aeneas.Std Result RustTime.event RustTime.image RustTime.scalar
 open LeanGuard.Days.Semantics
-open PfcControl PfcControl.Switch PfcControl.SwitchRole PfcControl.HostRole
+open PfcControl PfcControl.Switch PfcControl.SwitchRole PfcControl.PortQueue
 
 variable {K Q C P F I T : Type} {ops : pfc.host.Queue Q}
   {ctrl : pfc.reception.Controllers C} {sets : Reception.Sets C}

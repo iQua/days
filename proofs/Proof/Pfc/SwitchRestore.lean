@@ -8,7 +8,7 @@ all eight classes open. This is preserved even by repeated RESUMEs. -/
 namespace PfcControl.Switch
 
 open Aeneas Aeneas.Std Result RustTime.event RustTime.image RustTime.scalar
-open SwitchRole HostRole
+open SwitchRole PortQueue
 open LeanGuard.Days.Semantics
 
 structure Active (fifo present : Bool) (m : Pfc.PauseMask) : Prop where

@@ -1,5 +1,5 @@
 import Proof.Dispatch.OnSpec
-import Proof.Dispatch.Port
+import Proof.Dispatch.Determinism
 
 /-! # Steps that no row accepts
 
@@ -17,7 +17,7 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {a : Raw} {mark : Bool} 
 /-! ## The rows of an event -/
 
 private theorem wire_same {a b : Raw} {m n : Bool} (eq : wire a m = wire b n) : a = b ∧ m = n :=
-  ⟨Tcp.wire_injective (congrArg (fun e : DaysExecutor.Event => { e with ecnMarked := false }) eq), congrArg DaysExecutor.Event.ecnMarked eq⟩
+  wire_injective eq
 
 /-- The parts of a step. -/
 theorem same_step {k : NodeKind} {id' slot' : Nat} {a' : Raw} {mark' : Bool} {input input' : RoleState Rows k} {res res' : TransitionResult Rows k}

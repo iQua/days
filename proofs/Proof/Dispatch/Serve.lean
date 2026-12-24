@@ -147,7 +147,7 @@ structure Leaves {k : NodeKind} (image : SimulationImage (family R)) (port : Por
   packet : ∃ stamp packet, p.waiting[i]? = some (some (stamp, packet)) ∧
     s.bytes = packet.size_bytes ∧ port.path k p.rest packet = some (s.link, s.target)
   marked : marks.contains s.payload.val = s.marked
-  sent : ∃ before last out, Batch a seq Plain.blank c.toList s.seq before ∧ Sent s before d arr next last out
+  sent : ∃ before last out, Batch a seq noChildren c.toList s.seq before ∧ Sent s before d arr next last out
   routed : Routed image s
   handed : port.hands k p.rest p.waiting i s := by trivial
 
@@ -391,11 +391,11 @@ theorem Serves.returned (call : Serves image port h n a mark input seq rows req 
     rw [role_round_trip, branch, ready]; rfl
   split at call
   · obtain ⟨rfl, rfl⟩ := call
-    exact ⟨Plain.blank, seq, Plain.blank, owner, resolved, keep, rfl, .nil .., rfl, trivial⟩
+    exact ⟨noChildren, seq, noChildren, owner, resolved, keep, rfl, .nil .., rfl, trivial⟩
   · obtain ⟨s, d, arr, next, one, _, rfl, rfl⟩ := call
     obtain ⟨before, last, out, prior, sent⟩ := one.sent
     obtain rfl := one.parent
-    exact ⟨Plain.blank, last, out, owner, resolved, keep, rfl, batch_append prior (pair_batch sent), rfl, trivial⟩
+    exact ⟨noChildren, last, out, owner, resolved, keep, rfl, batch_append prior (pair_batch sent), rfl, trivial⟩
 
 theorem Serves.laws (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image) :
     Laws image (Serves image port) := by
@@ -473,7 +473,7 @@ theorem Serves.shape (call : Serves image port h n a mark (s.localState n) seq r
           r.nextState.committedService = [v.payload.val] ∧
           r.children = c.toList.map Recorded.wire ++ (servicePair v d arr next).map Recorded.wire ∧
           c = framed port s n a seq ∧ (∀ x ∈ c, SentFirst image n a (s.localState n).marked x) ∧
-          (∃ before last out, Batch a seq Plain.blank c.toList v.seq before ∧
+          (∃ before last out, Batch a seq noChildren c.toList v.seq before ∧
             Sent v before d arr next last out)) := by
   obtain ⟨p, q, marks, _, _, ready, _, _, _, same, unique, _, _, call⟩ := call
   refine ⟨ready, by rw [same], by rw [same]; exact unique, ?_⟩

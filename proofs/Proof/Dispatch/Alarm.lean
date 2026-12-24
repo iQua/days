@@ -1,13 +1,12 @@
 import Proof.Dispatch.Serve
 
-/-! # A retransmission timeout that sends timers only
+/-! # A timer of a sender
 
-A queue pair's timeout moves no packet. It rewrites its own sender, sends a
-pacing tick if the pacer restarts, and arms the next timeout. A stale timeout
-does nothing. `Alarms` states both for any protocol: `step` says what becomes
-of the private rest of the LP and which timers go out. The protocol half of
-the arm and everything that it owes the shared invariants are proved here, once
-for Go-back-N, selective repeat, HPCC and Swift. -/
+The timers of a queue pair, its pacing tick and its retransmission timeout, move no packet. Each rewrites its own
+sender and sends the next timers of this sender. Then the host may send itself one ready event, the token for the card.
+A stale timeout does nothing. `Alarms` states this for any protocol: `step` says what becomes of the private rest of the
+LP, which timers go out, and which packet the token names. The protocol half of the arm and everything that it owes the
+shared invariants are proved here, once for Go-back-N, selective repeat, HPCC and Swift. -/
 
 namespace DispatchProof.Alarm
 
@@ -26,55 +25,68 @@ def sends (a : Raw) (seq : Nat) (ops : List (event.EventKind × U64)) : List Eve
     ⟨⟨op.2.val, eventPhase (kind op.1), a.target.val, seq + i⟩, a.target.val, kind op.1,
       a.payload.val, false⟩
 
-/-- `step rest a rest' ops`: at the timeout `a`, the rest of the LP becomes
-    `rest'`, and the timers `ops` go out. -/
-abbrev Step (R : NodeKind → Type) := ∀ k, R k → Raw → R k → List (event.EventKind × U64) → Prop
+/-- The token that the host sends itself, if there is one. It is due at once and names a packet. -/
+def ready (a : Raw) (seq : Nat) (token : Option Nat) : List Event :=
+  token.toList.map fun p => ⟨⟨a.key.time_ns.val, eventPhase .txReady, a.target.val, seq⟩, a.target.val, .txReady, p, false⟩
 
-/-- The LP after the timeout. No packet moves. -/
-def rung {n : NodeDescriptor} (a : Raw) (seq : Nat) (input : RoleState (family R) n.kind)
-    (rest : R n.kind) (ops : List (event.EventKind × U64)) :
+/-- `step input a rest ops token`: at the timer `a`, the rest of the LP becomes `rest`, the timers `ops` go out, and the
+    host sends itself a token that names the packet `token`, if any. -/
+abbrev Step (R : NodeKind → Type) :=
+  ∀ k, RoleState (family R) k → Raw → R k → List (event.EventKind × U64) → Option Nat → Prop
+
+/-- The LP after the timer. No packet moves. -/
+def rung (image : SimulationImage (family R)) {n : NodeDescriptor} (a : Raw) (seq : Nat) (input : RoleState (family R) n.kind)
+    (rest : R n.kind) (ops : List (event.EventKind × U64)) (token : Option Nat) :
     TransitionResult (family R) n.kind where
   nextState := { input with privateState :=
-    { input.privateState with rest := rest, cursor := seq + ops.length } }
-  children := sends a seq ops
+    { input.privateState with rest := rest, wake := input.privateState.wake || token.isSome
+                              cursor := seq + ops.length + token.toList.length } }
+  children := sends a seq ops ++ ready a (seq + ops.length) token
   packetReferenceIncrements := []
-  packetReferenceConsumptions := []
+  packetReferenceConsumptions := eventPacketReferences image (wire a false)
   summaryDelta := RunSummary.zero
   observedPackets := []
   arrivals := []
   departures := []
   decisions := []
 
-/-- **The body of a queue pair's retransmission timeout.** -/
+/-- **The body of a queue pair's timer.** -/
 def Alarms (image : SimulationImage (family R)) (step : Step R) : Body (family R) :=
   fun h n a mark input seq rows req r =>
-    n ∈ image.nodes ∧ n.id = a.target.val ∧ a.kind = .RetransmissionTimeout ∧
-      handler h = (n.kind, .retransmissionTimeout) ∧ n.kind = .host ∧ mark = false ∧ req = none ∧
+    n ∈ image.nodes ∧ n.id = a.target.val ∧ (a.kind = .PacingTimer ∨ a.kind = .RetransmissionTimeout) ∧
+      handler h = (n.kind, kind a.kind) ∧ n.kind = .host ∧ mark = false ∧ req = none ∧
       LocalMarksValid image input ∧ input.wireCopies.Nodup ∧
-      ∃ rest ops last out, step n.kind input.privateState.rest a rest ops ∧
+      ∃ rest ops token last out, step n.kind input a rest ops token ∧
         (∀ op ∈ ops, op.1 = .PacingTimer ∨ op.1 = .RetransmissionTimeout) ∧
-        Batch a seq Plain.blank rows last out ∧ rows.map Recorded.wire = sends a seq.val ops ∧
-        (∀ row ∈ rows, row.marked = false) ∧ r = rung a seq.val input rest ops
+        Batch a seq noChildren rows last out ∧
+        rows.map Recorded.wire = sends a seq.val ops ++ ready a (seq.val + ops.length) token ∧
+        (∀ row ∈ rows, row.marked = false) ∧ r = rung image a seq.val input rest ops token
 
 variable {image : SimulationImage (family R)} {step : Step R} {h : model.TransitionHandler}
   {n : NodeDescriptor} {a : Raw} {mark : Bool} {seq : U64} {rows : List Recorded}
   {req : Option scalar.SupersededTimer} {r : TransitionResult (family R) n.kind}
   {input : RoleState (family R) n.kind}
 
-/-- A child is a timer of this LP. -/
-theorem child_of {ops : List (event.EventKind × U64)} {seq : Nat}
+/-- A child is a timer that names the packet of this one, or the token, which is due at once. -/
+theorem child_of {ops : List (event.EventKind × U64)} {seq next : Nat} {token : Option Nat}
     (kinds : ∀ op ∈ ops, op.1 = .PacingTimer ∨ op.1 = .RetransmissionTimeout) :
-    ∀ c ∈ sends a seq ops, (c.kind = .pacingTimer ∨ c.kind = .retransmissionTimeout) ∧
+    ∀ c ∈ sends a seq ops ++ ready a next token,
+      ((c.kind = .pacingTimer ∨ c.kind = .retransmissionTimeout) ∧ c.payload = a.payload.val ∨
+        c.kind = .txReady ∧ c.key.timeNs = a.key.time_ns.val) ∧
       c.target = a.target.val ∧ c.ecnMarked = false ∧ c.key.phase = eventPhase c.kind := by
   intro c mem
-  obtain ⟨i, fits, rfl⟩ := List.mem_mapIdx.mp mem
-  refine ⟨?_, rfl, rfl, rfl⟩
-  rcases kinds _ (List.getElem_mem fits) with eq | eq <;> simp [eq, kind]
+  rcases List.mem_append.mp mem with mem | mem
+  · obtain ⟨i, fits, rfl⟩ := List.mem_mapIdx.mp mem
+    refine ⟨.inl ⟨?_, rfl⟩, rfl, rfl, rfl⟩
+    rcases kinds _ (List.getElem_mem fits) with eq | eq <;> simp [eq, kind]
+  · obtain ⟨p, _, rfl⟩ := List.mem_map.mp mem
+    exact ⟨.inr ⟨rfl, rfl⟩, rfl, rfl, rfl⟩
 
 theorem Alarms.children (call : Alarms image step h n a mark input seq rows req r) :
-    ∀ c ∈ r.children, (c.kind = .pacingTimer ∨ c.kind = .retransmissionTimeout) ∧
+    ∀ c ∈ r.children, ((c.kind = .pacingTimer ∨ c.kind = .retransmissionTimeout) ∧ c.payload = a.payload.val ∨
+        c.kind = .txReady ∧ c.key.timeNs = a.key.time_ns.val) ∧
       c.target = n.id ∧ c.ecnMarked = false ∧ c.key.phase = eventPhase c.kind := by
-  obtain ⟨_, owner, _, _, _, _, _, _, _, rest, ops, _, _, _, kinds, _, _, _, rfl⟩ := call
+  obtain ⟨_, owner, _, _, _, _, _, _, _, rest, ops, token, _, _, _, kinds, _, _, _, rfl⟩ := call
   rw [owner]
   exact child_of kinds
 
@@ -82,22 +94,22 @@ theorem Alarms.children (call : Alarms image step h n a mark input seq rows req 
 theorem Alarms.packetless (call : Alarms image step h n a mark input seq rows req r) :
     ∀ c ∈ r.children, ¬Arrives c ∧ c.kind ≠ .txComplete := by
   intro c mem
-  rcases (call.children c mem).1 with eq | eq <;> simp [Arrives, eq]
+  rcases (call.children c mem).1 with ⟨eq | eq, _⟩ | ⟨eq, _⟩ <;> simp [Arrives, eq]
 
 /-- The packets of the LP and their marks stay. -/
 theorem Alarms.still (call : Alarms image step h n a mark input seq rows req r) :
     r.nextState.serviceQueue = input.serviceQueue ∧
       r.nextState.committedService = input.committedService ∧
       r.nextState.marked = input.marked ∧ r.nextState.wireCopies = input.wireCopies := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, rest, ops, _, _, _, _, _, _, _, rfl⟩ := call
+  obtain ⟨_, _, _, _, _, _, _, _, _, rest, ops, token, _, _, _, _, _, _, _, rfl⟩ := call
   exact ⟨rfl, rfl, rfl, rfl⟩
 
-/-- Every timer follows the timeout in the event order. -/
+/-- Every child follows the timer in the event order. -/
 theorem Alarms.later (call : Alarms image step h n a mark input seq rows req r) :
     ∀ c ∈ r.children, a.key.time_ns.val ≤ c.key.timeNs := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, rest, ops, _, _, _, _, batch, wires, _, rfl⟩ := call
+  obtain ⟨_, _, _, _, _, _, _, _, _, rest, ops, token, _, _, _, _, batch, wires, _, rfl⟩ := call
   intro c mem
-  replace mem : c ∈ sends a seq.val ops := mem
+  replace mem : c ∈ sends a seq.val ops ++ ready a (seq.val + ops.length) token := mem
   rw [← wires] at mem
   obtain ⟨row, inside, rfl⟩ := List.mem_map.mp mem
   have keys : ∀ (rows : List Recorded) (start : Nat), Keys a start rows →
@@ -119,39 +131,40 @@ theorem Alarms.advances :
     ∀ {h n a mark input seq rows req r}, Alarms image step h n a mark input seq rows req r →
       origin r.nextState = seq.val + rows.length := by
   rintro h n a mark input seq rows req r
-    ⟨_, _, _, _, _, _, _, _, _, rest, ops, _, _, _, _, _, wires, _, rfl⟩
+    ⟨_, _, _, _, _, _, _, _, _, rest, ops, token, _, _, _, _, _, wires, _, rfl⟩
   have count := congrArg List.length wires
-  simp only [List.length_map, sends, List.length_mapIdx] at count
-  simp only [origin, rung, count]
+  simp only [List.length_map, sends, ready, List.length_append, List.length_mapIdx] at count
+  simp only [origin, rung, count, Nat.add_assoc]
 
 /-- The result is a function of the arm's inputs, if the step is. -/
 theorem Alarms.determinate
-    (once : ∀ {k rest a rest1 rest2 ops1 ops2}, step k rest a rest1 ops1 →
-      step k rest a rest2 ops2 → rest1 = rest2 ∧ ops1 = ops2) :
+    (once : ∀ {k input a rest1 rest2 ops1 ops2 token1 token2}, step k input a rest1 ops1 token1 →
+      step k input a rest2 ops2 token2 → rest1 = rest2 ∧ ops1 = ops2 ∧ token1 = token2) :
     Determinate (Alarms image step) := by
   rintro h n a mark input seq rows rows' req req' r r'
-    ⟨_, _, _, _, _, _, _, _, _, rest, ops, _, _, one, _, _, _, _, rfl⟩
-    ⟨_, _, _, _, _, _, _, _, _, rest', ops', _, _, two, _, _, _, _, rfl⟩
-  obtain ⟨rfl, rfl⟩ := once one two
+    ⟨_, _, _, _, _, _, _, _, _, rest, ops, token, _, _, one, _, _, _, _, rfl⟩
+    ⟨_, _, _, _, _, _, _, _, _, rest', ops', token', _, _, two, _, _, _, _, rfl⟩
+  obtain ⟨rfl, rfl, rfl⟩ := once one two
   rfl
 
 theorem Alarms.returned (call : Alarms image step h n a mark input seq rows req r) :
     ∃ blank last out, Returned (Alarms image step) n a mark input r
       ⟨h, seq, blank, rows, last, out, req⟩ := by
   have keep := call
-  obtain ⟨_, owner, ready, branch, _, _, rfl, _, _, rest, ops, last, out, _, _, batch, wires, _,
+  obtain ⟨_, owner, _, branch, _, _, rfl, _, _, rest, ops, token, last, out, _, _, batch, wires, _,
     rfl⟩ := call
   have resolved : model.resolve_transition (rustRole n.kind) a.kind = Result.ok (some h) := by
     refine (handler_iff ..).mpr ?_
-    rw [role_round_trip, branch, ready]; rfl
-  exact ⟨Plain.blank, last, out, owner, resolved, keep, rfl, batch, wires.symm, trivial⟩
+    rw [role_round_trip, branch]
+  exact ⟨noChildren, last, out, owner, resolved, keep, rfl, batch, wires.symm, trivial⟩
 
 theorem Alarms.effects (call : Alarms image step h n a mark input seq rows req r)
     (machine : MachineState (family R)) : Effects image machine ⟨n, wire a mark, input, r⟩ := by
   have children := call.children
   have packetless := call.packetless
-  obtain ⟨_, owner, ready, _, _, rfl, rfl, marks, unique, rest, ops, _, _, _, _, _, _, _, rfl⟩ := call
-  have parent : (wire a false).kind = .retransmissionTimeout := congrArg kind ready
+  obtain ⟨_, owner, due, _, _, rfl, rfl, marks, unique, rest, ops, token, _, _, _, _, _, _, _, rfl⟩ := call
+  have parent : (wire a false).kind = .pacingTimer ∨ (wire a false).kind = .retransmissionTimeout :=
+    due.imp (congrArg kind) (congrArg kind)
   have same : ∀ xs : List OwnedPacketReference, listBagDifference xs xs = [] := by
     intro xs
     apply List.eq_nil_iff_forall_not_mem.mpr
@@ -160,12 +173,11 @@ theorem Alarms.effects (call : Alarms image step h n a mark input seq rows req r
     rw [count_listBagDifference] at this
     omega
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-  · simp only [eventPacketReferences, parent, ite_true, List.nil_append]
-    change List.Perm [] (listBagDifference _ _)
-    rw [show ownedRoleStateReferences image n (rung a seq.val input rest ops).nextState =
-      ownedRoleStateReferences image n input from rfl, same]
+  · change (eventPacketReferences image (wire a false)).Perm (_ ++ listBagDifference _ _)
+    rw [show ownedRoleStateReferences image n (rung image a seq.val input rest ops token).nextState =
+      ownedRoleStateReferences image n input from rfl, same, List.append_nil]
   · change List.Perm [] (listBagDifference _ _)
-    rw [show ownedRoleStateReferences image n (rung a seq.val input rest ops).nextState =
+    rw [show ownedRoleStateReferences image n (rung image a seq.val input rest ops token).nextState =
       ownedRoleStateReferences image n input from rfl, same]
   · change (ownedRoleStateReferences image n input).Nodup
     have parts := List.nodup_append.mp unique
@@ -176,9 +188,9 @@ theorem Alarms.effects (call : Alarms image step h n a mark input seq rows req r
       obtain ⟨p, _, rfl⟩ := List.mem_map.mp left
       obtain ⟨q, _, rfl⟩ := List.mem_map.mp right
       cases congrArg OwnedPacketReference.owner eq
-  · simp [TimerUpdateValid, FeedbackTimerEffect, parent, rung, cancelledTimer]
+  · rcases parent with k | k <;> simp [TimerUpdateValid, FeedbackTimerEffect, k, rung, cancelledTimer]
   · refine ⟨by intro h; contradiction,
-      fun done => absurd (parent.symm.trans done) (by decide), marks, marks, ?_, ?_, ?_,
+      fun done => (by rcases parent with k | k <;> exact absurd (k.symm.trans done) (by decide)), marks, marks, ?_, ?_, ?_,
       by simp [rung]⟩
     · intro p _ h; simpa [rung, incomingMark, wire] using h
     · intro p mem
@@ -187,7 +199,7 @@ theorem Alarms.effects (call : Alarms image step h n a mark input seq rows req r
     · intro c mem
       obtain ⟨timer, _, unmarked, _⟩ := children c mem
       rw [unmarked]
-      rcases timer with eq | eq <;> simp [emittedMark, eq]
+      rcases timer with ⟨eq | eq, _⟩ | ⟨eq, _⟩ <;> simp [emittedMark, eq]
   · intro c mem other
     exact absurd (children c mem).2.1 other
 
@@ -199,19 +211,26 @@ theorem Alarms.laws (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFo
     rw [returned.called.2.2.2.2.1]
     trivial
   · rintro n e input r ⟨a, mark, ⟨h, seq, buf, rows, last, out, req⟩, rfl, returned⟩
-    obtain ⟨_, _, _, _, _, _, _, _, _, rest, ops, _, _, _, _, _, _, _, eq⟩ := returned.called
+    obtain ⟨_, _, _, _, _, _, _, _, _, rest, ops, token, _, _, _, _, _, _, _, eq⟩ := returned.called
     subst eq
-    simp [rung]
+    refine ⟨fun r mem => (nomatch mem), fun r mem => ?_, fun r mem => (nomatch mem)⟩
+    replace mem : r ∈ eventPacketReferences image (wire a mark) := by
+      rw [show mark = false by assumption]; exact mem
+    unfold eventPacketReferences at mem
+    split at mem
+    · cases mem
+    · rw [List.mem_singleton.mp mem]
+      exact (congrArg image.packetIdentity (oracle _).1).symm
 
-/-- **The protocol half of `Arm`** for a queue pair's timeout. -/
+/-- **The protocol half of `Arm`** for a queue pair's timer. -/
 theorem Alarms.protocol (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image) :
     Protocol image (Alarms image step) where
   laws := Alarms.laws ids oracle
   emit := Alarms.returned
   timers tr := by
     obtain ⟨a, mark, b, rfl, ret⟩ := tr
-    obtain ⟨_, _, ready, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, eq⟩ := ret.called
-    exact (no_timer _ _ _ (by simp [wire, ready, kind]) (by rw [eq]; rfl) []).1
+    obtain ⟨_, _, due, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, eq⟩ := ret.called
+    exact (no_timer _ _ _ (by rcases due with k | k <;> simp [wire, k, kind]) (by rw [eq]; rfl) []).1
   effects tr s _ _ _ _ := by
     obtain ⟨a, mark, b, rfl, ret⟩ := tr
     exact Alarms.effects ret.called s
@@ -241,7 +260,7 @@ theorem Alarms.keeps (call : Alarms image step h n a mark (s.localState n) seq r
   · exact absurd done (packetless c mem).2
   · exact absurd came (packetless c mem).1
 
-/-- The timeout issues no packet id. -/
+/-- A timer issues no packet id. -/
 theorem Alarms.issues {next : Counter (family R)} (issued : Issued image next s)
     (grows : next (s.localState n) ≤ next r.nextState)
     (call : Alarms image step h n a mark (s.localState n) seq rows req r) :

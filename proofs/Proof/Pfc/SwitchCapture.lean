@@ -1,5 +1,5 @@
 import Proof.Pfc.SwitchEffects
-import Proof.Pfc.HostRoleCapture
+import Proof.Pfc.Rows
 import Proof.Pfc.ReceptionWitnessSwitch
 
 /-! The FIFO configuration at switch 14. All three inputs are
@@ -10,9 +10,9 @@ descriptors and the successor snapshots against Scalar. -/
 namespace PfcControl.Switch.Witness
 
 open Aeneas Aeneas.Std RustTime.event RustTime.image RustTime.scalar
-open HostRole Reception Reception.Witness
+open PortQueue Reception Reception.Witness
 open Reception.Witness.Fifo (flow0 flow1 data)
-open HostRole.Witness (EventRow eventRow FlowRow flowRow)
+open PfcControl.Rows (EventRow eventRow FlowRow flowRow)
 open LeanGuard.Days.Semantics
 
 structure MeterRow where
@@ -106,7 +106,7 @@ def held : OrderedSet := ⟨[15#u64], by simp, by simp; scalar_tac⟩
 def sets (s : OrderedSet) := class3 BoundedSet.empty s
 def mask (s : OrderedSet) : Pfc.PauseMask := ({} : Pfc.PauseMask).insert 3 (s.values.map (·.val))
 
-def snapshot (q : HostRole.Packets) (busy : PayloadId) (departed seq : U64)
+def snapshot (q : PortQueue.Packets) (busy : PayloadId) (departed seq : U64)
     (holders : OrderedSet) (ms : Meters) : Snapshot :=
   ⟨14, 100, q.map dataRow, some busy.val, false, departed.val, 0, seq.val,
     (sets holders).val.map (fun s => s.values.map UScalar.val), ms.val.map meterRow⟩

@@ -127,7 +127,7 @@ theorem Hosted.moved (H : Hosted net b) {b' : Board} (stages : b'.stages = b.sta
 
 /-- **Bytes from another host.** The shipped calls count them and start what is ready, as the specification says. -/
 theorem _root_.DispatchProof.HostArm.Arrived.feeds {flow : event.FlowId} {q size n : U64} (H : Hosted net b) (none' : b.causes = noCauses)
-    (does : Arrived net node now sel flow (.Segment q size n) b ms c) :
+    (does : Arrived net node now flow (.Segment q size n) b ms c) :
     Feeds net node now sel (·.inbound) flow (.delivered n.val) (tablesOf b) ms (tablesOf c) := by
   obtain ⟨stages, index, causes, run, starts⟩ := does
   obtain ⟨-, C, table, keys⟩ := noted (fixed := plannedOf) (fun _ _ => rfl) run
@@ -187,7 +187,7 @@ theorem _root_.DispatchProof.HostArm.PairEnds.completes {ack : image.PacketDescr
 theorem _root_.DispatchProof.HostArm.PairFollows.feeds {ack : image.PacketDescriptor} {ended : Option (U64 × U64 × U64)} (H : Hosted net b)
     (none' : b.causes = noCauses) (within : Within b.stages.val) {position : Usize} {g : image.FlowGeneratorState}
     (found : stage_index.HostStageIndex.first_generator b.index ack.flow = ok (some position, b.index))
-    (here : b.senders.val[position.val]? = some g) (own : g.flow = ack.flow) (does : PairFollows net node now sel ended ack b ms c) :
+    (here : b.senders.val[position.val]? = some g) (own : g.flow = ack.flow) (does : PairFollows net node now ended ack b ms c) :
     ended = none ∧ ms = [] ∧ c = b ∨
       ended ≠ none ∧ Feeds net node now sel (·.local) ack.flow .completed (tablesOf b) ms (tablesOf c) := by
   cases ended with
