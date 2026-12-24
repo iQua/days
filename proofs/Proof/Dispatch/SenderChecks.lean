@@ -38,6 +38,12 @@ theorem notice {f : image.FlowDescriptor} {origin target : event.NodeId} (run : 
   obtain ⟨from', to'⟩ := both run
   exact ⟨node from', node to'⟩
 
+/-- A pacing timer fires at the host that owns it. -/
+theorem ticks_at {f : image.FlowDescriptor} {q : image.PacketDescriptor} {target : event.NodeId} (run : validate.senders.ticks_at f q target = ok true) :
+    target = match q.kind with | .SwiftDrainTimer => f.target | _ => f.source := by
+  unfold validate.senders.ticks_at validate.senders.tick_owner at run
+  cases kind : q.kind <;> rw [kind] at run <;> exact node (by simpa using run)
+
 /-- The timer of a compute stage is a constant sender of no bytes. -/
 theorem compute {g : image.FlowGeneratorState} {duration : U64} (run : validate.senders.compute_timer g duration = ok true) :
     ∃ c, g.kind = .Constant c ∧ c.packet_size_bytes.val = 0 := by

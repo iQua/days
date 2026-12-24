@@ -68,6 +68,8 @@ One line for each fact that a theorem here takes and that no extracted function 
   `senders::awake` for each data or feedback packet with the sender of its flow and its stage.
 - **`timed`.** That `validate_compute_stage` and `validate_notify_timer` check the packet of each scheduled timer, and give `senders::ticks_once` the
   number of its events at the host and time of the timer.
+- **`ticked`.** That `validate_events` calls `senders::tick` for the packet of each pending pacing timer, and `senders::ticks_at` with the flow of
+  that packet and the host of the event.
 - **`asked`.** That `validate_generators` makes the calls of `Questioned` for each sender, for a TCP sender from `tcp::positive_sizes` to `tcp::armed`.
 - **`typed`, `streamed` and `swifts`.** That `validate_generators` calls `senders::carries` for each packet other than a timer token, with the
   transport that `GeneratorTransport::of` gives to the sender of its flow, `tcp::sequences` for each TCP sender, with an iterator over the packets

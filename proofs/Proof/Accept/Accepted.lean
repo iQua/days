@@ -416,6 +416,12 @@ theorem Accepted.startable (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.Star
     idle := a.rested.idle fun s ms g mg q kind => by simpa only [Asked, kind] using a.asks s ms g mg
     unsent := a.awake.unsent }
 
+/-- **A pending pacing timer fires at the host that owns it** (`senders::ticks_at`). -/
+theorem Accepted.timer_owner (a : Accepted HPCC SPRAY SWIFT im last) :
+    ∀ e ∈ im.initial_events.val, e.kind = .PacingTimer → ∀ q ∈ im.initial_packets.val, q.id = e.payload →
+      ∃ f ∈ im.flows.val, f.id = q.flow ∧ e.target = match q.kind with | .SwiftDrainTimer => f.target | _ => f.source :=
+  a.ticked.owner (packet_ids_nodup a.packetIds)
+
 /-- **No number of a stage's timer is given again** (`PacketsApart`). -/
 theorem Accepted.apart (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.PacketsApart im := by
   obtain ⟨_, _, _, _, _, _, run, _⟩ := a.positions

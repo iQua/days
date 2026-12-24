@@ -227,6 +227,21 @@ pub(super) fn tick(packet: &PacketDescriptor) -> bool {
         || !packet.ecn_marked && matches!(packet.kind, PacketKind::Data | PacketKind::StageNotify)
 }
 
+/// The host of a pending pacing timer. The timer of a Swift receiver is at the target of the flow,
+/// and every other one is at the source.
+pub(super) const fn tick_owner(flow: &FlowDescriptor, packet: &PacketDescriptor) -> NodeId {
+    if matches!(packet.kind, PacketKind::SwiftDrainTimer) {
+        flow.target
+    } else {
+        flow.source
+    }
+}
+
+/// A pending pacing timer fires at the host that owns it.
+pub(super) fn ticks_at(flow: &FlowDescriptor, packet: &PacketDescriptor, target: NodeId) -> bool {
+    target == tick_owner(flow, packet)
+}
+
 /// A stage notice in flight goes from the source of its flow to the target.
 pub(super) fn notice(flow: &FlowDescriptor, origin: NodeId, target: NodeId) -> bool {
     origin == flow.source && target == flow.target
@@ -292,4 +307,45 @@ pub(super) fn stage_notice(packet: &PacketDescriptor, flow: FlowId, chunk: u64) 
         && packet.size_bytes == chunk
         && matches!(packet.kind, PacketKind::StageNotify)
         && !packet.ecn_marked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PayloadId;
+
+    /// `validate_generators` claims each pending timer at its host first, so no whole image shows
+    /// this comparison alone.
+    #[test]
+    fn a_pacing_timer_is_at_the_host_that_owns_it() {
+        let (source, target) = (NodeId(1), NodeId(2));
+        let flow = FlowDescriptor {
+            id: FlowId(0),
+            source,
+            target,
+            priority: 0,
+            feedback_priority: 0,
+            dctcp: false,
+            route: Vec::new(),
+            reverse_route: Vec::new(),
+        };
+        for (kind, owner, other) in [
+            (PacketKind::SwiftDrainTimer, target, source),
+            (PacketKind::SwiftPacingTimer, source, target),
+            (PacketKind::RocePacingTimer, source, target),
+            (PacketKind::HpccPacingTimer, source, target),
+            (PacketKind::StageNotify, source, target),
+            (PacketKind::Data, source, target),
+        ] {
+            let packet = PacketDescriptor {
+                id: PayloadId(0),
+                flow: flow.id,
+                size_bytes: 0,
+                ecn_marked: false,
+                kind,
+            };
+            assert!(ticks_at(&flow, &packet, owner), "{kind:?}");
+            assert!(!ticks_at(&flow, &packet, other), "{kind:?}");
+        }
+    }
 }
