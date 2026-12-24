@@ -28,17 +28,17 @@ case "$1" in
       'let full_update = ack_seq > state.last_update_seq;' \
       'let full_update = ack_seq >= state.last_update_seq;' \
       'unsolved goals' ;;
-  # A tick can lie more than one base RTT ahead.
+  # The latest tick is one base RTT after the start of the run, not after the present.
   look)
     mutate look executor/src/scalar/hpcc.rs Settle.settle_spec \
       'let latest_ns = now_ns.saturating_add(look_ns(sender));' \
-      'let latest_ns = u64::MAX;' \
+      'let latest_ns = look_ns(sender);' \
       'unsolved goals' ;;
   # A sender with a closed window waits at the card.
   closed)
     mutate closed executor/src/scalar/hpcc.rs Settle.need_refines \
       '        || hpcc::window_bound(sender.next_psn, sender.snd_una, sender.window_bytes)
-' '' 'unsolved goals' ;;
+' '' 'Application type mismatch' ;;
   # The next turn is judged at the start of the frame, not at its end.
   frame_end)
     mutate frame_end executor/src/scalar/host/pair.rs Frame.frame_spec \
