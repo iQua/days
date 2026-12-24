@@ -4,7 +4,7 @@ import Proof.Accept.Run
 /-! # The serial engine as one call of `drive`
 
 The theorems about the serial engine speak of the list of its calls (`Calls`), and the setting of the run reads the marks of the packets from this list. This file takes both away from
-the premises. `run_scalar_event_loop_inner` (scalar.rs:1142-1153) makes three calls: `TransitionState::new`, `ScalarFutureEvents::load` and `drive`. If they return `Ok`, then there is a list of calls with all that the
+the premises. `run_scalar_event_loop_inner` (scalar.rs) makes three calls: `TransitionState::new`, `ScalarFutureEvents::load` and `drive`. If they return `Ok`, then there is a list of calls with all that the
 theorems ask for (`looped`). -/
 
 namespace RoundProof
