@@ -22,8 +22,8 @@ fn the_reduced_imbalanced_image_uses_distinct_experts_and_rank_local_tp_delays()
         "reduced-moe-imbalanced.toml",
         ImageFingerprint {
             flows: 4_128,
-            debug_bytes: 20_631_253,
-            debug_fnv1a64: 0x80da_64dc_f336_b779,
+            debug_bytes: 20_474_453,
+            debug_fnv1a64: 0x3d2f_657e_9e78_70b7,
         },
     );
 }

@@ -44,8 +44,8 @@ fn imbalanced_four_rank_inkling_image() {
         "inkling",
         ImageFingerprint {
             flows: 3_788,
-            debug_bytes: 16_915_894,
-            debug_fnv1a64: 0xd671_07b9_f990_ca2f,
+            debug_bytes: 16_736_294,
+            debug_fnv1a64: 0x8315_5604_ca3f_e28f,
         },
     );
 }
@@ -56,8 +56,8 @@ fn imbalanced_reduced_native_image() {
         "reduced",
         ImageFingerprint {
             flows: 52_544,
-            debug_bytes: 197_819_000,
-            debug_fnv1a64: 0xb95a_4c9e_8e61_f1f2,
+            debug_bytes: 196_923_000,
+            debug_fnv1a64: 0x5a17_37e1_90a8_3a96,
         },
     );
 }
