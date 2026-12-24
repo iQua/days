@@ -21,7 +21,7 @@ impl ProducerWitnesses {
             nodes: "at,node_id,role,physical_switch,next_origin_seq,next_payload_seq,sourced,received,arrived,dropped,departed\n".into(),
             queues: "at,node_id,queue_id,link_id,waiting,in_service,ready,pfc,capacity_packets,policy,capacity_bytes,kmin,kmax,pmax_num,pmax_den,scheduler,weights,cursor,counters,virtual_time,last_updated_ns,finish_times,tags\n".into(),
             monitors: "at,node_id,queue_id,controlled_link,control_channel,priority,capacity,max_frame,xoff,xon,occupancy,asserted\n".into(),
-            pauses: "at,node_id,queue_id,priority,controllers,parked_flows\n".into(),
+            pauses: "at,node_id,queue_id,priority,controllers,waiting_flows\n".into(),
             stages: "at,node_id,flow_id,group_kind,group_id,rank,phase,channel,step,offset_bytes,chunk_bytes,local,inbound,inbound_required,local_completed,inbound_bytes,activated\n".into(),
             events: "at,action,time_ns,event_phase,event_origin_node,event_origin_sequence,kind,target,payload,hop,disposition,ce,enqueued\n".into(),
             packets: "at,payload,flow_id,kind,size_bytes,ce,sequence,sent_time_ns,retransmission,ack,acked_bytes,echo_ns,ce_echo,trigger_payload,controlled_link,priority,pause\n".into(),
@@ -102,10 +102,10 @@ impl ProducerWitnesses {
                         h.queue.iter().map(position).collect::<Vec<_>>().join(";"),
                         h.in_service.as_ref().map(position).unwrap_or_default(),
                         bit(h.tx_ready_pending),
-                        bit(h.pfc_state().is_some())
+                        bit(h.pfc.is_some())
                     )
                     .unwrap();
-                    if let Some(pfc) = h.pfc_state() {
+                    if let Some(pfc) = &h.pfc {
                         for (priority, controllers) in pfc.paused_by_controller.iter().enumerate() {
                             writeln!(
                                 self.pauses,

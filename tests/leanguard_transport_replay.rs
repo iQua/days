@@ -143,7 +143,7 @@ fn a_cut_preserves_resident_attempts_and_stages_preserve_timing() {
     let image = compile_config("tests/fixtures/leanguard_mixed_transport.toml").unwrap();
     let trace = leanguard_transport::capture(&image, None);
     for (stem, before, after) in [
-        ("progress", ",3500,2256,", ",3500,2255,"),
+        ("progress", ",7924,2256,", ",7924,2255,"),
         ("progress", ",0,2000,0,1,", ",0,3000,0,1,"),
         ("stages", ",allgather,0,1,0,2000,", ",allgather,0,1,0,2001,"),
     ] {

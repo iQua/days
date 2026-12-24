@@ -7,13 +7,13 @@ fn trace(stem: &str, edits: &[(&str, &str, &str)], accepted: bool) {
     let dir = tempfile::tempdir().unwrap();
     let mut checker = Command::new("lean/.lake/build/bin/days_roce_check");
     checker.arg("trace");
-    for log in ["sender", "receiver", "dcqcn", "pfc", "collective"] {
+    for log in ["sender", "receiver", "dcqcn", "collective"] {
         let original = Path::new("lean/fixtures/days/protocols").join(format!("{stem}.{log}.csv"));
         if log == "collective" && !original.exists() {
             continue;
         }
-        if matches!(log, "pfc" | "collective") {
-            checker.arg(format!("--{log}"));
+        if log == "collective" {
+            checker.arg("--collective");
         }
         let mut data = fs::read_to_string(original).unwrap();
         for &(name, old, new) in edits {
@@ -98,8 +98,6 @@ fn check_stage_companion(config: &str) {
         .arg(dir.path().join("roce_sender.csv"))
         .arg(dir.path().join("roce_receiver.csv"))
         .arg(dir.path().join("dcqcn.csv"))
-        .arg("--pfc")
-        .arg(dir.path().join("pfc.csv"))
         .arg("--collective")
         .arg(dir.path().join("collective.csv"))
         .arg(image.stop_time_ns.to_string())
@@ -168,7 +166,7 @@ fn fresh_roce_joins_feedback_payload_timers_and_both_boundaries() {
 
 #[test]
 #[ignore = "requires lake build days_roce_check"]
-fn fresh_roce_loss_feedback_modes_and_window_parks() {
+fn fresh_roce_loss_feedback_modes_and_windows() {
     for (config, cut) in [
         ("roce/roce_timeout", Some(2_000_000)),
         ("roce/roce_nack_only", Some(800_000)),
@@ -184,8 +182,8 @@ fn fresh_roce_loss_feedback_modes_and_window_parks() {
 
 #[test]
 #[ignore = "requires lake build days_roce_check"]
-fn selective_idle_tick_is_accepted() {
-    let image = days::scenario::compile_config("tests/selective_idle_tick.toml").unwrap();
+fn a_selective_sender_that_leaves_the_card_is_accepted() {
+    let image = days::scenario::compile_config("tests/selective_acked_repair.toml").unwrap();
     let run = days_executor::run_scalar_with_observations(
         &image,
         None,

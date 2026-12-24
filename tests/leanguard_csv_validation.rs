@@ -268,11 +268,10 @@ fn transport_and_companion_schemas() {
     let sender = "roce_trace_nocc_lossy_executor_accept.sender.csv";
     let receiver = "roce_trace_nocc_lossy_executor_accept.receiver.csv";
     let controller = "roce_trace_nocc_lossy_executor_accept.dcqcn.csv";
-    let pfc = "roce_trace_nocc_lossy_executor_accept.pfc.csv";
     check(
         ROCE,
-        &["sender", sender, controller, "--pfc", pfc, "50000000"],
-        &[controller, pfc],
+        &["sender", sender, controller, "50000000"],
+        &[controller],
     );
     check(
         ROCE,
@@ -281,13 +280,11 @@ fn transport_and_companion_schemas() {
             sender,
             receiver,
             controller,
-            "--pfc",
-            pfc,
             "--collective",
             collective,
             "50000000",
         ],
-        &[controller, pfc, collective],
+        &[controller, collective],
     );
 }
 

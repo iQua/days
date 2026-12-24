@@ -43,9 +43,11 @@ structure Monitor where
   asserted : Bool
   deriving BEq
 
+/-- The controllers that pause a class, and the RoCE senders of the class that wait for the card of
+their host. -/
 structure Pause where
   controllers : List Nat := []
-  parked : List Nat := []
+  waiting : List Nat := []
   deriving BEq, Inhabited
 
 structure Channel where
@@ -173,12 +175,12 @@ def boundaries (net : Network) (cs : Channels) (fresh : Bool)
       (← bit (← get "ready")) (← bit (← get "pfc"))
       (← if node.host then pure 0 else n "capacity_packets") ramp s)
   unless ns.size == net.owners.size && qs.size == ns.size do throw "incomplete node inventory"
-  let (ps, ps') ← pair pauses "at,node_id,queue_id,priority,controllers,parked_flows"
+  let (ps, ps') ← pair pauses "at,node_id,queue_id,priority,controllers,waiting_flows"
       fun line id get => do
     let p ← number get "priority"
     let q ← lookup qs id "PFC queue"
     require line (p < 8 && q.pfc) "unexpected pause state"
-    return ((id, p), Pause.mk (← ids (← get "controllers")) (← ids (← get "parked_flows")))
+    return ((id, p), Pause.mk (← ids (← get "controllers")) (← ids (← get "waiting_flows")))
   let (ms, ms') ← pair monitors
       "at,node_id,queue_id,controlled_link,control_channel,priority,capacity,max_frame,xoff,xon,occupancy,asserted"
       fun line id get => do

@@ -10,7 +10,7 @@ namespace LeanGuard.Days.DcqcnEventLog
 /-! Replay each `dcqcn_transitions_csv` row from its `before` state. Apply `onFeedback` for
 feedback, `settle` for other rows that freeze the flow and `materialize` for the rest.
 The exclusive bound is the event time for arrivals (phase 0) and the next nanosecond for
-timers (phase 1). Rows follow (event key, flow) order. Each source starts with a pristine
+timers (phase 1) and frames of a queue pair (phase 2). Rows follow (event key, flow) order. Each source starts with a pristine
 controller, continues from its previous row and emits no rows after freezing. -/
 
 open LeanGuard.Shared
@@ -147,9 +147,9 @@ def checkRow (row : Row) : Except String Unit := do
   require row.srcLine (Dcqcn.validConfig row.config) "invalid DCQCN configuration"
   require row.srcLine (Dcqcn.validState row.config row.before) "invalid DCQCN before-state"
   require row.srcLine (Dcqcn.validState row.config row.after) "invalid DCQCN after-state"
-  require row.srcLine (row.key.phase ≤ 1) "DCQCN row from a phase-2 event"
-  require row.srcLine (row.boundNs = row.key.timeNs + row.key.phase)
-    "DCQCN bound is not the event time (arrival) or the next nanosecond (timer)"
+  require row.srcLine (row.key.phase ≤ 2) "DCQCN row from an unknown phase"
+  require row.srcLine (row.boundNs = row.key.timeNs + min row.key.phase 1)
+    "DCQCN bound is not the event time (arrival) or the next nanosecond (timer or frame)"
   match row.kind with
   | .feedback =>
       require row.srcLine (row.key.phase = 0) "DCQCN feedback must be an arrival (phase 0)"

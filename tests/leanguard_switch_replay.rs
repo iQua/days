@@ -261,23 +261,32 @@ fn replay_derives_selection_from_waiters_and_resumes_paused_sp() {
 }
 
 #[test]
-fn replay_keeps_parked_host_pacers_through_a_pause_and_restarts_on_the_grid() {
+fn replay_checks_which_sender_the_card_of_a_host_serves() {
     let c = Capture::new(
         "configs/host_pfc/host_pfc_multi_qp_tcp.toml",
         &[Some(320001), Some(500000)],
     );
+    // Three senders of host 1 wait at the cut, and the first window has served two of them.
     c.corrupt(
         0,
         "pauses",
-        "final,1,0,3,7,0;1;2",
-        "final,1,0,3,7,0;2",
+        "final,1,0,3,,0;1;2",
+        "final,1,0,3,,0;2",
         "pause",
+    );
+    // A sender that rests is not served.
+    c.corrupt(
+        0,
+        "senders",
+        "\n3,1,1,0,0,scheduled,",
+        "\n3,1,1,0,0,blocked,",
+        "a frame of a sender whose turn it is not",
     );
 }
 
 #[test]
 fn replay_keeps_wire_ce_separate_from_tcp_sender_ledger() {
-    let before = Capture::new("configs/roce/roce_mixed_tcp.toml", &[Some(552000), None]);
+    let before = Capture::new("configs/roce/roce_mixed_tcp.toml", &[Some(584000), None]);
     before.corrupt(
         0,
         "packets",
@@ -285,7 +294,7 @@ fn replay_keeps_wire_ce_separate_from_tcp_sender_ledger() {
         "final,463,0,tcp_data,1000,0,",
         "resident packet 463",
     );
-    let after = Capture::new("configs/roce/roce_mixed_tcp.toml", &[Some(552001), None]);
+    let after = Capture::new("configs/roce/roce_mixed_tcp.toml", &[Some(584001), None]);
     after.corrupt(
         0,
         "packets",
@@ -293,12 +302,12 @@ fn replay_keeps_wire_ce_separate_from_tcp_sender_ledger() {
         "final,463,0,tcp_data,1000,1,",
         "resident packet 463",
     );
-    for cut in [552500, 552960] {
+    for cut in [584500, 584960] {
         Capture::new("configs/roce/roce_mixed_tcp.toml", &[Some(cut), None]);
     }
     let (image, routing) = lower(
         &include_str!("../configs/roce/roce_mixed_tcp.toml")
-            .replace("duration = 0.02", "duration = 0.0005525"),
+            .replace("duration = 0.02", "duration = 0.0005845"),
     );
     let short = Capture::run(image, routing, &[None]);
     short.corrupt(
