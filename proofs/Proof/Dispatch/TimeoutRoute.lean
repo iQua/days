@@ -159,20 +159,29 @@ theorem token_timeouts {image : SimulationImage (family (Role Kept))} {HPCC SPRA
     (fun on => (run.still there).flag.trans (apart on)) ran
   exact ⟨blank, z, empty, ⟨e, stored, by rcases token with kind | ⟨_, kind⟩ <;> simp [kind, kindOf]⟩, same, ran⟩
 
-/-- **What the arm owes for F1 to F5.** A timeout keeps the packet in service. -/
-theorem timeouts_lawful {image : SimulationImage (family (Role Kept))} {choice : Choice (family (Role Kept))}
-    {flowOf : Raw → Nat} (machine : MachineState (family (Role Kept))) :
-    Lawful image choice (Alarms image (Renews flowOf anyQp)) where
-  determinate := Alarms.determinate (step := Renews flowOf anyQp) (Renews.once (qp := anyQp) anyQp_unique)
+/-- **What a timer owes for F1 to F5.** It keeps the packet in service. A token that it sends for the host carries no packet
+    of a service. -/
+theorem alarms_lawful {image : SimulationImage (family (Role Kept))} {choice : Choice (family (Role Kept))}
+    {step : Alarm.Step (Role Kept)} (once : ∀ {k input a rest ops token rest' ops' token'}, step k input a rest ops token →
+      step k input a rest' ops' token' → rest = rest' ∧ ops = ops' ∧ token = token')
+    (machine : MachineState (family (Role Kept))) : Lawful image choice (Alarms image step) where
+  determinate := Alarms.determinate (step := step) once
   keys call := by
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := call
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := call
     simp [ObservationRecordsUseEventKey, rung]
   channels call := (Alarms.effects call machine).channels
   starts call := by
     have due := call.2.2.1
-    exact ⟨fun h => absurd (due.symm.trans h) (by simp), fun h => absurd (due.symm.trans h) (by simp),
+    have other : ∀ k : event.EventKind, k ≠ .PacingTimer → k ≠ .RetransmissionTimeout → _ = k → False :=
+      fun k one two is => due.elim (fun h => one (is.symm.trans h)) (fun h => two (is.symm.trans h))
+    exact ⟨fun h => (other _ (by simp) (by simp) h).elim, fun h => (other _ (by simp) (by simp) h).elim,
       fun _ _ => (Alarms.still call).2.1, fun _ => carried_none fun c mem is => by
-        obtain ⟨_, _, _, _, _, _, _, _, _, rest, ops, _, _, _, kinds, _, _, _, rfl⟩ := call
-        rcases (child_of kinds c mem).1 with eq | eq <;> cases eq.symm.trans is⟩
+        rcases (Alarms.children call c mem).1 with ⟨eq | eq, _⟩ | ⟨eq, _⟩ <;> cases eq.symm.trans is⟩
+
+/-- **What the arm owes for F1 to F5.** -/
+theorem timeouts_lawful {image : SimulationImage (family (Role Kept))} {choice : Choice (family (Role Kept))}
+    {flowOf : Raw → Nat} (machine : MachineState (family (Role Kept))) :
+    Lawful image choice (Alarms image (Renews flowOf anyQp)) :=
+  alarms_lawful (Renews.once (qp := anyQp) anyQp_unique) machine
 
 end DispatchProof.HostArm
