@@ -547,7 +547,6 @@ pkt_size_dist = { type = "DiscreteUniform", low = 9000, high = 9000 }
 
 [collective.traffic.dcqcn]
 max_rate_gbps = 100.0
-pacing_interval_ns = 720
 
 [collective.traffic.roce]
 retransmit_timeout_ns = 0
@@ -775,7 +774,7 @@ fn ordinary_tcp_first_send_binds_to_declared_delay() {
     fs::write(r10_fresh.joined.join("sources.csv"), orig).unwrap();
 }
 
-// Fixed-rate RoCE takes its rate from the host link and its tick interval from MTU serialization.
+// Fixed-rate RoCE takes its rate from the host link.
 
 fn roce_line_rate_toml(port_rate: u64) -> String {
     let base = include_str!("../configs/roce_fixed_rate/roce_fixed_rate_marked.toml");
@@ -800,25 +799,13 @@ fn nocc_roce_rate_and_interval_derive_from_host_link_and_mtu() {
     let (r3_fresh, _) = capture_toml(&roce_line_rate_toml(1_500_000_000), &[None]);
     let (r3_ckpt, _) = capture_toml(&roce_line_rate_toml(1_500_000_000), &[Some(100_000), None]);
 
-    // At 1 and 1.0001 Gbit/s the tick interval is 8,000 ns, but the final pacing credit
-    // differs (0 and 17.6 billion quanta). At 1.5 Gbit/s the interval falls to 5,334 ns.
+    // At 1 and 1.0001 Gbit/s a packet takes 8,000 ns. At 1.5 Gbit/s it takes 5,334 ns.
     let s1 = fs::read_to_string(r1_fresh.joined.join("sources.csv")).unwrap();
     let s2 = fs::read_to_string(r2_fresh.joined.join("sources.csv")).unwrap();
     let s3 = fs::read_to_string(r3_fresh.joined.join("sources.csv")).unwrap();
     assert!(s1.contains(",roce,0,8000,1000,bytes,22000,1000000000,1,,none"));
     assert!(s2.contains(",roce,0,8000,1000,bytes,22000,1000100000,1,,none"));
     assert!(s3.contains(",roce,0,5334,1000,bytes,22000,1500000000,1,,none"));
-    let final_credit = |dir: &Path| -> (u128, u64) {
-        let csv = fs::read_to_string(dir.join("senders.csv")).unwrap();
-        let row = csv.lines().find(|l| l.starts_with("final,")).unwrap();
-        let cols: Vec<_> = row.split(',').collect();
-        (cols[11].parse().unwrap(), cols[12].parse().unwrap())
-    };
-    assert_eq!(final_credit(&r1_fresh.joined), (0, 1_000_000_000));
-    assert_eq!(
-        final_credit(&r2_fresh.joined),
-        (17_600_000_000, 1_000_100_000)
-    );
 
     // All valid producer runs must ACCEPT fresh and checkpointed.
     assert_all_accept("RoCE 1.0G fresh", &r1_fresh);
@@ -895,8 +882,6 @@ fn nocc_roce_rate_and_interval_derive_from_host_link_and_mtu() {
         .arg("sender")
         .arg(r3_fresh.joined.join("roce_sender.csv"))
         .arg(r3_fresh.joined.join("dcqcn.csv"))
-        .arg("--pfc")
-        .arg(r3_fresh.joined.join("pfc.csv"))
         .output()
         .unwrap();
     assert_eq!(
@@ -915,8 +900,6 @@ fn nocc_roce_rate_and_interval_derive_from_host_link_and_mtu() {
         .arg("sender")
         .arg(&bad_sender)
         .arg(r3_fresh.joined.join("dcqcn.csv"))
-        .arg("--pfc")
-        .arg(r3_fresh.joined.join("pfc.csv"))
         .output()
         .unwrap();
     assert_eq!(

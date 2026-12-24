@@ -865,6 +865,8 @@ struct DcqcnTrafficKey {
     clamp_target_rate: KeyFlag,
     /// The notification point's CNP spacing of an unreliable DCQCN flow; zero for a queue pair.
     cnp_interval_ns: u64,
+    /// The tick of an unreliable flow, or the time of a full packet of a queue pair at the maximum
+    /// rate.
     pacing_interval_ns: u64,
     cnp_priority: u8,
 }
@@ -4029,8 +4031,23 @@ fn validate_traffic(
                                 .to_owned(),
                         ));
                     }
+                    if dcqcn.pacing_interval_ns.is_some() {
+                        return Err(CompileError::Unsupported(
+                            "unsupported `pacing_interval_ns` on RoCE traffic. The rate paces the flow: a packet leaves at the earliest one packet time after the last one"
+                                .to_owned(),
+                        ));
+                    }
                     let mut controller = dcqcn_traffic_key(&dcqcn, priority, scenario_text)?;
                     controller.cnp_priority = feedback_priority;
+                    // The seed of the flow covers the time of a packet at the maximum rate.
+                    controller.pacing_interval_ns =
+                        hpcc::pacing_interval_ns(packet_size_bytes, controller.maximum_rate_bps)
+                            .ok_or_else(|| {
+                                CompileError::Invalid(
+                                    "RoCE packet time at the DCQCN maximum rate exceeds u64"
+                                        .to_owned(),
+                                )
+                            })?;
                     RoceControlKey::Dcqcn(controller)
                 }
                 SourceCongestionControl::Swift => {
@@ -4265,8 +4282,6 @@ fn validate_traffic(
                 recovery,
             };
             let ordinal = roce_keys::intern(roce_keys, key);
-            // The rate of a queue pair paces it (`roce_pacer`). The key keeps the interval of a DCQCN
-            // pair, because the seed of the flow and its routes depend on it.
             let interval_ns = match control {
                 RoceControlKey::Dcqcn(controller) => controller.pacing_interval_ns,
                 RoceControlKey::LineRate { .. }
@@ -8841,7 +8856,6 @@ arr_dist = {{ type = "Uniform", low = 1, high = 1 }}
 pkt_size_dist = {{ type = "DiscreteUniform", low = 1000, high = 1000 }}
 [flow.traffic.dcqcn]
 max_rate_gbps = 8
-pacing_interval_ns = 1000
 [flow.traffic.roce]
 window_bytes = {window}
 ack_every_packets = {cadence}
@@ -9087,11 +9101,7 @@ retransmit_timeout_ns = {timeout}
                 .split_once("[flow.traffic]")
                 .unwrap()
                 .1
-                .replace("[flow.", "[collective.")
-                .replace(
-                    "pacing_interval_ns = 1000",
-                    "pacing_interval_ns = 9223372036854775807",
-                );
+                .replace("[flow.", "[collective.");
             format!(
                 r#"{line}
 [[compute]]
@@ -9215,8 +9225,7 @@ initial_delay = 0.0
         #[test]
         fn review_saved_ack() {
             let line = LINE.replace("duration = 0.001", "duration = 307.429743090");
-            let qp =
-                pair(1000, 0, 1, 0).replace("pacing_interval_ns = 1000", "pacing_interval_ns = 1");
+            let qp = pair(1000, 0, 1, 0);
             let image = lower(&format!(
                 "{line}{qp}ack_size_bytes = 40\n[link]\npropagation_ns = 10000000"
             ))
@@ -9558,7 +9567,6 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
                         .replace("30000, 30000, 30000", "100000, 100000, 100000");
                 }
             }
-            let text = text.replace("pacing_interval_ns = 1000", "pacing_interval_ns = 10000");
             lower(&text).unwrap()
         }
 

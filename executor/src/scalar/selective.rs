@@ -622,7 +622,7 @@ pub(super) fn timeout(
     let mut froze = false;
     if update.exhausted_now && sender.congestion_control == RoceCongestionControl::Dcqcn {
         froze = true;
-        let settled = sender.controller.settle(now);
+        let settled = sender.controller.settle(bound);
         advance.alpha_ticks += settled.alpha_ticks;
         advance.increase_fires += settled.increase_fires;
         advance.decrease_cuts += settled.decrease_cuts;

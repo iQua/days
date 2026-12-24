@@ -91,7 +91,7 @@ mutate_case "counts-mismatch" "$coincident" \
   'REJECT: line 6: DCQCN transition counts mismatch'
 mutate_case "wrong-bound" "$qp" \
   'NR == 3 { $8 = $8 + 1 } { print }' \
-  'REJECT: line 3: DCQCN bound is not the event time (arrival) or the next nanosecond (timer)'
+  'REJECT: line 3: DCQCN bound is not the event time (arrival) or the next nanosecond (timer or frame)'
 mutate_case "feedback-on-frozen" "$qp" \
   'NR == 4 { $9 = 1 } { print }' \
   'REJECT: line 4: DCQCN feedback on a frozen controller'
@@ -228,13 +228,13 @@ PY
 }
 
 check_coverage "single-flow" 0 true 22 22 9 "$ticks"
-check_coverage "qp-timeout" 0 true 33 33 14 "$qp"
+check_coverage "qp-timeout" 0 true 46 46 14 "$qp"
 check_coverage "coincident-prefix" 0 true 40 40 13 "$coincident"
 check_coverage "trace-blocked" 0 true 3618 3618 9 trace "$(join blocked_prefix dcqcn)" "$(join blocked_prefix cnp)"
 check_coverage "trace-coincident" 0 true 4042 4042 16 trace "$(join coincident_prefix dcqcn)" "$(join coincident_prefix cnp)"
 check_coverage "trace-multi" 0 true 400 400 2 trace "$(join multi dcqcn)" "$(join multi cnp)"
 awk -F, -v OFS=, 'NR == 4 { $9 = 1 } { print }' "$qp" > "$campaign_case"
-check_coverage "reject-feedback-frozen" 1 false 33 3 6 "$campaign_case"
+check_coverage "reject-feedback-frozen" 1 false 46 3 7 "$campaign_case"
 awk -F, -v OFS=, 'NR != 2 { print }' "$(join single_flow cnp)" > "$cnp_case"
 check_coverage "trace-reject-cnp-dropped" 1 false 22 22 9 trace "$(join single_flow dcqcn)" "$cnp_case"
 

@@ -134,7 +134,6 @@ fn simai_1024_gpu_fabric_matches_pinned_rail_profile() {
     );
     assert_eq!(dcqcn.fast_recovery_times, 1);
     assert!(!dcqcn.clamp_target_rate);
-    assert_eq!(dcqcn.pacing_interval_ns, 180);
     let roce = fabric.roce;
     assert_eq!(roce.retransmit_timeout_ns, 0);
     assert_eq!(roce.ack_every_packets, 1);
@@ -201,7 +200,6 @@ fn simai_128_gpu_fabric_matches_pinned_rail_profile() {
         BTreeMap::from([(100 * G, 30_574), (400 * G, 75_000)])
     );
     assert_eq!(fabric.dcqcn.max_rate_bps, 100 * G);
-    assert_eq!(fabric.dcqcn.pacing_interval_ns, 720);
     assert_eq!(fabric.roce.window_bytes, 72_500);
 }
 

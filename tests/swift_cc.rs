@@ -885,7 +885,6 @@ congestion_control = "dcqcn"
 retransmit_timeout_ns = 100000
 [flow.traffic.dcqcn]
 max_rate_gbps = 10
-pacing_interval_ns = 800
 
 [[flow]]
 flow_type = "RoCE"
@@ -1615,7 +1614,6 @@ retransmit_timeout_ns = 50000
 ack_size_bytes = 64
 [flow.traffic.dcqcn]
 max_rate_gbps = 10
-pacing_interval_ns = 800
 "#
         )
     };

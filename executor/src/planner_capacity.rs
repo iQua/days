@@ -814,7 +814,7 @@ pub(crate) fn scheduler_words(
     max_controllers: Option<usize>,
 ) -> Result<usize, String> {
     use crate::DropMarkPolicy;
-    use crate::device_pfc::{PFC_INGRESS_WORDS, PFC_ROW_HEADER_WORDS, parked_bitset_words};
+    use crate::device_pfc::{PFC_INGRESS_WORDS, PFC_ROW_HEADER_WORDS, host_card_words};
     use crate::device_scheduler::{
         AQM_RECORD_WORDS, SCHEDULER_CLASS_WORDS, SCHEDULER_NODE_WORDS, device_class_count,
         device_scheduler_word_count,
@@ -829,28 +829,16 @@ pub(crate) fn scheduler_words(
         .len()
         .saturating_mul(SCHEDULER_NODE_WORDS + 1)
         .saturating_add(image.flows.len());
-    let row_words = PFC_ROW_HEADER_WORDS + 8 * max_controllers.div_ceil(64).max(1);
+    let row_words = PFC_ROW_HEADER_WORDS + 8 * max_controllers.div_ceil(64);
     for node in &image.nodes {
         let slot = node.state_slot as usize;
         match node.kind {
             NodeKind::Host => {
                 let host = &image.host_states[slot];
-                if host.pfc_state().is_some() {
-                    let pairs = host
-                        .generators
-                        .iter()
-                        .filter(|g| {
-                            matches!(
-                                g.kind,
-                                FlowGeneratorKind::Roce(_)
-                                    | FlowGeneratorKind::Swift(_)
-                                    | FlowGeneratorKind::Hpcc(_)
-                            )
-                        })
-                        .count();
+                if host.pfc.is_some() {
                     words = words
-                        .saturating_add(row_words + 1 + 8 * parked_bitset_words(pairs))
-                        .saturating_add(pairs);
+                        .saturating_add(row_words)
+                        .saturating_add(host_card_words(host));
                 }
             }
             NodeKind::Switch => {

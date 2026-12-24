@@ -157,7 +157,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 900000
 fast_recovery_times = 2
 clamp_target_rate = true
-pacing_interval_ns = 1000
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 1000000
@@ -190,7 +189,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 900000
 fast_recovery_times = 2
 clamp_target_rate = true
-pacing_interval_ns = 1000
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 1000000

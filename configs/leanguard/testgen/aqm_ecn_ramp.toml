@@ -35,7 +35,6 @@ g = 0.00390625
 ai_rate_gbps = 0.005
 hai_rate_gbps = 0.05
 rp_timer_ns = 50000
-pacing_interval_ns = 1000
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 1000000
@@ -59,7 +58,6 @@ g = 0.00390625
 ai_rate_gbps = 0.005
 hai_rate_gbps = 0.05
 rp_timer_ns = 50000
-pacing_interval_ns = 1000
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 1000000
@@ -83,7 +81,6 @@ g = 0.00390625
 ai_rate_gbps = 0.005
 hai_rate_gbps = 0.05
 rp_timer_ns = 50000
-pacing_interval_ns = 1000
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 1000000

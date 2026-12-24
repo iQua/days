@@ -250,7 +250,6 @@ pkt_size_dist = {{ type = \"DiscreteUniform\", low = {mtu}, high = {mtu} }}
 
 [collective.traffic.dcqcn]
 max_rate_gbps = 1600.0
-pacing_interval_ns = 45
 
 [collective.traffic.roce]
 retransmit_timeout_ns = 1000000
@@ -288,7 +287,6 @@ pkt_size_dist = {{ type = \"DiscreteUniform\", low = {mtu}, high = {mtu} }}
 
 [collective.traffic.dcqcn]
 max_rate_gbps = 1600.0
-pacing_interval_ns = 45
 
 [collective.traffic.roce]
 retransmit_timeout_ns = 1000000
@@ -642,7 +640,6 @@ pkt_size_dist = {{ type = \"DiscreteUniform\", low = {mtu}, high = {mtu} }}
 
 [collective.traffic.dcqcn]
 max_rate_gbps = 1600.0
-pacing_interval_ns = 45
 
 [collective.traffic.roce]
 retransmit_timeout_ns = 1000000
@@ -741,7 +738,6 @@ pkt_size_dist = {{ type = \"DiscreteUniform\", low = 9000, high = 9000 }}
 
 [collective.traffic.dcqcn]
 max_rate_gbps = 1600.0
-pacing_interval_ns = 45
 
 [collective.traffic.roce]
 retransmit_timeout_ns = 1000000
@@ -799,7 +795,6 @@ pkt_size_dist = {{ type = \"DiscreteUniform\", low = 9000, high = 9000 }}
 
 [collective.traffic.dcqcn]
 max_rate_gbps = 1600.0
-pacing_interval_ns = 45
 
 [collective.traffic.roce]
 retransmit_timeout_ns = 1000000
@@ -821,7 +816,6 @@ pkt_size_dist = {{ type = \"DiscreteUniform\", low = 9000, high = 9000 }}
 
 [collective.traffic.dcqcn]
 max_rate_gbps = 1600.0
-pacing_interval_ns = 45
 
 [collective.traffic.roce]
 retransmit_timeout_ns = 1000000
@@ -842,7 +836,6 @@ pkt_size_dist = {{ type = \"DiscreteUniform\", low = 9000, high = 9000 }}
 
 [collective.traffic.dcqcn]
 max_rate_gbps = 1600.0
-pacing_interval_ns = 45
 
 [collective.traffic.roce]
 retransmit_timeout_ns = 1000000
@@ -916,7 +909,6 @@ pkt_size_dist = {{ type = \"DiscreteUniform\", low = {mtu}, high = {mtu} }}
 
 [collective.traffic.dcqcn]
 max_rate_gbps = 400.0
-pacing_interval_ns = 180
 
 [collective.traffic.roce]
 retransmit_timeout_ns = 1000000
@@ -1035,7 +1027,6 @@ pkt_size_dist = {{ type = \"DiscreteUniform\", low = {mtu}, high = {mtu} }}
 
 [collective.traffic.dcqcn]
 max_rate_gbps = 1600.0
-pacing_interval_ns = 45
 
 [collective.traffic.roce]
 retransmit_timeout_ns = 1000000
@@ -1072,7 +1063,6 @@ pkt_size_dist = {{ type = \"DiscreteUniform\", low = {mtu}, high = {mtu} }}
 
 [collective.traffic.dcqcn]
 max_rate_gbps = 1600.0
-pacing_interval_ns = 45
 
 [collective.traffic.roce]
 retransmit_timeout_ns = 1000000
@@ -1169,7 +1159,6 @@ pkt_size_dist = {{ type = \"DiscreteUniform\", low = 9000, high = 9000 }}
 
 [workload.template.transport.traffic.dcqcn]
 max_rate_gbps = 1600.0
-pacing_interval_ns = 45
 
 [workload.template.transport.traffic.roce]
 retransmit_timeout_ns = 1000000

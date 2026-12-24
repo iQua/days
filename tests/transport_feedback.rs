@@ -31,7 +31,6 @@ pkt_size_dist = {{ type = "DiscreteUniform", low = 1000, high = 1000 }}
 
 [flow.traffic.dcqcn]
 max_rate_gbps = 8
-pacing_interval_ns = 1000
 rate_decrease_interval_ns = 900
 g = 0
 {options}

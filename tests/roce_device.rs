@@ -1,6 +1,6 @@
 //! Device RoCE queue pairs and host-link PFC must reproduce Scalar's complete state.
 //!
-//! Resume the RoCE and host PFC fixtures with pending retransmission timeouts, parked pacers
+//! Resume the RoCE and host PFC fixtures with pending retransmission timeouts, waiting senders
 //! and paused host classes. Comparisons use full observation and omit Scalar's transition
 //! diagnostics because the devices do not emit them.
 
@@ -14,8 +14,9 @@ use std::path::{Path, PathBuf};
 
 use days::scenario::compile_config;
 use days_executor::{
-    EventKind, FlowGeneratorKind, MechanismTransitionRecord, NodeKind, ObservationMode,
-    PfcControlAction, RunResult, SchedulerKind, SimulationImage, run_scalar_with_observations,
+    EventKind, FlowGeneratorKind, GeneratorStatus, MechanismTransitionRecord, NodeKind,
+    ObservationMode, PfcControlAction, RunResult, SchedulerKind, SimulationImage,
+    run_scalar_with_observations,
 };
 
 /// Every fixture except the release-only HPCC incast, which has its own tests below.
@@ -102,9 +103,8 @@ fn qp_images() -> Vec<(String, SimulationImage)> {
         1_000_000,
         10_000_000,
     ));
-    // The window blocks this pair from 312,000 to 369,536 ns. Sample just after PAUSE
-    // at 320,512 ns and RESUME at 352,512 ns. The pair stays off the pause-parked list
-    // and remains blocked by the window after RESUME.
+    // Sample just after PAUSE at 320,512 ns and RESUME at 352,512 ns, while the window of a pair is
+    // closed. Such a pair rests and does not wait for the card.
     for horizon in [320_513, 352_513] {
         images.extend(checkpoints(
             "dcqcn_controller/dcqcn_mlx_window.toml",
@@ -128,10 +128,10 @@ fn queue_pairs(
 }
 
 /// A stalled pair retains its pacing token even with no live event. The checkpoints must
-/// cover pending timeouts and distinguish pairs parked by PFC from pairs blocked by the
+/// cover pending timeouts and hold pairs that wait for the card and pairs with a closed
 /// send window while their class is paused.
 #[test]
-fn qp_images_exercise_token_pinning_timeouts_and_parked_pairs() {
+fn qp_images_exercise_token_pinning_timeouts_and_waiting_pairs() {
     let stalled = scalar(&lower("roce/roce_nack_only.toml"), None);
     let unpinned_token = queue_pairs(&stalled.host_states).any(|(_, roce)| {
         !roce.pacer_armed
@@ -166,29 +166,28 @@ fn qp_images_exercise_token_pinning_timeouts_and_parked_pairs() {
     let mid_pause = images.iter().any(|(_, image)| {
         image.host_states.iter().any(|host| {
             host.pfc.as_deref().is_some_and(|pfc| {
-                (0..8).any(|class| pfc.is_paused(class) && !pfc.pause_parked[class].is_empty())
+                (0..8).any(|class| pfc.is_paused(class) && !pfc.waiting[class].is_empty())
             })
         })
     });
     assert!(
         mid_pause,
-        "some checkpoint must hold a paused class with pause-parked pairs"
+        "some checkpoint must hold a paused class with waiting pairs"
     );
-    let window_parked_paused = images.iter().any(|(_, image)| {
+    let rests_behind_a_pause = images.iter().any(|(_, image)| {
         image.host_states.iter().any(|host| {
             host.pfc.as_deref().is_some_and(|pfc| {
-                host.generators.iter().enumerate().any(|(position, generator)| {
-                    matches!(generator.kind, FlowGeneratorKind::Roce(roce) if roce.window_parked)
-                        && (0..8).any(|class| {
-                            pfc.is_paused(class) && !pfc.pause_parked[class].contains(&position)
-                        })
-                })
+                (0..8).any(|class| pfc.is_paused(class))
+                    && host.generators.iter().any(|generator| {
+                        matches!(generator.kind, FlowGeneratorKind::Roce(_))
+                            && generator.next_emission.status == GeneratorStatus::Blocked
+                    })
             })
         })
     });
     assert!(
-        window_parked_paused,
-        "some checkpoint must hold a window-parked pair while its host pauses a class"
+        rests_behind_a_pause,
+        "some checkpoint must hold a pair with a closed window while its host pauses a class"
     );
 }
 

@@ -1,5 +1,5 @@
 # A marked two-packet pair. The first timeout (30 us) precedes its ACK
-# (34.048 us). The ACK overtakes the rewind before the next grid point.
+# (34.048 us). It arrives while the first packet is sent again.
 seed = 42
 edges = [[0, 1], [1, 2]]
 hosts = [0, 2]
@@ -37,7 +37,6 @@ hai_rate_gbps = 0.25
 alpha_resume_interval_ns = 1000
 rate_decrease_interval_ns = 1000
 rp_timer_ns = 5000
-pacing_interval_ns = 50000
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 30000

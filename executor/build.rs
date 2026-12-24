@@ -80,10 +80,9 @@ fn main() {
         env::var_os("CARGO_MANIFEST_DIR").expect("Cargo provides CARGO_MANIFEST_DIR"),
     );
     let source = manifest_dir.join("src/cuda_kernels.cu");
-    // Only test builds instrument RESUME scans (`DAYS_RESUME_SCAN_COUNT`) and audit the exchange
-    // merge (`DAYS_MERGE_AUDIT`).
+    // Only test builds audit the exchange merge.
     let hook_defines: &[&str] = if env::var_os("CARGO_FEATURE_CUDA_TEST_HOOKS").is_some() {
-        &["-DDAYS_RESUME_SCAN_COUNT=1", "-DDAYS_MERGE_AUDIT=1"]
+        &["-DDAYS_MERGE_AUDIT=1"]
     } else {
         &[]
     };
@@ -218,7 +217,7 @@ fn assemble_observed_metal() {
     if env::var_os("CARGO_FEATURE_METAL_TEST_HOOKS").is_some() {
         source.insert_str(
             0,
-            "#define DAYS_DOMINANT_ARENA_HIGH_WATER 1\n#define DAYS_RESUME_SCAN_COUNT 1\n#define DAYS_MERGE_AUDIT 1\n",
+            "#define DAYS_DOMINANT_ARENA_HIGH_WATER 1\n#define DAYS_MERGE_AUDIT 1\n",
         );
     }
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo provides OUT_DIR"));

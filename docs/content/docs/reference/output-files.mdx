@@ -301,25 +301,23 @@ fractions. One event may update more than one flow.
 ### RoCE sender
 
 `roce_sender.csv` records queue-pair sender events. A packet sequence number
-(PSN) is the byte offset of the packet's first byte. A single resume can restart
-multiple queue pairs.
+(PSN) is the byte offset of the packet's first byte.
 
 | Columns | Meaning |
 | --- | --- |
-| `kind` | `tick`, `ack`, `nack`, `timeout` or `resume`. |
-| `data_class`, `class_paused`, `window_blocked` | Data priority and flags indicating that PFC or a closed send window blocked this tick. |
+| `kind` | `tick`, `frame`, `ack`, `nack` or `timeout`. A `frame` row is a packet that leaves. |
+| `data_class` | Data priority. |
 | `mtu_bytes`, `total_bytes` | Maximum packet size and total flow size. |
-| `pacing_interval_ns`, `first_pacing_time_ns`, `after_grid_anchor_ns` | Tick period and pacing grid anchor before and after the event. Restarting can shift the grid. |
+| `before_last_frame_ns`, `after_last_frame_ns` | When the last packet left. Before the first packet, the start of the flow. |
 | `rto_ns`, `window_bytes`, `variable_window` | Retransmission timeout, send window and flag for scaling the window by current rate divided by maximum rate. Zero disables the timeout or window. |
 | `congestion_control`, `maximum_rate_bps`, `initial_rate_bps` | Controller (`dcqcn` or `none`), maximum rate and starting rate. With `none` the rate stays fixed. |
-| `rate_bps`, `controller_due_ns` | Rate credited on this tick, if any, and earliest possible timer-driven rate change after the event. The latter is `18446744073709551615` if none is armed. |
+| `rate_bps` | Rate after the event. |
 | `input_acknowledgment`, `input_ce_echo` | Cumulative byte offset and congestion echo carried by an incoming ACK or NACK. |
-| `emitted`, `emitted_psn`, `emitted_bytes`, `emitted_retransmission`, `emitted_payload` | Whether the tick sent a packet and, if so, its PSN, size, retransmission flag and payload ID. |
+| `emitted`, `emitted_psn`, `emitted_bytes`, `emitted_retransmission`, `emitted_payload`, `end_ns` | Whether a packet left and, if so, its PSN, size, retransmission flag, payload ID and the end of its transmission at the host. |
 | `before_next_psn`, `after_next_psn`, `before_snd_una`, `after_snd_una` | Next send offset and first unacknowledged byte. |
 | `before_bytes_emitted`, `after_bytes_emitted`, `before_packets_emitted`, `after_packets_emitted` | Cumulative bytes and packets sent for the first time. |
-| `before_credit_quanta`, `after_credit_quanta` | Pacing credit in billionths of a bit. |
 | `before_rto_deadline_ns`, `after_rto_deadline_ns` | Armed retransmission deadline, blank when inactive. |
-| `before_pacer`, `after_pacer`, `before_next_tick_ns`, `after_next_tick_ns` | Pacer state (`armed`, `parked` or `stopped`) and tick time. The tick time is empty while parked and beyond the stop time while stopped. |
+| `before_pacer`, `after_pacer`, `before_next_tick_ns`, `after_next_tick_ns` | Pacer state and tick time. An `armed` sender has a tick. A `waiting` one waits for the card of its host. A `parked` one has nothing to send or a closed window. A `stopped` one could send only after the stop time. The tick time is empty unless the state is `armed` or `stopped`. |
 | `before_status`, `after_status` | Generator status. |
 
 ### RoCE receiver

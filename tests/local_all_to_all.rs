@@ -112,7 +112,6 @@ pkt_size_dist = {{ type = \"DiscreteUniform\", low = {MTU}, high = {MTU} }}
 
 [collective.traffic.dcqcn]
 max_rate_gbps = 100.0
-pacing_interval_ns = 80
 
 [collective.traffic.roce]
 retransmit_timeout_ns = 1000000
@@ -1141,7 +1140,6 @@ fn chakra_mixed_local_all_to_all_fuses_equal_delays_and_refuses_unequal_delays()
                  pkt_size_dist = {{ type = \"DiscreteUniform\", low = {MTU}, high = {MTU} }}\n\
                  [dcqcn]\n\
                  max_rate_gbps = 100.0\n\
-                 pacing_interval_ns = 80\n\
                  [roce]\n\
                  retransmit_timeout_ns = 1000000\n"
             ),
