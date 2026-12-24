@@ -30,6 +30,28 @@ pub(super) fn refund(
     Ok(())
 }
 
+/// Takes the credits of the packet that goes into service. A link without credits needs none.
+#[inline(always)]
+pub(super) fn spend(
+    node: NodeId,
+    link: &mut Option<Box<crate::HostPfcState>>,
+    payload: PayloadId,
+    packet: impl FnOnce(PayloadId) -> Result<PacketDescriptor, ExecutionError>,
+) -> Result<(), ExecutionError> {
+    let Some(link) = link else {
+        return Ok(());
+    };
+    let Some(credit) = link.credit_state_mut() else {
+        return Ok(());
+    };
+    let units = credit.packet_units(packet(payload)?.size_bytes);
+    let Some(left) = credit.available_credits.checked_sub(units) else {
+        return Err(ExecutionError::InvalidSchedulerState(node));
+    };
+    credit.available_credits = left;
+    Ok(())
+}
+
 /// The credits that a sender's next packet needs, or zero if it has none to send.
 #[inline(always)]
 pub(super) fn next_units(

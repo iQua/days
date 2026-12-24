@@ -437,10 +437,11 @@ pub(crate) mod tests {
     use super::*;
     use crate::{
         CreditEgressState, CreditIngressState, CreditQueueState, DcqcnController,
-        DcqcnControllerConfig, DropMarkPolicy, EventKind, FlowDescriptor, FlowGeneratorState,
-        FlowId, GeneratorFeedbackState, GeneratorStatus, HostPfcState, LinkDescriptor, LinkId,
-        NodeDescriptor, PayloadId, PfcQueueState, RemoteChannel, RoceCongestionControl,
-        RoceGenerator, RocePacer, ScheduledEmission, SchedulerKind, SwitchLinkControl, SwitchState,
+        DcqcnControllerConfig, DropMarkPolicy, EventKind, FlowDescriptor, FlowGeneratorKind,
+        FlowGeneratorState, FlowId, GeneratorFeedbackState, GeneratorStatus, HostPfcState,
+        LinkDescriptor, LinkId, NodeDescriptor, PayloadId, PfcQueueState, RemoteChannel,
+        RoceCongestionControl, RoceGenerator, RocePacer, ScheduledEmission, SchedulerKind,
+        SwitchLinkControl, SwitchState,
     };
 
     fn dummy_roce_generator(flow: FlowId) -> FlowGeneratorState {

@@ -264,7 +264,7 @@ pub struct RoceSenderView {
     pub next_tick_ns: Option<u64>,
     pub status: GeneratorStatus,
     /// The time of the last frame, `RocePacer::first_pacing_time_ns`.
-    pub grid_anchor_ns: u64,
+    pub last_frame_ns: u64,
 }
 
 impl RoceSenderView {
@@ -281,7 +281,7 @@ impl RoceSenderView {
             next_tick_ns: matches!(pacer, RocePacerState::Armed | RocePacerState::Stopped)
                 .then_some(generator.next_emission.departure_time_ns),
             status: generator.next_emission.status,
-            grid_anchor_ns: sender.pacer.first_pacing_time_ns,
+            last_frame_ns: sender.pacer.first_pacing_time_ns,
         }
     }
 }
@@ -299,6 +299,11 @@ pub enum RoceSenderKind {
 }
 
 impl RoceSenderKind {
+    /// The kind of a reply: a NACK or an ACK.
+    pub(crate) const fn feedback(nack: bool) -> Self {
+        if nack { Self::Nack } else { Self::Ack }
+    }
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::Tick => "tick",
@@ -330,7 +335,6 @@ pub struct RoceSenderRecord {
     pub data_class: u8,
     pub mtu_bytes: u64,
     pub total_bytes: u64,
-    pub pacing_interval_ns: u64,
     pub rto_ns: u64,
     /// Window size in bytes (zero disables the window). When `variable_window` is set, the
     /// controller's maximum rate supplies the denominator for scaling.
@@ -342,18 +346,17 @@ pub struct RoceSenderRecord {
     pub initial_rate_bps: u64,
     /// A fixed-rate pair has no DCQCN rows and uses `initial_rate_bps` throughout.
     pub congestion_control: crate::RoceCongestionControl,
-    /// The controller rate a tick credited, for a tick that credited one.
-    pub rate_bps: Option<u64>,
+    /// The rate of the controller after the step. The next turn follows from it.
+    pub rate_bps: u64,
     /// The ACK or NACK value of an `ack` or `nack` transition.
     pub input_acknowledgment: Option<u64>,
     /// The ECN echo carried by the incoming ACK or NACK.
     pub input_ce_echo: Option<bool>,
     pub emitted: Option<RoceEmission>,
+    /// When the frame has left the card. A sender whose next turn comes by then stays there.
+    pub end_ns: Option<u64>,
     pub before: RoceSenderView,
     pub after: RoceSenderView,
-    /// The earliest rate-changing instant after materialization and any `on_feedback` call,
-    /// or `u64::MAX` when none is armed (`DcqcnController::due_ns`).
-    pub controller_due_ns: u64,
 }
 
 /// The receiver state one record compares before and after an arrival.

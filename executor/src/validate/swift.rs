@@ -256,8 +256,11 @@ pub fn validate_sender_timers(
     }
     if !gated {
         let need = crate::swift::need(sender);
-        super::card::status(&generator.next_emission, sender.pacer_armed, need, stop_ns)
-            .map_err(Invalid)?;
+        let status =
+            super::card::status(&generator.next_emission, sender.pacer_armed, need, stop_ns);
+        if let Err(message) = status {
+            return Err(Invalid(message));
+        }
     }
     if sender.rto_ns == 0 || sender.snd_una == generator.bytes_emitted {
         if rto_total != 0 || sender.rto_deadline_ns != 0 {

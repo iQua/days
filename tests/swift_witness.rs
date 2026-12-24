@@ -109,7 +109,6 @@ fn sender_json(gen: &FlowGeneratorState) -> Value {
         "has_sent": s.has_sent,
         "in_retransmit": s.in_retransmit,
         "pacer_armed": s.pacer_armed,
-        "pause_parked": s.pause_parked,
     })
 }
 
@@ -179,7 +178,7 @@ fn capture_ack_step(
     for extra in &same_time_sender[1..] {
         assert_eq!(
             extra.kind,
-            SwiftTransitionKind::Pace,
+            SwiftTransitionKind::Frame,
             "unexpected extra sender event at t={t}: {same_time_sender:?}"
         );
         assert!(extra.key.phase > rec.key.phase);
@@ -238,11 +237,11 @@ fn capture_pace_step(
     assert_eq!(
         same_time_sender.len(),
         1,
-        "witness Pace at t={t} must be isolated on sender: {same_time_sender:?}"
+        "witness frame at t={t} must be isolated on sender: {same_time_sender:?}"
     );
     let before = cut(image, t);
     let after = cut(image, t + 1);
-    let pid = rec.payload.expect("pace emission carries payload");
+    let pid = rec.payload.expect("a frame carries its payload");
     let pkt = after
         .resident_packets
         .iter()
@@ -602,9 +601,9 @@ rx_target = 31
         .expect("fractional ACK");
     let frac_pace_rec = frac_recs
         .iter()
-        .filter(|r| r.kind == SwiftTransitionKind::Pace && r.payload.is_some())
+        .filter(|r| r.kind == SwiftTransitionKind::Frame && r.payload.is_some())
         .nth(1)
-        .expect("second fractional Pace emission");
+        .expect("second fractional frame");
     let frac_ack = capture_ack_step(&frac_img, &frac_recs, frac_ack_rec, 0);
     let frac_pace = capture_pace_step(&frac_img, &frac_recs, frac_pace_rec);
 

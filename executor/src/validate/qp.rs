@@ -173,7 +173,10 @@ pub(super) fn schedule(
     if gated {
         return Ok(());
     }
-    card::status(&generator.next_emission, armed, need, stop).map_err(Invalid)
+    match card::status(&generator.next_emission, armed, need, stop) {
+        Ok(()) => Ok(()),
+        Err(message) => Err(Invalid(message)),
+    }
 }
 
 /// How many frames a sender can still send.

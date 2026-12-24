@@ -26,6 +26,36 @@ pub(crate) enum Choice {
     Sender { place: usize, class: usize },
 }
 
+/// The first place of a set from `from` on.
+#[inline(always)]
+#[allow(clippy::manual_map)]
+fn first_in(set: &std::collections::BTreeSet<usize>, from: usize) -> Option<usize> {
+    match set.range(from..).next() {
+        Some(place) => Some(*place),
+        None => None,
+    }
+}
+
+/// The earlier one of `best` and the place found in `class`, if any.
+#[inline(always)]
+fn earlier(
+    best: Option<(usize, usize)>,
+    found: Option<usize>,
+    class: usize,
+) -> Option<(usize, usize)> {
+    match (best, found) {
+        (Some((other, of)), Some(place)) => {
+            if place < other {
+                Some((place, class))
+            } else {
+                Some((other, of))
+            }
+        }
+        (None, Some(place)) => Some((place, class)),
+        (best, None) => best,
+    }
+}
+
 /// The first waiting place from `from` on whose class is not paused, with its class.
 #[allow(clippy::len_zero)] // The proofs model the length of a set.
 fn first_from(link: &HostPfcState, from: usize) -> Option<(usize, usize)> {
@@ -33,12 +63,7 @@ fn first_from(link: &HostPfcState, from: usize) -> Option<(usize, usize)> {
     let mut class = 0;
     while class < 8 {
         if link.waiting[class].len() != 0 && !link.is_paused(class) {
-            if let Some(&place) = link.waiting[class].range(from..).next() {
-                best = match best {
-                    Some(other) if other.0 < place => Some(other),
-                    _ => Some((place, class)),
-                };
-            }
+            best = earlier(best, first_in(&link.waiting[class], from), class);
         }
         class += 1;
     }
@@ -160,6 +185,27 @@ pub(super) fn ask(
         host.tx_ready_pending = true;
     }
     Ok(choice)
+}
+
+/// What the `TxReady` for a choice names: the packet of the queue, or the token of the sender.
+#[inline(always)]
+pub(super) fn named(
+    choice: Option<Choice>,
+    generators: &[FlowGeneratorState],
+) -> Option<PayloadId> {
+    match choice {
+        Some(Choice::Queue { payload, .. }) => Some(payload),
+        Some(Choice::Sender { place, .. }) => token(&generators[place]),
+        None => None,
+    }
+}
+
+/// The sender at `place` was served: the round goes on after it.
+#[inline(always)]
+pub(super) fn served(link: &mut Option<Box<HostPfcState>>, place: usize) {
+    if let Some(link) = link {
+        link.next = place + 1;
+    }
 }
 
 /// The token of a RoCE sender's events.

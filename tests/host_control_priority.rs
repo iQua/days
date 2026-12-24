@@ -1,5 +1,6 @@
-//! A host NIC serves RoCE ACKs, RoCE NACKs and DCQCN CNPs ahead of queued data.
-//! The packet in service finishes first. TCP ACKs, PFC frames and data retain FIFO order.
+//! The card of a host serves RoCE ACKs, RoCE NACKs and DCQCN CNPs ahead of its RoCE senders and
+//! of queued data. The packet in service finishes first. TCP ACKs, PFC frames and data retain
+//! FIFO order.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -7,7 +8,7 @@ use std::path::{Path, PathBuf};
 use days::scenario::compile_config;
 use days_executor::{
     ArrivalDisposition, Backend, CpuConfig, MechanismTransitionRecord, NodeId, ObservationMode,
-    PacketKind, PayloadId, RoceTransitionRecord, RunResult, SimulationImage,
+    PacketKind, PayloadId, RocePacerState, RoceTransitionRecord, RunResult, SimulationImage,
     run_cpu_with_observations, run_scalar_with_observations, serialization_time_ns, validate,
 };
 
@@ -27,12 +28,12 @@ fn run_full(image: &SimulationImage) -> RunResult {
     run_scalar_with_observations(image, None, ObservationMode::Full).expect("the fixture runs")
 }
 
-/// One packet a host sourced into its NIC queue, as the full-observation records show it.
+/// One packet a host sourced, as the full-observation records show it.
 #[derive(Clone, Copy, Debug)]
 struct Sourced {
     payload: PayloadId,
-    /// The instant it entered the host queue: the sender transition that emitted it (data) or
-    /// the receiver transition that answered with it (an ACK or NACK).
+    /// The instant from which it could be served. An ACK or a NACK enters the host queue; data
+    /// have a sender that waits for the card.
     enqueued_ns: u64,
     /// Whether the packet is a RoCE ACK or NACK.
     control: bool,
@@ -63,15 +64,29 @@ fn host_timelines(image: &SimulationImage, result: &RunResult) -> BTreeMap<NodeI
         .map(|packet| (packet.id, *packet))
         .collect::<BTreeMap<_, _>>();
     let mut timelines = BTreeMap::<NodeId, Vec<Sourced>>::new();
+    let mut waits = BTreeMap::new();
     for record in records {
         let MechanismTransitionRecord::Roce(record) = record else {
             continue;
         };
         let (node, time_ns, payload, control) = match record {
-            RoceTransitionRecord::Sender(sender) => match sender.emitted {
-                Some(emission) => (sender.node, sender.key.time_ns, emission.payload, false),
-                None => continue,
-            },
+            RoceTransitionRecord::Sender(sender) => {
+                let now = sender.key.time_ns;
+                let waited = match sender.emitted {
+                    Some(_) => waits.remove(&sender.flow),
+                    None => None,
+                };
+                if sender.after.pacer == RocePacerState::Waiting {
+                    waits.entry(sender.flow).or_insert(now);
+                }
+                match sender.emitted {
+                    Some(emission) => {
+                        let since = waited.expect("a sender waits before the card serves it");
+                        (sender.node, since, emission.payload, false)
+                    }
+                    None => continue,
+                }
+            }
             RoceTransitionRecord::Receiver(receiver) => match receiver.feedback_payload {
                 Some(payload) => (receiver.node, receiver.key.time_ns, payload, true),
                 None => continue,
@@ -106,7 +121,7 @@ fn host_timelines(image: &SimulationImage, result: &RunResult) -> BTreeMap<NodeI
     timelines
 }
 
-/// Pair each control packet with data that was already queued at the same host and
+/// Pair each control packet with data whose sender already waited at the same host and
 /// had yet to start service when the control packet arrived.
 fn overtaking_pairs(timeline: &[Sourced]) -> Vec<(Sourced, Sourced)> {
     let mut pairs = Vec::new();
@@ -121,7 +136,7 @@ fn overtaking_pairs(timeline: &[Sourced]) -> Vec<(Sourced, Sourced)> {
 }
 
 #[test]
-fn a_roce_ack_queued_behind_data_departs_first() {
+fn a_roce_ack_departs_before_the_data_of_a_waiting_sender() {
     let image = lower(ACK_FIRST);
     let result = run_full(&image);
     let timelines = host_timelines(&image, &result);
@@ -141,7 +156,7 @@ fn a_roce_ack_queued_behind_data_departs_first() {
         for (control, data) in overtaking_pairs(timeline) {
             assert!(
                 control.departed_ns < data.departed_ns,
-                "{node:?}: the ACK {:?} queued at {} waits behind data {:?} queued at {} that \
+                "{node:?}: the ACK {:?} queued at {} waits behind data {:?} ready at {} that \
                  had not started (it starts at {})",
                 control.payload,
                 control.enqueued_ns,
@@ -154,7 +169,7 @@ fn a_roce_ack_queued_behind_data_departs_first() {
     }
     assert!(
         exercised > 0,
-        "the fixture queues an ACK while its host's data waits"
+        "the fixture queues an ACK while its host's sender waits"
     );
     let finished = result
         .host_states
@@ -196,16 +211,16 @@ fn resumed_from(image: &SimulationImage, prefix: &RunResult) -> SimulationImage 
     resumed
 }
 
-/// Resume with an ACK ahead of older data. The checkpoint must validate and reach the
+/// Resume with an ACK ahead of a sender that waited before it came. The checkpoint must validate and reach the
 /// uninterrupted Scalar state. CPU with one to four workers must match the resumed run.
 #[test]
-fn a_checkpoint_with_an_ack_queued_ahead_of_data_resumes_exactly() {
+fn a_checkpoint_with_an_ack_ahead_of_a_waiting_sender_resumes_exactly() {
     let image = lower(ACK_FIRST);
     let full = run_full(&image);
     let uninterrupted =
         run_scalar_with_observations(&image, None, ObservationMode::Summary).expect("runs");
     let timelines = host_timelines(&image, &full);
-    // Stop just before the first such ACK starts service so both packets are still queued.
+    // Stop just before the first such ACK starts service so both still wait.
     let (node, control, data) = timelines
         .iter()
         .flat_map(|(node, timeline)| {
@@ -217,7 +232,7 @@ fn a_checkpoint_with_an_ack_queued_ahead_of_data_resumes_exactly() {
             data.enqueued_ns < control.enqueued_ns && control.started_ns > control.enqueued_ns
         })
         .min_by_key(|(_, control, data)| (control.started_ns, control.payload, data.payload))
-        .expect("an ACK waits in a queue that holds older data");
+        .expect("an ACK waits at a host whose sender waits longer");
     assert!(
         control.started_ns < data.started_ns,
         "the ACK {control:?} is served before the older data {data:?}"
@@ -231,21 +246,10 @@ fn a_checkpoint_with_an_ack_queued_ahead_of_data_resumes_exactly() {
         .find(|descriptor| descriptor.id == node)
         .unwrap()
         .state_slot as usize;
-    let queue = prefix.host_states[slot]
-        .queue
-        .iter()
-        .copied()
-        .collect::<Vec<_>>();
-    let position = |payload| {
-        queue
-            .iter()
-            .position(|queued| *queued == payload)
-            .unwrap_or_else(|| panic!("{payload:?} is queued at the horizon: {queue:?}"))
-    };
-    assert!(
-        position(control.payload) < position(data.payload),
-        "the ACK is queued ahead of the older data: {queue:?}"
-    );
+    let host = &prefix.host_states[slot];
+    assert!(host.queue.contains(&control.payload), "{:?}", host.queue);
+    let card = host.pfc.as_deref().expect("the state of the card");
+    assert!(card.waiting.iter().any(|class| !class.is_empty()));
     let resumed = resumed_from(&image, &prefix);
     validate(&resumed, Backend::Scalar).expect("the checkpoint validates");
     let finished = run_scalar_with_observations(&resumed, None, ObservationMode::Summary)

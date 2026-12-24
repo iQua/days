@@ -4265,10 +4265,17 @@ fn validate_traffic(
                 recovery,
             };
             let ordinal = roce_keys::intern(roce_keys, key);
+            // The rate of a queue pair paces it (`roce_pacer`). The key keeps the interval of a DCQCN
+            // pair, because the seed of the flow and its routes depend on it.
+            let interval_ns = match control {
+                RoceControlKey::Dcqcn(controller) => controller.pacing_interval_ns,
+                RoceControlKey::LineRate { .. }
+                | RoceControlKey::Swift(_)
+                | RoceControlKey::Hpcc(_) => 0,
+            };
             (
                 TrafficKind::Roce(u64::try_from(ordinal).expect("key count fits u64")),
-                // The rate of a queue pair paces it (`roce_pacer`).
-                0,
+                interval_ns,
                 Termination::Bytes(size),
             )
         }
@@ -9154,14 +9161,14 @@ initial_delay = 0.0
 
         #[test]
         fn timed_ack_resumes_with_the_same_origin_sequence() {
-            let image = timed_pairs("9168361865.660810867");
+            let image = timed_pairs("2294656558.491050076");
             admits(&image);
             let whole = run_scalar(&image, None).unwrap();
-            assert_eq!(whole.host_states[0].next_origin_seq, 159);
+            assert_eq!(whole.host_states[0].next_origin_seq, 139);
             assert_eq!(whole.summary.dropped_packets, 0);
             assert!(whole.pending_events.is_empty());
             let saved = checkpoint(image, 86);
-            assert_eq!(saved.host_states[0].next_origin_seq, 159);
+            assert_eq!(saved.host_states[0].next_origin_seq, 139);
             admits(&saved);
             let resumed = run_scalar(&saved, None).unwrap();
             assert_eq!(resumed.host_states, whole.host_states);
@@ -9172,12 +9179,14 @@ initial_delay = 0.0
         fn a_forwarded_packet_does_not_need_another_source_transmission() {
             // At this stop, the sender has exactly enough sequence space left after the first
             // transmission. Charging it for the forwarded packet would reject the checkpoint.
-            let image = timed_pairs("9168361865.660810939");
-            let mut saved = checkpoint(image, 21);
+            let mut saved = checkpoint(timed_pairs("2294656558.491050076"), 21);
+            saved.stop_time_ns += 18;
             let source = &saved.host_states[0];
             assert!(source.queue.is_empty());
             assert!(source.in_service.is_some());
-            assert_eq!(source.next_origin_seq, 52);
+            assert_eq!(source.next_origin_seq, 31);
+            admits(&saved);
+            saved.host_states[0].next_origin_seq += 1;
             admits(&saved);
             saved.host_states[0].next_origin_seq += 1;
             let error = validate(&saved, Backend::Scalar).unwrap_err();
@@ -9193,14 +9202,12 @@ initial_delay = 0.0
             image.stop_time_ns = 1;
             let mut saved = checkpoint(image, 1);
             assert_eq!(saved.initial_events[0].key.time_ns, 1);
-            // Three transmission events, one possible reply re-arm and the
-            // timeout re-arm at the stop. No pacing tick remains.
-            saved.host_states[0].next_origin_seq = u64::MAX - 5;
+            saved.host_states[0].next_origin_seq = u64::MAX - 35;
             admits(&saved);
             saved.host_states[0].next_origin_seq += 1;
             let error = validate(&saved, Backend::Scalar).unwrap_err();
             assert!(
-                error.to_string().contains("reserving 5 generated events"),
+                error.to_string().contains("reserving 35 generated events"),
                 "{error}"
             );
         }
@@ -9454,7 +9461,7 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
             let whole = run_scalar(&image, None).unwrap();
             assert!(whole.pending_events.is_empty());
             let saved = checkpoint(image, 21 + delay_ns);
-            assert_eq!(saved.host_states[0].next_origin_seq, 52);
+            assert_eq!(saved.host_states[0].next_origin_seq, 31);
             assert!(saved.host_states[0].pfc.is_some());
             admits(&saved);
             let resumed = run_scalar(&saved, None).unwrap();
@@ -9466,18 +9473,18 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
 
         #[test]
         fn host_pfc_restart_near_the_origin_limit() {
-            check_host_pfc_restart("9168361865.660810937", 0);
-            check_host_pfc_restart("9168361865.660810938", 0);
+            check_host_pfc_restart("2293515364.131487201", 0);
+            check_host_pfc_restart("2293515364.131487202", 0);
         }
 
         #[test]
         fn delayed_host_pfc_restart_near_the_origin_limit() {
-            check_host_pfc_restart("9168361865.660810940", 1);
+            check_host_pfc_restart("2293515364.131487203", 1);
         }
 
         #[test]
-        fn host_pfc_every_cut_at_the_last_admitted_stop() {
-            for (stop, delay) in [("9168361865.660810939", 0), ("9168361865.660810940", 1)] {
+        fn host_pfc_every_cut_near_the_last_admitted_stop() {
+            for (stop, delay) in [("2293515364.131487102", 0), ("2293515364.131487103", 1)] {
                 let mut image = host_pfc_pairs(stop, delay);
                 let whole = run_scalar(&image, None).unwrap();
                 for cut in (0..=90).chain([999, 1000, 1001]) {
@@ -9489,11 +9496,11 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
                     assert_eq!(resumed.resident_packets, whole.resident_packets);
                     assert_eq!(resumed.pending_events, whole.pending_events);
                 }
-                image.stop_time_ns += 1;
+                image.stop_time_ns += 101;
                 for backend in BACKENDS {
                     let error = validate(&image, backend).unwrap_err();
                     assert!(
-                        error.to_string().contains("origin sequence space"),
+                        error.to_string().contains("generated-event count"),
                         "{error}"
                     );
                     assert_eq!(
@@ -9507,10 +9514,10 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
         #[test]
         fn three_queue_pairs_resume_near_the_origin_sequence_limit() {
             for (stop, rto_ns, cursor) in [
-                ("9063664025.915370479", 58, 98),
-                ("9074969592.923439554", 68, 98),
-                ("9077744557.267068882", 71, 98),
-                ("9150170671.482912501", 0, 97),
+                ("2268005444.248335401", 58, 78),
+                ("2270837054.183577255", 68, 78),
+                ("2271532077.074155710", 71, 78),
+                ("2289672199.306094654", 0, 37),
             ] {
                 let line = fast_line(stop);
                 let qp = pair(2000, 0, 1, 1) + "ack_size_bytes = 64\n";
@@ -9557,14 +9564,14 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
 
         #[test]
         fn mixed_pfc_timers_resume_with_packets_in_flight() {
-            let image = mixed_pfc_timers("9212317256.147398924", None);
+            let image = mixed_pfc_timers("2282024379.750052771", None);
             admits(&image);
             let whole = run_scalar(&image, None).unwrap();
             assert!(whole.pending_events.is_empty());
             for cut in [41, 61, 81, 101, 121] {
                 let saved = checkpoint(image.clone(), cut);
                 if cut == 81 {
-                    assert_eq!(saved.host_states[0].next_origin_seq, 187);
+                    assert_eq!(saved.host_states[0].next_origin_seq, 47);
                 }
                 admits(&saved);
                 let resumed = run_scalar(&saved, None).unwrap();
@@ -9577,12 +9584,12 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
 
         #[test]
         fn bidirectional_host_pfc_preserves_state_across_reload() {
-            check_mixed_pfc_reload("9210937271.538199234", "[[1, 0]]", 101);
+            check_mixed_pfc_reload("2280331797.232159160", "[[1, 0]]", 17);
         }
 
         #[test]
         fn two_host_pfc_controllers_preserve_state_across_reload() {
-            check_mixed_pfc_reload("9210477368.538821441", "[[0, 2]]", 103);
+            check_mixed_pfc_reload("2278219596.604860009", "[[0, 2]]", 18);
         }
 
         fn check_mixed_pfc_reload(stop: &str, route: &str, cursor: u64) {
@@ -9615,13 +9622,21 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
             let qp = pair(1000, 0, 1, 0) + "ack_size_bytes = 64\n";
             let image = lower(&format!("{line}{PFC}{qp}{qp}")).unwrap();
             let mut saved = checkpoint(image, 1);
-            assert_eq!(saved.host_states[0].queue.len(), 1);
+            // The first pair's frame is on the wire, and the second pair waits for the card.
+            let waiting = &saved.host_states[0].pfc.as_deref().unwrap().waiting;
+            assert_eq!(
+                waiting
+                    .iter()
+                    .map(std::collections::BTreeSet::len)
+                    .sum::<usize>(),
+                1
+            );
             assert!(saved.host_states[0].in_service.is_some());
             let flow = &saved.flows[0];
             let controller = saved.links[flow.route[1].0 as usize].source;
             let slot = saved.nodes[controller.0 as usize].state_slot;
             let next = &mut saved.switch_states[slot as usize].next_origin_seq;
-            // Pause the queue before completion. Twice, a RESUME issues
+            // Pause the class before completion. Twice, a RESUME issues
             // TxReady and a same-instant PAUSE prevents it starting service.
             for (time_ns, pause) in [
                 (2, true),
@@ -9712,12 +9727,12 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
         #[test]
         fn reject_fabricated_nack_width() {
             let lossy = include_str!("../../configs/roce/roce_gbn_lossy.toml");
-            for (width, cut) in [(40, 255_320), (64, 263_512), (80, 255_640)] {
+            for width in [40, 64, 80] {
                 let text = lossy.replace(
                     "[flow.traffic.roce]",
                     &format!("[flow.traffic.roce]\nack_size_bytes = {width}"),
                 );
-                let mut saved = checkpoint(lower(&text).unwrap(), cut);
+                let mut saved = checkpoint(lower(&text).unwrap(), 256_100);
                 admits(&saved);
                 let nack = saved
                     .initial_packets
@@ -9796,7 +9811,7 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
                 .find(|i| i.controlled_link == link)
                 .unwrap();
             assert_eq!(ingress.max_frame_bytes, [1000, 40, 64, 0, 0, 0, 0, 0]);
-            let result = run_scalar(&image, Some(3010)).unwrap();
+            let result = run_scalar(&image, Some(4010)).unwrap();
             assert!(
                 result
                     .resident_packets

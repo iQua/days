@@ -149,9 +149,7 @@ impl TransitionState<'_> {
         if !card::waits(generator) {
             card::seat(node.id, &mut state.pfc, class, place, false)?;
         }
-        if let Some(card) = &mut state.pfc {
-            card.next = place + 1;
-        }
+        card::served(&mut state.pfc, place);
         state.queue.push_front(frame.data.id);
         if let Some(token) = token {
             let cursor = &mut state.next_origin_seq;
@@ -300,21 +298,19 @@ fn go_back_n_tick(
     let controller = &mut sender.controller;
     rows.controller = pfc::host::phase_one(parent, flow, full, complete, controller);
     let tick = qp::settle(generator, sender, parent.key.time_ns, context.stop_time_ns)?;
-    if let Some(before) = before {
-        rows.sender = Some(roce_sender_record(
-            parent.key,
-            context.node,
-            flow,
-            crate::RoceSenderKind::Tick,
-            context.class,
-            sender,
-            None,
-            None,
-            None,
-            before,
-            crate::RoceSenderView::of(generator, sender),
-        ));
-    }
+    rows.sender = roce_sender_record(
+        parent.key,
+        context.node,
+        flow,
+        crate::RoceSenderKind::Tick,
+        context.class,
+        sender,
+        None,
+        None,
+        None,
+        before,
+        generator,
+    );
     Ok(tick)
 }
 
@@ -476,7 +472,6 @@ fn go_back_n_frame(
     } = context;
     let now = parent.key.time_ns;
     let before = pfc::host::snapshot(full, generator, sender);
-    let rate = sender.controller.current_rate_bps;
     let (emission, timer_ns) = qp::emit(
         generator, sender, next, sourced, node, node_count, now, flow,
     )?;
@@ -485,21 +480,19 @@ fn go_back_n_frame(
     rows.controller = pfc::host::phase_one(parent, flow, full, false, controller);
     let end = end_ns(link, now, emission.bytes)?;
     let tick_ns = qp::settle(generator, sender, end, context.stop_time_ns)?;
-    if let Some(before) = before {
-        rows.sender = Some(roce_sender_record(
-            parent.key,
-            node,
-            flow,
-            crate::RoceSenderKind::Frame,
-            context.class,
-            sender,
-            Some(rate),
-            None,
-            Some(emission),
-            before,
-            crate::RoceSenderView::of(generator, sender),
-        ));
-    }
+    rows.sender = roce_sender_record(
+        parent.key,
+        node,
+        flow,
+        crate::RoceSenderKind::Frame,
+        context.class,
+        sender,
+        Some(end),
+        None,
+        Some(emission),
+        before,
+        generator,
+    );
     Ok(Frame {
         data: qp::data(flow, now, emission),
         timer_ns,
@@ -529,7 +522,6 @@ fn selective_frame(
     } = context;
     let now = parent.key.time_ns;
     let before = selective::snapshot(full, generator, sender, pair);
-    let rate = sender.controller.current_rate_bps;
     let (emission, timer_ns) = selective::emit(
         generator, sender, pair, next, sourced, node, node_count, now, flow,
     )?;
@@ -547,7 +539,7 @@ fn selective_frame(
             context.class,
             sender,
             pair,
-            Some(rate),
+            Some(end),
             None,
             None,
             None,

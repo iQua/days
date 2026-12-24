@@ -163,8 +163,8 @@ fn same(set: &BTreeSet<usize>, found: &BTreeSet<usize>) -> bool {
     }
 }
 
-/// The place where the round of a card goes on is that of one of its senders, or that of the queue.
-/// A card without RoCE senders has no round.
+/// The round of a card goes on after one of its senders, or from the start.
 pub(super) fn round(link: &HostPfcState, generators: &[FlowGeneratorState]) -> bool {
-    link.next == 0 || link.next <= generators.len() && has_sender(generators)
+    let next = link.next;
+    next == 0 || next <= generators.len() && takes_part(&generators[next - 1].kind)
 }

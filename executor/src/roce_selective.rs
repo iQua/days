@@ -1275,7 +1275,7 @@ pub struct RoceSelectiveSenderView {
     pub pacer: RocePacerState,
     pub next_tick_ns: Option<u64>,
     pub status: GeneratorStatus,
-    pub grid_anchor_ns: u64,
+    pub last_frame_ns: u64,
 }
 
 impl RoceSelectiveSenderView {
@@ -1288,6 +1288,12 @@ impl RoceSelectiveSenderView {
             RocePacerState::Parked
         } else {
             RocePacerState::of(sender.pacer_armed, generator.next_emission.status)
+        };
+        let next_tick_ns = match pacer {
+            RocePacerState::Armed | RocePacerState::Stopped => {
+                Some(generator.next_emission.departure_time_ns)
+            }
+            _ => None,
         };
         Self {
             una_ord: selective.una_ord,
@@ -1304,10 +1310,9 @@ impl RoceSelectiveSenderView {
             retry_count: selective.retry_count,
             exhausted: selective.exhausted,
             pacer,
-            next_tick_ns: matches!(pacer, RocePacerState::Armed | RocePacerState::Stopped)
-                .then_some(generator.next_emission.departure_time_ns),
+            next_tick_ns,
             status: generator.next_emission.status,
-            grid_anchor_ns: sender.pacer.first_pacing_time_ns,
+            last_frame_ns: sender.pacer.first_pacing_time_ns,
         }
     }
 }
@@ -1324,21 +1329,22 @@ pub struct RoceSelectiveSenderRecord {
     pub total_bytes: u64,
     pub reorder_packets: u32,
     pub retry_limit: u32,
-    pub pacing_interval_ns: u64,
     pub rto_ns: u64,
     pub window_bytes: u64,
     pub variable_window: bool,
     pub maximum_rate_bps: u64,
     pub initial_rate_bps: u64,
     pub congestion_control: RoceCongestionControl,
-    pub rate_bps: Option<u64>,
+    /// The rate of the controller after the step.
+    pub rate_bps: u64,
     pub input_ack: Option<RoceSelectiveAckHeader>,
     pub input_nack_psn: Option<u64>,
     pub input_ce_echo: Option<bool>,
     pub emitted: Option<RoceEmission>,
+    /// When the frame has left the card.
+    pub end_ns: Option<u64>,
     pub before: RoceSelectiveSenderView,
     pub after: RoceSelectiveSenderView,
-    pub controller_due_ns: u64,
 }
 
 /// One selective queue-pair reliability transition record.

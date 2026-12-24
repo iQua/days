@@ -260,7 +260,7 @@ fn held_back(hosts: &[HostState]) -> usize {
     hosts
         .iter()
         .filter_map(|host| host.pfc.as_deref())
-        .flat_map(|link| &link.pause_parked)
+        .flat_map(|link| &link.waiting)
         .map(|parked| parked.len())
         .sum()
 }
@@ -310,7 +310,7 @@ fn runs_continue_from_a_checkpoint_on_every_engine() {
         ("ring, PFC", [120_000, 440_000]),
         ("tree", [80_000, 440_000]),
         ("tree, credits", [80_000, 580_000]),
-        ("halving, loss", [100_000, 520_000]),
+        ("halving, loss", [100_000, 640_000]),
     ] {
         let scenario = SCENARIOS.into_iter().find(|scenario| scenario.0 == name);
         let image = lower(scenario.expect("a scenario of the table"));

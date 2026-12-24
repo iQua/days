@@ -350,14 +350,15 @@ impl<'a> Capture<'a> {
         let mut enqueued = Vec::new();
         let records = &state.capture_mechanisms()[self.mechanisms..];
         self.mechanisms += records.len();
-        if node.kind == NodeKind::Host
-            && !matches!(event.kind, EventKind::TxReady | EventKind::TxComplete)
-        {
+        // At `TxReady` a host can build the frame of the sender that its card serves.
+        if node.kind == NodeKind::Host && event.kind != EventKind::TxComplete {
             let host = state.host_state_ref(node)?;
             let mut affected = BTreeSet::new();
-            if let Some(packet) = self.packets.get(&event.payload) {
-                if !packet.kind.is_control_frame() {
-                    affected.insert(packet.flow);
+            if event.kind != EventKind::TxReady {
+                if let Some(packet) = self.packets.get(&event.payload) {
+                    if !packet.kind.is_control_frame() {
+                        affected.insert(packet.flow);
+                    }
                 }
             }
             // Scheduled descriptors become observed only upon actual injection. The rest of

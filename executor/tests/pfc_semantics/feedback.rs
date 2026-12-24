@@ -13,13 +13,17 @@ fn split_priorities(image: &mut SimulationImage, flow: FlowId, bytes: u64, ack_b
     let desc = &mut image.flows[flow.0 as usize];
     desc.feedback_priority = REPLY_CLASS;
     let slot = image.nodes[desc.source.0 as usize].state_slot as usize;
+    if image.host_states[slot].pfc.is_none() {
+        image.host_states[slot].pfc = Some(Box::default());
+    }
     let sender = &mut image.host_states[slot].generators[0];
     let token = sender.next_emission.payload;
     sender.next_emission.departure_time_ns = FIRST_TICK;
     sender.kind = FlowGeneratorKind::Roce(RoceGenerator {
         pacer: RocePacer {
             first_pacing_time_ns: FIRST_TICK,
-            pacing_interval_ns: 4096,
+            // The time of a frame at 1 Gb/s.
+            pacing_interval_ns: 8 * bytes,
             mtu_bytes: bytes,
             total_bytes: bytes,
         },
@@ -196,63 +200,11 @@ fn stopped_pair() -> SimulationImage {
     image
 }
 
+/// A turn after the stop time stops a sender for good: the NACK does not start it again.
 #[test]
-fn stopped_pair_cannot_restart_before_the_cutoff() {
-    // Its stored departure is 5096 and the stop is 2000. A NACK one
-    // nanosecond before the grid would rearm the 1000 ns tick and
-    // generate an unbudgeted ACK on the monitored reverse path.
-    let mut image = stopped_pair();
-    image.switch_states[1].next_origin_seq = u64::MAX / image.nodes.len() as u64 + 1;
-    image.initial_events[0].key.time_ns = FIRST_TICK - 1;
-    assert_admission(&image, Some("Stopped with a pacing tick still reachable"));
-    // A rewind exactly on the grid restarts strictly after it.
-    image.initial_events[0].key.time_ns = FIRST_TICK;
-    let after = checkpoint(image, 2001);
+fn a_nack_does_not_start_a_stopped_pair() {
+    let after = checkpoint(stopped_pair(), 2001);
     let sender = &after.host_states[1].generators[0];
     assert_eq!(sender.next_emission.status, GeneratorStatus::Stopped);
     assert_eq!(sender.packets_emitted, 0);
-}
-
-#[test]
-fn window_floor_cannot_stop_a_pair_with_a_live_grid_point() {
-    let mut image = stopped_pair();
-    let sender = &mut image.host_states[1].generators[0];
-    sender.packets_emitted = 1;
-    sender.bytes_emitted = 512;
-    sender.feedback.outstanding_bytes = 512;
-    sender.feedback.unacknowledged_bytes = 512;
-    sender.next_emission.status = GeneratorStatus::Blocked;
-    let FlowGeneratorKind::Roce(qp) = &mut sender.kind else {
-        unreachable!()
-    };
-    qp.next_psn = 512;
-    qp.pacer.total_bytes = 1024;
-    qp.window_bytes = 512;
-    qp.window_parked = true;
-    image.host_states[0].roce_receivers.as_mut().unwrap()[0].total_bytes = 1024;
-    image.host_states[1].sourced_packets = 1;
-    image.host_states[1].next_payload_seq = 2;
-    // A NACK before this imported floor will turn it into a stopped
-    // departure. An on-grid floor beyond stop cannot skip a live tick.
-    assert_admission(&image, Some("pacing tick still reachable"));
-    image.host_states[1].generators[0]
-        .next_emission
-        .departure_time_ns = FIRST_TICK;
-    let _ = checkpoint(image, 2);
-}
-
-#[test]
-fn stopped_pair_needs_a_representable_restart() {
-    let mut image = stopped_pair();
-    // The first NACK is exactly on a grid whose next point is 2^64.
-    image.stop_time_ns = 1 << 63;
-    image.initial_events[0].key.time_ns = image.stop_time_ns;
-    let sender = &mut image.host_states[1].generators[0];
-    sender.next_emission.departure_time_ns = image.stop_time_ns + 1;
-    let FlowGeneratorKind::Roce(qp) = &mut sender.kind else {
-        unreachable!()
-    };
-    qp.pacer.first_pacing_time_ns = 0;
-    qp.pacer.pacing_interval_ns = image.stop_time_ns;
-    assert_admission(&image, Some("cannot represent its next pacing tick"));
 }

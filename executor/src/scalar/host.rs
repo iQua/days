@@ -93,6 +93,16 @@ fn keep<T>(slot: &mut Option<T>, row: Option<T>) {
     }
 }
 
+/// Takes the packet at `position` out of the queue.
+#[inline(always)]
+fn take(queue: &mut std::collections::VecDeque<PayloadId>, position: usize) -> Option<PayloadId> {
+    if position == 0 {
+        queue.pop_front()
+    } else {
+        queue.remove(position)
+    }
+}
+
 /// Checks that a packet of `flow` arrived at the end of its flow.
 #[inline(always)]
 fn endpoint(node: NodeId, expected: NodeId, flow: FlowId) -> Result<(), ExecutionError> {
@@ -908,23 +918,12 @@ impl TransitionState<'_> {
         let Some((state, _)) = self.hosts.entry_mut(slot) else {
             return Err(invalid_slot(node));
         };
-        let taken = if position == 0 {
-            state.queue.pop_front()
-        } else {
-            state.queue.remove(position)
-        };
-        let Some(payload) = taken else {
+        let Some(payload) = take(&mut state.queue, position) else {
             return Err(ExecutionError::InvalidSchedulerState(node.id));
         };
-        if let Some(link) = &mut state.pfc {
-            if let Some(credit) = link.credit_state_mut() {
-                let units = credit.packet_units(resident_packet(packets, payload)?.size_bytes);
-                credit.available_credits = credit
-                    .available_credits
-                    .checked_sub(units)
-                    .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
-            }
-        }
+        credit::spend(node.id, &mut state.pfc, payload, move |id| {
+            resident_packet(packets, id)
+        })?;
         state.in_service = Some(payload);
         Ok((state.egress_link, payload))
     }
@@ -1009,12 +1008,7 @@ impl TransitionState<'_> {
             move |id| resident_packet(packets, id),
             move |flow, kind| flow_class(image, flow, kind),
         )?;
-        let payload = match choice {
-            Some(card::Choice::Queue { payload, .. }) => Some(payload),
-            Some(card::Choice::Sender { place, .. }) => card::token(&state.generators[place]),
-            None => None,
-        };
-        let Some(payload) = payload else {
+        let Some(payload) = card::named(choice, &state.generators) else {
             return Ok(());
         };
         ChildEmission {
@@ -1743,25 +1737,19 @@ impl TransitionState<'_> {
         )?;
         keep(&mut rows.controller, controller);
         let class = flow.priority;
-        if let Some(before) = before {
-            rows.sender = Some(roce_sender_record(
-                parent.key,
-                node.id,
-                packet.flow,
-                if nack {
-                    crate::RoceSenderKind::Nack
-                } else {
-                    crate::RoceSenderKind::Ack
-                },
-                class,
-                &sender,
-                None,
-                Some(header),
-                None,
-                before,
-                crate::RoceSenderView::of(generator, &sender),
-            ));
-        }
+        rows.sender = roce_sender_record(
+            parent.key,
+            node.id,
+            packet.flow,
+            crate::RoceSenderKind::feedback(nack),
+            class,
+            &sender,
+            None,
+            Some(header),
+            None,
+            before,
+            generator,
+        );
         reseat(node.id, state.pfc, class, position, waited, generator)?;
         let token = sender.pacing_timer_payload;
         qp::timers(
@@ -2597,10 +2585,27 @@ impl TransitionState<'_> {
         emission.emit(origin.id, &mut state.next_origin_seq, parent, children)
     }
 
+    /// Stamps the packet that the card of the host has started to send, if there is one.
+    pub(super) fn stamp_swift_service(
+        &mut self,
+        node: NodeDescriptor,
+        now_ns: u64,
+    ) -> Result<(), ExecutionError> {
+        let state = match self.host_state(node) {
+            Ok(state) => state,
+            Err(error) => return Err(error),
+        };
+        let in_service = state.in_service;
+        let Some(payload) = in_service else {
+            return Ok(());
+        };
+        self.stamp_swift_tx_ready(node.id, payload, now_ns)
+    }
+
     /// Stamps `T1` (data) or `T3` (feedback) on a Swift packet at host `TxReady` and mirrors
     /// the stamped descriptor into `observed_packets` in Full mode so Scalar and CPU match.
     #[inline(never)]
-    pub(super) fn stamp_swift_tx_ready(
+    fn stamp_swift_tx_ready(
         &mut self,
         node: NodeId,
         payload: PayloadId,

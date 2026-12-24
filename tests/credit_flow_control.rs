@@ -938,7 +938,7 @@ window_bytes = 0
     let full = run_scalar(&image, None).expect("full Scalar run");
     assert_all_roce_complete(&full);
 
-    let mut saw_pause_parked = false;
+    let mut saw_waiting = false;
     for horizon_ns in [40_u64, 80, 120, 200, 350, 600, 1_000, 2_000] {
         let cp = checkpoint(&image, horizon_ns);
         validate(&cp, Backend::Scalar)
@@ -946,9 +946,9 @@ window_bytes = 0
         if cp.host_states.iter().any(|h| {
             h.pfc
                 .as_deref()
-                .is_some_and(|p| p.pause_parked.iter().any(|set| !set.is_empty()))
+                .is_some_and(|p| p.waiting.iter().any(|set| !set.is_empty()))
         }) {
-            saw_pause_parked = true;
+            saw_waiting = true;
         }
         let resumed = run_scalar(&cp, None).expect("resumed Scalar run");
         assert_eq!(resumed.host_states, full.host_states);
@@ -956,8 +956,8 @@ window_bytes = 0
         assert_eq!(resumed.pending_events, full.pending_events);
     }
     assert!(
-        saw_pause_parked,
-        "at least one checkpoint must observe a RoCE pacer parked in HostPfcState::pause_parked"
+        saw_waiting,
+        "at least one checkpoint must observe a RoCE pacer parked in HostPfcState::waiting"
     );
 
     let cpu4 = run_cpu(

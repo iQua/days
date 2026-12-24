@@ -2913,10 +2913,7 @@ impl<'image> TransitionState<'image> {
             match parent.kind {
                 EventKind::TxReady => {
                     self.dispatch_selected::<false, false>(node, handler, parent, children, None)?;
-                    if let Some(payload) = self.host_state(node)?.in_service {
-                        self.stamp_swift_tx_ready(node.id, payload, parent.key.time_ns)?;
-                    }
-                    return Ok(());
+                    return self.stamp_swift_service(node, parent.key.time_ns);
                 }
                 EventKind::RemoteArrival => {
                     let packet = self.packet(parent.payload)?;
@@ -4745,7 +4742,7 @@ fn image_flow_priority(network: &SimulationImage, flow: FlowId) -> Result<u8, Ex
     Ok(image_flow(network, flow)?.priority)
 }
 
-/// A queue-pair sender record of the pinned schema.
+/// The record of a step of a queue pair's sender, if there is a state from `before` the step.
 #[allow(clippy::too_many_arguments)]
 fn roce_sender_record(
     key: EventKey,
@@ -4754,37 +4751,37 @@ fn roce_sender_record(
     kind: crate::RoceSenderKind,
     data_class: u8,
     sender: &crate::RoceGenerator,
-    rate_bps: Option<u64>,
+    end_ns: Option<u64>,
     input: Option<crate::RoceAckHeader>,
     emitted: Option<crate::RoceEmission>,
-    before: crate::RoceSenderView,
-    after: crate::RoceSenderView,
-) -> crate::MechanismTransitionRecord {
-    crate::MechanismTransitionRecord::Roce(crate::RoceTransitionRecord::Sender(
-        crate::RoceSenderRecord {
-            key,
-            node,
-            flow,
-            kind,
-            data_class,
-            mtu_bytes: sender.pacer.mtu_bytes,
-            total_bytes: sender.pacer.total_bytes,
-            pacing_interval_ns: sender.pacer.pacing_interval_ns,
-            rto_ns: sender.rto_ns,
-            window_bytes: sender.window_bytes,
-            variable_window: sender.variable_window,
-            maximum_rate_bps: sender.controller.config.maximum_rate_bps,
-            initial_rate_bps: sender.controller.config.initial_rate_bps,
-            congestion_control: sender.congestion_control,
-            rate_bps,
-            input_acknowledgment: input.map(|header| header.acknowledgment),
-            input_ce_echo: input.map(|header| header.ce_echo),
-            emitted,
-            before,
-            after,
-            controller_due_ns: sender.controller.due_ns(),
-        },
-    ))
+    before: Option<crate::RoceSenderView>,
+    generator: &crate::FlowGeneratorState,
+) -> Option<crate::MechanismTransitionRecord> {
+    let before = before?;
+    let after = crate::RoceSenderView::of(generator, sender);
+    let record = crate::RoceTransitionRecord::Sender(crate::RoceSenderRecord {
+        key,
+        node,
+        flow,
+        kind,
+        data_class,
+        mtu_bytes: sender.pacer.mtu_bytes,
+        total_bytes: sender.pacer.total_bytes,
+        rto_ns: sender.rto_ns,
+        window_bytes: sender.window_bytes,
+        variable_window: sender.variable_window,
+        maximum_rate_bps: sender.controller.config.maximum_rate_bps,
+        initial_rate_bps: sender.controller.config.initial_rate_bps,
+        congestion_control: sender.congestion_control,
+        rate_bps: sender.controller.current_rate_bps,
+        input_acknowledgment: input.map(|header| header.acknowledgment),
+        input_ce_echo: input.map(|header| header.ce_echo),
+        emitted,
+        end_ns,
+        before,
+        after,
+    });
+    Some(crate::MechanismTransitionRecord::Roce(record))
 }
 
 /// Record the feedback arrival. Constant generators need no further action. The TCP caller

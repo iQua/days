@@ -118,6 +118,7 @@ impl TransitionState<'_> {
         };
         if !self.roce_expire(node, parent, &mut rows, children)? {
             self.retire_stale_timeout(parent);
+            return Ok(());
         }
         self.publish_rows(rows);
         self.ask_card(node, parent, children)
@@ -159,21 +160,19 @@ impl TransitionState<'_> {
         // next. An armed timeout implies an incomplete pair.
         rows.controller = pfc::host::phase_one(parent, flow, full, false, &mut roce.controller);
         let (deadline, tick_ns) = qp::timeout(generator, &mut roce, flow, now, stop_time_ns)?;
-        if let Some(before) = before {
-            rows.sender = Some(roce_sender_record(
-                parent.key,
-                node.id,
-                flow,
-                crate::RoceSenderKind::Timeout,
-                class,
-                &roce,
-                None,
-                None,
-                None,
-                before,
-                crate::RoceSenderView::of(generator, &roce),
-            ));
-        }
+        rows.sender = roce_sender_record(
+            parent.key,
+            node.id,
+            flow,
+            crate::RoceSenderKind::Timeout,
+            class,
+            &roce,
+            None,
+            None,
+            None,
+            before,
+            generator,
+        );
         reseat(node.id, state.pfc, class, position, waited, generator)?;
         qp::timers(
             node.id,
@@ -199,6 +198,7 @@ impl TransitionState<'_> {
     ) -> Result<(), ExecutionError> {
         if !self.hpcc_expire(node, parent, children)? {
             self.retire_stale_timeout(parent);
+            return Ok(());
         }
         self.ask_card(node, parent, children)
     }
@@ -287,6 +287,7 @@ impl TransitionState<'_> {
         };
         if !self.selective_expire(node, parent, flow, &mut rows, children)? {
             self.retire_stale_timeout(parent);
+            return Ok(());
         }
         self.publish_rows(rows);
         self.ask_card(node, parent, children)
@@ -361,6 +362,7 @@ impl TransitionState<'_> {
         let mut record = None;
         if !self.swift_expire(node, parent, &mut record, children)? {
             self.retire_stale_timeout(parent);
+            return Ok(());
         }
         if let Some(record) = record {
             self.mechanism_transitions.push(record);
