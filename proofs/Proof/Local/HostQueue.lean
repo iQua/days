@@ -132,11 +132,11 @@ end place
   exact ⟨_, _, _, _, _, _, _, _, _, _, rfl, rfl, { T with books }⟩
 
 /-- A host records a delivery or feedback and gives up the packet, which arrived and does not wait. -/
-@[agree] theorem delivered_agree {S : Bool} {at' : event.NodeId} {parent : event.Event} {p : Packet} {d : scalar.ArrivalDisposition} (T : Twin n A o g l) (mine : A p.id.val)
+@[agree] theorem delivered_agree {S : Bool} {at' : event.NodeId} {parent : event.Event} {p : Packet} {d : scalar.ArrivalDisposition} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val)
     (ends : d = .Delivered ∨ d = .Feedback) (out : p.id.val ∉ waiting l) (on : S = o.1.spray.isSome) :
     Agree (Step fun _ _ x y => Twin n A o x y) (scalar.host.TransitionState.deliver S g at' parent p d) (scalar.host.TransitionState.deliver S l at' parent p d) := by
   unfold scalar.host.TransitionState.deliver
-  have := @terminal_agree n A
+  have := fun (g l : State) S p (T : Twin n A o g l) mine out => host_terminal_agree (S := S) (p := p) T mine out host
   walk; exact out
 
 variable {parent : event.Event} {children : alloc.vec.Vec event.Event}

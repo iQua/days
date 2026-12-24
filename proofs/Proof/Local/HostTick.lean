@@ -73,7 +73,7 @@ theorem store_tick_agree {node} {packet : Packet} {emitted terminal : Bool} {fre
   cases emitted
   · obtain ⟨T, stay⟩ := H
     have out := stay out
-    have := @terminal_agree n A o
+    have := fun (g l : State) S p (T : Twin n A o g l) mine out => host_terminal_agree (S := S) (p := p) T mine out host
     walk
   · refine Agree.call (date_due H mine) ?_
     rintro ⟨_ | _, _⟩ ⟨_ | _, _⟩ both

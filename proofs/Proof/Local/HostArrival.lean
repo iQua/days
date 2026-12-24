@@ -111,11 +111,11 @@ theorem stored_terminal {S P : Type} {I : scalar.pfc.reception.Controllers S} {J
   · rw [stored_terminal ‹_›]; simp_all; stays
   · exact waits_queue T rfl rfl ‹_› _ (member_slices ‹_› ‹_›)
 
-@[agree] theorem pause_arrival_agree {header s} (T : Twin n A o g l) (mine : A parent.payload.val) (out : parent.payload.val ∉ waiting l)
+@[agree] theorem pause_arrival_agree {header s} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A parent.payload.val) (out : parent.payload.val ∉ waiting l)
     (bare : picked s parent.payload.val = none) (now : g.spray = s) :
     Agree (Step fun _ _ x y => Alongside n A o x y) (scalar.host.TransitionState.host_pfc_remote_arrival g n parent header children) (scalar.host.TransitionState.host_pfc_remote_arrival l n parent header children) := by
   unfold scalar.host.TransitionState.host_pfc_remote_arrival scalar.pfc.reception.Receipt.finish
-  have := @terminal_bare n A o
+  have := fun (g l : State) p s (T : Twin n A o g l) mine out => host_terminal_bare (p := p) (s := s) T mine out host
   walk; exact ‹_ ∉ waiting (_, _).1›
 
 @[agree] theorem receive_credit_agree {header} (T : Twin n A o g l) :
@@ -130,18 +130,18 @@ theorem stored_terminal {S P : Type} {I : scalar.pfc.reception.Controllers S} {J
   unfold scalar.host.TransitionState.restart_parked
   walk
 
-@[agree] theorem credit_arrival_agree {header s} (T : Twin n A o g l) (mine : A parent.payload.val) (out : parent.payload.val ∉ waiting l)
+@[agree] theorem credit_arrival_agree {header s} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A parent.payload.val) (out : parent.payload.val ∉ waiting l)
     (bare : picked s parent.payload.val = none) (now : g.spray = s) :
     Agree (Step fun _ _ x y => Alongside n A o x y) (scalar.host.TransitionState.host_credit_return_arrival g n parent header children) (scalar.host.TransitionState.host_credit_return_arrival l n parent header children) := by
   unfold scalar.host.TransitionState.host_credit_return_arrival
-  have := @terminal_bare n A o
+  have := fun (g l : State) p s (T : Twin n A o g l) mine out => host_terminal_bare (p := p) (s := s) T mine out host
   walk
 
 @[agree] theorem notify_arrival_agree {s} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A parent.payload.val) (out : parent.payload.val ∉ waiting l)
     (bare : picked s parent.payload.val = none) (now : g.spray = s) :
     Agree (Step fun _ _ x y => Alongside n A o x y) (scalar.host.TransitionState.host_notify_arrival S g n parent p children) (scalar.host.TransitionState.host_notify_arrival S l n parent p children) := by
   unfold scalar.host.TransitionState.host_notify_arrival
-  have := @terminal_bare n A o
+  have := fun (g l : State) p s (T : Twin n A o g l) mine out => host_terminal_bare (p := p) (s := s) T mine out host
   walk <;> first | listed | stays
 
 theorem endpoint_eq {a b : event.NodeId} {f} (run : scalar.host.endpoint a b f = ok (.Ok ())) : a = b := by
