@@ -5583,7 +5583,7 @@ impl MetalBuffers {
         let mut observed_packets = BTreeMap::new();
         let mut departures = Vec::new();
         let mut arrivals = Vec::new();
-        let mut spray_choices = Vec::new();
+        let mut spray_choices = BTreeMap::new();
         if observation_mode == ObservationMode::Full {
             // The gather already produced what `compact_lp_log` used to produce on the host: the
             // per-LP live prefixes, concatenated in LP order.
@@ -5669,7 +5669,7 @@ impl MetalBuffers {
                 base,
                 &region,
                 live_spray_choices,
-                crate::spray::observed_choices(spray_choices, |_| true),
+                spray_choices,
             )
         });
         Ok(MetalRun {

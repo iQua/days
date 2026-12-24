@@ -1,0 +1,202 @@
+//! The result of a run, built in one way from what Scalar, the multicore engine and a partitioned
+//! run hold at the end.
+//!
+//! Aeneas translates this file to Lean, so each function has at most one loop. An event is called
+//! `pending`, because `event` would hide the Lean module of this name.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::cpu::end::{refer_port, refer_ports};
+use crate::scalar::{
+    DiagnosticPlanes, PacketArrivalObservation, PacketDeparture, RunResult, RunSummary,
+};
+use crate::{
+    Event, EventKey, EventKind, HostState, PacketDescriptor, PayloadId, SprayFlowState,
+    SprayPacketChoice, SprayRunState, SwitchState,
+};
+
+/// What a run holds at its end. Departures and arrivals come in any order.
+pub(crate) struct RunParts {
+    pub host_states: Vec<HostState>,
+    pub switch_states: Vec<SwitchState>,
+    pub summary: RunSummary,
+    pub resident_packets: Vec<PacketDescriptor>,
+    pub observed_packets: BTreeMap<PayloadId, PacketDescriptor>,
+    pub departures: Vec<(EventKey, PacketDeparture)>,
+    pub arrivals: Vec<(EventKey, PacketArrivalObservation)>,
+    /// Full observation only, in any order.
+    pub diagnostics: Option<DiagnosticPlanes>,
+    pub pending_events: Vec<Event>,
+    pub spray: Option<SprayParts>,
+}
+
+/// What a run holds of its sprayed flows.
+pub(crate) struct SprayParts {
+    pub flows: Vec<SprayFlowState>,
+    /// The choices of the packets that a process still has.
+    pub packets: Vec<SprayPacketChoice>,
+    /// Full observation only: the choices of the packets that have left a process.
+    pub departed: Vec<SprayPacketChoice>,
+}
+
+pub(crate) fn run_result(mut parts: RunParts) -> RunResult {
+    let spray = match parts.spray {
+        None => None,
+        Some(spray) => {
+            let mut live = BTreeSet::new();
+            refer_hosts(&parts.host_states, &mut live);
+            refer_switches(&parts.switch_states, &mut live);
+            refer_arrivals(&parts.pending_events, &mut live);
+            let mut observed = BTreeMap::new();
+            if parts.diagnostics.is_some() {
+                let mut moved = BTreeSet::new();
+                move_departures(&parts.departures, &parts.observed_packets, &mut moved);
+                move_arrivals(&parts.arrivals, &parts.observed_packets, &mut moved);
+                keep_choices(&spray.departed, &moved, &mut observed);
+                keep_choices(&spray.packets, &moved, &mut observed);
+            }
+            let mut kept = BTreeMap::new();
+            keep_choices(&spray.packets, &live, &mut kept);
+            Some(Box::new(SprayRunState {
+                flows: spray.flows,
+                packet_choices: values(kept),
+                observed_choices: values(observed),
+            }))
+        }
+    };
+    if let Some(planes) = &mut parts.diagnostics {
+        sort_planes(planes);
+    }
+    RunResult {
+        host_states: parts.host_states,
+        switch_states: parts.switch_states,
+        summary: parts.summary,
+        resident_packets: parts.resident_packets,
+        observed_packets: values(parts.observed_packets).into_boxed_slice(),
+        departures: without_keys(parts.departures),
+        arrivals: without_keys(parts.arrivals),
+        diagnostics: parts.diagnostics,
+        pending_events: parts.pending_events,
+        spray,
+    }
+}
+
+pub(crate) fn sort_planes(planes: &mut DiagnosticPlanes) {
+    (planes.tcp_transitions).sort_unstable_by_key(|record| record.key);
+    (planes.aqm_transitions).sort_unstable_by_key(|record| record.key);
+    (planes.mechanism_transitions).sort_unstable_by_key(|record| record.canonical_order_key());
+}
+
+pub(crate) fn sort_rows<T>(rows: &mut [(EventKey, T)]) {
+    rows.sort_unstable_by_key(|(key, _)| *key);
+}
+
+/// The rows in the order of their keys, which are dropped.
+fn without_keys<T>(mut keyed: Vec<(EventKey, T)>) -> Vec<T> {
+    sort_rows(&mut keyed);
+    let mut rows = Vec::with_capacity(keyed.len());
+    for (_, row) in keyed {
+        rows.push(row);
+    }
+    rows
+}
+
+/// The values of a table in the order of their keys.
+fn values<V>(table: BTreeMap<PayloadId, V>) -> Vec<V> {
+    let mut list = Vec::with_capacity(table.len());
+    for value in table.into_values() {
+        list.push(value);
+    }
+    list
+}
+
+fn refer_hosts(hosts: &[HostState], live: &mut BTreeSet<PayloadId>) {
+    let mut i = 0;
+    while i < hosts.len() {
+        refer_port(hosts[i].queue.as_slices(), hosts[i].in_service, live);
+        i += 1;
+    }
+}
+
+fn refer_switches(switches: &[SwitchState], live: &mut BTreeSet<PayloadId>) {
+    let mut i = 0;
+    while i < switches.len() {
+        refer_ports(&switches[i].queues, live);
+        i += 1;
+    }
+}
+
+/// The packets that a pending arrival brings to another node.
+fn refer_arrivals(events: &[Event], live: &mut BTreeSet<PayloadId>) {
+    let mut i = 0;
+    while i < events.len() {
+        refer_arrival(&events[i], live);
+        i += 1;
+    }
+}
+
+fn refer_arrival(pending: &Event, live: &mut BTreeSet<PayloadId>) {
+    if pending.kind == EventKind::RemoteArrival {
+        live.insert(pending.payload);
+    }
+}
+
+fn move_departures(
+    rows: &[(EventKey, PacketDeparture)],
+    observed: &BTreeMap<PayloadId, PacketDescriptor>,
+    moved: &mut BTreeSet<PayloadId>,
+) {
+    let mut i = 0;
+    while i < rows.len() {
+        move_data(rows[i].1.payload, observed, moved);
+        i += 1;
+    }
+}
+
+fn move_arrivals(
+    rows: &[(EventKey, PacketArrivalObservation)],
+    observed: &BTreeMap<PayloadId, PacketDescriptor>,
+    moved: &mut BTreeSet<PayloadId>,
+) {
+    let mut i = 0;
+    while i < rows.len() {
+        move_data(rows[i].1.payload, observed, moved);
+        i += 1;
+    }
+}
+
+/// Adds a packet of data. The others do not choose a path.
+fn move_data(
+    id: PayloadId,
+    observed: &BTreeMap<PayloadId, PacketDescriptor>,
+    moved: &mut BTreeSet<PayloadId>,
+) {
+    if let Some(packet) = observed.get(&id) {
+        if packet.kind.is_data() {
+            moved.insert(id);
+        }
+    }
+}
+
+/// Adds the choices of the packets in `wanted`.
+fn keep_choices(
+    choices: &[SprayPacketChoice],
+    wanted: &BTreeSet<PayloadId>,
+    kept: &mut BTreeMap<PayloadId, SprayPacketChoice>,
+) {
+    let mut i = 0;
+    while i < choices.len() {
+        keep_choice(choices[i], wanted, kept);
+        i += 1;
+    }
+}
+
+fn keep_choice(
+    choice: SprayPacketChoice,
+    wanted: &BTreeSet<PayloadId>,
+    kept: &mut BTreeMap<PayloadId, SprayPacketChoice>,
+) {
+    if wanted.contains(&choice.payload) {
+        kept.insert(choice.payload, choice);
+    }
+}

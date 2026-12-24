@@ -429,7 +429,7 @@ impl<V: Resident + Copy> PacketStore<V> {
 
 /// No two stored packets have equal payloads.
 pub(crate) fn sort_by_payload<V: Resident>(mut packets: Vec<V>) -> Vec<V> {
-    packets.sort_unstable_by_key(Resident::payload);
+    packets.sort_unstable_by_key(|packet| packet.payload());
     packets
 }
 

@@ -21,6 +21,8 @@ imports = [
   "Proof.Round.Threads.Serial",
   "Proof.Round.Threads.Case",
   "Proof.Round.Engine",
+  "Proof.Round.End.Code",
+  "Proof.Round.End.Gathered",
 ]
 checks = []
 
