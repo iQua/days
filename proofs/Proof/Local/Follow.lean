@@ -137,6 +137,25 @@ theorem loop₃ {ι κ υ : Type} {R : ι → κ → υ → Rel α β} {m' : ι 
   Lean.Order.admissible_pi _ fun i =>
     Lean.Order.admissible_apply (fun _ (g : κ → υ → Result α) => ∀ j k, Follow (R i j k) (g j k) (m' i j k)) i loop₂
 
+/-- The second program has an argument of its own, related to those of the first. -/
+theorem loop₂' {ι κ υ : Type} {q : ι → κ → υ → Prop} {R : ι → κ → υ → Rel α β} {m' : ι → κ → υ → Result β} :
+    Lean.Order.admissible fun f : ι → κ → Result α => ∀ i j k, q i j k → Follow (R i j k) (f i j) (m' i j k) :=
+  Lean.Order.admissible_pi _ fun i =>
+    Lean.Order.admissible_apply (fun _ (g : κ → Result α) => ∀ j k, q i j k → Follow (R i j k) (g j) (m' i j k)) i <|
+    Lean.Order.admissible_pi _ fun j =>
+      Lean.Order.admissible_apply (fun _ x => ∀ k, q i j k → Follow (R i j k) x (m' i j k)) j <|
+      Lean.Order.admissible_pi _ fun _ => Lean.Order.admissible_pi _ fun _ => Agree.of_result _
+
+theorem loop₃' {ι κ υ τ : Type} {q : ι → κ → υ → τ → Prop} {R : Rel α β} {m' : ι → κ → υ → τ → Result β} :
+    Lean.Order.admissible fun f : ι → κ → υ → Result α => ∀ i j k t, q i j k t → Follow R (f i j k) (m' i j k t) :=
+  Lean.Order.admissible_pi _ fun i =>
+    Lean.Order.admissible_apply (fun _ (g : κ → υ → Result α) => ∀ j k t, q i j k t → Follow R (g j k) (m' i j k t)) i loop₂'
+
+theorem loop₄' {ι κ υ τ ω : Type} {q : ι → κ → υ → τ → ω → Prop} {R : Rel α β} {m' : ι → κ → υ → τ → ω → Result β} :
+    Lean.Order.admissible fun f : ι → κ → υ → τ → Result α => ∀ i j k t u, q i j k t u → Follow R (f i j k t) (m' i j k t u) :=
+  Lean.Order.admissible_pi _ fun i =>
+    Lean.Order.admissible_apply (fun _ (g : κ → υ → τ → Result α) => ∀ j k t u, q i j k t u → Follow R (g j k t) (m' i j k t u)) i loop₃'
+
 end Follow
 end follow
 

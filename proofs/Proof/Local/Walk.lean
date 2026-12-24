@@ -68,6 +68,9 @@ initialize registerBuiltinAttribute {
       forallTelescope (← getConstInfo decl).type fun _ goal => return goal.getAppFn.constName!
     modifyEnv fun env => writes.addEntry env (r, decl) }
 
+/-- Equations that turn a condition of the second program into the condition of the first one. -/
+initialize asks : SimpExtension ← registerSimpAttr `asks "a condition that two related states answer in the same way"
+
 namespace Walk
 
 /-- `x`, or nothing if it fails or takes long. -/
@@ -122,6 +125,13 @@ partial def awaited (e : Expr) : MetaM (Option Expr) := do
     return none
   | none => return none
 
+/-- The value of `e`, with a field read by its name, as the programs read it. -/
+def valueOf (e : Expr) : MetaM Expr := do
+  let e ← whnfR e
+  let .proj s i b := e | return e
+  let some info := getStructureInfo? (← getEnv) s | return e
+  mkProjection b info.fieldNames[i]!
+
 def isIte (e : Expr) : Option Expr :=
   let e := if e.isAppOf ``Std.bind then e.getAppArgs[2]! else e
   if e.isAppOf ``ite then some e.getAppArgs[1]! else none
@@ -148,7 +158,7 @@ partial def absorb (goal : MVarId) : List FVarId → MetaM (List MVarId)
       let some shared := (shapes.getState (← getEnv)).find? r | absorb goal rest
       let some fact ← observing? (mkAppM shared #[mkFVar h]) | absorb goal rest
       let states := type.getAppArgs.filter (·.isFVar)
-      if states.size < 2 then return ← absorb goal rest
+      if states.size < 2 && !(← inferType fact).isEq then return ← absorb goal rest
       let (f, goal) ← (← goal.assert `shape (← inferType fact) fact).intro1
       absorb goal (f :: rest)
     | none => absorb goal rest
@@ -337,6 +347,39 @@ def lemmaAt (goal : MVarId) (fact : Expr) (m m' : Expr) (mode : TransparencyMode
   return some (out ++ left)
 
 
+/-- A function of the engine that lends a part of its argument, or changes the link of a host. What it gives back must be known, even if both
+    calls have the same argument. -/
+def lends (m : Expr) : MetaM Bool := do
+  let some f := m.getAppFn.constName? | return false
+  unless (`RustTime.scalar).isPrefixOf f || (`RustTime.image).isPrefixOf f do return false
+  return ((← inferType m).find? fun t => t.isForall || t.isConstOf `RustTime.image.HostPfcState).isSome
+
+theorem ite_as {α : Type} {c c' : Prop} [Decidable c] [Decidable c'] (h : c' = c) (a b : α) : (if c' then a else b) = if c then a else b := by
+  subst h; congr
+
+/-- Where the second program asks `c'`, it asks `c`, if equations between numbers in the context or tagged `@[asks]` make them equal. -/
+def asked (goal : MVarId) (type : Expr) (c c' : Expr) : MetaM (Option MVarId) := do
+  let mut thms : SimpTheorems := {}
+  for decl in (← getLCtx) do
+    unless decl.isImplementationDetail do
+      if let some (t, _, _) := (← instantiateMVars decl.type).eq? then
+        if (← whnfR t).isAppOf ``UScalar || t.isAppOf ``Usize then
+          thms ← thms.add (.fvar decl.fvarId) #[] decl.toExpr
+  let ctx ← Simp.mkContext (simpTheorems := #[thms, ← asks.getTheorems])
+  let (r, _) ← simp c' ctx
+  unless ← withReducible (isDefEq r.expr c) do return none
+  let h ← r.getProof
+  let args := type.getAppArgs
+  let y := args[4]!
+  let (inner, back) := if y.isAppOf ``Std.bind then (y.getAppArgs[2]!, fun z => mkAppN y.getAppFn (y.getAppArgs.set! 2 z)) else (y, id)
+  let parts := inner.getAppArgs
+  let e ← mkAppOptM ``ite_as #[parts[0]!, c, c', none, parts[2]!, ← mkExpectedTypeHint h (← mkEq c' c), parts[3]!, parts[4]!]
+  let some (α, _, _) := (← inferType e).eq? | return none
+  let whole := .lam `z α (mkAppN type.getAppFn (args.set! 4 (back (.bvar 0)))) .default
+  let e ← mkCongrArg whole e
+  let some (_, _, new) := (← inferType e).eq? | return none
+  return some (← goal.replaceTargetEq new.headBeta e)
+
 /-- One step of the two calls. -/
 def advance (goal : MVarId) : MetaM (Option (List MVarId)) := goal.withContext do
   let type ← target goal
@@ -360,9 +403,13 @@ def advance (goal : MVarId) : MetaM (Option (List MVarId)) := goal.withContext d
         if let some [g] ← ruled n then return some (← settle (← g.replaceTargetDefEq (← instantiateMVars (← g.getType)).headBeta))
       -- A result that no step has read: an error, or not.
       let v ← whnfR x.getAppArgs[1]!
-      let v ← whnfR (if v.isAppOf ``Prod.mk then v.getAppArgs[2]! else v)
-      if v.isFVar && (← whnfR (← inferType v)).isAppOf ``core.result.Result then return some ((← goal.cases v.fvarId!).toList.map (·.mvarId))
-      return none
+      let v := if v.isAppOf ``Prod.mk then v.getAppArgs[2]! else v
+      unless (← whnfR (← inferType v)).isAppOf ``core.result.Result do return none
+      let v' ← whnfR v
+      if v'.isFVar then return some ((← goal.cases v'.fvarId!).toList.map (·.mvarId))
+      if ← isValue v' then return none
+      let (vs, goal) ← goal.generalize #[{expr := v}]
+      return some ((← goal.cases vs[0]!).toList.map (·.mvarId))
   if isOk x && isOk y then
     let some [g] ← ruled `ret | return none
     for n in [``Both.left, ``Both.right, ``Step.left, ``Step.right] do
@@ -391,7 +438,13 @@ def advance (goal : MVarId) : MetaM (Option (List MVarId)) := goal.withContext d
   -- A value that the programs read.
   for e in [x, y] do
     if let some d ← awaited e then
-      let d' ← whnfR d
+      let mut d' ← whnfR d
+      -- The other program may wait for a value that is computed from this one. Then the split must reach it there.
+      for e in [x, y] do
+        if let some b ← awaited e then
+          unless ← withReducible (isDefEq b d') do
+            let named ← valueOf d
+            if (← kabstract b named).hasLooseBVars then d' := named
       if d'.isFVar then
         let goal ← if d == d' then pure goal else
           goal.replaceTargetDefEq (mkAppN (.const rel u) #[α, β, r, x.replace (if · == d then some d' else none),
@@ -417,6 +470,7 @@ def advance (goal : MVarId) : MetaM (Option (List MVarId)) := goal.withContext d
     if y.isAppOf ``ite then return ← apart false
   if let (some c, some c') := (c?, c'?) then
     unless ← withReducible (isDefEq c c') do
+      if rel == ``Follow then if let some g ← attempt (asked goal (mkAppN (.const rel u) #[α, β, r, x, y]) c c') then return some [g]
       return ← if x.isAppOf ``ite then apart true else return none
     let bound := x.isAppOf ``Std.bind
     let goal ← goal.replaceTargetDefEq (mkAppN (.const rel u) #[α, β, r, x, y.replace (if · == c' then some c else none)])
@@ -449,7 +503,7 @@ def advance (goal : MVarId) : MetaM (Option (List MVarId)) := goal.withContext d
   let (some m, some m') := (inner x, inner y) |
     if x.isAppOf ``Std.bind || y.isAppOf ``Std.bind then return none
     return ← ruled `tail
-  if ← withReducible (isDefEq m m') then
+  if !(← pure (rel == ``Follow) <&&> lends m) && (← withReducible (isDefEq m m')) then
     -- A definition that only names a value is replaced by the value.
     if let some v ← unfoldDefinition? m then
       let v ← norm v

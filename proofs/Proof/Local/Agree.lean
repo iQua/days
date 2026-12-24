@@ -158,6 +158,11 @@ private theorem ends (x : Result α) (p : α → Prop) : Ends x p ↔ ∀ a, x =
   | div => exact ⟨fun _ _ eq => by simp at eq, fun _ => Data.Coinductive.DWLP.div⟩
   | vis e k => exact ⟨fun _ _ eq => by simp at eq, fun _ => Data.Coinductive.DWLP.vis trivial⟩
 
+/-- A statement about the result of a loop holds if it holds of each unfolding. -/
+theorem of_result (p : α → Prop) : Lean.Order.admissible fun x : Result α => ∀ a, x = ok a → p a := by
+  have eq : (fun x : Result α => ∀ a, x = ok a → p a) = fun x => Ends x p := funext fun x => propext (ends x p).symm
+  rw [eq]; exact Data.Coinductive.DWLP.admissible any _ ()
+
 theorem admits (m' : Result β) : Lean.Order.admissible fun x : Result α => Agree R x m' := by
   have eq : (fun x : Result α => Agree R x m') = fun x => Ends x fun a => ∀ b, m' = ok b → R a b :=
     funext fun x => propext ⟨fun h => (ends ..).mpr fun a run b => h a b run, fun h a b run => (ends ..).mp h a run b⟩

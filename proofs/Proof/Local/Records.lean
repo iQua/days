@@ -188,12 +188,12 @@ theorem insert_away {F' : Moving} (f : Full F t.val) (one : hpcc.live_int_insert
 
 /-- **A removal of a record that is not on its way** does the same in the table without those that are. -/
 @[agree] theorem remove_thin (f : Full F t.val) (own : F p.val = none) :
-    Follow (Calls fun x y => x.1 = y.1 ∧ y.2 = thin F x.2 ∧ Full F x.2.val) (hpcc.live_int_remove t p) (hpcc.live_int_remove (thin F t) p) := by
+    Follow (Calls fun x y => x.1 = y.1 ∧ y.2 = thin F x.2 ∧ Full F x.2.val ∧ ∀ r, x.1 = some r → r.payload.val = p.val) (hpcc.live_int_remove t p) (hpcc.live_int_remove (thin F t) p) := by
   rintro ⟨o, t'⟩ one -
   obtain ⟨o', u, two, _⟩ := HpccProof.live_int_remove_spec _ p (sorted_iff.mp (f.sorted.thin (F := F)))
   obtain ⟨S, eq, is⟩ := remove_run f.sorted one
   obtain ⟨_, eq', is'⟩ := remove_run f.sorted.thin two
-  refine ⟨_, two, ?_, alloc.vec.Vec.ext _ _ ?_, S, fun q r h => ?_⟩
+  refine ⟨_, two, ?_, alloc.vec.Vec.ext _ _ ?_, ⟨S, fun q r h => ?_⟩, fun r h => by simpa using List.find?_some (is.symm.trans h)⟩
   · change o = o'
     rw [is, is']
     simp only [thin_val, List.find?_filter]
