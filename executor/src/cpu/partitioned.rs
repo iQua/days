@@ -590,8 +590,8 @@ fn collect_slice(
             .filter_map(|(slot, state)| state.map(|state| (slot, state)))
             .collect(),
         summary: gathered.summary,
-        resident_packets: gathered.resident_packets.into_values().collect(),
-        tcp_segment_ledger: gathered.tcp_segment_ledger.into_values().collect(),
+        resident_packets: gathered.resident_packets,
+        tcp_segment_ledger: gathered.tcp_segment_ledger,
         observed_packets: gathered.observed_packets.into_values().collect(),
         departures: gathered.departures,
         arrivals: gathered.arrivals,

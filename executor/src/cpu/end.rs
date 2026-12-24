@@ -28,9 +28,7 @@ pub(super) fn assemble_result(
         pending_events,
         spray,
     } = gather_lps(image, lps)?;
-    for packet in tcp_segment_ledger.into_values() {
-        resident_packets.entry(packet.id).or_insert(packet);
-    }
+    add_segments(&mut resident_packets, tcp_segment_ledger);
     Ok(RunResult {
         host_states: host_states
             .into_iter()
@@ -41,7 +39,7 @@ pub(super) fn assemble_result(
             .map(|state| state.expect("every switch state has one LP owner"))
             .collect(),
         summary,
-        resident_packets: resident_packets.into_values().collect(),
+        resident_packets,
         observed_packets: observed_packets.into_values().collect(),
         departures: departures
             .into_iter()
@@ -65,8 +63,8 @@ pub(super) struct GatheredLps {
     pub(super) host_states: Vec<Option<crate::HostState>>,
     pub(super) switch_states: Vec<Option<crate::SwitchState>>,
     pub(super) summary: RunSummary,
-    pub(super) resident_packets: BTreeMap<PayloadId, PacketDescriptor>,
-    pub(super) tcp_segment_ledger: BTreeMap<PayloadId, PacketDescriptor>,
+    pub(super) resident_packets: Vec<PacketDescriptor>,
+    pub(super) tcp_segment_ledger: Vec<PacketDescriptor>,
     pub(super) observed_packets: BTreeMap<PayloadId, PacketDescriptor>,
     pub(super) departures: Vec<(EventKey, PacketDeparture)>,
     pub(super) arrivals: Vec<(EventKey, PacketArrivalObservation)>,
@@ -89,8 +87,8 @@ pub(super) fn gather_lps(
         host_states: absent(image.host_states.len()),
         switch_states: absent(image.switch_states.len()),
         summary: RunSummary::default(),
-        resident_packets: BTreeMap::new(),
-        tcp_segment_ledger: BTreeMap::new(),
+        resident_packets: Vec::new(),
+        tcp_segment_ledger: Vec::new(),
         observed_packets: BTreeMap::new(),
         departures: Vec::new(),
         arrivals: Vec::new(),
@@ -102,6 +100,8 @@ pub(super) fn gather_lps(
     };
     let mut sprayed = Vec::new();
     gather(lps, &mut all, &mut sprayed)?;
+    sort_packets(&mut all.resident_packets)?;
+    sort_packets(&mut all.tcp_segment_ledger)?;
     all.pending_events = crate::fel::sort_events(all.pending_events)?;
     if image.spray.is_some() {
         all.spray = Some(Box::new(spray_state(image.flows.len(), &all, sprayed)?));
@@ -115,6 +115,42 @@ pub(super) fn gather_lps(
     all.mechanism_transitions
         .sort_unstable_by_key(crate::MechanismTransitionRecord::canonical_order_key);
     Ok(all)
+}
+
+/// Sorts the packets by identity. A packet that several processes hold appears once.
+fn sort_packets(packets: &mut Vec<PacketDescriptor>) -> Result<(), ExecutionError> {
+    packets.sort_unstable_by_key(|packet| packet.id);
+    let count = distinct(packets)?;
+    packets.truncate(count);
+    Ok(())
+}
+
+/// Adds the sent segments that no process holds as a resident packet. Both lists are sorted.
+fn add_segments(packets: &mut Vec<PacketDescriptor>, mut segments: Vec<PacketDescriptor>) {
+    if !segments.is_empty() {
+        packets.append(&mut segments);
+        // A stable sort keeps a resident packet before the segment with its identity.
+        packets.sort_by_key(|packet| packet.id);
+        packets.dedup_by_key(|packet| packet.id);
+    }
+}
+
+/// Moves one packet of each identity to the front of a sorted list and returns their number. Two
+/// different packets with one identity are an error.
+fn distinct(packets: &mut [PacketDescriptor]) -> Result<usize, ExecutionError> {
+    let mut count = 0;
+    let mut i = 0;
+    while i < packets.len() {
+        let packet = packets[i];
+        if count == 0 || packets[count - 1].id != packet.id {
+            packets[count] = packet;
+            count += 1;
+        } else if packets[count - 1] != packet {
+            return Err(ExecutionError::DuplicatePayload(packet.id));
+        }
+        i += 1;
+    }
+    Ok(count)
 }
 
 /// Adds what every process holds to `all`.
@@ -151,8 +187,8 @@ fn gather_lp<H: PendingHeap, M: TimerMap>(
         &local.resident_packets,
         &referenced,
         &mut all.resident_packets,
-    )?;
-    install_flows(local.tcp_segments, &mut all.tcp_segment_ledger)?;
+    );
+    install_flows(local.tcp_segments, &mut all.tcp_segment_ledger);
     install_observed(local.observed_packets, &mut all.observed_packets)?;
     all.departures.append(&mut local.departures);
     all.arrivals.append(&mut local.arrivals);
@@ -264,51 +300,41 @@ fn add_summary_checked(
 fn install_residents(
     packets: &[PacketDescriptor],
     referenced: &BTreeSet<PayloadId>,
-    table: &mut BTreeMap<PayloadId, PacketDescriptor>,
-) -> Result<(), ExecutionError> {
+    list: &mut Vec<PacketDescriptor>,
+) {
     let mut i = 0;
     while i < packets.len() {
-        if referenced.contains(&packets[i].id) {
-            install_packet(packets[i], table)?;
-        } else {
-            #[cfg(feature = "planner-test-hooks")]
-            UNREFERENCED_PACKETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
+        install_resident(packets[i], referenced, list);
         i += 1;
     }
-    Ok(())
 }
 
-fn install_flows(
-    mut flows: crate::tcp_ledger::TcpSegmentLedger,
-    table: &mut BTreeMap<PayloadId, PacketDescriptor>,
-) -> Result<(), ExecutionError> {
-    while let Some((_, segments)) = flows.pop_last() {
-        install_segments(segments, table)?;
+fn install_resident(
+    packet: PacketDescriptor,
+    referenced: &BTreeSet<PayloadId>,
+    list: &mut Vec<PacketDescriptor>,
+) {
+    if referenced.contains(&packet.id) {
+        list.push(packet);
+    } else {
+        #[cfg(feature = "planner-test-hooks")]
+        UNREFERENCED_PACKETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
-    Ok(())
+}
+
+fn install_flows(mut flows: crate::tcp_ledger::TcpSegmentLedger, list: &mut Vec<PacketDescriptor>) {
+    while let Some((_, segments)) = flows.pop_last() {
+        install_segments(segments, list);
+    }
 }
 
 fn install_segments(
     mut segments: BTreeMap<u64, PacketDescriptor>,
-    table: &mut BTreeMap<PayloadId, PacketDescriptor>,
-) -> Result<(), ExecutionError> {
+    list: &mut Vec<PacketDescriptor>,
+) {
     while let Some((_, packet)) = segments.pop_last() {
-        install_packet(packet, table)?;
+        list.push(packet);
     }
-    Ok(())
-}
-
-fn install_packet(
-    packet: PacketDescriptor,
-    table: &mut BTreeMap<PayloadId, PacketDescriptor>,
-) -> Result<(), ExecutionError> {
-    if let Some(existing) = table.insert(packet.id, packet) {
-        if existing != packet {
-            return Err(ExecutionError::DuplicatePayload(packet.id));
-        }
-    }
-    Ok(())
 }
 
 /// Adds the packets that a process has observed. A packet that several processes have seen is marked
@@ -401,4 +427,24 @@ fn spray_state(
         packet_choices,
         observed_choices,
     })
+}
+
+#[test]
+fn a_packet_appears_once_in_the_result() {
+    let packet = |id, size_bytes| PacketDescriptor {
+        id: PayloadId(id),
+        flow: crate::FlowId(0),
+        size_bytes,
+        ecn_marked: false,
+        kind: crate::PacketKind::Data,
+    };
+    let mut packets = vec![packet(2, 5), packet(1, 5), packet(2, 5)];
+    assert_eq!(sort_packets(&mut packets), Ok(()));
+    assert_eq!(packets, [packet(1, 5), packet(2, 5)]);
+    let mut different = vec![packet(2, 5), packet(1, 5), packet(2, 6)];
+    let error = ExecutionError::DuplicatePayload(PayloadId(2));
+    assert_eq!(sort_packets(&mut different), Err(error));
+    // A resident packet wins over the sent segment with its identity.
+    add_segments(&mut packets, vec![packet(2, 7), packet(3, 7)]);
+    assert_eq!(packets, [packet(1, 5), packet(2, 5), packet(3, 7)]);
 }
