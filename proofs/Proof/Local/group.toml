@@ -70,6 +70,7 @@ results = [
   "LocalCase.Swift.tick_case",
   "LocalCase.Swift.timeout_case",
   "LocalCase.Swift.start_case",
+  "LocalCase.Swift.frame_case",
   "LocalCase.Swift.data_case",
   "LocalCase.Swift.ack_case",
   "LocalCase.Swift.plain_case",
