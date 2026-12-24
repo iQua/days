@@ -1,5 +1,6 @@
 import Proof.Dispatch.OnSpec.SourceNumbers
 import Proof.Dispatch.OnSpec.HostTurn
+import Proof.Dispatch.OnSpec.HostControl
 import Proof.Dispatch.OnSpec.OtherCalls
 import Proof.Dispatch.OnSpec.PairReplies
 import Proof.Dispatch.OnSpec.StageRows
@@ -21,7 +22,7 @@ variable {net : image.SimulationImage} {content : Sent} {carried : Carried} {slo
   {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} {k k' k'' : HostArm.Kept}
 
 /-- What a step of the host `node` does to its timers and to its counter of packets. -/
-abbrev Counts (net : image.SimulationImage) (node : event.NodeId) (k k' : HostArm.Kept) : Prop :=
+abbrev HostCounts (net : image.SimulationImage) (node : event.NodeId) (k k' : HostArm.Kept) : Prop :=
   Advances node.val net.nodes.val.length k.state.generators.val k.state.stages.val k.state.next_payload_seq
     k'.state.generators.val k'.state.stages.val k'.state.next_payload_seq
 
@@ -30,7 +31,7 @@ structure HostSteps (net : image.SimulationImage) (node : event.NodeId) (k k' : 
   stands : HostStands net k'
   /-- A stage that had started before the step has started after it. -/
   fewer : ∀ i, Dormant k'.state.stages.val i → Dormant k.state.stages.val i
-  counts : Counts net node k k'
+  counts : HostCounts net node k k'
 
 /-- **What the plan of a call leaves.** It sends no packet to the host itself. -/
 structure PlanSteps (net : image.SimulationImage) (node : event.NodeId) (k : HostArm.Kept) (plan : Plan HostArm.Kept) : Prop extends
@@ -49,9 +50,9 @@ theorem written (old : HostStands net k)
     (stages : k'.state.stages = k.state.stages)
     (receivers : k'.state.roce_selective.map (·.receivers) = k.state.roce_selective.map (·.receivers))
     (grows : k.state.next_payload_seq.val ≤ k'.state.next_payload_seq.val)
-    (less : ∀ p, OnTimer k'.state.generators.val k.state.stages.val p → OnTimer k.state.generators.val k.state.stages.val p) :
-    HostSteps net node k k' := by
-  refine ⟨⟨stages ▸ senders, stages ▸ old.within, fun state is p mem => ?_⟩, fun i off => stages ▸ off, .still grows (stages ▸ less)⟩
+    (less : ∀ p, OnTimer k'.state.generators.val k.state.stages.val p → OnTimer k.state.generators.val k.state.stages.val p)
+    (paused : k'.state.pfc.map (·.paused_by_controller) = k.state.pfc.map (·.paused_by_controller) := by rfl) : HostSteps net node k k' := by
+  refine ⟨⟨stages ▸ senders, stages ▸ old.within, fun state is p mem => ?_, old.gates.same paused⟩, fun i off => stages ▸ off, .still grows (stages ▸ less)⟩
   rw [is] at receivers
   obtain ⟨was, is', same'⟩ := Option.map_eq_some_iff.mp receivers.symm
   exact old.receivers was is' p (by rw [same']; exact mem)
@@ -59,24 +60,27 @@ theorem written (old : HostStands net k)
 /-- A step that writes none of the three. -/
 theorem quiet (old : HostStands net k) (gens : k'.state.generators = k.state.generators) (stages : k'.state.stages = k.state.stages)
     (sel : k'.state.roce_selective = k.state.roce_selective)
-    (grows : k.state.next_payload_seq.val ≤ k'.state.next_payload_seq.val) : HostSteps net node k k' :=
-  .written old (by rw [sel, gens]; exact old.senders) stages (by rw [sel]) grows fun _ is => gens ▸ is
+    (grows : k.state.next_payload_seq.val ≤ k'.state.next_payload_seq.val)
+    (paused : k'.state.pfc.map (·.paused_by_controller) = k.state.pfc.map (·.paused_by_controller) := by rfl) : HostSteps net node k k' :=
+  .written old (by rw [sel, gens]; exact old.senders) stages (by rw [sel]) grows (fun _ is => gens ▸ is) paused
 
 /-- A step of TCP senders and of sources without a stage. -/
 theorem others (old : HostStands net k) (path : Path (Sourced net.stop_time_ns) k.state.generators.val k'.state.generators.val)
     (stages : k'.state.stages = k.state.stages) (sel : k'.state.roce_selective = k.state.roce_selective)
-    (grows : k.state.next_payload_seq.val ≤ k'.state.next_payload_seq.val) : HostSteps net node k k' :=
+    (grows : k.state.next_payload_seq.val ≤ k'.state.next_payload_seq.val)
+    (paused : k'.state.pfc.map (·.paused_by_controller) = k.state.pfc.map (·.paused_by_controller) := by rfl) : HostSteps net node k k' :=
   .written old (by rw [sel]; exact old.senders.others path) stages (by rw [sel]) grows
-    fun _ ⟨i, g, c, at', kind, gate, waits⟩ => ⟨i, g, c, path.constant at' kind, kind, gate, waits⟩
+    (fun _ ⟨i, g, c, at', kind, gate, waits⟩ => ⟨i, g, c, path.constant at' kind, kind, gate, waits⟩) paused
 
 /-- A step of one queue pair whose stage has started. -/
 theorem paired (now : OccursAt net slot k) (one : OneSender net) (old : HostStands net k) {place : Usize} {g : image.FlowGeneratorState}
     {new : Renewal} (at' : k.state.generators.val[place.val]? = some g) (left : Left g.flow k.state.roce_selective new)
     (awake : ¬Dormant k.state.stages.val place.val) (gens : k'.state.generators = k.state.generators.set place new.generator)
     (stages : k'.state.stages = k.state.stages) (sel : k'.state.roce_selective = new.selective)
-    (grows : k.state.next_payload_seq.val ≤ k'.state.next_payload_seq.val) : HostSteps net node k k' := by
+    (grows : k.state.next_payload_seq.val ≤ k'.state.next_payload_seq.val)
+    (paused : k'.state.pfc.map (·.paused_by_controller) = k.state.pfc.map (·.paused_by_controller) := by rfl) : HostSteps net node k k' := by
   have gens : k'.state.generators.val = k.state.generators.val.set place.val new.generator := gens ▸ alloc.vec.Vec.set_val_eq ..
-  refine .written old ?_ stages (by rw [sel]; exact left.receivers) grows fun p is => ?_
+  refine .written old ?_ stages (by rw [sel]; exact left.receivers) grows (fun p is => ?_) paused
   · rw [sel, gens]; exact old.senders.pair at' left awake fun there flow => now.single one there at' flow
   · refine (gens ▸ is).set fun c kind => ?_
     rcases left.stands.pair with ⟨_, is'⟩ | ⟨_, is'⟩ | ⟨_, is'⟩ <;> cases kind.symm.trans is'
@@ -91,7 +95,7 @@ theorem fed {time : U64} {side flow step} {t : Tables} {ms : List Begun} {c : Bo
   obtain ⟨stands, within, fewer⟩ := feeds.stands (stages ▸ senders) (stages ▸ old.within)
   have counts := feeds.numbered.1
   rw [stages, next] at counts
-  exact ⟨⟨stands, within, old.receivers⟩, fun j off => stages ▸ fewer j off, .trans (.still le_rfl less) counts⟩
+  exact ⟨⟨stands, within, old.receivers, old.gates⟩, fun j off => stages ▸ fewer j off, .trans (.still le_rfl less) counts⟩
 
 end HostSteps
 
@@ -144,10 +148,11 @@ theorem made_grows {T : Type} {out : Option T} {next next' : U64} (made : match 
 theorem PairPlans.steps (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (old : HostStands net input.privateState.rest)
     (quiet : Unheard content a input.privateState.rest) (does : PairPlans net content carried a input plan timer) :
     PlanSteps net a.target input.privateState.rest plan := by
-  obtain ⟨packet, place, g, o, port, after, token, first, brings, at', own, does, left, _, rfl, _, rfl, _, how⟩ := does
+  obtain ⟨packet, place, g, o, port, after, token, first, brings, at', own, does, left, link, rfl, _, rfl, _, how⟩ := does
   have mid : HostSteps net a.target input.privateState.rest { input.privateState.rest with state := { input.privateState.rest.state with
       generators := input.privateState.rest.state.generators.set place o.generator, pfc := port, roce_selective := o.selective } } :=
     .paired now one old at' left (quiet _ brings (answers_feedback does) _ _ at' own (answers_pair does)) rfl rfl rfl le_rfl
+      (link.paused.trans does.waiting.2)
   rcases how with ⟨_, rfl⟩ | ⟨_, i, c, ms, _, feeds, _, rfl⟩
   · exact ⟨mid, reaction_away⟩
   · exact .starts ⟨mid, reaction_away⟩ feeds
@@ -155,8 +160,8 @@ theorem PairPlans.steps (now : OccursAt net slot input.privateState.rest) (one :
 /-- **A packet from a link.** -/
 theorem replies_steps {HPCC : Bool} (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net)
     (all : Controlled net) (told : Told net content a) (quiet : Unheard content a input.privateState.rest)
-    (old : HostStands net input.privateState.rest) (does : hostReplies HPCC content carried .host input a plan timer) :
-    PlanSteps net a.target input.privateState.rest plan := by
+    (old : HostStands net input.privateState.rest) (remote : a.kind = .RemoteArrival) (phase : a.key.phase.val = 0)
+    (does : hostReplies HPCC content carried .host input a plan timer) : PlanSteps net a.target input.privateState.rest plan := by
   have own' := now.occurs.image
   obtain ⟨kind, does⟩ := does
   cases kind with
@@ -171,31 +176,33 @@ theorem replies_steps {HPCC : Bool} (now : OccursAt net slot input.privateState.
   | tcpData =>
     obtain ⟨packet, header, i, advance, first, ms, c, takes, arrived, rfl⟩ := does
     rw [own'] at arrived
-    have ⟨index, stages, senders, records, grows, away⟩ : input.privateState.rest.index = some i ∧ first.rest.state.stages = input.privateState.rest.state.stages ∧
+    have ⟨index, stages, senders, records, grows, away, gates⟩ : input.privateState.rest.index = some i ∧ first.rest.state.stages = input.privateState.rest.state.stages ∧
         first.rest.state.generators = input.privateState.rest.state.generators ∧
         first.rest.state.roce_selective = input.privateState.rest.state.roce_selective ∧
-        input.privateState.rest.state.next_payload_seq.val ≤ first.rest.state.next_payload_seq.val ∧ ∀ o ∈ first.ops, o.kind ≠ .PacketArrival := by
+        input.privateState.rest.state.next_payload_seq.val ≤ first.rest.state.next_payload_seq.val ∧ (∀ o ∈ first.ops, o.kind ≠ .PacketArrival) ∧
+        first.rest.state.pfc.map (·.paused_by_controller) = input.privateState.rest.state.pfc.map (·.paused_by_controller) := by
       cases takes with
-      | takes _ _ _ index _ _ _ _ _ counts => exact ⟨index, rfl, rfl, rfl, counts.2.2 ▸ Nat.le_succ _, wakes_away⟩
-    have mid : PlanSteps net a.target input.privateState.rest first := ⟨.quiet old senders stages records grows, away⟩
+      | takes _ _ _ index _ _ _ _ _ counts => exact ⟨index, rfl, rfl, rfl, counts.2.2 ▸ Nat.le_succ _, wakes_away, rfl⟩
+    have mid : PlanSteps net a.target input.privateState.rest first := ⟨.quiet old senders stages records grows gates, away⟩
     exact .starts mid (arrived.feeds (hosted_after now one joined index senders stages) mid.stands.senders rfl)
   | tcpAck =>
     obtain ⟨packet, header, i, gs, note, first, b, ms, c, credits, counts, starts, rfl⟩ := does
-    obtain ⟨path, stages, index, later, records, grows, away⟩ : Path (Sourced net.stop_time_ns) input.privateState.rest.state.generators.val
+    obtain ⟨path, stages, index, later, records, grows, away, gates⟩ : Path (Sourced net.stop_time_ns) input.privateState.rest.state.generators.val
           first.rest.state.generators.val ∧
         first.rest.state.stages = input.privateState.rest.state.stages ∧ first.rest.index = some i ∧ first.join.later = [] ∧
         first.rest.state.roce_selective = input.privateState.rest.state.roce_selective ∧
-        input.privateState.rest.state.next_payload_seq.val ≤ first.rest.state.next_payload_seq.val ∧ ∀ o ∈ first.ops, o.kind ≠ .PacketArrival := by
+        input.privateState.rest.state.next_payload_seq.val ≤ first.rest.state.next_payload_seq.val ∧ (∀ o ∈ first.ops, o.kind ≠ .PacketArrival) ∧
+        first.rest.state.pfc.map (·.paused_by_controller) = input.privateState.rest.state.pfc.map (·.paused_by_controller) := by
       cases credits with
       | rests hears _ => exact ⟨Path.at hears.sender (.tcp (tcp_heard hears.step).choose_spec), rfl, hears.index, rfl, rfl,
-          le_rfl, issues_away⟩
+          le_rfl, issues_away, rfl⟩
       | sends hears _ _ _ prepares =>
         have mid : ∀ x, (input.privateState.rest.state.generators.set _ x).val[_]? = some x := fun x => by
           rw [alloc.vec.Vec.set_val_eq]; exact List.getElem?_set_self (List.getElem?_eq_some_iff.mp hears.sender).1
         exact ⟨(Path.at hears.sender (.tcp (tcp_heard hears.step).choose_spec)).trans
           (Path.at (mid _) (.tcp (tcp_prepared prepares).choose_spec)), rfl, hears.index, rfl, rfl,
-          (Nat.le_add_right _ _).trans (TcpMade.prepared prepares).1.used.ge, issues_away⟩
-    have mid : PlanSteps net a.target input.privateState.rest first := ⟨.others old path stages records grows, away⟩
+          (Nat.le_add_right _ _).trans (TcpMade.prepared prepares).1.used.ge, issues_away, rfl⟩
+    have mid : PlanSteps net a.target input.privateState.rest first := ⟨.others old path stages records grows gates, away⟩
     by_cases last : lastAck note header = none
     · obtain rfl := unstaged_step (.inl last) counts
       have quiet : withStarts first i c ms = first := by
@@ -234,13 +241,13 @@ theorem replies_steps {HPCC : Bool} (now : OccursAt net slot input.privateState.
     rw [own'] at starts
     have mid : HostStands net { input.privateState.rest with state := { input.privateState.rest.state with
         roce_selective := some { sel with receivers := sel.receivers.set position r' } } } := by
-      refine ⟨?_, old.within, fun state is q mem => ?_⟩
+      refine ⟨?_, old.within, fun state is q mem => ?_, old.gates⟩
       · have := old.senders; rw [some'] at this; exact this.recorded fun _ => recordFor_receivers _
       · cases Option.some.inj is
         rcases List.mem_or_eq_of_mem_set (by simpa using mem) with mem | rfl
         · exact old.receivers sel some' q mem
         · exact (arrive_received (old.receivers sel some' _ (List.mem_of_getElem? chosen.2)) data arrive).2
-    refine .starts ⟨⟨⟨mid.senders, mid.within, mid.receivers⟩, fun _ => id, .still ?_ fun _ => id⟩, wakes_away⟩
+    refine .starts ⟨⟨⟨mid.senders, mid.within, mid.receivers, mid.gates⟩, fun _ => id, .still ?_ fun _ => id⟩, wakes_away⟩
       (starts.feeds (hosted_after now one joined index rfl rfl) mid.senders rfl)
     have made := (selective_answered respond).2.2
     split at made
@@ -256,8 +263,14 @@ theorem replies_steps {HPCC : Bool} (now : OccursAt net slot input.privateState.
     · rename_i none'; rw [none']; exact made
     · rename_i some'; rw [some']; exact made.2.1
   | hpccFeedback => exact (pair_plans now one joined told old quiet (.inr ∘ .inr ∘ .inl) does.2).steps now one old quiet
-  | pause => obtain ⟨_, _, _, _, _, _, _, _, _, rfl, _, rfl, _⟩ := does; exact ⟨.quiet old rfl rfl rfl le_rfl, token_away⟩
-  | credit => obtain ⟨_, _, _, _, _, _, _, _, _, rfl, _, rfl, _⟩ := does; exact ⟨.quiet old rfl rfl rfl le_rfl, token_away⟩
+  | pause =>
+    have gates := pause_gates old.gates remote phase does
+    obtain ⟨_, _, _, _, _, _, _, _, _, rfl, _, rfl, _⟩ := does
+    exact ⟨⟨⟨old.senders, old.within, old.receivers, gates⟩, fun _ => id, .still le_rfl fun _ => id⟩, token_away⟩
+  | credit =>
+    have same := credit_gates does
+    obtain ⟨_, _, _, _, _, _, _, _, _, rfl, _, rfl, _⟩ := does
+    exact ⟨.quiet old rfl rfl rfl le_rfl same, token_away⟩
   | notice =>
     obtain ⟨packet, i, stages, index, causes, c, ms, brings, kind, has, counts, starts, rfl, _⟩ := does
     rw [own'] at starts
@@ -281,7 +294,7 @@ theorem paces_steps {image : SimulationImage Rows} {timed : Nat → Option Conte
       cases E <;> simp [StageProof.finished, StageProof.sent] at is
     have step := HostSteps.fed (i := i) old feeds (old.senders.constant at' kind' fun free => absurd free gated) rfl rfl
       fun p is => is.set fun _ _ => over p
-    refine ⟨⟨⟨step.stands.senders, step.stands.within, step.stands.receivers⟩, step.fewer, step.counts⟩, fun o mem => ?_⟩
+    refine ⟨⟨⟨step.stands.senders, step.stands.within, step.stands.receivers, step.stands.gates⟩, step.fewer, step.counts⟩, fun o mem => ?_⟩
     refine (List.mem_append.mp mem).elim (fun mem => ?_) (feeds.numbered.2 o)
     cases E with
     | compute => simp at mem
@@ -389,7 +402,7 @@ theorem injects_steps {brings : Raw → Seen} {marks : Mark} {seq : Nat} (now : 
       exact made new.2.1
   | tcp _ _ at' first _ _ prepares _ stored =>
     refine ⟨.others old ?_ rfl rfl ((Nat.le_add_right _ _).trans (TcpMade.prepared prepares).1.used.ge), .none' (emits_away issues_away)⟩
-    have two := (Path.set (R := Sourced net.stop_time_ns) at' (.tcp (tcp_first first).choose_spec)).trans
+    have two := (Path.set (R := Sourced net.stop_time_ns) at' (.tcp (first_tcp first).choose_spec)).trans
       (Path.set (List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1) (.tcp (tcp_prepared prepares).choose_spec))
     rw [List.set_set] at two
     exact stored ▸ two
@@ -417,6 +430,14 @@ theorem pair_away {s : ServiceProof.Service} {due dest next : U64} :
   simp only [servicePair, List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at mem
   rcases mem with rfl | rfl <;> cases is
 
+/-- A packet of the queue that leaves changes no controller. -/
+theorem spend_paused (k : HostArm.Kept) (packet : Seen) :
+    (spend k packet).state.pfc.map (·.paused_by_controller) = k.state.pfc.map (·.paused_by_controller) := by
+  change (HostArm.billed packet (rounded packet k.state.pfc)).map _ = _
+  cases k.state.pfc with
+  | none => rfl
+  | some link => simp only [rounded, Option.map_some, HostArm.billed]; split <;> rfl
+
 /-- **A wake-up of the transmitter**: the turn of a sender, or a packet of the queue leaves, or nothing does. -/
 theorem wakes_steps {write} (writes : HeaderWrites write) (now : OccursAt net slot input.privateState.rest) (one : OneSender net)
     (old : HostStands net input.privateState.rest)
@@ -430,7 +451,7 @@ theorem wakes_steps {write} (writes : HeaderWrites write) (now : OccursAt net sl
     refine ⟨?_, .none' fun c mem => ?_⟩
     · rw [turn.state.2]
       exact .paired now one old turn.sender left (old.senders.awake turn.sender (taken_waits seats turn.taken turn.sender)) rfl rfl rfl
-        (turn.issued ▸ Nat.le_succ _)
+        (turn.issued ▸ Nat.le_succ _) turn.link'.paused
     · rw [sent] at mem
       refine (List.mem_append.mp mem).elim (emits_away ?_ c) (pair_away c)
       cases o.new.tick <;> cases o.new.deadline <;> simp [HostArm.asks]
@@ -438,7 +459,7 @@ theorem wakes_steps {write} (writes : HeaderWrites write) (now : OccursAt net sl
     split at pick
     · obtain ⟨_, rfl⟩ := pick; exact ⟨.quiet old rfl rfl rfl le_rfl, .none' fun c mem => by cases mem⟩
     · obtain ⟨s, d, arr, next, leaves, first, _, rfl⟩ := pick
-      refine ⟨.quiet old rfl rfl rfl le_rfl, .none' fun c mem is => ?_⟩
+      refine ⟨.quiet old rfl rfl rfl le_rfl (spend_paused _ _), .none' fun c mem is => ?_⟩
       obtain ⟨x, inside, rfl⟩ := List.mem_map.mp mem
       rcases List.mem_append.mp inside with ahead | pair
       · have := (first x (Option.mem_toList.mp ahead)).kind
@@ -453,9 +474,9 @@ theorem alarms_steps (now : OccursAt net slot input.privateState.rest) (one : On
   have rests : ∀ {place : Usize} {g} {new : Renewal}, input.privateState.rest.state.generators.val[place.val]? = some g →
       Left g.flow input.privateState.rest.state.roce_selective new → ¬Dormant input.privateState.rest.state.stages.val place.val →
       PairRests net a seq.val input place new res → HostSteps net a.target input.privateState.rest res.nextState.privateState.rest := by
-    rintro place g new at' left awake ⟨port, rest, _, rfl, fires⟩
+    rintro place g new at' left awake ⟨port, rest, link, rfl, fires⟩
     rw [fires.state]
-    exact .paired now one old at' left awake rfl rfl rfl le_rfl
+    exact .paired now one old at' left awake rfl rfl rfl le_rfl link.paused
   refine ⟨?_, .none' fun c mem is => ?_⟩
   · rcases call with call | call
     · obtain ⟨place, g, _, new, at', _, _, _, _, left, awake, does⟩ := pair_tick now old call
@@ -471,8 +492,12 @@ structure Heeds (r : Setting HeapT M A Y) (a : Raw) (k : HostArm.Kept) : Prop wh
   told : a.kind = .RemoteArrival → Told r.net r.values.content a
   quiet : a.kind = .RemoteArrival → Unheard r.values.content a k
   sized : a.kind = .PacketArrival → ∀ t d, r.brings a = some (t, d) → Whole k d
+  phase : a.key.phase.val = eventPhase (EventProof.kind a.kind)
   fresh : a.kind = .PacketArrival → ¬OnTimer k.state.generators.val k.state.stages.val a.payload.val
   noticed : a.kind = .PacingTimer → Announced r.net r.image r.values.timed a
+
+theorem Heeds.phase' {r : Setting HeapT M A Y} {k : HostArm.Kept} (heeds : Heeds r a k) (remote : a.kind = .RemoteArrival) : a.key.phase.val = 0 := by
+  rw [heeds.phase, remote]; rfl
 
 /-- **Each step of a host keeps its state**, in a run without Swift. -/
 theorem host_steps (now : OccursAt r.net slot input.privateState.rest) (one : OneSender r.net) (joined : Joined r.net) (all : Controlled r.net)
@@ -507,7 +532,7 @@ theorem host_steps (now : OccursAt r.net slot input.privateState.rest) (one : On
     · exact (expiry_steps old call.does).call (queued_follows call)
   | HostRemoteArrival =>
     obtain ⟨⟨p, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
-    exact (replies_steps now one joined all (heeds.told call.remote) (heeds.quiet call.remote) old call.does).call (answered_follows call)
+    exact (replies_steps now one joined all (heeds.told call.remote) (heeds.quiet call.remote) old call.remote (heeds.phase' call.remote) call.does).call (answered_follows call)
   | HostPacingTimer =>
     rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · exact alarms_steps now one old (.inl call)
@@ -520,7 +545,8 @@ theorem host_steps (now : OccursAt r.net slot input.privateState.rest) (one : On
 /-- **A packet from a link**, in a run with Swift. -/
 theorem swift_replies_steps (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net)
     (all : Controlled net) (told : Told net content a) (quiet : Unheard content a input.privateState.rest)
-    (old : HostStands net input.privateState.rest) (does : swiftReplies content carried .host input a plan timer) :
+    (old : HostStands net input.privateState.rest) (remote : a.kind = .RemoteArrival) (phase : a.key.phase.val = 0)
+    (does : swiftReplies content carried .host input a plan timer) :
     PlanSteps net a.target input.privateState.rest plan := by
   obtain ⟨packet, _, does⟩ := does
   have data : swiftDataReplies content .host input a plan timer → PlanSteps net a.target input.privateState.rest plan := fun does => by
@@ -534,7 +560,7 @@ theorem swift_replies_steps (now : OccursAt net slot input.privateState.rest) (o
   have pairs : pairReplies content carried swiftHears .host input a plan timer → PlanSteps net a.target input.privateState.rest plan :=
     fun does => (pair_plans now one joined told old quiet (.inr ∘ .inr ∘ .inr) does).steps now one old quiet
   have rest : hostReplies false content carried .host input a plan timer → PlanSteps net a.target input.privateState.rest plan :=
-    replies_steps now one joined all told quiet old
+    replies_steps now one joined all told quiet old remote phase
   cases kind : packet.kind <;> rw [kind] at does <;> first | exact data does | exact pairs does | exact rest does
 
 /-- **Each step of a host keeps its state**, in a run with Swift. -/
@@ -550,7 +576,7 @@ theorem swift_steps (now : OccursAt r.net slot input.privateState.rest) (one : O
     · exact (expiry_steps old call.does).call (queued_follows call)
   | HostRemoteArrival =>
     obtain ⟨⟨p, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
-    exact (swift_replies_steps now one joined all (heeds.told call.remote) (heeds.quiet call.remote) old call.does).call (answered_follows call)
+    exact (swift_replies_steps now one joined all (heeds.told call.remote) (heeds.quiet call.remote) old call.remote (heeds.phase' call.remote) call.does).call (answered_follows call)
   | HostPacingTimer =>
     rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · exact alarms_steps now one old (.inl call)

@@ -76,11 +76,11 @@ theorem hears_feedback {packet : image.PacketDescriptor} {hops : Option Hops} {s
 /-- The telemetry that a reply brings is no part of what the link keeps of the card. -/
 theorem PairAnswers.waiting {packet : image.PacketDescriptor} {hops : Option Hops} {sel : Option roce_selective.HostSelectiveRoceState}
     {link : Option image.HostPfcState} {g : image.FlowGeneratorState} {o : Reaction} (does : PairAnswers net packet hops sel link g a o) :
-    waitingOf o.link = waitingOf link := by
+    waitingOf o.link = waitingOf link ∧ o.link.map (·.paused_by_controller) = link.map (·.paused_by_controller) := by
   cases does with
-  | goBackN _ _ _ _ _ _ kept | swift _ _ _ _ kept => rw [kept]
-  | ack _ _ _ _ _ _ _ kept | nack _ _ _ _ _ _ _ kept => rw [kept]
-  | hpcc _ _ _ _ _ _ _ _ kept => obtain ⟨_, _, _, _, _, rfl, is, _⟩ := kept; rw [is]; rfl
+  | goBackN _ _ _ _ _ _ kept | swift _ _ _ _ kept => rw [kept]; exact ⟨rfl, rfl⟩
+  | ack _ _ _ _ _ _ _ kept | nack _ _ _ _ _ _ _ kept => rw [kept]; exact ⟨rfl, rfl⟩
+  | hpcc _ _ _ _ _ _ _ _ kept => obtain ⟨_, _, _, _, _, rfl, is, _⟩ := kept; rw [is]; exact ⟨rfl, rfl⟩
 
 /-- A reply comes from feedback at a queue pair. -/
 theorem answers_feedback {packet : image.PacketDescriptor} {hops : Option Hops} {sel : Option roce_selective.HostSelectiveRoceState}
@@ -156,7 +156,7 @@ theorem pair_plans {content : Sent} {carried : Carried} {hears : Hears} {plan : 
   obtain ⟨class', waited, port, prio, waits, seated, rfl⟩ := placed
   rw [show input.privateState.rest.net = net from now.occurs.image, ← own] at prio
   have linked : LinkStep net (input.privateState.rest.state.generators.val.set place.val o.generator) none none o.link port :=
-    .reseat (does.waiting ▸ now.attended) at' left.own prio waits seated
+    .reseat (does.waiting.1 ▸ now.attended) at' left.own prio waits seated
   refine ⟨packet, place, g, o, port, _, token, first, brings, at', own, does, left, linked, rfl, wakes, made, rfl, ?_⟩
   have stands := old.senders.pair at' left up fun there flow => now.single one there at' flow
   have other : ∀ t, o.generator.kind ≠ .Tcp t := fun t is => by

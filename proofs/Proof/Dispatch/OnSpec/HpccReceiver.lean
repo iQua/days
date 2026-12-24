@@ -37,7 +37,7 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {slot id : Nat} {a : Raw
 theorem Receiving.step (call : bodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res)
     (old : Receiving input.privateState.rest.state) : Receiving res.nextState.privateState.rest.state := by
   rcases host_untold call with same' | ⟨_, kind, plan, timer, rfl | rfl | rfl, does, eq⟩
-  · intro rs is; exact old rs (same'.2.symm.trans is)
+  · intro rs is; exact old rs (same'.2.1.symm.trans is)
   · obtain ⟨_, _, _, _, _, _, _, takes, starts, rfl⟩ := does
     rw [eq]; cases takes; exact old
   · obtain ⟨_, _, rs, position, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, kind, _, table, _, at', _, _, arrive, _, _, _, rfl, starts, rfl, _⟩ := does
