@@ -3052,8 +3052,9 @@ fn device_sizing_derives_a_tcp_plan() {
         checkpoint_image(&image, &completed)
     };
 
-    // The 1,680-byte baseline includes the savings over 14-word events. Four channel,
-    // four service and two generator slots save (4 × 3 + 4 × 9 + 2 × 4) × 8 = 448 bytes.
+    // The 1,520-byte baseline includes the savings over 14-word events. Four channel and four
+    // service slots save (4 × 3 + 4 × 9) × 8 = 384 bytes. A finished flow has no packet arrival
+    // left, so the plan has no generator slots (two of ten words, 160 bytes, for a running flow).
     // Size round scratch separately, including two cached root words per LP.
     #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
     let round_scratch_bytes =
@@ -3089,7 +3090,7 @@ fn device_sizing_derives_a_tcp_plan() {
         assert_eq!(metal.memory_layout.channel_stream_event_slots, 4);
         assert_eq!(
             metal.memory_layout.total_event_arena_bytes(),
-            1_680 + round_scratch_bytes - generator_id_bytes - staging_id_bytes
+            1_520 + round_scratch_bytes - generator_id_bytes - staging_id_bytes
         );
     }
 
@@ -3107,7 +3108,7 @@ fn device_sizing_derives_a_tcp_plan() {
         assert_eq!(cuda.memory_layout.channel_stream_event_slots, 4);
         assert_eq!(
             cuda.memory_layout.total_event_arena_bytes(),
-            1_680 + round_scratch_bytes - generator_id_bytes - staging_id_bytes
+            1_520 + round_scratch_bytes - generator_id_bytes - staging_id_bytes
         );
     }
 }
