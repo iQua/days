@@ -65,6 +65,11 @@ theorem handed {left : Nat → Prop} : Handed compiled left given none' fun n =>
     refine .inr (.inr (.inl ⟨one.event, by rw [events_is, vec_val]; exact List.mem_singleton.mpr rfl, UScalar.eq_of_val_eq at'.symm, .inr (.inl rfl), ?_⟩))
     simp only [packets, List.mem_singleton] at here
     rw [here]; rfl
+  brings n _ e listed target _ := by
+    rw [events_is, vec_val] at listed
+    cases List.mem_singleton.mp listed
+    have at' : n.id.val = 0 := (congrArg UScalar.val target).symm
+    exact ⟨_, by unfold given; rw [ite_eq_left at']; exact List.mem_singleton.mpr rfl, rfl⟩
   pins _ _ _ no := no.elim
   tokens n _ _ h _ v _ p mem kind := by
     rw [packets_is, vec_val] at mem
@@ -270,7 +275,7 @@ theorem reno_multicore :
   obtain ⟨calls, memory⟩ := ran (marking compiled start.state log)
   let _ : Ord FelProof.Live.Lists.L := ⟨fun _ _ => .eq⟩
   obtain ⟨after, point, whole⟩ := accepted_multicore accepts small wire new (checks.driven accepts) (checks.agree accepts) rfl
-    (checks.fallback (HPCC := false) (SWIFT := false) (horizon := 500#u64) (x := start.state) (log := log)) (started_up (HPCC := false) (SWIFT := false) (horizon := 500#u64) (log := log) started start.out_eq)
+    (checks.fallback (HPCC := false) (SPRAY := false) (SWIFT := false) (horizon := 500#u64) (x := start.state) (log := log)) (started_up (HPCC := false) (SPRAY := false) (SWIFT := false) (horizon := 500#u64) (log := log) started start.out_eq)
     calls memory starts handed (fun on => by rw [spray_is] at on; cases on) (fun t cut => by cases cut; decide) (delay := some 1#u64) (stop := 500#u128) (by rw [channels_is]; rfl) rfl rounds
   exact ⟨w, after, rounds, point, whole⟩
 

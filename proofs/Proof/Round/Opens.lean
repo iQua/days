@@ -243,11 +243,12 @@ theorem opens (a : DispatchProof.Accept.Accepted HPCC SPRAY SWIFT im last') (pac
     | false => exact Approved.toScreened p
     | true => obtain ⟨rfl, rfl, p⟩ := p; exact p.toScreened
   have few := approved.few
-  have events : ∀ e ∈ im.initial_events.val, project r.c.marks e ∈ before.pending := fun e mem => by
-    rw [init.1]
-    refine (mem_insertEvents_iff ..).mpr (.inl ?_)
-    rw [E.machine.marks]
-    exact List.mem_map.mpr ⟨e, mem, congrArg (EventProof.wire e) (start.bits mem).symm⟩
+  have pending : ∀ e, e ∈ before.pending ↔ ∃ a ∈ im.initial_events.val, project r.c.marks a = e := fun e => by
+    rw [init.1, show canonicalizeEvents r.image.initialEvents = insertEvents r.image.initialEvents [] from rfl, mem_insertEvents_iff, E.machine.marks]
+    simp only [List.not_mem_nil, or_false]
+    refine List.mem_map.trans (exists_congr fun a => and_congr_right fun mem => ?_)
+    exact Eq.congr_left (congrArg (EventProof.wire a) (start.bits mem).symm)
+  have events : ∀ e ∈ im.initial_events.val, project r.c.marks e ∈ before.pending := fun e mem => (pending _).mpr ⟨e, mem, rfl⟩
   have dense : ∀ (i : Nat) w, im.flows.val[i]? = some w → w.id.val = i := fun i w at' => by
     obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp at'
     simpa [slice_val, eq] using flow_ids_dense a.flowIds i (by simpa [slice_val] using inside)
@@ -263,7 +264,7 @@ theorem opens (a : DispatchProof.Accept.Accepted HPCC SPRAY SWIFT im last') (pac
       rw [show (descriptor n).kind = .switch from congrArg role at'] at supports
       rcases kind with kind | kind <;> · rw [show (project r.c.marks e).kind = EventProof.kind e.kind from rfl, kind] at supports; exact supports.elim
   have declared : ∀ n, n ∈ x.image.nodes.val → n ∈ im.nodes.val := fun n mem => start.image ▸ mem
-  refine ⟨whole_start start X H C Z L S events, fun n mem => ?_, ⟨fun n mem host h at' v inside q u stored kind flow => ?_, fun on n mem q pinned => ?_⟩⟩
+  refine ⟨whole_start start X H C Z L S pending, fun n mem => ?_, ⟨fun n mem host h at' v inside q u stored kind flow => ?_, fun on n mem q pinned => ?_⟩⟩
   · exact formed_start start X H C (declared n mem) (Z n (declared n mem)) (L n (declared n mem)) (S.rests n mem) fun off => bare_of (off ▸ (DispatchProof.Accept.flags_of a.driven a.unmixed).2.2.2.2)
   · obtain ⟨e, is, eq⟩ : ∃ e, SwitchArm.packets x q = some e ∧ u.2 = e.descriptor := by
       unfold SwitchArm.content at stored

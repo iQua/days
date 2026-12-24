@@ -146,27 +146,10 @@ theorem home_of (a : Accept.Accepted HPCC SPRAY SWIFT im last) (mem : p ∈ im.i
   · have mr' : r ∈ (HostArm.receiversOf h).swift := by simpa [HostArm.receiversOf, swift] using mr
     obtain ⟨d, md, id, kind, flow⟩ := drain_of a.vetted (List.mem_of_getElem? slot) mr'
     obtain rfl := same_one d md (id.trans token)
-    have run := a.hears n (List.mem_of_getElem? here) host h slot r mr'
-    unfold validate.senders.hears at run
-    simp only [lift, bind_ok] at run
-    split at run
-    · simp at run
-    obtain ⟨f, read, run⟩ := bound run
-    obtain ⟨other, label, run⟩ := bound run
-    split at run
-    · simp at run
-    rename_i alike
-    obtain ⟨target, own, run⟩ := bound run
-    split at run
-    swap
-    · simp at run
-    rename_i is
-    refine ⟨f, here, by simpa [slice_val] using List.mem_of_getElem? (slice_at read), ?_, ?_⟩
-    · rw [flow]
-      simpa [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default, event.FlowId.Insts.CoreCmpPartialEqFlowId, event.FlowId.Insts.CoreCmpPartialEqFlowId.eq, alike] using label
-    · simp only [ownerOf, kind]
-      rw [is] at own
-      exact (by simpa [event.NodeId.Insts.CoreCmpPartialEqNodeId.eq] using own : f.target = n.id).symm
+    obtain ⟨i, at''⟩ := List.getElem?_of_mem mr'
+    obtain ⟨f, read, label, target, _⟩ := Accept.hears_target (a.hears n (List.mem_of_getElem? here) host h slot _
+      (.tail _ (.tail _ (.head _))) i (r.flow, r.ack_size_bytes) (by rw [List.getElem?_map, at'']; rfl)).1
+    exact ⟨f, here, by simpa [slice_val] using List.mem_of_getElem? read, label.trans flow.symm, by simp only [ownerOf, kind]; exact target.symm⟩
 
 /-- **One host names a timer packet.** -/
 theorem named_once (a : Accept.Accepted HPCC SPRAY SWIFT im last) (mem : p ∈ im.initial_packets.val) {j k : Nat} (one : TokenAt im j p.id) (two : TokenAt im k p.id) : j = k := by

@@ -9,7 +9,7 @@ namespace RoundProof
 
 open Aeneas Aeneas.Std Result RustTime DispatchProof DispatchProof.Start LocalProof
 
-variable {HPCC SPRAY SWIFT : Bool} {im : image.SimulationImage} {last' : DispatchProof.Accept.Notes} {mode : scalar.ObservationMode} {x : State}
+variable {HPCC SPRAY SWIFT : Bool} {im : image.SimulationImage} {last' : DispatchProof.Accept.Notes} {mode : scalar.ObservationMode} {x : LocalProof.State}
 
 theorem linkRecords_is (e : Option image.HostPfcState) : linkRecords e = HostArm.recordsOf e := by
   rcases e with _ | ⟨_, _, _ | _ | _ | _⟩ <;> rfl

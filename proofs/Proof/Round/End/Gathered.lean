@@ -1,0 +1,106 @@
+import Proof.Round.Shipped
+import Proof.Dispatch.Residents
+import Proof.Dispatch.Slots
+
+/-! # What the multicore engine collects at the end of a run
+
+At the end, the coordinator has the LPs of all workers, and `gather` (`cpu/end.rs`) adds what each LP has to one `GatheredLps`. `Gathers` is the statement about it: if the
+LPs together are the last state `g` of the serial engine (`Whole`), and if `gather` returns `Ok`, then `GatheredLps` has the parts of `g`. The LPs come in any order, so the
+lists have the elements of `g` in any order. The code that sorts them and builds the `RunResult` comes after `gather`.
+
+The statement leaves out the rows about TCP, AQM and mechanisms, and the path choices of the packets that have left. `gather` collects them, but `Part` says nothing about them.
+The `RunResult` has them in `Full` mode only, as `diagnostics` and `observed_choices`. -/
+
+namespace EndCode
+
+open Aeneas Aeneas.Std Result RustTime DaysExecutor EventProof FelProof FelProof.Live DispatchProof LocalProof RoundProof
+open DispatchProof.SwitchArm (packets)
+open DispatchProof.Completion (choiceOf ledger retainedIn)
+open DispatchProof.Resumed (segments)
+
+variable {H M A : Type}
+
+/-! ## Before `gather` -/
+
+/-- `gather_lps` starts with a free place for the state of each host and of each switch, and with nothing else. -/
+structure Blank (im : image.SimulationImage) (all : cpu.end.GatheredLps) : Prop where
+  hosts : all.host_states.val = List.replicate im.host_states.val.length none
+  switches : all.switch_states.val = List.replicate im.switch_states.val.length none
+  summary : Trace.summary (QueueRecord.totalsOf all.summary) = .zero
+  residents : all.resident_packets.val = []
+  segments : all.tcp_segment_ledger.val = []
+  observed : all.observed_packets.entries = []
+  departures : all.departures.val = []
+  arrivals : all.arrivals.val = []
+  events : all.pending_events.val = []
+
+/-- A state that has recorded nothing. Both constructors return one. -/
+structure Unrecorded (x : State) : Prop where
+  summary : Trace.summary (QueueRecord.totalsOf x.summary) = .zero
+  observed : x.observed_packets.entries = []
+  departures : x.departures.val = []
+  arrivals : x.arrivals.val = []
+
+/-- **What the end of the threads leaves**: the LPs `lps` of the coordinator, in any order. `o` are the states at the start of the run, `g` is the last serial state with its
+    pending events, and `z n` is what the worker of LP `n` has. -/
+structure Last (c : Containers H M A) (left : Nat → Prop) (pin : Node → Nat → Prop) (o : State × (Node → State)) (g : State) (pending : List Event) (z : Node → Seat)
+    (lps : List (cpu.CpuLp H M)) : Prop where
+  whole : Whole c.marks left pin o g pending [] z
+  settled : Settled left g pending
+  /-- The coordinator has one LP for each node of the image. -/
+  nodes : (lps.map (·.node)).Perm g.image.nodes.val
+  lps : ∀ lp ∈ lps, (z lp.node).state = lp.transitions ∧ Lists c lp.futures (z lp.node).events ∧ ∀ q : event.PayloadId, pin lp.node q.val ↔ q ∈ lp.pinned_packets.entries
+  /-- The worker of a switch has the state of one switch, and no other. -/
+  one : ∀ n ∈ g.image.nodes.val, n.kind = .Switch → (z n).state.switch_states.val.length = 1
+  /-- Each state of the image belongs to one node. -/
+  hosts : Slots.Exact .Host g.image.nodes.val (HostArm.states g.hosts).length
+  switches : Slots.Exact .Switch g.image.nodes.val g.switch_states.val.length
+  sizes : g.image.host_states.val.length = (HostArm.states g.hosts).length ∧ g.image.switch_states.val.length = g.switch_states.val.length
+  /-- Both engines started with empty records. -/
+  start : Unrecorded o.1 ∧ ∀ n ∈ g.image.nodes.val, Unrecorded (o.2 n)
+  /-- At the end of a run, the serial engine has no packet any more that has ended. -/
+  live : ∀ q x, packets g q = some x → x.resident.terminal = false
+  /-- An LP has the packet that its pending event brings. -/
+  brought : ∀ n ∈ g.image.nodes.val, ∀ e ∈ (z n).events, Brings left e → packets (z n).state e.payload ≠ none
+  /-- Some LP pins each packet that the image left over. -/
+  spare : ∀ q, left q → packets g q ≠ none → ∃ n ∈ g.image.nodes.val, pin n q
+  /-- Each flow with sent segments starts at a node of the image. -/
+  sources : ∀ e ∈ g.tcp_sent_segments.entries, ∃ n ∈ g.image.nodes.val, owns g.image n e.1 = true
+
+/-! ## After `gather` -/
+
+/-- The sprayers `ys` of the LPs have what the sprayer `x` of the serial engine has: each path choice, and the state of each flow, at the LP where the flow starts. -/
+structure Sprayed (net : image.SimulationImage) (x : Option scalar.SprayRuntime) (ys : List scalar.SprayRuntime) : Prop where
+  none : x = none → ys = []
+  choices : ∀ r, x = some r → ∀ p e, StoreProof.storeMap choiceOf r.packets p = some e ↔ ∃ y ∈ ys, StoreProof.storeMap choiceOf y.packets p = some e
+  flows : ∀ r, x = some r → ∀ n ∈ net.nodes.val, ∀ f, owns net n f = true → ∃ y ∈ ys, sprayed y.flows f = sprayed r.flows f
+
+/-- **`all` has the parts of the last serial state `g`.** -/
+structure Gathered (m : Mark) (g : State) (pending : List Event) (all : cpu.end.GatheredLps) (ys : List scalar.SprayRuntime) : Prop where
+  hosts : all.host_states.val = (HostArm.states g.hosts).map some
+  switches : all.switch_states.val = g.switch_states.val.map some
+  summary : all.summary = g.summary
+  events : (all.pending_events.val.map (project m)).Perm pending
+  departures : all.departures.val.Perm g.departures.val
+  arrivals : all.arrivals.val.Perm g.arrivals.val
+  /-- The recorded packets, with the congestion bit if an LP has seen it. -/
+  observed : retainedIn all.observed_packets = retainedIn g.observed_packets
+  /-- Each packet of the serial engine is in the list. An LP that still transmits a packet may have a copy without the congestion bit. `distinct` returns an error if two
+      copies differ, so one copy is left, and it is the packet of the serial engine. A run does not end with two such copies: a packet arrives at the next hop at the time when
+      its transmission ends plus the propagation delay, so not before that end, and a run handles all events up to its last instant. -/
+  residents : (∀ q x, packets g q = some x → x.descriptor ∈ all.resident_packets.val) ∧
+    ∀ d ∈ all.resident_packets.val, ∃ x, packets g d.id.val = some x ∧ Near x.descriptor d
+  segments : all.tcp_segment_ledger.val.Perm (segments g.tcp_sent_segments.entries)
+  spray : Sprayed g.image g.spray ys
+
+/-- **The statement.** If `gather` returns `Ok` for the LPs of the coordinator, then it has collected the last state of the serial engine. -/
+def Gathers (c : Containers H M A) : Prop :=
+  ∀ {left : Nat → Prop} {pin : Node → Nat → Prop} {o : State × (Node → State)} {g : State} {pending : List Event} {z : Node → Seat} {lps : alloc.vec.Vec (cpu.CpuLp H M)}
+    {blank all : cpu.end.GatheredLps} {ys : alloc.vec.Vec scalar.SprayRuntime},
+    Last c left pin o g pending z lps.val → Blank g.image blank →
+    cpu.end.gather c.store.heap c.store.map lps blank (alloc.vec.Vec.new _) = ok (.Ok (), all, ys) → Gathered c.marks g pending all ys.val
+
+/-- One row for each event at most, so the sort of the rows by their keys has one result. -/
+def Single (g : State) : Prop := (g.departures.val.map (·.1)).Nodup ∧ (g.arrivals.val.map (·.1)).Nodup
+
+end EndCode

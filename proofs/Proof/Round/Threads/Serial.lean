@@ -14,7 +14,7 @@ variable {HeapT M A Y T U : Type} {r : Setting HeapT M A Y} {t : Tables r.d r.im
 
 /-- **The threads of the multicore engine give the state of the serial engine**, for a run without HPCC. At a point of the serial run all workers
     together have its state, and no message is on the way. Then the threads run until each returns `Ok`. At the end, the state of the LPs of all workers
-    is the last state of the serial engine, and the coordinator has these LPs. -/
+    is the last state of the serial engine, and the coordinator has these LPs, one for each node of the image. -/
 theorem Shipped.threads
     (E : Shipped r t SWIFT) (off : r.HPCC = false) (full : ∀ t ∈ r.d.cut, r.image.stopTimeNs < t) (pinned : Pinned r pin)
     {delay : Option U64} {stop : U128} (least : delay.map (·.val) = minimumChannelDelay r.image) (ends : stop.val = r.image.stopTimeNs + 1)
@@ -29,7 +29,7 @@ theorem Shipped.threads
     (leading : Coordinator.Thread C told took n delay stop k coordinator) (delivered : Delivered n h k)
     (ended : SWIFT = true → HostArm.SwiftEnds r.net := by nofun) :
     ∃ after z, Point r last final final after [] ∧ Whole r.c.marks (Left r) pin o final after.pending [] z ∧ (∀ w, Holds r.c p (workers w) z pin) ∧
-      coordinator.lps.val.Perm ((List.finRange n.val).flatMap fun w => (workers w).lps.val) := by
+      coordinator.lps.val.Perm ((List.finRange n.val).flatMap fun w => (workers w).lps.val) ∧ (coordinator.lps.val.map (·.node)).Perm r.net.nodes.val := by
   obtain ⟨z, rounds, holds, lps⟩ := ThreadCode.threads (c := r.c) (p := p) (S := r.SPRAY) L out said heard C told took pushes hears leads fits placed split runs leading delivered
   obtain ⟨after, point, whole⟩ := E.multicore off full pinned least ends rounds P W form ended
   exact ⟨after, z, point, whole, holds, lps⟩

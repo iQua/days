@@ -110,7 +110,7 @@ theorem delivered : Delivered 2#usize (each heard₀ heard₁) led where
 theorem threads_case : ∃ z : Node → Seat, Rounds lists.marks false [n₂, n₁, n₃] (fun _ _ => False) (some 500#u64) 13600#u128 seats z ∧
     Holds lists owners take₃.2.1 z (fun _ _ => False) ∧ Holds lists owners take₇.2.1 z (fun _ _ => False) ∧ done₁.2.1.lps.val.Perm (take₃.2.1.lps.val ++ take₇.2.1.lps.val) ∧
     done₁.2.1.round = 2#u64 ∧ heard₀.heard.head? = some (.Batch batch₁) ∧ heard₁.batches = [batch₀] := by
-  obtain ⟨z, rounds, holds, all⟩ := ThreadCode.threads (c := lists) (p := owners) (S := false) wires (·.out) (·.said) (·.heard) desk (·.told) (·.took)
+  obtain ⟨z, rounds, holds, all, _⟩ := ThreadCode.threads (c := lists) (p := owners) (S := false) wires (·.out) (·.said) (·.heard) desk (·.told) (·.took)
     (n := 2#usize) (lps := each (v lps₀) (v lps₁)) (nodes := [n₂, n₁, n₃]) (h := each heard₀ heard₁) (ends := each take₃.2.1 take₇.2.1)
     pushes hears leading (by scalar_tac) (both placed₀ placed₁) (by
       refine List.Perm.of_eq ?_

@@ -39,6 +39,8 @@ structure Handed (im : image.SimulationImage) (left : Nat → Prop) (resident : 
   /-- It gets a packet for a reason: the packet waits there, or it is in transmission there, or an event brings it, or it is pinned. -/
   reason : ∀ n ∈ im.nodes.val, ∀ p ∈ resident n, p.id.val ∈ waitsAt im n ∨ p.id ∈ sendsAt im n ∨
     (∃ e ∈ im.initial_events.val, e.target = n.id ∧ (e.kind = .RemoteArrival ∨ e.kind = .PacketArrival ∨ e.kind = .PacingTimer ∧ ¬left p.id.val) ∧ e.payload = p.id) ∨ pin n p.id.val
+  /-- An LP gets each packet that an event brings there. -/
+  brings : ∀ n ∈ im.nodes.val, ∀ e ∈ im.initial_events.val, e.target = n.id → e.kind = .RemoteArrival ∨ e.kind = .PacketArrival ∨ e.kind = .PacingTimer → ∃ p ∈ resident n, p.id = e.payload
   /-- A pinned packet is there, and it is one that goes nowhere. -/
   pins : ∀ n ∈ im.nodes.val, ∀ q, pin n q → left q ∧ ∃ p ∈ resident n, p.id.val = q
   /-- The worker of a host pins the timer packets of its queue pairs, RoCE or Swift. -/
@@ -319,10 +321,10 @@ noncomputable def seated (m : Mark) (pending : List Event) (y : Node → State) 
 /-- **The workers together are the serial engine at the start.** `left` are the packets that go nowhere, and `pending` the events of the image. -/
 theorem whole_start {m : Mark} (start : Starts im mode x) (X : Loads im x) {y : Node → State} {resident : Node → List Packet} {pin : Node → Nat → Prop} {segments : Node → Slice Packet}
     (H : Handed im left resident pin segments) (C : Checked im resident pin x) (Z : ∀ n ∈ im.nodes.val, StartsLocal im n (resident n) mode (y n))
-    (Y : ∀ n ∈ im.nodes.val, LoadsLocal im n (segments n) (y n)) {pending : List Event} (S : Settled left x pending) (events : ∀ e ∈ im.initial_events.val, project m e ∈ pending) :
+    (Y : ∀ n ∈ im.nodes.val, LoadsLocal im n (segments n) (y n)) {pending : List Event} (S : Settled left x pending) (events : ∀ e, e ∈ pending ↔ ∃ a ∈ im.initial_events.val, project m a = e) :
     Whole m left pin (x, y) x pending [] (seated m pending y) := by
   have same' : ∀ n, n ∈ x.image.nodes.val → n ∈ im.nodes.val := fun n mem => start.image ▸ mem
-  refine ⟨fun n mem => ?_, fun n mem kind => ?_, fun n mem => ?_, fun n mem => rfl, fun n mem q => ?_, fun n mem q idle => ?_, fun n mem q pinned => ?_, ⟨by simp, fun f no => (nomatch no)⟩, ?_⟩
+  refine ⟨fun n mem => ?_, fun n mem kind => ?_, fun n mem => ?_, fun n mem => rfl, fun n mem q => ?_, fun n mem q idle => ?_, fun n mem e there brings => ?_, fun n mem q pinned => ?_, ⟨by simp, fun f no => (nomatch no)⟩, ?_⟩
   · exact part_start start X H C (same' n mem) (Z n (same' n mem)) (Y n (same' n mem)) (S.rests n mem)
   · obtain ⟨_, _, _, _, _, seat, _⟩ := (hosting X start (Y n (same' n mem)) kind (H.segments n (same' n mem) kind) (C.rooted n (same' n mem) kind)).seat
     rw [show (seated m pending y n).state = y n from rfl, seat]; simp
@@ -339,12 +341,23 @@ theorem whole_start {m : Mark} (start : Starts im mode x) (X : Loads im x) {y : 
       have : 0 < ((sendsAt im n).map (·.val)).count b.descriptor.id.val := List.count_pos_iff.mpr (List.mem_map_of_mem busy)
       rw [← count] at this
       exact absurd zero (Nat.pos_iff_ne_zero.mp this)
-    · refine ⟨.way (project m e), ⟨events e listed, ?_, by rw [show (project m e).payload = e.payload.val from rfl, eq]⟩, by rw [show (project m e).target = e.target.val from rfl, target], by simp⟩
+    · refine ⟨.way (project m e), ⟨(events _).mpr ⟨e, listed, rfl⟩, ?_, by rw [show (project m e).payload = e.payload.val from rfl, eq]⟩, by rw [show (project m e).target = e.target.val from rfl, target], by simp⟩
       rcases kind with kind | kind | ⟨kind, no⟩
       · exact .inl (congrArg EventProof.kind kind)
       · exact .inr (.inl (congrArg EventProof.kind kind))
       · exact .inr (.inr ⟨congrArg EventProof.kind kind, by rw [show (project m e).payload = e.payload.val from rfl, eq]; exact no⟩)
     · exact ⟨.left, (H.pins n (same' n mem) _ pinned).1, pinned⟩
+  · obtain ⟨inside, home⟩ := List.mem_filter.mp there
+    obtain ⟨a, listed, rfl⟩ := (events e).mp inside
+    have target : a.target = n.id := UScalar.eq_of_val_eq (of_decide_eq_true home).1
+    obtain ⟨p, given, id⟩ := H.brings n (same' n mem) a listed target (by
+      rcases brings with kind | kind | ⟨kind, _⟩
+      · exact .inl (kind_injective kind)
+      · exact .inr (.inl (kind_injective kind))
+      · exact .inr (.inr (kind_injective kind)))
+    obtain ⟨b, is, _⟩ := (alike start H (same' n mem) (Z n (same' n mem))).there p given
+    rw [id] at is
+    exact fun no => nomatch is.symm.trans no
   · obtain ⟨gone, p, given, rfl⟩ := H.pins n (same' n mem) q pinned
     have A := alike start H (same' n mem) (Z n (same' n mem))
     obtain ⟨b, is, _⟩ := A.there p given

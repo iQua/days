@@ -246,7 +246,7 @@ theorem handed_of (a : Accept.Accepted HPCC SPRAY SWIFT im last) (arriving : im.
     obtain ⟨m, g, there, mg, flow', own'⟩ := home_of a md at'
     obtain rfl := flow_once a mf mg (flow.trans flow'.symm)
     rw [← V.nodes _ _ there, ← V.nodes _ _ here, own, own']
-  refine ⟨known, fun n mn q waits => ?_, fun n mn d mem => ?_, fun n mn q pinned => ?_, fun n mn host h slot v mv d md paces flow => ?_, fun on n mn q pinned => ?_, fun n mn host => ?_⟩
+  refine ⟨known, fun n mn q waits => ?_, fun n mn d mem => ?_, fun n mn e listed target kind => ?_, fun n mn q pinned => ?_, fun n mn host h slot v mv d md paces flow => ?_, fun on n mn q pinned => ?_, fun n mn host => ?_⟩
   · obtain ⟨k, s, here, S, res, _, _⟩ := given n mn
     obtain ⟨id, rfl⟩ : ∃ id : PacketId, id.val = q := by
       unfold waitsAt at waits
@@ -286,6 +286,9 @@ theorem handed_of (a : Accept.Accepted HPCC SPRAY SWIFT im last) (arriving : im.
       · exact .inl waits
       · exact .inr (.inl sends)
     · exact .inr (.inr (.inr (stuck pinned)))
+  · obtain ⟨k, s, here, S, res, _, _⟩ := given n mn
+    obtain ⟨d, mem, id⟩ := got S ((S.has _).mpr (.inl ⟨_, uses_event listed here target kind⟩))
+    exact ⟨d, res ▸ mem, id⟩
   · obtain ⟨k, s, here, S, res, pin', _⟩ := given n mn
     obtain ⟨id, kept, rfl⟩ := (pin' _).mp pinned
     obtain ⟨d, mem, id'⟩ := got S ((S.has id).mpr (.inr kept))

@@ -88,7 +88,7 @@ theorem begins_agree {at' : event.NodeId} {p : event.PayloadId} {ps ps' : Packet
     rw [show packets g p.val = _ from hereG, show packets l p.val = _ from hereL] at H M
     have count := M.count
     refine ⟨⟨fun _ h => by cases h; exact ⟨_, rfl, C.near, Nat.succ_le_succ C.fewer, nofun⟩, fun h => absurd h out⟩,
-      by simp only [sent, Option.elim_some, QueueSpec.Resident.start] at *; omega, fun _ x₀ e => ?_, fun h => absurd h (own _), fun h => absurd h (own _), fun _ y₀ was idle => ?_, fun _ gone _ h => ?_, fun _ x₀ e live z h => ?_⟩
+      by simp only [sent, Option.elim_some, QueueSpec.Resident.start] at *; omega, fun _ x₀ e => ?_, fun h => absurd h (own _), fun h => absurd h (own _), fun _ y₀ was idle => ?_, fun _ gone _ h => ?_, fun _ x₀ e live z h => ?_, fun h => absurd h (own _)⟩
     · rcases M.other (own _) x₀ e with no | ⟨_, eq, d, t, r⟩
       · exact .inl no
       · cases eq; exact .inr ⟨_, rfl, d, t, r⟩

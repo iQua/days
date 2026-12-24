@@ -102,7 +102,7 @@ def Placed (w : Usize) (lps : alloc.vec.Vec (cpu.CpuLp H M)) (x : Node → Seat)
     Lists c lp.futures (x lp.node).events ∧ ∀ q : event.PayloadId, pin lp.node q.val ↔ q ∈ lp.pinned_packets.entries
 
 /-- **The threads make rounds.** All threads of a run return `Ok`, the channels deliver, and each node is an LP of one worker. Then what the workers did
-    are the rounds of `Rounds`, from the start `x` to the state `z` that they have at the end, and the coordinator has the LPs of all workers. -/
+    are the rounds of `Rounds`, from the start `x` to the state `z` that they have at the end. The coordinator has the LPs of all workers, one for each node. -/
 def Threads : Prop :=
   ∀ (L : cpu.rounds.WorkerLinks T) (out : T → List (Usize × cpu.rounds.Batch)) (said : T → List cpu.rounds.RoundReply) (heard : T → List cpu.rounds.Inbound)
     (C : cpu.rounds.CoordinatorLinks U (cpu.CpuLp H M)) (told : U → List (Usize × cpu.rounds.Command)) (took : U → List (cpu.rounds.Reply (cpu.CpuLp H M)))
@@ -114,6 +114,6 @@ def Threads : Prop :=
     (∀ w : Fin n.val, Worker.Thread c p S L out said heard n (number w) (lps w) (h w) (ends w)) →
     Coordinator.Thread C told took n delay stop k last → Delivered n h k →
     ∃ z : Node → Seat, Rounds c.marks S nodes pin delay stop x z ∧ (∀ w, Holds c p (ends w) z pin) ∧
-      last.lps.val.Perm ((List.finRange n.val).flatMap fun w => (ends w).lps.val)
+      last.lps.val.Perm ((List.finRange n.val).flatMap fun w => (ends w).lps.val) ∧ (last.lps.val.map (·.node)).Perm nodes
 
 end RoundProof

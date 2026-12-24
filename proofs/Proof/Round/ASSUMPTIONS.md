@@ -31,6 +31,7 @@ the coordinator has these processes. Its premises about the code between the loa
 - It counts exactly the transmissions of its own LP.
 - It has a copy of a packet only for a reason: the LP transmits it, the packet waits there, an event of the LP brings it, or the worker pinned it at the
   start of the run.
+- It has each packet that one of its pending events brings.
 - Each pinned packet is there, equals the packet of the serial engine, and has no path choice.
 - Each message carries a pending arrival and an exact copy of its packet with its path choice. No event is in two messages.
 - The records of all workers together are those of the serial engine: the totals, the observed packets, the departures and the arrivals. Each
@@ -59,7 +60,13 @@ The main theorem joins these parts:
 - `reno_loaded` ([Setup/RenoCase.lean](Setup/RenoCase.lean)): the whole of `loaded_multicore` for the same image and the same round. Lean evaluates the shipped loader (`loader_runs`): it returns
   six processes with the states of `reno_multicore`, and it pins no packet.
 
-There is no such case for a run with spraying or with Swift.
+- `spray_multicore` ([SprayTcp/Rounds.lean](SprayTcp/Rounds.lean)): the whole of `accepted_multicore` with `SPRAY = true`, for the image of `tests/accept/SprayTcp.toml` with its
+  stop at 499 ns ([SprayShort.lean](../Accept/Images/SprayShort.lean)). It has one TCP flow over two paths, and twelve LPs. Lean evaluates the shipped code of the two serial
+  steps and of the workers. In the round, the host draws the path choices of its first two packets and sends the first one to a switch port, and the worker of this port enters
+  the packet with its path choice.
+
+There is no case with Swift. The premises about the serial run hold in `swift_run` ([StagesSwiftRun.lean](../Accept/StagesSwiftRun.lean)), and no run here meets them together with
+those about the workers.
 
 ## Premises of the main theorem
 
@@ -87,6 +94,7 @@ There is no such case for a run with spraying or with Swift.
 1. **The loader gives each LP its packets** (`Handed`, [Start.lean](Start.lean)):
    - each packet that waits at the LP (`waits`), and no packet without a reason (`reason`): it waits there, the LP transmits it, an event of the image brings it, or the worker
      pins it;
+   - each packet that an event of the image brings to the LP (`brings`);
    - only packets that the serial engine keeps too (`known`);
    - for a host, the timer packets of its queue pairs, pinned (`tokens`), and the TCP segments of its flows (`segments`);
    - a pinned packet is there, and nothing sends it anywhere (`pins`). With spraying, only hosts pin packets (`hosts`).
