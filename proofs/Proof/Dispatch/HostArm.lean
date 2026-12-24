@@ -827,7 +827,7 @@ theorem ready_writes {HPCC SPRAY : Bool}
     have sentS : fix.sent .host n.state_slot.val payload.val = bits.contains payload.val := by
       rw [← markS]
       exact sends { v.done departure with marked := v.marked }.event (by rw [grown]; simp) rfl
-        owner.symm waitsHere
+        owner.symm (.inl waitsHere)
     have marked' : ∀ row ∈ servicePair v departure arrival nxt, fix.marks row.event = row.marked := by
       have keys : ∀ e ∈ children.val, e.key.origin_node.val = id ∧
           before.nextOriginSeq id ≤ e.key.origin_seq.val := by

@@ -76,7 +76,7 @@ structure Moves (image : SimulationImage S) (counter : Counter S) (course : Cour
     c.payload ∉ r.nextState.wireCopies ∧ (∀ b ∈ r.children, Arrives b → b.payload ≠ c.payload) ∧
     ∀ b ∈ r.children, Books image b → b.payload = c.payload → b = c
   starts : ∀ c ∈ r.children, c.kind = .txComplete → c.target = n.id ∧
-    c.payload ∈ r.nextState.committedService ∧ c.payload ∈ (s.localState n).serviceQueue
+    c.payload ∈ r.nextState.committedService ∧ (c.payload ∈ (s.localState n).serviceQueue ∨ Unused image s c.payload)
   begins : ∀ c ∈ r.children, Begins image course c
   grows : counter (s.localState n) ≤ counter r.nextState
   copies : r.nextState.wireCopies.Nodup
@@ -142,15 +142,18 @@ theorem Booked.step (booked : Booked image counter s) (canonical : CanonicalPend
       exact stays _ (child b new is) away sent
     · have unused := booked.unused b old is
       have below := booked.issued b old is
-      refine stays _ unused (fun held => ?_) fun c mem' came same => ?_
-      · rcases List.mem_append.mp held with waits | serves
-        · rcases moves.joins _ waits unused with new | ⟨tick, eq⟩
-          · exact new below
-          · exact other (booked.single b old e live is tick eq)
-        · exact unused.1 n member (moves.travels.serves _ serves)
-      · rcases moves.sends c mem' came (same ▸ unused) with new | ⟨tick, eq⟩
+      have sent : ∀ c ∈ r.children, Arrives c → c.payload ≠ b.payload := fun c child came same => by
+        rcases moves.sends c child came (same ▸ unused) with new | ⟨tick, eq⟩
         · exact new (same ▸ below)
         · exact other (booked.single b old e live is tick (same.symm.trans eq))
+      refine stays _ unused (fun held => ?_) sent
+      rcases List.mem_append.mp held with waits | serves
+      · rcases moves.joins _ waits unused with new | ⟨tick, eq⟩
+        · exact new below
+        · exact other (booked.single b old e live is tick eq)
+      · rcases moves.travels.serves _ serves with held | ⟨c, child, came, same⟩
+        · exact unused.1 n member held
+        · exact sent c child came same
   · rcases pending a ma with na | ⟨oa, ea⟩ <;> rcases pending b mb with nb | ⟨ob, eb⟩
     · exact (moves.books b nb ib).2.2.2 a na ia same
     · exact absurd same (apart a na ia b ob eb ib)
@@ -235,11 +238,11 @@ theorem Moves.emitted (moves : Moves image counter course s n e r) (member : n �
   exact ⟨owner.symm, by simpa [materializeScalarResult] using moves.copies,
     by simpa [materializeScalarResult] using serves⟩
 
-/-- **A packet that waits at an LP was not served there before.** -/
+/-- **A packet that waits at an LP was not served there before**, and neither was a packet with a new id. -/
 theorem Gone.not_served {c : Event} (gone : Gone image counter course s c) (kind : c.kind = .txComplete)
     (member : n ∈ image.nodes) (owner : c.target = n.id)
-    (waits : c.payload ∈ (s.localState n).serviceQueue) : False := by
-  have := (gone.served kind).waits n member waits
+    (waits : c.payload ∈ (s.localState n).serviceQueue ∨ ¬Below image counter s c.payload) : False := by
+  have := (gone.served kind).waits n member (waits.resolve_right fun new => new (gone.served kind).issued)
   rw [owner] at this
   omega
 
