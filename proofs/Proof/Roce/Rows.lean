@@ -203,7 +203,7 @@ theorem tick_passes {context : scalar.host.pair.Context} {tick : Option U64} {ro
     rw [settle_free fits]
     rfl
 
-/-- **The row of a frame passes.** `rate_` : the link of the host has a rate, as the validator asks. -/
+/-- **The row of a frame passes.** `some_`: the link of the host has a rate, as the validator asks. -/
 theorem frame_passes {context : scalar.host.pair.Context} {link : LinkDescriptor} {next sourced next' sourced' end_ : U64}
     {frame : scalar.host.pair.Frame} {rows : scalar.host.RoceRows} {packet : roce.RoceEmission}
     (stands : Stands g r) (traced : Traced (senderConfig r) context.stop_time_ns.val (senderState g r)) (stands' : Stands g' r')
@@ -217,22 +217,9 @@ theorem frame_passes {context : scalar.host.pair.Context} {link : LinkDescriptor
   simp only at state sent
   have later : context.parent.key.time_ns.val < end_.val := by
     rw [frames.leaves]
-    have bytes : 0 < packet.bytes.val := by
-      have : packet.bytes.val = packetSize (senderConfig r) (senderState g r).nextPsn := congrArg Emission.bytes sent
-      have mtu := stands.order.mtu
-      rw [this]
-      unfold packetSize
-      omega
-    have : 0 < DaysExecutor.serializationTimeNs packet.bytes.val link.rate_bps.val := by
-      unfold DaysExecutor.serializationTimeNs DaysExecutor.ceilDiv
-      have whole := Nat.div_add_mod (8 * packet.bytes.val * 1000000000) link.rate_bps.val
-      split
-      · rename_i even
-        rw [even] at whole
-        rcases Nat.eq_zero_or_pos (8 * packet.bytes.val * 1000000000 / link.rate_bps.val) with none_ | more
-        · have := some_; rw [none_] at whole; omega
-        · exact more
-      · exact Nat.succ_pos _
+    have : packet.bytes.val = packetSize (senderConfig r) (senderState g r).nextPsn := congrArg Emission.bytes sent
+    have mtu := stands.order.mtu
+    have := RoceProof.time_pos (bytes := packet.bytes.val) (by rw [this]; unfold packetSize; omega) some_
     omega
   refine passes shown frames.moved stands stands' traced (by rw [state]; exact traced.frame stands.order left) ?_
   intro row key kind config before after ack echo emitted ends good old new
@@ -289,6 +276,37 @@ theorem timeout_passes {parent : Event} {full : Bool} {stop : U64} {row_ : Optio
     rw [settle_free fits]
     rfl
 
+/-! ## The stop time -/
+
+open LeanGuard.Days.Turn (Pacer)
+
+/-- If the checker does not know the stop time, the one that it takes fits the row too. -/
+theorem stop_free {p : Pacer} {stop : Nat} {known : Option Nat} (known_ : known = none ∨ known = some stop) (within : p.Within stop)
+    (small : ∀ t, p = .armed t → t ≤ maxU64) : p.Within (stopFor known p) := by
+  rcases known_ with rfl | rfl
+  · simp only [stopFor, Option.getD_none]
+    cases p with
+    | armed t => exact small t rfl
+    | stopped t =>
+      have : stop < t := within
+      simp only [Turn.Pacer.Within]
+      omega
+    | waiting => trivial
+    | resting => trivial
+  · exact within
+
+theorem armed_small {given armed : Bool} {next : ScheduledEmission} {t : Nat} (pacer : CardProof.pacerOf given next armed = .armed t) :
+    t ≤ maxU64 := by
+  unfold CardProof.pacerOf at pacer
+  cases armed <;> cases given <;> cases status : next.status <;> simp [status] at pacer
+  all_goals (rw [← pacer]; exact U64.le_max _)
+
+theorem stop_bounds {p : Pacer} {stop : Nat} {known : Option Nat} {line : Nat} {bounds : StopBounds}
+    (known_ : known = none ∨ known = some stop) (within : p.Within stop) : ∃ after, checkStop known line p bounds = .ok after := by
+  rcases known_ with rfl | rfl <;> cases p <;> simp only [checkStop, Guard.at_then] <;> first
+    | exact ⟨_, decide_eq_true within, rfl⟩
+    | exact ⟨_, rfl⟩
+
 /-- **The checker accepts the row of each step and goes on with the new state of the sender.** The premises are about what lies
 outside the row:
 
@@ -309,31 +327,9 @@ theorem Passes.accepted {row : SenderRow} {stop : Nat} {known : Option Nat} {tra
     ∃ after, checkSenderItem known track row d = .ok after ∧
       after.flows.get? (row.nodeId, row.flowId) = some ⟨senderConfig r', senderState g' r', new, row.dataClass⟩ := by
   have within : row.after.pacer.Within stop := by rw [passes.after]; exact traced.within
-  have free : row.after.pacer.Within (stopFor known row.after.pacer) := by
-    rcases known_ with rfl | rfl
-    · rw [passes.after] at within ⊢
-      simp only [stopFor, Option.getD_none]
-      cases pacer : (senderState g' r').pacer with
-      | armed t =>
-        have : t ≤ maxU64 := by
-          simp only [senderState, CardProof.pacerOf] at pacer
-          split at pacer
-          · cases pacer; exact U64.le_max _
-          · split at pacer <;> cases pacer
-        exact this
-      | stopped t =>
-        rw [pacer] at within
-        have : stop < t := within
-        simp only [Turn.Pacer.Within]
-        omega
-      | waiting => trivial
-      | resting => trivial
-    · exact within
-  obtain ⟨bounds, limits⟩ : ∃ bounds, checkStop known row.srcLine row.after.pacer track.stop = .ok bounds := by
-    rcases known_ with rfl | rfl <;> cases pacer : row.after.pacer <;> rw [pacer] at within <;>
-      simp only [checkStop, Guard.at_then] <;> first
-      | exact ⟨_, decide_eq_true within, rfl⟩
-      | exact ⟨_, rfl⟩
+  have free : row.after.pacer.Within (stopFor known row.after.pacer) :=
+    stop_free known_ within fun t pacer => armed_small (by rw [passes.after] at pacer; exact pacer)
+  obtain ⟨bounds, limits⟩ := stop_bounds (line := row.srcLine) (bounds := track.stop) known_ within
   let busy := match row.endNs with | none => track.busyUntil | some end_ => track.busyUntil.insert row.nodeId end_
   let last := match row.emittedPayload with | none => track.lastPayload | some p => track.lastPayload.insert row.nodeId p
   refine ⟨⟨track.flows.insert (row.nodeId, row.flowId) ⟨row.config, row.after, new, row.dataClass⟩, last, busy, bounds⟩,

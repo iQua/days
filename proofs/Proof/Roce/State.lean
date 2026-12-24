@@ -39,14 +39,34 @@ theorem remaining_refines (g : FlowGeneratorState) (r : RoceGenerator) (n : U64)
         r.pacer.total_bytes.val := by omega
     simp [le, bad]
 
-/-- **What `validate::qp::state` gives for a sender.** -/
-structure StateOk (g : FlowGeneratorState) (r : RoceGenerator) : Prop where
+/-- What `validate::qp::pacing` asks of every sender. -/
+structure Paced (r : RoceGenerator) : Prop where
   /-- The interval of the pacer is the time of a full frame at the maximum rate, as the compiler writes it. -/
   interval : r.pacer.pacing_interval_ns.val =
     Turn.frameNs r.pacer.mtu_bytes.val r.controller.config.maximum_rate_bps.val
   maximum : 0 < r.controller.config.maximum_rate_bps.val
   total : 0 < r.pacer.total_bytes.val
+  mtu : 0 < r.pacer.mtu_bytes.val
   narrow : r.pacer.mtu_bytes.val < 2 ^ 32
+
+theorem pacing_spec {r : RoceGenerator} (run : qp.pacing r = ok (.Ok ())) : Paced r := by
+  unfold qp.pacing at run
+  simp only [rejectL, lift, bind_ok, UScalar.eq_equiv, gt_iff_lt, UScalar.lt_equiv, not_lt] at run
+  obtain ⟨mtu, total, narrow, run⟩ := run
+  obtain ⟨o, time, run⟩ := ran run
+  cases o with
+  | none => simp at run
+  | some period =>
+    simp only [rejectR] at run
+    obtain ⟨value, top, small⟩ := CardProof.frame_ns_spec time
+    refine ⟨?_, top, Nat.pos_of_ne_zero total, small, ?_⟩
+    · rw [← run.1]; exact value
+    · change r.pacer.mtu_bytes.val ≤ 4294967295 at narrow
+      omega
+
+/-- **What `validate::qp::state` gives for a sender.** -/
+structure StateOk (g : FlowGeneratorState) (r : RoceGenerator) : Prop where
+  paced : Paced r
   order : Prefix (senderConfig r) (senderState g r)
   outstanding : g.feedback.outstanding_bytes.val = g.bytes_emitted.val - r.snd_una.val
   unacknowledged : g.feedback.unacknowledged_bytes = g.feedback.outstanding_bytes
@@ -55,41 +75,31 @@ structure StateOk (g : FlowGeneratorState) (r : RoceGenerator) : Prop where
 
 theorem state_spec {g : FlowGeneratorState} {r : RoceGenerator} (run : qp.state g r = ok (.Ok ())) : StateOk g r := by
   unfold qp.state at run
-  obtain ⟨paced, pacing, run⟩ := ran run
+  obtain ⟨_, pacing, run⟩ := ran run
   pass run as u
-  unfold qp.pacing at pacing
-  simp only [rejectL, lift, bind_ok, UScalar.eq_equiv, gt_iff_lt, UScalar.lt_equiv, not_lt] at pacing
-  obtain ⟨mtu, total, narrow, pacing⟩ := pacing
-  obtain ⟨o, time, pacing⟩ := ran pacing
-  cases o with
-  | none => simp at pacing
-  | some period =>
-    simp only [rejectR] at pacing
-    obtain ⟨value, top, small⟩ := CardProof.frame_ns_spec time
-    obtain ⟨left, count, run⟩ := ran run
-    pass run as n
-    have prefix_ := ((remaining_refines g r n small).mp count).1
-    have most : g.bytes_emitted.val ≤ r.pacer.total_bytes.val := prefix_.trans_le (min_le_right _ _)
-    simp only [boundary_refines, bind_ok, rejectL, rejectR, Bool.and_eq_true, gt_iff_lt, UScalar.lt_equiv,
-      not_lt] at run
-    obtain ⟨a, b, ⟨b1, _⟩, ⟨b2, _⟩, ⟨b3, _⟩, run⟩ := run
-    obtain ⟨out, sub, run⟩ := ran run
-    obtain ⟨_, vo⟩ := CardProof.less sub
-    simp only [rejectL, bne_iff_ne, ne_eq, not_not, CardProof.status_eq, bind_ok] at run
-    obtain ⟨outstanding, unacked, finished, run⟩ := run
-    refine ⟨?_, top, Nat.pos_of_ne_zero total, ?_, ⟨small, a, b, most, b1, b2, b3, prefix_⟩, ?_, ?_, ?_, ?_⟩
-    · rw [← pacing.1]; exact value
-    · change r.pacer.mtu_bytes.val ≤ 4294967295 at narrow
-      omega
-    · rw [outstanding, vo]
-    · rw [unacked, outstanding]
-    · have hf := Bool.eq_iff_iff.mp finished
-      simpa only [decide_eq_true_eq, CardProof.statusOf_inj] using hf
-    · intro follows
-      simp only [follows, ite_true, rejectL, UScalar.eq_equiv] at run
-      exact run.1
+  have paced := pacing_spec pacing
+  have small := paced.mtu
+  obtain ⟨left, count, run⟩ := ran run
+  pass run as n
+  have prefix_ := ((remaining_refines g r n small).mp count).1
+  have most : g.bytes_emitted.val ≤ r.pacer.total_bytes.val := prefix_.trans_le (min_le_right _ _)
+  simp only [boundary_refines, bind_ok, rejectL, rejectR, Bool.and_eq_true, gt_iff_lt, UScalar.lt_equiv,
+    not_lt] at run
+  obtain ⟨a, b, ⟨b1, _⟩, ⟨b2, _⟩, ⟨b3, _⟩, run⟩ := run
+  obtain ⟨out, sub, run⟩ := ran run
+  obtain ⟨_, vo⟩ := CardProof.less sub
+  simp only [rejectL, bne_iff_ne, ne_eq, not_not, CardProof.status_eq, bind_ok] at run
+  obtain ⟨outstanding, unacked, finished, run⟩ := run
+  refine ⟨paced, ⟨small, a, b, most, b1, b2, b3, prefix_⟩, ?_, ?_, ?_, ?_⟩
+  · rw [outstanding, vo]
+  · rw [unacked, outstanding]
+  · have hf := Bool.eq_iff_iff.mp finished
+    simpa only [decide_eq_true_eq, CardProof.statusOf_inj] using hf
+  · intro follows
+    simp only [follows, ite_true, rejectL, UScalar.eq_equiv] at run
+    exact run.1
 
-theorem StateOk.scaled {g : FlowGeneratorState} {r : RoceGenerator} (h : StateOk g r) : Scaled r := fun _ => h.maximum
+theorem StateOk.scaled {g : FlowGeneratorState} {r : RoceGenerator} (h : StateOk g r) : Scaled r := fun _ => h.paced.maximum
 
 /-- The token of a pacing timer: a packet of the flow without bytes, which stays in the packet store. -/
 def tokenOk (g : FlowGeneratorState) (r : RoceGenerator) (p : PacketDescriptor) : Bool :=

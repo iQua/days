@@ -15,6 +15,18 @@ open CardProof (ran)
 
 variable {g g' : FlowGeneratorState} {r r' : RoceGenerator}
 
+/-- A frame that is not empty leaves later than it starts. -/
+theorem time_pos {bytes rate : Nat} (some_ : 0 < bytes) (link : 0 < rate) : 0 < DaysExecutor.serializationTimeNs bytes rate := by
+  unfold DaysExecutor.serializationTimeNs DaysExecutor.ceilDiv
+  have whole := Nat.div_add_mod (8 * bytes * 1000000000) rate
+  split
+  · rename_i even
+    rw [even] at whole
+    rcases Nat.eq_zero_or_pos (8 * bytes * 1000000000 / rate) with none_ | more
+    · rw [none_] at whole; omega
+    · exact more
+  · exact Nat.succ_pos _
+
 /-- `host::pair::end_ns`: when a frame of `bytes` has left. -/
 theorem end_ns_spec {link : LinkDescriptor} {now bytes end_ : U64} (run : scalar.host.pair.end_ns link now bytes = ok (.Ok end_)) :
     end_.val = now.val + DaysExecutor.serializationTimeNs bytes.val link.rate_bps.val := by

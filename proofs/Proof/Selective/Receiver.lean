@@ -216,7 +216,7 @@ theorem receive_selective_refines {c : Config} {r : RoceSelectiveReceiverState}
     (hw : c.reorderPackets = r.reorder_packets.val)
     (hr : ReceiverInv r) (psn size : U64) (ce : Bool) :
     ∃ out r', receive_selective r psn size ce = ok (out, r') ∧
-      match onData c (receiverState r) ⟨psn.val, size.val, ce⟩, out with
+      match onData c.sender.mtuBytes c.sender.totalBytes c.reorderPackets (receiverState r) ⟨psn.val, size.val, ce⟩, out with
       | none, none => r' = r
       | some specRes, some implOut =>
           ReceiverInv r' ∧
@@ -594,7 +594,7 @@ theorem receive_selective_emits_legal_ack {c : Config} {r : RoceSelectiveReceive
   obtain ⟨out0, r0, hrun0, hrel⟩ := receive_selective_refines hmtu htot hw hr psn size ce
   rw [hrun, Result.ok.injEq] at hrun0
   cases hrun0
-  cases hspec : onData c (receiverState r) ⟨psn.val, size.val, ce⟩ with
+  cases hspec : onData c.sender.mtuBytes c.sender.totalBytes c.reorderPackets (receiverState r) ⟨psn.val, size.val, ce⟩ with
   | none => rw [hspec] at hrel; exact False.elim hrel
   | some specRes =>
     rw [hspec] at hrel
@@ -673,7 +673,7 @@ theorem receive_selective_duplicate_zero_frontier {c : Config} {r : RoceSelectiv
   obtain ⟨out0, r0, hrun0, hrel⟩ := receive_selective_refines hmtu htot hw hr psn size ce
   rw [hrun, Result.ok.injEq] at hrun0
   cases hrun0
-  cases hspec : onData c (receiverState r) ⟨psn.val, size.val, ce⟩ with
+  cases hspec : onData c.sender.mtuBytes c.sender.totalBytes c.reorderPackets (receiverState r) ⟨psn.val, size.val, ce⟩ with
   | none => rw [hspec] at hrel; exact False.elim hrel
   | some specRes =>
     rw [hspec] at hrel

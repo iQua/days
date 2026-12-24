@@ -17,7 +17,8 @@ open Aeneas Aeneas.Std Result RustTime RustTime.image RustTime.validate
 open LeanGuard.Days LeanGuard.Days.Roce
 open CardProof (ran needOf pacerOf Kept)
 
-structure Inventory where
+/-- `Peer` is the state of a receiver. -/
+structure Inventory (Peer : Type) where
   gated : Bool
   stop : U64
   first : Option U64
@@ -27,10 +28,10 @@ structure Inventory where
   /-- The pending timeouts of the sender: all of them, or those at one time. -/
   timers : Option U64 → U64
   reverse : Bool
-  peer : Option RoceReceiverState
+  peer : Option Peer
 
 /-- **What the validator has checked about a sender.** -/
-structure Admitted (g : FlowGeneratorState) (r : RoceGenerator) (i : Inventory) : Prop where
+structure Admitted (g : FlowGeneratorState) (r : RoceGenerator) (i : Inventory RoceReceiverState) : Prop where
   state : StateOk g r
   token : ∃ p, i.resident = some p ∧ tokenOk g r p = true
   /-- An armed pacer has one pending tick, at the departure of the generator. A pacer that is not armed has none. -/
@@ -47,7 +48,7 @@ structure Admitted (g : FlowGeneratorState) (r : RoceGenerator) (i : Inventory) 
   reverse : i.reverse = true
   receiver : ∃ p, i.peer = some p ∧ peerOk g r p
 
-private theorem one_tick {T : Type} {f : core.ops.function.Fn T (Option U64) Usize} {ticks : T} {n : Usize}
+theorem one_tick {T : Type} {f : core.ops.function.Fn T (Option U64) Usize} {ticks : T} {n : Usize}
     {g : FlowGeneratorState} {armed : Bool} {count : Option U64 → Usize} (reads : ∀ t, f.call ticks t = ok (count t))
     (run : qp.pending f g armed ticks = ok n) (one : n.val = armed.toNat) :
     if armed then (count none).val = 1 ∧ (count (some g.next_emission.departure_time_ns)).val = 1
@@ -75,7 +76,7 @@ private theorem one_tick {T : Type} {f : core.ops.function.Fn T (Option U64) Usi
 theorem admission_refines {T R P : Type}
     (ft : core.ops.function.Fn T (Option U64) Usize) (fr : core.ops.function.Fn R (Option U64) U64)
     (fp : core.ops.function.FnOnce P Unit (Option RoceReceiverState))
-    (g : FlowGeneratorState) (r : RoceGenerator) (i : Inventory) (ticks : T) (timers : R) (peer : P)
+    (g : FlowGeneratorState) (r : RoceGenerator) (i : Inventory RoceReceiverState) (ticks : T) (timers : R) (peer : P)
     (clock : ∀ t, ft.call ticks t = ok (i.ticks t)) (rt : ∀ t, fr.call timers t = ok (i.timers t))
     (other : fp.call_once peer () = ok i.peer) (ready : Ready r)
     (run : qp.validate_sender ft fr fp g r i.gated i.stop i.first i.resident ticks timers i.reverse peer = ok (.Ok ())) :
@@ -152,7 +153,7 @@ theorem admission_refines {T R P : Type}
   · exact (timeout_inventory _ r g.bytes_emitted _ _ _ readAt order).mp timeout
 
 /-- **Every sender with Go-back-N in the first state of a run stands**, if its stage has started. -/
-theorem first_stands {g : FlowGeneratorState} {r : RoceGenerator} {i : Inventory} (kind : g.kind = .Roce r) (ready : Ready r)
+theorem first_stands {g : FlowGeneratorState} {r : RoceGenerator} {i : Inventory RoceReceiverState} (kind : g.kind = .Roce r) (ready : Ready r)
     (admitted : Admitted g r i) (started : i.gated = false) : Stands g r :=
   ⟨kind, admitted.state.order, ready, admitted.kept started, admitted.state.outstanding, admitted.state.unacknowledged⟩
 

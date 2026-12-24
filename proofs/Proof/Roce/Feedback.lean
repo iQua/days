@@ -225,7 +225,7 @@ theorem feedback_spec {node : NodeId} {parent : Event} {packet : PacketDescripto
     (mark : boundary (senderConfig r) h.acknowledgment.val = true)
     (run : scalar.qp.feedback g r node parent packet h nack stop full = ok (.Ok (timers, row, una), g', r')) :
     una = r.snd_una ∧ Stands g' r' ∧ ∃ k, Replies node parent packet.flow h nack full stop g r timers row g' r' k := by
-  obtain ⟨x, c, d, y, acted⟩ := action_refines g r h parent.key.time_ns stands.ready
+  obtain ⟨x, c, d, y, acted, control⟩ := reply_refines g r h parent.key.time_ns stands.ready
   have same_test : (decide (r.snd_una ≥ r.pacer.total_bytes)) = frozen r := by simp [frozen, ge_iff_le, UScalar.le_equiv]
   unfold scalar.qp.feedback at run
   rw [same_test] at run
@@ -293,7 +293,7 @@ theorem feedback_spec {node : NodeId} {parent : Event} {packet : PacketDescripto
   have cfg : senderConfig { r₁ with controller := d } = senderConfig r := by
     rw [moves.sender]
     simp [senderConfig, acted.fixed, acted.prior.config]
-  have ready : Ready { r₁ with controller := d } := acted.ready stands.ready cfg rfl
+  have ready : Ready { r₁ with controller := d } := acted.ready stands.ready (fun yes => ((feed_iff r h).mp yes).2.2.2) cfg rfl
   have state : senderState g { r₁ with controller := d } =
       if fresh (senderState g r) h.acknowledgment.val nack then
         advance (senderConfig r) parent.key.time_ns.val h.acknowledgment.val nack (senderState g r)
@@ -334,7 +334,7 @@ theorem feedback_spec {node : NodeId} {parent : Event} {packet : PacketDescripto
         cases CardProof.same run <;> simp [some_]
   obtain ⟨rfl, rfl, rfl, rfl, rows⟩ := result
   refine ⟨rfl, stands', x₃, ⟨moves.bound, ?_, rows, ?_, moves.timers, ?_, ⟨?_, ?_, ?_, settled.departure, fun q => ?_⟩⟩⟩
-  · rw [same]; exact acted.view
+  · rw [same]; exact control
   · rw [after, state, cfg, onFeedback, rate, rate, same]
   · rw [timer', pacer]
   · rw [settled.sender, moves.sender]

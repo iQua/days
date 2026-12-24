@@ -415,6 +415,40 @@ structure FlowState where
   state : RoceSelective.SelectiveSenderState
   rateBps : Nat
 
+structure SenderTrack where
+  flows : Std.HashMap (Nat × Nat) FlowState := ∅
+  stop : StopBounds := {}
+
+/-- What the checker knows of a sender before its row. The first row of a sender is its first tick. -/
+def knownFlow (row : SenderRow) (prior : Option FlowState) : FlowState :=
+  prior.getD
+    { config := row.config
+      state := RoceSelective.initialSender row.key.timeNs false
+      rateBps := row.config.sender.initialRateBps }
+
+/-- Check a sender row against the state in which the row before it left the sender. `controllerRow` is the row of the
+DCQCN controller at the same event. -/
+def checkSenderItem (track : SenderTrack) (row : SenderRow) (controllerRow : Option DcqcnEventLog.Row) :
+    Except String SenderTrack := do
+  let at_ := requireAt "selective-sender" row.srcLine
+  let current := knownFlow row (track.flows.get? (row.nodeId, row.flowId))
+  at_ (RoceSelective.validConfig row.config) "invalid selective RoCE sender config"
+  at_ (current.config = row.config) "selective RoCE sender config discontinuity"
+  at_ (row.before = viewOfSender row.config current.rateBps current.state)
+    "selective RoCE sender before-state is not where the sender stood"
+  checkSenderShape row current.state
+  let rate := (controllerRow.map (·.after.currentRateBps)).getD current.rateBps
+  at_ (row.rateBps = rate) "selective RoCE rate differs from the DCQCN controller's current rate"
+  match replaySenderStep row rate (stopFor none row.after.pacer) current.state with
+  | none => throw s!"selective-sender: line {row.srcLine}: illegal selective ACK/NACK input"
+  | some (state, emission) => do
+      at_ (row.emission = emission) "selective RoCE sender emission mismatch"
+      at_ (row.after = viewOfSender row.config rate state) "selective RoCE sender after-state mismatch"
+      let stop ← checkStop none row.srcLine row.after.pacer track.stop
+      pure
+        { flows := track.flows.insert (row.nodeId, row.flowId) { config := row.config, state := state, rateBps := rate }
+          stop := stop }
+
 private def eventFlowKey (k : DaysExecutor.EventKey) (flowId : Nat) :
     Nat × Nat × Nat × Nat × Nat :=
   (k.timeNs, k.phase, k.originNode, k.originSeq, flowId)
@@ -425,35 +459,10 @@ def checkSenderRows (rows : List SenderRow) (dcqcn : List DcqcnEventLog.Row) :
   let mut dcqcnByKey : Std.HashMap (Nat × Nat × Nat × Nat × Nat) DcqcnEventLog.Row := ∅
   for d in dcqcn do
     dcqcnByKey := dcqcnByKey.insert (eventFlowKey d.key d.flowId) d
-  let mut flows : Std.HashMap (Nat × Nat) FlowState := ∅
-  let mut stop : StopBounds := {}
+  let mut track : SenderTrack := {}
   for row in rows do
-    let at_ := requireAt "selective-sender" row.srcLine
-    at_ (RoceSelective.validConfig row.config) "invalid selective RoCE sender config"
-    let key := (row.nodeId, row.flowId)
-    let current ←
-      match flows.get? key with
-      | none =>
-          pure { config := row.config, state := RoceSelective.initialSender row.key.timeNs false,
-                 rateBps := row.config.sender.initialRateBps }
-      | some f =>
-          at_ (f.config = row.config) "selective RoCE sender config discontinuity"
-          pure f
-    at_ (row.before = viewOfSender row.config current.rateBps current.state)
-      "selective RoCE sender before-state is not where the sender stood"
-    checkSenderShape row current.state
-    let rate :=
-      match dcqcnByKey.get? (eventFlowKey row.key row.flowId) with
-      | some (d : DcqcnEventLog.Row) => d.after.currentRateBps
-      | none => current.rateBps
-    at_ (row.rateBps = rate) "selective RoCE rate differs from the DCQCN controller's current rate"
-    let some (after, emission) := replaySenderStep row rate (stopFor none row.after.pacer) current.state
-      | throw s!"selective-sender: line {row.srcLine}: illegal selective ACK/NACK input"
-    at_ (row.emission = emission) "selective RoCE sender emission mismatch"
-    at_ (row.after = viewOfSender row.config rate after) "selective RoCE sender after-state mismatch"
-    stop ← checkStop none row.srcLine row.after.pacer stop
-    flows := flows.insert key { config := row.config, state := after, rateBps := rate }
-  stop.check
+    track ← checkSenderItem track row (dcqcnByKey.get? (eventFlowKey row.key row.flowId))
+  track.stop.check
 
 def checkSelectiveTrace (sender : List SenderRow) (receiver : List ReceiverRow)
     (dcqcn : List DcqcnEventLog.Row) : Except String Unit := do
