@@ -7346,6 +7346,11 @@ inline ulong swift_effective_cwnd(const device ulong *row) {
     return f <= n ? f : n;
 }
 
+// The retransmission timer runs exactly while something is on its way to the receiver.
+inline bool swift_on_its_way(const device ulong *row) {
+    return row[G_SWIFT_SND_UNA] < row[G_SWIFT_NEXT_PSN];
+}
+
 inline bool swift_window_open(const device ulong *row) {
     ulong eff = swift_effective_cwnd(row);
     ulong allowed = eff / SWIFT_Q16;
@@ -7509,7 +7514,7 @@ inline bool swift_stamp_tx_ready(
     ulong new_una = acknowledgment >= old_una ? acknowledgment : old_una;
     ulong num_acked = new_una > old_una ? swift_div_ceil_u64(new_una - old_una, mtu) : 0;
     bool fresh = acknowledgment > old_una || (is_nack && acknowledgment == old_una);
-    bool outstanding_before = old_una < bytes_emitted;
+    bool on_its_way_before = swift_on_its_way(row);
     if (fresh) {
         row[G_SWIFT_SND_UNA] = new_una;
         if (is_nack) {
@@ -7519,12 +7524,12 @@ inline bool swift_stamp_tx_ready(
         }
     }
     if (fresh && row[G_SWIFT_RTO] > 0) {
-        if (outstanding_before && !heap_remove_timer(
+        if (on_its_way_before && !heap_remove_timer(
                 node, flow, row[G_PAYLOAD], row[G_SWIFT_RTO_DEADLINE], error, params,
                 fel_meta, fel_records, stream_state, tcp_state)) {
             return false;
         }
-        if (row[G_SWIFT_SND_UNA] < bytes_emitted) {
+        if (swift_on_its_way(row)) {
             ulong deadline;
             if (!checked_add(now, row[G_SWIFT_RTO], deadline)) {
                 set_semantic_error(error, 84, node);
@@ -7659,7 +7664,7 @@ inline bool swift_stamp_tx_ready(
     device ulong *row = generators + flow * GENERATOR_WORDS;
     ulong now = event[E_TIME];
     bool armed = row[G_OWNER] == node && row[G_SWIFT_RTO] != 0 &&
-        row[G_SWIFT_SND_UNA] < row[G_BYTES] && row[G_SWIFT_RTO_DEADLINE] == now &&
+        swift_on_its_way(row) && row[G_SWIFT_RTO_DEADLINE] == now &&
         row[G_PAYLOAD] == event[E_PAYLOAD];
     bool owned = popped_timer_owner != NONE && popped_timer_owner == flow;
     if (armed != owned) {
@@ -7675,7 +7680,6 @@ inline bool swift_stamp_tx_ready(
     }
     step.sender = true;
     step.waited = card_waits(row);
-    step.timeout = true;
     ulong state = row[G_SWIFT_STATE];
     ulong retx_count;
     if ((state & SWIFT_STATE_IN_RETRANSMIT_BIT) == 0) {
@@ -7705,11 +7709,6 @@ inline bool swift_stamp_tx_ready(
     }
     ulong scaled_rtt = srtt * SWIFT_RETRANSMIT_TIMEOUT_SCALAR;
     ulong rto_next = scaled_rtt >= row[G_SWIFT_MIN_RTO] ? scaled_rtt : row[G_SWIFT_MIN_RTO];
-    ulong deadline_next;
-    if (!checked_add(now, rto_next, deadline_next)) {
-        set_semantic_error(error, 85, node);
-        return false;
-    }
     ulong eff = fcwnd_next <= row[G_SWIFT_NCWND] ? fcwnd_next : row[G_SWIFT_NCWND];
     ulong ipg;
     if (!swift_compute_ipg(eff, srtt, ipg)) {
@@ -7718,7 +7717,7 @@ inline bool swift_stamp_tx_ready(
     }
     row[G_SWIFT_NEXT_PSN] = row[G_SWIFT_SND_UNA];
     row[G_SWIFT_RTO] = rto_next;
-    row[G_SWIFT_RTO_DEADLINE] = deadline_next;
+    row[G_SWIFT_RTO_DEADLINE] = 0;
     row[G_SWIFT_FCWND] = fcwnd_next;
     row[G_SWIFT_FABRIC_MARKER] = fmarker_next;
     row[G_SWIFT_IPG] = ipg;
@@ -8507,7 +8506,13 @@ inline bool sender_frame(
     {
         size = roce_packet_size(row, psn);
         retransmission = psn < row[G_BYTES];
-        start_timer = row[G_ROCE_RTO] != 0 && row[G_ROCE_SND_UNA] >= row[G_BYTES];
+        ulong sent = row[G_BYTES];
+#if DAYS_SWIFT
+        if (row[G_KIND] == GENERATOR_KIND_SWIFT) {
+            sent = psn;
+        }
+#endif
+        start_timer = row[G_ROCE_RTO] != 0 && row[G_ROCE_SND_UNA] >= sent;
         row[G_ROCE_NEXT_PSN] = psn + size;
         if (!retransmission) {
             row[G_BYTES] = psn + size;
