@@ -198,11 +198,11 @@ variable {S : Type} {F : core.ops.function.Fn S event.PayloadId (core.result.Res
 
 /-! ## The handler -/
 
-@[agree] theorem switch_remote_arrival_agree {S : Bool} {parent : event.Event} {children} (T : Twin n A o g l) (at' : n.kind = .Switch) (mine : A parent.payload.val) (out : parent.payload.val ∉ queued l)
+@[agree] theorem switch_remote_arrival_agree {H S : Bool} {parent : event.Event} {children} (T : Twin n A o g l) (at' : n.kind = .Switch) (mine : A parent.payload.val) (out : parent.payload.val ∉ queued l)
     (ready : Ready n A o) (plain : Plain g l parent.payload) (on : S = o.1.spray.isSome) :
     Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
-      (scalar.switch.TransitionState.switch_remote_arrival false S g n parent children)
-      (scalar.switch.TransitionState.switch_remote_arrival false S l n parent children) := by
+      (scalar.switch.TransitionState.switch_remote_arrival H S g n parent children)
+      (scalar.switch.TransitionState.switch_remote_arrival H S l n parent children) := by
   unfold scalar.switch.TransitionState.switch_remote_arrival scalar.TransitionState.packet
   refine Agree.attempt (read_arrived T rfl rfl mine) ?_ (by intros; walk) (by intros; walk)
   rintro p _ ⟨rfl, mine', ⟨y, here, rfl⟩, _, asked⟩
