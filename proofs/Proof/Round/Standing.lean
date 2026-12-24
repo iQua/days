@@ -181,6 +181,29 @@ theorem Backed.chosen (host : n.kind = .Host) : LocalProof.Chosen n s.before := 
       rw [none'] at eq
       simpa [HostArm.recorded] using eq.symm
 
+omit T member in
+/-- A flow starts at a host if and only if this host has its sender in the image. -/
+theorem Shipped.placed {m : Node} (inside : m ∈ r.net.nodes.val) (host : m.kind = .Host) {h : image.HostState} (at' : r.net.host_states.val[m.state_slot.val]? = some h)
+    {v : image.FlowGeneratorState} (mem : v ∈ h.generators.val) {k : Node} (host' : k.kind = .Host) : owns r.net k v.flow = decide (m.id = k.id) := by
+  obtain ⟨f, listed, flow, source⟩ := E.shared.mapped.placed (descriptor m) (E.shared.declared m inside) (congrArg EventProof.role host) h at' v mem
+  obtain ⟨j, there⟩ := List.mem_iff_getElem?.mp listed
+  have there' : r.net.flows.val[j]? = some f := by rw [← deref_val]; exact there
+  have number := E.dense j f there'
+  have less : j < r.net.flows.val.length := (List.getElem?_eq_some_iff.mp there').1
+  have cast : (UScalar.cast .Usize v.flow : Usize).val = j := by
+    rw [← flow, UScalar.cast_val_eq, number]
+    exact Nat.mod_eq_of_lt (less.trans_le (by have := r.net.flows.property; scalar_tac))
+  have fits' : LocalProof.fits v.flow = true := by rw [LocalProof.fits, cast, ← flow, number]; simp
+  simp only [owns, LocalProof.hosts, host', fits', cast, there, Bool.true_and, Option.any_some]
+  exact decide_eq_decide.mpr ⟨fun eq => UScalar.eq_of_val_eq (source.symm.trans (congrArg UScalar.val eq)), fun eq => UScalar.eq_of_val_eq (source.trans (congrArg UScalar.val eq))⟩
+
+/-- The flow of each sender that the worker of a host has starts at this host. -/
+theorem Shipped.roots (host : n.kind = .Host) (P : Part n s.before l) : Roots s.before.image n l.hosts := fun h i seat v inside => by
+  have still := still_of T.sync
+  obtain ⟨h₀, there, v₀, mem, own⟩ := source_of still (seat_state (P.hosts _ seat)) inside
+  rw [still.image, ← own, E.placed (still.image ▸ member) host (by rwa [show (home n).val = n.state_slot.val by simp [home]] at there) mem host]
+  exact decide_eq_true rfl
+
 end
 
 /-! ## The premises that are left -/
@@ -446,7 +469,7 @@ theorem Shipped.agree_plain (E : Shipped r t false) (off : r.HPCC = false) (pinn
   case HostPacketArrival => exact absurd (.inr (.inr (kind_injective event.symm))) which
   case HostTxReady =>
     have kind' : s.parent.kind = .TxReady := kind_injective event.symm
-    refine handled (host_tx_ready_same P (role.1 trivial) ?_ (steering.wakes kind') run run') (fun _ h => h) (fun q => ⟨fun h => h.elim, fun ⟨h, _⟩ => ?_⟩) (fun _ h => h.elim) (fun _ h => h.elim) fun _ h => h
+    refine handled (host_tx_ready_same P (role.1 trivial) ?_ (E.roots T member (role.1 trivial) P) (steering.wakes kind') (fun _ => (still_of T.sync).choosing.steered) run run') (fun _ h => h) (fun q => ⟨fun h => h.elim, fun ⟨h, _⟩ => ?_⟩) (fun _ h => h.elim) (fun _ h => h.elim) fun _ h => h
     · rcases Part.lines_host P (role.1 trivial) with eq | eq <;> rw [eq]
       · exact .nil
       · exact once
@@ -464,14 +487,14 @@ theorem Shipped.agree_plain (E : Shipped r t false) (off : r.HPCC = false) (pinn
     · rw [yes, no] at on; cases on
     · obtain ⟨x, there, C⟩ := (P.held _).copy y here
       rw [← (C.exact (idle (.inl kind') y here)).1]
-      exact E.unreturned T.sync yes there one
+      exact E.unreturned T.sync yes owner there one
   case HostRetransmissionTimeout =>
     refine handled (host_timeout_same P (role.1 trivial) (Backed.chosen T (role.1 trivial)) (Shipped.tokened T E pinned member (role.1 trivial) keeps one) one two) (fun _ h => h)
       (fun q => ⟨fun h => h.elim, fun ⟨h, _⟩ => ?_⟩) (fun _ h => h.elim) (fun _ h => h.elim) fun _ h => h
     rcases h with h | h | ⟨h, _⟩ <;> cases event.symm.symm.trans h
   case HostPacingTimer =>
     have kind' : s.parent.kind = .PacingTimer := kind_injective event.symm
-    refine handled (host_pacing_same P (role.1 trivial) on (Backed.chosen T (role.1 trivial)) (idle (.inr (.inr kind'))) ?_ (steering.bare kind') one two) (fun _ h => h)
+    refine handled (host_pacing_same P (role.1 trivial) on (idle (.inr (.inr kind'))) ?_ (steering.bare kind') one two) (fun _ h => h)
       (E.timed off T kind') (fun q h => ⟨h, fun no => ?_⟩) (fun _ h => h.elim) fun _ h => h
     · intro inside
       have inside := Part.lined P (.inl inside)
