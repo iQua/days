@@ -240,7 +240,7 @@ impl HostState {
     /// Mutable host-link hop-by-hop credit egress state, or `None` when absent or PFC-controlled.
     #[inline(always)]
     pub fn credit_state_mut(&mut self) -> Option<&mut CreditEgressState> {
-        match self.pfc.as_deref_mut() {
+        match &mut self.pfc {
             Some(link) => link.credit_state_mut(),
             None => None,
         }
