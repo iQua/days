@@ -10,11 +10,9 @@ and receiver logs.
 `RoceEventLog` checks each stage's queue pair using the same sender, receiver and DCQCN
 rules as any other pair. The joint check connects each pair to its stage and successors.
 
-* **Release.** The pair's first sender row must be a pacing tick, even if its data class is
-  paused. Its `time_ns` and grid anchor `first_pacing_time_ns` must both equal the release
-  time. The sender's chunk size, packet size and pacing interval must match the stage.
-  The release status must equal the tick's `before_status`. The collective log alone can
-  only narrow this to `Scheduled` or `Blocked`. The sender log ties it to the pacing rate.
+* **Release.** The pair's first sender row must be a tick at the release time. The sender's chunk
+  size and packet size must match the stage. The interval of the stage is the time of a full packet at
+  the maximum rate of the pair. The release status must equal the tick's `before_status`.
   A DCQCN controller starts unarmed and has no separate timer to anchor at release.
 * **No early start.** A logged RoCE stage that is never released has no sender rows.
 * **Completion.** A local completion caused by a RoCE queue pair (including an ungated root)
@@ -41,7 +39,7 @@ def keyedPair (key : DaysExecutor.EventKey) (node flow : Nat) : KeyedPair :=
   (key.timeNs, key.phase, key.originNode, key.originSeq, node, flow)
 
 /-- The generator status a collective row records, as the RoCE sender log writes it. -/
-def senderStatus : Collective.Status → Roce.Status
+def senderStatus : Collective.Status → Turn.Status
   | .blocked => .blocked
   | .scheduled => .scheduled
   | .finished => .finished
@@ -109,12 +107,11 @@ def checkStages (stop horizonNs : Option Nat) (collective : List CollectiveEvent
             throw s!"collective: line {row.srcLine}: RoCE stage released without a pacing tick of its queue pair (node_id={row.nodeId}, flow_id={row.flowId})"
         | some first =>
             at_ (first.config.totalBytes = row.chunkBytes && first.config.mtuBytes = row.packetSizeBytes &&
-              first.config.pacingIntervalNs = row.intervalNs) "RoCE stage sender configuration mismatch"
-            at_
-              (first.kind = .tick && first.key.timeNs = row.key.timeNs &&
-                first.before.gridAnchorNs = row.key.timeNs)
-              s!"RoCE stage queue pair's first pacing tick is not at its release instant, on a grid anchored there (node_id={row.nodeId}, flow_id={row.flowId})"
-            at_ (first.before.status = senderStatus row.afterStatus)
+              Turn.frameNs first.config.mtuBytes first.config.maximumRateBps = row.intervalNs)
+              "RoCE stage sender configuration mismatch"
+            at_ (first.kind = .tick && first.key.timeNs = row.key.timeNs)
+              s!"RoCE stage queue pair's first pacing tick is not at its release instant (node_id={row.nodeId}, flow_id={row.flowId})"
+            at_ (first.beforeStatus = senderStatus row.afterStatus)
               s!"RoCE stage release status is not its queue pair's armed status at its first tick (node_id={row.nodeId}, flow_id={row.flowId})"
       else if !released.contains pair then
         at_ (!firstSender.contains pair)

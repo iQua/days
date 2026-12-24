@@ -320,23 +320,22 @@ def validReceiverState (c : Config) (r : ReceiverState) : Bool :=
     (r.expectedOrd = r.highOrd || mem (r.highOrd - 1) r.received)
 
 /-- Selective receiver transition for one valid aligned data packet. -/
-def onData (c : Config) (r : ReceiverState) (packet : DataArrival) : Option ReceiverResult :=
-  let mtu := c.sender.mtuBytes
-  let total := c.sender.totalBytes
+def onData (mtu total reorderPackets : Nat) (r : ReceiverState) (packet : DataArrival) :
+    Option ReceiverResult :=
   let totalPkts := totalPackets mtu total
   if !validDataPacket mtu total packet.psn packet.bytes then
     none
   else
     let ord := packet.psn / mtu
-    if ord ≥ r.expectedOrd + c.reorderPackets then
+    if ord ≥ r.expectedOrd + reorderPackets then
       -- UE §3.5.12.6 / Table 3-56: above valid window -> drop silently, no ACK/NACK.
       some { state := r, action := .outOfWindowDrop, frontierAdvance := 0, reply := none }
-    else if ord + c.reorderPackets < r.expectedOrd then
+    else if ord + reorderPackets < r.expectedOrd then
       -- UE §3.5.12.6: older than CACK - MP_RANGE -> drop silently, no ACK.
       some { state := r, action := .oldDuplicateDrop, frontierAdvance := 0, reply := none }
     else if ord < r.expectedOrd then
       -- UE §3.5.20.3.2: in-window duplicate below frontier -> re-ACK, 0 frontier credit.
-      let winEnd := min (r.expectedOrd + c.reorderPackets) totalPkts
+      let winEnd := min (r.expectedOrd + reorderPackets) totalPkts
       let sackBase := sackAnchor r.expectedOrd ord
       let ack : SelectiveAck :=
         { cackOrd := r.expectedOrd
@@ -348,7 +347,7 @@ def onData (c : Config) (r : ReceiverState) (packet : DataArrival) : Option Rece
       some { state := r, action := .duplicateAck, frontierAdvance := 0, reply := some ack }
     else if mem ord r.received then
       -- UE §3.5.20.3.2: duplicate OOO packet already buffered -> re-ACK, 0 frontier credit.
-      let winEnd := min (r.expectedOrd + c.reorderPackets) totalPkts
+      let winEnd := min (r.expectedOrd + reorderPackets) totalPkts
       let sackBase := sackAnchor r.expectedOrd ord
       let ack : SelectiveAck :=
         { cackOrd := r.expectedOrd
@@ -366,7 +365,7 @@ def onData (c : Config) (r : ReceiverState) (packet : DataArrival) : Option Rece
         if ord = r.expectedOrd then closePrefix r.expectedOrd high' inserted
         else (r.expectedOrd, inserted)
       let advance := frontierBytes mtu total expected' - frontierBytes mtu total r.expectedOrd
-      let winEnd := min (expected' + c.reorderPackets) totalPkts
+      let winEnd := min (expected' + reorderPackets) totalPkts
       let sackBase := sackAnchor expected' ord
       let action := if ord = r.expectedOrd then ReceiverAction.ack else ReceiverAction.outOfOrderAck
       let state' : ReceiverState :=
