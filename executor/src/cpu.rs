@@ -1349,8 +1349,15 @@ impl CpuLp<'_> {
                             capacity: outbox_capacity.expect("capacity was checked"),
                         });
                     }
-                    let pinned = self.pinned_packets.contains(&child.payload);
+                    // A packet that leaves without a transmission is the event's own or a new one, so
+                    // only the event's own can be pinned.
+                    let pinned = preserved_packet.is_some_and(|packet| packet.id == child.payload);
                     let packet = self.transitions.hand_over(child.payload, pinned)?;
+                    debug_assert!(
+                        !self.pinned_packets.contains(&child.payload)
+                            || self.transitions.packet_descriptor(child.payload).is_ok(),
+                        "a pinned packet stays"
+                    );
                     #[cfg(feature = "viz")]
                     tap.remote(event.kind, child.kind, &packet);
                     if SPRAY {
