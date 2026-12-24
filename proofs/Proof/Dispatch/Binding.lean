@@ -1,6 +1,7 @@
 import Proof.Dispatch.Drive
 import Proof.Dispatch.Arena
-import Proof.Dispatch.Plain
+import Proof.Dispatch.Egress
+import Proof.Dispatch.Run
 
 /-! # From concrete handler returns to a local transition
 
@@ -46,17 +47,6 @@ structure Protocol (image : SimulationImage S) (body : Body S) : Prop where
   effects : ∀ {n e input r}, graph body n e input r → ∀ s : MachineState S,
     MachineWellFormed image s → e ∈ s.pending → input = s.localState n →
       TimerUpdateValid image n e input r s.pending → Effects image s ⟨n, e, input, r⟩
-
-theorem Plain.protocol {image : SimulationImage Plain.Ports}
-    (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image) :
-    Protocol image (Plain.Fired image) where
-  laws := Plain.laws ids oracle
-  emit := Plain.returned
-  timers tr := by
-    obtain ⟨p, ce, ⟨h, seq, buf, rows, last, out, req⟩, rfl, returned⟩ := tr
-    have op : Plain.Fired image h _ p ce _ seq rows req _ := returned.called
-    cases op <;> exact (no_timer _ _ _ (by simp [wire, *, kind]) rfl []).1
-  effects tr s _ _ _ _ := Plain.effects oracle tr s
 
 /-- All the information required at one call site. Children are the
     actual output vector, not a permutation of its contents. The cursor

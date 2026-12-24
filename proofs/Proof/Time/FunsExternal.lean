@@ -207,6 +207,9 @@ opaque moved (operation ring length : Nat) : Nat := 0
 def push_back (q : VecDeque T A) (x : T) : Result (VecDeque T A) :=
   ok ⟨q.contents ++ [x], moved 0 q.ring q.contents.length⟩
 
+def push_front (q : VecDeque T A) (x : T) : Result (VecDeque T A) :=
+  ok ⟨x :: q.contents, moved (3 + 2 * Usize.max) q.ring q.contents.length⟩
+
 def pop_front (q : VecDeque T A) : Result (Option T × VecDeque T A) :=
   ok (q.contents.head?, ⟨q.contents.tail, moved 1 q.ring q.contents.length⟩)
 
@@ -506,6 +509,21 @@ def BTreeSet.iter (_ : core.alloc.AllocatorClone A) (s : BTreeSet T A) : Result 
 def Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.next (it : Iter T) :
     Result (Option T × Iter T) :=
   ok (it.rest.head?, ⟨it.rest.tail⟩)
+
+/-- `range` from an element on, as for a map. -/
+def BTreeSet.range {K R : Type} (_ : core.alloc.AllocatorClone A) (ord : core.cmp.Ord K)
+    (key : core.borrow.Borrow T K) (_ : core.cmp.Ord T) (bounds : core.ops.range.RangeBounds R K)
+    (s : BTreeSet T A) (r : R) : Result (Range T) := do
+  let low ← bounds.start_bound r
+  let high ← bounds.end_bound r
+  match low, high with
+  | .Included k, .Unbounded =>
+    let parts ← Entries.cut key.borrow ord.cmp k s.units
+    ok ⟨parts.2.map Prod.fst⟩
+  | _, _ => fail .panic
+
+def Range.Insts.CoreIterTraitsIteratorIteratorSharedAT.next (it : Range T) :
+    Result (Option T × Range T) := ok (it.rest.head?, ⟨it.rest.tail⟩)
 
 end alloc.collections.btree.set
 

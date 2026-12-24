@@ -8,7 +8,7 @@ namespace RoundProof.Witness
 
 open Aeneas Aeneas.Std Result RustTime.event RustTime.scalar
 open PfcControl Switch.Witness
-open HostRole.Witness (FlowRow flowRow eventRow)
+open Rows (FlowRow flowRow eventRow)
 open Reception.Witness.Fifo (flow0 flow1)
 
 structure StateRow where

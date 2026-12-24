@@ -71,10 +71,4 @@ theorem Dispatched.observations
     TransitionObservationsUseEventKey (graph (Dispatched arms)) :=
   graph_observations fun {h} _ _ _ _ _ _ _ _ call => each h call
 
-/-- The projected FIFO host as a one-arm instance of the union. -/
-theorem Plain.dispatched {image : SimulationImage Plain.Ports}
-    (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image) :
-    Protocol image (Dispatched fun _ => Plain.Fired image) :=
-  Protocol.dispatched fun _ => Plain.protocol ids oracle
-
 end DispatchProof

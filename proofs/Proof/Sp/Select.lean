@@ -8,7 +8,7 @@ namespace SpProof
 
 open Aeneas Aeneas.Std Result RustTime.event RustTime.image RustTime.scalar
 open LeanGuard.Days.Semantics
-open PfcControl PfcControl.Switch PfcControl.SwitchRole PfcControl.HostRole
+open PfcControl PfcControl.Switch PfcControl.SwitchRole PfcControl.PortQueue
 
 def allowed (m : Pfc.PauseMask) (x : Entry) : Bool :=
   Pfc.eligible m (Admission.packetClass x.1 x.2.kind)

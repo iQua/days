@@ -271,7 +271,7 @@ def completed {T : Type} (p : Private T) (rest : T) (reserve : Bool) : Private T
 
 /-- The port facts a completion starts from: the queue holds distinct packets
     other than the committed one, and marks name local data. The production
-    invariant `inv` owes them, as `Plain.Fired` does for the FIFO port. -/
+    invariant `inv` owes them. -/
 structure Holds {k : NodeKind} (image : SimulationImage (family R)) (st : RoleState (family R) k)
     (payload : Nat) : Prop where
   unique : st.serviceQueue.Nodup
@@ -351,6 +351,9 @@ theorem Completes.keys {h : model.TransitionHandler} {n : NodeDescriptor} {a : R
   obtain ⟨p, q, marks, next, reserve, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := call
   simp [ObservationRecordsUseEventKey, Egress.finishFrame]
 
+/-- The children of a call before it sends any. -/
+def noChildren : Children := alloc.vec.Vec.new _
+
 /-- The ordered batch: at most one same-instant wake. -/
 theorem Completes.returned {h : model.TransitionHandler} {n : NodeDescriptor} {a : Raw} {mark : Bool}
     {input : RoleState (family R) n.kind} {seq : U64} {rows : List Recorded}
@@ -361,9 +364,9 @@ theorem Completes.returned {h : model.TransitionHandler} {n : NodeDescriptor} {a
   have keep := call
   obtain ⟨p, q, marks, next, reserve, _, owner, done, branch, phase, room, _, _, _, _, _, rfl, rfl, rfl⟩ :=
     call
-  obtain ⟨last, out, batch⟩ := Host.woken a (next.getD a.payload) seq Plain.blank reserve phase room
+  obtain ⟨last, out, batch⟩ := Host.woken a (next.getD a.payload) seq noChildren reserve phase room
     (by change 0 < Usize.max; scalar_tac)
-  refine ⟨Plain.blank, last, out, owner, ?_, keep, rfl, batch, ?_, trivial⟩
+  refine ⟨noChildren, last, out, owner, ?_, keep, rfl, batch, ?_, trivial⟩
   · refine (handler_iff ..).mpr ?_
     rw [role_round_trip, branch, done]; rfl
   · cases reserve <;> rfl

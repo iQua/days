@@ -67,10 +67,6 @@ validate::senders::served
 validate::channel::direct
 validate::senders::notified
 validate::senders::notice_timer
-validate::parked::expected
-validate::parked::stuck
-validate::parked::stops
-validate::parked::vacant
 validate::wfq::defined
 validate::wfq::tagged
 validate::wfq::overtaken
@@ -83,6 +79,5 @@ validate::senders::ascends
 validate::senders::ticks_once
 validate::tcp::acked_by
 validate::dcqcn::cnp
-validate::parked::agrees
 validate::wfq::agrees
 validate::senders::GeneratorTransport::serves

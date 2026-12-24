@@ -1,7 +1,7 @@
 import Proof.Pfc.PortState
 import Proof.Pfc.Receive
 
-/-! Ordered controller storage for both receivers. The collection supplies
+/-! Ordered controller storage at a switch and at a host. The collection supplies
 ordered iteration, ordinary membership insertion and removal, and comparison
 with a slice. No operation knows the meaning of the frame or its direction. -/
 
@@ -85,14 +85,14 @@ private theorem same_ids {xs ys : List NodeId}
 ordering. It is independent of whether this was a duplicate assignment. -/
 private theorem edit (lib : Ordered ops ids) {s : S}
     (before : ids s = r.before_controllers.val)
-    (row : Switch.RecordView r (step .switch p f).record)
+    (row : Switch.RecordView r (step p f).record)
     (strict : (p.mask.getD f.header.priority []).Pairwise (· < ·))
     (room : (ids s).length < Usize.max) :
     ∃ t, pfc.commit ops s r = ok (f.header.pause, t) ∧ ids t = r.after_controllers.val := by
   have members := row.controller_edit strict
   have sorted : (r.after_controllers.val.map (·.val)).Pairwise (· < ·) := by
     rw [row.after]
-    exact step_strict .switch p f _ strict
+    exact step_strict p f _ strict
   have complete (t : S) (h : ∀ x, x ∈ ids t ↔ x ∈ r.after_controllers.val) :
       ids t = r.after_controllers.val ∧ ops.«matches» t r.after_controllers.deref = ok true := by
     have sorted' := List.pairwise_map.mp (lib.strict t)
@@ -123,7 +123,7 @@ private theorem edit (lib : Ordered ops ids) {s : S}
 /-- The write changes only the selected persistent set. Re-reading the
 sets now yields exactly the service mask in the controller specification. -/
 theorem commit_refines (lib : Ordered ops ids) (original : Holds ids sets p.mask)
-    (row : Switch.RecordView r (step .switch p f).record)
+    (row : Switch.RecordView r (step p f).record)
     (bound : f.header.priority < 8) (room : (p.mask.getD f.header.priority []).length < Usize.max) :
     let i := core.convert.num.FromUsizeU8.from r.priority
     ∃ s t, sets.val[i.val]? = some s ∧ pfc.commit ops s r = ok (f.header.pause, t) ∧
@@ -146,7 +146,7 @@ theorem commit_refines (lib : Ordered ops ids) (original : Holds ids sets p.mask
       exact ⟨t, List.getElem?_set_self (by simpa using bound), by rw [after]; exact row.after⟩
     · rw [List.getElem?_set_ne (Ne.symm same)]
       have other : (f.maskAfter p.mask).getD j [] = p.mask.getD j [] :=
-        step_other_priority .switch p f same
+        step_other_priority p f same
       rw [other]
       exact original j hj
 

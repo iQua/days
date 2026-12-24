@@ -23,9 +23,8 @@ the bytes still in transit during the reaction interval.
   `evidence/P10c/pfc-design.md`, “F4 service semantics” and “Headroom
   derivation”, define link-wide size bounds, route-selected controller
   work and node-strided control payloads.
-* days-gpu `evidence/P15/hostpfc-design.md`, §§1–3, gives the host pause
-  and wake rules. `docs/content/docs/components/packet.mdx`, “Time and
-  order”, specifies serialization, phases and key order.
+* `docs/content/docs/components/packet.mdx`, “Time and order”, specifies
+  serialization, phases and key order.
 * days-gpu `evidence/proof/coverage/M9/admission/README.md` describes
   imported TCP suffixes, late replies, split priorities and pending
   assignments. `Proof.Pfc.InFlight` defines the checkpoint order test.
@@ -125,21 +124,6 @@ def wire (controller : NodeId) (link : LinkId) (priority : Nat)
 def free (first : Nat) (owner : NodeId) (pending : List Pending) : Nat :=
   (pending.filter fun e => e.event.kind == .txComplete && e.event.target == owner).foldl
     (fun t e => max t e.event.key.timeNs) first
-
-/-- A RESUME brought in from the checkpoint can cost a wake by itself.
-A wasted runtime RESUME needs a competing PAUSE on a different lane.
-Each such race spends a distinct frame outside any single chosen lane. -/
-structure LaneWork where
-  fresh : Nat
-  imported : List Bool
-  deriving Repr
-
-def LaneWork.racers (l : LaneWork) : Nat :=
-  l.fresh + (l.imported.filter id).length
-
-def wakeups (lanes : List LaneWork) : Nat :=
-  (lanes.map fun l => (l.imported.filter (!·)).length).sum +
-    ((lanes.map LaneWork.racers).sum - (lanes.map LaneWork.racers).foldl max 0)
 
 /-- A transmission can need a readiness event, completion and arrival.
 Every slot in this origin interval must support another cursor advance.

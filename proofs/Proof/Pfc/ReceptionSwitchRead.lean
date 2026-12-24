@@ -16,6 +16,11 @@ variable {T S K : Type} {ops : pfc.reception.SwitchStore T S K} {view : T → Ba
   {t : T} {e : Egress S K} {sets : Sets S} {ids : S → List NodeId}
   {parent : Event} {header : PfcHeader} {p : Port} {f : Frame}
 
+theorem controlled {A : Type} (node : NodeId) (state : Option A) :
+    pfc.reception.controlled node state = ok (match state with
+      | none => .Err (.InvalidSchedulerState node)
+      | some x => .Ok x) := by cases state <;> rfl
+
 theorem locate_refines (lib : SwitchOps ops view slot flows contents)
     (frame : Control parent header f) (t : T) (node : NodeId) :
     pfc.reception.locate ops t slot node header.controlled_link =

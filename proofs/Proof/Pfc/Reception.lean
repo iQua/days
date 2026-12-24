@@ -15,10 +15,9 @@ service change. This projection describes what the owner retains.
   expiry or refresh. Every controller owns its own bit. A repeated
   assignment still produces a control row.
 * A switch egress owns one controlled link. A host has one transmit
-  queue. A pause leaves service in progress intact. The last release
-  also restarts a host's pause-parked queue pairs on their pacing grids.
-* The optional FIFO index, parked positions, record stream, terminal
-  packet accounting and finite origin and clock words are Days rules.
+  queue. A pause leaves service in progress intact.
+* The optional FIFO index, record stream, terminal packet accounting
+  and finite origin words are Days rules.
 
 ## Days sources
 
@@ -26,14 +25,11 @@ service change. This projection describes what the owner retains.
   `evidence/P10c/pfc-design.md`, “F4 service semantics”, identify the
   controlled egress and aggregate the controllers separately per class.
 * days-gpu `evidence/P16/pfcperf/report.md` §2 specifies first-PAUSE
-  indexing. `evidence/P15/hostpfc-design.md` §§3.2–3.3 gives the ordered
-  class drain. See also `Proof.Pfc.Host` for the sender's grid and rows.
+  indexing.
 * `docs/content/docs/reference/output-files.mdx`, “Priority flow
-  control” and “RoCE sender”, specifies the control and restart observations.
-  days-gpu `evidence/proof/coverage/M8/proof/scope.md` specifies the
-  partial writes on grid and origin failures. Receipt consumes the
-  out-of-band descriptor even on those failures. A missing descriptor
-  is a storage error and takes precedence over a deferred failure.
+  control”, specifies the control observation. Receipt consumes the
+  out-of-band descriptor even if the origin cursor is exhausted. A
+  missing descriptor is a storage error and takes precedence.
 -/
 
 namespace PfcControl.Reception
@@ -48,39 +44,26 @@ def addressed (f : Frame) (link : Option LinkId) : Bool :=
 def indexed (f : Frame) (fifo present : Bool) : Bool :=
   present || (fifo && f.header.pause)
 
-/-- Retain all parked generators outside the class that became free.
-This discharge holds even when a sender's next tick is out of range. -/
-def remaining (p : Port) (f : Frame) (parked : Nat → List Nat) (priority : Nat) : List Nat :=
-  if released p f && priority == f.header.priority then [] else parked priority
+/-- Full observation keeps the row of the controller assignment. -/
+def observations {α : Type} (full : Bool) (control : α) : List α :=
+  if full then [control] else []
 
-/-- Full observation starts with the controller assignment. Restart rows
-are one batch. A failed grid check suppresses that batch, whereas an
-exhausted origin cursor leaves the batch intact. -/
-def observations {α : Type} (full : Bool) (s : Step) (control : α) (restarts : List α) : List α :=
-  if full then
-    control :: match s.failure with
-    | some (.tick _) => []
-    | _ => restarts
-  else []
+/-- An exhausted origin cursor suppresses the child. -/
+def emitted (s : Step) : List Event :=
+  if s.fits then s.children else []
 
-/-- A ready child precedes the timers, so it has first claim on space. -/
-def emitted (p : Port) (s : Step) : List Event :=
-  match s.failure with
-  | some (.tick _) => []
-  | some .origin => s.children.take (maxWord - p.cursor)
-  | none => s.children
-
-/-- A checked failure does not advance the cursor beyond the last write. -/
+/-- A failure does not advance the cursor beyond the last write. -/
 def committed (p : Port) (s : Step) : Port :=
-  { s.port with cursor := p.cursor + (emitted p s).length }
+  { s.port with cursor := p.cursor + (emitted s).length }
 
 inductive Error where
   | missing (id : PayloadId)
-  | deferred (failure : Failure)
+  | origin
   deriving DecidableEq, Repr
 
 /-- Consume the frame independently of the attempted child allocation. -/
 def outcome (resident : Bool) (s : Step) : Option Error :=
-  if resident then s.failure.map .deferred else some (.missing s.record.frame.payload)
+  if resident then if s.fits then none else some .origin
+  else some (.missing s.record.frame.payload)
 
 end PfcControl.Reception

@@ -7,7 +7,7 @@ rank suffices for an unindexed round-robin queue. -/
 namespace PfcControl.Switch
 
 open Aeneas Aeneas.Std Result RustTime.event RustTime.image RustTime.scalar
-open SwitchRole Storage HostRole
+open SwitchRole Storage PortQueue
 open RustTime.scalar.pfc.order (Lane PfcClassOrder)
 open LeanGuard.Days.Semantics
 

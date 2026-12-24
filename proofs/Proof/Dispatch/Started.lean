@@ -1142,7 +1142,6 @@ theorem new_local_starts {T : Type} {src : TcpProof.Bank.Next T Packet} {it : T}
       | true =>
         simp only [ite_true] at build
         obtain ⟨_, _, build⟩ := bound build
-        obtain ⟨_, _, build⟩ := bound build
         cases same build; rfl
       | false => cases same build; rfl
     refine ⟨owner, ?_⟩

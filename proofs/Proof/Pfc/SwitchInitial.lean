@@ -6,7 +6,7 @@ account. Waiting slices can split anywhere, including inside a class. -/
 
 namespace PfcControl.Switch
 
-open Aeneas Aeneas.Std Result RustTime.event RustTime.image SwitchRole HostRole
+open Aeneas Aeneas.Std Result RustTime.event RustTime.image SwitchRole PortQueue
 
 /-- Projection of the read-only packet, flow and incoming-hop lookups
 used by image validation. A descriptor on another link yields no entry. -/

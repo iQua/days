@@ -1,4 +1,4 @@
-import Proof.Pfc.ReceptionHost
+import Proof.Pfc.ReceptionChildren
 import Proof.Pfc.OrderView
 
 /-! Storage at a switch owner. Validation admits zero or one egress per

@@ -28,7 +28,7 @@ theorem append_ready (parent : Event) (f : Frame) (id : PayloadId) (seq : U64)
         status = .Err (.OriginSequenceOverflow parent.target) ∧ next = seq ∧ out = children
       else
         status = .Ok () ∧ next.val = seq.val + 1 ∧
-        ∃ e, out.val = children.val ++ [e] ∧ wire e false = child f seq.val (.ready id.val) := by
+        ∃ e, out.val = children.val ++ [e] ∧ wire e false = child f seq.val id.val := by
   let proposal := { parent with kind := .TxReady, payload := id }
   rw [emit_eq parent proposal seq children]
   by_cases full : seq.val = U64.max

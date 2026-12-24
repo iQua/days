@@ -17,15 +17,15 @@ abbrev Ledger := alloc.collections.btree.map.BTreeMap event.FlowId
 
 /-- The HPCC records that a host keeps. -/
 def recordsOf : Option image.HostPfcState → List hpcc.HpccPacketInt
-  | some ⟨_, _, some (.Hpcc hpcc)⟩ => hpcc.live_int.val
-  | some ⟨_, _, some (.CreditHpcc _ hpcc)⟩ => hpcc.live_int.val
+  | some ⟨_, _, some (.Hpcc hpcc), _⟩ => hpcc.live_int.val
+  | some ⟨_, _, some (.CreditHpcc _ hpcc), _⟩ => hpcc.live_int.val
   | _ => []
 
 /-- The link control of a host without its records. -/
 def unrecorded : Option image.HostPfcState → Option image.HostPfcState
-  | some ⟨a, b, some (.Hpcc hpcc)⟩ => some ⟨a, b, some (.Hpcc { hpcc with live_int := alloc.vec.Vec.new _ })⟩
-  | some ⟨a, b, some (.CreditHpcc credit hpcc)⟩ =>
-    some ⟨a, b, some (.CreditHpcc credit { hpcc with live_int := alloc.vec.Vec.new _ })⟩
+  | some ⟨a, b, some (.Hpcc hpcc), next⟩ => some ⟨a, b, some (.Hpcc { hpcc with live_int := alloc.vec.Vec.new _ }), next⟩
+  | some ⟨a, b, some (.CreditHpcc credit hpcc), next⟩ =>
+    some ⟨a, b, some (.CreditHpcc credit { hpcc with live_int := alloc.vec.Vec.new _ }), next⟩
   | control => control
 
 /-- A host without its packets, their records, its counted departures and its
@@ -81,17 +81,15 @@ def indices : scalar.HostStore → List stage_index.HostStageSlot
   | .LocalSwift s => [s.entry.index]
   | .TableSwift s => s.tables.indices.val
 
-/-- The two Swift tables of a store, with one entry for each host: the delay table of each pair,
-    and the places of the pairs. -/
-def swiftTables : scalar.HostStore →
-    Option (List (alloc.vec.Vec (Option swift.SwiftScaleTable)) × List (alloc.vec.Vec Usize))
-  | .TableSwift s => some (s.swift_tables.val, s.swift_positions.val)
-  | .LocalSwift s => some ([s.tables], [s.positions])
+/-- The Swift table of a store, with one entry for each host: the delay table of each pair. -/
+def swiftTables : scalar.HostStore → Option (List (alloc.vec.Vec (Option swift.SwiftScaleTable)))
+  | .TableSwift s => some s.swift_tables.val
+  | .LocalSwift s => some [s.tables]
   | _ => none
 
 /-- The form of the store, which no call changes: whether the hosts are in a table, and the
     Swift tables. -/
-abbrev Form := Bool × Option (List (alloc.vec.Vec (Option swift.SwiftScaleTable)) × List (alloc.vec.Vec Usize))
+abbrev Form := Bool × Option (List (alloc.vec.Vec (Option swift.SwiftScaleTable)))
 
 def tabled (store : scalar.HostStore) : Form :=
   (match store with | .Table _ | .TableSwift _ => true | _ => false, swiftTables store)

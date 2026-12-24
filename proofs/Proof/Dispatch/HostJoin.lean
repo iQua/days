@@ -506,7 +506,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
       still := still.set (bits := sentBits) E.net paths E.old E.own renewed grows flag form
         (switches_kept (bits := sentBits) (hosts := hosts sentBits) (.inl E.switches)) segments
       chosen := fun p w chose stored => ?_
-      noted := fun p now => (noted p now).imp_right fun waits => by rw [after]; exact waits
+      noted := fun p now => (noted p now).imp_right fun waits => .inl (by rw [after]; exact waits)
       spent := spent_kept paths still.choosing
       queued := fun p inside => ?_
       records := fun m declared p => (records m declared p).imp_right fun ⟨eq, how⟩ => .inl ⟨eq, ?_⟩
@@ -601,7 +601,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
     · rw [k] at is; cases is
     · rw [k] at is; cases is
     · rw [k] at is; cases is
-    · right
+    · refine .inl (.inr ?_)
       change (image.packetIdentity row.event.payload.val).kind.deliveryLane ≠ _
       rw [leaves.carries, leaves.notice]; simp [PacketKind.deliveryLane]
   · refine how.imp_left fun inside => ?_
@@ -770,7 +770,7 @@ theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept
       seq rows req r := by
   obtain ⟨_, range, real, fine, sound, on, ticking, issued, lining, _⟩ := sync.valid
   let mid : NodeDescriptor := ⟨id, .host, place⟩
-  obtain rfl : blank = Plain.blank := alloc.vec.Vec.ext _ _ empty
+  obtain rfl : blank = noChildren := alloc.vec.Vec.ext _ _ empty
   have count : rows.length = plan.ops.length := by
     have := congrArg List.length wires
     simpa [emits] using this

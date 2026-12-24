@@ -1,3 +1,4 @@
+import Proof.Pfc.PhysicalQueue
 import Proof.Pfc.SwitchWitnessState
 
 /-! Real packet lookups for the first eligible frame, with and
@@ -6,14 +7,14 @@ without a live class index. Both cases also run the service root. -/
 namespace PfcControl.Switch.Witness
 
 open Aeneas Aeneas.Std Result RustTime.event RustTime.image RustTime.scalar
-open SwitchRole HostRole Reception Reception.Witness
+open SwitchRole PortQueue Reception Reception.Witness
 open Reception.Witness.Fifo (flow0 flow1)
 open LeanGuard.Days.Semantics
 
 abbrev Queue := Slice PayloadId
 
 structure Service where
-  waiting : HostRole.Packets
+  waiting : PortQueue.Packets
   fits : waiting.length ≤ Usize.max
   holders : OrderedSet
   e : Event

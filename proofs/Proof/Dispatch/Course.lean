@@ -29,11 +29,6 @@ def After (course : Course) (p a b : Nat) : Prop :=
 def Next (course : Course) (p a b : Nat) : Prop :=
   ∃ front back, course p = front ++ a :: b :: back
 
-/-- No LP holds the payload, and no arrival of it is pending. -/
-def Unused (image : SimulationImage S) (s : MachineState S) (p : Nat) : Prop :=
-  (∀ m ∈ image.nodes, p ∉ (s.localState m).wireCopies) ∧
-    ∀ b ∈ s.pending, Arrives b → b.payload ≠ p
-
 structure OnCourse (image : SimulationImage S) (course : Course) (s : MachineState S) : Prop where
   held : ∀ m ∈ image.nodes, ∀ p ∈ (s.localState m).wireCopies, m.id ∈ course p
   /-- A queued packet is ahead of its other copies, and it is not in flight. -/
@@ -53,13 +48,15 @@ structure Travels (image : SimulationImage S) (course : Course) (s : MachineStat
   /-- A packet joins the queue with the event, or it is new and starts here. -/
   joins : ∀ p ∈ r.nextState.serviceQueue, p ∈ (s.localState n).serviceQueue ∨
     (Arrives e ∧ p = e.payload) ∨ (Unused image s p ∧ n.id ∈ course p)
-  /-- Service takes a packet of this LP. -/
-  serves : ∀ p ∈ r.nextState.committedService, p ∈ (s.localState n).wireCopies
-  /-- A packet leaves for the next LP from the queue, or it is new. -/
+  /-- Service takes a packet of this LP, or one that this call sends. -/
+  serves : ∀ p ∈ r.nextState.committedService, p ∈ (s.localState n).wireCopies ∨
+    ∃ c ∈ r.children, Arrives c ∧ c.payload = p
+  /-- A packet leaves for the next LP from the queue, or it is new. A new one may be in service
+      here at the same time. -/
   leaves : ∀ c ∈ r.children, Arrives c → c.payload ∉ r.nextState.serviceQueue ∧
     ((c.payload ∈ (s.localState n).serviceQueue ∧ Next course c.payload n.id c.target) ∨
       (Unused image s c.payload ∧ c.target ∈ course c.payload ∧
-        c.payload ∉ r.nextState.wireCopies))
+        (c.payload ∈ r.nextState.wireCopies → After course c.payload n.id c.target)))
   /-- One call sends a packet once. -/
   once : ∀ a ∈ r.children, ∀ b ∈ r.children, Arrives a → Arrives b → a.payload = b.payload → a = b
 
@@ -98,7 +95,7 @@ theorem Travels.sends (on : OnCourse image course s) (distinct : ∀ p, (course 
     refine ⟨fun m declared aim ne holds => ?_, fun home => absurd home.symm ahead.ne,
       fun b old _ comes _ => still b old comes⟩
     exact ((behind m declared ne holds).trans ahead).ne aim
-  · exact ⟨fun m declared _ _ => unused.1 m declared, fun _ => gone,
+  · exact ⟨fun m declared _ _ => unused.1 m declared, fun home held => (gone held).ne home.symm,
       fun b old _ comes _ => unused.2 b old comes⟩
 
 /-- **Every arm keeps `OnCourse`** once it has its `Travels`. -/
@@ -120,7 +117,11 @@ theorem OnCourse.step (on : OnCourse image course s) (distinct : ∀ p, (course 
     · rcases travels.joins p waits with old | rest
       · exact .inl (List.mem_append_left _ old)
       · exact .inr rest
-    · exact .inl (travels.serves p sends)
+    · rcases travels.serves p sends with old | ⟨c, child, came, rfl⟩
+      · exact .inl old
+      · rcases (travels.leaves c child came).2 with ⟨queued, _⟩ | ⟨unused, _, ahead⟩
+        · exact .inl (List.mem_append_left _ queued)
+        · exact .inr (.inr ⟨unused, (ahead mem).1⟩)
   refine ⟨?_, ?_, ?_, ?_⟩
   · intro m declared p mem
     by_cases eq : m = n
@@ -183,7 +184,7 @@ theorem OnCourse.step (on : OnCourse image course s) (distinct : ∀ p, (course 
         · exact ((on.queued n member _ queued).1 m dm eq (away m eq ▸ holds)).trans ahead
       · refine ⟨starts, fun m dm holds => ?_⟩
         by_cases eq : m = n
-        · subst eq; rw [here] at holds; exact absurd holds gone
+        · subst eq; rw [here] at holds; exact gone holds
         · exact absurd (away m eq ▸ holds) (unused.1 m dm)
     · obtain ⟨inside, behind⟩ := on.flying b old comes
       refine ⟨inside, fun m dm holds => ?_⟩

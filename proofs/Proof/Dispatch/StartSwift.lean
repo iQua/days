@@ -1,14 +1,12 @@
 import Proof.Dispatch.StartArms
 import Proof.Dispatch.SwiftPaces
-import Proof.Dispatch.SwiftLists
 
 /-! # The start of a run with Swift
 
 The Swift arms of a host ask three things of a run.
 
-* The host store lists the Swift pairs of each host and has their delay tables (`Still.placed`,
-  `Still.scaled`). The start proves it (`built_lists`, [SwiftStore.lean](SwiftStore.lean)), and no call
-  writes these tables (`Still.lists`).
+* The host store has the delay tables of the Swift pairs (`Still.scaled`). The start proves it (`built_lists`,
+  [SwiftStore.lean](SwiftStore.lean)), and no call writes these tables (`Still.lists`).
 * The token of each Swift pair and the packet of each drain timer are timer packets
   (`Passed.swift_tokens`, `Passed.drain_tokens`).
 * Each timer packet is loaded, and is one of RoCE or Swift (`Launch.swift_loaded`). -/

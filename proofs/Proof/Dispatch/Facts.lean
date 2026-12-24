@@ -1,7 +1,7 @@
 import Proof.Dispatch.HostTable
 import Proof.Dispatch.SwiftStore
 import Proof.Dispatch.InRun
-import Proof.Dispatch.StageIndex
+import Proof.Dispatch.HostCard
 import Proof.Tcp.HostBase
 
 /-! # What the arms read from a Rust state for the facts of the run
@@ -204,7 +204,7 @@ def Receivers.fixed (r : Receivers) : List (List (event.FlowId × U64)) × List 
     r.swift.map (·.drain_timer_payload))
 
 /-- What a host has besides its senders: the selective records, the table that finds
-    a sender by its flow, the receivers and the stage records. -/
+    a sender by its flow, the receivers, the stage records and the state of its card. -/
 structure Others where
   selective : Option roce_selective.HostSelectiveRoceState
   table : Option stage_index.KeyedList
@@ -215,16 +215,34 @@ structure Others where
   heard : Option stage_index.KeyedList
   /-- The counter for the ids of new packets. -/
   next : Nat
+  /-- The senders that wait for the card, by class. -/
+  waiting : Option Waiting
+  /-- The round of the card goes on at one of the senders, or behind the last one. -/
+  turns : Bool
+
+/-- The two fields of the card. -/
+def waitingOf (port : Option image.HostPfcState) : Option Waiting := port.map (·.waiting)
+
+def turnsOf (senders : Nat) (port : Option image.HostPfcState) : Bool := port.all fun link => decide (link.next.val ≤ senders)
+
+theorem waiting_unrecorded (port : Option image.HostPfcState) : waitingOf (unrecorded port) = waitingOf port := by
+  rcases port with _ | ⟨_, _, _ | (_ | _ | _), _⟩ <;> rfl
+
+theorem turns_unrecorded (senders : Nat) (port : Option image.HostPfcState) :
+    turnsOf senders (unrecorded port) = turnsOf senders port := by
+  rcases port with _ | ⟨_, _, _ | (_ | _ | _), _⟩ <;> rfl
 
 def othersOf (k : Kept) : Others :=
   ⟨k.state.roce_selective, k.index.map fun i => i.index.generators_by_flow, receiversOf k.state, k.state.stages.val,
-    k.index.map fun i => i.index.stage_views, k.index.map fun i => i.index.receivers_by_flow, k.state.next_payload_seq.val⟩
+    k.index.map fun i => i.index.stage_views, k.index.map fun i => i.index.receivers_by_flow, k.state.next_payload_seq.val,
+    waitingOf k.state.pfc, turnsOf k.state.generators.val.length k.state.pfc⟩
 
 def others (x : Rust) : List Others :=
   (states x.hosts).mapIdx fun slot s =>
     ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow, receiversOf s, s.stages.val,
       (indices x.hosts)[slot]?.map fun i => i.index.stage_views,
-      (indices x.hosts)[slot]?.map fun i => i.index.receivers_by_flow, s.next_payload_seq.val⟩
+      (indices x.hosts)[slot]?.map fun i => i.index.receivers_by_flow, s.next_payload_seq.val,
+      waitingOf s.pfc, turnsOf s.generators.val.length s.pfc⟩
 
 /-! ### Stages -/
 
@@ -434,6 +452,19 @@ structure Still (net : image.SimulationImage) (x : Rust) : Prop where
   lists : Lists net.host_states.val x.hosts
   /-- Each host issued the ids that its TCP senders hold. -/
   issued : Each (fun l o => ∀ g ∈ l, IdsIssued net.nodes.val.length o.next g) x
+  /-- No sender is lost at the card of a host. -/
+  attended : Each (fun l o => Attended net l o.waiting ∧ o.turns = true) x
+
+/-- In a run the card of each host is in order. -/
+theorem Still.orderly {net : image.SimulationImage} {x : Rust} (still : Still net x) {slot : Nat} {s : image.HostState}
+    (here : (states x.hosts)[slot]? = some s) : ∀ link, s.pfc = some link → Orderly link s.generators.val.length := by
+  intro link port
+  obtain ⟨old, turns⟩ := still.attended.at' (slot := slot) (l := s.generators.val)
+    (by rw [senders, List.getElem?_map, here]; rfl) (by rw [others, List.getElem?_mapIdx, here]; rfl)
+  simp only [waitingOf, turnsOf, port, Option.map_some, Option.all_some, decide_eq_true_eq] at old turns
+  refine ⟨old.1, fun k p waits => ?_, turns⟩
+  obtain ⟨g, at', _⟩ := (old.2 k p).mp (by simpa [card] using waits)
+  exact (List.getElem?_eq_some_iff.mp at').1
 
 /-- **The call changes no sender and no receiver**, and nothing else that `Still` reads. -/
 structure Quiet (x y : Rust) : Prop where
@@ -484,6 +515,8 @@ theorem others_rows (bits : SentBits) (x : Rust) : others x = (hosts bits x).map
   unfold others hosts
   refine List.ext_getElem? fun j => ?_
   simp only [List.getElem?_map, List.getElem?_mapIdx, Option.map_map]
+  refine congrFun (congrArg Option.map (funext fun s => ?_)) _
+  simp only [Function.comp, othersOf, row, erase, waiting_unrecorded, turns_unrecorded]
   rfl
 
 /-- The fact for one host row. -/
@@ -618,6 +651,25 @@ theorem Agreeing.still {before after : Kept} (stages : after.state.stages.val = 
   rw [count, stages]
   exact old v (views ▸ is)
 
+/-- **What a call owes for the card of its host.** -/
+def Carded (before after : Kept) : Prop :=
+  let old := othersOf before
+  let new := othersOf after
+  Attended before.net before.state.generators.val old.waiting → old.turns = true →
+    Attended before.net after.state.generators.val new.waiting ∧ new.turns = true
+
+/-- A call that leaves the card alone, and no sender looks different to it. -/
+theorem Carded.still {before after : Kept} (same : after.state.generators.val.map standing = before.state.generators.val.map standing)
+    (port : waitingOf after.state.pfc = waitingOf before.state.pfc)
+    (turns : ∀ n, turnsOf n before.state.pfc = true → turnsOf n after.state.pfc = true) : Carded before after := by
+  intro old round
+  refine ⟨?_, ?_⟩
+  · change Attended _ _ (waitingOf after.state.pfc)
+    rw [port]; exact old.same same
+  · change turnsOf after.state.generators.val.length _ = true
+    rw [show after.state.generators.val.length = before.state.generators.val.length by simpa using congrArg List.length same]
+    exact turns _ round
+
 /-- **What a call owes that writes the senders or the receivers of a host.** -/
 structure Renewed (before after : Kept) : Prop where
   rests : Rests before after
@@ -637,6 +689,8 @@ structure Renewed (before after : Kept) : Prop where
   /-- The host issued the ids that its TCP senders hold, if its counter only grows. -/
   issued : before.payloads ≤ after.payloads → (∀ g ∈ before.state.generators.val, IdsIssued before.net.nodes.val.length before.payloads g) →
     ∀ g ∈ after.state.generators.val, IdsIssued before.net.nodes.val.length after.payloads g
+  /-- The card loses no sender. -/
+  attended : Carded before after
 
 /-- A call that writes no receiver owes the first four parts, and `TcpKept` for each TCP
     sender. It may count progress in the stage records. -/
@@ -647,10 +701,11 @@ theorem Renewed.sends {before after : Kept} (rests : Rests before after)
     (records : recorded after.state.roce_selective = recorded before.state.roce_selective)
     (index : (othersOf after).table = (othersOf before).table) (same : receiversOf after.state = receiversOf before.state)
     (keeps : TcpKeeps before.net.nodes.val.length before.payloads after.payloads before.state.generators.val after.state.generators.val)
+    (card : Carded before after)
     (stages : Progress before.state.stages.val after.state.stages.val := by rfl)
     (indexed : Agreeing before after := by exact .still rfl rfl) : Renewed before after :=
   ⟨rests, counted, fixed, records, stages.planned, fun old => (old.waits fixed keeps.waits).progress stages, index, indexed, by rw [same]; exact id, by rw [same],
-    keeps.issued fixed⟩
+    keeps.issued fixed, card⟩
 
 /-- A call that writes no sender owes the last two. -/
 theorem Renewed.receives {before after : Kept} (senders : after.state.generators = before.state.generators)
@@ -659,6 +714,7 @@ theorem Renewed.receives {before after : Kept} (senders : after.state.generators
     (received : (∀ r ∈ (receiversOf before.state).roce, Edged before.net r.flow r.expected_psn.val) →
       ∀ r ∈ (receiversOf after.state).roce, Edged before.net r.flow r.expected_psn.val)
     (replies : (receiversOf after.state).fixed = (receiversOf before.state).fixed)
+    (card : Carded before after)
     (stages : Progress before.state.stages.val after.state.stages.val := by rfl)
     (indexed : Agreeing before after := by exact .still rfl rfl) : Renewed before after where
   rests _ g there idle := ⟨g, senders ▸ there, rfl, idle⟩
@@ -672,6 +728,7 @@ theorem Renewed.receives {before after : Kept} (senders : after.state.generators
   received := received
   replies := replies
   issued grows := by rw [senders]; exact fun old g inside => (old g inside).later grows
+  attended := card
 
 /-- The table still finds the flows, because no flow changes its place. -/
 theorem Finds.kept {l m : List image.FlowGeneratorState} {table : Option stage_index.KeyedList} (finds : Finds l table)
@@ -735,6 +792,15 @@ theorem Still.set {net : image.SimulationImage} {bits : SentBits} {x y : Rust} {
     have := renewed.issued grows
     rw [onNet] at this
     exact this (still.issued.row old))
+  attended := still.attended.set own (by
+    have onNet : R.rest.net = net := by
+      rw [hosts, List.getElem?_mapIdx] at old
+      obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp old
+      exact still.image
+    have := renewed.attended
+    unfold Carded at this
+    rw [onNet] at this
+    exact this (still.attended.row old).1 (still.attended.row old).2)
 
 /-- **A call that changes no sender keeps `Still`.** -/
 theorem Still.quiet {net : image.SimulationImage} {x y : Rust} (still : Still net x) (same : y.image = x.image)
@@ -759,6 +825,7 @@ theorem Still.quiet {net : image.SimulationImage} {x y : Rust} (still : Still ne
   form := (congrArg Prod.fst quiet.calm.form).trans still.form
   lists := still.lists.same quiet.calm.form
   issued := ⟨fun at' other => still.issued.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
+  attended := ⟨fun at' other => still.attended.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
 
 /-- Without the flag no host has a selective record. -/
 theorem Still.plain {net : image.SimulationImage} {x : Rust} (still : Still net x)
@@ -1177,7 +1244,7 @@ theorem stores {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Fac
   content := shows
   sends := sends
   carries c inside books := absurd books (untimed c inside)
-  flies c inside kind := .inl (flies c inside kind)
+  flies c inside kind := .inl (.inl (flies c inside kind))
   resides := resides (logs_kept (r := r) (SPRAY := SPRAY) (net := net) (fits := fits) mem quiet.calm.ledger fun p t now => by
     obtain ⟨e', stored, rfl⟩ := Option.map_eq_some_iff.mp now
     obtain ⟨e, before, alike⟩ := old p e' stored

@@ -1,5 +1,5 @@
 import Proof.RoundRobin.Choice
-import Proof.Pfc.HostRoleQueue
+import Proof.Pfc.PortQueue
 import Proof.Pfc.Ring
 
 /-! Physical drain uses every remaining descriptor, including packets
@@ -10,7 +10,7 @@ namespace RoundProof
 open Aeneas Aeneas.Std Result LeanGuard.Days.Semantics
 open Aeneas.Std.alloc.vec (Vec)
 open RustTime.event RustTime.scalar
-open PfcControl.HostRole
+open PfcControl.PortQueue
 
 abbrev Lookup (T : Type) := core.ops.function.Fn T PayloadId (Option FlowId)
 

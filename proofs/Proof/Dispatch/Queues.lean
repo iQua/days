@@ -72,7 +72,7 @@ structure Queued (image : SimulationImage (family R)) (plans : Plans R) (h : mod
   valid : LocalMarksValid image input
   does : plans n.kind input a plan
   joins : Joins image n a mark from' to' q busy marks plan.join rows
-  sent : ∃ last out, Batch a seq Plain.blank rows last out
+  sent : ∃ last out, Batch a seq noChildren rows last out
   wires : rows.map Recorded.wire = emits a seq.val plan.ops
   result : r = queued image a mark seq.val p busy marks plan
 
@@ -122,7 +122,7 @@ theorem Queues.returned (call : Queues image plans h n a mark input seq rows req
     rw [role_round_trip, call.branch]
   obtain rfl := call.timer
   obtain rfl := call.result
-  exact ⟨Plain.blank, last, out, call.owner, resolved, keep, rfl, batch, call.wires.symm, trivial⟩
+  exact ⟨noChildren, last, out, call.owner, resolved, keep, rfl, batch, call.wires.symm, trivial⟩
 
 /-- The result is a function of the arm's inputs, if the plan is. -/
 theorem Queues.determinate

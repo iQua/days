@@ -1,98 +1,184 @@
 import Proof.Credit.Start
-import Proof.Queue.Service
 
-/-! Host ready with a credited egress. A host queue is FIFO. The head is
-the only candidate, so a shortage leaves the queue and the grant alone. -/
+/-! The credits at the link out of a host. `credit::next_units` is the price
+of the packet that a waiting sender builds next, and `credit::spend` pays for
+the packet that leaves. `Proof.Card.Spec` says whose packet that is. -/
 
 namespace CreditProof
 
 open Aeneas Aeneas.Std Result RustTime RustTime.event RustTime.image RustTime.scalar CreditSpec
-open QueueRole (Pops)
 
-variable {Q C P F : Type} {ops : pfc.host.Queue Q} {values : Q → List PayloadId}
-  {ctrl : pfc.reception.Controllers C}
-  {read : core.ops.function.Fn P PayloadId (core.result.Result PacketDescriptor ExecutionError)}
-  {classes : PfcControl.Switch.KindRead F}
+/-! ## The price of the next packet -/
 
-/-- The return arrival and the ready event read the same head decision. -/
-theorem credit_head_refines (q : Q) (c : CreditEgressState) (packets : P)
-    (head : ops.head q = ok (values q).head?) (hq : 0 < c.unit_bytes.val) (id : PayloadId)
-    (w : PacketDescriptor) (first : (values q).head? = some id)
-    (get : read.call packets id = ok (.Ok w)) :
-    ∃ n, pfc.host.credit_head ops read q c packets =
-        ok (.Ok (if w.size_bytes.val ≤ c.available_credits.val * c.unit_bytes.val
-          then some (id, n) else none)) ∧ n.val = cost c.unit_bytes.val w.size_bytes.val := by
-  obtain ⟨n, units, value⟩ := egress_units c w.size_bytes hq
-  have le := cost_le hq w.size_bytes.val c.available_credits.val
+private theorem bounded {α : Type} {x : Result α} {β : Type} {f : α → Result β} {y : β}
+    (run : (do let a ← x; f a) = ok y) : ∃ a, x = ok a ∧ f a = ok y := by
+  cases x <;> simp_all
+
+private theorem size_of {mtu total first : U64} {n : U64}
+    (run : (do
+      let left ← total - first
+      if mtu < left then ok mtu else ok left) = ok n) :
+    n.val = nextBytes mtu.val total.val first.val := by
+  obtain ⟨left, sub, run⟩ := bounded run
+  have value := UScalar.sub_equiv total first
+  simp [sub] at value
+  simp only [UScalar.lt_equiv] at run
+  split at run <;> (simp only [ok.injEq] at run; rw [← run]; simp only [nextBytes]; omega)
+
+private theorem nothing {c : CreditEgressState} {mtu total first : Nat} (done : total ≤ first) :
+    (0#u64).val = cost c.unit_bytes.val (nextBytes mtu total first) := by
+  simp [nextBytes, Nat.sub_eq_zero_of_le done, cost, DaysExecutor.ceilDiv]
+
+variable {node : NodeId} {c : CreditEgressState} {g : FlowGeneratorState}
+  {pairs : Option roce_selective.HostSelectiveRoceState} {n : U64}
+
+/-- A sender with go-back-N pays for the packet at its cursor. -/
+theorem go_back_n_price {r : RoceGenerator} (kind : g.kind = .Roce r)
+    (whole : selective.find_sender pairs g.flow = ok none)
+    (run : credit.next_units node c g pairs = ok (.Ok n)) :
+    n.val = cost c.unit_bytes.val (nextBytes r.pacer.mtu_bytes.val r.pacer.total_bytes.val r.next_psn.val) := by
+  simp only [credit.next_units, kind, credit.roce_units, whole, bind_ok] at run
+  obtain ⟨m, pay, eq⟩ := bounded run
+  obtain rfl : n = m := by simpa using eq.symm
+  clear run eq
+  split at pay
+  · obtain ⟨size, bytes, pay⟩ := bounded pay
+    rw [egress_cost pay, size_of bytes]
+  · next done =>
+    simp only [ok.injEq] at pay
+    rw [← pay]
+    exact nothing (Nat.le_of_not_lt (mt (UScalar.lt_equiv _ _).mpr done))
+
+/-- A sender with selective repeat pays for the packet that `next_ordinal`
+names, which may be a repair. -/
+theorem selective_price {r : RoceGenerator} {pair : roce_selective.RoceSelectiveSenderState}
+    (kind : g.kind = .Roce r) (found : selective.find_sender pairs g.flow = ok (some pair))
+    (run : credit.next_units node c g pairs = ok (.Ok n)) :
+    ∃ next, roce_selective.next_ordinal r pair = ok next ∧
+      n.val = cost c.unit_bytes.val (next.elim 0 fun k =>
+        nextBytes r.pacer.mtu_bytes.val r.pacer.total_bytes.val (k.val * r.pacer.mtu_bytes.val)) := by
+  simp only [credit.next_units, kind, credit.roce_units, found, bind_ok, credit.selective_units] at run
+  obtain ⟨m, pay, eq⟩ := bounded run
+  obtain rfl : n = m := by simpa using eq.symm
+  clear run eq
+  obtain ⟨next, look, pay⟩ := bounded pay
+  refine ⟨next, look, ?_⟩
+  cases next with
+  | none => simp only [ok.injEq] at pay; rw [← pay]; simp [cost, DaysExecutor.ceilDiv]
+  | some k =>
+    obtain ⟨size, bytes, pay⟩ := bounded pay
+    obtain ⟨first, mul, bytes⟩ := bounded bytes
+    have value := UScalar.mul_equiv k r.pacer.mtu_bytes
+    rw [show UScalar.mul k r.pacer.mtu_bytes = ok first from mul] at value
+    rw [egress_cost pay, size_of bytes, value.2.1]
+    rfl
+
+theorem swift_price {s : image.SwiftGenerator} (kind : g.kind = .Swift s)
+    (run : credit.next_units node c g pairs = ok (.Ok n)) :
+    n.val = cost c.unit_bytes.val (nextBytes s.mtu_bytes.val s.total_bytes.val s.next_psn.val) := by
+  simp only [credit.next_units, kind] at run
+  split at run
+  · obtain ⟨size, bytes, rest⟩ := bounded run
+    obtain ⟨m, pay, eq⟩ := bounded rest
+    obtain rfl : n = m := by simpa using eq.symm
+    rw [egress_cost pay, size_of bytes]
+  · next done =>
+    obtain rfl : (0#u64 : U64) = n := by simpa using run
+    exact nothing (Nat.le_of_not_lt (mt (UScalar.lt_equiv _ _).mpr done))
+
+/-- HPCC pays for the telemetry of the packet as well. -/
+theorem hpcc_price {h : hpcc.HpccGenerator} (kind : g.kind = .Hpcc h)
+    (left : h.next_psn.val < h.pacer.total_bytes.val)
+    (small : h.pacer.mtu_bytes.val + h.int_wire_bytes.val ≤ U64.max)
+    (run : credit.next_units node c g pairs = ok (.Ok n)) :
+    n.val = cost c.unit_bytes.val
+      (nextBytes h.pacer.mtu_bytes.val h.pacer.total_bytes.val h.next_psn.val + h.int_wire_bytes.val) := by
+  simp only [credit.next_units, kind, UScalar.lt_equiv, left, ↓reduceIte] at run
+  obtain ⟨wire, bytes, run⟩ := bounded run
+  obtain ⟨size, eq, run⟩ := bounded run
+  obtain ⟨m, pay, last⟩ := bounded run
+  obtain rfl : n = m := by simpa using last.symm
+  rw [egress_cost pay]
+  congr 1
+  simp only [hpcc.packet_wire_bytes, RustTime.hpcc.packet_payload_bytes, lift, bind_ok] at bytes
+  obtain ⟨payload, least, bytes⟩ := bounded bytes
+  have rest : (core.num.U64.saturating_sub h.pacer.total_bytes h.next_psn).val =
+      h.pacer.total_bytes.val - h.next_psn.val := by
+    have := U64.le_max h.pacer.total_bytes
+    simp only [core.num.U64.saturating_sub, UScalar.saturating_sub, UScalar.val, BitVec.toNat_ofNat,
+      UScalarTy.U64_numBits_eq, Nat.zero_max]
+    exact Nat.mod_eq_of_lt (by omega)
+  have value : payload.val = nextBytes h.pacer.mtu_bytes.val h.pacer.total_bytes.val h.next_psn.val := by
+    simp only [UScalar.lt_equiv] at least
+    split at least <;> (simp only [ok.injEq] at least; rw [← least]; simp only [nextBytes]; omega)
+  rw [← value]
+  have fits : payload.val + h.int_wire_bytes.val ≤ U64.max := by
+    rw [value]; simp only [nextBytes]; omega
+  have sum := U64.checked_add_bv_spec payload h.int_wire_bytes
+  simp only [ok.injEq] at bytes
+  rw [bytes] at sum
+  cases wire with
+  | none => simp only at sum; omega
+  | some w =>
+    simp only [lift, core.option.Option.unwrap_or, ok.injEq] at eq
+    rw [← eq]
+    exact sum.2.1
+
+/-! ## The payment -/
+
+/-- The link of a host with these credits instead. -/
+def withCredit (link : HostPfcState) (c : CreditEgressState) : HostPfcState :=
+  { link with extra := match link.extra with
+    | some (.CreditHpcc _ h) => some (.CreditHpcc c h)
+    | _ => some (.Credit c) }
+
+variable {T : Type} {read : core.ops.function.FnOnce T PayloadId (core.result.Result PacketDescriptor ExecutionError)}
+  {ctx : T} {link : HostPfcState} {id : PayloadId}
+
+/-- Without credits at the link nothing is paid. -/
+theorem spend_free (free : ∀ l, link = l → l.credit_state = ok none) :
+    credit.spend read node (some link) id ctx = ok (.Ok (), some link) ∧
+      credit.spend read node none id ctx = ok (.Ok (), none) := by
+  refine ⟨?_, rfl⟩
+  have none' := free link rfl
+  unfold HostPfcState.credit_state at none'
+  rcases link with ⟨_, _, _ | (_ | _ | _), _⟩ <;>
+    simp_all [credit.spend, HostPfcState.credit_state_mut]
+
+/-- A packet that leaves pays its units (`CreditSpec.charge`), and the rest of
+the link stays. If the credits do not suffice, the engine stops with an error,
+which the choice of the card excludes. -/
+theorem spend_refines {w : PacketDescriptor} (owns : link.credit_state = ok (some c))
+    (unit : 0 < c.unit_bytes.val) (get : read.call_once ctx id = ok (.Ok w)) :
+    match charge (balance c) w.size_bytes.val with
+    | none => credit.spend read node (some link) id ctx = ok (.Err (.InvalidSchedulerState node), some link)
+    | some rest => ∃ after, credit.spend read node (some link) id ctx = ok (.Ok (), some (withCredit link after)) ∧
+        balance after = rest ∧ grant after = grant c := by
+  obtain ⟨n, units, value⟩ := egress_units c w.size_bytes unit
+  have le := cost_le unit w.size_bytes.val c.available_credits.val
   rw [← value] at le
-  refine ⟨n, ?_, value⟩
-  simp only [pfc.host.credit_head, head, first, bind_ok, get, units,
-    core.result.Result.Insts.CoreOpsTry.branch, core.bool.Bool.then_some, ge_iff_le,
-    UScalar.le_equiv]
-  by_cases h : n.val ≤ c.available_credits.val
-  · simp [h, le.mp h]
-  · simp [h, mt le.mpr h]
-
-theorem credit_head_empty (q : Q) (c : CreditEgressState) (packets : P)
-    (head : ops.head q = ok (values q).head?) (empty : (values q).head? = none) :
-    pfc.host.credit_head ops read q c packets = ok (.Ok none) := by
-  simp [pfc.host.credit_head, head, empty]
-
-/-- The credited branch of `pfc.host.ready` is `Port.start` with the
-head as the winner. Only a grant pops the queue and debits its units. -/
-theorem credit_ready_refines (q : Q) (pops : Pops ops values q)
-    (head : ops.head q = ok (values q).head?) (sets : Array C 8#usize)
-    (c : CreditEgressState) (hq : 0 < c.unit_bytes.val)
-    (node : NodeId) (link : LinkId) (pending : Bool) (packets : P) (image : F)
-    (id : PayloadId) (w : PacketDescriptor) (first : (values q).head? = some id)
-    (get : read.call packets id = ok (.Ok w)) :
-    let s := (port (values q) none pending (some c) ()).start (some (0, w.size_bytes.val, ()))
-    ∃ q' c', pfc.host.ready ops ctrl read classes node link q none pending (some sets) (some c)
-        packets image =
-      ok (if w.size_bytes.val ≤ c.available_credits.val * c.unit_bytes.val then
-          (.Ok (some (link, id)), q', some id, false, some c')
-        else (.Ok none, q, none, false, some c)) ∧
-      grant c' = grant c ∧
-      s = some (if w.size_bytes.val ≤ c.available_credits.val * c.unit_bytes.val then
-          port (values q') (some id) false (some c') ()
-        else port (values q) none false (some c) ()) := by
-  obtain ⟨q', pop, rest⟩ := pops
-  obtain ⟨n, decision, value⟩ := credit_head_refines q c packets head hq id w first get
-  have le := cost_le hq w.size_bytes.val c.available_credits.val
-  have atHead : (values q)[0]? = some id := by
-    rw [List.head?_eq_getElem?] at first; exact first
-  by_cases fits : w.size_bytes.val ≤ c.available_credits.val * c.unit_bytes.val
-  · have enough : n.val ≤ c.available_credits.val := by rw [value, le]; exact fits
-    obtain ⟨left, sub, val⟩ := minus enough
-    refine ⟨q', { c with available_credits := left }, ?_, rfl, ?_⟩
-    · simp [pfc.host.ready, core.option.Option.is_some, decision, fits,
-        core.result.Result.Insts.CoreOpsTry.branch, lift, sub, core.option.Option.ok_or, pop, first]
-    · simp only [Port.start, port, Option.map_none, Option.isSome_none, Bool.false_eq_true,
-        ↓reduceIte, List.getElem?_map, atHead, Option.map_some, charge, balance, fits,
-        Option.bind_eq_bind, Option.bind_some, Option.some.injEq, Port.mk.injEq, true_and,
-        and_true]
-      refine ⟨?_, ?_⟩
-      · simp only [List.eraseIdx_zero, rest]; cases values q <;> rfl
-      · simp [val, value]
-  · refine ⟨q, c, ?_, rfl, ?_⟩
-    · simp [pfc.host.ready, core.option.Option.is_some, decision, fits,
-        core.result.Result.Insts.CoreOpsTry.branch]
-    · simp [Port.start, port, List.getElem?_map, atHead, charge, balance, fits]
-
-/-- A busy host spends the token on an error and keeps its credit. -/
-theorem credit_ready_busy (q : Q) (sets : Array C 8#usize) (c : CreditEgressState)
-    (node : NodeId) (link : LinkId) (current : PayloadId) (pending : Bool) (packets : P) (image : F) :
-    pfc.host.ready ops ctrl read classes node link q (some current) pending (some sets) (some c)
-        packets image =
-      ok (.Err (.HostAlreadyTransmitting node), q, some current, false, some c) := by
-  simp [pfc.host.ready, core.option.Option.is_some]
-
-theorem credit_ready_empty (q : Q) (head : ops.head q = ok (values q).head?)
-    (empty : (values q).head? = none) (sets : Array C 8#usize) (c : CreditEgressState)
-    (node : NodeId) (link : LinkId) (pending : Bool) (packets : P) (image : F) :
-    pfc.host.ready ops ctrl read classes node link q none pending (some sets) (some c)
-        packets image = ok (.Ok none, q, none, false, some c) := by
-  simp [pfc.host.ready, core.option.Option.is_some, credit_head_empty q c packets head empty,
-    core.result.Result.Insts.CoreOpsTry.branch]
+  have sub := U64.checked_sub_bv_spec c.available_credits n
+  unfold HostPfcState.credit_state at owns
+  by_cases enough : w.size_bytes.val ≤ c.available_credits.val * c.unit_bytes.val
+  · have some' : charge (balance c) w.size_bytes.val =
+        some ⟨c.unit_bytes.val, c.available_credits.val - n.val⟩ := by
+      simp [charge, balance, enough, value]
+    rw [some']
+    cases left : U64.checked_sub c.available_credits n with
+    | none => rw [left] at sub; simp only at sub; have := le.mpr enough; omega
+    | some rest =>
+      rw [left] at sub
+      refine ⟨{ c with available_credits := rest }, ?_, ?_, rfl⟩
+      · rcases link with ⟨_, _, _ | (_ | _ | _), _⟩ <;>
+          simp_all [credit.spend, HostPfcState.credit_state_mut, withCredit, lift, core.result.Result.Insts.CoreOpsTry.branch]
+      · simp only [balance, Balance.mk.injEq, true_and]; omega
+  · have none' : charge (balance c) w.size_bytes.val = none := by simp [charge, balance, enough]
+    rw [none']
+    have short : U64.checked_sub c.available_credits n = none := by
+      cases left : U64.checked_sub c.available_credits n with
+      | none => rfl
+      | some rest => rw [left] at sub; exact absurd (le.mp sub.1) enough
+    rcases link with ⟨_, _, _ | (_ | _ | _), _⟩ <;>
+      simp_all [credit.spend, HostPfcState.credit_state_mut, lift, core.result.Result.Insts.CoreOpsTry.branch]
 
 end CreditProof

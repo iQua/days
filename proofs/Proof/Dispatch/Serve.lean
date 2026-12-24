@@ -147,7 +147,7 @@ structure Leaves {k : NodeKind} (image : SimulationImage (family R)) (port : Por
   packet : ∃ stamp packet, p.waiting[i]? = some (some (stamp, packet)) ∧
     s.bytes = packet.size_bytes ∧ port.path k p.rest packet = some (s.link, s.target)
   marked : marks.contains s.payload.val = s.marked
-  sent : ∃ before last out, Batch a seq Plain.blank c.toList s.seq before ∧ Sent s before d arr next last out
+  sent : ∃ before last out, Batch a seq noChildren c.toList s.seq before ∧ Sent s before d arr next last out
   routed : Routed image s
   handed : port.hands k p.rest p.waiting i s := by trivial
 
@@ -391,11 +391,11 @@ theorem Serves.returned (call : Serves image port h n a mark input seq rows req 
     rw [role_round_trip, branch, ready]; rfl
   split at call
   · obtain ⟨rfl, rfl⟩ := call
-    exact ⟨Plain.blank, seq, Plain.blank, owner, resolved, keep, rfl, .nil .., rfl, trivial⟩
+    exact ⟨noChildren, seq, noChildren, owner, resolved, keep, rfl, .nil .., rfl, trivial⟩
   · obtain ⟨s, d, arr, next, one, _, rfl, rfl⟩ := call
     obtain ⟨before, last, out, prior, sent⟩ := one.sent
     obtain rfl := one.parent
-    exact ⟨Plain.blank, last, out, owner, resolved, keep, rfl, batch_append prior (pair_batch sent), rfl, trivial⟩
+    exact ⟨noChildren, last, out, owner, resolved, keep, rfl, batch_append prior (pair_batch sent), rfl, trivial⟩
 
 theorem Serves.laws (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image) :
     Laws image (Serves image port) := by
@@ -473,7 +473,7 @@ theorem Serves.shape (call : Serves image port h n a mark (s.localState n) seq r
           r.nextState.committedService = [v.payload.val] ∧
           r.children = c.toList.map Recorded.wire ++ (servicePair v d arr next).map Recorded.wire ∧
           c = framed port s n a seq ∧ (∀ x ∈ c, SentFirst image n a (s.localState n).marked x) ∧
-          (∃ before last out, Batch a seq Plain.blank c.toList v.seq before ∧
+          (∃ before last out, Batch a seq noChildren c.toList v.seq before ∧
             Sent v before d arr next last out)) := by
   obtain ⟨p, q, marks, _, _, ready, _, _, _, same, unique, _, _, call⟩ := call
   refine ⟨ready, by rw [same], by rw [same]; exact unique, ?_⟩
@@ -587,12 +587,12 @@ theorem Serves.travels (course : Course)
     refine ⟨fun p mem => .inl ?_, fun p mem => ?_, fun c mem came => ?_, fun c mem e mem' came came' same => ?_⟩
     · rw [queue] at mem; exact List.mem_of_mem_eraseIdx mem
     · rw [wire', List.mem_singleton] at mem
-      subst mem; exact List.mem_append_left _ here
+      subst mem; exact .inl (List.mem_append_left _ here)
     · rcases arrival c mem came with rfl | ⟨x, is, rfl⟩
       · exact ⟨by rw [queue]; exact gone, .inl ⟨here, forward parent at' sent⟩⟩
       · have away := novel x is
         obtain ⟨unused, onward⟩ := begins x (frame ▸ is)
-        refine ⟨by rw [queue]; exact fun mem => away (List.mem_of_mem_eraseIdx mem), .inr ⟨unused, onward, ?_⟩⟩
+        refine ⟨by rw [queue]; exact fun mem => away (List.mem_of_mem_eraseIdx mem), .inr ⟨unused, onward, fun held => absurd held ?_⟩⟩
         rw [RoleState.wireCopies, queue, wire']
         intro mem
         rcases List.mem_append.mp mem with mem | mem
@@ -645,7 +645,7 @@ theorem Serves.keeps {course : Course} (on : OnCourse image course s)
         · obtain rfl := List.mem_singleton.mp mem; rfl
     · intro c mem kind
       rcases kinds c mem with rfl | came
-      · refine ⟨?_, by rw [wire']; exact List.mem_singleton.mpr rfl, here⟩
+      · refine ⟨?_, by rw [wire']; exact List.mem_singleton.mpr rfl, .inl here⟩
         exact (congrArg (fun e : Raw => e.target.val) parent).trans owner.symm
       · rcases came with other | other <;> rw [kind] at other <;> cases other
     · intro c mem e mem' peers _ same

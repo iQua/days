@@ -1,3 +1,4 @@
+import Proof.Dispatch.HostAlarm
 import Proof.Dispatch.HostJoin
 import Proof.Dispatch.Line
 import Proof.Dispatch.TcpMade
@@ -207,12 +208,6 @@ theorem Injects.once {brings : Raw → Seen} {marks : Mark} {carried : Nat → N
   · exact one.elim
 
 /-! ## The events -/
-
-theorem batch_append {a : Raw} {s m last : U64} {rs rs' : List Recorded} {before mid out : Children}
-    (one : Batch a s before rs m mid) (two : Batch a m mid rs' last out) : Batch a s before (rs ++ rs') last out := by
-  induction one with
-  | nil => exact two
-  | cons first _ more => exact .cons first (more two)
 
 theorem emits_append (a : Raw) (s : Nat) (xs ys : List scalar.ChildEmission) :
     emits a s (xs ++ ys) = emits a s xs ++ emits a (s + xs.length) ys := by

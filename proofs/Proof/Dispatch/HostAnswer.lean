@@ -129,7 +129,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
       seq rows req r := by
   obtain ⟨_, range, real, fine, sound, on, ticking, issued, lining, _⟩ := sync.valid
   let mid : NodeDescriptor := ⟨id, .host, place⟩
-  obtain rfl : blank = Plain.blank := alloc.vec.Vec.ext _ _ empty
+  obtain rfl : blank = noChildren := alloc.vec.Vec.ext _ _ empty
   have count : rows.length = plan.ops.length := by
     have := congrArg List.length wires
     simpa [emits] using this

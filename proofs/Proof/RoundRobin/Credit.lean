@@ -10,7 +10,7 @@ namespace RoundProof
 open Aeneas Aeneas.Std Result LeanGuard.Days.Semantics
 open Aeneas.Std.alloc.vec (Vec)
 open RustTime.event RustTime.scalar RustTime.image
-open PfcControl.HostRole
+open PfcControl.PortQueue
 
 variable {Q T : Type} {ops : pfc.host.Queue Q} {ids : Q → List PayloadId}
   {queue : Q} {find : Lookup T} {ctx : T}

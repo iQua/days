@@ -6,7 +6,7 @@ physical queue drives the discipline, the debit and both children. -/
 namespace PfcControl.Switch
 
 open Aeneas Aeneas.Std Result RustTime.event RustTime.image RustTime.scalar
-open SwitchRole HostRole Storage
+open SwitchRole PortQueue Storage
 open LeanGuard.Days.Semantics
 
 variable {K Q T : Type} {lanes : pfc.order.Lane K} {contents : K → List U64}

@@ -2,12 +2,13 @@ import Proof.Dispatch.Alarm
 import Proof.Dispatch.Facts
 import Proof.Dispatch.CompletionArm
 import Proof.Dispatch.HostState
+import Proof.Dispatch.HostToken
 
-/-! # A queue pair's timeout on the shipped state
+/-! # A sender's timer on the shipped state
 
-`Rung` says in rows what one call does to the run: it rewrites the private rest
-of one host and sends timers. `Rung.shown` is the rest of the argument at D1g's
-interface, once for all queue pairs. -/
+`Rung` says in rows what one call does to the run: it rewrites the private rest of one host, sends timers, and may send
+the host a token. `Rung.ask` adds the last step, the question to the card. `Rung.shown` is the rest of the argument at
+D1g's interface, once for all queue pairs. -/
 
 namespace DispatchProof.HostArm
 
@@ -51,11 +52,17 @@ private theorem emitted_one {a : Raw} {op : scalar.ChildEmission} {seq last : U6
     · rw [step] at run; simp at run
   · rw [step] at run; simp at run
 
-/-- What a call sends: a batch whose wire form is `sends`. -/
-structure Posts (a : Raw) (seq : U64) (ops : List (event.EventKind × U64)) (rows : List Recorded)
+theorem batch_append {a : Raw} {s m last : U64} {rs rs' : List Recorded} {before mid out : Children}
+    (one : Batch a s before rs m mid) (two : Batch a m mid rs' last out) : Batch a s before (rs ++ rs') last out := by
+  induction one with
+  | nil => exact two
+  | cons first _ more => exact .cons first (more two)
+
+/-- What a call sends: a batch of timers, and then the token if there is one. -/
+structure Posts (a : Raw) (seq : U64) (ops : List (event.EventKind × U64)) (token : Option Nat) (rows : List Recorded)
     (before : Children) (last : U64) (out : Children) : Prop where
   batch : Batch a seq before rows last out
-  wires : rows.map Recorded.wire = sends a seq.val ops
+  wires : rows.map Recorded.wire = sends a seq.val ops ++ ready a (seq.val + ops.length) token
   plain : ∀ row ∈ rows, row.marked = false
   kinds : ∀ op ∈ ops, op.1 = .PacingTimer ∨ op.1 = .RetransmissionTimeout
 
@@ -73,7 +80,7 @@ private theorem one {a : Raw} {k : event.EventKind} {t seq last : U64} {before o
 /-- **`qp::timers` on the shipped code.** -/
 theorem timed {a : Raw} {tick deadline : Option U64} {seq last : U64} {before out : Children}
     (run : scalar.qp.timers a.target a a.payload tick deadline seq before = ok (.Ok (), last, out)) :
-    ∃ rows, Posts a seq (Alarm.timers tick deadline) rows before last out := by
+    ∃ rows, Posts a seq (Alarm.timers tick deadline) none rows before last out := by
   unfold scalar.qp.timers at run
   have finish : ∀ {seq last : U64} {before out : Children},
       (match deadline with
@@ -89,7 +96,7 @@ theorem timed {a : Raw} {tick deadline : Option U64} {seq last : U64} {before ou
             let r ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual Unit
               (core.convert.FromSame scalar.ExecutionError) residual
             ok (r, i, v)) = ok (core.result.Result.Ok (), last, out) →
-      ∃ rows, Posts a seq (deadline.map (event.EventKind.RetransmissionTimeout, ·)).toList rows before last out := by
+      ∃ rows, Posts a seq (deadline.map (event.EventKind.RetransmissionTimeout, ·)).toList none rows before last out := by
     intro seq last before out run
     cases deadline with
     | none => cases same run; exact ⟨[], .nil .., rfl, by simp, by simp⟩
@@ -102,7 +109,7 @@ theorem timed {a : Raw} {tick deadline : Option U64} {seq last : U64} {before ou
       simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
       cases same run
       obtain ⟨row, shape, plain, _, wrote⟩ := one send
-      exact ⟨[row], .cons wrote (.nil ..), by simp [sends, shape], by simpa using plain, by simp⟩
+      exact ⟨[row], .cons wrote (.nil ..), by simp [sends, ready, shape], by simpa using plain, by simp⟩
   cases tick with
   | none =>
     obtain ⟨rows, sent⟩ := finish run
@@ -118,8 +125,8 @@ theorem timed {a : Raw} {tick deadline : Option U64} {seq last : U64} {before ou
     obtain ⟨rows, batch, wires, plains, kinds⟩ := finish run
     refine ⟨row :: rows, .cons wrote batch, ?_, ?_, ?_⟩
     · rw [List.map_cons, shape, wires, inc]
-      simp only [Alarm.timers, sends, Option.map_some, Option.toList_some, List.singleton_append,
-        List.mapIdx_cons, Nat.add_zero, Nat.add_assoc, Nat.add_comm 1]
+      simp only [Alarm.timers, sends, ready, Option.toList_none, List.map_nil, List.append_nil, Option.map_some,
+        Option.toList_some, List.singleton_append, List.mapIdx_cons, Nat.add_zero, Nat.add_assoc, Nat.add_comm 1]
     · intro r mem
       rcases List.mem_cons.mp mem with rfl | mem
       · exact plain
@@ -131,19 +138,19 @@ theorem timed {a : Raw} {tick deadline : Option U64} {seq last : U64} {before ou
       · exact .inl rfl
       · exact kinds op mem
 
-/-! ## One timeout, in rows -/
+/-! ## One timer, in rows -/
 
-/-- **What a queue pair's timeout does to the run.** The host at `slot` has row
-    `R` before and `N` after. Only its private rest and its cursor change. -/
+/-- **What a sender's timer does to the run.** The host at `slot` has row `R` before and `N` after. Only its private rest,
+    its cursor and the flag of its token change. -/
 structure Rung (sentBits : SentBits) (x y : Rust) (slot : Nat) (a : Raw) (R N : Row Kept)
-    (ops : List (event.EventKind × U64)) (seq : U64) (before out : Children) : Prop where
+    (ops : List (event.EventKind × U64)) (token : Option Nat) (seq : U64) (before out : Children) : Prop where
   old : ((hostStorage sentBits).rows x .host)[slot]? = some R
   own : (hostStorage sentBits).rows y .host = ((hostStorage sentBits).rows x .host).set slot N
   switches : (hostStorage sentBits).rows y .switch = (hostStorage sentBits).rows x .switch
-  same : N = { R with cursor := seq.val + ops.length, rest := N.rest }
+  same : N = { R with wake := R.wake || token.isSome, cursor := seq.val + ops.length + token.toList.length, rest := N.rest }
   ids : N.rest.payloads = R.rest.payloads
   start : R.cursor = seq.val
-  sent : ∃ rows last, Posts a seq ops rows before last out
+  sent : ∃ rows last, Posts a seq ops token rows before last out
   stored : y.packets = x.packets
   whole : y.local_node = x.local_node
   single : ∀ s ∈ y.switch_states.val, s.queues.val.length = 1
@@ -152,20 +159,20 @@ structure Rung (sentBits : SentBits) (x y : Rust) (slot : Nat) (a : Raw) (R N : 
   choices : y.spray = x.spray
   calm : Calm x y
   records : ∀ n p, HostArm.held y n p = HostArm.held x n p
-  /-- A timeout moves no packet, so it records none. -/
+  /-- A timer moves no packet, so it records none. -/
   silent : ledger y = ledger x
 
 variable {x y : Rust} {slot : Nat} {a : Raw} {R N : Row Kept} {ops : List (event.EventKind × U64)}
-  {seq : U64} {before out : Children}
+  {token : Option Nat} {seq : U64} {before out : Children}
 
-theorem Rung.table (E : Rung sentBits x y slot a R N ops seq before out) :
+theorem Rung.table (E : Rung sentBits x y slot a R N ops token seq before out) :
     (hostStorage sentBits).table y = (hostStorage sentBits).table x := by
   funext p
   change (packets y p).map _ = (packets x p).map _
   simp only [packets, E.stored]
 
-/-- **`Real` survives the timeout.** -/
-theorem Rung.real (E : Rung sentBits x y slot a R N ops seq before out) (real : Real (hostStorage sentBits) x) :
+/-- **`Real` survives the timer.** -/
+theorem Rung.real (E : Rung sentBits x y slot a R N ops token seq before out) (real : Real (hostStorage sentBits) x) :
     Real (hostStorage sentBits) y := by
   have table : packets y = packets x := by funext p; simp only [packets, E.stored]
   have busy : N.busy = R.busy := by rw [E.same]
@@ -189,17 +196,127 @@ theorem Rung.real (E : Rung sentBits x y slot a R N ops seq before out) (real : 
       · exact real.idle p e stored gone .host r old
       · rw [queue]; exact real.idle p e stored gone .host R (List.mem_of_getElem? E.old)
 
+/-- The row of the host at `slot` with the state `s`. -/
+abbrev lender (sentBits : SentBits) (x : Rust) (slot : Nat) (s : RustTime.image.HostState) : Row Kept :=
+  row sentBits (indices x.hosts) x.tcp_sent_segments x.image slot s
+
+/-- The packet that the next token of the host names, after a call that leaves the private rest `rest`. -/
+def tokenAt (input : RoleState (family (Role Kept)) .host) (rest : Kept) : Option Nat :=
+  tokenOf input.committedService.head? input.privateState.wake rest.net rest.state input.privateState.waiting
+    input.serviceQueue
+
+/-- **The question to the card is the last step of a call.** Before it, the call rewrote its sender and sent timers. -/
+theorem Rung.ask {z : Rust} {mid : Children} {node : RustTime.image.NodeDescriptor} {input : RoleState (family (Role Kept)) .host}
+    (E : Rung sentBits x y node.state_slot.val a R N ops none seq before mid)
+    (read : input = decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R)
+    (whole : x.local_node = none) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (owner : node.id = a.target)
+    (attended : ∀ s, (states y.hosts)[node.state_slot.val]? = some s →
+      Attended y.image s.generators.val (waitingOf s.pfc) ∧ turnsOf s.generators.val.length s.pfc = true)
+    (run : scalar.host.TransitionState.ask_card y node a mid = ok (.Ok (), z, out)) :
+    ∃ N', Rung sentBits x z node.state_slot.val a R N' ops (tokenAt input N.rest) seq before out ∧ N'.rest = N.rest := by
+  obtain ⟨s, last, token, stored, told, F, send⟩ := ask_at (E.whole.trans whole) (E.stored ▸ store) owner attended run
+  have slotted : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
+  have at' := F.read
+  have states' := F.states
+  rw [slotted] at at' states'
+  let s' : RustTime.image.HostState := { s with tx_ready_pending := s.tx_ready_pending || token.isSome, next_origin_seq := last }
+  have index : indices z.hosts = indices y.hosts := layout_indices F.indices
+  have hosts' : hosts sentBits z = (hosts sentBits y).set node.state_slot.val (lender sentBits y node.state_slot.val s') := by
+    have := hosts_set (sentBits := sentBits) F.states F.indices F.segments F.net
+    rwa [slotted] at this
+  have now : (hosts sentBits y)[node.state_slot.val]? = some (lender sentBits y node.state_slot.val s) := by
+    rw [hosts, List.getElem?_mapIdx, at']; rfl
+  have after : N = lender sentBits y node.state_slot.val s := by
+    have own : hosts sentBits y = (hosts sentBits x).set node.state_slot.val N := E.own
+    have fits : node.state_slot.val < (hosts sentBits x).length := (List.getElem?_eq_some_iff.mp E.old).1
+    rw [own, List.getElem?_set_self fits] at now
+    exact Option.some.inj now
+  have start : seq.val + ops.length = s.next_origin_seq.val := congrArg Row.cursor (E.same.symm.trans after)
+  obtain ⟨rows, middle, posts⟩ := E.sent
+  -- The token comes after the timers.
+  have cursor : middle = s.next_origin_seq := by
+    refine UScalar.eq_of_val_eq ((batch_result posts.batch).2.1.trans ?_)
+    have count := congrArg List.length posts.wires
+    simp only [List.length_map, sends, ready, List.length_append, List.length_mapIdx, Option.toList_none, List.length_nil,
+      Nat.add_zero] at count
+    rw [count]; exact start
+  subst cursor
+  obtain ⟨extra, batch, wires, plain⟩ : ∃ extra : List Recorded, Batch a s.next_origin_seq mid extra last out ∧
+      extra.map Recorded.wire = ready a (seq.val + ops.length) (token.map (·.val)) ∧ ∀ row ∈ extra, row.marked = false := by
+    cases token with
+    | none =>
+      cases Completion.same send
+      exact ⟨[], .nil .., rfl, by simp⟩
+    | some p =>
+      obtain ⟨phase, named, inc, wrote⟩ := emitted_one (op := ⟨a.target, .TxReady, p, a.key.time_ns⟩) send
+      refine ⟨[⟨_, none, false⟩], .cons wrote (.nil ..), ?_, by simp⟩
+      simp only [List.map_cons, List.map_nil, Recorded.wire, EventProof.wire, EventProof.key, ready, Option.map_some,
+        Option.toList_some]
+      rw [named, ← start]; rfl
+  have told : token.map (·.val) = tokenAt input N.rest := by
+    have queue : R.queue = s.queue.contents.map (·.val) := congrArg Row.queue (E.same.symm.trans after)
+    have busy : R.busy = s.in_service.map (·.val) := congrArg Row.busy (E.same.symm.trans after)
+    have wake : (R.wake || false) = s.tx_ready_pending := congrArg Row.wake (E.same.symm.trans after)
+    have seen : (R.queue.map fun p => ((hostStorage sentBits).table x p).map Resident.seen) = seenOf y s.queue.contents := by
+      rw [queue, ← E.table, List.map_map]; rfl
+    rw [told, read, after, tokenAt]
+    change _ = tokenOf (R.busy.toList.head?) R.wake y.image (erase s) _ R.queue
+    rw [tokenOf_erase, show (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R).privateState.waiting = _ from seen, queue, busy, ← wake,
+      Bool.or_false, Option.head?_toList]
+  rw [← told]
+  refine ⟨lender sentBits y node.state_slot.val s', ?_, ?_⟩
+  · exact
+      { old := E.old
+        own := by
+          have own : hosts sentBits y = (hosts sentBits x).set node.state_slot.val N := E.own
+          change hosts sentBits z = _
+          rw [hosts', own, List.set_set]; rfl
+        switches := by
+          refine Eq.trans ?_ E.switches
+          change List.mapIdx _ z.switch_states.val = List.mapIdx _ y.switch_states.val
+          rw [F.switches, F.bytes, F.orders, F.net]
+        same := by
+          have old : N = { R with wake := R.wake || false, cursor := seq.val + ops.length + 0, rest := N.rest } := E.same
+          have count : last.val = seq.val + ops.length + (token.map (·.val)).toList.length := by
+            have all := (batch_result batch).2.1
+            have more := congrArg List.length wires
+            simp only [List.length_map, ready] at more
+            rw [all, more, start]
+          have wake : (R.wake || false) = s.tx_ready_pending := congrArg Row.wake (E.same.symm.trans after)
+          have made : lender sentBits y node.state_slot.val s' =
+              { N with wake := s.tx_ready_pending || token.isSome, cursor := last.val } := by rw [after]; rfl
+          rw [made, ← wake, count, Bool.or_false, Option.isSome_map]
+          generalize N.rest = kept at old
+          subst old
+          rfl
+        ids := by rw [← E.ids, after]; rfl
+        start := E.start
+        sent := ⟨rows ++ extra, last, batch_append posts.batch batch, by
+          rw [List.map_append, posts.wires, wires]; simp [ready], by
+          intro row inside
+          exact (List.mem_append.mp inside).elim (posts.plain row) (plain row), posts.kinds⟩
+        stored := stored.trans E.stored
+        whole := F.whole.trans E.whole
+        single := F.switches ▸ E.single
+        timers := F.timers.trans E.timers
+        net := F.net.trans E.net
+        choices := F.choices.trans E.choices
+        calm := ⟨F.calm.1.trans E.calm.1, F.calm.2.trans E.calm.2, F.calm.3.trans E.calm.3⟩
+        records := fun n p => (held_host at' states' F.switches fun _ _ => rfl).trans (E.records n p)
+        silent := F.silent.trans E.silent }
+  · rw [after]; rfl
+
 variable {image : SimulationImage (family (Role Kept))}
 
 /-- **From `Rung` to D1g's interface.** A protocol adds only its own step.
-    `quiet` and `stays` come from `InRun`. `token` says that the timer carries a
-    token and no data packet, so the renewed pacing timer books nothing. -/
+    `quiet` and `stays` come from `InRun`. `carries` says that the timer names the packet of a sender's timers and no
+    data packet, so the renewed pacing timer books nothing. -/
 theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
     {good : SwitchArm.Kept → Prop} {marks : Mark} {course : Course} {reached : Reached Kept}
     {before : MachineState (family (Role Kept))} {h : model.TransitionHandler} {id : Nat} {place : Nat}
     {children blank : Children} {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
-    (quiet : ∀ e : Raw, e.kind = .PacingTimer ∨ e.kind = .RetransmissionTimeout → marks e = false)
+    (quiet : ∀ e : Raw, e.kind = .PacingTimer ∨ e.kind = .RetransmissionTimeout ∨ e.kind = .TxReady → marks e = false)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached))
@@ -207,13 +324,13 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
     (wf : MachineWellFormed image before)
     (live : IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project marks a) before.pending)
     (mem : (⟨id, .host, place⟩ : NodeDescriptor) ∈ image.nodes) (owner : id = a.target.val)
-    (role : handler h = (.host, .retransmissionTimeout)) (due : a.kind = .RetransmissionTimeout)
-    (token : (image.packetIdentity a.payload.val).kind = .rocePacingTimer)
+    (role : handler h = (.host, kind a.kind)) (due : a.kind = .PacingTimer ∨ a.kind = .RetransmissionTimeout)
+    (carries : (image.packetIdentity a.payload.val).kind = .rocePacingTimer)
     (read : before.localState ⟨id, .host, place⟩ =
       decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R)
     (empty : blank.val = [])
-    (E : Rung sentBits x y place a R N ops seq blank children)
-    (does : step .host R.rest a N.rest ops) (renewed : Renewed R.rest N.rest)
+    (E : Rung sentBits x y place a R N ops token seq blank children)
+    (does : step .host (before.localState ⟨id, .host, place⟩) a N.rest ops token) (renewed : Renewed R.rest N.rest)
     (still : (reads (H := Kept) SPRAY net fits payloads).still x)
     (stays : ∀ {seq rows req r}, Alarms image step h ⟨id, .host, place⟩ a (marks a)
       (before.localState ⟨id, .host, place⟩) seq rows req r →
@@ -226,16 +343,16 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
       seq rows req r := by
   obtain ⟨_, range, real, fine, sound, on, ticking, issued, lining, _⟩ := sync.valid
   let mid : NodeDescriptor := ⟨id, .host, place⟩
-  obtain rfl : blank = Plain.blank := alloc.vec.Vec.ext _ _ empty
+  obtain rfl : blank = noChildren := alloc.vec.Vec.ext _ _ empty
   obtain ⟨rows, last, batch, wires, plain, kinds⟩ := E.sent
-  have silent : marks a = false := quiet a (.inr due)
-  have count : rows.length = ops.length := by
+  have silent : marks a = false := quiet a (due.imp_right .inl)
+  have count : rows.length = ops.length + token.toList.length := by
     have := congrArg List.length wires
-    simpa [sends] using this
+    simpa [sends, ready] using this
   have grown : children.val = rows.map Recorded.event := by
     have := (batch_result batch).2.2
     rw [this]; rfl
-  let result := rung (n := mid) a seq.val (before.localState mid) N.rest ops
+  let result := rung image (n := mid) a seq.val (before.localState mid) N.rest ops token
   have written : decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table y) N = result.nextState := by
     rw [E.table]
     simp only [result, rung]
@@ -243,8 +360,7 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
     rfl
   have body : Alarms image step h mid a (marks a) (before.localState mid) seq rows none result := by
     refine ⟨mem, owner, due, role, rfl, silent, rfl, sound.marks _ mem, sound.copies _ mem, N.rest, ops,
-      last, children, ?_, kinds, batch, wires, plain, rfl⟩
-    rw [read]; exact does
+      token, last, children, does, kinds, batch, wires, plain, rfl⟩
   have stateN : Model.Wrote (hostStorage sentBits) x y mid N :=
     { own := E.own
       kinds := by
@@ -263,9 +379,9 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
     intro row inside
     rw [plain row inside]
     refine quiet _ ?_
-    have there : row.wire ∈ sends a seq.val ops := wires ▸ List.mem_map_of_mem inside
+    have there : row.wire ∈ sends a seq.val ops ++ ready a (seq.val + ops.length) token := wires ▸ List.mem_map_of_mem inside
     have timer := (child_of kinds _ there).1
-    change kind row.event.kind = _ ∨ kind row.event.kind = _ at timer
+    change (kind row.event.kind = _ ∨ kind row.event.kind = _) ∧ _ ∨ kind row.event.kind = _ ∧ _ at timer
     cases k : row.event.kind <;> simp [k, kind] at timer ⊢
   have grows : payloads (before.localState mid) ≤ payloads result.nextState := by
     rw [← written, read]
@@ -278,31 +394,36 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
       rw [now] at same
       obtain ⟨e, was, eq⟩ := Option.map_eq_some_iff.mp same.symm
       exact .inr (.inr ⟨fun _ q mem => (by cases mem), .inl ⟨e, was, congrArg Resident.marked eq⟩⟩)
-    · rcases (child_of kinds _ inside).1 with k | k <;> rw [k] at is <;> cases is
+    · rcases (child_of kinds _ inside).1 with ⟨k | k, _⟩ | ⟨k, _⟩ <;> rw [k] at is <;> cases is
   · rw [held]
     change y.superseded_timers.val = x.superseded_timers.val ++ []
     rw [E.timers, List.append_nil]
   · change Model.arena (hostStorage sentBits) y = _
     rw [stateN.arena, written]; rfl
   · refine stateN.cursor owned ids range mem ?_
-    rw [E.same, count]
+    rw [E.same, count, Nat.add_assoc]
   · have on' := on.step distinct wf.1 ids mem live.1 owner body.travels
     have issued' := issued.step (e := project marks a) wf.1 ids mem (body.issues issued grows)
     have packetless := body.packetless
+    have unbooked : ∀ c ∈ result.children, ¬Books image c := fun c inside books => by
+      rcases (body.children c inside).1 with ⟨_, eq⟩ | ⟨k, _⟩
+      · exact absurd (eq ▸ books.2) (not_deferred carries)
+      · exact absurd (k.symm.trans books.1) (by decide)
     have moves : Moves image (counters payloads) course before mid (project marks a) result := by
       refine ⟨body.travels, ?_, fun c inside came => absurd came (packetless c inside).1, ?_,
         fun c inside done => absurd done (packetless c inside).2,
-        fun c inside => ⟨fun came => absurd (.inr came) (packetless c inside).1, fun _ => ?_⟩, grows, body.keeps.copies, on, issued, on', issued'⟩
+        fun c inside => ⟨fun came => absurd (.inr came) (packetless c inside).1, fun timer => ?_⟩, grows, body.keeps.copies, on, issued, on', issued'⟩
       · exact fun p waits unused => absurd (List.mem_append_left _ (body.still.1 ▸ waits)) (unused.1 _ mem)
-      · intro c inside books
-        obtain ⟨i, _, rfl⟩ := List.mem_mapIdx.mp inside
-        exact absurd books.2 (not_deferred token)
-      · obtain ⟨i, _, rfl⟩ := List.mem_mapIdx.mp inside
-        exact .inl token
+      · exact fun c inside books => absurd books (unbooked c inside)
+      · rcases (body.children c inside).1 with ⟨_, eq⟩ | ⟨k, _⟩
+        · rw [eq]; exact .inl carries
+        · exact absurd (k.symm.trans timer) (by decide)
     have same : packets y = packets x := by simp only [packets, E.stored]
     have paths : KeepsPaths x y := .of E.net E.choices
     have shown : ∀ p, SwitchArm.content y p = SwitchArm.content x p := fun p => by simp only [SwitchArm.content, same]
-    have silentKind : (project marks a).kind = .retransmissionTimeout := by change kind a.kind = _; rw [due]; rfl
+    have parent : (project marks a).kind = .pacingTimer ∨ (project marks a).kind = .retransmissionTimeout :=
+      due.imp (congrArg kind) (congrArg kind)
+    have held' : ¬Books image (project marks a) := fun books => absurd books.2 (not_deferred carries)
     have stored : Stores image (reads SPRAY net fits payloads) x y before mid (project marks a) result :=
       { grows := grows
         kept := fun p t there => .inl (by
@@ -320,9 +441,7 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
         records := fun m _ p => .inl (E.records m p)
         content := fun p => .inl (by simp only [reads, SwitchArm.content, same])
         sends := fun c inside came => absurd came (packetless c inside).1
-        carries := fun c inside books => by
-          obtain ⟨i, _, rfl⟩ := List.mem_mapIdx.mp inside
-          exact absurd books.2 (not_deferred token)
+        carries := fun c inside books => absurd books (unbooked c inside)
         flies := fun c inside kind => absurd (.inl kind) (packetless c inside).1
         resides :=
           { waits := fun all p waits => by
@@ -333,13 +452,17 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
               rw [shown p] at now
               rcases came with waits | ⟨kind' | books, _⟩ | gone
               · exact .inl (body.still.1.symm ▸ waits)
-              · have := silentKind
-                rcases kind' with kind' | kind' <;> rw [this] at kind' <;> cases kind'
-              · exact absurd (silentKind.symm.trans books.1) (by decide)
+              · rcases parent with k | k <;> rcases kind' with kind' | kind' <;> rw [k] at kind' <;> cases kind'
+              · exact absurd books held'
               · exact absurd gone now
-            serves := fun p now => .inl ⟨body.still.2.1 ▸ now, fun done => absurd (silentKind.symm.trans done.1) (by decide)⟩
+            serves := fun p now => .inl ⟨body.still.2.1 ▸ now, fun done => by
+              rcases parent with k | k <;> exact absurd (k.symm.trans done.1) (by decide)⟩
             pairs := fun c inside done => absurd done (packetless c inside).2
-            wakes := fun c inside wake => by rcases (body.children c inside).1 with k | k <;> rw [wake] at k <;> cases k
+            wakes := fun c inside wake => by
+              rcases (body.children c inside).1 with ⟨k | k, _⟩ | ⟨_, now⟩
+              · rw [wake] at k; cases k
+              · rw [wake] at k; cases k
+              · exact now
             logs := logs_kept (r := result) (SPRAY := SPRAY) (net := net) (fits := fits) mem E.calm.ledger fun p t there => .inl (by
               change (packets y p).map _ = _ at there
               rw [same] at there; exact there) } }
