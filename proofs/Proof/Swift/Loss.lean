@@ -79,6 +79,9 @@ theorem nack_cuts_window {c : SenderConfig} {s : SenderState} {stop now : Nat} {
   have going : ¬h.acknowledgment ≥ c.totalBytes := by omega
   dsimp only at step
   simp only [up, going, loss, ↓reduceIte] at step
+  -- the next position does not matter here
+  generalize (if (!decide (h.acknowledgment > s.sndUna ∨ (FeedbackKind.nack != .ack) = true ∧ h.acknowledgment = s.sndUna)) = true
+    then s.nextPsn else if (FeedbackKind.nack != .ack) = true then h.acknowledgment else max s.nextPsn h.acknowledgment) = next at step
   split at step
   on_goal 1 => split at step
   on_goal 1 => split at step

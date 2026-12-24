@@ -118,10 +118,36 @@ stubs. [Registration](group.toml) lists all audited results.
   ([Card](../Card/Spec.lean)). It is `SwiftSpec.onFrame`: the next packet
   (`emit_spec`), and then the next turn as of the end of the packet. Both
   theorems give the row of the trace too, and the sender still stands.
-- **No sender is left behind (`Served.lean`).** A sender with data left
-  and nothing on its way gets no ACK. `settle_served`: after each step it
-  waits at the card or it has a tick, unless its turn comes after the end
-  of the run.
+- **A timeout and a reply (`Timeout.lean`, `Reply.lean`).**
+  `timeout_spec` and `feedback_spec` are about `scalar::swift::timeout` and
+  `scalar::swift::feedback`, each with the `settle` at its end. They are
+  `SwiftSpec.onTimeout` and `SwiftSpec.onFeedback`. `live_timeout_spec`: a
+  timeout counts only while a packet is on its way and only at the deadline
+  of the sender. `feedback_spec` needs the scale table of the sender. It
+  gives the row of the trace, except for the two measured values in it, the
+  RTT and the fabric delay. The two are the ones of `on_feedback`.
+- **The retransmission timer (`Spec.lean`, `Sender.lean`, `Send.lean`).**
+  The timer of a sender runs exactly while something is on its way
+  (`onItsWay`: `snd_una < next_psn`). It starts with the first packet that
+  leaves, also with one that is sent again (`emit_spec`). An ACK of something
+  new starts it again if more is on its way, and stops it if not
+  (`on_feedback_refines`). After a timeout nothing is on its way, so it stands
+  until the next packet leaves (`on_timeout_refines`). Falcon (Sections 9 and
+  9.1.5) has one timer for each packet. Days has one for each sender, as TCP
+  does. The timeout of the oldest packet on its way can come later than in
+  Falcon, by at most the time between its departure and the last new ACK. It
+  never comes earlier.
+- **No sender is left behind (`Served.lean`).** A sender with data left and
+  nothing on its way gets no ACK and no timeout. `Alive` says that it waits
+  at the card or has a tick, or that its turn comes after the end of the run.
+  It also says that the timer runs exactly while something is on its way. The
+  first state has it (`Alive.start`, and `first_alive` for an accepted image),
+  and each step keeps it (`Alive.tick`, `Alive.frame`, `Alive.feedback`,
+  `Alive.timeout`). `Alive.wakes`: a sender with data left and a timeout
+  that is not 0 waits, or has a tick or a running timer, or its turn comes
+  after the end of the run. `Alive.feedback` and `Alive.timeout` have premises
+  about their step only. `first_alive` has one premise about the image: a
+  running timer is not set for 0 ns.
 - **A NACK that reports a loss cuts the window (`Loss.lean`).**
   `cut_for_loss_refines` links the code to `cutForLoss`, for the first
   timeout and for a `SwiftNack`. `nack_cuts_window` is the rule for one

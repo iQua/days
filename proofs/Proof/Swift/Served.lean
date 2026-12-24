@@ -128,7 +128,45 @@ theorem Alive.frame {t : SenderState} {e : Emission} {timer : Option Nat} (h : A
   cases step
   refine settled (by dsimp only; omega) h.on ?_ (fun _ stop => by cases stop)
   dsimp only [onItsWay, timerStarts] at old ⊢
-  by_cases off : s.rtoNs > 0 <;> by_cases way : s.sndUna < s.nextPsn <;> simp only [off, way, true_and, false_and, not_true, not_false_eq_true, ite_true, ite_false, iff_false, iff_true] at old ⊢ <;> omega
+  by_cases off : s.rtoNs > 0 <;> by_cases way : s.sndUna < s.nextPsn <;>
+    simp only [off, way, true_and, false_and, not_true, not_false_eq_true, ite_true, ite_false, iff_false, iff_true] at old ⊢ <;>
+    omega
+
+/-- An acknowledged byte stays acknowledged. -/
+theorem feedback_una {h : FeedbackHeader} {r : FeedbackStepResult} (run : applyFeedback c s nowNs h = .ok r) :
+    s.sndUna ≤ r.state.sndUna := by
+  unfold applyFeedback at run
+  iterate 5
+    split at run
+    · cases run
+  split at run
+  · cases run
+    exact Nat.le_refl _
+  dsimp only at run
+  generalize (if (!decide (h.acknowledgment > s.sndUna ∨ (h.kind != .ack) = true ∧ h.acknowledgment = s.sndUna)) = true
+    then s.nextPsn else if (h.kind != .ack) = true then max s.sndUna h.acknowledgment
+    else max s.nextPsn (max s.sndUna h.acknowledgment)) = next at run
+  have last : ∀ {x : Except Refusal (Option Nat × Option Nat × Nat)} {f : _ → Except Refusal FeedbackStepResult},
+      (∀ v r', f v = .ok r' → s.sndUna ≤ r'.state.sndUna) → (x >>= f) = .ok r → s.sndUna ≤ r.state.sndUna := by
+    intro x f each run
+    obtain ⟨v, _, run⟩ := bind_ok_iff.mp run
+    exact each v r run
+  have each : ∀ {done : Prop} [Decidable done] {t : FeedbackStepResult} {m : Except Refusal Nat} {f : Nat → FeedbackStepResult} {r'},
+      s.sndUna ≤ t.state.sndUna → (∀ v, s.sndUna ≤ (f v).state.sndUna) →
+      (if done then .ok t else m >>= fun v => .ok (f v)) = .ok r' → s.sndUna ≤ r'.state.sndUna := by
+    intro done _ t m f r' one two run
+    split at run
+    · cases run; exact one
+    · obtain ⟨v, _, run⟩ := bind_ok_iff.mp run
+      cases run; exact two v
+  split at run
+  · split at run
+    · split at run
+      · obtain ⟨_, no, _⟩ := bind_ok_iff.mp run
+        cases no
+      · exact last (fun v r' => each (Nat.le_max_left _ _) fun _ => Nat.le_max_left _ _) run
+    · exact last (fun v r' => each (Nat.le_max_left _ _) fun _ => Nat.le_max_left _ _) run
+  · exact last (fun v r' => each (Nat.le_max_left _ _) fun _ => Nat.le_max_left _ _) run
 
 /-- What a reply changes of the timer. -/
 private theorem feedback_timer {h' : FeedbackHeader} {r : FeedbackStepResult} (h : Alive c stopNs s)

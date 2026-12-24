@@ -2,7 +2,7 @@ crate = "days-executor"
 types = "Types"
 imports = [
   "Proof.Swift.Frame",
-  "Proof.Swift.Served",
+  "Proof.Swift.Reply",
   "Proof.Swift.State",
   "Proof.Swift.Witness",
 ]
@@ -55,6 +55,7 @@ results = [
   "SwiftProof.allowed_packets_refines",
   "SwiftProof.in_flight_packets_refines",
   "SwiftProof.window_open_refines",
+  "SwiftProof.on_its_way_refines",
   "SwiftProof.has_rtt_elapsed_refines",
   "SwiftProof.update_time_marker_refines",
   "SwiftProof.compute_ipg_refines",
@@ -70,6 +71,7 @@ results = [
   "SwiftSpec.need_send",
   "SwiftSpec.settle_served",
   "SwiftSpec.settle_past",
+  "SwiftSpec.feedback_una",
   "SwiftSpec.Alive.wakes",
   "SwiftSpec.Alive.start",
   "SwiftSpec.Alive.tick",
@@ -81,6 +83,9 @@ results = [
   "SwiftProof.emit_spec",
   "SwiftProof.tick_spec",
   "SwiftProof.frame_spec",
+  "SwiftProof.live_timeout_spec",
+  "SwiftProof.timeout_spec",
+  "SwiftProof.feedback_spec",
   "SwiftProof.validate_sender_config_sound",
   "SwiftProof.validate_sender_timers_sound",
   "SwiftProof.validate_sender_state_sound",
@@ -88,6 +93,7 @@ results = [
   "SwiftProof.validate_packet_sound",
   "SwiftProof.state_spec",
   "SwiftProof.first_stands",
+  "SwiftProof.first_alive",
   "SwiftProof.roce_event_log_v1_scope",
   "SwiftProof.roce_event_log_excludes_swift_cc",
   "SwiftProof.roce_event_log_excludes_resource_nack",
