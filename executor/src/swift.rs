@@ -850,6 +850,25 @@ pub fn compute_fabric_window(
     }
 }
 
+/// A loss cuts the fabric window by `max_cut`, at most once per RTT (Kumar et al., Algorithm 1,
+/// lines 22-24; Falcon §10.3.2).
+fn cut_for_loss(
+    sender: &SwiftGenerator,
+    window: SwiftFabricWindow,
+    now_ns: u64,
+) -> SwiftFabricWindow {
+    if !has_rtt_elapsed(window.fabric_marker_ns, now_ns, sender.smoothed_rtt_ns) {
+        return window;
+    }
+    let factor = (SWIFT_Q16 as u128) - (sender.max_cut_q16 as u128);
+    let raw = ((window.fcwnd_q16 as u128) * factor) / (SWIFT_Q16 as u128);
+    let w_max = sender.max_cwnd_packets * SWIFT_Q16;
+    SwiftFabricWindow {
+        fcwnd_q16: clamp_u128_to_u64(raw, sender.min_cwnd_q16, w_max),
+        fabric_marker_ns: now_ns,
+    }
+}
+
 /// NIC congestion window update on non-resource-exhaustion ACK/NACK (Falcon §§10.3.1, 10.3.6).
 pub fn compute_nic_window(
     sender: &SwiftGenerator,
@@ -1125,7 +1144,7 @@ fn apply_feedback_windows(
     now_ns: u64,
     num_acked: u64,
 ) -> Result<(), SwiftRefusal> {
-    let fab = compute_fabric_window(
+    let mut fab = compute_fabric_window(
         sender,
         table,
         sender.smoothed_delay_ns,
@@ -1133,6 +1152,9 @@ fn apply_feedback_windows(
         now_ns,
         num_acked,
     );
+    if matches!(kind, SwiftFeedbackKind::Nack) {
+        fab = cut_for_loss(sender, fab, now_ns);
+    }
     let nic = compute_nic_for_feedback(sender, kind, sample.rx_level, sample.rtt_ns, now_ns);
     let eff = if fab.fcwnd_q16 <= nic.ncwnd_q16 {
         fab.fcwnd_q16
@@ -1240,19 +1262,15 @@ pub fn on_timeout(
     } else {
         u32::MAX
     };
-    let guard_rtt = sender.smoothed_rtt_ns;
-    let w_min = sender.min_cwnd_q16;
-    let w_max = sender.max_cwnd_packets * SWIFT_Q16;
-    let mut fcwnd_next = sender.fcwnd_q16;
-    let mut fabric_marker_next = sender.fabric_marker_ns;
-    if retx_count == 1 && has_rtt_elapsed(sender.fabric_marker_ns, now_ns, guard_rtt) {
-        let factor = (SWIFT_Q16 as u128) - (sender.max_cut_q16 as u128);
-        let raw = ((sender.fcwnd_q16 as u128) * factor) / (SWIFT_Q16 as u128);
-        fcwnd_next = clamp_u128_to_u64(raw, w_min, w_max);
-        fabric_marker_next = now_ns;
+    let mut fab = SwiftFabricWindow {
+        fcwnd_q16: sender.fcwnd_q16,
+        fabric_marker_ns: sender.fabric_marker_ns,
+    };
+    if retx_count == 1 {
+        fab = cut_for_loss(sender, fab, now_ns);
     } else if retx_count >= SWIFT_RETRANSMIT_LIMIT {
-        fcwnd_next = w_min;
-        fabric_marker_next = now_ns;
+        fab.fcwnd_q16 = sender.min_cwnd_q16;
+        fab.fabric_marker_ns = now_ns;
     }
     let scaled_rtt = sender
         .smoothed_rtt_ns
@@ -1266,8 +1284,8 @@ pub fn on_timeout(
     let deadline_next = now_ns
         .checked_add(rto_next)
         .ok_or(SwiftRefusal::TimeOverflow)?;
-    let eff = if fcwnd_next <= sender.ncwnd_q16 {
-        fcwnd_next
+    let eff = if fab.fcwnd_q16 <= sender.ncwnd_q16 {
+        fab.fcwnd_q16
     } else {
         sender.ncwnd_q16
     };
@@ -1276,8 +1294,8 @@ pub fn on_timeout(
     sender.next_psn = sender.snd_una;
     sender.rto_ns = rto_next;
     sender.rto_deadline_ns = deadline_next;
-    sender.fcwnd_q16 = fcwnd_next;
-    sender.fabric_marker_ns = fabric_marker_next;
+    sender.fcwnd_q16 = fab.fcwnd_q16;
+    sender.fabric_marker_ns = fab.fabric_marker_ns;
     sender.inter_packet_gap_ns = ipg;
     sender.retransmit_count = retx_count;
     sender.in_retransmit = true;
