@@ -75,6 +75,6 @@ theorem checks : Checks compiled written where
   hosts := by look []
   switches := by look []
 
-theorem accepts : Accepted false true false compiled written := accepted_with noted_at image_paths sprayable
+theorem accepts : Accepted false true false compiled written := accepted_with noted_at image_paths sprayed
 
 end DispatchProof.Accept.SprayTcp.Whole
