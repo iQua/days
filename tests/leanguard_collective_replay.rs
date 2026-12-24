@@ -781,6 +781,7 @@ fn timing_nvlink_lanes_and_real_configs_certify() {
         ("configs/rail/rail_mini_roce.toml", Some(50_000)),
         ("tests/fixtures/aicb/gpt13b-simai.toml", Some(100_000)),
         ("configs/leanguard/tcp_reno.toml", Some(100_000)),
+        ("tests/fixtures/leanguard_tcp_timeout.toml", None),
     ] {
         accept(capture_path(config, cut).path());
     }

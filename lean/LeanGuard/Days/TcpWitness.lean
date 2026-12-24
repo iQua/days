@@ -193,7 +193,9 @@ private def feedback (src : Source) (f : Flow) (step : Step) (rows : List Row) :
   at_ (r.kind == .newAck && r.acknowledgment == some ack && r.ackedBytes == some (ack - s.ack) &&
     ack ≤ s.next && r.rttNs == some rtt) "wrong TCP cumulative ACK or RTT"
   let next := sample { next with ack } rtt
-  return (⟨next, sent, ← retire f.ledger ack⟩, rest, r.after.phase == .fastRecovery, true)
+  -- Below the recovery point every advancing ACK sends the segment at the new cumulative ACK again:
+  -- the partial ACK of RFC 6582 §3.2, and the same after a timeout.
+  return (⟨next, sent, ← retire f.ledger ack⟩, rest, ack < r.after.recoveryHigh, true)
 
 private def observe (t : Trace) (tcp : Table State) (label : Stamp) (id : Nat) (f : Flow) :
     Except String Unit := do
