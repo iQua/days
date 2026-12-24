@@ -208,7 +208,7 @@ theorem seeds_of (a : Accept.Accepted HPCC SPRAY SWIFT im last) (here : im.nodes
 
 /-- **The loader gives each worker what `Handed` lists.** `shares` are the shares of the LPs in the order of the image. `resident`, `pin` and `segments` read them for a node. `left` are the packets that
     go nowhere in the serial engine. -/
-theorem handed_of (a : Accept.Accepted HPCC SPRAY SWIFT im last) (O : Owned im) (arriving : im.spray.isSome = true → Arriving im) {left : Nat → Prop}
+theorem handed_of (a : Accept.Accepted HPCC SPRAY SWIFT im last) (arriving : im.spray.isSome = true → Arriving im) {left : Nat → Prop}
     (stays : ∀ d ∈ imported im, (left d.id.val ↔ Loose im d)) (names : ∀ q (j : Usize), (q, j) ∈ toks.entries → TokenAt im j.val q) (all : ∀ k q, TokenAt im k q → ∃ j : Usize, (q, j) ∈ toks.entries)
     {resident : Node → List Packet} {pin : Node → Nat → Prop} {segments : Node → Slice Packet}
     (given : ∀ n ∈ im.nodes.val, ∃ (k : Nat) (s : cpu.start.Share H M), im.nodes.val[k]? = some n ∧ Share P F im toks k s ∧ resident n = s.packets.entries.map (·.2) ∧
@@ -280,7 +280,7 @@ theorem handed_of (a : Accept.Accepted HPCC SPRAY SWIFT im last) (O : Owned im) 
               unfold validate.senders.tick at run
               unfold isTimer
               cases kind : d.kind <;> simp [kind, kindOf, Deferred, image.PacketKind.is_timer_token] at never run ⊢
-            obtain ⟨f, mf, flow, own⟩ := O e listed h d md id.symm
+            obtain ⟨f, mf, flow, own⟩ : ∃ f ∈ im.flows.val, f.id = d.flow ∧ e.target = ownerOf d f := a.timer_owner e listed h d md id.symm
             exact token here S md is mf flow (target.symm.trans own)
           · exact .inr (.inr (.inl ⟨e, listed, target, .inr (.inr ⟨h, stay⟩), id⟩))
       · exact .inl waits

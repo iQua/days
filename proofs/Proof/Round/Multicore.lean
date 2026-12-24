@@ -1,3 +1,4 @@
+import Proof.Accept.SwiftEnds
 import Proof.Round.Accepted
 import Proof.Round.Opens
 
@@ -42,9 +43,7 @@ theorem accepted_multicore (a : Accepted false SPRAY SWIFT im last') (packets : 
     -- the rounds
     (full : ∀ t ∈ d.cut, im.stop_time_ns.val < t) {delay : Option U64} {stop : U128} {w : Node → Seat}
     (least : delay.map (·.val) = (im.channels.val.map (·.min_delay_ns.val)).min?) (ends : stop.val = im.stop_time_ns.val + 1)
-    (rounds : Rounds c.marks SPRAY im.nodes.val pin delay stop (seated c.marks (canonicalizeEvents (im.initial_events.val.map (project c.marks))) y) w)
-    -- both ends of a flow of Swift have a state of Swift
-    (ended : SWIFT = true → HostArm.SwiftEnds im := by nofun) :
+    (rounds : Rounds c.marks SPRAY im.nodes.val pin delay stop (seated c.marks (canonicalizeEvents (im.initial_events.val.map (project c.marks))) y) w) :
     let r := (Start.first false SPRAY c d sides im x log).setting
     ∃ after, Point r last final final after [] ∧ Whole c.marks (Left r) pin (x, y) final after.pending [] w := by
   intro r
@@ -55,6 +54,6 @@ theorem accepted_multicore (a : Accepted false SPRAY SWIFT im last') (packets : 
     rw [init.1, show c.marks = _ from E.machine.marks]
     exact congrArg canonicalizeEvents (List.map_congr_left fun e mem => congrArg (EventProof.wire e) (start.bits mem)).symm
   rw [← same] at rounds
-  exact E.multicore rfl full pinned (least.trans least_delay.symm) ends rounds P W form ended
+  exact E.multicore rfl full pinned (least.trans least_delay.symm) ends rounds P W form fun _ => a.swift_ends
 
 end RoundProof

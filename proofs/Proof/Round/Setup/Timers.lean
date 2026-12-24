@@ -19,10 +19,6 @@ def ownerOf (p : Packet) (f : image.FlowDescriptor) : event.NodeId := match p.ki
   | .SwiftDrainTimer => f.target
   | _ => f.source
 
-/-- **A pending pacing timer fires at the LP that owns it** (`validate_events`, the case `PacingTimer`). -/
-def Owned (im : image.SimulationImage) : Prop :=
-  ∀ e ∈ im.initial_events.val, e.kind = .PacingTimer → ∀ q ∈ im.initial_packets.val, q.id = e.payload → ∃ f ∈ im.flows.val, f.id = q.flow ∧ e.target = ownerOf q f
-
 theorem timer_kind : isTimer p = true ↔ kindOf p.kind = .rocePacingTimer := by
   unfold isTimer
   cases p.kind <;> simp [kindOf]

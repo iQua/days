@@ -211,7 +211,7 @@ theorem into_sorted {T : Type} {sort : Live.Sorter T} {env : T}
     obtain ⟨v, heap, one⟩ := c.store.collect s.heap (by omega)
     obtain ⟨w, map, two⟩ := c.store.flush s.timers v (by rw [one.length_eq]; exact size)
     obtain ⟨out, run, done⟩ := finish w (two.trans (one.append_right _))
-    exact ⟨out, by simp [fel.ScalarFutureEvents.into_sorted_with, fel.FutureEvents.into_sorted_with,
+    exact ⟨out, by simp [fel.ScalarFutureEvents.into_sorted_with, fel.FutureEvents.into_sorted_with, fel.FutureEvents.into_events,
       heap, map, run], done⟩
   | Radix r =>
     simp only [raws, List.length_append] at size finish
