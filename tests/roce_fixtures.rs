@@ -565,6 +565,6 @@ fn hpcc_fixture_matches_its_frozen_anchor() {
     assert_eq!(
         scalar_anchor("roce/hpcc_incast64_dragonfly.toml"),
         // The PFC ingress bound accounts for this fixture's 60-byte ACKs.
-        (1_279_643, 0x98b2_7c76_1370_cd5e)
+        (1_274_403, 0x611a_820b_85e0_2f49)
     );
 }

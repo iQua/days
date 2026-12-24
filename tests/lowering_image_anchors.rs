@@ -70,8 +70,8 @@ fn the_moe_smoke_lowers_to_its_frozen_image() {
         &aicb::lower("smoke-simai.toml"),
         ImageFingerprint {
             flows: 426_112,
-            debug_bytes: 2_534_287_452,
-            debug_fnv1a64: 0x598b_0d35_986a_34dd,
+            debug_bytes: 2_499_049_052,
+            debug_fnv1a64: 0x4c7f_836c_3b2a_14e9,
         },
     );
 }
