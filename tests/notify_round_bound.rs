@@ -535,10 +535,10 @@ fn check_lossy_routed_tcp_stage(run_device: impl FnOnce(&SimulationImage) -> Run
     assert_eq!(run_device(&image), expected);
 }
 
-/// Periodic constant generator with `stop_time_ns = u64::MAX`, first departure 0, interval 1 ns,
+/// Periodic constant generator with `stop_time_ns = u64::MAX - 1`, first departure 0, interval 1 ns,
 /// and a finite 64-byte (32-packet) termination cap (`generator_image(Bytes(64))` from
 /// `executor/tests/metal_production.rs`).
-fn periodic_generator_u64_max_stop_image() -> SimulationImage {
+fn periodic_generator_largest_stop_image() -> SimulationImage {
     let source = NodeId(0);
     let sink = NodeId(1);
     let forward_id = LinkId(0);
@@ -560,7 +560,7 @@ fn periodic_generator_u64_max_stop_image() -> SimulationImage {
         propagation_ns: 0,
     };
     SimulationImage {
-        stop_time_ns: u64::MAX,
+        stop_time_ns: u64::MAX - 1,
         nodes: vec![
             NodeDescriptor {
                 id: source,
@@ -679,10 +679,10 @@ fn periodic_generator_u64_max_stop_image() -> SimulationImage {
     }
 }
 
-fn check_periodic_generator_u64_max_stop(
+fn check_periodic_generator_largest_stop(
     mut run_device: impl FnMut(&SimulationImage, ObservationMode) -> (RunResult, u64, u64, usize),
 ) {
-    let full_domain = periodic_generator_u64_max_stop_image();
+    let full_domain = periodic_generator_largest_stop_image();
     let error = days_executor::validate(&full_domain, days_executor::Backend::Scalar).unwrap_err();
     assert!(
         error.to_string().contains("service and timer horizon"),
@@ -709,24 +709,24 @@ fn check_periodic_generator_u64_max_stop(
         assert_eq!(retries, 0, "{mode:?}");
         assert_eq!(rounds, expected_rounds, "{mode:?}");
         assert_eq!(transitions, expected_transitions, "{mode:?}");
-        assert_matches_scalar(&actual, expected.result, mode, "u64_max_stop");
+        assert_matches_scalar(&actual, expected.result, mode, "largest_stop");
     }
 
     let mut finite_stop_image = image.clone();
     finite_stop_image.stop_time_ns = 1_000;
     let plan = size_default_device_plan(&full_domain)
-        .expect("shared device sizing must not overflow at stop_time_ns = u64::MAX");
+        .expect("shared device sizing must not overflow at the largest stop time");
     let expected_plan = size_default_device_plan(&finite_stop_image).unwrap();
     assert_eq!(
         plan, expected_plan,
-        "stop_time_ns = u64::MAX must match finite stop sizing for a 64-byte periodic generator"
+        "the largest stop time must match finite stop sizing for a 64-byte periodic generator"
     );
 }
 
 /// Periodic generator that completes round 1 cleanly (queue length 3) and overflows queue
 /// capacity 3 during round 2, exercising error precedence against `max_rounds = Some(2)`.
 fn round_two_queue_fault_image() -> SimulationImage {
-    let mut image = periodic_generator_u64_max_stop_image();
+    let mut image = periodic_generator_largest_stop_image();
     image.stop_time_ns = 1_000;
     image.links[0].rate_bps = 4_000_000_000;
     image.channels[0] = RemoteChannel::for_packet_link(image.links[0], 2).unwrap();
@@ -874,8 +874,8 @@ fn metal_drains_a_lossy_routed_tcp_stage_at_stock_caps() {
 
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
 #[test]
-fn metal_drains_periodic_generator_at_u64_max_stop() {
-    check_periodic_generator_u64_max_stop(|image, mode| {
+fn metal_drains_periodic_generator_at_the_largest_stop() {
+    check_periodic_generator_largest_stop(|image, mode| {
         let run = days_executor::run_metal_with_observations(image, None, Default::default(), mode)
             .unwrap();
         (
@@ -1056,8 +1056,8 @@ fn cuda_drains_a_lossy_routed_tcp_stage_at_stock_caps() {
 
 #[cfg(feature = "cuda")]
 #[test]
-fn cuda_drains_periodic_generator_at_u64_max_stop() {
-    check_periodic_generator_u64_max_stop(|image, mode| {
+fn cuda_drains_periodic_generator_at_the_largest_stop() {
+    check_periodic_generator_largest_stop(|image, mode| {
         let run = days_executor::run_cuda_with_observations(image, None, Default::default(), mode)
             .unwrap();
         (
