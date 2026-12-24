@@ -43,19 +43,19 @@ theorem picked_key {sp : Sprayer} (inv : ∀ r, sp = some r → StoreProof.Store
   | Large s => rw [store] at at' inv; exact StoreProof.slabMap_key choiceOf inv at'
 
 /-- What the choices leave. -/
-theorem Chosen.view {cs : List scalar.SprayPacketEntry} {l l' : State} (C : Chosen cs l l') (once : (cs.map (·.payload.val)).Nodup) (on : cs ≠ [] → l.spray.isSome) :
-    l' = { l with spray := l'.spray } ∧ l'.spray.isSome = l.spray.isSome ∧
-      ((∀ r, l.spray = some r → StoreProof.StoreInv choiceOf r.packets) → ∀ r, l'.spray = some r → StoreProof.StoreInv choiceOf r.packets) ∧
+theorem Chosen.view {cs : List scalar.SprayPacketEntry} {l l' : State} (C : Chosen cs l l') (once : (cs.map (·.payload.val)).Nodup) (on : cs ≠ [] → l.spray.isSome)
+    (listed : Listed l) : l' = { l with spray := l'.spray } ∧ l'.spray.isSome = l.spray.isSome ∧ Listed l' ∧
       (∀ f, flowed l'.spray f = flowed l.spray f) ∧ (∀ c ∈ cs, picked l'.spray c.payload.val = some c) ∧
       ∀ q, q ∉ cs.map (·.payload.val) → picked l'.spray q = picked l.spray q := by
   induction C with
-  | nil l => exact ⟨rfl, rfl, id, fun _ => rfl, nofun, fun _ _ => rfl⟩
+  | nil l => exact ⟨rfl, rfl, listed, fun _ => rfl, nofun, fun _ _ => rfl⟩
   | @cons c cs l l₁ l' one more ih =>
-    obtain ⟨sp, rfl, some', inv, flows, now⟩ := one
+    obtain ⟨sp, rfl, some', flows, does⟩ := one
+    obtain ⟨inv, now⟩ := does listed
     rw [List.map_cons, List.nodup_cons] at once
     have on' := on (List.cons_ne_nil _ _)
-    obtain ⟨frame, some₂, inv₂, flows₂, new, old⟩ := ih once.2 fun _ => some'.trans on'
-    refine ⟨by rw [frame], some₂.trans some', fun _ => inv₂ inv, fun f => (flows₂ f).trans (flows f), fun d mem => ?_, fun q out => ?_⟩
+    obtain ⟨frame, some₂, inv₂, flows₂, new, old⟩ := ih once.2 (fun _ => some'.trans on') inv
+    refine ⟨by rw [frame], some₂.trans some', inv₂, fun f => (flows₂ f).trans (flows f), fun d mem => ?_, fun q out => ?_⟩
     · rcases List.mem_cons.mp mem with rfl | mem
       · rw [old _ once.1]; exact (now _).trans (ite_eq_left ⟨rfl, on'⟩)
       · exact new d mem
@@ -63,23 +63,23 @@ theorem Chosen.view {cs : List scalar.SprayPacketEntry} {l l' : State} (C : Chos
       rw [old q out.2]; exact (now q).trans (ite_eq_right fun h => out.1 h.1)
 
 /-- What the packets and events leave, if the worker has none of the packets. -/
-theorem Enters.view {x y : Seat} (E : Enters m fs x y) (once : (fs.map (·.packet.id.val)).Nodup) (new : ∀ f ∈ fs, packets x.state f.packet.id.val = none) :
-    y.state = { x.state with packets := y.state.packets } ∧
-      (StoreProof.StoreInv StoreProof.payloadOf x.state.packets → StoreProof.StoreInv StoreProof.payloadOf y.state.packets) ∧
+theorem Enters.view {x y : Seat} (E : Enters m fs x y) (once : (fs.map (·.packet.id.val)).Nodup) (new : ∀ f ∈ fs, packets x.state f.packet.id.val = none)
+    (stored : Stored x.state) : y.state = { x.state with packets := y.state.packets } ∧ Stored y.state ∧
       (∀ f ∈ fs, packets y.state f.packet.id.val = some ⟨f.packet, none, ⟨0, false⟩⟩) ∧
       (∀ q, q ∉ fs.map (·.packet.id.val) → packets y.state q = packets x.state q) ∧
       (∀ e, e ∈ y.events ↔ e ∈ fs.map (Mail.shown m) ∨ e ∈ x.events) ∧
       (CanonicalPending x.events → ((fs.map (Mail.shown m)).map Event.key).Nodup → (∀ e ∈ fs.map (Mail.shown m), ∀ e' ∈ x.events, e.key ≠ e'.key) → CanonicalPending y.events) := by
   induction E with
-  | nil x => exact ⟨rfl, id, nofun, fun _ _ => rfl, fun e => by simp, fun h _ _ => h⟩
+  | nil x => exact ⟨rfl, stored, nofun, fun _ _ => rfl, fun e => by simp, fun h _ _ => h⟩
   | @cons f fs x l y one more ih =>
-    obtain ⟨ps, rfl, inv, now⟩ := one
+    obtain ⟨ps, rfl, does⟩ := one
+    obtain ⟨inv, now⟩ := does stored
     have now : ∀ q, packets { x.state with packets := ps } q = _ := now
     rw [List.map_cons, List.nodup_cons] at once
-    obtain ⟨frame, inv₂, new₂, old, events, order⟩ := ih once.2 fun h mem => (now _).trans (by
+    obtain ⟨frame, inv₂, new₂, old, events, order⟩ := ih once.2 (fun h mem => (now _).trans (by
       rw [ite_eq_right]; · exact new h (List.mem_cons_of_mem _ mem)
-      exact fun eq => once.1 (List.mem_map.mpr ⟨h, mem, eq.1⟩))
-    refine ⟨by rw [frame], fun _ => inv₂ inv, fun h mem => ?_, fun q out => ?_, fun e => ?_, fun canon keys apart => ?_⟩
+      exact fun eq => once.1 (List.mem_map.mpr ⟨h, mem, eq.1⟩))) inv
+    refine ⟨by rw [frame], inv₂, fun h mem => ?_, fun q out => ?_, fun e => ?_, fun canon keys apart => ?_⟩
     · rcases List.mem_cons.mp mem with rfl | mem
       · rw [old _ once.1]; exact (now _).trans (ite_eq_left ⟨rfl, new h List.mem_cons_self⟩)
       · exact new₂ h mem
@@ -133,13 +133,13 @@ theorem Whole.merge {y : Seat} (W : Whole m left pin o g es (fs ++ rest) x) (S :
         | none => rw [List.filterMap_cons_none h]; exact ih.cons _
         | some c => rw [List.filterMap_cons_some h, List.map_cons, List.map_cons, (choice f List.mem_cons_self c h).1]; exact ih.cons_cons _
     exact sub.nodup single
-  obtain ⟨frame, some', inv, flows, new, old⟩ := chosen.view singles fun some' => by
+  obtain ⟨frame, some', inv, flows, new, old⟩ := chosen.view singles (fun some' => by
     obtain ⟨c, mem⟩ := List.exists_mem_of_ne_nil _ some'
     obtain ⟨f, mem, eq⟩ := (listed c).mp mem
-    rw [P.sprays.both]; exact (choice f mem c eq).2
+    rw [P.sprays.both]; exact (choice f mem c eq).2) P.sprays.lstore
   have packs : packets l = packets (x n).state := by rw [frame]
-  obtain ⟨frame₂, inv₂, enter, stay, events, order⟩ := enters.view (names ▸ single) fun f mem => by
-    change packets l _ = none; rw [packs, named f mem]; exact lacks f mem
+  obtain ⟨frame₂, inv₂, enter, stay, events, order⟩ := enters.view (names ▸ single) (fun f mem => by
+    change packets l _ = none; rw [packs, named f mem]; exact lacks f mem) (by unfold Stored; rw [frame]; exact P.lstore)
   rw [names] at stay
   change ∀ q, _ → packets y.state q = packets l q at stay
   rw [packs] at stay
@@ -166,8 +166,8 @@ theorem Whole.merge {y : Seat} (W : Whole m left pin o g es (fs ++ rest) x) (S :
     · subst eq; rw [Function.update_self]
       rw [full]
       refine { P with
-        sprays := ⟨some'.trans P.sprays.both, P.sprays.store, inv P.sprays.lstore, P.sprays.lack, fun q => ?_, fun f h => (flows f).trans (P.sprays.flows f h)⟩
-        lstore := inv₂ (by change StoreProof.StoreInv _ l.packets; rw [frame]; exact P.lstore)
+        sprays := ⟨some'.trans P.sprays.both, P.sprays.store, inv, P.sprays.lack, fun q => ?_, fun f h => (flows f).trans (P.sprays.flows f h)⟩
+        lstore := inv₂
         held := fun q => ⟨fun z h => ?_, fun w => ?_⟩
         rests := fun q mem => (P.rests q mem).imp fun z h => ⟨keep q z h.1, h.2⟩ }
       · change picked l.spray q = if packets y.state q = none then none else _

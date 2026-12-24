@@ -6,7 +6,10 @@ import Proof.Horizon.Index
 
 Two statements about the code of one worker, without proofs. Neither speaks of the serial engine or of another worker. `RunRound`: a call of
 `run_round` handles the events of each LP before the horizon (`Turns`) and sends the messages. `MergeBatch`: a call of `merge_batch` merges
-messages (`Merge`). With them, `Whole.round` and `Whole.merge` are theorems about the shipped code. For runs without HPCC. -/
+messages (`Merge`). With them, `Whole.round` and `Whole.merge` are theorems about the shipped code. For runs without HPCC.
+
+The two statements say what the code does, and no more. Equal keys, a table that is not in order or a foreign event do not occur, but the code of
+one worker does not show this: `Whole` does. -/
 
 namespace RoundProof
 
@@ -17,9 +20,15 @@ variable {H M A T : Type} (c : Containers H M A) (p : cpu.StaticPlacement)
 
 /-! ## What a worker has -/
 
-/-- The event list of an LP holds the events `es`. `Rep` of the serial engine does not fit: it bounds this list by 512 events. -/
+/-- The event list of an LP holds the events `es`, in the order of their keys. Only two timeouts never have the same key: an insert refuses
+    this. `Rep` of the serial engine does not fit: it bounds this list by 512 events. -/
 def Lists (s : fel.FutureEvents H M) (es : List Event) : Prop :=
-  FelProof.Shape (c.store.small c.marks s) ∧ CanonicalPending es ∧ (c.store.small c.marks s).contents.Perm es
+  FelProof.Shape (c.store.small c.marks s) ∧ FelProof.Ordered es ∧ (c.store.small c.marks s).contents.Perm es ∧
+    ((es.filter fun e => e.kind = .retransmissionTimeout).map Event.key).Nodup
+
+/-- **An assumption about the binary heap of the standard library**: a push that returns has pushed. The contract of the heap (`Store.push`) says
+    this for a heap with room. A push without room does not return. -/
+def Pushes : Prop := ∀ h a h', c.store.heap.push h a = ok h' → Pushed a (c.store.hs h) (c.store.hs h')
 
 /-- The path choices and the telemetry of a batch. -/
 def sprayed (b : cpu.rounds.Batch) : List (event.NodeId × spray.SprayPacketChoice) := b.side.elim [] (·.spray.val)
@@ -47,7 +56,7 @@ def Carries (b : cpu.rounds.Batch) (fs : List Mail) : Prop :=
 structure Links (L : cpu.rounds.WorkerLinks T) (out : T → List (Usize × cpu.rounds.Batch)) (said : T → List cpu.rounds.RoundReply) : Prop where
   now : ∀ {t n t'}, L.now t = ok (n, t') → out t' = out t ∧ said t' = said t
   started : ∀ {t e t'}, L.started t e = ok t' → out t' = out t ∧ said t' = said t
-  ran : ∀ {t n e k s r t'}, L.ran t n e k s = ok (r, t') → r = .Ok () ∧ out t' = out t ∧ said t' = said t
+  ran : ∀ {t n e k s r t'}, L.ran t n e k s = ok (r, t') → out t' = out t ∧ said t' = said t
   send : ∀ {t o b t'}, L.send t o b = ok (true, t') → out t' = out t ++ [(o, b)] ∧ said t' = said t
   reply : ∀ {t r t'}, L.reply t r = ok (true, t') → out t' = out t ∧ said t' = said t ++ [r]
   /-- An emptied batch keeps only its memory. -/
@@ -85,15 +94,14 @@ structure Told (w : cpu.rounds.Worker H M) (horizon : U64) (fs : Node → List M
 def Stays (w w' : cpu.rounds.Worker H M) : Prop :=
   w'.worker = w.worker ∧ w'.lps.val.map (·.node) = w.lps.val.map (·.node) ∧ w'.outgoing.batches.val.length = w.outgoing.batches.val.length ∧ w'.early = w.early
 
-/-- **A round of a worker.** `S` is the flag for spraying. The third premise is that the event lists fit into the memory. -/
+/-- **A round of a worker.** `S` is the flag for spraying. -/
 def RunRound (S : Bool) : Prop :=
   ∀ (L : cpu.rounds.WorkerLinks T) (out : T → List (Usize × cpu.rounds.Batch)) (said : T → List cpu.rounds.RoundReply)
     {w w' : cpu.rounds.Worker H M} {x : Node → Seat} {pin : Node → Nat → Prop} {horizon : U64} {t t' : T},
-    Links L out said → Holds c p w x pin →
-    (∀ lp ∈ w.lps.val, ∀ y fs, Reaches c.marks S horizon.val (pin lp.node) lp.node (x lp.node) fs y → y.events.length < Usize.max) →
+    Pushes c → Links L out said → Holds c p w x pin →
     cpu.rounds.run_round false S c.store.heap c.store.map c.search.ops L w horizon p t = ok (.Ok (), w', t') →
     ∃ (z : Node → Seat) (fs : Node → List Mail) (bs : List (Usize × cpu.rounds.Batch)) (r : cpu.rounds.RoundReply),
-      (∀ lp ∈ w.lps.val, Turns c.marks S horizon.val (pin lp.node) lp.node (x lp.node) (fs lp.node) (z lp.node)) ∧
+      (∀ lp ∈ w.lps.val, Turns c.marks S (flag S (x lp.node).state) horizon.val (pin lp.node) lp.node (x lp.node) (fs lp.node) (z lp.node)) ∧
       Holds c p w' z pin ∧ out t' = out t ++ bs ∧ said t' = said t ++ [r] ∧ Told p w horizon fs z bs r ∧
       Stays w w' ∧ w'.past_ns = some horizon ∧ w'.round.val = w.round.val + 1 ∧ w'.merged = 0#u64 ∧ w'.command = none
 
@@ -101,8 +109,7 @@ def RunRound (S : Bool) : Prop :=
 def MergeBatch (S : Bool) : Prop :=
   ∀ (L : cpu.rounds.WorkerLinks T) (out : T → List (Usize × cpu.rounds.Batch)) (said : T → List cpu.rounds.RoundReply)
     {w w' : cpu.rounds.Worker H M} {x : Node → Seat} {pin : Node → Nat → Prop} {b : cpu.rounds.Batch} {fs : List Mail} {past : U64} {t t' : T},
-    Links L out said → Holds c p w x pin → Carries b fs → (S = false → sprayed b = []) →
-    (∀ lp ∈ w.lps.val, (x lp.node).events.length + fs.length < Usize.max) →
+    Pushes c → Links L out said → Holds c p w x pin → Carries b fs → (S = false → sprayed b = []) →
     cpu.rounds.merge_batch false S c.store.heap c.store.map c.search.ops L w b past p t = ok (.Ok (), w', t') →
     ∃ z : Node → Seat, (∀ lp ∈ w.lps.val, Merge c.marks (fs.filter fun f => f.event.target = lp.node.id) (x lp.node) (z lp.node)) ∧
       Holds c p w' z pin ∧ out t' = out t ∧ said t' = said t ∧ (∀ f ∈ fs, ∃ lp ∈ w.lps.val, lp.node.id = f.event.target) ∧
