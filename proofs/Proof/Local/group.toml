@@ -59,6 +59,7 @@ results = [
   "LocalCase.pacing_case",
   "LocalCase.timeout_case",
   "LocalCase.service_case",
+  "LocalCase.frame_case",
   "LocalCase.source_case",
   "LocalCase.plain_case",
   "LocalCase.Spray.begin_case",

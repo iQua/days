@@ -43,7 +43,7 @@ scoped notation "L₂" => l₂ scalar.ObservationMode.Full
 scoped notation "L₃" => l₃ scalar.ObservationMode.Full
 scoped notation "arrival" => scalar.switch.TransitionState.switch_remote_arrival false false
 scoped notation "departure" => scalar.switch.TransitionState.switch_tx_complete false
-scoped notation "completion" => scalar.host.TransitionState.host_tx_complete false false
+scoped notation "completion" => scalar.host.TransitionState.host_tx_complete false
 
 theorem arrival_local : ∃ l' c, arrival L₃ n₃ arrives (vec []) = ok (.Ok (), l', c) := by
   exact ⟨_, _, by runs []⟩
