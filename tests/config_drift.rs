@@ -117,11 +117,6 @@ const SKIPPED_GENERATORS: &[SkippedGenerator] = &[
         reason: "external GeDES simulator output (frozen input to gen_gedes_native.py)",
         files: &["configs/benchmarks/evaluation/gedes_k32_seed41_flows.csv"],
     },
-    SkippedGenerator {
-        generator: "tests/tcp_wide_fixtures.rs::tcp_reno_q200_protocol_golden_vectors_match",
-        reason: "frozen historical full-observation simulation golden CSV (ignored Rust test, not a generator script)",
-        files: &["configs/benchmarks/evaluation/tcp_reno_wide_k32_q200_protocol_golden.csv"],
-    },
 ];
 
 fn repo_root() -> PathBuf {
