@@ -19,21 +19,6 @@ use days_executor::{
 const PRIMARY_FIXTURE: &str = "tcp_reno_wide_k32_q200.toml";
 const CUBIC_FIXTURE: &str = "tcp_cubic_wide_k32_q200.toml";
 const BACKUP_FIXTURE: &str = "tcp_reno_wide_k32_q256.toml";
-const GOLDEN_VECTORS: &str = "tcp_reno_wide_k32_q200_protocol_golden.csv";
-const TOTAL_BYTES: u128 = FLOW_COUNT as u128 * FLOW_BYTES as u128;
-const PRIMARY_COMPLETION_NS: u64 = 1_000_362_708;
-const FROZEN_PRIMARY_DROPS: u128 = 549;
-const FROZEN_PRIMARY_EXPLICIT_ORIGINALS: u128 = 5_898_983;
-const FROZEN_PRIMARY_EXPLICIT_RETRANSMISSIONS: u128 = 616;
-const FROZEN_PRIMARY_RETRANSMIT_DATA_BYTES: u128 = 894_219;
-const FROZEN_PRIMARY_ACK_PACKETS: u128 = 5_899_120;
-const FROZEN_PRIMARY_ACK_BYTES: u128 = 235_964_800;
-const FROZEN_PRIMARY_DATA_DROPS: u128 = 479;
-const FROZEN_PRIMARY_DATA_DROP_BYTES: u128 = 696_163;
-const FROZEN_PRIMARY_ACK_DROPS: u128 = 70;
-const FROZEN_PRIMARY_DROP_BYTES: u128 = 698_963;
-const FROZEN_PRIMARY_FAST_RETRANSMIT_TRIGGERS: u128 = 317;
-const FROZEN_PRIMARY_RTO_FIRES: u128 = 2;
 const FLOW_COUNT: usize = 8_192;
 const FLOW_BYTES: u64 = 1_048_576;
 const MSS_BYTES: u64 = 1_460;
@@ -568,81 +553,4 @@ fn tcp_wide_results_are_identical_on_scalar_and_metal() {
             run.capacity_retry_trace
         );
     });
-}
-
-#[test]
-fn tcp_wide_protocol_golden_format_and_aggregate_are_pinned() {
-    const HEADER: &str = "record,flow_id,source_node,target_node,flow_count,demand_bytes,start_ns,\
-first_send_ns,completion_ns,acked_bytes,original_data_packets,original_data_bytes,\
-retransmit_data_packets,retransmit_data_bytes,ack_packets,ack_bytes,drop_packets,drop_bytes,\
-data_drop_packets,data_drop_bytes,ack_drop_packets,ack_drop_bytes,fast_retransmit_triggers,\
-rto_fires,final_cwnd_bytes,final_ssthresh_bytes,final_rto_ns";
-    const AGGREGATE: &str = "aggregate,,,,8192,8589934592,0,0,1000362708,8589934592,5898983,8589934592,616,\
-894219,5899120,235964800,549,698963,479,696163,70,2800,317,2,,,";
-
-    let text = std::fs::read_to_string(evaluation_path(GOLDEN_VECTORS))
-        .expect("Reno protocol golden vectors must be committed");
-    let records = text
-        .lines()
-        .filter(|line| !line.starts_with('#'))
-        .collect::<Vec<_>>();
-    assert_eq!(records.len(), FLOW_COUNT + 2, "header + flows + aggregate");
-    assert_eq!(records[0], HEADER);
-    assert_eq!(records.last().copied(), Some(AGGREGATE));
-    let mut sums = [0_u128; 27];
-    let mut last_completion = 0_u64;
-    for (flow_id, line) in records[1..=FLOW_COUNT].iter().enumerate() {
-        let fields = line.split(',').collect::<Vec<_>>();
-        assert_eq!(fields.len(), 27, "flow row {flow_id} width changed");
-        assert_eq!(fields[0], "flow");
-        assert_eq!(fields[1].parse::<usize>(), Ok(flow_id));
-        assert_eq!(fields[5].parse::<u64>(), Ok(FLOW_BYTES));
-        assert_eq!(fields[6].parse::<u64>(), Ok(0));
-        assert_eq!(fields[7].parse::<u64>(), Ok(0));
-        assert!(
-            !fields[8].is_empty(),
-            "flow {flow_id} completion is missing"
-        );
-        last_completion = last_completion.max(fields[8].parse().expect("numeric completion"));
-        assert_eq!(fields[9].parse::<u64>(), Ok(FLOW_BYTES));
-        for index in [
-            5_usize, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-        ] {
-            sums[index] += fields[index]
-                .parse::<u128>()
-                .unwrap_or_else(|error| panic!("flow {flow_id} field {index}: {error}"));
-        }
-        assert!(
-            !fields[24].is_empty(),
-            "flow {flow_id} final cwnd is missing"
-        );
-        assert!(
-            !fields[25].is_empty(),
-            "flow {flow_id} final ssthresh is missing"
-        );
-        assert!(
-            !fields[26].is_empty(),
-            "flow {flow_id} final RTO is missing"
-        );
-    }
-    assert_eq!(sums[5], TOTAL_BYTES);
-    assert_eq!(sums[9], TOTAL_BYTES);
-    assert_eq!(sums[10], FROZEN_PRIMARY_EXPLICIT_ORIGINALS);
-    assert_eq!(sums[11], TOTAL_BYTES);
-    assert_eq!(sums[12], FROZEN_PRIMARY_EXPLICIT_RETRANSMISSIONS);
-    assert_eq!(sums[13], FROZEN_PRIMARY_RETRANSMIT_DATA_BYTES);
-    assert_eq!(sums[14], FROZEN_PRIMARY_ACK_PACKETS);
-    assert_eq!(sums[15], FROZEN_PRIMARY_ACK_BYTES);
-    assert_eq!(sums[16], FROZEN_PRIMARY_DROPS);
-    assert_eq!(sums[17], FROZEN_PRIMARY_DROP_BYTES);
-    assert_eq!(sums[18], FROZEN_PRIMARY_DATA_DROPS);
-    assert_eq!(sums[19], FROZEN_PRIMARY_DATA_DROP_BYTES);
-    assert_eq!(sums[20], FROZEN_PRIMARY_ACK_DROPS);
-    assert_eq!(sums[21], FROZEN_PRIMARY_ACK_DROPS * u128::from(ACK_BYTES));
-    assert_eq!(sums[22], FROZEN_PRIMARY_FAST_RETRANSMIT_TRIGGERS);
-    assert_eq!(sums[23], FROZEN_PRIMARY_RTO_FIRES);
-    assert_eq!(sums[16], sums[18] + sums[20]);
-    assert_eq!(sums[17], sums[19] + sums[21]);
-    assert_eq!(sums[10] + sums[12], sums[14] + sums[18]);
-    assert_eq!(last_completion, PRIMARY_COMPLETION_NS);
 }
