@@ -3,10 +3,9 @@
 //! For `CpuRoundRecords::PerRound`, fold the retained records in round order and
 //! compare every field, including sampled timings. A separate `Totals` run must
 //! match the simulation result and deterministic totals. Scheduling can affect
-//! timings, early merges and, with dynamic chunks, message counts.
+//! timings and early merges.
 //!
-//! Exercise static ownership (1, 2 and 4 workers), static straggler classification
-//! and dynamic fixed-size chunks in summary and full observation modes.
+//! Exercise 1, 2 and 4 workers in summary and full observation modes.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,8 +13,8 @@ use std::path::{Path, PathBuf};
 use days::scenario::compile_config_with_route_workers;
 use days::topos::route::RouteWorkers;
 use days_executor::{
-    ChunkGranularity, CpuConfig, CpuRoundMetrics, CpuRoundRecords, CpuRunTotals, ObservationMode,
-    SimulationImage, run_cpu_with_observations,
+    CpuConfig, CpuRoundMetrics, CpuRoundRecords, CpuRunTotals, ObservationMode, SimulationImage,
+    run_cpu_with_observations,
 };
 
 const OPEN_LOOP_20MS_FIXTURE: &str =
@@ -57,14 +56,6 @@ fn old_cli_fold(rounds: &[CpuRoundMetrics]) -> CpuRunTotals {
             &mut rounds.iter().map(|r| r.worker_parallel_efficiency),
         ),
         worker_utilization_sum: mean_sum(&mut rounds.iter().map(|r| r.worker_utilization)),
-        straggler_lps: rounds
-            .iter()
-            .map(|r| r.partition.stragglers.len() as u128)
-            .sum(),
-        bulk_chunks: rounds
-            .iter()
-            .map(|r| r.partition.bulk_chunks.len() as u128)
-            .sum(),
         owner_batch_messages: rounds
             .iter()
             .map(|r| u128::from(r.owner_batch_messages))
@@ -76,22 +67,6 @@ fn old_cli_fold(rounds: &[CpuRoundMetrics]) -> CpuRunTotals {
         worker_completion_messages: rounds
             .iter()
             .map(|r| u128::from(r.worker_completion_messages))
-            .sum(),
-        chunk_request_messages: rounds
-            .iter()
-            .map(|r| u128::from(r.chunk_request_messages))
-            .sum(),
-        classification_presence_messages: rounds
-            .iter()
-            .map(|r| u128::from(r.classification_presence_messages))
-            .sum(),
-        classification_work_messages: rounds
-            .iter()
-            .map(|r| u128::from(r.classification_work_messages))
-            .sum(),
-        classification_return_messages: rounds
-            .iter()
-            .map(|r| u128::from(r.classification_return_messages))
             .sum(),
         owner_delivery_messages: rounds
             .iter()
@@ -154,19 +129,7 @@ fn old_cli_fold(rounds: &[CpuRoundMetrics]) -> CpuRunTotals {
 }
 
 /// Clear timings and early merge counts before comparing separate runs.
-/// With dynamic scheduling, the next available worker takes a chunk. Worker
-/// assignment affects source-to-owner batches, so clear message counts too.
-fn deterministic(totals: CpuRunTotals, dynamic: bool) -> CpuRunTotals {
-    let totals = if dynamic {
-        CpuRunTotals {
-            owner_batch_messages: 0,
-            owner_delivery_messages: 0,
-            pool_messages: 0,
-            ..totals
-        }
-    } else {
-        totals
-    };
+fn deterministic(totals: CpuRunTotals) -> CpuRunTotals {
     CpuRunTotals {
         lp_time_parallel_efficiency_sum: 0.0,
         worker_parallel_efficiency_sum: 0.0,
@@ -215,24 +178,11 @@ fn lower(path: &Path) -> SimulationImage {
     compile_config_with_route_workers(path, RouteWorkers::serial()).expect("the scenario lowers")
 }
 
-fn configurations() -> Vec<CpuConfig> {
-    let base = CpuConfig::default();
-    let mut configs = [1, 2, 4]
-        .into_iter()
-        .map(|workers| CpuConfig { workers, ..base })
-        .collect::<Vec<_>>();
-    configs.push(CpuConfig {
-        workers: 3,
-        straggler_threshold_events: Some(2),
-        dedicated_straggler_workers: 1,
-        ..base
-    });
-    configs.push(CpuConfig {
-        workers: 2,
-        granularity: ChunkGranularity::Fixed(3),
-        ..base
-    });
-    configs
+fn configurations() -> [CpuConfig; 3] {
+    [1, 2, 4].map(|workers| CpuConfig {
+        workers,
+        ..CpuConfig::default()
+    })
 }
 
 fn check(image: &SimulationImage, horizon_ns: Option<u64>, label: &str) {
@@ -268,10 +218,9 @@ fn check(image: &SimulationImage, horizon_ns: Option<u64>, label: &str) {
             )
             .expect("the Totals run succeeds");
             assert_eq!(totals.result, per_round.result, "{label} {config:?}");
-            let dynamic = matches!(config.granularity, ChunkGranularity::Fixed(_));
             assert_eq!(
-                bits(&deterministic(totals.totals, dynamic)),
-                bits(&deterministic(per_round.totals, dynamic)),
+                bits(&deterministic(totals.totals)),
+                bits(&deterministic(per_round.totals)),
                 "{label} {config:?} {observation:?}: Totals tallies against PerRound lists"
             );
             if observation == ObservationMode::Full || per_round.totals.rounds > 64 {

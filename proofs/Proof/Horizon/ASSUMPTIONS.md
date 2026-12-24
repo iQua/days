@@ -26,9 +26,9 @@ with the engine (`Time`, [roots.d/MC1](../Time/roots.d/MC1)). The [threat model]
 - **The use of the index.** That a worker calls `update` for each process whose least pending time changes, with that time, and that the slots of
   `entries` are its processes. The features `viz` and `planner-test-hooks` read `heap.first()` without `peek_min`; `Valid.least` says that this
   is the least entry.
-- **The arguments of the rule.** `run_classified_static_cpu_with_observations` and `run_owned_static_cpu_with_observations` compute L and G,
-  each in one statement that is read and not extracted. `least` and `ends` in `accepted_coordinated` say what they compute.
-- **The other coordinators.** `run_coordinator`, `cpu/partitioned.rs` and `safe_horizon.rs` have the same rule in their own text. Nothing here is about them.
+- **The arguments of the rule.** `run_owned_static_cpu_with_observations` computes L and G in one
+  statement that is read and not extracted. `least` and `ends` in `accepted_coordinated` say what they compute.
+- **The other coordinators.** `cpu/partitioned.rs` and `safe_horizon.rs` have the same rule in their own text. Nothing here is about them.
 - **The horizon of the caller.** `accepted_coordinated` needs a run that goes to the stop of its image (`full`), as `accepted_rounds_exist` does.
 - **The counters.** Nothing is said about `heap_pops` and `physical_lp_probes`. They are metrics.
 - **Memory.** That the allocations of `new` and `update` succeed.

@@ -783,15 +783,3 @@ fn collect_slice(
         pending_events: gathered.pending_events,
     })
 }
-
-/// Checks a CPU kind's configuration for a partitioned run: the static unclassified pool.
-pub(crate) fn validate_partition_config(config: CpuConfig) -> Result<(), ExecutionError> {
-    validate_config(config)?;
-    if config.granularity != ChunkGranularity::Static || config.straggler_threshold_events.is_some()
-    {
-        return Err(ExecutionError::InvalidPartition(
-            "a CPU partition runs the static, unclassified pool",
-        ));
-    }
-    Ok(())
-}
