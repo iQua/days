@@ -9,14 +9,15 @@ A RoCE sender builds a packet only when the network card of its host is free and
 turn. Until then the sender waits at the card. This file defines who waits and who is next.
 
 **Places.** Each sender of a host has a place, its position in the list of senders of the host. The
-queue of the host, which holds the TCP packets and the packets of plain sources, takes part like one
-more sender. Its place is after all others, and its class is that of its first packet that may leave.
-ACKs, NACKs and CNPs are not part of the round: the card sends them first.
+host also has a queue of finished packets. ACKs, NACKs and CNPs stand first in it, and the card sends
+them before all others. If the queue starts with a TCP packet or a packet of a plain source, it takes
+part like one more sender, whose place is after all others.
 
 **Source.** `RdmaEgressQueue::GetNextQindex` in the simulator of the HPCC authors
 (`alibaba-edu/High-Precision-Congestion-Control` at `9f4be2a9`,
-`simulation/src/point-to-point/model/qbb-net-device.cc`). It takes the first queue pair after the one
-served last (`m_rrlast`) that can send and whose class is not paused, and it wraps around at the end.
+`simulation/src/point-to-point/model/qbb-net-device.cc`). It takes an ACK
+first (`m_ackQ`). Otherwise it takes the first queue pair after the one served last (`m_rrlast`) that can
+send and whose class is not paused, and it wraps around at the end.
 
 ## Differences from the source
 
@@ -36,6 +37,25 @@ namespace CardSpec
 /-- A priority class of the link. -/
 abbrev Class := Fin 8
 
+/-- The first packet in the queue of the host whose class is not paused. -/
+inductive Packet where
+  /-- An ACK, a NACK or a CNP. -/
+  | control
+  /-- A TCP packet or a packet of a plain source. -/
+  | plain
+  deriving DecidableEq
+
+/-- Whom the card takes: the first packet of the queue, or the sender at a place, which then builds its packet. -/
+inductive Choice where
+  | queue
+  | sender (place : Nat)
+  deriving DecidableEq
+
+/-- The place of a choice in the round. -/
+def Choice.place (senders : Nat) : Choice → Nat
+  | .queue => senders
+  | .sender p => p
+
 /-- Who waits for the card, and where the round goes on. -/
 structure Card where
   /-- The places that wait, by class. -/
@@ -53,21 +73,27 @@ def join (c : Card) (k : Class) (p : Nat) : Card :=
 def leave (c : Card) (k : Class) (p : Nat) : Card :=
   { c with waiting := Function.update c.waiting k ((c.waiting k).erase p) }
 
-/-- The places that wait in a class that is not paused. -/
-def ready (c : Card) (paused : Class → Bool) : Finset Nat :=
-  ({k | paused k = false} : Finset Class).biUnion c.waiting
+/-- The places that the card may serve: those that wait in a class that is not paused, and the queue, with
+    the place `senders`, if it starts with a plain packet. -/
+def ready (c : Card) (senders : Nat) (paused : Class → Bool) (front : Option Packet) : Finset Nat :=
+  ({k | paused k = false} : Finset Class).biUnion c.waiting ∪ if front = some .plain then {senders} else ∅
 
-/-- **Whom the card chooses**: the first ready place from `next` on, or else the first of all. -/
-def choose (c : Card) (paused : Class → Bool) : Option Nat :=
-  let places := (c.ready paused).sort
-  places.find? (c.next ≤ ·) <|> places.head?
+/-- The first of these places from `next` on, or else the first of all. -/
+def first (c : Card) (places : Finset Nat) : Option Nat :=
+  places.sort.find? (c.next ≤ ·) <|> places.sort.head?
+
+/-- **Whom the card chooses**: the queue if it starts with a control packet, otherwise the first ready place. -/
+def choose (c : Card) (senders : Nat) (paused : Class → Bool) (front : Option Packet) : Option Choice :=
+  if front = some .control then some .queue
+  else (c.first (c.ready senders paused front)).map fun p => if p = senders then .queue else .sender p
 
 /-- Who may send now: the chosen one, if the credit suffices for its packet. -/
-def sends (c : Card) (paused : Class → Bool) (affords : Nat → Bool) : Option Nat :=
-  (c.choose paused).filter affords
+def sends (c : Card) (senders : Nat) (paused : Class → Bool) (front : Option Packet) (affords : Choice → Bool) :
+    Option Choice :=
+  (c.choose senders paused front).filter affords
 
-/-- The place `p` is served. The sender leaves the card by `leave` if it has to wait for its next
-    packet. -/
+/-- The place `p` is served. A sender then leaves the card by `leave`, unless its next turn is at or before the
+    end of this transmission. A control packet does not change the card. -/
 def serve (c : Card) (p : Nat) : Card := { c with next := p + 1 }
 
 end Card
