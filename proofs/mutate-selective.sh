@@ -28,9 +28,9 @@ case "$1" in
       'let advance = receiver.expected_psn - old_psn;' \
       'let advance = if ord == expected { mtu } else { 0 };' '' ;;
   targeted_nack)
-    mutate targeted_nack "$core" Repairs.apply_selective_nack_schedule \
+    mutate targeted_nack "$core" Apply.nack_applied \
       'let _ = ring_set(&mut selective.pending_repairs, target_ord);' \
-      'let _ = ring_set(&mut selective.pending_repairs, selective.una_ord);' '' ;;
+      'let _ = ring_set(&mut selective.pending_repairs, selective.una_ord);' 'Application type mismatch' ;;
   stale_timer)
     mutate stale_timer "$core" Repairs.live_selective_timeout_refines \
       '&& selective.active_timer_generation == selective.timer_generation' \

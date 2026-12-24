@@ -38,7 +38,7 @@ case "$1" in
   deadline)
     mutate deadline "$host" Timeout.live_timeout_spec \
       'sender.rto_deadline_ns == parent.key.time_ns' 'sender.rto_deadline_ns <= parent.key.time_ns' \
-      'Tactic `rewrite` failed' ;;
+      'unsolved goals' ;;
   feedback)
     mutate feedback executor/src/roce.rs Receiver.sends_feedback_refines \
       'Self::Ack | Self::DuplicateAck | Self::Nack)' 'Self::Ack | Self::DuplicateAck)' \
@@ -50,10 +50,10 @@ case "$1" in
   first)
     mutate first "$host" Send.emit_spec \
       'if sender.rto_ns != 0 && !outstanding_before {' \
-      'if sender.rto_ns != 0 && outstanding_before {' 'unsolved goals' ;;
+      'if sender.rto_ns != 0 && outstanding_before {' 'Application type mismatch' ;;
   # The next turn is judged at the end of the frame, when the card is free again, not at its start.
   frame_end)
     mutate frame_end executor/src/scalar/host/pair.rs Frame.frame_spec \
       'qp::settle(generator, sender, end, context.stop_time_ns)' \
-      'qp::settle(generator, sender, parent.key.time_ns, context.stop_time_ns)' 'unsolved goals' ;;
+      'qp::settle(generator, sender, parent.key.time_ns, context.stop_time_ns)' 'Tactic `rfl` failed' ;;
 esac

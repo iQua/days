@@ -61,7 +61,7 @@ theorem Names.none {ps} : Names ps none := nofun
     | exact fun i p h => List.mem_append_left _ (‹Names left.val _› i p h)
     | exact fun i p h => List.mem_append_right _ (‹Names right.val _› i p h)
 
-theorem member_at {left right : Slice event.PayloadId} {i p} (read : scalar.pfc.at event.PayloadId.Insts.CoreMarkerCopy left right i = ok p) : p ∈ left.val ++ right.val := by
+theorem named_at {left right : Slice event.PayloadId} {i p} (read : scalar.pfc.at event.PayloadId.Insts.CoreMarkerCopy left right i = ok p) : p ∈ left.val ++ right.val := by
   unfold scalar.pfc.at at read
   dsimp only at read
   split at read
@@ -86,10 +86,10 @@ theorem Queued.sender {ps i k} : Queued ps (some (.Sender i k)) := nofun
 theorem first_named {r} (run : scalar.card.first_packet left right = ok r) : Names (left.val ++ right.val) r := by
   have : Agree (fun a _ => Names (left.val ++ right.val) a) (scalar.card.first_packet left right) (scalar.card.first_packet left right) := by
     unfold scalar.card.first_packet
-    walk <;> first | exact .one (member_at ‹_›) | exact .none
+    walk <;> first | exact .one (named_at ‹_›) | exact .none
   exact this _ _ run run
 
-@[agree] theorem head_agree {link} (same : ∀ p ∈ left.val ++ right.val, Agree (Both Eq) (F.call t p) (F.call t' p)) :
+@[agree] theorem card_head_agree {link} (same : ∀ p ∈ left.val ++ right.val, Agree (Both Eq) (F.call t p) (F.call t' p)) :
     Agree (Both fun a b => a = b ∧ Names (left.val ++ right.val) b) (scalar.card.head F G (left, right) link t c) (scalar.card.head F G (left, right) link t' c) := by
   unfold scalar.card.head
   walk; exact first_named ‹_›

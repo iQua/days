@@ -182,12 +182,6 @@ variable {S : Type} {F : core.ops.function.Fn S event.PayloadId (core.result.Res
   unfold scalar.pfc.reception.prepare wake_order
   walk
 
-@[agree] theorem extend_agree {rows s w} (T : Twin n A o g l) (now : g.spray = s) (still : queued l = w) : Agree (fun x y => Twin n A o x y ∧ x.spray = s ∧ queued y = w) (scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSink.extend g rows)
-    (scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSink.extend l rows) := fun _ _ x y => by
-  obtain ⟨⟨_, _⟩, _, x⟩ := bound x; cases same x
-  obtain ⟨⟨_, _⟩, _, y⟩ := bound y; cases same y
-  exact ⟨T.mechanism _ _, now, still⟩
-
 @[agree] theorem pause_agree {parent header children s w} (T : Twin n A o g l) (at' : n.kind = .Switch) (mine : A parent.payload.val)
     (bare : picked s parent.payload.val = none) (now : g.spray = s) (still : queued l = w) (out : parent.payload.val ∉ w) :
     Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)

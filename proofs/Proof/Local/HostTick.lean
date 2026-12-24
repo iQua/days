@@ -15,41 +15,6 @@ open DispatchProof.Completion (bound same)
 
 variable {n : Node} {A : Owned} {o : State × State} {g l g' x y : State} {S : Bool} {parent : event.Event} {children c : alloc.vec.Vec event.Event}
 
-/-- Both engines stored the host with packet `id` in its queue. The packet gets its source time after that, or
-    enters the packet table. -/
-def Due (n : Node) (A : Owned) (o : State × State) (id : event.PayloadId) (x y : State) : Prop :=
-  ∃ (g l : State) (R : Type) (q : Library.Ids) (like : R → R → Prop) (queue : R → Library.Ids) (h h' : R → scalar.HostStore) (r r' : R) (t t' : _),
-    Twin n A o g l ∧ Borrow n g.hosts l.hosts q like queue h h' ∧ like r r' ∧ Joined q id (queue r) ∧
-      x = { g with hosts := h r, mechanism_transitions := t } ∧ y = { l with hosts := h' r', mechanism_transitions := t' }
-
-theorem Due.of {R : Type} {q : Library.Ids} {like : R → R → Prop} {queue : R → Library.Ids} {h h' : R → scalar.HostStore} {r r' : R} {id t t'}
-    (T : Twin n A o g l) (B : Borrow n g.hosts l.hosts q like queue h h') (alike : like r r') (join : Joined q id (queue r)) :
-    Due n A o id { g with hosts := h r, mechanism_transitions := t } { l with hosts := h' r', mechanism_transitions := t' } :=
-  ⟨g, l, R, q, like, queue, h, h', r, r', t, t', T, B, alike, join, rfl, rfl⟩
-
-@[write] theorem Due.rows {id v w} (D : Due n A o id x y) : Due n A o id { x with mechanism_transitions := v } { y with mechanism_transitions := w } := by
-  obtain ⟨g, l, R, q, like, queue, h, h', r, r', t, t', T, B, alike, join, rfl, rfl⟩ := D
-  exact ⟨g, l, R, q, like, queue, h, h', r, r', v, w, T, B, alike, join, rfl, rfl⟩
-
-/-- What two such states share, as definitional equations. -/
-@[shape] theorem Due.shape {id} (D : Due n A o id x y) :
-    ∃ x' y' : State, x = { x' with local_node := none } ∧ y = { y' with local_node := some n, image := x'.image, observation_mode := x'.observation_mode } := by
-  obtain ⟨g, l, R, q, like, queue, h, h', r, r', t, t', T, B, alike, join, rfl, rfl⟩ := D
-  obtain ⟨g', l', rfl, rfl⟩ := T.shape
-  exact ⟨{ g' with hosts := h r, mechanism_transitions := t }, { l' with hosts := h' r', mechanism_transitions := t' }, rfl, rfl⟩
-
-/-- The packet that waits enters both packet tables. -/
-theorem insert_due {packet : Packet} {time} (D : Due n A o packet.id x y) (host : n.kind = .Host) :
-    Agree (Step fun _ _ x y => Twin n A o x y ∧ New x.packets y.packets packet.id ∧ Fresh A o packet.id.val) (scalar.TransitionState.insert_packet x packet time) (scalar.TransitionState.insert_packet y packet time) := by
-  obtain ⟨g, l, R, q, like, queue, h, h', r, r', t, t', T, B, alike, join, rfl, rfl⟩ := D
-  unfold scalar.TransitionState.insert_packet
-  refine Agree.call (enter_agree T rfl rfl (.inl host)) ?_
-  rintro ⟨_, ps⟩ ⟨_, ps'⟩ both
-  refine .ret ?_
-  rintro _ _ rfl rfl
-  have ⟨T, new, fresh⟩ := both _ _ rfl rfl
-  exact ⟨Twin.join (g := { g with packets := ps }) (l := { l with packets := ps' }) (h := h) (h' := h') T B alike join new, new, fresh⟩
-
 /-- The packet that waits gets the same source time in both engines. -/
 theorem date_due {id : event.PayloadId} {time} (D : Due n A o id x y) (mine : A id.val) :
     Agree (Step fun _ _ x y => Twin n A o x y ∧ New x.packets y.packets id) (scalar.TransitionState.set_source_time x id time) (scalar.TransitionState.set_source_time y id time) := by
