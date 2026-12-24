@@ -479,9 +479,9 @@ private theorem swift_frontier {q : image.SwiftGenerator} {ack now : U64}
   unfold swift.apply_feedback_frontier
   refine Holds.bind fun _ _ => Holds.pair (Holds.pair (Holds.bind fun _ _ => ?_))
   refine step (Q := fun una => (swift q).edge una.val) (by unwind; exacts [edge, whole.una]) fun una here => ?_
-  refine Holds.bind fun _ _ => Holds.bind fun _ _ => ?_
+  refine Holds.bind fun _ _ => Holds.bind fun _ _ => Holds.bind fun _ _ => ?_
   refine step (Q := fun both => (swift q).edge both.1.val ∧ (swift q).edge both.2.val ∧
-      (q.snd_una.val ≤ q.next_psn.val → both.2.val ≤ both.1.val)) ?_ fun _ edges => Holds.pair ?_
+      (q.snd_una.val ≤ q.next_psn.val → both.2.val ≤ both.1.val)) ?_ fun _ edges => ?_
   · unwind
     all_goals first
       | exact ⟨whole.next, whole.una, id⟩
@@ -558,10 +558,7 @@ theorem swift_timeout {node : event.NodeId} {parent : event.Event} {flow : event
   unfold scalar.swift.timeout
   refine step all fun one keeps => ?_
   unwind
-  all_goals first
-    | exact keeps
-    | (have same := swift_settle _ ‹scalar.swift.settle _ _ _ _ = ok _›
-       exact same ▸ keeps)
+  all_goals exact keeps
 
 private theorem swift_emit {q : image.SwiftGenerator} {bytes count now : U64} (whole : (swift q).Whole) :
     Holds (swift.emit q bytes count now) fun res => Keeps (swift q) (swift res.2.1) := by
@@ -569,7 +566,7 @@ private theorem swift_emit {q : image.SwiftGenerator} {bytes count now : U64} (w
   refine Holds.bind fun _ _ => ?_
   split
   · exact Holds.pure whole.keeps
-  refine Holds.bind fun size sized => Holds.bind fun next moved => ?_
+  refine Holds.bind fun size sized => Holds.bind fun _ _ => Holds.bind fun next moved => ?_
   have keeps := whole.sent (swift_size sized) moved
   unwind
   all_goals first

@@ -280,7 +280,7 @@ theorem swift_feedback {said : swift.SwiftFeedbackKind} {header : image.SwiftAck
 theorem swift_pacing (enters : Enters d swiftly) (host : n.kind = .Host) (due : a.kind = .PacingTimer)
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (stored : packets x a.payload.val = some e)
     (kind : e.descriptor.kind = .SwiftPacingTimer) (run : d.ops.dispatch_into x n arm a old = ok (.Ok (), y, out)) :
-    scalar.host.tick.TransitionState.host_pair_tick x n a e.descriptor.flow (alloc.vec.Vec.new _) = ok (.Ok (), y, out) := by
+    scalar.host.pair.TransitionState.host_pair_tick x n a e.descriptor.flow (alloc.vec.Vec.new _) = ok (.Ok (), y, out) := by
   arrival
   simpa [kind, stage_index.StageScanProbe.note_dispatch] using run
 

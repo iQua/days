@@ -27,7 +27,7 @@ abbrev Controls := image.PacketDescriptor → Raw → event.LinkId → image.Hos
 def controlReplies (sent : Sent) (controls : Controls) : Replies (Role Kept)
   | .switch, _, _, _, _ => False
   | .host, input, a, plan, timer =>
-    ∃ packet link link' asks after token, Brings sent a packet ∧ input.privateState.rest.state.pfc = some link ∧
+    ∃ packet link link' asks after, ∃ token : Option event.PayloadId, Brings sent a packet ∧ input.privateState.rest.state.pfc = some link ∧
       controls packet a input.privateState.rest.state.egress_link link link' asks ∧
       after = { input.privateState.rest with state := { input.privateState.rest.state with pfc := some link' } } ∧
       token.map (·.val) = (if asks then tokenAt input after else none) ∧
