@@ -4256,6 +4256,7 @@ fn restore_queue(
 ) -> Result<(u64, bool), ExecutionError> {
     let sets = match &queue.pfc {
         Some(crate::SwitchLinkControl::Pfc(pfc)) => Some(&pfc.paused_by_controller),
+        Some(crate::SwitchLinkControl::PfcInt(both)) => Some(&both.pfc.paused_by_controller),
         _ => None,
     };
     pfc::order::restore(

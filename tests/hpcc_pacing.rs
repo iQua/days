@@ -498,3 +498,33 @@ fn an_ack_can_close_the_window_of_a_sender_on_a_paused_link() {
         "no ACK closes the window of a sender on a paused link"
     );
 }
+
+/// A checkpoint in which a switch port is paused keeps the port paused: the run that continues from
+/// it serves the waiting packets in the same order.
+#[test]
+fn a_run_continues_with_a_paused_switch_port() {
+    let image = fan_in(&[(0, 180_000); 6], 4096, PFC, 0, 3_000_000);
+    let whole = run_everywhere("PFC", &image, None);
+    let mut paused = 0;
+    for cut_ns in (5_000..60_000).step_by(2_000) {
+        let cut = before(&image, cut_ns);
+        let queues = cut.switch_states.iter().flat_map(|state| &state.queues);
+        if !queues
+            .filter(|queue| !queue.queue.is_empty())
+            .filter_map(|queue| queue.pfc_state())
+            .any(|pfc| pfc.paused_by_controller.iter().any(|set| !set.is_empty()))
+        {
+            continue;
+        }
+        paused += 1;
+        let label = format!("PFC, cut at {cut_ns} ns");
+        let resumed = run_everywhere(&label, &continued(&image, cut), None);
+        assert!(
+            resumed.host_states == whole.host_states
+                && resumed.switch_states == whole.switch_states
+                && resumed.pending_events == whole.pending_events,
+            "{label}: the continued run ends in another state"
+        );
+    }
+    assert!(paused > 0, "no switch port is paused at a cut");
+}
