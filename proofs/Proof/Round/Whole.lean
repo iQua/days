@@ -136,11 +136,6 @@ def Calls (S F : Bool) (n : Node) (a : Raw) (l l' : State) (children : List Raw)
     (if F then scalar.TransitionState.dispatch_swift_selected l n h a (alloc.vec.Vec.new _) = ok (.Ok (), l', cs)
       else ∃ o, scalar.TransitionState.dispatch_selected false S l n h a (alloc.vec.Vec.new _) none = ok (.Ok (), l', cs, o)) ∧ children = cs.val
 
-/-- The LP has the store of a host with Swift flows. -/
-def swifted (l : State) : Bool := match l.hosts with
-  | .LocalSwift _ | .TableSwift _ => true
-  | _ => false
-
 /-- The flag for Swift of a worker: it looks at the store of the LP, once in a round, and only in a run without spraying. The serial engine has
     one flag for the run. -/
 def flag (S : Bool) (l : State) : Bool := !S && swifted l

@@ -231,11 +231,15 @@ theorem Hands.gives {kept : Option event.PayloadId} {bs : List Raw} {fs : List M
 
 /-! ## The step -/
 
+/-- The packet of the first event that a call schedules. When the transmitter of a host is due, this is the packet that leaves. -/
+def Departs (cs : List Raw) (q : Nat) : Prop := ∃ e, cs.head? = some e ∧ q = e.payload.val
+
 /-- **What step 3 says about one call**: `Twin`, for the packet that the event brings. Only the end of a transmission takes another packet out of the serial
-    table. In a run with Swift a host may write the time into the header of a packet that waits there and leaves. Then both engines write the same. -/
-def Handled (F : Bool) (left : Nat → Prop) (n : Node) (a : Event) (g l g' l' : State) : Prop := ∃ A : Owned, Twin n A (g, l) g' l' ∧ (∀ q, ¬A.busy q) ∧
+    table. In a run with Swift a host may write the time into the header of the packet that leaves in this call. Then both engines write the same. `cs` are the
+    events that the call schedules. -/
+def Handled (F : Bool) (left : Nat → Prop) (n : Node) (a : Event) (cs : List Raw) (g l g' l' : State) : Prop := ∃ A : Owned, Twin n A (g, l) g' l' ∧ (∀ q, ¬A.busy q) ∧
   (∀ q, A q ↔ Brings left a ∧ q = a.payload) ∧ (∀ q, A.first q → A q ∧ a.kind ≠ .remoteArrival) ∧ (∀ q, A.ends q → a.kind = .txComplete ∧ q = a.payload) ∧
-  ∀ q, A.stamped q → F = true ∧ q ∈ waiting l ∧ ∃ x y, packets g' q = some x ∧ packets l' q = some y ∧ y.descriptor = x.descriptor
+  ∀ q, A.stamped q → F = true ∧ Departs cs q ∧ q ∈ waiting l ∧ ∃ x y, packets g' q = some x ∧ packets l' q = some y ∧ y.descriptor = x.descriptor
 
 /-- **What a serial step says about its event**, for LP `n`. -/
 structure Passes (F : Bool) (left : Nat → Prop) (n : Node) (s : Step) : Prop where
@@ -247,8 +251,8 @@ structure Passes (F : Bool) (left : Nat → Prop) (n : Node) (s : Step) : Prop w
   ends : s.parent.kind = .TxComplete → serves s.called n s.parent.payload.val = 0
   /-- A packet whose transmission starts is stored. -/
   starts : ∀ q, serves s.before n q = 0 → serves s.called n q ≠ 0 → packets s.called q ≠ none
-  /-- In a run with Swift nobody transmits a packet that waits at the host. -/
-  alone : F = true → n.kind = .Host → ∀ q ∈ lines s.before n, ∀ k ∈ s.before.image.nodes.val, serves s.before k q = 0
+  /-- In a run with Swift nobody transmits the packet that leaves a host in this call. -/
+  alone : F = true → n.kind = .Host → ∀ q ∈ lines s.before n, Departs s.children q → ∀ k ∈ s.before.image.nodes.val, serves s.before k q = 0
   /-- The LP replaces its own timers. -/
   timers : ∀ t ∈ s.timers, t.target = s.parent.target
   /-- An event for another LP is an arrival. If its packet is not transmitted, then it has no path choice. -/
@@ -280,7 +284,7 @@ structure Once (m : Mark) (F : Bool) (left : Nat → Prop) (pin : Node → Nat �
   merged : project m s.parent ∉ flight.map (Mail.shown m)
   apart : ∀ k ∈ s.before.image.nodes.val, k ≠ n → Apart n k
   ids : s.before.image.nodes.val.Nodup
-  handled : Handled F left n (project m s.parent) s.before (x n).state s.called l₁
+  handled : Handled F left n (project m s.parent) s.children s.before (x n).state s.called l₁
   passes : Passes F left n s
 
 namespace Once
@@ -448,7 +452,7 @@ theorem exact {b : Raw} (mem : b ∈ s.sent) {y : Entry} (here : packets l₁ b.
   · exact (C.exact zero).1
   have foreign : ¬A b.payload.val := fun own => zero ((T.moved _).idle own y here)
   by_cases new : A.stamped b.payload.val
-  · obtain ⟨_, _, u, v, one, two, eq⟩ := stamped _ new
+  · obtain ⟨_, _, _, u, v, one, two, eq⟩ := stamped _ new
     cases there.symm.trans one; cases here.symm.trans two; exact eq.symm
   cases was : packets s.before b.payload.val with
   | none =>
@@ -510,12 +514,12 @@ theorem others {k : Node} (mem : k ∈ s.before.image.nodes.val) (ne : k ≠ n) 
     rw [eq] at count
     rw [none', ← eq, here] at count
     exact busy q own y here count
-  · obtain ⟨swift, waits, _⟩ := stamped q new
+  · obtain ⟨swift, leaves, waits, _⟩ := stamped q new
     obtain ⟨is, host⟩ := O.stamps waits
     by_contra some'
     obtain ⟨y, here⟩ := Option.ne_none_iff_exists'.mp some'
     have zero := O.whole.counts k mem q
-    rw [O.passes.alone swift host q (Part.lined (O.whole.part n O.member) (.inl waits)) k mem, here] at zero
+    rw [O.passes.alone swift host q (Part.lined (O.whole.part n O.member) (.inl waits)) leaves k mem, here] at zero
     obtain ⟨t, is', at'⟩ := O.whole.reason k mem q ⟨y, here, zero⟩
     rw [← O.settled.one q _ _ is is'] at at'
     exact (O.apart k mem ne).1 (UScalar.eq_of_val_eq at')
@@ -533,7 +537,7 @@ theorem pinned {k : Node} (mem : k ∈ s.before.image.nodes.val) {q : Nat} (pin'
     rcases (T.moved q).other (fun own => foreign ((owns q).mp own)) z₀ was with ⟨_, _, no⟩ | ⟨z, there, eq, _, same⟩
     · rw [alive] at no; cases no
     · refine ⟨z, there, eq fun new => ?_, same⟩
-      cases O.settled.one q _ _ (show At left s.before s.pending q .left from is) (O.stamps (stamped q new).2.1).1
+      cases O.settled.one q _ _ (show At left s.before s.pending q .left from is) (O.stamps (stamped q new).2.2.1).1
   obtain ⟨z, there, eq, same⟩ := still
   refine ⟨foreign, ?_, z₀, z, was, there, eq, alive, same.trans alive⟩
   rcases T.steered.kept q z₀ was with ⟨_, own | ⟨_, at', no⟩⟩ | same | new
@@ -767,7 +771,7 @@ theorem turn {y : Seat} {l₂ : State} {kept : Option event.PayloadId} {fs : Lis
   · obtain ⟨is', _, z', at', same⟩ := O.whole.pins k mem q is
     obtain ⟨foreign, bare, z₀, z₁, was, there, eq', _⟩ := O.pinned mem is
     refine ⟨is', bare, ?_⟩
-    have still : ¬A.stamped q := fun new => by cases O.settled.one q _ _ (show At left s.before s.pending q .left from is') (O.stamps (stamped q new).2.1).1
+    have still : ¬A.stamped q := fun new => by cases O.settled.one q _ _ (show At left s.before s.pending q .left from is') (O.stamps (stamped q new).2.2.1).1
     have final' : ∀ u, packets s.called q = some u → z'.descriptor = u.descriptor := fun u h => by
       cases there.symm.trans h; exact (same z₀ was).trans eq'.symm
     by_cases eq : k = n
@@ -818,7 +822,7 @@ theorem turn {y : Seat} {l₂ : State} {kept : Option event.PayloadId} {fs : Lis
       rcases (T.moved _).other foreign z₀ was with ⟨_, _, no⟩ | ⟨z, there, eq, _, same⟩
       · rw [alive] at no; cases no
       · replace eq := eq fun new => by
-          cases O.settled.one _ _ _ (O.stamps (stamped _ new).2.1).1 (show At left s.before s.pending f.event.payload.val (.way (f.shown m)) from ⟨pending, brings, rfl⟩)
+          cases O.settled.one _ _ _ (O.stamps (stamped _ new).2.2.1).1 (show At left s.before s.pending f.event.payload.val (.way (f.shown m)) from ⟨pending, brings, rfl⟩)
         refine ⟨z, there, eq.trans d, same.trans alive, choice.trans ?_⟩
         rcases T.steered.kept _ z₀ was with ⟨_, own | ⟨_, h, no⟩⟩ | same | new
         · exact absurd own foreign
