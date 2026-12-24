@@ -322,7 +322,8 @@ def stepwise (ls : Array (TSyntax `Lean.Parser.Tactic.simpLemma)) : TacticM Unit
     if let some (.defnInfo d) := (← getEnv).find? n then start := start ++ d.value.getUsedConstants
   let (loops, others) ← reached start
   let env ← getEnv
-  let models := (loops ++ others).filter fun n => (env.getModuleIdxFor? n).any fun i => env.header.moduleNames[i.toNat]! != `Proof.Time.Funs
+  let models := (loops ++ others).filter fun n => (env.getModuleIdxFor? n).any fun i =>
+    env.header.moduleNames[i.toNat]! != `Proof.Time.Funs || (env.find? n).any (!·.type.isForall)
   let all := ls ++ (← models.mapM fun n => `(Lean.Parser.Tactic.simpLemma| $(mkIdent n):term))
   let some short ← liftMacroM (expandMacro? (← `(tactic| engine_ev [$all,*]))) | throwError "no macro"
   let some simp ← liftMacroM (expandMacro? short) | throwError "no macro"

@@ -1,4 +1,5 @@
 import Proof.Accept.Concrete
+import Proof.Accept.RunOnSpec
 import Proof.Dispatch.OnSpec.StageSwiftWitness
 import Proof.Dispatch.OnSpec.SwiftStart
 import Proof.Dispatch.OnSpec.SwiftTicks

@@ -140,13 +140,14 @@ theorem pair_fresh (bounded : ∀ r, g.kind = .Roce r → validate.qp.mode r = o
     exact nomatch (SwiftProof.validate_sender_timers_sound turn).free
 
 /-- **The senders of each host of an accepted image are in states of their specifications.** -/
-theorem senders_of (bounded : Bounded im) (carded : Carded im) (rested : Rested im)
+theorem senders_of (bounded : Bounded im) (carded : Carded im) (rested : Rested im) (rates : OnSpec.RatesAll im) (constants : OnSpec.ConstantsAll im)
     (asked : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, openLoop g = none → Questioned im.stop_time_ns s.roce_selective g) :
     ∀ s ∈ im.host_states.val, SendersStand im.stop_time_ns s.roce_selective s.generators.val s.stages.val := by
   intro s ms
   have closed : ∀ {g : image.FlowGeneratorState}, QueuePair g → openLoop g = none := by
     rintro g (⟨_, kind⟩ | ⟨_, kind⟩ | ⟨_, kind⟩) <;> simp [openLoop, kind]
-  refine ⟨fun {i g} at' pair dormant => ?_, fun {i g} at' pair awake => ?_, fun {i g d} at' kind => ?_⟩
+  refine ⟨fun {i g} at' pair dormant => ?_, fun {i g} at' pair awake => ?_, fun {i g d} at' kind => ?_,
+    fun at' kind => rates.start s ms _ (List.mem_of_getElem? at') _ kind, fun at' kind free => constants.start ms at' kind free⟩
   · have mg := List.mem_of_getElem? at'
     obtain ⟨stage, there, off⟩ := dormant
     obtain ⟨roce, hpcc⟩ := rested s ms i g stage at' there off

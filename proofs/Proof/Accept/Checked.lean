@@ -34,7 +34,7 @@ theorem Attended.sound (a : Attended im) : OnSpec.ReceiversFit im := by
 /-- **The checks of the senders, the receivers and the stages**, as the theorems about the steps of a run ask for them. -/
 theorem Accepted.checked (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.Checked im :=
   { a with
-    senders := senders_of a.bound a.carded a.rested a.asked
+    senders := senders_of a.bound a.carded a.rested a.rates a.constants a.asked
     receivers := a.received.sound, silent := a.staging.notices, numbered := a.apart, stages := a.startable }
 
 end DispatchProof.Accept
