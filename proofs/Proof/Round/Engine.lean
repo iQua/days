@@ -1,10 +1,11 @@
 import Proof.Round.Threads.Serial
 import Proof.Round.Setup.Workers
+import Proof.Round.Setup.Dealing
 import Proof.Round.Placing
 
 /-! # The threads of the multicore engine on an accepted image
 
-The loader builds the LPs (`SetupProof.started`), `place_static_ownership` deals them to the workers (`Dealt`, a premise), and each worker runs a thread. `dealt_placed` says that each thread starts with
+The loader builds the LPs (`SetupProof.started`), `deal` and `locate` give them to the workers (`dealt_of`), and each worker runs a thread. `dealt_placed` says that each thread starts with
 what the theorem about the threads asks for (`Placed`), and `accepted_threads` goes from the accepted image to the last state of the threads. -/
 
 namespace RoundProof
@@ -43,11 +44,39 @@ theorem filled_holding (pushes : Pushes c) {es : List Raw} {s t : fel.FutureEven
 
 /-! ## The workers -/
 
-/-- **How the LPs are dealt to the workers.** `place_static_ownership` (`cpu.rs`) is not translated. This is what it does for a whole run: each LP of the loader goes to one worker, in some order, and
-    the placement names the worker of the LP and its slot there. -/
+/-- **How the LPs are dealt to the workers**: each LP of the loader goes to one worker, in some order, and the placement names the worker of the LP and its slot there. -/
 structure Dealt (p : cpu.StaticPlacement) {n : Usize} (lps : List (cpu.CpuLp HeapT M)) (parts : Fin n.val → alloc.vec.Vec (cpu.CpuLp HeapT M)) : Prop where
   all : lps.Perm ((List.finRange n.val).flatMap fun w => (parts w).val)
   owner : ∀ w (s : Usize) lp, (parts w).val[s.val]? = some lp → cpu.rounds.owner_of p lp.node.id = ok (.Ok (number w, s))
+
+/-- What `deal` and `locate` read of an LP: its slot and the number of its node. -/
+abbrev dealing (c : Containers HeapT M A) : cpu.start.Placed (cpu.CpuLp HeapT M) := cpu.CpuLp.Insts.Days_executorCpuStartPlaced c.store.heap c.store.map
+
+/-- **The code deals the LPs in this way.** The loader returns one LP for each node, in the order of the image (`order`), and the slot of an LP is its place in this list (`slots`). The nodes of the image
+    are numbered in the same order (`dense`). `deal` returned one list for each worker, and `locate` made the placement from these lists. -/
+theorem dealt_of {lps : alloc.vec.Vec (cpu.CpuLp HeapT M)} (order : lps.val.map (·.node) = im.nodes.val) (slots : ∀ (k : Nat) lp, lps.val[k]? = some lp → lp.lp_slot.val = k)
+    (dense : ∀ (i : Nat) (d : Node), im.nodes.val[i]? = some d → d.id.val = i) {loads : Option (Slice U128)} {n : Usize} {lists : alloc.vec.Vec (alloc.vec.Vec (cpu.CpuLp HeapT M))}
+    (deals : cpu.start.deal (dealing c) lps loads n = ok lists) {many : Usize} {foreign : Bool}
+    (locates : cpu.start.locate (dealing c) (alloc.vec.Vec.deref lists) many foreign = ok (.Ok p))
+    {parts : Fin n.val → alloc.vec.Vec (cpu.CpuLp HeapT M)} (starts : ∀ w, lists.val[w.val]? = some (parts w)) : Dealt p lps.val parts := by
+  have once : (lps.val.map fun lp => lp.lp_slot.val).Nodup := by
+    have : lps.val.map (fun lp => lp.lp_slot.val) = List.range lps.val.length := by
+      refine List.ext_getElem (by simp) fun k low _ => ?_
+      rw [List.getElem_map, List.getElem_range]
+      exact slots k _ (List.getElem?_eq_getElem (by simpa using low))
+    rw [this]; exact List.nodup_range
+  have own : ∀ lp ∈ lps.val, lp.lp_slot.val = lp.node.id.val := fun lp mem => by
+    obtain ⟨k, at'⟩ := List.getElem?_of_mem mem
+    rw [slots k lp at', dense k lp.node (by rw [← order, List.getElem?_map, at']; rfl)]
+  obtain ⟨long, perm, places⟩ := SetupProof.dealt_run (slot := (·.lp_slot)) (id := (·.node.id)) (fun _ => rfl) once own deals locates
+  have shares : lists.val = (List.finRange n.val).map parts := by
+    refine List.ext_getElem (by simp [long]) fun k low _ => ?_
+    have := starts ⟨k, long ▸ low⟩
+    rw [List.getElem?_eq_getElem low] at this
+    simpa using this
+  refine ⟨?_, fun w s lp here => places (number w) s (parts w) lp (starts w) here⟩
+  rw [shares] at perm
+  simpa [SetupProof.flat, List.flatMap_map] using perm.symm
 
 /-- **Each worker starts with what `Placed` asks for**: the states that the loader made, the events of the image for its LPs in the order of their keys, and the packets that the loader pinned.
     `pending` are the events that the serial engine starts with. -/
@@ -83,7 +112,7 @@ variable [Ord M] {SPRAY SWIFT : Bool} {d : Driver A Start.State Y} {sides : Side
 /-- **The threads of the multicore engine end in the state of the serial engine**, for an image without HPCC that the validator accepted.
 
     The serial engine starts with the state `x` that `new` returns, and it makes the calls `log` until its queue is `last` and its state `final`. The loader of the multicore engine returns the LPs `lps`.
-    They are dealt to `n` workers (`Dealt`). Each worker runs a thread, the coordinator runs another, and each of them returns `Ok`. Then the LPs of all workers together have the last state of the serial
+    `deal` gives them to `n` workers, and `locate` makes the placement. Each worker runs a thread with its list, the coordinator runs another, and each of them returns `Ok`. Then the LPs of all workers together have the last state of the serial
     engine, and the coordinator has these LPs, one for each node of the image. -/
 theorem accepted_threads (a : Accepted false SPRAY SWIFT im last') (packets : im.initial_packets.val.length ≤ 2 ^ 30) (wire : (placed im).length ≤ 2 ^ 30)
     -- the serial engine
@@ -98,7 +127,9 @@ theorem accepted_threads (a : Accepted false SPRAY SWIFT im last') (packets : im
     {B : Type} {OP : core.ops.function.Fn B Usize Bool} {owned : B} (every : ∀ k, OP.call owned k = ok true) {lps : alloc.vec.Vec (cpu.CpuLp HeapT M)} {count : U64}
     (run : cpu.start.build_owned_lps c.store.heap c.store.map OP im mode owned = ok (.Ok (lps, count))) (arriving : im.spray.isSome = true → Opening.Arriving im)
     -- the threads
-    {n : Usize} {parts : Fin n.val → alloc.vec.Vec (cpu.CpuLp HeapT M)} (dealt : Dealt p lps.val parts)
+    {n : Usize} {loads : Option (Slice U128)} {lists : alloc.vec.Vec (alloc.vec.Vec (cpu.CpuLp HeapT M))} (deals : cpu.start.deal (dealing c) lps loads n = ok lists)
+    {many : Usize} {foreign : Bool} (locates : cpu.start.locate (dealing c) (alloc.vec.Vec.deref lists) many foreign = ok (.Ok p))
+    {parts : Fin n.val → alloc.vec.Vec (cpu.CpuLp HeapT M)} (starts : ∀ w, lists.val[w.val]? = some (parts w))
     (full : ∀ t ∈ d.cut, im.stop_time_ns.val < t) {delay : Option U64} {stop : U128}
     (least : delay.map (·.val) = (im.channels.val.map (·.min_delay_ns.val)).min?) (ends : stop.val = im.stop_time_ns.val + 1) (fits : stop.val ≤ U64.max)
     {L : cpu.rounds.WorkerLinks T} {out : T → List (Usize × cpu.rounds.Batch)} {said : T → List cpu.rounds.RoundReply} {heard : T → List cpu.rounds.Inbound}
@@ -125,7 +156,8 @@ theorem accepted_threads (a : Accepted false SPRAY SWIFT im last') (packets : im
     | some lp' =>
       cases List.inj_on_of_nodup_map once (List.mem_of_find?_eq_some found) mem (by simpa using List.find?_some found)
       simp only [found, Option.map_some, Option.getD_some]
-  obtain ⟨order, _, ⟨it, resident, segments, locals, handed⟩, futures⟩ := SetupProof.started a arriving packets stays every run reads
+  obtain ⟨order, slots, ⟨it, resident, segments, locals, handed⟩, futures⟩ := SetupProof.started a arriving packets stays every run reads
+  have dealt := dealt_of order slots V.nodes deals locates starts
   obtain ⟨before, init, P, E⟩ := accepted_shipped a start o tables ops fallback startup calls memory
   obtain ⟨W, form, pinned⟩ := Opening.opens a packets wire new locals arriving handed P init E
   have same : before.pending = canonicalizeEvents (im.initial_events.val.map (project c.marks)) := by

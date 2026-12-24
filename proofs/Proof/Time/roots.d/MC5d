@@ -1,0 +1,1 @@
+--start-from={impl crate::cpu::start::Placed for _}
