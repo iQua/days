@@ -142,7 +142,7 @@ variable [Ord M] {HPCC SPRAY SWIFT : Bool} {d : Driver A Start.State Y} {sides :
 /-- **The two engines return the same result**: all fields of `RunResult`, for an image that the validator accepts, in `Summary` mode. The premises up to
     `delivered` are those of `accepted_threads`. `last` and `final` are what the serial engine has at the end of its loop, and `coordinator` is the coordinator of the
     multicore engine at the end of its loop. -/
-theorem same_result (a : Accepted HPCC SPRAY SWIFT im last') (packets : im.initial_packets.val.length ≤ 2 ^ 30) (wire : (placed im).length ≤ 2 ^ 30)
+theorem same_result (a : Accepted HPCC SPRAY SWIFT im last')
     -- the serial engine
     (new : scalar.TransitionState.new im .Summary = ok (.Ok x)) {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
     (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) (tables : Tables' last' t)
@@ -173,7 +173,7 @@ theorem same_result (a : Accepted HPCC SPRAY SWIFT im last') (packets : im.initi
     -- the multicore engine builds its result
     (multicore : cpu.end.assemble_result c.store.heap c.store.map im coordinator.lps .Summary = ok (.Ok r')) :
     r = r' := by
-  obtain ⟨net, mode, _, after, z, P, L⟩ := accepted_last a packets wire new o tables ops startup calls memory every run deals locates starts full least ends fits pushes hears leads runs leading
+  obtain ⟨net, mode, _, after, z, P, L⟩ := accepted_last a new o tables ops startup calls memory every run deals locates starts full least ends fits pushes hears leads runs leading
     delivered
   obtain ⟨hs, rs, sp, hosts, resume, sprays, serial⟩ := finish_parts mode serial
   obtain ⟨g, hs', ws', rs', gathered, hosts', switches', merge, multicore⟩ := assemble_is multicore

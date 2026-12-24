@@ -94,5 +94,5 @@ theorem constructed : ∃ x, scalar.TransitionState.new compiled .Full = ok (.Ok
     about the run asks for. -/
 theorem first_state : ∃ x, scalar.TransitionState.new compiled .Full = ok (.Ok x) ∧ Start.Starts compiled .Full x := by
   obtain ⟨x, run⟩ := constructed
-  exact ⟨x, run, new_starts (by decide) (by decide) run⟩
+  exact ⟨x, run, new_starts run⟩
 end DispatchProof.Small.Swift

@@ -114,7 +114,7 @@ variable [Ord M] {HPCC SPRAY SWIFT : Bool} {d : Driver A Start.State Y} {sides :
     The serial engine starts with the state `x` that `new` returns, and it makes the calls `log` until its queue is `last` and its state `final`. The loader of the multicore engine returns the LPs `lps`.
     `deal` gives them to `n` workers, and `locate` makes the placement. Each worker runs a thread with its list, the coordinator runs another, and each of them returns `Ok`. Then the LPs of all workers together have the last state of the serial
     engine, and the coordinator has these LPs, one for each node of the image. -/
-theorem accepted_threads (a : Accepted HPCC SPRAY SWIFT im last') (packets : im.initial_packets.val.length ≤ 2 ^ 30) (wire : (placed im).length ≤ 2 ^ 30)
+theorem accepted_threads (a : Accepted HPCC SPRAY SWIFT im last')
     -- the serial engine
     (new : scalar.TransitionState.new im mode = ok (.Ok x)) {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
     (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) (tables : Tables' last' t)
@@ -144,7 +144,7 @@ theorem accepted_threads (a : Accepted HPCC SPRAY SWIFT im last') (packets : im.
         coordinator.lps.val.Perm ((List.finRange n.val).flatMap fun w => (workers w).lps.val) ∧ (coordinator.lps.val.map (·.node)).Perm im.nodes.val := by
   intro r
   obtain ⟨_, V⟩ := SetupProof.passed_of a
-  have start : Start.Starts im mode x := new_starts packets wire new
+  have start : Start.Starts im mode x := new_starts new
   have stays : ∀ p ∈ imported im, (Left r p.id.val ↔ Loose im p) := fun p mem => V.spare_iff (l := Start.first HPCC SPRAY c d sides im x log) start mem
   obtain ⟨_, once⟩ := SetupProof.node_order a every run
   -- the state of each LP
@@ -156,10 +156,10 @@ theorem accepted_threads (a : Accepted HPCC SPRAY SWIFT im last') (packets : im.
     | some lp' =>
       cases List.inj_on_of_nodup_map once (List.mem_of_find?_eq_some found) mem (by simpa using List.find?_some found)
       simp only [found, Option.map_some, Option.getD_some]
-  obtain ⟨order, slots, ⟨it, resident, segments, locals, handed⟩, futures⟩ := SetupProof.started a packets stays every run reads
+  obtain ⟨order, slots, ⟨it, resident, segments, locals, handed⟩, futures⟩ := SetupProof.started a stays every run reads
   have dealt := dealt_of order slots V.nodes deals locates starts
   obtain ⟨before, init, P, E⟩ := accepted_shipped a start o tables ops startup calls memory
-  obtain ⟨W, form, pinned⟩ := Opening.opens a packets wire new locals handed P init E
+  obtain ⟨W, form, pinned⟩ := Opening.opens a new locals handed P init E
   have same : before.pending = canonicalizeEvents (im.initial_events.val.map (project c.marks)) := by
     rw [init.1, show c.marks = _ from E.machine.marks]
     exact congrArg canonicalizeEvents (List.map_congr_left fun e mem => congrArg (EventProof.wire e) (start.bits mem)).symm

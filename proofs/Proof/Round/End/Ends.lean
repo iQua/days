@@ -57,7 +57,7 @@ end
 variable [Ord M] {HPCC SPRAY SWIFT : Bool} {d : Driver A Start.State Y} {sides : Sides} {x : Start.State} {log : List (Visit HeapT M Start.State)} {mode : scalar.ObservationMode} {last' : Notes}
 
 /-- **At the end of the threads the coordinator has the last state of the serial engine** (`Last`), under the premises of `accepted_threads`. -/
-theorem accepted_last (a : Accepted HPCC SPRAY SWIFT im last') (packets : im.initial_packets.val.length ≤ 2 ^ 30) (wire : (placed im).length ≤ 2 ^ 30)
+theorem accepted_last (a : Accepted HPCC SPRAY SWIFT im last')
     -- the serial engine
     (new : scalar.TransitionState.new im mode = ok (.Ok x)) {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
     (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) (tables : Tables' last' t)
@@ -86,13 +86,13 @@ theorem accepted_last (a : Accepted HPCC SPRAY SWIFT im last') (packets : im.ini
       ∃ o after z, Point r last final final after [] ∧ Last c (RoundProof.Left r) (pinOf lps.val) o final after.pending z coordinator.lps.val := by
   intro r
   obtain ⟨_, V⟩ := SetupProof.passed_of a
-  have start : Start.Starts im mode x := new_starts packets wire new
+  have start : Start.Starts im mode x := new_starts new
   have stays : ∀ p ∈ imported im, (RoundProof.Left r p.id.val ↔ Loose im p) := fun p mem => V.spare_iff (l := Start.first HPCC SPRAY c d sides im x log) start mem
   obtain ⟨order, _⟩ := SetupProof.node_order a every run
-  obtain ⟨y, reads, after, z, P, W, holds, dealt', nodes⟩ := accepted_threads a packets wire new o tables ops startup calls memory every run deals locates starts full least ends fits pushes hears leads
+  obtain ⟨y, reads, after, z, P, W, holds, dealt', nodes⟩ := accepted_threads a new o tables ops startup calls memory every run deals locates starts full least ends fits pushes hears leads
     runs leading delivered
   obtain ⟨before, init, P₀, E⟩ := accepted_shipped a start o tables ops startup calls memory
-  obtain ⟨_, _, ⟨it, resident, segments, locals, _⟩, _⟩ := SetupProof.started a packets stays every run reads
+  obtain ⟨_, _, ⟨it, resident, segments, locals, _⟩, _⟩ := SetupProof.started a stays every run reads
   have still := still_of P.sync
   have net : final.image = im := still.image
   obtain ⟨⟨q, _, _, _, stop', rep⟩, _, sync⟩ := id P
@@ -125,7 +125,7 @@ theorem accepted_last (a : Accepted HPCC SPRAY SWIFT im last') (packets : im.ini
     sizes := by rw [net]; exact ⟨sized, sized'⟩
     start := ⟨unrecorded start.unused, fun n mem => by
       rw [net] at mem
-      have L := new_local_starts (locals n mem).1 (locals n mem).2.1 (locals n mem).2.2
+      have L := new_local_starts (locals n mem).1 (locals n mem).2
       have role := L.role
       cases kind : n.kind with
       | Host => simp only [kind] at role; obtain ⟨_, _, _, _, loaded⟩ := role; exact unrecorded loaded.unused

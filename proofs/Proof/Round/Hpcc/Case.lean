@@ -44,11 +44,10 @@ theorem opened_ok {n : image.NodeDescriptor} {ps segments : List image.PacketDes
 
 theorem all_nodes : compiled.nodes.val = nodes := by rw [nodes_is, vec_val]
 
-theorem starts : ∀ n ∈ compiled.nodes.val, TcpProof.Bank.Reads (TcpProof.Bank.Model.iterator image.PacketDescriptor) (given n) (given n) ∧ (given n).length ≤ 2 ^ 30 ∧
+theorem starts : ∀ n ∈ compiled.nodes.val, TcpProof.Bank.Reads (TcpProof.Bank.Model.iterator image.PacketDescriptor) (given n) (given n) ∧
     scalar.TransitionState.new_local (TcpProof.Bank.Model.iterator image.PacketDescriptor) compiled n (given n) (lit []) .Summary = ok (.Ok (locals n)) := by
   intro n mem
-  refine ⟨TcpProof.Bank.Model.reads _, ?_, ?_⟩
-  · unfold given; split <;> simp [packets]
+  refine ⟨TcpProof.Bank.Model.reads _, ?_⟩
   rw [all_nodes] at mem
   simp only [nodes, List.mem_cons, List.not_mem_nil, or_false] at mem
   rcases mem with rfl | rfl | rfl | rfl | rfl | rfl
@@ -233,15 +232,13 @@ theorem hpcc_multicore :
     cases r with
     | Err => simp at same
     | Ok => cases Start.same same; exact new
-  have small := checks.packets
-  have wire := checks.placed
-  have started : Start.Starts compiled .Summary start.state := new_starts small wire new
+  have started : Start.Starts compiled .Summary start.state := new_starts new
   let _ : Ord FelProof.Live.Lists.L := ⟨fun _ _ => .eq⟩
   obtain ⟨_, V⟩ := SetupProof.passed_of accepts
   have stays : Left r 0 := (V.spare_iff (l := Start.first true false r.c r.d (sides compiled) compiled start.state log) started (d := timer) (by change timer ∈ imported compiled; rw [stored]; exact List.mem_singleton.mpr rfl)).mpr timer_loose
   obtain ⟨w, rounds, one', two'⟩ := threads_run r.c.marks
   obtain ⟨calls, memory⟩ := ran (marking compiled start.state log (HPCC := true))
-  obtain ⟨after, point, whole⟩ := accepted_multicore accepts small wire new (checks.driven accepts) (checks.agree accepts) rfl
+  obtain ⟨after, point, whole⟩ := accepted_multicore accepts new (checks.driven accepts) (checks.agree accepts) rfl
     (started_up (HPCC := true) (SPRAY := false) (SWIFT := false) (horizon := 1500#u64) (log := log) started start.out_eq)
     calls memory starts (handed stays) (fun t cut => by cases cut; decide) (delay := some 80#u64) (stop := 1500#u128) (by rw [channels_is]; rfl) rfl rounds
   exact ⟨w, after, rounds, one', two', point, whole⟩
