@@ -76,6 +76,9 @@ theorem copies {A : Type} (c : core.clone.Clone A) (a : A) (n : Usize) (l : List
 theorem copies₁ : alloc.vec.from_elem_global core.clone.CloneU64 0#u64 2#usize = ok (v [0#u64, 0#u64]) := copies _ _ _ _ rfl rfl rfl
 theorem copies₂ : alloc.vec.from_elem_global core.clone.CloneBool false 2#usize = ok (v [false, false]) := copies _ _ _ _ rfl rfl rfl
 theorem copies₃ : alloc.vec.from_elem_global core.clone.CloneUsize core.num.Usize.MAX 2#usize = ok (v [core.num.Usize.MAX, core.num.Usize.MAX]) := copies _ _ _ _ rfl rfl rfl
+theorem copy₁ : alloc.vec.from_elem_global core.clone.CloneU64 0#u64 1#usize = ok (v [0#u64]) := copies _ _ _ _ rfl rfl rfl
+theorem copy₂ : alloc.vec.from_elem_global core.clone.CloneBool false 1#usize = ok (v [false]) := copies _ _ _ _ rfl rfl rfl
+theorem copy₃ : alloc.vec.from_elem_global core.clone.CloneUsize core.num.Usize.MAX 1#usize = ok (v [core.num.Usize.MAX]) := copies _ _ _ _ rfl rfl rfl
 /-- An LP that is not in the heap has the greatest number as its place. -/
 theorem far (x : Usize) : (core.num.Usize.MAX < x) = False := by
   refine eq_false fun less => ?_
@@ -98,6 +101,8 @@ def batch₀ : cpu.rounds.Batch := ⟨0#u64, v [mail₀], none⟩
 
 /-- The batch of worker 1 comes before the first command of worker 0. -/
 def comes₀ : List cpu.rounds.Inbound := [.Batch batch₁, .Command (.Run 13500#u64 0#u64), .Command (.Run 13600#u64 1#u64), .Command (.Finish 0#u64)]
+/-- The batch of worker 0 comes after the first round of worker 1. -/
+def comes₁ : List cpu.rounds.Inbound := [.Command (.Run 13500#u64 0#u64), .Batch batch₀, .Command (.Run 13600#u64 1#u64), .Command (.Finish 0#u64)]
 
 
 scoped notation "process" => cpu.CpuLp.Insts.Days_executorCpuRoundsProcess false false false lists.store.heap lists.store.map lists.search.ops
@@ -108,9 +113,22 @@ scoped macro "steps" "[" more:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(t
     copies₁, copies₂, copies₃, child 0#usize 0 1 rfl rfl rfl, child 1#usize 2 3 rfl rfl rfl, far])
 
 
+theorem other (n : ℕ) (small : Nat.ble n 4294967294 = true) : (Std.Usize.max = n) = False := by
+  have := Nat.le_of_ble_eq_true small
+  have : n + 1 ≤ Usize.max := of_eq_true (LocalCase.within (n + 1) (Nat.ble_eq_true_of_le (by omega)))
+  exact eq_false (by omega)
+
+/-- Entry `i` of a list goes back after a change. -/
+theorem back₀ {A : Type} (a b : A) (l : List A) (h : Nat.ble (a :: l).length 4294967295 = true) : (lit (a :: l)).set_opt 0#usize (some b) = lit (b :: l) := by
+  have small : (b :: l).length ≤ Usize.max := by have := lit_val (a :: l) h; have := (lit (a :: l)).property; simp_all
+  rw [Slice.set_opt, ← from_lit _ small]; congr 1; rw [lit_val _ h]; rfl
+theorem back₁ {A : Type} (a b c : A) (l : List A) (h : Nat.ble (a :: c :: l).length 4294967295 = true) : (lit (a :: c :: l)).set_opt 1#usize (some b) = lit (a :: b :: l) := by
+  have small : (a :: b :: l).length ≤ Usize.max := by have := lit_val (a :: c :: l) h; have := (lit (a :: c :: l)).property; simp_all
+  rw [Slice.set_opt, ← from_lit _ small]; congr 1; rw [lit_val _ h]; rfl
+
 /-- The calls of a worker that do not look at the state of an LP. -/
-scoped macro "outside" "[" more:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic| runs [$more,*, child 0#usize 0 1 rfl rfl rfl, child 1#usize 2 3 rfl rfl rfl, far, lists, wires, owners, comes₀, batch₁, mail',
-    n₀, n₁, n₂, n₃, RoundCase.empty, RoundCase.idle, Accept.containers, Lists.store, Lists.heap, Lists.timers])
+scoped macro "outside" "[" more:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic| runs [$more,*, back₀, back₁, other, child 0#usize 0 1 rfl rfl rfl, child 1#usize 2 3 rfl rfl rfl, far, lists, wires, owners, comes₀, comes₁, batch₀, batch₁, mail', mail₀, flies', leaves₃',
+    copies₁, copies₂, copies₃, copy₁, copy₂, copy₃, n₀, n₁, n₂, n₃, RoundCase.empty, RoundCase.idle, Accept.containers, Lists.store, Lists.heap, Lists.timers])
 
 /-- A round in which one LP has events before the horizon. `run` is the call for this LP, and `hosts` says that it is a switch. -/
 scoped syntax "round" term:max term:max "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
@@ -183,7 +201,8 @@ theorem stops (due : cpu.rounds.ready w.command w.merged = ok (.Ok (some (.Finis
   exact run_bind (a := .Continue (some (.Finish n))) rfl rfl
 end
 
-/-- The worker and the wire that a call returned. -/
-abbrev Back := core.result.Result Unit scalar.ExecutionError × cpu.rounds.Worker Lists.L Lists.L × Wire
+scoped notation "take" => cpu.rounds.take false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires
+/-- The wire after the worker received this message. -/
+abbrev after (t : Wire) (a : cpu.rounds.Inbound) : Wire := { t with comes := t.comes.tail, heard := t.heard ++ [a] }
 
 end ThreadCase
