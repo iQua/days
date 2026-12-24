@@ -36,17 +36,22 @@ structure Handed (im : image.SimulationImage) (left : Nat → Prop) (resident : 
     (∃ e ∈ im.initial_events.val, e.target = n.id ∧ (e.kind = .RemoteArrival ∨ e.kind = .PacketArrival ∨ e.kind = .PacingTimer ∧ ¬left p.id.val) ∧ e.payload = p.id) ∨ pin n p.id.val
   /-- A pinned packet is there, and it is one that goes nowhere. -/
   pins : ∀ n ∈ im.nodes.val, ∀ q, pin n q → left q ∧ ∃ p ∈ resident n, p.id.val = q
+  /-- The worker of a host pins the timer packets of its queue pairs. -/
+  tokens : ∀ n ∈ im.nodes.val, n.kind = .Host → ∀ h, im.host_states.val[n.state_slot.val]? = some h → ∀ v ∈ h.generators.val, ∀ p ∈ im.initial_packets.val,
+    p.kind = .RocePacingTimer → p.flow = v.flow → pin n p.id.val
+  /-- In a run with spraying only hosts pin packets, and no packet that the image has in transmission is pinned. -/
+  calm : im.spray.isSome = true → ∀ n ∈ im.nodes.val, ∀ q, pin n q → n.kind = .Host ∧ ∀ m ∈ im.nodes.val, q ∉ (sendsAt im m).map (·.val)
   /-- The worker of a host gets the TCP segments of the flows that start there. -/
   segments : ∀ n ∈ im.nodes.val, n.kind = .Host → (segments n).val = seeds im n
 
 /-- **What the validator says of the image**, for the start of the workers. `x` is the serial state. -/
-structure Checked (im : image.SimulationImage) (left : Nat → Prop) (resident : Node → List Packet) (x : State) : Prop where
+structure Checked (im : image.SimulationImage) (resident : Node → List Packet) (pin : Node → Nat → Prop) (x : State) : Prop where
   /-- The number of a flow is its place. -/
   dense : ∀ (i : Nat) w, im.flows.val[i]? = some w → w.id.val = i
   rooted : ∀ n ∈ im.nodes.val, n.kind = .Host → Rooted im n
-  /-- There is no path choice for a packet that the serial engine does not keep, and none for a packet that goes nowhere. -/
+  /-- There is no path choice for a packet that the serial engine does not keep, and none for a pinned packet. -/
   noted : ∀ p, packets x p = none → picked x.spray p = none
-  quiet : ∀ p, left p → picked x.spray p = none
+  quiet : ∀ n ∈ im.nodes.val, ∀ q, pin n q → picked x.spray q = none
   /-- Each packet at a switch has the path choice that it needs. -/
   routed : ∀ n ∈ im.nodes.val, n.kind = .Switch → ∀ p ∈ resident n, Decided im x.spray p.id.val p
 
@@ -202,7 +207,7 @@ theorem alike (start : Starts im mode x) {resident : Node → List Packet} {pin 
 
 /-- **At the start the state of each worker is its part of the serial state.** -/
 theorem part_start (start : Starts im mode x) (X : Loads im x) {resident : Node → List Packet} {pin : Node → Nat → Prop} {segments : Node → Slice Packet}
-    (H : Handed im left resident pin segments) (C : Checked im left resident x) (mem : n ∈ im.nodes.val) (Z : StartsLocal im n (resident n) mode y) (Y : LoadsLocal im n (segments n) y)
+    (H : Handed im left resident pin segments) (C : Checked im resident pin x) (mem : n ∈ im.nodes.val) (Z : StartsLocal im n (resident n) mode y) (Y : LoadsLocal im n (segments n) y)
     (rests : ∀ q ∈ lines x n, serves x n q = 0) : Part n x y := by
   have loaded := loaded_local Z
   have A := alike start H mem Z
@@ -308,7 +313,7 @@ noncomputable def seated (m : Mark) (pending : List Event) (y : Node → State) 
 
 /-- **The workers together are the serial engine at the start.** `left` are the packets that go nowhere, and `pending` the events of the image. -/
 theorem whole_start {m : Mark} (start : Starts im mode x) (X : Loads im x) {y : Node → State} {resident : Node → List Packet} {pin : Node → Nat → Prop} {segments : Node → Slice Packet}
-    (H : Handed im left resident pin segments) (C : Checked im left resident x) (Z : ∀ n ∈ im.nodes.val, StartsLocal im n (resident n) mode (y n))
+    (H : Handed im left resident pin segments) (C : Checked im resident pin x) (Z : ∀ n ∈ im.nodes.val, StartsLocal im n (resident n) mode (y n))
     (Y : ∀ n ∈ im.nodes.val, LoadsLocal im n (segments n) (y n)) {pending : List Event} (S : Settled left x pending) (events : ∀ e ∈ im.initial_events.val, project m e ∈ pending) :
     Whole m left pin (x, y) x pending [] (seated m pending y) := by
   have same' : ∀ n, n ∈ x.image.nodes.val → n ∈ im.nodes.val := fun n mem => start.image ▸ mem
@@ -339,12 +344,12 @@ theorem whole_start {m : Mark} (start : Starts im mode x) (X : Loads im x) {y : 
     have A := alike start H (same' n mem) (Z n (same' n mem))
     obtain ⟨b, is, _⟩ := A.there p given
     obtain ⟨_, _, _, a, is', eq, _⟩ := A.copy _ b is
-    exact ⟨gone, C.quiet _ gone, b, is, fun z there => by cases is'.symm.trans there; exact eq.symm⟩
+    exact ⟨gone, C.quiet n (same' n mem) _ pinned, b, is, fun z there => by cases is'.symm.trans there; exact eq.symm⟩
   · exact ⟨[], [], .nil _, .nil, fun c no => (nomatch no), fun n mem => .nil _⟩
 
 /-- What the stores of the workers show at the start, in a run without Swift. -/
 theorem formed_start (start : Starts im mode x) (X : Loads im x) {resident : Node → List Packet} {pin : Node → Nat → Prop} {segments : Node → Slice Packet}
-    (H : Handed im left resident pin segments) (C : Checked im left resident x) (mem : n ∈ im.nodes.val) (Z : StartsLocal im n (resident n) mode y) (Y : LoadsLocal im n (segments n) y)
+    (H : Handed im left resident pin segments) (C : Checked im resident pin x) (mem : n ∈ im.nodes.val) (Z : StartsLocal im n (resident n) mode y) (Y : LoadsLocal im n (segments n) y)
     (rests : ∀ q ∈ lines x n, serves x n q = 0) (bare : ∀ h ∈ im.host_states.val, Bare h) : Formed false n y := by
   refine ⟨fun _ => ?_, fun no => (nomatch no), fun kind p b is => ?_⟩
   · cases kind : n.kind with
