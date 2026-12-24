@@ -6,11 +6,6 @@ open Aeneas Aeneas.Std Result RustTime DispatchProof
 
 variable {F : Moving} {W : Way} {g k : State} {l : Option image.HostPfcState}
 
-@[agree] theorem host_timeout_unpark_follow {«class» : Std.U8} {position : Std.Usize} (f : Full F (linkRecords l)) :
-    Follow (Calls fun x y => y = thinLink F x ∧ Full F (linkRecords x)) (scalar.host.timeout.unpark l «class» position) (scalar.host.timeout.unpark (thinLink F l) «class» position) := by
-  unfold scalar.host.timeout.unpark
-  walk
-
 @[agree] theorem host_timeout_hpcc_expire_follow {node : image.NodeDescriptor} {parent : event.Event} {children : alloc.vec.Vec event.Event} {net} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
     Follow (Steps fun a b x y => a = b ∧ ∃ g' k' r, x = (g', r) ∧ y = (k', r) ∧ Beside W net g' k') (scalar.host.timeout.TransitionState.hpcc_expire g node parent children) (scalar.host.timeout.TransitionState.hpcc_expire k node parent children) := by
   unfold scalar.host.timeout.TransitionState.hpcc_expire

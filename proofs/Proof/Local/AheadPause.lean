@@ -74,12 +74,6 @@ theorem class_same (A : Ahead W g k) (p : event.PayloadId) : packet_class store 
   unfold scalar.pfc.reception.prepare wake_order
   walk
 
-@[agree] theorem extend_follow {rows} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) : Follow (Calls (Beside W net))
-    (scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSink.extend g rows)
-    (scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSink.extend k rows) := by
-  unfold scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSink.extend
-  walk
-
 @[agree] theorem switch_switch_pfc_remote_arrival_follow {node : image.NodeDescriptor} {parent : event.Event} {header : image.PfcHeader} {children : alloc.vec.Vec event.Event} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
     Follow (Steps fun a b x y => a = b ∧ ∃ g' k' r, x = (g', r) ∧ y = (k', r) ∧ Beside W net g' k') (scalar.switch.TransitionState.switch_pfc_remote_arrival g node parent header children) (scalar.switch.TransitionState.switch_pfc_remote_arrival k node parent header children) := by
   unfold scalar.switch.TransitionState.switch_pfc_remote_arrival scalar.pfc.reception.switch Receipt.finish
