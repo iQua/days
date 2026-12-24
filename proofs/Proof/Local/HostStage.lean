@@ -11,10 +11,10 @@ open Aeneas Aeneas.Std Result RustTime DispatchProof
 open DispatchProof.SwitchArm (packets)
 open DispatchProof.Completion (bound same sink)
 
-variable {n : Node} {A : Nat → Prop} {o : State × State} {g l : State} {parent : event.Event} {children : alloc.vec.Vec event.Event}
+variable {n : Node} {A : Owned} {o : State × State} {g l : State} {parent : event.Event} {children : alloc.vec.Vec event.Event}
 
 /-- Both engines are after the same step, with the same children. -/
-abbrev Alongside {γ : Type} (n : Node) (A : Nat → Prop) (o : State × State) (x y : State × γ) : Prop := Twin n A o x.1 y.1 ∧ x.2 = y.2
+abbrev Alongside {γ : Type} (n : Node) (A : Owned) (o : State × State) (x y : State × γ) : Prop := Twin n A o x.1 y.1 ∧ x.2 = y.2
 
 /-- Each planned packet belongs to the flow of its sender. -/
 theorem planned {x g cursor sourced retry fill reserved plan g' cursor' sourced'}
@@ -22,33 +22,43 @@ theorem planned {x g cursor sourced retry fill reserved plan g' cursor' sourced'
   obtain ⟨i, long, here⟩ := List.getElem_of_mem mem
   exact ((TcpMade.prepared run).1.each i p (List.getElem?_eq_some_iff.mpr ⟨by simpa using long, by simpa using here⟩)).2.1
 
+/-- Each packet belongs to a flow that starts at `n`. -/
+def Planned (n : Node) (o : State × State) (ps : List Packet) : Prop := ∀ p ∈ ps, owns o.1.image n p.flow = true
+
 @[agree] theorem plan_agree {flow now request retry} (T : Twin n A o g l) :
-    Agree (Step fun a b x y => a = b ∧ Flowed flow (alloc.vec.Vec.deref a.packets).val ∧ owns o.1.image n flow = true ∧ Twin n A o x y)
+    Agree (Step fun a b x y => a = b ∧ Flowed flow (alloc.vec.Vec.deref a.packets).val ∧ Planned n o (alloc.vec.Vec.deref a.packets).val ∧ owns o.1.image n flow = true ∧ Twin n A o x y)
       (scalar.host.TransitionState.plan_tcp_attempts g n flow now request retry) (scalar.host.TransitionState.plan_tcp_attempts l n flow now request retry) := by
   unfold scalar.host.TransitionState.plan_tcp_attempts
-  walk; exact planned ‹_›
+  walk
+  · exact planned ‹_›
+  · exact fun p mem => planned ‹_› p mem ▸ ‹owns _ _ _ = _›
 
 @[agree] theorem prepare_attempts_agree {flow now request} (T : Twin n A o g l) (own : owns o.1.image n flow = true ∨ request.retry = none) :
-    Agree (Step fun a b x y => a = b ∧ Twin n A o x y)
+    Agree (Step fun a b x y => a = b ∧ Planned n o (alloc.vec.Vec.deref a.packets).val ∧ Twin n A o x y)
       (scalar.host.TransitionState.prepare_tcp_attempts g n flow now request) (scalar.host.TransitionState.prepare_tcp_attempts l n flow now request) := by
   unfold scalar.host.TransitionState.prepare_tcp_attempts
   rw [select_retry_agree T own]
   walk
 
+/-- If a stage starts with TCP segments, their flow starts at `n`. -/
+abbrev Opens (n : Node) (o : State × State) : scalar.stage.Publication → Prop
+  | .Tcp plan => Planned n o (alloc.vec.Vec.deref plan.packets).val
+  | _ => True
+
 @[agree] theorem roce_stage_agree {flow} (T : Twin n A o g l) :
-    Agree (Step fun a b x y => a = b ∧ Twin n A o x y)
+    Agree (Step fun a b x y => a = b ∧ Opens n o a ∧ Twin n A o x y)
       (scalar.host.TransitionState.start_roce_stage g n parent flow) (scalar.host.TransitionState.start_roce_stage l n parent flow) := by
   unfold scalar.host.TransitionState.start_roce_stage
   walk
 
 @[agree] theorem compute_stage_agree {flow timer} (T : Twin n A o g l) :
-    Agree (Step fun a b x y => a = b ∧ Twin n A o x y)
+    Agree (Step fun a b x y => a = b ∧ Opens n o a ∧ Twin n A o x y)
       (scalar.host.TransitionState.start_compute_stage g n parent flow timer) (scalar.host.TransitionState.start_compute_stage l n parent flow timer) := by
   unfold scalar.host.TransitionState.start_compute_stage
   walk
 
 @[agree] theorem wrapped_agree {flow} (T : Twin n A o g l) :
-    Agree (Step fun a b x y => a = b ∧ Twin n A o x y)
+    Agree (Step fun a b x y => a = b ∧ Opens n o a ∧ Twin n A o x y)
       (scalar.host.TransitionState.activate_wrapped_stage g n parent flow) (scalar.host.TransitionState.activate_wrapped_stage l n parent flow) := by
   unfold scalar.host.TransitionState.activate_wrapped_stage
   have start : scalar.tcp.Request.START.retry = none := by unfold scalar.tcp.Request.START; rfl
@@ -69,21 +79,21 @@ theorem planned {x g cursor sourced retry fill reserved plan g' cursor' sourced'
 local notation "sender" => scalar.TransitionState.Insts.Days_executorScalarTcpSegmentSink
 local notation "batch" => scalar.TransitionState.Insts.Days_executorScalarStageBatch
 
-@[agree] theorem segments_agree {now i} {ps : Slice Packet} (T : Twin n A o g l) :
-    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.tcp.publish_loop false sender g n now ps i) (scalar.tcp.publish_loop false sender l n now ps i) := by
-  refine scalar.tcp.publish_loop.fixpoint_induct false sender n now ps (fun f => ∀ g i l, Twin n A o g l → Agree (Step fun _ _ x y => Twin n A o x y) (f g i)
-    (scalar.tcp.publish_loop false sender l n now ps i)) Agree.loop₂' (fun f ih g i l T => ?_) g i l T
+@[agree] theorem segments_agree {S : Bool} {now i} {ps : Slice Packet} (T : Twin n A o g l) (host : n.kind = .Host) (all : Planned n o ps.val) :
+    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.tcp.publish_loop S sender g n now ps i) (scalar.tcp.publish_loop S sender l n now ps i) := by
+  refine scalar.tcp.publish_loop.fixpoint_induct S sender n now ps (fun f => ∀ g i l, Twin n A o g l → Agree (Step fun _ _ x y => Twin n A o x y) (f g i)
+    (scalar.tcp.publish_loop S sender l n now ps i)) Agree.loop₂' (fun f ih g i l T => ?_) g i l T
   rw [scalar.tcp.publish_loop]
-  walk
+  walk; exact all _ (member_slice ‹_›)
 
-@[agree] theorem publish_attempts_agree {plan} (T : Twin n A o g l) :
+@[agree] theorem publish_attempts_agree {S : Bool} {plan} (T : Twin n A o g l) (host : n.kind = .Host) (all : Planned n o (alloc.vec.Vec.deref plan.packets).val) :
     Agree (Step fun _ _ x y => Alongside n A o x y)
-      (scalar.host.TransitionState.install_tcp_attempts false g n parent plan children) (scalar.host.TransitionState.install_tcp_attempts false l n parent plan children) := by
+      (scalar.host.TransitionState.install_tcp_attempts S g n parent plan children) (scalar.host.TransitionState.install_tcp_attempts S l n parent plan children) := by
   unfold scalar.host.TransitionState.install_tcp_attempts scalar.tcp.publish
   walk
 
 /-- Both engines have the same work for host `n`. -/
-abbrev Works (n : Node) (A : Nat → Prop) (o : State × State) (x y : State × scalar.stage.Work) : Prop :=
+abbrev Works (n : Node) (A : Owned) (o : State × State) (x y : State × scalar.stage.Work) : Prop :=
   Twin n A o x.1 y.1 ∧ ∃ p c ch, x.2 = ⟨n, p, c, ch⟩ ∧ y.2 = ⟨n, p, c, ch⟩
 
 @[agree] theorem ready_agree {p c ch} (T : Twin n A o g l) :
@@ -92,10 +102,10 @@ abbrev Works (n : Node) (A : Nat → Prop) (o : State × State) (x y : State × 
   unfold scalar.TransitionState.Insts.Days_executorScalarStageBatch.ready
   walk <;> listed
 
-@[agree] theorem activate_loop_agree {p c ch ordinal} (T : Twin n A o g l) :
-    Agree (Step fun a b x y => a = b ∧ Works n A o x y) (scalar.stage.activate_loop false batch g ⟨n, p, c, ch⟩ ordinal) (scalar.stage.activate_loop false batch l ⟨n, p, c, ch⟩ ordinal) := by
-  refine scalar.stage.activate_loop.fixpoint_induct false batch (fun f => ∀ g w k l, Twin n A o g l ∧ w.node = n → Agree (Step fun a b x y => a = b ∧ Works n A o x y) (f g w k)
-    (scalar.stage.activate_loop false batch l w k)) Agree.loop₃' (fun f ih g w k l h => ?_) g _ ordinal l ⟨T, rfl⟩
+@[agree] theorem activate_loop_agree {S : Bool} {p c ch ordinal} (T : Twin n A o g l) (host : n.kind = .Host) :
+    Agree (Step fun a b x y => a = b ∧ Works n A o x y) (scalar.stage.activate_loop S batch g ⟨n, p, c, ch⟩ ordinal) (scalar.stage.activate_loop S batch l ⟨n, p, c, ch⟩ ordinal) := by
+  refine scalar.stage.activate_loop.fixpoint_induct S batch (fun f => ∀ g w k l, Twin n A o g l ∧ w.node = n → Agree (Step fun a b x y => a = b ∧ Works n A o x y) (f g w k)
+    (scalar.stage.activate_loop S batch l w k)) Agree.loop₃' (fun f ih g w k l h => ?_) g _ ordinal l ⟨T, rfl⟩
   obtain ⟨_, p, c, ch⟩ := w
   obtain ⟨T, rfl⟩ := h
   have ih := fun g p c ch k l (T : Twin _ A o g l) => ih g ⟨_, p, c, ch⟩ k l ⟨T, rfl⟩
@@ -113,10 +123,10 @@ abbrev Works (n : Node) (A : Nat → Prop) (o : State × State) (x y : State × 
   walk
 
 /-- **Both engines start the same stages.** -/
-@[agree] theorem activate_agree {causes} (T : Twin n A o g l) :
+@[agree] theorem activate_agree {S : Bool} {causes} (T : Twin n A o g l) (host : n.kind = .Host) :
     Agree (Step fun _ _ x y => Alongside n A o x y)
-      (scalar.host.TransitionState.activate_ready_collectives false g n parent causes children)
-      (scalar.host.TransitionState.activate_ready_collectives false l n parent causes children) := by
+      (scalar.host.TransitionState.activate_ready_collectives S g n parent causes children)
+      (scalar.host.TransitionState.activate_ready_collectives S l n parent causes children) := by
   unfold scalar.host.TransitionState.activate_ready_collectives scalar.host.TransitionState.publish_progress scalar.stage.activate scalar.stage.finish_progress
   walk
 

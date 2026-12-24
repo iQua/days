@@ -2,6 +2,7 @@ imports = [
   "Proof.Local.ReadyCase",
   "Proof.Local.TcpCase",
   "Proof.Local.PairCase",
+  "Proof.Local.SprayCase",
   "Proof.Local.Witness",
 ]
 checks = []
@@ -37,4 +38,9 @@ results = [
   "LocalCase.service_case",
   "LocalCase.source_case",
   "LocalCase.plain_case",
+  "LocalCase.Spray.begin_case",
+  "LocalCase.Spray.serve_case",
+  "LocalCase.Spray.cross_case",
+  "LocalCase.Spray.land_case",
+  "LocalCase.Spray.tick_case",
 ]

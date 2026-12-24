@@ -1,4 +1,4 @@
-import Proof.Local.Part
+import Proof.Local.Spray
 import Proof.Dispatch.Evaluate
 
 /-! # A small network and its states
@@ -53,6 +53,14 @@ def state (mode : scalar.ObservationMode) (node : Option image.NodeDescriptor) (
     summary := ⟨0#u128, 0#u128, 0#u128, 0#u128, 0#u128, 0#u128, 0#u128, 0#u128, 0#u128, 0#u128, 0#u128, 0#u128⟩
     observed_packets := ⟨[]⟩, departures := vec [], arrivals := vec [], tcp_transitions := vec [], aqm_transitions := vec []
     mechanism_transitions := vec [], tcp_sent_segments := ⟨[]⟩, superseded_timers := vec [], stage_probe := (), pfc_service_probe := (), image := net }
+
+/-- Without a spray plan there is no path choice. -/
+theorem bare {n net a b} : LocalProof.Sprays n net none none a b :=
+  ⟨rfl, nofun, nofun, fun _ _ => rfl, fun _ => by simp [LocalProof.picked], fun _ _ => rfl⟩
+
+/-- Then no packet needs one. -/
+theorem needless {n A o} (no : o.1.image.spray = none) : LocalProof.Ready n A o := fun _ _ _ _ h => by simp [HostArm.sprays, no] at h
+theorem unpicked {g l p} (no : g.spray = none) : LocalProof.Plain g l p := fun _ _ _ => by rw [no]; rfl
 
 /-! ## Its packets -/
 
