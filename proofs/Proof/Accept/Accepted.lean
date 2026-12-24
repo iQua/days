@@ -422,6 +422,20 @@ theorem Accepted.timer_owner (a : Accepted HPCC SPRAY SWIFT im last) :
       ∃ f ∈ im.flows.val, f.id = q.flow ∧ e.target = match q.kind with | .SwiftDrainTimer => f.target | _ => f.source :=
   a.ticked.owner (packet_ids_nodup a.packetIds)
 
+private theorem ordered {table : Slice hpcc.HpccPacketInt} (matched : Matched im table) :
+    table.val.Pairwise (·.payload.val < ·.payload.val) := by
+  obtain ⟨_, run, iff⟩ := HpccProof.live_int_is_sorted_iff table
+  cases Start.same (matched.1.symm.trans run)
+  exact List.pairwise_iff_getElem.mpr (iff.mp rfl)
+
+/-- **The telemetry of each host and of each port is in the order of its packets, with one record for a packet** (`live_int_is_sorted`). -/
+theorem Accepted.sorted (a : Accepted HPCC SPRAY SWIFT im last) :
+    (∀ s ∈ im.host_states.val, (HostArm.recordsOf s.pfc).Pairwise (·.payload.val < ·.payload.val)) ∧
+    ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, (SwitchArm.recordsOf q.pfc).Pairwise (·.payload.val < ·.payload.val) := by
+  refine ⟨fun s mem => ?_, fun s mem q queue => ?_⟩
+  · obtain ⟨_, matched, is⟩ := a.tables.hosts s mem; exact is ▸ ordered matched
+  · obtain ⟨_, matched, is⟩ := a.tables.switches s mem q queue; exact is ▸ ordered matched
+
 /-- **No number of a stage's timer is given again** (`PacketsApart`). -/
 theorem Accepted.apart (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.PacketsApart im := by
   obtain ⟨_, _, _, _, _, _, run, _⟩ := a.positions
