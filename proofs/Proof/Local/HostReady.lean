@@ -66,13 +66,58 @@ theorem waited {s i b} (T : Twin n A o g l) (first : l.hosts = o.2.hosts ∧ l.p
   · exact fun _ _ h => served_out once ‹_› (‹Picks _ _› _ _ h) rfl
   · exact fun _ _ h => waited T first own ‹_› (‹Picks _ (Took _ · _)› _ _ h).2.1
 
+/-- An event that the handler schedules carries the packet of its proposal. -/
+theorem emitted {op : scalar.ChildEmission} {origin cursor last} {c c' : alloc.vec.Vec event.Event}
+    (run : scalar.switch.ChildEmission.emit op origin cursor parent c = ok (.Ok (), last, c')) : ∃ e, c'.val = c.val ++ [e] ∧ e.payload = op.payload := by
+  unfold scalar.switch.ChildEmission.emit at run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨r, _, run⟩ := bound run
+  cases r <;> simp only [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, bind_ok] at run
+  swap
+  · simp at run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨⟨_, _⟩, push, run⟩ := bound run
+  cases same run
+  unfold scalar.TransitionState.insert_child at push
+  obtain ⟨b, _, push⟩ := bound push
+  cases b
+  · obtain ⟨_, push, more⟩ := bound push
+    cases same more
+    unfold alloc.vec.Vec.push at push
+    dsimp only at push
+    split at push
+    · cases same push; exact ⟨_, by simp; rfl, rfl⟩
+    · simp at push
+  · cases same push
+
+/-- The first event of a service carries the packet that is served. -/
+theorem serviced {payload leaves lands target cursor last} {c c' : alloc.vec.Vec event.Event}
+    (run : scalar.pfc.egress.Suffix.emit (.Service payload leaves lands target) parent cursor c = ok (.Ok (), last, c')) : ∀ e, c'.val[c.length]? = some e → e.payload = payload := by
+  unfold scalar.pfc.egress.Suffix.emit at run
+  obtain ⟨⟨r, _, _⟩, one, run⟩ := bound run
+  cases r with
+  | Err => simp [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok _ =>
+  cases target with
+  | Err => simp [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok _ =>
+  simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  obtain ⟨_, h, named⟩ := emitted one
+  obtain ⟨_, h', _⟩ := emitted run
+  intro e at'
+  simp only [h', h, List.append_assoc, List.getElem?_append_right (Nat.le_refl _), Nat.sub_self] at at'
+  cases at'; exact named
+
+/-- Also: the first event that the call schedules carries a packet that waited at the host when the call began. -/
 @[agree] theorem host_tx_ready_agree {S : Bool} {out} (T : Twin n A o g l) (host : n.kind = .Host) (own : ∀ p, ¬A p) (once : (waiting l).Nodup)
     (first : l.hosts = o.2.hosts ∧ l.packets = o.2.packets) (ready : Ready n A o) :
-    Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
+    Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2 ∧ ∀ e, y.2.1.val[children.length]? = some e → Read n A o e.payload.val)
       (scalar.host.TransitionState.host_tx_ready false S g n parent children out) (scalar.host.TransitionState.host_tx_ready false S l n parent children out) := by
   unfold scalar.host.TransitionState.host_tx_ready scalar.TransitionState.start_transmission scalar.host.TransitionState.send_host_int
   have := fun (g l : State) at' p ps ps' (T : Twin n A o g l) h h' out => begins_agree (at' := at') (p := p) (ps := ps) (ps' := ps') T h h' out (fun mem => absurd mem (T.free host _))
   walk
+  · rename_i none'; simp at none'
+  · rw [serviced ‹_› _ ‹_›]; exact ‹Picks _ (Read _ _ _ ·.val)› _ _ rfl
   · exact ‹Picks _ (Read _ _ _ ·.val)› _ _ rfl
   · exact ‹Picks _ (·.val ∉ _)› _ _ rfl
 
@@ -83,7 +128,7 @@ theorem host_tx_ready_same {S : Bool} {c c' : alloc.vec.Vec event.Event} {g' l' 
     (serial : scalar.host.TransitionState.host_tx_ready false S g n parent children none = ok (.Ok (), g', c, none))
     (local' : scalar.host.TransitionState.host_tx_ready false S l n parent children none = ok (.Ok (), l', c', none)) :
     c = c' ∧ Twin n nothing (g, l) g' l' := by
-  have ⟨T, e⟩ := host_tx_ready_agree (P.twin nothing fun _ h => h.elim) host (fun _ => id) once ⟨rfl, rfl⟩ ready _ _ serial local' _ _ rfl rfl
+  have ⟨T, e, _⟩ := host_tx_ready_agree (P.twin nothing fun _ h => h.elim) host (fun _ => id) once ⟨rfl, rfl⟩ ready _ _ serial local' _ _ rfl rfl
   exact ⟨congrArg Prod.fst e, T⟩
 
 /-- **A start at another host keeps the part of `n`.** -/

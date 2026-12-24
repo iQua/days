@@ -237,7 +237,7 @@ inductive Reads (K : Packet → Prop) : alloc.vec.Vec Packet × Option event.Pay
     | exact Or.inl (credit_kept (by assumption) (by simp))
 
 @[agree] theorem credited_agree {S : Bool} {parent : event.Event} {p : Packet} {q} (T : Twin n A o g l) (mine : A parent.payload.val) (mine' : A p.id.val)
-    (kind : n.kind = .Switch) (ready : Ready n A o) (asked : Asked n A o l.spray p) (idle : Idle l p.id.val) (out : p.id.val ∉ queued l) (on : S = o.1.spray.isSome) : Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
+    (kind : n.kind = .Switch) (ready : Ready n A o) (asked : Asked n A o l.spray p) (key : p.id = parent.payload) (idle : Idle l p.id.val) (out : p.id.val ∉ queued l) (on : S = o.1.spray.isSome) : Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
       (scalar.switch.TransitionState.switch_credit_remote_arrival false S g n parent p (home n) q children)
       (scalar.switch.TransitionState.switch_credit_remote_arrival false S l n parent p 0#usize q children) := by
   unfold scalar.switch.TransitionState.switch_credit_remote_arrival
