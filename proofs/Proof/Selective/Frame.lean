@@ -23,6 +23,7 @@ structure Frames (context : scalar.host.pair.Context) (link : LinkDescriptor) (g
     (r' : RoceGenerator) (s' : RoceSelectiveSenderState) (next' sourced' : U64) (rows : scalar.host.RoceRows) (end_ : U64)
     (packet : RoceEmission) : Prop where
   controller : Advanced context.parent context.flow context.full false r.controller r'.controller rows.controller
+  filled : 0 < packet.bytes.val
   leaves : end_.val = context.parent.key.time_ns.val + DaysExecutor.serializationTimeNs packet.bytes.val link.rate_bps.val
   step : onFrame (conf r s) (rate r') context.parent.key.time_ns.val end_.val context.stop_time_ns.val (selectiveSenderState g r s) =
     some (selectiveSenderState g' r' s', emission packet, frame.timer_ns.map (·.val))
@@ -58,7 +59,7 @@ theorem frame_spec {context : scalar.host.pair.Context} {link : LinkDescriptor} 
   simp only [uncurry_apply_pair] at run
   pass run as found
   obtain ⟨-, up, window⟩ := send_live (stands.can_send chosen)
-  obtain ⟨sent, inv₁, cursor₁, fresh, changed⟩ := emit_spec minAckSizeBytes stands.inv stands.cursor window built
+  obtain ⟨sent, inv₁, cursor₁, fresh, filled, changed⟩ := emit_spec minAckSizeBytes stands.inv stands.cursor window built
   obtain ⟨⟨_, _, gen₁⟩, ⟨_, _, send₁⟩, ⟨_, _, _, _, _, _, _, sel₁⟩⟩ := changed
   have cfg₁ : conf r₁ s₁ = conf r s := by rw [send₁, sel₁]; rfl
   have ctrl₁ : r₁.controller = r.controller := by rw [send₁]
@@ -92,7 +93,7 @@ theorem frame_spec {context : scalar.host.pair.Context} {link : LinkDescriptor} 
       obtain ⟨x, rfl, shows⟩ := written_spec (row := m) stands' view (by rw [made, bind_ok]; exact wrote)
       exact ⟨x, rfl, shows⟩
   obtain ⟨time, tick', data, rfl, rfl, rfl, rfl, rfl, line, shown⟩ := ends'
-  refine ⟨stands', end_, packet, ⟨?_, end_ns_spec ends, ?_, data, fresh, ?_, ⟨?_, ?_, ?_, ?_, ?_⟩, shown⟩⟩
+  refine ⟨stands', end_, packet, ⟨?_, filled, end_ns_spec ends, ?_, data, fresh, ?_, ⟨?_, ?_, ?_, ?_, ?_⟩, shown⟩⟩
   · rw [same, line, ← ctrl₁]; exact advanced
   · rw [onFrame, sent, Option.map_some, time, after, state, show conf _ s' = conf r₁ s' from cfg _, cfg₁, pace, rate, same]
   · rw [tick', tick, state]; rfl

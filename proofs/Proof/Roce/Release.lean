@@ -62,7 +62,7 @@ theorem release_refines {g g' : FlowGeneratorState} {r : RoceGenerator} {host : 
     exact ⟨old.mtu, old.una, old.high, old.total, old.left, old.cursor, old.right, old.count⟩
   · exact ready.follows rfl rfl rfl ready.alpha ready.dormant ready.fixed
   · rw [view]
-    have more : 0 < (senderConfig r).totalBytes := checked.total
+    have more : 0 < (senderConfig r).totalBytes := checked.paced.total
     have some_ : need (senderConfig r) (rate r) (initialSender now.val) = .rest ∨
         need (senderConfig r) (rate r) (initialSender now.val) = .send := by
       simp only [need, initialSender, Nat.not_le.mpr more, ite_false]

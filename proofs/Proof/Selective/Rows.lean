@@ -186,10 +186,14 @@ theorem frame_passes {context : scalar.host.pair.Context} {link : LinkDescriptor
     {frame : scalar.host.pair.Frame} {rows : scalar.host.RoceRows} {packet : RoceEmission}
     (frames : Frames context link g r s next sourced frame g' r' s' next' sourced' rows end_ packet)
     (chosen : (selectiveSenderState g r s).pacer = .waiting) (phase : context.parent.key.phase = 2#u16)
-    (later : context.parent.key.time_ns.val < end_.val)
+    (some_ : 0 < link.rate_bps.val)
     (shown : Shows m context.parent.key context.node context.flow .Frame context.class g r s g' r' s' none none none (some packet)
       (some end_)) :
     Passes (senderRow m line) g r s g' r' s' := by
+  have later : context.parent.key.time_ns.val < end_.val := by
+    have := RoceProof.time_pos frames.filled some_
+    rw [frames.leaves]
+    omega
   refine passes shown frames.moved ?_
   intro row key kind config after ack nack echo emitted ends
   constructor

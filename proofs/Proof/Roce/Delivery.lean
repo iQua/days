@@ -110,7 +110,7 @@ theorem admitted_data {g : FlowGeneratorState} {r : RoceGenerator} {s : RoceRece
   simp only [receiverConfig, senderConfig, packetSize] at total size
   have hi : g.bytes_emitted.val ≤ r.pacer.total_bytes.val := state.order.total
   have mtu : 0 < r.pacer.mtu_bytes.val := state.order.mtu
-  have width := state.narrow
+  have width := state.paced.narrow
   exact ⟨valid, by omega, by omega, by omega⟩
 
 /-- Host data arrival on the side of the receiver. The call to record

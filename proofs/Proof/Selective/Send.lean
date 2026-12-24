@@ -32,7 +32,7 @@ theorem emit_spec {g r s g' r' s'} {node : NodeId} {count next sourced now next'
     send (selectiveConfig r s ack) now.val (selectiveSenderState g r s) =
         some ({ selectiveSenderState g' r' s' with pacer := .resting }, emission e, timer.map (·.val)) ∧
       SenderInv g' r' s' ∧ CursorLeMin s' ∧ freshPayload node count next sourced e.payload next' sourced' ∧
-      Sent g r s now g' r' s' := by
+      0 < e.bytes.val ∧ Sent g r s now g' r' s' := by
   have f := h.facts
   obtain ⟨o, pick, view⟩ := next_ordinal_refines (ackSize := ack) h cursor
   obtain ⟨o', pick', what⟩ := next_ordinal_spec h
@@ -57,6 +57,7 @@ theorem emit_spec {g r s g' r' s'} {node : NodeId} {count next sourced now next'
     obtain ⟨size, hsize, vsize⟩ := size_of_ord_refines r.pacer.mtu_bytes r.pacer.total_bytes ord (by omega)
     obtain ⟨psn, hpsn, vpsn⟩ := psn_of_ord_refines r.pacer.mtu_bytes ord (by
       have := U64.le_max r.pacer.total_bytes; rw [U64.max_eq]; omega)
+    have filled : 0 < size.val := by have := f.mtu; rw [vsize]; unfold sizeOfOrd; omega
     simp only [hsize, hpsn, bind_ok] at run
     replace run := ran run
     obtain ⟨⟨res, n1, s1⟩, made, run⟩ := run
@@ -93,7 +94,7 @@ theorem emit_spec {g r s g' r' s'} {node : NodeId} {count next sourced now next'
       simp only [clear, hcount, hafter, bind_ok, uncurry_apply_pair, ← apply_ite ok] at run
       simp only [ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at run
       obtain ⟨⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl⟩ := run
-      refine ⟨?_, facts_iff.mpr ?_, ?_, charged, ⟨⟨_, _, rfl⟩, ⟨_, _, rfl⟩, ⟨_, _, _, _, _, _, _, rfl⟩⟩⟩
+      refine ⟨?_, facts_iff.mpr ?_, ?_, charged, filled, ⟨⟨_, _, rfl⟩, ⟨_, _, rfl⟩, ⟨_, _, _, _, _, _, _, rfl⟩⟩⟩
       · simp [selectiveSenderState, emission, vpsn, vsize, erased, repair, selectiveConfig, senderConfig]
       · refine {f with repairWords := len.trans f.repairWords, repairRing := ring, apart := f.apart.clear len bits, count := by dsimp only; omega, cursorLow := ?_, cursorHigh := ?_, cursorIdle := ?_, ended := ?_}
         · dsimp only; split <;> [exact Nat.le_refl _; omega]
@@ -167,7 +168,7 @@ theorem emit_spec {g r s g' r' s'} {node : NodeId} {count next sourced now next'
       · simp only [UScalar.lt_equiv, waiting, ite_true, ok.injEq, Prod.mk.injEq,
           core.result.Result.Ok.injEq] at run
         obtain ⟨⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl⟩ := run
-        refine ⟨?_, facts_iff.mpr ?_, none_first, charged, ⟨⟨_, _, rfl⟩, ⟨_, _, rfl⟩, ⟨_, _, _, _, _, _, _, rfl⟩⟩⟩
+        refine ⟨?_, facts_iff.mpr ?_, none_first, charged, filled, ⟨⟨_, _, rfl⟩, ⟨_, _, rfl⟩, ⟨_, _, _, _, _, _, _, rfl⟩⟩⟩
         · cases again : s.first_send_time_ns <;>
           simp [selectiveSenderState, emission, vpsn, vsize, vhigh, acked, none_queued, empty, repair, waiting, again,
             selectiveConfig, senderConfig]
@@ -181,7 +182,7 @@ theorem emit_spec {g r s g' r' s'} {node : NodeId} {count next sourced now next'
         rw [one'] at vgen
         simp only [ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at run
         obtain ⟨⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl⟩ := run
-        refine ⟨?_, facts_iff.mpr ?_, none_first, charged, ⟨⟨_, _, rfl⟩, ⟨_, _, rfl⟩, ⟨_, _, _, _, _, _, _, rfl⟩⟩⟩
+        refine ⟨?_, facts_iff.mpr ?_, none_first, charged, filled, ⟨⟨_, _, rfl⟩, ⟨_, _, rfl⟩, ⟨_, _, _, _, _, _, _, rfl⟩⟩⟩
         · cases again : s.first_send_time_ns <;>
           simp [selectiveSenderState, emission, vpsn, vsize, vhigh, acked, none_queued, empty, repair, waiting, again,
             vgen, vdue, selectiveConfig, senderConfig]

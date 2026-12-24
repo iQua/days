@@ -203,7 +203,7 @@ theorem tick_passes {context : scalar.host.pair.Context} {tick : Option U64} {ro
     rw [settle_free fits]
     rfl
 
-/-- **The row of a frame passes.** `rate_` : the link of the host has a rate, as the validator asks. -/
+/-- **The row of a frame passes.** `some_`: the link of the host has a rate, as the validator asks. -/
 theorem frame_passes {context : scalar.host.pair.Context} {link : LinkDescriptor} {next sourced next' sourced' end_ : U64}
     {frame : scalar.host.pair.Frame} {rows : scalar.host.RoceRows} {packet : roce.RoceEmission}
     (stands : Stands g r) (traced : Traced (senderConfig r) context.stop_time_ns.val (senderState g r)) (stands' : Stands g' r')
@@ -217,22 +217,9 @@ theorem frame_passes {context : scalar.host.pair.Context} {link : LinkDescriptor
   simp only at state sent
   have later : context.parent.key.time_ns.val < end_.val := by
     rw [frames.leaves]
-    have bytes : 0 < packet.bytes.val := by
-      have : packet.bytes.val = packetSize (senderConfig r) (senderState g r).nextPsn := congrArg Emission.bytes sent
-      have mtu := stands.order.mtu
-      rw [this]
-      unfold packetSize
-      omega
-    have : 0 < DaysExecutor.serializationTimeNs packet.bytes.val link.rate_bps.val := by
-      unfold DaysExecutor.serializationTimeNs DaysExecutor.ceilDiv
-      have whole := Nat.div_add_mod (8 * packet.bytes.val * 1000000000) link.rate_bps.val
-      split
-      · rename_i even
-        rw [even] at whole
-        rcases Nat.eq_zero_or_pos (8 * packet.bytes.val * 1000000000 / link.rate_bps.val) with none_ | more
-        · have := some_; rw [none_] at whole; omega
-        · exact more
-      · exact Nat.succ_pos _
+    have : packet.bytes.val = packetSize (senderConfig r) (senderState g r).nextPsn := congrArg Emission.bytes sent
+    have mtu := stands.order.mtu
+    have := RoceProof.time_pos (bytes := packet.bytes.val) (by rw [this]; unfold packetSize; omega) some_
     omega
   refine passes shown frames.moved stands stands' traced (by rw [state]; exact traced.frame stands.order left) ?_
   intro row key kind config before after ack echo emitted ends good old new
