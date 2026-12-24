@@ -40,27 +40,6 @@ pub(super) fn exclusive<T>(
     true
 }
 
-/// Called before link validation. A missing descriptor or a zero
-/// quantum cannot justify parking an otherwise idle host.
-pub(super) fn ready(
-    credit: CreditEgressState,
-    head: Option<crate::PayloadId>,
-    size: impl FnOnce(crate::PayloadId) -> Option<u64>,
-) -> bool {
-    let Some(id) = head else {
-        return false;
-    };
-    let Some(bytes) = size(id) else {
-        return true;
-    };
-    credit.unit_bytes == 0 || credit.available_credits >= credit.packet_units(bytes)
-}
-
-pub(super) fn blocked(credit: CreditEgressState, sender: &crate::RoceGenerator) -> bool {
-    credit.available_credits
-        < credit.packet_units(crate::roce::packet_size(sender, sender.next_psn))
-}
-
 pub(super) fn valid(egress: CreditEgressState) -> bool {
     egress.initial_credits > 0
         && egress.unit_bytes > 0

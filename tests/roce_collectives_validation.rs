@@ -125,7 +125,7 @@ fn a_gated_stage_owns_no_tick_at_any_time() {
     for time_ns in [1_000, 4_000, 777_777] {
         refused(
             &with_tick(&image, slot, roce.pacing_timer_payload, time_ns),
-            "parked pacer owns a pending tick",
+            "does not own one pending tick exactly if its pacer is armed",
         );
     }
 }
@@ -133,7 +133,7 @@ fn a_gated_stage_owns_no_tick_at_any_time() {
 /// Host-link PFC can park a pair with data left to send. Its pacing token must
 /// have no pending tick until the pair restarts.
 #[test]
-fn a_pause_parked_pair_owns_no_tick_at_any_time() {
+fn a_waiting_pair_owns_no_tick_at_any_time() {
     let image = lower("host_pfc/host_pfc_incast_lossless.toml");
     let mut parked = 0;
     for horizon_ns in [350_000, 375_000] {
@@ -155,7 +155,7 @@ fn a_pause_parked_pair_owns_no_tick_at_any_time() {
                         roce.pacing_timer_payload,
                         horizon_ns + 3_000_001,
                     ),
-                    "parked pacer owns a pending tick",
+                    "does not own one pending tick exactly if its pacer is armed",
                 );
             }
         }
@@ -167,27 +167,35 @@ fn a_pause_parked_pair_owns_no_tick_at_any_time() {
 /// feedback changes the sender's arrival count before the stage is released.
 #[test]
 fn feedback_requires_a_released_roce_stage() {
-    // The first ACK is in flight. The next stage uses the same reverse route.
-    let mut image = checkpoint(&lower("roce/roce_compute_dag.toml"), 36_001);
-    let (index, active, mut header) = image
-        .initial_packets
-        .iter()
-        .enumerate()
-        .find_map(|(i, packet)| match packet.kind {
-            PacketKind::RoceAck(header) => Some((i, packet.flow, header)),
-            _ => None,
+    // An ACK is on the last link to its sender, and the next stage uses the same reverse route.
+    let lowered = lower("roce/roce_compute_dag.toml");
+    let (mut image, index, gated) = (20_000..200_000)
+        .step_by(500)
+        .find_map(|horizon_ns| {
+            let image = checkpoint(&lowered, horizon_ns);
+            let index = image.initial_packets.iter().position(|packet| {
+                matches!(packet.kind, PacketKind::RoceAck(_))
+                    && image.initial_events.iter().any(|event| {
+                        event.kind == EventKind::RemoteArrival
+                            && event.payload == packet.id
+                            && event.target == image.flows[packet.flow.0 as usize].source
+                    })
+            })?;
+            let flow = &image.flows[image.initial_packets[index].flow.0 as usize];
+            let host = &image.host_states[image.nodes[flow.source.0 as usize].state_slot as usize];
+            let (gated, _) = host.generators_with_stages().find(|(g, stage)| {
+                matches!(g.kind, FlowGeneratorKind::Roce(_))
+                    && stage.is_some_and(|s| !s.activated)
+                    && image.flows[g.flow.0 as usize].reverse_route == flow.reverse_route
+            })?;
+            let gated = gated.flow;
+            Some((image, index, gated))
         })
-        .unwrap();
-    let flow = &image.flows[active.0 as usize];
-    let host = &image.host_states[image.nodes[flow.source.0 as usize].state_slot as usize];
-    let (gated, _) = host
-        .generators_with_stages()
-        .find(|(g, stage)| {
-            matches!(g.kind, FlowGeneratorKind::Roce(_))
-                && stage.is_some_and(|s| !s.activated)
-                && image.flows[g.flow.0 as usize].reverse_route == flow.reverse_route
-        })
-        .unwrap();
+        .expect("an ACK arrives while a later stage of its host waits");
+    let active = image.initial_packets[index].flow;
+    let PacketKind::RoceAck(mut header) = image.initial_packets[index].kind else {
+        unreachable!()
+    };
     header.acknowledgment = 0;
     for kind in [
         PacketKind::RoceAck(header),
@@ -204,7 +212,7 @@ fn feedback_requires_a_released_roce_stage() {
         ] {
             image.initial_packets[index].flow = active;
             validate(&image, backend).expect("the released stage may receive feedback");
-            image.initial_packets[index].flow = gated.flow;
+            image.initial_packets[index].flow = gated;
             let error =
                 validate(&image, backend).expect_err("the gated stage cannot receive feedback");
             assert!(
@@ -222,17 +230,23 @@ fn feedback_requires_a_released_roce_stage() {
 /// A PAUSE addresses a link, even when the frame names a gated flow.
 #[test]
 fn pfc_can_name_an_unreleased_roce_stage() {
-    let mut image = checkpoint(&lower("roce/roce_ring_release_paused.toml"), 335_827);
+    let lowered = lower("roce/roce_ring_release_paused.toml");
+    let (mut image, frame) = (100_000..1_000_000)
+        .step_by(100)
+        .find_map(|horizon_ns| {
+            let image = checkpoint(&lowered, horizon_ns);
+            let frame = image
+                .initial_packets
+                .iter()
+                .position(|p| matches!(p.kind, PacketKind::Pfc(header) if header.pause))?;
+            Some((image, frame))
+        })
+        .expect("a PAUSE is on its way");
     let (slot, position, _) = roce_stage_slots(&image)
         .into_iter()
         .find(|&(_, _, activated)| !activated)
         .unwrap();
-    let frame = image
-        .initial_packets
-        .iter_mut()
-        .find(|p| matches!(p.kind, PacketKind::Pfc(header) if header.pause))
-        .unwrap();
-    frame.flow = image.host_states[slot].generators[position].flow;
+    image.initial_packets[frame].flow = image.host_states[slot].generators[position].flow;
     validate(&image, Backend::Scalar).expect("the PAUSE never reaches the sender's feedback path");
 }
 
@@ -258,14 +272,6 @@ fn a_gated_roce_stage_is_pristine_and_idle() {
         &control,
         "has a DCQCN controller that moved before its first feedback",
     );
-    let credited = with_roce(&image, slot, position, |_, roce| {
-        roce.pacer.credit_quanta = 1;
-    });
-    refused(
-        &credited,
-        "dependency-blocked after its sending state changed",
-    );
-
     // A pending tick for a gated stage's token, at its scheduled departure.
     let mut ticking = image.clone();
     let host = &ticking.host_states[slot];
@@ -291,7 +297,10 @@ fn a_gated_roce_stage_is_pristine_and_idle() {
     });
     ticking.host_states[slot].next_origin_seq += 1;
     ticking.initial_events.sort_by_key(|event| event.key);
-    refused(&ticking, "parked pacer owns a pending tick");
+    refused(
+        &ticking,
+        "does not own one pending tick exactly if its pacer is armed",
+    );
 }
 
 /// Gated RoCE stages reserve the payload identities of their future sends, as TCP stages do.
@@ -366,9 +375,9 @@ fn gated_stages_on_a_paused_host_stay_off_its_parked_list() {
                 .pfc
                 .as_deref_mut()
                 .expect("pause state")
-                .pause_parked[3]
+                .waiting[3]
                 .insert(position);
-            refused(&listed, "parked list");
+            refused(&listed, "those that wait for the card are");
         }
     }
     assert!(

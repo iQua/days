@@ -104,7 +104,7 @@ fn scenario_path(relative: &str) -> std::path::PathBuf {
 #[test]
 fn hot_structs_keep_base_598e66ab_sizes() {
     assert_eq!(std::mem::size_of::<FlowGeneratorState>(), 352);
-    assert_eq!(std::mem::size_of::<MechanismTransitionRecord>(), 384);
+    assert_eq!(std::mem::size_of::<MechanismTransitionRecord>(), 368);
     assert_eq!(std::mem::size_of::<SimulationImage>(), 280);
     assert_eq!(std::mem::size_of::<RunResult>(), 432);
     assert_eq!(std::mem::size_of::<HostState>(), 224);

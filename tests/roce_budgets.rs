@@ -144,9 +144,9 @@ fn phase_allocations(hosts_per_edge: u64, transport: Transport) -> [u64; 3] {
 ///   TCP's ACKs add), plus one for container drift. Lowering builds each slice at its exact length
 ///   and the validator checks a pair with fixed-width arithmetic, so neither reallocates nor
 ///   allocates per pair.
-/// - CPU and Scalar runs, measured below the open-loop marginal (no pre-produced data packet):
-///   one for container drift.
-const MAX_EXTRA_ALLOCATIONS_PER_HOST: [u64; 3] = [5, 1, 1];
+/// - CPU and Scalar runs, measured at 1.98 and 3.17 per host: the state of the card and the set of
+///   the senders that wait for it, which Scalar also returns, plus one for container drift.
+const MAX_EXTRA_ALLOCATIONS_PER_HOST: [u64; 3] = [5, 3, 4];
 
 #[test]
 fn a_queue_pair_host_costs_one_receiver_table_and_bounded_bookkeeping() {

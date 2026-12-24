@@ -143,7 +143,7 @@ fn swift_preserves_hot_struct_sizes() {
     assert_eq!(std::mem::size_of::<PacketDescriptor>(), 64);
     assert_eq!(std::mem::size_of::<PacketKind>(), 32);
     assert_eq!(std::mem::size_of::<Event>(), 56);
-    assert_eq!(std::mem::size_of::<MechanismTransitionRecord>(), 384);
+    assert_eq!(std::mem::size_of::<MechanismTransitionRecord>(), 368);
 }
 
 #[test]
@@ -658,7 +658,7 @@ rx_target = 31
         .collect();
     let paces: Vec<_> = recs
         .iter()
-        .filter(|r| r.kind == SwiftTransitionKind::Pace && r.payload.is_some())
+        .filter(|r| r.kind == SwiftTransitionKind::Frame)
         .collect();
     assert!(acks[0].fcwnd_after_q16 < SWIFT_Q16);
     assert!(
@@ -1023,53 +1023,27 @@ rx_target = 16
     sender.snd_una = 0;
     sender.rto_ns = 20_000;
     sender.rto_deadline_ns = 20_000;
-    let mut next_tick = 0;
-    let mut status = days_executor::GeneratorStatus::Blocked;
     sender.smoothed_rtt_ns = 15_000;
     sender.has_sample = true;
     // Timeout #1: cuts fcwnd by max_cut (leaving ncwnd untouched per Falcon §10.3.2),
     // updates rto_ns = max(min_rto_ns, 2 * smoothed_rtt_ns) = 30_000.
-    let t1 = days_executor::swift::on_timeout(
-        &mut sender,
-        4000,
-        &mut next_tick,
-        &mut status,
-        10_000_000,
-        20_000,
-    )
-    .unwrap();
+    let t1 = days_executor::swift::on_timeout(&mut sender, 4000, 20_000).unwrap();
     assert_eq!(sender.retransmit_count, 1);
     assert_eq!(sender.fcwnd_q16, 4 * SWIFT_Q16);
     assert_eq!(sender.ncwnd_q16, 8 * SWIFT_Q16);
     assert_eq!(sender.rto_ns, 30_000);
-    assert_eq!(t1.new_rto_ns, 50_000);
+    assert_eq!(t1, 50_000);
     // Timeouts #2, #3, #4: keep fcwnd unchanged while re-arming at now + rto_ns
     let mut now = 50_000;
     for expected_cnt in 2..=4 {
-        let out = days_executor::swift::on_timeout(
-            &mut sender,
-            4000,
-            &mut next_tick,
-            &mut status,
-            10_000_000,
-            now,
-        )
-        .unwrap();
+        let out = days_executor::swift::on_timeout(&mut sender, 4000, now).unwrap();
         assert_eq!(sender.retransmit_count, expected_cnt);
         assert_eq!(sender.fcwnd_q16, 4 * SWIFT_Q16);
         assert_eq!(sender.rto_ns, 30_000);
-        now = out.new_rto_ns;
+        now = out;
     }
     // Timeout #5 (SWIFT_RETRANSMIT_LIMIT): resets fcwnd to min_cwnd_q16!
-    let _ = days_executor::swift::on_timeout(
-        &mut sender,
-        4000,
-        &mut next_tick,
-        &mut status,
-        10_000_000,
-        now,
-    )
-    .unwrap();
+    let _ = days_executor::swift::on_timeout(&mut sender, 4000, now).unwrap();
     assert_eq!(sender.retransmit_count, 5);
     assert_eq!(sender.fcwnd_q16, sender.min_cwnd_q16);
 }
@@ -1150,18 +1124,7 @@ fn swift_nack_cuts_while_the_rtt_is_falling() {
             t1_ns: now - 2_000,
             meta: swift::pack_ack_meta(0, 0, true),
         };
-        swift::on_feedback(
-            sender,
-            4_000,
-            &mut 0,
-            &mut days_executor::GeneratorStatus::Blocked,
-            &table,
-            SwiftFeedbackKind::Nack,
-            header,
-            10_000_000,
-            now,
-        )
-        .unwrap();
+        swift::on_feedback(sender, 4_000, &table, SwiftFeedbackKind::Nack, header, now).unwrap();
     };
     nack(&mut sender, now);
     assert!(
@@ -1785,9 +1748,9 @@ rx_target = 16
     config
 }
 
-/// The pairs park and restart more than 100 times, and the state is the same on Scalar and on
-/// 1, 4 and 16 CPU workers.
-fn assert_parked_pairs_restart(name: &str, config: &str) {
+/// Senders wait at a card whose link stops them, and the state is the same on Scalar and on 1, 4
+/// and 16 CPU workers.
+fn assert_waiting_pairs(name: &str, config: &str) {
     let image = compile_str(name, config).expect("the parking config compiles");
     let full = assert_scalar_cpu_identical(&image, ObservationMode::Full);
     let cpu16 = run_cpu_with_observations(
@@ -1801,18 +1764,23 @@ fn assert_parked_pairs_restart(name: &str, config: &str) {
     )
     .expect("CPU-16 run succeeds");
     assert_eq!(full, cpu16.result, "Scalar vs CPU-16 mismatch");
-    let restarts = swift_records(&full)
-        .iter()
-        .filter(|record| record.kind == SwiftTransitionKind::Resume)
+    let held = (1..200)
+        .map(|step| {
+            run_scalar_with_observations(&image, Some(step * 1_000), ObservationMode::Summary)
+        })
+        .flat_map(|cut| cut.expect("the prefix runs").host_states)
+        .filter(|host| host.in_service.is_none() && !host.tx_ready_pending)
+        .filter_map(|host| host.pfc)
+        .filter(|link| link.waiting.iter().any(|class| !class.is_empty()))
         .count();
     assert!(
-        restarts > 100,
-        "{name}: only {restarts} parked pairs restarted"
+        held > 10,
+        "{name}: only {held} idle cards with waiting senders"
     );
 }
 
 #[test]
-fn swift_pairs_parked_by_pfc_restart_identically() {
+fn swift_pairs_held_by_pfc_run_identically() {
     let link = r#"
 [link]
 mode = "Pfc"
@@ -1826,11 +1794,11 @@ pause_quanta = [0, 0, 0, 1, 1, 0, 0, 0]
 buffer_capacity = [0, 0, 0, 100000, 100000, 0, 0, 0]
 "#;
     let config = parking_config(link, "SP", [3, 4, 3, 3, 4, 3]);
-    assert_parked_pairs_restart("swift_park_pfc", &config);
+    assert_waiting_pairs("swift_park_pfc", &config);
 }
 
 #[test]
-fn swift_pairs_parked_by_credits_restart_identically() {
+fn swift_pairs_held_by_credits_run_identically() {
     let link = r#"
 [link]
 mode = "Credit"
@@ -1842,5 +1810,5 @@ unit_bytes = 1000
 coalesce_units = 4
 "#;
     let config = parking_config(link, "FIFO", [0; 6]);
-    assert_parked_pairs_restart("swift_park_credit", &config);
+    assert_waiting_pairs("swift_park_credit", &config);
 }

@@ -1,7 +1,7 @@
 //! Validate host egress pause state in the lossless incast fixture.
 //!
 //! Each PFC-controlled host link needs pause state. Only switches monitoring that link
-//! can pause it. The parked list must identify exactly the pairs waiting for a resume.
+//! can pause it. The sets of the card hold exactly the pairs that wait for it.
 //! Scalar and CPU revalidate mid-pause checkpoints. Scalar must reject each mutation.
 
 use std::path::Path;
@@ -79,20 +79,20 @@ fn the_lowered_image_validates_on_every_backend() {
 }
 
 #[test]
-fn a_host_owns_pause_state_exactly_when_its_egress_link_is_controlled() {
+fn a_host_with_senders_owns_the_state_of_its_card() {
     let mut missing = lower(None);
     missing.host_states[1].pfc = None;
-    refused(&missing, "must own host egress PFC state");
+    refused(&missing, "has RoCE senders but no state of its card");
 
-    let mut spurious = lower(Some(("\nhost_links = true\n", "\nhost_links = false\n")));
-    validate(&spurious, Backend::Scalar).expect("switch-only PFC validates");
-    spurious.host_states[1].pfc = Some(Box::default());
-    refused(&spurious, "egress link is not PFC-controlled");
+    let mut missing = lower(Some(("\nhost_links = true\n", "\nhost_links = false\n")));
+    validate(&missing, Backend::Scalar).expect("switch-only PFC validates");
+    missing.host_states[1].pfc = None;
+    refused(&missing, "has RoCE senders but no state of its card");
 }
 
-/// Checkpoints mid-run revalidate; the pause state and the parked list are pinned.
+/// Checkpoints mid-run revalidate; the pause state and the waiting senders are pinned.
 #[test]
-fn mid_pause_checkpoints_revalidate_and_pin_the_parked_list() {
+fn mid_pause_checkpoints_revalidate_and_pin_the_waiting_senders() {
     let image = lower(None);
     let mut paused_checkpoints = 0;
     let mut parked_checkpoints = 0;
@@ -124,18 +124,18 @@ fn mid_pause_checkpoints_revalidate_and_pin_the_parked_list() {
         host_pfc_mut(&mut undeclared, host).paused_by_controller[class].insert(NodeId(u64::MAX));
         refused(&undeclared, "undeclared controller");
 
-        if let Some(position) = pfc.pause_parked[class].first().copied() {
+        if let Some(position) = pfc.waiting[class].first().copied() {
             parked_checkpoints += 1;
-            // A parked queue pair dropped from the list: RESUME would never restart it.
+            // A waiting queue pair that the card does not know would never send.
             let mut dropped = state.clone();
-            host_pfc_mut(&mut dropped, host).pause_parked[class].remove(&position);
-            refused(&dropped, "parked list");
-            // A parked queue pair listed under another class.
+            host_pfc_mut(&mut dropped, host).waiting[class].remove(&position);
+            refused(&dropped, "waiting senders");
+            // A waiting queue pair in the set of another class.
             let mut misfiled = state.clone();
-            host_pfc_mut(&mut misfiled, host).pause_parked[class].remove(&position);
-            host_pfc_mut(&mut misfiled, host).pause_parked[(class + 1) % 8].insert(position);
-            refused(&misfiled, "parked list");
-            // A listed queue pair whose pacer is armed.
+            host_pfc_mut(&mut misfiled, host).waiting[class].remove(&position);
+            host_pfc_mut(&mut misfiled, host).waiting[(class + 1) % 8].insert(position);
+            refused(&misfiled, "waiting senders");
+            // A queue pair in the set that has a tick.
             let mut armed = state.clone();
             if let FlowGeneratorKind::Roce(roce) =
                 &mut armed.host_states[host].generators[position].kind
@@ -148,70 +148,47 @@ fn mid_pause_checkpoints_revalidate_and_pin_the_parked_list() {
     assert!(paused_checkpoints > 0, "no checkpoint caught a host pause");
     assert!(
         parked_checkpoints > 0,
-        "no checkpoint caught a parked queue pair"
+        "no checkpoint caught a waiting queue pair"
     );
 }
 
-/// An ACK, NACK or timeout that restarts a parked pair must remove it from the host's
-/// parked list, even if its next tick parks it again. The multi-pair fixture with TCP
-/// on the paused class (`configs/host_pfc/host_pfc_multi_qp_tcp.toml`) exercises this interval.
-/// Validate checkpoints every 250 us for 10 ms on Scalar and two-worker CPU, including
-/// at least one after the restart and before the next `class_paused` tick.
+/// A reply or a timeout can change what a waiting sender may do. The multi-pair fixture with TCP on
+/// the paused class has such replies during pauses: every checkpoint around one is valid.
 #[test]
-fn checkpoints_inside_a_restart_window_revalidate() {
+fn checkpoints_around_replies_to_waiting_senders_revalidate() {
     use days_executor::{
         MechanismTransitionRecord, RocePacerState, RoceSenderKind, RoceTransitionRecord,
     };
     let image = compile_config(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("configs/host_pfc/host_pfc_multi_qp_tcp.toml"),
     )
-    .expect("the multi-pair variant lowers");
+    .expect("the multi-pair fixture lowers");
     let full = run_scalar_with_observations(&image, None, ObservationMode::Full)
-        .expect("the full run succeeds");
-    let mut by_flow = std::collections::BTreeMap::<_, Vec<_>>::new();
-    for record in &full
+        .expect("the Scalar run succeeds");
+    let times = full
         .diagnostics
         .as_ref()
         .expect("full observation")
         .mechanism_transitions
-    {
-        if let MechanismTransitionRecord::Roce(RoceTransitionRecord::Sender(sender)) = record {
-            by_flow.entry(sender.flow).or_default().push(*sender);
+        .iter()
+        .filter_map(|record| match record {
+            MechanismTransitionRecord::Roce(RoceTransitionRecord::Sender(sender))
+                if sender.kind != RoceSenderKind::Frame
+                    && sender.before.pacer == RocePacerState::Waiting =>
+            {
+                Some(sender.key.time_ns)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(!times.is_empty(), "no reply to a waiting sender");
+    for time in times.iter().step_by(times.len().div_ceil(40)) {
+        for horizon_ns in [*time, time + 1] {
+            let state = checkpoint(&image, horizon_ns);
+            for backend in [Backend::Scalar, Backend::Cpu { workers: 2 }] {
+                validate(&state, backend)
+                    .unwrap_or_else(|error| panic!("checkpoint at {horizon_ns} ns: {error}"));
+            }
         }
     }
-    // (restart time, re-park time) of every restart of a pause-parked pair.
-    let windows = by_flow
-        .values()
-        .flat_map(|rows| rows.windows(2))
-        .filter(|pair| {
-            matches!(
-                pair[0].kind,
-                RoceSenderKind::Ack | RoceSenderKind::Nack | RoceSenderKind::Timeout
-            ) && pair[0].before.pacer == RocePacerState::Parked
-                && pair[0].after.pacer == RocePacerState::Armed
-                && pair[1].kind == RoceSenderKind::Tick
-                && pair[1].class_paused
-        })
-        .map(|pair| (pair[0].key.time_ns, pair[1].key.time_ns))
-        .collect::<Vec<_>>();
-    assert!(!windows.is_empty(), "no restart of a pause-parked pair");
-    let mut inside = 0;
-    for horizon_ns in (1..=40).map(|step| step * 250_000) {
-        let state = checkpoint(&image, horizon_ns);
-        validate(&state, Backend::Scalar)
-            .unwrap_or_else(|error| panic!("checkpoint at {horizon_ns} ns: {error}"));
-        validate(&state, Backend::Cpu { workers: 2 })
-            .unwrap_or_else(|error| panic!("checkpoint at {horizon_ns} ns: {error}"));
-        // The exclusive horizon has processed the restart and not yet the re-park.
-        inside += usize::from(
-            windows
-                .iter()
-                .any(|(restart, repark)| *restart < horizon_ns && horizon_ns <= *repark),
-        );
-    }
-    assert!(
-        inside > 0,
-        "no checkpoint fell between a restart and its re-park ({} windows)",
-        windows.len()
-    );
 }

@@ -80,11 +80,10 @@ fn queue_pair() {
             RoceTransitionRecord::Sender(s) => {
                 assert_eq!(s.node.0, event.target);
                 assert_eq!(s.flow, flow.id);
-                assert!(!s.class_paused && !s.window_blocked);
                 (
                     s.kind.label(),
                     s.emitted.map(|p| p.payload),
-                    s.rate_bps,
+                    Some(s.rate_bps),
                     s.input_ce_echo,
                     s.input_acknowledgment,
                 )

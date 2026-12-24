@@ -4,23 +4,23 @@
 //! defaults to false. A fixed window uses `window_bytes`. A variable window uses
 //! `max(1, floor(window_bytes * R_C / R_max))` at the controller rate for the transition.
 //!
-//! A pacing tick checks host PFC first. If the window is enabled and `next_psn - snd_una`
-//! meets or exceeds it, the tick parks without sending or adding credit. A send that closes the
-//! window can also park the pacer immediately. Feedback or a timeout can restart it.
-//! A host RESUME leaves a window-parked pair alone.
+//! A sender whose `next_psn - snd_una` meets or exceeds its window rests: it has no tick and does not
+//! wait at the card. Only its own reply or timeout starts it again.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use days::scenario::compile_config;
 use days_executor::{
-    CpuConfig, DcqcnTransitionRecord, FlowGeneratorKind, FlowId, GeneratorStatus,
-    MechanismTransitionRecord, NodeId, ObservationMode, RocePacerState, RoceSenderKind,
-    RoceSenderRecord, RoceTransitionRecord, RunResult, SimulationImage, run_cpu_with_observations,
-    run_scalar_with_observations,
+    CpuConfig, FlowGeneratorKind, FlowId, GeneratorStatus, MechanismTransitionRecord,
+    ObservationMode, RocePacerState, RoceSenderKind, RoceSenderRecord, RoceTransitionRecord,
+    RunResult, SimulationImage, run_cpu_with_observations, run_scalar_with_observations,
 };
 use tempfile::TempDir;
+
+#[path = "support/aicb.rs"]
+mod aicb;
 
 const WINDOW: &str = "configs/dcqcn_controller/dcqcn_mlx_window.toml";
 
@@ -55,10 +55,10 @@ fn window(record: &RoceSenderRecord, rate_bps: u64) -> u64 {
     u64::try_from(scaled).unwrap().max(1)
 }
 
-fn lowered_windows(image: &SimulationImage) -> Vec<(u64, bool, bool)> {
+fn lowered_windows(image: &SimulationImage) -> Vec<(u64, bool)> {
     queue_pairs(image)
         .into_iter()
-        .map(|(_, roce)| (roce.window_bytes, roce.variable_window, roce.window_parked))
+        .map(|(_, roce)| (roce.window_bytes, roce.variable_window))
         .collect()
 }
 
@@ -67,14 +67,14 @@ fn window_keys_lower_with_their_defaults() {
     assert_eq!(
         lowered_windows(&lower(WINDOW)),
         [
-            (200_000, false, false),
-            (4_000, false, false),
-            (20_000, true, false),
-            (8_000, true, false)
+            (200_000, false),
+            (4_000, false),
+            (20_000, true),
+            (8_000, true)
         ]
     );
     let defaults = "configs/roce/roce_gbn_lossy.toml";
-    assert_eq!(lowered_windows(&lower(defaults)), [(0, false, false); 2]);
+    assert_eq!(lowered_windows(&lower(defaults)), [(0, false); 2]);
     let text = fs::read_to_string(repo_path(defaults)).unwrap();
     let config = text.parse::<toml::Table>().unwrap();
     let flows = config["flow"].as_array().unwrap();
@@ -116,129 +116,72 @@ fn a_variable_window_needs_a_window() {
     )
     .unwrap();
     let image = compile_config(&path).expect("an explicit zero window lowers");
-    assert_eq!(lowered_windows(&image), [(0, false, false); 4]);
+    assert_eq!(lowered_windows(&image), [(0, false); 4]);
 }
 
 fn run_full(image: &SimulationImage) -> RunResult {
     run_scalar_with_observations(image, None, ObservationMode::Full).expect("the fixture runs")
 }
 
-/// Every sender record of the run with the controller rate as of it: the rate its own transition
-/// leaves (`materialize(controller, bound)`, then feedback), from the pair's DCQCN records.
-fn sender_rows_with_rates(
-    image: &SimulationImage,
-    result: &RunResult,
-) -> Vec<(RoceSenderRecord, u64)> {
-    let records = &result
+fn sender_rows(result: &RunResult) -> Vec<RoceSenderRecord> {
+    result
         .diagnostics
         .as_ref()
         .expect("full")
-        .mechanism_transitions;
-    let mut controller_rows = BTreeMap::<FlowId, VecDeque<DcqcnTransitionRecord>>::new();
-    for record in records {
-        if let MechanismTransitionRecord::Dcqcn(row) = record {
-            controller_rows.entry(row.flow).or_default().push_back(*row);
-        }
-    }
-    let mut rates = queue_pairs(image)
-        .into_iter()
-        .map(|(flow, roce)| (flow, roce.controller.config.initial_rate_bps))
-        .collect::<BTreeMap<_, _>>();
-    let mut rows = Vec::new();
-    for record in records {
-        let MechanismTransitionRecord::Roce(RoceTransitionRecord::Sender(row)) = record else {
-            continue;
-        };
-        let rate = rates.get_mut(&row.flow).expect("a queue pair of the image");
-        if let Some(queue) = controller_rows.get_mut(&row.flow) {
-            while queue
-                .front()
-                .is_some_and(|controller| controller.key <= row.key)
-            {
-                *rate = queue.pop_front().unwrap().after.current_rate_bps;
-            }
-        }
-        rows.push((*row, *rate));
-    }
-    rows
+        .mechanism_transitions
+        .iter()
+        .filter_map(|record| match record {
+            MechanismTransitionRecord::Roce(RoceTransitionRecord::Sender(row)) => Some(*row),
+            _ => None,
+        })
+        .collect()
 }
 
-/// A tick can find the window already closed or close it by sending a packet. In the
-/// latter case, count a park only if the pacer stops with more data to send.
-fn starts_window_park(row: &RoceSenderRecord) -> bool {
-    row.window_blocked
-        || (row.kind == RoceSenderKind::Tick
-            && row.emitted.is_some()
-            && row.after.pacer == RocePacerState::Parked
-            && row.after.next_psn < row.total_bytes)
-}
-
+/// A frame leaves only while the window is open. A sender whose window is closed rests until a reply
+/// or a timeout: neither a tick nor the end of a pause makes it send.
 #[test]
-fn window_blocked_ticks_park_without_credit_until_feedback() {
+fn a_sender_with_a_closed_window_rests_until_its_reply() {
     let image = lower(WINDOW);
     let result = run_full(&image);
-    let rows = sender_rows_with_rates(&image, &result);
-    let mut parked = BTreeMap::<FlowId, usize>::new();
-    for (index, (row, rate)) in rows.iter().enumerate() {
-        let outstanding = row.before.next_psn - row.before.snd_una;
-        if row.window_blocked {
-            *parked.entry(row.flow).or_default() += 1;
-            assert_eq!(row.kind, RoceSenderKind::Tick, "{row:?}");
-            assert!(!row.class_paused && row.rate_bps.is_none() && row.emitted.is_none());
-            assert!(outstanding >= window(row, *rate), "{row:?} at {rate}");
-            assert_eq!(row.after.credit_quanta, row.before.credit_quanta);
-            assert_eq!(row.after.pacer, RocePacerState::Parked);
-            assert_eq!(row.after.status, GeneratorStatus::Blocked);
-        } else if starts_window_park(row) {
-            *parked.entry(row.flow).or_default() += 1;
-            assert!(
-                row.after.next_psn - row.after.snd_una >= window(row, *rate),
-                "{row:?} at {rate}"
-            );
-            assert_eq!(row.after.pacer, RocePacerState::Parked);
-            assert_eq!(row.after.status, GeneratorStatus::Blocked);
-        } else if row.kind == RoceSenderKind::Tick && row.rate_bps.is_some() {
-            assert!(
-                row.window_bytes == 0 || outstanding < window(row, *rate),
-                "a crediting tick inside a closed window: {row:?}"
-            );
+    let rows = sender_rows(&result);
+    let mut rested = BTreeMap::<FlowId, usize>::new();
+    // The rate after the last row of each flow.
+    let mut rates = BTreeMap::<FlowId, u64>::new();
+    for (index, row) in rows.iter().enumerate() {
+        let stored = rates.insert(row.flow, row.rate_bps);
+        let closed = |view: &days_executor::RoceSenderView, rate| {
+            row.window_bytes != 0 && view.next_psn - view.snd_una >= window(row, rate)
+        };
+        if row.kind == RoceSenderKind::Frame {
+            // The frame leaves with the stored rate. The controller advances after it.
+            let stored = stored.expect("a tick comes first");
+            assert!(!closed(&row.before, stored), "{row:?} at {stored}");
         }
-        if starts_window_park(row) {
-            // Only feedback or a timeout restarts a window-parked pacer: never a tick, a rate
-            // change or a host RESUME.
+        if row.after.next_psn < row.total_bytes
+            && closed(&row.after, row.rate_bps)
+            && row.after.pacer != RocePacerState::Armed
+        {
+            *rested.entry(row.flow).or_default() += 1;
+            assert_eq!(row.after.pacer, RocePacerState::Parked);
+            assert_eq!(row.after.status, GeneratorStatus::Blocked);
             let next = rows[index + 1..]
                 .iter()
-                .find(|(later, _)| later.flow == row.flow)
-                .expect("a window-parked pair hears from its receiver again");
+                .find(|later| later.flow == row.flow)
+                .expect("a reply comes");
             assert!(
                 matches!(
-                    next.0.kind,
+                    next.kind,
                     RoceSenderKind::Ack | RoceSenderKind::Nack | RoceSenderKind::Timeout
                 ),
-                "{:?} after a window park",
-                next.0
+                "{:?} after a closed window",
+                next
             );
-        }
-        // An armed pacer predicts Blocked while its window binds.
-        if row.after.pacer == RocePacerState::Armed
-            && row.window_bytes != 0
-            && row.after.next_psn < row.total_bytes
-            && row.after.next_psn - row.after.snd_una >= window(row, *rate)
-        {
-            assert_eq!(row.after.status, GeneratorStatus::Blocked, "{row:?}");
         }
     }
     // The 4,000 B pair and both variable windows bind; the 200,000 B pair drives host 1's pauses.
-    let small = rows
-        .iter()
-        .filter(|(row, _)| row.window_bytes <= 20_000)
-        .map(|(row, _)| row.flow)
-        .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(small.len(), 3);
-    assert!(
-        small.iter().all(|flow| parked.contains_key(flow)),
-        "every small window binds: {parked:?}"
-    );
+    for row in rows.iter().filter(|row| row.window_bytes <= 20_000) {
+        assert!(rested.contains_key(&row.flow), "{rested:?}");
+    }
     let finished = result
         .host_states
         .iter()
@@ -248,97 +191,26 @@ fn window_blocked_ticks_park_without_credit_until_feedback() {
     assert_eq!(finished, 4, "every queue pair completes");
 }
 
-/// The instant after a host pause begins over a window-parked pair, and the RESUME that ends it
-/// while the pair is still parked: the state the stored `window_parked` bit exists for (the
-/// pause-parked list must not hold the pair, and the RESUME must not restart it).
-fn paused_window_parked_interval(result: &RunResult) -> Option<(FlowId, u64, u64)> {
-    let records = &result
-        .diagnostics
-        .as_ref()
-        .expect("full")
-        .mechanism_transitions;
-    let mut parked_at = BTreeMap::<FlowId, (NodeId, u64)>::new();
-    let mut asserted = BTreeMap::<(NodeId, u64), bool>::new();
-    let mut pause_began = BTreeMap::<FlowId, u64>::new();
-    for record in records {
-        match record {
-            MechanismTransitionRecord::Roce(RoceTransitionRecord::Sender(row)) => {
-                if starts_window_park(row) {
-                    parked_at.insert(row.flow, (row.node, row.key.time_ns));
-                } else if row.after.pacer != RocePacerState::Parked
-                    || row.after.status == GeneratorStatus::Finished
-                {
-                    parked_at.remove(&row.flow);
-                    pause_began.remove(&row.flow);
-                }
-            }
-            MechanismTransitionRecord::PfcControl(control) if control.priority == 3 => {
-                asserted.insert(
-                    (control.node, control.controlled_link.0),
-                    !control.after_controllers.is_empty(),
-                );
-                let paused = asserted
-                    .iter()
-                    .any(|(&(node, _), &on)| node == control.node && on);
-                for (&flow, &(node, _)) in &parked_at {
-                    if node != control.node {
-                        continue;
-                    }
-                    if paused {
-                        pause_began.entry(flow).or_insert(control.key.time_ns);
-                    } else if let Some(&began) = pause_began.get(&flow) {
-                        return Some((flow, began, control.key.time_ns));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
+/// The number of events of the GPT-13B trace through 1 ms past its first compute segment.
 #[test]
-fn a_host_resume_does_not_restart_a_window_parked_pair() {
-    let image = lower(WINDOW);
-    let full = run_full(&image);
-    let (flow, paused_ns, resumed_ns) = paused_window_parked_interval(&full)
-        .expect("some window-parked pair sits in a class paused at its host until a RESUME");
-    // A checkpoint inside the pause holds the pair window-parked and outside the parked list;
-    // resuming from it reproduces the uninterrupted run.
-    let horizon = paused_ns + 1;
-    assert!(horizon < resumed_ns);
-    let prefix = run_scalar_with_observations(&image, Some(horizon), ObservationMode::Summary)
-        .expect("the prefix runs");
-    let host = prefix
+fn gpt13b_slice_keeps_events_per_data_packet() {
+    let image = lower("tests/fixtures/aicb/gpt13b-simai.toml");
+    let horizon = aicb::first_segment_end(&image) + 1_000_000;
+    let run = days_executor::run_scalar_rounds(&image, Some(horizon)).expect("the slice runs");
+    let events = run
+        .rounds
+        .iter()
+        .map(|round| round.events_processed)
+        .sum::<u64>();
+    let data_packets = run
+        .result
         .host_states
         .iter()
-        .find(|state| {
-            state
-                .generators
-                .iter()
-                .any(|generator| generator.flow == flow)
-        })
-        .unwrap();
-    let position = host
-        .generators
-        .iter()
-        .position(|generator| generator.flow == flow)
-        .unwrap();
-    let FlowGeneratorKind::Roce(roce) = host.generators[position].kind else {
-        unreachable!()
-    };
-    assert!(roce.window_parked && !roce.pacer_armed);
-    let pfc = host.pfc.as_deref().expect("host-link PFC");
-    assert!(pfc.is_paused(3) && !pfc.pause_parked[3].contains(&position));
-    let mut resumed = image.clone();
-    resumed.host_states.clone_from(&prefix.host_states);
-    resumed.switch_states.clone_from(&prefix.switch_states);
-    resumed.initial_packets.clone_from(&prefix.resident_packets);
-    resumed.initial_events.clone_from(&prefix.pending_events);
-    let finished = run_scalar_with_observations(&resumed, None, ObservationMode::Summary)
-        .expect("the checkpoint validates and runs");
-    assert_eq!(finished.host_states, full.host_states);
-    assert_eq!(finished.switch_states, full.switch_states);
+        .flat_map(|state| &state.generators)
+        .filter(|generator| matches!(generator.kind, FlowGeneratorKind::Roce(_)))
+        .map(|generator| generator.packets_emitted)
+        .sum::<u64>();
+    assert_eq!((events, data_packets), (2_114_304, 176_640));
 }
 
 #[test]

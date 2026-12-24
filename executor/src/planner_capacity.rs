@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use crate::{
-    EventKind, FlowGeneratorKind, GeneratorStatus, NodeId, NodeKind, PacketKind, SimulationImage,
-    TcpGenerator, device_sizing::paced_single_source_queue_bound,
+    EventKind, FlowGeneratorKind, GeneratorStatus, HpccGenerator, NodeId, NodeKind, PacketKind,
+    RoceGenerator, SimulationImage, TcpGenerator, device_sizing::paced_single_source_queue_bound,
 };
 
 use crate::device_event_record::{EVENT_WORDS, stored_event_words, stream_event_class};
@@ -1398,13 +1398,13 @@ fn legacy_source_queue_packet_bound(
 /// The bound, per flow:
 /// - **Initial packets** (routed and live, counted exactly as `flow_packet_counts` counts them)
 ///   are kept whole.
-/// - **Paced emissions:** a constant, rate, DCQCN or queue-pair generator sends at most one packet
-///   per pacing tick, its ticks (the packets, with HPCC) are at least one interval apart, and no
-///   tick precedes the image's earliest pending event, since a Blocked generator is released only
-///   by an event and nothing happens before the first one. Between
-///   `lo = max(next tick, earliest event)` and the planning end (`planning_horizon_ns`, inclusive)
-///   it therefore sends at most `(end - lo) / interval + 1` packets; one more covers a stage release that re-anchors a queue pair's grid off its old
-///   points. A generator past its sending states sends none.
+/// - **Paced emissions:** two packets of a constant, rate or DCQCN source are at least one pacing
+///   interval apart, and two packets of a queue pair at least the time of a full packet at its
+///   highest rate. None precedes the image's earliest pending event, since a sender without a tick
+///   moves only at an event. Between `lo = max(next tick, earliest event)` and the planning end
+///   (`planning_horizon_ns`, inclusive) a generator therefore sends at most
+///   `(end - lo) / interval + 1` packets; one more covers a packet that the card held back. A
+///   generator past its sending states sends none.
 /// - **TCP** senders have no pacing grid: their whole-run count stands.
 /// - **Feedback** is at most one packet per data packet for TCP, DCQCN and queue pairs (the
 ///   whole-run counts use the same rule), plus the feedback already in flight.
@@ -1466,29 +1466,18 @@ pub(crate) fn observation_packet_counts(
             FlowGeneratorKind::Dcqcn(dcqcn) => {
                 sending.then_some((next, dcqcn.rate.pacing_interval_ns))
             }
-            FlowGeneratorKind::Roce(roce) => {
-                if roce.pacer_armed {
-                    Some((next, roce.pacer.pacing_interval_ns))
-                } else if status == GeneratorStatus::Blocked {
-                    Some((
-                        roce.pacer.first_pacing_time_ns,
-                        roce.pacer.pacing_interval_ns,
-                    ))
+            FlowGeneratorKind::Roce(RoceGenerator {
+                pacer, pacer_armed, ..
+            })
+            | FlowGeneratorKind::Hpcc(HpccGenerator {
+                pacer, pacer_armed, ..
+            }) => {
+                let first = if pacer_armed {
+                    next
                 } else {
-                    None
-                }
-            }
-            FlowGeneratorKind::Hpcc(hpcc) => {
-                if hpcc.pacer_armed {
-                    Some((next, hpcc.pacer.pacing_interval_ns))
-                } else if status == GeneratorStatus::Blocked {
-                    Some((
-                        hpcc.pacer.first_pacing_time_ns,
-                        hpcc.pacer.pacing_interval_ns,
-                    ))
-                } else {
-                    None
-                }
+                    pacer.first_pacing_time_ns
+                };
+                (pacer_armed || sending).then_some((first, pacer.pacing_interval_ns))
             }
             FlowGeneratorKind::Tcp(_) | FlowGeneratorKind::Swift(_) => {
                 emissions[flow] = None;

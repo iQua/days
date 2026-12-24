@@ -6,7 +6,7 @@ use crate::{
     PacketKind, RoceCongestionControl, RoceGenerator, RoceReceiverState,
 };
 
-use super::{roce_boundary, roce_grid_ticks, ticks_from};
+use super::{card, roce_boundary};
 
 /// The fixed-rate profile has no active reaction point. Check this before the general
 /// DCQCN diagnostics so a malformed fixed-rate controller gets the specific refusal.
@@ -80,16 +80,33 @@ pub(super) fn remaining(
     Ok((pacer.total_bytes - generator.bytes_emitted).div_ceil(pacer.mtu_bytes))
 }
 
-/// Every PSN names a whole packet boundary, even during replay. The outstanding
-/// count is measured from the high-water mark, not the retransmission cursor.
-fn state(generator: &FlowGeneratorState, sender: &RoceGenerator) -> Result<(), SenderRefusal> {
+/// The packet sizes, and the time of a full packet at the highest rate, which no two packets are
+/// closer than.
+pub(super) fn pacing(sender: &RoceGenerator) -> Result<(), SenderRefusal> {
     let pacer = &sender.pacer;
-    if pacer.pacing_interval_ns == 0 || pacer.mtu_bytes == 0 || pacer.total_bytes == 0 {
-        return Err(Invalid("needs a positive pacing interval, MTU and total"));
+    if pacer.mtu_bytes == 0 || pacer.total_bytes == 0 {
+        return Err(Invalid("needs a positive MTU and total"));
     }
     if pacer.mtu_bytes > u64::from(u32::MAX) {
         return Err(Invalid("needs an MTU of at most 4294967295 bytes"));
     }
+    let fastest = sender.controller.config.maximum_rate_bps;
+    match crate::hpcc::pacing_interval_ns(pacer.mtu_bytes, fastest) {
+        Some(interval_ns) if interval_ns == pacer.pacing_interval_ns => {}
+        _ => {
+            return Err(Invalid(
+                "pacing interval is not the time of a full packet at the maximum rate",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Every PSN names a whole packet boundary, even during replay. The outstanding
+/// count is measured from the high-water mark, not the retransmission cursor.
+fn state(generator: &FlowGeneratorState, sender: &RoceGenerator) -> Result<(), SenderRefusal> {
+    let pacer = &sender.pacer;
+    pacing(sender)?;
     remaining(generator, sender)?;
     let high = generator.bytes_emitted;
     if sender.snd_una > sender.next_psn
@@ -115,17 +132,6 @@ fn state(generator: &FlowGeneratorState, sender: &RoceGenerator) -> Result<(), S
     if sender.variable_window && sender.window_bytes == 0 {
         return Err(Invalid("has a variable window without a window"));
     }
-    if sender.window_parked
-        && (sender.window_bytes == 0
-            || sender.pacer_armed
-            || status != GeneratorStatus::Blocked
-            || sender.next_psn >= pacer.total_bytes
-            || sender.next_psn <= sender.snd_una)
-    {
-        return Err(Invalid(
-            "is window-parked without a window, a parked Blocked pacer, or bytes in flight",
-        ));
-    }
     Ok(())
 }
 
@@ -150,128 +156,46 @@ fn token(
     Ok(())
 }
 
-/// An armed tick can outlive the last advancing ACK. Predict its effect only
-/// while data remains. A window park stores its grid floor in the departure.
-#[allow(clippy::manual_is_multiple_of)]
-fn schedule(
+/// The one pending tick of a sender, or none, and its status (`card::status`).
+pub(super) fn schedule(
     generator: &FlowGeneratorState,
-    sender: &RoceGenerator,
+    armed: bool,
+    need: crate::scalar::card::Need,
     gated: bool,
     ticks: usize,
-    blocked: impl FnOnce() -> bool,
-) -> Result<(), SenderRefusal> {
-    let departure = generator.next_emission.departure_time_ns;
-    let status = generator.next_emission.status;
-    let pacer = &sender.pacer;
-    let on_grid = departure >= pacer.first_pacing_time_ns
-        && (departure - pacer.first_pacing_time_ns) % pacer.pacing_interval_ns == 0;
-    if sender.pacer_armed {
-        if ticks != 1 || !on_grid {
-            return Err(Invalid("armed pacer has no pending on-grid tick"));
-        }
-        if status == GeneratorStatus::Stopped {
-            return Err(Invalid("armed pacer has a stopped status"));
-        }
-        if sender.next_psn < pacer.total_bytes && sender.snd_una < pacer.total_bytes {
-            let tick = u128::from(sender.controller.current_rate_bps)
-                * u128::from(pacer.pacing_interval_ns);
-            if pacer.credit_quanta.checked_add(tick).is_none() {
-                return Err(Invalid("pacing credit exceeds u128"));
-            }
-            if status != crate::roce::armed_status(sender) {
-                return Err(Invalid("pacer status disagrees with its next-tick credit"));
-            }
-        }
-    } else {
-        if ticks != 0 {
-            return Err(Invalid("parked pacer owns a pending tick"));
-        }
-        if status == GeneratorStatus::Scheduled {
-            return Err(Invalid("parked pacer is Scheduled"));
-        }
-        if sender.window_parked && !on_grid {
-            return Err(Invalid(
-                "window-parked pacer floor is not on its pacing grid",
-            ));
-        }
-        if status == GeneratorStatus::Blocked
-            && sender.next_psn < pacer.total_bytes
-            && !gated
-            && !sender.window_parked
-            && !blocked()
-        {
-            return Err(Invalid("parked pacer has packets left to send"));
-        }
-    }
-    Ok(())
-}
-
-/// A NACK or timeout can rewind even a stopped sender. Early feedback
-/// can turn a window floor into a stopped departure.
-fn stopped(
-    generator: &FlowGeneratorState,
-    sender: &RoceGenerator,
     stop: u64,
-    first: Option<u64>,
 ) -> Result<(), SenderRefusal> {
-    let departure = generator.next_emission.departure_time_ns;
-    let stopped = generator.next_emission.status == GeneratorStatus::Stopped;
-    if stopped && departure <= stop {
-        return Err(Invalid("is Stopped at or before the stop time"));
+    if ticks != usize::from(armed) {
+        return Err(Invalid(
+            "does not own one pending tick exactly if its pacer is armed",
+        ));
     }
-    if (stopped || sender.window_parked) && departure > stop {
-        if let Some(first) = first {
-            let next = crate::roce::restart_time_ns(sender, first)
-                .ok_or(Invalid("cannot represent its next pacing tick"))?;
-            if next <= stop {
-                return Err(Invalid("can be Stopped with a pacing tick still reachable"));
-            }
-        }
+    if gated {
+        return Ok(());
     }
-    Ok(())
+    match card::status(&generator.next_emission, armed, need, stop) {
+        Ok(()) => Ok(()),
+        Err(message) => Err(Invalid(message)),
+    }
 }
 
-/// Crediting ticks are separated by at least one interval. After a cut a
-/// release or feedback at or beyond a window floor may tick immediately.
+/// How many frames a sender can still send.
 pub(super) fn opportunities(
     generator: &FlowGeneratorState,
     sender: &RoceGenerator,
-    gated: bool,
     stop: u64,
     first: Option<u64>,
 ) -> Result<u64, SenderRefusal> {
-    let slots = if sender.pacer_armed || generator.next_emission.status != GeneratorStatus::Blocked
-    {
-        roce_grid_ticks(stop, generator, sender)
-    } else {
-        let Some(first) = first else {
-            return Ok(0);
-        };
-        let start = if gated
-            || sender.window_parked && first >= generator.next_emission.departure_time_ns
-        {
-            first
-        } else {
-            let Some(next) = crate::roce::restart_time_ns(sender, first) else {
-                return Ok(0);
-            };
-            next
-        };
-        ticks_from(start, stop, sender.pacer.pacing_interval_ns)
-    };
-    match u64::try_from(slots) {
+    let frames = card::frames(
+        &generator.next_emission,
+        sender.pacer_armed,
+        first,
+        sender.pacer.pacing_interval_ns,
+        stop,
+    );
+    match u64::try_from(frames) {
         Ok(count) => Ok(count),
         Err(_) => Err(SenderRefusal::Ticks),
-    }
-}
-
-/// Reserve enough space for every tick at the maximum rate with no debits.
-fn credit_room(sender: &RoceGenerator, ticks: u64) -> bool {
-    let tick = u128::from(sender.controller.config.maximum_rate_bps)
-        * u128::from(sender.pacer.pacing_interval_ns);
-    match tick.checked_mul(u128::from(ticks)) {
-        Some(total) => total.checked_add(sender.pacer.credit_quanta).is_some(),
-        None => false,
     }
 }
 
@@ -293,7 +217,7 @@ fn timeout(
     Ok(())
 }
 
-/// A stage waiting for its prerequisites has neither sent nor earned credit.
+/// A stage waiting for its prerequisites has sent nothing.
 fn unreleased(generator: &FlowGeneratorState, sender: &RoceGenerator) -> Result<(), SenderRefusal> {
     if generator.packets_emitted != 0
         || generator.bytes_emitted != 0
@@ -301,9 +225,7 @@ fn unreleased(generator: &FlowGeneratorState, sender: &RoceGenerator) -> Result<
         || sender.next_psn != 0
         || sender.snd_una != 0
         || sender.rto_deadline_ns != 0
-        || sender.pacer.credit_quanta != 0
         || sender.pacer_armed
-        || sender.window_parked
         || generator.next_emission.status != GeneratorStatus::Blocked
         || generator.next_emission.departure_time_ns != 0
         || sender.pacer.first_pacing_time_ns != 0
@@ -344,6 +266,23 @@ fn receiver(
     Ok(())
 }
 
+/// The ticks at the time that an armed sender names, or all of them if there are others or the sender
+/// is not armed.
+pub(super) fn pending(
+    generator: &FlowGeneratorState,
+    armed: bool,
+    ticks: impl Fn(Option<u64>) -> usize,
+) -> usize {
+    let all = ticks(None);
+    if armed && all == 1 {
+        ticks(Some(generator.next_emission.departure_time_ns))
+    } else if armed {
+        usize::MAX
+    } else {
+        all
+    }
+}
+
 /// The generator's mode and controller have already been checked. A time
 /// selects events at that instant. None counts every event for the token.
 #[allow(clippy::too_many_arguments)]
@@ -354,23 +293,17 @@ pub(super) fn validate_sender(
     stop: u64,
     first: Option<u64>,
     resident: Option<&PacketDescriptor>,
-    ticks: impl FnOnce(Option<u64>) -> usize,
-    blocked: impl FnOnce() -> bool,
+    ticks: impl Fn(Option<u64>) -> usize,
     timers: impl Fn(Option<u64>) -> u64,
     reverse: bool,
     peer: impl FnOnce() -> Option<RoceReceiverState>,
 ) -> Result<(), SenderRefusal> {
     state(generator, sender)?;
     token(generator, sender, resident)?;
-    let departure = sender
-        .pacer_armed
-        .then_some(generator.next_emission.departure_time_ns);
-    schedule(generator, sender, gated, ticks(departure), blocked)?;
-    stopped(generator, sender, stop, first)?;
-    let count = opportunities(generator, sender, gated, stop, first)?;
-    if !credit_room(sender, count) {
-        return Err(Invalid("pacing credit can exceed u128 before stop"));
-    }
+    let pending = pending(generator, sender.pacer_armed, ticks);
+    let need = crate::roce::need(sender);
+    schedule(generator, sender.pacer_armed, need, gated, pending, stop)?;
+    opportunities(generator, sender, stop, first)?;
     timeout(sender, generator.bytes_emitted, timers(None), || {
         timers(Some(sender.rto_deadline_ns))
     })?;

@@ -79,7 +79,7 @@ macro_rules! fields {
 
 fn link_extra(p: &HostPfcState) -> String {
     let extra = p.extra.as_deref();
-    fields!(p; paused_by_controller, pause_parked, extra = lean(&extra))
+    fields!(p; paused_by_controller, waiting, extra = lean(&extra))
 }
 
 fn host(h: &HostState) -> String {

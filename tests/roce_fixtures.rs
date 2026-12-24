@@ -59,9 +59,6 @@ struct Contract {
     pfc_controls: usize,
     /// PFC pauses applied at a host's egress (host-link PFC).
     host_pauses: usize,
-    /// Sender ticks that found their queue pair's data class paused, and RESUME restarts.
-    class_paused_ticks: usize,
-    resumes: usize,
     timeouts: usize,
     dropped: u128,
 }
@@ -129,18 +126,6 @@ fn contract(result: &RunResult) -> Contract {
                 }
             }
             MechanismTransitionRecord::Roce(RoceTransitionRecord::Sender(sender))
-                if sender.kind == RoceSenderKind::Resume =>
-            {
-                assert!(!sender.class_paused, "{sender:?}");
-                contract.resumes += 1;
-            }
-            MechanismTransitionRecord::Roce(RoceTransitionRecord::Sender(sender))
-                if sender.class_paused =>
-            {
-                assert_eq!(sender.kind, RoceSenderKind::Tick, "{sender:?}");
-                contract.class_paused_ticks += 1;
-            }
-            MechanismTransitionRecord::Roce(RoceTransitionRecord::Sender(sender))
                 if sender.kind == RoceSenderKind::Timeout =>
             {
                 contract.timeouts += 1;
@@ -177,7 +162,7 @@ fn lossless_pfc_completes_without_loss_or_recovery() {
 }
 
 /// Host-link PFC must keep the incast lossless with retransmission timeouts disabled.
-/// The switches pause the sender NICs, and the affected queue pairs park and resume.
+/// The switches pause the sender NICs, and the affected queue pairs wait.
 #[test]
 fn host_pfc_incast_pauses_sender_nics_and_loses_nothing() {
     let image = lower("host_pfc/host_pfc_incast_lossless.toml");
@@ -207,8 +192,6 @@ fn host_pfc_incast_pauses_sender_nics_and_loses_nothing() {
         "{contract:?}"
     );
     assert!(contract.host_pauses > 0, "{contract:?}");
-    assert!(contract.class_paused_ticks > 0, "{contract:?}");
-    assert!(contract.resumes > 0, "{contract:?}");
     no_host_starts_a_paused_class(&image, &result);
 }
 
@@ -296,7 +279,7 @@ fn no_host_starts_a_paused_class(image: &SimulationImage, result: &RunResult) ->
 
 /// In `configs/host_pfc/host_pfc_multi_qp_tcp.toml`, host 1 runs several queue pairs and host 2
 /// sends TCP traffic on the same paused class. All five pairs and the TCP flow must finish
-/// without loss. A single RESUME must restart multiple pairs.
+/// without loss.
 #[test]
 fn several_queue_pairs_and_tcp_on_a_paused_class() {
     let image = lower("host_pfc/host_pfc_multi_qp_tcp.toml");
@@ -327,24 +310,6 @@ fn several_queue_pairs_and_tcp_on_a_paused_class() {
         [true],
         "the TCP flow on the paused class completes"
     );
-    // Each restarted pair contributes one row at the RESUME's event key.
-    let mut resumes_by_key = std::collections::BTreeMap::<_, usize>::new();
-    for record in &result
-        .diagnostics
-        .as_ref()
-        .expect("full observation")
-        .mechanism_transitions
-    {
-        if let MechanismTransitionRecord::Roce(RoceTransitionRecord::Sender(sender)) = record {
-            if sender.kind == RoceSenderKind::Resume {
-                *resumes_by_key.entry(sender.key).or_default() += 1;
-            }
-        }
-    }
-    assert!(
-        resumes_by_key.values().any(|rows| *rows >= 2),
-        "no RESUME restarted two pairs: {resumes_by_key:?}"
-    );
     // Egress eligibility is exercised: packets of the paused class wait in a host queue and start
     // at the RESUME that releases them, and no host starts a paused-class packet.
     assert!(
@@ -374,7 +339,6 @@ fn host_links_variant(test: &str, line: &str) -> SimulationImage {
 #[test]
 fn without_host_links_the_host_pfc_incast_drops() {
     let image = host_links_variant("off", "\nhost_links = false\n");
-    assert!(image.host_states.iter().all(|state| state.pfc.is_none()));
     let result = run_scalar_with_observations(&image, None, ObservationMode::Summary)
         .expect("the Scalar run succeeds");
     assert!(result.summary.dropped_packets > 0, "{:?}", result.summary);
@@ -591,7 +555,6 @@ fn hpcc_incast_with_host_pfc_loses_nothing() {
         "{contract:?}"
     );
     assert!(contract.host_pauses > 0, "{contract:?}");
-    assert!(contract.resumes > 0, "{contract:?}");
 }
 
 /// Run both HPCC checks for 64 queue pairs at 100 Gbps with

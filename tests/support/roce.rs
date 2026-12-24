@@ -51,9 +51,9 @@ pub(super) fn sender(h: &HostState, holders: Value, parked: Value) -> Value {
     let pair = json!({
         "controller": controller, "anchor": r.pacer.first_pacing_time_ns,
         "interval": r.pacer.pacing_interval_ns, "mtu": r.pacer.mtu_bytes, "total": r.pacer.total_bytes,
-        "credit": r.pacer.credit_quanta, "token": r.pacing_timer_payload.0, "next": r.next_psn,
+        "token": r.pacing_timer_payload.0, "next": r.next_psn,
         "ack": r.snd_una, "deadline": r.rto_deadline_ns, "rto": r.rto_ns, "window": r.window_bytes,
-        "armed": r.pacer_armed, "variable": r.variable_window, "windowPark": r.window_parked,
+        "armed": r.pacer_armed, "variable": r.variable_window,
     });
     json!({
         "holders": holders, "parked": parked,

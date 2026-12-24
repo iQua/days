@@ -160,7 +160,6 @@ fn gated_roce_stages_hold_their_tokens_zero_anchors_and_no_event() {
                     (roce.next_psn, roce.snd_una, roce.rto_deadline_ns),
                     (0, 0, 0)
                 );
-                assert_eq!(roce.pacer.credit_quanta, 0);
             }
         }
         assert!(gated > 0, "{name}: some stage is gated");

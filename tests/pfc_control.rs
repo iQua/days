@@ -8,8 +8,7 @@ use days::scenario::compile_config;
 use days_executor::{
     FlowGeneratorKind, GeneratorStatus, HostState, MechanismTransitionRecord, NodeKind,
     ObservationMode, PacketDescriptor, PacketKind, PfcControlAction, PfcControlTransitionRecord,
-    RocePacerState, RoceSenderKind, RoceSenderView, RoceTransitionRecord, SchedulerKind,
-    SimulationImage, packet_kind_name, run_scalar, run_scalar_with_observations,
+    SchedulerKind, SimulationImage, packet_kind_name, run_scalar, run_scalar_with_observations,
     run_scalar_with_witnesses,
 };
 use serde::Deserialize;
@@ -49,7 +48,7 @@ fn parked_and_released(
 ) -> (Vec<Value>, Vec<Value>) {
     // Merge the per-class sets in generator (FlowId) order for Lean's flat inventory.
     let mut classes = BTreeMap::new();
-    for (priority, positions) in before.pfc_state().unwrap().pause_parked.iter().enumerate() {
+    for (priority, positions) in before.pfc_state().unwrap().waiting.iter().enumerate() {
         for &pos in positions {
             assert!(classes.insert(pos, priority).is_none());
         }
@@ -67,13 +66,13 @@ fn parked_and_released(
             "anchor": qp.pacer.first_pacing_time_ns, "interval": qp.pacer.pacing_interval_ns,
             "position": pos, "data": flow.priority, "count": before.generators.len(),
             "stages": before.stages.len(), "blocked": generator.next_emission.status == GeneratorStatus::Blocked,
-            "armed": qp.pacer_armed, "window": qp.window_parked, "variable": qp.variable_window,
+            "armed": qp.pacer_armed, "variable": qp.variable_window,
             "next": qp.next_psn, "una": qp.snd_una, "sent": generator.bytes_emitted,
             "total": qp.pacer.total_bytes, "controllerArmed": qp.controller.armed,
             "increaseArmed": qp.controller.increase_armed,
             "decreasePending": qp.controller.decrease_pending,
         }));
-        if !after.pfc_state().unwrap().pause_parked[priority].contains(&pos) {
+        if !after.pfc_state().unwrap().waiting[priority].contains(&pos) {
             let current = &after.generators[pos];
             let FlowGeneratorKind::Roce(qp) = &current.kind else {
                 panic!("released non-RoCE generator")
@@ -93,40 +92,15 @@ fn sender_rows(
     control: &PfcControlTransitionRecord,
 ) -> Vec<Value> {
     let mut controls = Vec::new();
-    let mut resumes = Vec::new();
     for row in records.iter().filter(|r| r.key() == control.key) {
         match row {
             MechanismTransitionRecord::PfcControl(c) => controls.push(c),
-            MechanismTransitionRecord::Roce(RoceTransitionRecord::Sender(s)) => {
-                assert_eq!(s.node, control.node);
-                assert_eq!(s.kind, RoceSenderKind::Resume);
-                assert_eq!(s.data_class, control.priority);
-                assert!(!s.class_paused);
-                assert_eq!(s.before.pacer, RocePacerState::Parked);
-                assert_ne!(s.after.pacer, RocePacerState::Parked);
-                assert_eq!(
-                    s.after,
-                    RoceSenderView {
-                        pacer: s.after.pacer,
-                        status: s.after.status,
-                        next_tick_ns: s.after.next_tick_ns,
-                        ..s.before
-                    }
-                );
-                assert!(!s.window_blocked);
-                assert!(s.emitted.is_none() && s.rate_bps.is_none());
-                assert!(s.input_acknowledgment.is_none() && s.input_ce_echo.is_none());
-                resumes.push(json!({
-                    "flow": s.flow.0, "tick": s.after.next_tick_ns.unwrap(),
-                    "armed": s.after.pacer == RocePacerState::Armed, "anchor": s.after.grid_anchor_ns,
-                }));
-            }
             _ => {}
         }
     }
     // The resumed run must reproduce the uninterrupted run's control row exactly once.
     assert_eq!(controls, [control]);
-    resumes
+    Vec::new()
 }
 
 fn capture(image: &SimulationImage, control: &PfcControlTransitionRecord) -> Value {
