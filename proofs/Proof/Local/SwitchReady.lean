@@ -111,14 +111,14 @@ theorem flow_has {ps ps' : Packets} {G : core.ops.function.FnOnce Unit scalar.Re
   simp only [core.option.Option.map, reads, near]
   walk
 
-@[agree] theorem round_flow_has {S : Bool} {ps ps' : Packets} (T : Twin n A o g l) (h : g.packets = ps) (h' : l.packets = ps') (has : Has ps' p) : Agree Eq
-    (scalar.switch.TransitionState.serve_round_robin.closure.Insts.CoreOpsFunctionFnTuplePayloadIdOptionFlowId.call (HPCC := false) (SPRAY := S) ps p)
-    (scalar.switch.TransitionState.serve_round_robin.closure.Insts.CoreOpsFunctionFnTuplePayloadIdOptionFlowId.call (HPCC := false) (SPRAY := S) ps' p) :=
+@[agree] theorem round_flow_has {H S : Bool} {ps ps' : Packets} (T : Twin n A o g l) (h : g.packets = ps) (h' : l.packets = ps') (has : Has ps' p) : Agree Eq
+    (scalar.switch.TransitionState.serve_round_robin.closure.Insts.CoreOpsFunctionFnTuplePayloadIdOptionFlowId.call (HPCC := H) (SPRAY := S) ps p)
+    (scalar.switch.TransitionState.serve_round_robin.closure.Insts.CoreOpsFunctionFnTuplePayloadIdOptionFlowId.call (HPCC := H) (SPRAY := S) ps' p) :=
   flow_has (fun _ => rfl) T h h' has
 
-@[agree] theorem credit_flow_has {S : Bool} {ps ps' : Packets} (T : Twin n A o g l) (h : g.packets = ps) (h' : l.packets = ps') (has : Has ps' p) : Agree Eq
-    (scalar.switch.TransitionState.switch_credit_tx_ready.closure.Insts.CoreOpsFunctionFnTuplePayloadIdOptionFlowId.call (HPCC := false) (SPRAY := S) ps p)
-    (scalar.switch.TransitionState.switch_credit_tx_ready.closure.Insts.CoreOpsFunctionFnTuplePayloadIdOptionFlowId.call (HPCC := false) (SPRAY := S) ps' p) :=
+@[agree] theorem credit_flow_has {H S : Bool} {ps ps' : Packets} (T : Twin n A o g l) (h : g.packets = ps) (h' : l.packets = ps') (has : Has ps' p) : Agree Eq
+    (scalar.switch.TransitionState.switch_credit_tx_ready.closure.Insts.CoreOpsFunctionFnTuplePayloadIdOptionFlowId.call (HPCC := H) (SPRAY := S) ps p)
+    (scalar.switch.TransitionState.switch_credit_tx_ready.closure.Insts.CoreOpsFunctionFnTuplePayloadIdOptionFlowId.call (HPCC := H) (SPRAY := S) ps' p) :=
   flow_has (fun _ => rfl) T h h' has
 
 theorem sliced {q : Library.Ids} {left right} (cut : Library.queueOps.slices q = ok (left, right)) (mem : p ∈ q.contents) : p ∈ left.val ++ right.val := by
@@ -234,10 +234,10 @@ theorem whole {s u} (here : vec l.switch_states 0 = some s) (at' : alloc.vec.Vec
   cases (vec_get at').symm.trans hu
   exact has_read (all p mem).choose_spec
 
-@[agree] theorem eligible_agree (T : Twin n A o g l) (once : (queued l).Nodup) :
+@[agree] theorem eligible_agree {H : Bool} (T : Twin n A o g l) (once : (queued l).Nodup) :
     Agree (Step fun a b x y => Alikes (Asked n A o y.spray) a b ∧ Twin n A o x y ∧ Whole y q ∧ (queued y).Nodup)
-      (scalar.switch.TransitionState.eligible_packets false g ⟨home n, q, e⟩)
-      (scalar.switch.TransitionState.eligible_packets false l ⟨0#usize, q, e⟩) := by
+      (scalar.switch.TransitionState.eligible_packets H g ⟨home n, q, e⟩)
+      (scalar.switch.TransitionState.eligible_packets H l ⟨0#usize, q, e⟩) := by
   unfold scalar.switch.TransitionState.eligible_packets scalar.switch.unpaused_packets
   walk <;> first | exact whole ‹_› ‹_› ‹_› | assumption
 
@@ -261,10 +261,10 @@ theorem rest_has (W : Whole l q) (K : Kept n vec gs l.switch_states s b b') (R :
   cases here'
   exact W _ _ K.was here p (mem_removed cut mem)
 
-@[agree] theorem serve_round_agree {S : Bool} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (ready : Ready n A o) (once : (queued l).Nodup) :
+@[agree] theorem serve_round_agree {H S : Bool} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (ready : Ready n A o) (once : (queued l).Nodup) :
     Agree (Step fun a b x y => Served a b ∧ Twin n A o x y)
-      (scalar.switch.TransitionState.serve_round_robin false S g n parent ⟨home n, q, e⟩)
-      (scalar.switch.TransitionState.serve_round_robin false S l n parent ⟨0#usize, q, e⟩) := by
+      (scalar.switch.TransitionState.serve_round_robin H S g n parent ⟨home n, q, e⟩)
+      (scalar.switch.TransitionState.serve_round_robin H S l n parent ⟨0#usize, q, e⟩) := by
   unfold scalar.switch.TransitionState.serve_round_robin
   walk <;> first
     | exact near_deref ‹_›
@@ -278,14 +278,14 @@ theorem rest_has (W : Whole l q) (K : Kept n vec gs l.switch_states s b b') (R :
   unfold scalar.switch.TransitionState.observe_service
   walk
 
-@[agree] theorem serve_agree {S : Bool} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (ready : Ready n A o) (once : (queued l).Nodup) :
+@[agree] theorem serve_agree {H S : Bool} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (ready : Ready n A o) (once : (queued l).Nodup) :
     Agree (Step fun a b x y => Served a b ∧ Twin n A o x y)
-      (scalar.switch.TransitionState.serve false S g n parent ⟨home n, q, e⟩)
-      (scalar.switch.TransitionState.serve false S l n parent ⟨0#usize, q, e⟩) := by
+      (scalar.switch.TransitionState.serve H S g n parent ⟨home n, q, e⟩)
+      (scalar.switch.TransitionState.serve H S l n parent ⟨0#usize, q, e⟩) := by
   unfold scalar.switch.TransitionState.serve
   walk
 
-variable {children : alloc.vec.Vec event.Event} {out : Option (alloc.vec.Vec scalar.hpcc.OutboundHpccInt)}
+variable {children : alloc.vec.Vec event.Event} {out out' : Option Outgoing}
 
 /-- The same for a port with credits, which first lists the waiting packets. -/
 theorem trial_has (here : vec l.switch_states 0 = some s) (at' : alloc.vec.Vec.index one s.queues q = ok u) (all : ∀ p ∈ u.queue.contents, Has l.packets p)
@@ -304,10 +304,10 @@ theorem round_not_head (here : vec l.switch_states 0 = some s) (at' : alloc.vec.
   cases same head
 
 set_option maxHeartbeats 1000000 in
-@[agree] theorem switch_credit_ready_agree {S : Bool} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (ready : Ready n A o) (once : (queued l).Nodup) :
-    Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
-      (scalar.switch.TransitionState.switch_credit_tx_ready false S g n parent ⟨home n, q, e⟩ children out)
-      (scalar.switch.TransitionState.switch_credit_tx_ready false S l n parent ⟨0#usize, q, e⟩ children out) := by
+@[agree] theorem switch_credit_ready_agree {H S : Bool} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (ready : Ready n A o) (once : (queued l).Nodup) (boxes : Boxes H out out') :
+    Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2.1 = y.2.1 ∧ Boxed H out out' x.2.2 y.2.2)
+      (scalar.switch.TransitionState.switch_credit_tx_ready H S g n parent ⟨home n, q, e⟩ children out)
+      (scalar.switch.TransitionState.switch_credit_tx_ready H S l n parent ⟨0#usize, q, e⟩ children out') := by
   unfold scalar.switch.TransitionState.switch_credit_tx_ready
   walk <;> first
     | exact near_deref ‹_›
@@ -318,10 +318,10 @@ set_option maxHeartbeats 1000000 in
 
 variable {S : Bool} {c c' : alloc.vec.Vec event.Event} {m : Node} {g' l' k k' : State}
 
-@[agree] theorem switch_tx_ready_agree {S : Bool} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (ready : Ready n A o) (once : (queued l).Nodup) :
-    Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
-      (scalar.switch.TransitionState.switch_tx_ready_with false S g n parent children out)
-      (scalar.switch.TransitionState.switch_tx_ready_with false S l n parent children out) := by
+@[agree] theorem switch_tx_ready_agree {H S : Bool} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (ready : Ready n A o) (once : (queued l).Nodup) (boxes : Boxes H out out') :
+    Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2.1 = y.2.1 ∧ Boxed H out out' x.2.2 y.2.2)
+      (scalar.switch.TransitionState.switch_tx_ready_with H S g n parent children out)
+      (scalar.switch.TransitionState.switch_tx_ready_with H S l n parent children out') := by
   unfold scalar.switch.TransitionState.switch_tx_ready_with
   walk
 
@@ -332,8 +332,8 @@ theorem switch_tx_ready_same (P : Part n g l) (kind : n.kind = .Switch) (ready :
     (serial : scalar.switch.TransitionState.switch_tx_ready_with false S g n parent children none = ok (.Ok (), g', c, none))
     (local' : scalar.switch.TransitionState.switch_tx_ready_with false S l n parent children none = ok (.Ok (), l', c', none)) :
     c = c' ∧ Twin n nothing (g, l) g' l' := by
-  have ⟨T, e⟩ := switch_tx_ready_agree (P.twin nothing fun _ h => h.elim) kind (fun _ => id) ready once _ _ serial local' _ _ rfl rfl
-  exact ⟨congrArg Prod.fst e, T⟩
+  have ⟨T, e, _⟩ := switch_tx_ready_agree (P.twin nothing fun _ h => h.elim) kind (fun _ => id) ready once .off _ _ serial local' _ _ rfl rfl
+  exact ⟨e, T⟩
 
 /-- **A start at another switch keeps the part of `n`.** -/
 theorem switch_tx_ready_elsewhere (P : Part n g l) (Q : Part m g k) (apart : Apart m n) (kind : m.kind = .Switch) (ready : Ready m nothing (g, k)) (once : (queued k).Nodup)

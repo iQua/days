@@ -1,4 +1,4 @@
-import Proof.Local.SwitchComplete
+import Proof.Local.Outbox
 
 /-! # The parts of the start of a transmission at a switch
 
@@ -156,21 +156,35 @@ theorem first_left {gs gs' : alloc.vec.Vec image.SwitchState} {s s₁ s₂ v : i
   cases (vec_get read).symm.trans (SwitchArm.taken R).1
   exact found _ _ rfl
 
-@[agree] theorem serve_first_agree {S : Bool} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (ready : Ready n A o) (once : (queued l).Nodup) :
+@[agree] theorem serve_first_agree {H S : Bool} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (ready : Ready n A o) (once : (queued l).Nodup) :
     Agree (Step fun a b x y => Served a b ∧ Twin n A o x y)
-      (scalar.switch.TransitionState.serve_first false S g n parent ⟨home n, q, e⟩)
-      (scalar.switch.TransitionState.serve_first false S l n parent ⟨0#usize, q, e⟩) := by
+      (scalar.switch.TransitionState.serve_first H S g n parent ⟨home n, q, e⟩)
+      (scalar.switch.TransitionState.serve_first H S l n parent ⟨0#usize, q, e⟩) := by
   unfold scalar.switch.TransitionState.serve_first
   walk <;> first
     | exact first_left once (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) (by rfl) rfl (by assumption)
 
-@[agree] theorem launch_agree {p p' : Packet} {target out} (T : Twin n A o g l) (h : Near p p') :
-    Agree (Step fun a b x y => a = b ∧ Twin n A o x.1 y.1 ∧ x.2 = y.2)
-      (scalar.switch.TransitionState.launch false g n parent ⟨home n, q, e⟩ p target out)
-      (scalar.switch.TransitionState.launch false l n parent ⟨0#usize, q, e⟩ p' target out) := by
+@[agree] theorem hpcc_dequeue_agree {at' t : event.NodeId} {p p' : Packet} {now} {v w : Outgoing} (T : Twin n A o g l) (h : Near p p') :
+    Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ Boxed true (some v) (some w) x.2 y.2)
+      (scalar.switch.TransitionState.switch_hpcc_dequeue g at' ⟨home n, q, e⟩ t p now (some v))
+      (scalar.switch.TransitionState.switch_hpcc_dequeue l at' ⟨0#usize, q, e⟩ t p' now (some w)) := by
+  have near := h
+  obtain ⟨_, rfl, _⟩ := h
+  obtain ⟨id, flow, size, ecn, kind⟩ := p
+  unfold scalar.switch.TransitionState.switch_hpcc_dequeue
+  cases kind <;> walk <;> exact .put rfl (by assumption) (int_queue (by assumption) _)
+
+@[agree] theorem launch_agree {H : Bool} {p p' : Packet} {target out out'} (T : Twin n A o g l) (h : Near p p') (boxes : Boxes H out out') :
+    Agree (Step fun a b x y => a = b ∧ Twin n A o x.1 y.1 ∧ Boxed H out out' x.2 y.2)
+      (scalar.switch.TransitionState.launch H g n parent ⟨home n, q, e⟩ p target out)
+      (scalar.switch.TransitionState.launch H l n parent ⟨0#usize, q, e⟩ p' target out') := by
+  have near := h
   obtain ⟨_, rfl, _⟩ := h
   unfold scalar.switch.TransitionState.launch
-  walk
+  cases H
+  · walk
+  · obtain ⟨_, _, rfl, rfl⟩ := boxes rfl
+    walk
 
 @[agree] theorem credit_publish_agree {plan suffix channels count cursor children} {ps ps' : Packets} (T : Twin n A o g l) (h : g.packets = ps) (h' : l.packets = ps') :
     Agree (Step fun _ _ x y => x.1 = y.1 ∧ Twin n A o { g with packets := x.2.1 } { l with packets := y.2.1 } ∧ x.2.2 = y.2.2)
