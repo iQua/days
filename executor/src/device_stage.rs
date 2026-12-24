@@ -300,9 +300,16 @@ pub(crate) fn decode_stage_rows(
 ) -> Result<Vec<bool>, &'static str> {
     // The predecessors of inbound joins, whose rows carry the immutable credit bit that
     // `encode_stage_region` sets; none (and no allocation) in an image without joins.
+    // A borrowed image still has every host's stages, a consumed one has moved them all into
+    // `host_states`; a partition's `host_states` hold the stages of its own hosts only.
     let mut credited = Vec::new();
     if !image.stage_joins.is_empty() {
-        for state in host_states.iter() {
+        let every_host = if image.host_states.is_empty() {
+            &*host_states
+        } else {
+            &image.host_states
+        };
+        for state in every_host {
             for (_, stage) in host_stages(state) {
                 if matches!(stage.dependencies.inbound, StagePredecessors::Join { .. }) {
                     credited.extend(stage.dependencies.inbound.iter(&image.stage_joins));
@@ -634,6 +641,13 @@ mod tests {
         let mut decoded = image.host_states.clone();
         decode_stage_rows(rows, &image, &mut decoded).unwrap();
         assert_eq!(decoded, image.host_states);
+        // A partition decodes its own hosts only. Host A's rows carry the credit bits of a join
+        // on host B, whose stages the partition does not hold.
+        let mut owned = image.host_states.clone();
+        (owned[1].generators, owned[1].stages) = Default::default();
+        let expected = owned.clone();
+        decode_stage_rows(rows, &image, &mut owned).unwrap();
+        assert_eq!(owned, expected);
         // The credit bit is immutable: a row may neither drop nor gain it.
         let mut dropped = rows.to_vec();
         dropped[SR_INBOUND_SUCCESSORS] &= !SR_INBOUND_CREDIT;

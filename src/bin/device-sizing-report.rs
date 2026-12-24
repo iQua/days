@@ -368,6 +368,26 @@ mod tests {
     }
 
     #[test]
+    fn only_images_with_packet_arrivals_plan_generator_rings() {
+        for (fixture, records_per_flow) in [
+            ("configs/ci/executor_smoke.toml", 2),
+            ("configs/rail/rail_mini_tcp_allgather.toml", 2),
+            ("configs/roce/roce_gbn_lossy.toml", 0),
+            ("configs/dcqcn/dcqcn_simple_zero_xoff.toml", 0),
+            ("configs/roce/hpcc_incast64_dragonfly.toml", 0),
+        ] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture);
+            let image = days::scenario::compile_config(&path).unwrap();
+            let report = size_default_device_plan(&image).unwrap();
+            assert_eq!(
+                report.event_arenas.generator_stream_event_slots,
+                records_per_flow * image.flows.len(),
+                "{fixture}"
+            );
+        }
+    }
+
+    #[test]
     fn wfq_has_no_device_projection() {
         let image = days::scenario::compile_config("configs/leanguard/wfq_pfc.toml").unwrap();
         let error = size_default_device_plan(&image).unwrap_err();
