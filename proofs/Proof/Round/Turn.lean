@@ -1,4 +1,5 @@
 import Proof.Round.Whole
+import Proof.Local.State
 
 /-! # One step of the serial engine is one turn of one LP
 
@@ -72,7 +73,7 @@ end
 variable {left : Nat → Prop} {m : Mark} {S : Bool} {k n : Node} {A : Owned} {g g' l l' : State}
 
 /-- A call for `n` leaves the queues and the services of the other LPs. -/
-theorem elsewhere (T : Twin n A (g, l) g' l') (apart : Apart n k) : lines g' k = lines g k ∧ ∀ q, serves g' k q = serves g k q := by
+theorem elsewhere (T : Twin n A (g, l) g' l') (apart : Apart n k) (seated : k.kind = .Host → seats g.hosts (home k).val ≠ none) : lines g' k = lines g k ∧ ∀ q, serves g' k q = serves g k q := by
   have role := T.role
   unfold Role at role
   cases i : k.kind with
@@ -81,6 +82,8 @@ theorem elsewhere (T : Twin n A (g, l) g' l') (apart : Apart n k) : lines g' k =
       cases j : n.kind with
       | Host => exact .inl (apart.2 (j.trans i.symm)).symm
       | Switch => simp only [j] at role; exact .inr role)
+    obtain ⟨a, there⟩ := Option.ne_none_iff_exists'.mp (seated i)
+    have same : (HostArm.states g'.hosts)[(home k).val]? = (HostArm.states g.hosts)[(home k).val]? := (seat_state (same.trans there)).trans (seat_state there).symm
     simp only [lines, serves, i, same, implies_true, and_self]
   | Switch =>
     have same : vec g'.switch_states (home k).val = vec g.switch_states (home k).val := T.switches.other _ (by
@@ -100,7 +103,7 @@ theorem Part.lined (P : Part n g l) {q : Nat} (mem : q ∈ waiting l ∨ q ∈ q
     | some s =>
       cases i : n.kind with
       | Switch => simp only [i] at role; cases role.symm.trans h
-      | Host => rw [h] at mem; simpa only [lines, i, P.hosts s h, Option.elim_some] using mem
+      | Host => rw [h] at mem; simpa only [lines, i, seat_state (P.hosts s h), Option.elim_some] using mem
   · unfold queued at mem
     cases h : vec l.switch_states 0 with
     | none => rw [h] at mem; cases mem
@@ -228,16 +231,16 @@ theorem Hands.gives {kept : Option event.PayloadId} {bs : List Raw} {fs : List M
 
 /-! ## The step -/
 
-/-- **What step 3 says about one call**: `Twin`, for the packet that the event brings. A packet of another event leaves the serial table only when
-    its transmission ends. -/
+/-- **What step 3 says about one call**: `Twin`, for the packet that the event brings. The entry of another packet stays in the serial table, live or not, but
+    for the packet of a completion. -/
 def Handled (left : Nat → Prop) (n : Node) (a : Event) (g l g' l' : State) : Prop := ∃ A : Owned, Twin n A (g, l) g' l' ∧ (∀ q, ¬A.busy q) ∧
   (∀ q, A q ↔ Brings left a ∧ q = a.payload) ∧ (∀ q, A.first q → A q ∧ a.kind ≠ .remoteArrival) ∧
-  ∀ q, ¬A q → packets g q ≠ none → packets g' q = none → a.kind = .txComplete ∧ q = a.payload
+  ∀ q, ¬A q → ∀ x, packets g q = some x → (a.kind = .txComplete ∧ q = a.payload) ∨ ∃ y, packets g' q = some y ∧ y.resident.terminal = x.resident.terminal
 
 /-- **What a serial step says about its event**, for LP `n`. -/
 structure Passes (left : Nat → Prop) (n : Node) (s : Step) : Prop where
-  /-- A packet that has ended does not come back. -/
-  ended : ∀ q x x', packets s.before q = some x → x.resident.terminal = true → packets s.called q = some x' → x'.resident.terminal = true
+  /-- The end of a transmission sends nothing. -/
+  silent : s.parent.kind = .TxComplete → s.sent = []
   /-- Only the packet of the event leaves the service of the LP. -/
   frees : ∀ q, serves s.before n q ≠ 0 → serves s.called n q = 0 → q = s.parent.payload.val
   /-- After the end of a transmission the LP does not transmit the packet. -/
@@ -288,7 +291,9 @@ theorem nodes : s.after.image.nodes.val = s.before.image.nodes.val := by change 
 
 theorem rows {k : Node} (mem : k ∈ s.before.image.nodes.val) (ne : k ≠ n) : lines s.after k = lines s.before k ∧ ∀ q, serves s.after k q = serves s.before k q := by
   obtain ⟨_, T, _⟩ := O.handled
-  have same := elsewhere T (O.apart k mem ne)
+  have same := elsewhere T (O.apart k mem ne) fun host none' => by
+    obtain ⟨a, there⟩ := Option.ne_none_iff_exists'.mp (O.whole.seated k mem host)
+    cases none'.symm.trans ((O.whole.part k mem).hosts a there)
   exact same
 
 /-- An event for another LP, or that is no timeout, is still pending after the step. -/
@@ -371,8 +376,10 @@ theorem counts (q : Nat) : sent (packets l₁ q) = serves s.after n q := by
     have foreign : ¬A q := fun own => by
       obtain ⟨brings, eq⟩ := (owns q).mp own
       exact was (eq ▸ O.settled.quiet _ O.due (brings.imp_right fun h => h.imp_right And.left) n O.member (.inl (congrArg UScalar.val O.owner)))
-    obtain ⟨kind', rfl⟩ := gone q foreign stored there
-    exact busy (O.passes.ends (kind_injective kind'))
+    obtain ⟨z, was'⟩ := Option.ne_none_iff_exists'.mp stored
+    rcases gone q foreign z was' with ⟨kind', rfl⟩ | ⟨_, some', _⟩
+    · exact busy (O.passes.ends (kind_injective kind'))
+    · cases there.symm.trans some'
   | some z =>
   have one := O.whole.counted O.settled q
   have two := O.after.counted q z there
@@ -415,7 +422,7 @@ theorem reason {q : Nat} (idle : Idle l₁ q) : ∃ t, At left s.after (s.next m
 /-- **The packet of an event for another LP is the same in both engines.** -/
 theorem exact {b : Raw} (mem : b ∈ s.sent) {y : Entry} (here : packets l₁ b.payload.val = some y) :
     ∃ z, packets s.called b.payload.val = some z ∧ z.descriptor = y.descriptor ∧ z.resident.terminal = false := by
-  obtain ⟨A, T, _, owns, _⟩ := O.handled
+  obtain ⟨A, T, _, owns, _, gone⟩ := O.handled
   have inside := (List.mem_filter.mp mem).1
   have way : At left s.after (s.next m) b.payload.val (.way (project m b)) :=
     ⟨next_mem.mpr (.inl (List.mem_map_of_mem inside)), .inl (congrArg kind (O.passes.crosses b mem).1), rfl⟩
@@ -433,7 +440,10 @@ theorem exact {b : Raw} (mem : b ∈ s.sent) {y : Entry} (here : packets l₁ b.
     cases here.symm.trans here'; exact eq.symm
   | some z₀ =>
   cases dead : z₀.resident.terminal with
-  | true => rw [O.passes.ended _ z₀ z was dead there] at alive; cases alive
+  | true =>
+    rcases gone _ foreign z₀ was with ⟨kind', _⟩ | ⟨z', there', same⟩
+    · rw [O.passes.silent (kind_injective kind')] at mem; cases mem
+    · cases there.symm.trans there'; rw [same, dead] at alive; cases alive
   | false =>
   obtain ⟨y₀, here₀, eq, _⟩ := (T.moved _).was foreign z₀ was dead y here
   rcases (T.moved _).other foreign z₀ was with ⟨_, no⟩ | ⟨z', there', eq', _⟩
@@ -669,11 +679,15 @@ theorem turn {y : Seat} {l₂ : State} {kept : Option event.PayloadId} {fs : Lis
     rcases keeps q with same | ⟨_, _, ⟨b, mem, eq⟩, _⟩
     · exact same.trans at'
     · exact absurd (eq ▸ is) (unpinned b mem n O.member)
-  refine ⟨fun k mem => ?_, fun k mem => ?_, fun k mem => ?_, fun k mem q => ?_, fun k mem q idle => ?_, fun k mem q is => ?_, ⟨?_, fun f mem => ?_⟩, ?_⟩
+  refine ⟨fun k mem => ?_, fun k mem host => ?_, fun k mem => ?_, fun k mem => ?_, fun k mem q => ?_, fun k mem q idle => ?_, fun k mem q is => ?_, ⟨?_, fun f mem => ?_⟩, ?_⟩
   all_goals try rw [O.nodes] at mem
   · by_cases eq : k = n
     · subst eq; rw [Function.update_self]; exact final
     · rw [Function.update_of_ne eq]; exact { O.others mem eq with }
+  · by_cases eq : k = n
+    · subst eq; rw [Function.update_self, show y.state.hosts = l₁.hosts by rw [frame, frame₂]; rfl]
+      exact fun no => O.whole.seated k mem host (T.hosts.same.mp no)
+    · rw [Function.update_of_ne eq]; exact O.whole.seated k mem host
   · by_cases eq : k = n
     · subst eq; rw [Function.update_self, frame]; rfl
     · rw [Function.update_of_ne eq]; exact O.whole.clean k mem

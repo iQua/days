@@ -1,4 +1,4 @@
-import Proof.Local.State
+import Proof.Local.Part
 import Proof.Dispatch.Queue
 
 /-! # What all workers together keep of the serial run
@@ -19,14 +19,19 @@ open StoreProof (storeView specOf)
 
 /-! ## Where the serial engine has a packet -/
 
+theorem seat_state {h : scalar.HostStore} {i : Nat} {a : Host} (is : seats h i = some a) : (HostArm.states h)[i]? = some a.1 := by
+  obtain ⟨s, there, rest⟩ := Option.bind_eq_some_iff.mp is
+  obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp rest
+  exact there
+
 /-- The packets that wait at LP `n`. -/
 def lines (g : State) (n : Node) : List Nat := match n.kind with
-  | .Host => (seats g.hosts (home n).val).elim [] (·.1.queue.contents.map (·.val))
+  | .Host => ((HostArm.states g.hosts)[(home n).val]?).elim [] (·.queue.contents.map (·.val))
   | .Switch => (vec g.switch_states (home n).val).elim [] (·.queues.val.flatMap fun u => u.queue.contents.map (·.val))
 
 /-- How many transmissions of packet `q` LP `n` has in service. -/
 def serves (g : State) (n : Node) (q : Nat) : Nat := match n.kind with
-  | .Host => (seats g.hosts (home n).val).elim 0 fun s => if s.1.in_service.map (·.val) = some q then 1 else 0
+  | .Host => ((HostArm.states g.hosts)[(home n).val]?).elim 0 fun s => if s.in_service.map (·.val) = some q then 1 else 0
   | .Switch => (vec g.switch_states (home n).val).elim 0 (·.queues.val.countP fun u => u.in_service.map (·.val) = some q)
 
 /-- The event brings a packet to its LP: an arrival, the first packet of a source, or a timer that carries a packet for later. The
@@ -106,6 +111,8 @@ def Kept (o : State × (Node → State)) (g : State) (x : Node → Seat) : Prop 
 structure Whole (left : Nat → Prop) (pin : Node → Nat → Prop) (o : State × (Node → State)) (g : State) (pending : List Event) (flight : List Mail)
     (x : Node → Seat) : Prop where
   part : ∀ n ∈ g.image.nodes.val, Part n g (x n).state
+  /-- The worker of a host has the state of its host. -/
+  seated : ∀ n ∈ g.image.nodes.val, n.kind = .Host → seats (x n).state.hosts 0 ≠ none
   clean : ∀ n ∈ g.image.nodes.val, (x n).state.superseded_timers.val = []
   events : ∀ n ∈ g.image.nodes.val, (x n).events = here m pending flight n
   /-- The worker counts the transmissions of its own LP. -/
@@ -121,11 +128,12 @@ structure Whole (left : Nat → Prop) (pin : Node → Nat → Prop) (o : State �
 
 /-! ## One event -/
 
-/-- The engine calls the handler of event `a` for LP `n`. `S` and `F` are its flags for spraying and Swift. There is no HPCC. -/
+/-- The engine calls the handler of event `a` for LP `n`. `S` and `F` are its flags for spraying and Swift. There is no HPCC, and nothing is said
+    about the list of telemetry that the call returns. -/
 def Calls (S F : Bool) (n : Node) (a : Raw) (l l' : State) (children : List Raw) : Prop :=
   ∃ h cs, scalar.dispatch_target l.image.nodes.deref a = ok (.Ok (n, h)) ∧
     (if F then scalar.TransitionState.dispatch_swift_selected l n h a (alloc.vec.Vec.new _) = ok (.Ok (), l', cs)
-      else scalar.TransitionState.dispatch_selected false S l n h a (alloc.vec.Vec.new _) none = ok (.Ok (), l', cs, none)) ∧ children = cs.val
+      else ∃ o, scalar.TransitionState.dispatch_selected false S l n h a (alloc.vec.Vec.new _) none = ok (.Ok (), l', cs, o)) ∧ children = cs.val
 
 /-- The LP has the store of a host with Swift flows. -/
 def swifted (l : State) : Bool := match l.hosts with

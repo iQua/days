@@ -161,7 +161,7 @@ theorem Whole.merge {y : Seat} (W : Whole m left pin o g es (fs ++ rest) x) (S :
     | line => exact h
     | left => exact h
     | way e => exact ⟨h.1, fewer h.2⟩
-  refine ⟨fun k mem => ?_, fun k mem => ?_, fun k mem => ?_, fun k mem q => ?_, fun k mem q idle => ?_, fun k mem q is => ?_, ⟨two, fun f mem => W.flies.2 f (List.mem_append_right _ mem)⟩, ?_⟩
+  refine ⟨fun k mem => ?_, fun k mem host => ?_, fun k mem => ?_, fun k mem => ?_, fun k mem q => ?_, fun k mem q idle => ?_, fun k mem q is => ?_, ⟨two, fun f mem => W.flies.2 f (List.mem_append_right _ mem)⟩, ?_⟩
   · by_cases eq : k = n
     · subst eq; rw [Function.update_self]
       rw [full]
@@ -196,6 +196,9 @@ theorem Whole.merge {y : Seat} (W : Whole m left pin o g es (fs ++ rest) x) (S :
       · obtain ⟨a, b, one, two, more⟩ := (P.held q).waits w
         exact ⟨a, b, one, keep q b two, more⟩
     · rw [Function.update_of_ne eq]; exact W.part k mem
+  · by_cases eq : k = n
+    · subst eq; rw [Function.update_self, full]; exact W.seated k mem host
+    · rw [Function.update_of_ne eq]; exact W.seated k mem host
   · by_cases eq : k = n
     · subst eq; rw [Function.update_self, full]; exact W.clean k mem
     · rw [Function.update_of_ne eq]; exact W.clean k mem

@@ -34,9 +34,10 @@ structure Course (m : Mark) (left : Nat → Prop) (Stands : Node → Step → Pr
 theorem Whole.of (W : Whole m left pin o g es flight x) {flight' : List Mail} (perm : flight.Perm flight')
     (same : ∀ n ∈ g.image.nodes.val, z n = x n) : Whole m left pin o g es flight' z := by
   have mem : ∀ e, e ∈ flight'.map (Mail.shown m) ↔ e ∈ flight.map (Mail.shown m) := fun e => (perm.map _).symm.mem_iff
-  refine ⟨fun n h => ?_, fun n h => ?_, fun n h => ?_, fun n h => ?_, fun n h => ?_, fun n h => ?_, ?_, ?_⟩
+  refine ⟨fun n h => ?_, fun n h => ?_, fun n h => ?_, fun n h => ?_, fun n h => ?_, fun n h => ?_, fun n h => ?_, ?_, ?_⟩
   all_goals try rw [same n h]
   · exact W.part n h
+  · exact W.seated n h
   · exact W.clean n h
   · rw [W.events n h]; simp only [here, mem]
   · exact W.counts n h

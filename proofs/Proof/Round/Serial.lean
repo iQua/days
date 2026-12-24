@@ -1,5 +1,4 @@
 import Proof.Round.Whole
-import Proof.Round.NoTelemetry
 import Proof.Dispatch.Production
 import Proof.Dispatch.Routed
 import Proof.Dispatch.SwiftRoutes
@@ -105,8 +104,7 @@ theorem Runs.calls (runs : Runs S F d) {x y : State} {n : Node} {h : model.Trans
     simp only [Bool.false_eq_true, ite_false, Into.shipped] at run ⊢
     obtain ⟨⟨r, z, cs, list⟩, call, run⟩ := Completion.bound run
     cases Completion.same run
-    obtain rfl : list = none := no_telemetry _ call
-    exact call
+    exact ⟨_, call⟩
 
 theorem late_of {stop : Nat} {cut : Option Nat} (within : ∀ t ∈ cut, horizon ≤ t) (stops : horizon ≤ stop + 1) {e : Event}
     (no : ¬FelSpec.Eligible stop cut e) : horizon ≤ e.key.timeNs := by
