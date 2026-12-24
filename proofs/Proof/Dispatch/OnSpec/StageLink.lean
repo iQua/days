@@ -560,7 +560,7 @@ theorem step {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq : U64} 
   have serve : Serves r.image r.port h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
       LinkSide net s₀ res.nextState.privateState.rest := fun call =>
     old.serves (write := fun _ d => d) (by rw [writing_none rfl]; exact call)
-  have complete : Completes r.image (ports (finishing r.HPCC)) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+  have complete : Completes r.image (ports finishing) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
       LinkSide net s₀ res.nextState.privateState.rest := by
     rintro ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩
     exact still _ rfl rfl rfl rfl

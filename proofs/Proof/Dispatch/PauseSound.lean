@@ -1,6 +1,4 @@
 import Proof.Dispatch.SwitchState
-import Proof.Pfc.InventoryMember
-import Proof.Pfc.SettlementTransport
 import Proof.Pfc.Threshold
 
 /-! # What the PFC specification needs of a switch port

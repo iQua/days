@@ -43,7 +43,7 @@ theorem switch_whole (call : bodies r h h (⟨id, .switch, slot⟩ : NodeDescrip
     have ready := serves_ready call
     rcases departs_or_dozes call with ⟨none', dozes⟩ | ⟨i, picks, departs⟩
     exacts [.dozes ready none' dozes, .serves ready i picks departs]
-  have complete {h} (call : Completes r.image (ports (HostArm.finishing r.HPCC)) h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
+  have complete {h} (call : Completes r.image (ports HostArm.finishing) h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
       SwitchStep r a mark seq input res :=
     .sent (by obtain ⟨_, _, _, _, _, _, _, kind, _⟩ := call; exact kind) (ends_of call)
   cases h with

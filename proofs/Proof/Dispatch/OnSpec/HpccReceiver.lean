@@ -41,7 +41,7 @@ theorem Receiving.step (call : bodies r h h (⟨id, .host, slot⟩ : NodeDescrip
     split at pick
     · obtain ⟨_, rfl⟩ := pick; exact old
     · obtain ⟨_, _, _, _, _, _, _, rfl⟩ := pick; exact old
-  have complete : Completes r.image (ports (finishing r.HPCC)) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+  have complete : Completes r.image (ports finishing) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
       Receiving res.nextState.privateState.rest.state := by
     rintro ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩; exact old
   cases h with

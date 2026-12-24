@@ -27,7 +27,7 @@ variable {kept}
 
 /-- The first completion is admitted. -/
 theorem admitted (mem : host ∈ image.nodes) (plain : gate HPCC kept.state.pfc = none) (a b c : Seen) :
-    ∃ rows r, Completes image (ports (finishing HPCC)) .HostTxComplete host
+    ∃ rows r, Completes image (ports finishing) .HostTxComplete host
       (event 1#u64 1#u16 4#u64 .TxComplete 0#u64) false (before kept 0 6 [5, 10] [b, c] 0 a) 6#u64 rows
       none r := by
   refine ⟨_, _, _, _, _, some 0#u64, _, mem, rfl, rfl, rfl, rfl, ?_, rfl, rfl, ?_, ?_, rfl, rfl,
@@ -42,7 +42,7 @@ theorem admitted (mem : host ∈ image.nodes) (plain : gate HPCC kept.state.pfc 
 theorem observed {rows : List Recorded} {req : Option scalar.SupersededTimer}
     {r : TransitionResult (family (Role Kept)) .host} (plain : gate HPCC kept.state.pfc = none)
     {a b c : Seen}
-    (call : Completes image (ports (finishing HPCC)) .HostTxComplete host
+    (call : Completes image (ports finishing) .HostTxComplete host
       (event 1#u64 1#u16 4#u64 .TxComplete 0#u64) false (before kept 0 6 [5, 10] [b, c] 0 a) 6#u64 rows
       req r) :
     rows.map Recorded.event = [event 1#u64 2#u16 6#u64 .TxReady 0#u64] ∧ req = none ∧
@@ -63,7 +63,7 @@ theorem observed {rows : List Recorded} {req : Option scalar.SupersededTimer}
 theorem silent {rows : List Recorded} {req : Option scalar.SupersededTimer}
     {r : TransitionResult (family (Role Kept)) .host} (plain : gate HPCC kept.state.pfc = none)
     {a : Seen}
-    (call : Completes image (ports (finishing HPCC)) .HostTxComplete host
+    (call : Completes image (ports finishing) .HostTxComplete host
       (event 3#u64 1#u16 10#u64 .TxComplete 10#u64) false (before kept 2 12 [] [] 10 a) 12#u64 rows
       req r) :
     rows.map Recorded.event = [] ∧ r.nextState.privateState = ⟨false, 3, 12, [], [], kept⟩ := by

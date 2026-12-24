@@ -17,7 +17,7 @@ namespace DispatchProof.Start
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
 open Model Completion SwitchArm Assembly
-open HostArm (kindOf pathsOf Known)
+open HostArm (Identified kindOf pathsOf)
 
 variable {HeapT M A Y : Type} {im : Image} {l : Launch HeapT M A Y}
 

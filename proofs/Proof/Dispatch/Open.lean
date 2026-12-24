@@ -29,7 +29,7 @@ noncomputable def Setting.brings (r : Setting HeapT M A Y) (a : Raw) : Seen :=
 /-- The bodies of the nine arms. -/
 noncomputable def bodies (r : Setting HeapT M A Y) : model.TransitionHandler → Body Rows
   | .HostTxReady | .SwitchTxReady => Wakes r.image (fun _ d => d) (pathsOf r.values.chosen) r.port
-  | .HostTxComplete | .SwitchTxComplete => Completes r.image (ports (finishing r.HPCC))
+  | .HostTxComplete | .SwitchTxComplete => Completes r.image (ports finishing)
   | .HostPacketArrival => Queues r.image (Injects r.brings r.values.marks r.values.carried)
   | .HostRetransmissionTimeout => Timeout r.image
   | .HostRemoteArrival => Answers r.image r.replies
@@ -140,12 +140,12 @@ theorem Shared.arms {m : Machine r} {t : Tables r.d r.image} (o : Shared m t) (s
   | .HostTxComplete, _, _ => .of_arm (Completes.protocol m.ids m.oracle) (Completes.lawful m.oracle s) fun w run =>
       finishing_arm m.owned m.ids m.oracle m.distinct o.listed.packet (w.routed Into.host_done) run w.buffer w.held w.rest
   | .SwitchTxComplete, _, _ => .of_arm (Completes.protocol m.ids m.oracle) (Completes.lawful m.oracle s) fun w run =>
-      ports_arm (finishing r.HPCC) hosts_agree m.owned m.ids m.oracle m.distinct o.switchReady.remains o.listed.packet (w.routed Into.switch_done) run w.buffer w.held w.rest
+      ports_arm finishing hosts_agree m.owned m.ids m.oracle m.distinct o.switchReady.remains o.listed.packet (w.routed Into.switch_done) run w.buffer w.held w.rest
   | .HostPacketArrival, _, _ => packet_arrival m s o.accepted o.listed o.mapped o.packetArrival
   | .HostRemoteArrival, _, _ => remote_arrival m o.accepted o.listed o.mapped o.remoteArrival
   | .SwitchTxReady, _, _ => ⟨Wakes.protocol m.ids m.oracle, Wakes.lawful unwritten s, fun w run =>
-      (switch_ready m s o.accepted o.listed o.mapped o.switchReady (fun run => (o.wired m).mono (stored run))).handles w
-        (run.second TakesSender.host) |>.second TakesSender.host⟩
+      HandlesAt.second ((switch_ready m s o.accepted o.listed o.mapped o.switchReady fun run => (o.wired m).mono (stored run)).handles w
+        (run.second TakesSender.host)) TakesSender.host⟩
   | .SwitchRemoteArrival, _, _ => switch_arrival m s o.accepted o.listed o.mapped o.switchReady o.switchArrival
   | .HostRetransmissionTimeout, no, _ => absurd rfl no
   | .HostPacingTimer, _, no => absurd rfl no

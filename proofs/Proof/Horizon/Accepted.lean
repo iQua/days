@@ -30,7 +30,7 @@ theorem accepted_coordinated (a : Accepted HPCC SPRAY SWIFT im last') (start : S
     {before after : MachineState Rows} {y : Y} {final : State} {frames : List (Frame Rows)}
     (init : InitialMachine (Start.first HPCC SPRAY c d sides im x log).setting.image before)
     (lawful : let r := (Start.first HPCC SPRAY c d sides im x log).setting
-      Lawful r.image r.port.choice (Dispatched (ranBodies SWIFT r)))
+      Lawful r.image (HostArm.wakeChoice r.port) (Dispatched (ranBodies SWIFT r)))
     (run : let r := (Start.first HPCC SPRAY c d sides im x log).setting
       Execution c d r.image (pinned (Dispatched (ranBodies SWIFT r)) origin) r.shape q before x y last final log frames after)
     {delay : Option U64} {stop : U128} (least : delay.map (·.val) = (im.channels.val.map (·.min_delay_ns.val)).min?)

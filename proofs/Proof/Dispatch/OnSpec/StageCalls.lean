@@ -854,7 +854,7 @@ theorem SendSide.step {h : model.TransitionHandler} {id : Nat} {mark : Bool} {se
       refine .moves old (old.1.linked fun l' is => ?_) rfl (moves _ (.refl _) rfl)
       obtain ⟨l, was, rfl⟩ := Option.map_eq_some_iff.mp (show Option.map _ p.rest.state.pfc = some l' from is)
       exact ⟨l, was, _root_.id, fun w mem i held => ⟨w, mem, held⟩⟩
-  have complete : Completes r.image (ports (finishing r.HPCC)) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+  have complete : Completes r.image (ports finishing) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
       Keeps' net s₀ input.privateState.rest res.nextState.privateState.rest := by
     rintro ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩
     exact .quiet old rfl rfl rfl rfl

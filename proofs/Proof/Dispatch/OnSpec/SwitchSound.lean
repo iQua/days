@@ -96,7 +96,7 @@ theorem Monitored.step {net : image.SimulationImage} (off : r.HPCC = false) (por
         rw [uncontrolled which] at this
         cases this
       · exact old.rests same
-  have complete : Completes r.image (ports (HostArm.finishing r.HPCC)) h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+  have complete : Completes r.image (ports HostArm.finishing) h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res →
       Monitored net ⟨id, .switch, slot⟩ res.nextState := fun call => by
     rcases switch_ends port call with ⟨q, _, _, _, _, one, _, _, eq, _⟩ | ⟨_, same⟩
     · refine old.same (by rw [eq]) fun q' one' => ⟨q, one, fun p' is => ⟨p', ?_, fun good => good⟩⟩

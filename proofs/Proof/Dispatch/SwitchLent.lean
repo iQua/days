@@ -240,12 +240,11 @@ theorem claimed {x y : Rust} {node : image.NodeDescriptor} {a : event.Event} {sl
   obtain ⟨atQueue, writeQueue⟩ := taken readQueue
   rw [lone, first] at atQueue
   obtain rfl : q = q2 := Option.some.inj atQueue
-  obtain ⟨⟨token, b⟩, claim, run⟩ := bound run
-  have claims : token = next ∧ b = next.isSome := by
-    simp only [idle, free, scalar.credit.claim, core.option.Option.is_some, core.option.Option.is_none,
-      Option.isSome_none, Bool.false_eq_true, ite_false] at claim
-    cases next <;> simp at claim <;> exact ⟨claim.1.symm, claim.2⟩
-  obtain ⟨rfl, rfl⟩ := claims
+  obtain ⟨q3, claim, run⟩ := bound run
+  obtain rfl : { q with tx_ready_pending := next.isSome } = q3 := by
+    obtain ⟨_, _, _, _, _, _, _, pending⟩ := q
+    obtain rfl : pending = false := free
+    cases next <;> exact same claim
   obtain ⟨⟨r4, last, out'⟩, sends, run⟩ := bound run
   have run := same run
   simp only [Prod.mk.injEq] at run

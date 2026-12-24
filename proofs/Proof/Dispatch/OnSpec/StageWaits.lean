@@ -90,7 +90,7 @@ theorem FromQueue.joins {from' to' q busy marks j} (joins : Model.Joins r.image 
 
 /-- **A packet that a step sends on is from the queue of the LP**, if it is data or feedback. -/
 theorem sent_on (call : bodies r h h n a mark input seq rows req res) : FromQueue r input res := by
-  have complete : Completes r.image (ports (finishing r.HPCC)) h n a mark input seq rows req res → FromQueue r input res := by
+  have complete : Completes r.image (ports finishing) h n a mark input seq rows req res → FromQueue r input res := by
     rintro ⟨p, q, marks, next, reserve, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ c mem remote
     change c ∈ (if reserve then _ else _) at mem
     split at mem
@@ -137,7 +137,7 @@ theorem switch_joins {h : model.TransitionHandler} {n : NodeDescriptor} (switch 
     split at pick
     · obtain ⟨_, rfl⟩ := pick; exact mem
     · obtain ⟨s, d, arr, next, leaves, first, _, rfl⟩ := pick; exact List.mem_of_mem_eraseIdx mem
-  have complete : Completes r.image (ports (finishing r.HPCC)) h n a mark input seq rows req res → ∀ p ∈ res.nextState.serviceQueue, p ∈ input.serviceQueue := by
+  have complete : Completes r.image (ports finishing) h n a mark input seq rows req res → ∀ p ∈ res.nextState.serviceQueue, p ∈ input.serviceQueue := by
     rintro ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩ u mem
     exact mem
   intro u mem

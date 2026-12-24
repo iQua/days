@@ -1,6 +1,7 @@
 import Proof.Dispatch.ArrivalArm
 import Proof.Dispatch.Assembly
 import Proof.Dispatch.TcpTimeoutArm
+import Proof.Dispatch.Tokens
 
 /-! # What the accepted image says to all arms
 

@@ -80,6 +80,7 @@ theorem SwiftOpen.ready {m : Machine r} {t : Tables r.d r.image} (o : SwiftOpen 
     { first := fun declared host next => by
         rw [o.mapped.course] at next ⊢; exact o.relayed.first o.unsprayed declared host next
       filled := fun there => o.accepted.filled (run.still there) }
+  intro x shown before n h a old children slot
   exact wake_handles (HPCC := r.HPCC) m.owned m.ids m.oracle m.distinct stamped_writes (fun on => absurd (o.spray.symm.trans on) nofun)
     (fun _ => first) (by rw [o.hpcc, o.spray]; exact swift_ready_routes o.enters) (o.wired m) o.listed o.accepted.count o.accepted.small
     o.accepted.steady o.accepted.one o.packetArrival.sprayer o.packetArrival.sized (fun there => o.accepted.filled (run.still there)) run

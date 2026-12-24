@@ -168,10 +168,10 @@ theorem Fit.edged {im : Image} (fit : Fit im) (sequenced : Sequenced im) {q : Pa
       exact edge
     subst ends
     obtain ⟨r, peer, _, good, rfl, rfl⟩ := roce check
-    simp only [RoceProof.packetOk, kind, RoceSpec.dataAllowed, PfcControl.Grid.senderConfig, Bool.and_eq_true,
+    simp only [RoceProof.packetOk, kind, RoceSpec.dataAllowed, RoceProof.senderConfig, Bool.and_eq_true,
       decide_eq_true_eq] at good
     obtain ⟨start, within⟩ := aligned_edge good.1.1
-    exact next_edge start (by simpa [LeanGuard.Days.Roce.packetSize] using of_decide_eq_true good.2) within
+    exact next_edge start (by have := good.2; exact of_decide_eq_true this) within
   case RoceAck h =>
     rcases check with check | ⟨record, receiver, check⟩
     swap
@@ -183,7 +183,7 @@ theorem Fit.edged {im : Image} (fit : Fit im) (sequenced : Sequenced im) {q : Pa
       exact edge
     subst ends
     obtain ⟨r, peer, _, good, rfl, rfl⟩ := roce check
-    simp only [RoceProof.packetOk, kind, RoceSpec.replyAllowed, PfcControl.Grid.senderConfig, Bool.and_eq_true] at good
+    simp only [RoceProof.packetOk, kind, RoceSpec.replyAllowed, RoceProof.senderConfig, Bool.and_eq_true] at good
     obtain ⟨_, _, _, _, good⟩ := good
     exact (aligned_edge good.1).1
   case RoceNack h =>
@@ -197,7 +197,7 @@ theorem Fit.edged {im : Image} (fit : Fit im) (sequenced : Sequenced im) {q : Pa
       exact edge
     subst ends
     obtain ⟨r, peer, _, good, rfl, rfl⟩ := roce check
-    simp only [RoceProof.packetOk, kind, RoceSpec.replyAllowed, PfcControl.Grid.senderConfig, Bool.and_eq_true] at good
+    simp only [RoceProof.packetOk, kind, RoceSpec.replyAllowed, RoceProof.senderConfig, Bool.and_eq_true] at good
     obtain ⟨_, _, _, _, good⟩ := good
     exact (aligned_edge good.1).1
   case HpccData h | HpccAck h | HpccNack h =>
