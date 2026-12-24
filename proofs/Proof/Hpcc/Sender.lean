@@ -261,7 +261,7 @@ theorem next_tick_ns_refines (g : image.FlowGeneratorState) (q : hpcc.HpccGenera
   simp only [wire, period, bind_ok]
   cases o with
   | none =>
-    refine ⟨none, by simp [core.option.Option.Insts.CoreOpsTry_traitTry.branch, core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual], fun _ h => (nomatch h), fun _ fits => ?_⟩
+    refine ⟨none, by simp [core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual], fun _ h => (nomatch h), fun _ fits => ?_⟩
     split at value
     · cases value
     · rename_i over; rw [U64.max_eq] at fits; exact absurd (Nat.le_trans (Nat.le_add_left _ _) fits) over
@@ -275,7 +275,7 @@ theorem next_tick_ns_refines (g : image.FlowGeneratorState) (q : hpcc.HpccGenera
   cases due : U64.checked_add q.pacer.first_pacing_time_ns gap with
   | none =>
     rw [due] at sum
-    refine ⟨none, by simp [core.option.Option.Insts.CoreOpsTry_traitTry.branch, core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual], fun _ h => (nomatch h), fun _ fits => ?_⟩
+    refine ⟨none, by simp [core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual], fun _ h => (nomatch h), fun _ fits => ?_⟩
     rw [← gapv] at fits
     exact absurd fits (Nat.not_le_of_lt sum)
   | some turn =>

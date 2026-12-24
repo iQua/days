@@ -32,13 +32,13 @@ case "$1" in
     mutate look executor/src/scalar/hpcc.rs Sender.next_tick_ns_refines \
       'Some(turn.min(look))' \
       'Some(turn)' \
-      'unsolved goals' ;;
+      'Type mismatch' ;;
   # A tick sends before the turn of the packet.
   early)
     mutate early executor/src/scalar/hpcc.rs Sender.ready_refines \
       '        && turn_has_come(generator, sender, now_ns)' \
       '' \
-      'unsolved goals' ;;
+      'Tactic `rewrite` failed' ;;
   # A sender with a closed window is not marked, so no reply restarts it.
   closed)
     mutate closed executor/src/scalar/hpcc.rs Sender.restarted \
