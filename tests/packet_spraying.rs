@@ -1111,6 +1111,10 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
             spray.fabric.host_uplink.pop();
             spray.fabric.host_downlink.pop();
         }),
+        refusal(&|spray| {
+            let last = spray.flows[spray.flows.len() - 1].clone();
+            spray.flows.push(last);
+        }),
         refusal(&|spray| spray.fabric.link_c[4] = unknown),
         refusal(&|spray| spray.fabric.link_a.swap(0, 1)),
         refusal(&|spray| spray.fabric.host_switch[2] = 18),
@@ -1132,6 +1136,7 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
         refusals,
         [
             "spray fabric host table length disagrees with host_states",
+            "spray flow table length disagrees with image.flows",
             "spray fabric references unknown link LinkId(1099511627776)",
             "spray fabric link LinkId(20) connects Some(0)->Some(19), expected S(0)->S(18)",
             "spray host slot 2 attachment switch 18 out of range 18",
