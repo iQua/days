@@ -34,25 +34,26 @@ def PrefixCall (s : DcqcnController) (halt : Bool) (b : U64)
   (dcqcn_materialize s halt b = ok (none, c) ∧ a = zeroAdvance) ∨
     dcqcn_materialize s halt b = ok (some (s, a), c)
 
-structure Prior (r : RoceGenerator) (now : U64) (a : DcqcnAdvance) (c : DcqcnController) : Prop where
-  run : PrefixCall r.controller (frozen r) now a c
+/-- The controller up to `now`, which is the first ns that does not count. `halt`: the sender is at its end. -/
+structure Prior (halt : Bool) (r : RoceGenerator) (now : U64) (a : DcqcnAdvance) (c : DcqcnController) : Prop where
+  run : PrefixCall r.controller halt now a c
   config : c.config = r.controller.config
   alpha : c.alpha_q63.val ≤ alphaOne
   ticks : a.alpha_ticks.val ≤ c.next_alpha_ns.val
-  off : frozen r = true ∨ r.controller.armed = false → c = r.controller ∧ a = zeroAdvance
-  early : frozen r = false → now.val ≤ due c
-  view : frozen r = false → (state c, counts a) =
+  off : halt = true ∨ r.controller.armed = false → c = r.controller ∧ a = zeroAdvance
+  early : halt = false → now.val ≤ due c
+  view : halt = false → (state c, counts a) =
     materialize (cfg r.controller.config) (state r.controller) now.val
 
-theorem prior_refines (r : RoceGenerator) (now : U64) (hv : Ready r) :
-    ∃ a c, Prior r now a c := by
+theorem prior_refines (halt : Bool) (r : RoceGenerator) (now : U64) (hv : Ready r) :
+    ∃ a c, Prior halt r now a c := by
   have asleep (h : r.controller.armed = false) : now.val ≤ due r.controller := by
     simp only [due, hv.dormant h, increaseDue, decreaseDue, pristine,
       Bool.false_eq_true, ite_false, min_self]
     exact u64_le _
-  by_cases skip : frozen r = true ∨ now.val ≤ due r.controller
-  · have dormant := (skipped_iff r.controller (frozen r) now).mpr skip
-    have le (live : frozen r = false) : now.val ≤ due r.controller :=
+  by_cases skip : halt = true ∨ now.val ≤ due r.controller
+  · have dormant := (skipped_iff r.controller halt now).mpr skip
+    have le (live : halt = false) : now.val ≤ due r.controller :=
       skip.resolve_left (by simp [live])
     refine ⟨zeroAdvance, r.controller, .inl ⟨dormant, rfl⟩, rfl, hv.alpha, Nat.zero_le _,
       fun _ => ⟨rfl, rfl⟩, le, fun live => ?_⟩
@@ -69,8 +70,8 @@ theorem prior_refines (r : RoceGenerator) (now : U64) (hv : Ready r) :
       rfl
     · exact fun off => (late (asleep (off.resolve_left h))).elim
 
-theorem Prior.armed {r : RoceGenerator} {now : U64} {a : DcqcnAdvance} {c : DcqcnController}
-    (h : Prior r now a c) (live : frozen r = false) : (state c).armed = (state r.controller).armed := by
+theorem Prior.armed {halt : Bool} {r : RoceGenerator} {now : U64} {a : DcqcnAdvance} {c : DcqcnController}
+    (h : Prior halt r now a c) (live : halt = false) : (state c).armed = (state r.controller).armed := by
   have eq := congrArg (fun x : State × Counts => x.1.armed) (h.view live)
   exact eq.trans (armed_materialize _ _ _ _)
 
@@ -118,8 +119,8 @@ private theorem available (a : DcqcnAdvance) (v : Config) (s : State) (now : U64
 def applyEdge (finish : Bool) (v : Config) (s : State) (b : Nat) :=
   if finish then settle v s b else onFeedback v s b
 
-theorem prefix_edge {r : RoceGenerator} {now : U64} {a : DcqcnAdvance} {c : DcqcnController}
-    (prefixRun : Prior r now a c) (live : frozen r = false) (finish : Bool) :
+theorem prefix_edge {halt : Bool} {r : RoceGenerator} {now : U64} {a : DcqcnAdvance} {c : DcqcnController}
+    (prefixRun : Prior halt r now a c) (live : halt = false) (finish : Bool) :
     let first := applyEdge finish (cfg c.config) (state c) now.val
     Room a first.2 ∧
       (first.1, (counts a).add first.2) =
@@ -144,7 +145,123 @@ theorem prefix_edge {r : RoceGenerator} {now : U64} {a : DcqcnAdvance} {c : Dcqc
       · simpa only [suffix, Nat.zero_add] using space
       · simp only [Counts.add, Nat.zero_add, Nat.add_zero]
 
-/-! ## The reply itself -/
+/-! ## What the reply does with the controller -/
+
+/-- The controller after a step. `halt`: the sender was at its end before, so its controller stands still. `finish`: the step
+ends it. `cut`: the step brings an echo. -/
+def reacted (r : RoceGenerator) (halt finish cut : Bool) (now : U64) : State × Counts :=
+  if halt then (state r.controller, {})
+  else if finish then settle (cfg r.controller.config) (state r.controller) now.val
+  else if cut then onFeedback (cfg r.controller.config) (state r.controller) now.val
+  else materialize (cfg r.controller.config) (state r.controller) now.val
+
+def edgeCall (finish : Bool) (c : DcqcnController) (now : U64) :=
+  if finish then c.settle now else c.on_feedback now
+
+theorem call_edge {halt : Bool} {r : RoceGenerator} {now : U64}
+    {a : DcqcnAdvance} {c : DcqcnController} (ready : Ready r) (prior : Prior halt r now a c)
+    (live : halt = false) (finish : Bool) :
+    ∃ b d k, edgeCall finish c now = ok (b, d) ∧ d.config = c.config ∧
+      d.alpha_q63.val ≤ alphaOne ∧ Combined a b k ∧
+      state d = (applyEdge finish (cfg c.config) (state c) now.val).1 ∧
+      (state d, counts k) =
+        applyEdge finish (cfg r.controller.config) (state r.controller) now.val := by
+  have hv : validConfig (cfg c.config) = true := by rw [prior.config]; exact ready.valid
+  have run : Refines c (edgeCall finish c now) (applyEdge finish (cfg c.config) (state c) now.val) := by
+    cases finish
+    · exact DcqcnProof.on_feedback_refines c now hv prior.alpha
+    · exact DcqcnProof.settle_refines c now hv prior.alpha
+  obtain ⟨b, d, run, fixed, alpha, view⟩ := run
+  have h := prefix_edge prior live finish
+  rw [← view] at h
+  obtain ⟨k, hk⟩ := combine_counts h.1
+  exact ⟨b, d, k, run, fixed, alpha, hk, congrArg Prod.fst view, by rw [hk.2.2.2]; exact h.2⟩
+
+/-- The calls of the Rust after `dcqcn_materialize`, with their counts. -/
+def Action (finish cut : Bool) (now : U64) (a : DcqcnAdvance) (c d : DcqcnController) (k : DcqcnAdvance) : Prop :=
+  if finish then ∃ b, c.settle now = ok (b, d) ∧ Combined a b k
+  else if cut then ∃ b, c.on_feedback now = ok (b, d) ∧ Combined a b k
+  else d = c ∧ k = a
+
+structure Acted (r : RoceGenerator) (halt finish cut : Bool) (now : U64)
+    (a : DcqcnAdvance) (c d : DcqcnController) (k : DcqcnAdvance) : Prop where
+  prior : Prior halt r now a c
+  action : Action finish cut now a c d k
+  fixed : d.config = c.config
+  alpha : d.alpha_q63.val ≤ alphaOne
+  view : (state d, counts k) = reacted r halt finish cut now
+
+theorem action_refines (r : RoceGenerator) (halt finish cut : Bool) (now : U64) (ready : Ready r)
+    (ends : finish = true → halt = false) (cuts : cut = true → halt = false) :
+    ∃ a c d k, Acted r halt finish cut now a c d k := by
+  obtain ⟨a, c, prior⟩ := prior_refines halt r now ready
+  by_cases done : finish = true
+  · obtain ⟨b, d, k, run, fix, alpha, plus, _, view⟩ := call_edge ready prior (ends done) true
+    refine ⟨a, c, d, k, prior, ?_, fix, alpha, ?_⟩
+    · rw [Action, ite_eq_left done]
+      exact ⟨b, run, plus⟩
+    · rw [reacted, ends done, ite_eq_right Bool.false_ne_true, ite_eq_left done]
+      exact view
+  by_cases fed : cut = true
+  · obtain ⟨b, d, k, run, fix, alpha, plus, one, view⟩ := call_edge ready prior (cuts fed) false
+    refine ⟨a, c, d, k, prior, ?_, fix, alpha, ?_⟩
+    · rw [Action, ite_eq_right done, ite_eq_left fed]
+      exact ⟨b, run, plus⟩
+    · rw [reacted, cuts fed, ite_eq_right Bool.false_ne_true, ite_eq_right done, ite_eq_left fed]
+      exact view
+  · refine ⟨a, c, c, a, prior, ?_, rfl, prior.alpha, ?_⟩
+    · rw [Action, ite_eq_right done, ite_eq_right fed]
+      exact ⟨rfl, rfl⟩
+    · cases on : halt with
+      | true => obtain ⟨rfl, rfl⟩ := prior.off (.inl on); rfl
+      | false =>
+        rw [reacted, ite_eq_right Bool.false_ne_true, ite_eq_right done, ite_eq_right fed]
+        exact prior.view on
+
+private theorem unchanged (v : Config) (s : State) (n : Nat) : (settle v s n).1.armed = s.armed := by
+  unfold settle
+  split
+  · rfl
+  · simp only [alphaThrough]
+    split_ifs <;> exact armed_materialize _ _ _ _
+
+private theorem activated (v : Config) (s : State) (n : Nat) : (onFeedback v s n).1.armed = true := by
+  unfold onFeedback
+  split
+  · rfl
+  · rename_i on
+    have yes : s.armed = true := by simpa using on
+    simp only [alphaThrough]
+    split_ifs <;> exact (armed_materialize _ _ _ _).trans yes
+
+/-- A step keeps a valid controller valid. Only a CE echo can start it. -/
+theorem Acted.ready {r b : RoceGenerator} {halt finish cut : Bool} {now : U64} {x y : DcqcnAdvance} {c d : DcqcnController}
+    (act : Acted r halt finish cut now x c d y) (valid : Ready r) (mode : cut = true → enabled r = true)
+    (cfg' : senderConfig b = senderConfig r) (ctrl : b.controller = d) : Ready b := by
+  have value : state d = (reacted r halt finish cut now).1 := congrArg Prod.fst act.view
+  simp only [reacted] at value
+  apply valid.follows cfg' ctrl (act.fixed.trans act.prior.config) act.alpha
+  · intro off
+    have inactive : (state d).armed = false := off
+    rw [value] at inactive ⊢
+    split_ifs at inactive ⊢
+    · exact valid.dormant inactive
+    · rw [unchanged] at inactive
+      rw [settle, ite_eq_left (by simp [inactive]), valid.dormant inactive]
+    · rw [activated] at inactive
+      contradiction
+    · rw [armed_materialize] at inactive
+      rw [valid.dormant inactive, asleep]
+  · intro off
+    change (state d).armed = false
+    rw [value]
+    split_ifs with _ _ on
+    · exact valid.fixed off
+    · rw [unchanged]; exact valid.fixed off
+    · rw [mode on] at off; cases off
+    · rw [armed_materialize]; exact valid.fixed off
+
+/-! ## A reply with Go-back-N -/
 
 def controlAt (g : FlowGeneratorState) (r : RoceGenerator) (h : RoceAckHeader) (now : U64) :=
   RoceSpec.control (senderConfig r) (senderState g r) (cfg r.controller.config)
@@ -171,132 +288,34 @@ theorem exclusive {r : RoceGenerator} {h : RoceAckHeader} (finish : freeze r h =
   rw [Bool.eq_false_iff, ne_eq, feed_iff]
   exact fun t => (Nat.not_lt_of_ge bound) t.2.2.1
 
-theorem control_split {r : RoceGenerator} {now : U64} {a : DcqcnAdvance} {c : DcqcnController}
-    (g : FlowGeneratorState) (h : RoceAckHeader) (ready : Ready r) (prior : Prior r now a c) :
-    controlAt g r h now =
-      if freeze r h then applyEdge true (cfg r.controller.config) (state r.controller) now.val
-      else if feed r h then applyEdge false (cfg r.controller.config) (state r.controller) now.val
-      else (state c, counts a) := by
-  simp only [controlAt, RoceSpec.control, disabled, feed_iff, freeze_iff, applyEdge, ite_true,
-    Bool.false_eq_true, ite_false, show (senderConfig r).totalBytes = r.pacer.total_bytes.val from rfl,
-    show (senderState g r).sndUna = r.snd_una.val from rfl]
-  by_cases off : enabled r = false ∨ r.pacer.total_bytes.val ≤ r.snd_una.val
-  · have stop : frozen r = true ∨ r.controller.armed = false :=
-      off.elim (fun h => .inr (ready.fixed h)) (fun h => .inl (decide_eq_true h))
-    obtain ⟨hc, ha⟩ := prior.off stop
-    rw [hc, ha, ite_eq_left off]
-    have inactive : ¬(frozen r = false ∧ enabled r = true) := by
-      simp [frozen]; grind
-    split_ifs <;> first | rfl | grind
-  · have live : frozen r = false := by simp [frozen]; omega
-    have active : enabled r = true := Bool.eq_true_of_not_eq_false (not_or.mp off).1
-    rw [ite_eq_right off, prior.view live]
-    simp only [live, active, true_and, and_true]
-    split <;> rename_i bound
-    · rfl
-    · simp [Nat.lt_of_not_ge bound]
+/-- A sender without congestion control has a controller that no step changes. -/
+theorem reacted_off {r : RoceGenerator} (ready : Ready r) (off : enabled r = false) (halt : Bool) (now : U64) :
+    reacted r halt false false now = (state r.controller, {}) := by
+  have still := ready.dormant (ready.fixed off)
+  rw [reacted, still, asleep]
+  simp
 
-def edgeCall (finish : Bool) (c : DcqcnController) (now : U64) :=
-  if finish then c.settle now else c.on_feedback now
+theorem control_split {r : RoceGenerator} (g : FlowGeneratorState) (h : RoceAckHeader) (now : U64) (ready : Ready r) :
+    controlAt g r h now = reacted r (frozen r) (freeze r h) (feed r h) now := by
+  cases off : enabled r with
+  | false =>
+    rw [show freeze r h = false by simp [freeze, off], show feed r h = false by simp [feed, off], reacted_off ready off,
+      controlAt, RoceSpec.control, ite_eq_left (Or.inl ((disabled r).mpr off))]
+  | true =>
+    simp only [controlAt, RoceSpec.control, reacted, disabled, off, frozen, freeze, feed, frontier,
+      show (senderConfig r).totalBytes = r.pacer.total_bytes.val from rfl,
+      show (senderState g r).sndUna = r.snd_una.val from rfl]
+    by_cases done : r.pacer.total_bytes.val ≤ r.snd_una.val
+    · simp [done]
+    · by_cases bound : r.pacer.total_bytes.val ≤ h.acknowledgment.val
+      · simp [done, bound, Nat.lt_of_not_le done]
+      · simp [done, bound, Nat.lt_of_not_le done, Nat.lt_of_not_le bound]
 
-theorem call_edge {r : RoceGenerator} {now : U64}
-    {a : DcqcnAdvance} {c : DcqcnController} (ready : Ready r) (prior : Prior r now a c)
-    (live : frozen r = false) (finish : Bool) :
-    ∃ b d k, edgeCall finish c now = ok (b, d) ∧ d.config = c.config ∧
-      d.alpha_q63.val ≤ alphaOne ∧ Combined a b k ∧
-      state d = (applyEdge finish (cfg c.config) (state c) now.val).1 ∧
-      (state d, counts k) =
-        applyEdge finish (cfg r.controller.config) (state r.controller) now.val := by
-  have hv : validConfig (cfg c.config) = true := by rw [prior.config]; exact ready.valid
-  have run : Refines c (edgeCall finish c now) (applyEdge finish (cfg c.config) (state c) now.val) := by
-    cases finish
-    · exact DcqcnProof.on_feedback_refines c now hv prior.alpha
-    · exact DcqcnProof.settle_refines c now hv prior.alpha
-  obtain ⟨b, d, run, fixed, alpha, view⟩ := run
-  have h := prefix_edge prior live finish
-  rw [← view] at h
-  obtain ⟨k, hk⟩ := combine_counts h.1
-  exact ⟨b, d, k, run, fixed, alpha, hk, congrArg Prod.fst view, by rw [hk.2.2.2]; exact h.2⟩
-
-def Action (r : RoceGenerator) (h : RoceAckHeader) (now : U64)
-    (a : DcqcnAdvance) (c d : DcqcnController) (k : DcqcnAdvance) : Prop :=
-  if freeze r h then ∃ b, c.settle now = ok (b, d) ∧ Combined a b k
-  else if feed r h then ∃ b, c.on_feedback now = ok (b, d) ∧ Combined a b k
-  else d = c ∧ k = a
-
-structure Acted (g : FlowGeneratorState) (r : RoceGenerator) (h : RoceAckHeader) (now : U64)
-    (a : DcqcnAdvance) (c d : DcqcnController) (k : DcqcnAdvance) : Prop where
-  prior : Prior r now a c
-  action : Action r h now a c d k
-  fixed : d.config = c.config
-  alpha : d.alpha_q63.val ≤ alphaOne
-  view : (state d, counts k) = controlAt g r h now
-
-theorem action_refines (g : FlowGeneratorState)
-    (r : RoceGenerator) (h : RoceAckHeader) (now : U64) (ready : Ready r) :
-    ∃ a c d k, Acted g r h now a c d k := by
-  obtain ⟨a, c, prior⟩ := prior_refines r now ready
-  have spec := control_split g h ready prior
-  unfold controlAt at spec
-  by_cases done : freeze r h = true
-  · obtain ⟨live, bound, _⟩ := (freeze_iff r h).mp done
-    obtain ⟨b, d, k, run, fix, alpha, plus, _, view⟩ := call_edge ready prior live true
-    refine ⟨a, c, d, k, prior, ?_, fix, alpha, ?_⟩
-    · rw [Action, ite_eq_left done]
-      exact ⟨b, run, plus⟩
-    · rw [controlAt, spec, ite_eq_left done]
-      exact view
-  rw [ite_eq_right done] at spec
-  by_cases fed : feed r h = true
-  · have live := ((feed_iff r h).mp fed).2.1
-    obtain ⟨b, d, k, run, fix, alpha, plus, one, view⟩ := call_edge ready prior live false
-    refine ⟨a, c, d, k, prior, ?_, fix, alpha, ?_⟩
-    · rw [Action, ite_eq_right done, ite_eq_left fed]
-      exact ⟨b, run, plus⟩
-    · rw [controlAt, spec, ite_eq_left fed]
-      exact view
-  · refine ⟨a, c, c, a, prior, ?_, rfl, prior.alpha, ?_⟩
-    · rw [Action, ite_eq_right done, ite_eq_right fed]
-      exact ⟨rfl, rfl⟩
-    · rw [controlAt, spec, ite_eq_right fed]
-
-private theorem unchanged (v : Config) (s : State) (n : Nat) : (settle v s n).1.armed = s.armed := by
-  unfold settle
-  split
-  · rfl
-  · simp only [alphaThrough]
-    split_ifs <;> exact armed_materialize _ _ _ _
-
-private theorem activated (v : Config) (s : State) (n : Nat) : (onFeedback v s n).1.armed = true := by
-  unfold onFeedback
-  split
-  · rfl
-  · rename_i on
-    have yes : s.armed = true := by simpa using on
-    simp only [alphaThrough]
-    split_ifs <;> exact (armed_materialize _ _ _ _).trans yes
-
-/-- A reply keeps a valid controller valid. Only a CE echo can start it. -/
-theorem Acted.ready {g : FlowGeneratorState} {r b : RoceGenerator} {h : RoceAckHeader} {now : U64}
-    {x y : DcqcnAdvance} {c d : DcqcnController} (act : Acted g r h now x c d y)
-    (valid : Ready r) (cfg' : senderConfig b = senderConfig r) (ctrl : b.controller = d) : Ready b := by
-  have value : state d = (controlAt g r h now).1 := congrArg Prod.fst act.view
-  simp only [controlAt, RoceSpec.control, disabled] at value
-  apply valid.follows cfg' ctrl (act.fixed.trans act.prior.config) act.alpha
-  · intro off
-    have inactive : (state d).armed = false := off
-    rw [value] at inactive ⊢
-    split_ifs at inactive ⊢
-    · exact valid.dormant inactive
-    · rw [unchanged] at inactive
-      rw [settle, ite_eq_left (by simp [inactive]), valid.dormant inactive]
-    · rw [activated] at inactive
-      contradiction
-    · rw [armed_materialize] at inactive
-      rw [valid.dormant inactive, asleep]
-  · intro off
-    change (state d).armed = false
-    rw [value, ite_eq_left (Or.inl off)]
-    exact valid.fixed off
+/-- The calls of the controller at a reply. -/
+theorem reply_refines (g : FlowGeneratorState) (r : RoceGenerator) (h : RoceAckHeader) (now : U64) (ready : Ready r) :
+    ∃ a c d k, Acted r (frozen r) (freeze r h) (feed r h) now a c d k ∧ (state d, counts k) = controlAt g r h now := by
+  obtain ⟨a, c, d, k, acted⟩ := action_refines r (frozen r) (freeze r h) (feed r h) now ready
+    (fun yes => ((freeze_iff r h).mp yes).1) (fun yes => ((feed_iff r h).mp yes).2.1)
+  exact ⟨a, c, d, k, acted, by rw [control_split g h now ready]; exact acted.view⟩
 
 end RoceProof
