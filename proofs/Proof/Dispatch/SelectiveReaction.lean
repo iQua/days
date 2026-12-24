@@ -302,7 +302,7 @@ structure Fed (now : U64) (g : image.FlowGeneratorState) (r : image.RoceGenerato
     (res : scalar.selective.SelectiveFeedbackResult) (g' : image.FlowGeneratorState) (r' : image.RoceGenerator)
     (s' : roce_selective.RoceSelectiveSenderState) : Prop where
   kind : g'.kind = .Roce r'
-  settles : Settles (Received r' s') g g'
+  settles : Settles (Received r' s') True g g'
   steps : Steps now r r' s s' res.timers.superseded_ns res.timers.timer_ns
   ends : res.completed_stage ≠ none → Received r' s' ∧ s'.exhausted = false
 
@@ -344,7 +344,7 @@ private theorem fed {g1 : image.FlowGeneratorState} {r1 : image.RoceGenerator} {
   obtain ⟨armed, rfl, kind, S⟩ := selective_settles settle
   have more : ∀ d' p, Received { r1 with controller := d', pacer_armed := p } s1 ↔ Received r1 s1 := fun _ _ => Iff.rfl
   exact ⟨kind, ⟨S.flow.trans noted.1, S.bytes.trans noted.2.1, fun over => S.done over, fun idle => (S.just idle).imp_right fun old => by
-      unfold Idle at old ⊢; rw [noted.2.2] at old; exact old⟩,
+      unfold Idle at old ⊢; rw [noted.2.2] at old; exact old, fun _ => trivial⟩,
     ⟨steps.token, steps.mtu, steps.total, steps.rto, steps.flow, steps.high, steps.una, steps.order, steps.timer⟩, ends⟩
 
 /-- **An ACK**, on the shipped `feedback_ack`. -/

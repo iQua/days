@@ -156,7 +156,7 @@ private theorem hpcc_parts {g g' : image.FlowGeneratorState} {q q' : hpcc.HpccGe
     {header : image.RoceAckHeader} {nack : Bool} {now stop : U64} {timers : scalar.hpcc.FeedbackTimers}
     {history history' : alloc.vec.Vec hpcc.HpccHistoryEntry} {links : Slice (event.LinkId × U64)} {hops : Slice hpcc.HpccIntHop}
     (run : scalar.hpcc.feedback g q history links hops packet header nack now stop = ok (.Ok timers, g', q', history')) :
-    g'.kind = .Hpcc q' ∧ Settles (q.pacer.total_bytes.val ≤ q'.snd_una.val) g g' ∧
+    g'.kind = .Hpcc q' ∧ Settles (q.pacer.total_bytes.val ≤ q'.snd_una.val) (q'.next_psn.val < q.pacer.total_bytes.val) g g' ∧
       (q'.pacing_timer_payload = q.pacing_timer_payload ∧ q'.pacer = q.pacer ∧ q'.rto_ns = q.rto_ns) ∧
       q.snd_una.val ≤ q'.snd_una.val ∧
       Clock now q.rto_ns (q.snd_una < g.bytes_emitted) (q'.snd_una < g.bytes_emitted) q.rto_deadline_ns q'.rto_deadline_ns
@@ -186,10 +186,11 @@ private theorem hpcc_parts {g g' : image.FlowGeneratorState} {q q' : hpcc.HpccGe
   dsimp only at token pacer rto grows clock token2 pacer2 rto2 due2 una2
   simp only [bind_ok, uncurry] at run
   cases same run
-  refine ⟨kind, ⟨S.flow, S.bytes, fun done => S.done ?_, fun idle => (S.just idle).imp_left fun all => ?_⟩,
+  refine ⟨kind, ⟨S.flow, S.bytes, fun done => S.done ?_, fun idle => (S.just idle).imp_left fun all => ?_, fun waits => ?_⟩,
     ⟨token2.trans token, pacer2.trans pacer, rto2.trans rto⟩, ?_, ?_⟩
   · rw [pacer2, pacer]; exact done
   · rw [pacer2, pacer] at all; exact all
+  · have more := S.ready waits; rw [pacer2, pacer] at more; exact more
   · change _ ≤ q2.snd_una.val; rw [una2]; exact grows
   · change Clock _ _ _ (q2.snd_una < _) _ q2.rto_deadline_ns _ _; rw [una2, due2]; exact clock
 
@@ -229,7 +230,7 @@ theorem hpcc_spared {net : image.SimulationImage} {packet : image.PacketDescript
       kept := fun _ _ => rfl
       others := fun _ => id
       counted := Edges.hpcc_counted (tally.keeps keeps ⟨by rw [bytes, keeps.total]; exact within,
-        fun idle => by rw [keeps.total]; exact just idle⟩) kind1
+        fun idle => by rw [keeps.total]; exact just idle⟩) kind1 (fun waits => by rw [show q1.pacer.total_bytes = q.pacer.total_bytes from keeps.total]; exact S.ready waits)
       swap := fun seq => by
         have rule := clock.swap (seq := seq) (token := q1.pacing_timer_payload) (tick := timers.tick_ns) grows.trans_lt
         unfold armedOf

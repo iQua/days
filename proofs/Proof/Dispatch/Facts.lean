@@ -349,7 +349,8 @@ def Timed (r : image.RoceGenerator) (s : roce_selective.RoceSelectiveSenderState
 
 /-- **The counters of one sender.** A RoCE sender with a selective record counts
     packets there, and has a timer while one is in flight. The others start each packet at a packet boundary. A RoCE or HPCC
-    sender that is done sends nothing, because it never goes below `snd_una`. -/
+    sender that is done sends nothing, because it never goes below `snd_una`. A sender that waits at the card has data
+    left to send. -/
 def Counted (selective : Option roce_selective.HostSelectiveRoceState) (g : image.FlowGeneratorState) : Prop :=
   match g.kind with
   | .Constant _ => True
@@ -363,15 +364,18 @@ def Counted (selective : Option roce_selective.HostSelectiveRoceState) (g : imag
   | .Roce r => (∀ back, scalar.selective.find_sender_mut selective g.flow = ok (none, back) →
         Counts (Idle g) g.bytes_emitted.val r.snd_una.val r.pacer.total_bytes.val ∧
           Edge r.pacer.mtu_bytes.val r.pacer.total_bytes.val r.snd_una.val ∧
-          Edge r.pacer.mtu_bytes.val r.pacer.total_bytes.val r.next_psn.val ∧ r.snd_una.val ≤ r.next_psn.val) ∧
+          Edge r.pacer.mtu_bytes.val r.pacer.total_bytes.val r.next_psn.val ∧ r.snd_una.val ≤ r.next_psn.val ∧
+            (scalar.card.waits g = ok true → r.next_psn.val < r.pacer.total_bytes.val)) ∧
       ∀ s back, scalar.selective.find_sender_mut selective g.flow = ok (some s, back) →
         ∃ total, roce_selective.total_packets r.pacer.mtu_bytes r.pacer.total_bytes = ok total ∧
           Counts (Idle g) s.high_ord.val s.una_ord.val total.val ∧ s.una_ord.val ≤ s.high_ord.val ∧ Timed r s
   | .Hpcc q => Counts (Idle g) g.bytes_emitted.val q.snd_una.val q.pacer.total_bytes.val ∧
       Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.snd_una.val ∧
-      Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.next_psn.val ∧ q.snd_una.val ≤ q.next_psn.val
+      Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.next_psn.val ∧ q.snd_una.val ≤ q.next_psn.val ∧
+        (scalar.card.waits g = ok true → q.next_psn.val < q.pacer.total_bytes.val)
   | .Swift q => Counts (Idle g) g.bytes_emitted.val q.snd_una.val q.total_bytes.val ∧
-      Edge q.mtu_bytes.val q.total_bytes.val q.snd_una.val ∧ Edge q.mtu_bytes.val q.total_bytes.val q.next_psn.val
+      Edge q.mtu_bytes.val q.total_bytes.val q.snd_una.val ∧ Edge q.mtu_bytes.val q.total_bytes.val q.next_psn.val ∧
+        (scalar.card.waits g = ok true → q.next_psn.val < q.total_bytes.val)
 
 /-- The table finds a sender of the flow that it is asked for. -/
 def Finds (senders : List image.FlowGeneratorState) (table : Option stage_index.KeyedList) : Prop :=
