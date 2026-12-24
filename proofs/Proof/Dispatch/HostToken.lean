@@ -101,13 +101,13 @@ theorem ask_at {node : image.NodeDescriptor} {parent : event.Event} {before out 
   have here := E.state
   rw [slotted] at here
   obtain ⟨old, turns⟩ := attended s here
-  obtain ⟨rfl, some', chosen⟩ := asked store (by funext id; rfl) (fun f k => rfl) (old.orderly turns) ask
+  obtain ⟨rfl, some', chosen⟩ := ask_spec store (by funext id; rfl) (fun f k => rfl) (old.orderly turns) ask
   obtain ⟨cf, again, run⟩ := bound run
   cases same again
   dsimp only [uncurry] at run
   obtain ⟨token, named, run⟩ := bound run
   -- The token is there exactly if the card takes somebody, and it names the packet of `tokenOf`.
-  have told : token.isSome = asks x.image s (seenOf x s.queue.contents) ∧
+  have told : token.isSome = tokenDue x.image s (seenOf x s.queue.contents) ∧
       token.map (·.val) = tokenOf (s.in_service.map (·.val)) s.tx_ready_pending x.image s (seenOf x s.queue.contents)
         (s.queue.contents.map (·.val)) := by
     rw [← some']
@@ -115,8 +115,8 @@ theorem ask_at {node : image.NodeDescriptor} {parent : event.Event} {before out 
     | none =>
       cases same named
       refine ⟨rfl, ?_⟩
-      have no : asks x.image s (seenOf x s.queue.contents) = false := some'.symm
-      simp only [asks, Bool.and_eq_false_iff] at no
+      have no : tokenDue x.image s (seenOf x s.queue.contents) = false := some'.symm
+      simp only [tokenDue, Bool.and_eq_false_iff] at no
       unfold tokenOf
       rcases no with no | no
       · rw [ite_eq_right (by cases busy : s.in_service <;> cases wake : s.tx_ready_pending <;> simp_all)]; rfl
@@ -124,8 +124,8 @@ theorem ask_at {node : image.NodeDescriptor} {parent : event.Event} {before out 
     | some c =>
       have C := chosen rfl
       have open' : ((s.in_service.map (·.val)).isNone && !s.tx_ready_pending) = true := by
-        have yes : asks x.image s (seenOf x s.queue.contents) = true := some'.symm
-        simp only [asks, Bool.and_eq_true] at yes
+        have yes : tokenDue x.image s (seenOf x s.queue.contents) = true := some'.symm
+        simp only [tokenDue, Bool.and_eq_true] at yes
         simpa using yes.1
       unfold tokenOf
       rw [ite_eq_left open', ← C.choice]

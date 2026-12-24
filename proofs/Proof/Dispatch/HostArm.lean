@@ -386,6 +386,20 @@ theorem emitted_one {parent : event.Event} {op : scalar.ChildEmission} {node : e
     · rw [step] at run; simp at run
   · rw [step] at run; simp at run
 
+/-- **The token as it is sent.** -/
+theorem token_sent {a : Raw} {next : Option event.PayloadId} {seq last : U64} {before out : alloc.vec.Vec event.Event}
+    (run : scalar.pfc.egress.Suffix.emit (.Wake next) a seq before = ok (.Ok (), last, out)) :
+    last.val = seq.val + next.toList.length ∧
+      Batch a seq before (next.toList.map fun id => Host.wake { a with payload := id } seq) last out := by
+  cases next with
+  | none => cases same run; exact ⟨rfl, .nil ..⟩
+  | some id =>
+    simp only [scalar.pfc.egress.Suffix.emit] at run
+    obtain ⟨phase, named, wrote⟩ := emitted_one rfl run
+    have two : phase = 2#u16 := UScalar.eq_of_val_eq named
+    subst two
+    exact ⟨(EventProof.wrote_spec wrote).2.1, .cons wrote (.nil ..)⟩
+
 /-- **The two children of a service**, from the emitter's success alone. -/
 theorem service_sent {v : Service} {before out : Children} {d arr last : U64}
     (arrives : v.link.arrival_time_ns v.start v.bytes = ok (.Ok arr))

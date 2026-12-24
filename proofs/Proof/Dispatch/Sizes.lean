@@ -361,43 +361,41 @@ theorem packet_size {r : image.RoceGenerator} {psn n : U64} (run : roce.packet_s
   obtain ⟨rest, sub, run⟩ := Completion.bound run
   exact lesser (minus sub).2 run
 
-theorem roce_send {g : image.FlowGeneratorState} {r : image.RoceGenerator}
+theorem roce_emit {g : image.FlowGeneratorState} {r : image.RoceGenerator}
     {next sourced count now : U64} {node : event.NodeId} {flow : event.FlowId} :
-    Holds (scalar.qp.send g r next sourced node count now flow) fun res =>
-      ∀ e timer, res.1 = .Ok (some e, timer) → e.psn = r.next_psn ∧
+    Holds (scalar.qp.emit g r next sourced node count now flow) fun res =>
+      ∀ e timer, res.1 = .Ok (e, timer) → e.psn = r.next_psn ∧
         e.bytes.val = min r.pacer.mtu_bytes.val (r.pacer.total_bytes.val - e.psn.val) := by
-  unfold scalar.qp.send
+  unfold scalar.qp.emit
+  refine Holds.bind fun size eq => ?_
+  have value := packet_size eq
   unwind
   all_goals intro e timer eq
   all_goals first
     | (simp at eq; done)
-    | (cases eq; exact ⟨rfl, packet_size ‹roce.packet_size _ _ = _›⟩)
+    | (cases eq; exact ⟨rfl, value⟩)
 
-/-- **A paced RoCE packet** starts below the end of the transfer. -/
-theorem roce_pace {T : Type} {cls : core.ops.function.FnOnce T Unit (core.result.Result U8 scalar.ExecutionError)}
-    {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator}
-    {next sourced next' sourced' count stop : U64} {node : event.NodeId} {flow : event.FlowId}
-    {parent : event.Event} {priority : T} {tick : scalar.qp.Tick} {e : roce.RoceEmission}
-    (run : scalar.qp.pace cls g r next sourced node count parent flow stop priority =
-      ok (.Ok tick, g', r', next', sourced')) (sent : tick.emission = some e) :
-    e.psn = r.next_psn ∧ e.psn.val < r.pacer.total_bytes.val ∧
+attribute [local irreducible] scalar.qp.emit scalar.qp.settle scalar.roce_sender_record scalar.qp.data scalar.pfc.host.phase_one
+  scalar.pfc.host.snapshot scalar.host.pair.end_ns in
+/-- **The frame of a Go-back-N sender** is the packet at its next sequence number. -/
+theorem roce_frame {c : scalar.host.pair.Context} {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator}
+    {next sourced next' sourced' : U64} {link : image.LinkDescriptor} {rows rows' : scalar.host.RoceRows}
+    {f : scalar.host.pair.Frame}
+    (run : scalar.host.pair.go_back_n_frame c g r next sourced link rows = ok (.Ok f, g', r', next', sourced', rows')) :
+    ∃ e, scalar.qp.data c.flow c.parent.key.time_ns e = ok f.data ∧ e.psn = r.next_psn ∧
       e.bytes.val = min r.pacer.mtu_bytes.val (r.pacer.total_bytes.val - e.psn.val) := by
-  have all : Holds (scalar.qp.pace cls g r next sourced node count parent flow stop priority) fun res =>
-      ∀ tick e, res.1 = .Ok tick → tick.emission = some e → e.psn = r.next_psn ∧
-        e.psn.val < r.pacer.total_bytes.val ∧
+  have all : Holds (scalar.host.pair.go_back_n_frame c g r next sourced link rows) fun res =>
+      ∀ f, res.1 = .Ok f → ∃ e, scalar.qp.data c.flow c.parent.key.time_ns e = ok f.data ∧ e.psn = r.next_psn ∧
         e.bytes.val = min r.pacer.mtu_bytes.val (r.pacer.total_bytes.val - e.psn.val) := by
-    unfold scalar.qp.pace
+    unfold scalar.host.pair.go_back_n_frame
+    refine Holds.bind fun _ _ => Holds.bind fun _ emit => ?_
     unwind
-    all_goals intro tick e eq has
+    all_goals intro f eq
     all_goals first
       | (simp at eq; done)
-      | (cases eq; simp at has; done)
       | (cases eq
-         have inside := ‹r.next_psn < r.pacer.total_bytes›
-         rw [UScalar.lt_equiv] at inside
-         obtain ⟨at', size⟩ := roce_send _ ‹scalar.qp.send _ _ _ _ _ _ _ _ = ok _› _ _ (carried ‹_› has)
-         exact ⟨at', at' ▸ inside, size⟩)
-  exact all _ run _ _ rfl sent
+         exact ⟨_, ‹scalar.qp.data _ _ _ = ok _›, roce_emit _ emit _ _ (went ‹_›)⟩)
+  exact all _ run _ rfl
 
 /-! ## TCP data
 
@@ -522,29 +520,46 @@ theorem selective_reply {packet made : image.PacketDescriptor} {f : scalar.selec
 
 /-- The packet that selective retransmission sends next is the one that
     `next_ordinal` chose, and it has the size of that packet. -/
-theorem selective_send {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator}
-    {s s' : roce_selective.RoceSelectiveSenderState} {next sourced next' sourced' count now : U64}
-    {node : event.NodeId} {flow : event.FlowId} {e : roce.RoceEmission} {timer : Option U64}
-    (run : scalar.selective.send g r s next sourced node count now flow =
-      ok (.Ok (some e, timer), g', r', s', next', sourced')) :
-    ∃ credit ord, roce_selective.next_ordinal
-        { r with pacer := { r.pacer with credit_quanta := credit } } s = ok (some ord) ∧
-      roce_selective.psn_of_ord r.pacer.mtu_bytes ord = ok e.psn ∧
-      roce_selective.size_of_ord r.pacer.mtu_bytes r.pacer.total_bytes ord = ok e.bytes := by
-  have all : Holds (scalar.selective.send g r s next sourced node count now flow) fun res =>
-      ∀ e timer, res.1 = .Ok (some e, timer) → ∃ credit ord, roce_selective.next_ordinal
-        { r with pacer := { r.pacer with credit_quanta := credit } } s = ok (some ord) ∧
+theorem selective_emit {g : image.FlowGeneratorState} {r : image.RoceGenerator} {s : roce_selective.RoceSelectiveSenderState}
+    {next sourced count now : U64} {node : event.NodeId} {flow : event.FlowId} :
+    Holds (scalar.selective.emit g r s next sourced node count now flow) fun res =>
+      ∀ e timer, res.1 = .Ok (e, timer) → ∃ ord, roce_selective.next_ordinal r s = ok (some ord) ∧
         roce_selective.psn_of_ord r.pacer.mtu_bytes ord = ok e.psn ∧
         roce_selective.size_of_ord r.pacer.mtu_bytes r.pacer.total_bytes ord = ok e.bytes := by
-    unfold scalar.selective.send
+  unfold scalar.selective.emit
+  unwind
+  all_goals intro e timer eq
+  all_goals first
+    | (simp at eq; done)
+    | (cases eq
+       exact ⟨_, ‹roce_selective.next_ordinal _ _ = _›, ‹roce_selective.psn_of_ord _ _ = _›,
+         ‹roce_selective.size_of_ord _ _ _ = _›⟩)
+
+attribute [local irreducible] scalar.selective.emit scalar.selective.settle scalar.selective.sender_record scalar.qp.data
+  scalar.pfc.host.phase_one scalar.selective.snapshot scalar.host.pair.end_ns roce_selective.RoceSelectiveSenderView.of in
+/-- **The frame of selective retransmission.** -/
+theorem selective_frame {c : scalar.host.pair.Context} {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator}
+    {s s' : roce_selective.RoceSelectiveSenderState} {next sourced next' sourced' : U64} {link : image.LinkDescriptor}
+    {rows rows' : scalar.host.RoceRows} {f : scalar.host.pair.Frame}
+    (run : scalar.host.pair.selective_frame c g r s next sourced link rows =
+      ok (.Ok f, g', r', s', next', sourced', rows')) :
+    ∃ e ord, scalar.qp.data c.flow c.parent.key.time_ns e = ok f.data ∧ roce_selective.next_ordinal r s = ok (some ord) ∧
+      roce_selective.psn_of_ord r.pacer.mtu_bytes ord = ok e.psn ∧
+      roce_selective.size_of_ord r.pacer.mtu_bytes r.pacer.total_bytes ord = ok e.bytes := by
+  have all : Holds (scalar.host.pair.selective_frame c g r s next sourced link rows) fun res =>
+      ∀ f, res.1 = .Ok f → ∃ e ord, scalar.qp.data c.flow c.parent.key.time_ns e = ok f.data ∧
+        roce_selective.next_ordinal r s = ok (some ord) ∧ roce_selective.psn_of_ord r.pacer.mtu_bytes ord = ok e.psn ∧
+        roce_selective.size_of_ord r.pacer.mtu_bytes r.pacer.total_bytes ord = ok e.bytes := by
+    unfold scalar.host.pair.selective_frame
+    refine Holds.bind fun _ _ => Holds.bind fun _ emit => ?_
     unwind
-    all_goals intro e timer eq
+    all_goals intro f eq
     all_goals first
       | (simp at eq; done)
       | (cases eq
-         exact ⟨_, _, ‹roce_selective.next_ordinal _ _ = _›, ‹roce_selective.psn_of_ord _ _ = _›,
-           ‹roce_selective.size_of_ord _ _ _ = _›⟩)
-  exact all _ run _ _ rfl
+         obtain ⟨ord, sent⟩ := selective_emit _ emit _ _ (went ‹_›)
+         exact ⟨_, ord, ‹scalar.qp.data _ _ _ = ok _›, sent⟩)
+  exact all _ run _ rfl
 
 theorem ordinal_size {mtu total ord n : U64} (run : roce_selective.size_of_ord mtu total ord = ok n) :
     n.val = min mtu.val (total.val - ord.val * mtu.val) := by
@@ -569,22 +584,13 @@ theorem hpcc_payload {mtu total psn n : U64} (run : hpcc.packet_payload_bytes mt
     cases Completion.same sub; exact HpccProof.u64_saturating_sub_val _ _
   exact (lesser rfl run).trans (by rw [value, Nat.min_comm])
 
-/-- A tick sends a packet only if there is data left. -/
-theorem hpcc_ready {g : image.FlowGeneratorState} {r : hpcc.HpccGenerator} {now : U64} :
-    Holds (scalar.hpcc.ready g r now) fun b => b = true → r.next_psn.val < r.pacer.total_bytes.val := by
-  intro b run yes
-  unfold scalar.hpcc.ready at run
-  split at run
-  · rename_i more; exact (UScalar.lt_equiv _ _).mp more
-  · cases Completion.same run; cases yes
-
 theorem hpcc_emit {g : image.FlowGeneratorState} {r : hpcc.HpccGenerator}
     {next sourced count now : U64} {node : event.NodeId} {flow : event.FlowId} :
-    Holds (scalar.hpcc.pace_emit g r next sourced node count now flow) fun res =>
+    Holds (scalar.hpcc.emit g r next sourced node count now flow) fun res =>
       ∀ sent timer, res.1 = .Ok (sent, timer) → sent.1.psn = r.next_psn ∧
         sent.2.val = sent.1.bytes.val + r.int_wire_bytes.val ∧
         sent.1.bytes.val = min r.pacer.mtu_bytes.val (r.pacer.total_bytes.val - r.next_psn.val) := by
-  unfold scalar.hpcc.pace_emit
+  unfold scalar.hpcc.emit
   refine Holds.bind fun body size => Holds.bind fun _ add => Holds.bind fun _ some' =>
     Holds.bind fun _ run => ?_
   split; swap
@@ -596,30 +602,6 @@ theorem hpcc_emit {g : image.FlowGeneratorState} {r : hpcc.HpccGenerator}
   all_goals first
     | (simp at eq; done)
     | (cases eq; exact ⟨rfl, wire, hpcc_payload size⟩)
-
-/-- **A paced HPCC packet** starts below the end of the transfer. -/
-theorem hpcc_pace {g g' : image.FlowGeneratorState} {r r' : hpcc.HpccGenerator}
-    {next sourced next' sourced' count stop : U64} {node : event.NodeId} {flow : event.FlowId}
-    {parent : event.Event} {tick : scalar.hpcc.TickOutcome} {sent : roce.RoceEmission × U64}
-    (run : scalar.hpcc.pace g r next sourced node count parent flow stop =
-      ok (.Ok tick, g', r', next', sourced')) (some' : tick.emission = some sent) :
-    sent.1.psn = r.next_psn ∧ r.next_psn.val < r.pacer.total_bytes.val ∧ sent.2.val = sent.1.bytes.val + r.int_wire_bytes.val ∧
-      sent.1.bytes.val = min r.pacer.mtu_bytes.val (r.pacer.total_bytes.val - r.next_psn.val) := by
-  have all : Holds (scalar.hpcc.pace g r next sourced node count parent flow stop) fun res =>
-      ∀ tick sent, res.1 = .Ok tick → tick.emission = some sent → sent.1.psn = r.next_psn ∧
-        r.next_psn.val < r.pacer.total_bytes.val ∧ sent.2.val = sent.1.bytes.val + r.int_wire_bytes.val ∧
-        sent.1.bytes.val = min r.pacer.mtu_bytes.val (r.pacer.total_bytes.val - r.next_psn.val) := by
-    unfold scalar.hpcc.pace
-    unwind
-    all_goals intro tick sent eq has
-    all_goals first
-      | (simp at eq; done)
-      | (cases eq; simp at has; done)
-      | (cases eq
-         cases has
-         obtain ⟨psn, wire, size⟩ := hpcc_emit _ ‹scalar.hpcc.pace_emit _ _ _ _ _ _ _ _ = ok _› _ _ (went ‹_›)
-         exact ⟨psn, hpcc_ready _ ‹scalar.hpcc.ready _ _ _ = ok _› ‹_ = true›, wire, size⟩)
-  exact all _ run _ _ rfl some'
 
 theorem hpcc_data {flow : event.FlowId} {now wire : U64} {e : roce.RoceEmission}
     {made : image.PacketDescriptor} (run : scalar.hpcc.data_packet flow now e wire = ok (.Ok made)) :
@@ -668,78 +650,42 @@ theorem swift_size {mtu total psn n : U64} (run : swift.packet_size mtu total ps
   obtain ⟨rest, sub, run⟩ := Completion.bound run
   exact lesser (minus sub).2 run
 
-private theorem swift_emit {s : image.SwiftGenerator} {bytes count next stop now : U64}
-    {st : image.GeneratorStatus} :
-    Holds (swift.emit_paced_packet s bytes count next st stop now) fun res =>
-      ∀ out e, res.1 = .Ok out → out.emitted = some e → e.psn = s.next_psn ∧
+private theorem swift_emit {s : image.SwiftGenerator} {bytes count now : U64} :
+    Holds (swift.emit s bytes count now) fun res =>
+      ∀ e timer, res.1 = .Ok (e, timer) → e.psn = s.next_psn ∧
         e.bytes.val = min s.mtu_bytes.val (s.total_bytes.val - s.next_psn.val) := by
-  unfold swift.emit_paced_packet
+  unfold swift.emit
+  refine Holds.bind fun _ _ => ?_
+  split
+  · exact Holds.pure fun _ _ eq => nomatch eq
   refine Holds.bind fun size eq => ?_
   have value := swift_size eq
   unwind
-  all_goals intro out e eq has
+  all_goals intro e timer eq
   all_goals first
     | (simp at eq; done)
-    | (cases eq; cases has; exact ⟨rfl, value⟩)
+    | (cases eq; exact ⟨rfl, value⟩)
 
-attribute [local irreducible] swift.emit_paced_packet in
-private theorem swift_pace {s : image.SwiftGenerator} {bytes count next stop now : U64}
-    {st : image.GeneratorStatus} {blocked : Bool} :
-    Holds (swift.on_pace s bytes count next st stop now blocked) fun res =>
-      ∀ out e, res.1 = .Ok out → out.emitted = some e → e.psn = s.next_psn ∧
-        s.next_psn.val < s.total_bytes.val ∧
-        e.bytes.val = min s.mtu_bytes.val (s.total_bytes.val - s.next_psn.val) := by
-  unfold swift.on_pace
-  unwind
-  all_goals first
-    | (have more := ‹¬s.next_psn ≥ s.total_bytes›
-       rw [ge_iff_le, UScalar.le_equiv] at more
-       exact fun _ run out e eq has =>
-         have sent := swift_emit _ run out e eq has
-         ⟨sent.1, by omega, sent.2⟩)
-    | (intro out e eq has
-       first
-         | (simp at eq; done)
-         | (cases eq; simp at has))
-
-/-- What a refused call maps to does not matter to a call that was not refused. -/
-private theorem unmapped {T E F O : Type} {inst : core.ops.function.FnOnce O E F} {r : core.result.Result T E}
-    {f : O} {v : T} {m : core.result.Result T F} (run : core.result.Result.map_err inst r f = ok m)
-    (some' : m = .Ok v) : r = .Ok v := by
-  cases some'
-  cases r with
-  | Ok x => cases Completion.same run; rfl
-  | Err e =>
-    obtain ⟨_, _, run⟩ := Completion.bound run
-    cases Completion.same run
-
-/-- **A Swift packet** starts below the end of the transfer. -/
-theorem swift_data {node : event.NodeId} {nodes stop seq seq' sourced sourced' : U64} {parent : event.Event}
-    {flow : event.FlowId} {full blocked : Bool} {g g' : image.FlowGeneratorState}
-    {s s' : image.SwiftGenerator} {out : scalar.swift.PaceOut} {made : image.PacketDescriptor}
-    (run : scalar.swift.pace node nodes parent flow stop full blocked g s seq sourced =
-      ok (.Ok out, g', s', seq', sourced')) (fresh : out.data = some made) :
-    s.next_psn.val < s.total_bytes.val ∧
-      made.size_bytes.val = min s.mtu_bytes.val (s.total_bytes.val - s.next_psn.val) ∧
-      ∃ h, made.kind = .SwiftData h := by
-  have all : Holds (scalar.swift.pace node nodes parent flow stop full blocked g s seq sourced) fun res =>
-      ∀ out made, res.1 = .Ok out → out.data = some made → s.next_psn.val < s.total_bytes.val ∧
-        made.size_bytes.val = min s.mtu_bytes.val (s.total_bytes.val - s.next_psn.val) ∧
-        ∃ h, made.kind = .SwiftData h := by
-    unfold scalar.swift.pace
-    refine Holds.bind fun res step => ?_
-    have paced := swift_pace _ step
+attribute [local irreducible] swift.emit in
+/-- **The frame of a Swift sender** is the packet at its next sequence number. -/
+theorem swift_frame {g g' : image.FlowGeneratorState} {s s' : image.SwiftGenerator}
+    {next sourced next' sourced' count : U64} {node : event.NodeId} {parent : event.Event} {flow : event.FlowId}
+    {made : image.PacketDescriptor} {timer : Option U64}
+    (run : scalar.swift.frame g s next sourced node count parent flow = ok (.Ok (made, timer), g', s', next', sourced')) :
+    made.size_bytes.val = min s.mtu_bytes.val (s.total_bytes.val - s.next_psn.val) ∧ ∃ h, made.kind = .SwiftData h := by
+  have all : Holds (scalar.swift.frame g s next sourced node count parent flow) fun res =>
+      ∀ made timer, res.1 = .Ok (made, timer) →
+        made.size_bytes.val = min s.mtu_bytes.val (s.total_bytes.val - s.next_psn.val) ∧ ∃ h, made.kind = .SwiftData h := by
+    unfold scalar.swift.frame
+    refine Holds.bind fun _ emit => ?_
     unwind
-    all_goals intro out made eq has
+    all_goals intro made timer eq
     all_goals first
       | (simp at eq; done)
-      | (cases eq; simp at has; done)
-      | (cases eq; cases has
-         have made' := ‹scalar.swift.data_packet _ _ _ _ = ok _›
-         cases Completion.same made'
-         have sent := (paced _ _ (unmapped ‹core.result.Result.map_err _ _ _ = ok _› (went ‹_›)) ‹_›).2
-         exact ⟨sent.1, sent.2, _, rfl⟩)
-  exact all _ run _ _ rfl fresh
+      | (cases eq
+         cases Completion.same ‹scalar.swift.data_packet _ _ _ _ = ok _›
+         exact ⟨(swift_emit _ emit _ _ ‹_›).2, _, rfl⟩)
+  exact all _ run _ _ rfl
 
 private theorem swift_reserve {r : image.SwiftReceiverState} {stop now bytes : U64} :
     Holds (swift.reserve_rx_pool r stop now bytes) fun out => out.2.ack_size_bytes = r.ack_size_bytes := by
