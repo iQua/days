@@ -68,7 +68,7 @@ theorem owners : owns net n₀ 0#u64 = true ∧ owns net n₀ 1#u64 = false ∧ 
   have zero : (UScalar.cast .Usize 0#u64 : Usize).val = 0 := by simp [UScalar.cast_val_eq]
   have one : (UScalar.cast .Usize 1#u64 : Usize).val = 1 := by
     rcases System.Platform.numBits_eq with h | h <;> simp [UScalar.cast_val_eq, h]
-  simp [owns, zero, one, net, flows, vec_val, LocalProof.hosts, n₀, n₁]
+  simp [owns, fits, zero, one, net, flows, vec_val, LocalProof.hosts, n₀, n₁]
 
 theorem ack_store : StoreProof.StoreInv StoreProof.payloadOf a.packets := by stores [a, wait, sent', ack]
 
@@ -77,7 +77,7 @@ theorem sender₀ : Part n₀ a b₀ where
   mine := rfl
   net := rfl
   mode := rfl
-  sprays := trivial
+  sprays := bare
   selective := rfl
   segments := by simp [TcpLedger.slice, a, b₀, rows₀, rows₁, state, owners]
   sorted := by simp [TcpLedger.Ordered, a, rows₀, rows₁]
@@ -101,7 +101,7 @@ theorem sender₁ : Part n₁ a b₁ where
   mine := rfl
   net := rfl
   mode := rfl
-  sprays := trivial
+  sprays := bare
   selective := rfl
   segments := by simp [TcpLedger.slice, a, b₁, rows₀, rows₁, state, owners]
   sorted := by simp [TcpLedger.Ordered, a, rows₀, rows₁]
@@ -136,8 +136,8 @@ theorem ack_case : ∃ g' l' c, feedback a n₁ acks (vec []) = ok (.Ok (), g', 
     Part n₁ g' l' ∧ Part n₀ g' b₀ := by
   obtain ⟨g', c, serial⟩ := ack_serial
   obtain ⟨l', c', local'⟩ := ack_local
-  obtain ⟨rfl, T⟩ := remote_arrival_same sender₁ rfl usual (fun _ => acked) (by decide) serial local'
-  exact ⟨g', l', c, serial, local', T.part, remote_arrival_elsewhere sender₀ sender₁ rfl usual ⟨by decide, fun _ => by simp [home, n₀, n₁]⟩ ack_share
-    (fun y h => by simp only [b₀, logged] at h; cases h) (fun _ => acked) (by decide) serial local'⟩
+  obtain ⟨rfl, T⟩ := remote_arrival_same sender₁ rfl rfl usual (fun _ => acked) (by decide) (unpicked rfl) nofun serial local'
+  exact ⟨g', l', c, serial, local', T.part, remote_arrival_elsewhere sender₀ sender₁ rfl rfl usual ⟨by decide, fun _ => by simp [home, n₀, n₁]⟩ ack_share
+    (fun y h => by simp only [b₀, logged] at h; cases h) (fun _ => acked) (by decide) (unpicked rfl) nofun serial local'⟩
 
 end LocalCase

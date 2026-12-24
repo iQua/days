@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use days::scenario::compile_config;
 use days_executor::{
-    Backend, ChunkGranularity, CpuConfig, FlowGeneratorKind, ObservationMode, PacketDescriptor,
-    PacketKind, RunResult, SimulationImage, run_cpu, run_cpu_with_observations, run_scalar,
+    Backend, CpuConfig, FlowGeneratorKind, ObservationMode, PacketDescriptor, PacketKind,
+    RunResult, SimulationImage, run_cpu, run_cpu_with_observations, run_scalar,
     run_scalar_with_observations, validate,
 };
 
@@ -44,25 +44,6 @@ fn assert_scalar_cpu_identical(image: &SimulationImage, horizon: Option<u64>) ->
     .expect("cpu-4 succeeds");
     assert_eq!(scalar, cpu1.result, "Scalar vs CPU-1 mismatch");
     assert_eq!(scalar, cpu4.result, "Scalar vs CPU-4 mismatch");
-    // INT prefixes cross workers on three paths: static owners above, stolen chunks and
-    // straggler classes here.
-    for (label, straggler_threshold_events, dedicated_straggler_workers) in
-        [("dynamic", None, 0), ("classified", Some(2), 1)]
-    {
-        let run = run_cpu(
-            image,
-            horizon,
-            CpuConfig {
-                workers: 4,
-                granularity: ChunkGranularity::Fixed(2),
-                straggler_threshold_events,
-                dedicated_straggler_workers,
-                ..CpuConfig::default()
-            },
-        )
-        .unwrap_or_else(|error| panic!("cpu-4 {label}: {error}"));
-        assert_eq!(scalar, run.result, "Scalar vs CPU-4 {label} mismatch");
-    }
 
     let scalar_full = run_scalar_with_observations(image, horizon, ObservationMode::Full)
         .expect("scalar full succeeds");

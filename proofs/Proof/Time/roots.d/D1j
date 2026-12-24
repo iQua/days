@@ -65,3 +65,10 @@ validate::senders::served
 validate::channel::direct
 validate::senders::notified
 validate::senders::notice_timer
+validate::parked::expected
+validate::parked::stuck
+validate::parked::stops
+validate::parked::vacant
+validate::wfq::defined
+validate::wfq::tagged
+validate::wfq::overtaken

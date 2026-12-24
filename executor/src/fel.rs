@@ -7,8 +7,7 @@
 //!
 //! **Exactness.** `EventKey`s are unique by construction (`origin_seq` is allocated per origin
 //! node), so every correct min-queue pops the same sequence, and the heap's internal layout can
-//! reach no output: the only ways out are `pop` and `into_sorted_vec`, both in key order, and
-//! `count_below`, an order-free count.
+//! reach no output: the only ways out are `pop` and `into_sorted_vec`, both in key order.
 //!
 //! **Duplicate keys.** The ordered map refused a duplicate on insert; the heap cannot see one
 //! there. In a valid run the popped keys are strictly increasing: a child is strictly later than
@@ -302,16 +301,6 @@ impl<H, M: TimerSearch> FutureEvents<H, M> {
 }
 
 impl FutureEvents {
-    /// The pending events whose time is below `exclusive_horizon_ns`: an exact, order-free count.
-    pub(crate) fn count_below(&self, exclusive_horizon_ns: u128) -> usize {
-        let below = |key: &EventKey| u128::from(key.time_ns) < exclusive_horizon_ns;
-        self.heap
-            .iter()
-            .filter(|pending| below(&pending.0.key))
-            .count()
-            + self.timers.keys().take_while(|key| below(key)).count()
-    }
-
     /// The pending events in ascending key order. Two adjacent equal keys are a duplicate.
     ///
     /// The `Vec` is the heap's own buffer and keeps its capacity: a caller that holds it beyond
@@ -978,16 +967,6 @@ mod tests {
                 queue.insert(child).expect("a fresh key");
                 assert!(model.insert(child.key, child).is_none());
             }
-            if !step.is_multiple_of(64) {
-                continue;
-            }
-            assert_eq!(
-                queue.count_below(u128::from(now) + 2_500),
-                model
-                    .keys()
-                    .take_while(|key| u128::from(key.time_ns) < u128::from(now) + 2_500)
-                    .count()
-            );
         }
         assert!(removals > 100, "the churn removed {removals} timers");
         assert!(model.len() > 100, "the churn left {} pending", model.len());

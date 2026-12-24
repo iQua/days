@@ -57,9 +57,6 @@ error: --workers is a CPU-engine option and does not apply to --engine scalar
 ### CPU engine
 
 - `--workers <N>`: worker threads, `N >= 1`. Required with `--engine cpu`.
-- `--chunk <static|N>`: bulk chunking; default `static`.
-- `--straggler-threshold <none|N>`: straggler threshold in events; default `none`.
-- `--dedicated <N>`: workers dedicated to stragglers; default `1`.
 - `--spin-before-park <N>`: spin iterations before an idle worker parks; default `4096`.
 - `--static-partition <modulo|route-load>`: how LPs are assigned to workers; default `route-load`.
 - `--repetitions <N>`: run the scenario `N` times, `N >= 1`; default `1`. Each repetition prints its own records.
@@ -142,11 +139,11 @@ Fields, in order: `config`, `stop_time_ns` (the scenario's stop time, even when 
 
 ### `days_cpu`
 
-Configuration fields: `config`, `repetition`, `mode=cpu`, `workers`, `chunk`, `static_partition`, `straggler_threshold`.
+Configuration fields: `config`, `repetition`, `mode=cpu`, `workers`, `static_partition`.
 
 Round fields: `rounds`, `events`, `mean_events_per_round`, `max_events_per_round`, `mean_active_lps`, `max_active_lps`, `max_lp_events`, `mean_horizon_advance_ns`, `mean_parallel_efficiency`, `min_parallel_efficiency`, `remote_events`, `same_time_continuations`, `physical_lp_probes`.
 
-Worker-pool fields: `spin_before_park`, efficiency and utilization means, straggler and chunk counts, per-kind pool message counts (`owner_batches`, `worker_wakes`, `worker_completions`, `chunk_requests`, the three `classification_*_messages`, `owner_deliveries`, `owner_batches_merged`, `early_owner_batches_merged`, `legacy_protocol_messages_estimate`, `pool_messages_actual`, `mean_pool_messages_per_round`), and wall-clock timing breakdowns (`owner_merge_ns`, `timed_rounds`, `lp_busy_ns`, `worker_machinery_ns`, `worker_busy_ns`, `worker_idle_ns`, `coordinator_partition_ns`, `worker_wait_ns`, `coordinator_exchange_ns`, and their per-round or per-probe means).
+Worker-pool fields: `spin_before_park`, efficiency and utilization means, per-kind pool message counts (`owner_batches`, `worker_wakes`, `worker_completions`, `owner_deliveries`, `owner_batches_merged`, `early_owner_batches_merged`, `legacy_protocol_messages_estimate`, `pool_messages_actual`, `mean_pool_messages_per_round`), and wall-clock timing breakdowns (`owner_merge_ns`, `timed_rounds`, `lp_busy_ns`, `worker_machinery_ns`, `worker_busy_ns`, `worker_idle_ns`, `coordinator_partition_ns`, `worker_wait_ns`, `coordinator_exchange_ns`, and their per-round or per-probe means).
 
 Final fields: `sourced_packets`, `received_packets`, `dropped_packets`, `wall_ns`.
 

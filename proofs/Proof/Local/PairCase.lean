@@ -104,7 +104,7 @@ theorem pair₀ : Part n₀ q q₀ where
   mine := rfl
   net := rfl
   mode := rfl
-  sprays := trivial
+  sprays := bare
   selective := pairs_selects.1.symm
   segments := rfl
   sorted := .nil
@@ -128,7 +128,7 @@ theorem pair₁ : Part n₁ q q₁ where
   mine := rfl
   net := rfl
   mode := rfl
-  sprays := trivial
+  sprays := bare
   selective := pairs_selects.2.symm
   segments := rfl
   sorted := .nil
@@ -174,8 +174,8 @@ theorem pacing_case : ∃ g' l' c, pacing q n₀ paces (vec []) = ok (.Ok (), g'
     Part n₀ g' l' ∧ Part n₁ g' q₁ := by
   obtain ⟨g', c, serial, told⟩ := pacing_serial
   obtain ⟨l', c', local', _⟩ := pacing_local
-  obtain ⟨rfl, T⟩ := host_pacing_same pair₀ rfl chosen₀ (idle₀ _) (by decide) serial local'
-  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, host_pacing_elsewhere pair₁ pair₀ rfl chosen₀ apart₀ pair_share (fun _ h => by cases h) (idle₀ _) (by decide) serial local'⟩
+  obtain ⟨rfl, T⟩ := host_pacing_same pair₀ rfl rfl chosen₀ (idle₀ _) (by decide) (fun _ => rfl) serial local'
+  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, host_pacing_elsewhere pair₁ pair₀ rfl rfl chosen₀ apart₀ pair_share (fun _ => rfl) (idle₀ _) (by decide) (fun _ => rfl) serial local'⟩
 
 /-- The oldest packet of the queue pair is lost, and the sender starts again at it. -/
 theorem timeout_case : ∃ g' l' c, timeout q n₀ expires (vec []) = ok (.Ok (), g', c) ∧ timeout q₀ n₀ expires (vec []) = ok (.Ok (), l', c) ∧ told c ≠ [] ∧
@@ -190,8 +190,8 @@ theorem service_case : ∃ g' l' c, service q n₀ serves (vec []) none = ok (.O
     Part n₀ g' l' ∧ Part n₁ g' q₁ := by
   obtain ⟨g', c, serial, told⟩ := service_serial
   obtain ⟨l', c', local', _⟩ := service_local
-  obtain ⟨rfl, T⟩ := host_tx_ready_same pair₀ rfl (by decide) serial local'
-  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, host_tx_ready_elsewhere pair₁ pair₀ rfl apart₀ pair_share (by decide) serial local'⟩
+  obtain ⟨rfl, T⟩ := host_tx_ready_same pair₀ (by decide) (needless rfl) serial local'
+  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, host_tx_ready_elsewhere pair₁ pair₀ apart₀ pair_share (by decide) (needless rfl) serial local'⟩
 
 /-- The constant source sends its first packet. The serial engine and host 0 use selective repeat, and host 1 does not. -/
 theorem source_case : ∃ g' l' c, source_start q n₁ starts (vec []) = ok (.Ok (), g', c) ∧ source_start q₁ n₁ starts (vec []) = ok (.Ok (), l', c) ∧ told c ≠ [] ∧
@@ -199,8 +199,8 @@ theorem source_case : ∃ g' l' c, source_start q n₁ starts (vec []) = ok (.Ok
   obtain ⟨g', c, serial, told⟩ := source_serial
   obtain ⟨l', c', local', _⟩ := source_local
   have fresh : ∀ y, packets q₁ starts.payload.val = some y → y.resident.transmitters = 0 := fun _ h => by cases h; rfl
-  obtain ⟨rfl, T⟩ := host_packet_arrival_same pair₁ rfl fresh serial local'
-  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, host_packet_arrival_elsewhere pair₀ pair₁ rfl apart₁ (fun p => Nat.add_comm _ _ ▸ pair_share p) (fun _ h => by cases h) fresh serial local'⟩
+  obtain ⟨rfl, T⟩ := host_packet_arrival_same (S := false) pair₁ rfl fresh nofun serial local'
+  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, host_packet_arrival_elsewhere (S := false) pair₀ pair₁ rfl apart₁ (fun p => Nat.add_comm _ _ ▸ pair_share p) rfl fresh nofun serial local'⟩
 
 /-- A packet without a transport arrives at host 1. The two engines run different variants of the handler. -/
 theorem plain_case : ∃ g' l' c, feedback q n₁ reaches (vec []) = ok (.Ok (), g', c) ∧ feedback q₁ n₁ reaches (vec []) = ok (.Ok (), l', c) ∧
@@ -208,8 +208,8 @@ theorem plain_case : ∃ g' l' c, feedback q n₁ reaches (vec []) = ok (.Ok (),
   obtain ⟨g', c, serial, _⟩ := plain_serial
   obtain ⟨l', c', local', _⟩ := plain_local
   have fresh : ∀ y, packets q₁ reaches.payload.val = some y → y.resident.transmitters = 0 := fun _ h => by cases h; rfl
-  obtain ⟨rfl, T⟩ := remote_arrival_same pair₁ rfl chosen₁ fresh (by decide) serial local'
-  exact ⟨g', l', c, serial, local', T.part, remote_arrival_elsewhere pair₀ pair₁ rfl chosen₁ apart₁ (fun p => Nat.add_comm _ _ ▸ pair_share p) (fun _ h => by cases h) fresh
-    (by decide) serial local'⟩
+  obtain ⟨rfl, T⟩ := remote_arrival_same pair₁ rfl rfl chosen₁ fresh (by decide) (unpicked rfl) nofun serial local'
+  exact ⟨g', l', c, serial, local', T.part, remote_arrival_elsewhere pair₀ pair₁ rfl rfl chosen₁ apart₁ (fun p => Nat.add_comm _ _ ▸ pair_share p) (fun _ h => by cases h) fresh
+    (by decide) (unpicked rfl) nofun serial local'⟩
 
 end LocalCase

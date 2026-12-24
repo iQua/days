@@ -18,7 +18,7 @@ open TcpLedger (Ordered Aside)
 local notation "ledger" => alloc.collections.btree.map.BTreeMapFlowIdBTreeMapU64PacketDescriptorGlobalGlobal.Insts.Days_executorTcp_ledgerFlowsBTreeMapU64PacketDescriptorGlobal
 local notation "part" => TcpLedger.slice
 
-variable {n : Node} {A : Nat → Prop} {o : State × State} {g l : State} {flow : event.FlowId}
+variable {n : Node} {A : Owned} {o : State × State} {g l : State} {flow : event.FlowId}
 
 /-- Packets of one flow. -/
 def Flowed (flow : event.FlowId) (ps : List Packet) : Prop := ∀ p ∈ ps, p.flow = flow

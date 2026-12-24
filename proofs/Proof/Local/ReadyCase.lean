@@ -52,7 +52,7 @@ theorem ready₂ : Part n₂ r k₂ where
   mine := rfl
   net := rfl
   mode := rfl
-  sprays := trivial
+  sprays := bare
   selective := rfl
   segments := rfl
   sorted := .nil
@@ -75,7 +75,7 @@ theorem ready₃ : Part n₃ r k₃ where
   mine := rfl
   net := rfl
   mode := rfl
-  sprays := trivial
+  sprays := bare
   selective := rfl
   segments := rfl
   sorted := .nil
@@ -103,7 +103,7 @@ theorem ready_case : ∃ g' l' c, start r n₃ ready (vec []) none = ok (.Ok (),
     Part n₃ g' l' ∧ Part n₂ g' k₂ := by
   obtain ⟨g', c, serial⟩ := start_serial
   obtain ⟨l', c', local'⟩ := start_local
-  obtain ⟨rfl, T⟩ := switch_tx_ready_same ready₃ rfl rfl serial local'
-  exact ⟨g', l', c, serial, local', T.part, switch_tx_ready_elsewhere ready₂ ready₃ rfl ⟨by decide, fun _ => by simp [home, n₂, n₃]⟩ rfl ready_share serial local'⟩
+  obtain ⟨rfl, T⟩ := switch_tx_ready_same ready₃ rfl (needless rfl) serial local'
+  exact ⟨g', l', c, serial, local', T.part, switch_tx_ready_elsewhere ready₂ ready₃ ⟨by decide, fun _ => by simp [home, n₂, n₃]⟩ rfl (needless rfl) ready_share serial local'⟩
 
 end LocalCase

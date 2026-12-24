@@ -30,7 +30,7 @@ theorem durations : Durations compiled := by
 /-- **An image for which `whole_run` has its premises about the image is accepted**, if the calls of `Accepted` that the
     premises do not list returned too. The main lane proved the premises of three such images. -/
 theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off : im.spray = none) (p : Admissible HPCC SPRAY SWIFT im) {claimed : List (Nat × Nat × Nat)}
-    (watching : Watching im claimed) (recovery : OnSpec.Recovery im) (vetted : OnSpec.Vetted im) (constants : OnSpec.ConstantsAll im)
+    (watching : Watching im claimed) (received : OnSpec.Attended im) (parking : Parking im) (vetted : OnSpec.Vetted im) (constants : OnSpec.ConstantsAll im)
     (rates : OnSpec.RatesAll im) (shaped : Shaped im) (depending : Depending im) (rested : Rested im) (awake : Awake im) (timed : Timed im) (numbered : Numbered im)
     (durations : Durations im) (flows : RoutedBy im) (packets : Noted im last)
     (answered : ∀ s ∈ im.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
@@ -46,7 +46,7 @@ theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off :
     | false => exact p.toScreened
     | true => obtain ⟨rfl, rfl, p⟩ := p; exact p.toScreened
   exact { screened, watching with
-    flows, packets, recovery, vetted, constants, rates, shaped, depending, rested, awake, timed, numbered, durations, answered, alone, tokened, hears, ticked, paused, unstarted, attempted, recorded, plain, replied, driven, typed, streamed, swifts, metered
+    flows, packets, received, parking, vetted, constants, rates, shaped, depending, rested, awake, timed, numbered, durations, answered, alone, tokened, hears, ticked, paused, unstarted, attempted, recorded, plain, replied, driven, typed, streamed, swifts, metered
     arrivals := arrivals_of screened.lanes screened.stands calm
     asked := fun s ms g mg _ => questioned s ms g mg
     bound := screened.bound.toBounded
@@ -87,7 +87,8 @@ macro "accepted_with" packets:term:max paths:term:max spraying:term:max : term =
     heard := heard
     bound := bound.toBounded
     sets := fun s ms q mq p is => (bound.paused s ms q mq p is).sets
-    recovery := recovery
+    received := received
+    parking := parking
     hpcc := by first | exact fun _ => hpcc_checked | exact fun on => absurd (flag.symm.trans on) (by simp)
     vetted := vetted
     constants := constants

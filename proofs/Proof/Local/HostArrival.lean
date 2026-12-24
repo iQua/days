@@ -11,23 +11,27 @@ open Aeneas Aeneas.Std Result RustTime DispatchProof
 open DispatchProof.SwitchArm (packets)
 open DispatchProof.Completion (bound same)
 
-variable {n : Node} {A : Nat → Prop} {o : State × State} {g l : State} {p : Packet} {parent : event.Event} {children : alloc.vec.Vec event.Event}
+variable {n : Node} {A : Owned} {o : State × State} {g l : State} {p : Packet} {S : Bool} {parent : event.Event} {children : alloc.vec.Vec event.Event}
 
 /-- A packet does not wait after a host with the same queue is stored. -/
 macro "stays" : tactic => `(tactic| (
   apply Borrow.out (out := ‹_›) <;> first | assumption | rfl | exact ⟨_, rfl⟩ | exact ⟨_, rfl, by listed⟩))
 
-@[agree] theorem cnp_arrival_agree (T : Twin n A o g l) (mine : A p.id.val) (out : p.id.val ∉ waiting l) :
-    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.host.TransitionState.host_dcqcn_cnp_arrival false g n parent p) (scalar.host.TransitionState.host_dcqcn_cnp_arrival false l n parent p) := by
+@[agree] theorem cnp_arrival_agree (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (here : packets l p.id.val ≠ none) (out : p.id.val ∉ waiting l)
+    (on : S = o.1.spray.isSome) (own : S = false ∨ owns o.1.image n p.flow = true) :
+    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.host.TransitionState.host_dcqcn_cnp_arrival S g n parent p) (scalar.host.TransitionState.host_dcqcn_cnp_arrival S l n parent p) := by
   unfold scalar.host.TransitionState.host_dcqcn_cnp_arrival
-  walk <;> stays
+  have out : p.id.val ∉ (seats l.hosts 0).elim [] (·.1.queue.contents.map (·.val)) := out
+  walk <;> first | assumption | stays
 
-@[agree] theorem dcqcn_arrival_agree {position} (T : Twin n A o g l) (mine : A p.id.val) (out : p.id.val ∉ waiting l) :
-    Agree (Step fun _ _ x y => Alongside n A o x y) (scalar.host.TransitionState.host_dcqcn_data_arrival false g n parent p position children) (scalar.host.TransitionState.host_dcqcn_data_arrival false l n parent p position children) := by
+@[agree] theorem dcqcn_arrival_agree {position} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (here : packets l p.id.val ≠ none) (out : p.id.val ∉ waiting l)
+    (on : S = o.1.spray.isSome) :
+    Agree (Step fun _ _ x y => Alongside n A o x y) (scalar.host.TransitionState.host_dcqcn_data_arrival S g n parent p position children) (scalar.host.TransitionState.host_dcqcn_data_arrival S l n parent p position children) := by
   unfold scalar.host.TransitionState.host_dcqcn_data_arrival
   walk; stays
 
-@[agree] theorem roce_arrival_agree {header} (T : Twin n A o g l) (mine : A p.id.val) (out : p.id.val ∉ waiting l) :
+theorem roce_arrival_agree {header} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (out : p.id.val ∉ waiting l)
+    (on : false = o.1.spray.isSome) :
     Agree (Step fun _ _ x y => Alongside n A o x y) (scalar.host.TransitionState.host_roce_data_arrival g n parent p header children) (scalar.host.TransitionState.host_roce_data_arrival l n parent p header children) := by
   unfold scalar.host.TransitionState.host_roce_data_arrival
   walk <;> first | listed | stays
@@ -40,7 +44,8 @@ macro "stays" : tactic => `(tactic| (
   | some t =>
     exact Agree.call grew fun _ _ more => .ret (T.commit (Logged.refl T) more)
 
-@[agree] theorem roce_feedback_agree {header nack} (T : Twin n A o g l) (mine : A p.id.val) (out : p.id.val ∉ waiting l) :
+theorem roce_feedback_agree {header nack} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (out : p.id.val ∉ waiting l)
+    (on : false = o.1.spray.isSome) :
     Agree (Step fun _ _ x y => Alongside n A o x y) (scalar.host.TransitionState.host_roce_feedback_arrival g n parent p header nack children) (scalar.host.TransitionState.host_roce_feedback_arrival l n parent p header nack children) := by
   unfold scalar.host.TransitionState.host_roce_feedback_arrival
   walk
@@ -61,7 +66,7 @@ macro "stays" : tactic => `(tactic| (
   walk
 
 section scan
-variable {S : Type} {F : core.ops.function.Fn S event.PayloadId Fetch} {c c' : S} {left right : Slice event.PayloadId}
+variable {T : Type} {F : core.ops.function.Fn T event.PayloadId Fetch} {c c' : T} {left right : Slice event.PayloadId}
 
 /-- The scan returns the same, errors included. -/
 theorem scan_same (alike : ∀ p ∈ left.val ++ right.val, Agree Eq (F.call c p) (F.call c' p)) {paused} : Agree Eq (scalar.pfc.scan F left right paused c) (scalar.pfc.scan F left right paused c') := by
@@ -97,18 +102,20 @@ theorem stored_terminal {S P : Type} {I : scalar.pfc.reception.Controllers S} {J
 @[agree] theorem append_agree {a b c : alloc.vec.Vec mechanism_trace.MechanismTransitionRecord} : Agree (fun _ _ => True) (alloc.vec.Vec.append alloc.alloc.Global a b) (alloc.vec.Vec.append alloc.alloc.Global c b) :=
   fun _ _ _ _ => trivial
 
-@[agree] theorem receive_pause_agree {header} (T : Twin n A o g l) (mine : A parent.payload.val) (out : parent.payload.val ∉ waiting l) :
-    Agree (Step fun a b x y => a = b ∧ A a.terminal.val ∧ Twin n A o x.1 y.1 ∧ a.terminal.val ∉ waiting y.1 ∧ x.2 = y.2) (scalar.host.TransitionState.receive_pause g n parent header children) (scalar.host.TransitionState.receive_pause l n parent header children) := by
+@[agree] theorem receive_pause_agree {header s} (T : Twin n A o g l) (mine : A parent.payload.val) (out : parent.payload.val ∉ waiting l)
+    (bare : picked s parent.payload.val = none) (now : g.spray = s) :
+    Agree (Step fun a b x y => a = b ∧ (A a.terminal.val ∧ picked s a.terminal.val = none) ∧ Twin n A o x.1 y.1 ∧ x.1.spray = s ∧ a.terminal.val ∉ waiting y.1 ∧ x.2 = y.2) (scalar.host.TransitionState.receive_pause g n parent header children) (scalar.host.TransitionState.receive_pause l n parent header children) := by
   unfold scalar.host.TransitionState.receive_pause scalar.pfc.reception.host
   walk
-  · rw [stored_terminal ‹_›]; simp_all
+  iterate 2 · rw [stored_terminal ‹_›]; simp_all
   · rw [stored_terminal ‹_›]; simp_all; stays
   · exact waits_queue T rfl rfl ‹_› _ (member_slices ‹_› ‹_›)
 
-@[agree] theorem pause_arrival_agree {header} (T : Twin n A o g l) (mine : A parent.payload.val) (out : parent.payload.val ∉ waiting l) :
+@[agree] theorem pause_arrival_agree {header s} (T : Twin n A o g l) (mine : A parent.payload.val) (out : parent.payload.val ∉ waiting l)
+    (bare : picked s parent.payload.val = none) (now : g.spray = s) :
     Agree (Step fun _ _ x y => Alongside n A o x y) (scalar.host.TransitionState.host_pfc_remote_arrival g n parent header children) (scalar.host.TransitionState.host_pfc_remote_arrival l n parent header children) := by
   unfold scalar.host.TransitionState.host_pfc_remote_arrival scalar.pfc.reception.Receipt.finish
-  have := @terminal_agree n A o
+  have := @terminal_bare n A o
   walk; exact ‹_ ∉ waiting (_, _).1›
 
 @[agree] theorem receive_credit_agree {header} (T : Twin n A o g l) :
@@ -123,27 +130,40 @@ theorem stored_terminal {S P : Type} {I : scalar.pfc.reception.Controllers S} {J
   unfold scalar.host.TransitionState.restart_parked
   walk
 
-@[agree] theorem credit_arrival_agree {header} (T : Twin n A o g l) (mine : A parent.payload.val) (out : parent.payload.val ∉ waiting l) :
+@[agree] theorem credit_arrival_agree {header s} (T : Twin n A o g l) (mine : A parent.payload.val) (out : parent.payload.val ∉ waiting l)
+    (bare : picked s parent.payload.val = none) (now : g.spray = s) :
     Agree (Step fun _ _ x y => Alongside n A o x y) (scalar.host.TransitionState.host_credit_return_arrival g n parent header children) (scalar.host.TransitionState.host_credit_return_arrival l n parent header children) := by
   unfold scalar.host.TransitionState.host_credit_return_arrival
-  have := @terminal_agree n A o
+  have := @terminal_bare n A o
   walk
 
-@[agree] theorem notify_arrival_agree (T : Twin n A o g l) (mine : A parent.payload.val) (out : parent.payload.val ∉ waiting l) :
-    Agree (Step fun _ _ x y => Alongside n A o x y) (scalar.host.TransitionState.host_notify_arrival false g n parent p children) (scalar.host.TransitionState.host_notify_arrival false l n parent p children) := by
+@[agree] theorem notify_arrival_agree {s} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A parent.payload.val) (out : parent.payload.val ∉ waiting l)
+    (bare : picked s parent.payload.val = none) (now : g.spray = s) :
+    Agree (Step fun _ _ x y => Alongside n A o x y) (scalar.host.TransitionState.host_notify_arrival S g n parent p children) (scalar.host.TransitionState.host_notify_arrival S l n parent p children) := by
   unfold scalar.host.TransitionState.host_notify_arrival
-  have := @terminal_agree n A o
+  have := @terminal_bare n A o
   walk <;> first | listed | stays
 
-@[agree] theorem source_feedback_agree {q} (T : Twin n A o g l) (out : q ∉ waiting l) :
-    Agree (Step fun a b x y => a = b ∧ Twin n A o x y ∧ q ∉ waiting y) (scalar.host.TransitionState.note_source_feedback g n p) (scalar.host.TransitionState.note_source_feedback l n p) := by
-  unfold scalar.host.TransitionState.note_source_feedback
-  walk; stays
+theorem endpoint_eq {a b : event.NodeId} {f} (run : scalar.host.endpoint a b f = ok (.Ok ())) : a = b := by
+  unfold scalar.host.endpoint at run
+  simp only [event.NodeId.Insts.CoreCmpPartialEqNodeId.eq, bind_ok] at run
+  split at run
+  · exact of_decide_eq_true ‹_›
+  · cases same run
 
-@[agree] theorem plain_agree {flow q} (T : Twin n A o g l) (out : q ∉ waiting l) :
-    Agree (Step fun a b x y => a = b ∧ (a = .Delivered ∨ a = .Feedback) ∧ Twin n A o x y ∧ q ∉ waiting y) (scalar.host.TransitionState.note_plain_packet g n flow p) (scalar.host.TransitionState.note_plain_packet l n flow p) := by
+@[agree] theorem source_feedback_agree {q} (T : Twin n A o g l) (out : q ∉ waiting l) :
+    Agree (Step fun a b x y => a = b ∧ (a = true → owns o.1.image n p.flow = true) ∧ Twin n A o x y ∧ q ∉ waiting y ∧ y.packets = l.packets)
+      (scalar.host.TransitionState.note_source_feedback g n p) (scalar.host.TransitionState.note_source_feedback l n p) := by
+  unfold scalar.host.TransitionState.note_source_feedback
+  walk <;> first | assumption | contradiction | stays | rfl
+
+/-- `Q` holds if the flow of the packet starts at the host. So it holds for feedback without a transport. -/
+@[agree] theorem plain_agree {flow q} {Q : Prop} (T : Twin n A o g l) (out : q ∉ waiting l) (start : n.id = flow.source → Q) (own : owns o.1.image n p.flow = true → Q) :
+    Agree (Step fun a b x y => a = b ∧ (a = .Delivered ∨ a = .Feedback) ∧ Twin n A o x y ∧ q ∉ waiting y ∧ y.packets = l.packets ∧ (p.kind = .Feedback → Q))
+      (scalar.host.TransitionState.note_plain_packet g n flow p) (scalar.host.TransitionState.note_plain_packet l n flow p) := by
   unfold scalar.host.TransitionState.note_plain_packet
-  walk <;> stays
+  have back : p.kind = .Feedback → image.PacketKind.is_data p.kind = ok true → Q := fun h => by rw [h]; simp [image.PacketKind.is_data]
+  walk <;> first | assumption | stays | rfl | exact back ‹_› ‹_› | exact start (endpoint_eq ‹_›) | exact own (‹_ → owns _ _ _ = _› rfl)
 
 @[agree] theorem dcqcn_receiver_agree {flow} (T : Twin n A o g l) : Agree (Both Eq) (scalar.host.TransitionState.dcqcn_receiver g n flow) (scalar.host.TransitionState.dcqcn_receiver l n flow) := by
   unfold scalar.host.TransitionState.dcqcn_receiver
@@ -153,8 +173,9 @@ theorem stored_terminal {S P : Type} {I : scalar.pfc.reception.Controllers S} {J
   unfold scalar.host.TransitionState.has_selective_receiver
   walk
 
-@[agree] theorem selective_data_agree {header} (T : Twin n A o g l) (mine : A p.id.val) (out : p.id.val ∉ waiting l) :
-    Agree (Step fun _ _ x y => Alongside n A o x y) (scalar.host.TransitionState.host_roce_selective_data_arrival false g n parent p header children) (scalar.host.TransitionState.host_roce_selective_data_arrival false l n parent p header children) := by
+@[agree] theorem selective_data_agree {header} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (here : packets l p.id.val ≠ none) (out : p.id.val ∉ waiting l)
+    (on : S = o.1.spray.isSome) :
+    Agree (Step fun _ _ x y => Alongside n A o x y) (scalar.host.TransitionState.host_roce_selective_data_arrival S g n parent p header children) (scalar.host.TransitionState.host_roce_selective_data_arrival S l n parent p header children) := by
   unfold scalar.host.TransitionState.host_roce_selective_data_arrival
   walk <;> first | listed | stays
 
@@ -163,9 +184,10 @@ theorem stored_terminal {S P : Type} {I : scalar.pfc.reception.Controllers S} {J
   unfold scalar.host.TransitionState.selective_feedback
   walk
 
-@[agree] theorem selective_arrival_agree {echo} (T : Twin n A o g l) (mine : A p.id.val) (out : p.id.val ∉ waiting l) :
-    Agree (Step fun _ _ x y => Alongside n A o x y) (scalar.host.TransitionState.host_roce_selective_feedback_arrival false g n parent p echo children) (scalar.host.TransitionState.host_roce_selective_feedback_arrival false l n parent p echo children) := by
+@[agree] theorem selective_arrival_agree {echo} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (here : packets l p.id.val ≠ none) (out : p.id.val ∉ waiting l)
+    (on : S = o.1.spray.isSome) (own : S = false ∨ owns o.1.image n p.flow = true) :
+    Agree (Step fun _ _ x y => Alongside n A o x y) (scalar.host.TransitionState.host_roce_selective_feedback_arrival S g n parent p echo children) (scalar.host.TransitionState.host_roce_selective_feedback_arrival S l n parent p echo children) := by
   unfold scalar.host.TransitionState.host_roce_selective_feedback_arrival
-  walk
+  walk; exact out
 
 end LocalProof

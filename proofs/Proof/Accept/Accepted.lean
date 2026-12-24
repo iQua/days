@@ -7,6 +7,7 @@ import Proof.Accept.SenderRows
 import Proof.Accept.MonitorRows
 import Proof.Accept.ArrivalRows
 import Proof.Accept.NoticeRows
+import Proof.Accept.LinkRows
 import Proof.Dispatch.WholeRun
 import Proof.Dispatch.MonitorLanes
 import Proof.Dispatch.OnSpec.Checked
@@ -141,7 +142,8 @@ structure Accepted (HPCC SPRAY SWIFT : Bool) (im : Image) (last : Notes) : Prop 
   asked : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, openLoop g = none → Questioned s.roce_selective g
   heard : Heard im
   bound : Bounded im
-  recovery : OnSpec.Recovery im
+  received : OnSpec.Attended im
+  parking : Parking im
   hpcc : scalar.image_has_hpcc im = ok true → OnSpec.HpccChecked im
   vetted : OnSpec.Vetted im
   constants : OnSpec.ConstantsAll im
@@ -414,11 +416,7 @@ theorem Accepted.apart (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.PacketsA
 theorem Accepted.sequenced (a : Accepted HPCC SPRAY SWIFT im last) : Sequenced im := a.typed.sequenced a.streamed a.fit
 
 theorem Accepted.bounds (a : Accepted HPCC SPRAY SWIFT im last) : Bound im :=
-  { a.bound with segments := a.typed.segments a.fit a.swifts, paused := a.metered.sound a.sets }
-
-/-- **The checks of the senders and receivers**, as the theorems about the steps of a run ask for them. -/
-theorem Accepted.checked (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.Checked im :=
-  { a with silent := a.staging.notices, numbered := a.apart, stages := a.startable }
+  { a.bound with segments := a.typed.segments a.fit a.swifts, paused := a.metered.sound a.sets, waits := a.parking.sound a.asks }
 
 /-- **The premises of `whole_run` about the image.** -/
 theorem Accepted.premises (a : Accepted HPCC SPRAY SWIFT im last) : Admissible HPCC SPRAY SWIFT im ∧ Staging im (marked im) := by
@@ -463,6 +461,17 @@ theorem Accepted.premises (a : Accepted HPCC SPRAY SWIFT im last) : Admissible H
       unpaced := a.timers.2 rfl
       sided := a.hears.sided screened.exact.1 a.sends
       drained := drained_of a.vetted }⟩
+
+/-- **The checks of the pairs with selective records**: the set of a class holds exactly the pairs that wait for the link. -/
+theorem Accepted.recovery (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.Recovery im := by
+  have p := a.premises.1
+  cases SWIFT with
+  | false => exact ⟨a.received, a.parking.recovers p.toPassed p.bound⟩
+  | true => obtain ⟨_, _, p⟩ := p; exact ⟨a.received, a.parking.recovers p.toPassed p.bound⟩
+
+/-- **The checks of the senders and receivers**, as the theorems about the steps of a run ask for them. -/
+theorem Accepted.checked (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.Checked im :=
+  { a with recovery := a.recovery, silent := a.staging.notices, numbered := a.apart, stages := a.startable }
 
 /-- **The monitors watch the lanes that the driver claims**: those of `monitors::pause` in an image without credits,
     those of `monitors::grants` in an image without PFC. -/

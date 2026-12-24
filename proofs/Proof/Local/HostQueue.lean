@@ -15,7 +15,7 @@ open DispatchProof.SwitchArm (packets)
 open DispatchProof.Completion (bound same sink)
 open StoreProof (StoreInv payloadOf storeView specOf)
 
-variable {n : Node} {A : Nat → Prop} {o : State × State} {g l : State}
+variable {n : Node} {A : Owned} {o : State × State} {g l : State}
 
 /-! ## The place in the queue -/
 
@@ -132,20 +132,20 @@ end place
   exact ⟨_, _, _, _, _, _, _, _, _, _, rfl, rfl, { T with books }⟩
 
 /-- A host records a delivery or feedback and gives up the packet, which arrived and does not wait. -/
-@[agree] theorem delivered_agree {at' : event.NodeId} {parent : event.Event} {p : Packet} {d : scalar.ArrivalDisposition} (T : Twin n A o g l) (mine : A p.id.val)
-    (ends : d = .Delivered ∨ d = .Feedback) (out : p.id.val ∉ waiting l) :
-    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.host.TransitionState.deliver false g at' parent p d) (scalar.host.TransitionState.deliver false l at' parent p d) := by
-  unfold scalar.host.TransitionState.deliver scalar.TransitionState.mark_terminal_mode
+@[agree] theorem delivered_agree {S : Bool} {at' : event.NodeId} {parent : event.Event} {p : Packet} {d : scalar.ArrivalDisposition} (T : Twin n A o g l) (mine : A p.id.val)
+    (ends : d = .Delivered ∨ d = .Feedback) (out : p.id.val ∉ waiting l) (on : S = o.1.spray.isSome) :
+    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.host.TransitionState.deliver S g at' parent p d) (scalar.host.TransitionState.deliver S l at' parent p d) := by
+  unfold scalar.host.TransitionState.deliver
   have := @terminal_agree n A
   walk; exact out
 
 variable {parent : event.Event} {children : alloc.vec.Vec event.Event}
 
-/-- A host answers a packet: the reply joins its queue. -/
-@[agree] theorem send_reply_agree {reply : Packet} {echoed ready} (T : Twin n A o g l) :
+/-- A host answers a packet: the reply takes the path choice of the packet and joins the queue. -/
+@[agree] theorem send_reply_agree {S : Bool} {reply : Packet} {echoed ready} (T : Twin n A o g l) (host : n.kind = .Host) :
     Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
-      (scalar.host.TransitionState.send_reply false g n parent reply echoed ready children)
-      (scalar.host.TransitionState.send_reply false l n parent reply echoed ready children) := by
+      (scalar.host.TransitionState.send_reply S g n parent reply echoed ready children)
+      (scalar.host.TransitionState.send_reply S l n parent reply echoed ready children) := by
   unfold scalar.host.TransitionState.send_reply
   walk
 

@@ -13,7 +13,7 @@ open DispatchProof.SwitchArm (packets)
 open DispatchProof.Completion (bound same)
 open StoreProof (specOf storeView)
 
-variable {n : Node} {A : Nat → Prop} {o : State × State} {g l : State} {parent : event.Event} {children : alloc.vec.Vec event.Event}
+variable {n : Node} {A : Owned} {o : State × State} {g l : State} {S : Bool} {parent : event.Event} {children : alloc.vec.Vec event.Event}
 
 /-- Both engines give a waiting source packet its source time. -/
 theorem dated_cell {owned w : Prop} {a₀ b₀ : Option Entry} {x y : Entry} {t} (H : Held w (some x) (some y)) (M : Moved owned a₀ b₀ (some x) (some y)) (mine : owned) :
@@ -38,19 +38,34 @@ theorem dated_twin {ps ps' : Packets} {e f : Entry} {p : event.PayloadId} {t} (T
   have M := T.moved p.val
   rw [hereG, hereL] at H M
   have cell := dated_cell (t := t) H M mine
-  refine ⟨T.restore inv inv' fun q H M => ?_, ?_⟩
+  refine ⟨T.restore' inv inv' (fun q H M => ?_) (fun q z h => .inl ?_) (fun q h => ?_) (fun q h => ?_), ?_⟩
   · rw [x, y]
     unfold StoreSpec.Map.put
     by_cases h : q = p.val
     · subst h; simpa using ⟨cell.1, cell.2.1⟩
     · simpa [h] using ⟨H, M⟩
+  · rw [y] at h
+    unfold StoreSpec.Map.put at h
+    by_cases e : q = p.val
+    · subst e; simp only [ite_true, Option.some.injEq] at h; exact ⟨f, f.descriptor.ecn_marked, hereL, h ▸ rfl⟩
+    · simp only [e, ite_false] at h; exact ⟨z, z.descriptor.ecn_marked, h, rfl⟩
+  · rw [x] at h
+    unfold StoreSpec.Map.put at h
+    by_cases e : q = p.val
+    · simp [e] at h
+    · simpa [e] using h
+  · rw [y] at h
+    unfold StoreSpec.Map.put at h
+    by_cases e : q = p.val
+    · simp [e] at h
+    · simpa [e] using h
   · unfold New
     rw [x, y]
     simpa [StoreSpec.Map.put] using cell.2.2
 
 /-- Both engines read the same source packet, and give it its source time. -/
-@[agree] theorem source_packet_agree {p : event.PayloadId} {t} (T : Twin n A o g l) (mine : A p.val) :
-    Agree (Step fun a b x y => a = b ∧ Twin n A o x y ∧ New x.packets y.packets a.id)
+theorem source_packet_agree {p : event.PayloadId} {t} (T : Twin n A o g l) (mine : A p.val) :
+    Agree (Step fun a b x y => a = b ∧ (a.id = p ∧ ∃ y, packets l p.val = some y ∧ y.descriptor = a) ∧ Twin n A o x y ∧ New x.packets y.packets a.id)
       (scalar.TransitionState.source_packet g p t) (scalar.TransitionState.source_packet l p t) := by
   rintro ⟨_, x⟩ ⟨_, y⟩ one two a b rfl rfl
   obtain ⟨e, hereG, rfl, ⟨_, rfl⟩, inv, _, x'⟩ := Arrival.stamped T.store one
@@ -61,7 +76,8 @@ theorem dated_twin {ps ps' : Packets} {e f : Entry} {p : event.PayloadId} {t} (T
     obtain ⟨r, i, rfl⟩ := Option.map_eq_some_iff.mp (show (storeView g.packets p.val).map StoreProof.entryOf = some e from hereG)
     exact UScalar.eq_of_val_eq (StoreProof.packet_store_ops.keys _ T.store _ r i)
   have ⟨T', new⟩ := dated_twin T mine hereG hereL inv inv' x' y'
-  exact ⟨(C.exact ((T.moved p.val).idle mine _ hereL)).1, T', key ▸ new⟩
+  have eq := (C.exact ((T.moved p.val).idle mine _ hereL)).1
+  exact ⟨eq, ⟨key, f, hereL, eq.symm⟩, T', key ▸ new⟩
 
 theorem same_hosts {x : State} {h} (e : h = x.hosts) : { x with hosts := h } = x := by subst e; rfl
 
@@ -85,17 +101,19 @@ theorem same_hosts {x : State} {h} (e : h = x.hosts) : { x with hosts := h } = x
   walk
 
 @[agree] theorem preloaded_departure_agree {packet : Packet} (T : Twin n A o g l) (new : New g.packets l.packets packet.id) :
-    Agree (Step fun _ _ x y => Alongside n A o x y)
+    Agree (Step fun _ _ x y => Alongside n A o x y ∧ New x.1.packets y.1.packets packet.id)
       (scalar.host.TransitionState.preloaded_departure g n parent packet children) (scalar.host.TransitionState.preloaded_departure l n parent packet children) := by
   unfold scalar.host.TransitionState.preloaded_departure
   walk
 
-@[agree] theorem preloaded_arrival_agree {packet : Packet} (T : Twin n A o g l) (new : New g.packets l.packets packet.id) :
+@[agree] theorem preloaded_arrival_agree {packet : Packet} (T : Twin n A o g l) (new : New g.packets l.packets packet.id) (first : A.first packet.id.val)
+    (own : S = false ∨ (image.PacketKind.is_data packet.kind = ok true → owns o.1.image n packet.flow = true)) :
     Agree (Step fun _ _ x y => Alongside n A o x y)
-      (scalar.host.TransitionState.host_preloaded_packet_arrival false g n parent packet children)
-      (scalar.host.TransitionState.host_preloaded_packet_arrival false l n parent packet children) := by
+      (scalar.host.TransitionState.host_preloaded_packet_arrival S g n parent packet children)
+      (scalar.host.TransitionState.host_preloaded_packet_arrival S l n parent packet children) := by
   unfold scalar.host.TransitionState.host_preloaded_packet_arrival
-  walk
+  have fresh : Fresh A o packet.id.val := .inl first
+  walk; exact own.resolve_left nofun ‹_›
 
 abbrev Source := core.result.Result scalar.SourceView scalar.ExecutionError
 abbrev likeSource : Source → Source → Prop
@@ -125,17 +143,19 @@ theorem Sources.of {gen next sent pfc sel q serv pend seq k k'} (K : Hosts g k) 
     rintro (_ | _) (_ | _) h <;> first | exact h.elim | (obtain ⟨_, h⟩ := h; cases h; exact ⟨_, _, rfl, rfl, rfl, rfl⟩)
 
 @[agree] theorem constant_departure_agree {packet : Packet} {position} (T : Twin n A o g l) (new : New g.packets l.packets packet.id) :
-    Agree (Step fun a b x y => a = b ∧ Alongside n A o x y)
+    Agree (Step fun a b x y => a = b ∧ Alongside n A o x y ∧ New x.1.packets y.1.packets packet.id)
       (scalar.host.TransitionState.constant_departure g n parent packet position children)
       (scalar.host.TransitionState.constant_departure l n parent packet position children) := by
   unfold scalar.host.TransitionState.constant_departure
   walk
 
-@[agree] theorem constant_arrival_agree {packet : Packet} {position} (T : Twin n A o g l) (new : New g.packets l.packets packet.id) :
+@[agree] theorem constant_arrival_agree {packet : Packet} {position} (T : Twin n A o g l) (new : New g.packets l.packets packet.id) (host : n.kind = .Host) (first : A.first packet.id.val)
+    (own : owns o.1.image n packet.flow = true) :
     Agree (Step fun _ _ x y => Alongside n A o x y)
-      (scalar.host.TransitionState.host_constant_arrival false g n parent packet position children)
-      (scalar.host.TransitionState.host_constant_arrival false l n parent packet position children) := by
+      (scalar.host.TransitionState.host_constant_arrival S g n parent packet position children)
+      (scalar.host.TransitionState.host_constant_arrival S l n parent packet position children) := by
   unfold scalar.host.TransitionState.host_constant_arrival scalar.TransitionState.insert_packet
+  have fresh : Fresh A o packet.id.val := .inl first
   walk
 
 local notation "ledger" => alloc.collections.btree.map.BTreeMapFlowIdBTreeMapU64PacketDescriptorGlobalGlobal.Insts.Days_executorTcp_ledgerFlowsBTreeMapU64PacketDescriptorGlobal
@@ -161,38 +181,54 @@ local notation "ledger" => alloc.collections.btree.map.BTreeMapFlowIdBTreeMapU64
   unfold scalar.host.TransitionState.enqueue_source_packet
   walk
 
-@[agree] theorem tcp_first_agree {packet : Packet} {header position} (T : Twin n A o g l) (new : New g.packets l.packets packet.id) (own : owns o.1.image n packet.flow = true) :
+@[agree] theorem tcp_first_agree {packet : Packet} {header position} (T : Twin n A o g l) (new : New g.packets l.packets packet.id) (host : n.kind = .Host) (first : A.first packet.id.val)
+    (own : owns o.1.image n packet.flow = true) :
     Agree (Step fun _ _ x y => Alongside n A o x y)
-      (scalar.host.TransitionState.host_tcp_initial_send false g n parent packet header position children)
-      (scalar.host.TransitionState.host_tcp_initial_send false l n parent packet header position children) := by
+      (scalar.host.TransitionState.host_tcp_initial_send S g n parent packet header position children)
+      (scalar.host.TransitionState.host_tcp_initial_send S l n parent packet header position children) := by
   unfold scalar.host.TransitionState.host_tcp_initial_send
+  have fresh : Fresh A o packet.id.val := .inl first
   walk
 
+/-- A packet that starts at host `n` and that no sender of the host made is data of a flow of `n`, or no data. -/
+def Starts (n : Node) (net : image.SimulationImage) (d : Packet) : Prop := image.PacketKind.is_data d.kind = ok true → owns net n d.flow = true
+
 /-- **A packet starts at a host.** -/
-@[agree] theorem packet_arrival_agree (T : Twin n A o g l) (mine : A parent.payload.val) :
+@[agree] theorem packet_arrival_agree (T : Twin n A o g l) (host : n.kind = .Host) (mine : A parent.payload.val) (first : A.first parent.payload.val)
+    (starts : S = true → ∀ y, packets l parent.payload.val = some y → Starts n o.1.image y.descriptor) :
     Agree (Step fun _ _ x y => Alongside n A o x y)
-      (scalar.host.TransitionState.host_packet_arrival false g n parent children) (scalar.host.TransitionState.host_packet_arrival false l n parent children) := by
+      (scalar.host.TransitionState.host_packet_arrival S g n parent children) (scalar.host.TransitionState.host_packet_arrival S l n parent children) := by
+  have dated : ∀ {t}, Agree (Step fun a b x y => a = b ∧ (A.first a.id.val ∧ (S = false ∨ Starts n o.1.image a)) ∧ Twin n A o x y ∧ New x.packets y.packets a.id)
+      (scalar.TransitionState.source_packet g parent.payload t) (scalar.TransitionState.source_packet l parent.payload t) := by
+    intro t a b one two v w e f
+    obtain ⟨rfl, ⟨key, y, here, rfl⟩, rest⟩ := source_packet_agree T mine a b one two v w e f
+    refine ⟨rfl, ⟨key ▸ first, ?_⟩, rest⟩
+    cases S with
+    | false => exact .inl rfl
+    | true => exact .inr (starts rfl y here)
+  clear starts
   unfold scalar.host.TransitionState.host_packet_arrival
-  walk
-  rename_i own _; exact own _ rfl
+  walk <;> first | exact ‹∀ p : Usize, some _ = some p → owns _ _ _ = true› _ rfl | exact .inl rfl | exact .inr ‹Starts _ _ _›
 
 /-- **A packet that starts at host `n` does the same on the state of its worker**: the same events, the same records,
     and the worker's state is still the part of the serial state. `fresh`: nobody transmits the packet before it starts. -/
-theorem host_packet_arrival_same {c c' : alloc.vec.Vec event.Event} {g' l' : State} (P : Part n g l) (free : g.spray = none)
+theorem host_packet_arrival_same {c c' : alloc.vec.Vec event.Event} {g' l' : State} (P : Part n g l) (host : n.kind = .Host)
     (fresh : ∀ y, packets l parent.payload.val = some y → y.resident.transmitters = 0)
-    (serial : scalar.host.TransitionState.host_packet_arrival false g n parent children = ok (.Ok (), g', c))
-    (local' : scalar.host.TransitionState.host_packet_arrival false l n parent children = ok (.Ok (), l', c')) :
-    c = c' ∧ Twin n (· = parent.payload.val) (g, l) g' l' :=
-  (packet_arrival_agree (P.twin free (· = parent.payload.val) fun _ h => h ▸ fresh) rfl _ _ serial local' _ _ rfl rfl).symm
+    (starts : S = true → ∀ y, packets l parent.payload.val = some y → Starts n g.image y.descriptor)
+    (serial : scalar.host.TransitionState.host_packet_arrival S g n parent children = ok (.Ok (), g', c))
+    (local' : scalar.host.TransitionState.host_packet_arrival S l n parent children = ok (.Ok (), l', c')) :
+    c = c' ∧ Twin n (starting (· = parent.payload.val)) (g, l) g' l' :=
+  (packet_arrival_agree (P.twin (starting (· = parent.payload.val)) fun _ h => h ▸ fresh) host rfl rfl starts _ _ serial local' _ _ rfl rfl).symm
 
-/-- **A packet that starts at another host keeps the part of `n`.** -/
+/-- **A packet that starts at another host keeps the part of `n`.** `absent`: only the worker of its host has the packet. -/
 theorem host_packet_arrival_elsewhere {m : Node} {k k' : State} {c c' : alloc.vec.Vec event.Event} {g' : State} (P : Part n g l) (Q : Part m g k)
-    (free : g.spray = none) (apart : Apart m n) (share : ∀ p, sent (packets l p) + sent (packets k p) ≤ sent (packets g p))
-    (away : ∀ y, packets l parent.payload.val = some y → y.resident.transmitters ≠ 0)
+    (host : m.kind = .Host) (apart : Apart m n) (share : ∀ p, sent (packets l p) + sent (packets k p) ≤ sent (packets g p))
+    (absent : packets l parent.payload.val = none)
     (fresh : ∀ y, packets k parent.payload.val = some y → y.resident.transmitters = 0)
-    (serial : scalar.host.TransitionState.host_packet_arrival false g m parent children = ok (.Ok (), g', c))
-    (local' : scalar.host.TransitionState.host_packet_arrival false k m parent children = ok (.Ok (), k', c')) :
+    (starts : S = true → ∀ y, packets k parent.payload.val = some y → Starts m g.image y.descriptor)
+    (serial : scalar.host.TransitionState.host_packet_arrival S g m parent children = ok (.Ok (), g', c))
+    (local' : scalar.host.TransitionState.host_packet_arrival S k m parent children = ok (.Ok (), k', c')) :
     Part n g' l :=
-  (host_packet_arrival_same Q free fresh serial local').2.keeps P free apart share fun _ h => h ▸ away
+  (host_packet_arrival_same Q host fresh starts serial local').2.keeps P apart share (fun _ h y at' => by cases h; cases absent.symm.trans at') fun _ h => h ▸ absent
 
 end LocalProof

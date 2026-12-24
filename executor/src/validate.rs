@@ -1849,13 +1849,13 @@ fn validate_credit_conservation(
     Ok(())
 }
 
-/// Whether `priority` (or next packet under credit flow control) is blocked at host `owner`'s egress.
-fn host_roce_pacer_blocked(
+/// Whether the egress link of the host `owner` stops the next packet of the pair.
+fn host_link_stops(
     image: &SimulationImage,
     owner: NodeId,
     priority: u8,
-    roce: crate::RoceGenerator,
-    selective: Option<&crate::RoceSelectiveSenderState>,
+    generator: &crate::FlowGeneratorState,
+    record: Option<&crate::RoceSelectiveSenderState>,
 ) -> bool {
     node(image, owner)
         .filter(|descriptor| descriptor.kind == NodeKind::Host)
@@ -1864,26 +1864,7 @@ fn host_roce_pacer_blocked(
                 .pfc
                 .as_deref()
         })
-        .is_some_and(|pfc| {
-            if let Some(credit) = pfc.credit_state().copied() {
-                if let Some(sel) = selective {
-                    let needed = crate::roce_selective::next_ordinal(&roce, sel).map_or(0, |ord| {
-                        credit.packet_units(crate::roce_selective::size_of_ord(
-                            roce.pacer.mtu_bytes,
-                            roce.pacer.total_bytes,
-                            ord,
-                        ))
-                    });
-                    credit.available_credits < needed
-                } else {
-                    credit::blocked(credit, &roce)
-                }
-            } else if pfc.is_pfc() {
-                pfc.is_paused(usize::from(priority))
-            } else {
-                false
-            }
-        })
+        .is_some_and(|link| parked::stops(link, usize::from(priority), generator, record))
 }
 
 /// The bytes a link can put on the wire during a PFC reaction window: one controlled-link
@@ -1930,68 +1911,13 @@ pub(crate) fn expected_pause_parked(
     state: &crate::HostState,
     pfc: &crate::HostPfcState,
 ) -> [BTreeSet<usize>; 8] {
-    let mut expected: [BTreeSet<usize>; 8] = Default::default();
-    if state.roce_selective.is_none() {
-        parked::inventory(
-            &state.generators,
-            &state.stages,
-            pfc.credit_state().copied(),
-            |id| flow(image, id).map(|flow| flow.priority),
-            |class| pfc.is_pfc() && pfc.is_paused(class),
-            &mut |class, position| {
-                expected[class].insert(position);
-            },
-        );
-        return expected;
-    }
-    for (position, (generator, stage)) in state.generators_with_stages().enumerate() {
-        let FlowGeneratorKind::Roce(sender) = generator.kind else {
-            continue;
-        };
-        if stage.is_some_and(|s| !s.activated)
-            || sender.pacer_armed
-            || sender.window_parked
-            || generator.next_emission.status != GeneratorStatus::Blocked
-        {
-            continue;
-        }
-        let Some(class) = flow(image, generator.flow).map(|f| usize::from(f.priority)) else {
-            continue;
-        };
-        let (has_work, blocked) = match state.selective_sender(generator.flow) {
-            Some(sel) => {
-                let work = crate::roce_selective::has_send_work(&sender, sel);
-                let blk = match pfc.credit_state().copied() {
-                    Some(credit) => {
-                        let needed =
-                            crate::roce_selective::next_ordinal(&sender, sel).map_or(0, |ord| {
-                                credit.packet_units(crate::roce_selective::size_of_ord(
-                                    sender.pacer.mtu_bytes,
-                                    sender.pacer.total_bytes,
-                                    ord,
-                                ))
-                            });
-                        credit.available_credits < needed
-                    }
-                    None => pfc.is_paused(class),
-                };
-                (work, blk)
-            }
-            None => {
-                let work = sender.next_psn < sender.pacer.total_bytes
-                    && sender.snd_una < sender.pacer.total_bytes;
-                let blk = match pfc.credit_state().copied() {
-                    Some(credit) => credit::blocked(credit, &sender),
-                    None => pfc.is_paused(class),
-                };
-                (work, blk)
-            }
-        };
-        if has_work && blocked {
-            expected[class].insert(position);
-        }
-    }
-    expected
+    parked::expected(
+        pfc,
+        &state.generators,
+        &state.stages,
+        &state.roce_selective,
+        |id| flow(image, id).map(|flow| flow.priority),
+    )
 }
 
 /// Pending `PacingTimer` events at `owner` that carry `payload`, at any time: a range of the
@@ -2049,7 +1975,7 @@ fn validate_roce_generator(
                 Some(ns) => pacing_counts.get(&(owner, token, ns)).copied().unwrap_or(0),
                 None => pending_ticks_with_payload(pacing_counts, owner, token),
             },
-            || host_roce_pacer_blocked(image, owner, flow.priority, roce, Some(sel)),
+            || host_link_stops(image, owner, flow.priority, generator.generator, Some(sel)),
             |time| match time {
                 Some(ns) => flow_index.retransmission_timeout_events(owner, token, ns),
                 None => flow_index.retransmission_timeout_events_with_payload(owner, token),
@@ -2070,7 +1996,7 @@ fn validate_roce_generator(
             Some(ns) => pacing_counts.get(&(owner, token, ns)).copied().unwrap_or(0),
             None => pending_ticks_with_payload(pacing_counts, owner, token),
         },
-        || host_roce_pacer_blocked(image, owner, flow.priority, roce, None),
+        || host_link_stops(image, owner, flow.priority, generator.generator, None),
         |time| match time {
             Some(ns) => flow_index.retransmission_timeout_events(owner, token, ns),
             None => flow_index.retransmission_timeout_events_with_payload(owner, token),
@@ -4964,11 +4890,7 @@ fn validate_owned_service_state(
     flow_index: &FlowIndex,
     backend: Backend,
 ) -> Result<(), ValidationError> {
-    let pending_event_frontier = image
-        .initial_events
-        .iter()
-        .map(|event| event.key.time_ns)
-        .min();
+    let pending_event_frontier = spray::earliest(&image.initial_events);
     for owner in image
         .nodes
         .iter()
@@ -5774,46 +5696,39 @@ fn validate_scheduler_state(
                     ),
                 })
             })?;
-            if state.virtual_time.denom() == &BigUint::from(0_u8) {
+            if !wfq::defined(&state.virtual_time) {
                 return Err(ValidationError::new(format!(
                     "switch node {owner:?} queue {queue_index} WFQ virtual time has a zero denominator"
                 )));
             }
             for (class, finish) in state.finish_times.iter().enumerate() {
-                if finish.denom() == &BigUint::from(0_u8) {
+                if !wfq::defined(finish) {
                     return Err(ValidationError::new(format!(
                         "switch node {owner:?} queue {queue_index} WFQ finish state for class {class} has a zero denominator"
                     )));
                 }
             }
             for (payload, finish) in &state.packet_finish_times {
-                if finish.denom() == &BigUint::from(0_u8) {
+                if !wfq::defined(finish) {
                     return Err(ValidationError::new(format!(
                         "switch node {owner:?} queue {queue_index} WFQ finish tag for packet {payload:?} has a zero denominator"
                     )));
                 }
             }
-            if let Some(frontier) =
-                pending_event_frontier.filter(|frontier| state.last_updated_ns > *frontier)
-            {
+            if let Some(frontier) = wfq::overtaken(state, pending_event_frontier) {
                 return Err(ValidationError::new(format!(
                     "switch node {owner:?} queue {queue_index} WFQ last update time {} exceeds pending event frontier {frontier}",
                     state.last_updated_ns
                 )));
             }
 
-            let active = queue
-                .queue
-                .iter()
-                .copied()
-                .chain(queue.in_service)
-                .collect::<BTreeSet<_>>();
-            let tagged = state
-                .packet_finish_times
-                .keys()
-                .copied()
-                .collect::<BTreeSet<_>>();
-            if active != tagged {
+            let (left, right) = queue.queue.as_slices();
+            let blocks = [left, right, queue.in_service.as_slice()];
+            // Each packet of the port has a tag, and no other packet has one.
+            let active = blocks.into_iter().flatten().collect::<BTreeSet<_>>();
+            if !blocks.into_iter().all(|block| wfq::tagged(state, block))
+                || active.len() != state.packet_finish_times.len()
+            {
                 return Err(ValidationError::new(format!(
                     "switch node {owner:?} queue {queue_index} WFQ finish tags must name exactly the waiting plus in-service packets"
                 )));
@@ -5821,8 +5736,7 @@ fn validate_scheduler_state(
 
             let mut expected_active = vec![0_u64; state.weights.len()];
             let flow_of = |id| packet(image, id).expect("validated queue payload").flow;
-            let (left, right) = queue.queue.as_slices();
-            for block in [left, right, queue.in_service.as_slice()] {
+            for block in blocks {
                 wfq::count(&mut expected_active, block, &flow_of).map_err(|class| {
                     ValidationError::new(format!(
                         "switch node {owner:?} queue {queue_index} WFQ active count overflows for class {class}"
@@ -6955,6 +6869,13 @@ fn validate_hpcc_generator(
     {
         return Err(invalid("credit_quanta overflows u128 over remaining ticks"));
     }
+    if !gated
+        && host.pfc.as_deref().is_some_and(|link| {
+            parked::stuck(link, usize::from(flow.priority), generator.generator, None)
+        })
+    {
+        return Err(invalid("parked pacer has packets left to send"));
+    }
     Ok(())
 }
 
@@ -6964,7 +6885,17 @@ fn validate_hpcc_state(
     image: &SimulationImage,
     _flow_index: &FlowIndex,
 ) -> Result<(), ValidationError> {
-    if !hpcc::alone(image).map_err(ValidationError::new)? {
+    let used = hpcc::alone(image).map_err(ValidationError::new)?;
+    for owner in image.nodes.iter().filter(|n| n.kind == NodeKind::Host) {
+        let host = &image.host_states[owner.state_slot as usize];
+        if let Some(link) = host.pfc.as_deref().filter(|link| !parked::vacant(link)) {
+            return Err(ValidationError::new(format!(
+                "host {:?} has parked queue pairs {:?} on a link without PFC and credits",
+                owner.id, link.pause_parked
+            )));
+        }
+    }
+    if !used {
         return Ok(());
     }
 

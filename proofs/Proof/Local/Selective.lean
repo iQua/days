@@ -1,6 +1,7 @@
 import Proof.Local.HostSeat
 import Proof.Dispatch.HostReply
 import Proof.Dispatch.PlainArrival
+import Proof.Dispatch.FeedbackArrival
 
 /-! # A host without selective RoCE
 
@@ -16,7 +17,7 @@ open DispatchProof.Completion (bound same)
 open HostArm (states)
 open StoreProof (StoreInv payloadOf)
 
-variable {n : Node} {A : Nat → Prop} {o : State × State} {g l g' : State} {parent : event.Event} {children c : alloc.vec.Vec event.Event}
+variable {n : Node} {A : Owned} {o : State × State} {g l g' : State} {parent : event.Event} {children c : alloc.vec.Vec event.Event}
 
 attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
 
@@ -109,18 +110,31 @@ theorem bare_feedback {a} (whole : z.local_node = none) (bare : Bare n z) : scal
   · cases same run
 
 /-- A host without selective repeat gives each packet to its usual handler. -/
-theorem bare_arrival {b} (inv : StoreInv payloadOf g.packets) (whole : g.local_node = none) (bare : Bare n g)
-    (run : scalar.host.TransitionState.host_remote_arrival_maybe_selective false g n parent p children = ok (.Ok b, y, c)) : b = false ∧ y = g ∧ c = children := by
-  have none' : ∀ {echo y c}, scalar.host.TransitionState.host_roce_selective_feedback_arrival false g n parent p echo children ≠ ok (.Ok (), y, c) := by
+theorem bare_arrival {SPRAY : Bool} {b} (inv : StoreInv payloadOf g.packets) (whole : g.local_node = none) (bare : Bare n g)
+    (run : scalar.host.TransitionState.host_remote_arrival_maybe_selective SPRAY g n parent p children = ok (.Ok b, y, c)) : b = false ∧ y = g ∧ c = children := by
+  have none' : ∀ {echo y c}, scalar.host.TransitionState.host_roce_selective_feedback_arrival SPRAY g n parent p echo children ≠ ok (.Ok (), y, c) := by
     intro echo y c run
-    unfold scalar.host.TransitionState.host_roce_selective_feedback_arrival scalar.host.TransitionState.note_marked_choice at run
+    unfold scalar.host.TransitionState.host_roce_selective_feedback_arrival at run
     cases echo
     all_goals
       simp only [Bool.false_eq_true, ite_false, ite_true, bind_ok, uncurry, core.result.Result.Insts.CoreOpsTry.branch] at run
-      obtain ⟨⟨_ | _, z⟩, ends, run⟩ := bound run
+    · obtain ⟨⟨_ | _, z⟩, ends, run⟩ := bound run
       swap
       · simp at run
       obtain ⟨⟨_, ⟨_, _, _, _, _, rfl⟩, _, _, rfl⟩, -⟩ := HostReply.delivered (.inr rfl) inv ends
+      simp only [uncurry, bind_ok] at run
+      obtain ⟨⟨_ | _, _, _⟩, dead, run⟩ := bound run
+      · refine bare_feedback ?_ ?_ dead; exact whole; exact bare
+      · simp at run
+    · obtain ⟨⟨_ | _, z⟩, note, run⟩ := bound run
+      swap
+      · simp at run
+      obtain ⟨⟨_, rfl⟩, -⟩ := HostArm.path_noted note
+      simp only [uncurry, bind_ok] at run
+      obtain ⟨⟨_ | _, z⟩, ends, run⟩ := bound run
+      swap
+      · simp at run
+      obtain ⟨⟨_, ⟨_, _, _, _, _, rfl⟩, _, _, rfl⟩, -⟩ := HostReply.delivered (.inr rfl) (by exact inv) ends
       simp only [uncurry, bind_ok] at run
       obtain ⟨⟨_ | _, _, _⟩, dead, run⟩ := bound run
       · refine bare_feedback ?_ ?_ dead; exact whole; exact bare

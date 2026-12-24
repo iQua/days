@@ -70,6 +70,6 @@ theorem fit : Fit compiled := by unfold Fit; look []
 theorem paced : Paced compiled := by
   constructor
   · exact ⟨flowAt compiled, by look [flowAt], by look []⟩
-  · look [])
+  · exact ⟨_, by compute; rfl, by look []⟩)
 
 end DispatchProof.Accept
