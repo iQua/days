@@ -2967,15 +2967,15 @@ impl<'image> TransitionState<'image> {
 
     pub(crate) fn dispatch_inner<const HPCC: bool, const SPRAY: bool, const SWIFT: bool>(
         &mut self,
-        event: Event,
+        parent: Event,
         children: &mut Vec<Event>,
         hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
     ) -> Result<(), ExecutionError> {
-        let (node, handler) = dispatch_target(&self.image.nodes, event)?;
+        let (node, handler) = dispatch_target(&self.image.nodes, parent)?;
         if SWIFT {
-            self.dispatch_swift_selected(node, handler, event, children)
+            self.dispatch_swift_selected(node, handler, parent, children)
         } else {
-            self.dispatch_selected::<HPCC, SPRAY>(node, handler, event, children, hpcc_outbound)
+            self.dispatch_selected::<HPCC, SPRAY>(node, handler, parent, children, hpcc_outbound)
         }
     }
 

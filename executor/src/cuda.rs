@@ -8263,7 +8263,7 @@ mod tests {
         assert_eq!(tcp_short.tcp_state.len(), tcp_long.tcp_state.len());
 
         // One event at the inclusive endpoint still yields three rounds
-        // of capacity, including a terminal reply exactly at MAX.
+        // of capacity, including a terminal reply at the largest stop time.
         for endpoint in [
             crate::partition::frame::tests::late_request_reply(crate::Backend::Cuda, 0),
             crate::partition::frame::tests::terminal_reply_at_max(),

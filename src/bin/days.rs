@@ -100,6 +100,9 @@ struct Cli {
     /// CPU: spin iterations before a worker parks.
     #[arg(long, help_heading = "CPU engine")]
     spin_before_park: Option<u32>,
+    /// CPU: measure where the worker threads spend their time, and print it.
+    #[arg(long, help_heading = "CPU engine")]
+    timings: bool,
     /// CPU: static partition policy.
     #[arg(long, value_enum, help_heading = "CPU engine")]
     static_partition: Option<StaticPartition>,
@@ -180,10 +183,11 @@ impl Cli {
             .min(image.stop_time_ns)
     }
 
-    fn cpu_options(&self) -> [(&'static str, bool); 4] {
+    fn cpu_options(&self) -> [(&'static str, bool); 5] {
         [
             ("--workers", self.workers.is_some()),
             ("--spin-before-park", self.spin_before_park.is_some()),
+            ("--timings", self.timings),
             ("--static-partition", self.static_partition.is_some()),
             ("--repetitions", self.repetitions.is_some()),
         ]
@@ -277,6 +281,7 @@ impl Cli {
                 Some(StaticPartition::RouteLoad) => StaticPartitionPolicy::RouteLoad,
             },
             spin_before_park: self.spin_before_park.unwrap_or(default.spin_before_park),
+            timings: self.timings,
             ..default
         }
     }
@@ -778,9 +783,8 @@ fn run_cpu_engine(
             output,
             &cli.config,
             repetition,
-            config.workers,
+            config,
             static_partition,
-            config.spin_before_park,
             wall_ns,
             &run.totals,
             run.result.summary,
@@ -802,114 +806,66 @@ fn print_cpu_record(
     output: &mut Output,
     path: &Path,
     repetition: usize,
-    workers: usize,
+    config: CpuConfig,
     static_partition: &str,
-    spin_before_park: u32,
     wall_ns: u128,
     totals: &CpuRunTotals,
     summary: days_executor::RunSummary,
 ) {
-    let path = path.display();
-    let round_count = totals.rounds;
-    let total_events = totals.events;
-    let total_active_lps = totals.active_lps;
-    let total_horizon_advance = totals.horizon_advance_ns;
-    let maximum_events = totals.max_events_per_round;
-    let maximum_active_lps = totals.max_active_lps;
-    let maximum_lp_events = totals.max_lp_events;
-    let mean_efficiency = mean(totals.parallel_efficiency_sum, round_count);
-    let minimum_efficiency = totals.min_parallel_efficiency.unwrap_or(1.0);
-    let remote_events = totals.remote_events;
-    let same_time_continuations = totals.same_time_continuations;
-    let physical_lp_probes = totals.physical_lp_probes;
-    let round_divisor = u128::from(round_count.max(1));
-    let cpu_fields = if round_count == 0 {
-        String::new()
-    } else {
-        let mean_lp_time_efficiency = mean(totals.lp_time_parallel_efficiency_sum, round_count);
-        let mean_worker_efficiency = mean(totals.worker_parallel_efficiency_sum, round_count);
-        let mean_worker_utilization = mean(totals.worker_utilization_sum, round_count);
-        let owner_batches = totals.owner_batch_messages;
-        let worker_wakes = totals.worker_wake_messages;
-        let worker_completions = totals.worker_completion_messages;
-        let owner_deliveries = totals.owner_delivery_messages;
-        let owner_batches_merged = totals.owner_batches_merged;
-        let early_owner_batches_merged = totals.early_owner_batches_merged;
-        let owner_merge_ns = totals.owner_merge_ns;
-        let early_owner_merge_ns = totals.early_owner_merge_ns;
-        let pool_messages = totals.pool_messages;
-        let worker_busy_ns = totals.worker_busy_ns;
-        let worker_idle_ns = totals.worker_idle_ns;
-        let timed_active_lps = totals.timed_active_lps;
-        let timed_physical_lp_probes = totals.timed_physical_lp_probes;
-        let timed_worker_busy_ns = totals.timed_worker_busy_ns;
-        let lp_busy_ns = totals.lp_busy_ns;
-        let worker_machinery_ns = timed_worker_busy_ns.saturating_sub(lp_busy_ns);
-        let coordinator_partition_ns = totals.coordinator_partition_ns;
-        let worker_wait_ns = totals.worker_wait_ns;
-        let coordinator_exchange_ns = totals.coordinator_exchange_ns;
-        let legacy_protocol_messages_estimate = 4_u128
-            .saturating_mul(workers as u128)
-            .saturating_mul(u128::from(round_count))
-            .saturating_add(owner_batches);
+    let per_round = |total: u128| total as f64 / totals.rounds.max(1) as f64;
+    let timings = if config.timings {
         format!(
-            " spin_before_park={spin_before_park} mean_lp_time_efficiency={mean_lp_time_efficiency:.6} \
-             mean_worker_efficiency={mean_worker_efficiency:.6} \
-             mean_worker_utilization={mean_worker_utilization:.6} \
-             owner_batches={owner_batches} worker_wakes={worker_wakes} \
-             worker_completions={worker_completions} \
-             owner_deliveries={owner_deliveries} owner_batches_merged={owner_batches_merged} \
-             early_owner_batches_merged={early_owner_batches_merged} \
-             owner_merge_ns={owner_merge_ns} early_owner_merge_ns={early_owner_merge_ns} \
-             legacy_protocol_messages_estimate={legacy_protocol_messages_estimate} \
-             pool_messages_actual={pool_messages} \
-             mean_pool_messages_per_round={:.3} \
-             timed_rounds={} lp_busy_ns={lp_busy_ns} \
-             worker_machinery_ns={worker_machinery_ns} \
-             lp_busy_ns_per_timed_active_lp={:.3} \
-             machinery_ns_per_timed_physical_probe={:.3} \
-             wall_ns_per_physical_probe={:.3} \
-             worker_busy_ns={worker_busy_ns} worker_idle_ns={worker_idle_ns} \
-             coordinator_partition_ns={coordinator_partition_ns} \
-             worker_wait_ns={worker_wait_ns} coordinator_exchange_ns={coordinator_exchange_ns} \
-             mean_coordinator_partition_ns={:.3} mean_worker_wait_ns={:.3} \
-             mean_coordinator_exchange_ns={:.3}",
-            pool_messages as f64 / round_divisor as f64,
-            totals.timed_rounds,
-            lp_busy_ns as f64 / timed_active_lps.max(1) as f64,
-            worker_machinery_ns as f64 / timed_physical_lp_probes.max(1) as f64,
-            wall_ns as f64 / physical_lp_probes.max(1) as f64,
-            coordinator_partition_ns as f64 / round_divisor as f64,
-            worker_wait_ns as f64 / round_divisor as f64,
-            coordinator_exchange_ns as f64 / round_divisor as f64,
+            "owner_merge_ns={} worker_busy_ns={} worker_idle_ns={} coordinator_partition_ns={} \
+             worker_wait_ns={} ",
+            totals.owner_merge_ns,
+            totals.worker_busy_ns,
+            totals.worker_idle_ns,
+            totals.coordinator_partition_ns,
+            totals.worker_wait_ns,
         )
+    } else {
+        String::new()
     };
-
     output.record(format_args!(
-        "record=days_cpu config={path} repetition={repetition} mode=cpu workers={workers} \
+        "record=days_cpu config={} repetition={repetition} mode=cpu workers={} \
          static_partition={static_partition} \
-         rounds={round_count} events={total_events} \
-         mean_events_per_round={:.3} max_events_per_round={maximum_events} \
-         mean_active_lps={:.3} max_active_lps={maximum_active_lps} \
-         max_lp_events={maximum_lp_events} \
-         mean_horizon_advance_ns={:.3} mean_parallel_efficiency={mean_efficiency:.6} \
-         min_parallel_efficiency={minimum_efficiency:.6} \
-         remote_events={remote_events} same_time_continuations={same_time_continuations} \
-         physical_lp_probes={physical_lp_probes} \
-         {cpu_fields} \
+         rounds={} events={} \
+         mean_events_per_round={:.3} max_events_per_round={} \
+         mean_active_lps={:.3} max_active_lps={} \
+         max_lp_events={} \
+         mean_horizon_advance_ns={:.3} \
+         remote_events={} same_time_continuations={} \
+         physical_lp_probes={} spin_before_park={} \
+         owner_batches={} worker_wakes={} worker_completions={} \
+         owner_deliveries={} owner_batches_merged={} early_owner_batches_merged={} \
+         pool_messages_actual={} mean_pool_messages_per_round={:.3} {timings}\
          sourced_packets={} received_packets={} dropped_packets={} wall_ns={wall_ns}",
-        total_events as f64 / round_divisor as f64,
-        total_active_lps as f64 / round_divisor as f64,
-        total_horizon_advance as f64 / round_divisor as f64,
+        path.display(),
+        config.workers,
+        totals.rounds,
+        totals.events,
+        per_round(totals.events),
+        totals.max_events_per_round,
+        per_round(totals.active_lps),
+        totals.max_active_lps,
+        totals.max_lp_events,
+        per_round(totals.horizon_advance_ns),
+        totals.remote_events,
+        totals.same_time_continuations,
+        totals.physical_lp_probes,
+        config.spin_before_park,
+        totals.owner_batch_messages,
+        totals.worker_wake_messages,
+        totals.worker_completion_messages,
+        totals.owner_delivery_messages,
+        totals.owner_batches_merged,
+        totals.early_owner_batches_merged,
+        totals.pool_messages,
+        per_round(totals.pool_messages),
         summary.sourced_packets,
         summary.received_packets,
         summary.dropped_packets,
     ));
-}
-
-/// The mean of `count` values whose round-ordered sum is `sum`; 1.0 for no values.
-fn mean(sum: f64, count: u64) -> f64 {
-    if count == 0 { 1.0 } else { sum / count as f64 }
 }
 
 /// The `record=days_protocol` line for a device engine. `cuda_device` names the CUDA ordinal the
@@ -1282,6 +1238,7 @@ mod tests {
         assert_eq!(config.workers, 3);
         assert_eq!(config.static_partition, StaticPartitionPolicy::RouteLoad);
         assert_eq!(config.spin_before_park, 4_096);
+        assert!(!config.timings);
 
         let tuned = parse(&[
             "--engine",
@@ -1294,10 +1251,12 @@ mod tests {
             "modulo",
             "--repetitions",
             "3",
+            "--timings",
         ]);
         assert_eq!(tuned.check_options(), Ok(()));
         let config = tuned.cpu_config();
         assert_eq!(config.spin_before_park, 0);
+        assert!(config.timings);
         assert_eq!(config.static_partition, StaticPartitionPolicy::Modulo);
         assert_eq!(tuned.repetitions, Some(3));
     }

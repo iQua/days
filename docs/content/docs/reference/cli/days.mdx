@@ -58,6 +58,7 @@ error: --workers is a CPU-engine option and does not apply to --engine scalar
 
 - `--workers <N>`: worker threads, `N >= 1`. Required with `--engine cpu`.
 - `--spin-before-park <N>`: spin iterations before an idle worker parks; default `4096`.
+- `--timings`: measure where the worker threads spend their time and add it to the `days_cpu` record. Without it, a run never reads the clock during its rounds.
 - `--static-partition <modulo|route-load>`: how LPs are assigned to workers; default `route-load`.
 - `--repetitions <N>`: run the scenario `N` times, `N >= 1`; default `1`. Each repetition prints its own records.
 
@@ -116,7 +117,7 @@ Each engine prints its records in this order:
 
 A scenario with a `[workload.aicb]` table prints one `record=days_workload` line first, as soon as it is compiled and before the engine's records; its fields are listed on the [Workloads](/docs/configuration/workloads#the-run-manifest) page.
 
-Fields ending in `_ns` that measure elapsed time (`wall_ns`, `run_ns`, `lowering_ns`, `device_ns`, and the CPU timing fields) are wall-clock measurements and vary between runs, and so do the CPU ratios computed from them: `mean_lp_time_efficiency`, `mean_worker_efficiency`, `mean_worker_utilization`, `lp_busy_ns_per_timed_active_lp`, `machinery_ns_per_timed_physical_probe` and `wall_ns_per_physical_probe`. To compare the simulated state of two runs, use the `days_result` byte length and fingerprint.
+Fields ending in `_ns` that measure elapsed time (`wall_ns`, `run_ns`, `lowering_ns`, `device_ns`, and the CPU timing fields) are wall-clock measurements and vary between runs. To compare the simulated state of two runs, use the `days_result` byte length and fingerprint.
 
 ### `days_result`
 
@@ -141,9 +142,17 @@ Fields, in order: `config`, `stop_time_ns` (the scenario's stop time, even when 
 
 Configuration fields: `config`, `repetition`, `mode=cpu`, `workers`, `static_partition`.
 
-Round fields: `rounds`, `events`, `mean_events_per_round`, `max_events_per_round`, `mean_active_lps`, `max_active_lps`, `max_lp_events`, `mean_horizon_advance_ns`, `mean_parallel_efficiency`, `min_parallel_efficiency`, `remote_events`, `same_time_continuations`, `physical_lp_probes`.
+Round fields: `rounds`, `events`, `mean_events_per_round`, `max_events_per_round`, `mean_active_lps`, `max_active_lps`, `max_lp_events`, `mean_horizon_advance_ns`, `remote_events`, `same_time_continuations`, `physical_lp_probes` (visits of the workers' indexes of pending LPs; an LP with nothing to do adds none).
 
-Worker-pool fields: `spin_before_park`, efficiency and utilization means, per-kind pool message counts (`owner_batches`, `worker_wakes`, `worker_completions`, `owner_deliveries`, `owner_batches_merged`, `early_owner_batches_merged`, `legacy_protocol_messages_estimate`, `pool_messages_actual`, `mean_pool_messages_per_round`), and wall-clock timing breakdowns (`owner_merge_ns`, `timed_rounds`, `lp_busy_ns`, `worker_machinery_ns`, `worker_busy_ns`, `worker_idle_ns`, `coordinator_partition_ns`, `worker_wait_ns`, `coordinator_exchange_ns`, and their per-round or per-probe means).
+Worker-pool fields: `spin_before_park` and the pool message counts (`owner_batches`, `worker_wakes`, `worker_completions`, `owner_deliveries`, `owner_batches_merged`, `early_owner_batches_merged`, `pool_messages_actual`, `mean_pool_messages_per_round`). `early_owner_batches_merged` depends on the scheduling of the threads and varies between runs.
+
+Timing fields, only with `--timings`:
+
+- `worker_busy_ns` is the time that the workers handle events and merge batches, summed over the workers.
+- `owner_merge_ns` is the part of it for merging.
+- `worker_idle_ns` is the rest of the workers' time during the rounds.
+- `coordinator_partition_ns` is the time in which the coordinator sends the commands of the rounds.
+- `worker_wait_ns` is the time from the last command of a round to its last reply, summed over the rounds.
 
 Final fields: `sourced_packets`, `received_packets`, `dropped_packets`, `wall_ns`.
 

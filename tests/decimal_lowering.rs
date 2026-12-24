@@ -137,20 +137,20 @@ fn numeric_fields_lower_exactly_beyond_binary64_integer_precision() {
 }
 
 #[test]
-fn decimal_scaled_classes_accept_u64_max_and_reject_nonintegral_or_one_past_values() {
+fn decimal_scaled_classes_accept_the_largest_and_reject_nonintegral_or_larger_values() {
     let image = compile_text(&empty_config(
-        "18446744073.709551615",
+        "18446744073.709551614",
         "18446744073709551615.0",
         100,
         "TailDrop",
         "",
     ))
-    .expect("u64::MAX duration and rate");
-    assert_eq!(image.stop_time_ns, u64::MAX);
+    .expect("the largest duration and rate");
+    assert_eq!(image.stop_time_ns, u64::MAX - 1);
     assert!(image.links.iter().all(|link| link.rate_bps == u64::MAX));
 
     let packet = compile_text(&packet_distribution_config(
-        "18446744073.709551615",
+        "18446744073.709551614",
         "0",
         "18446744073.709551615",
         "18446744073709551615.0",
@@ -166,6 +166,10 @@ fn decimal_scaled_classes_accept_u64_max_and_reject_nonintegral_or_one_past_valu
         (
             "9007199.2547409925",
             "exact representation requires an integer scaled value",
+        ),
+        (
+            "18446744073.709551615",
+            "must be less than the largest 64-bit time",
         ),
         ("18446744073.709551616", "exceeds the u64 representation"),
     ] {

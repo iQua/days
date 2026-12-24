@@ -854,6 +854,13 @@ fn validate_passes(
             "parallel backend Cpu requires at least one worker",
         ));
     }
+    // A run ends one nanosecond after its stop time, and every engine keeps that end in 64 bits.
+    if image.stop_time_ns == u64::MAX {
+        return Err(ValidationError::new(format!(
+            "stop time {} ns must be less than the largest 64-bit time",
+            u64::MAX
+        )));
+    }
 
     validate_node_ids(image)?;
     validate_link_ids(image)?;

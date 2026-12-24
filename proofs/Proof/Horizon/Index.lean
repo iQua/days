@@ -3,8 +3,8 @@ import Proof.Horizon.Heap
 /-! # `OwnerFrontierIndex` is a map with a least entry
 
 The index of a worker (`executor/src/cpu.rs`) stands for a finite map from slots to pending least times (`entries`). `new` is the empty map,
-`update` sets or removes one entry, `peek_min` returns the least entry in the order (time, node, slot), and `pop_before` returns and removes
-it exactly when its time is below the horizon. No call panics on a valid state, and each call leaves one. -/
+`update` sets or removes one entry, and `peek_min` returns the least entry in the order (time, node, slot). No call panics on a
+valid state, and each call leaves one. -/
 
 namespace HorizonProof
 
@@ -475,40 +475,5 @@ theorem peek_min_refines {x : Index} (valid : Valid x) (pops probes : U64) :
     ∃ o probes', cpu.OwnerFrontierIndex.peek_min x pops probes = ok (o, x, pops, probes') ∧ Least (entries x) o := by
   obtain ⟨probes', run⟩ := peek (x := x) pops probes
   exact ⟨_, _, run, valid.least⟩
-
-/-- **`pop_before` returns the least entry and removes it, exactly when its time is below the horizon.** Otherwise it returns `None` and
-    changes nothing. -/
-theorem pop_before_refines {x : Index} (valid : Valid x) (horizon : U128) (pops probes : U64) :
-    ∃ least o y pops' probes', Least (entries x) least ∧
-      cpu.OwnerFrontierIndex.pop_before x horizon pops probes = ok (o, y, pops', probes') ∧ Valid y ∧ slots y = slots x ∧
-      match least with
-      | none => o = none ∧ y = x
-      | some e =>
-        if e.time_ns.val < horizon.val then o = some e ∧ entries y = Function.update (entries x) e.owner_slot.val none
-        else o = none ∧ y = x := by
-  obtain ⟨probes', run⟩ := peek (x := x) pops probes
-  refine ⟨x.heap.val.head?, ?_⟩
-  have least := valid.least
-  unfold cpu.OwnerFrontierIndex.pop_before
-  simp only [run, bind_ok, uncurry]
-  cases first : x.heap.val.head? with
-  | none =>
-    simp only [RustTime.core.option.Option.Insts.CoreOpsTry_traitTry.branch, bind_ok,
-      RustTime.core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual]
-    exact ⟨_, _, _, _, first ▸ least, rfl, valid, rfl, rfl, rfl⟩
-  | some e =>
-    have get : x.heap.val[(0#usize).val]? = some e := by rw [show (0#usize).val = 0 from rfl, ← List.head?_eq_getElem?]; exact first
-    have wide : (core.convert.num.FromU128U64.from e.time_ns).val = e.time_ns.val := core.convert.num.FromU128U64.from_val_eq _
-    simp only [RustTime.core.option.Option.Insts.CoreOpsTry_traitTry.branch, bind_ok, lift]
-    by_cases early : e.time_ns.val < horizon.val
-    · rw [ite_eq_right (show ¬ core.convert.num.FromU128U64.from e.time_ns ≥ horizon by rw [ge_iff_le, UScalar.le_equiv, wide]; omega)]
-      obtain ⟨y, run, good, size, is⟩ := remove_at_refines valid get
-      refine ⟨_, y, _, _, first ▸ least, by simp only [run, bind_ok, uncurry]; rfl, good, size, ?_⟩
-      rw [ite_eq_left early]
-      exact ⟨rfl, is⟩
-    · rw [ite_eq_left (show core.convert.num.FromU128U64.from e.time_ns ≥ horizon by rw [ge_iff_le, UScalar.le_equiv, wide]; omega)]
-      refine ⟨_, _, _, _, first ▸ least, rfl, valid, rfl, ?_⟩
-      rw [ite_eq_right early]
-      exact ⟨rfl, rfl⟩
 
 end HorizonProof
