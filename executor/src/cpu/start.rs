@@ -1,0 +1,463 @@
+//! The processes of the multicore engine before its first round.
+//!
+//! Aeneas translates this file to Lean, so each function has at most one loop. The image is called
+//! `input` and an event `pending`, because `image` and `event` would hide the Lean modules of these
+//! names.
+
+use super::*;
+use crate::EventKind;
+use crate::fel::{PendingHeap, TimerMap};
+use crate::packet_store::{PacketStore, Resident};
+
+/// Where the list of the image has a packet.
+#[derive(Clone, Copy)]
+struct Entry {
+    id: PayloadId,
+    index: usize,
+}
+
+impl Resident for Entry {
+    fn payload(&self) -> PayloadId {
+        self.id
+    }
+}
+
+/// What the events and ports of the image say about a packet.
+#[derive(Clone, Copy)]
+struct Found {
+    /// The lowest slot of a process that holds it.
+    holder: Option<usize>,
+    /// A queue holds it, or a pending arrival or pacing timer names it.
+    waits: bool,
+    in_service: bool,
+    /// A pending end of a transmission names it.
+    completes: bool,
+}
+
+/// The packets of the image. `found` has their order; `entries` finds those that events and ports
+/// name.
+struct Listed {
+    entries: PacketStore<Entry>,
+    found: Vec<Found>,
+}
+
+/// How an event or a port of the image uses a packet.
+#[derive(Clone, Copy)]
+enum Use {
+    Waits,
+    InService,
+    Completes,
+    Other,
+}
+
+/// What one process starts with.
+struct Share<H, M> {
+    futures: FutureEvents<H, M>,
+    packets: BTreeMap<PayloadId, PacketDescriptor>,
+    pinned: BTreeSet<PayloadId>,
+    /// The segments that the flows of its host have sent.
+    tcp_segments: Vec<PacketDescriptor>,
+}
+
+/// Builds the processes that `owned` accepts, and counts the events they start with.
+pub(super) fn build_owned_lps<'image, H: PendingHeap, M: TimerMap>(
+    input: &'image SimulationImage,
+    observation_mode: ObservationMode,
+    owned: &impl Fn(usize) -> bool,
+) -> Result<(Vec<CpuLp<'image, H, M>>, u64), ExecutionError> {
+    let (mut shares, events) = share_all(input, owned)?;
+    let mut opened = Opened {
+        input,
+        observation_mode,
+        lps: Vec::new(),
+    };
+    open_owned(&mut opened, owned, &mut shares)?;
+    Ok((opened.lps, events))
+}
+
+/// The shares of all processes, and the number of events in those that `owned` accepts.
+fn share_all<H: PendingHeap, M: TimerMap>(
+    input: &SimulationImage,
+    owned: &impl Fn(usize) -> bool,
+) -> Result<(Vec<Share<H, M>>, u64), ExecutionError> {
+    let mut listed = list_packets(&input.initial_packets)?;
+    let mut shares = empty_shares(input.nodes.len());
+    let events = share_events(input, owned, &mut listed, &mut shares)?;
+    share_ports(input, &mut listed, &mut shares)?;
+    share_packets(input, &listed.found, &mut shares)?;
+    Ok((shares, events))
+}
+
+fn list_packets(packets: &[PacketDescriptor]) -> Result<Listed, ExecutionError> {
+    let mut entries = PacketStore::new();
+    let mut found = Vec::with_capacity(packets.len());
+    let mut index = 0;
+    while index < packets.len() {
+        let id = packets[index].id;
+        if entries.insert(Entry { id, index }).is_some() {
+            return Err(ExecutionError::DuplicatePayload(id));
+        }
+        found.push(Found {
+            holder: None,
+            waits: false,
+            in_service: false,
+            completes: false,
+        });
+        index += 1;
+    }
+    Ok(Listed { entries, found })
+}
+
+fn empty_share<H: PendingHeap, M: TimerMap>() -> Share<H, M> {
+    Share {
+        futures: FutureEvents::with_capacity(0),
+        packets: BTreeMap::new(),
+        pinned: BTreeSet::new(),
+        tcp_segments: Vec::new(),
+    }
+}
+
+fn empty_shares<H: PendingHeap, M: TimerMap>(count: usize) -> Vec<Share<H, M>> {
+    let mut shares = Vec::with_capacity(count);
+    while shares.len() < count {
+        shares.push(empty_share());
+    }
+    shares
+}
+
+/// Gives every pending event to its process, and the packet it names too.
+fn share_events<H: PendingHeap, M: TimerMap>(
+    input: &SimulationImage,
+    owned: &impl Fn(usize) -> bool,
+    listed: &mut Listed,
+    shares: &mut [Share<H, M>],
+) -> Result<u64, ExecutionError> {
+    let packets = &input.initial_packets;
+    let mut keys = BTreeSet::new();
+    let mut events = 0;
+    let mut i = 0;
+    while i < input.initial_events.len() {
+        let pending = input.initial_events[i];
+        if !keys.insert(pending.key) {
+            return Err(ExecutionError::DuplicateEventKey(pending.key));
+        }
+        let slot = slot_of(input, pending.target)?;
+        if owned(slot) {
+            shares[slot].futures.insert(pending)?;
+            events += 1;
+        }
+        // A retransmission timeout names no packet.
+        if pending.kind != EventKind::RetransmissionTimeout {
+            let used = match pending.kind {
+                EventKind::PacketArrival | EventKind::RemoteArrival | EventKind::PacingTimer => {
+                    Use::Waits
+                }
+                EventKind::TxComplete => Use::Completes,
+                _ => Use::Other,
+            };
+            hold(
+                packets,
+                listed,
+                &mut shares[slot],
+                slot,
+                pending.payload,
+                used,
+            )?;
+        }
+        i += 1;
+    }
+    Ok(events)
+}
+
+/// Gives a packet to the process `slot`, whose share is `share`.
+fn hold<H, M>(
+    packets: &[PacketDescriptor],
+    listed: &mut Listed,
+    share: &mut Share<H, M>,
+    slot: usize,
+    payload: PayloadId,
+    used: Use,
+) -> Result<(), ExecutionError> {
+    let Some(entry) = listed.entries.get(&payload) else {
+        return Err(ExecutionError::UnknownPacket(payload));
+    };
+    let index = entry.index;
+    let found = &mut listed.found[index];
+    found.holder = match found.holder {
+        Some(first) if first < slot => Some(first),
+        _ => Some(slot),
+    };
+    match used {
+        Use::Waits => found.waits = true,
+        Use::InService => found.in_service = true,
+        Use::Completes => found.completes = true,
+        Use::Other => {}
+    }
+    share.packets.insert(payload, packets[index]);
+    Ok(())
+}
+
+/// Gives the packets in the queues and transmitters of every node to its process.
+fn share_ports<H, M>(
+    input: &SimulationImage,
+    listed: &mut Listed,
+    shares: &mut [Share<H, M>],
+) -> Result<(), ExecutionError> {
+    let packets = &input.initial_packets;
+    let mut slot = 0;
+    while slot < input.nodes.len() {
+        let node = input.nodes[slot];
+        let state = node.state_slot as usize;
+        let states = match node.kind {
+            NodeKind::Host => input.host_states.len(),
+            NodeKind::Switch => input.switch_states.len(),
+        };
+        if state >= states {
+            return Err(ExecutionError::InvalidStateSlot {
+                node: node.id,
+                kind: node.kind,
+                state_slot: node.state_slot,
+            });
+        }
+        let share = &mut shares[slot];
+        match node.kind {
+            NodeKind::Host => {
+                let host = &input.host_states[state];
+                hold_port(
+                    packets,
+                    listed,
+                    share,
+                    slot,
+                    host.queue.as_slices(),
+                    host.in_service,
+                )?;
+            }
+            NodeKind::Switch => {
+                hold_ports(
+                    packets,
+                    listed,
+                    share,
+                    slot,
+                    &input.switch_states[state].queues,
+                )?;
+            }
+        }
+        slot += 1;
+    }
+    Ok(())
+}
+
+fn hold_ports<H, M>(
+    packets: &[PacketDescriptor],
+    listed: &mut Listed,
+    share: &mut Share<H, M>,
+    slot: usize,
+    ports: &[crate::SwitchQueueState],
+) -> Result<(), ExecutionError> {
+    let mut port = 0;
+    while port < ports.len() {
+        let (waiting, in_service) = (ports[port].queue.as_slices(), ports[port].in_service);
+        hold_port(packets, listed, share, slot, waiting, in_service)?;
+        port += 1;
+    }
+    Ok(())
+}
+
+fn hold_port<H, M>(
+    packets: &[PacketDescriptor],
+    listed: &mut Listed,
+    share: &mut Share<H, M>,
+    slot: usize,
+    waiting: (&[PayloadId], &[PayloadId]),
+    in_service: Option<PayloadId>,
+) -> Result<(), ExecutionError> {
+    hold_all(packets, listed, share, slot, waiting.0)?;
+    hold_all(packets, listed, share, slot, waiting.1)?;
+    if let Some(payload) = in_service {
+        hold(packets, listed, share, slot, payload, Use::InService)?;
+    }
+    Ok(())
+}
+
+fn hold_all<H, M>(
+    packets: &[PacketDescriptor],
+    listed: &mut Listed,
+    share: &mut Share<H, M>,
+    slot: usize,
+    waiting: &[PayloadId],
+) -> Result<(), ExecutionError> {
+    let mut i = 0;
+    while i < waiting.len() {
+        hold(packets, listed, share, slot, waiting[i], Use::Waits)?;
+        i += 1;
+    }
+    Ok(())
+}
+
+/// Gives a process to every packet that no event and no port uses.
+fn share_packets<H, M>(
+    input: &SimulationImage,
+    found: &[Found],
+    shares: &mut [Share<H, M>],
+) -> Result<(), ExecutionError> {
+    let tokens = queue_pair_tokens(input);
+    let mut i = 0;
+    while i < input.initial_packets.len() {
+        share_packet(input, found[i], &tokens, shares, input.initial_packets[i])?;
+        i += 1;
+    }
+    Ok(())
+}
+
+fn share_packet<H, M>(
+    input: &SimulationImage,
+    found: Found,
+    tokens: &BTreeMap<PayloadId, usize>,
+    shares: &mut [Share<H, M>],
+    packet: PacketDescriptor,
+) -> Result<(), ExecutionError> {
+    // A parked RoCE pacer can restart on a later NACK. As in Scalar, both timer tokens stay at the
+    // source of the queue pair even when no pending event names them.
+    if packet.kind.is_timer_token() {
+        if let Some(slot) = tokens.get(&packet.id) {
+            keep(&mut shares[*slot], packet);
+            return Ok(());
+        }
+    }
+    if let crate::PacketKind::TcpData(_) = packet.kind {
+        let source = source_slot(input, packet.flow)?;
+        shares[source].tcp_segments.push(packet);
+        if !found.waits && !found.in_service {
+            return Ok(());
+        }
+    }
+    if found.waits || (found.in_service && !found.completes) {
+        return Ok(());
+    }
+    let slot = match found.holder {
+        Some(slot) => slot,
+        None => source_slot(input, packet.flow)?,
+    };
+    keep(&mut shares[slot], packet);
+    Ok(())
+}
+
+/// Gives a packet to a process for the whole run.
+fn keep<H, M>(share: &mut Share<H, M>, packet: PacketDescriptor) {
+    share.packets.insert(packet.id, packet);
+    share.pinned.insert(packet.id);
+}
+
+/// Every RoCE/Swift queue pair's pacing token (on its source LP) and Swift drain token (on its
+/// target LP).
+fn queue_pair_tokens(input: &SimulationImage) -> BTreeMap<PayloadId, usize> {
+    let mut tokens = BTreeMap::new();
+    let mut slot = 0;
+    while slot < input.nodes.len() {
+        let state = input.nodes[slot].state_slot as usize;
+        if input.nodes[slot].kind == NodeKind::Host && state < input.host_states.len() {
+            let host = &input.host_states[state];
+            pacing_tokens(&host.generators, slot, &mut tokens);
+            if let Some(swift) = &host.swift_receivers {
+                drain_tokens(&swift.receivers, slot, &mut tokens);
+            }
+        }
+        slot += 1;
+    }
+    tokens
+}
+
+fn pacing_tokens(
+    generators: &[crate::FlowGeneratorState],
+    slot: usize,
+    tokens: &mut BTreeMap<PayloadId, usize>,
+) {
+    let mut i = 0;
+    while i < generators.len() {
+        let token = match &generators[i].kind {
+            FlowGeneratorKind::Roce(roce) => Some(roce.pacing_timer_payload),
+            FlowGeneratorKind::Hpcc(hpcc) => Some(hpcc.pacing_timer_payload),
+            FlowGeneratorKind::Swift(swift) => Some(swift.pacing_timer_payload),
+            _ => None,
+        };
+        if let Some(token) = token {
+            tokens.insert(token, slot);
+        }
+        i += 1;
+    }
+}
+
+fn drain_tokens(
+    receivers: &[crate::SwiftReceiverState],
+    slot: usize,
+    tokens: &mut BTreeMap<PayloadId, usize>,
+) {
+    let mut i = 0;
+    while i < receivers.len() {
+        tokens.insert(receivers[i].drain_timer_payload, slot);
+        i += 1;
+    }
+}
+
+fn slot_of(input: &SimulationImage, node: NodeId) -> Result<usize, ExecutionError> {
+    match node_slot(input, node) {
+        Some(slot) => Ok(slot),
+        None => Err(ExecutionError::UnknownNode(node)),
+    }
+}
+
+/// The process of the host where `flow` starts.
+fn source_slot(input: &SimulationImage, flow: crate::FlowId) -> Result<usize, ExecutionError> {
+    let index = flow.0 as usize;
+    if index < input.flows.len() && input.flows[index].id == flow {
+        return slot_of(input, input.flows[index].source);
+    }
+    Err(ExecutionError::UnknownFlow(flow))
+}
+
+/// Builds the process of a slot from its share. A trait, because Aeneas takes no loop that passes on
+/// values with a borrow of the image.
+trait Open<H, M> {
+    fn open(&mut self, slot: usize, share: Share<H, M>) -> Result<(), ExecutionError>;
+}
+
+/// The processes built so far.
+struct Opened<'image, H, M> {
+    input: &'image SimulationImage,
+    observation_mode: ObservationMode,
+    lps: Vec<CpuLp<'image, H, M>>,
+}
+
+impl<H, M> Open<H, M> for Opened<'_, H, M> {
+    fn open(&mut self, slot: usize, share: Share<H, M>) -> Result<(), ExecutionError> {
+        let (input, node) = (self.input, self.input.nodes[slot]);
+        let mut packets = share.packets.into_values();
+        let next = move || packets.next();
+        let segments = &share.tcp_segments;
+        let transitions =
+            TransitionState::new_local(input, node, next, segments, self.observation_mode)?;
+        self.lps.push(CpuLp {
+            lp_slot: slot,
+            node,
+            transitions,
+            futures: share.futures,
+            pinned_packets: share.pinned,
+        });
+        Ok(())
+    }
+}
+
+fn open_owned<H: PendingHeap, M: TimerMap>(
+    opened: &mut impl Open<H, M>,
+    owned: &impl Fn(usize) -> bool,
+    shares: &mut [Share<H, M>],
+) -> Result<(), ExecutionError> {
+    let mut slot = 0;
+    while slot < shares.len() {
+        if owned(slot) {
+            opened.open(slot, std::mem::replace(&mut shares[slot], empty_share()))?;
+        }
+        slot += 1;
+    }
+    Ok(())
+}

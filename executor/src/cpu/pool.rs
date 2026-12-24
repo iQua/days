@@ -587,7 +587,7 @@ pub(super) fn run<'image>(
         totals.worker_idle_ns =
             (totals.round_wall_time_ns * workers as u128).saturating_sub(totals.worker_busy_ns);
         Ok(CpuRun {
-            result: assemble_result(image, state.lps, observation_mode)?,
+            result: end::assemble_result(image, state.lps, observation_mode)?,
             totals,
             rounds: lines.map(|(_, lines)| round_records(lines, watched)),
         })

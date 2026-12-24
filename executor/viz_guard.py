@@ -14,7 +14,7 @@ import sys
 HOT = (
     '<days_executor::scalar::TransitionState>::dispatch',
     'days_executor::cpu::run_cpu_with_progress',
-    'days_executor::cpu::gather_lps',
+    'days_executor::cpu::end::gather_lps',
 )
 
 METAL_HOT = (

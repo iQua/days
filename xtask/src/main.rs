@@ -382,8 +382,14 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "cpu.rs",
         predicate: r#"feature = "planner-test-hooks""#,
-        count: 3,
+        count: 2,
         purpose: "Planner test hooks count the packets that a logical process still holds at the end of a run without a reference to them",
+    },
+    AllowedFeatureGate {
+        path: "cpu/end.rs",
+        predicate: r#"feature = "planner-test-hooks""#,
+        count: 1,
+        purpose: "The count of these packets where the end of a run leaves them out",
     },
     AllowedFeatureGate {
         path: "phase_marks.rs",
@@ -515,11 +521,13 @@ const CPU_TABLE_SCANNERS: &[AllowedTableScanner] = &[
         scope: "route_load_estimator_uses_only_declared_routes_and_generator_rates",
         reason: "unit test that installs a fixture generator table",
     },
-    AllowedTableScanner {
-        scope: "queue_pair_tokens",
-        reason: "once per CPU run when the image holds a timer token, at pool build: maps every RoCE queue pair's two tokens to its source LP, so token import is keyed",
-    },
 ];
+
+/// `executor/src/cpu/start.rs` builds the processes of a run once, before the first round.
+const CPU_START_TABLE_SCANNERS: &[AllowedTableScanner] = &[AllowedTableScanner {
+    scope: "queue_pair_tokens",
+    reason: "once per CPU run, before the first round: maps every RoCE queue pair's two tokens to its source LP, so token import is keyed",
+}];
 
 /// `executor/src/stage_index.rs` derives the index from the tables and keeps the retired scans as
 /// test oracles; a lookup helper added there must be keyed like the rest.
@@ -640,6 +648,9 @@ fn run_audits(workspace: &Path) {
         ("executor/src/scalar/pfc/order.rs", &[][..]),
         ("executor/src/scalar/pfc/egress.rs", &[][..]),
         ("executor/src/cpu.rs", CPU_TABLE_SCANNERS),
+        ("executor/src/cpu/start.rs", CPU_START_TABLE_SCANNERS),
+        ("executor/src/cpu/rounds.rs", &[][..]),
+        ("executor/src/cpu/end.rs", &[][..]),
         ("executor/src/stage_index.rs", STAGE_INDEX_TABLE_SCANNERS),
     ] {
         if let Err(error) = audit_table_scans(&workspace.join(file), allow_list) {
@@ -653,7 +664,9 @@ fn run_audits(workspace: &Path) {
         println!(
             "scalar table-access audit (scalar.rs, scalar/host.rs, scalar/host/pair.rs, scalar/host/timeout.rs, PFC host steps): PASS"
         );
-        println!("host-table scan audit (scalar/switch.rs, cpu.rs, stage_index.rs): PASS");
+        println!(
+            "host-table scan audit (scalar/switch.rs, cpu.rs, cpu/start.rs, cpu/rounds.rs, cpu/end.rs, stage_index.rs): PASS"
+        );
     } else {
         eprintln!("{}", failures.join("\n\n"));
         std::process::exit(1);

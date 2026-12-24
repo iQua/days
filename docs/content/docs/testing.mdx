@@ -22,7 +22,7 @@ If `cargo-nextest` is installed, the same package surface can be selected with `
 legacy boundary audit: PASS
 semantic feature-gate audit: PASS
 scalar table-access audit (scalar.rs, scalar/host.rs): PASS
-host-table scan audit (scalar/switch.rs, cpu.rs, stage_index.rs): PASS
+host-table scan audit (scalar/switch.rs, cpu.rs, cpu/start.rs, cpu/rounds.rs, cpu/end.rs, stage_index.rs): PASS
 ```
 
 - **Legacy boundary:** only `days-validation` may depend on `days-legacy`, the retired engine in `legacy/`, as a test-only dev-dependency.

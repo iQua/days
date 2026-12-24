@@ -277,7 +277,7 @@ theorem wakeup_lists_nothing :
   decide
 
 /-- An imported orphan is still resident with its initial CE, even with
-no temporary packet holders (`build_owned_lps` in `executor/src/cpu.rs`). -/
+no temporary packet holders (`build_owned_lps` in `executor/src/cpu/start.rs`). -/
 theorem marked_orphan :
     let imported := { image with
       pinnedPayloads := fun n => if n = 9 then [50] else []
