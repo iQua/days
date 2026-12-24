@@ -339,6 +339,20 @@ theorem settled {g g' : image.FlowGeneratorState} {q : hpcc.HpccGenerator} (run 
       cases same mark
       exact ⟨st, out, by rw [ite_eq_right fin]; exact reads, by simp only at value; omega, (same run).symm⟩
 
+/-- `settle_sender` has a result for every sender with a rate. -/
+theorem settle_sender_refines (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator) (hf : (flowOf q).Valid)
+    (rate : 0 < q.current_rate_bps.val) (h : q.snd_una.val ≤ g.bytes_emitted.val) :
+    ∃ g', scalar.hpcc.settle_sender g q = ok g' := by
+  obtain ⟨out, sub, _⟩ := u64_sub g.bytes_emitted q.snd_una h
+  unfold scalar.hpcc.settle_sender
+  by_cases fin : q.snd_una ≥ q.pacer.total_bytes
+  · rw [ite_eq_left fin]; simp only [bind_ok, sub]; exact ⟨_, rfl⟩
+  · rw [ite_eq_right fin]
+    cases q.pacer_armed
+    · simp only [Bool.false_eq_true, ite_false, bind_ok, sub]; exact ⟨_, rfl⟩
+    · rw [armed_status_refines g q [] hf rate]
+      simp only [ite_true, bind_ok, sub]; exact ⟨_, rfl⟩
+
 /-- The flags of a sender and its status fit together before `settle_sender`. -/
 structure SenderRests (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator) : Prop where
   one : q.pacer_armed = true → q.window_parked = false
@@ -365,6 +379,11 @@ theorem SenderHolds.rests {hops g q history} (h : SenderHolds hops g q history) 
     rw [ite_eq_right (show ¬ (flowOf q).total ≤ (senderOf g q history).una from Nat.not_le_of_lt more), p, st] at status
     cases status
   · rw [h.one a] at w; cases w
+
+/-- A sender that waits for its window is not stopped. -/
+theorem SenderHolds.runs {hops g q history} (h : SenderHolds hops g q history) (w : q.window_parked = true) :
+    g.next_emission.status ≠ .Stopped := by
+  rw [h.rests.waits w]; simp
 
 /-- Every step ends with `settle_sender`. It keeps the sender of the specification, and stores its status. -/
 theorem settle {hops : Nat} {g g' : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {history}

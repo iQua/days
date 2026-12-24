@@ -61,7 +61,6 @@ def armed : hpcc.HpccGenerator := { waiting with pacer_armed := true }
 /-- The sender after its first packet. -/
 def sent : hpcc.HpccGenerator :=
   { armed with
-    pacer := { armed.pacer with credit_quanta := 2000000000#u128 }
     next_psn := 1000#u64
     rto_deadline_ns := 100000#u64 }
 
@@ -69,7 +68,7 @@ theorem flow_valid : (flowOf waiting).Valid :=
   ⟨by decide, by decide, by decide, by decide, by decide⟩
 
 theorem waiting_holds : SenderHolds 2 (generatorOf waiting 0#u64 0#u64 0#u64 0#u64 .Blocked) waiting [] := by
-  refine ⟨flow_valid, ⟨by decide, by decide, by decide, by decide, by decide, fun _ _ => by decide, fun _ _ => by decide,
+  refine ⟨flow_valid, ⟨by decide, by decide, by decide, by decide, by decide, fun _ => by decide, fun _ _ => by decide,
     by decide⟩, by decide, by decide, by decide, by decide, by decide, by decide⟩
 
 /-! ## Arithmetic on constants -/
@@ -113,25 +112,33 @@ private theorem payload (psn n : U64) (h : n.val = HpccSpec.packetPayloadBytes 1
   obtain ⟨w, run, value⟩ := packet_payload_bytes_refines 1000#u64 3000#u64 psn
   rw [run, UScalar.eq_of_val_eq (h.trans value.symm)]
 
-private theorem cost {n c} (h : c.val = HpccSpec.packetCreditCost n.val) : scalar.hpcc.packet_cost n = ok c := by
-  obtain ⟨w, run, value⟩ := packet_cost_refines n
-  rw [run, UScalar.eq_of_val_eq (h.trans value.symm)]
+/-- The time of the next tick, from its definition. -/
+private theorem tick_at {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now t : U64} (hf : (flowOf q).Valid)
+    (v : t.val = (senderOf g q []).aim (flowOf q) now.val) (rate : 0 < q.current_rate_bps.val)
+    (late : now.val + (flowOf q).look ≤ HpccSpec.maxU64) (turn : (senderOf g q []).turn (flowOf q) ≤ HpccSpec.maxU64) :
+    scalar.hpcc.next_tick_ns g q now = ok (some t) := by
+  obtain ⟨o, run, value, some'⟩ := next_tick_ns_refines g q now [] hf rate
+  rw [U64.max_eq] at some'
+  cases o with
+  | none => exact absurd rfl (some' late turn)
+  | some u => rw [run, UScalar.eq_of_val_eq ((value u rfl).trans v.symm)]
 
-theorem armed_first : scalar.hpcc.armed_status armed = ok .Scheduled := by
-  obtain ⟨st, run, iff, _⟩ := armed_status_refines armed
-  rw [run, iff.mpr (by
-    refine ⟨by decide, by decide, by decide, ?_, by decide⟩
-    rw [U128.max_eq]; decide)]
+/-- Whether a tick sends a packet, from its definition. -/
+private theorem ready_at {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now : U64} {b : Bool} (hf : (flowOf q).Valid)
+    (v : (senderOf g q []).ready (flowOf q) now.val = b) (rate : 0 < q.current_rate_bps.val) :
+    scalar.hpcc.ready g q now = ok b := by
+  rw [ready_refines g q now [] hf rate, v]
+
+private theorem status_at {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {b : Bool} (hf : (flowOf q).Valid)
+    (v : (senderOf g q []).ready (flowOf q) g.next_emission.departure_time_ns.val = b) (rate : 0 < q.current_rate_bps.val) :
+    scalar.hpcc.armed_status g q = ok (if b then .Scheduled else .Blocked) := by
+  rw [armed_status_refines g q [] hf rate, v]
 
 /-- Evaluate shipped code on constants. -/
 macro "evaluate" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" loc:(Lean.Parser.Tactic.location)? : tactic =>
   `(tactic| simp (config := { decide := true, maxSteps := 1000000 }) [core.result.Result.Insts.CoreOpsTry.branch,
     core.option.Option.ok_or, lift, core.option.Option.is_some, core.option.Option.and_then,
     core.option.Option.map, generatorOf, disarmed, $ls,*] $[$loc]?)
-
-private theorem ready {q : hpcc.HpccGenerator} (h : armedReadySpec q) : scalar.hpcc.armed_status q = ok .Scheduled := by
-  obtain ⟨st, run, iff, _⟩ := armed_status_refines q
-  rw [run, iff.mpr h]
 
 theorem allocated : scalar.hpcc.allocate 3#u64 8#u64 5#u64 5#u64 = ok (.Ok 43#u64, 6#u64, 6#u64) := by
   have a : U64.checked_add 5#u64 1#u64 = some 6#u64 := add64 (by decide)
@@ -151,8 +158,8 @@ theorem allocated : scalar.hpcc.allocate 3#u64 8#u64 5#u64 5#u64 = ok (.Ok 43#u6
 theorem started : scalar.stage.start_roce (generatorOf waiting 0#u64 0#u64 0#u64 0#u64 .Blocked) 3#u64 0#u64 =
     ok (some ⟨3#u64, .PacingTimer, 7#u64, 0#u64⟩, generatorOf armed 0#u64 0#u64 0#u64 0#u64 .Scheduled) := by
   unfold scalar.stage.start_roce
-  show Std.bind (scalar.hpcc.armed_status armed) _ = _
-  rw [armed_first, bind_ok]; rfl
+  show Std.bind (scalar.hpcc.armed_status (generatorOf waiting 0#u64 0#u64 0#u64 0#u64 .Blocked) armed) _ = _
+  rw [status_at (q := armed) (b := true) flow_valid (by decide) (by decide), bind_ok]; rfl
 
 def tick (time : U64) : event.Event where
   key := { time_ns := time, phase := 0#u16, origin_node := 3#u64, origin_seq := 0#u64 }
@@ -161,58 +168,65 @@ def tick (time : U64) : event.Event where
   payload := 7#u64
 
 theorem armed_holds : SenderHolds 2 (generatorOf armed 0#u64 0#u64 0#u64 0#u64 .Scheduled) armed [] :=
-  ⟨flow_valid, ⟨by decide, by decide, by decide, by decide, by decide, fun _ _ => by decide, fun _ _ => by decide,
+  ⟨flow_valid, ⟨by decide, by decide, by decide, by decide, by decide, fun _ => by decide, fun _ _ => by decide,
     by decide⟩, by decide, by decide, by decide, by decide, by decide, by decide⟩
 
-theorem sent_ready : scalar.hpcc.armed_status sent = ok .Scheduled :=
-  ready (by
-    refine ⟨by decide, by decide, by decide, ?_, by decide⟩
-    rw [U128.max_eq]; decide)
-
+/-- The first tick sends a packet, and the next tick is one interval later. -/
 theorem ticked :
     scalar.hpcc.pace (generatorOf armed 0#u64 0#u64 0#u64 0#u64 .Scheduled) (disarmed armed) 5#u64 5#u64 3#u64 8#u64
         (tick 0#u64) 0#u64 1000000#u64 =
       ok (.Ok ⟨some (⟨0#u64, 1000#u64, false, 43#u64⟩, 1016#u64), some 813#u64, some 100000#u64⟩,
         generatorOf sent 1#u64 1000#u64 1000#u64 813#u64 .Scheduled, sent, 6#u64, 6#u64) := by
-  have credit : U128.checked_mul (core.convert.num.FromU128U64.from 10000000000#u64)
-      (core.convert.num.FromU128U64.from 813#u64) = some 8130000000000#u128 := times128 (by decide)
-  have sum : U128.checked_add 0#u128 8130000000000#u128 = some 8130000000000#u128 := add128 (by decide)
+  have go := ready_at (g := generatorOf armed 0#u64 0#u64 0#u64 0#u64 .Scheduled) (q := disarmed armed) (now := 0#u64) (b := true)
+    flow_valid (by decide) (by decide)
+  have next := tick_at (g := generatorOf armed 1#u64 1000#u64 0#u64 0#u64 .Blocked) (q := disarmed sent) (now := 0#u64)
+    (t := 813#u64) flow_valid (by decide +kernel) (by decide) (by decide +kernel) (by decide)
+  have status := status_at (g := generatorOf armed 1#u64 1000#u64 0#u64 813#u64 .Blocked) (q := sent) (b := true) flow_valid
+    (by decide) (by decide)
   have wire : U64.checked_add 1000#u64 16#u64 = some 1016#u64 := add64 (by decide)
-  have rest : 8130000000000#u128 - 8128000000000#u128 = ok 2000000000#u128 := minus128 (by decide)
   have front : 0#u64 + 1000#u64 = ok 1000#u64 := plus64 (by decide)
   have one : U64.checked_add 0#u64 1#u64 = some 1#u64 := add64 (by decide)
   have due : U64.checked_add 0#u64 100000#u64 = some 100000#u64 := add64 (by decide)
-  have next : U64.checked_add 0#u64 813#u64 = some 813#u64 := add64 (by decide)
   have bytes := payload 0#u64 1000#u64 (by decide)
-  have price : scalar.hpcc.packet_cost 1016#u64 = ok 8128000000000#u128 := cost (by decide)
   have out : 1000#u64 - 0#u64 = ok 1000#u64 := minus64 (by decide)
-  have status := sent_ready
-  simp only [sent, armed, waiting] at status
-  evaluate [scalar.hpcc.pace, scalar.hpcc.pace_emit, scalar.hpcc.pace_reschedule, scalar.pacing_tick_credit,
-    window_bound_refines, HpccSpec.windowBound, sent, armed, waiting, tick, credit, sum, wire, rest, front, one, due, next,
-    bytes, price, allocated, scalar.hpcc.settle_sender, scalar.hpcc.settled_status, status, out]
+  simp only [disarmed, sent, armed, waiting, generatorOf, ite_true] at go next status
+  evaluate [scalar.hpcc.pace, scalar.hpcc.pace_emit, scalar.hpcc.restart_pacer, window_bound_refines, HpccSpec.windowBound,
+    sent, armed, waiting, tick, go, next, wire, front, one, due, bytes, allocated, scalar.hpcc.settle_sender, status, out]
+
+/-- The sender of the second packet when its rate is 100 Mb/s. The packet has to wait until 81,280 ns. -/
+def slow : hpcc.HpccGenerator := { sent with window_bytes := 1500#u64, current_rate_bps := 100000000#u64 }
+
+/-- A tick before the turn of the packet. The tick sends nothing, and the next one is one base RTT later. -/
+theorem looked : ∃ g' q',
+    scalar.hpcc.pace (generatorOf slow 1#u64 1000#u64 1000#u64 10000#u64 .Blocked) (disarmed slow) 5#u64 5#u64 3#u64 8#u64
+        (tick 10000#u64) 0#u64 1000000#u64 = ok (.Ok ⟨none, some 20000#u64, none⟩, g', q', 5#u64, 5#u64) := by
+  have go := ready_at (g := generatorOf slow 1#u64 1000#u64 1000#u64 10000#u64 .Blocked) (q := disarmed slow) (now := 10000#u64)
+    (b := false) flow_valid (by decide) (by decide)
+  have next := tick_at (g := generatorOf slow 1#u64 1000#u64 1000#u64 10000#u64 .Blocked) (q := disarmed slow) (now := 10000#u64)
+    (t := 20000#u64) flow_valid (by decide +kernel) (by decide) (by decide +kernel) (by decide)
+  have status := status_at (g := generatorOf slow 1#u64 1000#u64 1000#u64 20000#u64 .Blocked) (q := slow) (b := false) flow_valid
+    (by decide) (by decide)
+  have out : 1000#u64 - 0#u64 = ok 1000#u64 := minus64 (by decide)
+  simp only [disarmed, slow, sent, armed, waiting, generatorOf, Bool.false_eq_true, ite_false] at go next status
+  evaluate [scalar.hpcc.pace, scalar.hpcc.restart_pacer, window_bound_refines, HpccSpec.windowBound,
+    slow, sent, armed, waiting, tick, go, next, scalar.hpcc.settle_sender, status, out]
 
 /-! ## The timeout and the restart -/
 
 theorem sent_holds : SenderHolds 2 (generatorOf sent 1#u64 1000#u64 1000#u64 813#u64 .Scheduled) sent [] :=
-  ⟨flow_valid, ⟨by decide, by decide, by decide, by decide, by decide, fun _ _ => by decide, fun _ _ => by decide,
+  ⟨flow_valid, ⟨by decide, by decide, by decide, by decide, by decide, fun _ => by decide, fun _ _ => by decide,
     by decide⟩, by decide, by decide, by decide, by decide, by decide, by decide⟩
 
 theorem sent_live : scalar.hpcc.live_timeout (generatorOf sent 1#u64 1000#u64 1000#u64 813#u64 .Scheduled) sent
     (tick 100000#u64) = ok true := by
   evaluate [scalar.hpcc.live_timeout, sent, armed, waiting, tick, event.PayloadId.Insts.CoreCmpPartialEqPayloadId.eq]
 
-/-- Any sender with data below the acknowledged byte settles. -/
-private theorem settles (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator) (parked : image.GeneratorStatus)
-    (h : q.snd_una.val ≤ g.bytes_emitted.val) : ∃ g', scalar.hpcc.settle_sender g q parked = ok g' := by
-  obtain ⟨g', _, run, _⟩ := settle_sender_refines g q parked h
-  exact ⟨g', run⟩
-
 theorem timed_out : ∃ out g' q', scalar.hpcc.timeout (generatorOf sent 1#u64 1000#u64 1000#u64 813#u64 .Scheduled) sent
     0#u64 (tick 100000#u64).key.time_ns 1000000#u64 = ok (.Ok out, g', q') := by
   have due : U64.checked_add 100000#u64 100000#u64 = some 200000#u64 := add64 (by decide)
   let q' : hpcc.HpccGenerator := { sent with next_psn := 0#u64, rto_deadline_ns := 200000#u64 }
-  obtain ⟨g', store⟩ := settles (generatorOf sent 1#u64 1000#u64 1000#u64 813#u64 .Scheduled) q' .Scheduled (by decide)
+  obtain ⟨g', store⟩ := settle_sender_refines (generatorOf sent 1#u64 1000#u64 1000#u64 813#u64 .Scheduled) q' flow_valid
+    (by decide) (by decide)
   simp only [q', sent, armed, waiting, generatorOf] at store
   evaluate [scalar.hpcc.timeout, scalar.hpcc.restart_pacer, sent, armed, waiting, tick, due, store]
 
@@ -220,23 +234,20 @@ theorem timed_out : ∃ out g' q', scalar.hpcc.timeout (generatorOf sent 1#u64 1
 def held : hpcc.HpccGenerator := { sent with pacer_armed := false }
 
 theorem held_holds : SenderHolds 2 (generatorOf held 1#u64 1000#u64 1000#u64 813#u64 .Blocked) held [] :=
-  ⟨flow_valid, ⟨by decide, by decide, by decide, by decide, by decide, fun _ _ => by decide, fun _ _ => by decide,
+  ⟨flow_valid, ⟨by decide, by decide, by decide, by decide, by decide, fun _ => by decide, fun _ _ => by decide,
     by decide⟩, by decide, by decide, by decide, by decide, by decide, by decide⟩
 
-theorem held_restarts : ∃ t g1 q1 g2,
-    scalar.hpcc.restart_pacer (generatorOf held 1#u64 1000#u64 1000#u64 813#u64 .Blocked) held 2000#u64 1000000#u64
-      false = ok (.Ok (some t), g1, q1) ∧ t.val = 2439 ∧
-      scalar.hpcc.settle_sender g1 q1 g1.next_emission.status = ok g2 := by
-  obtain ⟨o, run, value⟩ := restart_time_ns_refines { held with window_parked := false } 2000#u64 (by decide)
-  have value : o.map (·.val) = some 2439 := value.trans (by decide)
-  obtain ⟨t, rfl, tv⟩ := Option.map_eq_some_iff.mp value
-  let g1 : image.FlowGeneratorState := generatorOf held 1#u64 1000#u64 1000#u64 t .Blocked
-  obtain ⟨g2, store⟩ := settles g1 { held with pacer_armed := true, window_parked := false } .Blocked
-    (Nat.zero_le _)
-  refine ⟨t, g1, _, g2, ?_, tv, store⟩
-  simp only [held, sent, armed, waiting] at run
-  evaluate [scalar.hpcc.restart_pacer, held, sent, armed, waiting, run, g1]
-  omega
+/-- The link opens at 2000 ns. The turn of the packet came during the wait, so the tick is at once. -/
+theorem held_restarts : ∃ g1 q1 g2,
+    scalar.hpcc.restart_pacer (generatorOf held 1#u64 1000#u64 1000#u64 813#u64 .Blocked) held 2000#u64 1000000#u64 =
+        ok (.Ok (some 2000#u64), g1, q1) ∧ scalar.hpcc.settle_sender g1 q1 = ok g2 := by
+  have next := tick_at (g := generatorOf held 1#u64 1000#u64 1000#u64 813#u64 .Blocked) (q := held) (now := 2000#u64)
+    (t := 2000#u64) flow_valid (by decide +kernel) (by decide) (by decide +kernel) (by decide)
+  obtain ⟨g2, store⟩ := settle_sender_refines (generatorOf held 1#u64 1000#u64 1000#u64 2000#u64 .Blocked)
+    { held with pacer_armed := true } flow_valid (by decide) (by decide)
+  refine ⟨_, _, g2, ?_, store⟩
+  simp only [held, sent, armed, waiting, generatorOf] at next
+  evaluate [scalar.hpcc.restart_pacer, window_bound_refines, HpccSpec.windowBound, held, sent, armed, waiting, next]
 
 /-! ## Replies -/
 
@@ -245,28 +256,25 @@ def links : Slice (event.LinkId × U64) := Witness.safeSlice [(6#u64, 1000000000
 /-! ## The wait for the window -/
 
 /-- A sender whose window has just opened again. It has two packets in flight and half the rate of the
-start. Its tick at 1626 ns found the window closed. -/
+start. Its second packet left at 813 ns, and the window was closed then. -/
 def reopened : hpcc.HpccGenerator :=
   { sent with
+    pacer := { armed.pacer with first_pacing_time_ns := 813#u64 }
     next_psn := 2000#u64
     snd_una := 1000#u64
     current_rate_bps := 5000000000#u64
     pacer_armed := false
     window_parked := true }
 
-/-- The window opens at 2000 ns. The 374 ns of waiting add their credit at the current rate, and the tick
-runs at once. The packet still lacks credit. -/
+/-- The window opens at 2000 ns. A packet takes 1626 ns at the new rate, so the next one leaves at 813 + 1626 ns. -/
 theorem window_released : ∃ g' q',
-    scalar.hpcc.restart_pacer (generatorOf reopened 2#u64 2000#u64 1000#u64 1626#u64 .Blocked) reopened 2000#u64
-        1000000#u64 true = ok (.Ok (some 2000#u64), g', q') ∧
-      q'.pacer.credit_quanta.val = 2000000000 + 5000000000 * 374 := by
-  let q : hpcc.HpccGenerator := { reopened with window_parked := false }
-  obtain ⟨c, credit, value⟩ := released_credit_refines q 374#u64
-  have value : c.val = 2000000000 + 5000000000 * 374 := value.trans (by decide)
-  have wait : 2000#u64 - 1626#u64 = ok 374#u64 := minus64 (by decide)
-  simp only [q, reopened, sent, armed, waiting] at credit
-  evaluate [scalar.hpcc.restart_pacer, window_bound_refines, HpccSpec.windowBound, reopened, sent, armed, waiting, wait,
-    credit, value]
+    scalar.hpcc.restart_pacer (generatorOf reopened 2#u64 2000#u64 1000#u64 813#u64 .Blocked) reopened 2000#u64
+        1000000#u64 = ok (.Ok (some 2439#u64), g', q') := by
+  have next := tick_at (g := generatorOf reopened 2#u64 2000#u64 1000#u64 813#u64 .Blocked)
+    (q := { reopened with window_parked := false }) (now := 2000#u64)
+    (t := 2439#u64) flow_valid (by decide +kernel) (by decide) (by decide +kernel) (by decide)
+  simp only [reopened, sent, armed, waiting, generatorOf] at next
+  evaluate [scalar.hpcc.restart_pacer, window_bound_refines, HpccSpec.windowBound, reopened, sent, armed, waiting, next]
 
 def hops : Slice hpcc.HpccIntHop := Witness.safeSlice [⟨0#u64, 2000#u64, 1016#u64⟩, ⟨0#u64, 3000#u64, 1016#u64⟩]
 
@@ -289,17 +297,21 @@ def ackOf (psn : U64) : image.RoceAckHeader := ⟨psn, 0#u64, 1000#u32, false⟩
 
 /-- The sender after its last packet, with one packet in flight. -/
 def last : hpcc.HpccGenerator :=
-  { sent with next_psn := 3000#u64, snd_una := 2000#u64, pacer_armed := false }
+  { sent with
+    pacer := { armed.pacer with first_pacing_time_ns := 1626#u64 }
+    next_psn := 3000#u64
+    snd_una := 2000#u64
+    pacer_armed := false }
 
 theorem last_holds : SenderHolds 2 (generatorOf last 3#u64 3000#u64 1000#u64 1626#u64 .Blocked) last [] :=
-  ⟨flow_valid, ⟨by decide, by decide, by decide, by decide, by decide, fun _ h => absurd h (by simp [senderOf, pacerOf, last, sent, armed, waiting, generatorOf]),
+  ⟨flow_valid, ⟨by decide, by decide, by decide, by decide, by decide, fun h => absurd h (by simp [senderOf, pacerOf, last, sent, armed, waiting, generatorOf]),
     fun _ h => absurd h (by simp [senderOf, pacerOf, last, sent, armed, waiting, generatorOf]),
     by decide⟩, by decide, by decide, by decide, by decide, by decide, by decide⟩
 
 def finished : hpcc.HpccGenerator := { last with snd_una := 3000#u64, rto_deadline_ns := 0#u64 }
 
 theorem finished_holds : SenderHolds 2 (generatorOf finished 3#u64 3000#u64 0#u64 1626#u64 .Finished) finished [] :=
-  ⟨flow_valid, ⟨by decide, by decide, by decide, by decide, by decide, fun _ h => absurd h (by simp [senderOf, pacerOf, finished, last, sent, armed, waiting, generatorOf]),
+  ⟨flow_valid, ⟨by decide, by decide, by decide, by decide, by decide, fun h => absurd h (by simp [senderOf, pacerOf, finished, last, sent, armed, waiting, generatorOf]),
     fun _ h => absurd h (by simp [senderOf, pacerOf, finished, last, sent, armed, waiting, generatorOf]),
     by decide⟩, by decide, by decide, by decide, by decide, by decide, by decide⟩
 
@@ -317,7 +329,7 @@ theorem last_replied : ∃ out g' q' h', scalar.hpcc.feedback (generatorOf last 
   have m2 : core.cmp.impls.OrdU64.max 3000#u64 3000#u64 = 3000#u64 := max64 (by decide)
   have out : 3000#u64 - 3000#u64 = ok 0#u64 := minus64 (by decide)
   evaluate [scalar.hpcc.feedback, scalar.hpcc.feedback_advance, scalar.hpcc.feedback_control, scalar.hpcc.feedback_resume,
-    scalar.hpcc.settle_sender, scalar.hpcc.settled_status, last, finished, sent, armed, waiting, ackOf, m1, m2, out,
+    scalar.hpcc.restart_pacer, scalar.hpcc.settle_sender, last, finished, sent, armed, waiting, ackOf, m1, m2, out,
     replyPacket]
 
 /-- A late ACK of a flow that has ended. -/
@@ -326,13 +338,14 @@ theorem late_replied : ∃ out g' q' h', scalar.hpcc.feedback
       (replyPacket (ackOf 2000#u64) false) (ackOf 2000#u64) false 6000#u64 1000000#u64 = ok (.Ok out, g', q', h') := by
   have out : 3000#u64 - 3000#u64 = ok 0#u64 := minus64 (by decide)
   evaluate [scalar.hpcc.feedback, scalar.hpcc.feedback_advance, scalar.hpcc.feedback_control, scalar.hpcc.feedback_resume,
-    scalar.hpcc.settle_sender, scalar.hpcc.settled_status, last, finished, sent, armed, waiting, ackOf, out, replyPacket]
+    scalar.hpcc.settle_sender, last, finished, sent, armed, waiting, ackOf, out, replyPacket]
 
 /-- The sender after two packets. -/
-def second : hpcc.HpccGenerator := { sent with next_psn := 2000#u64 }
+def second : hpcc.HpccGenerator :=
+  { sent with pacer := { armed.pacer with first_pacing_time_ns := 813#u64 }, next_psn := 2000#u64 }
 
 theorem second_holds : SenderHolds 2 (generatorOf second 2#u64 2000#u64 2000#u64 1626#u64 .Scheduled) second [] :=
-  ⟨flow_valid, ⟨by decide, by decide, by decide, by decide, by decide, fun _ _ => by decide, fun _ _ => by decide,
+  ⟨flow_valid, ⟨by decide, by decide, by decide, by decide, by decide, fun _ => by decide, fun _ _ => by decide,
     by decide⟩, by decide, by decide, by decide, by decide, by decide, by decide⟩
 
 /-- A NACK that acknowledges new bytes, with telemetry from two switches. -/
@@ -363,12 +376,16 @@ theorem nack_replied : ∃ out g' q' h', scalar.hpcc.feedback
   | some st =>
   obtain ⟨q2, applied⟩ : ∃ q2, hpcc.HpccGenerator.apply_control_state q1 st = ok q2 := ⟨_, rfl⟩
   have a := Run.same applied
-  obtain ⟨g', store⟩ := settles (generatorOf second 2#u64 2000#u64 2000#u64 1626#u64 .Scheduled) q2 .Scheduled
+  have speed : 0 < st.current_rate_bps.val := by
+    have eq := congrArg (fun o : Option HpccSpec.State => (o.map (·.currentRateBps)).getD 0) state
+    exact Nat.lt_of_lt_of_eq (by decide) eq.symm
+  obtain ⟨g', store⟩ := settle_sender_refines (generatorOf second 2#u64 2000#u64 2000#u64 1626#u64 .Scheduled) q2
+    (by rw [← a]; exact flow_valid) (by rw [← a]; exact speed)
     (by rw [← a]; show 1000 ≤ 2000; decide)
   rw [← a] at store
   simp only [q1, second, sent, armed, waiting, generatorOf] at store
   evaluate [scalar.hpcc.feedback, scalar.hpcc.feedback_advance, scalar.hpcc.feedback_control, scalar.hpcc.feedback_resume,
-    second, sent, armed, waiting, ackOf, m1, m2, due, samples, ack, hpcc.HpccGenerator.control_state,
+    scalar.hpcc.restart_pacer, second, sent, armed, waiting, ackOf, m1, m2, due, samples, ack, hpcc.HpccGenerator.control_state,
     hpcc.HpccGenerator.apply_control_state, replyPacket, store]
 
 /-! ## The checks of the validator -/
@@ -525,8 +542,8 @@ theorem gate_closed : ∃ g' link', scalar.hpcc.gate_tick 0#usize net 0#u64
   obtain ⟨n, ceil, nv⟩ := u64_div_ceil 1016#u64 64#u64 (by decide)
   have nv : n = 16#u64 := UScalar.eq_of_val_eq (nv.trans (by decide))
   subst nv
-  obtain ⟨g', store⟩ := settles (generatorOf armed 0#u64 0#u64 0#u64 0#u64 .Scheduled) (disarmed armed) .Blocked
-    (by decide)
+  obtain ⟨g', store⟩ := settle_sender_refines (generatorOf armed 0#u64 0#u64 0#u64 0#u64 .Blocked) (disarmed armed) flow_valid
+    (by decide) (by decide)
   simp only [disarmed, armed, waiting, generatorOf] at store wire
   have set : (emptySets (T := Usize)).index_mut_usize (core.convert.num.FromUsizeU8.from 2#u8) =
       ok (⟨[]⟩, emptySets.set (core.convert.num.FromUsizeU8.from 2#u8)) := by
@@ -545,7 +562,8 @@ theorem gate_closed : ∃ g' link', scalar.hpcc.gate_tick 0#usize net 0#u64
 
 /-! ## The theorems apply to these runs -/
 
-example := pace_spec armed_holds rfl rfl ticked
+example := pace_spec armed_holds rfl ticked
+example := restart_spec held_holds held_restarts.choose_spec.choose_spec.choose_spec.1 held_restarts.choose_spec.choose_spec.choose_spec.2
 example := start_spec waiting_holds rfl (by decide) (by decide) started
 example := timeout_spec sent_holds sent_live timed_out.choose_spec.choose_spec.choose_spec
 example := feedback_spec last_holds links_length last_replied.choose_spec.choose_spec.choose_spec.choose_spec.1
@@ -558,9 +576,5 @@ example : (senderOf (generatorOf waiting 0#u64 0#u64 0#u64 0#u64 .Blocked) waiti
 example := receive_spec (packet := data) rfl
   (show LeanGuard.Days.Roce.validReceiverState (RoceProof.receiverConfig receiver) (RoceProof.receiverState receiver) = true by decide) out_of_order.choose_spec.choose_spec.1
 example := gate_spec armed_holds rfl gate_closed.choose_spec.choose_spec
-example : True := by
-  obtain ⟨_, _, _, _, run, _, store⟩ := held_restarts
-  have := restart_spec held_holds run store
-  trivial
 
 end HpccProof.SenderWitness
