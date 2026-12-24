@@ -3,9 +3,10 @@ import Proof.Tcp.Control
 /-! CI runs three Scalar fixtures with full observation (`tests/tcp_witness.rs`): the Reno loss
 fixture, the k = 16 Reno benchmark and a CUBIC variant of the loss fixture with 100 kB flows. It
 takes the first controller transition of each (algorithm, event, phase before, phase after)
-class and compares the rows with this instance: 11 Reno and 10 CUBIC classes covering slow start,
+class and compares the rows with this instance: 10 Reno and 10 CUBIC classes covering slow start,
 its end, congestion avoidance, duplicate ACKs outside recovery, fast retransmit, recovery
-inflation, partial and full acknowledgments and timeouts in slow start and avoidance.
+inflation, partial and full acknowledgments and timeouts, for Reno in slow start and for CUBIC in
+avoidance.
 
 `applies` proves that every recorded state, before and after, is in the admitted domain of
 `TcpProof.new_ack_refines`, `dup_ack_refines` and `timeout_refines`, and every word fits in
@@ -29,13 +30,12 @@ def captured : Capture where
     [0, 1, 25149, 0, 0, 2040, 0, 3500, 1460, 4380, 65535, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1460, 4380, 65535, 0, 1, 0, 0, 0, 0, 0, 0, 0],
     [0, 2, 1000000000, 0, 0, 2920, 0, 2920, 1460, 2920, 65535, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1460, 1460, 2920, 0, 0, 2920, 0, 0, 0, 0, 0, 0],
     [0, 0, 1000012726, 1460, 12726, 2920, 1460, 0, 1460, 1460, 2920, 0, 0, 2920, 0, 0, 0, 0, 0, 0, 1460, 2920, 2920, 1, 0, 2920, 0, 0, 0, 0, 0, 0],
-    [0, 1, 1000025032, 0, 0, 2040, 0, 3500, 1460, 2920, 2920, 1, 0, 2920, 0, 0, 0, 0, 0, 0, 1460, 2920, 2920, 1, 1, 2920, 0, 0, 0, 0, 0, 0],
-    [0, 2, 2000012726, 0, 0, 2040, 0, 3500, 1460, 2920, 2920, 1, 1, 2920, 0, 0, 0, 0, 0, 0, 1460, 1460, 2920, 0, 0, 3500, 0, 0, 0, 0, 0, 0],
+    [0, 0, 1000025452, 1460, 12726, 2040, 2920, 0, 1460, 2920, 2920, 1, 0, 2920, 0, 0, 0, 0, 0, 0, 1460, 2920, 2920, 1, 0, 2920, 1460, 0, 0, 0, 0, 0],
     [0, 1, 46431, 0, 0, 8760, 0, 14600, 1460, 8760, 65535, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1460, 8760, 4380, 2, 3, 14600, 0, 0, 0, 0, 0, 0],
     [0, 1, 47492, 0, 0, 8760, 0, 14600, 1460, 8760, 4380, 2, 3, 14600, 0, 0, 0, 0, 0, 0, 1460, 10220, 4380, 2, 4, 14600, 0, 0, 0, 0, 0, 0],
     [0, 0, 63996, 8760, 17565, 11680, 14600, 0, 1460, 11680, 4380, 2, 5, 14600, 0, 0, 0, 0, 0, 0, 1460, 4380, 4380, 1, 0, 14600, 0, 0, 0, 0, 0, 0],
     [0, 0, 64133, 7300, 16879, 12410, 14600, 0, 1460, 12410, 5110, 2, 5, 17520, 0, 0, 0, 0, 0, 0, 1460, 6570, 5110, 2, 0, 17520, 0, 0, 0, 0, 0, 0],
-    [0, 0, 64141, 1460, 16649, 4380, 16060, 0, 1460, 4380, 4380, 1, 0, 14600, 0, 0, 0, 0, 0, 0, 1460, 4380, 4380, 1, 0, 0, 1460, 0, 0, 0, 0, 0],
+    [0, 1, 83234, 0, 0, 5110, 0, 22630, 1460, 5110, 5110, 1, 0, 17520, 0, 0, 0, 0, 0, 0, 1460, 5110, 5110, 1, 1, 17520, 0, 0, 0, 0, 0, 0],
     [1, 0, 12726, 1460, 12726, 1460, 1460, 0, 1460, 1000000000, 44886986301, 0, 0, 0, 0, 0, 0, 18446744073709551615, 0, 0, 1460, 2000000000, 44886986301, 0, 0, 0, 0, 0, 0, 18446744073709551615, 12726, 0],
     [1, 1, 38763, 0, 0, 7300, 0, 13140, 1460, 5000000000, 44886986301, 0, 0, 0, 0, 0, 0, 18446744073709551615, 12855, 0, 1460, 5000000000, 44886986301, 0, 1, 0, 0, 0, 0, 18446744073709551615, 12855, 0],
     [1, 1, 51372, 0, 0, 7300, 0, 13140, 1460, 5000000000, 44886986301, 0, 2, 0, 0, 0, 0, 18446744073709551615, 12855, 0, 1460, 6500000000, 3500000000, 2, 3, 13140, 5000000000, 5000000000, 0, 18446744073709551615, 12855, 0],
@@ -84,7 +84,7 @@ def holds (r : List Nat) : Bool :=
   r.length == 32 && r.all (· < 2 ^ 64) && admittedB (before r) && admittedB (after r)
 
 def Realized (c : Capture) : Prop :=
-  c.rows.length = 21 ∧ c.rows.all holds = true
+  c.rows.length = 20 ∧ c.rows.all holds = true
 
 theorem applies : Realized captured := ⟨rfl, by decide +kernel⟩
 
@@ -94,5 +94,11 @@ theorem admitted (r : List Nat) (h : r ∈ captured.rows) :
   have := List.all_eq_true.mp applies.2 r h
   simp only [holds, Bool.and_eq_true] at this
   exact ⟨(admittedB_iff _).mp this.1.2, (admittedB_iff _).mp this.2⟩
+
+/-- **An ACK of new data below the recovery point, in slow start after a timeout**, is one of the rows.
+So the premises of `Host.hole_asked` occur in a real run outside fast recovery. -/
+theorem hole_after_timeout : ∃ r ∈ captured.rows,
+    r[1]! = 0 ∧ 0 < r[3]! ∧ phaseOfCode r[11]! = .slowStart ∧ r[6]! < r[13]! :=
+  ⟨captured.rows[3]!, by decide, by decide⟩
 
 end TcpWitness

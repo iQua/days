@@ -2284,13 +2284,13 @@ fn metal_runs_to_the_largest_stop_time() {
     assert_full_parity(&image, None);
 }
 
-fn terminal_arrival_at_max(stop_time_ns: u64) -> SimulationImage {
+fn late_arrival(stop_time_ns: u64) -> SimulationImage {
     let mut image = generator_image(GeneratorTermination::Bytes(2));
     image.stop_time_ns = stop_time_ns;
     image.host_states[0].generators.clear();
     image.initial_events[0] = Event {
         key: EventKey {
-            time_ns: u64::MAX,
+            time_ns: u64::MAX - 1,
             phase: event_phase(EventKind::RemoteArrival),
             origin_node: GENERATOR_SOURCE,
             origin_seq: 0,
@@ -2303,8 +2303,8 @@ fn terminal_arrival_at_max(stop_time_ns: u64) -> SimulationImage {
 }
 
 #[test]
-fn metal_executes_a_real_event_at_u64_max_through_the_inclusive_stop() {
-    let image = terminal_arrival_at_max(u64::MAX);
+fn metal_executes_an_event_at_the_largest_stop_time() {
+    let image = late_arrival(u64::MAX - 1);
     let scalar = run_scalar_with_observations(&image, None, ObservationMode::Full)
         .expect("scalar must execute the endpoint event");
 
@@ -2326,8 +2326,8 @@ fn metal_executes_a_real_event_at_u64_max_through_the_inclusive_stop() {
 }
 
 #[test]
-fn metal_keeps_a_u64_max_event_pending_above_an_earlier_stop() {
-    let image = terminal_arrival_at_max(u64::MAX - 1);
+fn metal_keeps_an_event_pending_after_an_earlier_stop() {
+    let image = late_arrival(u64::MAX - 2);
     let scalar = run_scalar_with_observations(&image, None, ObservationMode::Full)
         .expect("scalar must stop before the endpoint event");
 

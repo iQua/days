@@ -84,6 +84,9 @@ impl DctcpWindow {
             reno.phase = TcpPhase::CongestionAvoidance;
             reno.duplicate_acks = 0;
             reno.ca_credit = 0;
+        } else if ece && reno.recovery_high_sequence == 0 && reno.phase != TcpPhase::FastRecovery {
+            // RFC 3168 section 6.1.2: an ACK with ECE does not grow the window.
+            reno.duplicate_acks = 0;
         } else {
             reno.on_new_ack(bytes, ack);
         }

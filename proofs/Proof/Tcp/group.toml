@@ -11,7 +11,7 @@ imports = [
 ]
 checks = [
   { test = "dctcp_witness", expect = ["PASS 18 DCTCP transitions"] },
-  { test = "tcp_witness", expect = ["PASS 21 TCP transitions", "PASS 2 TCP host launches and ACKs"] },
+  { test = "tcp_witness", expect = ["PASS 20 TCP transitions", "PASS 2 TCP host launches and ACKs"] },
   { test = "tcp_stream_witness", expect = ["PASS 6 TCP receivers, 54 TCP ledgers"] },
 ]
 
@@ -19,6 +19,7 @@ results = [
   "TcpProof.dctcp_threshold", "TcpProof.dctcp_immediate", "TcpProof.dctcp_initial_window",
   "TcpProof.dctcp_nxt", "TcpProof.dctcp_counted", "TcpProof.dctcp_fraction", "TcpProof.dctcp_progress_valid",
   "TcpProof.dctcp_estimate", "TcpProof.dctcp_observe", "TcpProof.dctcp_on_ack",
+  "TcpProof.dctcp_ece_window", "TcpProof.dctcp_on_ack_ece",
   "TcpProof.dctcp_refines", "TcpProof.dctcp_initial_valid", "TcpProof.dctcp_admission",
   "TcpProof.Host.arrival_profile",
   "TcpProof.Host.dctcp_data_action", "TcpProof.Host.observes_iff", "TcpProof.Host.dctcp_ack_unmarked", "TcpProof.Host.ActionResult.dctcp", "TcpProof.Host.dctcp_feedback", "TcpProof.Host.feedback_selected",
@@ -57,13 +58,13 @@ results = [
   "TcpProof.reno_refines",
   "TcpProof.cubic_refines",
   "TcpWitness.admittedB_iff",
-  "TcpWitness.applies",
+  "TcpWitness.applies", "TcpWitness.hole_after_timeout",
   "TcpWitness.admitted",
   "TcpProof.cubic_newAck_admitted",
   "TcpProof.cubic_dupAck_admitted",
   "TcpProof.cubic_timeout_admitted",
   "TcpProof.Control.valid_mono",
-  "TcpProof.Control.newAck_valid",
+  "TcpProof.Control.newAck_valid", "TcpProof.Control.newAck_recover",
   "TcpProof.Control.dupAck_valid",
   "TcpProof.Control.timeout_valid",
   "TcpProof.initial_valid",
@@ -144,7 +145,7 @@ results = [
   "TcpProof.Host.end_of_import",
   "TcpProof.Host.progress",
   "TcpProof.Host.duplicate",
-  "TcpProof.Host.acknowledge",
+  "TcpProof.Host.acknowledge", "TcpProof.Host.hole_asked", "TcpProof.Host.LossResult.again",
   "TcpProof.Host.feedback",
   "TcpProof.Host.effect",
   "TcpProof.Host.retires",

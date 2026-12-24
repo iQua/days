@@ -118,11 +118,12 @@ fn hot_structs_keep_base_598e66ab_sizes() {
 #[test]
 fn summary_runs_with_capture_off_keep_base_allocation_budgets() {
     // The allocation caps use the `598e66ab` baseline and account for test instrumentation.
+    // The bytes of `tcp_reno.toml` are measured: after its timeouts it sends more before the end.
     // In debug builds, `debug_assert_switch_queue_aux` also allocates temporary vectors
     // to verify FIFO PFC class order in `fifo_pfc.toml`.
     let caps = match (cfg!(debug_assertions), cfg!(feature = "test")) {
         (false, false) => [
-            ("configs/leanguard/tcp_reno.toml", 302_u64, 87_920_u64),
+            ("configs/leanguard/tcp_reno.toml", 302_u64, 105_536_u64),
             ("configs/leanguard/fifo_pfc.toml", 84, 29_936),
             (
                 "configs/benchmarks/evaluation/tcp_loss_k4.toml",
@@ -132,7 +133,7 @@ fn summary_runs_with_capture_off_keep_base_allocation_budgets() {
             ("configs/rail/rail_mini_roce.toml", 1_699, 429_576),
         ],
         (false, true) => [
-            ("configs/leanguard/tcp_reno.toml", 302_u64, 88_240_u64),
+            ("configs/leanguard/tcp_reno.toml", 302_u64, 105_856_u64),
             ("configs/leanguard/fifo_pfc.toml", 84, 30_192),
             (
                 "configs/benchmarks/evaluation/tcp_loss_k4.toml",
@@ -142,7 +143,7 @@ fn summary_runs_with_capture_off_keep_base_allocation_budgets() {
             ("configs/rail/rail_mini_roce.toml", 1_699, 430_088),
         ],
         (true, false) => [
-            ("configs/leanguard/tcp_reno.toml", 302_u64, 87_920_u64),
+            ("configs/leanguard/tcp_reno.toml", 302_u64, 105_536_u64),
             ("configs/leanguard/fifo_pfc.toml", 146, 34_704),
             (
                 "configs/benchmarks/evaluation/tcp_loss_k4.toml",
@@ -152,7 +153,7 @@ fn summary_runs_with_capture_off_keep_base_allocation_budgets() {
             ("configs/rail/rail_mini_roce.toml", 1_699, 429_576),
         ],
         (true, true) => [
-            ("configs/leanguard/tcp_reno.toml", 302_u64, 88_240_u64),
+            ("configs/leanguard/tcp_reno.toml", 302_u64, 105_856_u64),
             ("configs/leanguard/fifo_pfc.toml", 146, 34_960),
             (
                 "configs/benchmarks/evaluation/tcp_loss_k4.toml",
@@ -187,13 +188,13 @@ fn existing_leanguard_and_ecmp_fixtures_keep_base_summary_and_full_fingerprints(
         // The TCP fixtures exercise NewReno and RFC 9438 CUBIC.
         (
             "configs/leanguard/tcp_reno.toml",
-            (28_898, 0xb75a_96f7_2fb7_24a7),
-            (1_366_149, 0x5718_340e_689b_1d8e),
+            (22_087, 0xf614_407a_439e_0cb1),
+            (2_011_375, 0x1915_303d_b183_a966),
         ),
         (
             "configs/leanguard/tcp_cubic.toml",
-            (35_022, 0xf9f9_443e_ca5c_65f8),
-            (1_440_022, 0x7ba0_68f1_c0c0_14fd),
+            (28_436, 0x330b_65f7_6bab_8107),
+            (2_545_340, 0xcdd0_4d42_5614_de06),
         ),
         (
             "configs/leanguard/pfc_switch.toml",
@@ -250,8 +251,8 @@ fn existing_leanguard_and_ecmp_fixtures_keep_base_summary_and_full_fingerprints(
         // The cross-pod loss fixture exercises NewReno recovery.
         (
             "configs/benchmarks/evaluation/tcp_loss_k4.toml",
-            (97_382, 0xca26_0b0f_ff1e_24e4),
-            (1_929_053, 0xb0ec_38c4_d6a3_5d32),
+            (97_379, 0x84be_7da2_4562_af9b),
+            (1_927_524, 0x7c69_0bc4_504f_bc27),
         ),
         // Reverse rail links use the 60 B ACK size for `max_frame_bytes`.
         (

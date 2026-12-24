@@ -100,7 +100,7 @@ theorem retry_cancels {s t : Sender} {a : Action} {time : U64} {h : AckHeader}
     have no := this
     unfold onAck TcpHost.feedback at no r
     dsimp only at no r
-    split_ifs at no r <;> simp only [response, update, reaction, respond] at no r
+    split_ifs at no r <;> simp only [response, update, reaction, respond, again] at no r
     · contradiction
     · simpa [no] using r
     · simpa using r

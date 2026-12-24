@@ -135,13 +135,13 @@ theorem shape (c : Control) (n : ℕ) (h : Range c) :
 theorem preserved (c : Control) (now : ℕ) (i : Input) (ha : c.Admitted) :
     algorithm (reaction c now i).1 = algorithm c ∧ (reaction c now i).1.smss = c.smss := by
   have v (n : ℕ) : c.Valid c.smss (max c.recover n) :=
-    ⟨ha, rfl, fun _ => le_max_left _ _⟩
+    ⟨ha, rfl, le_max_left _ _⟩
   constructor
   · cases c <;> cases i <;> simp only [reaction, Control.newAck, Control.dupAck, Control.timeout, algorithm]
   · cases i with
     | progress b r f k ece => exact (Control.newAck_valid (v 0) b now r f k ece).2.1
     | duplicate f k => exact (Control.dupAck_valid (v k) f k (le_max_right _ _)).2.1
-    | expiry f k => exact (Control.timeout_valid (v 0) f k).2.1
+    | expiry f k => exact (Control.timeout_valid (v k) f k (le_max_right _ _)).2.1
 
 end Guard
 end TcpProof
