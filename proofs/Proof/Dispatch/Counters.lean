@@ -16,7 +16,7 @@ open Aeneas Aeneas.Std Result RustTime HostArm
 
 /-- **The validator found the status of the sender in agreement with what the sender does next.** It asks this of every
     sender that has started, so of each one that is done or waits at the card. -/
-def Agrees (g : image.FlowGeneratorState) (need : Result scalar.card.Need) (armed : Bool) : Prop :=
+def StatusFits (g : image.FlowGeneratorState) (need : Result scalar.card.Need) (armed : Bool) : Prop :=
   Idle g ∨ scalar.card.waits g = ok true →
     ∃ asked stop, need = ok asked ∧ validate.card.status g.next_emission armed asked stop = ok (.Ok ())
 
@@ -32,14 +32,14 @@ def Asked (selective : Option roce_selective.HostSelectiveRoceState) (g : image.
       (t.active_timer.isSome → g.next_emission.status = .Blocked → ∃ timer, validate.tcp.armed t = ok (.Ok timer)) ∧
       0 < t.mss_bytes.val ∧ (TcpProof.controlOf t.control).Valid t.mss_bytes.val t.next_sequence.val
   | .Roce r => (∀ back, scalar.selective.find_sender_mut selective g.flow = ok (none, back) →
-        validate.qp.state g r = ok (.Ok ()) ∧ Agrees g (roce.need r) r.pacer_armed) ∧
+        validate.qp.state g r = ok (.Ok ()) ∧ StatusFits g (roce.need r) r.pacer_armed) ∧
       ∀ s back, scalar.selective.find_sender_mut selective g.flow = ok (some s, back) →
         validate.selective.state g r s = ok (.Ok ()) ∧
           ∃ (F : Type) (at_deadline : core.ops.function.FnOnce F Unit U64) (count : U64) (f : F),
             validate.selective.timeout at_deadline r s count f = ok (.Ok ())
   | .Hpcc q => (∃ hops history, validate.hpcc.validate_generator_state g q hops history = ok none) ∧
-      Agrees g (scalar.hpcc.need q) q.pacer_armed
-  | .Swift q => validate.swift.validate_sender_state g q = ok (.Ok ()) ∧ Agrees g (swift.need q) q.pacer_armed
+      StatusFits g (scalar.hpcc.need q) q.pacer_armed
+  | .Swift q => validate.swift.validate_sender_state g q = ok (.Ok ()) ∧ StatusFits g (swift.need q) q.pacer_armed
   | .Rate r => ∃ left, validate.source.rate_remaining g r = ok (.Ok left)
   | .Dcqcn d => ∃ left, validate.source.rate_remaining g d.rate = ok (.Ok left)
   | .Constant _ => True
@@ -359,7 +359,7 @@ theorem swift_counts {g : image.FlowGeneratorState} {q : image.SwiftGenerator}
       exact ⟨⟨within, fun idle => ((swift_done run).mp idle ▸ le_rfl)⟩, edges⟩
 
 /-- **A sender that waits at the card in the first state has a frame to send.** -/
-theorem Agrees.sends {g : image.FlowGeneratorState} {ask : Result scalar.card.Need} {armed : Bool} (A : Agrees g ask armed)
+theorem StatusFits.sends {g : image.FlowGeneratorState} {ask : Result scalar.card.Need} {armed : Bool} (A : StatusFits g ask armed)
     (waits : scalar.card.waits g = ok true) (own : armed = false) : ask = ok .Send := by
   obtain ⟨need, stop, asks, run⟩ := A (.inr waits)
   have status := (waits_free waits).1
@@ -409,7 +409,7 @@ theorem hpcc_sent {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator}
 theorem hpcc_counts {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {hops : Usize}
     {history : Slice hpcc.HpccHistoryEntry}
     (run : validate.hpcc.validate_generator_state g q hops history = ok none)
-    (starts : Agrees g (scalar.hpcc.need q) q.pacer_armed) :
+    (starts : StatusFits g (scalar.hpcc.need q) q.pacer_armed) :
     Counts (Idle g) g.bytes_emitted.val q.snd_una.val q.pacer.total_bytes.val ∧
       Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.snd_una.val ∧
       Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.next_psn.val ∧ q.snd_una.val ≤ q.next_psn.val := by

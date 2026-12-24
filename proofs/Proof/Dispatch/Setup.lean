@@ -233,7 +233,7 @@ theorem Passed.whole (paced : Paced l.im) (flowing : Flowing l.im)
     rw [start.rows] at mem
     exact ported r mem
   exact ⟨init, calls, memory, rep, by
-    change DispatchProof.Agrees l.setting.image (Model.arena (store (valuesAt l.SPRAY l.fits l.im l.x l.log).sent) l.x) _
+    change Agrees l.setting.image (Model.arena (store (valuesAt l.SPRAY l.fits l.im l.x l.log).sent) l.x) _
     rw [arena]; exact agree,
     (valid_decoded static.1 l.x _ valid).initial arena (h.toProjects.origins owned), valid⟩
 
