@@ -15,6 +15,7 @@ results = [
   "RoundProof.shipped_run",
   "RoundProof.Shipped.steps",
   "RoundProof.Shipped.alone",
+  "RoundProof.Shipped.plain",
   "RoundCase.settled",
   "RoundCase.whole",
 ]

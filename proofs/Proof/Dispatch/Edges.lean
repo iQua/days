@@ -904,7 +904,7 @@ def Noticed (net : image.SimulationImage) (flow : event.FlowId) : Prop :=
   ∃ h ∈ net.host_states.val, ∃ (k : Nat) (g : image.FlowGeneratorState) (r : image.CollectiveStage) (w : image.CollectiveStageIdentity),
     h.generators.val[k]? = some g ∧ h.stages.val[k]? = some (some r) ∧ r.role = .Collective w ∧ g.flow = flow
 
-/-- The flow has a Swift sender, or a packet of the image that is one of Swift. The validator refuses such a packet without a Swift sender (`Accept.Swiftly`). -/
+/-- The flow has a Swift sender, or a packet of the image that is one of Swift. The validator refuses such a packet without a Swift sender. -/
 def Swifted (net : image.SimulationImage) (flow : event.FlowId) : Prop :=
   (∃ s ∈ net.host_states.val, ∃ g ∈ s.generators.val, g.flow = flow ∧ ∃ q, g.kind = .Swift q) ∨
     ∃ q ∈ net.initial_packets.val, q.flow = flow ∧ SwitchArm.dated q.kind = true

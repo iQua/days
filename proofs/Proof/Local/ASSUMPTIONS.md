@@ -128,10 +128,10 @@ an arrival, where the engines use different dispatchers. No call with a pause, a
   - `idle`: a host whose worker has a store without Swift has no sender and no receiver of Swift. The worker is built this way
     (`host_has_swift`), and no call adds one.
   - `plain`, for a start: a packet that leaves a host without Swift is not one of Swift. If it were, only the serial engine would write the departure time into it. A
-    host sends such a packet only as a sender or receiver of Swift. This is a fact about the serial state alone, and the serial proofs do not have it yet.
+    host sends such a packet only as a sender or receiver of Swift. This is a fact about the serial state alone, and `Shipped.plain` ([Leaving.lean](../Round/Leaving.lean)) proves it for a run.
   - `known'`, for a timeout: the same as `Tokened`, for the token of a sender of Swift.
   - `alone`, for a start at another host: only the worker of that host has the packet that leaves, because the serial call changes its header. It waited there when the call
-    began, so this is the same fact as `absent`.
+    began, so this is the same fact as `absent`. The serial half, that nobody transmits it, is `Shipped.alone` in the same file.
 - **No HPCC.** All theorems are for `HPCC = false` where a handler has this parameter.
 
 ## What `Part` takes from the image
