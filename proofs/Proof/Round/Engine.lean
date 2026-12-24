@@ -2,6 +2,7 @@ import Proof.Round.Threads.Serial
 import Proof.Round.Setup.Workers
 import Proof.Round.Setup.Dealing
 import Proof.Round.Placing
+import Proof.Round.Loop
 
 /-! # The threads of the multicore engine on an accepted image
 
@@ -109,12 +110,8 @@ theorem dealt_placed (pushes : Pushes c) {pending : List Event} (valid : Canonic
 section
 variable [Ord M] {HPCC SPRAY SWIFT : Bool} {d : Driver A Start.State Y} {sides : Sides} {x : Start.State} {log : List (Visit HeapT M Start.State)} {mode : scalar.ObservationMode} {last' : Notes}
 
-/-- **The threads of the multicore engine end in the state of the serial engine**, for an image that the validator accepted.
-
-    The serial engine starts with the state `x` that `new` returns, and it makes the calls `log` until its queue is `last` and its state `final`. The loader of the multicore engine returns the LPs `lps`.
-    `deal` gives them to `n` workers, and `locate` makes the placement. Each worker runs a thread with its list, the coordinator runs another, and each of them returns `Ok`. Then the LPs of all workers together have the last state of the serial
-    engine, and the coordinator has these LPs, one for each node of the image. -/
-theorem accepted_threads (a : Accepted HPCC SPRAY SWIFT im last')
+/-- `accepted_threads`, with the list of the calls of the serial engine. -/
+theorem threads_of_calls (a : Accepted HPCC SPRAY SWIFT im last')
     -- the serial engine
     (new : scalar.TransitionState.new im mode = ok (.Ok x)) {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
     (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) (tables : Tables' last' t)
@@ -172,6 +169,46 @@ theorem accepted_threads (a : Accepted HPCC SPRAY SWIFT im last')
   rw [← order]
   refine (dealt.all.map _).trans (.of_eq ?_)
   rw [List.map_flatMap]
+
+/-- **The threads of the multicore engine end in the state of the serial engine**, for an image that the validator accepted.
+
+    The serial engine starts with the state `x` that `new` returns and the queue `q` that `load` returns, and `drive` returns with the queue `last` and the state `final`. The loader of the multicore engine
+    returns the LPs `lps`. `deal` gives them to `n` workers, and `locate` makes the placement. Each worker runs a thread with its list, the coordinator runs another, and each of them returns `Ok`. Then the LPs of
+    all workers together have the last state of the serial engine, and the coordinator has these LPs, one for each node of the image. `log` is the list of the calls of `drive`. -/
+theorem accepted_threads (a : Accepted HPCC SPRAY SWIFT im last')
+    -- the serial engine
+    {hot : Bool} {copy : core.marker.Copy A} {callback : core.ops.function.FnMut Y (ObservationArgs Start.State) Unit} {horizon : Option U64} {q last : Queue HeapT M} {y₀ : Y} {final : Start.State}
+    (new : scalar.TransitionState.new im mode = ok (.Ok x))
+    (load : fel.ScalarFutureEvents.load c.store.heap c.store.map copy c.alloc im.initial_events.deref c.env = ok (.Ok q))
+    (loop : scalar.drive hot c.store.heap c.store.map c.search.ops (scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT) c.storage callback copy c.alloc q im.nodes.deref
+      im.stop_time_ns horizon x y₀ c.env = ok (.Ok (), last, final))
+    (memory : LiveStorage c (scalarDriver HPCC SPRAY SWIFT hot copy callback im horizon) q x y₀ last final)
+    -- the tables of links and channels that the validator made; they do not depend on the log, so `[]` stands for any log (`same_tables`)
+    {t : Tables (scalarDriver HPCC SPRAY SWIFT hot copy callback im horizon) (Start.first HPCC SPRAY c (scalarDriver HPCC SPRAY SWIFT hot copy callback im horizon) sides im x []).setting.image}
+    (tables : Tables' last' t) (tabled : Wiring.Tabled _ _ im t)
+    -- the loader
+    {B : Type} {OP : core.ops.function.Fn B Usize Bool} {owned : B} (every : ∀ k, OP.call owned k = ok true) {lps : alloc.vec.Vec (cpu.CpuLp HeapT M)} {count : U64}
+    (run : cpu.start.build_owned_lps c.store.heap c.store.map OP im mode owned = ok (.Ok (lps, count)))
+    -- the threads
+    {n : Usize} {loads : Option (Slice U128)} {lists : alloc.vec.Vec (alloc.vec.Vec (cpu.CpuLp HeapT M))} (deals : cpu.start.deal (dealing c) lps loads n = ok lists)
+    {many : Usize} {foreign : Bool} (locates : cpu.start.locate (dealing c) (alloc.vec.Vec.deref lists) many foreign = ok (.Ok p))
+    {parts : Fin n.val → alloc.vec.Vec (cpu.CpuLp HeapT M)} (starts : ∀ w, lists.val[w.val]? = some (parts w))
+    (full : ∀ t ∈ horizon.map (·.val), im.stop_time_ns.val < t) {delay : Option U64} {stop : U128}
+    (least : delay.map (·.val) = (im.channels.val.map (·.min_delay_ns.val)).min?) (ends : stop.val = im.stop_time_ns.val + 1) (fits : stop.val ≤ U64.max)
+    {L : cpu.rounds.WorkerLinks T} {out : T → List (Usize × cpu.rounds.Batch)} {said : T → List cpu.rounds.RoundReply} {heard : T → List cpu.rounds.Inbound}
+    {C : cpu.rounds.CoordinatorLinks U (cpu.CpuLp HeapT M)} {told : U → List (Usize × cpu.rounds.Command)} {took : U → List (cpu.rounds.Reply (cpu.CpuLp HeapT M))}
+    {h : Fin n.val → Worker.History HeapT M} {k : Coordinator.History HeapT M} {workers : Fin n.val → cpu.rounds.Worker HeapT M} {coordinator : cpu.rounds.Coordinator (cpu.CpuLp HeapT M)}
+    (pushes : Pushes c) (hears : Hears L out said heard) (leads : Leads C told took)
+    (runs : ∀ w, Worker.Thread c p HPCC SPRAY L out said heard n (number w) (parts w) (h w) (workers w))
+    (leading : Coordinator.Thread C told took n delay stop k coordinator) (delivered : Delivered n h k) :
+    ∃ log, let c' := c.marked (marksOf SPRAY im x log)
+      let r := (Start.first HPCC SPRAY c' (scalarDriver HPCC SPRAY SWIFT hot copy callback im horizon) sides im x log).setting
+      DispatchProof.Calls c' (scalarDriver HPCC SPRAY SWIFT hot copy callback im horizon) q x y₀ (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final ∧
+      ∃ y : Node → Start.State, (∀ lp ∈ lps.val, y lp.node = lp.transitions) ∧
+        ∃ after z, Point r last final final after [] ∧ Whole c'.marks (Left r) (pinOf lps.val) (x, y) final after.pending [] z ∧ (∀ w, Holds c' p (workers w) z (pinOf lps.val)) ∧
+          coordinator.lps.val.Perm ((List.finRange n.val).flatMap fun w => (workers w).lps.val) ∧ (coordinator.lps.val.map (·.node)).Perm im.nodes.val := by
+  obtain ⟨log, t', o, tables', ⟨startup⟩, calls, memory'⟩ := looped (sides := sides) a (new_starts new) load loop memory tables tabled
+  exact ⟨log, calls, threads_of_calls a new o tables' rfl startup calls memory' every run deals locates starts full least ends fits pushes hears leads runs leading delivered⟩
 
 end
 
