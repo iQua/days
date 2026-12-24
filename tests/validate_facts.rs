@@ -245,6 +245,51 @@ fn an_hpcc_sender_with_a_closed_window_is_blocked() {
     );
 }
 
+/// Nothing would start such a pair again.
+#[test]
+fn an_hpcc_pair_with_data_left_waits_for_its_link_or_has_a_tick() {
+    let armed = |image: &SimulationImage| {
+        (image.host_states.iter().enumerate()).find_map(|(slot, host)| {
+            let index = (host.generators.iter()).position(|sender| {
+                matches!(&sender.kind, FlowGeneratorKind::Hpcc(pair)
+                    if pair.pacer_armed && pair.next_psn < pair.pacer.total_bytes)
+            })?;
+            Some((slot, index))
+        })
+    };
+    let mut image = hpcc_checkpoint(|image| armed(image).is_some());
+    let (slot, index) = armed(&image).expect("a pair has a tick");
+    let sender = &mut image.host_states[slot].generators[index];
+    let FlowGeneratorKind::Hpcc(pair) = &mut sender.kind else {
+        unreachable!()
+    };
+    pair.pacer_armed = false;
+    let token = pair.pacing_timer_payload;
+    sender.next_emission.status = GeneratorStatus::Blocked;
+    (image.initial_events)
+        .retain(|event| event.kind != EventKind::PacingTimer || event.payload != token);
+    let error = error(&image);
+    assert!(
+        error.ends_with("HPCC parked pacer has packets left to send"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_link_without_pauses_and_credits_has_no_parked_pair() {
+    let mut image = hpcc_checkpoint(|_| true);
+    let host = (image.host_states.iter_mut())
+        .find(|host| (host.pfc.as_ref()).is_some_and(|link| !link.is_pfc()))
+        .expect("a host has HPCC and no PFC");
+    let link = host.pfc.as_deref_mut().expect("the host has a link");
+    link.pause_parked[0].insert(0);
+    let error = error(&image);
+    assert!(
+        error.contains("has parked queue pairs") && error.contains("without PFC and credits"),
+        "{error}"
+    );
+}
+
 #[test]
 fn an_hpcc_receiver_is_in_a_state_of_its_specification() {
     let waits = |image: &SimulationImage| {

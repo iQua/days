@@ -246,6 +246,32 @@ theorem terminal_refines (S : StoreOps ops view inv room) (t : T) (it : inv t)
       · simp [gm, hv, z0]
       · rw [put']; simp only [entryOf]
 
+/-- `hand_over`: the descriptor of the packet, which is released if no transmission of it
+remains and it is not pinned; or the unknown-packet error. -/
+theorem hand_over_refines (S : StoreOps ops view inv room) (t : T) (it : inv t)
+    (payload : event.PayloadId) (node : event.NodeId) (pinned : Bool) :
+    Refines view inv node payload t id (StoreSpec.handOver (specOf view t) payload.val pinned)
+      (scalar.residency.hand_over ops t payload pinned) := by
+  obtain ⟨back, gm, none_back, some_back⟩ := S.get_mut t payload it
+  unfold scalar.residency.hand_over StoreSpec.handOver
+  cases hv : view t payload.val with
+  | none =>
+    simp only [specOf, hv, Option.map_none, Refines]
+    exact ⟨t, by simp [gm, hv, none_back hv, errorOf], it, rfl⟩
+  | some r =>
+    simp only [specOf, hv, Option.map_some, entryOf, Refines]
+    obtain ⟨i, same⟩ := write_same S t it payload r hv some_back
+    by_cases h0 : r.transmitters.val = 0
+    · have z0 : r.transmitters = 0#u64 := UScalar.eq_of_val_eq (by simpa using h0)
+      cases pinned with
+      | true => exact ⟨_, by simp [gm, hv, z0], i, by simpa [h0] using same⟩
+      | false =>
+        obtain ⟨t', rm, i', v'⟩ := S.remove (back (some r)) payload i
+        refine ⟨t', by simp [gm, hv, z0, rm], i', ?_⟩
+        rw [spec_erase _ payload.val t' v', same]; simp [h0]
+    · have z0 : r.transmitters ≠ 0#u64 := fun e => h0 (by simp [e])
+      exact ⟨_, by simp [gm, hv, z0], i, by simpa [h0] using same⟩
+
 /-- `enter`: a new resident packet, or the duplicate-payload error. A new payload needs the
 store's room. -/
 theorem enter_refines (S : StoreOps ops view inv room) (t : T) (it : inv t)

@@ -3,7 +3,8 @@
 //! weights, nonzero denominators, class bounds and descriptor references.
 
 use crate::scalar::wfq::{Arithmetic, Tags};
-use crate::{FlowId, PacketDescriptor, PayloadId, WfqSchedulerState};
+use crate::{ExactRational as Q, FlowId, PacketDescriptor, PayloadId, WfqSchedulerState};
+use num_bigint::BigUint;
 
 pub(super) enum BypassRefusal {
     Uncontrolled(usize),
@@ -159,6 +160,31 @@ pub(super) fn count(
         i += 1;
     }
     Ok(())
+}
+
+/// Whether the fraction has a value: `Ratio::new_raw` also makes one with a zero denominator.
+pub(super) fn defined(fraction: &Q) -> bool {
+    *fraction.denom() != BigUint::from(0_u64)
+}
+
+/// Whether each packet of the block has a finish tag.
+pub(super) fn tagged<F>(state: &WfqSchedulerState<impl Tags<F>, F>, block: &[PayloadId]) -> bool {
+    let mut i = 0;
+    while i < block.len() {
+        if state.packet_finish_times.read(block[i]).is_none() {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The time of the first pending event, if the clock of the port is ahead of it.
+pub(super) fn overtaken<T, F>(state: &WfqSchedulerState<T, F>, first: Option<u64>) -> Option<u64> {
+    match first {
+        Some(first) if state.last_updated_ns > first => Some(first),
+        _ => None,
+    }
 }
 
 /// The packets wait in the order of their finish tags: `finish` is not below the tag before it.

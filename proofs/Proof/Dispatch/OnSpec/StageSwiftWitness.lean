@@ -67,7 +67,8 @@ theorem vetted : OnSpec.Vetted compiled := by
       · rintro _ ⟨⟩; look []
       · check []
 
-theorem recovery : OnSpec.Recovery compiled := by apply OnSpec.Recovery.bare; look []
+theorem received : OnSpec.Attended compiled := by unfold OnSpec.Attended; look []
+parking_premise
 theorem rates : OnSpec.RatesAll compiled := rates_of (by look [])
 
 theorem constants : OnSpec.ConstantsAll compiled := by
@@ -107,7 +108,7 @@ theorem sequenced : Sequenced compiled := by
            · compute [segmentsOf, TcpProof.Bank.Model.iterator])
   · look []
 theorem bound : Bound compiled := by
-  refine ⟨⟨?echoes, ?heard, ?pairs, ?rated, ?waits, ?windows⟩, ?segments, ?paused⟩
+  refine ⟨⟨?echoes, ?heard, ?pairs, ?rated, ?windows⟩, ?segments, ?paused, ?waits⟩
   case segments =>
     look [kindOf]
   case echoes =>
@@ -151,14 +152,7 @@ theorem bound : Bound compiled := by
              intro i h
              have cases8 : i.val = 0 ∨ i.val = 1 ∨ i.val = 2 ∨ i.val = 3 ∨ i.val = 4 ∨ i.val = 5 ∨ i.val = 6 ∨ i.val = 7 := by omega
              rcases cases8 with e | e | e | e | e | e | e | e <;> simp [PfcControl.Threshold.Valid, PfcControl.Threshold.monitor, Small.eight, e])
-  case waits =>
-    each []
-    all_goals
-      intro l has
-      first
-        | (simp at has; done)
-        | (cases has
-           exact quiet_link (by look [Small.eight]) (by look [Small.eight]) (by look []) (by look []))
+  case waits => exact parking.sound asked
   case windows =>
     look []
 

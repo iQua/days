@@ -36,6 +36,14 @@ theorem shipped_terminal (t : packet_store.PacketStore scalar.ResidentPacket)
       (scalar.residency.terminal shippedStore t payload) :=
   terminal_refines packet_store_ops t it payload node partitioned
 
+theorem shipped_hand_over (t : packet_store.PacketStore scalar.ResidentPacket)
+    (it : StoreInv payloadOf t) (node : event.NodeId) (payload : event.PayloadId)
+    (pinned : Bool) :
+    Refines storeView (StoreInv payloadOf) node payload t id
+      (StoreSpec.handOver (specOf storeView t) payload.val pinned)
+      (scalar.residency.hand_over shippedStore t payload pinned) :=
+  hand_over_refines packet_store_ops t it payload node pinned
+
 theorem shipped_enter (t : packet_store.PacketStore scalar.ResidentPacket)
     (it : StoreInv payloadOf t) (packet : image.PacketDescriptor) (time : Option U64)
     (node : event.NodeId) (fits : storeView t packet.id.val = none → storeRoom t) :

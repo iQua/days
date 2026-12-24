@@ -40,6 +40,8 @@ results = [
   "DispatchProof.Accept.Accepted.apart",
   "DispatchProof.Accept.Accepted.sequenced",
   "DispatchProof.Accept.Accepted.bounds",
+  "DispatchProof.Accept.Parking.sound",
+  "DispatchProof.Accept.Parking.recovers",
   "DispatchProof.Accept.flags_of",
   "DispatchProof.Accept.plan_fits_iff",
   "DispatchProof.Accept.accepted_run",

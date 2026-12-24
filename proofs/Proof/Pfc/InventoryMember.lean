@@ -48,7 +48,7 @@ theorem grid_input {g : FlowGeneratorState} {r : RoceGenerator} {q : Parked}
 
 abbrev PriorityRead (P : Type) := core.ops.function.Fn P RustTime.event.FlowId (Option U8)
 abbrev PauseRead (B : Type) := core.ops.function.Fn B Usize Bool
-abbrev Visit (V : Type) := core.ops.function.FnMut V (Usize × Usize) Unit
+abbrev Visit (V : Type) := RustTime.validate.parked.Visit V
 
 /-- Reads use the flow table and the controller set at the data class.
 The visitor exposes one insertion by class and generator position.
@@ -60,7 +60,7 @@ structure InventoryView {P B V : Type} (read : PriorityRead P) (gate : PauseRead
   bound : ∀ id c, classes id = some c → c.val < 8
   paused : ∀ c : Usize, c.val < 8 → gate.call b c = ok (!Pfc.eligible mask c.val)
   insert : ∀ (v : V) (c i : Usize), c.val < 8 →
-    visit.call_mut v (c, i) = ok ((), put v (c.val, i.val))
+    visit.visit v c i = ok (put v (c.val, i.val))
 
 /-- A position used by the host's class index names a concrete queue
 pair with an admitted priority. -/

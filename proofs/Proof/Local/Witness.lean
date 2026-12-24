@@ -29,7 +29,7 @@ theorem part₀ : Part n₀ G L₀ where
   mine := rfl
   net := rfl
   mode := rfl
-  sprays := trivial
+  sprays := bare
   selective := rfl
   segments := rfl
   sorted := .nil
@@ -55,7 +55,7 @@ theorem part₂ : Part n₂ G L₂ where
   mine := rfl
   net := rfl
   mode := rfl
-  sprays := trivial
+  sprays := bare
   selective := rfl
   segments := rfl
   sorted := .nil
@@ -77,7 +77,7 @@ theorem part₃ : Part n₃ G L₃ where
   mine := rfl
   net := rfl
   mode := rfl
-  sprays := trivial
+  sprays := bare
   selective := rfl
   segments := rfl
   sorted := .nil
@@ -121,8 +121,8 @@ theorem switch_case : ∃ g' l' c, arrival G n₃ arrives (vec []) = ok (.Ok (),
     Part n₃ g' l' ∧ Part n₂ g' L₂ := by
   obtain ⟨g', c, serial⟩ := arrival_serial
   obtain ⟨l', c', local'⟩ := arrival_local
-  obtain ⟨rfl, T⟩ := switch_remote_arrival_same part₃ rfl rfl fresh serial local'
-  exact ⟨g', l', c, serial, local', T.part, switch_remote_arrival_elsewhere part₂ part₃ rfl ⟨by decide, fun _ => by simp [home, n₂, n₃]⟩ rfl fresh share₃ away serial local'⟩
+  obtain ⟨rfl, T⟩ := switch_remote_arrival_same part₃ rfl rfl fresh (needless rfl) (unpicked rfl) serial local'
+  exact ⟨g', l', c, serial, local', T.part, switch_remote_arrival_elsewhere part₂ part₃ rfl ⟨by decide, fun _ => by simp [home, n₂, n₃]⟩ rfl fresh (needless rfl) (unpicked rfl) share₃ away serial local'⟩
 
 /-- The completion of packet 7 at switch 2, in the same words. Switch 3 has received the packet already. -/
 theorem departure_case : ∃ g' l' c, departure G n₂ leaves (vec []) = ok (.Ok (), g', c) ∧ departure L₂ n₂ leaves (vec []) = ok (.Ok (), l', c) ∧

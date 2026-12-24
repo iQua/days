@@ -6,9 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
 use crate::SimulationImage;
-use crate::cpu::partitioned::{
-    CpuPartitionTask, RunnerEnd, run_cpu_partition, validate_partition_config,
-};
+use crate::cpu::partitioned::{CpuPartitionTask, RunnerEnd, run_cpu_partition};
 use crate::cpu::{CpuConfig, CpuRunTotals, run_cpu_with_observations};
 #[cfg(feature = "cuda")]
 use crate::cuda::partitioned::{DeviceEnd, DeviceRetry, DeviceTask, run_device_partitions};
@@ -21,7 +19,7 @@ use crate::scalar::{ExecutionError, ObservationMode, RunResult};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[allow(clippy::large_enum_variant)] // A configuration, held once per partition.
 pub enum PartitionKind {
-    /// A CPU worker pool restricted to the partition's LPs: the static (unclassified) CPU pool.
+    /// A CPU worker pool restricted to the partition's LPs: the CPU pool of `run_cpu`.
     Cpu { config: CpuConfig },
     /// A plan on CUDA device `config.device_index` holding the partition's LPs. All partitions
     /// on one device share a runner. Device configurations may differ only in device index.
@@ -491,7 +489,7 @@ fn run_with_exchange(
     let mut device_retry: Option<DeviceRetry> = None;
     for kind in &config.kinds {
         match kind {
-            PartitionKind::Cpu { config: cpu } => validate_partition_config(*cpu)?,
+            PartitionKind::Cpu { config: cpu } => crate::cpu::validate_config(*cpu)?,
             #[cfg(feature = "cuda")]
             PartitionKind::Cuda { config: cuda } => match &mut device_retry {
                 Some(retry) => retry.admit(*cuda)?,

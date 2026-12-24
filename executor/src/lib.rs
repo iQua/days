@@ -106,9 +106,9 @@ pub use certificate_capture::{
     run_scalar_with_certificate_capture, run_scalar_with_witnesses, taildrop_transitions_csv,
 };
 pub use cpu::{
-    ChunkGranularity, CpuConfig, CpuFaultInjection, CpuFaultKind, CpuRoundMetrics, CpuRoundRecords,
-    CpuRun, CpuRunTotals, LpExecutionTiming, LpWorkEstimate, StaticPartitionPolicy, WorkClass,
-    WorkPartition, WorkerRoundTiming, run_cpu, run_cpu_with_observations,
+    CpuConfig, CpuFaultInjection, CpuFaultKind, CpuRoundMetrics, CpuRoundRecords, CpuRun,
+    CpuRunTotals, LpExecutionTiming, StaticPartitionPolicy, WorkerRoundTiming, run_cpu,
+    run_cpu_with_observations,
 };
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]
