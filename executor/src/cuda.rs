@@ -244,6 +244,47 @@ fn plan_memory_limit(
     configured.map_or(device, |configured| configured.min(device))
 }
 
+/// The host and switch states of `image` for a readback that decodes the owned LPs only. Every
+/// host keeps its state slot, but a host the plan does not own has empty tables: they hold one
+/// entry per flow, so each card of a run would otherwise clone the whole workload.
+fn clone_owned_states(
+    image: &SimulationImage,
+    owned: &impl Fn(usize) -> bool,
+) -> (Vec<crate::HostState>, Vec<crate::SwitchState>) {
+    let mut owned_hosts = vec![false; image.host_states.len()];
+    for node in image.nodes.iter().filter(|n| n.kind == NodeKind::Host) {
+        owned_hosts[node.state_slot as usize] = owned(node.id.0 as usize);
+    }
+    let hosts = image
+        .host_states
+        .iter()
+        .zip(owned_hosts)
+        .map(|(state, owned)| match owned {
+            true => state.clone(),
+            false => crate::HostState {
+                egress_link: state.egress_link,
+                queue: Default::default(),
+                in_service: None,
+                tx_ready_pending: false,
+                generators: Vec::new(),
+                stages: Vec::new(),
+                tcp_receivers: Default::default(),
+                dcqcn_receivers: None,
+                roce_receivers: None,
+                roce_selective: None,
+                swift_receivers: None,
+                pfc: None,
+                next_origin_seq: 0,
+                next_payload_seq: 0,
+                sourced_packets: 0,
+                departed_packets: 0,
+                received_packets: 0,
+            },
+        })
+        .collect();
+    (hosts, image.switch_states.clone())
+}
+
 /// Estimates the host memory that shares the managed device's budget. Count the image plus
 /// the larger of the host planes needed for upload and any copy of the host and switch states
 /// needed for readback. Readback clones borrowed states and moves owned states. Table lengths
@@ -6264,9 +6305,12 @@ impl CudaBuffers {
         // Every word the decode reads is on the host: the device plan is released before it.
         drop(planes);
 
-        // Reuse the consumed image's host and switch states or clone them for a borrowed
-        // image. Each decoder must read the input state before overwriting it.
-        let (mut host_states, mut switch_states) = run_image.take_states();
+        // Reuse the consumed image's host and switch states or clone the owned ones of a
+        // borrowed image. Each decoder must read the input state before overwriting it.
+        let (mut host_states, mut switch_states) = match run_image {
+            RunImage::Borrowed(image) => clone_owned_states(image, &owned),
+            RunImage::Validated(_) => run_image.take_states(),
+        };
         let image = run_image.image();
         // Decode stages before restoring pacer anchors and rebuilding the parked sets.
         // A stage released during this run can move its pair's pacing anchor.
