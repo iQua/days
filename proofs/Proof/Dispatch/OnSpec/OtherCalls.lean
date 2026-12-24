@@ -48,7 +48,7 @@ theorem tcp_prepared {source : scalar.tcp.Source} {next next' sourced sourced' :
       | exact ⟨_, tcp_stored ‹_›⟩
   exact all _ run _ rfl
 
-theorem tcp_first {node : event.NodeId} {now : U64} {header} {sourced sourced' : U64}
+theorem first_tcp {node : event.NodeId} {now : U64} {header} {sourced sourced' : U64}
     (run : scalar.tcp.initial node now d header g sourced = ok (.Ok (), g', sourced')) : ∃ t, g'.kind = .Tcp t := by
   have all : Sizes.Holds (scalar.tcp.initial node now d header g sourced) fun res => ∀ t, res.1 = .Ok t → ∃ t, res.2.1.kind = .Tcp t := by
     unfold scalar.tcp.initial

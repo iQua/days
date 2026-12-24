@@ -22,7 +22,7 @@ variable {net : image.SimulationImage} {content : Sent} {carried : Carried} {slo
   {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} {k k' k'' : HostArm.Kept}
 
 /-- What a step of the host `node` does to its timers and to its counter of packets. -/
-abbrev Counts (net : image.SimulationImage) (node : event.NodeId) (k k' : HostArm.Kept) : Prop :=
+abbrev HostCounts (net : image.SimulationImage) (node : event.NodeId) (k k' : HostArm.Kept) : Prop :=
   Advances node.val net.nodes.val.length k.state.generators.val k.state.stages.val k.state.next_payload_seq
     k'.state.generators.val k'.state.stages.val k'.state.next_payload_seq
 
@@ -31,7 +31,7 @@ structure HostSteps (net : image.SimulationImage) (node : event.NodeId) (k k' : 
   stands : HostStands net k'
   /-- A stage that had started before the step has started after it. -/
   fewer : ∀ i, Dormant k'.state.stages.val i → Dormant k.state.stages.val i
-  counts : Counts net node k k'
+  counts : HostCounts net node k k'
 
 /-- **What the plan of a call leaves.** It sends no packet to the host itself. -/
 structure PlanSteps (net : image.SimulationImage) (node : event.NodeId) (k : HostArm.Kept) (plan : Plan HostArm.Kept) : Prop extends
@@ -402,7 +402,7 @@ theorem injects_steps {brings : Raw → Seen} {marks : Mark} {seq : Nat} (now : 
       exact made new.2.1
   | tcp _ _ at' first _ _ prepares _ stored =>
     refine ⟨.others old ?_ rfl rfl ((Nat.le_add_right _ _).trans (TcpMade.prepared prepares).1.used.ge), .none' (emits_away issues_away)⟩
-    have two := (Path.set (R := Sourced net.stop_time_ns) at' (.tcp (tcp_first first).choose_spec)).trans
+    have two := (Path.set (R := Sourced net.stop_time_ns) at' (.tcp (first_tcp first).choose_spec)).trans
       (Path.set (List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1) (.tcp (tcp_prepared prepares).choose_spec))
     rw [List.set_set] at two
     exact stored ▸ two

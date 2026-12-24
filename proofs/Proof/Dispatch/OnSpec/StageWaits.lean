@@ -328,6 +328,50 @@ theorem walks (r : Setting HeapT M A Y) : Walks r (bodies r) where
   keeps := host_steps
   adds := Adds.step
 
+/-- The content of an arriving packet is of the packet with this id. -/
+theorem content_stored {x : Rust} {s : MachineState Rows} (during : r.During x s) {a : Raw} {mark : Bool} (pending : wire a mark ∈ s.pending)
+    (arrives : Arrives (wire a mark)) : ∃ c e, r.values.content a.payload.val a.target.val = some c ∧ packets x a.payload.val = some e ∧
+      e.descriptor = c.2 := by
+  obtain ⟨c, now, there, _⟩ := during.comes _ pending arrives
+  obtain ⟨e, stored, is⟩ := Option.bind_eq_some_iff.mp (show (packets x a.payload.val).bind _ = some c from now)
+  split at is
+  · cases is
+  · cases is; exact ⟨_, e, there, stored, rfl⟩
+
+/-- No packet arrives for a pair whose stage has not started. -/
+theorem Resting.came {s s1 : MachineState Rows} (old : Resting r s) (listed : Listed r.image r.values.identity) {x : Rust}
+    (sync : Synced r.image r.shape x s1) {a : Raw} {mark : Bool} (live : wire a mark ∈ s.pending) (pending : wire a mark ∈ s1.pending)
+    (kind' : a.kind = .RemoteArrival) (packet : image.PacketDescriptor) (brings : Brings r.values.content a packet)
+    (carries : Carrying (kindOf packet.kind)) : ¬Slept r s packet.flow := by
+  intro slept
+  obtain ⟨time, brought⟩ := brings
+  have during : r.During x s1 := by obtain ⟨_, _, _, _, inv⟩ := sync; exact inv.2.2.2.2.2.2.2
+  have remote : (wire a mark).kind = .remoteArrival := by change kind a.kind = _; rw [kind']; rfl
+  obtain ⟨c, e, there, stored, is⟩ := content_stored during pending (.inl remote)
+  cases Option.some.inj (there.symm.trans brought)
+  obtain ⟨flow, kind⟩ := identity_of listed during stored
+  refine old.links _ live remote (by change Carrying (r.image.packetIdentity a.payload.val).kind; rw [kind, is]; exact carries) _ slept ?_
+  change _ = (r.image.packetIdentity a.payload.val).flow
+  rw [flow, is]
+
+/-- **What each step of a host needs of the run.** -/
+theorem Resting.heeds {s s1 : MachineState Rows} (old : Resting r s) (listed : Listed r.image r.values.identity) (one : OneSender r.net)
+    (check : ConstantsAll r.net) (silent : Silent r.net) (fits : r.fits = Edges.Fits r.net) {id slot : Nat}
+    (member : (⟨id, .host, slot⟩ : NodeDescriptor) ∈ r.image.nodes) {x : Rust} (sync : Synced r.image r.shape x s1) {a : Raw} {mark : Bool}
+    (live : wire a mark ∈ s.pending) (pending : wire a mark ∈ s1.pending) {st : RoleState Rows .host}
+    (input : st = s.localState ⟨id, .host, slot⟩) (eq : st = s1.localState ⟨id, .host, slot⟩) (time : a.key.time_ns.val ≤ r.net.stop_time_ns.val)
+    (owner : id = a.target.val) : HostStands r.net st.privateState.rest ∧ Heeds r a st.privateState.rest := by
+  have now : OccursAt r.net slot st.privateState.rest := by rw [eq]; exact occurs sync member
+  obtain ⟨s₀, first⟩ := now.host
+  obtain ⟨stands, _, _, numbers⟩ := old.hosts member first
+  rw [← input] at stands numbers
+  refine ⟨stands, time, fun remote => told fits sync pending (.inl (by change kind a.kind = _; rw [remote]; rfl)),
+    fun remote packet brought feedback i g at' flow pair off => ?_, fun arrives => whole_packet check one now listed fits sync pending arrives,
+    phased sync pending, fun arrives => (numbers.comes _ live (congrArg EventProof.kind arrives) owner.symm).2, noticed_timer fits silent sync pending⟩
+  obtain ⟨g₀, at₀, same, kinds⟩ := now.before first at'
+  exact old.came listed sync live pending remote packet brought (.inr feedback)
+    ⟨id, slot, s₀, i, g₀, member, first, at₀, same.trans flow, kinds.mpr pair, input ▸ off⟩
+
 /-- **Each step keeps it.** `mapped` says that the course of a packet starts at the source of its flow. -/
 theorem Resting.step {B : model.TransitionHandler → Body Rows} (W : Walks r B) {t : DispatchProof.Tables r.d r.image} (m : Machine r) (listed : Listed r.image r.values.identity) (mapped : Mapped r t) (one : OneSender r.net) (joined : Joined r.net)
     (all : Controlled r.net) (staffed : Staffed r.net) (check : ConstantsAll r.net) (silent : Silent r.net)
@@ -379,25 +423,6 @@ theorem Resting.step {B : model.TransitionHandler → Body Rows} (W : Walks r B)
     rw [← input] at stands finds tame numbers
     have owner : id = a.target.val := W.owner called
     have during : r.During x s1 := by obtain ⟨_, _, _, _, inv⟩ := sync; exact inv.2.2.2.2.2.2.2
-    -- The content of an arriving packet is of the packet with this id.
-    have content : Arrives (wire a mark) → ∃ c e, r.values.content a.payload.val a.target.val = some c ∧ packets x a.payload.val = some e ∧
-        e.descriptor = c.2 := by
-      intro arrives
-      obtain ⟨c, now, there, _⟩ := during.comes _ pending arrives
-      obtain ⟨e, stored, is⟩ := Option.bind_eq_some_iff.mp (show (packets x a.payload.val).bind _ = some c from now)
-      split at is
-      · cases is
-      · cases is; exact ⟨_, e, there, stored, rfl⟩
-    have came : a.kind = .RemoteArrival → ∀ packet, Brings r.values.content a packet → Carrying (kindOf packet.kind) → ¬Slept r s packet.flow := by
-      intro remote' packet ⟨time, brought⟩ carries slept
-      have remote : (wire a mark).kind = .remoteArrival := by change kind a.kind = _; rw [remote']; rfl
-      obtain ⟨c, e, there, stored, is⟩ := content (.inl remote)
-      cases Option.some.inj (there.symm.trans brought)
-      obtain ⟨flow, kind⟩ := identity_of listed during stored
-      have free := old.links _ live remote
-      refine free (by change Carrying (r.image.packetIdentity a.payload.val).kind; rw [kind, is]; exact carries) _ slept ?_
-      change _ = (r.image.packetIdentity a.payload.val).flow
-      rw [flow, is]
     -- A flow has one sender. So the sender of a flow in `Slept` is a queue pair whose stage has not started.
     have alone : ∀ {f}, Slept r s f → ∀ {i g}, st.privateState.rest.state.generators.val[i]? = some g → g.flow = f →
         QueuePair g ∧ Dormant st.privateState.rest.state.stages.val i := by
@@ -413,7 +438,7 @@ theorem Resting.step {B : model.TransitionHandler → Body Rows} (W : Walks r B)
           g.flow = d.flow := by
       intro arrival' t d brought slept
       have arrival : (wire a mark).kind = .packetArrival := by change kind a.kind = _; rw [arrival']; rfl
-      obtain ⟨c, e, there, stored, is⟩ := content (.inr arrival)
+      obtain ⟨c, e, there, stored, is⟩ := content_stored during pending (.inr arrival)
       unfold Setting.brings at brought
       rw [there] at brought
       have flow : d.flow = e.descriptor.flow := by cases brought; rw [is]
@@ -429,17 +454,12 @@ theorem Resting.step {B : model.TransitionHandler → Body Rows} (W : Walks r B)
       obtain rfl := Option.some.inj (first.symm.trans first')
       obtain ⟨g, at', same, _⟩ := now.after first at₀'
       exact ⟨i', g, at', same.trans flow'⟩
-    have heeds : Heeds r a st.privateState.rest := by
-      refine ⟨time, fun remote => told fits sync pending (.inl (by change kind a.kind = _; rw [remote]; rfl)), fun remote packet brought feedback i g at' flow pair off => ?_,
-        fun arrives => whole_packet check one now listed fits sync pending arrives,
-        phased sync pending, fun arrives => (numbers.comes _ live (congrArg EventProof.kind arrives) owner.symm).2, noticed_timer fits silent sync pending⟩
-      obtain ⟨g₀, at₀, same, kinds⟩ := now.before first at'
-      exact came remote packet brought (.inr feedback) ⟨id, slot, s₀, i, g₀, member, first, at₀, same.trans flow, kinds.mpr pair, input ▸ off⟩
+    have ⟨_, heeds⟩ := old.heeds listed one check silent fits member sync live pending input eq time owner
     have K := W.keeps now one joined all staffed heeds stands called
     have A := W.adds (W := Slept r s) now one joined all staffed heeds stands
       (fun i g at' awake slept => by obtain ⟨pair, off⟩ := alone slept at' rfl; exact awake pair off)
       (fun l is i g at' => by obtain ⟨g₀, at₀, same, _⟩ := now.before first at'; exact same ▸ finds l is g₀ (List.mem_of_getElem? at₀))
-      came home tame called
+      (old.came listed sync live pending) home tame called
     have less : ∀ {f}, Slept r s' f → Slept r s f := Slept.fewer fun {id' slot'} _ i => by
       by_cases same : (⟨id', .host, slot'⟩ : NodeDescriptor) = ⟨id, .host, slot⟩
       · cases same
@@ -645,5 +665,26 @@ theorem resting {B : model.TransitionHandler → Body Rows} (W : Walks r B) {im 
     exact List.length_pos_of_mem inN
   exact old.step W m listed mapped p.single first.stages.joined bound.controlled first.stages.staffed first.constants first.silent some' fits member live input here away sent
     ((Run.within run.serial f mem).trans_eq stop) ⟨h, a, mark, seq, rows, req, parent, branch, called⟩ (run.shown f mem)
+
+/-- **Each step of a host starts from a valid state of its senders, its stages and its receivers**, and the run gives the event what the
+    step needs (`Heeds`). -/
+theorem stands_in {B : model.TransitionHandler → Body Rows} (W : Walks r B) {im : image.SimulationImage} {via : Wiring.Choices}
+    {mode : scalar.ObservationMode} {c : Containers HeapT M A} {d : Driver A Rust Y} [Ord M]
+    {t : DispatchProof.Tables r.d r.image} (p : Start.Passed im via) (bound : Start.Bound im) (first : HostsStart im) (own : r.net = im)
+    (nodes : r.image.nodes = im.nodes.val.map descriptor) (events : r.image.initialEvents = im.initial_events.val.map (project (Start.bitOf im)))
+    (stop : r.image.stopTimeNs = im.stop_time_ns.val) (fits : r.fits = Edges.Fits r.net) (m : Machine r)
+    (listed : Listed r.image r.values.identity) (mapped : Mapped r t)
+    {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust} {y : Y} {log : List (Visit HeapT M Rust)}
+    {frames : List (Frame Rows)} (start : Start.Starts im mode x)
+    (run : Execution c d r.image (pinned (Dispatched B) origin) r.shape q before x y last final log frames after)
+    (init : InitialMachine r.image before) {id slot : Nat} {a : Raw} {mark : Bool} {input : RoleState Rows .host} {res : TransitionResult Rows .host}
+    (mem : (⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ : Frame Rows) ∈ frames) :
+    HostStands r.net input.privateState.rest ∧ Heeds r a input.privateState.rest := by
+  obtain ⟨s, old, member, live, eq⟩ := resting W p bound first own nodes events stop fits m listed mapped start run init _ mem
+  obtain ⟨x', s1, sync, pending, eq'⟩ := run.shown _ mem
+  obtain ⟨_, h, a', mark', _, _, _, parent, _, called, _⟩ := run.loop.called _ mem
+  subst own
+  exact old.heeds listed p.single first.constants first.silent fits member sync live pending eq eq'
+    ((Run.within run.serial _ mem).trans_eq stop) ((W.owner called).trans (congrArg (·.target) parent).symm)
 
 end DispatchProof.OnSpec
