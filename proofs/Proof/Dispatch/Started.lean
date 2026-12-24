@@ -80,9 +80,6 @@ theorem Table'.new : Table' [] [] (.Small (alloc.vec.Vec.new _)) where
   distinct := by simp
   resident := by simp
 
-theorem room {t : Store} (small : storeSize t < 2 ^ 30) : storeRoom t := by
-  cases t <;> simp_all [storeRoom, storeSize]
-
 theorem size_start {t t' : Store} {node : event.NodeId} {payload : event.PayloadId}
     {r : core.result.Result Packet scalar.ExecutionError} (inv : StoreInv payloadOf t)
     (run : scalar.residency.start shippedStore t node payload = ok (r, t')) :
@@ -155,15 +152,14 @@ theorem Table'.start {packets : List Packet} {sends : List event.PayloadId} {t t
 
 /-- One more packet. A payload the table holds already is an error. -/
 theorem Table'.load {packets : List Packet} {t t' : Store} {d : Packet} (h : Table' packets [] t)
-    (small : packets.length < 2 ^ 30) (run : scalar.load_packet t d = ok (.Ok (), t')) :
+    (run : scalar.load_packet t d = ok (.Ok (), t')) :
     Table' (packets ++ [d]) [] t' := by
-  have fits : storeRoom t := room (h.size.trans_lt small)
   unfold scalar.load_packet at run
   obtain ⟨⟨o, u⟩, put, run⟩ := bound run
+  have fits := shipped_insert_room t h.inv _ put
   obtain ⟨u', ran, inv, view⟩ := packet_store_ops.insert t
-    { descriptor := d, source_time_ns := none, transmitters := 0#u64, terminal := false } h.inv
-    fun _ => fits
-  have size := shipped_sized.insert t _ h.inv (fun _ => fits) _ _ put
+    { descriptor := d, source_time_ns := none, transmitters := 0#u64, terminal := false } h.inv fits
+  have size := shipped_sized.insert t _ h.inv fits _ _ put
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj (same (put.symm.trans ran))
   cases held : storeView t d.id.val with
   | some e => simp [held, core.option.Option.is_some] at run
@@ -325,14 +321,11 @@ theorem Marks.contains {l : List event.PayloadId} {t : packet_store.PacketStore 
   cases seen : storeMap (V := event.PayloadId) id t p.val <;> simp_all [core.option.Option.is_some]
 
 theorem Marks.insert {l : List event.PayloadId} {t t' : packet_store.PacketStore event.PayloadId}
-    (h : Marks l t) {p : event.PayloadId} {o : Option event.PayloadId} (small : l.length < 2 ^ 30)
+    (h : Marks l t) {p : event.PayloadId} {o : Option event.PayloadId}
     (run : packet_store.PacketStore.insert markInst markCopy t p = ok (o, t')) :
     Marks (l ++ [p]) t' := by
-  have fits : Room t := by
-    have := h.size.trans_lt small
-    cases t <;> simp_all [Room, storeSize]
   obtain ⟨u, ran, inv, view, size⟩ :=
-    store_insert markInst markCopy (V := event.PayloadId) id mark_reads t h.inv p fun _ => fits
+    store_insert markInst markCopy (V := event.PayloadId) id mark_reads t h.inv p (StoreProof.store_insert_room markInst markCopy id mark_reads t h.inv p run)
   cases same (run.symm.trans ran)
   refine ⟨inv, fun q => ?_, ?_⟩
   · rw [view, List.mem_append, ← h.view q]
@@ -344,12 +337,12 @@ theorem Marks.insert {l : List event.PayloadId} {t t' : packet_store.PacketStore
 
 theorem place_left {s : Slice event.PayloadId} :
     ∀ (n : Nat) {i : Usize} {l : List event.PayloadId} {t t' : packet_store.PacketStore event.PayloadId},
-      s.val.length - i.val = n → Marks l t → (l ++ s.val.drop i.val).length ≤ 2 ^ 30 →
+      s.val.length - i.val = n → Marks l t →
       scalar.place_payloads_loop0 t s i = ok t' → Marks (l ++ s.val.drop i.val) t' := by
   intro n
   induction n using Nat.strongRecOn with
   | _ n ih =>
-    intro i l t t' left h small run
+    intro i l t t' left h run
     rw [scalar.place_payloads_loop0] at run
     by_cases more : i < Slice.len s
     · have inside : i.val < s.val.length := by simpa using more
@@ -358,9 +351,9 @@ theorem place_left {s : Slice event.PayloadId} :
       obtain ⟨⟨o, u⟩, put, run⟩ := bound run
       obtain ⟨j, step, run⟩ := bound run
       have at' := next step
-      rw [drop_at (slice_at read)] at small ⊢
-      have one := h.insert (by simp at small; omega) put
-      have := ih _ (by omega) rfl one (by simpa [at'] using small) run
+      rw [drop_at (slice_at read)]
+      have one := h.insert put
+      have := ih _ (by omega) rfl one run
       simpa [at'] using this
     · have past : s.val.length ≤ i.val := by simpa using more
       simp only [more, ite_false] at run
@@ -369,12 +362,12 @@ theorem place_left {s : Slice event.PayloadId} :
 
 theorem place_right {s : Slice event.PayloadId} :
     ∀ (n : Nat) {i : Usize} {l : List event.PayloadId} {t t' : packet_store.PacketStore event.PayloadId},
-      s.val.length - i.val = n → Marks l t → (l ++ s.val.drop i.val).length ≤ 2 ^ 30 →
+      s.val.length - i.val = n → Marks l t →
       scalar.place_payloads_loop1 t s i = ok t' → Marks (l ++ s.val.drop i.val) t' := by
   intro n
   induction n using Nat.strongRecOn with
   | _ n ih =>
-    intro i l t t' left h small run
+    intro i l t t' left h run
     rw [scalar.place_payloads_loop1] at run
     by_cases more : i < Slice.len s
     · have inside : i.val < s.val.length := by simpa using more
@@ -383,9 +376,9 @@ theorem place_right {s : Slice event.PayloadId} :
       obtain ⟨⟨o, u⟩, put, run⟩ := bound run
       obtain ⟨j, step, run⟩ := bound run
       have at' := next step
-      rw [drop_at (slice_at read)] at small ⊢
-      have one := h.insert (by simp at small; omega) put
-      have := ih _ (by omega) rfl one (by simpa [at'] using small) run
+      rw [drop_at (slice_at read)]
+      have one := h.insert put
+      have := ih _ (by omega) rfl one run
       simpa [at'] using this
     · have past : s.val.length ≤ i.val := by simpa using more
       simp only [more, ite_false] at run
@@ -397,7 +390,6 @@ theorem place {q : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.al
     {left right : Slice event.PayloadId} {busy : Option event.PayloadId}
     {l : List event.PayloadId} {t t' : packet_store.PacketStore event.PayloadId} (h : Marks l t)
     (cut : alloc.collections.vec_deque.VecDeque.as_slices q = ok (left, right))
-    (small : (l ++ port q.contents busy).length ≤ 2 ^ 30)
     (run : scalar.place_payloads t (left, right) busy = ok t') :
     Marks (l ++ port q.contents busy) t' := by
   have whole : q.contents = left.val ++ right.val := by
@@ -409,29 +401,28 @@ theorem place {q : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.al
   unfold scalar.place_payloads at run
   obtain ⟨u, first, run⟩ := bound run
   obtain ⟨v, second, run⟩ := bound run
-  simp only [port, whole, List.length_append] at small ⊢
-  have a := place_left _ rfl h (by simp; omega) first
-  have b := place_right _ rfl a (by simp; omega) second
+  simp only [port, whole]
+  have a := place_left _ rfl h first
+  have b := place_right _ rfl a second
   simp only [UScalar.ofNatCore_val_eq, List.drop_zero] at b
   cases busy with
   | none => cases same run; simpa using b
   | some p =>
     obtain ⟨⟨o, w⟩, put, run⟩ := bound run
     cases same run
-    simpa using b.insert (by simp at small ⊢; omega) put
+    simpa using b.insert put
 
 theorem arrivals_loop {im : Image} {hs : alloc.vec.Vec image.HostState}
     {ss : alloc.vec.Vec image.SwitchState} :
     ∀ (n : Nat) {i : Usize} {l : List event.PayloadId} {t t' : packet_store.PacketStore event.PayloadId},
       im.initial_events.val.length - i.val = n → Marks l t →
-      (l ++ arriving (im.initial_events.val.drop i.val)).length ≤ 2 ^ 30 →
       scalar.tcp_wire_payloads_loop0 im t i = ok (hs, ss, t') →
       hs = im.host_states ∧ ss = im.switch_states ∧
         Marks (l ++ arriving (im.initial_events.val.drop i.val)) t' := by
   intro n
   induction n using Nat.strongRecOn with
   | _ n ih =>
-    intro i l t t' left h small run
+    intro i l t t' left h run
     rw [scalar.tcp_wire_payloads_loop0] at run
     by_cases more : i < alloc.vec.Vec.len im.initial_events
     · have inside : i.val < im.initial_events.val.length := by simpa using more
@@ -440,20 +431,19 @@ theorem arrivals_loop {im : Image} {hs : alloc.vec.Vec image.HostState}
       obtain ⟨u, mark, run⟩ := bound run
       obtain ⟨j, step, run⟩ := bound run
       have at' := next step
-      rw [drop_at (vec_at read)] at small ⊢
+      rw [drop_at (vec_at read)]
       have one : Marks (l ++ arriving [e]) u := by
         cases kind : e.kind <;> simp only [kind] at mark <;>
           first
           | (cases same mark; simpa [arriving, kind] using h)
           | (obtain ⟨⟨o, w⟩, put, mark⟩ := bound mark
              cases same mark
-             have : l.length < 2 ^ 30 := by simp [arriving, kind] at small; omega
-             simpa [arriving, kind] using h.insert this put)
+             simpa [arriving, kind] using h.insert put)
       have split' : arriving (e :: im.initial_events.val.drop (i.val + 1)) =
           arriving [e] ++ arriving (im.initial_events.val.drop (i.val + 1)) := by
         simp only [arriving, ← List.filterMap_append, List.singleton_append]
-      rw [split', ← List.append_assoc] at small ⊢
-      have := ih _ (by omega) rfl one (by simpa [at'] using small) run
+      rw [split', ← List.append_assoc]
+      have := ih _ (by omega) rfl one run
       simpa [at'] using this
     · have past : im.initial_events.val.length ≤ i.val := by simpa using more
       simp only [more, ite_false] at run
@@ -464,13 +454,12 @@ theorem arrivals_loop {im : Image} {hs : alloc.vec.Vec image.HostState}
 theorem host_ports {v : alloc.vec.Vec image.HostState} :
     ∀ (n : Nat) {i : Usize} {l : List event.PayloadId} {t t' : packet_store.PacketStore event.PayloadId},
       v.val.length - i.val = n → Marks l t →
-      (l ++ (v.val.drop i.val).flatMap hostWire).length ≤ 2 ^ 30 →
       scalar.tcp_wire_payloads_loop1 v t i = ok t' →
       Marks (l ++ (v.val.drop i.val).flatMap hostWire) t' := by
   intro n
   induction n using Nat.strongRecOn with
   | _ n ih =>
-    intro i l t t' left h small run
+    intro i l t t' left h run
     rw [scalar.tcp_wire_payloads_loop1] at run
     by_cases more : i < alloc.vec.Vec.len v
     · have inside : i.val < v.val.length := by simpa using more
@@ -480,9 +469,9 @@ theorem host_ports {v : alloc.vec.Vec image.HostState} :
       obtain ⟨u, mark, run⟩ := bound run
       obtain ⟨j, step, run⟩ := bound run
       have at' := next step
-      rw [drop_at (vec_at read), List.flatMap_cons, ← List.append_assoc] at small ⊢
-      have one := place h cut (by simp [hostWire] at small ⊢; omega) mark
-      have := ih _ (by omega) rfl one (by simpa [at', hostWire] using small) run
+      rw [drop_at (vec_at read), List.flatMap_cons, ← List.append_assoc]
+      have one := place h cut mark
+      have := ih _ (by omega) rfl one run
       simpa [at', hostWire] using this
     · have past : v.val.length ≤ i.val := by simpa using more
       simp only [more, ite_false] at run
@@ -492,13 +481,12 @@ theorem host_ports {v : alloc.vec.Vec image.HostState} :
 theorem queue_ports {v : alloc.vec.Vec image.SwitchQueueState} :
     ∀ (n : Nat) {i : Usize} {l : List event.PayloadId} {t t' : packet_store.PacketStore event.PayloadId},
       v.val.length - i.val = n → Marks l t →
-      (l ++ (v.val.drop i.val).flatMap fun q => port q.queue.contents q.in_service).length ≤ 2 ^ 30 →
       scalar.tcp_wire_payloads_loop2_loop0 t v i = ok t' →
       Marks (l ++ (v.val.drop i.val).flatMap fun q => port q.queue.contents q.in_service) t' := by
   intro n
   induction n using Nat.strongRecOn with
   | _ n ih =>
-    intro i l t t' left h small run
+    intro i l t t' left h run
     rw [scalar.tcp_wire_payloads_loop2_loop0] at run
     by_cases more : i < alloc.vec.Vec.len v
     · have inside : i.val < v.val.length := by simpa using more
@@ -508,9 +496,9 @@ theorem queue_ports {v : alloc.vec.Vec image.SwitchQueueState} :
       obtain ⟨u, mark, run⟩ := bound run
       obtain ⟨j, step, run⟩ := bound run
       have at' := next step
-      rw [drop_at (vec_at read), List.flatMap_cons, ← List.append_assoc] at small ⊢
-      have one := place h cut (by simp at small ⊢; omega) mark
-      have := ih _ (by omega) rfl one (by simpa [at'] using small) run
+      rw [drop_at (vec_at read), List.flatMap_cons, ← List.append_assoc]
+      have one := place h cut mark
+      have := ih _ (by omega) rfl one run
       simpa [at'] using this
     · have past : v.val.length ≤ i.val := by simpa using more
       simp only [more, ite_false] at run
@@ -520,13 +508,12 @@ theorem queue_ports {v : alloc.vec.Vec image.SwitchQueueState} :
 theorem switch_ports {v : alloc.vec.Vec image.SwitchState} :
     ∀ (n : Nat) {i : Usize} {l : List event.PayloadId} {t t' : packet_store.PacketStore event.PayloadId},
       v.val.length - i.val = n → Marks l t →
-      (l ++ (v.val.drop i.val).flatMap switchWire).length ≤ 2 ^ 30 →
       scalar.tcp_wire_payloads_loop2 v t i = ok t' →
       Marks (l ++ (v.val.drop i.val).flatMap switchWire) t' := by
   intro n
   induction n using Nat.strongRecOn with
   | _ n ih =>
-    intro i l t t' left h small run
+    intro i l t t' left h run
     rw [scalar.tcp_wire_payloads_loop2] at run
     by_cases more : i < alloc.vec.Vec.len v
     · have inside : i.val < v.val.length := by simpa using more
@@ -535,9 +522,9 @@ theorem switch_ports {v : alloc.vec.Vec image.SwitchState} :
       obtain ⟨u, mark, run⟩ := bound run
       obtain ⟨j, step, run⟩ := bound run
       have at' := next step
-      rw [drop_at (vec_at read), List.flatMap_cons, ← List.append_assoc] at small ⊢
-      have one := queue_ports _ rfl h (by simp [switchWire] at small ⊢; omega) mark
-      have := ih _ (by omega) rfl one (by simpa [at', switchWire] using small) run
+      rw [drop_at (vec_at read), List.flatMap_cons, ← List.append_assoc]
+      have one := queue_ports _ rfl h mark
+      have := ih _ (by omega) rfl one run
       simpa [at', switchWire] using this
     · have past : v.val.length ≤ i.val := by simpa using more
       simp only [more, ite_false] at run
@@ -546,7 +533,7 @@ theorem switch_ports {v : alloc.vec.Vec image.SwitchState} :
 
 /-- `tcp_wire_payloads` collects exactly the placed payloads. -/
 theorem wire_payloads {im : Image} {t : packet_store.PacketStore event.PayloadId}
-    (small : (placed im).length ≤ 2 ^ 30) (run : scalar.tcp_wire_payloads im = ok t) :
+    (run : scalar.tcp_wire_payloads im = ok t) :
     Marks (placed im) t := by
   unfold scalar.tcp_wire_payloads at run
   obtain ⟨a, new, run⟩ := bound run
@@ -557,14 +544,10 @@ theorem wire_payloads {im : Image} {t : packet_store.PacketStore event.PayloadId
   obtain ⟨c, second, third⟩ := bound run
   have start : a = .Small (alloc.vec.Vec.new _) := (same new).symm
   subst start
-  simp only [placed, List.length_append] at small
   have zero : (0#usize : Usize).val = 0 := by simp
-  obtain ⟨rfl, rfl, one⟩ := arrivals_loop _ rfl Marks.new
-    (by simp only [zero, List.drop_zero, List.nil_append]; omega) first
-  have two := host_ports _ rfl one
-    (by simp only [zero, List.drop_zero, List.nil_append, List.length_append]; omega) second
-  have three := switch_ports _ rfl two
-    (by simp only [zero, List.drop_zero, List.nil_append, List.length_append]; omega) third
+  obtain ⟨rfl, rfl, one⟩ := arrivals_loop _ rfl Marks.new first
+  have two := host_ports _ rfl one second
+  have three := switch_ports _ rfl two third
   simpa [placed] using three
 
 /-! ## The imported packets -/
@@ -610,21 +593,19 @@ theorem import_loop {im : Image} {live : packet_store.PacketStore event.PayloadI
       packet_store.PacketStore.contains_key markInst markCopy live d.id = ok b → keep d = b) :
     ∀ (n : Nat) {i : Usize} {packets : List Packet} {t t' : Store},
       im.initial_packets.val.length - i.val = n → Table' packets [] t →
-      packets.length + (im.initial_packets.val.drop i.val).length ≤ 2 ^ 30 →
       scalar.import_packets_loop im.initial_packets t live i = ok (.Ok (), t') →
       Table' (packets ++ (im.initial_packets.val.drop i.val).filter keep) [] t' := by
   intro n
   induction n using Nat.strongRecOn with
   | _ n ih =>
-    intro i packets t t' left h small run
+    intro i packets t t' left h run
     rw [scalar.import_packets_loop] at run
     by_cases more : i < alloc.vec.Vec.len im.initial_packets
     · have inside : i.val < im.initial_packets.val.length := by simpa using more
       simp only [more, ite_true] at run
       obtain ⟨d, read, run⟩ := bound run
       have mem : d ∈ im.initial_packets.val := List.mem_of_getElem? (vec_at read)
-      rw [drop_at (vec_at read)] at small ⊢
-      simp only [List.length_cons] at small
+      rw [drop_at (vec_at read)]
       obtain ⟨⟨kind, tcp⟩, choose, run⟩ := bound run
       obtain ⟨rfl, rfl⟩ : kind = d.kind ∧ tcp = isTcpData d := by
         unfold isTcpData
@@ -635,14 +616,14 @@ theorem import_loop {im : Image} {live : packet_store.PacketStore event.PayloadI
           (rest : scalar.import_packets_loop im.initial_packets u live j = ok (.Ok (), t')) :
           Table' (packets ++ (d :: im.initial_packets.val.drop (i.val + 1)).filter keep) [] t' := by
         have at' := next step
-        have one := h.load (by omega) ran
-        have := ih _ (by omega) rfl one (by simp [at'] at small ⊢; omega) rest
+        have one := h.load ran
+        have := ih _ (by omega) rfl one rest
         simpa [at', yes] using this
       have skipped {j : Usize} (no : keep d = false) (step : i + 1#usize = ok j)
           (rest : scalar.import_packets_loop im.initial_packets t live j = ok (.Ok (), t')) :
           Table' (packets ++ (d :: im.initial_packets.val.drop (i.val + 1)).filter keep) [] t' := by
         have at' := next step
-        have := ih _ (by omega) rfl h (by simp [at'] at small ⊢; omega) rest
+        have := ih _ (by omega) rfl h rest
         simpa [at', no] using this
       cases isTcp : isTcpData d with
       | true =>
@@ -676,8 +657,7 @@ theorem import_loop {im : Image} {live : packet_store.PacketStore event.PayloadI
       simpa [List.drop_eq_nil_of_le past] using h
 
 /-- `import_packets` builds the table of `imported`. -/
-theorem import_table {im : Image} {t : Store} (packets : im.initial_packets.val.length ≤ 2 ^ 30)
-    (wire : (placed im).length ≤ 2 ^ 30)
+theorem import_table {im : Image} {t : Store}
     (run : scalar.import_packets im (.Small (alloc.vec.Vec.new _)) = ok (.Ok (), t)) :
     Table' (imported im) [] t := by
   unfold scalar.import_packets at run
@@ -685,13 +665,13 @@ theorem import_table {im : Image} {t : Store} (packets : im.initial_packets.val.
   obtain ⟨live, collect, run⟩ := bound run
   have result := import_loop (live := live)
     (im := im) (fun d => !isTcpData d || decide (d.id ∈ placed im)) (fun d _ no => by simp [no])
-    ?_ _ rfl Table'.new (by simpa using packets) run
+    ?_ _ rfl Table'.new run
   · simpa [imported] using result
   · intro d mem isTcp a ask
     cases b with
     | true =>
       simp only [ite_true] at collect
-      simpa [isTcp] using ((wire_payloads wire collect).contains ask).symm
+      simpa [isTcp] using ((wire_payloads collect).contains ask).symm
     | false =>
       exfalso
       have none' := has_tcp _ rfl check rfl d (by simpa [alloc.vec.Vec.deref] using mem)
@@ -976,7 +956,6 @@ theorem blank {im : Image} {node : Option image.NodeDescriptor} {mode : scalar.O
 
 /-- **`TransitionState::new` returns the state of `Starts`.** -/
 theorem new_starts {im : Image} {mode : scalar.ObservationMode} {x : State}
-    (packets : im.initial_packets.val.length ≤ 2 ^ 30) (wire : (placed im).length ≤ 2 ^ 30)
     (run : scalar.TransitionState.new im mode = ok (.Ok x)) : Starts im mode x := by
   unfold scalar.TransitionState.new at run
   obtain ⟨s, start, run⟩ := bound run
@@ -1009,7 +988,7 @@ theorem new_starts {im : Image} {mode : scalar.ObservationMode} {x : State}
   swap; · simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
   cases same run
   rw [empty] at load
-  have one := import_table packets wire load
+  have one := import_table load
   have two := hosts_loop _ rfl one hosts
   have three := switches_loop _ rfl two switches
   simp only [List.nil_append, UScalar.ofNatCore_val_eq, List.drop_zero, alloc.vec.Vec.deref,
@@ -1056,24 +1035,23 @@ theorem new_starts {im : Image} {mode : scalar.ObservationMode} {x : State}
 theorem enter_table {T : Type} {src : TcpProof.Bank.Next T Packet} {it : T} {rest : List Packet}
     (source : TcpProof.Bank.Reads src it rest) :
     ∀ {packets : List Packet} {t t' : Store}, Table' packets [] t →
-      (packets ++ rest).length ≤ 2 ^ 30 →
       scalar.enter_packets_loop src t it = ok (.Ok (), t') → Table' (packets ++ rest) [] t' := by
   induction source with
   | nil last =>
-    intro packets t t' h _ run
+    intro packets t t' h run
     rw [scalar.enter_packets_loop] at run
     simp only [last, bind_ok] at run
     cases same run
     simpa using h
   | @cons it next' d rest pull _ ih =>
-    intro packets t t' h small run
+    intro packets t t' h run
     rw [scalar.enter_packets_loop] at run
     simp only [pull, bind_ok] at run
     obtain ⟨⟨r, u⟩, ran, run⟩ := bound run
     obtain ⟨c, branch, run⟩ := bound run
     rcases carried branch with ⟨⟨⟩, rfl, rfl⟩ | ⟨e, rfl, rfl⟩
-    · have one := h.load (by simp at small; omega) ran
-      simpa using ih one (by simpa using small) run
+    · have one := h.load ran
+      simpa using ih one run
     · simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
 
 theorem lone_host {v : alloc.vec.Vec image.HostState} {i j : Usize} {h : image.HostState}
@@ -1111,7 +1089,6 @@ theorem SwitchCopy.sends {a b : image.SwitchState} (h : SwitchCopy a b) :
 theorem new_local_starts {T : Type} {src : TcpProof.Bank.Next T Packet} {it : T} {im : Image}
     {node : image.NodeDescriptor} {segments : Slice Packet} {resident : List Packet}
     {mode : scalar.ObservationMode} {x : State} (source : TcpProof.Bank.Reads src it resident)
-    (small : resident.length ≤ 2 ^ 30)
     (run : scalar.TransitionState.new_local src im node it segments mode = ok (.Ok x)) :
     StartsLocal im node resident mode x := by
   unfold scalar.TransitionState.new_local at run
@@ -1152,7 +1129,7 @@ theorem new_local_starts {T : Type} {src : TcpProof.Bank.Next T Packet} {it : T}
     swap; · simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
     cases same run
     rw [empty] at load
-    have one := enter_table source Table'.new (by simpa using small) load
+    have one := enter_table source Table'.new load
     have two := hosts_loop _ rfl one sends
     simp only [List.nil_append, UScalar.ofNatCore_val_eq, List.drop_zero,
       lone_host (vec_at read) step cut] at two
@@ -1199,7 +1176,7 @@ theorem new_local_starts {T : Type} {src : TcpProof.Bank.Next T Packet} {it : T}
     swap; · simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
     cases same run
     rw [empty] at load
-    have one := enter_table source Table'.new (by simpa using small) load
+    have one := enter_table source Table'.new load
     have two := switches_loop _ rfl one sends
     have copied := switch_copy clone
     simp only [List.nil_append, UScalar.ofNatCore_val_eq, List.drop_zero, alloc.vec.Vec.deref,

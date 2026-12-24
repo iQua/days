@@ -42,11 +42,10 @@ theorem opened_ok {n : image.NodeDescriptor} {ps segments : List image.PacketDes
   | Err => simp at same
   | Ok => cases Start.same same; exact new
 
-theorem starts : ∀ n ∈ compiled.nodes.val, TcpProof.Bank.Reads (TcpProof.Bank.Model.iterator image.PacketDescriptor) (given n) (given n) ∧ (given n).length ≤ 2 ^ 30 ∧
+theorem starts : ∀ n ∈ compiled.nodes.val, TcpProof.Bank.Reads (TcpProof.Bank.Model.iterator image.PacketDescriptor) (given n) (given n) ∧
     scalar.TransitionState.new_local (TcpProof.Bank.Model.iterator image.PacketDescriptor) compiled n (given n) (lit (given n)) .Summary = ok (.Ok (locals n)) := by
   intro n mem
-  refine ⟨TcpProof.Bank.Model.reads _, ?_, ?_⟩
-  · unfold given; split <;> simp [packets]
+  refine ⟨TcpProof.Bank.Model.reads _, ?_⟩
   rw [nodes_is, vec_val] at mem
   simp only [nodes, List.mem_cons, List.not_mem_nil, or_false] at mem
   rcases mem with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
@@ -277,13 +276,11 @@ theorem spray_multicore :
     cases r with
     | Err => simp at same
     | Ok => cases Start.same same; exact new
-  have small := checks.packets
-  have wire := checks.placed
-  have started : Start.Starts compiled .Summary start.state := new_starts small wire new
+  have started : Start.Starts compiled .Summary start.state := new_starts new
   obtain ⟨w, rounds⟩ := one_round r.c.marks
   obtain ⟨calls, memory⟩ := ran (marking compiled start.state log)
   let _ : Ord FelProof.Live.Lists.L := ⟨fun _ _ => .eq⟩
-  obtain ⟨after, point, whole⟩ := accepted_multicore accepts small wire new (checks.driven accepts) (checks.agree accepts) rfl
+  obtain ⟨after, point, whole⟩ := accepted_multicore accepts new (checks.driven accepts) (checks.agree accepts) rfl
     (started_up (HPCC := false) (SPRAY := true) (SWIFT := false) (horizon := 500#u64) (log := log) started start.out_eq)
     calls memory starts handed (fun t cut => by cases cut; decide) (delay := some 101#u64) (stop := 500#u128) (by rw [channels_is]; rfl) rfl rounds
   exact ⟨w, after, rounds, point, whole⟩
