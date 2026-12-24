@@ -13,10 +13,16 @@ open DispatchProof.SwitchArm (packets)
 variable {n : Node} {A : Owned} {o : State × State} {g l : State}
 
 @[agree] theorem first_eligible_agree {at' q queue pfc} (T : Twin n A o g l) (kind : n.kind = .Switch) :
-    Agree (Both Eq) (scalar.switch.TransitionState.pfc_first_eligible g at' (home n) q queue pfc)
+    Agree (Both fun a b => a = b ∧ Stands queue.queue a.1) (scalar.switch.TransitionState.pfc_first_eligible g at' (home n) q queue pfc)
       (scalar.switch.TransitionState.pfc_first_eligible l at' 0#usize q queue pfc) := by
-  unfold scalar.switch.TransitionState.pfc_first_eligible
-  walk
+  have same : Agree (Both Eq) (scalar.switch.TransitionState.pfc_first_eligible g at' (home n) q queue pfc) (scalar.switch.TransitionState.pfc_first_eligible l at' 0#usize q queue pfc) := by
+    unfold scalar.switch.TransitionState.pfc_first_eligible
+    walk
+  intro _ _ x y a b ea eb
+  refine ⟨same _ _ x y _ _ ea eb, fun j p h => ?_⟩
+  obtain ⟨_, _⟩ := a
+  cases h; subst ea
+  exact eligible_place x
 
 /-- The queue whose transmission ended, at the slot of either engine. -/
 inductive Ended (n : Node) : scalar.switch.SwitchCompletion → scalar.switch.SwitchCompletion → Prop
