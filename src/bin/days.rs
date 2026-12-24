@@ -20,7 +20,6 @@ use output::Output;
 use output::fingerprint;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::str::FromStr;
 use std::time::Instant;
 
 use clap::{Parser, ValueEnum};
@@ -33,8 +32,8 @@ use days::topos::route::RouteWorkers;
 ))]
 use days_executor::CapacityRetryRecord;
 use days_executor::{
-    Backend, ChunkGranularity, CpuConfig, CpuRunTotals, DeviceCapacityCaps, ObservationMode,
-    RunResult, SimulationImage, StaticPartitionPolicy, ValidatedImage, cpu::run_cpu_with_progress,
+    Backend, CpuConfig, CpuRunTotals, DeviceCapacityCaps, ObservationMode, RunResult,
+    SimulationImage, StaticPartitionPolicy, ValidatedImage, cpu::run_cpu_with_progress,
     scalar::run_scalar_with_progress,
 };
 
@@ -58,42 +57,6 @@ enum Engine {
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum Observe {
     Full,
-}
-
-/// `--chunk static|N`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Chunk(ChunkGranularity);
-
-impl FromStr for Chunk {
-    type Err = String;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        if value == "static" {
-            return Ok(Self(ChunkGranularity::Static));
-        }
-        value
-            .parse()
-            .map(|size| Self(ChunkGranularity::Fixed(size)))
-            .map_err(|error| format!("expected `static` or a chunk size: {error}"))
-    }
-}
-
-/// `--straggler-threshold none|N`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct StragglerThreshold(Option<u64>);
-
-impl FromStr for StragglerThreshold {
-    type Err = String;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        if value == "none" {
-            return Ok(Self(None));
-        }
-        value
-            .parse()
-            .map(|events| Self(Some(events)))
-            .map_err(|error| format!("expected `none` or an event count: {error}"))
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -134,15 +97,6 @@ struct Cli {
     /// CPU: worker threads (N >= 1; `--workers 1` is the serial round path). Required.
     #[arg(long, help_heading = "CPU engine")]
     workers: Option<usize>,
-    /// CPU: bulk chunking, `static` or a fixed chunk size.
-    #[arg(long, help_heading = "CPU engine")]
-    chunk: Option<Chunk>,
-    /// CPU: straggler threshold in events, or `none`.
-    #[arg(long, help_heading = "CPU engine")]
-    straggler_threshold: Option<StragglerThreshold>,
-    /// CPU: workers dedicated to stragglers.
-    #[arg(long, help_heading = "CPU engine")]
-    dedicated: Option<usize>,
     /// CPU: spin iterations before a worker parks.
     #[arg(long, help_heading = "CPU engine")]
     spin_before_park: Option<u32>,
@@ -226,12 +180,9 @@ impl Cli {
             .min(image.stop_time_ns)
     }
 
-    fn cpu_options(&self) -> [(&'static str, bool); 7] {
+    fn cpu_options(&self) -> [(&'static str, bool); 4] {
         [
             ("--workers", self.workers.is_some()),
-            ("--chunk", self.chunk.is_some()),
-            ("--straggler-threshold", self.straggler_threshold.is_some()),
-            ("--dedicated", self.dedicated.is_some()),
             ("--spin-before-park", self.spin_before_park.is_some()),
             ("--static-partition", self.static_partition.is_some()),
             ("--repetitions", self.repetitions.is_some()),
@@ -320,14 +271,11 @@ impl Cli {
         let default = CpuConfig::default();
         CpuConfig {
             workers: self.workers.unwrap_or(default.workers),
-            granularity: self.chunk.map_or(ChunkGranularity::Static, |chunk| chunk.0),
             static_partition: match self.static_partition {
                 None => default.static_partition,
                 Some(StaticPartition::Modulo) => StaticPartitionPolicy::Modulo,
                 Some(StaticPartition::RouteLoad) => StaticPartitionPolicy::RouteLoad,
             },
-            straggler_threshold_events: self.straggler_threshold.and_then(|threshold| threshold.0),
-            dedicated_straggler_workers: self.dedicated.unwrap_or(1),
             spin_before_park: self.spin_before_park.unwrap_or(default.spin_before_park),
             ..default
         }
@@ -801,10 +749,6 @@ fn run_cpu_engine(
     lowering_ns: u128,
 ) -> Result<(), String> {
     let config = cli.cpu_config();
-    let chunk = match config.granularity {
-        ChunkGranularity::Static => "static".to_owned(),
-        ChunkGranularity::Fixed(size) => size.to_string(),
-    };
     let static_partition = match config.static_partition {
         StaticPartitionPolicy::Modulo => "modulo",
         StaticPartitionPolicy::RouteLoad => "route-load",
@@ -812,14 +756,7 @@ fn run_cpu_engine(
     if !cli.quiet {
         let workers = config.workers;
         let unit = if workers == 1 { "worker" } else { "workers" };
-        match config.granularity {
-            ChunkGranularity::Static => {
-                eprintln!("CPU · {workers} {unit} · static {static_partition} partition")
-            }
-            ChunkGranularity::Fixed(size) => {
-                eprintln!("CPU · {workers} {unit} · dynamic chunks of {size}")
-            }
-        }
+        eprintln!("CPU · {workers} {unit} · static {static_partition} partition");
     }
     for repetition in 0..cli.repetitions.unwrap_or(1) {
         let mut running = ui::running(cli, image, repetition);
@@ -842,9 +779,7 @@ fn run_cpu_engine(
             &cli.config,
             repetition,
             config.workers,
-            &chunk,
             static_partition,
-            config.straggler_threshold_events,
             config.spin_before_park,
             wall_ns,
             &run.totals,
@@ -868,9 +803,7 @@ fn print_cpu_record(
     path: &Path,
     repetition: usize,
     workers: usize,
-    chunk: &str,
     static_partition: &str,
-    straggler_threshold: Option<u64>,
     spin_before_park: u32,
     wall_ns: u128,
     totals: &CpuRunTotals,
@@ -896,15 +829,9 @@ fn print_cpu_record(
         let mean_lp_time_efficiency = mean(totals.lp_time_parallel_efficiency_sum, round_count);
         let mean_worker_efficiency = mean(totals.worker_parallel_efficiency_sum, round_count);
         let mean_worker_utilization = mean(totals.worker_utilization_sum, round_count);
-        let straggler_lps = totals.straggler_lps;
-        let bulk_chunks = totals.bulk_chunks;
         let owner_batches = totals.owner_batch_messages;
         let worker_wakes = totals.worker_wake_messages;
         let worker_completions = totals.worker_completion_messages;
-        let chunk_requests = totals.chunk_request_messages;
-        let classification_presence_messages = totals.classification_presence_messages;
-        let classification_work_messages = totals.classification_work_messages;
-        let classification_return_messages = totals.classification_return_messages;
         let owner_deliveries = totals.owner_delivery_messages;
         let owner_batches_merged = totals.owner_batches_merged;
         let early_owner_batches_merged = totals.early_owner_batches_merged;
@@ -921,22 +848,16 @@ fn print_cpu_record(
         let coordinator_partition_ns = totals.coordinator_partition_ns;
         let worker_wait_ns = totals.worker_wait_ns;
         let coordinator_exchange_ns = totals.coordinator_exchange_ns;
-        let chunks = straggler_lps.saturating_add(bulk_chunks);
         let legacy_protocol_messages_estimate = 4_u128
             .saturating_mul(workers as u128)
             .saturating_mul(u128::from(round_count))
-            .saturating_add(3_u128.saturating_mul(chunks))
             .saturating_add(owner_batches);
         format!(
             " spin_before_park={spin_before_park} mean_lp_time_efficiency={mean_lp_time_efficiency:.6} \
              mean_worker_efficiency={mean_worker_efficiency:.6} \
              mean_worker_utilization={mean_worker_utilization:.6} \
-             straggler_lps={straggler_lps} bulk_chunks={bulk_chunks} \
              owner_batches={owner_batches} worker_wakes={worker_wakes} \
-             worker_completions={worker_completions} chunk_requests={chunk_requests} \
-             classification_presence_messages={classification_presence_messages} \
-             classification_work_messages={classification_work_messages} \
-             classification_return_messages={classification_return_messages} \
+             worker_completions={worker_completions} \
              owner_deliveries={owner_deliveries} owner_batches_merged={owner_batches_merged} \
              early_owner_batches_merged={early_owner_batches_merged} \
              owner_merge_ns={owner_merge_ns} early_owner_merge_ns={early_owner_merge_ns} \
@@ -966,7 +887,7 @@ fn print_cpu_record(
 
     output.record(format_args!(
         "record=days_cpu config={path} repetition={repetition} mode=cpu workers={workers} \
-         chunk={chunk} static_partition={static_partition} straggler_threshold={} \
+         static_partition={static_partition} \
          rounds={round_count} events={total_events} \
          mean_events_per_round={:.3} max_events_per_round={maximum_events} \
          mean_active_lps={:.3} max_active_lps={maximum_active_lps} \
@@ -977,7 +898,6 @@ fn print_cpu_record(
          physical_lp_probes={physical_lp_probes} \
          {cpu_fields} \
          sourced_packets={} received_packets={} dropped_packets={} wall_ns={wall_ns}",
-        straggler_threshold.map_or_else(|| "none".to_owned(), |value| value.to_string()),
         total_events as f64 / round_divisor as f64,
         total_active_lps as f64 / round_divisor as f64,
         total_horizon_advance as f64 / round_divisor as f64,
@@ -1263,8 +1183,7 @@ mod tests {
     use clap::Parser;
     use days_executor::scalar::run_scalar_with_event_count;
     use days_executor::{
-        CapacityRetryRecord, CapacityWarmStart, ChunkGranularity, DeviceCapacityFloors,
-        StaticPartitionPolicy,
+        CapacityRetryRecord, CapacityWarmStart, DeviceCapacityFloors, StaticPartitionPolicy,
     };
 
     use super::{
@@ -1361,10 +1280,7 @@ mod tests {
         assert_eq!(stock.check_options(), Ok(()));
         let config = stock.cpu_config();
         assert_eq!(config.workers, 3);
-        assert_eq!(config.granularity, ChunkGranularity::Static);
         assert_eq!(config.static_partition, StaticPartitionPolicy::RouteLoad);
-        assert_eq!(config.straggler_threshold_events, None);
-        assert_eq!(config.dedicated_straggler_workers, 1);
         assert_eq!(config.spin_before_park, 4_096);
 
         let tuned = parse(&[
@@ -1372,12 +1288,6 @@ mod tests {
             "cpu",
             "--workers",
             "4",
-            "--chunk",
-            "8",
-            "--straggler-threshold",
-            "100",
-            "--dedicated",
-            "2",
             "--spin-before-park",
             "0",
             "--static-partition",
@@ -1387,25 +1297,9 @@ mod tests {
         ]);
         assert_eq!(tuned.check_options(), Ok(()));
         let config = tuned.cpu_config();
-        assert_eq!(config.granularity, ChunkGranularity::Fixed(8));
-        assert_eq!(config.straggler_threshold_events, Some(100));
-        assert_eq!(config.dedicated_straggler_workers, 2);
         assert_eq!(config.spin_before_park, 0);
         assert_eq!(config.static_partition, StaticPartitionPolicy::Modulo);
         assert_eq!(tuned.repetitions, Some(3));
-
-        let none = parse(&[
-            "--engine",
-            "cpu",
-            "--workers",
-            "1",
-            "--straggler-threshold",
-            "none",
-        ]);
-        assert_eq!(none.cpu_config().straggler_threshold_events, None);
-        assert!(
-            Cli::try_parse_from(["days", "f.toml", "--engine", "cpu", "--chunk", "big"]).is_err()
-        );
     }
 
     #[test]

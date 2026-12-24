@@ -32,7 +32,7 @@ pub struct LpRoundWork {
 ///
 /// Counting transitions keeps round metrics deterministic and avoids per-event timers.
 /// The CPU backend records worker timings separately.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RoundMetrics {
     pub frontier_ns: u64,
     /// Exclusive round boundary. `u128` represents one nanosecond after `u64::MAX`.

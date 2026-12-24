@@ -1,6 +1,6 @@
 //! Persistent whole-LP CPU worker pool for exact safe-horizon rounds.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 use std::hint::spin_loop;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crossbeam::channel::{Receiver, RecvError, Select, Sender, TryRecvError, bounded, unbounded};
 
 use crate::event::{EventFelClass, event_fel_class, is_same_time_tx_ready_continuation};
-use crate::fel::FutureEvents;
+use crate::fel::{FutureEvents, Pending, PendingHeap, TimerMap};
 use crate::safe_horizon::{LpRoundWork, RoundMetrics};
 use crate::scalar::hpcc::OutboundHpccInt;
 use crate::scalar::{
@@ -21,6 +21,8 @@ use crate::{
 };
 
 pub(crate) mod partitioned;
+mod pool;
+mod rounds;
 
 const TIME_AFTER_U64_MAX: u128 = 1_u128 << 64;
 
@@ -60,18 +62,7 @@ pub fn take_unreferenced_cpu_packets_for_testing() -> u64 {
     UNREFERENCED_PACKETS.swap(0, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// LP count per dispatch request.
-///
-/// `Static` computes `ceil(active_bulk_LPs / bulk_workers)` each round. `Fixed` uses the supplied
-/// chunk size and lets a worker request another chunk after completing its current one.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum ChunkGranularity {
-    #[default]
-    Static,
-    Fixed(usize),
-}
-
-/// Deterministic pool-lifetime ownership used by the static CPU path.
+/// Deterministic ownership of the LPs, fixed for the lifetime of the worker pool.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum StaticPartitionPolicy {
     /// Stable baseline assignment by semantic LP slot.
@@ -103,22 +94,19 @@ pub struct CpuFaultInjection {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CpuConfig {
     pub workers: usize,
-    pub granularity: ChunkGranularity,
     pub static_partition: StaticPartitionPolicy,
     /// Empty channel polls before a per-round wait parks the thread. Zero parks immediately.
     ///
-    /// This bounded spin is pool-lifecycle synchronization: it runs once at round/chunk
-    /// boundaries and never from the per-event transition path.
+    /// This bounded spin is pool-lifecycle synchronization: it runs once at round boundaries
+    /// and never from the per-event transition path.
     pub spin_before_park: u32,
-    /// LPs with estimated work strictly greater than this value are stragglers.
-    pub straggler_threshold_events: Option<u64>,
-    /// Maximum workers reserved exclusively for stragglers in a round.
-    pub dedicated_straggler_workers: usize,
     /// Optional deterministic capacity bound used by failure and sizing tests.
     pub max_outbox_events_per_lp: Option<usize>,
     /// What the run keeps about its rounds: run totals only (the default), or also one record per
     /// round.
     pub round_records: CpuRoundRecords,
+    /// Read the clock on the path of a round (the new loop only).
+    pub timings: bool,
     #[doc(hidden)]
     pub fault_injection: Option<CpuFaultInjection>,
 }
@@ -142,39 +130,14 @@ impl Default for CpuConfig {
     fn default() -> Self {
         Self {
             workers: 1,
-            granularity: ChunkGranularity::Static,
             static_partition: StaticPartitionPolicy::RouteLoad,
             spin_before_park: 4_096,
-            straggler_threshold_events: None,
-            dedicated_straggler_workers: 1,
             max_outbox_events_per_lp: None,
             round_records: CpuRoundRecords::Totals,
+            timings: false,
             fault_injection: None,
         }
     }
-}
-
-/// Scheduling class selected for an LP in one round.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum WorkClass {
-    Straggler,
-    Bulk,
-}
-
-/// Deterministic work estimate used by the bucketing pass.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct LpWorkEstimate {
-    pub node: NodeId,
-    pub estimated_events: u64,
-}
-
-/// Backend-neutral round partition shape reusable by later heterogeneous backends.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct WorkPartition {
-    pub stragglers: Vec<LpWorkEstimate>,
-    pub bulk_chunks: Vec<Vec<LpWorkEstimate>>,
-    /// Workers reserved exclusively for straggler chunks while bulk work remains.
-    pub reserved_straggler_workers: Vec<usize>,
 }
 
 /// One LP's measured placement and drain time.
@@ -182,7 +145,6 @@ pub struct WorkPartition {
 pub struct LpExecutionTiming {
     pub node: NodeId,
     pub worker: usize,
-    pub class: WorkClass,
     pub dispatch_order: u64,
     pub started_after_ns: u64,
     pub busy_ns: u64,
@@ -197,24 +159,15 @@ pub struct WorkerRoundTiming {
 }
 
 /// Round metrics with CPU placement and wall-clock timings.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct CpuRoundMetrics {
     pub semantic: RoundMetrics,
-    pub partition: WorkPartition,
     /// Nonempty source-worker × target-owner outbox batches produced.
     pub owner_batch_messages: u64,
     /// Per-round worker assignment/wake channel crossings.
     pub worker_wake_messages: u64,
     /// Per-round worker reply channel crossings.
     pub worker_completion_messages: u64,
-    /// Additional dynamic-granularity chunk requests.
-    pub chunk_request_messages: u64,
-    /// Classified-round peer broadcasts that establish whether dedicated workers are needed.
-    pub classification_presence_messages: u64,
-    /// Classified-round peer batches that route active LP state to execution workers.
-    pub classification_work_messages: u64,
-    /// Classified-round peer batches that restore LP state and deliver remote events to owners.
-    pub classification_return_messages: u64,
     /// Owner-delivery channel crossings not fused into aggregate worker messages.
     pub owner_delivery_messages: u64,
     /// Direct owner batches merged after the owner finished draining this round.
@@ -223,7 +176,7 @@ pub struct CpuRoundMetrics {
     pub early_owner_batches_merged: u64,
     /// Worker time spent merging direct owner batches produced by this round.
     pub owner_merge_ns: u64,
-    /// Subset of owner merge time overlapped with the straggler tail before publication.
+    /// Subset of owner merge time spent before the next horizon publication reached the owner.
     pub early_owner_merge_ns: u64,
     /// Per-LP wall clocks: every round in full observation mode, every 64th static summary round.
     pub lp_timings: Vec<LpExecutionTiming>,
@@ -236,8 +189,7 @@ pub struct CpuRoundMetrics {
     /// Time from the first worker assignment until every worker completion arrives.
     pub worker_wait_ns: u64,
     /// Always zero. The static coordinator routes outboxes and reduces the next minimum as
-    /// replies arrive, charging that work to `worker_wait_ns`. The dynamic path also has
-    /// no separate exchange timer.
+    /// replies arrive, charging that work to `worker_wait_ns`.
     pub coordinator_exchange_ns: u64,
     pub round_wall_time_ns: u64,
 }
@@ -247,10 +199,6 @@ impl CpuRoundMetrics {
     pub const fn pool_messages(&self) -> u64 {
         self.worker_wake_messages
             .saturating_add(self.worker_completion_messages)
-            .saturating_add(self.chunk_request_messages)
-            .saturating_add(self.classification_presence_messages)
-            .saturating_add(self.classification_work_messages)
-            .saturating_add(self.classification_return_messages)
             .saturating_add(self.owner_delivery_messages)
     }
 }
@@ -306,15 +254,9 @@ pub struct CpuRunTotals {
     pub lp_time_parallel_efficiency_sum: f64,
     pub worker_parallel_efficiency_sum: f64,
     pub worker_utilization_sum: f64,
-    pub straggler_lps: u128,
-    pub bulk_chunks: u128,
     pub owner_batch_messages: u128,
     pub worker_wake_messages: u128,
     pub worker_completion_messages: u128,
-    pub chunk_request_messages: u128,
-    pub classification_presence_messages: u128,
-    pub classification_work_messages: u128,
-    pub classification_return_messages: u128,
     pub owner_delivery_messages: u128,
     pub owner_batches_merged: u128,
     pub early_owner_batches_merged: u128,
@@ -356,15 +298,9 @@ impl CpuRunTotals {
         self.lp_time_parallel_efficiency_sum += round.lp_time_parallel_efficiency;
         self.worker_parallel_efficiency_sum += round.worker_parallel_efficiency;
         self.worker_utilization_sum += round.worker_utilization;
-        self.straggler_lps += u128::from(lists.straggler_lps);
-        self.bulk_chunks += u128::from(lists.bulk_chunks);
         self.owner_batch_messages += u128::from(round.owner_batch_messages);
         self.worker_wake_messages += u128::from(round.worker_wake_messages);
         self.worker_completion_messages += u128::from(round.worker_completion_messages);
-        self.chunk_request_messages += u128::from(round.chunk_request_messages);
-        self.classification_presence_messages += u128::from(round.classification_presence_messages);
-        self.classification_work_messages += u128::from(round.classification_work_messages);
-        self.classification_return_messages += u128::from(round.classification_return_messages);
         self.owner_delivery_messages += u128::from(round.owner_delivery_messages);
         self.owner_batches_merged += u128::from(round.owner_batches_merged);
         self.early_owner_batches_merged += u128::from(round.early_owner_batches_merged);
@@ -405,8 +341,6 @@ struct RoundLists {
     /// LPs whose wall clock was sampled this round.
     timed_lps: u64,
     lp_busy_ns: u128,
-    straggler_lps: u64,
-    bulk_chunks: u64,
 }
 
 impl RoundLists {
@@ -431,8 +365,6 @@ impl RoundLists {
                 .iter()
                 .map(|timing| u128::from(timing.busy_ns))
                 .sum(),
-            straggler_lps: round.partition.stragglers.len() as u64,
-            bulk_chunks: round.partition.bulk_chunks.len() as u64,
         }
     }
 }
@@ -440,15 +372,11 @@ impl RoundLists {
 /// One worker's per-LP facts of one round, folded as it drains (`CpuRoundRecords::Totals`).
 ///
 /// Counts of LPs are `u32` and every sum is `u64` (checked; busy time saturates), so the tally
-/// stays 64 B: the round reply that carries it is copied out of the reply channel.
+/// stays 56 B: the round reply that carries it is copied out of the reply channel.
 #[derive(Clone, Copy, Debug, Default)]
 struct RoundTally {
     active_lps: u32,
     timed_lps: u32,
-    straggler_lps: u32,
-    /// Whether this worker executed a bulk LP (the classified path's bulk chunks). Also the niche
-    /// that keeps `ExecutedLps` as small as the tally.
-    has_bulk: bool,
     events: u64,
     messages: u64,
     max_lp_events: u64,
@@ -479,12 +407,6 @@ impl RoundTally {
             self.lp_busy_ns = self.lp_busy_ns.saturating_add(executed.timing.busy_ns);
             self.lp_busy_max_ns = self.lp_busy_max_ns.max(executed.timing.busy_ns);
         }
-        match executed.timing.class {
-            WorkClass::Straggler => {
-                self.straggler_lps = self.straggler_lps.checked_add(1).ok_or(overflow)?;
-            }
-            WorkClass::Bulk => self.has_bulk = true,
-        }
         Ok(())
     }
 
@@ -499,11 +421,6 @@ impl RoundTally {
             .timed_lps
             .checked_add(other.timed_lps)
             .ok_or(overflow)?;
-        self.straggler_lps = self
-            .straggler_lps
-            .checked_add(other.straggler_lps)
-            .ok_or(overflow)?;
-        self.has_bulk |= other.has_bulk;
         self.events = self.events.checked_add(other.events).ok_or(overflow)?;
         self.messages = self.messages.checked_add(other.messages).ok_or(overflow)?;
         self.max_lp_events = self.max_lp_events.max(other.max_lp_events);
@@ -549,8 +466,6 @@ impl ExecutedLps {
 struct RoundLpsGathered {
     per_lp: Vec<ExecutedLp>,
     tally: RoundTally,
-    /// Workers that executed at least one bulk LP (the classified path's bulk chunk count).
-    bulk_workers: u64,
 }
 
 impl RoundLpsGathered {
@@ -558,19 +473,13 @@ impl RoundLpsGathered {
         Self {
             per_lp: Vec::new(),
             tally: RoundTally::default(),
-            bulk_workers: 0,
         }
     }
     #[cfg_attr(feature = "viz", inline(always))]
     fn gather(&mut self, executed: ExecutedLps) -> Result<(), ExecutionError> {
         match executed {
             ExecutedLps::PerLp(records) => self.per_lp.extend(*records),
-            ExecutedLps::Tally(tally) => {
-                if tally.has_bulk {
-                    self.bulk_workers += 1;
-                }
-                self.tally.merge(&tally)?;
-            }
+            ExecutedLps::Tally(tally) => self.tally.merge(&tally)?,
         }
         Ok(())
     }
@@ -713,19 +622,14 @@ pub fn run_cpu_with_progress(
     observation_mode: ObservationMode,
     progress: Option<&mut dyn crate::Progress>,
 ) -> Result<CpuRun, ExecutionError> {
-    #[rustfmt::skip]
-    let run = run_cpu_collecting_metrics(
+    run_tapped(
         image,
-        exclusive_horizon_ns, config,
-        observation_mode, progress,
-        #[cfg(feature = "viz")] (),
-    )?;
-    let (totals, rounds) = run.metrics.finish();
-    Ok(CpuRun {
-        result: run.result,
-        totals,
-        rounds,
-    })
+        exclusive_horizon_ns,
+        config,
+        observation_mode,
+        progress,
+        (),
+    )
 }
 
 // The coordinator can report the current round before its late timing attribution
@@ -746,157 +650,34 @@ impl RoundProgress<'_> {
     }
 }
 
-fn run_cpu_collecting_metrics(
+fn run_tapped(
     image: &SimulationImage,
     exclusive_horizon_ns: Option<u64>,
     config: CpuConfig,
     observation_mode: ObservationMode,
     progress: Option<&mut dyn crate::Progress>,
-    #[cfg(feature = "viz")] mut tap: impl crate::viz::Collect,
-) -> Result<CollectedCpuRun, ExecutionError> {
+    tap: impl pool::Collect,
+) -> Result<CpuRun, ExecutionError> {
     validate_config(config)?;
     let progress = progress.map(|sink| RoundProgress {
         sink,
         events: 0,
         stop_ns: image.stop_time_ns,
     });
-    if config.granularity == ChunkGranularity::Static && config.straggler_threshold_events.is_some()
-    {
-        return run_classified_static_cpu_with_observations(
-            image,
-            exclusive_horizon_ns,
-            config,
-            observation_mode,
-            progress,
-            #[cfg(feature = "viz")]
-            tap,
-        );
-    }
-    if config.granularity == ChunkGranularity::Static {
-        return run_owned_static_cpu_with_observations(
-            image,
-            exclusive_horizon_ns,
-            config,
-            observation_mode,
-            progress,
-            #[cfg(feature = "viz")]
-            tap,
-        );
-    }
-    let lps = build_lps(image, observation_mode)?;
-    let shards = partition_initial_ownership(lps, config.workers)?;
-    let minimum_lookahead_ns = image.channels.iter().map(|c| c.min_delay_ns).min();
-    if minimum_lookahead_ns == Some(0) {
-        return Err(ExecutionError::NonPositiveLookahead);
-    }
-    let configured_stop = u128::from(image.stop_time_ns) + 1;
-    let run_end = exclusive_horizon_ns
-        .map(u128::from)
-        .unwrap_or(TIME_AFTER_U64_MAX)
-        .min(configured_stop);
-    crossbeam::scope(|scope| {
-        let reply_capacity = config.workers.saturating_mul(4).max(1);
-        let (reply_tx, reply_rx) = bounded(reply_capacity);
-        let has_hpcc = crate::scalar::image_has_hpcc(image);
-        let mut routes = Vec::with_capacity(config.workers);
-        let mut ingresses = Vec::with_capacity(config.workers);
-        for _ in 0..config.workers {
-            let (remote_tx, remote_rx) = unbounded();
-            let (hpcc_tx, hpcc_rx) = if has_hpcc {
-                let (tx, rx) = unbounded();
-                (Some(tx), Some(rx))
-            } else {
-                (None, None)
-            };
-            routes.push(OwnerRoutes {
-                remote: remote_tx,
-                hpcc: hpcc_tx,
-            });
-            ingresses.push(Some(OwnerIngress {
-                remote: remote_rx,
-                hpcc: hpcc_rx,
-            }));
-        }
-        let mut commands = Vec::with_capacity(config.workers);
-        for shard in shards {
-            let (command_tx, command_rx) = bounded(1);
-            commands.push(command_tx);
-            let worker_reply = reply_tx.clone();
-            let worker_ingress = ingresses[shard.worker]
-                .take()
-                .expect("each worker owns one ingress receiver");
-            #[cfg(feature = "viz")]
-            let drain = tap.worker(shard.worker);
-            scope.spawn(move |_| {
-                let worker = shard.worker;
-                let loop_fn = if shard.hpcc_enabled {
-                    worker_loop::<true>
-                } else {
-                    worker_loop::<false>
-                };
-                let outcome = catch_unwind(AssertUnwindSafe(|| {
-                    loop_fn(
-                        shard,
-                        command_rx,
-                        worker_ingress,
-                        &worker_reply,
-                        config.spin_before_park,
-                        #[cfg(feature = "viz")]
-                        drain,
-                    )
-                }));
-                if outcome.is_err() {
-                    if config.fault_injection.is_some_and(|fault| {
-                        fault.worker == worker && fault.kind == CpuFaultKind::Panic
-                    }) {
-                        let _ = worker_reply.send(WorkerReply::Failed {
-                            error: ExecutionError::WorkerChannelDisconnected,
-                        });
-                    }
-                    let _ = worker_reply.send(WorkerReply::Failed {
-                        error: ExecutionError::WorkerPanicked { worker },
-                    });
-                }
-            });
-        }
-        drop(reply_tx);
-
-        let result = run_coordinator(
-            image,
-            config,
-            run_end,
-            minimum_lookahead_ns,
-            &commands,
-            &reply_rx,
-            &routes,
-            observation_mode,
-            progress,
-            #[cfg(feature = "viz")]
-            tap,
-        );
-        drop(commands);
-        match result {
-            Ok(run) => Ok(run),
-            Err(error) => Err(drain_worker_errors(&reply_rx, error)),
-        }
-    })
-    .map_err(|_| ExecutionError::WorkerChannelDisconnected)?
+    run_owned_static_cpu_with_observations(
+        image,
+        exclusive_horizon_ns,
+        config,
+        observation_mode,
+        progress,
+        tap,
+    )
 }
 
-fn validate_config(config: CpuConfig) -> Result<(), ExecutionError> {
+pub(crate) fn validate_config(config: CpuConfig) -> Result<(), ExecutionError> {
     if config.workers == 0 {
         return Err(ExecutionError::InvalidCpuConfig(
             "workers must be greater than zero",
-        ));
-    }
-    if matches!(config.granularity, ChunkGranularity::Fixed(0)) {
-        return Err(ExecutionError::InvalidCpuConfig(
-            "fixed chunk granularity must be greater than zero",
-        ));
-    }
-    if config.straggler_threshold_events.is_some() && config.dedicated_straggler_workers == 0 {
-        return Err(ExecutionError::InvalidCpuConfig(
-            "straggler routing requires at least one dedicated worker",
         ));
     }
     if let Some(fault) = config.fault_injection {
@@ -920,8 +701,8 @@ fn run_owned_static_cpu_with_observations(
     config: CpuConfig,
     observation_mode: ObservationMode,
     progress: Option<RoundProgress<'_>>,
-    #[cfg(feature = "viz")] mut tap: impl crate::viz::Collect,
-) -> Result<CollectedCpuRun, ExecutionError> {
+    #[cfg_attr(not(feature = "viz"), allow(unused_mut))] mut tap: impl pool::Collect,
+) -> Result<CpuRun, ExecutionError> {
     let lps = build_lps(image, observation_mode)?;
     let (shards, placement) = partition_static_ownership(lps, image, config)?;
     let minimum_lookahead_ns = image.channels.iter().map(|c| c.min_delay_ns).min();
@@ -933,6 +714,19 @@ fn run_owned_static_cpu_with_observations(
         .map(u128::from)
         .unwrap_or(TIME_AFTER_U64_MAX)
         .min(configured_stop);
+    if run_end <= u128::from(u64::MAX) {
+        return pool::run(
+            image,
+            config,
+            run_end,
+            minimum_lookahead_ns,
+            shards,
+            &placement,
+            observation_mode,
+            progress,
+            tap,
+        );
+    }
 
     crossbeam::scope(|scope| {
         let (reply_tx, reply_rx) = bounded(config.workers.saturating_mul(2).max(1));
@@ -1010,222 +804,36 @@ fn run_owned_static_cpu_with_observations(
         );
         drop(commands);
         match result {
-            Ok(run) => Ok(run),
+            Ok(run) => {
+                let (totals, rounds) = run.metrics.finish();
+                Ok(CpuRun {
+                    result: run.result,
+                    totals,
+                    rounds,
+                })
+            }
             Err(error) => Err(drain_owned_worker_errors(&reply_rx, error)),
         }
     })
     .map_err(|_| ExecutionError::WorkerChannelDisconnected)?
 }
 
-/// Classified workers exchange presence, then route stragglers and return active
-/// LPs peer-to-peer at round barriers. The coordinator never relays the LPs.
-fn run_classified_static_cpu_with_observations(
-    image: &SimulationImage,
-    exclusive_horizon_ns: Option<u64>,
-    config: CpuConfig,
-    observation_mode: ObservationMode,
-    progress: Option<RoundProgress<'_>>,
-    #[cfg(feature = "viz")] mut tap: impl crate::viz::Collect,
-) -> Result<CollectedCpuRun, ExecutionError> {
-    let lps = build_lps(image, observation_mode)?;
-    let ownership_config = CpuConfig {
-        straggler_threshold_events: None,
-        ..config
-    };
-    let (shards, placement) = partition_static_ownership(lps, image, ownership_config)?;
-    let minimum_lookahead_ns = image.channels.iter().map(|c| c.min_delay_ns).min();
-    if minimum_lookahead_ns == Some(0) {
-        return Err(ExecutionError::NonPositiveLookahead);
-    }
-    let configured_stop = u128::from(image.stop_time_ns) + 1;
-    let run_end = exclusive_horizon_ns
-        .map(u128::from)
-        .unwrap_or(TIME_AFTER_U64_MAX)
-        .min(configured_stop);
-    crossbeam::scope(|scope| {
-        let (reply_tx, reply_rx) = bounded(config.workers.saturating_mul(2).max(1));
-        let mut presence_routes = Vec::with_capacity(config.workers);
-        let mut presence_ingresses = Vec::with_capacity(config.workers);
-        let mut work_routes = Vec::with_capacity(config.workers);
-        let mut work_ingresses = Vec::with_capacity(config.workers);
-        let mut return_routes = Vec::with_capacity(config.workers);
-        let mut return_ingresses = Vec::with_capacity(config.workers);
-        for _ in 0..config.workers {
-            let (presence_tx, presence_rx) = unbounded();
-            presence_routes.push(presence_tx);
-            presence_ingresses.push(Some(presence_rx));
-            let (work_tx, work_rx) = unbounded();
-            work_routes.push(work_tx);
-            work_ingresses.push(Some(work_rx));
-            let (return_tx, return_rx) = unbounded();
-            return_routes.push(return_tx);
-            return_ingresses.push(Some(return_rx));
-        }
-        let mut commands = Vec::with_capacity(config.workers);
-        for shard in shards {
-            let worker = shard.worker;
-            let (command_tx, command_rx) = bounded(1);
-            commands.push(command_tx);
-            let worker_reply = reply_tx.clone();
-            let worker_presence_routes = presence_routes.clone();
-            let worker_work_routes = work_routes.clone();
-            let worker_return_routes = return_routes.clone();
-            let presence_ingress = presence_ingresses[worker]
-                .take()
-                .expect("each classified worker owns one presence receiver");
-            let work_ingress = work_ingresses[worker]
-                .take()
-                .expect("each classified worker owns one work receiver");
-            let return_ingress = return_ingresses[worker]
-                .take()
-                .expect("each classified worker owns one return receiver");
-            let worker_placement = &placement;
-            #[cfg(feature = "viz")]
-            let drain = tap.worker(shard.worker);
-            scope.spawn(move |_| {
-                let loop_fn = if shard.hpcc_enabled {
-                    classified_worker_loop::<true>
-                } else {
-                    classified_worker_loop::<false>
-                };
-                let outcome = catch_unwind(AssertUnwindSafe(|| {
-                    loop_fn(
-                        shard,
-                        command_rx,
-                        presence_ingress,
-                        work_ingress,
-                        return_ingress,
-                        &worker_presence_routes,
-                        &worker_work_routes,
-                        &worker_return_routes,
-                        worker_placement,
-                        &worker_reply,
-                        config,
-                        #[cfg(feature = "viz")]
-                        drain,
-                    )
-                }));
-                if outcome.is_err() {
-                    if config.fault_injection.is_some_and(|fault| {
-                        fault.worker == worker && fault.kind == CpuFaultKind::Panic
-                    }) {
-                        let _ = worker_reply.send(OwnedWorkerReply::Failed {
-                            error: ExecutionError::WorkerChannelDisconnected,
-                        });
-                    }
-                    let _ = worker_reply.send(OwnedWorkerReply::Failed {
-                        error: ExecutionError::WorkerPanicked { worker },
-                    });
-                }
-            });
-        }
-        drop(reply_tx);
-        #[rustfmt::skip]
-        let result = run_owned_static_coordinator(
-            image, config, run_end, minimum_lookahead_ns,
-            &commands, &reply_rx,
-            observation_mode, progress,
-            #[cfg(feature = "viz")] tap,
-        );
-        drop(commands);
-        match result {
-            Ok(run) => Ok(run),
-            Err(error) => Err(drain_owned_worker_errors(&reply_rx, error)),
-        }
-    })
-    .map_err(|_| ExecutionError::WorkerChannelDisconnected)?
-}
-
-struct CpuLp<'image> {
+struct CpuLp<'image, H = BinaryHeap<Pending>, M = BTreeMap<EventKey, Event>> {
     lp_slot: usize,
     node: NodeDescriptor,
     transitions: TransitionState<'image>,
-    futures: FutureEvents,
+    futures: FutureEvents<H, M>,
     pinned_packets: BTreeSet<PayloadId>,
 }
 
-impl CpuLp<'_> {
+impl<H: PendingHeap, M: TimerMap> CpuLp<'_, H, M> {
     fn next_key(&self) -> Option<EventKey> {
         self.futures.peek_key()
     }
+}
 
-    fn estimated_work(&self, exclusive_horizon_ns: u128) -> Result<u64, ExecutionError> {
-        u64::try_from(self.futures.count_below(exclusive_horizon_ns))
-            .map_err(|_| ExecutionError::CounterOverflow(self.node.id))
-    }
-    /// Drains with fresh buffers: the classified and dynamic paths, and tests.
-    fn drain<const HPCC: bool>(
-        &mut self,
-        exclusive_horizon_ns: u128,
-        outbox_capacity: Option<usize>,
-        fault: Option<CpuFaultInjection>,
-        worker: usize,
-        round: u64,
-        #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
-    ) -> Result<DrainOutput, ExecutionError> {
-        let mut scratch = DrainScratch::default();
-        #[rustfmt::skip]
-        let work = self.drain_with::<HPCC>(
-            &mut scratch, exclusive_horizon_ns, outbox_capacity,
-            fault, worker, round,
-            #[cfg(feature = "viz")] tap,
-        )?;
-        Ok((
-            work,
-            scratch.outbox,
-            scratch.spray_choices,
-            scratch.hpcc_outbound,
-        ))
-    }
+impl CpuLp<'_> {
     /// Drain below the horizon, leaving remote children in emission order in scratch.outbox.
-    #[cfg_attr(feature = "viz", allow(clippy::too_many_arguments))]
-    fn drain_with<const HPCC: bool>(
-        &mut self,
-        scratch: &mut DrainScratch,
-        exclusive_horizon_ns: u128,
-        outbox_capacity: Option<usize>,
-        fault: Option<CpuFaultInjection>,
-        worker: usize,
-        round: u64,
-        #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
-    ) -> Result<LpRoundWork, ExecutionError> {
-        if self.transitions.has_swift() {
-            // Admission refuses Swift with spraying or HPCC.
-            self.drain_with_mode::<false, false, true>(
-                scratch,
-                exclusive_horizon_ns,
-                outbox_capacity,
-                fault,
-                worker,
-                round,
-                #[cfg(feature = "viz")]
-                tap,
-            )
-        } else if self.transitions.has_spray() {
-            self.drain_with_mode::<HPCC, true, false>(
-                scratch,
-                exclusive_horizon_ns,
-                outbox_capacity,
-                fault,
-                worker,
-                round,
-                #[cfg(feature = "viz")]
-                tap,
-            )
-        } else {
-            self.drain_with_mode::<HPCC, false, false>(
-                scratch,
-                exclusive_horizon_ns,
-                outbox_capacity,
-                fault,
-                worker,
-                round,
-                #[cfg(feature = "viz")]
-                tap,
-            )
-        }
-    }
-
     #[cfg_attr(feature = "viz", allow(clippy::too_many_arguments))]
     fn drain_with_mode<const HPCC: bool, const SPRAY: bool, const SWIFT: bool>(
         &mut self,
@@ -1258,7 +866,11 @@ impl CpuLp<'_> {
         let mut fallback_classified_pushes = 0_u64;
         let mut continuation = None;
         #[cfg(feature = "viz")]
-        tap.open(self.node, exclusive_horizon_ns, &self.transitions);
+        tap.open(
+            self.node,
+            exclusive_horizon_ns.min(u128::from(u64::MAX)) as u64,
+            &self.transitions,
+        );
         while continuation.is_some()
             || self
                 .futures
@@ -1408,61 +1020,17 @@ struct DrainScratch {
     spray_choices: Vec<(NodeId, crate::SprayPacketChoice)>,
 }
 
-type DrainOutput = (
-    LpRoundWork,
-    Vec<RemoteEnvelope>,
-    Vec<(NodeId, crate::SprayPacketChoice)>,
-    Vec<OutboundHpccInt>,
-);
-
 #[derive(Clone, Copy)]
 struct RemoteEnvelope {
     event: Event,
     packet: PacketDescriptor,
 }
 
-#[derive(Default)]
-struct DynamicOwnerBatch {
-    envelopes: Vec<RemoteEnvelope>,
-    spray_choices: Vec<(NodeId, crate::SprayPacketChoice)>,
-}
-
-impl DynamicOwnerBatch {
-    fn is_empty(&self) -> bool {
-        self.envelopes.is_empty() && self.spray_choices.is_empty()
-    }
-}
-
-struct ActiveLp<'image> {
-    owner_worker: usize,
-    owner_slot: usize,
-    estimated_events: u64,
-    lp: CpuLp<'image>,
-}
-
 struct ExecutedLp {
     work: LpRoundWork,
-    estimated_events: u64,
     messages_exchanged: u64,
     timing: LpExecutionTiming,
     timing_sampled: bool,
-}
-
-struct ReturnedLp<'image> {
-    owner_worker: usize,
-    owner_slot: usize,
-    lp: CpuLp<'image>,
-}
-
-#[derive(Clone)]
-struct OwnerRoutes {
-    remote: Sender<DynamicOwnerBatch>,
-    hpcc: Option<Sender<Vec<OutboundHpccInt>>>,
-}
-
-struct OwnerIngress {
-    remote: Receiver<DynamicOwnerBatch>,
-    hpcc: Option<Receiver<Vec<OutboundHpccInt>>>,
 }
 
 #[derive(Clone)]
@@ -1500,29 +1068,6 @@ struct StaticOwnerBatch {
     /// The sending worker, to which the owner hands the emptied buffer back.
     source: usize,
     envelopes: Vec<RemoteEnvelope>,
-}
-
-#[derive(Clone, Copy)]
-struct ClassifiedPresence {
-    round: u64,
-    source: usize,
-    has_straggler: bool,
-}
-
-struct ClassifiedWorkBatch<'image> {
-    round: u64,
-    source: usize,
-    items: Vec<ActiveLp<'image>>,
-}
-
-struct ClassifiedReturnBatch<'image> {
-    round: u64,
-    source: usize,
-    states: Vec<ReturnedLp<'image>>,
-    envelopes: Vec<RemoteEnvelope>,
-    #[allow(clippy::box_collection)]
-    hpcc_int: Option<Box<Vec<OutboundHpccInt>>>,
-    spray_choices: Vec<(NodeId, crate::SprayPacketChoice)>,
 }
 
 /// One bit per recipient. Up to 64 owners fit inline (16 B), otherwise use a thin pointer.
@@ -1641,6 +1186,32 @@ impl OwnerFrontierIndex {
             (false, None) => {}
         }
         Ok(())
+    }
+
+    /// The least entry, without counting a probe.
+    fn first_ns(&self) -> Option<u64> {
+        match self.heap.first() {
+            Some(first) => Some(first.time_ns),
+            None => None,
+        }
+    }
+
+    /// A new event of a process: its entry falls to the time of `key` if that is earlier.
+    #[inline(always)]
+    fn lower(
+        &mut self,
+        owner_slot: usize,
+        node: NodeId,
+        key: EventKey,
+        physical_lp_probes: &mut u64,
+    ) -> Result<(), ExecutionError> {
+        if owner_slot < self.index_slot.len() {
+            let index = self.index_slot[owner_slot];
+            if index < self.heap.len() && self.heap[index].time_ns <= key.time_ns {
+                return Ok(());
+            }
+        }
+        self.update(owner_slot, node, Some(key), physical_lp_probes)
     }
 
     fn peek_min(
@@ -1765,80 +1336,6 @@ impl StaticPlacement {
     }
 }
 
-enum WorkerCommand<'image> {
-    Extract {
-        round: u64,
-        exclusive_horizon_ns: u128,
-    },
-    Execute {
-        round: u64,
-        round_start: Instant,
-        exclusive_horizon_ns: u128,
-        class: WorkClass,
-        first_dispatch_order: u64,
-        items: Vec<ActiveLp<'image>>,
-        outbox_capacity: Option<usize>,
-        fault: Option<CpuFaultInjection>,
-        workers: usize,
-    },
-    RestoreAndMerge {
-        #[cfg(feature = "viz")]
-        sample: bool,
-        round: u64,
-        exclusive_horizon_ns: u128,
-        workers: usize,
-        returned: Vec<ReturnedLp<'image>>,
-    },
-    Finish,
-}
-
-enum WorkerReply<'image> {
-    Ready {
-        worker: usize,
-        minimum_ns: Option<u64>,
-    },
-    Active {
-        worker: usize,
-        round: u64,
-        active: Vec<ActiveLp<'image>>,
-        heap_pops: u64,
-        physical_lp_probes: u64,
-        busy_ns: u64,
-    },
-    ChunkStarted {
-        worker: usize,
-        round: u64,
-        class: WorkClass,
-    },
-    ChunkComplete {
-        worker: usize,
-        round: u64,
-        class: WorkClass,
-        executed: Vec<ExecutedLp>,
-        returned: Vec<ReturnedLp<'image>>,
-        remote_by_owner: Vec<DynamicOwnerBatch>,
-        #[allow(clippy::box_collection)]
-        hpcc_by_owner: Option<Box<Vec<Vec<OutboundHpccInt>>>>,
-        busy_ns: u64,
-    },
-    MergeComplete {
-        worker: usize,
-        round: u64,
-        frontier_updates: u64,
-        heap_pops: u64,
-        physical_lp_probes: u64,
-        minimum_ns: Option<u64>,
-        busy_ns: u64,
-    },
-    Finished {
-        worker: usize,
-        lps: Vec<CpuLp<'image>>,
-    },
-    Failed {
-        error: ExecutionError,
-    },
-}
-
 #[derive(Clone, Copy)]
 enum OwnedWorkerCommand {
     RunRound {
@@ -1869,7 +1366,7 @@ enum OwnedWorkerReply<'image> {
         frontier_updates: u64,
         heap_pops: u64,
         physical_lp_probes: u64,
-        /// Minimum pending or (unclassified) sent time. Across workers this yields the
+        /// Minimum pending or sent time. Across workers this yields the
         /// next frontier regardless of which owner currently holds each remote event.
         minimum_ns: Option<u64>,
         busy_ns: u64,
@@ -1879,664 +1376,13 @@ enum OwnedWorkerReply<'image> {
         lps: Vec<CpuLp<'image>>,
         inbound: InboundMergeMetrics,
         /// Test hooks, in a partition: per round, the least pending time after the preceding
-        /// round's batches merged (empty outside a partition and on the classified path).
+        /// round's batches merged (empty outside a partition).
         #[cfg(feature = "planner-test-hooks")]
         post_merge_minima: Vec<Option<u64>>,
     },
     Failed {
         error: ExecutionError,
     },
-}
-
-fn worker_loop<'image, const HPCC: bool>(
-    mut shard: WorkerShard<'image>,
-    commands: Receiver<WorkerCommand<'image>>,
-    ingress: OwnerIngress,
-    replies: &Sender<WorkerReply<'image>>,
-    spin_before_park: u32,
-    #[cfg(feature = "viz")] mut tap: impl crate::viz::Drain,
-) {
-    let mut initial_heap_pops = 0;
-    let mut initial_physical_lp_probes = 0;
-    let initial_minimum_ns = shard
-        .frontier
-        .peek_min(&mut initial_heap_pops, &mut initial_physical_lp_probes)
-        .map(|entry| entry.time_ns);
-    if replies
-        .send(WorkerReply::Ready {
-            worker: shard.worker,
-            minimum_ns: initial_minimum_ns,
-        })
-        .is_err()
-    {
-        return;
-    }
-    while let Ok(command) = receive_spin_then_park(&commands, spin_before_park) {
-        let result = match command {
-            WorkerCommand::Extract {
-                round,
-                exclusive_horizon_ns,
-            } => {
-                let started = Instant::now();
-                match shard.extract(exclusive_horizon_ns) {
-                    Ok((active, heap_pops, physical_lp_probes)) => {
-                        replies.send(WorkerReply::Active {
-                            worker: shard.worker,
-                            round,
-                            active,
-                            heap_pops,
-                            physical_lp_probes,
-                            busy_ns: elapsed_ns(started),
-                        })
-                    }
-                    Err(error) => {
-                        let _ = replies.send(WorkerReply::Failed { error });
-                        return;
-                    }
-                }
-            }
-            #[rustfmt::skip]
-            WorkerCommand::Execute {
-                round, round_start, exclusive_horizon_ns,
-                class, first_dispatch_order, items,
-                outbox_capacity, fault,
-                workers,
-            } => {
-                if replies
-                    .send(WorkerReply::ChunkStarted {
-                        worker: shard.worker,
-                        round,
-                        class,
-                    })
-                    .is_err()
-                {
-                    return;
-                }
-                let chunk_started = Instant::now();
-                let mut executed = Vec::with_capacity(items.len());
-                let mut returned = Vec::with_capacity(items.len());
-                let mut remote_by_owner = (0..workers)
-                    .map(|_| DynamicOwnerBatch::default())
-                    .collect::<Vec<_>>();
-                let mut hpcc_by_owner: Option<Box<Vec<Vec<OutboundHpccInt>>>> = None;
-                for (offset, mut active) in items.into_iter().enumerate() {
-                    let lp_started = Instant::now();
-                    let started_after_ns =
-                        duration_ns(lp_started.saturating_duration_since(round_start));
-                    let drain = active.lp.drain::<HPCC>(
-                        exclusive_horizon_ns,
-                        outbox_capacity,
-                        fault,
-                        shard.worker,
-                        round,
-                        #[cfg(feature = "viz")]
-                        &mut tap,
-                    );
-                    let (work, outbox, spray_choices, hpcc_outbox) = match drain {
-                        Ok(result) => result,
-                        Err(error) => {
-                            let _ = replies.send(WorkerReply::Failed { error });
-                            return;
-                        }
-                    };
-                    let messages_exchanged = match u64::try_from(outbox.len()) {
-                        Ok(count) => count,
-                        Err(_) => {
-                            let _ = replies.send(WorkerReply::Failed {
-                                error: ExecutionError::CounterOverflow(active.lp.node.id),
-                            });
-                            return;
-                        }
-                    };
-                    let timing = LpExecutionTiming {
-                        node: active.lp.node.id,
-                        worker: shard.worker,
-                        class,
-                        dispatch_order: first_dispatch_order.saturating_add(offset as u64),
-                        started_after_ns,
-                        busy_ns: elapsed_ns(lp_started),
-                    };
-                    let owner_worker = active.owner_worker;
-                    returned.push(ReturnedLp {
-                        owner_worker,
-                        owner_slot: active.owner_slot,
-                        lp: active.lp,
-                    });
-                    for envelope in outbox {
-                        let Ok(target_slot) = usize::try_from(envelope.event.target.0) else {
-                            let _ = replies.send(WorkerReply::Failed {
-                                error: ExecutionError::UnknownNode(envelope.event.target),
-                            });
-                            return;
-                        };
-                        remote_by_owner[target_slot % workers]
-                            .envelopes
-                            .push(envelope);
-                    }
-                    for (target, choice) in spray_choices {
-                        let Ok(target_slot) = usize::try_from(target.0) else {
-                            let _ = replies.send(WorkerReply::Failed {
-                                error: ExecutionError::UnknownNode(target),
-                            });
-                            return;
-                        };
-                        remote_by_owner[target_slot % workers]
-                            .spray_choices
-                            .push((target, choice));
-                    }
-                    if HPCC && !hpcc_outbox.is_empty() {
-                        let owners = hpcc_by_owner
-                            .get_or_insert_with(|| Box::new((0..workers).map(|_| Vec::new()).collect()));
-                        for item in hpcc_outbox {
-                            let Ok(target_slot) = usize::try_from(item.target.0) else {
-                                let _ = replies.send(WorkerReply::Failed {
-                                    error: ExecutionError::UnknownNode(item.target),
-                                });
-                                return;
-                            };
-                            owners[target_slot % workers].push(item);
-                        }
-                    }
-                    executed.push(ExecutedLp {
-                        work,
-                        estimated_events: active.estimated_events,
-                        messages_exchanged,
-                        timing,
-                        timing_sampled: true,
-                    });
-                }
-                replies.send(WorkerReply::ChunkComplete {
-                    worker: shard.worker,
-                    round,
-                    class,
-                    executed,
-                    returned,
-                    remote_by_owner,
-                    hpcc_by_owner,
-                    busy_ns: elapsed_ns(chunk_started),
-                })
-            }
-            #[rustfmt::skip]
-            WorkerCommand::RestoreAndMerge {
-                round, exclusive_horizon_ns, workers, returned,
-                #[cfg(feature = "viz")] sample,
-            } => {
-                let started = Instant::now();
-                match shard.restore_and_merge(&ingress, returned, exclusive_horizon_ns, workers) {
-                    Ok((frontier_updates, heap_pops, physical_lp_probes, minimum_ns)) => {
-                        #[cfg(feature = "viz")]
-                        shard.respond(&mut tap, round, sample);
-                        replies.send(WorkerReply::MergeComplete {
-                            worker: shard.worker, round,
-                            frontier_updates, heap_pops,
-                            physical_lp_probes, minimum_ns, busy_ns: elapsed_ns(started),
-                        })
-                    }
-                    Err(error) => {
-                        let _ = replies.send(WorkerReply::Failed { error });
-                        return;
-                    }
-                }
-            }
-            WorkerCommand::Finish => {
-                #[cfg(feature = "viz")]
-                shard.capture(&mut tap);
-                let mut lps = Vec::with_capacity(shard.lps.len());
-                for lp in shard.lps {
-                    let Some(lp) = lp else {
-                        let _ = replies.send(WorkerReply::Failed {
-                            error: ExecutionError::WorkerFailed {
-                                worker: shard.worker,
-                                round: u64::MAX,
-                            },
-                        });
-                        return;
-                    };
-                    lps.push(lp);
-                }
-                let _ = replies.send(WorkerReply::Finished {
-                    worker: shard.worker,
-                    lps,
-                });
-                return;
-            }
-        };
-        if result.is_err() {
-            return;
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn classified_worker_loop<'image, const HPCC: bool>(
-    mut shard: WorkerShard<'image>,
-    commands: Receiver<OwnedWorkerCommand>,
-    presence_ingress: Receiver<ClassifiedPresence>,
-    work_ingress: Receiver<ClassifiedWorkBatch<'image>>,
-    return_ingress: Receiver<ClassifiedReturnBatch<'image>>,
-    presence_routes: &[Sender<ClassifiedPresence>],
-    work_routes: &[Sender<ClassifiedWorkBatch<'image>>],
-    return_routes: &[Sender<ClassifiedReturnBatch<'image>>],
-    placement: &StaticPlacement,
-    replies: &Sender<OwnedWorkerReply<'image>>,
-    config: CpuConfig,
-    #[cfg(feature = "viz")] mut tap: impl crate::viz::Drain,
-) {
-    let mut setup_heap_pops = 0;
-    let mut setup_physical_lp_probes = 0;
-    let minimum_ns = shard
-        .frontier
-        .peek_min(&mut setup_heap_pops, &mut setup_physical_lp_probes)
-        .map(|entry| entry.time_ns);
-    if replies
-        .send(OwnedWorkerReply::Ready {
-            worker: shard.worker,
-            minimum_ns,
-        })
-        .is_err()
-    {
-        return;
-    }
-    let threshold = config
-        .straggler_threshold_events
-        .expect("classified worker requires a threshold");
-    let mut round = 0_u64;
-    while let Ok(command) = receive_spin_then_park(&commands, config.spin_before_park) {
-        match command {
-            OwnedWorkerCommand::RunRound {
-                exclusive_horizon_ns,
-                #[cfg(feature = "viz")]
-                sample,
-                ..
-            } => {
-                let started = Instant::now();
-                let (active, extract_heap_pops, extract_physical_lp_probes) =
-                    match shard.extract(exclusive_horizon_ns) {
-                        Ok(result) => result,
-                        Err(error) => {
-                            let _ = replies.send(OwnedWorkerReply::Failed { error });
-                            return;
-                        }
-                    };
-                let has_straggler = active.iter().any(|item| item.estimated_events > threshold);
-                for route in presence_routes {
-                    #[rustfmt::skip]
-                    if route.send(ClassifiedPresence {
-                        round,
-                        source: shard.worker,
-                        has_straggler,
-                    }).is_err() {
-                        let _ = replies.send(OwnedWorkerReply::Failed {
-                            error: ExecutionError::WorkerChannelDisconnected,
-                        });
-                        return;
-                    };
-                }
-                let mut presence_seen = vec![false; config.workers];
-                let mut round_has_straggler = false;
-                for _ in 0..config.workers {
-                    let presence = match receive_classified_or_abort(&presence_ingress, &commands) {
-                        Ok(presence) => presence,
-                        Err(error) => {
-                            let _ = replies.send(OwnedWorkerReply::Failed { error });
-                            return;
-                        }
-                    };
-                    if presence.round != round
-                        || presence.source >= config.workers
-                        || presence_seen[presence.source]
-                    {
-                        let _ = replies.send(OwnedWorkerReply::Failed {
-                            error: ExecutionError::WorkerChannelDisconnected,
-                        });
-                        return;
-                    }
-                    presence_seen[presence.source] = true;
-                    round_has_straggler |= presence.has_straggler;
-                }
-
-                let dedicated_count = if round_has_straggler {
-                    config
-                        .dedicated_straggler_workers
-                        .min(config.workers.saturating_sub(1).max(1))
-                } else {
-                    0
-                };
-                let bulk_worker_count = config.workers.saturating_sub(dedicated_count);
-                let mut work_by_worker = (0..config.workers)
-                    .map(|_| Vec::new())
-                    .collect::<Vec<Vec<ActiveLp<'image>>>>();
-                for item in active {
-                    let is_straggler = item.estimated_events > threshold;
-                    let worker = if config.workers == 1 {
-                        0
-                    } else if is_straggler {
-                        usize::try_from(item.lp.node.id.0)
-                            .unwrap_or(0)
-                            .wrapping_rem(dedicated_count)
-                    } else if dedicated_count == 0 || item.owner_worker >= dedicated_count {
-                        item.owner_worker
-                    } else {
-                        dedicated_count
-                            + usize::try_from(item.lp.node.id.0)
-                                .unwrap_or(0)
-                                .wrapping_rem(bulk_worker_count)
-                    };
-                    work_by_worker[worker].push(item);
-                }
-                for (target, items) in work_by_worker.into_iter().enumerate() {
-                    if work_routes[target]
-                        .send(ClassifiedWorkBatch {
-                            round,
-                            source: shard.worker,
-                            items,
-                        })
-                        .is_err()
-                    {
-                        let _ = replies.send(OwnedWorkerReply::Failed {
-                            error: ExecutionError::WorkerChannelDisconnected,
-                        });
-                        return;
-                    }
-                }
-                let mut assigned = Vec::new();
-                let mut work_seen = vec![false; config.workers];
-                for _ in 0..config.workers {
-                    let mut batch = match receive_classified_or_abort(&work_ingress, &commands) {
-                        Ok(batch) => batch,
-                        Err(error) => {
-                            let _ = replies.send(OwnedWorkerReply::Failed { error });
-                            return;
-                        }
-                    };
-                    if batch.round != round
-                        || batch.source >= config.workers
-                        || work_seen[batch.source]
-                    {
-                        let _ = replies.send(OwnedWorkerReply::Failed {
-                            error: ExecutionError::WorkerChannelDisconnected,
-                        });
-                        return;
-                    }
-                    work_seen[batch.source] = true;
-                    assigned.append(&mut batch.items);
-                }
-                radix_order_lpt(&mut assigned);
-                let mut executed = ExecutedLps::new(config.round_records);
-                let mut returned_by_owner = (0..config.workers)
-                    .map(|_| Vec::new())
-                    .collect::<Vec<Vec<ReturnedLp<'image>>>>();
-                let mut remote_by_owner = (0..config.workers)
-                    .map(|_| Vec::new())
-                    .collect::<Vec<Vec<RemoteEnvelope>>>();
-                let mut hpcc_by_owner: Vec<Vec<OutboundHpccInt>> = Vec::new();
-                let mut spray_by_owner = (0..config.workers)
-                    .map(|_| Vec::new())
-                    .collect::<Vec<Vec<(NodeId, crate::SprayPacketChoice)>>>();
-                let mut outbound_owners = OwnerSet::new(config.workers);
-                for (dispatch_order, mut active) in assigned.into_iter().enumerate() {
-                    let lp_started = Instant::now();
-                    let started_after_ns =
-                        duration_ns(lp_started.saturating_duration_since(started));
-                    let (work, outbox, spray_choices, hpcc_outbox) = match active.lp.drain::<HPCC>(
-                        exclusive_horizon_ns,
-                        config.max_outbox_events_per_lp,
-                        config.fault_injection,
-                        shard.worker,
-                        round,
-                        #[cfg(feature = "viz")]
-                        &mut tap,
-                    ) {
-                        Ok(result) => result,
-                        Err(error) => {
-                            let _ = replies.send(OwnedWorkerReply::Failed { error });
-                            return;
-                        }
-                    };
-                    let messages_exchanged = match u64::try_from(outbox.len()) {
-                        Ok(count) => count,
-                        Err(_) => {
-                            let _ = replies.send(OwnedWorkerReply::Failed {
-                                error: ExecutionError::CounterOverflow(active.lp.node.id),
-                            });
-                            return;
-                        }
-                    };
-                    for envelope in outbox {
-                        let target_slot = match usize::try_from(envelope.event.target.0) {
-                            Ok(slot) => slot,
-                            Err(_) => {
-                                let _ = replies.send(OwnedWorkerReply::Failed {
-                                    error: ExecutionError::UnknownNode(envelope.event.target),
-                                });
-                                return;
-                            }
-                        };
-                        let Some((owner, _)) = placement.locate(target_slot) else {
-                            let _ = replies.send(OwnedWorkerReply::Failed {
-                                error: ExecutionError::UnknownNode(envelope.event.target),
-                            });
-                            return;
-                        };
-                        remote_by_owner[owner].push(envelope);
-                    }
-                    if HPCC && !hpcc_outbox.is_empty() {
-                        if hpcc_by_owner.is_empty() {
-                            hpcc_by_owner.resize_with(config.workers, Vec::new);
-                        }
-                        for item in hpcc_outbox {
-                            let target_slot = match usize::try_from(item.target.0) {
-                                Ok(slot) => slot,
-                                Err(_) => {
-                                    let _ = replies.send(OwnedWorkerReply::Failed {
-                                        error: ExecutionError::UnknownNode(item.target),
-                                    });
-                                    return;
-                                }
-                            };
-                            let Some((owner, _)) = placement.locate(target_slot) else {
-                                let _ = replies.send(OwnedWorkerReply::Failed {
-                                    error: ExecutionError::UnknownNode(item.target),
-                                });
-                                return;
-                            };
-                            hpcc_by_owner[owner].push(item);
-                        }
-                    }
-                    for (target, choice) in spray_choices {
-                        let target_slot = match usize::try_from(target.0) {
-                            Ok(slot) => slot,
-                            Err(_) => {
-                                let _ = replies.send(OwnedWorkerReply::Failed {
-                                    error: ExecutionError::UnknownNode(target),
-                                });
-                                return;
-                            }
-                        };
-                        let Some((owner, _)) = placement.locate(target_slot) else {
-                            let _ = replies.send(OwnedWorkerReply::Failed {
-                                error: ExecutionError::UnknownNode(target),
-                            });
-                            return;
-                        };
-                        spray_by_owner[owner].push((target, choice));
-                    }
-                    let node = active.lp.node.id;
-                    let class = if active.estimated_events > threshold {
-                        WorkClass::Straggler
-                    } else {
-                        WorkClass::Bulk
-                    };
-                    returned_by_owner[active.owner_worker].push(ReturnedLp {
-                        owner_worker: active.owner_worker,
-                        owner_slot: active.owner_slot,
-                        lp: active.lp,
-                    });
-                    if let Err(error) = executed.record(ExecutedLp {
-                        work,
-                        estimated_events: active.estimated_events,
-                        messages_exchanged,
-                        timing: LpExecutionTiming {
-                            node,
-                            worker: shard.worker,
-                            class,
-                            dispatch_order: dispatch_order as u64,
-                            started_after_ns,
-                            busy_ns: elapsed_ns(lp_started),
-                        },
-                        timing_sampled: true,
-                    }) {
-                        let _ = replies.send(OwnedWorkerReply::Failed { error });
-                        return;
-                    }
-                }
-                for owner in 0..config.workers {
-                    if !remote_by_owner[owner].is_empty() {
-                        outbound_owners.insert(owner);
-                    }
-                    let hpcc_int = if HPCC {
-                        hpcc_by_owner
-                            .get_mut(owner)
-                            .filter(|v| !v.is_empty())
-                            .map(|v| Box::new(std::mem::take(v)))
-                    } else {
-                        None
-                    };
-                    if return_routes[owner]
-                        .send(ClassifiedReturnBatch {
-                            round,
-                            source: shard.worker,
-                            states: std::mem::take(&mut returned_by_owner[owner]),
-                            envelopes: std::mem::take(&mut remote_by_owner[owner]),
-                            hpcc_int,
-                            spray_choices: std::mem::take(&mut spray_by_owner[owner]),
-                        })
-                        .is_err()
-                    {
-                        let _ = replies.send(OwnedWorkerReply::Failed {
-                            error: ExecutionError::WorkerChannelDisconnected,
-                        });
-                        return;
-                    }
-                }
-
-                let mut returned = Vec::new();
-                let mut inbox = Vec::new();
-                let mut hpcc_inbox = Vec::new();
-                let mut spray_inbox = Vec::new();
-                let mut return_seen = vec![false; config.workers];
-                for _ in 0..config.workers {
-                    let mut batch = match receive_classified_or_abort(&return_ingress, &commands) {
-                        Ok(batch) => batch,
-                        Err(error) => {
-                            let _ = replies.send(OwnedWorkerReply::Failed { error });
-                            return;
-                        }
-                    };
-                    if batch.round != round
-                        || batch.source >= config.workers
-                        || return_seen[batch.source]
-                    {
-                        let _ = replies.send(OwnedWorkerReply::Failed {
-                            error: ExecutionError::WorkerChannelDisconnected,
-                        });
-                        return;
-                    }
-                    return_seen[batch.source] = true;
-                    returned.append(&mut batch.states);
-                    inbox.append(&mut batch.envelopes);
-                    if HPCC {
-                        if let Some(mut items) = batch.hpcc_int {
-                            hpcc_inbox.append(&mut items);
-                        }
-                    }
-                    spray_inbox.append(&mut batch.spray_choices);
-                }
-                let (frontier_updates, heap_pops, physical_lp_probes, minimum_ns) = match shard
-                    .restore_classified_round(
-                        returned,
-                        inbox,
-                        hpcc_inbox,
-                        spray_inbox,
-                        exclusive_horizon_ns,
-                        placement,
-                    ) {
-                    Ok(result) => result,
-                    Err(error) => {
-                        let _ = replies.send(OwnedWorkerReply::Failed { error });
-                        return;
-                    }
-                };
-                #[cfg(feature = "viz")]
-                shard.respond(&mut tap, round, sample);
-                if replies
-                    .send(OwnedWorkerReply::RoundComplete {
-                        worker: shard.worker,
-                        round,
-                        executed,
-                        outbound_owners,
-                        inbound: InboundMergeMetrics::default(),
-                        frontier_updates,
-                        heap_pops: heap_pops.saturating_add(extract_heap_pops),
-                        physical_lp_probes: physical_lp_probes
-                            .saturating_add(extract_physical_lp_probes),
-                        minimum_ns,
-                        busy_ns: elapsed_ns(started),
-                    })
-                    .is_err()
-                {
-                    return;
-                }
-                round = match round.checked_add(1) {
-                    Some(round) => round,
-                    None => {
-                        let _ = replies.send(OwnedWorkerReply::Failed {
-                            error: ExecutionError::CounterOverflow(NodeId(0)),
-                        });
-                        return;
-                    }
-                };
-            }
-            OwnedWorkerCommand::Finish { .. } => {
-                #[cfg(feature = "viz")]
-                shard.capture(&mut tap);
-                let worker = shard.worker;
-                let lps = match shard.into_lps() {
-                    Ok(lps) => lps,
-                    Err(error) => {
-                        let _ = replies.send(OwnedWorkerReply::Failed { error });
-                        return;
-                    }
-                };
-                let _ = replies.send(OwnedWorkerReply::Finished {
-                    worker,
-                    lps,
-                    inbound: InboundMergeMetrics::default(),
-                    #[cfg(feature = "planner-test-hooks")]
-                    post_merge_minima: Vec::new(),
-                });
-                return;
-            }
-        }
-    }
-}
-
-fn receive_classified_or_abort<T>(
-    receiver: &Receiver<T>,
-    commands: &Receiver<OwnedWorkerCommand>,
-) -> Result<T, ExecutionError> {
-    let mut select = Select::new();
-    let batch_index = select.recv(receiver);
-    let command_index = select.recv(commands);
-    let selected = select.select();
-    if selected.index() == batch_index {
-        return selected
-            .recv(receiver)
-            .map_err(|_| ExecutionError::WorkerChannelDisconnected);
-    }
-    debug_assert_eq!(selected.index(), command_index);
-    let _ = selected.recv(commands);
-    Err(ExecutionError::WorkerChannelDisconnected)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2611,7 +1457,6 @@ fn owned_worker_loop<'image, const HPCC: bool, const SPRAY: bool>(
                     exclusive_horizon_ns, config.max_outbox_events_per_lp,
                     config.fault_injection, round,
                     placement,
-                    config.straggler_threshold_events,
                     measure_lp_wall,
                     config.round_records,
                     #[cfg(feature = "viz")] &mut tap,
@@ -2996,7 +1841,7 @@ fn merge_static_owner_batch(
     // The merge leaves the batch empty; its buffer is sized by the batch it carried.
     let carried = envelopes.len();
     let (frontier_updates, heap_pops, physical_lp_probes) =
-        shard.merge_static_remote(&mut envelopes, None, remote_floor_ns, placement)?;
+        shard.merge_static_remote(&mut envelopes, remote_floor_ns, placement)?;
     shard.give_back(source, envelopes, carried, routes);
     debug_assert_eq!(heap_pops, 0, "a merge pops no frontier entry");
     metrics.frontier_updates = metrics.frontier_updates.saturating_add(frontier_updates);
@@ -3017,319 +1862,6 @@ fn merge_static_owner_batch(
         metrics.early_busy_ns = metrics.early_busy_ns.saturating_add(busy_ns);
     }
     Ok(())
-}
-
-struct WorkChunk<'image> {
-    class: WorkClass,
-    items: Vec<ActiveLp<'image>>,
-}
-
-struct RoundAssignment<'image> {
-    partition: WorkPartition,
-    straggler_chunks: VecDeque<WorkChunk<'image>>,
-    bulk_chunks: VecDeque<WorkChunk<'image>>,
-    dedicated_workers: Vec<usize>,
-    bulk_workers: Vec<usize>,
-}
-
-struct RoundExecution<'image> {
-    executed: Vec<ExecutedLp>,
-    returned_by_owner: Vec<Vec<ReturnedLp<'image>>>,
-    remote_by_source_and_owner: Vec<Vec<DynamicOwnerBatch>>,
-    hpcc_by_source_and_owner: Vec<Vec<Vec<OutboundHpccInt>>>,
-}
-
-impl RoundExecution<'_> {
-    fn new(workers: usize) -> Self {
-        Self {
-            executed: Vec::new(),
-            returned_by_owner: (0..workers).map(|_| Vec::new()).collect(),
-            remote_by_source_and_owner: (0..workers)
-                .map(|_| (0..workers).map(|_| DynamicOwnerBatch::default()).collect())
-                .collect(),
-            hpcc_by_source_and_owner: Vec::new(),
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_coordinator<'image>(
-    image: &'image SimulationImage,
-    config: CpuConfig,
-    run_end: u128,
-    minimum_lookahead_ns: Option<u64>,
-    commands: &[Sender<WorkerCommand<'image>>],
-    replies: &Receiver<WorkerReply<'image>>,
-    routes: &[OwnerRoutes],
-    observation_mode: ObservationMode,
-    mut progress: Option<RoundProgress<'_>>,
-    #[cfg(feature = "viz")] mut tap: impl crate::viz::Collect,
-) -> Result<CollectedCpuRun, ExecutionError> {
-    let mut previous_horizon = None;
-    let mut metrics = CpuMetricsCollector::new(config.round_records);
-    let mut round_number = 0_u64;
-    let mut minima = vec![None; config.workers];
-    for _ in 0..config.workers {
-        match receive_reply(replies)? {
-            WorkerReply::Ready { worker, minimum_ns } => minima[worker] = minimum_ns,
-            WorkerReply::Failed { error } => return Err(error),
-            _ => return Err(ExecutionError::WorkerChannelDisconnected),
-        }
-    }
-
-    loop {
-        let round_start = Instant::now();
-        let mut worker_busy_ns = vec![0_u64; config.workers];
-        let mut frontier_heap_pops = 0_u64;
-        let mut physical_lp_probes = 0_u64;
-        let Some(frontier_ns) = minima.iter().copied().flatten().min() else {
-            break;
-        };
-        if u128::from(frontier_ns) >= run_end {
-            break;
-        }
-        let lookahead_end = minimum_lookahead_ns.map_or(TIME_AFTER_U64_MAX, |delay| {
-            (u128::from(frontier_ns) + u128::from(delay)).min(TIME_AFTER_U64_MAX)
-        });
-        let exclusive_horizon_ns = run_end.min(lookahead_end);
-        let horizon_advance_ns = exclusive_horizon_ns
-            .saturating_sub(previous_horizon.unwrap_or(u128::from(frontier_ns)));
-
-        for command in commands {
-            send_command(
-                command,
-                WorkerCommand::Extract {
-                    round: round_number,
-                    exclusive_horizon_ns,
-                },
-            )?;
-        }
-        let mut active_by_owner = (0..config.workers)
-            .map(|_| None)
-            .collect::<Vec<Option<Vec<ActiveLp<'image>>>>>();
-        for _ in 0..config.workers {
-            match receive_reply_spin(replies, config.spin_before_park)? {
-                WorkerReply::Active {
-                    worker,
-                    round,
-                    active,
-                    heap_pops,
-                    physical_lp_probes: probes,
-                    busy_ns,
-                } if round == round_number => {
-                    active_by_owner[worker] = Some(active);
-                    worker_busy_ns[worker] = worker_busy_ns[worker].saturating_add(busy_ns);
-                    frontier_heap_pops = frontier_heap_pops.saturating_add(heap_pops);
-                    physical_lp_probes = physical_lp_probes.saturating_add(probes);
-                }
-                WorkerReply::Failed { error } => return Err(error),
-                _ => return Err(ExecutionError::WorkerChannelDisconnected),
-            }
-        }
-        let active = active_by_owner
-            .into_iter()
-            .flatten()
-            .flatten()
-            .collect::<Vec<_>>();
-        let assignment = partition_round(active, config)?;
-        let partition = assignment.partition.clone();
-        let round_chunks = partition
-            .stragglers
-            .len()
-            .saturating_add(partition.bulk_chunks.len());
-        let mut execution = execute_assignment(
-            assignment,
-            round_number,
-            round_start,
-            exclusive_horizon_ns,
-            config,
-            commands,
-            replies,
-            &mut worker_busy_ns,
-        )?;
-
-        let executed_lps = std::mem::take(&mut execution.executed);
-        let round_lps = match metrics.records() {
-            CpuRoundRecords::PerRound => {
-                let mut round_lps = per_round_lps(executed_lps, false, config.workers)?;
-                round_lps.partition = partition;
-                round_lps
-            }
-            CpuRoundRecords::Totals => {
-                let mut gathered = RoundLpsGathered::new();
-                for executed in &executed_lps {
-                    gathered.tally.add(executed)?;
-                }
-                let mut round_lps = tallied_round_lps(&gathered, false);
-                round_lps.lists.straggler_lps = partition.stragglers.len() as u64;
-                round_lps.lists.bulk_chunks = partition.bulk_chunks.len() as u64;
-                round_lps
-            }
-        };
-
-        let mut owner_batch_messages = 0_u64;
-        for batches_by_owner in execution.remote_by_source_and_owner {
-            for (owner, batch) in batches_by_owner.into_iter().enumerate() {
-                if batch.is_empty() {
-                    continue;
-                }
-                routes[owner]
-                    .remote
-                    .send(batch)
-                    .map_err(|_| ExecutionError::WorkerChannelDisconnected)?;
-                owner_batch_messages = owner_batch_messages.saturating_add(1);
-            }
-        }
-        if !execution.hpcc_by_source_and_owner.is_empty() {
-            for hpcc_by_owner in execution.hpcc_by_source_and_owner {
-                for (owner, hpcc) in hpcc_by_owner.into_iter().enumerate() {
-                    if hpcc.is_empty() {
-                        continue;
-                    }
-                    let Some(tx) = &routes[owner].hpcc else {
-                        return Err(ExecutionError::WorkerChannelDisconnected);
-                    };
-                    tx.send(hpcc)
-                        .map_err(|_| ExecutionError::WorkerChannelDisconnected)?;
-                }
-            }
-        }
-        #[cfg(feature = "viz")]
-        let sample = tap.request(round_start);
-        for (worker, command) in commands.iter().enumerate() {
-            #[rustfmt::skip]
-            send_command(command,
-                WorkerCommand::RestoreAndMerge {
-                    round: round_number, exclusive_horizon_ns, workers: config.workers, #[cfg(feature = "viz")] sample,
-                    returned: std::mem::take(&mut execution.returned_by_owner[worker]),
-                },
-            )?;
-        }
-        let mut frontier_updates = 0_u64;
-        let mut next_minima = vec![None; config.workers];
-        for _ in 0..config.workers {
-            match receive_reply_spin(replies, config.spin_before_park)? {
-                WorkerReply::MergeComplete {
-                    worker,
-                    round,
-                    frontier_updates: updates,
-                    heap_pops,
-                    physical_lp_probes: probes,
-                    minimum_ns,
-                    busy_ns,
-                } if round == round_number => {
-                    frontier_updates = frontier_updates.saturating_add(updates);
-                    frontier_heap_pops = frontier_heap_pops.saturating_add(heap_pops);
-                    physical_lp_probes = physical_lp_probes.saturating_add(probes);
-                    worker_busy_ns[worker] = worker_busy_ns[worker].saturating_add(busy_ns);
-                    next_minima[worker] = minimum_ns;
-                }
-                WorkerReply::Failed { error } => return Err(error),
-                _ => return Err(ExecutionError::WorkerChannelDisconnected),
-            }
-        }
-        minima = next_minima;
-        #[cfg(feature = "viz")]
-        round_lps.publish(&mut tap, round_number, frontier_ns, exclusive_horizon_ns);
-        let RoundLps {
-            partition,
-            lp_work,
-            lp_timings,
-            events_processed,
-            active_lp_count,
-            max_work,
-            messages_exchanged,
-            lp_time_parallel_efficiency,
-            lists,
-        } = round_lps;
-        let parallel_efficiency = if active_lp_count == 0 || max_work == 0 {
-            1.0
-        } else {
-            events_processed as f64 / (active_lp_count as f64 * max_work as f64)
-        };
-        let worker_parallel_efficiency = efficiency(worker_busy_ns.iter().copied(), config.workers);
-        let round_wall_time_ns = elapsed_ns(round_start);
-        let mut worker_timings = metrics.worker_timings_buffer(config.workers);
-        worker_timings.extend(worker_busy_ns.iter().copied().enumerate().map(
-            |(worker, busy_ns)| WorkerRoundTiming {
-                worker,
-                busy_ns,
-                idle_ns: round_wall_time_ns.saturating_sub(busy_ns),
-            },
-        ));
-        let total_worker_busy = worker_busy_ns
-            .iter()
-            .copied()
-            .fold(0_u128, |total, busy| total + u128::from(busy));
-        let available_worker_time =
-            u128::from(round_wall_time_ns).saturating_mul(config.workers as u128);
-        let worker_utilization = if available_worker_time == 0 {
-            1.0
-        } else {
-            total_worker_busy as f64 / available_worker_time as f64
-        };
-        metrics.push(
-            round_number,
-            CpuRoundMetrics {
-                semantic: RoundMetrics {
-                    frontier_ns,
-                    exclusive_horizon_ns,
-                    horizon_advance_ns,
-                    events_processed,
-                    active_lp_count,
-                    lp_work,
-                    parallel_efficiency,
-                    messages_exchanged,
-                    frontier_updates,
-                    frontier_heap_pops,
-                    physical_lp_probes,
-                },
-                partition,
-                owner_batch_messages,
-                worker_wake_messages: u64::try_from(
-                    config
-                        .workers
-                        .saturating_mul(2)
-                        .saturating_add(round_chunks),
-                )
-                .unwrap_or(u64::MAX),
-                worker_completion_messages: u64::try_from(
-                    config
-                        .workers
-                        .saturating_mul(2)
-                        .saturating_add(round_chunks.saturating_mul(2)),
-                )
-                .unwrap_or(u64::MAX),
-                chunk_request_messages: 0,
-                classification_presence_messages: 0,
-                classification_work_messages: 0,
-                classification_return_messages: 0,
-                owner_delivery_messages: owner_batch_messages,
-                owner_batches_merged: 0,
-                early_owner_batches_merged: 0,
-                owner_merge_ns: 0,
-                early_owner_merge_ns: 0,
-                lp_timings,
-                worker_timings,
-                lp_time_parallel_efficiency,
-                worker_parallel_efficiency,
-                worker_utilization,
-                coordinator_partition_ns: 0,
-                worker_wait_ns: 0,
-                coordinator_exchange_ns: 0,
-                round_wall_time_ns,
-            },
-            lists,
-        )?;
-        if let Some(progress) = &mut progress {
-            progress.completed(exclusive_horizon_ns, events_processed);
-        }
-        previous_horizon = Some(exclusive_horizon_ns);
-        round_number = round_number
-            .checked_add(1)
-            .ok_or(ExecutionError::CounterOverflow(NodeId(0)))?;
-    }
-    finish_workers(image, commands, replies, observation_mode, metrics)
 }
 
 /// The least pending time in `minima`, and the exclusive horizon of the round that starts there:
@@ -3385,7 +1917,6 @@ fn run_owned_static_coordinator<'image>(
         }
     }
 
-    let classified = config.straggler_threshold_events.is_some();
     // Per-round scratch, allocated once: the coordinator allocates nothing per round.
     let mut expected_inbound_batches = vec![0_u64; config.workers];
     let mut completed = vec![false; config.workers];
@@ -3451,17 +1982,15 @@ fn run_owned_static_coordinator<'image>(
                     owner_batch_messages = owner_batch_messages
                         .checked_add(outbound_owners.len())
                         .ok_or(ExecutionError::CounterOverflow(NodeId(0)))?;
-                    if !classified {
-                        let mut overflow = false;
-                        outbound_owners.for_each(|owner| {
-                            match expected_inbound_batches[owner].checked_add(1) {
-                                Some(count) => expected_inbound_batches[owner] = count,
-                                None => overflow = true,
-                            }
-                        });
-                        if overflow {
-                            return Err(ExecutionError::CounterOverflow(NodeId(0)));
+                    let mut overflow = false;
+                    outbound_owners.for_each(|owner| {
+                        match expected_inbound_batches[owner].checked_add(1) {
+                            Some(count) => expected_inbound_batches[owner] = count,
+                            None => overflow = true,
                         }
+                    });
+                    if overflow {
+                        return Err(ExecutionError::CounterOverflow(NodeId(0)));
                     }
                     inbound_frontier_updates =
                         inbound_frontier_updates.saturating_add(inbound.frontier_updates);
@@ -3517,15 +2046,12 @@ fn run_owned_static_coordinator<'image>(
         // The exchange (next minima and per-owner batch counts) was folded into the replies.
         let coordinator_exchange_ns = 0;
         let round_lps = match metrics.records() {
-            CpuRoundRecords::PerRound => {
-                per_round_lps(executed_lps.per_lp, classified, config.workers)?
-            }
-            CpuRoundRecords::Totals => tallied_round_lps(&executed_lps, classified),
+            CpuRoundRecords::PerRound => per_round_lps(executed_lps.per_lp)?,
+            CpuRoundRecords::Totals => tallied_round_lps(executed_lps.tally),
         };
         #[cfg(feature = "viz")]
         round_lps.publish(&mut tap, round_number, frontier_ns, exclusive_horizon_ns);
         let RoundLps {
-            partition,
             lp_work,
             lp_timings,
             events_processed,
@@ -3577,28 +2103,11 @@ fn run_owned_static_coordinator<'image>(
                     frontier_heap_pops,
                     physical_lp_probes,
                 },
-                partition,
                 owner_batch_messages,
                 worker_wake_messages: config.workers as u64,
                 worker_completion_messages: config.workers as u64,
-                chunk_request_messages: 0,
-                classification_presence_messages: if classified {
-                    u64::try_from(config.workers.saturating_mul(config.workers)).unwrap_or(u64::MAX)
-                } else {
-                    0
-                },
-                classification_work_messages: if classified {
-                    u64::try_from(config.workers.saturating_mul(config.workers)).unwrap_or(u64::MAX)
-                } else {
-                    0
-                },
-                classification_return_messages: if classified {
-                    u64::try_from(config.workers.saturating_mul(config.workers)).unwrap_or(u64::MAX)
-                } else {
-                    0
-                },
                 owner_delivery_messages: owner_batch_messages,
-                owner_batches_merged: if classified { owner_batch_messages } else { 0 },
+                owner_batches_merged: 0,
                 early_owner_batches_merged: 0,
                 owner_merge_ns: 0,
                 early_owner_merge_ns: 0,
@@ -3697,7 +2206,6 @@ fn run_owned_static_coordinator<'image>(
 
 /// One round's per-LP outcome as the coordinator records it.
 struct RoundLps {
-    partition: WorkPartition,
     lp_work: Vec<LpRoundWork>,
     lp_timings: Vec<LpExecutionTiming>,
     events_processed: u64,
@@ -3709,12 +2217,7 @@ struct RoundLps {
 }
 
 /// `PerRound`: every executed LP's record, sorted by node.
-fn per_round_lps(
-    executed_lps: Vec<ExecutedLp>,
-    classified: bool,
-    workers: usize,
-) -> Result<RoundLps, ExecutionError> {
-    let partition = static_work_partition(&executed_lps, classified, workers);
+fn per_round_lps(executed_lps: Vec<ExecutedLp>) -> Result<RoundLps, ExecutionError> {
     let mut lp_work = Vec::with_capacity(executed_lps.len());
     let mut lp_timings = Vec::new();
     let mut events_processed = 0_u64;
@@ -3744,7 +2247,6 @@ fn per_round_lps(
         active_lp_count,
     );
     Ok(RoundLps {
-        partition,
         lp_work,
         lp_timings,
         events_processed,
@@ -3757,10 +2259,8 @@ fn per_round_lps(
 }
 
 /// `Totals`: the workers' tallies, folded; no per-LP list.
-fn tallied_round_lps(gathered: &RoundLpsGathered, classified: bool) -> RoundLps {
-    let tally = gathered.tally;
+fn tallied_round_lps(tally: RoundTally) -> RoundLps {
     RoundLps {
-        partition: WorkPartition::default(),
         lp_work: Vec::new(),
         lp_timings: Vec::new(),
         events_processed: tally.events,
@@ -3777,12 +2277,6 @@ fn tallied_round_lps(gathered: &RoundLpsGathered, classified: bool) -> RoundLps 
             same_time_continuations: u128::from(tally.same_time_continuations),
             timed_lps: u64::from(tally.timed_lps),
             lp_busy_ns: u128::from(tally.lp_busy_ns),
-            straggler_lps: if classified {
-                u64::from(tally.straggler_lps)
-            } else {
-                0
-            },
-            bulk_chunks: if classified { gathered.bulk_workers } else { 0 },
         },
     }
 }
@@ -3820,386 +2314,6 @@ fn add_worker_merge_timings(round: &mut CpuRoundMetrics, busy_by_worker: &[u64])
     } else {
         total_busy as f64 / available as f64
     };
-}
-
-fn static_work_partition(
-    executed: &[ExecutedLp],
-    classification_enabled: bool,
-    workers: usize,
-) -> WorkPartition {
-    if !classification_enabled {
-        return WorkPartition::default();
-    }
-    let mut stragglers = executed
-        .iter()
-        .filter(|item| item.timing.class == WorkClass::Straggler)
-        .map(|item| LpWorkEstimate {
-            node: item.work.node,
-            estimated_events: item.estimated_events,
-        })
-        .collect::<Vec<_>>();
-    stragglers.sort_by(|left, right| {
-        right
-            .estimated_events
-            .cmp(&left.estimated_events)
-            .then_with(|| left.node.cmp(&right.node))
-    });
-    let mut bulk_chunks = (0..workers)
-        .map(|_| Vec::new())
-        .collect::<Vec<Vec<LpWorkEstimate>>>();
-    let mut reserved_straggler_workers = Vec::new();
-    for item in executed {
-        match item.timing.class {
-            WorkClass::Straggler => reserved_straggler_workers.push(item.timing.worker),
-            WorkClass::Bulk => bulk_chunks[item.timing.worker].push(LpWorkEstimate {
-                node: item.work.node,
-                estimated_events: item.estimated_events,
-            }),
-        }
-    }
-    reserved_straggler_workers.sort_unstable();
-    reserved_straggler_workers.dedup();
-    for chunk in &mut bulk_chunks {
-        chunk.sort_by_key(|item| item.node);
-    }
-    bulk_chunks.retain(|chunk| !chunk.is_empty());
-    WorkPartition {
-        stragglers,
-        bulk_chunks,
-        reserved_straggler_workers,
-    }
-}
-
-fn partition_round<'image>(
-    mut active: Vec<ActiveLp<'image>>,
-    config: CpuConfig,
-) -> Result<RoundAssignment<'image>, ExecutionError> {
-    radix_order_lpt(&mut active);
-    let mut stragglers = Vec::new();
-    let mut bulk = Vec::new();
-    for item in active {
-        if config
-            .straggler_threshold_events
-            .is_some_and(|threshold| item.estimated_events > threshold)
-        {
-            stragglers.push(item);
-        } else {
-            bulk.push(item);
-        }
-    }
-
-    let dedicated_count = if stragglers.is_empty() {
-        0
-    } else {
-        let available = if bulk.is_empty() {
-            config.workers
-        } else {
-            config.workers.saturating_sub(1).max(1)
-        };
-        config
-            .dedicated_straggler_workers
-            .min(stragglers.len())
-            .min(available)
-    };
-    let dedicated_workers = (0..dedicated_count).collect::<Vec<_>>();
-    let mut bulk_workers = (dedicated_count..config.workers).collect::<Vec<_>>();
-    if bulk_workers.is_empty() && !bulk.is_empty() {
-        bulk_workers.push(0);
-    }
-
-    let bulk_chunk_size = match config.granularity {
-        ChunkGranularity::Static => {
-            let divisor = bulk_workers.len().max(1);
-            bulk.len().div_ceil(divisor).max(1)
-        }
-        ChunkGranularity::Fixed(size) => size,
-    };
-    let mut bulk_chunks = VecDeque::new();
-    let mut bulk = bulk.into_iter();
-    loop {
-        let items = bulk.by_ref().take(bulk_chunk_size).collect::<Vec<_>>();
-        if items.is_empty() {
-            break;
-        }
-        bulk_chunks.push_back(WorkChunk {
-            class: WorkClass::Bulk,
-            items,
-        });
-    }
-    let straggler_chunks = stragglers
-        .into_iter()
-        .map(|item| WorkChunk {
-            class: WorkClass::Straggler,
-            items: vec![item],
-        })
-        .collect::<VecDeque<_>>();
-    let partition = WorkPartition {
-        stragglers: straggler_chunks
-            .iter()
-            .flat_map(|chunk| &chunk.items)
-            .map(work_estimate)
-            .collect(),
-        bulk_chunks: bulk_chunks
-            .iter()
-            .map(|chunk| chunk.items.iter().map(work_estimate).collect())
-            .collect(),
-        reserved_straggler_workers: dedicated_workers.clone(),
-    };
-    Ok(RoundAssignment {
-        partition,
-        straggler_chunks,
-        bulk_chunks,
-        dedicated_workers,
-        bulk_workers,
-    })
-}
-
-fn radix_order_lpt(items: &mut Vec<ActiveLp<'_>>) {
-    if items.len() < 2 {
-        return;
-    }
-    let mut source = items.drain(..).map(Some).collect::<Vec<_>>();
-    let mut scratch = (0..source.len()).map(|_| None).collect::<Vec<_>>();
-    for pass in 0..8 {
-        let mut counts = [0_usize; 256];
-        for item in source.iter().flatten() {
-            let inverted = u64::MAX - item.estimated_events;
-            counts[((inverted >> (pass * 8)) & 0xff) as usize] += 1;
-        }
-        let mut offset = 0;
-        for count in &mut counts {
-            let next = offset + *count;
-            *count = offset;
-            offset = next;
-        }
-        for item in &mut source {
-            let item = item.take().expect("radix source slots are populated");
-            let inverted = u64::MAX - item.estimated_events;
-            let byte = ((inverted >> (pass * 8)) & 0xff) as usize;
-            scratch[counts[byte]] = Some(item);
-            counts[byte] += 1;
-        }
-        std::mem::swap(&mut source, &mut scratch);
-    }
-    items.extend(
-        source
-            .into_iter()
-            .map(|item| item.expect("radix output slots are populated")),
-    );
-}
-
-fn work_estimate(item: &ActiveLp<'_>) -> LpWorkEstimate {
-    LpWorkEstimate {
-        node: item.lp.node.id,
-        estimated_events: item.estimated_events,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn execute_assignment<'image>(
-    mut assignment: RoundAssignment<'image>,
-    round: u64,
-    round_start: Instant,
-    exclusive_horizon_ns: u128,
-    config: CpuConfig,
-    commands: &[Sender<WorkerCommand<'image>>],
-    replies: &Receiver<WorkerReply<'image>>,
-    worker_busy_ns: &mut [u64],
-) -> Result<RoundExecution<'image>, ExecutionError> {
-    let total_chunks = assignment.straggler_chunks.len() + assignment.bulk_chunks.len();
-    let mut execution = RoundExecution::new(config.workers);
-    if total_chunks == 0 {
-        return Ok(execution);
-    }
-    let mut inflight = vec![None; config.workers];
-    let mut bulk_worker = vec![false; config.workers];
-    for worker in assignment.bulk_workers.iter().copied() {
-        bulk_worker[worker] = true;
-    }
-    let mut dispatch_order = 0_u64;
-    let mut awaiting_straggler_start = vec![false; config.workers];
-    let mut awaiting_straggler_starts = 0_usize;
-    for worker in assignment.dedicated_workers.iter().copied() {
-        if let Some(chunk) = assignment.straggler_chunks.pop_front() {
-            awaiting_straggler_start[worker] = true;
-            awaiting_straggler_starts += 1;
-            dispatch_chunk(
-                worker,
-                chunk,
-                round,
-                round_start,
-                exclusive_horizon_ns,
-                config,
-                commands,
-                &mut inflight,
-                &mut dispatch_order,
-            )?;
-        }
-    }
-
-    let mut deferred_completions = VecDeque::new();
-    while awaiting_straggler_starts != 0 {
-        match receive_reply_spin(replies, config.spin_before_park)? {
-            WorkerReply::ChunkStarted {
-                worker,
-                round: reply_round,
-                class: WorkClass::Straggler,
-            } if reply_round == round && awaiting_straggler_start[worker] => {
-                awaiting_straggler_start[worker] = false;
-                awaiting_straggler_starts -= 1;
-            }
-            completion @ WorkerReply::ChunkComplete {
-                round: reply_round, ..
-            } if reply_round == round => deferred_completions.push_back(completion),
-            WorkerReply::Failed { error } => return Err(error),
-            _ => return Err(ExecutionError::WorkerChannelDisconnected),
-        }
-    }
-
-    for worker in assignment.bulk_workers.iter().copied() {
-        if inflight[worker].is_none() {
-            if let Some(chunk) = assignment.bulk_chunks.pop_front() {
-                dispatch_chunk(
-                    worker,
-                    chunk,
-                    round,
-                    round_start,
-                    exclusive_horizon_ns,
-                    config,
-                    commands,
-                    &mut inflight,
-                    &mut dispatch_order,
-                )?;
-            }
-        }
-    }
-
-    let mut completed_chunks = 0_usize;
-    while completed_chunks < total_chunks {
-        let reply = deferred_completions
-            .pop_front()
-            .map_or_else(|| receive_reply_spin(replies, config.spin_before_park), Ok)?;
-        match reply {
-            WorkerReply::ChunkStarted {
-                worker,
-                round: reply_round,
-                class,
-            } if reply_round == round && inflight[worker] == Some(class) => {}
-            WorkerReply::ChunkComplete {
-                worker,
-                round: reply_round,
-                class,
-                executed,
-                returned,
-                remote_by_owner,
-                hpcc_by_owner,
-                busy_ns,
-            } if reply_round == round && inflight[worker] == Some(class) => {
-                inflight[worker] = None;
-                worker_busy_ns[worker] = worker_busy_ns[worker].saturating_add(busy_ns);
-                completed_chunks += 1;
-                execution.executed.extend(executed);
-                for state in returned {
-                    execution.returned_by_owner[state.owner_worker].push(state);
-                }
-                for (owner, batch) in remote_by_owner.into_iter().enumerate() {
-                    let target = &mut execution.remote_by_source_and_owner[worker][owner];
-                    target.envelopes.extend(batch.envelopes);
-                    target.spray_choices.extend(batch.spray_choices);
-                }
-                if let Some(hpcc_by_owner) = hpcc_by_owner {
-                    if execution.hpcc_by_source_and_owner.is_empty() {
-                        let workers = execution.returned_by_owner.len();
-                        execution.hpcc_by_source_and_owner = (0..workers)
-                            .map(|_| (0..workers).map(|_| Vec::new()).collect())
-                            .collect();
-                    }
-                    for (owner, batch) in hpcc_by_owner.into_iter().enumerate() {
-                        execution.hpcc_by_source_and_owner[worker][owner].extend(batch);
-                    }
-                }
-
-                let next = match class {
-                    WorkClass::Straggler => assignment.straggler_chunks.pop_front(),
-                    WorkClass::Bulk => assignment.bulk_chunks.pop_front(),
-                };
-                if let Some(chunk) = next {
-                    dispatch_chunk(
-                        worker,
-                        chunk,
-                        round,
-                        round_start,
-                        exclusive_horizon_ns,
-                        config,
-                        commands,
-                        &mut inflight,
-                        &mut dispatch_order,
-                    )?;
-                } else if class == WorkClass::Straggler
-                    && assignment.straggler_chunks.is_empty()
-                    && !assignment.bulk_chunks.is_empty()
-                    && bulk_worker[worker]
-                {
-                    let chunk = assignment
-                        .bulk_chunks
-                        .pop_front()
-                        .expect("bulk work was established");
-                    dispatch_chunk(
-                        worker,
-                        chunk,
-                        round,
-                        round_start,
-                        exclusive_horizon_ns,
-                        config,
-                        commands,
-                        &mut inflight,
-                        &mut dispatch_order,
-                    )?;
-                }
-            }
-            WorkerReply::Failed { error } => return Err(error),
-            _ => return Err(ExecutionError::WorkerChannelDisconnected),
-        }
-    }
-    Ok(execution)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn dispatch_chunk<'image>(
-    worker: usize,
-    chunk: WorkChunk<'image>,
-    round: u64,
-    round_start: Instant,
-    exclusive_horizon_ns: u128,
-    config: CpuConfig,
-    commands: &[Sender<WorkerCommand<'image>>],
-    inflight: &mut [Option<WorkClass>],
-    dispatch_order: &mut u64,
-) -> Result<(), ExecutionError> {
-    if inflight[worker].is_some() {
-        return Err(ExecutionError::WorkerFailed { worker, round });
-    }
-    let item_count =
-        u64::try_from(chunk.items.len()).map_err(|_| ExecutionError::CounterOverflow(NodeId(0)))?;
-    send_command(
-        &commands[worker],
-        WorkerCommand::Execute {
-            round,
-            round_start,
-            exclusive_horizon_ns,
-            class: chunk.class,
-            first_dispatch_order: *dispatch_order,
-            items: chunk.items,
-            outbox_capacity: config.max_outbox_events_per_lp,
-            fault: config.fault_injection,
-            workers: config.workers,
-        },
-    )?;
-    inflight[worker] = Some(chunk.class);
-    *dispatch_order = dispatch_order
-        .checked_add(item_count)
-        .ok_or(ExecutionError::CounterOverflow(NodeId(0)))?;
-    Ok(())
 }
 
 fn build_lps<'image>(
@@ -4419,23 +2533,6 @@ fn build_owned_lps<'image>(
         })
         .collect::<Result<Vec<_>, ExecutionError>>()?;
     Ok((lps, seeded_events))
-}
-
-fn partition_initial_ownership<'image>(
-    lps: Vec<CpuLp<'image>>,
-    workers: usize,
-) -> Result<Vec<WorkerShard<'image>>, ExecutionError> {
-    let mut owned = (0..workers)
-        .map(|_| Vec::new())
-        .collect::<Vec<Vec<CpuLp<'image>>>>();
-    for lp in lps {
-        owned[lp.lp_slot % workers].push(lp);
-    }
-    owned
-        .into_iter()
-        .enumerate()
-        .map(|(worker, lps)| WorkerShard::new(worker, lps))
-        .collect()
 }
 
 fn partition_static_ownership<'image>(
@@ -4679,37 +2776,6 @@ pub(crate) fn route_offered_load(image: &SimulationImage) -> Vec<u128> {
         charge_sprayed_pairs(image, &spray.fabric, pairs, &mut offered_load);
     }
     offered_load
-}
-
-fn finish_workers<'image>(
-    image: &SimulationImage,
-    commands: &[Sender<WorkerCommand<'image>>],
-    replies: &Receiver<WorkerReply<'image>>,
-    observation_mode: ObservationMode,
-    metrics: CpuMetricsCollector,
-) -> Result<CollectedCpuRun, ExecutionError> {
-    for command in commands {
-        send_command(command, WorkerCommand::Finish)?;
-    }
-    let mut by_worker = (0..commands.len())
-        .map(|_| None)
-        .collect::<Vec<Option<Vec<CpuLp<'image>>>>>();
-    for _ in commands {
-        match receive_reply(replies)? {
-            WorkerReply::Finished { worker, lps } => by_worker[worker] = Some(lps),
-            WorkerReply::Failed { error } => return Err(error),
-            _ => return Err(ExecutionError::WorkerChannelDisconnected),
-        }
-    }
-    let lps = by_worker
-        .into_iter()
-        .flatten()
-        .flatten()
-        .collect::<Vec<_>>();
-    Ok(CollectedCpuRun {
-        result: assemble_result(image, lps, observation_mode)?,
-        metrics,
-    })
 }
 
 fn assemble_result(
@@ -5171,20 +3237,6 @@ fn send_command<T>(sender: &Sender<T>, command: T) -> Result<(), ExecutionError>
         .map_err(|_| ExecutionError::WorkerChannelDisconnected)
 }
 
-fn receive_reply<T>(receiver: &Receiver<T>) -> Result<T, ExecutionError> {
-    receiver
-        .recv()
-        .map_err(|_| ExecutionError::WorkerChannelDisconnected)
-}
-
-fn receive_reply_spin<T>(
-    receiver: &Receiver<T>,
-    spin_before_park: u32,
-) -> Result<T, ExecutionError> {
-    receive_spin_then_park(receiver, spin_before_park)
-        .map_err(|_| ExecutionError::WorkerChannelDisconnected)
-}
-
 fn receive_owned_reply<'image>(
     receiver: &Receiver<OwnedWorkerReply<'image>>,
     spin_before_park: u32,
@@ -5200,19 +3252,6 @@ fn drain_owned_worker_errors(
     let mut selected = initial;
     while let Ok(reply) = receiver.recv() {
         if let OwnedWorkerReply::Failed { error } = reply {
-            selected = prefer_worker_error(selected, error);
-        }
-    }
-    selected
-}
-
-fn drain_worker_errors(
-    receiver: &Receiver<WorkerReply<'_>>,
-    initial: ExecutionError,
-) -> ExecutionError {
-    let mut selected = initial;
-    while let Ok(reply) = receiver.recv() {
-        if let WorkerReply::Failed { error } = reply {
             selected = prefer_worker_error(selected, error);
         }
     }
@@ -5278,105 +3317,6 @@ impl<'image> WorkerShard<'image> {
             spray_outboxes: Vec::new(),
             returned_buffers: Vec::new(),
         })
-    }
-
-    fn extract(
-        &mut self,
-        exclusive_horizon_ns: u128,
-    ) -> Result<(Vec<ActiveLp<'image>>, u64, u64), ExecutionError> {
-        let mut heap_pops = 0;
-        let mut physical_lp_probes = 0_u64;
-        let mut active = Vec::new();
-        while let Some(entry) = self.frontier.pop_before(
-            exclusive_horizon_ns,
-            &mut heap_pops,
-            &mut physical_lp_probes,
-        ) {
-            physical_lp_probes = physical_lp_probes.saturating_add(1);
-            let lp = self.lps[entry.owner_slot]
-                .take()
-                .expect("a live frontier entry owns a resident LP");
-            let estimated_events = lp.estimated_work(exclusive_horizon_ns)?;
-            active.push(ActiveLp {
-                owner_worker: self.worker,
-                owner_slot: entry.owner_slot,
-                estimated_events,
-                lp,
-            });
-        }
-        Ok((active, heap_pops, physical_lp_probes))
-    }
-
-    fn restore_and_merge(
-        &mut self,
-        ingress: &OwnerIngress,
-        states: Vec<ReturnedLp<'image>>,
-        exclusive_horizon_ns: u128,
-        workers: usize,
-    ) -> Result<(u64, u64, u64, Option<u64>), ExecutionError> {
-        let mut frontier_updates = 0_u64;
-        let mut heap_pops = 0_u64;
-        let mut physical_lp_probes = 0_u64;
-        let mut inbox = Vec::new();
-        let mut spray_inbox = Vec::new();
-        for batch in ingress.remote.try_iter() {
-            inbox.extend(batch.envelopes);
-            spray_inbox.extend(batch.spray_choices);
-        }
-        let mut hpcc_inbox = Vec::new();
-        if let Some(hpcc_rx) = &ingress.hpcc {
-            for mut hpcc in hpcc_rx.try_iter() {
-                hpcc_inbox.append(&mut hpcc);
-            }
-        }
-        for state in states {
-            let node = state.lp.node.id;
-            let next = state.lp.next_key();
-            physical_lp_probes = physical_lp_probes.saturating_add(1);
-            if self.lps[state.owner_slot].replace(state.lp).is_some() {
-                return Err(ExecutionError::WorkerFailed {
-                    worker: self.worker,
-                    round: 0,
-                });
-            }
-            self.frontier
-                .update(state.owner_slot, node, next, &mut physical_lp_probes)?;
-            frontier_updates = frontier_updates.saturating_add(1);
-        }
-
-        // The dynamic path places LP `slot` on worker `slot % workers`, at `slot / workers`.
-        let hpcc_opt = (!hpcc_inbox.is_empty()).then_some(&mut hpcc_inbox);
-        let (remote_updates, _, remote_probes) =
-            self.merge_remote_with(&mut inbox, hpcc_opt, exclusive_horizon_ns, |global_slot| {
-                Some((global_slot % workers, global_slot / workers))
-            })?;
-        if !spray_inbox.is_empty() {
-            self.merge_spray_choices(&spray_inbox, |global_slot| {
-                Some((global_slot % workers, global_slot / workers))
-            })?;
-        }
-        frontier_updates = frontier_updates.saturating_add(remote_updates);
-        physical_lp_probes = physical_lp_probes.saturating_add(remote_probes);
-
-        let minimum_ns = if let Some(entry) = self
-            .frontier
-            .peek_min(&mut heap_pops, &mut physical_lp_probes)
-        {
-            if u128::from(entry.time_ns) < exclusive_horizon_ns {
-                let key = self.lps[entry.owner_slot]
-                    .as_ref()
-                    .and_then(CpuLp::next_key)
-                    .expect("a live frontier entry has a pending event");
-                return Err(ExecutionError::EventBelowHorizonAfterDrain {
-                    key,
-                    exclusive_horizon_ns,
-                });
-            }
-            Some(entry.time_ns)
-        } else {
-            None
-        };
-        Ok((frontier_updates, heap_pops, physical_lp_probes, minimum_ns))
     }
 }
 
@@ -5690,8 +3630,10 @@ fn merge_test_shard(
         .into_iter()
         .next()
         .unwrap();
+    let mut scratch = DrainScratch::default();
     #[rustfmt::skip]
-    let (_, outbox, _, _) = source.drain::<false>(4, None, None, 0, 0, #[cfg(feature = "viz")] &mut ()).unwrap();
+    source.drain_with_mode::<false, false, false>(&mut scratch, 4, None, None, 0, 0, #[cfg(feature = "viz")] &mut ()).unwrap();
+    let outbox = scratch.outbox;
     let template = |target: u64| {
         *outbox
             .iter()
@@ -5758,7 +3700,7 @@ fn a_shuffled_batch_merges_to_the_same_queues_stores_and_frontier() {
             .collect::<Vec<_>>();
         order(&mut batch);
         let counts = shard
-            .merge_static_remote(&mut batch, None, 0, &placement)
+            .merge_static_remote(&mut batch, 0, &placement)
             .unwrap();
         let mut probes = 0;
         let mut pops = 0;
@@ -5793,7 +3735,7 @@ fn a_warm_merge_allocates_nothing() {
     let (mut shard, placement, templates) = merge_test_shard(&image);
     let mut first = merge_test_batch(templates, 1_000, 100, false);
     shard
-        .merge_static_remote(&mut first, None, 0, &placement)
+        .merge_static_remote(&mut first, 0, &placement)
         .unwrap();
     for lp in shard.lps.iter_mut().map(|lp| lp.as_mut().unwrap()) {
         while lp.futures.pop().unwrap().is_some() {}
@@ -5802,7 +3744,7 @@ fn a_warm_merge_allocates_nothing() {
     merge_test_shuffle(&mut second, 3);
     let before = test_allocations::allocations();
     shard
-        .merge_static_remote(&mut second, None, 0, &placement)
+        .merge_static_remote(&mut second, 0, &placement)
         .unwrap();
     let allocations = test_allocations::allocations() - before;
     assert_eq!(allocations, 0, "a warm merge of 1,000 envelopes allocated");
@@ -5863,8 +3805,10 @@ fn one_lp_outbox_is_event_key_ordered_not_target_major() {
         .into_iter()
         .next()
         .unwrap();
+    let mut scratch = DrainScratch::default();
     #[rustfmt::skip]
-    let (work, outbox, _, _) = source.drain::<false>(4, None, None, 0, 0, #[cfg(feature = "viz")] &mut ()).unwrap();
+    let work = source.drain_with_mode::<false, false, false>(&mut scratch, 4, None, None, 0, 0, #[cfg(feature = "viz")] &mut ()).unwrap();
+    let outbox = scratch.outbox;
 
     assert_eq!(
         work,
@@ -6130,7 +4074,6 @@ impl<'image> WorkerShard<'image> {
         fault: Option<CpuFaultInjection>,
         round: u64,
         placement: &StaticPlacement,
-        straggler_threshold_events: Option<u64>,
         measure_lp_wall: bool,
         records: CpuRoundRecords,
         #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
@@ -6166,13 +4109,6 @@ impl<'image> WorkerShard<'image> {
             let lp = self.lps[entry.owner_slot]
                 .as_mut()
                 .expect("a live frontier entry owns a resident static LP");
-            let estimated_events = if straggler_threshold_events.is_some() {
-                lp.estimated_work(exclusive_horizon_ns)?
-            } else {
-                0
-            };
-            #[cfg(feature = "viz")]
-            tap.next(self.frontier.heap.first().map(|e| e.time_ns));
             // Lowering refuses Swift flows in a sprayed image. A static LP checks its own tag.
             #[rustfmt::skip]
             let work = if !HPCC && !SPRAY && lp.transitions.has_swift() {
@@ -6227,13 +4163,6 @@ impl<'image> WorkerShard<'image> {
             let timing = LpExecutionTiming {
                 node,
                 worker: self.worker,
-                class: if straggler_threshold_events
-                    .is_some_and(|threshold| estimated_events > threshold)
-                {
-                    WorkClass::Straggler
-                } else {
-                    WorkClass::Bulk
-                },
                 dispatch_order,
                 started_after_ns,
                 busy_ns: lp_started.map_or(0, elapsed_ns),
@@ -6243,7 +4172,6 @@ impl<'image> WorkerShard<'image> {
                 .ok_or(ExecutionError::CounterOverflow(node))?;
             executed.record(ExecutedLp {
                 work,
-                estimated_events,
                 messages_exchanged,
                 timing,
                 timing_sampled: measure_lp_wall,
@@ -6324,79 +4252,17 @@ impl<'image> WorkerShard<'image> {
     fn merge_static_remote(
         &mut self,
         inbox: &mut Vec<RemoteEnvelope>,
-        hpcc_inbox: Option<&mut Vec<OutboundHpccInt>>,
         remote_floor_ns: u128,
         placement: &StaticPlacement,
     ) -> Result<(u64, u64, u64), ExecutionError> {
-        self.merge_remote_with(inbox, hpcc_inbox, remote_floor_ns, |global_slot| {
+        self.merge_remote_with(inbox, remote_floor_ns, |global_slot| {
             placement.locate(global_slot)
         })
-    }
-
-    fn restore_classified_round(
-        &mut self,
-        states: Vec<ReturnedLp<'image>>,
-        mut inbox: Vec<RemoteEnvelope>,
-        mut hpcc_inbox: Vec<OutboundHpccInt>,
-        spray_inbox: Vec<(NodeId, crate::SprayPacketChoice)>,
-        exclusive_horizon_ns: u128,
-        placement: &StaticPlacement,
-    ) -> Result<(u64, u64, u64, Option<u64>), ExecutionError> {
-        let mut frontier_updates = 0_u64;
-        let mut heap_pops = 0_u64;
-        let mut physical_lp_probes = 0_u64;
-        for state in states {
-            if state.owner_worker != self.worker {
-                return Err(ExecutionError::UnknownNode(state.lp.node.id));
-            }
-            let node = state.lp.node.id;
-            let next = state.lp.next_key();
-            physical_lp_probes = physical_lp_probes.saturating_add(1);
-            if self.lps[state.owner_slot].replace(state.lp).is_some() {
-                return Err(ExecutionError::WorkerFailed {
-                    worker: self.worker,
-                    round: 0,
-                });
-            }
-            self.frontier
-                .update(state.owner_slot, node, next, &mut physical_lp_probes)?;
-            frontier_updates = frontier_updates.saturating_add(1);
-        }
-        let hpcc_opt = (!hpcc_inbox.is_empty()).then_some(&mut hpcc_inbox);
-        let (remote_updates, remote_heap_pops, remote_probes) =
-            self.merge_static_remote(&mut inbox, hpcc_opt, exclusive_horizon_ns, placement)?;
-        if !spray_inbox.is_empty() {
-            self.merge_spray_choices(&spray_inbox, |global_slot| placement.locate(global_slot))?;
-        }
-        frontier_updates = frontier_updates.saturating_add(remote_updates);
-        heap_pops = heap_pops.saturating_add(remote_heap_pops);
-        physical_lp_probes = physical_lp_probes.saturating_add(remote_probes);
-
-        let minimum_ns = if let Some(entry) = self
-            .frontier
-            .peek_min(&mut heap_pops, &mut physical_lp_probes)
-        {
-            if u128::from(entry.time_ns) < exclusive_horizon_ns {
-                let key = self.lps[entry.owner_slot]
-                    .as_ref()
-                    .and_then(CpuLp::next_key)
-                    .expect("a live classified frontier entry has a pending event");
-                return Err(ExecutionError::EventBelowHorizonAfterDrain {
-                    key,
-                    exclusive_horizon_ns,
-                });
-            }
-            Some(entry.time_ns)
-        } else {
-            None
-        };
-        Ok((frontier_updates, heap_pops, physical_lp_probes, minimum_ns))
     }
 
     fn merge_remote_with(
         &mut self,
         inbox: &mut Vec<RemoteEnvelope>,
-        hpcc_inbox: Option<&mut Vec<OutboundHpccInt>>,
         remote_floor_ns: u128,
         locate: impl Fn(usize) -> Option<(usize, usize)>,
     ) -> Result<(u64, u64, u64), ExecutionError> {
@@ -6406,23 +4272,12 @@ impl<'image> WorkerShard<'image> {
         debug_assert!(self.merge_touched.is_empty());
         let merged = self.merge_envelopes(inbox, remote_floor_ns, &locate, &mut physical_lp_probes);
         inbox.clear();
-        let hpcc_merged = if let Some(hpcc_inbox) = hpcc_inbox {
-            if merged.is_ok() && !hpcc_inbox.is_empty() {
-                self.merge_hpcc_int(hpcc_inbox, &locate)
-            } else {
-                hpcc_inbox.clear();
-                Ok(())
-            }
-        } else {
-            Ok(())
-        };
         // The touched LPs are cleared even when the merge failed, so the scratch stays empty.
         let touched = std::mem::take(&mut self.merge_touched);
         for owner_slot in &touched {
             self.merge_marks[*owner_slot] = false;
         }
         merged?;
-        hpcc_merged?;
         for owner_slot in touched.iter().copied() {
             let lp = self.lps[owner_slot]
                 .as_ref()
@@ -6553,13 +4408,7 @@ pub(crate) fn observed(
     config: CpuConfig,
     tap: impl crate::viz::Collect,
 ) -> Result<CpuRun, ExecutionError> {
-    let run = run_cpu_collecting_metrics(image, cut, config, ObservationMode::Summary, None, tap)?;
-    let (totals, rounds) = run.metrics.finish();
-    Ok(CpuRun {
-        result: run.result,
-        totals,
-        rounds,
-    })
+    run_tapped(image, cut, config, ObservationMode::Summary, None, tap)
 }
 
 #[cfg(feature = "viz")]
