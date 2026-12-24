@@ -134,7 +134,7 @@ theorem typed : Typed compiled := by
   apply typed_of
   look [transportOf, senderOf, staged, validate.senders.GeneratorTransport.of, validate.senders.carries, image.PacketKind.is_timer_token, Bool.exists_bool]
 theorem calm : ∀ q ∈ compiled.initial_packets.val, ∀ h, HostArm.kindOf q.kind ≠ .pfc h := by look [HostArm.kindOf]
-theorem swifts : Swifts compiled := by unfold Swifts; look [swiftKind]
+theorem swifts : Swifts compiled := by unfold Swifts; look [SwitchArm.dated]
 theorem metered : Metered compiled := by
   apply metered_of flows[0] packets[0]
   each [pfcOf]

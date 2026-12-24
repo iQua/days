@@ -372,6 +372,25 @@ theorem choice_leads (charted : Charted plan) (sorted : packet_choices_sorted pl
   unfold leads
   simp only [lift, bind_ok, one, two, value', rank, decoded]
 
+/-- **`choice` finds a choice only for a packet that goes over links in the service lane** (`packet_needs_spray_choice`). -/
+theorem choice_lane {plan : spray.SprayImage} {q : Packet} (run : choice plan q = ok (.Ok true)) :
+    (HostArm.kindOf q.kind).deliveryLane = some .service := by
+  unfold choice at run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨o, _, run⟩ := bound run
+  cases o with
+  | none => simp at run
+  | some flow =>
+    dsimp only at run
+    split at run
+    · obtain ⟨b, needs, run⟩ := bound run
+      cases b with
+      | false => simp at run
+      | true =>
+        unfold packet_needs_spray_choice at needs
+        cases kind : q.kind <;> simp_all [HostArm.kindOf, image.PacketKind.is_data, DaysExecutor.PacketKind.deliveryLane]
+    · simp at run
+
 theorem SprayRows.lively (rows : SprayRows im plan) (has : im.spray = some plan) (charted : Charted plan)
     (ids : (im.initial_packets.val.map (·.id.val)).Nodup) : Lively im where
   paths q mem on some' := by
@@ -384,8 +403,8 @@ theorem SprayRows.lively (rows : SprayRows im plan) (has : im.spray = some plan)
   listed plan' is c mem := by
     rw [has] at is
     cases is
-    obtain ⟨q, inside, id, on, _⟩ := rows.listed c mem
-    exact ⟨q, inside, id, on⟩
+    obtain ⟨q, inside, id, on, run⟩ := rows.listed c mem
+    exact ⟨q, inside, id, on, choice_lane run⟩
 
 /-- **What the validator checks of a spray plan**, if the image has one. -/
 def Sprayed (im : Image) : Prop := ∀ plan, im.spray = some plan → SprayRows im plan

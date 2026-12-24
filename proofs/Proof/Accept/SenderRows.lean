@@ -138,14 +138,9 @@ theorem Typed.sequenced (c : Typed im) (streamed : Streamed im) (fit : Fit im) :
     obtain ⟨t, tcp⟩ := (c.segment mq is).2 s ms g mg flow
     cases kind.symm.trans tcp
 
-/-- The data and the replies of Swift. -/
-def swiftKind : image.PacketKind → Bool
-  | .SwiftData _ | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ => true
-  | _ => false
-
 /-- **`swift::validate_packet` accepted each packet of Swift**, with the sender of its flow. -/
 def Swifts (im : Image) : Prop :=
-  ∀ q ∈ im.initial_packets.val, swiftKind q.kind = true → ∃ s ∈ im.host_states.val, ∃ g ∈ s.generators.val, g.flow = q.flow ∧
+  ∀ q ∈ im.initial_packets.val, SwitchArm.dated q.kind = true → ∃ s ∈ im.host_states.val, ∃ g ∈ s.generators.val, g.flow = q.flow ∧
     ∃ expected size arrival, validate.swift.validate_packet q g expected size arrival = ok (.Ok ())
 
 /-- A flow has one sender. -/
