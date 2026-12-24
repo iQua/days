@@ -68,6 +68,8 @@ structure Built (image : SimulationImage (family R)) (drafts : Drafts R) (h : mo
   once : q.Nodup
   valid : LocalMarksValid image input
   does : drafts n.kind input a d
+  /-- The tables of the image have the flow of the packet. -/
+  flow : (image.packetIdentity d.packet.id.val).flow = d.packet.flow.val
   /-- The id is new, and the LP's counter makes it. -/
   new : d.packet.id.val ∉ q
   counted : d.packet.id.val % image.nodes.length = n.id ∧ from' ≤ d.packet.id.val / image.nodes.length ∧
@@ -152,7 +154,7 @@ theorem Builds.effects (call : Builds image drafts h n a mark input seq rows req
   have children := call.children
   have child := @call.child
   obtain ⟨before, last, out, prior, sent⟩ := call.sent
-  obtain ⟨_, owner, host, ready, _, _, rfl, _, rfl, once, valid, _, new, _, _, _, _, _, routed, _, rfl⟩ := call
+  obtain ⟨_, owner, host, ready, _, _, rfl, _, rfl, once, valid, _, _, new, _, _, _, _, _, routed, _, rfl⟩ := call
   have parent : (wire a false).kind = .txReady := congrArg kind ready
   let after := (built image a seq.val p q marks d (servicePair (d.service a mid) due dest next)).nextState
   have owned : ownedRoleStateReferences image n after =

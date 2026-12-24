@@ -84,7 +84,7 @@ theorem PairPlans.steps (now : OccursAt net slot input.privateState.rest) (one :
   have mid : HostSteps net input.privateState.rest { input.privateState.rest with state := { input.privateState.rest.state with
       generators := input.privateState.rest.state.generators.set place o.generator, pfc := port, roce_selective := o.selective } } :=
     .paired now one old at' left (quiet _ brings (answers_feedback does) _ _ at' own (answers_pair does)) rfl rfl rfl
-  rcases how with ⟨_, rfl⟩ | ⟨_, i, c, ms, _, feeds, rfl⟩
+  rcases how with ⟨_, rfl⟩ | ⟨_, i, c, ms, _, feeds, _, rfl⟩
   · exact mid
   · exact .starts mid feeds
 
