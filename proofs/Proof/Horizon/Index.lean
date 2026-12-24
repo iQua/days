@@ -219,7 +219,7 @@ theorem remove_at_refines {x : Index} (valid : Valid x) {i : Usize} {e : Entry} 
         · rw [show j = front.length by omega, getLast] at atJ; cases atJ
           exact ⟨i.val, ite_eq_left rfl⟩
     have linked : Linked y := by
-      refine ⟨by rw [flags, times, List.length_set]; exact valid.active, by rw [spots, times, List.length_set, List.length_set]; exact valid.places, ?_, ?_⟩
+      refine ⟨by rw [flags, times, List.length_set]; exact valid.active, by rw [spots, times, List.length_set, List.length_set]; exact valid.places, ?_, ?_, ?_⟩
       · intro j g atJ
         have ne := ((keeps g).mp (List.mem_of_getElem? atJ)).2
         rw [heap] at atJ
@@ -238,6 +238,15 @@ theorem remove_at_refines {x : Index} (valid : Valid x) {i : Usize} {e : Entry} 
         · cases on
         obtain ⟨g, mem, is⟩ := valid.live slot on
         exact ⟨g, (keeps g).mpr ⟨mem, is ▸ Ne.symm same⟩, is⟩
+      · intro slot off
+        rw [spots]
+        rw [flags] at off
+        by_cases same : e.owner_slot.val = slot
+        · have inE := (List.getElem?_eq_some_iff.mp slotE).1
+          rw [← same, List.getElem?_set_ne apart, List.getElem?_set_self inE]
+        · rw [List.getElem?_set_ne same] at off
+          rw [List.getElem?_set_ne (fun is => by rw [is, off] at onL; cases onL), List.getElem?_set_ne same]
+          exact valid.bare slot off
     have insideY : i.val < y.heap.val.length := (List.getElem?_eq_some_iff.mp ((heap i.val).trans (ite_eq_left rfl))).1
     obtain ⟨z, run, moved, order⟩ := restore_heap_at_refines linked insideY (fun j ne away g h pos hg hh => by
         rw [heap] at hg hh
@@ -273,7 +282,7 @@ theorem remove_at_refines {x : Index} (valid : Valid x) {i : Usize} {e : Entry} 
         have below := (List.getElem?_eq_some_iff.mp atJ).1
         exact ⟨j, by rw [ite_eq_left (by omega)]; exact atJ⟩
     have linked : Linked y := by
-      refine ⟨by rw [flags, times, List.length_set]; exact valid.active, by rw [spots, times, List.length_set]; exact valid.places, ?_, ?_⟩
+      refine ⟨by rw [flags, times, List.length_set]; exact valid.active, by rw [spots, times, List.length_set]; exact valid.places, ?_, ?_, ?_⟩
       · intro j g atJ
         have ne := ((keeps g).mp (List.mem_of_getElem? atJ)).2
         rw [heap] at atJ
@@ -286,6 +295,13 @@ theorem remove_at_refines {x : Index} (valid : Valid x) {i : Usize} {e : Entry} 
         · cases on
         obtain ⟨g, mem, is⟩ := valid.live slot on
         exact ⟨g, (keeps g).mpr ⟨mem, is ▸ Ne.symm same⟩, is⟩
+      · intro slot off
+        rw [spots]
+        rw [flags] at off
+        by_cases same : e.owner_slot.val = slot
+        · rw [← same, List.getElem?_set_self (List.getElem?_eq_some_iff.mp slotE).1]
+        · rw [List.getElem?_set_ne same] at off ⊢
+          exact valid.bare slot off
     refine ⟨y, rfl, ⟨linked, fun j g h pos hg hh => ?_⟩, by rw [slots, times]; rfl, valid.without linked keeps⟩
     rw [heap] at hg hh
     split_ifs at hg hh
@@ -314,10 +330,12 @@ theorem new_refines (n : Usize) :
   have empty : (alloc.vec.Vec.with_capacity cpu.FrontierEntry n).val = [] := rfl
   unfold cpu.OwnerFrontierIndex.new
   simp only [runT, runA, runP, bind_ok]
-  refine ⟨_, rfl, ⟨⟨by simp [isA, isT], by simp [isP, isT], fun i e get => ?_, fun s active => ?_⟩, fun i e f _ get => ?_⟩,
+  refine ⟨_, rfl, ⟨⟨by simp [isA, isT], by simp [isP, isT], fun i e get => ?_, fun s active => ?_, fun s off => ?_⟩, fun i e f _ get => ?_⟩,
     by simp [slots, isT], funext fun s => entries_none fun e mem => ?_⟩
   · simp [empty] at get
   · simp [isA, List.getElem?_replicate] at active
+  · have inside : s < n.val := by simpa [isA] using (List.getElem?_eq_some_iff.mp off).1
+    simp [isP, inside]
   · simp [empty] at get
   · simp [empty] at mem
 
@@ -375,7 +393,8 @@ theorem update_refines {x : Index} (valid : Valid x) (slot : Usize) (node : even
             · exact ⟨i.val, ite_eq_left rfl⟩
             · exact ⟨j, by rw [ite_eq_right fun hole => ne (by rw [hole, getE] at atJ; cases atJ; exact isSlot)]; exact atJ⟩
         have linked : Linked y := by
-          refine ⟨by rw [flags, times]; exact valid.active, by rw [spots, times]; exact valid.places, fun j g atJ => ?_, fun s on => ?_⟩
+          refine ⟨by rw [flags, times]; exact valid.active, by rw [spots, times]; exact valid.places, fun j g atJ => ?_, fun s on => ?_,
+            by rw [flags, spots]; exact valid.bare⟩
           · rw [heap] at atJ
             rw [flags, spots]
             split_ifs at atJ with hole
@@ -429,7 +448,7 @@ theorem update_refines {x : Index} (valid : Valid x) (slot : Usize) (node : even
           rwa [heap, List.getElem?_append_left (by omega)] at atJ
         have linked : Linked y := by
           refine ⟨by rw [flags, times, List.length_set]; exact valid.active, by rw [spots, times, List.length_set]; exact valid.places,
-            fun j g atJ => ?_, fun s on => ?_⟩
+            fun j g atJ => ?_, fun s on => ?_, fun s off => ?_⟩
           · rw [flags, spots]
             by_cases last : j = x.heap.val.length
             · rw [heap, last, List.getElem?_concat_length] at atJ; cases atJ
@@ -445,6 +464,12 @@ theorem update_refines {x : Index} (valid : Valid x) (slot : Usize) (node : even
             · rw [List.getElem?_set_ne (Ne.symm same)] at on
               obtain ⟨g, mem, is⟩ := valid.live s on
               exact ⟨g, (keeps g).mpr (.inr ⟨mem, is ▸ same⟩), is⟩
+          · rw [flags] at off
+            have ne : slot.val ≠ s := fun is => by
+              rw [← is, List.getElem?_set_self (List.getElem?_eq_some_iff.mp getA).1] at off; cases off
+            rw [List.getElem?_set_ne ne] at off
+            rw [spots, List.getElem?_set_ne ne]
+            exact valid.bare s off
         obtain ⟨z, run, moved, order⟩ := sift_up_refines (x := y) (i := alloc.vec.Vec.len x.heap) linked
           (by rw [lenH, heap, List.length_append, List.length_singleton]; omega) (fun j ne g h pos hg hh => by
             have := (List.getElem?_eq_some_iff.mp hg).1

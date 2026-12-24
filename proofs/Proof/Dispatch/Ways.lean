@@ -404,28 +404,28 @@ def telemetry : image.PacketKind → Bool
 /-- What the validator checks of one table of telemetry records: it is sorted, and it has exactly
     the records of `expected`, which are HPCC packets of the image at this LP. -/
 def Matched (im : Image) (table : Slice hpcc.HpccPacketInt) : Prop :=
-  validate.hpcc.live_int_is_sorted table = ok true ∧ ∃ expected : List (event.PayloadId × Usize),
-    (expected.map (·.1)).Nodup ∧ table.val.length = expected.length ∧ ∀ e ∈ expected,
-      validate.hpcc.live_int_matches table e.1 e.2 = ok true ∧
-        ∃ q ∈ im.initial_packets.val, q.id = e.1 ∧ telemetry q.kind = true
+  validate.hpcc.live_int_is_sorted table = ok true ∧ ∃ expected : Slice (event.PayloadId × Usize),
+    (expected.val.map (·.1)).Nodup ∧ validate.hpcc.live_int_is table expected = ok true ∧ ∀ e ∈ expected.val,
+      ∃ q ∈ im.initial_packets.val, q.id = e.1 ∧ telemetry q.kind = true
 
 /-- **A checked table has records of HPCC packets of the image only.** -/
 theorem Matched.packet {table : Slice hpcc.HpccPacketInt} (matched : Matched im table) {r : hpcc.HpccPacketInt}
     (mem : r ∈ table.val) : ∃ q ∈ im.initial_packets.val, q.id = r.payload ∧ telemetry q.kind = true := by
-  obtain ⟨sorted, expected, nodup, size, each⟩ := matched
+  obtain ⟨sorted, expected, nodup, is, each⟩ := matched
+  obtain ⟨size, found⟩ := HpccProof.live_int_is_checked is
   obtain ⟨_, run, iff⟩ := HpccProof.live_int_is_sorted_iff table
   cases same (sorted.symm.trans run)
   have order := iff.mp rfl
-  have inside : expected.map (·.1) ⊆ table.val.map (·.payload) := by
+  have inside : expected.val.map (·.1) ⊆ table.val.map (·.payload) := by
     intro p mem
     obtain ⟨e, me, rfl⟩ := List.mem_map.mp mem
     obtain ⟨_, run, iff⟩ := HpccProof.live_int_matches_iff table e.1 e.2 order
-    cases same ((each e me).1.symm.trans run)
+    cases same ((found e me).symm.trans run)
     obtain ⟨r, mr, same', _⟩ := iff.mp rfl
     exact List.mem_map.mpr ⟨r, mr, same'⟩
   have all := (List.subperm_of_subset nodup inside).perm_of_length_le (by simp [size])
   obtain ⟨e, me, same'⟩ := List.mem_map.mp (all.mem_iff.mpr (List.mem_map.mpr ⟨r, mem, rfl⟩))
-  obtain ⟨q, mq, id, kind⟩ := (each e me).2
+  obtain ⟨q, mq, id, kind⟩ := each e me
   exact ⟨q, mq, id.trans same', kind⟩
 
 /-- Each table of telemetry records in the image was checked. -/

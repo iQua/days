@@ -76,8 +76,7 @@ theorem sends : Sends compiled := by
     look [] at inside
 
 theorem empty_table : Matched compiled (lit []) := by
-  refine ⟨?_, [], by simp, by simp [lit_val], by simp⟩
-  evaluate
+  refine ⟨?_, lit [], by simp [lit_val], ?_, by simp [lit_val]⟩ <;> evaluate
 
 theorem tables : Tabled compiled := by
   constructor
@@ -215,7 +214,7 @@ theorem flow_of {id : event.FlowId} {f : image.FlowDescriptor} (found : HostArm.
   exact this
 
 theorem bound : Bound compiled := by
-  refine ⟨⟨?echoes, ?heard, ?pairs, ?rated, ?waits, ?windows⟩, ?segments, ?paused⟩
+  refine ⟨⟨?echoes, ?heard, ?pairs, ?rated, ?windows⟩, ?segments, ?paused, ?waits⟩
   case segments =>
     look [kindOf]
   case echoes =>
@@ -252,7 +251,7 @@ theorem staging (marked : image.FlowDescriptor → Bool) : Staging compiled mark
 theorem paced : Paced compiled := by
   constructor
   · exact ⟨fun _ => 0#u64, by look [], by look []⟩
-  · look []
+  · exact ⟨_, by evaluate; rfl, by look []⟩
 
 /-! ## Delays -/
 

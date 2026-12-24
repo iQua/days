@@ -91,8 +91,7 @@ theorem sends : Sends compiled := by
     look [] at inside
 
 theorem empty_table : Matched compiled (lit []) := by
-  refine ⟨?_, [], by simp, by simp [lit_val], by simp⟩
-  evaluate
+  refine ⟨?_, lit [], by simp [lit_val], ?_, by simp [lit_val]⟩ <;> evaluate
 
 theorem tables : Tabled compiled := by
   constructor
@@ -247,7 +246,7 @@ theorem flows_of {id : event.FlowId} {f : image.FlowDescriptor} (found : HostArm
   exact this
 
 theorem bound : Bound compiled := by
-  refine ⟨⟨?echoes, ?heard, ?pairs, ?rated, ?waits, ?windows⟩, ?segments, ?paused⟩
+  refine ⟨⟨?echoes, ?heard, ?pairs, ?rated, ?windows⟩, ?segments, ?paused, ?waits⟩
   case segments =>
     look [kindOf]
   case echoes =>
@@ -494,14 +493,20 @@ def never_reads : core.ops.function.Fn Unit event.PayloadId event.FlowId :=
 /-- The clock of a queue that has carried nothing, with the weights 1 and 3. -/
 def idle : Wfq := ⟨vec [1#u64, 3#u64], ⟨0, 1⟩, 0#u64, vec [⟨0, 1⟩, ⟨0, 1⟩], vec [0#u64, 0#u64], ⟨[]⟩⟩
 
+theorem one_defined : validate.wfq.defined ⟨0, 1⟩ = ok true := by
+  simp [Nat.beq, validate.wfq.defined, num_rational.Ratio.impl.denom, num_bigint.biguint.BigUint.Insts.CoreConvertFromU64.from,
+    core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default, num_bigint.biguint.BigUint.Insts.CoreCmpPartialEqBigUint.eq]
+
 theorem idle_stamped (flow : event.PayloadId → event.FlowId) : Stamped idle [] [] flow := by
   constructor
   · evaluate [idle]
-  · simp [idle, WfqProof.Good]
-  · simp [idle, WfqProof.Good, vec_val]
+  · exact one_defined
+  · intro x mem
+    obtain rfl : x = ⟨0, 1⟩ := by simpa [idle, vec_val] using mem
+    exact one_defined
   · simp [idle, Library.tag]
-  · simp
-  · refine ⟨Unit, never_reads, (), [], lit [0#u64, 0#u64], by simp, rfl, by simp [lit_val, idle, vec_val],
+  · exact ⟨[], by simp, by simp⟩
+  · refine ⟨Unit, never_reads, (), [], lit [0#u64, 0#u64], by simp, rfl, by evaluate [idle],
       ⟨[lit [0#u64, 0#u64]], rfl, ?_, rfl, ?_⟩⟩
     · rintro a ⟨⟩; simp [lit_val, idle, vec_val]
     · simp
@@ -513,9 +518,9 @@ theorem paced : Paced compiled := by
     intro s ms q mq w is
     look [] at ms
     rcases ms with rfl | rfl | rfl | rfl <;> look [] at mq <;> subst mq <;> cases is <;> exact idle_stamped _
-  · intro s ms q mq w is
+  · refine ⟨_, by evaluate; rfl, fun s ms q mq w is => ?_⟩
     look [] at ms
-    rcases ms with rfl | rfl | rfl | rfl <;> look [] at mq <;> subst mq <;> cases is <;> look []
+    rcases ms with rfl | rfl | rfl | rfl <;> look [] at mq <;> subst mq <;> cases is <;> evaluate [idle]
 
 /-! ## Together -/
 

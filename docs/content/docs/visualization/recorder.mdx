@@ -64,7 +64,7 @@ Both live commands accept `--backend cpu` (default) or `--backend metal` (on App
 bash viz/recorder/demo-retry.sh --open
 ```
 
-When Chrome connects, Attempt 0 streams live (`Tentative`, about 32 sampled windows over 1.2 s) as host 0's queue climbs toward Metal's stock 2,048-packet queue capacity. Near 6.15 ms simulated time, host 0 requests slot 2,049; Metal discards Attempt 0, sends `INVALIDATE` (capacity restart), and the viewer erases Attempt 0's tentative scene and counters while showing `Attempt 0 invalidated · capacity restart`. Attempt 1 then restarts from round 0 with grown capacity, completes all 25,000 rounds, and switches to `Confirmed` at `END` with Scalar's Summary fingerprint (`0xf43af1fd310a3a6a`, 17,300 B). Reload the tab to run a fresh retry.
+When Chrome connects, Attempt 0 streams live (`Tentative`) as host 0's queue climbs toward Metal's stock 4,096-packet queue capacity. Near 4.10 ms simulated time, host 0 requests slot 4,097; Metal discards Attempt 0, sends `INVALIDATE` (capacity restart), and the viewer erases Attempt 0's tentative scene and counters while showing `Attempt 0 invalidated · capacity restart`. Attempt 1 then restarts from round 0 with grown capacity, completes all 25,000 rounds, and switches to `Confirmed` at `END` with Scalar's Summary fingerprint (`0xb7d5c8ffe96a70b2`, 17,300 B). Reload the tab to run a fresh retry.
 
 After `END`, the script also writes the confirmed-only winning recording (never containing Attempt 0 or `INVALIDATE`) to the printed `--out` path. To compare the live stream, the replayed `.dvz` file and the committed-only viewer state row for row and hash for hash under Node using `viz/viewer/decoder.js`:
 
@@ -73,7 +73,7 @@ target/release/days-viz record --live --backend metal viz/recorder/retry.toml \
     --tap-headroom-bytes 16777216 --out /tmp/retry.dvz --trace /tmp/retry.trace
 node viz/viewer/test/live-replay.js \
     --live /tmp/retry.trace --replay /tmp/retry.dvz --expect-retry 1 \
-    --scalar-bytes 17300 --scalar-fnv 0xf43af1fd310a3a6a --scalar-departed 29995000
+    --scalar-bytes 17300 --scalar-fnv 0xb7d5c8ffe96a70b2 --scalar-departed 29995000
 ```
 
 ## Record

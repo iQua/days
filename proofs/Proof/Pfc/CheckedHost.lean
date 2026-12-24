@@ -49,7 +49,7 @@ theorem checked_host {P B V T S C : Type} {lookup : PriorityRead P} {gate : Paus
     (insert : ∀ v x y, y.1 < 8 → y.2 < table.items.val.length →
       (contains (put v y) x ↔ x = y ∨ contains v x))
     (accepted : Nat × Nat → Prop)
-    (checked : ∀ out, validate.parked.inventory lookup gate visit table.items stages none arg b
+    (checked : ∀ out, validate.parked.inventory lookup gate visit table.items stages none none arg b
       initial = ok out → ∀ e, contains out e ↔ accepted e)
     (positions : List Nat) (strict : positions.Pairwise (· < ·))
     (stored : ∀ i, i ∈ positions ↔ accepted (f.header.priority, i))

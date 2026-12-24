@@ -1,12 +1,15 @@
 import Proof.Accept.Notes
 import Proof.Accept.Rows
 import Proof.Accept.Records
+import Proof.Accept.Receivers
 import Proof.Accept.TcpRows
 import Proof.Accept.StageRows
 import Proof.Accept.SenderRows
 import Proof.Accept.MonitorRows
 import Proof.Accept.ArrivalRows
 import Proof.Accept.NoticeRows
+import Proof.Accept.LinkRows
+import Proof.Accept.SprayRows
 import Proof.Dispatch.WholeRun
 import Proof.Dispatch.MonitorLanes
 import Proof.Dispatch.OnSpec.Checked
@@ -21,7 +24,9 @@ A field is one of two kinds.
 * *Return*: an extracted function returned `Ok` for a whole table of the image. A closure that the function calls
   is one of [Readers.lean](Readers.lean), or any closure if the proof reads nothing of it.
 * *Rows*: the extracted check of one row returned `Ok` for each row. The loop and the lookup around it are in
-  `validate.rs`, and are not extracted. -/
+  `validate.rs`, and are not extracted.
+
+No field states a comparison that stands only in the text of `validate.rs`. -/
 
 namespace DispatchProof.Accept
 
@@ -139,9 +144,10 @@ structure Accepted (HPCC SPRAY SWIFT : Bool) (im : Image) (last : Notes) : Prop 
   -- Rows of `validate_generators` and of the checks of one transport.
   sends : Sends im
   asked : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, openLoop g = none → Questioned s.roce_selective g
-  heard : Heard im
+  heard : Listened im
   bound : Bounded im
-  recovery : OnSpec.Recovery im
+  received : Attended im
+  parking : Parking im
   hpcc : scalar.image_has_hpcc im = ok true → OnSpec.HpccChecked im
   vetted : OnSpec.Vetted im
   constants : OnSpec.ConstantsAll im
@@ -162,10 +168,7 @@ structure Accepted (HPCC SPRAY SWIFT : Bool) (im : Image) (last : Notes) : Prop 
   plain : Plain im
   replied : Replied im
   durations : Durations im
-  /-- A receiver has a sender of its flow, and the reply that `packets::senders` counts with is no larger than its own. -/
-  answered : ∀ s ∈ im.host_states.val, ∀ row ∈ Edges.replies (receiversOf s) s.roce_selective,
-    ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, flowOf im g.flow = some f →
-      ∃ bytes caused, validate.packets.reply (reads (replyBytes im)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val
+  answered : Answered im
   -- Rows of `validate_packets_and_derive_delays`, `validate_events`, `validate_owned_service_state`, `validate_pfc` and `validate_spray_image`.
   awake : Awake im
   ticked : Ticked im
@@ -181,7 +184,7 @@ structure Accepted (HPCC SPRAY SWIFT : Bool) (im : Image) (last : Notes) : Prop 
   metered : Metered im
   /-- A `BTreeSet` is in ascending order. -/
   sets : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ p, pfcOf q.pfc = some p → ∀ c ∈ p.paused_by_controller.val, SwitchArm.Ascending c
-  spraying : Sprayable im
+  sprayed : Sprayed im
 
 variable {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes}
 
@@ -315,6 +318,32 @@ theorem plan_fits_iff (planes : U32) (choices : Usize) :
   rw [← big, ← big', ← UScalar.le_equiv, ← UScalar.le_equiv]
   by_cases few : planes ≤ most <;> simp [few]
 
+/-- The hosts of the image have the states of the table, one each. -/
+theorem Accepted.hosts (a : Accepted HPCC SPRAY SWIFT im last) : Slots.Exact .Host im.nodes.val im.host_states.val.length := by
+  simpa [slice_val] using (Slots.state_slots a.slots).1
+
+/-- The number of an LP is its place in the table. -/
+theorem Accepted.dense (a : Accepted HPCC SPRAY SWIFT im last) : ∀ (i : Nat) (d : image.NodeDescriptor), im.nodes.val[i]? = some d → d.id.val = i := by
+  intro i d at'
+  obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp at'
+  simpa [slice_val, eq] using node_ids_dense a.nodeIds i (by simpa [slice_val] using inside)
+
+theorem Accepted.nodup (a : Accepted HPCC SPRAY SWIFT im last) : (im.nodes.val.map (·.id.val)).Nodup := by
+  have : im.nodes.val.map (·.id.val) = List.range im.nodes.val.length := by
+    refine List.ext_getElem (by simp) fun i h _ => ?_
+    simp only [List.getElem_map, List.getElem_range]
+    exact a.dense i _ (List.getElem?_eq_getElem (by simpa using h))
+  rw [this]; exact List.nodup_range
+
+/-- A flow has one sender. -/
+theorem Accepted.lone (a : Accepted HPCC SPRAY SWIFT im last) : Start.Lone im := Senders.lone a.nodup a.hosts a.sends
+
+/-- **The flow of a Swift sender has a Swift receiver at its target.** -/
+theorem Accepted.swift_target (a : Accepted HPCC SPRAY SWIFT im last) {t : image.HostState} (mt : t ∈ im.host_states.val) {g : image.FlowGeneratorState}
+    (mg : g ∈ t.generators.val) {q : image.SwiftGenerator} (kind : g.kind = .Swift q) {f : image.FlowDescriptor} (found : flowOf im g.flow = some f) :
+    ∃ d ∈ im.nodes.val, d.id = f.target ∧ d.kind = .Host ∧ ∃ s, im.host_states.val[d.state_slot.val]? = some s ∧ ∃ r ∈ (receiversOf s).swift, r.flow = g.flow :=
+  a.answered.at_target a.hears a.hosts (by simpa [slice_val] using flow_ids_unique a.flowIds) mt mg kind found
+
 /-- **What the closures of the two loops read** (`Noting`). -/
 theorem Accepted.noting (a : Accepted HPCC SPRAY SWIFT im last) {P : Type}
     {hops : core.ops.function.Fn P image.FlowDescriptor (alloc.vec.Vec (event.LinkId × event.NodeId))} {p : P} :
@@ -348,12 +377,12 @@ theorem Accepted.noting (a : Accepted HPCC SPRAY SWIFT im last) {P : Type}
     all_goals
       rintro ⟨rfl, rfl⟩
       exact whole (by simp [openLoop, kind])
-  answered := a.answered
+  answered := answered_of a.lone a.hosts a.dense a.nodup a.answered a.hears a.received a.recorded a.plain
 
 theorem Accepted.unmixed (a : Accepted HPCC SPRAY SWIFT im last) : Unmixed im := unmixed_of a.alone.choose_spec a.planned
 
 theorem Accepted.fits (a : Accepted HPCC SPRAY SWIFT im last) {plan : spray.SprayImage} (is : im.spray = some plan) :
-    validate.spray.plan_fits plan.fabric.param_b plan.packet_choices.len = ok true := (plan_checked (a.planned plan is)).2.2.2
+    validate.spray.plan_fits plan.fabric.param_b plan.packet_choices.len = ok true := (plan_checked (a.planned plan is)).2.2.2.1
 
 /-- **The timer packets of an accepted image are those of its run**: of RoCE, or of HPCC in a run with HPCC, and in a run with Swift none of HPCC. -/
 theorem Accepted.timers (a : Accepted HPCC SPRAY SWIFT im last) :
@@ -373,23 +402,6 @@ theorem Accepted.timers (a : Accepted HPCC SPRAY SWIFT im last) :
   · rintro rfl
     obtain ⟨rfl, _⟩ := swift rfl
     exact fun d mem => ((hpcc_none flag).2 d mem).1
-
-/-- The hosts of the image have the states of the table, one each. -/
-theorem Accepted.hosts (a : Accepted HPCC SPRAY SWIFT im last) : Slots.Exact .Host im.nodes.val im.host_states.val.length := by
-  simpa [slice_val] using (Slots.state_slots a.slots).1
-
-/-- The number of an LP is its place in the table. -/
-theorem Accepted.dense (a : Accepted HPCC SPRAY SWIFT im last) : ∀ (i : Nat) (d : image.NodeDescriptor), im.nodes.val[i]? = some d → d.id.val = i := by
-  intro i d at'
-  obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp at'
-  simpa [slice_val, eq] using node_ids_dense a.nodeIds i (by simpa [slice_val] using inside)
-
-theorem Accepted.nodup (a : Accepted HPCC SPRAY SWIFT im last) : (im.nodes.val.map (·.id.val)).Nodup := by
-  have : im.nodes.val.map (·.id.val) = List.range im.nodes.val.length := by
-    refine List.ext_getElem (by simp) fun i h _ => ?_
-    simp only [List.getElem_map, List.getElem_range]
-    exact a.dense i _ (List.getElem?_eq_getElem (by simpa using h))
-  rw [this]; exact List.nodup_range
 
 /-- **The timers of the stages and the stage notices of an accepted image** (`Staging`). -/
 theorem Accepted.staging (a : Accepted HPCC SPRAY SWIFT im last) : Staging im (marked im) :=
@@ -414,11 +426,13 @@ theorem Accepted.apart (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.PacketsA
 theorem Accepted.sequenced (a : Accepted HPCC SPRAY SWIFT im last) : Sequenced im := a.typed.sequenced a.streamed a.fit
 
 theorem Accepted.bounds (a : Accepted HPCC SPRAY SWIFT im last) : Bound im :=
-  { a.bound with segments := a.typed.segments a.fit a.swifts, paused := a.metered.sound a.sets }
+  { a.bound with segments := a.typed.segments a.fit a.swifts a.lone, paused := a.metered.sound a.sets, waits := a.parking.sound a.asks }
 
-/-- **The checks of the senders and receivers**, as the theorems about the steps of a run ask for them. -/
-theorem Accepted.checked (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.Checked im :=
-  { a with silent := a.staging.notices, numbered := a.apart, stages := a.startable }
+/-- **What `validate_spray_image` checked**, as the theorems about a sprayed run ask for it. -/
+theorem Accepted.spraying (a : Accepted HPCC SPRAY SWIFT im last) : Sprayable im :=
+  a.sprayed.sprayable ⟨a.dense, a.hosts.1⟩ a.linkIds
+    (fun plan is => ⟨(plan_checked (a.planned plan is)).2.2.2.2.1, ((plan_fits_iff _ _).mp (a.fits is)).1,
+      (plan_checked (a.planned plan is)).2.2.2.2.2⟩) (packet_ids_nodup a.packetIds)
 
 /-- **The premises of `whole_run` about the image.** -/
 theorem Accepted.premises (a : Accepted HPCC SPRAY SWIFT im last) : Admissible HPCC SPRAY SWIFT im ∧ Staging im (marked im) := by
@@ -431,8 +445,10 @@ theorem Accepted.premises (a : Accepted HPCC SPRAY SWIFT im last) : Admissible H
       lanes := a.arrivals.lanes (packet_ids_nodup a.packetIds)
       stands := a.arrivals.stands
       asked := a.asks
+      heard := a.heard.heard a.hears a.hosts a.lone
       bound := a.bounds
       sequenced := a.sequenced
+      spraying := a.spraying
       few := fun plan is => by simpa using ((plan_fits_iff _ _).mp (a.fits is)).2
       scan := a.events
       routed := a.flows.routed
@@ -463,6 +479,17 @@ theorem Accepted.premises (a : Accepted HPCC SPRAY SWIFT im last) : Admissible H
       unpaced := a.timers.2 rfl
       sided := a.hears.sided screened.exact.1 a.sends
       drained := drained_of a.vetted }⟩
+
+/-- **The checks of the pairs with selective records**: the set of a class holds exactly the pairs that wait for the link. -/
+theorem Accepted.recovery (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.Recovery im := by
+  have p := a.premises.1
+  cases SWIFT with
+  | false => exact ⟨a.received.sound, a.parking.recovers p.toPassed p.bound⟩
+  | true => obtain ⟨_, _, p⟩ := p; exact ⟨a.received.sound, a.parking.recovers p.toPassed p.bound⟩
+
+/-- **The checks of the senders and receivers**, as the theorems about the steps of a run ask for them. -/
+theorem Accepted.checked (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.Checked im :=
+  { a with recovery := a.recovery, silent := a.staging.notices, numbered := a.apart, stages := a.startable }
 
 /-- **The monitors watch the lanes that the driver claims**: those of `monitors::pause` in an image without credits,
     those of `monitors::grants` in an image without PFC. -/

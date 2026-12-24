@@ -92,7 +92,7 @@ def HostsWired (f : SprayFabric) (ep : event.LinkId → RailSpec.Node × RailSpe
 /-- Finite form of the FatTree part of `FabricWired`. -/
 def FatTreeWired (f : SprayFabric) (ep : event.LinkId → RailSpec.Node × RailSpec.Node) : Prop :=
   1 ≤ f.param_b.val ∧ f.param_a.val = 2 * f.param_b.val * f.param_b.val ∧
-  2 * f.param_a.val ≤ u32Max ∧
+  2 * f.param_a.val ≤ u32Max + 1 ∧
   f.link_a.val.length = f.param_a.val * f.param_b.val ∧
   f.link_b.val.length = f.param_a.val * f.param_b.val ∧
   f.link_c.val.length = f.param_a.val * f.param_b.val ∧

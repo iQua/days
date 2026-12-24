@@ -18,11 +18,32 @@ theorem planned : compiled.spray = some plan := rfl
 theorem image_paths : imagePath compiled = fun _ => none := by
   funext id
   simp [imagePath, compiled, choices, StoreSpec.Map.empty, vec_val]
-theorem joined : Joined compiled plan.fabric := by
-  unfold Joined SprayProof.HostsWired SprayProof.RailWired SprayProof.Joins
-  look [plan, endsOf, placeOf]
-theorem woven : Woven compiled plan where
-  joined := joined
+theorem tabled : FabricTables compiled plan.fabric := by
+  unfold FabricTables plan
+  constructor <;> intro x hx y hy
+  all_goals
+    replace hx : x < 2 := hx
+    replace hy : y < 2 := hy
+    obtain rfl | rfl : x = 0 ∨ x = 1 := by omega
+    all_goals obtain rfl | rfl : y = 0 ∨ y = 1 := by omega
+    all_goals
+      unfold Linked
+      first
+        | refine ⟨_, 0#u64, 2#u64, rfl, rfl, rfl, ?_⟩
+        | refine ⟨_, 0#u64, 3#u64, rfl, rfl, rfl, ?_⟩
+        | refine ⟨_, 1#u64, 2#u64, rfl, rfl, rfl, ?_⟩
+        | refine ⟨_, 1#u64, 3#u64, rfl, rfl, rfl, ?_⟩
+        | refine ⟨_, 2#u64, 0#u64, rfl, rfl, rfl, ?_⟩
+        | refine ⟨_, 2#u64, 1#u64, rfl, rfl, rfl, ?_⟩
+        | refine ⟨_, 3#u64, 0#u64, rfl, rfl, rfl, ?_⟩
+        | refine ⟨_, 3#u64, 1#u64, rfl, rfl, rfl, ?_⟩
+      compute [core.slice.Slice.get, core.slice.index.Usize.get, Slice.getElem?_Usize_eq, lit_val, switches]
+theorem rows : SprayRows compiled plan where
+  tables := tabled
+  hosts := by
+    each [List.zipIdx_cons, List.zipIdx_nil]
+    · exact ⟨0#usize, rfl, nodes[0], by look [], rfl, rfl, by unfold plan; compute [core.slice.Slice.get, core.slice.index.Usize.get, Slice.getElem?_Usize_eq, lit_val, switches]⟩
+    · exact ⟨1#usize, rfl, nodes[1], by look [], rfl, rfl, by unfold plan; compute [core.slice.Slice.get, core.slice.index.Usize.get, Slice.getElem?_Usize_eq, lit_val, switches]⟩
   flows := by
     refine ⟨some 0#u64, by compute, ?_⟩
     intro f mf
@@ -40,29 +61,26 @@ theorem woven : Woven compiled plan where
       intro same
       subst same
       compute
-theorem seated : Seated compiled plan := by
-  constructor
-  · look [plan, entryOf]
-  · look [plan, entryOf]
-  · intro f mf s is _
+  seats := by
+    intro f mf s is _
     look [] at mf
     subst mf
     look [plan, entryOf] at is
     subst is
-    unfold plan
-    exact ⟨_, by compute; rfl, by simp [SprayProof.decodedLinks, vec_val, Array.make]⟩
-theorem sprayable : Sprayable compiled where
-  woven p is := by rw [planned] at is; cases is; exact woven
-  seated p is := by rw [planned] at is; cases is; exact seated
-  lively := by
-    constructor
-    · look [heldAt, Owners.nodeHeld, Owners.hostHeld, Owners.switchHeld, Owners.held]
-    · look []
+    exact ⟨nodes[0], by look [], nodes[1], by look [], rfl, rfl, by unfold plan; compute [Array.index_usize, Array.make]⟩
+  sorted := by unfold plan; compute
+  chosen := by
+    intro q mq on
+    exfalso
+    revert q
+    look [Underway, heldAt, Owners.nodeHeld, Owners.hostHeld, Owners.switchHeld, Owners.held]
+  listed := by look [plan]
+theorem sprayed : Sprayed compiled := fun p is => by rw [planned] at is; cases is; exact rows
 theorem plan_accepted : ∀ p, compiled.spray = some p → validate.spray.plan compiled p = ok (.Ok ()) := by
   intro p is
   rw [planned] at is
   cases is
-  refine plan_accepted_of ?_ flag ?_ ((plan_fits_iff _ _).mpr ⟨?_, ?_⟩) ?_
+  refine plan_accepted_of ?_ flag ?_ ((plan_fits_iff _ _).mpr ⟨?_, ?_⟩) ?_ ?_
   · compute [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]
   · unfold plan
     compute
@@ -70,6 +88,7 @@ theorem plan_accepted : ∀ p, compiled.spray = some p → validate.spray.plan c
   · look [plan]
   · unfold plan
     compute [four_fit]
+  · exact UScalar.eq_of_val_eq rfl
 theorem forward : ∀ f ∈ compiled.flows.val, Start.forwardHops compiled f =
     some $hops := by
   intro f mem

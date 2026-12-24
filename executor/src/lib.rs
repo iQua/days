@@ -77,6 +77,7 @@ mod splitmix;
 pub mod spray;
 mod stage_index;
 mod stage_sizing;
+mod state_digest;
 pub mod swift;
 pub mod tcp;
 mod tcp_ledger;
@@ -117,8 +118,9 @@ pub use cpu::{
 pub use cuda::assert_cuda_planner_bit_equal_for_testing;
 #[cfg(feature = "cuda")]
 pub use cuda::{
-    CudaArena, CudaConfig, CudaError, CudaExecutor, CudaInitializationTimings, CudaMemoryLayout,
-    CudaRun, cuda_device_count, run_cuda, run_cuda_with_observations,
+    CudaArena, CudaConfig, CudaDevicePlan, CudaError, CudaExecutor, CudaInitializationTimings,
+    CudaMemoryLayout, CudaRun, cuda_device_count, cuda_device_plans, run_cuda,
+    run_cuda_with_observations,
 };
 #[cfg(all(feature = "cuda", feature = "planner-test-hooks"))]
 #[doc(hidden)]
@@ -252,6 +254,7 @@ pub use spray::{
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]
 pub use stage_sizing::stage_widths_for_testing;
+pub use state_digest::state_digest;
 pub use swift::{
     SWIFT_MAX_CWND_PACKETS, SWIFT_MAX_RX_LEVEL, SWIFT_MAX_RX_PACKETS, SWIFT_MAX_TIME_NS,
     SWIFT_NIC_DECREASE, SWIFT_NIC_INCREASE, SWIFT_Q16, SWIFT_RETRANSMIT_LIMIT,

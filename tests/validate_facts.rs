@@ -9,8 +9,8 @@ use std::path::Path;
 
 use days::scenario::compile_config;
 use days_executor::{
-    Backend, EventKind, FlowGeneratorKind, GeneratorStatus, LinkId, NodeKind, PacketKind,
-    RoceNackMark, SimulationImage, run_scalar, validate,
+    Backend, EventKind, FlowGeneratorKind, GeneratorStatus, HostState, HpccPacketInt, LinkId,
+    NodeKind, PacketKind, RoceNackMark, SimulationImage, run_scalar, validate,
 };
 
 fn image(config: &str) -> SimulationImage {
@@ -245,6 +245,51 @@ fn an_hpcc_sender_with_a_closed_window_is_blocked() {
     );
 }
 
+/// Nothing would start such a pair again.
+#[test]
+fn an_hpcc_pair_with_data_left_waits_for_its_link_or_has_a_tick() {
+    let armed = |image: &SimulationImage| {
+        (image.host_states.iter().enumerate()).find_map(|(slot, host)| {
+            let index = (host.generators.iter()).position(|sender| {
+                matches!(&sender.kind, FlowGeneratorKind::Hpcc(pair)
+                    if pair.pacer_armed && pair.next_psn < pair.pacer.total_bytes)
+            })?;
+            Some((slot, index))
+        })
+    };
+    let mut image = hpcc_checkpoint(|image| armed(image).is_some());
+    let (slot, index) = armed(&image).expect("a pair has a tick");
+    let sender = &mut image.host_states[slot].generators[index];
+    let FlowGeneratorKind::Hpcc(pair) = &mut sender.kind else {
+        unreachable!()
+    };
+    pair.pacer_armed = false;
+    let token = pair.pacing_timer_payload;
+    sender.next_emission.status = GeneratorStatus::Blocked;
+    (image.initial_events)
+        .retain(|event| event.kind != EventKind::PacingTimer || event.payload != token);
+    let error = error(&image);
+    assert!(
+        error.ends_with("HPCC parked pacer has packets left to send"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_link_without_pauses_and_credits_has_no_parked_pair() {
+    let mut image = hpcc_checkpoint(|_| true);
+    let host = (image.host_states.iter_mut())
+        .find(|host| (host.pfc.as_ref()).is_some_and(|link| !link.is_pfc()))
+        .expect("a host has HPCC and no PFC");
+    let link = host.pfc.as_deref_mut().expect("the host has a link");
+    link.pause_parked[0].insert(0);
+    let error = error(&image);
+    assert!(
+        error.contains("has parked queue pairs") && error.contains("without PFC and credits"),
+        "{error}"
+    );
+}
+
 #[test]
 fn an_hpcc_receiver_is_in_a_state_of_its_specification() {
     let waits = |image: &SimulationImage| {
@@ -273,4 +318,216 @@ fn an_hpcc_receiver_is_in_a_state_of_its_specification() {
             )
         );
     }
+}
+
+/// The table twice, so that its flows do not ascend.
+fn doubled<T: Clone>(rows: &[T]) -> Box<[T]> {
+    assert!(!rows.is_empty());
+    rows.iter().chain(rows).cloned().collect()
+}
+
+#[test]
+fn a_host_has_one_receiver_of_a_flow() {
+    let refused = |config: &str, edit: &dyn Fn(&mut HostState)| {
+        let mut image = image(config);
+        (image.host_states.iter_mut()).for_each(edit);
+        error(&image)
+    };
+    assert_eq!(
+        [
+            refused("tests/accept/Reno.toml", &|host| {
+                if let Some(row) = host.tcp_receivers.first().cloned() {
+                    host.tcp_receivers.push(row);
+                }
+            }),
+            refused("tests/dcqcn_image_witness.toml", &|host| {
+                host.dcqcn_receivers = host.dcqcn_receivers.as_deref().map(doubled);
+            }),
+            refused("tests/accept/GoBackN.toml", &|host| {
+                host.roce_receivers = host.roce_receivers.as_deref().map(doubled);
+            }),
+            refused("tests/accept/Selective.toml", &|host| {
+                if let Some(state) = host.roce_selective.as_mut() {
+                    if !state.receivers.is_empty() {
+                        state.receivers = doubled(&state.receivers);
+                    }
+                }
+            }),
+            refused("tests/accept/StagesSwift.toml", &|host| {
+                if let Some(state) = host.swift_receivers.as_mut() {
+                    state.receivers = doubled(&state.receivers);
+                }
+            }),
+        ],
+        [
+            "host node NodeId(1) has duplicate receiver state or non-increasing TCP receiver flow FlowId(0)",
+            "host node NodeId(1) has duplicate or non-increasing DCQCN receiver flow FlowId(0)",
+            "host node NodeId(1) has duplicate or non-increasing RoCE receiver flow FlowId(0)",
+            "host node NodeId(1) has duplicate or non-increasing selective RoCE receiver flow FlowId(0)",
+            "host node NodeId(2) has duplicate or non-increasing Swift receiver flow FlowId(0)",
+        ]
+    );
+}
+
+#[test]
+fn a_reply_has_the_size_that_its_sender_expects() {
+    let mut acks = image("tests/accept/Reno.toml");
+    (acks.host_states.iter_mut())
+        .flat_map(|host| &mut host.tcp_receivers)
+        .for_each(|row| row.ack_size_bytes += 1);
+    let base = image("tests/dcqcn_image_witness.toml");
+    let mut received = base.clone();
+    (received.host_states.iter_mut())
+        .flat_map(|host| host.dcqcn_receivers.iter_mut().flatten())
+        .for_each(|row| row.cnp_size_bytes = 65);
+    let mut sent = base;
+    for generator in (sent.host_states.iter_mut()).flat_map(|host| &mut host.generators) {
+        if let FlowGeneratorKind::Dcqcn(dcqcn) = &mut generator.kind {
+            dcqcn.cnp_size_bytes = 65;
+        }
+    }
+    assert_eq!(
+        [error(&acks), error(&received), error(&sent)],
+        [
+            "flow FlowId(0) TCP receiver ACK size 41 does not match generator ACK size 40",
+            "flow FlowId(0) DCQCN receiver requires a 64-byte CNP",
+            "flow FlowId(0) DCQCN sender requires a 64-byte CNP",
+        ]
+    );
+}
+
+#[test]
+fn a_pending_stage_timer_has_one_event() {
+    let refused = |config: &str| {
+        let mut image = image(config);
+        let before = image.initial_events.len();
+        (image.initial_events).retain(|event| event.kind != EventKind::PacingTimer);
+        assert!(image.initial_events.len() < before);
+        error(&image)
+    };
+    assert_eq!(
+        [
+            refused("tests/accept/Compute.toml"),
+            refused("tests/accept/Notice.toml"),
+        ],
+        [
+            "flow FlowId(2) compute timer state Scheduled is inconsistent with its release",
+            "flow FlowId(0) stage notify state Scheduled is inconsistent with its release",
+        ]
+    );
+}
+
+#[test]
+fn a_telemetry_table_has_the_packets_of_its_place() {
+    type Table = fn(&mut SimulationImage) -> Option<&mut Vec<HpccPacketInt>>;
+    const HOST: &str = "host NodeId(1) HPCC live_int does not match live packets at this host";
+    const PORT: &str =
+        "switch NodeId(15) queue 0 HPCC live_int does not match live packets at this queue";
+    fn host(image: &mut SimulationImage) -> Option<&mut Vec<HpccPacketInt>> {
+        (image.host_states.iter_mut())
+            .filter_map(|host| host.hpcc_state_mut())
+            .map(|state| &mut state.live_int)
+            .find(|table| !table.is_empty())
+    }
+    fn port(image: &mut SimulationImage) -> Option<&mut Vec<HpccPacketInt>> {
+        (image.switch_states.iter_mut())
+            .flat_map(|switch| &mut switch.queues)
+            .filter_map(|queue| queue.int_state_mut())
+            .map(|state| &mut state.live_int)
+            .find(|table| !table.is_empty())
+    }
+    for (table, what) in [(host as Table, HOST), (port, PORT)] {
+        let image = hpcc_checkpoint(|image| table(&mut image.clone()).is_some());
+        let refused = |edit: &dyn Fn(&mut Vec<HpccPacketInt>)| {
+            let mut edited = image.clone();
+            edit(table(&mut edited).expect("the table has a record"));
+            error(&edited)
+        };
+        let missing = refused(&|rows| rows.truncate(rows.len() - 1));
+        let extra = refused(&|rows| {
+            let mut row = rows.last().unwrap().clone();
+            row.payload.0 += 1_000_000;
+            rows.push(row);
+        });
+        let hops = refused(&|rows| rows[0].hops.clear());
+        assert_eq!([missing, extra, hops], [what; 3]);
+    }
+}
+
+#[test]
+fn a_receiver_has_a_sender_of_its_transport() {
+    let refused = |config: &str, records: bool| {
+        let mut image = image(config);
+        for host in &mut image.host_states {
+            host.generators.clear();
+            if let Some(state) = host.roce_selective.as_mut().filter(|_| !records) {
+                state.senders = Box::new([]);
+            }
+        }
+        (image.host_states.iter_mut())
+            .filter(|host| {
+                (host.roce_selective.as_ref())
+                    .is_some_and(|state| state.receivers.is_empty() && state.senders.is_empty())
+            })
+            .for_each(|host| host.roce_selective = None);
+        image.initial_events.clear();
+        image.initial_packets.clear();
+        error(&image)
+    };
+    assert_eq!(
+        [
+            refused("tests/dcqcn_image_witness.toml", false),
+            refused("tests/accept/GoBackN.toml", false),
+            refused("tests/accept/Selective.toml", true),
+            refused("tests/accept/Selective.toml", false),
+            refused("tests/swift_image_witness.toml", false),
+        ],
+        [
+            "host node NodeId(1) owns DCQCN receiver state for flow FlowId(0), but the flow generator is not DCQCN",
+            "host node NodeId(1) owns RoCE receiver state for flow FlowId(0), but the flow generator is not a Go-Back-N RoCE queue pair",
+            "host node NodeId(0) owns selective RoCE sender state for flow FlowId(0), but the flow generator is not a RoCE queue pair",
+            "host node NodeId(1) owns selective RoCE receiver state for flow FlowId(0), but the flow generator is not a selective RoCE queue pair",
+            "host node NodeId(1) owns Swift receiver state for flow FlowId(0), but the flow generator is not a Swift queue pair",
+        ]
+    );
+}
+
+/// The flow keeps its valid sender, and its hosts also get the tables of another transport.
+#[test]
+fn a_receiver_has_no_sender_of_another_transport() {
+    const TCP: &str = "tests/accept/Reno.toml";
+    const ROCE: &str = "tests/accept/GoBackN.toml";
+    let refused = |tables: &str, config: &str, copy: &dyn Fn(HostState, &mut HostState)| {
+        let mut edited = image(config);
+        (image(tables).host_states.into_iter())
+            .zip(&mut edited.host_states)
+            .for_each(|(tables, host)| copy(tables, host));
+        error(&edited)
+    };
+    assert_eq!(
+        [
+            refused(TCP, ROCE, &|tables, host| {
+                host.tcp_receivers = tables.tcp_receivers;
+            }),
+            refused("tests/dcqcn_image_witness.toml", TCP, &|tables, host| {
+                host.dcqcn_receivers = tables.dcqcn_receivers;
+            }),
+            refused(ROCE, TCP, &|tables, host| {
+                host.roce_receivers = tables.roce_receivers;
+            }),
+            refused("tests/accept/Selective.toml", TCP, &|tables, host| {
+                host.roce_selective = tables.roce_selective;
+            }),
+            refused("tests/swift_image_witness.toml", TCP, &|tables, host| {
+                host.swift_receivers = tables.swift_receivers;
+            }),
+        ],
+        [
+            "host node NodeId(1) owns TCP receiver state for flow FlowId(0), but the flow generator is not TCP",
+            "host node NodeId(1) owns DCQCN receiver state for flow FlowId(0), but the flow generator is not DCQCN",
+            "host node NodeId(1) owns RoCE receiver state for flow FlowId(0), but the flow generator is not a Go-Back-N RoCE queue pair",
+            "host node NodeId(0) owns selective RoCE sender state for flow FlowId(0), but the flow generator is not a RoCE queue pair",
+            "host node NodeId(1) owns Swift receiver state for flow FlowId(0), but the flow generator is not a Swift queue pair",
+        ]
+    );
 }

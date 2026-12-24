@@ -114,7 +114,7 @@ private def gate : Host.PauseRead (Sets OrderedSet) :=
 
 private abbrev Seen := List (Nat × Nat)
 private def visit : Host.Visit Seen :=
-  ⟨⟨fun _ _ => ok ()⟩, fun v (c, i) => ok ((), (c.val, i.val) :: v)⟩
+  ⟨fun v c i => ok ((c.val, i.val) :: v)⟩
 
 private def put (v : Seen) (e : Nat × Nat) := e :: v
 private def contains (v : Seen) (e : Nat × Nat) := e ∈ v

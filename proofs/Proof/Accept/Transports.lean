@@ -1,3 +1,5 @@
+import Proof.Accept.LinkRows
+import Proof.Accept.Receivers
 import Proof.Accept.Paths
 import Proof.Dispatch.DcqcnImageWitness
 
@@ -67,32 +69,14 @@ theorem asked_selective {selective : Option roce_selective.HostSelectiveRoceStat
     obtain ⟨rfl, _⟩ := found'
     exact ⟨state, _, _, count, (), timer⟩
 
-/-- `answered` of `Accepted`, from the check for each flow of the image. -/
-theorem answered_of {im : Image} (each : ∀ s ∈ im.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
-    ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f ∈ im.flows.val, f.id = g.flow →
-      ∃ bytes caused, validate.packets.reply (reads (replyBytes im)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val) :
-    ∀ s ∈ im.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
-      ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf im g.flow = some f →
-        ∃ bytes caused, validate.packets.reply (reads (replyBytes im)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val := by
-  intro s ms row mr
-  obtain ⟨t, mt, g, mg, own, rest⟩ := each s ms row mr
-  refine ⟨t, mt, g, mg, own, fun f found => ?_⟩
-  obtain ⟨mf, id⟩ := Wiring.flow_known found
-  exact rest f (by simpa [slice_val] using mf) id
-
-/-- `Recovery` for an image in which no pair waits for the link. -/
-theorem recovery_of {im : Image}
-    (empty : ∀ h ∈ im.host_states.val, ∀ l, h.pfc = some l → ∀ w ∈ l.pause_parked.val, w.entries = [])
-    (armed : ∀ h ∈ im.host_states.val, ∀ g ∈ h.generators.val, ∀ r, g.kind = .Roce r → r.pacer_armed = true)
-    (receivers : ∀ h ∈ im.host_states.val, ∀ state, h.roce_selective = some state →
-      ∀ p ∈ state.receivers.val, ∃ h' ∈ im.host_states.val, ∃ g ∈ h'.generators.val, ∃ r s, g.kind = .Roce r ∧
+/-- `Attended`, with the engine's search for each record. -/
+theorem received_of {im : Image} (receivers : ∀ h ∈ im.host_states.val, ∀ state, h.roce_selective = some state →
+      ∀ p ∈ state.receivers.val, ∃ h' ∈ im.host_states.val, ∃ g ∈ h'.generators.val, ∃ r s, g.flow = p.flow ∧ g.kind = .Roce r ∧
         (∃ back, scalar.selective.find_sender_mut h'.roce_selective g.flow = ok (some s, back)) ∧
-        validate.selective.receiver r s p = ok (.Ok ())) : OnSpec.Recovery im := by
-  refine ⟨fun h mh state has p mp => ?_, fun h mh l link i g r s cls at' kind is _ c w here => ?_⟩
-  · obtain ⟨h', mh', g, mg, r, s, kind, ⟨_, look⟩, run⟩ := receivers h mh state has p mp
-    exact ⟨h', mh', g, mg, r, s, kind, HostArm.recordFor_some look, run⟩
-  · simp [HostArm.members, empty h mh l link w (List.mem_of_getElem? here), SelectiveProof.Held, SelectiveProof.waitsOn,
-      SelectiveProof.selectiveSenderState, SelectiveProof.selectivePacer, armed h mh g (List.mem_of_getElem? at') r kind]
+        validate.selective.receiver r s p = ok (.Ok ())) : Attended im := by
+  intro h mh state has p mp
+  obtain ⟨h', mh', g, mg, r, s, flow, kind, ⟨_, look⟩, run⟩ := receivers h mh state has p mp
+  exact ⟨h', mh', g, mg, r, s, flow, kind, HostArm.recordFor_some look, run⟩
 
 /-- `RatesAll` for an image without a token bucket source. No configuration makes one. -/
 theorem rates_of {im : Image} (none' : ∀ h ∈ im.host_states.val, ∀ g ∈ h.generators.val, ∀ r, g.kind ≠ .Rate r) : OnSpec.RatesAll im :=
@@ -123,27 +107,89 @@ theorem vetted_of {im : Image} (none' : ∀ h ∈ im.host_states.val, (∀ g ∈
     (HostArm.receiversOf h).swift = []) : OnSpec.Vetted im :=
   ⟨fun h mh g mg q is => absurd is ((none' h mh).1 g mg q), fun h mh r mr => by rw [(none' h mh).2] at mr; cases mr⟩
 
+/-- `Answered.swift`, from the check of each receiver with its sender. -/
+theorem swift_answered {im : Image} (vetted : OnSpec.Vetted im) (single : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val,
+      ∀ t ∈ im.host_states.val, ∀ h ∈ t.generators.val, g.flow = h.flow → g = h)
+    (has : ∀ t ∈ im.host_states.val, ∀ g ∈ t.generators.val, ∀ q, g.kind = .Swift q → ∃ s ∈ im.host_states.val, ∃ r ∈ (HostArm.receiversOf s).swift,
+      r.flow = g.flow) : ∀ t ∈ im.host_states.val, ∀ g ∈ t.generators.val, ∀ q, g.kind = .Swift q →
+        ∃ s ∈ im.host_states.val, ∃ r ∈ (HostArm.receiversOf s).swift, r.flow = g.flow ∧ ∃ (token : Option Packet) (ticks head : Usize),
+          RustSwift.validate.swift.validate_receiver_state q g.bytes_emitted r im.stop_time_ns token ticks head = ok (.Ok ()) := by
+  intro t mt g mg q kind
+  obtain ⟨s, ms, r, mr, flow⟩ := has t mt g mg q kind
+  obtain ⟨t', mt', g', mg', q', flow', kind', token, ticks, head, _, run⟩ := vetted.receivers s ms r mr
+  obtain rfl := single t mt g mg t' mt' g' mg' (flow.symm.trans flow'.symm)
+  cases kind.symm.trans kind'
+  exact ⟨s, ms, r, mr, flow, token, ticks, head, run⟩
+
 /-- A port that has paused no class. -/
 theorem quiet_port {p : image.PfcQueueState}
     (valid : ∀ m ∈ p.ingresses.val, ∀ (i : Usize) (h : i.val < 8), PfcControl.Threshold.Valid (PfcControl.Threshold.monitor m i h))
     (none' : ∀ c ∈ p.paused_by_controller.val, c.entries = []) : SwitchArm.PauseSound p :=
   ⟨valid, fun c mem => by simp [SwitchArm.Ascending, none' c mem]⟩
 
-/-- **No queue pair waits for a link that nothing has paused**, if each pair has a tick to come. -/
-theorem quiet_link {net : image.SimulationImage} {s : image.HostState} {l : image.HostPfcState}
-    (free : ∀ c ∈ l.paused_by_controller.val, c.entries = []) (none' : ∀ w ∈ l.pause_parked.val, w.entries = [])
-    (armed : ∀ g ∈ s.generators.val, ∀ r, g.kind = .Roce r → r.pacer_armed = true)
-    (wound : ∀ g ∈ s.generators.val, ∀ q, g.kind = .Hpcc q → q.pacer_armed = true) :
-    HostArm.LinkSound net s s.generators.val s.stages.deref l where
-  sets c mem := by simp [SwitchArm.Ascending, free c mem]
-  order w mem := by simp [none' w mem]
-  stalled i g₀ r₀ g r cls _ _ _ _ at' kind c w here := by
-    have := armed g (List.mem_of_getElem? at') r kind
-    simp [none' w (List.mem_of_getElem? here), HostArm.Stalled, PfcControl.HostRole.ParkedWork, PfcControl.Grid.senderState,
-      PfcControl.Grid.pacerFor, this]
-  halted i g₀ q₀ g q cls _ _ _ at' kind c w here := by
-    have := wound g (List.mem_of_getElem? at') q kind
-    simp [none' w (List.mem_of_getElem? here), HostArm.Halted, HpccProof.senderOf, HpccProof.pacerOf, this]
+theorem vacant_loop_quiet {l : image.HostPfcState} (none' : ∀ w ∈ l.pause_parked.val, w.entries = []) (n : Nat) : ∀ {k : Usize}, 8 - k.val = n →
+    validate.parked.vacant_loop l k = ok true := by
+  induction n using Nat.strongRecOn with
+  | _ n ih =>
+    intro k left
+    rw [validate.parked.vacant_loop]
+    simp only [lift, bind_ok]
+    split
+    · next more =>
+      have inside : k.val < 8 := by simpa using more
+      have h : k.val < l.pause_parked.val.length := by simpa using inside
+      have read : Array.index_usize l.pause_parked k = ok l.pause_parked.val[k.val] := by
+        simp [Array.index_usize, List.getElem?_eq_getElem h]
+      have empty := none' _ (List.getElem_mem h)
+      obtain ⟨j, step, at'⟩ := Protocols.success (Usize.add_spec (x := k) (y := 1#usize) (by scalar_tac))
+      have size : alloc.collections.btree.set.BTreeSet.len alloc.alloc.Global.Insts.CoreAllocAllocatorClone l.pause_parked.val[k.val] =
+          ok 0#usize := by
+        simp only [alloc.collections.btree.set.BTreeSet.len, empty, List.length_nil, Nat.zero_le, ↓reduceIte, ok.injEq]
+        apply UScalar.eq_of_val_eq
+        change BitVec.toNat (BitVec.ofNat _ 0) = _
+        simp
+      rw [read, bind_ok, size, bind_ok]
+      simp [step, ih _ (by simp at at'; omega) (k := j) rfl]
+    · rfl
+
+/-- A link with empty lists passes the check of the validator. -/
+theorem quiet_vacant {l : image.HostPfcState} (pfc : ∃ pfc, image.HostPfcState.is_pfc l = ok pfc)
+    (credit : ∃ credit, image.HostPfcState.credit_state l = ok credit) (none' : ∀ w ∈ l.pause_parked.val, w.entries = []) :
+    validate.parked.vacant l = ok true := by
+  obtain ⟨pfc, one⟩ := pfc
+  obtain ⟨credit, two⟩ := credit
+  unfold validate.parked.vacant
+  rw [one, bind_ok, two, bind_ok, vacant_loop_quiet none' _ rfl]
+  cases pfc <;> cases credit <;> simp
+
+/-- `Parking` for an image with empty sets. Each pair whose stage has started has a tick to come. -/
+theorem parking_of {im : Image} (each : ∀ s ∈ im.host_states.val, ∀ l, s.pfc = some l →
+    (∀ c ∈ l.paused_by_controller.val, c.entries = []) ∧ (∃ pfc, image.HostPfcState.is_pfc l = ok pfc) ∧
+      (∃ credit, image.HostPfcState.credit_state l = ok credit) ∧ (∀ w ∈ l.pause_parked.val, w.entries = []) ∧
+        ∀ x ∈ s.generators.val.zipIdx, ∃ record, scalar.selective.find_sender s.roce_selective x.1.flow = ok record ∧
+          (PfcControl.Host.activeAt s.stages.deref x.2 = false ∨ validate.parked.waits x.1 record = ok false) ∧
+            ∀ cls, Scheduled l cls x.1 record (!PfcControl.Host.activeAt s.stages.deref x.2)) : Parking im := by
+  refine ⟨fun s ms l is c mem => by simp [SwitchArm.Ascending, (each s ms l is).1 c mem], fun s ms l is => quiet_vacant (each s ms l is).2.1 (each s ms l is).2.2.1 (each s ms l is).2.2.2.1,
+    fun s ms l is _ => ?_, fun s ms l is i g at' cls _ record look => ?_⟩
+  · obtain ⟨_, _, ⟨credit, link⟩, none', all⟩ := each s ms l is
+    have same' : l.pause_parked = blank := by
+      refine Aeneas.Std.Array.ext _ _ (List.ext_getElem? fun c => ?_)
+      by_cases h : c < 8
+      · have h' : c < l.pause_parked.val.length := by simpa using h
+        have := none' _ (List.getElem_mem h')
+        rw [blank_get h]
+        refine (List.getElem?_eq_getElem h').trans (congrArg some ?_)
+        revert this
+        cases l.pause_parked.val[c]
+        rintro rfl
+        rfl
+      · rw [List.getElem?_eq_none (by simpa using h), List.getElem?_eq_none (by simpa [blank, Array.make] using h)]
+    refine ⟨l.pause_parked, quiet_expected link same' fun i g at' => ?_, (agrees_iff _ _).mpr rfl⟩
+    obtain ⟨record, look, rest, _⟩ := all (g, i) (List.mem_zipIdx_iff_getElem?.mpr (by simpa only [slice_val] using at'))
+    exact ⟨record, look, rest⟩
+  · obtain ⟨record', look', _, check⟩ := (each s ms l is).2.2.2.2 (g, i) (List.mem_zipIdx_iff_getElem?.mpr at')
+    cases (look.symm.trans look' |> Completion.same)
+    exact check cls
 
 set_option hygiene false in
 /-- The check of each sender, for an image without selective recovery. -/
@@ -177,31 +223,68 @@ theorem asked : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val, 
     · compute [reads])
 
 set_option hygiene false in
+/-- `Parking`, for an image in which each pair whose stage has started has a tick to come. -/
+macro "parking_premise" : command => `(
+theorem parking : Parking compiled := by
+  apply parking_of
+  each []
+  all_goals
+    intro l has
+    first
+      | (cases has; done)
+      | (cases has
+         refine ⟨by look [Small.eight], ⟨_, by compute; rfl⟩, ⟨_, by compute; rfl⟩, by look [Small.eight], ?_⟩
+         each [List.zipIdx_cons, List.zipIdx_nil]
+         all_goals
+           refine ⟨_, by compute; rfl, ?_, fun cls => ?_⟩
+           · first
+               | (right; compute; done)
+               | (left; compute [PfcControl.Host.activeAt]; done)
+           · first
+               | (unfold Scheduled; refine ⟨1#usize, ?_⟩; compute [PfcControl.Host.activeAt, no_bits, first_word, first_bit]; done)
+               | (unfold Scheduled; refine ⟨0#usize, ?_⟩; compute [PfcControl.Host.activeAt]; done)
+               | (unfold Scheduled; intro _; compute [PfcControl.Host.activeAt]; done)
+               | compute [Scheduled, PfcControl.Host.activeAt]))
+
+set_option hygiene false in
+/-- The checks of the receivers of Go-back-N, HPCC, TCP and DCQCN pairs, each with the sender of its flow. -/
+macro "replies_premise" : command => `(
+theorem listened : Listened compiled := by
+  unfold Listened
+  each [HostArm.receiversOf]
+  all_goals
+    try intro same'
+    first
+      | exact absurd same' (by decide)
+      | (constructor <;> intro q kind <;> first
+          | (cases kind; done)
+          | (cases kind; exact ⟨0#u64, by compute⟩)
+          | (cases kind; compute; done))
+theorem answered : Answered compiled := by
+  constructor
+  · each [HostArm.receiversOf]
+    all_goals sender_found (⟨rfl, ⟨false, _, rfl, rfl⟩, fun q kind => by cases kind; compute⟩)
+  · each [HostArm.receiversOf]
+    all_goals first
+      | sender_found (⟨rfl, ⟨false, _, rfl, rfl⟩, fun q kind => by cases kind; compute⟩)
+      | (compute; done)
+  · exact swift_answered vetted (by look []) (by look [HostArm.receiversOf]))
+
+set_option hygiene false in
 /-- The sender of each receiver, and the checks of selective recovery. -/
 macro "answered_premise" : command => `(
-theorem recovery : OnSpec.Recovery compiled := by
+parking_premise
+theorem received : Attended compiled := by
   first
-    | (apply OnSpec.Recovery.bare; look []; done)
-    | (apply recovery_of
-       · each []
-         all_goals
-           intro l has
-           first
-             | (cases has; done)
-             | (cases has; look [Small.eight])
-       · each []
-         all_goals
-           intro r kind
-           cases kind
-           rfl
+    | (unfold Attended; look []; done)
+    | (apply received_of
        each []
        all_goals
          intro state has
          obtain rfl := Option.some.inj has
          each []
          all_goals
-           refine ⟨hosts[0], List.mem_cons_self, _, List.mem_cons_self, _, _, rfl, ⟨_, by compute; exact ⟨rfl, rfl⟩⟩, ?_⟩
-           compute [no_bits, first_word, first_bit])
+           sender_found (⟨_, _, rfl, rfl, ⟨_, by compute; exact ⟨rfl, rfl⟩⟩, by compute [no_bits, first_word, first_bit]⟩))
 theorem vetted : OnSpec.Vetted compiled := by
   first
     | exact Small.Swift.vetted
@@ -215,28 +298,12 @@ theorem constants : OnSpec.ConstantsAll compiled := by
     | (right
        refine ⟨_, rfl, by compute, _, by compute; rfl, answers _ _ (packets[0]?), answers _ _ 1#usize, _, by compute [answers]; rfl, ?_⟩
        look [validate.source.full_packet, image.PacketKind.is_data])
-theorem answered : ∀ s ∈ compiled.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
-    ∃ t ∈ compiled.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf compiled g.flow = some f →
-      ∃ bytes caused, validate.packets.reply (reads (replyBytes compiled)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val := by
-  apply answered_of
-  each [Edges.replies, HostArm.receiversOf, HostArm.Receivers.fixed, HostArm.recorded]
-  all_goals
-    look [replyBytes, HostArm.receiversOf, HostArm.recorded]
-    try compute [reads, replyBytes, HostArm.receiversOf, HostArm.recorded])
+replies_premise)
 
 set_option hygiene false in
 /-- The premises about the senders and receivers. The term says whether the image runs HPCC. -/
 macro "transport_premises" hpcc:term:max : command => `(
 theorem flag : scalar.image_has_hpcc compiled = ok $hpcc := by compute [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]
-theorem heard : Heard compiled := by
-  unfold Heard
-  each [HostArm.receiversOf]
-  all_goals
-    try intro same'
-    first
-      | exact absurd same' (by decide)
-      | exact ⟨0#u64, by compute⟩
-      | (compute; done)
 theorem sequenced : Sequenced compiled := by
   constructor
   · each []
@@ -250,7 +317,7 @@ theorem sequenced : Sequenced compiled := by
            · compute [segmentsOf, TcpProof.Bank.Model.iterator])
   · look []
 theorem bound : Bound compiled := by
-  refine ⟨⟨?echoes, ?heard, ?pairs, ?rated, ?waits, ?windows⟩, ?segments, ?paused⟩
+  refine ⟨⟨?echoes, ?heard, ?pairs, ?rated, ?windows⟩, ?segments, ?paused, ?waits⟩
   case segments =>
     look [kindOf]
   case echoes =>
@@ -294,14 +361,7 @@ theorem bound : Bound compiled := by
              intro i h
              have cases8 : i.val = 0 ∨ i.val = 1 ∨ i.val = 2 ∨ i.val = 3 ∨ i.val = 4 ∨ i.val = 5 ∨ i.val = 6 ∨ i.val = 7 := by omega
              rcases cases8 with e | e | e | e | e | e | e | e <;> simp [PfcControl.Threshold.Valid, PfcControl.Threshold.monitor, Small.eight, e])
-  case waits =>
-    each []
-    all_goals
-      intro l has
-      first
-        | (simp at has; done)
-        | (cases has
-           exact quiet_link (by look [Small.eight]) (by look [Small.eight]) (by look []) (by look []))
+  case waits => exact parking.sound asked
   case windows =>
     each []
     all_goals

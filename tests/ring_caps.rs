@@ -21,8 +21,8 @@ use std::path::PathBuf;
 
 use days::scenario::compile_config;
 use days_executor::{
-    ChannelStreamCapacityLevel, DeviceCapacityCaps, DeviceSizingReport, ObservationMode,
-    SimulationImage,
+    ChannelStreamCapacityLevel, DeviceCapacityCaps, DeviceSizingReport, DropMarkPolicy,
+    ObservationMode, SimulationImage,
 };
 
 fn smoke() -> SimulationImage {
@@ -42,6 +42,26 @@ fn levels(report: &DeviceSizingReport) -> Vec<(usize, usize)> {
              }| (capacity, stream_count),
         )
         .collect()
+}
+
+/// A switch of the flagship scenarios admits packets while its buffer has room in bytes, whatever
+/// their number. The stock cap holds a full buffer of packets of the largest size; only a buffer
+/// of mostly shorter packets can still ask for a larger queue.
+#[test]
+fn the_stock_queue_cap_holds_a_full_switch_buffer_of_full_packets() {
+    const PACKET_BYTES: u64 = 9_000;
+    let cap = days::STOCK_CAPACITY_CAPS.queue_packets_per_lp.unwrap() as u64;
+    let full = smoke()
+        .switch_states
+        .iter()
+        .flat_map(|state| &state.queues)
+        .map(|queue| match &queue.drop_mark {
+            DropMarkPolicy::EcnRamp(policy) => policy.capacity_bytes / PACKET_BYTES,
+            DropMarkPolicy::TailDrop => queue.queue_capacity_packets,
+        })
+        .max();
+    assert_eq!(full, Some(3_728));
+    assert!(full <= Some(cap), "the stock cap is {cap} packets");
 }
 
 /// Compare the smoke plan's capacity distributions under the stock and tighter caps.

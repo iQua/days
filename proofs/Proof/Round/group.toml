@@ -13,6 +13,11 @@ imports = [
   "Proof.Round.Swifts",
   "Proof.Round.Placing",
   "Proof.Round.Setup.Workers",
+  "Proof.Round.Setup.RenoCase",
+  "Proof.Round.Code.Case",
+  "Proof.Round.Threads.Serial",
+  "Proof.Round.Threads.Case",
+  "Proof.Round.Engine",
 ]
 checks = []
 
@@ -38,6 +43,7 @@ results = [
   "SetupProof.handed_of",
   "SetupProof.started",
   "SetupProof.loaded_multicore",
+  "DispatchProof.Accept.Reno.Whole.reno_loaded",
   "RoundProof.reno_serial",
   "RoundProof.Shipped.alone",
   "RoundProof.Shipped.plain",
@@ -53,4 +59,18 @@ results = [
   "RoundCase.settled",
   "RoundCase.whole",
   "DispatchProof.Accept.Reno.Whole.reno_multicore",
+  "RoundCode.run_round",
+  "RoundCode.merge_batch",
+  "RoundCase.round_runs",
+  "RoundCase.round_case",
+  "ThreadCode.lived",
+  "ThreadCode.led",
+  "ThreadCode.threads",
+  "RoundProof.Shipped.threads",
+  "ThreadCase.runs₀",
+  "ThreadCase.runs₁",
+  "ThreadCase.runs₂",
+  "ThreadCase.threads_case",
+  "RoundProof.dealt_placed",
+  "RoundProof.accepted_threads",
 ]

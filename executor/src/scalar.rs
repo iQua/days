@@ -4497,7 +4497,11 @@ fn node_descriptor(nodes: &[NodeDescriptor], id: NodeId) -> Result<NodeDescripto
     }
 }
 
-fn indexed_lookup<T>(table: &[T], id: u64, matches_id: impl Fn(&T) -> bool) -> Option<&T> {
+pub(crate) fn indexed_lookup<T>(
+    table: &[T],
+    id: u64,
+    matches_id: impl Fn(&T) -> bool,
+) -> Option<&T> {
     if let Ok(index) = usize::try_from(id) {
         if index < table.len() && matches_id(&table[index]) {
             return Some(&table[index]);

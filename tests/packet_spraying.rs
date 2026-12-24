@@ -12,11 +12,11 @@ use days_executor::partition::{
 };
 use days_executor::{
     Backend, CaptureRequest, CpuConfig, Event, FlowDescriptor, FlowGeneratorState, HostHpccState,
-    HostLinkExtra, HostPfcState, HostState, MechanismTransitionRecord, NodeId, ObservationMode,
-    PacketDescriptor, PacketKind, PayloadId, RoceAckHeader, RunResult, SimulationImage, SprayImage,
-    SprayPacketChoice, SwitchLinkControl, SwitchQueueState, SwitchState, fifo_transitions_csv,
-    observed_route, run_cpu_with_observations, run_scalar_with_certificate_capture,
-    run_scalar_with_observations, validate,
+    HostLinkExtra, HostPfcState, HostState, LinkId, MechanismTransitionRecord, NodeId,
+    ObservationMode, PacketDescriptor, PacketKind, PayloadId, RoceAckHeader, RunResult,
+    SimulationImage, SprayImage, SprayPacketChoice, SwitchLinkControl, SwitchQueueState,
+    SwitchState, fifo_transitions_csv, observed_route, run_cpu_with_observations,
+    run_scalar_with_certificate_capture, run_scalar_with_observations, validate,
 };
 
 static NEXT_TMP_ID: AtomicU64 = AtomicU64::new(0);
@@ -1075,4 +1075,74 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
             "expected refusal for invalid routing config:\n{bad_routing}"
         );
     }
+}
+
+/// The first refusal of the validator for each edit of the wiring, of a flow and of a choice.
+#[test]
+fn spray_refusals_name_the_link_the_host_the_flow_or_the_packet() {
+    let flow = r#"
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[0, 3]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 9000
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+"#;
+    let toml = fat_tree_k6_spray_toml("[routing]\npolicy = \"Spray\"\nspray = \"permute\"", flow);
+    let start = lower(&toml).expect("the image lowers");
+    let cut = run_scalar_with_observations(&start, Some(1_150), ObservationMode::Summary)
+        .expect("the run stops with packets on their way");
+    let image = checkpoint_from(&start, &cut);
+    validate(&image, Backend::Scalar).expect("the checkpoint validates");
+    let refusal = |edit: &dyn Fn(&mut SprayImage)| {
+        let mut edited = image.clone();
+        edit(edited.spray.as_mut().unwrap());
+        validate(&edited, Backend::Scalar)
+            .expect_err("an edited image is refused")
+            .to_string()
+    };
+    let unknown = LinkId(1 << 40);
+    let refusals = [
+        refusal(&|spray| {
+            spray.fabric.host_switch.pop();
+            spray.fabric.host_uplink.pop();
+            spray.fabric.host_downlink.pop();
+        }),
+        refusal(&|spray| spray.fabric.link_c[4] = unknown),
+        refusal(&|spray| spray.fabric.link_a.swap(0, 1)),
+        refusal(&|spray| spray.fabric.host_switch[2] = 18),
+        refusal(&|spray| spray.fabric.host_uplink.swap(0, 1)),
+        refusal(&|spray| spray.fabric.host_switch[0] = 1),
+        refusal(&|spray| spray.fabric.host_downlink[1] = unknown),
+        refusal(&|spray| spray.fabric.host_downlink.swap(0, 1)),
+        refusal(&|spray| spray.flows[0].src_slot = 1),
+        refusal(&|spray| spray.packet_choices.clear()),
+        refusal(&|spray| spray.packet_choices[0].value = 9),
+        refusal(&|spray| {
+            spray.packet_choices.push(SprayPacketChoice {
+                payload: PayloadId(999_999),
+                value: 0,
+            });
+        }),
+    ];
+    assert_eq!(
+        refusals,
+        [
+            "spray fabric host table length disagrees with host_states",
+            "spray fabric references unknown link LinkId(1099511627776)",
+            "spray fabric link LinkId(20) connects Some(0)->Some(19), expected S(0)->S(18)",
+            "spray host slot 2 attachment switch 18 out of range 18",
+            "spray host slot 0 uplink LinkId(1) disagrees with HostState::egress_link",
+            "spray host slot 0 uplink LinkId(0) endpoints disagree with attachment switch 1",
+            "unknown spray downlink LinkId(1099511627776)",
+            "spray host slot 0 downlink LinkId(22) endpoints disagree with attachment switch 0",
+            "spray flow FlowId(0) host slots disagree with FlowDescriptor endpoints",
+            "live sprayed packet PayloadId(252) of flow FlowId(0) is missing its spray choice",
+            "live sprayed packet PayloadId(252) choice 9 outside domain 9",
+            "spray packet_choices contains unexpected or un-injected payload PayloadId(999999)",
+        ]
+    );
 }
