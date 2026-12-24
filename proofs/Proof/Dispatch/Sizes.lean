@@ -83,6 +83,24 @@ macro "unwind" : tactic => `(tactic| repeat' first
   | refine Holds.pure ?_
   | split)
 
+/-- `split` for a call that branches. -/
+theorem Holds.either {T : Type} {c : Prop} [Decidable c] {m n : Result T} {P : T → Prop}
+    (yes : c → Sizes.Holds m P) (no : ¬c → Sizes.Holds n P) : Sizes.Holds (if c then m else n) P := by
+  split
+  · exact yes ‹_›
+  · exact no ‹_›
+
+/-- Like `unwind`, for a call with a branch that `split` does not take apart. -/
+macro "follow" : tactic => `(tactic| repeat' first
+  | refine Holds.back fun _ => ?_
+  | refine Holds.back' fun _ => ?_
+  | refine Holds.bind fun _ _ => ?_
+  | refine Holds.pair ?_
+  | exact Holds.fail
+  | refine Holds.pure ?_
+  | refine Holds.either (fun _ => ?_) (fun _ => ?_)
+  | split)
+
 theorem minus {x y z : U64} (run : x - y = ok z) : y.val ≤ x.val ∧ z.val = x.val - y.val := by
   have value := UScalar.sub_equiv x y
   rw [run] at value

@@ -58,7 +58,7 @@ theorem Credits.refines {brings : Raw → image.PacketDescriptor → Prop} {inpu
       input.privateState.rest.state.generators.val[position.val]? = some g → g.flow = flow) :
     AckSpec brings input a packet header note plan timer := by
   have reads : ∀ {packet header flow i position g g' note l},
-      Hears brings input.privateState.rest a packet header flow i position g g' note l → ∃ s t act n,
+      TcpHears brings input.privateState.rest a packet header flow i position g g' note l → ∃ s t act n,
         TcpCounts.Heeded a.target a.key packet.flow (heard flow.dctcp packet header) true g g' note s t act n ∧
         g.bytes_emitted = s.next_sequence := by
     intro packet header flow i position g g' note l H

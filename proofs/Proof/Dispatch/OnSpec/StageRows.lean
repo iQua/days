@@ -348,7 +348,7 @@ theorem ack_feeds {packet : image.PacketDescriptor} {header : image.TcpAckHeader
       ∃ g2, first.rest.state.generators.val = input.privateState.rest.state.generators.val.set position.val g2 ∧ fixedOf g2 = fixedOf g ∧
         Counted input.privateState.rest.state.roce_selective g2 := by
     have reads : ∀ {packet header flow i position g g' note l},
-        Hears (Brings content) input.privateState.rest a packet header flow i position g g' note l →
+        TcpHears (Brings content) input.privateState.rest a packet header flow i position g g' note l →
         Counted input.privateState.rest.state.roce_selective g' ∧ fixedOf g' = fixedOf g := by
       intro packet header flow i position g g' note l H
       have ⟨s, kind⟩ : ∃ s, g.kind = .Tcp s := by

@@ -17,13 +17,6 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 
 /-! ## Paths through a call -/
 
-/-- `split` for a call that branches. -/
-theorem _root_.DispatchProof.Sizes.Holds.either {T : Type} {c : Prop} [Decidable c] {m n : Result T} {P : T → Prop}
-    (yes : c → Sizes.Holds m P) (no : ¬c → Sizes.Holds n P) : Sizes.Holds (if c then m else n) P := by
-  split
-  · exact yes ‹_›
-  · exact no ‹_›
-
 /-- The result of a choice between two values. -/
 theorem branched {α : Type} {c : Prop} [Decidable c] {x y z : α} (run : (if c then ok x else ok y) = ok z) :
     z = if c then x else y := by

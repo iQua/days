@@ -17,17 +17,6 @@ open Model Completion SwitchArm Sizes
 attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
 
-/-- `unwind`, with a rule for the choices in which `split` finds no motive. -/
-local macro "follow" : tactic => `(tactic| repeat' first
-  | refine Holds.back fun _ => ?_
-  | refine Holds.back' fun _ => ?_
-  | refine Holds.bind fun _ _ => ?_
-  | refine Holds.pair ?_
-  | exact Holds.fail
-  | refine Holds.pure ?_
-  | refine Holds.either (fun _ => ?_) (fun _ => ?_)
-  | split)
-
 /-! ## The timer of a selective pair -/
 
 /-- **What feedback does to the timer.** It keeps it, or it releases it and arms it again, or

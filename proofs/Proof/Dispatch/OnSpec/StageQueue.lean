@@ -276,7 +276,7 @@ theorem Adds.replies (now : OccursAt net slot input.privateState.rest) (one : On
       exact came packet brings (.inl (by rw [data]; rfl))
   | tcpAck =>
     obtain ⟨packet, header, i, gs, note, first, b, ms, c, credits, counts, starts, rfl⟩ := does
-    have off : ∀ {flow i position g g' note l}, Hears (Brings content) input.privateState.rest a packet header flow i position g g' note l →
+    have off : ∀ {flow i position g g' note l}, TcpHears (Brings content) input.privateState.rest a packet header flow i position g g' note l →
         ¬W packet.flow ∧ g'.flow = packet.flow ∧ input.privateState.rest.index = some i := fun H =>
       ⟨came packet H.brought (.inr (by rw [H.kind]; rfl)), (heard_flow H.step).trans (now.occurs.named H.index H.first H.sender), H.index⟩
     obtain ⟨index, waits, senders, stages, index', later⟩ : input.privateState.rest.index = some i ∧ Tame W first.waiting ∧

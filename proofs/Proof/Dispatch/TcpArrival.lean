@@ -93,10 +93,7 @@ theorem tcp_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bo
     intro input first arrived
     have took := tcp_acknowledges (sentBits := sentBits) (s' := { s' with stages := s.stages }) does own brought' kind' route
       (by rw [after, row])
-    refine includes ⟨e.descriptor, header, i, advance, _, ms, c, took, ?_, ?_⟩
-    · have sel : s₁.roce_selective = s.roce_selective := by rw [row]
-      rw [sel] at arrived; exact arrived
-    · rfl
+    exact includes ⟨e.descriptor, header, i, advance, _, ms, c, took, arrived, rfl⟩
   case fits =>
     cases is
     refine (does.hears net).answer_fits sized run there does.taken.host stored (by rw [kind']; rfl) rfl rfl nofun ?_ nofun
