@@ -1,7 +1,9 @@
+import Proof.Dispatch.OnSpec.HpccHistory
 import Proof.Dispatch.OnSpec.PairStands
 import Proof.Dispatch.PairFrame
 import Proof.Dispatch.TimeoutArm
 import Proof.Dispatch.PairTick
+import Proof.Dispatch.RoceFeedback
 import Proof.Dispatch.SelectiveFeedback
 import Proof.Dispatch.SwiftFeedback
 import Proof.Roce.Feedback
@@ -219,5 +221,169 @@ theorem PairStands.ticks {net : image.SimulationImage} {position : Usize} {a : R
   | swift s =>
     obtain ⟨kept, q', stands', step, _⟩ := SwiftProof.tick_spec s run
     exact ⟨.swift s.kind kept step, .plain (.swift stands') step.moved.flow kept⟩
+
+/-! ## The timeout of a pair -/
+
+/-- **The timer event `a` is the timeout that the pair `g` has set.** A step of the pair can have set another one since. -/
+inductive PairLive (sel : Option roce_selective.HostSelectiveRoceState) (g : image.FlowGeneratorState) (a : Raw) : Prop
+  | goBackN {r} (kind : g.kind = .Roce r) (record : recordFor sel g.flow = none) (live : RoceSpec.liveTimeout (RoceProof.senderState g r)
+      r.pacing_timer_payload.val a.payload.val a.key.time_ns.val = true)
+  | selective {r s} (kind : g.kind = .Roce r) (record : recordFor sel g.flow = some s) (live : SelectiveProof.Live g r s a)
+  | hpcc {q} (kind : g.kind = .Hpcc q) (live : HpccProof.Live g q [] a)
+  | swift {q} (kind : g.kind = .Swift q) (live : SwiftSpec.liveTimeout (SwiftProof.senderOf g q) a.key.time_ns.val = true)
+      (token : q.pacing_timer_payload = a.payload)
+
+/-- **The timeout of the pair `g`.** The pair sends again what is on its way. `stop` is the end of the run. The pairs of RoCE and of
+    HPCC set the next timeout at once, a pair of Swift with its next frame. -/
+inductive PairExpires (stop : U64) (sel : Option roce_selective.HostSelectiveRoceState) (g : image.FlowGeneratorState) (a : Raw)
+    (new : Renewal) : Prop
+  | goBackN {r r' row deadline} (kind : g.kind = .Roce r) (record : recordFor sel g.flow = none) (same : new.selective = sel)
+      (timer : new.deadline = some deadline) (step : RoceProof.Expires a g.flow false stop g r row deadline new.tick new.generator r')
+  | selective {r s r' s' out priority bound k} (kind : g.kind = .Roce r) (record : recordFor sel g.flow = some s)
+      (record' : recordFor new.selective g.flow = some s') (tick : new.tick = out.tick_ns) (timer : new.deadline = out.timer_ns)
+      (step : SelectiveProof.Expires a.target a g.flow priority false stop g r s out new.generator r' s' bound k)
+  | hpcc {q deadline} (kind : g.kind = .Hpcc q) (same : new.selective = sel) (timer : new.deadline = some deadline)
+      (step : ∀ history, ∃ q', HpccProof.Expires a.key.time_ns stop g q history deadline new.tick new.generator q')
+  | swift {q q'} (kind : g.kind = .Swift q) (same : new.selective = sel) (timer : new.deadline = none)
+      (step : SwiftProof.Expires a.key.time_ns stop g q new.tick new.generator q')
+
+theorem swift_table {q : image.SwiftGenerator} {table : swift.SwiftScaleTable} (bounds : SwiftProof.SenderInv q)
+    (run : scaleOf q = ok table) : SwiftProof.ScaleTableMatches q table := by
+  unfold scaleOf at run
+  obtain ⟨most, mul, run⟩ := bound run
+  have value : most.val = q.max_cwnd_packets.val * SwiftSpec.Q16 := by
+    have := UScalar.mul_equiv q.max_cwnd_packets swift.SWIFT_Q16
+    rw [show UScalar.mul q.max_cwnd_packets swift.SWIFT_Q16 = ok most from mul] at this
+    simpa [swift.SWIFT_Q16, SwiftSpec.Q16] using this.2.1
+  have top := bounds.max_cwnd_bound
+  obtain ⟨table', again, right⟩ := SwiftProof.build_scale_table_refines q.min_cwnd_q16 most q.flow_scale_ns
+    (by rw [value]; exact bounds.min_le_max) (by rw [value]; simp only [SwiftSpec.Q16, SwiftSpec.maxCwndPacketsBound] at top ⊢; omega)
+  have one : RustSwift.swift.build_scale_table = swift.build_scale_table := by with_unfolding_all rfl
+  rw [one] at again
+  cases same (again.symm.trans run)
+  unfold SwiftProof.ScaleTableMatches
+  rw [← value]
+  exact right
+
+theorem plain_none {flow : event.FlowId} (none' : plain sel flow) : recordFor sel flow = none := by
+  cases sel with
+  | none => exact recordFor_none (back := fun _ => none) (by unfold scalar.selective.find_sender_mut; rfl)
+  | some state => exact recordFor_none (back := fun _ => some state) (by
+      unfold scalar.selective.find_sender_mut
+      dsimp only
+      rw [none' state rfl, bind_ok])
+
+/-- **A timer event of a pair is its timeout, or it changes nothing.** -/
+theorem PairStands.expires {net : image.SimulationImage} {position : Usize} {a : Raw} {out : Option Renewal} (stands : PairStands sel g)
+    (step : anyQp net g.flow sel position g a out) :
+    match out with
+    | none => ¬PairLive sel g a
+    | some new => PairLive sel g a ∧ PairExpires net.stop_time_ns sel g a new ∧ Left g.flow sel new := by
+  rcases step with ⟨none', r, kind, step⟩ | ⟨r, s, back, kind, found, step⟩ | ⟨q, kind, step⟩ | ⟨q, kind, step⟩
+  · have record := plain_none none'
+    cases stands with
+    | goBackN _ s =>
+      rename_i r0 _
+      obtain rfl : r = r0 := by simpa using kind.symm.trans s.kind
+      have test := RoceProof.live_timeout_spec g r a
+      cases out with
+      | none =>
+        intro live
+        cases live with
+        | goBackN kind' _ live =>
+          cases kind.symm.trans kind'
+          rw [live] at test
+          cases same (test.symm.trans step)
+        | selective _ record' => cases record.symm.trans record'
+        | hpcc kind' => cases kind.symm.trans kind'
+        | swift kind' => cases kind.symm.trans kind'
+      | some new =>
+        obtain ⟨on, row, ctrl, deadline, r1, phase, run, kept, timer⟩ := step
+        obtain ⟨stands', step⟩ := RoceProof.timeout_spec s on phase run
+        exact ⟨.goBackN kind record (same (test.symm.trans on)), .goBackN kind record kept timer step,
+          .plain (.goBackN (by rw [kept, step.moved.flow]; exact record) stands') step.moved.flow kept⟩
+    | selective record' => cases record.symm.trans record'
+    | hpcc s => cases kind.symm.trans s.kind
+    | swift s => cases kind.symm.trans s.kind
+  · have record := recordFor_some found
+    cases stands with
+    | goBackN record' => cases record.symm.trans record'
+    | selective record' st =>
+      rename_i r0 s0
+      obtain rfl : r = r0 := by simpa using kind.symm.trans st.kind
+      cases record.symm.trans record'
+      cases out with
+      | none =>
+        intro live
+        have quiet : ¬SelectiveProof.Live g r s a := by
+          have run : scalar.selective.timeout g r s a.target a g.flow 0#u8 net.stop_time_ns false = ok (.Ok none, g, r, s) := by
+            unfold scalar.selective.timeout
+            rw [step, bind_ok]
+            rfl
+          exact (SelectiveProof.timeout_spec st run).1
+        cases live with
+        | goBackN _ record' => cases record.symm.trans record'
+        | selective kind' record' live =>
+          cases kind.symm.trans kind'
+          cases record.symm.trans record'
+          exact quiet live
+        | hpcc kind' => cases kind.symm.trans kind'
+        | swift kind' => cases kind.symm.trans kind'
+      | some new =>
+        obtain ⟨on, cls, res, r1, s1, _, run, kept, tick, timer⟩ := step
+        obtain ⟨live, stands', bound, k, step⟩ := SelectiveProof.timeout_spec st run
+        have flow : new.generator.flow = g.flow := step.reacts.moved.flow
+        obtain ⟨mine, others⟩ := written_some found step.reacts.moved.selective.1
+        rw [← kept] at mine others
+        exact ⟨.selective kind record live, .selective kind record mine tick timer step, .selective (by rw [flow]; exact mine) stands', flow, others⟩
+    | hpcc s => cases kind.symm.trans s.kind
+    | swift s => cases kind.symm.trans s.kind
+  · cases stands with
+    | goBackN _ s => cases kind.symm.trans s.kind
+    | selective _ s => cases kind.symm.trans s.kind
+    | hpcc s =>
+      rename_i q0
+      obtain rfl : q = q0 := by simpa using kind.symm.trans s.kind
+      obtain ⟨b, test, exact'⟩ := HpccProof.live_timeout_spec g q [] a
+      cases out with
+      | none =>
+        intro live
+        cases live with
+        | goBackN kind' => cases kind.symm.trans kind'
+        | selective kind' => cases kind.symm.trans kind'
+        | hpcc kind' live =>
+          cases kind.symm.trans kind'
+          rw [exact'.mpr live] at test
+          cases same (test.symm.trans step)
+        | swift kind' => cases kind.symm.trans kind'
+      | some new =>
+        obtain ⟨on, deadline, q1, run, kept, timer⟩ := step
+        obtain ⟨live, stands', step⟩ := HpccProof.timeout_spec s on run
+        refine ⟨.hpcc kind live, .hpcc kind kept timer fun history => ?_, .plain (.hpcc stands') step.moved.flow kept⟩
+        exact ⟨q1, (HpccProof.timeout_spec (hpcc_anew s (.inr rfl)) on run).2.2⟩
+    | swift s => cases kind.symm.trans s.kind
+  · cases stands with
+    | goBackN _ s => cases kind.symm.trans s.kind
+    | selective _ s => cases kind.symm.trans s.kind
+    | hpcc s => cases kind.symm.trans s.kind
+    | swift s =>
+      rename_i q0
+      obtain rfl : q = q0 := by simpa using kind.symm.trans s.kind
+      have test : swift.live_timeout q a.key.time_ns = _ := SwiftProof.live_timeout_spec g q a.key.time_ns
+      cases out with
+      | none =>
+        intro live
+        cases live with
+        | goBackN kind' => cases kind.symm.trans kind'
+        | selective kind' => cases kind.symm.trans kind'
+        | hpcc kind' => cases kind.symm.trans kind'
+        | swift kind' live token =>
+          cases kind.symm.trans kind'
+          rw [live] at test
+          exact step ⟨test, token⟩
+      | some new =>
+        obtain ⟨⟨on, token⟩, q1, run, kept, timer⟩ := step
+        obtain ⟨stands', step⟩ := SwiftProof.timeout_spec s run
+        exact ⟨.swift kind (same (test.symm.trans on)) token, .swift kind kept timer step, .plain (.swift stands') step.moved.flow kept⟩
 
 end DispatchProof.OnSpec
