@@ -11,15 +11,15 @@ namespace RoundProof
 open Aeneas Aeneas.Std Result RustTime DaysExecutor EventProof FelProof FelProof.Live DispatchProof LocalProof
 open DispatchProof.SwitchArm (packets)
 
-variable {m : Mark} {S : Bool} {left : Nat → Prop} {pin : Node → Nat → Prop} {o : State × (Node → State)} {g g' : State} {es es' : List Event}
+variable {m : Mark} {S F : Bool} {left : Nat → Prop} {pin : Node → Nat → Prop} {o : State × (Node → State)} {g g' : State} {es es' : List Event}
   {flight : List Mail} {x z : Node → Seat} {horizon : Nat} {log : List Step}
 
 /-- **What the theorems about the handlers give for a round.** `Stands` are their premises about the serial run alone. The worker does not
     transmit the packet of an arrival or of a pacing timer, and it has the token of a timeout. -/
-def Agree (m : Mark) (S : Bool) (left : Nat → Prop) (pin : Node → Nat → Prop) (Stands : Node → Step → Prop) : Prop :=
+def Agree (m : Mark) (S F : Bool) (left : Nat → Prop) (pin : Node → Nat → Prop) (Stands : Node → Step → Prop) : Prop :=
   ∀ {n : Node} {s : Step} {l l' : State} {cs : List Raw}, Part n s.before l → Stands n s → n.id = s.parent.target →
     (s.parent.kind = .RemoteArrival ∨ s.parent.kind = .PacketArrival ∨ s.parent.kind = .PacingTimer → ∀ y, packets l s.parent.payload.val = some y → y.resident.transmitters = 0) →
-    (∀ q, pin n q → packets l q ≠ none) → Calls S n s.parent s.before s.called s.children → Calls S n s.parent l l' cs →
+    (∀ q, pin n q → packets l q ≠ none) → Calls S F n s.parent s.before s.called s.children → Calls S (swifted l) n s.parent l l' cs →
     cs = s.children ∧ Handled left n (project m s.parent) s.before l s.called l'
 
 /-- **What a round needs of the serial run**, for each of its steps and at its end. -/
@@ -59,10 +59,10 @@ theorem head_filter {p : Event → Bool} {e : Event} {es : List Event} (first : 
 /-- **A round.** At its start no message on the way is before the horizon. The serial engine takes its steps before the horizon, and the
     worker of each LP handles the events of this LP before the horizon. Then all workers together are the serial engine again, but for
     the messages: those that were on the way and those that the LPs sent. -/
-theorem Whole.round {Stands : Node → Step → Prop} {fs : Node → List Mail} (agree : Agree m S left pin Stands)
+theorem Whole.round {Stands : Node → Step → Prop} {fs : Node → List Mail} (agree : Agree m S F left pin Stands)
     (apart : ∀ n ∈ g.image.nodes.val, ∀ k ∈ g.image.nodes.val, k ≠ n → Apart n k) (ids : g.image.nodes.val.Nodup)
     (W : Whole m left pin o g es flight x) (late : ∀ f ∈ flight, horizon ≤ f.event.key.time_ns.val)
-    (run : Serial m S horizon g es log g' es') (course : Course m left Stands horizon log g' es')
+    (run : Serial m S F horizon g es log g' es') (course : Course m left Stands horizon log g' es')
     (turns : ∀ n ∈ g.image.nodes.val, Turns m S horizon (pin n) n (x n) (fs n) (z n)) :
     Whole m left pin o g' es' (flight ++ g.image.nodes.val.flatMap fs) z := by
   classical

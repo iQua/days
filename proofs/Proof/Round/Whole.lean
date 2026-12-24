@@ -121,12 +121,18 @@ structure Whole (left : Nat → Prop) (pin : Node → Nat → Prop) (o : State �
 
 /-! ## One event -/
 
-variable (S : Bool)
-
-/-- The engine calls the handler of event `a` for LP `n`. -/
-def Calls (n : Node) (a : Raw) (l l' : State) (children : List Raw) : Prop :=
+/-- The engine calls the handler of event `a` for LP `n`. `S` and `F` are its flags for spraying and Swift. There is no HPCC. -/
+def Calls (S F : Bool) (n : Node) (a : Raw) (l l' : State) (children : List Raw) : Prop :=
   ∃ h cs, scalar.dispatch_target l.image.nodes.deref a = ok (.Ok (n, h)) ∧
-    scalar.TransitionState.dispatch_selected false S l n h a (alloc.vec.Vec.new _) none = ok (.Ok (), l', cs, none) ∧ children = cs.val
+    (if F then scalar.TransitionState.dispatch_swift_selected l n h a (alloc.vec.Vec.new _) = ok (.Ok (), l', cs)
+      else scalar.TransitionState.dispatch_selected false S l n h a (alloc.vec.Vec.new _) none = ok (.Ok (), l', cs, none)) ∧ children = cs.val
+
+/-- A worker takes the flag for Swift from the store of the LP. The serial engine has one flag for the run. -/
+def swifted (l : State) : Bool := match l.hosts with
+  | .LocalSwift _ | .TableSwift _ => true
+  | _ => false
+
+variable (S F : Bool)
 
 /-- The engine takes the timers that the call replaced out of the state. -/
 def untimed (l : State) : State := { l with superseded_timers := alloc.vec.Vec.new _ }
@@ -159,7 +165,7 @@ end Step
 inductive Serial (horizon : Nat) : State → List Event → List Step → State → List Event → Prop
   | over {g es} (late : ∀ e ∈ es, horizon ≤ e.key.timeNs) : Serial horizon g es [] g es
   | step {g es log g' es'} (s : Step) (n : Node) (first : s.before = g ∧ s.pending = es) (least : es.head? = some (project m s.parent))
-      (early : s.parent.key.time_ns.val < horizon) (call : Calls S n s.parent g s.called s.children)
+      (early : s.parent.key.time_ns.val < horizon) (call : Calls S F n s.parent g s.called s.children)
       (rest : Serial horizon s.after (s.next m) log g' es') : Serial horizon g es (s :: log) g' es'
 
 /-- The packet `d` enters the table of a worker that does not have it. A worker that has it keeps its copy. -/
@@ -175,7 +181,7 @@ inductive Hands (kept : Option event.PayloadId) : State → List Raw → List Ma
 /-- **A worker handles event `a` for LP `n`.** It calls the handler, puts the packet of the event back if it is pinned, removes the
     replaced timers, and then the children: those for `n` go into its own list, the others into messages. -/
 def Turn (pin : Nat → Prop) (n : Node) (a : Raw) (x x' : Seat) (fs : List Mail) : Prop := ∃ l₁ l₂ kept cs,
-  x.events.head? = some (project m a) ∧ Calls S n a x.state l₁ cs ∧
+  x.events.head? = some (project m a) ∧ Calls S (swifted x.state) n a x.state l₁ cs ∧
   (pin a.payload.val ∧ kept = some a.payload ∧ (∃ y, packets x.state a.payload.val = some y ∧ Puts l₁ l₂ y.descriptor) ∨
     ¬pin a.payload.val ∧ kept = none ∧ l₂ = l₁) ∧
   Hands kept (untimed l₂) (cs.filter fun b => b.target ≠ n.id) fs x'.state ∧
@@ -186,6 +192,12 @@ inductive Turns (horizon : Nat) (pin : Nat → Prop) (n : Node) : Seat → List 
   | over {x} (late : ∀ e ∈ x.events, horizon ≤ e.key.timeNs) : Turns horizon pin n x [] x
   | turn {x a y fs hs z} (early : a.key.time_ns.val < horizon) (turn : Turn m S pin n a x y fs) (rest : Turns horizon pin n y hs z) :
       Turns horizon pin n x (fs ++ hs) z
+
+/-- **Some of these events**: the worker is at the state `y` of this work, and has sent `fs`. -/
+inductive Reaches (horizon : Nat) (pin : Nat → Prop) (n : Node) : Seat → List Mail → Seat → Prop
+  | here (x) : Reaches horizon pin n x [] x
+  | turn {x a y fs hs z} (early : a.key.time_ns.val < horizon) (turn : Turn m S pin n a x y fs) (rest : Reaches horizon pin n y hs z) :
+      Reaches horizon pin n x (fs ++ hs) z
 
 /-! ## The messages of a round -/
 
