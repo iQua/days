@@ -10923,8 +10923,8 @@ __device__ __forceinline__ bool dispatch_event(
                 }
                 generators[generator + G_TCP_TIMER_ACTIVE] = 0;
             }
-            if (generators[generator + G_CONTROL + CTL_PHASE] == TCP_FAST_RECOVERY &&
-                acknowledgment < generators[generator + G_TCP_RECOVERY_HIGH]) {
+            // Below the recovery point the next byte is missing, in fast recovery and after a timeout.
+            if (acknowledgment < generators[generator + G_TCP_RECOVERY_HIGH]) {
                 retransmit = true;
                 retransmit_sequence = acknowledgment;
             }
