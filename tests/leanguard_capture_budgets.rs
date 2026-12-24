@@ -284,7 +284,7 @@ fn corpus_workloads_keep_base_summary_and_full_fingerprints() {
 
     type Fingerprint = (u64, u64);
     let external_root = PathBuf::from(std::env::var("DAYS_CORPUS_FIXTURES").unwrap_or_else(|_| {
-        "/Users/bli/Playground/days-gpu/evidence/P18/timing/tooling/fixtures".to_owned()
+        "/Users/bli/Playground/days-gpu/evidence/sigcomm27/host-card/corpus".to_owned()
     }));
 
     // Each workload pins both Scalar fingerprints at the same exclusive horizon in ns.

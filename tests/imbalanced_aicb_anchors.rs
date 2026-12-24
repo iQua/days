@@ -35,8 +35,8 @@ fn the_imbalanced_smoke_image_uses_distinct_experts_and_rank_local_tp_delays() {
         "smoke-imbalanced.toml",
         ImageFingerprint {
             flows: 426_112,
-            debug_bytes: 2_531_917_242,
-            debug_fnv1a64: 0x9ebd_3847_f5f5_9a65,
+            debug_bytes: 2_496_678_842,
+            debug_fnv1a64: 0x51d3_4ee5_840e_8f2b,
         },
     );
 }

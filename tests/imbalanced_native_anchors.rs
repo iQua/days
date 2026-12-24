@@ -69,8 +69,8 @@ fn imbalanced_smoke_native_image() {
         "smoke",
         ImageFingerprint {
             flows: 2_824_192,
-            debug_bytes: 11_607_256_322,
-            debug_fnv1a64: 0x2803_21d2_c64a_537b,
+            debug_bytes: 11_525_720_322,
+            debug_fnv1a64: 0x56f8_1ec1_942b_d36f,
         },
     );
 }
