@@ -416,7 +416,7 @@ def Ticks (image : SimulationImage (family (Role Kept))) (a : Raw) : Prop :=
 /-- What a host timeout does: the timeout of a queue pair for a token, and the TCP
     timeout for any other timer. -/
 abbrev Timeout (image : SimulationImage (family (Role Kept))) : Body (family (Role Kept)) :=
-  Split (Ticks image) (Alarms image (Renews (tokenFlow image) anyQp)) (Queues image timeouts)
+  Split (fun _ a _ => Ticks image a) (Alarms image (Renews (tokenFlow image) anyQp)) (Queues image timeouts)
 
 /-- **The arm of `HostRetransmissionTimeout` for RoCE and TCP together**, on the
     shipped dispatcher: Go-back-N, selective repeat, HPCC and TCP, in any mix that the
@@ -450,7 +450,7 @@ theorem host_timeouts {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (Timeout image) fix.marks .HostRetransmissionTimeout := by
-  refine Arm.split ?_ ?_
+  refine Arm.split (on := fun _ _ a => Ticks image a) (fun _ _ _ _ => .rfl) ?_ ?_
   · refine queue_pair_timeouts owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real _ ran => ?_) listed spares
       (run.only fun _ _ on call => .inl ⟨on, call⟩) (buf.only _) held rest'
     obtain ⟨on, ran⟩ := Driver.only_ran ran

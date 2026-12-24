@@ -1177,7 +1177,7 @@ theorem stores {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Fac
   content := shows
   sends := sends
   carries c inside books := absurd books (untimed c inside)
-  flies c inside kind := .inl (flies c inside kind)
+  flies c inside kind := .inl (.inl (flies c inside kind))
   resides := resides (logs_kept (r := r) (SPRAY := SPRAY) (net := net) (fits := fits) mem quiet.calm.ledger fun p t now => by
     obtain ⟨e', stored, rfl⟩ := Option.map_eq_some_iff.mp now
     obtain ⟨e, before, alike⟩ := old p e' stored

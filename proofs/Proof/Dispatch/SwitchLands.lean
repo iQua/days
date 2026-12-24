@@ -419,11 +419,11 @@ theorem travels (issued : Issued image next s) (member : n ∈ image.nodes) (liv
     · exact .inr (.inl ⟨call.came, rfl⟩)
     · exact .inl (by rw [call.read]; exact waits)
   · rw [call.result] at serves
-    rw [call.held]; exact List.mem_append_right _ serves
+    rw [call.held]; exact .inl (List.mem_append_right _ serves)
   · obtain ⟨x, there, rfl, _⟩ := call.children inside
     have fresh := call.unissued member novel there goes
     have gone : x.wire.payload ∉ r.nextState.wireCopies := fun held' => fresh (call.below issued member live held')
-    exact ⟨fun waits => gone (List.mem_append_left _ waits), .inr ⟨issued.fresh fresh, (novel x there goes).2.2.2, gone⟩⟩
+    exact ⟨fun waits => gone (List.mem_append_left _ waits), .inr ⟨issued.fresh fresh, (novel x there goes).2.2.2, fun held => absurd held gone⟩⟩
   · obtain ⟨x, there, rfl, _⟩ := call.children inside
     obtain ⟨y, there', rfl, _⟩ := call.children inside'
     rw [call.single x there y there' goes goes' same]

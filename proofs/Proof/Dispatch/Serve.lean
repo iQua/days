@@ -587,12 +587,12 @@ theorem Serves.travels (course : Course)
     refine ⟨fun p mem => .inl ?_, fun p mem => ?_, fun c mem came => ?_, fun c mem e mem' came came' same => ?_⟩
     · rw [queue] at mem; exact List.mem_of_mem_eraseIdx mem
     · rw [wire', List.mem_singleton] at mem
-      subst mem; exact List.mem_append_left _ here
+      subst mem; exact .inl (List.mem_append_left _ here)
     · rcases arrival c mem came with rfl | ⟨x, is, rfl⟩
       · exact ⟨by rw [queue]; exact gone, .inl ⟨here, forward parent at' sent⟩⟩
       · have away := novel x is
         obtain ⟨unused, onward⟩ := begins x (frame ▸ is)
-        refine ⟨by rw [queue]; exact fun mem => away (List.mem_of_mem_eraseIdx mem), .inr ⟨unused, onward, ?_⟩⟩
+        refine ⟨by rw [queue]; exact fun mem => away (List.mem_of_mem_eraseIdx mem), .inr ⟨unused, onward, fun held => absurd held ?_⟩⟩
         rw [RoleState.wireCopies, queue, wire']
         intro mem
         rcases List.mem_append.mp mem with mem | mem
@@ -645,7 +645,7 @@ theorem Serves.keeps {course : Course} (on : OnCourse image course s)
         · obtain rfl := List.mem_singleton.mp mem; rfl
     · intro c mem kind
       rcases kinds c mem with rfl | came
-      · refine ⟨?_, by rw [wire']; exact List.mem_singleton.mpr rfl, here⟩
+      · refine ⟨?_, by rw [wire']; exact List.mem_singleton.mpr rfl, .inl here⟩
         exact (congrArg (fun e : Raw => e.target.val) parent).trans owner.symm
       · rcases came with other | other <;> rw [kind] at other <;> cases other
     · intro c mem e mem' peers _ same

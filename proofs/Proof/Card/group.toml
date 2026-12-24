@@ -1,5 +1,5 @@
 imports = [
-  "Proof.Card.Laws",
+  "Proof.Card.Scan",
 ]
 checks = []
 
@@ -11,6 +11,7 @@ results = [
   "CardSpec.Card.sends_eq_some",
   "CardSpec.Card.serves_somebody",
   "CardSpec.Card.first_eq_source",
+  "CardSpec.Card.choose_scanned",
   "CardSpec.History.served_between",
   "CardSpec.History.in_turn",
   "CardSpec.History.waits_one_round",

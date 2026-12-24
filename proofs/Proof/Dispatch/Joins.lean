@@ -533,7 +533,7 @@ theorem Joins.travels {course : Course} (joins : Joins image n a mark from' to' 
     · have mem := List.mem_append_left j.later fresh
       exact .inr (.inr ⟨unused p mem, starts p mem⟩)
   · rw [after] at mem
-    rw [before]; exact List.mem_append_right _ mem
+    rw [before]; exact .inl (List.mem_append_right _ mem)
   · rw [sent] at mem
     obtain ⟨row, inside, rfl⟩ := List.mem_map.mp mem
     rw [after]
@@ -543,7 +543,7 @@ theorem Joins.travels {course : Course} (joins : Joins image n a mark from' to' 
       have aim : row.wire.target = n.id := by
         change row.event.target.val = _; rw [aim, owner]
       exact ⟨fun held => gone (List.mem_append_left _ held),
-        .inr ⟨unused _ mem, aim ▸ starts _ mem, gone⟩⟩
+        .inr ⟨unused _ mem, aim ▸ starts _ mem, fun held => absurd held gone⟩⟩
     · have gone : row.event.payload.val ∉ j.queue ++ busy.toList := by
         rw [leaves.carries]
         have absent := joins.absent (.inr (.inr leaves.books))
@@ -557,7 +557,7 @@ theorem Joins.travels {course : Course} (joins : Joins image n a mark from' to' 
       have aim := (onward row inside leaves.kind).1
       rw [← leaves.carries] at aim
       exact ⟨fun held => gone (List.mem_append_left _ held),
-        .inr ⟨show Unused image s row.event.payload.val from leaves.carries ▸ timer leaves.books, aim, gone⟩⟩
+        .inr ⟨show Unused image s row.event.payload.val from leaves.carries ▸ timer leaves.books, aim, fun held => absurd held gone⟩⟩
   · rw [sent] at mem mem'
     obtain ⟨one, here, rfl⟩ := List.mem_map.mp mem
     obtain ⟨two, there, rfl⟩ := List.mem_map.mp mem'

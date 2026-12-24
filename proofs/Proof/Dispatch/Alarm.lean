@@ -227,7 +227,7 @@ theorem Alarms.travels {course : Course}
   refine ⟨fun p mem => .inl (queue ▸ mem), fun p mem => ?_,
     fun c mem came => absurd came (call.packetless c mem).1,
     fun c mem _ _ came => absurd came (call.packetless c mem).1⟩
-  exact List.mem_append_right _ (wire' ▸ mem)
+  exact .inl (List.mem_append_right _ (wire' ▸ mem))
 
 theorem Alarms.keeps (call : Alarms image step h n a mark (s.localState n) seq rows req r) :
     Keeps image s n (wire a mark) r := by

@@ -623,7 +623,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         obtain ⟨c, there, rfl⟩ := List.mem_map.mp inside
         rcases first' c there with woken | first
         · have := woken.wire.1; rw [is] at this; cases this
-        · exact .inr first.lane
+        · exact .inl (.inr first.lane)
       resides :=
         { waits := by
             intro all p waits

@@ -693,7 +693,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
             · exact .inl (T.content new)
           sends := alive
           carries := fun c inside timer => absurd timer.1 (body.untimed c inside)
-          flies := body.flies
+          flies := fun c inside is => .inl (body.flies c inside is)
           resides := body.resides (fun p other => T.content fun new => by
               obtain ⟨f, is, eq, _⟩ := joins' p new
               exact other f.wire (body.frames is) eq.symm) alive
@@ -808,7 +808,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
     have sentS : fix.sent .switch n.state_slot.val payload.val = bits.contains payload.val := by
       rw [← markS]
       exact sends { v.done departure with marked := v.marked }.event (by rw [grown]; simp [servicePair]) rfl
-        owner.symm (by rw [input]; exact List.mem_of_getElem? at'')
+        owner.symm (.inl (by rw [input]; exact List.mem_of_getElem? at''))
     -- The record that the packet takes to the next LP is the run's.
     have hands' : (portOf HPCC fix policy other).hands .switch p.rest p.waiting i v := by
       refine ⟨fun on => ⟨(handed on).1, fun int hops dep => ?_⟩, settled⟩
