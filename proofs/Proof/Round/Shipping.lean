@@ -32,8 +32,8 @@ structure Shipped (r : Setting HeapT M A Y) (t : Tables r.d r.image) (SWIFT : Bo
   proves : ∀ h, Proves machine r.port.choice h (ranBodies SWIFT r h)
   nodes : r.d.nodes = r.net.nodes.deref
   ops : r.d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch r.HPCC r.SPRAY SWIFT
-  /-- The packet of a timer that carries no packet for later is there from the start. -/
-  tokens : ∀ p, (r.image.packetIdentity p).kind = .rocePacingTimer → r.values.loaded p ≠ none
+  /-- The packet of a timer that carries no packet for later is there from the start, and it goes nowhere. -/
+  tokens : ∀ p, (r.image.packetIdentity p).kind = .rocePacingTimer → Spare r.image r.facts r.x₀ p ∧ r.course p = []
 
 /-- **A point of the run** between two calls, with the state `x`, the state `s` of the model, and the calls that are left. -/
 structure Point (r : Setting HeapT M A Y) (last : Queue HeapT M) (final x : State) (s : MachineState Rows) (rest : List (Visit HeapT M State)) : Prop where
@@ -60,6 +60,21 @@ theorem Shipped.steps {t : Tables r.d r.image} {SWIFT : Bool} (E : Shipped r t S
     steps_before (bound E.machine E.proves) (.of (by rw [E.ops, off])) E.machine.takes (fun sync => by rw [(still_of sync).image, E.nodes]) within stops
       calls memory start sync
   exact ⟨done, rest, steps, x', after, split, run, backed, ⟨_, _, _, _, calls', start'⟩, fun visit mem => memory visit (split ▸ List.mem_append_right _ mem), sync'⟩
+
+/-- A token goes nowhere. -/
+theorem token_spare {s : MachineState Rows} (init : InitialMachine r.image s) (sync : Synced r.image r.shape r.x₀ s) {p : Nat}
+    (token : (r.image.packetIdentity p).kind = .rocePacingTimer) (loaded : r.values.loaded p ≠ none) (away : r.course p = []) : Spare r.image r.facts r.x₀ p := by
+  obtain ⟨start, _, _, _, _, _, _, _, states, _⟩ := init
+  have course := sync.valid.2.2.2.2.2.1
+  refine ⟨loaded, fun n mem v at' inside => ?_, fun b mem brings eq => ?_⟩
+  · cases Option.some.inj (at'.symm.trans (states n mem).1)
+    have := course.held n mem p (List.mem_append_left _ inside)
+    rw [away] at this; cases this
+  · have pending : b ∈ s.pending := by rw [start]; exact (mem_insertEvents_iff ..).mpr (.inl mem)
+    rcases brings with arrives | ⟨_, later⟩
+    · have := (course.flying b pending arrives).1
+      rw [eq, away] at this; cases this
+    · rw [eq, token] at later; rcases later with h | h <;> cases h
 
 variable [Ord M] {HPCC SPRAY SWIFT : Bool} {c : Containers HeapT M A} {d : Driver A State Y} {sides : Sides} {im : Image} {x : State}
   {log : List (Visit HeapT M State)} {mode : scalar.ObservationMode}
@@ -92,7 +107,10 @@ theorem shipped_run (p : Admissible HPCC SPRAY SWIFT im)
       (Passed.ported (l := first HPCC SPRAY c d sides im x log) passed start inner linking channels) fallback startup calls memory
     have arms := p.arms start o ops ledger walks linking channels staging machine
     exact ⟨_, init, ⟨⟨_, _, _, _, whole.calls, whole.start⟩, whole.memory, whole.sync⟩, machine, arms.toShared, arms.proves (prepared r.image fallback), o.nodes, ops,
-      fun p kind => by obtain ⟨u, is, _⟩ := arms.tokens p kind; exact fun no => nomatch is.symm.trans no⟩
+      fun p kind => by
+        obtain ⟨u, is, _⟩ := arms.tokens p kind
+        have away := arms.mapped.away p kind
+        exact ⟨token_spare init whole.sync kind (fun no => nomatch is.symm.trans no) away, away⟩⟩
   | true =>
     obtain ⟨rfl, rfl, p⟩ := p
     have linking := p.toScreened.linking watching
@@ -103,6 +121,9 @@ theorem shipped_run (p : Admissible HPCC SPRAY SWIFT im)
       (Passed.ported (l := first false false c d sides im x log) passed start inner linking channels) fallback startup calls memory
     have arms := p.arms start o ops ledger walks linking channels staging machine
     exact ⟨_, init, ⟨⟨_, _, _, _, whole.calls, whole.start⟩, whole.memory, whole.sync⟩, machine, arms.toShared, arms.proves (prepared r.image fallback), o.nodes, ops,
-      fun p kind => by obtain ⟨u, is, _⟩ := arms.tokens p kind; exact fun no => nomatch is.symm.trans no⟩
+      fun p kind => by
+        obtain ⟨u, is, _⟩ := arms.tokens p kind
+        have away := arms.mapped.away p kind
+        exact ⟨token_spare init whole.sync kind (fun no => nomatch is.symm.trans no) away, away⟩⟩
 
 end RoundProof
