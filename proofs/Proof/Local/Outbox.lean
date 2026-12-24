@@ -36,7 +36,7 @@ theorem Boxed.off {out x y} (B : Boxed false out out x y) : x = y := by
 variable {n : Node} {A : Owned} {o : State × State} {g l : State}
 
 @[agree] theorem deliver_box_agree {t a b r} {v w : Outgoing} (T : Twin n A o g l) (near : Near a b) :
-    Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ Boxed true (some v) (some w) x.2 y.2)
+    Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ Boxed true (some v) (some w) x.2 y.2 ∧ y.1.hosts = l.hosts)
       (scalar.TransitionState.deliver_hpcc_int g t a r (some v)) (scalar.TransitionState.deliver_hpcc_int l t b r (some w)) := by
   unfold scalar.TransitionState.deliver_hpcc_int
   walk

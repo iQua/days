@@ -1,4 +1,5 @@
 import Proof.Local.HostQueue
+import Proof.Local.Settled
 
 /-! # The frame that a host builds when its card is free
 
@@ -10,6 +11,7 @@ namespace LocalProof
 
 open Aeneas Aeneas.Std Result RustTime DispatchProof
 open DispatchProof.SwitchArm (packets)
+open DispatchProof.HostArm (sprays)
 open DispatchProof.Completion (bound same)
 open StoreProof (specOf storeView)
 
@@ -77,6 +79,7 @@ structure Built (n : Node) (A : Owned) (o : State × State) (g l : State) (p : P
   own : owns o.1.image n p.flow = true
   line : waiting y = p.id.val :: waiting l
   table : x.packets = g.packets ∧ y.packets = l.packets
+  still : (x.image = g.image ∧ x.spray = g.spray) ∧ y.image = l.image ∧ y.spray = l.spray
 
 /-- The host has one more packet at the front of its queue. -/
 theorem waiting_front {s v : image.HostState} {i j : stage_index.HostStageSlot} {b' : Option Host → scalar.HostStore} {l' : State} {id : event.PayloadId} (F : HostArm.Entered l.hosts 0#usize s i b')
@@ -99,20 +102,21 @@ theorem waiting_front {s v : image.HostState} {i j : stage_index.HostStageSlot} 
 @[shape] theorem Built.shape {p} (B : Built n A o g l p x y) :
     ∃ x' y' : State, x = { x' with local_node := none } ∧ y = { y' with local_node := some n, image := x'.image, observation_mode := x'.observation_mode } := B.due.shape
 
-@[write] theorem Built.rows {p v w} (B : Built n A o g l p x y) : Built n A o g l p { x with mechanism_transitions := v } { y with mechanism_transitions := w } := ⟨B.due.rows, B.own, B.line, B.table⟩
+@[write] theorem Built.rows {p v w} (B : Built n A o g l p x y) : Built n A o g l p { x with mechanism_transitions := v } { y with mechanism_transitions := w } := ⟨B.due.rows, B.own, B.line, B.table, B.still⟩
 
 @[agree] theorem publish_rows_agree {p rows} (B : Built n A o g l p x y) :
     Agree (fun a b => Built n A o g l p a b) (scalar.host.pair.TransitionState.publish_rows x rows) (scalar.host.pair.TransitionState.publish_rows y rows) := by
   unfold scalar.host.pair.TransitionState.publish_rows
   walk
 
-/-- A packet that enters the table was not there. -/
+/-- A packet that enters the table was not there, and nothing else changes. -/
 theorem absent {ps ps' : Packets} {packet : Packet} {time} (at' : event.NodeId) (inv : StoreProof.StoreInv StoreProof.payloadOf ps)
-    (run : scalar.residency.enter StoreProof.shippedStore ps packet time = ok (.Ok (), ps')) : specOf storeView ps packet.id.val = none := by
+    (run : scalar.residency.enter StoreProof.shippedStore ps packet time = ok (.Ok (), ps')) :
+    specOf storeView ps packet.id.val = none ∧ ∃ e, e.descriptor = packet ∧ specOf storeView ps' = (specOf storeView ps).put packet.id.val e := by
   obtain ⟨_, _, _, one⟩ := stepped (StoreProof.shipped_enter_returned _ inv packet time at' run) run
   unfold StoreSpec.enter at one
   cases e : specOf storeView ps packet.id.val with
-  | none => rfl
+  | none => rw [e] at one; exact ⟨rfl, _, rfl, (congrArg Prod.snd (Except.ok.inj one)).symm⟩
   | some => rw [e] at one; cases one
 
 /-- No packet waits twice at the host in `y`, and each packet that waits there waited in `l` too, or is new. Then neither `g` nor `l` has it. -/
@@ -122,9 +126,15 @@ theorem InLine.refl (once : (waiting l).Nodup) : InLine g l l := ⟨once, fun _ 
 theorem InLine.trans {z : State} (a : InLine g l y) (b : InLine x y z) (e : packets x = packets g) (e' : packets y = packets l) : InLine g l z :=
   ⟨b.1, fun p mem => (b.2 p mem).elim (a.2 p) fun h => .inr ⟨e ▸ h.1, e' ▸ h.2⟩⟩
 
-/-- The new packet enters both packet tables. -/
+/-- The packet `p` entered the tables of `g` and `l`, and it waits at the front of the queue. -/
+structure Entered (g l x y : State) (p : Packet) : Prop where
+  line : InLine g l y
+  front : waiting y = p.id.val :: waiting l
+  still : (x.image = g.image ∧ x.spray = g.spray) ∧ y.image = l.image ∧ y.spray = l.spray
+  put : ∃ e, e.descriptor = p ∧ packets y = (packets l).put p.id.val e
+
 @[agree] theorem insert_built {packet : Packet} {time} (B : Built n A o g l packet x y) (T : Twin n A o g l) (host : n.kind = .Host) (once : (waiting l).Nodup) :
-    Agree (Step fun _ _ x y => Twin n A o x y ∧ New x.packets y.packets packet.id ∧ Fresh A o packet.id.val ∧ InLine g l y)
+    Agree (Step fun _ _ x y => Twin n A o x y ∧ New x.packets y.packets packet.id ∧ Fresh A o packet.id.val ∧ Entered g l x y packet)
       (scalar.TransitionState.insert_packet x packet time) (scalar.TransitionState.insert_packet y packet time) := by
   rintro ⟨_, x'⟩ ⟨_, y'⟩ one two _ _ rfl rfl
   have ⟨T', new, fresh⟩ := insert_due B.due host _ _ one two _ _ rfl rfl
@@ -135,19 +145,59 @@ theorem InLine.trans {z : State} (a : InLine g l y) (b : InLine x y z) (e : pack
   cases same two
   rw [B.table.1] at enter'
   rw [B.table.2] at enter
-  have gone' : packets g packet.id.val = none := absent n.id T.store enter'
-  have gone : packets l packet.id.val = none := absent n.id T.lstore enter
+  have ⟨gone', _⟩ := absent n.id T.store enter'
+  have ⟨gone, put⟩ := absent n.id T.lstore enter
   have out : packet.id.val ∉ waiting l := fun mem => by obtain ⟨_, _, _, here, _⟩ := (T.held _).waits mem; cases gone.symm.trans here
-  have line : waiting { y with packets := ps } = packet.id.val :: waiting l := B.line
+  have front : waiting { y with packets := ps } = packet.id.val :: waiting l := B.line
+  refine ⟨?_, front, B.still, put⟩
   unfold InLine
-  rw [line]
+  rw [front]
   exact ⟨List.nodup_cons.mpr ⟨out, once⟩, fun p mem => (List.mem_cons.mp mem).elim (fun h => .inr (h ▸ ⟨gone', gone⟩)) .inl⟩
+
+/-- The path choice of the new packet, on the state of the worker. -/
+theorem inject_picks {packet : Packet} {now} (T : Twin n A o g l) (own : owns o.1.image n packet.flow = true) (new : New g.packets l.packets packet.id) (fresh : Fresh A o packet.id.val) :
+    Agree (Step fun _ _ x y => Sprayed n A o g l x y ∧ y.spray.isSome = l.spray.isSome ∧ (DispatchProof.Completion.Steered g → sprays l.image packet = true → l.spray.isSome = true → picked y.spray packet.id.val ≠ none))
+      (scalar.TransitionState.spray_commit_injection g packet.flow packet.id now) (scalar.TransitionState.spray_commit_injection l packet.flow packet.id now) := by
+  intro x y one two a b ea eb
+  have both := inject_agree T own new fresh x y one two a b ea eb
+  have there := both
+  obtain ⟨_, x⟩ := x
+  obtain ⟨s, t, ex, ey, T'⟩ := there
+  refine ⟨both, ?_, fun steered needs on => ?_⟩
+  · rw [ey]; exact T'.sprays.both.trans (T'.steered.on.trans (T.steered.on.symm.trans T.sprays.both.symm))
+  cases ea; dsimp only at ex ey; subst ex
+  have here : packets { l with spray := t } packet.id.val ≠ none := by
+    obtain ⟨_, _, _, here, _⟩ := new.waits trivial
+    rw [show packets { l with spray := t } packet.id.val = _ from here]; nofun
+  rw [ey]
+  exact T'.pick here ▸ commit_picks T.sprays.store steered one rfl (T.net ▸ needs) (T.sprays.both ▸ on)
+
+/-- Each packet that waits at the host in `y` waited in `l` too, with the same entry in the packet table, or it has its path choice. -/
+def Ripens (S : Bool) (g l y : State) : Prop := S = true → DispatchProof.Completion.Steered g → ∀ p ∈ waiting y, p ∈ waiting l ∧ packets y p = packets l p ∨ Settled y p
+
+theorem Entered.ripens {S : Bool} {p : Packet} {s : State} (E : Entered g l x y p) (hosts : waiting s = waiting y) (table : packets s = packets y) (net : s.image = y.image)
+    (on : S = true → s.spray.isSome = y.spray.isSome) (picks : S = true → DispatchProof.Completion.Steered x → sprays y.image p = true → y.spray.isSome = true → picked s.spray p.id.val ≠ none) :
+    Ripens S g l s := fun yes steered q mem => by
+  rw [hosts, E.front] at mem
+  obtain ⟨e, its, put⟩ := E.put
+  by_cases h : q = p.id.val
+  · subst h
+    refine .inr fun z at' needs on' => ?_
+    rw [table, put] at at'
+    simp only [StoreSpec.Map.put, ite_true, Option.some.injEq] at at'
+    subst at'
+    exact picks yes (steered.of E.still.1.1 E.still.1.2) (its ▸ net ▸ needs) (on yes ▸ on')
+  · refine .inl ⟨(List.mem_cons.mp mem).resolve_left h, ?_⟩
+    rw [table, put]; simp only [StoreSpec.Map.put, h, ite_false]
 
 /-- **A host builds the next frame of a sender.** The packet waits at the front of its queue. -/
 @[agree] theorem host_frame_agree {place k} (T : Twin n A o g l) (host : n.kind = .Host) (roots : Roots o.1.image n l.hosts) (once : (waiting l).Nodup) :
-    Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ InLine g l y.1 ∧ x.2 = y.2) (scalar.host.pair.TransitionState.host_frame S g n parent place k children)
+    Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ InLine g l y.1 ∧ Ripens S g l y.1 ∧ x.2 = y.2) (scalar.host.pair.TransitionState.host_frame S g n parent place k children)
       (scalar.host.pair.TransitionState.host_frame S l n parent place k children) := by
   unfold scalar.host.pair.TransitionState.host_frame
-  walk <;> exact ‹InLine _ _ _›
+  have := fun (g l : State) packet now (T : Twin n A o g l) => inject_picks (packet := packet) (now := now) T
+  walk
+  all_goals first | exact fun h => (Bool.false_ne_true h).elim | have E := ‹Entered _ _ _ _ _›
+  all_goals first | exact E.line | exact E.ripens rfl rfl rfl (fun _ => ‹_›) fun _ => ‹_›
 
 end LocalProof
