@@ -242,8 +242,8 @@ end writes
 /-! ## Packets -/
 
 /-- Both engines store a new packet. -/
-theorem new_cell {owned w : Prop} {a₀ b₀ : Option Entry} {d : Packet} {t : Option Nat} (M : Moved owned a₀ b₀ none none) :
-    Held w (some ⟨d, t, 0, false⟩) (some ⟨d, t, 0, false⟩) ∧ Moved owned a₀ b₀ (some ⟨d, t, 0, false⟩) (some ⟨d, t, 0, false⟩) := by
+theorem new_cell {owned st en w : Prop} {a₀ b₀ : Option Entry} {d : Packet} {t : Option Nat} (M : Moved owned st en a₀ b₀ none none) :
+    Held w (some ⟨d, t, 0, false⟩) (some ⟨d, t, 0, false⟩) ∧ Moved owned st en a₀ b₀ (some ⟨d, t, 0, false⟩) (some ⟨d, t, 0, false⟩) := by
   have count := M.count
   refine ⟨⟨fun _ h => ⟨_, rfl, by cases h; exact ⟨.refl _, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩⟩, fun _ => ⟨_, _, rfl, rfl, rfl, rfl⟩⟩, count, fun h x₀ e => .inl ?_, fun _ _ _ => .inl ?_, fun _ _ h => by cases h; rfl,
     fun h y₀ e z => (by obtain ⟨_, no, _⟩ := M.stays h y₀ e z; cases no), fun _ _ _ h => (by cases h; exact ⟨_, rfl, rfl⟩), fun h x₀ e live => ?_⟩
@@ -251,7 +251,7 @@ theorem new_cell {owned w : Prop} {a₀ b₀ : Option Entry} {d : Packet} {t : O
     · exact old
     · cases no
   · simp only [sent, Option.elim_none] at count ⊢; omega
-  · rcases M.other h x₀ e with ⟨_, dead⟩ | ⟨_, no, _⟩
+  · rcases M.other h x₀ e with ⟨_, _, dead⟩ | ⟨_, no, _⟩
     · cases live.symm.trans dead
     · cases no
 
@@ -290,14 +290,14 @@ def Fresh (A : Owned) (o : State × State) (p : Nat) : Prop := A.first p ∨ ∀
   · rw [y] at h
     split at h
     · subst q; cases h; exact .inr ⟨gone, gone', fun at' => plain.resolve_left (by rw [at']; nofun)⟩
-    · exact .inl ⟨z, z.descriptor.ecn_marked, h, rfl⟩
+    · exact .inl ⟨z, h, rfl⟩
   · rw [x] at h; split at h <;> first | exact h | cases h
   · rw [y] at h; split at h <;> first | exact h | cases h
   · unfold New; rw [x, y, ite_eq_left rfl, ite_eq_left rfl]
-    exact (new_cell (owned := True) ⟨rfl, nofun, nofun, nofun, nofun, nofun, nofun⟩).1
+    exact (new_cell (owned := True) (st := False) (en := False) (b₀ := none) (a₀ := none) ⟨rfl, nofun, nofun, nofun, nofun, nofun, nofun⟩).1
   · by_cases mine : A packet.id.val
     · exact ⟨(M.mine mine x₀ was).elim id fun ⟨_, some', _⟩ => (by cases gone.symm.trans some'), .inl mine⟩
-    · exact (M.other mine x₀ was).elim (fun h => ⟨h.1, .inr ⟨x₀, was, h.2⟩⟩) fun ⟨_, some', _⟩ => (by cases gone.symm.trans some')
+    · exact (M.other mine x₀ was).elim (fun h => ⟨h.2.1, .inr ⟨x₀, was, h.2.2⟩⟩) fun ⟨_, some', _⟩ => (by cases gone.symm.trans some')
 
 /-- No packet waits at the switch of a host. -/
 theorem Twin.free (T : Twin n A o g l) (kind : n.kind = .Host) (p : Nat) : p ∉ queued l := by
@@ -325,7 +325,7 @@ theorem terminal_shed {p : event.PayloadId} (T : Twin n A o g l) (mine : A p.val
   obtain ⟨a, hereG, x⟩ := gone one
   obtain ⟨b, hereL, y⟩ := gone two
   refine ⟨T.shed inv inv' (fun q H M => ?_) (.at' hereL (fun z h => ?_) fun q h => (y q).trans (ite_eq_right h)) (.at' (fun h => out'.elim (fun kind => T.free kind _ h.1) (· h.1)) fun q h => (y q).trans (ite_eq_right h))
-    (fun q h => (x q).trans (ite_eq_right h)) fun q h => (y q).trans (ite_eq_right h), rfl, rfl⟩
+    (fun q h => (x q).trans (ite_eq_right h)) (fun q h => (y q).trans (ite_eq_right h)) (.inl mine), rfl, rfl⟩
   swap
   · rw [y, ite_eq_left rfl] at h; split at h <;> cases h; rfl
   rw [x, y]
@@ -386,7 +386,7 @@ theorem host_terminal_agree {S : Bool} {p : event.PayloadId} (T : Twin n A o g l
   terminal_agree T mine out (.inl host) on
 
 /-- `record::decided` marks the packet that arrived and writes the same record. The queues stay. -/
-@[agree] theorem decided_agree {at' : event.NodeId} {parent : event.Event} {p : Packet} {kept mark : Bool} (T : Twin n A o g l) (mine : A parent.payload.val) :
+@[agree] theorem decided_agree {at' : event.NodeId} {parent : event.Event} {p : Packet} {kept mark : Bool} (T : Twin n A o g l) (mine : A parent.payload.val) (named : p.id = parent.payload) :
     Agree (Step fun _ _ x y => Twin n A o x y ∧ y.switch_states = l.switch_states) (scalar.record.decided sink g at' parent p kept mark) (scalar.record.decided sink l at' parent p kept mark) := by
   rintro ⟨_, _⟩ ⟨_, _⟩ x y _ _ rfl rfl
   have books := T.books.wrote (.arrived (.refl _)) (Completion.decided_wrote x) (Completion.decided_wrote y)
@@ -396,12 +396,13 @@ theorem host_terminal_agree {S : Bool} {p : event.PayloadId} (T : Twin n A o g l
     unfold SwitchArrive.marking at h; split at h
     · exact Option.map_eq_none_iff.mp h
     · exact h
+  have marked : (if mark then { p with ecn_marked := true } else p).id = parent.payload := by split <;> exact named
   have S := T.restore' inv inv' (comes := fun q z h => by
       rw [two] at h
       unfold SwitchArrive.marking at h
       split at h
-      · obtain ⟨y, was, rfl⟩ := Option.map_eq_some_iff.mp h; exact .inl ⟨y, _, was, rfl⟩
-      · exact .inl ⟨z, z.descriptor.ecn_marked, h, rfl⟩) (calm := fun q _ idle => .inr (by
+      · obtain ⟨y, was, rfl⟩ := Option.map_eq_some_iff.mp h; exact .inl ⟨y, was, rfl⟩
+      · exact .inl ⟨z, h, rfl⟩) (calm := fun q _ idle => .inr (by
       obtain ⟨y, h, zero⟩ := idle
       rw [two]; unfold SwitchArrive.marking
       split
@@ -414,6 +415,6 @@ theorem host_terminal_agree {S : Bool} {p : event.PayloadId} (T : Twin n A o g l
       rw [ite_eq_left rfl, ite_eq_left rfl]
       exact mark_cell H M mine mark
     · rw [ite_eq_right h, ite_eq_right h]; exact ⟨H, M⟩)
-  exact ⟨{ S with books }, rfl⟩
+  exact ⟨{ S with books := books (.inl (by simpa only [Change.packet, marked] using mine)) fun q h => before _ _ ((congrFun two q).symm.trans h) }, rfl⟩
 
 end LocalProof

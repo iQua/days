@@ -109,7 +109,7 @@ end place
 /-! ## The records of a host -/
 
 /-- `record::sourced` writes the same record. -/
-@[agree] theorem sourced_agree {at' : event.NodeId} {p : Packet} (T : Twin n A o g l) :
+@[agree] theorem sourced_agree {at' : event.NodeId} {p : Packet} (T : Twin n A o g l) (new : New g.packets l.packets p.id) :
     Agree (Step fun _ _ x y => ∃ s b d m s' b' d' m', x = { g with summary := s, observed_packets := b, departures := d, mechanism_transitions := m } ∧
       y = { l with summary := s', observed_packets := b', departures := d', mechanism_transitions := m' } ∧ Twin n A o x y)
       (scalar.record.sourced sink g at' p) (scalar.record.sourced sink l at' p) := by
@@ -117,10 +117,10 @@ end place
   have books := T.books.wrote (.sourced (.refl p)) (Completion.sourced_wrote x) (Completion.sourced_wrote y)
   obtain ⟨_, _, _, _, rfl⟩ := SourceTick.recorded x
   obtain ⟨_, _, _, _, rfl⟩ := SourceTick.recorded y
-  exact ⟨_, _, _, _, _, _, _, _, rfl, rfl, { T with books }⟩
+  exact ⟨_, _, _, _, _, _, _, _, rfl, rfl, { T with books := books (.inr (.inr (by obtain ⟨_, _, _, here, _⟩ := new.waits trivial; exact fun gone => nomatch here.symm.trans gone))) fun _ h => h }⟩
 
 /-- `record::arrival` writes the same record of a delivery or feedback. -/
-@[agree] theorem arrival_agree {at' : event.NodeId} {p : Packet} {key} {d : scalar.ArrivalDisposition} (T : Twin n A o g l) (ends : d = .Delivered ∨ d = .Feedback) :
+@[agree] theorem arrival_agree {at' : event.NodeId} {p : Packet} {key} {d : scalar.ArrivalDisposition} (T : Twin n A o g l) (mine : A p.id.val) (ends : d = .Delivered ∨ d = .Feedback) :
     Agree (Step fun _ _ x y => ∃ a s b e m a' s' b' e' m',
       x = { g with arrivals := a, summary := s, observed_packets := b, departures := e, mechanism_transitions := m } ∧
       y = { l with arrivals := a', summary := s', observed_packets := b', departures := e', mechanism_transitions := m' } ∧ Twin n A o x y)
@@ -129,7 +129,7 @@ end place
   have books := T.books.wrote (.arrived (.refl p)) (Completion.arrival_wrote x) (Completion.arrival_wrote y)
   obtain ⟨_, _, _, _, _, rfl⟩ := HostReply.noted ends x
   obtain ⟨_, _, _, _, _, rfl⟩ := HostReply.noted ends y
-  exact ⟨_, _, _, _, _, _, _, _, _, _, rfl, rfl, { T with books }⟩
+  exact ⟨_, _, _, _, _, _, _, _, _, _, rfl, rfl, { T with books := books (.inl mine) fun _ h => h }⟩
 
 /-- A host records a delivery or feedback and gives up the packet, which arrived and does not wait. -/
 @[agree] theorem delivered_agree {S : Bool} {at' : event.NodeId} {parent : event.Event} {p : Packet} {d : scalar.ArrivalDisposition} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val)

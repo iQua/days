@@ -73,8 +73,8 @@ theorem begins_agree {at' : event.NodeId} {p : event.PayloadId} {ps ps' : Packet
   refine ⟨⟨C.near, UScalar.eq_of_val_eq (T.asked hereL).1, (T.asked hereL).2⟩, T.restore' inv inv' (fun q H M => ?_) (fun q z h => ?_) (fun q mem idle => ?_) (fun q h => ?_) fun q h => ?_⟩
   rotate_left
   · rw [y] at h; split at h
-    · subst q; cases h; exact .inl ⟨b, _, hereL, rfl⟩
-    · exact .inl ⟨z, _, h, rfl⟩
+    · subst q; cases h; exact .inl ⟨b, hereL, rfl⟩
+    · exact .inl ⟨z, h, rfl⟩
   · rw [y]
     by_cases h : q = p.val
     · subst h; exact .inl (out' mem)
