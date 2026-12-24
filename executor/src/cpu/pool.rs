@@ -206,7 +206,7 @@ impl<T: Drain> WorkerLinks for WorkerChannels<'_, T> {
     }
 
     #[inline(always)]
-    fn open(&mut self, first_ns: Option<u64>) {
+    fn started(&mut self, first_ns: Option<u64>) {
         #[cfg(feature = "viz")]
         self.tap.root(first_ns);
         if let Some(watch) = &mut self.watch {

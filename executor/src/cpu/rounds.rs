@@ -78,7 +78,7 @@ pub(super) trait WorkerLinks {
     /// Nanoseconds since the start of the run, or zero unless a caller asked for times.
     fn now(&mut self) -> u64;
     /// A round starts. `first_ns` is the least pending time here.
-    fn open(&mut self, first_ns: Option<u64>);
+    fn started(&mut self, first_ns: Option<u64>);
     /// A process ran in this round and sent `sent` events to others. An error ends the run.
     fn ran(
         &mut self,
@@ -892,7 +892,7 @@ fn run_round<const HPCC: bool, const SPRAY: bool, H: PendingHeap, M: TimerMap + 
     placement: &StaticPlacement,
     links: &mut impl WorkerLinks,
 ) -> Result<(), ExecutionError> {
-    links.open(state.index.first_ns());
+    links.started(state.index.first_ns());
     let started = links.now();
     let (active, events) = (state.counters.active, state.counters.events);
     state.outgoing.open();
