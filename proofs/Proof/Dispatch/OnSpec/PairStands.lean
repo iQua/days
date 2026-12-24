@@ -43,6 +43,9 @@ inductive PairFresh (sel : Option roce_selective.HostSelectiveRoceState) (g : im
   | selective {r s count due} (kind : g.kind = .Roce r) (record : recordFor sel g.flow = some s) (state : SelectiveProof.StateOk g r s)
       (timer : SelectiveProof.TimerOk r s count due) (ready : RoceProof.Ready r) (fresh : SelectiveProof.Fresh g r s)
   | hpcc {q} (kind : g.kind = .Hpcc q) (state : HpccProof.Checked 0 g q []) (fresh : HpccProof.Fresh g q)
+  /-- No stage starts a Swift sender, so this one never sends. -/
+  | swift {q} (kind : g.kind = .Swift q) (status : g.next_emission.status = .Blocked) (armed : q.pacer_armed = false)
+      (quiet : q.snd_una = q.next_psn)
 
 variable {sel sel' : Option roce_selective.HostSelectiveRoceState} {g : image.FlowGeneratorState}
 
@@ -58,6 +61,7 @@ theorem PairFresh.pair (fresh : PairFresh sel g) : QueuePair g := by
   | goBackN kind => exact .inl ⟨_, kind⟩
   | selective kind => exact .inl ⟨_, kind⟩
   | hpcc kind => exact .inr (.inl ⟨_, kind⟩)
+  | swift kind => exact .inr (.inr ⟨_, kind⟩)
 
 /-- A step of another pair leaves the record of this one. -/
 theorem PairStands.beside (stands : PairStands sel g) (same : recordFor sel' g.flow = recordFor sel g.flow) : PairStands sel' g := by
@@ -72,6 +76,7 @@ theorem PairFresh.beside (fresh : PairFresh sel g) (same : recordFor sel' g.flow
   | goBackN kind record a b c => exact .goBackN kind (same.trans record) a b c
   | selective kind record a b c d => exact .selective kind (same.trans record) a b c d
   | hpcc kind a b => exact .hpcc kind a b
+  | swift kind a b c => exact .swift kind a b c
 
 /-! ## The telemetry of an HPCC flow -/
 
@@ -115,5 +120,6 @@ theorem PairFresh.waits (fresh : PairFresh sel g) : scalar.card.waits g = ok fal
   | selective kind _ _ _ _ fresh =>
     simp [scalar.card.waits, kind, fresh.queue.armed, fresh.queue.status, CardProof.status_eq, CardProof.statusOf]
   | hpcc kind _ fresh => simp [scalar.card.waits, kind, fresh.armed, fresh.status, CardProof.status_eq, CardProof.statusOf]
+  | swift kind status armed => simp [scalar.card.waits, kind, armed, status, CardProof.status_eq, CardProof.statusOf]
 
 end DispatchProof.OnSpec
