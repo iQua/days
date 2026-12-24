@@ -161,7 +161,7 @@ theorem Whole.merge {y : Seat} (W : Whole m left pin o g es (fs ++ rest) x) (S :
     | line => exact h
     | left => exact h
     | way e => exact ⟨h.1, fewer h.2⟩
-  refine ⟨fun k mem => ?_, fun k mem host => ?_, fun k mem => ?_, fun k mem => ?_, fun k mem q => ?_, fun k mem q idle => ?_, fun k mem q is => ?_, ⟨two, fun f mem => W.flies.2 f (List.mem_append_right _ mem)⟩, ?_⟩
+  refine ⟨fun k mem => ?_, fun k mem host => ?_, fun k mem => ?_, fun k mem => ?_, fun k mem q => ?_, fun k mem q idle => ?_, fun k mem e there brings => ?_, fun k mem q is => ?_, ⟨two, fun f mem => W.flies.2 f (List.mem_append_right _ mem)⟩, ?_⟩
   · by_cases eq : k = n
     · subst eq; rw [Function.update_self]
       rw [full]
@@ -249,6 +249,16 @@ theorem Whole.merge {y : Seat} (W : Whole m left pin o g es (fs ++ rest) x) (S :
     · rw [Function.update_of_ne eq] at idle
       obtain ⟨t, is, h⟩ := W.reason k mem q idle
       exact ⟨t, is, hereWider h⟩
+  · by_cases eq : k = n
+    · subst eq; rw [Function.update_self] at there ⊢
+      rcases (events e).mp there with new' | old'
+      · obtain ⟨f, mem', rfl⟩ := List.mem_map.mp new'
+        have := enter f mem'
+        rw [named f mem'] at this
+        exact fun no => nomatch this.symm.trans no
+      · obtain ⟨z, at'⟩ := Option.ne_none_iff_exists'.mp (W.brought k mem e old' brings)
+        exact fun no => nomatch (keep _ z at').symm.trans no
+    · rw [Function.update_of_ne eq] at there ⊢; exact W.brought k mem e there brings
   · obtain ⟨one, two, z, at', same⟩ := W.pins k mem q is
     refine ⟨one, two, z, ?_, same⟩
     by_cases eq : k = n

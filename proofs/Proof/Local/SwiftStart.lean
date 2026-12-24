@@ -131,7 +131,7 @@ theorem Twin.stamp {node e f} (T : Twin n A o g l) (st : A.stamped p.val) (own :
     · subst h
       simp only [ite_true]
       rw [hereG, hereL] at H M
-      refine ⟨⟨fun _ h => ?_, fun w => ?_⟩, ⟨M.count, fun a x₀ was => ?_, fun a => absurd a own, fun a => absurd a own, fun a y₀ was idle => ?_, fun a gone x h => ?_, fun a x₀ was live y h => ?_⟩⟩
+      refine ⟨⟨fun _ h => ?_, fun w => ?_⟩, ⟨M.count, fun a x₀ was => ?_, fun a => absurd a own, fun a => absurd a own, fun a y₀ was idle => ?_, fun a gone x h => ?_, fun a x₀ was live y h => ?_, fun a => absurd a own⟩⟩
       · cases h
         obtain ⟨_, h, C⟩ := H.copy _ rfl; cases h
         exact ⟨_, rfl, stamped_near C.near, C.fewer, fun zero => ⟨congrArg (stamped now) alike, (C.exact zero).2⟩⟩

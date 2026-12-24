@@ -243,8 +243,8 @@ def Handled (F : Bool) (left : Nat → Prop) (n : Node) (a : Event) (cs : List R
 
 /-- **What a serial step says about its event**, for LP `n`. -/
 structure Passes (F : Bool) (left : Nat → Prop) (n : Node) (s : Step) : Prop where
-  /-- The end of a transmission sends nothing. -/
-  silent : s.parent.kind = .TxComplete → s.sent = []
+  /-- The end of a transmission only wakes the port. -/
+  wakes : s.parent.kind = .TxComplete → ∀ b ∈ s.children, b.kind = .TxReady
   /-- Only the packet of the event leaves the service of the LP. -/
   frees : ∀ q, serves s.before n q ≠ 0 → serves s.called n q = 0 → q = s.parent.payload.val
   /-- After the end of a transmission the LP does not transmit the packet. -/
@@ -319,7 +319,7 @@ theorem fresh {e : Event} (mem : e ∈ s.children.map (project m)) : e ∉ s.tim
   fun old => (settle_new O.after.order).2 e mem e old rfl
 
 omit O in
-theorem brought {e : Event} (is : Brings left e) : e.kind ≠ .retransmissionTimeout := by
+theorem brings_kind {e : Event} (is : Brings left e) : e.kind ≠ .retransmissionTimeout := by
   rcases is with h | h | h
   · simp [h]
   · simp [h]
@@ -334,7 +334,7 @@ theorem lasts {q : Nat} {t : Place} (is : At left s.before s.pending q t) (line 
     exact ⟨k, O.nodes ▸ mem, rfl, (O.rows mem fun eq => line (by rw [eq])).1 ▸ inside⟩
   | way e =>
     obtain ⟨mem, brings, same⟩ := is
-    exact ⟨next_mem.mpr (.inr (O.stays mem (fun eq => way (by rw [eq])) fun k => absurd k (brought brings))), brings, same⟩
+    exact ⟨next_mem.mpr (.inr (O.stays mem (fun eq => way (by rw [eq])) fun k => absurd k (brings_kind brings))), brings, same⟩
   | left => exact is
 
 /-- Where a packet is after the step: in the queue of `n`, on the way with a child, or where it was. -/
@@ -436,6 +436,76 @@ theorem reason {q : Nat} (idle : Idle l₁ q) : ∃ t, At left s.after (s.next m
     obtain ⟨t', is', at'⟩ := O.whole.reason n O.member q ⟨y₀, here', idle zero⟩
     rw [O.settled.one q _ _ was is']; exact .inl at'
 
+/-- **After the call, `n` has each packet that one of its events brings.** The packet waited at `n`, or it was there with an older event, or it is new, or the call owns it. -/
+theorem brought {e : Event} (mem : e ∈ s.next m) (own : e.target = n.id.val) (out : e ∉ flight.map (Mail.shown m)) (brings : Brings left e) : packets l₁ e.payload ≠ none := by
+  obtain ⟨A, T, _, owns, _, ends, _⟩ := O.handled
+  have way : At left s.after (s.next m) e.payload (.way e) := ⟨mem, brings, rfl⟩
+  obtain ⟨z, there, alive⟩ := O.after.stored _ _ way
+  change packets s.called _ = some z at there
+  have mine : ∀ {e'}, e' ∈ s.pending → e'.target = n.id.val → e' ∉ flight.map (Mail.shown m) → Brings left e' → packets (x n).state e'.payload ≠ none := fun mem' own' out' =>
+    O.whole.brought n O.member _ (by rw [O.whole.events n O.member]; exact List.mem_filter.mpr ⟨mem', decide_eq_true ⟨own', out'⟩⟩)
+  by_cases taken : A e.payload
+  · obtain ⟨b, eq⟩ := (owns _).mp taken
+    exact (T.moved _).holds taken (eq ▸ mine O.due (congrArg UScalar.val O.owner.symm) O.merged b) z there alive
+  have kept : ∀ {y₀}, packets (x n).state e.payload = some y₀ → y₀.resident.transmitters = 0 → packets l₁ e.payload ≠ none := fun here zero => by
+    obtain ⟨_, at', _⟩ := (T.moved _).stays taken _ here zero; rw [at']; nofun
+  -- An event that was there has its packet at `n`, and `n` does not transmit it.
+  have old : e ∈ s.timers.foldr withdraw (s.pending.erase (project m s.parent)) → packets l₁ e.payload ≠ none := fun is => by
+    have was := (O.old is).1
+    obtain ⟨y₀, here⟩ := Option.ne_none_iff_exists'.mp (mine was own out brings)
+    refine kept here ?_
+    have count := O.whole.counts n O.member e.payload
+    rw [here, O.settled.quiet e was (brings.imp_right fun h => h.imp_right And.left) n O.member (.inl own.symm)] at count
+    exact count
+  rcases next_mem.mp mem with child | is
+  swap
+  · exact old is
+  cases was : packets s.before e.payload with
+  | none =>
+    obtain ⟨_, at', _⟩ := (T.moved _).comes taken was z there
+    rw [at']; nofun
+  | some z₀ =>
+  cases dead : z₀.resident.terminal with
+  | true =>
+    rcases (T.moved _).other taken z₀ was with ⟨end', _⟩ | ⟨_, there', _, _, same⟩
+    · obtain ⟨b, inside, rfl⟩ := List.mem_map.mp child
+      have ready := O.passes.wakes (kind_injective (ends _ end').1) b inside
+      unfold Brings at brings
+      simp [project, wire, ready, kind] at brings
+    · cases there.symm.trans there'; rw [same, dead] at alive; cases alive
+  | false =>
+  -- The packet waited here before the call.
+  obtain ⟨t, is⟩ := O.settled.every _ z₀ was dead
+  have line : t = .line n.id.val := by
+    by_contra no
+    by_cases way' : t = .way (project m s.parent)
+    · subst way'; exact taken ((owns _).mpr ⟨is.2.1, is.2.2.symm⟩)
+    · obtain rfl := O.after.one _ _ _ (O.lasts is no way') way
+      exact O.fresh child (O.stays is.1 (fun eq => way' (by rw [eq])) fun k => absurd k (Once.brings_kind brings))
+  subst line
+  obtain ⟨k, mem', same, waits⟩ := is
+  obtain rfl : k = n := by_contra fun ne => (O.apart k mem' ne).1 (UScalar.eq_of_val_eq same.symm)
+  have P := O.whole.part k mem'
+  cases i : k.kind with
+  | Host =>
+    obtain ⟨a, seat⟩ := Option.ne_none_iff_exists'.mp (O.whole.seated k mem' i)
+    simp only [lines, i, seat_state (P.hosts a seat), Option.elim_some] at waits
+    obtain ⟨_, _, _, here, zero, _⟩ := (P.held _).waits (show e.payload ∈ waiting (x k).state by rw [waiting, seat]; exact waits)
+    exact kept here zero
+  | Switch =>
+    cases state : vec (x k).state.switch_states 0 with
+    | some w =>
+      simp only [lines, i, P.switches w state, Option.elim_some] at waits
+      obtain ⟨_, here, zero⟩ := P.rests _ (show e.payload ∈ queued (x k).state by rw [queued, state]; exact waits)
+      exact kept here zero
+    | none =>
+      -- The worker has no state for this switch, so the call does not change it.
+      have table : vec s.called.switch_states (home k).val = vec s.before.switch_states (home k).val := T.switches.other _ (.inr state)
+      have still : e.payload ∈ lines s.after k := by
+        simp only [lines, i] at waits ⊢
+        rw [show vec s.after.switch_states (home k).val = _ from table]; exact waits
+      cases O.after.one _ _ _ (show At left s.after (s.next m) e.payload (.line k.id.val) from ⟨k, O.nodes ▸ mem', rfl, still⟩) way
+
 /-- **The packet of an event for another LP is the same in both engines.** -/
 theorem exact {b : Raw} (mem : b ∈ s.sent) {y : Entry} (here : packets l₁ b.payload.val = some y) :
     ∃ z, packets s.called b.payload.val = some z ∧ z.descriptor = y.descriptor ∧ z.resident.terminal = false := by
@@ -462,7 +532,7 @@ theorem exact {b : Raw} (mem : b ∈ s.sent) {y : Entry} (here : packets l₁ b.
   cases dead : z₀.resident.terminal with
   | true =>
     rcases (T.moved _).other foreign z₀ was with ⟨end', _⟩ | ⟨z', there', _, _, same⟩
-    · rw [O.passes.silent (kind_injective (ends _ end').1)] at mem; cases mem
+    · cases (O.passes.crosses b mem).1.symm.trans (O.passes.wakes (kind_injective (ends _ end').1) b inside)
     · cases there.symm.trans there'; rw [same, dead] at alive; cases alive
   | false =>
   obtain ⟨y₀, here₀, eq, _⟩ := (T.moved _).was foreign z₀ was dead y here
@@ -712,7 +782,7 @@ theorem turn {y : Seat} {l₂ : State} {kept : Option event.PayloadId} {fs : Lis
     rcases keeps q with same | ⟨_, _, ⟨b, mem, eq⟩, _⟩
     · exact same.trans at'
     · exact absurd (eq ▸ is) (unpinned b mem n O.member)
-  refine ⟨fun k mem => ?_, fun k mem host => ?_, fun k mem => ?_, fun k mem => ?_, fun k mem q => ?_, fun k mem q idle => ?_, fun k mem q is => ?_, ⟨?_, fun f mem => ?_⟩, ?_⟩
+  refine ⟨fun k mem => ?_, fun k mem host => ?_, fun k mem => ?_, fun k mem => ?_, fun k mem q => ?_, fun k mem q idle => ?_, fun k mem e there brings => ?_, fun k mem q is => ?_, ⟨?_, fun f mem => ?_⟩, ?_⟩
   all_goals try rw [O.nodes] at mem
   · by_cases eq : k = n
     · subst eq; rw [Function.update_self]; exact final
@@ -768,6 +838,21 @@ theorem turn {y : Seat} {l₂ : State} {kept : Option event.PayloadId} {fs : Lis
       subst h
       exact absurd (O.stays is.1 (fun h => (O.apart k mem eq).1 (O.owner.trans (UScalar.eq_of_val_eq ((congrArg Event.target h).symm.trans at'.1)))) fun k => by
         rw [show (project m b).kind = kind b.kind from rfl, (O.passes.crosses b inside).1] at k; cases k) (O.fresh (List.mem_map_of_mem (List.mem_filter.mp inside).1))
+  · by_cases eq : k = n
+    · subst eq; rw [Function.update_self] at there ⊢
+      rw [events, show l₂.superseded_timers.val = s.timers by rw [frame₂]; exact timers, O.own_events sends] at there
+      obtain ⟨inside, there⟩ := List.mem_filter.mp there
+      simp only [decide_eq_true_eq, List.map_append, List.mem_append, not_or] at there
+      obtain ⟨z, at₁⟩ := Option.ne_none_iff_exists'.mp (O.brought inside there.1 there.2.1 brings)
+      rcases keeps e.payload with same | ⟨_, _, ⟨b, mem', eq⟩, _⟩
+      · rw [same]; exact fun no => nomatch no.symm.trans (up _ z at₁)
+      · -- The packet of an event for another LP has no other event.
+        have := O.after.one _ _ _ (way b mem') (show At left s.after (s.next m) b.payload.val (.way e) from ⟨inside, brings, eq.symm⟩)
+        cases Place.way.inj this
+        exact absurd (List.mem_map.mpr (by
+          obtain ⟨f, mem, eq⟩ := List.mem_map.mp (sends ▸ mem' : b ∈ fs.map Mail.event)
+          exact ⟨f, mem, congrArg (project m) eq⟩)) there.2.2
+    · rw [Function.update_of_ne eq] at there ⊢; exact O.whole.brought k mem e there brings
   · obtain ⟨is', _, z', at', same⟩ := O.whole.pins k mem q is
     obtain ⟨foreign, bare, z₀, z₁, was, there, eq', _⟩ := O.pinned mem is
     refine ⟨is', bare, ?_⟩
@@ -818,7 +903,7 @@ theorem turn {y : Seat} {l₂ : State} {kept : Option event.PayloadId} {fs : Lis
         obtain ⟨b, eq⟩ := (owns _).mp own
         have := O.settled.one _ _ _ (O.own_place b eq) (show At left s.before s.pending f.event.payload.val (.way (f.shown m)) from ⟨pending, brings, rfl⟩)
         exact ne (Place.way.inj this).symm
-      refine ⟨next_mem.mpr (.inr (O.stays pending ne fun k => absurd k (brought brings))), arrives, ?_⟩
+      refine ⟨next_mem.mpr (.inr (O.stays pending ne fun k => absurd k (brings_kind brings))), arrives, ?_⟩
       rcases (T.moved _).other foreign z₀ was with ⟨_, _, no⟩ | ⟨z, there, eq, _, same⟩
       · rw [alive] at no; cases no
       · replace eq := eq fun new => by

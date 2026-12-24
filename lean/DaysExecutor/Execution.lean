@@ -70,8 +70,8 @@ instance (left right : PacketDescriptor) : Decidable (descriptorLE left right) :
 
 /--
 The first observation supplies the packet identity. Later observations OR in the CE bit
-(`observe` in `executor/src/scalar/record.rs`, `install_local_result` in
-`executor/src/cpu.rs`). Coherence below excludes conflicting identities, which CPU result
+(`observe` in `executor/src/scalar/record.rs`, `install_observed` in
+`executor/src/cpu/end.rs`). Coherence below excludes conflicting identities, which CPU result
 assembly rejects.
 -/
 def installDescriptor (descriptor : PacketDescriptor) : List PacketDescriptor → List PacketDescriptor
@@ -465,7 +465,7 @@ theorem canonicalizeDescriptors_marked_iff (ds : List PacketDescriptor) (id : Pa
   simp [hid, and_or_left]
 
 /-- Observations agree with the immutable fields of their packet attempt, independently
-of the CE bit (`install_local_result` in `executor/src/cpu.rs`). -/
+of the CE bit (`install_observed` in `executor/src/cpu/end.rs`). -/
 def DescriptorListCoherent
     (image : SimulationImage State)
     (descriptors : List PacketDescriptor) : Prop :=
@@ -813,7 +813,7 @@ def CanonicalSerialThroughStop
 
 /--
 Canonical initial owned store derived for each LP. Rust derives the future, queue, and in-service
-ownership partition in `build_owned_lps` in `executor/src/cpu.rs`.
+ownership partition in `build_owned_lps` in `executor/src/cpu/start.rs`.
 -/
 def initialPacketStore
     (image : SimulationImage State)
@@ -832,7 +832,8 @@ def machineOwnedReferencesFor
 Structural machine invariant used at round boundaries: pending events are declared and supported,
 their lifetime keys remain allocated below the corresponding cursor, and every LP holds the exact
 pending, queue, and in-service owner multiset derived from its public state
-(`CpuLp`, `build_owned_lps` and `gather_lps` in `executor/src/cpu.rs`).
+(`CpuLp` in `executor/src/cpu.rs`, `build_owned_lps` in `cpu/start.rs` and
+`gather_lps` in `cpu/end.rs`).
 -/
 def MachineWellFormed
     (image : SimulationImage State)

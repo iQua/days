@@ -133,6 +133,13 @@ theorem credit_queue {u : image.SwitchQueueState} {o back} (run : u.credit_state
   obtain ⟨⟨_, _⟩, _, run⟩ := bound run
   cases same run; rfl
 
+/-- The telemetry of a port comes back into its queue without a change of the packets. -/
+theorem int_queue {u : image.SwitchQueueState} {o back} (run : u.int_state_mut = ok (o, back)) (x) : (back x).queue = u.queue := by
+  unfold image.SwitchQueueState.int_state_mut at run
+  split at run
+  · cases same run; rfl
+  · split at run <;> (cases same run; rfl)
+
 /-! ## The place of the first packet that may leave -/
 
 section first

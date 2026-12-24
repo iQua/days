@@ -53,6 +53,10 @@ structure alloc.collections.btree.map.entry.OccupiedEntry (K : Type) (V : Type) 
 structure alloc.collections.btree.map.Range (K : Type) (V : Type) : Type where
   rest : List (K × V)
 
+/-- The entries of a map whose values are yet to return, in ascending order. -/
+structure alloc.collections.btree.map.IntoValues (K : Type) (V : Type) (A : Type) : Type where
+  rest : List (K × V)
+
 /-- Uninitialized memory. No extracted function reads it. -/
 structure core.mem.maybe_uninit.MaybeUninit (T : Type) : Type where
   value : Option T

@@ -93,16 +93,27 @@ theorem alone_checked {used : Bool} (run : validate.hpcc.alone im = ok (.Ok used
 
 /-! ## Packets -/
 
-/-- **The packet of each pending pacing timer passed `senders::tick`.** -/
+/-- **The packet of each pending pacing timer passed `senders::tick`, and with its flow and the host of the event `senders::ticks_at`.** -/
 def Ticked (im : Image) : Prop :=
-  ∀ e ∈ im.initial_events.val, e.kind = .PacingTimer → ∃ q ∈ im.initial_packets.val, q.id = e.payload ∧ validate.senders.tick q = ok true
+  ∀ e ∈ im.initial_events.val, e.kind = .PacingTimer → ∃ q ∈ im.initial_packets.val, q.id = e.payload ∧ validate.senders.tick q = ok true ∧
+    ∃ f ∈ im.flows.val, f.id = q.flow ∧ validate.senders.ticks_at f q e.target = ok true
 
 theorem Ticked.claims (t : Ticked im) : Claims im := by
   intro e mem kind
-  obtain ⟨q, mq, id, run⟩ := t e mem kind
+  obtain ⟨q, mq, id, run, -⟩ := t e mem kind
   refine ⟨q, mq, id, ?_⟩
   unfold validate.senders.tick at run
   cases k : q.kind <;> cases mark : q.ecn_marked <;> simp_all [kindOf, image.PacketKind.is_timer_token]
+
+/-- **A pending pacing timer fires at the host that owns it**: the drain timer of a Swift receiver at the target of its flow, each other one at the
+source. -/
+theorem Ticked.owner (t : Ticked im) (unique : (im.initial_packets.val.map (·.id.val)).Nodup) :
+    ∀ e ∈ im.initial_events.val, e.kind = .PacingTimer → ∀ q ∈ im.initial_packets.val, q.id = e.payload →
+      ∃ f ∈ im.flows.val, f.id = q.flow ∧ e.target = match q.kind with | .SwiftDrainTimer => f.target | _ => f.source := by
+  intro e mem kind d md id
+  obtain ⟨q, mq, same', _, f, mf, flow, run⟩ := t e mem kind
+  obtain rfl := List.inj_on_of_nodup_map unique md mq (by rw [id, same'])
+  exact ⟨f, mf, flow, Check.ticks_at run⟩
 
 /-- **`reserve::issued` accepted each packet at the LP that made it.** -/
 def Allocated (im : Image) : Prop :=

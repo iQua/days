@@ -427,7 +427,7 @@ theorem less_cell {owned st en w : Prop} {a₀ b₀ : Option Entry} {x y : Entry
   have gone' : sent (less true y) = y.resident.transmitters - 1 := by unfold less; split <;> simp [sent, *]
   refine ⟨⟨fun z h => ?_, fun h => (idle h).elim⟩, by rw [gone, gone']; simp only [sent]; omega, fun h x₀ e => ?_, fun h => absurd (M.idle h y rfl) (by omega), fun h => absurd (M.idle h y rfl) (by omega),
     fun _ y₀ e zero => (by cases was.symm.trans e; omega), fun _ e => (by rw [was, e] at count; simp only [Option.elim_some, Option.elim_none] at count; omega),
-    fun _ _ _ _ z h => ⟨y, was, fun _ => less_same h, fun zero => ?_⟩⟩
+    fun _ _ _ _ z h => ⟨y, was, fun _ => less_same h, fun zero => ?_⟩, fun h => absurd (M.idle h y rfl) (by omega)⟩
   · unfold less at h; split at h
     · cases h
     · cases h
@@ -538,7 +538,8 @@ theorem drop_cell {owned st en w : Prop} {a₀ b₀ : Option Entry} {x y : Entry
     · exact h.symm
     · rfl
   simp only [sent, Option.elim_some, idle] at count
-  refine ⟨⟨nofun, fun h => (out h).elim⟩, by rw [gone]; simpa [sent] using count, fun h => (h mine).elim, fun _ x₀ e => ?_, nofun, fun h => (h mine).elim, fun h => (h mine).elim, fun h => (h mine).elim⟩
+  refine ⟨⟨nofun, fun h => (out h).elim⟩, by rw [gone]; simpa [sent] using count, fun h => (h mine).elim, fun _ x₀ e => ?_, nofun, fun h => (h mine).elim, fun h => (h mine).elim, fun h => (h mine).elim,
+    fun _ _ z e live => (by rcases one with ⟨rfl, _⟩ | rfl <;> cases e; cases live)⟩
   rcases one with ⟨rfl, h⟩ | rfl
   · exact .inl (by simp only [sent, h] at *; omega)
   · rcases M.mine mine x₀ e with no | ⟨_, eq, near⟩
@@ -551,7 +552,8 @@ theorem mark_cell {owned st en w : Prop} {a₀ b₀ a b : Option Entry} (H : Hel
     Held w (mark a) (mark b) ∧ Moved owned st en a₀ b₀ (mark a) (mark b) := by
   have keep : ∀ (e : Option Entry) (f : Entry → Entry), (∀ e, (f e).resident = e.resident) → sent (e.map f) = sent e := fun e f h => by
     cases e <;> simp [sent, h]
-  refine ⟨⟨fun y h => ?_, fun h => ?_⟩, by rw [keep, keep]; exacts [M.count, fun _ => rfl, fun _ => rfl], fun h => (h mine).elim, fun _ x₀ e => ?_, fun _ y h => ?_, fun h => (h mine).elim, fun h => (h mine).elim, fun h => (h mine).elim⟩
+  refine ⟨⟨fun y h => ?_, fun h => ?_⟩, by rw [keep, keep]; exacts [M.count, fun _ => rfl, fun _ => rfl], fun h => (h mine).elim, fun _ x₀ e => ?_, fun _ y h => ?_, fun h => (h mine).elim, fun h => (h mine).elim, fun h => (h mine).elim,
+    fun h has z e live => (by obtain ⟨x, rfl, rfl⟩ := Option.map_eq_some_iff.mp e; exact fun no => M.holds h has x rfl live (Option.map_eq_none_iff.mp no))⟩
   · obtain ⟨y, rfl, rfl⟩ := Option.map_eq_some_iff.mp h
     obtain ⟨x, rfl, C⟩ := H.copy y rfl
     obtain ⟨e, d, h⟩ := C.near

@@ -151,6 +151,8 @@ structure Moved (owned stamped ends : Prop) (a₀ b₀ a b : Option Entry) : Pro
       transmit before: when it ends its last transmission of a packet of another LP, the copy leaves its table. -/
   was : ¬owned → ∀ x₀, a₀ = some x₀ → x₀.resident.terminal = false → ∀ y, b = some y → ∃ y₀, b₀ = some y₀ ∧ (¬stamped → y.descriptor = y₀.descriptor) ∧
     (y.resident.transmitters = 0 → y₀.resident.transmitters = 0)
+  /-- The worker keeps a packet that the call owns until the packet ends. -/
+  holds : owned → b₀ ≠ none → ∀ x, a = some x → x.resident.terminal = false → b ≠ none
 
 /-! ## The relations -/
 
@@ -379,7 +381,7 @@ theorem Part.twin (P : Part n g l) (A : Owned) (fresh : ∀ p, A p → ∀ y, pa
     orders := ⟨P.orders, fun _ _ _ => rfl⟩
     rests := fun p mem => .inr (P.rests p mem)
     moved := fun p => ⟨rfl, fun _ x h => .inr ⟨x, h, fun _ => rfl, rfl, rfl⟩, fun _ x h => .inr ⟨x, h, _, rfl, id⟩, fresh p, fun _ y h _ => ⟨y, h, fun _ => rfl⟩,
-      fun _ none' x h => (by cases none'.symm.trans h), fun _ _ _ _ y h => ⟨y, h, fun _ => rfl, id⟩⟩
+      fun _ none' x h => (by cases none'.symm.trans h), fun _ _ _ _ y h => ⟨y, h, fun _ => rfl, id⟩, fun _ has _ _ _ => has⟩
     timers := .refl
     books := ⟨[], [], .nil, .nil _, .nil _, nofun⟩ }
 
