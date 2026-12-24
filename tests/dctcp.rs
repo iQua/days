@@ -43,7 +43,8 @@ fn dctcp_echoes_each_mark_and_reduces_once_at_a_strict_window_boundary() {
     assert_eq!(records.len(), 9);
     assert_eq!(records[0].before.cwnd_bytes(1000), 2000);
     assert_eq!(records[0].after.cwnd_bytes(1000), 1000);
-    assert_eq!(records[1].after.cwnd_bytes(1000), 2000);
+    // Its ACK has ECE and lies inside the window: no growth, no second cut.
+    assert_eq!(records[1].after.cwnd_bytes(1000), 1000);
     assert_eq!(records[2].after.cwnd_bytes(1000), 1000);
     let expected = run_scalar(&image, None).unwrap();
     assert_eq!(expected.summary.received_bytes, 8500);
