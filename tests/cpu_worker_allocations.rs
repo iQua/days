@@ -20,15 +20,24 @@ use days::scenario::compile_config_with_route_workers;
 use days::topos::route::RouteWorkers;
 use days_executor::{CpuConfig, SimulationImage, StaticPartitionPolicy, run_cpu};
 
-/// Counts the allocations of the process. This file has one test, so nothing else runs.
+/// Counts the allocations of the process that can hold a buffer: a worker that goes to sleep
+/// allocates a list of 96 bytes for its two channels. This file has one test, so nothing else runs.
 struct Counting;
 
+const LEAST_BUFFER_BYTES: usize = 256;
+
 static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
+
+fn count(bytes: usize) {
+    if bytes >= LEAST_BUFFER_BYTES {
+        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 // SAFETY: every method forwards to `System` unchanged and only adds a count.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        count(layout.size());
         // SAFETY: forwarded with the caller's layout.
         unsafe { System.alloc(layout) }
     }
@@ -39,7 +48,7 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        count(new_size);
         // SAFETY: forwarded with the caller's pointer, layout and size.
         unsafe { System.realloc(pointer, layout, new_size) }
     }
@@ -145,7 +154,8 @@ fn rounds_reuse_their_batch_buffers() {
         },
     );
     assert!(rounds > 500 && batches > rounds);
-    assert!(allocations < rounds / 10);
+    // The channel allocates a block for every 31 batches.
+    assert!(allocations < batches / 20);
     let (rounds, batches, allocations) = between(
         "one-way chain, 4 workers",
         &lower("one_way_chain", ONE_WAY_CHAIN),
