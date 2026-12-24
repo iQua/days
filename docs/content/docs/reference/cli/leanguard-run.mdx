@@ -102,8 +102,8 @@ primary CSVs, and (when `--witness-checker` is given) populates `<log_path>/witn
 | `fifo_events.csv` | `pfc_events.csv` or `pfc_companion.csv` (if present) | `days_mechanisms_check fifo <csv> [<pfc.csv>]` | `days_mechanisms_check:fifo` |
 | `taildrop_events.csv` | `fifo_events.csv` or `taildrop_fifo.csv`; optional PFC companion | `days_mechanisms_check taildrop <csv> --fifo <fifo.csv> [--pfc <pfc.csv>]` | `days_mechanisms_check:taildrop` |
 | `ecmp_events.csv` | `ecmp_manifest.csv` | `days_mechanisms_check ecmp <csv> <manifest.csv>` | `days_mechanisms_check:ecmp` |
-| `roce_sender_events.csv` + `roce_receiver_events.csv` | DCQCN and PFC companions; optional `collective_events.csv` | `days_roce_check trace <sender> <receiver> <dcqcn> --pfc <pfc> [--horizon-ns <ns>] [--collective <coll>] [<stop_time_ns>]` | `days_roce_check:trace` |
-| `roce_sender_events.csv` only | DCQCN and PFC companions | `days_roce_check sender <sender> <dcqcn> --pfc <pfc> [--horizon-ns <ns>] [<stop_time_ns>]` | `days_roce_check:sender` |
+| `roce_sender_events.csv` + `roce_receiver_events.csv` | DCQCN companion; optional `collective_events.csv` | `days_roce_check trace <sender> <receiver> <dcqcn> [--horizon-ns <ns>] [--collective <coll>] [<stop_time_ns>]` | `days_roce_check:trace` |
+| `roce_sender_events.csv` only | DCQCN companion | `days_roce_check sender <sender> <dcqcn> [--horizon-ns <ns>] [<stop_time_ns>]` | `days_roce_check:sender` |
 | `roce_receiver_events.csv` only | — | `days_roce_check receiver <receiver>` | `days_roce_check:receiver` |
 | `collective_events.csv` | — | `days_collective_check <csv>` | `days_collective_check` |
 | `witnesses/` (`--witness-checker replay`) | `witnesses/routing.csv` | `days_mechanisms_check replay <routing.csv> <dir>` | `days_mechanisms_check:replay` |
