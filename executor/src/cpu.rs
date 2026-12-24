@@ -1454,20 +1454,6 @@ fn duration_ns(duration: Duration) -> u64 {
     u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
 }
 
-fn receive_spin_then_park<T>(
-    receiver: &Receiver<T>,
-    spin_before_park: u32,
-) -> Result<T, RecvError> {
-    for _ in 0..spin_before_park {
-        match receiver.try_recv() {
-            Ok(value) => return Ok(value),
-            Err(TryRecvError::Empty) => spin_loop(),
-            Err(TryRecvError::Disconnected) => return receiver.recv(),
-        }
-    }
-    receiver.recv()
-}
-
 fn prefer_worker_error(current: ExecutionError, candidate: ExecutionError) -> ExecutionError {
     match (&current, &candidate) {
         (

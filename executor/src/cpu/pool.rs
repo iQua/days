@@ -125,6 +125,32 @@ impl Watch {
     }
 }
 
+/// The pause between two polls. The system may have put a thread with work on the core of one that
+/// polls, so a waiting thread offers its core once every 128 polls. Without this, a run on a machine
+/// with fast and slow cores took up to twice as long.
+#[inline(always)]
+fn pause(poll: u32) {
+    if poll.is_multiple_of(128) {
+        std::thread::yield_now();
+    } else {
+        spin_loop();
+    }
+}
+
+fn receive_spin_then_park<T>(
+    receiver: &Receiver<T>,
+    spin_before_park: u32,
+) -> Result<T, RecvError> {
+    for poll in 1..=spin_before_park {
+        match receiver.try_recv() {
+            Ok(value) => return Ok(value),
+            Err(TryRecvError::Empty) => pause(poll),
+            Err(TryRecvError::Disconnected) => return receiver.recv(),
+        }
+    }
+    receiver.recv()
+}
+
 /// Clears a merged batch for reuse. A buffer far larger than its batch is cut, so a burst does not
 /// pin memory after it.
 fn emptied(mut batch: Batch) -> Batch {
@@ -178,7 +204,7 @@ impl<T: Drain> WorkerLinks for WorkerChannels<'_, T> {
                 break;
             }
             self.polls -= 1;
-            spin_loop();
+            pause(self.polls);
         }
         let mut select = Select::new();
         let inbox = select.recv(&self.inbox);
