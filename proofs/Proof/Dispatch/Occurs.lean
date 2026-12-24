@@ -193,4 +193,64 @@ theorem controlled (all : Controlled net) {g : image.FlowGeneratorState} (sender
 
 end Occurs
 
+/-! ## The host of the image -/
+
+namespace OccursAt
+variable {net : image.SimulationImage} {slot : Nat} {k : HostArm.Kept} (now : OccursAt net slot k)
+include now
+
+/-- The host of a run has a host in the image. -/
+theorem host : ∃ s₀, net.host_states.val[slot]? = some s₀ := by
+  have ⟨x, s, still, host, state, _⟩ := now
+  have same := congrArg (·[slot]?) still.fixed
+  simp only [senders, List.getElem?_map, host, Option.map_some] at same
+  obtain ⟨s₀, first, _⟩ := Option.map_eq_some_iff.mp same.symm
+  exact ⟨s₀, first⟩
+
+/-- The senders of a host keep their flows and their fixed parts. -/
+theorem fixed {s₀ : image.HostState} (first : net.host_states.val[slot]? = some s₀) :
+    k.state.generators.val.map fixedOf = s₀.generators.val.map fixedOf := by
+  obtain ⟨x, s, still, host, state, _⟩ := now
+  have same := congrArg (·[slot]?) still.fixed
+  simp only [senders, List.getElem?_map, host, first, Option.map_some, Option.some.injEq] at same
+  rw [state]; exact same
+
+/-- No call changes the flow or the fixed part of a sender. -/
+theorem fixed_at {s₀ : image.HostState} (first : net.host_states.val[slot]? = some s₀) {i : Nat} {g : image.FlowGeneratorState}
+    (at' : k.state.generators.val[i]? = some g) : ∃ g₀, s₀.generators.val[i]? = some g₀ ∧ fixedOf g₀ = fixedOf g := by
+  have same := congrArg (·[i]?) (now.fixed first)
+  simp only [List.getElem?_map, at', Option.map_some] at same
+  exact Option.map_eq_some_iff.mp same.symm
+
+/-- No two senders of a host have one flow. -/
+theorem single (one : OneSender net) {i j : Nat} {g g' : image.FlowGeneratorState} (at' : k.state.generators.val[i]? = some g)
+    (there : k.state.generators.val[j]? = some g') (flow : g.flow = g'.flow) : i = j := by
+  obtain ⟨s₀, first⟩ := now.host
+  obtain ⟨_, at₀, same⟩ := now.fixed_at first at'
+  obtain ⟨_, there₀, same'⟩ := now.fixed_at first there
+  exact (one first first at₀ there₀ ((congrArg Prod.fst same).trans (flow.trans (congrArg Prod.fst same').symm))).2
+
+/-- The host has a selective record for a flow exactly if it has one in the image. -/
+theorem recorded {s₀ : image.HostState} (first : net.host_states.val[slot]? = some s₀) :
+    HostArm.recorded k.state.roce_selective = HostArm.recorded s₀.roce_selective := by
+  obtain ⟨x, s, still, host, state, _⟩ := now
+  have same := congrArg (·[slot]?) still.records
+  simp only [others, List.getElem?_map, List.getElem?_mapIdx, host, first, Option.map_some, Option.some.injEq] at same
+  rw [state]
+  exact same
+
+/-- The bytes that feedback acknowledges are whole packets of its sender. -/
+theorem edge {content : Sent} {a : Raw} (told : Told net content a) {packet : image.PacketDescriptor} (brought : Brings content a packet)
+    {i : Nat} {g : image.FlowGeneratorState} (at' : k.state.generators.val[i]? = some g) (own : g.flow = packet.flow) {n : Nat}
+    (ends : edgeOf packet = some n) {size total : Nat} (fixed : grid g = some (size, total)) : Edge size total n := by
+  obtain ⟨s₀, first⟩ := now.host
+  obtain ⟨g₀, at₀, same⟩ := now.fixed_at first at'
+  refine (Edges.edged (told _ brought) ends s₀ (List.mem_of_getElem? first) g₀ (List.mem_of_getElem? at₀) ((congrArg Prod.fst same).trans own)).1 _ _ ?_
+  have eq := congrArg Prod.snd same
+  unfold fixedOf at eq
+  unfold grid at fixed ⊢
+  cases kind : g.kind <;> cases kind₀ : g₀.kind <;> simp_all
+
+end OccursAt
+
 end DispatchProof.OnSpec
