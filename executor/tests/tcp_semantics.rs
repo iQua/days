@@ -5563,7 +5563,7 @@ fn unmarked_tcp_completion_requires_a_remote_arrival() {
     orphan
         .initial_events
         .retain(|event| event.kind != EventKind::RemoteArrival || event.payload != FIRST);
-    admission::reject(&orphan, "TCP data completion has no RemoteArrival");
+    admission::reject(&orphan, "completion has no RemoteArrival");
 }
 
 #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
@@ -5582,7 +5582,7 @@ fn marked_tcp_completion_requires_a_remote_arrival() {
     orphan
         .initial_events
         .retain(|event| event.kind != EventKind::RemoteArrival || event.payload != FIRST);
-    admission::reject(&orphan, "TCP data completion has no RemoteArrival");
+    admission::reject(&orphan, "completion has no RemoteArrival");
 }
 
 #[test]

@@ -213,14 +213,13 @@ def Siblings {T : Type} (im : Image) (via : Wiring.Choices) (siblings : core.ops
       validate.placement.one_transmission im.links.deref path terminal a b = ok true
 
 /-- **The positions of an accepted image.** -/
-theorem Stands.positions {T0 T1 : Type} {segment : core.ops.function.Fn T0 event.PayloadId Bool}
-    {siblings : core.ops.function.Fn T1 (Raw × Raw) Bool} {s0 : T0} {s1 : T1} (stands : Stands im via)
+theorem Stands.positions {T1 : Type} {siblings : core.ops.function.Fn T1 (Raw × Raw) Bool} {s1 : T1} (stands : Stands im via)
     (follows : Follows im via course) (distinct : ∀ p, (course p).Nodup)
     (outside : ∀ e ∈ im.initial_events.val,
       Owners.Outside (Owners.allHeld im.nodes.val im.host_states.val im.switch_states.val) e)
     (services : validate.placement.service_events im.nodes.deref im.host_states.deref im.switch_states.deref
       im.initial_events.deref = ok (.Ok ()))
-    (places : validate.placement.positions segment siblings im.initial_events.deref s0 s1 = ok (.Ok ()))
+    (places : validate.placement.positions siblings im.initial_events.deref s1 = ok (.Ok ()))
     (dense : ∀ (i : Nat) (d : image.NodeDescriptor), im.nodes.val[i]? = some d → d.id.val = i)
     (declared : ∀ e ∈ im.initial_events.val, e.target.val < im.nodes.val.length) (one : OneQueue im)
     (pairs : Siblings im via siblings s1)

@@ -135,9 +135,8 @@ structure Accepted (HPCC SPRAY SWIFT : Bool) (im : Image) (last : Notes) : Prop 
     im.initial_events.deref = ok (.Ok ())
   owners : validate.ownership.unique_payloads im.nodes.deref im.host_states.deref im.switch_states.deref
     im.initial_events.deref = ok (.Ok ())
-  positions : ∃ (T0 T1 : Type) (segment : core.ops.function.Fn T0 event.PayloadId Bool)
-    (siblings : core.ops.function.Fn T1 (Raw × Raw) Bool) (s0 : T0) (s1 : T1),
-    validate.placement.positions segment siblings im.initial_events.deref s0 s1 = ok (.Ok ()) ∧ Siblings im (imagePath im) siblings s1
+  positions : ∃ (T1 : Type) (siblings : core.ops.function.Fn T1 (Raw × Raw) Bool) (s1 : T1),
+    validate.placement.positions siblings im.initial_events.deref s1 = ok (.Ok ()) ∧ Siblings im (imagePath im) siblings s1
   driven : ∃ h, scalar.handlers im = ok h ∧ flagsOf h = (HPCC, SPRAY, SWIFT)
   alone : ∃ used, validate.hpcc.alone im = ok (.Ok used)
   planned : Planned im
@@ -438,9 +437,20 @@ theorem Accepted.sorted (a : Accepted HPCC SPRAY SWIFT im last) :
 
 /-- **No number of a stage's timer is given again** (`PacketsApart`). -/
 theorem Accepted.apart (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.PacketsApart im := by
-  obtain ⟨_, _, _, _, _, _, run, _⟩ := a.positions
+  obtain ⟨_, _, _, run, _⟩ := a.positions
   exact apart_of a.numbered a.timed (a.arrivals.lanes (packet_ids_nodup a.packetIds)) (by simpa [slice_val] using flow_ids_unique a.flowIds) a.dense
     (by simpa only [slice_val] using (Placed.positions run).timer)
+
+/-- **A packet in transmission has its arrival among the events.** -/
+theorem Accepted.arriving (a : Accepted HPCC SPRAY SWIFT im last) :
+    ∀ e ∈ im.initial_events.val, e.kind = .TxComplete →
+      ∃ f ∈ im.initial_events.val, f.kind = .RemoteArrival ∧ f.payload = e.payload := by
+  obtain ⟨_, _, _, run, _⟩ := a.positions
+  have arrives := (Placed.positions run).arrives
+  simp only [slice_val] at arrives
+  intro e mem kind
+  obtain ⟨f, listed, comes, id⟩ := arrives e mem kind
+  exact ⟨f, listed, comes, UScalar.eq_of_val_eq id⟩
 
 /-- **The packets of a TCP flow are its segments** (`Sequenced`). -/
 theorem Accepted.sequenced (a : Accepted HPCC SPRAY SWIFT im last) : Sequenced im := a.typed.sequenced a.streamed a.fit

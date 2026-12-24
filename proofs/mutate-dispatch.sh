@@ -34,6 +34,10 @@ mutate waiting-owner executor/src/validate/ownership.rs Owners.check_events_loop
 mutate two-completions executor/src/validate/placement.rs Placed.port \
   '        Some(payload) if service.completions == 1 && service.payload == payload => Ok(()),' \
   '        Some(payload) if service.completions >= 1 && service.payload == payload => Ok(()),' ''
+# A packet in transmission has its arrival among the events.
+mutate lone-completion executor/src/validate/placement.rs Placed.compatible \
+  '        (Some(_), None) => Err(PositionRefusal::Lone(payload)),' \
+  '        (Some(_), None) if payload.0 == 0 => Err(PositionRefusal::Lone(payload)),' ''
 # The arrival of a transmission is the event right after its completion.
 mutate sibling-order executor/src/validate/placement.rs Transmission.one_transmission \
   '        && adds(completion.key.origin_seq, 1, arrival.key.origin_seq)' \

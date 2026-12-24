@@ -230,8 +230,8 @@ theorem Passed.along (moded : l.SPRAY = l.im.spray.isSome) (spraying : Sprayable
     rintro d own ⟨_, w⟩ held q mem rfl
     exact keeps (placed_import mem (held_placed held)) (spraying.lively.paths q mem (.inl ⟨d, own, w, held⟩))
   refine { p with places := ?_, stands := { p.stands with held := ?_, brought := ?_ } }
-  · obtain ⟨T0, T1, segment, siblings, s0, s1, places, pairs⟩ := p.places
-    refine ⟨T0, T1, segment, siblings, s0, s1, places, fun a ma kind b both => ?_⟩
+  · obtain ⟨T1, siblings, s1, places, pairs⟩ := p.places
+    refine ⟨T1, siblings, s1, places, fun a ma kind b both => ?_⟩
     obtain ⟨q, mem, id, way⟩ := pairs a ma kind b both
     obtain ⟨d, own, target⟩ : ∃ d ∈ l.im.nodes.val, d.id.val = a.target.val :=
       ⟨_, List.getElem_mem (p.targets a ma), p.nodes _ _ (List.getElem?_eq_getElem (p.targets a ma))⟩
