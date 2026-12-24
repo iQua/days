@@ -145,6 +145,17 @@ const CONTROL_CONTINUATION: usize = 17;
 const CONTROL_RELAUNCHES: usize = 18;
 const CONTROL_WORDS: usize = 20;
 
+/// The compute capabilities `build.rs` compiles every module for. A fat binary holds machine code
+/// only, so a device of another capability cannot run it.
+const KERNEL_TARGETS: [(i32, i32); 4] = [(8, 6), (8, 9), (9, 0), (12, 1)];
+
+/// [`KERNEL_TARGETS`] as `nvcc` names them, for messages.
+fn kernel_target_names() -> String {
+    KERNEL_TARGETS
+        .map(|(major, minor)| format!("sm_{major}{minor}"))
+        .join(", ")
+}
+
 /// One lazily initialized context and stream per device ordinal. Each run owns its module.
 ///
 /// The map lock only fetches or inserts a device's slot; initialization runs outside it, once per
@@ -6981,7 +6992,7 @@ struct HeldRoundModule<'device> {
 }
 
 impl RoundModule {
-    /// The embedded fatbin of `build`'s module, for sm_121, sm_89 and sm_86.
+    /// The embedded fatbin of `build`'s module, for every one of [`KERNEL_TARGETS`].
     fn fatbin(
         build: RoundKernel,
         credit: bool,
@@ -7074,7 +7085,7 @@ impl RoundModule {
             .load_module(Ptx::from_binary(fatbin.to_vec()))
             .map_err(|error| {
                 driver_error(
-                    format!("embedded sm_121/sm_89/sm_86 {build:?} round-module fatbin load"),
+                    format!("embedded {build:?} round-module fatbin load"),
                     error,
                 )
             })?;
@@ -7243,10 +7254,10 @@ impl DirectCuda {
             != 0;
         let provisioning =
             select_cuda_provisioning(integrated, managed_memory, concurrent_managed_access);
-        if !matches!((major, minor), (12, 1) | (8, 9) | (8, 6)) {
+        if !KERNEL_TARGETS.contains(&(major, minor)) {
             return Err(CudaError::Unavailable(format!(
-                "embedded kernels target sm_121, sm_89 and sm_86, but device {device_index} \
-                 reports sm_{major}{minor}"
+                "embedded kernels target {}, but device {device_index} reports sm_{major}{minor}",
+                kernel_target_names()
             )));
         }
 
@@ -7774,6 +7785,22 @@ mod tests {
         plan_memory_limit, run_host_bytes, select_cuda_provisioning,
     };
     use crate::CapacityRetryRecord;
+
+    /// The runtime admits exactly the devices the build compiles for, the H100 (9.0) included.
+    #[test]
+    fn the_runtime_admits_exactly_the_compiled_targets() {
+        assert!(super::KERNEL_TARGETS.contains(&(9, 0)), "the H100");
+        assert_eq!(super::kernel_target_names(), "sm_86, sm_89, sm_90, sm_121");
+        let build = include_str!("../build.rs");
+        let compiled = build
+            .match_indices("--generate-code=arch=")
+            .map(|(at, _)| build[at..].split('"').next().unwrap())
+            .collect::<std::collections::BTreeSet<_>>();
+        let admitted = super::KERNEL_TARGETS.map(|(major, minor)| {
+            format!("--generate-code=arch=compute_{major}{minor},code=sm_{major}{minor}")
+        });
+        assert_eq!(compiled, admitted.iter().map(String::as_str).collect());
+    }
 
     #[test]
     fn cuda_round_grid_covers_the_worklist() {
