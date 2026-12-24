@@ -67,8 +67,12 @@ pub(super) fn describe(cli: &Cli, image: &SimulationImage, lookahead: Option<u64
             effective_round_threads(cli, DEFAULT_METAL_ROUND_THREADS)
         ),
         Engine::Cuda => eprintln!(
-            "CUDA · device {} · 1 partition · {} threads per block",
-            cli.cuda_device(),
+            "CUDA · device {} · {} · {} threads per block",
+            cli.cuda_device_list(),
+            match cli.cuda_devices().len() {
+                1 => "1 partition".to_owned(),
+                cards => format!("{cards} partitions"),
+            },
             effective_round_threads(
                 cli,
                 days_executor::device_sizing::DEFAULT_CUDA_ROUND_THREADS_PER_BLOCK

@@ -120,8 +120,9 @@ pub use cpu::{
 pub use cuda::assert_cuda_planner_bit_equal_for_testing;
 #[cfg(feature = "cuda")]
 pub use cuda::{
-    CudaArena, CudaConfig, CudaError, CudaExecutor, CudaInitializationTimings, CudaMemoryLayout,
-    CudaRun, cuda_device_count, run_cuda, run_cuda_with_observations,
+    CudaArena, CudaConfig, CudaDevicePlan, CudaError, CudaExecutor, CudaInitializationTimings,
+    CudaMemoryLayout, CudaRun, cuda_device_count, cuda_device_plans, run_cuda,
+    run_cuda_with_observations,
 };
 #[cfg(all(feature = "cuda", feature = "planner-test-hooks"))]
 #[doc(hidden)]

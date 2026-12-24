@@ -570,6 +570,7 @@ struct DevicePartition {
     /// Frames received for the next import, ascending by source.
     inbound: Vec<Frame>,
     visits: hooks::ExchangeVisits,
+    planned_bytes: usize,
     seeded_events: u64,
     rounds: u64,
     transitions: u64,
@@ -617,6 +618,7 @@ pub(crate) fn run_device_partitions(
     turn: DeviceTurn,
 ) -> Result<DeviceEnd, Vec<(usize, RunnerError)>> {
     let first = task.partitions[0];
+    let device = task.config.device_index;
     let fail_all = |links: &[PeerLinks], exchange: u64, error: PartitionError, rank: u64| {
         for link in links {
             link.broadcast_failure(exchange);
@@ -653,7 +655,7 @@ pub(crate) fn run_device_partitions(
     }
     let mut retry = task.retry.clone();
     let next_device = turn.wait();
-    let direct = match direct_cuda(task.config.device_index) {
+    let direct = match direct_cuda(device) {
         Ok(direct) => direct,
         Err(error) => return Err(fail_all(links, 0, error.into(), u64::MAX)),
     };
@@ -671,6 +673,17 @@ pub(crate) fn run_device_partitions(
             Ok((set_up, planned_bytes)) => {
                 admitted = admitted.saturating_add(planned_bytes);
                 partitions.push(set_up);
+            }
+            Err(CudaError::DeviceMemoryExceeded {
+                planned_bytes,
+                limit_bytes,
+            }) => {
+                let error = PartitionError::DeviceMemory {
+                    device,
+                    planned_bytes,
+                    limit_bytes,
+                };
+                return Err(fail_all(links, 0, error, u64::MAX));
             }
             Err(error) => return Err(fail_all(links, 0, error.into(), u64::MAX)),
         }
@@ -792,6 +805,90 @@ pub(super) fn prepare_exchange(
     Ok((plane, layout, planned_bytes))
 }
 
+/// What a CUDA run asks of one card, and what the card has.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CudaDevicePlan {
+    pub device: usize,
+    /// The LPs the card runs.
+    pub lps: usize,
+    pub planned_bytes: usize,
+    /// The bytes a plan may take now: a discrete card's free memory, or a managed device's total
+    /// less the system reserve and the image.
+    pub available_bytes: usize,
+}
+
+impl CudaDevicePlan {
+    pub fn fits(&self) -> bool {
+        self.planned_bytes <= self.available_bytes
+    }
+}
+
+/// Sizes the first attempt of a run of `map` on `devices` (one partition per device, in order),
+/// one card after another. The planner refuses a plan above its cap with the plan's exact bytes
+/// before it builds any arena, so a cap of one byte sizes a plan without building it.
+pub fn cuda_device_plans(
+    image: &SimulationImage,
+    exclusive_horizon_ns: Option<u64>,
+    config: CudaConfig,
+    observation_mode: ObservationMode,
+    map: &PartitionMap,
+    devices: &[usize],
+) -> Result<Vec<CudaDevicePlan>, CudaError> {
+    if devices.len() != map.partitions() {
+        return Err(CudaError::Validation(
+            "a plan needs one device per partition".into(),
+        ));
+    }
+    validate_partition_config(config)?;
+    let sizing = CudaConfig {
+        max_device_bytes: Some(1),
+        ..config
+    };
+    devices
+        .iter()
+        .enumerate()
+        .map(|(partition, &device)| {
+            let (mut channel_floors, mut tcp_floors) = Default::default();
+            let sized = if devices.len() == 1 {
+                CudaPlan::new_with_entity_capacity_floors(
+                    image,
+                    exclusive_horizon_ns,
+                    sizing,
+                    observation_mode,
+                    &mut channel_floors,
+                    &mut tcp_floors,
+                    None,
+                )
+            } else {
+                CudaPlan::new_partitioned(
+                    image,
+                    exclusive_horizon_ns,
+                    sizing,
+                    observation_mode,
+                    &mut channel_floors,
+                    &mut tcp_floors,
+                    PlanOwnership::new(map, partition),
+                )
+            };
+            let planned_bytes = match sized {
+                Err(CudaError::DeviceMemoryExceeded { planned_bytes, .. }) => planned_bytes,
+                Err(error) => return Err(error),
+                Ok(plan) => plan.device_bytes(),
+            };
+            Ok(CudaDevicePlan {
+                device,
+                lps: map.owned_count(partition),
+                planned_bytes,
+                available_bytes: direct_cuda(device)?.partition_memory_limit(
+                    config.max_device_bytes,
+                    run_host_bytes(image, 0, true),
+                    0,
+                )?,
+            })
+        })
+        .collect()
+}
+
 /// Plans, uploads and captures partition `partition`, admitted against the device's memory less
 /// `admitted`; returns it with its device bytes.
 fn set_up(
@@ -803,10 +900,19 @@ fn set_up(
     admitted: usize,
 ) -> Result<(DevicePartition, usize), CudaError> {
     let image = task.image;
+    // Refuse a plan that cannot fit before building its arenas on the host.
+    let planning = CudaConfig {
+        max_device_bytes: Some(direct.partition_memory_limit(
+            retry.config.max_device_bytes,
+            run_host_bytes(image, 0, true),
+            admitted,
+        )?),
+        ..retry.config
+    };
     let mut plan = CudaPlan::new_partitioned(
         image,
         task.exclusive_horizon_ns,
-        retry.config,
+        planning,
         task.observation_mode,
         &mut retry.channel_floors,
         &mut retry.tcp_floors,
@@ -851,6 +957,7 @@ fn set_up(
             control,
             inbound: Vec::new(),
             visits: Default::default(),
+            planned_bytes,
             seeded_events,
             rounds: 0,
             transitions: 0,
@@ -1552,6 +1659,7 @@ fn read_back_slice(
         partition: me,
         buffers,
         graph,
+        planned_bytes,
         seeded_events,
         rounds,
         events,
@@ -1602,6 +1710,7 @@ fn read_back_slice(
     };
     Ok(PartitionOutcome {
         slice,
+        planned_bytes: planned_bytes as u64,
         seeded_events,
         rounds,
         events,

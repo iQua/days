@@ -88,6 +88,15 @@ error: --cuda-device is a CUDA-engine option and does not apply to --engine meta
 ```
 
 ## Terminal display
+- `--cuda-devices <N,N,...>`: run on several devices, one part of the network on each, in the order given. The result is byte-identical to a run on one device or on another engine; [Partitioned execution](/docs/architecture/partitioning) explains the division. A list with one device is the same as `--cuda-device`. A device may not appear twice, and `--capacity-warm-start`, `--dump-capacity-warm-start` and `--observe` need a run on one device.
+- `--plan-only`: compile the scenario, print the memory that the first attempt needs on each device as `days_plan` records, and stop. The exit status is 1 if a plan does not fit.
+
+A run whose plan does not fit on one of several devices stops before its first round and names that device:
+
+```text
+error: CUDA run failed: CUDA device 2 cannot hold its part of the run: the plan needs 20502511616 bytes and 16903045120 bytes are free
+```
+
 
 Standard error shows the input path, lowered network and transports, certified lookahead, engine configuration and simulated endpoint. A terminal also shows a progress bar. Its percentage and ETA use simulated time up to the earlier of the scenario stop and the requested horizon. The rates show simulated seconds per wall second and events per wall second. Very short runs may jump straight to 100%.
 
@@ -114,6 +123,8 @@ Each engine prints its records in this order:
 | `cpu` | per repetition: `days_cpu`, then `days_result` |
 | `metal`, `cuda` | `days_protocol`, then `days_capacity_warm_start` (only with `--dump-capacity-warm-start`), `days_device`, `days_result` |
 
+| `cuda` with several devices | `days_protocol`, one `days_card` per device, `days_cards`, `days_result` |
+| `cuda` with `--plan-only` | `days_protocol`, one `days_plan` per device |
 A scenario with a `[workload.aicb]` table prints one `record=days_workload` line first, as soon as it is compiled and before the engine's records; its fields are listed on the [Workloads](/docs/configuration/workloads#the-run-manifest) page.
 
 Fields ending in `_ns` that measure elapsed time (`wall_ns`, `run_ns`, `lowering_ns`, `device_ns`, and the CPU timing fields) are wall-clock measurements and vary between runs, and so do the CPU ratios computed from them: `mean_lp_time_efficiency`, `mean_worker_efficiency`, `mean_worker_utilization`, `lp_busy_ns_per_timed_active_lp`, `machinery_ns_per_timed_physical_probe` and `wall_ns_per_physical_probe`. To compare the simulated state of two runs, use the `days_result` byte length and fingerprint.
@@ -149,7 +160,7 @@ Final fields: `sourced_packets`, `received_packets`, `dropped_packets`, `wall_ns
 
 ### `days_protocol`
 
-The device run configuration, printed before the run: `fixture`, `engine` (`metal` or `cuda`), `exclusive_horizon_ns`, `observation_mode` (`Summary` or `Full`), `capacity_caps` (the effective caps), `max_capacity_retries`, `capacity_warm_start` and `dump_capacity_warm_start` (paths or `none`), `channel_events_per_stream_override`, `round_threads_per_block`, and `cuda_device` (the device ordinal on CUDA, `none` on Metal).
+The device run configuration, printed before the run: `fixture`, `engine` (`metal` or `cuda`), `exclusive_horizon_ns`, `observation_mode` (`Summary` or `Full`), `capacity_caps` (the effective caps), `max_capacity_retries`, `capacity_warm_start` and `dump_capacity_warm_start` (paths or `none`), `channel_events_per_stream_override`, `round_threads_per_block`, and `cuda_device` (the device ordinals on CUDA, `none` on Metal).
 
 ### `days_capacity_warm_start`
 
@@ -168,6 +179,27 @@ Printed after writing a snapshot: `path`, and the number of per-entity records i
 | `same_time_continuations` | local `TxComplete` to same-time `TxReady` continuations taken through the device bypass; an optimization diagnostic, zero where the bypass is compiled out (Metal) |
 
 ## Example
+
+### `days_plan`
+
+One line per device with `--plan-only`: `device`, `lps` (logical processes the device owns), `planned_bytes`, `free_bytes` and `fits`.
+
+### `days_card`
+
+One line per device after a run on several devices.
+
+| Field | Meaning |
+| --- | --- |
+| `device`, `lps`, `planned_bytes` | the device ordinal, the logical processes it owns, and the bytes of its plan |
+| `device_ns` | time in which the device ran the kernels of the rounds |
+| `loop_ns` | wall time of the rounds |
+| `wait_ns` | time in which the device's thread waited for the frames of the other devices |
+| `copy_ns` | time to copy frames between device and host |
+| `exchange_ns` | time of the exchange on the host |
+
+### `days_cards`
+
+The whole run on several devices: `engine`, `cards`, `wall_ns` (the complete call, with planning and reading back), `rounds`, `transitions`, `cross_records` (events sent between devices), `continuation_relaunches`, `retry_count` and `retry_trace`.
 
 ```bash
 cargo run --release --features metal --bin days -- --engine metal \

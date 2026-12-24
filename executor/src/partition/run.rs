@@ -34,6 +34,13 @@ pub enum PartitionError {
     /// A device partition's error, or a capacity fault beyond its retry budget.
     #[cfg(feature = "cuda")]
     Cuda(crate::cuda::CudaError),
+    /// A partition's plan needs more memory than its CUDA device has.
+    #[cfg(feature = "cuda")]
+    DeviceMemory {
+        device: usize,
+        planned_bytes: usize,
+        limit_bytes: usize,
+    },
 }
 
 impl From<ExecutionError> for PartitionError {
@@ -55,6 +62,16 @@ impl fmt::Display for PartitionError {
             Self::Execution(error) => write!(formatter, "{error}"),
             #[cfg(feature = "cuda")]
             Self::Cuda(error) => write!(formatter, "{error}"),
+            #[cfg(feature = "cuda")]
+            Self::DeviceMemory {
+                device,
+                planned_bytes,
+                limit_bytes,
+            } => write!(
+                formatter,
+                "CUDA device {device} cannot hold its part of the run: the plan needs \
+                 {planned_bytes} bytes and {limit_bytes} bytes are free"
+            ),
         }
     }
 }
@@ -75,6 +92,8 @@ pub(crate) struct PartitionRoundRecord {
 /// What one partition's runner returns from a completed attempt.
 pub(crate) struct PartitionOutcome {
     pub(crate) slice: RunResultSlice,
+    /// The bytes of a device partition's plan; 0 for a CPU partition.
+    pub(crate) planned_bytes: u64,
     pub(crate) seeded_events: u64,
     pub(crate) rounds: u64,
     pub(crate) events: u128,
@@ -193,6 +212,9 @@ pub struct PartitionedTotals {
     pub cross_records: u128,
     /// Number of times the run restarted after a capacity fault.
     pub capacity_restarts: u64,
+    /// The device bytes of each partition's plan in the successful attempt, ascending by partition
+    /// (0 on CPU). Empty when one backend runs the whole image directly.
+    pub planned_bytes: Vec<u64>,
     /// The image events each partition seeded into its LPs; they sum to the image's events.
     pub seeded_events: Vec<u64>,
     /// Device rounds launched again because a launch left an LP unfinished (its transitions per
@@ -347,6 +369,7 @@ pub fn run_partitioned(
                         events: run.totals.events,
                         cross_records: 0,
                         capacity_restarts: 0,
+                        planned_bytes: Vec::new(),
                         seeded_events: vec![image.initial_events.len() as u64],
                         relaunches: 0,
                         partition_clocks: Vec::new(),
@@ -388,6 +411,7 @@ pub fn run_partitioned(
                         events: u128::from(run.transitions),
                         cross_records: 0,
                         capacity_restarts: run.capacity_retry_trace.len() as u64,
+                        planned_bytes: Vec::new(),
                         seeded_events: vec![image.initial_events.len() as u64],
                         relaunches: run.continuation_relaunches,
                         partition_clocks: Vec::new(),
@@ -974,6 +998,7 @@ fn finish(
         }
     }
     let totals = PartitionedTotals {
+        planned_bytes: outcomes.iter().map(|o| o.planned_bytes).collect(),
         rounds,
         events: outcomes.iter().map(|outcome| outcome.events).sum(),
         cross_records: outcomes.iter().map(|outcome| outcome.cross_records).sum(),

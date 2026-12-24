@@ -65,6 +65,7 @@ pub(crate) mod partitioned;
 pub use partitioned::hooks::{
     imported_channels_on_device_for_testing, pack_frame_on_device_for_testing,
 };
+pub use partitioned::{CudaDevicePlan, cuda_device_plans};
 
 const LANES: usize = 1_024;
 // On a successful attempt LP error-arena storage is unused and carries this cumulative metric.

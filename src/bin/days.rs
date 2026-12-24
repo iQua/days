@@ -130,6 +130,19 @@ struct Cli {
     /// CUDA: device ordinal to run on. Default 0.
     #[arg(long, help_heading = "CUDA engine")]
     cuda_device: Option<usize>,
+    /// CUDA: comma-separated device ordinals of one run, for example `0,1,2,3`. Several cards
+    /// share the network by leaf switches; the result does not depend on their number.
+    #[arg(
+        long,
+        value_delimiter = ',',
+        value_name = "LIST",
+        help_heading = "CUDA engine"
+    )]
+    cuda_devices: Option<Vec<usize>>,
+    /// CUDA: print the memory plan of each card and the memory it has free, then stop. Exits 1
+    /// if a plan does not fit.
+    #[arg(long, help_heading = "CUDA engine")]
+    plan_only: bool,
 
     /// Test hook: run this `days_round` build instead of the one the image selects. The plain
     /// build fails closed on an image with DCQCN or PFC state; the mechanisms build runs every
@@ -211,12 +224,61 @@ impl Cli {
         ]
     }
 
-    fn cuda_options(&self) -> [(&'static str, bool); 1] {
-        [("--cuda-device", self.cuda_device.is_some())]
+    fn cuda_options(&self) -> [(&'static str, bool); 3] {
+        [
+            ("--cuda-device", self.cuda_device.is_some()),
+            ("--cuda-devices", self.cuda_devices.is_some()),
+            ("--plan-only", self.plan_only),
+        ]
     }
 
-    fn cuda_device(&self) -> usize {
-        self.cuda_device.unwrap_or(0)
+    /// The CUDA devices of the run, in the order of its partitions.
+    fn cuda_devices(&self) -> Vec<usize> {
+        self.cuda_devices
+            .clone()
+            .unwrap_or_else(|| vec![self.cuda_device.unwrap_or(0)])
+    }
+
+    /// The device list as the protocol record prints it.
+    fn cuda_device_list(&self) -> String {
+        let devices = self.cuda_devices();
+        let names: Vec<_> = devices.iter().map(usize::to_string).collect();
+        names.join(",")
+    }
+
+    /// Refuses a wrong device list, and the options a run on several cards does not have.
+    fn check_cuda_devices(&self) -> Result<(), String> {
+        if self.cuda_device.is_some() && self.cuda_devices.is_some() {
+            return Err("--cuda-devices and --cuda-device exclude each other".to_owned());
+        }
+        let devices = self.cuda_devices();
+        if let Some(twice) =
+            (1..devices.len()).find(|&index| devices[..index].contains(&devices[index]))
+        {
+            return Err(format!(
+                "--cuda-devices names device {} twice",
+                devices[twice]
+            ));
+        }
+        if self.plan_only && self.output.is_some() {
+            return Err("--plan-only writes no results: remove --output".to_owned());
+        }
+        if devices.len() > 1 {
+            let one_card = [
+                ("--capacity-warm-start", self.capacity_warm_start.is_some()),
+                (
+                    "--dump-capacity-warm-start",
+                    self.dump_capacity_warm_start.is_some(),
+                ),
+                ("--observe", self.observe.is_some()),
+                #[cfg(any(feature = "metal-test-hooks", feature = "cuda-test-hooks"))]
+                ("--round-kernel", self.round_kernel.is_some()),
+            ];
+            if let Some((flag, _)) = one_card.iter().find(|(_, given)| *given) {
+                return Err(format!("{flag} needs a run on one card"));
+            }
+        }
+        Ok(())
     }
 
     /// Refuses options that do not apply to the selected engine, rather than ignoring them.
@@ -254,7 +316,10 @@ impl Cli {
                 refuse(&self.cpu_options(), "CPU-engine")?;
                 refuse(&self.cuda_options(), "CUDA-engine")
             }
-            Engine::Cuda => refuse(&self.cpu_options(), "CPU-engine"),
+            Engine::Cuda => {
+                refuse(&self.cpu_options(), "CPU-engine")?;
+                self.check_cuda_devices()
+            }
         }
     }
 
@@ -602,10 +667,7 @@ const EXIT_ARGUMENT_ERROR: u8 = 2;
 fn main() -> ExitCode {
     let cli = Cli::parse();
     // Refuse a wrong invocation, including an unbuilt device engine, before doing any work.
-    if let Err(error) = cli
-        .check_options()
-        .and_then(|()| engine_available(cli.engine))
-    {
+    if let Err(error) = cli.check_options().and_then(|()| engine_available(&cli)) {
         eprintln!("error: {error}");
         return ExitCode::from(EXIT_ARGUMENT_ERROR);
     }
@@ -618,10 +680,10 @@ fn main() -> ExitCode {
     }
 }
 
-fn engine_available(engine: Engine) -> Result<(), String> {
-    match engine {
+fn engine_available(cli: &Cli) -> Result<(), String> {
+    match cli.engine {
         Engine::Metal => metal_available(),
-        Engine::Cuda => cuda_available(),
+        Engine::Cuda => cuda_available().and_then(|()| cuda_devices_exist(cli)),
         Engine::Scalar | Engine::Cpu => Ok(()),
     }
 }
@@ -912,12 +974,12 @@ fn mean(sum: f64, count: u64) -> f64 {
     if count == 0 { 1.0 } else { sum / count as f64 }
 }
 
-/// The `record=days_protocol` line for a device engine. `cuda_device` names the CUDA ordinal the
-/// run uses, and `none` on Metal.
+/// The `record=days_protocol` line for a device engine. `cuda_device` names the CUDA ordinals
+/// the run uses, and `none` on Metal.
 fn protocol_record(cli: &Cli) -> String {
     let (cuda_device, default_threads) = match cli.engine {
         Engine::Cuda => (
-            cli.cuda_device().to_string(),
+            cli.cuda_device_list(),
             days_executor::device_sizing::DEFAULT_CUDA_ROUND_THREADS_PER_BLOCK,
         ),
         Engine::Scalar | Engine::Cpu | Engine::Metal => {
@@ -985,6 +1047,28 @@ fn metal_available() -> Result<(), String> {
 
 #[cfg(feature = "cuda")]
 fn cuda_available() -> Result<(), String> {
+    Ok(())
+}
+
+/// Checks a `--cuda-devices` list before the scenario is compiled. `--cuda-device` keeps its own
+/// error from the device's context.
+#[cfg(feature = "cuda")]
+fn cuda_devices_exist(cli: &Cli) -> Result<(), String> {
+    let Some(devices) = &cli.cuda_devices else {
+        return Ok(());
+    };
+    let count = days_executor::cuda_device_count().map_err(|error| error.to_string())?;
+    match devices.iter().find(|&&device| device >= count) {
+        Some(device) => Err(format!(
+            "--cuda-devices names device {device}, but the driver reports {count} devices \
+             (numbered from 0)"
+        )),
+        None => Ok(()),
+    }
+}
+
+#[cfg(not(feature = "cuda"))]
+fn cuda_devices_exist(_cli: &Cli) -> Result<(), String> {
     Ok(())
 }
 
@@ -1096,7 +1180,11 @@ fn run_cuda(
 ) -> Result<(), String> {
     use days_executor::{CudaConfig, CudaExecutor};
 
-    let executor = CudaExecutor::on_device(cli.cuda_device())
+    let devices = cli.cuda_devices();
+    if cli.plan_only || devices.len() > 1 {
+        return run_cuda_cards(output, cli, image, lowering_ns, &devices);
+    }
+    let executor = CudaExecutor::on_device(devices[0])
         .map_err(|error| format!("CUDA executor failed: {error:?}"))?;
     let warm_start = cli
         .capacity_warm_start
@@ -1104,7 +1192,7 @@ fn run_cuda(
         .map(warm_start::load)
         .transpose()?;
     let mut config = CudaConfig {
-        device_index: cli.cuda_device(),
+        device_index: devices[0],
         capacity_caps: effective_caps(cli),
         max_capacity_retries: cli.max_capacity_retries(),
         ..CudaConfig::default()
@@ -1166,6 +1254,126 @@ fn run_cuda(
         lowering_ns,
         run_ns,
     )
+}
+
+/// `--plan-only`, and a run whose network several cards share by leaf switches: partition `i`
+/// runs on `devices[i]`.
+#[cfg(feature = "cuda")]
+fn run_cuda_cards(
+    output: &mut Output,
+    cli: &Cli,
+    image: ValidatedImage,
+    lowering_ns: u128,
+    devices: &[usize],
+) -> Result<(), String> {
+    use days_executor::CudaConfig;
+    use days_executor::partition::{
+        PartitionError, PartitionKind, PartitionMap, PartitionPolicy, PartitionedConfig,
+        run_partitioned,
+    };
+
+    let cards = devices.len();
+    let mut config = CudaConfig {
+        capacity_caps: effective_caps(cli),
+        max_capacity_retries: cli.max_capacity_retries(),
+        ..CudaConfig::default()
+    };
+    config.round_threads_per_block = effective_round_threads(cli, config.round_threads_per_block);
+    let policy = PartitionPolicy::RailAligned;
+    if cli.plan_only {
+        let map = PartitionMap::compute(&image, cards, policy, None)
+            .map_err(|error| format!("cannot divide the network: {error}"))?;
+        let plans = days_executor::cuda_device_plans(
+            &image,
+            cli.exclusive_horizon_ns,
+            config,
+            cli.observation_mode(),
+            &map,
+            devices,
+        )
+        .map_err(|error| format!("planning failed: {error}"))?;
+        for plan in &plans {
+            output.record(format_args!(
+                "record=days_plan device={} lps={} planned_bytes={} free_bytes={} fits={}",
+                plan.device,
+                plan.lps,
+                plan.planned_bytes,
+                plan.available_bytes,
+                plan.fits()
+            ));
+        }
+        return match plans.iter().find(|plan| !plan.fits()) {
+            None => Ok(()),
+            Some(plan) => Err(PartitionError::DeviceMemory {
+                device: plan.device,
+                planned_bytes: plan.planned_bytes,
+                limit_bytes: plan.available_bytes,
+            }
+            .to_string()),
+        };
+    }
+    let config = PartitionedConfig {
+        kinds: devices
+            .iter()
+            .map(|&device_index| PartitionKind::Cuda {
+                config: CudaConfig {
+                    device_index,
+                    ..config
+                },
+            })
+            .collect(),
+        policy,
+        hint: None,
+        round_records: false,
+        timing: true,
+        cross_channel_capacity: None,
+    };
+    // The partitioned runner reports no progress, so the bar would stand still.
+    let stop = cli.stop_ns(&image);
+    if !cli.quiet {
+        eprintln!("Running to {:?}", std::time::Duration::from_nanos(stop));
+    }
+    let started = Instant::now();
+    let run = run_partitioned(
+        &image,
+        cli.exclusive_horizon_ns,
+        &config,
+        cli.observation_mode(),
+    )
+    .map_err(|error| format!("CUDA run failed: {error}"))?;
+    let run_ns = started.elapsed().as_nanos();
+    let totals = &run.totals;
+    for (partition, device) in devices.iter().enumerate() {
+        let clock = totals.partition_clocks[partition];
+        output.record(format_args!(
+            "record=days_card device={device} lps={} planned_bytes={} device_ns={} loop_ns={} \
+             wait_ns={} copy_ns={} exchange_ns={}",
+            run.map.owned_count(partition),
+            totals.planned_bytes[partition],
+            clock.graph_device_ns.unwrap_or(0),
+            clock.loop_wall_ns,
+            clock.exchange_wait_ns,
+            clock.frame_copy_ns.unwrap_or(0),
+            clock.exchange_host_ns,
+        ));
+    }
+    output.record(format_args!(
+        "record=days_cards engine=cuda cards={cards} wall_ns={run_ns} rounds={} transitions={} \
+         cross_records={} continuation_relaunches={} retry_count={} retry_trace={:?}",
+        totals.rounds,
+        totals.events,
+        totals.cross_records,
+        totals.relaunches,
+        totals.capacity_restarts,
+        run.device_retry_trace,
+    ));
+    let events = totals.events;
+    let result = run
+        .result
+        .into_run_result(&image)
+        .map_err(|error| format!("cannot join the results of the cards: {error}"))?;
+    drop(image);
+    print_result(output, &result, events, stop, lowering_ns, run_ns)
 }
 
 #[cfg(not(feature = "cuda"))]
@@ -1362,11 +1570,74 @@ mod tests {
 
     /// `--cuda-device` selects a CUDA device, defaults to 0, and is refused for every other
     /// engine; the protocol record names it on both device engines (`none` on Metal).
+    /// `--cuda-devices` takes distinct ordinals, on CUDA only, and refuses what a run on several
+    /// cards does not have.
+    #[test]
+    fn the_cuda_devices_option_refuses_wrong_lists() {
+        for list in ["", ",", "0,", "0,x", "-1,2", "0;1"] {
+            let argv = ["days", "f.toml", "--engine", "cuda", "--cuda-devices", list];
+            assert!(Cli::try_parse_from(argv).is_err(), "{list:?}");
+        }
+        let refused = |arguments: &[&str]| {
+            let mut argv = vec!["--engine", "cuda"];
+            argv.extend_from_slice(arguments);
+            parse(&argv).check_options().unwrap_err()
+        };
+        assert_eq!(
+            refused(&["--cuda-devices", "0,1,0"]),
+            "--cuda-devices names device 0 twice"
+        );
+        assert_eq!(
+            refused(&["--plan-only", "--output", "o"]),
+            "--plan-only writes no results: remove --output"
+        );
+        assert_eq!(
+            refused(&["--cuda-devices", "0,1", "--cuda-device", "0"]),
+            "--cuda-devices and --cuda-device exclude each other"
+        );
+        for option in [
+            &["--capacity-warm-start", "w"][..],
+            &["--dump-capacity-warm-start", "w"],
+            &["--observe", "full", "--output", "o"],
+        ] {
+            let mut arguments = vec!["--cuda-devices", "0,1"];
+            arguments.extend_from_slice(option);
+            assert_eq!(
+                refused(&arguments),
+                format!("{} needs a run on one card", option[0])
+            );
+        }
+        for engine in ["scalar", "metal"] {
+            for option in [&["--cuda-devices", "0,1"][..], &["--plan-only"]] {
+                let mut argv = vec!["--engine", engine];
+                argv.extend_from_slice(option);
+                assert_eq!(
+                    parse(&argv).check_options().unwrap_err(),
+                    format!(
+                        "{} is a CUDA-engine option and does not apply to --engine {engine}",
+                        option[0]
+                    )
+                );
+            }
+        }
+        let several = parse(&["--engine", "cuda", "--cuda-devices", "2,0,1"]);
+        assert_eq!(several.check_options(), Ok(()));
+        assert_eq!(several.cuda_devices(), [2, 0, 1]);
+        assert!(protocol_record(&several).ends_with(" cuda_device=2,0,1"));
+        // A list of one card is that card.
+        let one = parse(&["--engine", "cuda", "--cuda-devices", "2"]);
+        assert_eq!(one.cuda_devices(), [2]);
+        assert_eq!(
+            protocol_record(&one),
+            protocol_record(&parse(&["--engine", "cuda", "--cuda-device", "2"]))
+        );
+    }
+
     #[test]
     fn the_cuda_device_option_is_cuda_only_and_is_printed_in_the_protocol_record() {
         let default = parse(&["--engine", "cuda"]);
         assert_eq!(default.check_options(), Ok(()));
-        assert_eq!(default.cuda_device(), 0);
+        assert_eq!(default.cuda_devices(), [0]);
         assert!(
             protocol_record(&default).ends_with(" round_threads_per_block=64 cuda_device=0"),
             "{}",
@@ -1375,7 +1646,7 @@ mod tests {
 
         let second = parse(&["--engine", "cuda", "--cuda-device", "2"]);
         assert_eq!(second.check_options(), Ok(()));
-        assert_eq!(second.cuda_device(), 2);
+        assert_eq!(second.cuda_devices(), [2]);
         assert!(protocol_record(&second).ends_with(" cuda_device=2"));
 
         let metal = parse(&["--engine", "metal"]);
