@@ -109,8 +109,8 @@ abbrev Compute := Expr → MetaM (Expr × Expr)
 private def isValue (e : Expr) : MetaM Bool := return (← isConstructorApp? e).isSome
 
 /-- The value of the program `m`, and the proof of `m = ok value`. It is a loop over the sequence of calls, and each
-    `step` turns the proof for the rest into the proof for the whole. -/
-partial def valueOf (compute : Compute) (m : Expr) : MetaM (Expr × Expr) := do
+    `step` turns the proof for the rest into the proof for the whole. `compute` has an equation for each function in `known`. -/
+partial def valueOf (compute : Compute) (m : Expr) (known : List Name := []) : MetaM (Expr × Expr) := do
   let mut m := m
   let mut steps : Array (Expr → Expr → MetaM Expr) := #[]
   repeat
@@ -128,7 +128,7 @@ partial def valueOf (compute : Compute) (m : Expr) : MetaM (Expr × Expr) := do
     | some ``Bind.bind | some ``Std.bind =>
       let n := args.size
       let (p, k) := (args[n-2]!, args[n-1]!)
-      let (a, h) ← valueOf compute p
+      let (a, h) ← valueOf compute p known
       steps := steps.push fun b h' => return mkAppN (mkConst ``run_bind) #[args[n-4]!, args[n-3]!, p, k, a, b, h, h']
       m := k.beta #[a]
       continue
@@ -158,7 +158,7 @@ partial def valueOf (compute : Compute) (m : Expr) : MetaM (Expr × Expr) := do
           continue
       else
         let env ← getEnv
-        if (env.getModuleIdxFor? f).any fun i => (`Proof.Time.Funs).isSuffixOf env.header.moduleNames[i.toNat]! then
+        if !known.contains f && (env.getModuleIdxFor? f).any fun i => (`Proof.Time.Funs).isSuffixOf env.header.moduleNames[i.toNat]! then
           if let some equation ← getUnfoldEqnFor? f (nonRec := true) then
             let h := mkAppN (mkConst equation m.getAppFn.constLevels!) args
             let some (_, _, m') := (← inferType h).eq? | throwError "no equation"
