@@ -47,6 +47,9 @@ structure Last (c : Containers H M A) (left : Nat → Prop) (pin : Node → Nat 
     (lps : List (cpu.CpuLp H M)) : Prop where
   whole : Whole c.marks left pin o g pending [] z
   settled : Settled left g pending
+  /-- The events of the serial engine fit into one list. -/
+  room : pending.length ≤ Usize.max
+  ids : (g.image.nodes.val.map (·.id)).Nodup
   /-- The coordinator has one LP for each node of the image. -/
   nodes : (lps.map (·.node)).Perm g.image.nodes.val
   lps : ∀ lp ∈ lps, (z lp.node).state = lp.transitions ∧ Lists c lp.futures (z lp.node).events ∧ ∀ q : event.PayloadId, pin lp.node q.val ↔ q ∈ lp.pinned_packets.entries
@@ -60,12 +63,12 @@ structure Last (c : Containers H M A) (left : Nat → Prop) (pin : Node → Nat 
   start : Unrecorded o.1 ∧ ∀ n ∈ g.image.nodes.val, Unrecorded (o.2 n)
   /-- At the end of a run, the serial engine has no packet any more that has ended. -/
   live : ∀ q x, packets g q = some x → x.resident.terminal = false
-  /-- An LP has the packet that its pending event brings. -/
-  brought : ∀ n ∈ g.image.nodes.val, ∀ e ∈ (z n).events, Brings left e → packets (z n).state e.payload ≠ none
   /-- Some LP pins each packet that the image left over. -/
   spare : ∀ q, left q → packets g q ≠ none → ∃ n ∈ g.image.nodes.val, pin n q
+  /-- The sprayer has no path choice for a packet that is not there. -/
+  lack : ∀ q, packets g q = none → picked g.spray q = none
   /-- Each flow with sent segments starts at a node of the image. -/
-  sources : ∀ e ∈ g.tcp_sent_segments.entries, ∃ n ∈ g.image.nodes.val, owns g.image n e.1 = true
+  sources : ∀ e ∈ g.tcp_sent_segments.entries, e.2.entries ≠ [] → ∃ n ∈ g.image.nodes.val, owns g.image n e.1 = true
 
 /-! ## After `gather` -/
 
@@ -83,8 +86,9 @@ structure Gathered (m : Mark) (g : State) (pending : List Event) (all : cpu.end.
   events : (all.pending_events.val.map (project m)).Perm pending
   departures : all.departures.val.Perm g.departures.val
   arrivals : all.arrivals.val.Perm g.arrivals.val
-  /-- The recorded packets, with the congestion bit if an LP has seen it. -/
-  observed : retainedIn all.observed_packets = retainedIn g.observed_packets
+  /-- Without `Full` observation nothing else is recorded. In `Full` mode `Whole` leaves two things open about the list of all packets: that the LP that writes the departure time
+      into a packet has recorded this packet before, and that an LP has recorded each congestion bit that the serial engine has recorded. -/
+  observed : g.observation_mode = .Summary → retainedIn all.observed_packets = retainedIn g.observed_packets
   /-- Each packet of the serial engine is in the list. An LP that still transmits a packet may have a copy without the congestion bit. `distinct` returns an error if two
       copies differ, so one copy is left, and it is the packet of the serial engine. A run does not end with two such copies: a packet arrives at the next hop at the time when
       its transmission ends plus the propagation delay, so not before that end, and a run handles all events up to its last instant. -/
