@@ -11,6 +11,7 @@ imports = [
   "Proof.Round.Leaving",
   "Proof.Round.Sprayed",
   "Proof.Round.Swifts",
+  "Proof.Round.Placing",
 ]
 checks = []
 
@@ -30,6 +31,7 @@ results = [
   "RoundProof.accepted_shipped",
   "RoundProof.Opening.whole_start",
   "RoundProof.Opening.opens",
+  "RoundProof.Opening.seated_events",
   "RoundProof.accepted_multicore",
   "RoundProof.reno_serial",
   "RoundProof.Shipped.alone",

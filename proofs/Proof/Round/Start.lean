@@ -352,21 +352,24 @@ theorem whole_start {m : Mark} (start : Starts im mode x) (X : Loads im x) {y : 
     exact ⟨gone, C.quiet n (same' n mem) _ pinned, b, is, fun z there => by cases is'.symm.trans there; exact eq.symm⟩
   · exact ⟨[], [], .nil _, .nil, fun c no => (nomatch no), fun n mem => .nil _⟩
 
-/-- What the stores of the workers show at the start, in a run without Swift. -/
+/-- What the stores of the workers show at the start. `bare`: in a run without Swift no host has a sender or a receiver of Swift. -/
 theorem formed_start (start : Starts im mode x) (X : Loads im x) {resident : Node → List Packet} {pin : Node → Nat → Prop} {segments : Node → Slice Packet}
     (H : Handed im left resident pin segments) (C : Checked im resident pin x) (mem : n ∈ im.nodes.val) (Z : StartsLocal im n (resident n) mode y) (Y : LoadsLocal im n (segments n) y)
-    (rests : ∀ q ∈ lines x n, serves x n q = 0) (bare : ∀ h ∈ im.host_states.val, Bare h) : Formed false n y := by
-  refine ⟨fun _ => ?_, fun no => (nomatch no), fun kind p b is => ?_⟩
+    (rests : ∀ q ∈ lines x n, serves x n q = 0) {F : Bool} (bare : F = false → ∀ h ∈ im.host_states.val, Bare h) : Formed F n y := by
+  refine ⟨fun off => ?_, fun _ kind none' h here => ?_, fun kind p b is => ?_⟩
   · cases kind : n.kind with
     | Host =>
       have K := hosting X start Y kind (H.segments n mem kind) (C.rooted n mem kind)
       obtain ⟨h, _, _, here, _⟩ := K.seat
-      exact (K.plain h here).mpr (bare h (List.mem_of_getElem? here))
+      exact (K.plain h here).mpr (bare off h (List.mem_of_getElem? here))
     | Switch =>
       have role := Z.role
       rw [kind] at role
       obtain ⟨_, _, noHost, _⟩ := role
       rw [swifted, noHost]
+  · have K := hosting X start Y kind (H.segments n mem kind) (C.rooted n mem kind)
+    rw [(part_start start X H C mem Z Y rests).net, start.image] at here
+    exact (K.plain h here).mp none'
   · have P := part_start start X H C mem Z Y rests
     obtain ⟨given, rfl, _⟩ := (alike start H mem Z).copy p b is
     refine (Decided.part P (by rw [is]; simp)).mpr ?_

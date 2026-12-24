@@ -14,7 +14,7 @@ with neither. It does not cover HPCC.
 
 `accepted_multicore` ([Multicore.lean](Multicore.lean)) begins at the start of a run. `scalar::TransitionState::new` returns the state of the serial engine, and
 `new_local` returns the state of the worker of each LP. If the loader gave each LP the right packets, then the workers together have the state of the serial engine
-(`Opening.opens`, `Opening.whole_start`), and the main theorem applies. This theorem does not cover Swift yet.
+(`Opening.opens`, `Opening.whole_start`), and the main theorem applies. It covers the same runs as the main theorem.
 
 "All workers together have the state" is `Whole` ([Whole.lean](Whole.lean)). It says, for each LP and its worker:
 
@@ -59,7 +59,7 @@ There is no such case for a run with spraying or with Swift.
 2. **The run has no HPCC** (`off`).
 3. **The run goes to the stop time of the image** (`full`). A caller that stops it earlier is not covered.
 4. **The workers start with the state of the image** (`P`, `W`, `form`). Each worker has the states, packets and events of its LPs and nothing else.
-   `Opening.opens` proves this for a run without Swift from what the loader gives to each LP, see the next section.
+   `Opening.opens` proves this from what the loader gives to each LP, see the next section.
 5. **A worker keeps the timer packets of its hosts** (`pinned`). A queue pair has one packet that only its timers use. The worker of the host pins it for the whole
    run, and in a run with spraying only workers of hosts pin packets. `Opening.opens` proves this too.
 6. **The coordinator gets the right two numbers** (`least`, `ends`): the least delay of all channels between LPs, and the stop time plus one. The code computes each of
@@ -87,6 +87,7 @@ There is no such case for a run with spraying or with Swift.
 3. **Only for a run with spraying: a packet that the image has in transmission has its arrival among the events of the image** (`Arriving`). The images of the compiler have nothing in
    transmission, so this holds for every run from a configuration. An image from the middle of a run has both events of a transmission, because the start of the
    transmission schedules them together. The validator asks for the arrival only if the packet is a TCP segment. So a hand-made image can break this premise and be accepted.
+4. **Only for a run with Swift: `SwiftEnds`** (`ended`), as premise 8 of the main theorem.
 
 ## Premises about the handlers
 
@@ -125,7 +126,7 @@ A worker calls the handlers of Swift only if the store of its LP has a table of 
 - **That the multicore engine returns.** The theorem says: if the serial run and all workers return without an error, then the results are equal. It does not say that a worker
   returns when the serial engine does.
 - **The result of the run.** The theorem ends with the states of the workers. How the engine joins them to one `RunResult` is not covered.
-- **Runs with HPCC**, and the start of a run with Swift.
+- **Runs with HPCC.**
 - **Some tables of a run in `Full` mode.** `Part` leaves the tables of TCP, AQM and mechanism transitions free, and the list of path choices of packets that left. So the theorem says
   nothing about these rows. [Local](../Local/ASSUMPTIONS.md) says what else `Part` leaves free.
 - **The hooks for a viewer and for planner tests**, which the default build does not have.
