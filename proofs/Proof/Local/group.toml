@@ -3,6 +3,7 @@ imports = [
   "Proof.Local.TcpCase",
   "Proof.Local.PairCase",
   "Proof.Local.SprayCase",
+  "Proof.Local.SwiftCall",
   "Proof.Local.Witness",
 ]
 checks = []
@@ -29,6 +30,15 @@ results = [
   "LocalProof.host_pacing_elsewhere",
   "LocalProof.host_timeout_same",
   "LocalProof.host_timeout_elsewhere",
+  "LocalProof.Handles.common",
+  "LocalProof.swift_arrival_same",
+  "LocalProof.swift_arrival_elsewhere",
+  "LocalProof.swift_ready_same",
+  "LocalProof.swift_ready_elsewhere",
+  "LocalProof.swift_pacing_same",
+  "LocalProof.swift_pacing_elsewhere",
+  "LocalProof.swift_timeout_same",
+  "LocalProof.swift_timeout_elsewhere",
   "LocalCase.host_case",
   "LocalCase.switch_case",
   "LocalCase.departure_case",

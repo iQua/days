@@ -91,6 +91,14 @@ def swifts (h : scalar.HostStore) (i : Nat) : (Nat → Option swift.SwiftScaleTa
   (fun p => ((HostArm.swiftTables h).bind fun t => t.1[i]?).bind fun v => v.val[p]?.join,
     (((HostArm.swiftTables h).bind fun t => t.2[i]?).map (·.val)).getD [])
 
+/-- The store has tables for Swift: the host has a sender or a receiver of Swift. A worker takes its dispatcher from this. -/
+def swifted (l : State) : Bool := match l.hosts with
+  | .LocalSwift _ | .TableSwift _ => true
+  | _ => false
+
+theorem swifted_tables (l : State) : swifted l = (HostArm.swiftTables l.hosts).isSome := by
+  unfold swifted; cases l.hosts <;> rfl
+
 /-! ## Packets -/
 
 /-- The packets that wait at the host of a worker. -/
@@ -333,10 +341,18 @@ structure Twin (n : Node) (A : Owned) (o : State × State) (g l : State) : Prop 
   finds : Finds g.image n l.hosts
   level : Level l.hosts
   scales : n.kind = .Host → swifts g.hosts (home n).val = swifts l.hosts 0
-  scaled : swifts g.hosts = swifts o.1.hosts
+  /-- No call changes the delay tables and the places of the Swift pairs. -/
+  tables : HostArm.swiftTables g.hosts = HostArm.swiftTables o.1.hosts ∧ HostArm.swiftTables l.hosts = HostArm.swiftTables o.2.hosts
   rests : ∀ p ∈ queued l, A.busy p ∨ Idle l p
   timers : Grew o.1.superseded_timers.val o.2.superseded_timers.val g.superseded_timers.val l.superseded_timers.val
   books : Books A o g l
+
+theorem Twin.scaled {n : Node} {A : Owned} {o : State × State} {g l : State} (T : Twin n A o g l) : swifts g.hosts = swifts o.1.hosts := by
+  unfold swifts; rw [T.tables.1]
+
+/-- **No call changes whether a worker has the store of a host with Swift.** -/
+theorem Twin.same_form {n : Node} {A : Owned} {o : State × State} {g l : State} (T : Twin n A o g l) : swifted l = swifted o.2 := by
+  rw [swifted_tables, swifted_tables, T.tables.2]
 
 /-- What two related states share, as definitional equations. -/
 @[shape] theorem Twin.shape {n : Node} {A : Owned} {o : State × State} {g l : State} (T : Twin n A o g l) :
@@ -359,7 +375,7 @@ theorem Grew.refl {α : Type} {g l : List α} : Grew g l g l := ⟨[], by simp, 
 theorem Part.twin (P : Part n g l) (A : Owned) (fresh : ∀ p, A p → ∀ y, packets l p = some y → y.resident.transmitters = 0) : Twin n A (g, l) g l :=
   { P with
     steered := ⟨rfl, fun _ _ _ => .inr (.inl rfl), fun _ _ _ => rfl, id⟩
-    still := ⟨rfl, rfl⟩, aside := fun _ _ => rfl, scaled := rfl, hosts := P.hosts.table, switches := P.switches.table, bytes := P.bytes.table
+    still := ⟨rfl, rfl⟩, aside := fun _ _ => rfl, tables := ⟨rfl, rfl⟩, hosts := P.hosts.table, switches := P.switches.table, bytes := P.bytes.table
     orders := ⟨P.orders, fun _ _ _ => rfl⟩
     rests := fun p mem => .inr (P.rests p mem)
     moved := fun p => ⟨rfl, fun _ x h => .inr ⟨x, h, fun _ => rfl, rfl, rfl⟩, fun _ x h => .inr ⟨x, h, _, rfl, id⟩, fresh p, fun _ y h _ => ⟨y, h, fun _ => rfl⟩,
