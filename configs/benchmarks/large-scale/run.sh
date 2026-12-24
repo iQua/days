@@ -47,7 +47,7 @@ known() {
 # Host memory in GB that must be free before a run: on the cards, and with the CPU engine.
 host_need() {
     case $1 in
-        cards-2048) echo 100 ;; cards-4096) echo 250 ;; cards-7168) echo 600 ;;
+        cards-2048) echo 100 ;; cards-4096) echo 250 ;; cards-7168) echo 650 ;;
         cpu-7168) echo 300 ;; *) echo 8 ;;
     esac
 }
