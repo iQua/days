@@ -112,11 +112,12 @@ def controlOf (q : hpcc.HpccGenerator) (history : List hpcc.HpccHistoryEntry) : 
 status `Finished` and no stopped tick. -/
 def pacerOf (status : image.GeneratorStatus) (time : U64) (q : hpcc.HpccGenerator) : Pacer :=
   if q.pacer_armed then .armed time.val
-  else if q.window_parked then .held time.val
+  else if q.window_parked then .held
   else match status with
     | .Stopped => .stopped time.val
     | _ => .idle
 
+/-- The sender between two calls, and also between the parts of a call. -/
 def senderOf (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator)
     (history : List hpcc.HpccHistoryEntry) : Sender where
   control := controlOf q history
@@ -124,10 +125,9 @@ def senderOf (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator)
   next := q.next_psn.val
   sent := g.bytes_emitted.val
   packets := g.packets_emitted.val
-  credit := q.pacer.credit_quanta.val
   deadline := if q.rto_ns.val ≠ 0 ∧ q.snd_una.val < g.bytes_emitted.val then
     some q.rto_deadline_ns.val else none
-  anchor := q.pacer.first_pacing_time_ns.val
+  last := q.pacer.first_pacing_time_ns.val
   pacer := pacerOf g.next_emission.status g.next_emission.departure_time_ns q
 
 def statusOf : image.GeneratorStatus → Status
@@ -168,119 +168,258 @@ structure SenderStill (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator)
   rto : q'.rto_ns = q.rto_ns
   token : q'.pacing_timer_payload = q.pacing_timer_payload
 
+theorem SenderStill.refl {g q} : SenderStill g q g q := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem SenderStill.trans {a p b q c r} (h : SenderStill a p b q) (k : SenderStill b q c r) : SenderStill a p c r :=
+  ⟨k.flow.trans h.flow, k.rng.trans h.rng, k.arrivals.trans h.arrivals, k.payload.trans h.payload,
+    k.config.trans h.config, k.mtu.trans h.mtu, k.total.trans h.total, k.interval.trans h.interval,
+    k.overhead.trans h.overhead, k.rto.trans h.rto, k.token.trans h.token⟩
+
 theorem SenderStill.flowOf {g g' q q'} (h : SenderStill g q g' q') : flowOf q' = HpccProof.flowOf q := by
   simp only [HpccProof.flowOf, h.config, h.mtu, h.total, h.interval, h.overhead, h.rto]
 
-/-! ## The status -/
+theorem SenderHolds.rate {hops g q history} (h : SenderHolds hops g q history) : 0 < q.current_rate_bps.val :=
+  HpccSpec.rate_pos h.sender h.flow.control
+
+/-! ## The turn of the next packet -/
 
 theorem closed_eq (g q history) : (senderOf g q history).closed =
     HpccSpec.windowBound q.next_psn.val q.snd_una.val q.window_bytes.val := rfl
 
-theorem armed_ready {q : hpcc.HpccGenerator} {st} (g history) (hf : (flowOf q).Valid)
-    (run : scalar.hpcc.armed_status q = ok st) :
-    statusOf st = if (senderOf g q history).ready (flowOf q) then .scheduled else .blocked := by
-  obtain ⟨st', run', iff, either⟩ := armed_status_refines q
-  cases same (run.symm.trans run')
-  have size : HpccSpec.packetPayloadBytes q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.next_psn.val +
-      q.int_wire_bytes.val ≤ HpccSpec.maxU64 := by
-    have := hf.wire
-    simp only [flowOf] at this
-    unfold HpccSpec.packetPayloadBytes; omega
-  have max : (U128.max : Nat) = HpccSpec.maxU128 := by rw [U128.max_eq]; rfl
-  have key : armedReadySpec q ↔ (senderOf g q history).ready (flowOf q) = true := by
-    simp only [armedReadySpec, Sender.ready, closed_eq, Bool.and_eq_true, decide_eq_true_eq,
-      Bool.not_eq_true', max, size, true_and, and_assoc]
+theorem closed_of {g q b history} (run : hpcc.window_bound q.next_psn q.snd_una q.window_bytes = ok b) :
+    (senderOf g q history).closed = b := by
+  rw [window_bound_refines] at run; exact same run
+
+/-- **The test of the pacing.** The code compares two products and does not divide. -/
+theorem turn_has_come_refines (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator) (now : U64) (history) (hf : (flowOf q).Valid)
+    (rate : 0 < q.current_rate_bps.val) :
+    scalar.hpcc.turn_has_come g q now = ok (decide ((senderOf g q history).turn (flowOf q) ≤ now.val)) := by
+  have key := HpccSpec.turn_le (s := senderOf g q history) (now := now.val) hf rate
+  unfold scalar.hpcc.turn_has_come
+  by_cases fresh : g.bytes_emitted = 0#u64
+  · rw [ite_eq_left (show (senderOf g q history).sent = 0 by simp [senderOf, fresh])] at key
+    rw [ite_eq_left fresh]
+    exact congrArg ok (decide_eq_decide.mpr ((UScalar.le_equiv _ _).trans key.symm))
+  · rw [ite_eq_right (show ¬ (senderOf g q history).sent = 0 from fun z => fresh (UScalar.eq_of_val_eq z))] at key
+    rw [ite_eq_right fresh]
+    obtain ⟨w, sum, wv⟩ := u64_add q.pacer.mtu_bytes q.int_wire_bytes (by rw [U64.max_eq]; exact hf.wire)
+    obtain ⟨c, cost, cv⟩ := u128_mul (core.convert.num.FromU128U64.from w) (core.convert.num.FromU128U64.from hpcc.BITS_PER_BYTE_NS)
+      (by rw [core.convert.num.FromU128U64.from_val_eq, core.convert.num.FromU128U64.from_val_eq]; exact u64_mul_fits_u128 _ _)
+    obtain ⟨m, paid, mv⟩ := u128_mul (core.convert.num.FromU128U64.from q.current_rate_bps)
+      (core.convert.num.FromU128U64.from (core.num.U64.saturating_sub now q.pacer.first_pacing_time_ns))
+      (by rw [core.convert.num.FromU128U64.from_val_eq, core.convert.num.FromU128U64.from_val_eq]; exact u64_mul_fits_u128 _ _)
+    simp only [sum, lift, bind_ok, cost, paid]
+    refine congrArg ok (decide_eq_decide.mpr ((UScalar.le_equiv _ _).trans (Iff.trans ?_ key.symm)))
+    rw [cv, mv]
+    simp only [core.convert.num.FromU128U64.from_val_eq, u64_saturating_sub_val, wv, bits_per_byte_ns_val]
     rfl
-  rcases either with rfl | rfl
-  · rw [ite_eq_left (key.mp (iff.mp rfl))]; rfl
-  · rw [ite_eq_right fun r => by have := iff.mpr (key.mpr r); cases this]; rfl
+
+/-- **The time of the next tick.** The call has no result only if a time does not fit its machine word. -/
+theorem next_tick_ns_refines (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator) (now : U64) (history) (hf : (flowOf q).Valid)
+    (rate : 0 < q.current_rate_bps.val) :
+    ∃ o, scalar.hpcc.next_tick_ns g q now = ok o ∧ (∀ t, o = some t → t.val = (senderOf g q history).aim (flowOf q) now.val) ∧
+      (now.val + (flowOf q).look ≤ U64.max → (senderOf g q history).turn (flowOf q) ≤ U64.max → o ≠ none) := by
+  unfold scalar.hpcc.next_tick_ns
+  rw [turn_has_come_refines g q now history hf rate, bind_ok]
+  by_cases come : (senderOf g q history).turn (flowOf q) ≤ now.val
+  · rw [decide_eq_true come]
+    exact ⟨some now, rfl, fun t eq => by cases eq; exact (HpccSpec.aim_now come).symm, fun _ _ => by simp⟩
+  rw [decide_eq_false come]
+  simp only [Bool.false_eq_true, ite_false]
+  rw [HpccSpec.aim_else (Nat.lt_of_not_le come)]
+  have look : (flowOf q).look = q.config.base_rtt_ns.val := by unfold HpccSpec.Flow.look; rfl
+  rw [look]
+  clear look
+  simp only [scalar.hpcc.look_ns, lift, bind_ok]
+  have sum := U64.checked_add_bv_spec now q.config.base_rtt_ns
+  cases later : U64.checked_add now q.config.base_rtt_ns with
+  | none =>
+    rw [later] at sum
+    exact ⟨none, by simp [core.option.Option.Insts.CoreOpsTry_traitTry.branch, core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual], fun _ h => (nomatch h),
+      fun h => absurd h (Nat.not_le_of_lt sum)⟩
+  | some late =>
+  rw [later] at sum
+  have latev : late.val = now.val + q.config.base_rtt_ns.val := sum.2.1
+  have least (x : U64) : (core.cmp.impls.OrdU64.min x late).val = min x.val (now.val + q.config.base_rtt_ns.val) := by
+    rw [core.cmp.impls.OrdU64.min_val, latev]
+  simp only [core.option.Option.Insts.CoreOpsTry_traitTry.branch, bind_ok]
+  unfold HpccSpec.Sender.turn
+  by_cases fresh : g.bytes_emitted = 0#u64
+  · rw [ite_eq_left fresh, ite_eq_left (show (senderOf g q history).sent = 0 by simp [senderOf, fresh])]
+    exact ⟨_, rfl, fun t eq => by cases eq; exact least _, fun _ _ => by simp⟩
+  rw [ite_eq_right fresh, ite_eq_right (show ¬ (senderOf g q history).sent = 0 from fun z => fresh (UScalar.eq_of_val_eq z))]
+  obtain ⟨w, wire, wv⟩ := u64_add q.pacer.mtu_bytes q.int_wire_bytes (by rw [U64.max_eq]; exact hf.wire)
+  obtain ⟨o, period, value⟩ := pacing_interval_ns_refines w q.current_rate_bps
+  have gapv : HpccSpec.pacingIntervalNs w.val q.current_rate_bps.val =
+      if (senderOf g q history).gap (flowOf q) ≤ HpccSpec.maxU64 then some ((senderOf g q history).gap (flowOf q)) else none := by
+    unfold HpccSpec.pacingIntervalNs
+    have := hf.mtu
+    have wv : w.val = (flowOf q).mtu + (flowOf q).overhead := wv
+    rw [ite_eq_right (by omega), wv]
+    rfl
+  rw [gapv] at value
+  simp only [wire, period, bind_ok]
+  cases o with
+  | none =>
+    refine ⟨none, by simp [core.option.Option.Insts.CoreOpsTry_traitTry.branch, core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual], fun _ h => (nomatch h), fun _ fits => ?_⟩
+    split at value
+    · cases value
+    · rename_i over; rw [U64.max_eq] at fits; exact absurd (Nat.le_trans (Nat.le_add_left _ _) fits) over
+  | some gap =>
+  split at value
+  swap
+  · cases value
+  have gapv := Option.some.inj value
+  simp only [bind_ok]
+  have sum := U64.checked_add_bv_spec q.pacer.first_pacing_time_ns gap
+  cases due : U64.checked_add q.pacer.first_pacing_time_ns gap with
+  | none =>
+    rw [due] at sum
+    refine ⟨none, by simp [core.option.Option.Insts.CoreOpsTry_traitTry.branch, core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual], fun _ h => (nomatch h), fun _ fits => ?_⟩
+    rw [← gapv] at fits
+    exact absurd fits (Nat.not_le_of_lt sum)
+  | some turn =>
+    rw [due] at sum
+    have turnv : turn.val = (senderOf g q history).last + (senderOf g q history).gap (flowOf q) := by
+      rw [← gapv]; exact sum.2.1
+    refine ⟨some (core.cmp.impls.OrdU64.min turn late), by simp only [bind_ok], fun t eq => ?_, fun _ _ => (by simp)⟩
+    rw [← Option.some.inj eq, least, turnv]
+
+/-- **Whether a tick at `now` sends a packet.** -/
+theorem ready_refines (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator) (now : U64) (history) (hf : (flowOf q).Valid)
+    (rate : 0 < q.current_rate_bps.val) : scalar.hpcc.ready g q now = ok ((senderOf g q history).ready (flowOf q) now.val) := by
+  unfold scalar.hpcc.ready Sender.ready
+  by_cases more : q.next_psn < q.pacer.total_bytes
+  · rw [ite_eq_left more, window_bound_refines, bind_ok, ← closed_eq g q history, turn_has_come_refines g q now history hf rate,
+      decide_eq_true (show (senderOf g q history).next < (flowOf q).total from (UScalar.lt_equiv _ _).mp more)]
+    cases (senderOf g q history).closed <;> rfl
+  · rw [ite_eq_right more,
+      decide_eq_false (show ¬ (senderOf g q history).next < (flowOf q).total from mt (UScalar.lt_equiv _ _).mpr more)]
+    rfl
+
+/-! ## The status -/
+
+/-- **The status of a sender with a tick.** -/
+theorem armed_status_refines (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator) (history) (hf : (flowOf q).Valid)
+    (rate : 0 < q.current_rate_bps.val) : scalar.hpcc.armed_status g q =
+      ok (if (senderOf g q history).ready (flowOf q) g.next_emission.departure_time_ns.val then .Scheduled else .Blocked) := by
+  unfold scalar.hpcc.armed_status
+  rw [ready_refines g q _ history hf rate, bind_ok]
+  split <;> rfl
+
+theorem armed_ready {g q st} (history) (hf : (flowOf q).Valid) (rate : 0 < q.current_rate_bps.val)
+    (run : scalar.hpcc.armed_status g q = ok st) :
+    statusOf st = if (senderOf g q history).ready (flowOf q) g.next_emission.departure_time_ns.val then .scheduled else .blocked := by
+  rw [← same ((armed_status_refines g q history hf rate).symm.trans run)]
+  split <;> rfl
 
 /-- What `settle_sender` stores. -/
-theorem settled {g g' : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {parked}
-    (run : scalar.hpcc.settle_sender g q parked = ok g') :
-    ∃ st out, scalar.hpcc.settled_status q parked = ok st ∧ out.val = g.bytes_emitted.val - q.snd_una.val ∧
+theorem settled {g g' : image.FlowGeneratorState} {q : hpcc.HpccGenerator} (run : scalar.hpcc.settle_sender g q = ok g') :
+    ∃ st out, (if q.pacer.total_bytes.val ≤ q.snd_una.val then st = .Finished
+        else if q.pacer_armed then scalar.hpcc.armed_status g q = ok st else st = g.next_emission.status) ∧
+      out.val = g.bytes_emitted.val - q.snd_una.val ∧
       g' = { g with
         next_emission := { g.next_emission with status := st }
         feedback := { g.feedback with outstanding_bytes := out, unacknowledged_bytes := out } } := by
   unfold scalar.hpcc.settle_sender at run
-  obtain ⟨st, one, run⟩ := bound run
-  obtain ⟨out, two, run⟩ := bound run
-  have value := UScalar.sub_equiv g.bytes_emitted q.snd_una
-  rw [two] at value
+  obtain ⟨g1, mark, run⟩ := bound run
+  obtain ⟨out, sub, run⟩ := bound run
+  have value := UScalar.sub_equiv g1.bytes_emitted q.snd_una
+  rw [sub] at value
   simp only [Result.match.ok] at value
-  exact ⟨st, out, one, by omega, (same run).symm⟩
+  by_cases fin : q.snd_una ≥ q.pacer.total_bytes
+  · rw [ite_eq_left fin] at mark; cases same mark
+    exact ⟨.Finished, out, by rw [ite_eq_left ((UScalar.le_equiv _ _).mp fin)], by simp only at value; omega, (same run).symm⟩
+  · rw [ite_eq_right fin] at mark
+    have fin := mt (UScalar.le_equiv _ _).mpr fin
+    cases a : q.pacer_armed <;> rw [a] at mark <;> simp only [Bool.false_eq_true, ite_true, ite_false] at mark
+    · cases same mark
+      exact ⟨g.next_emission.status, out, by rw [ite_eq_right fin]; rfl, by omega, (same run).symm⟩
+    · obtain ⟨st, reads, mark⟩ := bound mark
+      cases same mark
+      exact ⟨st, out, by rw [ite_eq_right fin]; exact reads, by simp only at value; omega, (same run).symm⟩
 
-/-- Every step ends with `settle_sender`. If the sender of the specification is valid with the
-pacer that the step chose, the stored state is valid and is that sender. -/
-theorem settle {hops : Nat} {g g' : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {parked}
-    {history} {s : Sender} (hf : (flowOf q).Valid)
-    (valid : s.Valid (flowOf q) hops)
-    (run : scalar.hpcc.settle_sender g q parked = ok g')
-    (is : { senderOf g q history with pacer := s.pacer } = s)
-    (armed : q.pacer_armed = true → s.pacer = .armed g.next_emission.departure_time_ns.val)
-    (held : q.pacer_armed = false → q.window_parked = true →
-      s.pacer = .held g.next_emission.departure_time_ns.val)
-    (stopped : q.pacer_armed = false → q.window_parked = false → s.una < (flowOf q).total →
-      parked = .Stopped ∧ s.pacer = .stopped g.next_emission.departure_time_ns.val ∨
-        parked = .Blocked ∧ s.pacer = .idle)
-    (finished : q.pacer_armed = false → q.window_parked = false → ¬ s.una < (flowOf q).total →
-      s.pacer = .idle)
-    (parks : q.pacer_armed = false → q.window_parked = true → parked = .Blocked)
-    (one : q.pacer_armed = true → q.window_parked = false)
-    (quiet : s.deadline = none → q.rto_deadline_ns.val = 0)
-    (token : g.next_emission.payload = q.pacing_timer_payload)
-    (kind : image.FlowGeneratorKind) :
-    senderOf { g' with kind := kind } q history = s ∧ SenderHolds hops { g' with kind := kind } q history ∧
-      SenderStill g q { g' with kind := kind } q := by
+/-- The flags of a sender and its status fit together before `settle_sender`. -/
+structure SenderRests (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator) : Prop where
+  one : q.pacer_armed = true → q.window_parked = false
+  waits : q.window_parked = true → g.next_emission.status = .Blocked
+  rests : q.pacer_armed = false → q.snd_una.val < q.pacer.total_bytes.val →
+    g.next_emission.status = .Blocked ∨ g.next_emission.status = .Stopped
+
+theorem SenderHolds.rests {hops g q history} (h : SenderHolds hops g q history) : SenderRests g q := by
+  have status := h.status
+  unfold Sender.status at status
+  have pacer : (senderOf g q history).pacer = pacerOf g.next_emission.status g.next_emission.departure_time_ns q := rfl
+  have live (off : q.pacer_armed = false) (more : q.snd_una.val < q.pacer.total_bytes.val) :
+      g.next_emission.status = .Blocked ∨ g.next_emission.status = .Stopped := by
+    rw [ite_eq_right (show ¬ (flowOf q).total ≤ (senderOf g q history).una from Nat.not_le_of_lt more), pacer] at status
+    unfold pacerOf at status
+    cases w : q.window_parked <;> cases st : g.next_emission.status <;> simp [off, w, st, statusOf] at status ⊢
+  refine ⟨h.one, fun w => ?_, live⟩
+  cases a : q.pacer_armed
+  · have p : (senderOf g q history).pacer = .held := by rw [pacer]; simp [pacerOf, a, w]
+    have less := h.sender.held p
+    have order := h.sender.una_next
+    have more : q.snd_una.val < q.pacer.total_bytes.val := Nat.lt_of_le_of_lt order less
+    refine (live a more).resolve_right fun st => ?_
+    rw [ite_eq_right (show ¬ (flowOf q).total ≤ (senderOf g q history).una from Nat.not_le_of_lt more), p, st] at status
+    cases status
+  · rw [h.one a] at w; cases w
+
+/-- Every step ends with `settle_sender`. It keeps the sender of the specification, and stores its status. -/
+theorem settle {hops : Nat} {g g' : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {history}
+    (hf : (flowOf q).Valid) (valid : (senderOf g q history).Valid (flowOf q) hops)
+    (run : scalar.hpcc.settle_sender g q = ok g') (fit : SenderRests g q)
+    (quiet : (senderOf g q history).deadline = none → q.rto_deadline_ns.val = 0)
+    (token : g.next_emission.payload = q.pacing_timer_payload) (kind : image.FlowGeneratorKind) :
+    senderOf { g' with kind := kind } q history = senderOf g q history ∧
+      SenderHolds hops { g' with kind := kind } q history ∧ SenderStill g q { g' with kind := kind } q := by
+  have rate := HpccSpec.rate_pos valid hf.control
   obtain ⟨st, out, status, outv, rfl⟩ := settled run
-  have una : s.una = q.snd_una.val := by rw [← is]; rfl
-  have total : (flowOf q).total = q.pacer.total_bytes.val := rfl
   -- The stored status gives the pacer back, and is the specified status.
-  have key : pacerOf st g.next_emission.departure_time_ns q = s.pacer ∧
-      statusOf st = s.status (flowOf q) := by
-    unfold scalar.hpcc.settled_status at status
-    unfold pacerOf Sender.status
-    by_cases fin : q.snd_una ≥ q.pacer.total_bytes
-    · rw [ite_eq_left fin] at status; cases same status
-      have fin' : (flowOf q).total ≤ s.una := by rw [una, total]; exact (UScalar.le_equiv _ _).mp fin
-      rw [ite_eq_left fin']
+  have pacer : (senderOf g q history).pacer = pacerOf g.next_emission.status g.next_emission.departure_time_ns q := rfl
+  have key : pacerOf st g.next_emission.departure_time_ns q = (senderOf g q history).pacer ∧
+      statusOf st = (senderOf g q history).status (flowOf q) := by
+    unfold Sender.status
+    by_cases fin : q.pacer.total_bytes.val ≤ q.snd_una.val
+    · rw [ite_eq_left fin] at status; subst status
+      rw [ite_eq_left (by exact fin)]
       refine ⟨?_, rfl⟩
-      cases a : q.pacer_armed
-      · cases w : q.window_parked
-        · simp [finished a w (by omega)]
-        · have := held a w
-          have := valid.held _ this
-          have := valid.una_next; omega
-      · simp [armed a]
+      rw [pacer]
+      unfold pacerOf
+      cases a : q.pacer_armed <;> cases w : q.window_parked <;> simp only [Bool.false_eq_true, ite_true, ite_false]
+      cases s : g.next_emission.status <;> simp only
+      have := valid.stopped g.next_emission.departure_time_ns.val (by rw [pacer]; simp [pacerOf, a, w, s])
+      exact absurd fin (Nat.not_le_of_lt this)
     · rw [ite_eq_right fin] at status
-      have fin' : ¬ (flowOf q).total ≤ s.una := by
-        rw [una, total]; exact fun e => fin ((UScalar.le_equiv _ _).mpr e)
-      rw [ite_eq_right fin']
+      rw [ite_eq_right (by exact fin)]
       cases a : q.pacer_armed
-      · simp only [a, Bool.false_eq_true, ite_false] at status
-        cases same status
+      · rw [a] at status
+        simp only [Bool.false_eq_true, ite_false] at status
+        subst status
+        refine ⟨rfl, ?_⟩
+        rw [pacer]
+        unfold pacerOf
         cases w : q.window_parked
-        · rcases stopped a w (by omega) with ⟨rfl, p⟩ | ⟨rfl, p⟩ <;> simp [p, statusOf]
-        · have := parks a w; subst this
-          simp [held a w, statusOf]
-      · simp only [a, ite_true] at status
-        rw [armed a]
-        refine ⟨by simp, ?_⟩
-        have := armed_ready g history hf status
-        rw [this]
-        have r : (senderOf g q history).ready (flowOf q) = s.ready (flowOf q) := by rw [← is]; rfl
-        rw [r]
+        · rcases fit.rests a (by omega) with s | s <;> simp [a, s, statusOf]
+        · simp [a, fit.waits w, statusOf]
+      · rw [a] at status
+        simp only [ite_true] at status
+        have p : (senderOf g q history).pacer = .armed g.next_emission.departure_time_ns.val := by rw [pacer]; simp [pacerOf, a]
+        rw [p]
+        exact ⟨by simp [pacerOf, a], armed_ready history hf rate status⟩
   have eq : senderOf { g with
         next_emission := { g.next_emission with status := st }
         feedback := { g.feedback with outstanding_bytes := out, unacknowledged_bytes := out }
-        kind := kind } q history = s := by
-    rw [← is, ← key.1]; rfl
-  refine ⟨eq, ⟨hf, ?_, ?_, one, ?_, outv, outv, token⟩, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
+        kind := kind } q history = senderOf g q history := by
+    show { senderOf g q history with pacer := pacerOf st g.next_emission.departure_time_ns q } = _
+    rw [key.1]
+  refine ⟨eq, ⟨hf, ?_, ?_, fit.one, ?_, outv, outv, token⟩, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
   · rw [eq]; exact valid
   · rw [eq]; exact key.2
   · rw [eq]; exact quiet
 
-/-! ## A pacing tick -/
+/-! ## A new packet -/
 
 def dataOf (e : Option (roce.RoceEmission × U64)) : Option HpccSpec.Data :=
   e.map fun (e, wire) => ⟨e.psn.val, e.bytes.val, wire.val, e.retransmission⟩
@@ -292,62 +431,28 @@ def PacketAllocated (node : event.NodeId) (count next sourced : U64)
   | none => next' = next ∧ sourced' = sourced
   | some (e, _) => scalar.hpcc.allocate node count next sourced = ok (.Ok e.payload, next', sourced')
 
-/-- What `pace_emit` leaves alone. -/
-structure SenderEmits (e : Option (roce.RoceEmission × U64)) (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator)
+/-- What a new packet leaves alone. -/
+structure SenderEmits (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator)
     (g' : image.FlowGeneratorState) (q' : hpcc.HpccGenerator) : Prop where
   still : SenderStill g q g' q'
   emission : g'.next_emission = g.next_emission
   armed : q'.pacer_armed = q.pacer_armed
   parked : q'.window_parked = q.window_parked
-  una : q'.snd_una = q.snd_una
-  quiet : e = none ∨ q.rto_ns.val = 0 → q'.rto_deadline_ns = q.rto_deadline_ns
-  sent : e = none → g'.bytes_emitted = g.bytes_emitted
+  quiet : q.rto_ns.val = 0 → q'.rto_deadline_ns = q.rto_deadline_ns
+  sent : q'.snd_una.val < g'.bytes_emitted.val
 
-/-- A sender with this pacer. -/
-abbrev senderWith (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator)
-    (history : List hpcc.HpccHistoryEntry) (p : Pacer) : Sender := { senderOf g q history with pacer := p }
-
+/-- **The packet of a tick** whose turn has come. -/
 theorem emitted {g q g' q' next sourced next' sourced' node count now flow e timer} {history}
-    (hf : (flowOf q).Valid)
-    (window : q.snd_una.val ≤ q.next_psn.val)
+    (hf : (flowOf q).Valid) (window : q.snd_una.val ≤ q.next_psn.val)
+    (yes : (senderOf g q history).ready (flowOf q) now.val)
     (run : scalar.hpcc.pace_emit g q next sourced node count now flow =
-      ok (.Ok (e, timer), g', q', next', sourced')) (p : Pacer) :
-    (senderWith g' q' history p, dataOf e, timer.map (·.val)) =
-        (senderWith g q history p).send (flowOf q) now.val ∧
-      SenderEmits e g q g' q' ∧ PacketAllocated node count next sourced e next' sourced' ∧
-      (e.isSome → q'.snd_una.val < g'.bytes_emitted.val) := by
+      ok (.Ok (e, timer), g', q', next', sourced')) :
+    (senderOf g' q' history, dataOf (some e), timer.map (·.val)) = (senderOf g q history).send (flowOf q) now.val ∧
+      SenderEmits g q g' q' ∧ PacketAllocated node count next sourced (some e) next' sourced' := by
   have total : (flowOf q).total = q.pacer.total_bytes.val := rfl
+  have done : ¬ q.pacer.total_bytes.val ≤ q.next_psn.val := Nat.not_le_of_lt (HpccSpec.ready_iff.mp yes).1
+  rw [HpccSpec.send_full yes]
   unfold scalar.hpcc.pace_emit at run
-  by_cases done : q.next_psn ≥ q.pacer.total_bytes
-  · rw [ite_eq_left done] at run; cases same run
-    have done := (UScalar.le_equiv _ _).mp done
-    rw [HpccSpec.send_done (s := senderWith g q history p) (by simpa [senderOf, total] using done)]
-    exact ⟨rfl, ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl, rfl, fun _ => rfl, fun _ => rfl⟩,
-      ⟨rfl, rfl⟩, by simp⟩
-  rw [ite_eq_right done] at run
-  have done : ¬ q.pacer.total_bytes.val ≤ q.next_psn.val := fun e => done ((UScalar.le_equiv _ _).mpr e)
-  obtain ⟨o, earn, run⟩ := bound run
-  obtain ⟨tick, made, run⟩ | ⟨e, run⟩ := asked run
-  rotate_left
-  · dsimp only at run; obtain ⟨_, run⟩ := broken run; cases same run
-  dsimp only at run
-  have tickv : tick.val = q.current_rate_bps.val * q.pacer.pacing_interval_ns.val := by
-    simp only [scalar.pacing_tick_credit, lift, bind_ok] at earn
-    have value := U128.checked_mul_bv_spec (core.convert.num.FromU128U64.from q.current_rate_bps)
-      (core.convert.num.FromU128U64.from q.pacer.pacing_interval_ns)
-    rw [same earn, made] at value
-    simpa only [core.convert.num.FromU128U64.from_val_eq] using value.2.1
-  clear earn made
-  obtain ⟨o, add, run⟩ := bound run
-  obtain ⟨credit, made, run⟩ | ⟨e, run⟩ := asked run
-  rotate_left
-  · dsimp only at run; obtain ⟨_, run⟩ := broken run; cases same run
-  dsimp only at run
-  have creditv : credit.val = (senderWith g q history p).credit + (senderWith g q history p).earned (flowOf q) := by
-    have value := U128.checked_add_bv_spec q.pacer.credit_quanta tick
-    rw [same add, made] at value
-    rw [value.2.1, tickv]; rfl
-  clear add made
   obtain ⟨bytes, size, run⟩ := bound run
   have bytesv : bytes.val = HpccSpec.packetPayloadBytes q.pacer.mtu_bytes.val q.pacer.total_bytes.val
       q.next_psn.val := by
@@ -361,26 +466,6 @@ theorem emitted {g q g' q' next sourced next' sourced' node count now flow e tim
   have wirev : wire.val = (flowOf q).wire q.next_psn.val := by
     rw [plus ((same add).trans made), bytesv]; rfl
   clear add made size
-  obtain ⟨cost, price, run⟩ := bound run
-  have costv : cost.val = HpccSpec.packetCreditCost ((flowOf q).wire (senderWith g q history p).next) := by
-    obtain ⟨b, made, value⟩ := packet_cost_refines wire
-    rw [same (price.symm.trans made), value, wirev]; rfl
-  by_cases short : credit < cost
-  · rw [ite_eq_left short] at run; cases same run
-    have short := (UScalar.lt_equiv _ _).mp short
-    rw [HpccSpec.send_short (s := senderWith g q history p) done (by rw [← creditv, ← costv]; exact short), ← creditv]
-    exact ⟨rfl, ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl, rfl, fun _ => rfl, fun _ => rfl⟩,
-      ⟨rfl, rfl⟩, by simp⟩
-  rw [ite_eq_right short] at run
-  have short : ¬ credit.val < cost.val := fun e => short ((UScalar.lt_equiv _ _).mpr e)
-  rw [HpccSpec.send_full (s := senderWith g q history p) done (by rw [← creditv, ← costv]; exact short),
-    ← creditv, ← costv]
-  obtain ⟨left, sub, run⟩ := bound run
-  have leftv : left.val = credit.val - cost.val := by
-    have value := UScalar.sub_equiv credit cost
-    rw [sub] at value
-    simp only [Result.match.ok] at value
-    omega
   obtain ⟨⟨r, next1, sourced1⟩, alloc, run⟩ := bound run
   obtain ⟨payload, good, run⟩ | ⟨e, run⟩ := tried run
   rotate_left
@@ -410,55 +495,52 @@ theorem emitted {g q g' q' next sourced next' sourced' node count now flow e tim
       (hs : sent'.val = if q.next_psn.val < g.bytes_emitted.val then g.bytes_emitted.val else after.val)
       (hp : packets'.val = if q.next_psn.val < g.bytes_emitted.val then g.packets_emitted.val
         else g.packets_emitted.val + 1)
-      (ht : tm.map (·.val) = (senderWith g q history p).timer (flowOf q) now.val)
+      (ht : tm.map (·.val) = (senderOf g q history).timer (flowOf q) now.val)
       (hd : (if q.rto_ns.val ≠ 0 then some due.val else none) =
-        ((senderWith g q history p).timer (flowOf q) now.val).or (senderWith g q history p).deadline)
+        ((senderOf g q history).timer (flowOf q) now.val).or (senderOf g q history).deadline)
       (hz : q.rto_ns.val = 0 → due = q.rto_deadline_ns)
-      (eq : ok (core.result.Result.Ok (some (({
+      (eq : ok (core.result.Result.Ok ((({
             psn := q.next_psn
             bytes := bytes
             retransmission := decide (q.next_psn < g.bytes_emitted)
             payload := payload } : roce.RoceEmission), wire), tm),
           { g with packets_emitted := packets', bytes_emitted := sent' },
           { q with
-            pacer := { q.pacer with credit_quanta := left }
+            pacer := { q.pacer with first_pacing_time_ns := now }
             next_psn := after
             rto_deadline_ns := due }, next1, sourced1) =
         ok ((core.result.Result.Ok (e, timer) : core.result.Result _ scalar.ExecutionError), g', q',
           next', sourced')) :
-      (senderWith g' q' history p, dataOf e, timer.map (·.val)) = ({ senderWith g q history p with
-          credit := credit.val - cost.val
-          next := (senderWith g q history p).next +
-            HpccSpec.packetPayloadBytes (flowOf q).mtu (flowOf q).total (senderWith g q history p).next
-          sent := if (senderWith g q history p).next < (senderWith g q history p).sent then (senderWith g q history p).sent
-            else (senderWith g q history p).next +
-              HpccSpec.packetPayloadBytes (flowOf q).mtu (flowOf q).total (senderWith g q history p).next
-          packets := if (senderWith g q history p).next < (senderWith g q history p).sent then
-            (senderWith g q history p).packets else (senderWith g q history p).packets + 1
-          deadline := ((senderWith g q history p).timer (flowOf q) now.val).or (senderWith g q history p).deadline },
-        some ⟨(senderWith g q history p).next,
-          HpccSpec.packetPayloadBytes (flowOf q).mtu (flowOf q).total (senderWith g q history p).next,
-          (flowOf q).wire (senderWith g q history p).next,
-          decide ((senderWith g q history p).next < (senderWith g q history p).sent)⟩,
-        (senderWith g q history p).timer (flowOf q) now.val) ∧
-      SenderEmits e g q g' q' ∧ PacketAllocated node count next sourced e next' sourced' ∧
-      (e.isSome → q'.snd_una.val < g'.bytes_emitted.val) := by
+      (senderOf g' q' history, dataOf (some e), timer.map (·.val)) = ({ senderOf g q history with
+          last := now.val
+          next := (senderOf g q history).next +
+            HpccSpec.packetPayloadBytes (flowOf q).mtu (flowOf q).total (senderOf g q history).next
+          sent := if (senderOf g q history).next < (senderOf g q history).sent then (senderOf g q history).sent
+            else (senderOf g q history).next +
+              HpccSpec.packetPayloadBytes (flowOf q).mtu (flowOf q).total (senderOf g q history).next
+          packets := if (senderOf g q history).next < (senderOf g q history).sent then
+            (senderOf g q history).packets else (senderOf g q history).packets + 1
+          deadline := ((senderOf g q history).timer (flowOf q) now.val).or (senderOf g q history).deadline },
+        some ⟨(senderOf g q history).next,
+          HpccSpec.packetPayloadBytes (flowOf q).mtu (flowOf q).total (senderOf g q history).next,
+          (flowOf q).wire (senderOf g q history).next,
+          decide ((senderOf g q history).next < (senderOf g q history).sent)⟩,
+        (senderOf g q history).timer (flowOf q) now.val) ∧
+      SenderEmits g q g' q' ∧ PacketAllocated node count next sourced (some e) next' sourced' := by
     have open' : q.snd_una.val < sent'.val := by rw [hs]; split <;> omega
     cases same eq
-    refine ⟨?_, ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl, rfl,
-      fun z => hz (z.resolve_left (by simp)), by simp⟩, alloc,
-      fun _ => open'⟩
+    refine ⟨?_, ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl, hz, open'⟩, alloc⟩
     rw [← hd, ← ht]
-    simp only [senderWith, senderOf, open', and_true]
-    simp only [dataOf, Option.map_some, sizev, hs, hp, leftv, afterv, wirev, old]
+    simp only [senderOf, open', and_true]
+    simp only [dataOf, Option.map_some, sizev, hs, hp, afterv, wirev, old]
     rfl
   have none' (h : ¬ (q.rto_ns.val ≠ 0 ∧ ¬ q.snd_una.val < g.bytes_emitted.val)) :
-      (senderWith g q history p).timer (flowOf q) now.val = none := by
+      (senderOf g q history).timer (flowOf q) now.val = none := by
     unfold HpccSpec.Sender.timer
     exact ite_eq_right fun e => h ⟨e.1, by have := e.2; simp only [senderOf] at this; omega⟩
   have kept (h : ¬ (q.rto_ns.val ≠ 0 ∧ ¬ q.snd_una.val < g.bytes_emitted.val)) :
       (if q.rto_ns.val ≠ 0 then some q.rto_deadline_ns.val else none) =
-        ((senderWith g q history p).timer (flowOf q) now.val).or (senderWith g q history p).deadline := by
+        ((senderOf g q history).timer (flowOf q) now.val).or (senderOf g q history).deadline := by
     rw [none' h, Option.none_or]
     simp only [senderOf]
     by_cases r : q.rto_ns.val = 0
@@ -466,7 +548,7 @@ theorem emitted {g q g' q' next sourced next' sourced' node count now flow e tim
     · have : q.snd_una.val < g.bytes_emitted.val := by omega
       simp [r, this]
   have fresh (h : q.rto_ns.val ≠ 0 ∧ ¬ q.snd_una.val < g.bytes_emitted.val) :
-      (senderWith g q history p).timer (flowOf q) now.val = some (now.val + q.rto_ns.val) := by
+      (senderOf g q history).timer (flowOf q) now.val = some (now.val + q.rto_ns.val) := by
     unfold HpccSpec.Sender.timer
     exact ite_eq_left ⟨h.1, by simp only [senderOf]; omega⟩
   by_cases again : q.next_psn < g.bytes_emitted
@@ -523,119 +605,156 @@ theorem emitted {g q g' q' next sourced next' sourced' node count now flow e tim
       exact leaf after packets' q.rto_deadline_ns none (by simp [again'])
         (by simp [again', hp]) (by rw [none' h]; rfl) (kept h) (fun _ => rfl) run
 
-/-- The pacer that `pace_reschedule` leaves behind. -/
-theorem rescheduled {g q g' q' emits now flow stop st tick} {history}
-    (idle : q.pacer_armed = false) (free : q.window_parked = false)
-    (out : emits = true → q.snd_una.val < g.bytes_emitted.val)
-    (window : q.snd_una.val ≤ q.next_psn.val)
-    (run : scalar.hpcc.pace_reschedule g q emits now flow stop = ok (.Ok (st, tick), g', q')) (p : Pacer) :
-    let s := senderWith g q history p
-    let pacer := s.after (flowOf q) now.val stop.val emits
-    senderWith g' q' history p = s ∧ tick.map (·.val) = pacer.due ∧ SenderStill g q g' q' ∧
-      q'.rto_deadline_ns = q.rto_deadline_ns ∧
-      (q'.pacer_armed = true → pacer = .armed g'.next_emission.departure_time_ns.val) ∧
-      (q'.pacer_armed = true → q'.window_parked = false) ∧
-      (q'.window_parked = true → st = .Blocked ∧ pacer = .held g'.next_emission.departure_time_ns.val) ∧
-      (q'.pacer_armed = false → q'.window_parked = false →
-        st = .Stopped ∧ pacer = .stopped g'.next_emission.departure_time_ns.val ∧
-            q.snd_una.val < (flowOf q).total ∨
-          st = .Blocked ∧ pacer = .idle) := by
-  intro s pacer
+/-! ## The next tick -/
+
+theorem scheduled_other {b s : Sender} (h : ∀ t, b.pacer ≠ .armed t) :
+    HpccSpec.scheduled b s = s.pacer.due := by
+  unfold HpccSpec.scheduled; split
+  · rename_i t e; exact absurd e (h t)
+  · rfl
+
+/-- What `restart_pacer` leaves behind when it makes the sender `s`. -/
+structure SenderRestarted (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator)
+    (history : List hpcc.HpccHistoryEntry) (s : Sender) (tick : Option U64)
+    (g' : image.FlowGeneratorState) (q' : hpcc.HpccGenerator) : Prop where
+  is : senderOf g' q' history = s
+  fit : SenderRests g' q'
+  tick : tick.map (·.val) = HpccSpec.scheduled (senderOf g q history) s
+  still : SenderStill g q g' q'
+  deadline : q'.rto_deadline_ns = q.rto_deadline_ns
+
+/-- **`restart_pacer` is the step of the specification.** A tick, a reply, a timeout and an open link all end with it. -/
+theorem restarted {g q g' q' now stop tick} {history} (hf : (flowOf q).Valid) (rate : 0 < q.current_rate_bps.val)
+    (one : q.pacer_armed = true → q.window_parked = false) (waits : q.window_parked = true → g.next_emission.status ≠ .Stopped)
+    (run : scalar.hpcc.restart_pacer g q now stop = ok (.Ok tick, g', q')) :
+    SenderRestarted g q history ((senderOf g q history).restart (flowOf q) now.val stop.val) tick g' q' := by
   have total : (flowOf q).total = q.pacer.total_bytes.val := rfl
-  have still : SenderStill g q g q := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  unfold scalar.hpcc.pace_reschedule at run
+  have pacer : (senderOf g q history).pacer = pacerOf g.next_emission.status g.next_emission.departure_time_ns q := rfl
+  unfold scalar.hpcc.restart_pacer at run
+  cases a : q.pacer_armed
+  case true =>
+    rw [a] at run; simp only [ite_true] at run; cases same run
+    have p : (senderOf g q history).pacer = .armed g.next_emission.departure_time_ns.val := by rw [pacer]; simp [pacerOf, a]
+    have s : (senderOf g q history).restart (flowOf q) now.val stop.val = senderOf g q history := by unfold Sender.restart; rw [p]
+    rw [s]
+    exact ⟨rfl, ⟨one, fun w => absurd (one a) (by simp [w]), fun h => absurd h (by simp [a])⟩,
+      by unfold HpccSpec.scheduled; rw [p]; rfl, .refl, rfl⟩
+  rw [a] at run
+  simp only [Bool.false_eq_true, ite_false] at run
+  have loose : ∀ t, (senderOf g q history).pacer ≠ .armed t := by
+    intro t; rw [pacer]; unfold pacerOf; rw [a]
+    cases q.window_parked <;> cases g.next_emission.status <;> simp
+  -- The state that the code stores, with the pacer `p`.
+  have leaf {g1 : image.FlowGeneratorState} {q1 : hpcc.HpccGenerator} {tick1 : Option U64} (p : Pacer)
+      (s : (senderOf g q history).restart (flowOf q) now.val stop.val = { senderOf g q history with pacer := p })
+      (gen : ∃ st time, g1 = { g with next_emission := { g.next_emission with status := st, departure_time_ns := time } } ∧
+        ∃ off held, q1 = { q with pacer_armed := off, window_parked := held } ∧ pacerOf st time q1 = p)
+      (fit : SenderRests g1 q1) (next : tick1.map (·.val) = p.due)
+      (eq : ok ((core.result.Result.Ok tick1 : core.result.Result (Option U64) scalar.ExecutionError), g1, q1) = ok (.Ok tick, g', q')) :
+      SenderRestarted g q history ((senderOf g q history).restart (flowOf q) now.val stop.val) tick g' q' := by
+    cases same eq
+    obtain ⟨st, time, rfl, off, held, rfl, is⟩ := gen
+    rw [s]
+    refine ⟨?_, fit, by rw [scheduled_other loose]; exact next, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+    rw [← is]; rfl
   by_cases done : q.next_psn ≥ q.pacer.total_bytes
-  · rw [ite_eq_left done] at run; cases same run
-    have : pacer = .idle := ite_eq_left ((UScalar.le_equiv _ _).mp done)
-    exact ⟨rfl, by rw [this]; rfl, still, rfl, by simp [idle], fun _ => free, by simp [free],
-      fun _ _ => .inr ⟨rfl, this⟩⟩
+  · rw [ite_eq_left done] at run
+    have done : (flowOf q).total ≤ (senderOf g q history).next := (UScalar.le_equiv _ _).mp done
+    refine leaf .idle ?_ ⟨.Blocked, g.next_emission.departure_time_ns, rfl, false, false, by rw [← a], by simp [pacerOf]⟩
+      ⟨fun _ => rfl, fun h => (by cases h), fun _ _ => .inl rfl⟩ rfl run
+    unfold Sender.restart
+    split
+    · rename_i t e; exact absurd e (loose t)
+    all_goals exact ite_eq_left done
   rw [ite_eq_right done] at run
-  have done : ¬ q.pacer.total_bytes.val ≤ q.next_psn.val := fun e => done ((UScalar.le_equiv _ _).mpr e)
-  obtain ⟨o, add, run⟩ := bound run
+  have done : ¬ (flowOf q).total ≤ (senderOf g q history).next := mt (UScalar.le_equiv _ _).mpr done
+  obtain ⟨⟨gs, b⟩, look, run⟩ := bound run
+  have test : gs = g.next_emission.status ∧ (b = true ↔ g.next_emission.status = .Stopped) := by
+    cases st : g.next_emission.status <;> rw [st] at look <;> cases same look <;> simp
+  clear look
+  obtain ⟨rfl, test⟩ := test
+  simp only [uncurry] at run
+  cases b with
+  | true =>
+    have st := test.mp rfl
+    have w : q.window_parked = false := by
+      cases w : q.window_parked
+      · rfl
+      · exact absurd st (waits w)
+    simp only [ite_true] at run
+    have p : (senderOf g q history).pacer = .stopped g.next_emission.departure_time_ns.val := by rw [pacer]; simp [pacerOf, a, w, st]
+    refine leaf (.stopped g.next_emission.departure_time_ns.val) ?_ ⟨g.next_emission.status, g.next_emission.departure_time_ns, rfl, false,
+      false, by rw [← a], by simp [pacerOf, st]⟩ ⟨fun _ => rfl, fun h => (by cases h), fun _ _ => .inr st⟩ rfl run
+    unfold Sender.restart
+    rw [p]
+    simp only
+    rw [ite_eq_right done, ← p]
+  | false =>
+  have st : g.next_emission.status ≠ .Stopped := fun e => by cases test.mpr e
+  simp only [Bool.false_eq_true, ite_false] at run
+  -- A sender without a tick that has data to send.
+  have again : (senderOf g q history).restart (flowOf q) now.val stop.val =
+      if (senderOf g q history).closed then { senderOf g q history with pacer := .held }
+      else { senderOf g q history with pacer := HpccSpec.schedule stop.val ((senderOf g q history).aim (flowOf q) now.val) } := by
+    unfold Sender.restart
+    split
+    · rename_i t e; exact absurd e (loose t)
+    · rename_i t e
+      rw [pacer] at e; unfold pacerOf at e; rw [a] at e
+      cases w : q.window_parked <;> cases s : g.next_emission.status <;> simp [w, s] at e st
+    all_goals exact ite_eq_right done
+  obtain ⟨b, shut, run⟩ := bound run
+  rw [closed_of (g := g) (history := history) shut] at again
+  cases b with
+  | true =>
+    simp only [ite_true] at run again
+    exact leaf .held again ⟨.Blocked, g.next_emission.departure_time_ns, rfl, false, true, by rw [← a], by simp [pacerOf]⟩
+      ⟨fun h => absurd h (by simp [a]), fun _ => rfl, fun _ _ => .inl rfl⟩ rfl run
+  | false =>
+  simp only [Bool.false_eq_true, ite_false] at run again
+  obtain ⟨o, one', run⟩ := bound run
   obtain ⟨t, made, run⟩ | ⟨e, run⟩ := asked run
   rotate_left
   · dsimp only at run; obtain ⟨_, run⟩ := broken run; cases same run
   dsimp only at run
-  have tv : t.val = now.val + (flowOf q).interval := plus ((same add).trans made)
+  rw [made] at one'
+  have tv : t.val = (senderOf g q history).aim (flowOf q) now.val := by
+    obtain ⟨o', two, value, _⟩ := next_tick_ns_refines
+      { g with next_emission := { g.next_emission with status := .Blocked } } { q with window_parked := false } now history hf rate
+    exact value t (same (two.symm.trans one'))
+  rw [← tv] at again
   by_cases late : t > stop
-  · rw [ite_eq_left late] at run; cases same run
-    have late := (UScalar.lt_equiv _ _).mp late
-    have : pacer = .stopped t.val := by
-      simp only [pacer, Sender.after]
-      rw [ite_eq_right (by exact done), ite_eq_left (by omega), tv]
-    exact ⟨rfl, by rw [this]; rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl,
-      by simp [idle], fun _ => free, by simp [free], fun _ _ => .inl ⟨rfl, this, by omega⟩⟩
-  rw [ite_eq_right late] at run
-  have late : ¬ stop.val < t.val := fun e => late ((UScalar.lt_equiv _ _).mpr e)
-  have pick : pacer = if emits = true ∧ s.closed = true ∧ s.deadline ≠ some t.val then .held t.val
-      else .armed t.val := by
-    simp only [pacer, Sender.after]
-    rw [ite_eq_right (by exact done), ite_eq_right (by omega), tv]
-  have arm (eq : pacer = .armed t.val)
-      (run : ok (core.result.Result.Ok (image.GeneratorStatus.Blocked, some t),
-          { g with next_emission := { g.next_emission with departure_time_ns := t } },
-          { q with pacer_armed := true }) =
-        ok ((core.result.Result.Ok (st, tick) : core.result.Result _ scalar.ExecutionError), g', q')) :
-      senderWith g' q' history p = s ∧ tick.map (·.val) = pacer.due ∧ SenderStill g q g' q' ∧
-      q'.rto_deadline_ns = q.rto_deadline_ns ∧
-      (q'.pacer_armed = true → pacer = .armed g'.next_emission.departure_time_ns.val) ∧
-      (q'.pacer_armed = true → q'.window_parked = false) ∧
-      (q'.window_parked = true → st = .Blocked ∧ pacer = .held g'.next_emission.departure_time_ns.val) ∧
-      (q'.pacer_armed = false → q'.window_parked = false →
-        st = .Stopped ∧ pacer = .stopped g'.next_emission.departure_time_ns.val ∧
-            q.snd_una.val < (flowOf q).total ∨
-          st = .Blocked ∧ pacer = .idle) := by
-    cases same run
-    exact ⟨rfl, by rw [eq]; rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl,
-      fun _ => eq, fun _ => free, by simp [free], by simp⟩
-  have hold (eq : pacer = .held t.val)
-      (run : ok (core.result.Result.Ok (image.GeneratorStatus.Blocked, none),
-          { g with next_emission := { g.next_emission with departure_time_ns := t } },
-          { q with window_parked := true }) =
-        ok ((core.result.Result.Ok (st, tick) : core.result.Result _ scalar.ExecutionError), g', q')) :
-      senderWith g' q' history p = s ∧ tick.map (·.val) = pacer.due ∧ SenderStill g q g' q' ∧
-      q'.rto_deadline_ns = q.rto_deadline_ns ∧
-      (q'.pacer_armed = true → pacer = .armed g'.next_emission.departure_time_ns.val) ∧
-      (q'.pacer_armed = true → q'.window_parked = false) ∧
-      (q'.window_parked = true → st = .Blocked ∧ pacer = .held g'.next_emission.departure_time_ns.val) ∧
-      (q'.pacer_armed = false → q'.window_parked = false →
-        st = .Stopped ∧ pacer = .stopped g'.next_emission.departure_time_ns.val ∧
-            q.snd_una.val < (flowOf q).total ∨
-          st = .Blocked ∧ pacer = .idle) := by
-    cases same run
-    exact ⟨rfl, by rw [eq]; rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl,
-      by simp [idle], by simp [idle], fun _ => ⟨rfl, eq⟩, by simp⟩
-  cases emits with
-  | false => exact arm (by rw [pick]; simp) run
-  | true =>
-    simp only [ite_true] at run
-    obtain ⟨b, closed, run⟩ := bound run
-    have closed : s.closed = b := by
-      rw [window_bound_refines] at closed; exact same closed
-    cases b with
-    | false => exact arm (by rw [pick]; simp [closed]) run
-    | true =>
-      simp only [ite_true] at run
-      have open' := out rfl
-      by_cases r : (q.rto_ns != 0#u64) = true
-      · rw [ite_eq_left r] at run
-        have r : q.rto_ns.val ≠ 0 := by simpa [bne_iff_ne, UScalar.eq_equiv] using r
-        have due : s.deadline = some q.rto_deadline_ns.val := by simp [s, senderOf, r, open']
-        by_cases d : q.rto_deadline_ns = t
-        · rw [ite_eq_left d] at run
-          exact arm (by rw [pick]; simp [due, d]) run
-        · rw [ite_eq_right d] at run
-          have d : q.rto_deadline_ns.val ≠ t.val := fun e => d (UScalar.eq_of_val_eq e)
-          exact hold (by rw [pick]; simp [due, d, closed]) run
-      · rw [ite_eq_right r] at run
-        have r : q.rto_ns.val = 0 := by simpa [bne_iff_ne, UScalar.eq_equiv] using r
-        have due : s.deadline = none := by simp [s, senderOf, r]
-        exact hold (by rw [pick]; simp [due, closed]) run
+  · rw [ite_eq_left late] at run
+    have late : stop.val < t.val := (UScalar.lt_equiv _ _).mp late
+    have p : HpccSpec.schedule stop.val t.val = .stopped t.val := ite_eq_right (Nat.not_le_of_lt late)
+    rw [p] at again
+    exact leaf (.stopped t.val) again ⟨.Stopped, t, rfl, false, false, by rw [← a], by simp [pacerOf]⟩
+      ⟨fun _ => rfl, fun h => (by cases h), fun _ _ => .inr rfl⟩ rfl run
+  · rw [ite_eq_right late] at run
+    have late : ¬ stop.val < t.val := mt (UScalar.lt_equiv _ _).mpr late
+    have p : HpccSpec.schedule stop.val t.val = .armed t.val := ite_eq_left (Nat.le_of_not_lt late)
+    rw [p] at again
+    exact leaf (.armed t.val) again ⟨.Blocked, t, rfl, true, false, rfl, by simp [pacerOf]⟩
+      ⟨fun _ => rfl, fun h => (by cases h), fun h => by cases h⟩ rfl run
 
-theorem SenderStill.trans {a p b q c r} (h : SenderStill a p b q) (k : SenderStill b q c r) : SenderStill a p c r :=
-  ⟨k.flow.trans h.flow, k.rng.trans h.rng, k.arrivals.trans h.arrivals, k.payload.trans h.payload,
-    k.config.trans h.config, k.mtu.trans h.mtu, k.total.trans h.total, k.interval.trans h.interval,
-    k.overhead.trans h.overhead, k.rto.trans h.rto, k.token.trans h.token⟩
+/-- The step after `restart_pacer`: the stored sender is valid and is `s`. -/
+theorem restarted_settle {hops : Nat} {g q g1 q1 g2 tick s} {history}
+    (valid : s.Valid (flowOf q) hops) (hf : (flowOf q).Valid) (r : SenderRestarted g q history s tick g1 q1)
+    (quiet : s.deadline = none → q.rto_deadline_ns.val = 0)
+    (token : g.next_emission.payload = q.pacing_timer_payload)
+    (run : scalar.hpcc.settle_sender g1 q1 = ok g2) (kind : image.FlowGeneratorKind) :
+    senderOf { g2 with kind := kind } q1 history = s ∧ SenderHolds hops { g2 with kind := kind } q1 history ∧
+      SenderStill g q { g2 with kind := kind } q1 := by
+  have f := r.still.flowOf
+  obtain ⟨rfl⟩ := r.is
+  have core := settle (by rw [f]; exact hf) (by rw [f]; exact valid) run r.fit
+    (fun h => by rw [r.deadline]; exact quiet h) (by rw [r.still.payload, r.still.token]; exact token) kind
+  exact ⟨core.1, core.2.1, r.still.trans core.2.2⟩
+
+theorem restart_deadline {f now stop} (s : Sender) : (s.restart f now stop).deadline = s.deadline := by
+  unfold Sender.restart; (repeat' split) <;> rfl
+
+/-! ## A pacing tick -/
 
 /-- The sender whose scheduled tick arrives: the handler of the pacing timer clears the flag. -/
 abbrev disarmed (q : hpcc.HpccGenerator) : hpcc.HpccGenerator := { q with pacer_armed := false }
@@ -645,7 +764,6 @@ sender, packet, timeout and next tick, and a valid sender again. -/
 theorem pace_spec {hops : Nat} {g g' : image.FlowGeneratorState} {q q' : hpcc.HpccGenerator}
     {next sourced next' sourced' : U64} {node count parent flow stop out} {history}
     (valid : SenderHolds hops g q history) (armed : q.pacer_armed = true)
-    (now : g.next_emission.departure_time_ns = parent.key.time_ns)
     (run : scalar.hpcc.pace g (disarmed q) next sourced node count parent flow stop =
       ok (.Ok out, g', q', next', sourced')) :
     let tick := (senderOf g q history).tick (flowOf q) parent.key.time_ns.val stop.val
@@ -654,161 +772,103 @@ theorem pace_spec {hops : Nat} {g g' : image.FlowGeneratorState} {q q' : hpcc.Hp
       SenderHolds hops g' q' history ∧ g'.kind = .Hpcc q' ∧ SenderStill g q g' q' ∧
       PacketAllocated node count next sourced out.emission next' sourced' := by
   intro tick
-  have spec := HpccSpec.tick_valid (now := parent.key.time_ns.val) (stop := stop.val) valid.flow valid.sender
+  have spec : tick.sender.Valid (flowOf q) hops := HpccSpec.tick_valid (now := parent.key.time_ns.val) (stop := stop.val) valid.flow valid.sender
   have una := valid.sender.una_next
-  have free : (disarmed q).window_parked = false := valid.one armed
-  have total : (flowOf q).total = q.pacer.total_bytes.val := rfl
-  have flow' : flowOf (disarmed q) = flowOf q := rfl
-  have base : senderWith g (disarmed q) history .idle = { senderOf g q history with pacer := .idle } := rfl
+  have free : q.window_parked = false := valid.one armed
+  have live : g.next_emission.status ≠ .Stopped := by
+    intro st
+    have status := valid.status
+    rw [st] at status
+    unfold Sender.status at status
+    rw [show (senderOf g q history).pacer = .armed g.next_emission.departure_time_ns.val by simp [senderOf, pacerOf, armed]] at status
+    simp only [statusOf] at status
+    (repeat' split at status) <;> cases status
+  -- The sender after the flag is cleared.
+  have base : senderOf g (disarmed q) history = { senderOf g q history with pacer := .idle } := by
+    show { senderOf g q history with pacer := pacerOf g.next_emission.status g.next_emission.departure_time_ns (disarmed q) } = _
+    congr 1
+    unfold pacerOf
+    simp only [free, Bool.false_eq_true, ite_false]
   unfold scalar.hpcc.pace at run
-  -- The part after the test of the window.
-  have rest (open' : ¬ ((senderOf g q history).next < (flowOf q).total ∧ (senderOf g q history).closed = true))
-      {r : core.result.Result (Option (roce.RoceEmission × U64) × Option U64) scalar.ExecutionError}
-      {g1 q1 n1 s1}
-      (one : scalar.hpcc.pace_emit g (disarmed q) next sourced node count parent.key.time_ns flow =
-        ok (r, g1, q1, n1, s1)) {e timer} (good : r = .Ok (e, timer))
-      {r2 : core.result.Result (image.GeneratorStatus × Option U64) scalar.ExecutionError} {g2 q2}
-      (two : scalar.hpcc.pace_reschedule g1 q1 e.isSome parent.key.time_ns flow stop = ok (r2, g2, q2))
-      {st t} (good2 : r2 = .Ok (st, t)) {g3} (three : scalar.hpcc.settle_sender g2 q2 st = ok g3)
-      (last : ok ((core.result.Result.Ok { emission := e, tick_ns := t, timer_ns := timer } :
-          core.result.Result _ scalar.ExecutionError), { g3 with kind := .Hpcc q2 }, q2, n1, s1) =
-        ok (.Ok out, g', q', next', sourced')) :
-      senderOf g' q' history = tick.sender ∧ dataOf out.emission = tick.data ∧
-      out.timer_ns.map (·.val) = tick.timer ∧ out.tick_ns.map (·.val) = tick.tick ∧
-      SenderHolds hops g' q' history ∧ g'.kind = .Hpcc q' ∧ SenderStill g q g' q' ∧
-      PacketAllocated node count next sourced out.emission next' sourced' := by
-    subst good good2
-    obtain ⟨sent, emits, alloc, outstanding⟩ := emitted (q := disarmed q) (history := history)
-      (by exact valid.flow) (by exact una) one
-      (senderOf g q history).pacer
-    have full : senderWith g (disarmed q) history (senderOf g q history).pacer = senderOf g q history := rfl
-    rw [full, flow'] at sent
-    have f1 : flowOf q1 = flowOf q := emits.still.flowOf
-    have tickv : tick = _ := ite_eq_right open'
-    rw [← sent] at tickv
-    simp only at tickv
-    have some' : (dataOf e).isSome = e.isSome := by cases e <;> rfl
-    rw [some'] at tickv
-    have sentv : (senderWith g1 q1 history (senderOf g q history).pacer) = ((senderOf g q history).send (flowOf q)
-        parent.key.time_ns.val).1 := congrArg Prod.fst sent
-    have una1 : q1.snd_una.val ≤ q1.next_psn.val := by
-      have una' : tick.sender.una ≤ tick.sender.next := spec.una_next
-      rw [tickv] at una'; exact una'
-    obtain ⟨keep, due, still, deadline, a, o, h, i⟩ := rescheduled (history := history)
-      (emits.armed.trans rfl) (emits.parked.trans free) outstanding una1 two (senderOf g q history).pacer
-    rw [f1] at due a h i
-    have f2 : flowOf q2 = flowOf q := still.flowOf.trans f1
-    have sv : tick.sender = { senderWith g1 q1 history (senderOf g q history).pacer with
-        pacer := (senderWith g1 q1 history (senderOf g q history).pacer).after (flowOf q)
-          parent.key.time_ns.val stop.val e.isSome } := by rw [tickv]
-    have pv := congrArg Sender.pacer sv
-    simp only at pv
-    have core := settle (hops := hops) (history := history) (s := tick.sender) (by rw [f2]; exact valid.flow)
-      (by rw [f2]; exact spec) three (by rw [sv, ← keep]) (fun x => by rw [pv]; exact a x)
-      (fun _ x => by rw [pv]; exact (h x).2) (fun x y _ => by
-        rw [pv]
-        rcases i x y with ⟨p, q, _⟩ | ⟨p, q⟩
-        · exact .inl ⟨p, q⟩
-        · exact .inr ⟨p, q⟩)
-      (fun x y z => by
-        rw [pv]
-        rcases i x y with ⟨_, _, w⟩ | ⟨_, q⟩
-        · refine absurd ?_ z
-          rw [f2, sv]; exact w
-        · exact q) (fun _ x => (h x).1) o ?_ ?_ (.Hpcc q2)
-    · cases same last
-      refine ⟨core.1, by rw [tickv], by rw [tickv], by rw [tickv]; exact due, core.2.1, rfl,
-        ?_, alloc⟩
-      have := (emits.still.trans still).trans core.2.2
-      exact ⟨this.flow, this.rng, this.arrivals, this.payload, this.config, this.mtu, this.total,
-        this.interval, this.overhead, this.rto, this.token⟩
-    · intro none'
-      rw [deadline]
-      by_cases r : q.rto_ns.val = 0
-      · rw [emits.quiet (.inr r)]
-        exact valid.quiet (by simp [senderOf, r])
-      · have r1 : q1.rto_ns.val ≠ 0 := by rw [emits.still.rto]; exact r
-        rw [sv] at none'
-        simp only [senderOf, r1, ne_eq, not_false_eq_true, true_and, ite_eq_right_iff, reduceCtorEq,
-          imp_false] at none'
-        have d := valid.quiet
-        -- No byte is outstanding, so no packet left and nothing changed.
-        cases e with
-        | some e => exact absurd (outstanding rfl) none'
-        | none =>
-          rw [emits.quiet (.inl rfl)]
-          rw [emits.una, emits.sent rfl] at none'
-          exact valid.quiet (by simp only [senderOf]; rw [ite_eq_right fun x => none' x.2])
-    · rw [still.payload, emits.still.payload, still.token, emits.still.token]; exact valid.token
-  -- One proof for both places where the code sends.
-  have go (open' : ¬ ((senderOf g q history).next < (flowOf q).total ∧ (senderOf g q history).closed = true))
-      (run : (do
-        let (r, generator1, sender1, next1, sourced1) ← scalar.hpcc.pace_emit g (disarmed q) next sourced node
-          count parent.key.time_ns flow
-        let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-        match cf with
-        | core.ops.control_flow.ControlFlow.Continue val =>
-          let (emission, timer_ns) := val
-          let b1 := core.option.Option.is_some emission
-          let (r1, generator2, sender2) ← scalar.hpcc.pace_reschedule generator1 sender1 b1
-            parent.key.time_ns flow stop
-          let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
-          match cf1 with
-          | core.ops.control_flow.ControlFlow.Continue val1 =>
-            let (parked_status, tick_ns) := val1
-            let generator3 ← scalar.hpcc.settle_sender generator2 sender2 parked_status
-            ok (core.result.Result.Ok
-                ({ emission := emission, tick_ns := tick_ns, timer_ns := timer_ns } : scalar.hpcc.TickOutcome),
-              { generator3 with kind := (image.FlowGeneratorKind.Hpcc sender2) }, sender2, next1, sourced1)
-          | core.ops.control_flow.ControlFlow.Break residual =>
-            let r2 ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-              scalar.hpcc.TickOutcome (core.convert.FromSame scalar.ExecutionError) residual
-            ok (r2, generator2, sender2, next1, sourced1)
-        | core.ops.control_flow.ControlFlow.Break residual =>
-          let r1 ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-            scalar.hpcc.TickOutcome (core.convert.FromSame scalar.ExecutionError) residual
-          ok (r1, generator1, sender1, next1, sourced1)) = ok (.Ok out, g', q', next', sourced')) :
-      senderOf g' q' history = tick.sender ∧ dataOf out.emission = tick.data ∧
-      out.timer_ns.map (·.val) = tick.timer ∧ out.tick_ns.map (·.val) = tick.tick ∧
-      SenderHolds hops g' q' history ∧ g'.kind = .Hpcc q' ∧ SenderStill g q g' q' ∧
-      PacketAllocated node count next sourced out.emission next' sourced' := by
+  rw [ready_refines g (disarmed q) _ history valid.flow valid.rate, bind_ok, base] at run
+  -- The end of the step, after the packet.
+  have rest {g1 : image.FlowGeneratorState} {q1 : hpcc.HpccGenerator} {data : Option HpccSpec.Data} {timer : Option Nat}
+      (sent : (senderOf g1 q1 history, data, timer) =
+        ({ senderOf g q history with pacer := .idle } : Sender).send (flowOf q) parent.key.time_ns.val)
+      (still : SenderStill g q g1 q1) (parked : q1.window_parked = false) (off : q1.pacer_armed = false)
+      (run1 : g1.next_emission.status ≠ .Stopped) (rate : q1.current_rate_bps = q.current_rate_bps)
+      (quiet : (senderOf g1 q1 history).deadline = none → q1.rto_deadline_ns.val = 0)
+      {t g2 q2 g3} (two : scalar.hpcc.restart_pacer g1 q1 parent.key.time_ns stop = ok (.Ok t, g2, q2))
+      (three : scalar.hpcc.settle_sender g2 q2 = ok g3) :
+      senderOf { g3 with kind := .Hpcc q2 } q2 history = tick.sender ∧ data = tick.data ∧ timer = tick.timer ∧
+        t.map (·.val) = tick.tick ∧ SenderHolds hops { g3 with kind := .Hpcc q2 } q2 history ∧
+        SenderStill g q { g3 with kind := .Hpcc q2 } q2 := by
+    have f1 : flowOf q1 = flowOf q := still.flowOf
+    have tickv : tick = ⟨(senderOf g1 q1 history).restart (flowOf q) parent.key.time_ns.val stop.val, data, timer,
+        ((senderOf g1 q1 history).restart (flowOf q) parent.key.time_ns.val stop.val).pacer.due⟩ := by
+      simp only [tick]
+      unfold Sender.tick
+      rw [← sent]
+    have r := restarted (history := history) (by rw [f1]; exact valid.flow) (by rw [rate]; exact valid.rate)
+      (fun h => by rw [off] at h; cases h) (fun h => by rw [parked] at h; cases h) two
+    rw [f1] at r
+    have core := restarted_settle (hops := hops) (by rw [f1]; rw [tickv] at spec; exact spec) (by rw [f1]; exact valid.flow) r
+      (fun h => quiet (by rw [restart_deadline] at h; exact h))
+      (by rw [still.payload, still.token]; exact valid.token) three (.Hpcc q2)
+    have due := r.tick
+    rw [scheduled_other (fun t => by
+      show pacerOf _ _ _ ≠ _; unfold pacerOf; rw [off, parked]; cases g1.next_emission.status <;> simp)] at due
+    rw [tickv]
+    exact ⟨core.1, rfl, rfl, due, core.2.1, still.trans core.2.2⟩
+  cases yes : ({ senderOf g q history with pacer := .idle } : Sender).ready (flowOf (disarmed q)) parent.key.time_ns.val with
+  | true =>
+    rw [yes] at run
+    simp only [ite_true] at run
     obtain ⟨⟨r, g1, q1, n1, s1⟩, one, run⟩ := bound run
     obtain ⟨⟨e, timer⟩, good, run⟩ | ⟨e, run⟩ := tried run
     rotate_left
     · dsimp only at run; obtain ⟨_, run⟩ := broken run; cases same run
     dsimp only at run
     obtain ⟨⟨r2, g2, q2⟩, two, run⟩ := bound run
-    obtain ⟨⟨st, t⟩, good2, run⟩ | ⟨e, run⟩ := tried run
+    obtain ⟨t, good2, run⟩ | ⟨e, run⟩ := tried run
     rotate_left
     · dsimp only at run; obtain ⟨_, run⟩ := broken run; cases same run
     dsimp only at run
     obtain ⟨g3, three, last⟩ := bound run
-    exact rest open' one good two good2 three last
-  by_cases more : (disarmed q).next_psn < (disarmed q).pacer.total_bytes
-  · rw [ite_eq_left more] at run
-    have more' : (senderOf g q history).next < (flowOf q).total := (UScalar.lt_equiv _ _).mp more
-    obtain ⟨b, closed, run⟩ := bound run
-    have closed : (senderOf g q history).closed = b := by
-      rw [window_bound_refines] at closed; exact same closed
-    cases b with
-    | false => exact go (by simp [closed]) run
-    | true =>
-      simp only [ite_true] at run
-      obtain ⟨g1, set, run⟩ := bound run
-      have tickv : tick = ⟨{ senderOf g q history with pacer := .held parent.key.time_ns.val },
-          none, none, none⟩ := ite_eq_left ⟨more', closed⟩
-      have core := settle (q := { disarmed q with window_parked := true }) (hops := hops) (history := history)
-        (s := tick.sender) valid.flow spec set
-        (by rw [tickv]; rfl) (fun h => by cases h) (fun _ _ => by rw [tickv, now]) (fun _ h => by cases h)
-        (fun _ h => by cases h) (fun _ _ => rfl) (fun h => by cases h)
-        (fun h => valid.quiet (by rw [tickv] at h; exact h)) valid.token
-        (.Hpcc { disarmed q with window_parked := true })
-      cases same run
-      refine ⟨core.1, by rw [tickv]; rfl, by rw [tickv]; rfl, by rw [tickv]; rfl, core.2.1, rfl, ?_, rfl, rfl⟩
-      have := core.2.2
-      exact ⟨this.flow, this.rng, this.arrivals, this.payload, this.config, this.mtu, this.total,
-        this.interval, this.overhead, this.rto, this.token⟩
-  · rw [ite_eq_right more] at run
-    exact go (fun h => more ((UScalar.lt_equiv _ _).mpr h.1)) run
+    subst good good2
+    obtain ⟨sent, emits, alloc⟩ := emitted (q := disarmed q) (history := history) (by exact valid.flow) (by exact una)
+      (by rw [base]; exact yes) one
+    rw [base] at sent
+    have still : SenderStill g q g1 q1 := ⟨emits.still.flow, emits.still.rng, emits.still.arrivals, emits.still.payload,
+      emits.still.config, emits.still.mtu, emits.still.total, emits.still.interval, emits.still.overhead, emits.still.rto, emits.still.token⟩
+    have rate : q1.current_rate_bps = q.current_rate_bps := by
+      have := congrArg (fun x => x.1.control.currentRateBps) sent
+      rw [HpccSpec.send_full yes] at this
+      exact UScalar.eq_of_val_eq this
+    obtain ⟨h1, h2, h3, h4, h5, h6⟩ := rest sent still (emits.parked.trans free) (emits.armed.trans rfl)
+      (by rw [emits.emission]; exact live) rate (fun h => by
+        by_cases z : q.rto_ns.val = 0
+        · rw [emits.quiet z]; exact valid.quiet (by simp [senderOf, z])
+        · have z1 : q1.rto_ns.val ≠ 0 := by rw [emits.still.rto]; exact z
+          simp only [senderOf] at h
+          rw [ite_eq_left ⟨z1, emits.sent⟩] at h; cases h) two three
+    cases same last
+    exact ⟨h1, h2, h3, h4, h5, rfl, h6, alloc⟩
+  | false =>
+    rw [yes] at run
+    simp only [Bool.false_eq_true, ite_false] at run
+    obtain ⟨⟨r2, g2, q2⟩, two, run⟩ := bound run
+    obtain ⟨t, good2, run⟩ | ⟨e, run⟩ := tried run
+    rotate_left
+    · dsimp only at run; obtain ⟨_, run⟩ := broken run; cases same run
+    dsimp only at run
+    obtain ⟨g3, three, last⟩ := bound run
+    subst good2
+    obtain ⟨h1, h2, h3, h4, h5, h6⟩ := rest (data := none) (timer := none)
+      (by rw [base, HpccSpec.send_not (by rw [show (flowOf q) = flowOf (disarmed q) from rfl, yes]; simp)])
+      (⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ : SenderStill g q g (disarmed q)) free rfl live rfl
+      (fun h => valid.quiet (by rw [base] at h; exact h)) two three
+    cases same last
+    exact ⟨h1, h2, h3, h4, h5, rfl, h6, rfl, rfl⟩
 
 end HpccProof
