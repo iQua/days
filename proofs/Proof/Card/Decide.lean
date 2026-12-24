@@ -58,11 +58,11 @@ theorem Kept.live {need : Need} {next : image.ScheduledEmission} {armed : Bool} 
   rcases more with rfl | rfl <;> cases armed <;> cases hs : next.status <;>
     simp_all [pacerOf, statusOf, Pacer.status]
 
-/-- What `card::decide` leaves behind: the pacer of the specification, with `need` and a turn at `t`. `was` says that the
-retries were used up before the step. -/
-structure Decided (need : Need) (was : Bool) (t latest by_ stop : Nat) (next : image.ScheduledEmission) (armed : Bool)
+/-- What `card::decide` leaves behind: the pacer of the specification, with `need`, a turn at `t`, and a new tick at `k`. `was`
+says that the retries were used up before the step. -/
+structure Decided (need : Need) (was : Bool) (t k by_ stop : Nat) (next : image.ScheduledEmission) (armed : Bool)
     (tick : Option U64) (next' : image.ScheduledEmission) (armed' : Bool) : Prop where
-  pacer : pacerOf (need = .exhausted) next' armed' = (pacerOf was next armed).next need t (min t latest) by_ stop
+  pacer : pacerOf (need = .exhausted) next' armed' = (pacerOf was next armed).next need t k by_ stop
   kept : Kept need next' armed'
   tick : tick.map (·.val) = (pacerOf was next armed).scheduled (pacerOf (need = .exhausted) next' armed')
   payload : next'.payload = next.payload
@@ -70,11 +70,11 @@ structure Decided (need : Need) (was : Bool) (t latest by_ stop : Nat) (next : i
 section
 variable {T : Type _} {inst : core.ops.function.FnOnce T Unit (Option U64)} {flow : event.FlowId}
   {next next' : image.ScheduledEmission} {armed armed' : Bool} {turn : T} {latest byNs stop : U64} {tick : Option U64}
-  {t : Nat} {was : Bool}
+  {t k : Nat} {was : Bool}
 
 private theorem decide_finished
     (run : scalar.card.decide inst flow next armed .Finished turn latest byNs stop = ok (.Ok tick, next', armed')) :
-    Decided .finished was t latest.val byNs.val stop.val next armed tick next' armed' := by
+    Decided .finished was t k byNs.val stop.val next armed tick next' armed' := by
   obtain ⟨status, departure, payload⟩ := next
   simp only [scalar.card.decide, ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at run
   obtain ⟨rfl, rfl, rfl⟩ := run
@@ -83,7 +83,7 @@ private theorem decide_finished
 
 private theorem decide_exhausted
     (run : scalar.card.decide inst flow next armed .Exhausted turn latest byNs stop = ok (.Ok tick, next', armed')) :
-    Decided .exhausted was t latest.val byNs.val stop.val next armed tick next' armed' := by
+    Decided .exhausted was t k byNs.val stop.val next armed tick next' armed' := by
   obtain ⟨status, departure, payload⟩ := next
   simp only [scalar.card.decide, ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at run
   obtain ⟨rfl, rfl, rfl⟩ := run
@@ -92,7 +92,7 @@ private theorem decide_exhausted
 
 private theorem decide_rest (live : next.status ≠ .Finished ∧ (armed = true → next.status = .Scheduled))
     (run : scalar.card.decide inst flow next armed .Rest turn latest byNs stop = ok (.Ok tick, next', armed')) :
-    Decided .rest false t latest.val byNs.val stop.val next armed tick next' armed' := by
+    Decided .rest false t k byNs.val stop.val next armed tick next' armed' := by
   obtain ⟨status, departure, payload⟩ := next
   simp only [scalar.card.decide, status_ne, bind_ok] at run
   cases armed <;> cases status <;> simp [statusOf] at live run <;> obtain ⟨rfl, rfl, rfl⟩ := run <;>
@@ -103,7 +103,7 @@ private theorem decide_rest (live : next.status ≠ .Finished ∧ (armed = true 
 private theorem decide_stays (live : next.status ≠ .Finished ∧ (armed = true → next.status = .Scheduled))
     (busy : next.status ≠ .Blocked)
     (run : scalar.card.decide inst flow next armed .Send turn latest byNs stop = ok (.Ok tick, next', armed')) :
-    Decided .send false t latest.val byNs.val stop.val next armed tick next' armed' := by
+    Decided .send false t k byNs.val stop.val next armed tick next' armed' := by
   obtain ⟨status, departure, payload⟩ := next
   simp only [scalar.card.decide, status_ne, bind_ok] at run
   cases armed <;> cases status <;> simp [statusOf] at live busy run <;> obtain ⟨rfl, rfl, rfl⟩ := run <;>
@@ -112,9 +112,9 @@ private theorem decide_stays (live : next.status ≠ .Finished ∧ (armed = true
 
 /-- A sender that rested looks at its turn. -/
 private theorem decide_looks (rests : next.status = .Blocked) (off : armed = false)
-    (at_ : ∀ o, inst.call_once turn () = ok (some o) → o.val = t)
+    (at_ : ∀ o, inst.call_once turn () = ok (some o) → o.val = t ∧ min o.val latest.val = k)
     (run : scalar.card.decide inst flow next armed .Send turn latest byNs stop = ok (.Ok tick, next', armed')) :
-    Decided .send false t latest.val byNs.val stop.val next armed tick next' armed' := by
+    Decided .send false t k byNs.val stop.val next armed tick next' armed' := by
   obtain ⟨status, departure, payload⟩ := next
   obtain rfl : status = .Blocked := rests
   subst off
@@ -128,7 +128,7 @@ private theorem decide_looks (rests : next.status = .Blocked) (off : armed = fal
     cases o with
     | none => simp [call] at run
     | some o =>
-      obtain rfl := at_ o call
+      obtain ⟨rfl, rfl⟩ := at_ o call
       have least : (core.cmp.impls.OrdU64.min o latest).val = min o.val latest.val := by
         simp [core.cmp.impls.OrdU64.min_val]
       simp only [call, bind_ok, lift] at run
@@ -160,14 +160,14 @@ private theorem decide_looks (rests : next.status = .Blocked) (off : armed = fal
           rw [was]
           simp only [pacerOf, Pacer.next, schedule, later, within, least, ite_false, ite_true]
 
-/-- **`card::decide` is `Pacer.next`.** If the retries were used up before the step, they still are (`sticks`). `live` is about
+/-- **`card::decide` is `Pacer.next`.** The tick comes at the turn, or at `latest` if that is earlier. If the retries were used up before the step, they still are (`sticks`). `live` is about
 a sender that is not at its end. It holds after `card::release`, and it holds if the sender was `Kept` and was not at its end
 before (`Kept.live`). -/
 theorem decide_spec {need : scalar.card.Need} (sticks : was = true → need = .Exhausted)
     (live : need = .Rest ∨ need = .Send → next.status ≠ .Finished ∧ (armed = true → next.status = .Scheduled))
-    (at_ : need = .Send → ∀ o, inst.call_once turn () = ok (some o) → o.val = t)
+    (at_ : need = .Send → ∀ o, inst.call_once turn () = ok (some o) → o.val = t ∧ min o.val latest.val = k)
     (run : scalar.card.decide inst flow next armed need turn latest byNs stop = ok (.Ok tick, next', armed')) :
-    Decided (needOf need) was t latest.val byNs.val stop.val next armed tick next' armed' := by
+    Decided (needOf need) was t k byNs.val stop.val next armed tick next' armed' := by
   cases need with
   | Finished => exact decide_finished run
   | Exhausted => exact decide_exhausted run
