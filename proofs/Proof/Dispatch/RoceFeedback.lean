@@ -211,7 +211,7 @@ theorem roce_spared {net : image.SimulationImage} {packet : image.PacketDescript
       kept := fun _ _ => rfl
       others := fun _ => id
       counted := Edges.roce_counted (tally.keeps keeps ⟨by rw [bytes, keeps.total]; exact within,
-        fun idle => by rw [keeps.total]; exact just idle⟩) kind1 (flow ▸ absent)
+        fun idle => by rw [keeps.total]; exact just idle⟩) kind1 (flow ▸ absent) S.ready
       swap := fun seq => by
         have rule := clock.swap (seq := seq) (token := r.pacing_timer_payload) (tick := timers.tick_ns) grows.trans_lt
         unfold armedOf

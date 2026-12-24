@@ -36,6 +36,13 @@ theorem timer_sum {now rto due : U64} {o : Option U64} {E : Type} {e : E} {res}
       cases same some'
       exact Sizes.plus (same sum)
 
+/-- Which way a test went. -/
+private theorem splits {T : Type} {c : Prop} [Decidable c] {l r : T} {z : T} (run : (if c then l else r) = z) :
+    c ∧ l = z ∨ ¬c ∧ r = z := by
+  split at run
+  · exact .inl ⟨‹_›, run⟩
+  · exact .inr ⟨‹_›, run⟩
+
 /-! ## The decision of the card -/
 
 /-- A pair is marked as done exactly when its transport is finished. -/
@@ -74,12 +81,53 @@ theorem decide_idle {T : Type} {inst : core.ops.function.FnOnce T Unit (Option U
     · cases same run; cases over
     · cases same run; cases over
 
-/-- **What `settle` keeps.** `over` says that the transport of the pair is finished. -/
-structure Settles (over : Prop) (g g' : image.FlowGeneratorState) : Prop where
+/-- A pair that comes from the decision and waits at the card has a frame to send. -/
+theorem decide_ready {T : Type} {inst : core.ops.function.FnOnce T Unit (Option U64)} {flow : event.FlowId}
+    {next next' : image.ScheduledEmission} {armed armed' : Bool} {need : scalar.card.Need} {turn : T} {latest byNs stop : U64}
+    {tick : Option U64} (run : scalar.card.decide inst flow next armed need turn latest byNs stop = ok (.Ok tick, next', armed'))
+    (waits : next'.status = .Scheduled) (free : armed' = false) : need = .Send := by
+  subst free
+  unfold scalar.card.decide at run
+  cases need with
+  | Finished => cases same run; cases waits
+  | Exhausted => cases same run; cases waits
+  | Send => rfl
+  | Rest =>
+    exfalso
+    dsimp only at run
+    split at run
+    · rename_i on; cases same run; cases on
+    · obtain ⟨b, differs, run⟩ := bound run
+      split at run
+      · cases same run; cases waits
+      · rename_i stopped
+        cases same run
+        obtain rfl : b = false := by simpa using stopped
+        rw [CardProof.status_ne, waits] at differs
+        exact absurd (same differs) (by simp [CardProof.statusOf])
+
+/-- What `card::waits` says of a queue pair. -/
+theorem waits_free {g : image.FlowGeneratorState} (waits : scalar.card.waits g = ok true) :
+    g.next_emission.status = .Scheduled ∧ (∀ r, g.kind = .Roce r → r.pacer_armed = false) ∧
+      (∀ q, g.kind = .Hpcc q → q.pacer_armed = false) ∧ ∀ q, g.kind = .Swift q → q.pacer_armed = false := by
+  unfold scalar.card.waits at waits
+  cases kind : g.kind <;> rw [kind] at waits <;> try (cases same waits)
+  all_goals
+    dsimp only at waits
+    split at waits
+    · cases same waits
+    rename_i free
+    rw [CardProof.status_eq] at waits
+    have status := of_decide_eq_true (same waits)
+    refine ⟨CardProof.statusOf_inj.mp status, ?_, ?_, ?_⟩ <;> intro _ is <;> cases is <;> simpa using free
+
+/-- **What `settle` keeps.** `over` says that the transport of the pair is finished, and `more` that it has data left. -/
+structure Settles (over more : Prop) (g g' : image.FlowGeneratorState) : Prop where
   flow : g'.flow = g.flow
   bytes : g'.bytes_emitted = g.bytes_emitted
   done : over → Idle g'
   just : Idle g' → over ∨ Idle g
+  ready : scalar.card.waits g' = ok true → more
 
 /-! ## Go-back-N -/
 
@@ -96,11 +144,22 @@ theorem roce_need {r : image.RoceGenerator} {need : scalar.card.Need} (run : roc
     · obtain ⟨b, _, run⟩ := bound run
       cases b <;> cases same run <;> nofun
 
+/-- A sender that can send has data left. -/
+theorem roce_more {r : image.RoceGenerator} {need : scalar.card.Need} (run : roce.need r = ok need) (sends : need = .Send) :
+    r.next_psn.val < r.pacer.total_bytes.val := by
+  subst sends
+  unfold roce.need at run
+  rcases splits run with ⟨_, run⟩ | ⟨_, run⟩
+  · cases same run
+  rcases splits run with ⟨_, run⟩ | ⟨left, _⟩
+  · cases same run
+  · simpa [UScalar.le_equiv] using left
+
 /-- `decide` and `install`, which Go-back-N and selective repeat share. -/
 private theorem decided {g g1 g2 : image.FlowGeneratorState} {r r1 : image.RoceGenerator} {need : scalar.card.Need} {byNs stop : U64}
-    {tick : Option U64} {over : Prop} (means : need = .Finished ↔ over)
+    {tick : Option U64} {over more : Prop} (means : need = .Finished ↔ over) (left : need = .Send → more)
     (run : scalar.qp.decide g r need byNs stop = ok (.Ok tick, g1, r1)) (store : scalar.qp.install g1 r1 = ok g2) :
-    ∃ armed, r1 = { r with pacer_armed := armed } ∧ g2.kind = .Roce r1 ∧ Settles over g g2 := by
+    ∃ armed, r1 = { r with pacer_armed := armed } ∧ g2.kind = .Roce r1 ∧ Settles over more g g2 := by
   unfold scalar.qp.decide at run
   obtain ⟨⟨res, se, armed⟩, decide', run⟩ := bound run
   dsimp only [uncurry] at run
@@ -111,13 +170,15 @@ private theorem decided {g g1 g2 : image.FlowGeneratorState} {r r1 : image.RoceG
   obtain ⟨_, _, store⟩ := bound store
   cases same store
   obtain ⟨over', back⟩ := decide_idle decide'
-  exact ⟨armed, rfl, rfl, rfl, rfl, fun done => over' (means.2 done), fun idle => (back idle).imp_left means.1⟩
+  refine ⟨armed, rfl, rfl, rfl, rfl, fun done => over' (means.2 done), fun idle => (back idle).imp_left means.1, fun waits => ?_⟩
+  obtain ⟨status, free, _⟩ := waits_free waits
+  exact left (decide_ready decide' status (free _ rfl))
 
 /-- **`settle` of Go-back-N.** -/
 theorem roce_settles {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator} {byNs stop : U64} {tick : Option U64}
     (run : scalar.qp.settle g r byNs stop = ok (.Ok tick, g', r')) :
     ∃ armed, r' = { r with pacer_armed := armed } ∧ g'.kind = .Roce r' ∧
-      Settles (r.pacer.total_bytes.val ≤ r.snd_una.val) g g' := by
+      Settles (r.pacer.total_bytes.val ≤ r.snd_una.val) (r.next_psn.val < r.pacer.total_bytes.val) g g' := by
   unfold scalar.qp.settle at run
   obtain ⟨need, needs, run⟩ := bound run
   obtain ⟨⟨res, g1, r1⟩, decide', run⟩ := bound run
@@ -127,7 +188,7 @@ theorem roce_settles {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerat
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
   obtain ⟨g2, install, run⟩ := bound run
   cases same run
-  exact decided (roce_need needs) decide' install
+  exact decided (roce_need needs) (roce_more needs) decide' install
 
 /-! ## Selective repeat -/
 
@@ -170,7 +231,7 @@ theorem selective_need {r : image.RoceGenerator} {s : roce_selective.RoceSelecti
 theorem selective_settles {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator}
     {s : roce_selective.RoceSelectiveSenderState} {byNs stop : U64} {tick : Option U64}
     (run : scalar.selective.settle g r s byNs stop = ok (.Ok tick, g', r')) :
-    ∃ armed, r' = { r with pacer_armed := armed } ∧ g'.kind = .Roce r' ∧ Settles (Received r s) g g' := by
+    ∃ armed, r' = { r with pacer_armed := armed } ∧ g'.kind = .Roce r' ∧ Settles (Received r s) True g g' := by
   unfold scalar.selective.settle at run
   obtain ⟨need, needs, run⟩ := bound run
   obtain ⟨⟨res, g1, r1⟩, decide', run⟩ := bound run
@@ -180,7 +241,7 @@ theorem selective_settles {g g' : image.FlowGeneratorState} {r r' : image.RoceGe
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
   obtain ⟨g2, install, run⟩ := bound run
   cases same run
-  exact decided (selective_need needs) decide' install
+  exact decided (selective_need needs) (fun _ => trivial) decide' install
 
 /-! ## HPCC -/
 
@@ -197,11 +258,22 @@ theorem hpcc_need {q : hpcc.HpccGenerator} {need : scalar.card.Need} (run : scal
     · obtain ⟨b, _, run⟩ := bound run
       cases b <;> cases same run <;> nofun
 
+/-- A sender that can send has data left. -/
+theorem hpcc_more {q : hpcc.HpccGenerator} {need : scalar.card.Need} (run : scalar.hpcc.need q = ok need) (sends : need = .Send) :
+    q.next_psn.val < q.pacer.total_bytes.val := by
+  subst sends
+  unfold scalar.hpcc.need at run
+  rcases splits run with ⟨_, run⟩ | ⟨_, run⟩
+  · cases same run
+  rcases splits run with ⟨_, run⟩ | ⟨left, _⟩
+  · cases same run
+  · simpa [UScalar.le_equiv] using left
+
 /-- **`settle` of HPCC.** -/
 theorem hpcc_settles {g g' : image.FlowGeneratorState} {q q' : hpcc.HpccGenerator} {now byNs stop : U64} {tick : Option U64}
     (run : scalar.hpcc.settle g q now byNs stop = ok (.Ok tick, g', q')) :
     ∃ armed, q' = { q with pacer_armed := armed } ∧ g'.kind = .Hpcc q' ∧
-      Settles (q.pacer.total_bytes.val ≤ q.snd_una.val) g g' := by
+      Settles (q.pacer.total_bytes.val ≤ q.snd_una.val) (q.next_psn.val < q.pacer.total_bytes.val) g g' := by
   unfold scalar.hpcc.settle at run
   obtain ⟨_, _, run⟩ := bound run
   obtain ⟨need, needs, run⟩ := bound run
@@ -216,7 +288,9 @@ theorem hpcc_settles {g g' : image.FlowGeneratorState} {q q' : hpcc.HpccGenerato
   cases same run
   obtain ⟨over, back⟩ := decide_idle decide'
   have means := hpcc_need needs
-  exact ⟨armed, rfl, rfl, rfl, rfl, fun done => over (means.2 done), fun idle => (back idle).imp_left means.1⟩
+  refine ⟨armed, rfl, rfl, rfl, rfl, fun done => over (means.2 done), fun idle => (back idle).imp_left means.1, fun waits => ?_⟩
+  obtain ⟨status, _, free, _⟩ := waits_free waits
+  exact hpcc_more needs (decide_ready decide' status (free _ rfl))
 
 /-! ## Swift -/
 
@@ -233,11 +307,22 @@ theorem swift_need {q : image.SwiftGenerator} {need : scalar.card.Need} (run : s
     · obtain ⟨b, _, run⟩ := bound run
       cases b <;> cases same run <;> nofun
 
+/-- A sender that can send has data left. -/
+theorem swift_more {q : image.SwiftGenerator} {need : scalar.card.Need} (run : swift.need q = ok need) (sends : need = .Send) :
+    q.next_psn.val < q.total_bytes.val := by
+  subst sends
+  unfold swift.need at run
+  rcases splits run with ⟨_, run⟩ | ⟨_, run⟩
+  · cases same run
+  rcases splits run with ⟨_, run⟩ | ⟨left, _⟩
+  · cases same run
+  · simpa [UScalar.le_equiv] using left
+
 /-- **`settle` of Swift.** -/
 theorem swift_settles {g g' : image.FlowGeneratorState} {q q' : image.SwiftGenerator} {byNs stop : U64} {tick : Option U64}
     (run : scalar.swift.settle g q byNs stop = ok (.Ok tick, g', q')) :
     ∃ armed, q' = { q with pacer_armed := armed } ∧ g'.kind = .Swift q' ∧
-      Settles (q.total_bytes.val ≤ q.snd_una.val) g g' := by
+      Settles (q.total_bytes.val ≤ q.snd_una.val) (q.next_psn.val < q.total_bytes.val) g g' := by
   unfold scalar.swift.settle at run
   obtain ⟨need, needs, run⟩ := bound run
   obtain ⟨_, _, run⟩ := bound run
@@ -250,6 +335,8 @@ theorem swift_settles {g g' : image.FlowGeneratorState} {q q' : image.SwiftGener
   cases same run
   obtain ⟨over, back⟩ := decide_idle decide'
   have means := swift_need needs
-  exact ⟨armed, rfl, rfl, rfl, rfl, fun done => over (means.2 done), fun idle => (back idle).imp_left means.1⟩
+  refine ⟨armed, rfl, rfl, rfl, rfl, fun done => over (means.2 done), fun idle => (back idle).imp_left means.1, fun waits => ?_⟩
+  obtain ⟨status, _, _, free⟩ := waits_free waits
+  exact swift_more needs (decide_ready decide' status (free _ rfl))
 
 end DispatchProof.HostArm

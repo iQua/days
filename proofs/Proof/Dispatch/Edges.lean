@@ -612,15 +612,15 @@ theorem roce_tally {r : image.RoceGenerator} (counted : HostArm.Counted selectiv
     Tally (Idle g) g.bytes_emitted.val (roce r) := by
   unfold HostArm.Counted at counted
   rw [kind] at counted
-  obtain ⟨counts, una, next, order⟩ := counted.1 back plain
+  obtain ⟨counts, una, next, order, _⟩ := counted.1 back plain
   exact ⟨counts, ⟨una, next⟩, order⟩
 
 theorem roce_counted {r : image.RoceGenerator} (tally : Tally (Idle g) g.bytes_emitted.val (roce r))
-    (kind : g.kind = .Roce r) {back} (plain : scalar.selective.find_sender_mut selective g.flow = ok (none, back)) :
-    HostArm.Counted selective g := by
+    (kind : g.kind = .Roce r) {back} (plain : scalar.selective.find_sender_mut selective g.flow = ok (none, back))
+    (ready : scalar.card.waits g = ok true → r.next_psn.val < r.pacer.total_bytes.val) : HostArm.Counted selective g := by
   unfold HostArm.Counted
   rw [kind]
-  refine ⟨fun _ _ => ⟨tally.counts, tally.whole.una, tally.whole.next, tally.order⟩, fun s _ found => ?_⟩
+  refine ⟨fun _ _ => ⟨tally.counts, tally.whole.una, tally.whole.next, tally.order, ready⟩, fun s _ found => ?_⟩
   rw [plain] at found
   cases Completion.same found
 
@@ -628,27 +628,29 @@ theorem hpcc_tally {q : hpcc.HpccGenerator} (counted : HostArm.Counted selective
     Tally (Idle g) g.bytes_emitted.val (hpcc q) := by
   unfold HostArm.Counted at counted
   rw [kind] at counted
-  obtain ⟨counts, una, next, order⟩ := counted
+  obtain ⟨counts, una, next, order, _⟩ := counted
   exact ⟨counts, ⟨una, next⟩, order⟩
 
 theorem hpcc_counted {q : hpcc.HpccGenerator} (tally : Tally (Idle g) g.bytes_emitted.val (hpcc q))
-    (kind : g.kind = .Hpcc q) : HostArm.Counted selective g := by
+    (kind : g.kind = .Hpcc q) (ready : scalar.card.waits g = ok true → q.next_psn.val < q.pacer.total_bytes.val) :
+    HostArm.Counted selective g := by
   unfold HostArm.Counted
   rw [kind]
-  exact ⟨tally.counts, tally.whole.una, tally.whole.next, tally.order⟩
+  exact ⟨tally.counts, tally.whole.una, tally.whole.next, tally.order, ready⟩
 
 theorem swift_whole {q : image.SwiftGenerator} (counted : HostArm.Counted selective g) (kind : g.kind = .Swift q) :
     HostArm.Counts (Idle g) g.bytes_emitted.val q.snd_una.val q.total_bytes.val ∧ (swift q).Whole := by
   unfold HostArm.Counted at counted
   rw [kind] at counted
-  exact ⟨counted.1, ⟨counted.2.1, counted.2.2⟩⟩
+  exact ⟨counted.1, ⟨counted.2.1, counted.2.2.1⟩⟩
 
 theorem swift_counted {q : image.SwiftGenerator}
     (counts : HostArm.Counts (Idle g) g.bytes_emitted.val q.snd_una.val q.total_bytes.val)
-    (whole : (swift q).Whole) (kind : g.kind = .Swift q) : HostArm.Counted selective g := by
+    (whole : (swift q).Whole) (kind : g.kind = .Swift q)
+    (ready : scalar.card.waits g = ok true → q.next_psn.val < q.total_bytes.val) : HostArm.Counted selective g := by
   unfold HostArm.Counted
   rw [kind]
-  exact ⟨counts, whole.una, whole.next⟩
+  exact ⟨counts, whole.una, whole.next, ready⟩
 
 end Counted
 

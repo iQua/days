@@ -34,7 +34,7 @@ structure Kin (r r' : image.RoceGenerator) (s s' : Record) : Prop where
 theorem selective_kept {sel : Option roce_selective.HostSelectiveRoceState} {g g0 g1 : image.FlowGeneratorState}
     {r r1 : image.RoceGenerator} {s s1 : Record} {back} {tick due : Option U64} (counted : Counted sel g) (kind : g.kind = .Roce r)
     (found : scalar.selective.find_sender_mut sel g.flow = ok (some s, back)) (kin : Kin r r1 s s1) (kind1 : g1.kind = .Roce r1)
-    (S : Settles (Received r1 s1) g0 g1) (flow : g0.flow = g.flow) (idle : Idle g0 → Idle g) :
+    (S : Settles (Received r1 s1) True g0 g1) (flow : g0.flow = g.flow) (idle : Idle g0 → Idle g) :
     Spares sel g ⟨g1, back (some s1), tick, due⟩ := by
   have flow1 : g1.flow = g.flow := S.flow.trans flow
   obtain ⟨records, before, back1, now⟩ := found_before found (s' := s1) kin.flow

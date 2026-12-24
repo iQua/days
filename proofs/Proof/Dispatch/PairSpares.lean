@@ -21,7 +21,7 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 variable {sel : Option roce_selective.HostSelectiveRoceState} {g g0 g1 : image.FlowGeneratorState} {tick due : Option U64}
 
 /-- **`settle` keeps the counters.** It may start from `g0`, which has the flow and the bytes of `g`. -/
-theorem Settles.counts {total una una' : Nat} (S : Settles (total ≤ una') g0 g1)
+theorem Settles.counts {total una una' : Nat} {more : Prop} (S : Settles (total ≤ una') more g0 g1)
     (counts : Counts (Idle g) g.bytes_emitted.val una total) (grows : una ≤ una')
     (bytes : g0.bytes_emitted = g.bytes_emitted) (idle : Idle g0 → Idle g) :
     Counts (Idle g1) g1.bytes_emitted.val una' total ∧ (Idle g → Idle g1) :=
@@ -31,15 +31,17 @@ theorem Settles.counts {total una una' : Nat} (S : Settles (total ≤ una') g0 g
 /-- **A Go-back-N pair that settled.** -/
 theorem roce_kept {r r1 : image.RoceGenerator} {back} (counted : Counted sel g) (kind : g.kind = .Roce r)
     (absent : scalar.selective.find_sender_mut sel g.flow = ok (none, back)) (keeps : Edges.Keeps (Edges.roce r) (Edges.roce r1))
-    (una : r1.snd_una = r.snd_una) (kind1 : g1.kind = .Roce r1) (S : Settles (r1.pacer.total_bytes.val ≤ r1.snd_una.val) g0 g1)
+    (una : r1.snd_una = r.snd_una) (kind1 : g1.kind = .Roce r1) 
+    (S : Settles (r1.pacer.total_bytes.val ≤ r1.snd_una.val) (r1.next_psn.val < r1.pacer.total_bytes.val) g0 g1)
     (flow : g0.flow = g.flow) (bytes : g0.bytes_emitted = g.bytes_emitted) (idle : Idle g0 → Idle g) :
     Spares sel g ⟨g1, sel, tick, due⟩ := by
   have tally := Edges.roce_tally counted kind absent
   have flow1 : g1.flow = g.flow := S.flow.trans flow
   have total : r1.pacer.total_bytes = r.pacer.total_bytes := keeps.total
+  have ready := S.ready
   rw [total] at S
   obtain ⟨counts, rests⟩ := S.counts tally.counts (Nat.le_of_eq (congrArg (·.val) una.symm)) bytes idle
-  refine ⟨?_, rfl, fun _ => id, Edges.roce_counted (tally.keeps keeps (by rw [keeps.total]; exact counts)) kind1 (flow1 ▸ absent), rests⟩
+  refine ⟨?_, rfl, fun _ => id, Edges.roce_counted (tally.keeps keeps (by rw [keeps.total]; exact counts)) kind1 (flow1 ▸ absent) ready, rests⟩
   unfold fixedOf
   rw [kind, kind1, flow1]
   exact congrArg _ keeps.fixed
@@ -47,14 +49,15 @@ theorem roce_kept {r r1 : image.RoceGenerator} {back} (counted : Counted sel g) 
 /-- **An HPCC pair that settled.** -/
 theorem hpcc_kept {q q1 : hpcc.HpccGenerator} (counted : Counted sel g) (kind : g.kind = .Hpcc q)
     (keeps : Edges.Keeps (Edges.hpcc q) (Edges.hpcc q1)) (una : q1.snd_una = q.snd_una) (kind1 : g1.kind = .Hpcc q1)
-    (S : Settles (q1.pacer.total_bytes.val ≤ q1.snd_una.val) g0 g1)
+    (S : Settles (q1.pacer.total_bytes.val ≤ q1.snd_una.val) (q1.next_psn.val < q1.pacer.total_bytes.val) g0 g1)
     (flow : g0.flow = g.flow) (bytes : g0.bytes_emitted = g.bytes_emitted) (idle : Idle g0 → Idle g) :
     Spares sel g ⟨g1, sel, tick, due⟩ := by
   have tally := Edges.hpcc_tally counted kind
   have total : q1.pacer.total_bytes = q.pacer.total_bytes := keeps.total
+  have ready := S.ready
   rw [total] at S
   obtain ⟨counts, rests⟩ := S.counts tally.counts (Nat.le_of_eq (congrArg (·.val) una.symm)) bytes idle
-  refine ⟨?_, rfl, fun _ => id, Edges.hpcc_counted (tally.keeps keeps (by rw [keeps.total]; exact counts)) kind1, rests⟩
+  refine ⟨?_, rfl, fun _ => id, Edges.hpcc_counted (tally.keeps keeps (by rw [keeps.total]; exact counts)) kind1 ready, rests⟩
   unfold fixedOf
   rw [kind, kind1, S.flow.trans flow]
   exact congrArg _ keeps.fixed
@@ -62,14 +65,15 @@ theorem hpcc_kept {q q1 : hpcc.HpccGenerator} (counted : Counted sel g) (kind : 
 /-- **A Swift pair that settled.** -/
 theorem swift_kept {q q1 : image.SwiftGenerator} (counted : Counted sel g) (kind : g.kind = .Swift q)
     (keeps : Edges.Keeps (Edges.swift q) (Edges.swift q1)) (una : q1.snd_una = q.snd_una) (kind1 : g1.kind = .Swift q1)
-    (S : Settles (q1.total_bytes.val ≤ q1.snd_una.val) g0 g1)
+    (S : Settles (q1.total_bytes.val ≤ q1.snd_una.val) (q1.next_psn.val < q1.total_bytes.val) g0 g1)
     (flow : g0.flow = g.flow) (bytes : g0.bytes_emitted = g.bytes_emitted) (idle : Idle g0 → Idle g) :
     Spares sel g ⟨g1, sel, tick, due⟩ := by
   obtain ⟨old, _⟩ := Edges.swift_whole counted kind
   have total : q1.total_bytes = q.total_bytes := keeps.total
+  have ready := S.ready
   rw [total] at S
   obtain ⟨counts, rests⟩ := S.counts old (Nat.le_of_eq (congrArg (·.val) una.symm)) bytes idle
-  refine ⟨?_, rfl, fun _ => id, Edges.swift_counted (by rw [total]; exact counts) keeps.whole kind1, rests⟩
+  refine ⟨?_, rfl, fun _ => id, Edges.swift_counted (by rw [total]; exact counts) keeps.whole kind1 ready, rests⟩
   unfold fixedOf
   rw [kind, kind1, S.flow.trans flow]
   exact congrArg _ keeps.fixed

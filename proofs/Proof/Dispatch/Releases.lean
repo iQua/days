@@ -250,21 +250,27 @@ theorem nodes_total {net : image.SimulationImage} {count : U64} (run : ControlFr
 /-- The counters of a sender that is not done do not depend on its status. -/
 private theorem busy {P Q : Prop} {a b c : Nat} (no : ¬Q) (h : Counts P a b c) : Counts Q a b c := ⟨h.within, fun q => absurd q no⟩
 
-/-- A queue pair with a new pacing time and any status but `Finished`. -/
+/-- A queue pair whose next tick is on its way does not wait at the card. -/
+private theorem armed_free {g : image.FlowGeneratorState}
+    (kind : (∃ r, g.kind = .Roce r ∧ r.pacer_armed = true) ∨ ∃ q, g.kind = .Hpcc q ∧ q.pacer_armed = true) :
+    scalar.card.waits g ≠ ok true := by
+  rcases kind with ⟨r, kind, on⟩ | ⟨q, kind, on⟩ <;> simp [scalar.card.waits, kind, on]
+
+/-- A queue pair with a new pacing time, its next tick on its way, and any status but `Finished`. -/
 private theorem paced_kept {sel} {g g' : image.FlowGeneratorState}
     (flow : g'.flow = g.flow) (bytes : g'.bytes_emitted = g.bytes_emitted) (on : ¬Idle g')
-    (kind : (∃ r, g.kind = .Roce r ∧ ∃ t b, g'.kind = .Roce { r with pacer := { r.pacer with first_pacing_time_ns := t }, pacer_armed := b }) ∨
-      ∃ q, g.kind = .Hpcc q ∧ ∃ t b, g'.kind = .Hpcc { q with pacer := { q.pacer with first_pacing_time_ns := t }, pacer_armed := b }) :
+    (kind : (∃ r, g.kind = .Roce r ∧ ∃ t, g'.kind = .Roce { r with pacer := { r.pacer with first_pacing_time_ns := t }, pacer_armed := true }) ∨
+      ∃ q, g.kind = .Hpcc q ∧ ∃ t, g'.kind = .Hpcc { q with pacer := { q.pacer with first_pacing_time_ns := t }, pacer_armed := true }) :
     fixedOf g' = fixedOf g ∧ armedOf sel g' = armedOf sel g ∧ (Counted sel g → Counted sel g') := by
-  rcases kind with ⟨r, is, t, b, is'⟩ | ⟨q, is, t, b, is'⟩
+  rcases kind with ⟨r, is, t, is'⟩ | ⟨q, is, t, is'⟩
   · refine ⟨by simp only [fixedOf, is, is', flow], by simp only [armedOf, is, is', flow, bytes], fun old => ?_⟩
     simp only [Counted, is, is', flow, bytes] at old ⊢
-    exact ⟨fun back none' => (old.1 back none').imp (busy on) id, fun s back some' => by
+    exact ⟨fun back none' => (old.1 back none').imp (busy on) (And.imp id (And.imp id (And.imp id fun _ waits => absurd waits (armed_free (.inl ⟨_, is', rfl⟩))))), fun s back some' => by
       obtain ⟨total, count, counts⟩ := old.2 s back some'
       exact ⟨total, count, busy on counts.1, counts.2⟩⟩
   · refine ⟨by simp only [fixedOf, is, is', flow], by simp only [armedOf, is, is', bytes], fun old => ?_⟩
     simp only [Counted, is, is', bytes] at old ⊢
-    exact old.imp (busy on) id
+    exact old.imp (busy on) (And.imp id (And.imp id (And.imp id fun _ waits => absurd waits (armed_free (.inr ⟨_, is', rfl⟩)))))
 
 /-- **The start of a sender that waited** keeps what the run says of it. -/
 theorem opened_kept {net : image.SimulationImage} {node : event.NodeId} {flow : event.FlowId} {now : U64} {sel}
@@ -327,16 +333,16 @@ theorem opened_kept {net : image.SimulationImage} {node : event.NodeId} {flow : 
       -- What the start wrote.
       have wrote : g1.flow = g.flow ∧ g1.bytes_emitted = g.bytes_emitted ∧ ¬Idle g1 ∧
           (∃ token time, child = ⟨node, .PacingTimer, token, time⟩ ∧ tokenIn (fixedOf g) = some token) ∧
-          ((∃ r, g.kind = .Roce r ∧ ∃ t b, g1.kind = .Roce { r with pacer := { r.pacer with first_pacing_time_ns := t }, pacer_armed := b }) ∨
-            ∃ q, g.kind = .Hpcc q ∧ ∃ t b, g1.kind = .Hpcc { q with pacer := { q.pacer with first_pacing_time_ns := t }, pacer_armed := b }) := by
+          ((∃ r, g.kind = .Roce r ∧ ∃ t, g1.kind = .Roce { r with pacer := { r.pacer with first_pacing_time_ns := t }, pacer_armed := true }) ∨
+            ∃ q, g.kind = .Hpcc q ∧ ∃ t, g1.kind = .Hpcc { q with pacer := { q.pacer with first_pacing_time_ns := t }, pacer_armed := true }) := by
         unfold scalar.stage.start_roce at start
         cases kind : g.kind <;> rw [kind] at start
         case Roce r =>
           cases same start
-          exact ⟨rfl, rfl, by simp [Idle], ⟨_, _, rfl, by simp [tokenIn, fixedOf, kind]⟩, .inl ⟨r, rfl, _, _, rfl⟩⟩
+          exact ⟨rfl, rfl, by simp [Idle], ⟨_, _, rfl, by simp [tokenIn, fixedOf, kind]⟩, .inl ⟨r, rfl, _, rfl⟩⟩
         case Hpcc q =>
           cases same start
-          exact ⟨rfl, rfl, by simp [Idle], ⟨_, _, rfl, by simp [tokenIn, fixedOf, kind]⟩, .inr ⟨q, rfl, _, _, rfl⟩⟩
+          exact ⟨rfl, rfl, by simp [Idle], ⟨_, _, rfl, by simp [tokenIn, fixedOf, kind]⟩, .inr ⟨q, rfl, _, rfl⟩⟩
         all_goals cases same start
       obtain ⟨flow1, bytes1, on1, ⟨token, time, rfl, own⟩, kinds⟩ := wrote
       obtain ⟨fixed, armed, counts⟩ := paced_kept (sel := sel) flow1 bytes1 on1 kinds

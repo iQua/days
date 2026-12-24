@@ -210,7 +210,7 @@ private theorem swift_parts {node : event.NodeId} {a : Raw} {packet : image.Pack
     {g g' : image.FlowGeneratorState} {q q' : image.SwiftGenerator} {res : scalar.swift.FeedbackOut}
     (run : scalar.swift.feedback node a packet said header stop full table g q = ok (.Ok res, g', q')) :
     (scalar.swift.feedback node a packet said header stop false table g q = ok (.Ok { res with record := none }, g', q') ∧
-      g'.kind = .Swift q' ∧ Settles (q.total_bytes.val ≤ q'.snd_una.val) g g') ∧
+      g'.kind = .Swift q' ∧ Settles (q.total_bytes.val ≤ q'.snd_una.val) (q'.next_psn.val < q.total_bytes.val) g g') ∧
     (q'.pacing_timer_payload = q.pacing_timer_payload ∧ q'.rto_ns = q.rto_ns) ∧ q.snd_una.val ≤ q'.snd_una.val ∧
       (q'.snd_una < q'.next_psn → q.snd_una < q.next_psn) ∧
       Clock a.key.time_ns q.rto_ns (q.snd_una < q.next_psn) (q'.snd_una < q'.next_psn) q.rto_deadline_ns q'.rto_deadline_ns
@@ -251,10 +251,11 @@ private theorem swift_parts {node : event.NodeId} {a : Raw} {packet : image.Pack
       cases same run; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
     · cases same run; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
   dsimp only at token total rto grows on clock S ⊢
-  refine ⟨⟨by rw [one, two, three], kind, S.flow, S.bytes, fun done => S.done ?_, fun idle => (S.just idle).imp_left fun all => ?_⟩,
+  refine ⟨⟨by rw [one, two, three], kind, S.flow, S.bytes, fun done => S.done ?_, fun idle => (S.just idle).imp_left fun all => ?_, fun waits => ?_⟩,
     ⟨token, rto⟩, grows, on, ?_⟩
   · rw [total]; exact done
   · rw [total] at all; exact all
+  · have more := S.ready waits; rw [total] at more; exact more
   · rw [one, two]; exact clock
 
 /-! ## What the reaction keeps -/
@@ -286,7 +287,7 @@ theorem swift_spared {net : image.SimulationImage} {packet : image.PacketDescrip
       kept := fun _ _ => rfl
       others := fun _ => id
       counted := Edges.swift_counted ⟨by rw [bytes, total]; exact counts.within, fun idle => by
-        rw [total]; exact (S.just idle).elim id fun old => (counts.all old).trans grows⟩ keeps.whole kind1
+        rw [total]; exact (S.just idle).elim id fun old => (counts.all old).trans grows⟩ keeps.whole kind1 (fun waits => by rw [total]; exact S.ready waits)
       swap := fun seq => by
         have rule := clock.swap (seq := seq) (token := q.pacing_timer_payload) (tick := res.tick_ns) on
         unfold armedOf
