@@ -33,17 +33,17 @@ def nodes : List image.NodeDescriptor := [
 
 def hosts : List image.HostState := [
   { egress_link := 0#u64, queue := ⟨[], 0⟩, in_service := none, tx_ready_pending := false,
-    generators := vec [⟨0#u64, 0#u64, 0#u64, ⟨.Scheduled, 0#u64, 0#u64⟩, 17757320014661517592#u64, ⟨0#u64, 0#u64, 0#u64⟩, .Tcp ⟨3000#u64, 1000#u64, 40#u64, 0#u64, 0#u64, 0#u64, 0#u64, 0#u64, 0#u64, 0#u64, none, 0#u64, 0#u64, 1000000000#u64, .Reno ⟨1000#u64, 2000#u64, 65535#u64, .SlowStart, 0#u64, 0#u64, 0#u64⟩⟩⟩, ⟨1#u64, 0#u64, 0#u64, ⟨.Blocked, 0#u64, 6#u64⟩, 13496851380299025067#u64, ⟨0#u64, 0#u64, 0#u64⟩, .Roce ⟨⟨0#u64, 1000#u64, 1000#u64, 4000#u64, 0#u128⟩, ⟨⟨1000000000#u64, 10000000#u64, 1000000000#u64, 5000000#u64, 50000000#u64, 36028797018963968#u64, 1000#u64, 4000#u64, 50000#u64, 1#u32, false⟩, 9223372036854775808#u64, 1000000000#u64, 1000000000#u64, 0#u64, 0#u64, 0#u64, 0#u32, false, false, false, false⟩, 6#u64, 0#u64, 0#u64, 0#u64, 1000000#u64, 0#u64, true, false, false, .Dcqcn⟩⟩],
+    generators := vec [⟨0#u64, 0#u64, 0#u64, ⟨.Scheduled, 0#u64, 0#u64⟩, 17757320014661517592#u64, ⟨0#u64, 0#u64, 0#u64⟩, .Tcp ⟨3000#u64, 1000#u64, 40#u64, 0#u64, 0#u64, 0#u64, 0#u64, 0#u64, 0#u64, 0#u64, none, 0#u64, 0#u64, 1000000000#u64, .Reno ⟨1000#u64, 2000#u64, 65535#u64, .SlowStart, 0#u64, 0#u64, 0#u64⟩⟩⟩, ⟨1#u64, 0#u64, 0#u64, ⟨.Scheduled, 0#u64, 6#u64⟩, 10026713727208601494#u64, ⟨0#u64, 0#u64, 0#u64⟩, .Roce ⟨⟨0#u64, 8000#u64, 1000#u64, 4000#u64⟩, ⟨⟨1000000000#u64, 10000000#u64, 1000000000#u64, 5000000#u64, 50000000#u64, 36028797018963968#u64, 1000#u64, 4000#u64, 50000#u64, 1#u32, false⟩, 9223372036854775808#u64, 1000000000#u64, 1000000000#u64, 0#u64, 0#u64, 0#u64, 0#u32, false, false, false, false⟩, 6#u64, 0#u64, 0#u64, 0#u64, 1000000#u64, 0#u64, true, false, .Dcqcn⟩⟩],
     stages := vec [], tcp_receivers := slice [], dcqcn_receivers := none,
     roce_receivers := none,
-    roce_selective := none, swift_receivers := none, pfc := some ⟨none', none', none⟩,
+    roce_selective := none, swift_receivers := none, pfc := some ⟨none', none', none, 0#usize⟩,
     next_origin_seq := 2#u64, next_payload_seq := 2#u64,
     sourced_packets := 0#u64, departed_packets := 0#u64, received_packets := 0#u64 },
   { egress_link := 1#u64, queue := ⟨[], 0⟩, in_service := none, tx_ready_pending := false,
     generators := vec [],
     stages := vec [], tcp_receivers := slice [⟨0#u64, 40#u64, 0#u64, vec []⟩], dcqcn_receivers := none,
     roce_receivers := some (slice [⟨1#u64, 4000#u64, 0#u64, 1#u64, 0#u64, 64#u64, 500000#u64, none, true⟩]),
-    roce_selective := none, swift_receivers := none, pfc := some ⟨none', none', none⟩,
+    roce_selective := none, swift_receivers := none, pfc := some ⟨none', none', none, 0#usize⟩,
     next_origin_seq := 0#u64, next_payload_seq := 0#u64,
     sourced_packets := 0#u64, departed_packets := 0#u64, received_packets := 0#u64 }]
 

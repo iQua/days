@@ -50,7 +50,7 @@ fn lean(value: &impl std::fmt::Debug) -> String {
                     out += "{";
                     // `Debug` shows the congestion control of a pair only if it is not DCQCN. It is the last field.
                     if token == "RoceGenerator" {
-                        let end = &rest[rest.find("window_parked").unwrap()..];
+                        let end = &rest[rest.find("variable_window").unwrap()..];
                         if !end[..end.find('}').unwrap()].contains("congestion_control") {
                             out += " congestion_control := .Dcqcn,";
                         }
@@ -79,7 +79,7 @@ macro_rules! fields {
 
 fn link_extra(p: &HostPfcState) -> String {
     let extra = p.extra.as_deref();
-    fields!(p; paused_by_controller, waiting, extra = lean(&extra))
+    fields!(p; paused_by_controller, waiting, extra = lean(&extra), next)
 }
 
 fn host(h: &HostState) -> String {
