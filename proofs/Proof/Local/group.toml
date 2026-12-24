@@ -44,6 +44,7 @@ results = [
   "LocalProof.call_hpcc_elsewhere",
   "LocalProof.Part.lands",
   "LocalProof.Part.landed",
+  "LocalProof.Ahead.start",
   "LocalProof.Manifest.mails",
   "LocalProof.Manifest.near",
   "LocalProof.Manifest.perm",

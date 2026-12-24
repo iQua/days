@@ -1,4 +1,5 @@
 import Proof.Local.Barrier
+import Proof.Hpcc.Admit
 
 /-! # The records on their way are those in the outboxes
 
@@ -19,6 +20,38 @@ variable {net : image.SimulationImage} {W W' W₁ W₂ : Way} {g k l l' : State}
 inductive Manifest (net : image.SimulationImage) : Way → List Message → Prop
   | nil {V : Way} : (∀ i q, V.host i q = none) → (∀ i c q, V.port i c q = none) → Manifest net V []
   | cons {V V' : Way} {m : Message} {ms : List Message} {t : Node} : t ∈ net.nodes.val → t.id = m.target → Lands net V t m.packet m.record V' → Manifest net V' ms → Manifest net V (m :: ms)
+
+/-! ## The start of a run -/
+
+/-- The validator accepted a table with this check, so its records are in the order of their packets. -/
+theorem Sorted.checked {v : Telemetry} (run : validate.hpcc.live_int_is_sorted (alloc.vec.Vec.deref v) = ok true) : Sorted v.val := by
+  obtain ⟨b, run', is⟩ := HpccProof.live_int_is_sorted_iff (alloc.vec.Vec.deref v)
+  cases same (run.symm.trans run')
+  exact sorted_iff.mpr (by simpa [alloc.vec.Vec.deref, Slice.from_val] using is.mp rfl)
+
+/-- No record is on its way. The ports have the links that they have in `g`. -/
+def Way.start (g : State) : Way := ⟨fun _ _ => none, fun i => ⟨fun _ _ => none, (g.switch_states.val[i]?).elim [] (·.queues.val.map (·.egress_link))⟩⟩
+
+/-- **At the start of a run no record is on its way**, if each table is in order. From there on each call keeps the order. -/
+theorem Ahead.start (hosts : ∀ s ∈ HostArm.states g.hosts, Sorted (linkRecords s.pfc)) (ports : ∀ s ∈ g.switch_states.val, ∀ q ∈ s.queues.val, Sorted (portRecords q.pfc)) :
+    Ahead (Way.start g) g g := by
+  refine ⟨⟨?_, fun i s h => ⟨hosts s (List.mem_of_getElem? h), nofun⟩, rfl, rfl⟩, ⟨rfl, fun i s s' h h' => ?_⟩, rfl⟩
+  · apply List.ext_getElem?
+    intro m
+    rw [List.getElem?_mapIdx]
+    cases (HostArm.states g.hosts)[m]? with
+    | none => rfl
+    | some s => simp only [Option.map_some, Way.start, link_none]
+  · cases h.symm.trans h'
+    refine ⟨s.queues, rfl, ?_, by simp only [Way.start, h, Option.elim_some], fun c u here => ⟨ports s (List.mem_of_getElem? h) u (List.mem_of_getElem? here), nofun⟩⟩
+    apply List.ext_getElem?
+    intro m
+    rw [List.getElem?_mapIdx]
+    cases s.queues.val[m]? with
+    | none => rfl
+    | some s => simp only [Option.map_some, Way.start, control_none]
+
+theorem Manifest.start : Manifest net (Way.start g) [] := .nil (fun _ _ => rfl) fun _ _ _ => rfl
 
 /-! ## One record less -/
 
