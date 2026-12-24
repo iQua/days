@@ -580,14 +580,14 @@ fn metal_capacity_retry_drops_unsent_backlog_on_both_live_modes() {
     let dir = tempfile::tempdir().unwrap();
     let pulse = std::fs::read_to_string(PULSE).unwrap();
     for exact in [false, true] {
-        // With 750 ns spacing, host 0 fills its 2,048-packet queue near 6.15 ms,
-        // before the 7.5 ms cutoff. In debug mode, --exact uses 500 ns spacing
-        // to reach the same overflow near 2.05 ms and finish the full retry
+        // With 500 ns spacing, host 0 fills its 4,096-packet queue near 4.10 ms,
+        // before the 7.5 ms cutoff. In debug mode, --exact uses 250 ns spacing
+        // to reach the same overflow near 1.37 ms and finish the full retry
         // within the 5 s blocked-socket bound.
         let (spacing, cut) = if exact {
-            ("0.0000005", "2500000")
+            ("0.00000025", "2500000")
         } else {
-            ("0.00000075", "7500000")
+            ("0.0000005", "7500000")
         };
         let cfg = dir.path().join(if exact {
             "long-exact.toml"
@@ -1029,11 +1029,11 @@ mod live_equals_replay {
         assert!(ws_summary.contains("\"winner_attempt\":1"), "{ws_summary}");
 
         // 3. Exact DVIZ v1 rounds across the stock Metal capacity retry
-        //    (500 ns spacing hits the 2,049-packet overflow near 2.05 ms so both
+        //    (250 ns spacing hits the 4,097-packet overflow near 1.37 ms so both
         //    debug and release finish quickly).
         let exact_cfg = dir.path().join("retry-exact.toml");
         let retry_text = std::fs::read_to_string(RETRY).unwrap();
-        std::fs::write(&exact_cfg, retry_text.replace("0.00000075", "0.0000005")).unwrap();
+        std::fs::write(&exact_cfg, retry_text.replace("0.0000005", "0.00000025")).unwrap();
         let exact_oracle = scalar_oracle(exact_cfg.to_str().unwrap(), Some(2_500_000));
         let exact_dvz = dir.path().join("metal-exact-retry.dvz");
         let exact_trace = dir.path().join("metal-exact-retry.trace");
