@@ -120,6 +120,8 @@ structure Whole (left : Nat → Prop) (pin : Node → Nat → Prop) (o : State �
   counts : ∀ n ∈ g.image.nodes.val, ∀ q, sent (packets (x n).state q) = serves g n q
   /-- A copy that the LP does not transmit is there for a reason: the packet waits there, an event of the LP brings it, or it is pinned. -/
   reason : ∀ n ∈ g.image.nodes.val, ∀ q, Idle (x n).state q → ∃ s, At left g pending q s ∧ Here m (pin n) flight n q s
+  /-- The LP has each packet that one of its events brings. -/
+  brought : ∀ n ∈ g.image.nodes.val, ∀ e ∈ (x n).events, Brings left e → packets (x n).state e.payload ≠ none
   /-- Each pinned packet is there, and it is the packet of the serial engine. -/
   pins : ∀ n ∈ g.image.nodes.val, ∀ q, pin n q → left q ∧ picked g.spray q = none ∧
     ∃ y, packets (x n).state q = some y ∧ ∀ z, packets g q = some z → y.descriptor = z.descriptor

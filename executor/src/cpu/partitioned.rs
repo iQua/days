@@ -98,9 +98,10 @@ pub(crate) fn run_cpu_partition(
                 "partitioned CPU execution does not support per-packet spraying",
             ));
         }
-        let (lps, seeded_events) = build_owned_lps(task.image, task.observation_mode, |slot| {
-            task.map.owner(slot) == me
-        })?;
+        let (lps, seeded_events) =
+            start::build_owned_lps(task.image, task.observation_mode, &|slot| {
+                task.map.owner(slot) == me
+            })?;
         let (shards, placement) = place_static_ownership(lps, task.image, task.config, true)?;
         let cross = CrossChannels::new(task.image, task.map, me)?;
         Ok((shards, placement, cross, seeded_events))
@@ -574,7 +575,7 @@ fn collect_slice(
     observation_mode: ObservationMode,
     partition: usize,
 ) -> Result<RunResultSlice, ExecutionError> {
-    let gathered = gather_lps(image, lps)?;
+    let gathered = end::gather_lps(image, lps)?;
     Ok(RunResultSlice {
         partition,
         host_states: gathered
@@ -590,8 +591,8 @@ fn collect_slice(
             .filter_map(|(slot, state)| state.map(|state| (slot, state)))
             .collect(),
         summary: gathered.summary,
-        resident_packets: gathered.resident_packets.into_values().collect(),
-        tcp_segment_ledger: gathered.tcp_segment_ledger.into_values().collect(),
+        resident_packets: gathered.resident_packets,
+        tcp_segment_ledger: gathered.tcp_segment_ledger,
         observed_packets: gathered.observed_packets.into_values().collect(),
         departures: gathered.departures,
         arrivals: gathered.arrivals,

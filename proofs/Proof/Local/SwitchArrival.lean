@@ -173,9 +173,17 @@ theorem gone {l' : State} {a v : image.SwitchState} {b c'} {g₀ : State} {i : U
   unfold scalar.switch.TransitionState.observe_ramp
   walk
 
-@[agree] theorem drop_agree {S : Bool} {q p} (T : Twin n A o g l) (mine : A p.id.val) (kind : n.kind = .Switch) (out : p.id.val ∉ queued l) (on : S = o.1.spray.isSome) :
-    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.switch.TransitionState.drop_arrival false S g (home n) q p)
-      (scalar.switch.TransitionState.drop_arrival false S l 0#usize q p) := by
+@[agree] theorem hpcc_drop_agree {q p} (T : Twin n A o g l) (out : p.id.val ∉ queued l) :
+    Agree (Step fun _ _ x y => Twin n A o x y ∧ p.id.val ∉ queued y)
+      (scalar.switch.TransitionState.switch_hpcc_drop g (home n) q p) (scalar.switch.TransitionState.switch_hpcc_drop l 0#usize q p) := by
+  unfold scalar.switch.TransitionState.switch_hpcc_drop
+  walk <;> first
+    | exact .put rfl (by assumption) (int_queue (by assumption) _)
+    | exact gone (by assumption) rfl out (by assumption) rfl (int_queue (by assumption) _)
+
+@[agree] theorem drop_agree {H S : Bool} {q p} (T : Twin n A o g l) (mine : A p.id.val) (kind : n.kind = .Switch) (out : p.id.val ∉ queued l) (on : S = o.1.spray.isSome) :
+    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.switch.TransitionState.drop_arrival H S g (home n) q p)
+      (scalar.switch.TransitionState.drop_arrival H S l 0#usize q p) := by
   unfold scalar.switch.TransitionState.drop_arrival
   walk
 
@@ -236,20 +244,20 @@ inductive Reads (K : Packet → Prop) : alloc.vec.Vec Packet × Option event.Pay
     | (refine Or.inr (gone (by assumption) rfl out (by assumption) rfl ?_); rfl)
     | exact Or.inl (credit_kept (by assumption) (by simp))
 
-@[agree] theorem credited_agree {S : Bool} {parent : event.Event} {p : Packet} {q} (T : Twin n A o g l) (mine : A parent.payload.val) (mine' : A p.id.val)
+@[agree] theorem credited_agree {H S : Bool} {parent : event.Event} {p : Packet} {q} (T : Twin n A o g l) (mine : A parent.payload.val) (mine' : A p.id.val)
     (kind : n.kind = .Switch) (ready : Ready n A o) (asked : Asked n A o l.spray p) (key : p.id = parent.payload) (idle : Idle l p.id.val) (out : p.id.val ∉ queued l) (on : S = o.1.spray.isSome) : Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
-      (scalar.switch.TransitionState.switch_credit_remote_arrival false S g n parent p (home n) q children)
-      (scalar.switch.TransitionState.switch_credit_remote_arrival false S l n parent p 0#usize q children) := by
+      (scalar.switch.TransitionState.switch_credit_remote_arrival H S g n parent p (home n) q children)
+      (scalar.switch.TransitionState.switch_credit_remote_arrival H S l n parent p 0#usize q children) := by
   unfold scalar.switch.TransitionState.switch_credit_remote_arrival
   walk <;> (unfold queued at *; simp_all only [not_false_eq_true])
 
 /-! ## The arrival of a packet with a payload -/
 
-@[agree] theorem queued_agree {S : Bool} {parent : event.Event} {p : Packet} (T : Twin n A o g l) (at' : n.kind = .Switch) (mine : A parent.payload.val) (mine' : A p.id.val)
+@[agree] theorem queued_agree {H S : Bool} {parent : event.Event} {p : Packet} (T : Twin n A o g l) (at' : n.kind = .Switch) (mine : A parent.payload.val) (mine' : A p.id.val)
     (ready : Ready n A o) (asked : Asked n A o l.spray p) (key : p.id = parent.payload) (idle : Idle l p.id.val) (out : p.id.val ∉ queued l) (on : S = o.1.spray.isSome) :
     Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
-      (scalar.switch.TransitionState.queued_arrival false S g n parent p children)
-      (scalar.switch.TransitionState.queued_arrival false S l n parent p children) := by
+      (scalar.switch.TransitionState.queued_arrival H S g n parent p children)
+      (scalar.switch.TransitionState.queued_arrival H S l n parent p children) := by
   unfold scalar.switch.TransitionState.queued_arrival
   walk <;> (unfold queued at *; simp_all only [not_false_eq_true])
 

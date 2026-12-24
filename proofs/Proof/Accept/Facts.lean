@@ -186,7 +186,10 @@ macro "extra_premises" : command => `(
 theorem routed : RoutedBy compiled :=
   ⟨Unit, Unit, answers' _ _ (.Ok ()), (), (), by
     compute [answers', reads, carrier, senderOf, staged, computes, notifies, no_places, validate.PhysicalLocation.read_discriminant]⟩
-theorem ticked : Ticked compiled := by unfold Ticked; look [validate.senders.tick, image.PacketKind.is_timer_token]
+theorem ticked : Ticked compiled := by
+  unfold Ticked
+  look [validate.senders.tick, validate.senders.ticks_at, validate.senders.tick_owner, image.PacketKind.is_timer_token,
+    event.NodeId.Insts.CoreCmpPartialEqNodeId.eq, core.cmp.impls.PartialEqU64.eq]
 theorem unstarted : Unstarted compiled := by
   refine unstarted_of ?_
   pairs; look []

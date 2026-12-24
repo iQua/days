@@ -132,7 +132,7 @@ def Made (n : Node) (A : Owned) (o : State × State) (data : Option Packet) (x y
   | some p => Due n A o p.id x y
 
 /-- A tick of a queue pair makes a packet of its own flow. -/
-theorem pair_flow {K : U8} {packet p : Packet} {rows r} (run : scalar.host.pair.TransitionState.pair_tick K false g n parent packet rows children = ok (.Ok (some p), g', r, c)) :
+theorem pair_flow {K : U8} {H : Bool} {packet p : Packet} {rows r} (run : scalar.host.pair.TransitionState.pair_tick K H g n parent packet rows children = ok (.Ok (some p), g', r, c)) :
     p.flow = packet.flow := by
   unfold scalar.host.pair.TransitionState.pair_tick at run
   obtain ⟨_, _, run⟩ := bound run
@@ -155,22 +155,22 @@ theorem pair_flow {K : U8} {packet p : Packet} {rows r} (run : scalar.host.pair.
     · cases same run; exact ((PairTick.ticked ticked).packet _ rfl).1
     · simp at run
 
-theorem pair_tick_agree {K : U8} {packet : Packet} {rows} (T : Twin n A o g l) :
+theorem pair_tick_agree {K : U8} {H : Bool} {packet : Packet} {rows} (T : Twin n A o g l) :
     Agree (Step fun a b x y => a = b ∧ owns o.1.image n packet.flow = true ∧ Made n A o a x.1 y.1 ∧ x.2 = y.2)
-      (scalar.host.pair.TransitionState.pair_tick K false g n parent packet rows children) (scalar.host.pair.TransitionState.pair_tick K false l n parent packet rows children) := by
+      (scalar.host.pair.TransitionState.pair_tick K H g n parent packet rows children) (scalar.host.pair.TransitionState.pair_tick K H l n parent packet rows children) := by
   unfold scalar.host.pair.TransitionState.pair_tick
   walk
   · refine Twin.give T ‹_› ?_ ?_; exact ⟨_, rfl⟩; rfl
   · refine Due.of T ‹_› ?_ ‹_›; exact ⟨_, rfl⟩
 
 /-- The pacing timer of a queue pair. -/
-@[agree] theorem pair_timer_agree {K : U8} {packet : Packet} (T : Twin n A o g l) (host : n.kind = .Host) :
+@[agree] theorem pair_timer_agree {K : U8} {H : Bool} {packet : Packet} (T : Twin n A o g l) (host : n.kind = .Host) :
     Agree (Step fun _ _ x y => Alongside n A o x y)
-      (scalar.host.pair.TransitionState.host_pair_timer K false S g n parent packet children) (scalar.host.pair.TransitionState.host_pair_timer K false S l n parent packet children) := by
+      (scalar.host.pair.TransitionState.host_pair_timer K H S g n parent packet children) (scalar.host.pair.TransitionState.host_pair_timer K H S l n parent packet children) := by
   unfold scalar.host.pair.TransitionState.host_pair_timer
   have made : Agree (Step fun a b x y => a = b ∧ (∀ p, a = some p → owns o.1.image n p.flow = true) ∧ Made n A o a x.1 y.1 ∧ x.2 = y.2)
-      (scalar.host.pair.TransitionState.pair_tick K false g n parent packet { controller := none, sender := none } children)
-      (scalar.host.pair.TransitionState.pair_tick K false l n parent packet { controller := none, sender := none } children) := by
+      (scalar.host.pair.TransitionState.pair_tick K H g n parent packet { controller := none, sender := none } children)
+      (scalar.host.pair.TransitionState.pair_tick K H l n parent packet { controller := none, sender := none } children) := by
     rintro ⟨_, _, _, _⟩ _ one two _ _ e f
     obtain ⟨rfl, own, rest⟩ := pair_tick_agree T _ _ one two _ _ e f
     cases e

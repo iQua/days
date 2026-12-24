@@ -15,3 +15,15 @@ mutate local-flows executor/src/scalar.rs Sprayers.sourced_loop \
 mutate local-segments executor/src/scalar.rs Loaded.new_local_loads \
   '                    seeded(crate::tcp_ledger::seed_packets(host, tcp_segments))?;' \
   '                    seeded(crate::tcp_ledger::seed_packets(&network.host_states, tcp_segments))?;' ''
+# The loader pins a packet that nothing brings, so the worker keeps it.
+mutate loader-pins executor/src/cpu/start.rs Setup.Pin.keep_run \
+  '    share.pinned.insert(packet.id);' \
+  '    share.pinned.remove(&packet.id);' ''
+# A packet that waits is not one in transmission: it needs no process that keeps it.
+mutate loader-waits executor/src/cpu/start.rs Setup.Hold.hold_run \
+  'Use::Waits => found.waits = true,' \
+  'Use::Waits => found.in_service = true,' ''
+# Only a retransmission timeout names no packet.
+mutate loader-timeouts executor/src/cpu/start.rs Setup.Events.not_timeout \
+  'if pending.kind != EventKind::RetransmissionTimeout {' \
+  'if pending.kind != EventKind::PacingTimer {' ''

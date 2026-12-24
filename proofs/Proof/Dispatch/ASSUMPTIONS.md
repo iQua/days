@@ -766,7 +766,7 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    [Restored.lean](Restored.lean) proves that each byte counter is the count of
    its queue by `restore_queue`, and that each class order is the one that
    `class_order` builds from its queue, which then starts with a paused class.
-   For `new_local`, the packets that `build_owned_lps` (`cpu.rs`)
+   For `new_local`, the packets that `build_owned_lps` (`cpu/start.rs`)
    hands each LP are an input.
 
    **The facts of a run at its start.** [Opening.lean](Opening.lean) proves

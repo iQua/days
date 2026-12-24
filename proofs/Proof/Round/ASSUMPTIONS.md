@@ -16,6 +16,13 @@ with neither. It does not cover HPCC.
 `new_local` returns the state of the worker of each LP. If the loader gave each LP the right packets, then the workers together have the state of the serial engine
 (`Opening.opens`, `Opening.whole_start`), and the main theorem applies. It covers the same runs as the main theorem.
 
+`loaded_multicore` ([Setup/Workers.lean](Setup/Workers.lean)) begins at the call of the loader, `build_owned_lps` ([start.rs](../../../executor/src/cpu/start.rs)), which makes the process of each LP.
+If the call returns the processes, then their states, packets and events are the ones that `accepted_multicore` asks for. The section on the loader below says what it proves.
+
+`accepted_threads` ([Engine.lean](Engine.lean)) joins all parts of this folder, from the accepted image to the last state of the threads. The loader makes the processes, they are dealt to the
+workers, and each worker runs a thread. If the serial run, the loader and all threads return without an error, then the processes of all workers together have the last state of the serial engine, and
+the coordinator has these processes. Its premises about the code between the loader and the threads are in the section on the threads.
+
 "All workers together have the state" is `Whole` ([Whole.lean](Whole.lean)). It says, for each LP and its worker:
 
 - The worker's state is the part of the serial state that belongs to the LP (`Part`, [Local](../Local/ASSUMPTIONS.md)).
@@ -24,6 +31,7 @@ with neither. It does not cover HPCC.
 - It counts exactly the transmissions of its own LP.
 - It has a copy of a packet only for a reason: the LP transmits it, the packet waits there, an event of the LP brings it, or the worker pinned it at the
   start of the run.
+- It has each packet that one of its pending events brings.
 - Each pinned packet is there, equals the packet of the serial engine, and has no path choice.
 - Each message carries a pending arrival and an exact copy of its packet with its path choice. No event is in two messages.
 - The records of all workers together are those of the serial engine: the totals, the observed packets, the departures and the arrivals. Each
@@ -49,8 +57,16 @@ The main theorem joins these parts:
 - `reno_multicore` ([RenoRounds.lean](RenoRounds.lean)): the whole of `accepted_multicore` for that image. Lean evaluates the shipped code of its six workers: the states that they
   start with, and one round, in which the source handles two events and the worker of a switch port merges a message. All premises hold, and the theorem gives the last state
   of the serial engine.
+- `reno_loaded` ([Setup/RenoCase.lean](Setup/RenoCase.lean)): the whole of `loaded_multicore` for the same image and the same round. Lean evaluates the shipped loader (`loader_runs`): it returns
+  six processes with the states of `reno_multicore`, and it pins no packet.
 
-There is no such case for a run with spraying or with Swift.
+- `spray_multicore` ([SprayTcp/Rounds.lean](SprayTcp/Rounds.lean)): the whole of `accepted_multicore` with `SPRAY = true`, for the image of `tests/accept/SprayTcp.toml` with its
+  stop at 499 ns ([SprayShort.lean](../Accept/Images/SprayShort.lean)). It has one TCP flow over two paths, and twelve LPs. Lean evaluates the shipped code of the two serial
+  steps and of the workers. In the round, the host draws the path choices of its first two packets and sends the first one to a switch port, and the worker of this port enters
+  the packet with its path choice.
+
+There is no case with Swift. The premises about the serial run hold in `swift_run` ([StagesSwiftRun.lean](../Accept/StagesSwiftRun.lean)), and no run here meets them together with
+those about the workers.
 
 ## Premises of the main theorem
 
@@ -69,25 +85,44 @@ There is no such case for a run with spraying or with Swift.
    (`Merged`). `ThreadCode.threads`
    proves `Rounds` for a run of the threads, see [The loop of a worker, and the threads](#the-loop-of-a-worker-and-the-threads).
 8. **Only for a run with Swift: both ends of a flow of Swift have a state of Swift** (`ended`, `SwiftEnds`). `Accepted.swift_ends` ([Accept](../Accept/SwiftEnds.lean)) proves
-   it for an accepted image from two checks of the validator that are named there (`Targeted`, `Swiftly`).
+   it for an accepted image, so `accepted_multicore` does not have this premise.
 
 ## Premises at the start of a run
 
-`accepted_multicore` replaces premises 4 and 5 by premises about the loader and the image:
+`accepted_multicore` replaces premises 4, 5 and 8 by premises about the loader and the image:
 
 1. **The loader gives each LP its packets** (`Handed`, [Start.lean](Start.lean)):
    - each packet that waits at the LP (`waits`), and no packet without a reason (`reason`): it waits there, the LP transmits it, an event of the image brings it, or the worker
      pins it;
+   - each packet that an event of the image brings to the LP (`brings`);
    - only packets that the serial engine keeps too (`known`);
    - for a host, the timer packets of its queue pairs, pinned (`tokens`), and the TCP segments of its flows (`segments`);
    - a pinned packet is there, and nothing sends it anywhere (`pins`). With spraying, only hosts pin packets (`hosts`).
 
-   The functions that do this are `build_owned_lps` and `queue_pair_tokens` in [cpu.rs](../../../executor/src/cpu.rs). They are read here and not translated.
+   `loaded_multicore` has the call of the loader in the place of this premise and of the next one.
 2. **`new_local` returned the states of the workers**, for an iterator that returns the packets of the LP one after the other (`locals`). At most 2^30 packets are in the image and at each LP.
 3. **Only for a run with spraying: a packet that the image has in transmission has its arrival among the events of the image** (`Arriving`). The images of the compiler have nothing in
    transmission, so this holds for every run from a configuration. An image from the middle of a run has both events of a transmission, because the start of the
    transmission schedules them together. The validator asks for the arrival only if the packet is a TCP segment. So a hand-made image can break this premise and be accepted.
-4. **Only for a run with Swift: `SwiftEnds`** (`ended`), as premise 8 of the main theorem.
+
+## The loader
+
+`build_owned_lps` goes through the events, the ports and the packets of the image and collects a share for each LP: its events, its packets, the packets that it pins, and the TCP segments of its host.
+Then it calls `new_local` for each share. All its functions are translated, and [Setup](Setup) proves what they return:
+
+| What | Theorem |
+|---|---|
+| One process for each node, in the order of the image, each with the state that `new_local` returned for its share | `SetupProof.built`, `SetupProof.node_order` |
+| An LP has the packets that an event brings it, that wait there or that it transmits, and those that it pins | `SetupProof.Share` (`has`, `pins`) |
+| Its event list got each event of the image for this LP by one call of `insert`, and no other event | `SetupProof.Share` (`futures`) |
+| Each timer packet is named by exactly one host, and it is pinned there | `SetupProof.named`, `SetupProof.named_once` |
+| The shares of an accepted image are what the workers need | `SetupProof.handed_of`, `SetupProof.started` |
+
+These premises are left:
+
+1. **The loader builds all processes** (`every`): `owned` accepts each place, as in `build_lps` (`cpu.rs`). A run over several partitions is not covered.
+2. **At most 2^30 packets** are in the image, and at most 2^30 on wires (`packets`, `wire`), as for the serial engine.
+3. **`Arriving`** for a run with spraying, as above.
 
 ## Premises about the handlers
 
@@ -165,7 +200,9 @@ read and assumed, for the default run (no partition, no viewer):
   `work`, and sends `Finished` with its processes.
 - **The start of the coordinator** (`pool::coordinator`, `Coordinator.Thread`).
 - **The start of a run** (`Placed`, and the premises about `nodes` and `stop` in `Threads`). `place_static_ownership` gives each process to one worker, and the
-  placement names it. `run_end` refuses an end after the largest 64-bit time.
+  placement names it. `run_end` refuses an end after the largest 64-bit time. `accepted_threads` asks for less than `Placed`: the processes of all workers together are those of the loader in
+  another order, and the placement names the worker of each process and its place there (`Dealt`). That each worker has the right states, events and pinned packets is then proved
+  (`dealt_placed`, [Engine.lean](Engine.lean)).
 
 Only runs in which each thread returns `Ok` are covered. That a run ends is not shown. The assembly of the result from the processes (`assemble_result`) is not covered.
 

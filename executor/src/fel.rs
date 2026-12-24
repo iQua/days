@@ -189,6 +189,11 @@ fn pop_heads(
     Ok(Some(item))
 }
 
+/// Sorts the pending events of a run by key and rejects a duplicate.
+pub(crate) fn sort_events(events: Vec<Event>) -> Result<Vec<Event>, ExecutionError> {
+    sorted(events, sort_by_key)
+}
+
 /// The sort of a final drain. No two pending events of a valid run have equal keys.
 fn sort_by_key(mut events: Vec<Event>) -> Vec<Event> {
     events.sort_unstable_by_key(|event| event.key);
@@ -237,13 +242,18 @@ impl<H: PendingHeap, M: TimerMap> FutureEvents<H, M> {
         }
     }
 
+    /// The pending events in no particular order.
+    pub(crate) fn into_events(self) -> Vec<Event> {
+        let mut events = self.heap.into_events();
+        self.timers.append_to(&mut events);
+        events
+    }
+
     fn into_sorted_with(
         self,
         sort: impl FnOnce(Vec<Event>) -> Vec<Event>,
     ) -> Result<Vec<Event>, ExecutionError> {
-        let mut events = self.heap.into_events();
-        self.timers.append_to(&mut events);
-        sorted(events, sort)
+        sorted(self.into_events(), sort)
     }
 
     #[inline]
@@ -300,6 +310,7 @@ impl<H, M: TimerSearch> FutureEvents<H, M> {
     }
 }
 
+#[cfg(test)]
 impl FutureEvents {
     /// The pending events in ascending key order. Two adjacent equal keys are a duplicate.
     ///
