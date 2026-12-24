@@ -165,8 +165,8 @@ fn progress<const DCTCP: bool>(
     sender.highest_ack = ack;
     sender.duplicate_acks = 0;
     sender.recovery_high_sequence = sender.control.recovery_high_sequence();
-    let partial =
-        sender.control.phase() == TcpPhase::FastRecovery && ack < sender.recovery_high_sequence;
+    // Below the recovery point the next byte is missing, in fast recovery and after a timeout.
+    let partial = ack < sender.recovery_high_sequence;
     let input = if DCTCP {
         TcpTransitionInput::DctcpAck {
             acknowledged_bytes: bytes,

@@ -89,7 +89,9 @@ The draw is stateless: `u = mix(queue_key ^ payload_id)`, where `queue_key = mix
 
 The ramp runs on Scalar, CPU, Metal and CUDA with byte-identical results. On Metal and CUDA it is part of the mechanisms build of the round kernel, so an image without ECN runs the plain build, which admits by tail drop alone. LeanGuard's `days_aqm_check` recomputes every decision and its draw from the AQM certificate (see [LeanGuard](/docs/verification/leanguard)).
 
-The SimAI fidelity lowers `SimAI.conf`'s `KMIN_MAP`, `KMAX_MAP` and `PMAX_MAP` rows into `ecn_by_rate` (KB times 1,000), and `BUFFER_SIZE` into `ecn_capacity_bytes`; see [Workloads](/docs/configuration/workloads#what-simaiconf-sets). Days decides at enqueue, where SimAI marks at dequeue; both decision points exist in switch hardware.
+The SimAI fidelity lowers `SimAI.conf`'s `KMIN_MAP`, `KMAX_MAP` and `PMAX_MAP` rows into `ecn_by_rate` (KB times 1,000), and `BUFFER_SIZE` into `ecn_capacity_bytes`; see [Workloads](/docs/configuration/workloads#what-simaiconf-sets).
+
+Days decides when a packet arrives, as the DCQCN paper describes; SimAI and the simulator of the HPCC authors decide when it leaves. Both exist in switch hardware. For queue pairs with a window the choice hardly matters: in a 64-to-1 incast and with 15 flows on one link it changed the median, the 99th percentile and the last completion time by about 1% or less. For DCQCN without a window it does matter, because a mark then waits in a deep queue before the sender learns of it: two flows of 24 MB took 1.3 times as long, two flows of 243 MB 4% longer on average.
 
 ## ECN-capable transports
 

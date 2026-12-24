@@ -1,0 +1,101 @@
+# Eight TCP flows of 32 KiB, 10 ns apart, send to host 0 through one switch port with 12 packets of
+# buffer. After a retransmission timeout one window has several holes, with Reno and with CUBIC.
+seed = 51001
+duration = 20.0
+threading = "single"
+log_path = "logs/leanguard_tcp_timeout"
+[topology]
+category = "Dragonfly"
+[topology.dragonfly]
+routers_per_group = 2
+global_ports_per_router = 1
+hosts_per_router = 9
+[switch]
+port_rate = 100000000000
+capacity = 12
+weights = [1]
+discipline = "FIFO"
+drop = "TailDrop"
+[link]
+mode = "None"
+propagation_ns = 1000
+[[flow]]
+flow_type = "TCP"
+graph = [[6, 0]]
+[flow.traffic]
+initial_delay = 0.000000000
+size = 32768
+arr_dist = {type = "Uniform", low = 1.0, high = 1.0}
+pkt_size_dist = {type = "DiscreteUniform", low = 1460, high = 1460}
+[flow.traffic.tcp]
+cc_algorithm = "TCPReno"
+[[flow]]
+flow_type = "TCP"
+graph = [[12, 0]]
+[flow.traffic]
+initial_delay = 0.000000010
+size = 32768
+arr_dist = {type = "Uniform", low = 1.0, high = 1.0}
+pkt_size_dist = {type = "DiscreteUniform", low = 1460, high = 1460}
+[flow.traffic.tcp]
+cc_algorithm = "TCPReno"
+[[flow]]
+flow_type = "TCP"
+graph = [[18, 0]]
+[flow.traffic]
+initial_delay = 0.000000020
+size = 32768
+arr_dist = {type = "Uniform", low = 1.0, high = 1.0}
+pkt_size_dist = {type = "DiscreteUniform", low = 1460, high = 1460}
+[flow.traffic.tcp]
+cc_algorithm = "TCPReno"
+[[flow]]
+flow_type = "TCP"
+graph = [[24, 0]]
+[flow.traffic]
+initial_delay = 0.000000030
+size = 32768
+arr_dist = {type = "Uniform", low = 1.0, high = 1.0}
+pkt_size_dist = {type = "DiscreteUniform", low = 1460, high = 1460}
+[flow.traffic.tcp]
+cc_algorithm = "TCPReno"
+[[flow]]
+flow_type = "TCP"
+graph = [[30, 0]]
+[flow.traffic]
+initial_delay = 0.000000040
+size = 32768
+arr_dist = {type = "Uniform", low = 1.0, high = 1.0}
+pkt_size_dist = {type = "DiscreteUniform", low = 1460, high = 1460}
+[flow.traffic.tcp]
+cc_algorithm = "TCPReno"
+[[flow]]
+flow_type = "TCP"
+graph = [[36, 0]]
+[flow.traffic]
+initial_delay = 0.000000050
+size = 32768
+arr_dist = {type = "Uniform", low = 1.0, high = 1.0}
+pkt_size_dist = {type = "DiscreteUniform", low = 1460, high = 1460}
+[flow.traffic.tcp]
+cc_algorithm = "TCPReno"
+[[flow]]
+flow_type = "TCP"
+graph = [[42, 0]]
+[flow.traffic]
+initial_delay = 0.000000060
+size = 32768
+arr_dist = {type = "Uniform", low = 1.0, high = 1.0}
+pkt_size_dist = {type = "DiscreteUniform", low = 1460, high = 1460}
+[flow.traffic.tcp]
+cc_algorithm = "TCPReno"
+[[flow]]
+flow_type = "TCP"
+graph = [[48, 0]]
+[flow.traffic]
+initial_delay = 0.000000070
+size = 32768
+arr_dist = {type = "Uniform", low = 1.0, high = 1.0}
+pkt_size_dist = {type = "DiscreteUniform", low = 1460, high = 1460}
+[flow.traffic.tcp]
+cc_algorithm = "TCPReno"
