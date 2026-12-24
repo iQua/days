@@ -251,8 +251,10 @@ structure Timed (gen : image.FlowGeneratorState) (s : image.SwiftGenerator) (gat
   token : ∃ d, tok = some d ∧ validate.senders.timer_token gen d = ok true
   payload : gen.next_emission.payload = s.pacing_timer_payload
   ticks : ticks.val = if s.pacer_armed then 1 else 0
-  deadline : ¬(s.rto_ns.val > 0 ∧ s.snd_una.val ≠ gen.bytes_emitted.val) → s.rto_deadline_ns.val = 0
-  timeouts : s.rto_ns.val > 0 ∧ s.snd_una.val ≠ gen.bytes_emitted.val → rto_total.val = 1 ∧ rto_at_deadline.val = 1
+  /-- Without a packet on its way there is no timeout. -/
+  deadline : ¬(s.rto_ns.val > 0 ∧ s.snd_una.val < s.next_psn.val) → s.rto_deadline_ns.val = 0 ∧ rto_total.val = 0
+  /-- With one there is one pending timeout, at the deadline. -/
+  timeouts : s.rto_ns.val > 0 ∧ s.snd_una.val < s.next_psn.val → rto_total.val = 1 ∧ rto_at_deadline.val = 1
   card : gated = false → ∃ need, swift.need s = ok need ∧
     validate.card.status gen.next_emission s.pacer_armed need stop = ok (.Ok ())
   fresh : gated = true → s.pacer_armed = false ∧ gen.next_emission.status = .Blocked ∧ s.has_sent = false ∧ s.has_sample = false ∧
@@ -264,33 +266,38 @@ private theorem status_ne (a b : image.GeneratorStatus) :
   simp [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default, gen_status_eq_iff]
 
 /-- The check of the timeout: `rest` is what follows it. -/
-private theorem timeout_part {rto una bytes deadline total due : U64} {e₁ e₂ e₃ e₄ e₅ e₆ : validate.swift.SwiftValidationRefusal}
+private theorem timeout_part {s : image.SwiftGenerator} {total due : U64} {e₁ e₂ e₃ e₄ e₅ e₆ : validate.swift.SwiftValidationRefusal}
     {rest : Result (core.result.Result Unit validate.swift.SwiftValidationRefusal)}
-    (h : (if rto = 0#u64 then if total != 0#u64 then ok (.Err e₁) else if deadline != 0#u64 then ok (.Err e₂) else rest
-      else if una = bytes then if total != 0#u64 then ok (.Err e₃) else if deadline != 0#u64 then ok (.Err e₄) else rest
-      else if total != 1#u64 then ok (.Err e₅) else if due != 1#u64 then ok (.Err e₆) else rest) = ok (.Ok ())) :
-    (¬(rto.val > 0 ∧ una.val ≠ bytes.val) → deadline.val = 0) ∧
-      (rto.val > 0 ∧ una.val ≠ bytes.val → total.val = 1 ∧ due.val = 1) ∧ rest = ok (.Ok ()) := by
-  have zero : rto = 0#u64 ↔ ¬rto.val > 0 := by rw [UScalar.eq_equiv]; simp
+    (h : (if s.rto_ns = 0#u64 then
+        if total != 0#u64 then ok (.Err e₁) else if s.rto_deadline_ns != 0#u64 then ok (.Err e₂) else rest
+      else Aeneas.Std.bind (swift.on_its_way s) fun way =>
+        if way = true then if total != 1#u64 then ok (.Err e₅) else if due != 1#u64 then ok (.Err e₆) else rest
+        else if total != 0#u64 then ok (.Err e₃) else if s.rto_deadline_ns != 0#u64 then ok (.Err e₄) else rest) = ok (.Ok ())) :
+    (¬(s.rto_ns.val > 0 ∧ s.snd_una.val < s.next_psn.val) → s.rto_deadline_ns.val = 0 ∧ total.val = 0) ∧
+      (s.rto_ns.val > 0 ∧ s.snd_una.val < s.next_psn.val → total.val = 1 ∧ due.val = 1) ∧ rest = ok (.Ok ()) := by
+  have zero : s.rto_ns = 0#u64 ↔ ¬s.rto_ns.val > 0 := by rw [UScalar.eq_equiv]; simp
+  have none_ : ∀ {a b : validate.swift.SwiftValidationRefusal},
+      (if total != 0#u64 then ok (.Err a) else if s.rto_deadline_ns != 0#u64 then ok (.Err b) else rest) = ok (.Ok ()) →
+      (s.rto_deadline_ns.val = 0 ∧ total.val = 0) ∧ rest = ok (.Ok ()) := by
+    intro a b h
+    obtain ⟨count, h⟩ := if_err_ok h
+    obtain ⟨deadline, h⟩ := if_err_ok h
+    simp only [bne_iff_ne, ne_eq, not_not] at count deadline
+    exact ⟨⟨by rw [deadline]; rfl, by rw [count]; rfl⟩, h⟩
   split at h
   · rename_i off
-    obtain ⟨_, h⟩ := if_err_ok h
-    obtain ⟨none_, h⟩ := if_err_ok h
-    simp only [bne_iff_ne, ne_eq, not_not] at none_
-    exact ⟨fun _ => by rw [none_]; rfl, fun on => absurd on.1 (zero.mp off), h⟩
+    exact ⟨fun _ => (none_ h).1, fun on => absurd on.1 (zero.mp off), (none_ h).2⟩
   rename_i on
+  rw [on_its_way_refines, bind_ok] at h
   split at h
-  · rename_i all
-    obtain ⟨_, h⟩ := if_err_ok h
-    obtain ⟨none_, h⟩ := if_err_ok h
-    simp only [bne_iff_ne, ne_eq, not_not] at none_
-    exact ⟨fun _ => by rw [none_]; rfl, fun on => absurd (congrArg UScalar.val all) on.2, h⟩
-  · rename_i more
+  · rename_i way
+    have way : s.snd_una.val < s.next_psn.val := of_decide_eq_true way
     obtain ⟨one, h⟩ := if_err_ok h
     obtain ⟨at_, h⟩ := if_err_ok h
     simp only [bne_iff_ne, ne_eq, not_not] at one at_
-    exact ⟨fun off => absurd ⟨not_not.mp (mt zero.mpr on), fun e => more (UScalar.eq_of_val_eq e)⟩ off,
-      fun _ => ⟨by rw [one]; rfl, by rw [at_]; rfl⟩, h⟩
+    exact ⟨fun off => absurd ⟨not_not.mp (mt zero.mpr on), way⟩ off, fun _ => ⟨by rw [one]; rfl, by rw [at_]; rfl⟩, h⟩
+  · rename_i idle
+    exact ⟨fun _ => (none_ h).1, fun on => absurd (decide_eq_true on.2) idle, (none_ h).2⟩
 
 theorem validate_sender_timers_sound {gen : image.FlowGeneratorState} {s : image.SwiftGenerator} {gated : Bool}
     {tok : Option image.PacketDescriptor} {ticks : Usize} {rto_total rto_at_deadline stop : U64}
@@ -353,7 +360,7 @@ theorem validate_sender_state_sound (gen : image.FlowGeneratorState) (s : image.
     (p : LeanGuard.Days.Turn.Pacer)
     (hcfg : validate.swift.validate_sender_config s forward_hops stop = ok (.Ok ()))
     (hst : validate.swift.validate_sender_state gen s = ok (.Ok ()))
-    (hrdl_ok : ¬(s.rto_ns.val > 0 ∧ s.snd_una.val ≠ gen.bytes_emitted.val) → s.rto_deadline_ns.val = 0) :
+    (hrdl_ok : ¬(s.rto_ns.val > 0 ∧ s.snd_una.val < s.next_psn.val) → s.rto_deadline_ns.val = 0) :
     SwiftSpec.validSenderState (senderConfigOf s) (senderStateOf s gen.bytes_emitted gen.packets_emitted p) = true ∧
     SenderInv s ∧ gen.bytes_emitted.val ≤ s.total_bytes.val ∧
     gen.feedback.outstanding_bytes.val = gen.bytes_emitted.val - s.snd_una.val ∧
@@ -518,12 +525,12 @@ theorem validate_sender_state_sound (gen : image.FlowGeneratorState) (s : image.
   simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, and_assoc]
   simp only [senderConfigOf, senderStateOf, SenderConfig.maxCwndQ16]
   have hinv_rto : s.rto_ns.val ≤ SwiftSpec.maxU64 := U64.le_max s.rto_ns
-  have hrdl_bool : (if s.rto_ns.val > 0 ∧ s.snd_una.val < gen.bytes_emitted.val then
+  have hrdl_bool : (if s.rto_ns.val > 0 ∧ s.snd_una.val < s.next_psn.val then
       decide (s.rto_deadline_ns.val ≤ SwiftSpec.maxU64) else decide (s.rto_deadline_ns.val = 0)) = true := by
     split
     · exact decide_eq_true (U64.le_max s.rto_deadline_ns)
     · rename_i off
-      exact decide_eq_true (hrdl_ok fun on => off ⟨on.1, by omega⟩)
+      exact decide_eq_true (hrdl_ok off)
   have hretx_bool : (if s.in_retransmit = true then decide (s.retransmit_count.val ≥ 1)
       else decide (s.retransmit_count.val = 0)) = true := by
     cases h : s.in_retransmit

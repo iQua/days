@@ -143,8 +143,8 @@ independently of the Rust implementation.
    and it runs exactly while a packet is on its way (`onItsWay`). A packet that leaves while no other is on its way starts
    it. A new ACK starts it again if other packets are still on their way, as in TCP, and stops it if not. After a NACK or a
    timeout nothing is on its way, so the timer starts again with the next packet, however long the sender waits for its
-   turn. The timeout of a packet therefore comes never earlier than in Falcon, and later by at most the time from its
-   departure to the last new ACK.
+   turn. For the oldest packet on its way, the timeout therefore comes never earlier than in Falcon, and later by at most the
+   time from its departure to the last new ACK. The other packets on their way are sent again with it (Go-back-N).
 -/
 
 namespace SwiftSpec

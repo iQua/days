@@ -59,88 +59,82 @@ theorem emit_spec {now sent packets : U64} {e : swift.SwiftEmission} {timer : Op
     rw [value]
     unfold SwiftSpec.packetSize
     omega
+  obtain ⟨way, before, run⟩ := ran run
+  cases CardProof.same before
   obtain ⟨next, added, run⟩ := ran run
   have next_ := CardProof.more added
   have order := bounds.una_le_next
   have on : q.rto_ns > 0#u64 ↔ 0 < q.rto_ns.val := Iff.rfl
   have bound (d : U64) : SenderInv { q with next_psn := next, rto_deadline_ns := d, last_send_ns := now, has_sent := true } :=
     { bounds with una_le_next := by dsimp only; omega, next_le_total := by dsimp only; omega }
-  -- The present rule of the timer.
-  have starts_ : SwiftSpec.timerStarts (senderOf g q) ↔ q.rto_ns.val > 0 ∧ ¬q.snd_una.val < g.bytes_emitted.val := Iff.rfl
-  have spec : ∀ {s : SwiftSpec.SenderState} {timer : Option Nat},
-      ¬(if q.next_psn.val < g.bytes_emitted.val then g.packets_emitted.val else g.packets_emitted.val + 1) > SwiftSpec.maxU64 →
-      ¬(SwiftSpec.timerStarts (senderOf g q) ∧ now.val + q.rto_ns.val > SwiftSpec.maxU64) →
-      s = { senderOf g q with
-        nextPsn := q.next_psn.val + size.val
-        bytesEmitted := if q.next_psn.val < g.bytes_emitted.val then g.bytes_emitted.val else q.next_psn.val + size.val
-        packetsEmitted := if q.next_psn.val < g.bytes_emitted.val then g.packets_emitted.val else g.packets_emitted.val + 1
-        rtoDeadlineNs := if SwiftSpec.timerStarts (senderOf g q) then now.val + q.rto_ns.val
-          else q.rto_deadline_ns.val
-        lastSendNs := now.val, hasSent := true, pacer := .resting } →
-      timer = (if SwiftSpec.timerStarts (senderOf g q) then some (now.val + q.rto_ns.val) else none) →
+  have starts_ : SwiftSpec.timerStarts (senderOf g q) ↔ 0 < q.rto_ns.val ∧ ¬q.snd_una.val < q.next_psn.val := Iff.rfl
+  -- what the packet does to the counts, and then to the timer
+  have rest : ∀ {bytes count : U64} {sender : SwiftGenerator} {timer' : Option U64},
+      bytes.val = (if q.next_psn.val < g.bytes_emitted.val then g.bytes_emitted.val else q.next_psn.val + size.val) →
+      count.val = (if q.next_psn.val < g.bytes_emitted.val then g.packets_emitted.val else g.packets_emitted.val + 1) →
+      ((¬SwiftSpec.timerStarts (senderOf g q) ∧ timer' = none ∧
+          sender = { q with next_psn := next, last_send_ns := now, has_sent := true }) ∨
+        ∃ due : U64, SwiftSpec.timerStarts (senderOf g q) ∧ due.val = now.val + q.rto_ns.val ∧ timer' = some due ∧
+          sender = { q with next_psn := next, rto_deadline_ns := due, last_send_ns := now, has_sent := true }) →
+      (ok (.Ok (⟨q.next_psn, size, decide (q.next_psn < g.bytes_emitted)⟩, timer'), sender, bytes, count) :
+        Result (core.result.Result (swift.SwiftEmission × Option U64) swift.SwiftRefusal × SwiftGenerator × U64 × U64)) =
+        ok (.Ok (e, timer), q', sent, packets) →
       SwiftSpec.send (senderConfigOf q) (senderOf g q) now.val =
-        .ok (s, emissionOf ⟨q.next_psn, size, decide (q.next_psn < g.bytes_emitted)⟩, timer) := by
-    intro s timer small fits state timer_
-    subst state timer_
+          .ok ({ senderOf g' q' with pacer := .resting }, emissionOf e, timer.map (·.val)) ∧
+        0 < e.bytes.val ∧ Sent g q now g' q' := by
+    intro bytes count sender timer' bytes_ count_ cases_ run
+    cases CardProof.same run
+    have total' : sent.val ≤ q.total_bytes.val := by rw [bytes_]; split <;> omega
+    have small : ¬(if q.next_psn.val < g.bytes_emitted.val then g.packets_emitted.val else g.packets_emitted.val + 1) >
+        SwiftSpec.maxU64 := by rw [← count_]; exact Nat.not_lt.mpr (U64.le_max _)
     unfold SwiftSpec.send
     rw [ite_eq_right (Nat.not_lt.mpr early)]
     simp only [show SwiftSpec.packetSize (senderConfigOf q).mtuBytes (senderConfigOf q).totalBytes (senderOf g q).nextPsn = size.val
       from value.symm]
-    exact (ite_eq_right small).trans (ite_eq_right fits)
+    rcases cases_ with ⟨no, rfl, rfl⟩ | ⟨due, yes, due_, rfl, rfl⟩
+    · refine ⟨(ite_eq_right small).trans ((ite_eq_right (fun h => no h.1)).trans ?_), wide, ⟨rfl, rfl, bound _, total'⟩⟩
+      simp only [ite_eq_right no]
+      simp [senderOf, senderStateOf, emissionOf, g', next_, bytes_, count_]
+      exact ⟨rfl, rfl, rfl⟩
+    · refine ⟨(ite_eq_right small).trans ((ite_eq_right (fun h => Nat.not_lt.mpr (U64.le_max due) (by rw [due_]; exact h.2))).trans ?_),
+        wide, ⟨rfl, rfl, bound _, total'⟩⟩
+      simp only [ite_eq_left yes]
+      simp [senderOf, senderStateOf, emissionOf, g', next_, bytes_, count_, due_]
+      exact ⟨rfl, rfl, rfl⟩
   split at run
   · rename_i replay
     have replay : q.next_psn.val < g.bytes_emitted.val := replay
-    have small : ¬g.packets_emitted.val > SwiftSpec.maxU64 := Nat.not_lt.mpr (U64.le_max _)
-    have busy : q.snd_una.val < g.bytes_emitted.val := by omega
-    split at run
-    · rw [ite_eq_left (show q.snd_una < g.bytes_emitted from busy)] at run
-      cases CardProof.same run
-      refine ⟨spec (by rw [ite_eq_left replay]; exact small) (by simp [starts_, busy]) ?_ (by simp [starts_, busy]), wide,
-        ⟨rfl, rfl, bound _, total⟩⟩
-      simp only [starts_]
-      simp [senderOf, senderStateOf, g', next_, replay, busy]
-    · cases CardProof.same run
-      refine ⟨spec (by rw [ite_eq_left replay]; exact small) (by simp [starts_, busy]) ?_ (by simp [starts_, busy]), wide,
-        ⟨rfl, rfl, bound _, total⟩⟩
-      simp only [starts_]
-      simp [senderOf, senderStateOf, g', next_, replay, busy]
-  · rename_i first
-    have first : ¬q.next_psn.val < g.bytes_emitted.val := first
-    have busy : q.snd_una.val < next.val := by omega
-    sum run as total' counted
-    have counted : total'.val = g.packets_emitted.val + 1 := counted
-    have small : ¬(if q.next_psn.val < g.bytes_emitted.val then g.packets_emitted.val else g.packets_emitted.val + 1) >
-        SwiftSpec.maxU64 := by
-      rw [ite_eq_right first, ← counted]
-      exact Nat.not_lt.mpr (U64.le_max _)
-    have top : next.val ≤ q.total_bytes.val := by omega
+    have bytes_ : g.bytes_emitted.val = if q.next_psn.val < g.bytes_emitted.val then g.bytes_emitted.val else q.next_psn.val + size.val :=
+      (ite_eq_left replay).symm
+    have count_ : g.packets_emitted.val =
+        if q.next_psn.val < g.bytes_emitted.val then g.packets_emitted.val else g.packets_emitted.val + 1 := (ite_eq_left replay).symm
     split at run
     · rename_i some_
-      have some_ := on.mp some_
       split at run
-      · rename_i before
-        have before : q.snd_una.val < g.bytes_emitted.val := before
-        cases CardProof.same run
-        refine ⟨spec small (by simp [starts_, before]) ?_ (by simp [starts_, before]), wide,
-          ⟨rfl, rfl, bound _, top⟩⟩
-        simp only [starts_]
-        simp [senderOf, senderStateOf, g', next_, counted, first, before]
-      · rename_i before
-        have before : ¬q.snd_una.val < g.bytes_emitted.val := before
-        have starts : SwiftSpec.timerStarts (senderOf g q) := ⟨some_, before⟩
+      · rename_i busy
+        exact rest bytes_ count_ (.inl ⟨fun h => h.2 (of_decide_eq_true busy), rfl, rfl⟩) run
+      · rename_i idle
         sum run as deadline due
-        cases CardProof.same run
-        refine ⟨spec small (fun h => Nat.not_lt.mpr (U64.le_max deadline) (by rw [due]; exact h.2)) ?_
-          (by rw [ite_eq_left starts, ← due]; rfl), wide,
-          ⟨rfl, rfl, bound _, top⟩⟩
-        rw [ite_eq_left starts, ite_eq_right first, ite_eq_right first]
-        simp [senderOf, senderStateOf, g', next_, counted, due]
+        exact rest bytes_ count_ (.inr ⟨deadline, ⟨on.mp some_, fun h => idle (decide_eq_true h)⟩, due, rfl, rfl⟩) run
     · rename_i off
-      have off : q.rto_ns.val = 0 := by have := mt on.mpr off; omega
-      cases CardProof.same run
-      refine ⟨spec small (by simp [starts_, off]) ?_ (by simp [starts_, off]), wide,
-        ⟨rfl, rfl, bound _, top⟩⟩
-      simp only [starts_]
-      simp [senderOf, senderStateOf, g', next_, counted, first, off]
+      exact rest bytes_ count_ (.inl ⟨fun h => off (on.mpr h.1), rfl, rfl⟩) run
+  · rename_i first
+    have first : ¬q.next_psn.val < g.bytes_emitted.val := first
+    sum run as count counted
+    have bytes_ : next.val = if q.next_psn.val < g.bytes_emitted.val then g.bytes_emitted.val else q.next_psn.val + size.val := by
+      rw [ite_eq_right first, next_]
+    have count_ : count.val =
+        if q.next_psn.val < g.bytes_emitted.val then g.packets_emitted.val else g.packets_emitted.val + 1 := by
+      rw [ite_eq_right first, counted]; rfl
+    split at run
+    · rename_i some_
+      split at run
+      · rename_i busy
+        exact rest bytes_ count_ (.inl ⟨fun h => h.2 (of_decide_eq_true busy), rfl, rfl⟩) run
+      · rename_i idle
+        sum run as deadline due
+        exact rest bytes_ count_ (.inr ⟨deadline, ⟨on.mp some_, fun h => idle (decide_eq_true h)⟩, due, rfl, rfl⟩) run
+    · rename_i off
+      exact rest bytes_ count_ (.inl ⟨fun h => off (on.mpr h.1), rfl, rfl⟩) run
 
 end SwiftProof
