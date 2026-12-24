@@ -17,40 +17,8 @@ open StoreProof (shippedStore)
 
 variable {n : Node} {A : Owned} {o : State × State} {g l : State} {parent : event.Event} {children : alloc.vec.Vec event.Event} {q q' : Library.Ids} {p : event.PayloadId}
 
-/-- The queue `q'` is `q` without some packets. -/
-def Within (q q' : Library.Ids) : Prop := ∀ p ∈ q'.contents, p ∈ q.contents
-/-- `p` waited in `q`. If no packet waits twice, it no longer waits. -/
-def Took (q : Library.Ids) (p : event.PayloadId) (q' : Library.Ids) : Prop := Within q q' ∧ p ∈ q.contents ∧ (q.contents.Nodup → p ∉ q'.contents)
-
 /-- `P` holds of the packet that the host serves, if there is one. -/
 def Picks (r : Option (event.LinkId × event.PayloadId)) (P : event.PayloadId → Prop) : Prop := ∀ e p, r = some (e, p) → P p
-
-theorem popped {r} (run : Library.queueOps.pop q = ok (r, q')) : Within q q' ∧ ∀ p, r = some p → Took q p q' := by
-  have sub : Within q q' := by cases same run; exact fun _ => List.mem_of_mem_tail
-  refine ⟨sub, fun p first => ⟨sub, ?_⟩⟩
-  cases same run
-  refine ⟨List.mem_of_mem_head? first, fun once => ?_⟩
-  obtain ⟨_ | ⟨p', rest⟩, w⟩ := q
-  · cases first
-  · cases first; exact (List.nodup_cons.mp once).1
-
-theorem removed_queue {i r} (run : Library.queueOps.remove q i = ok (r, q')) : Within q q' ∧ ∀ p, r = some p → Took q p q' := by
-  have sub : Within q q' := fun _ => mem_removed run
-  simp only [alloc.collections.vec_deque.VecDequePayloadIdGlobal.Insts.Days_executorScalarPfcHostQueue.remove, alloc.collections.vec_deque.VecDeque.remove] at run
-  split at run
-  · cases same run; exact ⟨sub, nofun⟩
-  · next at' =>
-    cases same run
-    refine ⟨sub, fun p first => ⟨sub, ?_⟩⟩
-    cases first
-    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp at'
-    refine ⟨eq ▸ List.getElem_mem fits, fun once mem => ?_⟩
-    obtain ⟨j, _, other, same⟩ := List.mem_eraseIdx_iff_getElem.mp mem
-    simp only [← eq] at same
-    exact other (once.getElem_inj_iff.mp same)
-
-theorem taken {α E : Type} {r : Option α} {e : E} {a : α} (run : core.option.Option.ok_or r e = ok (.Ok a)) : r = some a := by
-  cases r <;> simp_all [core.option.Option.ok_or]
 
 variable {F : core.ops.function.Fn (packet_store.PacketStore scalar.ResidentPacket) event.PayloadId (core.result.Result Packet scalar.ExecutionError)}
   {C : Type} {G : core.ops.function.Fn C (event.FlowId × image.PacketKind) Fetch} {t t' : packet_store.PacketStore scalar.ResidentPacket}
@@ -98,32 +66,77 @@ theorem waited {s i b} (T : Twin n A o g l) (first : l.hosts = o.2.hosts ∧ l.p
   · exact fun _ _ h => served_out once ‹_› (‹Picks _ _› _ _ h) rfl
   · exact fun _ _ h => waited T first own ‹_› (‹Picks _ (Took _ · _)› _ _ h).2.1
 
-@[agree] theorem host_tx_ready_agree {S : Bool} {out} (T : Twin n A o g l) (own : ∀ p, ¬A p) (once : (waiting l).Nodup)
+/-- An event that the handler schedules carries the packet of its proposal. -/
+theorem emitted {op : scalar.ChildEmission} {origin cursor last} {c c' : alloc.vec.Vec event.Event}
+    (run : scalar.switch.ChildEmission.emit op origin cursor parent c = ok (.Ok (), last, c')) : ∃ e, c'.val = c.val ++ [e] ∧ e.payload = op.payload := by
+  unfold scalar.switch.ChildEmission.emit at run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨r, _, run⟩ := bound run
+  cases r <;> simp only [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, bind_ok] at run
+  swap
+  · simp at run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨⟨_, _⟩, push, run⟩ := bound run
+  cases same run
+  unfold scalar.TransitionState.insert_child at push
+  obtain ⟨b, _, push⟩ := bound push
+  cases b
+  · obtain ⟨_, push, more⟩ := bound push
+    cases same more
+    unfold alloc.vec.Vec.push at push
+    dsimp only at push
+    split at push
+    · cases same push; exact ⟨_, by simp; rfl, rfl⟩
+    · simp at push
+  · cases same push
+
+/-- The first event of a service carries the packet that is served. -/
+theorem serviced {payload leaves lands target cursor last} {c c' : alloc.vec.Vec event.Event}
+    (run : scalar.pfc.egress.Suffix.emit (.Service payload leaves lands target) parent cursor c = ok (.Ok (), last, c')) : ∀ e, c'.val[c.length]? = some e → e.payload = payload := by
+  unfold scalar.pfc.egress.Suffix.emit at run
+  obtain ⟨⟨r, _, _⟩, one, run⟩ := bound run
+  cases r with
+  | Err => simp [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok _ =>
+  cases target with
+  | Err => simp [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok _ =>
+  simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  obtain ⟨_, h, named⟩ := emitted one
+  obtain ⟨_, h', _⟩ := emitted run
+  intro e at'
+  simp only [h', h, List.append_assoc, List.getElem?_append_right (Nat.le_refl _), Nat.sub_self] at at'
+  cases at'; exact named
+
+/-- Also: the first event that the call schedules carries a packet that waited at the host when the call began. -/
+@[agree] theorem host_tx_ready_agree {S : Bool} {out} (T : Twin n A o g l) (host : n.kind = .Host) (own : ∀ p, ¬A p) (once : (waiting l).Nodup)
     (first : l.hosts = o.2.hosts ∧ l.packets = o.2.packets) (ready : Ready n A o) :
-    Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
+    Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2 ∧ ∀ e, y.2.1.val[children.length]? = some e → Read n A o e.payload.val)
       (scalar.host.TransitionState.host_tx_ready false S g n parent children out) (scalar.host.TransitionState.host_tx_ready false S l n parent children out) := by
   unfold scalar.host.TransitionState.host_tx_ready scalar.TransitionState.start_transmission scalar.host.TransitionState.send_host_int
-  have := @begins_agree n A o
+  have := fun (g l : State) at' p ps ps' (T : Twin n A o g l) h h' out => begins_agree (at' := at') (p := p) (ps := ps) (ps' := ps') T h h' out (fun mem => absurd mem (T.free host _))
   walk
+  · rename_i none'; simp at none'
+  · rw [serviced ‹_› _ ‹_›]; exact ‹Picks _ (Read _ _ _ ·.val)› _ _ rfl
   · exact ‹Picks _ (Read _ _ _ ·.val)› _ _ rfl
   · exact ‹Picks _ (·.val ∉ _)› _ _ rfl
 
 /-- **A start at host `n` does the same on the state of its worker**: the same events, the same records, and the
     worker's state is still the part of the serial state. `once`: no packet waits twice at the host. `ready`: each
     waiting packet of a sprayed flow has its path choice. -/
-theorem host_tx_ready_same {S : Bool} {c c' : alloc.vec.Vec event.Event} {g' l' : State} (P : Part n g l) (once : (waiting l).Nodup) (ready : Ready n nothing (g, l))
+theorem host_tx_ready_same {S : Bool} {c c' : alloc.vec.Vec event.Event} {g' l' : State} (P : Part n g l) (host : n.kind = .Host) (once : (waiting l).Nodup) (ready : Ready n nothing (g, l))
     (serial : scalar.host.TransitionState.host_tx_ready false S g n parent children none = ok (.Ok (), g', c, none))
     (local' : scalar.host.TransitionState.host_tx_ready false S l n parent children none = ok (.Ok (), l', c', none)) :
     c = c' ∧ Twin n nothing (g, l) g' l' := by
-  have ⟨T, e⟩ := host_tx_ready_agree (P.twin nothing fun _ h => h.elim) (fun _ => id) once ⟨rfl, rfl⟩ ready _ _ serial local' _ _ rfl rfl
+  have ⟨T, e, _⟩ := host_tx_ready_agree (P.twin nothing fun _ h => h.elim) host (fun _ => id) once ⟨rfl, rfl⟩ ready _ _ serial local' _ _ rfl rfl
   exact ⟨congrArg Prod.fst e, T⟩
 
 /-- **A start at another host keeps the part of `n`.** -/
 theorem host_tx_ready_elsewhere {S : Bool} {m : Node} {k k' : State} {c c' : alloc.vec.Vec event.Event} {g' : State} (P : Part n g l) (Q : Part m g k)
-    (apart : Apart m n) (share : ∀ p, sent (packets l p) + sent (packets k p) ≤ sent (packets g p)) (once : (waiting k).Nodup) (ready : Ready m nothing (g, k))
+    (apart : Apart m n) (host : m.kind = .Host) (share : ∀ p, sent (packets l p) + sent (packets k p) ≤ sent (packets g p)) (once : (waiting k).Nodup) (ready : Ready m nothing (g, k))
     (serial : scalar.host.TransitionState.host_tx_ready false S g m parent children none = ok (.Ok (), g', c, none))
     (local' : scalar.host.TransitionState.host_tx_ready false S k m parent children none = ok (.Ok (), k', c', none)) :
     Part n g' l :=
-  (host_tx_ready_same Q once ready serial local').2.keeps P apart share (fun _ h => h.elim) fun _ h => h.elim
+  (host_tx_ready_same Q host once ready serial local').2.keeps P apart share (fun _ h => h.elim) fun _ h => h.elim
 
 end LocalProof

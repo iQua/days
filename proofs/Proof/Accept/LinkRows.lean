@@ -6,7 +6,7 @@ import Proof.Pfc.Inventory
 /-! # The queue pairs that wait for the link of their host
 
 The validator computes for each class the pairs that wait and that the link stops (`parked::expected`), and compares them with the
-sets of the host. It also refuses a pair that waits although the link does not stop it (`schedule`, `parked::stuck`). Together
+sets of the host (`parked::agrees`). It also refuses a pair that waits although the link does not stop it (`schedule`, `parked::stuck`). Together
 these checks say that the sets hold exactly the pairs that wait (`LinkSound` and `Recovery.waits`). -/
 
 namespace DispatchProof.Accept
@@ -45,9 +45,68 @@ structure Parking (im : Image) : Prop where
   vacant : ∀ s ∈ im.host_states.val, ∀ l, s.pfc = some l → validate.parked.vacant l = ok true
   listed : ∀ s ∈ im.host_states.val, ∀ l, s.pfc = some l →
     image.HostPfcState.is_pfc l = ok true ∨ (∃ credit, image.HostPfcState.credit_state l = ok (some credit)) →
-      expected (reads (classOf im)) l s.generators.deref s.stages.deref s.roce_selective () = ok l.pause_parked
+      ∃ found, expected (reads (classOf im)) l s.generators.deref s.stages.deref s.roce_selective () = ok found ∧ agrees l.pause_parked found = ok true
   scheduled : ∀ s ∈ im.host_states.val, ∀ l, s.pfc = some l → ∀ (i : Nat) g, s.generators.val[i]? = some g → ∀ cls, classOf im g.flow = some cls →
     ∀ record, scalar.selective.find_sender s.roce_selective g.flow = ok record → Scheduled l cls g record (!activeAt s.stages.deref i)
+
+/-! ## The comparison of two lists of sets -/
+
+theorem same_sets (a b : alloc.collections.btree.set.BTreeSet Usize alloc.alloc.Global) : validate.parked.same a b = ok (decide (a.entries = b.entries)) := by
+  have loop : ∀ x y : List Usize, same_loop ⟨x⟩ ⟨y⟩ = ok (decide (x = y)) := by
+    intro x
+    induction x with
+    | nil =>
+      intro y
+      rw [same_loop]
+      cases y <;> simp [alloc.collections.btree.set.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.next]
+    | cons p x ih =>
+      intro y
+      rw [same_loop]
+      cases y with
+      | nil => simp [alloc.collections.btree.set.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.next]
+      | cons q y =>
+        by_cases equal : p = q <;> simp [alloc.collections.btree.set.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.next, equal, ih]
+  unfold validate.parked.same
+  simp [alloc.collections.btree.set.BTreeSet.iter, loop]
+
+/-- **`agrees` compares all sets.** -/
+theorem agrees_iff (a b : Rooms) : agrees a b = ok true ↔ a = b := by
+  have loop : ∀ (n : Nat) {k : Usize}, 8 - k.val = n →
+      (agrees_loop a b k = ok true ↔ ∀ c, k.val ≤ c → a.val[c]? = b.val[c]?) := by
+    intro n
+    induction n with
+    | zero =>
+      intro k left
+      rw [agrees_loop, if_neg (by scalar_tac)]
+      refine ⟨fun _ c le => ?_, fun _ => rfl⟩
+      rw [List.getElem?_eq_none (by have := a.property; scalar_tac), List.getElem?_eq_none (by have := b.property; scalar_tac)]
+    | succ n ih =>
+      intro k left
+      have low : k.val < 8 := by omega
+      have one : k.val < a.val.length := by simpa using low
+      have two : k.val < b.val.length := by simpa using low
+      have readA : Array.index_usize a k = ok a.val[k.val] := by simp [Array.index_usize, List.getElem?_eq_getElem one]
+      have readB : Array.index_usize b k = ok b.val[k.val] := by simp [Array.index_usize, List.getElem?_eq_getElem two]
+      obtain ⟨j, step, at'⟩ := Protocols.success (Usize.add_spec (x := k) (y := 1#usize) (by scalar_tac))
+      have at' : j.val = k.val + 1 := by simpa using at'
+      rw [agrees_loop, if_pos (by scalar_tac), readA, bind_ok, readB, bind_ok, same_sets, bind_ok]
+      by_cases equal : a.val[k.val].entries = b.val[k.val].entries
+      · simp only [equal, decide_true, ↓reduceIte, step, bind_ok, ih (show 8 - j.val = n by omega)]
+        constructor
+        · intro rest c le
+          rcases Nat.eq_or_lt_of_le le with rfl | less
+          · rw [List.getElem?_eq_getElem one, List.getElem?_eq_getElem two]
+            congr 1
+            revert equal
+            cases a.val[k.val]; cases b.val[k.val]
+            rintro rfl; rfl
+          · exact rest c (by omega)
+        · exact fun all c le => all c (by omega)
+      · simp only [equal, decide_false, Bool.false_eq_true, ↓reduceIte, ok.injEq, false_iff, not_forall]
+        refine ⟨k.val, Nat.le_refl _, fun eq => equal ?_⟩
+        rw [List.getElem?_eq_getElem one, List.getElem?_eq_getElem two] at eq
+        rw [Option.some.inj eq]
+  refine (loop _ rfl).trans ⟨fun all => Aeneas.Std.Array.ext _ _ (List.ext_getElem? fun c => all c (Nat.zero_le _)), fun eq c _ => by rw [eq]⟩
 
 /-! ## The sets that the validator computes -/
 
@@ -444,11 +503,10 @@ theorem class_read {id : event.FlowId} {cls : U8} (run : scalar.image_flow_prior
 theorem Parking.sets (parking : Parking im) {s : image.HostState} (inS : s ∈ im.host_states.val) {l : image.HostPfcState} (is : s.pfc = some l) :
     Ordered8 l.pause_parked ∧ ∀ (c : Nat) w, l.pause_parked.val[c]? = some w → ∀ j,
       j ∈ members w ↔ Parks (reads (classOf im)) () l s.roce_selective s.stages.deref s.generators.val c j := by
-  have full : image.HostPfcState.is_pfc l = ok true ∨ (∃ credit, image.HostPfcState.credit_state l = ok (some credit)) → _ :=
-    fun on => by simpa only [Start.slice_val] using expected_sound (parking.listed s inS l is on)
-  rcases vacant_empty (parking.vacant s inS l is) with on | on | ⟨pfc, credit, empty⟩
-  · exact full (.inl on)
-  · exact full (.inr on)
+  rcases or_assoc.mpr (vacant_empty (parking.vacant s inS l is)) with on | ⟨pfc, credit, empty⟩
+  · obtain ⟨found, run, agree⟩ := parking.listed s inS l is on
+    obtain rfl := (agrees_iff _ _).mp agree
+    simpa only [Start.slice_val] using expected_sound run
   · refine ⟨fun w mem => by simp [members, empty w mem], fun c w at' j => ?_⟩
     simp only [members, empty w (List.mem_of_getElem? at'), List.map_nil, List.not_mem_nil, false_iff]
     rintro ⟨g, _, _, record, _, _, cls, _, _, stop⟩

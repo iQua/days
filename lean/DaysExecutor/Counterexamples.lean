@@ -559,8 +559,8 @@ def DescriptorStoreOrderIndependenceWitness : Prop :=
 /--
 The exact events `b`, `p`, `a` and `c` of a round that once broke reference counting. Queue and
 in-service ownership follows `serve` and `switch_tx_complete` in `executor/src/scalar/switch.rs`;
-CPU emissions and exchange ownership follow `drain_with_mode` and `merge_envelopes` in
-`executor/src/cpu.rs`.
+CPU emissions and exchange ownership follow `run_process` and `merge_envelopes` in
+`executor/src/cpu/rounds.rs`.
 -/
 def referenceCountBEvent : Event :=
   { key := { timeNs := 1, phase := 0, originNode := 0, originSeq := 0 }
@@ -644,8 +644,8 @@ Canonical `[b,p,a,c]` and round order `[p,a,c,b]` then consume exactly the same 
 finish with identical empty per-LP stores. Round one retains bounds B↦1/S↦3/A↦3 and LP order S/B/A;
 round two retains bound 5 and order A/S/B.
 The modeled Rust functions are `serve` and `switch_tx_complete` in
-`executor/src/scalar/switch.rs`, and `drain_with_mode` and `merge_envelopes` in
-`executor/src/cpu.rs`.
+`executor/src/scalar/switch.rs`, and `run_process` and `merge_envelopes` in
+`executor/src/cpu/rounds.rs`.
 -/
 def referenceCountBpacCommutativityCheck : Bool :=
   let initialStores : NodeId → List PacketStoreEntry :=

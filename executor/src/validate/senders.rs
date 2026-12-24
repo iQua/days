@@ -37,6 +37,17 @@ impl GeneratorTransport {
             FlowGeneratorKind::Rate(_) => Self::Other,
         }
     }
+
+    /// The flow of this sender can have a receiver in the table of the transport `table`.
+    pub(super) const fn serves(self, table: Self) -> bool {
+        match table {
+            Self::Tcp => matches!(self, Self::Tcp),
+            Self::Dcqcn => matches!(self, Self::Dcqcn),
+            Self::Roce => matches!(self, Self::Roce),
+            Self::Swift => matches!(self, Self::Swift),
+            Self::Constant(_) | Self::Other => false,
+        }
+    }
 }
 
 /// The generator of a flow, if it has one, can have a packet of this kind: a TCP packet needs a TCP
@@ -103,6 +114,22 @@ pub(super) fn hears(flows: &[FlowDescriptor], owner: NodeId, id: FlowId) -> bool
         return false;
     }
     flows[position].target == owner && flows[position].source != owner
+}
+
+/// The flows of a table of receivers ascend, so the table has at most one receiver of a flow.
+pub(super) fn ascends(previous: Option<FlowId>, flow: FlowId) -> bool {
+    match previous {
+        Some(last) => last.0 < flow.0,
+        None => true,
+    }
+}
+
+/// A pending timer has one event. `count` is `None` if the caller found none.
+pub(super) fn ticks_once(count: Option<usize>) -> bool {
+    match count {
+        Some(count) => count == 1,
+        None => false,
+    }
 }
 
 /// `packet` can be the timer token of an HPCC or Swift sender. `qp::token` checks a RoCE sender's.

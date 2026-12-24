@@ -143,6 +143,12 @@ def alloc.vec.Vec.Insts.CoreDefaultDefault.default (T : Type v) : Result (alloc.
 def alloc.vec.Vec.clear (A : Type v) (_ : alloc.vec.Vec T) : Result (alloc.vec.Vec T) :=
   ok (alloc.vec.Vec.new T)
 
+/-- The number of zero bits below the lowest one bit, 64 for zero. -/
+def core.num.U64.trailing_zeros (x : U64) : Result U32 := ok ⟨x.bv.ctz.setWidth 32⟩
+
+/-- A reference to one value as a slice. -/
+def core.slice.raw.from_ref (x : T) : Result (Slice T) := sliceOf [x]
+
 def core.slice.Slice.first (s : Slice T) : Result (Option T) := ok s.val.head?
 
 /-- `pop` takes the last element off. An empty vector stays empty. -/

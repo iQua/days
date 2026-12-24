@@ -725,7 +725,7 @@ fn blocked_rate_source_reserves_every_pacing_tick_in_the_time_domain() {
             credit_quanta: 0,
         },
         GeneratorStatus::Blocked,
-        u64::MAX,
+        u64::MAX - 1,
     );
 
     let error = validate(&image, Backend::Scalar)

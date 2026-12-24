@@ -85,6 +85,11 @@ impl DcqcnRefusal {
     }
 }
 
+/// A CNP has 64 bytes.
+pub(super) const fn cnp(bytes: u64) -> bool {
+    bytes == 64
+}
+
 /// Range checks of a Mellanox-form controller held in an image: `DcqcnController::
 /// validate_state`, and both rates within `[dcqcn_rate_floor_bps(minimum), maximum]`, the range
 /// the controller's transitions keep.

@@ -213,6 +213,7 @@ theorem part₀ : Part n₀ v v₀ where
   orders := nofun
   store := store
   lstore := by stores [v₀, data]
+  rests := nofun
   held := five (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd w (by decide)) (gone (by decide)) (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun _ => ⟨rfl, rfl⟩)
     (gone (by decide)) (gone (by decide)) fun p a b c d e => by
       rw [show waiting v₀ = [9] from rfl]; nowhere [Ne.symm a, Ne.symm b, Ne.symm c, Ne.symm d, Ne.symm e]; exact gone (by simpa using c)
@@ -238,6 +239,7 @@ theorem part₁ : Part n₁ v v₁ where
   orders := nofun
   store := store
   lstore := by stores [v₁, data]
+  rests := nofun
   held := five (gone (by decide)) (gone (by decide)) (gone (by decide)) (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd w (by decide))
     (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd w (by decide)) fun p a b c d e => by
       rw [show waiting v₁ = [] from rfl]; nowhere [Ne.symm a, Ne.symm b, Ne.symm c, Ne.symm d, Ne.symm e]; exact gone (by simp)
@@ -263,6 +265,7 @@ theorem part₂ : Part n₂ v v₂ where
   orders := fun _ _ => rfl
   store := store
   lstore := by stores [v₂, data]
+  rests := nofun
   held := five (gone (calm _)) (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd w (calm _)) (gone (calm _)) (gone (calm _)) (gone (calm _)) fun p a b c d e => by
     have out := calm p
     revert out; generalize waiting v₂ = ps; intro out; nowhere [Ne.symm a, Ne.symm b, Ne.symm c, Ne.symm d, Ne.symm e]; exact gone out
@@ -324,9 +327,9 @@ theorem serve_case : ∃ g' l' c, service' v n₀ serves (vec []) none = ok (.Ok
     Part n₀ g' l' ∧ Part n₁ g' v₁ := by
   obtain ⟨g', c, serial, told⟩ := serve_serial
   obtain ⟨l', c', local', _⟩ := serve_local
-  obtain ⟨rfl, T⟩ := host_tx_ready_same part₀ (by decide) ready₀ serial local'
+  obtain ⟨rfl, T⟩ := host_tx_ready_same part₀ rfl (by decide) ready₀ serial local'
   exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part,
-    host_tx_ready_elsewhere part₁ part₀ (apart (by decide) fun _ => by decide) (fun p => by rw [(idle p).1.2, (idle p).2.1]; exact Nat.zero_le _) (by decide) ready₀ serial local'⟩
+    host_tx_ready_elsewhere part₁ part₀ (apart (by decide) fun _ => by decide) rfl (fun p => by rw [(idle p).1.2, (idle p).2.1]; exact Nat.zero_le _) (by decide) ready₀ serial local'⟩
 
 /-- Packet 8 arrives at switch 2, and its choice sends it to the third port. -/
 theorem cross_case : ∃ g' l' c, crossing' v n₂ crosses (vec []) = ok (.Ok (), g', c) ∧ crossing' v₂ n₂ crosses (vec []) = ok (.Ok (), l', c) ∧ lines g' 0 = some [[], [], [8]] ∧
@@ -335,9 +338,9 @@ theorem cross_case : ∃ g' l' c, crossing' v n₂ crosses (vec []) = ok (.Ok ()
   obtain ⟨l', c', local', _⟩ := cross_local
   have fresh : ∀ y, packets v₂ crosses.payload.val = some y → y.resident.transmitters = 0 := fun _ h => still (idle _).2.2 h
   have plain : Plain v v₂ crosses.payload := fun y h pause => by cases (show packets v₂ 8 = some _ from rfl).symm.trans h; cases pause
-  obtain ⟨rfl, T⟩ := switch_remote_arrival_same part₂ rfl rfl fresh ready₂ plain serial local'
+  obtain ⟨rfl, T⟩ := switch_remote_arrival_same part₂ rfl rfl fresh nofun ready₂ plain serial local'
   exact ⟨g', l', c, serial, local', queues, T.part,
-    switch_remote_arrival_elsewhere part₀ part₂ rfl (apart (by decide) nofun) rfl fresh ready₂ plain (fun p => by rw [(idle p).1.2, (idle p).2.2]; exact Nat.zero_le _) (fun _ h => by cases h) serial local'⟩
+    switch_remote_arrival_elsewhere part₀ part₂ rfl (apart (by decide) nofun) rfl fresh nofun ready₂ plain (fun p => by rw [(idle p).1.2, (idle p).2.2]; exact Nat.zero_le _) (fun _ h => by cases h) serial local'⟩
 
 /-- Packet 10 arrives at host 1. -/
 theorem land_case : ∃ g' l' c, landing' v n₁ lands (vec []) = ok (.Ok (), g', c) ∧ landing' v₁ n₁ lands (vec []) = ok (.Ok (), l', c) ∧

@@ -72,3 +72,15 @@ validate::parked::vacant
 validate::wfq::defined
 validate::wfq::tagged
 validate::wfq::overtaken
+validate::spray::switch_link
+validate::spray::host_links
+validate::spray::seated
+validate::spray::choice
+validate::hpcc::live_int_is
+validate::senders::ascends
+validate::senders::ticks_once
+validate::tcp::acked_by
+validate::dcqcn::cnp
+validate::parked::agrees
+validate::wfq::agrees
+validate::senders::GeneratorTransport::serves

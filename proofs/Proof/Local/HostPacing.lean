@@ -44,7 +44,7 @@ variable {n : Node} {A : Owned} {o : State × State} {g l g' x y : State} {S : B
     Agree (Step fun _ _ x y => Alongside n A o x y)
       (scalar.host.TransitionState.host_compute_timer S g n parent flow children) (scalar.host.TransitionState.host_compute_timer S l n parent flow children) := by
   unfold scalar.host.TransitionState.host_compute_timer
-  have := @terminal_bare n A o
+  have := fun (g l : State) p s (T : Twin n A o g l) mine out => host_terminal_bare (p := p) (s := s) T mine out host
   walk
 
 /-- The same packets wait after a host with the same queue is stored. -/

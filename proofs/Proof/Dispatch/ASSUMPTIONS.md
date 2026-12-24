@@ -111,7 +111,7 @@ we know. *Contract* is an assumption about a library container or the memory.
 | `flag`: `HPCC` is the result of `image_has_hpcc` (so without HPCC no port has telemetry) | The extracted `scalar::handlers` calls it; for Swift the validator, which refuses HPCC with it | - |
 | `paced`: WFQ clocks and tags | Validator, extracted (`wfq::classes`, `defined`, `tagged`, `count`, `follows`, `overtaken`) | A |
 | `apart`: HPCC without selective records | Validator, extracted (`hpcc::alone`) | A |
-| `spraying`: the spray plan, its fabric, hosts and stored choices | Validator | B |
+| `spraying`: the spray plan, its fabric, hosts and stored choices | Validator, extracted (`switch_link`, `host_links`, `validate_flow_spray_state`, `seated`, `choice`). `Accepted.spraying` proves it from these results | B |
 | `alone`: no HPCC state in a sprayed image | Validator, extracted (`spray::plan`) | A |
 | `Walks`: the validator notes each hop that a packet of the image can take | Validator | A, B |
 | `Fanned.room`, in `Walks`: the hops of all paths fit into memory | Contract | - |
@@ -680,16 +680,17 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    still has to arrive at its source (`Passed.along`). `Sprayable` has the
    premises about the image:
    - `woven`: each entry of a link table of the fabric joins the two places that
-     its index names (`Joined`, the text of `validate_fabric_links`), and the
+     its index names (`Joined`), and the
      extracted `validate_flow_spray_state` accepted each flow. It got the flag "Go-back-N"
      for the pairs of `GoBackN`, and it refuses each of them (`Woven.selective`). `GoBackN` is the
      text of `validate_spray_image` that sets the flag.
    - `seated`: the slots in the entry of a sprayed flow are those of its two hosts,
-     and the fixed route is the first path of the fabric. The text of
-     `validate_spray_image` checks this. It is not extracted.
+     and the fixed route is the first path of the fabric.
    - `lively`: each sprayed packet at an LP or on a link has a stored path, and each
-     stored choice belongs to such a packet. The text of
-     `validate_live_packet_choices` checks this. It is not extracted.
+     stored choice belongs to such a packet.
+
+   [SprayRows.lean](../Accept/SprayRows.lean) proves the three from the results of the
+   extracted checks (`Sprayed.sprayable`).
 
    `Walks` says of a sprayed flow that the validator noted the hops of all paths that
    the shipped `collect_pair_forward_hops` lists (`fans`). These are the hops of

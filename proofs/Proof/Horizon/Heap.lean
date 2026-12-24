@@ -77,13 +77,15 @@ theorem swapped {v : Slice α} {a b : Usize} {e f : α} (ha : v.val[a.val]? = so
 
 end Vectors
 
-/-- What the operations of the heap keep: each entry is where `index_slot` says, its slot is active, and an active slot has an entry. -/
+/-- What the operations of the heap keep: each entry is where `index_slot` says, its slot is active, and an active slot has an entry. The place of
+    another slot is `NO_INDEX_SLOT`: `lower` reads the place without looking at `active`. -/
 structure Linked (x : Index) : Prop where
   active : x.active.val.length = x.next_time_ns.val.length
   places : x.index_slot.val.length = x.next_time_ns.val.length
   placed : ∀ (i : Nat) (e : Entry), x.heap.val[i]? = some e →
     x.active.val[e.owner_slot.val]? = some true ∧ ∃ p, x.index_slot.val[e.owner_slot.val]? = some p ∧ p.val = i
   live : ∀ s, x.active.val[s]? = some true → ∃ e ∈ x.heap.val, e.owner_slot.val = s
+  bare : ∀ s : Nat, x.active.val[s]? = some false → x.index_slot.val[s]? = some cpu.NO_INDEX_SLOT
 
 /-- The entry at `i` does not come before its parent. -/
 def Above (l : List Entry) (i : Nat) : Prop :=
@@ -111,8 +113,8 @@ theorem swap_heap_refines {x : Index} (linked : Linked x) {a b : Usize} {e f : E
   change s.val = (x.heap.val.set a.val f).set b.val e at is
   obtain ⟨lt, atA⟩ := List.getElem?_eq_some_iff.mp ha
   obtain ⟨lt', atB⟩ := List.getElem?_eq_some_iff.mp hb
-  obtain ⟨_, p, slotE, isA⟩ := linked.placed _ _ ha
-  obtain ⟨_, q, slotF, isB⟩ := linked.placed _ _ hb
+  obtain ⟨onE, p, slotE, isA⟩ := linked.placed _ _ ha
+  obtain ⟨onF, q, slotF, isB⟩ := linked.placed _ _ hb
   have apart : e.owner_slot.val ≠ f.owner_slot.val := fun same => ne (by rw [same, slotF] at slotE; cases slotE; omega)
   have heap (i : Nat) : ((x.heap.val.set a.val f).set b.val e)[i]? =
       if i = b.val then some e else if i = a.val then some f else x.heap.val[i]? := by
@@ -124,7 +126,7 @@ theorem swap_heap_refines {x : Index} (linked : Linked x) {a b : Usize} {e f : E
     change s.val[b.val]? = _; rw [is, heap, ite_eq_left rfl]
   have getP : (x.index_slot.set f.owner_slot a).val[e.owner_slot.val]? = some p := by
     rw [alloc.vec.Vec.set_val_eq, List.getElem?_set_ne (Ne.symm apart)]; exact slotE
-  refine ⟨{ x with heap := ⟨s⟩, index_slot := (x.index_slot.set f.owner_slot a).set e.owner_slot b }, ?_, ⟨⟨?_, ?_, ?_, ?_⟩, ?_, rfl, rfl⟩, ?_⟩
+  refine ⟨{ x with heap := ⟨s⟩, index_slot := (x.index_slot.set f.owner_slot a).set e.owner_slot b }, ?_, ⟨⟨?_, ?_, ?_, ?_, ?_⟩, ?_, rfl, rfl⟩, ?_⟩
   · simp only [cpu.OwnerFrontierIndex.swap_heap, lift, alloc.vec.Vec.deref_mut, bind_ok, uncurry, swap, read getA, write slotF, read getB, write getP]
   · exact linked.active
   · simpa using linked.places
@@ -144,6 +146,12 @@ theorem swap_heap_refines {x : Index} (linked : Linked x) {a b : Usize} {e f : E
     change g ∈ s.val
     rw [is, ← atA, ← atB]
     exact (List.set_set_perm lt lt').mem_iff.mpr mem
+  · intro slot off
+    change x.active.val[slot]? = _ at off
+    change ((x.index_slot.set f.owner_slot a).set e.owner_slot b).val[slot]? = _
+    rw [alloc.vec.Vec.set_val_eq, alloc.vec.Vec.set_val_eq, List.getElem?_set_ne (fun is => by rw [is, off] at onE; cases onE),
+      List.getElem?_set_ne (fun is => by rw [is, off] at onF; cases onF)]
+    exact linked.bare slot off
   · change s.val.Perm _
     rw [is, ← atA, ← atB]
     exact List.set_set_perm lt lt'

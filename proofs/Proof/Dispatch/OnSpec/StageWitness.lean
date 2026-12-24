@@ -64,7 +64,7 @@ set_option maxHeartbeats 4000000
 
 parking_premise
 
-theorem received : OnSpec.Attended compiled := by
+theorem received : DispatchProof.Accept.Attended compiled := by
   apply received_of
   each []
   all_goals
@@ -73,15 +73,15 @@ theorem received : OnSpec.Attended compiled := by
     each []
     all_goals
         first
-          | (refine ⟨hosts[0], List.mem_cons_self, _, List.mem_cons_self, _, _, rfl, ⟨_, by compute; exact ⟨rfl, rfl⟩⟩, ?_⟩
+          | (refine ⟨hosts[0], List.mem_cons_self, _, List.mem_cons_self, _, _, rfl, rfl, ⟨_, by compute; exact ⟨rfl, rfl⟩⟩, ?_⟩
              compute [no_bits, first_word, first_bit]; done)
-          | (refine ⟨hosts[0], List.mem_cons_self, _, List.mem_cons_of_mem _ List.mem_cons_self, _, _, rfl,
+          | (refine ⟨hosts[0], List.mem_cons_self, _, List.mem_cons_of_mem _ List.mem_cons_self, _, _, rfl, rfl,
                ⟨_, by compute; exact ⟨rfl, rfl⟩⟩, ?_⟩
              compute [no_bits, first_word, first_bit]; done)
-          | (refine ⟨hosts[1], List.mem_cons_of_mem _ List.mem_cons_self, _, List.mem_cons_self, _, _, rfl,
+          | (refine ⟨hosts[1], List.mem_cons_of_mem _ List.mem_cons_self, _, List.mem_cons_self, _, _, rfl, rfl,
                ⟨_, by compute; exact ⟨rfl, rfl⟩⟩, ?_⟩
              compute [no_bits, first_word, first_bit]; done)
-          | (refine ⟨hosts[1], List.mem_cons_of_mem _ List.mem_cons_self, _, List.mem_cons_of_mem _ List.mem_cons_self, _, _, rfl,
+          | (refine ⟨hosts[1], List.mem_cons_of_mem _ List.mem_cons_self, _, List.mem_cons_of_mem _ List.mem_cons_self, _, _, rfl, rfl,
                ⟨_, by compute; exact ⟨rfl, rfl⟩⟩, ?_⟩
              compute [no_bits, first_word, first_bit]; done)
 
@@ -94,14 +94,7 @@ theorem constants : OnSpec.ConstantsAll compiled := by
   each [List.zipIdx_cons, List.zipIdx_nil]
   all_goals left; look []
 
-theorem answered : ∀ s ∈ compiled.host_states.val, ∀ row ∈ Edges.replies (HostArm.receiversOf s) s.roce_selective,
-    ∃ t ∈ compiled.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf compiled g.flow = some f →
-      ∃ bytes caused, validate.packets.reply (reads (replyBytes compiled)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val := by
-  apply answered_of
-  each [Edges.replies, HostArm.receiversOf, HostArm.Receivers.fixed, HostArm.recorded]
-  all_goals
-    look [replyBytes, HostArm.receiversOf, HostArm.recorded]
-    try compute [reads, replyBytes, HostArm.receiversOf, HostArm.recorded]
+replies_premise
 
 list_premises
 extra_premises

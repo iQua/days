@@ -3,14 +3,13 @@ use days_executor::partition::{PartitionPolicy, PartitionedConfig};
 use days_executor::viz::{self, Record, VizObserver};
 
 fn final_tick() -> SimulationImage {
-    // A 1 ns link send requires a service horizon beyond stop_time_ns, limiting it to u64::MAX - 1.
     let mut refused = image(u64::MAX, u64::MAX - 1, 1);
     add_sink_owned_egress(&mut refused);
     assert!(
         validate(&refused, Backend::Scalar)
             .unwrap_err()
             .to_string()
-            .contains("service and timer horizon")
+            .contains("must be less than the largest 64-bit time")
     );
     let mut model = image(u64::MAX - 1, u64::MAX - 2, 1);
     add_sink_owned_egress(&mut model);
@@ -20,16 +19,15 @@ fn final_tick() -> SimulationImage {
 }
 
 fn last_tick_arrival() -> SimulationImage {
-    // A packet whose only placement is its destination arrival has zero remaining service bound,
-    // so stop_time_ns = u64::MAX is admissible and exercises h = 2^64.
+    // A packet whose only placement is its destination arrival needs no service after the stop.
     let mut model = in_flight_image(0);
-    model.stop_time_ns = u64::MAX;
+    model.stop_time_ns = u64::MAX - 1;
     model.host_states[0].in_service = None;
     model.host_states[0].departed_packets = 1;
     model
         .initial_events
         .retain(|event| event.kind == EventKind::RemoteArrival);
-    model.initial_events[0].key.time_ns = u64::MAX;
+    model.initial_events[0].key.time_ns = model.stop_time_ns;
     validate(&model, Backend::Scalar).unwrap();
     validate(&model, Backend::Cpu { workers: 2 }).unwrap();
     model
@@ -81,11 +79,11 @@ fn observed_cpu_runs_include_the_last_tick_and_keep_totals() {
     tap.confirm(&run.result);
     assert!(matches!(rx.try_recv(), Some(Record::Start { attempt: 0 })));
     let Some(Record::Round(last)) = rx.try_recv() else {
-        panic!("missing u64::MAX arrival round")
+        panic!("missing arrival round")
     };
     assert_eq!(
         (last.f, last.h, last.events, last.messages),
-        (u64::MAX, 1 << 64, 1, 0)
+        (u64::MAX - 1, u128::from(u64::MAX), 1, 0)
     );
     let expected = last.digest;
     assert!(
@@ -140,9 +138,9 @@ fn partition_roots_and_real_maximum_send_survive_the_boundary() {
     );
     assert!(matches!(rx.try_recv(), Some(Record::Start { .. })));
     let Some(Record::Round(last)) = rx.try_recv() else {
-        panic!("missing u64::MAX partitioned arrival round")
+        panic!("missing partitioned arrival round")
     };
-    assert_eq!((last.f, last.h), (u64::MAX, 1 << 64));
+    assert_eq!((last.f, last.h), (u64::MAX - 1, u128::from(u64::MAX)));
     assert!(matches!(rx.try_recv(), Some(Record::End { rounds: 1, .. })));
 }
 

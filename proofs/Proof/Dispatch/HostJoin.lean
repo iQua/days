@@ -507,6 +507,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
         (switches_kept (bits := sentBits) (hosts := hosts sentBits) (.inl E.switches)) segments
       chosen := fun p w chose stored => ?_
       noted := fun p now => (noted p now).imp_right fun waits => by rw [after]; exact waits
+      spent := spent_kept paths still.choosing
       queued := fun p inside => ?_
       records := fun m declared p => (records m declared p).imp_right fun ⟨eq, how⟩ => .inl ⟨eq, ?_⟩
       content := fun p => ?_
