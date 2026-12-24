@@ -138,6 +138,12 @@ theorem Shipped.unsprayed (E : Shipped r t SWIFT) (sync : Synced r.image r.shape
   have := E.machine.mode on
   rw [off] at this; cases this
 
+theorem Shipped.unplanned (E : Shipped r t SWIFT) (sync : Synced r.image r.shape a before) (off : r.SPRAY = false) : a.image.spray = none := by
+  have still := still_of sync
+  have none' := still.sprays
+  rw [E.unsprayed sync off, ← still.image] at none'
+  exact Option.not_isSome_iff_eq_none.mp (by rw [← none']; exact Bool.false_ne_true)
+
 /-- If each pending event is after the stop time, the driver is at its end. -/
 theorem Point.over (E : Shipped r t SWIFT) (P : Point r last final a before log) (late : ∀ e ∈ before.pending, r.image.stopTimeNs < e.key.timeNs) : log = [] ∧ a = final := by
   obtain ⟨⟨q, _, _, _, calls, start⟩, _, _⟩ := P
@@ -199,7 +205,7 @@ theorem Shipped.multicore (E : Shipped r t false) (off : r.HPCC = false) (full :
     obtain ⟨⟨_, _, _, _, _, start'⟩, _, sync'⟩ := id P'
     have image' := (still_of sync').image
     have apart := E.apart sync
-    obtain ⟨W', form'⟩ := W.round (E.agree off pinned spread) apart (List.Nodup.of_map _ (nodup_nodes E sync)) (by simp) (E.unsprayed sync) form (image ▸ pinned.hosts) serial course (image ▸ turns)
+    obtain ⟨W', form'⟩ := W.round (E.agree off pinned spread) apart (List.Nodup.of_map _ (nodup_nodes E sync)) (by simp) (E.unsprayed sync) form (fun n mem q pins switch => E.unplanned sync (Bool.eq_false_iff.mpr fun on => by rw [pinned.hosts on n (image ▸ mem) q pins] at switch; cases switch)) serial course (image ▸ turns)
     rw [List.nil_append, image] at W'
     have steers : ∀ f ∈ r.net.nodes.val.flatMap fs, Decided a'.image a'.spray f.event.payload.val f.packet := fun f mem => by
       cases on : r.SPRAY with
@@ -207,11 +213,8 @@ theorem Shipped.multicore (E : Shipped r t false) (off : r.HPCC = false) (full :
         obtain ⟨pending, kind', u, there, eq, _⟩ := W'.flies.2 f mem
         exact eq ▸ ((spread on _ _ sync').comes _ pending (congrArg kind kind') u there).1
       | false =>
-        have none' := (still_of sync').sprays
-        rw [E.unsprayed sync' on, ← image'] at none'
-        have none' : a'.image.spray = none := Option.not_isSome_iff_eq_none.mp (by rw [← none']; exact Bool.false_ne_true)
         intro no
-        simp [HostArm.sprays, none'] at no
+        simp [HostArm.sprays, E.unplanned sync' on] at no
     obtain ⟨W'', form''⟩ := merged.whole W' (E.settled sync' start'.machine) (congrArg (·.nodes.val) image') (fun n mem k mem' other eq => (E.apart sync' n mem k mem' other).1 eq.symm) steers form'
     exact ih P' W'' form''
 

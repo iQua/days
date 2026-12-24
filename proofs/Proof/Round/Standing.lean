@@ -185,11 +185,11 @@ end
 
 /-! ## The premises that are left -/
 
-/-- **A fact about the start of the workers.** The worker of a host pins the tokens of its queue pairs, and only hosts pin packets. -/
+/-- **A fact about the start of the workers.** The worker of a host pins the tokens of its queue pairs. In a run with spraying only hosts pin packets. -/
 structure Pinned (r : Setting HeapT M A Y) (pin : Node → Nat → Prop) : Prop where
   tokens : ∀ n ∈ r.net.nodes.val, n.kind = .Host → ∀ h, r.net.host_states.val[n.state_slot.val]? = some h →
     ∀ v ∈ h.generators.val, ∀ q u, SwitchArm.content r.x₀ q = some u → u.2.kind = .RocePacingTimer → u.2.flow = v.flow → pin n q
-  hosts : ∀ n ∈ r.net.nodes.val, ∀ q, pin n q → n.kind = .Host
+  hosts : r.SPRAY = true → ∀ n ∈ r.net.nodes.val, ∀ q, pin n q → n.kind = .Host
 
 /-- **What a run with spraying says between two events**, for the state `g` and the state `s` of the model. -/
 structure Spraying (g : State) (s : MachineState Rows) : Prop where

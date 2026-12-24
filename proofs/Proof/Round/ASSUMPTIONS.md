@@ -48,7 +48,7 @@ switch: its steps before the first horizon meet all that a round needs of the se
 4. **The workers start with the state of the image** (`P`, `W` and `form` at the first point). Each worker has the states, packets and events of its LPs and
    nothing else. No theorem shows this yet for the code that builds the workers.
 5. **A worker keeps the timer packets of its hosts** (`pinned`). A queue pair has one packet that only its timers use. The worker of the host pins it for the whole
-   run, and only workers of hosts pin packets. No theorem shows this yet for the code that builds the workers.
+   run, and in a run with spraying only workers of hosts pin packets. No theorem shows this yet for the code that builds the workers.
 6. **The coordinator gets the right two numbers** (`least`, `ends`): the least delay of all channels between LPs, and the stop time plus one. The code computes each of
    them in one statement, which is read here and not extracted.
 7. **The workers do what a round says** (`Rounds`). In each round, `next_horizon` gets the least pending times of the workers. Each worker handles all events of its LPs
