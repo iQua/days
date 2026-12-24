@@ -418,7 +418,7 @@ fn frame(
         }
         FlowGeneratorKind::Swift(mut sender) => {
             let before = sender;
-            let (data, timer_ns) = swift::emit(
+            let (data, timer_ns) = swift::frame(
                 generator,
                 &mut sender,
                 next,
