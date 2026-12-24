@@ -20,12 +20,12 @@ def Agree (m : Mark) (S F : Bool) (left : Nat → Prop) (pin : Node → Nat → 
   ∀ {n : Node} {s : Step} {l l' : State} {cs : List Raw}, Part n s.before l → Stands n s → n.id = s.parent.target →
     (s.parent.kind = .RemoteArrival ∨ s.parent.kind = .PacketArrival ∨ s.parent.kind = .PacingTimer → ∀ y, packets l s.parent.payload.val = some y → y.resident.transmitters = 0) →
     (∀ q, pin n q → packets l q ≠ none) → Calls S F n s.parent s.before s.called s.children → Calls S (flag S l) n s.parent l l' cs →
-    cs = s.children ∧ Handled left n (project m s.parent) s.before l s.called l' ∧ swifted l' = swifted l
+    cs = s.children ∧ Handled F left n (project m s.parent) s.before l s.called l' ∧ swifted l' = swifted l
 
 /-- **What a round needs of the serial run**, for each of its steps and at its end. -/
-structure Course (m : Mark) (left : Nat → Prop) (Stands : Node → Step → Prop) (horizon : Nat) (log : List Step) (g' : State) (es' : List Event) : Prop where
+structure Course (m : Mark) (F : Bool) (left : Nat → Prop) (Stands : Node → Step → Prop) (horizon : Nat) (log : List Step) (g' : State) (es' : List Event) : Prop where
   settled : ∀ s ∈ log, Settled left s.before s.pending
-  passes : ∀ s ∈ log, ∀ n ∈ s.before.image.nodes.val, n.id = s.parent.target → Passes left n s ∧ Stands n s
+  passes : ∀ s ∈ log, ∀ n ∈ s.before.image.nodes.val, n.id = s.parent.target → Passes F left n s ∧ Stands n s
   /-- An event for another LP is not before the horizon. -/
   later : ∀ s ∈ log, ∀ b ∈ s.sent, horizon ≤ b.key.time_ns.val
   final : Settled left g' es'
@@ -49,8 +49,8 @@ theorem Whole.of (W : Whole m left pin o g es flight x) {flight' : List Mail} (p
     | _ => exact at'
   · exact W.pins n h
   · exact ⟨(perm.map _).nodup_iff.mp W.flies.1, fun f h => W.flies.2 f (perm.mem_iff.mpr h)⟩
-  · obtain ⟨all, all', r, one, two, three, four⟩ := W.books
-    exact ⟨all, all', r, one, two, three, fun n h => by rw [same n h]; exact four n h⟩
+  · obtain ⟨all, all', one, two, three, four⟩ := W.books
+    exact ⟨all, all', one, two, three, fun n h => by rw [same n h]; exact four n h⟩
 
 theorem head_filter {p : Event → Bool} {e : Event} {es : List Event} (first : es.head? = some e) (is : p e = true) : (es.filter p).head? = some e := by
   cases es with
@@ -63,14 +63,14 @@ theorem called {n : Node} {a : Raw} {l l' : State} {cs : List Raw} (call : Calls
   obtain ⟨member, owner, _⟩ := dispatch_target look
   exact ⟨by simpa using member, UScalar.eq_of_val_eq owner⟩
 
-theorem Course.next {Stands : Node → Step → Prop} {s : Step} (course : Course m left Stands horizon (s :: log) g' es')
+theorem Course.next {Stands : Node → Step → Prop} {s : Step} (course : Course m F left Stands horizon (s :: log) g' es')
     (rest : Serial m S F horizon s.after (s.next m) log g' es') : Settled left s.after (s.next m) := by
   cases rest with
   | over => exact course.final
   | step s' n' first' => rw [← first'.1, ← first'.2]; exact course.settled s' (List.mem_cons_of_mem _ List.mem_cons_self)
 
-theorem Course.rest {Stands : Node → Step → Prop} {s : Step} (course : Course m left Stands horizon (s :: log) g' es') :
-    Course m left Stands horizon log g' es' :=
+theorem Course.rest {Stands : Node → Step → Prop} {s : Step} (course : Course m F left Stands horizon (s :: log) g' es') :
+    Course m F left Stands horizon log g' es' :=
   ⟨fun s mem => course.settled s (List.mem_cons_of_mem _ mem), fun s mem => course.passes s (List.mem_cons_of_mem _ mem),
     fun s mem => course.later s (List.mem_cons_of_mem _ mem), course.final⟩
 
@@ -97,7 +97,7 @@ theorem Whole.steps {Stands : Node → Step → Prop} {s : Step} {n : Node} {y :
     (apart : ∀ n ∈ s.before.image.nodes.val, ∀ k ∈ s.before.image.nodes.val, k ≠ n → Apart n k) (ids : s.before.image.nodes.val.Nodup)
     (W : Whole m left pin o s.before s.pending flight x) (late : ∀ f ∈ flight, horizon ≤ f.event.key.time_ns.val) (off : S = false → s.before.spray = none)
     (least : s.pending.head? = some (project m s.parent)) (early : s.parent.key.time_ns.val < horizon) (call : Calls S F n s.parent s.before s.called s.children)
-    (settled : Settled left s.before s.pending) (after : Settled left s.after (s.next m)) (passes : Passes left n s) (stands : Stands n s)
+    (settled : Settled left s.before s.pending) (after : Settled left s.after (s.next m)) (passes : Passes F left n s) (stands : Stands n s)
     (turn : Turn m S (flag S (x n).state) (pin n) n s.parent (x n) y fs₁) :
     Whole m left pin o s.after (s.next m) (flight ++ fs₁) (Function.update x n y) ∧ s.after.image = s.before.image ∧ (∀ f ∈ fs₁, f.event ∈ s.sent) ∧
       swifted y.state = swifted (x n).state ∧ (S = false → s.after.spray = none) := by
@@ -121,7 +121,7 @@ theorem Whole.steps {Stands : Node → Step → Prop} {s : Step} {n : Node} {y :
       rw [here] at this
       exact this.trans (settled.quiet _ due (kind'.imp (congrArg kind) (Or.imp (congrArg kind) (congrArg kind))) k member (.inl (congrArg UScalar.val owner))))
     (fun q is => by obtain ⟨_, _, y, here, _⟩ := W.pins k member q is; simp [here]) call call'
-  have O : Once m left pin o s k flight x l₁ :=
+  have O : Once m F left pin o s k flight x l₁ :=
     ⟨W, settled, after, member, owner, due, merged, fun j mem ne => apart k member j mem ne, ids, handled, passes⟩
   have sent : (s.children.filter fun b => b.target ≠ k.id) = s.sent := by rw [Step.sent, owner]
   have off' : S = false → s.called.spray = none := fun no => by
@@ -140,7 +140,7 @@ theorem Whole.steps {Stands : Node → Step → Prop} {s : Step} {n : Node} {y :
 theorem Whole.round {Stands : Node → Step → Prop} {fs : Node → List Mail} (agree : Agree m S F left pin Stands)
     (apart : ∀ n ∈ g.image.nodes.val, ∀ k ∈ g.image.nodes.val, k ≠ n → Apart n k) (ids : g.image.nodes.val.Nodup)
     (W : Whole m left pin o g es flight x) (late : ∀ f ∈ flight, horizon ≤ f.event.key.time_ns.val) (off : S = false → g.spray = none)
-    (run : Serial m S F horizon g es log g' es') (course : Course m left Stands horizon log g' es')
+    (run : Serial m S F horizon g es log g' es') (course : Course m F left Stands horizon log g' es')
     (turns : ∀ n ∈ g.image.nodes.val, Turns m S (flag S (x n).state) horizon (pin n) n (x n) (fs n) (z n)) :
     Whole m left pin o g' es' (flight ++ g.image.nodes.val.flatMap fs) z := by
   classical

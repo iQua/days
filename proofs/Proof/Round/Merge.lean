@@ -254,8 +254,8 @@ theorem Whole.merge {y : Seat} (W : Whole m left pin o g es (fs ++ rest) x) (S :
     by_cases eq : k = n
     · subst eq; rw [Function.update_self]; exact keep q z at'
     · rw [Function.update_of_ne eq]; exact at'
-  · obtain ⟨all, all', r, one, two, three, four⟩ := W.books
-    refine ⟨all, all', r, one, two, three, fun k mem => ?_⟩
+  · obtain ⟨all, all', one, two, three, four⟩ := W.books
+    refine ⟨all, all', one, two, three, fun k mem => ?_⟩
     by_cases eq : k = n
     · subst eq; rw [Function.update_self]
       exact (four k mem).frame rfl (by rw [full]; rfl)

@@ -397,6 +397,6 @@ theorem whole : Whole m left pin (serial, fun n => (seat n).state) serial pendin
   flies := ⟨List.nodup_singleton _, fun f mem => by
     cases List.mem_singleton.mp mem
     exact ⟨by simp [pending, mail, Mail.shown], rfl, _, rfl, rfl, rfl, rfl⟩⟩
-  books := ⟨[], [], fun _ => [], .refl _, .nil, by simp, fun n _ => .refl _⟩
+  books := ⟨[], [], .nil _, .nil, nofun, fun n _ => .nil _⟩
 
 end RoundCase

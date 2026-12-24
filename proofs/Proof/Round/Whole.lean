@@ -101,10 +101,11 @@ noncomputable def here (pending : List Event) (flight : List Mail) (n : Node) : 
 def Exact (g : State) (f : Mail) : Prop :=
   ∃ x, packets g f.event.payload.val = some x ∧ x.descriptor = f.packet ∧ x.resident.terminal = false ∧ f.choice = picked g.spray f.event.payload.val
 
-/-- The workers together wrote the records of the serial engine since the states `o`. Each wrote those of its LPs, in its own order. -/
+open Classical in
+/-- The workers together changed the records as the serial engine did since the states `o`. Each made the changes of its LPs, in the same order. -/
 def Kept (o : State × (Node → State)) (g : State) (x : Node → Seat) : Prop :=
-  ∃ (all all' : List Record) (r : Node → List Record), Completion.Wrote all o.1 g ∧ List.Forall₂ Alike all all' ∧
-    all'.Perm (g.image.nodes.val.flatMap r) ∧ ∀ n ∈ g.image.nodes.val, Completion.Wrote (r n) (o.2 n) (x n).state
+  ∃ all all' : List (Node × Change), Changed (all.map (·.2)) o.1 g ∧ List.Forall₂ (fun a b => a.1 = b.1 ∧ Same a.2 b.2) all all' ∧
+    (∀ c ∈ all', c.1 ∈ g.image.nodes.val) ∧ ∀ n ∈ g.image.nodes.val, Changed ((all'.filter (·.1 = n)).map (·.2)) (o.2 n) (x n).state
 
 /-- **All workers together are the serial engine.** `x n` is what the worker of LP `n` has for it. The messages in `flight` are sent and
     not merged yet. `pin n` are the packets that this worker pinned at the start of the run, and `o` are the states there. -/
