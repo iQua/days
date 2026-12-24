@@ -28,7 +28,8 @@ use pfc::order::PfcClassOrder;
 use crate::fel::{
     FutureEvents, PendingHeap, RadixFutureEvents, RadixStorage, ScalarFutureEvents, TimerMap,
 };
-use crate::packet_store::{PacketStore, Resident};
+use crate::packet_store::{PacketStore, Resident, sort_by_payload};
+use crate::result::{RunParts, SprayParts, run_result};
 use crate::stage_index::{HostStageIndex, HostStageSlot, ProbedTable, StageScanProbe, stage_at};
 use crate::{
     Event, EventKey, EventKind, FlowGeneratorKind, FlowId, GeneratorStatus, GeneratorTermination,
@@ -1679,6 +1680,20 @@ impl SprayPacketEntry {
     }
 }
 
+impl Resident for PacketDescriptor {
+    #[inline]
+    fn payload(&self) -> PayloadId {
+        self.id
+    }
+}
+
+impl Resident for crate::SprayPacketChoice {
+    #[inline]
+    fn payload(&self) -> PayloadId {
+        self.payload
+    }
+}
+
 impl Resident for SprayPacketEntry {
     #[inline]
     fn payload(&self) -> PayloadId {
@@ -1754,23 +1769,20 @@ pub(crate) struct SprayRuntime {
 }
 
 impl SprayRuntime {
-    pub(crate) fn finish_local(self) -> LocalSpray {
-        let flows = match self.flows {
-            SprayFlowStore::Local { ids, flows, .. } => ids.into_iter().zip(flows).collect(),
-            _ => Vec::new(),
+    /// The states of the flows with their identities, which only a host LP of the CPU has, and the
+    /// choices of path.
+    pub(crate) fn finish(self) -> (Vec<FlowId>, SprayParts) {
+        let (ids, flows) = match self.flows {
+            SprayFlowStore::Empty => (Vec::new(), Vec::new()),
+            SprayFlowStore::Dense { flows, .. } => (Vec::new(), flows),
+            SprayFlowStore::Local { ids, flows, .. } => (ids, flows),
         };
-        let entries = self.packets.into_sorted().into_iter();
-        let packets = entries
-            .map(|entry| crate::SprayPacketChoice {
-                payload: entry.payload,
-                value: entry.value,
-            })
-            .collect();
-        LocalSpray {
+        let parts = SprayParts {
             flows,
-            packets,
+            packets: choices(&self.packets.into_sorted()),
             departed: self.departed,
-        }
+        };
+        (ids, parts)
     }
 
     #[cold]
@@ -1992,13 +2004,6 @@ pub(crate) struct LocalTransitionResult {
     pub aqm_transitions: Vec<AqmTransitionRecord>,
     pub mechanism_transitions: Vec<crate::MechanismTransitionRecord>,
     pub spray: Option<Box<SprayRuntime>>,
-}
-
-/// What one LP holds of the sprayed flows at the end of a run.
-pub(crate) struct LocalSpray {
-    pub flows: Vec<(FlowId, crate::SprayFlowState)>,
-    pub packets: Vec<crate::SprayPacketChoice>,
-    pub departed: Vec<crate::SprayPacketChoice>,
 }
 
 #[derive(Clone, Copy)]
@@ -2782,110 +2787,33 @@ impl<'image> TransitionState<'image> {
         }
     }
 
-    pub(crate) fn finish(mut self, pending_events: Vec<Event>) -> RunResult {
+    pub(crate) fn finish(self, pending_events: Vec<Event>) -> RunResult {
         debug_assert!(self.local_node.is_none());
-        let host_states = self.hosts.into_states();
-        let spray = self.spray.map(|spray| {
-            let SprayRuntime {
-                flows,
-                packets,
-                departed,
-            } = *spray;
-            let flows = match flows {
-                SprayFlowStore::Dense { flows, .. } => flows,
-                _ => Vec::new(),
-            };
-            let mut live_injected = BTreeSet::new();
-            for host in &host_states {
-                live_injected.extend(host.queue.iter().copied());
-                if let Some(id) = host.in_service {
-                    live_injected.insert(id);
-                }
-            }
-            for switch in &self.switch_states {
-                for queue in &switch.queues {
-                    live_injected.extend(queue.queue.iter().copied());
-                    if let Some(id) = queue.in_service {
-                        live_injected.insert(id);
-                    }
-                }
-            }
-            for event in &pending_events {
-                if event.kind == EventKind::RemoteArrival {
-                    live_injected.insert(event.payload);
-                }
-            }
-            let mut packet_choices: Vec<_> = packets
-                .into_sorted()
-                .into_iter()
-                .map(|entry| crate::SprayPacketChoice {
-                    payload: entry.payload,
-                    value: entry.value,
-                })
-                .collect();
-            let moved: BTreeSet<_> = (self.departures.iter().map(|(_, row)| row.payload))
-                .chain(self.arrivals.iter().map(|(_, row)| row.payload))
-                .filter(|id| {
-                    self.observed_packets
-                        .get(id)
-                        .is_some_and(|p| p.kind.is_data())
-                })
-                .collect();
-            let observed_choices = crate::spray::observed_choices(
-                departed.into_iter().chain(packet_choices.iter().copied()),
-                |id| moved.contains(&id),
-            );
-            packet_choices.retain(|choice| live_injected.contains(&choice.payload));
-            Box::new(crate::SprayRunState {
-                flows,
-                packet_choices,
-                observed_choices,
-            })
-        });
-        let resident_packets = resumable_packets(
-            self.packets,
-            self.tcp_sent_segments,
-            crate::packet_store::sort_by_payload,
-        );
-        let observed_packets = self.observed_packets.into_values().collect();
-        self.departures.sort_unstable_by_key(|(key, _)| *key);
-        self.arrivals.sort_unstable_by_key(|(key, _)| *key);
-        self.tcp_transitions
-            .sort_unstable_by_key(|record| record.key);
-        self.aqm_transitions
-            .sort_unstable_by_key(|record| record.key);
-        self.mechanism_transitions
-            .sort_unstable_by_key(crate::MechanismTransitionRecord::canonical_order_key);
-        RunResult {
-            host_states,
+        run_result(RunParts {
+            host_states: self.hosts.into_states(),
             switch_states: self.switch_states,
             summary: self.summary,
-            resident_packets,
-            observed_packets,
-            departures: self
-                .departures
-                .into_iter()
-                .map(|(_, departure)| departure)
-                .collect(),
-            arrivals: self
-                .arrivals
-                .into_iter()
-                .map(|(_, arrival)| arrival)
-                .collect(),
-            diagnostics: (self.observation_mode == ObservationMode::Full).then_some(
-                DiagnosticPlanes {
+            resident_packets: resumable_packets(self.packets, self.tcp_sent_segments, |packets| {
+                sort_by_payload(packets)
+            }),
+            observed_packets: self.observed_packets,
+            departures: self.departures,
+            arrivals: self.arrivals,
+            diagnostics: match self.observation_mode {
+                ObservationMode::Summary => None,
+                ObservationMode::Full => Some(DiagnosticPlanes {
                     tcp_transitions: self.tcp_transitions,
                     aqm_transitions: self.aqm_transitions,
                     mechanism_transitions: self.mechanism_transitions,
-                },
-            ),
+                }),
+            },
             pending_events,
-            spray,
-        }
+            spray: self.spray.map(|spray| spray.finish().1),
+        })
     }
 
     /// What this LP holds at the end of a run. Its rows are not sorted.
-    pub(crate) fn finish_local(mut self) -> LocalTransitionResult {
+    pub(crate) fn finish_local(self) -> LocalTransitionResult {
         let Some(node) = self.local_node else {
             panic!("finish_local requires node-local transition state");
         };
@@ -2894,7 +2822,7 @@ impl<'image> TransitionState<'image> {
                 Some(state) => LocalNodeState::Host(state),
                 None => panic!("local host transition state owns one host"),
             },
-            NodeKind::Switch => match self.switch_states.pop() {
+            NodeKind::Switch => match self.switch_states.into_iter().next() {
                 Some(state) => LocalNodeState::Switch(state),
                 None => panic!("local switch transition state owns one switch"),
             },
@@ -4168,6 +4096,17 @@ fn resumable_packets(
         }
     }
     descriptors(&packets.into_sorted_with(sort))
+}
+
+fn choices(packets: &[SprayPacketEntry]) -> Vec<crate::SprayPacketChoice> {
+    let mut choices = Vec::with_capacity(packets.len());
+    let mut i = 0;
+    while i < packets.len() {
+        let SprayPacketEntry { payload, value } = packets[i];
+        choices.push(crate::SprayPacketChoice { payload, value });
+        i += 1;
+    }
+    choices
 }
 
 fn descriptors(packets: &[ResidentPacket]) -> Vec<PacketDescriptor> {

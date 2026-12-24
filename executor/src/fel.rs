@@ -190,8 +190,9 @@ fn pop_heads(
 }
 
 /// Sorts the pending events of a run by key and rejects a duplicate.
+#[allow(clippy::redundant_closure)] // Aeneas does not translate a function passed by its name.
 pub(crate) fn sort_events(events: Vec<Event>) -> Result<Vec<Event>, ExecutionError> {
-    sorted(events, sort_by_key)
+    sorted(events, |events| sort_by_key(events))
 }
 
 /// The sort of a final drain. No two pending events of a valid run have equal keys.

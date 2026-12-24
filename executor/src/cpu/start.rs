@@ -461,3 +461,127 @@ fn open_owned<H: PendingHeap, M: TimerMap>(
     }
     Ok(())
 }
+
+/// A process, as far as its placement needs it.
+pub(super) trait Placed {
+    /// The slot and the identity of its node.
+    fn node(&self) -> (usize, NodeId);
+}
+
+impl<H: PendingHeap, M: TimerMap> Placed for CpuLp<'_, H, M> {
+    fn node(&self) -> (usize, NodeId) {
+        (self.lp_slot, self.node.id)
+    }
+}
+
+/// Gives each worker its processes. Without `loads` the slot of a process names its worker. With
+/// them the heaviest process comes first, and each goes to the worker with the least load.
+pub(super) fn deal<P: Placed>(
+    mut lps: Vec<P>,
+    loads: Option<&[u128]>,
+    workers: usize,
+) -> Vec<Vec<P>> {
+    if let Some(loads) = loads {
+        lps.sort_unstable_by_key(|lp| {
+            let (slot, id) = lp.node();
+            (u128::MAX - load_of(loads, slot), id)
+        });
+    }
+    let mut owned = nothing_owned(workers);
+    if workers == 1 {
+        // One worker takes the list itself. A copy would raise the peak memory.
+        owned[0] = lps;
+    } else {
+        deal_all(lps, loads, &mut owned);
+    }
+    owned
+}
+
+fn nothing_owned<P>(workers: usize) -> Vec<Vec<P>> {
+    let mut owned = Vec::with_capacity(workers);
+    while owned.len() < workers {
+        owned.push(Vec::new());
+    }
+    owned
+}
+
+fn load_of(loads: &[u128], slot: usize) -> u128 {
+    match loads.get(slot) {
+        Some(load) => *load,
+        None => 0,
+    }
+}
+
+fn deal_all<P: Placed>(lps: Vec<P>, loads: Option<&[u128]>, owned: &mut [Vec<P>]) {
+    let mut busy = vec![0; owned.len()];
+    for lp in lps {
+        let slot = lp.node().0;
+        let worker = match loads {
+            Some(loads) => {
+                let worker = least_busy(&busy, owned);
+                busy[worker] = u128::saturating_add(busy[worker], load_of(loads, slot));
+                worker
+            }
+            None => slot % owned.len(),
+        };
+        owned[worker].push(lp);
+    }
+}
+
+/// The worker with the least load, then the fewest processes, then the least number.
+fn least_busy<P>(busy: &[u128], owned: &[Vec<P>]) -> usize {
+    let mut least = 0;
+    let mut worker = 1;
+    while worker < busy.len() {
+        if (busy[worker], owned[worker].len()) < (busy[least], owned[least].len()) {
+            least = worker;
+        }
+        worker += 1;
+    }
+    least
+}
+
+/// The table with worker and slot of each process. With `foreign_owner`, a process that no worker
+/// has belongs to the runner, which counts as one more worker.
+pub(super) fn locate<P: Placed>(
+    owned: &[Vec<P>],
+    lp_count: usize,
+    foreign_owner: bool,
+) -> Result<StaticPlacement, ExecutionError> {
+    let (no_worker, no_slot) = if foreign_owner {
+        (owned.len(), 0)
+    } else {
+        (usize::MAX, usize::MAX)
+    };
+    let mut table = StaticPlacement {
+        owner_workers: vec![no_worker; lp_count],
+        owner_slots: vec![no_slot; lp_count],
+    };
+    let mut worker = 0;
+    while worker < owned.len() {
+        locate_worker(worker, &owned[worker], &mut table)?;
+        worker += 1;
+    }
+    if table.owner_workers.contains(&usize::MAX) {
+        return Err(ExecutionError::UnknownNode(NodeId(0)));
+    }
+    Ok(table)
+}
+
+fn locate_worker<P: Placed>(
+    worker: usize,
+    lps: &[P],
+    table: &mut StaticPlacement,
+) -> Result<(), ExecutionError> {
+    let mut i = 0;
+    while i < lps.len() {
+        let (slot, id) = lps[i].node();
+        if slot >= table.owner_workers.len() {
+            return Err(ExecutionError::UnknownNode(id));
+        }
+        table.owner_workers[slot] = worker;
+        table.owner_slots[slot] = i;
+        i += 1;
+    }
+    Ok(())
+}
