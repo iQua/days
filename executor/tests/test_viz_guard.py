@@ -108,7 +108,7 @@ def merged_string_check():
 def elf_checks(off_path, frozen):
     off = guard.Elf(off_path.read_bytes())
     objects = [guard.Elf(b, True) for b in guard.members(frozen) if b.startswith(b'\x7fELF')]
-    name = next(n for n in off.by_name if guard.elf_hot(n) in guard.HOT[:3]
+    name = next(n for n in off.by_name if guard.elf_hot(n) in guard.HOT[:1]
                 and any(n in obj.by_name for obj in objects))
     obj = guard.only_owner(objects, name)
     routine = obj.function(name)

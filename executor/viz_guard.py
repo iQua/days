@@ -13,14 +13,8 @@ import sys
 
 HOT = (
     '<days_executor::scalar::TransitionState>::dispatch',
-    '<days_executor::cpu::CpuLp>::drain_with',
-    '<days_executor::cpu::CpuLp>::drain',
-    'days_executor::cpu::owned_worker_loop',
-    'days_executor::cpu::run_owned_static_coordinator',
-    'days_executor::cpu::run_cpu_with_observations',
-    'days_executor::cpu::merge_static_owner_batch',
-    '<days_executor::cpu::WorkerShard>::merge_static_remote',
-    'days_executor::cpu::run_coordinator',
+    'days_executor::cpu::run_cpu_with_progress',
+    'days_executor::cpu::end::gather_lps',
 )
 
 METAL_HOT = (
@@ -638,7 +632,7 @@ def guard_elf(out_path, off_path, out_lib):
     hot = {name: method for name, method in hot.items() if method}
     off.function(check_graphs(off, hot))
     retained = set(hot.values())
-    require(retained.intersection(HOT[:3]) and retained.intersection(HOT[3:]),
+    require(retained.intersection(HOT[:1]) and retained.intersection(HOT[1:]),
             'missing ordinary event loop or CPU driver')
     for method in HOT:
         if method not in retained:

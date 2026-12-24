@@ -409,19 +409,6 @@ fn failures_stop_every_partition_and_bad_configurations_are_refused() {
             "k = {partitions}: {error:?}"
         );
     }
-    let mut classified = config(2, MAPS[0], 2);
-    classified.kinds[0] = days_executor::partition::PartitionKind::Cpu {
-        config: CpuConfig {
-            straggler_threshold_events: Some(4),
-            ..cpu(2)
-        },
-    };
-    assert!(matches!(
-        run_partitioned(&image, None, &classified, ObservationMode::Summary),
-        Err(PartitionError::Execution(ExecutionError::InvalidPartition(
-            _
-        )))
-    ));
     let empty = PartitionedConfig::cpu(0, MAPS[0], cpu(1));
     assert!(run_partitioned(&image, None, &empty, ObservationMode::Summary).is_err());
 }

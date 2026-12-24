@@ -1,13 +1,15 @@
 # The index and the horizon of the multicore engine
 
 This group is about two parts of [cpu.rs](../../../executor/src/cpu.rs). `OwnerFrontierIndex` finds the least pending time of the processes
-of one worker. `next_horizon` is the rule by which `run_owned_static_coordinator` chooses the horizon of each round. Both are extracted
+of one worker. `next_horizon` is the rule by which the coordinator (`command_rounds` in [rounds.rs](../../../executor/src/cpu/rounds.rs)) chooses
+the horizon of each round. Both are extracted
 with the engine (`Time`, [roots.d/MC1](../Time/roots.d/MC1)). The [threat model](../../THREAT_MODEL.md) applies.
 
 - **The index** ([Index.lean](Index.lean)). A state stands for a finite map from slots to pending least times (`entries`). `new` is the empty
-  map, `update` sets or removes one entry, `peek_min` returns the least entry in the order (time, node, slot), and `pop_before` returns and
-  removes it exactly when its time is below the horizon. No call panics on a valid state, and each call leaves a valid state. `update`
-  refuses a slot that does not exist, and changes nothing.
+  map, `update` sets or removes one entry, and `peek_min` returns the least entry in the order (time, node, slot). No call panics on a valid
+  state, and each call leaves a valid state. `update` refuses a slot that does not exist, and changes nothing. A worker also calls `lower`,
+  which updates a process whose new event is earlier than its least pending one, and `first_ns`, the time of the least entry. Nothing is
+  shown about these two.
 - **The rule** ([Rule.lean](Rule.lean)). For the least pending time S, the least channel delay L and the end G, `next_horizon` returns S and
   `min G (S + L)`, with the sum capped at 2^64. It returns `None` exactly when nothing is pending before G.
 - **The rounds** ([Rounds.lean](Rounds.lean), [Accepted.lean](Accepted.lean)). If the replies are right (`Reports`), this value is the
@@ -24,11 +26,9 @@ with the engine (`Time`, [roots.d/MC1](../Time/roots.d/MC1)). The [threat model]
 - **The rounds of the threads.** That the workers perform the round of `Coordinated`: that each executes its processes up to the horizon in the
   command, sends the events for other processes, and merges what it receives before the next round. `RoundTo` is the round of the model.
 - **The use of the index.** That a worker calls `update` for each process whose least pending time changes, with that time, and that the slots of
-  `entries` are its processes. The features `viz` and `planner-test-hooks` read `heap.first()` without `peek_min`; `Valid.least` says that this
-  is the least entry.
-- **The arguments of the rule.** `run_classified_static_cpu_with_observations` and `run_owned_static_cpu_with_observations` compute L and G,
-  each in one statement that is read and not extracted. `least` and `ends` in `accepted_coordinated` say what they compute.
-- **The other coordinators.** `run_coordinator`, `cpu/partitioned.rs` and `safe_horizon.rs` have the same rule in their own text. Nothing here is about them.
+  `entries` are its processes.
+- **The arguments of the rule.** `run_tapped` and `run_end` in `cpu.rs` compute L and G. They are read and not extracted. `least` and `ends` in `accepted_coordinated` say what they compute.
+- **The other coordinators.** `cpu/partitioned.rs` and `safe_horizon.rs` have the same rule in their own text. Nothing here is about them.
 - **The horizon of the caller.** `accepted_coordinated` needs a run that goes to the stop of its image (`full`), as `accepted_rounds_exist` does.
 - **The counters.** Nothing is said about `heap_pops` and `physical_lp_probes`. They are metrics.
 - **Memory.** That the allocations of `new` and `update` succeed.
@@ -41,8 +41,8 @@ The extraction of these functions added five models to [FunsExternal.lean](../Ti
 
 ## Witnesses
 
-`index_case` ([Witness.lean](Witness.lean)) is a sequence of calls on an index with three slots, with two processes due at the same time, a call
-of `pop_before` that returns nothing, and a slot that does not exist. `rule_case` has the four cases of the rule: a horizon from the least delay, one at the end
+`index_case` ([Witness.lean](Witness.lean)) is a sequence of calls on an index with three slots, with two processes due at the same time, one that
+has nothing left to do, and a slot that does not exist. `rule_case` has the four cases of the rule: a horizon from the least delay, one at the end
 of the run, a run that is over, and a sum that meets the cap. `reno_coordinated` ([RoundsWitness.lean](RoundsWitness.lean)) meets all premises of
 `accepted_coordinated` with the run of [RenoWhole.lean](../Accept/RenoWhole.lean). Both steps of that run are at one process, so its rounds do not
 exchange an event.

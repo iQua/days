@@ -8,10 +8,10 @@ use assert_cmd::cargo::cargo_bin_cmd;
 use days::scenario::compile_config;
 use days::topos::build::build_graph;
 use days_executor::{
-    ArrivalDisposition, Backend, ChunkGranularity, CpuConfig, EventKind, FlowGeneratorKind, FlowId,
-    LinkId, NodeDescriptor, NodeId, NodeKind, ObservationMode, PacketArrivalObservation,
-    PacketDeparture, PacketKind, PayloadId, SchedulerKind, SimulationImage, TcpCongestionControl,
-    run_cpu, run_scalar, run_scalar_rounds, run_scalar_with_observations, validate,
+    ArrivalDisposition, Backend, CpuConfig, EventKind, FlowGeneratorKind, FlowId, LinkId,
+    NodeDescriptor, NodeId, NodeKind, ObservationMode, PacketArrivalObservation, PacketDeparture,
+    PacketKind, PayloadId, SchedulerKind, SimulationImage, TcpCongestionControl, run_cpu,
+    run_scalar, run_scalar_rounds, run_scalar_with_observations, validate,
 };
 use days_legacy::flows::flow::Flow;
 use days_legacy::topos::topo::{
@@ -1677,9 +1677,6 @@ fn fifo_taildrop_flow_set_lowers_without_legacy_id_state() {
         None,
         CpuConfig {
             workers: 4,
-            granularity: ChunkGranularity::Fixed(1),
-            straggler_threshold_events: Some(16),
-            dedicated_straggler_workers: 1,
             ..CpuConfig::default()
         },
     )

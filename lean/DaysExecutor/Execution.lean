@@ -70,8 +70,8 @@ instance (left right : PacketDescriptor) : Decidable (descriptorLE left right) :
 
 /--
 The first observation supplies the packet identity. Later observations OR in the CE bit
-(`observe` in `executor/src/scalar/record.rs`, `install_local_result` in
-`executor/src/cpu.rs`). Coherence below excludes conflicting identities, which CPU result
+(`observe` in `executor/src/scalar/record.rs`, `install_observed` in
+`executor/src/cpu/end.rs`). Coherence below excludes conflicting identities, which CPU result
 assembly rejects.
 -/
 def installDescriptor (descriptor : PacketDescriptor) : List PacketDescriptor → List PacketDescriptor
@@ -109,7 +109,7 @@ def DescriptorStoreCoherent
 
 /--
 Acquire one exact owner, inserting its immutable descriptor entry when necessary. Rust creates
-pending-event and envelope owners in `drain_with_mode` in `executor/src/cpu.rs`; queue and
+pending-event and envelope owners in `run_process` in `executor/src/cpu/rounds.rs`; queue and
 in-service owners are established by the corresponding handler state transition in
 `executor/src/scalar/host.rs` and `executor/src/scalar/switch.rs`.
 -/
@@ -465,7 +465,7 @@ theorem canonicalizeDescriptors_marked_iff (ds : List PacketDescriptor) (id : Pa
   simp [hid, and_or_left]
 
 /-- Observations agree with the immutable fields of their packet attempt, independently
-of the CE bit (`install_local_result` in `executor/src/cpu.rs`). -/
+of the CE bit (`install_observed` in `executor/src/cpu/end.rs`). -/
 def DescriptorListCoherent
     (image : SimulationImage State)
     (descriptors : List PacketDescriptor) : Prop :=
@@ -657,7 +657,7 @@ def NoEligibleEvent (eligible : Event → Prop) (pending : List Event) : Prop :=
 /--
 The processing LP releases only held references, applies acquisitions and holds
 packet-bearing children until local insertion or remote exchange. Retiring a timeout
-changes only its own futures (`drain_with_mode` in `executor/src/cpu.rs`).
+changes only its own futures (`run_process` in `executor/src/cpu/rounds.rs`).
 -/
 def AppliesTransitionResult
     (image : SimulationImage State)
@@ -684,8 +684,8 @@ def AppliesTransitionResult
 Scalar application releases the parent's pending hold if present. Queue and service
 changes use their structural owners. Packet-bearing children acquire their holds
 immediately at the target (`drive` in `executor/src/scalar.rs`). The CPU transfers remote
-holds via envelopes at exchange (`drain_with_mode` and `merge_envelopes` in
-`executor/src/cpu.rs`).
+holds via envelopes at exchange (`run_process` and `merge_envelopes` in
+`executor/src/cpu/rounds.rs`).
 -/
 def AppliesScalarTransitionResult
     (image : SimulationImage State)
@@ -813,7 +813,7 @@ def CanonicalSerialThroughStop
 
 /--
 Canonical initial owned store derived for each LP. Rust derives the future, queue, and in-service
-ownership partition in `build_owned_lps` in `executor/src/cpu.rs`.
+ownership partition in `build_owned_lps` in `executor/src/cpu/start.rs`.
 -/
 def initialPacketStore
     (image : SimulationImage State)
@@ -832,7 +832,8 @@ def machineOwnedReferencesFor
 Structural machine invariant used at round boundaries: pending events are declared and supported,
 their lifetime keys remain allocated below the corresponding cursor, and every LP holds the exact
 pending, queue, and in-service owner multiset derived from its public state
-(`CpuLp`, `build_owned_lps` and `gather_lps` in `executor/src/cpu.rs`).
+(`CpuLp` in `executor/src/cpu.rs`, `build_owned_lps` in `cpu/start.rs` and
+`gather_lps` in `cpu/end.rs`).
 -/
 def MachineWellFormed
     (image : SimulationImage State)

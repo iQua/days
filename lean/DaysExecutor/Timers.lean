@@ -53,7 +53,7 @@ def cancelledTimer (parent : Event) (request : Option ArmedTimer)
 /-- Queue owners pop the processed event, retire a superseded timeout, then insert
 children. The lookup can use the original queue because feedback is never a timeout
 (`drive` in `executor/src/scalar.rs`, `drain_lp_inner` in `executor/src/safe_horizon.rs`,
-`drain_with_mode` in `executor/src/cpu.rs`). -/
+`run_process` in `executor/src/cpu/rounds.rs`). -/
 def eraseDispatched (parent : Event) (cancelled : Option Event)
     (pending : List Event) : List Event :=
   match cancelled with

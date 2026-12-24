@@ -6,9 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
 use crate::SimulationImage;
-use crate::cpu::partitioned::{
-    CpuPartitionTask, RunnerEnd, run_cpu_partition, validate_partition_config,
-};
+use crate::cpu::partitioned::{CpuPartitionTask, RunnerEnd, run_cpu_partition};
 use crate::cpu::{CpuConfig, CpuRunTotals, run_cpu_with_observations};
 #[cfg(feature = "cuda")]
 use crate::cuda::partitioned::{DeviceEnd, DeviceRetry, DeviceTask, run_device_partitions};
@@ -21,7 +19,7 @@ use crate::scalar::{ExecutionError, ObservationMode, RunResult};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[allow(clippy::large_enum_variant)] // A configuration, held once per partition.
 pub enum PartitionKind {
-    /// A CPU worker pool restricted to the partition's LPs: the static (unclassified) CPU pool.
+    /// A CPU worker pool restricted to the partition's LPs: the CPU pool of `run_cpu`.
     Cpu { config: CpuConfig },
     /// A plan on CUDA device `config.device_index` holding the partition's LPs. All partitions
     /// on one device share a runner. Device configurations may differ only in device index.
@@ -491,7 +489,7 @@ fn run_with_exchange(
     let mut device_retry: Option<DeviceRetry> = None;
     for kind in &config.kinds {
         match kind {
-            PartitionKind::Cpu { config: cpu } => validate_partition_config(*cpu)?,
+            PartitionKind::Cpu { config: cpu } => crate::cpu::validate_config(*cpu)?,
             #[cfg(feature = "cuda")]
             PartitionKind::Cuda { config: cuda } => match &mut device_retry {
                 Some(retry) => retry.admit(*cuda)?,
@@ -535,10 +533,7 @@ fn run_with_exchange(
     if minimum_lookahead_ns == Some(0) {
         return Err(ExecutionError::NonPositiveLookahead.into());
     }
-    let run_end = exclusive_horizon_ns
-        .map(u128::from)
-        .unwrap_or(1_u128 << 64)
-        .min(u128::from(image.stop_time_ns) + 1);
+    let run_end = crate::cpu::run_end(image, exclusive_horizon_ns)?;
 
     let mut floors = BTreeMap::new();
     let mut capacity_restarts = 0_u64;
@@ -853,6 +848,8 @@ fn run_one(
                 &mut links[0],
                 #[cfg(feature = "viz")]
                 tap,
+                #[cfg(not(feature = "viz"))]
+                (),
             ) {
                 Ok(RunnerEnd::Done(outcome, None)) => Ok(Ended::Done(vec![*outcome])),
                 Ok(RunnerEnd::Done(outcome, Some(clock))) => {

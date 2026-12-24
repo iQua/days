@@ -90,13 +90,13 @@ fn smoke_records_every_safe_horizon_and_static_worker_exchange() {
     assert_eq!(scalar.rounds.len(), 11);
     assert_eq!(cpu.rounds().len(), scalar.rounds.len());
     assert_eq!(cpu.rounds().len() as u64, cpu.totals.rounds);
-    assert!(cpu.totals.owner_batch_messages > 0);
-    let batches: u128 = cpu
-        .rounds()
-        .iter()
-        .map(|r| u128::from(r.owner_batch_messages))
-        .sum();
-    assert_eq!(batches, cpu.totals.owner_batch_messages);
+    let (totals, workers) = (cpu.totals, config.workers as u128);
+    assert!(totals.owner_batch_messages > 0);
+    assert_eq!(totals.owner_delivery_messages, totals.owner_batch_messages);
+    assert_eq!(totals.owner_batches_merged, totals.owner_delivery_messages);
+    let crossings = u128::from(totals.rounds) * workers;
+    assert_eq!(totals.worker_wake_messages, crossings);
+    assert_eq!(totals.worker_completion_messages, crossings);
     for pair in scalar.rounds.windows(2) {
         assert!(u128::from(pair[1].frontier_ns) >= pair[0].exclusive_horizon_ns);
         assert!(pair[1].exclusive_horizon_ns > pair[0].exclusive_horizon_ns);
@@ -107,11 +107,6 @@ fn smoke_records_every_safe_horizon_and_static_worker_exchange() {
             round.semantic.exclusive_horizon_ns,
             expected.exclusive_horizon_ns
         );
-        assert_eq!(round.worker_wake_messages, config.workers as u64);
-        assert_eq!(round.worker_completion_messages, config.workers as u64);
-        assert_eq!(round.chunk_request_messages, 0);
-        assert_eq!(round.owner_delivery_messages, round.owner_batch_messages);
-        assert_eq!(round.owner_batches_merged, round.owner_delivery_messages);
     }
 }
 

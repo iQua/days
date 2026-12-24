@@ -8,14 +8,13 @@ mod admission;
 use std::collections::{BTreeMap, VecDeque};
 
 use days_executor::{
-    Backend, ChunkGranularity, ConstantGenerator, CpuConfig, CpuFaultInjection, CpuFaultKind,
-    CpuRoundRecords, Event, EventKey, EventKind, ExecutionError, FlowDescriptor, FlowGeneratorKind,
-    FlowGeneratorState, FlowId, GeneratorFeedbackState, GeneratorStatus, GeneratorTermination,
-    HostState, LinkDescriptor, LinkId, NodeDescriptor, NodeId, NodeKind, ObservationMode,
-    PacketDescriptor, PacketKind, PayloadId, RemoteChannel, ScheduledEmission, SchedulerKind,
-    SimulationImage, StaticPartitionPolicy, SwitchQueueState, SwitchState, WorkClass, event_phase,
-    run_cpu_with_observations, run_scalar_rounds_with_observations, run_scalar_with_observations,
-    validate,
+    Backend, ConstantGenerator, CpuConfig, CpuFaultInjection, CpuFaultKind, CpuRoundRecords, Event,
+    EventKey, EventKind, ExecutionError, FlowDescriptor, FlowGeneratorKind, FlowGeneratorState,
+    FlowId, GeneratorFeedbackState, GeneratorStatus, GeneratorTermination, HostState,
+    LinkDescriptor, LinkId, NodeDescriptor, NodeId, NodeKind, ObservationMode, PacketDescriptor,
+    PacketKind, PayloadId, RemoteChannel, ScheduledEmission, SchedulerKind, SimulationImage,
+    StaticPartitionPolicy, SwitchQueueState, SwitchState, event_phase, run_cpu_with_observations,
+    run_scalar_rounds_with_observations, run_scalar_with_observations, validate,
 };
 // The only unqualified uses of this type are in `assert_device_full_result_eq`, which is
 // device-gated; the two remaining uses spell out `days_executor::RunResult`.
@@ -374,7 +373,6 @@ fn in_flight_completion_and_remote_arrival_remain_valid_and_equivalent() {
             None,
             CpuConfig {
                 workers: 4,
-                granularity: ChunkGranularity::Fixed(1),
                 ..CpuConfig::default()
             },
             ObservationMode::Full,
@@ -403,7 +401,6 @@ fn ready_control_token_can_coexist_with_an_in_flight_payload() {
         None,
         CpuConfig {
             workers: 4,
-            granularity: ChunkGranularity::Fixed(1),
             ..CpuConfig::default()
         },
         ObservationMode::Full,
@@ -562,7 +559,6 @@ fn assert_full_parity(image: &SimulationImage) {
             None,
             CpuConfig {
                 workers,
-                granularity: ChunkGranularity::Fixed(1),
                 ..CpuConfig::default()
             },
             ObservationMode::Full,
@@ -689,7 +685,6 @@ fn cpu_handles_no_active_lps_and_more_workers_than_nodes() {
         CpuConfig {
             round_records: CpuRoundRecords::PerRound,
             workers: 8,
-            granularity: ChunkGranularity::Fixed(1),
             ..CpuConfig::default()
         },
         ObservationMode::Full,
@@ -785,7 +780,6 @@ fn same_time_tx_ready_continuations_skip_round_queue_churn_without_changing_stat
         CpuConfig {
             round_records: CpuRoundRecords::PerRound,
             workers: 4,
-            granularity: ChunkGranularity::Static,
             ..CpuConfig::default()
         },
         ObservationMode::Full,
@@ -833,55 +827,36 @@ fn cross_transport_round_semantics_match_for_remote_and_finish_merges() {
                 round.lp_work.clone(),
                 round.parallel_efficiency,
                 round.messages_exchanged,
-                round.frontier_updates,
-                round.frontier_heap_pops,
             )
         };
         let expected_semantics = expected.rounds.iter().map(&semantics).collect::<Vec<_>>();
-        assert_eq!(
-            expected
-                .rounds
-                .iter()
-                .map(|round| round.frontier_updates)
-                .collect::<Vec<_>>(),
-            if exclusive_horizon_ns.is_some() {
-                vec![2]
-            } else {
-                vec![2, 1]
-            }
-        );
 
         for workers in [1, 2, 4] {
-            for granularity in [ChunkGranularity::Fixed(1), ChunkGranularity::Static] {
-                let actual = run_cpu_with_observations(
-                    &image,
-                    exclusive_horizon_ns,
-                    CpuConfig {
-                        round_records: CpuRoundRecords::PerRound,
-                        workers,
-                        granularity,
-                        ..CpuConfig::default()
-                    },
-                    ObservationMode::Full,
-                )
-                .unwrap();
-                let actual_semantics = actual
-                    .rounds()
-                    .iter()
-                    .map(|round| semantics(&round.semantic))
-                    .collect::<Vec<_>>();
+            let actual = run_cpu_with_observations(
+                &image,
+                exclusive_horizon_ns,
+                CpuConfig {
+                    round_records: CpuRoundRecords::PerRound,
+                    workers,
+                    ..CpuConfig::default()
+                },
+                ObservationMode::Full,
+            )
+            .unwrap();
+            let actual_semantics = actual
+                .rounds()
+                .iter()
+                .map(|round| semantics(&round.semantic))
+                .collect::<Vec<_>>();
 
-                assert_eq!(
-                    actual.result, expected.result,
-                    "workers={workers}, granularity={granularity:?}, \
-                     exclusive_horizon_ns={exclusive_horizon_ns:?}"
-                );
-                assert_eq!(
-                    actual_semantics, expected_semantics,
-                    "workers={workers}, granularity={granularity:?}, \
-                     exclusive_horizon_ns={exclusive_horizon_ns:?}"
-                );
-            }
+            assert_eq!(
+                actual.result, expected.result,
+                "workers={workers}, exclusive_horizon_ns={exclusive_horizon_ns:?}"
+            );
+            assert_eq!(
+                actual_semantics, expected_semantics,
+                "workers={workers}, exclusive_horizon_ns={exclusive_horizon_ns:?}"
+            );
         }
     }
 }
@@ -916,7 +891,6 @@ fn cpu_batches_remote_events_once_per_source_and_target_owner_per_round() {
         CpuConfig {
             round_records: CpuRoundRecords::PerRound,
             workers: 1,
-            granularity: ChunkGranularity::Fixed(1),
             ..CpuConfig::default()
         },
         ObservationMode::Full,
@@ -926,13 +900,10 @@ fn cpu_batches_remote_events_once_per_source_and_target_owner_per_round() {
     assert_eq!(actual.result, expected);
     assert_eq!(actual.rounds()[0].semantic.active_lp_count, 8);
     assert_eq!(actual.rounds()[0].semantic.messages_exchanged, 8);
-    assert_eq!(actual.rounds()[0].partition.bulk_chunks.len(), 8);
-    assert_eq!(actual.rounds()[0].owner_batch_messages, 1);
-    assert!(
-        actual
-            .rounds()
-            .iter()
-            .all(|round| round.owner_batch_messages <= 1)
+    let sending = |round: &&days_executor::CpuRoundMetrics| round.semantic.messages_exchanged > 0;
+    assert_eq!(
+        actual.totals.owner_batch_messages,
+        actual.rounds().iter().filter(sending).count() as u128
     );
 }
 
@@ -947,8 +918,6 @@ fn static_cpu_pool_publishes_one_horizon_and_delivers_owner_batches_directly() {
         CpuConfig {
             round_records: CpuRoundRecords::PerRound,
             workers,
-            granularity: ChunkGranularity::Static,
-            straggler_threshold_events: None,
             ..CpuConfig::default()
         },
         ObservationMode::Full,
@@ -956,81 +925,72 @@ fn static_cpu_pool_publishes_one_horizon_and_delivers_owner_batches_directly() {
     .unwrap();
 
     assert_eq!(actual.result, expected);
-    for round in actual.rounds() {
-        assert_eq!(round.worker_wake_messages, workers as u64);
-        assert_eq!(round.worker_completion_messages, workers as u64);
-        assert_eq!(round.chunk_request_messages, 0);
-        assert_eq!(
-            round.owner_delivery_messages, round.owner_batch_messages,
-            "static owner batches must bypass the coordinator"
-        );
-        assert_eq!(
-            round.owner_batches_merged, round.owner_delivery_messages,
-            "the next publication must seal every direct owner batch"
-        );
-        assert!(round.early_owner_batches_merged <= round.owner_batches_merged);
-        assert!(round.early_owner_merge_ns <= round.owner_merge_ns);
-        assert_eq!(
-            round.pool_messages(),
-            2 * workers as u64 + round.owner_delivery_messages
-        );
+    let totals = actual.totals;
+    let crossings = u128::from(totals.rounds) * workers as u128;
+    assert_eq!(totals.worker_wake_messages, crossings);
+    assert_eq!(totals.worker_completion_messages, crossings);
+    assert!(totals.owner_batch_messages > 0);
+    assert_eq!(
+        totals.owner_delivery_messages, totals.owner_batch_messages,
+        "static owner batches must bypass the coordinator"
+    );
+    assert_eq!(
+        totals.owner_batches_merged, totals.owner_delivery_messages,
+        "every owner batch must be merged before the run ends"
+    );
+    assert!(totals.early_owner_batches_merged <= totals.owner_batches_merged);
+    assert_eq!(
+        totals.pool_messages,
+        2 * crossings + totals.owner_delivery_messages
+    );
+}
+
+#[test]
+fn a_run_measures_times_only_on_request() {
+    let image = direct_packets(1, 100);
+    let expected = run_scalar_with_observations(&image, None, ObservationMode::Summary).unwrap();
+    for timings in [false, true] {
+        let config = CpuConfig {
+            workers: 4,
+            timings,
+            ..CpuConfig::default()
+        };
+        let run =
+            run_cpu_with_observations(&image, None, config, ObservationMode::Summary).unwrap();
+        assert_eq!(run.result, expected);
+        let totals = run.totals;
+        for (name, time_ns) in [
+            ("owner merge", totals.owner_merge_ns),
+            ("worker busy", totals.worker_busy_ns),
+            ("worker wait", totals.worker_wait_ns),
+            ("round wall", totals.round_wall_time_ns),
+        ] {
+            assert_eq!(time_ns > 0, timings, "{name}");
+        }
+        assert!(timings || totals.worker_idle_ns + totals.coordinator_partition_ns == 0);
     }
 }
 
 #[test]
-fn summary_mode_samples_static_lp_wall_clock_buckets() {
-    let image = direct_packets(1, 100);
-    let config = CpuConfig {
-        round_records: CpuRoundRecords::PerRound,
-        workers: 4,
-        granularity: ChunkGranularity::Static,
-        ..CpuConfig::default()
-    };
-    let summary =
-        run_cpu_with_observations(&image, None, config, ObservationMode::Summary).unwrap();
-    let full = run_cpu_with_observations(&image, None, config, ObservationMode::Full).unwrap();
-    let expected = run_scalar_with_observations(&image, None, ObservationMode::Summary).unwrap();
-
-    assert_eq!(summary.result, expected);
-    assert_eq!(summary.result.summary, full.result.summary);
-    assert!(summary.rounds().len() > 64);
-    assert!(
-        summary
-            .rounds()
-            .iter()
-            .enumerate()
-            .all(|(round, metrics)| { metrics.lp_timings.is_empty() == (round % 64 != 0) })
-    );
-    assert!(
-        full.rounds()
-            .iter()
-            .all(|round| { round.lp_timings.len() == round.semantic.active_lp_count })
-    );
-}
-
-#[test]
-fn bounded_spin_configuration_preserves_static_and_dynamic_results() {
+fn bounded_spin_configuration_preserves_results() {
     let image = direct_packets(100, 8);
     let expected = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
     for spin_before_park in [0, 4_096] {
-        for granularity in [ChunkGranularity::Static, ChunkGranularity::Fixed(1)] {
-            let actual = run_cpu_with_observations(
-                &image,
-                None,
-                CpuConfig {
-                    workers: 4,
-                    granularity,
-                    spin_before_park,
-                    ..CpuConfig::default()
-                },
-                ObservationMode::Full,
-            )
-            .unwrap();
-            assert_eq!(
-                actual.result, expected,
-                "spin_before_park={spin_before_park}, granularity={granularity:?}"
-            );
-        }
+        let actual = run_cpu_with_observations(
+            &image,
+            None,
+            CpuConfig {
+                workers: 4,
+                spin_before_park,
+                ..CpuConfig::default()
+            },
+            ObservationMode::Full,
+        )
+        .unwrap();
+        assert_eq!(
+            actual.result, expected,
+            "spin_before_park={spin_before_park}"
+        );
     }
 }
 
@@ -1563,7 +1523,6 @@ fn canonical_exchange_reorders_outboxes_before_finite_queue_admission() {
         None,
         CpuConfig {
             workers: 4,
-            granularity: ChunkGranularity::Fixed(1),
             ..CpuConfig::default()
         },
         ObservationMode::Full,
@@ -1636,8 +1595,6 @@ fn idle_lp_count_does_not_change_round_loop_operations() {
                     round.active_lp_count,
                     round.lp_work.clone(),
                     round.messages_exchanged,
-                    round.frontier_updates,
-                    round.frontier_heap_pops,
                 )
             })
             .collect::<Vec<_>>()
@@ -1648,7 +1605,6 @@ fn idle_lp_count_does_not_change_round_loop_operations() {
     let config = CpuConfig {
         round_records: CpuRoundRecords::PerRound,
         workers: 4,
-        granularity: ChunkGranularity::Fixed(1),
         ..CpuConfig::default()
     };
     let cpu_small = run_cpu_with_observations(&small, None, config, ObservationMode::Full).unwrap();
@@ -1664,35 +1620,15 @@ fn idle_lp_count_does_not_change_round_loop_operations() {
                     round.semantic.active_lp_count,
                     round.semantic.lp_work.clone(),
                     round.semantic.messages_exchanged,
-                    round.semantic.frontier_updates,
-                    round.semantic.frontier_heap_pops,
                 )
             })
             .collect::<Vec<_>>()
     };
     assert_eq!(cpu_operations(&cpu_small), cpu_operations(&cpu_large));
-    let physical_probes = |run: &days_executor::ScalarRoundRun| {
-        run.rounds
-            .iter()
-            .map(|round| round.physical_lp_probes)
-            .collect::<Vec<_>>()
-    };
-    let cpu_physical_probes = |run: &days_executor::CpuRun| {
-        run.rounds()
-            .iter()
-            .map(|round| round.semantic.physical_lp_probes)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        (
-            physical_probes(&scalar_small),
-            cpu_physical_probes(&cpu_small)
-        ),
-        (
-            physical_probes(&scalar_large),
-            cpu_physical_probes(&cpu_large)
-        )
-    );
+    // Every visit of a process through the index of its worker is counted.
+    let probes = cpu_small.totals.physical_lp_probes;
+    assert!(probes > 0);
+    assert_eq!(probes, cpu_large.totals.physical_lp_probes);
     assert_eq!(cpu_small.result, scalar_small.result);
     assert_eq!(cpu_large.result, scalar_large.result);
 }
@@ -2767,24 +2703,10 @@ fn port_split_documents_equal_time_cross_origin_permutation() {
     for config in [
         CpuConfig {
             workers: 1,
-            granularity: ChunkGranularity::Static,
             ..CpuConfig::default()
         },
         CpuConfig {
             workers: 4,
-            granularity: ChunkGranularity::Static,
-            ..CpuConfig::default()
-        },
-        CpuConfig {
-            workers: 4,
-            granularity: ChunkGranularity::Fixed(1),
-            ..CpuConfig::default()
-        },
-        CpuConfig {
-            workers: 4,
-            granularity: ChunkGranularity::Fixed(1),
-            straggler_threshold_events: Some(0),
-            dedicated_straggler_workers: 1,
             ..CpuConfig::default()
         },
     ] {
@@ -2927,23 +2849,20 @@ fn port_lps_take_independent_same_time_tx_ready_continuations() {
     let expected = run_scalar_with_observations(&image, Some(11), ObservationMode::Full).unwrap();
     let scalar =
         run_scalar_rounds_with_observations(&image, Some(11), ObservationMode::Full).unwrap();
-    let cpu = [ChunkGranularity::Static, ChunkGranularity::Fixed(1)].map(|granularity| {
-        run_cpu_with_observations(
-            &image,
-            Some(11),
-            CpuConfig {
-                round_records: CpuRoundRecords::PerRound,
-                workers: 4,
-                granularity,
-                ..CpuConfig::default()
-            },
-            ObservationMode::Full,
-        )
-        .unwrap()
-    });
+    let cpu = run_cpu_with_observations(
+        &image,
+        Some(11),
+        CpuConfig {
+            round_records: CpuRoundRecords::PerRound,
+            workers: 4,
+            ..CpuConfig::default()
+        },
+        ObservationMode::Full,
+    )
+    .unwrap();
 
     assert_eq!(scalar.result, expected);
-    assert!(cpu.iter().all(|run| run.result == expected));
+    assert_eq!(cpu.result, expected);
     assert_eq!(
         scalar
             .rounds
@@ -2953,14 +2872,14 @@ fn port_lps_take_independent_same_time_tx_ready_continuations() {
             .sum::<u64>(),
         2
     );
-    assert!(cpu.iter().all(|run| {
-        run.rounds()
+    assert_eq!(
+        cpu.rounds()
             .iter()
             .flat_map(|round| &round.semantic.lp_work)
             .map(|work| work.same_time_continuations)
-            .sum::<u64>()
-            == 2
-    }));
+            .sum::<u64>(),
+        2
+    );
 
     let origin_sequence = |payload, kind| {
         expected
@@ -3160,58 +3079,43 @@ fn cpu_configuration_matrix_preserves_complete_state_at_full_and_partial_horizon
                 StaticPartitionPolicy::RouteLoad,
             ] {
                 for workers in 1..=4 {
-                    for granularity in [
-                        ChunkGranularity::Static,
-                        ChunkGranularity::Fixed(1),
-                        ChunkGranularity::Fixed(3),
-                    ] {
-                        for straggler_threshold_events in [None, Some(0), Some(3)] {
-                            for (horizon, expected) in horizons {
-                                let config = CpuConfig {
-                                    round_records: CpuRoundRecords::PerRound,
-                                    workers,
-                                    granularity,
-                                    static_partition,
-                                    straggler_threshold_events,
-                                    ..CpuConfig::default()
-                                };
-                                let actual = run_cpu_with_observations(
-                                    &image,
-                                    horizon,
-                                    config,
-                                    ObservationMode::Full,
-                                )
-                                .unwrap_or_else(|error| {
-                                    panic!(
-                                        "seed {seed}, scheduler {label}, horizon {horizon:?}, \
-                                        partition {static_partition:?}, workers {workers}, \
-                                        granularity {granularity:?}, threshold \
-                                        {straggler_threshold_events:?} failed: {error}"
-                                    )
-                                });
-                                let maximum_owner_batches = u64::try_from(workers * workers)
-                                    .expect("worker bound must fit u64");
-                                assert!(actual.rounds().iter().all(|round| {
-                                    round.owner_batch_messages <= maximum_owner_batches
-                                        && round.owner_batch_messages
-                                            <= round.semantic.messages_exchanged
-                                }));
-                                assert_eq!(
-                                    &actual.result, expected,
-                                    "seed {seed}, scheduler {label}, horizon {horizon:?}, \
-                                     partition {static_partition:?}, workers {workers}, \
-                                     granularity {granularity:?}, threshold \
-                                     {straggler_threshold_events:?}"
-                                );
-                                comparisons += 1;
-                            }
-                        }
+                    for (horizon, expected) in horizons {
+                        let config = CpuConfig {
+                            round_records: CpuRoundRecords::PerRound,
+                            workers,
+                            static_partition,
+                            ..CpuConfig::default()
+                        };
+                        let actual = run_cpu_with_observations(
+                            &image,
+                            horizon,
+                            config,
+                            ObservationMode::Full,
+                        )
+                        .unwrap_or_else(|error| {
+                            panic!(
+                                "seed {seed}, scheduler {label}, horizon {horizon:?}, \
+                                partition {static_partition:?}, workers {workers} failed: {error}"
+                            )
+                        });
+                        let maximum_owner_batches =
+                            u64::try_from(workers * workers).expect("worker bound must fit u64");
+                        let totals = actual.totals;
+                        let batches = totals.owner_batch_messages;
+                        assert!(batches <= u128::from(totals.rounds * maximum_owner_batches));
+                        assert!(batches <= totals.remote_events);
+                        assert_eq!(
+                            &actual.result, expected,
+                            "seed {seed}, scheduler {label}, horizon {horizon:?}, \
+                             partition {static_partition:?}, workers {workers}"
+                        );
+                        comparisons += 1;
                     }
                 }
             }
         }
     }
-    assert_eq!(comparisons, 128 * 3 * 2 * 2 * 4 * 3 * 3);
+    assert_eq!(comparisons, 128 * 3 * 2 * 2 * 4);
 }
 
 fn incast_image(sender_count: usize) -> SimulationImage {
@@ -3662,148 +3566,18 @@ fn production_metal_horizon_scans_multiple_active_lps_beyond_1024_lanes() {
 }
 
 #[test]
-fn incast_dominating_lp_is_classified_first_and_routed_to_a_dedicated_worker() {
-    let image = incast_image(16);
-    let hot_port = NodeId(16);
-    let descriptor = image.nodes[hot_port.0 as usize];
-    assert_eq!(descriptor.kind, NodeKind::Switch);
-    let port_state = &image.switch_states[descriptor.state_slot as usize];
-    assert_eq!(port_state.physical_switch, 0);
-    assert_eq!(port_state.queues.len(), 1);
-    assert_eq!(port_state.queues[0].egress_link, Some(LinkId(16)));
-    validate(&image, Backend::Scalar).unwrap();
-    validate(&image, Backend::Cpu { workers: 4 }).unwrap();
-    let expected = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
-    let actual = run_cpu_with_observations(
-        &image,
-        None,
-        CpuConfig {
-            round_records: CpuRoundRecords::PerRound,
-            workers: 4,
-            granularity: ChunkGranularity::Fixed(1),
-            straggler_threshold_events: Some(4),
-            dedicated_straggler_workers: 1,
-            ..CpuConfig::default()
-        },
-        ObservationMode::Full,
-    )
-    .unwrap();
-
-    assert_eq!(actual.result, expected);
-    assert_eq!(
-        actual.rounds()[0].partition.stragglers,
-        vec![days_executor::LpWorkEstimate {
-            node: hot_port,
-            estimated_events: 16,
-        }]
-    );
-    assert!(!actual.rounds()[0].partition.bulk_chunks.is_empty());
-    assert_eq!(
-        actual.rounds()[0].partition.reserved_straggler_workers,
-        vec![0]
-    );
-    let port = actual.rounds()[0]
-        .lp_timings
-        .iter()
-        .find(|timing| timing.node == hot_port)
-        .unwrap();
-    assert_eq!(port.class, WorkClass::Straggler);
-    assert_eq!(port.worker, 0);
-    assert_eq!(port.dispatch_order, 0);
-    assert!(
-        actual.rounds()[0]
-            .partition
-            .reserved_straggler_workers
-            .contains(&port.worker)
-    );
-    assert!(
-        actual.rounds()[0]
-            .lp_timings
-            .iter()
-            .any(|timing| timing.class == WorkClass::Bulk)
-    );
-    assert!(
-        actual.rounds()[0]
-            .lp_timings
-            .iter()
-            .filter(|timing| timing.class == WorkClass::Bulk)
-            .all(|timing| !actual.rounds()[0]
-                .partition
-                .reserved_straggler_workers
-                .contains(&timing.worker))
-    );
-}
-
-#[test]
-fn static_classification_uses_the_fused_two_message_worker_protocol() {
-    let image = incast_image(16);
-    let hot_port = NodeId(16);
-    let expected = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
-    let workers = 4;
-    let actual = run_cpu_with_observations(
-        &image,
-        None,
-        CpuConfig {
-            round_records: CpuRoundRecords::PerRound,
-            workers,
-            granularity: ChunkGranularity::Static,
-            straggler_threshold_events: Some(4),
-            dedicated_straggler_workers: 1,
-            ..CpuConfig::default()
-        },
-        ObservationMode::Full,
-    )
-    .unwrap();
-
-    assert_eq!(actual.result, expected);
-    let first = &actual.rounds()[0];
-    assert_eq!(
-        first.partition.stragglers,
-        vec![days_executor::LpWorkEstimate {
-            node: hot_port,
-            estimated_events: 16,
-        }]
-    );
-    assert_eq!(first.partition.reserved_straggler_workers, vec![0]);
-    assert!(first.lp_timings.iter().any(|timing| timing.node == hot_port
-        && timing.worker == 0
-        && timing.class == WorkClass::Straggler));
-    assert!(
-        first
-            .lp_timings
-            .iter()
-            .filter(|timing| timing.class == WorkClass::Bulk)
-            .all(|timing| timing.worker != 0)
-    );
-    for round in actual.rounds() {
-        assert_eq!(round.worker_wake_messages, workers as u64);
-        assert_eq!(round.worker_completion_messages, workers as u64);
-        assert_eq!(round.chunk_request_messages, 0);
-        let peer_messages = (workers * workers) as u64;
-        assert_eq!(round.classification_presence_messages, peer_messages);
-        assert_eq!(round.classification_work_messages, peer_messages);
-        assert_eq!(round.classification_return_messages, peer_messages);
-    }
-}
-
-#[test]
 #[ignore = "repeated four-worker comparisons against Scalar"]
-fn static_incast_matches_scalar_with_and_without_classification() {
+fn static_incast_matches_scalar() {
     let image = incast_image(16);
     let expected = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
-    for threshold in [None, Some(4)] {
-        let config = CpuConfig {
-            workers: 4,
-            granularity: ChunkGranularity::Static,
-            straggler_threshold_events: threshold,
-            dedicated_straggler_workers: 1,
-            ..CpuConfig::default()
-        };
-        for _ in 0..31 {
-            let actual =
-                run_cpu_with_observations(&image, None, config, ObservationMode::Full).unwrap();
-            assert_eq!(actual.result, expected);
-        }
+    let config = CpuConfig {
+        workers: 4,
+        ..CpuConfig::default()
+    };
+    for _ in 0..31 {
+        let actual =
+            run_cpu_with_observations(&image, None, config, ObservationMode::Full).unwrap();
+        assert_eq!(actual.result, expected);
     }
 }
 
@@ -3819,34 +3593,18 @@ fn port_fault_image() -> SimulationImage {
     image
 }
 
-fn assert_clean_port_execution(
-    image: &SimulationImage,
-    expected: &days_executor::RunResult,
-    granularity: ChunkGranularity,
-    hot_port: NodeId,
-) {
+fn assert_clean_port_execution(image: &SimulationImage, expected: &days_executor::RunResult) {
     let clean = run_cpu_with_observations(
         image,
         None,
         CpuConfig {
-            round_records: CpuRoundRecords::PerRound,
             workers: 2,
-            granularity,
             ..CpuConfig::default()
         },
         ObservationMode::Full,
     )
     .expect("a clean rerun after injected failures must succeed");
-    assert_eq!(
-        clean.result, *expected,
-        "clean rerun granularity={granularity:?}"
-    );
-    let port_timing = clean.rounds()[0]
-        .lp_timings
-        .iter()
-        .find(|timing| timing.node == hot_port)
-        .expect("the active port LP must have a timing record");
-    assert_eq!(port_timing.worker, 0, "granularity={granularity:?}");
+    assert_eq!(clean.result, *expected, "clean rerun");
 }
 
 #[test]
@@ -3858,89 +3616,75 @@ fn cpu_worker_faults_and_capacity_errors_abort_without_a_partial_result() {
     validate(&image, Backend::Scalar).unwrap();
     validate(&image, Backend::Cpu { workers: 2 }).unwrap();
     let expected = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
-    for granularity in [ChunkGranularity::Fixed(1), ChunkGranularity::Static] {
-        assert_clean_port_execution(&image, &expected, granularity, hot_port);
-        let error = run_cpu_with_observations(
-            &image,
-            None,
-            CpuConfig {
-                workers: 2,
-                granularity,
-                fault_injection: Some(CpuFaultInjection {
-                    worker: 0,
-                    round: 0,
-                    after_events: 1,
-                    kind: CpuFaultKind::Failure,
-                }),
-                ..CpuConfig::default()
-            },
-            ObservationMode::Full,
-        )
-        .expect_err("an injected worker fault must abort the run");
-        assert_eq!(
-            error,
-            ExecutionError::WorkerFailed {
+    assert_clean_port_execution(&image, &expected);
+    let error = run_cpu_with_observations(
+        &image,
+        None,
+        CpuConfig {
+            workers: 2,
+            fault_injection: Some(CpuFaultInjection {
                 worker: 0,
                 round: 0,
-            },
-            "granularity={granularity:?}"
-        );
+                after_events: 1,
+                kind: CpuFaultKind::Failure,
+            }),
+            ..CpuConfig::default()
+        },
+        ObservationMode::Full,
+    )
+    .expect_err("an injected worker fault must abort the run");
+    assert_eq!(
+        error,
+        ExecutionError::WorkerFailed {
+            worker: 0,
+            round: 0,
+        }
+    );
 
-        let capacity_error = run_cpu_with_observations(
-            &image,
-            None,
-            CpuConfig {
-                workers: 2,
-                granularity,
-                max_outbox_events_per_lp: Some(0),
-                ..CpuConfig::default()
-            },
-            ObservationMode::Full,
-        )
-        .expect_err("an exhausted LP outbox must abort the run");
-        assert_eq!(
-            capacity_error,
-            ExecutionError::OutboxCapacityExceeded {
-                node: hot_port,
-                capacity: 0,
-            },
-            "granularity={granularity:?}"
-        );
-    }
+    let capacity_error = run_cpu_with_observations(
+        &image,
+        None,
+        CpuConfig {
+            workers: 2,
+            max_outbox_events_per_lp: Some(0),
+            ..CpuConfig::default()
+        },
+        ObservationMode::Full,
+    )
+    .expect_err("an exhausted LP outbox must abort the run");
+    assert_eq!(
+        capacity_error,
+        ExecutionError::OutboxCapacityExceeded {
+            node: hot_port,
+            capacity: 0,
+        }
+    );
 }
 
 #[test]
 fn cpu_panic_root_cause_beats_a_forced_earlier_disconnect() {
     let image = port_fault_image();
-    let hot_port = NodeId(2);
     let expected = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
-    for granularity in [ChunkGranularity::Fixed(1), ChunkGranularity::Static] {
-        assert_clean_port_execution(&image, &expected, granularity, hot_port);
-        let error = run_cpu_with_observations(
-            &image,
-            None,
-            CpuConfig {
-                workers: 2,
-                granularity,
-                fault_injection: Some(CpuFaultInjection {
-                    worker: 0,
-                    round: 0,
-                    after_events: 1,
-                    kind: CpuFaultKind::Panic,
-                }),
-                ..CpuConfig::default()
-            },
-            ObservationMode::Full,
-        )
-        .expect_err("an injected worker panic must abort the run");
+    assert_clean_port_execution(&image, &expected);
+    let error = run_cpu_with_observations(
+        &image,
+        None,
+        CpuConfig {
+            workers: 2,
+            fault_injection: Some(CpuFaultInjection {
+                worker: 0,
+                round: 0,
+                after_events: 1,
+                kind: CpuFaultKind::Panic,
+            }),
+            ..CpuConfig::default()
+        },
+        ObservationMode::Full,
+    )
+    .expect_err("an injected worker panic must abort the run");
 
-        // The injected-panic wrapper queues a disconnect report first to force the reviewed race.
-        assert_eq!(
-            error,
-            ExecutionError::WorkerPanicked { worker: 0 },
-            "granularity={granularity:?}"
-        );
-    }
+    // The injected-panic wrapper queues a disconnect report first to force the reviewed race.
+    assert_eq!(error, ExecutionError::WorkerPanicked { worker: 0 });
 }
 
 #[test]
@@ -3952,20 +3696,17 @@ fn cpu_arithmetic_overflow_aborts_with_the_scalar_error() {
         .expect_err("the scalar oracle must reject exhausted origin sequences");
 
     assert_eq!(scalar, ExecutionError::OriginSequenceOverflow(hot_port));
-    for granularity in [ChunkGranularity::Fixed(1), ChunkGranularity::Static] {
-        let cpu = run_cpu_with_observations(
-            &image,
-            None,
-            CpuConfig {
-                workers: 2,
-                granularity,
-                ..CpuConfig::default()
-            },
-            ObservationMode::Full,
-        )
-        .expect_err("the CPU executor must reject exhausted origin sequences");
-        assert_eq!(cpu, scalar, "granularity={granularity:?}");
-    }
+    let cpu = run_cpu_with_observations(
+        &image,
+        None,
+        CpuConfig {
+            workers: 2,
+            ..CpuConfig::default()
+        },
+        ObservationMode::Full,
+    )
+    .expect_err("the CPU executor must reject exhausted origin sequences");
+    assert_eq!(cpu, scalar);
 }
 
 #[test]
