@@ -3,7 +3,7 @@ import Proof.Local.HostPacing
 /-! # The handlers of Swift at a host
 
 Data and feedback that arrive, the drain timer of a receiver, and a retransmission timer. The pacing timer of a Swift pair is that of any
-queue pair (`pair_timer_agree`). -/
+queue pair (`pair_tick_agree`). -/
 
 namespace LocalProof
 
