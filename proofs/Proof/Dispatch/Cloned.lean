@@ -234,4 +234,15 @@ theorem queue (q : image.SwitchQueueState) :
     model.DropMarkPolicy.Insts.CoreCloneClone.clone, core.clone.impls.CloneU64.clone,
     core.clone.impls.CloneBool.clone]
 
+/-- A cloned flow of the sprayer is the flow. -/
+theorem flows_copied : Copies spray.SprayFlowState.Insts.CoreCloneClone := by
+  have words32 : Copies core.clone.CloneU32 := fun _ => rfl
+  have back : Copies spray.SprayFeedbackState.Insts.CoreCloneClone := by
+    intro s
+    simp [spray.SprayFeedbackState.Insts.CoreCloneClone.clone, vec words, vec words32, lift,
+      core.clone.impls.CloneU64.clone, core.clone.impls.CloneU32.clone]
+  intro s
+  simp [spray.SprayFlowState.Insts.CoreCloneClone.clone, option back, lift, core.clone.impls.CloneU64.clone,
+    core.clone.impls.CloneU32.clone, core.clone.impls.CloneBool.clone]
+
 end DispatchProof.Cloned
