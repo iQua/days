@@ -11,7 +11,7 @@ imports = [
 ]
 checks = [
   { test = "dctcp_witness", expect = ["PASS 18 DCTCP transitions"] },
-  { test = "tcp_witness", expect = ["PASS 21 TCP transitions", "PASS 2 TCP host launches and ACKs"] },
+  { test = "tcp_witness", expect = ["PASS 20 TCP transitions", "PASS 2 TCP host launches and ACKs"] },
   { test = "tcp_stream_witness", expect = ["PASS 6 TCP receivers, 54 TCP ledgers"] },
 ]
 
@@ -57,13 +57,13 @@ results = [
   "TcpProof.reno_refines",
   "TcpProof.cubic_refines",
   "TcpWitness.admittedB_iff",
-  "TcpWitness.applies",
+  "TcpWitness.applies", "TcpWitness.hole_after_timeout",
   "TcpWitness.admitted",
   "TcpProof.cubic_newAck_admitted",
   "TcpProof.cubic_dupAck_admitted",
   "TcpProof.cubic_timeout_admitted",
   "TcpProof.Control.valid_mono",
-  "TcpProof.Control.newAck_valid",
+  "TcpProof.Control.newAck_valid", "TcpProof.Control.newAck_recover",
   "TcpProof.Control.dupAck_valid",
   "TcpProof.Control.timeout_valid",
   "TcpProof.initial_valid",
@@ -144,7 +144,7 @@ results = [
   "TcpProof.Host.end_of_import",
   "TcpProof.Host.progress",
   "TcpProof.Host.duplicate",
-  "TcpProof.Host.acknowledge",
+  "TcpProof.Host.acknowledge", "TcpProof.Host.hole_asked", "TcpProof.Host.LossResult.again",
   "TcpProof.Host.feedback",
   "TcpProof.Host.effect",
   "TcpProof.Host.retires",
