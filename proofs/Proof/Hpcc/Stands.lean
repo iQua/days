@@ -18,7 +18,6 @@ structure Stands (hops : Nat) (g : FlowGeneratorState) (q : hpcc.HpccGenerator) 
   kind : g.kind = .Hpcc q
   flow : (flowOf q).Valid
   valid : (senderOf g q history).Valid (flowOf q) hops
-  whole : (senderOf g q history).Whole (flowOf q)
   kept : Kept ((senderOf g q history).need (flowOf q)) g.next_emission q.pacer_armed
   outstanding : g.feedback.outstanding_bytes.val = g.bytes_emitted.val - q.snd_una.val
   unacknowledged : g.feedback.unacknowledged_bytes = g.feedback.outstanding_bytes
@@ -58,15 +57,17 @@ theorem Stands.waits (h : Stands hops g q history) :
   cases armed : q.pacer_armed <;> cases status : g.next_emission.status <;>
     simp [senderOf, CardProof.pacerOf, armed, status, CardProof.status_eq, statusOf]
 
+/-- An HPCC sender sends lost packets again as often as needed. -/
+theorem never_exhausted (f : Flow) (s : Sender) : s.need f ≠ .exhausted := by
+  unfold Sender.need
+  split
+  · simp
+  · split <;> simp
+
 /-- The status that Rust shows is the status of the specification. -/
 theorem Stands.status (h : Stands hops g q history) : statusOf g.next_emission.status = (senderOf g q history).status (flowOf q) := by
   have shown := h.kept.status
-  have calm : (senderOf g q history).need (flowOf q) ≠ .exhausted := by
-    unfold Sender.need
-    split
-    · simp
-    · split <;> simp
-  simp only [calm, decide_false] at shown
+  simp only [never_exhausted, decide_false] at shown
   exact shown
 
 /-- A sender with a packet to send has not finished, and its tick shows in its status. -/
@@ -98,7 +99,7 @@ theorem send_live {f : Flow} {s : Sender} (h : s.need f = .send) : s.una < f.tot
 
 /-- The end of each step: `hpcc::settle` on a generator and a sender that the step has changed. -/
 theorem Stands.settled {g₁ : FlowGeneratorState} {q₁ : hpcc.HpccGenerator} (flow : (flowOf q₁).Valid)
-    (valid : (senderOf g₁ q₁ history).Valid (flowOf q₁) hops) (whole : (senderOf g₁ q₁ history).Whole (flowOf q₁))
+    (valid : (senderOf g₁ q₁ history).Valid (flowOf q₁) hops)
     {now by_ stop : U64} {tick : Option U64}
     (live : q₁.snd_una.val < q₁.pacer.total_bytes.val →
       g₁.next_emission.status ≠ .Finished ∧ (q₁.pacer_armed = true → g₁.next_emission.status = .Scheduled))
@@ -109,9 +110,8 @@ theorem Stands.settled {g₁ : FlowGeneratorState} {q₁ : hpcc.HpccGenerator} (
   obtain ⟨state, kept, timer, settled⟩ := settle_spec (history := history) live run
   have cfg : flowOf q' = flowOf q₁ := by rw [settled.sender]; rfl
   have una : q'.snd_una = q₁.snd_una := by rw [settled.sender]
-  refine ⟨⟨by rw [settled.generator], by rw [cfg]; exact flow, ?_, ?_, ?_, ?_, by rw [settled.generator]⟩, state, timer, settled⟩
+  refine ⟨⟨by rw [settled.generator], by rw [cfg]; exact flow, ?_, ?_, ?_, by rw [settled.generator]⟩, state, timer, settled⟩
   · rw [state, cfg]; exact valid.settled
-  · rw [state, cfg]; exact whole.settled
   · rw [state, cfg]; exact kept
   · rw [settled.outstanding, una, show g'.bytes_emitted = g₁.bytes_emitted by rw [settled.generator]]
 

@@ -81,7 +81,7 @@ theorem frame_spec {context : scalar.host.pair.Context} {link : LinkDescriptor} 
   have cfg₂ : flowOf { q₁ with pacer_armed := false } = flowOf q := cfg₁
   obtain ⟨stands', after, tick, settled⟩ := Stands.settled (history := history) (hops := hops) (by rw [cfg₂]; exact stands.flow)
     (by rw [state, cfg₂]; exact stands.valid.sends stands.flow left)
-    (by rw [state, cfg₂]; exact stands.whole.sends stands.flow stands.valid.sent_total left) (by simp) decided
+    (by simp) decided
   obtain ⟨bytes, small, what⟩ := data_spec made
   refine ⟨rfl, rfl, q₂, end_, packet, wire, stands', ⟨filled, ?_, ?_, ⟨bytes, small, what⟩, fresh, ?_, starts, ⟨?_, ?_, ?_, fun quiet => ?_⟩⟩⟩
   · have := RoceProof.end_ns_spec ends

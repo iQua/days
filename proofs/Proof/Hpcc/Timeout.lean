@@ -71,7 +71,6 @@ theorem timeout_spec {parent : Event} {flow : FlowId} {stop deadline : U64} {tic
   have wait : (senderOf g q history).deadline.isSome := by rw [live.1]; rfl
   obtain ⟨stands', after, timer, settled⟩ := Stands.settled (g₁ := g) (q₁ := q₁) (history := history) (hops := hops) stands.flow
     (by rw [state]; exact (stands.valid.timed (now := parent.key.time_ns.val) (stop := stop.val) wait).paced _)
-    (by rw [state]; exact (stands.whole.timed (now := parent.key.time_ns.val) (stop := stop.val) stands.valid).same rfl rfl rfl rfl)
     stands.live decided
   refine ⟨live, stands', ⟨?_, ⟨value, ?_⟩, ?_, ⟨?_, ?_, settled.departure, fun _ idle => ?_⟩⟩⟩
   · rw [after, state]; rfl

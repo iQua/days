@@ -64,7 +64,7 @@ theorem tick_spec {context : scalar.host.pair.Context} {selective selective' : O
   obtain ⟨⟨res, g₂, q₂⟩, decided, run⟩ := ran run
   cases CardProof.same run
   obtain ⟨stands', after, timer, settled⟩ := Stands.settled (g₁ := { g with next_emission := { g.next_emission with status := .Blocked }, kind := .Hpcc q })
-    (q₁ := { q with pacer_armed := false }) (history := history) stands.flow (stands.valid.paced _) (stands.whole.same rfl rfl rfl rfl)
+    (q₁ := { q with pacer_armed := false }) (history := history) stands.flow (stands.valid.paced _)
     (by simp) decided
   exact ⟨rfl, rfl, q₂, stands', ⟨expected_spec expected, after, timer,
     ⟨by rw [settled.sender], by rw [settled.generator], settled.departure, fun quiet idle => by

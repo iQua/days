@@ -199,12 +199,11 @@ structure Replies (now stop : U64) (header : RoceAckHeader) (nack : Bool) (links
   una : out.snd_una_before = q.snd_una
   moved : Moved g q g' q'
 
-/-- **`hpcc::feedback` is `Sender.reply`**, and the sender stands. `mark`: the reply names the end of a packet, because the receiver
-takes only whole packets. The controller goes on with the path of the telemetry, which is `hops` long if the path `links` of the flow
-is. -/
+/-- **`hpcc::feedback` is `Sender.reply`**, and the sender stands. The controller goes on with the path of the telemetry, which is
+`hops` long if the path `links` of the flow is. -/
 theorem feedback_spec {links : Slice (LinkId × U64)} {int : Slice hpcc.HpccIntHop} {packet : PacketDescriptor} {header : RoceAckHeader}
     {nack : Bool} {now stop : U64} {out : scalar.hpcc.FeedbackTimers} {history history' : alloc.vec.Vec hpcc.HpccHistoryEntry}
-    (stands : Stands hops g q history.val) (mark : (flowOf q).edge header.acknowledgment.val)
+    (stands : Stands hops g q history.val)
     (run : scalar.hpcc.feedback g q history links int packet header nack now stop = ok (.Ok out, g', q', history')) :
     ∃ samples n, Stands n g' q' history'.val ∧ (links.val.length = hops → n = hops) ∧
       Replies now stop header nack links int g q history.val out g' q' history'.val samples := by
@@ -254,10 +253,8 @@ theorem feedback_spec {links : Slice (LinkId × U64)} {int : Slice hpcc.HpccIntH
     rw [show (if (senderOf g q history.val).fresh header.acknowledgment.val nack = true then _ else _) =
       acknowledged (flowOf q) now.val header.acknowledgment.val nack (senderOf g q history.val) from rfl, learn]
     rfl
-  have whole : (senderOf g q₂ history'.val).Whole (flowOf q) :=
-    (stands.whole.replied stands.valid mark small reply).same rfl rfl rfl rfl
   obtain ⟨stands', after, timer', settled⟩ := Stands.settled (g₁ := g) (q₁ := q₂) (history := history'.val) (hops := n)
-    (by rw [cfg₂]; exact stands.flow) (by rw [cfg₂]; exact valid) (by rw [cfg₂]; exact whole) (fun more => by
+    (by rw [cfg₂]; exact stands.flow) (by rw [cfg₂]; exact valid) (fun more => by
       rw [show q₂.pacer_armed = q.pacer_armed by rw [steady₂, steady₁]]
       refine stands.live ?_
       rw [una₂, una₁, show q₂.pacer = q.pacer by rw [steady₂, steady₁]] at more
