@@ -60,7 +60,13 @@ The main theorem joins these parts:
 - `reno_loaded` ([Setup/RenoCase.lean](Setup/RenoCase.lean)): the whole of `loaded_multicore` for the same image and the same round. Lean evaluates the shipped loader (`loader_runs`): it returns
   six processes with the states of `reno_multicore`, and it pins no packet.
 
-There is no such case for a run with spraying or with Swift.
+- `spray_multicore` ([SprayTcp/Rounds.lean](SprayTcp/Rounds.lean)): the whole of `accepted_multicore` with `SPRAY = true`, for the image of `tests/accept/SprayTcp.toml` with its
+  stop at 499 ns ([SprayShort.lean](../Accept/Images/SprayShort.lean)). It has one TCP flow over two paths, and twelve LPs. Lean evaluates the shipped code of the two serial
+  steps and of the workers. In the round, the host draws the path choices of its first two packets and sends the first one to a switch port, and the worker of this port enters
+  the packet with its path choice.
+
+There is no case with Swift. The premises about the serial run hold in `swift_run` ([StagesSwiftRun.lean](../Accept/StagesSwiftRun.lean)), and no run here meets them together with
+those about the workers.
 
 ## Premises of the main theorem
 
