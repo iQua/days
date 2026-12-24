@@ -1,4 +1,5 @@
 import Proof.Dispatch.Occurs
+import Proof.Dispatch.PauseSound
 import Proof.Dispatch.OnSpec.DcqcnSound
 import Proof.Dispatch.OnSpec.PairStart
 import Proof.Dispatch.OnSpec.PairSteps
@@ -9,7 +10,7 @@ import Proof.Dispatch.OnSpec.StageCounts
 
 Each step of a sender needs that the sender is in a state that its specification allows. `SendersStand` says this for all senders of
 a host. A queue pair whose stage has not started is fresh (`PairFresh`): it has sent nothing. Each other queue pair stands (`PairStands`),
-each DCQCN source is admitted (`Fed`), each rate source has a consistent credit (`Metered`), and each constant source without a stage has
+each DCQCN source is admitted (`Fed`), each rate source has a consistent credit (`RateStands`), and each constant source without a stage has
 consistent counters (`Emits`). This file proves that the steps of one
 pair, the steps of the other sources and the counters of the stages keep it. [HostSteps.lean](HostSteps.lean) puts them together for
 each call of a host. -/
@@ -29,15 +30,27 @@ structure SendersStand (stop : U64) (sel : Option roce_selective.HostSelectiveRo
   fresh : ∀ {i : Nat} {g}, gens[i]? = some g → QueuePair g → Dormant stages i → PairFresh sel g
   stands : ∀ {i : Nat} {g}, gens[i]? = some g → QueuePair g → ¬Dormant stages i → PairStands sel g
   sources : ∀ {i : Nat} {g d}, gens[i]? = some g → g.kind = .Dcqcn d → Fed stop g d
-  rates : ∀ {i : Nat} {g r}, gens[i]? = some g → g.kind = .Rate r → Metered stop g r
+  rates : ∀ {i : Nat} {g r}, gens[i]? = some g → g.kind = .Rate r → RateStands stop g r
   /-- The host also stores a compute interval and a message inside a server as a constant source. Those have a stage. -/
   constants : ∀ {i : Nat} {g c}, gens[i]? = some g → g.kind = .Constant c → Ungated stages i → Emits stop g c
 
-/-- **The state of a host between two events**: its senders, its stages and its receivers with selective recovery. -/
+/-- The controllers of each class are in order. -/
+def Gates (port : Option image.HostPfcState) : Prop := ∀ link, port = some link → ∀ c ∈ link.paused_by_controller.val, Ascending c
+
+/-- A step that writes no controller set. -/
+theorem Gates.same {port port' : Option image.HostPfcState} (old : Gates port)
+    (same' : port'.map (·.paused_by_controller) = port.map (·.paused_by_controller)) : Gates port' := by
+  rintro link rfl
+  obtain ⟨was, rfl, eq⟩ := Option.map_eq_some_iff.mp same'.symm
+  exact fun c mem => old was rfl c (by rw [eq]; exact mem)
+
+/-- **The state of a host between two events**: its senders, its stages, its receivers with selective recovery and the
+    controllers that pause its link. -/
 structure HostStands (net : image.SimulationImage) (k : HostArm.Kept) : Prop where
   senders : SendersStand net.stop_time_ns k.state.roce_selective k.state.generators.val k.state.stages.val
   within : Within k.state.stages.val
   receivers : ∀ state, k.state.roce_selective = some state → ∀ p ∈ state.receivers.val, SelectiveProof.ReceiverInv p
+  gates : Gates k.state.pfc
 
 variable {stop : U64} {sel sel' : Option roce_selective.HostSelectiveRoceState} {gens gens' : List image.FlowGeneratorState}
   {stages stages' : Records} {g g' : image.FlowGeneratorState}
@@ -115,7 +128,7 @@ end SendersStand
 structure Sourced (stop : U64) (g g' : image.FlowGeneratorState) : Prop where
   other : ¬QueuePair g'
   fed : (∀ d, g.kind = .Dcqcn d → Fed stop g d) → ∀ d, g'.kind = .Dcqcn d → Fed stop g' d
-  metered : (∀ r, g.kind = .Rate r → Metered stop g r) → ∀ r, g'.kind = .Rate r → Metered stop g' r
+  metered : (∀ r, g.kind = .Rate r → RateStands stop g r) → ∀ r, g'.kind = .Rate r → RateStands stop g' r
   varies : ∀ c, g'.kind ≠ .Constant c
 
 /-- No step of these leaves a constant source, so each constant source after them was there before. -/
@@ -143,7 +156,7 @@ theorem SendersStand.others (old : SendersStand stop sel gens stages) (path : Pa
     · exact absurd pair last.other
   have all : ∀ {g g' : image.FlowGeneratorState}, Relation.ReflTransGen (Sourced stop) g g' →
       ((∀ d, g.kind = .Dcqcn d → Fed stop g d) → ∀ d, g'.kind = .Dcqcn d → Fed stop g' d) ∧
-      ((∀ r, g.kind = .Rate r → Metered stop g r) → ∀ r, g'.kind = .Rate r → Metered stop g' r) := fun steps => by
+      ((∀ r, g.kind = .Rate r → RateStands stop g r) → ∀ r, g'.kind = .Rate r → RateStands stop g' r) := fun steps => by
     induction steps with
     | refl => exact ⟨id, id⟩
     | tail _ last ih => exact ⟨last.fed ∘ ih.1, last.metered ∘ ih.2⟩

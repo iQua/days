@@ -12,7 +12,7 @@ the specification. Each packet that the source makes keeps it so (`constant_emit
 
 A source with a fixed rate has a bucket of credit. Each tick adds the credit of one interval, and the next packet leaves if the bucket pays
 for it (`SourceSpec.Rate.tick`). The compiler makes no rate source, but the validator accepts one and the engine runs it.
-`Metered` is what the host keeps of it between two events: the credit and the next tick are consistent. -/
+`RateStands` is what the host keeps of it between two events: the credit and the next tick are consistent. -/
 
 namespace DispatchProof.OnSpec
 
@@ -88,13 +88,13 @@ def Payable (r : image.RateGenerator) : Prop := 0 < r.rate_denominator.val ∧
     r.rate_numerator_bits_per_second.val * r.pacing_interval_ns.val ≤ U128.max
 
 /-- **The rate source `g` keeps to its specification.** `stop` is the end of the run. -/
-structure Metered (stop : U64) (g : image.FlowGeneratorState) (r : image.RateGenerator) : Prop where
+structure RateStands (stop : U64) (g : image.FlowGeneratorState) (r : image.RateGenerator) : Prop where
   pays : Payable r
   good : (SourceProof.rspec r).Consistent stop.val (SourceProof.sender g r) (SourceProof.next g.next_emission)
 
 /-- The checks of the validator are about each rate source of the image. -/
 theorem RatesAll.start {net : image.SimulationImage} (check : RatesAll net) :
-    ∀ s ∈ net.host_states.val, ∀ g ∈ s.generators.val, ∀ r, g.kind = .Rate r → Metered net.stop_time_ns g r := by
+    ∀ s ∈ net.host_states.val, ∀ g ∈ s.generators.val, ∀ r, g.kind = .Rate r → RateStands net.stop_time_ns g r := by
   intro s inS g inG r kind
   obtain ⟨_, _, read, count, packets, ticks, active, admits⟩ := check s inS g inG r kind
   obtain ⟨⟨left, remains⟩, _⟩ := SourceProof.rate_counted read count packets ticks admits
@@ -172,9 +172,9 @@ theorem rate_ticked {next sourced seq total nodes stop : U64} {o}
   exact all _ run _ rfl
 
 /-- **Each tick keeps it.** -/
-theorem Metered.ticked {node : event.NodeId} {nodes stop : U64} {a : Raw} {packet : image.PacketDescriptor} {seq seq' sourced sourced' : U64} {t}
+theorem RateStands.ticked {node : event.NodeId} {nodes stop : U64} {a : Raw} {packet : image.PacketDescriptor} {seq seq' sourced sourced' : U64} {t}
     (step : scalar.source.rate node nodes stop a packet g seq sourced = ok (.Ok t, g', seq', sourced')) (kind : g.kind = .Rate r)
-    (old : Metered stop g r) : ∃ r', g'.kind = .Rate r' ∧ Metered stop g' r' := by
+    (old : RateStands stop g r) : ∃ r', g'.kind = .Rate r' ∧ RateStands stop g' r' := by
   obtain ⟨_, r', kind', keeps, good⟩ := rate_ticks step kind old.pays old.good
   exact ⟨r', kind', by rw [keeps]; exact old.pays, good⟩
 

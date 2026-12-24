@@ -86,8 +86,8 @@ def Commanded (content : Nat → Nat → Option Content) (a : Raw) (input : Role
     content a.payload.val a.target.val = some (time, packet) ∧ packet.kind = .Pfc header ∧
     q.egress_link = some header.controlled_link ∧
     (∀ mask : LeanGuard.Days.Semantics.Pfc.PauseMask, Reception.Holds HostArm.holders p.paused_by_controller mask → (∀ i, 8 ≤ i → mask.getD i [] = []) →
-      let step := PfcControl.step .switch
-        ⟨mask, HostArm.waitingOf kept.net input.serviceQueue waiting, input.committedService.head?, input.privateState.wake, seq⟩ (frameAt a header)
+      let step := PfcControl.step
+        ⟨mask, HostArm.queuedAs kept.net input.serviceQueue waiting, input.committedService.head?, input.privateState.wake, seq⟩ (frameAt a header)
       Reception.Holds HostArm.holders sets step.port.mask ∧ res.nextState.privateState.wake = step.port.ready ∧ res.children = step.children) ∧
     res.nextState.serviceQueue = input.serviceQueue ∧ res.nextState.committedService = input.committedService ∧
     res.nextState.privateState.waiting = waiting ∧
@@ -344,7 +344,7 @@ theorem ascending_after {f : PfcControl.Frame} {sets sets' : SwitchArm.Paused} (
   obtain rfl : s' = s := by
     rw [← eq]; exact (List.getElem?_eq_some_iff.mp at').2.symm
   exact List.pairwise_map.mp
-    (view ▸ PfcControl.step_strict .switch ⟨mask, [], none, false, 0⟩ f i (ordered_mask good before i less))
+    (view ▸ PfcControl.step_strict ⟨mask, [], none, false, 0⟩ f i (ordered_mask good before i less))
 
 theorem sound_after {p : image.PfcQueueState} {f : PfcControl.Frame} {sets : SwitchArm.Paused} (good : PauseSound p)
     (after : ∀ mask, Reception.Holds HostArm.holders p.paused_by_controller mask → (∀ i, 8 ≤ i → mask.getD i [] = []) →
@@ -372,7 +372,7 @@ theorem commanded_sound {old : SwitchArm.Paused} {header : image.PfcHeader} {cha
 /-- The wake-up of the port, as the PFC specification writes it. -/
 theorem issued {header : image.PfcHeader} (next : Option event.PayloadId) :
     (next.toList.map fun id => Host.wake { a with payload := id } seq).map Recorded.wire =
-      issue (frameAt a header) seq.val (requests (next.map UScalar.val) []) := by
+      (next.map UScalar.val).toList.map (child (frameAt a header) seq.val) := by
   cases next <;> rfl
 
 /-- **Each pause or resume frame at a switch port is a step of the PFC specification.** -/
@@ -417,28 +417,27 @@ theorem commanded (port : OnSpec.Port a.key.time_ns.val input) (phase : a.key.ph
   have key : ∀ mask, Reception.Holds HostArm.holders control.paused_by_controller mask → (∀ i, 8 ≤ i → mask.getD i [] = []) →
       (if change.released = true ∧ busy.toList = [] ∧ p.wake = false then
         (HostArm.firstClear p.rest.net change.paused q p.waiting).map tokenOf else none).map UScalar.val =
-      PfcControl.wake ⟨mask, HostArm.waitingOf p.rest.net q p.waiting, busy.toList.head?, p.wake, seq.val⟩ (frameAt a header) := by
+      PfcControl.wake ⟨mask, HostArm.queuedAs p.rest.net q p.waiting, busy.toList.head?, p.wake, seq.val⟩ (frameAt a header) := by
     intro mask before outside
     obtain ⟨released, gates, _⟩ := spec mask before
     have outside' : ∀ i, 8 ≤ i → ((frameAt a header).maskAfter mask).getD i [] = [] := fun i big =>
-      (PfcControl.step_other_priority .switch ⟨mask, [], none, false, 0⟩ (frameAt a header)
+      (PfcControl.step_other_priority ⟨mask, [], none, false, 0⟩ (frameAt a header)
         (by have := gates; obtain ⟨_, _, _, _, _, at', _⟩ := step
             have : header.priority.val < 8 := by simpa using (List.getElem?_eq_some_iff.mp at').1
             change i ≠ header.priority.val; omega)).trans (outside i big)
     have first : (HostArm.firstClear p.rest.net change.paused q p.waiting) =
-        ((HostArm.waitingOf p.rest.net q p.waiting).find? fun w =>
-          LeanGuard.Days.Semantics.Pfc.eligible ((frameAt a header).maskAfter mask) w.priority).map PfcControl.Waiting.payload := by
-      rw [HostArm.waitingOf, List.find?_map, Option.map_map, HostArm.firstClear]
+        (PfcControl.eligible ((frameAt a header).maskAfter mask) (HostArm.queuedAs p.rest.net q p.waiting)).map PfcControl.Waiting.payload := by
+      rw [PfcControl.eligible, HostArm.queuedAs, List.find?_map, Option.map_map, HostArm.firstClear]
       have : (fun q : Nat × Seen => HostArm.clear p.rest.net change.paused q.2) =
           (fun w : PfcControl.Waiting => LeanGuard.Days.Semantics.Pfc.eligible ((frameAt a header).maskAfter mask) w.priority) ∘
-            (fun q => ⟨q.1, HostArm.classOf p.rest.net q.2⟩) := funext fun q => HostArm.clear_spec gates outside' q.2
+            (fun q => ⟨q.1, HostArm.seenClass p.rest.net q.2⟩) := funext fun q => HostArm.clear_spec gates outside' q.2
       rw [this]; rfl
     have fits : ∀ x, HostArm.firstClear p.rest.net change.paused q p.waiting = some x → (tokenOf x).val = x := by
       intro x found
       obtain ⟨⟨y, s⟩, hit, rfl⟩ := Option.map_eq_some_iff.mp found
       obtain ⟨id, is⟩ := words y (List.of_mem_zip (List.mem_of_find?_eq_some hit)).1
       rw [← is, token_val]
-    have same' : change.released = PfcControl.released ⟨mask, HostArm.waitingOf p.rest.net q p.waiting, busy.toList.head?, p.wake, seq.val⟩ (frameAt a header) :=
+    have same' : change.released = PfcControl.released ⟨mask, HostArm.queuedAs p.rest.net q p.waiting, busy.toList.head?, p.wake, seq.val⟩ (frameAt a header) :=
       released
     unfold PfcControl.wake
     rw [← same', ← first]
@@ -453,6 +452,6 @@ theorem commanded (port : OnSpec.Port a.key.time_ns.val input) (phase : a.key.ph
   · change (p.wake || Option.isSome _) = (p.wake || Option.isSome _)
     refine congrArg _ (Eq.trans ?_ (congrArg Option.isSome key))
     rw [Option.isSome_map]
-  · exact (issued _).trans (congrArg (fun w => issue (frameAt a header) seq.val (requests w [])) key)
+  · exact (issued _).trans (congrArg (fun w => w.toList.map (child (frameAt a header) seq.val)) key)
 
 end DispatchProof.OnSpec

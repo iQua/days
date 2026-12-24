@@ -21,7 +21,7 @@ def hpccOf (port : Option image.HostPfcState) : Option hpcc.HostHpccState :=
 
 /-- **The credits of the link after a packet of `size` bytes has left**, or after a step without a packet. The packet pays its
     units (`CreditSpec.charge`). -/
-def Pays (size : Option Nat) (port port' : Option image.HostPfcState) : Prop :=
+def LinkPays (size : Option Nat) (port port' : Option image.HostPfcState) : Prop :=
   match creditOf port, creditOf port' with
   | none, none => True
   | some c, some c' => CreditProof.grant c' = CreditProof.grant c ∧
@@ -37,13 +37,13 @@ structure LinkStep (net : image.SimulationImage) (senders : List image.FlowGener
   waits : Attended net senders (waitingOf port')
   next' : port'.map (·.next.val) = port.map fun link => next.getD link.next.val
   paused : port'.map (·.paused_by_controller) = port.map (·.paused_by_controller)
-  pays : Pays size port port'
+  pays : LinkPays size port port'
   telemetry : hpccOf port' = hpccOf port
 
 variable {net : image.SimulationImage} {l senders : List image.FlowGeneratorState} {port port' after : Option image.HostPfcState}
 
-theorem Pays.same (credit : creditOf port' = creditOf port) : Pays none port port' := by
-  unfold Pays
+theorem LinkPays.same (credit : creditOf port' = creditOf port) : LinkPays none port port' := by
+  unfold LinkPays
   rw [credit]
   cases creditOf port <;> simp
 
@@ -115,7 +115,7 @@ theorem LinkStep.billed {next : Option Nat} {mid : Option image.HostPfcState} {s
   · rw [← step.next']; cases mid <;> rfl
   · rw [← step.paused]; cases mid <;> rfl
   · have pays := step.pays
-    unfold Pays at pays ⊢
+    unfold LinkPays at pays ⊢
     rw [credit_billed]
     cases was : creditOf port with
     | none =>

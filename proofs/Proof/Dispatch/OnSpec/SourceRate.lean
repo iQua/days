@@ -3,7 +3,7 @@ import Proof.Dispatch.OnSpec.SourceSound
 
 /-! # The tick of a source with a fixed rate
 
-[RateStands.lean](RateStands.lean) has the state of such a source between two events. Each of its ticks is a step of the
+[SourceStands.lean](SourceStands.lean) has the state of such a source between two events. Each of its ticks is a step of the
 specification `SourceSpec.Rate.tick`. No compiled image has such a source, so no concrete run is checked for this file. -/
 
 namespace DispatchProof.OnSpec
