@@ -1,5 +1,5 @@
 import Proof.Local.HostSource
-import Proof.Dispatch.PairMade
+import Proof.Local.HostFrame
 
 /-! # A host sends a packet when a pacing timer expires
 
@@ -91,68 +91,12 @@ theorem rate_tick_agree {packet : Packet} {position} (T : Twin n A o g l) :
   walk
   refine After.of T ‹_› ?_ ‹_›; exact ⟨_, rfl⟩
 
-/-- What a tick of a queue pair leaves behind: its new packet waits for its entry, or there is none. -/
-def Made (n : Node) (A : Owned) (o : State × State) (data : Option Packet) (x y : State) : Prop := match data with
-  | none => Twin n A o x y
-  | some p => Due n A o p.id x y
-
-/-- A tick of a queue pair makes a packet of its own flow. -/
-theorem pair_flow {K : U8} {H : Bool} {packet p : Packet} {rows r} (run : scalar.host.pair.TransitionState.pair_tick K H g n parent packet rows children = ok (.Ok (some p), g', r, c)) :
-    p.flow = packet.flow := by
-  unfold scalar.host.pair.TransitionState.pair_tick at run
-  obtain ⟨_, _, run⟩ := bound run
-  obtain ⟨⟨(_ | ⟨_, _⟩) | _, _⟩, _, run⟩ := bound run
-  · cases same run
-  swap
-  · cases same run
-  obtain ⟨_, _, run⟩ := bound run
-  obtain ⟨_, _, run⟩ := bound run
-  obtain ⟨⟨⟨_, _, data⟩ | _, _⟩, ticked, run⟩ := bound run <;> simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, bind_ok] at run
-  swap
-  · simp at run
-  obtain ⟨⟨_ | _, _⟩, _, run⟩ := bound run <;> simp only [uncurry, bind_ok] at run
-  swap
-  · simp at run
-  cases data with
-  | none => cases same run
-  | some d =>
-    obtain ⟨⟨_ | _, _⟩, _, run⟩ := bound run <;> simp only [uncurry, bind_ok] at run
-    · cases same run; exact ((PairTick.ticked ticked).packet _ rfl).1
-    · simp at run
-
-theorem pair_tick_agree {K : U8} {H : Bool} {packet : Packet} {rows} (T : Twin n A o g l) :
-    Agree (Step fun a b x y => a = b ∧ owns o.1.image n packet.flow = true ∧ Made n A o a x.1 y.1 ∧ x.2 = y.2)
-      (scalar.host.pair.TransitionState.pair_tick K H g n parent packet rows children) (scalar.host.pair.TransitionState.pair_tick K H l n parent packet rows children) := by
-  unfold scalar.host.pair.TransitionState.pair_tick
-  walk
-  · refine Twin.give T ‹_› ?_ ?_; exact ⟨_, rfl⟩; rfl
-  · refine Due.of T ‹_› ?_ ‹_›; exact ⟨_, rfl⟩
-
-/-- The pacing timer of a queue pair. -/
-@[agree] theorem pair_timer_agree {K : U8} {H : Bool} {packet : Packet} (T : Twin n A o g l) (host : n.kind = .Host) :
+/-- The pacing timer of a queue pair: the sender may join the card, and the host asks its card. -/
+@[agree] theorem pair_tick_agree {flow} (T : Twin n A o g l) (host : n.kind = .Host) :
     Agree (Step fun _ _ x y => Alongside n A o x y)
-      (scalar.host.pair.TransitionState.host_pair_timer K H S g n parent packet children) (scalar.host.pair.TransitionState.host_pair_timer K H S l n parent packet children) := by
-  unfold scalar.host.pair.TransitionState.host_pair_timer
-  have made : Agree (Step fun a b x y => a = b ∧ (∀ p, a = some p → owns o.1.image n p.flow = true) ∧ Made n A o a x.1 y.1 ∧ x.2 = y.2)
-      (scalar.host.pair.TransitionState.pair_tick K H g n parent packet { controller := none, sender := none } children)
-      (scalar.host.pair.TransitionState.pair_tick K H l n parent packet { controller := none, sender := none } children) := by
-    rintro ⟨_, _, _, _⟩ _ one two _ _ e f
-    obtain ⟨rfl, own, rest⟩ := pair_tick_agree T _ _ one two _ _ e f
-    cases e
-    exact ⟨rfl, fun p h => by subst h; exact pair_flow one ▸ own, rest⟩
-  refine Agree.call made ?_
-  rintro ⟨data | _, x, _⟩ ⟨_ | _, y, _⟩ both
-  · obtain ⟨rfl, own, made, alike⟩ := both _ _ rfl rfl
-    cases alike
-    clear both
-    cases data with
-    | none => have T : Twin n A o x y := made; walk
-    | some p =>
-      have D : Due n A o p.id x y := made
-      have own := own p rfl
-      have := @insert_due n A o
-      walk
-  all_goals walk
+      (scalar.host.pair.TransitionState.host_pair_tick g n parent flow children) (scalar.host.pair.TransitionState.host_pair_tick l n parent flow children) := by
+  unfold scalar.host.pair.TransitionState.host_pair_tick
+  walk
 
 @[write] theorem After.rows {id v w} {sent : Bool} (H : After n A o l id sent x y) : After n A o l id sent { x with mechanism_transitions := v } { y with mechanism_transitions := w } := by
   unfold After at *

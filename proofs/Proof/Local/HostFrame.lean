@@ -104,8 +104,14 @@ theorem waiting_front {s v : image.HostState} {i j : stage_index.HostStageSlot} 
 
 @[write] theorem Built.rows {p v w} (B : Built n A o g l p x y) : Built n A o g l p { x with mechanism_transitions := v } { y with mechanism_transitions := w } := ⟨B.due.rows, B.own, B.line, B.table, B.still⟩
 
-@[agree] theorem publish_rows_agree {p rows} (B : Built n A o g l p x y) :
+theorem publish_built_agree {p rows} (B : Built n A o g l p x y) :
     Agree (fun a b => Built n A o g l p a b) (scalar.host.pair.TransitionState.publish_rows x rows) (scalar.host.pair.TransitionState.publish_rows y rows) := by
+  unfold scalar.host.pair.TransitionState.publish_rows
+  walk
+
+/-- Both engines record the same rows. -/
+@[agree] theorem publish_rows_agree {rows} (T : Twin n A o g l) :
+    Agree (fun a b => Twin n A o a b) (scalar.host.pair.TransitionState.publish_rows g rows) (scalar.host.pair.TransitionState.publish_rows l rows) := by
   unfold scalar.host.pair.TransitionState.publish_rows
   walk
 
@@ -133,7 +139,7 @@ structure Entered (g l x y : State) (p : Packet) : Prop where
   still : (x.image = g.image ∧ x.spray = g.spray) ∧ y.image = l.image ∧ y.spray = l.spray
   put : ∃ e, e.descriptor = p ∧ packets y = (packets l).put p.id.val e
 
-@[agree] theorem insert_built {packet : Packet} {time} (B : Built n A o g l packet x y) (T : Twin n A o g l) (host : n.kind = .Host) (once : (waiting l).Nodup) :
+theorem insert_built {packet : Packet} {time} (B : Built n A o g l packet x y) (T : Twin n A o g l) (host : n.kind = .Host) (once : (waiting l).Nodup) :
     Agree (Step fun _ _ x y => Twin n A o x y ∧ New x.packets y.packets packet.id ∧ Fresh A o packet.id.val ∧ Entered g l x y packet)
       (scalar.TransitionState.insert_packet x packet time) (scalar.TransitionState.insert_packet y packet time) := by
   rintro ⟨_, x'⟩ ⟨_, y'⟩ one two _ _ rfl rfl
@@ -196,6 +202,8 @@ theorem Entered.ripens {S : Bool} {p : Packet} {s : State} (E : Entered g l x y 
       (scalar.host.pair.TransitionState.host_frame S l n parent place k children) := by
   unfold scalar.host.pair.TransitionState.host_frame
   have := fun (g l : State) packet now (T : Twin n A o g l) => inject_picks (packet := packet) (now := now) T
+  have := @publish_built_agree n A o
+  have := @insert_built n A o
   walk
   all_goals first | exact fun h => (Bool.false_ne_true h).elim | have E := ‹Entered _ _ _ _ _›
   all_goals first | exact E.line | exact E.ripens rfl rfl rfl (fun _ => ‹_›) fun _ => ‹_›

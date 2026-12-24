@@ -106,14 +106,14 @@ theorem Serves.same {h h' : scalar.HostStore} {r} (eq : h' = h) (S : Serves h r)
 
 /-- The telemetry record of a reply leaves the table of the host. -/
 @[agree] theorem take_host_int_agree {p : event.PayloadId} (T : Twin n A o g l) :
-    Agree (Step fun a b x y => a = b ∧ Twin n A o x y ∧ ∀ r, Serves l.hosts r → Serves y.hosts r) (scalar.host.TransitionState.take_host_int g n p) (scalar.host.TransitionState.take_host_int l n p) := by
+    Agree (Step fun a b x y => a = b ∧ Twin n A o x y ∧ y.packets = l.packets ∧ ∀ r, Serves l.hosts r → Serves y.hosts r) (scalar.host.TransitionState.take_host_int g n p) (scalar.host.TransitionState.take_host_int l n p) := by
   unfold scalar.host.TransitionState.take_host_int
   walk <;> first
     | exact .inl ((purse_queue ‹_› _).1 ▸ ‹_›)
     | exact (‹HostArm.Entered _ 0#usize _ _ _›).serves (purse_queue ‹_› _).2 ‹_›
 
 theorem send_host_int_agree {H : Bool} {s : core.result.Result event.NodeId scalar.ExecutionError} {a b : Packet} {out out'} (T : Twin n A o g l) (near : Near a b) (boxes : Boxes H out out') :
-    Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ Boxed H out out' x.2 y.2 ∧ ∀ r, Serves l.hosts r → Serves y.1.hosts r)
+    Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ Boxed H out out' x.2 y.2 ∧ y.1.packets = l.packets ∧ ∀ r, Serves l.hosts r → Serves y.1.hosts r)
       (scalar.host.TransitionState.send_host_int H g n s a out) (scalar.host.TransitionState.send_host_int H l n s b out') := by
   have near' := near
   obtain ⟨_, rfl, _⟩ := near
@@ -121,7 +121,9 @@ theorem send_host_int_agree {H : Bool} {s : core.result.Result event.NodeId scal
   cases H
   · walk
   · obtain ⟨_, _, rfl, rfl⟩ := boxes rfl
-    walk <;> exact Serves.same ‹_› (‹∀ r, Serves _ r → Serves _ r› _ ‹_›)
+    walk <;> first
+      | exact Serves.same ‹_› (‹∀ r, Serves _ r → Serves _ r› _ ‹_›)
+      | exact (‹(Prod.fst (_ : State × Option Outgoing)).packets = _›).trans ‹scalar.TransitionState.packets _ = scalar.TransitionState.packets _›
 
 
 /-! ## The transmission -/
@@ -141,7 +143,8 @@ theorem begins_held {S : Bool} {at' : event.NodeId} {ps ps' : Packets} (T : Twin
   · rw [id, its]; exact settled yes e (show specOf storeView l.packets p.val = _ from h'.symm ▸ here)
 
 /-- What a start leaves at the host: a packet is in service that waited in `l`, or that is new. Or the host sends nothing. -/
-def OnWay (g l y : State) : Prop := ∃ r, Serves y.hosts r ∧ ∀ p, r = some p → p.val ∈ waiting l ∨ packets g p.val = none ∧ packets l p.val = none
+def OnWay (g l y : State) : Prop :=
+  ∃ r, Serves y.hosts r ∧ ∀ p, r = some p → packets y p.val ≠ none ∧ (p.val ∈ waiting l ∨ packets g p.val = none ∧ packets l p.val = none)
 
 theorem Settled.same {p : Nat} (S : Settled l p) (table : packets y = packets l) (net : y.image = l.image) (spray : y.spray = l.spray) : Settled y p := by
   unfold Settled; rw [table, net, spray]; exact S
@@ -158,7 +161,9 @@ theorem host_serve_agree {H S : Bool} {out out'} {position} (T : Twin n A o x y)
   walk <;> first
     | (have kept := ‹∀ r, Serves _ r → Serves _ r›
        have F := ‹HostArm.Entered _ 0#usize _ _ _›
-       exact ⟨_, F.serves rfl (kept _ ‹_›), fun _ h => Option.some.inj h ▸ line.2 _ ‹_›⟩)
+       have there := ‹specOf storeView _ _ ≠ none›
+       exact ⟨_, F.serves rfl (kept _ ‹_›), fun _ h => by
+         cases h; exact ⟨there, line.2 _ ‹_›⟩⟩)
     | exact ‹S = true → sprays _ _ = true → _ = true → picked _ _ ≠ none› ‹_› ‹_› ‹_›
     | exact (ripe ‹_› _ ‹_›).same ‹_› ‹_› ‹_›
 

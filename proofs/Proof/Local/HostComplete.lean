@@ -129,6 +129,12 @@ theorem queued_named {r x} (run : scalar.card.queued r = ok x) {ps} (named : Nam
 
 end card
 
+/-- After an event that may let a sender go on, the host asks its card. -/
+@[agree] theorem ask_card_agree {parent children} (T : Twin n A o g l) :
+    Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2) (scalar.host.TransitionState.ask_card g n parent children) (scalar.host.TransitionState.ask_card l n parent children) := by
+  unfold scalar.host.TransitionState.ask_card
+  walk
+
 /-! ## The handler -/
 
 @[agree] theorem host_tx_complete_agree {S : Bool} {parent children} (T : Twin n A o g l) (over : A.ends parent.payload.val) (first : l.packets = o.2.packets) (on : S = o.1.spray.isSome) :
