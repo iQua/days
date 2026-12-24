@@ -28,15 +28,15 @@ case "$1" in
       'let advance = receiver.expected_psn - old_psn;' \
       'let advance = if ord == expected { mtu } else { 0 };' '' ;;
   targeted_nack)
-    mutate targeted_nack "$core" Sender.apply_selective_nack_refines \
+    mutate targeted_nack "$core" Repairs.apply_selective_nack_schedule \
       'let _ = ring_set(&mut selective.pending_repairs, target_ord);' \
       'let _ = ring_set(&mut selective.pending_repairs, selective.una_ord);' '' ;;
   stale_timer)
-    mutate stale_timer "$core" Sender.live_selective_timeout_refines \
+    mutate stale_timer "$core" Repairs.live_selective_timeout_refines \
       '&& selective.active_timer_generation == selective.timer_generation' \
       '&& selective.active_timer_generation <= selective.timer_generation' '' ;;
   retry_limit)
-    mutate retry_limit "$core" Sender.apply_selective_timeout_full \
+    mutate retry_limit "$core" Repairs.apply_selective_timeout_full \
       '    if selective.retry_count >= selective.retry_limit {' \
       '    if selective.retry_count > selective.retry_limit {' '' ;;
 esac
