@@ -1,3 +1,4 @@
+import Proof.Dispatch.OnSpec.SwitchStep
 import Proof.Dispatch.OnSpec.StageQueue
 import Proof.Dispatch.OnSpec.StageIndex
 import Proof.Dispatch.OnSpec.SourceSound
@@ -161,35 +162,15 @@ theorem switch_joins {h : model.TransitionHandler} {n : NodeDescriptor} (switch 
     {seq : U64} {rows : List Recorded} {req : Option scalar.SupersededTimer} {res : TransitionResult Rows n.kind}
     (call : bodies r h h n a mark input seq rows req res) : ∀ p ∈ res.nextState.serviceQueue,
       p ∈ input.serviceQueue ∨ a.kind = .RemoteArrival ∧ p = a.payload.val := by
-  have serve : Wakes r.image (fun _ d => d) (pathsOf r.values.chosen) r.port h n a mark input seq rows req res →
-      ∀ p ∈ res.nextState.serviceQueue, p ∈ input.serviceQueue := by
-    rintro (⟨_, _, _, _, _, _, _, _, _, _, _, _, call⟩ | ⟨_, p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩) u mem
-    · exact absurd (switch.symm.trans call.host) (by simp)
-    split at pick
-    · obtain ⟨_, rfl⟩ := pick; exact mem
-    · obtain ⟨s, d, arr, next, leaves, first, _, rfl⟩ := pick; exact List.mem_of_mem_eraseIdx mem
-  have complete : Completes r.image (ports finishing) h n a mark input seq rows req res → ∀ p ∈ res.nextState.serviceQueue, p ∈ input.serviceQueue := by
-    rintro ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩ u mem
-    exact mem
   intro u mem
-  have host : n.kind ≠ .host := by rw [switch]; simp
-  cases h with
-  | HostTxReady => exact .inl (serve call u mem)
-  | SwitchTxReady => exact .inl (serve call u mem)
-  | HostTxComplete => exact .inl (complete call u mem)
-  | SwitchTxComplete => exact .inl (complete call u mem)
-  | HostPacketArrival => obtain ⟨_, _, _, _, _, _, _, call⟩ := call; exact absurd call.host host
-  | HostPacingTimer =>
-    rcases call with ⟨_, _, _, _, _, k, _⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
-    · exact absurd k host
-    · exact absurd call.host host
-  | HostRemoteArrival => obtain ⟨⟨_, _, _, _, _, _, _, _, call⟩, _⟩ := call; exact absurd call.host host
-  | HostRetransmissionTimeout =>
-    rcases call with ⟨_, _, _, _, _, k, _⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
-    · exact absurd k host
-    · exact absurd call.host host
-  | SwitchRemoteArrival =>
-    obtain ⟨p, q, busy, marks, l, call⟩ := call
+  rcases at_switch switch call with call | call | call
+  · obtain ⟨p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩ := call
+    split at pick
+    · obtain ⟨_, rfl⟩ := pick; exact .inl mem
+    · obtain ⟨s, d, arr, next, leaves, first, _, rfl⟩ := pick; exact .inl (List.mem_of_mem_eraseIdx mem)
+  · obtain ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩ := call
+    exact .inl mem
+  · obtain ⟨p, q, busy, marks, l, call⟩ := call
     have read := call.read
     subst read
     rw [call.result] at mem
@@ -285,11 +266,8 @@ theorem owned {r : Setting HeapT M A Y} {n : NodeDescriptor} {h : model.Transiti
 theorem switch_away {r : Setting HeapT M A Y} {n : NodeDescriptor} {h : model.TransitionHandler} {a mark seq rows req} {input : RoleState Rows n.kind}
     {res : TransitionResult Rows n.kind} (switch : n.kind = .switch) (call : bodies r h h n a mark input seq rows req res) :
     ∀ c ∈ res.children, c.kind ≠ .packetArrival := by
-  have ready : Wakes r.image (fun _ d => d) (pathsOf r.values.chosen) r.port h n a mark input seq rows req res →
-      ∀ c ∈ res.children, c.kind ≠ .packetArrival := by
-    rintro (⟨_, call⟩ | ⟨_, call⟩)
-    · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, call⟩ := call; cases switch.symm.trans call.host
-    obtain ⟨p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩ := call
+  rcases at_switch switch call with call | call | call
+  · obtain ⟨p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩ := call
     intro c mem is
     split at pick
     · obtain ⟨_, rfl⟩ := pick; cases mem
@@ -299,17 +277,13 @@ theorem switch_away {r : Setting HeapT M A Y} {n : NodeDescriptor} {h : model.Tr
       · have := (first x (Option.mem_toList.mp ahead)).kind
         rw [is] at this; cases this
       · exact pair_away _ (List.mem_map_of_mem pair) is
-  have complete : Completes r.image (ports finishing) h n a mark input seq rows req res → ∀ c ∈ res.children, c.kind ≠ .packetArrival := by
-    rintro ⟨p, q, marks, next, reserve, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ c mem is
+  · obtain ⟨p, q, marks, next, reserve, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := call
+    intro c mem is
     change c ∈ (if reserve then _ else _) at mem
     split at mem
     · obtain rfl := List.mem_singleton.mp mem; cases is
     · cases mem
-  cases h with
-  | HostTxReady | SwitchTxReady => exact ready call
-  | HostTxComplete | SwitchTxComplete => exact complete call
-  | SwitchRemoteArrival =>
-    intro c mem is
+  · intro c mem is
     obtain ⟨p, q, busy, marks, l, call⟩ := call
     rw [call.result] at mem
     obtain ⟨x, inside, rfl⟩ := List.mem_map.mp mem
@@ -319,12 +293,6 @@ theorem switch_away {r : Setting HeapT M A Y} {n : NodeDescriptor} {h : model.Tr
       rw [this] at is; cases is
     · have := first.kind
       rw [is] at this; cases this
-  | HostPacketArrival => obtain ⟨_, _, _, _, _, _, _, call⟩ := call; cases switch.symm.trans call.host
-  | HostRemoteArrival => obtain ⟨⟨_, _, _, _, _, _, _, _, call⟩, _⟩ := call; cases switch.symm.trans call.host
-  | HostRetransmissionTimeout | HostPacingTimer =>
-    rcases call with ⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
-    · cases switch.symm.trans call.2.2.2.2.1
-    · cases switch.symm.trans call.host
 
 /-- **What a kind of run has to say of its calls** `B`, so that each step keeps `Resting`: which packets a step sends and queues, and that it
     keeps the state of a host. `walks` has it for the calls of a run without Swift. -/
