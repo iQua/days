@@ -855,9 +855,10 @@ pub fn compute_fabric_window(
 fn cut_for_loss(
     sender: &SwiftGenerator,
     window: SwiftFabricWindow,
+    rtt_ns: u64,
     now_ns: u64,
 ) -> SwiftFabricWindow {
-    if !has_rtt_elapsed(window.fabric_marker_ns, now_ns, sender.smoothed_rtt_ns) {
+    if !has_rtt_elapsed(window.fabric_marker_ns, now_ns, rtt_ns) {
         return window;
     }
     let factor = (SWIFT_Q16 as u128) - (sender.max_cut_q16 as u128);
@@ -1153,7 +1154,7 @@ fn apply_feedback_windows(
         num_acked,
     );
     if matches!(kind, SwiftFeedbackKind::Nack) {
-        fab = cut_for_loss(sender, fab, now_ns);
+        fab = cut_for_loss(sender, fab, sample.rtt_ns, now_ns);
     }
     let nic = compute_nic_for_feedback(sender, kind, sample.rx_level, sample.rtt_ns, now_ns);
     let eff = if fab.fcwnd_q16 <= nic.ncwnd_q16 {
@@ -1267,7 +1268,7 @@ pub fn on_timeout(
         fabric_marker_ns: sender.fabric_marker_ns,
     };
     if retx_count == 1 {
-        fab = cut_for_loss(sender, fab, now_ns);
+        fab = cut_for_loss(sender, fab, sender.smoothed_rtt_ns, now_ns);
     } else if retx_count >= SWIFT_RETRANSMIT_LIMIT {
         fab.fcwnd_q16 = sender.min_cwnd_q16;
         fab.fabric_marker_ns = now_ns;
