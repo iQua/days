@@ -759,6 +759,23 @@ theorem Stage.made (stage : Stage c d image clear reads course x₀ events log x
     stage.found reuse nodes stop ids call
   exact first_new (v := ⟨q, mid, y, a, out⟩) (fun z inside => by_contra fun used => new (past z inside p used)) held
 
+/-- **The path of a packet that this call makes** is the first that the run chooses for it. -/
+theorem Stage.drew (stage : Stage c d image clear reads course x₀ events log x s)
+    (reuse : Reuses d reads.timers clear) (nodes : d.nodes.val.map descriptor = image.nodes)
+    (stop : d.stop.val = image.stopTimeNs) (ids : UniqueNodeIds image)
+    (call : Call d image c.marks reads.timers x y s n h a old out) (still : reads.still y) {p : Nat} {t : T} {w : W}
+    (held : reads.identity y p = some t) (new : ¬Below image reads.counter s p) (fits : reads.fits t)
+    (chose : reads.chosen y p = some w) : first (fixedChoice reads x₀ log) x₀ log p = some w := by
+  have settles : fixedChoice reads x₀ log y p = some w := fixedChoice_iff.mpr
+    ⟨⟨still, held.trans (identified_iff.mpr ⟨stage.made reuse nodes stop ids call held new, .inr fits⟩).symm⟩, chose⟩
+  have read' : ∀ z u, fixedChoice reads x₀ log z p = some u → reads.chosen z p = some u := fun _ _ is => (fixedChoice_iff.mp is).2
+  generalize fixedChoice reads x₀ log = read at settles read' ⊢
+  obtain ⟨done, rest, q, popped, mid, after', y', last, final, rfl, _, _, _, _, _, _, _, _, past, _⟩ :=
+    stage.found reuse nodes stop ids call
+  refine first_new (v := ⟨q, mid, y, a, out⟩) (fun z inside => by_contra fun used => new (past z inside p (reads.stored ?_))) settles
+  obtain ⟨u, is⟩ := Option.ne_none_iff_exists'.mp used
+  rw [read' z u is]; simp
+
 /-- **The timer that this call releases is pending**, after the event of the call. The
     rest of the log removes it. -/
 theorem Stage.released (stage : Stage c d image clear reads course x₀ events log x s)
@@ -1279,6 +1296,10 @@ structure InRun (d : Driver A X Y) (image : SimulationImage S) (reads : Reads S 
   /-- So has a packet that this call makes, if it fits. -/
   made : ∀ {x y s n a old out}, reached x s → Call d image fix.marks reads.timers x y s n arm a old out →
     ∀ p t, reads.identity y p = some t → ¬Below image reads.counter s p → reads.fits t → fix.identity p = some t
+  /-- And it has the path that the run fixed. -/
+  drew : ∀ {x y s n a old out}, reached x s → Call d image fix.marks reads.timers x y s n arm a old out → reads.still y →
+    ∀ p t w, reads.identity y p = some t → ¬Below image reads.counter s p → reads.fits t → reads.chosen y p = some w →
+      fix.chosen p = some w
   /-- A timer that the call releases is pending. The arm says which one it is. -/
   released : ∀ {x y s n a old out req} {r : TransitionResult S (descriptor n).kind}, reached x s →
     Call d image fix.marks reads.timers x y s n arm a old out → reads.timers y = req.toList →
@@ -1391,6 +1412,7 @@ theorem Stage.inRun {body : Body S} (reuse : Reuses d reads.timers clear)
   known stage _ _ held := stage.identified held
   made stage call p t held new fits :=
     identified_iff.mpr ⟨stage.made reuse nodes stop protocol.laws.ids (marks ▸ call) held new, .inr fits⟩
+  drew stage call still _ _ _ held new fits chose := stage.drew reuse nodes stop protocol.laws.ids (marks ▸ call) still held new fits chose
   released stage call pushed request update := by
     rw [← marks] at call request update ⊢
     exact stage.released reuse nodes stop protocol.laws.ids call pushed request update
