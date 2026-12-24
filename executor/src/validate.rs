@@ -6334,15 +6334,11 @@ fn validate_events(
                     }
                 }
                 EventKind::PacingTimer => {
-                    let expected_owner = if packet.kind == PacketKind::SwiftDrainTimer {
-                        flow.target
-                    } else {
-                        flow.source
-                    };
-                    if origin.id != event.target || event.target != expected_owner {
+                    if origin.id != event.target || !senders::ticks_at(flow, packet, event.target) {
                         return Err(ValidationError::new(format!(
                             "PacingTimer event {index} for payload {:?} must be owned by host {:?}",
-                            event.payload, expected_owner
+                            event.payload,
+                            senders::tick_owner(flow, packet)
                         )));
                     }
                     if !senders::tick(packet) {
