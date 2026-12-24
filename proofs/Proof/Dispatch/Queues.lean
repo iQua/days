@@ -36,6 +36,10 @@ def emits (parent : Raw) (seq : Nat) (ops : List scalar.ChildEmission) : List Ev
   ops.mapIdx fun i op => ⟨⟨op.time_ns.val, eventPhase (kind op.kind), parent.target.val, seq + i⟩,
     op.target.val, kind op.kind, op.payload.val, false⟩
 
+theorem emits_append (a : Raw) (s : Nat) (xs ys : List scalar.ChildEmission) :
+    emits a s (xs ++ ys) = emits a s xs ++ emits a (s + xs.length) ys := by
+  simp only [emits, List.mapIdx_append, Nat.add_assoc, Nat.add_comm xs.length]
+
 /-- The result of the call. -/
 def queued (image : SimulationImage (family R)) {n : NodeDescriptor} (a : Raw) (mark : Bool) (seq : Nat)
     (p : Private (R n.kind)) (busy : Option Nat) (marks : List Nat) (plan : Plan (R n.kind)) :

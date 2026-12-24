@@ -209,10 +209,6 @@ theorem Injects.once {brings : Raw → Seen} {marks : Mark} {carried : Nat → N
 
 /-! ## The events -/
 
-theorem emits_append (a : Raw) (s : Nat) (xs ys : List scalar.ChildEmission) :
-    emits a s (xs ++ ys) = emits a s xs ++ emits a (s + xs.length) ys := by
-  simp only [emits, List.mapIdx_append, Nat.add_assoc, Nat.add_comm xs.length]
-
 /-- An optional event is a batch of at most one row. -/
 theorem offered {a : Raw} {op : Option scalar.ChildEmission} {seq last : U64} {before out : Children}
     (offers : SourceTick.Offers a op seq last before out) :

@@ -953,7 +953,7 @@ theorem Writes.trans {a : Raw} {seq next last : U64} {before mid out : Children}
     have len := congrArg List.length parts
     simp only [List.length_map] at len
     omega
-  rw [List.map_append, wires, wires', count, HostArm.emits_append]
+  rw [List.map_append, wires, wires', count, emits_append]
 
 /-- A trace changes no table of the host. -/
 theorem Traced.rewritten {x y : Rust} (T : Traced x y) {slot : Nat} {s i} (host : (states x.hosts)[slot]? = some s)

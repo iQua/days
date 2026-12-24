@@ -5,7 +5,7 @@ import Proof.Dispatch.TimerEffect
 An acknowledgment ends at the host of its sender, and the pair of its flow reacts: its sequence numbers, its window or its
 rate change. Then its place at the card is set again, its next timers go out, the timer that the feedback replaced is
 released, and the host asks its card. This is the same for Go-back-N, selective repeat, HPCC and Swift. `Hears` is the part
-of one protocol. `Reacted` says what the call did to the run before the question to the card, and `Reacted.asks` what the
+of one protocol. `Reacted` says what the call did to the run before the question to the card, and `Reacted.answers` what the
 question adds. The end of a pair, for the stages that wait for it, comes after that (`AfterPair`). -/
 
 namespace DispatchProof.HostArm
@@ -92,8 +92,8 @@ theorem superseded {x y : Rust} {node : event.NodeId} {token : event.PayloadId} 
     unfold alloc.vec.Vec.push at push
     dsimp only at push
     split at push
-    · cases same push; rfl
-    · cases push
+    · cases same push; simp
+    · simp at push
 
 /-! ## The reaction -/
 
@@ -203,7 +203,7 @@ structure Asked' (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (packet : 
   wrote : Completion.Wrote [.arrived packet a.key .Feedback] x y
 
 /-- **The host asks its card** after the pair reacted. `token` names the packet of `tokenOf`. -/
-theorem Reacted.asks (R : Reacted hears x y node a packet before after s i g position out link cursor)
+theorem Reacted.answers (R : Reacted hears x y node a packet before after s i g position out link cursor)
     (whole : x.local_node = none) (still : Still x.image x) (owner : node.id = a.target) (named : packet.id = a.payload)
     (flow : out.generator.flow = g.flow) (run : scalar.host.TransitionState.ask_card y node a after = ok (.Ok (), w, children)) :
     ∃ token last rows, let t := tokenedAt (reactedAt s position out link cursor) token last
@@ -271,8 +271,8 @@ theorem Reacted.asks (R : Reacted hears x y node a packet before after s i g pos
             busy := rfl
             departed := rfl
             cursor := by
-              simp only [reactionOps, List.length_append, List.length_map, ← Nat.add_assoc, ← length]
-              exact count }
+              simp only [reactionOps, List.length_append, List.length_map, ← Nat.add_assoc]
+              rw [← length]; exact count }
         batch := batch_append batch more
         wires := by
           rw [List.map_append, wires, ready, reactionOps, emits_append, ← length]
