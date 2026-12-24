@@ -33,7 +33,7 @@ case "$1" in
     mutate loss_cut "$swift" Sender.on_feedback_refines \
       'if matches!(kind, SwiftFeedbackKind::Nack) {' \
       'if matches!(kind, SwiftFeedbackKind::ResourceNack) {' \
-      '' ;;
+      'Type mismatch' ;;
   nic_guard)
     mutate nic_guard "$swift" Sender.compute_nic_resource_nack_refines \
       $'if sender.ncwnd_direction == SWIFT_NIC_INCREASE\n        || has_rtt_elapsed(sender.nic_marker_ns, now_ns, rtt_ns)' \
