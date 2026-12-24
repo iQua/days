@@ -120,6 +120,7 @@ theorem pair₀ : Part n₀ q q₀ where
   orders := nofun
   store := pair_store
   lstore := by stores [q₀, token', waits]
+  rests := nofun
   held := each' (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd w (by decide)) (gone (by decide)) (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun _ => ⟨rfl, rfl⟩) (gone (by decide)) fun p x y z w => by
     rw [show waiting q₀ = [9] from rfl]; simp only [q, q₀, pairs_entries]; simp [token', first, waits, comes, Ne.symm x, Ne.symm y, Ne.symm z, Ne.symm w]; exact gone (by simpa using z)
 
@@ -144,6 +145,7 @@ theorem pair₁ : Part n₁ q q₁ where
   orders := nofun
   store := pair_store
   lstore := by stores [q₁, first, comes]
+  rests := nofun
   held := each' (gone (by decide)) (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd w (by decide)) (gone (by decide)) (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd w (by decide)) fun p x y z w => by
     rw [show waiting q₁ = [] from rfl]; simp only [q, q₁, pairs_entries]; simp [token', first, waits, comes, Ne.symm x, Ne.symm y, Ne.symm z, Ne.symm w]; exact gone (by simp)
 
@@ -190,8 +192,8 @@ theorem service_case : ∃ g' l' c, service q n₀ serves (vec []) none = ok (.O
     Part n₀ g' l' ∧ Part n₁ g' q₁ := by
   obtain ⟨g', c, serial, told⟩ := service_serial
   obtain ⟨l', c', local', _⟩ := service_local
-  obtain ⟨rfl, T⟩ := host_tx_ready_same pair₀ (by decide) (needless rfl) serial local'
-  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, host_tx_ready_elsewhere pair₁ pair₀ apart₀ pair_share (by decide) (needless rfl) serial local'⟩
+  obtain ⟨rfl, T⟩ := host_tx_ready_same pair₀ rfl (by decide) (needless rfl) serial local'
+  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, host_tx_ready_elsewhere pair₁ pair₀ apart₀ rfl pair_share (by decide) (needless rfl) serial local'⟩
 
 /-- The constant source sends its first packet. The serial engine and host 0 use selective repeat, and host 1 does not. -/
 theorem source_case : ∃ g' l' c, source_start q n₁ starts (vec []) = ok (.Ok (), g', c) ∧ source_start q₁ n₁ starts (vec []) = ok (.Ok (), l', c) ∧ told c ≠ [] ∧

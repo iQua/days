@@ -127,19 +127,24 @@ def Calls (S F : Bool) (n : Node) (a : Raw) (l l' : State) (children : List Raw)
     (if F then scalar.TransitionState.dispatch_swift_selected l n h a (alloc.vec.Vec.new _) = ok (.Ok (), l', cs)
       else scalar.TransitionState.dispatch_selected false S l n h a (alloc.vec.Vec.new _) none = ok (.Ok (), l', cs, none)) ∧ children = cs.val
 
-/-- A worker takes the flag for Swift from the store of the LP. The serial engine has one flag for the run. -/
+/-- The LP has the store of a host with Swift flows. -/
 def swifted (l : State) : Bool := match l.hosts with
   | .LocalSwift _ | .TableSwift _ => true
   | _ => false
+
+/-- The flag for Swift of a worker: it looks at the store of the LP, once in a round, and only in a run without spraying. The serial engine has
+    one flag for the run. -/
+def flag (S : Bool) (l : State) : Bool := !S && swifted l
 
 variable (S F : Bool)
 
 /-- The engine takes the timers that the call replaced out of the state. -/
 def untimed (l : State) : State := { l with superseded_timers := alloc.vec.Vec.new _ }
 
-/-- The pending events without the first one that the timer `t` names. -/
+/-- The pending events without the first one that the timer `t` names. The engine searches the keys with this time, phase and origin. -/
 def withdraw (t : scalar.SupersededTimer) (es : List Event) : List Event := es.eraseP fun e =>
-  e.kind = .retransmissionTimeout ∧ e.target = t.target.val ∧ e.payload = t.payload.val ∧ e.key.timeNs = t.deadline_ns.val
+  e.kind = .retransmissionTimeout ∧ e.target = t.target.val ∧ e.payload = t.payload.val ∧ e.key.timeNs = t.deadline_ns.val ∧
+    e.key.phase = eventPhase .retransmissionTimeout ∧ e.key.originNode = t.target.val
 
 /-- The pending events after a call: without the replaced timers, and with the children. -/
 def settle (children : List Raw) (timers : List scalar.SupersededTimer) (es : List Event) : List Event :=
@@ -168,43 +173,45 @@ inductive Serial (horizon : Nat) : State → List Event → List Step → State 
       (early : s.parent.key.time_ns.val < horizon) (call : Calls S F n s.parent g s.called s.children)
       (rest : Serial horizon s.after (s.next m) log g' es') : Serial horizon g es (s :: log) g' es'
 
-/-- The packet `d` enters the table of a worker that does not have it. A worker that has it keeps its copy. -/
-def Puts (l l' : State) (d : Packet) : Prop := ∃ ps, l' = { l with packets := ps } ∧ StoreProof.StoreInv StoreProof.payloadOf ps ∧
-  ∀ q, specOf storeView ps q = if q = d.id.val ∧ packets l q = none then some ⟨d, none, ⟨0, false⟩⟩ else packets l q
+/-- The packet table and the table of path choices are in order. The code of the loop alone does not show this after the call of a handler, so
+    the definitions below say what the loop does if it holds. -/
+def Stored (l : State) : Prop := StoreProof.StoreInv StoreProof.payloadOf l.packets
+def Listed (l : State) : Prop := ∀ r, l.spray = some r → StoreProof.StoreInv choiceOf r.packets
 
-/-- The worker hands over the packets of the events for other LPs, one after the other. It keeps the packet `kept`. -/
+/-- The packet `d` enters the table of a worker that does not have it. A worker that has it keeps its copy. -/
+def Puts (l l' : State) (d : Packet) : Prop := ∃ ps, l' = { l with packets := ps } ∧ (Stored l → StoreProof.StoreInv StoreProof.payloadOf ps ∧
+  ∀ q, specOf storeView ps q = if q = d.id.val ∧ packets l q = none then some ⟨d, none, ⟨0, false⟩⟩ else packets l q)
+
+/-- The worker hands over the packets of the events for other LPs, one after the other. It keeps the packet `kept`. It reads the path choice of
+    each packet in a run with spraying only. -/
 inductive Hands (kept : Option event.PayloadId) : State → List Raw → List Mail → State → Prop
   | nil (l) : Hands kept l [] [] l
-  | cons {l b bs d ps fs l'} (run : scalar.residency.hand_over StoreProof.shippedStore l.packets b.payload (kept = some b.payload) = ok (.Ok d, ps))
-      (rest : Hands kept { l with packets := ps } bs fs l') : Hands kept l (b :: bs) (⟨b, d, picked l.spray b.payload.val⟩ :: fs) l'
+  | cons {l b bs d ps c fs l'} (run : scalar.residency.hand_over StoreProof.shippedStore l.packets b.payload (kept = some b.payload) = ok (.Ok d, ps))
+      (choice : if S then Listed l → c = picked l.spray b.payload.val else c = none)
+      (rest : Hands kept { l with packets := ps } bs fs l') : Hands kept l (b :: bs) (⟨b, d, c⟩ :: fs) l'
 
-/-- **A worker handles event `a` for LP `n`.** It calls the handler, puts the packet of the event back if it is pinned, removes the
-    replaced timers, and then the children: those for `n` go into its own list, the others into messages. -/
-def Turn (pin : Nat → Prop) (n : Node) (a : Raw) (x x' : Seat) (fs : List Mail) : Prop := ∃ l₁ l₂ kept cs,
-  x.events.head? = some (project m a) ∧ Calls S (swifted x.state) n a x.state l₁ cs ∧
-  (pin a.payload.val ∧ kept = some a.payload ∧ (∃ y, packets x.state a.payload.val = some y ∧ Puts l₁ l₂ y.descriptor) ∨
+/-- **A worker handles event `a` for LP `n`.** `W` is its flag for Swift. It calls the handler of the node `k` that it looks up in the image, puts
+    the packet of the event back if it is pinned, removes the replaced timers, and then the children: those for `n` go into its own list, the
+    others into messages. -/
+def Turn (W : Bool) (pin : Nat → Prop) (n : Node) (a : Raw) (x x' : Seat) (fs : List Mail) : Prop := ∃ l₁ l₂ kept k cs,
+  x.events.head? = some (project m a) ∧ Calls S W k a x.state l₁ cs ∧
+  (pin a.payload.val ∧ (∃ d, kept = some d.id ∧ (Stored x.state → ∃ y, packets x.state a.payload.val = some y ∧ y.descriptor = d) ∧ Puts l₁ l₂ d) ∨
     ¬pin a.payload.val ∧ kept = none ∧ l₂ = l₁) ∧
-  Hands kept (untimed l₂) (cs.filter fun b => b.target ≠ n.id) fs x'.state ∧
+  Hands S kept (untimed l₂) (cs.filter fun b => b.target ≠ n.id) fs x'.state ∧
   x'.events = settle m (cs.filter fun b => b.target = n.id) l₂.superseded_timers.val (x.events.erase (project m a))
 
 /-- **A worker handles the events of LP `n` before `horizon`** and sends the messages `fs`. -/
-inductive Turns (horizon : Nat) (pin : Nat → Prop) (n : Node) : Seat → List Mail → Seat → Prop
-  | over {x} (late : ∀ e ∈ x.events, horizon ≤ e.key.timeNs) : Turns horizon pin n x [] x
-  | turn {x a y fs hs z} (early : a.key.time_ns.val < horizon) (turn : Turn m S pin n a x y fs) (rest : Turns horizon pin n y hs z) :
-      Turns horizon pin n x (fs ++ hs) z
-
-/-- **Some of these events**: the worker is at the state `y` of this work, and has sent `fs`. -/
-inductive Reaches (horizon : Nat) (pin : Nat → Prop) (n : Node) : Seat → List Mail → Seat → Prop
-  | here (x) : Reaches horizon pin n x [] x
-  | turn {x a y fs hs z} (early : a.key.time_ns.val < horizon) (turn : Turn m S pin n a x y fs) (rest : Reaches horizon pin n y hs z) :
-      Reaches horizon pin n x (fs ++ hs) z
+inductive Turns (W : Bool) (horizon : Nat) (pin : Nat → Prop) (n : Node) : Seat → List Mail → Seat → Prop
+  | over {x} (late : ∀ e ∈ x.events, horizon ≤ e.key.timeNs) : Turns W horizon pin n x [] x
+  | turn {x a y fs hs z} (early : a.key.time_ns.val < horizon) (turn : Turn m S W pin n a x y fs) (rest : Turns W horizon pin n y hs z) :
+      Turns W horizon pin n x (fs ++ hs) z
 
 /-! ## The messages of a round -/
 
 /-- The path choice `c` enters the table of a worker. -/
 def Picks (l l' : State) (c : scalar.SprayPacketEntry) : Prop := ∃ sp, l' = { l with spray := sp } ∧ sp.isSome = l.spray.isSome ∧
-  (∀ r, sp = some r → StoreProof.StoreInv choiceOf r.packets) ∧ (∀ f, flowed sp f = flowed l.spray f) ∧
-  ∀ q, picked sp q = if q = c.payload.val ∧ l.spray.isSome then some c else picked l.spray q
+  (∀ f, flowed sp f = flowed l.spray f) ∧ (Listed l → (∀ r, sp = some r → StoreProof.StoreInv choiceOf r.packets) ∧
+    ∀ q, picked sp q = if q = c.payload.val ∧ l.spray.isSome then some c else picked l.spray q)
 
 /-- These path choices enter, one after the other. -/
 inductive Chosen : List scalar.SprayPacketEntry → State → State → Prop

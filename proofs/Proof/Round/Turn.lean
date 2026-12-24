@@ -121,7 +121,8 @@ theorem Part.named (P : Part n g l) {q : Nat} {y : Entry} (here : packets l q = 
     the worker has the choice already. -/
 theorem Part.puts {d : Packet} (P : Part n g l) (put : Puts l l' d) (there : ∃ x, packets g d.id.val = some x ∧ x.descriptor = d ∧ x.resident.terminal = false)
     (bare : packets l d.id.val = none → picked g.spray d.id.val = none) : Part n g l' := by
-  obtain ⟨ps, rfl, inv, now⟩ := put
+  obtain ⟨ps, rfl, does⟩ := put
+  obtain ⟨inv, now⟩ := does P.lstore
   have now : ∀ q, packets { l with packets := ps } q = _ := now
   have keeps : ∀ q y, packets l q = some y → packets { l with packets := ps } q = some y := fun q y h => by rw [now, ite_eq_right (by simp [h]), h]
   refine { P with
@@ -145,13 +146,13 @@ theorem Part.puts {d : Packet} (P : Part n g l) (put : Puts l l' d) (there : ∃
     exact ⟨x, y, one, keeps q y two, rest⟩
 
 /-- Each message has its event. -/
-theorem Hands.sends {kept : Option event.PayloadId} {bs : List Raw} {fs : List Mail} (H : Hands kept l bs fs l') : fs.map Mail.event = bs := by
+theorem Hands.sends {kept : Option event.PayloadId} {bs : List Raw} {fs : List Mail} (H : Hands S kept l bs fs l') : fs.map Mail.event = bs := by
   induction H with
   | nil => rfl
-  | cons _ _ ih => rw [List.map_cons, ih]
+  | cons _ _ _ ih => rw [List.map_cons, ih]
 
 /-- **A worker hands over the packets for other LPs.** None of them waits here, and one that goes without a transmission has no path choice. -/
-theorem Hands.gives {kept : Option event.PayloadId} {bs : List Raw} {fs : List Mail} (H : Hands kept l bs fs l') (P : Part n g l)
+theorem Hands.gives {kept : Option event.PayloadId} {bs : List Raw} {fs : List Mail} (H : Hands S kept l bs fs l') (P : Part n g l) (off : S = false → g.spray = none)
     (out : ∀ b ∈ bs, b.payload.val ∉ lines g n) (bare : ∀ b ∈ bs, Idle l b.payload.val → picked g.spray b.payload.val = none) :
     Part n g l' ∧ l' = { l with packets := l'.packets } ∧
       (∀ q, packets l' q = packets l q ∨ packets l' q = none ∧ Idle l q ∧ (∃ b ∈ bs, b.payload.val = q) ∧ kept.map (·.val) ≠ some q) ∧
@@ -159,7 +160,7 @@ theorem Hands.gives {kept : Option event.PayloadId} {bs : List Raw} {fs : List M
       ∀ f ∈ fs, f.choice = picked g.spray f.event.payload.val ∧ ∃ y, packets l f.event.payload.val = some y ∧ y.descriptor = f.packet := by
   induction H with
   | nil l => exact ⟨P, rfl, fun _ => .inl rfl, nofun, nofun⟩
-  | @cons l b bs d ps fs l' run rest ih =>
+  | @cons l b bs d ps c fs l' run choice rest ih =>
     obtain ⟨inv, d', rfl, step⟩ := stepped (StoreProof.shipped_hand_over _ P.lstore n.id b.payload _) run
     unfold StoreSpec.handOver at step
     cases here : specOf storeView l.packets b.payload.val with
@@ -214,8 +215,12 @@ theorem Hands.gives {kept : Option event.PayloadId} {bs : List Raw} {fs : List M
         · cases none'.symm.trans at'
       · exact gone c mem free
     · rcases List.mem_cons.mp mem with rfl | mem
-      · refine ⟨(P.sprays.same _).trans (ite_eq_right ?_), y, here, rfl⟩
-        rw [show packets l b.payload.val = _ from here]; exact nofun
+      · refine ⟨?_, y, here, rfl⟩
+        cases S with
+        | false => rw [show c = none from choice, off rfl]; rfl
+        | true =>
+          refine (choice P.sprays.lstore).trans ((P.sprays.same _).trans (ite_eq_right ?_))
+          rw [show packets l b.payload.val = _ from here]; exact nofun
       · obtain ⟨choice, z, at', eq⟩ := mails f mem
         rw [now] at at'; split at at'
         · cases at'
@@ -554,13 +559,18 @@ theorem records {y : Seat} (wrote : ∀ es, Completion.Wrote es (x n).state l₁
 open Classical in
 /-- **The step.** `l₁` is the state of the worker after the handler, and `l₂` the one after the pinned packet of the event is back. -/
 theorem turn {y : Seat} {l₂ : State} {kept : Option event.PayloadId} {fs : List Mail}
-    (back : pin n s.parent.payload.val ∧ kept = some s.parent.payload ∧ (∃ z, packets (x n).state s.parent.payload.val = some z ∧ Puts l₁ l₂ z.descriptor) ∨
-      ¬pin n s.parent.payload.val ∧ kept = none ∧ l₂ = l₁)
-    (hands : Hands kept (untimed l₂) s.sent fs y.state)
+    (back : pin n s.parent.payload.val ∧ (∃ d, kept = some d.id ∧ (Stored (x n).state → ∃ z, packets (x n).state s.parent.payload.val = some z ∧ z.descriptor = d) ∧
+        Puts l₁ l₂ d) ∨ ¬pin n s.parent.payload.val ∧ kept = none ∧ l₂ = l₁)
+    (hands : Hands S kept (untimed l₂) s.sent fs y.state) (off : S = false → s.called.spray = none)
     (events : y.events = settle m (s.children.filter fun b => b.target = n.id) l₂.superseded_timers.val ((x n).events.erase (project m s.parent))) :
     Whole m left pin o s.after (s.next m) (flight ++ fs) (Function.update x n y) := by
   obtain ⟨A, T, over, owns, first⟩ := id O.handled
   have P₁ : Part n s.called l₁ := T.part over
+  -- The pinned packet comes back under its own number.
+  replace back : pin n s.parent.payload.val ∧ kept = some s.parent.payload ∧ (∃ z, packets (x n).state s.parent.payload.val = some z ∧ Puts l₁ l₂ z.descriptor) ∨
+      ¬pin n s.parent.payload.val ∧ kept = none ∧ l₂ = l₁ := back.imp_left fun ⟨is, d, eq, look, put⟩ => by
+    obtain ⟨z, here, rfl⟩ := look (O.whole.part n O.member).lstore
+    exact ⟨is, eq.trans (congrArg some (UScalar.eq_of_val_eq (Part.named (O.whole.part n O.member) here))), z, here, put⟩
   have timers : l₁.superseded_timers.val = s.timers := by
     obtain ⟨rows, one, two⟩ := T.timers
     rw [O.settled.clean] at one; rw [O.whole.clean n O.member] at two
@@ -584,7 +594,8 @@ theorem turn {y : Seat} {l₂ : State} {kept : Option event.PayloadId} {fs : Lis
       obtain ⟨_, _, z', here', same⟩ := O.whole.pins n O.member _ is
       cases here.symm.trans here'
       have P₂ := Part.puts P₁ put ⟨z₁, key ▸ there, eq.trans (same _ was).symm, alive⟩ fun _ => key ▸ bare
-      obtain ⟨ps, rfl, _, now⟩ := put
+      obtain ⟨ps, rfl, does⟩ := put
+      obtain ⟨_, now⟩ := does P₁.lstore
       have now : ∀ q, packets { l₁ with packets := ps } q = _ := now
       refine ⟨fun q u at' => by rw [now, ite_eq_right (by simp [at']), at'], fun q u at' => ?_, fun _ => ?_, P₂, rfl⟩
       · rw [now] at at'; split at at'
@@ -610,7 +621,7 @@ theorem turn {y : Seat} {l₂ : State} {kept : Option event.PayloadId} {fs : Lis
     rw [← count₂, at'] at this
     exact this.symm.trans zero
   have P₃ : Part n s.after (untimed l₂) := { P₂ with }
-  obtain ⟨final, frame, keeps, gone, mails⟩ := hands.gives P₃ (fun b mem inside => by
+  obtain ⟨final, frame, keeps, gone, mails⟩ := hands.gives P₃ off (fun b mem inside => by
       cases O.after.one _ _ _ (way b mem) (show At left s.after (s.next m) b.payload.val (.line n.id.val) from ⟨n, O.nodes ▸ O.member, rfl, inside⟩))
     fun b mem idle => (O.passes.crosses b mem).2 (zero₂ idle)
   have sends := hands.sends

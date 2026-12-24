@@ -67,12 +67,13 @@ a switch where the choice decides the port, and an arrival at a host, where the 
   - A worker takes a received packet into its table with the count 0. If it has the packet already, it accepts it when the
     descriptor is the same, whatever the count is (`install_packet` in `scalar.rs`). So nothing at the receiver gives `fresh`. In
     a statement about a round it follows from the fact behind `away`, if that also says that the worker of `m` does not transmit the packet.
-- **`out`: a packet that arrives does not wait at the host.** The arrival takes the packet out of the worker's
+- **`out`: a packet that arrives does not wait at this LP.** A host, or a switch that drops the packet, takes it out of the worker's
   table, and `Part` says that each waiting packet is there. The two queues are equal, so this is a fact about the serial state alone, and
-  the serial proofs have it (`away` in [ArrivalArm.lean](../Dispatch/ArrivalArm.lean)).
-- **`once`: no packet waits twice at a host**, for a start. The start takes the first packet out of the queue, and the
+  the serial proofs have it (`away` in [ArrivalArm.lean](../Dispatch/ArrivalArm.lean) for a host, `absent` in
+  [SwitchLands.lean](../Dispatch/SwitchLands.lean) for a switch).
+- **`once`: no packet waits twice at a host or at a switch**, for a start. The start takes one packet out of the queue, and the
   worker's packet then no longer waits. The two queues are equal, so this is a fact about the serial state alone. The serial
-  proofs have it (`Nodup` in [Queues.lean](../Dispatch/Queues.lean)).
+  proofs have it (`once` in [Queues.lean](../Dispatch/Queues.lean)).
 - **The packet of an event that a host makes for itself.** The premises `fresh` and `away` also stand in the theorems about
   `host_packet_arrival` and the pacing timer (`absent` in the place of `away`), but no message brings this packet:
   - The first packet of a source and the packet of a stage timer were never started, so their count is 0, and only the
@@ -128,6 +129,23 @@ The image never changes, so these clauses hold from the start of a run if they h
 - `selective`: a worker has `has_selective_roce` exactly if its host has selective RoCE in the image.
 - The numbers of new packets need no clause. An engine refuses a number that its table has, and each worker's table
   is a part of the serial one.
+
+## What `Part` says about waiting packets
+
+A worker has each packet that waits at its host (`held`) or in a queue of its switch (`rests`), and does not transmit it. Its copy is then exactly
+the serial packet. This also holds for a queue with ECN: a switch sets the congestion bit in the entry when the packet comes into the queue, so both
+engines have it from then on. Every handler keeps this, so no later handler has it as a premise. But it must hold at the start of a run: an image may have
+packets in its queues, and a worker takes them into its table with the count 0. This is not proved yet.
+
+## What a call does to the packets of others
+
+`Moved` in [Part.lean](Part.lean) compares the tables of both engines before and after a call. A statement about a round uses these parts of it for a
+packet `p` that the call does not own, which means that it neither arrived with the event nor starts here:
+
+- `stays`: a copy that the worker had and did not transmit is still there, with the same descriptor.
+- `comes`: if `p` was new, then the worker has it as well, with the same descriptor as in the serial table.
+- `was`: if `p` was in the serial table before and had not ended, then the worker got no new copy of it, and its own copy has the same descriptor as before.
+  If the worker does not transmit its copy now, it did not transmit it before either: a sender removes its copy when it ends its last transmission.
 
 ## What `Part` leaves free
 
