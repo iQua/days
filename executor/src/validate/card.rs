@@ -102,8 +102,30 @@ fn need(
     }
 }
 
-/// The senders that wait for the card of a host, by class and place: they have started, could send,
-/// have no tick and are not stopped.
+/// The class in which the generator at `place` waits for the card, if it does: it has started,
+/// could send, has no tick and is not stopped.
+fn waits_in(
+    generator: &FlowGeneratorState,
+    stage: Option<&CollectiveStage>,
+    records: &Option<Box<HostSelectiveRoceState>>,
+    priority: &impl Fn(FlowId) -> Option<u8>,
+) -> Option<u8> {
+    // A stage that is not released has not started.
+    if let Some(stage) = stage {
+        if !stage.activated {
+            return None;
+        }
+    }
+    if generator.next_emission.status == GeneratorStatus::Stopped {
+        return None;
+    }
+    match need(generator, records) {
+        Some((Need::Send, false)) => priority(generator.flow),
+        _ => None,
+    }
+}
+
+/// The senders that wait for the card of a host, by class and place.
 pub(super) fn waiting(
     generators: &[FlowGeneratorState],
     stages: &[Option<CollectiveStage>],
@@ -122,17 +144,14 @@ pub(super) fn waiting(
     ];
     let mut place = 0;
     while place < generators.len() {
-        let generator = &generators[place];
-        // A host without stages has an empty table. A stage that is not released has not started.
-        let dormant = place < stages.len() && stages[place].is_some_and(|stage| !stage.activated);
-        if !dormant {
-            if let Some((Need::Send, false)) = need(generator, records) {
-                if generator.next_emission.status != GeneratorStatus::Stopped {
-                    if let Some(class) = priority(generator.flow) {
-                        sets[usize::from(class)].insert(place);
-                    }
-                }
-            }
+        // A host without stages has an empty table.
+        let stage = if place < stages.len() {
+            stages[place].as_ref()
+        } else {
+            None
+        };
+        if let Some(class) = waits_in(&generators[place], stage, records, &priority) {
+            sets[usize::from(class)].insert(place);
         }
         place += 1;
     }
