@@ -116,18 +116,16 @@ theorem roce_spares {net : image.SimulationImage} {flow : event.FlowId} {pfc : O
     exact congrArg _ fixed
   · rw [sent2, sent1, keeps.total]; exact tally.counts.within
 
-private theorem hpcc_open {q : hpcc.HpccGenerator} : Holds (scalar.hpcc.armed_status q) (· ≠ .Finished) := by
+private theorem hpcc_open {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} : Holds (scalar.hpcc.armed_status g q) (· ≠ .Finished) := by
   unfold scalar.hpcc.armed_status
   unwind
   all_goals simp
 
-private theorem hpcc_rewound {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now stop : U64} {back : Bool} :
-    Holds (scalar.hpcc.restart_pacer g q now stop back) fun res => Same g res.2.1 := by
-  unfold scalar.hpcc.restart_pacer
-  unwind
-  all_goals first
-    | exact ⟨rfl, rfl, id⟩
-    | exact ⟨rfl, rfl, fun idle => by cases idle⟩
+private theorem hpcc_rewound {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now stop : U64} :
+    Holds (scalar.hpcc.restart_pacer g q now stop) fun res => Same g res.2.1 := by
+  rintro ⟨_, _, _⟩ run
+  obtain ⟨_, _, _, _, rfl, rfl, live⟩ := HpccProof.restart_kept run
+  exact ⟨rfl, rfl, fun idle => (live idle).2⟩
 
 /-- **What a live HPCC timeout keeps.** -/
 theorem hpcc_spares {net : image.SimulationImage} {flow : event.FlowId} {pfc : Option image.HostPfcState}
@@ -158,22 +156,18 @@ theorem hpcc_spares {net : image.SimulationImage} {flow : event.FlowId} {pfc : O
       obtain ⟨_, rfl⟩ := Sizes.Holds.back' (P := fun v => ∃ e, v = .Err e) (fun e => ⟨e, rfl⟩) _ back
       cases same late
     obtain ⟨g2, settled, late⟩ := bound late
-    unfold scalar.hpcc.settle_sender at settled
-    obtain ⟨status, now, settled⟩ := bound settled
-    obtain ⟨_, _, settled⟩ := bound settled
-    obtain rfl := same settled
+    obtain ⟨st, _, now, _, rfl⟩ := HpccProof.settled settled
     have late := same late
     simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at late
     obtain ⟨_, eq, rfl⟩ := late
     rw [← eq]
     refine ⟨flow1, sent1, rfl, fun idle => ?_⟩
-    have idle : status = .Finished := idle
-    unfold scalar.hpcc.settled_status at now
+    have idle : st = .Finished := idle
     split at now
-    · rename_i all; scalar_tac
+    · assumption
     · split at now
       · exact absurd idle (hpcc_open _ now)
-      · exact absurd ((same now).trans idle) fun idle => busy (idle1 idle)
+      · exact absurd (now.symm.trans idle) fun idle => busy (idle1 idle)
   obtain ⟨flow1, sent1, kind1, done⟩ := kept
   rw [Spares, records]
   refine ⟨?_, rfl, fun _ => id, hpcc_counted (q := q1) (tally.keeps keeps ⟨?_, done⟩) kind1⟩

@@ -9,48 +9,47 @@ case "$suite" in
   *) echo "usage: $0 [all|endpoints|ecmp|collectives|seeded|trees]" >&2; exit 2 ;;
 esac
 
-# shellcheck source=snapshot.sh
-source "$(dirname "$0")/snapshot.sh"
-echo "snapshot base $(git -C "$root" rev-parse HEAD), suite $suite"
+if [[ -z ${LOOK:-} ]]; then
+  # shellcheck source=snapshot.sh
+  source "$(dirname "$0")/snapshot.sh"
+  # An error that cannot be planted does not stop the others, but the run fails at its end.
+  missing=
+  trap 'rm -rf "$work"; [[ -z $missing ]] || { echo "FAIL not planted:$missing" >&2; exit 1; }' EXIT
+  echo "snapshot base $(git -C "$root" rev-parse HEAD), suite $suite"
 
-# Bridge mutants edit LeanGuard (.lean) only. Reuse existing extracted Lean
-# sources from the caller checkout if present; otherwise extract once.
-(cd proofs && python3 -I groups.py generate)
-need_extract=0
-while read -r group _crate types; do
-  if [[ -f "$root/proofs/Proof/$group/Funs.lean" && -f "$root/proofs/Proof/$group/$types.lean" ]]; then
-    cp "$root/proofs/Proof/$group/Funs.lean" "proofs/Proof/$group/Funs.lean"
-    cp "$root/proofs/Proof/$group/$types.lean" "proofs/Proof/$group/$types.lean"
-  else
-    need_extract=1
+  # Bridge mutants edit LeanGuard (.lean) only. Reuse existing extracted Lean
+  # sources from the caller checkout if present; otherwise extract once.
+  (cd proofs && python3 -I groups.py generate)
+  need_extract=0
+  while read -r group _crate types; do
+    if [[ -f "$root/proofs/Proof/$group/Funs.lean" && -f "$root/proofs/Proof/$group/$types.lean" ]]; then
+      cp "$root/proofs/Proof/$group/Funs.lean" "proofs/Proof/$group/Funs.lean"
+      cp "$root/proofs/Proof/$group/$types.lean" "proofs/Proof/$group/$types.lean"
+    else
+      need_extract=1
+    fi
+  done < <(cd proofs && python3 -I groups.py extract)
+  if [[ $need_extract == 1 ]]; then
+    ./proofs/extract.sh > "$work/extract.log" 2>&1 || { tail -60 "$work/extract.log" >&2; exit 1; }
   fi
-done < <(cd proofs && python3 -I groups.py extract)
-if [[ $need_extract == 1 ]]; then
-  ./proofs/extract.sh > "$work/extract.log" 2>&1 || { tail -60 "$work/extract.log" >&2; exit 1; }
 fi
 
 mutate_guard() {
+  if [[ -n ${LOOK:-} ]]; then
+    printf '%s\0' "$1" "$2" "$5" "$6"
+    return
+  fi
   local label=$1 file=$2 module=$3 lemma=$4 old=$5 new=$6 reason=$7 log="$work/check.log"
   local rel="${module//.//}"
   echo "MUTATE $label in $file: $old -> $new"
-  test -f "$file" && test ! -L "$file" || exit 1
-  cp "$file" "$work/original.lean"
   echo "proof    $(git hash-object "proofs/$rel.lean") $module.$lemma"
   echo "original $(git hash-object "$file")"
-  python3 - "$file" "$old" "$new" <<'PY'
-from pathlib import Path
-import sys
-path, old, new = sys.argv[1:]
-p = Path(path)
-text = p.read_text()
-if text.count(old) != 1 or old == new:
-    raise SystemExit(f"Expected exactly one mutation site in {p}: {old}")
-p.write_text(text.replace(old, new))
-PY
+  cp "$file" "$work/original.lean" && python3 -I proofs/plant.py "$label" "$file" "$old" "$new" ||
+    { missing+=" $label"; return 0; }
   echo "mutated  $(git hash-object "$file")"
   rm -rf "$work/tree/lean/.lake/build" "$work/tree/proofs/.lake/build/lib/lean/$rel"* \
     "$work/tree/proofs/.lake/build/ir/$rel"*
-  if (cd proofs && LEAN_NUM_THREADS=4 lake --no-cache build "+$module") > "$log" 2>&1; then
+  if (cd proofs && CI=true LEAN_NUM_THREADS=4 lake --no-cache build "+$module") > "$log" 2>&1; then
     echo "Mutation survived: $label" >&2
     exit 1
   fi

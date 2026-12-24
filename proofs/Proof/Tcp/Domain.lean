@@ -172,44 +172,47 @@ def Control.recover : Control → ℕ
   | .cubic s => s.recover
   | .dctcp s => s.reno.recover
 
+/-- **A new ACK clears the recovery point if it is beyond it, and leaves it otherwise.** The rule for sending again
+(`TcpHost.again`) reads the point after the controller took the ACK. -/
+theorem Control.newAck_recover (c : Control) (a n r f k : ℕ) (ece : Bool) :
+    (c.newAck a n r f k ece).recover = passed c.recover k := by
+  cases c with
+  | reno s => exact reno_ack_recover ..
+  | cubic s => exact cubic_ack_recover ..
+  | dctcp s => exact dctcp_progress_recover ..
+
 /-- Validation's whole controller domain for a sender with MSS `mss` whose next sequence to
 send is `nxt` (`validate.rs`, the TCP generator checks): the admitted windows, the sender's
-MSS, and in fast recovery a recovery point within the sent bytes. -/
+MSS, and a recovery point within the sent bytes, in every phase. -/
 def Control.Valid (c : Control) (mss nxt : ℕ) : Prop :=
-  c.Admitted ∧ c.smss = mss ∧ (c.phase = .recovery → c.recover ≤ nxt)
+  c.Admitted ∧ c.smss = mss ∧ c.recover ≤ nxt
 
 theorem Control.valid_mono {c : Control} {mss n n' : ℕ} (h : c.Valid mss n) (le : n ≤ n') :
     c.Valid mss n' :=
-  ⟨h.1, h.2.1, fun p => le_trans (h.2.2 p) le⟩
+  ⟨h.1, h.2.1, le_trans h.2.2 le⟩
 
 /-- A new cumulative ACK keeps the controller valid. -/
 theorem Control.newAck_valid {c : Control} {mss nxt : ℕ} (h : c.Valid mss nxt)
     (a n r f k : ℕ) (ece : Bool) : (c.newAck a n r f k ece).Valid mss nxt := by
   obtain ⟨adm, hm, hr⟩ := h
+  suffices part : (c.newAck a n r f k ece).Admitted ∧ (c.newAck a n r f k ece).smss = c.smss from
+    ⟨part.1, part.2.trans hm, by rw [Control.newAck_recover]; exact (passed_le _ _).trans hr⟩
   cases c with
   | reno s =>
-    obtain ⟨sm, rc, ph⟩ := renoCore_fields s a k
-    simp only [Control.newAck, Control.Valid, Control.Admitted, Control.smss, Control.phase,
-      Control.recover, reno_newAck_core] at *
-    refine ⟨by rw [sm]; exact adm, by rw [sm]; exact hm, fun p => ?_⟩
-    rw [rc]; exact le_trans (passed_le _ _) (hr (ph p))
+    have sm := (renoCore_fields s a k).1
+    simp only [Control.newAck, Control.Admitted, Control.smss, reno_newAck_core] at *
+    exact ⟨by rw [sm]; exact adm, sm⟩
   | cubic s =>
-    obtain ⟨sm, rc, ph⟩ := ackCore_fields s a n r k
-    refine ⟨cubic_newAck_admitted adm a n r k, ?_, fun p => ?_⟩
-    · simp only [Control.newAck, Control.smss, newAck_core] at *; rw [sm]; exact hm
-    · simp only [Control.newAck, Control.phase, Control.recover, newAck_core] at *
-      rw [rc]; exact le_trans (passed_le _ _) (hr (ph p))
-
+    refine ⟨cubic_newAck_admitted adm a n r k, ?_⟩
+    simp only [Control.newAck, Control.smss, newAck_core]
+    exact (ackCore_fields s a n r k).1
   | dctcp s =>
-    obtain ⟨sm, rc, ph⟩ := renoCore_fields s.reno a k
+    have sm := (renoCore_fields s.reno a k).1
     have alpha := dctcp_alpha (w := s.window) adm.2 a k (sat (k + (f - a))) ece
-    simp only [Control.newAck, Control.Valid, Control.Admitted, Control.smss, Control.phase,
-      Control.recover, Dctcp.progress, reno_newAck_core] at *
+    simp only [Control.newAck, Control.Admitted, Control.smss, Dctcp.progress, reno_newAck_core] at *
     split_ifs
-    · exact ⟨⟨adm.1, alpha⟩, hm, fun p => by cases p⟩
-    · refine ⟨⟨by rw [sm]; exact adm.1, alpha⟩, sm.trans hm, fun p => ?_⟩
-      rw [rc]
-      exact (passed_le _ _).trans (hr (ph p))
+    iterate 2 exact ⟨⟨adm.1, alpha⟩, rfl⟩
+    exact ⟨⟨by rw [sm]; exact adm.1, alpha⟩, sm⟩
 
 /-- A duplicate ACK, with the sender's next sequence as the recovery point, keeps it valid. -/
 theorem Control.dupAck_valid {c : Control} {mss nxt : ℕ} (h : c.Valid mss nxt)
@@ -217,70 +220,46 @@ theorem Control.dupAck_valid {c : Control} {mss nxt : ℕ} (h : c.Valid mss nxt)
   obtain ⟨adm, hm, hr⟩ := h
   cases c with
   | reno s =>
-    simp only [Control.dupAck, Control.Valid, Control.Admitted, Control.smss, Control.phase,
-      Control.recover] at *
-    by_cases a : s.phase = .recovery
-    · simp only [Reno.dupAck, a, ↓reduceIte]; exact ⟨adm, hm, fun _ => hr a⟩
-    · by_cases b : sat (s.dupacks + 1) = 3 ∧ s.recover = 0
-      · simp only [Reno.dupAck, a, b, ↓reduceIte, and_self]; exact ⟨adm, hm, fun _ => hh⟩
-      · simp only [Reno.dupAck, a, b, ↓reduceIte]; exact ⟨adm, hm, False.elim⟩
+    simp only [Control.dupAck, Control.Valid, Control.Admitted, Control.smss, Control.recover,
+      Reno.dupAck] at *
+    split_ifs
+    exacts [⟨adm, hm, hr⟩, ⟨adm, hm, hh⟩, ⟨adm, hm, hr⟩]
   | cubic s =>
     refine ⟨cubic_dupAck_admitted adm f hi, ?_⟩
-    simp only [Control.dupAck, Control.smss, Control.phase, Control.recover] at *
-    by_cases a : s.phase = .recovery
-    · simp only [Cubic.dupAck, a, ↓reduceIte]; exact ⟨hm, fun _ => hr a⟩
-    · by_cases b : sat (s.dupacks + 1) = 3 ∧ s.recover = 0
-      · simp only [Cubic.dupAck, a, b, ↓reduceIte, Cubic.reduce, and_self, word_lit]
-        exact ⟨hm, fun _ => hh⟩
-      · simp only [Cubic.dupAck, a, b, ↓reduceIte]; exact ⟨hm, False.elim⟩
-
+    simp only [Control.dupAck, Control.smss, Control.recover, Cubic.dupAck, Cubic.reduce, word_lit] at *
+    split_ifs <;> first | exact ⟨hm, hr⟩ | exact ⟨hm, hh⟩
   | dctcp s =>
-    simp only [Control.dupAck, Control.Valid, Control.Admitted, Control.smss, Control.phase,
-      Control.recover, Dctcp.duplicate, Reno.dupAck] at *
-    split_ifs with recov enter
-    · exact ⟨adm, hm, fun _ => hr recov⟩
-    · exact ⟨adm, hm, fun _ => hh⟩
-    · exact ⟨adm, hm, fun p => (recov p).elim⟩
+    simp only [Control.dupAck, Control.Valid, Control.Admitted, Control.smss, Control.recover,
+      Dctcp.duplicate, Reno.dupAck] at *
+    split_ifs
+    exacts [⟨adm, hm, hr⟩, ⟨adm, hm, hh⟩, ⟨adm, hm, hr⟩]
 
-/-- A timeout keeps the controller valid; it leaves fast recovery. -/
+/-- A timeout, with the sender's next sequence as the recovery point, keeps it valid. -/
 theorem Control.timeout_valid {c : Control} {mss nxt : ℕ} (h : c.Valid mss nxt)
-    (f hi : ℕ) : (c.timeout f hi).Valid mss nxt := by
+    (f hi : ℕ) (hh : hi ≤ nxt) : (c.timeout f hi).Valid mss nxt := by
   obtain ⟨adm, hm, -⟩ := h
   cases c with
-  | reno s =>
-    simp only [Control.timeout, Control.Valid, Control.Admitted, Control.smss, Control.phase,
-      Control.recover, Reno.timeout] at *
-    exact ⟨adm, hm, fun p => by cases p⟩
+  | reno s => exact ⟨adm, hm, hh⟩
   | cubic s =>
-    refine ⟨cubic_timeout_admitted adm f hi, ?_, ?_⟩ <;>
-      simp only [Control.timeout, Control.smss, Control.phase, Cubic.timeout, Cubic.reduce,
-        word_lit] at *
-    · exact hm
-    · intro p; cases p
-
-  | dctcp s =>
-    simp only [Control.timeout, Control.Valid, Control.Admitted, Control.smss, Control.phase,
-      Control.recover, Dctcp.expiry, Reno.timeout] at *
-    exact ⟨adm, hm, fun p => by cases p⟩
+    refine ⟨cubic_timeout_admitted adm f hi, ?_⟩
+    simp only [Control.timeout, Control.smss, Control.recover, Cubic.timeout, Cubic.reduce, word_lit] at *
+    exact ⟨hm, hh⟩
+  | dctcp s => exact ⟨adm, hm, hh⟩
 
 theorem dctcp_initial_valid (m nxt : ℕ) (hm : 0 < m) :
-    (Control.dctcp (Dctcp.initial m)).Valid m nxt := by
-  refine ⟨⟨hm, le_rfl⟩, rfl, fun p => ?_⟩
-  simp only [Control.phase, Dctcp.initial, Reno.initial, entry] at p
-  split_ifs at p
+    (Control.dctcp (Dctcp.initial m)).Valid m nxt :=
+  ⟨⟨hm, le_rfl⟩, rfl, Nat.zero_le _⟩
 
 /-- Both loss-based constructors are valid for every positive MSS. -/
 theorem initial_valid (m nxt : ℕ) (hm : 0 < m) :
     (Control.reno (Reno.initial m)).Valid m nxt ∧ (Control.cubic (Cubic.initial m)).Valid m nxt := by
-  refine ⟨⟨hm, rfl, fun p => ?_⟩, ⟨⟨hm, le_refl _, seg_le_max, ?_, Nat.zero_le _, Nat.zero_le _,
-    Nat.zero_le _⟩, rfl, fun p => ?_⟩⟩
-  · simp only [Control.phase, Reno.initial, entry] at p; split_ifs at p
-  · show toSeg initialSsthresh m ≤ maxWindow
-    unfold toSeg sat
-    calc min (initialSsthresh * seg / m) word ≤ initialSsthresh * seg / m := min_le_left _ _
-      _ ≤ initialSsthresh * seg := Nat.div_le_self _ _
-      _ ≤ maxWindow := by simp [initialSsthresh, seg, maxWindow]
-  · simp only [Control.phase, Cubic.initial, entry] at p; split_ifs at p
+  refine ⟨⟨hm, rfl, Nat.zero_le _⟩, ⟨⟨hm, le_refl _, seg_le_max, ?_, Nat.zero_le _, Nat.zero_le _,
+    Nat.zero_le _⟩, rfl, Nat.zero_le _⟩⟩
+  show toSeg initialSsthresh m ≤ maxWindow
+  unfold toSeg sat
+  calc min (initialSsthresh * seg / m) word ≤ initialSsthresh * seg / m := min_le_left _ _
+    _ ≤ initialSsthresh * seg := Nat.div_le_self _ _
+    _ ≤ maxWindow := by simp [initialSsthresh, seg, maxWindow]
 
 /-! ### The shipped controller stays valid -/
 
@@ -307,10 +286,10 @@ theorem dup_ack_valid {mss nxt : ℕ} (c : tcp.TcpCongestionControl) (flight now
 open Aeneas Aeneas.Std Result RustTime in
 /-- A timeout followed by the recovery-point write. -/
 theorem timeout_valid {mss nxt : ℕ} (c : tcp.TcpCongestionControl) (flight now high : U64)
-    (h : (controlOf c).Valid mss nxt) :
+    (h : (controlOf c).Valid mss nxt) (hh : high.val ≤ nxt) :
     ∃ r r', c.on_timeout flight now = ok r ∧ r.set_recovery_high_sequence high = ok r' ∧
       (controlOf r').Valid mss nxt := by
   obtain ⟨r, r', hr, hr', rv⟩ := timeout_refines c flight now high h.1
-  exact ⟨r, r', hr, hr', rv ▸ Control.timeout_valid h _ _⟩
+  exact ⟨r, r', hr, hr', rv ▸ Control.timeout_valid h _ _ hh⟩
 
 end TcpProof

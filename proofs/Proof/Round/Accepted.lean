@@ -78,7 +78,7 @@ theorem evaluated (k : Checks im last) (a : Accepted HPCC false SWIFT im last) {
     obtain ⟨r, new, same⟩ := success_bind new
     cases r with
     | Err => simp at same
-    | Ok => cases ok_injective same; exact new_starts k.packets k.placed new
+    | Ok => cases ok_injective same; exact new_starts new
   have startup := started_up (HPCC := HPCC) (SPRAY := false) (SWIFT := SWIFT) (horizon := horizon) (log := log) start load
   obtain ⟨calls, memory⟩ := run (marking (HPCC := HPCC) im x log)
   let _ : Ord L := ⟨fun _ _ => .eq⟩

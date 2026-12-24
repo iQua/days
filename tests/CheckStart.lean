@@ -89,23 +89,19 @@ def checkOwners (c : Checkpoint) (im : Image) : Except String Unit := do
 def check (c : Checkpoint) : Except String String := do
   let im ← project c
   checkOwners c im
-  if small : im.initial_packets.val.length ≤ 2 ^ 30 then
-    if wire : (placed im).length ≤ 2 ^ 30 then
-      match h : (scalar.TransitionState.new im .Full).match with
-      | .ok (.Ok x) =>
-        have starts : Starts im .Full x := new_starts small wire (Result.match.isOk.mp h)
-        let table := (c.packets.map (·[0]!)).filterMap fun p =>
-          (DispatchProof.Start.packets x p).map fun e => (p, e.resident.transmitters)
-        unless table == c.resident do throw s!"packet table {table}, expected {c.resident}"
-        unless (imported im).map (·.id.val) == c.resident.map (·.1) do throw "imported packets differ"
-        unless x.switch_states.val.map (·.next_origin_seq.val) == c.switches.map (·.cursor) do
-          throw "switch cursors differ"
-        let busy := (hostSends im.host_states.val ++ switchSends im.switch_states.val).length
-        have _table := starts.table
-        return s!"PASS start witness: {table.length} of {c.packets.length} packets, {busy} in transmission, {im.switch_states.val.length} switch and {im.host_states.val.length} host states"
-      | _ => throw "the extracted constructor refused the checkpoint"
-    else throw "too many placements"
-  else throw "too many packets"
+  match h : (scalar.TransitionState.new im .Full).match with
+  | .ok (.Ok x) =>
+    have starts : Starts im .Full x := new_starts (Result.match.isOk.mp h)
+    let table := (c.packets.map (·[0]!)).filterMap fun p =>
+      (DispatchProof.Start.packets x p).map fun e => (p, e.resident.transmitters)
+    unless table == c.resident do throw s!"packet table {table}, expected {c.resident}"
+    unless (imported im).map (·.id.val) == c.resident.map (·.1) do throw "imported packets differ"
+    unless x.switch_states.val.map (·.next_origin_seq.val) == c.switches.map (·.cursor) do
+      throw "switch cursors differ"
+    let busy := (hostSends im.host_states.val ++ switchSends im.switch_states.val).length
+    have _table := starts.table
+    return s!"PASS start witness: {table.length} of {c.packets.length} packets, {busy} in transmission, {im.switch_states.val.length} switch and {im.host_states.val.length} host states"
+  | _ => throw "the extracted constructor refused the checkpoint"
 
 def main (args : List String) : IO Unit := do
   let [path] := args | throw (IO.userError "expected a Scalar checkpoint")

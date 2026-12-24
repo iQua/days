@@ -139,12 +139,12 @@ private theorem advance_controls {sent ack now : U64} {q : hpcc.HpccGenerator} {
   unwind
   all_goals exact ⟨rfl, rfl, rfl⟩
 
-private theorem repace_controls {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now stop : U64} {fed : Bool} :
-    Holds (scalar.hpcc.restart_pacer g q now stop fed) fun v =>
+private theorem repace_controls {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now stop : U64} :
+    Holds (scalar.hpcc.restart_pacer g q now stop) fun v =>
       controls v.2.2 = controls q ∧ v.2.2.next_psn = q.next_psn ∧ v.2.2.snd_una = q.snd_una := by
-  unfold scalar.hpcc.restart_pacer
-  unwind
-  all_goals exact ⟨rfl, rfl, rfl⟩
+  rintro ⟨_, _, _⟩ run
+  obtain ⟨_, _, _, _, rfl, rfl, _⟩ := HpccProof.restart_kept run
+  exact ⟨rfl, rfl, rfl⟩
 
 private theorem resume_controls {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now stop : U64} {moved : Bool} :
     Holds (scalar.hpcc.feedback_resume g q moved now stop) fun v =>

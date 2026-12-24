@@ -147,8 +147,6 @@ structure Checks (im : Image) (last : Notes) : Prop where
   creditless : Creditless im
   pauses : pauseClaims im = []
   silent : ∀ f ∈ im.flows.val, marked im f = false
-  packets : im.initial_packets.val.length ≤ 2 ^ 30
-  placed : (Start.placed im).length ≤ 2 ^ 30
   hosts : im.host_states.val ≠ []
   switches : im.switch_states.val ≠ []
 
@@ -295,7 +293,7 @@ theorem launched (a : Accepted HPCC SPRAY SWIFT im last) {q q' : Pending} {x' : 
     obtain ⟨r, new, same⟩ := success_bind new
     cases r with
     | Err => simp at same
-    | Ok => cases ok_injective same; exact new_starts k.packets k.placed new
+    | Ok => cases ok_injective same; exact new_starts new
   have startup : Startup (containers (marking (HPCC := HPCC) im x log)) (launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting.image q := {
     events := im.initial_events.deref
     same := by
@@ -436,8 +434,6 @@ theorem checks : Checks compiled written where
   creditless := by unfold Creditless; look [Completion.creditOf]
   pauses := by look [pauseClaims, pauses]
   silent := by look [marked, senderOf, staged, notifies]
-  packets := by look []
-  placed := by look [Start.placed, arriving, hostWire, switchWire]
   hosts := by look []
   switches := by look [])
 

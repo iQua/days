@@ -569,23 +569,22 @@ theorem hpcc_payload {mtu total psn n : U64} (run : hpcc.packet_payload_bytes mt
     cases Completion.same sub; exact HpccProof.u64_saturating_sub_val _ _
   exact (lesser rfl run).trans (by rw [value, Nat.min_comm])
 
+/-- A tick sends a packet only if there is data left. -/
+theorem hpcc_ready {g : image.FlowGeneratorState} {r : hpcc.HpccGenerator} {now : U64} :
+    Holds (scalar.hpcc.ready g r now) fun b => b = true → r.next_psn.val < r.pacer.total_bytes.val := by
+  intro b run yes
+  unfold scalar.hpcc.ready at run
+  split at run
+  · rename_i more; exact (UScalar.lt_equiv _ _).mp more
+  · cases Completion.same run; cases yes
+
 theorem hpcc_emit {g : image.FlowGeneratorState} {r : hpcc.HpccGenerator}
     {next sourced count now : U64} {node : event.NodeId} {flow : event.FlowId} :
     Holds (scalar.hpcc.pace_emit g r next sourced node count now flow) fun res =>
-      ∀ sent timer, res.1 = .Ok (some sent, timer) → sent.1.psn = r.next_psn ∧
-        r.next_psn.val < r.pacer.total_bytes.val ∧ sent.2.val = sent.1.bytes.val + r.int_wire_bytes.val ∧
+      ∀ sent timer, res.1 = .Ok (sent, timer) → sent.1.psn = r.next_psn ∧
+        sent.2.val = sent.1.bytes.val + r.int_wire_bytes.val ∧
         sent.1.bytes.val = min r.pacer.mtu_bytes.val (r.pacer.total_bytes.val - r.next_psn.val) := by
   unfold scalar.hpcc.pace_emit
-  split
-  · exact Holds.pure fun _ _ eq => by simp at eq
-  rename_i more
-  rw [ge_iff_le, UScalar.le_equiv] at more
-  refine Holds.bind fun _ _ => Holds.bind fun _ _ => Holds.bind fun _ _ => ?_
-  split; swap
-  · exact Holds.back fun _ => Holds.pure fun _ _ eq => by simp at eq
-  refine Holds.bind fun _ _ => Holds.bind fun _ _ => Holds.bind fun _ _ => ?_
-  split; swap
-  · exact Holds.back fun _ => Holds.pure fun _ _ eq => by simp at eq
   refine Holds.bind fun body size => Holds.bind fun _ add => Holds.bind fun _ some' =>
     Holds.bind fun _ run => ?_
   split; swap
@@ -596,7 +595,7 @@ theorem hpcc_emit {g : image.FlowGeneratorState} {r : hpcc.HpccGenerator}
   all_goals intro sent timer eq
   all_goals first
     | (simp at eq; done)
-    | (cases eq; exact ⟨rfl, by omega, wire, hpcc_payload size⟩)
+    | (cases eq; exact ⟨rfl, wire, hpcc_payload size⟩)
 
 /-- **A paced HPCC packet** starts below the end of the transfer. -/
 theorem hpcc_pace {g g' : image.FlowGeneratorState} {r r' : hpcc.HpccGenerator}
@@ -617,7 +616,9 @@ theorem hpcc_pace {g g' : image.FlowGeneratorState} {r r' : hpcc.HpccGenerator}
       | (simp at eq; done)
       | (cases eq; simp at has; done)
       | (cases eq
-         exact hpcc_emit _ ‹scalar.hpcc.pace_emit _ _ _ _ _ _ _ _ = ok _› _ _ (carried ‹_› has))
+         cases has
+         obtain ⟨psn, wire, size⟩ := hpcc_emit _ ‹scalar.hpcc.pace_emit _ _ _ _ _ _ _ _ = ok _› _ _ (went ‹_›)
+         exact ⟨psn, hpcc_ready _ ‹scalar.hpcc.ready _ _ _ = ok _› ‹_ = true›, wire, size⟩)
   exact all _ run _ _ rfl some'
 
 theorem hpcc_data {flow : event.FlowId} {now wire : U64} {e : roce.RoceEmission}

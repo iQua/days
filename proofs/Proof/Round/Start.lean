@@ -42,7 +42,7 @@ structure Handed (im : image.SimulationImage) (left : Nat → Prop) (resident : 
   brings : ∀ n ∈ im.nodes.val, ∀ e ∈ im.initial_events.val, e.target = n.id → e.kind = .RemoteArrival ∨ e.kind = .PacketArrival ∨ e.kind = .PacingTimer → ∃ p ∈ resident n, p.id = e.payload
   /-- A pinned packet is there, and it is one that goes nowhere. -/
   pins : ∀ n ∈ im.nodes.val, ∀ q, pin n q → left q ∧ ∃ p ∈ resident n, p.id.val = q
-  /-- The worker of a host pins the timer packets of its queue pairs, RoCE or Swift. -/
+  /-- The worker of a host pins the timer packets of its queue pairs: RoCE, Swift or HPCC. -/
   tokens : ∀ n ∈ im.nodes.val, n.kind = .Host → ∀ h, im.host_states.val[n.state_slot.val]? = some h → ∀ v ∈ h.generators.val, ∀ p ∈ im.initial_packets.val,
     Paces p.kind → p.flow = v.flow → pin n p.id.val
   /-- In a run with spraying only hosts pin packets. -/

@@ -51,6 +51,8 @@ results = [
   "DispatchProof.Accept.accepted_rounds_exist",
   "DispatchProof.Accept.accepted_on_spec",
   "DispatchProof.Accept.accepted_swift_on_spec",
+  "DispatchProof.Accept.accepted_hole_resent",
+  "DispatchProof.Accept.accepted_swift_hole_resent",
   "DispatchProof.Accept.accepted_spraying_on_spec",
   "DispatchProof.Accept.spraying_applies",
   "DispatchProof.Accept.SprayFeedback.blocked_accepted",

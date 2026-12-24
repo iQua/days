@@ -13,7 +13,7 @@ namespace DispatchProof.Accept
 
 open Aeneas Aeneas.Std Result RustTime
 open DispatchProof.Start (Image)
-open HostArm hiding waits
+open HostArm
 open OnSpec
 open Completion (bound same)
 open PfcControl.Host (activeAt)

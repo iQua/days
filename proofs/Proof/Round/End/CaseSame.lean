@@ -83,12 +83,14 @@ theorem reno_same : ∃ r r', scalar.TransitionState.finish two.state ⟨lit wai
     | Err => simp at same
     | Ok => cases Start.same same; exact new
   have both : cpu.end.assemble_result heap timers compiled done₁.2.1.lps .Summary = ok (.Ok result₂) := by rw [same_lps]; exact assembles
-  obtain ⟨moves, memory⟩ := ran (marking compiled start.state log)
+  -- the theorem takes any marks, so these are the ones of the empty log
+  obtain ⟨moves, memory⟩ := ran (marking compiled start.state [])
   let _ : Ord L := ⟨fun _ _ => .eq⟩
   refine ⟨result₁, result₂, finishes, both, ?_⟩
-  exact EndCode.same_result accepts checks.packets checks.placed new (checks.driven accepts) (checks.agree accepts) rfl
-    (started_up (HPCC := false) (SPRAY := false) (SWIFT := false) (horizon := 500#u64) (log := log) (new_starts checks.packets checks.placed new) start.out_eq)
-    moves memory (fun _ => rfl) loader_runs
+  have load : fel.ScalarFutureEvents.load heap timers Lists.copy allocate compiled.initial_events.deref () = ok (.Ok start.out) := (started_up (HPCC := false) (SPRAY := false) (SWIFT := false) (horizon := 500#u64) (log := log) (new_starts new) start.out_eq).load
+  -- `drive` returns `Ok`, since its calls do
+  exact EndCode.same_result (c := Accept.containers (marking compiled start.state [])) (sides := sides compiled) (horizon := some 500#u64) accepts new load moves.replay (moves.storage memory)
+    (checks.agree accepts) (checks.driven accepts).tabled (fun _ => rfl) loader_runs
     (n := 1#usize) (lists := ⟨lit [lps]⟩) deals locates (parts := fun _ => lps) (fun w => by rw [sole w]; exact (congrArg (·[0]?) (vlit [lps] rfl)).trans rfl)
     (fun t cut => by cases cut; decide) (delay := some 1#u64) (stop := 500#u128) (by rw [channels_is]; rfl) rfl (by scalar_tac)
     (h := fun _ => heard₀) (workers := fun _ => took₂.2.1) (k := led) pushes ThreadCase.hears ThreadCase.leading thread₀ thread₁ delivered

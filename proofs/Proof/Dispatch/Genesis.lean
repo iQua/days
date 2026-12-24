@@ -239,7 +239,6 @@ abbrev Arms (bits : SentBits) (net : SimulationImage (family (Role HostArm.Kept)
 theorem production_new {q last : Queue HeapT M} {final : State} {y : Y}
     {good : Kept → Prop} {course : Course} {reached : Reached HostArm.Kept}
     (ran' : scalar.TransitionState.new im mode = ok (.Ok x))
-    (packets : im.initial_packets.val.length ≤ 2 ^ 30) (wire : (placed im).length ≤ 2 ^ 30)
     (one : OneQueue im) (projects : Projects bits im (caches x) net)
     (configured : ∀ r ∈ imageRows bits im (caches x) .switch, good r.rest)
     (buf : TimerBuffer d (view (store bits) net (Arms bits net good course reached)))
@@ -259,7 +258,7 @@ theorem production_new {q last : Queue HeapT M} {final : State} {y : Y}
       Execution c d net (pinned (Dispatched arms) origin) (view (store bits) net
         (Arms bits net good course reached)) q (prepared net fallback) x y last final log frames
         after := by
-  have starts := new_starts packets wire ran'
+  have starts := new_starts ran'
   have owned : ExactStateOwnership net := static.2.1
   refine production_decoded buf each (nodes ▸ projects.nodes) stop
     (valid_decoded static.1) (projects.origins owned) static roles fallback

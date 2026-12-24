@@ -55,6 +55,14 @@ structure LossResult (g : Gen) (node : Node) (e : Expiry) (r : Hit) (g' : Gen) :
     controlOf c = (controlOf s.control).timeout s.bytes_in_flight.val s.next_sequence.val ∧
     Valid (expired s c rto)
 
+/-- **The timer sends the segment that `TcpHost.again` names**: `r.2.1` is the byte that the
+handler sends again. -/
+theorem LossResult.again {g g' : Gen} {node : Node} {e : Expiry} {r : Hit} (l : LossResult g node e r g') :
+    ∃ s, g.kind = .Tcp s ∧ TcpHost.again s.highest_ack.val s.next_sequence.val false
+      (.expiry s.bytes_in_flight.val s.next_sequence.val) = some r.2.1.val := by
+  obtain ⟨s, _, _, _, kind, _, _, _, rfl, _⟩ := l.effect
+  exact ⟨s, kind, rfl⟩
+
 theorem backed_off (t : Timer) :
     (core.cmp.impls.OrdU64.min (core.num.U64.saturating_add t.rto_ns t.rto_ns)
       tcp.MAX_RTO_NS).val = TcpSpec.backoff t.rto_ns.val := by
@@ -82,7 +90,7 @@ theorem timeout (g : Gen) (node : Node) (e : Expiry) (good : Good g) (hit : fire
     have valid : Valid (expired s c rto) := by
       refine ⟨v.ack, v.sent, v.flight, v.mss, ?_⟩
       simp only [expired, val]
-      exact Control.timeout_valid v.control _ _
+      exact Control.timeout_valid v.control _ _ (le_refl _)
     refine ⟨loss node e g s (expired s c rto), {g with kind := .Tcp (expired s c rto)}, ?_,
       ⟨s, t, c, rto, k, atimer, id, time, rfl, rfl, backed_off t, val, valid⟩⟩
     simp only [scalar.tcp.timeout, k, atimer, SourceProof.ne_payload, id, time, ne_eq,
