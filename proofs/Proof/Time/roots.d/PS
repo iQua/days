@@ -8,4 +8,5 @@ scalar::residency::enter
 scalar::residency::start
 scalar::residency::finish
 scalar::residency::terminal
+scalar::residency::hand_over
 --start-from={impl crate::scalar::residency::Store for _}

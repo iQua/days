@@ -56,17 +56,17 @@ a switch where the choice decides the port, and an arrival at a host, where the 
 - **`share`, `away` and `fresh` are premises.** They must follow from an invariant of the whole round:
   - For each packet, the serial count of its transmissions is the sum of the counts at all workers. This gives `share`.
   - While an arrival of a packet at `m` is pending, each worker other than `m` that has the packet transmits it.
-    This gives `away`. **It does not hold yet for four kinds of packets**: pauses, resumes, credit returns and stage
-    notices. No port transmits them. The worker that sends one enters it into its table with the count 0, copies it into
-    the message to the other worker, and never removes its own entry. The serial engine has one entry, and removes it when
-    the packet is consumed. So after such an arrival the sender has a packet that the serial state lacks, and `Part` of
-    the sender is false. No result depends on these entries: nothing reads them again, and the final gathering of the
-    states leaves them out. But they stay in memory for the whole run. The engine will change: the sender will release
-    the entry when it writes the message, if the count is 0 and the packet is not pinned. Then `away` holds for these
-    packets too, because the sender no longer has them. Until then, the theorems with the ending `_elsewhere`
-    say nothing about the arrival of such a packet from another worker.
-  - A worker takes a received packet into its table with the count 0, and refuses one that it has already. This
-    gives `fresh`.
+    This gives `away`. A packet that a port sends is in transmission when its arrival is scheduled. Pauses, resumes, credit
+    returns and stage notices are not: no port transmits them. The worker that sends one enters it into its table with the count 0,
+    copies it into the message to the other worker, and releases its own entry (`hand_over` in `residency.rs`). After that it does not have
+    the packet, so `away` holds for these kinds too. `StoreProof.hand_over_refines` says what the call does to the table,
+    and `Part.hands` that `Part` still holds after it. A pinned packet is the exception: its entry stays with the count 0. Pinned are the
+    tokens of pacing timers, and the packets of the image that no pending event names, except a completion. No handler
+    sends one of these to another node: a token stays with its sender, and the others neither wait in a queue nor arrive. This is an argument about the
+    code and not yet a theorem.
+  - A worker takes a received packet into its table with the count 0. If it has the packet already, it accepts it when the
+    descriptor is the same, whatever the count is (`install_packet` in `scalar.rs`). So nothing at the receiver gives `fresh`. In
+    a statement about a round it follows from the fact behind `away`, if that also says that the worker of `m` does not transmit the packet.
 - **`out`: a packet that arrives does not wait at the host.** The arrival takes the packet out of the worker's
   table, and `Part` says that each waiting packet is there. The two queues are equal, so this is a fact about the serial state alone, and
   the serial proofs have it (`away` in [ArrivalArm.lean](../Dispatch/ArrivalArm.lean)).

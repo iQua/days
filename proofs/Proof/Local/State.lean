@@ -562,4 +562,39 @@ theorem Books.wrote {g' l' : State} {r r' : Record} (B : Books o g l) (same : Al
   obtain ⟨_, _, _, _, rfl⟩ := Completion.departure y
   exact { T with books }
 
+/-! ## A packet for another worker -/
+
+/-- **A worker hands a packet over to another one and keeps its part of the serial state.** The packet does not wait here and has no
+    path choice, for example a pause. If nobody here transmits it and it is not pinned, then the worker no longer has it. -/
+theorem Part.hands {p : event.PayloadId} {pinned : Bool} {d : Packet} {ps} (P : Part n g l) (out : p.val ∉ waiting l) (bare : picked g.spray p.val = none)
+    (run : scalar.residency.hand_over StoreProof.shippedStore l.packets p pinned = ok (.Ok d, ps)) :
+    Part n g { l with packets := ps } ∧ ∃ y, packets l p.val = some y ∧ d = y.descriptor ∧
+      (y.resident.transmitters = 0 → pinned = false → specOf storeView ps p.val = none) := by
+  obtain ⟨inv, d', rfl, step⟩ := stepped (StoreProof.shipped_hand_over _ P.lstore n.id p pinned) run
+  unfold StoreSpec.handOver at step
+  cases here : specOf storeView l.packets p.val with
+  | none => rw [here] at step; cases step
+  | some y =>
+  simp only [here, Except.ok.injEq, Prod.mk.injEq] at step
+  obtain ⟨rfl, view⟩ := step
+  have now : ∀ q, specOf storeView ps q = if (y.resident.transmitters = 0 ∧ pinned = false) ∧ q = p.val then none else packets l q := fun q => by
+    rw [← view]; split
+    · by_cases h : q = p.val <;> simp_all [StoreSpec.Map.erase]
+    · simp_all
+  refine ⟨{ P with
+    lstore := inv
+    held := fun q => by
+      rw [show packets { l with packets := ps } q = _ from now q]
+      split
+      · rename_i h
+        exact ⟨nofun, fun w => absurd (h.2 ▸ w) out⟩
+      · exact P.held q
+    sprays := { P.sprays with
+      same := fun q => by
+        rw [show packets { l with packets := ps } q = _ from now q]
+        split
+        · rename_i h
+          rw [ite_eq_left rfl]; refine (P.sprays.same q).trans ?_; rw [h.2, bare]; split <;> rfl
+        · exact P.sprays.same q } }, y, here, rfl, fun zero free => by rw [now, ite_eq_left ⟨⟨zero, free⟩, rfl⟩]⟩
+
 end LocalProof

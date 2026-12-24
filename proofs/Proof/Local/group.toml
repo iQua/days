@@ -10,6 +10,7 @@ checks = []
 results = [
   "LocalProof.Twin.part",
   "LocalProof.Twin.keeps",
+  "LocalProof.Part.hands",
   "LocalProof.host_tx_complete_same",
   "LocalProof.host_tx_complete_elsewhere",
   "LocalProof.switch_remote_arrival_same",
