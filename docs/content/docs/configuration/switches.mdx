@@ -60,6 +60,8 @@ unsupported scheduler `VirtualClock`; Days executor supports FIFO, SP, WFQ, DRR,
 
 TailDrop drops a packet when admitting it would exceed packet capacity. Capacity `0` means unlimited for TailDrop.
 
+All classes of an egress port share one limit, under every discipline: `capacity` counts the waiting packets of all classes together, and `ecn_capacity_bytes` counts their bytes. When the limit is reached, the arriving packet is dropped, whatever its class. A class with little traffic can therefore lose packets because other classes fill the queue, even if SP serves it first or WFQ, DRR or WRR reserves it a share. The weights divide the link, not the buffer. There is no limit per class.
+
 ### Days: the ECN ramp
 
 Days has one drop rule, tail drop at the queue's capacity, and one marking policy, the ECN ramp. It follows the Kmin/Kmax/Pmax shape of RED-style ECN on RoCE and DCQCN switches, over the instantaneous queue in bytes:
@@ -74,10 +76,10 @@ ecn_capacity_bytes = 33554432
 ecn = { kmin_bytes = 400000, kmax_bytes = 1600000, pmax = 0.2 }
 ```
 
-The decision is made once, when a packet arrives at a switch egress queue. Let `d` be the queue's bytes after admitting the packet (the packet in service is not counted):
+The decision is made once, when a packet arrives at a switch egress queue. Let `d` be the queue's bytes after admitting the packet. It counts all classes, also a class that PFC has paused, but not the packet in service:
 
 1. If `d` exceeds `ecn_capacity_bytes`, the packet is dropped.
-2. A packet that is not ECN-capable data is admitted unmarked, at any depth. ECN-capable data is plain, TCP and RoCE data; ACKs, NACKs, CNPs and PFC frames are never marked.
+2. A packet without data (an ACK, NACK, CNP or PFC frame) is admitted unmarked, at any depth. The next two rules apply to the data of every flow type, also of types that ignore the mark; see [Which senders react to a mark](#which-senders-react-to-a-mark).
 3. Below `kmin_bytes` the packet is admitted unmarked; at or above `kmax_bytes` it is marked.
 4. In between, it is marked with probability `pmax * (d - kmin) / (kmax - kmin)`.
 
@@ -85,17 +87,26 @@ The probability is decided by an exact integer test. With `span = pmax_den * (km
 
 The draw is stateless: `u = mix(queue_key ^ payload_id)`, where `queue_key = mix(mix(mix(seed ^ ECN_RAMP) ^ node) ^ queue)` and `mix` is SplitMix64's output function. Its inputs are the scenario `seed`, the switch egress port, and the packet's payload id (one per transmission attempt), so the draw does not depend on event order, worker count or backend, and no packet (an ACK included) can consume or reset another's draw. A retransmitted packet draws again.
 
-`pmax` is an exact decimal in `(0, 1]`, lowered to a fraction in lowest terms (`0.2` is `1/5`). The step is the special case `kmin_bytes = kmax_bytes` with `pmax = 1`: it marks every ECN-capable data packet at or above the threshold. Lowering refuses `kmin_bytes` of zero, `kmin_bytes > kmax_bytes`, `kmax_bytes > ecn_capacity_bytes`, a step with `pmax` below one, and a span beyond 64 bits.
+`pmax` is an exact decimal in `(0, 1]`, lowered to a fraction in lowest terms (`0.2` is `1/5`). The step is the special case `kmin_bytes = kmax_bytes` with `pmax = 1`: it marks every data packet at or above the threshold. Lowering refuses `kmin_bytes` of zero, `kmin_bytes > kmax_bytes`, `kmax_bytes > ecn_capacity_bytes`, a step with `pmax` below one, and a span beyond 64 bits.
 
 The ramp runs on Scalar, CPU, Metal and CUDA with byte-identical results. On Metal and CUDA it is part of the mechanisms build of the round kernel, so an image without ECN runs the plain build, which admits by tail drop alone. LeanGuard's `days_aqm_check` recomputes every decision and its draw from the AQM certificate (see [LeanGuard](/docs/verification/leanguard)).
 
 The SimAI fidelity lowers `SimAI.conf`'s `KMIN_MAP`, `KMAX_MAP` and `PMAX_MAP` rows into `ecn_by_rate` (KB times 1,000), and `BUFFER_SIZE` into `ecn_capacity_bytes`; see [Workloads](/docs/configuration/workloads#what-simaiconf-sets).
 
-Days decides when a packet arrives, as the DCQCN paper describes; SimAI and the simulator of the HPCC authors decide when it leaves. Both exist in switch hardware. For queue pairs with a window the choice hardly matters: in a 64-to-1 incast and with 15 flows on one link it changed the median, the 99th percentile and the last completion time by about 1% or less. For DCQCN without a window it does matter, because a mark then waits in a deep queue before the sender learns of it: two flows of 24 MB took 1.3 times as long, two flows of 243 MB 4% longer on average.
+Days decides when a packet arrives, as the DCQCN paper describes; SimAI and the simulator of the HPCC authors decide when it leaves. Both exist in switch hardware. We measured the effect in a few cases. With queue pairs that have a window, in a 64-to-1 incast and with 15 flows on one link, it changed the median, the 99th percentile and the last completion time by about 1% or less. With DCQCN and no window, a mark waits in a deep queue before the sender learns of it: two flows of 24 MB took 1.3 times as long, two flows of 243 MB 4% longer on average.
 
-## ECN-capable transports
+## Which senders react to a mark
 
-DCQCN data is ECN-capable. Days TCP rejects ECN and models loss feedback only.
+| Flow | At a queue with a ramp |
+| --- | --- |
+| TCP with `DCTCP` | Marked; the sender cuts its window. |
+| `DCQCN`, and `RoCE` with `congestion_control = "dcqcn"` (the default) | Marked; the sender cuts its rate. |
+| `RoCE` with `"none"`, `"swift"` or `"hpcc"` | Marked; the sender does not slow down. Swift reacts to delay, HPCC to the queue lengths that switches report. |
+| TCP with Reno or CUBIC, and `PacketDistribution` | Marked, not dropped; the sender ignores the mark. |
+
+In [RFC 3168, section 5](https://www.rfc-editor.org/rfc/rfc3168#section-5), a switch marks only packets of senders that use ECN; a packet of another sender is dropped instead. Days marks both, so for Reno, CUBIC and `PacketDistribution` the ramp has no effect: they lose packets only at `ecn_capacity_bytes`. If such a flow shares a queue with DCTCP or DCQCN flows, those slow down at the marks and it does not, so it can take most of the link. Use a ramp only in scenarios whose flows are DCTCP, DCQCN or RoCE.
+
+The TCP table refuses `ecn = true` for Reno and CUBIC. That key concerns the sender; it does not keep a switch from marking the data.
 
 ## PFC interaction
 
