@@ -57,7 +57,7 @@ fn transport(flow: &str) -> &'static str {
     if flow == "TCP" {
         "\n[TABLE.traffic.tcp]\ncc_algorithm = \"TCPReno\"\n"
     } else {
-        "\n[TABLE.traffic.dcqcn]\nmax_rate_gbps = 8.0\npacing_interval_ns = 500\n\n[TABLE.traffic.roce]\nretransmit_timeout_ns = 1000000\n"
+        "\n[TABLE.traffic.dcqcn]\nmax_rate_gbps = 8.0\n\n[TABLE.traffic.roce]\nretransmit_timeout_ns = 1000000\n"
     }
 }
 

@@ -130,12 +130,12 @@ fn a_gated_stage_owns_no_tick_at_any_time() {
     }
 }
 
-/// Host-link PFC can park a pair with data left to send. Its pacing token must
-/// have no pending tick until the pair restarts.
+/// A pair that waits for the card, or rests with a closed window, has data left to send. Its pacing
+/// token has no pending tick.
 #[test]
 fn a_waiting_pair_owns_no_tick_at_any_time() {
     let image = lower("host_pfc/host_pfc_incast_lossless.toml");
-    let mut parked = 0;
+    let mut without_tick = 0;
     for horizon_ns in [350_000, 375_000] {
         let state = checkpoint(&image, horizon_ns);
         validate(&state, Backend::Scalar).expect("the mid-pause checkpoint validates");
@@ -147,7 +147,7 @@ fn a_waiting_pair_owns_no_tick_at_any_time() {
                 if roce.pacer_armed || roce.next_psn >= roce.pacer.total_bytes {
                     continue;
                 }
-                parked += 1;
+                without_tick += 1;
                 refused(
                     &with_tick(
                         &state,
@@ -160,7 +160,10 @@ fn a_waiting_pair_owns_no_tick_at_any_time() {
             }
         }
     }
-    assert!(parked > 0, "no checkpoint held a pause-parked pair");
+    assert!(
+        without_tick > 0,
+        "every pair with data has a tick at each checkpoint"
+    );
 }
 
 /// A zero-frontier NACK can restart an idle pacer. Even a stale ACK or generic

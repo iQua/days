@@ -4,8 +4,8 @@
 #
 # On the four-switch line of configs/roce/roce_ring_lossy.toml, the 40,000 B AllGather
 # contends with a ring all-reduce. Eight-packet queues and inactive PFC cause loss and
-# out-of-order arrivals. Each compute row records the AllGather's MTU and pacing interval
-# so replay can advance the Go-Back-N frontier only for the next expected packet.
+# out-of-order arrivals. Each compute row records the AllGather's MTU so replay
+# can advance the Go-Back-N frontier only for the next expected packet.
 # tests/roce_collectives.rs compares Scalar with CPU using one to four workers.
 seed = 42
 edges = [[0, 1], [1, 2], [2, 3]]
@@ -51,7 +51,6 @@ g = 0.00390625
 ai_rate_gbps = 0.005
 hai_rate_gbps = 0.05
 rp_timer_ns = 50000
-pacing_interval_ns = 1000
 
 [collective.traffic.roce]
 retransmit_timeout_ns = 1000000
@@ -79,7 +78,6 @@ g = 0.00390625
 ai_rate_gbps = 0.005
 hai_rate_gbps = 0.05
 rp_timer_ns = 50000
-pacing_interval_ns = 1000
 
 [collective.traffic.roce]
 retransmit_timeout_ns = 1000000

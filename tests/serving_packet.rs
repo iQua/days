@@ -486,10 +486,7 @@ fn ep16_and_kv_can_use_separate_lossless_priorities_and_frame_sizes() {
     let mut cfg = ep16(days_executor::RoutingSkew::Zipf1);
     cfg.kv_transport.priority = 4;
     let ep = &mut cfg.moe.as_mut().unwrap().transport;
-    ep.traffic = ep
-        .traffic
-        .replace("9000", "1500")
-        .replace("pacing_interval_ns = 180", "pacing_interval_ns = 30");
+    ep.traffic = ep.traffic.replace("9000", "1500");
     let trace = grid(RAIL, &cfg, &[request(0, 17, 1, 1)], scalar);
     let image = &trace.image;
     assert_eq!(trace.log.outcomes[0].token_times_ns.len(), 1);

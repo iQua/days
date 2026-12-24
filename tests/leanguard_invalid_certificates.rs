@@ -220,12 +220,10 @@ fn reject_receiver(csv: String) {
         "days_roce_check",
         &[
             "trace",
-            "roce_pending_timeout_twin.sender.csv",
+            "roce_trace_witness_executor_accept.sender.csv",
             "/dev/stdin",
-            "roce_pending_timeout_twin.dcqcn.csv",
-            "--pfc",
-            "roce_pending_timeout_twin.pfc.csv",
-            "5000",
+            "roce_trace_witness_executor_accept.dcqcn.csv",
+            "200000",
         ],
         csv,
     );
@@ -233,24 +231,27 @@ fn reject_receiver(csv: String) {
 
 #[test]
 fn roce_cannot_consume_an_ack_before_the_receiver_generates_it() {
-    // The sender consumes this ACK at (3500,0,2,0), before sequence 5.
+    // The sender consumes this ACK at (34048,0,2,2), before sequence 5.
     reject_receiver(
-        fixture("roce_pending_timeout_twin.receiver.csv").replace("3200,0,1,5,", "3500,0,2,5,"),
+        fixture("roce_trace_witness_executor_accept.receiver.csv")
+            .replace("32000,0,6,2,", "34048,0,2,5,"),
     );
 }
 
 #[test]
 fn roce_receiver_must_respect_the_explicit_stop_time() {
-    let mut csv = fixture("roce_pending_timeout_twin.receiver.csv");
-    csv.push_str("5001,0,1,6,2,3,1000,1,500000,1,64,0,1000,1000,0,0,duplicate_ack,1000,11,0,1000,0,,,1000,0,,\n");
+    let mut csv = fixture("roce_trace_witness_executor_accept.receiver.csv");
+    csv.push_str(
+        "200001,0,6,9,1,0,1500,1,500000,1,64,0,1000,30000,1,1,duplicate_ack,1500,25,1,1500,0,,,1500,0,,\n",
+    );
     reject_receiver(csv);
 }
 
 #[test]
 fn roce_cannot_reset_the_receiver_frontier_by_changing_hosts() {
-    let mut csv = fixture("roce_pending_timeout_twin.receiver.csv");
+    let mut csv = fixture("roce_trace_witness_executor_accept.receiver.csv");
     csv.push_str(
-        "4000,0,1,6,4,3,1000,1,500000,1,64,0,1000,1000,0,0,ack,1000,12,0,0,0,,,1000,0,,\n",
+        "70000,0,6,9,4,0,1500,1,500000,1,64,0,1000,30000,1,1,ack,1000,25,1,0,0,,,1000,0,,\n",
     );
     reject_receiver(csv);
 }
@@ -281,8 +282,6 @@ fn roce_stage_completion_requires_an_existing_sender_and_ack() {
             "roce_trace_roce_tcp_mixed_executor_accept.sender.csv",
             "roce_trace_roce_tcp_mixed_executor_accept.receiver.csv",
             "roce_trace_roce_tcp_mixed_executor_accept.dcqcn.csv",
-            "--pfc",
-            "roce_trace_roce_tcp_mixed_executor_accept.pfc.csv",
             "--collective",
             "/dev/stdin",
             "50000000",

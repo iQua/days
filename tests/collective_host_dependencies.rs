@@ -101,7 +101,6 @@ cc_algorithm = "TCPReno"
 const ROCE: &str = r#"
 [collective.traffic.dcqcn]
 max_rate_gbps = 8.0
-pacing_interval_ns = 500
 
 [collective.traffic.roce]
 retransmit_timeout_ns = 1000000

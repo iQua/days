@@ -120,6 +120,8 @@ pub struct EcmpDcqcnInputs {
     pub fast_recovery_steps: u32,
     pub clamp_target_rate: bool,
     pub cnp_interval_ns: u64,
+    /// The tick of an unreliable flow, or the time of a full packet of a queue pair at the maximum
+    /// rate.
     pub pacing_interval_ns: u64,
     pub cnp_priority: u8,
 }

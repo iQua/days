@@ -1,6 +1,6 @@
-# Two senders share a queue of one packet. At 48 us a sender has one packet outstanding, and
-# the acknowledgment of its queued repair arrived after the pacing tick was armed. The tick
-# finds nothing to send.
+# Two senders share a queue of one packet, so the switch drops the packets of the second sender. Its
+# timeout at 36 us asks for both again. The acknowledgment of the first arrives at 42 us, while the
+# sender waits for the card with the second one, and leaves it nothing to send.
 seed = 7
 edges = [[0, 1], [1, 2]]
 hosts = [0, 1, 2]

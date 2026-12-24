@@ -9,9 +9,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use days::scenario::compile_config;
 use days_executor::{
-    Backend, CpuConfig, EventKind, FlowGeneratorKind, GeneratorStatus, ObservationMode,
-    PacketDescriptor, PacketKind, RunResult, SimulationImage, run_cpu_with_observations,
-    run_scalar, run_scalar_with_observations, validate,
+    Backend, CpuConfig, DcqcnController, DcqcnControllerConfig, EventKind, FlowGeneratorKind,
+    GeneratorStatus, ObservationMode, PacketDescriptor, PacketKind, RoceCongestionControl,
+    RunResult, SimulationImage, run_cpu_with_observations, run_scalar,
+    run_scalar_with_observations, validate,
 };
 
 const PLAIN: &str = r#"mode = "None""#;
@@ -69,10 +70,7 @@ fn traffic(flow: &Flow, timeout_ns: u64) -> String {
     };
     match flow.sender {
         Sender::None => roce("none"),
-        Sender::Dcqcn => {
-            roce("dcqcn")
-                + "\n[flow.traffic.dcqcn]\nmax_rate_gbps = 100.0\npacing_interval_ns = 80\n"
-        }
+        Sender::Dcqcn => roce("dcqcn") + "\n[flow.traffic.dcqcn]\nmax_rate_gbps = 100.0\n",
         Sender::Selective => {
             roce("none").replace(
                 "retransmit_timeout_ns = 0\n",
@@ -562,6 +560,57 @@ fn a_chosen_sender_sends_although_a_timer_has_closed_its_window() {
     run_everywhere("a cut while the sender waits", &image, None);
 }
 
+/// A selective sender whose retries are used up freezes its controller at the last timeout. A tick of
+/// alpha at this very time still counts, like every other change that was due by then. The frame
+/// starts at 0 ns and its repair at 1,000 ns, so the last timeout is at 2,000 ns. The first ACK comes
+/// later.
+#[test]
+fn a_sender_that_gives_up_counts_the_tick_of_alpha_at_that_time() {
+    let mut image = star(
+        2,
+        PLAIN,
+        0,
+        3_000,
+        &[flow(Sender::Selective, 0, 1, 0, 1_000)],
+    );
+    let host = &mut image.host_states[0];
+    let id = host.generators[0].flow;
+    let FlowGeneratorKind::Roce(sender) = &mut host.generators[0].kind else {
+        panic!("a RoCE sender");
+    };
+    let rate = sender.controller.current_rate_bps;
+    sender.rto_ns = 1_000;
+    sender.congestion_control = RoceCongestionControl::Dcqcn;
+    sender.controller = DcqcnController::pristine(DcqcnControllerConfig {
+        initial_rate_bps: rate,
+        minimum_rate_bps: 1_000_000,
+        maximum_rate_bps: rate,
+        additive_rate_bps: 1_000_000,
+        hyper_rate_bps: 1_000_000,
+        g_q63: 1 << 59,
+        alpha_interval_ns: 2_000,
+        decrease_interval_ns: 1_000_000,
+        increase_interval_ns: 1_000_000,
+        fast_recovery_steps: 1,
+        clamp_target_rate: false,
+    });
+    sender.controller.on_feedback(0);
+    let selective = host
+        .roce_selective
+        .as_deref_mut()
+        .expect("a selective host");
+    selective.senders[0].retry_limit = 1;
+
+    let run = run_everywhere("a tick of alpha at the last timeout", &image, None);
+    let host = &run.host_states[0];
+    assert!(host.selective_sender(id).expect("the sender").exhausted);
+    let FlowGeneratorKind::Roce(sender) = &host.generators[0].kind else {
+        panic!("a RoCE sender");
+    };
+    assert_eq!(sender.controller.next_alpha_ns, 4_000);
+    assert_eq!(sender.controller.alpha_q63, (1 << 63) - (1 << 59));
+}
+
 /// A run that is cut and continued ends in the same state, also while senders wait at the card.
 #[test]
 fn a_run_continues_while_senders_wait() {
@@ -588,5 +637,44 @@ fn a_run_continues_while_senders_wait() {
                 );
             }
         }
+    }
+}
+
+/// The devices keep one bit per sender. With 140 senders in two classes at one host the bits of a
+/// class take three words, and the choice goes over their borders, past a paused class and from the
+/// last sender to the first. Checkpoints during the pauses start from waiting senders.
+#[test]
+fn a_host_with_many_senders_in_two_classes_gives_one_result() {
+    let pfc = "mode = \"Pfc\"\n\n[link.pfc]\nhost_links = true\nbuffer_capacity = [640000, 640000, 0, 0, 0, 0, 0, 0]\nxoff = [20000, 20000, 0, 0, 0, 0, 0, 0]\nxon = [10000, 10000, 0, 0, 0, 0, 0, 0]";
+    for sender in ROCE {
+        let mut flows = Vec::new();
+        for i in 0..140 {
+            let mut flow = flow(sender, 0, 2 + i % 2, i as u64 * 40, 5_000);
+            flow.priority = u8::from(i % 5 == 0);
+            flows.push(flow);
+        }
+        for (source, target) in [(1, 2), (1, 3), (4, 2), (4, 3)] {
+            flows.push(flow(sender, source, target, 0, 300_000));
+        }
+        let image = star(5, pfc, 0, 2_000_000, &flows);
+        let run = run_everywhere("many senders", &image, None);
+        let finished = run.host_states[0].generators.iter();
+        assert_eq!(
+            finished
+                .filter(|g| g.next_emission.status == GeneratorStatus::Finished)
+                .count(),
+            140,
+            "{sender:?}"
+        );
+        let mut waiting_behind_a_pause = 0;
+        for cut_ns in [6_000, 20_000, 40_001] {
+            let cut = run_everywhere("many senders, cut", &image, Some(cut_ns));
+            let pfc = cut.host_states[0].pfc.as_ref().expect("PFC");
+            waiting_behind_a_pause += (0..2)
+                .filter(|class| pfc.is_paused(*class) && pfc.waiting[*class].len() > 1)
+                .count();
+            run_everywhere("many senders, continued", &continued(&image, cut), None);
+        }
+        assert!(waiting_behind_a_pause > 0, "{sender:?}: no pause at a cut");
     }
 }

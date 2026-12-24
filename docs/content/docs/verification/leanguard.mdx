@@ -98,9 +98,9 @@ After the build above, run these commands from `lean/`:
 ./.lake/build/bin/days_collective_check <path/to/collective_events.csv>
 ./.lake/build/bin/days_roce_check receiver <path/to/roce_receiver.csv>
 ./.lake/build/bin/days_roce_check sender <path/to/roce_sender.csv> <path/to/dcqcn.csv> \
-  --pfc <path/to/pfc.csv> [--horizon-ns <ns>] [<stop_time_ns>]
+  [--horizon-ns <ns>] [<stop_time_ns>]
 ./.lake/build/bin/days_roce_check trace <path/to/roce_sender.csv> <path/to/roce_receiver.csv> \
-  <path/to/dcqcn.csv> --pfc <path/to/pfc.csv> [--horizon-ns <ns>] \
+  <path/to/dcqcn.csv> [--horizon-ns <ns>] \
   [--collective <path/to/collective.csv>] [<stop_time_ns>]
 ```
 
@@ -114,14 +114,10 @@ Witness replay, which reads a directory of producer witnesses instead of one log
 ./.lake/build/bin/days_witness_schema <dir>
 ```
 
-`days_roce_check` reads one sender format: all 48 columns the executor's
-`roce_sender_transitions_csv` writes (`class_paused`, `data_class`, the window columns,
-`maximum_rate_bps` and `initial_rate_bps` included). Column 46 is `congestion_control`
-(`dcqcn` or `none`, the same on every row of a pair), and the last two are `after_grid_anchor_ns`
-and `controller_due_ns`. It rejects a log that lacks any of them and names the missing columns
-with exit code 2 (`sender: line 1: sender log lacks required column(s): after_grid_anchor_ns,
-controller_due_ns`). No older sender layout is read; the committed fixtures are all in this
-format.
+`days_roce_check` reads one sender format: all columns that the executor's
+`roce_sender_transitions_csv` writes ([their meaning](/docs/reference/output-files#roce-sender)).
+It rejects a log that lacks any of them and names the missing columns with exit code 2
+(`sender: line 1: sender log lacks required column(s): end_ns`).
 
 `days_roce_check` certifies RoCE queue pairs from the executor's `roce_receiver_transitions_csv`,
 `roce_sender_transitions_csv` and `dcqcn_transitions_csv` of one full-observation run:
@@ -130,8 +126,8 @@ format.
   cadence, duplicates, and the NACK rate limit. A flow is tied to the first receiving host its
   rows name; a later row that names another node for the same flow is rejected (`RoCE receiver
   changed hosts`).
-- `sender` checks each pacing tick, ACK, NACK and timeout. It needs the DCQCN log of the same run,
-  because the controller's rate decides the sender's status. A queue pair's controller has no
+- `sender` checks each pacing tick, frame, ACK, NACK and timeout. It needs the DCQCN log of the same run,
+  because the controller's rate decides the next turn of the sender. A queue pair's controller has no
   events of its own: each of its transitions happens inside a sender transition, and its DCQCN
   row carries that sender row's event key. The checker requires a DCQCN row at a sender row
   exactly when the row is an ACK or NACK with `input_ce_echo = 1` on a pair that is not yet
@@ -141,39 +137,19 @@ format.
   `congestion_control` is `dcqcn`. A `none` pair has no controller: a DCQCN row of it is rejected
   (`DCQCN row of a queue pair without congestion control`); an echo, its completion and a due
   instant require no row; its configuration must have `initial_rate_bps = maximum_rate_bps` and no
-  variable window; and every rate its rows show must equal `initial_rate_bps` (the pristine-rate
-  tie below, which for such a pair holds on every row). A tick's `rate_bps` must equal the
-  controller's rate after
-  every instant due before `time_ns + 1`, and a window-blocked tick (`window_blocked = 1`, the
-  pair's unacknowledged bytes at or above its window) sends nothing, adds no credit and parks. It
-  also checks that every pending pacing tick and timeout fires before any later event of the
-  pair.
-- With host-link PFC, a tick with `class_paused = 1` found the pair's data class (`data_class`)
-  paused on its host. It must send nothing, add no credit and park the pacer.
-  A `resume` row records a PFC RESUME restarting a pacer that a paused tick parked, on its next
-  grid point strictly after the RESUME (or `stopped` beyond the stop time). The rows of one
-  RESUME share its event key, for distinct flows of one node in strictly increasing `flow_id`
-  order; no other sender rows may share a key. Every sender log carries `data_class`, so `--pfc` with the run's
-  `pfc_transitions_csv` is required (header-only for a run without PFC), and the pauses and
-  resumes are checked against the host PAUSE and RESUME records in it:
-  - a paused tick finds its class paused at its host at its event key, and an unpaused tick finds
-    it not paused;
-  - every `resume` row shares the key of the host RESUME that unpaused its class at its node;
-  - every host RESUME that unpauses class `p` at node `n` restarts, in `resume` rows at its key,
-    every pair of class `p` at `n` that a paused tick parked and that can restart (work
-    remaining, not complete). A missing `resume` row is caught at the RESUME, even when a later
-    ACK, NACK or timeout restart would mask it.
-
-  What this certifies, and what it trusts: it certifies the transition mechanics of a pause and a
-  resume and their warrant and completeness against the host PFC records. It trusts the
-  `data_class` value each row carries, the host PFC records themselves (checked by the Days PFC
-  rules for internal consistency, not against the switch threshold records that emitted the
-  frames), and that a parked pair that cannot restart writes no `resume` row.
-- A queue pair whose first ticks find its class paused writes no rate until its first crediting
-  tick. Until that tick, or the pair's first DCQCN row, reveals the rate, the checker compares
-  every field exactly except a status that depends on the rate; each such status bounds the rate,
-  and the revealed rate must lie within the bounds. While a pair's controller is pristine (no
-  DCQCN row yet), every rate its rows show must equal the sender log's `initial_rate_bps`.
+  variable window; and every rate its rows show must equal `initial_rate_bps`. The same holds for a
+  pair whose controller has no row yet. A row's `rate_bps` is the controller's rate after every
+  change that was due before the row, or at the time of a tick, a timeout or a frame.
+- After each row, `sender` recomputes when the pair can send next: the time of its last frame plus
+  the time of a full packet at its rate. A pair with an open window and data to send waits for the
+  card of its host if this time has come or comes before the present frame has left. Otherwise it
+  has a tick at this time, or is `stopped` if the time lies after the stop time. A pair whose
+  window is closed has no tick. A `frame` row must come from a waiting pair, and two frames of the
+  queue pairs of one host must not overlap. The checker also requires every tick and timeout to
+  fire before any later event of the pair.
+- These logs do not show which waiting pair the card had to choose, or whether PFC had paused its
+  class. `days_mechanisms_check replay` checks both from the witnesses of a run. The value of
+  `data_class` in a row is trusted.
 - `--horizon-ns <ns>` checks a prefix of a run: the logs must hold exactly the run's events with
   `time_ns < ns`. Pending events at or after the horizon need not have fired; stop decisions are
   still checked against the run's stop time.
@@ -264,7 +240,6 @@ Committed Days certificate fixtures can be checked directly, for example:
 ./.lake/build/bin/days_roce_check trace fixtures/days/protocols/roce_trace_timeout_executor_accept.sender.csv \
   fixtures/days/protocols/roce_trace_timeout_executor_accept.receiver.csv \
   fixtures/days/protocols/roce_trace_timeout_executor_accept.dcqcn.csv \
-  --pfc fixtures/days/protocols/roce_trace_timeout_executor_accept.pfc.csv \
   "$(cat fixtures/days/protocols/roce_trace_timeout_executor_accept.stop_time_ns)"
 ./.lake/build/bin/days_sp_check fixtures/days/sp/sp_priority_and_fifo_accept.csv
 ./.lake/build/bin/days_sp_check fixtures/days/sp/sp_compiled_executor_accept.csv
@@ -556,8 +531,8 @@ Three checkers replay a directory. Run them together; each covers different fami
 
 | Command | What it replays |
 |---|---|
-| `days_mechanisms_check replay <routing.csv> <dir> [<dir2> ...]` | The network: event order and dispatch roles, sources and their emissions, routes (shortest path, `FatTreeEcmp`, `SimAiEcmp`) recomputed from `routing.csv`, host and switch service, serialization and propagation, TailDrop and ECN admission, PFC monitors and frames, and the FIFO, SP, DRR, WRR and WFQ choices. It prints `ACCEPT dispatches=N`. |
-| `days_roce_check witnesses <dir>` | The transports: TCP sends, retransmissions, receive ranges, cumulative ACKs, RTT estimation, the retransmission timer and the Days TCP v1 controller; unreliable DCQCN pacing and CNP generation; RoCE queue pairs (pacing, windows, ACK and NACK, Go-back-N, timeout); and stage credits on typed TCP and RoCE predecessors, including a join of both. |
+| `days_mechanisms_check replay <routing.csv> <dir> [<dir2> ...]` | The network: event order and dispatch roles, sources and their emissions, routes (shortest path, `FatTreeEcmp`, `SimAiEcmp`) recomputed from `routing.csv`, host and switch service, the turns of RoCE senders at the card of their host, serialization and propagation, TailDrop and ECN admission, PFC monitors and frames, and the FIFO, SP, DRR, WRR and WFQ choices. It prints `ACCEPT dispatches=N`. |
+| `days_roce_check witnesses <dir>` | The transports: TCP sends, retransmissions, receive ranges, cumulative ACKs, RTT estimation, the retransmission timer and the Days TCP v1 controller; unreliable DCQCN pacing and CNP generation; RoCE queue pairs (turns, windows, ACK and NACK, Go-back-N, timeout); and stage credits on typed TCP and RoCE predecessors, including a join of both. |
 | `days_collective_check witnesses <dir>` | Everything `days_roce_check witnesses` checks, then the collectives: it rebuilds the group graph from `groups.csv` (dependencies, issue order, ring and channel rotation, uniform and seeded all-to-all sizes, folded single-server rings), checks each stage in `messages.csv` against it, and replays compute, notify and NVLink lane timing. |
 
 `days_witness_schema <dir>` checks only that `run.csv`, `events.csv` and `packets.csv` parse and
@@ -570,8 +545,7 @@ that depend on them, so an edited lowering table is rejected rather than trusted
 - a flow set's endpoints, from its pairing policy, seed and host grid;
 - the per-pair message order of a SimAI collective, from its native issue order;
 - an ordinary TCP flow's first send, from its declared start delay;
-- a RoCE queue pair without congestion control: its rate, from its host link, and its pacing
-  interval, `ceil(8 * MTU * 10^9 / rate)` ns.
+- a RoCE queue pair without congestion control: its rate, from its host link.
 
 Both `routing.csv` and `ecmp_manifest.csv` carry one `empty_random_set` row per
 [empty random flow set](/docs/configuration/flows), including duplicates. Only the `kind`
@@ -697,22 +671,21 @@ a Rust test in CI's `test` job, which fails on any difference:
   `tests/collective_host_dependencies.rs` (`collective_host_dependencies_*`); `tests/dcqcn_lowering.rs` regenerates
   `dcqcn_single_flow_ticks_accept.csv`.
 
-The remaining executor-trace accept fixtures were written by `days-gpu` tooling: the
+The remaining executor-trace accept fixtures are the
 `roce_trace_*_executor_accept` logs (Scalar runs of RoCE, host PFC and DCQCN controller scenarios
 and, for the three `roce_trace_nocc_*` logs, of reduced forms of `configs/roce_fixed_rate/` scenarios), the
 four `collective_roce_*_executor_accept` traces, and the DCQCN queue-pair, tick-grid,
-coincident-prefix and CNP-join fixtures. `tests/leanguard_fixture_regeneration.rs` regenerates these 57 CSVs
-(and their `.stop_time_ns` and `.horizon_ns` companions) from the current producer without
-writing them. It requires 54 to equal the committed files byte for byte. Three committed files,
+coincident-prefix and CNP-join fixtures. `tests/leanguard_fixture_regeneration.rs` regenerates these 53 CSVs
+(and their `.stop_time_ns` and `.horizon_ns` companions) from the current producer. It requires 50 to equal the committed files byte for byte. Three committed files,
 `collective_roce_ring_lossy_executor_accept.csv`,
 `collective_roce_allgather_compute_lossy_executor_accept.csv` and
 `dcqcn_coincident_prefix_accept.csv`, predate a change to their scenarios' ECN settings and no
 longer equal what the producer writes; for these the test compares the header and pins the
 producer's row count, byte length and FNV-1a64 hash. The hand-written fixtures are `wrr_wrap_after_saturated_class_accept.csv`, the
-SP fixtures without `compiled` in their names, the `roce_sender_*` and `roce_receiver_*` fixtures,
+SP fixtures without `compiled` in their names, the `roce_receiver_*` fixtures,
 and the `*_hand_*` collective fixtures.
 
-`DAYS_UPDATE_LEANGUARD_FIXTURES=1` rewrites the TCP and compiled-scenario fixtures,
+`DAYS_UPDATE_LEANGUARD_FIXTURES=1` rewrites the TCP, compiled-scenario and RoCE fixtures,
 `DAYS_UPDATE_COLLECTIVE_TRACE_FIXTURES=1` the collective certificates, and
 `DAYS_UPDATE_DCQCN_TRACE_FIXTURE=1` the DCQCN trace certificate.
 
@@ -733,8 +706,8 @@ DRR queue). Each test requires the single-log checker to reject it, and all of t
 | Mechanism | What is certified (checker; CI step) | Certificates checked in CI | Documented limits |
 |---|---|---|---|
 | DCQCN, Mellanox form | Every controller transition of an unreliable flow or a queue pair: feedback, tick and advance rows against the exact integer reference (63-bit `alpha`, floored rates, freeze at the completing ACK or last tick); in `trace` mode, each CNP of the arrivals log is exactly one feedback row of its flow and no CNP reaches a queue pair (`days_dcqcn_check`; `run-days-dcqcn-campaign.sh`). | Scalar: `dcqcn_single_flow_ticks_accept.csv` (regenerated by `tests/dcqcn_lowering.rs`); the queue-pair, tick-grid, coincident-prefix and CNP-join fixtures (committed; `tests/leanguard_fixture_regeneration.rs` regenerates them in memory and compares them with the files, the coincident-prefix fixture by the producer's pinned hash). | A queue pair's ticks have no `tick` row; their rates are tied to the controller only through `days_roce_check`. The configuration is checked for continuity between rows, not against the scenario. In `trace` mode only CNPs at or before a flow's freeze are matched to feedback rows, so an extra CNP after the freeze is accepted. A flow is tied to its first node; one CNP payload may arrive once; an unreliable flow's ticks must lie on one grid. |
-| RoCE queue pairs, with host-link PFC at the pacer | Each data arrival at the receiver (notification point, frontier, ACK cadence, duplicates, NACK rate limit); each pacing tick, ACK, NACK and timeout at the sender, with the tick's rate tied to the DCQCN log; window-blocked and paused ticks; `resume` rows against the host PAUSE and RESUME records; the cross-role join of sent packets and applied feedback; for a pair without congestion control (`congestion_control = none`), no DCQCN row and the configured rate on every tick (`days_roce_check`; `run-days-roce-campaign.sh`). | Scalar: the `roce_trace_*_executor_accept` logs of `configs/roce/` scenarios (timeout, NACK-only, host-PFC prefix, window prefix, RoCE DAG prefix, mixed RoCE and TCP) and the three `roce_trace_nocc_*_executor_accept` logs of reduced `configs/roce_fixed_rate/` scenarios (pairs without congestion control echoing CE under PFC, mixed with DCQCN pairs, and lossy), committed and compared byte for byte with an in-memory regeneration by `tests/leanguard_fixture_regeneration.rs`; hand-written sender and receiver fixtures with their mutations. | Trusts each row's `data_class` and the host PFC records themselves; a parked pair that cannot restart is trusted to write no `resume` row; a prefix certificate leaves pending events after its horizon unchecked. |
-| PFC | Switch-link PFC: each PAUSE and RESUME against the per-link thresholds and the controller sets of its queue (`days_mechanisms_check pfc`; `run-days-mechanism-campaign.sh`). Host-link PFC: the pause and resume of a host's pacers, in the RoCE row above, and the paused priorities of WFQ and FIFO switch queues, in their scheduling rows. | Scalar, with the two-worker CPU run required to match: `pfc_compiled_executor_accept.csv` from `configs/leanguard/pfc_switch.toml`. Scalar: `pfc_executor_accept.csv` from a hand-built image (`executor/tests/pfc_semantics.rs`). | A forged `control` row that names a controller and link the run does not have is accepted (the rules check internal consistency, not the switch threshold records that emitted the frame). The pause state that a resumed queue starts with is trusted when no later control row names its priority. |
+| RoCE queue pairs | Each data arrival at the receiver (notification point, frontier, ACK cadence, duplicates, NACK rate limit); each tick, frame, ACK, NACK and timeout at the sender, with its rate tied to the DCQCN log; when the sender can send next and whether it waits for the card; the cross-role join of sent packets and applied feedback; for a pair without congestion control (`congestion_control = none`), no DCQCN row and the configured rate on every row (`days_roce_check`; `run-days-roce-campaign.sh`). | Scalar: the `roce_trace_*_executor_accept` logs of `configs/roce/` scenarios (timeout, NACK-only, host-PFC prefix, window prefixes, RoCE DAG prefix, mixed RoCE and TCP) and of `tests/roce_witness.toml`, whole and cut before a turn, and the three `roce_trace_nocc_*_executor_accept` logs of reduced `configs/roce_fixed_rate/` scenarios (pairs without congestion control echoing CE under PFC, mixed with DCQCN pairs, and lossy), committed and compared byte for byte with an in-memory regeneration by `tests/leanguard_fixture_regeneration.rs`; hand-written receiver fixtures. Mutations of these logs must be rejected. | The logs do not show which waiting pair the card had to choose, or a pause of its class; witness replay checks both. Trusts each row's `data_class`. A prefix certificate leaves pending events after its horizon unchecked. |
+| PFC | Switch-link PFC: each PAUSE and RESUME against the per-link thresholds and the controller sets of its queue (`days_mechanisms_check pfc`; `run-days-mechanism-campaign.sh`). The paused priorities of WFQ and FIFO switch queues are checked in their scheduling rows, and host-link PFC by witness replay. | Scalar, with the two-worker CPU run required to match: `pfc_compiled_executor_accept.csv` from `configs/leanguard/pfc_switch.toml`. Scalar: `pfc_executor_accept.csv` from a hand-built image (`executor/tests/pfc_semantics.rs`). | A forged `control` row that names a controller and link the run does not have is accepted (the rules check internal consistency, not the switch threshold records that emitted the frame). The pause state that a resumed queue starts with is trusted when no later control row names its priority. |
 | ECN marking (the Kmin/Kmax/Pmax ramp) | Each queue's frozen ramp parameters and byte capacity; every admission decision recomputed from the queue's byte depth, the packet's kind and the stateless draw (the mark or drop the row records must equal the recomputed one); non-data packets (ACKs, NACKs, CNPs, PFC frames) never marked; each payload's kind constant across its rows (`days_aqm_check`; in CI inside `run-days-aqm-differential.sh`, which runs the whole AQM campaign through the shipped checker and its list-scan reference, plus generated mutants). | Scalar, with the two-worker CPU run required to match: `aqm_roce_acks.toml` (a step; RoCE ACKs share a marking queue with data) and `aqm_roce_acks_ramp.toml` (`configs/leanguard/`, `tests/leanguard_certificates.rs`). Scalar: `aqm_executor_accept`, `aqm_ramp_executor_accept` and `aqm_ramp_byte_overflow_executor_accept` from hand-built images (`executor/tests/aqm_semantics.rs`). | The packet kind is writer-trusted, as RoCE `data_class` is: a consistent relabel of all of a packet's rows is accepted (pinned by `aqm_roce_acks_whole_packet_relabel_trusted_limit_accept.csv`); binding the kind to the RoCE certificates through `flow_id` is not done. A seed rewritten consistently on every row is accepted. |
 | WFQ | Every enqueue, service start and completion of a WFQ queue in exact rationals: virtual time, start and finish tags, the least-tag choice among unpaused classes, each packet's fixed PFC class, and each `select`'s paused set against the run's PFC certificate; resumed queues from their `initial` row (`days_mechanisms_check wfq`; `run-days-mechanism-campaign.sh`). | Scalar, with the two-worker CPU run required to match: `sched_wfq.toml` fresh and resumed, `wfq_pfc.toml` with its PFC certificate, `wfq_incast.toml` resumed while paused with its PFC certificate. | Service starts are not checked for work conservation, so the certificate holds for the start times the run recorded (completion times are checked against serialization). The packet's class at enqueue is trusted. |
 | Static Priority | Every enqueue, schedule and departure of an SP queue: larger priority first, FIFO within a priority, the scheduled completion time; resumed queues from their `initial_*` rows (`days_sp_check`; `run-sp-campaign.sh`, with coverage). | Scalar, with the two-worker CPU run required to match: `sched_sp.toml` fresh and resumed; hand-written fixtures. | Under PFC, the queue's `pause`, `resume` and `initial_pause` rows give the paused classes, and service skips paused classes; the pause rows themselves are not checked against a PFC certificate. The SP CI scenario has no PFC monitor. |
@@ -823,8 +796,7 @@ rejected one has to read the message as well as the exit code.
 
 Days diagnostics use the complete `EventKey`. `days_dcqcn_check` additionally requires
 the input rows to arrive in strictly increasing `(EventKey, flow_id)` order, and `days_roce_check`
-requires its sender rows in strictly increasing `EventKey` order, except that the `resume` rows of
-one RESUME share its key, for one node in strictly increasing `flow_id`. A
+requires its sender rows in strictly increasing `EventKey` order. A
 `days_roce_check` diagnostic names the log it refers to (`sender:`, `receiver:` or `dcqcn:`) in
 `sender` and `trace` modes.
 

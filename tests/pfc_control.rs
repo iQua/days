@@ -6,10 +6,9 @@ use std::process::Command;
 
 use days::scenario::compile_config;
 use days_executor::{
-    FlowGeneratorKind, GeneratorStatus, HostState, MechanismTransitionRecord, NodeKind,
-    ObservationMode, PacketDescriptor, PacketKind, PfcControlAction, PfcControlTransitionRecord,
-    SchedulerKind, SimulationImage, packet_kind_name, run_scalar, run_scalar_with_observations,
-    run_scalar_with_witnesses,
+    HostState, MechanismTransitionRecord, NodeKind, ObservationMode, PacketDescriptor, PacketKind,
+    PfcControlAction, PfcControlTransitionRecord, SchedulerKind, SimulationImage, packet_kind_name,
+    run_scalar, run_scalar_with_observations, run_scalar_with_witnesses,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -41,66 +40,17 @@ fn waiting_packet(image: &SimulationImage, packet: &PacketDescriptor) -> Value {
     })
 }
 
-fn parked_and_released(
-    image: &SimulationImage,
-    before: &HostState,
-    after: &HostState,
-) -> (Vec<Value>, Vec<Value>) {
-    // Merge the per-class sets in generator (FlowId) order for Lean's flat inventory.
-    let mut classes = BTreeMap::new();
-    for (priority, positions) in before.pfc_state().unwrap().waiting.iter().enumerate() {
-        for &pos in positions {
-            assert!(classes.insert(pos, priority).is_none());
+/// The RoCE senders that wait for the card of a host. A PFC frame moves none of them.
+fn waiting_senders(before: &HostState, after: &HostState) -> Vec<Value> {
+    let waiting = |host: &HostState| host.pfc_state().unwrap().waiting.clone();
+    assert_eq!(waiting(before), waiting(after));
+    let mut senders = Vec::new();
+    for (class, positions) in waiting(before).iter().enumerate() {
+        for &position in positions {
+            senders.push(json!({"flow": before.generators[position].flow.0, "class": class}));
         }
     }
-    let mut parked = Vec::new();
-    let mut released = Vec::new();
-    for (pos, priority) in classes {
-        let generator = &before.generators[pos];
-        let FlowGeneratorKind::Roce(qp) = &generator.kind else {
-            panic!("parked non-RoCE generator")
-        };
-        let flow = &image.flows[generator.flow.0 as usize];
-        parked.push(json!({
-            "flow": generator.flow.0, "priority": priority, "token": qp.pacing_timer_payload.0,
-            "anchor": qp.pacer.first_pacing_time_ns, "interval": qp.pacer.pacing_interval_ns,
-            "position": pos, "data": flow.priority, "count": before.generators.len(),
-            "stages": before.stages.len(), "blocked": generator.next_emission.status == GeneratorStatus::Blocked,
-            "armed": qp.pacer_armed, "variable": qp.variable_window,
-            "next": qp.next_psn, "una": qp.snd_una, "sent": generator.bytes_emitted,
-            "total": qp.pacer.total_bytes, "controllerArmed": qp.controller.armed,
-            "increaseArmed": qp.controller.increase_armed,
-            "decreasePending": qp.controller.decrease_pending,
-        }));
-        if !after.pfc_state().unwrap().waiting[priority].contains(&pos) {
-            let current = &after.generators[pos];
-            let FlowGeneratorKind::Roce(qp) = &current.kind else {
-                panic!("released non-RoCE generator")
-            };
-            assert_eq!(generator.flow, current.flow);
-            released.push(json!({
-                "flow": current.flow.0, "tick": current.next_emission.departure_time_ns,
-                "armed": qp.pacer_armed, "anchor": qp.pacer.first_pacing_time_ns,
-            }));
-        }
-    }
-    (parked, released)
-}
-
-fn sender_rows(
-    records: &[MechanismTransitionRecord],
-    control: &PfcControlTransitionRecord,
-) -> Vec<Value> {
-    let mut controls = Vec::new();
-    for row in records.iter().filter(|r| r.key() == control.key) {
-        match row {
-            MechanismTransitionRecord::PfcControl(c) => controls.push(c),
-            _ => {}
-        }
-    }
-    // The resumed run must reproduce the uninterrupted run's control row exactly once.
-    assert_eq!(controls, [control]);
-    Vec::new()
+    senders
 }
 
 fn capture(image: &SimulationImage, control: &PfcControlTransitionRecord) -> Value {
@@ -157,17 +107,15 @@ fn capture(image: &SimulationImage, control: &PfcControlTransitionRecord) -> Val
     let owner = cut.nodes[event.target as usize];
     assert_eq!(owner.id, control.node);
     let slot = owner.state_slot as usize;
-    let (parked, released, final_cursor) = match owner.kind {
+    let (senders, final_cursor) = match owner.kind {
         NodeKind::Host => {
             let h = &post.host_states[slot];
-            let (parked, released) = parked_and_released(&cut, &cut.host_states[slot], h);
-            (parked, released, h.next_origin_seq)
+            (
+                waiting_senders(&cut.host_states[slot], h),
+                h.next_origin_seq,
+            )
         }
-        NodeKind::Switch => (
-            Vec::new(),
-            Vec::new(),
-            post.switch_states[slot].next_origin_seq,
-        ),
+        NodeKind::Switch => (Vec::new(), post.switch_states[slot].next_origin_seq),
     };
     let (link, cursor, queue, busy, ready, holders, after) = match owner.kind {
         NodeKind::Host => {
@@ -231,8 +179,16 @@ fn capture(image: &SimulationImage, control: &PfcControlTransitionRecord) -> Val
             "time": e.time_ns, "phase": e.event_phase, "origin": e.event_origin_node,
             "seq": e.event_origin_sequence, "kind": e.kind, "target": e.target, "payload": e.payload,
         })).collect();
-    let resumes = sender_rows(&post.diagnostics.unwrap().mechanism_transitions, control);
-    assert_eq!(resumes, released);
+    // The resumed run reproduces the uninterrupted run's control row exactly once.
+    let records = post.diagnostics.unwrap().mechanism_transitions;
+    let controls = records.iter().filter(|r| r.key() == control.key);
+    let controls: Vec<_> = controls
+        .filter(|r| matches!(r, MechanismTransitionRecord::PfcControl(_)))
+        .collect();
+    assert_eq!(
+        controls,
+        [&MechanismTransitionRecord::PfcControl(control.clone())]
+    );
     let fifo = owner.kind == NodeKind::Switch
         && matches!(
             cut.switch_states[slot].queues[0].scheduler,
@@ -245,7 +201,7 @@ fn capture(image: &SimulationImage, control: &PfcControlTransitionRecord) -> Val
         "now": now, "controller": event.event_origin_node, "seq": event.event_origin_sequence,
         "payload": event.payload, "priority": header.priority, "pause": header.pause,
         "cursor": cursor, "busy": busy.map(|id| id.0), "ready": ready, "holders": holders,
-        "waiting": waiting, "parked": parked, "after": after, "children": children, "resumes": resumes,
+        "waiting": waiting, "senders": senders, "after": after, "children": children,
     })
 }
 
@@ -274,11 +230,12 @@ fn pfc_control_arrivals() {
         assert!(role.clone().any(|c| c["pause"] == true));
         assert!(role.any(|c| c["pause"] == false && c["children"][0]["kind"] == "tx_ready"));
     }
-    assert!(
-        cases
-            .iter()
-            .any(|c| c["resumes"].as_array().unwrap().len() > 1)
-    );
+    // Some frame ends a pause for senders alone, with an empty queue.
+    let length = |c: &Value, field: &str| c[field].as_array().unwrap().len();
+    assert!(cases.iter().any(|c| c["pause"] == false
+        && length(c, "waiting") == 0
+        && length(c, "senders") > 1
+        && length(c, "children") == 1));
 
     let mut input = tempfile::NamedTempFile::new().unwrap();
     for case in cases {

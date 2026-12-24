@@ -207,74 +207,46 @@ private def collect (run : Run) (events : List EventRow) :
           children := children.insert n (row.event :: children.getD n [])
   return children
 
-/-- Host-link PFC parks a queue pair at a paused tick. A final RESUME
-restarts just those pairs on the first grid point strictly after the frame.
-The transport projection supplies the current anchor and remaining work. -/
-private structure Pacer where
-  token : Nat
-  anchor : Nat
-  armed : Bool
-  unfinished : Bool
+private def isTick (p : Packet) : Bool :=
+  ["roce_pacing_timer", "swift_pacing_timer", "hpcc_pacing_timer"].contains p.kind
 
-private def pacers (sources senders roce : String) :
-    Except String (Std.HashMap (Nat × Nat) (Pacer × Nat)) := do
-  let grids ← rows sources Sources.sourceHeader
-      fun _ get => do
-    if (← get "kind") != "roce" then return none
-    return some (← u64 (← get "flow_id"), ← u64 (← get "interval_ns"), ← u64 (← get "limit"))
-  let byFlow := Std.HashMap.ofList (grids.filterMap id)
-  if byFlow.isEmpty then return ∅
-  let stopped ← rows senders Sources.senderHeader fun _ get => do
-    if (← get "status") != "stopped" then return none
-    let .step step ← stamp (← get "at") | return none
-    return some (step, ← u64 (← get "flow_id"))
-  let stopped := Std.HashSet.ofList (stopped.filterMap id)
-  let records ← rows roce
-      "at,node_id,flow_id,grid_anchor_ns,pacing_timer_payload,next_psn,snd_una,rto_deadline_ns,rto_ns,window_bytes,pacer_armed,variable_window,window_parked"
-      fun _ get => do
+private def isFrame (p : Packet) : Bool := ["roce_data", "swift_data", "hpcc_data"].contains p.kind
+
+/-- The status of each RoCE sender after the steps that change it, by step. -/
+private def senderStates (sources senders : String) :
+    Except String (Std.HashMap Nat (List (Nat × Bool))) := do
+  let paced ← rows sources Sources.sourceHeader fun _ get => do
+    return (← u64 (← get "flow_id"), ["roce", "swift", "hpcc"].contains (← get "kind"))
+  let paced := Std.HashSet.ofList (paced.filterMap fun (flow, yes) => if yes then some flow else none)
+  let states ← rows senders Sources.senderHeader fun _ get => do
     let .step step ← stamp (← get "at") | return none
     let flow ← u64 (← get "flow_id")
-    let (interval, limit) ← lookup byFlow flow "RoCE grid"
-    let remaining := !stopped.contains (step, flow) && (← u64 (← get "next_psn")) < limit &&
-      (← u64 (← get "snd_una")) < limit
-    let anchor ← u64 (← get "grid_anchor_ns")
-    return some ((step, flow), (Pacer.mk (← u64 (← get "pacing_timer_payload")) anchor
-      (← bit (← get "pacer_armed")) remaining, interval))
-  return Std.HashMap.ofList (records.filterMap id)
+    let scheduled := (← get "status") == "scheduled"
+    return if paced.contains flow then some (step, flow, scheduled) else none
+  return states.foldl (init := ∅) fun m row => match row with
+    | some (step, sender) => m.insert step (sender :: m.getD step [])
+    | none => m
 
-private def park (ps : Pauses) (net : Network) (state : Std.HashMap (Nat × Nat) (Pacer × Nat))
-    (step stop line : Nat) (e : Event) (p : Packet) (child : List Event) (sent : List Nat) :
-    Except String Pauses := do
-  let id := e.target
-  if p.kind == "pfc" then
-    let held := ps.getD (id, p.priority.getD 0) {}
-    let mut due := []
-    if p.pause == some false && held.controllers == [e.key.origin] then
-      for flow in held.parked do
-        let (s, interval) ← lookup state (step, flow) "resumed pacer"
-        let now := e.key.time
-        let tick := if now < s.anchor then s.anchor else
-          s.anchor + ((now - s.anchor) / interval + 1) * interval
-        require line (interval > 0 && s.armed == (tick ≤ stop)) "invalid PFC restart"
-        if tick ≤ stop then due := (s.token, tick) :: due
-    let timers := child.filter (·.kind == "pacing_timer")
-    require line (timers.map (fun c => (c.payload, c.key.time)) == due.reverse)
-      "PFC restart grid mismatch"
-    return ps
-  let f ← lookup net.flows p.flow "paced flow"
-  let key := (id, f.priority)
-  let held := ps.getD key {}
-  if held.controllers.isEmpty || f.source != id then return ps
-  let tick := e.kind == "pacing_timer" &&
-    (p.kind == "roce_pacing_timer" || p.kind == "hpcc_pacing_timer")
-  if !tick && !held.parked.contains p.flow then return ps
-  let (s, _) ← lookup state (step, p.flow) "paused pacer"
-  if tick then
-    require line (!s.armed && sent.isEmpty && !child.any (·.kind == "pacing_timer"))
-      "paused host pacer advanced"
-  let mut parked := held.parked.erase p.flow
-  if s.unfinished && !s.armed then parked := (p.flow :: parked).mergeSort
-  return ps.insert key {held with parked}
+/-- The waiting sender that the card of a host serves now, if the queue does not go first. Its
+order is that of the flow numbers. `queued` is the first packet of the queue that may leave. A
+control packet goes before every sender. The queue has the place after the last sender. -/
+private def turn (ps : Pauses) (id next : Nat) (queued : Option Packet) : Option Nat :=
+  let open_ := (List.range 8).flatMap fun priority =>
+    let held := ps.getD (id, priority) {}
+    if held.controllers.isEmpty then held.waiting else []
+  if queued.any isControl then none
+  else (open_.filter (next ≤ ·)).min? <|> (if queued.isNone then open_.min? else none)
+
+/-- A sender waits exactly while it is scheduled and has no tick. -/
+private def wait (net : Network) (ps : Pauses) (ticks : Std.HashSet Nat)
+    (states : List (Nat × Bool)) : Except String Pauses :=
+  states.foldlM (init := ps) fun ps (flow, scheduled) => do
+    let f ← lookup net.flows flow "sender"
+    let key := (f.source, f.priority)
+    let held := ps.getD key {}
+    let others := held.waiting.erase flow
+    let waiting := if scheduled && !ticks.contains flow then (flow :: others).mergeSort else others
+    return ps.insert key {held with waiting}
 
 private def applyFrame (ps : Pauses) (q : Queue) (e : Event) (p : Packet) (line : Nat) :
     Except String Pauses := do
@@ -286,8 +258,7 @@ private def applyFrame (ps : Pauses) (q : Queue) (e : Event) (p : Packet) (line 
   require line (p.controlledLink == some q.link && held.controllers.contains owner != add)
     "invalid PFC controller transition"
   let controllers := if add then (owner :: held.controllers).mergeSort else held.controllers.erase owner
-  let parked := if controllers.isEmpty then [] else held.parked
-  return ps.insert key ⟨controllers, parked⟩
+  return ps.insert key {held with controllers}
 
 deriving instance BEq for LeanGuard.Shared.Witness.Packet
 
@@ -317,10 +288,12 @@ private def checkResidents (packets final : Packets) (marked : Std.HashSet Nat)
 
 /-- Every service reserves a nonpreemptive interval and two unique events.
 Inventory conservation then accounts for each delivery, including a drop,
-a zero-delay handoff, or a child still pending at the cut. -/
+a zero-delay handoff, or a child still pending at the cut. `served` holds, for each host, the
+flow number from which its card goes on, and the result is that at the end. -/
 def replay (net : Network) (cs : Channels) (run : Run) (fresh : Bool)
     (initial final : Boundary) (kinds : Std.HashMap Nat String)
-    (packets resident : Packets) (events : List EventRow) (ledger sources senders roce : String) : Except String Unit := do
+    (packets resident : Packets) (events : List EventRow) (ledger sources senders : String)
+    (served : Std.HashMap Nat Nat) : Except String (Std.HashMap Nat Nat) := do
   let children ← collect run events
   if fresh then checkFresh initial.nodes packets events
   let mut allocated : Std.HashMap Nat (List Packet) := ∅
@@ -341,8 +314,13 @@ def replay (net : Network) (cs : Channels) (run : Run) (fresh : Bool)
   for (id, q) in qs do
     depths := depths.insert id (← q.waiting.foldlM (fun n (i, _) =>
       return n + (← lookup packets i "queue packet").bytes) 0)
-  let state ← if qs.any (fun _ q => q.pfc && q.scheduler == .hostFifo) then
-      pacers sources senders roce else pure ∅
+  let states ← senderStates sources senders
+  let mut served := served
+  let mut ticks : Std.HashSet Nat := ∅
+  for row in events do
+    if row.stamp == .initial && row.event.kind == "pacing_timer" then
+      let p ← lookup packets row.event.payload "tick"
+      if isTick p then ticks := ticks.insert p.flow
   let count := ns.size
   for row in events do
     let .step step := row.stamp | continue
@@ -362,9 +340,7 @@ def replay (net : Network) (cs : Channels) (run : Run) (fresh : Bool)
     let mut disposition := ""
     let mut ce := none
     let mut wake := false
-    if n.host && q.pfc && e.kind != "tx_ready" && e.kind != "tx_complete" then
-      if let some p := packets.get? e.payload then
-        ps ← park ps net state step run.stop line e p child row.enqueued
+    let mut sender := none
     match e.kind with
     | "tx_complete" =>
       let some (pid, hop) := q.busy | throw s!"line {line}: completion without service"
@@ -374,10 +350,23 @@ def replay (net : Network) (cs : Channels) (run : Run) (fresh : Bool)
       n := {n with departed := n.departed + 1}
     | "tx_ready" =>
       require line (q.ready && q.busy.isNone) "unsolicited or preempting service"
-      let (next, chosen) ← select net packets ps id line q
+      if n.host then
+        let queued ← q.waiting.findM? (eligible net packets ps id)
+        sender := turn ps id (served.getD id 0) (queued.bind (packets.get? ·.1))
+      if let some flow := sender then
+        let [p] := created | throw s!"line {line}: no frame of flow {flow}, whose turn it is"
+        require line (p.flow == flow && isFrame p && p.payload == id + count * n.payload &&
+          row.enqueued == [p.payload]) "a frame of a sender whose turn it is not"
+        served := served.insert id (flow + 1)
+        q := {q with ready := false, busy := some (p.payload, 0)}
+        n := {n with payload := n.payload + 1, sourced := n.sourced + 1}
+        let timers := child.filter (fun c => c.kind == "pacing_timer" || c.kind == "timeout")
+        outgoing ← transmit net cs q link p 0 now (n.origin + timers.length) line
+      let (next, chosen) ← if sender.isSome then pure (q, none) else select net packets ps id line q
       q := next
       if let some (pid, hop) := chosen then
         let p ← lookup packets pid "selected packet"
+        if n.host && !isControl p then served := served.insert id 0
         if !n.host then depths := depths.insert id (depths.getD id 0 - p.bytes)
         if q.pfc && !n.host then
           let f ← lookup net.flows p.flow "flow"
@@ -436,14 +425,24 @@ def replay (net : Network) (cs : Channels) (run : Run) (fresh : Bool)
           let f ← lookup net.flows p.flow "notify flow"
           let delay ← lookup cs.lanes (id, f.target) "notify channel"
           outgoing := [⟨⟨now + delay, 0, id, n.origin⟩, "remote_arrival", f.target, p.payload, none⟩]
-    else
+    else if sender.isNone then
       require line (row.enqueued.isEmpty && created.length == frame.toList.length)
         "unexpected service allocation or injection"
+    if n.host then
+      if e.kind == "pacing_timer" then
+        let p ← lookup packets e.payload "tick"
+        if isTick p then ticks := ticks.erase p.flow
+      for c in child do
+        if c.kind == "pacing_timer" then
+          let p ← lookup packets c.payload "tick"
+          if isTick p then ticks := ticks.insert p.flow
+      ps ← wait net ps ticks (states.getD step [])
     if let some control := frame then outgoing := control :: outgoing
     let service := child.filter (fun c => c.kind == "tx_complete" || c.kind == "remote_arrival")
     require line (service == outgoing) "service choice, link timing or PFC delivery mismatch"
     if q.busy.isNone && !q.ready then
-      wake := wake || (← q.waiting.anyM (eligible net packets ps id))
+      wake := wake || (← q.waiting.anyM (eligible net packets ps id)) ||
+        (n.host && (turn ps id 0 none).isSome)
     else wake := false
     let ready := child.filter (·.kind == "tx_ready")
     -- TCP can request a wakeup on feedback even when all host packets
@@ -463,6 +462,7 @@ def replay (net : Network) (cs : Channels) (run : Run) (fresh : Bool)
   unless same ms final.monitors do throw "final PFC monitors disagree"
   unless same ps final.pauses do throw "final pause state mismatch"
   checkResidents packets resident marked qs events ledger
+  return served
 
 /-- Compare the producer's saved tables literally, including pending event keys,
 resident descriptors and pause state. A suffix alone has no prior cut. -/
@@ -472,6 +472,7 @@ private structure Cut where
   cs : Channels
   fixed : List String
   saved : List (List String)
+  served : Std.HashMap Nat Nat
 
 private def snapshot (label : String) (tables : List String) :=
   tables.map fun csv => (csv.splitOn "\n").filterMap fun s => (s.dropPrefix? label).map (·.toString)
@@ -481,7 +482,7 @@ private def window (routing : String) (prior : Option Cut) (runCsv flows links c
     Except String Cut := do
   let run ← parseRun runCsv
   let tables := [nodes, queues, monitors, pauses, senders, eventsCsv, packetsCsv, ledger, roce]
-  -- A RoCE pacer's anchor can change on a window restart.
+  -- The first column of a RoCE sender is the time of its last frame.
   let stable := (sources.splitOn "\n").map fun s =>
     let cells := s.splitOn ","
     if cells[2]? == some "roce" then String.intercalate "," (cells.set 3 "") else s
@@ -507,8 +508,9 @@ private def window (routing : String) (prior : Option Cut) (runCsv flows links c
       if packets.contains p.payload then throw "reused packet identity"
       packets := packets.insert p.payload p
   let kinds ← Sources.check net run prior.isNone sources senders events packets
-  replay net cs run prior.isNone initial final kinds packets resident events ledger sources senders roce
-  return ⟨run, net, cs, fixed, snapshot "final," tables⟩
+  let served ← replay net cs run prior.isNone initial final kinds packets resident events ledger
+    sources senders ((prior.map (·.served)).getD ∅)
+  return ⟨run, net, cs, fixed, snapshot "final," tables, served⟩
 
 def checkWindows (routing : String) (dirs : List String) : IO (Except String Nat) := do
   let mut previous := none

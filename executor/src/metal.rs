@@ -1324,7 +1324,6 @@ impl MetalExecutor {
         #[cfg(feature = "metal-test-hooks")]
         {
             reset_dominant_arena_high_water();
-            crate::device_pfc::take_resume_scan_counts_for_testing();
             crate::merge_audit::reset();
         }
         // Reuse a Metal validation only while the image still owns its validated state tables.
@@ -2125,14 +2124,16 @@ impl MetalPlan {
             }
         }
 
+        // Whether a switch sends PFC frames, a link uses credit, and a host has a card.
         let mut has_pfc = false;
         let mut has_credit = false;
+        let mut has_card = false;
         for node in &image.nodes {
             let slot = node.id.0 as usize;
             match node.kind {
                 NodeKind::Host => {
                     let state = &image.host_states[node.state_slot as usize];
-                    has_pfc |= state.pfc_state().is_some();
+                    has_card |= state.pfc.is_some();
                     has_credit |= state.credit_state().is_some();
                     queue_caps[slot] = queue_caps[slot].max(state.queue.len());
                 }
@@ -2384,6 +2385,8 @@ impl MetalPlan {
         let queue_slots = checked_sum_usize(&queue_caps, "queue slots")?;
         let (inbound, max_controllers) =
             crate::device_sizing::inbound_producers(image, notify.as_ref(), has_pfc, has_credit);
+        // A host with a card has a row in the PFC region also when no switch sends PFC frames.
+        let controllers = max_controllers.or((has_card && !has_credit).then_some(0));
         let inbound_words = inbound.iter().map(|row| row.len()).sum();
         let has_stages = concurrency.as_ref().is_some_and(|c| c.has_stages());
         let worklist_capacity = node_count
@@ -2441,7 +2444,7 @@ impl MetalPlan {
             inbound: inbound_words,
             stream_state: streams.state.words,
             stream_records: streams.records.len(),
-            scheduler: crate::planner_capacity::scheduler_words(image, max_controllers)
+            scheduler: crate::planner_capacity::scheduler_words(image, controllers)
                 .map_err(MetalError::Validation)?,
         };
         let (planned_bytes, limit_bytes) = crate::planner_capacity::plan_budget(
@@ -2612,7 +2615,7 @@ impl MetalPlan {
 
         let mut scheduler_state =
             prepare_device_schedulers(image).map_err(MetalError::Validation)?;
-        let pfc_param = if has_pfc {
+        let pfc_param = if (has_pfc || has_card) && !has_credit {
             scheduler_state.reserve_exact(dimensions.scheduler - scheduler_state.len());
             let offset = crate::device_pfc::append_pfc_region(image, &mut scheduler_state)
                 .map_err(MetalError::Validation)?;
@@ -4532,8 +4535,6 @@ struct DominantArenaDiagnosticLayout {
     remote_high_water_offset: usize,
     node_count: usize,
     queue_high_water_offset: usize,
-    /// Start of the RESUME scan counters in `scheduler_state`.
-    resume_scan_offset: usize,
     /// Start of the merge audit rows in `stream_state`.
     merge_audit_offset: usize,
 }
@@ -4601,15 +4602,6 @@ impl MetalBuffers {
             plan.params[35] = stream_high_water_offset as u64;
             plan.params[36] = remote_high_water_offset as u64;
             plan.params[37] = queue_high_water_offset as u64;
-            // Append a zeroed RESUME counter row per LP. Parameter word 38 holds the offset.
-            let resume_scan_offset = plan.scheduler_state.len();
-            plan.scheduler_state.resize(
-                resume_scan_offset
-                    + (plan.params[0] as usize)
-                        .saturating_mul(crate::device_pfc::RESUME_SCAN_COUNT_WORDS),
-                0,
-            );
-            plan.params[38] = resume_scan_offset as u64;
             // Parameter word 39 locates the merge audit and its flow-source table.
             let merge_audit_offset = plan.stream_state.len();
             let region = crate::merge_audit::hook_region(
@@ -4627,7 +4619,6 @@ impl MetalBuffers {
                 remote_high_water_offset,
                 node_count: plan.params[0] as usize,
                 queue_high_water_offset,
-                resume_scan_offset,
                 merge_audit_offset,
             }
         };
@@ -4821,14 +4812,6 @@ impl MetalBuffers {
         {
             self.record_dominant_arena_high_water();
             let layout = &self.dominant_arena_diagnostics;
-            crate::device_pfc::record_resume_scan_counts(
-                &self.planes[27].read_range(
-                    layout.resume_scan_offset,
-                    layout
-                        .node_count
-                        .saturating_mul(crate::device_pfc::RESUME_SCAN_COUNT_WORDS),
-                ),
-            );
             crate::merge_audit::record(
                 &self.planes[25].read_range(
                     layout.merge_audit_offset,
@@ -5123,18 +5106,14 @@ impl MetalBuffers {
         // image. Each decoder must read the input state before overwriting it.
         let (mut host_states, mut switch_states) = run_image.take_states();
         let image = run_image.image();
-        // Decode stages before restoring pacer anchors and rebuilding the parked sets.
-        // A stage released during this run can move its pair's pacing anchor.
-        let released = match &stage_rows {
-            None => Vec::new(),
-            Some(rows) => crate::device_stage::decode_stage_rows(rows, image, &mut host_states)
-                .map_err(|_| MetalError::DeviceExecution {
+        if let Some(rows) = &stage_rows {
+            crate::device_stage::decode_stage_rows(rows, image, &mut host_states).map_err(
+                |_| MetalError::DeviceExecution {
                     code: 96,
                     node: None,
-                })?,
-        };
-        // Decode RoCE receivers and selective state before restoring generators and rebuilding
-        // the parked sets so selective senders see their restored state and off-grid anchors.
+                },
+            )?;
+        }
         if let Some(region) = &roce_region {
             crate::device_mechanism::decode_roce_receivers(region, &mut host_states).map_err(
                 |_| MetalError::DeviceExecution {
@@ -5259,12 +5238,6 @@ impl MetalBuffers {
                                 })?;
                             }
                             crate::device_mechanism::GENERATOR_KIND_ROCE => {
-                                let is_selective =
-                                    state.roce_selective.as_deref().is_some_and(|sel| {
-                                        sel.senders
-                                            .binary_search_by_key(&generator.flow, |s| s.flow)
-                                            .is_ok()
-                                    });
                                 let FlowGeneratorKind::Roce(roce) = &mut generator.kind else {
                                     return Err(MetalError::DeviceExecution {
                                         code: 96,
@@ -5275,11 +5248,6 @@ impl MetalBuffers {
                                 crate::device_mechanism::decode_roce_generator(
                                     &generators[offset..offset + GENERATOR_WORDS],
                                     roce,
-                                    is_selective
-                                        || released
-                                            .get(generator.flow.0 as usize)
-                                            .copied()
-                                            .unwrap_or(false),
                                 )
                                 .map_err(|_| {
                                     MetalError::DeviceExecution {
@@ -5381,7 +5349,6 @@ impl MetalBuffers {
                             state,
                         )
                         .map_err(MetalError::Validation)?;
-                        crate::device_mechanism::recompute_waiting(image, state);
                     } else if let Some(credit_offset) =
                         crate::device_credit::credit_region_offset(params[PARAM_PFC_OFFSET])
                     {
@@ -5392,7 +5359,6 @@ impl MetalBuffers {
                             state,
                         )
                         .map_err(MetalError::Validation)?;
-                        crate::device_mechanism::recompute_waiting(image, state);
                     }
                 }
                 NodeKind::Switch => {
@@ -6774,8 +6740,7 @@ fn compile_library(
 ) -> Result<Retained<ProtocolObject<dyn MTLLibrary>>, MetalError> {
     #[cfg(feature = "metal-test-hooks")]
     let instrumented_source = format!(
-        "#define DAYS_DOMINANT_ARENA_HIGH_WATER 1\n#define DAYS_RESUME_SCAN_COUNT 1\n\
-         #define DAYS_MERGE_AUDIT 1\n{}",
+        "#define DAYS_DOMINANT_ARENA_HIGH_WATER 1\n#define DAYS_MERGE_AUDIT 1\n{}",
         include_str!("metal_kernels.metal")
     );
     #[cfg(feature = "metal-test-hooks")]

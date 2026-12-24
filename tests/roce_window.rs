@@ -67,8 +67,8 @@ fn window_keys_lower_with_their_defaults() {
     assert_eq!(
         lowered_windows(&lower(WINDOW)),
         [
-            (200_000, false),
             (4_000, false),
+            (200_000, false),
             (20_000, true),
             (8_000, true)
         ]

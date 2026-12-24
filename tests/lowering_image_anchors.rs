@@ -56,8 +56,8 @@ fn gpt13b_lowers_to_its_frozen_image() {
         &aicb::lower("gpt13b-simai.toml"),
         ImageFingerprint {
             flows: 2_048,
-            debug_bytes: 15_207_992,
-            debug_fnv1a64: 0xe500_2742_d39e_7d17,
+            debug_bytes: 15_015_992,
+            debug_fnv1a64: 0xc775_1c03_3f95_866d,
         },
     );
 }

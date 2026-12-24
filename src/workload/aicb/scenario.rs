@@ -583,8 +583,7 @@ fn transport_traffic(fabric: &SimaiFabric) -> String {
          rate_decrease_interval_ns = {decrease}\n\
          rp_timer_ns = {rp}\n\
          fast_recovery_times = {fast}\n\
-         clamp_target_rate = {clamp}\n\
-         pacing_interval_ns = {pacing}\n\n\
+         clamp_target_rate = {clamp}\n\n\
          [roce]\n\
          retransmit_timeout_ns = {rto}\n\
          ack_every_packets = {ack_every}\n\
@@ -604,7 +603,6 @@ fn transport_traffic(fabric: &SimaiFabric) -> String {
         rp = dcqcn.rp_timer_ns,
         fast = dcqcn.fast_recovery_times,
         clamp = dcqcn.clamp_target_rate,
-        pacing = dcqcn.pacing_interval_ns,
         rto = roce.retransmit_timeout_ns,
         ack_every = roce.ack_every_packets,
         nack = roce.nack_interval_ns,

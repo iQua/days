@@ -5,10 +5,10 @@
 //! from PFC. Plain and PFC plans allocate no credit region.
 //!
 //! - `[R .. R + node_count]`: per-node absolute offset of the LP's credit row in
-//!   `scheduler_state`, or [`NONE`] when the LP owns neither a credited egress nor a credited
-//!   switch ingress.
-//! - `[R + node_count .. R + node_count + flow_count]`: per-flow host RoCE queue-pair slot index
-//!   for flows whose source is a credit-controlled host (`NONE` otherwise).
+//!   `scheduler_state`, or [`NONE`] when the LP owns neither a credited egress, nor a credited
+//!   switch ingress, nor a RoCE sender.
+//! - `[R + node_count .. R + node_count + flow_count]`: per-flow class word, as in the PFC region
+//!   ([`crate::device_pfc`]).
 //! - Per-LP credit row at `row`:
 //!   - Header ([`CREDIT_ROW_HEADER_WORDS`] = 5 words):
 //!     `[has_egress, initial_credits, available_credits, unit_bytes, tail_count]`
@@ -18,19 +18,16 @@
 //!     `[controlled_link, target_lp, delay_ns, unit_bytes, coalesce_units, occupancy_units,
 //!       pending_return_units]`
 //!     (`occupancy_units` and `pending_return_units` are device-written).
-//!   - Host row tail (`tail_count = roce_pair_count`):
-//!     - `[row + 5 .. row + 5 + Q]`: RoCE queue-pair `FlowId`s in ascending generator-position
-//!       order.
-//!     - `[row + 5 + Q .. row + 5 + Q + ceil(Q / 64)]`: single link-wide parked bitset (initialized
-//!       from the union of `HostPfcState::pause_parked[0..8]`; derived device state, recomputed on
-//!       readback via `device_mechanism::recompute_pause_parked`).
+//!   - Host row tail (`tail_count = 0`): the card of the host, see
+//!     [`crate::device_pfc::append_card`]. A host with senders on a link without credit has a row
+//!     with `has_egress = 0`.
 
 #![cfg_attr(
     not(any(feature = "cuda", all(feature = "metal", target_vendor = "apple"))),
     allow(dead_code)
 )]
 
-use crate::device_pfc::parked_bitset_words;
+use crate::device_pfc::{append_card, host_card_words, restore_card};
 use crate::{HostState, NodeKind, SimulationImage, SwitchQueueState};
 
 pub(crate) const NONE: u64 = u64::MAX;
@@ -94,16 +91,6 @@ enum CreditRow<'a> {
     Host(&'a HostState),
 }
 
-/// The place and flow of each RoCE sender of a host, in the order of their places.
-fn host_queue_pairs(state: &HostState) -> impl Iterator<Item = (usize, u64)> + '_ {
-    state
-        .generators
-        .iter()
-        .enumerate()
-        .filter(|(_, generator)| crate::validate::card::takes_part(&generator.kind))
-        .map(|(position, generator)| (position, generator.flow.0))
-}
-
 fn credit_rows(image: &SimulationImage) -> impl Iterator<Item = (usize, CreditRow<'_>)> + '_ {
     image.nodes.iter().filter_map(|node| {
         let lp = node.id.0 as usize;
@@ -116,7 +103,7 @@ fn credit_rows(image: &SimulationImage) -> impl Iterator<Item = (usize, CreditRo
             NodeKind::Host => image
                 .host_states
                 .get(node.state_slot as usize)
-                .filter(|state| state.credit_state().is_some())
+                .filter(|state| state.pfc.is_some())
                 .map(|state| (lp, CreditRow::Host(state))),
         }
     })
@@ -164,7 +151,7 @@ pub(crate) fn credit_frame_transition_bound(image: &SimulationImage, counts: &[u
 /// Exact number of `u64` words [`append_credit_region`] appends to `scheduler_state`. Zero when
 /// the image carries no host or switch credit state.
 pub(crate) fn credit_region_words(image: &SimulationImage) -> usize {
-    if credit_rows(image).next().is_none() {
+    if !crate::device_pfc::image_has_credit(image) {
         return 0;
     }
     let mut words = image.nodes.len().saturating_add(image.flows.len());
@@ -176,10 +163,7 @@ pub(crate) fn credit_region_words(image: &SimulationImage) -> usize {
                 words = words.saturating_add(ingresses.saturating_mul(CREDIT_INGRESS_WORDS));
             }
             CreditRow::Host(state) => {
-                let pairs = host_queue_pairs(state).count();
-                words = words
-                    .saturating_add(pairs)
-                    .saturating_add(parked_bitset_words(pairs));
+                words = words.saturating_add(host_card_words(state));
             }
         }
     }
@@ -192,13 +176,14 @@ pub(crate) fn append_credit_region(
     image: &SimulationImage,
     words: &mut Vec<u64>,
 ) -> Result<Option<usize>, String> {
-    if credit_rows(image).next().is_none() {
+    if !crate::device_pfc::image_has_credit(image) {
         return Ok(None);
     }
     let node_count = image.nodes.len();
     let flow_count = image.flows.len();
     let region = words.len();
-    words.resize(region + node_count + flow_count, NONE);
+    words.resize(region + node_count, NONE);
+    words.extend(image.flows.iter().map(crate::device_pfc::flow_class_word));
 
     for (lp, row) in credit_rows(image) {
         let start = words.len();
@@ -245,40 +230,19 @@ pub(crate) fn append_credit_region(
                 }
             }
             CreditRow::Host(state) => {
-                let pfc = state.pfc.as_deref().expect("credit host owns HostPfcState");
-                let egress = pfc
-                    .credit_state()
-                    .expect("credit host owns CreditEgressState");
-                let pairs: Vec<(usize, u64)> = host_queue_pairs(state).collect();
-                let bitset_words = parked_bitset_words(pairs.len());
-                words.extend_from_slice(&[
-                    1_u64,
-                    egress.initial_credits,
-                    egress.available_credits,
-                    egress.unit_bytes,
-                    pairs.len() as u64,
-                ]);
-                let list_start = words.len();
-                let bitset_start = list_start + pairs.len();
-                words.resize(bitset_start + bitset_words, 0);
-
-                // Collect parked generator positions across all 8 priority buckets into one
-                // link-wide bitset indexed by RoCE QP slot.
-                let mut parked_slots = Vec::new();
-                for (slot, (position, flow)) in pairs.iter().copied().enumerate() {
-                    words[list_start + slot] = flow;
-                    let flow_slot = usize::try_from(flow)
-                        .ok()
-                        .filter(|&flow_idx| flow_idx < flow_count)
-                        .ok_or("credit queue pair references an unknown flow")?;
-                    words[region + node_count + flow_slot] = slot as u64;
-                    if pfc.waiting.iter().any(|set| set.contains(&position)) {
-                        parked_slots.push(slot);
-                    }
-                }
-                for slot in parked_slots {
-                    words[bitset_start + slot / 64] |= 1_u64 << (slot % 64);
-                }
+                words.extend_from_slice(&match state.credit_state() {
+                    Some(egress) => [
+                        1,
+                        egress.initial_credits,
+                        egress.available_credits,
+                        egress.unit_bytes,
+                        0,
+                    ],
+                    None => [0; CREDIT_ROW_HEADER_WORDS],
+                });
+                let classes = region + node_count..region + node_count + flow_count;
+                append_card(state, classes, words)
+                    .map_err(|error| format!("host LP {lp}: {error}"))?;
             }
         }
     }
@@ -286,11 +250,7 @@ pub(crate) fn append_credit_region(
     Ok(Some(region))
 }
 
-/// Restores a host's credit egress counter from the device credit region.
-///
-/// Immutable header words and the RoCE queue-pair list are verified rather than trusted.
-/// `HostPfcState::pause_parked` is recomputed afterward by `device_mechanism::recompute_pause_parked`
-/// once the host's generators are decoded.
+/// Restores a host's credit egress counter and its card from the device credit region.
 pub(crate) fn restore_host_credit(
     words: &[u64],
     region: usize,
@@ -301,7 +261,7 @@ pub(crate) fn restore_host_credit(
         .get(region + lp)
         .copied()
         .ok_or_else(|| format!("credit directory missing entry for host LP {lp}"))?;
-    let Some(egress) = state.credit_state().copied() else {
+    if state.pfc.is_none() {
         return if row_word == NONE {
             Ok(())
         } else {
@@ -309,38 +269,36 @@ pub(crate) fn restore_host_credit(
                 "credit row published for host LP {lp} without credit state"
             ))
         };
-    };
+    }
     let row = usize::try_from(row_word).map_err(|_| "credit row offset overflows usize")?;
-    let tail_count = usize::try_from(
-        *words
-            .get(row + CR_TAIL_COUNT)
-            .ok_or("credit host row header truncated")?,
-    )
-    .map_err(|_| "credit host QP count overflows usize")?;
-    let pairs: Vec<u64> = host_queue_pairs(state).map(|(_, flow)| flow).collect();
-    if words[row + CR_HAS_EGRESS] != 1
-        || words[row + CR_INITIAL_CREDITS] != egress.initial_credits
-        || words[row + CR_UNIT_BYTES] != egress.unit_bytes
-        || tail_count != pairs.len()
-        || words.get(row + CREDIT_ROW_HEADER_WORDS..row + CREDIT_ROW_HEADER_WORDS + pairs.len())
-            != Some(pairs.as_slice())
+    let head = words
+        .get(row..)
+        .and_then(|words| words.get(..CREDIT_ROW_HEADER_WORDS))
+        .ok_or("credit host row header truncated")?;
+    let available = head[CR_AVAILABLE_CREDITS];
+    let (has_egress, initial, unit_bytes) = match state.credit_state() {
+        Some(egress) => (1, egress.initial_credits, egress.unit_bytes),
+        None => (0, 0, 0),
+    };
+    if head[CR_HAS_EGRESS] != has_egress
+        || head[CR_INITIAL_CREDITS] != initial
+        || head[CR_UNIT_BYTES] != unit_bytes
+        || head[CR_TAIL_COUNT] != 0
     {
         return Err(format!(
             "credit row for host LP {lp} changed immutable state"
         ));
     }
-    let available = words[row + CR_AVAILABLE_CREDITS];
-    if available > egress.initial_credits {
+    if available > initial {
         return Err(format!(
-            "credit row for host LP {lp} returned available_credits {available} > initial_credits {}",
-            egress.initial_credits
+            "credit row for host LP {lp} returned available_credits {available} > initial_credits {initial}"
         ));
     }
-    let dst = state
-        .credit_state_mut()
-        .expect("checked host credit state above");
-    dst.available_credits = available;
-    Ok(())
+    if let Some(egress) = state.credit_state_mut() {
+        egress.available_credits = available;
+    }
+    restore_card(words, row + CREDIT_ROW_HEADER_WORDS, state)
+        .map_err(|error| format!("host LP {lp}: {error}"))
 }
 
 /// Restores one switch LP queue's credit egress counter and per-ingress occupancy/pending-return
@@ -717,8 +675,8 @@ pub(crate) mod tests {
     fn credit_region_round_trips_host_and_switch_state_and_rejects_corruption() {
         let image = sample_credit_image();
         let expected_words = credit_region_words(&image);
-        // 3 node dir + 2 flow slots + host0 (5 + 2 + 1) + sw0 (5 + 7) = 25 words
-        assert_eq!(expected_words, 25);
+        // 3 nodes + 2 flows + host 0 (5 and its card, 3 + 2 + 8) + switch (5 + 7)
+        assert_eq!(expected_words, 35);
 
         let mut words = vec![0xdead_beef; 10];
         let region = append_credit_region(&image, &mut words)
@@ -727,11 +685,16 @@ pub(crate) mod tests {
         assert_eq!(region, 10);
         assert_eq!(words.len() - region, expected_words);
 
-        // Flow slot words record host0's RoCE QP indices (0 and 1); parked bitset has bit 0 set.
-        assert_eq!(words[region + 3], 0);
-        assert_eq!(words[region + 3 + 1], 1);
+        // The two senders of host 0 have the slots 0 and 1. The first one waits for the card.
+        let class = u64::from(image.flows[0].priority);
+        let word = |flow: usize| crate::device_pfc::flow_class_word(&image.flows[flow]);
+        assert_eq!(words[region + 3], word(0));
+        assert_eq!(words[region + 4], word(1) | 1 << 16);
         let host_row = words[region] as usize;
-        assert_eq!(words[host_row + CREDIT_ROW_HEADER_WORDS + 2], 1_u64);
+        let card = host_row + CREDIT_ROW_HEADER_WORDS;
+        let classes = 1 << class | 1 << image.flows[1].priority;
+        assert_eq!(words[card..card + 5], [0, 2, classes, 0, 1]);
+        assert_eq!(words[card + 5 + class as usize], 1);
         assert_eq!(words[region + 2], NONE);
 
         // Simulate device mutations: host available 5 -> 3, sw available 9 -> 7, occ 2 -> 4, pending 1 -> 2.

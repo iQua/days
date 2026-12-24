@@ -1,2 +1,0 @@
-exit=1
-REJECT: sender: line 3: RoCE sender after-state mismatch

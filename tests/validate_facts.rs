@@ -279,12 +279,15 @@ fn an_hpcc_pair_with_data_left_waits_for_its_link_or_has_a_tick() {
 
 #[test]
 fn a_sender_that_does_not_wait_is_not_in_a_set() {
-    let mut image = hpcc_checkpoint(|_| true);
-    let host = (image.host_states.iter_mut())
-        .find(|host| (host.pfc.as_ref()).is_some_and(|link| !link.is_pfc()))
-        .expect("a host has HPCC and no PFC");
-    let link = host.pfc.as_deref_mut().expect("the host has a link");
-    link.waiting[0].insert(0);
+    let rests = |image: &SimulationImage| {
+        (image.host_states.iter()).position(|host| {
+            (host.pfc.as_ref()).is_some_and(|link| !link.is_pfc() && !link.waiting[0].contains(&0))
+        })
+    };
+    let mut image = hpcc_checkpoint(|image| rests(image).is_some());
+    let host = rests(&image).expect("the first sender of a host does not wait");
+    let link = image.host_states[host].pfc.as_deref_mut();
+    link.expect("the host has a link").waiting[0].insert(0);
     let error = error(&image);
     assert!(error.contains("has waiting senders"), "{error}");
 }

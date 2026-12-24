@@ -76,7 +76,6 @@ private def declarations (net : Network) (csv : String) :
           let .bytes limit := t.termination | throw "NoCC RoCE source must be byte-terminated"
           let some hostLinkId := f.route.head? | throw s!"missing host link for NoCC RoCE flow {id}"
           let some hostLink := net.links.get? hostLinkId | throw s!"unknown host link {hostLinkId}"
-          let interval ← n "interval_ns"
           let size ← n "packet_size_bytes"
           let lim ← n "limit"
           let rate ← n "rate_numerator_bps"
@@ -84,7 +83,6 @@ private def declarations (net : Network) (csv : String) :
           let isStage := match decl.key with | .collectiveStage .. => true | _ => false
           unless hostLink.source == node && hostLink.rate ≥ 3 && rate == hostLink.rate &&
               den == 1 && size > 0 && size == t.packetSizeBytes &&
-              interval == (size * (8 * 10 ^ 9) + hostLink.rate - 1) / hostLink.rate &&
               (← get "termination") == "bytes" && lim > 0 && (isStage || lim == limit) &&
               (← get "algorithm") == "none" && feedback.isEmpty do
             throw s!"NoCC RoCE source {id} disagrees with host link rate or MTU"

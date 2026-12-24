@@ -1,7 +1,7 @@
-//! Regenerate 57 LeanGuard acceptance traces with Scalar. Compare 54 CSVs and the
+//! Regenerate 53 LeanGuard acceptance traces with Scalar. Compare 50 CSVs and the
 //! stop-time and horizon files byte for byte. For three cases where ECN units
 //! differ, check the fixture header and the regenerated trace's row count, byte
-//! count and FNV-1a64 hash.
+//! count and FNV-1a64 hash. Set `DAYS_UPDATE_LEANGUARD_FIXTURES=1` to write the traces.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use days::scenario::compile_config;
 use days_executor::{
     ObservationMode, SimulationImage, collective_transitions_csv, dcqcn_cnp_arrivals_csv,
-    dcqcn_transitions_csv, pfc_transitions_csv, roce_receiver_transitions_csv,
-    roce_sender_transitions_csv, run_scalar_with_observations,
+    dcqcn_transitions_csv, roce_receiver_transitions_csv, roce_sender_transitions_csv,
+    run_scalar_with_observations,
 };
 
 fn root() -> PathBuf {
@@ -74,6 +74,9 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 
 fn check_fixture(name: &str, actual: &str, failures: &mut Vec<String>) {
     let path = fixture_path(name);
+    if std::env::var_os("DAYS_UPDATE_LEANGUARD_FIXTURES").is_some() {
+        fs::write(&path, actual).unwrap();
+    }
     let expected = fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("read fixture {}: {e}", path.display()));
     if expected != actual {
@@ -96,6 +99,20 @@ fn roce_bundle_accept_fixtures_match_merged_producer() {
     }
 
     const BUNDLES: &[Bundle] = &[
+        Bundle {
+            stem: "roce_trace_witness_executor_accept",
+            config: "tests/roce_witness.toml",
+            edits: &[],
+            horizon: None,
+            has_collective: false,
+        },
+        Bundle {
+            stem: "roce_trace_stopped_executor_accept",
+            config: "tests/roce_witness.toml",
+            edits: &[("duration = 0.0002", "duration = 0.00004")],
+            horizon: None,
+            has_collective: false,
+        },
         Bundle {
             stem: "roce_trace_timeout_executor_accept",
             config: "configs/roce/roce_timeout.toml",
@@ -194,13 +211,11 @@ fn roce_bundle_accept_fixtures_match_merged_producer() {
         let sender = roce_sender_transitions_csv(records).unwrap();
         let receiver = roce_receiver_transitions_csv(records).unwrap();
         let dcqcn = dcqcn_transitions_csv(records).unwrap();
-        let pfc = pfc_transitions_csv(records).unwrap();
 
         for (suffix, csv) in [
             ("sender.csv", sender),
             ("receiver.csv", receiver),
             ("dcqcn.csv", dcqcn),
-            ("pfc.csv", pfc),
         ] {
             csv_count += 1;
             check_fixture(&format!("{}.{suffix}", b.stem), &csv, &mut failures);
@@ -227,7 +242,7 @@ fn roce_bundle_accept_fixtures_match_merged_producer() {
             );
         }
     }
-    assert_eq!(csv_count, 42, "expected 42 RoCE bundle CSVs");
+    assert_eq!(csv_count, 38, "expected 38 RoCE bundle CSVs");
     assert!(
         failures.is_empty(),
         "stale RoCE bundle fixtures ({}):\n{}",
@@ -287,8 +302,8 @@ fn collective_roce_accept_fixtures_match_merged_producer() {
             config: "configs/roce/roce_ring_lossy.toml",
             edits: &[("size = 400000", "size = 40000")],
             rows: 223,
-            bytes: 55_318,
-            hash: 0xd0b5_3dd9_844e_5126,
+            bytes: 55_356,
+            hash: 0xcd0c_d1ec_eb30_224b,
         },
         PacketThresholdCase {
             name: "collective_roce_allgather_compute_lossy_executor_accept.csv",
@@ -297,9 +312,9 @@ fn collective_roce_accept_fixtures_match_merged_producer() {
                 ("size = 40000\n", "size = 20000\n"),
                 ("size = 400000\n", "size = 40000\n"),
             ],
-            rows: 258,
-            bytes: 61_873,
-            hash: 0x9c11_05a6_b168_da87,
+            rows: 261,
+            bytes: 62_647,
+            hash: 0x8f26_dbcb_e6a4_49a3,
         },
     ];
     for case in PACKET_THRESHOLD_CASES {
@@ -381,7 +396,7 @@ fn dcqcn_controller_and_cnp_join_accept_fixtures_match_merged_producer() {
         let hash = fnv1a64(csv.as_bytes());
         assert_eq!(
             (rows, csv.len(), hash),
-            (548, 153_025, 0xc73a_dfbf_c5c3_9f60),
+            (548, 153_025, 0xed4d_1e07_b08d_fd4e),
             "{name}: regenerated trace drifted"
         );
     }

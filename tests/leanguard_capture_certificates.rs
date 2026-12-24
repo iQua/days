@@ -185,13 +185,13 @@ fn capture_refuses_resumed_and_checkpoint_images_with_named_error() {
         "pre-traffic checkpoint: expected ResumedImageUnsupported, got {pre_err:?}"
     );
 
-    // At 1,001 ns the 2 Gbps pacers in `ecmp_fattree_dcqcn` have ticked twice, earning
-    // 250 B per tick toward a 1,000 B packet. Even with no packets sent, capture must
-    // reject this valid checkpoint.
-    let dcqcn_img = compile_config(scenario_path("configs/leanguard/ecmp_fattree_dcqcn.toml"))
-        .expect("compile ecmp_fattree_dcqcn");
+    // At 1 ns the 5 Gbps pacers in `dcqcn_active_100k` have ticked once, earning 625 B
+    // toward a 1,000 B packet. Even with no packets sent, capture must reject this valid
+    // checkpoint.
+    let dcqcn_img = compile_config(scenario_path("configs/leanguard/dcqcn_active_100k.toml"))
+        .expect("compile dcqcn_active_100k");
     let pacer_prefix =
-        run_scalar_with_observations(&dcqcn_img, Some(1_001), ObservationMode::Full).unwrap();
+        run_scalar_with_observations(&dcqcn_img, Some(1), ObservationMode::Full).unwrap();
     assert_eq!(pacer_prefix.summary.sourced_packets, 0);
     let mut pacer_checkpoint = dcqcn_img.clone();
     pacer_checkpoint
