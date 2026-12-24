@@ -28,11 +28,6 @@ theorem frame_ns_spec {bytes rate : U64} {o : U64} (run : hpcc.pacing_interval_n
       simp [frameNs, HpccSpec.bitsPerByteNs]
     · cases value
 
-theorem checked_add_spec {x y z : U64} (h : U64.checked_add x y = some z) : z.val = x.val + y.val := by
-  have := U64.checked_add_bv_spec x y
-  rw [h] at this
-  exact this.2.1
-
 /-- `roce::turn_ns`, for Go-back-N, selective recovery and HPCC. -/
 theorem turn_ns_spec {p : image.RocePacer} {sent : Bool} {bytes rate o : U64}
     (run : roce.turn_ns p sent bytes rate = ok (some o)) :

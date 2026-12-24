@@ -44,6 +44,33 @@ macro "pass " h:ident " as " v:ident : tactic => `(tactic|
    rcases both with ⟨$v, equal, $h⟩ | ⟨e, equal, $h⟩
    rotate_left
    · simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at $h:ident
-   try subst equal))
+   try subst equal
+   try dsimp only at $h:ident))
+
+theorem checked_add_spec {x y z : U64} (h : U64.checked_add x y = some z) : z.val = x.val + y.val := by
+  have := U64.checked_add_bv_spec x y
+  rw [h] at this
+  exact this.2.1
+
+/-- `x.checked_add(y).ok_or(e)?` -/
+theorem added {β E : Type} {x y : U64} {e : E}
+    {f : core.ops.control_flow.ControlFlow (core.result.Result Never E) U64 → Result β} {r : β}
+    (h : Aeneas.Std.bind (lift (U64.checked_add x y)) (fun o => Aeneas.Std.bind (core.option.Option.ok_or o e)
+      (fun q => Aeneas.Std.bind (core.result.Result.Insts.CoreOpsTry.branch q) f)) = ok r) :
+    (∃ v, v.val = x.val + y.val ∧ f (.Continue v) = ok r) ∨ f (.Break (.Err e)) = ok r := by
+  cases sum : U64.checked_add x y with
+  | none => exact .inr (by simpa [lift, sum, core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch] using h)
+  | some v =>
+    exact .inl ⟨v, checked_add_spec sum,
+      by simpa [lift, sum, core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch] using h⟩
+
+/-- `sum h as v eq` is for a call that has returned without an error and that goes on with a checked sum: the value is `v`. -/
+macro "sum " h:ident " as " v:ident eq:ident : tactic => `(tactic|
+  (have both := CardProof.added $h
+   clear $h
+   rcases both with ⟨$v, $eq, $h⟩ | $h
+   rotate_left
+   · simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at $h:ident
+   try dsimp only at $h:ident))
 
 end CardProof
