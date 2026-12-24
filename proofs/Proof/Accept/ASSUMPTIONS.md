@@ -84,8 +84,9 @@ One line for each fact that a theorem here takes and that no extracted function 
   `senders::notice_timer` for each stage notify, and that `validate_generators` accepts a stage notice only if `senders::notified` returned `true` for the
   sender of its flow. The latency in the second call comes from `FlowIndex::notify_lane`. That map holds the latencies of channels for which
   `channel::direct` returned `true`, under the two hosts that each joins.
-- **`paced`.** For a WFQ port: its tags are those of its packets and in order, and its clock is not ahead of an event. `validate_owned_service_state`
-  checks them with big integers.
+- **`paced`.** That `validate_scheduler_state` makes its calls for each WFQ port: `wfq::classes`, `wfq::defined` for the clock and for each tag,
+  `wfq::tagged` and `wfq::count` for the packets that wait and the one in service, `wfq::follows` for each two
+  neighbours of the queue, and `wfq::overtaken` with the result of `spray::earliest` for the events of the image.
 - **`spraying`.** The wiring of the fabric, the slot of each choice and the first path of each packet. `validate_spray_image` checks them.
 - **The order of a set.** That a `BTreeSet` of the image is in ascending order. It is a property of the type, and no check reads it.
 - **`spraying`.** That `validate_spray_image` calls `earliest` for the events of the image and gives its result to the check of each flow. So a value can be

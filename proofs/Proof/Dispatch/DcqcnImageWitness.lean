@@ -296,7 +296,7 @@ theorem staging (marked : image.FlowDescriptor → Bool) : Staging compiled mark
 theorem paced : Paced compiled := by
   constructor
   · exact ⟨fun _ => 0#u64, by look [], by look []⟩
-  · look []
+  · exact ⟨_, by evaluate; rfl, by look []⟩
 
 /-! ## Delays -/
 
