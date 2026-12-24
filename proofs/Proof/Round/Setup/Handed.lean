@@ -300,8 +300,8 @@ theorem handed_of (a : Accept.Accepted HPCC SPRAY SWIFT im last) (arriving : im.
     obtain ⟨i, at'⟩ := List.getElem?_of_mem mv
     obtain ⟨f, source, label, place, _⟩ := Senders.placed_at V.sends mn host slot at'
     refine (pin' _).mpr ⟨_, token here S md ?_ (List.mem_of_getElem? place) (label.trans flow.symm) ?_, rfl⟩
-    · unfold isTimer; rcases paces with h | h <;> simp [h]
-    · unfold ownerOf; rcases paces with h | h <;> simp [h, source]
+    · unfold isTimer; rcases paces with h | h | h <;> simp [h]
+    · unfold ownerOf; rcases paces with h | h | h <;> simp [h, source]
   · obtain ⟨k, s, here, S, res, pin', _⟩ := given n mn
     obtain ⟨id, kept, rfl⟩ := (pin' _).mp pinned
     obtain ⟨d, _, _, pins⟩ := S.pins _ kept

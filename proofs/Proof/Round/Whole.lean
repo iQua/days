@@ -271,7 +271,7 @@ theorem merge_joins {fs : List Mail} {x y : Seat} (none' : ∀ f ∈ fs, f.recor
 
 end
 
-/-- The timer packet of a queue pair, RoCE or Swift. -/
-def Paces (k : image.PacketKind) : Prop := k = .RocePacingTimer ∨ k = .SwiftPacingTimer
+/-- The timer packet of a queue pair: RoCE, Swift or HPCC. -/
+def Paces (k : image.PacketKind) : Prop := k = .RocePacingTimer ∨ k = .SwiftPacingTimer ∨ k = .HpccPacingTimer
 
 end RoundProof

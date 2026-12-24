@@ -137,18 +137,18 @@ theorem same_sprays {g : Start.State} {plan : spray.SprayImage} {y : scalar.Spra
 
 /-! ## The whole result -/
 
-variable [Ord M] {SPRAY SWIFT : Bool} {d : Driver A Start.State Y} {sides : Sides} {x : Start.State} {log : List (Visit HeapT M Start.State)} {last' : Notes}
+variable [Ord M] {HPCC SPRAY SWIFT : Bool} {d : Driver A Start.State Y} {sides : Sides} {x : Start.State} {log : List (Visit HeapT M Start.State)} {last' : Notes}
 
-/-- **The two engines return the same result**: all fields of `RunResult`, for an image that the validator accepts, without HPCC, in `Summary` mode. The premises up to
+/-- **The two engines return the same result**: all fields of `RunResult`, for an image that the validator accepts, in `Summary` mode. The premises up to
     `delivered` are those of `accepted_threads`. `last` and `final` are what the serial engine has at the end of its loop, and `coordinator` is the coordinator of the
     multicore engine at the end of its loop. -/
-theorem same_result (a : Accepted false SPRAY SWIFT im last') (packets : im.initial_packets.val.length ≤ 2 ^ 30) (wire : (placed im).length ≤ 2 ^ 30)
+theorem same_result (a : Accepted HPCC SPRAY SWIFT im last') (packets : im.initial_packets.val.length ≤ 2 ^ 30) (wire : (placed im).length ≤ 2 ^ 30)
     -- the serial engine
-    (new : scalar.TransitionState.new im .Summary = ok (.Ok x)) {t : Tables d (Start.first false SPRAY c d sides im x log).setting.image}
-    (o : Driven (Start.first false SPRAY c d sides im x log).setting t) (tables : Tables' last' t)
-    (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch false SPRAY SWIFT)
+    (new : scalar.TransitionState.new im .Summary = ok (.Ok x)) {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
+    (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) (tables : Tables' last' t)
+    (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT)
     (fallback : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind) {q last : Queue HeapT M} {y₀ : Y} {final : Start.State}
-    (startup : Startup c (Start.first false SPRAY c d sides im x log).setting.image q)
+    (startup : Startup c (Start.first HPCC SPRAY c d sides im x log).setting.image q)
     (calls : DispatchProof.Calls c d q x y₀ (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final)
     (memory : ∀ visit ∈ log, StorageOK c visit)
     -- the loader
@@ -164,7 +164,7 @@ theorem same_result (a : Accepted false SPRAY SWIFT im last') (packets : im.init
     {C : cpu.rounds.CoordinatorLinks U (cpu.CpuLp HeapT M)} {told : U → List (Usize × cpu.rounds.Command)} {took : U → List (cpu.rounds.Reply (cpu.CpuLp HeapT M))}
     {h : Fin n.val → Worker.History HeapT M} {k : Coordinator.History HeapT M} {workers : Fin n.val → cpu.rounds.Worker HeapT M} {coordinator : cpu.rounds.Coordinator (cpu.CpuLp HeapT M)}
     (pushes : Pushes c) (hears : Hears L out said heard) (leads : Leads C told took)
-    (runs : ∀ w, Worker.Thread c p false SPRAY L out said heard n (number w) (parts w) (h w) (workers w))
+    (runs : ∀ w, Worker.Thread c p HPCC SPRAY L out said heard n (number w) (parts w) (h w) (workers w))
     (leading : Coordinator.Thread C told took n delay stop k coordinator) (delivered : Delivered n h k)
     -- the serial engine sorts the events that are left, and builds its result
     {E : Type} {sort : Live.Sorter E} {env : E} (sorts : Live.Sorts sort env) {pending : alloc.vec.Vec Raw}
@@ -226,7 +226,7 @@ theorem same_result (a : Accepted false SPRAY SWIFT im last') (packets : im.init
       rw [is] at sprays'
       obtain ⟨t', eq, join⟩ := sprays'
       cases on : final.spray with
-      | none => rw [on, show (Start.first false SPRAY c d sides im x log).setting.net.spray = some plan from is] at both; cases both
+      | none => rw [on, show (Start.first HPCC SPRAY c d sides im x log).setting.net.spray = some plan from is] at both; cases both
       | some y =>
         rw [on] at sprays
         obtain ⟨ids, s, eq', finish⟩ := sprays

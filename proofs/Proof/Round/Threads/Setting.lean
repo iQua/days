@@ -173,12 +173,12 @@ macro_rules
 /-! ## The loop of a worker, one turn at a time -/
 
 section
-variable {w w₁ w₂ last : cpu.rounds.Worker Lists.L Lists.L} {t t₁ t₂ t' : Wire} {p : cpu.StaticPlacement} {n : U64} {a : cpu.rounds.Inbound} {l : List cpu.rounds.Inbound}
-local notation "loop" => cpu.rounds.work_loop false false lists.store.heap lists.store.map lists.search.ops wires
+variable {HPCC S : Bool} {w w₁ w₂ last : cpu.rounds.Worker Lists.L Lists.L} {t t₁ t₂ t' : Wire} {p : cpu.StaticPlacement} {n : U64} {a : cpu.rounds.Inbound} {l : List cpu.rounds.Inbound}
+local notation "loop" => cpu.rounds.work_loop HPCC S lists.store.heap lists.store.map lists.search.ops wires
 
 /-- The worker takes a message. -/
 theorem takes (quiet : cpu.rounds.ready w.command w.merged = ok (.Ok none)) (next : t.comes = a :: l)
-    (run : cpu.rounds.take false false lists.store.heap lists.store.map lists.search.ops wires w a p { t with comes := l, heard := t.heard ++ [a] } = ok (.Ok (), w₁, t₁))
+    (run : cpu.rounds.take HPCC S lists.store.heap lists.store.map lists.search.ops wires w a p { t with comes := l, heard := t.heard ++ [a] } = ok (.Ok (), w₁, t₁))
     (rest : loop w₁ p t₁ = ok (.Ok (), last, t')) : loop w p t = ok (.Ok (), last, t') := by
   rw [cpu.rounds.work_loop.eq_def]
   apply run_bind quiet
@@ -190,8 +190,8 @@ theorem takes (quiet : cpu.rounds.ready w.command w.merged = ok (.Ok none)) (nex
 
 /-- The worker runs a round. -/
 theorem turns {h : U64} (due : cpu.rounds.ready w.command w.merged = ok (.Ok (some (.Run h n))))
-    (run : cpu.rounds.run_round false false lists.store.heap lists.store.map lists.search.ops wires w h p t = ok (.Ok (), w₁, t₁))
-    (early : cpu.rounds.merge_early false false lists.store.heap lists.store.map lists.search.ops wires w₁ h p t₁ = ok (.Ok (), w₂, t₂))
+    (run : cpu.rounds.run_round HPCC S lists.store.heap lists.store.map lists.search.ops wires w h p t = ok (.Ok (), w₁, t₁))
+    (early : cpu.rounds.merge_early HPCC S lists.store.heap lists.store.map lists.search.ops wires w₁ h p t₁ = ok (.Ok (), w₂, t₂))
     (rest : loop w₂ p t₂ = ok (.Ok (), last, t')) : loop w p t = ok (.Ok (), last, t') := by
   rw [cpu.rounds.work_loop.eq_def]
   apply run_bind due

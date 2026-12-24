@@ -74,7 +74,7 @@ theorem handed {left : Nat → Prop} : Handed compiled left given none' fun n =>
   tokens n _ _ h _ v _ p mem kind := by
     rw [packets_is, vec_val] at mem
     simp only [packets, List.mem_singleton] at mem
-    rw [mem] at kind; rcases kind with kind | kind <;> cases kind
+    rw [mem] at kind; rcases kind with kind | kind | kind <;> cases kind
   hosts on := by rw [spray_is] at on; cases on
   segments := by
     have : ∀ n ∈ compiled.nodes.val, n.kind = .Host → given n = seeds compiled n := by

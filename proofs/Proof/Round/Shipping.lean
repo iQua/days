@@ -1,5 +1,6 @@
 import Proof.Round.Serial
 import Proof.Dispatch.WholeRun
+import Proof.Round.Straight
 
 /-! # The run of the shipped serial engine, up to a horizon
 
@@ -47,6 +48,10 @@ structure Shipped (r : Setting HeapT M A Y) (t : Tables r.d r.image) (SWIFT : Bo
   ends : SWIFT = true → r.SPRAY = false ∧ First r
   /-- The number of a flow is its place. -/
   dense : ∀ (i : Nat) w, r.net.flows.val[i]? = some w → w.id.val = i
+  /-- A run with HPCC has no Swift, no spraying and no selective repeat. The validator refuses the others. -/
+  single : r.HPCC = true → SWIFT = false ∧ r.SPRAY = false ∧ r.net.host_states.val.any (·.roce_selective.isSome) = false
+  /-- In a run with HPCC no route comes back to an LP. -/
+  straight : r.HPCC = true → Straight r.net
 
 /-- **A point of the run** between two calls, with the state `x`, the state `s` of the model, and the calls that are left. -/
 structure Point (r : Setting HeapT M A Y) (last : Queue HeapT M) (final x : State) (s : MachineState Rows) (rest : List (Visit HeapT M State)) : Prop where
@@ -126,7 +131,7 @@ theorem shipped_run (p : Admissible HPCC SPRAY SWIFT im)
       fun p kind => by
         obtain ⟨u, is, token⟩ := arms.tokens p kind
         have away := arms.mapped.away p kind
-        exact ⟨token_spare init whole.sync kind (fun no => nomatch is.symm.trans no) away, away, u, is, token⟩, nofun, dense⟩
+        exact ⟨token_spare init whole.sync kind (fun no => nomatch is.symm.trans no) away, away, u, is, token⟩, nofun, dense, fun on => ⟨rfl, p.alone on, p.apart on⟩, fun _ => .of o.tabled⟩
   | true =>
     obtain ⟨rfl, rfl, p⟩ := p
     have linking := p.toScreened.linking watching
@@ -143,6 +148,6 @@ theorem shipped_run (p : Admissible HPCC SPRAY SWIFT im)
       fun p kind => by
         obtain ⟨u, is, token⟩ := arms.tokens p kind
         have away := arms.mapped.away p kind
-        exact ⟨token_spare init whole.sync kind (fun no => nomatch is.symm.trans no) away, away, u, is, token⟩, fun _ => ⟨arms.spray, first_of arms⟩, dense⟩
+        exact ⟨token_spare init whole.sync kind (fun no => nomatch is.symm.trans no) away, away, u, is, token⟩, fun _ => ⟨arms.spray, first_of arms⟩, dense, nofun, fun _ => .of o.tabled⟩
 
 end RoundProof
