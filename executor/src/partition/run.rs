@@ -40,6 +40,8 @@ pub enum PartitionError {
         device: usize,
         planned_bytes: usize,
         limit_bytes: usize,
+        /// The restarts before this plan; empty when the first plan does not fit.
+        restarts: Vec<crate::CapacityRetryRecord<crate::cuda::CudaArena>>,
     },
 }
 
@@ -67,11 +69,21 @@ impl fmt::Display for PartitionError {
                 device,
                 planned_bytes,
                 limit_bytes,
-            } => write!(
-                formatter,
-                "CUDA device {device} cannot hold its part of the run: the plan needs \
-                 {planned_bytes} bytes and {limit_bytes} bytes are free"
-            ),
+                restarts,
+            } => {
+                write!(
+                    formatter,
+                    "CUDA device {device} cannot hold its part of the run: the plan needs \
+                     {planned_bytes} bytes and {limit_bytes} bytes are free"
+                )?;
+                if !restarts.is_empty() {
+                    write!(
+                        formatter,
+                        "; the run started again with larger arenas after {restarts:?}"
+                    )?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -89,11 +101,26 @@ pub(crate) struct PartitionRoundRecord {
     pub(crate) post_import_minimum_ns: Option<u64>,
 }
 
+/// What a device partition planned and how full two arenas became during the run. A CPU partition
+/// has zeros.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PartitionMemory {
+    pub planned_bytes: u64,
+    /// The largest capacity of an LP's fallback event heap, and the most events one heap held.
+    pub heap_capacity: u64,
+    pub heap_peak: u64,
+    /// The channel ring that held the most events: its capacity and that number, counted after the
+    /// receiver took its events of a round. The producer checks the capacity before that, so a
+    /// ring can need more than its peak. Zeros when no cap clipped a ring: the kernels then
+    /// record no occupancy.
+    pub channel_capacity: u64,
+    pub channel_peak: u64,
+}
+
 /// What one partition's runner returns from a completed attempt.
 pub(crate) struct PartitionOutcome {
     pub(crate) slice: RunResultSlice,
-    /// The bytes of a device partition's plan; 0 for a CPU partition.
-    pub(crate) planned_bytes: u64,
+    pub(crate) memory: PartitionMemory,
     pub(crate) seeded_events: u64,
     pub(crate) rounds: u64,
     pub(crate) events: u128,
@@ -212,9 +239,9 @@ pub struct PartitionedTotals {
     pub cross_records: u128,
     /// Number of times the run restarted after a capacity fault.
     pub capacity_restarts: u64,
-    /// The device bytes of each partition's plan in the successful attempt, ascending by partition
-    /// (0 on CPU). Empty when one backend runs the whole image directly.
-    pub planned_bytes: Vec<u64>,
+    /// The device memory of each partition in the successful attempt, ascending by partition.
+    /// Empty when one backend runs the whole image directly.
+    pub partition_memory: Vec<PartitionMemory>,
     /// The image events each partition seeded into its LPs; they sum to the image's events.
     pub seeded_events: Vec<u64>,
     /// Device rounds launched again because a launch left an LP unfinished (its transitions per
@@ -369,7 +396,7 @@ pub fn run_partitioned(
                         events: run.totals.events,
                         cross_records: 0,
                         capacity_restarts: 0,
-                        planned_bytes: Vec::new(),
+                        partition_memory: Vec::new(),
                         seeded_events: vec![image.initial_events.len() as u64],
                         relaunches: 0,
                         partition_clocks: Vec::new(),
@@ -411,7 +438,7 @@ pub fn run_partitioned(
                         events: u128::from(run.transitions),
                         cross_records: 0,
                         capacity_restarts: run.capacity_retry_trace.len() as u64,
-                        planned_bytes: Vec::new(),
+                        partition_memory: Vec::new(),
                         seeded_events: vec![image.initial_events.len() as u64],
                         relaunches: run.continuation_relaunches,
                         partition_clocks: Vec::new(),
@@ -998,7 +1025,7 @@ fn finish(
         }
     }
     let totals = PartitionedTotals {
-        planned_bytes: outcomes.iter().map(|o| o.planned_bytes).collect(),
+        partition_memory: outcomes.iter().map(|outcome| outcome.memory).collect(),
         rounds,
         events: outcomes.iter().map(|outcome| outcome.events).sum(),
         cross_records: outcomes.iter().map(|outcome| outcome.cross_records).sum(),

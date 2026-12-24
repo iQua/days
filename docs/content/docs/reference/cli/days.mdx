@@ -91,7 +91,7 @@ error: --cuda-device is a CUDA-engine option and does not apply to --engine meta
 - `--cuda-devices <N,N,...>`: run on several devices, one part of the network on each, in the order given. The result is byte-identical to a run on one device or on another engine; [Partitioned execution](/docs/architecture/partitioning) explains the division. A list with one device is the same as `--cuda-device`. A device may not appear twice, and `--capacity-warm-start`, `--dump-capacity-warm-start` and `--observe` need a run on one device.
 - `--plan-only`: compile the scenario, print the memory that the first attempt needs on each device as `days_plan` records, and stop. The exit status is 1 if a plan does not fit.
 
-A run whose plan does not fit on one of several devices stops before its first round and names that device:
+A run whose plan does not fit on one of several devices stops before its first round and names that device. If the plan grew because an arena was too small and the run had to start again, the message also lists those restarts:
 
 ```text
 error: CUDA run failed: CUDA device 2 cannot hold its part of the run: the plan needs 20502511616 bytes and 16903045120 bytes are free
@@ -196,6 +196,8 @@ One line per device after a run on several devices.
 | `wait_ns` | time in which the device's thread waited for the frames of the other devices |
 | `copy_ns` | time to copy frames between device and host |
 | `exchange_ns` | time of the exchange on the host |
+| `heap_peak` | the most events that one fallback event heap held, and the largest capacity of a heap, as `peak/capacity` |
+| `channel_peak` | the same for the channel ring that held the most events; counted at the end of a round, so a ring can need slightly more. `0/0` if no cap clipped a ring |
 
 ### `days_cards`
 

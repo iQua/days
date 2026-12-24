@@ -1342,6 +1342,7 @@ fn run_cuda_cards(
                 device: plan.device,
                 planned_bytes: plan.planned_bytes,
                 limit_bytes: plan.available_bytes,
+                restarts: Vec::new(),
             }
             .to_string()),
         };
@@ -1379,16 +1380,22 @@ fn run_cuda_cards(
     let totals = &run.totals;
     for (partition, device) in devices.iter().enumerate() {
         let clock = totals.partition_clocks[partition];
+        let memory = totals.partition_memory[partition];
         output.record(format_args!(
             "record=days_card device={device} lps={} planned_bytes={} device_ns={} loop_ns={} \
-             wait_ns={} copy_ns={} exchange_ns={}",
+             wait_ns={} copy_ns={} exchange_ns={} \
+             heap_peak={}/{} channel_peak={}/{}",
             run.map.owned_count(partition),
-            totals.planned_bytes[partition],
+            memory.planned_bytes,
             clock.graph_device_ns.unwrap_or(0),
             clock.loop_wall_ns,
             clock.exchange_wait_ns,
             clock.frame_copy_ns.unwrap_or(0),
             clock.exchange_host_ns,
+            memory.heap_peak,
+            memory.heap_capacity,
+            memory.channel_peak,
+            memory.channel_capacity,
         ));
     }
     output.record(format_args!(

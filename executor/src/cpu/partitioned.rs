@@ -225,7 +225,7 @@ pub(crate) fn run_cpu_partition(
             let slice = collect_slice(task.image, lps, observation_mode, me).map_err(own)?;
             RunnerEnd::Done(
                 Box::new(PartitionOutcome {
-                    planned_bytes: 0,
+                    memory: Default::default(),
                     slice,
                     seeded_events,
                     rounds,

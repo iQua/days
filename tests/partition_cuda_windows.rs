@@ -128,6 +128,7 @@ fn partitioned(
             device,
             planned_bytes,
             limit_bytes,
+            ..
         }) => {
             println!(
                 "record=partition_cuda_refused kinds={label} map={policy:?} device={device} \
@@ -297,6 +298,7 @@ fn gpt13b_partition_admission_uses_one_channel_directory() {
                     device: 0,
                     planned_bytes: expected_bytes,
                     limit_bytes: 1,
+                    restarts: Vec::new(),
                 },
                 "{policy:?} partition {partition}"
             );

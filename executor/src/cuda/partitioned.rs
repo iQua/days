@@ -26,7 +26,8 @@ use super::*;
 use crate::partition::frame::Frame;
 use crate::partition::protocol::{CapacityFault, Exchanged, PeerLinks, RoundStatus};
 use crate::partition::run::{
-    DeviceTurn, PartitionError, PartitionOutcome, PartitionRoundRecord, RunnerError,
+    DeviceTurn, PartitionError, PartitionMemory, PartitionOutcome, PartitionRoundRecord,
+    RunnerError,
 };
 use crate::partition::slice::RunResultSlice;
 use crate::partition::{
@@ -682,6 +683,7 @@ pub(crate) fn run_device_partitions(
                     device,
                     planned_bytes,
                     limit_bytes,
+                    restarts: retry.trace.clone(),
                 };
                 return Err(fail_all(links, 0, error, u64::MAX));
             }
@@ -1647,6 +1649,58 @@ fn write_words(
     unsafe { cudarc::driver::result::memcpy_htod_async(destination, words, stream.cu_stream()) }
 }
 
+/// The highest fill of the event heaps and channel rings, read from the planes of a finished run.
+/// The kernels record it for the channel rings. A heap writes a new event behind its last one and
+/// clears no slot, and its plane starts as zeros, so its peak is the number of slots that are not
+/// zero. Reading it slot by slot needs no copy of the plane.
+fn arena_peaks(direct: &DirectCuda, buffers: &CudaBuffers) -> Result<PartitionMemory, CudaError> {
+    let stream = &direct.stream;
+    let read = |plane: usize, start: usize, words: usize| {
+        let words = stream.clone_dtoh(&buffers.planes[plane].slice(start..start + words));
+        stream
+            .synchronize()
+            .and(words)
+            .map_err(|error| driver_error("arena peak readback", error))
+    };
+    let mut memory = PartitionMemory::default();
+    let heaps = read(7, 0, buffers.node_count * ARENA_META_WORDS)?;
+    for heap in heaps.as_chunks::<ARENA_META_WORDS>().0 {
+        let written = |slot: u64| {
+            let record = read(8, (heap[0] + slot) as usize * EVENT_WORDS, EVENT_WORDS)?;
+            Ok::<_, CudaError>(record.iter().any(|&word| word != 0))
+        };
+        memory.heap_capacity = memory.heap_capacity.max(heap[1]);
+        // Most heaps need the one read that shows they never passed the peak found so far.
+        let (mut low, mut high) = (memory.heap_peak, heap[1]);
+        if low >= high || !written(low)? {
+            continue;
+        }
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if written(middle)? {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        memory.heap_peak = low;
+    }
+    let (peaks, channels) = (
+        buffers.stream_layout.channel_high_water_offset,
+        buffers.stream_layout.channel_count,
+    );
+    if peaks != 0 {
+        let rings = read(25, 0, channels * ARENA_META_WORDS)?;
+        let peaks = read(25, peaks, channels)?;
+        for (ring, peak) in rings.as_chunks::<ARENA_META_WORDS>().0.iter().zip(peaks) {
+            if peak > memory.channel_peak {
+                (memory.channel_capacity, memory.channel_peak) = (ring[1], peak);
+            }
+        }
+    }
+    Ok(memory)
+}
+
 /// Reads back partition `partition`'s share of the run's complete state.
 fn read_back_slice(
     task: &DeviceTask<'_>,
@@ -1673,6 +1727,10 @@ fn read_back_slice(
     buffers
         .screen(direct, task.image)
         .map_err(|failure| failure.error)?;
+    let memory = PartitionMemory {
+        planned_bytes: planned_bytes as u64,
+        ..arena_peaks(direct, &buffers)?
+    };
     let owner = |lp: usize| task.map.owner(lp) == me;
     let mut run_image = RunImage::Borrowed(task.image);
     let (decoded, _gather) = buffers
@@ -1710,7 +1768,7 @@ fn read_back_slice(
     };
     Ok(PartitionOutcome {
         slice,
-        planned_bytes: planned_bytes as u64,
+        memory,
         seeded_events,
         rounds,
         events,

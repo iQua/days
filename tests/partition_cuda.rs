@@ -12,12 +12,12 @@ use std::path::Path;
 
 use days::scenario::compile_config;
 use days_executor::partition::{
-    PartitionKind, PartitionPolicy, PartitionedConfig, PartitionedResult, PartitionedRun,
-    run_partitioned,
+    PartitionError, PartitionKind, PartitionMap, PartitionPolicy, PartitionedConfig,
+    PartitionedResult, PartitionedRun, run_partitioned,
 };
 use days_executor::{
     CpuConfig, CudaConfig, ObservationMode, RunResult, SimulationImage, cuda_device_count,
-    run_scalar_with_observations,
+    cuda_device_plans, run_scalar_with_observations,
 };
 
 const RAIL_MINI_ROCE: &str = "configs/rail/rail_mini_roce.toml";
@@ -445,6 +445,79 @@ fn a_device_capacity_fault_restarts_every_partition_and_changes_nothing() {
             assert!(gpu_cpu <= 10 && gpu_gpu <= 21, "{counts}");
         }
     }
+}
+
+/// The reported peak of the event heaps is the smallest cap that needs no restart.
+#[test]
+fn the_reported_heap_peak_is_the_capacity_that_the_run_needs() {
+    let mut restarted = 0;
+    for fixture in FIXTURES {
+        let image = lower(fixture);
+        let with = |cap: Option<usize>| {
+            let mut config = CudaConfig {
+                max_capacity_retries: 1_000,
+                ..CudaConfig::default()
+            };
+            config.capacity_caps.fallback_fel_events_per_lp = cap;
+            let run = run(
+                &image,
+                vec![PartitionKind::Cuda { config }; 2],
+                PartitionPolicy::Lpt,
+                ObservationMode::Summary,
+            );
+            let memory = run.totals.partition_memory;
+            let peak = memory.iter().map(|m| m.heap_peak).max().unwrap() as usize;
+            (peak, run.totals.capacity_restarts)
+        };
+        let (peak, _) = with(None);
+        // A cap leaves room for the events that the image starts with.
+        let mut initial = vec![0; image.nodes.len()];
+        for event in &image.initial_events {
+            initial[event.target.0 as usize] += 1;
+        }
+        let initial = initial.into_iter().max().unwrap();
+        eprintln!("{fixture}: heap peak {peak}, initial {initial}");
+        assert_eq!(with(Some(peak)), (peak, 0), "{fixture}");
+        if peak > initial {
+            assert!(with(Some(peak - 1)).1 > 0, "{fixture}: peak {peak}");
+            restarted += 1;
+        }
+    }
+    assert!(restarted > 0, "no fixture fills a heap during its run");
+}
+
+/// A run whose larger plan after a restart does not fit names the device and the restart.
+#[test]
+fn a_restart_that_does_not_fit_is_named() {
+    let image = lower(RAIL_MINI_ROCE);
+    let mut config = CudaConfig {
+        max_channel_events_per_stream: Some(1),
+        max_capacity_retries: 1_000,
+        ..CudaConfig::default()
+    };
+    let map = PartitionMap::compute(&image, 2, PartitionPolicy::RailAligned, None).unwrap();
+    let mode = ObservationMode::Summary;
+    let plans = cuda_device_plans(&image, None, config, mode, &map, &[0, 0]).unwrap();
+    config.max_device_bytes = plans.iter().map(|plan| plan.planned_bytes).max();
+    let partitioned = PartitionedConfig {
+        kinds: vec![PartitionKind::Cuda { config }; 2],
+        policy: PartitionPolicy::RailAligned,
+        hint: None,
+        round_records: false,
+        timing: false,
+        cross_channel_capacity: None,
+    };
+    let error = run_partitioned(&image, None, &partitioned, mode).expect_err("the plan grows");
+    let PartitionError::DeviceMemory { ref restarts, .. } = error else {
+        panic!("{error}");
+    };
+    assert!(!restarts.is_empty());
+    assert!(
+        error
+            .to_string()
+            .contains("; the run started again with larger arenas after ["),
+        "{error}"
+    );
 }
 
 /// An injected zero-capacity arena faults on every attempt that uses it. Once retries
