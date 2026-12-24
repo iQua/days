@@ -183,7 +183,9 @@ theorem loop_adds {records : Option roce_selective.HostSelectiveRoceState} {gens
         core.option.Option.as_ref o
       else ok none) = ok (stageAt stages.val i.val) := by
       split
-      · next less => simp [Slice.index_usize, List.getElem?_eq_getElem less, stageAt, core.option.Option.as_ref]
+      · next less =>
+        simp only [Slice.index_usize, Slice.getElem?_Usize_eq, List.getElem?_eq_getElem less, stageAt, core.option.Option.as_ref, bind_ok]
+        cases stages.val[i.val] <;> rfl
       · next not => simp [stageAt, List.getElem?_eq_none (Nat.le_of_not_lt not)]
     simp only [h, ↓reduceIte] at run
     rw [staged, bind_ok, at_i, bind_ok] at run
@@ -243,15 +245,25 @@ theorem status_waits {next : image.ScheduledEmission} {armed : Bool} {need : sca
     (next.status ≠ .Stopped ∧ need = .Send ∧ armed = false) ↔ (armed = false ∧ next.status = .Scheduled) := by
   unfold validate.card.status at run
   cases is : next.status <;> cases need <;> cases armed <;>
-    simp_all [image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq]
+    simp_all [CardProof.status_eq, CardProof.statusOf]
 
 /-- What `card::waits` reads. -/
 theorem waits_of {g : image.FlowGeneratorState} {armed : Bool}
     (kind : (∃ r, g.kind = .Roce r ∧ r.pacer_armed = armed) ∨ (∃ q, g.kind = .Hpcc q ∧ q.pacer_armed = armed) ∨ ∃ q, g.kind = .Swift q ∧ q.pacer_armed = armed) :
-    scalar.card.waits g = ok (!armed && decide (g.next_emission.status = .Scheduled)) := by
+    scalar.card.waits g = ok (!armed && decide (CardProof.statusOf g.next_emission.status = .scheduled)) := by
   unfold scalar.card.waits
   rcases kind with ⟨r, kind, rfl⟩ | ⟨r, kind, rfl⟩ | ⟨r, kind, rfl⟩ <;> simp only [kind] <;> cases r.pacer_armed <;>
-    cases g.next_emission.status <;> simp [image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq]
+    cases g.next_emission.status <;> simp [CardProof.status_eq, CardProof.statusOf]
+
+/-- A stage that has started makes no difference to the scan. -/
+theorem waits_in_awake {T : Type} {rd : core.ops.function.Fn T event.FlowId (Option U8)} {p : T} {g : image.FlowGeneratorState}
+    {stage : Option image.CollectiveStage} {records : Option roce_selective.HostSelectiveRoceState} (awake : gated stage = false) :
+    validate.card.waits_in rd g stage records p = validate.card.waits_in rd g none records p := by
+  cases stage with
+  | none => rfl
+  | some s =>
+    have : s.activated = true := by simpa [gated] using awake
+    simp only [validate.card.waits_in, this, ↓reduceIte]
 
 /-- **The scan finds a sender exactly if the engine takes it for waiting.** `off`: a sender whose stage has not started has no turn. -/
 theorem waits_in_spec {T : Type} {rd : core.ops.function.Fn T event.FlowId (Option U8)} {p : T} {stop : U64} {g : image.FlowGeneratorState}
@@ -272,46 +284,32 @@ theorem waits_in_spec {T : Type} {rd : core.ops.function.Fn T event.FlowId (Opti
         exact (same run).symm
     refine ⟨false, ?_, by simpa using none'⟩
     cases kind : g.kind with
-    | Roce r => rw [waits_of (.inl ⟨r, kind, rfl⟩), off sleeps (.inl ⟨r, kind⟩)]; simp
-    | Hpcc q => rw [waits_of (.inr (.inl ⟨q, kind, rfl⟩)), off sleeps (.inr ⟨q, kind⟩)]; simp
+    | Roce r => rw [waits_of (.inl ⟨r, kind, rfl⟩), off sleeps (.inl ⟨r, kind⟩)]; simp [CardProof.statusOf]
+    | Hpcc q => rw [waits_of (.inr (.inl ⟨q, kind, rfl⟩)), off sleeps (.inr ⟨q, kind⟩)]; simp [CardProof.statusOf]
     | Swift q =>
       obtain ⟨record, look⟩ := HostArm.record_search_ends records g.flow
       have := checked record look
       simp only [Scheduled, kind, sleeps] at this
       obtain ⟨token, ticks, timeouts, due, this⟩ := this
       have blocked : g.next_emission.status = .Blocked := ((SwiftProof.validate_sender_timers_sound this).fresh rfl).2.1
-      rw [waits_of (.inr (.inr ⟨q, kind, rfl⟩)), blocked]; simp
+      rw [waits_of (.inr (.inr ⟨q, kind, rfl⟩)), blocked]; simp [CardProof.statusOf]
     | _ => simp [scalar.card.waits, kind]
   -- A sender that runs.
   have sleeps : gated stage = false := by simpa using sleeps
-  have run : (do
-      let b ← image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq g.next_emission.status .Stopped
-      if b then ok none else do
-        let o ← validate.card.need g records
-        match o with
-        | none => ok none
-        | some (n, armed) => match n with
-          | .Finished => ok none
-          | .Exhausted => ok none
-          | .Rest => ok none
-          | .Send => if armed then ok none else rd.call p g.flow) = ok o := by
-    unfold validate.card.waits_in at run
-    cases stage with
-    | none => exact run
-    | some s =>
-      have : s.activated = true := by simpa [gated] using sleeps
-      simpa only [this, ↓reduceIte] using run
+  rw [waits_in_awake sleeps] at run
+  unfold validate.card.waits_in at run
+  dsimp only at run
   -- With a status that `card::status` accepted, both sides ask the same.
   have both : ∀ {need armed}, validate.card.need g records = ok (some (need, armed)) →
       validate.card.status g.next_emission armed need stop = ok (.Ok ()) →
-      scalar.card.waits g = ok (!armed && decide (g.next_emission.status = .Scheduled)) →
+      scalar.card.waits g = ok (!armed && decide (CardProof.statusOf g.next_emission.status = .scheduled)) →
       ∃ w, scalar.card.waits g = ok w ∧ if w then rd.call p g.flow = ok o else o = none := by
     intro need armed asks accepted waits
     have who := status_waits accepted
     refine ⟨_, waits, ?_⟩
     rw [asks] at run
     cases is : g.next_emission.status <;> cases need <;> cases armed <;>
-      simp_all [image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq]
+      simp_all [CardProof.status_eq, CardProof.statusOf]
   have turn : ∀ {armed need ticks}, validate.qp.schedule g armed need false ticks stop = ok (.Ok ()) →
       validate.card.status g.next_emission armed need stop = ok (.Ok ()) := by
     intro armed need ticks run
@@ -349,6 +347,7 @@ theorem waits_in_spec {T : Type} {rd : core.ops.function.Fn T event.FlowId (Opti
     simp only [Scheduled, kind, sleeps] at this
     obtain ⟨token, ticks, timeouts, due, this⟩ := this
     obtain ⟨need, is, this⟩ := (SwiftProof.validate_sender_timers_sound this).card rfl
+    have is : swift.need q = ok need := (show swift.need q = RustSwift.swift.need q by with_unfolding_all rfl).trans is
     exact both (by simp only [validate.card.need, kind, is, bind_ok]) this (waits_of (.inr (.inr ⟨q, kind, rfl⟩)))
   | _ =>
     refine ⟨false, by simp [scalar.card.waits, kind], ?_⟩
@@ -369,10 +368,11 @@ theorem class_same (id : event.FlowId) : HostArm.classOf im id = (classOf im id)
 theorem round_inside {l : image.HostPfcState} {gens : Slice image.FlowGeneratorState} (run : validate.card.round l gens = ok true) :
     l.next.val ≤ gens.val.length := by
   unfold validate.card.round at run
+  simp only [UScalar.le_equiv, Slice.len_val, Slice.length] at run
   split at run
   · next zero => rw [zero]; exact Nat.zero_le _
   · split at run
-    · next le => simpa [UScalar.le_equiv] using le
+    · next le => exact le
     · cases same run
 
 /-- **The card of each host of an accepted image is in a good state** (`HostArm.Attended`): its sets hold exactly the senders that wait, and its
@@ -386,9 +386,7 @@ theorem Carded.attended (c : Carded im) (asleep : ∀ s ∈ im.host_states.val, 
   | none =>
     refine ⟨fun g mg waits => ?_, rfl⟩
     have out := c.bare s ms is g mg
-    unfold validate.card.takes_part at out
-    unfold scalar.card.waits at waits
-    cases kind : g.kind <;> simp [kind] at out waits
+    cases kind : g.kind <;> simp [kind, validate.card.takes_part, scalar.card.waits] at out waits
   | some l =>
     obtain ⟨found, run, agree, round⟩ := c.listed s ms l is
     obtain rfl := (agrees_iff _ _).mp agree
@@ -400,14 +398,17 @@ theorem Carded.attended (c : Carded im) (asleep : ∀ s ∈ im.host_states.val, 
           scalar.card.waits g = ok w ∧ if w then classOf im g.flow = o else o = none := by
         intro at'
         obtain ⟨o, read⟩ := asked p g at'
-        obtain ⟨w, is, both⟩ := waits_in_spec (c.scheduled s ms p g at') (fun off kind => ?_) read
-        · exact ⟨o, w, read, is, by cases w <;> simpa [reads] using both⟩
-        · unfold stageAt at off
+        have sleeps : gated (stageAt s.stages.val p) = true → ((∃ r, g.kind = .Roce r) ∨ ∃ q, g.kind = .Hpcc q) →
+            g.next_emission.status = .Blocked := by
+          intro off kind
+          unfold stageAt at off
           cases there : s.stages.val[p]? with
           | none => simp [there, gated] at off
           | some stage => cases stage with
             | none => simp [there, gated] at off
             | some stage => exact asleep s ms p g stage at' there (by simpa [there, gated] using off) kind
+        obtain ⟨w, is, both⟩ := waits_in_spec (c.scheduled s ms p g at') sleeps read
+        exact ⟨o, w, read, is, by cases w <;> simpa [reads] using both⟩
       rw [class_same]
       constructor
       · rintro ⟨cls, at', read, eq⟩

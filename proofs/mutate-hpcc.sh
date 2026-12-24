@@ -28,11 +28,11 @@ case "$1" in
       'let full_update = ack_seq > state.last_update_seq;' \
       'let full_update = ack_seq >= state.last_update_seq;' \
       'unsolved goals' ;;
-  # The latest tick is one base RTT after the start of the run, not after the present.
+  # The latest tick is one base RTT after the end of the frame, not after the present.
   look)
     mutate look executor/src/scalar/hpcc.rs Settle.settle_spec \
       'let latest_ns = now_ns.saturating_add(look_ns(sender));' \
-      'let latest_ns = look_ns(sender);' \
+      'let latest_ns = by_ns.saturating_add(look_ns(sender));' \
       'unsolved goals' ;;
   # A sender with a closed window waits at the card.
   closed)

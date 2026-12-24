@@ -34,7 +34,7 @@ case "$1" in
   nack)
     mutate nack "$host" Feedback.acknowledge_spec \
       'nack && acknowledgment == roce.snd_una' 'nack && acknowledgment < roce.snd_una' \
-      'Tactic `rewrite` failed' ;;
+      'unsolved goals' ;;
   deadline)
     mutate deadline "$host" Timeout.live_timeout_spec \
       'sender.rto_deadline_ns == parent.key.time_ns' 'sender.rto_deadline_ns <= parent.key.time_ns' \
