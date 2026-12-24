@@ -5,6 +5,9 @@ imports = [
   "Proof.Round.Shipping",
   "Proof.Round.Rounds",
   "Proof.Round.Accepted",
+  "Proof.Round.Opens",
+  "Proof.Round.Multicore",
+  "Proof.Round.RenoRounds",
 ]
 checks = []
 
@@ -22,7 +25,11 @@ results = [
   "RoundProof.Merged.whole",
   "RoundProof.Shipped.multicore",
   "RoundProof.accepted_shipped",
+  "RoundProof.Opening.whole_start",
+  "RoundProof.Opening.opens",
+  "RoundProof.accepted_multicore",
   "RoundProof.reno_serial",
   "RoundCase.settled",
   "RoundCase.whole",
+  "DispatchProof.Accept.Reno.Whole.reno_multicore",
 ]

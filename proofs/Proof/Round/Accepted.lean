@@ -53,6 +53,21 @@ end
 section
 variable {HPCC SWIFT : Bool} {im : Image} {horizon : U64} {last : Notes} {x : Start.State} {log : List (Visit L L Start.State)}
 
+/-- The queue of the serial engine at the start of an evaluated run. -/
+def started_up (start : Start.Starts im .Summary x) {q : Pending} (load : loaded im = ok q) :
+    Startup (containers (marking (HPCC := HPCC) im x log)) (launch (HPCC := HPCC) SWIFT im horizon x log).setting.image q where
+  events := im.initial_events.deref
+  same := by
+    rw [slice_val]
+    exact List.map_congr_left fun e mem => congrArg (EventProof.wire e) (start.bits mem)
+  copy := Lists.copy
+  load := by
+    unfold loaded at load
+    obtain ⟨r, load, same⟩ := success_bind load
+    cases r with
+    | Err => simp at same
+    | Ok => cases ok_injective same; exact load
+
 /-- An image of the witnesses of `Accept` whose run is evaluated meets the premises of `accepted_shipped`. -/
 theorem evaluated (k : Checks im last) (a : Accepted HPCC false SWIFT im last) {q q' : Pending} {x' : Start.State} (new : Accept.started im = ok x) (load : loaded im = ok q)
     (run : ∀ marks, Ran (HPCC := HPCC) SWIFT im horizon marks q x (alloc.vec.Vec.new _) (alloc.vec.Vec.new _) log q' x') :
@@ -64,18 +79,7 @@ theorem evaluated (k : Checks im last) (a : Accepted HPCC false SWIFT im last) {
     cases r with
     | Err => simp at same
     | Ok => cases ok_injective same; exact new_starts k.packets k.placed new
-  have startup : Startup (containers (marking (HPCC := HPCC) im x log)) (launch (HPCC := HPCC) SWIFT im horizon x log).setting.image q := {
-    events := im.initial_events.deref
-    same := by
-      rw [slice_val]
-      exact List.map_congr_left fun e mem => congrArg (EventProof.wire e) (start.bits mem)
-    copy := Lists.copy
-    load := by
-      unfold loaded at load
-      obtain ⟨r, load, same⟩ := success_bind load
-      cases r with
-      | Err => simp at same
-      | Ok => cases ok_injective same; exact load }
+  have startup := started_up (HPCC := HPCC) (SWIFT := SWIFT) (horizon := horizon) (log := log) start load
   obtain ⟨calls, memory⟩ := run (marking (HPCC := HPCC) im x log)
   let _ : Ord L := ⟨fun _ _ => .eq⟩
   obtain ⟨before, init, point, shipped⟩ := accepted_shipped a start (k.driven a) (k.agree a) rfl (k.fallback (HPCC := HPCC) (SWIFT := SWIFT) (horizon := horizon) (x := x) (log := log)) startup calls memory
