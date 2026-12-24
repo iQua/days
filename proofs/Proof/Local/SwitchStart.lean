@@ -51,9 +51,9 @@ theorem started {m m' : StoreSpec.Map Entry} {k d} (h : StoreSpec.start m k = .o
   · split at h <;> cases h
     exact ⟨_, ‹_›, rfl, fun p => by simp [StoreSpec.Map.put]⟩
 
-/-- Both switches start one more transmission of a packet. -/
-@[agree] theorem begin_agree {at' : event.NodeId} {p : event.PayloadId} {ps ps' : Packets} (T : Twin n A o g l) (h : g.packets = ps) (h' : l.packets = ps')
-    (kind : n.kind = .Switch) (own : ∀ p, ¬A p) :
+/-- Both engines start one more transmission of a packet that does not wait at a host. -/
+theorem begins_agree {at' : event.NodeId} {p : event.PayloadId} {ps ps' : Packets} (T : Twin n A o g l) (h : g.packets = ps) (h' : l.packets = ps')
+    (out : p.val ∉ waiting l) (own : ∀ p, ¬A p) :
     Agree (Step fun a b x y => Near a b ∧ Twin n A o { g with packets := x } { l with packets := y })
       (scalar.residency.start shippedStore ps at' p) (scalar.residency.start shippedStore ps' at' p) := by
   subst h h'
@@ -71,12 +71,19 @@ theorem started {m m' : StoreSpec.Map Entry} {k d} (h : StoreSpec.start m k = .o
     rw [ite_eq_left rfl, ite_eq_left rfl]
     rw [show packets g p.val = _ from hereG, show packets l p.val = _ from hereL] at H M
     have count := M.count
-    refine ⟨⟨fun _ h => by cases h; exact ⟨_, rfl, C.near, Nat.succ_le_succ C.fewer, nofun⟩, fun h => absurd h (T.quiet kind _)⟩,
+    refine ⟨⟨fun _ h => by cases h; exact ⟨_, rfl, C.near, Nat.succ_le_succ C.fewer, nofun⟩, fun h => absurd h out⟩,
       by simp only [sent, Option.elim_some, QueueSpec.Resident.start] at *; omega, fun _ x₀ e => ?_, fun h => absurd h (own _), fun h => absurd h (own _), fun _ _ _ _ => nofun⟩
     rcases M.other (own _) x₀ e with no | ⟨_, eq, d, t, r⟩
     · exact .inl no
     · cases eq; exact .inr ⟨_, rfl, d, t, r⟩
   · rw [ite_eq_right h, ite_eq_right h]; exact ⟨H, M⟩
+
+/-- At a switch no packet waits at a host. -/
+@[agree] theorem begin_agree {at' : event.NodeId} {p : event.PayloadId} {ps ps' : Packets} (T : Twin n A o g l) (h : g.packets = ps) (h' : l.packets = ps')
+    (kind : n.kind = .Switch) (own : ∀ p, ¬A p) :
+    Agree (Step fun a b x y => Near a b ∧ Twin n A o { g with packets := x } { l with packets := y })
+      (scalar.residency.start shippedStore ps at' p) (scalar.residency.start shippedStore ps' at' p) :=
+  begins_agree T h h' (T.quiet kind _) own
 
 variable {port : scalar.switch.SwitchPort} {q : Usize} {e : event.LinkId} {parent : event.Event}
 

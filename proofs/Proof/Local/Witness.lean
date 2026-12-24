@@ -36,6 +36,7 @@ theorem part₀ : Part n₀ G L₀ where
   finds := fun _ i h f p r => by
     cases (show seats (L₀).hosts 0 = some (h₀, seat) from rfl).symm.trans h
     cases Completion.same ((unlisted f).symm.trans r)
+  level := rfl
   scales := fun _ => rfl
   role := by constructor <;> rfl
   hosts := fun a h => by simpa [seats, HostArm.states, HostArm.indices, home, g, l₀, state, n₀, vec_val] using h
@@ -59,6 +60,7 @@ theorem part₂ : Part n₂ G L₂ where
   segments := rfl
   sorted := .nil
   finds := fun _ _ h => by simp [seats, HostArm.states, l₂, state] at h
+  level := rfl
   scales := nofun
   role := rfl
   hosts := fun a h => by simp [seats, HostArm.states, l₂, state] at h
@@ -80,6 +82,7 @@ theorem part₃ : Part n₃ G L₃ where
   segments := rfl
   sorted := .nil
   finds := fun _ _ h => by simp [seats, HostArm.states, l₃, state] at h
+  level := rfl
   scales := nofun
   role := rfl
   hosts := fun a h => by simp [seats, HostArm.states, l₃, state] at h
