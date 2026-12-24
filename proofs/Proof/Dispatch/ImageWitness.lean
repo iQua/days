@@ -247,7 +247,7 @@ theorem flows_of {id : event.FlowId} {f : image.FlowDescriptor} (found : HostArm
   exact this
 
 theorem bound : Bound compiled := by
-  refine ⟨⟨?echoes, ?heard, ?pairs, ?rated, ?waits, ?windows⟩, ?segments, ?paused⟩
+  refine ⟨⟨?echoes, ?heard, ?pairs, ?rated, ?windows⟩, ?segments, ?paused, ?waits⟩
   case segments =>
     look [kindOf]
   case echoes =>

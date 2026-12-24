@@ -47,13 +47,14 @@ One line for each fact that a theorem here takes and that no extracted function 
   Scalar engine. The drivers of the other engines choose their handlers in their own text.
 - **`metered`.** That `validate_pfc` calls `pfc::monitor` for each monitor of a port, with the packets that wait there and the link that the
   monitor controls.
-- **`bound.waits`.** That the sets of a host's link hold the queue pairs that wait. `expected_pause_parked` checks it, and is extracted only in part.
 - **`bound.windows`.** That `validate_hpcc_generator` makes its two calls for each HPCC sender. The second one also refuses a sender with a
   closed window that is not `Blocked`.
-- **`recovery.receivers`.** That each selective receiver has its sender. `validate_generators` refuses a receiver without one, and
+- **`received`.** That each selective receiver has its sender. `validate_generators` refuses a receiver without one, and
   `selective::sender` calls the check in the field.
-- **`recovery.waits`.** That the sets of a host's link hold the selective pairs that wait. It joins two checks: `expected_pause_parked` puts in a
-  pair that the link stops, and `selective::schedule` refuses a waiting pair that nothing stops.
+- **`parking`.** That `validate_pfc` and `validate_credit` compare the sets of a host's link with the result of `parked::expected` for the senders
+  of the host, that `validate_hpcc_state` calls `parked::vacant` for a link with neither PFC nor credits, and that `validate_generators` calls
+  `qp::schedule`, `selective::schedule` or `parked::stuck` for each queue pair, with a closure that calls `parked::stops` for the link and the class of
+  the flow. That the sets hold exactly the pairs that wait for the link is proved from these results (`Parking.sound`, `Parking.recovers`).
 - **`vetted`.** That the four calls reach each Swift sender and each Swift receiver, and that the packet given to the check of a receiver is the
   packet of the image with the number of its drain timer.
 - **`constants` and `rates`.** That the calls reach each constant source without a stage, and each token bucket source. `constants.whole`

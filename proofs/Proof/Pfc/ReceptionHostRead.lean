@@ -49,7 +49,7 @@ structure Checked {A B V : Type} (lookup : Host.PriorityRead A) (gate : Host.Pau
   empty : ∀ x, ¬ contains initial x
   insert : ∀ v x y, y.1 < 8 → y.2 < generators.val.length →
     (contains (put v y) x ↔ x = y ∨ contains v x)
-  equal : ∀ out, validate.parked.inventory lookup gate visit generators stages none arg b
+  equal : ∀ out, validate.parked.inventory lookup gate visit generators stages none none arg b
     initial = ok out → ∀ e, contains out e ↔ e.2 ∈ parked e.1
 
 variable {S W I C Q D F A B V : Type}

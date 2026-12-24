@@ -114,13 +114,16 @@ end
 
 /-! ## The start -/
 
-/-- **What the validator checks of the pairs with selective records** (`validate_selective_sender`), beyond `Asked` and `Bound`.
-    Each receiver passed its check against the sender of its flow. The set of a class holds exactly the pairs that
-    wait for the link. -/
-structure Recovery (im : image.SimulationImage) : Prop where
-  receivers : ∀ h ∈ im.host_states.val, ∀ state, h.roce_selective = some state → ∀ p ∈ state.receivers.val,
+/-- **Each receiver passed its check against the sender of its flow** (`selective::sender`). -/
+def Attended (im : image.SimulationImage) : Prop :=
+  ∀ h ∈ im.host_states.val, ∀ state, h.roce_selective = some state → ∀ p ∈ state.receivers.val,
     ∃ h' ∈ im.host_states.val, ∃ g ∈ h'.generators.val, ∃ r s, g.kind = .Roce r ∧ recordFor h'.roce_selective g.flow = some s ∧
       validate.selective.receiver r s p = ok (.Ok ())
+
+/-- **What the validator checks of the pairs with selective records**, beyond `Asked` and `Bound`: `Attended`, and the set of a class holds
+    exactly the pairs that wait for the link. -/
+structure Recovery (im : image.SimulationImage) : Prop where
+  receivers : Attended im
   waits : ∀ h ∈ im.host_states.val, ∀ l, h.pfc = some l → ∀ (i : Nat) g r s cls, h.generators.val[i]? = some g → g.kind = .Roce r →
     recordFor h.roce_selective g.flow = some s → scalar.image_flow_priority im g.flow = ok (.Ok cls) → ∀ (c : Nat) w,
       l.pause_parked.val[c]? = some w → (i ∈ members w ↔ c = cls.val ∧ PfcControl.Host.activeAt h.stages.deref i = true ∧ Held g r s)
