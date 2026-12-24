@@ -364,8 +364,12 @@ theorem Lands.lawful {choice : Choice (family R)} (machine : MachineState (famil
     exact (call.effects machine).channels
   starts := by
     rintro h n a mark input seq rows req r ⟨p, q, busy, marks, l, call⟩
-    exact ⟨fun ready => absurd (call.remote.symm.trans ready) (by simp),
-      fun done => absurd (call.remote.symm.trans done) (by simp), fun _ _ => by rw [call.result, call.read]; rfl⟩
+    refine ⟨fun ready => absurd (call.remote.symm.trans ready) (by simp),
+      fun done => absurd (call.remote.symm.trans done) (by simp), fun _ _ => by rw [call.result, call.read]; rfl,
+      fun _ => carried_none fun c mem is => ?_⟩
+    obtain ⟨x, _, rfl, woken | first⟩ := call.children mem
+    · exact absurd is (by change kind x.event.kind ≠ _; rw [woken.kind]; simp [kind])
+    · exact first.lane
 
 /-! ## What the arm owes the machine -/
 

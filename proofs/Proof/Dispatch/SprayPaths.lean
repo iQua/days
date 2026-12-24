@@ -106,14 +106,16 @@ theorem imagePath_off (off : im.spray = none) : imagePath im = fun _ => none := 
   funext id; simp [imagePath, off]
 
 /-- **What `validate_live_packet_choices` checks.** Each packet of a sprayed flow that waits, is in service or
-    is on a link has a choice with a path, and each choice belongs to such a packet. -/
+    is on a link has a choice with a path, and each choice belongs to such a packet, which is data or an answer
+    (`packet_needs_spray_choice`). -/
 structure Lively (im : Image) : Prop where
   paths : ∀ q ∈ im.initial_packets.val, ((∃ d ∈ im.nodes.val, ∃ w, (q.id.val, w) ∈ heldAt im d) ∨
       ∃ e ∈ im.initial_events.val, e.kind = .RemoteArrival ∧ e.payload = q.id) →
     sprays im q = true → imagePath im q.id ≠ none
   listed : ∀ plan, im.spray = some plan → ∀ c ∈ plan.packet_choices.val, ∃ q ∈ im.initial_packets.val, q.id = c.payload ∧
     ((∃ d ∈ im.nodes.val, ∃ w, (q.id.val, w) ∈ heldAt im d) ∨
-      ∃ e ∈ im.initial_events.val, e.kind = .RemoteArrival ∧ e.payload = q.id)
+      ∃ e ∈ im.initial_events.val, e.kind = .RemoteArrival ∧ e.payload = q.id) ∧
+      (kindOf q.kind).deliveryLane = some .service
 
 theorem Lively.off (off : im.spray = none) : Lively im where
   paths q _ _ on := by obtain ⟨_, _, _, is, _⟩ := sprays_iff.mp on; simp [off] at is

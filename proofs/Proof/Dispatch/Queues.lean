@@ -197,7 +197,12 @@ theorem Queues.lawful {choice : Choice (family R)}
   channels call := (Queues.effects call machine).channels
   starts := by
     rintro h n a mark input seq rows req r ⟨p, q, busy, marks, from', to', plan, call⟩
-    exact ⟨fun ready => absurd ready call.ready, fun done => absurd done call.completes,
-      fun _ _ => by rw [call.result, call.read]; rfl⟩
+    refine ⟨fun ready => absurd ready call.ready, fun done => absurd done call.completes,
+      fun _ _ => by rw [call.result, call.read]; rfl, fun _ => carried_none fun c mem is => ?_⟩
+    rw [call.result] at mem
+    replace mem : c ∈ emits a seq.val plan.ops := mem
+    rw [← call.wires] at mem
+    obtain ⟨row, inside, rfl⟩ := List.mem_map.mp mem
+    exact call.joins.lane row inside is
 
 end DispatchProof.Model

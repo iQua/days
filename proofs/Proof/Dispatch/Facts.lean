@@ -959,6 +959,18 @@ def ForLater (u : Content) : Prop :=
 /-- The sprayer has a choice on record for the packet `p`. -/
 def Noted (x : Rust) (p : Nat) : Prop := ∃ id : U64, id.val = p ∧ drawnFor x id ≠ none
 
+/-- The sprayer dropped a choice for the packet `p`, and lists it as departed. -/
+def Spent (x : Rust) (p : Nat) : Prop := ∃ id : U64, id.val = p ∧ Dropped x id
+
+/-- **`Stores.spent`**: a call drops the choice of a packet only when the packet leaves the store. -/
+theorem spent_kept (paths : AddsPaths x y) (choosing : Choosing x) (p : Nat) (now : Spent y p) :
+    Spent x p ∨ Noted x p ∧ ((packets y p).map (factsOf ·.descriptor) ≠ none → (packets x p).map (factsOf ·.descriptor) = none) := by
+  obtain ⟨id, rfl, was⟩ := now
+  exact (paths.drops choosing id was).imp (fun old => ⟨id, rfl, old⟩) fun ⟨drawn, gone⟩ =>
+    ⟨⟨id, rfl, drawn⟩, fun here => by
+      have left := gone fun none' => here (by simp only [packets, StoreProof.specOf, StoreProof.storeView_eq, none', Option.map_none])
+      simp only [packets, StoreProof.specOf, StoreProof.storeView_eq, left, Option.map_none]⟩
+
 /-- A call that injects no packet records a choice only for its answers. -/
 theorem noted_kept {answers : U64 → Prop} (paths : KeepsPaths x y answers) (choosing : Choosing x) {p : Nat} (now : Noted y p) :
     Noted x p ∨ ∃ id : U64, id.val = p ∧ answers id := by
@@ -989,6 +1001,7 @@ def reads (SPRAY : Bool) (net : RustTime.image.SimulationImage) (fits : Facts �
     rw [Option.map_eq_none_iff] at none
     exact chosen (by simp [chosenPath, none])
   noted := Noted
+  spent := Spent
   record := held
   blank := none
   content := content
@@ -1158,6 +1171,7 @@ theorem stores {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Fac
     obtain ⟨e, before, alike⟩ := old p e' now
     exact (chosen_kept same still.choosing paths inv before now alike).trans chose
   noted p now := .inl (noted_same paths still.choosing now)
+  spent := spent_kept paths still.choosing
   queued p waiting := .inl (waits p waiting)
   records := records
   content := shows
