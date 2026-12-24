@@ -142,6 +142,7 @@ correct() {
     local log=$OUT/$1/log key want got bad=0
     # The three engines print the number of events under two names.
     set -- "$1" $(known "$2")
+    [ "$3" != - ] || { say "$1: finished. There is no known result to compare it with"; return 0; }
     for key in result_fnv1a64:$2 state_digest:$3 rounds:$4 "events\|transitions":$5; do
         want=${key##*:} key=${key%:*}
         got=$(grep -o " \($key\)=[^ ]*" "$log" | tail -1 | cut -d= -f2)

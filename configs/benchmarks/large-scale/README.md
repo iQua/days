@@ -19,7 +19,7 @@ Three words appear often:
 - NVIDIA driver 580 or newer.
 - 50 GB of free disk space in the directory of the clone.
 - No other program on the cards, and no other large program on the processors. A second program does not make the result wrong, but its time cannot be used.
-- No root access. The script writes only below the cloned directory, and it never stops or changes a program of another person.
+- No root access. The script writes only below the cloned directory, apart from the packages that Rust downloads to `$HOME/.cargo`, and it never stops or changes a program of another person.
 
 ## Install Rust and CUDA 13
 
@@ -68,7 +68,7 @@ Run the steps in this order. Each one ends with a line `STEP <name>: DONE`. The 
 | `./run.sh main` | 5 to 10 hours (estimate) | simulates 7,168 GPUs on the cards |
 | `./run.sh reference` | about one day (estimate) | simulates 7,168 GPUs on the processors and compares the result with `main` |
 
-In the first session, run `check`, `build`, `test` and `calibrate`, then `pack`, and send us the archive. Start `main` when we have answered. `reference` belongs to the second session.
+In the first session, run `check`, `build`, `test` and `calibrate`, then `pack`, and send us the archive. Start `main` when we have answered, and run `pack` again after it. `reference` belongs to the second session.
 
 ### If a step does not end with `DONE`
 
@@ -82,7 +82,7 @@ In the first session, run `check`, `build`, `test` and `calibrate`, then `pack`,
 ./run.sh pack
 ```
 
-This works at any time, also after a failure. It prints the path and the size of one archive with the outputs of all steps, the memory and card measurements of every second, and the description of the machine. The archive has a few megabytes. It contains the names of the programs that used the most processor time during a run, without their owners or arguments.
+This works at any time, also after a failure. It prints the path and the size of one archive with the outputs of all steps, the memory and card measurements of every second, and the description of the machine. The archive has a few megabytes. It contains the names of the programs that used the most processor time during a run, without their owners or arguments, and the paths of the clone, which can contain your user name.
 
 ### Remove everything
 
