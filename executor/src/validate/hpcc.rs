@@ -174,6 +174,14 @@ fn validate_generator_status(
     None
 }
 
+/// A pair whose stage has not started has sent nothing, and its pacer is off.
+pub(crate) fn unreleased(generator: &FlowGeneratorState, sender: &HpccGenerator) -> bool {
+    generator.bytes_emitted == 0
+        && !sender.pacer_armed
+        && !sender.window_parked
+        && matches!(generator.next_emission.status, GeneratorStatus::Blocked)
+}
+
 /// Validate mutable HPCC sender state, status, and feedback counters (also checked on checkpoints).
 pub(crate) fn validate_generator_state(
     generator: &FlowGeneratorState,

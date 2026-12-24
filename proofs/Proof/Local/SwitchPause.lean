@@ -1,0 +1,233 @@
+import Proof.Local.HostComplete
+import Proof.Local.SwitchArrival
+
+/-! # A pause or resume frame at a switch
+
+`pfc::reception::switch` reads and writes one port through the trait `SwitchStore`. -/
+
+namespace LocalProof
+
+open Aeneas Aeneas.Std Result RustTime DispatchProof
+open DispatchProof.SwitchArm (packets)
+open DispatchProof.Completion (bound same sink)
+open scalar.pfc.reception
+
+variable {n : Node} {A : Nat → Prop} {o : State × State} {g l : State}
+
+/-! ## The class orders -/
+
+abbrev compare' := (Pair.Insts.CoreCmpOrd core.cmp.OrdUsize core.cmp.OrdUsize).cmp
+abbrev Keys := List ((Usize × Usize) × Order)
+
+theorem compared (i a q b : Usize) : compare' (i, q) (a, b) = ok ((compare i.val a.val).then (compare q.val b.val)) := by
+  simp only [compare', Pair.Insts.CoreCmpOrd.cmp, core.cmp.impls.OrdUsize.cmp, bind_ok]
+  cases compare i.val a.val <;> rfl
+
+theorem equal {i a q b : Usize} : (compare i.val a.val).then (compare q.val b.val) = .eq ↔ a.val = i.val ∧ b.val = q.val := by
+  rw [Ordering.then_eq_eq, Nat.compare_eq_eq, Nat.compare_eq_eq]; exact and_congr eq_comm eq_comm
+
+/-- A look-up finds the order of the queue. -/
+theorem found_order {i q : Usize} : ∀ {es : Keys} {r}, Entries.find (core.borrow.Borrow.Blanket (Usize × Usize)).borrow compare' (i, q) es = ok r →
+    (es.find? fun e => decide (e.1.1.val = i.val ∧ e.1.2.val = q.val)).map (·.2) = r
+  | [], r, run => same run
+  | ((a, b), v) :: es, r, run => by
+    unfold Entries.find at run
+    rw [show (core.borrow.Borrow.Blanket (Usize × Usize)).borrow (a, b) = ok (a, b) from rfl, bind_ok, compared, bind_ok] at run
+    by_cases h : a.val = i.val ∧ b.val = q.val
+    · rw [equal.mpr h] at run
+      rw [List.find?_cons_of_pos (by simpa using h)]; exact same run
+    · rw [List.find?_cons_of_neg (by simpa using h)]
+      refine found_order ?_
+      cases c : (compare i.val a.val).then (compare q.val b.val) with
+      | eq => exact absurd (equal.mp c) h
+      | _ => rwa [c] at run
+
+@[agree] theorem order_read_agree {q : Usize} (T : Twin n A o g l) (at' : n.kind = .Switch) :
+    Agree Eq (scalar.TransitionState.pfc_order g (home n) q) (scalar.TransitionState.pfc_order l 0#usize q) := by
+  have get : ∀ {x : State} {i r}, scalar.TransitionState.pfc_order x i q = ok r → order x.switch_pfc_orders i.val q.val = r := fun {x i r} run => by
+    unfold scalar.TransitionState.pfc_order at run
+    cases e : x.switch_pfc_orders <;> rw [e] at run
+    · exact same run
+    · exact found_order run
+  exact fun _ _ x y => (get x).symm.trans ((T.orders.mine at' q.val).trans (get y))
+
+theorem placed {k v} : ∀ {es es' : Keys}, Entries.place compare' k v es = ok es' → ∃ a b, es = a ++ b ∧ es' = a ++ (k, v) :: b
+  | [], _, run => ⟨[], [], rfl, (same run).symm⟩
+  | e :: es, es', run => by
+    unfold Entries.place at run
+    obtain ⟨c, _, run⟩ := bound run
+    cases c with
+    | lt => exact ⟨[], e :: es, rfl, (same run).symm⟩
+    | _ =>
+      obtain ⟨tail, rest, run⟩ := bound run
+      obtain ⟨a, b, rfl, rfl⟩ := placed rest
+      exact ⟨e :: a, b, rfl, (same run).symm⟩
+
+/-- `install` stores the order of one queue. -/
+theorem installed {x y : State} {i q : Usize} {v}
+    (run : scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global.install x i q v = ok y) :
+    ∃ t, y = { x with switch_pfc_orders := t } ∧ ∀ i' j, order t i' j = if i' = i.val ∧ j = q.val then some v else order x.switch_pfc_orders i' j := by
+  unfold scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global.install at run
+  obtain ⟨t, which, run⟩ := bound run
+  have ⟨m, some', old⟩ : ∃ m, t = some m ∧ order t = order x.switch_pfc_orders := by
+    cases e : x.switch_pfc_orders <;> rw [e] at which
+    · obtain ⟨m, make, which⟩ := bound which
+      cases same make; cases same which
+      exact ⟨_, rfl, rfl⟩
+    · cases same which; exact ⟨_, rfl, rfl⟩
+  subst some'
+  rw [← old]
+  obtain ⟨⟨_, bm⟩, insert, run⟩ := bound run
+  cases same run
+  refine ⟨_, rfl, fun i' j => ?_⟩
+  unfold alloc.collections.btree.map.BTreeMap.insert at insert
+  obtain ⟨⟨_, es⟩, i₁, e⟩ := bound insert
+  cases same e
+  unfold Entries.insert at i₁
+  obtain ⟨found, i₂, i₃⟩ := bound i₁
+  have parts := SwitchReady.split_at (es := m.entries) i₂
+  cases found with
+  | some e =>
+    obtain ⟨front, k, w, rest⟩ := e
+    cases same i₃
+    obtain ⟨whole, one, two, skip⟩ := parts
+    simp only [order, Option.bind_some, whole, find_order one two skip]
+    split <;> rfl
+  | none =>
+    obtain ⟨es', place, e⟩ := bound i₃
+    cases same e
+    obtain ⟨front, rest, whole, rfl⟩ := placed place
+    simp only [order, Option.bind_some, whole, find_order (i := i) (q := q) (k := (i, q)) rfl rfl fun e mem => parts e (whole ▸ List.mem_append_left _ mem)]
+    split
+    · rfl
+    · rw [List.find?_append]
+
+@[agree] theorem install_agree {q v} (T : Twin n A o g l) (at' : n.kind = .Switch) : Agree (Twin n A o)
+    (scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global.install g (home n) q v)
+    (scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global.install l 0#usize q v) := fun a b x y => by
+  obtain ⟨t, rfl, one⟩ := installed x
+  obtain ⟨t', rfl, two⟩ := installed y
+  exact { T with orders := ⟨fun k j => (one _ _).trans ((two _ _).trans (by rw [T.orders.mine k j]; simp)).symm,
+    fun i j away => by rw [one, ite_eq_right fun h => away.resolve_right (fun h => h at') h.1, T.orders.other i j away]⟩ }
+
+/-! ## The port -/
+
+abbrev store := scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global
+
+@[agree] theorem port_read_agree {q} (T : Twin n A o g l) : Agree Eq
+    (scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global.read g (home n) q)
+    (scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global.read l 0#usize q) := by
+  unfold scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global.read
+  walk
+
+@[agree] theorem locate_agree {at' link q} (T : Twin n A o g l) :
+    Agree (Both Eq) (locate_loop store g (home n) at' link q) (locate_loop store l 0#usize at' link q) := by
+  refine locate_loop.fixpoint_induct store g (home n) at' link (fun f => ∀ q, Agree (Both Eq) (f q) (locate_loop store l 0#usize at' link q))
+    Agree.loop₁ (fun f ih q => ?_) q
+  rw [locate_loop]
+  walk
+
+@[agree] theorem class_agree {p} (T : Twin n A o g l) : Agree (Both Eq) (packet_class store g p) (packet_class store l p) := by
+  unfold packet_class
+  walk
+
+/-- The rows about services are outside the relation. -/
+@[write] theorem Twin.probe (T : Twin n A o g l) (v w) : Twin n A o { g with pfc_service_probe := v } { l with pfc_service_probe := w } := { T with }
+
+@[agree] theorem note_agree {at' q r} (T : Twin n A o g l) : Agree (Twin n A o)
+    (scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global.note g at' (home n) q r)
+    (scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global.note l at' 0#usize q r) := fun _ _ x y => by
+  obtain ⟨_, _, x⟩ := bound x; obtain ⟨_, _, x⟩ := bound x; cases same x
+  obtain ⟨_, _, y⟩ := bound y; obtain ⟨_, _, y⟩ := bound y; cases same y
+  exact T.probe _ _
+
+/-- The port that both engines lend: they take back the same port. -/
+@[agree] theorem write_agree {q} (T : Twin n A o g l) : Agree (fun x y => x.1 = y.1 ∧ ∀ v, Twin n A o (x.2 v) (y.2 v))
+    (scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global.write g (home n) q)
+    (scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global.write l 0#usize q) := by
+  unfold scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global.write
+  walk
+
+/-! ## The next packet -/
+
+variable {S : Type} {F : core.ops.function.Fn S event.PayloadId (core.result.Result Usize scalar.ExecutionError)} {c c' : S}
+
+/-- The step ends the frame that arrived. -/
+@[agree] theorem receive_agree {port : scalar.pfc.Port} {parent header waiting children} (same : ∀ p, Agree (Both Eq) (F.call c p) (F.call c' p)) (mine : A parent.payload.val) :
+    Agree (Step fun a b x y => a = b ∧ A a.terminal.val ∧ x = y)
+      (scalar.pfc.Port.receive F port parent header waiting c children) (scalar.pfc.Port.receive F port parent header waiting c' children) := by
+  unfold scalar.pfc.Port.receive scalar.pfc.Waiting.first
+  walk
+
+@[agree] theorem build_agree {left right t i} (same : ∀ p, Agree (Both Eq) (F.call c p) (F.call c' p)) : Agree (Both Eq)
+    (scalar.pfc.order.PfcClassOrder.build_loop alloc.collections.vec_deque.VecDequeU64Global.Insts.Days_executorScalarPfcOrderLane F left right c t i)
+    (scalar.pfc.order.PfcClassOrder.build_loop alloc.collections.vec_deque.VecDequeU64Global.Insts.Days_executorScalarPfcOrderLane F left right c' t i) := by
+  refine scalar.pfc.order.PfcClassOrder.build_loop.fixpoint_induct _ F left right c (fun f => ∀ t i, Agree (Both Eq) (f t i)
+    (scalar.pfc.order.PfcClassOrder.build_loop alloc.collections.vec_deque.VecDequeU64Global.Insts.Days_executorScalarPfcOrderLane F left right c' t i))
+    Agree.loop₂ (fun f ih t i => ?_) t i
+  rw [scalar.pfc.order.PfcClassOrder.build_loop]
+  walk
+
+/-! ## The reception -/
+
+@[agree] theorem ensure_agree {q} (T : Twin n A o g l) (at' : n.kind = .Switch) :
+    Agree (Step fun a b x y => a = b ∧ Twin n A o x y) (ensure store g (home n) q) (ensure store l 0#usize q) := by
+  unfold ensure
+  walk
+
+@[agree] theorem prepare_agree {parent header children} (T : Twin n A o g l) (at' : n.kind = .Switch) (mine : A parent.payload.val) :
+    Agree (Step fun a b x y => a = b ∧ A a.2.terminal.val ∧ x = y)
+      (scalar.pfc.reception.prepare store g (home n) n parent header children) (scalar.pfc.reception.prepare store l 0#usize n parent header children) := by
+  unfold scalar.pfc.reception.prepare wake_order
+  walk
+
+@[agree] theorem extend_agree {rows} (T : Twin n A o g l) : Agree (Twin n A o) (scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSink.extend g rows)
+    (scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSink.extend l rows) := fun _ _ x y => by
+  obtain ⟨⟨_, _⟩, _, x⟩ := bound x; cases same x
+  obtain ⟨⟨_, _⟩, _, y⟩ := bound y; cases same y
+  exact T.mechanism _ _
+
+@[agree] theorem pause_agree {parent header children} (T : Twin n A o g l) (at' : n.kind = .Switch) (mine : A parent.payload.val) :
+    Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
+      (scalar.switch.TransitionState.switch_pfc_remote_arrival g n parent header children)
+      (scalar.switch.TransitionState.switch_pfc_remote_arrival l n parent header children) := by
+  unfold scalar.switch.TransitionState.switch_pfc_remote_arrival scalar.pfc.reception.switch Receipt.finish
+  walk
+
+/-! ## The handler -/
+
+@[agree] theorem switch_remote_arrival_agree {parent : event.Event} {children} (T : Twin n A o g l) (at' : n.kind = .Switch) (mine : A parent.payload.val) :
+    Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
+      (scalar.switch.TransitionState.switch_remote_arrival false false g n parent children)
+      (scalar.switch.TransitionState.switch_remote_arrival false false l n parent children) := by
+  unfold scalar.switch.TransitionState.switch_remote_arrival scalar.TransitionState.packet
+  walk
+
+section
+variable {parent : event.Event} {children c c' : alloc.vec.Vec event.Event} {m : Node} {g' l' k k' : State}
+
+/-- **An arrival at switch `n` does the same on the state of its worker**: the same events, the same
+    records, and the worker's state is still the part of the serial state. `fresh`: the switch does not
+    transmit the packet that arrives. -/
+theorem switch_remote_arrival_same (P : Part n g l) (free : g.spray = none) (at' : n.kind = .Switch)
+    (fresh : ∀ y, packets l parent.payload.val = some y → y.resident.transmitters = 0)
+    (serial : scalar.switch.TransitionState.switch_remote_arrival false false g n parent children = ok (.Ok (), g', c))
+    (local' : scalar.switch.TransitionState.switch_remote_arrival false false l n parent children = ok (.Ok (), l', c')) :
+    c = c' ∧ Twin n (· = parent.payload.val) (g, l) g' l' :=
+  (switch_remote_arrival_agree (P.twin free (· = parent.payload.val) fun _ h => h ▸ fresh) at' rfl _ _ serial local' _ _ rfl rfl).symm
+
+/-- **An arrival at another switch keeps the part of `n`**, also when `n` still transmits the packet that
+    arrives. `share`: the serial count of the transmissions of a packet covers those of both LPs.
+    `away`: `n` has the packet only while it transmits it. -/
+theorem switch_remote_arrival_elsewhere (P : Part n g l) (Q : Part m g k) (free : g.spray = none) (apart : Apart m n) (at' : m.kind = .Switch)
+    (fresh : ∀ y, packets k parent.payload.val = some y → y.resident.transmitters = 0)
+    (share : ∀ p, sent (packets l p) + sent (packets k p) ≤ sent (packets g p))
+    (away : ∀ y, packets l parent.payload.val = some y → y.resident.transmitters ≠ 0)
+    (serial : scalar.switch.TransitionState.switch_remote_arrival false false g m parent children = ok (.Ok (), g', c))
+    (local' : scalar.switch.TransitionState.switch_remote_arrival false false k m parent children = ok (.Ok (), k', c')) :
+    Part n g' l :=
+  (switch_remote_arrival_same Q free at' fresh serial local').2.keeps P free apart share fun _ h => h ▸ away
+
+end
+
+end LocalProof

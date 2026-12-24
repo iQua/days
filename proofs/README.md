@@ -77,13 +77,13 @@ The theorems do not say everything about a run:
 - The extracted code has debug assertions on. The theorems leave out a release
   build that would fail one.
 
-`Accepted` lists what the validator checked. Most of its fields are
-the return of an extracted check, for a table or for each of its rows. The other fields
-state facts: `unreleased`, `issued`, `separate`, `numbered` and `stages`, and
-parts of `bound` and `recovery`. Only reading joins the calls and these facts to
-`validate.rs`. No field comes from
-the scenario compiler alone, so the theorems also cover checkpoints and edited
-images that the validator accepts. The other premises are about the driver and its tables, which are
+`Accepted` lists what the validator checked. Each of its fields has the returns
+of extracted checks, for a table or for each of its rows. Four fields also
+state facts that `validate.rs` checks in text that is not extracted: `bound`,
+`recovery`, `paced` and `spraying`. Only reading joins the calls and
+these facts to `validate.rs`. No field comes from the scenario compiler alone,
+so the theorems also cover checkpoints and edited images that the validator
+accepts. The other premises are about the driver and its tables, which are
 reviewed, and about the containers of the event queue and the memory, which are
 contracts. The ledgers of [Accept](Proof/Accept/ASSUMPTIONS.md) and
 [Dispatch](Proof/Dispatch/ASSUMPTIONS.md) list every premise. The event queue
