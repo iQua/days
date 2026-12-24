@@ -172,11 +172,14 @@ theorem settled : Settled left serial pending where
     intro q s a
     rcases places a with ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> exact ⟨_, rfl, rfl⟩
   counted := by
-    intro q
-    change _ = ([n₀, n₁, n₂, n₃].map fun n => RoundProof.serves serial n q).sum
-    simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, serves₀, serves₁, serves₂, serves₃]
-    revert q
-    exact six rfl rfl rfl rfl rfl rfl fun p a b c d e f => by rw [other_packets p a b c d e f]; simp [d, e, sent]
+    have all : ∀ q, sent (packets serial q) = ([n₀, n₁, n₂, n₃].map fun n => RoundProof.serves serial n q).sum := by
+      intro q
+      simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, serves₀, serves₁, serves₂, serves₃]
+      revert q
+      exact six rfl rfl rfl rfl rfl rfl fun p a b c d e f => by rw [other_packets p a b c d e f]; simp [d, e, sent]
+    intro q x here
+    have := all q
+    rw [here] at this; exact this
   rests := by
     intro n mem q inside
     rcases all_nodes.mp mem with rfl | rfl | rfl | rfl

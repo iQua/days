@@ -55,8 +55,8 @@ structure Settled (left : Nat → Prop) (g : State) (pending : List Event) : Pro
   every : ∀ q x, packets g q = some x → x.resident.terminal = false → ∃ s, At left g pending q s
   one : ∀ q s t, At left g pending q s → At left g pending q t → s = t
   stored : ∀ q s, At left g pending q s → ∃ x, packets g q = some x ∧ x.resident.terminal = false
-  /-- The store counts the transmissions that the LPs have in service. -/
-  counted : ∀ q, sent (packets g q) = (g.image.nodes.val.map fun n => serves g n q).sum
+  /-- The entry of a packet counts the transmissions that the LPs have in service. `Whole.counted` says this for a packet without an entry too. -/
+  counted : ∀ q x, packets g q = some x → x.resident.transmitters = (g.image.nodes.val.map fun n => serves g n q).sum
   /-- An LP does not transmit a packet that waits there, or that an event has for it. Nobody transmits the packet of a timer, or one
       that starts at a source. -/
   rests : ∀ n ∈ g.image.nodes.val, ∀ q ∈ lines g n, serves g n q = 0
