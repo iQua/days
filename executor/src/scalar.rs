@@ -2843,10 +2843,6 @@ impl<'image> TransitionState<'image> {
         }
     }
 
-    pub(crate) fn has_hpcc(&self) -> bool {
-        image_has_hpcc(self.image)
-    }
-
     #[cfg(test)]
     pub(crate) fn dispatch(
         &mut self,
