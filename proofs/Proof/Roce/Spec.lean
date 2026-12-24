@@ -27,7 +27,9 @@ clocking. When a pair sends its next packet is the matter of `LeanGuard.Days.Tur
 * No wire headers, IP/UDP processing, CRC, memory operations, queue-pair
   management, RNR or retry limit. The receiver discards gaps. ACK cadence,
   duplicate replies, NACK suppression and a fixed optional RTO are explicit.
-  A lost tail can stall indefinitely with the timer disabled.
+  A lost tail can stall indefinitely with the timer disabled. After a
+  timeout the timer starts again at once, also while the repeated packet
+  waits for its turn; the standard says nothing about a retry that still waits.
 * The triggering packet's CE is echoed on the reply. A pair sends no CNP.
   The sender uses either a fixed line rate or Mellanox-form DCQCN, and
   an optional configured byte window. The product in a variable window

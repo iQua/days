@@ -3,15 +3,15 @@
 set -euo pipefail
 if [[ $# == 0 ]]; then
   failed=0
-  for case_name in qmin full_update look early closed; do
+  for case_name in qmin full_update look closed frame_end; do
     "$0" "$case_name" || failed=1
   done
   exit $failed
 fi
 
 case "$#:$1" in
-  1:qmin|1:full_update|1:look|1:early|1:closed) ;;
-  *) echo "usage: $0 [qmin|full_update|look|early|closed]" >&2; exit 2 ;;
+  1:qmin|1:full_update|1:look|1:closed|1:frame_end) ;;
+  *) echo "usage: $0 [qmin|full_update|look|closed|frame_end]" >&2; exit 2 ;;
 esac
 
 # shellcheck source=compiler-mutation.sh
@@ -28,22 +28,21 @@ case "$1" in
       'let full_update = ack_seq > state.last_update_seq;' \
       'let full_update = ack_seq >= state.last_update_seq;' \
       'unsolved goals' ;;
-  # A tick can lie more than one base RTT ahead.
+  # The latest tick is one base RTT after the end of the frame, not after the present.
   look)
-    mutate look executor/src/scalar/hpcc.rs Sender.next_tick_ns_refines \
-      'Some(turn.min(look))' \
-      'Some(turn)' \
-      'Type mismatch' ;;
-  # A tick sends before the turn of the packet.
-  early)
-    mutate early executor/src/scalar/hpcc.rs Sender.ready_refines \
-      '        && turn_has_come(generator, sender, now_ns)' \
-      '' \
-      'Tactic `rewrite` failed' ;;
-  # A sender with a closed window is not marked, so no reply restarts it.
+    mutate look executor/src/scalar/hpcc.rs Settle.settle_spec \
+      'let latest_ns = now_ns.saturating_add(look_ns(sender));' \
+      'let latest_ns = by_ns.saturating_add(look_ns(sender));' \
+      'unsolved goals' ;;
+  # A sender with a closed window waits at the card.
   closed)
-    mutate closed executor/src/scalar/hpcc.rs Sender.restarted \
-      '        sender.window_parked = true;' \
-      '        sender.window_parked = false;' \
+    mutate closed executor/src/scalar/hpcc.rs Settle.need_refines \
+      '        || hpcc::window_bound(sender.next_psn, sender.snd_una, sender.window_bytes)
+' '' 'Application type mismatch' ;;
+  # The next turn is judged at the start of the frame, not at its end.
+  frame_end)
+    mutate frame_end executor/src/scalar/host/pair.rs Frame.frame_spec \
+      'hpcc::settle(generator, &mut sender, now, end, stop)' \
+      'hpcc::settle(generator, &mut sender, now, now, stop)' \
       'unsolved goals' ;;
 esac

@@ -823,38 +823,26 @@ word premises. Run `./proofs/mutate-credit.sh` for the semantic mutations.
 
 ## RoCE queue pairs
 
-[The specification](Proof/Roce/Spec.lean) describes Days' reliable
-byte stream, with one cumulative frontier, optional retransmission
-timeout and a pacing grid per pair. It lists the differences from the
-InfiniBand and RoCEv2 specifications. A replay spends credit and gets
-a fresh payload ID. Only a first transmission extends the emitted
-prefix. An equal NACK rewinds to the first outstanding byte.
+[The specification](Proof/Roce/Spec.lean) describes Days' reliable byte
+stream with Go-back-N, and lists the differences from the InfiniBand and
+RoCEv2 specifications. The steps are the ones that the
+[LeanGuard checker](../lean/LeanGuard/Days/Roce/Semantics.lean) replays.
 
-- [Opening](Proof/Roce/Opening.lean) checks the compiler's initial
-  sender, token, event and receiver. [Validation](Proof/Roce/Validated.lean)
-  and [Peer](Proof/Roce/Peer.lean) give the controller, inventory and
-  packet conditions on an admitted image.
-- [Pacing](Proof/Roce/HostTick.lean), [DATA](Proof/Roce/Delivery.lean),
-  [replies](Proof/Roce/HostFeedback.lean) and
-  [timeouts](Proof/Roce/HostTimeout.lean) relate the
-  [shipped host steps](../executor/src/scalar/qp.rs) to LeanGuard.
-  They cover controller phases, typed observations, cancellation and
-  [ordered timer requests](Proof/Roce/Timers.lean).
-  [Continuity](Proof/Roce/Continuity.lean) carries the local premises
-  across these steps. [Signal](Proof/Roce/Signal.lean) applies the
-  [controller refinements](Proof/Dcqcn/Transitions.lean) to a CE echo
-  and to settlement after a final ACK.
-- [Sender replay](Proof/Roce/ReplayRecord.lean) and
-  [receiver replay](Proof/Roce/ReceiverRow.lean) connect the logs to
-  the host results. The [transport witness](Proof/Roce/WitnessBinding.lean)
-  binds packets, deadlines and stored state to a dispatch.
+- [Tick](Proof/Roce/Tick.lean), [Frame](Proof/Roce/Frame.lean),
+  [Reply](Proof/Roce/Reply.lean) and [Timeout](Proof/Roce/Timeout.lean)
+  prove the four steps of a sender, with the DCQCN controller, the row of a
+  full trace and the timers. [Delivery](Proof/Roce/Delivery.lean) does the
+  same for a receiver.
+- [Admission](Proof/Roce/Admission.lean) proves that each sender that the
+  validator accepts meets the premises of these steps in the first state,
+  and each step keeps them. [Opening](Proof/Roce/Opening.lean) covers the
+  sender and the receiver that the compiler builds.
+- [Rows](Proof/Roce/Rows.lean) and [Join](Proof/Roce/Join.lean) prove that
+  the checker accepts the rows of these steps and goes on with the state of
+  the Rust sender.
 
-CI compares [seven Scalar dispatches](../tests/roce_witness.rs) with
-[the kernel witness](Proof/Roce/Witness.lean). The trace includes a
-window park, a live timeout, a cumulative reply that cancels its
-replacement and a short final packet. The [ledger](Proof/Roce/ASSUMPTIONS.md)
-lists the event, table and word conditions. Run `./proofs/mutate-roce.sh`
-for the semantic mutations.
+The [ledger](Proof/Roce/ASSUMPTIONS.md) lists the conditions. Run
+`./proofs/mutate-roce.sh` for the planted errors.
 
 ## Swift delay-based congestion control
 
@@ -879,9 +867,13 @@ scaling tables, and bounded per-flow receiver resource pools.
   `SwiftResourceNack` without advancing `expected_psn`.
 - [Sender](Proof/Swift/Sender.lean) proves dual-window (`fcwnd`/`ncwnd`)
   feedback updates, target tie handling (`<=`), RTT decrease guards,
-  `SwiftResourceNack` NIC cuts, sub-unity `inter_packet_gap_ns` pacing
-  (`on_pace`), consecutive-timeout resets (`on_timeout`), PFC resume
-  (`on_resume`), and completion settlement.
+  `SwiftResourceNack` NIC cuts, the gap below a window of one packet, and
+  consecutive-timeout resets (`on_timeout`).
+- [Tick](Proof/Swift/Tick.lean), [Frame](Proof/Swift/Frame.lean),
+  [Reply](Proof/Swift/Reply.lean) and [Timeout](Proof/Swift/Timeout.lean)
+  prove the four steps of a sender on the card of its host.
+  [Served](Proof/Swift/Served.lean) proves that no sender with data left is
+  left without a call.
 - [Validate](Proof/Swift/Validate.lean) proves that accepted sender,
   receiver, ring, timer, and packet validation checks establish all
   specification invariants and representation premises (`SenderInv`,
@@ -900,43 +892,29 @@ for the semantic mutations.
 
 ## RoCE selective recovery
 
-[The specification](Proof/Selective/Spec.lean) follows Ultra Ethernet 1.0.2
-RUD reliability (§§3.5.7.1, 3.5.10.6, 3.5.11.4.5–7, 3.5.11.13–14,
-3.5.12.3.1, 3.5.12.5–7, 3.5.15.1–3 and 3.5.20.3) for Days queue pairs with
-`roce.recovery = "selective"`. It lists the differences from UET (no UET
-session machinery, byte PSNs mapped to 0-based ordinals, contiguous S1
-byte-frontier publication, fixed reorder window and fixed RTO).
+[The specification](../lean/LeanGuard/Days/RoceSelective/Semantics.lean)
+follows Ultra Ethernet 1.0.2 (reliable unordered delivery) for the queue
+pairs with `roce.recovery = "selective"`, and lists the differences. The
+LeanGuard checker replays the same definitions.
 
-- [Ring](Proof/Selective/Ring.lean) proves `popcount64`, `ctz64`, `cto64`,
-  circular bitmap projection to canonical finite ordinal sets, wrap safety
-  without aliasing (`no_alias_after_wrap`), and every circular bitmap
-  primitive (`ring_test`, `ring_set`, `ring_clear`, `ring_clear_range`,
-  `ring_close_prefix`, `ring_extract_sack`, `ring_or_sack`,
-  `ring_find_first_set`, `ring_fill_unacked`, `bitmap_popcount`,
-  `ring_zero_outside`, `bitmaps_disjoint`).
-- [Receiver](Proof/Selective/Receiver.lean) proves `receive_selective`
-  refines `SelectiveSpec.onData`, preserves invariants across wrap, emits
-  legal trigger-relative SACK anchors, and credits the contiguous byte
-  frontier exactly once (including short tails and `0, 2, 2, 1`).
-- [Sender](Proof/Selective/Sender.lean) proves OR-only positive SACK
-  updates, repair cancellation, targeted single-ordinal NACK without
-  rewinding `high_ord`, stale timer suppression, increasing-order timeout
-  enumeration, retry exhaustion, window bypass for repairs, and status
-  settlement.
-- [Admit](Proof/Selective/Admit.lean) covers checkpoint admission and cut
-  preservation for selective senders, receivers and packets.
-- [Guard](Proof/Selective/Guard.lean) proves step-for-step agreement
-  between LeanGuard's `LeanGuard.Days.RoceSelective` checker and
-  `SelectiveSpec`.
+- [Ring](Proof/Selective/Ring.lean) proves that each function on the
+  circular bit maps is the function on finite sets, also after the ring has
+  gone round.
+- [Receiver](Proof/Selective/Receiver.lean) proves `receive_selective`:
+  each ACK is legal, and the stage of the flow gets each byte once.
+- [Tick](Proof/Selective/Tick.lean), [Frame](Proof/Selective/Frame.lean),
+  [Ack](Proof/Selective/Ack.lean), [Nack](Proof/Selective/Nack.lean) and
+  [Timeout](Proof/Selective/Timeout.lean) prove the five steps of a sender.
+  [SpecLaws](Proof/Selective/SpecLaws.lean) has the laws of the
+  specification: an ACK only adds, a NACK repeats one packet, and a timeout
+  repeats all packets without an ACK until the last retry.
+- [Admission](Proof/Selective/Admission.lean) proves the premises of these
+  steps for each sender that the validator accepts.
+- [Rows](Proof/Selective/Rows.lean) proves that the checker accepts the rows
+  of these steps.
 
-CI checks real Scalar runs through [the witness](Proof/Selective/Witness.lean)
-and `tests/selective_roce_witness.rs`, covering `0, 2, 2, 1` with a short
-tail, dropped last ACK via RTO and `DuplicateAck`, circular wrap across a
-checkpoint cut, and negative corrupted captures. Targeted NACK cancellation
-and retry exhaustion are proved in [Sender](Proof/Selective/Sender.lean),
-tested end-to-end across backends in `tests/roce_selective.rs`, and mutated
-in `./proofs/mutate-selective.sh`. The [ledger](Proof/Selective/ASSUMPTIONS.md)
-lists caller bindings and boundaries.
+The [ledger](Proof/Selective/ASSUMPTIONS.md) lists the conditions. Run
+`./proofs/mutate-selective.sh` for the planted errors.
 
 ## Per-packet spraying
 
