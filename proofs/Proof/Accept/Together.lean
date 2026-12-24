@@ -30,13 +30,13 @@ theorem durations : Durations compiled := by
 /-- **An image for which `whole_run` has its premises about the image is accepted**, if the calls of `Accepted` that the
     premises do not list returned too. The main lane proved the premises of three such images. -/
 theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off : im.spray = none) (p : Admissible HPCC SPRAY SWIFT im) {claimed : List (Nat × Nat × Nat)}
-    (watching : Watching im claimed) (listened : Listened im) (received : Attended im) (parking : Parking im) (vetted : OnSpec.Vetted im) (constants : OnSpec.ConstantsAll im)
+    (watching : Watching im claimed) (listened : Listened im) (received : Attended im) (carded : Carded im) (vetted : OnSpec.Vetted im) (constants : OnSpec.ConstantsAll im)
     (rates : OnSpec.RatesAll im) (shaped : Shaped im) (depending : Depending im) (rested : Rested im) (awake : Awake im) (timed : Timed im) (numbered : Numbered im)
     (durations : Durations im) (flows : RoutedBy im) (packets : Noted im last)
     (answered : Answered im)
     (alone : ∃ used, validate.hpcc.alone im = ok (.Ok used)) (tokened : Start.Tokened im) (hears : Hears im) (ticked : Ticked im) (paused : Paused im)
     (unstarted : Unstarted im) (attempted : Attempted im) (recorded : Recorded im) (plain : Plain im) (replied : Replied im) (driven : ∃ h, scalar.handlers im = ok h ∧ flagsOf h = (HPCC, SPRAY, SWIFT))
-    (questioned : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, Questioned s.roce_selective g)
+    (questioned : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, openLoop g = none → Questioned im.stop_time_ns s.roce_selective g)
     (typed : Typed im) (streamed : Streamed im) (swifts : Swifts im) (metered : Metered im) (calm : ∀ q ∈ im.initial_packets.val, ∀ h, HostArm.kindOf q.kind ≠ .pfc h)
     (hpcc : HPCC = true → OnSpec.HpccChecked im := by exact nofun) : Accepted HPCC SPRAY SWIFT im last := by
   have screened : Screened HPCC SPRAY im := by
@@ -44,10 +44,10 @@ theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off :
     | false => exact p.toScreened
     | true => obtain ⟨rfl, rfl, p⟩ := p; exact p.toScreened
   exact { screened, watching with
-    flows, packets, received, parking, vetted, constants, rates, shaped, depending, rested, awake, timed, numbered, durations, answered, alone, tokened, hears, ticked, paused, unstarted, attempted, recorded, plain, replied, driven, typed, streamed, swifts, metered
+    flows, packets, received, carded, vetted, constants, rates, shaped, depending, rested, awake, timed, numbered, durations, answered, alone, tokened, hears, ticked, paused, unstarted, attempted, recorded, plain, replied, driven, typed, streamed, swifts, metered
     arrivals := arrivals_of screened.lanes screened.stands calm
     heard := listened
-    asked := fun s ms g mg _ => questioned s ms g mg
+    asked := questioned
     bound := screened.bound.toBounded
     sets := fun s ms q mq p is => (screened.bound.paused s ms q mq p is).sets
     ports := screened.homed
@@ -83,12 +83,12 @@ macro "accepted_with" packets:term:max paths:term:max spraying:term:max : term =
     alone := alone
     planned := by first | exact plan_accepted | exact fun _ is => absurd (show none = some _ from is) (by simp)
     sends := sends
-    asked := fun s ms g mg _ => questioned s ms g mg
+    asked := questioned
     heard := listened
     bound := bound.toBounded
     sets := fun s ms q mq p is => (bound.paused s ms q mq p is).sets
     received := received
-    parking := parking
+    carded := carded
     hpcc := by first | exact fun _ => hpcc_checked | exact fun on => absurd (flag.symm.trans on) (by simp)
     vetted := vetted
     constants := constants

@@ -26,6 +26,30 @@ theorem Going.told {t packet o d a} (h : Going t packet o) (carries : Announces 
   obtain ⟨rfl, rfl⟩ := h v is m mem
   exact carries _ _ _ _ rfl
 
+/-- An event that the handler schedules carries the packet of its proposal to the target of the proposal. -/
+theorem emitted {op : scalar.ChildEmission} {origin cursor last} {c c' : alloc.vec.Vec event.Event}
+    (run : scalar.switch.ChildEmission.emit op origin cursor parent c = ok (.Ok (), last, c')) : ∃ e, c'.val = c.val ++ [e] ∧ e.payload = op.payload ∧ e.target = op.target ∧ e.kind = op.kind := by
+  unfold scalar.switch.ChildEmission.emit at run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨r, _, run⟩ := bound run
+  cases r <;> simp only [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, bind_ok] at run
+  swap
+  · simp at run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨⟨_, _⟩, push, run⟩ := bound run
+  cases same run
+  unfold scalar.TransitionState.insert_child at push
+  obtain ⟨b, _, push⟩ := bound push
+  cases b
+  · obtain ⟨_, push, more⟩ := bound push
+    cases same more
+    unfold alloc.vec.Vec.push at push
+    dsimp only at push
+    split at push
+    · cases same push; exact ⟨_, by simp; rfl, rfl, rfl, rfl⟩
+    · simp at push
+  · cases same push
+
 theorem emit_carries (run : scalar.pfc.egress.Suffix.emit s parent cursor children = ok (.Ok (), last, c)) : Announces s c := by
   rintro p d a t rfl
   unfold scalar.pfc.egress.Suffix.emit at run

@@ -33,7 +33,7 @@ case "$1" in
     mutate look executor/src/scalar/hpcc.rs Settle.settle_spec \
       'let latest_ns = now_ns.saturating_add(look_ns(sender));' \
       'let latest_ns = by_ns.saturating_add(look_ns(sender));' \
-      'unsolved goals' ;;
+      'Application type mismatch' ;;
   # A sender with a closed window waits at the card.
   closed)
     mutate closed executor/src/scalar/hpcc.rs Settle.need_refines \

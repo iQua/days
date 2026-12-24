@@ -225,7 +225,8 @@ pub fn validate_sender_state(
     validate_sender_status(generator, sender)
 }
 
-/// Validates a Swift sender's resident pacing token, pending timers, and unreleased stage state.
+/// Validates a Swift sender's resident pacing token, its status and its pending timers. No collective
+/// stage gates a Swift sender.
 #[allow(clippy::too_many_arguments)]
 pub fn validate_sender_timers(
     generator: &FlowGeneratorState,
@@ -237,6 +238,9 @@ pub fn validate_sender_timers(
     rto_at_deadline: u64,
     stop_ns: u64,
 ) -> Result<(), SwiftValidationRefusal> {
+    if gated {
+        return Err(Invalid("a Swift sender has no collective stage"));
+    }
     let Some(token) = resident_token else {
         return Err(Invalid("names a missing pacing timer token"));
     };
@@ -254,13 +258,10 @@ pub fn validate_sender_timers(
     } else if ticks != 0 {
         return Err(Invalid("disarmed pacer owns a pending PacingTimer"));
     }
-    if !gated {
-        let need = crate::swift::need(sender);
-        let status =
-            super::card::status(&generator.next_emission, sender.pacer_armed, need, stop_ns);
-        if let Err(message) = status {
-            return Err(Invalid(message));
-        }
+    let need = crate::swift::need(sender);
+    let status = super::card::status(&generator.next_emission, sender.pacer_armed, need, stop_ns);
+    if let Err(message) = status {
+        return Err(Invalid(message));
     }
     if sender.rto_ns == 0 || !crate::swift::on_its_way(sender) {
         if rto_total != 0 || sender.rto_deadline_ns != 0 {
@@ -269,24 +270,6 @@ pub fn validate_sender_timers(
     } else if rto_total != 1 || rto_at_deadline != 1 {
         return Err(Invalid(
             "armed retransmission timeout has no single pending event at its deadline",
-        ));
-    }
-    if gated
-        && (generator.packets_emitted != 0
-            || generator.bytes_emitted != 0
-            || generator.feedback.arrivals != 0
-            || sender.next_psn != 0
-            || sender.snd_una != 0
-            || sender.rto_deadline_ns != 0
-            || sender.pacer_armed
-            || sender.has_sample
-            || sender.has_sent
-            || sender.in_retransmit
-            || generator.next_emission.status != GeneratorStatus::Blocked
-            || generator.next_emission.departure_time_ns != 0)
-    {
-        return Err(Invalid(
-            "dependency-gated stage carries non-initial sender state",
         ));
     }
     Ok(())

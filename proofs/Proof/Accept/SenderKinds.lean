@@ -1,5 +1,4 @@
 import Proof.Accept.Accepted
-import Proof.Dispatch.OnSpec.SwiftTimers
 
 /-! # An accepted image for a run with Swift has no HPCC sender, and one for a run without Swift has no Swift sender
 
@@ -64,12 +63,12 @@ theorem Noted.owned (noted : Noted im last) : ∀ d ∈ im.initial_packets.val, 
 /-- **The timer packet of a queue pair is of the kind of its transport.** -/
 theorem Accepted.kinds {HPCC SPRAY SWIFT : Bool} (a : Accepted HPCC SPRAY SWIFT im last) {via : Wiring.Choices} (p : Start.Passed im via)
     {s : image.HostState} (hs : s ∈ im.host_states.val) {g : image.FlowGeneratorState} (mg : g ∈ s.generators.val) {token : event.PayloadId}
-    (is : Start.tokenOf g = some token) : ∃ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer ∧
+    (is : Start.tokenOf g = some token) : ∃ d ∈ im.initial_packets.val, d.id = token ∧ kindOf d.kind = .rocePacingTimer ∧
       ((∃ r, d.kind = .RocePacingTimer ∧ g.kind = .Roce r) ∨ (∃ q, d.kind = .HpccPacingTimer ∧ g.kind = .Hpcc q) ∨
         ∃ q, (d.kind = .SwiftPacingTimer ∨ d.kind = .SwiftDrainTimer) ∧ g.kind = .Swift q) := by
-  obtain ⟨d, md, _, flow, timer⟩ := Senders.tokens a.tokened s hs g mg token is
+  obtain ⟨d, md, label, flow, timer⟩ := Senders.tokens a.tokened s hs g mg token is
   obtain ⟨f, id, owns⟩ := a.packets.owned d md timer
-  refine ⟨d, md, timer, ?_⟩
+  refine ⟨d, md, label, timer, ?_⟩
   have single : ∀ t ∈ im.host_states.val, ∀ g' ∈ t.generators.val, g'.flow = f.id → g' = g := fun t ht g' mg' eq => by
     obtain ⟨i, hs⟩ := List.getElem?_of_mem hs
     obtain ⟨j, ht⟩ := List.getElem?_of_mem ht
@@ -95,17 +94,35 @@ theorem Accepted.kinds {HPCC SPRAY SWIFT : Bool} (a : Accepted HPCC SPRAY SWIFT 
     | none => simp [found] at owns
     | some k => cases k <;> simp [found] at owns; simp [sent found]
 
+/-- **A queue pair whose timer packet is of the kind of Swift is a Swift sender**, in the state that `new` returns. -/
+theorem Accepted.swift_typed {HPCC SPRAY SWIFT : Bool} (a : Accepted HPCC SPRAY SWIFT im last) {via : Wiring.Choices} (p : Start.Passed im via) {mode : scalar.ObservationMode}
+    {x : Start.State} (start : Start.Starts im mode x) {s : image.HostState} (hs : s ∈ im.host_states.val) {g : image.FlowGeneratorState} (mg : g ∈ s.generators.val)
+    {token : event.PayloadId} (is : Start.tokenOf g = some token) {u : Option Nat × Packet} (held : SwitchArm.content x token.val = some u)
+    (swift : u.2.kind = .SwiftPacingTimer) : ∃ q, g.kind = .Swift q := by
+  obtain ⟨d, md, label, _, kinds⟩ := a.kinds p hs mg is
+  obtain ⟨e, stored, held⟩ := Option.bind_eq_some_iff.mp held
+  obtain ⟨mem, same, _⟩ := start.entry stored
+  split at held
+  · cases held
+  cases held
+  have eq : e.descriptor = d := List.inj_on_of_nodup_map p.packets (image_packet mem) md (same.trans (congrArg UScalar.val label).symm)
+  subst eq
+  obtain ⟨_, kind, _⟩ | ⟨_, kind, _⟩ | ⟨q, _, is⟩ := kinds
+  · cases swift.symm.trans kind
+  · cases swift.symm.trans kind
+  · exact ⟨q, is⟩
+
 /-- **The image of a run with Swift has no HPCC sender.** -/
 theorem Accepted.hpcc_free {HPCC SPRAY : Bool} (a : Accepted HPCC SPRAY true im last) : OnSpec.HpccFree im := by
   obtain ⟨_, _, p⟩ := a.premises.1
   intro s hs g mg q is
-  obtain ⟨d, md, _, ⟨_, _, kind⟩ | ⟨_, token, _⟩ | ⟨_, _, kind⟩⟩ := a.kinds p.toPassed hs mg (token := q.pacing_timer_payload) (by simp only [Start.tokenOf, is])
+  obtain ⟨d, md, _, _, ⟨_, _, kind⟩ | ⟨_, token, _⟩ | ⟨_, _, kind⟩⟩ := a.kinds p.toPassed hs mg (token := q.pacing_timer_payload) (by simp only [Start.tokenOf, is])
   exacts [(nomatch is.symm.trans kind), p.unpaced d md token, (nomatch is.symm.trans kind)]
 
 /-- **The image of a run without Swift has no Swift sender.** -/
 theorem Accepted.swift_free {HPCC SPRAY : Bool} (a : Accepted HPCC SPRAY false im last) : OnSpec.SwiftFree im := by
   intro s hs g mg q is
-  obtain ⟨d, md, timer, ⟨_, _, kind⟩ | ⟨_, _, kind⟩ | ⟨_, token, _⟩⟩ :=
+  obtain ⟨d, md, _, timer, ⟨_, _, kind⟩ | ⟨_, _, kind⟩ | ⟨_, token, _⟩⟩ :=
     a.kinds a.premises.1.toPassed hs mg (token := q.pacing_timer_payload) (by simp only [Start.tokenOf, is])
   · exact nomatch is.symm.trans kind
   · exact nomatch is.symm.trans kind

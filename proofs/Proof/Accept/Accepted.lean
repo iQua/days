@@ -8,11 +8,12 @@ import Proof.Accept.SenderRows
 import Proof.Accept.MonitorRows
 import Proof.Accept.ArrivalRows
 import Proof.Accept.NoticeRows
-import Proof.Accept.LinkRows
+import Proof.Accept.CardRows
 import Proof.Accept.SprayRows
 import Proof.Dispatch.WholeRun
 import Proof.Dispatch.MonitorLanes
-import Proof.Dispatch.OnSpec.Checked
+import Proof.Source.RateAdmitted
+import Proof.Dcqcn.Admission
 
 /-! # What the validator checked, as one premise
 
@@ -49,13 +50,6 @@ def Noted (im : Image) (last : Notes) : Prop :=
       im.links.deref im.flows.deref im.initial_packets.deref () () f () ⟨[], []⟩ = ok (.Ok (), first) ∧
     validate.packets.senders hops (reads (replyBytes im)) (reads (hasData im)) noting
       im.links.deref im.flows.deref im.host_states.deref im.spray.isSome p () () first = ok (.Ok (), last)
-
-/-- The least packet and the length of an open-loop source: a token bucket or plain DCQCN. -/
-def openLoop (g : image.FlowGeneratorState) : Option image.RateGenerator :=
-  match g.kind with
-  | .Rate r => some r
-  | .Dcqcn d => some d.rate
-  | _ => none
 
 /-- The flags of `ScalarRun` that `run_scalar_event_loop` takes for each choice of `scalar::handlers`: HPCC, spraying and Swift. -/
 def flagsOf : scalar.Handlers → Bool × Bool × Bool
@@ -142,11 +136,11 @@ structure Accepted (HPCC SPRAY SWIFT : Bool) (im : Image) (last : Notes) : Prop 
   planned : Planned im
   -- Rows of `validate_generators` and of the checks of one transport.
   sends : Sends im
-  asked : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, openLoop g = none → Questioned s.roce_selective g
+  asked : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, openLoop g = none → Questioned im.stop_time_ns s.roce_selective g
   heard : Listened im
   bound : Bounded im
   received : Attended im
-  parking : Parking im
+  carded : Carded im
   hpcc : scalar.image_has_hpcc im = ok true → OnSpec.HpccChecked im
   vetted : OnSpec.Vetted im
   constants : OnSpec.ConstantsAll im
@@ -292,7 +286,10 @@ theorem Accepted.asks (a : Accepted HPCC SPRAY SWIFT im last) : ∀ s ∈ im.hos
   intro s ms g mg
   cases own : openLoop g with
   | none =>
-    refine (a.asked s ms g mg own).asked fun t kind => ?_
+    obtain ⟨i, at'⟩ := List.getElem?_of_mem mg
+    refine (a.asked s ms g mg own).asked (a.carded.scheduled s ms i g at') (fun off pair => by
+      obtain ⟨stage, there, off⟩ := gated_iff.mp off
+      exact a.rested.asleep s ms i g stage at' there off pair) own fun t kind => ?_
     obtain ⟨f, found⟩ := sourced_of (by simpa [slice_val] using (Slots.state_slots a.slots).1) a.sends s ms g mg
     exact ⟨_, a.bound.echoes s ms g mg t kind f found⟩
   | some r =>
@@ -406,15 +403,6 @@ theorem Accepted.timers (a : Accepted HPCC SPRAY SWIFT im last) :
 theorem Accepted.staging (a : Accepted HPCC SPRAY SWIFT im last) : Staging im (marked im) :=
   a.durations.staging fun hi hj hp hq same => Senders.lone a.nodup a.hosts a.sends hi hj hp hq same
 
-/-- **The stages of an accepted image can start**: `Startable` follows from the checks of each stage and of each packet. -/
-theorem Accepted.startable (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.Startable im := by
-  obtain ⟨joined, within⟩ := a.depending.joined a.hosts a.sends a.nodup a.shaped
-  exact {
-    joined, within
-    staffed := a.staging.staffed
-    idle := a.rested.idle fun s ms g mg q kind => by simpa only [Asked, kind] using a.asks s ms g mg
-    unsent := a.awake.unsent }
-
 /-- **A pending pacing timer fires at the host that owns it** (`senders::ticks_at`). -/
 theorem Accepted.timer_owner (a : Accepted HPCC SPRAY SWIFT im last) :
     ∀ e ∈ im.initial_events.val, e.kind = .PacingTimer → ∀ q ∈ im.initial_packets.val, q.id = e.payload →
@@ -435,12 +423,6 @@ theorem Accepted.sorted (a : Accepted HPCC SPRAY SWIFT im last) :
   · obtain ⟨_, matched, is⟩ := a.tables.hosts s mem; exact is ▸ ordered matched
   · obtain ⟨_, matched, is⟩ := a.tables.switches s mem q queue; exact is ▸ ordered matched
 
-/-- **No number of a stage's timer is given again** (`PacketsApart`). -/
-theorem Accepted.apart (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.PacketsApart im := by
-  obtain ⟨_, _, _, run, _⟩ := a.positions
-  exact apart_of a.numbered a.timed (a.arrivals.lanes (packet_ids_nodup a.packetIds)) (by simpa [slice_val] using flow_ids_unique a.flowIds) a.dense
-    (by simpa only [slice_val] using (Placed.positions run).timer)
-
 /-- **A packet in transmission has its arrival among the events.** -/
 theorem Accepted.arriving (a : Accepted HPCC SPRAY SWIFT im last) :
     ∀ e ∈ im.initial_events.val, e.kind = .TxComplete →
@@ -456,7 +438,7 @@ theorem Accepted.arriving (a : Accepted HPCC SPRAY SWIFT im last) :
 theorem Accepted.sequenced (a : Accepted HPCC SPRAY SWIFT im last) : Sequenced im := a.typed.sequenced a.streamed a.fit
 
 theorem Accepted.bounds (a : Accepted HPCC SPRAY SWIFT im last) : Bound im :=
-  { a.bound with segments := a.typed.segments a.fit a.swifts a.lone, paused := a.metered.sound a.sets, waits := a.parking.sound a.asks }
+  { a.bound with segments := a.typed.segments a.fit a.swifts a.lone, paused := a.metered.sound a.sets, ascending := a.carded.ascending }
 
 /-- **What `validate_spray_image` checked**, as the theorems about a sprayed run ask for it. -/
 theorem Accepted.spraying (a : Accepted HPCC SPRAY SWIFT im last) : Sprayable im :=
@@ -475,6 +457,7 @@ theorem Accepted.premises (a : Accepted HPCC SPRAY SWIFT im last) : Admissible H
       lanes := a.arrivals.lanes (packet_ids_nodup a.packetIds)
       stands := a.arrivals.stands
       asked := a.asks
+      attended := a.carded.attended a.rested.asleep
       heard := a.heard.heard a.hears a.hosts a.lone
       bound := a.bounds
       sequenced := a.sequenced
@@ -509,17 +492,6 @@ theorem Accepted.premises (a : Accepted HPCC SPRAY SWIFT im last) : Admissible H
       unpaced := a.timers.2 rfl
       sided := a.hears.sided screened.exact.1 a.sends
       drained := drained_of a.vetted }⟩
-
-/-- **The checks of the pairs with selective records**: the set of a class holds exactly the pairs that wait for the link. -/
-theorem Accepted.recovery (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.Recovery im := by
-  have p := a.premises.1
-  cases SWIFT with
-  | false => exact ⟨a.received.sound, a.parking.recovers p.toPassed p.bound⟩
-  | true => obtain ⟨_, _, p⟩ := p; exact ⟨a.received.sound, a.parking.recovers p.toPassed p.bound⟩
-
-/-- **The checks of the senders and receivers**, as the theorems about the steps of a run ask for them. -/
-theorem Accepted.checked (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.Checked im :=
-  { a with recovery := a.recovery, silent := a.staging.notices, numbered := a.apart, stages := a.startable }
 
 /-- **The monitors watch the lanes that the driver claims**: those of `monitors::pause` in an image without credits,
     those of `monitors::grants` in an image without PFC. -/

@@ -1,9 +1,12 @@
+import Proof.Accept.CardRows
 import Proof.Accept.Rows
+import Proof.Dispatch.RecordSearch
 import Proof.Tcp.ControllerCheck
 
-/-! # What the validator says about TCP senders and about the kind of each packet
+/-! # What the validator says about each sender and about the kind of each packet
 
-`tcp::positive_sizes`, `tcp::one_mss` and `tcp::controller` check a TCP sender. `senders::carries` checks that a packet can belong to the
+`Questioned` lists the checks of the state of one sender. Whether a queue pair can send now is a check of its card (`Scheduled` in
+[CardRows.lean](CardRows.lean)). `tcp::positive_sizes`, `tcp::one_mss` and `tcp::controller` check a TCP sender. `senders::carries` checks that a packet can belong to the
 sender of its flow, and `tcp::sequences` reads the segments of a flow. -/
 
 namespace DispatchProof.Accept
@@ -14,14 +17,31 @@ open HostArm (kindOf)
 
 variable {im : Image}
 
-/-- **The checks of one sender**, as `validate_generators` calls them. `Asked` states what a TCP sender gives from them. -/
-def Questioned (selective : Option roce_selective.HostSelectiveRoceState) (g : image.FlowGeneratorState) : Prop :=
+/-- The least packet and the length of an open-loop source: a token bucket or plain DCQCN. -/
+def openLoop (g : image.FlowGeneratorState) : Option image.RateGenerator :=
+  match g.kind with
+  | .Rate r => some r
+  | .Dcqcn d => some d.rate
+  | _ => none
+
+/-- **The checks of the state of one sender**, as `validate_generators` calls them. `stop` is the end of the run. A queue pair of RoCE is
+    checked with the selective record of its flow, if its host has one. The checks of an open-loop source are `RatesAll` and
+    `Bounded.rated`. -/
+def Questioned (stop : U64) (selective : Option roce_selective.HostSelectiveRoceState) (g : image.FlowGeneratorState) : Prop :=
   match g.kind with
   | .Tcp t => validate.tcp.positive_sizes t = ok true ∧ validate.tcp.positive_timeouts t = ok true ∧ validate.tcp.one_mss t = ok true ∧
       validate.tcp.consistent t g.feedback = ok true ∧ validate.tcp.controller t = ok (.Ok ()) ∧
       ∃ left, validate.tcp.emitted g.bytes_emitted t = ok (.Ok left) ∧ validate.tcp.status g.next_emission.status t left = ok (.Ok ()) ∧
         (t.active_timer.isSome → g.next_emission.status = .Blocked → ∃ timer, validate.tcp.armed t = ok (.Ok timer))
-  | _ => Asked selective g
+  | .Roce r => ∀ record, scalar.selective.find_sender selective g.flow = ok record → match record with
+      | none => validate.qp.state g r = ok (.Ok ())
+      | some s => validate.selective.state g r s = ok (.Ok ()) ∧
+          ∃ (F : Type) (at_deadline : core.ops.function.FnOnce F Unit U64) (count : U64) (f : F),
+            validate.selective.timeout at_deadline r s count f = ok (.Ok ())
+  | .Hpcc q => ∃ hops history, validate.hpcc.validate_generator_state g q hops history = ok none
+  | .Swift q => (∃ hops, RustSwift.validate.swift.validate_sender_config q hops stop = ok (.Ok ())) ∧
+      RustSwift.validate.swift.validate_sender_state g q = ok (.Ok ())
+  | _ => True
 
 theorem sized {t : image.TcpGenerator} (run : validate.tcp.positive_sizes t = ok true) : 0 < t.mss_bytes.val := by
   unfold validate.tcp.positive_sizes at run
@@ -45,19 +65,80 @@ theorem fraction {t : image.TcpGenerator} {echo : Bool} (run : validate.tcp.dctc
   rw [run', ok.injEq, accepted, TcpProof.EchoValid, is] at run
   exact run.2.1
 
-/-- **A TCP sender that passed its checks is as `Asked` states**: its packets have a size and its controller is in its domain. -/
-theorem Questioned.asked {selective : Option roce_selective.HostSelectiveRoceState} {g : image.FlowGeneratorState} (q : Questioned selective g)
+/-- `qp::schedule` checks the status of a sender that has started. -/
+theorem schedule_status {g : image.FlowGeneratorState} {armed : Bool} {need : scalar.card.Need} {ticks : Usize} {stop : U64}
+    (run : validate.qp.schedule g armed need false ticks stop = ok (.Ok ())) :
+    validate.card.status g.next_emission armed need stop = ok (.Ok ()) := by
+  unfold validate.qp.schedule at run
+  obtain ⟨i, _, run⟩ := bound run
+  split at run
+  · cases same run
+  simp only [Bool.false_eq_true, ↓reduceIte] at run
+  obtain ⟨r, is, run⟩ := bound run
+  cases r with
+  | Err => cases same run
+  | Ok => exact is
+
+/-- A sender whose stage has not started is neither done nor waiting at the card, and the status of each other one was checked. -/
+theorem fits_of {g : image.FlowGeneratorState} {off armed : Bool} {need : Result scalar.card.Need} {stop : U64}
+    (waits : scalar.card.waits g = ok (!armed && decide (CardProof.statusOf g.next_emission.status = .scheduled)))
+    (asleep : off = true → g.next_emission.status = .Blocked)
+    (awake : off = false → ∃ asked, need = ok asked ∧ validate.card.status g.next_emission armed asked stop = ok (.Ok ())) :
+    StatusFits g need armed := by
+  intro busy
+  cases off with
+  | false => obtain ⟨asked, is, run⟩ := awake rfl; exact ⟨asked, stop, is, run⟩
+  | true =>
+    have blocked := asleep rfl
+    rcases busy with idle | yes
+    · exact nomatch blocked.symm.trans idle
+    · rw [waits, blocked] at yes; simp [CardProof.statusOf] at yes
+
+/-- **A sender that passed its checks is as `Asked` states.** `turn` is the check of its status. A TCP packet has a size, and the
+    controller of a TCP sender is in its domain. -/
+theorem Questioned.asked {stop : U64} {selective : Option roce_selective.HostSelectiveRoceState} {g : image.FlowGeneratorState} {off : Bool}
+    (q : Questioned stop selective g)
+    (turn : ∀ record, scalar.selective.find_sender selective g.flow = ok record → Scheduled stop g record off)
+    (asleep : off = true → ((∃ r, g.kind = .Roce r) ∨ ∃ q, g.kind = .Hpcc q) → g.next_emission.status = .Blocked)
+    (closed : openLoop g = none)
     (echo : ∀ t, g.kind = .Tcp t → ∃ e, validate.tcp.dctcp t e = ok true) : Asked selective g := by
   unfold Questioned at q
+  unfold Asked
   cases kind : g.kind with
   | Tcp t =>
-    simp only [kind] at q
+    simp only [kind] at q ⊢
     obtain ⟨sizes, times, mss, whole, control, left, sent, status, timer⟩ := q
     obtain ⟨e, dctcp⟩ := echo t kind
-    unfold Asked
-    simp only [kind]
     exact ⟨left, times, sent, whole, status, timer, sized sizes, TcpProof.controller_valid control (one_size mss) (sized sizes) (fraction dctcp)⟩
-  | _ => simpa only [kind] using q
+  | Roce r =>
+    simp only [kind] at q ⊢
+    refine ⟨fun back look => ?_, fun s back look => q _ (HostArm.found_of_mut look)⟩
+    have look := HostArm.found_of_mut look
+    refine ⟨q _ look, fits_of (stop := stop) (waits_of (.inl ⟨r, kind, rfl⟩)) (fun off => asleep off (.inl ⟨r, kind⟩)) fun on => ?_⟩
+    have turn := turn _ look
+    simp only [Scheduled, kind, on] at turn
+    obtain ⟨need, _, is, run⟩ := turn
+    exact ⟨need, is, schedule_status run⟩
+  | Hpcc x =>
+    simp only [kind] at q ⊢
+    obtain ⟨record, look⟩ := HostArm.record_search_ends selective g.flow
+    have turn := turn _ look
+    simp only [Scheduled, kind] at turn
+    exact ⟨q, fits_of (waits_of (.inr (.inl ⟨x, kind, rfl⟩))) (fun off => asleep off (.inr ⟨x, kind⟩)) turn⟩
+  | Swift x =>
+    simp only [kind] at q ⊢
+    obtain ⟨record, look⟩ := HostArm.record_search_ends selective g.flow
+    have turn := turn _ look
+    simp only [Scheduled, kind] at turn
+    obtain ⟨_, _, _, _, run⟩ := turn
+    have timed := SwiftProof.validate_sender_timers_sound run
+    refine ⟨(show validate.swift.validate_sender_state g x = RustSwift.validate.swift.validate_sender_state g x by with_unfolding_all rfl).trans q.2,
+      fits_of (stop := stop) (waits_of (.inr (.inr ⟨x, kind, rfl⟩))) (fun off => nomatch off.symm.trans timed.free) fun _ => ?_⟩
+    obtain ⟨need, is, card⟩ := timed.card
+    exact ⟨need, (show swift.need x = RustSwift.swift.need x by with_unfolding_all rfl).trans is, card⟩
+  | Constant _ => trivial
+  | Rate _ => simp [openLoop, kind] at closed
+  | Dcqcn _ => simp [openLoop, kind] at closed
 
 /-- **`senders::carries` accepted each packet that is no timer token**, with the transport of the sender of its flow. -/
 def Typed (im : Image) : Prop :=

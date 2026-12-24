@@ -75,22 +75,6 @@ theorem metered_of {im : Start.Image} (f : image.FlowDescriptor) (q : Packet) (e
     unfold validate.pfc.monitor validate.pfc.validate_ingress
     simp only [uncurry, one, bind_ok, first, core.result.Result.Insts.CoreOpsTry.branch, same, Bool.false_eq_true, ↓reduceIte, run, declared]
 
-/-- `Questioned`, from the facts that `Asked` states and the three calls about a TCP sender. -/
-theorem questioned_of {im : Start.Image} (asked : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, Asked s.roce_selective g)
-    (sizes : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ t, g.kind = .Tcp t →
-      validate.tcp.positive_sizes t = ok true ∧ validate.tcp.one_mss t = ok true ∧ validate.tcp.controller t = ok (.Ok ())) :
-    ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, Questioned s.roce_selective g := by
-  intro s ms g mg
-  have asks := asked s ms g mg
-  unfold Questioned
-  cases kind : g.kind with
-  | Tcp t =>
-    obtain ⟨sized, mss, control⟩ := sizes s ms g mg t kind
-    simp only [Asked, kind] at asks
-    obtain ⟨left, times, sent, whole, status, timer, _⟩ := asks
-    exact ⟨sized, times, mss, whole, control, left, sent, status, timer⟩
-  | _ => exact asks
-
 /-- `Streamed`, from the check of all packets of each TCP flow. -/
 theorem streamed_of {im : Start.Image} (each : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ t, g.kind = .Tcp t →
     validate.tcp.sequences (TcpProof.Bank.Model.iterator Packet) t g.next_emission (im.initial_packets.val.filter fun q => decide (q.flow = g.flow)) =
@@ -112,16 +96,9 @@ theorem typed_of {im : Start.Image} (each : ∀ q ∈ im.initial_packets.val, im
   fun q mq plain => ⟨_, each q mq plain⟩
 
 set_option hygiene false in
-/-- The returns of `Questioned`, `Streamed`, `Typed`, `Swifts` and `Metered`, and that no control frame is in flight. The argument proves `Asked` for each sender. -/
-macro "sender_premises" asked:term:max : command => `(
-theorem questioned : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val, Questioned s.roce_selective g := by
-  apply questioned_of $asked
-  each []
-  all_goals
-    intro t kind
-    first
-      | (simp at kind; done)
-      | (cases kind; refine ⟨by compute, by compute, by compute⟩)
+/-- The returns of `Questioned`, `Streamed`, `Typed`, `Swifts` and `Metered`, and that no control frame is in flight. -/
+macro "sender_premises" : command => `(
+questioned_premise
 theorem streamed : Streamed compiled := by
   apply streamed_of
   each []

@@ -36,11 +36,24 @@ theorem swift_timeout_sends {parent : Raw} {children c : alloc.vec.Vec event.Eve
   cases here.symm.trans at'
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at expire
   obtain ⟨_, _, expire⟩ := Completion.bound expire
+  obtain ⟨class', _, expire⟩ := Completion.bound expire
+  cases class' with
+  | Err => simp at expire
+  | Ok _ =>
+  simp only [bind_ok] at expire
   obtain ⟨⟨found, back⟩, lend, expire⟩ := Completion.bound expire
   rcases found with (_ | ⟨p, v⟩) | _
   · cases same expire
   · exact ⟨p, v, back, lend⟩
   · cases same expire
+
+/-- **What a run with Swift needs of its image**, beside what each run needs. -/
+structure SwiftPairs (r : Setting HeapT M A Y) : Prop where
+  /-- Both ends of a flow of Swift have a state of Swift. -/
+  ends : HostArm.SwiftEnds r.net
+  /-- The timer packet of a queue pair is one of Swift only if the pair is. -/
+  typed : ∀ h ∈ r.net.host_states.val, ∀ g ∈ h.generators.val, ∀ p, tokenOf g = some p → ∀ u, SwitchArm.content r.x₀ p.val = some u →
+    u.2.kind = .SwiftPacingTimer → ∃ q, g.kind = .Swift q
 
 section
 variable (E : Shipped r t true) (T : Taken r true s before b f) (member : n ∈ s.before.image.nodes.val)
@@ -72,6 +85,33 @@ theorem Backed.without (P : Part n s.before l) (form : Formed true n l) (host : 
     unfold HostArm.fixedOf at same
     cases is : g₀.kind <;> simp only [is, kind, reduceCtorEq] at same
     exact none' g₀ mem₀ _ is
+
+omit member in
+/-- The timer packet of a queue pair is still of the transport of the pair. -/
+theorem Shipped.typed (pairs : SwiftPairs r) (p : event.PayloadId) : Typed s.before p := by
+  intro x here is h host v inside token
+  have still := still_of T.sync
+  obtain ⟨h₀, mem₀, v₀, inside₀, eq⟩ := HostArm.from_image still host inside
+  have same : tokenOf v₀ = tokenOf v ∧ ∀ q, v₀.kind = .Swift q → ∃ q', v.kind = .Swift q' := by
+    have eq := congrArg Prod.snd eq
+    unfold HostArm.fixedOf at eq
+    unfold tokenOf
+    cases one : v₀.kind <;> cases two : v.kind <;> simp_all
+  have token := same.1.trans token
+  have kind' := E.shared.accepted.steady h₀ mem₀ v₀ inside₀ p (by
+    unfold tokenOf at token
+    unfold HostArm.tokenIn HostArm.fixedOf
+    cases k : v₀.kind <;> simp_all)
+  obtain ⟨-, away, u, first, -⟩ := E.tokens _ kind'
+  have now : SwitchArm.content s.before p.val = some u := (during_of T.sync).tokens _ u first away fun no => by
+    rw [kind'] at no; rcases no with no | no <;> cases no
+  obtain ⟨x', here', eq⟩ := Option.bind_eq_some_iff.mp now
+  cases here.symm.trans here'
+  split at eq
+  · cases eq
+  cases eq
+  obtain ⟨q, kind⟩ := pairs.typed h₀ mem₀ v₀ inside₀ p token _ first is
+  exact same.2 q kind
 
 omit member in
 /-- The packet of a pacing timer is a token, of RoCE or of Swift, or the timer brings it. -/
@@ -143,8 +183,8 @@ theorem Shipped.keeps_token (E : Shipped r t SWIFT) (T : Taken r SWIFT s before 
   cases eq
   exact keeps _ (pinned.tokens n (still.image ▸ member) host h₀ there v₀ mem _ _ first token (flow.symm.trans own.symm))
 
-/-- **Each handler does the same at the worker**, in a run with Swift. `ended`: both ends of a flow of Swift have a state of Swift. -/
-theorem Shipped.agree_swift (E : Shipped r t true) (off : r.HPCC = false) (pinned : Pinned r pin) (ended : HostArm.SwiftEnds r.net) :
+/-- **Each handler does the same at the worker**, in a run with Swift. -/
+theorem Shipped.agree_swift (E : Shipped r t true) (off : r.HPCC = false) (pinned : Pinned r pin) (pairs : SwiftPairs r) :
     AgreeOff r.c.marks r.SPRAY true (Left r) pin (Stands r true) := by
   intro n s l l' cs P form stands owner idle keeps call call'
   obtain ⟨before, b, f, T⟩ := stands
@@ -205,13 +245,20 @@ theorem Shipped.agree_swift (E : Shipped r t true) (off : r.HPCC = false) (pinne
       rcases Part.lines_host P host with eq | eq <;> rw [eq]
       · exact .nil
       · exact E.once T member
-    obtain ⟨eq, twin, leaves⟩ := swift_ready_same P host kind' once (steering.wakes kind') (fun off q ⟨e, head, eq⟩ x stored =>
-      E.plain T member owner first ended host kind' (without off) ⟨e, by rw [kids]; exact head, eq⟩ stored) serial local'
-    refine ⟨by rw [eq], _, twin, fun _ h => h, fun q => ⟨fun h => h.elim, fun ⟨h, _⟩ => ?_⟩, fun _ h => h.elim, fun _ h => h.elim, fun q stamped => ⟨rfl, branch.2.symm, stamped, leaves q stamped⟩⟩
+    have serves' : ∀ {h : image.HostState} {p : event.PayloadId}, (HostArm.states s.called.hosts)[(home n).val]? = some h → h.in_service = some p → serves s.called n p.val ≠ 0 :=
+      fun at' is => by unfold serves; rw [host]; dsimp only; rw [at']; simp [is]
+    obtain ⟨eq, twin, leaves⟩ := swift_ready_same P host kind' once (E.roots T member host P) (steering.wakes kind') (fun off _ _ at' is x stored =>
+      E.plain T member owner first pairs.ends host kind' (without off) (serves' at' is) stored) serial local'
+    refine ⟨by rw [eq], _, twin, fun _ h => h, fun q => ⟨fun h => h.elim, fun ⟨h, _⟩ => ?_⟩, fun _ h => h.elim, fun _ h => h.elim, fun q stamped => ?_⟩
+    rotate_left
+    · obtain ⟨from', same⟩ := leaves q stamped
+      obtain ⟨p, serving, rfl⟩ := stamped
+      obtain ⟨h, at', is⟩ := twin.serving serving
+      exact ⟨rfl, host, branch.2.symm, serves' at' is, from'.imp_right And.left, same⟩
     rcases h with h | h | ⟨h, _⟩ <;> cases branch.2.trans h
   case HostRemoteArrival =>
     have kind' : s.parent.kind = .RemoteArrival := kind_injective branch.2.symm
-    exact handled (swift_arrival_same P host kind' none' rfl without chosen (idle (.inl kind')) (fun inside => ids (.inl branch.2.symm) (Part.lined P (.inl inside))) serial local') (fun _ h => h)
+    exact handled (swift_arrival_same P host kind' none' without chosen (idle (.inl kind')) (fun inside => ids (.inl branch.2.symm) (Part.lined P (.inl inside))) serial local') (fun _ h => h)
       (fun q => ⟨fun h => ⟨.inl branch.2.symm, h⟩, fun h => h.2⟩) (fun _ h => h.elim) (fun _ h => h.elim) fun _ h => h
   case HostRetransmissionTimeout =>
     have kind' : s.parent.kind = .RetransmissionTimeout := kind_injective branch.2.symm
@@ -227,7 +274,7 @@ theorem Shipped.agree_swift (E : Shipped r t true) (off : r.HPCC = false) (pinne
     · rcases h with h | h | ⟨h, _⟩ <;> cases branch.2.trans h
   case HostPacingTimer =>
     have kind' : s.parent.kind = .PacingTimer := kind_injective branch.2.symm
-    refine handled (swift_pacing_same P host kind' none' without chosen (idle (.inr (.inr kind'))) ?_ serial local') (fun _ h => h)
+    refine handled (swift_pacing_same P host kind' none' without (idle (.inr (.inr kind'))) ?_ (fun _ => E.typed T pairs _) serial local') (fun _ h => h)
       (E.timed_swift T kind') (fun q h => ⟨h, fun no => ?_⟩) (fun _ h => h.elim) fun _ h => h
     · intro inside
       have inside := Part.lined P (.inl inside)

@@ -48,14 +48,14 @@ theorem dispatch_follow {net : image.SimulationImage} (X : Ahead W g k) (whole :
 /-- What a call needs to know, and the packets that it owns. These are the premises of the theorems about the same events in a run without HPCC. -/
 inductive Fits (n : Node) (g l : State) (parent : event.Event) : model.TransitionHandler → Owned → Prop
   | source : n.kind = .Host → (∀ y, packets l parent.payload.val = some y → y.resident.transmitters = 0) → Fits n g l parent .HostPacketArrival (starting (· = parent.payload.val))
-  | hostReady : n.kind = .Host → (waiting l).Nodup → Fits n g l parent .HostTxReady nothing
+  | hostReady : n.kind = .Host → (waiting l).Nodup → Roots g.image n l.hosts → Fits n g l parent .HostTxReady nothing
   | hostComplete : Fits n g l parent .HostTxComplete (.finishes parent.payload)
   | hostArrival : n.kind = .Host → Chosen n g → (∀ y, packets l parent.payload.val = some y → y.resident.transmitters = 0) → parent.payload.val ∉ waiting l →
       Fits n g l parent .HostRemoteArrival (arrival parent.payload)
-  | pacing : n.kind = .Host → Chosen n g → (∀ y, packets l parent.payload.val = some y → y.resident.transmitters = 0) → parent.payload.val ∉ waiting l →
-      Fits n g l parent .HostPacingTimer (starting fun p => p = parent.payload.val ∧ ∃ x, packets g p = some x ∧ token x.descriptor.kind = false ∧ paces x.descriptor.kind = false)
+  | pacing : n.kind = .Host → (∀ y, packets l parent.payload.val = some y → y.resident.transmitters = 0) → parent.payload.val ∉ waiting l →
+      Fits n g l parent .HostPacingTimer (starting fun p => p = parent.payload.val ∧ ∃ x, packets g p = some x ∧ token x.descriptor.kind = false)
   | timeout : n.kind = .Host → Chosen n g →
-      (∀ x, packets g parent.payload.val = some x → token x.descriptor.kind = true ∨ paces x.descriptor.kind = true → packets l parent.payload.val ≠ none) →
+      (∀ x, packets g parent.payload.val = some x → token x.descriptor.kind = true → packets l parent.payload.val ≠ none) →
       Fits n g l parent .HostRetransmissionTimeout nothing
   | switchReady : n.kind = .Switch → (queued l).Nodup → Fits n g l parent .SwitchTxReady nothing
   | switchComplete : n.kind = .Switch → Fits n g l parent .SwitchTxComplete (.finishes parent.payload)
@@ -88,8 +88,8 @@ theorem dispatch_hpcc_same {out out' : Outgoing} {o o' : Option Outgoing} (P : P
     cases same one; cases same two
     have ⟨e, T⟩ := host_packet_arrival_same P host fresh (fun h => by cases h) run run'
     exact ⟨e, T.scans, .none⟩
-  | hostReady host once =>
-    have ⟨T, e, box, _⟩ := host_start_agree (P.twin nothing fun _ h => h.elim) host (fun _ => id) once ⟨rfl, rfl⟩ ready .on _ _ serial local' _ _ rfl rfl
+  | hostReady host once roots =>
+    have ⟨T, e, box, _⟩ := host_start_agree (P.twin nothing fun _ h => h.elim) host (fun _ => id) once roots ⟨rfl, rfl⟩ ready (S := false) (fun h => (Bool.false_ne_true h).elim) .on _ _ serial local' _ _ rfl rfl
     exact ⟨e, T.scans, box⟩
   | hostComplete =>
     dsimp only at serial local'
@@ -105,14 +105,14 @@ theorem dispatch_hpcc_same {out out' : Outgoing} {o o' : Option Outgoing} (P : P
     cases same one; cases same two
     have ⟨T, e⟩ := remote_arrival_hpcc (P.twin (arrival parent.payload) fun _ h => h ▸ fresh) host rfl out' ⟨which.flag, which.bare⟩ alone on bare _ _ run run' _ _ rfl rfl
     exact ⟨e, T.scans, .none⟩
-  | pacing host which fresh out' =>
+  | pacing host fresh out' =>
     dsimp only at serial local'
     obtain ⟨⟨r, x, a⟩, run, one⟩ := bound serial
     obtain ⟨⟨r', x', a'⟩, run', two⟩ := bound local'
     cases same one; cases same two
-    have ⟨T, e⟩ := pacing_hpcc_agree (P.twin (starting fun p => p = parent.payload.val ∧ ∃ x, packets g p = some x ∧ token x.descriptor.kind = false ∧ paces x.descriptor.kind = false)
-      fun _ (h : _ ∧ _) => h.1 ▸ fresh) host ⟨which.flag, which.bare⟩ alone out' on
-      (fun x here tok pace => have own := ⟨rfl, x, here, tok, pace⟩; ⟨own, own, by dsimp only; rw [off]; rfl⟩) _ _ run run' _ _ rfl rfl
+    have ⟨T, e⟩ := pacing_agree (P.twin (starting fun p => p = parent.payload.val ∧ ∃ x, packets g p = some x ∧ token x.descriptor.kind = false)
+      fun _ (h : _ ∧ _) => h.1 ▸ fresh) host out' on
+      (fun x here tok => have own := ⟨rfl, x, here, tok⟩; ⟨own, own, by dsimp only; rw [off]; rfl⟩) _ _ run run' _ _ rfl rfl
     exact ⟨e, T.scans, .none⟩
   | timeout host which known =>
     dsimp only at serial local'

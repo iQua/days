@@ -1,6 +1,6 @@
 import Proof.Accept.Concrete
 import Proof.Accept.Images.SprayShort
-import Proof.Dispatch.OnSpec.SprayFeedbackRun
+import Proof.Dispatch.Cloned
 
 /-! # The image of the sprayed run
 
@@ -45,6 +45,6 @@ theorem streams_is : compiled.stage_streams = slice [] := rfl
 /-- The caches of a new sprayer. -/
 theorem caches_lit (e o b v) (n : Usize) : alloc.vec.from_elem_global spray.SprayEpochCache.Insts.CoreCloneClone ⟨e, o, b, v⟩ n = ok ⟨lit (List.replicate n.val ⟨e, o, b, v⟩)⟩ := by
   rw [clones _ _ (by simp [spray.SprayEpochCache.Insts.CoreCloneClone.clone]), vslice]
-theorem flows_lit (v : alloc.vec.Vec spray.SprayFlowState) : alloc.vec.CloneVec.clone spray.SprayFlowState.Insts.CoreCloneClone v = ok v := Cloned.vec OnSpec.flows_copied v
+theorem flows_lit (v : alloc.vec.Vec spray.SprayFlowState) : alloc.vec.CloneVec.clone spray.SprayFlowState.Insts.CoreCloneClone v = ok v := Cloned.vec Cloned.flows_copied v
 
 end DispatchProof.Accept.SprayTcp.Whole

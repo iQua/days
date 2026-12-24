@@ -10,7 +10,8 @@ The validator accepts an image only if `validate_sender_config`, `validate_sende
 with each Swift sender. **`first_stands`**: then `Stands` holds of the sender. **`first_alive`**: something will call it again. Each step
 is a step of `SwiftSpec` and keeps that (`SwiftSpec.Alive`).
 
-No Swift sender waits for a stage of a collective: `scalar::stage::opening` has no way to start one.
+No Swift sender waits for a stage of a collective: `scalar::stage::opening` has no way to start one, and `validate_sender_timers`
+refuses one.
 -/
 
 namespace SwiftProof
@@ -49,7 +50,7 @@ theorem first_stands (kind : g.kind = .Swift q)
     (timers : RustSwift.validate.swift.validate_sender_timers g q false token ticks timeouts due stop = ok (.Ok ())) :
     Stands g q ∧ ∀ t, (senderOf g q).pacer = .stopped t → stop.val < t := by
   have checked := state_spec config state timers
-  obtain ⟨need, asked, card⟩ := (validate_sender_timers_sound timers).card rfl
+  obtain ⟨need, asked, card⟩ := (validate_sender_timers_sound timers).card
   rw [need_same] at asked
   rw [card_status_same] at card
   obtain ⟨m, again, alike, _⟩ := need_refines g q
