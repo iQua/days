@@ -1,4 +1,5 @@
 import Proof.Dispatch.TimerEffect
+import Proof.Dispatch.HpccTimeout
 import Proof.Dispatch.Sizes
 import Proof.Dispatch.Handover
 import Proof.Dispatch.HostRecords
@@ -86,12 +87,6 @@ structure HpccReaction where
   pfc : Option image.HostPfcState
   timers : scalar.hpcc.FeedbackTimers
   ended : Option (U64 × U64 × U64)
-
-/-- The pair waits for a paused class: it has data left, its pacer rests, and it was not
-    stopped. -/
-def parks (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator) : Bool :=
-  !q.pacer_armed && (match g.next_emission.status with | .Stopped => false | _ => true) &&
-    decide (q.next_psn < q.pacer.total_bytes) && decide (q.snd_una < q.pacer.total_bytes)
 
 /-- The acknowledgment that ends an HPCC pair. The size of its packet counts the bytes of its INT record. -/
 def hpccEnded (header : image.RoceAckHeader) (before : U64) (q : hpcc.HpccGenerator) : Option (U64 × U64 × U64) :=
@@ -205,19 +200,11 @@ private theorem steered {q : hpcc.HpccGenerator} {history : alloc.vec.Vec hpcc.H
        cases Completion.same cut
        exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩)
 
-private theorem halted {g g' : image.FlowGeneratorState} (flow : g'.flow = g.flow)
-    (bytes : g'.bytes_emitted = g.bytes_emitted) (status : g'.next_emission.status = .Stopped) : Stays g g' :=
-  ⟨flow, bytes, fun idle => by unfold Idle at idle; rw [status] at idle; cases idle⟩
-
-private theorem repaced {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now stop : U64} {fed : Bool} :
-    Holds (scalar.hpcc.restart_pacer g q now stop fed) fun v => Stays g v.2.1 ∧ Stands q v.2.2 := by
-  unfold scalar.hpcc.restart_pacer
-  unwind
-  all_goals first
-    | exact ⟨.refl _, .refl _⟩
-    | exact ⟨.refl _, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-    | exact ⟨⟨rfl, rfl, id⟩, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-    | exact ⟨halted rfl rfl rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+private theorem repaced {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now stop : U64} :
+    Holds (scalar.hpcc.restart_pacer g q now stop) fun v => Stays g v.2.1 ∧ Stands q v.2.2 := by
+  rintro ⟨_, _, _⟩ run
+  obtain ⟨_, _, _, _, rfl, rfl, live⟩ := HpccProof.restart_kept run
+  exact ⟨⟨rfl, rfl, fun idle => (live idle).2⟩, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 private theorem resumed {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now stop : U64} {moved : Bool} :
     Holds (scalar.hpcc.feedback_resume g q moved now stop) fun v => Stays g v.2.1 ∧ Stands q v.2.2 := by
@@ -228,30 +215,25 @@ private theorem resumed {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} 
     | exact ⟨.refl _, .refl _⟩
     | exact ⟨.refl _, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-private theorem armed_busy {q : hpcc.HpccGenerator} : Holds (scalar.hpcc.armed_status q) fun s => s ≠ .Finished := by
+private theorem armed_busy {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} : Holds (scalar.hpcc.armed_status g q) fun s => s ≠ .Finished := by
   unfold scalar.hpcc.armed_status
   unwind
   all_goals simp
 
 /-- The pair is finished if all its data is acknowledged, and not before. -/
-private theorem settles_sender {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {status : image.GeneratorStatus} :
-    Holds (scalar.hpcc.settle_sender g q status) fun g' => g'.flow = g.flow ∧ g'.bytes_emitted = g.bytes_emitted ∧
+private theorem settles_sender {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} :
+    Holds (scalar.hpcc.settle_sender g q) fun g' => g'.flow = g.flow ∧ g'.bytes_emitted = g.bytes_emitted ∧
       (q.pacer.total_bytes.val ≤ q.snd_una.val → Idle g') ∧
-      (Idle g' → q.pacer.total_bytes.val ≤ q.snd_una.val ∨ status = .Finished) := by
-  unfold scalar.hpcc.settle_sender
-  refine Holds.bind fun s settled => Holds.bind fun _ _ => Holds.pure ⟨rfl, rfl, ?_⟩
-  unfold scalar.hpcc.settled_status at settled
-  change (_ → s = .Finished) ∧ (s = .Finished → _)
-  split at settled
-  · rename_i done
-    cases same settled
-    exact ⟨fun _ => rfl, fun _ => .inl done⟩
-  · rename_i more
-    have more : ¬ q.pacer.total_bytes.val ≤ q.snd_una.val := more
-    refine ⟨fun done => absurd done more, fun over => .inr ?_⟩
-    split at settled
-    · exact absurd over (armed_busy _ settled)
-    · cases same settled; exact over
+      (Idle g' → q.pacer.total_bytes.val ≤ q.snd_una.val ∨ Idle g) := by
+  intro g' run
+  obtain ⟨st, _, now, _, rfl⟩ := HpccProof.settled run
+  refine ⟨rfl, rfl, fun done => by rw [ite_eq_left done] at now; exact now, fun over => ?_⟩
+  change st = .Finished at over
+  split at now
+  · exact .inl ‹_›
+  · split at now
+    · exact absurd over (armed_busy _ now)
+    · exact .inr (now.symm.trans over)
 
 /-- **What the whole reaction keeps of the pair**, and how it moves. -/
 structure HpccReacted (g g' : image.FlowGeneratorState) (q q' : hpcc.HpccGenerator) (now : U64) (ack : Nat) (nack : Bool)
@@ -416,31 +398,6 @@ structure HpccFeeds (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (packet
     (out.timers.superseded_ns.map fun t => (⟨node.id, out.sender.pacing_timer_payload, t⟩ :
       scalar.SupersededTimer)).toList
 
-/-- The word whether the pair stays parked. -/
-private theorem parked {α : Type} {g g' : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {h h' : α} {keep : Bool}
-    (run : (if q.pacer_armed then ok (g, h, false) else do
-      let b ← core.cmp.PartialEq.ne.trait_default image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus
-        g.next_emission.status image.GeneratorStatus.Stopped
-      let (v, b1) ← if b then do
-          let b2 ← if q.next_psn < q.pacer.total_bytes then ok (q.snd_una < q.pacer.total_bytes : Bool) else ok false
-          ok (h, b2)
-        else ok (h, false)
-      ok (g, v, b1)) = ok (g', h', keep)) : g' = g ∧ h' = h ∧ keep = parks g q := by
-  unfold parks
-  cases armed : q.pacer_armed with
-  | true =>
-    simp only [armed, ite_true] at run
-    cases same run
-    exact ⟨rfl, rfl, by simp⟩
-  | false =>
-    simp only [armed, Bool.false_eq_true, ite_false] at run
-    by_cases next : q.next_psn < q.pacer.total_bytes <;> by_cases una : q.snd_una < q.pacer.total_bytes <;>
-      cases status : g.next_emission.status <;>
-      simp [status, next, una, core.cmp.PartialEq.ne.trait_default,
-        core.cmp.PartialEq.ne.default, image.GeneratorStatus.read_discriminant,
-        image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq, uncurry] at run ⊢ <;>
-      simp_all
-
 /-- The borrow of the pair and its reaction, inside one host. -/
 theorem hpcc_reacted {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : image.PacketDescriptor}
     {header : image.RoceAckHeader} {nack : Bool} {blank children : Children}
@@ -518,9 +475,8 @@ theorem hpcc_reacted {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packe
     | Err e => simp at run
     | Ok timers =>
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-    obtain ⟨⟨g2', history2, keep⟩, park, run⟩ := bound run
-    obtain ⟨rfl, rfl, rfl⟩ := parked park
-    simp only [uncurry] at run
+    obtain ⟨keep, park, run⟩ := bound run
+    obtain rfl := same ((keep_parked_parks _ _).symm.trans park)
     obtain ⟨pfc, unpark, run⟩ := bound run
     obtain ⟨⟨r5, cursor, kids⟩, sent, run⟩ := bound run
     simp only [uncurry] at run
@@ -528,15 +484,15 @@ theorem hpcc_reacted {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packe
     | Err e => simp at run
     | Ok _ =>
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-    have unpark : scalar.host.unpark (restore (some history2)) (!parks g2' q') flow.priority position = ok pfc := by
-      rw [← unpark]; cases parks g2' q' <;> rfl
+    have unpark : scalar.host.unpark (restore (some history1)) (!parks g2 q') flow.priority position = ok pfc := by
+      rw [← unpark]; cases parks g2 q' <;> rfl
     obtain ⟨unpark', records⟩ := unpark_plain unpark
-    rw [← (restored history2).1] at unpark'
+    rw [← (restored history1).1] at unpark'
     obtain ⟨hs, put, index, state⟩ := L.back { SourceTick.view s g x.packets with
-      generator := g2', pfc := pfc
+      generator := g2, pfc := pfc
       port := { (SourceTick.view s g x.packets).port with next_origin_seq := cursor } }
-    refine ⟨s, i, g, position, record.hops, cursor, ⟨g2', q', pfc, timers, hpccEnded header timers.snd_una_before q'⟩, L.state, L.index, L.first,
-      L.generator, mine, fun grown => ⟨flow, links, q, g1, history, restore', history2, look, wires, kind, note, find', react, unpark', rfl, ?_⟩,
+    refine ⟨s, i, g, position, record.hops, cursor, ⟨g2, q', pfc, timers, hpccEnded header timers.snd_una_before q'⟩, L.state, L.index, L.first,
+      L.generator, mine, fun grown => ⟨flow, links, q, g1, history, restore', history1, look, wires, kind, note, find', react, unpark', rfl, ?_⟩,
       fun p other => ?_, ?_⟩
     · intro before after
       refine grown ?_
@@ -544,7 +500,7 @@ theorem hpcc_reacted {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packe
       · exact decide_eq_true after
       · exact absurd before less
     · dsimp only
-      rw [records, (restored history2).2]; exact others p other
+      rw [records, (restored history1).2]; exact others p other
     split at run <;> rename_i less <;> cases same run <;> refine ⟨⟨hs, put, index, state⟩, sent, rfl, rfl, ?_⟩
     · have less : timers.snd_una_before.val < q'.pacer.total_bytes.val := less
       simp only [hpccEnded, less, true_and, decide_eq_true_eq]; rfl

@@ -1,5 +1,6 @@
 import Proof.Dispatch.Facts
 import Proof.Dispatch.Sizes
+import Proof.Hpcc.Sender
 
 /-! # The shipped functions keep the packet boundaries
 
@@ -352,18 +353,11 @@ theorem roce_reply {packet made : image.PacketDescriptor} {d : image.RoceDataHea
 
 /-! ## HPCC -/
 
-private theorem hpcc_restart {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now stop : U64}
-    {back : Bool} : Holds (scalar.hpcc.restart_pacer g q now stop back) fun res => hpcc res.2.2 = hpcc q := by
-  unfold scalar.hpcc.restart_pacer
-  unwind
-  all_goals rfl
-
-private theorem hpcc_reschedule {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {sent : Bool}
-    {now stop : U64} {flow : event.FlowId} :
-    Holds (scalar.hpcc.pace_reschedule g q sent now flow stop) fun res => hpcc res.2.2 = hpcc q := by
-  unfold scalar.hpcc.pace_reschedule
-  unwind
-  all_goals rfl
+private theorem hpcc_restart {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now stop : U64} :
+    Holds (scalar.hpcc.restart_pacer g q now stop) fun res => hpcc res.2.2 = hpcc q := by
+  rintro ⟨_, _, _⟩ run
+  obtain ⟨_, _, _, _, rfl, rfl, _⟩ := HpccProof.restart_kept run
+  rfl
 
 private theorem hpcc_resume {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {moved : Bool}
     {now stop : U64} : Holds (scalar.hpcc.feedback_resume g q moved now stop) fun res => hpcc res.2.2 = hpcc q := by
@@ -415,7 +409,8 @@ theorem hpcc_pace {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {next 
   all_goals first
     | exact whole.keeps
     | exact hpcc_emit whole _ ‹scalar.hpcc.pace_emit _ _ _ _ _ _ _ _ = ok _›
-    | (rw [hpcc_reschedule _ ‹scalar.hpcc.pace_reschedule _ _ _ _ _ _ = ok _›]
+    | (rw [hpcc_restart _ ‹scalar.hpcc.restart_pacer g q _ _ = ok _›]; exact whole.keeps)
+    | (rw [hpcc_restart _ ‹scalar.hpcc.restart_pacer _ _ _ _ = ok _›]
        exact hpcc_emit whole _ ‹scalar.hpcc.pace_emit _ _ _ _ _ _ _ _ = ok _›)
 
 /-- **A timeout keeps the edges.** -/
@@ -426,7 +421,7 @@ theorem hpcc_timeout {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {fl
   unwind
   all_goals first
     | exact whole.back
-    | (rw [hpcc_restart _ ‹scalar.hpcc.restart_pacer _ _ _ _ _ = ok _›]; exact whole.back)
+    | (rw [hpcc_restart _ ‹scalar.hpcc.restart_pacer _ _ _ _ = ok _›]; exact whole.back)
 
 /-- **An ACK or NACK at an edge keeps the edges.** -/
 theorem hpcc_feedback {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator}

@@ -189,7 +189,7 @@ theorem Launches.sounds {node : event.NodeId} {now next : U64} {sel : Option roc
       cases found_same own borrow
     · obtain ⟨_, is, _⟩ := sound.source d₀ kind₀; cases kind.symm.trans is
     · obtain ⟨_, is, _⟩ := sound.window q₀ kind₀; cases kind.symm.trans is
-  | hpcc kind arms ready waits =>
+  | hpcc kind arms reads =>
     refine ⟨fun r₀ kind₀ bare => ?_, fun d₀ kind₀ => ?_, fun q₀ kind₀ => ?_⟩
     · obtain ⟨_, is, _⟩ := sound.pair r₀ kind₀ bare; cases kind.symm.trans is
     · obtain ⟨_, is, _⟩ := sound.source d₀ kind₀; cases kind.symm.trans is
@@ -197,7 +197,7 @@ theorem Launches.sounds {node : event.NodeId} {now next : U64} {sel : Option roc
       cases kind.symm.trans is
       subst arms
       have asleep := (still (.inr ⟨q₀, kind₀⟩)).hpcc kind
-      exact ⟨_, rfl, (holds.launch (node := node) kind asleep.pacer asleep.more ready waits).1⟩
+      exact ⟨_, rfl, (holds.launch (node := node) kind asleep.pacer asleep.more reads).1⟩
   | window kind =>
     refine ⟨fun r₀ kind₀ bare => ?_, fun d₀ kind₀ => ?_, fun q₀ kind₀ => ?_⟩
     · obtain ⟨_, is, _⟩ := sound.pair r₀ kind₀ bare; cases kind.symm.trans is

@@ -26,7 +26,7 @@ variable {HPCC SPRAY SWIFT : Bool} {c : Containers HeapT M A} {d : Driver A Star
     then they have `w`. Then all workers together have the last state of the serial engine, with its pending events and its records.
 
     `full` says that the run goes to the stop time. -/
-theorem accepted_multicore (a : Accepted HPCC SPRAY SWIFT im last') (packets : im.initial_packets.val.length ≤ 2 ^ 30) (wire : (placed im).length ≤ 2 ^ 30)
+theorem accepted_multicore (a : Accepted HPCC SPRAY SWIFT im last')
     -- the serial engine
     (new : scalar.TransitionState.new im mode = ok (.Ok x)) {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
     (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) (tables : Tables' last' t)
@@ -37,7 +37,7 @@ theorem accepted_multicore (a : Accepted HPCC SPRAY SWIFT im last') (packets : i
     (memory : ∀ visit ∈ log, StorageOK c visit)
     -- the workers at the start
     {T : Type} {src : Node → TcpProof.Bank.Next T Packet} {it : Node → T} {resident : Node → List Packet} {segments : Node → Slice Packet} {pin : Node → Nat → Prop} {y : Node → Start.State}
-    (locals : ∀ n ∈ im.nodes.val, TcpProof.Bank.Reads (src n) (it n) (resident n) ∧ (resident n).length ≤ 2 ^ 30 ∧
+    (locals : ∀ n ∈ im.nodes.val, TcpProof.Bank.Reads (src n) (it n) (resident n) ∧
       scalar.TransitionState.new_local (src n) im n (it n) (segments n) mode = ok (.Ok (y n)))
     (handed : Handed im (Left (Start.first HPCC SPRAY c d sides im x log).setting) resident pin segments)
     -- the rounds
@@ -47,9 +47,9 @@ theorem accepted_multicore (a : Accepted HPCC SPRAY SWIFT im last') (packets : i
     let r := (Start.first HPCC SPRAY c d sides im x log).setting
     ∃ after, Point r last final final after [] ∧ Whole c.marks (Left r) pin (x, y) final after.pending [] w := by
   intro r
-  have start : Start.Starts im mode x := new_starts packets wire new
+  have start : Start.Starts im mode x := new_starts new
   obtain ⟨before, init, P, E⟩ := accepted_shipped a start o tables ops startup calls memory
-  obtain ⟨W, form, pinned⟩ := Opening.opens a packets wire new locals handed P init E
+  obtain ⟨W, form, pinned⟩ := Opening.opens a new locals handed P init E
   have same : before.pending = canonicalizeEvents (im.initial_events.val.map (project c.marks)) := by
     rw [init.1, show c.marks = _ from E.machine.marks]
     exact congrArg canonicalizeEvents (List.map_congr_left fun e mem => congrArg (EventProof.wire e) (start.bits mem)).symm

@@ -42,7 +42,7 @@ theorem Holding.expires {net : image.SimulationImage} {flow : event.FlowId} {lin
   refine ⟨(HpccProof.live_spec (history := []) live).mp rfl, same', q', cls, prio, fun history => (HpccProof.timeout_spec (holding.with history) live late).1, ?_⟩
   obtain ⟨state, time, tick, holds, is, still⟩ := HpccProof.timeout_spec holding live late
   refine ⟨by rw [due]; exact time.symm, tick, is, still, ?_⟩
-  rw [← state, ← still.same, ← parks_pending holds, ← waits_parks]
+  rw [← state, ← still.same, ← parks_pending]
   exact left
 
 /-- **A timeout of an HPCC sender.** Nothing else changes at the host. -/
@@ -174,8 +174,8 @@ theorem Holding.paces {net : image.SimulationImage} {flow : event.FlowId} {posit
     · exact paused
   · rcases HpccProof.gate_spec holding free gate with ⟨_, eq, rfl, opened⟩ | ⟨no, _⟩
     · obtain rfl : g = g1 := eq.symm
-      obtain ⟨_, data, timer', tick', _, kind2, still, alloc⟩ := HpccProof.pace_spec holding armed now pace
-      refine ⟨q', kind2, still, .inr ⟨opened, rfl, fun history => (HpccProof.pace_spec (holding.with history) armed now pace).1, by rw [timer]; exact timer',
+      obtain ⟨_, data, timer', tick', _, kind2, still, alloc⟩ := HpccProof.pace_spec holding armed pace
+      refine ⟨q', kind2, still, .inr ⟨opened, rfl, fun history => (HpccProof.pace_spec (holding.with history) armed pace).1, by rw [timer]; exact timer',
         by rw [tick]; exact tick', ?_⟩⟩
       have data : HpccProof.dataOf paced.emission = ((senderOf g q []).tick (HpccProof.flowOf q) a.key.time_ns.val net.stop_time_ns.val).data := data
       rw [← data]

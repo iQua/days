@@ -38,12 +38,12 @@ theorem node_order {T : Type} {OP : core.ops.function.Fn T Usize Bool} {owned : 
 
 /-- **What the workers have when the loader returns.** `y` reads the state of each LP. `left` are the packets that go nowhere in the serial engine. -/
 theorem started {T : Type} {OP : core.ops.function.Fn T Usize Bool} {owned : T} (a : Accept.Accepted HPCC SPRAY SWIFT im last')
-    (packets : im.initial_packets.val.length ≤ 2 ^ 30) {left : Nat → Prop} (stays : ∀ d ∈ imported im, (left d.id.val ↔ Loose im d)) (every : ∀ k, OP.call owned k = ok true)
+    {left : Nat → Prop} (stays : ∀ d ∈ imported im, (left d.id.val ↔ Loose im d)) (every : ∀ k, OP.call owned k = ok true)
     {mode : scalar.ObservationMode} {lps : alloc.vec.Vec (cpu.CpuLp H M)} {count : U64} (run : cpu.start.build_owned_lps P F OP im mode owned = ok (.Ok (lps, count)))
     {y : Node → scalar.TransitionState} (reads : ∀ lp ∈ lps.val, y lp.node = lp.transitions) :
     lps.val.map (·.node) = im.nodes.val ∧ (∀ (k : Nat) lp, lps.val[k]? = some lp → lp.lp_slot.val = k) ∧
     (∃ (it : Node → alloc.collections.btree.map.IntoValues PacketId Packet alloc.alloc.Global) (resident : Node → List Packet) (segments : Node → Slice Packet),
-      (∀ n ∈ im.nodes.val, TcpProof.Bank.Reads (reader H M) (it n) (resident n) ∧ (resident n).length ≤ 2 ^ 30 ∧
+      (∀ n ∈ im.nodes.val, TcpProof.Bank.Reads (reader H M) (it n) (resident n) ∧
         scalar.TransitionState.new_local (reader H M) im n (it n) (segments n) mode = ok (.Ok (y n))) ∧
       Handed im left resident (pinOf lps.val) segments) ∧
     ∀ lp ∈ lps.val, ∃ e, fel.FutureEvents.with_capacity P F 0#usize = ok e ∧ Filled P F (im.initial_events.val.filter fun e => decide (lp.node.id = e.target)) e lp.futures := by
@@ -66,17 +66,7 @@ theorem started {T : Type} {OP : core.ops.function.Fn T Usize Bool} {owned : T} 
   refine ⟨order, fun k lp here => ?_, ⟨fun n => ⟨es n⟩, fun n => (es n).map (·.2), segs, fun n mem => ?_, ?_⟩, fun lp mem => ?_⟩
   · obtain ⟨s, _, _, B⟩ := all k lp here; exact B.slot
   · obtain ⟨k, s, lp, here, there, own, S, B, eq, eq'⟩ := at' n mem
-    refine ⟨reads_all _, ?_, ?_⟩
-    · -- different ids, all of the image
-      dsimp only
-      rw [eq]
-      have sub : (s.packets.entries.map (·.2)).Subperm im.initial_packets.val := by
-        refine List.subperm_of_subset ?_ fun d mem => ?_
-        · have : (s.packets.entries.map (·.2)).map (·.id) = s.packets.entries.map (·.1) := by
-            rw [List.map_map]; exact List.map_congr_left fun e me => (S.sound.real e me).2
-          exact List.Nodup.of_map (·.id) (this ▸ S.sound.keyed)
-        · obtain ⟨e, me, rfl⟩ := List.mem_map.mp mem; exact (S.sound.real e me).1
-      exact sub.length_le.trans packets
+    refine ⟨reads_all _, ?_⟩
     · have := B.state
       rw [own, ← reads lp (List.mem_of_getElem? there), own] at this
       dsimp only
@@ -104,7 +94,7 @@ variable {HeapT A Y D : Type} [Ord D] {c : Containers HeapT D A} {d : Driver A S
 
 /-- **The multicore engine from its loader to its end gives the state of the serial engine**, for an image that the validator accepted. `run` is the call of the loader that builds the LPs of all nodes,
     and `y` reads the state of each LP. The rounds start from these states, and the LPs pin the packets that the loader pinned. The other premises are those of `accepted_multicore`. -/
-theorem loaded_multicore (a : Accept.Accepted HPCC SPRAY SWIFT im last') (packets : im.initial_packets.val.length ≤ 2 ^ 30) (wire : (placed im).length ≤ 2 ^ 30)
+theorem loaded_multicore (a : Accept.Accepted HPCC SPRAY SWIFT im last')
     -- the serial engine
     (new : scalar.TransitionState.new im mode = ok (.Ok x)) {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
     (o : Start.Driven (Start.first HPCC SPRAY c d sides im x log).setting t) (tables : Accept.Tables' last' t)
@@ -123,11 +113,11 @@ theorem loaded_multicore (a : Accept.Accepted HPCC SPRAY SWIFT im last') (packet
     let r := (Start.first HPCC SPRAY c d sides im x log).setting
     ∃ after, Point r last final final after [] ∧ Whole c.marks (Left r) (pinOf lps.val) (x, y) final after.pending [] w := by
   obtain ⟨_, V⟩ := passed_of a
-  have start : Start.Starts im mode x := Start.new_starts packets wire new
+  have start : Start.Starts im mode x := Start.new_starts new
   have stays : ∀ p ∈ imported im, (Left (Start.first HPCC SPRAY c d sides im x log).setting p.id.val ↔ Loose im p) := fun p mem =>
     V.spare_iff (l := Start.first HPCC SPRAY c d sides im x log) start mem
-  obtain ⟨_, _, ⟨it, resident, segments, locals, handed⟩, _⟩ := started a packets stays every run reads
-  exact accepted_multicore a packets wire new o tables ops startup calls memory locals handed full least ends rounds
+  obtain ⟨_, _, ⟨it, resident, segments, locals, handed⟩, _⟩ := started a stays every run reads
+  exact accepted_multicore a new o tables ops startup calls memory locals handed full least ends rounds
 
 end
 

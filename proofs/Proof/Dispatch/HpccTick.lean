@@ -1,6 +1,7 @@
 import Proof.Dispatch.Edges
 import Proof.Dispatch.PairKeeps
 import Proof.Dispatch.PairQuiet
+import Proof.Hpcc.Sender
 
 /-! # The pacing tick of an HPCC pair
 
@@ -16,29 +17,25 @@ open HostArm (Counted Idle Counts fixedOf unrecorded recordsOf)
 
 /-! ## The status and the counters -/
 
-private theorem live_status {q : hpcc.HpccGenerator} : Holds (scalar.hpcc.armed_status q) (· ≠ .Finished) := by
+private theorem live_status {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} : Holds (scalar.hpcc.armed_status g q) (· ≠ .Finished) := by
   unfold scalar.hpcc.armed_status
   unwind
   all_goals simp
 
 /-- `settle_sender` writes the status and the feedback only. The pair is done if all its data is acknowledged. -/
-theorem hpcc_settles {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {status : image.GeneratorStatus}
-    (parked : status ≠ .Finished) : Holds (scalar.hpcc.settle_sender g q status) fun g' =>
+theorem hpcc_settles {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator}
+    (live : q.pacer_armed = true ∨ g.next_emission.status ≠ .Finished) : Holds (scalar.hpcc.settle_sender g q) fun g' =>
       g'.bytes_emitted = g.bytes_emitted ∧ (Idle g' ↔ q.pacer.total_bytes.val ≤ q.snd_una.val) := by
   intro g' run
-  unfold scalar.hpcc.settle_sender at run
-  obtain ⟨now, settled, run⟩ := Completion.bound run
-  obtain ⟨_, _, run⟩ := Completion.bound run
-  obtain rfl := Completion.same run
+  obtain ⟨st, _, now, _, rfl⟩ := HpccProof.settled run
   refine ⟨rfl, ?_⟩
-  change now = .Finished ↔ _
-  unfold scalar.hpcc.settled_status at settled
-  split at settled <;> rename_i all <;> simp only [UScalar.le_equiv, ge_iff_le] at all
-  · cases Completion.same settled; simp [all]
-  · refine ⟨fun is => ?_, fun is => absurd is all⟩
-    split at settled
-    · exact absurd is (live_status _ settled)
-    · cases Completion.same settled; exact absurd is parked
+  change st = .Finished ↔ _
+  split at now <;> rename_i all
+  · exact iff_of_true now all
+  · refine iff_of_false (fun is => ?_) all
+    split at now
+    · exact live_status _ now is
+    · rename_i off; exact live.resolve_left off (now ▸ is)
 
 /-- The acknowledged data stays, and what was sent stays within the transfer. -/
 structure Goes (q q' : hpcc.HpccGenerator) (bytes bytes' : U64) : Prop where
@@ -46,7 +43,7 @@ structure Goes (q q' : hpcc.HpccGenerator) (bytes bytes' : U64) : Prop where
   within : bytes.val ≤ q.pacer.total_bytes.val → bytes'.val ≤ q.pacer.total_bytes.val
 
 theorem hpcc_moves {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {next sourced count now : U64}
-    {node : event.NodeId} {flow : event.FlowId} :
+    {node : event.NodeId} {flow : event.FlowId} (more : q.next_psn.val < q.pacer.total_bytes.val) :
     Holds (scalar.hpcc.pace_emit g q next sourced node count now flow) fun res =>
       ∀ v, res.1 = .Ok v → Goes q res.2.2.1 g.bytes_emitted res.2.1.bytes_emitted := by
   unfold scalar.hpcc.pace_emit
@@ -57,20 +54,14 @@ theorem hpcc_moves {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {next
     | exact ⟨rfl, id⟩
     | (have size := hpcc_payload ‹hpcc.packet_payload_bytes _ _ _ = ok _›
        have value := grows ‹q.next_psn + _ = ok _›
-       have more := ‹¬q.next_psn ≥ q.pacer.total_bytes›
-       rw [ge_iff_le, UScalar.le_equiv] at more
        exact ⟨rfl, fun _ => by dsimp only; omega⟩)
 
-theorem hpcc_rests {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {flow : event.FlowId} {sent : Bool}
-    {now stop : U64} : Holds (scalar.hpcc.pace_reschedule g q sent now flow stop) fun res =>
-      ∀ v, res.1 = .Ok v → res.2.1.bytes_emitted = g.bytes_emitted ∧ res.2.2.snd_una = q.snd_una ∧
-        res.2.2.pacer.total_bytes = q.pacer.total_bytes ∧ v.1 ≠ .Finished := by
-  unfold scalar.hpcc.pace_reschedule
-  unwind
-  all_goals intro v eq
-  all_goals first
-    | (simp at eq; done)
-    | (cases eq; exact ⟨rfl, rfl, rfl, by simp⟩)
+theorem hpcc_rests {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now stop : U64} :
+    Holds (scalar.hpcc.restart_pacer g q now stop) fun res => res.2.1.bytes_emitted = g.bytes_emitted ∧ res.2.2.snd_una = q.snd_una ∧
+      res.2.2.pacer.total_bytes = q.pacer.total_bytes ∧ (res.2.2.pacer_armed = true ∨ res.2.1.next_emission.status ≠ .Finished) := by
+  rintro ⟨_, _, _⟩ run
+  obtain ⟨_, _, _, _, rfl, rfl, live⟩ := HpccProof.restart_kept run
+  exact ⟨rfl, rfl, rfl, or_iff_not_imp_right.mpr fun over => (live (Classical.not_not.mp over)).1⟩
 
 /-- **What a step leaves of its pair.** -/
 structure HpccPaced (g g' : image.FlowGeneratorState) (q q' : hpcc.HpccGenerator) : Prop where
@@ -87,11 +78,14 @@ theorem hpcc_pace_keeps {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} 
   all_goals intro tick eq
   all_goals first
     | (simp at eq; done)
-    | (obtain ⟨bytes, idle⟩ := hpcc_settles (by simp) _ ‹scalar.hpcc.settle_sender _ _ .Blocked = ok _›
-       exact ⟨⟨rfl, fun w => by dsimp only; rw [bytes]; exact w⟩, rfl, idle⟩)
-    | (have goes := hpcc_moves _ ‹scalar.hpcc.pace_emit _ _ _ _ _ _ _ _ = ok _› _ (went ‹_›)
-       obtain ⟨sent, una, total, live⟩ := hpcc_rests _ ‹scalar.hpcc.pace_reschedule _ _ _ _ _ _ = ok _› _ (went ‹_›)
-       obtain ⟨bytes, idle⟩ := hpcc_settles live _ ‹scalar.hpcc.settle_sender _ _ _ = ok _›
+    | (have pace := ‹scalar.hpcc.restart_pacer g q _ _ = ok _›
+       obtain ⟨sent, una, total, live⟩ := hpcc_rests _ pace
+       obtain ⟨bytes, idle⟩ := hpcc_settles live _ ‹scalar.hpcc.settle_sender _ _ = ok _›
+       exact ⟨⟨una, fun w => by dsimp only; rw [bytes, sent]; exact w⟩, rfl, idle⟩)
+    | (have goes := hpcc_moves (hpcc_ready _ ‹scalar.hpcc.ready _ _ _ = ok _› ‹_ = true›) _ ‹scalar.hpcc.pace_emit _ _ _ _ _ _ _ _ = ok _› _ (went ‹_›)
+       have pace := ‹scalar.hpcc.restart_pacer _ _ _ _ = ok _›
+       obtain ⟨sent, una, total, live⟩ := hpcc_rests _ pace
+       obtain ⟨bytes, idle⟩ := hpcc_settles live _ ‹scalar.hpcc.settle_sender _ _ = ok _›
        exact ⟨⟨una.trans goes.una, fun w => by dsimp only; rw [bytes, sent]; exact goes.within w⟩, rfl, idle⟩)
 
 /-! ## The link gate -/
@@ -108,7 +102,8 @@ theorem hpcc_gate_keeps {position : Usize} {net : image.SimulationImage} {flow :
     | (simp at eq; done)
     | (cases eq; exact .inl ⟨rfl, rfl⟩)
     | (cases eq
-       obtain ⟨bytes, idle⟩ := hpcc_settles (by simp) _ ‹scalar.hpcc.settle_sender _ _ .Blocked = ok _›
+       have settle := ‹scalar.hpcc.settle_sender _ _ = ok _›
+       obtain ⟨bytes, idle⟩ := hpcc_settles (.inr (by simp)) _ settle
        exact .inr ⟨rfl, ⟨rfl, fun w => by dsimp only; rw [bytes]; exact w⟩, rfl, idle⟩)
     | exact absurd eq (by
         have := ‹core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual _ _ _ = ok _›

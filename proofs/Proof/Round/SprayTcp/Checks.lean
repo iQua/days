@@ -70,8 +70,6 @@ theorem checks : Checks compiled written where
   creditless := by unfold Creditless; look [Completion.creditOf]
   pauses := by look [pauseClaims, pauses]
   silent := by look [marked, senderOf, staged, notifies]
-  packets := by look []
-  placed := by look [Start.placed, arriving, hostWire, switchWire]
   hosts := by look []
   switches := by look []
 

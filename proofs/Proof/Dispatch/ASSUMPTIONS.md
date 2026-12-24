@@ -119,11 +119,11 @@ we know. *Contract* is an assumption about a library container or the memory.
 | `Watching`: `watched` (the lane check met each monitor) | Validator | - |
 | `Watching`: `policy` (drop and mark policy of a switch port) | Validator | A |
 | `Staging`: compute stages and stage messages | Validator | A |
-| `Starts`: the state is the one that `new` returned | Proved (`new_starts`), up to 2^30 packets | - |
+| `Starts`: the state is the one that `new` returned | Proved (`new_starts`) | - |
 | `Driven`, the tables `t` and `channels`: the tables of nodes, links, routes and channels are those of the checks | Validator, extracted; only review joins the calls | - |
 | `Driven`, the rest, `ops`, `moded`: the driver runs this image to its stop time, with the shipped dispatcher and the flags of the image (for the Scalar driver those of the extracted `scalar::handlers`) | Review of the driver | - |
 | `Startup`: the shipped loader returned the event queue with the initial events | Contract: it fits into memory | - |
-| `Calls`: the calls of the loop | Proved (`recover`) for a driver that returns without an error | - |
+| `Calls`: the calls of the loop | Proved (`recover`, and `driven_log` for any marks) for a driver that returns without an error | - |
 | `Orders`, only in `Screened.residents`: the sort returns the same packets in the order of their ids | Contract | - |
 | `Containers`, `StorageOK`: map, heap and bins work; the event queue fits into memory | Contract | - |
 | *Only `first_run`*: `ticks` (each timer token is one of RoCE, or of HPCC in a run with HPCC) | Limit of the theorem for Swift; validator for HPCC | A |
@@ -506,8 +506,6 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      cursors, read from the image's own tables.
    - `OneQueue`: each switch LP has one queue. Lowered images do. Validation
      admits a hand-built LP without a queue, which the theorem excludes.
-   - At most `2^30` initial packets and `2^30` placed payloads, the size up
-     to which the packet store is proved.
    - `Ticking`, `Lining` and `reached` for the prepared machine, and `good`
      for the switch queues. These are facts of the image.
    - `Sound`, `OnCourse` and `Issued` for the prepared machine.

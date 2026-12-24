@@ -30,7 +30,7 @@ theorem controller_valid {s : image.TcpGenerator} (run : validate.tcp.controller
   have same := (by simpa using · : ok m = ok s.mss_bytes → m = s.mss_bytes) (is.symm.trans size); subst same
   have positive : 0 < (controlOf s.control).smss := mss ▸ positive
   obtain ⟨top, limit, topVal⟩ := max_window
-  unfold validate.tcp.controller tcp.TcpCongestionControl.phase tcp.TcpCongestionControl.recovery_high_sequence at run
+  unfold validate.tcp.controller tcp.TcpCongestionControl.recovery_high_sequence at run
   rw [limit] at run
   refine ⟨?_, mss.symm, ?_⟩
   · cases kind : s.control with
@@ -56,19 +56,14 @@ theorem controller_valid {s : image.TcpGenerator} (run : validate.tcp.controller
         obtain ⟨f, run⟩ := past run (by simp)
         simp only [gt_iff_lt, UScalar.lt_equiv, not_lt, topVal, low] at a b c' d e' f
         exact ⟨positive, a, b, c', d, e', f⟩
-      cases phase : c.phase with
-      | FastRecovery =>
-        simp only [phase, bind_ok, ↓reduceIte] at run
-        obtain ⟨_, run⟩ := past run (by simp)
-        obtain ⟨_, run⟩ := past run (by simp)
-        exact tail run
-      | _ => simp only [phase, bind_ok, Bool.false_eq_true, ↓reduceIte] at run; exact tail run
-  · intro recovery
-    cases kind : s.control with
+      simp only [bind_ok] at run
+      obtain ⟨_, run⟩ := past run (by simp)
+      obtain ⟨_, run⟩ := past run (by simp)
+      exact tail run
+  · cases kind : s.control with
     | _ x =>
-      rw [kind] at run recovery
-      have phase : x.phase = .FastRecovery := (phase_eq_iff _ _).mp recovery
-      simp only [phase, bind_ok, ↓reduceIte] at run
+      rw [kind] at run
+      simp only [bind_ok] at run
       obtain ⟨_, run⟩ := past run (by simp)
       obtain ⟨bound, _⟩ := past run (by simp)
       have bound : x.recovery_high_sequence.val ≤ s.next_sequence.val := by simpa [UScalar.lt_equiv] using bound

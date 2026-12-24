@@ -127,7 +127,6 @@ theorem progress (s : Sender) (ack now echo : U64) (ece : Bool) (v : Valid s)
   obtain ⟨ctrl, run, ctl⟩ :=
     new_ack_mode_refines s.control bytes now sample s.bytes_in_flight ack ece v.control.1
   obtain ⟨k, high, kv⟩ := high_get ctrl
-  obtain ⟨p, phase, pv⟩ := phase_get ctrl
   have vc := Control.newAck_valid v.control bytes.val now.val sample.val s.bytes_in_flight.val ack.val ece
   rw [← ctl] at vc
   have mask (c : Controller) :
@@ -141,12 +140,7 @@ theorem progress (s : Sender) (ack now echo : U64) (ece : Bool) (v : Valid s)
   simp only [scalar.tcp.progress, sub, lift, bind_ok]
   rewrite [updateRTT]
   dsimp only [sample] at run
-  simp only [bind_ok, uncurry, run, high, phase, phase_eq_ok, show phaseOf .FastRecovery = .recovery by rfl, decide_eq_true_eq,
-    core.option.Option.take]
-  have cond : (if phaseOf p = .recovery then ok (decide (ack < k)) else ok false) =
-      ok (decide (phaseOf p = .recovery ∧ ack.val < k.val)) := by
-    split <;> simp_all only [UScalar.lt_equiv, false_and, true_and, decide_false]
-  rewrite [cond]
+  simp only [bind_ok, uncurry, run, high, core.option.Option.take]
   have choose (m : Bool) (x y : scalar.TcpTransitionInput) :
       (if m then ok x else ok y) = ok (if m then x else y) := by cases m <;> rfl
   simp only [bind_ok, then_some, decide_eq_true_eq, choose]
@@ -158,7 +152,7 @@ theorem progress (s : Sender) (ack now echo : U64) (ece : Bool) (v : Valid s)
   · unfold sample at sv
     simp only [credit]
     cases mode s.control <;> simp [input, bv, sv, v.flight]
-  · simp only [credit, response, update, reaction, respond, ← bv, ← sv, ← v.flight, ← ctl, pv, kv]
+  · simp only [credit, response, update, reaction, respond, again, ← bv, ← sv, ← v.flight, ← ctl, kv, UScalar.lt_equiv]
     split_ifs <;> rfl
   · simp only [credit, response, respond, UScalar.lt_equiv]
   · cases mode s.control <;> rfl
@@ -191,7 +185,7 @@ theorem duplicate (s : Sender) (now : U64) (v : Valid s) :
     · exact congrArg some inputEq.symm
     all_goals
       simp only [response, result]
-      simp only [repeatInput, respond, Bool.not_true, Bool.false_and, ↓reduceIte, Option.map_some]
+      simp only [repeatInput, respond, again, Bool.not_true, Bool.false_and, ↓reduceIte, Option.map_some]
   | false =>
     simp only [Bool.false_eq_true, ↓reduceIte, ok.injEq] at reset
     subst c'
@@ -205,7 +199,7 @@ theorem duplicate (s : Sender) (now : U64) (v : Valid s) :
     · exact congrArg some inputEq.symm
     all_goals
       simp only [response, result]
-      simp only [repeatInput, respond, Bool.false_eq_true, ↓reduceIte, Option.map_none, Bool.not_false,
+      simp only [repeatInput, respond, again, Bool.false_eq_true, ↓reduceIte, Option.map_none, Bool.not_false,
         Bool.true_and, pv, show phaseOf .FastRecovery = .recovery by rfl]
     cases (controlOf c).phase <;> rfl
 
@@ -238,5 +232,24 @@ theorem acknowledge (s : Sender) (h : AckHeader) (now : U64) (v : Valid s) :
       · split_ifs <;> first | rfl | omega
       · simp only [lo, dup, ↓reduceIte]
         exact ignore
+
+/-- An ACK of new data that was sent is progress up to its number. -/
+theorem onAck_new {s : Sender} {h : AckHeader} {now : U64} (new : s.highest_ack.val < h.acknowledgment.val)
+    (sent : h.acknowledgment.val ≤ s.next_sequence.val) :
+    ∃ bytes sample flight ece, onAck s h now = some (.progress bytes sample flight h.acknowledgment.val ece) := by
+  refine ⟨h.acknowledgment.val - s.highest_ack.val, max (now.val - h.echoed_sent_time_ns.val) 1,
+    s.next_sequence.val - s.highest_ack.val, mode s.control && h.ece, ?_⟩
+  unfold onAck feedback
+  simp only [min_eq_left sent, ite_eq_left new]
+
+/-- **An ACK of new data below the recovery point asks for the segment at its number**, in every
+phase, so after a timeout too. -/
+theorem hole_asked {s : Sender} {h : AckHeader} {now : U64} (v : Valid s) (new : s.highest_ack.val < h.acknowledgment.val)
+    (below : h.acknowledgment.val < (controlOf s.control).recover) :
+    (response s now.val (onAck s h now)).retry = some h.acknowledgment.val := by
+  obtain ⟨_, _, _, _, input⟩ := onAck_new (now := now) new (below.le.trans v.control.2.2)
+  have keep : passed (controlOf s.control).recover h.acknowledgment.val = (controlOf s.control).recover := by
+    unfold passed; split <;> omega
+  simp only [input, response, update, reaction, respond, again, Control.newAck_recover, keep, ite_eq_left below]
 
 end TcpProof.Host

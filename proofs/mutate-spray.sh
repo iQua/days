@@ -3,10 +3,11 @@
 # Each mutant must change the re-extracted Lean program and fail its named proof.
 set -euo pipefail
 if [[ $# == 0 ]]; then
+  failed=0
   for case_name in permute_epoch omit_channel feedback_skip saturated_cmp gbn_admit; do
-    "$0" "$case_name"
+    "$0" "$case_name" || failed=1
   done
-  exit 0
+  exit $failed
 fi
 
 case "$#:$1" in

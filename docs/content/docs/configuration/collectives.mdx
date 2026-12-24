@@ -440,7 +440,7 @@ The two chunk policies differ in how `S` is divided:
 - `EqualRemainderLast` (rings, the default): `S` is split into `n` chunks of `S / n` bytes, and the last chunk also carries the remainder, so the distinct chunks sum to exactly `S`. Each chunk crosses `n - 1` stages in a phase, so the messages of one phase carry `(n - 1) * S` bytes in total, before packet headers, ACKs and retransmissions. The three-rank `chain.toml` above, with `S = 9001`, sends 18,002 message bytes in each of its reduce-scatter and all-gather phases.
 - `UniformFloor` (rings with several channels, and every all-to-all): every message is `floor(floor(S / n) / c)` bytes for a ring and `floor(S / n)` for an all-to-all, SimAI's rule; the remainder is not sent.
 
-A stage flow is a TCP flow or a RoCE queue pair from the stage's source to its target that carries its message, using the collective's transport settings. Every message needs at least one byte. For a tree or broadcast, that means one byte per stripe (`S ≥ c`). For `SendRecv`, a single byte suffices. A seeded all-to-all can have fewer than `n` source bytes because it omits pairs with no copies. An `EqualRemainderLast` ring and a uniform all-to-all require `S ≥ n`. A `UniformFloor` ring requires `floor(floor(S / n) / c) ≥ 1`. For example, lowering rejects a 7-byte `AllGather` over four ranks and two channels because the message size rounds down to zero.
+A stage flow is a TCP flow or a RoCE queue pair from the stage's source to its target that carries its message, using the collective's transport settings. Nothing is kept from one message to the next between the same two ranks: each starts with a new window or rate controller, and `FatTreeEcmp` and `SimAiEcmp` hash each message on its own, so two messages can take different paths. A library that keeps one connection for each pair of ranks behaves differently: its connections keep their window and their path. Every message needs at least one byte. For a tree or broadcast, that means one byte per stripe (`S ≥ c`). For `SendRecv`, a single byte suffices. A seeded all-to-all can have fewer than `n` source bytes because it omits pairs with no copies. An `EqualRemainderLast` ring and a uniform all-to-all require `S ≥ n`. A `UniformFloor` ring requires `floor(floor(S / n) / c) ≥ 1`. For example, lowering rejects a 7-byte `AllGather` over four ranks and two channels because the message size rounds down to zero.
 
 ### Seeded all-to-all
 
@@ -487,9 +487,13 @@ Each stage lists its predecessors, in two kinds:
 
 A stage keeps a count of its completed predecessors of each kind and starts at the event that brings both counts to their requirement. A TCP stage sends its first congestion window from sequence 0 at that instant; a RoCE stage starts as described in [RoCE stages](#roce-stages).
 
+A step across the network therefore waits for the acknowledgement of the rank's own last message, not only until its bytes are sent. Compared with a rank that goes on as soon as its data is sent and the next chunk has arrived, this adds about half a round trip to each step. It matters most for small messages.
+
 For a tree stripe, a non-root rank sends up after its local release and all its child reductions arrive. The root broadcasts after the same conditions hold there. Each relay forwards the result when its parent’s broadcast arrives. Sibling sends can start together.
 
 In a broadcast, only the root takes the entry waits. A relay forwards a stripe as soon as that stripe arrives. Other stripes can still be in flight.
+
+Trees and broadcasts are not pipelined. A rank forwards a stripe only when the whole stripe has arrived, and there is no smaller unit. NCCL cuts a stripe into chunks and passes each one on at once, which is much faster for large messages. In Days, a broadcast over one path of `n` ranks takes about `n - 1` times as long as sending the message once. With 8 ranks and 10 MB at 100 Gb/s, the double tree took 2.7 times as long as the ring. Do not use these times to decide whether a tree or a ring is faster in NCCL.
 
 A hierarchical step waits for the preceding send and receipt at its rank, including at each change of axis. The first step of the first nontrivial dimension uses the group’s entry waits.
 

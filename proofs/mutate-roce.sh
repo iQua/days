@@ -2,10 +2,11 @@
 # Run one edit or the entire suite. Each snapshot must fail at the named proof.
 set -euo pipefail
 if [[ $# == 0 ]]; then
+  failed=0
   for case_name in opening frontier nack deadline feedback timers window first; do
-    "$0" "$case_name"
+    "$0" "$case_name" || failed=1
   done
-  exit 0
+  exit $failed
 fi
 
 case "$#:$1" in
@@ -20,9 +21,13 @@ host=executor/src/scalar/qp.rs
 validator=executor/src/validate/qp.rs
 
 case "$1" in
+  # The Go-back-N sender. The one of HPCC has the same first line.
   opening)
     mutate opening src/scenario/compile.rs Opening.opening_refines \
-      'pacer_armed: !gated,' 'pacer_armed: gated,' 'unsolved goals' ;;
+      'pacer_armed: !gated,
+            window_bytes: key.window_bytes,' \
+      'pacer_armed: gated,
+            window_bytes: key.window_bytes,' 'unsolved goals' ;;
   frontier)
     mutate frontier "$validator" Peer.packet_refines \
       '|| header.acknowledgment > expected' '|| header.acknowledgment >= expected' '`grind` failed' ;;

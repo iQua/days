@@ -1,5 +1,6 @@
 import Proof.Dispatch.PairTick
 import Proof.Dispatch.Sizes
+import Proof.Hpcc.Sender
 
 /-! # What a tick makes
 
@@ -190,30 +191,22 @@ theorem go_back_n_made {HPCC : Bool} {c : scalar.host.pair.Context} {g g' : imag
 
 /-! ## HPCC -/
 
-theorem hpcc_settled {g : image.FlowGeneratorState} {s : hpcc.HpccGenerator} {status : image.GeneratorStatus} :
-    Holds (scalar.hpcc.settle_sender g s status) fun g' => g'.flow = g.flow := by
-  unfold scalar.hpcc.settle_sender
-  unwind; rfl
+theorem hpcc_settled {g : image.FlowGeneratorState} {s : hpcc.HpccGenerator} :
+    Holds (scalar.hpcc.settle_sender g s) fun g' => g'.flow = g.flow := by
+  intro g' run
+  obtain ⟨_, _, _, _, rfl⟩ := HpccProof.settled run; rfl
 
 theorem hpcc_sends {g : image.FlowGeneratorState} {r : hpcc.HpccGenerator} {next sourced count now : U64}
     {node : event.NodeId} {flow : event.FlowId} :
     Holds (scalar.hpcc.pace_emit g r next sourced node count now flow) fun res =>
       ∀ e timer, res.1 = .Ok (e, timer) →
-        Issued node count next res.2.2.2.1 (e.map (·.1.payload)) ∧ res.2.1.flow = g.flow := by
+        Issued node count next res.2.2.2.1 (some e.1.payload) ∧ res.2.1.flow = g.flow := by
   unfold scalar.hpcc.pace_emit
   unwind
   all_goals intro e timer eq
   all_goals first
     | (simp at eq; done)
-    | (cases eq; exact ⟨rfl, rfl⟩)
     | (cases eq; exact ⟨hpcc_allocates _ ‹scalar.hpcc.allocate _ _ _ _ = _› _ (went ‹_›), rfl⟩)
-
-theorem hpcc_reschedules {g : image.FlowGeneratorState} {r : hpcc.HpccGenerator} {flow : event.FlowId}
-    {e : Bool} {now stop : U64} :
-    Holds (scalar.hpcc.pace_reschedule g r e now flow stop) fun res => res.2.1.flow = g.flow := by
-  unfold scalar.hpcc.pace_reschedule
-  unwind
-  all_goals rfl
 
 theorem hpcc_paces {g : image.FlowGeneratorState} {r : hpcc.HpccGenerator} {next sourced count stop : U64}
     {node : event.NodeId} {flow : event.FlowId} {parent : event.Event} :
@@ -227,10 +220,13 @@ theorem hpcc_paces {g : image.FlowGeneratorState} {r : hpcc.HpccGenerator} {next
     | (simp at eq; done)
     | (cases eq
        have sent := hpcc_sends _ ‹scalar.hpcc.pace_emit _ _ _ _ _ _ _ _ = _› _ _ (went ‹_›)
-       have settle := hpcc_settled _ ‹scalar.hpcc.settle_sender _ _ _ = _›
-       have plan := hpcc_reschedules _ ‹scalar.hpcc.pace_reschedule _ _ _ _ _ _ = _›
-       exact ⟨sent.1, settle.trans (plan.trans sent.2)⟩)
-    | (cases eq; have settle := hpcc_settled _ ‹scalar.hpcc.settle_sender _ _ _ = _›; exact ⟨rfl, settle⟩)
+       have settle := hpcc_settled _ ‹scalar.hpcc.settle_sender _ _ = _›
+       obtain ⟨_, _, _, _, plan, _⟩ := HpccProof.restart_kept ‹scalar.hpcc.restart_pacer _ _ _ _ = _›
+       exact ⟨sent.1, settle.trans ((congrArg (·.flow) plan).trans sent.2)⟩)
+    | (cases eq
+       have settle := hpcc_settled _ ‹scalar.hpcc.settle_sender _ _ = _›
+       obtain ⟨_, _, _, _, plan, _⟩ := HpccProof.restart_kept ‹scalar.hpcc.restart_pacer _ _ _ _ = _›
+       exact ⟨rfl, settle.trans (congrArg (·.flow) plan)⟩)
 
 theorem hpcc_gated {position : Usize} {net : image.SimulationImage} {flow : event.FlowId}
     {g : image.FlowGeneratorState} {r : hpcc.HpccGenerator} {link : Option image.HostPfcState} :
@@ -239,7 +235,7 @@ theorem hpcc_gated {position : Usize} {net : image.SimulationImage} {flow : even
   unwind
   all_goals first
     | rfl
-    | (have settle := hpcc_settled _ ‹scalar.hpcc.settle_sender _ _ _ = _›; exact settle)
+    | (have settle := hpcc_settled _ ‹scalar.hpcc.settle_sender _ _ = _›; exact settle)
 
 theorem hpcc_data {flow : event.FlowId} {now wire : U64} {e : roce.RoceEmission} :
     Holds (scalar.hpcc.data_packet flow now e wire) fun res => ∀ d, res = .Ok d →

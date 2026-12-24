@@ -99,7 +99,7 @@ theorem flags_props {g q} {history} (run : validate.hpcc.validate_generator_flag
   · cases same run
 
 /-- The status of an admitted sender is the one that the specification reports. -/
-theorem status_props {g q} {history} (hf : (flowOf q).Valid)
+theorem status_props {g q} {history} (hf : (flowOf q).Valid) (rate : 0 < q.current_rate_bps.val)
     (run : validate.hpcc.validate_generator_status g q = ok none) :
     validate.hpcc.validate_generator_flags g q = ok none ∧
       statusOf g.next_emission.status = (senderOf g q history).status (flowOf q) := by
@@ -135,8 +135,7 @@ theorem status_props {g q} {history} (hf : (flowOf q).Valid)
       have p : (senderOf g q history).pacer = .armed g.next_emission.departure_time_ns.val := by
         simp [senderOf, pacerOf, a]
       rw [eq, p]
-      exact armed_ready g history hf (by
-        rw [← ready])
+      exact armed_ready history hf rate ready
 
 /-- **The start state is valid**, for each sender that the validator accepts. -/
 theorem admitted {g q} {hops : Usize} {path rto ackEvery : U64} {history : Slice hpcc.HpccHistoryEntry}
@@ -175,12 +174,19 @@ theorem admitted {g q} {hops : Usize} {path rto ackEvery : U64} {history : Slice
       obtain ⟨c, _, state⟩ := bound state
       obtain ⟨b, _, state⟩ := bound state
       exact (demanded state).2
-  obtain ⟨flags, status⟩ := status_props (history := history.val) hf status
+  have rate : 0 < q.current_rate_bps.val := by
+    simp only [HpccSpec.validState, Bool.and_eq_true, beq_iff_eq] at controller
+    have low := (HpccSpec.rateFromWindow_bounds control q.window_bytes.val).1
+    simp only [HpccSpec.validConfig, Bool.and_eq_true, decide_eq_true_eq] at control
+    have same : q.current_rate_bps.val = HpccSpec.rateFromWindow (cfgOf q.config) q.window_bytes.val := by
+      first | exact controller.1.2 | exact controller.2 | simp_all [stateOf]
+    omega
+  obtain ⟨flags, status⟩ := status_props (history := history.val) hf rate status
   obtain ⟨one, quiet, parked⟩ := flags_props (history := history.val) flags
-  refine ⟨hf, ⟨controller, una, sent, order, next, fun t p => ?_, fun t p => ?_, ?_⟩, status, one, quiet, outstanding,
+  refine ⟨hf, ⟨controller, una, sent, order, next, fun p => ?_, fun t p => ?_, ?_⟩, status, one, quiet, outstanding,
     unacknowledged, token⟩
   · refine (parked ?_).1
-    have p : pacerOf g.next_emission.status g.next_emission.departure_time_ns q = .held t := p
+    have p : pacerOf g.next_emission.status g.next_emission.departure_time_ns q = .held := p
     unfold pacerOf at p
     cases w : q.window_parked
     · cases a : q.pacer_armed <;> cases st : g.next_emission.status <;> simp [a, w, st] at p
@@ -209,6 +215,7 @@ theorem admitted_whole {g q} {hops : Usize} {history : Slice hpcc.HpccHistoryEnt
   | none =>
   clear state
   unfold validate.hpcc.validate_generator_counters at run
+  obtain ⟨_, run⟩ := passed run
   obtain ⟨_, run⟩ := passed run
   obtain ⟨_, run⟩ := passed run
   obtain ⟨_, run⟩ := passed run

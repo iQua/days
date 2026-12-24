@@ -130,7 +130,7 @@ mutate timeout-stale executor/src/scalar/host/timeout.rs RoceTimeout.roce_rung \
   '        if qp::live_timeout(generator, &roce, parent) {' ''
 # An HPCC timeout arms the next one.
 mutate timeout-rearm executor/src/scalar/host/timeout.rs HpccTimeout.hpcc_rung \
-  '        if !keep_parked {
+  '        if !hpcc::keep_parked(generator, &sender) {
             unpark(state.pfc, class, position);
         }
         qp::timers(
@@ -139,7 +139,7 @@ mutate timeout-rearm executor/src/scalar/host/timeout.rs HpccTimeout.hpcc_rung \
             parent.payload,
             tick_ns,
             Some(deadline),' \
-  '        if !keep_parked {
+  '        if !hpcc::keep_parked(generator, &sender) {
             unpark(state.pfc, class, position);
         }
         qp::timers(
@@ -334,12 +334,14 @@ mutate dcqcn-next executor/src/scalar/host.rs SourceHost.dcqcn_hosted \
         let next = pacing_tick(node.id, None);' 'Application type mismatch'
 # An HPCC pair that waits for a paused link is blocked, not finished.
 mutate hpcc-gate-status executor/src/scalar/hpcc.rs HpccTick.hpcc_gate_keeps \
-  '    settle_sender(generator, sender, GeneratorStatus::Blocked);
+  '    generator.next_emission.status = GeneratorStatus::Blocked;
+    settle_sender(generator, sender);
     generator.kind = FlowGeneratorKind::Hpcc(*sender);
     Ok(true)' \
-  '    settle_sender(generator, sender, GeneratorStatus::Finished);
+  '    generator.next_emission.status = GeneratorStatus::Finished;
+    settle_sender(generator, sender);
     generator.kind = FlowGeneratorKind::Hpcc(*sender);
-    Ok(true)' 'Tactic `assumption` failed'
+    Ok(true)' 'unsolved goals'
 # An HPCC token runs the HPCC step.
 mutate hpcc-token-step executor/src/scalar/host.rs Paces.paced \
   'self.host_pair_timer::<{ pair::HPCC }, true, false>(node, parent, packet, children)' \
