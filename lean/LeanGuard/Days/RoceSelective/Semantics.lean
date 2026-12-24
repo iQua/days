@@ -85,6 +85,11 @@ Ultra Ethernet Consortium, *Ultra Ethernet Specification*, version 1.0.2
   and no OOO early loss detection §3.5.15.4). Cumulative advance resets the
   timer; pure SACK progress without cumulative advance leaves the timer
   running so the missing frontier cannot starve.
+* **The timer starts again at the timeout and not when the packet is sent again.** In UE (§3.5.15.3) the timer is set
+  when the packet is transmitted. So after a timeout the next one comes earlier in Days, by the time that the repeated
+  packet waits: for the turn of its sender, for the other senders at the card, and for a paused link. If it waits longer
+  than the timeout, a timeout is counted before the packet has left. Without other senders and pauses, this needs a rate
+  at which one packet takes longer than the timeout.
 * **Retry limit and exhaustion:** `retry_limit` (at least 1) counts
   consecutive RTO expirations and targeted NACKs against `unaOrd`, resetting
   to 0 whenever `unaOrd` advances. Exceeding `retry_limit` transitions the
