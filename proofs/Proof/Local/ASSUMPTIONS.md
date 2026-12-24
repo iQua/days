@@ -2,7 +2,8 @@
 
 A worker of the multicore engine calls the same event handlers as the serial engine, on a state that
 holds one LP: `local_node = some n`, and the tables of `n` at slot 0. This folder proves, for all nine
-handlers and for those of Swift, that such a call does what the serial call does, in runs without HPCC.
+handlers and for those of Swift, that such a call does what the serial call does. In a run with HPCC the two states
+differ by the telemetry records that were sent in this round, and there is a theorem of its own for these runs.
 It says nothing yet about a whole multicore run.
 
 ## What is proved
@@ -24,7 +25,7 @@ network and states that meet all premises. The arrival and the completions in it
 ECN ramp, and [ReadyCase.lean](ReadyCase.lean) starts a packet at a DRR port. Both are in `Full`, without PFC and credits.
 No call with WFQ, PFC or credits is evaluated.
 
-An arrival at a host covers all kinds of packets but those of HPCC: TCP and DCTCP, DCQCN with its CNPs, RoCE with
+An arrival at a host covers all kinds of packets but those of HPCC, which come below: TCP and DCTCP, DCQCN with its CNPs, RoCE with
 go-back-N and with selective repeat, pauses, credits, the end of a stage, and packets without a transport. It covers
 what follows the arrival at the host: the transition of the sender, new and repeated segments,
 the reply, the ledger of sent segments, timers, and the stages of a collective that it completes or starts.
@@ -53,6 +54,20 @@ go on, the timers of the sender and of the receiver, a timeout, and the start of
 packet. All other calls go to the common dispatcher in both engines (`Handles.common`), and the theorems above apply to them.
 [SwiftCase.lean](SwiftCase.lean) has a state from which six calls start: a pacing timer, a timeout, a start, data, an acknowledgment, and at a host without Swift
 an arrival, where the engines use different dispatchers. No call with a pause, a credit or a negative acknowledgment of Swift is evaluated.
+
+In a run with HPCC a switch or a host sends the telemetry record of a packet to the next LP when the packet leaves. The serial engine writes the record into the
+table of the next LP at once. A worker writes it into its outbox, and the owner of the next LP installs it at the barrier. So the state of a
+worker is a part of the serial state without the records that were sent in this round. We call this state `k`, and `Ahead W g k` ([Ahead.lean](Ahead.lean)) says that `k` is
+the serial state `g` without the records `W`. The theorem [`call_hpcc`](Hpcc.lean) covers all nine handlers:
+
+- The two calls schedule the same events, and the worker's state is again a part of a state `k'` that is the new serial state without the records on their way (`Ahead W' g' k'`).
+- `W'` is `W`, or `W` and one more record. This record is at the next LP in the serial engine, and in the outbox of the worker, with the same target (`Mails`, `Posted`). The copy of the packet in the
+  outbox may differ in the congestion bit.
+- Each record that is sent has the arrival of its packet at the same LP among the new events. This is what the theorem about rounds needs: a record is on its way only while the arrival is pending.
+
+`call_hpcc_elsewhere` says that the call for another LP keeps the part of `n`. `Part.lands` ([Barrier.lean](Barrier.lean)) says that a worker which installs a record at the barrier takes it off `W`, and `Part.landed`
+that its state is its part of `g` itself when none is on its way to its LP. Both speak of `install_hpcc_int_at`.
+[HpccCase.lean](HpccCase.lean) has a switch where a packet starts while the record of an earlier one is on its way, and the barrier at the next switch. No other call with HPCC is evaluated.
 
 ## Limits of the statements
 
@@ -132,7 +147,17 @@ an arrival, where the engines use different dispatchers. No call with a pause, a
   - `known'`, for a timeout: the same as `Tokened`, for the token of a sender of Swift.
   - `alone`, for a start at another host: only the worker of that host has the packet that leaves, because the serial call changes its header. It waited there when the call
     began, so this is the same fact as `absent`. The serial half, that nobody transmits it, is `Shipped.alone` in the same file.
-- **No HPCC.** All theorems are for `HPCC = false` where a handler has this parameter.
+- **What a run with HPCC adds.** `call_hpcc` has the premises of the theorems above (`Fits`), and these:
+  - `off`, `plain`: the run has no sprayer, and the image no spraying. The validator refuses HPCC together with spraying.
+  - `alone`: the serial engine has no selective repeat. The validator refuses HPCC together with selective repeat and with Swift.
+  - `Ahead W g k` contains that each table of telemetry is in the order of the packets, with one record for a packet. At the start of a run the validator's check of the tables gives it, and each
+    call keeps it, so it is needed only there.
+  - `Unsent`: no record that the call may read is on its way. For an arrival this is the record of the packet that arrives, and for a start those of the packets that wait there. The
+    first follows from the horizon: records on their way were sent in this round, and their packets arrive in a later one. The second follows from the
+    same: a packet waits at an LP only after it arrived there or started there, and a record goes only to the next LP of a packet that has not arrived. Both need the invariant of the round that `W` has only
+    records whose arrivals are pending. They are not proved yet.
+  - `seated`, `placed`, at the barrier: the worker has the state of its host or switch.
+  - The theorems say nothing about the messages between the workers. That the record in a message is the one that the worker had put into its outbox belongs to the theorem about rounds.
 
 ## What `Part` takes from the image
 

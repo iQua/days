@@ -4,6 +4,7 @@ imports = [
   "Proof.Local.PairCase",
   "Proof.Local.SprayCase",
   "Proof.Local.SwiftCase",
+  "Proof.Local.HpccCase",
   "Proof.Local.Witness",
 ]
 checks = []
@@ -39,6 +40,10 @@ results = [
   "LocalProof.swift_pacing_elsewhere",
   "LocalProof.swift_timeout_same",
   "LocalProof.swift_timeout_elsewhere",
+  "LocalProof.call_hpcc",
+  "LocalProof.call_hpcc_elsewhere",
+  "LocalProof.Part.lands",
+  "LocalProof.Part.landed",
   "LocalCase.host_case",
   "LocalCase.switch_case",
   "LocalCase.departure_case",
@@ -60,4 +65,6 @@ results = [
   "LocalCase.Swift.data_case",
   "LocalCase.Swift.ack_case",
   "LocalCase.Swift.plain_case",
+  "LocalCase.Hpcc.start_case",
+  "LocalCase.Hpcc.barrier_case",
 ]
