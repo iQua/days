@@ -386,4 +386,135 @@ theorem PairStands.expires {net : image.SimulationImage} {position : Usize} {a :
         obtain ⟨stands', step⟩ := SwiftProof.timeout_spec s run
         exact ⟨.swift kind (same (test.symm.trans on)) token, .swift kind kept timer step, .plain (.swift stands') step.moved.flow kept⟩
 
+/-! ## A reply at a pair -/
+
+/-- The bytes that the reply acknowledges are whole packets of the sender. -/
+def OnEdge (g : image.FlowGeneratorState) (packet : image.PacketDescriptor) : Prop :=
+  ∀ n, edgeOf packet = some n → ∀ size total, grid g = some (size, total) → Edge size total n
+
+/-- **The reply `packet` at the pair `g`.** Its header says how much has arrived, and it can report a loss or a CE mark. An HPCC
+    reply brings the telemetry `hops` of the path, which the sender compares with the one that its host has kept, and the host then
+    keeps the new one. `ended` has the last acknowledgment if this reply ends the flow. -/
+inductive PairAnswers (net : image.SimulationImage) (packet : image.PacketDescriptor) (hops : Option Hops)
+    (sel : Option roce_selective.HostSelectiveRoceState) (link : Option image.HostPfcState) (g : image.FlowGeneratorState) (a : Raw)
+    (o : Reaction) : Prop
+  | goBackN {header nack r r' n k} {timers : scalar.qp.Timers} (said : Says packet.kind header nack) (kind : g.kind = .Roce r)
+      (record : recordFor sel g.flow = none) (count : n.val = g.feedback.arrivals.val + 1)
+      (step : RoceProof.Replies a.target a packet.flow header nack false net.stop_time_ns (RoceProof.note g n) r timers none
+        o.generator r' k)
+      (same : o.selective = sel) (kept : o.link = link) (tick : o.tick = timers.tick_ns) (deadline : o.deadline = timers.timer_ns)
+      (superseded : o.superseded = timers.superseded_ns) (token : o.token = r.pacing_timer_payload)
+      (ended : o.ended = pairEnded r.snd_una r'.snd_una r'.pacer.total_bytes
+        (header.acknowledgment, header.echoed_sent_time_ns, core.convert.num.FromU64U32.from header.acknowledged_bytes))
+  | ack {header flow r s r' s' n k} {out : scalar.selective.SelectiveFeedbackResult} (said : packet.kind = .RoceSelectiveAck header)
+      (route : scalar.image_flow net packet.flow = ok (.Ok flow)) (kind : g.kind = .Roce r) (record : recordFor sel g.flow = some s)
+      (count : n.val = g.feedback.arrivals.val + 1)
+      (step : SelectiveProof.Acks a.target a packet.flow header flow.priority true false net.stop_time_ns (RoceProof.note g n) r s out
+        o.generator r' s' k)
+      (record' : recordFor o.selective g.flow = some s') (kept : o.link = link) (tick : o.tick = out.timers.tick_ns)
+      (deadline : o.deadline = out.timers.timer_ns) (superseded : o.superseded = out.timers.superseded_ns)
+      (token : o.token = r.pacing_timer_payload) (ended : o.ended = out.completed_stage)
+  | nack {header flow r s r' s' n k} {out : scalar.selective.SelectiveFeedbackResult} (said : packet.kind = .RoceSelectiveNack header)
+      (route : scalar.image_flow net packet.flow = ok (.Ok flow)) (kind : g.kind = .Roce r) (record : recordFor sel g.flow = some s)
+      (count : n.val = g.feedback.arrivals.val + 1)
+      (step : SelectiveProof.Nacks a.target a packet.flow header flow.priority false net.stop_time_ns (RoceProof.note g n) r s out
+        o.generator r' s' k)
+      (record' : recordFor o.selective g.flow = some s') (kept : o.link = link) (tick : o.tick = out.timers.tick_ns)
+      (deadline : o.deadline = out.timers.timer_ns) (superseded : o.superseded = out.timers.superseded_ns)
+      (token : o.token = r.pacing_timer_payload) (ended : o.ended = none)
+  | hpcc {header nack flow record links q q' n old new samples} {timers : scalar.hpcc.FeedbackTimers}
+      (said : HpccSays packet.kind header nack) (brought : hops = some record)
+      (route : scalar.image_flow net packet.flow = ok (.Ok flow))
+      (wires : scalar.host.switch_links net (alloc.vec.Vec.deref flow.route) = ok (.Ok links)) (kind : g.kind = .Hpcc q)
+      (count : n.val = g.feedback.arrivals.val + 1)
+      (step : HpccProof.Replies a.key.time_ns net.stop_time_ns header nack (alloc.vec.Vec.deref links) (alloc.vec.Vec.deref record)
+        (RoceProof.note g n) q old.val timers o.generator q' new.val samples)
+      (same : o.selective = sel) (kept : Remembers link packet.flow old new o.link) (tick : o.tick = timers.tick_ns)
+      (deadline : o.deadline = timers.timer_ns) (superseded : o.superseded = timers.superseded_ns)
+      (token : o.token = q.pacing_timer_payload) (ended : o.ended = hpccEnded header q.snd_una q')
+      (room : q.snd_una.val < q'.pacer.total_bytes.val → q'.pacer.total_bytes.val ≤ q'.snd_una.val → o.ended ≠ none)
+  | swift {said header q q'} {out : scalar.swift.FeedbackOut} (word : Into.SwiftSays packet.kind said header) (kind : g.kind = .Swift q)
+      (step : SwiftProof.Replies a.target a packet said header net.stop_time_ns false g q out o.generator q')
+      (same : o.selective = sel) (kept : o.link = link) (tick : o.tick = out.tick_ns) (deadline : o.deadline = out.new_rto_ns)
+      (superseded : o.superseded = out.superseded_rto_ns) (token : o.token = q.pacing_timer_payload) (ended : o.ended = none)
+
+/-- **A reply at a pair is a reply of its specification.** -/
+theorem PairStands.answers {net : image.SimulationImage} {packet : image.PacketDescriptor} {hops : Option Hops}
+    {link : Option image.HostPfcState} {position : Usize} {a : Raw} {o : Reaction} (stands : PairStands sel g) (own : g.flow = packet.flow)
+    (edge : OnEdge g packet)
+    (step : roceHears net packet hops sel link position g a o ∨ selectiveHears net packet hops sel link position g a o ∨
+      hpccHears net packet hops sel link position g a o ∨ swiftHears net packet hops sel link position g a o) :
+    PairAnswers net packet hops sel link g a o ∧ Left g.flow sel o.toRenewal := by
+  rcases step with step | step | step | step
+  · obtain ⟨header, nack, r, g0, timers, una, g1, r1, said, ⟨back, bare⟩, kind, note, run, rfl⟩ := step
+    have record : recordFor sel g.flow = none := by rw [own]; exact recordFor_none bare
+    cases stands with
+    | goBackN _ s =>
+      rename_i r0 _
+      obtain rfl : r = r0 := by simpa using kind.symm.trans s.kind
+      obtain ⟨n, rfl, count⟩ := RoceProof.note_spec note
+      have mark : LeanGuard.Days.Roce.boundary (RoceProof.senderConfig r) header.acknowledgment.val = true := by
+        have at' := edge header.acknowledgment.val (by unfold edgeOf; rw [said]; cases nack <;> rfl) _ _ (by unfold grid; rw [kind])
+        unfold LeanGuard.Days.Roce.boundary
+        rw [Bool.or_eq_true]
+        exact at'.symm.imp (fun e => decide_eq_true e) (fun e => decide_eq_true e)
+      obtain ⟨before, stands', k, step⟩ := RoceProof.feedback_spec (s.noted n) mark run
+      have flow : g1.flow = g.flow := step.moved.flow
+      refine ⟨.goBackN said kind record count step rfl rfl rfl rfl rfl step.moved.token (by rw [before]; rfl), .plain ?_ flow rfl⟩
+      exact .goBackN (by dsimp only; rw [flow]; exact record) stands'
+    | selective record' => cases record.symm.trans record'
+    | hpcc s => cases kind.symm.trans s.kind
+    | swift s => cases kind.symm.trans s.kind
+  · obtain ⟨said, flow, r, s, back, res, g1, r1, s1, spoken, route, kind, find, run, rfl⟩ := step
+    rw [← own] at find
+    have record := recordFor_some find
+    cases stands with
+    | goBackN record' => cases record.symm.trans record'
+    | selective record' st =>
+      rename_i r0 s0
+      obtain rfl : r = r0 := by simpa using kind.symm.trans st.kind
+      cases record.symm.trans record'
+      cases said with
+      | ack header =>
+        obtain ⟨n, count, stands', k, step⟩ := SelectiveProof.ack_spec st run
+        have named : g1.flow = g.flow := step.reacts.moved.flow
+        obtain ⟨mine, others⟩ := written_some find step.reacts.moved.selective.1
+        exact ⟨.ack spoken route kind record count step mine rfl rfl rfl rfl step.reacts.moved.token rfl,
+          .selective (by dsimp only; rw [named]; exact mine) stands', named, others⟩
+      | nack header =>
+        obtain ⟨n, count, stands', k, step⟩ := SelectiveProof.nack_spec st run
+        have named : g1.flow = g.flow := step.reacts.moved.flow
+        obtain ⟨mine, others⟩ := written_some find step.reacts.moved.selective.1
+        exact ⟨.nack spoken route kind record count step mine rfl rfl rfl rfl step.reacts.moved.token step.stage,
+          .selective (by dsimp only; rw [named]; exact mine) stands', named, others⟩
+    | hpcc s => cases kind.symm.trans s.kind
+    | swift s => cases kind.symm.trans s.kind
+  · obtain ⟨header, nack, record, flow, links, q, g0, old, back, timers, g1, q1, new, said, brought, route, wires, kind, note, find, run,
+      room, rfl⟩ := step
+    cases stands with
+    | goBackN _ s => cases kind.symm.trans s.kind
+    | selective _ s => cases kind.symm.trans s.kind
+    | hpcc s =>
+      rename_i q0
+      obtain rfl : q = q0 := by simpa using kind.symm.trans s.kind
+      obtain ⟨n, rfl, count⟩ := RoceProof.note_spec note
+      have noted : HpccProof.Stands old.val.length (RoceProof.note g n) q old.val :=
+        have s := hpcc_anew s (n := old.val.length) (new := old.val) (.inr rfl)
+        ⟨s.kind, s.flow, s.valid, s.kept, s.outstanding, s.unacknowledged⟩
+      obtain ⟨samples, m, stands', _, step⟩ := HpccProof.feedback_spec noted run
+      rw [step.una] at room
+      exact ⟨.hpcc said brought route wires kind count step rfl (remembered find) rfl rfl rfl step.moved.token (by rw [step.una]) (by
+        dsimp only; rw [step.una]; exact room), .plain (.hpcc (hpcc_anew stands' (.inl rfl))) step.moved.flow rfl⟩
+    | swift s => cases kind.symm.trans s.kind
+  · obtain ⟨said, header, q, table, res, g1, q1, word, kind, scale, run, rfl⟩ := step
+    cases stands with
+    | goBackN _ s => cases kind.symm.trans s.kind
+    | selective _ s => cases kind.symm.trans s.kind
+    | hpcc s => cases kind.symm.trans s.kind
+    | swift s =>
+      rename_i q0
+      obtain rfl : q = q0 := by simpa using kind.symm.trans s.kind
+      obtain ⟨stands', step⟩ := SwiftProof.feedback_spec s (swift_table s.bounds scale) run
+      exact ⟨.swift word kind step rfl rfl rfl rfl rfl rfl rfl, .plain (.swift stands') step.moved.flow rfl⟩
+
 end DispatchProof.OnSpec
