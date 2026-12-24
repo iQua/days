@@ -341,7 +341,7 @@ mutate hpcc-gate-status executor/src/scalar/hpcc.rs HpccTick.hpcc_gate_keeps \
   '    generator.next_emission.status = GeneratorStatus::Finished;
     settle_sender(generator, sender);
     generator.kind = FlowGeneratorKind::Hpcc(*sender);
-    Ok(true)' 'Tactic `assumption` failed'
+    Ok(true)' 'unsolved goals'
 # An HPCC token runs the HPCC step.
 mutate hpcc-token-step executor/src/scalar/host.rs Paces.paced \
   'self.host_pair_timer::<{ pair::HPCC }, true, false>(node, parent, packet, children)' \
