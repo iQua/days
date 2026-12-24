@@ -168,6 +168,18 @@ structure Spares (sel : Option roce_selective.HostSelectiveRoceState) (g : image
   /-- A pair that was done is still done. -/
   rests : Idle g → Idle new.generator
 
+/-- **What a step keeps in which the pair may send a packet**: like `Spares`, but it says nothing of a second sender with the
+    flow of the pair. No host has one. -/
+structure Advanced (sel : Option roce_selective.HostSelectiveRoceState) (g : image.FlowGeneratorState) (new : Renewal) : Prop where
+  fixed : fixedOf new.generator = fixedOf g
+  records : recorded new.selective = recorded sel
+  others : ∀ other, other.flow ≠ g.flow → Counted sel other → Counted new.selective other
+  counted : Counted new.selective new.generator
+  rests : Idle g → Idle new.generator
+
+theorem Spares.advanced {sel : Option roce_selective.HostSelectiveRoceState} {g : image.FlowGeneratorState} {new : Renewal}
+    (S : Spares sel g new) : Advanced sel g new := ⟨S.fixed, S.records, fun other _ => S.others other, S.counted, S.rests⟩
+
 /-- **The card of the host stays in order**: the pair at `position` took its step, and `reseat` set its place. -/
 theorem Placed.carded {kept after : Kept} {flow : event.FlowId} {position : Usize} {g : image.FlowGeneratorState} {a : Raw}
     {new : Renewal} (placed : Placed kept flow position g a new after)

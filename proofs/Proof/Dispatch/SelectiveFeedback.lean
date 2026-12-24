@@ -130,7 +130,7 @@ theorem selective_spared {net : image.SimulationImage} {packet : image.PacketDes
   obtain ⟨total, count, C, _, timed⟩ := counted0.2 _ _ found
   obtain ⟨timed1, turns⟩ := steps.timer timed
   have K : Spares sel g ⟨g1, back (some s1), res.timers.tick_ns, none⟩ := selective_kept counted kind found
-    ⟨steps.token, steps.mtu, steps.total, steps.flow, steps.high, steps.una, steps.order, fun old => (steps.timer old).1⟩ kind1 S rfl id
+    ⟨steps.token, steps.mtu, steps.total, steps.flow, steps.una, steps.order, fun old => (steps.timer old).1⟩ steps.high kind1 S rfl id
   exact
     { fixed := K.fixed
       over := K.rests

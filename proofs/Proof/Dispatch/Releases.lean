@@ -236,17 +236,6 @@ inductive Begins (net : image.SimulationImage) (node : event.NodeId) (flow : eve
 private theorem result_some {α : Type} {m : Result α} {a : α} (h : ControlFrame.result m = some a) : m = ok a := by
   cases m <;> simp_all [ControlFrame.result]
 
-/-- The number of LPs, as the shipped code reads it. -/
-theorem nodes_total {net : image.SimulationImage} {count : U64} (run : ControlFrame.nodes net = some count) :
-    count.val = net.nodes.val.length := by
-  replace run := result_some run
-  obtain ⟨r, convert, run⟩ := bound run
-  unfold U64.Insts.CoreConvertTryFromUsizeTryFromIntError.try_from at convert
-  simp only [lift, bind_ok] at convert run
-  cases same convert
-  cases same run
-  exact (slot_back _).trans (by simp)
-
 /-- The counters of a sender that is not done do not depend on its status. -/
 private theorem busy {P Q : Prop} {a b c : Nat} (no : ¬Q) (h : Counts P a b c) : Counts Q a b c := ⟨h.within, fun q => absurd q no⟩
 

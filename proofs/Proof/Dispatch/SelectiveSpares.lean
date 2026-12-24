@@ -24,18 +24,20 @@ structure Kin (r r' : image.RoceGenerator) (s s' : Record) : Prop where
   mtu : r'.pacer.mtu_bytes = r.pacer.mtu_bytes
   total : r'.pacer.total_bytes = r.pacer.total_bytes
   flow : s'.flow = s.flow
-  high : s'.high_ord = s.high_ord
   una : s.una_ord.val ≤ s'.una_ord.val
   order : s.una_ord.val ≤ s.high_ord.val → s'.una_ord.val ≤ s'.high_ord.val
   timed : Timed r s → Timed r' s'
 
 /-- **A selective pair that took such a step and settled**, on its host. `settle` may start from `g0`, which has the flow of
-    `g`. -/
-theorem selective_kept {sel : Option roce_selective.HostSelectiveRoceState} {g g0 g1 : image.FlowGeneratorState}
+    `g`. `most` says that the pair sent no packet past its end. -/
+theorem selective_moved {sel : Option roce_selective.HostSelectiveRoceState} {g g0 g1 : image.FlowGeneratorState}
     {r r1 : image.RoceGenerator} {s s1 : Record} {back} {tick due : Option U64} (counted : Counted sel g) (kind : g.kind = .Roce r)
-    (found : scalar.selective.find_sender_mut sel g.flow = ok (some s, back)) (kin : Kin r r1 s s1) (kind1 : g1.kind = .Roce r1)
+    (found : scalar.selective.find_sender_mut sel g.flow = ok (some s, back)) (kin : Kin r r1 s s1)
+    (most : ∀ total, roce_selective.total_packets r.pacer.mtu_bytes r.pacer.total_bytes = ok total →
+      s.high_ord.val ≤ total.val → s1.high_ord.val ≤ total.val) (kind1 : g1.kind = .Roce r1)
     (S : Settles (Received r1 s1) True g0 g1) (flow : g0.flow = g.flow) (idle : Idle g0 → Idle g) :
-    Spares sel g ⟨g1, back (some s1), tick, due⟩ := by
+    Advanced sel g ⟨g1, back (some s1), tick, due⟩ ∧
+      (s1.high_ord = s.high_ord → ∀ other, Counted sel other → Counted (back (some s1)) other) := by
   have flow1 : g1.flow = g.flow := S.flow.trans flow
   obtain ⟨records, before, back1, now⟩ := found_before found (s' := s1) kin.flow
   have counted0 := counted
@@ -48,6 +50,28 @@ theorem selective_kept {sel : Option roce_selective.HostSelectiveRoceState} {g g
     received_iff.trans ⟨fun ⟨n, two, all⟩ => by cases same (count1.symm.trans two); exact all, fun all => ⟨total, count1, all⟩⟩
   have timed1 := kin.timed timed
   have una := kin.una
+  have spared {other : image.FlowGeneratorState} (free : other.flow = g.flow → s1.high_ord = s.high_ord)
+      (old : Counted sel other) : Counted (back (some s1)) other := by
+    unfold Counted at old ⊢
+    split at old <;> try exact old
+    refine ⟨fun back' none' => ?_, fun t back' some' => ?_⟩
+    · obtain ⟨_, back0, was, rel⟩ := before none'
+      cases rel
+      exact old.1 back0 was
+    · obtain ⟨_, back0, was, rel⟩ := before some'
+      cases rel with
+      | some rel =>
+      obtain ⟨total', count', C', order', timed'⟩ := old.2 _ back0 was
+      rcases rel with rfl | ⟨rfl, rfl⟩
+      · exact ⟨total', count', C', order', timed'⟩
+      by_cases own : other.flow = g.flow
+      · exact ⟨total', count', ⟨by rw [free own]; exact C'.within, fun idle => (C'.all idle).trans una⟩, kin.order order',
+          timed'.1, timed1.2⟩
+      · have same' := records_kept found kin.flow own
+        rw [recordFor_some some', recordFor_some was] at same'
+        cases same'
+        exact ⟨total', count', C', order', timed'⟩
+  refine ⟨?_, fun high other => spared fun _ => high⟩
   exact
     { fixed := by
         unfold fixedOf
@@ -56,22 +80,7 @@ theorem selective_kept {sel : Option roce_selective.HostSelectiveRoceState} {g g
         dsimp only
         rw [kin.token, kin.mtu, kin.total]
       records
-      others := fun h old => by
-        unfold Counted at old ⊢
-        dsimp only
-        split at old <;> try exact old
-        refine ⟨fun back' none' => ?_, fun t back' some' => ?_⟩
-        · obtain ⟨_, back0, was, rel⟩ := before none'
-          cases rel
-          exact old.1 back0 was
-        · obtain ⟨_, back0, was, rel⟩ := before some'
-          cases rel with
-          | some rel =>
-          obtain ⟨total', count', C', order', timed'⟩ := old.2 _ back0 was
-          rcases rel with rfl | ⟨rfl, rfl⟩
-          · exact ⟨total', count', C', order', timed'⟩
-          · exact ⟨total', count', ⟨by rw [kin.high]; exact C'.within, fun idle => (C'.all idle).trans una⟩, kin.order order',
-              timed'.1, timed1.2⟩
+      others := fun other apart => spared fun own => absurd own apart
       counted := by
         unfold Counted
         dsimp only
@@ -81,9 +90,20 @@ theorem selective_kept {sel : Option roce_selective.HostSelectiveRoceState} {g g
         have e := same (now.symm.trans some')
         simp only [Prod.mk.injEq, Option.some.injEq] at e
         obtain ⟨rfl, _⟩ := e
-        exact ⟨total, count1, ⟨by rw [kin.high]; exact C.within, fun done => (S.just done).elim received.mp fun old =>
+        exact ⟨total, count1, ⟨most total count C.within, fun done => (S.just done).elim received.mp fun old =>
           (C.all (idle old)).trans una⟩, kin.order order, timed1⟩
       rests := fun old => S.done (received.mpr ((C.all old).trans una)) }
+
+/-- **A selective pair that sent nothing and settled**, on its host. -/
+theorem selective_kept {sel : Option roce_selective.HostSelectiveRoceState} {g g0 g1 : image.FlowGeneratorState}
+    {r r1 : image.RoceGenerator} {s s1 : Record} {back} {tick due : Option U64} (counted : Counted sel g) (kind : g.kind = .Roce r)
+    (found : scalar.selective.find_sender_mut sel g.flow = ok (some s, back)) (kin : Kin r r1 s s1)
+    (high : s1.high_ord = s.high_ord) (kind1 : g1.kind = .Roce r1)
+    (S : Settles (Received r1 s1) True g0 g1) (flow : g0.flow = g.flow) (idle : Idle g0 → Idle g) :
+    Spares sel g ⟨g1, back (some s1), tick, due⟩ := by
+  obtain ⟨moved, others⟩ := selective_moved (tick := tick) (due := due) counted kind found kin
+    (fun _ _ most => by rw [high]; exact most) kind1 S flow idle
+  exact ⟨moved.fixed, moved.records, others high, moved.counted, moved.rests⟩
 
 /-! ## The timeout -/
 
@@ -209,13 +229,12 @@ theorem selective_spares {net : image.SimulationImage} {flow : event.FlowId}
       obtain ⟨_, _, late⟩ := bound late
       cases same late; exact ⟨rfl, rfl, rfl⟩
   obtain ⟨armed, rfl, kind1, S⟩ := selective_settles settle
-  refine selective_kept counted kind found ?_ kind1 S rfl id
+  refine selective_kept counted kind found ?_ kin.high kind1 S rfl id
   exact
     { token := token.1
       mtu := congrArg (·.mtu_bytes) pacer
       total := congrArg (·.total_bytes) pacer
       flow := kin.flow
-      high := kin.high
       una := Nat.le_of_eq (congrArg (·.val) kin.una.symm)
       order := fun old => by rw [kin.una, kin.high]; exact old
       timed := fun old => ⟨by dsimp only; rw [token.2]; exact old.1, fun left => by

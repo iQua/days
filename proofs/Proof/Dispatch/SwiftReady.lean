@@ -1,5 +1,6 @@
 import Proof.Dispatch.SwiftStamp
 import Proof.Dispatch.HostArm
+import Proof.Dispatch.PlainArrival
 import Proof.Dispatch.Wired
 
 /-! # A Swift host sends its next packet
@@ -23,27 +24,34 @@ theorem swift_ready_routes {A Y : Type} {d : Driver A Rust Y} (enters : Into.Ent
     ReadyRoutes d (step false false) stamped := by
   intro x n a old y out host due ran
   obtain ⟨x1, arm, stamp⟩ := Into.swift_ready enters host due ran
-  refine ⟨_, x1, rfl, arm, fun store => ?_⟩
-  unfold leaver
-  revert stamp
-  cases out.val.head? with
+  refine ⟨_, x1, rfl, arm, fun whole store => ?_⟩
+  unfold scalar.host.TransitionState.stamp_swift_service at stamp
+  obtain ⟨r, look, stamp⟩ := bound stamp
+  cases r with
+  | Err e => cases same stamp
+  | Ok s =>
+  have at' := state_read whole look
+  dsimp only at stamp
+  have one : serviced x1 n = s.in_service.map (·.val) := by simp only [serviced, at', Option.bind_some]
+  rw [one]
+  cases busy : s.in_service with
   | none =>
-    intro stamp
-    obtain rfl : y = x1 := stamp
+    rw [busy] at stamp
+    cases same stamp
     exact ⟨⟨_, _, rfl⟩, store, by funext q; simp, .inl rfl⟩
   | some first =>
-    intro stamp
+    rw [busy] at stamp
     obtain ⟨alone, kept, e, stored, table, noted⟩ := stamp_left store stamp
     refine ⟨alone, kept, ?_, .inr ⟨_, e, rfl, stored, noted⟩⟩
     rw [table]
     funext q
-    by_cases here : q = first.payload.val
+    by_cases here : q = first.val
     · subst here; simp [stored]
     · simp [here, Ne.symm here]
 
 variable {image : SimulationImage (family (Role Kept))}
 
-/-- **The arm `host_tx_ready` in a run with Swift.** -/
+/-- **The arm `host_tx_ready` in a run with Swift**, when the card takes the queue or nobody. -/
 theorem swift_ready_handles {A Y : Type} {d : Driver A Rust Y} {other : Port (Role Kept)}
     {net : RustTime.image.SimulationImage} {good : SwitchArm.Kept → Prop} {course : Course}
     {reached : Reached Kept} {fits : SwitchArm.Facts → Prop}
@@ -51,6 +59,7 @@ theorem swift_ready_handles {A Y : Type} {d : Driver A Rust Y} {other : Port (Ro
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (distinct : ∀ p, (course p).Nodup)
     (enters : Into.Enters d Into.swiftly)
+    (queue : ∀ {x n a old y out}, d.ops.dispatch_into x n .HostTxReady a old = ok (.Ok (), y, out) → ¬SenderNext fix.sent x n)
     (lone : Lone image course fix.sent reached)
     (wired : Wired image net (pathsOf fix.chosen) course (Known reached))
     (listed : Listed image fix.identity)
@@ -63,7 +72,7 @@ theorem swift_ready_handles {A Y : Type} {d : Driver A Rust Y} {other : Port (Ro
       (Inv fix.sent image (hosts fix.sent) good course payloads reached)) :
     HandlesAt buf image (Serves image (writing stamped (portOf false fix other))) fix.marks .HostTxReady := by
   intro x shown before n h a old children slot
-  exact ready_writes owned ids distinct stamped_writes (fun _ => lone) (swift_ready_routes enters) wired listed run buf held rest'
+  exact ready_writes owned ids distinct stamped_writes (fun _ => lone) (swift_ready_routes enters) queue wired listed run buf held rest'
 
 /-- **Only switches relay packets**: on the route and on the reverse route of each flow, each link
     after the first starts at a switch. -/

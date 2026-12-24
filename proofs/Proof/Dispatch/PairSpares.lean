@@ -20,12 +20,12 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 
 variable {sel : Option roce_selective.HostSelectiveRoceState} {g g0 g1 : image.FlowGeneratorState} {tick due : Option U64}
 
-/-- **`settle` keeps the counters.** It may start from `g0`, which has the flow and the bytes of `g`. -/
+/-- **`settle` keeps the counters.** It may start from `g0`, which has the flow of `g` and sent no more than the total. -/
 theorem Settles.counts {total una una' : Nat} {more : Prop} (S : Settles (total ≤ una') more g0 g1)
     (counts : Counts (Idle g) g.bytes_emitted.val una total) (grows : una ≤ una')
-    (bytes : g0.bytes_emitted = g.bytes_emitted) (idle : Idle g0 → Idle g) :
+    (bytes : g.bytes_emitted.val ≤ total → g0.bytes_emitted.val ≤ total) (idle : Idle g0 → Idle g) :
     Counts (Idle g1) g1.bytes_emitted.val una' total ∧ (Idle g → Idle g1) :=
-  ⟨⟨by rw [S.bytes, bytes]; exact counts.within, fun done => (S.just done).elim id fun old => (counts.all (idle old)).trans grows⟩,
+  ⟨⟨by rw [S.bytes]; exact bytes counts.within, fun done => (S.just done).elim id fun old => (counts.all (idle old)).trans grows⟩,
     fun old => S.done ((counts.all old).trans grows)⟩
 
 /-- **A Go-back-N pair that settled.** -/
@@ -33,8 +33,8 @@ theorem roce_kept {r r1 : image.RoceGenerator} {back} (counted : Counted sel g) 
     (absent : scalar.selective.find_sender_mut sel g.flow = ok (none, back)) (keeps : Edges.Keeps (Edges.roce r) (Edges.roce r1))
     (una : r1.snd_una = r.snd_una) (kind1 : g1.kind = .Roce r1) 
     (S : Settles (r1.pacer.total_bytes.val ≤ r1.snd_una.val) (r1.next_psn.val < r1.pacer.total_bytes.val) g0 g1)
-    (flow : g0.flow = g.flow) (bytes : g0.bytes_emitted = g.bytes_emitted) (idle : Idle g0 → Idle g) :
-    Spares sel g ⟨g1, sel, tick, due⟩ := by
+    (flow : g0.flow = g.flow) (bytes : g.bytes_emitted.val ≤ r.pacer.total_bytes.val → g0.bytes_emitted.val ≤ r.pacer.total_bytes.val)
+    (idle : Idle g0 → Idle g) : Spares sel g ⟨g1, sel, tick, due⟩ := by
   have tally := Edges.roce_tally counted kind absent
   have flow1 : g1.flow = g.flow := S.flow.trans flow
   have total : r1.pacer.total_bytes = r.pacer.total_bytes := keeps.total
@@ -50,8 +50,8 @@ theorem roce_kept {r r1 : image.RoceGenerator} {back} (counted : Counted sel g) 
 theorem hpcc_kept {q q1 : hpcc.HpccGenerator} (counted : Counted sel g) (kind : g.kind = .Hpcc q)
     (keeps : Edges.Keeps (Edges.hpcc q) (Edges.hpcc q1)) (una : q1.snd_una = q.snd_una) (kind1 : g1.kind = .Hpcc q1)
     (S : Settles (q1.pacer.total_bytes.val ≤ q1.snd_una.val) (q1.next_psn.val < q1.pacer.total_bytes.val) g0 g1)
-    (flow : g0.flow = g.flow) (bytes : g0.bytes_emitted = g.bytes_emitted) (idle : Idle g0 → Idle g) :
-    Spares sel g ⟨g1, sel, tick, due⟩ := by
+    (flow : g0.flow = g.flow) (bytes : g.bytes_emitted.val ≤ q.pacer.total_bytes.val → g0.bytes_emitted.val ≤ q.pacer.total_bytes.val)
+    (idle : Idle g0 → Idle g) : Spares sel g ⟨g1, sel, tick, due⟩ := by
   have tally := Edges.hpcc_tally counted kind
   have total : q1.pacer.total_bytes = q.pacer.total_bytes := keeps.total
   have ready := S.ready
@@ -66,8 +66,8 @@ theorem hpcc_kept {q q1 : hpcc.HpccGenerator} (counted : Counted sel g) (kind : 
 theorem swift_kept {q q1 : image.SwiftGenerator} (counted : Counted sel g) (kind : g.kind = .Swift q)
     (keeps : Edges.Keeps (Edges.swift q) (Edges.swift q1)) (una : q1.snd_una = q.snd_una) (kind1 : g1.kind = .Swift q1)
     (S : Settles (q1.total_bytes.val ≤ q1.snd_una.val) (q1.next_psn.val < q1.total_bytes.val) g0 g1)
-    (flow : g0.flow = g.flow) (bytes : g0.bytes_emitted = g.bytes_emitted) (idle : Idle g0 → Idle g) :
-    Spares sel g ⟨g1, sel, tick, due⟩ := by
+    (flow : g0.flow = g.flow) (bytes : g.bytes_emitted.val ≤ q.total_bytes.val → g0.bytes_emitted.val ≤ q.total_bytes.val)
+    (idle : Idle g0 → Idle g) : Spares sel g ⟨g1, sel, tick, due⟩ := by
   obtain ⟨old, _⟩ := Edges.swift_whole counted kind
   have total : q1.total_bytes = q.total_bytes := keeps.total
   have ready := S.ready
@@ -117,7 +117,7 @@ theorem roce_spares (alone : plain sel flow) (step : roceQp net flow sel positio
   simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at e
   obtain ⟨_, rfl, rfl⟩ := e
   obtain ⟨armed, rfl, kind1, S⟩ := roce_settles settle
-  exact roce_kept counted kind absent keeps rfl kind1 S rfl rfl id
+  exact roce_kept counted kind absent keeps rfl kind1 S rfl id id
 
 /-- **What a live HPCC timeout keeps.** -/
 theorem hpcc_spares (step : hpccQp net flow sel position g a (some new)) (counted : Counted sel g) : Spares sel g new := by
@@ -142,7 +142,7 @@ theorem hpcc_spares (step : hpccQp net flow sel position g a (some new)) (counte
   simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at e
   obtain ⟨_, rfl, rfl⟩ := e
   obtain ⟨armed, rfl, kind1, S⟩ := hpcc_settles settle
-  exact hpcc_kept counted kind keeps rfl kind1 S rfl rfl id
+  exact hpcc_kept counted kind keeps rfl kind1 S rfl id id
 
 private theorem swift_una {q : image.SwiftGenerator} {now : U64} :
     Holds (swift.on_timeout q now) fun res => res.2.snd_una = q.snd_una := by
@@ -165,7 +165,7 @@ theorem swift_spares (step : swiftQp net flow sel position g a (some new)) (coun
   dsimp only at una records late
   subst records
   obtain ⟨armed, rfl, kind1, S⟩ := swift_settles late
-  exact swift_kept counted kind keeps una kind1 S rfl rfl id
+  exact swift_kept counted kind keeps una kind1 S rfl id id
 
 /-- **What a live timeout keeps, for each of the four transports.** -/
 theorem any_spares (step : anyQp net flow sel position g a (some new)) (own : g.flow = flow)
@@ -179,7 +179,7 @@ theorem any_spares (step : anyQp net flow sel position g a (some new)) (own : g.
 /-! ## The tick -/
 
 /-- A search that finds no record changes none. -/
-private theorem unchanged {back} (absent : scalar.selective.find_sender_mut sel flow = ok (none, back)) : back none = sel := by
+theorem unchanged {back} (absent : scalar.selective.find_sender_mut sel flow = ok (none, back)) : back none = sel := by
   unfold scalar.selective.find_sender_mut at absent
   cases sel with
   | none => cases same absent; rfl
@@ -232,7 +232,7 @@ theorem tick_spares (step : tickQp net flow sel position g a (some new)) (own : 
       obtain ⟨armed, rfl, kind1, S⟩ := roce_settles settle
       rw [unchanged found]
       exact roce_kept (r1 := { r with controller := ctrl, pacer_armed := armed }) counted kind found
-        ⟨rfl, id, rfl, rfl, (Edges.roce_tally counted kind found).whole⟩ rfl kind1 S rfl rfl nofun
+        ⟨rfl, id, rfl, rfl, (Edges.roce_tally counted kind found).whole⟩ rfl kind1 S rfl id nofun
     | some s =>
       obtain ⟨⟨res, g2, r2, rows2⟩, ran, run⟩ := bound run
       dsimp only [uncurry] at run
@@ -265,7 +265,7 @@ theorem tick_spares (step : tickQp net flow sel position g a (some new)) (own : 
       cases same freed
       obtain ⟨armed, rfl, kind1, S⟩ := selective_settles settle
       exact selective_kept (r1 := { r with controller := ctrl, pacer_armed := armed }) counted kind found
-        ⟨rfl, rfl, rfl, rfl, rfl, le_refl _, id, id⟩ kind1 S rfl nofun
+        ⟨rfl, rfl, rfl, rfl, le_refl _, id, id⟩ rfl kind1 S rfl nofun
   case Swift q =>
     obtain ⟨o, _, run⟩ := bound run
     cases o with
@@ -285,7 +285,7 @@ theorem tick_spares (step : tickQp net flow sel position g a (some new)) (own : 
     cases same freed
     obtain ⟨armed, rfl, kind1, S⟩ := swift_settles settle
     exact swift_kept (q1 := { q with pacer_armed := armed }) counted kind ⟨rfl, id, rfl, rfl, (Edges.swift_whole counted kind).2⟩ rfl
-      kind1 S rfl rfl nofun
+      kind1 S rfl id nofun
   case Hpcc q =>
     obtain ⟨o, _, run⟩ := bound run
     cases o with
@@ -302,7 +302,7 @@ theorem tick_spares (step : tickQp net flow sel position g a (some new)) (own : 
     cases same freed
     obtain ⟨armed, rfl, kind1, S⟩ := hpcc_settles settle
     exact hpcc_kept (q1 := { q with pacer_armed := armed }) counted kind
-      ⟨rfl, id, rfl, rfl, (Edges.hpcc_tally counted kind).whole⟩ rfl kind1 S rfl rfl nofun
+      ⟨rfl, id, rfl, rfl, (Edges.hpcc_tally counted kind).whole⟩ rfl kind1 S rfl id nofun
   all_goals
     obtain ⟨_, _, run⟩ := bound run
     cases same run

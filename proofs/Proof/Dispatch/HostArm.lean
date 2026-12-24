@@ -203,8 +203,15 @@ structure HeaderWrites (write : U64 → RustTime.image.PacketDescriptor → Rust
   bit : ∀ t d, (write t d).ecn_marked = d.ecn_marked
   plain : ∀ t d b, write t { d with ecn_marked := b } = { write t d with ecn_marked := b }
 
-/-- The packet that leaves is the one of the first child. -/
-def leaver (out : Children) : Option Nat := out.val.head?.map (·.payload.val)
+/-- The packet in service at the host. -/
+def serviced (x : Rust) (n : RustTime.image.NodeDescriptor) : Option Nat :=
+  (states x.hosts)[n.state_slot.val]?.bind fun s => s.in_service.map (·.val)
+
+theorem serviced_row {x : Rust} {n : RustTime.image.NodeDescriptor} {R : Row Kept}
+    (at' : (hosts sentBits x)[n.state_slot.val]? = some R) : serviced x n = R.busy := by
+  rw [hosts, List.getElem?_mapIdx] at at'
+  obtain ⟨s, here, rfl⟩ := Option.map_eq_some_iff.mp at'
+  simp only [serviced, here, Option.bind_some, row]
 
 /-- The run `y` is `x` after the write to the packet `p`, if there is one. -/
 structure Written (write : U64 → RustTime.image.PacketDescriptor → RustTime.image.PacketDescriptor) (x y : Rust)
@@ -224,7 +231,7 @@ def ReadyRoutes {A Y : Type} (d : Driver A Rust Y)
     (write : U64 → RustTime.image.PacketDescriptor → RustTime.image.PacketDescriptor) : Prop :=
   ∀ {x n a old y out}, n.kind = .Host → a.kind = .TxReady → d.ops.dispatch_into x n .HostTxReady a old = ok (.Ok (), y, out) →
     ∃ blank x1, blank.val = [] ∧ step x n a blank = ok (.Ok (), x1, out) ∧
-      (StoreProof.StoreInv StoreProof.payloadOf x1.packets → Written write x1 y (leaver out) a.key.time_ns)
+      (x1.local_node = none → StoreProof.StoreInv StoreProof.payloadOf x1.packets → Written write x1 y (serviced x1 n) a.key.time_ns)
 
 section Written
 
@@ -616,25 +623,28 @@ theorem ready_writes {HPCC SPRAY : Bool}
     rw [List.getElem?_eq_getElem (range _ mem)] at at3
     rw [Option.some.inj at3]; exact first
   have real1 := T.real F1 oldRow real
-  have W := wrote real1.store
+  have W := wrote real1.whole real1.store
   have F := W.shifted F1
   -- The packet that leaves waited here, and this LP is not the end of its course.
-  have went : ∀ {q : Nat}, leaver children = some q →
-      q ∈ (before.localState mid).serviceQueue ∧ ∃ t, Next course q id t := by
+  have left : serviced x1 n = N.busy := serviced_row (by
+    rw [F1.own, List.getElem?_set_self (List.getElem?_eq_some_iff.mp oldRow).1])
+  have went : ∀ {q : Nat}, serviced x1 n = some q →
+      q ∈ (before.localState mid).serviceQueue ∧ (∃ t, Next course q id t) ∧ ∃ e ∈ children.val, e.payload.val = q := by
     intro q is
     cases T with
-    | idle _ _ _ _ none' => rw [none', leaver, empty] at is; cases is
+    | idle _ _ after => rw [left, after] at is; exact absurd (is.symm.trans busyR) nofun
     | @serve i payload e link target arrival departure last via' pick sent' =>
       obtain ⟨_, at'', after, stored, named, store, table, source, choice, path, arrives, departs, send, handed, records, _⟩ := sent'
       let v : Service := ⟨a, link, payload, target, e.descriptor.size_bytes, seq0, 0, false⟩
       obtain ⟨nxt, sent⟩ := service_sent (v := v) arrives departs send
       obtain ⟨_, _, _, _, grown⟩ := sent_result sent
       have grown : children.val = _ := grown
-      rw [leaver, grown, empty] at is
+      rw [left, after] at is
       obtain rfl : payload.val = q := Option.some.inj is
       rw [input]
-      exact ⟨List.mem_of_getElem? (show R.queue[i]? = _ from at''), _, (ahead oldRow at'' stored named choice path source).2⟩
-  have elsewhere : ∀ {q : Nat}, leaver children ≠ some q →
+      exact ⟨List.mem_of_getElem? (show R.queue[i]? = _ from at''), ⟨_, (ahead oldRow at'' stored named choice path source).2⟩,
+        _, grown ▸ List.mem_append_right _ List.mem_cons_self, rfl⟩
+  have elsewhere : ∀ {q : Nat}, serviced x1 n ≠ some q →
       (hostStorage fix.sent).table shown q = (hostStorage fix.sent).table x q := by
     intro q other
     refine Eq.trans ?_ (T.table q)
@@ -644,10 +654,10 @@ theorem ready_writes {HPCC SPRAY : Bool}
       ¬(k = mid.kind ∧ i = mid.stateSlot) → ∀ q ∈ r.wire,
       (hostStorage fix.sent).table shown q = (hostStorage fix.sent).table x q := by
     intro k i r at3 other q inside
-    by_cases here : leaver children = some q
+    by_cases here : serviced x1 n = some q
     swap; · exact elsewhere here
     by_cases changes : ∃ t d, write t d ≠ d
-    · obtain ⟨waits, t, next'⟩ := went here
+    · obtain ⟨waits, ⟨t, next'⟩, _⟩ := went here
       obtain ⟨fits', _⟩ := List.getElem?_eq_some_iff.mp at3
       rw [(lone changes).filled trace k] at fits'
       obtain ⟨m, declared', rfl, rfl, _⟩ := (owned.2 _ _).mp fits'
@@ -740,7 +750,7 @@ theorem ready_writes {HPCC SPRAY : Bool}
                 one.kind.trans two.kind, one.edge.trans two.edge, one.dated.trans two.dated⟩) grows
             (fun p waits => body.old p (.inl (List.mem_append_left _ waits))) records
             (fun p => by
-              by_cases here : leaver children = some p
+              by_cases here : serviced x1 n = some p
               · exact .inr (.inl (went here).1)
               · refine .inl (Eq.trans ?_ (congrFun T.content p))
                 unfold SwitchArm.content
@@ -751,8 +761,7 @@ theorem ready_writes {HPCC SPRAY : Bool}
                change SwitchArm.content shown p = _
                unfold SwitchArm.content
                rw [W.elsewhere fun is => ?_]
-               obtain ⟨c, there, eq⟩ := Option.map_eq_some_iff.mp is
-               have inside := List.mem_of_mem_head? there
+               obtain ⟨c, inside, eq⟩ := (went is).2.2
                rw [batch] at inside
                obtain ⟨row, here, rfl⟩ := List.mem_map.mp inside
                exact other row.wire (by rw [body.wires]; exact List.mem_map_of_mem here) eq) alive)) moves⟩
@@ -795,7 +804,7 @@ theorem ready_writes {HPCC SPRAY : Bool}
       exact ⟨rfl, rfl⟩
     · rw [none', empty]; rfl
     · have tables : (hostStorage fix.sent).table shown = (hostStorage fix.sent).table x :=
-        funext fun q => elsewhere (by rw [none', leaver, empty]; simp)
+        funext fun q => elsewhere (by rw [left, after]; exact fun is => absurd (is.symm.trans busyR) nofun)
       rw [tables, after]
       simp only [decode, idleFrame, spent, p, bits, busyR, Option.toList_none]
     · rw [after, first]; rfl
@@ -843,9 +852,7 @@ theorem ready_writes {HPCC SPRAY : Bool}
       change fix.carried payload.val target.val = R.rest.records payload.val
       rw [mine, ← aimed]
       exact arrival'.trans ((congrFun (congrFun W.held _) _).trans theirs)
-    have leaves' : leaver children = some payload.val := by
-      have grown : children.val = _ := grown
-      rw [leaver, grown, empty]; rfl
+    have leaves' : serviced x1 n = some payload.val := by rw [left, after]
     -- The packet in service has the write, and it keeps its bit.
     have stored1 : packets shown payload.val = some { e with
         resident := { e.resident with transmitters := e.resident.transmitters + 1 }
@@ -1009,7 +1016,7 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
   have clears : ReadyRoutes d (step HPCC SPRAY) fun _ d => d := by
     intro x n a old y out _ _ ran
     obtain ⟨blank, empty, ran⟩ := routes ran
-    exact ⟨blank, _, empty, ran, fun store => ⟨⟨_, _, rfl⟩, store, by funext q; simp, .inl rfl⟩⟩
+    exact ⟨blank, _, empty, ran, fun _ store => ⟨⟨_, _, rfl⟩, store, by funext q; simp, .inl rfl⟩⟩
   intro x shown before n h a old children slot
   exact ready_writes owned ids distinct ⟨fun _ _ => .refl _, fun _ _ => rfl, fun _ _ _ => rfl⟩
     (fun ⟨_, _, ne⟩ => absurd rfl ne) clears queue wired listed run buf held rest'
