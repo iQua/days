@@ -487,7 +487,7 @@ fn assert_high_water(arena: &str, occupancy: &ArenaOccupancyHighWater, authored_
 
 #[test]
 #[cfg(all(feature = "metal-test-hooks", target_vendor = "apple"))]
-#[ignore = "8,192 one-MiB flows, Reno and CUBIC, on Metal with the capped device plan: COST"]
+#[ignore = "8,192 one-MiB flows, Reno and CUBIC, on Metal with the capped device plan: less than 6 minutes"]
 fn tcp_wide_results_are_identical_on_scalar_and_metal() {
     use days_executor::{MetalConfig, MetalExecutor, take_dominant_arena_high_water_for_testing};
 
