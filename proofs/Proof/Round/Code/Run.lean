@@ -9,7 +9,7 @@ namespace RoundCode
 open Aeneas Aeneas.Std Result RustTime DaysExecutor EventProof FelProof FelProof.Live DispatchProof LocalProof RoundProof
 open DispatchProof.Completion (bound same)
 
-variable {H M A T : Type} {c : Containers H M A} {p : cpu.StaticPlacement} {S : Bool} {w w' : cpu.rounds.Worker H M} {x : Node → Seat} {pin : Node → Nat → Prop}
+variable {H M A T : Type} {c : Containers H M A} {p : cpu.StaticPlacement} {HPCC S : Bool} {w w' : cpu.rounds.Worker H M} {x : Node → Seat} {pin : Node → Nat → Prop}
 
 theorem to_iff {i : Usize} {f : Mail} : To p i.val f ↔ Belongs p f.event.target i := by
   constructor
@@ -22,11 +22,11 @@ theorem carries_nil {b : cpu.rounds.Batch} {fs : List Mail} (h : Carries b fs) (
   obtain ⟨one, two, three⟩ := h
   rw [nil] at one
   cases List.map_eq_nil_iff.mp one.symm
-  exact ⟨rfl, three.eq_nil, two⟩
+  exact ⟨rfl, three.eq_nil, two.1.eq_nil⟩
 
 /-- Empty batches hold no message. -/
 theorem Filled.nil {o : cpu.rounds.Outgoing} (clear : Clear o) (least : o.least_ns = none) : Filled p o [] where
-  carries i b at' := have ⟨one, two, three⟩ := clear b (List.mem_append_left _ (List.mem_of_getElem? at')); ⟨one, three, by rw [two]; exact .nil⟩
+  carries i b at' := have ⟨one, two, three⟩ := clear b (List.mem_append_left _ (List.mem_of_getElem? at')); ⟨one, ⟨by rw [three]; exact .nil, by simp⟩, by rw [two]; exact .nil⟩
   inside f mem := by cases mem
   least := by rw [least]; rintro t ⟨f, mem, _⟩; cases mem
   spare b mem := clear b (List.mem_append_right _ mem)
@@ -43,8 +43,8 @@ theorem pending_is {o : Option U64} (run : cpu.rounds.least_pending c.store.heap
   | some f => rw [head] at run; cases same run; exact ⟨rfl, rfl⟩
 
 /-- **`run_round` is a round.** -/
-theorem run_round : RunRound (T := T) c p S := by
-  intro L out said w w' x pin horizon t t' push links holds run
+theorem run_round : RunRound (T := T) c p HPCC S := by
+  intro L out said w w' x pin horizon t t' push links holds suited run
   obtain ⟨X, buffers, clear⟩ := holds_iff.mp holds
   obtain ⟨first, _, run⟩ := bound run
   obtain ⟨t₁, start, run⟩ := bound run
@@ -61,7 +61,7 @@ theorem run_round : RunRound (T := T) c p S := by
   | Ok u =>
   cases same branch
   obtain ⟨z, fs, hs, turns, Z, empty, F, perm, ran, out₃, said₃⟩ :=
-    ran_processes push links { w with outgoing := o₁ } t₂ _ all x [] rfl ⟨X.lps, X.index⟩ buffers (Filled.nil (clear₁ clear) zero)
+    ran_processes push links { w with outgoing := o₁ } t₂ _ all x [] rfl ⟨X.lps, X.index⟩ buffers (Filled.nil (clear₁ clear) zero) suited
   rw [List.nil_append] at F
   obtain ⟨⟨o₂, w₂⟩, peek, run⟩ := bound run
   obtain ⟨is₂, w₂is⟩ := pending_is peek

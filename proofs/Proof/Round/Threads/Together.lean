@@ -9,7 +9,7 @@ namespace ThreadCode
 open Aeneas Aeneas.Std Result RustTime DaysExecutor EventProof FelProof FelProof.Live DispatchProof LocalProof RoundProof RoundCode
 open DispatchProof.Completion (bound same)
 
-variable {H M A T : Type} {c : Containers H M A} {p : cpu.StaticPlacement} {S : Bool} {x y z : Node → Seat} {pin : Node → Nat → Prop}
+variable {H M A T : Type} {c : Containers H M A} {p : cpu.StaticPlacement} {HPCC S : Bool} {x y z : Node → Seat} {pin : Node → Nat → Prop}
   {L : cpu.rounds.WorkerLinks T} {out : T → List (Usize × cpu.rounds.Batch)} {said : T → List cpu.rounds.RoundReply} {all : List Node} {m : Mark}
   {n : Usize} {W W' : Fin n.val → cpu.rounds.Worker H M}
 
@@ -54,15 +54,15 @@ theorem flat_count {B C : Type} {f : B → List C} {P : B → Prop} (h : ∀ b, 
 /-! ## The messages of a worker -/
 
 /-- Without spraying no message has a path choice. -/
-theorem Turns.plain {F : Bool} {h : Nat} {q : Nat → Prop} {k : Node} {a b : Seat} {fs : List Mail} (turns : Turns m false F h q k a fs b) : ∀ f ∈ fs, f.choice = none := by
+theorem Turns.plain {F : Bool} {h : Nat} {q : Nat → Prop} {k : Node} {a b : Seat} {fs : List Mail} (turns : Turns m HPCC false F h q k a fs b) : ∀ f ∈ fs, f.choice = none := by
   induction turns with
   | over => simp
   | @turn x a y fs hs z _ turn _ ih =>
     intro f both
     rcases List.mem_append.mp both with mem | mem
     · clear both
-      obtain ⟨l₁, l₂, kept, k', cs, _, _, _, hands, _⟩ := turn
-      clear ih
+      obtain ⟨l₁, l₂, kept, k', cs, _, works, _, hands, _⟩ := turn
+      clear ih works
       generalize List.filter _ cs = bs at hands
       generalize untimed l₂ = l at hands
       generalize y.state = l' at hands
@@ -92,7 +92,8 @@ theorem Told.congr {w : cpu.rounds.Worker H M} {h : U64} {fs gs : Node → List 
 
 /-- A worker sends to worker `v` one batch with all messages for it, or none. -/
 theorem sent_one {w : cpu.rounds.Worker H M} {h : U64} {fs : Node → List Mail} {bs r} (told : Told p w h fs z bs r) (plain : S = false → ∀ k ∈ nodes w, ∀ f ∈ fs k, f.choice = none)
-    (v : Fin n.val) : ∃ gss, List.Forall₂ (Good S) (sentFor v.val bs) gss ∧ gss.flatten.Perm (sentTo p w fs (number v)) ∧
+    (bare : HPCC = false → ∀ k ∈ nodes w, ∀ f ∈ fs k, f.record = none)
+    (v : Fin n.val) : ∃ gss, List.Forall₂ (Good HPCC S) (sentFor v.val bs) gss ∧ gss.flatten.Perm (sentTo p w fs (number v)) ∧
       ((∃ b ∈ bs, b.1.val = v.val) → (sentFor v.val bs).length = 1) ∧ ((¬∃ b ∈ bs, b.1.val = v.val) → (sentFor v.val bs).length = 0) := by
   classical
   by_cases some' : ∃ b ∈ bs, b.1.val = v.val
@@ -112,14 +113,20 @@ theorem sent_one {w : cpu.rounds.Worker H M} {h : U64} {fs : Node → List Mail}
     refine ⟨[gs], ?_, by simpa using perm, fun _ => by unfold sentFor; rw [one]; rfl, fun no => absurd ⟨b, mem, is⟩ no⟩
     unfold sentFor
     rw [one]
-    refine .cons ⟨carries, fun off => ?_⟩ .nil
-    have none' : gs.filterMap (fun f => f.choice.map fun e => (f.event.target, (⟨e.payload, e.value⟩ : spray.SprayPacketChoice))) = [] :=
+    have among {f} (mem : f ∈ gs) : ∃ k ∈ nodes w, f ∈ fs k := by
+      have := perm.mem_iff.mp mem
+      unfold sentTo at this
+      obtain ⟨lp, mem', inside⟩ := List.mem_flatMap.mp (List.mem_filter.mp this).1
+      exact ⟨_, List.mem_map_of_mem mem', inside⟩
+    refine .cons ⟨carries, fun off => ?_, fun off => ?_⟩ .nil
+    · have none' : gs.filterMap (fun f => f.choice.map fun e => (f.event.target, (⟨e.payload, e.value⟩ : spray.SprayPacketChoice))) = [] :=
       List.filterMap_eq_nil_iff.mpr fun f mem => by
-        have := perm.mem_iff.mp mem
-        unfold sentTo at this
-        obtain ⟨lp, mem', inside⟩ := List.mem_flatMap.mp (List.mem_filter.mp this).1
-        rw [plain off lp.node (List.mem_map_of_mem mem') f inside]; rfl
-    exact (none' ▸ carries.2.2).eq_nil
+        obtain ⟨k, at', inside⟩ := among mem
+        rw [plain off k at' f inside]; rfl
+      exact (none' ▸ carries.2.2).eq_nil
+    · have := carries.2.1.1
+      rw [no_records fun f mem => by obtain ⟨k, at', inside⟩ := among mem; exact bare off k at' f inside] at this
+      exact this.eq_nil
   · have none' : bs.filter (fun a => a.1.val = v.val) = [] := List.filter_eq_nil_iff.mpr fun b mem is => some' ⟨b, mem, of_decide_eq_true is⟩
     refine ⟨[], by unfold sentFor; rw [none']; exact .nil, ?_, fun h => absurd h some', fun _ => by unfold sentFor; rw [none']; rfl⟩
     have : sentTo p w fs (number v) = [] := by
@@ -135,10 +142,11 @@ theorem sent_one {w : cpu.rounds.Worker H M} {h : U64} {fs : Node → List Mail}
 open Classical in
 /-- **A worker that merges as many batches as were sent to it merges all of them**, and so all messages for it. -/
 theorem gathered {h : U64} {fs : Node → List Mail} {os : Fin n.val → List (Usize × cpu.rounds.Batch)} {r : Fin n.val → cpu.rounds.RoundReply}
-    (told : ∀ v, Told p (W v) h fs y (os v) (r v)) (plain : S = false → ∀ v, ∀ k ∈ nodes (W v), ∀ f ∈ fs k, f.choice = none) (v : Fin n.val) {bs : List cpu.rounds.Batch}
+    (told : ∀ v, Told p (W v) h fs y (os v) (r v)) (plain : S = false → ∀ v, ∀ k ∈ nodes (W v), ∀ f ∈ fs k, f.choice = none)
+    (bare : HPCC = false → ∀ v, ∀ k ∈ nodes (W v), ∀ f ∈ fs k, f.record = none) (v : Fin n.val) {bs : List cpu.rounds.Batch}
     (part : bs.Subperm ((List.finRange n.val).flatMap fun u => sentFor v.val (os u))) (count : bs.length = (List.finRange n.val).countP fun u => Has (r u).owners v.val) :
-    ∃ gss, List.Forall₂ (Good S) bs gss ∧ gss.flatten.Perm ((List.finRange n.val).flatMap fun u => sentTo p (W u) fs (number v)) := by
-  have each (u : Fin n.val) := sent_one (S := S) (told u) (fun off => plain off u) v
+    ∃ gss, List.Forall₂ (Good HPCC S) bs gss ∧ gss.flatten.Perm ((List.finRange n.val).flatMap fun u => sentTo p (W u) fs (number v)) := by
+  have each (u : Fin n.val) := sent_one (HPCC := HPCC) (S := S) (told u) (fun off => plain off u) (fun off => bare off u) v
   choose gss good perm one none' using each
   have len : ((List.finRange n.val).flatMap fun u => sentFor v.val (os u)).length = (List.finRange n.val).countP fun u => Has (r u).owners v.val := by
     refine flat_count (fun u => ?_) _

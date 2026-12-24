@@ -43,7 +43,7 @@ theorem accepted_multicore (a : Accepted false SPRAY SWIFT im last') (packets : 
     -- the rounds
     (full : ∀ t ∈ d.cut, im.stop_time_ns.val < t) {delay : Option U64} {stop : U128} {w : Node → Seat}
     (least : delay.map (·.val) = (im.channels.val.map (·.min_delay_ns.val)).min?) (ends : stop.val = im.stop_time_ns.val + 1)
-    (rounds : Rounds c.marks SPRAY im.nodes.val pin delay stop (seated c.marks (canonicalizeEvents (im.initial_events.val.map (project c.marks))) y) w) :
+    (rounds : Rounds c.marks false SPRAY im.nodes.val pin delay stop (seated c.marks (canonicalizeEvents (im.initial_events.val.map (project c.marks))) y) w) :
     let r := (Start.first false SPRAY c d sides im x log).setting
     ∃ after, Point r last final final after [] ∧ Whole c.marks (Left r) pin (x, y) final after.pending [] w := by
   intro r

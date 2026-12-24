@@ -2,7 +2,7 @@ import Proof.Round.Code.Seats
 
 /-! # A worker merges a batch
 
-`merge_batch` puts the path choices of the batch into the tables, from the last to the first, and then each envelope: its packet into the table of
+`merge_batch` puts the telemetry records of the batch into the tables, then its path choices, both from the last to the first, and then each envelope: its packet into the table of
 the LP, its event into the list, and its time into the index. -/
 
 namespace RoundCode
@@ -11,7 +11,7 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor EventProof FelProof FelProof
 open DispatchProof.Completion (bound same)
 open HorizonProof (Valid slots entries)
 
-variable {H M A T : Type} {c : Containers H M A} {p : cpu.StaticPlacement} {S : Bool} {w w' : cpu.rounds.Worker H M} {x : Node → Seat} {pin : Node → Nat → Prop}
+variable {H M A T : Type} {c : Containers H M A} {p : cpu.StaticPlacement} {HPCC S : Bool} {w w' : cpu.rounds.Worker H M} {x : Node → Seat} {pin : Node → Nat → Prop}
 
 /-- The LPs of the worker. -/
 def nodes (w : cpu.rounds.Worker H M) : List Node := w.lps.val.map (·.node)
@@ -134,6 +134,87 @@ theorem merged_choices : ∀ {v v' : alloc.vec.Vec (event.NodeId × spray.SprayP
       refine ⟨events, ?_⟩
       rw [split, List.filter_append, List.map_append, List.filter_cons_of_neg (fun eq => is (alone m mem' (of_decide_eq_true eq).symm))]
       simpa using chosen
+
+/-! ## Records -/
+
+/-- `merge_record` gives one record to the LP that it names. -/
+theorem merged_record (X : Seats c p w x pin) {m : scalar.hpcc.OutboundHpccInt} (run : cpu.rounds.merge_record c.store.heap c.store.map c.search.ops w m p = ok (.Ok (), w')) :
+    ∃ n ∈ nodes w, n.id = m.target ∧ (∀ k ∈ nodes w, k.id = m.target → k = n) ∧ ∃ l, scalar.TransitionState.install_hpcc_int (x n).state m.packet m.record = ok (.Ok (), l) ∧
+      Seats c p w' (put x n ⟨l, (x n).events⟩) pin ∧ Kin w w' := by
+  obtain ⟨⟨r, back⟩, own, run⟩ := bound run
+  dsimp only at run
+  cases r with
+  | Err => cases same run
+  | Ok lp =>
+  obtain ⟨⟨r, ts⟩, install, run⟩ := bound run
+  cases same run
+  obtain ⟨s, here, id, back⟩ := owned_is own
+  obtain ⟨v, is, set⟩ := back { lp with transitions := ts }
+  rw [is]
+  obtain ⟨_, state, lists, _, least'⟩ := X.lps s lp here
+  refine ⟨lp.node, List.mem_map_of_mem (List.mem_of_getElem? here), id, fun k mem is => ?_, ts, ?_, ?_, rfl, ?_⟩
+  · obtain ⟨lq, mem₁, rfl⟩ := List.mem_map.mp mem
+    obtain ⟨s', there⟩ := slot_of mem₁
+    cases X.once there here (is.trans id.symm)
+    rw [here] at there; cases there; rfl
+  · rw [state]; exact install
+  · refine X.set here (lp' := { lp with transitions := ts }) ⟨rfl, rfl⟩ rfl lists rfl set X.index.1 rfl fun q => ?_
+    split
+    · next eq => rw [eq]; exact least'
+    · rfl
+  · change v.val.map _ = _
+    rw [set]; exact nodes_set here ⟨rfl, rfl⟩
+
+/-- `merge_telemetry` gives all records, from the last to the first. -/
+theorem merged_telemetry : ∀ {v v' : alloc.vec.Vec scalar.hpcc.OutboundHpccInt} {w : cpu.rounds.Worker H M} {x : Node → Seat}, Seats c p w x pin →
+    cpu.rounds.merge_telemetry_loop c.store.heap c.store.map c.search.ops v w p = ok (.Ok (), w', v') →
+    ∃ z, Seats c p w' z pin ∧ Kin w w' ∧ v'.val = [] ∧ (∀ n ∈ nodes w, (z n).events = (x n).events ∧ Noted ((v.val.filter (·.target = n.id)).reverse) (x n).state (z n).state) ∧
+      ∀ m ∈ v.val, ∃ n ∈ nodes w, n.id = m.target := by
+  intro v
+  generalize size : v.val.length = k
+  induction k generalizing v with
+  | zero =>
+    intro v' w x X run
+    rw [cpu.rounds.merge_telemetry_loop.eq_def] at run
+    obtain ⟨⟨o, u⟩, pop, run⟩ := bound run
+    cases o with
+    | some t => rw [popped pop] at size; simp at size
+    | none =>
+      cases same run
+      obtain ⟨a, b⟩ := popped_none pop
+      exact ⟨x, X, ⟨rfl, rfl⟩, b, fun n _ => ⟨rfl, by rw [a]; exact .nil _⟩, by simp [a]⟩
+  | succ k ih =>
+    intro v' w x X run
+    rw [cpu.rounds.merge_telemetry_loop.eq_def] at run
+    obtain ⟨⟨o, u⟩, pop, run⟩ := bound run
+    cases o with
+    | none => rw [(popped_none pop).1] at size; simp at size
+    | some m =>
+    have split := popped pop
+    obtain ⟨⟨r, w₁⟩, one, run⟩ := bound run
+    obtain ⟨cf, branch, run⟩ := bound run
+    cases r with
+    | Err => cases same branch; obtain ⟨_, back, run⟩ := bound run; obtain ⟨_, rfl⟩ := broke back; cases same run
+    | Ok u' =>
+    cases same branch
+    obtain ⟨n, mem, id, alone, l, note, X₁, kin⟩ := merged_record X one
+    obtain ⟨z, Z, kin', nil, all, every⟩ := ih (by rw [split] at size; simpa using size) X₁ run
+    refine ⟨z, Z, kin.trans kin', nil, fun q mem' => ?_, fun q mem' => ?_⟩
+    · obtain ⟨events, noted⟩ := all q (by rw [kin.2]; exact mem')
+      by_cases is : q = n
+      · subst is
+        rw [put_self] at events noted
+        refine ⟨events, ?_⟩
+        rw [split, List.filter_append, List.reverse_append, List.filter_cons_of_pos (by simpa using id.symm)]
+        exact .cons note noted
+      · rw [put_other is] at events noted
+        refine ⟨events, ?_⟩
+        rw [split, List.filter_append, List.filter_cons_of_neg (fun eq => is (alone q mem' (of_decide_eq_true eq).symm))]
+        simpa using noted
+    · rw [split] at mem'
+      rcases List.mem_append.mp mem' with mem' | mem'
+      · rw [← kin.2]; exact every q mem'
+      · cases List.mem_singleton.mp mem'; exact ⟨n, mem, id⟩
 
 /-! ## Envelopes -/
 
@@ -339,17 +420,37 @@ theorem picked_for (n : event.NodeId) (fs : List Mail) :
       | none => simpa using ih
       | some e => simp only [Option.map_some]; rw [List.filter_cons_of_neg (by simpa using is), ih]
 
+/-- The records of the messages for one LP. -/
+theorem noted_for (n : event.NodeId) : ∀ {fs : List Mail}, (∀ f ∈ fs, f.Addressed) →
+    (fs.filterMap Mail.record).filter (·.target = n) = (fs.filter fun f => f.event.target = n).filterMap Mail.record
+  | [], _ => rfl
+  | f :: fs, fit => by
+    have ⟨own, others⟩ := List.forall_mem_cons.mp fit
+    have rest := noted_for n others
+    cases is : f.record with
+    | none =>
+      rw [List.filterMap_cons_none is, rest]
+      by_cases mine : f.event.target = n
+      · rw [List.filter_cons_of_pos (by simpa using mine), List.filterMap_cons_none is]
+      · rw [List.filter_cons_of_neg (by simpa using mine)]
+    | some r =>
+      rw [List.filterMap_cons_some is]
+      by_cases mine : f.event.target = n
+      · rw [List.filter_cons_of_pos (by simpa [own r is] using mine), List.filter_cons_of_pos (by simpa using mine), List.filterMap_cons_some is, rest]
+      · rw [List.filter_cons_of_neg (by simpa [own r is] using mine), List.filter_cons_of_neg (by simpa using mine), rest]
+
 /-- **`merge_batch` merges the messages of a batch.** -/
-theorem merge_batch : MergeBatch (T := T) c p S := by
-  intro L out said w w' x pin b fs past t t' push links holds carries plain run
+theorem merge_batch : MergeBatch (T := T) c p HPCC S := by
+  intro L out said w w' x pin b fs past t t' push links holds carries plain still run
   obtain ⟨X, buffers, clear⟩ := holds_iff.mp holds
-  obtain ⟨envelopes, telemetry', choices⟩ := carries
+  obtain ⟨envelopes, ⟨telemetry', fit⟩, choices⟩ := carries
   obtain ⟨⟨n, t₁⟩, now, run⟩ := bound run
   obtain ⟨out₁, said₁⟩ := links.now now
   dsimp only at run
-  -- the choices, the envelopes and the end
+  -- the records, the choices, the envelopes and the end
   have all {w₁ w₂ : cpu.rounds.Worker H M} {y : Node → Seat} {b' : cpu.rounds.Batch} (Y : Seats c p w₁ y pin) (kin : Kin w w₁)
-      (chosen : ∀ n ∈ nodes w, (y n).events = (x n).events ∧ Chosen (((sprayed b).filter (·.1 = n.id)).map entry).reverse (x n).state (y n).state)
+      (chosen : ∀ n ∈ nodes w, (y n).events = (x n).events ∧ ∃ l, Noted ((telemetry b).filter (·.target = n.id)).reverse (x n).state l ∧
+        Chosen (((sprayed b).filter (·.1 = n.id)).map entry).reverse l (y n).state)
       (envs : cpu.rounds.merge_envelopes_loop c.store.heap c.store.map c.search.ops w₁ b.envelopes.deref past p 0#usize = ok (.Ok (), w₂))
       (empty : sprayed b' = [] ∧ telemetry b' = []) (fin : finish L w₂ t₁ b' n = ok (.Ok (), w', t')) :
       ∃ z : Node → Seat, (∀ lp ∈ w.lps.val, Merge c.marks (fs.filter fun f => f.event.target = lp.node.id) (x lp.node) (z lp.node)) ∧
@@ -361,8 +462,8 @@ theorem merge_batch : MergeBatch (T := T) c p S := by
     obtain ⟨clear', out₂, said₂, more, batches, is⟩ := finished links fin
     refine ⟨z, fun lp mem => ?_, holds_iff.mpr ⟨?_, ?_, clear' (by rw [eq]; exact clear) empty⟩, out₂.trans out₁, said₂.trans said₁, fun f mem => ?_, ⟨?_, ?_, ?_, ?_⟩, ?_, ?_, ?_, ?_⟩
     · have mem : lp.node ∈ nodes w := List.mem_map_of_mem mem
-      obtain ⟨events, chosen⟩ := chosen _ mem
-      refine ⟨_, _, ?_, chosen, ?_⟩
+      obtain ⟨events, l, noted, chosen⟩ := chosen _ mem
+      refine ⟨_, l, (List.reverse_perm _).trans (by rw [← noted_for _ fit]; exact telemetry'.filter _), noted, _, _, ?_, chosen, ?_⟩
       · refine (List.reverse_perm _).trans ?_
         rw [← picked_for]
         exact (choices.filter _).map _
@@ -381,21 +482,13 @@ theorem merge_batch : MergeBatch (T := T) c p S := by
     · rw [is, eq]
     · rw [more, eq]
     · rw [is, eq]
-  have none' (no : sprayed b = []) : ∀ n ∈ nodes w, (x n).events = (x n).events ∧
-      Chosen (((sprayed b).filter (·.1 = n.id)).map entry).reverse (x n).state (x n).state := fun n _ => ⟨rfl, by rw [no]; exact .nil _⟩
-  simp only [Bool.false_eq_true, ite_false] at run
-  cases S with
-  | false =>
-    simp only [Bool.false_eq_true, ite_false] at run
-    obtain ⟨⟨r, w₂⟩, envs, run⟩ := bound run
-    obtain ⟨cf, branch, run⟩ := bound run
-    cases r with
-    | Err => cases same branch; obtain ⟨_, back, run⟩ := bound run; obtain ⟨_, rfl⟩ := broke back; cases same run
-    | Ok u =>
-    cases same branch
-    exact all X ⟨rfl, rfl⟩ (none' (plain rfl)) envs ⟨plain rfl, telemetry'⟩ run
-  | true =>
-    simp only [ite_true] at run
+  have none' (no : sprayed b = []) (no' : telemetry b = []) : ∀ n ∈ nodes w, (x n).events = (x n).events ∧ ∃ l, Noted ((telemetry b).filter (·.target = n.id)).reverse (x n).state l ∧
+      Chosen (((sprayed b).filter (·.1 = n.id)).map entry).reverse l (x n).state := fun n _ => ⟨rfl, (x n).state, by rw [no']; exact .nil _, by rw [no]; exact .nil _⟩
+  have one {α : Type} (A B : α) : (if HPCC then A else if S then A else B) = if (HPCC || S) = true then A else B := by cases HPCC <;> cases S <;> rfl
+  simp only [uncurry] at run
+  rw [one] at run
+  by_cases on : (HPCC || S) = true
+  · rw [ite_eq_left on] at run
     cases side : b.side with
     | none =>
       simp only [side] at run
@@ -406,33 +499,46 @@ theorem merge_batch : MergeBatch (T := T) c p S := by
       | Ok u =>
       cases same branch
       have no : sprayed b = [] := by unfold RoundProof.sprayed; rw [side]; rfl
-      exact all X ⟨rfl, rfl⟩ (none' no) envs ⟨no, telemetry'⟩ run
+      have no' : telemetry b = [] := by unfold telemetry; rw [side]; rfl
+      exact all X ⟨rfl, rfl⟩ (none' no no') envs ⟨no, no'⟩ run
     | some s =>
       simp only [side] at run
-      obtain ⟨⟨r, w₁, v⟩, records, go⟩ := bound run
-      have nil : s.hpcc.val = [] := by unfold telemetry at telemetry'; rw [side] at telemetry'; exact telemetry'
-      obtain ⟨rfl, rfl, nil⟩ : r = .Ok () ∧ w = w₁ ∧ v.val = [] := by
-        rw [cpu.rounds.merge_telemetry, cpu.rounds.merge_telemetry_loop.eq_def] at records
-        obtain ⟨⟨o, u⟩, pop, records⟩ := bound records
-        cases o with
-        | some e => rw [popped pop] at nil; simp at nil
-        | none => cases same records; exact ⟨rfl, rfl, (popped_none pop).2⟩
-      simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at go
-      obtain ⟨⟨r, w₁, v₁⟩, choose, run⟩ := bound go
+      obtain ⟨⟨r, w₁, v⟩, records, run⟩ := bound run
+      obtain ⟨cf, branch, run⟩ := bound run
+      cases r with
+      | Err => cases same branch; obtain ⟨_, back, run⟩ := bound run; obtain ⟨_, rfl⟩ := broke back; cases same run
+      | Ok u =>
+      cases same branch
+      obtain ⟨y, Y, kin, nil, noted, _⟩ := merged_telemetry X records
+      dsimp only at run
+      obtain ⟨⟨r, w₂, v₁⟩, choose, run⟩ := bound run
       obtain ⟨cf, branch, run⟩ := bound run
       cases r with
       | Err => cases same branch; obtain ⟨_, back, run⟩ := bound run; obtain ⟨_, rfl⟩ := broke back; cases same run
       | Ok u =>
       cases same branch
       dsimp only at run
-      obtain ⟨⟨r, w₂⟩, envs, run⟩ := bound run
+      obtain ⟨⟨r, w₃⟩, envs, run⟩ := bound run
       obtain ⟨cf, branch, run⟩ := bound run
       cases r with
       | Err => cases same branch; obtain ⟨_, back, run⟩ := bound run; obtain ⟨_, rfl⟩ := broke back; cases same run
       | Ok u =>
       cases same branch
-      obtain ⟨y, Y, kin, nil₁, chosen⟩ := merged_choices X choose
-      refine all (b' := { b with side := some { spray := v₁, hpcc := v } }) Y kin ?_ envs ⟨nil₁, nil⟩ run
-      unfold RoundProof.sprayed; rw [side]; exact chosen
+      obtain ⟨z, Z, kin₁, nil₁, chosen⟩ := merged_choices Y choose
+      refine all (b' := { b with side := some { spray := v₁, hpcc := v } }) Z (kin.trans kin₁) (fun n mem => ?_) envs ⟨nil₁, nil⟩ run
+      obtain ⟨events, noted⟩ := noted n mem
+      obtain ⟨events₁, chosen⟩ := chosen n (by rw [kin.2]; exact mem)
+      refine ⟨events₁.trans events, (y n).state, ?_, ?_⟩
+      · unfold telemetry; rw [side]; exact noted
+      · unfold RoundProof.sprayed; rw [side]; exact chosen
+  · rw [ite_eq_right on] at run
+    obtain ⟨off, off'⟩ : HPCC = false ∧ S = false := by simpa using on
+    obtain ⟨⟨r, w₂⟩, envs, run⟩ := bound run
+    obtain ⟨cf, branch, run⟩ := bound run
+    cases r with
+    | Err => cases same branch; obtain ⟨_, back, run⟩ := bound run; obtain ⟨_, rfl⟩ := broke back; cases same run
+    | Ok u =>
+    cases same branch
+    exact all X ⟨rfl, rfl⟩ (none' (plain off') (still off)) envs ⟨plain off', still off⟩ run
 
 end RoundCode

@@ -301,6 +301,9 @@ fn plan(image: &SimulationImage, plan: &SprayImage) -> Result<(), &'static str> 
     if plan.fabric.host_switch.len() != image.host_states.len() {
         return Err("spray fabric host table length disagrees with host_states");
     }
+    if plan.flows.len() != image.flows.len() {
+        return Err("spray flow table length disagrees with image.flows");
+    }
     Ok(())
 }
 
@@ -313,11 +316,6 @@ pub(super) fn validate_spray_image(image: &SimulationImage) -> Result<(), Valida
     };
     plan(image, spray).map_err(ValidationError::new)?;
     validate_fabric_links(image, &spray.fabric)?;
-    if spray.flows.len() != image.flows.len() {
-        return Err(ValidationError::new(
-            "spray flow table length disagrees with image.flows",
-        ));
-    }
     if !packet_choices_sorted(&spray.packet_choices) {
         return Err(ValidationError::new(
             "spray packet_choices must be strictly sorted by ascending payload id",

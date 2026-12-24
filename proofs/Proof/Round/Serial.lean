@@ -13,7 +13,7 @@ namespace RoundProof
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live DispatchProof LocalProof
 
 variable {H M A Y : Type} {R : StateFamily} {c : Containers H M A} {d : Driver A State Y} {image : SimulationImage R} {body : Body R} {v : View R State}
-  {S F : Bool} {horizon : Nat}
+  {HPCC S F : Bool} {horizon : Nat}
 
 /-! ## The replaced timer -/
 
@@ -86,16 +86,16 @@ structure Backed (c : Containers H M A) (d : Driver A State Y) (image : Simulati
   next : s.next c.marks = (commit image before b f).pending
 
 /-- The driver enters the dispatcher that `Calls` names. -/
-def Runs (S F : Bool) (d : Driver A State Y) : Prop := Into.Enters d (if F then Into.swiftly else Into.shipped false S)
+def Runs (HPCC S F : Bool) (d : Driver A State Y) : Prop := Into.Enters d (if F then Into.swiftly else Into.shipped HPCC S)
 
-theorem Runs.of (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch false S F) : Runs S F d := by
+theorem Runs.of (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC S F) : Runs HPCC S F d := by
   cases F with
   | false => exact Into.enters ops
   | true => exact Into.enters_swift ops
 
-theorem Runs.calls (runs : Runs S F d) {x y : State} {n : Node} {h : model.TransitionHandler} {a : Raw} {old out : Children}
+theorem Runs.calls (runs : Runs HPCC S F d) {x y : State} {n : Node} {h : model.TransitionHandler} {a : Raw} {old out : Children}
     (target : scalar.dispatch_target x.image.nodes.deref a = ok (.Ok (n, h))) (run : d.ops.dispatch_into x n h a old = ok (.Ok (), y, out)) :
-    Calls S F n a x y out.val := by
+    Calls HPCC S F n a x y out.val := by
   rw [runs] at run
   refine ⟨h, out, target, ?_, rfl⟩
   cases F with
@@ -119,12 +119,12 @@ theorem late_of {stop : Nat} {cut : Option Nat} (within : ∀ t ∈ cut, horizon
 
 /-- **The driver first handles the events before `horizon`.** From any point of its run: these calls are steps of `Serial`, each is a step of the model, and
     from there the run goes on with the rest of the log. The horizon is not behind the end of the run. -/
-theorem steps_before (binding : Binding c d image body v) (runs : Runs S F d) (takes : Into.Takes d)
+theorem steps_before (binding : Binding c d image body v) (runs : Runs HPCC S F d) (takes : Into.Takes d)
     (fixed : ∀ {x s}, Synced image v x s → x.image.nodes.deref = d.nodes) (within : ∀ t ∈ d.cut, horizon ≤ t) (stops : horizon ≤ image.stopTimeNs + 1)
     {q last : Queue H M} {x final : State} {y : Y} {old : Children} {ts : Timers} {log : List (Visit H M State)} {before : MachineState R}
     (calls : DispatchProof.Calls c d q x y old ts log last final) (memory : ∀ visit ∈ log, StorageOK c visit)
     (start : Represents c image q before) (sync : Synced image v x before) :
-    ∃ done rest steps q' x' y' old' ts' after, log = done ++ rest ∧ Serial c.marks S F horizon x before.pending steps x' after.pending ∧
+    ∃ done rest steps q' x' y' old' ts' after, log = done ++ rest ∧ Serial c.marks HPCC S F horizon x before.pending steps x' after.pending ∧
       (∀ s ∈ steps, ∃ before b f, Backed c d image body v s before b f) ∧ DispatchProof.Calls c d q' x' y' old' ts' rest last final ∧
       Represents c image q' after ∧ Synced image v x' after := by
   induction calls generalizing before with

@@ -34,7 +34,7 @@ theorem loaded_pins : pinOf lps.val = none' := by
 /-- **A case for `loaded_multicore`**: all its premises hold for this run, beginning with the call of the loader. After the round the workers together have the last state of the serial engine. -/
 theorem reno_loaded :
     let r := (launch false compiled 500#u64 start.state log).setting
-    ∃ w after, Rounds r.c.marks false compiled.nodes.val (pinOf lps.val) (some 1#u64) 500#u128
+    ∃ w after, Rounds r.c.marks false false compiled.nodes.val (pinOf lps.val) (some 1#u64) 500#u128
         (seated r.c.marks (canonicalizeEvents (compiled.initial_events.val.map (FelProof.Live.project r.c.marks))) locals) w ∧
       RoundProof.Point r two.out two.state two.state after [] ∧ Whole r.c.marks (Left r) (pinOf lps.val) (start.state, locals) two.state after.pending [] w := by
   intro r

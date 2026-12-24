@@ -295,18 +295,20 @@ theorem tokens_run (run : cpu.start.queue_pair_tokens im = ok toks) :
 
 /-! ## All packets -/
 
-/-- **`share_packets` looks at every packet of the image.** -/
+/-- **`share_packets` looks at every packet of the image**: it leaves the packet alone, or some share has it pinned after the call. -/
 theorem share_packets_run (ids : (im.nodes.val.map (·.id)).Nodup) {l : cpu.start.Listed} (K : Marks im.initial_packets.val U l) {a b : Slice (cpu.start.Share H M)}
     (S : ∀ s ∈ a.val, Sound im.initial_packets.val s ∧ s.pinned.entries.Nodup) (run : cpu.start.share_packets im (alloc.vec.Vec.deref l.found) a = ok (.Ok (), b)) :
     ∃ toks, cpu.start.queue_pair_tokens im = ok toks ∧ a.val.length = b.val.length ∧
-      ∀ (k : Nat) s s', a.val[k]? = some s → b.val[k]? = some s' → Looked im U toks im.initial_packets.val im.initial_packets.val k s s' := by
+      (∀ (k : Nat) s s', a.val[k]? = some s → b.val[k]? = some s' → Looked im U toks im.initial_packets.val im.initial_packets.val k s s') ∧
+      ∀ p ∈ im.initial_packets.val, Skips U p ∨ ∃ (k : Nat) (s : cpu.start.Share H M), b.val[k]? = some s ∧ p.id ∈ s.pinned.entries := by
   unfold cpu.start.share_packets at run
   obtain ⟨toks, tokens, run⟩ := bound run
   refine ⟨toks, tokens, ?_⟩
   have keyed := (tokens_run tokens).1
   have loop : ∀ (n : Nat) {a : Slice (cpu.start.Share H M)} {i : Usize}, im.initial_packets.val.length - i.val = n → (∀ s ∈ a.val, Sound im.initial_packets.val s ∧ s.pinned.entries.Nodup) →
       cpu.start.share_packets_loop im (alloc.vec.Vec.deref l.found) a toks i = ok (.Ok (), b) → a.val.length = b.val.length ∧
-        ∀ (k : Nat) s s', a.val[k]? = some s → b.val[k]? = some s' → Looked im U toks im.initial_packets.val (im.initial_packets.val.drop i.val) k s s' := by
+        (∀ (k : Nat) s s', a.val[k]? = some s → b.val[k]? = some s' → Looked im U toks im.initial_packets.val (im.initial_packets.val.drop i.val) k s s') ∧
+        ∀ p ∈ im.initial_packets.val.drop i.val, Skips U p ∨ ∃ (k : Nat) (s : cpu.start.Share H M), b.val[k]? = some s ∧ p.id ∈ s.pinned.entries := by
     intro n
     induction n using Nat.strongRecOn with
     | _ n ih =>
@@ -316,9 +318,10 @@ theorem share_packets_run (ids : (im.nodes.val.map (·.id)).Nodup) {l : cpu.star
       swap
       · rename_i done
         cases same run
-        refine ⟨rfl, fun k s s' one two => ?_⟩
+        have gone := List.drop_eq_nil_of_le (show im.initial_packets.val.length ≤ i.val by simpa using done)
+        refine ⟨rfl, fun k s s' one two => ?_, fun p mem => by rw [gone] at mem; cases mem⟩
         cases one.symm.trans two
-        rw [List.drop_eq_nil_of_le (show im.initial_packets.val.length ≤ i.val by simpa using done)]
+        rw [gone]
         have ⟨A, B⟩ := S s (List.mem_of_getElem? one)
         exact .nil A B
       obtain ⟨f, readf, run⟩ := bound run
@@ -336,14 +339,22 @@ theorem share_packets_run (ids : (im.nodes.val.map (·.id)).Nodup) {l : cpu.star
       obtain ⟨low, at'⟩ := List.getElem?_eq_some_iff.mp here
       have rest : im.initial_packets.val.drop i.val = [p] ++ im.initial_packets.val.drop j.val := by rw [step, List.drop_eq_getElem_cons low, at']; rfl
       have mark := K.marked i.val p f here (by simpa [alloc.vec.Vec.deref, Slice.from_val] using slice_at readf)
-      obtain ⟨long, first⟩ := share_packet_run ids (List.mem_of_getElem? here) mark keyed S one
+      obtain ⟨long, first, kept⟩ := share_packet_run ids (List.mem_of_getElem? here) mark keyed S one
       have S1 : ∀ s ∈ c.val, Sound im.initial_packets.val s ∧ s.pinned.entries.Nodup := fun s mem => by
         obtain ⟨k, there⟩ := List.mem_iff_getElem?.mp mem
         have low : k < a.val.length := long ▸ (List.getElem?_eq_some_iff.mp there).1
         have L := first k _ s (List.getElem?_eq_getElem low) there
         exact ⟨L.sound, L.once⟩
-      obtain ⟨long', second⟩ := ih _ (by omega) rfl S1 run
-      refine ⟨long.trans long', fun k s s' one two => ?_⟩
+      obtain ⟨long', second, kept'⟩ := ih _ (by omega) rfl S1 run
+      refine ⟨long.trans long', fun k s s' one two => ?_, fun q mem => ?_⟩
+      swap
+      · rw [rest] at mem
+        rcases List.mem_append.mp mem with mem | mem
+        swap; exact kept' q mem
+        cases List.mem_singleton.mp mem
+        refine kept.imp_right fun ⟨k, s, there, pinned⟩ => ?_
+        have low : k < b.val.length := long' ▸ (List.getElem?_eq_some_iff.mp there).1
+        exact ⟨k, _, List.getElem?_eq_getElem low, (second k s _ there (List.getElem?_eq_getElem low)).still _ pinned⟩
       have low : k < c.val.length := long ▸ (List.getElem?_eq_some_iff.mp one).1
       rw [rest]
       exact (first k s _ one (List.getElem?_eq_getElem low)).trans (second k _ s' (List.getElem?_eq_getElem low) two)

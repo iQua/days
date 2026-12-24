@@ -90,10 +90,10 @@ theorem placed₁ : Placed lists owners 1#usize (v lps₁) seats (fun _ _ => Fal
     exact ⟨by runs [owners, n₃], rfl, listed_is (by unfold Ordered; decide) (by simp [leaves₃, lands₃, project, wire, kind]), fun q => ⟨nofun, nofun⟩⟩
   · simp [lps₁] at at'
 
-theorem thread₀ : Worker.Thread lists owners false wires (·.out) (·.said) (·.heard) 2#usize 0#usize (v lps₀) heard₀ take₃.2.1 :=
+theorem thread₀ : Worker.Thread lists owners false false wires (·.out) (·.said) (·.heard) 2#usize 0#usize (v lps₀) heard₀ take₃.2.1 :=
   ⟨began₀, least₀.2, some 13000#u64, ⟨comes₀, [], [], []⟩, take₃.2.2, opened₀_eq, least₀_eq, rfl, rfl, rfl, runs₀, rfl⟩
 
-theorem thread₁ : Worker.Thread lists owners false wires (·.out) (·.said) (·.heard) 2#usize 1#usize (v lps₁) heard₁ take₇.2.1 :=
+theorem thread₁ : Worker.Thread lists owners false false wires (·.out) (·.said) (·.heard) 2#usize 1#usize (v lps₁) heard₁ take₇.2.1 :=
   ⟨began₁, least₁.2, some 13000#u64, ⟨comes₁, [], [], []⟩, take₇.2.2, opened₁_eq, least₁_eq, rfl, rfl, rfl, runs₁, rfl⟩
 
 theorem thread₂ : Coordinator.Thread desk (·.told) (·.took) 2#usize (some 500#u64) 13600#u128 led done₁.2.1 :=
@@ -107,15 +107,15 @@ theorem delivered : Delivered 2#usize (each heard₀ heard₁) led where
 
 /-- **The premises of `ThreadCode.threads` have a case**: two workers and a coordinator, two rounds, and one message in each direction. Worker 0 takes the batch of
     worker 1 before the command for the round in which worker 1 sent it. The theorem gives the rounds. -/
-theorem threads_case : ∃ z : Node → Seat, Rounds lists.marks false [n₂, n₁, n₃] (fun _ _ => False) (some 500#u64) 13600#u128 seats z ∧
+theorem threads_case : ∃ z : Node → Seat, Rounds lists.marks false false [n₂, n₁, n₃] (fun _ _ => False) (some 500#u64) 13600#u128 seats z ∧
     Holds lists owners take₃.2.1 z (fun _ _ => False) ∧ Holds lists owners take₇.2.1 z (fun _ _ => False) ∧ done₁.2.1.lps.val.Perm (take₃.2.1.lps.val ++ take₇.2.1.lps.val) ∧
     done₁.2.1.round = 2#u64 ∧ heard₀.heard.head? = some (.Batch batch₁) ∧ heard₁.batches = [batch₀] := by
-  obtain ⟨z, rounds, holds, all, _⟩ := ThreadCode.threads (c := lists) (p := owners) (S := false) wires (·.out) (·.said) (·.heard) desk (·.told) (·.took)
+  obtain ⟨z, rounds, holds, all, _⟩ := ThreadCode.threads (c := lists) (p := owners) (HPCC := false) (S := false) wires (·.out) (·.said) (·.heard) desk (·.told) (·.took)
     (n := 2#usize) (lps := each (v lps₀) (v lps₁)) (nodes := [n₂, n₁, n₃]) (h := each heard₀ heard₁) (ends := each take₃.2.1 take₇.2.1)
     pushes hears leading (by scalar_tac) (both placed₀ placed₁) (by
       refine List.Perm.of_eq ?_
       change _ = (v lps₀).val.map (·.node) ++ ((v lps₁).val.map (·.node) ++ [])
-      rw [vlit _ rfl, vlit _ rfl]; rfl) (both thread₀ thread₁) thread₂ delivered
+      rw [vlit _ rfl, vlit _ rfl]; rfl) (fun no => nomatch no) (both thread₀ thread₁) thread₂ delivered
   refine ⟨z, rounds, holds ⟨0, by decide⟩, holds ⟨1, by decide⟩, ?_, rfl, rfl, rfl⟩
   have : (List.finRange (2#usize : Usize).val).flatMap (fun w => (each take₃.2.1 take₇.2.1 w).lps.val) = take₃.2.1.lps.val ++ (take₇.2.1.lps.val ++ []) := rfl
   rw [this, List.append_nil] at all

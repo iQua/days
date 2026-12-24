@@ -820,6 +820,68 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
     assert_eq!(run_credit.summary.received_packets, 16);
 }
 
+/// Nine packets of one flow. One comes every 10 ns, and each takes 80 ns on a link.
+fn burst() -> SimulationImage {
+    let flow = r#"
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[0, 3]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 9000
+arr_dist = { type = "Uniform", low = 0.00000001, high = 0.00000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+"#;
+    let routing = "[routing]\npolicy = \"Spray\"\nspray = \"permute\"";
+    lower(&fat_tree_k6_spray_toml(routing, flow)).expect("the scenario lowers")
+}
+
+fn has_choice(choices: &[SprayPacketChoice], packet: PayloadId) -> bool {
+    choices.iter().any(|choice| choice.payload == packet)
+}
+
+/// A host draws the path of a packet when it injects it. A run that ends while the packet still waits
+/// at the host has to return this choice, or no other run can continue from there.
+#[test]
+fn a_cut_keeps_the_choices_of_the_packets_that_wait_at_a_host() {
+    let image = burst();
+    let cut = run_scalar_with_observations(&image, Some(200), ObservationMode::Summary)
+        .expect("the scenario runs");
+    let choices = &cut.spray.as_deref().expect("a sprayed run").packet_choices;
+    let queues = cut.host_states.iter().map(|host| &host.queue);
+    let waiting: Vec<PayloadId> = queues.flatten().copied().collect();
+    assert!(waiting.len() > 3, "packets wait at the host: {waiting:?}");
+    for packet in waiting {
+        assert!(has_choice(choices, packet), "{packet:?} lost its choice");
+    }
+    validate(&checkpoint_from(&image, &cut), Backend::Scalar).expect("the checkpoint validates");
+}
+
+/// A packet on its last link at a cut arrives in the next run without a departure there. The
+/// choice of this packet is observed too.
+#[test]
+fn a_resumed_run_observes_the_choice_of_a_packet_that_only_arrives() {
+    let image = burst();
+    let cut = run_scalar_with_observations(&image, Some(1_000), ObservationMode::Summary)
+        .expect("the scenario runs");
+    let resumed = checkpoint_from(&image, &cut);
+    let run = run_scalar_with_observations(&resumed, None, ObservationMode::Full)
+        .expect("the checkpoint runs");
+    let choices = &run
+        .spray
+        .as_deref()
+        .expect("a sprayed run")
+        .observed_choices;
+    let departed = |packet| run.departures.iter().any(|row| row.payload == packet);
+    let arrived = run.arrivals.iter().map(|row| row.payload);
+    let only_arrived: Vec<PayloadId> = arrived.filter(|packet| !departed(*packet)).collect();
+    assert!(!only_arrived.is_empty(), "a packet is on its last link");
+    for packet in only_arrived {
+        assert!(has_choice(choices, packet), "{packet:?} has no choice");
+    }
+}
+
 #[test]
 fn spray_validator_refuses_corrupted_cuts_and_partitioned_runs() {
     let flow = r#"
@@ -1111,6 +1173,10 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
             spray.fabric.host_uplink.pop();
             spray.fabric.host_downlink.pop();
         }),
+        refusal(&|spray| {
+            let last = spray.flows[spray.flows.len() - 1].clone();
+            spray.flows.push(last);
+        }),
         refusal(&|spray| spray.fabric.link_c[4] = unknown),
         refusal(&|spray| spray.fabric.link_a.swap(0, 1)),
         refusal(&|spray| spray.fabric.host_switch[2] = 18),
@@ -1132,6 +1198,7 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
         refusals,
         [
             "spray fabric host table length disagrees with host_states",
+            "spray flow table length disagrees with image.flows",
             "spray fabric references unknown link LinkId(1099511627776)",
             "spray fabric link LinkId(20) connects Some(0)->Some(19), expected S(0)->S(18)",
             "spray host slot 2 attachment switch 18 out of range 18",
