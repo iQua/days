@@ -137,8 +137,10 @@ far as the model has kinds. The theorems do not cover:
 - termination: the theorems start from a run that has returned.
 
 They are about Scalar only. They assume the contracts of the event queue's containers and of
-memory. Some premises are validator checks that are not extracted, and only reading joins them to
-the Rust code. No premise about the image comes from the scenario compiler alone, so the theorems
+memory. The premises about the image are the results of validator functions that are extracted, for a
+table or for each of its rows. Two of them also state a fact that the validator checks in text that is
+not extracted: the number of telemetry records at an LP, and the size of a reply. That the validator's
+loops make each of these calls is read, not proved. No premise about the image comes from the scenario compiler alone, so the theorems
 also cover checkpoints and edited images that the validator accepts. `proofs/Proof/Accept/ASSUMPTIONS.md` and
 `proofs/Proof/Dispatch/ASSUMPTIONS.md` list the premises. Three concrete runs meet all
 premises of `accepted_run`. The runs with TCP Reno and HPCC (`hpcc_run`, `HpccRun.lean`) also meet

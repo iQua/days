@@ -55,7 +55,8 @@ theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off :
     hpcc := fun on => hpcc (by simpa using screened.flag.symm.trans on)
     events := screened.scan
     positions := screened.places
-    planned := fun plan is => by rw [off] at is; cases is }
+    planned := fun plan is => by rw [off] at is; cases is
+    sprayed := .off off }
 
 set_option hygiene false in
 /-- `scalar::handlers` returns for the image, with the flags of the run. -/
@@ -121,7 +122,7 @@ macro "accepted_with" packets:term:max paths:term:max spraying:term:max : term =
     ranked := ranked
     policy := policy
     paused := paused
-    spraying := $spraying })
+    sprayed := $spraying })
 
 set_option hygiene false in
 /-- `∃ last, Accepted _ false false compiled last`, from the facts of the open namespace. -/
@@ -133,6 +134,6 @@ set_option hygiene false in
 /-- The same with a spray plan. -/
 macro "accepted_spray" : tactic => `(tactic| (
   obtain ⟨last, packets⟩ := noted
-  exact ⟨last, accepted_with packets image_paths sprayable⟩))
+  exact ⟨last, accepted_with packets image_paths sprayed⟩))
 
 end DispatchProof.Accept

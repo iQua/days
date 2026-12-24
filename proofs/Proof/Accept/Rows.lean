@@ -34,10 +34,12 @@ theorem Paused.either (p : Paused im) : Creditless im ∨ Pauseless im :=
 /-- `spray::plan` accepted the spray plan, if the image has one. -/
 def Planned (im : Image) : Prop := ∀ plan, im.spray = some plan → validate.spray.plan im plan = ok (.Ok ())
 
-/-- **An accepted spray plan** is in an image without Swift and without HPCC, with a valid configuration and a size that the tables hold. -/
+/-- **An accepted spray plan** is in an image without Swift and without HPCC, with a valid configuration, a size that the tables hold, a valid shape
+    and an entry for each host. -/
 theorem plan_checked {plan : spray.SprayImage} (run : validate.spray.plan im plan = ok (.Ok ())) :
     scalar.image_has_swift im = ok false ∧ scalar.image_has_hpcc im = ok false ∧ spray.config_valid plan.config = ok true ∧
-      validate.spray.plan_fits plan.fabric.param_b plan.packet_choices.len = ok true := by
+      validate.spray.plan_fits plan.fabric.param_b plan.packet_choices.len = ok true ∧ spray.fabric_shape_valid plan.fabric = ok true ∧
+      plan.fabric.host_switch.val.length = im.host_states.val.length := by
   unfold validate.spray.plan at run
   obtain ⟨swift, one, run⟩ := bound run
   cases swift with
@@ -51,10 +53,17 @@ theorem plan_checked {plan : spray.SprayImage} (run : validate.spray.plan im pla
   cases valid with
   | false => simp at run
   | true =>
-  obtain ⟨fits, four, _⟩ := bound run
+  obtain ⟨fits, four, run⟩ := bound run
   cases fits with
   | false => simp_all
-  | true => exact ⟨one, two, three, four⟩
+  | true =>
+  obtain ⟨shape, five, run⟩ := bound run
+  cases shape with
+  | false => simp at run
+  | true =>
+  refine ⟨one, two, three, four, five, ?_⟩
+  by_contra other
+  simp [UScalar.neq_to_neq_val, other] at run
 
 /-- For the images of this folder, whose fabrics have up to four links in a row. -/
 theorem four_fit : ¬Usize.max < 4 := by
@@ -64,8 +73,9 @@ theorem four_fit : ¬Usize.max < 4 := by
 
 theorem plan_accepted_of {plan : spray.SprayImage} (swift : scalar.image_has_swift im = ok false) (hpcc : scalar.image_has_hpcc im = ok false)
     (valid : spray.config_valid plan.config = ok true) (fits : validate.spray.plan_fits plan.fabric.param_b plan.packet_choices.len = ok true)
-    (shape : spray.fabric_shape_valid plan.fabric = ok true) : validate.spray.plan im plan = ok (.Ok ()) := by
-  simp [validate.spray.plan, swift, hpcc, valid, fits, shape]
+    (shape : spray.fabric_shape_valid plan.fabric = ok true) (size : plan.fabric.host_switch.len = im.host_states.len) :
+    validate.spray.plan im plan = ok (.Ok ()) := by
+  simp [validate.spray.plan, swift, hpcc, valid, fits, shape, size]
 
 /-- **An image that `hpcc::alone` accepted** has no selective recovery and no Swift, if it has HPCC. -/
 theorem alone_checked {used : Bool} (run : validate.hpcc.alone im = ok (.Ok used)) (on : scalar.image_has_hpcc im = ok true) :

@@ -78,13 +78,15 @@ The theorems do not say everything about a run:
   build that would fail one.
 
 `Accepted` lists what the validator checked. Each of its fields has the returns
-of extracted checks, for a table or for each of its rows. One field, `spraying`,
-also states facts that `validate.rs` checks in text that is not extracted. Only
-reading joins the calls and these facts to `validate.rs`. No field comes from the scenario compiler alone, so the theorems also cover
-checkpoints and edited images that the validator accepts. The other premises
-are about the driver and its tables, which are reviewed, and about the
-containers of the event queue and the memory, which are contracts. The ledgers
-of [Accept](Proof/Accept/ASSUMPTIONS.md) and
+of extracted checks, for a table or for each of its rows. Two fields also state
+a fact that `validate.rs` checks in text that is not extracted: `tables`, the
+number of telemetry records at an LP, and `answered`, the size of a reply. That
+the loops of `validate.rs` make each call for each row is read, not proved. No
+field comes from the scenario compiler alone, so the theorems also cover
+checkpoints and edited images that the validator accepts. The other premises are
+about the driver and its tables, which are reviewed, and about the containers of
+the event queue and the memory, which are contracts. The ledgers of
+[Accept](Proof/Accept/ASSUMPTIONS.md) and
 [Dispatch](Proof/Dispatch/ASSUMPTIONS.md) list every premise. The event queue
 has a [ledger](Proof/Fel/ASSUMPTIONS.md) of its own.
 

@@ -22,7 +22,7 @@ attribute [local congr] lazy
 /-- **The premises of `spraying_on_spec` about the image hold together.** -/
 theorem feedback_applies : Woven compiled plan ∧ compiled.spray = some plan ∧ plan.config.mode = .Feedback ∧
     spray.config_valid plan.config = ok true ∧ plan.packet_choices.val.length ≤ 2 ^ 30 := by
-  refine ⟨woven, planned, rfl, ?_, by decide +kernel⟩
+  refine ⟨image_accepted.choose_spec.spraying.woven _ planned, planned, rfl, ?_, by decide +kernel⟩
   · obtain ⟨b, run, iff⟩ := config_valid_iff plan.config
     rw [run, show b = true from iff.mpr (show _ ∧ _ by decide +kernel)]
 

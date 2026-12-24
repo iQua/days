@@ -87,9 +87,18 @@ One line for each fact that a theorem here takes and that no extracted function 
 - **`paced`.** That `validate_scheduler_state` makes its calls for each WFQ port: `wfq::classes`, `wfq::defined` for the clock and for each tag,
   `wfq::tagged` and `wfq::count` for the packets that wait and the one in service, `wfq::follows` for each two
   neighbours of the queue, and `wfq::overtaken` with the result of `spray::earliest` for the events of the image.
-- **`spraying`.** The wiring of the fabric, the slot of each choice and the first path of each packet. `validate_spray_image` checks them.
+- **`sprayed`.** That `validate_fabric_links` calls `switch_link` for each entry of the link tables with the two switches that its index names, and
+  `host_links` for each host, each with its number in the table. That `validate_spray_image` calls `validate_flow_spray_state` for each flow, with the flag "Go-back-N" for the pairs of
+  `GoBackN`, and `seated` for each sprayed flow. That `validate_live_packet_choices` calls `choice` for each packet that waits, is in service or is on a
+  link (`Underway`), and refuses a stored choice for which no such call returned `true`. That the wiring, the slots and the stored paths are right is
+  proved from these results (`Sprayed.sprayable`).
+- **`tables`.** That `validate_hpcc_state` calls `live_int_is_sorted` and `live_int_matches` for the telemetry of each host and each port, with the HPCC
+  packets that are there. Its own text compares the number of these packets with the number of records. This comparison is not extracted.
+- **`answered`.** That each receiver has a sender of its flow, and that `packets::reply` gives no more bytes for this sender than the receiver's own
+  replies have. For TCP and DCQCN the text of `validate_generators` compares the two sizes. For the others both are the size of the one receiver of the
+  flow. This is not extracted.
 - **The order of a set.** That a `BTreeSet` of the image is in ascending order. It is a property of the type, and no check reads it.
-- **`spraying`.** That `validate_spray_image` calls `earliest` for the events of the image and gives its result to the check of each flow. So a value can be
+- **`sprayed.flows`.** That `validate_spray_image` calls `earliest` for the events of the image and gives its result to the check of each flow. So a value can be
   blocked at the start, as in a checkpoint, but not for longer than the hold time after the earliest event (`blocked_accepted`).
 - **`Tables'`.** That the tables of the driver are those of the validator, and that `validate_channels` read the notes of `Accepted`.
 - **`Driven` and `ops`.** That the driver runs `im.nodes` to `im.stop_time_ns` with the shipped handlers, and with the flags of `Accepted`.

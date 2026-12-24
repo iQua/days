@@ -72,3 +72,7 @@ validate::parked::vacant
 validate::wfq::defined
 validate::wfq::tagged
 validate::wfq::overtaken
+validate::spray::switch_link
+validate::spray::host_links
+validate::spray::seated
+validate::spray::choice

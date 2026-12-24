@@ -8,6 +8,7 @@ import Proof.Accept.MonitorRows
 import Proof.Accept.ArrivalRows
 import Proof.Accept.NoticeRows
 import Proof.Accept.LinkRows
+import Proof.Accept.SprayRows
 import Proof.Dispatch.WholeRun
 import Proof.Dispatch.MonitorLanes
 import Proof.Dispatch.OnSpec.Checked
@@ -22,7 +23,10 @@ A field is one of two kinds.
 * *Return*: an extracted function returned `Ok` for a whole table of the image. A closure that the function calls
   is one of [Readers.lean](Readers.lean), or any closure if the proof reads nothing of it.
 * *Rows*: the extracted check of one row returned `Ok` for each row. The loop and the lookup around it are in
-  `validate.rs`, and are not extracted. -/
+  `validate.rs`, and are not extracted.
+
+Two fields also state a fact that `validate.rs` checks in its text: `tables`, the number of the records, and `answered`, the size
+of a reply. -/
 
 namespace DispatchProof.Accept
 
@@ -183,7 +187,7 @@ structure Accepted (HPCC SPRAY SWIFT : Bool) (im : Image) (last : Notes) : Prop 
   metered : Metered im
   /-- A `BTreeSet` is in ascending order. -/
   sets : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ p, pfcOf q.pfc = some p → ∀ c ∈ p.paused_by_controller.val, SwitchArm.Ascending c
-  spraying : Sprayable im
+  sprayed : Sprayed im
 
 variable {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes}
 
@@ -355,7 +359,7 @@ theorem Accepted.noting (a : Accepted HPCC SPRAY SWIFT im last) {P : Type}
 theorem Accepted.unmixed (a : Accepted HPCC SPRAY SWIFT im last) : Unmixed im := unmixed_of a.alone.choose_spec a.planned
 
 theorem Accepted.fits (a : Accepted HPCC SPRAY SWIFT im last) {plan : spray.SprayImage} (is : im.spray = some plan) :
-    validate.spray.plan_fits plan.fabric.param_b plan.packet_choices.len = ok true := (plan_checked (a.planned plan is)).2.2.2
+    validate.spray.plan_fits plan.fabric.param_b plan.packet_choices.len = ok true := (plan_checked (a.planned plan is)).2.2.2.1
 
 /-- **The timer packets of an accepted image are those of its run**: of RoCE, or of HPCC in a run with HPCC, and in a run with Swift none of HPCC. -/
 theorem Accepted.timers (a : Accepted HPCC SPRAY SWIFT im last) :
@@ -418,6 +422,12 @@ theorem Accepted.sequenced (a : Accepted HPCC SPRAY SWIFT im last) : Sequenced i
 theorem Accepted.bounds (a : Accepted HPCC SPRAY SWIFT im last) : Bound im :=
   { a.bound with segments := a.typed.segments a.fit a.swifts, paused := a.metered.sound a.sets, waits := a.parking.sound a.asks }
 
+/-- **What `validate_spray_image` checked**, as the theorems about a sprayed run ask for it. -/
+theorem Accepted.spraying (a : Accepted HPCC SPRAY SWIFT im last) : Sprayable im :=
+  a.sprayed.sprayable ⟨a.dense, a.hosts.1⟩ a.linkIds
+    (fun plan is => ⟨(plan_checked (a.planned plan is)).2.2.2.2.1, ((plan_fits_iff _ _).mp (a.fits is)).1,
+      (plan_checked (a.planned plan is)).2.2.2.2.2⟩) (packet_ids_nodup a.packetIds)
+
 /-- **The premises of `whole_run` about the image.** -/
 theorem Accepted.premises (a : Accepted HPCC SPRAY SWIFT im last) : Admissible HPCC SPRAY SWIFT im ∧ Staging im (marked im) := by
   obtain ⟨flag, moded, alone, swift, _⟩ := flags_of a.driven a.unmixed
@@ -431,6 +441,7 @@ theorem Accepted.premises (a : Accepted HPCC SPRAY SWIFT im last) : Admissible H
       asked := a.asks
       bound := a.bounds
       sequenced := a.sequenced
+      spraying := a.spraying
       few := fun plan is => by simpa using ((plan_fits_iff _ _).mp (a.fits is)).2
       scan := a.events
       routed := a.flows.routed
