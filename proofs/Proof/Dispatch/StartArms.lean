@@ -100,16 +100,15 @@ theorem Passed.nonempty {via : Wiring.Choices} (p : Passed im via) (one : HostAr
     cases HostArm.OneSender.single one s₀ inS₀ g₀ inG₀ s inS g inG (own.trans flow.symm)
     simpa only [HostArm.fixedOf, tcp, HostArm.Transport.least] using least
 
-/-- **`Open.covered`**: a declared channel covers each packet that the run stores. `walks` and `ledger` are the walks of
+/-- **`Open.covered`**: a declared channel covers each packet that the run knows. `walks` and `ledger` are the walks of
     `validate_packets_and_derive_delays` and the use of their notes in `validate_channels`. -/
 theorem Launch.covered [Ord M] {mode : scalar.ObservationMode} (moded : l.SPRAY = l.im.spray.isSome) (spraying : Sprayable l.im)
     {via : Wiring.Choices} (p : Passed l.im via) (start : Starts l.im mode l.x)
     (fits : l.fits = Edges.Fits l.im) {t : Tables l.setting.d l.setting.image}
     (tabled : Wiring.Tabled l.setting.d l.setting.image l.setting.net t) {T : Type} {n : Wiring.Notebook T} {last : T}
-    (ledger : Wiring.Used t.channels (n.limit last) (n.needed last)) (walks : Wiring.Walks n last l.im)
-    (stored : ∀ p, Known l.setting.During p → ∃ t, l.setting.values.identity p = some t ∧
-      (SwitchArm.Given l.setting.net t ∨ l.setting.fits t)) :
-    Wiring.Covered l.setting.image l.setting.net (pathsOf l.setting.values.chosen) (Known l.setting.During) := by
+    (ledger : Wiring.Used t.channels (n.limit last) (n.needed last)) (walks : Wiring.Walks n last l.im) :
+    Wiring.Covered l.setting.image l.setting.net (pathsOf l.setting.values.chosen)
+      (Identified l.setting.net l.setting.fits l.setting.values.identity) := by
   refine Wiring.covered_run tabled ledger walks Launch.listed spraying.woven (fun f on mem => ?_) (fun q known => ?_)
     fun d _ tells way is => ?_
   · rw [slice_val] at mem
@@ -117,7 +116,7 @@ theorem Launch.covered [Ord M] {mode : scalar.ObservationMode} (moded : l.SPRAY 
     obtain ⟨s, at', routed⟩ := (Option.any_eq_true ..).mp on
     obtain ⟨way, run, route⟩ := (spraying.seated plan is).first f mem s at' routed
     exact ⟨way, ⟨plan, s, 0#u32, is, at', routed, run⟩, route⟩
-  · obtain ⟨u, is, _⟩ := stored q known
+  · obtain ⟨u, is, _⟩ := known
     refine ⟨u, is, ((identified_iff.mp is).2).imp (fun held => ?_) fun new => ?_⟩
     · obtain ⟨d, inside, id, facts⟩ := start.identity held
       exact ⟨d, image_packet inside, id, facts, p.keeps moded start inside⟩

@@ -8,8 +8,8 @@ Some handlers do one of two things. `p` says from the event and the state of the
 first body applies. `Driver.only` is the driver restricted to some calls, so each
 arm keeps its own theorem, and `Arm.split` puts the two together.
 
-`HandlesAt.part` (`HostCase.lean`) goes the other way: an arm of the restricted driver is one case of
-the arm of the driver itself. -/
+`HandlesCase` is an arm for some of its calls. `HandlesAt.of_cases` and `HandlesCase.or` put the cases of one arm
+together, and `HandlesAt.part` makes a case from an arm of the restricted driver. -/
 
 namespace DispatchProof
 
@@ -127,5 +127,106 @@ theorem Arm.split {buf : TimerBuffer d v} {marks : Mark}
   · obtain ⟨seq, rows, req, r, S⟩ := two.handles rfl sync wf live mem owner role call read
       (Driver.only_runs (on := fun x n a => ¬on x n a) is ran)
     exact ⟨seq, rows, req, r, S.whole (.inr ⟨fun yes => is (same.mpr yes), S.op⟩)⟩
+
+/-! ## The cases of one arm -/
+
+/-- `HandlesAt` for the calls that meet `case`. -/
+def HandlesCase (buf : TimerBuffer d v) (image : SimulationImage S) (body : Body S)
+    (marks : Mark) (arm : model.TransitionHandler)
+    (case : X → RustTime.image.NodeDescriptor → Raw → Prop) : Prop :=
+  ∀ {x shown before n h a old children slot}, h = arm → case x n a →
+    Synced image v x before → MachineWellFormed image before →
+    IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project marks a) before.pending →
+    descriptor n ∈ image.nodes → (descriptor n).id = a.target.val →
+    handler h = ((descriptor n).kind, kind a.kind) →
+    scalar.state_slot none n = Aeneas.Std.Result.ok (.Ok slot) →
+    (v.arena x (descriptor n).kind)[slot.val]? = some (before.localState (descriptor n)) →
+    d.ops.dispatch_into x n h a old = Aeneas.Std.Result.ok (.Ok (), shown, children) →
+    ∃ seq rows req r, Shown buf image body marks before x shown (descriptor n) h a
+      children seq rows req r
+
+/-- Cases that cover every call of the arm give the arm. -/
+theorem HandlesAt.of_cases {buf : TimerBuffer d v} {image : SimulationImage S} {body : Body S}
+    {marks : Mark} {arm : model.TransitionHandler} {ι : Type} {case : ι → X → RustTime.image.NodeDescriptor → Raw → Prop}
+    (each : ∀ i, HandlesCase buf image body marks arm (case i))
+    (all : ∀ {x n a old y out}, d.ops.dispatch_into x n arm a old = Aeneas.Std.Result.ok (.Ok (), y, out) →
+      ∃ i, case i x n a) : HandlesAt buf image body marks arm := by
+  intro x shown before n h a old children slot this sync wf live mem owner role call read ran
+  subst this
+  obtain ⟨i, here⟩ := all ran
+  exact each i rfl here sync wf live mem owner role call read ran
+
+/-- **An arm of the restricted driver is a case of the arm.** It has the calls that meet the restriction. `into` puts
+    its body into the body of the arm. -/
+theorem HandlesAt.part {buf : TimerBuffer d v} {image : SimulationImage S} {part body : Body S} {marks : Mark}
+    {arm : model.TransitionHandler} {on : X → RustTime.image.NodeDescriptor → Raw → Prop}
+    (one : HandlesAt (buf.only on) image part marks arm)
+    (into : ∀ {x before n a h m mark input seq rows req r}, Synced image v x before → project marks a ∈ before.pending →
+      handler arm = ((descriptor n).kind, kind a.kind) → on x n a → part h m a mark input seq rows req r →
+      body h m a mark input seq rows req r) : HandlesCase buf image body marks arm on := by
+  intro x shown before n h a old children slot this is sync wf live mem owner role call read ran
+  subst this
+  obtain ⟨seq, rows, req, r, S⟩ := one rfl sync wf live mem owner role call read (Driver.only_runs is ran)
+  exact ⟨seq, rows, req, r, S.whole (into sync live.1 role is S.op)⟩
+
+/-- **Every call meets the case**, so the case is the arm. -/
+theorem HandlesCase.all {buf : TimerBuffer d v} {image : SimulationImage S} {body : Body S} {marks : Mark}
+    {arm : model.TransitionHandler} {case : X → RustTime.image.NodeDescriptor → Raw → Prop}
+    (one : HandlesCase buf image body marks arm case)
+    (every : ∀ {x before n a}, Synced image v x before → project marks a ∈ before.pending → descriptor n ∈ image.nodes →
+      handler arm = ((descriptor n).kind, kind a.kind) → case x n a) : HandlesAt buf image body marks arm := by
+  intro x shown before n h a old children slot this sync wf live mem owner role call read ran
+  subst this
+  exact one rfl (every sync live.1 mem role) sync wf live mem owner role call read ran
+
+/-- Two cases that together have every call make the arm. -/
+theorem HandlesCase.or {buf : TimerBuffer d v} {image : SimulationImage S} {body : Body S} {marks : Mark}
+    {arm : model.TransitionHandler} {case other : X → RustTime.image.NodeDescriptor → Raw → Prop}
+    (one : HandlesCase buf image body marks arm case) (two : HandlesCase buf image body marks arm other) :
+    HandlesCase buf image body marks arm fun x n a => case x n a ∨ other x n a :=
+  fun this is => is.elim (one this) (two this)
+
+/-! ## An arm with only the second body -/
+
+/-- The facts of the run for the second body, if `p` holds in no call of the arm. -/
+theorem InRun.second {reads : Reads S X T V W} {course : Course} {fix : Fixed T V W} {reached : X → MachineState S → Prop}
+    (run : InRun d image reads course fix arm (Split p yes no) reached)
+    (never : ∀ {n a s}, handler arm = (NodeDescriptor.kind n, kind a.kind) → ¬p n a s) : InRun d image reads course fix arm no reached :=
+  { run with
+    begun := fun there called call => run.begun there called (.inr ⟨never called.role, call⟩)
+    next := fun there called call => run.next there called (.inr ⟨never called.role, call⟩) }
+
+theorem HandlesAt.second {buf : TimerBuffer d v} {marks : Mark} (one : HandlesAt buf image no marks arm)
+    (never : ∀ {n a s}, handler arm = (NodeDescriptor.kind n, kind a.kind) → ¬p n a s) : HandlesAt buf image (Split p yes no) marks arm := by
+  intro x shown before n h a old children slot this sync wf live mem owner role call read ran
+  obtain ⟨seq, rows, req, r, S⟩ := one this sync wf live mem owner role call read ran
+  exact ⟨seq, rows, req, r, { S with op := .inr ⟨never (this ▸ role), S.op⟩ }⟩
+
+/-! ## The packet that goes into service -/
+
+open Classical in
+/-- The first choice for the calls of `p`, the second for the others. -/
+noncomputable def Split.choice (p : (n : NodeDescriptor) → Raw → RoleState S n.kind → Prop) (one two : Choice S) : Choice S :=
+  fun n a s => if p n a s then one n a s else two n a s
+
+/-- `Lawful.split`, when each body has a choice of its own. -/
+theorem Lawful.choose {one two : Choice S} (yes' : Lawful image one yes) (no' : Lawful image two no) :
+    Lawful image (Split.choice p one two) (Split p yes no) where
+  determinate := by
+    rintro h n a mark input seq rows rows' req req' r r' (⟨on, c⟩ | ⟨off, c⟩) (⟨on', c'⟩ | ⟨off', c'⟩)
+    · exact yes'.determinate c c'
+    · exact absurd on off'
+    · exact absurd on' off
+    · exact no'.determinate c c'
+  keys call := call.elim (fun c => yes'.keys c.2) fun c => no'.keys c.2
+  channels call := call.elim (fun c => yes'.channels c.2) fun c => no'.channels c.2
+  starts {h n a mark input seq rows req r} call := by
+    rcases call with ⟨on, c⟩ | ⟨off, c⟩
+    · have starts := yes'.starts c
+      have same : Split.choice p one two n a input = one n a input := if_pos on
+      exact ⟨fun k => same ▸ starts.ready k, starts.done, starts.other, starts.quiet⟩
+    · have starts := no'.starts c
+      have same : Split.choice p one two n a input = two n a input := if_neg off
+      exact ⟨fun k => same ▸ starts.ready k, starts.done, starts.other, starts.quiet⟩
 
 end DispatchProof

@@ -1,5 +1,6 @@
 import Proof.Dispatch.ArrivalArm
 import Proof.Dispatch.HostComplete
+import Proof.Dispatch.HostTurn
 import Proof.Dispatch.Mapped
 import Proof.Dispatch.PacingOpen
 import Proof.Dispatch.RemoteOpen
@@ -27,7 +28,7 @@ noncomputable def Setting.brings (r : Setting HeapT M A Y) (a : Raw) : Seen :=
 
 /-- The bodies of the nine arms. -/
 noncomputable def bodies (r : Setting HeapT M A Y) : model.TransitionHandler → Body Rows
-  | .HostTxReady | .SwitchTxReady => Serves r.image r.port
+  | .HostTxReady | .SwitchTxReady => Wakes r.image (fun _ d => d) (pathsOf r.values.chosen) r.port
   | .HostTxComplete | .SwitchTxComplete => Completes r.image (ports (finishing r.HPCC))
   | .HostPacketArrival => Queues r.image (Injects r.brings r.values.marks r.values.carried)
   | .HostRetransmissionTimeout => Timeout r.image
@@ -91,10 +92,10 @@ theorem packet_arrival (m : Machine r) {choice : Choice Rows} (s : MachineState 
     (mapped.together listed) calls o.sprayer.on o.sprayer.charted (fun there => has_table (still there).form)
     (fun there => given.lone (still there)) (fun there => given.filled (still there)) comes o.sized run w.buffer w.held w.rest
 
-/-- A stored packet has its facts, and it is one of the image or its maker kept `fits`. -/
+/-- The run knows each packet that it stores. -/
 theorem stored {arm : model.TransitionHandler} {body : Body Rows}
     {d : Driver A Rust Y} (run : InRun d r.image r.facts r.course r.values arm body r.During) (p : Nat) (known : HostArm.Known r.During p) :
-    ∃ t, r.values.identity p = some t ∧ (SwitchArm.Given r.net t ∨ r.fits t) := by
+    Identified r.net r.fits r.values.identity p := by
   obtain ⟨x, s, there, held⟩ := known
   obtain ⟨e, is⟩ := Option.ne_none_iff_exists'.mp held
   have now : r.facts.identity x p = some (SwitchArm.factsOf e.descriptor) := by
@@ -108,8 +109,7 @@ theorem stored {arm : model.TransitionHandler} {body : Body Rows}
 structure Shared (m : Machine r) (t : Tables r.d r.image) : Prop where
   declared : ∀ n ∈ r.net.nodes.val, descriptor n ∈ r.image.nodes
   mapped : Mapped r t
-  covered : (∀ p, HostArm.Known r.During p → ∃ t, r.values.identity p = some t ∧ (SwitchArm.Given r.net t ∨ r.fits t)) →
-    Wiring.Covered r.image r.net (pathsOf r.values.chosen) (HostArm.Known r.During)
+  covered : Wiring.Covered r.image r.net (pathsOf r.values.chosen) (Identified r.net r.fits r.values.identity)
   listed : Listed r.image r.values.identity
   accepted : Accepted r
   /-- A compute stage has a constant source. -/
@@ -121,20 +121,31 @@ structure Shared (m : Machine r) (t : Tables r.d r.image) : Prop where
   timeout : Timing r
   pacing : Clocking r
 
+/-- The wiring of the run, for each packet that the run knows. -/
+theorem Shared.wired {t : Tables r.d r.image} (m : Machine r) (o : Shared m t) :
+    HostArm.Wired r.image r.net (pathsOf r.values.chosen) r.course (Identified r.net r.fits r.values.identity) :=
+  Assembly.wired o.declared m.static.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 o.mapped.wiring o.covered
+
 /-- **The arms that do not depend on the timer tokens.** -/
 theorem Shared.arms {m : Machine r} {t : Tables r.d r.image} (o : Shared m t) (s : MachineState Rows) :
-    ∀ h, h ≠ .HostRetransmissionTimeout → h ≠ .HostPacingTimer → Shares r r.port.choice h (bodies r h)
-  | .HostTxReady, _, _ => ⟨Serves.protocol m.ids m.oracle, Serves.lawful s, fun w run =>
-      HostArm.ready_handles m.owned m.ids m.distinct (w.routed Into.host_ready)
-        (wired o.declared m.static.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 o.mapped.wiring (o.covered (stored run))) o.listed run w.buffer w.held w.rest⟩
+    ∀ h, h ≠ .HostRetransmissionTimeout → h ≠ .HostPacingTimer → Shares r (wakeChoice r.port) h (bodies r h)
+  | .HostTxReady, _, _ => ⟨Wakes.protocol m.ids m.oracle, Wakes.lawful unwritten s, fun w run => by
+      have port : writing (fun _ d => d) r.port = r.port := writing_none rfl
+      change InRun w.d r.image r.facts r.course r.values .HostTxReady (Wakes r.image (fun _ d => d) (pathsOf r.values.chosen) r.port) r.During at run
+      change HandlesAt w.buffer r.image (Wakes r.image (fun _ d => d) (pathsOf r.values.chosen) r.port) r.values.marks .HostTxReady
+      rw [← port] at run ⊢
+      exact wake_handles m.owned m.ids m.oracle m.distinct unwritten (fun _ _ _ => rfl) (fun ⟨_, _, ne⟩ => absurd rfl ne)
+        (ready_plain (w.routed Into.host_ready)) (o.wired m) o.listed o.accepted.count o.accepted.small o.accepted.steady o.accepted.one
+        o.packetArrival.sprayer o.packetArrival.sized (fun there => o.accepted.filled (run.still there)) run w.buffer w.held w.rest⟩
   | .HostTxComplete, _, _ => .of_arm (Completes.protocol m.ids m.oracle) (Completes.lawful m.oracle s) fun w run =>
       finishing_arm m.owned m.ids m.oracle m.distinct o.listed.packet (w.routed Into.host_done) run w.buffer w.held w.rest
   | .SwitchTxComplete, _, _ => .of_arm (Completes.protocol m.ids m.oracle) (Completes.lawful m.oracle s) fun w run =>
       ports_arm (finishing r.HPCC) hosts_agree m.owned m.ids m.oracle m.distinct o.switchReady.remains o.listed.packet (w.routed Into.switch_done) run w.buffer w.held w.rest
   | .HostPacketArrival, _, _ => packet_arrival m s o.accepted o.listed o.mapped o.packetArrival
   | .HostRemoteArrival, _, _ => remote_arrival m o.accepted o.listed o.mapped o.remoteArrival
-  | .SwitchTxReady, _, _ => switch_ready m s o.accepted o.listed o.mapped o.switchReady fun run =>
-      wired o.declared m.static.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 o.mapped.wiring (o.covered (stored run))
+  | .SwitchTxReady, _, _ => ⟨Wakes.protocol m.ids m.oracle, Wakes.lawful unwritten s, fun w run =>
+      (switch_ready m s o.accepted o.listed o.mapped o.switchReady (fun run => (o.wired m).mono (stored run))).handles w
+        (run.second TakesSender.host) |>.second TakesSender.host⟩
   | .SwitchRemoteArrival, _, _ => switch_arrival m s o.accepted o.listed o.mapped o.switchReady o.switchArrival
   | .HostRetransmissionTimeout, no, _ => absurd rfl no
   | .HostPacingTimer, _, no => absurd rfl no
@@ -145,7 +156,7 @@ structure Open (m : Machine r) (t : Tables r.d r.image) : Prop extends Shared m 
   tokens : Loaded r
 
 theorem Open.proves {m : Machine r} {t : Tables r.d r.image} (o : Open m t) (s : MachineState Rows) (h : model.TransitionHandler) :
-    Proves m r.port.choice h (bodies r h) := by
+    Proves m (wakeChoice r.port) h (bodies r h) := by
   refine Shares.proves ?_ o.enters
   by_cases timeout : h = .HostRetransmissionTimeout
   · subst timeout; exact retransmission m s o.accepted o.listed o.mapped o.tokens o.timeout
@@ -156,7 +167,7 @@ theorem Open.proves {m : Machine r} {t : Tables r.d r.image} (o : Open m t) (s :
 /-- **The run of the shipped driver, from its nine arms.** -/
 theorem Open.assembled {m : Machine r} {t : Tables r.d r.image} (o : Open m t) {q last : Queue HeapT M} {y : Y}
     {final : Rust} {s : MachineState Rows} (w : Whole r q last y final s) :
-    Lawful r.image r.port.choice (Dispatched (bodies r)) ∧
+    Lawful r.image (wakeChoice r.port) (Dispatched (bodies r)) ∧
       ∃ frames after, Execution r.c r.d r.image (pinned (Dispatched (bodies r)) origin) r.shape q s
         r.x₀ y last final r.log frames after :=
   Assembly.assembled m (o.proves s) w

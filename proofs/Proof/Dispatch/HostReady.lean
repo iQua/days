@@ -919,7 +919,7 @@ theorem served {HPCC SPRAY : Bool} {x x0 y : Rust} {node : image.NodeDescriptor}
 
 /-- **What the shipped arm does.** If the card takes the queue or nobody, the call is `Took`. Otherwise the card takes a
     sender: it waits at the card, and `host_frame` and `serve` do the rest from the state `x1`, in which the token is
-    spent. `apart` says that a packet of the queue does not wait at the next LP. -/
+    spent. `apart` says that a packet that the card takes from the queue does not wait at the next LP. -/
 theorem took {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {before out : alloc.vec.Vec event.Event} (whole : x.local_node = none)
     (single : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1)
@@ -927,7 +927,8 @@ theorem took {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {par
     (seats : ∀ s link, (states x.hosts)[node.state_slot.val]? = some s → s.pfc = some link → Orderly link s.generators.val.length)
     (unique : ∀ R, (hosts sentBits x)[node.state_slot.val]? = some R → R.queue.Nodup)
     (apart : ∀ {R : Row Kept} {i : Nat} {payload : event.PayloadId} {e link via} {t : U64},
-      (hosts sentBits x)[node.state_slot.val]? = some R → R.queue[i]? = some payload.val →
+      (hosts sentBits x)[node.state_slot.val]? = some R → takes R.rest.net R.rest.state (Row.seen x R) = some .queue →
+      R.queue[i]? = some payload.val →
       packets x payload.val = some e → e.descriptor.id = payload → decodes SPRAY x e.descriptor = ok via →
       pathVia x.image via R.rest.state.egress_link e.descriptor = some (link, t) →
       link.source = node.id → ∀ n ∈ x.image.nodes.val, n.id = t → Absent sentBits x (descriptor n) payload.val)
@@ -1002,7 +1003,7 @@ theorem took {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {par
     obtain ⟨seq, N, payload, e, link, target, arrival, departure, last, via, _, cursor, at2, shifted, sent⟩ :=
       served (sentBits := sentBits) slotted whole single store idle (F.trans F2) (kept2.trans kept) (rounded_records _ _)
         (unique R old) (fun {payload e link via t} at' stored named choice path source _ =>
-          apart (i := i.val) old (by simp [R, row, at']) stored named choice path source) run
+          apart (i := i.val) old asks (by simp [R, row, at']) stored named choice path source) run
     obtain rfl : id = payload := Option.some.inj (at'.symm.trans at2)
     have pick : picked R.rest (Row.seen x R) = some i.val := by
       have asks : takes R.rest.net R.rest.state (Row.seen x R) = some .queue := asks

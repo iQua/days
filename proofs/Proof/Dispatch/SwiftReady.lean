@@ -6,9 +6,8 @@ import Proof.Dispatch.Wired
 /-! # A Swift host sends its next packet
 
 In a run with Swift, a wake of the transmitter goes to the common handler `host_tx_ready`, and
-the dispatcher then writes the time into the packet that leaves. `swift_ready_handles` shows that
-this pair is one step of the model: the packet that waited leaves, and in service it has its
-departure time. -/
+the dispatcher then writes the time into the packet that leaves (`swift_ready_routes`). `wake_handles`
+(`HostTurn.lean`) takes both as one step: in service the packet has its departure time. -/
 
 namespace DispatchProof.HostArm
 
@@ -50,29 +49,6 @@ theorem swift_ready_routes {A Y : Type} {d : Driver A Rust Y} (enters : Into.Ent
     · simp [here, Ne.symm here]
 
 variable {image : SimulationImage (family (Role Kept))}
-
-/-- **The arm `host_tx_ready` in a run with Swift**, when the card takes the queue or nobody. -/
-theorem swift_ready_handles {A Y : Type} {d : Driver A Rust Y} {other : Port (Role Kept)}
-    {net : RustTime.image.SimulationImage} {good : SwitchArm.Kept → Prop} {course : Course}
-    {reached : Reached Kept} {fits : SwitchArm.Facts → Prop}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
-    (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
-    (distinct : ∀ p, (course p).Nodup)
-    (enters : Into.Enters d Into.swiftly)
-    (queue : ∀ {x n a old y out}, d.ops.dispatch_into x n .HostTxReady a old = ok (.Ok (), y, out) → ¬SenderNext fix.sent x n)
-    (lone : Lone image course fix.sent reached)
-    (wired : Wired image net (pathsOf fix.chosen) course (Known reached))
-    (listed : Listed image fix.identity)
-    (run : InRun d image (reads false net fits payloads) course fix .HostTxReady
-      (Serves image (writing stamped (portOf false fix other))) reached)
-    (buf : TimerBuffer d (view (hostStorage fix.sent) image
-      (Inv fix.sent image (hosts fix.sent) good course payloads reached)))
-    (held : buf.held = (hostStorage fix.sent).timers)
-    (rest' : buf.rest = Rest (hostStorage fix.sent) image
-      (Inv fix.sent image (hosts fix.sent) good course payloads reached)) :
-    HandlesAt buf image (Serves image (writing stamped (portOf false fix other))) fix.marks .HostTxReady := by
-  intro x shown before n h a old children slot
-  exact ready_writes owned ids distinct stamped_writes (fun _ => lone) (swift_ready_routes enters) queue wired listed run buf held rest'
 
 /-- **Only switches relay packets**: on the route and on the reverse route of each flow, each link
     after the first starts at a switch. -/

@@ -21,7 +21,7 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y}
 
 /-- The bodies of the nine arms in a run with Swift. Five are those of a run without it. -/
 noncomputable def swiftBodies (r : Setting HeapT M A Y) : model.TransitionHandler → Body Rows
-  | .HostTxReady => Serves r.image (writing stamped r.port)
+  | .HostTxReady => Wakes r.image stamped (pathsOf r.values.chosen) (writing stamped r.port)
   | .HostRemoteArrival => Answers r.image (swiftReplies r.values.content r.values.carried)
   | .HostRetransmissionTimeout => SwiftTimeout r.image r.values.loaded
   | .HostPacingTimer => SwiftPacing r.image r.values.loaded r.values.timed
@@ -74,24 +74,16 @@ theorem Mapped.away {t : Tables r.d r.image} (o : Mapped r t) (p : Nat) (ticks :
 
 /-- **The transmitter of a host**, which stamps a Swift packet. -/
 theorem SwiftOpen.ready {m : Machine r} {t : Tables r.d r.image} (o : SwiftOpen m t) (s : MachineState Rows) :
-    Proves m r.port.choice .HostTxReady (Serves r.image (writing stamped r.port)) := by
-  refine ⟨Serves.protocol m.ids m.oracle, Serves.lawful (port := writing stamped r.port) s, fun run => ?_⟩
-  have wired := wired o.declared m.static.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 o.mapped.wiring (o.covered (stored run))
-  have lone : Lone r.image r.course r.values.sent r.During :=
+    Proves m (wakeChoice r.port) .HostTxReady (Wakes r.image stamped (pathsOf r.values.chosen) (writing stamped r.port)) := by
+  refine ⟨Wakes.protocol m.ids m.oracle, Wakes.lawful (port := writing stamped r.port) stamped_writes s, fun run => ?_⟩
+  have first : Lone r.image r.course r.values.sent r.During :=
     { first := fun declared host next => by
         rw [o.mapped.course] at next ⊢; exact o.relayed.first o.unsprayed declared host next
       filled := fun there => o.accepted.filled (run.still there) }
-  have hpcc := o.hpcc
-  have spray := o.spray
-  have enters := o.enters
-  have listed := o.listed
-  clear o
-  obtain ⟨c, d, image, net, HPCC, SPRAY, fits, good, course, x₀, events, log⟩ := r
-  change HPCC = false at hpcc
-  change SPRAY = false at spray
-  subst hpcc spray
-  intro x shown before n h a old children slot
-  exact swift_ready_handles m.owned m.ids m.distinct enters lone wired listed run m.buffer rfl rfl
+  exact wake_handles (HPCC := r.HPCC) m.owned m.ids m.oracle m.distinct stamped_writes (fun on => absurd (o.spray.symm.trans on) nofun)
+    (fun _ => first) (by rw [o.hpcc, o.spray]; exact swift_ready_routes o.enters) (o.wired m) o.listed o.accepted.count o.accepted.small
+    o.accepted.steady o.accepted.one o.packetArrival.sprayer o.packetArrival.sized (fun there => o.accepted.filled (run.still there)) run
+    m.buffer rfl rfl
 
 /-- **The arrival of a packet at a host.** -/
 theorem SwiftOpen.arrival {m : Machine r} {t : Tables r.d r.image} (o : SwiftOpen m t) {choice : Choice Rows} :
@@ -145,7 +137,7 @@ theorem SwiftOpen.ticking {m : Machine r} {t : Tables r.d r.image} (o : SwiftOpe
 
 /-- **The nine arms of a run with Swift.** -/
 theorem SwiftOpen.proves {m : Machine r} {t : Tables r.d r.image} (o : SwiftOpen m t) (s : MachineState Rows) :
-    ∀ h, Proves m r.port.choice h (swiftBodies r h)
+    ∀ h, Proves m (wakeChoice r.port) h (swiftBodies r h)
   | .HostTxComplete => o.common (o.arms s .HostTxComplete nofun nofun) fun role => .done (by
       have := (Prod.mk.inj role).2; rename_i a; cases k : a.kind <;> simp [k, kind] at this ⊢)
   | .HostPacketArrival => o.common (o.arms s .HostPacketArrival nofun nofun) fun role => .source (by
@@ -161,7 +153,7 @@ theorem SwiftOpen.proves {m : Machine r} {t : Tables r.d r.image} (o : SwiftOpen
 /-- **The run of the shipped driver with Swift, from its nine arms.** -/
 theorem SwiftOpen.assembled {m : Machine r} {t : Tables r.d r.image} (o : SwiftOpen m t) {q last : Queue HeapT M} {y : Y}
     {final : Rust} {s : MachineState Rows} (w : Whole r q last y final s) :
-    Lawful r.image r.port.choice (Dispatched (swiftBodies r)) ∧
+    Lawful r.image (wakeChoice r.port) (Dispatched (swiftBodies r)) ∧
       ∃ frames after, Execution r.c r.d r.image (pinned (Dispatched (swiftBodies r)) origin) r.shape q s
         r.x₀ y last final r.log frames after :=
   Assembly.assembled m (o.proves s) w
