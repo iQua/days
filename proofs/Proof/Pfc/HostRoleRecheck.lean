@@ -40,7 +40,7 @@ theorem Inventory.recheck (index : Inventory entries holds table stages classes 
     (read : ∀ (c : Usize) s, sets.val[c.val]? = some s →
       gate.call b c = ok (!(ids s).isEmpty))
     (add : ∀ (v : V) (c i : Usize), c.val < 8 →
-      visit.call_mut v (c, i) = ok ((), put v (c.val, i.val)))
+      visit.visit v c i = ok (put v (c.val, i.val)))
     (empty : ∀ x, ¬ contains initial x)
     (insert : ∀ v x y, y.1 < 8 → y.2 < table.items.val.length →
       (contains (put v y) x ↔ x = y ∨ contains v x)) :
