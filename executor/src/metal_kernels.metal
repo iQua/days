@@ -11333,10 +11333,8 @@ inline bool dispatch_host_tcp_remote(
                 }
                 generators[generator + G_TCP_TIMER_ACTIVE] = 0;
             }
-            if (
-                control[CTL_PHASE] == TCP_FAST_RECOVERY &&
-                acknowledgment < generators[generator + G_TCP_RECOVERY_HIGH]
-            ) {
+            // Below the recovery point the next byte is missing, in fast recovery and after a timeout.
+            if (acknowledgment < generators[generator + G_TCP_RECOVERY_HIGH]) {
                 retransmit = true;
                 retransmit_sequence = acknowledgment;
             }
