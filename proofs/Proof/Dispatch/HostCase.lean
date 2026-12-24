@@ -88,6 +88,13 @@ variable {sentBits : SentBits}
 attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
 
+/-- A node with the role of a host is a host. -/
+theorem hosted_by {n : image.NodeDescriptor} (kind : NodeKind.host = (descriptor n).kind) : n.kind = .Host := by
+  change _ = role n.kind at kind
+  cases k : n.kind with
+  | Host => rfl
+  | Switch => rw [k] at kind; cases kind
+
 /-! ## From the handler to the run
 
 `alone` is the run-level half of every arrival that puts no packet into the queue. -/
@@ -207,6 +214,20 @@ theorem Fits.filled {image : SimulationImage (family (Role Kept))} {net : RustTi
   cases k with
   | host => exact List.length_mapIdx.trans still.lengths.1
   | switch => exact List.length_mapIdx.trans still.lengths.2
+
+/-- The host `slot` of a reached state is the host `slot` of the image, with the same fixed parts. -/
+theorem Still.host_at {net : RustTime.image.SimulationImage} {x : Rust} (still : Still net x) {slot : Nat}
+    {h : RustTime.image.HostState} (at' : (states x.hosts)[slot]? = some h) :
+    ∃ h0, net.host_states.val[slot]? = some h0 ∧ h0.generators.val.map fixedOf = h.generators.val.map fixedOf ∧
+      HostArm.planned h0.stages.val = HostArm.planned h.stages.val := by
+  have gens := congrArg (·[slot]?) still.fixed
+  have stages := congrArg (·[slot]?) still.planned
+  simp only [senders, others, List.getElem?_map, List.getElem?_mapIdx, at', Option.map_some] at gens stages
+  cases first : net.host_states.val[slot]? with
+  | none => rw [first] at gens; cases gens
+  | some h0 =>
+  rw [first] at gens stages
+  exact ⟨h0, rfl, (Option.some.inj gens).symm, (Option.some.inj stages).symm⟩
 
 /-- The senders keep their flows, so no two senders of a reached host have the same one. -/
 theorem Fits.distinct {image : SimulationImage (family (Role Kept))} {net : RustTime.image.SimulationImage}

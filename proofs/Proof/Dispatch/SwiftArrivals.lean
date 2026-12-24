@@ -33,7 +33,7 @@ theorem swiftReplies_once {sent : Sent} {carried : Carried} {k input a plan plan
   obtain rfl := came.once came'
   cases kind : p.kind <;> rw [kind] at one two <;> first
     | exact swiftDataReplies_once one two
-    | exact pairReplies_once swiftHears_once one two
+    | exact pairReplies_once (hears := swiftHears) swiftHears_once one two
     | exact hostReplies_once one two
 
 /-- A packet that Swift leaves alone has the step of a run without Swift. -/

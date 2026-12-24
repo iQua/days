@@ -136,7 +136,7 @@ theorem Screened.shared (p : Screened HPCC SPRAY im)
     switchReady := ⟨p.moded.symm, rfl, frame_fits im⟩
     switchArrival := ⟨p.flowing.classed, Launch.rooted (l := first HPCC SPRAY c d sides im x log) linking⟩
     timeout := ⟨p.apart, sprayer, fun _ fits => fits⟩
-    pacing := ⟨p.apart, p.alone, fun on => (woven on).elim fun _ is => p.spraying.recovers is, sprayer, Launch.ways (l := first HPCC SPRAY c d sides im x log) passed o.tabled channels
+    pacing := ⟨sprayer, Launch.ways (l := first HPCC SPRAY c d sides im x log) passed o.tabled channels
       (Passed.formed (l := first HPCC SPRAY c d sides im x log) passed start inner).1.1
       (Passed.facts (l := first HPCC SPRAY c d sides im x log) passed start inner) staging start (fun _ fits => fits.noticed), staging.timers, fun _ fits => fits⟩ }
 

@@ -7,7 +7,7 @@ import Proof.Dispatch.StageLanding
 A pause frame and a credit return end at the host, change the link control of the host, and may let its card send again. So
 the host asks its card, and sends itself a token if the card would take a packet. `controlReplies` is this step. `Controls`
 says what one kind of packet does to the link control. `control_arrival` proves that the shipped engine takes the step, for
-each kind whose handler does what `Controlled` says. -/
+each kind whose handler does what `LinkMoved` says. -/
 
 namespace DispatchProof.HostArm
 
@@ -61,7 +61,7 @@ theorem controlReplies_once {sent : Sent} {controls : Controls}
 
 /-- What the shipped handler of one kind did: the packet ended, the link control changed, and the host asked its card if
     `asks`. `z` is the run before the question. -/
-structure Controlled (controls : Controls) (x y z : Rust) (node : image.NodeDescriptor) (a : Raw) (packet : image.PacketDescriptor)
+structure LinkMoved (controls : Controls) (x y z : Rust) (node : image.NodeDescriptor) (a : Raw) (packet : image.PacketDescriptor)
     (s : image.HostState) (link link' : image.HostPfcState) (asks : Bool) (blank out : Children) : Prop where
   port : s.pfc = some link
   step : controls packet a s.egress_link link link' asks
@@ -85,9 +85,9 @@ def askedAt (s : image.HostState) (link : image.HostPfcState) (token : Option ev
   { s with pfc := some link, tx_ready_pending := s.tx_ready_pending || token.isSome, next_origin_seq := cursor }
 
 /-- **The question to the card, or none.** `token` names the packet of `tokenOf`. -/
-theorem Controlled.answers {controls : Controls} {x y z : Rust} {node : image.NodeDescriptor} {a : Raw}
+theorem LinkMoved.answers {controls : Controls} {x y z : Rust} {node : image.NodeDescriptor} {a : Raw}
     {packet : image.PacketDescriptor} {s : image.HostState} {link link' : image.HostPfcState} {asks : Bool} {blank out : Children}
-    (C : Controlled controls x y z node a packet s link link' asks blank out) (fair : controls.Fair) (whole : x.local_node = none)
+    (C : LinkMoved controls x y z node a packet s link link' asks blank out) (fair : controls.Fair) (whole : x.local_node = none)
     (still : Still x.image x) (owner : node.id = a.target) :
     ∃ token last, y.packets = z.packets ∧
       token.map (·.val) = (if asks then tokenOf (s.in_service.map (·.val)) s.tx_ready_pending x.image { s with pfc := some link' }
@@ -139,7 +139,7 @@ theorem control_arrival {image : SimulationImage (family (Role Kept))} {SPRAY : 
     (does : ∀ {x y : Rust} {n : RustTime.image.NodeDescriptor} {a : Raw} {old out : Children}, Real (hostStorage sentBits) x →
       case x n a → n.id = a.target → d.ops.dispatch_into x n .HostRemoteArrival a old = ok (.Ok (), y, out) →
       ∃ blank e z s link link' asks, blank.val = [] ∧ packets x a.payload.val = some e ∧
-        Controlled controls x y z n a e.descriptor s link link' asks blank out)
+        LinkMoved controls x y z n a e.descriptor s link link' asks blank out)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :

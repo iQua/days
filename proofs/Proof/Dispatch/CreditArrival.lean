@@ -122,7 +122,7 @@ theorem repaid {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : im
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (owner : node.id = a.target)
     (kind : packet.kind = .CreditReturn header)
     (run : scalar.host.TransitionState.host_credit_return_arrival x node a header blank = ok (.Ok (), y, out)) :
-    ∃ z s link link' asks, Controlled creditControls x y z node a packet s link link' asks blank out := by
+    ∃ z s link link' asks, LinkMoved creditControls x y z node a packet s link link' asks blank out := by
   unfold scalar.host.TransitionState.host_credit_return_arrival at run
   obtain ⟨⟨r, x1⟩, mark, run⟩ := bound run
   cases r with
@@ -143,7 +143,6 @@ theorem repaid {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : im
   | none => cases same run
   | some old =>
   obtain ⟨link, port, counter, restored⟩ := counter_lent lend1
-  dsimp only at run
   obtain ⟨⟨r, credit⟩, refund, run⟩ := bound run
   cases r with
   | Err e => simp at run
@@ -153,7 +152,7 @@ theorem repaid {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : im
   obtain ⟨hs, eq, slots, own⟩ := put { s with pfc := some (withBalance link credit) }
   rw [eq] at run
   have slotted : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
-  exact ⟨_, s, link, _, true, port, ⟨header, old, credit, kind, counter, by rw [← owner]; exact refund, rfl, rfl⟩,
+  exact ⟨({ x with packets := ps, hosts := hs } : Rust), s, link, _, true, port, ⟨header, old, credit, kind, counter, by rw [← owner]; exact refund, rfl, rfl⟩,
     ⟨by rw [slotted]; exact host, by rw [slotted]; exact own, slots, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
       ⟨rfl, rfl, congrArg Prod.snd slots⟩, rfl⟩, store', ends, run⟩
 

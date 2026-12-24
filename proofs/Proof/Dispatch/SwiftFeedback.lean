@@ -49,28 +49,6 @@ theorem scale_read {x : Rust} {node : image.NodeDescriptor} {s : image.HostState
     cases same run
     exact scaled (by simpa using host) at' kind read
 
-/-- `on_feedback` is the feedback step of the Swift specification. -/
-theorem on_feedback_shared : RustSwift.swift.on_feedback = swift.on_feedback := by
-  with_unfolding_all rfl
-
-/-- The table of the store is the table of the specification. -/
-theorem scale_spec {q : image.SwiftGenerator} {table : swift.SwiftScaleTable} (usual : SwiftProof.SenderInv q)
-    (scale : scaleOf q = ok table) : SwiftProof.ScaleTableMatches q table := by
-  obtain ⟨most, times, build⟩ := bound scale
-  have value : most.val = q.max_cwnd_packets.val * SwiftSpec.Q16 := by
-    have := UScalar.mul_equiv q.max_cwnd_packets swift.SWIFT_Q16
-    rw [show UScalar.mul q.max_cwnd_packets swift.SWIFT_Q16 = ok most from times] at this
-    simpa [swift.SWIFT_Q16, SwiftSpec.Q16] using this.2.1
-  have bound' := usual.max_cwnd_bound
-  have small : most.val ≤ 2 ^ 32 := by
-    rw [value]; simp only [SwiftSpec.maxCwndPacketsBound, SwiftSpec.Q16] at bound' ⊢; omega
-  obtain ⟨t, ran, entries⟩ := SwiftProof.build_scale_table_refines q.min_cwnd_q16 most q.flow_scale_ns
-    (by rw [value]; exact usual.min_le_max) small
-  rw [show RustSwift.swift.build_scale_table = swift.build_scale_table by with_unfolding_all rfl] at ran
-  obtain rfl := same (build.symm.trans ran)
-  intro b inside
-  rw [← value]; exact entries b inside
-
 /-- **The delay tables are right in each state of the run.** -/
 theorem Still.scaled {net : image.SimulationImage} {x : Rust} (still : Still net x) : Scaled x := by
   intro slot p s g q t host at' kind read
@@ -128,6 +106,7 @@ private theorem frontier {q : image.SwiftGenerator} {ack now : U64} {said : swif
       Clock now q.rto_ns (q.snd_una < q.next_psn) (v.2.snd_una < v.2.next_psn) q.rto_deadline_ns v.2.rto_deadline_ns
         o.superseded_rto_ns o.new_rto_ns := by
   unfold swift.apply_feedback_frontier
+  simp only [swift.on_its_way, bind_ok, decide_eq_true_eq]
   refine Holds.bind fun _ _ => Holds.pair (Holds.pair (Holds.bind fun _ _ => Holds.bind fun una picked => ?_))
   have grows : q.snd_una.val ≤ una.val := by
     split at picked <;> cases same picked
@@ -320,12 +299,6 @@ theorem swift_spared {net : image.SimulationImage} {packet : image.PacketDescrip
 
 /-! ## The shipped handler -/
 
-theorem hosted_by {n : image.NodeDescriptor} (kind : NodeKind.host = (descriptor n).kind) : n.kind = .Host := by
-  change _ = role n.kind at kind
-  cases k : n.kind with
-  | Host => rfl
-  | Switch => rw [k] at kind; cases kind
-
 /-- What an unchanged entry leaves of the store. -/
 private theorem unwritten {store : scalar.HostStore} {slot : Usize} {s : image.HostState} {i : stage_index.HostStageSlot}
     {back : Option (image.HostState × stage_index.HostStageSlot) → scalar.HostStore}
@@ -504,10 +477,6 @@ theorem swift_heard {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {blank 
       (fun i here => by obtain rfl := Option.some.inj (slot.symm.trans here); exact first) borrow
     obtain rfl : s0 = s := Option.some.inj (host.symm.trans L.state)
     obtain rfl : g0 = g := Option.some.inj (at'.symm.trans L.generator)
-    have g_eq : (SourceTick.view s0 g0 z.packets).generator = g0 := rfl
-    have pfc_eq : (SourceTick.view s0 g0 z.packets).pfc = s0.pfc := rfl
-    have seq_eq : (SourceTick.view s0 g0 z.packets).port.next_origin_seq = s0.next_origin_seq := rfl
-    simp only [g_eq, pfc_eq, seq_eq] at run
     obtain ⟨waited, was, run⟩ := bound run
     obtain ⟨⟨r, g1, q1⟩, step, run⟩ := bound run
     cases r with
@@ -532,7 +501,7 @@ theorem swift_heard {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {blank 
       res.superseded_rto_ns, none⟩
     have R : Reacted swiftHears x _ node a e.descriptor blank out1 s0 i g0 position new pfc cursor :=
       L.reacted (transitions := trace) C (out := new) ⟨said, header, q, t, _, g1, q1, word, kind, scale, plain, rfl⟩ (.refl _ _)
-        (priority_of routed) was seat sent replaced
+        (priority_of (x := z) (by change scalar.image_flow z.image _ = _; rw [C.net]; exact routed)) was seat sent replaced
     refine ⟨e, _, y, out1, out, s0, i, g0, position, new, pfc, cursor, stored, ?_, R, ask, rfl, rfl⟩
     cases is : e.descriptor.kind <;> cases said <;> rw [is] at word <;> first | exact word.elim | rfl
   all_goals cases same run

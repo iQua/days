@@ -72,7 +72,7 @@ theorem selective_data_spec {node : event.NodeId} {count received next sourced r
     (arrive : scalar.selective.arrive receiver packet header = ok (.Ok arrival, r'))
     (respond : scalar.selective.answer node count a.key packet header r' arrival received next sourced idle pending false =
       ok (.Ok (answer, ready, none), received', next', sourced', pending')) :
-    ∃ res, SelectiveSpec.onData c (SelectiveProof.receiverState receiver) ⟨header.psn.val, packet.size_bytes.val, packet.ecn_marked⟩ = some res ∧
+    ∃ res, SelectiveSpec.onData c.sender.mtuBytes c.sender.totalBytes c.reorderPackets (SelectiveProof.receiverState receiver) ⟨header.psn.val, packet.size_bytes.val, packet.ecn_marked⟩ = some res ∧
       SelectiveProof.ReceiverInv r' ∧ SelectiveProof.receiverState r' = res.state ∧
       SelectiveProof.receiverAction arrival.outcome.action = res.action ∧
       match answer, res.reply with

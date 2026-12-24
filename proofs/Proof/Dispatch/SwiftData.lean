@@ -1,3 +1,4 @@
+import Proof.Dispatch.RoceData
 import Proof.Dispatch.SwiftFeedback
 import Proof.Dispatch.StageReceive
 import Proof.Dispatch.AnswerFits
@@ -155,7 +156,7 @@ theorem swift_received {node : event.NodeId} {count stop received next sourced r
     cases r5 with
     | Err e => simp at run
     | Ok id =>
-    obtain ⟨named, counter⟩ := allocated alloc
+    obtain ⟨named, counter⟩ := allocated (by unfold scalar.qp.allocate; unfold scalar.swift.allocate at alloc; exact alloc)
     simp only [bind_ok] at run
     obtain ⟨f, made, run⟩ := bound run
     obtain ⟨_, _, run⟩ := bound run

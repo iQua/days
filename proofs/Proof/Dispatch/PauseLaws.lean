@@ -165,7 +165,7 @@ theorem command_spec {a : Raw} {header : image.PfcHeader} {sets sets' : Paused} 
     exact ⟨new, List.getElem?_set_self (by simpa using small), by rw [stored]; exact view.after⟩
   · rw [List.getElem?_set_ne (Ne.symm same')]
     have other : (f.maskAfter p.mask).getD j [] = p.mask.getD j [] :=
-      PfcControl.step_other_priority .switch p f same'
+      PfcControl.step_other_priority p f same'
     rw [other]
     exact before j small
 
