@@ -61,7 +61,7 @@ theorem uses_cases (a : Accept.Accepted HPCC SPRAY SWIFT im last) (here : im.nod
     | PacketArrival => exact .inl ⟨e, listed, target, .inr (.inl kind), id⟩
     | PacingTimer => exact .inl ⟨e, listed, target, .inr (.inr kind), id⟩
     | TxReady =>
-      obtain ⟨_, _, _, _, _, _, places, _⟩ := V.places
+      obtain ⟨_, _, _, places, _⟩ := V.places
       exact absurd kind ((Placed.positions places).quiet e (by simpa [slice_val] using listed))
     | TxComplete =>
       have served := (Start.completions_match V.services V.nodes V.targets V.one).1 e listed kind n (List.mem_of_getElem? here) (congrArg UScalar.val target).symm

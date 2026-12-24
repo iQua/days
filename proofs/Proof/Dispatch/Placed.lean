@@ -405,10 +405,16 @@ abbrev Names := alloc.collections.btree.map.BTreeMap Id Named alloc.alloc.Global
 structure Kept (done : List Ev) (P : Ev → Prop) (one two : Option Usize) : Prop where
   order : one = none → two = none
   sole : two = none → ∀ i e, done[i]? = some e → P e → ∃ j, one = some j ∧ j.val = i
+  real : ∀ j, one = some j → ∃ e, done[j.val]? = some e ∧ P e
+
+theorem Kept.longer {done : List Ev} {P : Ev → Prop} {one two : Option Usize} (kept : Kept done P one two) (e : Ev) :
+    ∀ j, one = some j → ∃ f, (done ++ [e])[j.val]? = some f ∧ P f := fun j is => by
+  obtain ⟨f, at', holds⟩ := kept.real j is
+  exact ⟨f, by rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp at').1]; exact at', holds⟩
 
 theorem Kept.miss {done : List Ev} {P : Ev → Prop} {one two : Option Usize} {e : Ev} (kept : Kept done P one two)
     (other : ¬P e) : Kept (done ++ [e]) P one two := by
-  refine ⟨kept.order, fun no i f at' holds => ?_⟩
+  refine ⟨kept.order, fun no i f at' holds => ?_, kept.longer e⟩
   rcases Nat.lt_or_ge i done.length with less | more
   · rw [List.getElem?_append_left less] at at'; exact kept.sole no i f at' holds
   · rw [List.getElem?_append_right more] at at'
@@ -417,14 +423,15 @@ theorem Kept.miss {done : List Ev} {P : Ev → Prop} {one two : Option Usize} {e
     exact absurd (this ▸ holds) other
 
 theorem Kept.hit {done : List Ev} {P : Ev → Prop} {one two one' two' : Option Usize} {e : Ev} {i : Usize}
-    (kept : Kept done P one two) (at' : i.val = done.length)
+    (kept : Kept done P one two) (at' : i.val = done.length) (here : P e)
     (run : validate.placement.first_two one two i = ok (one', two')) : Kept (done ++ [e]) P one' two' := by
   cases one with
   | none =>
     obtain rfl := kept.order rfl
     obtain ⟨rfl, rfl⟩ : some i = one' ∧ none = two' := by
       simpa [validate.placement.first_two, core.option.Option.is_none] using run
-    refine ⟨by simp, fun _ j f found holds => ⟨i, rfl, ?_⟩⟩
+    refine ⟨by simp, fun _ j f found holds => ⟨i, rfl, ?_⟩, fun j is => ⟨e, ?_, here⟩⟩
+    swap; · cases is; simp [at']
     rcases Nat.lt_or_ge j done.length with less | more
     · rw [List.getElem?_append_left less] at found
       obtain ⟨_, eq, _⟩ := kept.sole rfl j f found holds
@@ -437,11 +444,11 @@ theorem Kept.hit {done : List Ev} {P : Ev → Prop} {one two one' two' : Option 
     | none =>
       obtain ⟨rfl, rfl⟩ : some j = one' ∧ some i = two' := by
         simpa [validate.placement.first_two, validate.placement.first, core.option.Option.is_none] using run
-      exact ⟨by simp, by simp⟩
+      exact ⟨by simp, by simp, kept.longer e⟩
     | some k =>
       obtain ⟨rfl, rfl⟩ : some j = one' ∧ some k = two' := by
         simpa [validate.placement.first_two, validate.placement.first, core.option.Option.is_none] using run
-      exact ⟨by simp, by simp⟩
+      exact ⟨by simp, by simp, kept.longer e⟩
 
 /-- An event of packet `p` of kind `k`. -/
 def Of (p : Nat) (k : Kind) (e : Ev) : Prop := e.payload.val = p ∧ e.kind = k
@@ -495,7 +502,7 @@ theorem Sums.note {done : List Ev} {n m : Named} {e : Ev} {i : Usize} (sums : Su
     obtain ⟨⟨a, b⟩, two, step⟩ := bound step
     cases same step
     cases same run
-    exact ⟨sums.input.hit at' two, sums.completion.miss (no (by simp [kind])), sums.arrival.miss (no (by simp [kind])),
+    exact ⟨sums.input.hit at' ⟨rfl, kind⟩ two, sums.completion.miss (no (by simp [kind])), sums.arrival.miss (no (by simp [kind])),
       sums.timer.miss (no (by simp [kind])), fun h => more (P := (· = .PacketArrival)) kind (sums.other h), by simp⟩
   | TxComplete =>
     simp only [kind, decide_true, ite_true, reduceCtorEq, decide_false, Bool.false_eq_true, ite_false,
@@ -505,7 +512,7 @@ theorem Sums.note {done : List Ev} {n m : Named} {e : Ev} {i : Usize} (sums : Su
     cases same step
     obtain ⟨⟨a, b⟩, two, run⟩ := bound run
     cases same run
-    exact ⟨sums.input.miss (no (by simp [kind])), sums.completion.hit at' two, sums.arrival.miss (no (by simp [kind])),
+    exact ⟨sums.input.miss (no (by simp [kind])), sums.completion.hit at' ⟨rfl, kind⟩ two, sums.arrival.miss (no (by simp [kind])),
       sums.timer.miss (no (by simp [kind])), fun h => absurd h (some_other one), by simp⟩
   | RemoteArrival =>
     simp only [kind, decide_true, ite_true, reduceCtorEq, decide_false, Bool.false_eq_true, ite_false,
@@ -515,7 +522,7 @@ theorem Sums.note {done : List Ev} {n m : Named} {e : Ev} {i : Usize} (sums : Su
     cases same step
     obtain ⟨⟨a, b⟩, two, run⟩ := bound run
     cases same run
-    exact ⟨sums.input.miss (no (by simp [kind])), sums.completion.miss (no (by simp [kind])), sums.arrival.hit at' two,
+    exact ⟨sums.input.miss (no (by simp [kind])), sums.completion.miss (no (by simp [kind])), sums.arrival.hit at' ⟨rfl, kind⟩ two,
       sums.timer.miss (no (by simp [kind])), fun h => absurd h (some_other one), by simp⟩
   | TxReady =>
     simp only [kind, reduceCtorEq, decide_false, Bool.false_eq_true, ite_false, bind_ok] at run
@@ -546,7 +553,7 @@ theorem Sums.note {done : List Ev} {n m : Named} {e : Ev} {i : Usize} (sums : Su
     cases same step
     cases same run
     exact ⟨sums.input.miss (no (by simp [kind])), sums.completion.miss (no (by simp [kind])),
-      sums.arrival.miss (no (by simp [kind])), sums.timer.hit at' two, fun h => absurd h (some_other one),
+      sums.arrival.miss (no (by simp [kind])), sums.timer.hit at' ⟨rfl, kind⟩ two, fun h => absurd h (some_other one),
       fun h => more (P := fun k => k = .PacingTimer ∨ k = .RetransmissionTimeout) (.inl kind) (sums.still h)⟩
 
 /-- The map has one record for each packet that `done` names, and no other. -/
@@ -637,7 +644,7 @@ theorem Grouped.step {done : List Ev} {m out : Names} {e : Ev} {i : Usize} {e1 b
         have := same fresh
         rw [← this]
       have none_of (k : Kind) : Kept done (Of e.payload.val k) none none :=
-        ⟨fun _ => rfl, fun _ j f at'' of => absurd of.1 (silent f (List.mem_of_getElem? at''))⟩
+        ⟨fun _ => rfl, fun _ j f at'' of => absurd of.1 (silent f (List.mem_of_getElem? at'')), by simp⟩
       refine ⟨p.1, p.2, e.payload, rfl, rfl, ?_, .inl ⟨(cut parts).1, new⟩⟩
       subst blank
       exact ⟨none_of _, none_of _, none_of _, none_of _, fun _ f mem eq => absurd eq (silent f mem),
@@ -758,8 +765,7 @@ theorem by_packet_quiet (events : Slice Ev) (n : Nat) : ∀ {i : Usize} {m out :
 
 section Accepts
 
-variable {T0 T1 : Type} {segment : core.ops.function.Fn T0 event.PayloadId Bool}
-  {siblings : core.ops.function.Fn T1 (Ev × Ev) Bool} {s0 : T0} {s1 : T1} {events : Slice Ev}
+variable {T1 : Type} {siblings : core.ops.function.Fn T1 (Ev × Ev) Bool} {s1 : T1} {events : Slice Ev}
 
 /-- What `compatible` accepts. -/
 structure Accepts (siblings : core.ops.function.Fn T1 (Ev × Ev) Bool) (s1 : T1) (events : List Ev)
@@ -770,7 +776,7 @@ structure Accepts (siblings : core.ops.function.Fn T1 (Ev × Ev) Bool) (s1 : T1)
   timers : n.timer = none ∨ n.second_timer = none
   completions : n.completion = none ∨ n.second_completion = none
   arrivals : n.arrival = none ∨ n.second_arrival = none
-  pair : ∀ c a, n.completion = some c → n.arrival = some a → ∃ x y, events[c.val]? = some x ∧
+  pair : ∀ c, n.completion = some c → ∃ a, n.arrival = some a ∧ ∃ x y, events[c.val]? = some x ∧
     events[a.val]? = some y ∧ siblings.call s1 (x, y) = ok true
 
 private theorem apart {p : Id} {a b : Option Usize} {r}
@@ -783,10 +789,7 @@ private theorem last {p : Id} {n : Named}
       | none => ok (core.result.Result.Ok ())
       | some completion =>
         match n.arrival with
-        | none => do
-          let b ← segment.call s0 p
-          if b then ok (core.result.Result.Err (validate.placement.PositionRefusal.Segment p))
-          else ok (core.result.Result.Ok ())
+        | none => ok (core.result.Result.Err (validate.placement.PositionRefusal.Lone p))
         | some arrival => do
           let e ← Slice.index_usize events completion
           let e1 ← Slice.index_usize events arrival
@@ -794,19 +797,23 @@ private theorem last {p : Id} {n : Named}
           if b then ok (core.result.Result.Ok ())
           else ok (core.result.Result.Err (validate.placement.PositionRefusal.Incompatible p completion
             arrival))) = ok (.Ok ())) :
-    ∀ c a, n.completion = some c → n.arrival = some a → ∃ x y, events.val[c.val]? = some x ∧
+    ∀ c, n.completion = some c → ∃ a, n.arrival = some a ∧ ∃ x y, events.val[c.val]? = some x ∧
       events.val[a.val]? = some y ∧ siblings.call s1 (x, y) = ok true := by
-  intro c a hc ha
-  rw [hc, ha] at run
+  intro c hc
+  rw [hc] at run
+  cases ha : n.arrival with
+  | none => simp [ha] at run
+  | some a =>
+  rw [ha] at run
   obtain ⟨x, first, run⟩ := bound run
   obtain ⟨y, second, run⟩ := bound run
   obtain ⟨b, test, run⟩ := bound run
   cases b with
-  | true => exact ⟨x, y, slice_at first, slice_at second, test⟩
+  | true => exact ⟨a, rfl, x, y, slice_at first, slice_at second, test⟩
   | false => simp at run
 
 theorem compatible {p : Id} {n : Named}
-    (run : validate.placement.compatible segment siblings events p n s0 s1 = ok (.Ok ())) :
+    (run : validate.placement.compatible siblings events p n s1 = ok (.Ok ())) :
     Accepts siblings s1 events.val n := by
   unfold validate.placement.compatible at run
   obtain ⟨r, one, run⟩ := bound run
@@ -856,7 +863,7 @@ theorem compatible {p : Id} {n : Named}
     exact ⟨apart one rfl, apart two rfl, live, apart three rfl, apart four rfl, apart five rfl, last run⟩
 
 theorem positions_loop (l : List (Id × Named)) :
-    validate.placement.positions_loop segment siblings ⟨l⟩ events s0 s1 = ok (.Ok ()) →
+    validate.placement.positions_loop siblings ⟨l⟩ events s1 = ok (.Ok ()) →
     ∀ x ∈ l, Accepts siblings s1 events.val x.2 := by
   induction l with
   | nil => simp
@@ -886,6 +893,8 @@ structure Single (siblings : core.ops.function.Fn T1 (Ev × Ev) Bool) (s1 : T1) 
     b.kind = .PacingTimer ∨ b.kind = .RetransmissionTimeout
   siblings : ∀ a ∈ events, ∀ b ∈ events, a.kind = .TxComplete → b.kind = .RemoteArrival →
     a.payload.val = b.payload.val → siblings.call s1 (a, b) = ok true
+  /-- A packet in transmission has its arrival among the events. -/
+  arrives : ∀ a ∈ events, a.kind = .TxComplete → ∃ b ∈ events, b.kind = .RemoteArrival ∧ b.payload.val = a.payload.val
   quiet : ∀ a ∈ events, a.kind ≠ .TxReady
 
 theorem Kept.one {done : List Ev} {P : Ev → Prop} {one two : Option Usize} (kept : Kept done P one two)
@@ -894,7 +903,7 @@ theorem Kept.one {done : List Ev} {P : Ev → Prop} {one two : Option Usize} (ke
   have no : two = none := single.elim kept.order id
   exact kept.sole no i e at' holds
 
-theorem positions (run : validate.placement.positions segment siblings events s0 s1 = ok (.Ok ())) :
+theorem positions (run : validate.placement.positions siblings events s1 = ok (.Ok ())) :
     Single siblings s1 events.val := by
   unfold validate.placement.positions at run
   obtain ⟨r, group, run⟩ := bound run
@@ -920,7 +929,7 @@ theorem positions (run : validate.placement.positions segment siblings events s0
     intro a mem
     obtain ⟨x, inside, eq⟩ := grouped.covers a mem
     exact ⟨x.2, eq ▸ grouped.sums x inside, accepts x (all x inside)⟩
-  refine ⟨?_, ?_, ?_, ?_, quiet⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, quiet⟩
   · intro k known a ma b mb ka kb same'
     obtain ⟨n, sums, fine⟩ := record a ma
     obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem ma
@@ -958,10 +967,18 @@ theorem positions (run : validate.placement.positions segment siblings events s0
     obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem mb
     obtain ⟨c, hc, ec⟩ := sums.completion.one fine.completions (List.getElem?_eq_getElem hi) ⟨rfl, ka⟩
     obtain ⟨d, hd, ed⟩ := sums.arrival.one fine.arrivals (List.getElem?_eq_getElem hj) ⟨same'.symm, kb⟩
-    obtain ⟨x, y, hx, hy, call⟩ := fine.pair c d hc hd
+    obtain ⟨d', hd', x, y, hx, hy, call⟩ := fine.pair c hc
+    obtain rfl := Option.some.inj (hd.symm.trans hd')
     rw [ec, List.getElem?_eq_getElem hi] at hx
     rw [ed, List.getElem?_eq_getElem hj] at hy
     rw [Option.some.inj hx, Option.some.inj hy]; exact call
+  · intro a ma ka
+    obtain ⟨n, sums, fine⟩ := record a ma
+    obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem ma
+    obtain ⟨c, hc, _⟩ := sums.completion.one fine.completions (List.getElem?_eq_getElem hi) ⟨rfl, ka⟩
+    obtain ⟨d, hd, _⟩ := fine.pair c hc
+    obtain ⟨b, at', id, kind⟩ := sums.arrival.real d hd
+    exact ⟨b, List.mem_of_getElem? at', kind, id⟩
 
 end Accepts
 

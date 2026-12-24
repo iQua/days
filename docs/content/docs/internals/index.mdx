@@ -66,7 +66,7 @@ The checks that do exist each name the invariant they enforce. Some of them:
 | --- | --- |
 | No `TxReady` service wakeup is pending. A run issues a wakeup at the instant of the event that needs it and consumes it within that instant, which a checkpoint cannot split, and lowering never seeds one. | `image contains a pending TxReady at initial event ... on ...` |
 | A packet waits in a queue or is in flight, not both. | `payload ... is both queued and in flight at ...` |
-| A TCP data completion has its arrival. | `payload ... TCP data completion has no RemoteArrival` |
+| A completion has the arrival of its packet. The start of a transmission makes both events, and the completion is due first. | `payload ... completion has no RemoteArrival` |
 | A TCP attempt belongs to one flow. | `flow ... TCP attempt is reserved by another flow ...`; `flow ... TCP last attempt belongs to another flow ...` |
 | A pacing timer has the generator, payload and deadline it was armed with. | `PacingTimer has no matching generator` |
 | A pacing token not yet sent carries no ECN mark. | `flow ... unissued pacing token is ECN-marked` |

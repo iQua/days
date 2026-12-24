@@ -50,8 +50,7 @@ structure Positions (im : Image) (course : Course) : Prop where
 
 section Placement
 
-variable {im : Image} {T0 T1 : Type} {segment : core.ops.function.Fn T0 event.PayloadId Bool}
-  {siblings : core.ops.function.Fn T1 (Raw × Raw) Bool} {s0 : T0} {s1 : T1}
+variable {im : Image} {T1 : Type} {siblings : core.ops.function.Fn T1 (Raw × Raw) Bool} {s1 : T1}
 
 /-- **A completion is pending exactly for a served packet**, in both directions. -/
 theorem completions_match
@@ -71,7 +70,7 @@ theorem completions_match
 
 /-- **A packet has at most one pending completion and at most one pending arrival.** -/
 theorem completes_once
-    (run : validate.placement.positions segment siblings im.initial_events.deref s0 s1 = ok (.Ok ())) :
+    (run : validate.placement.positions siblings im.initial_events.deref s1 = ok (.Ok ())) :
     ∀ a ∈ im.initial_events.val, ∀ b ∈ im.initial_events.val,
       (a.kind = .TxComplete ∧ b.kind = .TxComplete) ∨ (Brings a ∧ Brings b) → a.payload.val = b.payload.val →
         a = b := by
@@ -89,7 +88,7 @@ theorem completes_once
     what the validator asks for two events of one packet: `one_transmission` on
     the links that the packet takes. -/
 theorem arrives_ahead {course : Course}
-    (run : validate.placement.positions segment siblings im.initial_events.deref s0 s1 = ok (.Ok ()))
+    (run : validate.placement.positions siblings im.initial_events.deref s1 = ok (.Ok ()))
     (route : ∀ a ∈ im.initial_events.val, a.kind = .TxComplete → ∀ b, siblings.call s1 (a, b) = ok true →
       ∃ (path : Slice event.LinkId) (terminal : event.NodeId),
         validate.placement.one_transmission im.links.deref path terminal a b = ok true ∧

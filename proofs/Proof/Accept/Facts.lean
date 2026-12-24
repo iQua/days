@@ -310,7 +310,7 @@ theorem owners : validate.ownership.unique_payloads compiled.nodes.deref compile
     compiled.initial_events.deref = ok (.Ok ()) := by compute
 theorem services : validate.placement.service_events compiled.nodes.deref compiled.host_states.deref compiled.switch_states.deref
     compiled.initial_events.deref = ok (.Ok ()) := by compute
-theorem places : validate.placement.positions (never _) (never _) compiled.initial_events.deref () () = ok (.Ok ()) := by compute
+theorem places : validate.placement.positions (never _) compiled.initial_events.deref () = ok (.Ok ()) := by compute
 theorem flow_ids : validate.structure.flow_ids compiled.flows.deref = ok (.Ok ()) := by compute
 theorem packet_ids : validate.structure.packet_ids compiled.initial_packets.deref = ok (.Ok ()) := by compute
 theorem node_ids : validate.structure.node_ids compiled.nodes.deref = ok (.Ok ()) := by compute

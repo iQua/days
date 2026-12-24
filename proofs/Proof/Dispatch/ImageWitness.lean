@@ -45,11 +45,11 @@ def answers (T A : Type) (a : A) : core.ops.function.Fn Unit T A :=
   ⟨⟨⟨fun _ _ => ok a⟩, fun s _ => ok (a, s)⟩, fun _ _ => ok a⟩
 def answers' (T A : Type) (a : A) : core.ops.function.FnMut Unit T A := ⟨⟨fun _ _ => ok a⟩, fun s _ => ok (a, s)⟩
 
-/-- No two events name one packet, so the check asks neither closure. -/
+/-- No two events name one packet, so the check does not ask the closure. -/
 def never (T : Type) : core.ops.function.Fn Unit T Bool :=
   ⟨⟨⟨fun _ _ => ok false⟩, fun s _ => ok (false, s)⟩, fun _ _ => ok false⟩
 
-theorem places : validate.placement.positions (never _) (never _) compiled.initial_events.deref () () = ok (.Ok ()) := by
+theorem places : validate.placement.positions (never _) compiled.initial_events.deref () = ok (.Ok ()) := by
   evaluate
 
 /-- The first origin number that is free at each node. -/
@@ -535,7 +535,7 @@ theorem approved : Approved false false compiled where
   carried := carried
   owners := owners
   services := services
-  places := ⟨_, _, never _, never _, (), (), places, fun _ _ _ _ => by simp [never]⟩
+  places := ⟨_, never _, (), places, fun _ _ _ _ => by simp [never]⟩
   stands := by rw [imagePath_off (im := compiled) rfl]; exact stands
   lanes := lanes
   sends := sends
