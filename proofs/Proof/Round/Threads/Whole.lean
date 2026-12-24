@@ -148,7 +148,8 @@ theorem Life.round_inv {w last : cpu.rounds.Worker H M} {h a cs ms oss rs} (life
 theorem all_rounds (push : Pushes c) (links : Links L out said) {n : Usize} {ends : Fin n.val → cpu.rounds.Worker H M} {delay : Option U64} {stop : U128} (fits : stop.val ≤ U64.max)
     {s s' s₂ : cpu.rounds.Coordinator J} {css rss cs} (leading : Leading delay stop s css rss s') (finish : Commanded s' none cs s₂) :
     ∀ {W : Fin n.val → cpu.rounds.Worker H M} {y F flight ms oss rs}, Between c p S L out said all pin ends s (css.flatten ++ cs) rss W y F flight ms oss rs →
-      ∃ z z', Merged c.marks all flight y z ∧ Rounds c.marks S all pin delay stop z z' ∧ ∀ v, Holds c p (ends v) z' pin := by
+      ∃ z z', Merged c.marks all flight y z ∧ Rounds c.marks S all pin delay stop z z' ∧ (∀ v, Holds c p (ends v) z' pin) ∧
+        all.Perm ((List.finRange n.val).flatMap fun v => nodes (ends v)) := by
   classical
   induction leading with
   | @over s over =>
@@ -165,7 +166,7 @@ theorem all_rounds (push : Pushes c) (links : Links L out said) {n : Usize} {end
       exact ⟨bs, gss, merge, good, perm⟩
     choose bs gss merging good perm using each
     obtain ⟨z, merged, holds⟩ := merge_flight push links X.holds X.workers X.nodes X.flies merging good perm
-    refine ⟨z, z, merged, .over (minima := s.least_ns.deref) ?_ over, fun v => (holds v).1⟩
+    refine ⟨z, z, merged, .over (minima := s.least_ns.deref) ?_ over, fun v => (holds v).1, by simpa only [(holds _).2] using X.nodes⟩
     rw [least]; exact X.due.reports merged
   | @round s s₁ s₂' s₃ last cs' rs' css rss first horizon next sent got full kept _ ih =>
     intro W y F flight ms oss rs X
