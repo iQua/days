@@ -41,7 +41,7 @@ Core representation and semantics:
 Parallel execution:
 
 - `executor/src/safe_horizon.rs`: round scalar, sparse LP frontier, exclusive horizons, and canonical remote exchange.
-- `executor/src/cpu.rs`: persistent CPU workers and whole-LP ownership.
+- `executor/src/cpu.rs`: the multicore engine: whole-LP ownership, the workers' indexes of pending LPs and the assembly of the result. `cpu/rounds.rs` holds the round loops of the workers and the coordinator, `cpu/pool.rs` their threads and channels, and `cpu/partitioned.rs` the use of the same workers by one partition.
 - `executor/src/metal.rs` and `executor/src/metal_kernels.metal`: Metal planning, execution, retry, gather, and readback.
 - `executor/src/cuda.rs` and `executor/src/cuda_kernels.cu`: CUDA planning, execution, retry, gather, and readback.
 - `executor/src/device_sizing.rs`: shared arena sizing.

@@ -13,11 +13,8 @@ import sys
 
 HOT = (
     '<days_executor::scalar::TransitionState>::dispatch',
-    'days_executor::cpu::owned_worker_loop',
-    'days_executor::cpu::run_owned_static_coordinator',
-    'days_executor::cpu::run_cpu_with_observations',
-    'days_executor::cpu::merge_static_owner_batch',
-    '<days_executor::cpu::WorkerShard>::merge_static_remote',
+    'days_executor::cpu::run_cpu_with_progress',
+    'days_executor::cpu::gather_lps',
 )
 
 METAL_HOT = (
