@@ -462,8 +462,10 @@ impl TransitionState<'_> {
         let next = self.switch_credit_next_eligible(node, queue, credit)?;
         let state = &mut self.switch_states[state_slot];
         let queue = &mut state.queues[queue_slot];
-        let claimed = credit::claim(next, queue.in_service, &mut queue.tx_ready_pending);
-        egress::Suffix::Wake(claimed).emit(parent, &mut state.next_origin_seq, children)
+        if next.is_some() {
+            queue.tx_ready_pending = true;
+        }
+        egress::Suffix::Wake(next).emit(parent, &mut state.next_origin_seq, children)
     }
 
     /// The queue position and payload of the first queued packet whose PFC class `pfc` does not

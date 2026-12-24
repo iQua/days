@@ -9,7 +9,6 @@ namespace RoceProof.Witness
 
 open Aeneas Aeneas.Std RustTime.event RustTime.image RustTime.dcqcn
 open LeanGuard.Days
-open PfcControl.HostRole.Witness (packetRow flowRow)
 
 def transition (e : Event) (children : List Event) (kind : String)
     (before after : Pair) (input : PacketDescriptor) (output : Option PacketDescriptor)

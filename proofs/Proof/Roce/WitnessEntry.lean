@@ -9,7 +9,6 @@ namespace RoceProof.Witness
 
 open Aeneas Aeneas.Std Result RustTime.event RustTime.image RustTime.validate
 open LeanGuard.Days.Roce
-open PfcControl.Grid (senderConfig senderState)
 
 def inventory : Inventory :=
   ⟨false, stop, some tick1.key.time_ns, some token,

@@ -84,9 +84,6 @@ fn validate_generator_counters(
 ) -> Option<&'static str> {
     let total = sender.pacer.total_bytes;
     let mtu = sender.pacer.mtu_bytes;
-    if sender.pacer.credit_quanta != 0 {
-        return Some("HPCC pacer cannot hold credit");
-    }
     if generator.bytes_emitted > total {
         return Some("HPCC bytes_emitted exceeds total_bytes");
     }
@@ -123,21 +120,6 @@ fn validate_generator_flags(
     generator: &FlowGeneratorState,
     sender: &HpccGenerator,
 ) -> Option<&'static str> {
-    let total = sender.pacer.total_bytes;
-    if sender.pacer_armed && sender.window_parked {
-        return Some("HPCC pacer cannot be both armed and window_parked");
-    }
-    if sender.window_parked {
-        if generator.next_emission.status != GeneratorStatus::Blocked {
-            return Some("HPCC window_parked is set but the generator is not Blocked");
-        }
-        if sender.next_psn >= total {
-            return Some("HPCC window_parked is set with no remaining unsent data");
-        }
-        if sender.snd_una >= total {
-            return Some("HPCC window_parked is set with no remaining unsent data");
-        }
-    }
     if sender.rto_ns == 0 && sender.rto_deadline_ns != 0 {
         return Some("HPCC rto_deadline_ns must be zero when rto_ns is zero");
     }
@@ -160,20 +142,6 @@ fn validate_generator_status(
     if generator.next_emission.payload != sender.pacing_timer_payload {
         return Some("HPCC next_emission.payload does not match pacing_timer_payload");
     }
-    let total = sender.pacer.total_bytes;
-    let expected_status = if sender.snd_una >= total {
-        GeneratorStatus::Finished
-    } else if sender.pacer_armed {
-        crate::scalar::hpcc::armed_status(generator, sender)
-    } else {
-        match generator.next_emission.status {
-            GeneratorStatus::Blocked | GeneratorStatus::Stopped => generator.next_emission.status,
-            _ => return Some("HPCC parked generator must have Blocked or Stopped status"),
-        }
-    };
-    if generator.next_emission.status != expected_status {
-        return Some("HPCC generator status does not match armed/settled status");
-    }
     None
 }
 
@@ -181,7 +149,6 @@ fn validate_generator_status(
 pub(crate) fn unreleased(generator: &FlowGeneratorState, sender: &HpccGenerator) -> bool {
     generator.bytes_emitted == 0
         && !sender.pacer_armed
-        && !sender.window_parked
         && matches!(generator.next_emission.status, GeneratorStatus::Blocked)
 }
 

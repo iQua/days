@@ -9,7 +9,8 @@ open LeanGuard.Shared LeanGuard.Shared.Witness LeanGuard.Days.Transport RoceEven
 transition to its cause, emitted packets, timer changes and post-dispatch snapshots. -/
 
 structure Qp where
-  anchor : Nat
+  /-- The time of the last frame, or the start of the flow. -/
+  last : Nat
   token : Nat
   psn : Nat
   una : Nat
@@ -18,16 +19,15 @@ structure Qp where
   window : Nat
   armed : Bool
   variableWindow : Bool
-  parked : Bool
 deriving BEq
 
 private def readQps (t : Trace) (csv : String) : Except String (Table Qp) :=
   readTable t "roce" false csv
-    "at,node_id,flow_id,grid_anchor_ns,pacing_timer_payload,next_psn,snd_una,rto_deadline_ns,rto_ns,window_bytes,pacer_armed,variable_window,window_parked" fun get => do
+    "at,node_id,flow_id,grid_anchor_ns,pacing_timer_payload,next_psn,snd_una,rto_deadline_ns,rto_ns,window_bytes,pacer_armed,variable_window" fun get => do
     let n := fun name => do u64 (← get name)
     return ⟨← n "grid_anchor_ns", ← n "pacing_timer_payload", ← n "next_psn", ← n "snd_una",
       ← n "rto_deadline_ns", ← n "rto_ns", ← n "window_bytes", ← bit (← get "pacer_armed"),
-      ← bit (← get "variable_window"), ← bit (← get "window_parked")⟩
+      ← bit (← get "variable_window")⟩
 
 private abbrev Receiver := Roce.ReceiverConfig × Roce.ReceiverState
 
@@ -49,21 +49,21 @@ structure Pair where
   token : Nat
   state : Roce.SenderState
   rate : Nat
+  /-- The time of the last tick that was set, or that would have come after the end of the run. -/
   departure : Nat
   arrivals : Nat := 0
-  parked : Bool := false
 
 /-- The two transport tables observed at each sender transition. -/
 def snapshot (p : Pair) : Qp × Sender :=
   let s := p.state
-  let qp : Qp := ⟨s.gridAnchorNs, p.token, s.nextPsn, s.sndUna, s.rtoDeadlineNs.getD 0,
-    p.config.rtoNs, p.config.windowBytes, s.pacer == .armed, p.config.variableWindow, p.parked⟩
-  let status := match s.status with
+  let qp : Qp := ⟨s.lastFrameNs, p.token, s.nextPsn, s.sndUna, s.rtoDeadlineNs.getD 0,
+    p.config.rtoNs, p.config.windowBytes, s.pacer.due.isSome, p.config.variableWindow⟩
+  let status := match Roce.status p.config p.rate s with
     | .blocked => "blocked" | .scheduled => "scheduled"
     | .stopped => "stopped" | .finished => "finished"
   let outstanding := s.bytesEmitted - s.sndUna
   let sender : Sender := ⟨s.packetsEmitted, s.bytesEmitted, status, p.departure, p.token,
-    p.arrivals, outstanding, outstanding, s.creditQuanta, p.rate⟩
+    p.arrivals, outstanding, outstanding, 0, p.rate⟩
   (qp, sender)
 
 private def observe (t : Trace) (qps : Table Qp) (stamp : Stamp) (p : Pair) : Except String Unit := do
@@ -72,14 +72,12 @@ private def observe (t : Trace) (qps : Table Qp) (stamp : Stamp) (p : Pair) : Ex
   unless qps.get? key == some qp && t.senders.get? key == some sender do
     throw s!"RoCE sender snapshot mismatch for flow {p.source.flow} at {repr stamp}"
 
-/-- The sender view hides the last departure while parked. A closing send retains the
-next grid point as its floor. A window-blocked tick retains its own time. -/
 def advance (p : Pair) (r : SenderRow) (rate : Nat) : Pair :=
-  let parked := r.after.pacer == .parked && r.after.nextPsn < r.config.totalBytes &&
-    (r.windowBlocked || r.emitted || p.parked)
-  let floor := if parked && r.emitted then r.key.timeNs + r.config.pacingIntervalNs else p.departure
   { p with
-    state := r.after, rate, departure := r.after.nextTickNs.getD floor, parked,
+    state := r.after, rate
+    departure := match r.after.pacer with
+      | .armed tick | .stopped tick => tick
+      | .waiting | .resting => p.departure
     arrivals := p.arrivals + (if r.inputAcknowledgment.isSome then 1 else 0) }
 
 private def key (k : DaysExecutor.EventKey) : Key :=
@@ -91,8 +89,9 @@ abbrev Timers := Std.HashSet (Nat × Bool × Nat × String × Nat)
 
 def changeTimers (timers : Timers) (id token : Nat) (r : SenderRow) : Timers := Id.run do
   let mut result := timers
-  if r.after.pacer == .armed && (r.kind == .tick || r.before.pacer != .armed) then
-    result := result.insert (id, false, token, "pacing_timer", r.after.nextTickNs.getD 0)
+  if r.kind == .tick || r.before.pacer.due.isNone then
+    if let some tick := r.after.pacer.due then
+      result := result.insert (id, false, token, "pacing_timer", tick)
   let reset := r.after.sndUna > r.before.sndUna ||
     (r.kind == .nack && r.inputAcknowledgment == some r.before.sndUna)
   if reset then
@@ -116,7 +115,6 @@ private def checkTimer (t : Trace) (timers : Timers) (id : Nat) (cancel : Bool) 
 
 def checkSender (step : Step) (p : Pair) (r : SenderRow) : Except String Unit := do
   let e := step.row.event
-  let some input := step.packet | throw "missing RoCE sender input"
   let at_ := requireAt "sender" r.srcLine
   at_ (e.target == r.nodeId && p.source.node == r.nodeId && r.dataClass == p.source.priority &&
     p.config == r.config && p.state == r.before) "RoCE sender does not continue its source"
@@ -124,13 +122,13 @@ def checkSender (step : Step) (p : Pair) (r : SenderRow) : Except String Unit :=
   | .tick | .timeout =>
     at_ (e.payload == p.token && e.kind == (if r.kind == .tick then "pacing_timer" else "timeout"))
       "wrong RoCE timer trigger"
+  | .frame => at_ (e.kind == "tx_ready") "RoCE frame without a TxReady of the card"
   | .ack | .nack =>
+    let some input := step.packet | throw "missing RoCE sender input"
     at_ (step.row.disposition == "feedback" && step.row.ce == some false && input.flow == r.flowId &&
       input.kind == (if r.kind == .ack then "roce_ack" else "roce_nack") &&
       input.ack == r.inputAcknowledgment && input.ceEcho == r.inputCeEcho)
       "wrong RoCE ACK/NACK payload"
-  | .resume =>
-    at_ (input.kind == "pfc" && input.pause == some false) "wrong RoCE RESUME trigger"
   if let some data := r.emission then
     let some packet := step.enqueued.head? | throw "missing RoCE emission"
     at_ (some packet.payload == r.emittedPayload && packet.flow == r.flowId &&
@@ -152,20 +150,22 @@ def checkReceiver (step : Step) (r : ReceiverRow) : Except String Unit := do
       ack.ceEcho == r.feedbackCeEcho && ack.echoTime == p.sentTime && ack.ackedBytes == some p.bytes)
       "RoCE ACK/NACK does not echo its trigger"
 
-/-- Each host input requires exactly one transition. The PFC control itself counts once
-even when it restarts several senders. A stage trigger may also enqueue TCP packets. -/
+/-- Each input of a sender or receiver requires exactly one transition, and so does the frame that the
+card of a host takes. A stage trigger may also enqueue TCP packets. -/
 private def inputIndex (t : Trace) : Std.HashMap Key Step × Nat := Id.run do
   let mut inputs : Std.HashMap Key Step := ∅
   let mut emitted := 0
   for step in t.steps do
     for p in step.enqueued do
       if p.kind.startsWith "roce_" then emitted := emitted + 1
-    let some p := step.packet | continue
     let e := step.row.event
+    if e.kind == "tx_ready" then
+      if step.enqueued.any (·.kind == "roce_data") then inputs := inputs.insert e.key step
+      continue
+    let some p := step.packet | continue
     let arrival := step.row.disposition == "delivered" || step.row.disposition == "feedback"
     if (p.kind == "roce_pacing_timer" && (e.kind == "pacing_timer" || e.kind == "timeout")) ||
-        (p.kind.startsWith "roce_" && arrival) ||
-        (p.kind == "pfc" && e.kind == "remote_arrival") then
+        (p.kind.startsWith "roce_" && arrival) then
       inputs := inputs.insert e.key step
   return (inputs, emitted)
 
@@ -180,38 +180,38 @@ private def initialPairs (t : Trace) (qps : Table Qp) (rx : Table Receiver)
     let some qp := qps.get? (.initial, f) | throw "missing initial RoCE sender"
     let some (cfg, state) := rx.get? (.initial, f) | throw "missing initial RoCE receiver"
     let some token := t.packets.get? qp.token | throw "missing RoCE pacing token"
-    let config : Roce.SenderConfig := ⟨src.size, src.total, src.interval, qp.rto, qp.window,
+    let config : Roce.SenderConfig := ⟨src.size, src.total, qp.rto, qp.window,
       qp.variableWindow, maxRates.getD f 0, src.rate, ← parseCongestionControl src.algorithm⟩
     if config.congestionControl == .none then
       let some hostLink := src.route.head? | throw s!"missing host egress link for RoCE flow {f}"
       unless hostLink.source == src.node && src.rate == hostLink.rateBps do
         throw s!"NoCC RoCE flow {f} rate {src.rate} disagrees with host link rate {hostLink.rateBps}"
-    unless Roce.validSenderConfig config && Roce.validNoccInterval config && src.denominator == 1 && Roce.validReceiverConfig cfg &&
+    unless Roce.validSenderConfig config &&
+        src.interval == Turn.frameNs config.mtuBytes config.maximumRateBps && src.denominator == 1 && Roce.validReceiverConfig cfg &&
         cfg.totalBytes == src.total && (cfg.duplicateAck || qp.rto == 0) && state == Roce.initialReceiver &&
         token.stamp == .initial && token.flow == f && token.kind == "roce_pacing_timer" && token.bytes == 0 do
       throw s!"invalid initial RoCE pair {f}"
-    let mut initial := Roce.initialSender config src.first src.rate
+    let mut initial := Roce.initialSender src.first
     if t.staged.contains f then
-      initial := { initial with pacer := .parked, status := .blocked, nextTickNs := none }
+      initial := { initial with pacer := .resting }
     else
       timers := timers.insert (0, false, qp.token, "pacing_timer", src.first)
-    let p : Pair := ⟨src, config, qp.token, initial, src.rate, src.first, 0, false⟩
+    let p : Pair := ⟨src, config, qp.token, initial, src.rate, src.first, 0⟩
     observe t qps .initial p
     pairs := pairs.insert f p
     lastRx := lastRx.insert f (cfg, state)
   return (pairs, lastRx, timers)
 
-def check (t : Trace) (senderCsv receiverCsv pfcCsv roceCsv roceReceiversCsv : String)
+def check (t : Trace) (senderCsv receiverCsv roceCsv roceReceiversCsv : String)
     (dcqcn : List DcqcnEventLog.Row) (maxRates : Std.HashMap Nat Nat) : Except String Unit := do
   let senders ← parseSenderCsv senderCsv true
   let receivers ← parseReceiverCsv receiverCsv true
-  let pfc ← MechanismEventLog.PfcLog.parseCsv pfcCsv true
   let qps ← readQps t roceCsv
   let rx ← readReceivers t roceReceiversCsv
   let mut (pairs, lastRx, timers) ← initialPairs t qps rx maxRates
   if pairs.isEmpty && senders.isEmpty && receivers.isEmpty then return
   let controllers := dcqcn.filter (fun r => pairs.contains r.flowId)
-  checkTrace (some t.run.stop) t.run.horizon senders receivers controllers (some pfc)
+  checkTrace (some t.run.stop) t.run.horizon senders receivers controllers
   let mut rates := Std.HashMap.ofList (controllers.map fun d => ((key d.key, d.flowId), d.after.currentRateBps))
   let mut observations := 2 * pairs.size
   for (id, f) in t.progress do
@@ -219,7 +219,7 @@ def check (t : Trace) (senderCsv receiverCsv pfcCsv roceCsv roceReceiversCsv : S
     let some step := t.steps[id - 1]? | throw "missing progress dispatch"
     if t.activated.contains (id, f) then
       let now := step.row.event.key.time
-      let active := { p with state := Roce.initialSender p.config now p.rate, departure := now }
+      let active := { p with state := Roce.initialSender now, departure := now }
       timers := timers.insert (id, false, p.token, "pacing_timer", now)
       pairs := pairs.insert f active
       observe t qps (.step id) active
@@ -235,8 +235,8 @@ def check (t : Trace) (senderCsv receiverCsv pfcCsv roceCsv roceReceiversCsv : S
     let some p := pairs.get? r.flowId | throw "unknown RoCE sender"
     let some step := inputs.get? (key r.key) | throw "RoCE sender without dispatch"
     checkSender step p r
-    if r.kind != .resume then used := used + 1
-    if r.emitted then generated := generated + 1
+    used := used + 1
+    if r.emission.isSome then generated := generated + 1
     let after := advance p r (rates.getD (key r.key, r.flowId) p.rate)
     rates := rates.erase (key r.key, r.flowId)
     pairs := pairs.insert r.flowId after
@@ -252,15 +252,6 @@ def check (t : Trace) (senderCsv receiverCsv pfcCsv roceCsv roceReceiversCsv : S
     unless lastRx.get? r.flowId == some (r.config, r.before) &&
         rx.get? (.step step.id, r.flowId) == some after do throw "RoCE receiver snapshot mismatch"
     lastRx := lastRx.insert r.flowId after
-  for r in pfc do
-    if r.kind != .control then continue
-    let some step := inputs.get? (key r.key) | throw "PFC control without dispatch"
-    let some p := step.packet | throw "missing PFC frame"
-    require r.srcLine (p.kind == "pfc" && r.nodeId == step.row.event.target &&
-      r.controller == some step.row.event.key.origin &&
-      p.controlledLink == some r.controlledLink && p.priority == some r.priority &&
-      p.pause == some (r.controlAction == some .pause)) "PFC frame differs from control"
-    used := used + 1
   unless used == inputs.size && generated == emitted do throw "missing RoCE transition or extra packet"
   for e in t.initial do timers ← checkTimer t timers 0 false e
   for step in t.steps do

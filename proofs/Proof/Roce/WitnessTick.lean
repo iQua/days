@@ -9,8 +9,6 @@ namespace RoceProof.Witness
 
 open Aeneas Aeneas.Std Result RustTime.scalar RustTime.event RustTime.image RustTime.dcqcn
 open DcqcnProof LeanGuard.Days LeanGuard.Days.Roce
-open PfcControl.Grid (senderConfig senderState)
-open PfcControl.HostRole (Advanced Armed frozen phase_one_refines snapshot_refines)
 
 theorem same_controller {c d : DcqcnController}
     (same : c.config = d.config) (h : state c = state d) : c = d := by

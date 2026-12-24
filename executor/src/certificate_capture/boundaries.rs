@@ -112,7 +112,7 @@ impl ProducerWitnesses {
                                 "{at},{id},0,{priority},{},{}",
                                 list(controllers.iter().map(|n| n.0)),
                                 list(
-                                    pfc.pause_parked[priority]
+                                    pfc.waiting[priority]
                                         .iter()
                                         .map(|p| h.generators[*p].flow.0)
                                 )

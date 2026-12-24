@@ -84,12 +84,12 @@ fn selective_recovery_preserves_all_hot_struct_size_budgets() {
     #[cfg(target_pointer_width = "64")]
     {
         assert_eq!(std::mem::size_of::<HostState>(), 224);
-        assert_eq!(std::mem::size_of::<RoceGenerator>(), 240);
+        assert_eq!(std::mem::size_of::<RoceGenerator>(), 224);
         assert_eq!(std::mem::size_of::<RoceReceiverState>(), 88);
         assert_eq!(std::mem::size_of::<RoceAckHeader>(), 24);
         assert_eq!(std::mem::size_of::<RoceSelectiveAckHeader>(), 24);
         assert_eq!(std::mem::size_of::<PacketKind>(), 32);
-        assert_eq!(std::mem::size_of::<MechanismTransitionRecord>(), 384);
+        assert_eq!(std::mem::size_of::<MechanismTransitionRecord>(), 368);
     }
 }
 
@@ -610,7 +610,7 @@ fn selective_validation_refuses_a_repair_behind_the_cursor() {
         compile_config_with_route_workers(&path, RouteWorkers::serial()).expect("lowers cleanly");
     let _ = fs::remove_file(&path);
     let mut refused = 0;
-    for horizon in (50_000..3_000_000).step_by(50_000) {
+    for horizon in (50_000..3_000_000).step_by(5_000) {
         let prefix = run_scalar_with_observations(&image, Some(horizon), ObservationMode::Summary)
             .expect("the fixture runs");
         let mut cut = image.clone();
@@ -1167,9 +1167,9 @@ retransmit_timeout_ns = 200000
     assert_metal_matches_summary(&credit_image, "selective_credit");
 }
 
-/// A pacing tick that finds no packet to send parks the pacer and earns no credit.
+/// A sender that finds no packet to send at its tick rests.
 #[test]
-fn selective_idle_tick_earns_no_credit() {
+fn a_selective_sender_rests_after_an_idle_tick() {
     let image = compile_config_with_route_workers(
         Path::new("tests/selective_idle_tick.toml"),
         RouteWorkers::serial(),
@@ -1191,14 +1191,14 @@ fn selective_idle_tick_earns_no_credit() {
                         && s.before.bytes_emitted == s.total_bytes
                         && s.before.pending_repair_count == 0 =>
                 {
-                    Some((s.key.time_ns, s.before.credit_quanta, s.after.credit_quanta))
+                    Some((s.key.time_ns, s.after.status))
                 }
                 _ => None,
             },
             _ => None,
         })
         .collect();
-    assert_eq!(idle, [(48_000, 0, 0)]);
+    assert_eq!(idle, [(48_000, GeneratorStatus::Blocked)]);
     for workers in [1, 4] {
         let cpu = run_cpu_with_observations(
             &image,

@@ -102,7 +102,7 @@ impl TransitionState<'_> {
     }
 
     /// A RoCE queue pair's retransmission timeout: Go-back-N rewinds to
-    /// the cumulative acknowledgment, the fixed timeout re-arms, and a parked pacer restarts.
+    /// the cumulative acknowledgment, the fixed timeout re-arms, and the sender sends again when its turn comes.
     // Out of line: queue-pair transitions must not grow the shared `dispatch` that every
     // event of every image runs through.
     #[inline(never)]
@@ -118,14 +118,10 @@ impl TransitionState<'_> {
         };
         if !self.roce_expire(node, parent, &mut rows, children)? {
             self.retire_stale_timeout(parent);
+            return Ok(());
         }
-        pfc::host::publish(
-            self.observation_mode == ObservationMode::Full,
-            rows.controller,
-            rows.sender,
-            &mut self.mechanism_transitions,
-        );
-        Ok(())
+        self.publish_rows(rows);
+        self.ask_card(node, parent, children)
     }
 
     /// The timeout in its host's own state. Returns whether the timer was armed.
@@ -152,24 +148,32 @@ impl TransitionState<'_> {
             Err(error) => return Err(error),
         };
         let generator = state.generator;
-        let FlowGeneratorKind::Roce(mut roce) = generator.kind else {
+        let FlowGeneratorKind::Roce(mut sender) = generator.kind else {
             return Err(unknown);
         };
-        if !qp::live_timeout(generator, &roce, parent) {
+        if !qp::live_timeout(generator, &sender, parent) {
             return Ok(false);
         }
-        let before = pfc::host::snapshot(full, generator, &roce);
-        // The controller instants at or before `now` apply before the restart settles the
-        // pacer's prediction. An armed timeout implies an incomplete pair.
-        rows.controller = pfc::host::phase_one(parent, flow, full, false, &mut roce.controller);
-        let (deadline, tick_ns) = qp::timeout(generator, &mut roce, flow, now, stop_time_ns)?;
-        let tracked = state.pfc.is_some().then_some(position);
-        let (parked, record) =
-            pfc::Response::Timeout.finish(parent, class, tracked, generator, &roce, before);
-        rows.sender = record;
-        if let Some(position) = parked {
-            unpark(state.pfc, class, position);
-        }
+        let waited = card::waits(generator);
+        let before = pfc::host::snapshot(full, generator, &sender);
+        // The controller instants at or before `now` apply before the sender decides what it does
+        // next. An armed timeout implies an incomplete pair.
+        rows.controller = pfc::host::phase_one(parent, flow, full, false, &mut sender.controller);
+        let (deadline, tick_ns) = qp::timeout(generator, &mut sender, flow, now, stop_time_ns)?;
+        rows.sender = roce_sender_record(
+            parent.key,
+            node.id,
+            flow,
+            crate::RoceSenderKind::Timeout,
+            class,
+            &sender,
+            None,
+            None,
+            None,
+            before,
+            generator,
+        );
+        reseat(node.id, state.pfc, class, position, waited, generator)?;
         qp::timers(
             node.id,
             parent,
@@ -183,7 +187,7 @@ impl TransitionState<'_> {
     }
 
     /// An HPCC queue pair's retransmission timeout: Go-Back-N rewinds to `snd_una` without
-    /// cutting the HPCC window, re-arms the fixed RTO, and restarts a parked pacer.
+    /// cutting the HPCC window, re-arms the fixed RTO, and sends again when its turn comes.
     #[cold]
     #[inline(never)]
     fn host_hpcc_timeout(
@@ -194,8 +198,9 @@ impl TransitionState<'_> {
     ) -> Result<(), ExecutionError> {
         if !self.hpcc_expire(node, parent, children)? {
             self.retire_stale_timeout(parent);
+            return Ok(());
         }
-        Ok(())
+        self.ask_card(node, parent, children)
     }
 
     /// The timeout in its host's own state. Returns whether the timer was armed.
@@ -226,10 +231,9 @@ impl TransitionState<'_> {
         if !hpcc::live_timeout(generator, &sender, parent) {
             return Ok(false);
         }
+        let waited = card::waits(generator);
         let (deadline, tick_ns) = hpcc::timeout(generator, &mut sender, flow, now, stop_time_ns)?;
-        if !hpcc::keep_parked(generator, &sender) {
-            unpark(state.pfc, class, position);
-        }
+        reseat(node.id, state.pfc, class, position, waited, generator)?;
         qp::timers(
             node.id,
             parent,
@@ -283,14 +287,10 @@ impl TransitionState<'_> {
         };
         if !self.selective_expire(node, parent, flow, &mut rows, children)? {
             self.retire_stale_timeout(parent);
+            return Ok(());
         }
-        pfc::host::publish(
-            self.observation_mode == ObservationMode::Full,
-            rows.controller,
-            rows.sender,
-            &mut self.mechanism_transitions,
-        );
-        Ok(())
+        self.publish_rows(rows);
+        self.ask_card(node, parent, children)
     }
 
     /// The timeout in its host's own state. Returns whether the timer was armed.
@@ -322,6 +322,7 @@ impl TransitionState<'_> {
         let Some(selective) = selective::find_sender_mut(state.selective, flow) else {
             return Err(unknown);
         };
+        let waited = card::waits(generator);
         let Some(outcome) = selective::timeout(
             generator,
             &mut roce,
@@ -336,9 +337,7 @@ impl TransitionState<'_> {
         else {
             return Ok(false);
         };
-        if outcome.remove_pause_park {
-            unpark(state.pfc, class, position);
-        }
+        reseat(node.id, state.pfc, class, position, waited, generator)?;
         rows.controller = outcome.dcqcn;
         rows.sender = outcome.record;
         qp::timers(
@@ -363,11 +362,12 @@ impl TransitionState<'_> {
         let mut record = None;
         if !self.swift_expire(node, parent, &mut record, children)? {
             self.retire_stale_timeout(parent);
+            return Ok(());
         }
         if let Some(record) = record {
             self.mechanism_transitions.push(record);
         }
-        Ok(())
+        self.ask_card(node, parent, children)
     }
 
     /// The timeout in its host's own state. Returns whether the timer was armed.
@@ -382,12 +382,13 @@ impl TransitionState<'_> {
         let flow = self.packet(parent.payload)?.flow;
         let stop_time_ns = self.image.stop_time_ns;
         let full = self.observation_mode == ObservationMode::Full;
+        let class = image_flow_priority(self.image, flow)?;
         let unknown = ExecutionError::UnknownGenerator {
             node: node.id,
             flow,
         };
-        let state = match self.flow_source_mut(node, flow) {
-            Ok(Some((_, state))) => state,
+        let (position, state) = match self.flow_source_mut(node, flow) {
+            Ok(Some(source)) => source,
             Ok(None) => return Err(unknown),
             Err(error) => return Err(error),
         };
@@ -400,34 +401,32 @@ impl TransitionState<'_> {
         {
             return Ok(false);
         }
-        let out = swift::timeout(
-            node.id,
-            parent,
-            flow,
-            stop_time_ns,
-            full,
-            generator,
-            &mut sender,
-        )?;
-        *record = out.record;
+        let waited = card::waits(generator);
+        let before = sender;
+        let (deadline, tick_ns) =
+            swift::timeout(node.id, parent, flow, stop_time_ns, generator, &mut sender)?;
+        if full {
+            *record = Some(swift::sender_row(
+                parent.key,
+                node.id,
+                flow,
+                crate::SwiftTransitionKind::Timeout,
+                &before,
+                &sender,
+                Some(parent.payload),
+            ));
+        }
+        reseat(node.id, state.pfc, class, position, waited, generator)?;
         qp::timers(
             node.id,
             parent,
             parent.payload,
-            out.pace_timer_ns,
-            Some(out.new_rto_ns),
+            tick_ns,
+            Some(deadline),
             state.port.next_origin_seq,
             children,
         )?;
         Ok(true)
-    }
-}
-
-/// Drops the queue pair at `position` from the pairs that wait for its class or for credit.
-#[inline(always)]
-fn unpark(link: &mut Option<Box<crate::HostPfcState>>, class: u8, position: usize) {
-    if let Some(link) = link {
-        link.pause_parked[usize::from(class)].remove(&position);
     }
 }
 

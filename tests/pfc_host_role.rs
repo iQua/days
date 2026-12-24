@@ -26,7 +26,7 @@ fn holders(h: &HostState) -> Value {
 }
 
 fn sender(h: &HostState) -> Value {
-    roce::sender(h, holders(h), json!(h.pfc_state().unwrap().pause_parked))
+    roce::sender(h, holders(h), json!(h.pfc_state().unwrap().waiting))
 }
 
 fn sender_steps() -> Value {
@@ -68,7 +68,7 @@ fn sender_steps() -> Value {
             assert_eq!(s.node.0, 1);
             json!({
                 "kind": s.kind.label(), "time": s.key.time_ns, "flow": s.flow.0, "class": s.data_class,
-                "paused": s.class_paused, "window": s.window_blocked, "emitted": s.emitted.is_some(),
+                "emitted": s.emitted.is_some(),
                 "ack": s.input_acknowledgment, "echo": s.input_ce_echo,
             })
         }).collect();

@@ -31,7 +31,7 @@
 )]
 
 use crate::device_pfc::parked_bitset_words;
-use crate::{FlowGeneratorKind, HostState, NodeKind, SimulationImage, SwitchQueueState};
+use crate::{HostState, NodeKind, SimulationImage, SwitchQueueState};
 
 pub(crate) const NONE: u64 = u64::MAX;
 
@@ -94,24 +94,13 @@ enum CreditRow<'a> {
     Host(&'a HostState),
 }
 
+/// The place and flow of each RoCE sender of a host, in the order of their places.
 fn host_queue_pairs(state: &HostState) -> impl Iterator<Item = (usize, u64)> + '_ {
     state
         .generators
         .iter()
         .enumerate()
-        .filter(|(_, generator)| {
-            matches!(
-                generator.kind,
-                FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_)
-            )
-        })
-        .chain(
-            state
-                .generators
-                .iter()
-                .enumerate()
-                .filter(|(_, generator)| matches!(generator.kind, FlowGeneratorKind::Swift(_))),
-        )
+        .filter(|(_, generator)| crate::validate::card::takes_part(&generator.kind))
         .map(|(position, generator)| (position, generator.flow.0))
 }
 
@@ -283,11 +272,7 @@ pub(crate) fn append_credit_region(
                         .filter(|&flow_idx| flow_idx < flow_count)
                         .ok_or("credit queue pair references an unknown flow")?;
                     words[region + node_count + flow_slot] = slot as u64;
-                    let swift_parked = matches!(
-                        state.generators[position].kind,
-                        FlowGeneratorKind::Swift(swift) if swift.pause_parked
-                    );
-                    if swift_parked || pfc.pause_parked.iter().any(|set| set.contains(&position)) {
+                    if pfc.waiting.iter().any(|set| set.contains(&position)) {
                         parked_slots.push(slot);
                     }
                 }
@@ -452,10 +437,11 @@ pub(crate) mod tests {
     use super::*;
     use crate::{
         CreditEgressState, CreditIngressState, CreditQueueState, DcqcnController,
-        DcqcnControllerConfig, DropMarkPolicy, EventKind, FlowDescriptor, FlowGeneratorState,
-        FlowId, GeneratorFeedbackState, GeneratorStatus, HostPfcState, LinkDescriptor, LinkId,
-        NodeDescriptor, PayloadId, PfcQueueState, RemoteChannel, RoceCongestionControl,
-        RoceGenerator, RocePacer, ScheduledEmission, SchedulerKind, SwitchLinkControl, SwitchState,
+        DcqcnControllerConfig, DropMarkPolicy, EventKind, FlowDescriptor, FlowGeneratorKind,
+        FlowGeneratorState, FlowId, GeneratorFeedbackState, GeneratorStatus, HostPfcState,
+        LinkDescriptor, LinkId, NodeDescriptor, PayloadId, PfcQueueState, RemoteChannel,
+        RoceCongestionControl, RoceGenerator, RocePacer, ScheduledEmission, SchedulerKind,
+        SwitchLinkControl, SwitchState,
     };
 
     fn dummy_roce_generator(flow: FlowId) -> FlowGeneratorState {
@@ -493,7 +479,6 @@ pub(crate) mod tests {
                     pacing_interval_ns: 100,
                     mtu_bytes: 9000,
                     total_bytes: 90_000,
-                    credit_quanta: 0,
                 },
                 controller,
                 next_psn: 0,
@@ -504,7 +489,6 @@ pub(crate) mod tests {
                 rto_ns: 0,
                 rto_deadline_ns: 0,
                 window_bytes: 0,
-                window_parked: false,
                 variable_window: false,
             }),
         }
@@ -536,7 +520,8 @@ pub(crate) mod tests {
             swift_receivers: None,
             pfc: Some(Box::new(HostPfcState {
                 paused_by_controller: Default::default(),
-                pause_parked: parked,
+                waiting: parked,
+                next: 0,
                 extra: Some(Box::new(crate::HostLinkExtra::Credit(CreditEgressState {
                     initial_credits: 8,
                     available_credits: 5,

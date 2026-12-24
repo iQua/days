@@ -86,7 +86,7 @@ fn scalar_run_allocations() -> (u128, u64) {
         "record=host_scalar_run_allocations fixture={FIXTURE} departed_packets={departed} \
          allocations={allocations}"
     );
-    assert_eq!(departed, 22_192, "the fixture's run changed");
+    assert_eq!(departed, 21_002, "the fixture's run changed");
     (departed, allocations)
 }
 

@@ -332,7 +332,8 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
         }
         if let Some(pfc) = &host.pfc {
             if pfc.paused_by_controller.iter().any(|set| !set.is_empty())
-                || pfc.pause_parked.iter().any(|set| !set.is_empty())
+                || pfc.waiting.iter().any(|set| !set.is_empty())
+                || pfc.next != 0
             {
                 return Err(CertificateCaptureError::ResumedImageUnsupported {
                     reason: if pfc.has_credit() {
@@ -477,11 +478,9 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
                     }
                 }
                 FlowGeneratorKind::Roce(roce) => {
-                    if roce.pacer.credit_quanta != 0
-                        || roce.next_psn != 0
+                    if roce.next_psn != 0
                         || roce.snd_una != 0
                         || roce.rto_deadline_ns != 0
-                        || roce.window_parked
                         || roce.controller != DcqcnController::pristine(roce.controller.config)
                     {
                         return Err(CertificateCaptureError::ResumedImageUnsupported {
@@ -512,7 +511,6 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
                         || swift.has_sample
                         || swift.has_sent
                         || swift.in_retransmit
-                        || swift.pause_parked
                         || swift.retransmit_count != 0
                         || swift.smoothed_rtt_ns != 0
                         || swift.smoothed_delay_ns != 0
@@ -531,11 +529,9 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
                     }
                 }
                 FlowGeneratorKind::Hpcc(hpcc_gen) => {
-                    if hpcc_gen.pacer.credit_quanta != 0
-                        || hpcc_gen.next_psn != 0
+                    if hpcc_gen.next_psn != 0
                         || hpcc_gen.snd_una != 0
                         || hpcc_gen.rto_deadline_ns != 0
-                        || hpcc_gen.window_parked
                         || hpcc_gen.control_state()
                             != crate::hpcc::initial_control_state(hpcc_gen.config)
                     {

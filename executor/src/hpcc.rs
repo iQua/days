@@ -145,10 +145,7 @@ pub struct HpccControlState {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HpccGenerator {
-    /// `first_pacing_time_ns` is the time of the last frame, or the start of the flow before the
-    /// first one. A frame leaves when the time of a full frame at the present rate has passed since
-    /// then. `pacing_interval_ns` is this time at the largest rate, the least gap between two
-    /// frames. HPCC keeps no credit, so `credit_quanta` is 0.
+    /// The frames of this pacer carry the INT of the path (`int_wire_bytes`).
     pub pacer: RocePacer,
     pub config: HpccConfig,
     /// Stable zero-byte token of the pacing tick and retransmission timeout
@@ -179,8 +176,6 @@ pub struct HpccGenerator {
     /// Whether exactly one pacing tick is pending, at `next_emission.departure_time_ns`. It never
     /// moves.
     pub pacer_armed: bool,
-    /// Whether the sender has no tick because its window is closed. Each reply looks at it again.
-    pub window_parked: bool,
 }
 
 impl HpccGenerator {
@@ -953,7 +948,7 @@ mod tests {
     #[test]
     fn generator_fits_in_flow_generator_kind_budget() {
         assert_eq!(std::mem::size_of::<HpccConfig>(), 48);
-        assert_eq!(std::mem::size_of::<HpccGenerator>(), 192);
+        assert_eq!(std::mem::size_of::<HpccGenerator>(), 176);
         assert_eq!(std::mem::size_of::<HpccDataHeader>(), 24);
     }
 }

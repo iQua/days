@@ -2175,40 +2175,4 @@ pkt_size_dist = {{ type = "DiscreteUniform", low = {packet}, high = {packet} }}
         wfq.finish_times[0] = &wfq.finish_times[0] + &wfq.finish_times[0];
         reject(&early, "uncontrolled priority");
     }
-
-    #[test]
-    fn same_resume_controller_diagnostics_are_ordered_by_flow() {
-        let image = compile(
-            &std::fs::read_to_string("configs/host_pfc/host_pfc_multi_qp_tcp.toml")
-                .unwrap()
-                .replace(
-                    "kmin_bytes = 300_000, kmax_bytes = 300_000",
-                    "kmin_bytes = 1, kmax_bytes = 1",
-                )
-                .replace(
-                    "rp_timer_ns = 50000",
-                    "rp_timer_ns = 50000\nrate_decrease_interval_ns = 10000",
-                ),
-        );
-        split(&image, 479512, &[Some(479513)]);
-        let result = full(&image, Some(4_000_000));
-        checkpoint(&image, &result);
-        let rows: Vec<_> = result
-            .diagnostics
-            .unwrap()
-            .mechanism_transitions
-            .into_iter()
-            .filter_map(|row| match row {
-                MechanismTransitionRecord::Dcqcn(row) if row.key.time_ns == 479512 => {
-                    Some((row.key, row.flow))
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(rows.len(), 3);
-        assert!(
-            rows.windows(2)
-                .all(|pair| pair[0].0 == pair[1].0 && pair[0].1 < pair[1].1)
-        );
-    }
 }

@@ -11,9 +11,8 @@ use days::scenario::compile_config;
 use days_executor::{
     Backend, CpuConfig, DcqcnController, FlowGeneratorKind, GeneratorStatus,
     MechanismTransitionRecord, ObservationMode, PacketKind, PfcControlAction,
-    RoceCongestionControl, RoceGenerator, RoceSenderKind, RoceTransitionRecord, RunResult,
-    SimulationImage, roce_sender_transitions_csv, run_cpu_with_observations,
-    run_scalar_with_observations, validate,
+    RoceCongestionControl, RoceGenerator, RoceTransitionRecord, RunResult, SimulationImage,
+    roce_sender_transitions_csv, run_cpu_with_observations, run_scalar_with_observations, validate,
 };
 
 const LINE_RATE_BPS: u64 = 1_000_000_000;
@@ -74,7 +73,7 @@ struct Contract {
     /// DCQCN controller records, by flow.
     dcqcn_records: Vec<u64>,
     /// The rate every crediting tick read, by flow.
-    tick_rates: Vec<(u64, u64)>,
+    rates: Vec<(u64, u64)>,
 }
 
 fn contract(result: &RunResult) -> Contract {
@@ -113,10 +112,7 @@ fn contract(result: &RunResult) -> Contract {
             }
             MechanismTransitionRecord::Dcqcn(dcqcn) => contract.dcqcn_records.push(dcqcn.flow.0),
             MechanismTransitionRecord::Roce(RoceTransitionRecord::Sender(sender)) => {
-                if let Some(rate) = sender.rate_bps {
-                    assert_eq!(sender.kind, RoceSenderKind::Tick);
-                    contract.tick_rates.push((sender.flow.0, rate));
-                }
+                contract.rates.push((sender.flow.0, sender.rate_bps));
             }
             _ => {}
         }
@@ -141,8 +137,8 @@ fn nocc_flows(image: &SimulationImage) -> Vec<u64> {
         .collect()
 }
 
-/// Every no-CC pair of `result` holds the controller it was lowered with, and every tick it
-/// credited read the line rate.
+/// Every no-CC pair of `result` holds the controller it was lowered with, and each of its rows
+/// has the line rate.
 fn assert_nocc_pairs_kept_line_rate(name: &str, image: &SimulationImage, result: &RunResult) {
     let nocc = nocc_flows(image);
     assert!(
@@ -165,7 +161,7 @@ fn assert_nocc_pairs_kept_line_rate(name: &str, image: &SimulationImage, result:
             "{name}: flow {flow} has a DCQCN record"
         );
         let rates = contract
-            .tick_rates
+            .rates
             .iter()
             .filter(|(tick_flow, _)| *tick_flow == flow)
             .collect::<Vec<_>>();
@@ -216,7 +212,7 @@ fn mixed_pairs_cut_only_under_dcqcn() {
     assert_nocc_pairs_kept_line_rate("nocc_mixed", &image, &result);
     // Some DCQCN pair cut below line rate on a tick.
     let dcqcn_cut = contract
-        .tick_rates
+        .rates
         .iter()
         .any(|(flow, rate)| !nocc.contains(flow) && *rate < LINE_RATE_BPS);
     assert!(dcqcn_cut, "a DCQCN pair must cut: {contract:?}");
@@ -378,24 +374,18 @@ fn the_sender_csv_names_each_pairs_congestion_control() {
         .expect("a header")
         .split(',')
         .collect::<Vec<_>>();
-    // Columns 46–48 hold the mode, post-transition grid anchor and controller deadline.
-    assert_eq!(header.len(), 48);
-    assert_eq!(header[45], "congestion_control");
-    assert_eq!(header[47], "controller_due_ns");
-    let flow = header
-        .iter()
-        .position(|column| *column == "flow_id")
-        .unwrap();
+    let column = |name| header.iter().position(|column| *column == name).unwrap();
+    let (flow, control) = (column("flow_id"), column("congestion_control"));
     let mut seen = [0_usize; 2];
-    let max_u64 = u64::MAX.to_string();
     for line in lines {
         let fields = line.split(',').collect::<Vec<_>>();
-        assert_eq!(fields.len(), 48, "{line}");
+        assert_eq!(fields.len(), header.len(), "{line}");
         let none = nocc.contains(&fields[flow].parse::<u64>().unwrap());
-        assert_eq!(fields[45], if none { "none" } else { "dcqcn" }, "{line}");
-        if none {
-            assert_eq!(fields[47], max_u64, "no-CC pair has no due instant: {line}");
-        }
+        assert_eq!(
+            fields[control],
+            if none { "none" } else { "dcqcn" },
+            "{line}"
+        );
         seen[usize::from(none)] += 1;
     }
     assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");

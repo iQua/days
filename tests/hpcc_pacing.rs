@@ -324,17 +324,17 @@ fn restarts_with_the_link(label: &str, link: &str, kind: fn(PacketKind) -> bool)
         let after = before(&image, time + 1);
         for host in 0..flows.len() {
             let link = held.host_states[host].pfc.as_deref().expect("a link");
-            if link.pause_parked[0].is_empty() {
+            if link.waiting[0].is_empty() {
                 continue;
             }
             let was = &held.host_states[host].generators[0];
             let is = &after.host_states[host].generators[0];
             let link = after.host_states[host].pfc.as_deref().expect("a link");
-            if !link.pause_parked[0].is_empty() {
+            if !link.waiting[0].is_empty() {
                 continue;
             }
             let sender = hpcc(was);
-            assert!(!sender.pacer_armed && !sender.window_parked);
+            assert!(!sender.pacer_armed);
             let turn =
                 sender.pacer.first_pacing_time_ns + frame_ns(&sender, hpcc(is).current_rate_bps);
             if turn <= time {
@@ -481,10 +481,10 @@ fn an_ack_can_close_the_window_of_a_sender_on_a_paused_link() {
             for host in 0..8 {
                 let listed = |run: &RunResult| {
                     let link = run.host_states[host].pfc.as_deref().expect("a link");
-                    !link.pause_parked[0].is_empty()
+                    !link.waiting[0].is_empty()
                 };
                 let sender = hpcc(&after.host_states[host].generators[0]);
-                if listed(&held) && sender.window_parked {
+                if listed(&held) && sender.next_psn - sender.snd_una >= sender.window_bytes {
                     assert!(!listed(&after), "{label}: host {host} at {time} ns");
                     moved += 1;
                 }

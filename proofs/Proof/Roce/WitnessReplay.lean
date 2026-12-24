@@ -9,7 +9,6 @@ namespace RoceProof.Witness
 
 open RustTime.event RustTime.image
 open LeanGuard.Days.Roce LeanGuard.Days.RoceEventLog
-open PfcControl.Grid (senderConfig senderState)
 
 def logRow (p q : Pair) (e : Event) (kind : SenderKind) (input : Option RoceAckHeader)
     (output : Option (PacketDescriptor × RoceDataHeader)) : SenderRow where

@@ -81,3 +81,7 @@ validate::tcp::acked_by
 validate::dcqcn::cnp
 validate::wfq::agrees
 validate::senders::GeneratorTransport::serves
+validate::card::waiting
+validate::card::agrees
+validate::card::round
+validate::pfc::reserve::controls

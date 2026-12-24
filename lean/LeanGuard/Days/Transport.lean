@@ -173,8 +173,11 @@ private def dispatches (t : Trace) (events : List EventRow) : Except String (Arr
     require line (previous.all (keyLt · e.key)) "dispatch keys out of order"
     previous := some e.key
     let p := t.packets.get? e.payload
-    if e.kind == "tx_ready" || e.kind == "tx_complete" then
+    if e.kind == "tx_complete" then
       require line (r.disposition.isEmpty && r.enqueued.isEmpty) "unexpected transport action during service"
+    else if e.kind == "tx_ready" then
+      -- The card of a host can take a frame of one waiting sender, which is built only then.
+      require line (r.disposition.isEmpty && r.enqueued.length ≤ 1) "unexpected transport action at the card"
     else
       let some pkt := p | throw s!"line {line}: missing packet {e.payload}"
       if pkt.kind != "pfc" && pkt.kind != "stage_notify" then

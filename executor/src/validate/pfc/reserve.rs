@@ -51,75 +51,41 @@ pub(in crate::validate) fn time(
     Ok(())
 }
 
-fn pauses(actions: &[bool]) -> u128 {
-    let mut count = 0;
-    let mut i = 0;
-    while i < actions.len() {
-        if actions[i] {
-            count += 1;
-        }
-        i += 1;
-    }
-    count
-}
-
-/// All fresh controls and imported PAUSEs can race a runtime RESUME.
-/// Imported RESUMEs can cost a wake by themselves.
-fn racers<'a>(
-    lane: u32,
-    fresh: u64,
-    history: &Option<impl Fn(u32, u8) -> &'a [bool]>,
-) -> (u128, u128) {
-    let mut total = u128::from(fresh);
-    let mut racing = total;
-    if let Some(pending) = history {
-        let mut priority = 0;
-        while priority < 8 {
-            let actions = pending(lane, priority);
-            total += actions.len() as u128;
-            racing += pauses(actions);
-            priority += 1;
-        }
-    }
-    (total, racing)
-}
-
-pub(in crate::validate) fn wakes<'a>(
+/// Per target host, how many PFC control frames can still arrive: those that the switches send and
+/// those of the image.
+pub(in crate::validate) fn controls<'a>(
     nodes: &[NodeDescriptor],
     channels: &[RemoteChannel],
     work: &[ControlWork],
     history: Option<impl Fn(u32, u8) -> &'a [bool]>,
-    bounds: &mut [(u128, u128)],
+    bounds: &mut [u128],
 ) {
     let mut i = 0;
     while i < channels.len() {
         let target = channels[i].target.0 as usize;
         if matches!(nodes[target].kind, NodeKind::Host) {
-            let (total, largest) = &mut bounds[target];
-            let (all, racing) = racers(i as u32, work[i].frames, &history);
-            *total += all;
-            *largest = (*largest).max(racing);
+            bounds[target] += u128::from(work[i].frames);
+            if let Some(pending) = &history {
+                let mut priority = 0;
+                while priority < 8 {
+                    bounds[target] += pending(i as u32, priority).len() as u128;
+                    priority += 1;
+                }
+            }
         }
         i += 1;
     }
 }
 
-/// Send-side work at a host. Only a queue pair with an enabled timeout
-/// provides extra send-side timer slots.
+/// The frames that the RoCE senders of a host have sent and that have not arrived.
 #[derive(Default)]
 pub(in crate::validate) struct Roce {
     pub(in crate::validate) resident: u128,
-    data: u128,
-    timers: u128,
 }
 
 impl Roce {
-    pub(in crate::validate) fn sender(&mut self, data: u64, pacing: u64, rto_ns: u64) {
-        self.resident += u128::from(data - pacing);
-        self.data += u128::from(data);
-        if rto_ns != 0 {
-            self.timers += u128::from(pacing);
-        }
+    pub(in crate::validate) fn sender(&mut self, data: u64, frames: u64) {
+        self.resident += u128::from(data - frames);
     }
 }
 
@@ -129,7 +95,7 @@ pub(in crate::validate) fn host(
     queued: u128,
     transmissions: &mut u128,
     emissions: &mut u128,
-    mut bounds: impl FnMut() -> (u128, u128),
+    controls: impl FnOnce() -> u128,
 ) {
     let mut replies = 0;
     while let Some((data, feedback)) = receiver() {
@@ -137,23 +103,13 @@ pub(in crate::validate) fn host(
         // already issued. The latter are the resident replies.
         replies += u128::from(feedback - data);
     }
-    // Paced sends and completions test eligibility after all PAUSEs.
-    // Other traffic, including phase-0 replies, may wake a paused queue.
-    let other = *transmissions - roce.data - replies;
+    // Each packet asks for service when it joins the queue, and each control frame may ask. A PAUSE
+    // at the same instant can make any of these events come to nothing.
+    let asks = *transmissions + controls();
     // A started transmission has spent its three events at this host.
     *transmissions -= (roce.resident + replies).saturating_sub(queued);
     if *transmissions != 0 {
-        // A runtime RESUME can lose its wakeup only to a PAUSE on
-        // another lane. Same-lane PAUSEs come first (phase 0 before
-        // phase 2, equal delay, older sequence for imported frames).
-        // Every such race spends a distinct frame outside the busiest lane.
-        let (total, largest) = bounds();
-        let wakeups = other + total - largest;
-        // The unarmed timer grid includes the first installation.
-        // Each subsequent send-side installation needs a distinct
-        // disarming reply, which cannot itself install a timer. Thus
-        // the separate per-send allowance can cover extra wakeups.
-        *emissions += wakeups.saturating_sub(roce.timers);
+        *emissions += asks;
     }
 }
 

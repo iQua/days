@@ -1,4 +1,4 @@
-import Proof.Pfc.GridTick
+import Proof.Roce.Window
 import Proof.Words
 import Proof.Roce.Spec
 
@@ -7,7 +7,6 @@ namespace RoceProof
 open Aeneas Aeneas.Std Result Protocols RustTime.validate RustTime.image
 open LeanGuard.Days.Roce
 
-open PfcControl.Grid (senderConfig)
 
 /-- The image validator also enforces the total-byte bound, which
     LeanGuard checks separately from divisibility. -/

@@ -7,7 +7,6 @@ all intermediate states. The kernel checks these applications. -/
 
 namespace RoceProof.Witness
 
-open PfcControl.Grid (senderConfig senderState)
 
 structure Realized (c : Capture) : Prop where
   run : c = captured

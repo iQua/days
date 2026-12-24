@@ -6,9 +6,7 @@ use crate::{PfcControlAction, PfcControlTransitionRecord, PfcHeader};
 pub(super) mod egress;
 pub(super) mod host;
 pub(super) mod order;
-pub(super) mod park;
 pub(super) mod reception;
-pub(super) mod resume;
 pub(super) mod threshold;
 
 #[cfg(test)]
@@ -298,62 +296,5 @@ fn first_position(lanes: [Keys<'_>; 8], paused: &[bool; 8]) -> Option<usize> {
         Some(position)
     } else {
         None
-    }
-}
-
-/// A sender can restart or complete before its class receives a RESUME.
-pub(super) enum Response {
-    Ack(crate::RoceAckHeader),
-    Nack(crate::RoceAckHeader),
-    Timeout,
-}
-
-impl Response {
-    /// Install the settled sender, release its parked slot if necessary and
-    /// report the same post-state. Only hosts with link flow control track
-    /// positions. A stale reply can leave a pair parked.
-    #[inline(always)]
-    pub(super) fn finish(
-        self,
-        event: Event,
-        data_class: u8,
-        tracked: Option<usize>,
-        generator: &mut crate::FlowGeneratorState,
-        sender: &crate::RoceGenerator,
-        before: Option<crate::RoceSenderView>,
-    ) -> (Option<usize>, Option<crate::MechanismTransitionRecord>) {
-        settle_roce_sender(generator, sender, generator.next_emission.status);
-        generator.kind = FlowGeneratorKind::Roce(*sender);
-        let remove = if !sender.pacer_armed
-            && !matches!(generator.next_emission.status, GeneratorStatus::Stopped)
-            && sender.next_psn < sender.pacer.total_bytes
-            && sender.snd_una < sender.pacer.total_bytes
-        {
-            None
-        } else {
-            tracked
-        };
-        let record = before.map(|before| {
-            let (kind, input) = match self {
-                Self::Ack(header) => (crate::RoceSenderKind::Ack, Some(header)),
-                Self::Nack(header) => (crate::RoceSenderKind::Nack, Some(header)),
-                Self::Timeout => (crate::RoceSenderKind::Timeout, None),
-            };
-            roce_sender_record(
-                event.key,
-                event.target,
-                generator.flow,
-                kind,
-                None,
-                data_class,
-                sender,
-                None,
-                input,
-                None,
-                before,
-                crate::roce::RoceSenderView::of(generator, sender),
-            )
-        });
-        (remove, record)
     }
 }

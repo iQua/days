@@ -6,7 +6,6 @@ The fixture has one pair and no link gate, stage, NACK mark or other transfer. -
 namespace RoceProof.Witness
 
 open Aeneas Aeneas.Std RustTime.event RustTime.image RustTime.dcqcn
-open PfcControl.HostRole.Witness (EventRow FlowRow PacketRow StateRow eventRow packetRow
   flowRow stateRow clearPort emptyIndex)
 
 structure PairRow where
