@@ -59,9 +59,9 @@ def main():
         # same feature list, same target directory and a real competing Cargo build.
         cpu = other / "executor/src/cpu.rs"
         old = cpu.read_text()
-        anchor = "        let round_started = measure_lp_wall.then(Instant::now);"
+        anchor = "    let run_end = run_end(image, exclusive_horizon_ns)?;"
         assert anchor in old
-        cpu.write_text(old.replace(anchor, "        std::hint::black_box(round);\n" + anchor, 1))
+        cpu.write_text(old.replace(anchor, "    std::hint::black_box(image);\n" + anchor, 1))
         wrapper = tmp / "cargo"
         real = shutil.which("cargo")
         wrapper.write_text(f"""#!/bin/sh
