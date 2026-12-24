@@ -98,6 +98,7 @@ fn main() {
             .arg(format!("-DDAYS_ROUND_MODULE={module}"))
             .args(hook_defines)
             .arg("--generate-code=arch=compute_121,code=sm_121")
+            .arg("--generate-code=arch=compute_90,code=sm_90")
             .arg("--generate-code=arch=compute_89,code=sm_89")
             .arg("--generate-code=arch=compute_86,code=sm_86")
             .arg("-o")
@@ -120,7 +121,7 @@ fn main() {
         });
         require_success(
             &nvcc,
-            &format!("sm_121 + sm_89 + sm_86 fatbin compilation of round module {module}"),
+            &format!("sm_121 + sm_90 + sm_89 + sm_86 fatbin compilation of round module {module}"),
             compiled,
         );
     }
@@ -131,8 +132,8 @@ fn require_success(nvcc: &OsString, operation: &str, output: Output) {
         return;
     }
     panic!(
-        "the `cuda` feature requires a CUDA 13 nvcc capable of compiling sm_121, sm_89 and sm_86; \
-         `{}` failed during {operation} with status {}.\nstdout:\n{}\nstderr:\n{}",
+        "the `cuda` feature requires a CUDA 13 nvcc capable of compiling sm_121, sm_90, sm_89 and \
+         sm_86; `{}` failed during {operation} with status {}.\nstdout:\n{}\nstderr:\n{}",
         nvcc.to_string_lossy(),
         output.status,
         String::from_utf8_lossy(&output.stdout),

@@ -1,0 +1,32 @@
+# One training step of a mixture-of-experts language model (48 layers, 2-way tensor parallel,
+# expert groups of 32 GPUs) on 4096 GPUs. README.md explains the files and how to run them.
+seed = 7
+duration = 2.0
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 4096
+gpus_per_server = 8
+nics_per_asw = 64
+psws = 64
+gpu_type = "H100"
+nic_rate_bps = 400000000000
+uplink_rate_bps = 400000000000
+nvlink_rate_bps = 2880000000000
+link_delay_ns = 500
+nvlink_delay_ns = 25
+
+[workload.aicb]
+trace = "moe-w4096.txt"
+trace_sha256 = "4874da4a655c9add85e1fd49ec953eca3e01ee43da394c7372b9c7b815c41e1e"
+fidelity = "simai"
+expert_routing = "uniform"
+
+[workload.aicb.simai]
+conf = "SimAI.conf"
+conf_sha256 = "1fe56bee9c2a0e0f27fdbe816c2c51c9254b5d5a6c5e05adaac347a758e77fcf"
+send_lat_us = 3
+nvls_enable = true
+pxn_enable = false

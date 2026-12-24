@@ -44,6 +44,26 @@ fn scalar_prints_its_counters_and_the_fingerprint() {
     assert!(record(&stdout, "days_protocol").is_empty());
 }
 
+/// `--digest parallel` replaces the text fingerprint, `both` prints the two, and the engines agree.
+#[test]
+fn the_engines_agree_on_the_parallel_digest() {
+    let digest = |arguments: &[&str]| {
+        let (ok, stdout, stderr) = days(&[&[SMOKE][..], arguments].concat());
+        assert!(ok, "{stderr}");
+        let result = record(&stdout, "days_result")[0].to_owned();
+        let at = result.find(" state_digest=").expect("the digest") + 14;
+        (result[at..at + 16].to_owned(), result)
+    };
+    let (scalar, line) = digest(&["--engine", "scalar", "--digest", "both"]);
+    assert!(
+        line.contains(&format!(" {SMOKE_RESULT} state_digest=")),
+        "{line}"
+    );
+    let (cpu, line) = digest(&["--engine", "cpu", "--workers", "2", "--digest", "parallel"]);
+    assert!(!line.contains("result_fnv1a64"), "{line}");
+    assert_eq!(cpu, scalar);
+}
+
 #[test]
 fn scalar_and_cpu_agree_on_the_complete_state_fingerprint() {
     let (ok, stdout, stderr) = days(&[SMOKE, "--engine", "scalar"]);

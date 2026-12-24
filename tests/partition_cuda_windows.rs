@@ -25,8 +25,8 @@ use days_executor::partition::{
     run_partitioned,
 };
 use days_executor::{
-    CpuConfig, CudaConfig, CudaError, ObservationMode, RunResult, SimulationImage,
-    cuda_device_count, run_cpu_with_observations, run_scalar_with_observations,
+    CpuConfig, CudaConfig, ObservationMode, RunResult, SimulationImage, cuda_device_count,
+    run_cpu_with_observations, run_scalar_with_observations,
 };
 
 const MAPS: &[(&str, PartitionPolicy)] = &[
@@ -124,12 +124,14 @@ fn partitioned(
     };
     match run_partitioned(image, horizon, &config, ObservationMode::Summary) {
         Ok(run) => Some(run),
-        Err(PartitionError::Cuda(CudaError::DeviceMemoryExceeded {
+        Err(PartitionError::DeviceMemory {
+            device,
             planned_bytes,
             limit_bytes,
-        })) => {
+            ..
+        }) => {
             println!(
-                "record=partition_cuda_refused kinds={label} map={policy:?} \
+                "record=partition_cuda_refused kinds={label} map={policy:?} device={device} \
                  planned_bytes={planned_bytes} limit_bytes={limit_bytes}"
             );
             None
@@ -292,10 +294,12 @@ fn gpt13b_partition_admission_uses_one_channel_directory() {
                     .expect_err("the one-byte limit must refuse the plan");
             assert_eq!(
                 error,
-                PartitionError::Cuda(CudaError::DeviceMemoryExceeded {
+                PartitionError::DeviceMemory {
+                    device: 0,
                     planned_bytes: expected_bytes,
                     limit_bytes: 1,
-                }),
+                    restarts: Vec::new(),
+                },
                 "{policy:?} partition {partition}"
             );
         }

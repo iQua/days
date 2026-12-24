@@ -65,6 +65,7 @@ pub(crate) mod partitioned;
 pub use partitioned::hooks::{
     imported_channels_on_device_for_testing, pack_frame_on_device_for_testing,
 };
+pub use partitioned::{CudaDevicePlan, cuda_device_plans};
 
 const LANES: usize = 1_024;
 // On a successful attempt LP error-arena storage is unused and carries this cumulative metric.
@@ -144,6 +145,17 @@ const CONTROL_FRONTIER: usize = 16;
 const CONTROL_CONTINUATION: usize = 17;
 const CONTROL_RELAUNCHES: usize = 18;
 const CONTROL_WORDS: usize = 20;
+
+/// The compute capabilities `build.rs` compiles every module for. A fat binary holds machine code
+/// only, so a device of another capability cannot run it.
+const KERNEL_TARGETS: [(i32, i32); 4] = [(8, 6), (8, 9), (9, 0), (12, 1)];
+
+/// [`KERNEL_TARGETS`] as `nvcc` names them, for messages.
+fn kernel_target_names() -> String {
+    KERNEL_TARGETS
+        .map(|(major, minor)| format!("sm_{major}{minor}"))
+        .join(", ")
+}
 
 /// One lazily initialized context and stream per device ordinal. Each run owns its module.
 ///
@@ -230,6 +242,47 @@ fn plan_memory_limit(
             .saturating_sub(host_bytes),
     };
     configured.map_or(device, |configured| configured.min(device))
+}
+
+/// The host and switch states of `image` for a readback that decodes the owned LPs only. Every
+/// host keeps its state slot, but a host the plan does not own has empty tables: they hold one
+/// entry per flow, so each card of a run would otherwise clone the whole workload.
+fn clone_owned_states(
+    image: &SimulationImage,
+    owned: &impl Fn(usize) -> bool,
+) -> (Vec<crate::HostState>, Vec<crate::SwitchState>) {
+    let mut owned_hosts = vec![false; image.host_states.len()];
+    for node in image.nodes.iter().filter(|n| n.kind == NodeKind::Host) {
+        owned_hosts[node.state_slot as usize] = owned(node.id.0 as usize);
+    }
+    let hosts = image
+        .host_states
+        .iter()
+        .zip(owned_hosts)
+        .map(|(state, owned)| match owned {
+            true => state.clone(),
+            false => crate::HostState {
+                egress_link: state.egress_link,
+                queue: Default::default(),
+                in_service: None,
+                tx_ready_pending: false,
+                generators: Vec::new(),
+                stages: Vec::new(),
+                tcp_receivers: Default::default(),
+                dcqcn_receivers: None,
+                roce_receivers: None,
+                roce_selective: None,
+                swift_receivers: None,
+                pfc: None,
+                next_origin_seq: 0,
+                next_payload_seq: 0,
+                sourced_packets: 0,
+                departed_packets: 0,
+                received_packets: 0,
+            },
+        })
+        .collect();
+    (hosts, image.switch_states.clone())
 }
 
 /// Estimates the host memory that shares the managed device's budget. Count the image plus
@@ -4546,7 +4599,8 @@ fn prepare_streams(
     let generator_capacity = injected_capacity(
         config,
         CudaArena::GeneratorStream,
-        2_usize.max(config.capacity_floors.generator_events_per_stream),
+        crate::device_sizing::generator_ring_records(image)
+            .max(config.capacity_floors.generator_events_per_stream),
     );
     let service_caps = (0..node_count)
         .map(|slot| {
@@ -6252,9 +6306,12 @@ impl CudaBuffers {
         // Every word the decode reads is on the host: the device plan is released before it.
         drop(planes);
 
-        // Reuse the consumed image's host and switch states or clone them for a borrowed
-        // image. Each decoder must read the input state before overwriting it.
-        let (mut host_states, mut switch_states) = run_image.take_states();
+        // Reuse the consumed image's host and switch states or clone the owned ones of a
+        // borrowed image. Each decoder must read the input state before overwriting it.
+        let (mut host_states, mut switch_states) = match run_image {
+            RunImage::Borrowed(image) => clone_owned_states(image, &owned),
+            RunImage::Validated(_) => run_image.take_states(),
+        };
         let image = run_image.image();
         // Decode stages before restoring pacer anchors and rebuilding the parked sets.
         // A stage released during this run can move its pair's pacing anchor.
@@ -6981,7 +7038,7 @@ struct HeldRoundModule<'device> {
 }
 
 impl RoundModule {
-    /// The embedded fatbin of `build`'s module, for sm_121, sm_89 and sm_86.
+    /// The embedded fatbin of `build`'s module, for every one of [`KERNEL_TARGETS`].
     fn fatbin(
         build: RoundKernel,
         credit: bool,
@@ -7074,7 +7131,7 @@ impl RoundModule {
             .load_module(Ptx::from_binary(fatbin.to_vec()))
             .map_err(|error| {
                 driver_error(
-                    format!("embedded sm_121/sm_89/sm_86 {build:?} round-module fatbin load"),
+                    format!("embedded {build:?} round-module fatbin load"),
                     error,
                 )
             })?;
@@ -7243,10 +7300,10 @@ impl DirectCuda {
             != 0;
         let provisioning =
             select_cuda_provisioning(integrated, managed_memory, concurrent_managed_access);
-        if !matches!((major, minor), (12, 1) | (8, 9) | (8, 6)) {
+        if !KERNEL_TARGETS.contains(&(major, minor)) {
             return Err(CudaError::Unavailable(format!(
-                "embedded kernels target sm_121, sm_89 and sm_86, but device {device_index} \
-                 reports sm_{major}{minor}"
+                "embedded kernels target {}, but device {device_index} reports sm_{major}{minor}",
+                kernel_target_names()
             )));
         }
 
@@ -7774,6 +7831,22 @@ mod tests {
         plan_memory_limit, run_host_bytes, select_cuda_provisioning,
     };
     use crate::CapacityRetryRecord;
+
+    /// The runtime admits exactly the devices the build compiles for, the H100 (9.0) included.
+    #[test]
+    fn the_runtime_admits_exactly_the_compiled_targets() {
+        assert!(super::KERNEL_TARGETS.contains(&(9, 0)), "the H100");
+        assert_eq!(super::kernel_target_names(), "sm_86, sm_89, sm_90, sm_121");
+        let build = include_str!("../build.rs");
+        let compiled = build
+            .match_indices("--generate-code=arch=")
+            .map(|(at, _)| build[at..].split('"').next().unwrap())
+            .collect::<std::collections::BTreeSet<_>>();
+        let admitted = super::KERNEL_TARGETS.map(|(major, minor)| {
+            format!("--generate-code=arch=compute_{major}{minor},code=sm_{major}{minor}")
+        });
+        assert_eq!(compiled, admitted.iter().map(String::as_str).collect());
+    }
 
     #[test]
     fn cuda_round_grid_covers_the_worklist() {
