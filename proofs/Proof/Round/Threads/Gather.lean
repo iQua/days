@@ -34,8 +34,8 @@ theorem Holds.ids (X : Holds c p w x pin) : ((nodes w).map (·.id)).Nodup := by
 
 /-- A node belongs to its worker. -/
 theorem Holds.owned (X : Holds c p w x pin) {n : Node} (mem : n ∈ nodes w) : Belongs p n.id w.worker := by
-  obtain ⟨lp, mem, rfl⟩ := List.mem_map.mp mem
-  obtain ⟨s, here⟩ := slot_of mem
+  obtain ⟨lp, mem', rfl⟩ := List.mem_map.mp mem
+  obtain ⟨s, here⟩ := slot_of mem'
   exact ⟨s, (X.lps s lp here).1⟩
 
 theorem belongs_once {i : event.NodeId} {a b : Usize} (one : Belongs p i a) (two : Belongs p i b) : a = b := by
@@ -83,23 +83,24 @@ theorem Merged.nil (one : Merged m all [] x y) : y = x := by
 theorem Merged.events {flight : List Mail} (one : Merged m all flight x y) (e : Event) :
     (∃ n ∈ all, e ∈ (y n).events) ↔ (∃ n ∈ all, e ∈ (x n).events) ∨ ∃ f ∈ flight, f.shown m = e := by
   have seat {fs : List Mail} {a b : Seat} (merge : Merge m fs a b) : e ∈ b.events ↔ e ∈ a.events ∨ ∃ f ∈ fs, f.shown m = e := by
-    obtain ⟨_, l, _, _, enters⟩ := merge
-    generalize eq : (⟨l, a.events⟩ : Seat) = k at enters
-    have eq : a.events = k.events := congrArg Seat.events eq
-    rw [eq]
-    clear eq
+    obtain ⟨_, l, -, -, enters⟩ := merge
+    obtain ⟨k, is⟩ : ∃ k : Seat, k = ⟨l, a.events⟩ := ⟨_, rfl⟩
+    rw [← is] at enters
+    rw [show a.events = k.events by rw [is]]
+    clear is
     induction enters with
     | nil => simp
     | cons _ _ ih =>
-      rw [ih, mem_insertEvents_iff]
-      simp only [List.mem_singleton, List.mem_cons, exists_eq_or_imp]
+      refine ih.trans ?_
+      rw [mem_insertEvents_iff]
+      simp only [List.mem_cons, List.not_mem_nil, or_false, exists_eq_or_imp]
       constructor
       · rintro ((rfl | h) | h); exacts [.inr (.inl rfl), .inl h, .inr (.inr h)]
       · rintro (h | rfl | h); exacts [.inl (.inr h), .inl (.inl rfl), .inr h]
   induction one with
   | done => simp
   | @more flight fs rest n x y z split member _ merge _ ih =>
-    rw [ih]
+    refine ih.trans ?_
     have one := seat merge
     constructor
     · rintro (⟨k, mem, h⟩ | ⟨f, mem, h⟩)
@@ -134,7 +135,7 @@ theorem merged_nodes : ∀ {l : List Node} {fs : List Mail} {x : Node → Seat},
   | cons n l ih =>
     intro fs x once merges every
     obtain ⟨new, once⟩ := List.nodup_cons.mp once
-    have other {k : Node} (mem : k ∈ l) : k.id ≠ n.id := fun eq => new (by rw [← eq]; exact List.mem_map_of_mem mem)
+    have other {k : Node} (mem : k ∈ l) : k.id ≠ n.id := fun eq => new (List.mem_map.mpr ⟨k, mem, eq⟩)
     have ne {k : Node} (mem : k ∈ l) : k ≠ n := fun eq => other mem (congrArg _ eq)
     refine Merged.put (fs := fs.filter fun f => f.event.target = n.id) (rest := fs.filter fun f => !decide (f.event.target = n.id)) (List.filter_append_perm _ _).symm (merges n List.mem_cons_self).1
       (fun f mem => by simpa using (List.mem_filter.mp mem).2) (merges n List.mem_cons_self).2 ?_
@@ -175,9 +176,9 @@ theorem merged_worker (push : Pushes c) (links : Links L out said) {bs : List cp
     | cons one good =>
     obtain ⟨y, merges, Y, _, _, every, stays, _⟩ := RoundCode.merge_batch L out said push links X one.1 one.2 run
     have nodes₁ : nodes w₁ = nodes w := stays.2.1
-    have merged := merged_nodes (y := y) X.ids (fun n mem => ⟨inside n mem, by
-      obtain ⟨lp, mem, rfl⟩ := List.mem_map.mp mem; exact merges lp mem⟩) fun f mem => by
-        obtain ⟨lp, mem, is⟩ := every f mem; exact ⟨_, List.mem_map_of_mem mem, is⟩
+    have merged := merged_nodes (y := y) (Holds.ids X) (fun n mem => ⟨inside n mem, by
+      obtain ⟨lp, mem', rfl⟩ := List.mem_map.mp mem; exact merges lp mem'⟩) fun f mem => by
+        obtain ⟨lp, mem', is⟩ := every f mem; exact ⟨_, List.mem_map_of_mem mem', is⟩
     obtain ⟨z, rest, Z, same', nodes₂⟩ := ih (x := fun n => if n ∈ nodes w then y n else x n)
       (Holds.congr Y fun n mem => by rw [nodes₁] at mem; simp [mem]) good fun n mem => inside n (nodes₁ ▸ mem)
     refine ⟨z, Merged.trans merged rest, Z, fun n no => ?_, nodes₂.trans nodes₁⟩

@@ -79,7 +79,7 @@ theorem all_marks {l : List (Fin n)} (once : l.Nodup) (len : l.length = n) : l.P
 
 /-- A list is made of the parts of its senders. -/
 theorem parted (key : A → Fin n) (l : List A) : l.Perm ((List.finRange n).flatMap fun v => l.filter fun a => key a = v) := by
-  letI : DecidableEq A := Classical.decEq A
+  let _ : DecidableEq A := Classical.decEq A
   refine List.perm_iff_count.mpr fun e => ?_
   rw [List.count_flatMap]
   have term : (List.count e ∘ fun v => l.filter fun a => key a = v) = fun v => if v = key e then l.count e else 0 := by
