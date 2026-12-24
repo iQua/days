@@ -112,9 +112,9 @@ theorem Renewed.starts {before : Kept} {is is' : List stage_index.HostStageSlot}
   replies := R.replies
   issued _ all := ids (R.issued grows all)
   attended old round := by
-    obtain ⟨there, turns⟩ := R.card old round
+    obtain ⟨there, turns⟩ := R.attended old round
     refine ⟨there.same K.stands, ?_⟩
-    have many : c.senders.val.length = s.generators.val.length := by simpa using congrArg List.length K.fixed
+    have many : c.senders.val.length = s.generators.val.length := by simpa [boardOf] using congrArg List.length K.fixed
     change turnsOf c.senders.val.length _ = true
     rw [many]; exact turns
 

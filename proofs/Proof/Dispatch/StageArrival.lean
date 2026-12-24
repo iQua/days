@@ -300,7 +300,7 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
     obtain ⟨p, atP⟩ := List.mem_iff_getElem?.mp inside
     obtain ⟨q, atQ⟩ := List.mem_iff_getElem?.mp inside'
     exact other (lone.still still host T.host atP atQ flow).1
-  · exact T.keeps.renewed (sentBits := sentBits) (port := (boardOf x s i noCauses).port) T.slot mark rfl rfl rfl rfl T.issued
+  · exact T.keeps.renewed (sentBits := sentBits) (port := (boardOf x s i noCauses).port) T.slot mark rfl rfl rfl rfl (ids := T.issued)
   · exact T.notes.segments still lone.single T.host
   · intro R N l records
     have rests : N.rest = R.rest.after i c := after_starts mark T.keeps.fixed T.port (records rfl)
