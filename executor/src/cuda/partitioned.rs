@@ -1653,7 +1653,11 @@ fn write_words(
 /// The kernels record it for the channel rings. A heap writes a new event behind its last one and
 /// clears no slot, and its plane starts as zeros, so its peak is the number of slots that are not
 /// zero. Reading it slot by slot needs no copy of the plane.
-fn arena_peaks(direct: &DirectCuda, buffers: &CudaBuffers) -> Result<PartitionMemory, CudaError> {
+fn arena_peaks(
+    image: &SimulationImage,
+    direct: &DirectCuda,
+    buffers: &CudaBuffers,
+) -> Result<PartitionMemory, CudaError> {
     let stream = &direct.stream;
     let read = |plane: usize, start: usize, words: usize| {
         let words = stream.clone_dtoh(&buffers.planes[plane].slice(start..start + words));
@@ -1692,7 +1696,20 @@ fn arena_peaks(direct: &DirectCuda, buffers: &CudaBuffers) -> Result<PartitionMe
     if peaks != 0 {
         let rings = read(25, 0, channels * ARENA_META_WORDS)?;
         let peaks = read(25, peaks, channels)?;
-        for (ring, peak) in rings.as_chunks::<ARENA_META_WORDS>().0.iter().zip(peaks) {
+        let host = |lp: NodeId| image.nodes[lp.0 as usize].kind == NodeKind::Host;
+        let mut leaf_port = vec![false; image.nodes.len()];
+        for channel in image.channels.iter().filter(|c| host(c.target)) {
+            leaf_port[channel.source.0 as usize] = true;
+        }
+        let rings = rings.as_chunks::<ARENA_META_WORDS>().0;
+        for ((ring, peak), channel) in rings.iter().zip(peaks).zip(&image.channels) {
+            let kind = match (host(channel.source), host(channel.target)) {
+                (true, true) => 0,
+                (true, false) => 1,
+                (false, false) => 2 + usize::from(leaf_port[channel.target.0 as usize]),
+                (false, true) => 4,
+            };
+            memory.channel_peaks[kind] = memory.channel_peaks[kind].max(peak);
             if peak > memory.channel_peak {
                 (memory.channel_capacity, memory.channel_peak) = (ring[1], peak);
             }
@@ -1729,7 +1746,7 @@ fn read_back_slice(
         .map_err(|failure| failure.error)?;
     let memory = PartitionMemory {
         planned_bytes: planned_bytes as u64,
-        ..arena_peaks(direct, &buffers)?
+        ..arena_peaks(task.image, direct, &buffers)?
     };
     let owner = |lp: usize| task.map.owner(lp) == me;
     let mut run_image = RunImage::Borrowed(task.image);

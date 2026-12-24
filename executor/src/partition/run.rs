@@ -115,7 +115,19 @@ pub struct PartitionMemory {
     /// record no occupancy.
     pub channel_capacity: u64,
     pub channel_peak: u64,
+    /// The peak of each kind of channel in [`CHANNEL_KINDS`].
+    pub channel_peaks: [u64; 5],
 }
+
+/// Channels by the ends of their link. A leaf switch is one with a link to a host; in a network of
+/// more than two tiers every link between switches that does not end at a leaf is `leaf_to_spine`.
+pub const CHANNEL_KINDS: [&str; 5] = [
+    "host_to_host",
+    "host_to_leaf",
+    "leaf_to_spine",
+    "spine_to_leaf",
+    "leaf_to_host",
+];
 
 /// What one partition's runner returns from a completed attempt.
 pub(crate) struct PartitionOutcome {

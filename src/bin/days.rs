@@ -1384,7 +1384,7 @@ fn run_cuda_cards(
         output.record(format_args!(
             "record=days_card device={device} lps={} planned_bytes={} device_ns={} loop_ns={} \
              wait_ns={} copy_ns={} exchange_ns={} \
-             heap_peak={}/{} channel_peak={}/{}",
+             heap_peak={}/{} channel_peak={}/{} channel_peaks={}",
             run.map.owned_count(partition),
             memory.planned_bytes,
             clock.graph_device_ns.unwrap_or(0),
@@ -1396,6 +1396,12 @@ fn run_cuda_cards(
             memory.heap_capacity,
             memory.channel_peak,
             memory.channel_capacity,
+            days_executor::partition::CHANNEL_KINDS
+                .iter()
+                .zip(memory.channel_peaks)
+                .map(|(kind, peak)| format!("{kind}:{peak}"))
+                .collect::<Vec<_>>()
+                .join(","),
         ));
     }
     output.record(format_args!(

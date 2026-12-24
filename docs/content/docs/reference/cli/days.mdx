@@ -198,6 +198,7 @@ One line per device after a run on several devices.
 | `exchange_ns` | time of the exchange on the host |
 | `heap_peak` | the most events that one fallback event heap held, and the largest capacity of a heap, as `peak/capacity` |
 | `channel_peak` | the same for the channel ring that held the most events; counted at the end of a round, so a ring can need slightly more. `0/0` if no cap clipped a ring |
+| `channel_peaks` | the peak of each kind of channel, by the ends of its link, as `kind:peak` |
 
 ### `days_cards`
 

@@ -14,8 +14,8 @@ pub use frame::{
 };
 pub use map::{PartitionHint, PartitionMap, PartitionPolicy};
 pub use run::{
-    FrameRecord, PartitionClock, PartitionError, PartitionKind, PartitionMemory, PartitionedConfig,
-    PartitionedResult, PartitionedRound, PartitionedRun, PartitionedTotals,
+    CHANNEL_KINDS, FrameRecord, PartitionClock, PartitionError, PartitionKind, PartitionMemory,
+    PartitionedConfig, PartitionedResult, PartitionedRound, PartitionedRun, PartitionedTotals,
 };
 pub use slice::{RunResultSlice, concatenate, fingerprint_slices, write_slices_debug};
 
