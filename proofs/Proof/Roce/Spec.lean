@@ -44,12 +44,14 @@ open LeanGuard.Days LeanGuard.Days.Roce
 /-- Number of packets needed to cover a byte interval. -/
 def packets (bytes mtu : Nat) : Nat := (bytes + mtu - 1) / mtu
 
-/-- The time of a full packet at a fixed rate. The last packet must have its time within the clock, even if the run stops
-earlier. -/
-def lineInterval (mtu total start rate : Nat) : Option Nat :=
+/-- The time of a full packet at the largest rate of a flow. The last packet must have its time within the clock, even if the run
+stops earlier. -/
+def interval (mtu total start rate : Nat) : Option Nat :=
   let period := Turn.frameNs mtu rate
-  if 3 ≤ rate ∧ period ≤ maxU64 ∧ start + (packets total mtu - 1) * period ≤ maxU64
-  then some period else none
+  if period ≤ maxU64 ∧ start + (packets total mtu - 1) * period ≤ maxU64 then some period else none
+
+/-- A flow with a fixed rate. The controller refuses a rate below 3 bit/s. -/
+def lineInterval (mtu total start rate : Nat) : Option Nat := if 3 ≤ rate then interval mtu total start rate else none
 
 /-- Without congestion control the rate is invariant and the reaction
 point is inert. The device representation uses dormant clock sentinels. -/
