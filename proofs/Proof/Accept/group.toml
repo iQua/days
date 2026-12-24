@@ -21,6 +21,7 @@ imports = [
   "Proof.Accept.SprayOnSpec",
   "Proof.Accept.SprayTcp",
   "Proof.Accept.Stages",
+  "Proof.Accept.SwiftEndsCase",
   "Proof.Dispatch.OnSpec.StageWitness",
   "Proof.Dispatch.OnSpec.StageSwiftWitness",
   "Proof.Dispatch.OnSpec.StageSourceWitness",
@@ -82,4 +83,6 @@ results = [
   "DispatchProof.Accept.SprayTcp.image_accepted",
   "DispatchProof.Accept.Stages.image_accepted",
   "DispatchProof.Accept.Swift.image_accepted",
+  "DispatchProof.Accept.Accepted.swift_ends",
+  "DispatchProof.Accept.Swift.ends",
 ]

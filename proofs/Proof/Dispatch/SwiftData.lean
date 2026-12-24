@@ -706,7 +706,7 @@ theorem swift_data_arrival
     obtain ⟨reply, answer, rfl⟩ := Option.map_eq_some_iff.mp is
     rw [answer] at shape
     obtain ⟨-, -, -, kind', flow', bytes, edge⟩ := shape
-    refine hears.answer_fits sized run there T.host stored (by rw [data]; rfl) kind' flow' ?_ fun k is => nomatch edge.symm.trans is
+    refine hears.answer_fits sized run there T.host stored (by rw [data]; rfl) kind' flow' (fun _ => by rw [data]; rfl) ?_ fun k is => nomatch edge.symm.trans is
     have mem : r' ∈ (receiversOf s₁).swift := by
       simp only [receiversOf, s₁, Option.map_some, Option.getD_some, Slice.set_val_eq]
       exact List.mem_of_getElem? (List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1)

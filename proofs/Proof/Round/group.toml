@@ -8,6 +8,7 @@ imports = [
   "Proof.Round.Opens",
   "Proof.Round.Multicore",
   "Proof.Round.RenoRounds",
+  "Proof.Round.Leaving",
 ]
 checks = []
 
@@ -29,6 +30,8 @@ results = [
   "RoundProof.Opening.opens",
   "RoundProof.accepted_multicore",
   "RoundProof.reno_serial",
+  "RoundProof.Shipped.alone",
+  "RoundProof.Shipped.plain",
   "RoundCase.settled",
   "RoundCase.whole",
   "DispatchProof.Accept.Reno.Whole.reno_multicore",

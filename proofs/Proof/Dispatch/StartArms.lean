@@ -96,7 +96,7 @@ theorem Passed.nonempty {via : Wiring.Choices} (p : Passed im via) (one : HostAr
   rintro t (⟨⟨q, mem, rfl⟩, _⟩ | fits) kind s inS g inG flow ⟨u, tcp⟩
   · obtain ⟨d, is⟩ := bound.segments q mem kind s inS g inG flow ⟨u, tcp⟩
     exact p.full q mem d is
-  · have := fits.2
+  · have := fits.2.2
     simp only [kind] at this
     obtain ⟨s₀, inS₀, g₀, inG₀, own, _, least, _⟩ := this
     cases HostArm.OneSender.single one s₀ inS₀ g₀ inG₀ s inS g inG (own.trans flow.symm)
@@ -156,12 +156,12 @@ theorem Launch.rooted {HPCC : Bool} {claimed : List (Nat × Nat × Nat)} (linkin
   | Switch => exact linking.homed _ own rfl s found q inside
 
 /-- `Switching.frames`: a control frame meets the validator's channel check. -/
-theorem frame_fits (im : Image) (flow : event.FlowId) (h : DaysExecutor.PfcHeader) : Edges.Fits im ⟨64#u64, flow, .pfc h, none⟩ :=
-  ⟨fun _ is => by simp at is, trivial⟩
+theorem frame_fits (im : Image) (flow : event.FlowId) (h : DaysExecutor.PfcHeader) : Edges.Fits im ⟨64#u64, flow, .pfc h, none, false⟩ :=
+  ⟨fun _ is => by simp at is, nofun, trivial⟩
 
 /-- No arm makes a timer token. -/
 theorem Launch.unmade (fits : l.fits = Edges.Fits l.im) (t : SwitchArm.Facts) (made : l.fits t) : t.kind ≠ .rocePacingTimer := fun is => by
-  have := (show Edges.Fits l.im t from fits ▸ made).2; simp only [is] at this
+  have := (show Edges.Fits l.im t from fits ▸ made).2.2; simp only [is] at this
 
 /-- **The run starts with the token of each queue pair**, one of RoCE or HPCC, for `Loaded`. `plain` says that
     only an image of a run with HPCC has tokens of HPCC, and no image has those of Swift. -/
