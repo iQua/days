@@ -460,7 +460,7 @@ theorem PairStands.answers {net : image.SimulationImage} {packet : image.PacketD
         exact at'.symm.imp (fun e => decide_eq_true e) (fun e => decide_eq_true e)
       obtain ⟨before, stands', k, step⟩ := RoceProof.feedback_spec (s.noted n) mark run
       have flow : g1.flow = g.flow := step.moved.flow
-      refine ⟨.goBackN said kind record count step rfl rfl rfl rfl rfl step.moved.token (by rw [before]; rfl), .plain ?_ flow rfl⟩
+      refine ⟨.goBackN said kind record count step rfl rfl rfl rfl rfl step.moved.token (by rw [before]), .plain ?_ flow rfl⟩
       exact .goBackN (by dsimp only; rw [flow]; exact record) stands'
     | selective record' => cases record.symm.trans record'
     | hpcc s => cases kind.symm.trans s.kind
