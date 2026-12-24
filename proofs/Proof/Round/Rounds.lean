@@ -162,7 +162,7 @@ theorem Whole.pending (W : Whole m left pin o g es [] x) (settled : Settled left
 
 /-- **The multicore engine reaches the state of the serial engine**, for a run without Swift and HPCC. At any point of the serial run all workers together are its
     state, and no message is on the way. After the rounds, they are its last state. -/
-theorem Shipped.multicore (E : Shipped r t false) (off : r.HPCC = false) (uncut : r.d.cut = none) (pinned : Pinned r pin) (spread : Spread r) (unrouted : Unrouted r false)
+theorem Shipped.multicore (E : Shipped r t false) (off : r.HPCC = false) (full : ∀ t ∈ r.d.cut, r.image.stopTimeNs < t) (pinned : Pinned r pin) (spread : Spread r) (unrouted : Unrouted r false)
     {delay : Option U64} {stop : U128} (least : delay.map (·.val) = minimumChannelDelay r.image) (ends : stop.val = r.image.stopTimeNs + 1)
     (rounds : Rounds r.c.marks r.SPRAY r.net.nodes.val pin delay stop x w) (P : Point r last final a before log) (W : Whole r.c.marks (Left r) pin o a before.pending [] x)
     (form : ∀ n ∈ a.image.nodes.val, Formed false n (x n).state) : ∃ after, Point r last final final after [] ∧ Whole r.c.marks (Left r) pin o final after.pending [] w := by
@@ -194,7 +194,8 @@ theorem Shipped.multicore (E : Shipped r t false) (off : r.HPCC = false) (uncut 
       cases delay with
       | none => simp only [Option.map_none, frontierPlusLookahead]; omega
       | some d => simp only [Option.map_some, frontierPlusLookahead]; change _ ≤ min _ _; omega
-    obtain ⟨_, _, steps, a', after, _, serial, course, P'⟩ := E.course off (fun no => nomatch no) unrouted P (horizon := horizon.val) (by simp [uncut]) bound
+    have stops : horizon.val ≤ r.image.stopTimeNs + 1 := by rw [is]; simp only [HorizonProof.horizonFrom]; cases delay <;> simp only <;> omega
+    obtain ⟨_, _, steps, a', after, _, serial, course, P'⟩ := E.course off (fun no => nomatch no) unrouted P (horizon := horizon.val) (fun t cut => stops.trans (full t cut)) bound
     obtain ⟨⟨_, _, _, _, _, start'⟩, _, sync'⟩ := id P'
     have image' := (still_of sync').image
     have apart := E.apart sync
