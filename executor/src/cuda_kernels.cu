@@ -10936,7 +10936,15 @@ extern "C" __global__ void days_round_prepare(DAYS_BUFFERS) {
 constexpr uint ROUND_LPS_PER_WARP = uint(
 #include "cuda_round_lps_per_warp.inc"
 );
-static_assert(ROUND_LPS_PER_WARP >= 1 && ROUND_LPS_PER_WARP <= 32);
+// A round doubles the LPs per warp up to this maximum.
+static_assert(
+    ROUND_LPS_PER_WARP >= 1 && ROUND_LPS_PER_WARP <= 32 &&
+    (ROUND_LPS_PER_WARP & (ROUND_LPS_PER_WARP - 1)) == 0
+);
+// A round puts more LPs into a warp only when it would need more warps than this. The value was
+// measured on an RTX A4500 and a GB10, and is more than the 448 and 384 warps that fit there at
+// once. `cuda.rs` has the same constant for the grid.
+constexpr ulong ROUND_WARPS = 512;
 
 // Each module includes one round entry point. Keeping the body in the entry point lets
 // the compiler hoist launch-invariant parameter loads. The plain build removes mechanism
