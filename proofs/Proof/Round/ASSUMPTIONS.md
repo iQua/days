@@ -86,7 +86,8 @@ The main theorem joins these parts:
 5. **A worker keeps the timer packets of its hosts** (`pinned`). A queue pair has one packet that only its timers use. The worker of the host pins it for the whole
    run, and in a run with spraying only workers of hosts pin packets. `Opening.opens` proves this too.
 6. **The coordinator gets the right two numbers** (`least`, `ends`): the least delay of all channels between LPs, and the stop time plus one. The code computes each of
-   them in one statement, which is read here and not extracted.
+   them in one statement, which is read here and not extracted. The Rust tests fail for each of four planted changes there: the largest delay, a channel left out, and a
+   stop time that is one too early or one too late.
 7. **The workers do what a round says** (`Rounds`). In each round, `next_horizon` gets the least pending times of the workers. Each worker handles all events of its LPs
    before the horizon, in the order of their keys, and returns without an error (`Turns`). Then each message is merged once, by the worker of its LP
    (`Merged`). `ThreadCode.threads`
@@ -213,7 +214,8 @@ read and assumed, for the default run (no partition, no viewer):
 - **The start of the coordinator** (`pool::coordinator`, `Coordinator.Thread`).
 - **The start of a run** (`Placed`, and the premises about `nodes` and `stop` in `Threads`). `run_end` refuses an end after the largest 64-bit time.
   `accepted_threads` ([Engine.lean](Engine.lean)) proves `Placed` from the loader and the two functions of the placement (`dealt_of`, `dealt_placed`). What is read here is their caller,
-  `place_static_ownership`: it passes the list of the loader to `deal` and the result of `deal` to `locate`, and the thread of worker `w` starts with list `w` (`starts`).
+  `place_static_ownership`: it passes the list of the loader to `deal` and the result of `deal` to `locate`, and the thread of worker `w` starts with list `w` (`starts`). The Rust tests fail if the
+  lists or the inboxes go to the threads in reverse order.
 
 Only runs in which each thread returns `Ok` are covered. That a run ends is not shown.
 
