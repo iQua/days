@@ -23,8 +23,8 @@ imports = [
   "Proof.Round.Threads.Serial",
   "Proof.Round.Threads.Case",
   "Proof.Round.Engine",
-  "Proof.Round.End.Code",
-  "Proof.Round.End.Gathered",
+  "Proof.Round.End.Same",
+  "Proof.Round.End.CaseSame",
 ]
 checks = []
 
@@ -88,4 +88,7 @@ results = [
   "ThreadCase.threads_case",
   "RoundProof.dealt_placed",
   "RoundProof.accepted_threads",
+  "EndCode.accepted_last",
+  "EndCode.same_result",
+  "DispatchProof.Accept.Reno.Whole.reno_same",
 ]
