@@ -4890,11 +4890,7 @@ fn validate_owned_service_state(
     flow_index: &FlowIndex,
     backend: Backend,
 ) -> Result<(), ValidationError> {
-    let pending_event_frontier = image
-        .initial_events
-        .iter()
-        .map(|event| event.key.time_ns)
-        .min();
+    let pending_event_frontier = spray::earliest(&image.initial_events);
     for owner in image
         .nodes
         .iter()
@@ -5700,46 +5696,39 @@ fn validate_scheduler_state(
                     ),
                 })
             })?;
-            if state.virtual_time.denom() == &BigUint::from(0_u8) {
+            if !wfq::defined(&state.virtual_time) {
                 return Err(ValidationError::new(format!(
                     "switch node {owner:?} queue {queue_index} WFQ virtual time has a zero denominator"
                 )));
             }
             for (class, finish) in state.finish_times.iter().enumerate() {
-                if finish.denom() == &BigUint::from(0_u8) {
+                if !wfq::defined(finish) {
                     return Err(ValidationError::new(format!(
                         "switch node {owner:?} queue {queue_index} WFQ finish state for class {class} has a zero denominator"
                     )));
                 }
             }
             for (payload, finish) in &state.packet_finish_times {
-                if finish.denom() == &BigUint::from(0_u8) {
+                if !wfq::defined(finish) {
                     return Err(ValidationError::new(format!(
                         "switch node {owner:?} queue {queue_index} WFQ finish tag for packet {payload:?} has a zero denominator"
                     )));
                 }
             }
-            if let Some(frontier) =
-                pending_event_frontier.filter(|frontier| state.last_updated_ns > *frontier)
-            {
+            if let Some(frontier) = wfq::overtaken(state, pending_event_frontier) {
                 return Err(ValidationError::new(format!(
                     "switch node {owner:?} queue {queue_index} WFQ last update time {} exceeds pending event frontier {frontier}",
                     state.last_updated_ns
                 )));
             }
 
-            let active = queue
-                .queue
-                .iter()
-                .copied()
-                .chain(queue.in_service)
-                .collect::<BTreeSet<_>>();
-            let tagged = state
-                .packet_finish_times
-                .keys()
-                .copied()
-                .collect::<BTreeSet<_>>();
-            if active != tagged {
+            let (left, right) = queue.queue.as_slices();
+            let blocks = [left, right, queue.in_service.as_slice()];
+            // Each packet of the port has a tag, and no other packet has one.
+            let active = blocks.into_iter().flatten().collect::<BTreeSet<_>>();
+            if !blocks.into_iter().all(|block| wfq::tagged(state, block))
+                || active.len() != state.packet_finish_times.len()
+            {
                 return Err(ValidationError::new(format!(
                     "switch node {owner:?} queue {queue_index} WFQ finish tags must name exactly the waiting plus in-service packets"
                 )));
@@ -5747,8 +5736,7 @@ fn validate_scheduler_state(
 
             let mut expected_active = vec![0_u64; state.weights.len()];
             let flow_of = |id| packet(image, id).expect("validated queue payload").flow;
-            let (left, right) = queue.queue.as_slices();
-            for block in [left, right, queue.in_service.as_slice()] {
+            for block in blocks {
                 wfq::count(&mut expected_active, block, &flow_of).map_err(|class| {
                     ValidationError::new(format!(
                         "switch node {owner:?} queue {queue_index} WFQ active count overflows for class {class}"
