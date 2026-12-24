@@ -15,10 +15,10 @@ open Model Completion SwitchArm HostArm Assembly
 
 variable {net : image.SimulationImage} {id slot : Nat} {input : RoleState Rows .host} {a : Raw} {mark : Bool} {seq : Nat}
 
-/-- **The feedback `packet` at the queue pair at `place`.** `o` is what the pair does, `carried` the telemetry that the packet has
-    collected, and `after` the host after the step of the pair. The reply can cancel a timeout, and the host can wake its transmitter. -/
-def PairReply (net : image.SimulationImage) (content : Sent) (carried : Carried) (a : Raw) (mark : Bool) (seq : Nat)
-    (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
+/-- **What feedback does at a queue pair**: `o` is what the pair at `place` does, `carried` the telemetry that the packet has collected,
+    and `after` the host after the step of the pair. The reply can cancel a timeout, and the host can wake its transmitter. -/
+def PairPlans (net : image.SimulationImage) (content : Sent) (carried : Carried) (a : Raw) (input : RoleState Rows .host)
+    (plan : Plan HostArm.Kept) (timer : Option ArmedTimer) : Prop :=
   let k := input.privateState.rest
   ∃ (packet : image.PacketDescriptor) (place : Usize) (g : image.FlowGeneratorState) (o : Reaction) (port : Option image.HostPfcState)
     (after : HostArm.Kept) (token : Option event.PayloadId) (first : Plan HostArm.Kept),
@@ -30,10 +30,21 @@ def PairReply (net : image.SimulationImage) (content : Sent) (carried : Carried)
     token.map (·.val) = tokenAt input after ∧
     first = { rest := after, wake := input.privateState.wake || token.isSome, waiting := input.privateState.waiting
               join := ⟨false, [], [], [], input.serviceQueue⟩, ops := reactionOps a o token, ends := some .Feedback } ∧
-    (o.ended = none ∧ Follows input a mark seq first res (o.superseded.map fun t => ⟨.roce o.token.val, t.val⟩) ∨
+    timer = (o.superseded.map fun t => ⟨.roce o.token.val, t.val⟩) ∧
+    (o.ended = none ∧ plan = first ∨
       o.ended ≠ none ∧ ∃ (i : stage_index.HostStageSlot) (c : Board) (ms : List Begun), k.index = some i ∧
         Feeds net a.target a.key.time_ns o.selective (·.local) packet.flow .completed (tablesOf (boardAfter input first i)) ms (tablesOf c) ∧
-        Follows input a mark seq (withStarts first i c ms) res (o.superseded.map fun t => ⟨.roce o.token.val, t.val⟩))
+        plan = withStarts first i c ms)
+
+/-- **The step of a host at feedback for one of its queue pairs.** -/
+def PairReply (net : image.SimulationImage) (content : Sent) (carried : Carried) (a : Raw) (mark : Bool) (seq : Nat)
+    (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
+  ∃ plan timer, PairPlans net content carried a input plan timer ∧ Follows input a mark seq plan res timer
+
+/-- **No feedback arrives for a queue pair whose stage has not started.** -/
+def Unheard (content : Sent) (a : Raw) (k : HostArm.Kept) : Prop :=
+  ∀ packet, Brings content a packet → kindOf packet.kind = .feedback → ∀ (i : Nat) g, k.state.generators.val[i]? = some g →
+    g.flow = packet.flow → QueuePair g → ¬Dormant k.state.stages.val i
 
 /-- A pair that a reply can reach is a queue pair. -/
 theorem QueuePair.of_reply {packet : image.PacketDescriptor} {hops : Option Hops} {sel : Option roce_selective.HostSelectiveRoceState}
@@ -46,6 +57,22 @@ theorem QueuePair.of_reply {packet : image.PacketDescriptor} {hops : Option Hops
   · obtain ⟨_, _, _, _, _, q, _, _, _, _, _, _, _, _, _, _, _, kind, _⟩ := step; exact .inr (.inl ⟨q, kind⟩)
   · obtain ⟨_, _, q, _, _, _, _, _, kind, _⟩ := step; exact .inr (.inr ⟨q, kind⟩)
 
+theorem swift_feedback {kind : image.PacketKind} {said header} (word : Into.SwiftSays kind said header) : kindOf kind = .feedback := by
+  unfold Into.SwiftSays at word
+  split at word <;> first | rfl | exact word.elim
+
+/-- The packet of a reply is feedback. -/
+theorem hears_feedback {packet : image.PacketDescriptor} {hops : Option Hops} {sel : Option roce_selective.HostSelectiveRoceState}
+    {link : Option image.HostPfcState} {position : Usize} {g : image.FlowGeneratorState} {o : Reaction}
+    (step : roceHears net packet hops sel link position g a o ∨ selectiveHears net packet hops sel link position g a o ∨
+      hpccHears net packet hops sel link position g a o ∨ swiftHears net packet hops sel link position g a o) :
+    kindOf packet.kind = .feedback := by
+  rcases step with step | step | step | step
+  · obtain ⟨_, nack, _, _, _, _, _, _, said, _⟩ := step; unfold Says at said; rw [said]; cases nack <;> rfl
+  · obtain ⟨said, _, _, _, _, _, _, _, _, is, _⟩ := step; rw [is]; cases said <;> rfl
+  · obtain ⟨_, nack, _, _, _, _, _, _, _, _, _, _, _, said, _⟩ := step; unfold HpccSays at said; rw [said]; cases nack <;> rfl
+  · obtain ⟨_, _, _, _, _, _, _, word, _⟩ := step; exact swift_feedback word
+
 /-- The telemetry that a reply brings is no part of what the link keeps of the card. -/
 theorem PairAnswers.waiting {packet : image.PacketDescriptor} {hops : Option Hops} {sel : Option roce_selective.HostSelectiveRoceState}
     {link : Option image.HostPfcState} {g : image.FlowGeneratorState} {o : Reaction} (does : PairAnswers net packet hops sel link g a o) :
@@ -54,6 +81,24 @@ theorem PairAnswers.waiting {packet : image.PacketDescriptor} {hops : Option Hop
   | goBackN _ _ _ _ _ _ kept | swift _ _ _ _ kept => rw [kept]
   | ack _ _ _ _ _ _ _ kept | nack _ _ _ _ _ _ _ kept => rw [kept]
   | hpcc _ _ _ _ _ _ _ _ kept => obtain ⟨_, _, _, _, _, rfl, is, _⟩ := kept; rw [is]; rfl
+
+/-- A reply comes from feedback at a queue pair. -/
+theorem answers_feedback {packet : image.PacketDescriptor} {hops : Option Hops} {sel : Option roce_selective.HostSelectiveRoceState}
+    {link : Option image.HostPfcState} {g : image.FlowGeneratorState} {o : Reaction} (does : PairAnswers net packet hops sel link g a o) :
+    kindOf packet.kind = .feedback := by
+  cases does with
+  | @goBackN _ nack _ _ _ _ _ said => unfold Says at said; rw [said]; cases nack <;> rfl
+  | ack said | nack said => rw [said]; rfl
+  | @hpcc _ nack _ _ _ _ _ _ _ _ _ _ said => unfold HpccSays at said; rw [said]; cases nack <;> rfl
+  | swift word => exact swift_feedback word
+
+theorem answers_pair {packet : image.PacketDescriptor} {hops : Option Hops} {sel : Option roce_selective.HostSelectiveRoceState}
+    {link : Option image.HostPfcState} {g : image.FlowGeneratorState} {o : Reaction} (does : PairAnswers net packet hops sel link g a o) :
+    QueuePair g := by
+  cases does with
+  | goBackN _ kind | ack _ _ kind | nack _ _ kind => exact .inl ⟨_, kind⟩
+  | hpcc _ _ _ _ kind => exact .inr (.inl ⟨_, kind⟩)
+  | swift _ kind => exact .inr (.inr ⟨_, kind⟩)
 
 /-- **What the end of a flow does to the tables**: the sender at `place` moved from `g` to `g'`. If the flow has ended, its end counts and
     stages start. -/
@@ -91,38 +136,33 @@ theorem follows_feeds {first : Plan HostArm.Kept} {i : stage_index.HostStageSlot
   change SendersStand stop sel first.rest.state.generators.val first.rest.state.stages.val
   rw [list, stages]; exact stands
 
-/-- **Each reply at a queue pair is a reply of the specification of its transport.** No feedback reaches a pair whose stage has not started
-    (`awake`). -/
-theorem pair_reply {content : Sent} {carried : Carried} {hears : Hears} {plan : Plan HostArm.Kept} {timer : Option ArmedTimer}
-    {res : TransitionResult Rows .host} (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net)
-    (told : Told net content a) (old : HostStands net input.privateState.rest)
-    (awake : ∀ {packet}, Brings content a packet → ∀ {i : Nat} {g}, input.privateState.rest.state.generators.val[i]? = some g →
-      g.flow = packet.flow → QueuePair g → ¬Dormant input.privateState.rest.state.stages.val i)
+/-- **Each reply at a queue pair is a reply of the specification of its transport.** -/
+theorem pair_plans {content : Sent} {carried : Carried} {hears : Hears} {plan : Plan HostArm.Kept} {timer : Option ArmedTimer}
+    (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net)
+    (told : Told net content a) (old : HostStands net input.privateState.rest) (quiet : Unheard content a input.privateState.rest)
     (which : ∀ {packet hops sel link position g o}, hears net packet hops sel link position g a o →
       roceHears net packet hops sel link position g a o ∨ selectiveHears net packet hops sel link position g a o ∨
         hpccHears net packet hops sel link position g a o ∨ swiftHears net packet hops sel link position g a o)
-    (does : pairReplies content carried hears .host input a plan timer) (follows : Follows input a mark seq plan res timer) :
-    PairReply net content carried a mark seq input res := by
+    (does : pairReplies content carried hears .host input a plan timer) : PairPlans net content carried a input plan timer := by
   obtain ⟨packet, place, i, g, o, after, token, c, ms, first, brings, index, finds, at', step, placed, wakes, made, starts, rfl, rfl⟩ := does
   have own : g.flow = packet.flow := now.occurs.named index finds at'
   rw [now.occurs.image] at step starts
   have step := which step
+  have feedback := hears_feedback step
   have pair := QueuePair.of_reply step
-  have up := awake brings at' own pair
+  have up := quiet _ brings feedback _ _ at' own pair
   obtain ⟨does, left⟩ := (old.senders.stands at' pair up).answers own (fun n ends size total fixed => now.edge told brings at' own ends fixed) step
   obtain ⟨class', waited, port, prio, waits, seated, rfl⟩ := placed
   rw [show input.privateState.rest.net = net from now.occurs.image, ← own] at prio
   have linked : LinkStep net (input.privateState.rest.state.generators.val.set place.val o.generator) none none o.link port :=
     .reseat (does.waiting ▸ now.attended) at' left.own prio waits seated
-  refine ⟨packet, place, g, o, port, _, token, first, brings, at', own, does, left, linked, rfl, wakes, made, ?_⟩
+  refine ⟨packet, place, g, o, port, _, token, first, brings, at', own, does, left, linked, rfl, wakes, made, rfl, ?_⟩
   have stands := old.senders.pair at' left up fun there flow => now.single one there at' flow
   have other : ∀ t, o.generator.kind ≠ .Tcp t := fun t is => by
     rcases left.stands.pair with ⟨_, is'⟩ | ⟨_, is'⟩ | ⟨_, is'⟩ <;> cases is.symm.trans is'
   rcases follows_feeds now one joined index finds at' left.own other (by rw [made]) (by rw [made]) old.within stands starts
     with ⟨none', rfl, rfl⟩ | ⟨some', feeds⟩
-  · refine .inl ⟨none', ?_⟩
-    rw [show withStarts first i (boardAfter input first i) [] = first by subst made; exact withStarts_quiet index rfl] at follows
-    exact follows
-  · exact .inr ⟨some', i, c, ms, index, feeds, follows⟩
+  · exact .inl ⟨none', by subst made; exact withStarts_quiet index rfl⟩
+  · exact .inr ⟨some', i, c, ms, index, feeds, rfl⟩
 
 end DispatchProof.OnSpec

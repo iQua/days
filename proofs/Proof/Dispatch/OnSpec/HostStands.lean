@@ -47,13 +47,15 @@ theorem at_place {l : List image.FlowGeneratorState} {p i : Nat} {old new h : im
 
 namespace SendersStand
 
+/-- The stage of a pair that waits at the card has started. -/
+theorem awake (old : SendersStand stop sel gens stages) {i : Nat} (at' : gens[i]? = some g) (waits : scalar.card.waits g = ok true) :
+    ¬Dormant stages i := fun dormant => by
+  have := waits.symm.trans (old.fresh at' (.of_waits waits rfl) dormant).waits
+  simp at this
+
 /-- A pair that waits at the card stands. -/
 theorem waits (old : SendersStand stop sel gens stages) {i : Nat} (at' : gens[i]? = some g) (waits : scalar.card.waits g = ok true) :
-    PairStands sel g := by
-  have pair := QueuePair.of_waits waits rfl
-  refine old.stands at' pair fun dormant => ?_
-  have := waits.symm.trans (old.fresh at' pair dormant).waits
-  simp at this
+    PairStands sel g := old.stands at' (.of_waits waits rfl) (old.awake at' waits)
 
 /-- **One step of the pair at the position `p`.** -/
 theorem pair (old : SendersStand stop sel gens stages) {p : Nat} (at' : gens[p]? = some g) {new : Renewal} (left : Left g.flow sel new)
@@ -138,6 +140,9 @@ theorem rate_fixed {r} (same' : fixedOf g' = fixedOf g) (kind : g.kind = .Rate r
   unfold fixedOf at same'; cases new : g'.kind <;> simp_all
 
 theorem Sourced.constant {c} (kind : g'.kind = .Constant c) : Sourced stop g g' :=
+  ⟨(by rintro (⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩) <;> cases kind.symm.trans is), fun _ _ is => (by cases kind.symm.trans is)⟩
+
+theorem Sourced.rate {r} (kind : g'.kind = .Rate r) : Sourced stop g g' :=
   ⟨(by rintro (⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩) <;> cases kind.symm.trans is), fun _ _ is => (by cases kind.symm.trans is)⟩
 
 /-! ## A feedback packet that the host only counts -/

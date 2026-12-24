@@ -121,7 +121,7 @@ def PairTick (im : SimulationImage Rows) (net : image.SimulationImage) (a : Raw)
   ∃ (place : Usize) (g : image.FlowGeneratorState) (class' : U8) (new : Renewal),
     s.generators.val[place.val]? = some g ∧ g.flow.val = tokenFlow im a ∧ scalar.image_flow_priority net g.flow = ok (.Ok class') ∧
     PairTicks (tickContext net g.flow a class') s.roce_selective g new ∧ new.deadline = none ∧ Left g.flow s.roce_selective new ∧
-    PairRests net a seq input place new res
+    ¬Dormant s.stages.val place.val ∧ PairRests net a seq input place new res
 
 /-- **The timeout of a queue pair.** `PairExpires` is the step of the specification of its transport: the pair sends again what was on its way. -/
 def PairTimeout (im : SimulationImage Rows) (net : image.SimulationImage) (a : Raw) (seq : Nat) (input : RoleState Rows .host)
@@ -129,7 +129,8 @@ def PairTimeout (im : SimulationImage Rows) (net : image.SimulationImage) (a : R
   let s := input.privateState.rest.state
   ∃ (place : Usize) (g : image.FlowGeneratorState) (new : Renewal),
     s.generators.val[place.val]? = some g ∧ g.flow.val = tokenFlow im a ∧ PairLive s.roce_selective g a ∧
-    PairExpires net.stop_time_ns s.roce_selective g a new ∧ Left g.flow s.roce_selective new ∧ PairRests net a seq input place new res
+    PairExpires net.stop_time_ns s.roce_selective g a new ∧ Left g.flow s.roce_selective new ∧
+    ¬Dormant s.stages.val place.val ∧ PairRests net a seq input place new res
 
 /-- **A timeout that the pair has replaced or removed since.** Nothing changes. -/
 def PairStale (im : SimulationImage Rows) (a : Raw) (seq : Nat) (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
@@ -164,7 +165,7 @@ theorem pair_tick (now : OccursAt net slot input.privateState.rest)
   | some new =>
     obtain ⟨rfl, placed, rfl⟩ := how
     obtain ⟨late, class', prio, does, left⟩ := (old.senders.ticks at' step).2.ticks step
-    exact ⟨position, g, class', new, at', carried, prio, does, late, left, placed_rests now at' left.own placed⟩
+    exact ⟨position, g, class', new, at', carried, prio, does, late, left, (old.senders.ticks at' step).1, placed_rests now at' left.own placed⟩
 
 /-- **Each timeout of a queue pair is the timeout of its specification**, or the pair has replaced it and nothing changes. -/
 theorem pair_timeout (now : OccursAt net slot input.privateState.rest)
@@ -186,7 +187,7 @@ theorem pair_timeout (now : OccursAt net slot input.privateState.rest)
   | some new =>
     obtain ⟨rfl, placed, rfl⟩ := how
     obtain ⟨live, does, left⟩ := (old.senders.expires at' step).2.expires step
-    exact .inl ⟨position, g, new, at', carried, live, does, left, placed_rests now at' left.own placed⟩
+    exact .inl ⟨position, g, new, at', carried, live, does, left, (old.senders.expires at' step).1, placed_rests now at' left.own placed⟩
 
 end
 
