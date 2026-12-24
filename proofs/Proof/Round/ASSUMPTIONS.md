@@ -23,6 +23,9 @@ If the call returns the processes, then their states, packets and events are the
 gives them to the workers, and each worker runs a thread. If the serial run, the loader, the placement and all threads return without an error, then the processes of all workers together have the last state of the serial engine, and
 the coordinator has these processes. Its premises about the code between the loader and the threads are in the section on the threads.
 
+`EndCode.same_result` ([End/Same.lean](End/Same.lean)) goes on to the results. The serial engine sorts the events that are left and calls `finish`, and the multicore engine calls `assemble_result`
+([end.rs](../../../executor/src/cpu/end.rs)) on the processes of the coordinator. If both return, then their two `RunResult`s are equal, in each field and in the order of each list. The section on the result says how.
+
 "All workers together have the state" is `Whole` ([Whole.lean](Whole.lean)). It says, for each LP and its worker:
 
 - The worker's state is the part of the serial state that belongs to the LP (`Part`, [Local](../Local/ASSUMPTIONS.md)).
@@ -169,10 +172,10 @@ A worker calls the handlers of Swift only if the store of its LP has a table of 
 
 - **That the multicore engine returns.** The theorem says: if the serial run and all workers return without an error, then the results are equal. It does not say that a worker
   returns when the serial engine does.
-- **The result of the run.** The theorem ends with the states of the workers. How the engine joins them to one `RunResult` is not covered.
-- **Runs with HPCC.**
+- **Runs with HPCC.** They are still open.
 - **Some tables of a run in `Full` mode.** `Part` leaves the tables of TCP, AQM and mechanism transitions free, and the list of path choices of packets that left. So the theorem says
-  nothing about these rows. [Local](../Local/ASSUMPTIONS.md) says what else `Part` leaves free.
+  nothing about these rows. [Local](../Local/ASSUMPTIONS.md) says what else `Part` leaves free. For the same reason `same_result` is about the `Summary` mode only.
+- **The result of a run over several partitions.** The other parts of `RunResult` that such a run joins are not covered.
 - **The hooks for a viewer and for planner tests**, which the default build does not have.
 
 ## The loop of a worker, and the threads
@@ -212,7 +215,30 @@ read and assumed, for the default run (no partition, no viewer):
   `accepted_threads` ([Engine.lean](Engine.lean)) proves `Placed` from the loader and the two functions of the placement (`dealt_of`, `dealt_placed`). What is read here is their caller,
   `place_static_ownership`: it passes the list of the loader to `deal` and the result of `deal` to `locate`, and the thread of worker `w` starts with list `w` (`starts`).
 
-Only runs in which each thread returns `Ok` are covered. That a run ends is not shown. The assembly of the result from the processes (`assemble_result`) is not covered.
+Only runs in which each thread returns `Ok` are covered. That a run ends is not shown.
+
+### The result
+
+[End](End) proves what `assemble_result` returns. All functions that it calls are translated. `gather` goes through the processes in the order in which the coordinator has them, which depends on
+the order of the replies. So each list is sorted afterwards.
+
+| What | Theorem |
+|---|---|
+| Each LP adds its own parts to those gathered so far | `EndCode.gather_lp_adds` ([Code.lean](End/Code.lean)) |
+| Together these are the parts of the serial state, whatever the order of the LPs | `EndCode.gathers` ([Gives.lean](End/Gives.lean)) |
+| The sorts return the elements in the order of the serial engine. A packet that two LPs hold is kept once, and the two copies are equal | [Sorts.lean](End/Sorts.lean), [Merged.lean](End/Merged.lean), [Flows.lean](End/Flows.lean) |
+| The last state of the serial engine and the processes of the workers meet the premises of these theorems | `EndCode.accepted_last` ([Ends.lean](End/Ends.lean)) |
+| Both results are equal | `EndCode.same_result` ([Same.lean](End/Same.lean)) |
+
+`same_result` has the premises of `accepted_threads`, and these:
+
+- Both calls return: `finish` returns a result (`serial`), and `assemble_result` returns `Ok` (`multicore`). That either engine returns `Ok` is not shown. `assemble_result` can return an error, for
+  example if two LPs hold different packets with the same id. The theorem does not say that this never happens.
+- The mode is `Summary`, there is no HPCC, and one process of the program has all LPs (no partition).
+- `events_sorts` ([Sorts.lean](End/Sorts.lean)) proves that the sort of the events meets its contract (`sorts`).
+
+These parts of the code are read and not proved: `run_scalar_event_loop` ends with `into_sorted_vec`, `run_scalar` calls `finish` with its result, and `pool.rs` calls `assemble_result` with the
+processes of the coordinator.
 
 ### Cases
 
@@ -221,3 +247,6 @@ Only runs in which each thread returns `Ok` are covered. That a run ends is not 
 - `threads_case` ([Case.lean](Threads/Case.lean)): a run that meets all premises of `ThreadCode.threads`, with two workers and the coordinator. There are two rounds, and
   one message in each direction. One worker takes the message of the other worker before the command for the round in which it was sent. Lean evaluates the calls of all three threads
   (`runs₀`, `runs₁`, `runs₂`), and each returns `Ok`. The states are made by hand and are not from an accepted image, so this is no case for `Shipped.threads`.
+- `reno_same` ([End/CaseSame.lean](End/CaseSame.lean)): a run that meets all premises of `same_result`. The image is the one of `reno_loaded`, and one worker has all six processes. Lean evaluates `deal`,
+  `locate`, the threads of the worker and of the coordinator (`works`, `leads_run`), `finish` (`finishes`) and `assemble_result` (`assembles`). In the one round, the host sends a packet to a switch port of the same
+  worker. So two processes have this packet, and three events are left. The premises therefore have a case together, and both calls return a result.

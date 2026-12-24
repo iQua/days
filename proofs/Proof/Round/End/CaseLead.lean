@@ -1,6 +1,6 @@
 import Proof.Round.End.CaseRun
 
-/-! # The coordinator of the Reno case, and the placement
+/-! # The coordinator of the Reno case
 
 Lean evaluates `coordinate` for the three replies of the one worker: one round, because the next event is at 1000 ns and the run stops at 499 ns. -/
 

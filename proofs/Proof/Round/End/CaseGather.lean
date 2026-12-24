@@ -9,10 +9,13 @@ open DispatchProof Start RoundProof
 open DispatchProof.Small DispatchProof.Accept
 open LocalCase (run_bind)
 open scoped ThreadCase
+
 namespace DispatchProof.Accept.Reno.Whole
+
 attribute [local congr] lazy
 set_option maxHeartbeats 80000000
 set_option maxRecDepth 20000
+
 /-- The iterator over a list that is written out. -/
 def over {α : Type} (l : List α) : alloc.vec.into_iter.IntoIter α := (⟨lit l⟩ : alloc.vec.Vec α)
 theorem taken {α : Type} {x : α} {l : List α} (few : Nat.ble (x :: l).length 4294967295 = true) : alloc.vec.into_iter.IteratorIntoIter.next (over (x :: l)) = ok (some x, over l) := by
