@@ -39,6 +39,62 @@ theorem rise (a b : ℕ) (ha : a ≤ UScalar.cMax .U64) (hb) : core.num.U64.satu
   change min (UScalar.max .U64) (a + b) % 2 ^ 64 = _
   rw [show UScalar.max .U64 = 18446744073709551615 by scalar_tac]; exact Nat.mod_eq_of_lt this
 
+theorem wrapped (a b : ℕ) (ha : a ≤ UScalar.cMax .U64) (hb) : core.num.U64.wrapping_add (UScalar.ofNat a ha) (UScalar.ofNat b hb) =
+    UScalar.ofNat ((a + b) % 18446744073709551616) (Nat.le_of_lt_succ (Nat.mod_lt _ (by decide))) := by
+  apply UScalar.eq_of_val_eq
+  simp [show U64.size = 18446744073709551616 by scalar_tac]
+
+theorem shift (a : ℕ) (ha : a ≤ UScalar.cMax .U64) (s : I32) (pos : 0 ≤ s.val) (small : s.val.toNat < 64) :
+    UScalar.ofNat a ha >>> s = ok (UScalar.ofNat (a / 2 ^ s.val.toNat) (le_trans (Nat.div_le_self _ _) ha)) := by
+  change (if s.val ≥ 0 then if s.val.toNat < 64 then ok (⟨(UScalar.ofNat a ha).bv >>> s.val.toNat⟩ : U64) else fail .integerOverflow else fail .integerOverflow) = _
+  rw [ite_eq_left pos, ite_eq_left small]
+  refine congrArg ok (UScalar.eq_of_val_eq ((BitVec.toNat_ushiftRight _ _).trans ((Nat.shiftRight_eq_div_pow _ _).trans ?_)))
+  change (UScalar.ofNat a ha).val / _ = (UScalar.ofNat (a / _) _).val
+  simp
+
+theorem lower {t : UScalarTy} (a : ℕ) (ha : a ≤ UScalar.cMax .U64) (s : UScalar t) (small : s.val < 64) :
+    (UScalar.ofNat a ha : U64) >>> s = ok (UScalar.ofNat (a / 2 ^ s.val) (le_trans (Nat.div_le_self _ _) ha)) := by
+  change (if s.val < 64 then ok (⟨(UScalar.ofNat a ha).bv >>> s.val⟩ : U64) else fail .integerOverflow) = _
+  rw [ite_eq_left small]
+  refine congrArg ok (UScalar.eq_of_val_eq ((BitVec.toNat_ushiftRight _ _).trans ((Nat.shiftRight_eq_div_pow _ _).trans ?_)))
+  change (UScalar.ofNat a ha).val / _ = (UScalar.ofNat (a / _) _).val
+  simp
+
+theorem raise {t : UScalarTy} (a : ℕ) (ha : a ≤ UScalar.cMax .U64) (s : UScalar t) (small : s.val < 64) :
+    UScalar.ofNat a ha <<< s = ok (UScalar.ofNat (a * 2 ^ s.val % 18446744073709551616) (Nat.le_of_lt_succ (Nat.mod_lt _ (by decide)))) := by
+  change (if s.val < 64 then ok (⟨(UScalar.ofNat a ha).bv <<< s.val⟩ : U64) else fail .integerOverflow) = _
+  rw [ite_eq_left small]
+  refine congrArg ok (UScalar.eq_of_val_eq ((BitVec.toNat_shiftLeft).trans ?_))
+  change ((UScalar.ofNat a ha).val <<< _) % 2 ^ 64 = (UScalar.ofNat (a * _ % _) _).val
+  simp [Nat.shiftLeft_eq]
+
+theorem lessen (a b : ℕ) (ha : a ≤ UScalar.cMax .U64) (hb : b ≤ UScalar.cMax .U64) : core.num.U64.wrapping_sub (UScalar.ofNat a ha) (UScalar.ofNat b hb) =
+    (UScalar.ofNat ((a + (18446744073709551616 - b)) % 18446744073709551616) (Nat.le_of_lt_succ (Nat.mod_lt _ (by decide))) : U64) := by
+  apply UScalar.eq_of_val_eq
+  simp [show U64.size = 18446744073709551616 by scalar_tac]
+theorem leading_one : core.num.U64.leading_zeros 1#u64 = 63#u32 := by rfl
+theorem times (a b : ℕ) (ha : a ≤ UScalar.cMax .U128) (hb : b ≤ UScalar.cMax .U128) (small : Nat.ble (a * b) 340282366920938463463374607431768211455 = true) :
+    U128.checked_mul (UScalar.ofNat a ha) (UScalar.ofNat b hb) = some (UScalar.ofNat (a * b) (Nat.le_of_ble_eq_true small) : U128) := by
+  have run := U128.checked_mul_bv_spec (UScalar.ofNat a ha) (UScalar.ofNat b hb)
+  have := Nat.le_of_ble_eq_true small
+  split at run
+  · rename_i z h
+    rw [h]; refine congrArg some (UScalar.eq_of_val_eq ?_)
+    simpa using run.2.1
+  · simp at run; scalar_tac
+
+theorem masked (a b : ℕ) (ha : a ≤ UScalar.cMax .U64) (hb : b ≤ UScalar.cMax .U64) :
+    (UScalar.ofNat a ha : U64) &&& (UScalar.ofNat b hb : U64) = (UScalar.ofNat (a &&& b) (Nat.le_trans Nat.and_le_left ha) : U64) := by
+  apply UScalar.eq_of_val_eq; simp
+theorem joined (a b : ℕ) (ha : a ≤ UScalar.cMax .U64) (hb : b ≤ UScalar.cMax .U64) : (UScalar.ofNat a ha : U64) ||| (UScalar.ofNat b hb : U64) =
+    (UScalar.ofNat (a ||| b) (Nat.le_of_lt_succ (Nat.or_lt_two_pow (n := 64) (y := b) (Nat.lt_succ_of_le ha) (Nat.lt_succ_of_le hb))) : U64) := by
+  apply UScalar.eq_of_val_eq; simp
+theorem word (n : ℕ) (small : Nat.ble n 18446744073709551615 = true) : (UScalar.mk (BitVec.ofNat 64 n) : U64) = (UScalar.ofNat n (Nat.le_of_ble_eq_true small) : U64) := by
+  apply UScalar.eq_of_val_eq
+  have : n < 2 ^ 64 := Nat.lt_succ_of_le (Nat.le_of_ble_eq_true small)
+  rw [show (UScalar.mk (BitVec.ofNat 64 n) : U64).val = (BitVec.ofNat 64 n).toNat from rfl, BitVec.toNat_ofNat, Nat.mod_eq_of_lt this]
+  simp
+
 open Lean Meta Elab Tactic
 
 /-- A value that `simp` computes, with the proof. -/
@@ -46,56 +102,75 @@ abbrev Compute := Expr → MetaM (Expr × Expr)
 
 private def isValue (e : Expr) : MetaM Bool := return (← isConstructorApp? e).isSome
 
-/-- The value of the program `m`, and the proof of `m = ok value`. -/
+/-- The value of the program `m`, and the proof of `m = ok value`. It is a loop over the sequence of calls, and each
+    `step` turns the proof for the rest into the proof for the whole. -/
 partial def valueOf (compute : Compute) (m : Expr) : MetaM (Expr × Expr) := do
-  let m ← whnfR m
-  let args := m.getAppArgs
-  let then' := fun (m' h : Expr) => do
-    let (v, h') ← valueOf compute m'
-    return (v, ← mkEqTrans h h')
-  match m.getAppFn.constName? with
-  | some ``Result.ok =>
-    let (v, h) ← compute args.back!
-    return (v, ← mkCongrArg m.appFn! h)
-  | some ``Result.fail | some ``Result.div => throwError "the program does not return: {m}"
-  | some ``Bind.bind | some ``Std.bind =>
-    let n := args.size
-    let (p, k) := (args[n-2]!, args[n-1]!)
-    let (a, h) ← valueOf compute p
-    let (b, h') ← valueOf compute (k.beta #[a])
-    return (b, mkAppN (mkConst ``run_bind) #[args[n-4]!, args[n-3]!, p, k, a, b, h, h'])
-  | some ``Std.uncurry =>
-    let (x, h) ← compute args[4]!
-    let x ← whnfR x
-    unless ← isValue x do throwError "no pair: {x}"
-    let whole := args[3]!.beta #[x.getAppArgs[2]!, x.getAppArgs[3]!]
-    then' (whole.beta args[5:].toArray) (← args[5:].foldlM (init := ← mkCongrArg (mkAppN m.getAppFn args[:4]) h) fun h e => mkCongrFun h e)
-  | some ``ite =>
-    let (c, h) ← compute args[1]!
-    if c.isTrue then then' args[3]! (mkAppN (mkConst ``ite_cond_eq_true m.getAppFn.constLevels!) (args.push h))
-    else if c.isFalse then then' args[4]! (mkAppN (mkConst ``ite_cond_eq_false m.getAppFn.constLevels!) (args.push h))
-    else throwError "undecided: {c}"
-  | some f =>
-    if let some app ← matchMatcherApp? m then
-      -- The first discriminant that is not a constructor.
-      for d in app.discrs, i in [0:app.discrs.size] do
-        unless ← isValue (← whnfR d) do
-          let (d', h) ← compute d
-          let motive ← withLocalDeclD `x (← inferType d) fun x => do mkLambdaFVars #[x] { app with discrs := app.discrs.set! i x }.toExpr
-          return ← then' (motive.beta #[d']) (← mkCongrArg motive h)
-      let .reduced m' ← Meta.reduceMatcher? { app with discrs := ← app.discrs.mapM whnfR }.toExpr | throwError "no match: {m}"
-      return ← valueOf compute m'
-    let env ← getEnv
-    if (env.getModuleIdxFor? f).any fun i => (`Proof.Time.Funs).isSuffixOf env.header.moduleNames[i.toNat]! then
-      if let some equation ← getUnfoldEqnFor? f (nonRec := true) then
-        let h := mkAppN (mkConst equation m.getAppFn.constLevels!) args
-        let some (_, _, m') := (← inferType h).eq? | throwError "no equation"
-        return ← then' m' h
-    let (m', h) ← compute m
-    if m' != m then return ← then' m' h
-    let some m' ← withDefault <| unfoldDefinition? m | throwError "no step: {m}"
-    then' (← whnfR m') (← mkEqRefl m)
-  | none => throwError "no program: {m}"
+  let mut m := m
+  let mut steps : Array (Expr → Expr → MetaM Expr) := #[]
+  repeat
+    let written := m
+    m ← whnfR m
+    let args := m.getAppArgs
+    let mut next : Option (Expr × Expr) := none
+    match m.getAppFn.constName? with
+    | some ``Result.ok =>
+      let (v, h) ← compute args.back!
+      let mut proof ← mkCongrArg m.appFn! h
+      for step in steps.reverse do proof ← step v proof
+      return (v, proof)
+    | some ``Result.fail | some ``Result.div => throwError "the program does not return: {m}"
+    | some ``Bind.bind | some ``Std.bind =>
+      let n := args.size
+      let (p, k) := (args[n-2]!, args[n-1]!)
+      let (a, h) ← valueOf compute p
+      steps := steps.push fun b h' => return mkAppN (mkConst ``run_bind) #[args[n-4]!, args[n-3]!, p, k, a, b, h, h']
+      m := k.beta #[a]
+      continue
+    | some ``Std.uncurry =>
+      let (x, h) ← compute args[4]!
+      let x ← whnfR x
+      unless ← isValue x do throwError "no pair: {x}"
+      let whole := args[3]!.beta #[x.getAppArgs[2]!, x.getAppArgs[3]!]
+      next := some (whole.beta args[5:].toArray, ← args[5:].foldlM (init := ← mkCongrArg (mkAppN m.getAppFn args[:4]) h) fun h e => mkCongrFun h e)
+    | some ``ite =>
+      let (c, h) ← compute args[1]!
+      if c.isTrue then next := some (args[3]!, mkAppN (mkConst ``ite_cond_eq_true m.getAppFn.constLevels!) (args.push h))
+      else if c.isFalse then next := some (args[4]!, mkAppN (mkConst ``ite_cond_eq_false m.getAppFn.constLevels!) (args.push h))
+      else throwError "undecided: {c}"
+    | some f =>
+      if let some app ← matchMatcherApp? m then
+        -- The first discriminant that is not a constructor.
+        for d in app.discrs, i in [0:app.discrs.size] do
+          unless ← isValue (← whnfR d) do
+            let (d', h) ← compute d
+            let motive ← withLocalDeclD `x (← inferType d) fun x => do mkLambdaFVars #[x] { app with discrs := app.discrs.set! i x }.toExpr
+            next := some (motive.beta #[d'], ← mkCongrArg motive h)
+            break
+        if next.isNone then
+          let .reduced m' ← Meta.reduceMatcher? { app with discrs := ← app.discrs.mapM whnfR }.toExpr | throwError "no match: {m}"
+          m := m'
+          continue
+      else
+        let env ← getEnv
+        if (env.getModuleIdxFor? f).any fun i => (`Proof.Time.Funs).isSuffixOf env.header.moduleNames[i.toNat]! then
+          if let some equation ← getUnfoldEqnFor? f (nonRec := true) then
+            let h := mkAppN (mkConst equation m.getAppFn.constLevels!) args
+            let some (_, _, m') := (← inferType h).eq? | throwError "no equation"
+            next := some (m', h)
+        if next.isNone then
+          let (m', h) ← compute m
+          if m' != m then next := some (m', h)
+          else
+            let some m' ← withDefault <| unfoldDefinition? m | throwError "no step: {m}"
+            next := some (← whnfR m', ← mkEqRefl m)
+    | none =>
+      let (m', h) ← compute written
+      if m' == written then throwError "no program: {m}"
+      next := some (m', h)
+    let some (m', h) := next | throwError "no step: {m}"
+    steps := steps.push fun _ h' => mkEqTrans h h'
+    m := m'
+  throwError "no value"
 
 /-- The definitions of a case that an expression uses. -/
 private def constants (e : Expr) : MetaM (Array Name) := do
@@ -115,7 +190,7 @@ elab "runs" "[" known:Lean.Parser.Tactic.simpLemma,* "]" : tactic => withMainCon
   let some (_, m, v) := (← instantiateMVars (← getMainTarget)).eq? | throwError "no equation"
   let lists := (← getEnv).constants.fold (init := #[]) fun l n c =>
     if ((`RustTime.alloc.collections.vec_deque).isPrefixOf n || (`RustTime.alloc.collections.btree.map).isPrefixOf n) && !n.isInternal && c.isDefinition then l.push n else l
-  let names := (← constants m) ++ lists ++ #[``Std.Array.to_slice_mut, ``Std.Array.to_slice, ``Std.Array.empty, ``Std.Array.from_slice, ``length_lit, ``within, ``bit, ``drop, ``rise, ``core.cmp.impls.OrdU64.min, ``core.cmp.impls.OrdU64.max, ``core.cmp.impls.OrdU64.clamp, ``UScalar.clamp,
+  let names := (← constants m) ++ lists ++ #[``Std.Array.to_slice_mut, ``Std.Array.to_slice, ``Std.Array.empty, ``Std.Array.from_slice, ``length_lit, ``within, ``bit, ``drop, ``rise, ``shift, ``lessen, ``leading_one, ``times, ``lower, ``raise, ``wrapped, ``masked, ``joined, ``word, ``core.cmp.impls.OrdU64.min, ``core.cmp.impls.OrdU64.max, ``core.cmp.impls.OrdU64.clamp, ``UScalar.clamp,
     ``DispatchProof.SwitchArm.copied, ``core.cmp.PartialOrd.le.trait_default, ``core.cmp.PartialOrd.lt.trait_default, ``core.cmp.PartialOrd.le.default,
     ``core.cmp.PartialOrd.lt.default, ``core.cmp.PartialOrd.le_body, ``core.cmp.PartialOrd.lt_body, ``core.cmp.impls.OrdU16.cmp, ``alloc.vec.Vec.resize,
     ``alloc.vec.Vec.length, ``alloc.vec.Vec.with_capacity, ``List.resize, ``core.option.OptionShared0T.copied, ``event.PayloadId.Insts.CoreMarkerCopy]
@@ -124,7 +199,7 @@ elab "runs" "[" known:Lean.Parser.Tactic.simpLemma,* "]" : tactic => withMainCon
   let some simp ← liftMacroM (expandMacro? (← `(tactic| ev [$facts,*]))) | throwError "no simp"
   let { ctx, simprocs, .. } ← mkSimpContext simp (eraseLocal := false)
   let compute : Compute := fun e => do
-    let (r, _) ← Meta.simp (← instantiateMVars e) ctx simprocs
+    let (r, _) ← tryCatchRuntimeEx (do Meta.simp (← instantiateMVars e) ctx simprocs) fun f => throwError "{f.toMessageData}\nin {e}"
     return (r.expr, ← r.getProof)
   let (a, h) ← valueOf compute m
   unless ← isDefEq v (← mkAppM ``Result.ok #[a]) do throwError "another value: {a}"

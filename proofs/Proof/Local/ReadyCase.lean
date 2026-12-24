@@ -57,6 +57,7 @@ theorem ready₂ : Part n₂ r k₂ where
   segments := rfl
   sorted := .nil
   finds := fun _ _ h => by simp [seats, HostArm.states, k₂, state] at h
+  level := rfl
   scales := nofun
   role := rfl
   hosts := fun a h => by simp [seats, HostArm.states, k₂, state] at h
@@ -79,6 +80,7 @@ theorem ready₃ : Part n₃ r k₃ where
   segments := rfl
   sorted := .nil
   finds := fun _ _ h => by simp [seats, HostArm.states, k₃, state] at h
+  level := rfl
   scales := nofun
   role := rfl
   hosts := fun a h => by simp [seats, HostArm.states, k₃, state] at h

@@ -1,5 +1,6 @@
 import Proof.Local.Part
 import Proof.PacketStore.Shipped2
+import Proof.Dispatch.HostTable
 
 /-! # Reads and writes of the two states
 
@@ -64,9 +65,20 @@ end tables
 
 abbrev Lent := Option Host × (Option Host → scalar.HostStore)
 
+/-- Storing the host that was read changes nothing. -/
+theorem entry_same {hs : scalar.HostStore} {k : Usize} {s i b} (run : scalar.HostStore.entry_mut hs k = ok (some (s, i), b)) : b (some (s, i)) = hs := by
+  cases table : tableOf hs with
+  | some t => exact (table_entry table run).2.2.1
+  | none =>
+    cases hs <;> simp only [tableOf, reduceCtorEq] at table <;> simp only [scalar.HostStore.entry_mut, scalar.HostStore.swift_entry_mut] at run
+    · cases same run
+    all_goals
+      split at run <;> cases same run
+      rfl
+
 /-- Both stores lend the same host, and take back what is stored. Or a store has no host there. -/
 inductive Seat (n : Node) (g l : scalar.HostStore) : Lent → Lent → Prop
-  | host {s i b b'} : HostArm.Entered g (home n) s i b → HostArm.Entered l 0#usize s i b' → Seat n g l (some (s, i), b) (some (s, i), b')
+  | host {s i b b'} : HostArm.Entered g (home n) s i b → HostArm.Entered l 0#usize s i b' → b (some (s, i)) = g → b' (some (s, i)) = l → Seat n g l (some (s, i), b) (some (s, i), b')
   | left {b y} : Seat n g l (none, b) y
   | right {b x} : Seat n g l x (none, b)
 
@@ -90,7 +102,7 @@ theorem seat_stored {h : scalar.HostStore} {k : Usize} {s i back} (E : HostArm.E
   · have E := HostArm.entered x
     have F := HostArm.entered y
     cases (T.mine _ (seat_entered F)).symm.trans (seat_entered E)
-    exact .host E F
+    exact .host E F (entry_same x) (entry_same y)
 
 theorem waiting_entered {s i b} (F : HostArm.Entered l.hosts 0#usize s i b) : waiting l = s.queue.contents.map (·.val) := by
   unfold waiting; rw [show seats l.hosts 0 = _ from seat_entered F]; rfl
@@ -112,6 +124,10 @@ theorem swifts_stored {h : scalar.HostStore} {k : Usize} {s i back} (E : HostArm
   { T with
     hosts := T.hosts.put (seat_entered F) (seat_stored E v j) now
     finds := fun _ _ h f p => by cases now.symm.trans h; rw [keep]; exact T.finds s i (seat_entered F) f p
+    level := by
+      have fits := (List.getElem?_eq_some_iff.mp F.state).1
+      unfold Level; rw [now, F.stored]
+      simpa using List.getElem?_set_self fits
     scales := fun host => by rw [swifts_stored E, swifts_stored F]; exact T.scales host
     scaled := (swifts_stored E v j).trans T.scaled
     held := fun p => ⟨(T.held p).copy, fun h => by

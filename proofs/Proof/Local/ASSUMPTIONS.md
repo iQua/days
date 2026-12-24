@@ -1,15 +1,16 @@
 # A call on the state of one worker
 
 A worker of the multicore engine calls the same event handlers as the serial engine, on a state that
-holds one LP: `local_node = some n`, and the tables of `n` at slot 0. This folder proves, for four of the
-nine handlers and for the arrival of a TCP packet at a host, that such a call does what the serial call does.
+holds one LP: `local_node = some n`, and the tables of `n` at slot 0. This folder proves, for all nine
+handlers, that such a call does what the serial call does, in runs without spraying, HPCC and Swift.
 It says nothing yet about a whole multicore run.
 
 ## What is proved
 
 `Part n g l` ([Part.lean](Part.lean)) says that the worker's state `l` is the part of the serial state
-`g` that belongs to `n`. For `host_tx_complete`, `switch_remote_arrival`, `switch_tx_complete`,
-`switch_tx_ready_with`, and `host_remote_arrival` with a segment or an acknowledgment of TCP:
+`g` that belongs to `n`. For the three handlers of a switch (`switch_remote_arrival`, `switch_tx_ready_with`,
+`switch_tx_complete`) and the six of a host (`host_packet_arrival`, `host_remote_arrival`, `host_tx_ready`,
+`host_tx_complete`, `dispatch_host_pacing_timer`, `dispatch_host_retransmission_timeout`):
 
 - *At `n` itself* (the theorems with the ending `_same`): both calls emit the same events, cancel the same retransmission timers, add the same records, and `Part n` holds again.
 - *At another LP `m`* (the ending `_elsewhere`): the serial call keeps `Part n`, also while `n` still transmits
@@ -23,9 +24,19 @@ network and states that meet all premises. The arrival and the completions in it
 ECN ramp, and [ReadyCase.lean](ReadyCase.lean) starts a packet at a DRR port. Both are in `Full`, without PFC and credits.
 No call with WFQ, PFC or credits is evaluated.
 
-An arrival of TCP covers what follows it at the host: the transition of the sender, new and repeated segments,
+An arrival at a host covers all kinds of packets but those of HPCC: TCP and DCTCP, DCQCN with its CNPs, RoCE with
+go-back-N and with selective repeat, pauses, credits, the end of a stage, and packets without a transport. It covers
+what follows the arrival at the host: the transition of the sender, new and repeated segments,
 the reply, the ledger of sent segments, timers, and the stages of a collective that it completes or starts.
+A packet of Swift is counted here as one without a transport, as the source does it.
 [TcpCase.lean](TcpCase.lean) has an acknowledgment that takes a segment out of the ledger and sends a new one.
+
+The other handlers of a host cover the first packet of a source (constant, TCP, or put into the image), a pacing timer (of a queue pair with
+go-back-N or selective repeat, of a DCQCN sender, of a sender with a rate, and the two that end a stage of a
+collective), a retransmission timeout of TCP and of a queue pair, and the start of a transmission.
+[PairCase.lean](PairCase.lean) has one state from which five calls start: a pacing timer and a timeout with selective repeat, a start,
+and at a host without selective repeat the first packet of a constant source and an arrival. No call of a DCQCN sender, of a sender
+with a rate, or of the stages of a collective is evaluated.
 
 ## Limits of the statements
 
@@ -52,13 +63,31 @@ the reply, the ledger of sent segments, timers, and the stages of a collective t
 - **`out`: a packet that arrives does not wait at the host.** The arrival takes the packet out of the worker's
   table, and `Part` says that each waiting packet is there. The two queues are equal, so this is a fact about the serial state alone, and
   the serial proofs have it (`away` in [ArrivalArm.lean](../Dispatch/ArrivalArm.lean)).
-- **`tcp`: the packet is a segment or an acknowledgment of TCP.** This is one case of the arrival, not a fact about a
-  run. The other kinds of packets need theorems of their own.
+- **`once`: no packet waits twice at a host**, for a start. The start takes the first packet out of the queue, and the
+  worker's packet then no longer waits. The two queues are equal, so this is a fact about the serial state alone. The serial
+  proofs have it (`Nodup` in [Queues.lean](../Dispatch/Queues.lean)).
+- **The packet of an event that a host makes for itself.** The premises `fresh` and `away` also stand in the theorems about
+  `host_packet_arrival` and the pacing timer, but no message brings this packet:
+  - The first packet of a source and the packet of a stage timer were never started, so their count is 0, and only the
+    worker of their host has them. An invariant of the round must say this about packets that wait for an event of their host.
+  - The token of a queue pair stays with its sender. A call for the token does not own it, so it needs neither premise.
+- **`Tokened`: the worker has the token if the serial engine has it**, for a timeout. A timeout of a queue pair and one of TCP are told
+  apart by the packet of the event. A TCP segment may be gone in both engines, and the token of a queue pair is
+  never removed. The invariant is that each token is in the table of its host's worker from the start of the run.
+- **`Chosen`: what the serial engine knows about selective repeat.** Its flag `has_selective_roce` is set if the host
+  uses selective repeat (`flag`), and a host that does not has no state of it (`bare`). The serial proofs have both: `Still.flag` and
+  `Still.records` in [Facts.lean](../Dispatch/Facts.lean). The flag of a worker speaks of its own host only. So for a host without selective repeat, the
+  serial engine can run the selective variant of a handler, and the worker the plain one ([Selective.lean](Selective.lean)).
+- **What the worker does around a handler is not covered.** Some packets are pinned: the tokens of queue pairs, and the
+  packets of the image that no pending event names, except a completion. Before an event with such a packet, the worker reads the
+  packet, and puts it back after the handler. The theorems are about the handler alone. The theorem about rounds must show that the serial engine still has a packet that was put back.
 - **Taking a received packet into the table** is not covered. There the copy in the message must equal the serial
   packet, because `Part` asks for an exact copy of a packet that the worker does not transmit.
-- **No spraying, no HPCC and no Swift.** Each theorem has the premise `g.spray = none`. The theorems about
-  a switch are for `HPCC = false`, and none is about a handler of Swift. `Part` has a clause for the
-  sprayer (`Sprays`) and one for the Swift tables (`scales`), which no theorem uses yet.
+- **No spraying: the premise `g.spray = none`.** All theorems about a handler have it (each name with the ending
+  `_same` or `_elsewhere`), and `Part.twin`. `Part`, `Twin.part` and `Twin.keeps` do not need it. `Part` has a clause for the
+  sprayer (`Sprays`), which no theorem uses yet.
+- **No HPCC and no Swift.** All theorems are for `HPCC = false` where a handler has this parameter, and none is about a handler of Swift.
+  `Part` has a clause for the Swift tables (`scales`), which no theorem uses yet.
 
 ## What `Part` takes from the image
 
@@ -68,6 +97,7 @@ The image never changes, so these clauses hold from the start of a run if they h
   exactly the serial entries. Two LPs with different ids own different flows, so a call at `m` keeps the ledger of `n`.
 - `finds`: the index of the host finds only flows that start there. The start must show it: the index is built
   from the generators, and the validator puts each generator at the source of its flow.
+- `level`: a store that finds the state of the host also finds its stage index. A worker builds both at the start.
 - `selective`: a worker has `has_selective_roce` exactly if its host has selective RoCE in the image.
 - The numbers of new packets need no clause. An engine refuses a number that its table has, and each worker's table
   is a part of the serial one.
