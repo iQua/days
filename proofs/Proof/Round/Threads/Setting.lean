@@ -91,7 +91,7 @@ theorem nodes_is : pairs.nodes = vec LocalCase.nodes := rfl
 theorem links_is : pairs.links = vec LocalCase.links := rfl
 theorem flows_is : pairs.flows = vec LocalCase.flows := rfl
 theorem spray_is : pairs.spray = none := rfl
-theorem hosts_is : pairs.host_states = vec [p₀, p₁] := rfl
+theorem hosts_is : pairs.host_states = vec [ticks, p₁] := rfl
 
 /-- Packet 12, which switch 3 sends to host 1 in the first round. -/
 def batch₁ : cpu.rounds.Batch := ⟨0#u64, v [mail'], none⟩
