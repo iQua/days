@@ -64,9 +64,9 @@ Run the steps in this order. Each one ends with a line `STEP <name>: DONE`. The 
 | `./run.sh check` | seconds | compares the machine with the table above |
 | `./run.sh build` | about 10 minutes | builds the simulator for the cards |
 | `./run.sh test` | about 10 minutes | runs one small simulation on the processors, on each card and on all cards together |
-| `./run.sh calibrate` | @TC@ | simulates 2,048 GPUs, for which the correct result is known, and then 4,096 GPUs |
-| `./run.sh main` | @TM@ | simulates 7,168 GPUs on the cards |
-| `./run.sh reference` | @TR@ | simulates 7,168 GPUs on the processors and compares the result with `main` |
+| `./run.sh calibrate` | 3 to 6 hours (estimate) | simulates 2,048 GPUs, for which the correct result is known, and then 4,096 GPUs |
+| `./run.sh main` | 5 to 10 hours (estimate) | simulates 7,168 GPUs on the cards |
+| `./run.sh reference` | about one day (estimate) | simulates 7,168 GPUs on the processors and compares the result with `main` |
 
 In the first session, run `check`, `build`, `test` and `calibrate`, then `pack`, and send us the archive. Start `main` when we have answered. `reference` belongs to the second session.
 
@@ -92,7 +92,7 @@ Delete the cloned directory. Delete `$HOME/cuda-13.2` too if you installed the t
 
 Before a run on the cards, the script asks the simulator for its plan: the memory that it needs on each card. It stops there if a plan does not fit. If a memory area on a card turns out to be too small, the simulator starts the run again with a larger one; if that does not fit on the card, the step ends with `FAILED` and a line that says so, and everything written until then is kept. During a run it writes the state of the machine every second. If less than 20 GB of host memory are free, it stops the run, so that other programs on the machine are not in danger.
 
-A run begins with a phase on the processors that prepares the network; @LOWER@ for 7,168 GPUs. The cards are idle during this phase. The cards then work until the end of the simulation, and at the end the processors collect the result and compute the digest.
+A run begins with a phase on the processors that prepares the network. We expect that it takes about one hour for 7,168 GPUs. It happens twice, because the script asks for the plan first. The cards are idle during this phase. The cards then work until the end of the simulation, and at the end the processors collect the result and compute the digest.
 
 The files of the steps are in `results/large-scale/` at the top of the clone, with one directory per version and per run. In the directory of a run, `log` is the output of the simulator, `gpu.csv` and `host.csv` are the measurements, and `what-ran.txt` holds the version, the command and the hashes of the program and its inputs.
 
