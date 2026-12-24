@@ -66,8 +66,8 @@ There is no such case for a run with spraying or with Swift.
    them in one statement, which is read here and not extracted.
 7. **The workers do what a round says** (`Rounds`). In each round, `next_horizon` gets the least pending times of the workers. Each worker handles all events of its LPs
    before the horizon, in the order of their keys, and returns without an error (`Turns`). Then each message is merged once, by the worker of its LP
-   (`Merged`). The step from the threads and channels of the engine to `Rounds` is
-   not proved in this folder.
+   (`Merged`). `ThreadCode.threads`
+   proves `Rounds` for a run of the threads, see [The loop of a worker, and the threads](#the-loop-of-a-worker-and-the-threads).
 8. **Only for a run with Swift: both ends of a flow of Swift have a state of Swift** (`ended`, `SwiftEnds`). `Accepted.swift_ends` ([Accept](../Accept/SwiftEnds.lean)) proves
    it for an accepted image from two checks of the validator that are named there (`Targeted`, `Swiftly`).
 
@@ -130,3 +130,49 @@ A worker calls the handlers of Swift only if the store of its LP has a table of 
 - **Some tables of a run in `Full` mode.** `Part` leaves the tables of TCP, AQM and mechanism transitions free, and the list of path choices of packets that left. So the theorem says
   nothing about these rows. [Local](../Local/ASSUMPTIONS.md) says what else `Part` leaves free.
 - **The hooks for a viewer and for planner tests**, which the default build does not have.
+
+## The loop of a worker, and the threads
+
+This part is about the loop in [rounds.rs](../../../executor/src/cpu/rounds.rs) that each worker of the multicore engine runs. [Code](Code)
+proves what this loop does. `RunRound` and `MergeBatch` ([Shipped.lean](Shipped.lean)) are the statements.
+
+`run_round` ([Run.lean](Code/Run.lean)) and `merge_batch` ([Merges.lean](Code/Merges.lean)) prove them for the translated code. Both speak of a
+call that returns `Ok`. That a call returns is not shown. HPCC is not covered.
+
+### Premises about the code around the loop
+
+- **`Pushes`**: a push on the binary heap of the standard library that returns has added its element. The contract of the heap that all proofs
+  use says this only for a heap that still has room. A push without room panics or aborts in Rust and does not return, so this premise adds
+  nothing about a run that goes on. It is a premise about a library, and no proof shows it. It is needed because the event list of a worker has
+  no bound here, while the proofs about the serial engine have a bound of 512 events.
+- **`Links`**: what the proofs need of the channels, the clock and the hooks for a viewer and for counters (`WorkerLinks` in the Rust). A send or a
+  reply that reports success adds its message to what the worker has sent. The other calls send nothing. `emptied` removes the envelopes of a batch
+  and leaves its other part. The implementation for threads is in [pool.rs](../../../executor/src/cpu/pool.rs). It is not translated, so this is read from its text and not proved.
+
+### The threads
+
+[Threads](Threads) goes from the threads to the rounds. `ThreadCode.threads` ([Open.lean](Threads/Open.lean)) proves the statement `Threads`: if each thread returns `Ok`
+and the channels deliver, then what the workers did are the `Rounds` of the main theorem. `Shipped.threads` ([Serial.lean](Threads/Serial.lean)) puts both together: the
+threads end in the last state of the serial engine. The functions of the loop are translated,
+and the code around them in [pool.rs](../../../executor/src/cpu/pool.rs) and [cpu.rs](../../../executor/src/cpu.rs) is not. These parts of it are
+read and assumed, for the default run (no partition, no viewer):
+
+- **The channels** (`Pool::start`, `Delivered`). Each worker has one channel for commands, to which only the coordinator sends, and one for batches, to which
+  the workers send, itself included. The coordinator has one channel for replies. The messages of a sender arrive in the order in which it sent them, and a
+  message arrives at most once (`Arrived`). Nothing is assumed about time or about the order between senders.
+- **The calls of a worker on its channels** (`WorkerChannels`, `Hears`), and those of the coordinator (`CoordinatorChannels`, `Leads`).
+- **The thread of a worker** (`worker_thread`, `Worker.Thread`). It calls `open_worker` and `least_pending`, sets one counter to zero, sends `Ready`, calls
+  `work`, and sends `Finished` with its processes.
+- **The start of the coordinator** (`pool::coordinator`, `Coordinator.Thread`).
+- **The start of a run** (`Placed`, and the premises about `nodes` and `stop` in `Threads`). `place_static_ownership` gives each process to one worker, and the
+  placement names it. `run_end` refuses an end after the largest 64-bit time.
+
+Only runs in which each thread returns `Ok` are covered. That a run ends is not shown. The assembly of the result from the processes (`assemble_result`) is not covered.
+
+### Cases
+
+- `round_case` ([Case.lean](Code/Case.lean)): a worker with two switches that meets all premises of `run_round`. Lean evaluates the call (`round_runs`): it returns `Ok`, and the
+  worker handles two events and sends one message to the other worker.
+- `threads_case` ([Case.lean](Threads/Case.lean)): a run that meets all premises of `ThreadCode.threads`, with two workers and the coordinator. There are two rounds, and
+  one message in each direction. One worker takes the message of the other worker before the command for the round in which it was sent. Lean evaluates the calls of all three threads
+  (`runs₀`, `runs₁`, `runs₂`), and each returns `Ok`. The states are made by hand and are not from an accepted image, so this is no case for `Shipped.threads`.
