@@ -1,4 +1,5 @@
 import Proof.Accept.SwiftEnds
+import Proof.Accept.SenderKinds
 import Proof.Round.Accepted
 import Proof.Round.Opens
 import Proof.Round.Ahead
@@ -54,6 +55,8 @@ theorem accepted_multicore (a : Accepted HPCC SPRAY SWIFT im last')
     rw [init.1, show c.marks = _ from E.machine.marks]
     exact congrArg canonicalizeEvents (List.map_congr_left fun e mem => congrArg (EventProof.wire e) (start.bits mem)).symm
   rw [← same] at rounds
-  exact E.multicore (fun _ => ⟨_, accepted_ahead a start⟩) full pinned (least.trans least_delay.symm) ends rounds P W form fun _ => a.swift_ends
+  obtain ⟨_, _, passed⟩ := a.premises.1
+  exact E.multicore (fun _ => ⟨_, accepted_ahead a start⟩) full pinned (least.trans least_delay.symm) ends rounds P W form fun _ =>
+    ⟨a.swift_ends, fun _ mem _ sender _ is _ => a.swift_typed passed.toPassed start mem sender is⟩
 
 end RoundProof

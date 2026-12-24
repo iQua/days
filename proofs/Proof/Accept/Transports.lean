@@ -51,6 +51,10 @@ theorem last_u64 : core.num.U64.MAX = 18446744073709551615#u64 := rfl
 theorem first_word : (0#u64 >>> 6#i32 : Result U64) = ok 0#u64 := rfl
 theorem first_bit : (1#u64 <<< 0#u64 : Result U64) = ok 1#u64 := rfl
 
+/-- The number of ticks that a sender with a tick has. -/
+theorem one_tick : core.convert.num.FromUsizeBool.from true = 1#usize := rfl
+theorem no_tick : core.convert.num.FromUsizeBool.from false = 0#usize := rfl
+
 theorem no_bits : roce_selective.popcount64 0#u64 = ok 0#u32 := by
   obtain ⟨n, run, is⟩ := SelectiveProof.popcount64_refines 0#u64
   exact run.trans (congrArg ok (UScalar.eq_of_val_eq (is.trans (by decide))))
@@ -154,22 +158,25 @@ theorem waiting_quiet {T : Type} {rd : core.ops.function.Fn T event.FlowId (Opti
       rw [staged, bind_ok, at_i, bind_ok, none' _ _ (List.getElem?_eq_getElem h), bind_ok]
       simp only [bind_ok, add, ih (show gens.val.length - next.val = n by omega)]
   unfold validate.card.waiting
+  simp only [alloc.collections.btree.set.BTreeSetTGlobal.new, bind_ok]
   exact loop _ rfl
 
 /-- **`Carded` for an image in which no sender waits**: the sets of each card are empty, and its round is at the start. -/
-theorem carded_of {im : Image} (each : ∀ s ∈ im.host_states.val,
-      (∀ l, s.pfc = some l → (∀ c ∈ l.paused_by_controller.val, c.entries = []) ∧ (∀ w ∈ l.waiting.val, w.entries = []) ∧ l.next = 0#usize) ∧
-      (s.pfc = none → ∀ g ∈ s.generators.val, validate.card.takes_part g.kind = ok false) ∧
-      ∀ x ∈ s.generators.val.zipIdx, (∃ record, scalar.selective.find_sender s.roce_selective x.1.flow = ok record ∧
-          Scheduled im.stop_time_ns x.1 record (gated (stageAt s.stages.val x.2))) ∧
-        (s.pfc.isSome → validate.card.waits_in (reads (classOf im)) x.1 (stageAt s.stages.val x.2) s.roce_selective () = ok none)) :
-    Carded im where
-  ascending s ms l is c mem := by simp [SwitchArm.Ascending, ((each s ms).1 l is).1 c mem]
+theorem carded_of {im : Image}
+    (still : ∀ s ∈ im.host_states.val, ∀ l, s.pfc = some l →
+      (∀ c ∈ l.paused_by_controller.val, c.entries = []) ∧ (∀ w ∈ l.waiting.val, w.entries = []) ∧ l.next = 0#usize)
+    (bare : ∀ s ∈ im.host_states.val, s.pfc = none → ∀ g ∈ s.generators.val, validate.card.takes_part g.kind = ok false)
+    (scheduled : ∀ s ∈ im.host_states.val, ∀ x ∈ s.generators.val.zipIdx, ∃ record, scalar.selective.find_sender s.roce_selective x.1.flow = ok record ∧
+      Scheduled im.stop_time_ns x.1 record (gated (stageAt s.stages.val x.2)))
+    (quiet : ∀ s ∈ im.host_states.val, s.pfc.isSome → ∀ x ∈ s.generators.val.zipIdx,
+      validate.card.waits_in (reads (classOf im)) x.1 (stageAt s.stages.val x.2) s.roce_selective () = ok none) : Carded im where
+  ascending s ms l is c mem := by simp [SwitchArm.Ascending, (still s ms l is).1 c mem]
   listed s ms l is := by
-    obtain ⟨_, empty, start⟩ := (each s ms).1 l is
-    refine ⟨_, waiting_quiet fun j g at' => ((each s ms).2.2 (g, j) (List.mem_zipIdx_iff_getElem?.mpr at')).2 (by rw [is]; rfl),
+    obtain ⟨_, empty, start⟩ := still s ms l is
+    refine ⟨_, waiting_quiet fun j g at' => by
+        simpa using quiet s ms (by rw [is]; rfl) (g, j) (List.mem_zipIdx_iff_getElem?.mpr (by simpa using at')),
       (agrees_iff _ _).mpr ?_, ?_⟩
-    · refine Subtype.ext ?_
+    · refine (Aeneas.Std.Array.eq_iff ..).mpr ?_
       have : l.waiting.val = List.replicate 8 ⟨[]⟩ := by
         refine List.eq_replicate_iff.mpr ⟨by simp, fun w mem => ?_⟩
         have := empty w mem
@@ -179,9 +186,9 @@ theorem carded_of {im : Image} (each : ∀ s ∈ im.host_states.val,
       exact this
     · unfold validate.card.round
       simp [start]
-  bare s ms is := (each s ms).2.1 is
+  bare := bare
   scheduled s ms i g at' record look := by
-    obtain ⟨record', look', run⟩ := ((each s ms).2.2 (g, i) (List.mem_zipIdx_iff_getElem?.mpr at')).1
+    obtain ⟨record', look', run⟩ := scheduled s ms (g, i) (List.mem_zipIdx_iff_getElem?.mpr at')
     cases Completion.same (look.symm.trans look')
     exact run
 
@@ -220,7 +227,7 @@ macro "swift_check" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tact
      RustSwift.swift.SWIFT_MAX_RX_PACKETS, RustSwift.swift.SWIFT_MAX_TIME_NS, RustSwift.swift.SWIFT_NIC_DECREASE,
      RustSwift.swift.SWIFT_MAX_RX_LEVEL, RustSwift.swift.SWIFT_MAX_CWND_PACKETS, RustSwift.event.PayloadId.Insts.CoreCmpPartialEqPayloadId.eq,
      image.GeneratorStatus.read_discriminant, time_bound, RustSwift.validate.card.status, RustSwift.swift.need, RustSwift.swift.on_its_way,
-     RustSwift.swift.send_bound, $ls,*])
+     RustSwift.swift.div_ceil_u64, RustSwift.swift.window_open, RustSwift.swift.in_flight_packets, RustSwift.swift.allowed_packets, one_tick, no_tick, $ls,*])
 
 set_option hygiene false in
 /-- The checks of the state of each sender. -/
@@ -242,44 +249,47 @@ theorem questioned : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.
          · swift_check [compiled]
          · first
              | (swift_check [compiled]; done)
-             | (swift_check [compiled]; with_unfolding_all rfl))
+             | (swift_check [compiled]; with_unfolding_all decide))
       | (unfold Questioned
-         refine ⟨by compute, by compute, by compute, by compute, by compute, _, ?_, ?_, by simp⟩
-         · compute; rfl
-         · compute))
+         refine ⟨by compute, by compute, by compute, by compute, by compute, _, by compute; rfl, ?_, by simp⟩
+         compute))
 
 set_option hygiene false in
 /-- `Carded`, for an image in which each queue pair whose stage has started has a tick to come. -/
 macro "carded_premise" : command => `(
 theorem carded : Carded compiled := by
-  apply carded_of
-  each []
-  all_goals
-    refine ⟨?_, ?_, ?_⟩
-    · intro l has
+  refine carded_of ?_ ?_ ?_ ?_
+  · each []
+    all_goals
+      intro l has
       first
         | (cases has; done)
         | (cases has; exact ⟨by look [Small.eight], by look [Small.eight], rfl⟩)
-    · intro bare
+  · each []
+    all_goals
+      intro bare
       first
         | (cases bare; done)
-        | (each []; all_goals (compute; done))
-        | look []
-    · each [List.zipIdx_cons, List.zipIdx_nil]
-      all_goals
-        refine ⟨⟨_, by compute; rfl, ?_⟩, ?_⟩
-        · first
-            | (unfold Scheduled; trivial)
-            | (unfold Scheduled; refine ⟨_, 1#usize, by compute; rfl, ?_⟩; compute [gated, stageAt, no_bits, first_word, first_bit]; done)
-            | (unfold Scheduled; refine ⟨_, 0#usize, by compute; rfl, ?_⟩; compute [gated, stageAt]; done)
-            | (unfold Scheduled; intro _; refine ⟨_, by compute; rfl, ?_⟩; compute; done)
-            | (unfold Scheduled; intro off; simp [gated, stageAt] at off; done)
-            | (refine swift_scheduled rfl packets[0] ?_; swift_check [compiled, gated, stageAt]; done)
-            | (refine swift_scheduled rfl packets[1] ?_; swift_check [compiled, gated, stageAt]; done)
-        · intro has
-          first
-            | (cases has; done)
-            | (compute [gated, stageAt]; done)))
+        | (repeat' with_reducible apply And.intro
+           all_goals first | trivial | (compute; done) | (look []; done))
+  · each [List.zipIdx_cons, List.zipIdx_nil]
+    all_goals
+      refine ⟨_, by compute; rfl, ?_⟩
+      first
+        | (unfold Scheduled; trivial)
+        | (unfold Scheduled; refine ⟨_, 1#usize, by compute; rfl, ?_⟩; compute [gated, stageAt, one_tick, no_bits, first_word, first_bit]; done)
+        | (unfold Scheduled; refine ⟨_, 0#usize, by compute; rfl, ?_⟩; compute [gated, stageAt, no_tick]; done)
+        | (unfold Scheduled; intro _; refine ⟨_, by compute; rfl, ?_⟩; compute; done)
+        | (unfold Scheduled; intro off; simp [gated, stageAt] at off; done)
+        | (refine swift_scheduled rfl packets[0] ?_; swift_check [compiled, packets, gated, stageAt]; done)
+        | (refine swift_scheduled rfl packets[1] ?_; swift_check [compiled, packets, gated, stageAt]; done)
+  · each [List.zipIdx_cons, List.zipIdx_nil]
+    all_goals
+      intro has
+      first
+        | (cases has; done)
+        | (repeat' with_reducible apply And.intro
+           all_goals first | trivial | (compute [gated, stageAt]; done)))
 
 set_option hygiene false in
 /-- The checks of the receivers of Go-back-N, HPCC, TCP and DCQCN pairs, each with the sender of its flow. -/

@@ -26,7 +26,7 @@ theorem Accepted.apart (a : Accepted HPCC SPRAY SWIFT im last) : OnSpec.PacketsA
     (by simpa only [slice_val] using (Placed.positions run).timer)
 
 /-- Each selective receiver passed its check against the sender of its flow. -/
-theorem Attended.sound (a : Attended im) : OnSpec.Attended im := by
+theorem Attended.sound (a : Attended im) : OnSpec.ReceiversFit im := by
   intro h mh state has p mp
   obtain ⟨h', mh', g, mg, r, s, _, kind, look, run⟩ := a h mh state has p mp
   exact ⟨h', mh', g, mg, r, s, kind, look, run⟩

@@ -349,7 +349,17 @@ theorem walks : Wiring.Walks notebook walkedHops compiled := by
 
 /-! ## Together -/
 
+/-- No host has a card, and no sender takes part in the round of one. -/
+theorem attended : ∀ s ∈ compiled.host_states.val, HostArm.Attended compiled s.generators.val (HostArm.waitingOf s.pfc) ∧
+    HostArm.turnsOf s.generators.val.length s.pfc = true := by
+  intro s ms
+  look [] at ms
+  rcases ms with rfl | rfl <;> refine ⟨fun g mg waits => ?_, rfl⟩ <;> look [] at mg
+  subst mg
+  simp [scalar.card.waits] at waits
+
 theorem approved : Approved false false compiled where
+  attended := attended
   flowIds := flow_ids
   packetIds := packet_ids
   nodeIds := node_ids
