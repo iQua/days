@@ -137,9 +137,10 @@ variable (S F : Bool)
 /-- The engine takes the timers that the call replaced out of the state. -/
 def untimed (l : State) : State := { l with superseded_timers := alloc.vec.Vec.new _ }
 
-/-- The pending events without the first one that the timer `t` names. -/
+/-- The pending events without the first one that the timer `t` names. The engine searches the keys with this time, phase and origin. -/
 def withdraw (t : scalar.SupersededTimer) (es : List Event) : List Event := es.eraseP fun e =>
-  e.kind = .retransmissionTimeout ∧ e.target = t.target.val ∧ e.payload = t.payload.val ∧ e.key.timeNs = t.deadline_ns.val
+  e.kind = .retransmissionTimeout ∧ e.target = t.target.val ∧ e.payload = t.payload.val ∧ e.key.timeNs = t.deadline_ns.val ∧
+    e.key.phase = eventPhase .retransmissionTimeout ∧ e.key.originNode = t.target.val
 
 /-- The pending events after a call: without the replaced timers, and with the children. -/
 def settle (children : List Raw) (timers : List scalar.SupersededTimer) (es : List Event) : List Event :=
