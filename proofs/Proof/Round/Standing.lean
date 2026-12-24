@@ -1,0 +1,401 @@
+import Proof.Round.Horizon
+import Proof.Local.SwiftCall
+
+/-! # Each handler does the same at the worker
+
+`Shipped.agree`: on a step of the shipped serial run, the call of the worker does what the serial call does, for each of the nine handlers. So the premises
+of step 3 (`Proof/Local`) hold there. This file is about runs without HPCC and Swift. Three premises are open, and each has a name: `Pinned` is a
+fact about the start of the workers, and `Spread` and `Unrouted` are about runs with spraying. -/
+
+namespace RoundProof
+
+open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live DispatchProof LocalProof
+open DispatchProof.Assembly
+open DispatchProof.SwitchArm (packets)
+open DispatchProof.HostArm (states)
+open DispatchProof.Completion (same)
+
+variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {t : Tables r.d r.image} {SWIFT : Bool} {s : Step} {before : MachineState Rows} {b : Reply} {f : Frame Rows}
+  {n : Node} {g l x y : State}
+
+/-! ## The dispatcher -/
+
+section
+variable {S : Bool} {parent : event.Event} {children : alloc.vec.Vec event.Event}
+open DispatchProof.Sizes (Holds)
+
+theorem launch_out {port p target} : Holds (scalar.switch.TransitionState.launch false x n parent port p target none) fun v => v.2.2 = none := by
+  unfold scalar.switch.TransitionState.launch; dsimp only; unwind <;> rfl
+
+theorem credit_out {port} : Holds (scalar.switch.TransitionState.switch_credit_tx_ready false S x n parent port children none) fun v => v.2.2.2 = none := by
+  unfold scalar.switch.TransitionState.switch_credit_tx_ready
+  dsimp only
+  unwind <;> first | rfl | exact launch_out _ ‹_›
+
+attribute [local irreducible] scalar.switch.TransitionState.switch_credit_tx_ready scalar.switch.TransitionState.launch in
+theorem switch_out : Holds (scalar.switch.TransitionState.switch_tx_ready_with false S x n parent children none) fun v => v.2.2.2 = none := by
+  unfold scalar.switch.TransitionState.switch_tx_ready_with
+  dsimp only
+  unwind <;> first | rfl | exact credit_out | exact launch_out _ ‹_›
+
+theorem send_out {target d} : Holds (scalar.host.TransitionState.send_host_int false x n target d none) fun v => v.2.2 = none := by
+  unfold scalar.host.TransitionState.send_host_int
+  unwind; rfl
+
+theorem host_out : Holds (scalar.host.TransitionState.host_tx_ready false S x n parent children none) fun v => v.2.2.2 = none := by
+  unfold scalar.host.TransitionState.host_tx_ready
+  dsimp only
+  unwind <;> first | rfl | exact send_out _ ‹_›
+
+end
+
+/-! ## The token of a queue pair -/
+
+section
+variable {S : Bool} {parent : event.Event} {children c : alloc.vec.Vec event.Event} {e : Entry}
+
+/-- The host found the sender of this flow. -/
+def Sends (g : State) (n : Node) (flow : event.FlowId) : Prop :=
+  ∃ p v back, scalar.TransitionState.flow_source_mut g n flow = ok (.Ok (some (p, v)), back)
+
+theorem expire_sends (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets) (here : packets x parent.payload.val = some e)
+    (run : scalar.host.timeout.TransitionState.host_roce_timeout x n parent children = ok (.Ok (), y, c)) : Sends x n e.descriptor.flow := by
+  unfold scalar.host.timeout.TransitionState.host_roce_timeout at run
+  obtain ⟨⟨done, _, _, _⟩, expire, run⟩ := Completion.bound run
+  cases done with
+  | Err => simp [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok _ =>
+  clear run
+  unfold scalar.host.timeout.TransitionState.roce_expire at expire
+  obtain ⟨d, read, expire⟩ := Completion.bound expire
+  cases d with
+  | Err => simp [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at expire
+  | Ok d =>
+  obtain ⟨e', at', rfl⟩ := HostArm.packet_read inv read
+  cases here.symm.trans at'
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at expire
+  obtain ⟨_, _, expire⟩ := Completion.bound expire
+  obtain ⟨class', _, expire⟩ := Completion.bound expire
+  cases class' with
+  | Err => simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at expire
+  | Ok _ =>
+  simp only [bind_ok] at expire
+  obtain ⟨⟨found, back⟩, lend, expire⟩ := Completion.bound expire
+  rcases found with (_ | ⟨p, v⟩) | _
+  · cases same expire
+  · exact ⟨p, v, back, lend⟩
+  · cases same expire
+
+/-- **A timeout of a queue pair finds the sender at its host**, if it returns without an error. -/
+theorem timeout_sends (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets) (here : packets x parent.payload.val = some e) (token : e.descriptor.kind = .RocePacingTimer)
+    (run : scalar.host.timeout.TransitionState.dispatch_host_retransmission_timeout false S x n parent children = ok (.Ok (), y, c)) : Sends x n e.descriptor.flow := by
+  have both : ∀ SELECTIVE, scalar.host.timeout.TransitionState.host_retransmission_timeout false S SELECTIVE x n parent children = ok (.Ok (), y, c) → Sends x n e.descriptor.flow := by
+    intro SELECTIVE run
+    rw [timeout_eq] at run
+    obtain ⟨o, got, run⟩ := Completion.bound run
+    cases same ((StoreProof.store_get _ _ StoreProof.payloadOf StoreProof.reads _ inv _).symm.trans got)
+    have pair : paired (StoreProof.storeMap StoreProof.payloadOf x.packets parent.payload) = true := by
+      simp only [packets, StoreProof.specOf, StoreProof.storeView_eq] at here
+      obtain ⟨a, at', rfl⟩ := Option.map_eq_some_iff.mp here
+      have kind : a.descriptor.kind = .RocePacingTimer := token
+      rw [at']; simp [paired, kind]
+    rw [pair, ite_eq_left rfl] at run
+    cases SELECTIVE with
+    | false => exact expire_sends inv here run
+    | true =>
+      simp only [ite_true] at run
+      unfold scalar.host.timeout.TransitionState.host_roce_timeout_dispatch_selective at run
+      obtain ⟨d, read, run⟩ := Completion.bound run
+      cases d with
+      | Err => simp [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+      | Ok d =>
+      obtain ⟨e', at', rfl⟩ := HostArm.packet_read inv read
+      cases here.symm.trans at'
+      simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+      obtain ⟨⟨found, back⟩, lend, run⟩ := Completion.bound run
+      rcases found with (_ | ⟨p, v⟩) | _
+      · cases same run
+      · exact ⟨p, v, back, lend⟩
+      · cases same run
+  unfold scalar.host.timeout.TransitionState.dispatch_host_retransmission_timeout scalar.host.timeout.TransitionState.host_retransmission_timeout_selective at run
+  split at run <;> exact both _ run
+
+end
+
+/-! ## What the serial run knows before a step -/
+
+theorem Part.lines_host (P : Part n g l) (host : n.kind = .Host) : waiting l = [] ∨ waiting l = lines g n := by
+  unfold waiting
+  cases h : seats l.hosts 0 with
+  | none => exact .inl rfl
+  | some s => refine .inr ?_; simp only [lines, host, seat_state (P.hosts s h), Option.elim_some]
+
+theorem Part.lines_switch (P : Part n g l) (at' : n.kind = .Switch) : queued l = [] ∨ queued l = lines g n := by
+  unfold queued
+  cases h : vec l.switch_states 0 with
+  | none => exact .inl rfl
+  | some s => refine .inr ?_; simp only [lines, at', P.switches s h, Option.elim_some, LocalProof.lined]
+
+section
+variable (E : Shipped r t SWIFT) (T : Taken r SWIFT s before b f) (member : n ∈ s.before.image.nodes.val)
+include E T member
+
+/-- No packet waits twice at an LP. -/
+theorem Shipped.once : (lines s.before n).Nodup := by
+  have declared := E.declared T.sync member
+  rw [(rowed T.sync declared).1]
+  exact (List.nodup_append.mp (T.sync.valid.2.2.2.2.1.copies _ declared)).1
+
+omit member in
+theorem Shipped.settled' : Settled (Left r) s.before s.pending := by
+  obtain ⟨q, R⟩ := T.queue
+  exact T.pending ▸ E.settled T.sync R.machine
+
+omit E member in
+theorem Backed.due : project r.c.marks s.parent ∈ s.pending := T.pending ▸ T.least.1
+
+/-- A packet that an event brings does not wait at the LP. -/
+theorem Shipped.out (brings : Brings (Left r) (project r.c.marks s.parent)) : s.parent.payload.val ∉ lines s.before n := fun inside => by
+  have := (E.settled' T).one s.parent.payload.val (.line n.id.val) (.way (project r.c.marks s.parent)) ⟨n, member, rfl, inside⟩ ⟨Backed.due T, brings, rfl⟩
+  cases this
+
+omit E member in
+/-- What the serial engine knows about selective repeat at host `n`. -/
+theorem Backed.chosen (host : n.kind = .Host) : LocalProof.Chosen n s.before := by
+  have still := still_of T.sync
+  constructor
+  · intro on
+    rw [still.flag, List.any_eq_true]
+    simp only [selects, Bool.and_eq_true, still.image, Option.any_eq_true] at on
+    obtain ⟨_, h, at', is⟩ := on
+    exact ⟨h, List.mem_of_getElem? at', is⟩
+  · intro off h at'
+    have there := congrArg (·[n.state_slot.val]?) still.records
+    simp only [HostArm.others, List.getElem?_map, List.getElem?_mapIdx, at', Option.map_some] at there
+    obtain ⟨h₀, at₀, eq⟩ := Option.map_eq_some_iff.mp there.symm
+    simp only [selects, still.image, Bool.and_eq_false_iff] at off
+    rcases off with no | none'
+    · simp [hosts, host] at no
+    · rw [show (home n).val = n.state_slot.val by simp [home], at₀] at none'
+      have none' : h₀.roce_selective = none := by simpa using none'
+      rw [none'] at eq
+      simpa [HostArm.recorded] using eq.symm
+
+end
+
+/-! ## The premises that are left -/
+
+/-- **A fact about the start of the workers.** The worker of a host pins the tokens of its queue pairs. -/
+def Pinned (r : Setting HeapT M A Y) (pin : Node → Nat → Prop) : Prop := ∀ n ∈ r.net.nodes.val, n.kind = .Host → ∀ h, r.net.host_states.val[n.state_slot.val]? = some h →
+  ∀ v ∈ h.generators.val, ∀ q u, SwitchArm.content r.x₀ q = some u → u.2.kind = .RocePacingTimer → u.2.flow = v.flow → pin n q
+
+/-- What step 3 needs of one step if the run has spraying: `s` is the step, `n` its LP and `l` the state of the worker. -/
+structure Steering (n : Node) (s : Step) (l : State) : Prop where
+  wakes : s.parent.kind = .TxReady → Ready n nothing (s.before, l)
+  lands : s.parent.kind = .RemoteArrival → n.kind = .Switch → Ready n (arrival s.parent.payload) (s.before, l)
+  plain : s.parent.kind = .RemoteArrival → Plain s.before l s.parent.payload
+  hears : s.parent.kind = .RemoteArrival → n.kind = .Host → s.before.spray ≠ none → ∀ y, packets l s.parent.payload.val = some y → Hears n s.before y.descriptor.kind
+  starts : s.parent.kind = .PacketArrival → s.before.spray ≠ none → ∀ y, packets l s.parent.payload.val = some y → LocalProof.Starts n s.before.image y.descriptor
+  bare : s.parent.kind = .PacingTimer → Carried s.before s.parent.payload s.parent.payload.val → picked s.before.spray s.parent.payload.val = none
+
+/-- **Open, for spraying.** Each step has `Steering`. -/
+def Spread (r : Setting HeapT M A Y) (SWIFT : Bool) : Prop := r.SPRAY = true → ∀ n s l, Stands r SWIFT n s → Part n s.before l → n.id = s.parent.target →
+  (s.parent.kind = .RemoteArrival ∨ s.parent.kind = .PacketArrival ∨ s.parent.kind = .PacingTimer → ∀ y, packets l s.parent.payload.val = some y → y.resident.transmitters = 0) →
+  Steering n s l
+
+theorem Steering.off (none' : s.before.spray = none) (still : s.before.image.spray = none) : Steering n s l where
+  wakes _ _ _ _ _ sprays' := by simp [HostArm.sprays, still] at sprays'
+  lands _ _ _ _ _ _ sprays' := by simp [HostArm.sprays, still] at sprays'
+  plain _ _ _ _ := by rw [none']; rfl
+  hears _ _ no := absurd none' no
+  starts _ no := absurd none' no
+  bare _ _ := by rw [none']; rfl
+
+/-! ## The nine handlers -/
+
+section
+variable {pin : Node → Nat → Prop}
+
+/-- The sprayer of the run. -/
+theorem Shipped.sprayer (E : Shipped r t SWIFT) (T : Taken r SWIFT s before b f) : r.SPRAY = s.before.spray.isSome := by
+  have sprays := (still_of T.sync).sprays
+  cases on : r.SPRAY with
+  | true => rw [sprays, E.shared.timeout.sprayer.on on]
+  | false =>
+    rw [sprays]
+    by_contra no
+    have := E.machine.mode (Bool.eq_true_of_not_eq_false (Ne.symm no))
+    rw [on] at this; cases this
+
+/-- The packet of a pacing timer is a token, or the timer brings it. -/
+theorem Shipped.timed (E : Shipped r t false) (off : r.HPCC = false) (T : Taken r false s before b f) (kind' : s.parent.kind = .PacingTimer) (q : Nat) :
+    Carried s.before s.parent.payload q ↔ Brings (Left r) (project r.c.marks s.parent) ∧ q = (project r.c.marks s.parent).payload := by
+  have during := during_of T.sync
+  have due : project r.c.marks s.parent ∈ before.pending := T.least.1
+  have timer : (project r.c.marks s.parent).kind = .pacingTimer := congrArg kind kind'
+  rcases (during.begins _ due).timer timer with is | later
+  · obtain ⟨left, away, u, there, token⟩ := E.tokens _ is
+    simp only [Bool.false_eq_true, ite_false, off] at token
+    have token : u.2.kind = .RocePacingTimer := token.resolve_right nofun
+    have now : SwitchArm.content s.before s.parent.payload.val = some u := during.tokens _ u there away fun no => by
+      change Deferred (r.image.packetIdentity s.parent.payload.val).kind at no
+      rw [show (r.image.packetIdentity s.parent.payload.val).kind = .rocePacingTimer from is] at no
+      rcases no with no | no <;> cases no
+    refine ⟨fun ⟨eq', x, here, plain⟩ => ?_, fun ⟨brings, _⟩ => ?_⟩
+    · subst eq'
+      obtain ⟨x', here', eq⟩ := Option.bind_eq_some_iff.mp now
+      split at eq
+      · cases eq
+      · cases eq; cases here.symm.trans here'
+        rw [show x.descriptor.kind = .RocePacingTimer from token] at plain; cases plain
+    · rcases brings with no | no | ⟨_, no⟩
+      · cases timer.symm.trans no
+      · cases timer.symm.trans no
+      · exact absurd left no
+  · have books : Books r.image (project r.c.marks s.parent) := ⟨timer, later⟩
+    obtain ⟨u, there, _, _, data⟩ := during.carries _ due books
+    obtain ⟨x, here, eq⟩ := Option.bind_eq_some_iff.mp there
+    have brings := (E.brings T.sync due).mpr (.inr books)
+    refine ⟨fun ⟨eq, _⟩ => ⟨brings, eq⟩, fun ⟨_, eq'⟩ => ⟨eq', x, eq' ▸ here, ?_⟩⟩
+    split at eq
+    · cases eq
+    · cases eq
+      rcases data with data | data <;> rw [show x.descriptor.kind = _ from data] <;> rfl
+
+/-- The worker has the token of a queue pair whose timeout is due. -/
+theorem Shipped.tokened (T : Taken r false s before b f) (E : Shipped r t false) (pinned : Pinned r pin) (member : n ∈ s.before.image.nodes.val) (host : n.kind = .Host)
+    (keeps : ∀ q, pin n q → packets l q ≠ none) {S : Bool} {children c : alloc.vec.Vec event.Event}
+    (run : scalar.host.timeout.TransitionState.dispatch_host_retransmission_timeout false S s.before n s.parent children = ok (.Ok (), y, c)) : Tokened s.parent.payload s.before l := by
+  intro x here token
+  have still := still_of T.sync
+  have during := during_of T.sync
+  obtain ⟨p, v, back, lend⟩ := timeout_sends T.sync.valid.2.2.1.store here token run
+  obtain ⟨h, i, g', L, -⟩ := HostArm.lent T.sync.valid.2.2.1.whole lend
+  have flow := HostArm.found_flow still L.state L.index L.first L.generator
+  obtain ⟨h₀, there, v₀, mem, own⟩ := source_of still L.state (List.mem_of_getElem? L.generator)
+  have known := E.shared.listed.packet (during.identified (p := s.parent.payload.val) (t := SwitchArm.factsOf x.descriptor)
+    (show (packets s.before s.parent.payload.val).map _ = _ by rw [here]; rfl))
+  have kind' : (r.image.packetIdentity s.parent.payload.val).kind = .rocePacingTimer := by rw [known]; simp only [SwitchArm.factsOf, token]; rfl
+  obtain ⟨-, away, u, first, -⟩ := E.tokens _ kind'
+  have now : SwitchArm.content s.before s.parent.payload.val = some u := during.tokens _ u first away fun no => by
+    rw [kind'] at no; rcases no with no | no <;> cases no
+  obtain ⟨x', here', eq⟩ := Option.bind_eq_some_iff.mp now
+  cases here.symm.trans here'
+  split at eq
+  · cases eq
+  cases eq
+  exact keeps _ (pinned n (still.image ▸ member) host h₀ there v₀ mem _ _ first token (flow.symm.trans own.symm))
+
+/-- What a theorem of step 3 gives, in the form of a round. -/
+theorem handled {A : Owned} {left : Nat → Prop} {a : Event} {g' l' : State} {c c' : alloc.vec.Vec event.Event} (both : c = c' ∧ Twin n A (g, l) g' l')
+    (busy : ∀ q, ¬A.busy q) (has : ∀ q, A q ↔ Brings left a ∧ q = a.payload) (first : ∀ q, A.first q → A q ∧ a.kind ≠ .remoteArrival)
+    (ends : ∀ q, A.ends q → a.kind = .txComplete ∧ q = a.payload) (stamped : ∀ q, ¬A.stamped q) : c'.val = c.val ∧ Handled false left n a g l g' l' :=
+  ⟨by rw [both.1], A, both.2, busy, has, first, ends, fun q no => absurd no (stamped q)⟩
+
+theorem host_kind {h : model.TransitionHandler} {k : NodeKind} {e : EventKind} (branch : handler h = (k, e)) (is : k = (descriptor n).kind) :
+    ((handler h).1 = .host → n.kind = .Host) ∧ ((handler h).1 = .switch → n.kind = .Switch) := by
+  subst is; rw [branch]
+  cases i : n.kind <;> simp [descriptor, i, role]
+
+/-- **Each handler does the same at the worker**, in a run without HPCC and Swift. -/
+theorem Shipped.agree (E : Shipped r t false) (off : r.HPCC = false) (pinned : Pinned r pin) (spread : Spread r false) :
+    Agree r.c.marks r.SPRAY false (Left r) pin (Stands r false) := by
+  intro n s l l' cs P form stands owner idle keeps call call'
+  have steering : Steering n s l := by
+    cases on : r.SPRAY with
+    | true => exact spread on n s l stands P owner idle
+    | false =>
+      obtain ⟨_, _, _, T⟩ := stands
+      have none' : s.before.spray = none := by
+        have := E.sprayer T
+        rw [on] at this
+        exact Option.not_isSome_iff_eq_none.mp (by rw [← this]; exact Bool.false_ne_true)
+      refine .off none' ?_
+      have := (still_of T.sync).sprays
+      rw [none'] at this
+      rw [(still_of T.sync).image]
+      exact Option.not_isSome_iff_eq_none.mp (by rw [← this]; exact Bool.false_ne_true)
+  obtain ⟨before, b, f, T⟩ := stands
+  have on := E.sprayer T
+  have form : swifted l = false := form
+  obtain ⟨h, c, look, run, kids⟩ := call
+  obtain ⟨h', c', look', run', rfl⟩ := call'
+  rw [P.net, look] at look'
+  obtain rfl : h = h' := congrArg Prod.snd (core.result.Result.Ok.inj (ok_injective look'))
+  rw [flag, form, Bool.and_false] at run'
+  simp only [Bool.false_eq_true, ite_false] at run run'
+  obtain ⟨o, run⟩ := run
+  obtain ⟨o', run'⟩ := run'
+  obtain ⟨member, _, _, branch⟩ := dispatch_target look
+  have member : n ∈ s.before.image.nodes.val := by simpa using member
+  have role := host_kind branch rfl
+  have settled := E.settled' T
+  have once := E.once T member
+  have ids := E.out T member
+  have event : (handler h).2 = (project r.c.marks s.parent).kind := by rw [branch]; rfl
+  rw [kids]
+  cases h <;> simp only [scalar.TransitionState.dispatch_selected, stage_index.StageScanProbe.note_dispatch, bind_ok] at run run' <;> simp only [handler] at role event
+  case HostTxReady =>
+    have kind' : s.parent.kind = .TxReady := kind_injective event.symm
+    obtain rfl : o = none := host_out _ run
+    obtain rfl : o' = none := host_out _ run'
+    refine handled (host_tx_ready_same P (role.1 trivial) ?_ (steering.wakes kind') run run') (fun _ h => h) (fun q => ⟨fun h => h.elim, fun ⟨h, _⟩ => ?_⟩) (fun _ h => h.elim) (fun _ h => h.elim) fun _ h => h
+    · rcases Part.lines_host P (role.1 trivial) with eq | eq <;> rw [eq]
+      · exact .nil
+      · exact once
+    · rcases h with h | h | ⟨h, _⟩ <;> cases event.symm.symm.trans h
+  case SwitchTxReady =>
+    have kind' : s.parent.kind = .TxReady := kind_injective event.symm
+    obtain rfl : o = none := switch_out _ run
+    obtain rfl : o' = none := switch_out _ run'
+    refine handled (switch_tx_ready_same P (role.2 trivial) (steering.wakes kind') ?_ run run') (fun _ h => h) (fun q => ⟨fun h => h.elim, fun ⟨h, _⟩ => ?_⟩) (fun _ h => h.elim) (fun _ h => h.elim) fun _ h => h
+    · rcases Part.lines_switch P (role.2 trivial) with eq | eq <;> rw [eq]
+      · exact .nil
+      · exact once
+    · rcases h with h | h | ⟨h, _⟩ <;> cases event.symm.symm.trans h
+  all_goals
+    obtain ⟨⟨_, _, _⟩, one, eq⟩ := Completion.bound run
+    cases same eq
+    obtain ⟨⟨_, _, _⟩, two, eq⟩ := Completion.bound run'
+    cases same eq
+  case HostTxComplete =>
+    refine handled (host_tx_complete_same P on one two) (fun _ h => h) (fun q => ⟨fun h => h.elim, fun ⟨h, _⟩ => ?_⟩) (fun _ h => h.elim) (fun q h => ⟨event.symm, h⟩) fun _ h => h
+    rcases h with h | h | ⟨h, _⟩ <;> cases event.symm.symm.trans h
+  case SwitchTxComplete =>
+    refine handled (switch_tx_complete_same P on (role.2 trivial) one two) (fun _ h => h) (fun q => ⟨fun h => h.elim, fun ⟨h, _⟩ => ?_⟩) (fun _ h => h.elim) (fun q h => ⟨event.symm, h⟩) fun _ h => h
+    rcases h with h | h | ⟨h, _⟩ <;> cases event.symm.symm.trans h
+  case HostPacketArrival =>
+    have kind' : s.parent.kind = .PacketArrival := kind_injective event.symm
+    refine handled (host_packet_arrival_same P (role.1 trivial) (idle (.inr (.inl kind'))) (fun yes => steering.starts kind' (fun no => ?_)) one two) (fun _ h => h)
+      (fun q => ⟨fun h => ⟨.inr (.inl event.symm), h⟩, fun h => h.2⟩) (fun q h => ⟨h, fun no => ?_⟩) (fun _ h => h.elim) fun _ h => h
+    · rw [yes, no] at on; cases on
+    · cases event.symm.symm.trans no
+  case HostRemoteArrival =>
+    have kind' : s.parent.kind = .RemoteArrival := kind_injective event.symm
+    refine handled (remote_arrival_same P (role.1 trivial) on (Backed.chosen T (role.1 trivial)) (idle (.inl kind')) ?_ (steering.plain kind') (fun yes => steering.hears kind' (role.1 trivial) fun no => ?_) one two) (fun _ h => h)
+      (fun q => ⟨fun h => ⟨.inl event.symm, h⟩, fun h => h.2⟩) (fun _ h => h.elim) (fun _ h => h.elim) fun _ h => h
+    · exact fun inside => ids (.inl event.symm) (Part.lined P (.inl inside))
+    · rw [yes, no] at on; cases on
+  case SwitchRemoteArrival =>
+    have kind' : s.parent.kind = .RemoteArrival := kind_injective event.symm
+    refine handled (switch_remote_arrival_same P on (role.2 trivial) (idle (.inl kind')) ?_ (steering.lands kind' (role.2 trivial)) (steering.plain kind') one two) (fun _ h => h)
+      (fun q => ⟨fun h => ⟨.inl event.symm, h⟩, fun h => h.2⟩) (fun _ h => h.elim) (fun _ h => h.elim) fun _ h => h
+    exact fun inside => ids (.inl event.symm) (Part.lined P (.inr inside))
+  case HostRetransmissionTimeout =>
+    refine handled (host_timeout_same P (role.1 trivial) (Backed.chosen T (role.1 trivial)) (Shipped.tokened T E pinned member (role.1 trivial) keeps one) one two) (fun _ h => h)
+      (fun q => ⟨fun h => h.elim, fun ⟨h, _⟩ => ?_⟩) (fun _ h => h.elim) (fun _ h => h.elim) fun _ h => h
+    rcases h with h | h | ⟨h, _⟩ <;> cases event.symm.symm.trans h
+  case HostPacingTimer =>
+    have kind' : s.parent.kind = .PacingTimer := kind_injective event.symm
+    refine handled (host_pacing_same P (role.1 trivial) on (Backed.chosen T (role.1 trivial)) (idle (.inr (.inr kind'))) ?_ (steering.bare kind') one two) (fun _ h => h)
+      (E.timed off T kind') (fun q h => ⟨h, fun no => ?_⟩) (fun _ h => h.elim) fun _ h => h
+    · intro inside
+      have inside := Part.lined P (.inl inside)
+      by_cases left : Left r s.parent.payload.val
+      · cases settled.one _ _ _ (show At (Left r) s.before s.pending _ (.line n.id.val) from ⟨n, member, rfl, inside⟩) (show At (Left r) s.before s.pending _ .left from left)
+      · exact ids (.inr (.inr ⟨event.symm, left⟩)) inside
+    · cases event.symm.symm.trans no
+
+end
+
+end RoundProof

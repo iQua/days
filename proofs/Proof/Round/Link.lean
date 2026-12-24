@@ -278,7 +278,7 @@ theorem Shipped.settled (wf : MachineWellFormed r.image s) : Settled (Left r) g 
       exact absurd this (Nat.not_lt_zero _)
     · rcases (during.begins e mem).timer kind with token | later
       · have := course.held _ declared _ held
-        rw [(E.tokens _ token).2] at this; cases this
+        rw [(E.tokens _ token).2.1] at this; cases this
       · exact (booked.unused e mem ⟨kind, later⟩).1 _ declared held
 
 end RoundProof

@@ -14,9 +14,15 @@ open DispatchProof.SwitchArm (packets)
 variable {m : Mark} {S F : Bool} {left : Nat → Prop} {pin : Node → Nat → Prop} {o : State × (Node → State)} {g g' : State} {es es' : List Event}
   {flight : List Mail} {x z : Node → Seat} {horizon : Nat} {log : List Step}
 
+/-- The store of the worker of LP `n` fits the run: it has the tables of Swift only in a run with Swift. There, a host whose store has none has no receiver
+    and no sender of Swift in the image. -/
+def Formed (F : Bool) (n : Node) (net : image.SimulationImage) (l : State) : Prop := if F then n.kind = .Host → swifted l = false →
+    ∀ h, net.host_states.val[(home n).val]? = some h → h.swift_receivers = none ∧ ∀ v ∈ h.generators.val, ∀ q, v.kind ≠ .Swift q
+  else swifted l = false
+
 /-- **What the theorems about the handlers give for a round.** `Stands` are their premises about the serial run alone. The worker does not transmit the packet of an arrival or of a pacing timer, and it has the token of a timeout. -/
 def Agree (m : Mark) (S F : Bool) (left : Nat → Prop) (pin : Node → Nat → Prop) (Stands : Node → Step → Prop) : Prop :=
-  ∀ {n : Node} {s : Step} {l l' : State} {cs : List Raw}, Part n s.before l → Stands n s → n.id = s.parent.target →
+  ∀ {n : Node} {s : Step} {l l' : State} {cs : List Raw}, Part n s.before l → Formed F n s.before.image l → Stands n s → n.id = s.parent.target →
     (s.parent.kind = .RemoteArrival ∨ s.parent.kind = .PacketArrival ∨ s.parent.kind = .PacingTimer → ∀ y, packets l s.parent.payload.val = some y → y.resident.transmitters = 0) →
     (∀ q, pin n q → packets l q ≠ none) → Calls S F n s.parent s.before s.called s.children → Calls S (flag S l) n s.parent l l' cs →
     cs = s.children ∧ Handled F left n (project m s.parent) s.before l s.called l'
@@ -94,7 +100,7 @@ open Classical in
 /-- What a step of the serial engine and the turn of its LP leave, for the rest of a round. -/
 theorem Whole.steps {Stands : Node → Step → Prop} {s : Step} {n : Node} {y : Seat} {fs₁ : List Mail} (agree : Agree m S F left pin Stands)
     (apart : ∀ n ∈ s.before.image.nodes.val, ∀ k ∈ s.before.image.nodes.val, k ≠ n → Apart n k) (ids : s.before.image.nodes.val.Nodup)
-    (W : Whole m left pin o s.before s.pending flight x) (late : ∀ f ∈ flight, horizon ≤ f.event.key.time_ns.val) (off : S = false → s.before.spray = none)
+    (W : Whole m left pin o s.before s.pending flight x) (late : ∀ f ∈ flight, horizon ≤ f.event.key.time_ns.val) (off : S = false → s.before.spray = none) (form : Formed F n s.before.image (x n).state)
     (least : s.pending.head? = some (project m s.parent)) (early : s.parent.key.time_ns.val < horizon) (call : Calls S F n s.parent s.before s.called s.children)
     (settled : Settled left s.before s.pending) (after : Settled left s.after (s.next m)) (passes : Passes F left n s) (stands : Stands n s)
     (turn : Turn m S (flag S (x n).state) (pin n) n s.parent (x n) y fs₁) :
@@ -115,7 +121,7 @@ theorem Whole.steps {Stands : Node → Step → Prop} {s : Step} {n : Node} {y :
     obtain ⟨h', _, look', _⟩ := call'
     rw [(W.part n member).net] at look'
     exact (congrArg Prod.fst (core.result.Result.Ok.inj (ok_injective (look'.symm.trans look))))
-  obtain ⟨rfl, handled⟩ := agree (W.part k member) stands owner (fun kind' y here => by
+  obtain ⟨rfl, handled⟩ := agree (W.part k member) form stands owner (fun kind' y here => by
       have := W.counts k member s.parent.payload.val
       rw [here] at this
       exact this.trans (settled.quiet _ due (kind'.imp (congrArg kind) (Or.imp (congrArg kind) (congrArg kind))) k member (.inl (congrArg UScalar.val owner))))
@@ -140,7 +146,7 @@ theorem Whole.steps {Stands : Node → Step → Prop} {s : Step} {n : Node} {y :
 theorem Whole.round {Stands : Node → Step → Prop} {fs : Node → List Mail} (agree : Agree m S F left pin Stands)
     (apart : ∀ n ∈ g.image.nodes.val, ∀ k ∈ g.image.nodes.val, k ≠ n → Apart n k) (ids : g.image.nodes.val.Nodup)
     (W : Whole m left pin o g es flight x) (late : ∀ f ∈ flight, horizon ≤ f.event.key.time_ns.val) (off : S = false → g.spray = none)
-    (run : Serial m S F horizon g es log g' es') (course : Course m F left Stands horizon log g' es')
+    (form : ∀ n ∈ g.image.nodes.val, Formed F n g.image (x n).state) (run : Serial m S F horizon g es log g' es') (course : Course m F left Stands horizon log g' es')
     (turns : ∀ n ∈ g.image.nodes.val, Turns m S (flag S (x n).state) horizon (pin n) n (x n) (fs n) (z n)) :
     Whole m left pin o g' es' (flight ++ g.image.nodes.val.flatMap fs) z := by
   classical
@@ -183,10 +189,15 @@ theorem Whole.round {Stands : Node → Step → Prop} {fs : Node → List Mail} 
         obtain ⟨l₁, l₂, kept, k, cs, first', others⟩ := turn
         obtain rfl := project_injective (Option.some.inj (first'.symm.trans events))
         exact ⟨_, _, _, rfl, ⟨l₁, l₂, kept, k, cs, first', others⟩, more⟩
-    obtain ⟨next, image, sends, still, off'⟩ := W.steps agree apart ids late off least early call settled after passes stands turn
+    obtain ⟨next, image, sends, still, off'⟩ := W.steps agree apart ids late off (form n member) least early call settled after passes stands turn
     have done := ih (x := Function.update x n y) (fs := Function.update fs n hs) (flight := flight ++ fs₁)
       (by rw [image]; exact apart) (by rw [image]; exact ids) next
-      (fun f mem => (List.mem_append.mp mem).elim (late f) fun mem => course.later s List.mem_cons_self _ (sends f mem)) off' course.rest
+      (fun f mem => (List.mem_append.mp mem).elim (late f) fun mem => course.later s List.mem_cons_self _ (sends f mem)) off'
+      (fun k mem => by
+        rw [image] at mem ⊢
+        by_cases eq : k = n
+        · subst eq; rw [Function.update_self]; unfold Formed; rw [still]; exact form k mem
+        · rw [Function.update_of_ne eq]; exact form k mem) course.rest
       fun k mem => by
         rw [image] at mem
         by_cases eq : k = n
