@@ -613,90 +613,23 @@ fn place_static_ownership<'image>(
     config: CpuConfig,
     foreign_owner: bool,
 ) -> Result<(Vec<WorkerShard<'image>>, StaticPlacement), ExecutionError> {
-    let workers = config.workers;
     let lp_count = if foreign_owner {
         image.nodes.len()
     } else {
         lps.len()
     };
-    let mut owned = (0..workers)
-        .map(|_| Vec::new())
-        .collect::<Vec<Vec<CpuLp<'image>>>>();
-
-    match config.static_partition {
-        // Reuse the sole worker's vector. Result assembly consumes LPs in this
-        // order, which affects peak memory even when there is only one owner.
-        _ if workers == 1 && !foreign_owner => {
-            let mut lps = lps;
-            if config.static_partition == StaticPartitionPolicy::RouteLoad {
-                let load = route_offered_load(image);
-                lps.sort_unstable_by_key(|lp| (std::cmp::Reverse(load[lp.lp_slot]), lp.node.id));
-            }
-            owned[0] = lps;
-        }
-        StaticPartitionPolicy::Modulo => {
-            for lp in lps {
-                owned[lp.lp_slot % workers].push(lp);
-            }
-        }
-        StaticPartitionPolicy::RouteLoad => {
-            let offered_load = route_offered_load(image);
-            let mut ranked = lps
-                .into_iter()
-                .map(|lp| (offered_load.get(lp.lp_slot).copied().unwrap_or(0), lp))
-                .collect::<Vec<_>>();
-            ranked.sort_by(|(left_load, left_lp), (right_load, right_lp)| {
-                right_load
-                    .cmp(left_load)
-                    .then_with(|| left_lp.node.id.cmp(&right_lp.node.id))
-            });
-            let mut worker_load = vec![0_u128; workers];
-            for (load, lp) in ranked {
-                let worker = (0..workers)
-                    .min_by_key(|worker| (worker_load[*worker], owned[*worker].len(), *worker))
-                    .expect("CPU configuration requires at least one worker");
-                worker_load[worker] = worker_load[worker].saturating_add(load);
-                owned[worker].push(lp);
-            }
-        }
-    }
-
-    let mut owner_workers = vec![usize::MAX; lp_count];
-    let mut owner_slots = vec![usize::MAX; lp_count];
-    for (worker, worker_lps) in owned.iter().enumerate() {
-        for (owner_slot, lp) in worker_lps.iter().enumerate() {
-            let Some(owner_worker) = owner_workers.get_mut(lp.lp_slot) else {
-                return Err(ExecutionError::UnknownNode(lp.node.id));
-            };
-            let Some(local_slot) = owner_slots.get_mut(lp.lp_slot) else {
-                return Err(ExecutionError::UnknownNode(lp.node.id));
-            };
-            *owner_worker = worker;
-            *local_slot = owner_slot;
-        }
-    }
-    if foreign_owner {
-        for (owner_worker, owner_slot) in owner_workers.iter_mut().zip(&mut owner_slots) {
-            if *owner_worker == usize::MAX {
-                (*owner_worker, *owner_slot) = (workers, 0);
-            }
-        }
-    }
-    if owner_workers.contains(&usize::MAX) || owner_slots.contains(&usize::MAX) {
-        return Err(ExecutionError::UnknownNode(NodeId(0)));
-    }
+    let loads = match config.static_partition {
+        StaticPartitionPolicy::Modulo => None,
+        StaticPartitionPolicy::RouteLoad => Some(route_offered_load(image)),
+    };
+    let owned = start::deal(lps, loads.as_deref(), config.workers);
+    let placement = start::locate(&owned, lp_count, foreign_owner)?;
     let shards = owned
         .into_iter()
         .enumerate()
         .map(|(worker, lps)| WorkerShard::new(worker, lps))
         .collect();
-    Ok((
-        shards,
-        StaticPlacement {
-            owner_workers,
-            owner_slots,
-        },
-    ))
+    Ok((shards, placement))
 }
 
 /// The share each link between two leaf switches carries, summed over the sprayed flows of the

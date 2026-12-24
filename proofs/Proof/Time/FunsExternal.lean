@@ -129,6 +129,31 @@ def core.slice.Slice.sort_unstable (ord : core.cmp.Ord T) (s : Slice T) : Result
   let sorted ← Sorted.of ord.cmp [] s.val
   sliceOf sorted
 
+/-- The elements in some order. Nothing else is known about it. -/
+opaque Sorted.shuffled (l : List T) : { m : List T // m.Perm l } := ⟨l, .refl l⟩
+
+def Sorted.keyed {K : Type u} {F : Type w} (key : F → T → Result (K × F)) (f : F) :
+    List T → Result (List (K × T))
+  | [] => ok []
+  | x :: rest => do
+    let (k, f) ← key f x
+    let tail ← Sorted.keyed key f rest
+    ok ((k, x) :: tail)
+
+/-- The same elements in ascending order of their keys. The order of elements with equal keys is
+    unknown, because the sort starts from an unknown order. -/
+def core.slice.Slice.sort_unstable_by_key {K : Type u} {F : Type w}
+    (key : core.ops.function.FnMut F T K) (ord : core.cmp.Ord K) (s : Slice T) (f : F) :
+    Result (Slice T) := do
+  let pairs ← Sorted.keyed key.call_mut f s.val
+  let sorted ← Sorted.of (fun a b => ord.cmp a.1 b.1) [] (Sorted.shuffled pairs).val
+  sliceOf (sorted.map (·.2))
+
+/-- `take` leaves the default value behind. -/
+def core.mem.take (inst : core.default.Default T) (x : T) : Result (T × T) := do
+  let left ← inst.default
+  ok (x, left)
+
 /-! ## Boxed slices and vectors -/
 
 def BoxSlice.Insts.CoreDefaultDefault.default (T : Type v) : Result (Slice T) := ok (Slice.new T)
@@ -154,6 +179,11 @@ def core.slice.Slice.first (s : Slice T) : Result (Option T) := ok s.val.head?
 /-- `pop` takes the last element off. An empty vector stays empty. -/
 def alloc.vec.Vec.pop (A : Type v) (v : alloc.vec.Vec T) : Result (Option T × alloc.vec.Vec T) :=
   ok (v.val.getLast?, ⟨Slice.from v.val.dropLast (by have := v.property; simp; omega)⟩)
+
+/-- `truncate` keeps the first `n` elements. -/
+def alloc.vec.Vec.truncate (A : Type v) (v : alloc.vec.Vec T) (n : Usize) :
+    Result (alloc.vec.Vec T) :=
+  ok ⟨Slice.from (v.val.take n.val) ((List.length_take_le' _ _).trans v.property)⟩
 
 /-- `append` moves every element of the second vector to the end of the first. -/
 def alloc.vec.Vec.append (A : Type v) (v w : alloc.vec.Vec T) :

@@ -169,6 +169,12 @@ def set : Step (btree.set.BTreeSet U64 Unit) := fun s step j => do
   equal what step (← drain what step size.val it) (← nats (← item j 4))
   return s
 
+/-- The heaviest word first, then by index. -/
+def heaviestFirst : core.ops.function.FnMut Unit (Usize × U64) Key :=
+  let key (e : Usize × U64) : Key := (index (2 ^ 64 - 1 - e.2.val), e.1)
+  { FnOnceInst := { call_once := fun _ e => .ok (key e) }
+    call_mut := fun _ e => .ok (key e, ()) }
+
 def slice : Step Unit := fun _ step j => do
   let what := "slice"
   let input := (← nats (← item j 0)).map word
@@ -197,6 +203,12 @@ def slice : Step Unit := fun _ step j => do
     return (index (← nat x 0), index (← nat x 1))
   let w := (words .Usize).partialOrdInst
   equal what step (← run what step (Pair.Insts.CoreCmpPartialOrdPair.ge w w (← pair 0) (← pair 1))) (← (← item order 2).getBool?)
+  let entries := input.zipIdx.map fun (x, i) => (index i, x)
+  let entries ← run what step (sliceOf entries)
+  let heaviest ← run what step (core.slice.Slice.sort_unstable_by_key heaviestFirst pairs entries ())
+  let heaviest ← run what step (alloc.vec.Vec.truncate Unit ⟨heaviest⟩ (index 5))
+  equal what step (heaviest.val.map fun e => [e.1.val, e.2.val])
+    (← (← (← item (← item j 5) 3).getArr?).toList.mapM nats)
 
 open num_bigint.biguint.BigUint.Insts in
 def natural : Step Unit := fun _ step j => do

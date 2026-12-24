@@ -1,7 +1,7 @@
 //! The result of the multicore engine: what its processes hold at the end of a run.
 //!
-//! Aeneas translates `gather` and what it calls to Lean, so each of these functions has at most one
-//! loop. The sorts and the sprayed flows are not translated, as in `finish` of Scalar.
+//! Aeneas translates `gather`, `sort_gathered` and what they call to Lean, so each of these functions
+//! has at most one loop. The sent segments and the sprayed flows are not translated.
 
 use super::*;
 use crate::EventKind;
@@ -100,12 +100,18 @@ pub(super) fn gather_lps(
     };
     let mut sprayed = Vec::new();
     gather(lps, &mut all, &mut sprayed)?;
-    sort_packets(&mut all.resident_packets)?;
-    sort_packets(&mut all.tcp_segment_ledger)?;
-    all.pending_events = crate::fel::sort_events(all.pending_events)?;
+    sort_gathered(&mut all)?;
     if image.spray.is_some() {
         all.spray = Some(Box::new(spray_state(image.flows.len(), &all, sprayed)?));
     }
+    Ok(all)
+}
+
+/// Puts each list into its order, whatever the order of the processes was.
+fn sort_gathered(all: &mut GatheredLps) -> Result<(), ExecutionError> {
+    sort_packets(&mut all.resident_packets)?;
+    sort_packets(&mut all.tcp_segment_ledger)?;
+    all.pending_events = crate::fel::sort_events(std::mem::take(&mut all.pending_events))?;
     all.departures.sort_unstable_by_key(|(key, _)| *key);
     all.arrivals.sort_unstable_by_key(|(key, _)| *key);
     all.tcp_transitions
@@ -113,8 +119,8 @@ pub(super) fn gather_lps(
     all.aqm_transitions
         .sort_unstable_by_key(|record| record.key);
     all.mechanism_transitions
-        .sort_unstable_by_key(crate::MechanismTransitionRecord::canonical_order_key);
-    Ok(all)
+        .sort_unstable_by_key(|record| record.canonical_order_key());
+    Ok(())
 }
 
 /// Sorts the packets by identity. A packet that several processes hold appears once.

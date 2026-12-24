@@ -1,3 +1,5 @@
 cpu::start::build_owned_lps
+cpu::start::deal
+cpu::start::locate
 cpu::end::gather
-cpu::end::distinct
+cpu::end::sort_gathered

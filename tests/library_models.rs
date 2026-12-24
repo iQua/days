@@ -132,11 +132,16 @@ fn slice(random: &mut Random) -> Value {
         }
         let (mut left, wide) = (words.clone(), usize::MAX - random.below(4) as usize);
         let last = left.pop();
+        // The index makes each key unique, because the model leaves the order of equal keys open.
+        let mut heaviest = words.iter().copied().enumerate().collect::<Vec<_>>();
+        heaviest.sort_unstable_by_key(|(i, word)| (u64::MAX - *word, *i));
+        heaviest.truncate(5);
         let [a, b] = [0, 1].map(|_| [random.below(3), random.below(3)]);
         let core = json!([
             [words.first(), last, left],
             [wide, wide.saturating_mul(1), wide.saturating_mul(2)],
-            [a, b, (a[0], a[1]) >= (b[0], b[1])]
+            [a, b, (a[0], a[1]) >= (b[0], b[1])],
+            heaviest
         ]);
         json!([words, sorted, joined, rest, first, core])
     });
