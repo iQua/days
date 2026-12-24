@@ -154,8 +154,8 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "partition/run.rs",
         predicate: r#"feature = "cuda""#,
-        count: 32,
-        purpose: "CUDA builds support a single device partition or one runner per device for grouped partitions. Device partitions combine channel faults, share retry state and report retry traces on success or device error",
+        count: 34,
+        purpose: "CUDA builds support a single device partition or one runner per device for grouped partitions. Device partitions combine channel faults, share retry state and report retry traces on success or device error. The error for a plan that does not fit on its device, and its message, exist only with devices",
     },
     AllowedFeatureGate {
         path: "partition/protocol.rs",
