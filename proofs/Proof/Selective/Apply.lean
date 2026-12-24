@@ -22,6 +22,14 @@ def applied (g : FlowGeneratorState) (r : RoceGenerator) (s : RoceSelectiveSende
     (s' : RoceSelectiveSenderState) : SelectiveSenderState :=
   { selectiveSenderState g r' s' with pacer := (selectiveSenderState g r s).pacer }
 
+/-- A sender is at its end if every packet is acknowledged, or if its retries are used up. Its controller then stands still. -/
+def ended (r : RoceGenerator) (s : RoceSelectiveSenderState) : Bool :=
+  decide (totalPackets r.pacer.mtu_bytes.val r.pacer.total_bytes.val ≤ s.una_ord.val) || s.exhausted
+
+theorem ended_off {r : RoceGenerator} {s : RoceSelectiveSenderState} : ended r s = false ↔
+    s.una_ord.val < totalPackets r.pacer.mtu_bytes.val r.pacer.total_bytes.val ∧ s.exhausted = false := by
+  simp [ended]
+
 /-! ## An ACK of the specification -/
 
 /-- The new cumulative frontier and the packets acknowledged above it. -/
@@ -306,12 +314,13 @@ theorem ack_applied {g r s hdr} {now : U64} {u : SelectiveAckUpdate} {r1 s1} (ac
     (cursor : CursorLeMin s) (run : apply_selective_ack r s hdr now = ok (.Ok (some u), r1, s1)) :
     applyAck (selectiveConfig r s ack) now.val (ackOf r hdr) (selectiveSenderState g r s) =
       some (applied g r s r1 s1, ⟨u.superseded_deadline_ns.map UScalar.val, u.armed_deadline_ns.map UScalar.val⟩) ∧
-    SenderInv g r1 s1 ∧ CursorLeMin s1 ∧ Applied r r1 s s1 ∧ u.old_snd_una = r.snd_una ∧ s1.exhausted = s.exhausted := by
+    SenderInv g r1 s1 ∧ CursorLeMin s1 ∧ Applied r r1 s s1 ∧ u.old_snd_una = r.snd_una ∧ s1.exhausted = s.exhausted ∧
+      s.una_ord.val ≤ s1.una_ord.val := by
   obtain ⟨whole, legal, old, inv, cur, same, ended, live⟩ := ack_parts ack h cursor run
   cases on : s.exhausted with
   | true =>
     obtain ⟨rfl, rfl, -, sup, arm⟩ := ended on
-    refine ⟨?_, inv, cur, same, old, on⟩
+    refine ⟨?_, inv, cur, same, old, on, le_rfl⟩
     rw [applyAck_ended whole legal on, sup, arm]
     rfl
   | false =>
@@ -319,7 +328,14 @@ theorem ack_applied {g r s hdr} {now : U64} {u : SelectiveAckUpdate} {r1 s1} (ac
     have off : s1.exhausted = false := by
       have : (selectiveSenderState g r1 s1).exhausted = (selectiveSenderState g r s).exhausted := by rw [state]; rfl
       exact this.trans on
-    refine ⟨?_, inv, cur, same, old, off⟩
+    have rise : s.una_ord.val ≤ s1.una_ord.val := by
+      have low : (ackOf r hdr).cackOrd ≤ s.high_ord.val := by
+        simp only [legalAckAnchor, Bool.and_eq_true, decide_eq_true_eq] at legal
+        exact legal.1.1.1.1.1
+      have up := closed_base s.una_ord.val (ackOf r hdr).cackOrd s.high_ord.val (ackOf r hdr).triggerOrd (ackOf r hdr).sackBaseOrd
+        (ackOf r hdr).sackBitmap _ (sliceSet_sorted s.acked s.una_ord.val s.high_ord.val) (Nat.max_le.mpr ⟨h.facts.order, low⟩)
+      exact ((Nat.le_max_left _ _).trans up).trans (le_of_eq (congrArg (fun x : SelectiveSenderState => x.unaOrd) state).symm)
+    refine ⟨?_, inv, cur, same, old, off, rise⟩
     rw [applyAck_live whole legal on, timers, applied, state]
     rfl
 
@@ -379,7 +395,7 @@ theorem timeout_applied {g r s} {now : U64} {u : SelectiveTimeoutUpdate} {r1 s1}
     (run : apply_selective_timeout r s now = ok (.Ok u, r1, s1)) :
     (applied g r s r1 s1, ⟨none, u.armed_deadline_ns.map UScalar.val⟩) =
         applyTimeout (selectiveConfig r s ack) now.val (selectiveSenderState g r s) ∧
-      SenderInv g r1 s1 ∧ CursorLeMin s1 ∧ Applied r r1 s s1 ∧ s1.exhausted = u.exhausted_now := by
+      SenderInv g r1 s1 ∧ CursorLeMin s1 ∧ Applied r r1 s s1 ∧ s1.exhausted = u.exhausted_now ∧ s1.una_ord = s.una_ord := by
   have more : s.una_ord.val < totalPackets r.pacer.mtu_bytes.val r.pacer.total_bytes.val := by
     have := h.facts.high; omega
   unfold applyTimeout
@@ -394,7 +410,7 @@ theorem timeout_applied {g r s} {now : U64} {u : SelectiveTimeoutUpdate} {r1 s1}
     cases CardProof.same run
     obtain ⟨state, inv, cur, same, done⟩ := exhaust_applied h more ended
     have none' : sup.map UScalar.val = none := congrArg (fun x => x.2.cancelledDeadlineNs) state
-    exact ⟨by rw [← state, none']; rfl, inv, cur, same, done⟩
+    exact ⟨by rw [← state, none']; rfl, inv, cur, same, done, UScalar.eq_of_val_eq (congrArg (fun x => x.1.unaOrd) state)⟩
   · have last' : ¬ s.retry_count.val ≥ s.retry_limit.val := by simpa only [ge_iff_le, UScalar.le_equiv] using last
     rw [ite_eq_right last']
     obtain ⟨genFit, nowFit⟩ : s.timer_generation.val + 1 ≤ U64.max ∧ now.val + r.rto_ns.val ≤ U64.max := by
@@ -425,7 +441,7 @@ theorem timeout_applied {g r s} {now : U64} {u : SelectiveTimeoutUpdate} {r1 s1}
     obtain ⟨no, live', retry, -, gen, act, dead, arm, repairs⟩ := spec
     dsimp only at live' retry gen act dead arm repairs
     refine ⟨?_, inv, cur, ⟨⟨_, _, rfl⟩, ⟨_, _, _, _, _, _, _, _, _, rfl⟩, fun yes => by rw [live] at yes; cases yes⟩,
-      live'.trans no.symm⟩
+      live'.trans no.symm, rfl⟩
     rw [arm]
     simp [applied, selectiveSenderState, live', live, retry, gen, act, dead, repairs, selectiveConfig, senderConfig]
 
@@ -470,7 +486,8 @@ theorem nack_applied {g r s} {hdr : RoceAckHeader} {now : U64} {u : SelectiveNac
     (run : apply_selective_nack r s hdr.acknowledgment now = ok (.Ok (some u), r1, s1)) :
     applyNack (selectiveConfig r s ack) now.val (nackOf r hdr) (selectiveSenderState g r s) =
       some (applied g r s r1 s1, ⟨u.superseded_deadline_ns.map UScalar.val, u.armed_deadline_ns.map UScalar.val⟩) ∧
-    SenderInv g r1 s1 ∧ CursorLeMin s1 ∧ Applied r r1 s s1 ∧ s1.exhausted = (s.exhausted || u.exhausted_now) := by
+    SenderInv g r1 s1 ∧ CursorLeMin s1 ∧ Applied r r1 s s1 ∧ s1.una_ord = s.una_ord ∧
+      u.exhausted_now = (!SelectiveProof.ended r s && SelectiveProof.ended r s1) := by
   have mtu : 0 < r.pacer.mtu_bytes.val := h.1
   unfold apply_selective_nack at run
   by_cases far : hdr.acknowledgment ≥ r.pacer.total_bytes
@@ -503,11 +520,12 @@ theorem nack_applied {g r s} {hdr : RoceAckHeader} {now : U64} {u : SelectiveNac
       applyNack (selectiveConfig r s ack) now.val ⟨target.val, target.val * r.pacer.mtu_bytes.val, hdr.ce_echo⟩
           (selectiveSenderState g r s) =
         some (applied g r s r1 s1, ⟨u.superseded_deadline_ns.map UScalar.val, u.armed_deadline_ns.map UScalar.val⟩) ∧
-      SenderInv g r1 s1 ∧ CursorLeMin s1 ∧ Applied r r1 s s1 ∧ s1.exhausted = (s.exhausted || u.exhausted_now) := by
+      SenderInv g r1 s1 ∧ CursorLeMin s1 ∧ Applied r r1 s s1 ∧ s1.una_ord = s.una_ord ∧
+        u.exhausted_now = (!SelectiveProof.ended r s && SelectiveProof.ended r s1) := by
     intro t why run
     simp only [ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq, Option.some.injEq] at run
     obtain ⟨rfl, rfl, rfl⟩ := run
-    exact ⟨applyNack_still sent rfl why, h, cursor, .refl _ _, by simp⟩
+    exact ⟨applyNack_still sent rfl why, h, cursor, .refl _ _, rfl, by simp⟩
   by_cases ended : s.exhausted = true
   · rw [ite_eq_left ended] at run
     exact still (by simp [known, selectiveSenderState, ended]) run
@@ -554,7 +572,8 @@ theorem nack_applied {g r s} {hdr : RoceAckHeader} {now : U64} {u : SelectiveNac
     pass run as sup
     cases CardProof.same run
     obtain ⟨state, inv, cur, same, dead⟩ := exhaust_applied h more done
-    refine ⟨?_, inv, cur, same, by simp [dead]⟩
+    refine ⟨?_, inv, cur, same, UScalar.eq_of_val_eq (congrArg (fun x => x.1.unaOrd) state),
+      by simp [SelectiveProof.ended, dead, more, Bool.eq_false_iff.mpr ended]⟩
     rw [applyNack_last sent rfl fresh ⟨congrArg UScalar.val first, last'⟩, ← state]
     rfl
   rw [ite_eq_right last] at run
@@ -592,7 +611,8 @@ theorem nack_applied {g r s} {hdr : RoceAckHeader} {now : U64} {u : SelectiveNac
     simp only [ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq, Option.some.injEq] at same
     obtain ⟨rfl, rfl, rfl⟩ := same
     have ends : s.exhausted = false := Bool.eq_false_iff.mpr ended
-    refine ⟨?_, inv, cur, ⟨⟨_, _, rfl⟩, ⟨_, _, _, _, _, _, _, _, _, rfl⟩, fun yes => absurd yes ended⟩, by simp [live]⟩
+    refine ⟨?_, inv, cur, ⟨⟨_, _, rfl⟩, ⟨_, _, _, _, _, _, _, _, _, rfl⟩, fun yes => absurd yes ended⟩, una, by
+      simp [SelectiveProof.ended, live, dead, una, more, ends]⟩
     rw [applyNack_repair sent rfl fresh fun yes => room (UScalar.eq_of_val_eq yes)]
     have clock : u'.superseded_deadline_ns.map UScalar.val = (selectiveSenderState g r s).activeTimer.map (·.deadlineNs) := by
       rw [sup]; exact clock_of

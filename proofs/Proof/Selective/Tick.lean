@@ -16,10 +16,6 @@ open CardProof (ran)
 
 variable {g g' : FlowGeneratorState} {r r' : RoceGenerator} {s : RoceSelectiveSenderState}
 
-/-- A sender is at its end if every packet is acknowledged, or if its retries are used up. Its controller then stands still. -/
-def ended (r : RoceGenerator) (s : RoceSelectiveSenderState) : Bool :=
-  decide (totalPackets r.pacer.mtu_bytes.val r.pacer.total_bytes.val ≤ s.una_ord.val) || s.exhausted
-
 theorem complete_spec (h : SenderInv g r s) : is_complete r s =
     ok (decide (totalPackets r.pacer.mtu_bytes.val r.pacer.total_bytes.val ≤ s.una_ord.val)) := is_complete_refines (ackSize := 0) h
 
