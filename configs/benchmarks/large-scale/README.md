@@ -12,8 +12,8 @@ Three words appear often:
 
 | | 2,048 GPUs | 4,096 GPUs | 7,168 GPUs |
 |---|---|---|---|
-| Free memory on each of four cards | @C2@ | @C4@ | @C7@ |
-| Free host memory | @H2@ | @H4@ | @H7@ |
+| Free memory on each of four cards | 15 GB | 35 GB (estimate) | 75 GB |
+| Free host memory | 100 GB | 250 GB (estimate) | 700 GB |
 
 - Linux on x86-64 with `git`, `gcc` and `curl`.
 - NVIDIA driver 580 or newer.
@@ -62,8 +62,8 @@ Run the steps in this order. Each one ends with a line `STEP <name>: DONE`. The 
 | Command | Time | What it does |
 |---|---|---|
 | `./run.sh check` | seconds | compares the machine with the table above |
-| `./run.sh build` | @TB@ | builds the simulator for the cards |
-| `./run.sh test` | @TT@ | runs one small simulation on the processors, on each card and on all cards together |
+| `./run.sh build` | about 10 minutes | builds the simulator for the cards |
+| `./run.sh test` | about 10 minutes | runs one small simulation on the processors, on each card and on all cards together |
 | `./run.sh calibrate` | @TC@ | simulates 2,048 GPUs, for which the correct result is known, and then 4,096 GPUs |
 | `./run.sh main` | @TM@ | simulates 7,168 GPUs on the cards |
 | `./run.sh reference` | @TR@ | simulates 7,168 GPUs on the processors and compares the result with `main` |
@@ -73,7 +73,8 @@ In the first session, run `check`, `build`, `test` and `calibrate`, then `pack`,
 ### If a step does not end with `DONE`
 
 - **`NOT STARTED`**: something was missing, for example another program uses a card. The line says what. Nothing was run. When it is solved, give the same command again.
-- **`FAILED`** or **interrupted**: please do not repeat the step and do not change anything. Run `./run.sh pack` and send us the archive. The script refuses to repeat such a step by itself.
+- **`check` says `FAILED`**: install or free what the lines with `MISSING` name, and run `./run.sh check` again.
+- **`FAILED`** or **interrupted** in any other step: please do not repeat the step and do not change anything. Run `./run.sh pack` and send us the archive. The script refuses to repeat such a step by itself.
 
 ### Send the results
 
@@ -89,7 +90,7 @@ Delete the cloned directory. Delete `$HOME/cuda-13.2` too if you installed the t
 
 ## What a run does
 
-Before a run on the cards, the script asks the simulator for its plan: the memory that it needs on each card. It stops there if a plan does not fit. During a run it writes the state of the machine every second. If less than 20 GB of host memory are free, it stops the run, so that other programs on the machine are not in danger.
+Before a run on the cards, the script asks the simulator for its plan: the memory that it needs on each card. It stops there if a plan does not fit. If a memory area on a card turns out to be too small, the simulator starts the run again with a larger one; if that does not fit on the card, the step ends with `FAILED` and a line that says so, and everything written until then is kept. During a run it writes the state of the machine every second. If less than 20 GB of host memory are free, it stops the run, so that other programs on the machine are not in danger.
 
 A run begins with a phase on the processors that prepares the network; @LOWER@ for 7,168 GPUs. The cards are idle during this phase. The cards then work until the end of the simulation, and at the end the processors collect the result and compute the digest.
 

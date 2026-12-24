@@ -39,7 +39,7 @@ fi
 known() {
     case $1 in
         smoke) echo "269b758406d66123 9ea8524058972f34 31350 61454752" ;;
-        2048) echo "85c4bc93a37cb5f1 W2048_DIGEST 1513057 127824048560" ;;
+        2048) echo "85c4bc93a37cb5f1 - 1513057 127824048560" ;;
         *) echo "- - - -" ;;
     esac
 }
@@ -182,7 +182,7 @@ step_check() {
     smallest=$(nvidia-smi -i "$CARDS" --query-gpu=memory.free --format=csv,noheader,nounits | sort -n | head -1)
     echo "free: $((${smallest:-0} * 1048576 / 1000000000)) GB on the fullest card, $(free_gb) GB of host memory"
     # Host memory, and the size of the plans of all cards together in GB, which the cards share.
-    for item in 2048:64 4096:155 7168:318; do
+    for item in 2048:55 4096:140 7168:288; do
         gb=${item#*:} item=${item%:*}
         [ "$(free_gb)" -ge "$(host_need "cards-$item")" ] &&
             [ $((${smallest:-0} * 1048576 / 1000000 * n)) -ge $((gb * 1000)) ] && fit="$fit $item"
