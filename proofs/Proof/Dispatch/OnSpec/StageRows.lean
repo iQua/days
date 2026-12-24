@@ -153,16 +153,68 @@ theorem Expires.kept {g g' : image.FlowGeneratorState} {s : Option image.Collect
   | compute => exact ⟨rfl, by simp [Counted, kind]⟩
   | message kind' => exact ⟨by simp [StageProof.sent, fixedOf, kind], by simp [StageProof.sent, Counted, kind]⟩
 
+/-- The fixed part of a sender has its transport. -/
+theorem QueuePair.fixed {g g' : image.FlowGeneratorState} (same : fixedOf g' = fixedOf g) : QueuePair g' ↔ QueuePair g := by
+  unfold fixedOf at same
+  cases new : g'.kind <;> cases old : g.kind <;> simp_all [QueuePair]
+
+theorem OccursAt.before {k : HostArm.Kept} {s₀ : image.HostState} {i : Nat} (now : OccursAt net slot k) (first : net.host_states.val[slot]? = some s₀) {g : image.FlowGeneratorState}
+    (at' : k.state.generators.val[i]? = some g) : ∃ g₀, s₀.generators.val[i]? = some g₀ ∧ g₀.flow = g.flow ∧ (QueuePair g₀ ↔ QueuePair g) := by
+  have same := congrArg (·[i]?) (now.fixed first)
+  simp only [List.getElem?_map, at', Option.map_some] at same
+  obtain ⟨g₀, at₀, eq⟩ := Option.map_eq_some_iff.mp same.symm
+  exact ⟨g₀, at₀, congrArg Prod.fst eq, QueuePair.fixed eq⟩
+
+theorem OccursAt.after {k : HostArm.Kept} {s₀ : image.HostState} {i : Nat} (now : OccursAt net slot k) (first : net.host_states.val[slot]? = some s₀) {g₀ : image.FlowGeneratorState}
+    (at₀ : s₀.generators.val[i]? = some g₀) : ∃ g, k.state.generators.val[i]? = some g ∧ g.flow = g₀.flow ∧ (QueuePair g ↔ QueuePair g₀) := by
+  have same := congrArg (·[i]?) (now.fixed first)
+  simp only [List.getElem?_map, at₀, Option.map_some] at same
+  obtain ⟨g, at', eq⟩ := Option.map_eq_some_iff.mp same
+  exact ⟨g, at', congrArg Prod.fst eq, QueuePair.fixed eq⟩
+
+/-- Each sender of the flow at the host belongs to a stage. -/
+def Gated (k : HostArm.Kept) (flow : event.FlowId) : Prop := ∀ {i : Nat} {g}, k.state.generators.val[i]? = some g → g.flow = flow →
+  ¬Ungated k.state.stages.val i
+
+/-- A place has a stage now if it has one in the image. -/
+theorem planned_gate {l l' : Records} (same' : HostArm.planned l' = HostArm.planned l) {i : Nat} (free : Ungated l i) : Ungated l' i := by
+  intro w is
+  obtain ⟨w₀, was, _⟩ := planned_back same' is
+  exact free w₀ was
+
+theorem OccursAt.planned {k : HostArm.Kept} {s₀ : image.HostState} (now : OccursAt net slot k) (first : net.host_states.val[slot]? = some s₀) :
+    HostArm.planned k.state.stages.val = HostArm.planned s₀.stages.val := by
+  obtain ⟨x, s, still, host, state, _⟩ := now
+  obtain ⟨h0, first', _, plan⟩ := still.host_at host
+  cases first.symm.trans first'
+  rw [state]; exact plan.symm
+
+/-- The image names a stage for the flow (`Edges.Noticed`), so the sender of the flow belongs to one. -/
+theorem OccursAt.gated {k : HostArm.Kept} (now : OccursAt net slot k) (one : OneSender net) {flow : event.FlowId} (known : Edges.Noticed net flow) :
+    Gated k flow := by
+  intro i g at' own free
+  obtain ⟨h, inS, j, g₁, w, _, there, stage, _, flow'⟩ := known
+  obtain ⟨slot', host⟩ := List.mem_iff_getElem?.mp inS
+  obtain ⟨s₀, first⟩ := now.host
+  obtain ⟨g₀, at₀, same', _⟩ := now.before first at'
+  obtain ⟨rfl, rfl⟩ := one first host at₀ there (same'.trans (own.trans flow'.symm))
+  cases first.symm.trans host
+  exact planned_gate (now.planned first).symm free w stage
+
+/-- **What the run says of the packet of a pacing timer**: a message inside a server is for a flow of a stage. -/
+def Announced (net : image.SimulationImage) (image : SimulationImage Rows) (timed : Nat → Option Content) (a : Raw) : Prop :=
+  Deferred (image.packetIdentity a.payload.val).kind → ∀ u, timed a.payload.val = some u → u.2.kind = .StageNotify → Edges.Noticed net u.2.flow
+
 /-- What a tick of a stage does: the timer ends, its flow counts, and the ready stages start. `constant` says that a compute stage has
     a sender with a constant rate. -/
 theorem timer_feeds {message : Bool} {flow : event.FlowId} {b : Born} {mark : Option stage_index.HostStageSlot}
     (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net) (staffed : Staffed net)
-    (old : HostStands net input.privateState.rest)
+    (old : HostStands net input.privateState.rest) (gate : message = true → Gated input.privateState.rest flow)
     (does : StageTicks message flow input.privateState.rest (portIn input) a b mark) :
     let k := input.privateState.rest
     ∃ (i : stage_index.HostStageSlot) (position : Usize) (g g' : image.FlowGeneratorState) (op : Option scalar.ChildEmission)
       (c : Board) (ms : List Begun), k.index = some i ∧ k.state.generators.val[position.val]? = some g ∧ g.flow = flow ∧
-      (∃ c, g.kind = .Constant c) ∧ Expires net a g (k.state.stages.val[position.val]?.join) g' op ∧
+      (∃ c, g.kind = .Constant c) ∧ ¬Ungated k.state.stages.val position.val ∧ Expires net a g (k.state.stages.val[position.val]?.join) g' op ∧
       Feeds net a.target a.key.time_ns k.state.roce_selective (·.local) g.flow .completed
         { tables input with senders := k.state.generators.val.set position.val g' } ms (tablesOf c) ∧
       b = ⟨(k.after i c).state, c.port.sent.entries, ms.flatMap Begun.burst,
@@ -172,16 +224,19 @@ theorem timer_feeds {message : Bool} {flow : event.FlowId} {b : Born} {mark : Op
   rw [now.occurs.image] at starts leaves
   rw [← own] at ends leaves run
   have E := expires ends leaves
-  have constant : ∃ c, g.kind = .Constant c := by
+  have constant : (∃ c, g.kind = .Constant c) ∧ ¬Ungated input.privateState.rest.state.stages.val position.val := by
     cases message with
     | true =>
+      refine ⟨?_, gate rfl at' own⟩
       unfold StageEnds scalar.stage.notify at ends
       cases is : g.kind <;> first | exact ⟨_, rfl⟩ | simp [is] at ends
     | false =>
       obtain ⟨r, d, is, role⟩ := ends.computes
+      refine ⟨?_, fun free => free _ (Option.join_eq_some_iff.mp is)⟩
       obtain ⟨x, s, still, host, state, _⟩ := now
       rw [state] at at' is
       exact staffed.constant_here still (List.mem_of_getElem? host) at' (Option.join_eq_some_iff.mp is) role
+  obtain ⟨constant, gated⟩ := constant
   obtain ⟨fixed, counted⟩ := E.kept constant input.privateState.rest.state.roce_selective
   have H := now.hosted one joined has (portIn input)
   have H1 : Hosted net
@@ -204,8 +259,9 @@ theorem timer_feeds {message : Bool} {flow : event.FlowId} {b : Born} {mark : Op
     cases E with
     | compute => exact ⟨c, kind⟩
     | message kind' => exact ⟨_, by simp only [StageProof.sent]; exact kind⟩
-  have stands := ((old.senders.others (Path.at at' (.constant kind'))).counted counts).1
-  refine ⟨i, position, g, g', op, c, ms, has, at', own, constant, E, ⟨stages.items.val, ?_, ?_⟩, rfl, rfl⟩
+  have stands := ((old.senders.constant at' kind' fun free => absurd free gated).counted counts).1
+  rw [← alloc.vec.Vec.set_val_eq] at stands
+  refine ⟨i, position, g, g', op, c, ms, has, at', own, constant, gated, E, ⟨stages.items.val, ?_, ?_⟩, rfl, rfl⟩
   · have := counts
     simpa [tables, boardOn] using this
   · have := starts.launching H2.sound H2.counted stands H2.indexed (moved := stages.items.val ≠ input.privateState.rest.state.stages.val) fun empty moved => moved (quiet empty)
@@ -216,9 +272,10 @@ theorem timer_feeds {message : Bool} {flow : event.FlowId} {b : Born} {mark : Op
 theorem stage_timer {message : Bool} {timed : Nat → Option Content} {u : Content} {b : Born} {index : Option stage_index.HostStageSlot}
     (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net) (staffed : Staffed net)
     (old : HostStands net input.privateState.rest) (known : timed a.payload.val = some u)
+    (gate : message = true → Gated input.privateState.rest u.2.flow)
     (does : StageTicks message u.2.flow input.privateState.rest (portIn input) a b index)
     (follows : Follows input a mark seq (tickPlan input a none b index) res) : StageTimer net timed a mark seq input res := by
-  obtain ⟨i, position, g, g', op, c, ms, has, at', own, _, E, feeds, rfl, rfl⟩ := timer_feeds now one joined staffed old does
+  obtain ⟨i, position, g, g', op, c, ms, has, at', own, _, _, E, feeds, rfl, rfl⟩ := timer_feeds now one joined staffed old gate does
   exact ⟨u, i, position, g, g', op, c, ms, known, has, at', own, E, feeds, follows⟩
 
 /-! ## Data for a stage -/

@@ -70,22 +70,11 @@ theorem tcp_heard {DCTCP : Bool} {node : event.NodeId} {key : event.EventKey} {f
       | exact ⟨_, tcp_stored ‹_›⟩
   exact all _ run _ rfl
 
-/-- The tick of a rate source leaves a rate source. -/
-theorem rate_ticked {next sourced seq total nodes stop : U64} {o}
-    (run : scalar.source.rate a.target nodes stop a d g next sourced = ok (.Ok o, g', seq, total)) : ∃ r, g'.kind = .Rate r := by
-  have all : Sizes.Holds (scalar.source.rate a.target nodes stop a d g next sourced) fun res => ∀ t, res.1 = .Ok t → ∃ r, res.2.1.kind = .Rate r := by
-    unfold scalar.source.rate
-    unwind
-    all_goals intro o eq
-    all_goals first
-      | (simp at eq; done)
-      | exact ⟨_, rfl⟩
-  exact all _ run _ rfl
-
 /-- A step of a DCQCN source leaves an admitted DCQCN source. -/
 theorem Sourced.dcqcn {stop : U64} {c : image.DcqcnGenerator} (kind : g.kind = .Dcqcn c) (kind' : ∃ c', g'.kind = .Dcqcn c')
     (step : Fed stop g c → ∃ c', g'.kind = .Dcqcn c' ∧ Fed stop g' c') : Sourced stop g g' := by
-  refine ⟨?_, fun fed c'' is => ?_⟩
+  have ⟨_, now⟩ := kind'
+  refine ⟨?_, fun fed c'' is => ?_, fun _ _ is => (by cases now.symm.trans is), fun _ is => by cases now.symm.trans is⟩
   · obtain ⟨_, kind'⟩ := kind'
     rintro (⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩) <;> cases kind'.symm.trans is
   · obtain ⟨_, is', good⟩ := step (fed c kind)
@@ -125,7 +114,13 @@ theorem Sourced.ticked {next sourced seq total : U64} {o : SourceTick.Decision} 
   | Compute => exact step.elim
   | Rate =>
     obtain ⟨_, _, _, run, _⟩ := step
-    exact .rate (rate_ticked run).choose_spec
+    obtain ⟨r, is⟩ := rate_due run
+    obtain ⟨r', now⟩ := rate_ticked run
+    refine ⟨?_, fun _ _ is => (by cases now.symm.trans is), fun old r'' is' => ?_,
+      fun _ is => by cases now.symm.trans is⟩
+    · rintro (⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩) <;> cases now.symm.trans is
+    · obtain ⟨_, kind, good⟩ := (old r is.1).ticked run is.1
+      cases is'.symm.trans kind; exact good
   | Dcqcn =>
     obtain ⟨count, t, _, run, _⟩ := step
     obtain ⟨d, is⟩ := due run

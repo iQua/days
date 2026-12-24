@@ -171,7 +171,7 @@ theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role K
       once := by
         have := sound.copies mid mem
         rw [readEq] at this; exact (List.nodup_append.mp this).1
-      valid := sound.marks mid mem, does := does, new := waits, counted := counted, grows := grows, local' := local'
+      valid := sound.marks mid mem, does := does, flow := (congrArg PacketDescriptor.flow identified).symm, new := waits, counted := counted, grows := grows, local' := local'
       wires := wires, sent := ⟨between, last, children, batch, sent⟩, routed := routed, rows' := rfl, result := rfl }
   have whole : Builds image drafts .HostTxReady mid a (marks a) (before.localState mid) seq (timers ++ pair) none result :=
     ⟨p, R.queue, bits, _, _, D, timers, front, due, dest, next, body⟩

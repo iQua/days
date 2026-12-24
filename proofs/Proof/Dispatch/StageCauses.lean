@@ -36,7 +36,7 @@ private theorem of_perm {T : Type} {cmp : T → T → Result Ordering} : ∀ {l 
     exact (of_perm run).trans (((insert_perm insert).append_right rest).trans List.perm_middle.symm)
 
 /-- Sorting keeps the elements. -/
-private theorem sorted_perm {T : Type} {ord : core.cmp.Ord T} {s r : Slice T}
+theorem sorted_perm {T : Type} {ord : core.cmp.Ord T} {s r : Slice T}
     (run : core.slice.Slice.sort_unstable ord s = ok r) : r.val.Perm s.val := by
   unfold core.slice.Slice.sort_unstable at run
   obtain ⟨l, sort, run⟩ := bound run

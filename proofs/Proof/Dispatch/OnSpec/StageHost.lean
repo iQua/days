@@ -215,4 +215,52 @@ theorem Feeds.stands {stop : U64} {side flow step} {t t' : Tables} (all : Feeds 
   · obtain ⟨within', less⟩ := starts.fewer (counts.within within)
     exact ⟨starts.stands mid, within', fun i d => (same' i).mp (less i d)⟩
 
+/-! ## The table of the senders
+
+No step of the stages changes the table by which the host finds its senders. -/
+
+theorem openings_table {b c : Board} {ms : List Begun} (all : Openings net node now b ms c) :
+    c.index.generators_by_flow = b.index.generators_by_flow := by
+  induction all with
+  | done => rfl
+  | more one _ ih => obtain ⟨_, _, _, _, _, _, _, _, _, run, _⟩ := one; exact ih.trans (refresh_table run)
+
+theorem ensues_table {b c : Board} {ms : List Begun} (all : Ensues net node now b ms c) :
+    c.index.generators_by_flow = b.index.generators_by_flow := by
+  rcases all with ⟨_, _, rfl⟩ | ⟨_, all⟩
+  · rfl
+  · exact openings_table all
+
+theorem arrived_table {flow progress} {b c : Board} {ms : List Begun} (all : Arrived net node now flow progress b ms c) :
+    c.index.generators_by_flow = b.index.generators_by_flow := by
+  obtain ⟨_, _, _, counts, all⟩ := all
+  exact (ensues_table all).trans (noted (fixed := plannedOf) (fun _ _ => rfl) counts).2.2.1
+
+theorem ends_table {ack number origin bytes} {b c : Board} (ends : PairEnds net ack number origin bytes b c) :
+    c.index.generators_by_flow = b.index.generators_by_flow := by
+  obtain ⟨_, _, ends⟩ := ends
+  split at ends
+  · rw [ends]
+  · obtain ⟨_, _, _, _, _, run, rfl⟩ := ends
+    exact (locally_completed (fixed := plannedOf) (fun _ _ => rfl) run).2.2.1
+
+theorem step_table {packet last} {b c : Board} (step : PairStep net packet last b c) : c.index.generators_by_flow = b.index.generators_by_flow := by
+  unfold PairStep at step
+  split at step
+  · rw [step]
+  · exact ends_table step
+
+theorem follows_table {ended ack} {b c : Board} {ms : List Begun} (all : PairFollows net node now ended ack b ms c) :
+    c.index.generators_by_flow = b.index.generators_by_flow := by
+  unfold PairFollows at all
+  split at all
+  · obtain ⟨_, rfl⟩ := all; rfl
+  · obtain ⟨_, ends, starts⟩ := all; exact (ensues_table starts).trans (ends_table ends)
+
+theorem ticks_table {message flow b mark} {k : HostArm.Kept} {port : TcpBurst.Port} {a : Raw} (does : StageTicks message flow k port a b mark) :
+    (reindex k.index mark).map (·.index.generators_by_flow) = k.index.map (·.index.generators_by_flow) := by
+  obtain ⟨slot, _, _, _, _, _, _, _, _, _, _, _, has, _, _, _, run, _, starts, _, rfl⟩ := does
+  rw [has]
+  exact congrArg some ((ensues_table starts).trans (locally_completed (fixed := plannedOf) (fun _ _ => rfl) run).2.2.1)
+
 end DispatchProof.OnSpec

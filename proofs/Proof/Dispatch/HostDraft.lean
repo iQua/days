@@ -32,8 +32,10 @@ structure Sending (net : image.SimulationImage) (s : image.HostState) (a : Raw) 
   owned : scalar.card.token g = ok (some token)
   builds : Frames (asking net count a.target a g.flow class' false) link s.roce_selective s.next_payload_seq
     s.sourced_packets g o
-  /-- The packet has the next id of the host. -/
+  /-- The packet has the next id of the host, and the flow of the sender. -/
   names : event.PayloadId.from_node_sequence a.target count s.next_payload_seq = ok (some o.packet.id)
+  issued : o.next.val = s.next_payload_seq.val + 1
+  flow : o.packet.flow = g.flow
   /-- The sender waits at the card again if it has another packet to send now, and the next round starts behind it. -/
   sits : ∃ seated, scalar.host.reseat a.target s.pfc class' place true o.new.generator = ok (.Ok (), seated) ∧
     scalar.card.served seated place = ok port
@@ -44,8 +46,8 @@ theorem Sending.once {net : image.SimulationImage} {s : image.HostState} {a : Ra
     (one : Sending net s a place class1 link1 g1 count1 token1 o1 port1)
     (two : Sending net s a place class2 link2 g2 count2 token2 o2 port2) :
     link1 = link2 ∧ token1 = token2 ∧ o1 = o2 ∧ port1 = port2 := by
-  obtain ⟨egress, sender, priority, counted, owned, builds, _, seated, sits, served⟩ := one
-  obtain ⟨egress', sender', priority', counted', owned', builds', _, seated', sits', served'⟩ := two
+  obtain ⟨egress, sender, priority, counted, owned, builds, _, _, _, seated, sits, served⟩ := one
+  obtain ⟨egress', sender', priority', counted', owned', builds', _, _, _, seated', sits', served'⟩ := two
   obtain rfl := Option.some.inj (egress.symm.trans egress')
   obtain rfl := Option.some.inj (sender.symm.trans sender')
   cases same (priority.symm.trans priority')
@@ -233,7 +235,7 @@ theorem Placement.sending {net : image.SimulationImage} {s : image.HostState} {n
   obtain ⟨seated, sits, served⟩ := P.sits
   obtain ⟨sits', kept⟩ := reseat_unrecorded sits
   obtain ⟨_, kept', _, served'⟩ := served_rest served
-  exact ⟨⟨P.egress, P.sender, priority, P.counted, P.owned, frames, ships.id, _, sits', served'⟩,
+  exact ⟨⟨P.egress, P.sender, priority, P.counted, P.owned, frames, ships.id, ships.next', ships.flow, _, sits', served'⟩,
     ⟨ships.kept, ships.flow, ships.plain, ships.id, ships.next', ships.made⟩, kept'.trans kept⟩
 
 end DispatchProof.HostArm

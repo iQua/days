@@ -80,16 +80,16 @@ theorem Launches.stands {net : image.SimulationImage} {node : event.NodeId} {now
     · unfold Dormant
       rw [List.getElem?_set_ne eq]
       exact ⟨fun h => ⟨Ne.symm eq, h⟩, fun h => h.2⟩
-  have new : (QueuePair m.sender → PairStands sel m.sender) ∧ ∀ d, m.sender.kind ≠ .Dcqcn d := by
+  have new : (QueuePair m.sender → PairStands sel m.sender) ∧ (∀ d, m.sender.kind ≠ .Dcqcn d) ∧ ∀ r, m.sender.kind ≠ .Rate r := by
     cases launch with
     | timer is =>
       cases kind : g.kind with
-      | Constant c => exact ⟨fun pair => absurd pair (Sourced.constant (g := g) (stop := stop) rfl).other, fun d is => (by cases is)⟩
+      | Constant c => exact ⟨fun pair => (by rcases pair with ⟨_, is'⟩ | ⟨_, is'⟩ | ⟨_, is'⟩ <;> cases is'), fun d is => (by cases is), fun d is => (by cases is)⟩
       | _ => rw [kind] at is; simp [StageProof.classify] at is
     | pair _ stands =>
-      exact ⟨fun _ => stands, fun d is => (by rcases stands.pair with ⟨_, is'⟩ | ⟨_, is'⟩ | ⟨_, is'⟩ <;> cases is.symm.trans is')⟩
-    | window => exact ⟨fun pair => absurd pair (Sourced.tcp (g := g) (stop := stop) rfl).other, fun d is => (by cases is)⟩
-  refine ⟨fun there pair d => ?_, fun there pair d => ?_, fun there kind => ?_⟩
+      refine ⟨fun _ => stands, fun d is => ?_, fun d is => ?_⟩ <;> rcases stands.pair with ⟨_, is'⟩ | ⟨_, is'⟩ | ⟨_, is'⟩ <;> cases is.symm.trans is'
+    | window => exact ⟨fun pair => absurd pair (Sourced.tcp (g := g) (stop := stop) rfl).other, fun d is => (by cases is), fun d is => (by cases is)⟩
+  refine ⟨fun there pair d => ?_, fun there pair d => ?_, fun there kind => ?_, fun there kind => ?_, fun there kind free => ?_⟩
   · rcases at_place at' there with ⟨rfl, _⟩ | ⟨_, there⟩
     · exact absurd rfl (dormant.mp d).1
     · exact old.fresh there pair (dormant.mp d).2
@@ -97,8 +97,14 @@ theorem Launches.stands {net : image.SimulationImage} {node : event.NodeId} {now
     · exact new.1 pair
     · exact old.stands there pair fun h => d (dormant.mpr ⟨other, h⟩)
   · rcases at_place at' there with ⟨_, rfl⟩ | ⟨_, there⟩
-    · exact absurd kind (new.2 _)
+    · exact absurd kind (new.2.1 _)
     · exact old.sources there kind
+  · rcases at_place at' there with ⟨_, rfl⟩ | ⟨_, there⟩
+    · exact absurd kind (new.2.2 _)
+    · exact old.rates there kind
+  · rcases at_place at' there with ⟨rfl, _⟩ | ⟨other, there⟩
+    · exact absurd (List.getElem?_set_self inside) (free _)
+    · exact old.constants there kind fun w => List.getElem?_set_ne (Ne.symm other) ▸ free w
 
 /-- **All starts of one event**, in order. -/
 inductive Launched (net : image.SimulationImage) (node : event.NodeId) (now : U64) (sel : Option roce_selective.HostSelectiveRoceState) :

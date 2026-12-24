@@ -34,7 +34,7 @@ def PairPlans (net : image.SimulationImage) (content : Sent) (carried : Carried)
     (o.ended = none ∧ plan = first ∨
       o.ended ≠ none ∧ ∃ (i : stage_index.HostStageSlot) (c : Board) (ms : List Begun), k.index = some i ∧
         Feeds net a.target a.key.time_ns o.selective (·.local) packet.flow .completed (tablesOf (boardAfter input first i)) ms (tablesOf c) ∧
-        plan = withStarts first i c ms)
+        c.index.generators_by_flow = i.index.generators_by_flow ∧ plan = withStarts first i c ms)
 
 /-- **The step of a host at feedback for one of its queue pairs.** -/
 def PairReply (net : image.SimulationImage) (content : Sent) (carried : Carried) (a : Raw) (mark : Bool) (seq : Nat)
@@ -150,6 +150,7 @@ theorem pair_plans {content : Sent} {carried : Carried} {hears : Hears} {plan : 
   have step := which step
   have feedback := hears_feedback step
   have pair := QueuePair.of_reply step
+  have table := follows_table starts
   have up := quiet _ brings feedback _ _ at' own pair
   obtain ⟨does, left⟩ := (old.senders.stands at' pair up).answers own (fun n ends size total fixed => now.edge told brings at' own ends fixed) step
   obtain ⟨class', waited, port, prio, waits, seated, rfl⟩ := placed
@@ -163,6 +164,6 @@ theorem pair_plans {content : Sent} {carried : Carried} {hears : Hears} {plan : 
   rcases follows_feeds now one joined index finds at' left.own other (by rw [made]) (by rw [made]) old.within stands starts
     with ⟨none', rfl, rfl⟩ | ⟨some', feeds⟩
   · exact .inl ⟨none', by subst made; exact withStarts_quiet index rfl⟩
-  · exact .inr ⟨some', i, c, ms, index, feeds, rfl⟩
+  · exact .inr ⟨some', i, c, ms, index, feeds, table, rfl⟩
 
 end DispatchProof.OnSpec
