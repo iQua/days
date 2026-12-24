@@ -10,7 +10,7 @@ use days_executor::{
     FlowGeneratorKind, RoceCongestionControl, RunResult, SimulationImage, TcpCongestionControl,
 };
 
-use super::{Cli, DEFAULT_METAL_ROUND_THREADS, Engine, Fingerprint, effective_round_threads};
+use super::{Cli, DEFAULT_METAL_ROUND_THREADS, Engine, effective_round_threads};
 
 pub(super) fn describe(cli: &Cli, image: &SimulationImage, lookahead: Option<u64>) {
     // Switch state is per egress port. Count each physical switch once.
@@ -170,7 +170,7 @@ pub(super) fn summary(
     simulated_ns: u64,
     lowering_ns: u128,
     run_ns: u128,
-    fingerprint: Fingerprint,
+    state: &[String],
 ) {
     let s = result.summary;
     eprintln!(
@@ -195,8 +195,7 @@ pub(super) fn summary(
         Duration::from_nanos(run_ns as u64),
         simulated_ns as f64 / run_ns.max(1) as f64
     );
-    eprintln!(
-        "Complete state {} bytes, FNV-1a 0x{:016x}",
-        fingerprint.bytes, fingerprint.fnv1a64
-    );
+    for line in state {
+        eprintln!("{line}");
+    }
 }

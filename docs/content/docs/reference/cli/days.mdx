@@ -48,6 +48,7 @@ error: --workers is a CPU-engine option and does not apply to --engine scalar
 
 - `<CONFIG>` (required): the scenario TOML.
 - `--engine <scalar|cpu|metal|cuda>` (required).
+- `--digest <text|parallel|both>`: how the result record identifies the complete state; default `text`. `text` hashes the text form of the state on one core, which takes about 40 minutes for a 2,048-GPU scenario. `parallel` hashes every host, switch, packet and event by itself on all cores and then hashes those hashes. The two give different values, so compare runs that used the same one. `--output` needs `text` or `both`.
 - `--exclusive-horizon-ns <u64>`: stop at this exclusive time instead of the scenario end, for a shorter partial run.
 - `-q`, `--quiet` suppress the human display. Errors still appear on standard error.
 - `--output DIR` creates the directory if needed and saves the state and summary.
@@ -87,7 +88,6 @@ Any other engine refuses the option:
 error: --cuda-device is a CUDA-engine option and does not apply to --engine metal
 ```
 
-## Terminal display
 - `--cuda-devices <N,N,...>`: run on several devices, one part of the network on each, in the order given. The result is byte-identical to a run on one device or on another engine; [Partitioned execution](/docs/architecture/partitioning) explains the division. A list with one device is the same as `--cuda-device`. A device may not appear twice, and `--capacity-warm-start`, `--dump-capacity-warm-start` and `--observe` need a run on one device.
 - `--plan-only`: compile the scenario, print the memory that the first attempt needs on each device as `days_plan` records, and stop. The exit status is 1 if a plan does not fit.
 
@@ -97,6 +97,7 @@ A run whose plan does not fit on one of several devices stops before its first r
 error: CUDA run failed: CUDA device 2 cannot hold its part of the run: the plan needs 20502511616 bytes and 16903045120 bytes are free
 ```
 
+## Terminal display
 
 Standard error shows the input path, lowered network and transports, certified lookahead, engine configuration and simulated endpoint. A terminal also shows a progress bar. Its percentage and ETA use simulated time up to the earlier of the scenario stop and the requested horizon. The rates show simulated seconds per wall second and events per wall second. Very short runs may jump straight to 100%.
 
@@ -122,9 +123,9 @@ Each engine prints its records in this order:
 | `scalar` | `days_scalar`, then `days_result` |
 | `cpu` | per repetition: `days_cpu`, then `days_result` |
 | `metal`, `cuda` | `days_protocol`, then `days_capacity_warm_start` (only with `--dump-capacity-warm-start`), `days_device`, `days_result` |
-
 | `cuda` with several devices | `days_protocol`, one `days_card` per device, `days_cards`, `days_result` |
 | `cuda` with `--plan-only` | `days_protocol`, one `days_plan` per device |
+
 A scenario with a `[workload.aicb]` table prints one `record=days_workload` line first, as soon as it is compiled and before the engine's records; its fields are listed on the [Workloads](/docs/configuration/workloads#the-run-manifest) page.
 
 Fields ending in `_ns` that measure elapsed time (`wall_ns`, `run_ns`, `lowering_ns`, `device_ns`, and the CPU timing fields) are wall-clock measurements and vary between runs, and so do the CPU ratios computed from them: `mean_lp_time_efficiency`, `mean_worker_efficiency`, `mean_worker_utilization`, `lp_busy_ns_per_timed_active_lp`, `machinery_ns_per_timed_physical_probe` and `wall_ns_per_physical_probe`. To compare the simulated state of two runs, use the `days_result` byte length and fingerprint.
@@ -140,6 +141,7 @@ The complete-state fingerprint, printed by every engine.
 | `run_ns` | time to run the image |
 | `result_bytes` | length in bytes of the complete `RunResult` rendered with Rust's pretty `Debug` format (`{:#?}`) |
 | `result_fnv1a64` | FNV-1a-64 hash of that rendering, as 16 hex digits |
+| `state_digest`, `digest_ns` | the parallel digest and its time, with `--digest parallel` (instead of the two fields above) or `--digest both` |
 | `pending_events` | live unprocessed events at the stop time |
 | `resident_packets` | packets retained to resume execution |
 | `sourced_packets`, `departed_packets`, `received_packets`, `dropped_packets` | run summary counters |
@@ -178,8 +180,6 @@ Printed after writing a snapshot: `path`, and the number of per-entity records i
 | `channel_capacity_distribution` | `capacity:stream_count` pairs for the final channel-stream capacities |
 | `same_time_continuations` | local `TxComplete` to same-time `TxReady` continuations taken through the device bypass; an optimization diagnostic, zero where the bypass is compiled out (Metal) |
 
-## Example
-
 ### `days_plan`
 
 One line per device with `--plan-only`: `device`, `lps` (logical processes the device owns), `planned_bytes`, `free_bytes` and `fits`.
@@ -200,6 +200,8 @@ One line per device after a run on several devices.
 ### `days_cards`
 
 The whole run on several devices: `engine`, `cards`, `wall_ns` (the complete call, with planning and reading back), `rounds`, `transitions`, `cross_records` (events sent between devices), `continuation_relaunches`, `retry_count` and `retry_trace`.
+
+## Example
 
 ```bash
 cargo run --release --features metal --bin days -- --engine metal \

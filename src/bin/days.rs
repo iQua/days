@@ -18,6 +18,7 @@ mod ui;
 use output::Output;
 #[cfg(test)]
 use output::fingerprint;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -59,6 +60,17 @@ enum Observe {
     Full,
 }
 
+/// How the result record identifies the complete state.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
+enum Digest {
+    /// The byte count and FNV-1a hash of the state's text form, on one core.
+    #[default]
+    Text,
+    /// One hash per host, switch, packet and event and a hash over them, on all cores.
+    Parallel,
+    Both,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 enum StaticPartition {
     Modulo,
@@ -90,6 +102,10 @@ struct Cli {
     /// Allow replacing results in a non-empty output directory.
     #[arg(long, requires = "output")]
     force: bool,
+    /// Hash of the complete state to print: of its text form (slow for large networks), the
+    /// parallel digest, or both. Compare runs that used the same one.
+    #[arg(long, value_enum, default_value_t)]
+    digest: Digest,
     /// Optional exclusive endpoint for a shorter partial run (every engine).
     #[arg(long)]
     exclusive_horizon_ns: Option<u64>,
@@ -293,6 +309,11 @@ impl Cli {
             )),
             None => Ok(()),
         };
+        if self.digest == Digest::Parallel && self.output.is_some() {
+            return Err(
+                "--output saves the text form of the state: use --digest text or both".to_owned(),
+            );
+        }
         match self.engine {
             Engine::Scalar => {
                 refuse(&self.cpu_options(), "CPU-engine")?;
@@ -632,14 +653,34 @@ fn print_result(
     run_ns: u128,
 ) -> Result<(), String> {
     let engine = output.cli.engine_name();
-    let fingerprint = output.fingerprint(result)?;
+    let (mut hashes, mut state) = (Vec::new(), Vec::new());
+    if output.cli.digest != Digest::Parallel {
+        let text = output.fingerprint(result)?;
+        hashes.push(format!(
+            "result_bytes={} result_fnv1a64={:016x}",
+            text.bytes, text.fnv1a64
+        ));
+        state.push(format!(
+            "Complete state {} bytes, FNV-1a 0x{:016x}",
+            text.bytes, text.fnv1a64
+        ));
+    }
+    if output.cli.digest != Digest::Text {
+        let threads = std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
+        let started = Instant::now();
+        let digest = days_executor::state_digest(result, threads);
+        hashes.push(format!(
+            "state_digest={digest:016x} digest_ns={}",
+            started.elapsed().as_nanos()
+        ));
+        state.push(format!("Complete state digest 0x{digest:016x}"));
+    }
+    let hashes = hashes.join(" ");
     output.record(format_args!(
         "record=days_result engine={engine} lowering_ns={lowering_ns} \
-         run_ns={run_ns} result_bytes={} result_fnv1a64={:016x} pending_events={} \
+         run_ns={run_ns} {hashes} pending_events={} \
          resident_packets={} sourced_packets={} departed_packets={} received_packets={} \
          dropped_packets={}",
-        fingerprint.bytes,
-        fingerprint.fnv1a64,
         result.pending_events.len(),
         result.resident_packets.len(),
         result.summary.sourced_packets,
@@ -648,14 +689,7 @@ fn print_result(
         result.summary.dropped_packets,
     ));
     if !output.cli.quiet {
-        ui::summary(
-            result,
-            events,
-            simulated_ns,
-            lowering_ns,
-            run_ns,
-            fingerprint,
-        );
+        ui::summary(result, events, simulated_ns, lowering_ns, run_ns, &state);
     }
     Ok(())
 }
@@ -1452,6 +1486,21 @@ mod tests {
         );
         assert_eq!(fingerprint(&value), fingerprint(&value));
         assert_ne!(fingerprint(&value), fingerprint(&vec![3_u64, 2, 1]));
+    }
+
+    #[test]
+    fn the_parallel_digest_is_an_option_and_saves_no_text() {
+        assert_eq!(parse(&["--engine", "scalar"]).digest, super::Digest::Text);
+        let parallel = ["--engine", "scalar", "--digest", "parallel"];
+        assert_eq!(parse(&parallel).check_options(), Ok(()));
+        let mut saving = parallel.to_vec();
+        saving.extend(["--output", "o"]);
+        assert_eq!(
+            parse(&saving).check_options().unwrap_err(),
+            "--output saves the text form of the state: use --digest text or both"
+        );
+        saving[3] = "both";
+        assert_eq!(parse(&saving).check_options(), Ok(()));
     }
 
     #[test]

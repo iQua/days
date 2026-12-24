@@ -77,6 +77,7 @@ mod splitmix;
 pub mod spray;
 mod stage_index;
 mod stage_sizing;
+mod state_digest;
 pub mod swift;
 pub mod tcp;
 mod tcp_ledger;
@@ -256,6 +257,7 @@ pub use spray::{
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]
 pub use stage_sizing::stage_widths_for_testing;
+pub use state_digest::state_digest;
 pub use swift::{
     SWIFT_MAX_CWND_PACKETS, SWIFT_MAX_RX_LEVEL, SWIFT_MAX_RX_PACKETS, SWIFT_MAX_TIME_NS,
     SWIFT_NIC_DECREASE, SWIFT_NIC_INCREASE, SWIFT_Q16, SWIFT_RETRANSMIT_LIMIT,
