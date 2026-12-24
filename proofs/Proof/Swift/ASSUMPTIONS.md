@@ -183,16 +183,16 @@ LeanGuard's existing checkers interact with Swift traffic:
 
 ## Checks and limits
 
-- **Live CI witness (`tests/swift_witness.rs`, `CheckSwift.lean`,
-  `Proof/Swift/Witness.lean`).** Replays ten transitions and tables
-  captured from validated Scalar runs: exact target tie (`<=` increases),
-  1 ns over target (`>` decreases), two high-delay ACKs within one RTT
-  (fabric RTT guard), receiver pool exhaustion emitting
-  `SwiftResourceNack` (and its wire-departure timestamping), sender
-  `ResourceNack` NIC cut, receiver `on_drain` release, fractional window
-  (`cwnd < 1.0`, `inter_packet_gap_ns > rtt`) and paced send spacing, and
-  the full 130-entry `build_scale_table`. The test also mutates one
-  captured field and asserts `CheckSwift.lean` rejects it.
+- **Recorded steps of real runs** ([Witness](Witness.lean),
+  `tests/swift_witness.rs`, `CheckSwift.lean`). CI compares ten steps and
+  tables of Scalar runs with the specification, with the whole new state:
+  a delay at the target and 1 ns above it, two ACKs within one RTT, an
+  arrival at a full receiver pool, its `SwiftResourceNack` at the sender
+  with the frame that follows in the same nanosecond, a drain, a window
+  below one packet with the frame at the turn after the gap, and the table
+  of 130 entries. The test also changes one value, and the check then fails.
+  No LeanGuard checker reads the rows of Swift, so this is the only check of
+  the specification against real runs.
 - **Mutation suite (`proofs/mutate-swift.sh`).** Exercises four semantic
   mutations (target tie `<=` -> `<`, omitted fabric RTT guard, omitted
   NIC RTT guard on `ResourceNack`, and sub-unity IPG boundary `>=` -> `>`),
