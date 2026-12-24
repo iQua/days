@@ -141,7 +141,7 @@ theorem swift_sourceless {net : image.SimulationImage} {a : Raw} {d : image.Pack
 
 /-- No stage of a collective starts a Swift pair. -/
 theorem swift_unopened {net : image.SimulationImage} {node : event.NodeId} {flow : event.FlowId} {now : U64} {sel stage b m port}
-    (kind : g.kind = .Swift q) (step : HostArm.Starts net node flow now sel g stage b m port) : False := by
+    (kind : g.kind = .Swift q) (step : HostArm.Starts net node flow now g stage b m port) : False := by
   cases step with
   | plain run _ =>
     unfold opened at run

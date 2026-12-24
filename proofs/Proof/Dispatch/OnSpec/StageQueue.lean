@@ -133,19 +133,19 @@ theorem Feeds.tame {side flow step} {t t' : Tables} {ms : List Begun} (all : Fee
 
 /-! ## The table of the senders -/
 
-theorem openings_table {b c : Board} {ms : List Begun} (all : Openings net node now sel b ms c) :
+theorem openings_table {b c : Board} {ms : List Begun} (all : Openings net node now b ms c) :
     c.index.generators_by_flow = b.index.generators_by_flow := by
   induction all with
   | done => rfl
   | more one _ ih => obtain ⟨_, _, _, _, _, _, _, _, _, run, _⟩ := one; exact ih.trans (refresh_table run)
 
-theorem ensues_table {b c : Board} {ms : List Begun} (all : Ensues net node now sel b ms c) :
+theorem ensues_table {b c : Board} {ms : List Begun} (all : Ensues net node now b ms c) :
     c.index.generators_by_flow = b.index.generators_by_flow := by
   rcases all with ⟨_, _, rfl⟩ | ⟨_, all⟩
   · rfl
   · exact openings_table all
 
-theorem arrived_table {flow progress} {b c : Board} {ms : List Begun} (all : Arrived net node now sel flow progress b ms c) :
+theorem arrived_table {flow progress} {b c : Board} {ms : List Begun} (all : Arrived net node now flow progress b ms c) :
     c.index.generators_by_flow = b.index.generators_by_flow := by
   obtain ⟨_, _, _, counts, all⟩ := all
   exact (ensues_table all).trans (noted (fixed := plannedOf) (fun _ _ => rfl) counts).2.2.1
@@ -164,7 +164,7 @@ theorem step_table {packet last} {b c : Board} (step : PairStep net packet last 
   · rw [step]
   · exact ends_table step
 
-theorem follows_table {ended ack} {b c : Board} {ms : List Begun} (all : PairFollows net node now sel ended ack b ms c) :
+theorem follows_table {ended ack} {b c : Board} {ms : List Begun} (all : PairFollows net node now ended ack b ms c) :
     c.index.generators_by_flow = b.index.generators_by_flow := by
   unfold PairFollows at all
   split at all

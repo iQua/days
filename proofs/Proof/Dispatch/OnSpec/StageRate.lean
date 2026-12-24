@@ -16,7 +16,7 @@ open Start (Approved Driven)
 /-- **A stage starts no rate source.** -/
 theorem starts_no_rate {net : image.SimulationImage} {node : event.NodeId} {flow : event.FlowId} {now : U64} {sel}
     {g : image.FlowGeneratorState} {stage : Option image.CollectiveStage} {b : Board} {m : Begun} {port : TcpBurst.Port}
-    (S : HostArm.Starts net node flow now sel g stage b m port) (r : image.RateGenerator) : g.kind ≠ .Rate r := by
+    (S : HostArm.Starts net node flow now g stage b m port) (r : image.RateGenerator) : g.kind ≠ .Rate r := by
   intro kind
   cases S with
   | plain run stays =>

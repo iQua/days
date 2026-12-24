@@ -41,7 +41,7 @@ def hpccReplies (sent : Sent) (carried : Carried) : Replies (Role Kept)
                 join := ⟨false, [], [], [], input.serviceQueue⟩
                 ops := asks a.target out.sender.pacing_timer_payload out.timers.tick_ns out.timers.timer_ns
                 ends := some .Feedback } ∧
-      PairFollows input.privateState.rest.net a.target a.key.time_ns input.privateState.rest.state.roce_selective out.ended packet
+      PairFollows input.privateState.rest.net a.target a.key.time_ns out.ended packet
         (boardAfter input first i) ms c ∧
       plan = withStarts first i c ms ∧
       timer = out.timers.superseded_ns.map fun t => ⟨.roce out.sender.pacing_timer_payload.val, t.val⟩

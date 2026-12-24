@@ -20,16 +20,16 @@ variable {sentBits : SentBits}
 
 /-- **What received bytes do to the tables**: the stages that wait for `flow` count them, and
     those that are ready start. -/
-def Arrived (net : image.SimulationImage) (node : event.NodeId) (now : U64) (sel : Option roce_selective.HostSelectiveRoceState)
+def Arrived (net : image.SimulationImage) (node : event.NodeId) (now : U64)
     (flow : event.FlowId) (progress : scalar.InboundProgress) (b : Board) (ms : List Begun) (c : Board) : Prop :=
   ∃ stages index causes,
     scalar.record_inbound_progress (lentSenders b.senders) (lentStages b.stages) b.index flow progress node b.causes =
       ok (.Ok (), lentSenders b.senders, stages, index, causes) ∧
-    Ensues net node now sel { b with stages := keptStages stages, index := index, causes := causes } ms c
+    Ensues net node now { b with stages := keptStages stages, index := index, causes := causes } ms c
 
-theorem Arrived.once {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {flow : event.FlowId}
+theorem Arrived.once {net : image.SimulationImage} {node : event.NodeId} {now : U64} {flow : event.FlowId}
     {progress : scalar.InboundProgress} {b c c' : Board} {ms ms' : List Begun}
-    (one : Arrived net node now sel flow progress b ms c) (two : Arrived net node now sel flow progress b ms' c') :
+    (one : Arrived net node now flow progress b ms c) (two : Arrived net node now flow progress b ms' c') :
     c' = c ∧ ms' = ms := by
   obtain ⟨stages, index, causes, counts, follows⟩ := one
   obtain ⟨stages', index', causes', counts', follows'⟩ := two
@@ -40,10 +40,10 @@ theorem Arrived.once {net : image.SimulationImage} {node : event.NodeId} {now : 
 /-- **A segment that arrives is one delivery of the stage specification.** Each stage that the index
     names for the flow and that waits counts the `n` bytes that extend the prefix of the receiver.
     `Opens.spec` and `opened_spec` say what the starts are. -/
-theorem Arrived.counts {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {flow : event.FlowId}
-    {q size n : U64} {b c : Board} {ms : List Begun} (does : Arrived net node now sel flow (.Segment q size n) b ms c) :
+theorem Arrived.counts {net : image.SimulationImage} {node : event.NodeId} {now : U64} {flow : event.FlowId}
+    {q size n : U64} {b c : Board} {ms : List Begun} (does : Arrived net node now flow (.Segment q size n) b ms c) :
     ∃ b1, Tallies n.val (waiters b.index flow) b.stages.val b1.stages.val ∧ b1.senders = b.senders ∧
-      Ensues net node now sel b1 ms c := by
+      Ensues net node now b1 ms c := by
   obtain ⟨stages, index, causes, counts, follows⟩ := does
   exact ⟨{ b with stages := keptStages stages, index := index, causes := causes }, by have := counted_spec counts; exact this, rfl, follows⟩
 
@@ -161,7 +161,7 @@ theorem received {S : Bool}
       let input := decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
         (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val t)
       let first := settles input a (erase s') s'.tx_ready_pending out echoes hops none ends
-      Arrived x.image a.target a.key.time_ns t₀.roce_selective packet.flow progress
+      Arrived x.image a.target a.key.time_ns packet.flow progress
         { boardAfter input first i with stages := t.stages } ms c →
       replies .host input a (withStarts first i c ms) none)
     (echo : echoes = true → fix.marks a = packet.ecn_marked ∧ (image.packetIdentity a.payload.val).kind = .data ∧
@@ -244,7 +244,7 @@ theorem received {S : Bool}
   let input := decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
     (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val t)
   have line := answered_line F mem kindN owner sync live.1 call fun r is => ⟨(shown1 r is).1, (shown1 r is).2.1⟩
-  have arrived : Arrived x.image a.target a.key.time_ns t₀.roce_selective packet.flow progress
+  have arrived : Arrived x.image a.target a.key.time_ns packet.flow progress
       { boardAfter input (settles input a (erase s') s'.tx_ready_pending out echoes hops none ends) i with stages := t.stages } ms c := by
     refine ⟨stages, index, causes, ?_, ?_⟩
     · have senders : (boardAfter input (settles input a (erase s') s'.tx_ready_pending out echoes hops none ends) i).senders = t.generators := gens'

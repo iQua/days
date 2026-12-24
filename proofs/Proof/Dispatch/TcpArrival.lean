@@ -26,7 +26,7 @@ def tcpDataReplies (sent : Sent) : Replies (Role Kept)
   | .switch, _, _, _, _ => False
   | .host, input, a, plan, timer =>
     ∃ packet header i advance first ms c, Acknowledges (Brings sent) input a packet header i advance first timer ∧
-      Arrived input.privateState.rest.net a.target a.key.time_ns input.privateState.rest.state.roce_selective packet.flow
+      Arrived input.privateState.rest.net a.target a.key.time_ns packet.flow
         (.Segment header.sequence packet.size_bytes advance) (boardAfter input first i) ms c ∧
       plan = withStarts first i c ms
 

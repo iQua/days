@@ -72,7 +72,7 @@ def StageTicks (message : Bool) (flow : event.FlowId) (k : Kept) (port : TcpBurs
     scalar.complete_local_successors (lentSenders (k.state.generators.set position g')) (lentStages k.state.stages) slot.index
       flow signal noCauses = ok (lentSenders (k.state.generators.set position g'), stages, index, causes) ∧
     MessageLeaves message k.net a flow way op ∧
-    Ensues k.net a.target a.key.time_ns k.state.roce_selective
+    Ensues k.net a.target a.key.time_ns
       ⟨k.state.generators.set position g', keptStages stages, k.state.next_payload_seq, index, causes, port⟩ ms c ∧
     b = ⟨(k.after slot c).state, c.port.sent.entries, ms.flatMap Begun.burst,
       (ms.filterMap Begun.packet).map (·.id.val), op.toList ++ ms.flatMap Begun.ops⟩ ∧
@@ -164,8 +164,8 @@ theorem StageEnded.ids {message : Bool} {way : U64} {x x1 : Rust} {node : image.
     exact nomatch (E.closed.kind.trans kind).symm.trans is
 
 /-- **The transmitter wakes in the starts** only by the event `TxReady` of a first window. -/
-theorem Openings.woke {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {ms : List Begun}
-    (all : Openings net node now sel b ms c) : c.port.wake = (b.port.wake || (ms.flatMap Begun.rings).any waking) := by
+theorem Openings.woke {net : image.SimulationImage} {node : event.NodeId} {now : U64} {b c : Board} {ms : List Begun}
+    (all : Openings net node now b ms c) : c.port.wake = (b.port.wake || (ms.flatMap Begun.rings).any waking) := by
   induction all with
   | done _ => simp
   | @more b b' b'' m ms one _ ih =>
@@ -197,8 +197,8 @@ theorem AllBegin.ticks {net : image.SimulationImage} {node : event.NodeId} {now 
     · exact here o is
     · exact ih o (List.mem_filterMap.mpr ⟨m', inside, is⟩)
 
-theorem Ensues.woke {net : image.SimulationImage} {node node' : event.NodeId} {now : U64} {sel} {b c : Board} {ms : List Begun}
-    {l : List image.FlowGeneratorState} {seq last : U64} (one : Ensues net node now sel b ms c) (begins : AllBegin net node' now l seq ms last) :
+theorem Ensues.woke {net : image.SimulationImage} {node node' : event.NodeId} {now : U64} {b c : Board} {ms : List Begun}
+    {l : List image.FlowGeneratorState} {seq last : U64} (one : Ensues net node now b ms c) (begins : AllBegin net node' now l seq ms last) :
     c.port.wake = (b.port.wake || (ms.flatMap Begun.ops).any waking) := by
   have rings : (ms.flatMap Begun.ops).any waking = (ms.flatMap Begun.rings).any waking := by
     have each : ∀ m ∈ ms, m.op.toList.any waking = false := by
@@ -219,7 +219,7 @@ theorem Ensues.woke {net : image.SimulationImage} {node node' : event.NodeId} {n
 
 /-- The packets of the starts, as those of stages of an earlier state `b0` of the host's tables. -/
 private theorem Ensues.begets_from {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b0 b c : Board}
-    {ms : List Begun} (all : Ensues net node now sel b ms c) (sound : Sound b) (low : node.val < net.nodes.val.length)
+    {ms : List Begun} (all : Ensues net node now b ms c) (sound : Sound b) (low : node.val < net.nodes.val.length)
     (counted : ∀ g ∈ b.senders.val, Counted sel g) (unreleased : Unreleased b.senders.val b.stages.val) (K : Keeps' sel b0 b) :
     ∀ p ∈ ms.filterMap Begun.packet, Begets b0.senders.val b0.stages.val p.kind p.flow :=
   fun p inside => (all.begets sound low counted unreleased p inside).earlier K.rests K.fixed K.planned

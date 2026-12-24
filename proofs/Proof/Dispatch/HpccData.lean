@@ -59,7 +59,7 @@ def hpccDataReplies (sent : Sent) (carried : Carried) : Replies (Role Kept)
       first = settles input a { st with
         roce_receivers := some (rs.set position r'), received_packets := total, next_payload_seq := next
         sourced_packets := sourced } wake (step.feedback.map (·, step.ready)) false (some hops) (ends := some .Delivered) ∧
-      Arrived input.privateState.rest.net a.target a.key.time_ns st.roce_selective packet.flow
+      Arrived input.privateState.rest.net a.target a.key.time_ns packet.flow
         (.Segment header.psn (core.convert.num.FromU64U32.from header.payload_bytes) step.advance) (boardAfter input first i) ms c ∧
       plan = withStarts first i c ms ∧ timer = none
 

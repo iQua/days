@@ -70,7 +70,7 @@ def tcpAckReplies (sent : Sent) : Replies (Role Kept)
     ∃ packet header i gs note first b ms c, Credits (Brings sent) input a packet header i gs note first timer ∧
       PairStep input.privateState.rest.net packet (lastAck note header)
         ⟨gs, input.privateState.rest.state.stages, input.privateState.rest.state.next_payload_seq, i.index, noCauses, portIn input⟩ b ∧
-      Ensues input.privateState.rest.net a.target a.key.time_ns input.privateState.rest.state.roce_selective
+      Ensues input.privateState.rest.net a.target a.key.time_ns
         { boardAfter input first i b.causes with stages := b.stages, index := b.index } ms c ∧
       plan = withStarts first i c ms
 
