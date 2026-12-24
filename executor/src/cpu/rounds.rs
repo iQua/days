@@ -142,7 +142,7 @@ pub(super) struct Outgoing {
 
 /// The earlier of two times, either of which may be missing.
 #[inline(always)]
-fn earlier(left: Option<u64>, right: Option<u64>) -> Option<u64> {
+pub(super) fn earlier(left: Option<u64>, right: Option<u64>) -> Option<u64> {
     match (left, right) {
         (Some(left), Some(right)) => Some(left.min(right)),
         (None, right) => right,
@@ -153,7 +153,7 @@ fn earlier(left: Option<u64>, right: Option<u64>) -> Option<u64> {
 /// The `round` of a batch that has no buffer yet.
 const NO_BUFFER: u64 = u64::MAX;
 
-fn empty_batch() -> Batch {
+pub(super) fn empty_batch() -> Batch {
     Batch {
         round: NO_BUFFER,
         envelopes: Vec::new(),
@@ -1039,7 +1039,7 @@ pub(super) struct Coordinator<L> {
 }
 
 /// Sends one command to every worker, with the number of batches it must merge first.
-fn command_all<L>(
+pub(super) fn command_all<L>(
     state: &mut Coordinator<L>,
     links: &mut impl CoordinatorLinks<L>,
     horizon_ns: Option<u64>,
@@ -1128,7 +1128,7 @@ fn take_next<L>(
 }
 
 /// Takes one reply of every worker.
-fn take_replies<L>(
+pub(super) fn take_replies<L>(
     state: &mut Coordinator<L>,
     links: &mut impl CoordinatorLinks<L>,
 ) -> Result<(), ExecutionError> {
@@ -1141,7 +1141,7 @@ fn take_replies<L>(
 }
 
 /// One round up to `horizon_ns`: its commands, its replies, its counters.
-fn command_round<L>(
+pub(super) fn command_round<L>(
     state: &mut Coordinator<L>,
     links: &mut impl CoordinatorLinks<L>,
     first_ns: u64,

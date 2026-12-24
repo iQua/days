@@ -2,9 +2,9 @@
 //!
 //! The runner is the pool's coordinator and also its owner of every foreign LP: the placement
 //! puts each LP of another partition on owner index `workers`, so a worker's envelopes for it
-//! reach the runner as an ordinary owner batch (an export), and the runner hands the round's
-//! imports to the workers as ordinary owner batches from source `workers`, counted in the next
-//! command's expected batches. The worker loop is unchanged; only messages cross threads.
+//! reach the runner as an ordinary batch (an export), and the runner hands the round's imports to
+//! the workers as ordinary batches, counted in the next command. Workers and rounds are those of
+//! an unpartitioned run (`rounds`); only messages cross threads.
 //!
 //! After each round the runner builds one frame per other partition from its exports (by
 //! channel, in emission order), exchanges round messages with every other runner, imports the
@@ -13,6 +13,10 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
+use super::pool::{Clock, Collect, CoordinatorChannels, Pool, coordinator};
+use super::rounds::{
+    Batch, Coordinator, command_all, command_round, earlier, empty_batch, take_replies,
+};
 use super::*;
 use crate::partition::codec::{decode_channel_record, encode_channel_record};
 use crate::partition::frame::{Frame, FrameBuilder};
@@ -84,7 +88,7 @@ impl CrossChannels {
 pub(crate) fn run_cpu_partition(
     task: &CpuPartitionTask<'_>,
     links: &mut PeerLinks,
-    #[cfg(feature = "viz")] mut tap: impl crate::viz::Collect,
+    mut tap: impl Collect,
 ) -> Result<RunnerEnd, RunnerError> {
     let me = links.partition();
     let own = |error: ExecutionError| RunnerError::own(0, error.into());
@@ -109,98 +113,63 @@ pub(crate) fn run_cpu_partition(
         }
     };
     let workers = task.config.workers;
-    let worker_config = CpuConfig {
-        round_records: CpuRoundRecords::Totals,
+    let config = CpuConfig {
+        round_records: if task.round_records {
+            CpuRoundRecords::PerRound
+        } else {
+            CpuRoundRecords::Totals
+        },
         ..task.config
     };
     let observation_mode = task.observation_mode;
 
     let outcome = crossbeam::scope(|scope| {
-        let (reply_tx, reply_rx) = bounded(workers.saturating_mul(2).max(1));
-        let (runner_tx, runner_rx) = unbounded();
-        let mut routes = Vec::with_capacity(workers + 1);
-        let mut ingresses = Vec::with_capacity(workers);
-        for _ in 0..workers {
-            let (remote_tx, remote_rx) = unbounded();
-            routes.push(StaticOwnerRoute { remote: remote_tx });
-            ingresses.push(Some(StaticOwnerIngress { remote: remote_rx }));
-        }
-        routes.push(StaticOwnerRoute { remote: runner_tx });
-        let mut commands = Vec::with_capacity(workers);
-        for shard in shards {
-            let worker = shard.worker;
-            let (command_tx, command_rx) = bounded(1);
-            commands.push(command_tx);
-            let worker_reply = reply_tx.clone();
-            let worker_ingress = ingresses[worker]
-                .take()
-                .expect("each partition worker owns one ingress receiver");
-            let worker_routes = routes.clone();
-            let worker_placement = &placement;
-            #[cfg(feature = "viz")]
-            let drain = tap.worker(worker);
-            scope.spawn(move |_| {
-                let loop_fn = if shard.hpcc_enabled {
-                    owned_worker_loop::<true, false>
-                } else {
-                    owned_worker_loop::<false, false>
-                };
-                let outcome = catch_unwind(AssertUnwindSafe(|| {
-                    loop_fn(
-                        shard,
-                        command_rx,
-                        worker_ingress,
-                        &worker_routes,
-                        worker_placement,
-                        &worker_reply,
-                        worker_config,
-                        observation_mode,
-                        #[cfg(feature = "viz")]
-                        drain,
-                    )
-                }));
-                if outcome.is_err() {
-                    let _ = worker_reply.send(OwnedWorkerReply::Failed {
-                        error: ExecutionError::WorkerPanicked { worker },
-                    });
-                }
-            });
-        }
-        drop(reply_tx);
-        let ingress = StaticOwnerIngress { remote: runner_rx };
+        let (exports_tx, exports) = unbounded();
+        let clock = Clock(None);
+        let exports_tx = Some(exports_tx);
+        let pool = Pool::start(
+            scope, shards, &placement, config, clock, exports_tx, &mut tap,
+        );
         let mut runner = Runner {
             task,
             me,
             workers,
             placement: &placement,
             cross: &cross,
-            routes: &routes,
-            ingress: &ingress,
-            commands: &commands,
-            replies: &reply_rx,
+            inboxes: &pool.inboxes,
+            exports: &exports,
+            state: coordinator(workers, workers + 1),
+            channels: CoordinatorChannels::new(&pool, config, clock, None, ()),
             links,
             exchange: 0,
-            import_buffers: (0..workers).map(|_| Vec::new()).collect(),
+            spare: Vec::new(),
             frame_buffers: Vec::new(),
         };
         let result = if task.timing {
-            runner.drive::<true>(
-                #[cfg(feature = "viz")]
-                tap,
-            )
+            runner.drive::<true>(tap)
         } else {
-            runner.drive::<false>(
-                #[cfg(feature = "viz")]
-                tap,
-            )
+            runner.drive::<false>(tap)
         };
         let exchange = runner.exchange;
         drop(runner);
-        drop(commands);
         match result {
-            Ok(end) => Ok(end),
+            Ok(mut end) => {
+                if let Driven::Done { records, .. } = &mut end {
+                    let watched = pool.watched();
+                    let watched =
+                        watched.map_err(|error| RunnerError::own(exchange, error.into()))?;
+                    // The audit after an import: per round, the least time over the workers.
+                    for worker in watched {
+                        for (record, round) in records.iter_mut().zip(worker) {
+                            record.post_import_minimum_ns =
+                                earlier(record.post_import_minimum_ns, round.first_ns);
+                        }
+                    }
+                }
+                Ok(end)
+            }
             Err(Failure::Own(error)) => {
-                let error = drain_owned_worker_errors(&reply_rx, error);
+                let error = pool.first_error(error);
                 Err(RunnerError::own(exchange, error.into()))
             }
             Err(Failure::Peer) => Err(RunnerError::peer(exchange)),
@@ -265,15 +234,15 @@ struct Runner<'run, 'image> {
     workers: usize,
     placement: &'run StaticPlacement,
     cross: &'run CrossChannels,
-    routes: &'run [StaticOwnerRoute],
-    ingress: &'run StaticOwnerIngress,
-    commands: &'run [Sender<OwnedWorkerCommand>],
-    replies: &'run Receiver<OwnedWorkerReply<'image>>,
+    inboxes: &'run [Sender<Batch>],
+    exports: &'run Receiver<Batch>,
+    state: Coordinator<CpuLp<'image>>,
+    channels: CoordinatorChannels<'run, 'image, 'static, ()>,
     links: &'run mut PeerLinks,
     /// The next exchange's index.
     exchange: u64,
-    /// Emptied import buffers the workers handed back, at most two per worker.
-    import_buffers: Vec<Vec<Vec<RemoteEnvelope>>>,
+    /// Emptied export batches, for the next imports. At most two per worker.
+    spare: Vec<Batch>,
     frame_buffers: Vec<Vec<u64>>,
 }
 
@@ -285,25 +254,10 @@ impl<'image> Runner<'_, 'image> {
 
     fn drive<const TIMING: bool>(
         &mut self,
-        #[cfg(feature = "viz")] mut tap: impl crate::viz::Collect,
+        #[cfg_attr(not(feature = "viz"), allow(unused_mut, unused_variables))] mut tap: impl Collect,
     ) -> Result<Driven<'image>, Failure> {
-        #[cfg(feature = "viz")]
-        fn collecting<T: crate::viz::Collect>(_: &T) -> bool {
-            T::ENABLED
-        }
-        let workers = self.workers;
-        let mut minimum = None;
-        let mut ready = vec![false; workers];
-        for _ in 0..workers {
-            match receive_owned_reply(self.replies, 0) {
-                Ok(OwnedWorkerReply::Ready { worker, minimum_ns }) if !ready[worker] => {
-                    ready[worker] = true;
-                    minimum = min_time(minimum, minimum_ns);
-                }
-                Ok(OwnedWorkerReply::Failed { error }) | Err(error) => return Err(self.fail(error)),
-                Ok(_) => return Err(self.fail(ExecutionError::WorkerChannelDisconnected)),
-            }
-        }
+        take_replies(&mut self.state, &mut self.channels).map_err(|error| self.fail(error))?;
+        let minimum = self.least_ns();
         let mut frontier = match self.exchange(RoundStatus::Running, minimum, Vec::new(), None)? {
             Exchanged::Continue { frontier_ns, .. } => frontier_ns,
             Exchanged::Capacity(_) => {
@@ -312,82 +266,27 @@ impl<'image> Runner<'_, 'image> {
             Exchanged::PeerFailed => return Err(Failure::Peer),
         };
 
-        let mut expected = vec![0_u64; workers];
-        let mut completed = vec![false; workers];
         let mut records = Vec::new();
         let (mut round, mut events_total, mut cross_records) = (0_u64, 0_u128, 0_u128);
         let mut clock = PartitionClock::default();
         let loop_started = (TIMING
             && frontier.is_some_and(|frontier| u128::from(frontier) < self.task.run_end))
         .then(Instant::now);
-        while let Some(frontier_ns) = frontier {
-            if u128::from(frontier_ns) >= self.task.run_end {
-                break;
-            }
-            let lookahead = self.task.minimum_lookahead_ns;
-            let lookahead_end = lookahead.map_or(TIME_AFTER_U64_MAX, |delay| {
-                (u128::from(frontier_ns) + u128::from(delay)).min(TIME_AFTER_U64_MAX)
-            });
-            let exclusive_horizon_ns = self.task.run_end.min(lookahead_end);
-            for (worker, command) in self.commands.iter().enumerate() {
-                send_command(
-                    command,
-                    OwnedWorkerCommand::RunRound {
-                        exclusive_horizon_ns,
-                        #[cfg(feature = "viz")]
-                        sample: false,
-                        expected_inbound_batches: expected[worker],
-                    },
-                )
-                .map_err(|error| self.fail(error))?;
-            }
-            expected.fill(0);
-            completed.fill(false);
-            let (mut minimum, mut events, mut export_batches) = (None, 0_u64, 0_u64);
-            #[cfg(feature = "viz")]
-            let mut messages = Some(0_u64);
-            for _ in 0..workers {
-                match receive_owned_reply(self.replies, self.task.config.spin_before_park) {
-                    Ok(OwnedWorkerReply::RoundComplete {
-                        worker,
-                        round: reply_round,
-                        executed,
-                        outbound_owners,
-                        minimum_ns,
-                        ..
-                    }) if reply_round == round && !completed[worker] => {
-                        completed[worker] = true;
-                        minimum = min_time(minimum, minimum_ns);
-                        // The frame counts omit messages between LPs on this rank.
-                        #[cfg(feature = "viz")]
-                        if collecting(&tap) {
-                            messages = messages.and_then(|sum| match &executed {
-                                ExecutedLps::Tally(tally) => sum.checked_add(tally.messages),
-                                ExecutedLps::PerLp(lps) => lps
-                                    .iter()
-                                    .try_fold(sum, |n, lp| n.checked_add(lp.messages_exchanged)),
-                            });
-                        }
-                        let worker_events = match executed {
-                            ExecutedLps::Tally(tally) => tally.events,
-                            ExecutedLps::PerLp(lps) => {
-                                lps.iter().map(|lp| lp.work.events_processed).sum()
-                            }
-                        };
-                        events = events
-                            .checked_add(worker_events)
-                            .ok_or_else(|| self.fail(ExecutionError::CounterOverflow(NodeId(0))))?;
-                        outbound_owners.for_each(|owner| match expected.get_mut(owner) {
-                            Some(count) => *count += 1,
-                            None => export_batches += 1,
-                        });
-                    }
-                    Ok(OwnedWorkerReply::Failed { error }) | Err(error) => {
-                        return Err(self.fail(error));
-                    }
-                    Ok(_) => return Err(self.fail(ExecutionError::WorkerChannelDisconnected)),
-                }
-            }
+        let lookahead_ns = self.task.minimum_lookahead_ns;
+        while let Some((frontier_ns, exclusive_horizon_ns)) =
+            next_horizon(&[frontier], lookahead_ns, self.task.run_end)
+        {
+            let events_before = self.state.totals.events;
+            command_round(
+                &mut self.state,
+                &mut self.channels,
+                frontier_ns,
+                exclusive_horizon_ns as u64,
+            )
+            .map_err(|error| self.fail(error))?;
+            let events = (self.state.totals.events - events_before) as u64;
+            let minimum = self.least_ns();
+            let export_batches = std::mem::take(&mut self.state.batches[self.workers]);
             let exchange_started = TIMING.then(Instant::now);
             let wait_before = clock.exchange_wait_ns;
             let exports = self.collect_exports(export_batches, round)?;
@@ -401,9 +300,8 @@ impl<'image> Runner<'_, 'image> {
                 .map(|frame| {
                     let header = frame.header();
                     #[cfg(feature = "viz")]
-                    if collecting(&tap) {
-                        // Presence follows the record count, even at u64::MAX.
-                        sent = min_time(sent, header.min_time_ns);
+                    {
+                        sent = earlier(sent, header.min_time_ns);
                     }
                     FrameRecord {
                         source: header.source,
@@ -433,7 +331,8 @@ impl<'image> Runner<'_, 'image> {
                 frontier_ns,
                 exclusive_horizon_ns,
                 events,
-                messages,
+                // The frame counts omit messages between LPs on this rank.
+                Some(self.channels.sent),
                 sent,
             );
             match self.exchange(
@@ -451,7 +350,7 @@ impl<'image> Runner<'_, 'image> {
                     #[cfg(feature = "viz")]
                     tap.complete(round);
                     frontier = frontier_ns;
-                    self.import(frames, round, &mut expected)?;
+                    self.import(frames, round)?;
                 }
                 Exchanged::Capacity(faults) => return Ok(Driven::Capacity(faults)),
                 Exchanged::PeerFailed => return Err(Failure::Peer),
@@ -478,49 +377,21 @@ impl<'image> Runner<'_, 'image> {
             clock.loop_wall_ns = elapsed_ns(started);
         }
 
-        for (worker, command) in self.commands.iter().enumerate() {
-            send_command(
-                command,
-                OwnedWorkerCommand::Finish {
-                    expected_inbound_batches: expected[worker],
-                },
-            )
-            .map_err(|error| self.fail(error))?;
-        }
-        let mut lps = Vec::new();
-        let mut finished = vec![false; workers];
-        for _ in 0..workers {
-            match receive_owned_reply(self.replies, 0) {
-                Ok(OwnedWorkerReply::Finished {
-                    worker,
-                    lps: worker_lps,
-                    #[cfg(feature = "planner-test-hooks")]
-                    post_merge_minima,
-                    ..
-                }) if !finished[worker] => {
-                    finished[worker] = true;
-                    lps.extend(worker_lps);
-                    // The post-import audit: per round, the least over the workers.
-                    #[cfg(feature = "planner-test-hooks")]
-                    for (record, minimum) in records.iter_mut().zip(post_merge_minima) {
-                        record.post_import_minimum_ns =
-                            min_time(record.post_import_minimum_ns, minimum);
-                    }
-                }
-                Ok(OwnedWorkerReply::Failed { error }) | Err(error) => {
-                    return Err(self.fail(error));
-                }
-                Ok(_) => return Err(self.fail(ExecutionError::WorkerChannelDisconnected)),
-            }
-        }
+        command_all(&mut self.state, &mut self.channels, None).map_err(|error| self.fail(error))?;
+        take_replies(&mut self.state, &mut self.channels).map_err(|error| self.fail(error))?;
         Ok(Driven::Done {
-            lps,
+            lps: std::mem::take(&mut self.state.lps),
             rounds: round,
             events: events_total,
             cross_records,
             records,
             clock: TIMING.then_some(clock),
         })
+    }
+
+    /// The least time that is pending at a worker or was sent in the last round.
+    fn least_ns(&self) -> Option<u64> {
+        self.state.least_ns.iter().copied().fold(None, earlier)
     }
 
     fn exchange(
@@ -539,58 +410,22 @@ impl<'image> Runner<'_, 'image> {
 
     /// The round's `batches` export batches from the workers, concatenated in arrival order.
     /// Each channel's records sit in one batch in emission order (one producer LP, drained by one
-    /// worker), so the order between batches reaches no frame. Handed-back import buffers are
-    /// kept as they arrive.
+    /// worker), so the order between batches reaches no frame.
     fn collect_exports(
         &mut self,
         batches: u64,
         round: u64,
     ) -> Result<Vec<RemoteEnvelope>, Failure> {
         let mut exports = Vec::new();
-        let mut received = 0;
-        loop {
-            // Every message already queued, then (until the round's exports are in) a wait: the
-            // handed-back buffers never pile up, even over rounds that export nothing.
-            let message = match self.ingress.remote.try_recv() {
-                Ok(message) => message,
-                Err(TryRecvError::Empty) if received == batches => break,
-                Err(TryRecvError::Empty) => self
-                    .ingress
-                    .remote
-                    .recv()
-                    .map_err(|_| self.fail(ExecutionError::WorkerChannelDisconnected))?,
-                Err(TryRecvError::Disconnected) => {
-                    return Err(self.fail(ExecutionError::WorkerChannelDisconnected));
-                }
-            };
-            match message {
-                OwnerMessage::Returned { owner, buffer } => {
-                    if let Some(kept) = self.import_buffers.get_mut(owner) {
-                        if kept.len() < 2 {
-                            kept.push(buffer);
-                        }
+        for _ in 0..batches {
+            match self.exports.recv() {
+                Ok(mut batch) if batch.round == round && batch.side.is_none() => {
+                    exports.append(&mut batch.envelopes);
+                    if self.spare.len() < 2 * self.workers {
+                        self.spare.push(batch);
                     }
                 }
-                OwnerMessage::Batch(batch) if batch.round == round => {
-                    let StaticOwnerBatch {
-                        source,
-                        mut envelopes,
-                        ..
-                    } = batch;
-                    exports.append(&mut envelopes);
-                    if let Some(route) = self.routes.get(source) {
-                        let _ = route.remote.send(OwnerMessage::Returned {
-                            owner: self.workers,
-                            buffer: envelopes,
-                        });
-                    }
-                    received += 1;
-                }
-                OwnerMessage::SprayChoices(_)
-                | OwnerMessage::Batch(_)
-                | OwnerMessage::Hpcc { .. } => {
-                    return Err(self.fail(ExecutionError::WorkerChannelDisconnected));
-                }
+                _ => return Err(self.fail(ExecutionError::WorkerChannelDisconnected)),
             }
         }
         Ok(exports)
@@ -679,13 +514,8 @@ impl<'image> Runner<'_, 'image> {
     }
 
     /// Decodes the frames sent to this partition and hands their records to the owning workers
-    /// as one batch per worker, counted in the next command's expected batches.
-    fn import(
-        &mut self,
-        frames: Vec<Frame>,
-        round: u64,
-        expected: &mut [u64],
-    ) -> Result<(), Failure> {
+    /// as one batch per worker, counted in the next command.
+    fn import(&mut self, frames: Vec<Frame>, round: u64) -> Result<(), Failure> {
         let mut batches = (0..self.workers).map(|_| None).collect::<Vec<_>>();
         for frame in frames {
             let header = frame.header();
@@ -710,42 +540,31 @@ impl<'image> Runner<'_, 'image> {
                             "a frame names an LP this partition does not own",
                         ))
                     })?;
-                let batch: &mut Vec<RemoteEnvelope> = batches[worker]
-                    .get_or_insert_with(|| self.import_buffers[worker].pop().unwrap_or_default());
+                let batch: &mut Batch = batches[worker]
+                    .get_or_insert_with(|| self.spare.pop().unwrap_or_else(empty_batch));
                 for record in records.as_chunks::<CHANNEL_RECORD_WORDS>().0 {
                     let (event, packet) =
                         decode_channel_record(record, target).map_err(|error| self.fail(error))?;
-                    batch.push(RemoteEnvelope { event, packet });
+                    batch.envelopes.push(RemoteEnvelope { event, packet });
                 }
             }
             self.frame_buffers.push(frame.into_words());
         }
         for (worker, batch) in batches.into_iter().enumerate() {
-            let Some(envelopes) = batch else {
+            let Some(mut batch) = batch else {
                 continue;
             };
-            self.routes[worker]
-                .remote
-                .send(OwnerMessage::Batch(StaticOwnerBatch {
-                    round,
-                    source: self.workers,
-                    envelopes,
-                }))
+            batch.round = round;
+            self.inboxes[worker]
+                .send(batch)
                 .map_err(|_| self.fail(ExecutionError::WorkerChannelDisconnected))?;
-            expected[worker] += 1;
+            self.state.batches[worker] += 1;
         }
         Ok(())
     }
 }
 
 use crate::partition::CHANNEL_RECORD_WORDS;
-
-fn min_time(left: Option<u64>, right: Option<u64>) -> Option<u64> {
-    match (left, right) {
-        (Some(left), Some(right)) => Some(left.min(right)),
-        (left, right) => left.or(right),
-    }
-}
 
 /// The partition's share of the run's complete state.
 fn collect_slice(

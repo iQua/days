@@ -851,6 +851,8 @@ fn run_one(
                 &mut links[0],
                 #[cfg(feature = "viz")]
                 tap,
+                #[cfg(not(feature = "viz"))]
+                (),
             ) {
                 Ok(RunnerEnd::Done(outcome, None)) => Ok(Ended::Done(vec![*outcome])),
                 Ok(RunnerEnd::Done(outcome, Some(clock))) => {

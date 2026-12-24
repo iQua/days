@@ -8,6 +8,7 @@ use super::rounds::{
     coordinate, least_pending, open_worker, work,
 };
 use super::*;
+use crossbeam::thread::{Scope, ScopedJoinHandle};
 
 #[cfg(feature = "viz")]
 pub(crate) use crate::viz::{Collect, Drain};
@@ -37,8 +38,9 @@ type Sent = ();
 type ToWorker = (Command, Request);
 type FromWorker<'image> = (Reply<CpuLp<'image>>, Sent);
 
+/// Reads zero unless a caller asked for times.
 #[derive(Clone, Copy)]
-struct Clock(Option<Instant>);
+pub(super) struct Clock(pub(super) Option<Instant>);
 
 impl Clock {
     #[inline(always)]
@@ -48,10 +50,9 @@ impl Clock {
 }
 
 /// One round of one worker, as a caller that asked for records sees it.
-struct WatchedRound {
+pub(super) struct WatchedRound {
     /// The least pending time at the start of the round.
-    #[cfg_attr(not(feature = "planner-test-hooks"), allow(dead_code))]
-    first_ns: Option<u64>,
+    pub(super) first_ns: Option<u64>,
     /// The processes that ran.
     ran: Vec<LpRoundWork>,
     sent: u64,
@@ -119,12 +120,12 @@ impl Watch {
     }
 }
 
-struct WorkerChannels<'run, 'image, T> {
+struct WorkerChannels<'image, T> {
     commands: Receiver<ToWorker>,
     inbox: Receiver<Batch>,
     /// One route to every worker, and in a partition one more to the runner.
-    routes: &'run [Sender<Batch>],
-    replies: &'run Sender<FromWorker<'image>>,
+    routes: Vec<Sender<Batch>>,
+    replies: Sender<FromWorker<'image>>,
     spin_before_park: u32,
     /// Polls left before this worker parks. Refilled once per round.
     polls: u32,
@@ -137,7 +138,7 @@ struct WorkerChannels<'run, 'image, T> {
     sent: Sent,
 }
 
-impl<T: Drain> WorkerChannels<'_, '_, T> {
+impl<T: Drain> WorkerChannels<'_, T> {
     #[inline(always)]
     fn commanded(&mut self, (command, request): ToWorker) -> Inbound {
         self.request = request;
@@ -145,7 +146,7 @@ impl<T: Drain> WorkerChannels<'_, '_, T> {
     }
 }
 
-impl<T: Drain> WorkerLinks for WorkerChannels<'_, '_, T> {
+impl<T: Drain> WorkerLinks for WorkerChannels<'_, T> {
     fn next(&mut self) -> Option<Inbound> {
         loop {
             // A closed inbox cannot happen while this worker holds a route to itself.
@@ -265,7 +266,7 @@ struct RoundLine {
     wall_ns: u64,
 }
 
-struct CoordinatorChannels<'run, 'image, 'sink, C> {
+pub(super) struct CoordinatorChannels<'run, 'image, 'sink, C> {
     commands: &'run [Sender<ToWorker>],
     replies: &'run Receiver<FromWorker<'image>>,
     spin_before_park: u32,
@@ -276,10 +277,36 @@ struct CoordinatorChannels<'run, 'image, 'sink, C> {
     #[cfg_attr(not(feature = "viz"), allow(dead_code))]
     tap: C,
     request: Request,
+    /// The events that crossed between processes in this round.
     #[cfg_attr(not(feature = "viz"), allow(dead_code))]
-    sent: Sent,
+    pub(super) sent: Sent,
     #[cfg(feature = "viz")]
     round: u64,
+}
+
+impl<'run, 'image, 'sink, C: Collect> CoordinatorChannels<'run, 'image, 'sink, C> {
+    pub(super) fn new(
+        pool: &'run Pool<'_, 'image>,
+        config: CpuConfig,
+        clock: Clock,
+        progress: Option<RoundProgress<'sink>>,
+        tap: C,
+    ) -> Self {
+        let records = config.round_records == CpuRoundRecords::PerRound;
+        Self {
+            commands: &pool.commands,
+            replies: &pool.replies,
+            spin_before_park: config.spin_before_park,
+            clock,
+            progress,
+            lines: records.then(|| (Instant::now(), Vec::new())),
+            tap,
+            request: Request::default(),
+            sent: Sent::default(),
+            #[cfg(feature = "viz")]
+            round: 0,
+        }
+    }
 }
 
 impl<'image, C: Collect> CoordinatorLinks<CpuLp<'image>>
@@ -293,6 +320,7 @@ impl<'image, C: Collect> CoordinatorLinks<CpuLp<'image>>
             }
             #[cfg(feature = "viz")]
             {
+                self.sent = 0;
                 let runs = matches!(command, Command::Run { .. });
                 self.request = runs && self.tap.request(Instant::now());
             }
@@ -329,10 +357,10 @@ impl<'image, C: Collect> CoordinatorLinks<CpuLp<'image>>
         }
         #[cfg(feature = "viz")]
         {
-            let (round, sent) = (self.round, std::mem::take(&mut self.sent));
+            let horizon_ns = u128::from(horizon_ns);
             self.tap.completed();
             self.tap
-                .merged(round, first_ns, u128::from(horizon_ns), events, sent);
+                .merged(self.round, first_ns, horizon_ns, events, self.sent);
             self.round += 1;
         }
     }
@@ -347,7 +375,7 @@ impl<'image, C: Collect> CoordinatorLinks<CpuLp<'image>>
 fn worker_thread<'image, T: Drain>(
     shard: WorkerShard<'image>,
     placement: &StaticPlacement,
-    mut channels: WorkerChannels<'_, 'image, T>,
+    mut channels: WorkerChannels<'image, T>,
 ) -> Vec<WatchedRound> {
     let worker = shard.worker;
     let (hpcc, spray) = (shard.hpcc_enabled, shard.has_spray);
@@ -396,15 +424,95 @@ fn worker_thread<'image, T: Drain>(
     channels.watch.map_or_else(Vec::new, |watch| watch.rounds)
 }
 
-/// The error that explains a failed run best. Waits until every worker has ended.
-fn first_error(replies: &Receiver<FromWorker<'_>>, initial: ExecutionError) -> ExecutionError {
-    let mut selected = initial;
-    while let Ok((reply, _)) = replies.recv() {
-        if let Reply::Failed(error) = reply {
-            selected = prefer_worker_error(selected, *error);
+/// The worker threads of a run and the ends of their channels.
+pub(super) struct Pool<'scope, 'image> {
+    commands: Vec<Sender<ToWorker>>,
+    replies: Receiver<FromWorker<'image>>,
+    /// The inboxes of the workers. Only the runner of a partition sends to them from outside.
+    pub(super) inboxes: Vec<Sender<Batch>>,
+    threads: Vec<ScopedJoinHandle<'scope, Vec<WatchedRound>>>,
+}
+
+impl<'scope, 'image> Pool<'scope, 'image> {
+    /// Starts one thread for every shard. `exports` takes what a partition sends to others.
+    pub(super) fn start<'env>(
+        scope: &'scope Scope<'env>,
+        shards: Vec<WorkerShard<'image>>,
+        placement: &'env StaticPlacement,
+        config: CpuConfig,
+        clock: Clock,
+        exports: Option<Sender<Batch>>,
+        tap: &mut impl Collect,
+    ) -> Self
+    where
+        'image: 'env,
+    {
+        let workers = shards.len();
+        let (reply_tx, replies) = bounded(workers.saturating_mul(2).max(1));
+        let (inboxes, receivers): (Vec<_>, Vec<_>) = (0..workers).map(|_| unbounded()).unzip();
+        let mut commands = Vec::with_capacity(workers);
+        let mut threads = Vec::with_capacity(workers);
+        for (shard, inbox) in shards.into_iter().zip(receivers) {
+            let (command_tx, command_rx) = bounded(1);
+            commands.push(command_tx);
+            let routes: Vec<_> = inboxes.iter().cloned().chain(exports.clone()).collect();
+            let channels = WorkerChannels {
+                commands: command_rx,
+                inbox,
+                routes,
+                replies: reply_tx.clone(),
+                spin_before_park: config.spin_before_park,
+                polls: config.spin_before_park,
+                clock,
+                watch: Watch::new(shard.worker, config),
+                tap: tap.worker(shard.worker),
+                request: Request::default(),
+                sent: Sent::default(),
+            };
+            threads.push(scope.spawn(move |_| worker_thread(shard, placement, channels)));
+        }
+        Self {
+            commands,
+            replies,
+            inboxes,
+            threads,
         }
     }
-    selected
+
+    /// The error that explains a failed run best. Waits until every worker has ended.
+    pub(super) fn first_error(self, initial: ExecutionError) -> ExecutionError {
+        drop(self.commands);
+        let mut selected = initial;
+        while let Ok((reply, _)) = self.replies.recv() {
+            if let Reply::Failed(error) = reply {
+                selected = prefer_worker_error(selected, *error);
+            }
+        }
+        selected
+    }
+
+    /// What the workers kept of their rounds. They have sent their last messages.
+    pub(super) fn watched(self) -> Result<Vec<Vec<WatchedRound>>, ExecutionError> {
+        let lost = |_| ExecutionError::WorkerChannelDisconnected;
+        let threads = self.threads.into_iter();
+        threads.map(|thread| thread.join().map_err(lost)).collect()
+    }
+}
+
+/// The state of a coordinator before the first round. The owners are its workers and, in a
+/// partition, the runner.
+pub(super) fn coordinator<'image>(workers: usize, owners: usize) -> Coordinator<CpuLp<'image>> {
+    Coordinator {
+        least_ns: vec![None; workers],
+        batches: vec![0; owners],
+        replied: vec![false; workers],
+        round: 0,
+        before_ns: None,
+        events: 0,
+        active: 0,
+        lps: Vec::new(),
+        totals: CpuRunTotals::default(),
+    }
 }
 
 /// Runs the shards to `run_end` on one thread each. This thread coordinates.
@@ -423,70 +531,15 @@ pub(super) fn run<'image>(
     let workers = config.workers;
     let clock = Clock(config.timings.then(Instant::now));
     crossbeam::scope(|scope| {
-        let (reply_tx, reply_rx) = bounded(workers.saturating_mul(2).max(1));
-        let (routes, inboxes): (Vec<_>, Vec<_>) = (0..workers).map(|_| unbounded()).unzip();
-        let mut commands = Vec::with_capacity(workers);
-        let mut threads = Vec::with_capacity(workers);
-        for (shard, inbox) in shards.into_iter().zip(inboxes) {
-            let (command_tx, command_rx) = bounded(1);
-            commands.push(command_tx);
-            let (routes, replies) = (routes.clone(), reply_tx.clone());
-            let drain = tap.worker(shard.worker);
-            threads.push(scope.spawn(move |_| {
-                let channels = WorkerChannels {
-                    commands: command_rx,
-                    inbox,
-                    routes: &routes,
-                    replies: &replies,
-                    spin_before_park: config.spin_before_park,
-                    polls: config.spin_before_park,
-                    clock,
-                    watch: Watch::new(shard.worker, config),
-                    tap: drain,
-                    request: Request::default(),
-                    sent: Sent::default(),
-                };
-                worker_thread(shard, placement, channels)
-            }));
-        }
-        drop(reply_tx);
-        drop(routes);
-        let mut state = Coordinator {
-            least_ns: vec![None; workers],
-            batches: vec![0; workers],
-            replied: vec![false; workers],
-            round: 0,
-            before_ns: None,
-            events: 0,
-            active: 0,
-            lps: Vec::with_capacity(image.nodes.len()),
-            totals: CpuRunTotals::default(),
-        };
-        let records = config.round_records == CpuRoundRecords::PerRound;
-        let mut channels = CoordinatorChannels {
-            commands: &commands,
-            replies: &reply_rx,
-            spin_before_park: config.spin_before_park,
-            clock,
-            progress,
-            lines: records.then(|| (Instant::now(), Vec::new())),
-            tap,
-            request: Request::default(),
-            sent: Sent::default(),
-            #[cfg(feature = "viz")]
-            round: 0,
-        };
+        let pool = Pool::start(scope, shards, placement, config, clock, None, &mut tap);
+        let mut state = coordinator(workers, workers);
+        let mut channels = CoordinatorChannels::new(&pool, config, clock, progress, tap);
         let result = coordinate(&mut state, &mut channels, lookahead_ns, run_end);
         let lines = channels.lines;
-        drop(commands);
         if let Err(error) = result {
-            return Err(first_error(&reply_rx, error));
+            return Err(pool.first_error(error));
         }
-        let mut watched = Vec::with_capacity(workers);
-        for thread in threads {
-            let rounds = thread.join();
-            watched.push(rounds.map_err(|_| ExecutionError::WorkerChannelDisconnected)?);
-        }
+        let watched = pool.watched()?;
         let mut totals = state.totals;
         let crossings = u128::from(totals.rounds) * workers as u128;
         totals.worker_wake_messages = crossings;
