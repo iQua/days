@@ -234,7 +234,7 @@ theorem hpcc_multicore :
     | Ok => cases Start.same same; exact new
   have started : Start.Starts compiled .Summary start.state := new_starts new
   let _ : Ord FelProof.Live.Lists.L := ⟨fun _ _ => .eq⟩
-  obtain ⟨_, V⟩ := SetupProof.passed_of accepts
+  obtain ⟨_, V⟩ := accepts.passed
   have stays : Left r 0 := (V.spare_iff (l := Start.first true false r.c r.d (sides compiled) compiled start.state log) started (d := timer) (by change timer ∈ imported compiled; rw [stored]; exact List.mem_singleton.mpr rfl)).mpr timer_loose
   obtain ⟨w, rounds, one', two'⟩ := threads_run r.c.marks
   obtain ⟨calls, memory⟩ := ran (marking compiled start.state log (HPCC := true))

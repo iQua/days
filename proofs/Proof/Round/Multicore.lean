@@ -20,6 +20,10 @@ variable {HeapT M A Y : Type} [Ord M]
 variable {HPCC SPRAY SWIFT : Bool} {c : Containers HeapT M A} {d : Driver A Start.State Y} {sides : Sides} {im : Image} {x : Start.State}
   {log : List (Visit HeapT M Start.State)} {mode : scalar.ObservationMode} {last' : Notes}
 
+/-- An accepted image has what a run with Swift needs. -/
+theorem swift_pairs (a : Accepted HPCC SPRAY SWIFT im last') (start : Start.Starts im mode x) : SwiftPairs (Start.first HPCC SPRAY c d sides im x log).setting :=
+  ⟨a.swift_ends, fun _ mem _ sender _ is _ => a.swift_typed start mem sender is⟩
+
 /-- **The multicore engine ends in the state of the serial engine**, for an accepted image.
 
     The serial engine starts with the state `x` that `new` returns, and it makes the calls `log` until its queue is `last` and its state `final`. For each LP `n`, `new_local` returns the state
@@ -55,8 +59,6 @@ theorem accepted_multicore (a : Accepted HPCC SPRAY SWIFT im last')
     rw [init.1, show c.marks = _ from E.machine.marks]
     exact congrArg canonicalizeEvents (List.map_congr_left fun e mem => congrArg (EventProof.wire e) (start.bits mem)).symm
   rw [← same] at rounds
-  obtain ⟨_, _, passed⟩ := a.premises.1
-  exact E.multicore (fun _ => ⟨_, accepted_ahead a start⟩) full pinned (least.trans least_delay.symm) ends rounds P W form fun _ =>
-    ⟨a.swift_ends, fun _ mem _ sender _ is _ => a.swift_typed passed.toPassed start mem sender is⟩
+  exact E.multicore (fun _ => ⟨_, accepted_ahead a start⟩) full pinned (least.trans least_delay.symm) ends rounds P W form fun _ => swift_pairs a start
 
 end RoundProof

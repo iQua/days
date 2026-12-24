@@ -23,12 +23,6 @@ theorem timer_kind : isTimer p = true ↔ kindOf p.kind = .rocePacingTimer := by
   unfold isTimer
   cases p.kind <;> simp [kindOf]
 
-theorem passed_of (a : Accept.Accepted HPCC SPRAY SWIFT im last) : ∃ via, Start.Passed im via := by
-  have p := a.premises.1
-  cases SWIFT with
-  | false => exact ⟨_, p.toPassed⟩
-  | true => obtain ⟨rfl, rfl, p⟩ := p; exact ⟨_, p.toPassed⟩
-
 /-- The number of a flow is its place. -/
 theorem flows_dense (a : Accept.Accepted HPCC SPRAY SWIFT im last) (i : Nat) (w : image.FlowDescriptor) (at' : im.flows.val[i]? = some w) : w.id.val = i := by
   obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp at'
@@ -45,7 +39,7 @@ theorem flow_once (a : Accept.Accepted HPCC SPRAY SWIFT im last) {f g : image.Fl
 /-- Each host state of the image belongs to an LP. -/
 theorem host_node (a : Accept.Accepted HPCC SPRAY SWIFT im last) {i : Nat} {h : image.HostState} (at' : im.host_states.val[i]? = some h) :
     ∃ n ∈ im.nodes.val, n.kind = .Host ∧ n.state_slot.val = i := by
-  obtain ⟨_, P⟩ := passed_of a
+  obtain ⟨_, P⟩ := a.passed
   have inside := (P.exact.1.2 i).mpr (List.getElem?_eq_some_iff.mp at').1
   simp only [Slots.named, List.mem_filterMap, Option.ite_none_right_eq_some] at inside
   obtain ⟨d, declared, kind, slot⟩ := inside
@@ -121,7 +115,7 @@ theorem named (a : Accept.Accepted HPCC SPRAY SWIFT im last) (mem : p ∈ im.ini
 /-- **The host that names a timer packet** is the one where the packet fires. -/
 theorem home_of (a : Accept.Accepted HPCC SPRAY SWIFT im last) (mem : p ∈ im.initial_packets.val) {k : Nat} (at' : TokenAt im k p.id) :
     ∃ n f, im.nodes.val[k]? = some n ∧ f ∈ im.flows.val ∧ f.id = p.flow ∧ n.id = ownerOf p f := by
-  obtain ⟨_, P⟩ := passed_of a
+  obtain ⟨_, P⟩ := a.passed
   obtain ⟨n, h, here, host, slot, names⟩ := at'
   have same_one : ∀ d ∈ im.initial_packets.val, d.id = p.id → d = p := fun d md id => List.inj_on_of_nodup_map P.packets md mem (congrArg UScalar.val id)
   refine ⟨n, ?_⟩
@@ -153,7 +147,7 @@ theorem home_of (a : Accept.Accepted HPCC SPRAY SWIFT im last) (mem : p ∈ im.i
 
 /-- **One host names a timer packet.** -/
 theorem named_once (a : Accept.Accepted HPCC SPRAY SWIFT im last) (mem : p ∈ im.initial_packets.val) {j k : Nat} (one : TokenAt im j p.id) (two : TokenAt im k p.id) : j = k := by
-  obtain ⟨_, P⟩ := passed_of a
+  obtain ⟨_, P⟩ := a.passed
   obtain ⟨m, f, hm, mf, idf, ownf⟩ := home_of a mem one
   obtain ⟨n, g, hn, mg, idg, owng⟩ := home_of a mem two
   obtain rfl := flow_once a mf mg (idf.trans idg.symm)
