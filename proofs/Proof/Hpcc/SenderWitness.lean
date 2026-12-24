@@ -73,10 +73,6 @@ theorem waiting_holds : SenderHolds 2 (generatorOf waiting 0#u64 0#u64 0#u64 0#u
 
 /-! ## Arithmetic on constants -/
 
-private theorem mul128 {x y z : U128} (h : z.val = x.val * y.val) : x * y = ok z := by
-  obtain ⟨w, run, value⟩ := u128_mul x y (by rw [← h]; exact Nat.le_of_lt_succ (by have := z.hBounds; scalar_tac))
-  rw [run, UScalar.eq_of_val_eq (h.trans value.symm)]
-
 private theorem add64 {x y z : U64} (h : z.val = x.val + y.val) : U64.checked_add x y = some z := by
   have v := U64.checked_add_bv_spec x y
   cases e : U64.checked_add x y with
@@ -89,22 +85,12 @@ private theorem add128 {x y z : U128} (h : z.val = x.val + y.val) : U128.checked
   | none => rw [e] at v; simp only at v; scalar_tac
   | some w => rw [e] at v; rw [UScalar.eq_of_val_eq (h.trans v.2.1.symm)]
 
-private theorem times128 {x y z : U128} (h : z.val = x.val * y.val) : U128.checked_mul x y = some z := by
-  have v := U128.checked_mul_bv_spec x y
-  cases e : U128.checked_mul x y with
-  | none => rw [e] at v; simp only at v; rw [← h] at v; scalar_tac
-  | some w => rw [e] at v; rw [UScalar.eq_of_val_eq (h.trans v.2.1.symm)]
-
 private theorem plus64 {x y z : U64} (h : z.val = x.val + y.val) : x + y = ok z := by
   obtain ⟨w, run, value⟩ := Protocols.success (U64.add_spec (x := x) (y := y) (by rw [← h]; scalar_tac))
   rw [run, UScalar.eq_of_val_eq (h.trans value.symm)]
 
 private theorem minus64 {x y z : U64} (h : x.val = z.val + y.val) : x - y = ok z := by
   obtain ⟨w, run, value⟩ := u64_sub x y (by omega)
-  rw [run, UScalar.eq_of_val_eq (show z.val = w.val by omega)]
-
-private theorem minus128 {x y z : U128} (h : x.val = z.val + y.val) : x - y = ok z := by
-  obtain ⟨w, run, value, _⟩ := Protocols.success (U128.sub_spec (x := x) (y := y) (by omega))
   rw [run, UScalar.eq_of_val_eq (show z.val = w.val by omega)]
 
 private theorem payload (psn n : U64) (h : n.val = HpccSpec.packetPayloadBytes 1000 3000 psn.val) :

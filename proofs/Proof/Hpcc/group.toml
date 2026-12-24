@@ -83,6 +83,7 @@ results = [
   "HpccSpec.tick_sends",
   "HpccSpec.tick_spaced",
   "HpccSpec.tick_later",
+  "HpccSpec.restart_stopped",
   "HpccSpec.aim_bounds",
   "HpccProof.admitted",
   "HpccProof.admitted_whole",
