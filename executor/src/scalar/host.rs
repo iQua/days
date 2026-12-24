@@ -999,8 +999,8 @@ impl TransitionState<'_> {
     /// The controller set changes as at a switch queue, and the transition is recorded with the
     /// host as the node and queue 0. When the last controller of a class resumes, an idle host
     /// with an eligible packet schedules `TxReady` at this instant, and every queue pair the pause
-    /// parked restarts on its next grid point strictly after it, each with one
-    /// `resume` sender row, in generator (`FlowId`) order.
+    /// parked restarts, on its next grid point strictly after it or, with HPCC, when its next frame
+    /// is due, each with one `resume` sender row, in generator (`FlowId`) order.
     // Out of line: only host-link PFC images reach it.
     #[inline(never)]
     fn host_pfc_remote_arrival(
@@ -2222,10 +2222,7 @@ impl TransitionState<'_> {
         )?;
         let total = sender.pacer.total_bytes;
         // The pair stays parked only while it waits for the link with bytes left to send.
-        let keep_parked = !sender.pacer_armed
-            && generator.next_emission.status != GeneratorStatus::Stopped
-            && sender.next_psn < total
-            && sender.snd_una < total;
+        let keep_parked = hpcc::keep_parked(generator, &sender);
         unpark(state.pfc, !keep_parked, flow.priority, position);
         let token = sender.pacing_timer_payload;
         qp::timers(

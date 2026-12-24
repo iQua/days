@@ -84,6 +84,9 @@ fn validate_generator_counters(
 ) -> Option<&'static str> {
     let total = sender.pacer.total_bytes;
     let mtu = sender.pacer.mtu_bytes;
+    if sender.pacer.credit_quanta != 0 {
+        return Some("HPCC pacer cannot hold credit");
+    }
     if generator.bytes_emitted > total {
         return Some("HPCC bytes_emitted exceeds total_bytes");
     }
@@ -161,7 +164,7 @@ fn validate_generator_status(
     let expected_status = if sender.snd_una >= total {
         GeneratorStatus::Finished
     } else if sender.pacer_armed {
-        crate::scalar::hpcc::armed_status(sender)
+        crate::scalar::hpcc::armed_status(generator, sender)
     } else {
         match generator.next_emission.status {
             GeneratorStatus::Blocked | GeneratorStatus::Stopped => generator.next_emission.status,

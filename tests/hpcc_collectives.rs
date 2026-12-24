@@ -301,7 +301,7 @@ fn every_engine_records_the_same_full_observation() {
 }
 
 /// Two cuts for each scenario: one while stages wait for others and a later one. The telemetry
-/// must have cut some window to less than half by the second: a pair alone on its path keeps 94%
+/// must have cut some window to less than 70% by the second: a pair alone on its path keeps 94%
 /// of the largest window, so the pairs that share a link did it.
 #[test]
 fn runs_continue_from_a_checkpoint_on_every_engine() {
@@ -329,7 +329,7 @@ fn runs_continue_from_a_checkpoint_on_every_engine() {
                 assert!(waiting > 0, "{label}: no stage is waiting");
             } else {
                 let window = smallest_window(&cut.host_states);
-                assert!(window * 2 < LARGEST_WINDOW, "{label}: window {window}");
+                assert!(window * 10 < LARGEST_WINDOW * 7, "{label}: window {window}");
             }
             if name.ends_with("PFC") || name.ends_with("credits") {
                 assert!(

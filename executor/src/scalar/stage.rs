@@ -389,7 +389,7 @@ pub(super) fn start_roce(
             sender.pacer.first_pacing_time_ns = now;
             sender.pacer_armed = true;
             generator.next_emission = ScheduledEmission {
-                status: hpcc::armed_status(&sender),
+                status: GeneratorStatus::Scheduled,
                 departure_time_ns: now,
                 payload: sender.pacing_timer_payload,
             };
