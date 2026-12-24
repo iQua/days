@@ -54,11 +54,6 @@ structure Answered (im : Image) : Prop where
   swift : ∀ t ∈ im.host_states.val, ∀ g ∈ t.generators.val, ∀ q, g.kind = .Swift q → ∃ s ∈ im.host_states.val, ∃ r ∈ (receiversOf s).swift, r.flow = g.flow ∧
     ∃ (token : Option Packet) (ticks head : Usize), RustSwift.validate.swift.validate_receiver_state q g.bytes_emitted r im.stop_time_ns token ticks head = ok (.Ok ())
 
-theorem Attended.sound (a : Attended im) : OnSpec.Attended im := by
-  intro h mh state has p mp
-  obtain ⟨h', mh', g, mg, r, s, _, kind, look, run⟩ := a h mh state has p mp
-  exact ⟨h', mh', g, mg, r, s, kind, look, run⟩
-
 /-- The senders of a transport. HPCC has the receivers of RoCE. -/
 def Speaks (g : image.FlowGeneratorState) : validate.senders.GeneratorTransport → Prop
   | .Tcp => ∃ q, g.kind = .Tcp q
@@ -227,7 +222,7 @@ theorem answered_of (lone : Start.Lone im) (hosts : Slots.Exact .Host im.nodes.v
     have low : j < 3 := by simpa [answering] using (List.getElem?_eq_some_iff.mp one).1
     have low' : k < 3 := by simpa [answering] using (List.getElem?_eq_some_iff.mp two).1
     have apart (all : Edges.Cumulative im g.flow) : recordFor u.roce_selective g.flow = none :=
-      OnSpec.bare_record (HostArm.unrecorded_bare (all u mu))
+      HostArm.recordFor_none (HostArm.unrecorded_bare (all u mu)).choose_spec
     obtain rfl : j = k := by
       rcases j with _ | _ | _ | j <;> rcases k with _ | _ | _ | k <;> first | rfl | omega | skip
       · exact absurd (apart role.2) role'.2

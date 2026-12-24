@@ -1,5 +1,6 @@
 imports = [
   "Proof.Accept.Run",
+  "Proof.Accept.RunOnSpec",
   "Proof.Accept.Compute",
   "Proof.Accept.Constant",
   "Proof.Accept.Credits",
@@ -41,8 +42,8 @@ results = [
   "DispatchProof.Accept.Accepted.apart",
   "DispatchProof.Accept.Accepted.sequenced",
   "DispatchProof.Accept.Accepted.bounds",
-  "DispatchProof.Accept.Parking.sound",
-  "DispatchProof.Accept.Parking.recovers",
+  "DispatchProof.Accept.Carded.attended",
+  "DispatchProof.Accept.senders_of",
   "DispatchProof.Accept.Sprayed.sprayable",
   "DispatchProof.Accept.Accepted.spraying",
   "DispatchProof.Accept.flags_of",

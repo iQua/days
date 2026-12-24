@@ -1,5 +1,4 @@
 import Proof.Accept.Accepted
-import Proof.Dispatch.OnSpec.SwiftTimers
 
 /-! # An accepted image for a run with Swift has no HPCC sender, and one for a run without Swift has no Swift sender
 

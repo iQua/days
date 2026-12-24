@@ -21,9 +21,8 @@ answered_premise
 table_premises 6#u64
 notes_premise
 path_premises
-asked_premises
 transport_premises true
-sender_premises asked
+sender_premises
 durations_premise
 theorem hpcc_checked : OnSpec.HpccChecked compiled where
   receivers := by

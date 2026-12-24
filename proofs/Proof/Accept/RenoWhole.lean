@@ -24,9 +24,8 @@ answered_premise
 table_premises 6#u64
 notes_premise
 path_premises
-asked_premises
 transport_premises false
-sender_premises asked
+sender_premises
 durations_premise
 
 /-- The notes of the validator. -/

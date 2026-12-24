@@ -28,6 +28,11 @@ def stageAt (stages : List (Option image.CollectiveStage)) (place : Nat) : Optio
 /-- The stage has not started. -/
 def gated (stage : Option image.CollectiveStage) : Bool := stage.any fun s => !s.activated
 
+theorem gated_iff {stages : List (Option image.CollectiveStage)} {place : Nat} :
+    gated (stageAt stages place) = true ↔ ∃ stage, stages[place]? = some (some stage) ∧ stage.activated = false := by
+  unfold gated stageAt
+  rcases stages[place]? with _ | _ | stage <;> simp
+
 /-- **The check of the tick and the status of one sender**, by its transport. -/
 def Scheduled (stop : U64) (g : image.FlowGeneratorState) (record : Option roce_selective.RoceSelectiveSenderState) (off : Bool) : Prop :=
   match g.kind, record with
@@ -162,6 +167,17 @@ private theorem entered {sets sets' : Waiting} {cls : U8} {place : Usize} (run :
       exact or_comm
     · simp [mine]
 
+/-- The scan reads the stage at a place, if the table has one. -/
+theorem stage_read {stages : Slice (Option image.CollectiveStage)} {i : Usize} : (if i.val < stages.val.length then do
+      let o ← Slice.index_usize stages i
+      core.option.Option.as_ref o
+    else ok none) = ok (stageAt stages.val i.val) := by
+  split
+  · next less =>
+    simp only [Slice.index_usize, Slice.getElem?_Usize_eq, List.getElem?_eq_getElem less, stageAt, core.option.Option.as_ref, bind_ok]
+    cases stages.val[i.val] <;> rfl
+  · next not => simp [stageAt, List.getElem?_eq_none (Nat.le_of_not_lt not)]
+
 section
 variable {T : Type} {rd : core.ops.function.Fn T event.FlowId (Option U8)} {p : T}
 
@@ -178,15 +194,7 @@ theorem loop_adds {records : Option roce_selective.HostSelectiveRoceState} {gens
   · have at_i : gens.index_usize i = ok gens.val[i.val] := by simp [Slice.index_usize, List.getElem?_eq_getElem h]
     obtain ⟨next, add, eq⟩ := Protocols.success (Usize.add_spec (x := i) (y := 1#usize) (Nat.le_trans h gens.length_ineq))
     change next.val = i.val + 1 at eq
-    have staged : (if i.val < stages.val.length then do
-        let o ← Slice.index_usize stages i
-        core.option.Option.as_ref o
-      else ok none) = ok (stageAt stages.val i.val) := by
-      split
-      · next less =>
-        simp only [Slice.index_usize, Slice.getElem?_Usize_eq, List.getElem?_eq_getElem less, stageAt, core.option.Option.as_ref, bind_ok]
-        cases stages.val[i.val] <;> rfl
-      · next not => simp [stageAt, List.getElem?_eq_none (Nat.le_of_not_lt not)]
+    have staged := stage_read (stages := stages) (i := i)
     simp only [h, ↓reduceIte] at run
     rw [staged, bind_ok, at_i, bind_ok] at run
     obtain ⟨o, asks, run⟩ := bound run
@@ -289,10 +297,9 @@ theorem waits_in_spec {T : Type} {rd : core.ops.function.Fn T event.FlowId (Opti
     | Swift q =>
       obtain ⟨record, look⟩ := HostArm.record_search_ends records g.flow
       have := checked record look
-      simp only [Scheduled, kind, sleeps] at this
+      simp only [Scheduled, kind] at this
       obtain ⟨token, ticks, timeouts, due, this⟩ := this
-      have blocked : g.next_emission.status = .Blocked := ((SwiftProof.validate_sender_timers_sound this).fresh rfl).2.1
-      rw [waits_of (.inr (.inr ⟨q, kind, rfl⟩)), blocked]; simp [CardProof.statusOf]
+      exact nomatch sleeps.symm.trans (SwiftProof.validate_sender_timers_sound this).free
     | _ => simp [scalar.card.waits, kind]
   -- A sender that runs.
   have sleeps : gated stage = false := by simpa using sleeps
@@ -346,7 +353,7 @@ theorem waits_in_spec {T : Type} {rd : core.ops.function.Fn T event.FlowId (Opti
     have := checked record look
     simp only [Scheduled, kind, sleeps] at this
     obtain ⟨token, ticks, timeouts, due, this⟩ := this
-    obtain ⟨need, is, this⟩ := (SwiftProof.validate_sender_timers_sound this).card rfl
+    obtain ⟨need, is, this⟩ := (SwiftProof.validate_sender_timers_sound this).card
     have is : swift.need q = ok need := (show swift.need q = RustSwift.swift.need q by with_unfolding_all rfl).trans is
     exact both (by simp only [validate.card.need, kind, is, bind_ok]) this (waits_of (.inr (.inr ⟨q, kind, rfl⟩)))
   | _ =>
@@ -401,12 +408,8 @@ theorem Carded.attended (c : Carded im) (asleep : ∀ s ∈ im.host_states.val, 
         have sleeps : gated (stageAt s.stages.val p) = true → ((∃ r, g.kind = .Roce r) ∨ ∃ q, g.kind = .Hpcc q) →
             g.next_emission.status = .Blocked := by
           intro off kind
-          unfold stageAt at off
-          cases there : s.stages.val[p]? with
-          | none => simp [there, gated] at off
-          | some stage => cases stage with
-            | none => simp [there, gated] at off
-            | some stage => exact asleep s ms p g stage at' there (by simpa [there, gated] using off) kind
+          obtain ⟨stage, there, off⟩ := gated_iff.mp off
+          exact asleep s ms p g stage at' there off kind
         obtain ⟨w, is, both⟩ := waits_in_spec (c.scheduled s ms p g at') sleeps read
         exact ⟨o, w, read, is, by cases w <;> simpa [reads] using both⟩
       rw [class_same]

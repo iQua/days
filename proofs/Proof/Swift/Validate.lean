@@ -13,7 +13,7 @@ Swift packet:
   range, Q16.16 window bounds, non-degenerate integer square-root scaling domain, target sum
   non-overflow, and forward hop match).
 - `validate_sender_timers_sound`: the counts of the pending ticks and timeouts are right, the card has the sender in the
-  status that its state asks for, and a sender of a stage that has not started is fresh (`Timed`).
+  status that its state asks for, and no stage holds the sender back (`Timed`).
 - `validate_sender_state_sound`: `SwiftSpec.validSenderState` and `SenderInv` hold, and `bytes_emitted ≤ total_bytes`.
 - `validate_receiver_state_sound`: `SwiftSpec.validReceiverConfig`, `SwiftSpec.validReceiverState`,
   and `RingInv` hold, active FIFO ring entries have positive bytes summing to `used_bytes` with
@@ -255,15 +255,10 @@ structure Timed (gen : image.FlowGeneratorState) (s : image.SwiftGenerator) (gat
   deadline : ¬(s.rto_ns.val > 0 ∧ s.snd_una.val < s.next_psn.val) → s.rto_deadline_ns.val = 0 ∧ rto_total.val = 0
   /-- With one there is one pending timeout, at the deadline. -/
   timeouts : s.rto_ns.val > 0 ∧ s.snd_una.val < s.next_psn.val → rto_total.val = 1 ∧ rto_at_deadline.val = 1
-  card : gated = false → ∃ need, swift.need s = ok need ∧
+  card : ∃ need, swift.need s = ok need ∧
     validate.card.status gen.next_emission s.pacer_armed need stop = ok (.Ok ())
-  fresh : gated = true → s.pacer_armed = false ∧ gen.next_emission.status = .Blocked ∧ s.has_sent = false ∧ s.has_sample = false ∧
-    s.in_retransmit = false ∧ gen.packets_emitted = 0#u64 ∧ gen.bytes_emitted = 0#u64 ∧ s.next_psn = 0#u64 ∧ s.snd_una = 0#u64 ∧
-    s.rto_deadline_ns = 0#u64 ∧ gen.next_emission.departure_time_ns = 0#u64 ∧ gen.feedback.arrivals = 0#u64
-
-private theorem status_ne (a b : image.GeneratorStatus) :
-    core.cmp.PartialEq.ne.trait_default image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus a b = ok (decide (a ≠ b)) := by
-  simp [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default, gen_status_eq_iff]
+  /-- A sender of a stage that has not started is refused. -/
+  free : gated = false
 
 /-- The check of the timeout: `rest` is what follows it. -/
 private theorem timeout_part {s : image.SwiftGenerator} {total due : U64} {e₁ e₂ e₃ e₄ e₅ e₆ : validate.swift.SwiftValidationRefusal}
@@ -304,6 +299,7 @@ theorem validate_sender_timers_sound {gen : image.FlowGeneratorState} {s : image
     (h : validate.swift.validate_sender_timers gen s gated tok ticks rto_total rto_at_deadline stop = ok (.Ok ())) :
     Timed gen s gated tok ticks rto_total rto_at_deadline stop := by
   unfold validate.swift.validate_sender_timers at h
+  obtain ⟨free, h⟩ := if_err_ok h
   cases tok with
   | none => exact False.elim (err_ne_ok _ () h)
   | some d =>
@@ -319,40 +315,13 @@ theorem validate_sender_timers_sound {gen : image.FlowGeneratorState} {s : image
   all_goals
     obtain ⟨count, h⟩ := if_err_ok h
     simp only [bne_iff_ne, ne_eq, not_not] at count
-    cases gated <;> simp only [Bool.false_eq_true, ite_true, ite_false] at h
-  case false.false | true.false =>
     obtain ⟨need, asked, h⟩ := bind_eq_ok_iff.mp h
     obtain ⟨res, card, h⟩ := bind_eq_ok_iff.mp h
     cases res with
     | Err e => exact False.elim (err_ne_ok _ () h)
     | Ok u =>
     obtain ⟨off, on, _⟩ := timeout_part h
-    exact ⟨⟨d, rfl, known⟩, payload, by rw [count, armed]; rfl, off, on, fun _ => ⟨need, asked, by rw [armed]; exact card⟩,
-      fun no => by cases no⟩
-  case true.true =>
-    obtain ⟨_, _, h⟩ := timeout_part h
-    iterate 6 obtain ⟨_, h⟩ := if_err_ok h
-    exact False.elim (err_ne_ok _ () h)
-  case false.true =>
-    obtain ⟨off, on, h⟩ := timeout_part h
-    obtain ⟨packets, h⟩ := if_err_ok h
-    obtain ⟨bytes, h⟩ := if_err_ok h
-    obtain ⟨arrivals, h⟩ := if_err_ok h
-    obtain ⟨next, h⟩ := if_err_ok h
-    obtain ⟨una, h⟩ := if_err_ok h
-    obtain ⟨deadline, h⟩ := if_err_ok h
-    obtain ⟨sample, h⟩ := if_err_ok h
-    obtain ⟨sent, h⟩ := if_err_ok h
-    obtain ⟨again, h⟩ := if_err_ok h
-    simp only [status_ne, bind_ok] at h
-    obtain ⟨status, h⟩ := if_err_ok h
-    obtain ⟨departs, _⟩ := if_err_ok h
-    simp only [bne_iff_ne, ne_eq, not_not, Bool.not_eq_true] at packets bytes arrivals next una deadline sample sent again departs
-    have status : gen.next_emission.status = .Blocked := by
-      revert status
-      cases gen.next_emission.status <;> simp
-    exact ⟨⟨d, rfl, known⟩, payload, by rw [count, armed]; rfl, off, on, fun no => (by cases no),
-      fun _ => ⟨armed, status, sent, sample, again, packets, bytes, next, una, deadline, departs, arrivals⟩⟩
+    exact ⟨⟨d, rfl, known⟩, payload, by rw [count, armed]; rfl, off, on, ⟨need, asked, by rw [armed]; exact card⟩, by simpa using free⟩
 
 /-- Accepted `validate_sender_config` and `validate_sender_state` imply `SwiftSpec.validSenderState` but for the retransmission timer,
     `SenderInv`, `bytes_emitted ≤ total_bytes`, and the outstanding bytes of the generator. -/
