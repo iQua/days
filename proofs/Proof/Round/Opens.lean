@@ -78,6 +78,18 @@ theorem held_at {d : Node} {q : Nat} {w : Bool} : (q, w) ∈ heldAt im d ↔ (w 
         · refine ⟨u, inside, .inr ⟨is, ?_⟩⟩
           cases busy : u.in_service <;> rw [busy] at mem <;> simp_all
 
+/-- **The image has the arrival of each packet in transmission.** The validator asks for it (`Accepted.arriving`). -/
+theorem arrives {HPCC SPRAY : Bool} {last : DispatchProof.Accept.Notes} (a : DispatchProof.Accept.Accepted HPCC SPRAY SWIFT im last) : Arriving im := by
+  obtain ⟨_, V⟩ : ∃ via, Start.Passed im via := by
+    have p := a.premises.1
+    cases SWIFT with
+    | false => exact ⟨_, p.toPassed⟩
+    | true => obtain ⟨rfl, rfl, p⟩ := p; exact ⟨_, p.toPassed⟩
+  intro n mem p sends
+  obtain ⟨e, listed, kind, _, id⟩ := (Start.completions_match V.services V.nodes V.targets V.one).2 n mem p.val (held_at.mpr (.inr ⟨rfl, List.mem_map_of_mem sends⟩))
+  obtain ⟨f, arrival, comes, same⟩ := a.arriving e listed kind
+  exact ⟨f, arrival, comes, same.trans (UScalar.eq_of_val_eq id)⟩
+
 variable {left : Nat → Prop} {pin : Node → Nat → Prop} {resident : Node → List Packet} {segments : Node → Slice Packet}
 
 /-- The serial engine starts with the choices of the image. -/
@@ -228,9 +240,9 @@ theorem opens (a : DispatchProof.Accept.Accepted HPCC SPRAY SWIFT im last') (pac
     (locals : ∀ n ∈ im.nodes.val, TcpProof.Bank.Reads (src n) (it n) (resident n) ∧ (resident n).length ≤ 2 ^ 30 ∧
       scalar.TransitionState.new_local (src n) im n (it n) (segments n) mode = ok (.Ok (y n))) :
     let r := (Start.first HPCC SPRAY c d sides im x log).setting
-    ∀ {t : Tables r.d r.image}, (im.spray.isSome = true → Arriving im) → Handed im (Left r) resident pin segments → Point r last final x before log → InitialMachine r.image before → Shipped r t SWIFT →
+    ∀ {t : Tables r.d r.image}, Handed im (Left r) resident pin segments → Point r last final x before log → InitialMachine r.image before → Shipped r t SWIFT →
       Whole r.c.marks (Left r) pin (x, y) x before.pending [] (seated r.c.marks before.pending y) ∧ (∀ n ∈ x.image.nodes.val, Formed SWIFT n (seated r.c.marks before.pending y n).state) ∧ Pinned r pin := by
-  intro r t arriving H P init E
+  intro r t H P init E
   have start : Starts im mode x := new_starts packets wire new
   have X := new_loads new
   have Z : ∀ n ∈ im.nodes.val, StartsLocal im n (resident n) mode (y n) := fun n mem => new_local_starts (locals n mem).1 (locals n mem).2.1 (locals n mem).2.2
@@ -254,7 +266,7 @@ theorem opens (a : DispatchProof.Accept.Accepted HPCC SPRAY SWIFT im last') (pac
     simpa [slice_val, eq] using flow_ids_dense a.flowIds i (by simpa [slice_val] using inside)
   have C : Checked im resident pin x := by
     refine checked_of start few approved.spraying.lively dense (fun n mem kind => rooted_of (r := r) E dense (show Slots.Exact .Host im.nodes.val im.host_states.val.length by simpa [slice_val] using (Slots.state_slots a.slots).1) mem kind) S events
-      (fun n mem => (at_node start (Z n mem)).1) (fun e listed kind n mem target => ?_) arriving H
+      (fun n mem => (at_node start (Z n mem)).1) (fun e listed kind n mem target => ?_) (fun _ => arrives a) H
     obtain ⟨m, member, own, supports⟩ := (rep.machine.2.2.2.1 _ (events e listed)).2
     have : m = descriptor n := List.inj_on_of_nodup_map E.machine.ids member (E.shared.declared n mem) (own.symm.trans (congrArg UScalar.val target))
     subst this

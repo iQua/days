@@ -530,13 +530,6 @@ fn timeout_does_not_make_an_unreachable_wakeup_valid() {
 
 #[test]
 fn backends_preserve_accepted_orphan_packet_snapshots() {
-    let mut lost_remote = in_flight_image(4);
-    lost_remote
-        .initial_events
-        .retain(|event| event.kind == EventKind::TxComplete);
-    validate(&lost_remote, Backend::Scalar).unwrap();
-    validate(&lost_remote, Backend::Cpu { workers: 2 }).unwrap();
-
     let mut orphan_ready = ready_token_and_remote_arrival_image();
     orphan_ready
         .initial_events
@@ -546,9 +539,7 @@ fn backends_preserve_accepted_orphan_packet_snapshots() {
     validate(&orphan, Backend::Scalar).unwrap();
     validate(&orphan, Backend::Cpu { workers: 2 }).unwrap();
 
-    for image in [lost_remote, orphan] {
-        assert_full_parity(&image);
-    }
+    assert_full_parity(&orphan);
 }
 
 fn assert_full_parity(image: &SimulationImage) {
@@ -2817,8 +2808,8 @@ fn port_lps_take_independent_same_time_tx_ready_continuations() {
     image.switch_states[1].queues[0].in_service = Some(queue_b_in_service);
     image.switch_states[1].queues[0].tx_ready_pending = false;
     image.switch_states[1].queues[0].queue_capacity_packets = 1;
-    image.switch_states[0].next_origin_seq = 1;
-    image.switch_states[1].next_origin_seq = 1;
+    image.switch_states[0].next_origin_seq = 2;
+    image.switch_states[1].next_origin_seq = 2;
     image.initial_events = vec![
         Event {
             key: EventKey {
@@ -2843,6 +2834,21 @@ fn port_lps_take_independent_same_time_tx_ready_continuations() {
             payload: queue_b_in_service,
         },
     ];
+    for (link, packet) in [(1, queue_a_in_service), (2, queue_b_in_service)] {
+        let link = image.links[link];
+        image.initial_events.push(Event {
+            key: EventKey {
+                time_ns: 10 + link.propagation_ns,
+                phase: event_phase(EventKind::RemoteArrival),
+                origin_node: link.source,
+                origin_seq: 1,
+            },
+            target: link.target,
+            kind: EventKind::RemoteArrival,
+            payload: packet,
+        });
+    }
+    image.initial_events.sort_unstable_by_key(|event| event.key);
 
     validate(&image, Backend::Scalar).unwrap();
     validate(&image, Backend::Cpu { workers: 4 }).unwrap();
@@ -2896,7 +2902,7 @@ fn port_lps_take_independent_same_time_tx_ready_continuations() {
             origin_sequence(queue_b_waiting, EventKind::TxComplete),
             origin_sequence(queue_b_waiting, EventKind::RemoteArrival),
         ),
-        (2, 3, 2, 3)
+        (3, 4, 3, 4)
     );
 }
 
@@ -3817,14 +3823,13 @@ fn only_in_service_packets_can_also_be_in_flight() {
 }
 
 #[test]
-fn generic_completion_without_an_arrival_retains_its_descriptor() {
+fn a_completion_without_an_arrival_is_refused() {
     let mut orphan = in_flight_image(4);
+    admission::resume(&orphan, None);
     orphan
         .initial_events
         .retain(|event| event.kind == EventKind::TxComplete);
-    let drained = admission::resume(&orphan, None);
-    assert_eq!(drained.resident_packets, orphan.initial_packets);
-    assert!(drained.pending_events.is_empty());
+    admission::reject(&orphan, "completion has no RemoteArrival");
 }
 
 #[test]

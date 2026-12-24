@@ -78,7 +78,7 @@ macro "accepted_with" packets:term:max paths:term:max spraying:term:max : term =
     events := scanned
     services := services
     owners := owners
-    positions := ⟨_, _, never _, never _, (), (), places, fun _ _ _ _ => by simp [never]⟩
+    positions := ⟨_, never _, (), places, fun _ _ _ _ => by simp [never]⟩
     driven := by handlers_chosen
     alone := alone
     planned := by first | exact plan_accepted | exact fun _ is => absurd (show none = some _ from is) (by simp)

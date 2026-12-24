@@ -54,21 +54,21 @@ theorem no_choice (E : Shipped r t SWIFT) (P₀ : Point r last final r.x₀ befo
 
 end
 
-variable [Ord M] {SPRAY SWIFT : Bool} {d : Driver A Start.State Y} {sides : Sides} {x : Start.State} {log : List (Visit HeapT M Start.State)} {mode : scalar.ObservationMode} {last' : Notes}
+variable [Ord M] {HPCC SPRAY SWIFT : Bool} {d : Driver A Start.State Y} {sides : Sides} {x : Start.State} {log : List (Visit HeapT M Start.State)} {mode : scalar.ObservationMode} {last' : Notes}
 
 /-- **At the end of the threads the coordinator has the last state of the serial engine** (`Last`), under the premises of `accepted_threads`. -/
-theorem accepted_last (a : Accepted false SPRAY SWIFT im last') (packets : im.initial_packets.val.length ≤ 2 ^ 30) (wire : (placed im).length ≤ 2 ^ 30)
+theorem accepted_last (a : Accepted HPCC SPRAY SWIFT im last') (packets : im.initial_packets.val.length ≤ 2 ^ 30) (wire : (placed im).length ≤ 2 ^ 30)
     -- the serial engine
-    (new : scalar.TransitionState.new im mode = ok (.Ok x)) {t : Tables d (Start.first false SPRAY c d sides im x log).setting.image}
-    (o : Driven (Start.first false SPRAY c d sides im x log).setting t) (tables : Tables' last' t)
-    (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch false SPRAY SWIFT)
-    (fallback : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind) {q last : Queue HeapT M} {y₀ : Y} {final : Start.State}
-    (startup : Startup c (Start.first false SPRAY c d sides im x log).setting.image q)
+    (new : scalar.TransitionState.new im mode = ok (.Ok x)) {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
+    (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) (tables : Tables' last' t)
+    (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT)
+    {q last : Queue HeapT M} {y₀ : Y} {final : Start.State}
+    (startup : Startup c (Start.first HPCC SPRAY c d sides im x log).setting.image q)
     (calls : DispatchProof.Calls c d q x y₀ (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final)
     (memory : ∀ visit ∈ log, StorageOK c visit)
     -- the loader
     {B : Type} {OP : core.ops.function.Fn B Usize Bool} {owned : B} (every : ∀ k, OP.call owned k = ok true) {lps : alloc.vec.Vec (cpu.CpuLp HeapT M)} {count : U64}
-    (run : cpu.start.build_owned_lps c.store.heap c.store.map OP im mode owned = ok (.Ok (lps, count))) (arriving : im.spray.isSome = true → Opening.Arriving im)
+    (run : cpu.start.build_owned_lps c.store.heap c.store.map OP im mode owned = ok (.Ok (lps, count)))
     -- the threads
     {n : Usize} {loads : Option (Slice U128)} {lists : alloc.vec.Vec (alloc.vec.Vec (cpu.CpuLp HeapT M))} (deals : cpu.start.deal (dealing c) lps loads n = ok lists)
     {many : Usize} {foreign : Bool} (locates : cpu.start.locate (dealing c) (alloc.vec.Vec.deref lists) many foreign = ok (.Ok p))
@@ -79,20 +79,20 @@ theorem accepted_last (a : Accepted false SPRAY SWIFT im last') (packets : im.in
     {C : cpu.rounds.CoordinatorLinks U (cpu.CpuLp HeapT M)} {told : U → List (Usize × cpu.rounds.Command)} {took : U → List (cpu.rounds.Reply (cpu.CpuLp HeapT M))}
     {h : Fin n.val → Worker.History HeapT M} {k : Coordinator.History HeapT M} {workers : Fin n.val → cpu.rounds.Worker HeapT M} {coordinator : cpu.rounds.Coordinator (cpu.CpuLp HeapT M)}
     (pushes : Pushes c) (hears : Hears L out said heard) (leads : Leads C told took)
-    (runs : ∀ w, Worker.Thread c p false SPRAY L out said heard n (number w) (parts w) (h w) (workers w))
+    (runs : ∀ w, Worker.Thread c p HPCC SPRAY L out said heard n (number w) (parts w) (h w) (workers w))
     (leading : Coordinator.Thread C told took n delay stop k coordinator) (delivered : Delivered n h k) :
-    let r := (Start.first false SPRAY c d sides im x log).setting
+    let r := (Start.first HPCC SPRAY c d sides im x log).setting
     final.image = im ∧ final.observation_mode = mode ∧
       ∃ o after z, Point r last final final after [] ∧ Last c (RoundProof.Left r) (pinOf lps.val) o final after.pending z coordinator.lps.val := by
   intro r
   obtain ⟨_, V⟩ := SetupProof.passed_of a
   have start : Start.Starts im mode x := new_starts packets wire new
-  have stays : ∀ p ∈ imported im, (RoundProof.Left r p.id.val ↔ Loose im p) := fun p mem => V.spare_iff (l := Start.first false SPRAY c d sides im x log) start mem
+  have stays : ∀ p ∈ imported im, (RoundProof.Left r p.id.val ↔ Loose im p) := fun p mem => V.spare_iff (l := Start.first HPCC SPRAY c d sides im x log) start mem
   obtain ⟨order, _⟩ := SetupProof.node_order a every run
-  obtain ⟨y, reads, after, z, P, W, holds, dealt', nodes⟩ := accepted_threads a packets wire new o tables ops fallback startup calls memory every run arriving deals locates starts full least ends fits pushes hears leads
+  obtain ⟨y, reads, after, z, P, W, holds, dealt', nodes⟩ := accepted_threads a packets wire new o tables ops startup calls memory every run deals locates starts full least ends fits pushes hears leads
     runs leading delivered
-  obtain ⟨before, init, P₀, E⟩ := accepted_shipped a start o tables ops fallback startup calls memory
-  obtain ⟨_, _, ⟨it, resident, segments, locals, _⟩, _⟩ := SetupProof.started a arriving packets stays every run reads
+  obtain ⟨before, init, P₀, E⟩ := accepted_shipped a start o tables ops startup calls memory
+  obtain ⟨_, _, ⟨it, resident, segments, locals, _⟩, _⟩ := SetupProof.started a packets stays every run reads
   have still := still_of P.sync
   have net : final.image = im := still.image
   obtain ⟨⟨q, _, _, _, stop', rep⟩, _, sync⟩ := id P
@@ -131,7 +131,7 @@ theorem accepted_last (a : Accepted false SPRAY SWIFT im last') (packets : im.in
       | Host => simp only [kind] at role; obtain ⟨_, _, _, _, loaded⟩ := role; exact unrecorded loaded.unused
       | Switch => simp only [kind] at role; obtain ⟨_, _, _, _, loaded⟩ := role; exact unrecorded loaded.unused⟩
     live := fun q x here => by
-      obtain ⟨x', here', alive⟩ := live_iff.mp (by rw [Ended.live (l := Start.first false SPRAY c d sides im _ log) ended V start here]; nofun)
+      obtain ⟨x', here', alive⟩ := live_iff.mp (by rw [Ended.live (l := Start.first HPCC SPRAY c d sides im _ log) ended V start here]; nofun)
       cases here.symm.trans here'
       exact alive
     spare := fun q left _ => by

@@ -34,9 +34,8 @@ structure Passed (im : Image) (via : Wiring.Choices) : Prop where
     im.initial_events.deref = ok (.Ok ())
   services : validate.placement.service_events im.nodes.deref im.host_states.deref im.switch_states.deref
     im.initial_events.deref = ok (.Ok ())
-  places : ∃ (T0 T1 : Type) (segment : core.ops.function.Fn T0 event.PayloadId Bool)
-    (siblings : core.ops.function.Fn T1 (Raw × Raw) Bool) (s0 : T0) (s1 : T1),
-    validate.placement.positions segment siblings im.initial_events.deref s0 s1 = ok (.Ok ()) ∧
+  places : ∃ (T1 : Type) (siblings : core.ops.function.Fn T1 (Raw × Raw) Bool) (s1 : T1),
+    validate.placement.positions siblings im.initial_events.deref s1 = ok (.Ok ()) ∧
       Siblings im via siblings s1
   stands : Stands im via
   lanes : Lanes im
@@ -114,7 +113,7 @@ theorem Passed.named (p : Passed im via) :
   | RemoteArrival => obtain ⟨q, mq, id, _⟩ := p.stands.brought e mem (.inl kind); exact ⟨q, mq, id⟩
   | PacingTimer => obtain ⟨q, mq, id, _⟩ := p.claims e mem kind; exact ⟨q, mq, id⟩
   | TxReady =>
-    obtain ⟨_, _, _, _, _, _, places, _⟩ := p.places
+    obtain ⟨_, _, _, places, _⟩ := p.places
     exact absurd kind ((Placed.positions places).quiet e (by simpa [slice_val] using mem))
   | TxComplete =>
     have low := p.targets e mem
@@ -139,7 +138,7 @@ theorem Passed.claimed (p : Passed im via) :
 /-- The validator placed each packet of the image on its course. -/
 theorem Passed.positions (p : Passed im via) (h : Imports bits im c' net)
     (distinct : ∀ q, (Wiring.courseOf net im via q).Nodup) : Positions im (Wiring.courseOf net im via) := by
-  obtain ⟨_, _, segment, siblings, s0, s1, places, pairs⟩ := p.places
+  obtain ⟨_, siblings, s1, places, pairs⟩ := p.places
   exact p.stands.positions (follows h p.flows) distinct p.claimed.2 p.services places p.nodes p.targets p.one pairs
     (p.lanes.course h p.flows p.links) p.made
 
@@ -164,7 +163,7 @@ theorem Passed.stage (p : Passed im via) (start : Starts im mode x) (choices : D
   obtain ⟨claims, outside⟩ := p.claimed
   have distinct := (Wiring.wired tabled decoded).distinct
   have positions := p.positions h distinct
-  obtain ⟨_, _, segment, siblings, s0, s1, places, siblings'⟩ := p.places
+  obtain ⟨_, siblings, s1, places, siblings'⟩ := p.places
   have single : Placed.Single siblings s1 im.initial_events.val := by simpa only [slice_val] using Placed.positions places
   have named : ∀ e ∈ im.initial_events.val, e.kind = .PacingTimer → ∃ q ∈ im.initial_packets.val, q.id.val = e.payload.val :=
     fun e me kind => (p.claims e me kind).imp fun _ found => ⟨found.1, congrArg UScalar.val found.2.1⟩

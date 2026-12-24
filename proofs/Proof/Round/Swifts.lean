@@ -118,8 +118,10 @@ theorem Shipped.timed_swift (kind' : s.parent.kind = .PacingTimer) (q : Nat) :
       · cases eq
         rcases data with data | data <;> rw [show x.descriptor.kind = _ from data] <;> rfl
 
-/-- The worker has the token of a Swift pair whose timeout is due. -/
-theorem Shipped.tokened_swift (pinned : Pinned r pin) (host : n.kind = .Host) (keeps : ∀ q, pin n q → packets l q ≠ none)
+end
+
+/-- The worker has the timer packet of a queue pair whose timeout is due. -/
+theorem Shipped.keeps_token (E : Shipped r t SWIFT) (T : Taken r SWIFT s before b f) (member : n ∈ s.before.image.nodes.val) (pinned : Pinned r pin) (host : n.kind = .Host) (keeps : ∀ q, pin n q → packets l q ≠ none)
     {x : StoreSpec.Entry image.PacketDescriptor} (here : packets s.before s.parent.payload.val = some x) (token : Paces x.descriptor.kind) (sends : Sends s.before n x.descriptor.flow) :
     packets l s.parent.payload.val ≠ none := by
   have still := still_of T.sync
@@ -130,7 +132,7 @@ theorem Shipped.tokened_swift (pinned : Pinned r pin) (host : n.kind = .Host) (k
   obtain ⟨h₀, there, v₀, mem, own⟩ := source_of still L.state (List.mem_of_getElem? L.generator)
   have known := E.shared.listed.packet (during.identified (p := s.parent.payload.val) (t := SwitchArm.factsOf x.descriptor)
     (show (packets s.before s.parent.payload.val).map _ = _ by rw [here]; rfl))
-  have kind' : (r.image.packetIdentity s.parent.payload.val).kind = .rocePacingTimer := by rw [known]; rcases token with token | token <;> simp only [SwitchArm.factsOf, token] <;> rfl
+  have kind' : (r.image.packetIdentity s.parent.payload.val).kind = .rocePacingTimer := by rw [known]; rcases token with token | token | token <;> simp only [SwitchArm.factsOf, token] <;> rfl
   obtain ⟨-, away, u, first, -⟩ := E.tokens _ kind'
   have now : SwitchArm.content s.before s.parent.payload.val = some u := during.tokens _ u first away fun no => by
     rw [kind'] at no; rcases no with no | no <;> cases no
@@ -141,11 +143,9 @@ theorem Shipped.tokened_swift (pinned : Pinned r pin) (host : n.kind = .Host) (k
   cases eq
   exact keeps _ (pinned.tokens n (still.image ▸ member) host h₀ there v₀ mem _ _ first token (flow.symm.trans own.symm))
 
-end
-
 /-- **Each handler does the same at the worker**, in a run with Swift. `ended`: both ends of a flow of Swift have a state of Swift. -/
 theorem Shipped.agree_swift (E : Shipped r t true) (off : r.HPCC = false) (pinned : Pinned r pin) (ended : HostArm.SwiftEnds r.net) :
-    Agree r.c.marks r.SPRAY true (Left r) pin (Stands r true) := by
+    AgreeOff r.c.marks r.SPRAY true (Left r) pin (Stands r true) := by
   intro n s l l' cs P form stands owner idle keeps call call'
   obtain ⟨before, b, f, T⟩ := stands
   obtain ⟨calm, first⟩ := E.ends rfl
@@ -220,10 +220,10 @@ theorem Shipped.agree_swift (E : Shipped r t true) (off : r.HPCC = false) (pinne
       simp only [scalar.TransitionState.dispatch_selected, stage_index.StageScanProbe.note_dispatch, bind_ok] at one
       obtain ⟨⟨_, _, _⟩, one, eq⟩ := Completion.bound one
       cases same eq
-      exact E.tokened_swift T member pinned host keeps here (.inl token) (timeout_sends store here token one)
+      exact E.keeps_token T member pinned host keeps here (.inl token) (timeout_sends store here token one)
     refine handled (swift_timeout_same P host kind' without chosen known (fun x here token => ?_) serial local') (fun _ h => h)
       (fun q => ⟨fun h => h.elim, fun ⟨h, _⟩ => ?_⟩) (fun _ h => h.elim) (fun _ h => h.elim) fun _ h => h
-    · exact E.tokened_swift T member pinned host keeps here (.inr token) (swift_timeout_sends store here (Into.swift_timeout enters host kind' store here token serial.driven))
+    · exact E.keeps_token T member pinned host keeps here (.inr (.inl token)) (swift_timeout_sends store here (Into.swift_timeout enters host kind' store here token serial.driven))
     · rcases h with h | h | ⟨h, _⟩ <;> cases branch.2.trans h
   case HostPacingTimer =>
     have kind' : s.parent.kind = .PacingTimer := kind_injective branch.2.symm
@@ -235,12 +235,5 @@ theorem Shipped.agree_swift (E : Shipped r t true) (off : r.HPCC = false) (pinne
       · cases settled.one _ _ _ (show At (Left r) s.before s.pending _ (.line n.id.val) from ⟨n, member, rfl, inside⟩) (show At (Left r) s.before s.pending _ .left from left)
       · exact ids (.inr (.inr ⟨branch.2.symm, left⟩)) inside
     · cases branch.2.trans no
-
-/-- **Each handler does the same at the worker**, in a run without HPCC. -/
-theorem Shipped.agree (E : Shipped r t SWIFT) (off : r.HPCC = false) (pinned : Pinned r pin) (ended : SWIFT = true → HostArm.SwiftEnds r.net) :
-    Agree r.c.marks r.SPRAY SWIFT (Left r) pin (Stands r SWIFT) := by
-  cases SWIFT with
-  | false => exact E.agree_plain off pinned
-  | true => exact E.agree_swift off pinned (ended rfl)
 
 end RoundProof

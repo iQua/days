@@ -10,7 +10,8 @@ All of it is a function of the host, so the worker has what the serial engine ha
 
 namespace RoundProof.Opening
 
-open Aeneas Aeneas.Std Result RustTime DispatchProof LocalProof
+open Aeneas Aeneas.Std Result RustTime DispatchProof
+open LocalProof hiding next
 open DispatchProof.Start hiding State Packet Table
 open private none_loop without_loop from Proof.Dispatch.SwiftStore
 

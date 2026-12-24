@@ -37,7 +37,7 @@ theorem services : validate.placement.service_events compiled.nodes.deref compil
     compiled.initial_events.deref = ok (.Ok ()) := by
   evaluate
 
-theorem places : validate.placement.positions (never _) (never _) compiled.initial_events.deref () () = ok (.Ok ()) := by
+theorem places : validate.placement.positions (never _) compiled.initial_events.deref () = ok (.Ok ()) := by
   evaluate
 
 /-- The first origin number that is free at each node. -/
@@ -360,7 +360,7 @@ theorem approved : Approved false false compiled where
   carried := carried
   owners := owners
   services := services
-  places := ⟨_, _, never _, never _, (), (), places, fun _ _ _ _ => by simp [never]⟩
+  places := ⟨_, never _, (), places, fun _ _ _ _ => by simp [never]⟩
   stands := by rw [imagePath_off (im := compiled) rfl]; exact stands
   lanes := lanes
   sends := sends
