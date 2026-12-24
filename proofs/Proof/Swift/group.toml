@@ -1,6 +1,6 @@
 crate = "days-executor"
 types = "Types"
-imports = ["Proof.Swift.Loss", "Proof.Swift.Witness"]
+imports = ["Proof.Swift.Witness"]
 checks = [
   { test = "swift_witness", expect = ["PASS 10 Swift witness checks"] },
 ]
@@ -78,4 +78,5 @@ results = [
   "SwiftProof.taildrop_swift_priorities",
   "SwiftProof.link_replay_swift_priorities",
   "SwiftProof.Witness.applies",
+  "SwiftProof.Witness.nack_applies",
 ]
