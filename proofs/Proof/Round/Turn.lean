@@ -162,8 +162,8 @@ theorem Hands.gives {kept : Option event.PayloadId} {bs : List Raw} {fs : List M
       (∀ b ∈ bs, kept ≠ some b.payload → ¬Idle l' b.payload.val) ∧
       ∀ f ∈ fs, f.choice = picked g.spray f.event.payload.val ∧ ∃ y, packets l f.event.payload.val = some y ∧ y.descriptor = f.packet := by
   induction H with
-  | nil l => exact ⟨P, rfl, fun _ => .inl rfl, nofun, nofun⟩
-  | @cons l b bs d ps c fs l' run choice rest ih =>
+  | nil l => exact ⟨P, rfl, fun _ => .inl rfl, fun _ h => absurd h List.not_mem_nil, fun _ h => absurd h List.not_mem_nil⟩
+  | @cons l b bs d ps c r fs l' run choice rest ih =>
     obtain ⟨inv, d', rfl, step⟩ := stepped (StoreProof.shipped_hand_over _ P.lstore n.id b.payload _) run
     unfold StoreSpec.handOver at step
     cases here : specOf storeView l.packets b.payload.val with

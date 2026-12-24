@@ -11,7 +11,7 @@ namespace ThreadCode
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchProof LocalProof RoundProof RoundCode
 open DispatchProof.Completion (bound same)
 
-variable {H M A T : Type} {c : Containers H M A} {p : cpu.StaticPlacement} {S : Bool} {w w' : cpu.rounds.Worker H M} {t t' : T}
+variable {H M A T : Type} {c : Containers H M A} {p : cpu.StaticPlacement} {HPCC S : Bool} {w w' : cpu.rounds.Worker H M} {t t' : T}
   {L : cpu.rounds.WorkerLinks T} {out : T → List (Usize × cpu.rounds.Batch)} {said : T → List cpu.rounds.RoundReply} {heard : T → List cpu.rounds.Inbound}
 
 /-- The commands and the batches among the messages. -/
@@ -24,40 +24,40 @@ def amount : cpu.rounds.Command → U64
   | .Finish n => n
 
 section
-variable (c p S L out said)
+variable (c p HPCC S L out said)
 
 /-- **The worker merges these batches**, all of the round before its own. In between it may take a command, and batches that wait. -/
 inductive Merging : cpu.rounds.Worker H M → List cpu.rounds.Batch → cpu.rounds.Worker H M → Prop
   | done (w : cpu.rounds.Worker H M) : Merging w [] w
   | aside {w w' : cpu.rounds.Worker H M} {bs} (command early) (rest : Merging { w with command := command, early := early } bs w') : Merging w bs w'
   | batch {w w₁ w' : cpu.rounds.Worker H M} {b bs} {past : U64} {t t₁ : T} (before : b.round.val + 1 = w.round.val)
-      (run : cpu.rounds.merge_batch false S c.store.heap c.store.map c.search.ops L w b past p t = ok (.Ok (), w₁, t₁)) (rest : Merging w₁ bs w') : Merging w (b :: bs) w'
+      (run : cpu.rounds.merge_batch HPCC S c.store.heap c.store.map c.search.ops L w b past p t = ok (.Ok (), w₁, t₁)) (rest : Merging w₁ bs w') : Merging w (b :: bs) w'
 
 /-- **The life of a worker** from the state `w`: the commands, the batches that it merges before each command, the batches that it sends in each round, and its
     replies. -/
 inductive Life : cpu.rounds.Worker H M → List cpu.rounds.Command → List (List cpu.rounds.Batch) → List (List (Usize × cpu.rounds.Batch)) →
     List cpu.rounds.RoundReply → cpu.rounds.Worker H M → Prop
-  | finish {w last : cpu.rounds.Worker H M} {bs a} (merge : Merging c p S L w bs last) (all : last.merged = a) : Life w [.Finish a] [bs] [] [] last
-  | round {w w₁ w₂ last : cpu.rounds.Worker H M} {bs h a os r cs ms oss rs} {t t₁ : T} (merge : Merging c p S L w bs w₁) (all : w₁.merged = a)
-      (run : cpu.rounds.run_round false S c.store.heap c.store.map c.search.ops L w₁ h p t = ok (.Ok (), w₂, t₁)) (sent : out t₁ = out t ++ os) (told : said t₁ = said t ++ [r])
+  | finish {w last : cpu.rounds.Worker H M} {bs a} (merge : Merging c p HPCC S L w bs last) (all : last.merged = a) : Life w [.Finish a] [bs] [] [] last
+  | round {w w₁ w₂ last : cpu.rounds.Worker H M} {bs h a os r cs ms oss rs} {t t₁ : T} (merge : Merging c p HPCC S L w bs w₁) (all : w₁.merged = a)
+      (run : cpu.rounds.run_round HPCC S c.store.heap c.store.map c.search.ops L w₁ h p t = ok (.Ok (), w₂, t₁)) (sent : out t₁ = out t ++ os) (told : said t₁ = said t ++ [r])
       (rest : Life w₂ cs ms oss rs last) : Life w (.Run h a :: cs) (bs :: ms) (os :: oss) (r :: rs) last
 end
 
-theorem Merging.trans {w₁ w₂ w₃ : cpu.rounds.Worker H M} {bs cs} (a : Merging c p S L w₁ bs w₂) (b : Merging c p S L w₂ cs w₃) : Merging c p S L w₁ (bs ++ cs) w₃ := by
+theorem Merging.trans {w₁ w₂ w₃ : cpu.rounds.Worker H M} {bs cs} (a : Merging c p HPCC S L w₁ bs w₂) (b : Merging c p HPCC S L w₂ cs w₃) : Merging c p HPCC S L w₁ (bs ++ cs) w₃ := by
   induction a with
   | done => exact b
   | aside command early _ ih => exact .aside command early (ih b)
   | batch before run _ ih => exact .batch before run (ih b)
 
 /-- A life starts with merges. -/
-theorem Life.before {w w₁ last : cpu.rounds.Worker H M} {bs cs ms oss rs} (merge : Merging c p S L w bs w₁) (life : Life c p S L out said w₁ cs ms oss rs last) :
-    ∃ b rest, ms = b :: rest ∧ Life c p S L out said w cs ((bs ++ b) :: rest) oss rs last := by
+theorem Life.before {w w₁ last : cpu.rounds.Worker H M} {bs cs ms oss rs} (merge : Merging c p HPCC S L w bs w₁) (life : Life c p HPCC S L out said w₁ cs ms oss rs last) :
+    ∃ b rest, ms = b :: rest ∧ Life c p HPCC S L out said w cs ((bs ++ b) :: rest) oss rs last := by
   cases life with
   | finish merge' all => exact ⟨_, _, rfl, .finish (merge.trans merge') all⟩
   | round merge' all run sent told rest => exact ⟨_, _, rfl, .round (merge.trans merge') all run sent told rest⟩
 
 /-- What a sequence of merges leaves. -/
-theorem Merging.counts (links : Links L out said) {bs} (merging : Merging c p S L w bs w') :
+theorem Merging.counts (links : Links L out said) {bs} (merging : Merging c p HPCC S L w bs w') :
     w'.worker = w.worker ∧ w'.round = w.round ∧ w'.merged.val = w.merged.val + bs.length ∧ ∀ b ∈ bs, b.round.val + 1 = w.round.val := by
   induction merging with
   | done => exact ⟨rfl, rfl, rfl, by simp⟩
@@ -89,8 +89,8 @@ theorem ready_is {o : Option cpu.rounds.Command} {n : U64} {a} (run : cpu.rounds
 
 /-- `merge_early` merges all batches that wait, from the last to the first. -/
 theorem merged_early (hears : Hears L out said heard) {past : U64} : ∀ {l : List cpu.rounds.Batch} {w : cpu.rounds.Worker H M} {t : T}, w.early.val = l →
-    (∀ b ∈ l, b.round.val + 1 = w.round.val) → cpu.rounds.merge_early_loop false S c.store.heap c.store.map c.search.ops L w past p t = ok (.Ok (), w', t') →
-    Merging c p S L w l.reverse w' ∧ w'.early.val = [] ∧ w'.command = w.command ∧ out t' = out t ∧ said t' = said t ∧ heard t' = heard t := by
+    (∀ b ∈ l, b.round.val + 1 = w.round.val) → cpu.rounds.merge_early_loop HPCC S c.store.heap c.store.map c.search.ops L w past p t = ok (.Ok (), w', t') →
+    Merging c p HPCC S L w l.reverse w' ∧ w'.early.val = [] ∧ w'.command = w.command ∧ out t' = out t ∧ said t' = said t ∧ heard t' = heard t := by
   intro l
   induction l using List.reverseRecOn with
   | nil =>
@@ -127,19 +127,19 @@ section
 open Lean.Order
 
 /-- What the loop of a worker says if it returns `Ok`, from the state `w`. The batches `left` came and were not merged. -/
-def Lived (c : Containers H M A) (p : cpu.StaticPlacement) (S : Bool) (L : cpu.rounds.WorkerLinks T) (out : T → List (Usize × cpu.rounds.Batch))
+def Lived (c : Containers H M A) (p : cpu.StaticPlacement) (HPCC S : Bool) (L : cpu.rounds.WorkerLinks T) (out : T → List (Usize × cpu.rounds.Batch))
     (said : T → List cpu.rounds.RoundReply) (heard : T → List cpu.rounds.Inbound) (w : cpu.rounds.Worker H M) (t : T)
     (v : core.result.Result Unit scalar.ExecutionError × cpu.rounds.Worker H M × T) : Prop :=
   v.1 = .Ok () → (∀ b ∈ w.early.val, b.round = w.round) →
-    ∃ cs ms oss rs left, Life c p S L out said w (w.command.toList ++ cs) ms oss rs v.2.1 ∧
+    ∃ cs ms oss rs left, Life c p HPCC S L out said w (w.command.toList ++ cs) ms oss rs v.2.1 ∧
       orders (heard v.2.2) = orders (heard t) ++ cs ∧ (∃ more, loads (heard v.2.2) = loads (heard t) ++ more ∧ (w.early.val ++ more).Perm (ms.flatten ++ left)) ∧
       out v.2.2 = out t ++ oss.flatten ∧ said v.2.2 = said t ++ rs
 
 /-- **`work` is the life of a worker.** -/
 theorem lived (hears : Hears L out said heard) : ∀ (w : cpu.rounds.Worker H M) (t : T),
-    Says (Lived c p S L out said heard w t) (cpu.rounds.work_loop false S c.store.heap c.store.map c.search.ops L w p t) := by
-  refine cpu.rounds.work_loop.fixpoint_induct false S c.store.heap c.store.map c.search.ops L p
-    (fun loop => ∀ (w : cpu.rounds.Worker H M) (t : T), Says (Lived c p S L out said heard w t) (loop w t)) ?_ ?_
+    Says (Lived c p HPCC S L out said heard w t) (cpu.rounds.work_loop HPCC S c.store.heap c.store.map c.search.ops L w p t) := by
+  refine cpu.rounds.work_loop.fixpoint_induct HPCC S c.store.heap c.store.map c.search.ops L p
+    (fun loop => ∀ (w : cpu.rounds.Worker H M) (t : T), Says (Lived c p HPCC S L out said heard w t) (loop w t)) ?_ ?_
   · repeat' apply Aeneas.DspecInduction.curry_admissible
     repeat' (first | exact admissible_apply (fun _ => Says _) _ (limits _) | apply admissible_pi; intro)
   · intro loop ih w t v run fine wait
@@ -185,7 +185,7 @@ theorem lived (hears : Hears L out said heard) : ∀ (w : cpu.rounds.Worker H M)
         dsimp only at take
         have push {v'} (put : alloc.vec.Vec.push w.early b = ok v') (now : b.round = w.round)
             (take : (ok (.Ok (), { w with early := v' }, t₁) : Result (core.result.Result Unit scalar.ExecutionError × cpu.rounds.Worker H M × T)) = ok (.Ok u, w₂, t₂)) :
-            ∃ cs ms oss rs left, Life c p S L out said w (w.command.toList ++ cs) ms oss rs v.2.1 ∧
+            ∃ cs ms oss rs left, Life c p HPCC S L out said w (w.command.toList ++ cs) ms oss rs v.2.1 ∧
               orders (heard v.2.2) = orders (heard t) ++ cs ∧ (∃ more, loads (heard v.2.2) = loads (heard t) ++ more ∧ (w.early.val ++ more).Perm (ms.flatten ++ left)) ∧
               out v.2.2 = out t ++ oss.flatten ∧ said v.2.2 = said t ++ rs := by
           cases same take

@@ -105,7 +105,7 @@ theorem accepted_threads (a : Accepted false SPRAY SWIFT im last') (packets : im
     {C : cpu.rounds.CoordinatorLinks U (cpu.CpuLp HeapT M)} {told : U → List (Usize × cpu.rounds.Command)} {took : U → List (cpu.rounds.Reply (cpu.CpuLp HeapT M))}
     {h : Fin n.val → Worker.History HeapT M} {k : Coordinator.History HeapT M} {workers : Fin n.val → cpu.rounds.Worker HeapT M} {coordinator : cpu.rounds.Coordinator (cpu.CpuLp HeapT M)}
     (pushes : Pushes c) (hears : Hears L out said heard) (leads : Leads C told took)
-    (runs : ∀ w, Worker.Thread c p SPRAY L out said heard n (number w) (parts w) (h w) (workers w))
+    (runs : ∀ w, Worker.Thread c p false SPRAY L out said heard n (number w) (parts w) (h w) (workers w))
     (leading : Coordinator.Thread C told took n delay stop k coordinator) (delivered : Delivered n h k) :
     let r := (Start.first false SPRAY c d sides im x log).setting
     ∃ y : Node → Start.State, (∀ lp ∈ lps.val, y lp.node = lp.transitions) ∧

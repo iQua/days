@@ -70,7 +70,7 @@ theorem Enters.view {x y : Seat} (E : Enters m fs x y) (once : (fs.map (·.packe
       (∀ e, e ∈ y.events ↔ e ∈ fs.map (Mail.shown m) ∨ e ∈ x.events) ∧
       (CanonicalPending x.events → ((fs.map (Mail.shown m)).map Event.key).Nodup → (∀ e ∈ fs.map (Mail.shown m), ∀ e' ∈ x.events, e.key ≠ e'.key) → CanonicalPending y.events) := by
   induction E with
-  | nil x => exact ⟨rfl, stored, nofun, fun _ _ => rfl, fun e => by simp, fun h _ _ => h⟩
+  | nil x => exact ⟨rfl, stored, fun _ h => absurd h List.not_mem_nil, fun _ _ => rfl, fun e => by simp, fun h _ _ => h⟩
   | @cons f fs x l y one more ih =>
     obtain ⟨ps, rfl, does⟩ := one
     obtain ⟨inv, now⟩ := does stored
@@ -100,7 +100,7 @@ theorem Enters.view {x y : Seat} (E : Enters m fs x y) (once : (fs.map (·.packe
 open Classical in
 /-- **Merging messages for one LP.** -/
 theorem Whole.merge {y : Seat} (W : Whole m left pin o g es (fs ++ rest) x) (S : Settled left g es) (member : n ∈ g.image.nodes.val)
-    (ids : ∀ k ∈ g.image.nodes.val, k ≠ n → k.id ≠ n.id) (own : ∀ f ∈ fs, f.event.target = n.id) (merge : Merge m fs (x n) y) :
+    (ids : ∀ k ∈ g.image.nodes.val, k ≠ n → k.id ≠ n.id) (own : ∀ f ∈ fs, f.event.target = n.id) (merge : Joins m fs (x n) y) :
     Whole m left pin o g es rest (Function.update x n y) := by
   obtain ⟨cs, l, perm, chosen, enters⟩ := merge
   have P := W.part n member

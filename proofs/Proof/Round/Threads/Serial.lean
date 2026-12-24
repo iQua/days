@@ -25,12 +25,12 @@ theorem Shipped.threads
     {workers : Fin n.val → cpu.rounds.Worker HeapT M} {coordinator : cpu.rounds.Coordinator (cpu.CpuLp HeapT M)}
     (pushes : Pushes r.c) (hears : Hears L out said heard) (leads : Leads C told took) (fits : stop.val ≤ U64.max)
     (placed : ∀ w, Placed r.c p (number w) (lps w) x pin) (split : r.net.nodes.val.Perm ((List.finRange n.val).flatMap fun w => (lps w).val.map (·.node)))
-    (runs : ∀ w, Worker.Thread r.c p r.SPRAY L out said heard n (number w) (lps w) (h w) (workers w))
+    (runs : ∀ w, Worker.Thread r.c p r.HPCC r.SPRAY L out said heard n (number w) (lps w) (h w) (workers w))
     (leading : Coordinator.Thread C told took n delay stop k coordinator) (delivered : Delivered n h k)
     (ended : SWIFT = true → HostArm.SwiftEnds r.net := by nofun) :
     ∃ after z, Point r last final final after [] ∧ Whole r.c.marks (Left r) pin o final after.pending [] z ∧ (∀ w, Holds r.c p (workers w) z pin) ∧
       coordinator.lps.val.Perm ((List.finRange n.val).flatMap fun w => (workers w).lps.val) ∧ (coordinator.lps.val.map (·.node)).Perm r.net.nodes.val := by
-  obtain ⟨z, rounds, holds, lps⟩ := ThreadCode.threads (c := r.c) (p := p) (S := r.SPRAY) L out said heard C told took pushes hears leads fits placed split runs leading delivered
+  obtain ⟨z, rounds, holds, lps⟩ := ThreadCode.threads (c := r.c) (p := p) (HPCC := r.HPCC) (S := r.SPRAY) L out said heard C told took pushes hears leads fits placed split (fun on => by rw [off] at on; cases on) runs leading delivered
   obtain ⟨after, point, whole⟩ := E.multicore off full pinned least ends rounds P W form ended
   exact ⟨after, z, point, whole, holds, lps⟩
 

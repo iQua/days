@@ -101,11 +101,11 @@ theorem launched (aims : Aims x.image port.egress_link target) :
 /-! ## The two calls that send -/
 
 /-- The record `m` goes to an LP other than `n`, and one of the events `c` does too. -/
-def Belongs (n : Node) (c : alloc.vec.Vec event.Event) (m : scalar.hpcc.OutboundHpccInt) : Prop :=
+def Escorted (n : Node) (c : alloc.vec.Vec event.Event) (m : scalar.hpcc.OutboundHpccInt) : Prop :=
   m.target ≠ n.id ∧ ∃ e ∈ c.val, e.kind = .RemoteArrival ∧ e.target = m.target
 
 theorem Posts.told {o : Option Outgoing} {s : scalar.pfc.egress.Suffix} {c : alloc.vec.Vec event.Event} (sent : Posts out o (Sends n s)) (carries : Announces s c) :
-    Posts out o (Belongs n c) :=
+    Posts out o (Escorted n c) :=
   have ⟨v, rs, eq, val, some'⟩ := sent
   ⟨v, rs, eq, val, some'.imp_right fun ⟨r, eq, apart, _, _, _, is⟩ => ⟨r, eq, apart, have ⟨e, mem, kind, there, _⟩ := carries _ _ _ _ is; ⟨e, mem, kind, there⟩⟩⟩
 
@@ -121,7 +121,7 @@ theorem host_sent {y z : State} {t : core.result.Result event.NodeId scalar.Exec
     (test : core.cmp.PartialEq.ne.trait_default event.NodeId.Insts.CoreCmpPartialEqNodeId l.source n.id = ok b) (no : ¬b = true)
     (aimed : scalar.TransitionState.packet_remote_target_for_mode false z p l.id = ok t) (is : y.image = x.image) (is' : z.image = x.image)
     (int : scalar.host.TransitionState.send_host_int H z n t p (some out) = ok v)
-    (emit : scalar.pfc.egress.Suffix.emit (.Service q d a' t) a cursor children = ok w) (done : w.1 = .Ok ()) : Posts out v.2.2 (Belongs n w.2.2) := by
+    (emit : scalar.pfc.egress.Suffix.emit (.Service q d a' t) a cursor children = ok w) (done : w.1 = .Ok ()) : Posts out v.2.2 (Escorted n w.2.2) := by
   obtain ⟨o, rs, eq, val, some'⟩ := host_int _ int
   refine ⟨o, rs, eq, val, some'.imp_right fun ⟨m, eq, there⟩ => ⟨m, eq, ?_, ?_⟩⟩
   · obtain ⟨-, same'⟩ := link_known (link_found (Sizes.went went ▸ look))
@@ -133,7 +133,7 @@ theorem host_sent {y z : State} {t : core.result.Result event.NodeId scalar.Exec
     have ⟨e, mem, kind, at', _⟩ := emit_carries emit q d a' m.target (by rw [there])
     exact ⟨e, mem, kind, at'⟩
 
-theorem host_posts (T : Straight x.image) : Holds (scalar.host.TransitionState.host_tx_ready H false x n a children (some out)) fun v => v.1 = .Ok () → Posts out v.2.2.2 (Belongs n v.2.2.1) := by
+theorem host_posts (T : Straight x.image) : Holds (scalar.host.TransitionState.host_tx_ready H false x n a children (some out)) fun v => v.1 = .Ok () → Posts out v.2.2.2 (Escorted n v.2.2.1) := by
   unfold scalar.host.TransitionState.host_tx_ready
   unwind <;> first
     | (intro no; cases no; done)
@@ -179,7 +179,7 @@ theorem served (T : Straight x.image) : Holds (scalar.switch.TransitionState.ser
 theorem observed {y : State} {q r u v w} (run : scalar.switch.TransitionState.observe_service y n a q r u v = ok w) (is : y.image = im) : w.2.image = im :=
   (Image.scalar.switch.TransitionState.observe_service _ _ _ _ _ _ _ im is _ run).2
 
-theorem credit_posts (T : Straight x.image) : Holds (scalar.switch.TransitionState.switch_credit_tx_ready H false x n a port children (some out)) fun v => v.1 = .Ok () → Posts out v.2.2.2 (Belongs n v.2.2.1) := by
+theorem credit_posts (T : Straight x.image) : Holds (scalar.switch.TransitionState.switch_credit_tx_ready H false x n a port children (some out)) fun v => v.1 = .Ok () → Posts out v.2.2.2 (Escorted n v.2.2.1) := by
   unfold scalar.switch.TransitionState.switch_credit_tx_ready
   follow <;> first
     | (intro no; cases no; done)
@@ -191,7 +191,7 @@ theorem credit_posts (T : Straight x.image) : Holds (scalar.switch.TransitionSta
        rw [← two] at aims
        exact (launched aims _ ‹scalar.switch.TransitionState.launch _ _ _ _ _ _ _ _ = ok _› _ (Sizes.went ‹_›)).told (return_carry ‹_› done))
 
-theorem switch_posts (T : Straight x.image) : Holds (scalar.switch.TransitionState.switch_tx_ready_with H false x n a children (some out)) fun v => v.1 = .Ok () → Posts out v.2.2.2 (Belongs n v.2.2.1) := by
+theorem switch_posts (T : Straight x.image) : Holds (scalar.switch.TransitionState.switch_tx_ready_with H false x n a children (some out)) fun v => v.1 = .Ok () → Posts out v.2.2.2 (Escorted n v.2.2.1) := by
   unfold scalar.switch.TransitionState.switch_tx_ready_with
   refine Holds.bind fun _ _ => Holds.bind fun _ _ => ?_
   split
@@ -218,7 +218,7 @@ theorem switch_posts (T : Straight x.image) : Holds (scalar.switch.TransitionSta
 
 /-- **A call puts at most one record into the outbox, and an arrival at the same LP is among its events.** -/
 theorem posted (T : Straight x.image) {h : model.TransitionHandler} {y c o}
-    (run : scalar.TransitionState.dispatch_selected H false x n h a children (some out) = ok (.Ok (), y, c, o)) : Posts out o (Belongs n c) := by
+    (run : scalar.TransitionState.dispatch_selected H false x n h a children (some out) = ok (.Ok (), y, c, o)) : Posts out o (Escorted n c) := by
   cases h <;> simp only [scalar.TransitionState.dispatch_selected, stage_index.StageScanProbe.note_dispatch, bind_ok] at run
   case HostTxReady => exact host_posts T _ run rfl
   case SwitchTxReady => exact switch_posts T _ run rfl

@@ -11,7 +11,7 @@ namespace ThreadCode
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchProof LocalProof RoundProof RoundCode
 open DispatchProof.Completion (bound same)
 
-variable {H M A T : Type} {c : Containers H M A} {p : cpu.StaticPlacement} {S : Bool} {w w' : cpu.rounds.Worker H M} {t t' : T}
+variable {H M A T : Type} {c : Containers H M A} {p : cpu.StaticPlacement} {HPCC S : Bool} {w w' : cpu.rounds.Worker H M} {t t' : T}
   {L : cpu.rounds.WorkerLinks T} {out : T → List (Usize × cpu.rounds.Batch)} {said : T → List cpu.rounds.RoundReply} {heard : T → List cpu.rounds.Inbound}
 
 set_option hygiene false in
@@ -182,7 +182,7 @@ structure Counts (w w' : cpu.rounds.Worker H M) : Prop where
   merged : w'.merged.val = w.merged.val + 1
 
 theorem merge_counts (links : Links L out said) {b : cpu.rounds.Batch} {past : U64}
-    (run : cpu.rounds.merge_batch false S c.store.heap c.store.map c.search.ops L w b past p t = ok (.Ok (), w', t')) :
+    (run : cpu.rounds.merge_batch HPCC S c.store.heap c.store.map c.search.ops L w b past p t = ok (.Ok (), w', t')) :
     Counts w w' ∧ out t' = out t ∧ said t' = said t := by
   obtain ⟨⟨n, t₁⟩, now, run⟩ := bound run
   obtain ⟨out₁, said₁⟩ := links.now now
@@ -201,10 +201,13 @@ theorem merge_counts (links : Links L out said) {b : cpu.rounds.Batch} {past : U
     · rw [is]; exact field (·.early) rfl
     · rw [is]; exact field (·.past_ns) rfl
     · rw [more, field (·.merged) rfl]
-  simp only [Bool.false_eq_true, ite_false] at run
-  cases S with
-  | false =>
-    simp only [Bool.false_eq_true, ite_false] at run
+  have side {α : Type} (A B : α) : (if HPCC then A else if S then A else B) = if (HPCC || S) = true then A else B := by cases HPCC <;> cases S <;> rfl
+  simp only [uncurry] at run
+  rw [side] at run
+  clear side
+  by_cases on : (HPCC || S) = true
+  swap
+  · rw [ite_eq_right on] at run
     obtain ⟨⟨r, w₂⟩, envs, run⟩ := bound run
     obtain ⟨cf, branch, run⟩ := bound run
     cases r with
@@ -212,8 +215,7 @@ theorem merge_counts (links : Links L out said) {b : cpu.rounds.Batch} {past : U
     | Ok u =>
     cases same branch
     exact all (beside_envelopes envs) run
-  | true =>
-    simp only [ite_true] at run
+  · rw [ite_eq_left on] at run
     cases side : b.side with
     | none =>
       simp only [side] at run
@@ -258,10 +260,10 @@ theorem Inside.trans {w₁ w₂ w₃ : cpu.rounds.Worker H M} (a : Inside w₁ w
   unfold Inside at *; rw [b, a]
 
 theorem inside_first (links : Links L out said) {slot : Usize} {horizon : U64}
-    (run : cpu.rounds.run_first false S c.store.heap c.store.map c.search.ops L w slot horizon p t = ok (.Ok (), w', t')) :
+    (run : cpu.rounds.run_first HPCC S c.store.heap c.store.map c.search.ops L w slot horizon p t = ok (.Ok (), w', t')) :
     Inside w w' ∧ out t' = out t ∧ said t' = said t := by
   obtain ⟨⟨lp, back⟩, read, run⟩ := bound run
-  have all {W : Bool} (run : one S W c p L w slot horizon t lp back = ok (.Ok (), w', t')) : Inside w w' ∧ out t' = out t ∧ said t' = said t := by
+  have all {W : Bool} (run : one HPCC S W c p L w slot horizon t lp back = ok (.Ok (), w', t')) : Inside w w' ∧ out t' = out t ∧ said t' = said t := by
     obtain ⟨⟨r, lp₁, b, o⟩, process, run⟩ := bound run
     dsimp only at run
     obtain ⟨cf, branch, run⟩ := bound run
@@ -286,6 +288,9 @@ theorem inside_first (links : Links L out said) {slot : Usize} {horizon : U64}
     obtain ⟨⟨r, t₁⟩, ran, run⟩ := bound run
     cases same run
     exact ⟨rfl, links.ran ran⟩
+  cases HPCC with
+  | true => exact all run
+  | false =>
   simp only [Bool.false_eq_true, ite_false] at run
   cases S with
   | true => exact all run
@@ -301,8 +306,8 @@ open Lean.Order
 
 theorem inside_processes (links : Links L out said) {horizon : U64} : ∀ (w : cpu.rounds.Worker H M) (t : T),
     Says (fun v => v.1 = .Ok () → Inside w v.2.1 ∧ out v.2.2 = out t ∧ said v.2.2 = said t)
-      (cpu.rounds.run_processes_loop false S c.store.heap c.store.map c.search.ops L horizon w p t) := by
-  refine cpu.rounds.run_processes_loop.fixpoint_induct false S c.store.heap c.store.map c.search.ops L horizon p
+      (cpu.rounds.run_processes_loop HPCC S c.store.heap c.store.map c.search.ops L horizon w p t) := by
+  refine cpu.rounds.run_processes_loop.fixpoint_induct HPCC S c.store.heap c.store.map c.search.ops L horizon p
     (fun loop => ∀ (w : cpu.rounds.Worker H M) (t : T), Says (fun v => v.1 = .Ok () → Inside w v.2.1 ∧ out v.2.2 = out t ∧ said v.2.2 = said t) (loop w t)) ?_ ?_
   · repeat' apply Aeneas.DspecInduction.curry_admissible
     repeat' (first | exact admissible_apply (fun _ => Says _) _ (limits _) | apply admissible_pi; intro)
@@ -342,7 +347,7 @@ structure Turned (w w' : cpu.rounds.Worker H M) (bs : List (Usize × cpu.rounds.
   reply : r.round = w.round ∧ r.worker.val = w.worker.val % 2 ^ 32 ∧ ∀ o, Has r.owners o ↔ ∃ b ∈ bs, b.1.val = o
 
 theorem round_turned (links : Links L out said) {horizon : U64}
-    (run : cpu.rounds.run_round false S c.store.heap c.store.map c.search.ops L w horizon p t = ok (.Ok (), w', t')) :
+    (run : cpu.rounds.run_round HPCC S c.store.heap c.store.map c.search.ops L w horizon p t = ok (.Ok (), w', t')) :
     ∃ bs r, Turned w w' bs r ∧ out t' = out t ++ bs ∧ said t' = said t ++ [r] := by
   obtain ⟨first, _, run⟩ := bound run
   obtain ⟨t₁, start, run⟩ := bound run
@@ -439,11 +444,11 @@ theorem Hears.quiet (hears : Hears L out said heard) (r : cpu.rounds.RoundReply)
   exact (is t').mp (List.eq_nil_iff_length_eq_zero.mpr (by omega))
 
 theorem merge_quiet (hears : Hears L out said heard) {b : cpu.rounds.Batch} {past : U64}
-    (run : cpu.rounds.merge_batch false S c.store.heap c.store.map c.search.ops L w b past p t = ok (.Ok (), w', t')) : heard t' = heard t :=
+    (run : cpu.rounds.merge_batch HPCC S c.store.heap c.store.map c.search.ops L w b past p t = ok (.Ok (), w', t')) : heard t' = heard t :=
   Hears.quiet hears ⟨0#u32, 0#u32, 0#u64, none, .Inline 0#u64, 0#u64⟩ (k := 0) fun _ links => congrArg List.length (merge_counts links run).2.2
 
 theorem round_quiet (hears : Hears L out said heard) {horizon : U64}
-    (run : cpu.rounds.run_round false S c.store.heap c.store.map c.search.ops L w horizon p t = ok (.Ok (), w', t')) : heard t' = heard t :=
+    (run : cpu.rounds.run_round HPCC S c.store.heap c.store.map c.search.ops L w horizon p t = ok (.Ok (), w', t')) : heard t' = heard t :=
   Hears.quiet hears ⟨0#u32, 0#u32, 0#u64, none, .Inline 0#u64, 0#u64⟩ (k := 1) fun _ links => by
     obtain ⟨_, _, _, _, is⟩ := round_turned links run
     rw [is, List.length_append]; rfl

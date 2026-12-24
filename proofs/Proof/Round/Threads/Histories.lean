@@ -46,7 +46,7 @@ structure Worker.History (H M : Type) where
 def Worker.History.commands {H M : Type} (h : Worker.History H M) : List cpu.rounds.Command := h.heard.filterMap fun | .Command c => some c | .Batch _ => none
 def Worker.History.batches {H M : Type} (h : Worker.History H M) : List cpu.rounds.Batch := h.heard.filterMap fun | .Batch b => some b | .Command _ => none
 
-variable {H M A T U : Type} (c : Containers H M A) (p : cpu.StaticPlacement) (S : Bool)
+variable {H M A T U : Type} (c : Containers H M A) (p : cpu.StaticPlacement) (HPCC S : Bool)
 
 /-- **The thread of worker `w`** of `n` workers, with the LPs `lps`: it opens the worker, reports the least pending time, runs `work` until it returns
     `Ok` with the state `last`, and reports its LPs. -/
@@ -56,7 +56,7 @@ def Worker.Thread (L : cpu.rounds.WorkerLinks T) (out : T → List (Usize × cpu
     cpu.rounds.open_worker c.store.heap c.store.map c.search.ops w n lps = ok (.Ok opened) ∧
     cpu.rounds.least_pending c.store.heap c.store.map c.search.ops opened = ok (least, ready) ∧
     out t = [] ∧ said t = [] ∧ heard t = [] ∧
-    cpu.rounds.work false S c.store.heap c.store.map c.search.ops L { ready with counters := { ready.counters with probes := 0#u64 } } p t = ok (.Ok (), last, t') ∧
+    cpu.rounds.work HPCC S c.store.heap c.store.map c.search.ops L { ready with counters := { ready.counters with probes := 0#u64 } } p t = ok (.Ok (), last, t') ∧
     h = ⟨heard t', out t', .Ready w least :: ((said t').map .Round ++
       [.Finished ⟨w, last.lps, { last.counters with envelopes := last.outgoing.envelopes }⟩])⟩
 
@@ -110,10 +110,10 @@ def Threads : Prop :=
     {h : Fin n.val → Worker.History H M} {k : Coordinator.History H M} {ends : Fin n.val → cpu.rounds.Worker H M} {last : cpu.rounds.Coordinator (cpu.CpuLp H M)},
     Pushes c → Hears L out said heard → Leads C told took → stop.val ≤ U64.max →
     (∀ w : Fin n.val, Placed c p (number w) (lps w) x pin) →
-    nodes.Perm ((List.finRange n.val).flatMap fun w => (lps w).val.map (·.node)) →
-    (∀ w : Fin n.val, Worker.Thread c p S L out said heard n (number w) (lps w) (h w) (ends w)) →
+    nodes.Perm ((List.finRange n.val).flatMap fun w => (lps w).val.map (·.node)) → Suited HPCC S nodes x →
+    (∀ w : Fin n.val, Worker.Thread c p HPCC S L out said heard n (number w) (lps w) (h w) (ends w)) →
     Coordinator.Thread C told took n delay stop k last → Delivered n h k →
-    ∃ z : Node → Seat, Rounds c.marks S nodes pin delay stop x z ∧ (∀ w, Holds c p (ends w) z pin) ∧
+    ∃ z : Node → Seat, Rounds c.marks HPCC S nodes pin delay stop x z ∧ (∀ w, Holds c p (ends w) z pin) ∧
       last.lps.val.Perm ((List.finRange n.val).flatMap fun w => (ends w).lps.val) ∧ (last.lps.val.map (·.node)).Perm nodes
 
 end RoundProof

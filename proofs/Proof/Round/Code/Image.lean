@@ -6,7 +6,7 @@ import Proof.Dispatch.Sizes
 No handler changes the image. The loop of a worker needs this for the records of HPCC: a record goes to the target of a link of the image, and the
 loop sends it only if this is another LP.
 
-`keeps f` proves it for the function `f` and for each function under it that returns a state. The proof of each is the same walk along its branches. -/
+`keeps_image f` proves it for the function `f` and for each function under it that returns a state. The proof of each is the same walk along its branches. -/
 
 namespace RoundCode
 
@@ -164,16 +164,16 @@ partial def prove (done : IO.Ref NameSet) (f : Name) : MetaM Unit := do
   addDecl (.thmDecl { «name» := decl, levelParams := info.levelParams, type := type, value := value })
   modifyEnv fun env => known.addEntry env (f, decl)
 
-/-- `keeps f`: no call of `f` changes the image. -/
-elab "keeps " f:ident : command => Command.liftTermElabM do
+/-- `keeps_image f`: no call of `f` changes the image. -/
+elab "keeps_image " f:ident : command => Command.liftTermElabM do
   prove (← IO.mkRef {}) (← realizeGlobalConstNoOverloadWithInfo f)
 
 /-- The walk for the body of a loop; the induction hypothesis closes the next turn. -/
 elab "image_walk " im:term : tactic => Tactic.withMainContext do
   Tactic.replaceMainGoal (← walk (← Tactic.elabTerm im none) (← Tactic.getMainGoal))
 
-/-- `kept f by t`: the theorem `t` says it for the loop `f`. -/
-elab "kept " f:ident " by " t:ident : command => Command.liftTermElabM do
+/-- `image_kept f by t`: the theorem `t` says it for the loop `f`. -/
+elab "image_kept " f:ident " by " t:ident : command => Command.liftTermElabM do
   let f ← realizeGlobalConstNoOverloadWithInfo f
   let t ← realizeGlobalConstNoOverloadWithInfo t
   modifyEnv fun env => known.addEntry env (f, t)

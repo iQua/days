@@ -18,7 +18,7 @@ theorem publish_loop {S : Bool} {im : image.SimulationImage} {g : scalar.Transit
     repeat' (first | exact Holds.call _ | (apply Lean.Order.admissible_pi; intro))
   · image_walk im
 
-kept scalar.tcp.publish_loop by publish_loop
+image_kept scalar.tcp.publish_loop by publish_loop
 
 theorem activate_loop {S : Bool} {im : image.SimulationImage} {g : scalar.TransitionState} {w : scalar.stage.Work} {i : Std.U64} (h : g.image = im) :
     Holds (scalar.stage.activate_loop S scalar.TransitionState.Insts.Days_executorScalarStageBatch g w i) (Within.on im) := by
@@ -38,8 +38,10 @@ theorem finish_progress_loop {T : Type} {next : core.ops.function.FnMut T Unit (
   · image_walk im
 
 end Image
-kept scalar.stage.activate_loop by Image.activate_loop
-kept scalar.stage.finish_progress_loop by Image.finish_progress_loop
-keeps scalar.TransitionState.dispatch_selected
+image_kept scalar.stage.activate_loop by Image.activate_loop
+image_kept scalar.stage.finish_progress_loop by Image.finish_progress_loop
+keeps_image scalar.TransitionState.dispatch_selected
+keeps_image scalar.TransitionState.dispatch_swift_selected
+keeps_image scalar.TransitionState.install_hpcc_int
 
 end RoundCode
