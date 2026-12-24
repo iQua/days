@@ -114,6 +114,7 @@ Then it calls `new_local` for each share. All its functions are translated, and 
 | An LP has the packets that an event brings it, that wait there or that it transmits, and those that it pins | `SetupProof.Share` (`has`, `pins`) |
 | Its event list got each event of the image for this LP by one call of `insert`, and no other event | `SetupProof.Share` (`futures`) |
 | Each timer packet is named by exactly one host, and it is pinned there | `SetupProof.named`, `SetupProof.named_once` |
+| Some LP pins each packet that the serial engine keeps and that goes nowhere, so no packet of the serial engine is lost | `SetupProof.spare_pinned` |
 | The shares of an accepted image are what the workers need | `SetupProof.handed_of`, `SetupProof.started` |
 
 These premises are left:

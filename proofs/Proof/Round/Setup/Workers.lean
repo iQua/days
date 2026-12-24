@@ -27,7 +27,7 @@ theorem node_ids (a : Accept.Accepted HPCC SPRAY SWIFT im last') : (im.nodes.val
 theorem node_order {T : Type} {OP : core.ops.function.Fn T Usize Bool} {owned : T} (a : Accept.Accepted HPCC SPRAY SWIFT im last') (every : ∀ k, OP.call owned k = ok true)
     {mode : scalar.ObservationMode} {lps : alloc.vec.Vec (cpu.CpuLp H M)} {count : U64} (run : cpu.start.build_owned_lps P F OP im mode owned = ok (.Ok (lps, count))) :
     lps.val.map (·.node) = im.nodes.val ∧ (lps.val.map (·.node)).Nodup := by
-  obtain ⟨_, _, _, long, _, all⟩ := built (node_ids a) every run
+  obtain ⟨_, _, _, long, _, all, _⟩ := built (node_ids a) every run
   have order : lps.val.map (·.node) = im.nodes.val := by
     refine List.ext_getElem (by simp [long]) fun k low low' => ?_
     obtain ⟨s, _, _, B⟩ := all k _ (List.getElem?_eq_getElem (by simpa using low))
@@ -48,7 +48,7 @@ theorem started {T : Type} {OP : core.ops.function.Fn T Usize Bool} {owned : T} 
       Handed im left resident (pinOf lps.val) segments) ∧
     ∀ lp ∈ lps.val, ∃ e, fel.FutureEvents.with_capacity P F 0#usize = ok e ∧ Filled P F (im.initial_events.val.filter fun e => decide (lp.node.id = e.target)) e lp.futures := by
   have ids := node_ids a
-  obtain ⟨toks, shares, tokens, long, long', all⟩ := built ids every run
+  obtain ⟨toks, shares, tokens, long, long', all, _⟩ := built ids every run
   obtain ⟨_, names, listed⟩ := tokens_run tokens
   obtain ⟨order, _⟩ := node_order a every run
   have nodes : im.nodes.val.Nodup := ids.of_map _
