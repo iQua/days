@@ -1,4 +1,4 @@
-import Proof.Dispatch.HpccArrival
+import Proof.Dispatch.HpccFeedback
 import Proof.Dispatch.HpccData
 import Proof.Dispatch.ReceiverLaws
 import Proof.Hpcc.Host

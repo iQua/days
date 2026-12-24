@@ -1,6 +1,6 @@
 import Proof.Dispatch.SwiftReopen
 import Proof.Dispatch.StageProgress
-import Proof.Dispatch.HpccArrival
+import Proof.Dispatch.HpccFeedback
 
 /-! # Swift feedback, as a case of `host_remote_arrival`
 

@@ -1,4 +1,4 @@
-import Proof.Dispatch.RoceTimer
+import Proof.Dispatch.RoceFeedback
 import Proof.Dispatch.Quiet
 
 /-! # The reaction of a selective pair to its feedback
