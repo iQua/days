@@ -161,11 +161,6 @@ variable {F : Moving} {W : Way} {g k : State} {l : Option image.HostPfcState}
   unfold scalar.host.TransitionState.has_selective_receiver
   walk
 
-@[agree] theorem host_has_selective_sender_follow {node : image.NodeDescriptor} {flow : event.FlowId} {net} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
-    Follow (Tries Eq) (scalar.host.TransitionState.has_selective_sender g node flow) (scalar.host.TransitionState.has_selective_sender k node flow) := by
-  unfold scalar.host.TransitionState.has_selective_sender
-  walk
-
 @[agree] theorem host_issue_tcp_follow {node : image.NodeDescriptor} {parent : event.Event} {timer : Option image.TcpTimerState} {children : alloc.vec.Vec event.Event} {net} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
     Follow (Steps fun a b x y => a = b ∧ ∃ g' k' r, x = (g', r) ∧ y = (k', r) ∧ Beside W net g' k') (scalar.host.TransitionState.issue_tcp g node parent timer children) (scalar.host.TransitionState.issue_tcp k node parent timer children) := by
   unfold scalar.host.TransitionState.issue_tcp
