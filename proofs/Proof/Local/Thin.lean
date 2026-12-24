@@ -654,14 +654,14 @@ theorem tx_ready_ahead {S : Bool} {parent : event.Event} {children : alloc.vec.V
 section worker
 variable {A : Owned} {o : State × State} {l : State}
 
-/-- Two outboxes got the same record for the same target, and nothing else. The packet that comes with it may differ in its congestion bit. -/
-inductive Boxed (out : alloc.vec.Vec scalar.hpcc.OutboundHpccInt) : Option (alloc.vec.Vec scalar.hpcc.OutboundHpccInt) → Option (alloc.vec.Vec scalar.hpcc.OutboundHpccInt) → Prop
-  | none : Boxed out (some out) (some out)
-  | one {t a b r v w} : Near a b → v.val = out.val ++ [⟨t, a, r⟩] → w.val = out.val ++ [⟨t, b, r⟩] → Boxed out (some v) (some w)
+/-- Two outboxes got the same record for the same target, or nothing. The packet that comes with it may differ in its congestion bit. -/
+inductive Boxed (out out' : alloc.vec.Vec scalar.hpcc.OutboundHpccInt) : Option (alloc.vec.Vec scalar.hpcc.OutboundHpccInt) → Option (alloc.vec.Vec scalar.hpcc.OutboundHpccInt) → Prop
+  | none : Boxed out out' (some out) (some out')
+  | one {t a b r v w} : Near a b → v.val = out.val ++ [⟨t, a, r⟩] → w.val = out'.val ++ [⟨t, b, r⟩] → Boxed out out' (some v) (some w)
 
-@[agree] theorem box_agree {out : alloc.vec.Vec scalar.hpcc.OutboundHpccInt} {t a b r} (near : Near a b) :
-    Agree (fun v w => v.val = out.val ++ [⟨t, a, r⟩] ∧ w.val = out.val ++ [⟨t, b, r⟩])
-      (alloc.vec.Vec.push out (⟨t, a, r⟩ : scalar.hpcc.OutboundHpccInt)) (alloc.vec.Vec.push out (⟨t, b, r⟩ : scalar.hpcc.OutboundHpccInt)) :=
+@[agree] theorem box_agree {out out' : alloc.vec.Vec scalar.hpcc.OutboundHpccInt} {t a b r} (near : Near a b) :
+    Agree (fun v w => v.val = out.val ++ [⟨t, a, r⟩] ∧ w.val = out'.val ++ [⟨t, b, r⟩])
+      (alloc.vec.Vec.push out (⟨t, a, r⟩ : scalar.hpcc.OutboundHpccInt)) (alloc.vec.Vec.push out' (⟨t, b, r⟩ : scalar.hpcc.OutboundHpccInt)) :=
   fun _ _ x y => ⟨DispatchProof.Route.pushed x, DispatchProof.Route.pushed y⟩
 
 theorem purse_queue {s : image.HostState} {u b} (run : image.HostState.hpcc_state_mut s = ok (u, b)) :
@@ -675,9 +675,9 @@ theorem purse_queue {s : image.HostState} {u b} (run : image.HostState.hpcc_stat
   unfold scalar.host.TransitionState.take_host_int
   walk <;> exact .inl ((purse_queue ‹_› _) ▸ ‹_›)
 
-@[agree] theorem send_agree {S : core.result.Result event.NodeId scalar.ExecutionError} {a b : Packet} {out} (T : Twin n A o g l) (near : Near a b) :
-    Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ Boxed out x.2 y.2)
-      (scalar.host.TransitionState.send_host_int true g n S a (some out)) (scalar.host.TransitionState.send_host_int true l n S b (some out)) := by
+@[agree] theorem send_agree {S : core.result.Result event.NodeId scalar.ExecutionError} {a b : Packet} {out out'} (T : Twin n A o g l) (near : Near a b) :
+    Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ Boxed out out' x.2 y.2)
+      (scalar.host.TransitionState.send_host_int true g n S a (some out)) (scalar.host.TransitionState.send_host_int true l n S b (some out')) := by
   have near' := near
   obtain ⟨e, rfl, _⟩ := near
   unfold scalar.host.TransitionState.send_host_int scalar.host.TransitionState.transfer_host_hpcc_int scalar.TransitionState.deliver_hpcc_int
@@ -695,10 +695,10 @@ theorem purse_queue {s : image.HostState} {u b} (run : image.HostState.hpcc_stat
   · exact fun _ _ h => served_out once ‹_› (‹Picks _ _› _ _ h) rfl
   · exact fun _ _ h => waited T first own ‹_› (‹Picks _ (Took _ · _)› _ _ h).2.1
 
-theorem tx_ready_boxed {S : Bool} {parent : event.Event} {children : alloc.vec.Vec event.Event} {out} (T : Twin n A o g l) (host : n.kind = .Host) (own : ∀ p, ¬A p) (once : (waiting l).Nodup)
+theorem tx_ready_boxed {S : Bool} {parent : event.Event} {children : alloc.vec.Vec event.Event} {out out'} (T : Twin n A o g l) (host : n.kind = .Host) (own : ∀ p, ¬A p) (once : (waiting l).Nodup)
     (first : l.hosts = o.2.hosts ∧ l.packets = o.2.packets) (ready : Ready n A o) :
-    Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2.1 = y.2.1 ∧ Boxed out x.2.2 y.2.2)
-      (scalar.host.TransitionState.host_tx_ready true S g n parent children (some out)) (scalar.host.TransitionState.host_tx_ready true S l n parent children (some out)) := by
+    Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2.1 = y.2.1 ∧ Boxed out out' x.2.2 y.2.2)
+      (scalar.host.TransitionState.host_tx_ready true S g n parent children (some out)) (scalar.host.TransitionState.host_tx_ready true S l n parent children (some out')) := by
   unfold scalar.host.TransitionState.host_tx_ready scalar.TransitionState.start_transmission
   have := fun (g l : State) at' p ps ps' (T : Twin n A o g l) h h' out => begins_agree (at' := at') (p := p) (ps := ps) (ps' := ps') T h h' out (fun mem => absurd mem (T.free host _))
   walk
