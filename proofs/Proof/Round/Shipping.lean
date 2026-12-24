@@ -62,15 +62,15 @@ abbrev Taken (r : Setting HeapT M A Y) (SWIFT : Bool) (s : Step) (before : Machi
 theorem still_of {x : State} {s : MachineState Rows} (sync : Synced r.image r.shape x s) : HostArm.Still r.net x :=
   sync.valid.2.2.2.2.2.2.2.2.2.still
 
-/-- **The steps before a horizon**, for the shipped engine without HPCC: from a point of the run to another. The horizon is not behind the end of the run. -/
-theorem Shipped.steps {t : Tables r.d r.image} {SWIFT : Bool} (E : Shipped r t SWIFT) (off : r.HPCC = false) {horizon : Nat}
+/-- **The steps before a horizon**, for the shipped engine: from a point of the run to another. The horizon is not behind the end of the run. -/
+theorem Shipped.steps {t : Tables r.d r.image} {SWIFT : Bool} (E : Shipped r t SWIFT) {horizon : Nat}
     (within : ∀ t ∈ r.d.cut, horizon ≤ t) (stops : horizon ≤ r.image.stopTimeNs + 1) {last : Queue HeapT M} {final x : State}
     {before : MachineState Rows} {log : List (Visit HeapT M State)} (P : Point r last final x before log) :
-    ∃ done rest steps x' after, log = done ++ rest ∧ Serial r.c.marks r.SPRAY SWIFT horizon x before.pending steps x' after.pending ∧
+    ∃ done rest steps x' after, log = done ++ rest ∧ Serial r.c.marks r.HPCC r.SPRAY SWIFT horizon x before.pending steps x' after.pending ∧
       (∀ s ∈ steps, ∃ before b f, Taken r SWIFT s before b f) ∧ Point r last final x' after rest := by
   obtain ⟨⟨q, y, old, ts, calls, start⟩, memory, sync⟩ := P
   obtain ⟨done, rest, steps, q', x', y', old', ts', after, split, run, backed, calls', start', sync'⟩ :=
-    steps_before (bound E.machine E.proves) (.of (by rw [E.ops, off])) E.machine.takes (fun sync => by rw [(still_of sync).image, E.nodes]) within stops
+    steps_before (bound E.machine E.proves) (.of E.ops) E.machine.takes (fun sync => by rw [(still_of sync).image, E.nodes]) within stops
       calls memory start sync
   exact ⟨done, rest, steps, x', after, split, run, backed, ⟨_, _, _, _, calls', start'⟩, fun visit mem => memory visit (split ▸ List.mem_append_right _ mem), sync'⟩
 

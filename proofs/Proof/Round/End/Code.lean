@@ -271,7 +271,7 @@ theorem observed_adds (n : Nat) : ∀ {m t t' : alloc.collections.btree.map.BTre
 /-- The state of the host or the switch that `finish_local` takes out of `x`. -/
 def Out (x : scalar.TransitionState) (n : Node) : scalar.LocalNodeState → Prop
   | .Host h => n.kind = .Host ∧ scalar.HostStore.into_local_state x.hosts = ok (some h)
-  | .Switch w => n.kind = .Switch ∧ x.switch_states.val.getLast? = some w
+  | .Switch w => n.kind = .Switch ∧ vec x.switch_states 0 = some w
 
 /-- The state goes to its place, which was free. -/
 def Placed (n : Node) (a b : cpu.end.GatheredLps) : scalar.LocalNodeState → Prop
@@ -298,6 +298,8 @@ structure Adds (P : fel.PendingHeap H) (F : fel.TimerMap M) (lp : cpu.CpuLp H M)
   departures : b.departures.val = a.departures.val ++ lp.transitions.departures.val
   arrivals : b.arrivals.val = a.arrivals.val ++ lp.transitions.arrivals.val
   spray : v = u ++ lp.transitions.spray.toList
+  /-- The sprayers are kept apart, so the record itself stays without one. -/
+  apart : b.spray = a.spray
 
 theorem install_state_puts {n : Node} {s : scalar.LocalNodeState} {a b : cpu.end.GatheredLps} (run : cpu.end.install_state n s a = ok (.Ok (), b)) :
     Placed n a b s ∧ ∃ hs ws, b = { a with host_states := hs, switch_states := ws } := by
@@ -366,6 +368,8 @@ theorem finish_local_is {x : scalar.TransitionState} {r : scalar.LocalTransition
         cases same run
         exact ⟨is, ⟨kind, state⟩, listed list take, rfl, rfl, rfl, rfl, rfl, rfl⟩
     · next kind =>
+      obtain ⟨it, start, run⟩ := bound run
+      cases same start
       obtain ⟨⟨o, rest⟩, pop, run⟩ := bound run
       cases o with
       | none => simp at run
@@ -373,7 +377,12 @@ theorem finish_local_is {x : scalar.TransitionState} {r : scalar.LocalTransition
         obtain ⟨v, list, run⟩ := bound run
         obtain ⟨w, take, run⟩ := bound run
         cases same run
-        exact ⟨is, ⟨kind, congrArg Prod.fst (same pop)⟩, listed list take, rfl, rfl, rfl, rfl, rfl, rfl⟩
+        have first : x.switch_states.val[0]? = some h := by
+          unfold alloc.vec.into_iter.IteratorIntoIter.next at pop
+          split at pop
+          · cases same pop
+          · next eq => cases same pop; simp [show x.switch_states.val = _ from eq]
+        exact ⟨is, ⟨kind, first⟩, listed list take, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- **`gather_lp` adds what one LP has.** -/
 theorem gather_lp_adds {lp : cpu.CpuLp H M} {a b : cpu.end.GatheredLps} {u v : alloc.vec.Vec scalar.SprayRuntime}
@@ -430,9 +439,9 @@ theorem gather_lp_adds {lp : cpu.CpuLp H M} {a b : cpu.end.GatheredLps} {u v : a
       fun | .inl p => .inr (.inr p) | .inr (.inl e) => .inr (.inl e) | .inr (.inr p) => .inl p⟩
   have facts {b : cpu.end.GatheredLps} (host : b.host_states = hs) (switch : b.switch_states = ws) (e₁ : b.pending_events = pending) (e₂ : b.summary = total)
       (e₃ : b.resident_packets = ps) (e₄ : b.tcp_segment_ledger = ss) (e₅ : b.observed_packets = os) (e₆ : b.departures = ds) (e₇ : b.arrivals = ars)
-      {v : List scalar.SprayRuntime} (e₈ : v = u.val ++ l.spray.toList) : Adds P F lp l.node l.state es a b u.val v := by
+      {v : List scalar.SprayRuntime} (e₈ : v = u.val ++ l.spray.toList) (e₉ : b.spray = a.spray) : Adds P F lp l.node l.state es a b u.val v := by
     refine ⟨node, out, ?_, drained, by rw [e₁]; exact appended events, by rw [e₂, summary_adds add, summary], ?_, by rw [e₄, install_flows_adds flows, sent],
-      by rw [e₅, observed_adds _ rfl observed, seen], by rw [e₆, appended deps, departed], by rw [e₇, appended arrs, arrived], by rw [e₈, sprayed]⟩
+      by rw [e₅, observed_adds _ rfl observed, seen], by rw [e₆, appended deps, departed], by rw [e₇, appended arrs, arrived], by rw [e₈, sprayed], e₉⟩
     · cases is : l.state <;> rw [is] at put <;> simpa [Placed, host, switch] using put
     · refine ⟨_, by rw [e₃]; exact install_residents_adds residents, fun inv d => ?_⟩
       simp only [List.mem_filter, decide_eq_true_eq, use, alloc.vec.Vec.deref, Slice.from_val, resident inv d]
@@ -440,12 +449,12 @@ theorem gather_lp_adds {lp : cpu.CpuLp H M} {a b : cpu.end.GatheredLps} {u v : a
   | none =>
     rw [is] at run
     cases same run
-    exact ⟨_, _, _, facts rfl rfl rfl rfl rfl rfl rfl rfl rfl (by simp [is])⟩
+    exact ⟨_, _, _, facts rfl rfl rfl rfl rfl rfl rfl rfl rfl (by simp [is]) rfl⟩
   | some y =>
     rw [is] at run
     obtain ⟨v', push, run⟩ := bound run
     cases same run
-    exact ⟨_, _, _, facts rfl rfl rfl rfl rfl rfl rfl rfl rfl (by rw [pushed push, is]; rfl)⟩
+    exact ⟨_, _, _, facts rfl rfl rfl rfl rfl rfl rfl rfl rfl (by rw [pushed push, is]; rfl) rfl⟩
 
 /-! ## All LPs -/
 

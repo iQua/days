@@ -75,11 +75,16 @@ structure Seat where
   state : State
   events : List Event
 
-/-- An event for another LP, with a copy of its packet and the path choice of the packet, if it has one. -/
+/-- An event for another LP, with a copy of its packet, the path choice of the packet, if it has one, and in a run with HPCC the telemetry record
+    that leaves with the packet. -/
 structure Mail where
   event : Raw
   packet : Packet
   choice : Option scalar.SprayPacketEntry
+  record : Option scalar.hpcc.OutboundHpccInt
+
+/-- The record of the message is for the LP that gets the message. -/
+def Mail.Addressed (f : Mail) : Prop := ∀ r, f.record = some r → r.target = f.event.target
 
 section
 variable (m : Mark)
@@ -131,18 +136,29 @@ structure Whole (left : Nat → Prop) (pin : Node → Nat → Prop) (o : State �
 
 /-! ## One event -/
 
-/-- The engine calls the handler of event `a` for LP `n`. `S` and `F` are its flags for spraying and Swift. There is no HPCC, and nothing is said
-    about the list of telemetry that the call returns. -/
-def Calls (S F : Bool) (n : Node) (a : Raw) (l l' : State) (children : List Raw) : Prop :=
+/-- The engine calls the handler of event `a` for LP `n`. `HPCC`, `S` and `F` are its flags for HPCC, spraying and Swift. The call gets no outbox
+    for telemetry, and nothing is said about the list of telemetry that it returns. -/
+def Calls (HPCC S F : Bool) (n : Node) (a : Raw) (l l' : State) (children : List Raw) : Prop :=
   ∃ h cs, scalar.dispatch_target l.image.nodes.deref a = ok (.Ok (n, h)) ∧
     (if F then scalar.TransitionState.dispatch_swift_selected l n h a (alloc.vec.Vec.new _) = ok (.Ok (), l', cs)
-      else ∃ o, scalar.TransitionState.dispatch_selected false S l n h a (alloc.vec.Vec.new _) none = ok (.Ok (), l', cs, o)) ∧ children = cs.val
+      else ∃ o, scalar.TransitionState.dispatch_selected HPCC S l n h a (alloc.vec.Vec.new _) none = ok (.Ok (), l', cs, o)) ∧ children = cs.val
+
+/-- The call of a worker in a run with HPCC. It gets the outbox of the worker, and adds the records `rs`. -/
+def Posting (S : Bool) (n : Node) (a : Raw) (l l' : State) (children : List Raw) (rs : List scalar.hpcc.OutboundHpccInt) : Prop :=
+  ∃ h cs out o, scalar.dispatch_target l.image.nodes.deref a = ok (.Ok (n, h)) ∧
+    scalar.TransitionState.dispatch_selected true S l n h a (alloc.vec.Vec.new _) (some out) = ok (.Ok (), l', cs, some o) ∧ o.val = out.val ++ rs ∧ children = cs.val
+
+/-- **The call of a worker, and the records of its messages `fs`.** The serial engine has no outbox: it writes a record into the table of the next LP.
+    The worker of a run with HPCC sends each record with a message for this LP. In a run without HPCC there are no records. -/
+def Works (HPCC S F : Bool) (n : Node) (a : Raw) (l l' : State) (children : List Raw) (fs : List Mail) : Prop :=
+  if HPCC then ∃ rs, Posting S n a l l' children rs ∧ rs.Perm (fs.filterMap Mail.record) ∧ ∀ f ∈ fs, f.Addressed
+  else Calls false S F n a l l' children ∧ ∀ f ∈ fs, f.record = none
 
 /-- The flag for Swift of a worker: it looks at the store of the LP, once in a round, and only in a run without spraying. The serial engine has
     one flag for the run. -/
 def flag (S : Bool) (l : State) : Bool := !S && swifted l
 
-variable (S F : Bool)
+variable (HPCC S F : Bool)
 
 /-- The engine takes the timers that the call replaced out of the state. -/
 def untimed (l : State) : State := { l with superseded_timers := alloc.vec.Vec.new _ }
@@ -176,7 +192,7 @@ end Step
 inductive Serial (horizon : Nat) : State → List Event → List Step → State → List Event → Prop
   | over {g es} (late : ∀ e ∈ es, horizon ≤ e.key.timeNs) : Serial horizon g es [] g es
   | step {g es log g' es'} (s : Step) (n : Node) (first : s.before = g ∧ s.pending = es) (least : es.head? = some (project m s.parent))
-      (early : s.parent.key.time_ns.val < horizon) (call : Calls S F n s.parent g s.called s.children)
+      (early : s.parent.key.time_ns.val < horizon) (call : Calls HPCC S F n s.parent g s.called s.children)
       (rest : Serial horizon s.after (s.next m) log g' es') : Serial horizon g es (s :: log) g' es'
 
 /-- The packet table and the table of path choices are in order. The code of the loop alone does not show this after the call of a handler, so
@@ -189,18 +205,18 @@ def Puts (l l' : State) (d : Packet) : Prop := ∃ ps, l' = { l with packets := 
   ∀ q, specOf storeView ps q = if q = d.id.val ∧ packets l q = none then some ⟨d, none, ⟨0, false⟩⟩ else packets l q)
 
 /-- The worker hands over the packets of the events for other LPs, one after the other. It keeps the packet `kept`. It reads the path choice of
-    each packet in a run with spraying only. -/
+    each packet in a run with spraying only. `Works` says which records the messages have. -/
 inductive Hands (kept : Option event.PayloadId) : State → List Raw → List Mail → State → Prop
   | nil (l) : Hands kept l [] [] l
-  | cons {l b bs d ps c fs l'} (run : scalar.residency.hand_over StoreProof.shippedStore l.packets b.payload (kept = some b.payload) = ok (.Ok d, ps))
+  | cons {l b bs d ps c r fs l'} (run : scalar.residency.hand_over StoreProof.shippedStore l.packets b.payload (kept = some b.payload) = ok (.Ok d, ps))
       (choice : if S then Listed l → c = picked l.spray b.payload.val else c = none)
-      (rest : Hands kept { l with packets := ps } bs fs l') : Hands kept l (b :: bs) (⟨b, d, c⟩ :: fs) l'
+      (rest : Hands kept { l with packets := ps } bs fs l') : Hands kept l (b :: bs) (⟨b, d, c, r⟩ :: fs) l'
 
 /-- **A worker handles event `a` for LP `n`.** `W` is its flag for Swift. It calls the handler of the node `k` that it looks up in the image, puts
     the packet of the event back if it is pinned, removes the replaced timers, and then the children: those for `n` go into its own list, the
     others into messages. -/
 def Turn (W : Bool) (pin : Nat → Prop) (n : Node) (a : Raw) (x x' : Seat) (fs : List Mail) : Prop := ∃ l₁ l₂ kept k cs,
-  x.events.head? = some (project m a) ∧ Calls S W k a x.state l₁ cs ∧
+  x.events.head? = some (project m a) ∧ Works HPCC S W k a x.state l₁ cs fs ∧
   (pin a.payload.val ∧ (∃ d, kept = some d.id ∧ (Stored x.state → ∃ y, packets x.state a.payload.val = some y ∧ y.descriptor = d) ∧ Puts l₁ l₂ d) ∨
     ¬pin a.payload.val ∧ kept = none ∧ l₂ = l₁) ∧
   Hands S kept (untimed l₂) (cs.filter fun b => b.target ≠ n.id) fs x'.state ∧
@@ -209,10 +225,15 @@ def Turn (W : Bool) (pin : Nat → Prop) (n : Node) (a : Raw) (x x' : Seat) (fs 
 /-- **A worker handles the events of LP `n` before `horizon`** and sends the messages `fs`. -/
 inductive Turns (W : Bool) (horizon : Nat) (pin : Nat → Prop) (n : Node) : Seat → List Mail → Seat → Prop
   | over {x} (late : ∀ e ∈ x.events, horizon ≤ e.key.timeNs) : Turns W horizon pin n x [] x
-  | turn {x a y fs hs z} (early : a.key.time_ns.val < horizon) (turn : Turn m S W pin n a x y fs) (rest : Turns W horizon pin n y hs z) :
+  | turn {x a y fs hs z} (early : a.key.time_ns.val < horizon) (turn : Turn m HPCC S W pin n a x y fs) (rest : Turns W horizon pin n y hs z) :
       Turns W horizon pin n x (fs ++ hs) z
 
 /-! ## The messages of a round -/
+
+/-- These records enter the tables of a worker, one after the other. -/
+inductive Noted : List scalar.hpcc.OutboundHpccInt → State → State → Prop
+  | nil (l) : Noted [] l l
+  | cons {r rs l l₁ l'} (one : scalar.TransitionState.install_hpcc_int l r.packet r.record = ok (.Ok (), l₁)) (rest : Noted rs l₁ l') : Noted (r :: rs) l l'
 
 /-- The path choice `c` enters the table of a worker. -/
 def Picks (l l' : State) (c : scalar.SprayPacketEntry) : Prop := ∃ sp, l' = { l with spray := sp } ∧ sp.isSome = l.spray.isSome ∧
@@ -229,9 +250,24 @@ inductive Enters : List Mail → Seat → Seat → Prop
   | nil (x) : Enters [] x x
   | cons {f fs x l y} (one : Puts x.state l f.packet) (rest : Enters fs ⟨l, insertEvents [f.shown m] x.events⟩ y) : Enters (f :: fs) x y
 
-/-- **A worker merges the messages `fs` for one of its LPs**: first all path choices, in any order, and then the packets and events. -/
-def Merge (fs : List Mail) (x y : Seat) : Prop :=
+/-- The path choices of the messages `fs` enter, in any order, and then their packets and events. -/
+def Joins (fs : List Mail) (x y : Seat) : Prop :=
   ∃ cs l, cs.Perm (fs.filterMap Mail.choice) ∧ Chosen cs x.state l ∧ Enters m fs ⟨l, x.events⟩ y
+
+/-- **A worker merges the messages `fs` for one of its LPs**: first all records, in any order, then all path choices, and then the packets and events. -/
+def Merge (fs : List Mail) (x y : Seat) : Prop :=
+  ∃ rs l, rs.Perm (fs.filterMap Mail.record) ∧ Noted rs x.state l ∧ Joins m fs ⟨l, x.events⟩ y
+
+theorem no_records {fs : List Mail} (none' : ∀ f ∈ fs, f.record = none) : fs.filterMap Mail.record = [] := List.filterMap_eq_nil_iff.mpr none'
+
+/-- Messages without a record: a merge is only the second part. -/
+theorem merge_joins {fs : List Mail} {x y : Seat} (none' : ∀ f ∈ fs, f.record = none) : Merge m fs x y ↔ Joins m fs x y := by
+  constructor
+  · rintro ⟨rs, l, perm, noted, joins⟩
+    rw [no_records none', List.perm_nil] at perm
+    subst perm
+    cases noted; exact joins
+  · exact fun joins => ⟨[], x.state, by rw [no_records none'], .nil _, joins⟩
 
 end
 

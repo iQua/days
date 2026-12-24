@@ -452,7 +452,7 @@ theorem Accepted.bounds (a : Accepted HPCC SPRAY SWIFT im last) : Bound im :=
 theorem Accepted.spraying (a : Accepted HPCC SPRAY SWIFT im last) : Sprayable im :=
   a.sprayed.sprayable ⟨a.dense, a.hosts.1⟩ a.linkIds
     (fun plan is => ⟨(plan_checked (a.planned plan is)).2.2.2.2.1, ((plan_fits_iff _ _).mp (a.fits is)).1,
-      (plan_checked (a.planned plan is)).2.2.2.2.2⟩) (packet_ids_nodup a.packetIds)
+      (plan_checked (a.planned plan is)).2.2.2.2.2.1⟩) (packet_ids_nodup a.packetIds)
 
 /-- **The premises of `whole_run` about the image.** -/
 theorem Accepted.premises (a : Accepted HPCC SPRAY SWIFT im last) : Admissible HPCC SPRAY SWIFT im ∧ Staging im (marked im) := by

@@ -118,7 +118,7 @@ theorem order : EventProof.key two.event.key ≤ EventProof.key timer.key ∧ Ev
 noncomputable def sender : Seat := ⟨{ second.state with packets := second.handed.2 }, [FelProof.Live.project m ending, FelProof.Live.project m timer]⟩
 
 /-- The message to the switch port. The host has marked the packet as departed. -/
-def message : Mail := ⟨arrival, ⟨6#u64, 0#u64, 1000#u64, false, .SwiftData { psn := 0#u64, t1_ns := 0#u64, retransmission := false, departed := true }⟩, none⟩
+def message : Mail := ⟨arrival, ⟨6#u64, 0#u64, 1000#u64, false, .SwiftData { psn := 0#u64, t1_ns := 0#u64, retransmission := false, departed := true }⟩, none, none⟩
 
 theorem before_round (n : image.NodeDescriptor) : (seated m (canonicalizeEvents (compiled.initial_events.val.map (FelProof.Live.project m))) locals n).events =
     if n.id.val = 0 then [FelProof.Live.project m one.event] else [] := by
@@ -139,11 +139,14 @@ theorem timer_kept : (∃ y, SwitchArm.packets local0 0 = some y ∧ y.descripto
     simp [SwitchArm.packets, StoreProof.specOf, StoreProof.storeView, StoreProof.lookup, StoreProof.payloadOf, StoreProof.entryOf, local0, first.after, vec_lit, packets]
 
 /-- **The host with the Swift sender handles its two events before the horizon** with the handlers for Swift, and sends one message. -/
-theorem host_turns : Turns m false true 64 (pins one.node) one.node ⟨local0, [FelProof.Live.project m one.event]⟩ ([] ++ ([message] ++ [])) (sender m) := by
+theorem host_turns : Turns m false false true 64 (pins one.node) one.node ⟨local0, [FelProof.Live.project m one.event]⟩ ([] ++ ([message] ++ [])) (sender m) := by
   refine .turn (a := one.event) (y := ⟨first.state, [FelProof.Live.project m two.event, FelProof.Live.project m timer]⟩) (by decide)
-    ⟨first.after, first.after, some 0#u64, one.node, one.children.val, rfl, ⟨one.handler, first.children, one.target_eq, first.shown_eq, rfl⟩, .inl ⟨.inl ⟨rfl, rfl⟩, packets[0], rfl, fun _ => timer_kept.1, puts_back timer_kept.2⟩, ?_, ?_⟩
+    ⟨first.after, first.after, some 0#u64, one.node, one.children.val, rfl,
+      ⟨⟨one.handler, first.children, one.target_eq, first.shown_eq, rfl⟩, fun _ h => absurd h List.not_mem_nil⟩,
+      .inl ⟨.inl ⟨rfl, rfl⟩, packets[0], rfl, fun _ => timer_kept.1, puts_back timer_kept.2⟩, ?_, ?_⟩
     (.turn (a := two.event) (y := sender m) (by decide)
-      ⟨second.after, second.after, none, two.node, two.children.val, rfl, ⟨two.handler, second.children, two.target_eq, second.shown_eq, rfl⟩, .inr ⟨?free, rfl, rfl⟩, ?_, ?_⟩
+      ⟨second.after, second.after, none, two.node, two.children.val, rfl,
+        ⟨⟨two.handler, second.children, two.target_eq, second.shown_eq, rfl⟩, fun f h => by rw [List.mem_singleton.mp h]; rfl⟩, .inr ⟨?free, rfl, rfl⟩, ?_, ?_⟩
       (.over ?_))
   case free => rintro (⟨_, no⟩ | ⟨no, _⟩) <;> cases no
   · have : (one.children.val.filter fun b => b.target ≠ one.node.id) = [] := by rw [first_children]; rfl
@@ -167,7 +170,7 @@ theorem host_turns : Turns m false true 64 (pins one.node) one.node ⟨local0, [
 
 /-- An LP without an event has nothing to do before the horizon. -/
 theorem quiet_turns {n : image.NodeDescriptor} (W : Bool) (other : n.id.val ≠ 0) :
-    Turns m false W 64 (pins n) n (seated m (canonicalizeEvents (compiled.initial_events.val.map (FelProof.Live.project m))) locals n) []
+    Turns m false false W 64 (pins n) n (seated m (canonicalizeEvents (compiled.initial_events.val.map (FelProof.Live.project m))) locals n) []
       (seated m (canonicalizeEvents (compiled.initial_events.val.map (FelProof.Live.project m))) locals n) := by
   refine .over fun e mem => ?_
   rw [before_round, ite_eq_right other] at mem; cases mem
@@ -198,7 +201,7 @@ theorem no_horizon : cpu.next_horizon (lit [some 1000#u64]) (some 64#u64) 500#u1
 
 open Classical in
 /-- **The workers make one round**, and then no horizon is left. -/
-theorem one_round : ∃ w, Rounds m false compiled.nodes.val pins (some 64#u64) 500#u128
+theorem one_round : ∃ w, Rounds m false false compiled.nodes.val pins (some 64#u64) 500#u128
     (seated m (canonicalizeEvents (compiled.initial_events.val.map (FelProof.Live.project m))) locals) w := by
   generalize start' : seated m (canonicalizeEvents (compiled.initial_events.val.map (FelProof.Live.project m))) locals = x
   have pending : ∀ n, (x n).events = if n.id.val = 0 then [FelProof.Live.project m one.event] else [] := fun n => by rw [← start']; exact before_round m n
@@ -237,7 +240,7 @@ theorem one_round : ∃ w, Rounds m false compiled.nodes.val pins (some 64#u64) 
       generalize x port3 = s at a b
       cases s; simp only at a b; subst a; subst b; rfl
     rw [at3]
-    exact ⟨[], local3, .refl _, .nil _, .cons puts (.nil _)⟩
+    exact ⟨[], local3, .refl _, .nil _, [], local3, .refl _, .nil _, .cons puts (.nil _)⟩
   · intro t mem
     rw [lit_val _ rfl] at mem
     cases Option.some.inj (List.mem_singleton.mp mem)
@@ -258,7 +261,7 @@ theorem one_round : ∃ w, Rounds m false compiled.nodes.val pins (some 64#u64) 
 /-- **A case for `accepted_multicore` with Swift**: all its premises hold for this run, so after the round the workers together have the last state of the serial engine. -/
 theorem swift_multicore :
     let r := (launch true compiled 500#u64 start.state log).setting
-    ∃ w after, Rounds r.c.marks false compiled.nodes.val pins (some 64#u64) 500#u128
+    ∃ w after, Rounds r.c.marks false false compiled.nodes.val pins (some 64#u64) 500#u128
         (seated r.c.marks (canonicalizeEvents (compiled.initial_events.val.map (FelProof.Live.project r.c.marks))) locals) w ∧
       RoundProof.Point r two.out two.state two.state after [] ∧ Whole r.c.marks (Left r) pins (start.state, locals) two.state after.pending [] w := by
   intro r
