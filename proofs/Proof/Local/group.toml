@@ -5,6 +5,7 @@ imports = [
   "Proof.Local.SprayCase",
   "Proof.Local.SwiftCase",
   "Proof.Local.HpccCase",
+  "Proof.Local.AheadSource",
   "Proof.Local.Witness",
 ]
 checks = []

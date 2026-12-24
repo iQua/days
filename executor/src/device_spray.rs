@@ -167,12 +167,9 @@ pub(crate) fn decode_spray_bits(kind_word: u64) -> Option<u32> {
 pub(crate) fn observed_choice(
     packet: &crate::PacketDescriptor,
     kind_word: u64,
-) -> Option<SprayPacketChoice> {
+) -> Option<(PayloadId, u32)> {
     let value = decode_spray_bits(kind_word).filter(|_| packet.kind.is_data())?;
-    Some(SprayPacketChoice {
-        payload: packet.id,
-        value,
-    })
+    Some((packet.id, value))
 }
 
 /// Reads back the updated `SprayRunState` from the device spray region slice (starting at
@@ -183,7 +180,7 @@ pub(crate) fn decode_spray_region(
     base_offset: usize,
     region: &[u64],
     live_choices: BTreeMap<PayloadId, u32>,
-    observed_choices: Vec<SprayPacketChoice>,
+    observed_choices: BTreeMap<PayloadId, u32>,
 ) -> Option<Box<SprayRunState>> {
     let orig = image.spray.as_deref()?;
     let flow_table_off = (region[16] as usize).checked_sub(base_offset)?;
@@ -229,13 +226,15 @@ pub(crate) fn decode_spray_region(
             feedback,
         });
     }
-    let packet_choices = live_choices
-        .into_iter()
-        .map(|(payload, value)| SprayPacketChoice { payload, value })
-        .collect();
+    let list = |choices: BTreeMap<PayloadId, u32>| {
+        choices
+            .into_iter()
+            .map(|(payload, value)| SprayPacketChoice { payload, value })
+            .collect()
+    };
     Some(Box::new(SprayRunState {
         flows,
-        packet_choices,
-        observed_choices,
+        packet_choices: list(live_choices),
+        observed_choices: list(observed_choices),
     }))
 }

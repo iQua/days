@@ -379,7 +379,7 @@ impl MechanismTransitionRecord {
         }
     }
 
-    pub const fn canonical_order_key(&self) -> (EventKey, u8, u64) {
+    pub const fn canonical_order_key(&self) -> (EventKey, (u8, u64)) {
         let (tag, ordinal) = match self {
             Self::Rate(_) => (0, 0),
             Self::PfcThreshold(_) => (1, 0),
@@ -397,7 +397,7 @@ impl MechanismTransitionRecord {
             Self::Fifo(_) => (10, 0),
             Self::Swift(record) => (11, record.flow.0),
         };
-        (self.key(), tag, ordinal)
+        (self.key(), (tag, ordinal))
     }
 }
 

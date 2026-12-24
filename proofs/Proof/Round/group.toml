@@ -15,11 +15,16 @@ imports = [
   "Proof.Round.Swifts",
   "Proof.Round.Placing",
   "Proof.Round.Setup.Workers",
+  "Proof.Round.Setup.SpareCase",
+  "Proof.Round.Setup.Dealing",
+  "Proof.Round.Setup.DealingCase",
   "Proof.Round.Setup.RenoCase",
   "Proof.Round.Code.Case",
   "Proof.Round.Threads.Serial",
   "Proof.Round.Threads.Case",
   "Proof.Round.Engine",
+  "Proof.Round.End.Code",
+  "Proof.Round.End.Gathered",
 ]
 checks = []
 
@@ -44,6 +49,10 @@ results = [
   "SetupProof.built",
   "SetupProof.handed_of",
   "SetupProof.started",
+  "SetupProof.spare_pinned",
+  "SetupProof.dealt_run",
+  "SetupProof.three_placed",
+  "DispatchProof.Accept.GoBackN.spare_case",
   "SetupProof.loaded_multicore",
   "DispatchProof.Accept.Reno.Whole.reno_loaded",
   "RoundProof.reno_serial",
