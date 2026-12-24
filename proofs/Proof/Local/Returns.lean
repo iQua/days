@@ -39,6 +39,15 @@ theorem rise (a b : ℕ) (ha : a ≤ UScalar.cMax .U64) (hb) : core.num.U64.satu
   change min (UScalar.max .U64) (a + b) % 2 ^ 64 = _
   rw [show UScalar.max .U64 = 18446744073709551615 by scalar_tac]; exact Nat.mod_eq_of_lt this
 
+theorem climb (a b : ℕ) (ha hb) (small : Nat.ble (a + b) 4294967295 = true) :
+    core.num.Usize.saturating_add (UScalar.ofNat a ha) (UScalar.ofNat b hb) = UScalar.ofNat (a + b) (fits32 small) := by
+  have low : a + b < 2 ^ System.Platform.numBits := UScalar.bound_suffices .Usize (a + b) (fits32 small)
+  have most : UScalar.max .Usize = 2 ^ System.Platform.numBits - 1 := by simp [UScalar.max]
+  apply UScalar.eq_of_val_eq
+  change min (UScalar.max .Usize) ((UScalar.ofNat a ha : Usize).val + (UScalar.ofNat b hb : Usize).val) % 2 ^ System.Platform.numBits = (UScalar.ofNat (a + b) (fits32 small) : Usize).val
+  have : ∀ (n) (h : n ≤ UScalar.cMax .Usize), (UScalar.ofNat n h : Usize).val = n := fun n h => by simp
+  rw [this, this, this, most, Nat.min_eq_right (by omega), Nat.mod_eq_of_lt low]
+
 theorem wrapped (a b : ℕ) (ha : a ≤ UScalar.cMax .U64) (hb) : core.num.U64.wrapping_add (UScalar.ofNat a ha) (UScalar.ofNat b hb) =
     UScalar.ofNat ((a + b) % 18446744073709551616) (Nat.le_of_lt_succ (Nat.mod_lt _ (by decide))) := by
   apply UScalar.eq_of_val_eq
@@ -197,7 +206,7 @@ elab "runs" "[" known:Lean.Parser.Tactic.simpLemma,* "]" : tactic => withMainCon
   let lists := (← getEnv).constants.fold (init := #[]) fun l n c =>
     if ((`RustTime.alloc.collections.vec_deque).isPrefixOf n || (`RustTime.alloc.collections.btree.map).isPrefixOf n ||
       (`RustTime.alloc.collections.btree.set).isPrefixOf n) && !n.isInternal && c.isDefinition then l.push n else l
-  let names := (← constants m) ++ lists ++ #[``Std.Array.to_slice_mut, ``Std.Array.to_slice, ``Std.Array.empty, ``Std.Array.from_slice, ``length_lit, ``within, ``bit, ``drop, ``rise, ``shift, ``lessen, ``leading_one, ``times, ``lower, ``raise, ``wrapped, ``masked, ``joined, ``word, ``place, ``core.cmp.impls.OrdU64.min, ``core.cmp.impls.OrdU64.max, ``core.cmp.impls.OrdU64.clamp, ``UScalar.clamp,
+  let names := (← constants m) ++ lists ++ #[``Std.Array.to_slice_mut, ``Std.Array.to_slice, ``Std.Array.empty, ``Std.Array.from_slice, ``length_lit, ``within, ``bit, ``drop, ``rise, ``climb, ``shift, ``lessen, ``leading_one, ``times, ``lower, ``raise, ``wrapped, ``masked, ``joined, ``word, ``place, ``core.cmp.impls.OrdU64.min, ``core.cmp.impls.OrdU64.max, ``core.cmp.impls.OrdU64.clamp, ``UScalar.clamp,
     ``DispatchProof.SwitchArm.copied, ``core.cmp.PartialOrd.le.trait_default, ``core.cmp.PartialOrd.lt.trait_default, ``core.cmp.PartialOrd.le.default,
     ``core.cmp.PartialOrd.lt.default, ``core.cmp.PartialOrd.le_body, ``core.cmp.PartialOrd.lt_body, ``core.cmp.impls.OrdU16.cmp, ``alloc.vec.Vec.resize,
     ``alloc.vec.Vec.length, ``alloc.vec.Vec.with_capacity, ``List.resize, ``core.option.OptionShared0T.copied, ``event.PayloadId.Insts.CoreMarkerCopy]
