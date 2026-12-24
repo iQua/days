@@ -249,7 +249,7 @@ theorem ran_processes (push : Pushes c) {L : cpu.rounds.WorkerLinks T} {out said
   refine cpu.rounds.run_processes_loop.fixpoint_induct false S c.store.heap c.store.map c.search.ops L horizon p
     (fun loop => ∀ (w : cpu.rounds.Worker H M) (t : T), Says (Emptied S c p pin out said horizon w t) (loop w t)) ?_ ?_
   · repeat' apply Aeneas.DspecInduction.curry_admissible
-    repeat' (first | exact admissible_apply (fun _ => Says _) _ (admits _) | apply admissible_pi; intro)
+    repeat' (first | exact admissible_apply (fun _ => Says _) _ (limits _) | apply admissible_pi; intro)
   · intro loop ih w t v run x gs fine X empty F
     obtain ⟨⟨o, w₁⟩, due, run⟩ := bound run
     obtain ⟨⟨first, index, pops, probes⟩, peek, due⟩ := bound due

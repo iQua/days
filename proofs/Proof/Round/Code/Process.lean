@@ -512,7 +512,7 @@ def Says {α : Type} (post : α → Prop) (m : Result α) : Prop := ∀ v, m = o
 
 section
 unseal Result
-theorem admits {α : Type} (post : α → Prop) : admissible (Says post) := by
+theorem limits {α : Type} (post : α → Prop) : admissible (Says post) := by
   intro chain hc ih v eq
   exact ih _ (Aeneas.Data.Coinductive.ITree.csup_ret_mem hc eq) v rfl
 end
@@ -533,7 +533,7 @@ theorem processed (push : Pushes c) {W : Bool} {pin : Nat → Prop} {horizon : U
   refine cpu.rounds.run_process_loop.fixpoint_induct (cpu.CpuLp.Insts.Days_executorCpuRoundsProcess false S W c.store.heap c.store.map c.search.ops) horizon p
     (fun loop => ∀ (lp : cpu.CpuLp H M) (b : cpu.rounds.Buffers) (o : cpu.rounds.Outgoing) (i j : U64) (k : Option Raw), Says (Turned S W c p pin horizon lp b o k) (loop lp b o i j k)) ?_ ?_
   · repeat' apply Aeneas.DspecInduction.curry_admissible
-    repeat' (first | exact admissible_apply (fun _ => Says _) _ (admits _) | apply admissible_pi; intro)
+    repeat' (first | exact admissible_apply (fun _ => Says _) _ (limits _) | apply admissible_pi; intro)
   · intro loop ih lp b o i j k v run es gs n fine K pins empty F soon
     obtain ⟨⟨r, lp₁⟩, next, run⟩ := bound run
     dsimp only at run
