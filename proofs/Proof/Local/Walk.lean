@@ -1,12 +1,12 @@
-import Proof.Local.Agree
+import Proof.Local.Follow
 
 /-! # The tactic `walk`
 
-`walk` takes two calls of one function, side by side, through `Agree`. At each step it
+`walk` takes two calls of one function, side by side, through `Agree` or `Follow`. At each step it
 * takes a step that is the same in both calls once,
 * uses a two-run lemma, tagged `@[agree]` or in the context, where the steps differ,
 * splits on a value that both calls read, and
-* follows an error in either call to the end, where nothing is left to prove.
+* follows an error to the end, where nothing is left to prove: in either call for `Agree`, in the first one for `Follow`.
 
 It stops where none of this applies and leaves the goal. `settle` closes the goals about the
 results: equal values, and a relation between states whose fields are known. -/
@@ -17,7 +17,10 @@ open Lean Meta Elab Tactic Aeneas Aeneas.Std
 
 initialize registerTraceClass `walk
 
-/-- The two-run lemmas by the function that they speak about. -/
+/-- The two relations of two calls. The rules of each have its name as their prefix. -/
+def related (n : Name) : Bool := n == ``Agree || n == ``Follow
+
+/-- The two-run lemmas by the relation and the function that they speak about. -/
 initialize calls : SimplePersistentEnvExtension (Name × Name) (NameMap (List Name)) ←
   let add := fun (m : NameMap (List Name)) ((f, t) : Name × Name) => m.insert f (t :: (m.find? f).getD [])
   registerSimplePersistentEnvExtension { addEntryFn := add, addImportedFn := fun es => es.foldl (fun m e => e.foldl add m) {} }
@@ -31,8 +34,9 @@ initialize registerBuiltinAttribute {
   add := fun decl _ _ => do
     let f ← MetaM.run' do
       forallTelescope (← getConstInfo decl).type fun _ goal => do
-        let (``Agree, #[_, _, _, m, _]) := goal.getAppFnArgs | throwError "not a statement about `Agree`"
-        head m
+        let (rel, #[_, _, _, m, _]) := goal.getAppFnArgs | throwError "not a statement about two calls"
+        unless related rel do throwError "not a statement about two calls"
+        return (← head m).map (rel ++ ·)
     let some f := f | throwError "no function"
     modifyEnv fun env => calls.addEntry env (f, decl) }
 
@@ -260,14 +264,16 @@ partial def opened (goal : MVarId) : MetaM (List MVarId) := goal.withContext do
 partial def alone (left : Bool) (goal : MVarId) (fuel : Nat := 200) : MetaM Bool := goal.withContext do
   if fuel == 0 then return false
   let type ← target goal
-  let (``Agree, #[α, β, r, x, y]) := type.getAppFnArgs | return false
+  let (rel, #[α, β, r, x, y]) := type.getAppFnArgs | return false
+  unless rel == ``Agree || left && rel == ``Follow do return false
   let m ← norm (if left then x else y)
   let goal ← goal.replaceTargetDefEq (mkAppN type.getAppFn (if left then #[α, β, r, m, y] else #[α, β, r, x, m]))
   let rule := fun (l r : Name) => do
-    observing? (withReducible (goal.apply (← mkConstWithFreshMVarLevels (if left then l else r))))
+    observing? (withReducible (goal.apply (← mkConstWithFreshMVarLevels (rel ++ if left then l else r))))
   let go := fun (gs : List MVarId) => gs.allM fun g => do alone left (← g.intros).2 (fuel - 1)
   if m.isAppOf ``Result.ok then
-    let some [g] ← rule ``Agree.left ``Agree.right | return false
+    if rel == ``Follow then return (← rule `stopT `stopT).isSome || (← rule `stopS `stopS).isSome
+    let some [g] ← rule `left `right | return false
     let (_, g) ← g.intro1
     for n in (if left then [``Both.left, ``Step.left] else [``Both.right, ``Step.right]) do
       if let some [] ← observing? (withReducible (g.apply (← mkConstWithFreshMVarLevels n))) then return true
@@ -281,16 +287,16 @@ partial def alone (left : Bool) (goal : MVarId) (fuel : Nat := 200) : MetaM Bool
     return ← go ((← goal.cases vs[0]!).toList.map (·.mvarId))
   if m.isAppOf ``Std.bind then
     let i := m.getAppArgs[2]!
-    if i.isAppOf ``Result.ok then return ← go (← (← rule ``Agree.okL ``Agree.okR).getDM (throwError "no rule"))
-    if i.isAppOf ``Std.bind then return ← go (← (← rule ``Agree.assocL ``Agree.assocR).getDM (throwError "no rule"))
+    if i.isAppOf ``Result.ok then return ← go (← (← rule `okL `okR).getDM (throwError "no rule"))
+    if i.isAppOf ``Std.bind then return ← go (← (← rule `assocL `assocR).getDM (throwError "no rule"))
     -- A function that receives the error is followed to where it returns it.
     if ← i.getAppArgs.anyM fun a => return (← whnfR a).isAppOf ``core.result.Result.Err then
       if let some i' ← unfoldDefinition? i then
         let m := mkAppN m.getAppFn (m.getAppArgs.set! 2 i')
         return ← go [← goal.replaceTargetDefEq (mkAppN type.getAppFn (if left then #[α, β, r, m, y] else #[α, β, r, x, m]))]
-    let some gs ← rule ``Agree.skipL ``Agree.skipR | return false
+    let some gs ← rule `skipL `skipR | return false
     return ← go gs
-  if m.isAppOf ``ite then return ← go (← (← rule ``Agree.splitL ``Agree.splitR).getDM (throwError "no rule"))
+  if m.isAppOf ``ite then return ← go (← (← rule `splitL `splitR).getDM (throwError "no rule"))
   return false
 
 /-- `alone`, or nothing happens. -/
@@ -301,7 +307,8 @@ def fails (left : Bool) (goal : MVarId) : MetaM Bool :=
 def lemmaAt (goal : MVarId) (fact : Expr) (m m' : Expr) (mode : TransparencyMode := .reducible)
     (strict : Bool := false) : MetaM (Option (List MVarId)) := do
   let (xs, _, type) ← withReducible (forallMetaTelescopeReducing (← instantiateMVars (← inferType fact)))
-  let (``Agree, #[_, _, s, p, p']) := (← whnfR type).getAppFnArgs | return none
+  let (rel, #[_, _, s, p, p']) := (← whnfR type).getAppFnArgs | return none
+  unless related rel && (← target goal).isAppOf rel do return none
   unless ← withTransparency mode (isDefEq p m <&&> isDefEq p' m') do return none
   let mut left := []
   for x in xs do
@@ -312,10 +319,10 @@ def lemmaAt (goal : MVarId) (fact : Expr) (m m' : Expr) (mode : TransparencyMode
   let proof ← instantiateMVars (mkAppN fact xs)
   let s ← whnfR (← instantiateMVars s)
   let rule := match s.getAppFn.constName? with
-    | some ``Step => ``Agree.step
-    | some ``Both => ``Agree.attempt
-    | _ => ``Agree.call
-  let rule ← mkConstWithFreshMVarLevels rule
+    | some ``Step | some ``Steps => `step
+    | some ``Both | some ``Tries => `attempt
+    | _ => `call
+  let rule ← mkConstWithFreshMVarLevels (rel ++ rule)
   let (ys, _, t) ← forallMetaTelescope (← inferType rule)
   let steps ← ys.filterM fun y => do isProp (← inferType y)
   unless ← isDefEq (← inferType steps[0]!) (← inferType proof) <&&> isDefEq steps[0]! proof do return none
@@ -325,7 +332,7 @@ def lemmaAt (goal : MVarId) (fact : Expr) (m m' : Expr) (mode : TransparencyMode
   for g in steps[1:], i in [0:3] do
     let (fs, g) ← g.mvarId!.intros
     if i == 1 then if ← fails true g then continue
-    if i == 2 then if ← fails false g then continue
+    if i == 2 && rel == ``Agree then if ← fails false g then continue
     out := out ++ (← absorb g fs.toList)
   return some (out ++ left)
 
@@ -333,25 +340,36 @@ def lemmaAt (goal : MVarId) (fact : Expr) (m m' : Expr) (mode : TransparencyMode
 /-- One step of the two calls. -/
 def advance (goal : MVarId) : MetaM (Option (List MVarId)) := goal.withContext do
   let type ← target goal
-  let (``Agree, #[α, β, r, x, y]) := type.getAppFnArgs | return none
+  let (rel, #[α, β, r, x, y]) := type.getAppFnArgs | return none
+  unless related rel do return none
   let u := type.getAppFn.constLevels!
   let (x, y) := (← norm x, ← norm y)
-  let goal ← goal.replaceTargetDefEq (mkAppN (.const ``Agree u) #[α, β, r, x, y])
+  let goal ← goal.replaceTargetDefEq (mkAppN (.const rel u) #[α, β, r, x, y])
   let ruled := fun (n : Name) => do
-    observing? (withReducible (goal.apply (← mkConstWithFreshMVarLevels n)))
+    observing? (withReducible (goal.apply (← mkConstWithFreshMVarLevels (rel ++ n))))
   let ruled' := fun (n : Name) => do
     if let some gs ← ruled n then return some gs
-    observing? (goal.apply (← mkConstWithFreshMVarLevels n))
+    observing? (goal.apply (← mkConstWithFreshMVarLevels (rel ++ n)))
   let isOk := fun (e : Expr) => e.isAppOf ``Result.ok
   let inner := fun (e : Expr) => if e.isAppOf ``Std.bind then some e.getAppArgs[2]! else none
   -- A program that has returned.
+  if rel == ``Follow && isOk x then
+    for n in [`stopT, `stopS] do if let some [] ← ruled n then return some []
+    if isOk y then
+      for n in [`retT, `retS, `retP] do
+        if let some [g] ← ruled n then return some (← settle (← g.replaceTargetDefEq (← instantiateMVars (← g.getType)).headBeta))
+      -- A result that no step has read: an error, or not.
+      let v ← whnfR x.getAppArgs[1]!
+      let v ← whnfR (if v.isAppOf ``Prod.mk then v.getAppArgs[2]! else v)
+      if v.isFVar && (← whnfR (← inferType v)).isAppOf ``core.result.Result then return some ((← goal.cases v.fvarId!).toList.map (·.mvarId))
+      return none
   if isOk x && isOk y then
-    let some [g] ← ruled ``Agree.ret | return none
+    let some [g] ← ruled `ret | return none
     for n in [``Both.left, ``Both.right, ``Step.left, ``Step.right] do
       if let some [] ← observing? (withReducible (g.apply (← mkConstWithFreshMVarLevels n))) then return some []
     return some (← opened g)
   for (n, e, ns) in [(``Agree.left, x, [``Both.left, ``Step.left]), (``Agree.right, y, [``Both.right, ``Step.right])] do
-    if isOk e then
+    if rel == ``Agree && isOk e then
       for m in ns do
         let done ← observing? do
           let [g] ← withReducible (goal.apply (← mkConstWithFreshMVarLevels n)) | failure
@@ -363,20 +381,20 @@ def advance (goal : MVarId) : MetaM (Option (List MVarId)) := goal.withContext d
       if done.isSome then return some []
   -- A step that needs no reading.
   if let some m := inner x then
-    if isOk m then return ← ruled' ``Agree.okL
-    if m.isAppOf ``Std.bind then return ← ruled ``Agree.assocL
-    if m.isAppOf ``Result.fail then return ← ruled ``Agree.failed'
+    if isOk m then return ← ruled' `okL
+    if m.isAppOf ``Std.bind then return ← ruled `assocL
+    if m.isAppOf ``Result.fail then return ← ruled `failed'
   if let some m := inner y then
-    if isOk m then return ← ruled' ``Agree.okR
-    if m.isAppOf ``Std.bind then return ← ruled ``Agree.assocR
-  if x.isAppOf ``Result.fail then return ← ruled ``Agree.failed
+    if isOk m then return ← ruled' `okR
+    if m.isAppOf ``Std.bind then return ← ruled `assocR
+  if x.isAppOf ``Result.fail then return ← ruled `failed
   -- A value that the programs read.
   for e in [x, y] do
     if let some d ← awaited e then
       let d' ← whnfR d
       if d'.isFVar then
         let goal ← if d == d' then pure goal else
-          goal.replaceTargetDefEq (mkAppN (.const ``Agree u) #[α, β, r, x.replace (if · == d then some d' else none),
+          goal.replaceTargetDefEq (mkAppN (.const rel u) #[α, β, r, x.replace (if · == d then some d' else none),
             y.replace (if · == d then some d' else none)])
         return some ((← goal.cases d'.fvarId!).toList.map (·.mvarId))
       let f := fun (e : Expr) => do
@@ -384,12 +402,12 @@ def advance (goal : MVarId) : MetaM (Option (List MVarId)) := goal.withContext d
         if ← withReducible (isDefEq b d') then
           return e.replace (if · == b then some d' else none)
         else return e
-      let t := mkAppN (.const ``Agree u) #[α, β, r, ← f x, ← f y]
+      let t := mkAppN (.const rel u) #[α, β, r, ← f x, ← f y]
       let (vs, goal) ← (← goal.replaceTargetDefEq t).generalize #[{expr := d'}]
       return some ((← goal.cases vs[0]!).toList.map (·.mvarId))
   -- A condition on what only one of the two states has. Its error branch ends here.
   let apart := fun (left : Bool) => do
-    let some gs ← ruled (if left then ``Agree.splitL else ``Agree.splitR) | return none
+    let some gs ← ruled (if left then `splitL else `splitR) | return none
     return some (← gs.filterMapM fun g => do
       let (_, g) ← g.intros
       return if ← fails left g then none else some g)
@@ -401,9 +419,9 @@ def advance (goal : MVarId) : MetaM (Option (List MVarId)) := goal.withContext d
     unless ← withReducible (isDefEq c c') do
       return ← if x.isAppOf ``ite then apart true else return none
     let bound := x.isAppOf ``Std.bind
-    let goal ← goal.replaceTargetDefEq (mkAppN (.const ``Agree u) #[α, β, r, x, y.replace (if · == c' then some c else none)])
+    let goal ← goal.replaceTargetDefEq (mkAppN (.const rel u) #[α, β, r, x, y.replace (if · == c' then some c else none)])
     let ruled := fun (n : Name) => do
-      observing? (withReducible (goal.apply (← mkConstWithFreshMVarLevels n)))
+      observing? (withReducible (goal.apply (← mkConstWithFreshMVarLevels (rel ++ n))))
     let w ← whnfR c
     if let some (_, b, t) := w.eq? then
       if t.isConstOf ``Bool.true then
@@ -411,50 +429,51 @@ def advance (goal : MVarId) : MetaM (Option (List MVarId)) := goal.withContext d
         if b'.isConstOf ``Bool.true || b'.isConstOf ``Bool.false then
           let yes := b'.isConstOf ``Bool.true
           let some gs ← ruled (match yes, bound with
-            | true, true => ``Agree.yes' | true, false => ``Agree.yes
-            | false, true => ``Agree.no' | false, false => ``Agree.no) | return none
+            | true, true => `yes' | true, false => `yes
+            | false, true => `no' | false, false => `no) | return none
           let [p, g] := gs | return none
           let proof ← if yes then mkEqRefl t else pure (mkConst ``Bool.false_ne_true)
           p.assign (← mkExpectedTypeHint proof (← p.getType))
           return some [g]
         let b' ← whnfR b
         if b'.isFVar then return some ((← goal.cases b'.fvarId!).toList.map (·.mvarId))
-    for n in (if bound then [``Agree.yes', ``Agree.no'] else [``Agree.yes, ``Agree.no]) do
+    for n in (if bound then [`yes', `no'] else [`yes, `no]) do
       let found ← observing? do
         let some [p, g] ← ruled n | failure
         unless ← withReducible p.assumptionCore do failure
         return g
       if let some g := found then return some [g]
-    let some gs ← ruled (if bound then ``Agree.choice' else ``Agree.choice) | return none
+    let some gs ← ruled (if bound then `choice' else `choice) | return none
     return some (← gs.mapM fun g => return (← g.intro1).2)
   -- A call.
   let (some m, some m') := (inner x, inner y) |
     if x.isAppOf ``Std.bind || y.isAppOf ``Std.bind then return none
-    return ← ruled ``Agree.tail
+    return ← ruled `tail
   if ← withReducible (isDefEq m m') then
     -- A definition that only names a value is replaced by the value.
     if let some v ← unfoldDefinition? m then
       let v ← norm v
       if isOk v then
-        return some [← goal.replaceTargetDefEq (mkAppN (.const ``Agree u) #[α, β, r,
+        return some [← goal.replaceTargetDefEq (mkAppN (.const rel u) #[α, β, r,
           mkAppN x.getAppFn (x.getAppArgs.set! 2 v), mkAppN y.getAppFn (y.getAppArgs.set! 2 v)])]
-    let goal ← goal.replaceTargetDefEq (mkAppN (.const ``Agree u)
+    let goal ← goal.replaceTargetDefEq (mkAppN (.const rel u)
       #[α, β, r, x, mkAppN y.getAppFn (y.getAppArgs.set! 2 m)])
-    let some [g] ← (observing? (withReducible (goal.apply (← mkConstWithFreshMVarLevels ``Agree.both)))) | return none
+    let some [g] ← (observing? (withReducible (goal.apply (← mkConstWithFreshMVarLevels (rel ++ `both))))) | return none
     let (h, g) ← g.intro1
     let (_, g) ← g.intro1
     return some (← absorb g [h])
   for decl in (← getLCtx).decls.toArray.reverse.filterMap id do
     let (_, _, t) ← withReducible (forallMetaTelescopeReducing (← instantiateMVars decl.type))
-    if t.isAppOf ``Agree then
+    if t.isAppOf rel then
       if let some gs ← attempt (lemmaAt goal decl.toExpr m m') then return some gs
   let some f ← head m | return none
   -- A row that only one of the two runs adds.
   let push := ``alloc.vec.Vec.push
   if (f == push) != m'.isAppOf push then
-    let some gs ← ruled (if f == push then ``Agree.skipL else ``Agree.skipR) | return none
+    if rel == ``Follow && f != push then return none
+    let some gs ← ruled (if f == push then `skipL else `skipR) | return none
     return some (← gs.mapM fun g => return (← g.intro1).2)
-  let lemmas := ((calls.getState (← getEnv)).find? f).getD []
+  let lemmas := ((calls.getState (← getEnv)).find? (rel ++ f)).getD []
   for strict in [true, false] do
     for n in lemmas do
       for mode in [.reducible, .default] do
@@ -463,7 +482,7 @@ def advance (goal : MVarId) : MetaM (Option (List MVarId)) := goal.withContext d
   if m'.getAppFn.constName? == some f then
     let some n ← unfoldDefinition? m | return none
     let some n' ← unfoldDefinition? m' | return none
-    return some [← goal.replaceTargetDefEq (mkAppN (.const ``Agree u) #[α, β, r,
+    return some [← goal.replaceTargetDefEq (mkAppN (.const rel u) #[α, β, r,
       mkAppN x.getAppFn (x.getAppArgs.set! 2 n), mkAppN y.getAppFn (y.getAppArgs.set! 2 n')])]
   return none
 
@@ -479,7 +498,7 @@ partial def run (goal : MVarId) (fuel : Nat := 5000) : MetaM (List MVarId) := do
     if ← fails true goal <||> fails false goal then return []
     return [goal]
   gs.flatMapM fun g => do
-    if (← target g).isAppOf ``Agree then run g (fuel - 1) else return [g]
+    if (← target g).getAppFn.constName?.any related then run g (fuel - 1) else return [g]
 
 end Walk
 
