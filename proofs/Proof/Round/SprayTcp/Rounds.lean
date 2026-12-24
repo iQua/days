@@ -124,7 +124,7 @@ noncomputable def sender : Seat := ⟨{ second.state with packets := second.hand
 def choice : scalar.SprayPacketEntry := ⟨0#u64, 0#u32⟩
 
 /-- The message to the switch port. It has the packet and its path choice. -/
-def message : Mail := ⟨arrival, ⟨0#u64, 0#u64, 1000#u64, false, .TcpData ⟨0#u64, 0#u64, false⟩⟩, some choice⟩
+def message : Mail := ⟨arrival, ⟨0#u64, 0#u64, 1000#u64, false, .TcpData ⟨0#u64, 0#u64, false⟩⟩, some choice, none⟩
 
 /-- The worker of the host has this choice when it hands the packet over. -/
 theorem host_choice : some choice = LocalProof.picked second.state.spray 0 := by
@@ -142,11 +142,13 @@ theorem before_round (n : image.NodeDescriptor) : (Opening.seated m (canonicaliz
   · rw [ite_eq_right at', List.filter_cons_of_neg (by simp [FelProof.Live.project, EventProof.wire, one.event, Ne.symm at'])]; rfl
 
 /-- **The host with the sender handles its two events before the horizon**, and sends one message. -/
-theorem host_turns : Turns m true false 101 (fun _ => False) one.node ⟨local0, [FelProof.Live.project m one.event]⟩ ([] ++ ([message] ++ [])) (sender m) := by
+theorem host_turns : Turns m false true false 101 (fun _ => False) one.node ⟨local0, [FelProof.Live.project m one.event]⟩ ([] ++ ([message] ++ [])) (sender m) := by
   refine .turn (a := one.event) (y := ⟨first.state, [FelProof.Live.project m two.event, FelProof.Live.project m timer]⟩) (by decide)
-    ⟨first.after, first.after, none, one.node, one.children.val, rfl, ⟨one.handler, first.children, one.target_eq, ⟨_, first.shown_eq⟩, rfl⟩, .inr ⟨id, rfl, rfl⟩, ?_, ?_⟩
+    ⟨first.after, first.after, none, one.node, one.children.val, rfl,
+      ⟨⟨one.handler, first.children, one.target_eq, ⟨_, first.shown_eq⟩, rfl⟩, fun _ h => absurd h List.not_mem_nil⟩, .inr ⟨id, rfl, rfl⟩, ?_, ?_⟩
     (.turn (a := two.event) (y := sender m) (by decide)
-      ⟨second.after, second.after, none, two.node, two.children.val, rfl, ⟨two.handler, second.children, two.target_eq, ⟨_, second.shown_eq⟩, rfl⟩, .inr ⟨id, rfl, rfl⟩, ?_, ?_⟩
+      ⟨second.after, second.after, none, two.node, two.children.val, rfl,
+        ⟨⟨two.handler, second.children, two.target_eq, ⟨_, second.shown_eq⟩, rfl⟩, fun f h => by rw [List.mem_singleton.mp h]; rfl⟩, .inr ⟨id, rfl, rfl⟩, ?_, ?_⟩
       (.over ?_))
   · have : (one.children.val.filter fun b => b.target ≠ one.node.id) = [] := by rw [first_children]; rfl
     rw [this]; exact .nil _
@@ -169,7 +171,7 @@ theorem host_turns : Turns m true false 101 (fun _ => False) one.node ⟨local0,
 
 /-- An LP without an event has nothing to do before the horizon. -/
 theorem quiet_turns {n : image.NodeDescriptor} (other : n.id.val ≠ 0) :
-    Turns m true false 101 (fun _ => False) n (Opening.seated m (canonicalizeEvents (compiled.initial_events.val.map (FelProof.Live.project m))) locals n) []
+    Turns m false true false 101 (fun _ => False) n (Opening.seated m (canonicalizeEvents (compiled.initial_events.val.map (FelProof.Live.project m))) locals n) []
       (Opening.seated m (canonicalizeEvents (compiled.initial_events.val.map (FelProof.Live.project m))) locals n) := by
   refine .over fun e mem => ?_
   rw [before_round, ite_eq_right other] at mem; cases mem
@@ -200,7 +202,7 @@ theorem no_horizon : cpu.next_horizon (lit [some 1000#u64]) (some 101#u64) 500#u
 
 open Classical in
 /-- **The workers make one round**, and then no horizon is left. -/
-theorem one_round : ∃ w, Rounds m true compiled.nodes.val none' (some 101#u64) 500#u128
+theorem one_round : ∃ w, Rounds m false true compiled.nodes.val none' (some 101#u64) 500#u128
     (Opening.seated m (canonicalizeEvents (compiled.initial_events.val.map (FelProof.Live.project m))) locals) w := by
   generalize start' : Opening.seated m (canonicalizeEvents (compiled.initial_events.val.map (FelProof.Live.project m))) locals = x
   have pending : ∀ n, (x n).events = if n.id.val = 0 then [FelProof.Live.project m one.event] else [] := fun n => by rw [← start']; exact before_round m n
@@ -245,7 +247,7 @@ theorem one_round : ∃ w, Rounds m true compiled.nodes.val none' (some 101#u64)
       generalize x port3 = s at a b
       cases s; simp only at a b; subst a; subst b; rfl
     rw [at3]
-    exact ⟨[choice], chosen3, .refl _, .cons (RoundCode.picks chosen3_eq) (.nil _), .cons puts (.nil _)⟩
+    exact ⟨[], local3, .refl _, .nil _, [choice], chosen3, .refl _, .cons (RoundCode.picks chosen3_eq) (.nil _), .cons puts (.nil _)⟩
   · intro t mem
     rw [lit_val _ rfl] at mem
     cases Option.some.inj (List.mem_singleton.mp mem)
@@ -270,7 +272,7 @@ theorem one_round : ∃ w, Rounds m true compiled.nodes.val none' (some 101#u64)
 /-- **A case for `accepted_multicore`**: all its premises hold for this run, so after the round the workers together have the last state of the serial engine. -/
 theorem spray_multicore :
     let r := (launch false compiled 500#u64 start.state log (SPRAY := true)).setting
-    ∃ w after, Rounds r.c.marks true compiled.nodes.val none' (some 101#u64) 500#u128
+    ∃ w after, Rounds r.c.marks false true compiled.nodes.val none' (some 101#u64) 500#u128
         (Opening.seated r.c.marks (canonicalizeEvents (compiled.initial_events.val.map (FelProof.Live.project r.c.marks))) locals) w ∧
       RoundProof.Point r two.out two.state two.state after [] ∧ Whole r.c.marks (Left r) none' (start.state, locals) two.state after.pending [] w := by
   intro r

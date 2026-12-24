@@ -14,6 +14,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use crate::result::{RunParts, run_result};
 use crate::scalar::{
     DiagnosticPlanes, ExecutionError, PacketArrivalObservation, PacketDeparture, RunResult,
     RunSummary,
@@ -115,34 +116,18 @@ pub fn concatenate(
         resident_packets.entry(id).or_insert(packet);
     }
     pending_events.sort_unstable_by_key(|event| event.key);
-    departures.sort_unstable_by_key(|(key, _)| *key);
-    arrivals.sort_unstable_by_key(|(key, _)| *key);
-    if let Some(planes) = diagnostics.as_mut() {
-        planes
-            .tcp_transitions
-            .sort_unstable_by_key(|record| record.key);
-        planes
-            .aqm_transitions
-            .sort_unstable_by_key(|record| record.key);
-        planes
-            .mechanism_transitions
-            .sort_unstable_by_key(MechanismTransitionRecord::canonical_order_key);
-    }
-    Ok(RunResult {
+    Ok(run_result(RunParts {
         host_states: host_states.into_iter().flatten().collect(),
         switch_states: switch_states.into_iter().flatten().collect(),
         summary,
         resident_packets: resident_packets.into_values().collect(),
-        observed_packets: observed_packets.into_values().collect(),
-        departures: departures
-            .into_iter()
-            .map(|(_, departure)| departure)
-            .collect(),
-        arrivals: arrivals.into_iter().map(|(_, arrival)| arrival).collect(),
+        observed_packets,
+        departures,
+        arrivals,
         diagnostics,
         pending_events,
         spray: None,
-    })
+    }))
 }
 
 /// Checks that `slices` concatenate: ascending partitions, every state slot filled exactly once,

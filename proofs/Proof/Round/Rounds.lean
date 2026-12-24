@@ -19,7 +19,7 @@ open Model
 /-! ## The loop -/
 
 section
-variable (m : Mark) (S : Bool) (nodes : List Node)
+variable (m : Mark) (HPCC S : Bool) (nodes : List Node)
 
 open Classical in
 /-- **The workers merge these messages**: some messages for one LP, then more, until none is left. -/
@@ -35,7 +35,7 @@ inductive Rounds (pin : Node → Nat → Prop) (delay : Option U64) (stop : U128
       Rounds pin delay stop x x
   | round {x y z w} {minima : Slice (Option U64)} {first : U64} {horizon : U128} {fs : Node → List Mail}
       (reports : Reports minima.val (nodes.flatMap fun n => (x n).events)) (told : cpu.next_horizon minima delay stop = ok (some (first, horizon)))
-      (turns : ∀ n ∈ nodes, Turns m S (flag S (x n).state) horizon.val (pin n) n (x n) (fs n) (y n)) (merged : Merged m nodes (nodes.flatMap fs) y z)
+      (turns : ∀ n ∈ nodes, Turns m HPCC S (flag S (x n).state) horizon.val (pin n) n (x n) (fs n) (y n)) (merged : Merged m nodes (nodes.flatMap fs) y z)
       (rest : Rounds pin delay stop z w) : Rounds pin delay stop x w
 
 end
@@ -46,7 +46,7 @@ variable {m : Mark} {S F : Bool} {nodes : List Node} {left : Nat → Prop} {pin 
   {flight fs : List Mail} {x y z w : Node → Seat} {n : Node}
 
 /-- A merge puts the packets of the messages into the table, and nothing else. -/
-theorem Merge.brings {a b : Seat} (merge : Merge m fs a b) (stored : Stored a.state) : swifted b.state = swifted a.state ∧ b.state.image = a.state.image ∧
+theorem Joins.brings {a b : Seat} (merge : Joins m fs a b) (stored : Stored a.state) : swifted b.state = swifted a.state ∧ b.state.image = a.state.image ∧
     ∀ q z, packets b.state q = some z → packets a.state q = some z ∨ ∃ f ∈ fs, f.packet.id.val = q ∧ z.descriptor = f.packet := by
   obtain ⟨cs, l, -, chosen, enters⟩ := merge
   have one : swifted l = swifted a.state ∧ l.image = a.state.image ∧ l.packets = a.state.packets := by
@@ -89,20 +89,21 @@ theorem Whole.packet (W : Whole m left pin o g es flight x) (member : n ∈ g.im
 /-- **The merge of all messages.** Each message has the path choice that its packet needs (`steers`). -/
 theorem Merged.whole (merged : Merged m nodes flight x z) (W : Whole m left pin o g es flight x) (settled : Settled left g es) (image : g.image.nodes.val = nodes)
     (ids : ∀ n ∈ g.image.nodes.val, ∀ k ∈ g.image.nodes.val, k ≠ n → k.id ≠ n.id) (steers : ∀ f ∈ flight, Decided g.image g.spray f.event.payload.val f.packet)
-    (form : ∀ n ∈ g.image.nodes.val, Formed F n (x n).state) : Whole m left pin o g es [] z ∧ ∀ n ∈ g.image.nodes.val, Formed F n (z n).state := by
+    (form : ∀ n ∈ g.image.nodes.val, Formed F n (x n).state) (bare : ∀ f ∈ flight, f.record = none) : Whole m left pin o g es [] z ∧ ∀ n ∈ g.image.nodes.val, Formed F n (z n).state := by
   classical
   induction merged with
   | done => exact ⟨W, form⟩
   | @more flight fs rest n x y z split member own merge _ ih =>
     have member := image ▸ member
     have W := W.of split fun _ _ => rfl
-    have next := W.merge settled member (ids n member) own merge
-    refine ih next (fun f mem => steers f (split.mem_iff.mpr (List.mem_append_right _ mem))) fun k mem => ?_
+    have joins := (merge_joins m fun f mem => bare f (split.mem_iff.mpr (List.mem_append_left _ mem))).mp merge
+    have next := W.merge settled member (ids n member) own joins
+    refine ih next (fun f mem => steers f (split.mem_iff.mpr (List.mem_append_right _ mem))) (fun k mem => ?_) fun f mem => bare f (split.mem_iff.mpr (List.mem_append_right _ mem))
     by_cases eq : k = n
     · subst eq
       have after := next.part k mem
       rw [Function.update_self] at after ⊢
-      obtain ⟨same, net, all⟩ := Merge.brings merge (W.part k mem).lstore
+      obtain ⟨same, net, all⟩ := Joins.brings joins (W.part k mem).lstore
       refine (form k mem).kept same net fun switch q u here => (Decided.part after (by simp [here])).mpr ?_
       rcases all q u here with old | ⟨f, inside, rfl, is⟩
       · exact (Decided.part (W.part k mem) (by simp [old])).mp ((form k mem).routed switch q u old)
@@ -170,9 +171,10 @@ theorem Whole.pending (W : Whole m left pin o g es [] x) (settled : Settled left
     state, and no message is on the way. After the rounds, they are its last state. -/
 theorem Shipped.multicore (E : Shipped r t SWIFT) (off : r.HPCC = false) (full : ∀ t ∈ r.d.cut, r.image.stopTimeNs < t) (pinned : Pinned r pin)
     {delay : Option U64} {stop : U128} (least : delay.map (·.val) = minimumChannelDelay r.image) (ends : stop.val = r.image.stopTimeNs + 1)
-    (rounds : Rounds r.c.marks r.SPRAY r.net.nodes.val pin delay stop x w) (P : Point r last final a before log) (W : Whole r.c.marks (Left r) pin o a before.pending [] x)
+    (rounds : Rounds r.c.marks r.HPCC r.SPRAY r.net.nodes.val pin delay stop x w) (P : Point r last final a before log) (W : Whole r.c.marks (Left r) pin o a before.pending [] x)
     (form : ∀ n ∈ a.image.nodes.val, Formed SWIFT n (x n).state)
     (ended : SWIFT = true → HostArm.SwiftEnds r.net := by nofun) : ∃ after, Point r last final final after [] ∧ Whole r.c.marks (Left r) pin o final after.pending [] w := by
+  rw [off] at rounds
   induction rounds generalizing a before log with
   | @over x minima reports told =>
     obtain ⟨⟨_, _, _, _, _, start⟩, _, sync⟩ := id P
@@ -202,7 +204,8 @@ theorem Shipped.multicore (E : Shipped r t SWIFT) (off : r.HPCC = false) (full :
       | none => simp only [Option.map_none, frontierPlusLookahead]; omega
       | some d => simp only [Option.map_some, frontierPlusLookahead]; change _ ≤ min _ _; omega
     have stops : horizon.val ≤ r.image.stopTimeNs + 1 := by rw [is]; simp only [HorizonProof.horizonFrom]; cases delay <;> simp only <;> omega
-    obtain ⟨_, _, steps, a', after, _, serial, course, P'⟩ := E.course off P (horizon := horizon.val) (fun t cut => stops.trans (full t cut)) bound
+    obtain ⟨_, _, steps, a', after, _, serial, course, P'⟩ := E.course P (horizon := horizon.val) (fun t cut => stops.trans (full t cut)) bound
+    rw [off] at serial
     obtain ⟨⟨_, _, _, _, _, start'⟩, _, sync'⟩ := id P'
     have image' := (still_of sync').image
     have apart := E.apart sync
@@ -216,7 +219,9 @@ theorem Shipped.multicore (E : Shipped r t SWIFT) (off : r.HPCC = false) (full :
       | false =>
         intro no
         simp [HostArm.sprays, E.unplanned sync' on] at no
-    obtain ⟨W'', form''⟩ := merged.whole W' (E.settled sync' start'.machine) (congrArg (·.nodes.val) image') (fun n mem k mem' other eq => (E.apart sync' n mem k mem' other).1 eq.symm) steers form'
+    obtain ⟨W'', form''⟩ := merged.whole W' (E.settled sync' start'.machine) (congrArg (·.nodes.val) image') (fun n mem k mem' other eq => (E.apart sync' n mem k mem' other).1 eq.symm) steers form' fun f mem => by
+      obtain ⟨n, member, inside⟩ := List.mem_flatMap.mp mem
+      exact Turns.bare (turns n member) f inside
     exact ih P' W'' form''
 
 end RoundProof

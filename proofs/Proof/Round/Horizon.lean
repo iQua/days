@@ -48,7 +48,7 @@ theorem fewer (ts : List scalar.SupersededTimer) (es : List Event) : ∀ e ∈ t
   | cons u ts ih => exact fun e mem => ih e (List.eraseP_subset mem)
 
 /-- No event of a run is before the first one, if no child is before its cause. -/
-theorem ascends {m : Mark} {S F : Bool} {horizon first : Nat} {g g' : State} {es es' : List Event} {log : List Step} (run : Serial m S F horizon g es log g' es')
+theorem ascends {m : Mark} {HPCC S F : Bool} {horizon first : Nat} {g g' : State} {es es' : List Event} {log : List Step} (run : Serial m HPCC S F horizon g es log g' es')
     (kids : ∀ s ∈ log, ∀ c ∈ s.children, s.parent.key.time_ns.val ≤ c.key.time_ns.val) (least : ∀ e ∈ es, first ≤ e.key.timeNs) :
     ∀ s ∈ log, first ≤ s.parent.key.time_ns.val := by
   induction run with
@@ -63,24 +63,24 @@ theorem ascends {m : Mark} {S F : Bool} {horizon first : Nat} {g g' : State} {es
       · exact least e (at'.2 ▸ List.mem_of_mem_erase (fewer _ _ e mem))
     exact fun s' mem => (List.mem_cons.mp mem).elim (fun eq => eq ▸ here) (more s')
 
-theorem Serial.nonempty {m : Mark} {S F : Bool} {horizon : Nat} {g g' : State} {es es' : List Event} {log : List Step} (run : Serial m S F horizon g es log g' es')
+theorem Serial.nonempty {m : Mark} {HPCC S F : Bool} {horizon : Nat} {g g' : State} {es es' : List Event} {log : List Step} (run : Serial m HPCC S F horizon g es log g' es')
     (mem : s ∈ log) : ∃ e, e ∈ es := by
   cases run with
   | over => cases mem
   | step _ _ _ head => exact ⟨_, List.mem_of_mem_head? head⟩
 
-/-- **The serial engine up to the horizon of a round.** From any point of the shipped run without HPCC: the driver takes the steps before a horizon that is not
+/-- **The serial engine up to the horizon of a round.** From any point of the shipped run: the driver takes the steps before a horizon that is not
     behind `globalHorizon`, and they meet the premises of `Whole.round`. -/
-theorem Shipped.course (E : Shipped r t SWIFT) (off : r.HPCC = false)
+theorem Shipped.course (E : Shipped r t SWIFT)
     {last : Queue HeapT M} {final x : State} {before : MachineState Rows} {log : List (Visit HeapT M State)} (P : Point r last final x before log)
     {horizon : Nat} (within : ∀ t ∈ r.d.cut, horizon ≤ t) (bound : horizon ≤ globalHorizon r.image before) :
-    ∃ done rest steps x' after, log = done ++ rest ∧ Serial r.c.marks r.SPRAY SWIFT horizon x before.pending steps x' after.pending ∧
+    ∃ done rest steps x' after, log = done ++ rest ∧ Serial r.c.marks r.HPCC r.SPRAY SWIFT horizon x before.pending steps x' after.pending ∧
       Course r.c.marks SWIFT (Left r) (Stands r SWIFT) horizon steps x' after.pending ∧ Point r last final x' after rest := by
   have stops : horizon ≤ r.image.stopTimeNs + 1 := bound.trans (by
     simp only [globalHorizon, stopExclusive]; split
     · exact Nat.le_refl _
     · exact Nat.min_le_left _ _)
-  obtain ⟨done, rest, steps, x', after, split, run, taken, P'⟩ := E.steps off within stops P
+  obtain ⟨done, rest, steps, x', after, split, run, taken, P'⟩ := E.steps within stops P
   refine ⟨done, rest, steps, x', after, split, run, ?_, P'⟩
   obtain ⟨⟨_, _, _, _, _, start⟩, _, _⟩ := P
   refine { settled := fun s mem => ?_, passes := fun s mem n member owner => ?_, later := fun s mem c inside => ?_, final := ?_ }

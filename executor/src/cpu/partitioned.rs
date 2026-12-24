@@ -24,6 +24,7 @@ use crate::partition::protocol::{CapacityFault, Exchanged, PeerLinks, RoundStatu
 use crate::partition::run::{PartitionOutcome, PartitionRoundRecord, RunnerError, elapsed_ns};
 use crate::partition::slice::RunResultSlice;
 use crate::partition::{FrameRecord, PartitionClock, PartitionMap};
+use crate::result::{sort_planes, sort_rows};
 
 /// What one CPU partition runs.
 pub(crate) struct CpuPartitionTask<'task> {
@@ -575,7 +576,15 @@ fn collect_slice(
     observation_mode: ObservationMode,
     partition: usize,
 ) -> Result<RunResultSlice, ExecutionError> {
-    let gathered = end::gather_lps(image, lps)?;
+    let mut gathered = end::gather_lps(image, lps)?;
+    sort_rows(&mut gathered.departures);
+    sort_rows(&mut gathered.arrivals);
+    let mut diagnostics = DiagnosticPlanes {
+        tcp_transitions: gathered.tcp_transitions,
+        aqm_transitions: gathered.aqm_transitions,
+        mechanism_transitions: gathered.mechanism_transitions,
+    };
+    sort_planes(&mut diagnostics);
     Ok(RunResultSlice {
         partition,
         host_states: gathered
@@ -596,11 +605,7 @@ fn collect_slice(
         observed_packets: gathered.observed_packets.into_values().collect(),
         departures: gathered.departures,
         arrivals: gathered.arrivals,
-        diagnostics: (observation_mode == ObservationMode::Full).then_some(DiagnosticPlanes {
-            tcp_transitions: gathered.tcp_transitions,
-            aqm_transitions: gathered.aqm_transitions,
-            mechanism_transitions: gathered.mechanism_transitions,
-        }),
+        diagnostics: (observation_mode == ObservationMode::Full).then_some(diagnostics),
         pending_events: gathered.pending_events,
     })
 }

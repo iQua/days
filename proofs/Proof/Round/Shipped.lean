@@ -1,4 +1,5 @@
 import Proof.Round.Whole
+import Proof.Round.Straight
 import Proof.Horizon.Rounds
 import Proof.Horizon.Index
 
@@ -6,7 +7,7 @@ import Proof.Horizon.Index
 
 Two statements about the code of one worker, without proofs. Neither speaks of the serial engine or of another worker. `RunRound`: a call of
 `run_round` handles the events of each LP before the horizon (`Turns`) and sends the messages. `MergeBatch`: a call of `merge_batch` merges
-messages (`Merge`). With them, `Whole.round` and `Whole.merge` are theorems about the shipped code. For runs without HPCC.
+messages (`Merge`). With them, `Whole.round` and `Whole.merge` are theorems about the shipped code.
 
 The two statements say what the code does, and no more. Equal keys, a table that is not in order or a foreign event do not occur, but the code of
 one worker does not show this: `Whole` does. -/
@@ -44,9 +45,10 @@ structure Holds (w : cpu.rounds.Worker H M) (x : Node → Seat) (pin : Node → 
   buffers : w.buffers.children.val = [] ∧ w.buffers.superseded.val = [] ∧ w.buffers.hpcc.val = []
   outgoing : ∀ b ∈ w.outgoing.batches.val ++ w.outgoing.spare.val, b.envelopes.val = [] ∧ sprayed b = [] ∧ telemetry b = []
 
-/-- The batch carries these messages: the envelopes in this order, and the path choices beside them in any order. -/
+/-- The batch carries these messages: the envelopes in this order, and the path choices and the records beside them in any order. Each record is for
+    the LP that gets its message. -/
 def Carries (b : cpu.rounds.Batch) (fs : List Mail) : Prop :=
-  b.envelopes.val = fs.map (fun f => ⟨f.event, f.packet⟩) ∧ telemetry b = [] ∧
+  b.envelopes.val = fs.map (fun f => ⟨f.event, f.packet⟩) ∧ ((telemetry b).Perm (fs.filterMap Mail.record) ∧ ∀ f ∈ fs, f.Addressed) ∧
     (sprayed b).Perm (fs.filterMap fun f => f.choice.map fun e => (f.event.target, ⟨e.payload, e.value⟩))
 
 /-! ## The channels -/
@@ -98,23 +100,28 @@ structure Told (w : cpu.rounds.Worker H M) (horizon : U64) (fs : Node → List M
 def Stays (w w' : cpu.rounds.Worker H M) : Prop :=
   w'.worker = w.worker ∧ w'.lps.val.map (·.node) = w.lps.val.map (·.node) ∧ w'.outgoing.batches.val.length = w.outgoing.batches.val.length ∧ w'.early = w.early
 
-/-- **A round of a worker.** `S` is the flag for spraying. -/
-def RunRound (S : Bool) : Prop :=
+/-- **What a run with HPCC needs for its records**, at the LPs `ns` with the states and events `x`: no spraying, no route comes back to an LP, and each event
+    is for its LP. Then a record always leaves together with a message. Without it a record can stay behind in a batch that is not sent. -/
+def Suited (HPCC S : Bool) (ns : List Node) (x : Node → Seat) : Prop :=
+  HPCC = true → S = false ∧ ∀ n ∈ ns, Straight (x n).state.image ∧ ∀ e ∈ (x n).events, e.target = n.id.val
+
+/-- **A round of a worker.** `HPCC` and `S` are the flags for HPCC and spraying. -/
+def RunRound (HPCC S : Bool) : Prop :=
   ∀ (L : cpu.rounds.WorkerLinks T) (out : T → List (Usize × cpu.rounds.Batch)) (said : T → List cpu.rounds.RoundReply)
     {w w' : cpu.rounds.Worker H M} {x : Node → Seat} {pin : Node → Nat → Prop} {horizon : U64} {t t' : T},
-    Pushes c → Links L out said → Holds c p w x pin →
-    cpu.rounds.run_round false S c.store.heap c.store.map c.search.ops L w horizon p t = ok (.Ok (), w', t') →
+    Pushes c → Links L out said → Holds c p w x pin → Suited HPCC S (w.lps.val.map (·.node)) x →
+    cpu.rounds.run_round HPCC S c.store.heap c.store.map c.search.ops L w horizon p t = ok (.Ok (), w', t') →
     ∃ (z : Node → Seat) (fs : Node → List Mail) (bs : List (Usize × cpu.rounds.Batch)) (r : cpu.rounds.RoundReply),
-      (∀ lp ∈ w.lps.val, Turns c.marks S (flag S (x lp.node).state) horizon.val (pin lp.node) lp.node (x lp.node) (fs lp.node) (z lp.node)) ∧
+      (∀ lp ∈ w.lps.val, Turns c.marks HPCC S (flag S (x lp.node).state) horizon.val (pin lp.node) lp.node (x lp.node) (fs lp.node) (z lp.node)) ∧
       Holds c p w' z pin ∧ out t' = out t ++ bs ∧ said t' = said t ++ [r] ∧ Told p w horizon fs z bs r ∧
       Stays w w' ∧ w'.past_ns = some horizon ∧ w'.round.val = w.round.val + 1 ∧ w'.merged = 0#u64 ∧ w'.command = none
 
 /-- **A worker merges a batch.** -/
-def MergeBatch (S : Bool) : Prop :=
+def MergeBatch (HPCC S : Bool) : Prop :=
   ∀ (L : cpu.rounds.WorkerLinks T) (out : T → List (Usize × cpu.rounds.Batch)) (said : T → List cpu.rounds.RoundReply)
     {w w' : cpu.rounds.Worker H M} {x : Node → Seat} {pin : Node → Nat → Prop} {b : cpu.rounds.Batch} {fs : List Mail} {past : U64} {t t' : T},
-    Pushes c → Links L out said → Holds c p w x pin → Carries b fs → (S = false → sprayed b = []) →
-    cpu.rounds.merge_batch false S c.store.heap c.store.map c.search.ops L w b past p t = ok (.Ok (), w', t') →
+    Pushes c → Links L out said → Holds c p w x pin → Carries b fs → (S = false → sprayed b = []) → (HPCC = false → telemetry b = []) →
+    cpu.rounds.merge_batch HPCC S c.store.heap c.store.map c.search.ops L w b past p t = ok (.Ok (), w', t') →
     ∃ z : Node → Seat, (∀ lp ∈ w.lps.val, Merge c.marks (fs.filter fun f => f.event.target = lp.node.id) (x lp.node) (z lp.node)) ∧
       Holds c p w' z pin ∧ out t' = out t ∧ said t' = said t ∧ (∀ f ∈ fs, ∃ lp ∈ w.lps.val, lp.node.id = f.event.target) ∧
       Stays w w' ∧ w'.past_ns = w.past_ns ∧ w'.round = w.round ∧ w'.merged.val = w.merged.val + 1 ∧ w'.command = w.command

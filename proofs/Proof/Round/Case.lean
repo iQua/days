@@ -55,7 +55,7 @@ def lands₃ : Raw := ⟨⟨13500#u64, 0#u16, 2#u64, 4#u64⟩, 3#u64, .RemoteArr
 def leaves₂ : Raw := ⟨⟨13500#u64, 1#u16, 2#u64, 3#u64⟩, 2#u64, .TxComplete, 11#u64⟩
 
 def pending : List Event := [first₁, flies, expires₀, paces₀, leaves₃, ready₀, lands₃, leaves₂].map (project m)
-def mail : Mail := ⟨flies, (flying 1#u64 none).descriptor, none⟩
+def mail : Mail := ⟨flies, (flying 1#u64 none).descriptor, none, none⟩
 
 /-- The token of the queue pair waits nowhere, and no arrival brings it. -/
 def left (q : Nat) : Prop := q = 7

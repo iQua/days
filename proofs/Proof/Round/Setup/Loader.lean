@@ -33,7 +33,8 @@ private theorem mut_val {α : Type} (v : alloc.vec.Vec α) : (alloc.vec.Vec.dere
 /-- **`share_all` collects the share of each LP.** -/
 theorem share_all_run (ids : (im.nodes.val.map (·.id)).Nodup) (every : ∀ k, OP.call owned k = ok true) {shares : alloc.vec.Vec (cpu.start.Share H M)} {count : U64}
     (run : cpu.start.share_all P F OP im owned = ok (.Ok (shares, count))) :
-    ∃ toks, cpu.start.queue_pair_tokens im = ok toks ∧ shares.val.length = im.nodes.val.length ∧ ∀ (k : Nat) s, shares.val[k]? = some s → Share P F im toks k s := by
+    ∃ toks, cpu.start.queue_pair_tokens im = ok toks ∧ shares.val.length = im.nodes.val.length ∧ (∀ (k : Nat) s, shares.val[k]? = some s → Share P F im toks k s) ∧
+      ∀ p ∈ im.initial_packets.val, Skips (uses im) p ∨ ∃ (k : Nat) (s : cpu.start.Share H M), shares.val[k]? = some s ∧ p.id ∈ s.pinned.entries := by
   unfold cpu.start.share_all at run
   obtain ⟨r, list, run⟩ := bound run
   obtain ⟨c, branch, run⟩ := bound run
@@ -85,9 +86,9 @@ theorem share_all_run (ids : (im.nodes.val.map (·.id)).Nodup) (every : ∀ k, O
     have D := G.2 k _ s (List.getElem?_eq_getElem low) at'
     have E := empty s1.val[k] (by rw [← val1]; exact List.getElem_mem low)
     exact ⟨by rw [D.pinned, E.pinned], by rw [D.segments, E.segments]⟩
-  obtain ⟨toks, tokens, long7, looked⟩ := share_packets_run ids (K2.congr fun k q u => by rw [false_or]) (fun s mem => by
+  obtain ⟨toks, tokens, long7, looked, kept⟩ := share_packets_run (U := uses im) ids (K2.congr fun k q u => by rw [false_or]; rfl) (fun s mem => by
     rw [val6] at mem; exact ⟨G.sound s mem, by simp [(none' s mem).1]⟩) packets
-  refine ⟨toks, tokens, ?_, fun k s at' => ?_⟩
+  refine ⟨toks, tokens, ?_, fun k s at' => ?_, by rw [back6']; exact kept⟩
   · rw [back6', ← long7, val6, ← G.1, val1, long0]; simp
   rw [back6'] at at'
   have low6 : k < s4.val.length := by rw [← val6, long7]; exact (List.getElem?_eq_some_iff.mp at').1
@@ -181,11 +182,13 @@ theorem open_owned_run (every : ∀ k, OP.call owned k = ok true) {o o' : cpu.st
       exact rest
   simpa using loop _ rfl run
 
-/-- **What `build_owned_lps` returns** when it builds every LP: one LP for each node, in the order of the image, each from its share. -/
+/-- **What `build_owned_lps` returns** when it builds every LP: one LP for each node, in the order of the image, each from its share.
+    Each packet of the image is pinned in some share, or the loader leaves it alone. -/
 theorem built (ids : (im.nodes.val.map (·.id)).Nodup) (every : ∀ k, OP.call owned k = ok true) {mode : scalar.ObservationMode} {lps : alloc.vec.Vec (cpu.CpuLp H M)} {count : U64}
     (run : cpu.start.build_owned_lps P F OP im mode owned = ok (.Ok (lps, count))) :
     ∃ (toks : Tokens) (shares : List (cpu.start.Share H M)), cpu.start.queue_pair_tokens im = ok toks ∧ lps.val.length = im.nodes.val.length ∧ shares.length = im.nodes.val.length ∧
-      ∀ (k : Nat) lp, lps.val[k]? = some lp → ∃ s, shares[k]? = some s ∧ Share P F im toks k s ∧ Built im mode k s lp := by
+      (∀ (k : Nat) lp, lps.val[k]? = some lp → ∃ s, shares[k]? = some s ∧ Share P F im toks k s ∧ Built im mode k s lp) ∧
+      ∀ p ∈ im.initial_packets.val, Skips (uses im) p ∨ ∃ (k : Nat) (s : cpu.start.Share H M), shares[k]? = some s ∧ p.id ∈ s.pinned.entries := by
   unfold cpu.start.build_owned_lps at run
   obtain ⟨r, all, run⟩ := bound run
   obtain ⟨c, branch, run⟩ := bound run
@@ -201,12 +204,12 @@ theorem built (ids : (im.nodes.val.map (·.id)).Nodup) (every : ∀ k, OP.call o
   swap
   · exact absurd rfl (no_break run)
   cases same run
-  obtain ⟨toks, tokens, long, each⟩ := share_all_run ids every all
+  obtain ⟨toks, tokens, long, each, kept⟩ := share_all_run ids every all
   obtain ⟨more, eq, lps⟩ := open_owned_run every opened
   rw [val] at lps
   have eq : o.lps.val = more := by simpa using eq
   have count : more.length = shares.val.length := by rw [← lps.length_eq]; simp
-  refine ⟨toks, shares.val, tokens, by rw [eq, count, long], long, fun k lp at' => ?_⟩
+  refine ⟨toks, shares.val, tokens, by rw [eq, count, long], long, fun k lp at' => ?_, kept⟩
   rw [eq] at at'
   have low := (List.getElem?_eq_some_iff.mp at').1
   have low' : k < shares.val.length := count ▸ low

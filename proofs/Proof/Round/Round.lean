@@ -38,7 +38,7 @@ theorem Decided.part {n : Node} {g l : State} (P : Part n g l) {p : Nat} {d : Pa
 def Agree (m : Mark) (S F : Bool) (left : Nat → Prop) (pin : Node → Nat → Prop) (Stands : Node → Step → Prop) : Prop :=
   ∀ {n : Node} {s : Step} {l l' : State} {cs : List Raw}, Part n s.before l → Formed F n l → Stands n s → n.id = s.parent.target →
     (s.parent.kind = .RemoteArrival ∨ s.parent.kind = .PacketArrival ∨ s.parent.kind = .PacingTimer → ∀ y, packets l s.parent.payload.val = some y → y.resident.transmitters = 0) →
-    (∀ q, pin n q → packets l q ≠ none) → Calls S F n s.parent s.before s.called s.children → Calls S (flag S l) n s.parent l l' cs →
+    (∀ q, pin n q → packets l q ≠ none) → Calls false S F n s.parent s.before s.called s.children → Calls false S (flag S l) n s.parent l l' cs →
     cs = s.children ∧ Handled F left n (project m s.parent) s.children s.before l s.called l'
 
 /-- **What a round needs of the serial run**, for each of its steps and at its end. -/
@@ -78,13 +78,13 @@ theorem head_filter {p : Event → Bool} {e : Event} {es : List Event} (first : 
   | cons a es => cases first; simp [is]
 
 /-- The LP of a call is the target of its event. -/
-theorem called {n : Node} {a : Raw} {l l' : State} {cs : List Raw} (call : Calls S F n a l l' cs) : n ∈ l.image.nodes.val ∧ n.id = a.target := by
+theorem called {n : Node} {a : Raw} {l l' : State} {cs : List Raw} {HPCC : Bool} (call : Calls HPCC S F n a l l' cs) : n ∈ l.image.nodes.val ∧ n.id = a.target := by
   obtain ⟨h, _, look, _⟩ := call
   obtain ⟨member, owner, _⟩ := dispatch_target look
   exact ⟨by simpa using member, UScalar.eq_of_val_eq owner⟩
 
 theorem Course.next {Stands : Node → Step → Prop} {s : Step} (course : Course m F left Stands horizon (s :: log) g' es')
-    (rest : Serial m S F horizon s.after (s.next m) log g' es') : Settled left s.after (s.next m) := by
+    (rest : Serial m false S F horizon s.after (s.next m) log g' es') : Settled left s.after (s.next m) := by
   cases rest with
   | over => exact course.final
   | step s' n' first' => rw [← first'.1, ← first'.2]; exact course.settled s' (List.mem_cons_of_mem _ List.mem_cons_self)
@@ -105,12 +105,20 @@ theorem Whole.head (W : Whole m left pin o g es flight x) (late : ∀ f ∈ flig
     rw [project_injective eq] at this; omega
   exact head_filter least (by simp only [decide_eq_true_eq]; exact ⟨congrArg UScalar.val owner.symm, merged⟩)
 
+/-- Without HPCC no message has a record. -/
+theorem Turns.bare {W : Bool} {p : Nat → Prop} {n : Node} {a b : Seat} {fs : List Mail} (turns : Turns m false S W horizon p n a fs b) : ∀ f ∈ fs, f.record = none := by
+  induction turns with
+  | over => exact fun _ h => absurd h List.not_mem_nil
+  | turn _ turn _ ih =>
+    obtain ⟨_, _, _, _, _, _, ⟨_, bare⟩, _⟩ := turn
+    exact fun f mem => (List.mem_append.mp mem).elim (bare f) (ih f)
+
 /-- Handing over packets only takes packets out of the table. -/
 theorem Hands.fewer {kept : Option event.PayloadId} {l l' : State} {bs : List Raw} {fs : List Mail} (H : Hands S kept l bs fs l') (stored : Stored l) :
     swifted l' = swifted l ∧ l'.image = l.image ∧ l'.spray = l.spray ∧ ∀ q y, packets l' q = some y → packets l q = some y := by
   induction H with
   | nil => exact ⟨rfl, rfl, rfl, fun _ _ h => h⟩
-  | @cons l b bs d ps c fs l' run _ _ ih =>
+  | @cons l b bs d ps c r fs l' run _ _ ih =>
     obtain ⟨inv, _, rfl, step⟩ := stepped (StoreProof.shipped_hand_over _ stored ⟨0, by decide⟩ b.payload _) run
     unfold StoreSpec.handOver at step
     cases here : StoreProof.specOf StoreProof.storeView l.packets b.payload.val with
@@ -136,9 +144,9 @@ theorem Whole.steps {Stands : Node → Step → Prop} {s : Step} {n : Node} {y :
     (apart : ∀ n ∈ s.before.image.nodes.val, ∀ k ∈ s.before.image.nodes.val, k ≠ n → Apart n k) (ids : s.before.image.nodes.val.Nodup)
     (W : Whole m left pin o s.before s.pending flight x) (late : ∀ f ∈ flight, horizon ≤ f.event.key.time_ns.val) (off : S = false → s.before.spray = none) (form : Formed F n (x n).state)
     (hosted : ∀ q, pin n q → n.kind = .Switch → s.before.image.spray = none)
-    (least : s.pending.head? = some (project m s.parent)) (early : s.parent.key.time_ns.val < horizon) (call : Calls S F n s.parent s.before s.called s.children)
+    (least : s.pending.head? = some (project m s.parent)) (early : s.parent.key.time_ns.val < horizon) (call : Calls false S F n s.parent s.before s.called s.children)
     (settled : Settled left s.before s.pending) (after : Settled left s.after (s.next m)) (passes : Passes F left n s) (stands : Stands n s)
-    (turn : Turn m S (flag S (x n).state) (pin n) n s.parent (x n) y fs₁) :
+    (turn : Turn m false S (flag S (x n).state) (pin n) n s.parent (x n) y fs₁) :
     Whole m left pin o s.after (s.next m) (flight ++ fs₁) (Function.update x n y) ∧ s.after.image = s.before.image ∧ (∀ f ∈ fs₁, f.event ∈ s.sent) ∧
       swifted y.state = swifted (x n).state ∧ Formed F n y.state ∧ (S = false → s.after.spray = none) := by
   obtain ⟨h, _, look, _⟩ := id call
@@ -150,7 +158,7 @@ theorem Whole.steps {Stands : Node → Step → Prop} {s : Step} {n : Node} {y :
     have := late f mem
     rw [project_injective eq] at this; omega
   have due : project m s.parent ∈ s.pending := List.mem_of_mem_head? least
-  obtain ⟨l₁, l₂, kept, k, cs, _, call', back, hands, events'⟩ := turn
+  obtain ⟨l₁, l₂, kept, k, cs, _, ⟨call', _⟩, back, hands, events'⟩ := turn
   -- Both engines look up the same node.
   obtain rfl : k = n := by
     obtain ⟨h', _, look', _⟩ := call'
@@ -202,8 +210,8 @@ theorem Whole.round {Stands : Node → Step → Prop} {fs : Node → List Mail} 
     (apart : ∀ n ∈ g.image.nodes.val, ∀ k ∈ g.image.nodes.val, k ≠ n → Apart n k) (ids : g.image.nodes.val.Nodup)
     (W : Whole m left pin o g es flight x) (late : ∀ f ∈ flight, horizon ≤ f.event.key.time_ns.val) (off : S = false → g.spray = none)
     (form : ∀ n ∈ g.image.nodes.val, Formed F n (x n).state)
-    (hosted : ∀ n ∈ g.image.nodes.val, ∀ q, pin n q → n.kind = .Switch → g.image.spray = none) (run : Serial m S F horizon g es log g' es') (course : Course m F left Stands horizon log g' es')
-    (turns : ∀ n ∈ g.image.nodes.val, Turns m S (flag S (x n).state) horizon (pin n) n (x n) (fs n) (z n)) :
+    (hosted : ∀ n ∈ g.image.nodes.val, ∀ q, pin n q → n.kind = .Switch → g.image.spray = none) (run : Serial m false S F horizon g es log g' es') (course : Course m F left Stands horizon log g' es')
+    (turns : ∀ n ∈ g.image.nodes.val, Turns m false S (flag S (x n).state) horizon (pin n) n (x n) (fs n) (z n)) :
     Whole m left pin o g' es' (flight ++ g.image.nodes.val.flatMap fs) z ∧ ∀ n ∈ g'.image.nodes.val, Formed F n (z n).state := by
   classical
   induction run generalizing x flight fs with
@@ -232,8 +240,8 @@ theorem Whole.round {Stands : Node → Step → Prop} {fs : Node → List Mail} 
     obtain ⟨passes, stands⟩ := course.passes s List.mem_cons_self n member owner
     have settled := course.settled s List.mem_cons_self
     have events := W.head late least early member owner
-    obtain ⟨y, fs₁, hs, eq, turn, more⟩ : ∃ y fs₁ hs, fs n = fs₁ ++ hs ∧ Turn m S (flag S (x n).state) (pin n) n s.parent (x n) y fs₁ ∧
-        Turns m S (flag S (x n).state) horizon (pin n) n y hs (z n) := by
+    obtain ⟨y, fs₁, hs, eq, turn, more⟩ : ∃ y fs₁ hs, fs n = fs₁ ++ hs ∧ Turn m false S (flag S (x n).state) (pin n) n s.parent (x n) y fs₁ ∧
+        Turns m false S (flag S (x n).state) horizon (pin n) n y hs (z n) := by
       have one := turns n member
       revert one events
       generalize flag S (x n).state = w
