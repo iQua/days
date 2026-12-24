@@ -77,7 +77,7 @@ variable {F : core.ops.function.Fn (packet_store.PacketStore scalar.ResidentPack
 
 /-! ## The handler -/
 
-@[agree] theorem host_tx_complete_agree {HPCC S : Bool} {parent children} (T : Twin n A o g l) (first : l.packets = o.2.packets) (on : S = o.1.spray.isSome) :
+@[agree] theorem host_tx_complete_agree {HPCC S : Bool} {parent children} (T : Twin n A o g l) (over : A.ends parent.payload.val) (first : l.packets = o.2.packets) (on : S = o.1.spray.isSome) :
     Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
       (scalar.host.TransitionState.host_tx_complete HPCC S g n parent children)
       (scalar.host.TransitionState.host_tx_complete HPCC S l n parent children) := by
@@ -92,8 +92,8 @@ variable {HPCC S : Bool} {parent : event.Event} {children c c' : alloc.vec.Vec e
 theorem host_tx_complete_same (P : Part n g l) (on : S = g.spray.isSome)
     (serial : scalar.host.TransitionState.host_tx_complete HPCC S g n parent children = ok (.Ok (), g', c))
     (local' : scalar.host.TransitionState.host_tx_complete HPCC S l n parent children = ok (.Ok (), l', c')) :
-    c = c' ∧ Twin n nothing (g, l) g' l' :=
-  (host_tx_complete_agree (P.twin nothing fun _ h => h.elim) rfl on _ _ serial local' _ _ rfl rfl).symm
+    c = c' ∧ Twin n (.finishes parent.payload) (g, l) g' l' :=
+  (host_tx_complete_agree (P.twin (.finishes _) fun _ h => h.elim) rfl rfl on _ _ serial local' _ _ rfl rfl).symm
 
 /-- **A completion at another host keeps the part of `n`.** -/
 theorem host_tx_complete_elsewhere (P : Part n g l) (Q : Part m g k) (on : S = g.spray.isSome) (apart : Apart m n)

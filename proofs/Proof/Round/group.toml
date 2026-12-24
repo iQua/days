@@ -2,6 +2,7 @@ imports = [
   "Proof.Round.Round",
   "Proof.Round.Merge",
   "Proof.Round.Case",
+  "Proof.Round.Shipping",
 ]
 checks = []
 
@@ -9,6 +10,9 @@ results = [
   "RoundProof.Once.turn",
   "RoundProof.Whole.round",
   "RoundProof.Whole.merge",
+  "RoundProof.steps_before",
+  "RoundProof.shipped_run",
+  "RoundProof.Shipped.steps",
   "RoundCase.settled",
   "RoundCase.whole",
 ]

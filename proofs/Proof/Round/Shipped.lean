@@ -69,9 +69,13 @@ def Has (set : cpu.OwnerSet) (o : Nat) : Prop := match set with
   | .Inline bits => bits.bv.getLsbD o = true
   | .Wide words => ∃ x, words.val[o / 64]? = some x ∧ x.bv.getLsbD (o % 64) = true
 
+/-- The node `i` belongs to worker `o`: the loop looks it up in the placement. -/
+def Belongs (i : event.NodeId) (o : Usize) : Prop := ∃ s, cpu.rounds.owner_of p i = ok (.Ok (o, s))
+
+open Classical in
 /-- The messages `fs` of all LPs of the worker that go to worker `o`. -/
-def sentTo (w : cpu.rounds.Worker H M) (fs : Node → List Mail) (o : Usize) : List Mail :=
-  (w.lps.val.flatMap fun lp => fs lp.node).filter fun f => p.owner_workers.val[f.event.target.val]? = some o
+noncomputable def sentTo (w : cpu.rounds.Worker H M) (fs : Node → List Mail) (o : Usize) : List Mail :=
+  (w.lps.val.flatMap fun lp => fs lp.node).filter fun f => Belongs p f.event.target o
 
 /-- **What a worker says after a round**: the batches `bs` and the reply `r`. `fs` are the messages of its LPs, and `z` is what it has now. -/
 structure Told (w : cpu.rounds.Worker H M) (horizon : U64) (fs : Node → List Mail) (z : Node → Seat) (bs : List (Usize × cpu.rounds.Batch))
@@ -80,7 +84,7 @@ structure Told (w : cpu.rounds.Worker H M) (horizon : U64) (fs : Node → List M
   form : ∀ b ∈ bs, b.2.round = w.round ∧ b.2.envelopes.val ≠ []
   /-- Each batch has all messages for its owner, and there is a batch for each owner that gets a message. -/
   mails : ∀ b ∈ bs, ∃ gs, Carries b.2 gs ∧ gs.Perm (sentTo p w fs b.1)
-  all : ∀ lp ∈ w.lps.val, ∀ f ∈ fs lp.node, ∃ b ∈ bs, p.owner_workers.val[f.event.target.val]? = some b.1
+  all : ∀ lp ∈ w.lps.val, ∀ f ∈ fs lp.node, ∃ b ∈ bs, Belongs p f.event.target b.1
   /-- The worker checked that no message is before the horizon. -/
   late : ∀ lp ∈ w.lps.val, ∀ f ∈ fs lp.node, horizon.val ≤ f.event.key.time_ns.val
   reply : r.round = w.round ∧ r.worker.val = w.worker.val % 2 ^ 32 ∧ ∀ o, Has r.owners o ↔ ∃ b ∈ bs, b.1.val = o

@@ -84,12 +84,12 @@ theorem port₃ : LocalProof.vec serial.switch_states 1 = some (port 2#u64 10#u6
 
 theorem homes : (home n₀).val = 0 ∧ (home n₁).val = 1 ∧ (home n₂).val = 0 ∧ (home n₃).val = 1 := by simp [home, n₀, n₁, n₂, n₃]
 
-theorem lines₀ : lines serial n₀ = [9] := by simp only [lines, show n₀.kind = .Host from rfl, homes.1, seat₀]; rfl
-theorem lines₁ : lines serial n₁ = [] := by simp only [lines, show n₁.kind = .Host from rfl, homes.2.1, seat₁]; rfl
+theorem lines₀ : lines serial n₀ = [9] := by simp only [lines, show n₀.kind = .Host from rfl, homes.1, seat_state seat₀]; rfl
+theorem lines₁ : lines serial n₁ = [] := by simp only [lines, show n₁.kind = .Host from rfl, homes.2.1, seat_state seat₁]; rfl
 theorem lines₂ : lines serial n₂ = [] := by simp [lines, show n₂.kind = .Switch from rfl, homes.2.2.1, port₂, port, vec_val]
 theorem lines₃ : lines serial n₃ = [12] := by simp [lines, show n₃.kind = .Switch from rfl, homes.2.2.2, port₃, port, vec_val]
-theorem serves₀ (q) : RoundProof.serves serial n₀ q = 0 := by simp only [RoundProof.serves, show n₀.kind = .Host from rfl, homes.1, seat₀]; rfl
-theorem serves₁ (q) : RoundProof.serves serial n₁ q = 0 := by simp only [RoundProof.serves, show n₁.kind = .Host from rfl, homes.2.1, seat₁]; rfl
+theorem serves₀ (q) : RoundProof.serves serial n₀ q = 0 := by simp only [RoundProof.serves, show n₀.kind = .Host from rfl, homes.1, seat_state seat₀]; rfl
+theorem serves₁ (q) : RoundProof.serves serial n₁ q = 0 := by simp only [RoundProof.serves, show n₁.kind = .Host from rfl, homes.2.1, seat_state seat₁]; rfl
 theorem serves₂ (q) : RoundProof.serves serial n₂ q = if q = 11 then 1 else 0 := by
   simp [RoundProof.serves, show n₂.kind = .Switch from rfl, homes.2.2.1, port₂, port, vec_val, @eq_comm _ 11 q]
 theorem serves₃ (q) : RoundProof.serves serial n₃ q = if q = 10 then 1 else 0 := by
@@ -172,11 +172,14 @@ theorem settled : Settled left serial pending where
     intro q s a
     rcases places a with ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> exact ⟨_, rfl, rfl⟩
   counted := by
-    intro q
-    change _ = ([n₀, n₁, n₂, n₃].map fun n => RoundProof.serves serial n q).sum
-    simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, serves₀, serves₁, serves₂, serves₃]
-    revert q
-    exact six rfl rfl rfl rfl rfl rfl fun p a b c d e f => by rw [other_packets p a b c d e f]; simp [d, e, sent]
+    have all : ∀ q, sent (packets serial q) = ([n₀, n₁, n₂, n₃].map fun n => RoundProof.serves serial n q).sum := by
+      intro q
+      simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, serves₀, serves₁, serves₂, serves₃]
+      revert q
+      exact six rfl rfl rfl rfl rfl rfl fun p a b c d e f => by rw [other_packets p a b c d e f]; simp [d, e, sent]
+    intro q x here
+    have := all q
+    rw [here] at this; exact this
   rests := by
     intro n mem q inside
     rcases all_nodes.mp mem with rfl | rfl | rfl | rfl
@@ -334,6 +337,13 @@ theorem whole : Whole m left pin (serial, fun n => (seat n).state) serial pendin
     · rw [at₁]; exact part₁
     · rw [at₂]; exact part₂
     · rw [at₃]; exact part₃
+  seated := by
+    intro n mem host
+    rcases all_nodes.mp mem with rfl | rfl | rfl | rfl
+    · rw [at₀]; exact Option.some_ne_none (p₀, listed 0#u64)
+    · rw [at₁]; exact Option.some_ne_none (p₁, listed 1#u64)
+    · cases host
+    · cases host
   clean := by
     intro n mem
     rcases all_nodes.mp mem with rfl | rfl | rfl | rfl
@@ -387,6 +397,6 @@ theorem whole : Whole m left pin (serial, fun n => (seat n).state) serial pendin
   flies := ⟨List.nodup_singleton _, fun f mem => by
     cases List.mem_singleton.mp mem
     exact ⟨by simp [pending, mail, Mail.shown], rfl, _, rfl, rfl, rfl, rfl⟩⟩
-  books := ⟨[], [], fun _ => [], .refl _, .nil, by simp, fun n _ => .refl _⟩
+  books := ⟨[], [], .nil _, .nil, nofun, fun n _ => .nil _⟩
 
 end RoundCase
