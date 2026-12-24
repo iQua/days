@@ -179,7 +179,7 @@ theorem received {S : Bool}
   obtain ⟨-, -, -, keys⟩ := noted (fixed := plannedOf) (fun _ _ => rfl) counts
   have progressed : Progress t.stages.val (keptStages stages).val := C.same
   have gens : t₀.generators = t.generators := hears.senders
-  have hears' : Reception net t s₁ := ⟨hears.senders, hears.selective, hears.received, hears.replies, progressed⟩
+  have hears' : Reception net t s₁ := ⟨hears.senders, hears.selective, hears.received, hears.replies, progressed, hears.card⟩
   have finds : tableAt (reindexed x.hosts n.state_slot.val (some i')) n.state_slot.val = tableAt (indices x.hosts) n.state_slot.val := by
     unfold tableAt
     rw [reindexed_at, slot]

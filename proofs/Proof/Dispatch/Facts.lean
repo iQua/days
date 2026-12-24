@@ -670,6 +670,19 @@ theorem Carded.still {before after : Kept} (same : after.state.generators.val.ma
     rw [show after.state.generators.val.length = before.state.generators.val.length by simpa using congrArg List.length same]
     exact turns _ round
 
+/-- Only a queue pair has a place at the card, so a source of another kind stands there as before. -/
+theorem standing_plain {g g' : image.FlowGeneratorState} (fixed : fixedOf g' = fixedOf g) (plain : grid g = none) :
+    standing g' = standing g := by
+  have flow := congrArg Prod.fst fixed
+  have same := congrArg Prod.snd fixed
+  simp only [fixedOf] at flow same
+  unfold standing scalar.card.waits
+  unfold grid at plain
+  rw [flow]
+  cases kind : g.kind <;> rw [kind] at same plain <;> first
+    | (cases plain; done)
+    | (cases kind' : g'.kind <;> rw [kind'] at same <;> first | rfl | (cases same; done) | simp at same)
+
 /-- **What a call owes that writes the senders or the receivers of a host.** -/
 structure Renewed (before after : Kept) : Prop where
   rests : Rests before after

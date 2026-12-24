@@ -393,6 +393,18 @@ theorem renewed_one {sentBits : SentBits} {indices indices' : List stage_index.H
       obtain rfl := Option.some.inj (old.symm.trans now)
       exact .same
 
+/-- A call that rewrites one sender leaves the card alone if the sender has the same place there. -/
+theorem carded_one {sentBits : SentBits} {indices indices' : List stage_index.HostStageSlot} {ledger ledger' : Ledger}
+    {net net' : image.SimulationImage} {slot : Nat} {s s' : image.HostState} {position : Usize}
+    {g g' : image.FlowGeneratorState} (at' : s.generators.val[position.val]? = some g)
+    (write : s'.generators = s.generators.set position g') (same : standing g' = standing g)
+    (port : waitingOf s'.pfc = waitingOf s.pfc ∧ ∀ n, turnsOf n s'.pfc = turnsOf n s.pfc := by exact ⟨rfl, fun _ => rfl⟩) :
+    Carded (row sentBits indices ledger net slot s).rest (row sentBits indices' ledger' net' slot s').rest :=
+  .still (by change s'.generators.val.map standing = s.generators.val.map standing
+             rw [write, alloc.vec.Vec.set_val_eq]; exact set_view at' standing same)
+    ((waiting_unrecorded _).trans (port.1.trans (waiting_unrecorded _).symm))
+    fun n round => (turns_unrecorded n _).trans ((port.2 n).trans ((turns_unrecorded n _).symm.trans round))
+
 /-- What a call keeps that writes no sender, of the selective records: the senders, and the
     flow and the ACK size of each receiver. -/
 def senderSide (selective : Option roce_selective.HostSelectiveRoceState) :

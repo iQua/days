@@ -1,4 +1,4 @@
-import Proof.Dispatch.Restart
+import Proof.Dispatch.Tokens
 
 /-! # Progress of the stages of a host, on the shipped code
 

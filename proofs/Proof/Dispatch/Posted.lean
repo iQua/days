@@ -85,42 +85,4 @@ theorem timer_wires (a : Raw) (seq : Nat) (tick deadline : Option U64) :
   simp only [List.getElem?_mapIdx, List.getElem?_map, Option.map_map]
   rfl
 
-/-- **The rows of a tick of a queue pair**: its timers, then the ready event. -/
-theorem sent_rows {look : Look} {a : Raw} {step : scalar.host.pair.Tick} {port after : scalar.HostPort}
-    {before out : Children} (went : PairTick.Sent look a step port after before out) :
-    ∃ rows last, Batch a port.next_origin_seq before rows last out ∧
-      rows.map Recorded.wire = emits a port.next_origin_seq.val
-        (timerOps a step.tick_ns step.timer_ns ++ readyOps a (SourceTick.idle port) step.data) ∧
-      after.next_origin_seq.val = port.next_origin_seq.val +
-        (timerOps a step.tick_ns step.timer_ns ++ readyOps a (SourceTick.idle port) step.data).length ∧
-      ∀ r ∈ rows, r.marked = false := by
-  obtain ⟨cursor, mid, timers, rest⟩ := went
-  obtain ⟨rows, posts⟩ := timed timers
-  have wires := posts.wires.trans (timer_wires ..)
-  have count : cursor.val = port.next_origin_seq.val + (timerOps a step.tick_ns step.timer_ns).length := by
-    have := (batch_result posts.batch).2.1
-    have same := congrArg List.length wires
-    simp only [List.length_map, emits, List.length_mapIdx] at same
-    omega
-  cases data : step.data with
-  | none =>
-    rw [data] at rest
-    obtain ⟨rfl, rfl⟩ := rest
-    exact ⟨rows, _, posts.batch, by simpa [readyOps] using wires, by simpa [readyOps] using count, posts.plain⟩
-  | some d =>
-    rw [data] at rest
-    obtain ⟨m, s, first, second⟩ := rest.events
-    obtain ⟨rfl, rfl⟩ := first
-    obtain ⟨rows', batch', wires', _, count', all⟩ := offered second
-    have same : (if true && SourceTick.idle { port with next_origin_seq := m } then some (ready a.target a d) else none).toList =
-        readyOps a (SourceTick.idle port) (some d) := ready_list ..
-    rw [same] at wires' count'
-    refine ⟨rows ++ rows', _, batch_append posts.batch batch', ?_, ?_, fun r mem => ?_⟩
-    · rw [List.map_append, wires, wires', emits_append, count]
-    · rw [List.length_append, count', count, Nat.add_assoc]
-    · rcases List.mem_append.mp mem with mem | mem
-      · exact posts.plain r mem
-      · obtain ⟨_, _, _, _, _, plain⟩ := all r mem
-        exact plain
-
 end DispatchProof.HostArm

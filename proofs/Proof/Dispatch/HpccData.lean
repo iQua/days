@@ -347,7 +347,7 @@ theorem hpcc_data
     pfc := pfc, roce_receivers := some (rs.set position r') }
   have hears : Reception net t s₁ := by
     obtain ⟨⟨flow, size⟩, edges⟩ := Edges.roce_receive gone
-    refine ⟨rfl, rfl, fun all r mem => ?_, ?_, rfl⟩
+    refine ⟨rfl, rfl, fun all r mem => ?_, ?_, rfl, ⟨rfl, fun _ => rfl⟩⟩
     · simp only [receiversOf, s₁, Option.map_some, Option.getD_some, Slice.set_val_eq] at mem
       simp only [receiversOf, has, Option.map_some, Option.getD_some] at all
       rcases List.mem_or_eq_of_mem_set mem with old | rfl

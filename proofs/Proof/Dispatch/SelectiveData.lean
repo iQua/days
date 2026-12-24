@@ -387,7 +387,7 @@ theorem selective_data
     roce_selective := some { sel with receivers := sel.receivers.set position r' } }
   have hears : Reception net t s₁ := by
     obtain ⟨flow, size⟩ := selective_fixed arrive
-    refine ⟨rfl, ?_, fun all => all, rfl, rfl⟩
+    refine ⟨rfl, ?_, fun all => all, rfl, rfl, ⟨rfl, fun _ => rfl⟩⟩
     change senderSide (some _) = senderSide t.roce_selective
     rw [has]
     simp only [senderSide, recorded, Option.map_some, Slice.set_val_eq]
