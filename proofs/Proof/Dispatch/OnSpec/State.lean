@@ -97,12 +97,14 @@ theorem answered_follows {replies : Replies (Role HostArm.Kept)}
 
 end
 
-/-- **The timer of a queue pair fires.** No packet moves. The host has the protocol state `rest` after the step, the step sends the timers `ops`, and
-    everything else stays. -/
+/-- **The timer of a queue pair fires.** No packet moves. The host has the protocol state `rest` after the step, and the step sends the timers `ops`.
+    If the transmitter is idle and the card has something to send, the host also sends itself a wake-up token that names the packet `token`.
+    Everything else stays. -/
 structure Fires (input : RoleState (family (Role HostArm.Kept)) .host) (a : Raw) (seq : Nat) (rest : HostArm.Kept)
-    (ops : List (event.EventKind × U64)) (res : TransitionResult (family (Role HostArm.Kept)) .host) : Prop where
-  state : res.nextState = { input with privateState := { input.privateState with rest := rest, cursor := seq + ops.length } }
-  sends : res.children = Alarm.sends a seq ops
+    (ops : List (event.EventKind × U64)) (token : Option Nat) (res : TransitionResult (family (Role HostArm.Kept)) .host) : Prop where
+  state : res.nextState = { input with privateState := { input.privateState with
+    rest := rest, wake := input.privateState.wake || token.isSome, cursor := seq + ops.length + token.toList.length } }
+  sends : res.children = Alarm.sends a seq ops ++ Alarm.ready a (seq + ops.length) token
   cancels : res.supersededTimer = none
 
 end DispatchProof.OnSpec
