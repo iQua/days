@@ -58,7 +58,7 @@ theorem roceQp_unique {net : image.SimulationImage} {flow : event.FlowId} {sel :
 
 /-! ## The trace flag changes only the records -/
 
-private theorem phase_quiet {a : Raw} {flow : event.FlowId} {full frozen : Bool}
+theorem phase_quiet {a : Raw} {flow : event.FlowId} {full frozen : Bool}
     {c ctrl : dcqcn.DcqcnController} {row : Option dcqcn.DcqcnTransitionRecord}
     (run : scalar.pfc.host.phase_one a flow full frozen c = ok (row, ctrl)) :
     scalar.pfc.host.phase_one a flow false frozen c = ok (none, ctrl) := by

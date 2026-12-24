@@ -22,8 +22,12 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 
 /-! ## One arm from one handler theorem -/
 
-/-- **The timeout arm**, from the handler's row theorem. -/
-theorem timeout_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d : Driver A Rust Y}
+/-- The two timers of a pair, and their handlers. -/
+def Timed (h : model.TransitionHandler) (k : event.EventKind) : Prop :=
+  h = .HostPacingTimer ∧ k = .PacingTimer ∨ h = .HostRetransmissionTimeout ∧ k = .RetransmissionTimeout
+
+/-- **The arm of a timer**, from the handler's row theorem. -/
+theorem timer_arm {h : model.TransitionHandler} {timer : event.EventKind} (timed : Timed h timer) {image : SimulationImage (family (Role Kept))} {A Y : Type} {d : Driver A Rust Y}
     {flowOf : Raw → Nat} {qp : Qp}
     {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
     {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)}
@@ -33,22 +37,22 @@ theorem timeout_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
     (distinct : ∀ p, (course p).Nodup)
     (does : ∀ {x y s node a old out}, reached x s →
       IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project fix.marks a) s.pending →
-      a.kind = .RetransmissionTimeout → Real (hostStorage sentBits) x → (descriptor node).kind = .host →
-      node.id = a.target → d.ops.dispatch_into x node .HostRetransmissionTimeout a old = ok (.Ok (), y, out) →
+      a.kind = timer → Real (hostStorage sentBits) x → (descriptor node).kind = .host →
+      node.id = a.target → d.ops.dispatch_into x node h a old = ok (.Ok (), y, out) →
       ∃ blank, blank.val = [] ∧ (image.packetIdentity a.payload.val).kind = .rocePacingTimer ∧
         Does sentBits flowOf qp x y node a blank out)
     (renewed : ∀ {x} {slot : Nat} {R : Row Kept} {a : Raw} {after ops token}, Still net x →
       (hosts sentBits x)[slot]? = some R →
       Renews flowOf qp .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a after ops token →
       Renewed R.rest after)
-    (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRetransmissionTimeout
+    (run : InRun d image (reads SPRAY net fits payloads) course fix h
       (Alarms image (Renews flowOf qp)) reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
-    Arm buf image (Alarms image (Renews flowOf qp)) fix.marks .HostRetransmissionTimeout := by
+    Arm buf image (Alarms image (Renews flowOf qp)) fix.marks h := by
   refine ⟨Alarms.protocol ids oracle, ?_⟩
-  intro x shown before n h a old children slot this sync wf live mem owner role call read ran
+  intro x shown before n slotOf a old children slot this sync wf live mem owner role call read ran
   subst this
   have there := sync.valid.2.2.2.2.2.2.2.2.2
   have stays := fun {seq rows req r} => run.next (seq := seq) (rows := rows) (req := req) (r := r) there
@@ -56,11 +60,12 @@ theorem timeout_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
   have quiet : ∀ e : Raw, e.kind = .PacingTimer ∨ e.kind = .RetransmissionTimeout ∨ e.kind = .TxReady → fix.marks e = false := by
     rintro e (kind | kind | kind) <;> exact run.quiet e (by simp [kind]) (by simp [kind]) (by simp [kind])
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
-  have shape : handler .HostRetransmissionTimeout = (.host, .retransmissionTimeout) := rfl
+  have shape : handler h = (.host, kind timer) := by rcases timed with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> rfl
   rw [shape] at role
   have kindN : (descriptor n).kind = .host := (Prod.mk.inj role).1.symm
-  have kindA : a.kind = .RetransmissionTimeout := by
-    have := (Prod.mk.inj role).2; cases k : a.kind <;> simp [k, kind] at this ⊢
+  have kindA : a.kind = timer := by
+    have := (Prod.mk.inj role).2
+    rcases timed with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases k : a.kind <;> simp [k, kind] at this ⊢
   obtain ⟨blank, empty, carries, R, N, ops, token, seq, E, step⟩ := does there live kindA sync.valid.2.2.1 kindN own ran
   have slotted : slot.val = n.state_slot.val := by
     simp only [scalar.state_slot, lift, bind_ok] at call
@@ -73,7 +78,8 @@ theorem timeout_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
   subst kindN place
   rw [slotted] at read
   have here := input read E.old
-  exact E.shown owned ids distinct quiet buf held rest' sync wf live mem owner (by rw [kindA]; rfl) (.inr kindA)
+  exact E.shown owned ids distinct quiet buf held rest' sync wf live mem owner (by rw [kindA]; exact shape)
+    (by rcases timed with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> simp [kindA])
     carries here empty (here ▸ step) (renewed (run.still there) E.old step) (run.still there) stays
 
 /-! ## The four transports together -/
@@ -378,7 +384,7 @@ theorem queue_pair_timeouts {image : SimulationImage (family (Role Kept))} {A Y 
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (Alarms image (Renews (tokenFlow image) anyQp)) fix.marks .HostRetransmissionTimeout := by
-  refine timeout_arm owned ids oracle distinct (fun {x _ _ _ a _ _} there live due real host owner ran => ?_)
+  refine timer_arm (.inr ⟨rfl, rfl⟩) owned ids oracle distinct (fun {x _ _ _ a _ _} there live due real host owner ran => ?_)
     (fun still => renewed_of still spares) run buf held rest'
   obtain ⟨blank, z, empty, ⟨e, token, data⟩, same, ran⟩ := routed there live due real host ran
   have store : packets z = packets x := by obtain ⟨_, _, _, rfl, _⟩ := same; rfl
