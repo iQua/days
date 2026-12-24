@@ -11,6 +11,11 @@ open RoceSpec (dataAllowed replyAllowed)
 
 variable {c : SenderConfig} {s : SenderState} {v : ReceiverConfig} {r : ReceiverState}
 
+private theorem finish_emission (c : SenderConfig) (rate n due : Nat) (within : Bool) (s : SenderState) (e : Option Emission) :
+    (finishTick c rate n due within s e).emission = e := by
+  unfold finishTick
+  split_ifs <;> rfl
+
 theorem pay_frontiers (c : SenderConfig) (s : SenderState) (rate n : Nat) :
     let x := (pay c rate n s).1
     x.sndUna = s.sndUna ∧ s.bytesEmitted ≤ x.bytesEmitted := by
@@ -62,7 +67,7 @@ theorem Coupled.tick (h : Coupled c s v r) (rate n due stop : Nat) (paused : Boo
   let w := decide (n + c.pacingIntervalNs ≤ stop)
   have finish := finish_same c x.1 rate n due w x.2
   have emitted : (finishTick c rate n due w x.1 x.2).emission = x.2 :=
-    (finish_clocks c rate n due w x.1 x.2).2.2.2.1
+    finish_emission c rate n due w x.1 x.2
   obtain ⟨una, high⟩ := pay_frontiers c s rate n
   have upper := high.trans_eq finish.high.symm
   refine ⟨h.move sent ((finish.una.trans una).trans_le h.bounds.1) upper, upper, ?_⟩

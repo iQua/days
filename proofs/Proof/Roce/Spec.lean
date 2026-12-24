@@ -166,26 +166,6 @@ def opportunities (c : SenderConfig) (s : SenderState) (departure stop : Nat)
       count (if gated || (atFloor && t ≥ departure) then t else restartTime c s.gridAnchorNs t)
   else 0
 
-/-- Reserve one extra restart per grid slot, one per still
-unacknowledged packet and one for an imported window park. -/
-def extra (windowBytes total una mtu ticks : Nat) (held : Bool) : Nat :=
-  if windowBytes = 0 ∨ ticks = 0 then 0
-  else min maxU64 (ticks + packets (total - una) (max mtu 1) + held.toNat)
-
-/-- Installation budget. A pre-existing deadline can fire before the
-first local renewal. Without one the first slot pays for a new timer.
-Every subsequent firing needs at least a full RTO. -/
-def installations (first due : Option Nat) (stop rto ticks replies : Nat) : Nat :=
-  match first with
-  | none => 0
-  | some t =>
-    if rto = 0 ∨ (due = none ∧ ticks = 0) then 0
-    else
-      let earliest := match due with
-        | none => t
-        | some d => min d (min maxU64 (t + rto))
-      ticks + replies + slots earliest stop rto
-
 inductive Timer where
   | pace (time : Nat)
   | timeout (time : Nat)

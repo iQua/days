@@ -1,4 +1,5 @@
-import Proof.Roce.Budget
+import Proof.Roce.Ticks
+import Proof.Roce.Packets
 
 /-! A checkpoint cannot spend credit before its first admissible event.
 The timer inventory and the saved window floor have different meanings. -/

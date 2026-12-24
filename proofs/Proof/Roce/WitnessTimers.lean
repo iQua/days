@@ -1,3 +1,4 @@
+import Proof.Roce.Fronts
 import Proof.Roce.Replay
 import LeanGuard.Days.RoceWitness
 
@@ -85,22 +86,15 @@ theorem feedback_timers (r : SenderRow) (ack : Nat) (nack : Bool)
   · rename_i h
     cases old : r.before.rtoDeadlineNs <;> simp [h]
 
-/-- Every charged tick installation is a first deadline. An idle
-tick contributes nothing even if the old deadline remains visible. -/
-theorem tick_timers (r : SenderRow) (cost : Nat) (kind : r.kind = .tick)
-    (una : r.after.sndUna = r.before.sndUna)
-    (bill : Alarm r.config.rtoNs r.key.timeNs r.before.rtoDeadlineNs r.after.rtoDeadlineNs 1 0 cost) :
+/-- A tick installs only a first deadline. It contributes nothing if an old deadline remains visible. -/
+theorem tick_timers (r : SenderRow) (kind : r.kind = .tick) (una : r.after.sndUna = r.before.sndUna) :
     requested r = pendingTick r.after ∧ replacement r =
-      ⟨none, if cost = 1 then some (r.key.timeNs + r.config.rtoNs) else none⟩ := by
+      ⟨none, if r.before.rtoDeadlineNs.isNone then r.after.rtoDeadlineNs else none⟩ := by
   simp [requested, replacement, reset, kind, una]
-  generalize r.before.rtoDeadlineNs = old, r.after.rtoDeadlineNs = next at bill ⊢
-  cases bill
-  · cases old <;> rfl
-  · rfl
 
 theorem timeout_timers (r : SenderRow) (kind : r.kind = .timeout)
     (active : r.before.rtoDeadlineNs = some r.key.timeNs)
-    (timed : timedRight r.config r.before)
+    (timed : r.before.rtoDeadlineNs.isSome = true ↔ r.config.rtoNs ≠ 0 ∧ r.before.sndUna < r.before.bytesEmitted)
     (step : SameData (expiredState r.config r.key.timeNs r.before) r.after) :
     replacement r = ⟨none, some (r.key.timeNs + r.config.rtoNs)⟩ := by
   obtain ⟨on, debt⟩ := timed.mp (by simp [active])

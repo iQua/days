@@ -70,11 +70,10 @@ resolves the following inputs in [validate.rs](../../../executor/src/validate.rs
   valid timing and reservation at start. The caller binds the selected
   generator, flow and descriptor, and supplies a waiting counter with room
   for the observed delta. The TCP result gives the H4c installation count.
-  For RoCE, a gated H3 admission with a valid configuration and a first
-  possible dispatch no later than release gives the unused clock and
-  opportunity count. With the release anchor, armed flag and tick written,
-  H3's status function supplies the new status and the clock lies on the
-  release grid. [Pacing](Pacing.lean) proves the extracted host writes for
+  For RoCE, a gated H3 admission with a valid configuration gives a sender
+  that has sent nothing. With the release anchor, armed flag and tick
+  written, H3's status function supplies the new status, and the first tick
+  is at the release. [Pacing](Pacing.lean) proves the extracted host writes for
   any RoCE generator. It preserves every other field and requests the
   reserved pacing token at the release time. With space for a child, the
   emitter theorem covers origin sequence overflow, a non-increasing key

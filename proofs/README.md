@@ -848,11 +848,6 @@ prefix. An equal NACK rewinds to the first outstanding byte.
   [receiver replay](Proof/Roce/ReceiverRow.lean) connect the logs to
   the host results. The [transport witness](Proof/Roce/WitnessBinding.lean)
   binds packets, deadlines and stored state to a dispatch.
-- [Reservation](Proof/Roce/Reservation.lean) bounds future sends, grid
-  restarts and timer installations using the validator's checked sums.
-  [CreditRoom](Proof/Roce/CreditRoom.lean) bounds each credit addition.
-  [Wake](Proof/Roce/Wake.lean) derives the ordinary queue bound used
-  by PFC.
 
 CI compares [seven Scalar dispatches](../tests/roce_witness.rs) with
 [the kernel witness](Proof/Roce/Witness.lean). The trace includes a

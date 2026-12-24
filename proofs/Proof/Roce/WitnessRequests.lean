@@ -14,6 +14,14 @@ def newTick (s : SenderState) (out : SenderResult) : Option Nat :=
 variable {c : SenderConfig} {s : SenderState} {n rate due ack stop : Nat}
     {within nack : Bool} {floor : Option Nat} {out : SenderResult}
 
+private theorem settle_pending (c : SenderConfig) (s : SenderState) (rate : Nat) (st : Status) :
+    pendingTick (settle c rate s st) = pendingTick s := by
+  unfold pendingTick settle
+  by_cases active : s.pacer = .armed
+  · simp [active]
+  · simp [active]
+    grind
+
 theorem restart_tick (clocked : Bool) :
     let z := settled c rate (restart c n within clocked s)
     newTick s z = if within then z.stopQuery else none := by

@@ -1,4 +1,6 @@
-import Proof.Roce.RequestReply
+import Proof.Roce.HostFeedback
+import Proof.Roce.Resume
+import Proof.Roce.HostTimeout
 
 /-! A restart or stop changes the clocks, but never changes the
 transport update that precedes it. -/
@@ -6,7 +8,6 @@ transport update that precedes it. -/
 namespace RoceProof
 
 open LeanGuard.Days.Roce
-open RoceSpec (slots packets)
 
 structure SameData (s t : SenderState) : Prop where
   una : t.sndUna = s.sndUna
@@ -62,13 +63,5 @@ theorem timeout_data :
 theorem frontier_move (s : SenderState) (ack : Nat) (nack : Bool)
     (hf : freshAck s ack nack) : s.sndUna < ack ∨ (s.sndUna = ack ∧ nack = true) := by
   cases nack <;> simp [freshAck] at hf ⊢ <;> omega
-
-theorem SameData.progress (h : SameData (ackState c n ack nack s) t)
-    (aligned : boundary c s.sndUna = true) (top : ack ≤ c.totalBytes)
-    (valid : boundary c ack = true) (f f' : Option Nat) :
-    Progress c (clocksOf s f) (clocksOf t f') := by
-  constructor <;> simp only [clocksOf, h.una, h.cursor, ackState] <;> split
-  all_goals simp [afterAck, withDeadline, aligned]
-  all_goals grind
 
 end RoceProof

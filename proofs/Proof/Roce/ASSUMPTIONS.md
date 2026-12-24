@@ -158,32 +158,15 @@ primitive or external template is assumed. The shared-type check in
 extracted congestion-control, status and event enums. Sender and
 receiver projections in the two crates use their respective types.
 
-[Forecast](Forecast.lean) bounds ordinary credit opportunities,
-additional restarts and deadline installations for every
-[history](Ledger.lean) of the local clock projections.
-[Timeline](Timeline.lean) includes cuts with no next event and stages
-that wait or release. [Reservation](Reservation.lean) uses the actual
-checked additions, grid, restart and installation results from
-validation. It derives the reply allowance by partitioning resident
-and issued payloads into delivered and leftover or dropped descriptors.
-This requires one opportunity for each eligible tick, one optional
-descriptor per opportunity, one optional response per delivered DATA
-packet, and no duplication by the channel. The timer charge includes
-the credit deducted by the host wake check.
-[Wake](Wake.lean) derives the ordinary argument of
-`PfcControl.HostWake.Tally.reserved`. Its route counts must include
-each sender's resident DATA and remaining opportunities, each
-receiver's resident replies and possible DATA arrivals, and the
-other sources' traffic. Each DATA delivery is charged once. The
-visible waiting list evolves by appending produced descriptors and
-removing serviced entries, starting at the queue read in validation.
-
-[Ceiling](Ceiling.lean) uses the maximum of the rate interval checked
-by the caller for both current and target. Controller progress, CE
-echoes and settlement preserve that ceiling. [CreditRoom](CreditRoom.lean)
-charges at most one maximum-rate interval per ordinary opportunity.
-The initial credit bound therefore covers the next deposit on that
-schedule. The single-step results also cover a refused deposit.
+The validator counts the pacing ticks, restarts and timers that a pair
+can still have through the stop time, and reserves counters for them.
+[Opportunities](Opportunities.lean) proves what the count of ticks
+returns. That the count is large enough is not proved, neither here
+nor for HPCC. The queue bound of a PFC host
+(`PfcControl.HostWake.Tally.reserved`) therefore takes the number of
+packets that the RoCE senders of the host still send as a premise. The
+step theorems and the theorem about a whole Scalar run do not use it:
+a counter or a credit that overflows ends a run with an error.
 
 Successful steps require space for any counters and allocated
 payloads they actually use and the timestamps they compute.
@@ -201,9 +184,8 @@ with retransmission disabled.
 [CI](../../check.sh) compares seven consecutive owner steps and
 their exclusive cuts from a [Scalar run](../../../tests/roce_witness.rs)
 with the [kernel witness](Witness.lean). The witness checks the
-actual local admission calls, both sides of a deadline replacement
-and the [charge](WitnessBudget.lean) for the resulting five sender
-actions. The [mutation suite](../../mutate-roce.sh) targets eight independent
+actual local admission calls and both sides of a deadline
+replacement. The [mutation suite](../../mutate-roce.sh) targets eight independent
 decisions. The [threat model](../../THREAT_MODEL.md) lists the
 trusted base. The CPU channels and the Metal and CUDA implementations
 have complete-state tests. The dispatch and trace boundaries above
