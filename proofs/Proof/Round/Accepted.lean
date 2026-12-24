@@ -18,6 +18,11 @@ variable {HeapT M A Y : Type} [Ord M]
 variable {HPCC SPRAY SWIFT : Bool} {c : Containers HeapT M A} {d : Driver A Start.State Y} {sides : Sides} {im : Image} {x : Start.State}
   {log : List (Visit HeapT M Start.State)} {mode : scalar.ObservationMode} {last' : Notes}
 
+/-- A state for an LP that the image does not have. The model needs some value there, and no theorem says anything about it. -/
+def unused (im : Image) : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind := fun n => ⟨⟨false, 0, 0, [], [], match n.kind with
+  | .host => ⟨⟨0#u64, ⟨[], 0⟩, none, false, alloc.vec.Vec.new _, alloc.vec.Vec.new _, Slice.new _, none, none, none, none, none, 0#u64, 0#u64, 0#u64, 0#u64, 0#u64⟩, none, [], im, fun _ => none⟩
+  | .switch => ⟨0#u64, [], 0#u64, 0#u64, none, none, im, fun _ => none⟩⟩, [], [], []⟩
+
 /-- **The run of the shipped driver on an accepted image**, with what the theorems about rounds need of it. The premises are those of `accepted_run`. -/
 theorem accepted_shipped (a : Accepted HPCC SPRAY SWIFT im last')
     (start : Start.Starts im mode x) {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}

@@ -25,8 +25,7 @@ def sendsAt (im : image.SimulationImage) (n : Node) : List event.PayloadId := ma
   | .Host => (im.host_states.val[(home n).val]?).elim [] fun h => hostSends [h]
   | .Switch => (im.switch_states.val[(home n).val]?).elim [] fun s => switchSends [s]
 
-/-- **A packet that the image has in transmission has its arrival among the events.** An image from a configuration has nothing in transmission. In an image from the middle of a run the two events of
-    a transmission are both there: the start schedules them together, and the arrival is not the first. The validator asks this only of a TCP segment (`validate/placement.rs`, `Segment`). -/
+/-- **A packet that the image has in transmission has its arrival among the events.** `arrives` ([Opens.lean](Opens.lean)) proves it for each image that the validator accepts. -/
 def Arriving (im : image.SimulationImage) : Prop :=
   ∀ n ∈ im.nodes.val, ∀ p ∈ sendsAt im n, ∃ e ∈ im.initial_events.val, e.kind = .RemoteArrival ∧ e.payload = p
 

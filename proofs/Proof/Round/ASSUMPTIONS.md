@@ -109,9 +109,8 @@ The main theorem joins these parts:
 
    `loaded_multicore` has the call of the loader in the place of this premise and of the next one.
 2. **`new_local` returned the states of the workers**, for an iterator that returns the packets of the LP one after the other (`locals`). At most 2^30 packets are in the image and at each LP.
-3. **Only for a run with spraying: a packet that the image has in transmission has its arrival among the events of the image** (`Arriving`). The images of the compiler have nothing in
-   transmission, so this holds for every run from a configuration. An image from the middle of a run has both events of a transmission, because the start of the
-   transmission schedules them together. The validator asks for the arrival only if the packet is a TCP segment. So a hand-made image can break this premise and be accepted.
+3. **Only for a run with spraying: a packet that the image has in transmission has its arrival among the events of the image** (`Arriving`). `arrives` ([Opens.lean](Opens.lean))
+   proves it for each accepted image: the validator refuses a completion without the arrival of its packet. So this premise can be removed from the theorems.
 
 ## The loader
 
