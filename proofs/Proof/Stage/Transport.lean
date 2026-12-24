@@ -1,8 +1,7 @@
 import Proof.Stage.Progress
 import Proof.Roce.Arrival
-import Proof.Roce.HostFeedback
 import Proof.Roce.Admission
-import Proof.Roce.Status
+import Proof.Roce.Join
 import Proof.Tcp.Holding
 
 /-! The interfaces to H3 and H4c. The transport supplies the cause. S1
@@ -36,14 +35,14 @@ theorem roce_progress (d : StageDependencies) (flow host : U64)
   obtain ⟨n, run, value⟩ := update
   exact ⟨n, run, by rw [← arrived.delta]; exact congrArg StageSpec.Counts.received value⟩
 
-/-- On the final frontier crossing the S1 local gate counts exactly one
-completion. Every predecessor can cross at most once on a monotone frontier. -/
-theorem roce_completion (d : StageDependencies) (flow parent : U64) (signal : CompletionSignal)
-    {g j : FlowGeneratorState} {r a : RoceGenerator} {h : RoceAckHeader}
-    {nack : Bool} {now stop : U64} {ctrl : dcqcn.DcqcnController} {t : Option U64}
-    (step : RoceProof.Reacted g r h nack now stop ctrl j a t)
+/-- **The reply that completes a transfer** names its last byte, and the gate counts one completion for it. Each parent does this
+at most once, because the number of acknowledged bytes only grows. -/
+theorem roce_completion {node : event.NodeId} {e : event.Event} {rows : Bool} {timers : qp.Timers}
+    {row : Option dcqcn.DcqcnTransitionRecord} {k : dcqcn.DcqcnAdvance} (d : StageDependencies) (flow parent : U64)
+    (signal : CompletionSignal) {g g' : FlowGeneratorState} {r r' : RoceGenerator} {h : RoceAckHeader} {nack : Bool} {stop : U64}
+    (step : RoceProof.Replies node e parent h nack rows stop g r timers row g' r' k)
     (upper : h.acknowledgment.val ≤ r.pacer.total_bytes.val)
-    (crossing : r.snd_una < a.pacer.total_bytes ∧ a.snd_una ≥ a.pacer.total_bytes)
+    (crossing : r.snd_una < r'.pacer.total_bytes ∧ r'.snd_una ≥ r'.pacer.total_bytes)
     (waiting : d.local_completed.val < (count d.local).val) :
     h.acknowledgment.val = r.pacer.total_bytes.val ∧
       ∃ n, stage.complete d flow parent signal =
@@ -54,35 +53,33 @@ theorem roce_completion (d : StageDependencies) (flow parent : U64) (signal : Co
     decide_eq_true waiting
   rw [ite_eq_left wait] at update
   obtain ⟨n, run, value⟩ := update
-  exact ⟨((RoceProof.stage_crossing step upper).mp crossing).2, n, run,
-    congrArg StageSpec.Counts.finished value⟩
+  refine ⟨?_, n, run, congrArg StageSpec.Counts.finished value⟩
+  have una := congrArg LeanGuard.Days.Roce.SenderState.sndUna step.state
+  rw [RoceProof.reply_una] at una
+  have una : r'.snd_una.val = max r.snd_una.val h.acknowledgment.val := una
+  have total : r'.pacer.total_bytes.val = r.pacer.total_bytes.val :=
+    congrArg LeanGuard.Days.Roce.SenderConfig.totalBytes step.moved.same_config
+  obtain ⟨before, after⟩ := crossing
+  have before : r.snd_una.val < r'.pacer.total_bytes.val := before
+  have after : r'.pacer.total_bytes.val ≤ r'.snd_una.val := after
+  omega
 
-open RoceProof PfcControl.Grid LeanGuard.Days.Roce in
-/-- The release writes the new anchor, armed flag, tick and token. At that
-boundary the sender has sent nothing and has its first tick at the release, even
-if the initial credit is too low to mark the sender scheduled. -/
-theorem roce_release (s : CollectiveStage) (g : FlowGeneratorState) (r : RoceGenerator)
-    (i : Inventory) (now : U64) (entry : Admitted g r i) (gated : i.gated = true)
+open RoceProof LeanGuard.Days.Roce in
+/-- **The release of a stage starts its sender.** The validator has accepted the sender while its stage waited (`entry`). It has sent
+nothing, and its first tick is at the release. From then on it stands like every other sender. -/
+theorem roce_release (s : CollectiveStage) {g g' : FlowGeneratorState} {r : RoceGenerator} {i : Inventory RoceReceiverState}
+    {host now : U64} {child : Option ChildEmission} (entry : Admitted g r i) (ready : Ready r) (gated : i.gated = true)
     (gate : stage_index.releasable (some s) = ok true) (kind : g.kind = .Roce r)
-    (valid : validSenderConfig (senderConfig r)) :
-    let a := { r with pacer := { r.pacer with first_pacing_time_ns := now }, pacer_armed := true }
-    let j := { g with
-      kind := .Roce a
-      next_emission := ⟨machineArmed a, now, a.pacing_timer_payload⟩ }
+    (run : stage.start_roce g host now = ok (child, g')) :
     s.activated = false ∧ StageSpec.ready (required s.dependencies) (current s.dependencies) ∧
     stage.opening g.kind (some s) = ok (some .Roce) ∧
-    roce.armed_status a = ok j.next_emission.status ∧
-    PfcControl.Grid.status j.next_emission.status =
-      armedStatus (senderConfig r) a.controller.current_rate_bps.val (senderState j a) ∧
-    (senderState j a).sndUna = 0 ∧ (senderState j a).nextPsn = 0 ∧ (senderState j a).bytesEmitted = 0 ∧
-    (senderState j a).gridAnchorNs = now.val ∧ pendingTick (senderState j a) = some now.val := by
-  intro a j
+    child = some ⟨host, .PacingTimer, r.pacing_timer_payload, now⟩ ∧
+    ∃ r', g'.kind = .Roce r' ∧ Stands g' r' ∧ senderState g' r' = initialSender now.val ∧
+      senderConfig r' = senderConfig r ∧ rate r' = rate r := by
   rw [releasable_refines, ok.injEq] at gate
   simp only [Option.any_some, StageSpec.member, Bool.and_eq_true, Bool.not_eq_true'] at gate
-  obtain ⟨_, high, _, cursor, una, _⟩ := entry.pristine gated
-  refine ⟨gate.1, gate.2, by rw [kind]; rfl, armed_status_all a,
-    (armed_agrees_iff j a).mpr (armedDomain_valid a valid), ?_⟩
-  simp [pendingTick, senderState, pacerFor, a, j, cursor, una, high]
+  obtain ⟨r', shape, stands, view, config, same, sent⟩ := release_refines kind entry.state ready (entry.fresh gated) run
+  exact ⟨gate.1, gate.2, by rw [kind]; rfl, sent, r', shape, stands, view, config, same⟩
 
 open TcpProof TcpProof.Host in
 /-- The blocked TCP branch consumes the existing H4c reservation. The

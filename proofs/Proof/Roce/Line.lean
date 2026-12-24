@@ -1,5 +1,7 @@
-import Proof.Roce.Setup
+import Proof.Hpcc.Arith
 import Proof.Roce.Packets
+import Proof.Roce.Setup
+import Proof.Roce.Window
 
 namespace RoceProof.Setup
 
@@ -24,38 +26,15 @@ theorem packet_count_roce_duration (t : TrafficKey) (id ns : U64) (hk : t.kind =
     (ht : t.termination = .DurationNs ns) : packet_count t = fail .panic := by
   simp [packet_count, hk, ht]
 
-theorem byte_cost (mtu : U64) :
-    ∃ bits cost, core.convert.num.FromU128U64.from mtu * 8#u128 = ok bits ∧
-      bits * 1000000000#u128 = ok cost ∧ cost.val = packetCost mtu.val := by
-  obtain ⟨bits, hb, vb⟩ := success (U128.mul_spec
-    (x := core.convert.num.FromU128U64.from mtu) (y := 8#u128) (by
-      rw [core.convert.num.FromU128U64.from_val_eq, U128.max_eq]
-      change mtu.val * 8 ≤ _
-      have := U64.le_max mtu
-      omega))
-  rw [core.convert.num.FromU128U64.from_val_eq] at vb
-  change bits.val = mtu.val * 8 at vb
-  obtain ⟨cost, hc, vc⟩ := success (U128.mul_spec (x := bits) (y := 1000000000#u128) (by
-    rw [vb, U128.max_eq]
-    change mtu.val * 8 * 1000000000 ≤ _
-    have := U64.le_max mtu
-    omega))
-  refine ⟨bits, cost, hb, hc, ?_⟩
-  rw [vc, vb, Nat.mul_assoc]
-  rfl
-
-theorem interval_refines (mtu rate : U64) (hr : rate.val ≠ 0) :
-    ∃ bits cost q, core.convert.num.FromU128U64.from mtu * 8#u128 = ok bits ∧
-      bits * 1000000000#u128 = ok cost ∧
-      core.num.U128.div_ceil cost (core.convert.num.FromU128U64.from rate) = ok q ∧
-      q.val = noccPacingIntervalNs mtu.val rate.val := by
-  obtain ⟨bits, cost, hb, hc, vc⟩ := byte_cost mtu
-  obtain ⟨q, hq, vq⟩ := success (core.num.U128.div_ceil.spec cost
-    (core.convert.num.FromU128U64.from rate) (by
-      rw [core.convert.num.FromU128U64.from_val_eq]
-      exact hr))
-  refine ⟨bits, cost, q, hb, hc, hq, ?_⟩
-  rw [vq, Nat.ceilDiv_eq_add_pred_div, core.convert.num.FromU128U64.from_val_eq, vc]
+/-- The time of a full packet, if it is within the clock. -/
+theorem interval_refines (mtu rate : U64) (some_ : 0 < mtu.val) (moves : 0 < rate.val) :
+    ∃ o, days_executor.hpcc.pacing_interval_ns mtu rate = ok o ∧
+      o.map (·.val) = if LeanGuard.Days.Turn.frameNs mtu.val rate.val ≤ maxU64 then
+        some (LeanGuard.Days.Turn.frameNs mtu.val rate.val) else none := by
+  obtain ⟨o, run, value⟩ := HpccProof.pacing_interval_ns_refines mtu rate
+  refine ⟨o, (show days_executor.hpcc.pacing_interval_ns mtu rate = RustTime.hpcc.pacing_interval_ns mtu rate by
+    with_unfolding_all rfl).trans run, ?_⟩
+  rw [value, HpccSpec.pacingIntervalNs, ite_eq_right (by omega)]
   rfl
 
 private theorem check_word (n : Nat) :
@@ -73,76 +52,146 @@ private theorem check_word (n : Nat) :
     rw [ite_eq_right (Nat.not_lt_of_le fit)]
     exact ⟨w, rfl, h.1⟩
 
-def lineMatches (t : TrafficKey) (rate bytes : U64)
-    (out : core.result.Result RocePacerKey PacerError) : Prop :=
-  let interval := RoceSpec.lineInterval t.packet_size_bytes.val bytes.val
-    t.initial_delay_ns.val rate.val
-  match out with
-  | .Err _ => interval = none
-  | .Ok p =>
-    interval = some p.interval_ns.val ∧ p.congestion_control = .None ∧
-    cfg p.controller.config = RoceSpec.inert rate.val ∧
-    state p.controller = LeanGuard.Days.Dcqcn.pristine (RoceSpec.inert rate.val)
-
 attribute [local simp] core.option.Option.ok_or core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
 
-/-- Both checked arithmetic operations on the nominal timeline are
-necessary, even if the transfer will be cut short by the stop. -/
-theorem line_rate_refines (r : RoceTrafficKey) (t : TrafficKey) (rate : U64)
-    (priority : U8) (id bytes : U64) (line : r.control = .LineRate priority)
-    (hk : t.kind = .Roce id) (ht : t.termination = .Bytes bytes)
+/-- The part of `roce_pacer` that is the same for each controller: the interval of a full packet at the rate `top`, and the time of the
+last packet. -/
+private def paced (t : TrafficKey) (top : U64) (c : days_executor.dcqcn.DcqcnController)
+    (kind : days_executor.image.RoceCongestionControl) : Result (core.result.Result RocePacerKey PacerError) := do
+  let o ← days_executor.hpcc.pacing_interval_ns t.packet_size_bytes top
+  let r ← core.option.Option.ok_or o PacerError.Interval
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | .Continue val =>
+    let i ← packet_count t
+    let i1 ← lift (core.num.U64.saturating_sub i 1#u64)
+    let o1 ← lift (U64.checked_mul val i1)
+    let r1 ← core.option.Option.ok_or o1 PacerError.Time
+    let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+    match cf1 with
+    | .Continue val1 =>
+      let o2 ← lift (U64.checked_add t.initial_delay_ns val1)
+      let r2 ← core.option.Option.ok_or o2 PacerError.Time
+      let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+      match cf2 with
+      | .Continue _ => ok (.Ok ⟨c, val, kind⟩)
+      | .Break residual =>
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual RocePacerKey (core.convert.FromSame PacerError) residual
+    | .Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual RocePacerKey (core.convert.FromSame PacerError) residual
+  | .Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual RocePacerKey (core.convert.FromSame PacerError) residual
+
+/-- What the compiler writes about the pace of a flow, or refuses. -/
+def paces (t : TrafficKey) (top bytes : U64) (c : days_executor.dcqcn.DcqcnController)
+    (kind : days_executor.image.RoceCongestionControl) (out : core.result.Result RocePacerKey PacerError) : Prop :=
+  let interval := RoceSpec.interval t.packet_size_bytes.val bytes.val t.initial_delay_ns.val top.val
+  match out with
+  | .Err _ => interval = none
+  | .Ok p => interval = some p.interval_ns.val ∧ p.controller = c ∧ p.congestion_control = kind
+
+private theorem paced_refines (t : TrafficKey) (top id bytes : U64) (c : days_executor.dcqcn.DcqcnController)
+    (kind : days_executor.image.RoceCongestionControl) (hk : t.kind = .Roce id) (ht : t.termination = .Bytes bytes)
+    (hm : 0 < t.packet_size_bytes.val) (moves : 0 < top.val) :
+    ∃ out, paced t top c kind = ok out ∧ paces t top bytes c kind out := by
+  obtain ⟨o, run, value⟩ := interval_refines t.packet_size_bytes top hm moves
+  unfold paced
+  rw [run]
+  cases o with
+  | none =>
+    refine ⟨.Err .Interval, by simp, ?_⟩
+    split at value
+    · cases value
+    · rename_i over
+      simp [paces, RoceSpec.interval, over]
+  | some p =>
+  split at value
+  swap
+  · cases value
+  rename_i fits
+  have value : p.val = LeanGuard.Days.Turn.frameNs t.packet_size_bytes.val top.val := Option.some.inj value
+  obtain ⟨n, count, vn⟩ := packet_count_roce t id bytes hk ht (Nat.ne_of_gt hm)
+  change n.val = RoceSpec.packets bytes.val t.packet_size_bytes.val at vn
+  have mul (x y : U64) : U64.checked_mul x y = UScalar.tryMkOpt .U64 (x.val * y.val) := RoceProof.checked_word _
+  have add (x y : U64) : U64.checked_add x y = UScalar.tryMkOpt .U64 (x.val + y.val) := RoceProof.checked_word _
+  simp only [bind_ok, core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch, count, lift, mul,
+    RoceProof.saturating_sub, show (1#u64).val = 1 from rfl]
+  have product := check_word (p.val * (n.val - 1))
+  split at product
+  · rename_i overflow
+    refine ⟨.Err .Time, by simp [product], ?_⟩
+    have late : ¬t.initial_delay_ns.val + (n.val - 1) * p.val ≤ maxU64 := by rw [Nat.mul_comm (n.val - 1)]; omega
+    simp only [paces, RoceSpec.interval, ← value, ← vn, late, and_false, ite_false]
+  obtain ⟨span, run₁, v₁⟩ := product
+  simp only [run₁, core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch, bind_ok, add]
+  have sum := check_word (t.initial_delay_ns.val + span.val)
+  split at sum
+  · rename_i overflow
+    refine ⟨.Err .Time, by simp [sum], ?_⟩
+    have late : ¬t.initial_delay_ns.val + (n.val - 1) * p.val ≤ maxU64 := by rw [Nat.mul_comm (n.val - 1), ← v₁]; omega
+    simp only [paces, RoceSpec.interval, ← value, ← vn, late, and_false, ite_false]
+  · rename_i room
+    obtain ⟨last, run₂, _⟩ := sum
+    refine ⟨.Ok ⟨c, p, kind⟩, by simp [run₂], ?_⟩
+    have room : t.initial_delay_ns.val + (n.val - 1) * p.val ≤ maxU64 := by rw [Nat.mul_comm (n.val - 1), ← v₁]; omega
+    rw [← value] at fits
+    simp only [paces, RoceSpec.interval, ← value, ← vn, room, fits, and_self, ite_true]
+
+/-- **A flow with DCQCN**: its interval is the time of a full packet at the largest rate of its controller, and the controller starts
+as the reference does. -/
+theorem dcqcn_pacer_refines (r : RoceTrafficKey) (t : TrafficKey) (rate : U64) (k : DcqcnTrafficKey) (id bytes : U64)
+    (control : r.control = .Dcqcn k) (hk : t.kind = .Roce id) (ht : t.termination = .Bytes bytes)
+    (hm : 0 < t.packet_size_bytes.val) (moves : 0 < k.maximum_rate_bps.val) :
+    if LeanGuard.Days.Dcqcn.validConfig (cfg (keyConfig k)) then
+      ∃ out c, roce_pacer r t rate = ok out ∧ c.config = keyConfig k ∧
+        state c = LeanGuard.Days.Dcqcn.pristine (cfg (keyConfig k)) ∧ paces t k.maximum_rate_bps bytes c .Dcqcn out
+    else roce_pacer r t rate = fail .panic := by
+  have lowered := lowered_controller_refines k
+  split
+  · rename_i valid
+    rw [ite_eq_left valid] at lowered
+    obtain ⟨c, made, config, fresh⟩ := lowered
+    obtain ⟨out, run, right⟩ := paced_refines t k.maximum_rate_bps id bytes c .Dcqcn hk ht hm moves
+    refine ⟨out, c, ?_, config, fresh, right⟩
+    rw [← run]
+    simp only [roce_pacer, control, made, bind_ok, config]
+    rfl
+  · rename_i valid
+    rw [ite_eq_right valid] at lowered
+    simp [roce_pacer, control, lowered]
+
+/-- **A flow without congestion control** has the rate of its link. -/
+theorem line_rate_refines (r : RoceTrafficKey) (t : TrafficKey) (rate : U64) (priority : U8) (id bytes : U64)
+    (line : r.control = .LineRate priority) (hk : t.kind = .Roce id) (ht : t.termination = .Bytes bytes)
     (hm : 0 < t.packet_size_bytes.val) :
-    ∃ out, roce_pacer r t rate = ok out ∧ lineMatches t rate bytes out := by
-  obtain ⟨c, hc, cc, pristine, valid⟩ := fixed_rate_refines rate
-  have config : cfg c.config = RoceSpec.inert rate.val := by rw [cc]; rfl
-  rw [config] at pristine
-  simp only [roce_pacer, line, hc, bind_ok]
+    ∃ out, roce_pacer r t rate = ok out ∧
+      match out with
+      | .Err _ => RoceSpec.lineInterval t.packet_size_bytes.val bytes.val t.initial_delay_ns.val rate.val = none
+      | .Ok p => RoceSpec.lineInterval t.packet_size_bytes.val bytes.val t.initial_delay_ns.val rate.val = some p.interval_ns.val ∧
+          p.congestion_control = .None ∧ cfg p.controller.config = RoceSpec.inert rate.val ∧
+          state p.controller = LeanGuard.Days.Dcqcn.pristine (RoceSpec.inert rate.val) := by
+  obtain ⟨c, made, config, fresh, valid⟩ := fixed_rate_refines rate
+  have inert : cfg c.config = RoceSpec.inert rate.val := by rw [config]; rfl
+  rw [inert] at fresh
   by_cases enabled : 3 ≤ rate.val
-  · obtain ⟨bits, cost, q, hb, hcost, hq, vq⟩ := interval_refines t.packet_size_bytes rate (by omega)
-    obtain ⟨n, hn, vn⟩ := packet_count_roce t id bytes hk ht (Nat.ne_of_gt hm)
-    change n.val = RoceSpec.packets bytes.val t.packet_size_bytes.val at vn
-    simp only [valid.mpr enabled, bind_ok, lift, hb, hcost, hq, gt_iff_lt, UScalar.lt_equiv,
-      core.convert.num.FromU128U64.from_val_eq, show core.num.U64.MAX.val = maxU64 by rfl]
-    by_cases over : maxU64 < q.val
-    · simp only [over, ite_true]
-      refine ⟨_, rfl, ?_⟩
-      simp [lineMatches, RoceSpec.lineInterval, ← vq, Nat.not_le.mpr over]
-    let d := q.cast .U64
-    have vd : d.val = q.val := by
-      simp only [d, UScalar.cast_val_eq, UScalarTy.U64_numBits_eq]
-      exact Nat.mod_eq_of_lt (by unfold maxU64 at over; omega)
-    have mul (x y : U64) : U64.checked_mul x y = UScalar.tryMkOpt .U64 (x.val * y.val) :=
-      PfcControl.Grid.checked_word _
-    have add (x y : U64) : U64.checked_add x y = UScalar.tryMkOpt .U64 (x.val + y.val) :=
-      PfcControl.Grid.checked_word _
-    have fit := Nat.le_of_not_lt over
-    simp only [over, ite_false, hn, bind_ok, mul, RoceProof.saturating_sub, show (1#u64).val = 1 by rfl,
-      show (UScalar.cast .U64 q).val = q.val from vd, Nat.mul_comm q.val (n.val - 1)]
-    have product := check_word ((n.val - 1) * q.val)
-    split at product
-    · rename_i overflow
-      simp only [product, core.option.Option.ok_or, bind_ok, core.result.Result.Insts.CoreOpsTry.branch,
-        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, bind_tc_ok]
-      refine ⟨_, rfl, ?_⟩
-      have late := Nat.not_le.mpr (lt_of_lt_of_le overflow
-        (Nat.le_add_left _ t.initial_delay_ns.val))
-      simp [lineMatches, RoceSpec.lineInterval, ← vq, ← vn, late]
-    · obtain ⟨span, he, ve⟩ := product
-      simp only [he, core.option.Option.ok_or, bind_ok, core.result.Result.Insts.CoreOpsTry.branch,
-        add, ve]
-      have finish := check_word (t.initial_delay_ns.val + (n.val - 1) * q.val)
-      split at finish
-      · rename_i overflow
-        simp [finish, lineMatches, RoceSpec.lineInterval, ← vq, ← vn, Nat.not_le.mpr overflow]
-      · rename_i room
-        obtain ⟨last, hl, _⟩ := finish
-        simp [hl, lineMatches, RoceSpec.lineInterval, ← vq, ← vn, enabled, fit,
-          Nat.le_of_not_lt room, config, pristine, show (UScalar.cast .U64 q).val = q.val from vd]
+  · obtain ⟨out, run, right⟩ := paced_refines t rate id bytes c .None hk ht hm (by omega)
+    refine ⟨out, ?_, ?_⟩
+    · rw [← run]
+      simp only [roce_pacer, line, made, bind_ok, valid.mpr enabled, show c.config.maximum_rate_bps = rate by rw [config]; rfl]
+      rfl
+    · unfold paces at right
+      cases out with
+      | Err e => simp only [RoceSpec.lineInterval, enabled, ite_true]; exact right
+      | Ok p =>
+        obtain ⟨interval, rfl, kind⟩ := right
+        simp only [RoceSpec.lineInterval, enabled, ite_true]
+        exact ⟨interval, kind, inert, fresh⟩
   · have result := validate_refines c.config
     split at result
     · exact (enabled (valid.mp result)).elim
     · obtain ⟨e, he⟩ := result
-      simp [he, lineMatches, RoceSpec.lineInterval, enabled]
+      refine ⟨.Err .Rate, by simp only [roce_pacer, line, made, bind_ok, he], ?_⟩
+      simp only [RoceSpec.lineInterval, enabled, ite_false]
 
 end RoceProof.Setup

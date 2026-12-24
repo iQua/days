@@ -312,7 +312,7 @@ theorem control_split {r : RoceGenerator} (g : FlowGeneratorState) (h : RoceAckH
       · simp [done, bound, Nat.lt_of_not_le done, Nat.lt_of_not_le bound]
 
 /-- The calls of the controller at a reply. -/
-theorem reply_refines (g : FlowGeneratorState) (r : RoceGenerator) (h : RoceAckHeader) (now : U64) (ready : Ready r) :
+theorem control_refines (g : FlowGeneratorState) (r : RoceGenerator) (h : RoceAckHeader) (now : U64) (ready : Ready r) :
     ∃ a c d k, Acted r (frozen r) (freeze r h) (feed r h) now a c d k ∧ (state d, counts k) = controlAt g r h now := by
   obtain ⟨a, c, d, k, acted⟩ := action_refines r (frozen r) (freeze r h) (feed r h) now ready
     (fun yes => ((freeze_iff r h).mp yes).1) (fun yes => ((feed_iff r h).mp yes).2.1)

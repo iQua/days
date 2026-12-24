@@ -225,7 +225,7 @@ theorem feedback_spec {node : NodeId} {parent : Event} {packet : PacketDescripto
     (mark : boundary (senderConfig r) h.acknowledgment.val = true)
     (run : scalar.qp.feedback g r node parent packet h nack stop full = ok (.Ok (timers, row, una), g', r')) :
     una = r.snd_una ∧ Stands g' r' ∧ ∃ k, Replies node parent packet.flow h nack full stop g r timers row g' r' k := by
-  obtain ⟨x, c, d, y, acted, control⟩ := reply_refines g r h parent.key.time_ns stands.ready
+  obtain ⟨x, c, d, y, acted, control⟩ := control_refines g r h parent.key.time_ns stands.ready
   have same_test : (decide (r.snd_una ≥ r.pacer.total_bytes)) = frozen r := by simp [frozen, ge_iff_le, UScalar.le_equiv]
   unfold scalar.qp.feedback at run
   rw [same_test] at run
