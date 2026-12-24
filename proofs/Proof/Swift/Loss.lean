@@ -43,23 +43,6 @@ theorem cutForLoss_cuts {c : SenderConfig} {w marker delay rtt now acked : Nat} 
       omega
     · rw [marked] at again; exact absurd (elapsed_marker passed) again
 
-private theorem pace_keeps {c : SenderConfig} {s s' : SenderState} {now stop : Nat} {tick : Option Nat}
-    (run : maybeSchedulePace c s now stop = .ok (s', tick)) :
-    s'.fcwndQ16 = s.fcwndQ16 ∧ s'.fabricMarkerNs = s.fabricMarkerNs ∧ s'.smoothedDelayNs = s.smoothedDelayNs := by
-  unfold maybeSchedulePace at run
-  split at run
-  · cases run; exact ⟨rfl, rfl, rfl⟩
-  split at run
-  · cases run; exact ⟨rfl, rfl, rfl⟩
-  split at run
-  · cases run; exact ⟨rfl, rfl, rfl⟩
-  cases target : firstPermittedSend s now with
-  | error _ => rw [target] at run; cases run
-  | ok t =>
-    rw [target] at run
-    change (if t > stop then _ else _) = _ at run
-    split at run <;> (cases run; exact ⟨rfl, rfl, rfl⟩)
-
 private theorem bound {ε α β : Type} {x : Except ε α} {f : α → Except ε β} {r : β} (run : x >>= f = .ok r) :
     ∃ a, x = .ok a ∧ f a = .ok r := by
   cases x with
@@ -80,26 +63,29 @@ theorem nack_cuts_window {c : SenderConfig} {s : SenderState} {stop now : Nat} {
       (grown < s.fcwndQ16 ∧ r.state.fcwndQ16 ≤ grown ∨ r.state.fcwndQ16 = lossCut c grown) := by
   intro acked grown
   unfold onFeedback at run
+  obtain ⟨r, step, rfl⟩ : ∃ r₀, applyFeedback c s now h = .ok r₀ ∧ r = { r₀ with state := settle c now stop r₀.state } := by
+    cases step : applyFeedback c s now h with
+    | error e => rw [step] at run; cases run
+    | ok r₀ => rw [step] at run; cases run; exact ⟨_, rfl, rfl⟩
+  clear run
+  dsimp only [settle] at grown ⊢
+  unfold applyFeedback at step
   iterate 5
-    split at run
-    · cases run
-  split at run
+    split at step
+    · cases step
+  split at step
   · omega
   have up : max s.sndUna h.acknowledgment = h.acknowledgment := by omega
   have going : ¬h.acknowledgment ≥ c.totalBytes := by omega
-  dsimp only at run
-  simp only [up, going, loss, ↓reduceIte] at run
-  split at run
-  on_goal 1 => split at run
-  on_goal 1 => split at run
+  dsimp only at step
+  simp only [up, going, loss, ↓reduceIte] at step
+  split at step
+  on_goal 1 => split at step
+  on_goal 1 => split at step
   all_goals (
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨⟨last, tick⟩, paced, run⟩ := bound run
-    cases run
-    obtain ⟨window, marker, delay⟩ := pace_keeps paced
-    simp only [grown]
-    rw [window, marker, delay]
+    obtain ⟨_, _, step⟩ := bound step
+    obtain ⟨_, _, step⟩ := bound step
+    cases step
     exact cutForLoss_cuts order passed)
 
 end SwiftSpec
