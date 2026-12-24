@@ -249,10 +249,7 @@ impl<'image> RoundExecutor<'image> {
         let mut rounds = Vec::new();
         let mut total_rounds = 0_usize;
 
-        loop {
-            let Some(frontier_entry) = self.frontier.peek_min() else {
-                break;
-            };
+        while let Some(frontier_entry) = self.frontier.peek_min() {
             let frontier_ns = frontier_entry.time_ns;
             if u128::from(frontier_ns) >= run_end {
                 break;

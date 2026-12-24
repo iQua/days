@@ -197,8 +197,8 @@ impl<T: Drain> WorkerLinks for WorkerChannels<'_, T> {
         self.polls = self.spin_before_park;
         #[cfg(feature = "viz")]
         self.tap.reply(reply.round);
-        let sent = std::mem::take(&mut self.sent);
-        self.replies.send((Reply::Round(reply), sent)).is_ok()
+        let reply = (Reply::Round(reply), std::mem::take(&mut self.sent));
+        self.replies.send(reply).is_ok()
     }
 
     #[inline(always)]

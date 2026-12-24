@@ -429,6 +429,8 @@ impl OwnerFrontierIndex {
     }
 
     /// The least entry, without counting a probe.
+    // A match, because the proofs read this function without a closure.
+    #[allow(clippy::manual_map)]
     fn first_ns(&self) -> Option<u64> {
         match self.heap.first() {
             Some(first) => Some(first.time_ns),

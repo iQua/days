@@ -847,6 +847,8 @@ fn run_processes<const HPCC: bool, const SPRAY: bool, H: PendingHeap, M: TimerMa
 }
 
 /// The least pending time of this worker's processes.
+// A match, because the proofs read this function without a closure.
+#[allow(clippy::manual_map)]
 #[inline(always)]
 pub(super) fn least_pending<H: PendingHeap, M: TimerMap + TimerSearch>(
     state: &mut Worker<'_, H, M>,
