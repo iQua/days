@@ -339,6 +339,10 @@ theorem Ran.does {flowOf : Raw → Nat} {x y : Rust} {node : image.NodeDescripto
 def tokenFlow (image : SimulationImage (family (Role Kept))) (a : Raw) : Nat :=
   (image.packetIdentity a.payload.val).flow
 
+/-- The timers with a queue pair's token, in the image. -/
+def Ticks (image : SimulationImage (family (Role Kept))) (a : Raw) : Prop :=
+  (image.packetIdentity a.payload.val).kind = .rocePacingTimer
+
 /-- The timer carries the token of a pair. -/
 def Tokened (x : Rust) (a : Raw) : Prop :=
   ∃ e, packets x a.payload.val = some e ∧ kindOf e.descriptor.kind = .rocePacingTimer

@@ -36,7 +36,7 @@ theorem counter_written (link : image.HostPfcState) (credit : image.CreditEgress
     new counter (`tokenAt`). -/
 theorem credit_spec {sent : Sent} {input : RoleState (family (Role Kept)) .host} {a : Raw} {plan : Plan (Role Kept .host)}
     {timer : Option ArmedTimer} (step : creditReplies sent .host input a plan timer) :
-    ∃ packet header link old credit token, Brings sent a packet ∧ packet.kind = .CreditReturn header ∧
+    ∃ packet header link old credit, ∃ token : Option event.PayloadId, Brings sent a packet ∧ packet.kind = .CreditReturn header ∧
       input.privateState.rest.state.pfc = some link ∧ counterOf link = some old ∧
       plan.rest.state.pfc.bind counterOf = some credit ∧ CreditProof.grant credit = CreditProof.grant old ∧
       CreditSpec.refund (CreditProof.grant old) input.privateState.rest.state.egress_link.val header.controlled_link.val

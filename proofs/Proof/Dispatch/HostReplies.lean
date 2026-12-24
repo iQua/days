@@ -168,11 +168,11 @@ theorem Kind.once {sent : Sent} {carried : Carried} (i : Kind) {k input a plan p
   | roceData => exact roce_data_once one two
   | plainFeedback => exact feedback_once one two
   | cnp => exact cnp_once one two
-  | roceFeedback => exact pairReplies_once roceHears_once one two
+  | roceFeedback => exact pairReplies_once (hears := roceHears) roceHears_once one two
   | selectiveData => exact selective_data_once one two
-  | selectiveFeedback => exact pairReplies_once selectiveHears_once one two
+  | selectiveFeedback => exact pairReplies_once (hears := selectiveHears) selectiveHears_once one two
   | hpccData => exact hpcc_data_once one.2 two.2
-  | hpccFeedback => exact pairReplies_once hpccHears_once one.2 two.2
+  | hpccFeedback => exact pairReplies_once (hears := hpccHears) hpccHears_once one.2 two.2
   | pause => exact pause_once one two
   | credit => exact credit_once one two
   | notice => exact notice_once two one

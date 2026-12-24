@@ -505,9 +505,9 @@ theorem paused_took {SPRAY : Bool} {image : SimulationImage (family (Role H))} {
       (∀ i, orderAt w.switch_pfc_orders i = if i = node.state_slot.val then
         ordered header.pause q.scheduler x.image (orderAt x.switch_pfc_orders node.state_slot.val) (seenOf x q.queue.contents)
         else orderAt x.switch_pfc_orders i) →
-      ∀ {restarts}, scalar.pfc.reception.Receipt.finish portOps.SinkInst ⟨step.record, restarts, step.terminal, step.emission⟩ w =
+      scalar.pfc.reception.Receipt.finish portOps.SinkInst ⟨step.record, step.terminal, step.emission⟩ w =
         ok (.Ok (), y) → out1 = out → False := by
-    rintro w whole orders restarts finish rfl
+    rintro w whole orders finish rfl
     have storeW : StoreProof.StoreInv StoreProof.payloadOf w.packets := by rw [whole]; exact real.store
     obtain ⟨good, trace, ps, eqY, store1, ends⟩ := HostArm.finished storeW finish
     obtain ⟨next, chosen, ready, sends⟩ := wakes good

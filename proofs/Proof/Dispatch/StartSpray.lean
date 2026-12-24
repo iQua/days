@@ -1,4 +1,3 @@
-import Proof.Dispatch.Recovers
 import Proof.Dispatch.RoceFeedback
 import Proof.Dispatch.Selecting
 import Proof.Dispatch.Setup
@@ -83,10 +82,6 @@ theorem Sprayable.selecting {im : Image} (spraying : Sprayable im) {plan : spray
   refine ⟨List.eq_nil_iff_forall_not_mem.mpr fun r inside => no r.flow ⟨h, mem, .inl ⟨r, inside, rfl⟩⟩, fun g sender r kind none' => ?_⟩
   exact no g.flow ⟨h, mem, .inr ⟨g, sender, rfl, ⟨r, kind⟩, unfound none'⟩⟩
 
-theorem Sprayable.recovers {im : Image} (spraying : Sprayable im) {plan : spray.SprayImage} (is : im.spray = some plan) :
-    HostArm.Recovers im := fun h mem g sender r kind none' =>
-  ((spraying.woven plan is).selective ⟨h, mem, .inr ⟨g, sender, rfl, ⟨r, kind⟩, none'⟩⟩).elim
-
 variable {t : Tables l.setting.d l.setting.image}
 
 omit [Ord M] in
@@ -137,7 +132,7 @@ theorem imagePath_sprays {im : Image} (ids : (im.initial_packets.val.map (·.id.
 /-- `Starts.still`, from the checks of the validator. -/
 theorem Passed.still {im : Image} {via : Wiring.Choices} {x : State} (p : Passed im via) (start : Starts im mode x) : HostArm.Still im x :=
   start.still p.few (fun _ host _ sends => (p.asked _ host _ sends).counted) (fun _ host _ mem => p.heard.edged host mem)
-    p.unreleased p.issued (start.segments p.sequenced p.full)
+    p.unreleased p.attended p.issued (start.segments p.sequenced p.full)
 
 section Along
 

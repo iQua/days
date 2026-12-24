@@ -7,27 +7,16 @@ The Swift arms of a host ask three things of a run.
 
 * The host store has the delay tables of the Swift pairs (`Still.scaled`). The start proves it (`built_lists`,
   [SwiftStore.lean](SwiftStore.lean)), and no call writes these tables (`Still.lists`).
-* The token of each Swift pair and the packet of each drain timer are timer packets
-  (`Passed.swift_tokens`, `Passed.drain_tokens`).
+* The packet of each drain timer is a timer packet (`Passed.drain_tokens`).
 * Each timer packet is loaded, and is one of RoCE or Swift (`Launch.swift_loaded`). -/
 
 namespace DispatchProof.Start
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
 open Model Completion SwitchArm Assembly
-open HostArm (kindOf states SwiftTokens DrainTokens swiftToken receiversOf)
+open HostArm (kindOf states DrainTokens receiversOf)
 
 variable {HeapT M A Y : Type} [Ord M] {im : Image} {l : Launch HeapT M A Y} {mode : scalar.ObservationMode} {x : State}
-
-/-- **The token of each Swift pair is a timer packet**, for the arrivals at a host with Swift. -/
-theorem Passed.swift_tokens {via : Wiring.Choices} (p : Passed l.im via) (start : Starts l.im mode l.x) :
-    SwiftTokens l.setting.image l.im := by
-  intro h host g mem token is
-  have own : tokenOf g = some token := by
-    cases kind : g.kind <;> simp only [swiftToken, HostArm.fixedOf, kind, reduceCtorEq] at is
-    simpa [tokenOf, kind] using is
-  exact (Senders.token_known (p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start (log := l.log))
-    p.tokens host mem own).1
 
 /-- **The validator found the packet of each drain timer** (`validate_receiver_drain`). -/
 def Drained (im : Image) : Prop :=

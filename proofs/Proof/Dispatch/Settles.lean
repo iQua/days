@@ -23,7 +23,7 @@ theorem branched {α : Type} {c : Prop} [Decidable c] {x y z : α} (run : (if c 
   split at run <;> (cases same run; simp [*])
 
 /-- The deadline of a new timer is the sum of the time and of the timeout. -/
-theorem timer_sum {now rto due : U64} {o : Option U64} {e : scalar.ExecutionError} {res}
+theorem timer_sum {now rto due : U64} {o : Option U64} {E : Type} {e : E} {res}
     (sum : lift (U64.checked_add now rto) = ok o) (some' : core.option.Option.ok_or o e = ok res)
     (go : core.result.Result.Insts.CoreOpsTry.branch res = ok (.Continue due)) : due.val = now.val + rto.val := by
   cases res with

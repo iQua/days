@@ -409,10 +409,6 @@ theorem dispatched_tcp {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescri
     · cases on
   · exact branch tokenless run
 
-/-- The timers with a queue pair's token. -/
-def Ticks (image : SimulationImage (family (Role Kept))) (a : Raw) : Prop :=
-  (image.packetIdentity a.payload.val).kind = .rocePacingTimer
-
 /-- What a host timeout does: the timeout of a queue pair for a token, and the TCP
     timeout for any other timer. -/
 abbrev Timeout (image : SimulationImage (family (Role Kept))) : Body (family (Role Kept)) :=

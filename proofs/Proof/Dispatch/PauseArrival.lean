@@ -117,7 +117,7 @@ theorem pause_heard {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet
     {header : image.PfcHeader} {blank out : Children} (whole : x.local_node = none)
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (owner : node.id = a.target) (kind : packet.kind = .Pfc header)
     (run : scalar.host.TransitionState.host_pfc_remote_arrival x node a header blank = ok (.Ok (), y, out)) :
-    ∃ z s link link' asks, Controlled pauseControls x y z node a packet s link link' asks blank out := by
+    ∃ z s link link' asks, LinkMoved pauseControls x y z node a packet s link link' asks blank out := by
   unfold scalar.host.TransitionState.host_pfc_remote_arrival at run
   obtain ⟨⟨r, back⟩, lend, run⟩ := bound run
   cases r with
@@ -152,7 +152,7 @@ theorem pause_heard {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet
   obtain ⟨⟨ps, rfl⟩, store', ends⟩ := SourceTick.retired (x := { x with hosts := hs, mechanism_transitions := trace }) store mark'
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
   have slotted : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
-  refine ⟨_, s, link, _, change.released, port, ⟨header, change, sets, kind, pfc, commands, rfl, rfl⟩,
+  refine ⟨({ x with hosts := hs, mechanism_transitions := trace, packets := ps } : Rust), s, link, _, change.released, port, ⟨header, change, sets, kind, pfc, commands, rfl, rfl⟩,
     ⟨by rw [slotted]; exact host, by rw [slotted]; exact own, slots, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
       ⟨rfl, rfl, congrArg Prod.snd slots⟩, rfl⟩, store', ends, ?_⟩
   cases yes : change.released with

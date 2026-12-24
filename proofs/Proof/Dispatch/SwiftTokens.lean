@@ -1,4 +1,3 @@
-import Proof.Dispatch.SwiftReopen
 import Proof.Dispatch.SwiftRoutes
 import Proof.Dispatch.TimeoutRoute
 

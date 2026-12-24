@@ -110,7 +110,7 @@ theorem Passed.steady {via : Wiring.Choices} {mode : scalar.ObservationMode} (p 
     (start : Starts l.im mode l.x) : HostArm.Tokens l.setting.image l.im := by
   intro h host g mem token is
   have own : tokenOf g = some token := by
-    cases kind : g.kind <;> simp only [HostArm.tokenOf, HostArm.fixedOf, kind, reduceCtorEq] at is <;>
+    cases kind : g.kind <;> simp only [HostArm.tokenIn, HostArm.fixedOf, kind, reduceCtorEq] at is <;>
       simpa [tokenOf, kind] using is
   exact (Senders.token_known (p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start (log := l.log))
     p.tokens host mem own).1

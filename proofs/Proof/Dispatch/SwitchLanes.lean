@@ -140,14 +140,24 @@ def indexed (net : image.SimulationImage) (seen : List Seen) : Option Order :=
     (alloc.collections.vec_deque.VecDequeTGlobal.Insts.CoreDefaultDefault U64))).bind fun empty =>
       laned net seen ⟨0#u64, empty⟩
 
+/-- The class of a stored packet, as each lookup of the shipped engine reads it. -/
+def residentClass (x : Rust) (id : event.PayloadId) : Result (core.result.Result Usize scalar.ExecutionError) := do
+  let r ← scalar.resident_packet x.packets id
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue d => scalar.flow_class x.image d.flow d.kind
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual Usize
+      (core.convert.FromSame scalar.ExecutionError) residual
+
 /-- A lookup that reads the class of a packet from the table. -/
 def Classes {T : Type} (lookup : Switch.ClassRead T) (ctx : T) (x : Rust) : Prop :=
-  ∀ id, lookup.call ctx id = scalar.resident_class x.image x.packets id
+  ∀ id, lookup.call ctx id = residentClass x id
 
 theorem class_seen {x : Rust} (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets) {id : event.PayloadId}
-    {p : Usize} (run : scalar.resident_class x.image x.packets id = ok (.Ok p)) :
+    {p : Usize} (run : residentClass x id = ok (.Ok p)) :
     classOf x.image (seenAt x id) = some p := by
-  unfold scalar.resident_class at run
+  unfold residentClass at run
   obtain ⟨r, read, run⟩ := bound run
   cases r with
   | Err e => simp at run
@@ -244,7 +254,7 @@ theorem rowed {T : Type} {lookup : Switch.ClassRead T} {ctx : T} {x : Rust} (rea
   have ds := described inv all
   refine Switch.Resident.rows ⟨whole.trans ds.ids_match, by rw [← all.length_eq]; exact fits, ds.classes, fun p mem => ?_⟩
   rw [reads]
-  unfold scalar.resident_class
+  unfold residentClass
   have read : scalar.resident_packet x.packets p.2.id = ok (.Ok p.2) := ds.packet p mem
   have class' : scalar.flow_class x.image p.2.flow p.2.kind = _ := classed all p mem
   simp only [read, bind_ok, core.result.Result.Insts.CoreOpsTry.branch, class']

@@ -65,9 +65,7 @@ theorem SwiftApproved.arms (p : SwiftApproved im) (start : Starts im mode x)
       · exact .inr (.inr (.inl kind))
       · exact .inl kind
       · exact .inr (.inl kind)
-    pairs := Passed.swift_tokens (l := first false false c d sides im x log) p.toPassed start
     drains := Passed.drain_tokens (l := first false false c d sides im x log) p.toPassed start p.drained fun stage => stage.still
-    apart := p.sided
     relayed := Relays.relayed (l := first false false c d sides im x log) p.relays
     unsprayed := fun q => by
       unfold Wiring.chosen

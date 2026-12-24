@@ -1,7 +1,6 @@
 import Proof.Dispatch.Loaded
 import Proof.Dispatch.Open
 import Proof.Dispatch.PauseSound
-import Proof.Dispatch.Restart
 import Proof.Dispatch.Setup
 import Proof.Dispatch.StartSpray
 import Proof.Dispatch.Walks
@@ -43,12 +42,12 @@ structure Bounded (im : Image) : Prop where
     (∃ hops history, validate.hpcc.validate_generator_state g q hops history = ok none)
 
 /-- `Bounded`, and three facts that follow from other calls (`Accept.Accepted.bounds`): the data of a TCP flow is TCP segments, each PFC
-    monitor of a switch has its thresholds in order, and the queue pairs in the sets of the link of a host are the ones that wait for it. -/
+    monitor of a switch has its thresholds in order, and the sets of controllers at a host are in order. -/
 structure Bound (im : Image) : Prop extends Bounded im where
   segments : ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data → ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val,
     g.flow = q.flow → (∃ t, g.kind = .Tcp t) → ∃ d, q.kind = .TcpData d
   paused : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ p, pfcOf q.pfc = some p → PauseSound p
-  waits : ∀ s ∈ im.host_states.val, ∀ l, s.pfc = some l → HostArm.LinkSound im s s.generators.val s.stages.deref l
+  ascending : ∀ s ∈ im.host_states.val, ∀ l, s.pfc = some l → ∀ c ∈ l.paused_by_controller.val, SwitchArm.Ascending c
 
 /-- **Each TCP sender runs the congestion control of its flow.** -/
 theorem Bound.controlled (bound : Bound im) : HostArm.Controlled im := fun s inS g inG t f kind flow =>
