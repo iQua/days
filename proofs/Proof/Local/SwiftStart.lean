@@ -237,6 +237,15 @@ theorem service_stamps {k : Usize} {r : Option event.PayloadId} (slot : scalar.T
   | none => cases same run; rfl
   | some p => exact run
 
+/-- The serial state of the host has the same packet in service. -/
+theorem Twin.serving {r} (T : Twin n A o g l) (S : Serves l.hosts r) : ∃ s, (HostArm.states g.hosts)[(home n).val]? = some s ∧ s.in_service = r := by
+  obtain ⟨t, i, seat, is⟩ := S
+  have there := T.hosts.mine _ seat
+  simp only [seats, Option.bind_eq_some_iff] at there
+  obtain ⟨s, at', there⟩ := there
+  obtain ⟨_, _, there⟩ := Option.map_eq_some_iff.mp there
+  exact ⟨s, at', (congrArg (fun x : Host => x.1.in_service) there).trans is⟩
+
 /-- Both states of the host have the same packet in service. -/
 theorem Twin.service {r} (T : Twin n A o g l) (S : Serves l.hosts r) :
     (∀ s, scalar.HostStore.state g.hosts (home n) = ok (some s) → s.in_service = r) ∧ ∀ s, scalar.HostStore.state l.hosts 0#usize = ok (some s) → s.in_service = r := by
@@ -307,7 +316,7 @@ theorem swift_start_same (P : Part n g l) (host : n.kind = .Host) (once : (waiti
 
 /-- **The worker of a host without Swift does not call the stamp.** `plain`: the packet that leaves there is not one of Swift. -/
 theorem plain_start_same (P : Part n g l) (host : n.kind = .Host) (once : (waiting l).Nodup) (roots : Roots g.image n l.hosts) (ready : Ready n nothing (g, l))
-    (plain : ∀ q, Serving l' q → ∀ x, packets g' q = some x → dated x.descriptor.kind = false)
+    (plain : ∀ s p, (HostArm.states g'.hosts)[(home n).val]? = some s → s.in_service = some p → ∀ x, packets g' p.val = some x → dated x.descriptor.kind = false)
     (serial : Started g n parent g' c) (local' : HostArm.step false false l n parent (alloc.vec.Vec.new _) = ok (.Ok (), l', c')) :
     c = c' ∧ Twin n nothing (g, l) g' l' ∧ ∀ q, Serving l' q → (q ∈ waiting l ∨ packets g q = none ∧ packets l q = none) ∧
       ∃ x y, packets g' q = some x ∧ packets l' q = some y ∧ y.descriptor = x.descriptor := by
@@ -320,7 +329,10 @@ theorem plain_start_same (P : Part n g l) (host : n.kind = .Host) (once : (waiti
     obtain ⟨from', x, y, hereG, hereL, alike⟩ := leaves p rfl
     obtain ⟨_, h, now', _⟩ := (stamp_left T.store more).entry
     cases hereG.symm.trans h
-    have off := plain p.val ⟨p, serves, rfl⟩ _ ((congrFun now' _).trans (ite_eq_left rfl))
+    have off : dated (stamped parent.key.time_ns x.descriptor).kind = false := by
+      obtain ⟨s, at', is⟩ := T.serving serves
+      obtain ⟨_, _, rfl⟩ := (stamp_left T.store more).alone
+      exact plain s p at' is _ ((congrFun now' _).trans (ite_eq_left rfl))
     obtain ⟨T, still⟩ := T.unstamped hereG (dated_stamped.symm.trans off) more
     refine ⟨rfl, T, fun q ⟨p', S, eq⟩ => ?_⟩
     cases serves.one S; subst eq

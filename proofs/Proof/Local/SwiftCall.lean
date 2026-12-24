@@ -422,7 +422,7 @@ theorem Handles.starts (host : n.kind = .Host) (due : parent.kind = .TxReady) (r
     packet that leaves. It waited at the host when the call began, or the host has built it. Both tables have it with the same header. If the worker uses the
     common dispatcher, then `plain` says that the packet is not one of Swift. -/
 theorem swift_ready_same (P : Part n g l) (host : n.kind = .Host) (due : parent.kind = .TxReady) (once : (waiting l).Nodup) (roots : Roots g.image n l.hosts) (ready : Ready n nothing (g, l))
-    (plain : F = false → ∀ q, Serving l' q → ∀ x, packets g' q = some x → dated x.descriptor.kind = false)
+    (plain : F = false → ∀ s p, (HostArm.states g'.hosts)[(home n).val]? = some s → s.in_service = some p → ∀ x, packets g' p.val = some x → dated x.descriptor.kind = false)
     (serial : Handles true g n .HostTxReady parent g' c) (local' : Handles F l n .HostTxReady parent l' c') :
     c = c' ∧ Twin n (.sends l') (g, l) g' l' ∧ ∀ q, Serving l' q → (q ∈ waiting l ∨ packets g q = none ∧ packets l q = none) ∧ ∃ x y, packets g' q = some x ∧ packets l' q = some y ∧ y.descriptor = x.descriptor := by
   cases F with
@@ -460,7 +460,7 @@ theorem swift_timeout_elsewhere (P : Part n g l) (Q : Part m g k) (apart : Apart
 /-- **A start at another host keeps the part of `n`** in a run with Swift. `alone`: only the worker of its host has the packet that leaves. -/
 theorem swift_ready_elsewhere (P : Part n g l) (Q : Part m g k) (apart : Apart m n) (share : ∀ p, sent (packets l p) + sent (packets k p) ≤ sent (packets g p))
     (alone : ∀ q, Serving k' q → packets l q = none) (host : m.kind = .Host) (due : parent.kind = .TxReady) (once : (waiting k).Nodup) (roots : Roots g.image m k.hosts) (ready : Ready m nothing (g, k))
-    (plain : F = false → ∀ q, Serving k' q → ∀ x, packets g' q = some x → dated x.descriptor.kind = false)
+    (plain : F = false → ∀ s p, (HostArm.states g'.hosts)[(home m).val]? = some s → s.in_service = some p → ∀ x, packets g' p.val = some x → dated x.descriptor.kind = false)
     (serial : Handles true g m .HostTxReady parent g' c) (local' : Handles F k m .HostTxReady parent k' c') : Part n g' l :=
   (swift_ready_same Q host due once roots ready plain serial local').2.1.keeps P apart share (fun _ h => h.elim) (fun _ h => h.elim) alone
 

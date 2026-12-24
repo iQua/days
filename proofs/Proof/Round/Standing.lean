@@ -344,9 +344,9 @@ theorem Shipped.tokened (T : Taken r false s before b f) (E : Shipped r t false)
   exact keeps _ (pinned.tokens n (still.image ▸ member) host h₀ there v₀ mem _ _ first (.inl token) (flow.symm.trans own.symm))
 
 /-- What a theorem of step 3 gives, in the form of a round. -/
-theorem handled {F : Bool} {A : Owned} {left : Nat → Prop} {a : Event} {cs : List Raw} {g' l' : State} {c c' : alloc.vec.Vec event.Event} (both : c = c' ∧ Twin n A (g, l) g' l')
+theorem handled {F : Bool} {A : Owned} {left : Nat → Prop} {a : Event} {g' l' : State} {c c' : alloc.vec.Vec event.Event} (both : c = c' ∧ Twin n A (g, l) g' l')
     (busy : ∀ q, ¬A.busy q) (has : ∀ q, A q ↔ Brings left a ∧ q = a.payload) (first : ∀ q, A.first q → A q ∧ a.kind ≠ .remoteArrival)
-    (ends : ∀ q, A.ends q → a.kind = .txComplete ∧ q = a.payload) (stamped : ∀ q, ¬A.stamped q) : c'.val = c.val ∧ Handled F left n a cs g l g' l' :=
+    (ends : ∀ q, A.ends q → a.kind = .txComplete ∧ q = a.payload) (stamped : ∀ q, ¬A.stamped q) : c'.val = c.val ∧ Handled F left n a g l g' l' :=
   ⟨by rw [both.1], A, both.2, busy, has, first, ends, fun q no => absurd no (stamped q)⟩
 
 theorem host_kind {h : model.TransitionHandler} {k : NodeKind} {e : EventKind} (branch : handler h = (k, e)) (is : k = (descriptor n).kind) :
@@ -369,7 +369,7 @@ theorem Shipped.usual (E : Shipped r t SWIFT) (T : Taken r SWIFT s before b f) (
     (run : scalar.TransitionState.dispatch_selected false r.SPRAY s.before n h s.parent (alloc.vec.Vec.new _) none = ok (.Ok (), s.called, c, none))
     (run' : scalar.TransitionState.dispatch_selected false r.SPRAY l n h s.parent (alloc.vec.Vec.new _) none = ok (.Ok (), l', c', none))
     (which : n.kind = .Switch ∨ s.parent.kind = .TxComplete ∨ s.parent.kind = .PacketArrival) :
-    c'.val = c.val ∧ Handled SWIFT (Left r) n (project r.c.marks s.parent) c.val s.before l s.called l' := by
+    c'.val = c.val ∧ Handled SWIFT (Left r) n (project r.c.marks s.parent) s.before l s.called l' := by
   have on := E.sprayer T
   have settled := E.settled' T
   have once := E.once T member
