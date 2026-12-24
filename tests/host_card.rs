@@ -590,3 +590,42 @@ fn a_run_continues_while_senders_wait() {
         }
     }
 }
+
+/// The devices keep one bit per sender. With 140 senders in two classes at one host the bits of a
+/// class take three words, and the choice goes over their borders, past a paused class and from the
+/// last sender to the first. Checkpoints during the pauses start from waiting senders.
+#[test]
+fn a_host_with_many_senders_in_two_classes_gives_one_result() {
+    let pfc = "mode = \"Pfc\"\n\n[link.pfc]\nhost_links = true\nbuffer_capacity = [640000, 640000, 0, 0, 0, 0, 0, 0]\nxoff = [20000, 20000, 0, 0, 0, 0, 0, 0]\nxon = [10000, 10000, 0, 0, 0, 0, 0, 0]";
+    for sender in ROCE {
+        let mut flows = Vec::new();
+        for i in 0..140 {
+            let mut flow = flow(sender, 0, 2 + i % 2, i as u64 * 40, 5_000);
+            flow.priority = u8::from(i % 5 == 0);
+            flows.push(flow);
+        }
+        for (source, target) in [(1, 2), (1, 3), (4, 2), (4, 3)] {
+            flows.push(flow(sender, source, target, 0, 300_000));
+        }
+        let image = star(5, pfc, 0, 2_000_000, &flows);
+        let run = run_everywhere("many senders", &image, None);
+        let finished = run.host_states[0].generators.iter();
+        assert_eq!(
+            finished
+                .filter(|g| g.next_emission.status == GeneratorStatus::Finished)
+                .count(),
+            140,
+            "{sender:?}"
+        );
+        let mut waiting_behind_a_pause = 0;
+        for cut_ns in [6_000, 20_000, 40_001] {
+            let cut = run_everywhere("many senders, cut", &image, Some(cut_ns));
+            let pfc = cut.host_states[0].pfc.as_ref().expect("PFC");
+            waiting_behind_a_pause += (0..2)
+                .filter(|class| pfc.is_paused(*class) && pfc.waiting[*class].len() > 1)
+                .count();
+            run_everywhere("many senders, continued", &continued(&image, cut), None);
+        }
+        assert!(waiting_behind_a_pause > 0, "{sender:?}: no pause at a cut");
+    }
+}

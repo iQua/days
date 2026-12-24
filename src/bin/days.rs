@@ -1848,9 +1848,9 @@ mod tests {
 mod producer_checkpoints {
     use days::scenario::compile_config;
     use days_executor::{
-        Backend, CpuConfig, GeneratorStatus, MechanismTransitionRecord, ObservationMode::Full,
-        RunImage, RunResult, SchedulerKind, SimulationImage, ValidatedImage,
-        run_cpu_with_observations, run_scalar_with_observations, validate,
+        Backend, CpuConfig, GeneratorStatus, ObservationMode::Full, RunImage, RunResult,
+        SchedulerKind, SimulationImage, ValidatedImage, run_cpu_with_observations,
+        run_scalar_with_observations, validate,
     };
     use std::collections::BTreeMap;
 
