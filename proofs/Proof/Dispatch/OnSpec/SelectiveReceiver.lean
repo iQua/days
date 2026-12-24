@@ -1,4 +1,5 @@
-import Proof.Dispatch.OnSpec.Senders
+import Proof.Dispatch.OnSpec.HostStands
+import Proof.Dispatch.OnSpec.State
 import Proof.Dispatch.SelectiveData
 import Proof.Selective.Receiver
 import Proof.Selective.Send

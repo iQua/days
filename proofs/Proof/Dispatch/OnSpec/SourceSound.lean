@@ -1,5 +1,5 @@
 import Proof.Dispatch.HostMoves
-import Proof.Dispatch.OnSpec.Senders
+import Proof.Dispatch.OnSpec.HostStands
 import Proof.Source.Admit
 import Proof.Source.Preserve
 

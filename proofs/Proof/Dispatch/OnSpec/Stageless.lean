@@ -1,3 +1,4 @@
+import Proof.Dispatch.Occurs
 import Proof.Dispatch.OnSpec.State
 import Proof.Dispatch.StagePair
 import Proof.Dispatch.TcpAck
@@ -16,6 +17,16 @@ open Model Completion SwitchArm HostArm Assembly
 
 /-- The host has a stage of a collective. -/
 def Staged (stages : List (Option image.CollectiveStage)) : Prop := ∃ s, some s ∈ stages
+
+/-- The plan of the stages does not change, so a host never gets its first stage. -/
+theorem Staged.planned {l l' : List (Option image.CollectiveStage)} (same : planned l' = planned l) (has : Staged l') : Staged l := by
+  obtain ⟨s, mem⟩ := has
+  have there : (some s).map plannedOf ∈ HostArm.planned l' := List.mem_map_of_mem mem
+  rw [same] at there
+  obtain ⟨o, mem, eq⟩ := List.mem_map.mp there
+  cases o with
+  | none => cases eq
+  | some s => exact ⟨s, mem⟩
 
 /-- A record that a table answers with is in the table. -/
 theorem joined_mem {T : Type} {l : List (Option T)} {i : Nat} {s : T} (is : l[i]?.join = some s) : some s ∈ l := by
@@ -129,5 +140,19 @@ theorem withStarts_quiet {input : RoleState Rows .host} {first : Plan HostArm.Ke
     withStarts first i (boardAfter input first i) [] = first := by
   refine (withStarts_indexed later).trans ?_
   rw [← index]
+
+/-! ## A run without stages -/
+
+/-- No host has a stage of a collective. -/
+def Unstaged (net : image.SimulationImage) : Prop := ∀ s ∈ net.host_states.val, ¬Staged s.stages.val
+
+/-- In an image without stages no host gets one. -/
+theorem OccursAt.unstaged {slot : Nat} {k : HostArm.Kept} (now : OccursAt net slot k) (flat : Unstaged net) : ¬Staged k.state.stages.val := by
+  obtain ⟨x, s, still, host, state, _⟩ := now
+  have same := congrArg (·[slot]?) still.planned
+  simp only [others, List.getElem?_map, List.getElem?_mapIdx, host, Option.map_some] at same
+  obtain ⟨s₀, first, eq⟩ := Option.map_eq_some_iff.mp same.symm
+  rw [state]
+  exact fun has => flat s₀ (List.mem_of_getElem? first) (Staged.planned eq.symm has)
 
 end DispatchProof.OnSpec

@@ -95,9 +95,7 @@ theorem follows_feeds {first : Plan HostArm.Kept} {i : stage_index.HostStageSlot
     (`awake`). -/
 theorem pair_reply {content : Sent} {carried : Carried} {hears : Hears} {plan : Plan HostArm.Kept} {timer : Option ArmedTimer}
     {res : TransitionResult Rows .host} (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net)
-    (told : Told net content a) (within : Within input.privateState.rest.state.stages.val)
-    (old : SendersStand net.stop_time_ns input.privateState.rest.state.roce_selective input.privateState.rest.state.generators.val
-      input.privateState.rest.state.stages.val)
+    (told : Told net content a) (old : HostStands net input.privateState.rest)
     (awake : ∀ {packet}, Brings content a packet → ∀ {i : Nat} {g}, input.privateState.rest.state.generators.val[i]? = some g →
       g.flow = packet.flow → QueuePair g → ¬Dormant input.privateState.rest.state.stages.val i)
     (which : ∀ {packet hops sel link position g o}, hears net packet hops sel link position g a o →
@@ -111,16 +109,16 @@ theorem pair_reply {content : Sent} {carried : Carried} {hears : Hears} {plan : 
   have step := which step
   have pair := QueuePair.of_reply step
   have up := awake brings at' own pair
-  obtain ⟨does, left⟩ := (old.stands at' pair up).answers own (fun n ends size total fixed => now.edge told brings at' own ends fixed) step
+  obtain ⟨does, left⟩ := (old.senders.stands at' pair up).answers own (fun n ends size total fixed => now.edge told brings at' own ends fixed) step
   obtain ⟨class', waited, port, prio, waits, seated, rfl⟩ := placed
   rw [show input.privateState.rest.net = net from now.occurs.image, ← own] at prio
   have linked : LinkStep net (input.privateState.rest.state.generators.val.set place.val o.generator) none none o.link port :=
     .reseat (does.waiting ▸ now.attended) at' left.own prio waits seated
   refine ⟨packet, place, g, o, port, _, token, first, brings, at', own, does, left, linked, rfl, wakes, made, ?_⟩
-  have stands := old.pair at' left up fun there flow => now.single one there at' flow
+  have stands := old.senders.pair at' left up fun there flow => now.single one there at' flow
   have other : ∀ t, o.generator.kind ≠ .Tcp t := fun t is => by
     rcases left.stands.pair with ⟨_, is'⟩ | ⟨_, is'⟩ | ⟨_, is'⟩ <;> cases is.symm.trans is'
-  rcases follows_feeds now one joined index finds at' left.own other (by rw [made]) (by rw [made]) within stands starts
+  rcases follows_feeds now one joined index finds at' left.own other (by rw [made]) (by rw [made]) old.within stands starts
     with ⟨none', rfl, rfl⟩ | ⟨some', feeds⟩
   · refine .inl ⟨none', ?_⟩
     rw [show withStarts first i (boardAfter input first i) [] = first by subst made; exact withStarts_quiet index rfl] at follows

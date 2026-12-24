@@ -16,16 +16,6 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelP
 open Model Completion SwitchArm HostArm Assembly
 open Alarm (Alarms)
 
-/-- The plan of the stages does not change, so a host never gets its first stage. -/
-theorem Staged.planned {l l' : List (Option image.CollectiveStage)} (same : planned l' = planned l) (has : Staged l') : Staged l := by
-  obtain ⟨s, mem⟩ := has
-  have there : (some s).map plannedOf ∈ HostArm.planned l' := List.mem_map_of_mem mem
-  rw [same] at there
-  obtain ⟨o, mem, eq⟩ := List.mem_map.mp there
-  cases o with
-  | none => cases eq
-  | some s => exact ⟨s, mem⟩
-
 /-- **The senders `l` become `l'`**, each by a number of steps of `R`. -/
 def Path (R : image.FlowGeneratorState → image.FlowGeneratorState → Prop) (l l' : List image.FlowGeneratorState) : Prop :=
   List.Forall₂ (Relation.ReflTransGen R) l l'

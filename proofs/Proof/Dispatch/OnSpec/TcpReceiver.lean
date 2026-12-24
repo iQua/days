@@ -1,6 +1,9 @@
-import Proof.Dispatch.OnSpec.Senders
+import Proof.Dispatch.OnSpec.HostStands
+import Proof.Dispatch.OnSpec.State
 import Proof.Dispatch.TcpArrival
 import Proof.Tcp.Admit
+import Proof.Dispatch.Frames
+import Proof.Dispatch.StartArms
 
 /-! # The receivers of TCP in a whole run
 
@@ -72,6 +75,23 @@ theorem Listens.ready (now : OccursAt net slot input.privateState.rest) (told : 
 
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y}
 
+/-- Feedback at a queue pair writes no TCP receiver. -/
+theorem pair_unheard {sent : Sent} {carried : Carried} {hears : Hears} {plan : Plan HostArm.Kept} {timer : Option ArmedTimer}
+    (does : pairReplies sent carried hears .host input a plan timer) :
+    plan.rest.state.tcp_receivers = input.privateState.rest.state.tcp_receivers := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, ⟨_, _, _, _, _, _, rfl⟩, _, rfl, _, rfl, _⟩ := does; rfl
+
+/-- The timer of a queue pair writes no TCP receiver. -/
+theorem alarm_unheard {image : SimulationImage Rows} {flowOf : Raw → Nat} {qp : Qp} {h : model.TransitionHandler} {id : Nat} {mark : Bool}
+    {seq : U64} {rows : List Recorded} {req : Option scalar.SupersededTimer} {res : TransitionResult Rows .host}
+    (call : Alarm.Alarms image (Renews flowOf qp) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
+    res.nextState.privateState.rest.state.tcp_receivers = input.privateState.rest.state.tcp_receivers := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, rest, ops, _, _, _, renews, _, _, _, _, rfl⟩ := call
+  obtain ⟨_, _, _, _, out, _, _, _, _, _, how⟩ := renews
+  cases out with
+  | none => obtain ⟨rfl, _⟩ := how; rfl
+  | some new => obtain ⟨_, ⟨_, _, _, _, _, _, rfl⟩, _⟩ := how; rfl
+
 /-- **Only a segment writes a TCP receiver.** -/
 theorem host_hears {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq : U64}
     {rows : List Recorded} {req : Option scalar.SupersededTimer} {res : TransitionResult Rows .host}
@@ -88,9 +108,16 @@ theorem host_hears {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq :
   have complete : Completes r.image (ports finishing) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
       res.nextState.privateState.rest.state.tcp_receivers = input.privateState.rest.state.tcp_receivers := by
     rintro ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩; rfl
+  have ready : Wakes r.image (fun _ d => d) (pathsOf r.values.chosen) r.port h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+      res.nextState.privateState.rest.state.tcp_receivers = input.privateState.rest.state.tcp_receivers := by
+    rintro (⟨_, _, _, _, _, _, _, _, _, _, _, _, call⟩ | ⟨_, call⟩)
+    · rw [call.result]
+      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := call.does
+      rfl
+    · exact serve call
   cases h with
-  | HostTxReady => exact .inl (serve call)
-  | SwitchTxReady => exact .inl (serve call)
+  | HostTxReady => exact .inl (ready call)
+  | SwitchTxReady => exact .inl (ready call)
   | HostTxComplete => exact .inl (complete call)
   | SwitchTxComplete => exact .inl (complete call)
   | HostPacketArrival =>
@@ -102,11 +129,8 @@ theorem host_hears {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq :
     | constant _ _ _ _ _ _ stored => simp only [stored]; exact .inl rfl
     | tcp _ _ _ _ _ _ _ _ stored => simp only [stored]; exact .inl rfl
   | HostRetransmissionTimeout =>
-    rcases call with ⟨_, _, _, _, _, _, _, _, _, _, rest, ops, _, _, renews, _, _, _, _, rfl⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
-    · obtain ⟨_, _, _, _, out, _, _, _, _, _, how⟩ := renews
-      cases out with
-      | none => obtain ⟨rfl, _⟩ := how; exact .inl rfl
-      | some new => obtain ⟨_, rfl⟩ := how; exact .inl rfl
+    rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
+    · exact .inl (alarm_unheard call)
     · rw [call.result]
       cases call.does with
       | stale => exact .inl rfl
@@ -132,32 +156,26 @@ theorem host_hears {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq :
       obtain ⟨_, _, count, _, _, _, _, _, how, rfl, _⟩ := does
       rcases how with ⟨_, g, _, at', one, rfl, _⟩ | ⟨_, _, rfl, _⟩ <;> exact .inl rfl
     | cnp => obtain ⟨_, _, _, _, _, _, _, _, _, _, _, at', step, rfl, _⟩ := does; exact .inl rfl
-    | roceFeedback =>
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, what, _, _, at', _, step, rfl, starts, rfl, _⟩ := does; exact .inl rfl
+    | roceFeedback | selectiveFeedback => exact .inl (pair_unheard does)
     | selectiveData =>
       obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, starts, rfl, _⟩ := does
       exact .inl rfl
-    | selectiveFeedback =>
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, index, first, at', step, rfl, starts, rfl, _⟩ := does; exact .inl rfl
     | hpccData =>
       obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, starts, rfl, _⟩ := does
       exact .inl rfl
-    | hpccFeedback =>
-      obtain ⟨on, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, at', step, rfl, starts, rfl, _⟩ := does; exact .inl rfl
-    | pause =>
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, resumed, rfl, _⟩ := does; exact .inl rfl
-    | credit =>
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, starts, rfl, _⟩ := does; exact .inl rfl
+    | hpccFeedback => exact .inl (pair_unheard does.2)
+    | pause => obtain ⟨_, _, _, _, _, _, _, _, _, rfl, _, rfl, _⟩ := does; exact .inl rfl
+    | credit => obtain ⟨_, _, _, _, _, _, _, _, _, rfl, _, rfl, _⟩ := does; exact .inl rfl
     | notice => obtain ⟨_, _, _, _, _, _, _, _, _, _, counts, starts, rfl, _⟩ := does; exact .inl rfl
   | HostPacingTimer =>
-    obtain ⟨p, q, busy, marks, _, _, plan, call⟩ := call
-    obtain ⟨own, b, mark, does, eq⟩ := call.does
-    rw [call.result, eq]
-    cases does with
-    | pair _ _ does => obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := does; exact .inl rfl
-    | source _ _ _ does => obtain ⟨_, _, _, _, _, _, _, _, _, _, _, rfl⟩ := does; exact .inl rfl
-    | compute _ _ _ _ does | message _ _ _ does =>
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, _⟩ := does; exact .inl rfl
+    rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
+    · exact .inl (alarm_unheard call)
+    · obtain ⟨own, b, mark, does, eq⟩ := call.does
+      rw [call.result, eq]
+      cases does with
+      | source _ _ _ does => obtain ⟨_, _, _, _, _, _, _, _, _, _, _, rfl⟩ := does; exact .inl rfl
+      | compute _ _ _ _ does | message _ _ _ does =>
+        obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, _⟩ := does; exact .inl rfl
   | SwitchRemoteArrival =>
     obtain ⟨_, _, _, _, _, call⟩ := call
     exact absurd call.switch (by simp)

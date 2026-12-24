@@ -152,8 +152,7 @@ theorem placed_rests (now : OccursAt net slot input.privateState.rest) (at' : in
 
 /-- **Each tick of a queue pair is the tick of its specification.** -/
 theorem pair_tick (now : OccursAt net slot input.privateState.rest)
-    (old : SendersStand net.stop_time_ns input.privateState.rest.state.roce_selective input.privateState.rest.state.generators.val
-      input.privateState.rest.state.stages.val)
+    (old : HostStands net input.privateState.rest)
     (call : Alarm.Alarms image (Renews (tokenFlow image) tickQp) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     PairTick image net a seq.val input res := by
   obtain ⟨_, _, _, _, _, _, _, _, _, rest, ops, token, _, _, renews, _, _, _, _, rfl⟩ := call
@@ -164,13 +163,12 @@ theorem pair_tick (now : OccursAt net slot input.privateState.rest)
   | none => obtain ⟨_, _, _, is, _⟩ := step; cases is
   | some new =>
     obtain ⟨rfl, placed, rfl⟩ := how
-    obtain ⟨late, class', prio, does, left⟩ := (old.ticks at' step).2.ticks step
+    obtain ⟨late, class', prio, does, left⟩ := (old.senders.ticks at' step).2.ticks step
     exact ⟨position, g, class', new, at', carried, prio, does, late, left, placed_rests now at' left.own placed⟩
 
 /-- **Each timeout of a queue pair is the timeout of its specification**, or the pair has replaced it and nothing changes. -/
 theorem pair_timeout (now : OccursAt net slot input.privateState.rest)
-    (old : SendersStand net.stop_time_ns input.privateState.rest.state.roce_selective input.privateState.rest.state.generators.val
-      input.privateState.rest.state.stages.val)
+    (old : HostStands net input.privateState.rest)
     (call : Alarm.Alarms image (Renews (tokenFlow image) anyQp) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     PairTimeout image net a seq.val input res ∨ PairStale image a seq.val input res := by
   obtain ⟨_, _, _, _, _, _, _, _, _, rest, ops, token, _, _, renews, _, _, _, _, rfl⟩ := call
@@ -183,11 +181,11 @@ theorem pair_timeout (now : OccursAt net slot input.privateState.rest)
     have pair : QueuePair g := .of_timeout step
     refine .inr ⟨position, g, at', carried, pair, ?_, by simp [Alarm.rung], rfl, rfl⟩
     by_cases d : Dormant input.privateState.rest.state.stages.val position.val
-    · exact (old.fresh at' pair d).not_live
-    · exact (old.stands at' pair d).expires step
+    · exact (old.senders.fresh at' pair d).not_live
+    · exact (old.senders.stands at' pair d).expires step
   | some new =>
     obtain ⟨rfl, placed, rfl⟩ := how
-    obtain ⟨live, does, left⟩ := (old.expires at' step).2.expires step
+    obtain ⟨live, does, left⟩ := (old.senders.expires at' step).2.expires step
     exact .inl ⟨position, g, new, at', carried, live, does, left, placed_rests now at' left.own placed⟩
 
 end
