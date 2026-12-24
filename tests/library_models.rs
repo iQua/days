@@ -97,7 +97,9 @@ fn map(random: &mut Random) -> Value {
             result,
             kept,
             cut,
-            map.is_empty()
+            map.is_empty(),
+            map.len(),
+            map.clone().into_values().next()
         ])
     });
     steps.collect()

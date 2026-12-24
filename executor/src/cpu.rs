@@ -20,7 +20,7 @@ use crate::{
     PayloadId, SimulationImage,
 };
 
-mod end;
+pub(crate) mod end;
 pub(crate) mod partitioned;
 mod pool;
 mod rounds;

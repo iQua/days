@@ -134,6 +134,12 @@ def map : Step (btree.map.BTreeMap Key U64 Unit) := fun m step j => do
   equal what step (old.map (·.val)) expected
   equal what step (← run what step (btree.map.BTreeMap.is_empty allocator m))
     (← (← item j 6).getBool?)
+  let size ← run what step (btree.map.BTreeMap.len allocator m)
+  equal what step size.val (← nat j 7)
+  let least ← run what step do
+    let it ← btree.map.BTreeMap.into_values allocator m
+    btree.map.IntoValues.Insts.CoreIterTraitsIteratorIterator.next allocator it
+  equal what step (least.1.map (·.val)) (← maybe j 8)
   let copy ← run what step
     (btree.map.BTreeMap.Insts.CoreCloneClone.clone (copied Key) (copied U64) allocator m)
   equal what step (rows copy)

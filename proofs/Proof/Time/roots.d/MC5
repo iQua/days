@@ -1,5 +1,6 @@
 cpu::start::build_owned_lps
 cpu::start::deal
 cpu::start::locate
-cpu::end::gather
-cpu::end::sort_gathered
+cpu::end::assemble_result
+result::run_result
+scalar::_::finish

@@ -1,64 +1,56 @@
 //! The result of the multicore engine: what its processes hold at the end of a run.
 //!
-//! Aeneas translates `gather`, `sort_gathered` and what they call to Lean, so each of these functions
-//! has at most one loop. The sent segments and the sprayed flows are not translated.
+//! Aeneas translates this file to Lean, so each function has at most one loop. `input` is the image,
+//! as in `start.rs`.
 
 use super::*;
-use crate::EventKind;
 use crate::fel::{PendingHeap, TimerMap};
-use crate::scalar::{LocalNodeState, LocalSpray, SprayRuntime};
+use crate::packet_store::Resident;
+use crate::result::{RunParts, SprayParts, run_result};
+use crate::scalar::{LocalNodeState, SprayRuntime};
+use crate::{FlowId, SprayFlowState};
 
-pub(super) fn assemble_result(
-    image: &SimulationImage,
-    lps: Vec<CpuLp<'_>>,
+pub(super) fn assemble_result<H: PendingHeap, M: TimerMap>(
+    input: &SimulationImage,
+    lps: Vec<CpuLp<'_, H, M>>,
     observation_mode: ObservationMode,
 ) -> Result<RunResult, ExecutionError> {
-    let GatheredLps {
-        host_states,
-        switch_states,
-        summary,
-        mut resident_packets,
-        tcp_segment_ledger,
-        observed_packets,
-        departures,
-        arrivals,
-        tcp_transitions,
-        aqm_transitions,
-        mechanism_transitions,
-        pending_events,
-        spray,
-    } = gather_lps(image, lps)?;
-    add_segments(&mut resident_packets, tcp_segment_ledger);
-    Ok(RunResult {
-        host_states: host_states
-            .into_iter()
-            .map(|state| state.expect("every host state has one LP owner"))
-            .collect(),
-        switch_states: switch_states
-            .into_iter()
-            .map(|state| state.expect("every switch state has one LP owner"))
-            .collect(),
-        summary,
-        resident_packets,
-        observed_packets: observed_packets.into_values().collect(),
-        departures: departures
-            .into_iter()
-            .map(|(_, departure)| departure)
-            .collect(),
-        arrivals: arrivals.into_iter().map(|(_, arrival)| arrival).collect(),
-        diagnostics: (observation_mode == ObservationMode::Full).then_some(DiagnosticPlanes {
-            tcp_transitions,
-            aqm_transitions,
-            mechanism_transitions,
-        }),
-        pending_events,
-        spray,
-    })
+    let all = gather_lps(input, lps)?;
+    Ok(run_result(RunParts {
+        host_states: owned_states(all.host_states),
+        switch_states: owned_states(all.switch_states),
+        summary: all.summary,
+        resident_packets: with_segments(all.resident_packets, &all.tcp_segment_ledger),
+        observed_packets: all.observed_packets,
+        departures: all.departures,
+        arrivals: all.arrivals,
+        diagnostics: match observation_mode {
+            ObservationMode::Summary => None,
+            ObservationMode::Full => Some(DiagnosticPlanes {
+                tcp_transitions: all.tcp_transitions,
+                aqm_transitions: all.aqm_transitions,
+                mechanism_transitions: all.mechanism_transitions,
+            }),
+        },
+        pending_events: all.pending_events,
+        spray: all.spray,
+    }))
 }
 
-/// Final LP state in canonical order, used to assemble a full `RunResult` or a partition's
-/// slice. Departures and arrivals retain their event keys. TCP segment-ledger seeds stay
-/// separate from resident packets.
+fn owned_states<T>(states: Vec<Option<T>>) -> Vec<T> {
+    let mut owned = Vec::with_capacity(states.len());
+    for state in states {
+        match state {
+            Some(state) => owned.push(state),
+            None => panic!("every state has one LP owner"),
+        }
+    }
+    owned
+}
+
+/// What all processes hold, used to assemble a full `RunResult` or a partition's slice. Packets and
+/// pending events are in canonical order, the rows are not. TCP segment-ledger seeds stay separate
+/// from resident packets.
 pub(super) struct GatheredLps {
     pub(super) host_states: Vec<Option<crate::HostState>>,
     pub(super) switch_states: Vec<Option<crate::SwitchState>>,
@@ -72,20 +64,24 @@ pub(super) struct GatheredLps {
     pub(super) aqm_transitions: Vec<crate::AqmTransitionRecord>,
     pub(super) mechanism_transitions: Vec<crate::MechanismTransitionRecord>,
     pub(super) pending_events: Vec<Event>,
-    pub(super) spray: Option<Box<crate::SprayRunState>>,
+    pub(super) spray: Option<SprayParts>,
 }
 
 fn absent<T>(count: usize) -> Vec<Option<T>> {
-    (0..count).map(|_| None).collect()
+    let mut list = Vec::with_capacity(count);
+    while list.len() < count {
+        list.push(None);
+    }
+    list
 }
 
-pub(super) fn gather_lps(
-    image: &SimulationImage,
-    lps: Vec<CpuLp<'_>>,
+pub(super) fn gather_lps<H: PendingHeap, M: TimerMap>(
+    input: &SimulationImage,
+    lps: Vec<CpuLp<'_, H, M>>,
 ) -> Result<GatheredLps, ExecutionError> {
     let mut all = GatheredLps {
-        host_states: absent(image.host_states.len()),
-        switch_states: absent(image.switch_states.len()),
+        host_states: absent(input.host_states.len()),
+        switch_states: absent(input.switch_states.len()),
         summary: RunSummary::default(),
         resident_packets: Vec::new(),
         tcp_segment_ledger: Vec::new(),
@@ -100,63 +96,77 @@ pub(super) fn gather_lps(
     };
     let mut sprayed = Vec::new();
     gather(lps, &mut all, &mut sprayed)?;
-    sort_gathered(&mut all)?;
-    if image.spray.is_some() {
-        all.spray = Some(Box::new(spray_state(image.flows.len(), &all, sprayed)?));
+    sort_packets(&mut all.resident_packets)?;
+    sort_packets(&mut all.tcp_segment_ledger)?;
+    all.pending_events = crate::fel::sort_events(all.pending_events)?;
+    if input.spray.is_some() {
+        all.spray = Some(join_sprayed(input.flows.len(), sprayed)?);
     }
     Ok(all)
 }
 
-/// Puts each list into its order, whatever the order of the processes was.
-fn sort_gathered(all: &mut GatheredLps) -> Result<(), ExecutionError> {
-    sort_packets(&mut all.resident_packets)?;
-    sort_packets(&mut all.tcp_segment_ledger)?;
-    all.pending_events = crate::fel::sort_events(std::mem::take(&mut all.pending_events))?;
-    all.departures.sort_unstable_by_key(|(key, _)| *key);
-    all.arrivals.sort_unstable_by_key(|(key, _)| *key);
-    all.tcp_transitions
-        .sort_unstable_by_key(|record| record.key);
-    all.aqm_transitions
-        .sort_unstable_by_key(|record| record.key);
-    all.mechanism_transitions
-        .sort_unstable_by_key(|record| record.canonical_order_key());
+/// Sorts what the processes hold by packet. What several of them hold appears once.
+fn sort_packets<T: Resident + Copy + PartialEq>(held: &mut Vec<T>) -> Result<(), ExecutionError> {
+    held.sort_unstable_by_key(|packet| packet.payload());
+    let count = distinct(held)?;
+    held.truncate(count);
     Ok(())
 }
 
-/// Sorts the packets by identity. A packet that several processes hold appears once.
-fn sort_packets(packets: &mut Vec<PacketDescriptor>) -> Result<(), ExecutionError> {
-    packets.sort_unstable_by_key(|packet| packet.id);
-    let count = distinct(packets)?;
-    packets.truncate(count);
-    Ok(())
-}
-
-/// Adds the sent segments that no process holds as a resident packet. Both lists are sorted.
-fn add_segments(packets: &mut Vec<PacketDescriptor>, mut segments: Vec<PacketDescriptor>) {
-    if !segments.is_empty() {
-        packets.append(&mut segments);
-        // A stable sort keeps a resident packet before the segment with its identity.
-        packets.sort_by_key(|packet| packet.id);
-        packets.dedup_by_key(|packet| packet.id);
-    }
-}
-
-/// Moves one packet of each identity to the front of a sorted list and returns their number. Two
-/// different packets with one identity are an error.
-fn distinct(packets: &mut [PacketDescriptor]) -> Result<usize, ExecutionError> {
+/// Moves one entry of each packet to the front of a sorted list and returns their number. Two
+/// different entries for one packet are an error.
+fn distinct<T: Resident + Copy + PartialEq>(held: &mut [T]) -> Result<usize, ExecutionError> {
     let mut count = 0;
     let mut i = 0;
-    while i < packets.len() {
-        let packet = packets[i];
-        if count == 0 || packets[count - 1].id != packet.id {
-            packets[count] = packet;
+    while i < held.len() {
+        let packet = held[i];
+        if count == 0 || held[count - 1].payload() != packet.payload() {
+            held[count] = packet;
             count += 1;
-        } else if packets[count - 1] != packet {
-            return Err(ExecutionError::DuplicatePayload(packet.id));
+        } else if held[count - 1] != packet {
+            return Err(ExecutionError::DuplicatePayload(packet.payload()));
         }
         i += 1;
     }
     Ok(count)
+}
+
+/// The packets, and the sent segments that no process holds as a resident packet. Both lists are
+/// sorted, and so is the result.
+fn with_segments(
+    packets: Vec<PacketDescriptor>,
+    segments: &[PacketDescriptor],
+) -> Vec<PacketDescriptor> {
+    if segments.is_empty() {
+        return packets;
+    }
+    let mut merged = Vec::with_capacity(packets.len() + segments.len());
+    let (mut i, mut j) = (0, 0);
+    while i < packets.len() || j < segments.len() {
+        let (packet, next_i, next_j) = first_of(&packets, i, segments, j);
+        merged.push(packet);
+        (i, j) = (next_i, next_j);
+    }
+    merged
+}
+
+/// The first packet of two sorted lists from `i` and `j` on, and where both continue. A resident
+/// packet takes the place of the segment with its identity.
+fn first_of(
+    packets: &[PacketDescriptor],
+    i: usize,
+    segments: &[PacketDescriptor],
+    j: usize,
+) -> (PacketDescriptor, usize, usize) {
+    if j == segments.len() {
+        (packets[i], i + 1, j)
+    } else if i == packets.len() || segments[j].id < packets[i].id {
+        (segments[j], i, j + 1)
+    } else if segments[j].id == packets[i].id {
+        (packets[i], i + 1, j + 1)
+    } else {
+        (packets[i], i + 1, j)
+    }
 }
 
 /// Adds what every process holds to `all`.
@@ -212,7 +222,7 @@ fn refer_events(events: &[Event], referenced: &mut BTreeSet<PayloadId>) {
     }
 }
 
-fn refer_ports(ports: &[crate::SwitchQueueState], referenced: &mut BTreeSet<PayloadId>) {
+pub(crate) fn refer_ports(ports: &[crate::SwitchQueueState], referenced: &mut BTreeSet<PayloadId>) {
     let mut port = 0;
     while port < ports.len() {
         refer_port(
@@ -224,7 +234,7 @@ fn refer_ports(ports: &[crate::SwitchQueueState], referenced: &mut BTreeSet<Payl
     }
 }
 
-fn refer_port(
+pub(crate) fn refer_port(
     waiting: (&[PayloadId], &[PayloadId]),
     in_service: Option<PayloadId>,
     referenced: &mut BTreeSet<PayloadId>,
@@ -361,74 +371,53 @@ fn install_observed(
     Ok(())
 }
 
-/// The sprayed flows and the choices of path that a later run or an observer needs.
-fn spray_state(
+/// The sprayed flows of all processes. Each flow belongs to the process of its source host.
+fn join_sprayed(
     flow_count: usize,
-    all: &GatheredLps,
     sprayed: Vec<SprayRuntime>,
-) -> Result<crate::SprayRunState, ExecutionError> {
+) -> Result<SprayParts, ExecutionError> {
     let mut flows = absent(flow_count);
-    let mut packets: Vec<crate::SprayPacketChoice> = Vec::new();
+    let mut packets = Vec::new();
     let mut departed = Vec::new();
     for spray in sprayed {
-        let LocalSpray {
-            flows: local_flows,
-            packets: local_packets,
-            departed: local_departed,
-        } = spray.finish_local();
-        for (flow, state) in local_flows {
-            let entry = usize::try_from(flow.0)
-                .ok()
-                .and_then(|slot| flows.get_mut(slot))
-                .ok_or(ExecutionError::UnknownFlow(flow))?;
-            if entry.replace(state).is_some() {
-                return Err(ExecutionError::UnknownFlow(flow));
-            }
-        }
-        packets.extend(local_packets);
-        departed.extend(local_departed);
+        let (ids, mut local) = spray.finish();
+        place_flows(&ids, local.flows, &mut flows)?;
+        packets.append(&mut local.packets);
+        departed.append(&mut local.departed);
     }
-    let mut live_injected = BTreeSet::new();
-    for host in all.host_states.iter().flatten() {
-        refer_port(host.queue.as_slices(), host.in_service, &mut live_injected);
-    }
-    for switch in all.switch_states.iter().flatten() {
-        refer_ports(&switch.queues, &mut live_injected);
-    }
-    for event in &all.pending_events {
-        if event.kind == EventKind::RemoteArrival {
-            live_injected.insert(event.payload);
-        }
-    }
-    let moved: BTreeSet<_> = (all.departures.iter().map(|(_, row)| row.payload))
-        .chain(all.arrivals.iter().map(|(_, row)| row.payload))
-        .filter(|id| (all.observed_packets.get(id)).is_some_and(|packet| packet.kind.is_data()))
-        .collect();
-    let observed_choices =
-        crate::spray::observed_choices(departed.into_iter().chain(packets.iter().copied()), |id| {
-            moved.contains(&id)
-        });
-    let mut live_choices = BTreeMap::new();
-    for choice in packets {
-        if live_injected.contains(&choice.payload) {
-            if let Some(existing) = live_choices.insert(choice.payload, choice.value) {
-                if existing != choice.value {
-                    return Err(ExecutionError::DuplicatePayload(choice.payload));
-                }
-            }
-        }
-    }
-    let flows = (flows.into_iter().enumerate())
-        .map(|(slot, state)| state.ok_or(ExecutionError::UnknownFlow(crate::FlowId(slot as u64))))
-        .collect::<Result<Vec<_>, _>>()?;
-    let packet_choices = (live_choices.into_iter())
-        .map(|(payload, value)| crate::SprayPacketChoice { payload, value })
-        .collect();
-    Ok(crate::SprayRunState {
-        flows,
-        packet_choices,
-        observed_choices,
+    sort_packets(&mut packets)?;
+    Ok(SprayParts {
+        flows: every_flow(flows)?,
+        packets,
+        departed,
     })
+}
+
+fn place_flows(
+    ids: &[FlowId],
+    mut states: Vec<SprayFlowState>,
+    flows: &mut [Option<SprayFlowState>],
+) -> Result<(), ExecutionError> {
+    while let Some(state) = states.pop() {
+        let id = ids[states.len()];
+        let slot = id.0 as usize;
+        if slot >= flows.len() || flows[slot].is_some() {
+            return Err(ExecutionError::UnknownFlow(id));
+        }
+        flows[slot] = Some(state);
+    }
+    Ok(())
+}
+
+fn every_flow(flows: Vec<Option<SprayFlowState>>) -> Result<Vec<SprayFlowState>, ExecutionError> {
+    let mut states = Vec::with_capacity(flows.len());
+    for state in flows {
+        match state {
+            Some(state) => states.push(state),
+            None => return Err(ExecutionError::UnknownFlow(FlowId(states.len() as u64))),
+        }
+    }
+    Ok(states)
 }
 
 #[test]
@@ -447,6 +436,10 @@ fn a_packet_appears_once_in_the_result() {
     let error = ExecutionError::DuplicatePayload(PayloadId(2));
     assert_eq!(sort_packets(&mut different), Err(error));
     // A resident packet wins over the sent segment with its identity.
-    add_segments(&mut packets, vec![packet(2, 7), packet(3, 7)]);
-    assert_eq!(packets, [packet(1, 5), packet(2, 5), packet(3, 7)]);
+    let segments = [packet(0, 7), packet(2, 7), packet(3, 7)];
+    let merged = with_segments(packets, &segments);
+    assert_eq!(
+        merged,
+        [segments[0], packet(1, 5), packet(2, 5), segments[2]]
+    );
 }

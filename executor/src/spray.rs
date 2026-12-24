@@ -195,22 +195,6 @@ pub struct SprayRunState {
     pub observed_choices: Vec<SprayPacketChoice>,
 }
 
-/// The `observed_choices` of a run: `choices` limited to the packets that `moved` accepts.
-pub(crate) fn observed_choices(
-    choices: impl IntoIterator<Item = SprayPacketChoice>,
-    moved: impl Fn(PayloadId) -> bool,
-) -> Vec<SprayPacketChoice> {
-    let choices: std::collections::BTreeMap<_, _> = choices
-        .into_iter()
-        .filter(|choice| moved(choice.payload))
-        .map(|choice| (choice.payload, choice.value))
-        .collect();
-    choices
-        .into_iter()
-        .map(|(payload, value)| SprayPacketChoice { payload, value })
-        .collect()
-}
-
 /* =========================================================================
  * Seeded hash H(seed, tag, words) and flow key
  * ========================================================================= */

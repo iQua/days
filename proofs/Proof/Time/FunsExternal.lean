@@ -368,6 +368,9 @@ def remove (_ : core.alloc.AllocatorClone A) (key : core.borrow.Borrow K Q) (_ :
 def is_empty (_ : core.alloc.AllocatorClone A) (m : BTreeMap K V A) : Result Bool :=
   ok m.entries.isEmpty
 
+def len (_ : core.alloc.AllocatorClone A) (m : BTreeMap K V A) : Result Usize :=
+  UScalar.tryMk .Usize m.entries.length
+
 def into_values (_ : core.alloc.AllocatorClone A) (m : BTreeMap K V A) :
     Result (IntoValues K V A) := ok ⟨m.entries⟩
 
