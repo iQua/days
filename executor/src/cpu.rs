@@ -608,7 +608,7 @@ fn partition_static_ownership<'image>(
 /// Assigns `lps` to the workers. With `foreign_owner`, the list contains one partition's LPs.
 /// All other LPs map to owner `config.workers`, the runner that exports their envelopes.
 fn place_static_ownership<'image>(
-    lps: Vec<CpuLp<'image>>,
+    mut lps: Vec<CpuLp<'image>>,
     image: &SimulationImage,
     config: CpuConfig,
     foreign_owner: bool,
@@ -622,6 +622,8 @@ fn place_static_ownership<'image>(
         StaticPartitionPolicy::Modulo => None,
         StaticPartitionPolicy::RouteLoad => Some(route_offered_load(image)),
     };
+    // The list has grown by doubling, and one worker keeps it for the whole run.
+    lps.shrink_to_fit();
     let owned = start::deal(lps, loads.as_deref(), config.workers);
     let placement = start::locate(&owned, lp_count, foreign_owner)?;
     let shards = owned
