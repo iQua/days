@@ -28,6 +28,11 @@ theorem frame_ns_spec {bytes rate : U64} {o : U64} (run : hpcc.pacing_interval_n
       simp [frameNs, HpccSpec.bitsPerByteNs]
     · cases value
 
+theorem saturating_add_spec (x y : U64) : (core.num.U64.saturating_add x y).val = min (2 ^ 64 - 1) (x.val + y.val) := by
+  simp only [core.num.U64.saturating_add, UScalar.saturating_add, UScalar.val, BitVec.toNat_ofNat, UScalarTy.U64_numBits_eq,
+    UScalar.max_UScalarTy_U64_eq, U64.max_eq]
+  exact Nat.mod_eq_of_lt (by omega)
+
 /-- `roce::turn_ns`, for Go-back-N, selective recovery and HPCC. -/
 theorem turn_ns_spec {p : image.RocePacer} {sent : Bool} {bytes rate o : U64}
     (run : roce.turn_ns p sent bytes rate = ok (some o)) :
