@@ -33,6 +33,18 @@ def senderState (g : FlowGeneratorState) (r : RoceGenerator) : SenderState where
   lastFrameNs := r.pacer.first_pacing_time_ns.val
   pacer := CardProof.pacerOf false g.next_emission r.pacer_armed
 
+/-- Without a timeout on its way, the saved time of the timeout is 0. The first state of a run has this (`Admitted.timeout`), and
+each step keeps it. Only the witness reads the saved time then. -/
+def Quiet (g : FlowGeneratorState) (r : RoceGenerator) : Prop :=
+  (senderState g r).rtoDeadlineNs = none → r.rto_deadline_ns.val = 0
+
+theorem quiet_live {g : FlowGeneratorState} {r : RoceGenerator} (on : r.rto_ns.val ≠ 0)
+    (more : r.snd_una.val < g.bytes_emitted.val) : Quiet g r := fun h => by simp [senderState, on, more] at h
+
+theorem quiet_off {g g' : FlowGeneratorState} {r r' : RoceGenerator} (quiet : Quiet g r) (off : r.rto_ns.val = 0)
+    (deadline : r'.rto_deadline_ns = r.rto_deadline_ns) : Quiet g' r' :=
+  fun _ => by rw [deadline]; exact quiet (by simp [senderState, off])
+
 /-- The present rate of the controller. -/
 def rate (r : RoceGenerator) : Nat := r.controller.current_rate_bps.val
 

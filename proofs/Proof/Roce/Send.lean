@@ -24,6 +24,7 @@ structure Sent (g : FlowGeneratorState) (r : RoceGenerator) (now : U64) (g' : Fl
     pacer := { r.pacer with first_pacing_time_ns := now }
     next_psn := r'.next_psn, rto_deadline_ns := r'.rto_deadline_ns }
   generator : g' = { g with packets_emitted := g'.packets_emitted, bytes_emitted := g'.bytes_emitted }
+  quiet : Quiet g r → Quiet g' r'
 
 /-- The timeout that the packet starts, if nothing else was on its way. -/
 def sendTimer (c : SenderConfig) (s : SenderState) (now : Nat) : Option Nat :=
@@ -65,13 +66,13 @@ theorem emit_spec {node : NodeId} {count now next sourced next' sourced' : U64} 
       have on := none_.mp on
       rw [ite_eq_left (show r.snd_una < g.bytes_emitted from busy)] at run
       cases CardProof.same run
-      refine ⟨?_, parts, ?_, fresh, rfl, rfl⟩
+      refine ⟨?_, parts, ?_, fresh, rfl, rfl, fun _ => quiet_live on (show r.snd_una.val < _ from busy)⟩
       · simp [senderState, send, senderConfig, replay, busy, on, top_eq, value]
       · simp [sendTimer, senderState, busy]
     · rename_i off
       have off : r.rto_ns.val = 0 := by simpa [UScalar.eq_equiv] using off
       cases CardProof.same run
-      refine ⟨?_, parts, ?_, fresh, rfl, rfl⟩
+      refine ⟨?_, parts, ?_, fresh, rfl, rfl, fun q => quiet_off q off rfl⟩
       · simp [senderState, send, senderConfig, replay, off, top_eq, value]
       · simp [sendTimer, senderConfig, off]
   · rename_i first
@@ -86,7 +87,7 @@ theorem emit_spec {node : NodeId} {count now next sourced next' sourced' : U64} 
       · rename_i before
         have before : r.snd_una.val < g.bytes_emitted.val := before
         cases CardProof.same run
-        refine ⟨?_, parts, ?_, fresh, rfl, rfl⟩
+        refine ⟨?_, parts, ?_, fresh, rfl, rfl, fun _ => quiet_live on (show r.snd_una.val < _ from busy)⟩
         · have set : (senderConfig r).rtoNs ≠ 0 := on
           have width : packetSize (senderConfig r) r.next_psn.val = size.val := value.symm
           simp [senderState, send, first, busy, before, on, set, width, ← top_eq, counted]
@@ -95,7 +96,7 @@ theorem emit_spec {node : NodeId} {count now next sourced next' sourced' : U64} 
         have before : ¬r.snd_una.val < g.bytes_emitted.val := before
         sum run as deadline due
         cases CardProof.same run
-        refine ⟨?_, parts, ?_, fresh, rfl, rfl⟩
+        refine ⟨?_, parts, ?_, fresh, rfl, rfl, fun _ => quiet_live on (show r.snd_una.val < _ from busy)⟩
         · have set : (senderConfig r).rtoNs ≠ 0 := on
           have width : packetSize (senderConfig r) r.next_psn.val = size.val := value.symm
           simp [senderState, send, first, busy, before, on, set, width, ← top_eq, counted, due]
@@ -104,7 +105,7 @@ theorem emit_spec {node : NodeId} {count now next sourced next' sourced' : U64} 
     · rename_i off
       have off : r.rto_ns.val = 0 := by simpa [UScalar.eq_equiv] using off
       cases CardProof.same run
-      refine ⟨?_, parts, ?_, fresh, rfl, rfl⟩
+      refine ⟨?_, parts, ?_, fresh, rfl, rfl, fun q => quiet_off q off rfl⟩
       · simp [senderState, send, senderConfig, first, off, top_eq, value, counted]
       · simp [sendTimer, senderConfig, off]
 

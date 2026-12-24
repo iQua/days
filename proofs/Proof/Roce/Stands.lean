@@ -38,6 +38,9 @@ structure Moved (g : FlowGeneratorState) (r : RoceGenerator) (g' : FlowGenerator
     feedback := { g.feedback with
       outstanding_bytes := g'.feedback.outstanding_bytes, unacknowledged_bytes := g'.feedback.outstanding_bytes }
     kind := .Roce r' }
+  departure : g'.next_emission.departure_time_ns.val =
+    (senderState g' r').pacer.departure g.next_emission.departure_time_ns.val
+  quiet : Quiet g r → Quiet g' r'
 
 variable {g g' : FlowGeneratorState} {r r' a : RoceGenerator} {d : dcqcn.DcqcnController}
 

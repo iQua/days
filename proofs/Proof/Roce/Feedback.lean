@@ -37,6 +37,7 @@ structure Moves (g : FlowGeneratorState) (r : RoceGenerator) (ack now : U64) (na
       advance (senderConfig r) now.val ack.val nack (senderState g r) else senderState g r
   timers : (⟨superseded.map (·.val), timer.map (·.val)⟩ : RoceSpec.Replacement) =
     RoceSpec.replace (senderConfig r) (senderState g r) ack.val now.val nack
+  quiet : Quiet g r → Quiet g r'
 
 theorem fresh_iff (s : SenderState) (ack : Nat) (nack : Bool) :
     fresh s ack nack = true ↔ s.sndUna < ack ∨ nack = true ∧ ack = s.sndUna := by simp [fresh]
@@ -110,7 +111,7 @@ private theorem moved {packet : PacketDescriptor} {ack now : U64} {nack : Bool} 
       have more : i.val < g.bytes_emitted.val := more
       sum run as due value
       cases CardProof.same run
-      refine ⟨rfl, bound, rfl, una, ?_, ?_⟩
+      refine ⟨rfl, bound, rfl, una, ?_, ?_, fun _ => quiet_live on more⟩
       · rw [ite_eq_left new]
         exact state _ _ (ite_eq_left ⟨on, more⟩) (by rw [ite_eq_left ⟨on, more⟩, value])
       · rw [una, top] at more
@@ -120,7 +121,7 @@ private theorem moved {packet : PacketDescriptor} {ack now : U64} {nack : Bool} 
     · rename_i more
       have more : ¬i.val < g.bytes_emitted.val := more
       cases CardProof.same run
-      refine ⟨rfl, bound, rfl, una, ?_, ?_⟩
+      refine ⟨rfl, bound, rfl, una, ?_, ?_, fun _ _ => rfl⟩
       · rw [ite_eq_left new]
         exact state _ _ (ite_eq_right (fun h => more h.2)) (by rw [ite_eq_right (fun h => more h.2)])
       · rw [una, top] at more
@@ -129,7 +130,7 @@ private theorem moved {packet : PacketDescriptor} {ack now : U64} {nack : Bool} 
   · rename_i off
     have off : r.rto_ns.val = 0 := by simpa [UScalar.eq_equiv] using off
     cases CardProof.same run
-    refine ⟨rfl, bound, rfl, una, ?_, ?_⟩
+    refine ⟨rfl, bound, rfl, una, ?_, ?_, fun q => quiet_off q off rfl⟩
     · rw [ite_eq_left new]
       exact state r.rto_deadline_ns _ (ite_eq_right (fun h => h.1 off)) (by rw [ite_eq_right (fun h => h.1 off)])
     · simp only [RoceSpec.replace, new, ite_true, Option.map_none]
@@ -142,7 +143,7 @@ theorem acknowledge_spec {packet : PacketDescriptor} {ack now : U64} {nack : Boo
     g' = g ∧ Moves g r ack now nack superseded timer r' := by
   have stale (bound : ack.val ≤ g.bytes_emitted.val) (old : fresh (senderState g r) ack.val nack = false)
       (le : ack.val ≤ r.snd_una.val) : Moves g r ack now nack none none r :=
-    ⟨bound, rfl, (max_eq_left le).symm, by simp [old], by simp [RoceSpec.replace, old]⟩
+    ⟨bound, rfl, (max_eq_left le).symm, by simp [old], by simp [RoceSpec.replace, old], id⟩
   unfold scalar.qp.acknowledge at run
   split at run
   · simp at run
@@ -332,12 +333,15 @@ theorem feedback_spec {node : NodeId} {parent : Event} {packet : PacketDescripto
         simp only [cut, done, some_, ite_true, Bool.false_eq_true, ite_false, bind_ok, decide_true, decide_false] at run <;>
         cases CardProof.same run <;> simp [some_]
   obtain ⟨rfl, rfl, rfl, rfl, rows⟩ := result
-  refine ⟨rfl, stands', x₃, ⟨moves.bound, ?_, rows, ?_, moves.timers, ?_, ⟨?_, ?_, ?_⟩⟩⟩
+  refine ⟨rfl, stands', x₃, ⟨moves.bound, ?_, rows, ?_, moves.timers, ?_, ⟨?_, ?_, ?_, settled.departure, fun q => ?_⟩⟩⟩
   · rw [same]; exact acted.view
   · rw [after, state, cfg, onFeedback, rate, rate, same]
   · rw [timer', pacer]
   · rw [settled.sender, moves.sender]
   · rw [same, acted.fixed, acted.prior.config]
   · rw [settled.generator]
+  · have q : Quiet g { r₁ with controller := d } := moves.quiet q
+    rw [settled.sender, settled.generator]
+    exact q
 
 end RoceProof

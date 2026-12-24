@@ -42,6 +42,8 @@ structure Settled (g : FlowGeneratorState) (r : RoceGenerator) (g' : FlowGenerat
     kind := .Roce r' }
   order : r.snd_una.val ≤ g.bytes_emitted.val
   outstanding : g'.feedback.outstanding_bytes.val = g.bytes_emitted.val - r.snd_una.val
+  departure : g'.next_emission.departure_time_ns.val =
+    (senderState g' r').pacer.departure g.next_emission.departure_time_ns.val
 
 /-- **`qp::settle` is `settle`.** `live` is about a sender that is not at its end. It holds after `card::release`, and it holds
 between two steps (`Stands.live`). -/
@@ -95,9 +97,9 @@ theorem settle_spec {byNs stop : U64} {tick : Option U64} (scaled : Scaled r)
     rw [← alike]
     intro h
     cases n <;> first | exact never rfl | cases h
-  obtain ⟨pacer, kept, timer, payload⟩ := step
-  simp only [calm, decide_false] at pacer timer
-  refine ⟨?_, kept, timer, ⟨rfl, ?_, order, value⟩⟩
+  obtain ⟨pacer, kept, timer, payload, departure⟩ := step
+  simp only [calm, decide_false] at pacer timer departure
+  refine ⟨?_, kept, timer, ⟨rfl, ?_, order, value, departure⟩⟩
   · simp only [settle, senderState]
     exact congrArg _ pacer
   · simp only [← payload]

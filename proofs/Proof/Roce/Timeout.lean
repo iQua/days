@@ -80,11 +80,13 @@ theorem timeout_spec {parent : Event} {flow : FlowId} {full : Bool} {stop : U64}
     exact ⟨order.mtu, le_rfl, order.una.trans order.high, order.total, order.left, order.left, order.right, order.count⟩) ready
     stands.live decided
   have same : r'.controller = d := by rw [settled.sender]
-  refine ⟨stands', ⟨by rw [same]; exact advanced, ?_, ⟨value, ?_⟩, ?_, ⟨?_, by rw [same]; exact advanced.config, ?_⟩⟩⟩
+  refine ⟨stands', ⟨by rw [same]; exact advanced, ?_, ⟨value, ?_⟩, ?_, ⟨?_, by rw [same]; exact advanced.config, ?_, settled.departure, fun _ => ?_⟩⟩⟩
   · rw [after, state, cfg, onTimeout, rate, rate, same]
   · rw [after, state, value]; rfl
   · rw [timer, state]
   · rw [settled.sender]
   · rw [settled.generator]
+  · rw [settled.sender, settled.generator]
+    exact quiet_live armed.1 armed.2
 
 end RoceProof

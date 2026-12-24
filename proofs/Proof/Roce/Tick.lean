@@ -55,12 +55,14 @@ theorem tick_spec {context : scalar.host.pair.Context} {rows rows' : scalar.host
   obtain ⟨stands', after, timer, settled⟩ := Stands.settled (by rw [state, cfg]; exact ⟨order.mtu, order.una, order.high,
     order.total, order.left, order.cursor, order.right, order.count⟩) ready (fun _ => live) decided
   have same : r'.controller = d := by rw [settled.sender]
-  refine ⟨stands', ⟨?_, ?_, ?_, ⟨?_, by rw [same]; exact advanced.config, ?_⟩, record_spec seen written⟩⟩
+  refine ⟨stands', ⟨?_, ?_, ?_, ⟨?_, by rw [same]; exact advanced.config, ?_, settled.departure, fun q => ?_⟩, record_spec seen written⟩⟩
   · rw [same]
     simpa only [ge_iff_le, UScalar.le_equiv] using advanced
   · rw [after, state, cfg, pace, onTick, rate, same]
   · rw [timer, state]; rfl
   · rw [settled.sender]
   · rw [settled.generator]
+  · rw [settled.sender, settled.generator]
+    exact q
 
 end RoceProof

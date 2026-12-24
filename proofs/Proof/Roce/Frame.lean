@@ -80,12 +80,16 @@ theorem frame_spec {context : scalar.host.pair.Context} {link : LinkDescriptor} 
   obtain ⟨stands', after, tick, settled⟩ := Stands.settled (by rw [state, cfg, sent, cfg₁]; exact order.sent left) ready
     (fun _ => live) decided
   have same : r'.controller = d := by rw [settled.sender]
-  refine ⟨stands', end_, packet, ⟨?_, end_ns_spec ends, ?_, rfl, fresh, ?_, starts, ⟨?_, ?_, ?_⟩, record_spec seen written⟩⟩
+  refine ⟨stands', end_, packet, ⟨?_, end_ns_spec ends, ?_, rfl, fresh, ?_, starts, ⟨?_, ?_, ?_, ?_, fun q => ?_⟩, record_spec seen written⟩⟩
   · rw [same, ← ctrl₁]; exact advanced
   · rw [after, state, sent, cfg, cfg₁, pace, made, rate, same]; rfl
   · rw [tick, state]; rfl
   · rw [settled.sender, changed.sender]
   · rw [same, advanced.config, ctrl₁]
   · rw [settled.generator, changed.generator]
+  · rw [settled.departure, changed.generator]
+  · have q := changed.quiet q
+    rw [settled.sender, settled.generator]
+    exact q
 
 end RoceProof

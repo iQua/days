@@ -58,6 +58,11 @@ theorem Kept.live {need : Need} {next : image.ScheduledEmission} {armed : Bool} 
   rcases more with rfl | rfl <;> cases armed <;> cases hs : next.status <;>
     simp_all [pacerOf, statusOf, Pacer.status]
 
+/-- The time that the generator shows: the tick or the stopped tick, or `old` for a sender without one. -/
+def _root_.LeanGuard.Days.Turn.Pacer.departure (old : Nat) : Pacer → Nat
+  | .armed t | .stopped t => t
+  | .waiting | .resting => old
+
 /-- What `card::decide` leaves behind: the pacer of the specification, with `need`, a turn at `t`, and a new tick at `k`. `was`
 says that the retries were used up before the step. -/
 structure Decided (need : Need) (was : Bool) (t k by_ stop : Nat) (next : image.ScheduledEmission) (armed : Bool)
@@ -66,6 +71,8 @@ structure Decided (need : Need) (was : Bool) (t k by_ stop : Nat) (next : image.
   kept : Kept need next' armed'
   tick : tick.map (·.val) = (pacerOf was next armed).scheduled (pacerOf (need = .exhausted) next' armed')
   payload : next'.payload = next.payload
+  departure : next'.departure_time_ns.val =
+    (pacerOf (need = .exhausted) next' armed').departure next.departure_time_ns.val
 
 section
 variable {T : Type _} {inst : core.ops.function.FnOnce T Unit (Option U64)} {flow : event.FlowId}
@@ -78,8 +85,8 @@ private theorem decide_finished
   obtain ⟨status, departure, payload⟩ := next
   simp only [scalar.card.decide, ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at run
   obtain ⟨rfl, rfl, rfl⟩ := run
-  refine ⟨?_, ⟨?_, ?_⟩, ?_, rfl⟩ <;> cases was <;> cases armed <;> cases status <;>
-    simp_all [pacerOf, statusOf, Pacer.next, Pacer.status, Pacer.Fits, Pacer.scheduled, Pacer.due]
+  refine ⟨?_, ⟨?_, ?_⟩, ?_, rfl, ?_⟩ <;> cases was <;> cases armed <;> cases status <;>
+    simp_all [pacerOf, statusOf, Pacer.next, Pacer.status, Pacer.Fits, Pacer.scheduled, Pacer.due, Pacer.departure]
 
 private theorem decide_exhausted
     (run : scalar.card.decide inst flow next armed .Exhausted turn latest byNs stop = ok (.Ok tick, next', armed')) :
@@ -87,8 +94,8 @@ private theorem decide_exhausted
   obtain ⟨status, departure, payload⟩ := next
   simp only [scalar.card.decide, ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at run
   obtain ⟨rfl, rfl, rfl⟩ := run
-  refine ⟨?_, ⟨?_, ?_⟩, ?_, rfl⟩ <;> cases was <;> cases armed <;> cases status <;>
-    simp_all [pacerOf, statusOf, Pacer.next, Pacer.status, Pacer.Fits, Pacer.scheduled, Pacer.due]
+  refine ⟨?_, ⟨?_, ?_⟩, ?_, rfl, ?_⟩ <;> cases was <;> cases armed <;> cases status <;>
+    simp_all [pacerOf, statusOf, Pacer.next, Pacer.status, Pacer.Fits, Pacer.scheduled, Pacer.due, Pacer.departure]
 
 private theorem decide_rest (live : next.status ≠ .Finished ∧ (armed = true → next.status = .Scheduled))
     (run : scalar.card.decide inst flow next armed .Rest turn latest byNs stop = ok (.Ok tick, next', armed')) :
@@ -97,7 +104,7 @@ private theorem decide_rest (live : next.status ≠ .Finished ∧ (armed = true 
   simp only [scalar.card.decide, status_ne, bind_ok] at run
   cases armed <;> cases status <;> simp [statusOf] at live run <;> obtain ⟨rfl, rfl, rfl⟩ := run <;>
     exact ⟨by simp [pacerOf, Pacer.next], ⟨by simp [pacerOf, statusOf, Pacer.status], by simp [pacerOf, Pacer.Fits]⟩,
-      by simp [pacerOf, Pacer.scheduled, Pacer.due], rfl⟩
+      by simp [pacerOf, Pacer.scheduled, Pacer.due], rfl, by simp [pacerOf, Pacer.departure]⟩
 
 /-- A sender that waits, has a tick, or is stopped stays as it is. -/
 private theorem decide_stays (live : next.status ≠ .Finished ∧ (armed = true → next.status = .Scheduled))
@@ -108,7 +115,7 @@ private theorem decide_stays (live : next.status ≠ .Finished ∧ (armed = true
   simp only [scalar.card.decide, status_ne, bind_ok] at run
   cases armed <;> cases status <;> simp [statusOf] at live busy run <;> obtain ⟨rfl, rfl, rfl⟩ := run <;>
     exact ⟨by simp [pacerOf, Pacer.next], ⟨by simp [pacerOf, statusOf, Pacer.status], by simp [pacerOf, Pacer.Fits]⟩,
-      by simp [pacerOf, Pacer.scheduled, Pacer.due], rfl⟩
+      by simp [pacerOf, Pacer.scheduled, Pacer.due], rfl, by simp [pacerOf, Pacer.departure]⟩
 
 /-- A sender that rested looks at its turn. -/
 private theorem decide_looks (rests : next.status = .Blocked) (off : armed = false)
@@ -138,7 +145,7 @@ private theorem decide_looks (rests : next.status = .Blocked) (off : armed = fal
         simp only [ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at run
         obtain ⟨rfl, rfl, rfl⟩ := run
         exact ⟨by simp [pacerOf, Pacer.next, schedule, now], ⟨by simp [pacerOf, statusOf, Pacer.status],
-          by simp [pacerOf, Pacer.Fits]⟩, by simp [pacerOf, Pacer.scheduled, Pacer.due], rfl⟩
+          by simp [pacerOf, Pacer.Fits]⟩, by simp [pacerOf, Pacer.scheduled, Pacer.due], rfl, by simp [pacerOf, Pacer.departure]⟩
       · rename_i later
         have later : ¬ o.val ≤ byNs.val := later
         split at run
@@ -147,7 +154,7 @@ private theorem decide_looks (rests : next.status = .Blocked) (off : armed = fal
           simp only [ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at run
           obtain ⟨rfl, rfl, rfl⟩ := run
           refine ⟨?_, ⟨by simp [pacerOf, statusOf, Pacer.status], by simp [pacerOf, Pacer.Fits]⟩,
-            by simp [pacerOf, Pacer.scheduled, Pacer.due], rfl⟩
+            by simp [pacerOf, Pacer.scheduled, Pacer.due], rfl, by simp [pacerOf, Pacer.departure]⟩
           rw [was]
           simp only [pacerOf, Pacer.next, schedule, later, beyond, least, ite_false, ite_true, reduceCtorEq, decide_false,
             Bool.false_eq_true]
@@ -156,7 +163,7 @@ private theorem decide_looks (rests : next.status = .Blocked) (off : armed = fal
           simp only [ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at run
           obtain ⟨rfl, rfl, rfl⟩ := run
           refine ⟨?_, ⟨by simp [pacerOf, statusOf, Pacer.status], by simp [pacerOf, Pacer.Fits]⟩,
-            by simp [pacerOf, Pacer.scheduled, Pacer.due], rfl⟩
+            by simp [pacerOf, Pacer.scheduled, Pacer.due], rfl, by simp [pacerOf, Pacer.departure]⟩
           rw [was]
           simp only [pacerOf, Pacer.next, schedule, later, within, least, ite_false, ite_true]
 
