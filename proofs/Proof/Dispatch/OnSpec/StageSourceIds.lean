@@ -492,7 +492,7 @@ theorem source_only {n : NodeDescriptor} {input : RoleState Rows n.kind} {res : 
         rw [is] at this; cases this
       · simp only [servicePair, List.mem_cons, List.not_mem_nil, or_false] at pair
         rcases pair with rfl | rfl <;> cases is
-  have complete : Completes r.image (ports (finishing r.HPCC)) h n a mark input seq rows req res → ∀ c ∈ res.children, c.kind ≠ .packetArrival := by
+  have complete : Completes r.image (ports finishing) h n a mark input seq rows req res → ∀ c ∈ res.children, c.kind ≠ .packetArrival := by
     rintro ⟨p, q, marks, next, reserve, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ c mem is
     change c ∈ (if reserve then _ else _) at mem
     split at mem
@@ -586,7 +586,7 @@ theorem Advances.step {id slot : Nat} {input : RoleState Rows .host} {res : Tran
     split at pick
     · obtain ⟨_, rfl⟩ := pick; exact ⟨rfl, rfl⟩
     · obtain ⟨_, _, _, _, _, _, _, rfl⟩ := pick; exact ⟨rfl, rfl⟩
-  have complete : Completes r.image (ports (finishing r.HPCC)) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+  have complete : Completes r.image (ports finishing) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
       res.nextState.privateState.rest.state.generators = input.privateState.rest.state.generators ∧
         res.nextState.privateState.rest.state.next_payload_seq = input.privateState.rest.state.next_payload_seq := by
     rintro ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩; exact ⟨rfl, rfl⟩

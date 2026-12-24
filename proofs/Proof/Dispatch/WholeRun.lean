@@ -39,7 +39,7 @@ theorem whole_run (p : Admissible HPCC SPRAY SWIFT im)
     (calls : Calls c d q x y (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final)
     (memory : ∀ visit ∈ log, StorageOK c visit) :
     let r := (first HPCC SPRAY c d sides im x log).setting
-    ∃ before, InitialMachine r.image before ∧ Lawful r.image r.port.choice (Dispatched (ranBodies SWIFT r)) ∧
+    ∃ before, InitialMachine r.image before ∧ Lawful r.image (HostArm.wakeChoice r.port) (Dispatched (ranBodies SWIFT r)) ∧
       ∃ frames after, Execution c d r.image (pinned (Dispatched (ranBodies SWIFT r)) origin) r.shape q before x y last final log
         frames after ∧
       Ledger.Sees HostArm.kindOf (Completion.ledger final) (observe after) := by

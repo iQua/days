@@ -39,7 +39,7 @@ theorem accepted_run (a : Accepted HPCC SPRAY SWIFT im last')
     (calls : Calls c d q x y (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final)
     (memory : ∀ visit ∈ log, StorageOK c visit) :
     let r := (Start.first HPCC SPRAY c d sides im x log).setting
-    ∃ before, InitialMachine r.image before ∧ Lawful r.image r.port.choice (Dispatched (ranBodies SWIFT r)) ∧
+    ∃ before, InitialMachine r.image before ∧ Lawful r.image (HostArm.wakeChoice r.port) (Dispatched (ranBodies SWIFT r)) ∧
       ∃ frames after, Execution c d r.image (pinned (Dispatched (ranBodies SWIFT r)) origin) r.shape q before x y last final log
         frames after ∧
       Ledger.Sees HostArm.kindOf (Completion.ledger final) (observe after) := by
@@ -108,7 +108,7 @@ theorem accepted_rounds_exist (a : Accepted HPCC SPRAY SWIFT im last') (start : 
     (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) (full : ∀ cut, d.cut = some cut → im.stop_time_ns.val < cut) {q last : Queue HeapT M}
     {before after : MachineState Rows} {y : Y} {final : State} {frames : List (Frame Rows)}
     (lawful : let r := (Start.first HPCC SPRAY c d sides im x log).setting
-      Lawful r.image r.port.choice (Dispatched (ranBodies SWIFT r)))
+      Lawful r.image (HostArm.wakeChoice r.port) (Dispatched (ranBodies SWIFT r)))
     (run : let r := (Start.first HPCC SPRAY c d sides im x log).setting
       Execution c d r.image (pinned (Dispatched (ranBodies SWIFT r)) origin) r.shape q before x y last final log frames after) :
     let r := (Start.first HPCC SPRAY c d sides im x log).setting

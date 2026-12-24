@@ -91,4 +91,24 @@ theorem drain_step {image : SimulationImage (family (Role Kept))} {net : RustTim
     (fun e' at' => by obtain rfl := Option.some.inj (at'.symm.trans stored); exact bare) ran
   exact ⟨h', b, by rw [new]; nofun, turn, .drain (by rw [named]; exact bare) (by rw [named]) does, does.renewed⟩
 
+/-- **No host sends the flow of its own Swift receiver.** It is a fact about the image. -/
+def OneSided (net : RustTime.image.SimulationImage) : Prop :=
+  ∀ h ∈ net.host_states.val, ∀ r ∈ (receiversOf h).swift, ∀ g ∈ h.generators.val, g.flow ≠ r.flow
+
+/-- No call changes the flow of a sender or a receiver. -/
+theorem OneSided.here {net : RustTime.image.SimulationImage} {x : Rust} (apart : OneSided net) (still : Still net x) {slot : Nat}
+    {h : RustTime.image.HostState} (at' : (states x.hosts)[slot]? = some h) {r : RustTime.image.SwiftReceiverState}
+    (receiver : r ∈ (receiversOf h).swift) {g : RustTime.image.FlowGeneratorState} (sender : g ∈ h.generators.val) :
+    g.flow ≠ r.flow := by
+  obtain ⟨h0, first, gens, _⟩ := still.host_at at'
+  have replies := congrArg (·[slot]?) still.replies
+  simp only [others, List.getElem?_map, List.getElem?_mapIdx, at', first, Option.map_some, Option.some.injEq,
+    Receivers.fixed, Prod.mk.injEq, List.cons.injEq, and_true] at replies
+  obtain ⟨g0, there, eq⟩ := List.mem_map.mp (gens ▸ List.mem_map_of_mem sender : fixedOf g ∈ h0.generators.val.map fixedOf)
+  obtain ⟨r0, there', eq'⟩ := List.mem_map.mp
+    (replies.1.2.2.2 ▸ List.mem_map_of_mem receiver : (r.flow, r.ack_size_bytes) ∈ (receiversOf h0).swift.map fun r => (r.flow, r.ack_size_bytes))
+  have one : g0.flow = g.flow := congrArg Prod.fst eq
+  have two : r0.flow = r.flow := congrArg Prod.fst eq'
+  exact one ▸ two ▸ apart h0 (List.mem_of_getElem? first) r0 there' g0 there
+
 end DispatchProof.HostArm

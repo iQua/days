@@ -72,7 +72,7 @@ variable {r : Setting HeapT M A Y} {a : Raw} {seq : U64} {mark : Bool} {rows : L
   {h : model.TransitionHandler}
 
 /-- **The end of a service at a host does no protocol work.** -/
-theorem host_finishes (call : Completes r.image (ports (finishing r.HPCC)) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
+theorem host_finishes (call : Completes r.image (ports finishing) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     Rests r a mark seq input res :=
   .sent (by obtain ⟨_, _, _, _, _, _, _, kind, _⟩ := call; exact kind) (ends_of call)
 

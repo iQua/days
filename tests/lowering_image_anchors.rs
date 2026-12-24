@@ -102,8 +102,8 @@ fn the_flagship_lowers_to_its_frozen_image() {
         &aicb::lower_flagship(),
         ImageFingerprint {
             flows: 14_709_760,
-            debug_bytes: 84_041_270_569,
-            debug_fnv1a64: 0x614c_ec4f_3889_ecb0,
+            debug_bytes: 82_884_867_369,
+            debug_fnv1a64: 0x5816_dfe4_496b_b258,
         },
     );
 }

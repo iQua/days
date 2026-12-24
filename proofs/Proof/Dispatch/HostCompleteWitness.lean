@@ -12,7 +12,7 @@ namespace DispatchProof.HostArm.Witness
 
 open Aeneas Aeneas.Std RustTime DaysExecutor DispatchSpec EventProof FelProof.Live Model SwitchArm
 
-variable (image : SimulationImage (family (Role Kept))) (HPCC : Bool) (kept : Kept)
+variable (image : SimulationImage (family (Role Kept))) (kept : Kept)
 
 def host : NodeDescriptor := ⟨0, .host, 0⟩
 def event (time : U64) (phase : U16) (seq : U64) (kind : event.EventKind) (payload : U64) : Raw :=
@@ -25,9 +25,10 @@ def before (departed cursor : Nat) (queue : List Nat) (seen : List Seen) (payloa
 
 variable {kept}
 
-/-- The first completion is admitted. -/
-theorem admitted (mem : host ∈ image.nodes) (plain : gate HPCC kept.state.pfc = none) (a b c : Seen) :
-    ∃ rows r, Completes image (ports (finishing HPCC)) .HostTxComplete host
+/-- The first completion is admitted, if the card takes a packet or a sender. -/
+theorem admitted (mem : host ∈ image.nodes) (a b c : Seen)
+    (takes' : (takes kept.net kept.state [b, c]).isSome = true) :
+    ∃ rows r, Completes image (ports finishing) .HostTxComplete host
       (event 1#u64 1#u16 4#u64 .TxComplete 0#u64) false (before kept 0 6 [5, 10] [b, c] 0 a) 6#u64 rows
       none r := by
   refine ⟨_, _, _, _, _, some 0#u64, _, mem, rfl, rfl, rfl, rfl, ?_, rfl, rfl, ?_, ?_, rfl, rfl,
@@ -35,14 +36,14 @@ theorem admitted (mem : host ∈ image.nodes) (plain : gate HPCC kept.state.pfc 
   · intro _; change 6 < U64.max; scalar_tac
   · exact ⟨by change [5, 10].Nodup; decide, by change 0 ∉ [5, 10]; decide, List.nodup_nil,
       fun _ mem => absurd mem List.not_mem_nil⟩
-  · simp [ports, finishing, host, follows, plain, event]
+  · simp [ports, finishing, host, takes', event]
 
 /-- **Every outcome that the body admits for the first completion is the
     observed one.** -/
 theorem observed {rows : List Recorded} {req : Option scalar.SupersededTimer}
-    {r : TransitionResult (family (Role Kept)) .host} (plain : gate HPCC kept.state.pfc = none)
-    {a b c : Seen}
-    (call : Completes image (ports (finishing HPCC)) .HostTxComplete host
+    {r : TransitionResult (family (Role Kept)) .host} {a b c : Seen}
+    (takes' : (takes kept.net kept.state [b, c]).isSome = true)
+    (call : Completes image (ports finishing) .HostTxComplete host
       (event 1#u64 1#u16 4#u64 .TxComplete 0#u64) false (before kept 0 6 [5, 10] [b, c] 0 a) 6#u64 rows
       req r) :
     rows.map Recorded.event = [event 1#u64 2#u16 6#u64 .TxReady 0#u64] ∧ req = none ∧
@@ -52,18 +53,18 @@ theorem observed {rows : List Recorded} {req : Option scalar.SupersededTimer}
   obtain ⟨rfl, rfl, _, rfl⟩ := RoleState.mk.inj shape
   obtain rfl : next = some 0#u64 := by
     cases next with
-    | none => simp [ports, finishing, host, follows, plain, event] at named
+    | none => simp [ports, finishing, host, takes', event] at named
     | some n =>
-      have : n.val = 0 := by simpa [ports, finishing, host, follows, plain, event] using named.symm
+      have : n.val = 0 := by simpa [ports, finishing, host, takes', event] using named.symm
       exact congrArg some (UScalar.eq_of_val_eq this)
   exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
-/-- **Nothing waits after the last completion**, so every admitted outcome has
+/-- **The card takes nobody after the last completion**, so every admitted outcome has
     no wake. -/
 theorem silent {rows : List Recorded} {req : Option scalar.SupersededTimer}
-    {r : TransitionResult (family (Role Kept)) .host} (plain : gate HPCC kept.state.pfc = none)
-    {a : Seen}
-    (call : Completes image (ports (finishing HPCC)) .HostTxComplete host
+    {r : TransitionResult (family (Role Kept)) .host} {a : Seen}
+    (nobody : takes kept.net kept.state [] = none)
+    (call : Completes image (ports finishing) .HostTxComplete host
       (event 3#u64 1#u16 10#u64 .TxComplete 10#u64) false (before kept 2 12 [] [] 10 a) 12#u64 rows
       req r) :
     rows.map Recorded.event = [] ∧ r.nextState.privateState = ⟨false, 3, 12, [], [], kept⟩ := by
@@ -72,22 +73,46 @@ theorem silent {rows : List Recorded} {req : Option scalar.SupersededTimer}
   obtain rfl : next = none := by
     cases next with
     | none => rfl
-    | some n => simp [ports, finishing, host, follows, plain] at named
+    | some n => simp [ports, finishing, host, nobody] at named
   exact ⟨rfl, rfl⟩
 
-/-- Under PFC a port stays asleep while every waiting class is paused. -/
-theorem stays_asleep {sets : Paused} (own : gate HPCC kept.state.pfc = some (sets, none))
-    {queue : List Nat} {seen : List Seen} (closed : ∀ s ∈ seen, passes kept.net sets s = false) :
-    follows HPCC kept queue seen = false := by
-  simp only [follows, own]
-  exact List.any_eq_false.mpr fun s mem => by simp [closed s mem]
+/-- **A host without link control wakes exactly if a packet waits**, as it does here. -/
+theorem wakes_plain (plain : kept.state.pfc = none) (seen : List Seen) :
+    (takes kept.net kept.state seen).isSome = !seen.isEmpty := by
+  have free : covers kept.state seen (firstOf kept.net kept.state.pfc seen) = fun _ => true := by
+    funext c; simp [covers, creditOf, plain]
+  have all := CardSpec.Card.serves_somebody (c := cardOf kept.state.pfc) (senders := kept.state.generators.val.length)
+    (paused := pausedOf kept.state.pfc) (front := frontOf seen (firstOf kept.net kept.state.pfc seen))
+  have keep (o : Option CardSpec.Choice) : o.filter (fun _ => true) = o := by cases o <;> rfl
+  simp only [takes, CardSpec.Card.sends, free, keep]
+  rw [Bool.eq_iff_iff, all]
+  cases seen <;> simp [plain, firstOf, frontOf, cardOf]
 
-/-- With credits, a head that they cannot pay for keeps the port asleep. -/
-theorem waits {sets : Paused} {credit : RustTime.image.CreditEgressState}
-    (own : gate HPCC kept.state.pfc = some (sets, some credit)) {a : RustTime.image.PacketDescriptor}
-    {queue : List Nat} {rest : List Seen}
-    (short : credit.available_credits.val * credit.unit_bytes.val < a.size_bytes.val) :
-    follows HPCC kept queue (some (none, a) :: rest) = false := by
-  simp [follows, own, affords, Nat.not_le.mpr short]
+/-- Under PFC a port stays asleep while every waiting class is paused, of the packets and of the senders. -/
+theorem stays_asleep {link : RustTime.image.HostPfcState} (own : kept.state.pfc = some link) {seen : List Seen}
+    (closed : ∀ s ∈ seen, passes kept.net link.paused_by_controller s = false)
+    (shut : ∀ k, paused link k = false → (card link).waiting k = ∅) : takes kept.net kept.state seen = none := by
+  have none' : firstOf kept.net kept.state.pfc seen = none := by
+    rw [own]; exact List.findIdx?_eq_none_iff.mpr fun s mem => by simp [closed s mem]
+  have nobody := CardSpec.Card.serves_somebody (c := cardOf kept.state.pfc) (senders := kept.state.generators.val.length)
+    (paused := pausedOf kept.state.pfc) (front := none)
+  simp only [takes, CardSpec.Card.sends, none', frontOf, Option.map_none]
+  have : (cardOf kept.state.pfc).choose kept.state.generators.val.length (pausedOf kept.state.pfc) none = none := by
+    rw [← Option.not_isSome_iff_eq_none, nobody]
+    simp only [own, cardOf, pausedOf, Option.map_some, Option.getD_some]
+    rintro (some' | ⟨k, open', p, mem⟩)
+    · cases some'
+    · rw [shut k open'] at mem; exact absurd mem (Finset.notMem_empty _)
+  rw [this]; rfl
+
+/-- With credits, a packet that they cannot pay for keeps the port asleep. -/
+theorem waits {credit : RustTime.image.CreditEgressState} (own : creditOf kept.state.pfc = some credit)
+    {seen : List Seen} {i : Nat} {a : RustTime.image.PacketDescriptor} (first : firstOf kept.net kept.state.pfc seen = some i)
+    (here : seen[i]? = some (some (none, a))) (short : credit.available_credits.val * credit.unit_bytes.val < a.size_bytes.val) :
+    takes kept.net kept.state seen ≠ some .queue := by
+  intro queue
+  have pays := (CardSpec.Card.sends_eq_some.mp queue).2
+  simp only [covers, own, Option.all_some, first, Option.bind_some, here, Option.any_some, affords, decide_eq_true_eq] at pays
+  omega
 
 end DispatchProof.HostArm.Witness

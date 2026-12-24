@@ -135,7 +135,7 @@ theorem metered_step (on : r.HPCC = true) (port : OnSpec.Port a.key.time_ns.val 
   have serve {h : model.TransitionHandler} (call : Serves r.image r.port h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :=
     (stamped_sends on port classes good.2 call).imp_left (And.intro (serves_ready call))
   have complete {h : model.TransitionHandler}
-      (call : Completes r.image (ports (HostArm.finishing r.HPCC)) h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :=
+      (call : Completes r.image (ports HostArm.finishing) h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :=
     (switch_ends port call).imp_left (And.intro (by obtain ⟨_, _, _, _, _, _, _, kind, _⟩ := call; exact kind))
   cases h with
   | HostTxReady => exact (serve call).imp_right fun rests => .inr (.inr rests)

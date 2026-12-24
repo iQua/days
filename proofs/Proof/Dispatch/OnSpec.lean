@@ -262,7 +262,7 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
       | false =>
         rcases host_pays telemetry free call with row | why
         exacts [.inl (.hostPays kind telemetry row), .inl (.hostIdle why)]
-  have complete : Completes r.image (ports (finishing r.HPCC)) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+  have complete : Completes r.image (ports finishing) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ ∨ SwiftTimer r.image a input := by
     exact fun call => .inl (.hostIdle (host_finishes call))
   cases h with
@@ -390,7 +390,7 @@ theorem switch_step {input : RoleState Rows .switch} {res : TransitionResult Row
       exacts [.meteredSends ready plain step row, .switchIdle step why same]
     · rcases credit_sends port plain call with row | ⟨why, same⟩
       exacts [.creditSends ready plain step row, .switchIdle step why same]
-  have complete : Completes r.image (ports (finishing r.HPCC)) h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+  have complete : Completes r.image (ports finishing) h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res →
       OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ := fun call => by
     rcases switch_ends port call with row | ⟨why, same⟩
     exacts [.switchEnds (by obtain ⟨_, _, _, _, _, _, _, kind, _⟩ := call; exact kind) step row, .switchIdle step why same]

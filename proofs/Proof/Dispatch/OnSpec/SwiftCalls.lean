@@ -197,7 +197,7 @@ theorem common_swift (call : bodies r h h (⟨id, .host, slot⟩ : NodeDescripto
     split at pick
     · obtain ⟨_, rfl⟩ := pick; rfl
     · obtain ⟨_, _, _, _, _, _, _, rfl⟩ := pick; rfl
-  have complete : Completes r.image (ports (finishing r.HPCC)) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+  have complete : Completes r.image (ports finishing) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
       res.nextState.privateState.rest.state.swift_receivers = input.privateState.rest.state.swift_receivers := by
     rintro ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩; rfl
   cases h with

@@ -118,8 +118,11 @@ theorem asked : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val, 
       · evaluate
       · simp [TcpProof.controlOf, TcpProof.Control.Valid, TcpProof.Control.Admitted, TcpProof.renoOf, TcpProof.Control.smss,
           TcpProof.Control.phase, TcpProof.Control.recover, TcpProof.phaseOf]
-    · refine ⟨fun _ _ => ?_, fun s back found => ?_⟩
+    · refine ⟨fun _ _ => ⟨?_, fun is => absurd is ?_⟩, fun s back found => ?_⟩
       · evaluate
+      · rintro (is | is)
+        · cases is
+        · simp [scalar.card.waits] at is
       · simp [scalar.selective.find_sender_mut] at found
   · look [] at mg
 
@@ -246,7 +249,7 @@ theorem flows_of {id : event.FlowId} {f : image.FlowDescriptor} (found : HostArm
   exact this
 
 theorem bound : Bound compiled := by
-  refine ⟨⟨?echoes, ?heard, ?pairs, ?rated, ?windows⟩, ?segments, ?paused, ?waits⟩
+  refine ⟨⟨?echoes, ?heard, ?pairs, ?rated, ?windows⟩, ?segments, ?paused, ?ascending⟩
   case segments =>
     look [kindOf]
   case echoes =>
@@ -305,31 +308,10 @@ theorem bound : Bound compiled := by
         look [none', eight] at mem
         subst mem
         simp [Ascending]
-  case waits =>
-    intro s ms l has
+  case ascending =>
+    intro s ms l has c mem
     look [] at ms
-    rcases ms with rfl | rfl <;> simp at has <;> subst has
-    all_goals
-      refine ⟨fun c mem => ?_, fun w mem => ?_, fun i _ _ g r cls _ _ _ _ at' kind c s here => ?_,
-        fun i _ _ g q cls _ _ _ at' kind => ?_⟩
-      · look [none', eight] at mem
-        subst mem
-        simp [Ascending]
-      · look [none', eight] at mem
-        subst mem
-        simp
-      · have empty : s = ⟨[]⟩ := by
-          have mem := List.mem_of_getElem? here
-          look [none', eight] at mem
-          exact mem
-        subst empty
-        have mg := List.mem_of_getElem? at'
-        look [] at mg
-        try (rcases mg with rfl | rfl <;> simp at kind)
-        try (subst kind; simp [HostArm.Stalled, PfcControl.HostRole.ParkedWork, PfcControl.Grid.senderState, PfcControl.Grid.pacerFor])
-      · have mg := List.mem_of_getElem? at'
-        look [] at mg
-        try (rcases mg with rfl | rfl <;> simp at kind)
+    rcases ms with rfl | rfl <;> simp at has <;> subst has <;> look [none', eight] at mem <;> subst mem <;> simp [Ascending]
   all_goals
     intro s ms g mg r kind
     look [] at ms
@@ -524,7 +506,28 @@ theorem paced : Paced compiled := by
 
 /-! ## Together -/
 
+/-- No sender waits for the card at the start: the one RoCE pair has its first tick. -/
+theorem attended : ∀ s ∈ compiled.host_states.val, HostArm.Attended compiled s.generators.val (HostArm.waitingOf s.pfc) ∧
+    HostArm.turnsOf s.generators.val.length s.pfc = true := by
+  intro s ms
+  look [] at ms
+  have empty : ∀ k : CardSpec.Class, HostArm.members (none'.val[k.val]'(by simp)) = [] := by
+    intro k; fin_cases k <;> rfl
+  rcases ms with rfl | rfl <;> refine ⟨⟨?_, fun k p => ?_⟩, by simp [HostArm.turnsOf]⟩
+  · intro s mem; look [none', eight] at mem; subst mem; simp [HostArm.members]
+  · rw [show HostArm.members (none'.val[k.val]'(by simp)) = [] from empty k]
+    refine ⟨fun mem => absurd mem List.not_mem_nil, fun ⟨g, at', waits, _⟩ => ?_⟩
+    have mg := List.mem_of_getElem? at'
+    look [] at mg
+    rcases mg with rfl | rfl <;> simp [scalar.card.waits] at waits
+  · intro s mem; look [none', eight] at mem; subst mem; simp [HostArm.members]
+  · rw [show HostArm.members (none'.val[k.val]'(by simp)) = [] from empty k]
+    refine ⟨fun mem => absurd mem List.not_mem_nil, fun ⟨g, at', _, _⟩ => ?_⟩
+    have mg := List.mem_of_getElem? at'
+    look [] at mg
+
 theorem approved : Approved false false compiled where
+  attended := attended
   flowIds := flow_ids
   packetIds := packet_ids
   nodeIds := node_ids

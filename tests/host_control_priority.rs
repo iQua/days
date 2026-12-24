@@ -368,8 +368,9 @@ fn the_cnp_first_fixture_matches_cpu_at_one_to_four_workers() {
 }
 
 /// Inserting a control packet should scan only the leading control packets and at most
-/// the first data packet. Removing the window in `roce_ack_first` and sending 4 MB per
-/// pair at line rate for up to 50 ms lets ACKs build a queue hundreds of packets deep.
+/// the first data packet. RoCE data does not wait in the queue of its host, so each host of
+/// `roce_ack_first` also sends plain packets at twice its share of the link. They queue
+/// hundreds deep while 4 MB per pair draw the ACKs.
 #[cfg(feature = "test")]
 #[test]
 fn placing_a_control_packet_inspects_the_queued_control_packets_not_the_data() {
@@ -383,6 +384,22 @@ fn placing_a_control_packet_inspects_the_queued_control_packets_not_the_data() {
         assert_eq!(deep.matches(from).count(), count, "{from}");
         deep = deep.replace(from, to);
     }
+    for (source, target) in [(0, 2), (2, 0)] {
+        deep += &format!(
+            r#"
+[[flow]]
+flow_type = "PacketDistribution"
+priority = 3
+graph = [[{source}, {target}]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 8000000
+arr_dist = {{ type = "Uniform", low = 0.000008, high = 0.000008 }}
+pkt_size_dist = {{ type = "DiscreteUniform", low = 1000, high = 1000 }}
+"#
+        );
+    }
     let directory = tempfile::TempDir::new().unwrap();
     let path = directory.path().join("roce_ack_first_deep.toml");
     std::fs::write(&path, deep).unwrap();
@@ -393,7 +410,7 @@ fn placing_a_control_packet_inspects_the_queued_control_packets_not_the_data() {
     println!("record=control_insert_scans {scans:?}");
     assert!(
         scans.inserts > 1_000 && scans.deepest_queue >= 100,
-        "the variant queues ACKs into deep host queues: {scans:?}"
+        "the variant puts ACKs into deep host queues: {scans:?}"
     );
     assert!(
         scans.inspected <= 2 * scans.inserts,

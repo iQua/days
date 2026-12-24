@@ -38,7 +38,7 @@ theorem first_of {t : Tables r.d r.image} {m : Machine r} (o : SwiftOpen m t) : 
 structure Shipped (r : Setting HeapT M A Y) (t : Tables r.d r.image) (SWIFT : Bool) : Prop where
   machine : Machine r
   shared : Shared machine t
-  proves : ∀ h, Proves machine r.port.choice h (ranBodies SWIFT r h)
+  proves : ∀ h, Proves machine (HostArm.wakeChoice r.port) h (ranBodies SWIFT r h)
   nodes : r.d.nodes = r.net.nodes.deref
   ops : r.d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch r.HPCC r.SPRAY SWIFT
   /-- The packet of a timer that carries no packet for later is there from the start, and it goes nowhere. -/

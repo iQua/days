@@ -515,7 +515,7 @@ theorem Adds.step {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq : 
     · obtain ⟨_, rfl⟩ := pick; exact ⟨tame, rfl⟩
     · obtain ⟨_, _, _, _, _, _, _, rfl⟩ := pick
       exact ⟨fun t d mem => tame t d (List.mem_of_mem_eraseIdx mem), rfl⟩
-  have complete : Completes r.image (ports (finishing r.HPCC)) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+  have complete : Completes r.image (ports finishing) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
       Adds W input.privateState.rest res.nextState.privateState.rest res.nextState.privateState.waiting := by
     rintro ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩
     exact ⟨tame, rfl⟩

@@ -370,7 +370,7 @@ theorem Steadies.step {id : Nat} {mark : Bool} {seq : U64} {rows : List Recorded
     split at pick
     · obtain ⟨_, rfl⟩ := pick; rfl
     · obtain ⟨_, _, _, _, _, _, _, rfl⟩ := pick; rfl
-  have complete : Completes r.image (ports (finishing r.HPCC)) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+  have complete : Completes r.image (ports finishing) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
       res.nextState.privateState.rest.state.generators = input.privateState.rest.state.generators := by
     rintro ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩; rfl
   cases h with

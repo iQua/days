@@ -172,7 +172,7 @@ theorem first_run (p : Approved HPCC SPRAY im)
     (calls : Calls c d q x y (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final)
     (memory : ∀ visit ∈ log, StorageOK c visit) :
     let r := (first HPCC SPRAY c d sides im x log).setting
-    ∃ before, InitialMachine r.image before ∧ Lawful r.image r.port.choice (Dispatched (bodies r)) ∧
+    ∃ before, InitialMachine r.image before ∧ Lawful r.image (HostArm.wakeChoice r.port) (Dispatched (bodies r)) ∧
       ∃ frames after, Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log
         frames after ∧
       Ledger.Sees HostArm.kindOf (Completion.ledger final) (observe after) := by

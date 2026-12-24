@@ -13,6 +13,7 @@ namespace DispatchProof.OnSpec
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm HostArm Assembly
+open Alarm (Alarms)
 
 /-- The plan of the stages does not change, so a host never gets its first stage. -/
 theorem Staged.planned {l l' : List (Option image.CollectiveStage)} (same : planned l' = planned l) (has : Staged l') : Staged l := by
@@ -95,38 +96,31 @@ inductive Moved (HPCC : Bool) (k : HostArm.Kept) (a : Raw) : image.FlowGenerator
   | tallied {g : image.FlowGeneratorState} {count : U64} (one : count.val = g.feedback.arrivals.val + 1) :
       Moved HPCC k a g { g with feedback := { g.feedback with arrivals := count } }
   /-- An acknowledgment or a NACK of a Go-back-N pair. -/
-  | roceAck {cls packet header nack position g out} (what : Says packet.kind header nack)
-      (step : Reacts a.target k.net.stop_time_ns cls packet header nack k.state.pfc position g a out) : Moved HPCC k a g out.generator
-  | selectiveAck {packet said position g out} (own : g.flow = packet.flow)
-      (step : SelectiveReacts a.target k.net packet said k.state.roce_selective k.state.pfc position g a out) :
-      Moved HPCC k a g out.generator
-  | hpccAck {packet header nack hops position g out} (on : HPCC = true)
-      (step : HpccReacts a.target k.net packet header nack hops k.state.pfc position g a out) : Moved HPCC k a g out.generator
+  | roceAck {packet hops position g out} (own : g.flow = packet.flow)
+      (step : roceHears k.net packet hops k.state.roce_selective k.state.pfc position g a out) : Moved HPCC k a g out.generator
+  | selectiveAck {packet hops position g out} (own : g.flow = packet.flow)
+      (step : selectiveHears k.net packet hops k.state.roce_selective k.state.pfc position g a out) : Moved HPCC k a g out.generator
+  | hpccAck {packet hops position g out} (on : HPCC = true) (own : g.flow = packet.flow)
+      (step : hpccHears k.net packet hops k.state.roce_selective k.state.pfc position g a out) : Moved HPCC k a g out.generator
   /-- The timeout of a queue pair. -/
   | pairTimeout {flow position g new} (own : g.flow = flow)
-      (step : anyQp k.net flow k.state.pfc k.state.roce_selective position g a (some new)) : Moved HPCC k a g new.generator
+      (step : anyQp k.net flow k.state.roce_selective position g a (some new)) : Moved HPCC k a g new.generator
   /-- The pacing tick of a queue pair. -/
-  | pairTick {found : Option roce_selective.RoceSelectiveSenderState} {flow position count g next sourced step g' seq total pfc sel}
-      (here : g ∈ k.state.generators.val) (own : g.flow = flow) (which : scalar.selective.find_sender k.state.roce_selective flow = ok found) (size : count.val = k.net.nodes.val.length)
-      (step : scalar.host.pair.tick (transportOf g.kind found.isSome) HPCC
-        { network := k.net, full := false, node := a.target, node_count := count, parent := a, flow := flow, position := position }
-        g next sourced k.state.pfc k.state.roce_selective ⟨none, none⟩ = ok (.Ok step, g', seq, total, pfc, sel, ⟨none, none⟩)) :
-      Moved HPCC k a g g'
-  /-- A pair that waited for the link starts again. -/
-  | restart {C : Type} {read : core.ops.function.Fn C event.FlowId (core.result.Result U8 scalar.ExecutionError)} {ctx : C}
-      {g records o g' records'}
-      (step : scalar.pfc.resume.restart_one read a k.net.stop_time_ns g k.state.roce_selective ctx records = ok (.Ok o, g', records')) :
-      Moved HPCC k a g g'
+  | pairTick {flow position g new} (own : g.flow = flow)
+      (step : tickQp k.net flow k.state.roce_selective position g a (some new)) : Moved HPCC k a g new.generator
+  /-- The next frame of a queue pair, when the card takes the pair. -/
+  | pairSends {place class' link g count token o port}
+      (step : Sending k.net k.state a place class' link g count token o port) : Moved HPCC k a g o.new.generator
   /-- The end of a stage, at a pacing timer. -/
   | ends {message flow stage g g' signal way} (staged : ∀ s, stage = some s → Staged k.state.stages.val) (step : StageEnds message a.target a flow stage g g' signal way)
       {timer : a.kind = .PacingTimer} : Moved HPCC k a g g'
   /-- The start of a sender of a stage. -/
-  | start {flow sel stage b m port g} (staged : Staged k.state.stages.val) (step : HostArm.Starts k.net a.target flow a.key.time_ns g stage b m port) :
+  | start {flow stage b m port g} (staged : Staged k.state.stages.val) (step : HostArm.Starts k.net a.target flow a.key.time_ns g stage b m port) :
       Moved HPCC k a g m.sender
 
 variable {HPCC : Bool} {k : HostArm.Kept} {a : Raw}
 
-theorem Moved.openings {sel} {b c : Board} {ms : List Begun}
+theorem Moved.openings {b c : Board} {ms : List Begun}
     (has : Staged b.stages.val → Staged k.state.stages.val)
     (all : Openings k.net a.target a.key.time_ns b ms c) : Path (Moved HPCC k a) b.senders.val c.senders.val := by
   induction all with
@@ -139,14 +133,14 @@ theorem Moved.openings {sel} {b c : Board} {ms : List Begun}
     have := Path.set at' (Moved.start (HPCC := HPCC) (k := k) staged starts)
     simpa using this
 
-theorem Moved.ensues {sel} {b c : Board} {ms : List Begun}
+theorem Moved.ensues {b c : Board} {ms : List Begun}
     (has : Staged b.stages.val → Staged k.state.stages.val)
     (all : Ensues k.net a.target a.key.time_ns b ms c) : Path (Moved HPCC k a) b.senders.val c.senders.val := by
   rcases all with ⟨_, _, rfl⟩ | ⟨_, all⟩
   · exact .refl _
   · exact Moved.openings has all
 
-theorem Moved.arrived {sel flow progress} {b c : Board} {ms : List Begun}
+theorem Moved.arrived {flow progress} {b c : Board} {ms : List Begun}
     (has : Staged b.stages.val → Staged k.state.stages.val)
     (all : Arrived k.net a.target a.key.time_ns flow progress b ms c) : Path (Moved HPCC k a) b.senders.val c.senders.val := by
   obtain ⟨_, _, _, counts, all⟩ := all
@@ -170,7 +164,7 @@ theorem Moved.pairStep {net packet last} {b c : Board} (step : PairStep net pack
   · rw [step]
   · exact (Moved.pairEnds step).2
 
-theorem Moved.pairFollows {sel ended ack} {b c : Board} {ms : List Begun}
+theorem Moved.pairFollows {ended ack} {b c : Board} {ms : List Begun}
     (has : Staged b.stages.val → Staged k.state.stages.val)
     (all : PairFollows k.net a.target a.key.time_ns ended ack b ms c) : Path (Moved HPCC k a) b.senders.val c.senders.val := by
   unfold PairFollows at all
@@ -255,6 +249,17 @@ theorem Moved.follows {first : Plan HostArm.Kept} {slot : stage_index.HostStageS
     Path (Moved HPCC input.privateState.rest a) input.privateState.rest.state.generators.val
       (withStarts first slot c ms).rest.state.generators.val := one.trans two
 
+/-- Feedback moves its pair by the reaction of the transport, and the stages that wait for the pair start others. -/
+theorem Moved.pair {hears : Hears} (names : Named input.privateState.rest)
+    (one : ∀ {packet hops position g out}, g.flow = packet.flow →
+      hears input.privateState.rest.net packet hops input.privateState.rest.state.roce_selective input.privateState.rest.state.pfc
+        position g a out → Moved HPCC input.privateState.rest a g out.generator)
+    (does : pairReplies sent carried hears .host input a plan timer) :
+    Path (Moved HPCC input.privateState.rest a) input.privateState.rest.state.generators.val
+      plan.rest.state.generators.val := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, index, first, at', step, ⟨_, _, _, _, _, _, rfl⟩, _, rfl, starts, rfl, _⟩ := does
+  exact Moved.follows (Path.at at' (one (names ⟨_, index, first⟩ at') step)) (Moved.pairFollows id starts)
+
 /-- **A packet from a link moves the senders of its host only by listed calls.** -/
 theorem Moved.replies (names : Named input.privateState.rest) (does : hostReplies HPCC sent carried .host input a plan timer) :
     Path (Moved HPCC input.privateState.rest a) input.privateState.rest.state.generators.val
@@ -287,47 +292,30 @@ theorem Moved.replies (names : Named input.privateState.rest) (does : hostReplie
   | cnp =>
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, at', step, rfl, _⟩ := does
     exact Path.at at' (.cnp step)
-  | roceFeedback =>
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, what, _, _, at', _, step, rfl, starts, rfl, _⟩ := does
-    exact Moved.follows (Path.at at' (.roceAck what step)) (Moved.pairFollows id starts)
+  | roceFeedback => exact Moved.pair names (fun own step => .roceAck own step) does
   | selectiveData =>
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, starts, rfl, _⟩ := does
     exact Moved.follows (.refl _) (Moved.arrived id starts)
-  | selectiveFeedback =>
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, index, first, at', step, rfl, starts, rfl, _⟩ := does
-    exact Moved.follows (Path.at at' (.selectiveAck (names ⟨_, index, first⟩ at') step)) (Moved.pairFollows id starts)
+  | selectiveFeedback => exact Moved.pair names (fun own step => .selectiveAck own step) does
   | hpccData =>
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, starts, rfl, _⟩ := does
     exact Moved.follows (.refl _) (Moved.arrived id starts)
-  | hpccFeedback =>
-    obtain ⟨on, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, at', step, rfl, starts, rfl, _⟩ := does
-    exact Moved.follows (Path.at at' (.hpccAck on step)) (Moved.pairFollows id starts)
-  | pause =>
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, resumed, rfl, _⟩ := does
-    unfold Resumed at resumed
-    split at resumed
-    · obtain ⟨_, _, _, _, _, _, _, _, _, starts, _⟩ := resumed
-      exact restarted_each starts Path.refl fun at' one rest => (Path.set at' (.restart one)).trans rest
-    · obtain ⟨_, _, _, rfl, _⟩ := resumed; exact .refl _
-  | credit =>
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, starts, rfl, _⟩ := does
-    exact restarted_each starts Path.refl fun at' one rest => (Path.set at' (.restart one)).trans rest
+  | hpccFeedback => exact Moved.pair names (fun own step => .hpccAck does.1 own step) does.2
+  | pause => obtain ⟨_, _, _, _, _, _, _, _, _, rfl, _, rfl, _⟩ := does; exact .refl _
+  | credit => obtain ⟨_, _, _, _, _, _, _, _, _, rfl, _, rfl, _⟩ := does; exact .refl _
   | notice =>
     obtain ⟨_, _, _, _, _, _, _, _, _, _, counts, starts, rfl, _⟩ := does
     obtain ⟨-, C, -, -⟩ := noted (fixed := plannedOf) (fun _ _ => rfl) counts
     exact Moved.ensues (fun is => Staged.planned (l := input.privateState.rest.state.stages.val) C.same (by exact is)) starts
 
 /-- **A pacing timer moves the senders only by listed calls.** -/
-theorem Moved.paces {image : SimulationImage Rows} {timed : Nat → Option Content} (names : Named input.privateState.rest)
-    (timer : a.kind = .PacingTimer) (does : Paces HPCC image timed .host input a plan) :
+theorem Moved.paces {image : SimulationImage Rows} {timed : Nat → Option Content} 
+    (timer : a.kind = .PacingTimer) (does : Paces image timed .host input a plan) :
     Path (Moved HPCC input.privateState.rest a) input.privateState.rest.state.generators.val
       plan.rest.state.generators.val := by
   obtain ⟨own, b, mark, does, rfl⟩ := does
   change Path _ _ b.state.generators.val
   cases does with
-  | pair _ _ does =>
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, finds, at', which, size, step, rfl⟩ := does
-    exact Path.at at' (.pairTick (List.mem_of_getElem? at') (names finds at') which size step)
   | source _ _ _ does =>
     obtain ⟨_, _, _, _, _, _, _, _, at', step, _, rfl⟩ := does
     exact Path.at at' (.source step)
@@ -354,6 +342,24 @@ theorem Moved.injects {brings : Raw → Seen} {marks : Mark} (arrives : a.kind =
       (List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1) (.tcpSend prepares)
     rw [List.set_set] at two
     exact one.trans two
+
+/-- **The timer of a pair moves no other sender.** -/
+theorem Moved.alarms {image : SimulationImage Rows} {flowOf : Raw → Nat} {qp : Qp} {h : model.TransitionHandler} {id slot : Nat} {mark : Bool}
+    {seq : U64} {rows : List Recorded} {req : Option scalar.SupersededTimer} {res : TransitionResult Rows .host}
+    {input : RoleState Rows .host} (names : Named input.privateState.rest)
+    (one : ∀ {flow position g new}, g.flow = flow →
+      qp input.privateState.rest.net flow input.privateState.rest.state.roce_selective position g a (some new) →
+      Moved HPCC input.privateState.rest a g new.generator)
+    (call : Alarms image (Renews flowOf qp) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
+    Path (Moved HPCC input.privateState.rest a) input.privateState.rest.state.generators.val
+      res.nextState.privateState.rest.state.generators.val := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, rest, ops, _, _, _, renews, _, _, _, _, rfl⟩ := call
+  obtain ⟨_, _, _, _, out, _, index, first, at', step, how⟩ := renews
+  cases out with
+  | none => obtain ⟨rfl, _⟩ := how; exact .refl _
+  | some new =>
+    obtain ⟨_, ⟨_, _, _, _, _, _, rfl⟩, _⟩ := how
+    exact Path.at at' (one (names ⟨_, index, first⟩ at') step)
 
 /-- **A timeout moves the senders only by listed calls.** -/
 theorem Moved.timeouts (does : TcpTimeout.Timeouts input a plan) :
@@ -385,30 +391,36 @@ theorem host_moves {input : RoleState Rows .host} (names : Named input.privateSt
     split at pick
     · obtain ⟨_, rfl⟩ := pick; rfl
     · obtain ⟨_, _, _, _, _, _, _, rfl⟩ := pick; rfl
-  have complete : Completes r.image (ports (finishing r.HPCC)) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+  have complete : Completes r.image (ports finishing) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
       res.nextState.privateState.rest.state.generators = input.privateState.rest.state.generators := by
     rintro ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩; rfl
+  have ready : Wakes r.image (fun _ d => d) (pathsOf r.values.chosen) r.port h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+      Path (Moved r.HPCC input.privateState.rest a) input.privateState.rest.state.generators.val
+        res.nextState.privateState.rest.state.generators.val := by
+    rintro (⟨_, _, _, _, _, _, _, _, _, _, _, _, call⟩ | ⟨_, call⟩)
+    · rw [call.result]
+      obtain ⟨_, _, _, _, _, _, _, _, _, _, sending, _, rfl⟩ := call.does
+      exact Path.at sending.sender (.pairSends sending)
+    · rw [serve call]; exact .refl _
   cases h with
-  | HostTxReady => rw [serve call]; exact .refl _
-  | SwitchTxReady => rw [serve call]; exact .refl _
+  | HostTxReady => exact ready call
+  | SwitchTxReady => exact ready call
   | HostTxComplete => rw [complete call]; exact .refl _
   | SwitchTxComplete => rw [complete call]; exact .refl _
   | HostPacketArrival =>
     obtain ⟨p, q, busy, marks, _, _, plan, call⟩ := call
     rw [call.result]; exact Moved.injects (raised (congrArg Prod.snd call.branch)) call.does
   | HostRetransmissionTimeout =>
-    rcases call with ⟨_, _, _, _, _, _, _, _, _, _, rest, ops, _, _, renews, _, _, _, _, rfl⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
-    · obtain ⟨_, _, _, _, out, _, index, first, at', step, how⟩ := renews
-      cases out with
-      | none => obtain ⟨rfl, _⟩ := how; exact .refl _
-      | some new => obtain ⟨_, rfl⟩ := how; exact Path.at at' (.pairTimeout (names ⟨_, index, first⟩ at') step)
+    rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
+    · exact Moved.alarms names (fun own step => .pairTimeout own step) call
     · rw [call.result]; exact Moved.timeouts call.does
   | HostRemoteArrival =>
     obtain ⟨⟨p, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
     rw [call.result]; exact Moved.replies names call.does
   | HostPacingTimer =>
-    obtain ⟨p, q, busy, marks, _, _, plan, call⟩ := call
-    rw [call.result]; exact Moved.paces names (raised (congrArg Prod.snd call.branch)) call.does
+    rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
+    · exact Moved.alarms names (fun own step => .pairTick own step) call
+    · rw [call.result]; exact Moved.paces (raised (congrArg Prod.snd call.branch)) call.does
   | SwitchRemoteArrival =>
     obtain ⟨_, _, _, _, _, call⟩ := call
     exact absurd call.switch (by simp)
