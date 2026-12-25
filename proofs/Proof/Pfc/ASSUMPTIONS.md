@@ -44,6 +44,16 @@ The [trust boundary](../../THREAT_MODEL.md) applies.
   elapsed-time and ordinary emission bounds, the initial payload IDs
   and the sequence of actual writes. [The issue bound](ForecastIssue.lean)
   then gives space in the clock and origin words and a fresh payload.
+- *The events reserved for a host.* `reserve::controls` counts, for each host, exactly the control frames that the switches can still
+  send to it and those on the way (`controls_exact`), and `reserve::host` adds this number to the events of the host (`host_counts`,
+  [ValidatedHost.lean](ValidatedHost.lean)). At most so many frames reach the host in a run (`Reached.counted`,
+  [HostControls.lean](HostControls.lean)), and each sends at most one event, so the reserve is enough for them (`host_reserved`,
+  [HostBudget.lean](../Dispatch/OnSpec/HostBudget.lean)). The premise `Reached`
+  says which frames the run delivers: over lanes that end at the host, those of the image each at most once, and on each lane at most as many new ones
+  as its monitors can send. `left` says that the validator still counts a transmission of the host whenever its card would take
+  somebody after such a frame. No theorem about a run uses `host_reserved`. If a reserve were too small, Scalar would not give a wrong
+  result: each event gets its number from `ChildEmission::emit`, which ends the run with `OriginSequenceOverflow` when no number is left (read in
+  `executor/src/scalar/switch.rs`).
 - [Dependencies](Scope.lean) use all controlled link/class pairs, both
   declared directions of each flow and the remaining reverse suffix for
   generic feedback. Given complete route and packet iteration and the

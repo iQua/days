@@ -1,5 +1,4 @@
-import Proof.Pfc.ValidatedOrigin
-import Proof.Pfc.ValidatedReconcile
+import Proof.Pfc.ValidatedControls
 
 namespace PfcControl.Validated
 
@@ -119,5 +118,35 @@ theorem host_valid {R C : Type} {next : Receivers R} {it : R}
     change still.val ≠ 0 at busy
     rw [← run.1, ← run.2, ite_eq_right busy, plus_wide plus, plus_wide ask]
     exact ⟨rest, rfl⟩
+
+variable {H : Type} {ops : History H} {cur : Option H} {v : Commands}
+  {nodes : Slice NodeDescriptor} {channels : Slice RemoteChannel} {work : Slice ControlWork}
+  {node : NodeDescriptor} {target : Nat}
+
+/-- **What a host can still send and cause**, with the count of `reserve::controls`: the closure of the caller reads the slot
+of the host in the table that this function fills from zero (`counts`). A host without a transmission left causes nothing. -/
+theorem host_counts {R C : Type} {next : Receivers R} {it : R}
+    {pending : core.ops.function.FnOnce C Unit U128} {ctx : C}
+    {roce : Roce} {queued tx events remaining used : U128}
+    {sending : List SenderCounts} {receiving : List ReceiverCounts} {zeros : Slice U128}
+    (reads : ReadsCommands ops cur v)
+    (valid : ∀ c ∈ channels.val, c.target.val < nodes.val.length)
+    (aligned : work.val.length = channels.val.length)
+    (atNode : nodes.val[target]? = some node) (isHost : node.kind = .Host)
+    (zero : zeros.val[target]? = some 0#u128)
+    (counts : ∀ frames, pending.call_once ctx () = ok frames →
+      ∃ out, controls ops nodes channels work cur zeros = ok out ∧ out.val[target]? = some frames)
+    (sent : senders sending ⟨0#u128⟩ = ok roce) (enum : Enumerates next it receiving)
+    (run : host next pending roce it queued tx events ctx = ok (remaining, used)) :
+    remaining.val = tx.val - (residentData sending + residentReplies receiving - queued.val) ∧
+      used.val = events.val +
+        if remaining.val = 0 then 0 else tx.val + stillArriving v target 0 channels.val work.val := by
+  obtain ⟨frames, called, rest, all⟩ := host_valid sent enum run
+  obtain ⟨out, filled, at_⟩ := counts frames called
+  obtain ⟨row, slot, total⟩ := controls_exact reads valid aligned atNode isHost zero filled
+  rw [at_, Option.some.injEq] at slot
+  refine ⟨rest, ?_⟩
+  rw [all, slot, total]
+  simp
 
 end PfcControl.Validated
