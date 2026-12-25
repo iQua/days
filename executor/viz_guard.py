@@ -25,7 +25,7 @@ METAL_HOT = (
     '<days_executor::metal::DirectMetal>::run',
     '<days_executor::metal::DirectMetal>::compact',
     '<days_executor::metal::DirectMetal>::device_memory_limit',
-    '<days_executor::metal::MetalExecutor>::new',
+    '<days_executor::metal::MetalExecutor>::cached',
     'days_executor::metal::compile_library',
     'days_executor::metal::create_pipeline',
     'days_executor::metal::selected_round_kernel',
