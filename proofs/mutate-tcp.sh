@@ -37,7 +37,7 @@ if [[ $selected == all || $selected == control ]]; then
   mutate dup-threshold "$tcp" Control.dup_ack_refines \
     '} else if (duplicate_acks == 3) & (self.recovery_high_sequence() == 0) {' \
     '} else if (duplicate_acks == 2) & (self.recovery_high_sequence() == 0) {' "Tactic \`rfl\` failed"
-  mutate recovery-clear "$tcp" Control.new_ack_refines \
+  mutate recovery-clear "$tcp" Control.new_ack_mode_refines \
     'if high != 0 && acknowledgment > high {' 'if high != 0 && acknowledgment >= high {' \
     'Type mismatch'
 fi
