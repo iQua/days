@@ -324,6 +324,11 @@ fn append_host(host: &mut HostState, mut new: HostState) {
         host.stages.append(&mut new.stages);
         host.generators.append(&mut new.generators);
     }
+    // The first RoCE sender of a host brings the state of its card. A live card stays: the new
+    // senders do not wait yet, and appending them moves no place in `waiting` or `next`.
+    if host.pfc.is_none() {
+        host.pfc = new.pfc;
+    }
     // New flow IDs follow every live one, so appending keeps the table in ascending order.
     if !new.tcp_receivers.is_empty() {
         let all = host.tcp_receivers.iter().chain(&new.tcp_receivers);

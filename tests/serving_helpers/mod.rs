@@ -14,7 +14,6 @@ arr_dist = { type = "Uniform", low = 1, high = 1 }
 pkt_size_dist = { type = "DiscreteUniform", low = 9000, high = 9000 }
 [dcqcn]
 max_rate_gbps = 400.0
-pacing_interval_ns = 180
 [roce]
 retransmit_timeout_ns = 0
 feedback_priority = 3
