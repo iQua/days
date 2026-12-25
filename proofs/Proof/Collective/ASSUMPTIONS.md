@@ -238,7 +238,9 @@ Endpoints roots.
   word sizes. The direct no-`after` result needs no list space.
 - `Matrices` is the boundary to the seeded matrix. The compiler's glue calls
   the executor's `SeededAllToAll::bytes`, whose `bytes_in` the Seeded row
-  proves; the one-line wrapper is outside both extractions. `seeded_lowers`
+  proves, once for each routing, and transposes and scales the copies for the
+  collectives that share it. This glue is outside both extractions; a test
+  compares it with `bytes` for each collective. `seeded_lowers`
   also assumes the returned matrix has `n²` entries, as every matrix from
   `bytes` does.
 - `Admitted` lists what admission establishes for a key, and `Ready` the

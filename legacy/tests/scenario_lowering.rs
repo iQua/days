@@ -1186,7 +1186,7 @@ fn configured_tcp_rejects_options_outside_loss_only_profile() {
         (
             "bbr",
             "size = 4096\narr_dist = { type = \"Uniform\", low = 1.0, high = 1.0 }\npkt_size_dist = { type = \"DiscreteUniform\", low = 512, high = 512 }\n[flow.traffic.tcp]\ncc_algorithm = \"TCPBBR\"",
-            "unsupported TCP congestion control `TCPBBR`; Days executor supports exact Reno and CUBIC",
+            "unsupported TCP congestion control `TCPBBR`; Days supports Reno, CUBIC and DCTCP",
         ),
         (
             "ecn",

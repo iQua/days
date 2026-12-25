@@ -3780,6 +3780,7 @@ fn derived_channel_stream_capacities(
             }
         }
     }
+    crate::device_credit::count_credit_returns(image, &channels, &mut packet_counts);
     Ok(image
         .channels
         .iter()
@@ -3787,7 +3788,7 @@ fn derived_channel_stream_capacities(
         .map(|(channel, descriptor)| {
             let packet_count = packet_counts[channel];
             let Some(serialization) = minimum_serialization[channel] else {
-                return 2;
+                return packet_count.saturating_add(2);
             };
             let horizon_emissions = lookahead.map_or(packet_count, |horizon| {
                 usize::try_from(horizon.div_ceil(serialization))

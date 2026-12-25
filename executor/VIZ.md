@@ -74,7 +74,7 @@ Keep the selected module for the entire run, including capacity retries.
 ## Verification contract
 
 Use an unstripped native release build on arm64 macOS with Xcode tools or
-x86-64 Linux. Clear Rust flag overrides and compiler wrappers. The helper
+x86-64 Linux with `c++filt` (GNU binutils). Clear Rust flag overrides and compiler wrappers. The helper
 checks the libraries' effective cfg arguments as well as Cargo's feature
 list. It checks the ordinary archive digest and verifies the linked hot
 routines in both executables against the ordinary object code. It resolves
