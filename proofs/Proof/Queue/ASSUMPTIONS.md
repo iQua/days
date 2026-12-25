@@ -62,14 +62,9 @@ applies. The remaining obligations are listed last.
   the step's decision to `QueueSpec.arrival` without a veto,
   `arrived_agrees` the resulting queue, bytes, drops and request to
   `Port.accept` and `Port.wake`, `served_agrees` head service to
-  `Port.serve`, `ready_agrees` and `completed_agrees` the plain host to
-  `Port.serve` and `Port.complete`, and `service_times` the
+  `Port.serve`, and `service_times` the
   specification's `serviceTimes` to the Days link formula that
   `TimeProof.link_arrival_time_ns_refines` proves for the shipped code.
-- **Host service without PFC or credit.** `QueueRole.ready_plain` and
-  `QueueRole.complete_plain` cover `pfc::host::{ready,complete}` with no
-  control: the head is served, and a completion reserves a request when a
-  packet waits and none is pending.
 
 ## Records and totals (row Q1b)
 

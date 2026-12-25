@@ -85,13 +85,19 @@ The [trust boundary](../../THREAT_MODEL.md) applies.
 ## Port transitions
 
 - [Reception](Reception.lean) takes matching controller sets, mask,
-  resident queue and optional FIFO index or parked positions. The
+  resident queue and optional FIFO index. The
   [delivery join](ReceptionTransmission.lean) requires the dispatcher
   to deliver the exact sent descriptor and event. The receiving step
-  commits the assignment and its record, terminal disposition, wake
-  and restart effects. [Index maintenance](SwitchRestore.lean) and
-  [inventory reuse](HostRoleRecheck.lean) use the same storage view
-  at the following call.
+  commits the assignment and its record, the terminal disposition and the
+  wake of a switch port. [Index maintenance](SwitchRestore.lean) uses the
+  same storage view at the following call.
+- [A frame at a host](ReceptionHost.lean) edits the controller sets of the
+  host, and the call reports whether it released the class. Who sends then
+  is the choice of the network card of the host. Its rule is in
+  [Card/Spec.lean](../Card/Spec.lean), and [Dispatch](../Dispatch/ASSUMPTIONS.md)
+  proves for a whole run that the shipped host follows it: a sender or a
+  packet of a paused class is not taken, and the host asks its card
+  when a frame releases a class.
 - [Switch service](SwitchRole.lean) uses the actual queue-policy
   response, physical insertion or removal at the chosen position,
   scheduler choice among the eligible candidates, and ordinary link
@@ -101,30 +107,15 @@ The [trust boundary](../../THREAT_MODEL.md) applies.
   service and late errors have distinct effects. WFQ tags pass through
   the policy interface. SP trace attribution and scheduler arithmetic
   belong to their respective rows.
-- [Host service](HostRole.lean) takes the actual flow and stage
-  binding, queue-pair and controller states, positive pacing intervals,
-  and the outcomes of ordinary transport, feedback and timeout steps.
-  The PFC decisions cover eligibility, park, release, settlement,
-  inventory edits and the resulting ordered observations.
-  [TickPrefix](HostRoleTick.lean) uses the keyed generator position
-  and the slice read and writeback at that position. The caller supplies
-  the same slot through `ProbedTable::index_mut`, calls `armed`,
-  `snapshot`, `activate` and `tick` in order and passes their results
-  to the next call. This wiring is reviewed. The equations cover the
-  extracted calls, including `Blocked::record` on the blocked branch.
   Hosts share the [service suffix](SwitchSuffix.lean) with switches.
   Success uses the event's target as the host, strictly later completion
   and delivery instants, and space for both children and their ordinals.
-  The [wake count](HostWake.lean) requires chronological delivery without
-  duplication, retention of the pending opportunity and the ordinary
-  queue effects between controls. It derives the distinct competing
-  PAUSEs charged for lost opportunities.
 
 ## Evidence and limits
 
 [CI](../../check.sh) checks the premises on Scalar runs. The
 [checkpoint](ValidatedWitness.lean), [order](InFlightWitness.lean),
-[reception](ReceptionWitness.lean), [host](HostRoleWitness.lean) and
+[reception](ReceptionWitness.lean) and
 [switch](SwitchWitness.lean) witnesses use unedited cuts. The order
 test also checks two external schedules one nanosecond apart.
 [Mutations](../../mutate-pfc.sh) change the live Rust decisions in

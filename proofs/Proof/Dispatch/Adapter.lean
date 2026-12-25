@@ -53,7 +53,7 @@ theorem TimerBuffer.initial (buf : TimerBuffer d v) {x : X} {s : MachineState S}
   (buf.valid x s).mpr ⟨empty, rest⟩
 
 /-- A driver whose `take_timers_into` never hands over a timer and keeps
-    its state, such as the projected FIFO port of `Port.lean`. -/
+    its state. -/
 def TimerBuffer.idle (d : Driver A X Y) (v : View S X)
     (take : ∀ y prev, d.ops.take_timers_into y prev = ok (y, alloc.vec.Vec.new _)) :
     TimerBuffer d v where

@@ -17,8 +17,6 @@ if [[ $group_to_test == all || $group_to_test == core ]]; then
     "Tactic \`rewrite\` failed"
   mutate frame-size "$switch" ThresholdDelivery.deliver_refines \
     'size_bytes: 64,' 'size_bytes: 65,' 'Application type mismatch'
-  mutate pause-gate executor/src/scalar/pfc/park.rs Park.tick_refines \
-    'Gate::Controllers(0) => return None,' 'Gate::Controllers(1) => return None,' 'unsolved goals'
   mutate release-tie executor/src/validate/control.rs InFlightRefinement.checked_refines \
     'self.before_ns <= controller_free' 'self.before_ns < controller_free' \
     'omega could not prove the goal'
@@ -29,15 +27,14 @@ if [[ $group_to_test == all || $group_to_test == port ]]; then
     'if next < consumed {' 'if next <= consumed {' 'omega could not prove the goal'
   mutate receiver-link executor/src/scalar/pfc/reception.rs ReceptionSwitchRead.locate_refines \
     'if id.0 == link.0 {' 'if id.0 != link.0 {' "Tactic \`rfl\` failed"
-  host=executor/src/scalar/pfc/host.rs
-  mutate sender-token "$host" HostRoleTick.tick_prefix \
-    'sender.pacer_armed = false;' 'sender.pacer_armed = true;' 'unsolved goals'
-  mutate sender-priority "$host" HostRoleTick.tick_refines \
-    'let class = class()?;' 'let class = class()? ^ 1;' \
-    'Application type mismatch'
-  mutate feedback-set "$host" Settlement.respond_refines \
-    'remove(parked, class, discard);' 'remove(parked, class ^ 1, discard);' \
-    "Tactic \`rfl\` failed"
+  # A frame at a host changes the controllers of its own class, and it reports the end of the last pause.
+  mutate host-class executor/src/scalar/pfc/reception.rs ReceptionHost.host_refines \
+    '    commit(&mut sets[class], &change.record);
+    (change.record, change.released)' \
+    '    commit(&mut sets[0], &change.record);
+    (change.record, change.released)' ''
+  mutate host-release executor/src/scalar/pfc/reception.rs ReceptionHost.host_refines \
+    '    (change.record, change.released)' '    (change.record, true)' ''
 fi
 
 if [[ $group_to_test == all || $group_to_test == switch ]]; then

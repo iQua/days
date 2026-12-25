@@ -3,7 +3,7 @@ import Proof.Sp.Witness
 
 open Lean SpProof.Witness
 open PfcControl.Switch.Witness (MeterRow Snapshot)
-open PfcControl.HostRole.Witness (EventRow FlowRow)
+open PfcControl.Rows (EventRow FlowRow)
 
 deriving instance FromJson for EventRow
 deriving instance FromJson for FlowRow

@@ -5,9 +5,7 @@ import Proof.Dispatch.PairTick
 
 /-! # The events of a tick, from their wires
 
-A tick posts its timers, and then the ready event of a packet that departs. `sent_rows`
-gives the rows of both parts. The other lemmas read the kind, the payload and the target of
-each row from the wires. -/
+The lemmas read the kind, the payload and the target of each row from its wire. -/
 
 namespace DispatchProof.HostArm
 
@@ -57,10 +55,6 @@ theorem only_one {α β : Type} [BEq β] [LawfulBEq β] {f : α → β} {v : β}
     · exact absurd fx (none' fy x mx)
     · exact only_one (l := l) (by omega) mx my fx fy
 
-/-- The timers of a tick, as events of its host. -/
-def timerOps (a : Raw) (tick deadline : Option U64) : List scalar.ChildEmission :=
-  (Alarm.timers tick deadline).map fun op => { target := a.target, kind := op.1, payload := a.payload, time_ns := op.2 }
-
 /-- The ready event of the packet that departs, if the transmitter was idle. -/
 def readyOps (a : Raw) (idle : Bool) (data : Option image.PacketDescriptor) : List scalar.ChildEmission :=
   if idle then (data.map (ready a.target a)).toList else []
@@ -72,17 +66,5 @@ theorem readyOps_due {a : Raw} {idle : Bool} {data : Option image.PacketDescript
   split at mem
   · obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp mem); rfl
   · cases mem
-
-theorem ready_list (a : Raw) (b : Bool) (d : image.PacketDescriptor) :
-    (if true && b then some (ready a.target a d) else none).toList = readyOps a b (some d) := by
-  cases b <;> rfl
-
-theorem timer_wires (a : Raw) (seq : Nat) (tick deadline : Option U64) :
-    Alarm.sends a seq (Alarm.timers tick deadline) = emits a seq (timerOps a tick deadline) := by
-  unfold Alarm.sends emits timerOps
-  apply List.ext_getElem?
-  intro i
-  simp only [List.getElem?_mapIdx, List.getElem?_map, Option.map_map]
-  rfl
 
 end DispatchProof.HostArm

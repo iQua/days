@@ -165,7 +165,7 @@ theorem least_le {bytes size left : Nat} (more : 0 < left) (whole : bytes % size
 
 /-! ## Open-loop sources -/
 
-/-- The senders whose route needs channels: `generator_can_emit` in `validate.rs`. -/
+/-- The senders whose route needs channels: the validator asks the same. -/
 def Able (g : image.FlowGeneratorState) : Prop := g.next_emission.status ≠ .Finished
 
 private theorem status {a b : image.GeneratorStatus} {other : Bool}

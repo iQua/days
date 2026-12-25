@@ -1,9 +1,13 @@
 imports = [
+  "Proof.Card.Turn",
   "Proof.Card.Scan",
 ]
 checks = []
 
 results = [
+  "LeanGuard.Days.Turn.Pacer.fits_next",
+  "LeanGuard.Days.Turn.Pacer.next_waiting",
+  "LeanGuard.Days.Turn.Pacer.next_armed",
   "CardSpec.Card.first_eq_some",
   "CardSpec.Card.first_eq_none",
   "CardSpec.Card.choose_eq_some",

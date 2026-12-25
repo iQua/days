@@ -3,9 +3,7 @@ import Proof.Dispatch.HostTimeout
 /-! # The Go-back-N timeout on the shipped code
 
 `roceQp` is Go-back-N's part of the arm. It names the shipped functions in the
-order in which the handler calls them. `roceQp_refines` then replaces them by
-the specification: `RoceProof.host_timeout_refines` proves the same calls
-against the RoCE state machine. -/
+order in which the handler calls them. -/
 
 namespace DispatchProof.HostArm
 

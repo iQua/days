@@ -5,7 +5,7 @@ import Proof.Pfc.SwitchWitness
 Scalar cuts, including controls, per-class accounting and child order. -/
 
 open Lean PfcControl.Switch.Witness
-open PfcControl.HostRole.Witness (EventRow FlowRow)
+open PfcControl.Rows (EventRow FlowRow)
 
 deriving instance FromJson for EventRow
 deriving instance FromJson for FlowRow

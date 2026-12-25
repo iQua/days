@@ -76,18 +76,6 @@ theorem silent {rows : List Recorded} {req : Option scalar.SupersededTimer}
     | some n => simp [ports, finishing, host, nobody] at named
   exact ⟨rfl, rfl⟩
 
-/-- **A host without link control wakes exactly if a packet waits**, as it does here. -/
-theorem wakes_plain (plain : kept.state.pfc = none) (seen : List Seen) :
-    (takes kept.net kept.state seen).isSome = !seen.isEmpty := by
-  have free : covers kept.state seen (firstOf kept.net kept.state.pfc seen) = fun _ => true := by
-    funext c; simp [covers, creditOf, plain]
-  have all := CardSpec.Card.serves_somebody (c := cardOf kept.state.pfc) (senders := kept.state.generators.val.length)
-    (paused := pausedOf kept.state.pfc) (front := frontOf seen (firstOf kept.net kept.state.pfc seen))
-  have keep (o : Option CardSpec.Choice) : o.filter (fun _ => true) = o := by cases o <;> rfl
-  simp only [takes, CardSpec.Card.sends, free, keep]
-  rw [Bool.eq_iff_iff, all]
-  cases seen <;> simp [plain, firstOf, frontOf, cardOf]
-
 /-- Under PFC a port stays asleep while every waiting class is paused, of the packets and of the senders. -/
 theorem stays_asleep {link : RustTime.image.HostPfcState} (own : kept.state.pfc = some link) {seen : List Seen}
     (closed : ∀ s ∈ seen, passes kept.net link.paused_by_controller s = false)

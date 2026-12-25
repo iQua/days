@@ -5,9 +5,8 @@ import Proof.Dispatch.Telemetry
 
 /-! # The arm `host_tx_ready` at D1g's interface
 
-`ready_handles` covers every host port: with and without PFC, credits and
-HPCC. Per-packet spraying may be on or off. It is the case of `ready_writes` in which the
-dispatcher writes nothing into the packet that leaves. -/
+`ready_writes` covers every host: with and without PFC, credits and HPCC. Per-packet spraying may be on or off.
+`ready_plain` is the case in which the dispatcher writes nothing into the packet that leaves. -/
 
 namespace DispatchProof.HostArm
 

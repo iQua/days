@@ -30,36 +30,48 @@ in every mode and, in Full observation, the recorded packets, the departures and
   - The packet references, the departures, the arrivals and the records of a step: `whole_run`.
   - The look-up table of the stages (`index`) in the rows for data at a receiver and in the rows with stages. It is not a part of a protocol.
     In each state of a run it agrees with the stages of the host (`Still.indexed` in [Facts.lean](Facts.lean)).
-  - Bookkeeping that the specification of the protocol does not read, and for which we state no invariant: `rng_state`, the feedback counters
-    (`feedback`) and `next_emission.payload` of a RoCE pair, or some of them, in the rows for selective repeat, for a tick and for a restart.
-    For a DCQCN source after a notification, the two counters of open bytes.
-  - Fields of a sender that its specification reads only in some states: the deadline of a RoCE or HPCC pair without a running timer, and
-    the time of a tick that is not pending. In the rows of HPCC also the status, the counters of open bytes, and `window_parked` of a pair with a
-    tick. In each state of a run `Holding` ([HpccSound.lean](OnSpec/HpccSound.lean)) fixes these fields of an HPCC pair, but not the time.
-  - The words of the bitmap of a receiver with selective repeat, of which a row reads the bits inside the window.
+  - Bookkeeping that the specification of the protocol does not read, and for which we state no invariant: for a DCQCN source after a
+    notification, the two counters of open bytes.
+  - The deadline of a queue pair that has no timer running. The specification does not read it then. `SendersStand`
+    ([HostStands.lean](OnSpec/HostStands.lean)) fixes the status, the tick and the counters of open bytes of each queue pair in each state of
+    a run.
+  - The words of the bitmaps of a sender or a receiver with selective repeat, of which a row reads the bits inside the window.
 - *The general rows* hold only if no protocol has a step due. `hostIdle` takes a timer only if it is not one of a queue pair and no TCP
-  sender waits for it, and data only if no notification point of DCQCN has its flow. `hostSends` is for a host without credits, and in a run
+  sender waits for it, data only if no notification point of DCQCN has its flow, and a wake-up only if the card takes nobody. In a run
   without HPCC each row of a switch that sends or takes a packet names the kind of the port. With HPCC, `SwitchStep` fixes the step.
-  [WrongSteps.lean](OnSpec/WrongSteps.lean) proves this for sixteen wrong steps, such as a due timeout that the host ignores, a packet that
-  never joins the queue, or a credit return after which the telemetry of HPCC is lost. Twelve of the theorems say that no row at all
-  holds. The other four (`released_not_lost`, `tick_not_reheaded`, `dcqcn_not_reheaded`, `recorded_not_go_back_n`) say only that the row of the
+  [WrongSteps.lean](OnSpec/WrongSteps.lean) proves this for seventeen wrong steps, such as a due timeout that the host ignores, a packet that
+  never joins the queue, or a credit return after which the telemetry of HPCC is lost. Thirteen of the theorems say that no row at all
+  holds. The other four (`released_not_lost`, `dcqcn_not_reheaded`, `recorded_not_go_back_n`, `reply_not_renamed`) say only that the row of the
   protocol does not hold.
 - *What no protocol specifies.* For the wake-ups, times and events of a switch (`SwitchStep`), and for the records and references of a
   step (`whole_run`), the theorems say that the step is as the model of the shipped handlers has it. That is no statement about a specification.
 - *At least one row, not exactly one.* The theorems say that each step has a row. The kind of the event, the kind of its packet and the state
   before the step say which rows can hold (`timeout_rows`, `ready_rows` and `arrival_rows`). We did not prove that only one is left.
-- *Rows without a condition on stages.* The rows for data and feedback of TCP, RoCE and selective repeat come in pairs, for an image with and
-  without stages, because these steps may count for a stage. The others need no such condition:
-  - `tcpFirst`, `roceTick`, `selectiveTick` and the timeouts: a stage counts the end of a flow at its source, which comes with an
+- *Rows without a condition on stages.* The rows for data and acknowledgments of TCP and for data of RoCE and selective repeat come in pairs,
+  for an image with and without stages, because these steps may count for a stage. The others need no such condition:
+  - `tcpFirst`, `pairTick` and the timeouts: a stage counts the end of a flow at its source, which comes with an
     acknowledgment and not with a send. These rows fix the whole state, so a step that counted for a stage would not have one.
   - `dcqcnTick`, `dcqcnCnp`, `dcqcnData`: the validator accepts a stage only with TCP, RoCE, HPCC or notification flows.
   - `hostIdle` for data that arrives: the inbound flows of a stage are flows of other stages, so none of them sends plain data.
-  - The rows of HPCC cover both cases in one row.
+  - `pairReply` and `hpccData` cover both cases in one row.
+- *A sender that can go is called again.* `OccursAt.called` ([Called.lean](OnSpec/Called.lean)) says for each state of a run: a queue pair
+  that has a packet to send waits at the card, or it has a tick, or its next turn comes after the end of the run. `OccursAt.swift_called` says
+  the same of a Swift sender that has data left and nothing on its way. Such a sender has no timeout. `accepted_called` and
+  `accepted_swift_called` ([CalledRun.lean](OnSpec/CalledRun.lean)) state both for a run from an accepted image. `waits_one_round` in
+  [Card/Laws.lean](../Card/Laws.lean) says that the card then serves it after at most one service of each other sender, as long as its class
+  is not paused.
+- *A port that is idle has nobody to serve.* `accepted_idle` and `accepted_swift_idle` ([Idle.lean](OnSpec/Idle.lean)) say for the state after
+  each step of a run from an accepted image: if no packet is in service at a host, then its card takes nobody, or a token of the host (the
+  event `TxReady`) waits in the queue of events. They have one more premise about the image, `Unhindered`: at the start no token is pending,
+  and the card of a host without a packet in service takes nobody. The validator checks it (`validate_card` and `placement::port`), but
+  `validate_card` is not in the extracted code. We read there that it asks `card::sends` for each host and did not prove it. `Unhindered` is a
+  finite check over the tables of an image, and `image_unhindered` makes it for one image.
 - *The byte counter of HPCC* is defined for switch ports on a forward HPCC route. At any other port the shipped code leaves
   the counter as it is; the row (`Counts`) proves this, and that no HPCC data packet leaves there. It is a statement about the code
   and not a step of `HpccSpec`.
 - *The rows of Swift and the rows with stages* fix the whole result of a step, except four things. In a run with Swift, a shared row
-  holds only if no step of Swift is due (`Foreign`, [SwiftRun.lean](OnSpec/SwiftRun.lean)). Seven wrong steps are proved to have no row
+  holds only if the event is none that only a run with Swift has (`Foreign`, [SwiftCalls.lean](OnSpec/SwiftCalls.lean)). Five wrong steps of a
+  run with Swift and one of a run with stages are proved to have no row
   ([SwiftWrongSteps.lean](OnSpec/SwiftWrongSteps.lean), [StagedWrongSteps.lean](OnSpec/StagedWrongSteps.lean)). The four
   exceptions are these. The byte `ncwnd_direction` of a sender is fixed only as the direction that `SwiftSpec` reads from it. The place in the
   ring where the reservations of a receiver begin, and the unused places, are free: `receiverStateOf` reads the reservations in their
@@ -129,19 +141,19 @@ we know. *Contract* is an assumption about a library container or the memory.
 | *Only `first_run`*: `ticks` (each timer token is one of RoCE, or of HPCC in a run with HPCC) | Limit of the theorem for Swift; validator for HPCC | A |
 | *Only `first_swift_run`*: `unpaced` (no timer token of HPCC) | Validator, which refuses HPCC with Swift | - |
 | *Only `first_swift_run`*: `sided`, `drained` (no host sends the flow of its own Swift receiver; each drain timer has its packet) | Validator | A, C |
-| *Only `run_on_spec` and `swift_run_on_spec`*: `Checked` ([Checked.lean](OnSpec/Checked.lean)), the next nine rows | | The 21 images of [Accept](../Accept/ASSUMPTIONS.md), in Lean |
-| `Checked.recovery`: the receivers with selective records passed the check against their senders; the set of a class holds exactly the selective pairs that wait | Validator, extracted (`selective::sender`, `parked::expected`, `parked::vacant` and the checks of each pair). `Accepted.recovery` proves it from these results | [Selective.lean](../Accept/Selective.lean) |
+| *Only `run_on_spec` and `swift_run_on_spec`*: `Checked` ([Checked.lean](OnSpec/Checked.lean)), the next ten rows. `Accepted.checked` ([Checked.lean](../Accept/Checked.lean)) proves it from what the validator returned | | The 21 images of [Accept](../Accept/ASSUMPTIONS.md), in Lean |
+| `Checked.senders` (`SendersStand`): each sender of the image is in a state that its specification allows. A pair whose stage has not started has sent nothing | Validator, extracted: the checks of each kind of sender. `senders_of` proves it from their results | [SenderStates.lean](../Accept/SenderStates.lean) |
+| `Checked.receivers` (`ReceiversFit`): each receiver with selective records passed the check against the sender of its flow | Validator, extracted (`selective::receiver`) | [Selective.lean](../Accept/Selective.lean) |
 | `Checked.hpcc` (`HpccChecked`), only in a run with HPCC: no Go-back-N receiver has a state outside of its specification | Validator: `validate_hpcc_state` calls the extracted `wrong_receiver` for the receivers of each host | [Hpcc.lean](../Accept/Hpcc.lean) |
-| `Checked.vetted`: each Swift sender and receiver of the image passed the checks of its configuration, state and timers | Validator, extracted (`validate_swift_generator`); only review joins these calls to the validation of the image, and says that they reach every receiver | [SwiftWitness.lean](OnSpec/SwiftWitness.lean) |
+| `Checked.rings`: each Swift receiver of the image starts in a state that its specification allows | Validator, extracted (`validate_receiver_state`). `Vetted.rings` proves it from the results | [Swift.lean](../Accept/Swift.lean) |
 | `Checked.constants` (`ConstantsAll`): each constant source without a stage passed its checks | Validator, extracted (`constant_shape`, `constant_remaining`, `constant_emission`); only review joins these calls to the validation of the image | [SourceWitness.lean](OnSpec/SourceWitness.lean), the compiled image of `Constant.toml`; [StageSourceWitness.lean](OnSpec/StageSourceWitness.lean), a compiled image with a constant source and a compute stage at one host |
 | `Checked.constants.whole`: each data packet of the image has the size of its constant source. The run gives the same for the later packets (`ConstantsAll.size`) | Validator, extracted (`full_packet`); joined by review | The same |
 | `Checked.numbered` (`PacketsApart`): at the start, a packet that arrives at its source has a number of its host below the counter, the host does not give the number of a timer packet of a stage again, and no packet is both | It follows from the checks of the validator (`Accepted.apart`) | The same |
-| `Checked.rates`: each token bucket source passed its checks | Validator, extracted (`rate`); joined by review as above | An image written by hand, in Lean. The compiler makes no such source |
+| `SendersStand.rates`, a part of `Checked.senders`: each token bucket source passed its checks | Validator, extracted (`rate`) | An image written by hand, in Lean. The compiler makes no such source |
 | `Checked.stages` (`Startable`): a stage lists each predecessor once, and its local predecessors are stages of the same host; a compute stage has a timer as its sender; no stage has counted more ends than it waits for; a pair whose stage has not started has sent nothing, and no packet of it is in the image | It follows from the checks of the validator (`Accepted.startable`) | The same 21 images. Two of them have pairs that wait for a stage |
 | `Checked.silent`: a stage notice of the image belongs to a flow of its stages. It follows from `Staging` | Validator | [SourceWitness.lean](OnSpec/SourceWitness.lean), both images |
 | *Only `injections_selected` and `injected_paths`*: `DrawsAll x y ps`, the call injects the packets `ps` in this order; each has no choice before, and no two have the same number | The proofs of the handlers (`Left.draws` in [HostInjected.lean](HostInjected.lean), `injects` in [TcpRows.lean](TcpRows.lean), [TcpAckStep.lean](TcpAckStep.lean) and [StageArrival.lean](StageArrival.lean)). `spraying_on_spec` does not need it: it gets the packets of each call from the run (`run_in_order`) | - |
 | *Only `injections_selected` and `injected_paths`*: the mode is not `feedback` | The configuration | [SprayWitness.lean](OnSpec/SprayWitness.lean), the compiled image of `Spray.toml`, mode `permute` |
-| *Only `run_on_spec`*: `SwiftFree`, no Swift sender in the image; *only `swift_run_on_spec`*: `HpccFree`, no HPCC sender | Proved for an accepted image ([SenderKinds.lean](../Accept/SenderKinds.lean)): the validator checks the timer token of each sender | - |
 | *Only `spraying_on_spec`, in the mode `feedback`*: `spray.config_valid plan.config` returned `true` | Validator: `validate/spray.rs` calls the extracted `config_valid` and refuses the image on `false`. Only review joins this call to the validation of the image | The compiled image in [SprayFeedback.lean](../Accept/Images/SprayFeedback.lean), in Lean (`feedback_applies`) |
 | *Only `spraying_on_spec`, in the mode `feedback`*: `starts`, each pending event of the start is one of the image, so no event comes before the time that the check of the blocked values took | `InitialMachine`, which `accepted_run` gives | The same image |
 | *Only `spraying_on_spec`*: `TransitionState.new` returned the first state. `Starts` does not compare the penalties of a flow | The driver, by review | - |
@@ -188,21 +200,7 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
   its mark locally while retaining it in the observed descriptor.
   These use a distinct remaining queue, a legal mark list, a local
   snapshot and, on completion, absence of the departing ID from the
-  queue. [Plain.lean](Plain.lean) binds a projected host to the
-  extracted FIFO ready, completion and emission calls for a contiguous
-  view of the deque. It covers an empty wake, a newly selected head
-  and completion with or without a wake. `invoke` constructs the
-  dispatch, insertion and resulting representation from the checked
-  queue calls, raw port operation, cursor, marks and space. For this
-  projection `effects`, `laws` and `observations` establish the six
-  effect obligations, descriptor and child-target correctness, and
-  observation keys. The image still supplies unique node IDs and the
-  payload oracle. The handler supplies the actual link, declared next
-  LP and service channel. Valid timing, positive packet size, available
-  sequence numbers and successful departure are required. Its private
-  state is just the wake flag and departure count. The cursor and
-  routing choices come from the caller. This partial relation alone
-  does not give the determinism that F1–F5 need.
+  queue.
 - [Requests.lean](Requests.lean) uses the TCP, Stage and Credit
   results on actual emission paths. TCP issue on an empty vector
   emits an optional later timeout then an optional same-time wake
@@ -306,8 +304,7 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
   list, so the search for a repeated key never fires
   on a modeled queue. Bins with a clear occupancy bit are empty by the
   cache invariant, so the mask loop misses no stored event.
-  `production_sorted` composes this with `production`, and
-  `Tcp.port_sorted` instantiates it on the captured four-event export.
+  `production_sorted` composes this with `production`.
   [Space.lean](Space.lean) restates `StorageOK.fits` on the physical
   containers, with no logical layout. [Adapter.lean](Adapter.lean)
   derives `Implements` from `Handles`, which ends at the handler's return.
@@ -316,8 +313,7 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
   hand-over. A handler that pushes exactly `req.toList` (zero or one
   `SupersededTimer`) therefore hands the loop exactly the one optional
   retirement it performs before inserting children. On a driver whose
-  hand-over is idle, `handles_of_implements` gives the converse, and
-  `Tcp.port_round_trip` runs both directions on the projected FIFO port.
+  hand-over is idle, `handles_of_implements` gives the converse.
   [TcpTimer.lean](TcpTimer.lean) gives the `pushed` shape on extracted
   `scalar::tcp::commit`: an ACK appends exactly the optional request
   naming this node, the disarmed attempt and its deadline. The RoCE
@@ -348,11 +344,6 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
   `Decoded.step` there needs `Decoded` at the post-call state, which
   `valid` does not give while a timer request is held.
   `production_decoded` composes the rest.
-  [ArmsWitness.lean](ArmsWitness.lean) instantiates `Arm` and
-  `Arms.binding` on the projected FIFO port of `Port.lean`, which runs
-  one body on every arm; it is not a binding of the nine Rust arms.
-  D1d's `Loose` family gives a one-host image that is `Decoded` and
-  `OriginsStored`, and a body that `Advances`.
 
 - D1n binds `HostRetransmissionTimeout` for Go-back-N, selective repeat,
   HPCC, Swift and TCP. [TimeoutRoute.lean](TimeoutRoute.lean) starts at the
@@ -360,21 +351,18 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
   runs without Swift and TCP, for both values of `HPCC` and `SPRAY`.
   `swift_host_timeouts` in [SwiftTimeoutArm.lean](SwiftTimeoutArm.lean) covers
   runs with Swift, also with TCP. [Alarm.lean](Alarm.lean) is the
-  body of an event that only sends timers. A stale timeout changes nothing.
-  `roceQp_refines`, `selectiveQp_refines`, `hpccQp_refines` and
-  `swiftQp_refines` give a live one its meaning in each protocol's
-  specification. The selective theorem covers the sender's record and its
-  deadline, not the restarted pacer. The Swift row and Time extract
-  `swift::on_timeout` separately, and `on_timeout_shared` proves that both
-  give the same function.
+  body of an event that only sends timers, and at most one token for the card of the host. A stale timeout changes nothing. `anyQp` is the
+  step of a live one, in the shipped functions of the four transports. `SendersStand.expires` ([PairTimers.lean](OnSpec/PairTimers.lean)) says
+  that it is the timeout of the specification of its protocol (`PairExpires`). After a timeout the pair has its new place at the card, and the
+  host asks the card.
   The premises about the run are `tokens` (a pending timeout names a stored
   token), `Listed` (a stored packet has its fixed flow) and `apart` (no image
   has both HPCC and selective RoCE; admission refuses it). The Swift theorem
   also assumes how the run loop routes its tokens (`swiftly`, `others`).
   `Still` says that the flag `has_selective_roce` tells whether the image has a
   selective record, and that a sender with status `Finished` has all its data
-  acknowledged (`Counted`). So the timeout of a finished sender is stale
-  (`anyQp_live`), and finished senders stay finished. A live
+  acknowledged (`Counted`). So the timeout of a finished selective pair is
+  stale (`selectiveQp_live`), and finished senders stay finished. A live
   timeout keeps the fixed parts of the sender and the counters of every sender
   of the host (`any_spares`, [PairSpares.lean](PairSpares.lean); selective
   repeat is in [SelectiveSpares.lean](SelectiveSpares.lean)). `timeouts_lawful` gives what F1 to F5 ask of the four arms.
@@ -698,7 +686,7 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    Without a spray plan `Sprayable` holds, and `fans` and `early` have no case
    (`Sprayable.off`). All predicates hold for the nine sprayed configurations of the
    probe and for 460 checkpoints of their runs. The validator refuses their changed
-   images. The same holds for `Recovers` and `Selecting`, which follow from `woven`.
+   images. The same holds for `Selecting`, which follows from `woven`.
 
    **The start of a run with Swift.** [StartSwift.lean](StartSwift.lean) proves
    what the Swift arms of a host ask of the first state.
@@ -708,7 +696,7 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      `Starts.lists` says it with the hosts of the image. No call writes the tables or
      changes the window limits and the flow scale of a pair, so `Still.placed` and
      `Still.scaled` give `Placed` and `Scaled` in each state of a run.
-   - *Tokens.* `Passed.swift_tokens` follows from `Tokens`. `Passed.drain_tokens` has
+   - *Tokens.* `Passed.drain_tokens` has
      the premise `Drained`: the packet of each drain timer is in the image and is a
      `SwiftDrainTimer` (`validate_receiver_drain`). No call changes that packet.
    - *Timer packets.* `Launch.swift_loaded`: each is loaded, and is one of RoCE or
@@ -724,8 +712,7 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      (`Shares`). Five arms have only such calls.
    - *The other four arms* ([SwiftOpen.lean](SwiftOpen.lean)): the transmitter of a host,
      which stamps a Swift packet; the arrival at a host (`swift_arrivals`), with Swift data and
-     feedback and with the restart of waiting Swift senders after a pause frame or a
-     credit return; the timeout and the pacing timer.
+     feedback; the timeout; and the pacing timer.
    - *The premises about the image* are those of `first_run` without `ticks`, for an image without a spray plan, and three more:
      `unpaced` (no HPCC token), `sided` (no host sends the flow of its own Swift
      receiver) and `drained` (see above). The validator checks them. They are not extracted, so they are premises.
@@ -846,7 +833,7 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    `Protocol` requires M3 batch correctness and the protocol's
    `Effects` and `Laws`. These include inventory changes, next
    owners, timers, wire copies, channels, target roles and descriptor
-   coherence. `Plain.protocol` supplies these for projected FIFO.
+   coherence.
    An arm that releases a retransmission timer names it
    (`Protocol.timers`). It does not prove that the timer is pending. A
    successful run proves this: Rust's removal fails if no pending timer
@@ -1097,16 +1084,23 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    port whose credits are used up does not wake for a packet of zero
    bytes, which would cost nothing.
 
-   **The arm `host_tx_ready`.** [HostReady.lean](HostReady.lean) proves
-   what every successful call of the extracted arm does to the Rust state
-   (`took`). [HostArm.lean](HostArm.lean) proves `HandlesAt`
-   (`ready_handles`). Both cover every host port: with and without PFC,
-   credits and HPCC. Per-packet spraying may be on or off. With HPCC, an
-   ACK or NACK takes its record to the next LP ([Handover.lean](Handover.lean)).
-   [HostPick.lean](HostPick.lean) states which packet the port serves
-   (`serves`): under PFC the first one whose class is not paused, with
-   credits the head if they pay for all of it. `readied` reads that off a
-   successful call, so no premise on classes or credits is needed.
+   **The arm `host_tx_ready`.** The host asks its card whom it takes: a sender, the queue of finished packets, or nobody. `takes`
+   ([HostChoice.lean](HostChoice.lean)) is this choice, a function of the state of the host. It is `Card.sends` of the specification of the
+   card ([Card/Spec.lean](../Card/Spec.lean)), and `sends_refines` proves that the shipped `card::sends` returns it. If a packet is too large
+   for the credits of the link, the card takes nobody.
+   - *The card takes a sender* (`sender_handles`, [HostTurn.lean](HostTurn.lean)). The sender builds its packet, the packet is the next one in
+     service, and the next round starts behind this sender. The packet never waits in the queue. `Builds` ([Build.lean](Build.lean)) is the body
+     of this step, and `frame_ships` ([PairFrame.lean](PairFrame.lean)) says for the four transports what the shipped `pair::frame` makes and keeps.
+     `SenderTurn` ([HostTurn.lean](OnSpec/HostTurn.lean)) says that the packet and the sender after it are those of the specification.
+   - *The card takes the queue or nobody* (`ready_writes`, [HostArm.lean](HostArm.lean)). [HostReady.lean](HostReady.lean) proves
+     what every successful call does to the Rust state (`took`). The packet that leaves is the first one whose class is not paused.
+   Both cover every host port, with and without PFC, credits and HPCC. Per-packet spraying may be on or off. With HPCC, an
+   ACK or NACK takes its record to the next LP ([Handover.lean](Handover.lean)). `wake_handles` joins the two.
+
+   *After every other step of a host* that may give the card work, the host asks it again (`ask_spec`, [HostAsk.lean](HostAsk.lean)): if the
+   card is idle, has no token yet, and would take somebody, the host sends itself one ready event. So no premise on classes or
+   credits is needed. `Still.attended` says for each state of a run that a sender waits at the card, in the class of its flow, exactly if it
+   has a packet to send and no tick.
    [Serve.lean](Serve.lean) has the body `Serves`, which both `tx_ready`
    arms share, with its laws, effects and the obligations `Keeps`,
    `Travels` and `Issues`. The premises that remain are:
@@ -1186,11 +1180,15 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    (`Kind.every`), except the token of a timer and a stage message at a host
    with a TCP stage. A token has no course, so none arrives.
 
-   - *RoCE feedback* (`roce_feedback`, [RoceArrival.lean](RoceArrival.lean)):
-     a Go-back-N ACK or NACK, with and without PFC.
-     [ArrivalLaws.lean](ArrivalLaws.lean) shows that the state and the event
-     fix this step (`once`, and one such theorem for each of the next three kinds), and that its reaction is the one of the RoCE
-     specification (`Reacts.spec`).
+   - *Feedback of a queue pair*, for the four transports. `pairReplies` ([ReactionArm.lean](ReactionArm.lean)) is one step for all of them: the
+     pair reacts, takes or leaves its place at the card, and sets its next timers. Then the host asks its card, and the stages that wait for the end of
+     the pair start. `pair_feedback` proves that the shipped engine takes this step, for each protocol whose handler does what `Heard` says. The part of a
+     protocol is `roceHears` ([RoceFeedback.lean](RoceFeedback.lean)), `selectiveHears` ([SelectiveFeedback.lean](SelectiveFeedback.lean)),
+     `hpccHears` ([HpccFeedback.lean](HpccFeedback.lean)) or `swiftHears` ([SwiftFeedback.lean](SwiftFeedback.lean)). HPCC reads the hops
+     that the packet brought, which are those that the run fixed for it (`brought_record`). A selective pair rewrites two records, and the records
+     of the other pairs stay (`records_kept`, [Recorded.lean](Recorded.lean)). `pairReplies_once` says that the state and the event fix the step, and
+     `PairStands.answers` ([PairSteps.lean](OnSpec/PairSteps.lean)) that the reaction is the one of the specification of the
+     protocol (`PairAnswers`). A host without selective records only counts selective feedback, as it counts plain feedback (`tallied_feedback`).
    - *Plain data* (`plain_data`, [PlainArrival.lean](PlainArrival.lean)):
      data of a source without a transport, at a host that keeps no DCQCN
      receiver for its flow. The host counts the packet.
@@ -1221,28 +1219,14 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    - *HPCC data* (`hpcc_data`, [HpccData.lean](HpccData.lean)): the receiver
      runs the shipped `receive_data`. An answer takes the hops of the data
      packet with it.
-   - *HPCC feedback* (`hpcc_feedback`, [HpccArrival.lean](HpccArrival.lean)):
-     the pair reacts with `scalar::hpcc::feedback` to the hops that the
-     packet brought. `brought_record` shows that these are the hops that
-     the run fixed for the packet.
-     [HpccLaws.lean](HpccLaws.lean) shows that the state and the event fix
-     both steps. `HpccReacts.spec` says that a pair with unacknowledged data
-     applies the controller of the HPCC specification. `hpcc_data_spec`
+     [HpccLaws.lean](HpccLaws.lean) shows that the state and the event fix this step, and `hpcc_data_spec`
      covers data that arrives in order.
    - *Selective data* (`selective_data`, [SelectiveData.lean](SelectiveData.lean)):
      RoCE data at a host that keeps a selective receiver for the flow. The
      receiver runs the shipped `arrive` and `answer`. The answer is a
      selective ACK.
-   - *Selective feedback* (`selective_feedback`,
-     [SelectiveArrival.lean](SelectiveArrival.lean)): a selective ACK or NACK.
-     The pair runs the shipped `feedback_ack` or `feedback_nack`, which
-     rewrites its two records ([SelectiveFeedback.lean](SelectiveFeedback.lean)).
-     The records of the other pairs stay (`records_kept`). With and without PFC and spraying.
-     [SelectiveLaws.lean](SelectiveLaws.lean) shows that the state and the
-     event fix both steps, and that they are those of the selective-repeat
-     specification: `selective_data_spec`, `selective_ack_spec` and
-     `selective_nack_spec`. A host without selective records only counts
-     such feedback, as it counts plain feedback (`tallied_feedback`).
+     [SelectiveLaws.lean](SelectiveLaws.lean) shows that the state and the event fix this step, and that it is the one of the
+     selective-repeat specification (`selective_data_spec`).
    - *TCP data* (`tcp_data`, [TcpArrival.lean](TcpArrival.lean)): the receiver
      runs the shipped `receive` and answers with one ACK. DCTCP and
      per-packet spraying may be on or off. `Acknowledges.refines`
@@ -1274,36 +1258,17 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      - `once`: the whole relation of the arm is a function. The final theorem
        needs this as well.
 
-   - *Credit returns* (`credit_return`, [CreditArrival.lean](CreditArrival.lean)):
-     the credits go back to the counter of the link, the host wakes its
-     transmitter if the credits pay for the first packet, and the parked
-     pairs that can now send leave the parked sets and start again
-     ([Restart.lean](Restart.lean)). It holds for Go-back-N, selective and
-     HPCC pairs. [CreditLaws.lean](CreditLaws.lean) shows that the state
-     and the event fix the step (`credit_once`), and that the counter and
-     the wake-up are those of the credit specification (`credit_spec`),
-     without a further premise. Which pairs start again and how
-     (`Unparks.spec`, `restart_spec`) is proved for a host without
-     selective pairs, from a premise about the state before the call: each
-     parked position holds a Go-back-N pair that matches the
-     specification's view (`Senders`, `PairTable`). For a run without collectives and HPCC,
-     `host_refunded` ([HostControl.lean](OnSpec/HostControl.lean)) proves the row for both kinds of pairs.
-
-   - *Pause and resume frames* (`pause_frame`,
-     [PauseArrival.lean](PauseArrival.lean)): the frame enters or leaves
-     the controller set of its class. When it releases the class, the host
-     wakes its transmitter for the first packet whose class is open, and
-     all pairs parked for the class start again. It holds for Go-back-N,
-     selective and HPCC pairs. In [PauseLaws.lean](PauseLaws.lean),
-     `pause_once` shows that the state and the event fix the step, and
-     `command_spec` and `ring_spec` show that the controller sets, the
-     release and the wake-up are those of the PFC specification.
-     `command_spec` takes two facts about the set of the frame's class
-     before the call: its members are in
-     ascending order (the extracted model of `BTreeSet` is a plain list),
-     and there is room for one more. `Linked` supplies them in a run. `resume_spec` reads the restarts as
-     those of the specification, from the same premise about the parked
-     pairs as `restart_spec`.
+   - *Credit returns and pause frames* change the link control of the host, and then the host asks its card, because a sender or a packet of
+     the queue may be able to go now. `controlReplies` ([Controls.lean](Controls.lean)) is this step for both. No sender changes, because a sender
+     that waits keeps its place at the card.
+     - *A credit return* (`credit_return`, [CreditArrival.lean](CreditArrival.lean)) gives the credits back to the counter of the link. The host always
+       asks. `credit_spec` ([CreditLaws.lean](CreditLaws.lean)) says that the counter is the one of the credit specification, in every run.
+     - *A pause or resume frame* (`pause_frame`, [PauseArrival.lean](PauseArrival.lean)) enters or leaves the controller set of its class. The host asks if
+       the frame releases the class. `command_spec` ([PauseLaws.lean](PauseLaws.lean)) says that the controller sets and the release are those of
+       the PFC specification. It takes one fact about the set of the frame's class before the call: its members are in ascending order (the extracted
+       model of `BTreeSet` is a plain list). The run supplies this (`Gates`, [HostStands.lean](OnSpec/HostStands.lean)).
+     `controlReplies_once` says that the state and the event fix the step. `host_commanded` and `host_refunded`
+     ([HostControl.lean](OnSpec/HostControl.lean)) prove the rows, in a run of any protocol.
 
    - *Stage messages* (`stage_notice`, [StageArrival.lean](StageArrival.lean)):
      the stages of the host that wait for the flow count the bytes, each
@@ -1358,10 +1323,6 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
        LPs issued the ids that the image names. So the id of a new segment is not
        the token of a timer.
 
-   In a run with Swift the dispatcher calls `host_swift_resume_pfc` or
-   `host_swift_resume_credit` after this handler. `swift_pause_frame` and
-   `swift_credit_return` ([SwiftReopen.lean](SwiftReopen.lean)) prove both parts together.
-
    *Go-back-N and HPCC with spraying.* The shipped handlers of Go-back-N data and feedback and
    of HPCC data and feedback release the stages with spraying switched off
    (`activate_causes::<false>`). A TCP sender among these stages would send its first
@@ -1380,11 +1341,10 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      What an arriving packet holds, that a finished
      pair has everything acknowledged, and that a pending event is marked
      only if it may be, all come from the run.
-   - `Tokens` ([Restart.lean](Restart.lean)), for credit returns, pause
-     frames, stage messages and the stages that start in an arrival: the timer
+   - `Tokens` ([Tokens.lean](Tokens.lean)), for stage messages
+     and the stages that start in an arrival: the timer
      of a queue pair carries its token (`.rocePacingTimer`). A fact about the
-     image, which the final theorem's start must supply. `Fits` has it for
-     RoCE and HPCC pairs.
+     image, which `Start.tokens` gives. `Fits` has it for RoCE and HPCC pairs.
    - `Separate` ([Edges.lean](Edges.lean)), for Go-back-N and HPCC data and
      for RoCE feedback: in the image, a selective pair has no feedback with a
      cumulative acknowledgment and no Go-back-N or HPCC receiver. The
@@ -1399,13 +1359,9 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      [TimerEffect.lean](TimerEffect.lean)): the reaction releases the timer
      of its own flow or keeps it, it arms at most one new one, and it leaves
      the timers of the other flows as they were.
-   - `selective_data_spec` needs a valid receiver (`ReceiverInv`), and
-     `selective_ack_spec` and `selective_nack_spec` need a valid pair
-     (`InDomain`). `shipped_sided` ([StageRun.lean](OnSpec/StageRun.lean)) and `swift_sided`
-     ([StageSwiftRun.lean](OnSpec/StageSwiftRun.lean)) prove both in each state of a run, with collectives too.
-   - `Reacts.spec` has the premises of `host_feedback_refines`, about the
-     pair before the call. `shipped_sided` and `swift_sided` prove them in each state of a run, and `healthy`
-     ([SwiftStates.lean](OnSpec/SwiftStates.lean)) proves them for Swift.
+   - `selective_data_spec` needs a valid receiver (`ReceiverInv`), and the steps of a queue pair need a pair that stands (`PairStands`).
+     `shipped_stands` and `swift_stands` ([StageRun.lean](OnSpec/StageRun.lean)) prove both in each state of a run (`HostStands`), with collectives too.
+     `healthy` ([SwiftStates.lean](OnSpec/SwiftStates.lean)) adds the receivers of Swift.
    - `Returns`, for the kinds with an answer and for TCP acknowledgments: three facts about the image. The node
      tables have the same length, each node id is a position in the table,
      and a feedback packet starts at the declared target of its flow.
@@ -1487,19 +1443,15 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      image.
 
    **The arm `host_pacing_timer`, in runs without Swift.**
-   [Paces.lean](Paces.lean) proves `Arm` (`spray_pacing_arm`) for the shipped
-   `dispatch_host_pacing_timer`, with and without spraying. `pacing_arm` is the
-   case without spraying. The handler reads the packet of the timer
-   (`paced`), and the policy `Paces` names the shipped step for each packet:
+   [Paces.lean](Paces.lean) proves `Arm` (`pacing_arm`) for the shipped
+   `dispatch_host_pacing_timer`, with and without spraying. The handler reads the packet of the timer
+   (`paced`), and the packet says whose tick it is:
 
-   - *A RoCE or an HPCC token* is the tick of a queue pair. Go-back-N, selective repeat,
-     HPCC and Swift have one function for it, `host_pair_timer`.
-     `pair_turn` ([PairTurn.lean](PairTurn.lean)) is its proof for the first three.
-     `PairTicks` states what the pair does: at most one new packet,
-     its next tick, and its retransmission timer. The sender of the pair says
-     which step it is (`transportOf`), because the step of another protocol
-     returns an error (`spoken`). What the HPCC step keeps, and the size of
-     its packet, is in [HpccTick.lean](HpccTick.lean).
+   - *A RoCE or an HPCC token* is the tick of a queue pair (`queue_pair_ticks`, [TickArm.lean](TickArm.lean)). It says that the time of the last
+     frame plus its gap is over. The pair decides again what it does next: it waits at the card if it has a packet to send, and else it rests. No packet is built
+     here. Go-back-N, selective repeat, HPCC and Swift have one function for it, `host_pair_tick`, and one proof
+     (`pair_tick_rung`, [PairTick.lean](PairTick.lean)). `SendersStand.ticks` ([PairTimers.lean](OnSpec/PairTimers.lean)) says that the step is the one of the
+     specification (`PairTicks`).
    - *A data packet* is the tick of the rate or DCQCN source that owns the
      flow (`tick_owned`, [TickOwner.lean](TickOwner.lean)). The packet joins the queue of
      the host, and the source makes its next packet if it has one
@@ -1520,31 +1472,22 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      `stage_turn` the proof. The stages start by the loop that an arriving
      stage message uses (`Openings`).
 
-   *With spraying* a packet gets its path when its source sends it: the packet of
-   the timer of a rate or DCQCN source, the new packet of a selective pair
-   (`stored_tick` and `pair_stored`, [SprayTick.lean](SprayTick.lean)). A timer
-   that ends drops the choice of its packet. *A Go-back-N pair gives its packets no
-   path*, also in a run with spraying. So the arm takes `Recovers`: a RoCE sender
-   without a selective record has no sprayed flow. The validator checks it
-   (`gbn_roce_flows` and `validate_flow_spray_state`), and `Recovers.here` proves
-   it for each reached state ([Recovers.lean](Recovers.lean)). *More premises for
-   a run with spraying:* the image has a sprayer, its choices lead to paths
-   (`Charted`), and no run has both HPCC and spraying. The validator
-   refuses an image with both.
+   *With spraying* a packet gets its path when its source sends it: here the packet of
+   the timer of a rate or DCQCN source (`stored_tick`, [SprayTick.lean](SprayTick.lean)), and at its turn the packet of a queue pair. A timer
+   that ends drops the choice of its packet. *More premises for
+   a run with spraying:* the image has a sprayer, and its choices lead to paths
+   (`Charted`). No run has both HPCC and spraying, because the validator refuses an image with both.
 
-   `turn_arm` ([Turn.lean](Turn.lean)) is the part that all ticks share: it takes the
+   `turn_arm` ([Turn.lean](Turn.lean)) is the part that the ticks of sources and stages share: it takes the
    effect of a tick on one host (`Turn`) to `Arm`. Each new packet meets
-   `Edges.Fits`, the size condition of the validator's channel check: the
-   packet of a queue pair (`pair_new`, [TickFits.lean](TickFits.lean)), that of a source
+   `Edges.Fits`, the size condition of the validator's channel check: that of a source
    (`SourceSteps.new`), and those of the stages that start (`start_fits`,
    [StageFits.lean](StageFits.lean)). Its sender has more to send, so it was not done when the
    run began. Besides `Routes`, `InRun`, `Listed` and the premises that the
    arrival has (`tabled`, `filled`, `nodes`, `small`), the arm takes:
 
-   - `unmixed`: a run with HPCC has no selective records. The validator refuses
-     such an image (`validate_hpcc_state`).
    - `sized`: `fits` holds where `Edges.Fits` does.
-   - `single` (`Edges.Single`): no two senders of the image have the same flow.
+   - `lone` (`OneSender`): no two senders of the image have the same flow.
    - `timers` (`EmptyTimers`): the sender of a compute stage of the image has
      packets of 0 bytes. `validate_compute_stage` checks it.
    - `tokens`: if a pending pacing timer carries the token of a queue pair,
@@ -1785,7 +1728,7 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    **The run theorems.** The first section of this file says what `first_run` and
    `first_swift_run` cover and lists their premises. Each gives the initial state of the
    model, the `Execution` with the bodies of the nine arms, and `Lawful` for them. That
-   a sprayed image has no Go-back-N pair is no premise (`Selecting`, `Recovers`):
+   a sprayed image has no Go-back-N pair is no premise (`Selecting`):
    `Woven.selective` proves it from the shipped check.
 
    [ImageWitness.lean](ImageWitness.lean) proves the premises about the image
@@ -1910,35 +1853,6 @@ contracts, the probe transition and a checked timeout emission. The
 in-window deadline is removed and the replacement stays beyond stop.
 The public result agrees with the actual model round. This projection
 does not establish the general RoCE handler.
-
-[Capture.lean](Capture.lean) and the ignored `dispatch_witness` test
-compare Full Scalar at 117 and 118 ns on `tcp_loss_k4.toml`. They
-check the complete pending keys and data, departures, host 0's FIFO,
-counters, cursor and link. The previous completed payload is 0 and
-the next selected payload is 96. [Projection.lean](Projection.lean)
-keeps host 0, its service link, physical endpoint 16 and receiving
-LP 19. It runs two dispatches through the guard at 118 ns, retains
-the timer and both remote holds, and checks the recorded departure, ownership transfer,
-actual channel and the three parent-child edges. The projection
-renumbers the switch arena slots, starts the observation totals at zero
-and abstracts away all other LPs. [RecordedCut.lean](RecordedCut.lean)
-applies the Full log theorem to the same two frames. It uses Q's
-contract model of the record sink for any TCP data header with the
-captured identity, size and CE bit. The projection gives no independence
-proof for the omitted same-time work.
-
-[Admission.lean](Admission.lean) proves the model's static checks and
-loads those three projected events. [Port.lean](Port.lean) instantiates
-the extracted driver with FIFO completion, ready, issue and service
-calls. It uses the captured link, destination and payload size, and a
-successful departure. [PortBinding.lean](PortBinding.lean) proves the
-local contract on all eligible calls of this projected adapter, using a
-finite invariant on the private port and remaining events.
-[Replay.lean](Replay.lean) proves raw call replay and log uniqueness.
-[PortRun.lean](PortRun.lean) runs both pop modes through `production`
-with a mutable observer. It establishes the exact batches, final slot,
-cursor, service discipline and four-event export at the cut. The
-witness uses the list implementation of the container contracts.
 
 `./proofs/mutate-fel.sh scatter` reverses the scatter destination test.
 `./proofs/mutate-dispatch.sh` excludes the exact stop timestamp and

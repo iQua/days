@@ -103,7 +103,7 @@ theorem reserved : Reserved := by
       false 15#u64 4#u64 (fun _ => rfl)
   have selected : SwitchRole.completion
       (port {} (backlog.map (traffic hop)) (some 37#u64) false 15#u64) = some (12#u64).val := by
-    simp [SwitchRole.completion, port, backlog, Host.eligible, Pfc.eligible, Traffic.waiter,
+    simp [SwitchRole.completion, port, backlog, PfcControl.eligible, Pfc.eligible, Traffic.waiter,
       traffic, long]
   obtain ⟨rfl, after, emit, child⟩ := wake (e := tieDone) 12#u64 view rfl selected
   exact ⟨run, after, emit, child⟩

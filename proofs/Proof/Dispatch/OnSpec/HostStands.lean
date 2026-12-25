@@ -198,9 +198,6 @@ theorem tcp_fixed {t} (same' : fixedOf g' = fixedOf g) (kind : g.kind = .Tcp t) 
 theorem constant_fixed {c} (same' : fixedOf g' = fixedOf g) (kind : g.kind = .Constant c) : ∃ c', g'.kind = .Constant c' := by
   unfold fixedOf at same'; cases new : g'.kind <;> simp_all
 
-theorem rate_fixed {r} (same' : fixedOf g' = fixedOf g) (kind : g.kind = .Rate r) : ∃ r', g'.kind = .Rate r' := by
-  unfold fixedOf at same'; cases new : g'.kind <;> simp_all
-
 /-! ## A feedback packet that the host only counts -/
 
 theorem PairStands.tallied (stands : PairStands sel g) (count : U64) :

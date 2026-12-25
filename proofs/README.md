@@ -148,17 +148,14 @@ channels between the threads are read, not proved. Run
 
 [PFC control reception](Proof/Pfc/Control.lean) specifies one resolved
 control arrival at a host or switch egress. It computes the pause state,
-local wakeup, sender restarts and ordered children from the documented Days
-semantics. The file lists its sources and inputs. The audit also checks
-33 results for this step.
+the release of the class, and the wakeup of a switch port from the documented Days
+semantics. The file lists its sources and inputs.
 
 - [Controllers](Proof/Pfc/Controllers.lean) proves idempotent assignment,
   final release and first eligible wakeup. [Certificate](Proof/Pfc/Certificate.lean)
   characterizes acceptance of the typed LeanGuard control row, including
   the prior key and controller list when replaying it.
-- [Restart](Proof/Pfc/Restart.lean) proves the least strictly later grid
-  tick and the RoCE sender update on an unfinished pause-parked pair.
-  [Order](Proof/Pfc/Order.lean) accounts for each armed timer, the ready
+- [Order](Proof/Pfc/Order.lean) accounts for the ready
   token, origin numbers and 64-bit bounds.
 - [Terminal](Proof/Pfc/Terminal.lean) separates the frame from service
   packets and timer tokens using the image's packet identities. For an
@@ -167,10 +164,9 @@ semantics. The file lists its sources and inputs. The audit also checks
 - [Emission](Proof/Pfc/Emission.lean) constructs the Rust headers and
   proves when the extracted phase and child insertion operations can append
   the exact stream, including the cursor update and LeanGuard origin check.
-  It requires a matching parent and cursor, bounded payloads and positive
-  pacing intervals.
+  It requires a matching parent and cursor and bounded payloads.
 
-[Switch control reception](Proof/Pfc/Receive.lean) adds 15 audited results.
+[Switch control reception](Proof/Pfc/Receive.lean) covers a switch egress.
 The Time extraction includes the [shipped switch step](../executor/src/scalar/pfc.rs)
 so it shares the event types and insertion code. `receive_refines` proves
 the controller edit and ordered record, terminal payload, pending state and
@@ -206,15 +202,6 @@ stated premises**, including imported checkpoints.
   the order of the imported commands, including delivery-time ties.
   See the [role ledger](Proof/Pfc/ASSUMPTIONS.md) for the port,
   in-flight packet, service and cursor assumptions.
-- [Host control](Proof/Pfc/CheckedHost.lean) connects the validated parked
-  set to the [host specification](Proof/Pfc/Host.lean). Final release
-  scans the queue, advances due DCQCN controllers, restarts pairs in
-  flow order and emits the ready child before timers. The result includes
-  the exact state and child prefixes on grid or origin overflow.
-  [Preservation](Proof/Pfc/Preservation.lean) shows that clearing the
-  released set matches a fresh inventory, assuming the sender gates.
-  [Pacing](Proof/Pfc/Park.lean) and [responses](Proof/Pfc/Response.lean)
-  prove the insertion and removal decisions given the transport state.
 - [Selection](Proof/Pfc/CheckedQueue.lean) preserves the paused prefix.
   [FIFO storage](Proof/Pfc/StorageService.lean) relates a split class index
   to the physical queue across append and removal, using the two child
@@ -230,10 +217,9 @@ inputs to each statement.
   check](Proof/Pfc/ScopeValidation.lean) decides the dependency rule.
   [Readiness](Proof/Pfc/ReadyRefinement.lean) covers both idle ports.
 - [Reception](Proof/Pfc/Reception.lean) connects the controller, queue,
-  index, sender and output stores. [Host service](Proof/Pfc/HostRole.lean)
-  covers the actual class gates, parking, settlement and restart state.
-  [Competing controls](Proof/Pfc/HostWake.lean) account for lost host
-  service opportunities.
+  index and output stores of a switch. [At a host](Proof/Pfc/ReceptionHost.lean)
+  a frame edits the controller sets and reports the release of its class.
+  The [network card](Proof/Card/Spec.lean) of the host decides who sends then.
 - [Switch service](Proof/Pfc/SwitchRole.lean) connects admission, queue
   selection, service and completion to [occupancy](Proof/Pfc/SwitchAccounting.lean)
   and [control publication](Proof/Pfc/SwitchCapacity.lean). The
@@ -434,8 +420,7 @@ the waiting count and bytes the switch charges and places an admitted
 packet. [Arrival](Proof/Queue/Arrival.lean) covers an unmonitored egress
 and [the PFC case](Proof/Queue/Monitored.lean) instantiates the M10
 admission result with the shipped decision. [Service](Proof/Queue/Service.lean)
-covers head service and the AQM row, [the host](Proof/Queue/Host.lean)
-its plain service and completion, and [agreement](Proof/Queue/Role.lean)
+covers head service and the AQM row, and [agreement](Proof/Queue/Role.lean)
 the specification's `Port.accept`. CI checks
 [six live ramp decisions](Proof/Queue/Witness.lean), one per branch, and
 the [captured PFC arrival](Proof/Queue/WitnessRole.lean). The
@@ -835,8 +820,7 @@ The shipped [credit steps](../executor/src/scalar/credit.rs) refine it at
 [arrival](Proof/Credit/Arrival.lean), [preview](Proof/Credit/Next.lean),
 [service](Proof/Credit/Start.lean), [release](Proof/Credit/Release.lean),
 [publication](Proof/Credit/Publish.lean) and [return](Proof/Credit/Refund.lean),
-and at the host's [ready and partial wake](Proof/Credit/HostReady.lean)
-([wake](Proof/Credit/Wake.lean)). [Service](Proof/Credit/Service.lean)
+and at a host for the [price of a packet](Proof/Credit/HostReady.lean). [Service](Proof/Credit/Service.lean)
 joins the grant with Q3's DRR and WRR trial, removal and drain, and
 serves the physical head for FIFO, strict priority and WFQ. Lowering, admission and import checks are in
 [Lowering](Proof/Credit/Lowering.lean), [Capacity](Proof/Credit/Capacity.lean),
@@ -1120,15 +1104,14 @@ the PFC witness tests skipped by the default matrix. The
 [control test](../tests/pfc_control.rs) replays Scalar checkpoints and sends the observed
 control arrivals to [Lean](CheckControl.lean) for comparison. The inputs
 come from the pre-state and the incoming event. The checks include
-controller sets, sender restarts and the entire ordered child list.
+controller sets, the release of the class and the entire ordered child list.
 The same test target supplies a [FIFO checkpoint](CheckInFlight.lean)
 with a pending PAUSE and an in-flight data frame. The witness pins the
 service start, arrival, busy times and monitor fields to the run.
 The [reception check](CheckReception.lean) reads both owner types.
 [Admission](CheckValidated.lean) uses a fresh image and a cut with
-traffic still in flight. [Host](CheckHostRole.lean) and
-[switch](CheckSwitchRole.lean) captures exercise a parked sender,
-feedback, threshold changes and service past a paused packet.
+traffic still in flight. The [switch](CheckSwitchRole.lean) captures exercise
+threshold changes and service past a paused packet.
 
 The check runs Charon on the locked `days-executor` and `days` libraries
 in this checkout, with default features and checked arithmetic. Aeneas

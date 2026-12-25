@@ -12,14 +12,6 @@ namespace DispatchProof.HostArm
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live Model
 open Completion SwitchArm Sizes
 
-private theorem divided {a b c : U64} (run : a / b = ok c) : c.val = a.val / b.val := by
-  have pos : b.val ≠ 0 := fun zero => by
-    have : b = 0#u64 := UScalar.eq_of_val_eq zero
-    subst this
-    simp [HDiv.hDiv, UScalar.div] at run
-  obtain ⟨d, run', value⟩ := Protocols.success (U64.div_spec (x := a) (y := b) pos)
-  cases same (run.symm.trans run'); exact value
-
 private theorem returned_once {packet : RustTime.image.PacketDescriptor} {ready : Bool}
     {answer : Option scalar.selective.SelectiveFeedback} {out out' : Option (RustTime.image.PacketDescriptor × Bool)}
     (one : Returned packet ready answer out) (two : Returned packet ready answer out') : out = out' := by

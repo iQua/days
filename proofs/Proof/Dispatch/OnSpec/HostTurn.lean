@@ -4,7 +4,7 @@ import Proof.Dispatch.OnSpec.PairSteps
 
 /-! # The turn of a sender at the card of its host
 
-If the card takes a sender, the sender builds its next packet, and the packet leaves at once. `SenderTurns` says that the
+If the card takes a sender, the sender builds its next packet, and the packet leaves at once. `SenderTurn` says that the
 packet and the new state of the sender are those of its specification (`PairFrames`), that the next round of the card starts
 behind the sender, that the credits of the link pay for the packet, and which timers the host sets. -/
 
@@ -126,14 +126,22 @@ theorem PairFrames.fits {c : scalar.host.pair.Context} {link : image.LinkDescrip
 
 /-! ## The row -/
 
+/-- **A sender gets its turn only while no control packet can go.** The card asks the queue for a control packet first. -/
+theorem no_control {net : image.SimulationImage} {s : image.HostState} {seen : List Seen} {p : Nat}
+    (taken : takes net s seen = some (.sender p)) : frontOf seen (firstOf net s.pfc seen) ≠ some .control := by
+  unfold takes at taken
+  intro ahead
+  have chosen := (CardSpec.Card.sends_eq_some.mp taken).1
+  rw [ahead, CardSpec.Card.control_first] at chosen
+  cases chosen
+
 /-- A sender that the card takes waits there, so it has a packet to send now. -/
 theorem taken_waits {net : image.SimulationImage} {s : image.HostState} {seen : List Seen} {p : Nat}
     (seats : Attended net s.generators.val (waitingOf s.pfc)) (taken : takes net s seen = some (.sender p))
     (at' : s.generators.val[p]? = some g) : scalar.card.waits g = ok true := by
+  have ahead := no_control taken
   unfold takes at taken
   have chosen := (CardSpec.Card.sends_eq_some.mp taken).1
-  by_cases ahead : frontOf seen (firstOf net s.pfc seen) = some .control
-  · rw [ahead, CardSpec.Card.control_first] at chosen; cases chosen
   have mem := (CardSpec.Card.first_eq_some.mp (CardSpec.Card.choose_eq_some ahead chosen)).1
   rcases CardSpec.Card.mem_ready.mp mem with ⟨k, _, inside⟩ | ⟨_, last⟩
   · cases port : s.pfc with
