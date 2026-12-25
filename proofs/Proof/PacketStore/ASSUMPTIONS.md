@@ -70,12 +70,12 @@ the residency steps are proved for every state reachable from `PacketStore::new`
 ## Vacuity and sensitivity
 
 - `tests/packet_store_witness.rs` (ignored, run by `check.sh` from this group's manifest,
-  pinned `PASS 1 residency drop at 50 resident packets`) cuts
+  pinned `PASS 1 residency drop at 46 resident packets`) cuts
   `configs/leanguard/aqm_roce_acks_ramp.toml` on Scalar just before and after the first switch
   drop whose instant changes the store only by that packet. `Witness.live_drop` builds the
-  shipped store from `new` by entering the fifty packets resident before (a slab), applies the
+  shipped store from `new` by entering the 46 packets resident before (a slab), applies the
   shipped `terminal` step to the dropped payload and shows the store then holds exactly the
-  forty-nine packets resident after the cut. The premises (payload-keeping writes, the
+  45 packets resident after the cut. The premises (payload-keeping writes, the
   insertion bound) hold for that run.
 - `Witness.applies` instantiates `shipped_eq_reference` on a sequence with promotion,
   transmissions, a drop and removals that shift probe runs. The Rust model test

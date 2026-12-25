@@ -4,7 +4,7 @@ import Proof.PacketStore.Shipped2
 
 `tests/packet_store_witness.rs` runs `configs/leanguard/aqm_roce_acks_ramp.toml` on Scalar and
 cuts it just before and just after the first switch drop whose instant changes nothing but the
-dropped packet: Scalar's resident packets before the drop (fifty, so the store is a slab) and
+dropped packet: Scalar's resident packets before the drop (forty-six, so the store is a slab) and
 after it. The witness builds the shipped store from `new` by entering the packets present
 before, applies the shipped `terminal` step to the dropped payload, and shows the store then
 holds exactly the packets present after the cut. `CheckPacketStore.lean` compares the live
@@ -21,9 +21,9 @@ structure Capture where
   deriving DecidableEq, Repr
 
 def captured : Capture where
-  before := [0, 1, 2, 121, 133, 145, 157, 169, 181, 182, 193, 205, 206, 217, 218, 229, 230, 242, 253, 254, 265, 266, 277, 278, 290, 302, 314, 326, 338, 350, 362, 374, 386, 396, 398, 410, 420, 422, 432, 434, 444, 446, 456, 458, 468, 470, 480, 482, 492, 494]
-  after := [0, 1, 2, 121, 133, 145, 157, 169, 181, 182, 193, 205, 206, 217, 218, 229, 230, 242, 253, 254, 265, 266, 277, 278, 290, 302, 314, 326, 338, 350, 362, 374, 386, 396, 398, 410, 420, 432, 434, 444, 446, 456, 458, 468, 470, 480, 482, 492, 494]
-  dropped := 422
+  before := [0, 1, 2, 121, 133, 145, 157, 169, 181, 193, 194, 205, 206, 217, 218, 229, 230, 242, 253, 254, 265, 266, 277, 278, 290, 302, 314, 326, 338, 350, 362, 374, 386, 398, 408, 410, 420, 422, 432, 434, 444, 446, 456, 458, 468, 470]
+  after := [0, 1, 2, 121, 133, 145, 157, 169, 181, 193, 194, 205, 206, 217, 218, 229, 230, 242, 253, 254, 265, 266, 277, 278, 290, 302, 314, 326, 338, 350, 362, 374, 386, 398, 408, 410, 420, 422, 432, 444, 446, 456, 458, 468, 470]
+  dropped := 434
 
 /-- Entering the captured residents. -/
 def entering (l : List Nat) : List Op := l.map fun id => .insert (packet id)

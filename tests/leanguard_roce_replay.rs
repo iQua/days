@@ -1,7 +1,15 @@
 //! Transport joins that require more than the individual RoCE state machines.
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+
+use days_executor::{
+    MechanismTransitionRecord, ObservationMode, RoceSelectiveReceiverAction,
+    RoceSelectiveReceiverRecord, RoceSelectiveSenderKind, RoceSelectiveSenderRecord,
+    RoceSelectiveTransitionRecord, dcqcn_transitions_csv, roce_selective_receiver_transitions_csv,
+    roce_selective_sender_transitions_csv, run_scalar_with_observations,
+};
 
 fn trace(stem: &str, edits: &[(&str, &str, &str)], accepted: bool) {
     let dir = tempfile::tempdir().unwrap();
@@ -192,35 +200,167 @@ fn fresh_roce_loss_feedback_modes_and_windows() {
     }
 }
 
-#[test]
-#[ignore = "requires lake build days_roce_check"]
-fn a_selective_sender_that_leaves_the_card_is_accepted() {
-    let image = days::scenario::compile_config("tests/selective_acked_repair.toml").unwrap();
-    let run = days_executor::run_scalar_with_observations(
-        &image,
-        None,
-        days_executor::ObservationMode::Full,
-    )
-    .unwrap();
-    let rows = &run.diagnostics.unwrap().mechanism_transitions;
+/// The checker of selective recovery takes the logs of a run: each step of a sender and of a
+/// receiver is the step of the specification.
+fn selective_trace(logs: &[String; 3]) -> std::process::Output {
     let dir = tempfile::tempdir().unwrap();
     let mut checker = Command::new("lean/.lake/build/bin/days_roce_check");
     checker.arg("selective-trace");
-    for (log, csv) in [
-        (
-            "sender",
-            days_executor::roce_selective_sender_transitions_csv(rows),
-        ),
-        (
-            "receiver",
-            days_executor::roce_selective_receiver_transitions_csv(rows),
-        ),
-        ("dcqcn", days_executor::dcqcn_transitions_csv(rows)),
-    ] {
-        let path = dir.path().join(log);
-        fs::write(&path, csv.unwrap()).unwrap();
+    for (name, log) in ["sender", "receiver", "dcqcn"].iter().zip(logs) {
+        let path = dir.path().join(name);
+        fs::write(&path, log).unwrap();
         checker.arg(path);
     }
-    let output = checker.output().unwrap();
-    assert!(output.status.success(), "{output:?}");
+    checker.output().unwrap()
+}
+
+/// The steps of the senders and of the receivers in a run that the checker accepts, and its logs.
+fn selective_run(
+    config: &str,
+    end: Option<u64>,
+) -> (
+    Vec<RoceSelectiveSenderRecord>,
+    Vec<RoceSelectiveReceiverRecord>,
+    [String; 3],
+) {
+    let image = days::scenario::compile_config(config).unwrap();
+    let run = run_scalar_with_observations(&image, end, ObservationMode::Full).unwrap();
+    let rows = run.diagnostics.unwrap().mechanism_transitions;
+    let logs = [
+        roce_selective_sender_transitions_csv(&rows).unwrap(),
+        roce_selective_receiver_transitions_csv(&rows).unwrap(),
+        dcqcn_transitions_csv(&rows).unwrap(),
+    ];
+    let output = selective_trace(&logs);
+    assert!(output.status.success(), "{config}: {output:?}");
+    let (mut senders, mut receivers) = (Vec::new(), Vec::new());
+    for row in rows {
+        if let MechanismTransitionRecord::RoceSelective(row) = row {
+            match *row {
+                RoceSelectiveTransitionRecord::Sender(row) => senders.push(row),
+                RoceSelectiveTransitionRecord::Receiver(row) => receivers.push(row),
+            }
+        }
+    }
+    (senders, receivers, logs)
+}
+
+/// `tests/selective_acked_repair.toml` with other settings: two senders of 2,000 bytes whose packets
+/// meet in a queue of one packet.
+fn selective_pair(
+    edits: &[(&str, &str)],
+) -> (
+    Vec<RoceSelectiveSenderRecord>,
+    Vec<RoceSelectiveReceiverRecord>,
+    [String; 3],
+) {
+    let mut text = fs::read_to_string("tests/selective_acked_repair.toml").unwrap();
+    for (old, new) in edits {
+        assert!(text.contains(old), "{old}");
+        text = text.replace(old, new);
+    }
+    let file = tempfile::Builder::new().suffix(".toml").tempfile().unwrap();
+    fs::write(&file, text).unwrap();
+    selective_run(file.path().to_str().unwrap(), None)
+}
+
+/// In the first run an acknowledgment leaves nothing to send to a sender that waits for the card.
+#[test]
+#[ignore = "requires lake build days_roce_check"]
+fn runs_with_selective_recovery_are_accepted() {
+    for config in [
+        "selective_acked_repair",
+        "sprayed_pair",
+        "accept/Selective",
+        "accept/Spray",
+        "accept/SprayFeedback",
+        "accept/StagesSelective",
+    ] {
+        for end in [None, Some(500_000), Some(60_000)] {
+            selective_run(&format!("tests/{config}.toml"), end);
+        }
+    }
+}
+
+/// Packets arrive out of order, also beyond the first 64 packets, which fill one word of the bitmaps.
+/// The last acknowledgment of a flow is lost, so its receiver sees the last packet twice.
+#[test]
+#[ignore = "requires lake build days_roce_check"]
+fn a_selective_receiver_with_reordered_and_repeated_packets_is_accepted() {
+    // The data of the second sender and the acknowledgments of the first share a queue.
+    let (senders, receivers, _) = selective_pair(&[
+        ("graph = [[2, 0]]", "graph = [[2, 1]]"),
+        ("size = 2000", "size = 141000"),
+        ("capacity = 1", "capacity = 2"),
+    ]);
+    assert!(receivers.iter().any(|row| {
+        row.action == RoceSelectiveReceiverAction::OutOfOrderAck && row.before.expected_ord > 64
+    }));
+    assert!(receivers.iter().any(|row| {
+        row.action == RoceSelectiveReceiverAction::DuplicateAck
+            && row.before.expected_psn == row.total_bytes
+    }));
+    let finished = senders
+        .iter()
+        .filter(|row| row.after.snd_una == row.total_bytes);
+    assert_eq!(
+        finished.map(|row| row.flow).collect::<BTreeSet<_>>().len(),
+        2
+    );
+}
+
+/// A DCQCN sender with marked packets gives up at a timeout. Alpha changes every nanosecond, so one
+/// of its ticks is at this very time, and it counts. The checker refuses a log with one tick less, and
+/// a log of the sender or the receiver whose last number is another one.
+#[test]
+#[ignore = "requires lake build days_roce_check"]
+fn a_selective_sender_that_gives_up_is_accepted() {
+    let (senders, _, logs) = selective_pair(&[
+        ("size = 2000", "size = 5000"),
+        ("retry_limit = 16", "retry_limit = 1"),
+        (
+            "drop = \"TailDrop\"",
+            "drop = \"TailDrop\"\necn_capacity_bytes = 1000\necn = { kmin_bytes = 500, kmax_bytes = 500, pmax = 1 }",
+        ),
+        ("congestion_control = \"none\"\n", ""),
+        (
+            "[flow.traffic.roce]",
+            "[flow.traffic.dcqcn]
+rate_gbps = 1.0
+min_rate_gbps = 0.1
+max_rate_gbps = 1.0
+g = 0.00390625
+ai_rate_gbps = 0.05
+hai_rate_gbps = 0.1
+alpha_resume_interval_ns = 1
+rate_decrease_interval_ns = 4000
+rp_timer_ns = 900000
+fast_recovery_times = 1
+clamp_target_rate = false
+
+[flow.traffic.roce]",
+        ),
+    ]);
+    let last = senders.iter().find(|row| row.after.exhausted).unwrap();
+    assert_eq!(last.kind, RoceSelectiveSenderKind::Timeout);
+    assert_eq!(last.key.time_ns, 72_000);
+
+    let refused = |log: usize, changed: String| {
+        assert_ne!(logs[log], changed);
+        let mut logs = logs.clone();
+        logs[log] = changed;
+        let output = selective_trace(&logs);
+        assert_eq!(output.status.code(), Some(1), "log {log}: {output:?}");
+    };
+    // The controller changed at 66,048 ns for the last time before.
+    assert_eq!(logs[2].matches(",advance,72001,1,5952,").count(), 1);
+    refused(
+        2,
+        logs[2].replace(",advance,72001,1,5952,", ",advance,72001,1,5951,"),
+    );
+    for (log, text) in logs[..2].iter().enumerate() {
+        let (rest, number) = text.trim_end().rsplit_once(',').unwrap();
+        let number: u64 = number.parse().unwrap();
+        refused(log, format!("{rest},{}\n", number + 1));
+    }
 }
