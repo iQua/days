@@ -238,12 +238,11 @@ impl fmt::Display for AicbManifest {
 }
 
 /// Differences from SimAI reported in every AICB run manifest.
-pub const DIVERGENCES: [&str; 9] = [
+pub const DIVERGENCES: [&str; 8] = [
     "static-pfc-thresholds",
     "per-queue-capacity",
     "ecn-enqueue",
     "no-52b-header",
-    "credit-pacer",
     "edge-triggered-pause",
     "delay-only-nvlink",
     "delivery-semantics",
