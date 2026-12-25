@@ -142,9 +142,9 @@ private theorem edit_eq (p : Port) (f : Frame) (left right : List Nat) (b : Bool
     · exact List.pairwise_append.mpr ⟨sides.1.1, sides.2.1, cross⟩
     · refine List.pairwise_append.mpr ⟨sides.1.1, List.pairwise_cons.mpr ⟨large, sides.2.1⟩, ?_⟩
       exact fun x hx => List.forall_mem_cons.mpr ⟨small x hx, cross x hx⟩
-  refine sorted.eq_of_mem_iff (step_strict .switch p f _ strict) ?_
+  refine sorted.eq_of_mem_iff (step_strict p f _ strict) ?_
   intro a
-  refine Iff.trans ?_ (step_controller_mem .switch p f a (strict.imp Nat.ne_of_lt)).symm
+  refine Iff.trans ?_ (step_controller_mem p f a (strict.imp Nat.ne_of_lt)).symm
   have nl : f.controller ∉ left := fun h => Nat.lt_irrefl _ (small _ h)
   have nr : f.controller ∉ right := fun h => Nat.lt_irrefl _ (large _ h)
   by_cases ha : a = f.controller <;> cases b <;> cases f.header.pause <;> simp_all

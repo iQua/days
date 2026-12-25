@@ -363,7 +363,7 @@ theorem Hears.avoids {now : U64} {asks : Asks} (feedback : plan.config.mode = .F
 /-- **A call that ignores the congestion that its packet tells of is no call of a run in the mode `Feedback`**: after the call the flow of the packet
     could still take the marked path before the end of the hold time. -/
 theorem ignored_note_refused (feedback : plan.config.mode = .Feedback)
-    (there : z.packet visit.parent.payload = ok (.Ok packet)) (heeds : Heeds z packet) (had : choiceNow z packet.id = some value)
+    (there : z.packet visit.parent.payload = ok (.Ok packet)) (heeds : ActsOn z packet) (had : choiceNow z packet.id = some value)
     (sprayed : ∃ g, entryOf plan packet.flow = some g ∧ g.routed = true)
     (ignored : ¬ Avoids (visit.parent.key.time_ns.val + plan.config.hold_ns.val) value.val packet.flow visit.shown) :
     ¬ SprayCall d im plan z visit node .HostRemoteArrival frame :=

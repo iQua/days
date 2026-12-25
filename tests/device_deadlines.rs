@@ -38,7 +38,7 @@ pkt_size_dist = {{ type = "DiscreteUniform", low = 64, high = 64 }}
 
 [collective.traffic.roce]
 congestion_control = "none"
-retransmit_timeout_ns = 160
+retransmit_timeout_ns = 192
 ack_size_bytes = 64
 
 [[compute]]
@@ -189,6 +189,7 @@ fn advancing_ack_replaces_the_old_timeout_with_a_max_deadline() {
 #[test]
 fn simultaneous_completing_ack_and_duplicate_credit_their_own_successors() {
     let image = request_then_compute(64);
+    // The second copy of the data leaves at the deadline, 192 ns, and travels as long as the ACK.
     let before = check(&image, Some(384), ObservationMode::Full);
     let arrivals: Vec<_> = before
         .pending_events

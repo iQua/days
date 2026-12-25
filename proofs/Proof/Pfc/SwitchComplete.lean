@@ -1,5 +1,5 @@
 import Proof.Pfc.SwitchStart
-import Proof.Pfc.HostRoleCompletion
+import Proof.Pfc.PortQueue
 
 /-! Completion spends exactly the committed payload. Ordinary virtual
 time is updated while busy, before the next reservation. -/
@@ -19,9 +19,9 @@ variable {T : Type} {finish : Finish T} {ctx : T} {hit : Option (Usize × Payloa
 
 theorem First.eligible (found : First m (q.map Traffic.waiter) 0 hit) :
     (hit.map Prod.snd).map UScalar.val =
-      (Host.eligible m (q.map Traffic.waiter)).map Waiting.payload := by
+      (eligible m (q.map Traffic.waiter)).map Waiting.payload := by
   have eq := congrArg (Option.map Prod.snd) found
-  simpa [Host.eligible, Option.map_map, Function.comp_def] using eq
+  simpa [PfcControl.eligible, Option.map_map, Function.comp_def] using eq
 
 def CompletionView (e : Event) (p : Port) (busy : Option PayloadId) (departed : U64)
     (answer : Status) (result : FinishResult) : Prop :=
@@ -75,7 +75,7 @@ theorem complete_refines (found : First m (q.map Traffic.waiter) 0 hit) (e : Eve
           enter [1, result, 1, 1, 1]
           tactic => exact reserve
         simp only [bind_ok, uncurry]
-        have increment := HostRole.increment departed
+        have increment := PortQueue.increment departed
         split at increment
         · rename_i overflow
           simp only [increment, core.option.Option.ok_or, bind_ok, bind_tc_ok,

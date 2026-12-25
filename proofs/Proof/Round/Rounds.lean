@@ -154,7 +154,7 @@ theorem Shipped.multicore (E : Shipped r t SWIFT) (clear : Clear r.HPCC a) (full
     {delay : Option U64} {stop : U128} (least : delay.map (·.val) = minimumChannelDelay r.image) (ends : stop.val = r.image.stopTimeNs + 1)
     (rounds : Rounds r.c.marks r.HPCC r.SPRAY r.net.nodes.val pin delay stop x w) (P : Point r last final a before log) (W : Whole r.c.marks (Left r) pin o a before.pending [] x)
     (form : ∀ n ∈ a.image.nodes.val, Formed SWIFT n (x n).state)
-    (ended : SWIFT = true → HostArm.SwiftEnds r.net := by nofun) : ∃ after, Point r last final final after [] ∧ Whole r.c.marks (Left r) pin o final after.pending [] w := by
+    (pairs : SWIFT = true → SwiftPairs r := by nofun) : ∃ after, Point r last final final after [] ∧ Whole r.c.marks (Left r) pin o final after.pending [] w := by
   induction rounds generalizing a before log with
   | @over x minima reports told =>
     obtain ⟨⟨_, _, _, _, _, start⟩, _, sync⟩ := id P
@@ -189,7 +189,7 @@ theorem Shipped.multicore (E : Shipped r t SWIFT) (clear : Clear r.HPCC a) (full
     have image' := (still_of sync').image
     have apart := E.apart sync
     obtain ⟨V, B, F⟩ := clear.behind
-    obtain ⟨⟨k', ⟨V', B', _⟩, W'⟩, form'⟩ := W.round (E.agree pinned ended) apart (List.Nodup.of_map _ (nodup_nodes E sync)) ⟨V, B, F _ _⟩ (by simp) (E.unsprayed sync) form (fun n mem q pins switch => E.unplanned sync (Bool.eq_false_iff.mpr fun on => by rw [pinned.hosts on n (image ▸ mem) q pins] at switch; cases switch)) serial course (image ▸ turns)
+    obtain ⟨⟨k', ⟨V', B', _⟩, W'⟩, form'⟩ := W.round (E.agree pinned pairs) apart (List.Nodup.of_map _ (nodup_nodes E sync)) ⟨V, B, F _ _⟩ (by simp) (E.unsprayed sync) form (fun n mem q pins switch => E.unplanned sync (Bool.eq_false_iff.mpr fun on => by rw [pinned.hosts on n (image ▸ mem) q pins] at switch; cases switch)) serial course (image ▸ turns)
     rw [List.nil_append, image] at W' B'
     have A := B'.alike
     have steers : ∀ f ∈ r.net.nodes.val.flatMap fs, Decided a'.image a'.spray f.event.payload.val f.packet := fun f mem => by

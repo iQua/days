@@ -18,7 +18,7 @@ variable {H M : Type} {P : fel.PendingHeap H} {F : fel.TimerMap M} {HPCC SPRAY S
 def pinOf (lps : List (cpu.CpuLp H M)) (n : Node) (q : Nat) : Prop := ∃ lp ∈ lps, lp.node = n ∧ ∃ id ∈ lp.pinned_packets.entries, id.val = q
 
 theorem node_ids (a : Accept.Accepted HPCC SPRAY SWIFT im last') : (im.nodes.val.map (·.id)).Nodup := by
-  obtain ⟨_, V⟩ := passed_of a
+  obtain ⟨_, V⟩ := a.passed
   have := V.ids
   rw [show (fun d : Node => d.id.val) = UScalar.val ∘ (·.id) from rfl, ← List.map_map] at this
   exact this.of_map _
@@ -112,7 +112,7 @@ theorem loaded_multicore (a : Accept.Accepted HPCC SPRAY SWIFT im last')
     (rounds : Rounds c.marks HPCC SPRAY im.nodes.val (pinOf lps.val) delay stop (seated c.marks (canonicalizeEvents (im.initial_events.val.map (project c.marks))) y) w) :
     let r := (Start.first HPCC SPRAY c d sides im x log).setting
     ∃ after, Point r last final final after [] ∧ Whole c.marks (Left r) (pinOf lps.val) (x, y) final after.pending [] w := by
-  obtain ⟨_, V⟩ := passed_of a
+  obtain ⟨_, V⟩ := a.passed
   have start : Start.Starts im mode x := Start.new_starts new
   have stays : ∀ p ∈ imported im, (Left (Start.first HPCC SPRAY c d sides im x log).setting p.id.val ↔ Loose im p) := fun p mem =>
     V.spare_iff (l := Start.first HPCC SPRAY c d sides im x log) start mem

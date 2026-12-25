@@ -8,7 +8,7 @@ the incoming link of the winner alone. -/
 namespace PfcControl.Switch
 
 open Aeneas Aeneas.Std Result RustTime.event RustTime.image RustTime.scalar
-open LeanGuard.Days.Semantics Reception HostRole SwitchRole
+open LeanGuard.Days.Semantics Reception PortQueue SwitchRole
 open alloc.vec (Vec)
 
 def offered (m : Pfc.PauseMask) (xs : Packets) : List PacketDescriptor :=

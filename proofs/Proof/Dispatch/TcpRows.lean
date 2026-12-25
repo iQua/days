@@ -326,6 +326,7 @@ theorem Due.moved {SPRAY : Bool} {sentBits : Model.SentBits} {x w y : Rust} {nod
   have selective : h'.roce_selective = h.roce_selective := by rw [eq]
   have receivers : HostArm.receiversOf h' = HostArm.receiversOf h := by rw [eq]; rfl
   have stages : h'.stages = h.stages := by rw [eq]
+  have port : h'.pfc = h.pfc := by rw [eq]
   have cursor : h'.next_origin_seq = h.next_origin_seq := by rw [eq]
   have link : h'.pfc = h.pfc := by rw [eq]
   have gone : h'.departed_packets = h.departed_packets := by rw [eq]
@@ -373,7 +374,7 @@ theorem Due.moved {SPRAY : Bool} {sentBits : Model.SentBits} {x w y : Rust} {nod
   have contents : q.contents.map (·.val) =
       (h.queue.contents.map (·.val)).insertIdx (spot p a.key.time_ns waits) p.id.val := by
     rw [order, List.map_insertIdx]
-  have peek : fifo.head q = ok q.contents.head? := HostArm.head_read q
+  have peek : fifo.head q = ok q.contents.head? := TcpSend.head_read q
   have woke := same (wake.symm.trans (TcpProof.Host.wake fifo q h.in_service h.tx_ready_pending _ peek))
   simp only [Prod.mk.injEq] at woke
   obtain ⟨readyIs, pendingIs⟩ := woke
@@ -428,7 +429,11 @@ theorem Due.moved {SPRAY : Bool} {sentBits : Model.SentBits} {x w y : Rust} {nod
     obtain ⟨two, same''⟩ := TcpCounts.prepared one' S.prepares
     have wrote : h'.generators.val = h.generators.val.set position.val g2 := by rw [S.stores, List.set_set]
     refine .sends (fun i g0 at' idle => ?_) (fun _ k inside => ?_) ?_ ?_ rfl ?_
-      (fun i g0 g1 at' now ⟨t, kind⟩ => ?_) (.of stages) (.still (congrArg (·.val) stages) rfl)
+      (fun i g0 g1 at' now ⟨t, kind⟩ => ?_)
+      (.still (by change h'.generators.val.map HostArm.standing = h.generators.val.map HostArm.standing
+                  rw [wrote]; exact HostArm.set_view D.sender _ (HostArm.standing_plain (same''.trans same') (by unfold HostArm.grid; rw [kind0])))
+        (by change HostArm.waitingOf (HostArm.unrecorded h'.pfc) = HostArm.waitingOf (HostArm.unrecorded h.pfc); rw [port])
+        fun n round => by change HostArm.turnsOf n (HostArm.unrecorded h'.pfc) = true; rw [port]; exact round) (.of stages) (.still (congrArg (·.val) stages) rfl)
     · have ne : position.val ≠ i := by
         rintro rfl
         obtain rfl := Option.some.inj (D.sender.symm.trans at')
@@ -512,7 +517,7 @@ theorem moved {sentBits : Model.SentBits} {SPRAY : Bool} {x y : Rust} {node : im
       { hosts := ?_, states := ?_, same := ⟨rfl, rfl, rfl, rfl⟩, injects := by rw [drawing_nil]; exact ⟨rfl, rfl⟩, books := .refl _, tables := ⟨rfl, rfl⟩, port := ⟨rfl, rfl, rfl⟩
         store := inv, distinct := by simp, absent := by simp, enters := by simp, kept := fun _ _ => rfl
         data := by simp, numbered := by simp, grows := Nat.le_refl _, join := rfl, order := by simp
-        does := .stale ran, renewed := .sends (fun _ g at' idle => ⟨g, at', rfl, idle⟩) id rfl rfl rfl rfl .same, flag := rfl, form := rfl, logs := fun _ => .inl ⟨rfl, rfl⟩, adds := .refl _ _, wake := rfl, rest := rfl, waiting := rfl
+        does := .stale ran, renewed := .sends (fun _ g at' idle => ⟨g, at', rfl, idle⟩) id rfl rfl rfl rfl .same (.still rfl rfl fun _ round => round), flag := rfl, form := rfl, logs := fun _ => .inl ⟨rfl, rfl⟩, adds := .refl _ _, wake := rfl, rest := rfl, waiting := rfl
         sent := ⟨[], .nil .., rfl, by simp⟩ }⟩
     · obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp here
       exact ((congrArg _ eq.symm).trans (List.set_getElem_self inside)).symm

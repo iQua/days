@@ -347,12 +347,12 @@ def lemmaAt (goal : MVarId) (fact : Expr) (m m' : Expr) (mode : TransparencyMode
   return some (out ++ left)
 
 
-/-- A function of the engine that lends a part of its argument, or changes the link of a host. What it gives back must be known, even if both
+/-- A function of the engine that lends a part of its argument, or changes a host or its link. What it gives back must be known, even if both
     calls have the same argument. -/
 def lends (m : Expr) : MetaM Bool := do
   let some f := m.getAppFn.constName? | return false
   unless (`RustTime.scalar).isPrefixOf f || (`RustTime.image).isPrefixOf f do return false
-  return ((← inferType m).find? fun t => t.isForall || t.isConstOf `RustTime.image.HostPfcState).isSome
+  return ((← inferType m).find? fun t => t.isForall || t.isConstOf `RustTime.image.HostPfcState || t.isConstOf `RustTime.image.HostState).isSome
 
 theorem ite_as {α : Type} {c c' : Prop} [Decidable c] [Decidable c'] (h : c' = c) (a b : α) : (if c' then a else b) = if c then a else b := by
   subst h; congr

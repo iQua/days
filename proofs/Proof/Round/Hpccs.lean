@@ -98,7 +98,7 @@ theorem paced_sends {S : Bool} {parent : Raw} {children c : alloc.vec.Vec event.
 
 /-- The packet of a pacing timer is a token, of RoCE or of HPCC, or the timer brings it. -/
 theorem Shipped.timed_hpcc (E : Shipped r t false) (T : Taken r false s before b f) (kind' : s.parent.kind = .PacingTimer) (q : Nat) :
-    (q = s.parent.payload.val ∧ ∃ x, packets s.before q = some x ∧ token x.descriptor.kind = false ∧ paces x.descriptor.kind = false) ↔
+    (q = s.parent.payload.val ∧ ∃ x, packets s.before q = some x ∧ token x.descriptor.kind = false) ↔
       Brings (Left r) (project r.c.marks s.parent) ∧ q = (project r.c.marks s.parent).payload := by
   have during := during_of T.sync
   have due : project r.c.marks s.parent ∈ before.pending := T.least.1
@@ -110,7 +110,7 @@ theorem Shipped.timed_hpcc (E : Shipped r t false) (T : Taken r false s before b
       change Deferred (r.image.packetIdentity s.parent.payload.val).kind at no
       rw [show (r.image.packetIdentity s.parent.payload.val).kind = .rocePacingTimer from is] at no
       rcases no with no | no <;> cases no
-    refine ⟨fun ⟨eq', x, here, plain, apart⟩ => ?_, fun ⟨brings, _⟩ => ?_⟩
+    refine ⟨fun ⟨eq', x, here, plain⟩ => ?_, fun ⟨brings, _⟩ => ?_⟩
     · subst eq'
       obtain ⟨x', here', eq⟩ := Option.bind_eq_some_iff.mp now
       split at eq
@@ -118,7 +118,7 @@ theorem Shipped.timed_hpcc (E : Shipped r t false) (T : Taken r false s before b
       · cases eq; cases here.symm.trans here'
         rcases token with token | ⟨_, token⟩
         · rw [show x.descriptor.kind = _ from token] at plain; cases plain
-        · rw [show x.descriptor.kind = _ from token] at apart; cases apart
+        · rw [show x.descriptor.kind = _ from token] at plain; cases plain
     · rcases brings with no | no | ⟨_, no⟩
       · cases timer.symm.trans no
       · cases timer.symm.trans no
@@ -131,7 +131,7 @@ theorem Shipped.timed_hpcc (E : Shipped r t false) (T : Taken r false s before b
     split at eq
     · cases eq
     · cases eq
-      rcases data with data | data <;> rw [show x.descriptor.kind = _ from data] <;> exact ⟨rfl, rfl⟩
+      rcases data with data | data <;> rw [show x.descriptor.kind = _ from data] <;> rfl
 
 /-- The packets that a call owns are those that its event brings. -/
 structure Owns (r : Setting HeapT M A Y) (s : Step) (A : Owned) : Prop where
@@ -146,7 +146,7 @@ theorem Shipped.fits (E : Shipped r t false) (alone : s.before.has_selective_roc
     (member : n ∈ s.before.image.nodes.val)
     (idle : s.parent.kind = .RemoteArrival ∨ s.parent.kind = .PacketArrival ∨ s.parent.kind = .PacingTimer → ∀ y, packets l s.parent.payload.val = some y → y.resident.transmitters = 0)
     (keeps : ∀ q, pin n q → packets l q ≠ none) {h : model.TransitionHandler} (branch : handler h = (EventProof.role n.kind, EventProof.kind s.parent.kind))
-    (which : n.kind = .Host → LocalProof.Chosen n k) {S : Bool} {c : alloc.vec.Vec event.Event} {o : Option (alloc.vec.Vec scalar.hpcc.OutboundHpccInt)}
+    (which : n.kind = .Host → LocalProof.Chosen n k) (roots : n.kind = .Host → Roots k.image n l.hosts) {S : Bool} {c : alloc.vec.Vec event.Event} {o : Option (alloc.vec.Vec scalar.hpcc.OutboundHpccInt)}
     (run : scalar.TransitionState.dispatch_selected true S s.before n h s.parent (alloc.vec.Vec.new _) none = ok (.Ok (), s.called, c, o)) :
     ∃ O, Fits n k l s.parent h O ∧ Owns r s O := by
   have once : (lines k n).Nodup := by rw [A.lines]; exact E.once T member
@@ -162,7 +162,7 @@ theorem Shipped.fits (E : Shipped r t false) (alone : s.before.has_selective_roc
     ⟨fun _ h => h, fun q => ⟨fun h => ⟨.inl (by rcases is with rfl | rfl <;> exact event), h⟩, fun h => h.2⟩, fun _ h => h.elim, fun _ h => h.elim, fun _ h => h⟩
   cases h <;> simp only [handler] at role event
   case HostTxReady =>
-    refine ⟨_, .hostReady (role.1 trivial) ?_, nobody (by simp)⟩
+    refine ⟨_, .hostReady (role.1 trivial) ?_ (roots (role.1 trivial)), nobody (by simp)⟩
     rcases Part.lines_host P (role.1 trivial) with eq | eq <;> rw [eq]
     · exact .nil
     · exact once
@@ -182,7 +182,7 @@ theorem Shipped.fits (E : Shipped r t false) (alone : s.before.has_selective_roc
     exact ⟨_, .switchArrival (role.2 trivial) (idle (.inl (kind_injective event))) (fun inside => out (.inl event) rfl (Part.lined P (.inr inside))), lands (by simp)⟩
   case HostPacingTimer =>
     have kind' : s.parent.kind = .PacingTimer := kind_injective event
-    refine ⟨_, .pacing (role.1 trivial) (which (role.1 trivial)) (idle (.inr (.inr kind'))) ?_, fun _ h => h, fun q => ?_, fun q h => ⟨h, fun no => ?_⟩, fun _ h => h.elim, fun _ h => h⟩
+    refine ⟨_, .pacing (role.1 trivial) (idle (.inr (.inr kind'))) ?_, fun _ h => h, fun q => ?_, fun q h => ⟨h, fun no => ?_⟩, fun _ h => h.elim, fun _ h => h⟩
     · intro inside
       have inside := Part.lined P (.inl inside)
       by_cases left : Left r s.parent.payload.val
@@ -198,7 +198,7 @@ theorem Shipped.fits (E : Shipped r t false) (alone : s.before.has_selective_roc
     obtain ⟨⟨_, _, _⟩, one, eq⟩ := Completion.bound run
     cases same eq
     have token : x.descriptor.kind = .RocePacingTimer ∨ x.descriptor.kind = .HpccPacingTimer := by
-      unfold LocalProof.token paces at token
+      unfold LocalProof.token at token
       cases kind : x.descriptor.kind <;> simp [kind] at token ⊢
     exact E.keeps_token T member pinned (role.1 trivial) keeps here (token.imp_right .inr) (paced_sends T.sync.valid.2.2.1.store alone here token one)
 
@@ -238,7 +238,12 @@ theorem Shipped.agree_hpcc (E : Shipped r t false) (on : r.HPCC = true) (pinned 
     · rw [X.host] at here
       obtain ⟨u, there, rfl⟩ := Option.map_eq_some_iff.mp here
       exact one.bare (A.image ▸ no) u there
-  obtain ⟨O, fits, owns⟩ := E.fits alone T pinned A P member idle keeps branch which run
+  have roots : n.kind = .Host → Roots k.image n l.hosts := fun host => A.image ▸ E.rooted T member host fun h _ seat => by
+    have here := seat_state (P.hosts _ seat)
+    rw [X.host] at here
+    obtain ⟨u, there, rfl⟩ := Option.map_eq_some_iff.mp here
+    exact ⟨u, there, rfl⟩
+  obtain ⟨O, fits, owns⟩ := E.fits alone T pinned A P member idle keeps branch which roots run
   have serves : Serves n (project r.c.marks s.parent) h := by
     have role := host_kind branch rfl
     have event : (project r.c.marks s.parent).kind = (handler h).2 := by rw [branch]; rfl
@@ -269,10 +274,10 @@ theorem Shipped.agree_hpcc (E : Shipped r t false) (on : r.HPCC = true) (pinned 
     refine List.mem_filter.mpr ⟨inside, ?_⟩
     rwa [target, ← same', named' f mem'' m' eq, ← owner]
   · obtain ⟨one, two⟩ := handled (F := false) (c := c) ⟨rfl, twin⟩ owns.busy owns.has owns.first owns.ends owns.stamped
-    rw [kids]; exact two
+    exact two
 
 /-- **Each handler does the same at the worker.** -/
-theorem Shipped.agree (E : Shipped r t SWIFT) (pinned : Pinned r pin) (ended : SWIFT = true → HostArm.SwiftEnds r.net) :
+theorem Shipped.agree (E : Shipped r t SWIFT) (pinned : Pinned r pin) (pairs : SWIFT = true → SwiftPairs r) :
     Agree r.c.marks r.HPCC r.SPRAY SWIFT (Left r) pin horizon (Stands r SWIFT) := by
   cases on : r.HPCC with
   | true =>
@@ -281,6 +286,6 @@ theorem Shipped.agree (E : Shipped r t SWIFT) (pinned : Pinned r pin) (ended : S
   | false =>
     cases SWIFT with
     | false => exact agree_off.mpr (E.agree_plain on pinned)
-    | true => exact agree_off.mpr (E.agree_swift on pinned (ended rfl))
+    | true => exact agree_off.mpr (E.agree_swift on pinned (pairs rfl))
 
 end RoundProof

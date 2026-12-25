@@ -75,14 +75,6 @@ theorem InOrder.join_priority {kept kept' : Kept} {q q' : image.SwitchQueueState
   rw [descriptors_insert whole]
   exact after
 
-/-- A packet without a finish tag does not wait, because each waiting packet has one. -/
-theorem untagged {tags : WfqSpec.Tags} {waiting : List Seen} {id : Nat}
-    (tagged : ∀ d ∈ descriptors waiting, (tags d.id.val).isSome = true) (none' : tags id = none) :
-    id ∉ (descriptors waiting).map fun d => d.id.val := by
-  intro mem
-  obtain ⟨d, inside, rfl⟩ := List.mem_map.mp mem
-  simpa [none'] using tagged d inside
-
 /-- **WFQ**: the new packet goes in front of the first packet with a larger finish tag. -/
 theorem InOrder.join_tag {kept kept' : Kept} {q q' : image.SwitchQueueState}
     {wfq wfq' : WfqProof.State Library.Finish} {waiting : List Seen} (order : InOrder kept waiting)

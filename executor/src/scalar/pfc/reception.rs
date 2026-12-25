@@ -48,27 +48,6 @@ impl Controllers for BTreeSet<NodeId> {
     }
 }
 
-/// Generator positions parked at one host, ordered by flow.
-pub(in crate::scalar) trait Parked {
-    fn insert(&mut self, i: usize);
-    fn remove(&mut self, i: usize);
-    fn clear(&mut self);
-}
-
-impl Parked for BTreeSet<usize> {
-    fn insert(&mut self, i: usize) {
-        self.insert(i);
-    }
-
-    fn remove(&mut self, i: usize) {
-        self.remove(&i);
-    }
-
-    fn clear(&mut self) {
-        *self = BTreeSet::new();
-    }
-}
-
 #[inline]
 pub(in crate::scalar) fn mask(sets: &[impl Controllers; 8]) -> [bool; 8] {
     let mut paused = [false; 8];
@@ -105,68 +84,30 @@ fn snapshot(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// A PAUSE or RESUME at a host's egress. Returns its row, and whether the last controller of the class
+/// has resumed.
 pub(in crate::scalar) fn host(
     parent: Event,
     header: PfcHeader,
-    stop: u64,
-    sets: &[impl Controllers; 8],
-    in_service: Option<PayloadId>,
-    pending: bool,
-    cursor: u64,
-    queue: (&[PayloadId], &[PayloadId]),
-    class: impl Fn(PayloadId) -> Result<usize, ExecutionError>,
-    generators: ProbedTable<'_, crate::FlowGeneratorState>,
-    pairs: &Option<Box<crate::HostSelectiveRoceState>>,
-    next: impl FnMut() -> Option<usize>,
-    priority: impl Fn(FlowId) -> Result<u8, ExecutionError>,
-    children: &mut Vec<Event>,
-) -> resume::HostStep {
-    let p = usize::from(header.priority);
-    let port = snapshot(0, sets, p, in_service, pending, cursor);
-    port.receive_host(
-        parent, header, stop, queue, class, generators, pairs, next, priority, children,
-    )
+    sets: &mut [impl Controllers; 8],
+) -> (PfcControlTransitionRecord, bool) {
+    let class = usize::from(header.priority);
+    let change = apply(sets[class].members(), mask(sets), 0, parent, header);
+    commit(&mut sets[class], &change.record);
+    (change.record, change.released)
 }
 
-/// The control and optional sender rows precede descriptor consumption.
-/// A failed child allocation is reported only after these writes.
-pub(in crate::scalar) struct Receipt {
+/// The control row precedes descriptor consumption. A failed child allocation is reported only after
+/// these writes.
+struct Receipt {
     record: PfcControlTransitionRecord,
-    restarts: Vec<MechanismTransitionRecord>,
     terminal: PayloadId,
     result: Result<(), ExecutionError>,
-}
-
-impl resume::HostStep {
-    /// Closing the ordered iterator makes the parked set writable again.
-    pub(in crate::scalar) fn store(
-        self,
-        sets: &mut [impl Controllers; 8],
-        parked: &mut [impl Parked; 8],
-        pending: &mut bool,
-        cursor: &mut u64,
-    ) -> Receipt {
-        let p = usize::from(self.record.priority);
-        commit(&mut sets[p], &self.record);
-        if self.drained {
-            parked[p].clear();
-        }
-        *pending = self.ready;
-        *cursor = self.cursor;
-        Receipt {
-            record: self.record,
-            restarts: self.records,
-            terminal: self.terminal,
-            result: self.result,
-        }
-    }
 }
 
 pub(in crate::scalar) trait Sink {
     fn mode(&self) -> ObservationMode;
     fn push(&mut self, row: MechanismTransitionRecord);
-    fn extend(&mut self, rows: Vec<MechanismTransitionRecord>);
     fn terminal(&mut self, payload: PayloadId) -> Result<(), ExecutionError>;
 }
 
@@ -179,20 +120,15 @@ impl Sink for TransitionState<'_> {
         self.mechanism_transitions.push(row);
     }
 
-    fn extend(&mut self, mut rows: Vec<MechanismTransitionRecord>) {
-        self.mechanism_transitions.append(&mut rows);
-    }
-
     fn terminal(&mut self, payload: PayloadId) -> Result<(), ExecutionError> {
         self.mark_terminal(payload)
     }
 }
 
 impl Receipt {
-    pub(in crate::scalar) fn finish(self, sink: &mut impl Sink) -> Result<(), ExecutionError> {
+    fn finish(self, sink: &mut impl Sink) -> Result<(), ExecutionError> {
         if let ObservationMode::Full = sink.mode() {
             sink.push(MechanismTransitionRecord::PfcControl(self.record));
-            sink.extend(self.restarts);
         }
         sink.terminal(self.terminal)?;
         self.result
@@ -422,7 +358,6 @@ pub(in crate::scalar) fn switch(
     store.note(node, slot, q, reads);
     Receipt {
         record: step.record,
-        restarts: Vec::new(),
         terminal: step.terminal,
         result: step.emission,
     }

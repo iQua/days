@@ -89,13 +89,11 @@ theorem Monitored.metered {net : image.SimulationImage} (on : r.HPCC = true) (po
     (call : bodies r h h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res)
     (old : Monitored net ⟨id, .switch, slot⟩ input) : Monitored net ⟨id, .switch, slot⟩ res.nextState := by
   -- A ready event: the stamp leaves the monitors alone.
-  have serve : ∀ {h : model.TransitionHandler}, (∀ {base}, Serves r.image (quiet r).port h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req base →
-        bodies (quiet r) h h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req base) →
-      Serves r.image r.port h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res →
-      Monitored net ⟨id, .switch, slot⟩ res.nextState := fun up call => by
+  have serve : Serves r.image r.port h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+      Monitored net ⟨id, .switch, slot⟩ res.nextState := fun call => by
     obtain ⟨base, calm, ⟨_, same⟩ | ⟨_, q, rest, one, rfl, adds⟩⟩ := without_telemetry port call on
     · exact old.rests same
-    have old' := Monitored.step (r := quiet r) rfl port phase classes (up calm) old
+    have old' := Monitored.step (r := quiet r) rfl port phase classes (.inl calm) old
     cases has : intOf q.pfc with
     | none => simp only [has] at adds; subst adds; exact old'
     | some int =>
@@ -104,24 +102,15 @@ theorem Monitored.metered {net : image.SimulationImage} (on : r.HPCC = true) (po
       refine ⟨old'.1, fun q' p' one' which => ?_⟩
       obtain ⟨q0, one0, rfl⟩ := metering_queue one'
       exact old'.2 q0 p' one0 ((pfcOf_int _ _).symm.trans which)
-  cases h with
-  | HostTxReady => exact serve (h := .HostTxReady) (fun calm => calm) call
-  | SwitchTxReady => exact serve (h := .SwitchTxReady) (fun calm => calm) call
-  | HostTxComplete | SwitchTxComplete =>
-    rcases switch_ends port call with ⟨q, _, _, _, _, one, _, _, eq, _⟩ | ⟨_, same⟩
+  rcases at_switch rfl call with call | call | call
+  · exact serve call
+  · rcases switch_ends port call with ⟨q, _, _, _, _, one, _, _, eq, _⟩ | ⟨_, same⟩
     · refine old.same (by rw [eq]) fun q' one' => ⟨q, one, fun p' is => ⟨p', ?_, fun good => good⟩⟩
       rw [eq] at one'
       obtain rfl := List.singleton_inj.mp one'
       exact is
     · exact old.rests same
-  | HostPacketArrival => obtain ⟨_, _, _, _, _, _, _, call⟩ := call; exact absurd call.host (by simp)
-  | HostRetransmissionTimeout =>
-    rcases call with ⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
-    · exact absurd call.2.2.2.2.1 (by simp)
-    · exact absurd call.host (by simp)
-  | HostRemoteArrival => obtain ⟨⟨_, _, _, _, _, _, _, _, call⟩, _⟩ := call; exact absurd call.host (by simp)
-  | HostPacingTimer => obtain ⟨_, _, _, _, _, _, _, call⟩ := call; exact absurd call.host (by simp)
-  | SwitchRemoteArrival => exact Monitored.step (r := quiet r) (h := .SwitchRemoteArrival) rfl port phase classes call old
+  · exact Monitored.step (r := quiet r) rfl port phase classes (.inr (.inr call)) old
 
 /-- **Each call at a switch of a run with HPCC** is a step of a specification, or it changes nothing. -/
 theorem metered_step (on : r.HPCC = true) (port : OnSpec.Port a.key.time_ns.val input) (phase : a.key.phase.val = eventPhase (kind a.kind))
@@ -135,22 +124,12 @@ theorem metered_step (on : r.HPCC = true) (port : OnSpec.Port a.key.time_ns.val 
   have serve {h : model.TransitionHandler} (call : Serves r.image r.port h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :=
     (stamped_sends on port classes good.2 call).imp_left (And.intro (serves_ready call))
   have complete {h : model.TransitionHandler}
-      (call : Completes r.image (ports (HostArm.finishing r.HPCC)) h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :=
+      (call : Completes r.image (ports HostArm.finishing) h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :=
     (switch_ends port call).imp_left (And.intro (by obtain ⟨_, _, _, _, _, _, _, kind, _⟩ := call; exact kind))
-  cases h with
-  | HostTxReady => exact (serve call).imp_right fun rests => .inr (.inr rests)
-  | SwitchTxReady => exact (serve call).imp_right fun rests => .inr (.inr rests)
-  | HostTxComplete => exact .inr (.inr (complete call))
-  | SwitchTxComplete => exact .inr (.inr (complete call))
-  | HostPacketArrival => obtain ⟨_, _, _, _, _, _, _, call⟩ := call; exact absurd call.host (by simp)
-  | HostRetransmissionTimeout =>
-    rcases call with ⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
-    · exact absurd call.2.2.2.2.1 (by simp)
-    · exact absurd call.host (by simp)
-  | HostRemoteArrival => obtain ⟨⟨_, _, _, _, _, _, _, _, call⟩, _⟩ := call; exact absurd call.host (by simp)
-  | HostPacingTimer => obtain ⟨_, _, _, _, _, _, _, call⟩ := call; exact absurd call.host (by simp)
-  | SwitchRemoteArrival =>
-    have remote : a.kind = .RemoteArrival := by obtain ⟨_, _, _, _, _, call⟩ := call; exact call.remote
+  rcases at_switch rfl call with call | call | call
+  · exact (serve call).imp_right fun rests => .inr (.inr rests)
+  · exact .inr (.inr (complete call))
+  · have remote : a.kind = .RemoteArrival := by obtain ⟨_, _, _, _, _, call⟩ := call; exact call.remote
     exact .inr (.inl ⟨remote, recorded_takes port (by rw [phase, remote]; rfl) classes good.2 call⟩)
 
 /-- **The PFC state of each switch is sound in every state of a run with HPCC.** -/

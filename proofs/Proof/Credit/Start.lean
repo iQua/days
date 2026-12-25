@@ -1,6 +1,6 @@
 import Proof.Credit.Monitor
 import Proof.Credit.Release
-import Proof.Pfc.HostRoleQueue
+import Proof.Pfc.PortQueue
 
 /-! Switch service. The scheduler supplies a *trial* physical index and
 state. The caller commits the trial after `credit.start`, with the

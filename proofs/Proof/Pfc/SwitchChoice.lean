@@ -6,7 +6,7 @@ the physical winner, never from the wake event. -/
 namespace PfcControl.Switch
 
 open Aeneas Aeneas.Std Result RustTime.event RustTime.image RustTime.scalar
-open LeanGuard.Days.Semantics Reception HostRole SwitchRole
+open LeanGuard.Days.Semantics Reception PortQueue SwitchRole
 
 abbrev Hop := FlowDescriptor → PacketKind → Option LinkId
 abbrev Packet := FlowDescriptor × PacketDescriptor

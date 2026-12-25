@@ -1,32 +1,26 @@
 import Proof.Roce.Controller
+import Proof.Roce.Packets
+import Proof.Roce.Stands
 import Proof.Source.Admit
 
-/-! What an accepted image actually establishes. In particular the emitted
-prefix can be clipped at the total when reading a checkpoint. -/
+/-!
+# The positions of a sender in the first state of a run
+
+`validate::qp::state` refuses an image unless the positions of each sender are in order (`Prefix`), the generator has its
+outstanding bytes, and it is finished exactly if every byte is acknowledged.
+-/
 
 namespace RoceProof
 
-open Aeneas Aeneas.Std Result Protocols RustTime RustTime.image RustTime.validate
-open LeanGuard.Days.Roce
-open PfcControl.Grid (senderConfig senderState pacerFor status widen_product)
+open Aeneas Aeneas.Std Result RustTime RustTime.image RustTime.validate
+open LeanGuard.Days LeanGuard.Days.Roce
+open CardProof (ran same statusOf)
 
-theorem ran {α β : Type} {m : Result α} {f : α → Result β} {r : β}
-    (h : Aeneas.Std.bind m f = ok r) : ∃ x, m = ok x ∧ f x = ok r := by
-  cases m with
-  | ret x => exact ⟨x, rfl, by simpa using h⟩
-  | vis => simp at h
-  | div => simp at h
-
-theorem status_eq (s t : GeneratorStatus) :
-    GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq s t =
-      ok (decide (status s = status t)) := by
-  cases s <;> cases t <;> rfl
-
+/-- The first packets go from byte 0 to `bytes_emitted`, and there are `packets_emitted` of them. -/
 def prefixOk (g : FlowGeneratorState) (r : RoceGenerator) : Prop :=
-  g.bytes_emitted.val = RoceSpec.prefixBytes r.pacer.mtu_bytes.val r.pacer.total_bytes.val
-    g.packets_emitted.val
+  g.bytes_emitted.val = RoceSpec.prefixBytes r.pacer.mtu_bytes.val r.pacer.total_bytes.val g.packets_emitted.val
 
-/-- First transmissions left. The replay cursor is irrelevant to this count. -/
+/-- The new packets that are left to send. A packet that is sent again does not count. -/
 theorem remaining_refines (g : FlowGeneratorState) (r : RoceGenerator) (n : U64)
     (hm : 0 < r.pacer.mtu_bytes.val) :
     qp.remaining g r = ok (.Ok n) ↔ prefixOk g r ∧ n.val =
@@ -35,8 +29,8 @@ theorem remaining_refines (g : FlowGeneratorState) (r : RoceGenerator) (n : U64)
   simp only [qp.remaining, lift, bind_ok, hp, rejectL, gt_iff_lt, UScalar.lt_equiv,
     not_lt, prefixOk, RoceSpec.prefixBytes]
   by_cases le : g.bytes_emitted.val ≤ r.pacer.total_bytes.val
-  · obtain ⟨rest, hs, vs, _⟩ := success (U64.sub_spec le)
-    obtain ⟨count, hc, vc⟩ := success (core.num.U64.div_ceil.spec rest r.pacer.mtu_bytes
+  · obtain ⟨rest, hs, vs, _⟩ := Protocols.success (U64.sub_spec le)
+    obtain ⟨count, hc, vc⟩ := Protocols.success (core.num.U64.div_ceil.spec rest r.pacer.mtu_bytes
       (Nat.ne_of_gt hm))
     simp [le, hs, hc, UScalar.eq_equiv, core.cmp.impls.OrdU128.min_val, vp, vc, vs,
       RoceSpec.packets, Nat.ceilDiv_eq_add_pred_div]
@@ -45,69 +39,69 @@ theorem remaining_refines (g : FlowGeneratorState) (r : RoceGenerator) (n : U64)
         r.pacer.total_bytes.val := by omega
     simp [le, bad]
 
-structure StateOk (g : FlowGeneratorState) (r : RoceGenerator) : Prop where
-  period : 0 < r.pacer.pacing_interval_ns.val
-  mtu : 0 < r.pacer.mtu_bytes.val
+/-- What `validate::qp::pacing` asks of every sender. -/
+structure Paced (r : RoceGenerator) : Prop where
+  /-- The interval of the pacer is the time of a full frame at the maximum rate, as the compiler writes it. -/
+  interval : r.pacer.pacing_interval_ns.val =
+    Turn.frameNs r.pacer.mtu_bytes.val r.controller.config.maximum_rate_bps.val
+  maximum : 0 < r.controller.config.maximum_rate_bps.val
   total : 0 < r.pacer.total_bytes.val
+  mtu : 0 < r.pacer.mtu_bytes.val
   narrow : r.pacer.mtu_bytes.val < 2 ^ 32
-  emitted : prefixOk g r
-  sequence : RoceSpec.sequence (senderConfig r) (senderState g r) = true
-  outstanding : g.feedback.outstanding_bytes.val = RoceSpec.outstanding (senderState g r)
-  unacknowledged : g.feedback.unacknowledged_bytes.val = RoceSpec.outstanding (senderState g r)
-  completion : status g.next_emission.status = .finished ↔ r.snd_una.val = r.pacer.total_bytes.val
-  variableWindow : r.variable_window = true → r.window_bytes.val ≠ 0
-  floor : r.window_parked = true → RoceSpec.parked (senderConfig r) (senderState g r) = true
 
-theorem StateOk.order {g : FlowGeneratorState} {r : RoceGenerator} (h : StateOk g r) :
-    r.snd_una.val ≤ r.next_psn.val ∧ r.next_psn.val ≤ g.bytes_emitted.val ∧
-      g.bytes_emitted.val ≤ r.pacer.total_bytes.val := by
-  have hs := h.sequence
-  simp only [RoceSpec.sequence, Bool.and_eq_true, decide_eq_true_eq, and_assoc] at hs
-  exact ⟨hs.1, hs.2.1, hs.2.2.1⟩
-
-theorem state_refines (g : FlowGeneratorState) (r : RoceGenerator)
-    (h : qp.state g r = ok (.Ok ())) : StateOk g r := by
-  simp only [qp.state, lift, bind_ok, rejectL, UScalar.eq_equiv, gt_iff_lt, UScalar.lt_equiv,
-    show (0#u64).val = 0 by rfl, not_lt] at h
-  obtain ⟨period, mtu, total, narrow, h⟩ := h
-  obtain ⟨res, hr, h⟩ := ran h
-  cases res with
-  | Err e =>
-    simp [core.result.Result.Insts.CoreOpsTry.branch,
-      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at h
-  | Ok n =>
-    have hp := ((remaining_refines g r n (Nat.pos_of_ne_zero mtu)).mp hr).1
-    have le : g.bytes_emitted.val ≤ r.pacer.total_bytes.val :=
-      hp.trans_le (min_le_right _ _)
-    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, boundary_refines,
-      rejectL, rejectR, Bool.and_eq_true, decide_eq_true_eq] at h
-    obtain ⟨a, b, ⟨b1, _⟩, ⟨b2, _⟩, ⟨b3, _⟩, h⟩ := h
-    have ord : r.snd_una.val ≤ r.next_psn.val := by omega
-    have high : r.next_psn.val ≤ g.bytes_emitted.val := by omega
-    obtain ⟨out, ho, vo, _⟩ := success (U64.sub_spec (ord.trans high))
-    simp only [ho, bind_ok, status_eq, not_blocked, rejectL] at h
-    obtain ⟨outstanding, unacked, finished, h⟩ := h
-    refine ⟨Nat.pos_of_ne_zero period, Nat.pos_of_ne_zero mtu, Nat.pos_of_ne_zero total, ?_, hp,
-      ?_, ?_, ?_, ?_, ?_, ?_⟩
+theorem pacing_spec {r : RoceGenerator} (run : qp.pacing r = ok (.Ok ())) : Paced r := by
+  unfold qp.pacing at run
+  simp only [rejectL, lift, bind_ok, UScalar.eq_equiv, gt_iff_lt, UScalar.lt_equiv, not_lt] at run
+  obtain ⟨mtu, total, narrow, run⟩ := run
+  obtain ⟨o, time, run⟩ := ran run
+  cases o with
+  | none => simp at run
+  | some period =>
+    simp only [rejectR] at run
+    obtain ⟨value, top, small⟩ := CardProof.frame_ns_spec time
+    refine ⟨?_, top, Nat.pos_of_ne_zero total, small, ?_⟩
+    · rw [← run.1]; exact value
     · change r.pacer.mtu_bytes.val ≤ 4294967295 at narrow
       omega
-    · simp only [RoceSpec.sequence, Bool.and_eq_true, decide_eq_true_eq, and_assoc]
-      exact ⟨ord, high, le, b1, b2, b3⟩
-    · simpa [RoceSpec.outstanding, senderState, vo] using outstanding
-    · simpa [RoceSpec.outstanding, senderState, vo] using unacked
-    · simp only [bne_iff_ne, not_not] at finished
-      have hf := Bool.eq_iff_iff.mp finished
-      simp only [decide_eq_true_eq] at hf
-      exact hf
-    · intro hv
-      simp only [hv, ite_true, rejectL] at h
-      exact h.1
-    · intro hw
-      cases hv : r.variable_window <;>
-        simp only [hv, hw, ite_true, Bool.false_eq_true, ite_false, rejectL,
-          ge_iff_le, UScalar.le_equiv, not_le] at h <;>
-        simp [RoceSpec.parked, senderConfig, senderState, pacerFor] at h ⊢ <;> grind
 
+/-- **What `validate::qp::state` gives for a sender.** -/
+structure StateOk (g : FlowGeneratorState) (r : RoceGenerator) : Prop where
+  paced : Paced r
+  order : Prefix (senderConfig r) (senderState g r)
+  outstanding : g.feedback.outstanding_bytes.val = g.bytes_emitted.val - r.snd_una.val
+  unacknowledged : g.feedback.unacknowledged_bytes = g.feedback.outstanding_bytes
+  completion : g.next_emission.status = .Finished ↔ r.snd_una = r.pacer.total_bytes
+  variableWindow : r.variable_window = true → r.window_bytes.val ≠ 0
+
+theorem state_spec {g : FlowGeneratorState} {r : RoceGenerator} (run : qp.state g r = ok (.Ok ())) : StateOk g r := by
+  unfold qp.state at run
+  obtain ⟨_, pacing, run⟩ := ran run
+  pass run as u
+  have paced := pacing_spec pacing
+  have small := paced.mtu
+  obtain ⟨left, count, run⟩ := ran run
+  pass run as n
+  have prefix_ := ((remaining_refines g r n small).mp count).1
+  have most : g.bytes_emitted.val ≤ r.pacer.total_bytes.val := prefix_.trans_le (min_le_right _ _)
+  simp only [boundary_refines, bind_ok, rejectL, rejectR, Bool.and_eq_true, gt_iff_lt, UScalar.lt_equiv,
+    not_lt] at run
+  obtain ⟨a, b, ⟨b1, _⟩, ⟨b2, _⟩, ⟨b3, _⟩, run⟩ := run
+  obtain ⟨out, sub, run⟩ := ran run
+  obtain ⟨_, vo⟩ := CardProof.less sub
+  simp only [rejectL, bne_iff_ne, ne_eq, not_not, CardProof.status_eq, bind_ok] at run
+  obtain ⟨outstanding, unacked, finished, run⟩ := run
+  refine ⟨paced, ⟨small, a, b, most, b1, b2, b3, prefix_⟩, ?_, ?_, ?_, ?_⟩
+  · rw [outstanding, vo]
+  · rw [unacked, outstanding]
+  · have hf := Bool.eq_iff_iff.mp finished
+    simpa only [decide_eq_true_eq, CardProof.statusOf_inj] using hf
+  · intro follows
+    simp only [follows, ite_true, rejectL, UScalar.eq_equiv] at run
+    exact run.1
+
+theorem StateOk.scaled {g : FlowGeneratorState} {r : RoceGenerator} (h : StateOk g r) : Scaled r := fun _ => h.paced.maximum
+
+/-- The token of a pacing timer: a packet of the flow without bytes, which stays in the packet store. -/
 def tokenOk (g : FlowGeneratorState) (r : RoceGenerator) (p : PacketDescriptor) : Bool :=
   RoceSpec.token p.flow.val g.flow.val p.size_bytes.val
     (match p.kind with | .RocePacingTimer => true | _ => false) p.ecn_marked

@@ -38,11 +38,12 @@ def StageNotice (net : image.SimulationImage) (content : Nat → Nat → Option 
 
 /-- **Each message of a stage is a step of the specification.** -/
 theorem stage_notice (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net)
+    (old : HostStands net input.privateState.rest)
     (does : noticeReplies content .host input a plan timer) (follows : Follows input a mark seq plan res timer) : StageNotice net content a mark seq input res := by
   obtain ⟨packet, i, stages, index, causes, c, ms, brings, kind, has, counts, starts, rfl, rfl⟩ := does
   have H := now.hosted one joined has (portIn input)
   rw [now.occurs.image] at starts
-  exact ⟨packet, i, c, ms, brings, kind, has, Arrived.feeds H rfl ⟨stages, index, causes, counts, starts⟩, follows⟩
+  exact ⟨packet, i, c, ms, brings, kind, has, Arrived.feeds H old.senders rfl ⟨stages, index, causes, counts, starts⟩, follows⟩
 
 /-! ## The timer of a stage -/
 
@@ -72,7 +73,7 @@ def StageTimer (net : image.SimulationImage) (timed : Nat → Option Content) (a
     Expires net a g (k.state.stages.val[position.val]?.join) g' op ∧
     Feeds net a.target a.key.time_ns k.state.roce_selective (·.local) g.flow .completed
       { tables input with senders := k.state.generators.val.set position.val g' } ms (tablesOf c) ∧
-    Follows input a mark seq (takes input a none ⟨(k.after i c).state, c.port.sent.entries, ms.flatMap Begun.burst,
+    Follows input a mark seq (tickPlan input a none ⟨(k.after i c).state, c.port.sent.entries, ms.flatMap Begun.burst,
       (ms.filterMap Begun.packet).map (·.id.val), op.toList ++ ms.flatMap Begun.ops⟩ (some { i with index := c.index })) res
 
 private theorem fired {e e' : image.ScheduledEmission} {host : event.NodeId} {flow : event.FlowId} {o}
@@ -152,16 +153,68 @@ theorem Expires.kept {g g' : image.FlowGeneratorState} {s : Option image.Collect
   | compute => exact ⟨rfl, by simp [Counted, kind]⟩
   | message kind' => exact ⟨by simp [StageProof.sent, fixedOf, kind], by simp [StageProof.sent, Counted, kind]⟩
 
+/-- The fixed part of a sender has its transport. -/
+theorem QueuePair.fixed {g g' : image.FlowGeneratorState} (same : fixedOf g' = fixedOf g) : QueuePair g' ↔ QueuePair g := by
+  unfold fixedOf at same
+  cases new : g'.kind <;> cases old : g.kind <;> simp_all [QueuePair]
+
+theorem OccursAt.before {k : HostArm.Kept} {s₀ : image.HostState} {i : Nat} (now : OccursAt net slot k) (first : net.host_states.val[slot]? = some s₀) {g : image.FlowGeneratorState}
+    (at' : k.state.generators.val[i]? = some g) : ∃ g₀, s₀.generators.val[i]? = some g₀ ∧ g₀.flow = g.flow ∧ (QueuePair g₀ ↔ QueuePair g) := by
+  have same := congrArg (·[i]?) (now.fixed first)
+  simp only [List.getElem?_map, at', Option.map_some] at same
+  obtain ⟨g₀, at₀, eq⟩ := Option.map_eq_some_iff.mp same.symm
+  exact ⟨g₀, at₀, congrArg Prod.fst eq, QueuePair.fixed eq⟩
+
+theorem OccursAt.after {k : HostArm.Kept} {s₀ : image.HostState} {i : Nat} (now : OccursAt net slot k) (first : net.host_states.val[slot]? = some s₀) {g₀ : image.FlowGeneratorState}
+    (at₀ : s₀.generators.val[i]? = some g₀) : ∃ g, k.state.generators.val[i]? = some g ∧ g.flow = g₀.flow ∧ (QueuePair g ↔ QueuePair g₀) := by
+  have same := congrArg (·[i]?) (now.fixed first)
+  simp only [List.getElem?_map, at₀, Option.map_some] at same
+  obtain ⟨g, at', eq⟩ := Option.map_eq_some_iff.mp same
+  exact ⟨g, at', congrArg Prod.fst eq, QueuePair.fixed eq⟩
+
+/-- Each sender of the flow at the host belongs to a stage. -/
+def Gated (k : HostArm.Kept) (flow : event.FlowId) : Prop := ∀ {i : Nat} {g}, k.state.generators.val[i]? = some g → g.flow = flow →
+  ¬Ungated k.state.stages.val i
+
+/-- A place has a stage now if it has one in the image. -/
+theorem planned_gate {l l' : Records} (same' : HostArm.planned l' = HostArm.planned l) {i : Nat} (free : Ungated l i) : Ungated l' i := by
+  intro w is
+  obtain ⟨w₀, was, _⟩ := planned_back same' is
+  exact free w₀ was
+
+theorem OccursAt.planned {k : HostArm.Kept} {s₀ : image.HostState} (now : OccursAt net slot k) (first : net.host_states.val[slot]? = some s₀) :
+    HostArm.planned k.state.stages.val = HostArm.planned s₀.stages.val := by
+  obtain ⟨x, s, still, host, state, _⟩ := now
+  obtain ⟨h0, first', _, plan⟩ := still.host_at host
+  cases first.symm.trans first'
+  rw [state]; exact plan.symm
+
+/-- The image names a stage for the flow (`Edges.Noticed`), so the sender of the flow belongs to one. -/
+theorem OccursAt.gated {k : HostArm.Kept} (now : OccursAt net slot k) (one : OneSender net) {flow : event.FlowId} (known : Edges.Noticed net flow) :
+    Gated k flow := by
+  intro i g at' own free
+  obtain ⟨h, inS, j, g₁, w, _, there, stage, _, flow'⟩ := known
+  obtain ⟨slot', host⟩ := List.mem_iff_getElem?.mp inS
+  obtain ⟨s₀, first⟩ := now.host
+  obtain ⟨g₀, at₀, same', _⟩ := now.before first at'
+  obtain ⟨rfl, rfl⟩ := one first host at₀ there (same'.trans (own.trans flow'.symm))
+  cases first.symm.trans host
+  exact planned_gate (now.planned first).symm free w stage
+
+/-- **What the run says of the packet of a pacing timer**: a message inside a server is for a flow of a stage. -/
+def Announced (net : image.SimulationImage) (image : SimulationImage Rows) (timed : Nat → Option Content) (a : Raw) : Prop :=
+  Deferred (image.packetIdentity a.payload.val).kind → ∀ u, timed a.payload.val = some u → u.2.kind = .StageNotify → Edges.Noticed net u.2.flow
+
 /-- What a tick of a stage does: the timer ends, its flow counts, and the ready stages start. `constant` says that a compute stage has
     a sender with a constant rate. -/
 theorem timer_feeds {message : Bool} {flow : event.FlowId} {b : Born} {mark : Option stage_index.HostStageSlot}
     (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net) (staffed : Staffed net)
-    (within : Within input.privateState.rest.state.stages.val)
+    (old : HostStands net input.privateState.rest) (gate : message = true → Gated input.privateState.rest flow)
     (does : StageTicks message flow input.privateState.rest (portIn input) a b mark) :
     let k := input.privateState.rest
     ∃ (i : stage_index.HostStageSlot) (position : Usize) (g g' : image.FlowGeneratorState) (op : Option scalar.ChildEmission)
       (c : Board) (ms : List Begun), k.index = some i ∧ k.state.generators.val[position.val]? = some g ∧ g.flow = flow ∧
-      (∃ c, g.kind = .Constant c) ∧ Expires net a g (k.state.stages.val[position.val]?.join) g' op ∧
+      (∃ c, g.kind = .Constant c) ∧ ¬Ungated k.state.stages.val position.val ∧ Expires net a g (k.state.stages.val[position.val]?.join) g' op ∧
       Feeds net a.target a.key.time_ns k.state.roce_selective (·.local) g.flow .completed
         { tables input with senders := k.state.generators.val.set position.val g' } ms (tablesOf c) ∧
       b = ⟨(k.after i c).state, c.port.sent.entries, ms.flatMap Begun.burst,
@@ -171,16 +224,19 @@ theorem timer_feeds {message : Bool} {flow : event.FlowId} {b : Born} {mark : Op
   rw [now.occurs.image] at starts leaves
   rw [← own] at ends leaves run
   have E := expires ends leaves
-  have constant : ∃ c, g.kind = .Constant c := by
+  have constant : (∃ c, g.kind = .Constant c) ∧ ¬Ungated input.privateState.rest.state.stages.val position.val := by
     cases message with
     | true =>
+      refine ⟨?_, gate rfl at' own⟩
       unfold StageEnds scalar.stage.notify at ends
       cases is : g.kind <;> first | exact ⟨_, rfl⟩ | simp [is] at ends
     | false =>
       obtain ⟨r, d, is, role⟩ := ends.computes
+      refine ⟨?_, fun free => free _ (Option.join_eq_some_iff.mp is)⟩
       obtain ⟨x, s, still, host, state, _⟩ := now
       rw [state] at at' is
       exact staffed.constant_here still (List.mem_of_getElem? host) at' (Option.join_eq_some_iff.mp is) role
+  obtain ⟨constant, gated⟩ := constant
   obtain ⟨fixed, counted⟩ := E.kept constant input.privateState.rest.state.roce_selective
   have H := now.hosted one joined has (portIn input)
   have H1 : Hosted net
@@ -194,24 +250,32 @@ theorem timer_feeds {message : Bool} {flow : event.FlowId} {b : Born} {mark : Op
       · rw [List.getElem?_set_ne eq]
     · change h ∈ (input.privateState.rest.state.generators.set position g').val at mem
       rw [alloc.vec.Vec.set_val_eq] at mem
-      rcases List.mem_or_eq_of_mem_set mem with old | rfl
-      · exact (now.occurs.counted h old).windowed
+      rcases List.mem_or_eq_of_mem_set mem with was | rfl
+      · exact (now.occurs.counted h was).windowed
       · exact counted.windowed
-  obtain ⟨counts, H2, quiet⟩ := H1.completes rfl within run
-  refine ⟨i, position, g, g', op, c, ms, has, at', own, constant, E, ⟨stages.items.val, ?_, ?_⟩, rfl, rfl⟩
+  obtain ⟨counts, H2, quiet⟩ := H1.completes rfl old.within run
+  have ⟨c', kind'⟩ : ∃ c, g'.kind = .Constant c := by
+    obtain ⟨c, kind⟩ := constant
+    cases E with
+    | compute => exact ⟨c, kind⟩
+    | message kind' => exact ⟨_, by simp only [StageProof.sent]; exact kind⟩
+  have stands := ((old.senders.constant at' kind' fun free => absurd free gated).counted counts).1
+  rw [← alloc.vec.Vec.set_val_eq] at stands
+  refine ⟨i, position, g, g', op, c, ms, has, at', own, constant, gated, E, ⟨stages.items.val, ?_, ?_⟩, rfl, rfl⟩
   · have := counts
     simpa [tables, boardOn] using this
-  · have := starts.launching H2.sound H2.counted H2.indexed (moved := stages.items.val ≠ input.privateState.rest.state.stages.val) fun empty moved => moved (quiet empty)
+  · have := starts.launching H2.sound H2.counted stands H2.indexed (moved := stages.items.val ≠ input.privateState.rest.state.stages.val) fun empty moved => moved (quiet empty)
     rw [show tablesOf _ = _ from rfl] at this
     exact alloc.vec.Vec.set_val_eq .. ▸ this
 
 /-- **Each tick of a stage is a step of the specification.** -/
 theorem stage_timer {message : Bool} {timed : Nat → Option Content} {u : Content} {b : Born} {index : Option stage_index.HostStageSlot}
     (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net) (staffed : Staffed net)
-    (within : Within input.privateState.rest.state.stages.val) (known : timed a.payload.val = some u)
+    (old : HostStands net input.privateState.rest) (known : timed a.payload.val = some u)
+    (gate : message = true → Gated input.privateState.rest u.2.flow)
     (does : StageTicks message u.2.flow input.privateState.rest (portIn input) a b index)
-    (follows : Follows input a mark seq (takes input a none b index) res) : StageTimer net timed a mark seq input res := by
-  obtain ⟨i, position, g, g', op, c, ms, has, at', own, _, E, feeds, rfl, rfl⟩ := timer_feeds now one joined staffed within does
+    (follows : Follows input a mark seq (tickPlan input a none b index) res) : StageTimer net timed a mark seq input res := by
+  obtain ⟨i, position, g, g', op, c, ms, has, at', own, _, _, E, feeds, rfl, rfl⟩ := timer_feeds now one joined staffed old gate does
   exact ⟨u, i, position, g, g', op, c, ms, known, has, at', own, E, feeds, follows⟩
 
 /-! ## Data for a stage -/
@@ -248,6 +312,7 @@ def StagedSegment (net : image.SimulationImage) (content : Nat → Nat → Optio
 
 /-- **Each TCP segment of a run with stages is a step of the specification.** -/
 theorem staged_segment (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net) (told : Told net content a)
+    (old : HostStands net input.privateState.rest)
     (all : Listens net input.privateState.rest.state.tcp_receivers)
     (does : tcpDataReplies content .host input a plan timer) (follows : Follows input a mark seq plan res timer) : StagedSegment net content a mark seq input res := by
   obtain ⟨packet, header, i, advance, first, ms, c, takes, arrived, rfl⟩ := does
@@ -257,7 +322,7 @@ theorem staged_segment (now : OccursAt net slot input.privateState.rest) (one : 
     counts, news, sources, rfl⟩ := takes.refines (Listens.ready now told all)
   rw [now.occurs.image] at route label arrived
   exact ⟨packet, header, flow, position, r, r', id, n, _, total, next, sourced, i, c, ms, brought, kind, route, at', named, transfer, reception, label,
-    counts, news, sources, ⟨reply, marked⟩, index, arrived.feeds (hosted_after now one joined index rfl rfl) rfl, follows⟩
+    counts, news, sources, ⟨reply, marked⟩, index, arrived.feeds (hosted_after now one joined index rfl rfl) old.senders rfl, follows⟩
 
 /-- **RoCE data at a Go-back-N receiver, whose bytes may count for a stage.** The step of the receiver is the one of `RoceData`. -/
 def StagedRoce (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat)
@@ -286,6 +351,7 @@ def StagedRoce (net : image.SimulationImage) (content : Nat → Nat → Option C
 
 /-- **Each RoCE data packet at a Go-back-N receiver is a step of the specification**, with or without stages. -/
 theorem staged_roce (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net)
+    (old : HostStands net input.privateState.rest)
     (does : roceDataReplies content .host input a plan timer) (follows : Follows input a mark seq plan res timer) : StagedRoce net content a mark seq input res := by
   obtain ⟨packet, header, rs, position, r, r', count, busy, arrival, answer, ready, record, total, next, sourced, wake, out, i, ms, c,
     first, brought, kind, unselective, table, finds, at', size, serves, arrive, respond, carries, index, rfl, arrived, rfl, rfl⟩ := does
@@ -293,7 +359,7 @@ theorem staged_roce (now : OccursAt net slot input.privateState.rest) (one : One
   rw [now.occurs.image] at size arrived
   refine ⟨packet, header, rs, position, r, r', count, total, next, sourced, busy.isNone, arrival, id, out, _, _, _, i, c, ms, rfl, rfl, brought, kind, unselective, table,
     at', ?_, size, ?_, spec, answered, fun p is => reply _ (by rw [is]; rfl), ?_, rfl, index,
-    arrived.feeds (hosted_after now one joined index rfl rfl) rfl, follows⟩
+    arrived.feeds (hosted_after now one joined index rfl rfl) old.senders rfl, follows⟩
   · obtain ⟨t, here, named⟩ := position_flow finds
     cases Option.some.inj (at'.symm.trans here)
     exact same named
@@ -326,11 +392,11 @@ theorem set_fixed {l : List image.FlowGeneratorState} {i : Nat} {g g' : image.Fl
     acknowledgment. -/
 theorem ack_feeds {packet : image.PacketDescriptor} {header : image.TcpAckHeader} {i : stage_index.HostStageSlot} {gs} {note : scalar.tcp.Feedback}
     {first : Plan HostArm.Kept} {b c : Board} {ms : List Begun} (now : OccursAt net slot input.privateState.rest) (one : OneSender net)
-    (joined : Joined net) (all : Controlled net) (within : Within input.privateState.rest.state.stages.val)
+    (joined : Joined net) (all : Controlled net) (old : HostStands net input.privateState.rest)
     (credits : Credits (Brings content) input a packet header i gs note first timer)
     (counts : PairStep input.privateState.rest.net packet (lastAck note header)
       ⟨gs, input.privateState.rest.state.stages, input.privateState.rest.state.next_payload_seq, i.index, noCauses, portIn input⟩ b)
-    (starts : Ensues input.privateState.rest.net a.target a.key.time_ns input.privateState.rest.state.roce_selective
+    (starts : Ensues input.privateState.rest.net a.target a.key.time_ns
       { boardAfter input first i b.causes with stages := b.stages, index := b.index } ms c) (last : lastAck note header ≠ none) :
     Feeds net a.target a.key.time_ns input.privateState.rest.state.roce_selective (·.local) packet.flow .completed (tablesOf (boardAfter input first i)) ms
       (tablesOf c) := by
@@ -343,13 +409,13 @@ theorem ack_feeds {packet : image.PacketDescriptor} {header : image.TcpAckHeader
   -- The sender of the flow, after the acknowledgment and after its segments.
   have sender : ∃ (position : Usize) (g g' : image.FlowGeneratorState), input.privateState.rest.index = some i ∧
       stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index) ∧
-      input.privateState.rest.state.generators.val[position.val]? = some g ∧ gs = input.privateState.rest.state.generators.set position g' ∧
+      input.privateState.rest.state.generators.val[position.val]? = some g ∧ (∃ t, g.kind = .Tcp t) ∧ gs = input.privateState.rest.state.generators.set position g' ∧
       fixedOf g' = fixedOf g ∧ Counted input.privateState.rest.state.roce_selective g' ∧
       ∃ g2, first.rest.state.generators.val = input.privateState.rest.state.generators.val.set position.val g2 ∧ fixedOf g2 = fixedOf g ∧
         Counted input.privateState.rest.state.roce_selective g2 := by
     have reads : ∀ {packet header flow i position g g' note l},
-        Hears (Brings content) input.privateState.rest a packet header flow i position g g' note l →
-        Counted input.privateState.rest.state.roce_selective g' ∧ fixedOf g' = fixedOf g := by
+        TcpHears (Brings content) input.privateState.rest a packet header flow i position g g' note l →
+        (∃ t, g.kind = .Tcp t) ∧ Counted input.privateState.rest.state.roce_selective g' ∧ fixedOf g' = fixedOf g := by
       intro packet header flow i position g g' note l H
       have ⟨s, kind⟩ : ∃ s, g.kind = .Tcp s := by
         have here := H.step
@@ -360,21 +426,21 @@ theorem ack_feeds {packet : image.PacketDescriptor} {header : image.TcpAckHeader
       have mem := List.mem_of_getElem? H.sender
       obtain ⟨can, _, mode⟩ := valid g mem s kind
       obtain ⟨_, _, _, heeded⟩ := TcpCounts.heeded kind can (mode flow (now.occurs.named H.index H.first H.sender ▸ H.route)) H.step
-      exact heeded.counted (now.occurs.counted g mem)
+      exact ⟨⟨s, kind⟩, heeded.counted (now.occurs.counted g mem)⟩
     cases credits with
     | rests hears _ =>
-      obtain ⟨counted, fixed⟩ := reads hears
-      exact ⟨_, _, _, hears.index, hears.first, hears.sender, rfl, fixed, counted, _, by simp [advances], fixed, counted⟩
+      obtain ⟨tcp, counted, fixed⟩ := reads hears
+      exact ⟨_, _, _, hears.index, hears.first, hears.sender, tcp, rfl, fixed, counted, _, by simp [advances], fixed, counted⟩
     | sends hears _ _ _ prepares =>
-      obtain ⟨counted, fixed⟩ := reads hears
+      obtain ⟨tcp, counted, fixed⟩ := reads hears
       obtain ⟨counted2, fixed2, _⟩ := TcpCounts.prepared_acked counted prepares
-      exact ⟨_, _, _, hears.index, hears.first, hears.sender, rfl, fixed, counted, _, by simp [advances], fixed2.trans fixed, counted2⟩
-  obtain ⟨position, g, g1, has, found, at', rfl, fixed, counted, g2, gens, fixed2, counted2⟩ := sender
+      exact ⟨_, _, _, hears.index, hears.first, hears.sender, tcp, rfl, fixed, counted, _, by simp [advances], fixed2.trans fixed, counted2⟩
+  obtain ⟨position, g, g1, has, found, at', ⟨t, kind⟩, rfl, fixed, counted, g2, gens, fixed2, counted2⟩ := sender
   have each : ∀ {h}, Counted input.privateState.rest.state.roce_selective h →
       ∀ k ∈ input.privateState.rest.state.generators.val.set position.val h, Windowed k := by
     intro h own k mem
-    rcases List.mem_or_eq_of_mem_set mem with old | rfl
-    · exact (now.occurs.counted k old).windowed
+    rcases List.mem_or_eq_of_mem_set mem with was | rfl
+    · exact (now.occurs.counted k was).windowed
     · exact own.windowed
   rw [now.occurs.image] at starts counts
   have H1 : Hosted net
@@ -384,12 +450,11 @@ theorem ack_feeds {packet : image.PacketDescriptor} {header : image.TcpAckHeader
           rw [alloc.vec.Vec.set_val_eq]; exact set_fixed at' fixed)
       (by change ∀ k ∈ (input.privateState.rest.state.generators.set position g1).val, _
           rw [alloc.vec.Vec.set_val_eq]; exact each counted)
-  obtain ⟨t, last'⟩ := Option.ne_none_iff_exists'.mp last
+  obtain ⟨⟨number, origin, bytes⟩, last'⟩ := Option.ne_none_iff_exists'.mp last
   rw [last'] at counts
-  obtain ⟨number, origin, bytes⟩ := t
   have here1 : (input.privateState.rest.state.generators.set position g1).val[position.val]? = some g1 := by
     rw [alloc.vec.Vec.set_val_eq]; exact List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1
-  obtain ⟨moved, H2, quiet, same', _, _⟩ := PairEnds.completes H1 rfl within found here1
+  obtain ⟨moved, H2, quiet, same', _, _⟩ := PairEnds.completes H1 rfl old.within found here1
     ((congrArg Prod.fst fixed).trans (now.occurs.named has found at')) counts
   have H3 : Hosted net
       { boardAfter input first i b.causes with stages := b.stages, index := b.index } :=
@@ -400,13 +465,21 @@ theorem ack_feeds {packet : image.PacketDescriptor} {header : image.TcpAckHeader
           rw [alloc.vec.Vec.set_val_eq, set_fixed at' fixed])
       (by change ∀ k ∈ first.rest.state.generators.val, _
           rw [gens]; exact each counted2)
-  refine ⟨b.stages.val, ?_, ?_⟩
-  · have count : first.rest.state.generators.val.length = (input.privateState.rest.state.generators.set position g1).val.length := by
+  have moved : CountedAt net.stage_joins.deref (·.local) first.rest.state.generators.val.length packet.flow .completed
+      input.privateState.rest.state.stages.val b.stages.val := by
+    have count : first.rest.state.generators.val.length = (input.privateState.rest.state.generators.set position g1).val.length := by
       rw [gens, alloc.vec.Vec.set_val_eq, List.length_set, List.length_set]
-    change CountedAt _ _ first.rest.state.generators.val.length _ _ first.rest.state.stages.val _
-    rw [count, stages]
+    rw [count]; exact moved
+  have stands : SendersStand net.stop_time_ns input.privateState.rest.state.roce_selective first.rest.state.generators.val b.stages.val := by
+    refine (SendersStand.counted ?_ moved).1
+    rw [gens]
+    obtain ⟨_, kind2⟩ := tcp_fixed fixed2 kind
+    exact old.senders.others (Path.set at' (.tcp kind2))
+  refine ⟨b.stages.val, ?_, ?_⟩
+  · change CountedAt _ _ first.rest.state.generators.val.length _ _ first.rest.state.stages.val _
+    rw [stages]
     exact moved
-  · refine starts.launching H3.sound H3.counted H3.indexed fun empty moved => moved ?_
+  · refine starts.launching H3.sound H3.counted stands H3.indexed fun empty moved => moved ?_
     change b.stages.val = first.rest.state.stages.val
     rw [stages]
     exact quiet empty
@@ -414,7 +487,7 @@ theorem ack_feeds {packet : image.PacketDescriptor} {header : image.TcpAckHeader
 /-- **Each acknowledgment of a run with stages is a step of the specification**: of `TcpAck` if it ends no flow, and otherwise of
     `StagedAck`. -/
 theorem staged_ack (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net) (all : Controlled net)
-    (within : Within input.privateState.rest.state.stages.val)
+    (old : HostStands net input.privateState.rest)
     (does : tcpAckReplies content .host input a plan timer) (follows : Follows input a mark seq plan res timer) :
     TcpAck content a mark seq input res ∨ StagedAck net content a mark seq input res := by
   obtain ⟨packet, header, i, gs, note, first, b, ms, c, credits, counts, starts, rfl⟩ := does
@@ -443,6 +516,6 @@ theorem staged_ack (now : OccursAt net slot input.privateState.rest) (one : OneS
     cases credits with
     | rests hears _ => exact hears.index
     | sends hears _ _ _ _ => exact hears.index
-  exact ⟨packet, header, note, first, timer, i, c, ms, last, spec, has, ack_feeds now one joined all within credits counts starts last, follows⟩
+  exact ⟨packet, header, note, first, timer, i, c, ms, last, spec, has, ack_feeds now one joined all old credits counts starts last, follows⟩
 
 end DispatchProof.OnSpec

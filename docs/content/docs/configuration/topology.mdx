@@ -268,7 +268,6 @@ pkt_size_dist = { type = "DiscreteUniform", low = 9000, high = 9000 }
 
 [collective.traffic.dcqcn]
 max_rate_gbps = 100.0
-pacing_interval_ns = 720
 
 [collective.traffic.roce]
 retransmit_timeout_ns = 0
@@ -282,7 +281,7 @@ variable_window = true
 cargo run --release --bin days -- --engine scalar configs/rail/rail_mini_roce.toml
 ```
 
-The Scalar run ends with `result_bytes=663358 result_fnv1a64=2dfab3b67734cf2b`. `window_bytes = 72500` is SimAI's `maxBdp` for a 128-GPU, 100 Gb/s fabric, which `ServerLocality::max_bdp_bytes` computes (236,000 B for the 1,024-GPU, 400 Gb/s one); the AICB adapter sets it from the topology. The maximum is taken over the paths that distinct GPUs of the fabric actually use: an NVLink path only when a server has more than one GPU, the path through one leaf only when two servers share a leaf, and the spine path only when there are several servers and several leaves. A fabric of one GPU has no pair, and its value is 0.
+The Scalar run ends with `result_bytes=657190 result_fnv1a64=b6eb36c083e30c17`. `window_bytes = 72500` is SimAI's `maxBdp` for a 128-GPU, 100 Gb/s fabric, which `ServerLocality::max_bdp_bytes` computes (236,000 B for the 1,024-GPU, 400 Gb/s one); the AICB adapter sets it from the topology. The maximum is taken over the paths that distinct GPUs of the fabric actually use: an NVLink path only when a server has more than one GPU, the path through one leaf only when two servers share a leaf, and the spine path only when there are several servers and several leaves. A fabric of one GPU has no pair, and its value is 0.
 
 ## Vera Rubin NVL72
 

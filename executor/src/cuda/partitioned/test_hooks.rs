@@ -260,7 +260,11 @@ mod tests {
             assert_eq!(recorded.rounds, cpu.rounds);
             assert_eq!(recorded.result, cpu.result);
             assert_eq!(recorded.result, direct.result);
-            assert_eq!(recorded.totals, direct.totals);
+            // Only the partition runner reports the memory of its one partition.
+            let mut totals = recorded.totals;
+            assert_eq!(totals.partition_memory.len(), 1);
+            totals.partition_memory.clear();
+            assert_eq!(totals, direct.totals);
             assert!(direct.rounds.is_empty());
         }
     }

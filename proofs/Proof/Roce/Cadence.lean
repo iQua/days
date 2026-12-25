@@ -3,7 +3,6 @@ import Proof.Dcqcn.Bridge
 
 namespace RoceProof
 
-open PfcControl.Grid (senderConfig pacer machineWindow window_all limit)
 
 open Aeneas Aeneas.Std Result Protocols RustTime RustTime.image RustTime.roce
 open LeanGuard.Days LeanGuard.Days.Roce

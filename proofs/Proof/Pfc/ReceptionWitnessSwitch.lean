@@ -26,14 +26,14 @@ def data (f : FlowDescriptor) (id : PayloadId) : FlowDescriptor × PacketDescrip
 
 def pause : Input :=
   ⟨⟨14#u64, .Switch, 10#u32⟩, ⟨11064#u64, 0#u16, 15#u64, 29#u64⟩, 14#u64, 537#u64,
-    true, 100000#u64, 32#u64, some 73#u64, BoundedSet.empty,
+    true, 32#u64, some 73#u64, BoundedSet.empty,
     [data flow0 90#u64, data flow1 91#u64, data flow1 109#u64,
       data flow1 127#u64, data flow1 145#u64, data flow1 163#u64],
     by simp; scalar_tac, true⟩
 
 def resume : Input :=
   ⟨⟨14#u64, .Switch, 10#u32⟩, ⟨14064#u64, 0#u16, 15#u64, 40#u64⟩, 14#u64, 735#u64,
-    false, 100000#u64, 41#u64, some 127#u64, ⟨[15#u64], by simp, by simp; scalar_tac⟩,
+    false, 41#u64, some 127#u64, ⟨[15#u64], by simp, by simp; scalar_tac⟩,
     [data flow0 90#u64, data flow1 145#u64, data flow1 163#u64,
       data flow1 181#u64, data flow1 199#u64, data flow1 217#u64],
     by simp; scalar_tac, true⟩
@@ -74,8 +74,8 @@ private def Loaded (keys : Keys) : Prop :=
 function. The final map is present and its exact stable class partition
 is tied to the control effects on the same physical store. -/
 def Realized (c : Capture) : Prop :=
-  c = i.capture [] ∧ ∃ keys actual out controllers order reads final,
-    let plan := step .switch i.port i.frame
+  c = i.capture ∧ ∃ keys actual out controllers order reads final,
+    let plan := step i.port i.frame
     let changed := { (egress i keys).store (written controllers actual) with keys := order }
     Loaded i keys ∧ keys.isSome = !i.pause ∧
     pfc.reception.switch (ops i) (store i keys) i.slot i.owner i.event i.header (Vec.new _) =
@@ -84,30 +84,30 @@ def Realized (c : Capture) : Prop :=
     Numbered i.port plan (Vec.new _) out actual.cursor ∧
     OrderResult Slice.val (egress i keys) i.port i.frame actual order reads ∧
     order.isSome ∧ reads.val = (if i.pause then i.waiting.length else 0) ∧
-    Delivered plan [] { store i keys with owner := some changed } final (.Ok ()) ∧
+    Delivered plan { store i keys with owner := some changed } final (.Ok ()) ∧
     final.owner = some changed
 
 private theorem apply_at (h : i = pause ∨ i = resume) (keys : Keys)
     (loaded : Loaded i keys) (present : keys.isSome = !i.pause)
-    (old : Indexed Slice.val keys i.port.waiting i.cursor) : Realized i (i.capture []) := by
+    (old : Indexed Slice.val keys i.port.waiting i.cursor) : Realized i i.capture := by
   have phase : i.key.phase = 0#u16 := by rcases h with rfl | rfl <;> rfl
   have fifo : i.fifo = true := by rcases h with rfl | rfl <;> rfl
   have space : i.held.values.length < Usize.max := by
     rcases h with rfl | rfl <;> simp [pause, resume, BoundedSet.empty] <;> scalar_tac
-  have success : (step .switch i.port i.frame).failure = none := by
+  have success : (step i.port i.frame).fits := by
     have busy : i.port.busy.isNone = false := by rcases h with rfl | rfl <;> rfl
     have no : wake i.port i.frame = none := by simp [wake, busy]
     have fits : i.port.cursor ≤ maxWord := by rcases h with rfl | rfl <;> decide
-    simp [step, Step.failure, restartPairs, no, requests, issue, fits]
+    simp [step, Step.fits, no, fits]
   obtain ⟨actual, out, controllers, order, reads, _, _, status, final, run, installed,
     numbered, result, _, _, delivered, done⟩ :=
     switch_refines (Model.switch_ops i.slot [flow0, flow1]) OrderedSet.model
       (t := store i keys) (e := egress i keys) rfl (i.wire phase) (by simp [addressed, egress,
         Input.frame]) (sets := i.sets) rfl i.state (i.room space) (queue i h) old
-      i.owner (Vec.new _) (by simp; scalar_tac) (by simp [store])
+      i.owner (Vec.new _) (by simp; scalar_tac) (by simp [store]; scalar_tac)
   have statusOk : status = .Ok () := by
     obtain ⟨_, id, _, terminal, _, exit⟩ := delivered.row
-    change Exit _ (outcome (i.packets id).isSome (step .switch i.port i.frame)) status at exit
+    change Exit _ (outcome (i.packets id).isSome (step i.port i.frame)) status at exit
     simpa [outcome, i.resident id terminal, success, Exit] using exit
   subst status
   refine ⟨rfl, keys, actual, out, controllers, order, reads, final, loaded, present, run,
@@ -121,10 +121,10 @@ private theorem apply_at (h : i = pause ∨ i = resume) (keys : Keys)
       rw [result.probes]
       simp [egress, fifo, Input.frame, present, action, Input.port]
 
-theorem pause_applies : Realized pause (pause.capture []) :=
+theorem pause_applies : Realized pause pause.capture :=
   apply_at pause (.inl rfl) none rfl rfl (by simp [Indexed])
 
-theorem resume_applies : Realized resume (resume.capture []) := by
+theorem resume_applies : Realized resume resume.capture := by
   obtain ⟨reads, out, keys, run, installed, built⟩ :=
     ensure_refines (Model.switch_ops resume.slot [flow0, flow1]) (t := store resume none)
       (e := egress resume none) rfl rfl (queue resume (.inr rfl)) (by simp [Indexed, egress])

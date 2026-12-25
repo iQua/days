@@ -137,7 +137,7 @@ structure Settled (sentBits : SentBits) (image : SimulationImage (family (Role K
   plain : ∀ row ∈ rows, j.Leaves image a row → ∃ u, content y row.event.payload.val = some u ∧ u.2.ecn_marked = false
 
 /-- The state of the host after the call. `t` is the packet table then. -/
-def seated (old : RoleState (family (Role Kept)) .host) (t : Nat → Option Model.Resident) (a : Raw) (mark : Bool)
+def hostAfter (old : RoleState (family (Role Kept)) .host) (t : Nat → Option Model.Resident) (a : Raw) (mark : Bool)
     (R N : Row Kept) (j : Join) : RoleState (family (Role Kept)) .host :=
   ⟨{ old.privateState with
       wake := N.wake, cursor := N.cursor, waiting := j.queue.map fun p => (t p).map Resident.seen, rest := N.rest },
@@ -270,7 +270,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
     (starts : ∀ p ∈ j.fresh ++ j.later, id ∈ course p)
     (home : j.stays = true → Books image (wire a mark) → id ∈ course a.payload.val)
     (onward : Onward image course a rows)
-    (after : r.nextState = seated (before.localState ⟨id, .host, place⟩) ((hostStorage sentBits).table y) a mark R N j)
+    (after : r.nextState = hostAfter (before.localState ⟨id, .host, place⟩) ((hostStorage sentBits).table y) a mark R N j)
     (sent : r.children = rows.map Recorded.wire)
     (still : (reads (H := Kept) SPRAY net fits payloads).still x) (paths : AddsPaths x y)
     (noted : ∀ p, Noted y p → Noted x p ∨ p ∈ j.queue)
@@ -407,7 +407,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
       exact List.map_congr_left fun p serves => by
         rw [tableAt .host place R E.old p (List.mem_append_right _ serves)]
     have left' : R.departed = (before.localState mid).privateState.departed := by rw [here]; rfl
-    simp only [decode, seated, queueN, busyN, departed, bit, front, back, Join.marks, served, left']
+    simp only [decode, hostAfter, queueN, busyN, departed, bit, front, back, Join.marks, served, left']
     rfl
   have real' : Real (hostStorage sentBits) y := by
     have countN : ∀ p, serving (hostStorage sentBits) y p = serving (hostStorage sentBits) x p := by
@@ -506,7 +506,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
       still := still.set (bits := sentBits) E.net paths E.old E.own renewed grows flag form
         (switches_kept (bits := sentBits) (hosts := hosts sentBits) (.inl E.switches)) segments
       chosen := fun p w chose stored => ?_
-      noted := fun p now => (noted p now).imp_right fun waits => by rw [after]; exact waits
+      noted := fun p now => (noted p now).imp_right fun waits => .inl (by rw [after]; exact waits)
       spent := spent_kept paths still.choosing
       queued := fun p inside => ?_
       records := fun m declared p => (records m declared p).imp_right fun ⟨eq, how⟩ => .inl ⟨eq, ?_⟩
@@ -601,7 +601,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
     · rw [k] at is; cases is
     · rw [k] at is; cases is
     · rw [k] at is; cases is
-    · right
+    · refine .inl (.inr ?_)
       change (image.packetIdentity row.event.payload.val).kind.deliveryLane ≠ _
       rw [leaves.carries, leaves.notice]; simp [PacketKind.deliveryLane]
   · refine how.imp_left fun inside => ?_
@@ -770,7 +770,7 @@ theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept
       seq rows req r := by
   obtain ⟨_, range, real, fine, sound, on, ticking, issued, lining, _⟩ := sync.valid
   let mid : NodeDescriptor := ⟨id, .host, place⟩
-  obtain rfl : blank = Plain.blank := alloc.vec.Vec.ext _ _ empty
+  obtain rfl : blank = noChildren := alloc.vec.Vec.ext _ _ empty
   have count : rows.length = plan.ops.length := by
     have := congrArg List.length wires
     simpa [emits] using this
@@ -790,9 +790,9 @@ theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept
   let result := queued image (n := mid) a (marks a) seq.val (before.localState mid).privateState R.busy
     ((before.localState mid).marked) plan
   have after : result.nextState =
-      seated (before.localState mid) ((hostStorage sentBits).table y) a (marks a) R N plan.join := by
+      hostAfter (before.localState mid) ((hostStorage sentBits).table y) a (marks a) R N plan.join := by
     have cursor : N.cursor = seq.val + plan.ops.length := by rw [E.same]
-    simp only [result, queued, seated, waiting, wake, rest, cursor]
+    simp only [result, queued, hostAfter, waiting, wake, rest, cursor]
   have phases : ∀ row ∈ rows, row.event.key.phase.val = eventPhase (kind row.event.kind) := by
     intro row inside
     have there : row.wire ∈ emits a seq.val plan.ops := wires ▸ List.mem_map_of_mem inside

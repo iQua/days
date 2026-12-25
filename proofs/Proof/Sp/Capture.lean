@@ -12,7 +12,7 @@ namespace SpProof.Witness
 open Aeneas Aeneas.Std RustTime.event RustTime.image
 open PfcControl.Switch.Witness
 open PfcControl.Reception.Witness.Fifo (flow0 flow1)
-open PfcControl.HostRole.Witness (EventRow eventRow FlowRow flowRow)
+open PfcControl.Rows (EventRow eventRow FlowRow flowRow)
 
 structure ServiceCut where
   priorities : List Nat

@@ -1,15 +1,11 @@
 import Proof.Dispatch.State
-import Proof.Queue.Role
+import Proof.Pfc.SwitchEmit
 import Proof.Time.Certificate
 
-/-! # Host FIFO dispatch and the service emission suffix
+/-! # The events that a port emits
 
-This covers successful, unpaused host ports without credit, the branch
-at host_tx_complete that calls pfc.host.complete with no control state.
-Departure recording and transmission release intervene between reservation
-and issue. The second half treats the actual selected service pair, with
-a supplied descriptor and routing lookup and optional control prefix.
--/
+A port that has work emits one ready event. A service emits its completion and the arrival at the next hop, after an
+optional control frame. -/
 
 namespace DispatchProof.Host
 
@@ -35,60 +31,6 @@ theorem woken (a : event.Event) (token seq : U64) (before : Children) (reserve :
     obtain ⟨last, out, wrote⟩ := (can_write a (wake { a with payload := token } seq).event seq before).mpr
       ⟨room rfl, space, rfl, rfl, rfl, later⟩
     exact ⟨last, out, .cons wrote (.nil ..)⟩
-
-/-- A phase-one completion issuing a phase-two wake preserves the
-    completed payload. Selection belongs to the later ready handler. -/
-theorem issue (a : event.Event) (seq : U64) (before : Children) (reserve : Bool)
-    (phase : a.key.phase.val = 1) (room : reserve = true → seq.val < U64.max)
-    (space : before.val.length < Usize.max) :
-    ∃ last out, pfc.host.Completion.issue reserve a (.Ok ()) seq before = ok (.Ok (), last, out) ∧
-      Batch a seq before (if reserve then [wake a seq] else []) last out := by
-  cases reserve with
-  | false => exact ⟨seq, before, by simp [pfc.host.Completion.issue,
-      core.result.Result.Insts.CoreOpsTry.branch], .nil ..⟩
-  | true =>
-    have later : key a.key < key (wake a seq).event.key := by
-      refine Or.inr ⟨rfl, Or.inl ?_⟩
-      change a.key.phase.val < 2
-      omega
-    obtain ⟨last, out, wrote⟩ := (can_write a (wake a seq).event seq before).mpr
-      ⟨room rfl, space, rfl, rfl, rfl, later⟩
-    have send := PfcControl.Switch.emit_eq a (wake a seq).event seq before
-    rw [wrote.1] at send
-    refine ⟨last, out, ?_, .cons wrote (.nil ..)⟩
-    dsimp only [wake] at send
-    simp [pfc.host.Completion.issue, core.result.Result.Insts.CoreOpsTry.branch, send]
-
-variable {Q C P F : Type} {ops : pfc.host.Queue Q} {values : Q → List event.PayloadId}
-         (ctrl : pfc.reception.Controllers C) (read : PacketRead P) (classes : PfcControl.Switch.KindRead F)
-
-/-- Connect the concrete selection, queue state, departure count and the
-    exact child vector to QueueSpec and M3 on the successful branch. -/
-theorem complete (q : Q) (a : event.Event) (pending : Bool) (departed seq : U64)
-    (before : Children) (packets : P) (image : F) (xs : List QueueSpec.Packet)
-    (head : ops.head q = ok (values q).head?)
-    (same : (values q).map UScalar.val = xs.map QueueSpec.Packet.payload)
-    (kind : a.kind = .TxComplete) (phase : a.key.phase.val = 1)
-    (fits : departed.val + 1 ≤ U64.max)
-    (room : seq.val < U64.max) (space : before.val.length < Usize.max) :
-    let port : QueueSpec.Port :=
-      ⟨xs, some ⟨a.payload.val, 0, false, false⟩, pending, 0, departed.val⟩
-    model.resolve_transition .Host a.kind = ok (some .HostTxComplete) ∧
-    ∃ next reserve ready count last out,
-      port.complete (fun _ => true) a.payload.val = some (next, reserve) ∧
-      pfc.host.complete ops ctrl read classes a q (some a.payload) pending departed none packets image =
-        ok (.Ok reserve, none, ready, count) ∧
-      ready = next.ready ∧ count.val = next.departed ∧
-      pfc.host.Completion.issue reserve a (.Ok ()) seq before = ok (.Ok (), last, out) ∧
-      Batch a seq before (if reserve then [wake a seq] else []) last out := by
-  obtain ⟨status, busy, ready, count, call, step⟩ :=
-    QueueRole.complete_plain (ctrl := ctrl) (read := read) (classes := classes)
-      q a (some a.payload) pending departed packets image head
-  obtain ⟨next, reserve, agrees, rfl, rfl, readyEq, countEq⟩ :=
-    QueueRole.completed_agrees (drops := 0#u64) same fits step
-  obtain ⟨last, out, issueCall, batch⟩ := issue a seq before reserve phase (fun _ => room) space
-  exact ⟨by rw [kind]; rfl, next, reserve, ready, count, last, out, agrees, call, readyEq,
-    countEq, issueCall, batch⟩
 
 end DispatchProof.Host
 

@@ -23,7 +23,6 @@ fn roce_image(start: u64, rto_ns: u64) -> SimulationImage {
             pacing_interval_ns: 4096,
             mtu_bytes: 512,
             total_bytes: 512,
-            credit_quanta: 0,
         },
         controller: DcqcnController::fixed_rate(1_000_000_000),
         pacing_timer_payload: PayloadId(0),
@@ -34,9 +33,9 @@ fn roce_image(start: u64, rto_ns: u64) -> SimulationImage {
         window_bytes: 0,
         pacer_armed: true,
         variable_window: false,
-        window_parked: false,
         congestion_control: RoceCongestionControl::None,
     });
+    image.host_states[0].pfc = Some(Box::default());
     image.host_states[1].tcp_receivers.clear();
     image.host_states[1].roce_receivers = Some(Box::new([RoceReceiverState {
         flow: FlowId(0),

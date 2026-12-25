@@ -13,14 +13,14 @@ imported checkpoints, independent of their producer.
 | Lower | `settings_refines`, `topology_refines`, `monitors_refines`, `pairs_spec` | A grant is lowered exactly when `Grant.valid` holds (default batch one unit). Tiered fabrics and custom forests are accepted, torus and dragonfly refused. Each route, and the reverse route of a flow with feedback, declares exactly `CreditSpec.monitors` in order. |
 | Initialize | `initial_grant`, `initial_tracker` | A link starts with its whole grant free and an empty pool, so `Ledger.conserved` holds. |
 | Admit | `fits_iff`, `lossless`, `capacity_perm`, `reserved_limits`, `largest_frame`, `valid_egress`, `lane_accepted`, `uncovered_refines`, `exclusive_refines`, `scope_credit_refines` | The capacity check is `CreditSpec.capacity` (including decision 1055's byte bound for TailDrop), so a granted arrival is never dropped. The largest frame fits the grant. Each tracker has its own lane on the physical reverse link with the frame delay. Every credited or monitored consecutive pair is declared. Credit and pause control are exclusive. Both routes add their edges to the dependency graph at one priority (`CreditSpec.dependency`); the acyclicity decision over the stored graph is M10's `Scope` check. |
-| Import | `conservation_iff`, `checkpoint_iff`, `downstream_sum`, `forward_sum`, `return_sum`, `occupancy_iff`, `valid_import`, `imported`, `ready_refines`, `blocked_refines`, `host_events_refines`, `work_exact` | A checkpoint is accepted only when every link's free, forward, waiting, batched and returning units sum to its grant, each tracker holds exactly its waiters' units, every in-flight return has one arrival and a declared lane, an imported ready token is justified and a parked sender is short in bytes. The host event budget and the return budget are `extraHostEvents` and `returnBound`. |
+| Import | `conservation_iff`, `checkpoint_iff`, `downstream_sum`, `forward_sum`, `return_sum`, `occupancy_iff`, `valid_import`, `imported`, `host_events_refines`, `work_exact` | A checkpoint is accepted only when every link's free, forward, waiting, batched and returning units sum to its grant, each tracker holds exactly its waiters' units, every in-flight return has one arrival and a declared lane. The validator checks the ready token of a host together with its card (`validate/card.rs`, [Accept](../Accept/ASSUMPTIONS.md)). The host event budget and the return budget are `extraHostEvents` and `returnBound`. |
 | Arrive | `accepted`, `arrival_conserves` | The queue decision is never a drop. The tracker of the input link gains the packet's units, rounded up per packet. The ledger moves the units from forward to waiting. The wake decision is the specified direct, select or none. |
 | Preview | `next_empty`, `next_open`, `next_head`, `next_trial`, `claim_refines` | The grant is tested on the discipline's winner only (`CreditSpec.next`). A shortage gives no token and no bypass. At most one ready token is outstanding. |
 | Serve | `start_refines`, `shortage`, `authorize`, `send_refines`, `head_service`, `round_robin_service`, `serves_head` | A shortage spends the token and changes nothing else. A grant debits the winner's units, removes exactly that physical packet, releases the input reservation and lowers the byte depth (`Port.start`). For DRR and WRR the winner and removal are Q3's (`credit_candidate_refines`), and the drain that the caller runs on the remaining queue leaves Q3's scheduler. For FIFO, SP and WFQ the winner is the physical head (`serves_head`, Q2's `scheduler_state`); the head order itself is the queue invariant of Q1, Q2 and Q4. |
 | Release | `release_refines`, `release_conserves`, `unmonitored_release` | The input pool releases the packet's units and flushes the whole debt on a full batch or a drain (`Pool.release`). The ledger is conserved with the issued amount in flight. |
 | Publish | `publish_none`, `publish_unknown`, `publish_refines` | The return is the specified `message` (node-strided identity at the parent's cursor, the lane's target and delay) and precedes the ordinary completion and forward arrival. |
 | Return | `refund_refines`, `receive_refines` | Host and switch apply the same gate: the right link, a positive amount and no more than the grant. The ledger moves the amount from returning to free. |
-| Host | `credit_head_refines`, `credit_head_empty`, `credit_ready_refines`, `credit_ready_busy`, `credit_ready_empty`, `wakeups_refines`, `fits_wakes`, `take_refines` | A host serves its head only if it fits and debits its units. A return selects exactly the parked pairs whose next payload fits the post-return balance (the `wakes` filter of `CreditSpec.restarts`), each removed from its own class set. The sort by generator position is the handler's; the resume of each pair is M10's `restart_all_refines`. |
+| Host | `spend_free`, `spend_refines`, `Prices.units`, `Prices.fits`, `go_back_n_price`, `selective_price`, `swift_price`, `hpcc_price` | A packet that leaves a host pays its units (`CreditSpec.charge`), and a host without credits pays nothing. The price that the card reads for a sender is the one of the packet that this sender builds next. Whom the card takes, and that it takes nobody whose packet the credits do not cover, is in [Dispatch](../Dispatch/ASSUMPTIONS.md) (`sends_refines`). |
 | Conserve | `Ledger` laws, `inventory_*`, `tracker_bound`, `refund_of_conserved`, `flush_rule` | Each local transition preserves `Ledger.conserved` for the link it touches. |
 
 `CreditWitness.witnessed` connects CI to these premises. [The test](../../../tests/credit_witness.rs)
@@ -35,8 +35,7 @@ packets, each with its conservation result.
 
 Specified but not refined here: `fatTier`, `upDown` and `simple` describe
 the compile-time route test, which is outside the claim; `acyclic` is
-decided by M10's scope check over the stored graph; of `member` only the
-byte comparison is refined (`blocked_refines`).
+decided by M10's scope check over the stored graph.
 
 ## Premises at the boundary
 
@@ -48,14 +47,11 @@ byte comparison is refined (`blocked_refines`).
   `scheduler_select_position` on a copy of the scheduler; after `start`, the
   handler installs that trial, runs `round_robin::drain` on the remaining
   queue and checks the WFQ selection; `publish` gets the packet store. `switch_credit_return_arrival` finds the queue whose egress
-  is the header's link. `receive_credit` lists the parked pairs in
-  class order (`credit::parked`), and `restart_parked` sorts the selected
-  positions before `restart_all`. The theorems cover hosts without a
-  selective record (`pairs = none`).
+  is the header's link. For a host, [Dispatch](../Dispatch/ASSUMPTIONS.md) proves the
+  arrival of a credit return and the service of a packet in every run.
   These bindings, and the order of the calls in each handler, are reviewed.
 - **Descriptors.** Positive packet sizes and units, distinct payloads, a
-  packet's incoming link from its route and kind, and RoCE senders at
-  every parked position (`Senders`). Lane admission supplies a positive
+  packet's incoming link from its route and kind. Lane admission supplies a positive
   return delay.
 - **Words.** `publish_refines` assumes the cursor, payload identity and
   arrival time fit in 64 bits. `host_events_refines` assumes the 128-bit

@@ -1,5 +1,4 @@
-import Proof.Dispatch.OnSpec
-import Proof.Dispatch.OnSpec.SwiftTimers
+import Proof.Dispatch.OnSpec.WrongSteps
 
 /-! # A wrong step of a run with stages that has no row
 
@@ -56,12 +55,9 @@ theorem segment_not_counted (on : a.kind = .RemoteArrival) {packet : image.Packe
     (stage' : res.nextState.privateState.rest.state.stages.val[p]? = some (some s')) (kept : s'.dependencies = s.dependencies) :
     ¬OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := by
   intro row
-  /- A row for another kind of packet. -/
-  have other : ∀ {q : image.PacketDescriptor}, Brings r.values.content a q → (∀ h, q.kind ≠ .TcpData h) → False := fun came no =>
-    no header (by rw [came.once brought]; exact data)
-  generalize is : wire a mark = e at row
-  cases row <;> (obtain rfl := wire_same is; obtain rfl := congrArg Event.ecnMarked is)
-  case stagedSegment on _ row =>
+  cases arrival_rows on brought row with
+  | tcpSegment _ flat => exact staged flat
+  | stagedSegment _ _ row =>
     obtain ⟨q, _, flow, place, u, u', number, n, advance, total, next, sourced, i, c, ms, came, _, _, there, _, _, reception, _, _, _, _, _, _, feeds, follows⟩ := row
     cases came.once brought
     have grown : u'.next_expected_sequence.val = u.next_expected_sequence.val + advance := reception.2.2.2.2
@@ -83,34 +79,7 @@ theorem segment_not_counted (on : a.kind = .RemoteArrival) {packet : image.Packe
     have := congrArg StageSpec.Counts.received value
     simp only [StageSpec.advance] at this
     omega
-  case tcpSegment flat _ _ => exact staged flat
-  case roceData flat _ _ => exact staged flat
-  case roceAck flat _ _ => exact staged flat
-  case selectiveReply flat _ _ => exact staged flat
-  case selectiveData flat _ _ => exact staged flat
-  case tcpAck _ row => obtain ⟨_, _, _, _, _, _, ⟨came, is, _⟩, _⟩ := row; exact other came fun h eq => by cases is.symm.trans eq
-  case stagedAck _ row => obtain ⟨_, _, _, _, _, _, _, _, _, ⟨came, is, _⟩, _⟩ := row; exact other came fun h eq => by cases is.symm.trans eq
-  case dcqcnData _ row => obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, came, is, _⟩ := row; exact other came fun h eq => by cases is.symm.trans eq
-  case dcqcnCnp _ row => obtain ⟨_, _, _, _, _, _, _, came, is, _⟩ := row; exact other came fun h eq => by cases is.symm.trans eq
-  case stagedRoce _ _ row => obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, is, _⟩ := row; exact other came fun h eq => by cases is.symm.trans eq
-  case stagedRoceAck _ _ row => obtain ⟨_, _, _, _, _, _, _, _, _, came, is, _⟩ := row; exact other came fun h eq => by rw [eq] at is; unfold Says at is; split at is <;> cases is
-  case stagedSelectiveData _ _ row => obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, is, _⟩ := row; exact other came fun h eq => by cases is.symm.trans eq
-  case stagedSelectiveReply _ _ row => obtain ⟨_, said, _, _, _, _, _, _, _, _, _, came, is, _⟩ := row; exact other came fun h eq => by cases said <;> cases is.symm.trans eq
-  case hpccData _ _ row => obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, is, _⟩ := row; exact other came fun h eq => by cases is.symm.trans eq
-  case hpccAck _ _ row => obtain ⟨_, _, _, _, _, _, _, _, _, came, is, _⟩ := row; exact other came fun h eq => by rw [eq] at is; unfold HpccSays at is; split at is <;> cases is
-  case stageNotice _ row => obtain ⟨_, _, _, _, came, is, _⟩ := row; exact other came fun h eq => by cases is.symm.trans eq
-  case tally _ row => obtain ⟨_, _, came, is, _⟩ := row; exact other came fun h eq => by rw [eq] at is; exact is
-  case hostCommand _ row => obtain ⟨_, _, _, _, _, _, _, _, _, came, is, _⟩ := row; exact other came fun h eq => by cases is.symm.trans eq
-  case hostRefund _ row => obtain ⟨_, _, _, _, _, _, _, _, _, _, came, is, _⟩ := row; exact other came fun h eq => by cases is.symm.trans eq
-  case hostIdle why =>
-    cases why with
-    | delivered _ _ _ came plain => exact other came fun h eq => by rw [eq] at plain; exact plain
-    | wake kind | sent kind | stale kind | preloaded kind => cases on.symm.trans kind
-  /- The rows of the other kinds of events. -/
-  all_goals first
-    | cases on.symm.trans ‹a.kind = .PacketArrival›
-    | cases on.symm.trans ‹a.kind = .RetransmissionTimeout›
-    | cases on.symm.trans ‹a.kind = .PacingTimer›
-    | cases on.symm.trans ‹a.kind = .TxReady›
+  | reply kind | tally kind | delivered kind => rw [data] at kind; exact kind
+  | _ kind => cases data.symm.trans kind
 
 end DispatchProof.OnSpec

@@ -59,9 +59,6 @@ struct Contract {
     pfc_controls: usize,
     /// PFC pauses applied at a host's egress (host-link PFC).
     host_pauses: usize,
-    /// Sender ticks that found their queue pair's data class paused, and RESUME restarts.
-    class_paused_ticks: usize,
-    resumes: usize,
     timeouts: usize,
     dropped: u128,
 }
@@ -129,18 +126,6 @@ fn contract(result: &RunResult) -> Contract {
                 }
             }
             MechanismTransitionRecord::Roce(RoceTransitionRecord::Sender(sender))
-                if sender.kind == RoceSenderKind::Resume =>
-            {
-                assert!(!sender.class_paused, "{sender:?}");
-                contract.resumes += 1;
-            }
-            MechanismTransitionRecord::Roce(RoceTransitionRecord::Sender(sender))
-                if sender.class_paused =>
-            {
-                assert_eq!(sender.kind, RoceSenderKind::Tick, "{sender:?}");
-                contract.class_paused_ticks += 1;
-            }
-            MechanismTransitionRecord::Roce(RoceTransitionRecord::Sender(sender))
                 if sender.kind == RoceSenderKind::Timeout =>
             {
                 contract.timeouts += 1;
@@ -177,7 +162,7 @@ fn lossless_pfc_completes_without_loss_or_recovery() {
 }
 
 /// Host-link PFC must keep the incast lossless with retransmission timeouts disabled.
-/// The switches pause the sender NICs, and the affected queue pairs park and resume.
+/// The switches pause the sender NICs, and the affected queue pairs wait.
 #[test]
 fn host_pfc_incast_pauses_sender_nics_and_loses_nothing() {
     let image = lower("host_pfc/host_pfc_incast_lossless.toml");
@@ -207,8 +192,6 @@ fn host_pfc_incast_pauses_sender_nics_and_loses_nothing() {
         "{contract:?}"
     );
     assert!(contract.host_pauses > 0, "{contract:?}");
-    assert!(contract.class_paused_ticks > 0, "{contract:?}");
-    assert!(contract.resumes > 0, "{contract:?}");
     no_host_starts_a_paused_class(&image, &result);
 }
 
@@ -296,7 +279,7 @@ fn no_host_starts_a_paused_class(image: &SimulationImage, result: &RunResult) ->
 
 /// In `configs/host_pfc/host_pfc_multi_qp_tcp.toml`, host 1 runs several queue pairs and host 2
 /// sends TCP traffic on the same paused class. All five pairs and the TCP flow must finish
-/// without loss. A single RESUME must restart multiple pairs.
+/// without loss.
 #[test]
 fn several_queue_pairs_and_tcp_on_a_paused_class() {
     let image = lower("host_pfc/host_pfc_multi_qp_tcp.toml");
@@ -327,24 +310,6 @@ fn several_queue_pairs_and_tcp_on_a_paused_class() {
         [true],
         "the TCP flow on the paused class completes"
     );
-    // Each restarted pair contributes one row at the RESUME's event key.
-    let mut resumes_by_key = std::collections::BTreeMap::<_, usize>::new();
-    for record in &result
-        .diagnostics
-        .as_ref()
-        .expect("full observation")
-        .mechanism_transitions
-    {
-        if let MechanismTransitionRecord::Roce(RoceTransitionRecord::Sender(sender)) = record {
-            if sender.kind == RoceSenderKind::Resume {
-                *resumes_by_key.entry(sender.key).or_default() += 1;
-            }
-        }
-    }
-    assert!(
-        resumes_by_key.values().any(|rows| *rows >= 2),
-        "no RESUME restarted two pairs: {resumes_by_key:?}"
-    );
     // Egress eligibility is exercised: packets of the paused class wait in a host queue and start
     // at the RESUME that releases them, and no host starts a paused-class packet.
     assert!(
@@ -374,7 +339,6 @@ fn host_links_variant(test: &str, line: &str) -> SimulationImage {
 #[test]
 fn without_host_links_the_host_pfc_incast_drops() {
     let image = host_links_variant("off", "\nhost_links = false\n");
-    assert!(image.host_states.iter().all(|state| state.pfc.is_none()));
     let result = run_scalar_with_observations(&image, None, ObservationMode::Summary)
         .expect("the Scalar run succeeds");
     assert!(result.summary.dropped_packets > 0, "{:?}", result.summary);
@@ -527,35 +491,35 @@ fn scalar_anchor(name: &str) -> (u64, u64) {
 /// hosts both send and acknowledge data. RoCE ACKs take priority at the host and their
 /// queued bytes count toward the switch's 50,000-byte ECN threshold.
 const ANCHORS: [(&str, u64, u64); 7] = [
-    ("roce/roce_lossless_pfc.toml", 46_261, 0xaa03_bbd8_1cd7_b0c5),
-    ("roce/roce_gbn_lossy.toml", 46_488, 0x9159_37dc_3c0c_15fb),
-    ("roce/roce_timeout.toml", 35_202, 0xf44b_63d3_0ee8_dda7),
-    ("roce/roce_nack_only.toml", 35_181, 0xdd48_bebf_f7f0_7cb1),
+    ("roce/roce_lossless_pfc.toml", 47_193, 0x4a1c_1e35_44cc_f645),
+    ("roce/roce_gbn_lossy.toml", 47_393, 0x926a_cace_770d_0ecb),
+    ("roce/roce_timeout.toml", 35_665, 0x5637_7cdc_7ad4_12bf),
+    ("roce/roce_nack_only.toml", 35_636, 0xf759_ecdd_d601_78ac),
     (
         "roce/roce_cnp_under_pfc.toml",
-        57_734,
-        0x53db_c9e5_6ced_42d3,
+        59_597,
+        0x9edf_a99c_4548_32ec,
     ),
     (
         "roce/roce_feedback_priority.toml",
-        57_735,
-        0xcfc7_1a67_970b_d572,
+        59_598,
+        0xcfaa_8e22_be6d_1d1b,
     ),
     // The RoCE pairs acknowledge every four packets while sharing a bottleneck with TCP.
-    ("roce/roce_mixed_tcp.toml", 52_642, 0x4e3c_6abf_c4c7_e05d),
+    ("roce/roce_mixed_tcp.toml", 53_565, 0x679b_d112_f548_1d56),
 ];
 
 /// Frozen Scalar summary fingerprints for host-link PFC with and without competing TCP.
 const HOST_PFC_ANCHORS: [(&str, u64, u64); 2] = [
     (
         "host_pfc/host_pfc_incast_lossless.toml",
-        67_898,
-        0x2974_fef5_6bb8_bae3,
+        67_671,
+        0x5c72_fd6b_15e8_bd06,
     ),
     (
         "host_pfc/host_pfc_multi_qp_tcp.toml",
-        78_210,
-        0x1a69_bd0c_f289_d7e5,
+        77_783,
+        0xf38f_6418_78d5_02e8,
     ),
 ];
 
@@ -591,7 +555,6 @@ fn hpcc_incast_with_host_pfc_loses_nothing() {
         "{contract:?}"
     );
     assert!(contract.host_pauses > 0, "{contract:?}");
-    assert!(contract.resumes > 0, "{contract:?}");
 }
 
 /// Run both HPCC checks for 64 queue pairs at 100 Gbps with
@@ -602,6 +565,6 @@ fn hpcc_fixture_matches_its_frozen_anchor() {
     assert_eq!(
         scalar_anchor("roce/hpcc_incast64_dragonfly.toml"),
         // The PFC ingress bound accounts for this fixture's 60-byte ACKs.
-        (1_279_643, 0x98b2_7c76_1370_cd5e)
+        (1_274_403, 0x611a_820b_85e0_2f49)
     );
 }

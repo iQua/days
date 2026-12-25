@@ -610,9 +610,7 @@ fn emit_days_outputs(
         .iter()
         .flat_map(|s| &s.queues)
         .any(|q| q.pfc_state().is_some());
-    if !emit_primary(log_path, &mut primary, "pfc_events.csv", &pfc_csv)?
-        && (has_pfc_monitor || has_roce_sender)
-    {
+    if !emit_primary(log_path, &mut primary, "pfc_events.csv", &pfc_csv)? && has_pfc_monitor {
         write_csv(log_path.join("pfc_companion.csv"), &pfc_csv)?;
     }
 
@@ -1110,7 +1108,6 @@ fn discover_days_traces(
     let has_roce_receiver = present.contains("roce_receiver_events.csv");
     if has_roce_sender {
         let dcqcn = need(dcqcn, "DCQCN companion", "roce_sender_events.csv")?;
-        let pfc = need(pfc, "PFC companion", "roce_sender_events.csv")?;
         let (mode, name) = if has_roce_receiver {
             ("trace", "days_roce_check:trace")
         } else {
@@ -1120,7 +1117,7 @@ fn discover_days_traces(
         if has_roce_receiver {
             args.push(arg("roce_receiver_events.csv"));
         }
-        args.extend([dcqcn.into(), "--pfc".into(), pfc.into()]);
+        args.push(dcqcn.into());
         if let Some(horizon) = exclusive_horizon_ns {
             args.extend(["--horizon-ns".into(), horizon.to_string().into()]);
         }

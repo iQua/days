@@ -21,11 +21,11 @@ theorem legalAckAnchor_of_onData {c : Config} {r : ReceiverState} {pkt : DataArr
     {res : ReceiverResult} {ack : SelectiveAck}
     (hc : validConfig c = true)
     (hr : validReceiverState c r = true)
-    (hstep : onData c r pkt = some res)
+    (hstep : onData c.sender.mtuBytes c.sender.totalBytes c.reorderPackets r pkt = some res)
     (hreply : res.reply = some ack) :
     legalAckAnchor ack.cackOrd ack.triggerOrd ack.sackBaseOrd res.state.highOrd c.reorderPackets = true := by
   simp only [validConfig, Bool.and_eq_true, decide_eq_true_eq] at hc
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, hreord⟩, _⟩, _⟩, _⟩ := hc
+  have hreord := hc.1.1.1.2
   simp only [validReceiverState, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at hr
   obtain ⟨⟨⟨⟨hexp_hi, hhi_min⟩, hrS⟩, hrAll⟩, _⟩ := hr
   have hhi_win : r.highOrd ≤ r.expectedOrd + c.reorderPackets :=
@@ -83,7 +83,7 @@ theorem onData_preserves_valid {c : Config} {r : ReceiverState} {pkt : DataArriv
     {res : ReceiverResult}
     (_hc : validConfig c = true)
     (hr : validReceiverState c r = true)
-    (hstep : onData c r pkt = some res) :
+    (hstep : onData c.sender.mtuBytes c.sender.totalBytes c.reorderPackets r pkt = some res) :
     validReceiverState c res.state = true := by
   have hr_raw := hr
   simp only [validReceiverState, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at hr
@@ -195,473 +195,132 @@ theorem onData_preserves_valid {c : Config} {r : ReceiverState} {pkt : DataArriv
 
 /-! ## Sender reliability laws (OR-only, repair cancellation, targeted NACK, timeout) -/
 
-/-- `nextOrdinal` always selects the minimum pending repair when any repair is queued
-(strictly increasing retry order). -/
-theorem nextOrdinal_min_repair {c : Config} {s : SelectiveSenderState} {r : Nat}
-    (hs : validSenderState c s = true)
-    (hnext : nextOrdinal c s = some r)
-    (hrep : !s.pendingRepairs.isEmpty = true) :
+/-- The parts of `validSenderState` that the laws below use. -/
+theorem valid_parts {c : Config} {s : SelectiveSenderState} (h : validSenderState c s = true) :
+    s.unaOrd ≤ s.highOrd ∧ isSortedNodup s.acked = true ∧ isSortedNodup s.pendingRepairs = true ∧
+      ∀ x, mem x s.pendingRepairs = true → s.unaOrd ≤ x ∧ x < s.highOrd ∧ mem x s.acked = false := by
+  simp only [validSenderState, Bool.and_eq_true, decide_eq_true_eq] at h
+  refine ⟨h.1.1.1.1.1.1.1.1.1.1.1.1.1, h.1.1.1.1.1.1.1.1.1.1.2, h.1.1.1.1.1.1.1.1.2, fun x hx => ?_⟩
+  have all := List.all_eq_true.mp h.1.1.1.1.1.1.1.2 x ((mem_iff_in x s.pendingRepairs).mp hx)
+  simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at all
+  exact ⟨all.1.1, all.1.2, all.2⟩
+
+/-- The next packet is the smallest repair, if there is one. -/
+theorem nextOrdinal_min_repair {c : Config} {s : SelectiveSenderState} {r : Nat} (valid : validSenderState c s = true)
+    (next : nextOrdinal c s = some r) (repairs : s.pendingRepairs ≠ []) :
     mem r s.pendingRepairs = true ∧ ∀ x, mem x s.pendingRepairs = true → r ≤ x := by
-  simp only [validSenderState, Bool.and_eq_true, decide_eq_true_eq] at hs
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hrepS⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩ := hs
-  unfold nextOrdinal at hnext
-  split at hnext
-  · simp at hnext
-  · cases hp : s.pendingRepairs with
-    | nil => simp [hp] at hrep
+  have sorted := (valid_parts valid).2.2.1
+  unfold nextOrdinal at next
+  split at next
+  · simp at next
+  · cases list : s.pendingRepairs with
+    | nil => exact absurd list repairs
     | cons a rest =>
-      simp only [hp, Option.some.injEq] at hnext
-      subst hnext
-      rw [hp] at hrepS
-      have halt := sortedNodup_lt_all hrepS
+      simp only [list, Option.some.injEq] at next
+      subst next
+      rw [list] at sorted
       refine ⟨by simp [mem], fun x hx => ?_⟩
-      have hxin := (mem_iff_in x (a :: rest)).mp hx
-      rcases List.mem_cons.mp hxin with rfl | hxr
+      rcases List.mem_cons.mp ((mem_iff_in x (a :: rest)).mp hx) with rfl | later
       · exact Nat.le_refl _
-      · exact Nat.le_of_lt (halt x hxr)
+      · exact Nat.le_of_lt (sortedNodup_lt_all sorted x later)
 
-/-- Stale timeout generation or mismatched deadline is suppressed with zero state change. -/
-theorem onTimeout_stale_suppressed (c : Config) (rateBps nowNs gen : Nat) (withinStop : Bool)
-    (s : SelectiveSenderState) (hstale : liveTimeout s nowNs gen = false) :
-    onTimeout c rateBps nowNs gen withinStop s =
-      { state := s, emission := none, timerChange := ⟨none, none⟩, stopQuery := none } := by
-  simp [onTimeout, hstale]
+/-- A timeout with an old generation or another deadline changes nothing. -/
+theorem onTimeout_stale (c : Config) (rateBps nowNs stopNs gen : Nat) (s : SelectiveSenderState)
+    (stale : liveTimeout s nowNs gen = false) : onTimeout c rateBps nowNs stopNs gen s = (s, ⟨none, none⟩) := by
+  simp [onTimeout, stale]
 
-/-- Exceeding `retryLimit` on a live timeout transitions cleanly to terminal exhaustion:
-empty pending repairs, no active timer, `exhausted = true`. -/
-theorem onTimeout_exhausts_at_limit (c : Config) (rateBps nowNs gen : Nat) (withinStop : Bool)
-    (s : SelectiveSenderState)
-    (hlive : liveTimeout s nowNs gen = true)
-    (hlim : s.retryCount ≥ c.retryLimit) :
-    let res := onTimeout c rateBps nowNs gen withinStop s
-    res.state.exhausted = true ∧
-      res.state.pendingRepairs = [] ∧
-      res.state.activeTimer = none := by
-  simp [onTimeout, hlive, hlim, exhaustSender, settleSelective]
+/-- A timeout at the limit of the retries ends the sender: no repairs, no timeout. -/
+theorem applyTimeout_exhausts (c : Config) (nowNs : Nat) (s : SelectiveSenderState) (limit : c.retryLimit ≤ s.retryCount) :
+    let t := (applyTimeout c nowNs s).1
+    t.exhausted = true ∧ t.pendingRepairs = [] ∧ t.activeTimer = none := by
+  simp [applyTimeout, limit, exhaust]
 
-/-- A live non-exhausting timeout schedules exactly `[unaOrd, highOrd) \ acked` in strictly
-increasing order and increments `retryCount`. -/
-theorem onTimeout_schedules_unacked_increasing (c : Config) (rateBps nowNs gen : Nat)
-    (withinStop : Bool) (s : SelectiveSenderState)
-    (hs : validSenderState c s = true)
-    (hlive : liveTimeout s nowNs gen = true)
-    (hunder : s.retryCount < c.retryLimit) :
-    let res := onTimeout c rateBps nowNs gen withinStop s
-    isSortedNodup res.state.pendingRepairs = true ∧
-      res.state.retryCount = s.retryCount + 1 ∧
-      res.state.exhausted = false ∧
-      ∀ x, mem x res.state.pendingRepairs =
-        (decide (s.unaOrd ≤ x ∧ x < s.highOrd) && !mem x s.acked) := by
-  simp only [validSenderState, Bool.and_eq_true, decide_eq_true_eq] at hs
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, hackS⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩ := hs
-  have hnotlim : ¬ s.retryCount ≥ c.retryLimit := by omega
-  have hexh : s.exhausted = false := by
-    simp only [liveTimeout, Bool.and_eq_true, Bool.not_eq_true'] at hlive
-    exact hlive.1.1.1
-  unfold onTimeout
-  simp only [hlive, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hnotlim]
-  have hrep_eq :
-      (settleSelective c rateBps
-        (restartSelective c nowNs withinStop false
-          { s with
-            pendingRepairs := diffOrd (rangeOrd s.unaOrd s.highOrd) s.acked
-            timerGeneration := s.timerGeneration + 1
-            activeTimer := some { deadlineNs := nowNs + c.sender.rtoNs, generation := s.timerGeneration + 1 }
-            retryCount := s.retryCount + 1 }).1
-        (restartSelective c nowNs withinStop false
-          { s with
-            pendingRepairs := diffOrd (rangeOrd s.unaOrd s.highOrd) s.acked
-            timerGeneration := s.timerGeneration + 1
-            activeTimer := some { deadlineNs := nowNs + c.sender.rtoNs, generation := s.timerGeneration + 1 }
-            retryCount := s.retryCount + 1 }).1.status).pendingRepairs =
-        diffOrd (rangeOrd s.unaOrd s.highOrd) s.acked := by
-    unfold settleSelective restartSelective
-    split
-    · rfl
-    · dsimp only; split <;> rfl
-  have hretry_eq :
-      (settleSelective c rateBps
-        (restartSelective c nowNs withinStop false
-          { s with
-            pendingRepairs := diffOrd (rangeOrd s.unaOrd s.highOrd) s.acked
-            timerGeneration := s.timerGeneration + 1
-            activeTimer := some { deadlineNs := nowNs + c.sender.rtoNs, generation := s.timerGeneration + 1 }
-            retryCount := s.retryCount + 1 }).1
-        (restartSelective c nowNs withinStop false
-          { s with
-            pendingRepairs := diffOrd (rangeOrd s.unaOrd s.highOrd) s.acked
-            timerGeneration := s.timerGeneration + 1
-            activeTimer := some { deadlineNs := nowNs + c.sender.rtoNs, generation := s.timerGeneration + 1 }
-            retryCount := s.retryCount + 1 }).1.status).retryCount = s.retryCount + 1 := by
-    unfold settleSelective restartSelective
-    split
-    · rfl
-    · dsimp only; split <;> rfl
-  have hexh_eq :
-      (settleSelective c rateBps
-        (restartSelective c nowNs withinStop false
-          { s with
-            pendingRepairs := diffOrd (rangeOrd s.unaOrd s.highOrd) s.acked
-            timerGeneration := s.timerGeneration + 1
-            activeTimer := some { deadlineNs := nowNs + c.sender.rtoNs, generation := s.timerGeneration + 1 }
-            retryCount := s.retryCount + 1 }).1
-        (restartSelective c nowNs withinStop false
-          { s with
-            pendingRepairs := diffOrd (rangeOrd s.unaOrd s.highOrd) s.acked
-            timerGeneration := s.timerGeneration + 1
-            activeTimer := some { deadlineNs := nowNs + c.sender.rtoNs, generation := s.timerGeneration + 1 }
-            retryCount := s.retryCount + 1 }).1.status).exhausted = false := by
-    unfold settleSelective restartSelective
-    split
-    · exact hexh
-    · dsimp only; split <;> exact hexh
-  refine ⟨?_, hretry_eq, hexh_eq, fun x => ?_⟩
-  · rw [hrep_eq]
-    exact diffOrd_sorted (rangeOrd_sorted _ _) hackS
-  · rw [hrep_eq, mem_diffOrd x (rangeOrd_sorted _ _) hackS, mem_rangeOrd]
+/-- Below the limit, a timeout queues exactly the packets on their way that nobody has acknowledged. -/
+theorem applyTimeout_repairs (c : Config) (nowNs : Nat) (s : SelectiveSenderState) (valid : validSenderState c s = true)
+    (below : s.retryCount < c.retryLimit) :
+    let t := (applyTimeout c nowNs s).1
+    isSortedNodup t.pendingRepairs = true ∧ t.retryCount = s.retryCount + 1 ∧ t.exhausted = s.exhausted ∧
+      ∀ x, mem x t.pendingRepairs = (decide (s.unaOrd ≤ x ∧ x < s.highOrd) && !mem x s.acked) := by
+  have acked := (valid_parts valid).2.1
+  rw [applyTimeout, ite_eq_right (Nat.not_le.mpr below)]
+  exact ⟨diffOrd_sorted (rangeOrd_sorted _ _) acked, rfl, rfl, fun x => by
+    rw [mem_diffOrd x (rangeOrd_sorted _ _) acked, mem_rangeOrd]⟩
 
-/-- Positive ACK evidence is strictly monotone (`OR`-only): `onAck` never forgets any
-previously acknowledged ordinal (whether cumulative or selective), never infers loss
-from clear SACK bits (it never adds any new repair), cancels any repair covered by the
-new ACK, and resets the timer / `retryCount` iff `unaOrd` strictly advances. -/
-theorem onAck_positive_or_only {c : Config} {rateBps nowNs dueNs : Nat}
-    {ack : SelectiveAck} {withinStop : Bool} {floor : Option Nat}
-    {s : SelectiveSenderState} {res : SelectiveSenderResult}
-    (hs : validSenderState c s = true)
-    (hstep : onAck c rateBps nowNs dueNs ack withinStop floor s = some res) :
-    s.unaOrd ≤ res.state.unaOrd ∧
-      res.state.highOrd = s.highOrd ∧
-      (∀ x, (x < s.unaOrd ∨ mem x s.acked = true) →
-        x < res.state.unaOrd ∨ mem x res.state.acked = true) ∧
-      (∀ x, mem x res.state.pendingRepairs = true →
-        mem x s.pendingRepairs = true ∧ res.state.unaOrd ≤ x ∧ mem x res.state.acked = false) ∧
-      (res.state.unaOrd = s.unaOrd →
-        res.state.retryCount = s.retryCount ∧
-        res.state.activeTimer = s.activeTimer ∧
-        res.timerChange = ⟨none, none⟩) := by
-  simp only [validSenderState, Bool.and_eq_true, decide_eq_true_eq] at hs
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨huna_hi, _⟩, _⟩, hackS⟩, _⟩, hrepS⟩, hrepAll⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩ := hs
-  unfold onAck at hstep
-  dsimp only at hstep
-  by_cases hbad : (ack.cackPsn != frontierBytes c.sender.mtuBytes c.sender.totalBytes ack.cackOrd ||
-      !legalAckAnchor ack.cackOrd ack.triggerOrd ack.sackBaseOrd s.highOrd c.reorderPackets) = true
-  · simp [hbad] at hstep
-  · have hbadf : (ack.cackPsn != frontierBytes c.sender.mtuBytes c.sender.totalBytes ack.cackOrd ||
-        !legalAckAnchor ack.cackOrd ack.triggerOrd ack.sackBaseOrd s.highOrd c.reorderPackets) = false :=
-      Bool.eq_false_iff.mpr hbad
-    simp only [hbadf, Bool.false_eq_true, ↓reduceIte] at hstep
-    by_cases hexh : s.exhausted = true
-    · simp only [hexh, ↓reduceIte, Option.some.injEq] at hstep
-      subst hstep
-      unfold settleSelective
-      refine ⟨Nat.le_refl _, rfl, fun x hx => hx, fun x hx => ?_, fun _ => ⟨rfl, rfl, rfl⟩⟩
-      have hall := List.all_eq_true.mp hrepAll x ((mem_iff_in x s.pendingRepairs).mp hx)
-      simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hall
-      exact ⟨hx, hall.1.1, hall.2⟩
-    · have hexhf : s.exhausted = false := Bool.eq_false_iff.mpr hexh
-      simp only [hexhf, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hstep
-      subst hstep
-      let baseUna := max s.unaOrd ack.cackOrd
-      let rawEv := insertOrd ack.triggerOrd (decodeSackBits ack.sackBaseOrd ack.sackBitmap)
-      let inFlight := rawEv.filter (fun x => decide (baseUna ≤ x ∧ x < s.highOrd))
-      let merged := unionOrd (filterGe baseUna s.acked) inFlight
-      let cp := closePrefix baseUna s.highOrd merged
-      have hrawS := insertOrd_sorted ack.triggerOrd (decodeSackBits_sorted ack.sackBaseOrd ack.sackBitmap)
-      have hinfS : isSortedNodup inFlight = true := by
-        rw [isSortedNodup_iff_pairwise]
-        exact ((isSortedNodup_iff_pairwise _).mp hrawS).filter _
-      have hmergS := unionOrd_sorted (filterGe_sorted baseUna hackS) hinfS
-      have hleg : legalAckAnchor ack.cackOrd ack.triggerOrd ack.sackBaseOrd s.highOrd c.reorderPackets = true := by
-        simp only [Bool.or_eq_false_iff, Bool.not_eq_false'] at hbadf
-        exact hbadf.2
-      simp only [legalAckAnchor, Bool.and_eq_true, decide_eq_true_eq] at hleg
-      have hbase_le : baseUna ≤ s.highOrd := Nat.max_le.mpr ⟨huna_hi, hleg.1.1.1.1.1⟩
-      obtain ⟨hcp1, _, _, _, hcpS, hcpM⟩ := closePrefix_spec baseUna s.highOrd merged hmergS hbase_le
-      have huna_le_base : s.unaOrd ≤ baseUna := Nat.le_max_left _ _
-      have huna_le_cp : s.unaOrd ≤ cp.1 := Nat.le_trans huna_le_base hcp1
-      -- Field preservation through `settleSelective` / `restartSelective`
-      have hfields : ∀ (u : SelectiveSenderState) (q : SelectiveSenderState × Option Nat),
-          (q.1.unaOrd = u.unaOrd ∧ q.1.highOrd = u.highOrd ∧ q.1.acked = u.acked ∧
-            q.1.pendingRepairs = u.pendingRepairs ∧ q.1.retryCount = u.retryCount ∧
-            q.1.activeTimer = u.activeTimer) →
-          let f := settleSelective c rateBps q.1 q.1.status
-          f.unaOrd = u.unaOrd ∧ f.highOrd = u.highOrd ∧ f.acked = u.acked ∧
-            f.pendingRepairs = u.pendingRepairs ∧ f.retryCount = u.retryCount ∧
-            f.activeTimer = u.activeTimer := by
-        intro u q hq
-        simpa [settleSelective] using hq
-      have hrest_pres : ∀ (u : SelectiveSenderState) (b : Bool),
-          let q := restartSelective c nowNs withinStop b u
-          q.1.unaOrd = u.unaOrd ∧ q.1.highOrd = u.highOrd ∧ q.1.acked = u.acked ∧
-            q.1.pendingRepairs = u.pendingRepairs ∧ q.1.retryCount = u.retryCount ∧
-            q.1.activeTimer = u.activeTimer := by
-        intro u b
-        unfold restartSelective
-        split
-        · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
-        · dsimp only; split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
-      dsimp only
-      have hcpR : closePrefix (max s.unaOrd ack.cackOrd) s.highOrd
-          (unionOrd (filterGe (max s.unaOrd ack.cackOrd) s.acked)
-            (List.filter (fun x => decide (max s.unaOrd ack.cackOrd ≤ x ∧ x < s.highOrd))
-              (insertOrd ack.triggerOrd (decodeSackBits ack.sackBaseOrd ack.sackBitmap)))) = cp := rfl
-      rw [hcpR]
-      have hfin : ∀ (u : SelectiveSenderState) (p : SelectiveSenderState × Option Nat) (tc : TimerChange),
-          (u.unaOrd = cp.1 ∧ u.highOrd = s.highOrd ∧ u.acked = cp.2 ∧
-            u.pendingRepairs = diffOrd (filterGe cp.1 s.pendingRepairs) cp.2 ∧
-            (cp.1 = s.unaOrd → u.retryCount = s.retryCount ∧ u.activeTimer = s.activeTimer ∧ tc = ⟨none, none⟩)) →
-          (p.1.unaOrd = u.unaOrd ∧ p.1.highOrd = u.highOrd ∧ p.1.acked = u.acked ∧
-            p.1.pendingRepairs = u.pendingRepairs ∧ p.1.retryCount = u.retryCount ∧
-            p.1.activeTimer = u.activeTimer) →
-          let st := settleSelective c rateBps p.1 p.1.status
-          s.unaOrd ≤ st.unaOrd ∧ st.highOrd = s.highOrd ∧
-            (∀ x, (x < s.unaOrd ∨ mem x s.acked = true) → x < st.unaOrd ∨ mem x st.acked = true) ∧
-            (∀ x, mem x st.pendingRepairs = true →
-              mem x s.pendingRepairs = true ∧ st.unaOrd ≤ x ∧ mem x st.acked = false) ∧
-            (st.unaOrd = s.unaOrd → st.retryCount = s.retryCount ∧ st.activeTimer = s.activeTimer ∧ tc = ⟨none, none⟩) := by
-        intro u p tc ⟨hu1, hu2, hu3, hu4, hu5⟩ hp
-        obtain ⟨huna, hhi, hack, hrep, hret, htim⟩ := hfields u p hp
-        dsimp only
-        rw [huna, hhi, hack, hrep, hret, htim, hu1, hu2, hu3, hu4]
-        refine ⟨huna_le_cp, rfl, ?_, ?_, fun heq => hu5 heq⟩
-        · intro x hx
-          by_cases hlt : x < cp.1
-          · exact Or.inl hlt
-          · refine Or.inr ?_
-            rcases hx with hxlt | hxm
-            · omega
-            · rw [hcpM x, mem_unionOrd, mem_filterGe]
-              have hxge1 : (closePrefix baseUna s.highOrd merged).1 ≤ x := Nat.not_lt.mp hlt
-              have hxge2 : baseUna ≤ x := Nat.le_trans hcp1 hxge1
-              simp [hxge1, hxge2, hxm]
-        · intro x hx
-          rw [mem_diffOrd x (filterGe_sorted cp.1 hrepS) hcpS, mem_filterGe] at hx
-          simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hx
-          exact ⟨hx.1.2, hx.1.1, hx.2⟩
-      have hadvBranch : ∀ (u : SelectiveSenderState) (tc : TimerChange),
-          (u.unaOrd = cp.1 ∧ u.highOrd = s.highOrd ∧ u.acked = cp.2 ∧
-            u.pendingRepairs = diffOrd (filterGe cp.1 s.pendingRepairs) cp.2 ∧
-            (cp.1 = s.unaOrd → u.retryCount = s.retryCount ∧ u.activeTimer = s.activeTimer ∧ tc = ⟨none, none⟩)) →
-          let p :=
-            if (decide (u.pacer = .armed) || !hasSendWork c u) = true then (u, none)
-            else
-              match floor with
-              | some fl =>
-                  if nowNs ≤ fl then
-                    if (selectiveWindowBound c rateBps u && !(c.sender.variableWindow && decide (dueNs ≤ fl))) = true then
-                      (u, none)
-                    else if withinStop = true then ({ u with pacer := .armed, nextTickNs := some fl }, some fl)
-                    else ({ u with pacer := .stopped, nextTickNs := some fl, status := .stopped }, some fl)
-                  else restartSelective c nowNs withinStop true u
-              | none => restartSelective c nowNs withinStop false u
-          let st := settleSelective c rateBps p.1 p.1.status
-          s.unaOrd ≤ st.unaOrd ∧ st.highOrd = s.highOrd ∧
-            (∀ x, (x < s.unaOrd ∨ mem x s.acked = true) → x < st.unaOrd ∨ mem x st.acked = true) ∧
-            (∀ x, mem x st.pendingRepairs = true →
-              mem x s.pendingRepairs = true ∧ st.unaOrd ≤ x ∧ mem x st.acked = false) ∧
-            (st.unaOrd = s.unaOrd → st.retryCount = s.retryCount ∧ st.activeTimer = s.activeTimer ∧ tc = ⟨none, none⟩) := by
-        intro u tc hu
-        apply hfin u _ tc hu
-        by_cases hskip : (decide (u.pacer = .armed) || !hasSendWork c u) = true
-        · simp [hskip]
-        · have hskipf : (decide (u.pacer = .armed) || !hasSendWork c u) = false := Bool.eq_false_iff.mpr hskip
-          simp only [hskipf, Bool.false_eq_true, ↓reduceIte]
-          cases floor with
-          | none => exact hrest_pres u false
-          | some fl =>
-            dsimp only
-            by_cases hle : nowNs ≤ fl
-            · simp only [hle, ↓reduceIte]
-              by_cases hwb : (selectiveWindowBound c rateBps u && !(c.sender.variableWindow && decide (dueNs ≤ fl))) = true
-              · simp only [hwb, ↓reduceIte]; simp
-              · have hwbf : (selectiveWindowBound c rateBps u && !(c.sender.variableWindow && decide (dueNs ≤ fl))) = false := Bool.eq_false_iff.mpr hwb
-                simp only [hwbf, Bool.false_eq_true, ↓reduceIte]
-                cases withinStop <;> simp
-            · simp only [hle, ↓reduceIte]; exact hrest_pres u true
-      have hnoAdvBranch : ∀ (u : SelectiveSenderState),
-          (u.unaOrd = cp.1 ∧ u.highOrd = s.highOrd ∧ u.acked = cp.2 ∧
-            u.pendingRepairs = diffOrd (filterGe cp.1 s.pendingRepairs) cp.2 ∧
-            u.retryCount = s.retryCount ∧ u.activeTimer = s.activeTimer) →
-          let p :=
-            match floor with
-            | some fl =>
-                if ((ack.ceEcho && decide (c.sender.congestionControl = LeanGuard.Days.Roce.CongestionControl.dcqcn)) &&
-                    !isComplete c u && c.sender.variableWindow && decide (nowNs ≤ fl) && decide (dueNs ≤ fl)) = true then
-                  if withinStop = true then ({ u with pacer := .armed, nextTickNs := some fl }, some fl)
-                  else ({ u with pacer := .stopped, nextTickNs := some fl, status := .stopped }, some fl)
-                else (u, none)
-            | none => (u, none)
-          let st := settleSelective c rateBps p.1 p.1.status
-          s.unaOrd ≤ st.unaOrd ∧ st.highOrd = s.highOrd ∧
-            (∀ x, (x < s.unaOrd ∨ mem x s.acked = true) → x < st.unaOrd ∨ mem x st.acked = true) ∧
-            (∀ x, mem x st.pendingRepairs = true →
-              mem x s.pendingRepairs = true ∧ st.unaOrd ≤ x ∧ mem x st.acked = false) ∧
-            (st.unaOrd = s.unaOrd → st.retryCount = s.retryCount ∧ st.activeTimer = s.activeTimer) := by
-        intro u ⟨hu1, hu2, hu3, hu4, hu5, hu6⟩
-        cases floor with
-        | none =>
-          dsimp only
-          have h := hfin u (u, none) ⟨none, none⟩ ⟨hu1, hu2, hu3, hu4, fun _ => ⟨hu5, hu6, rfl⟩⟩
-            ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
-          exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, fun heq => ⟨(h.2.2.2.2 heq).1, (h.2.2.2.2 heq).2.1⟩⟩
-        | some fl =>
-          dsimp only
-          by_cases hre : ((ack.ceEcho && decide (c.sender.congestionControl = LeanGuard.Days.Roce.CongestionControl.dcqcn)) &&
-              !isComplete c u && c.sender.variableWindow && decide (nowNs ≤ fl) && decide (dueNs ≤ fl)) = true
-          · simp only [hre, ↓reduceIte]
-            cases withinStop
-            · simp only [Bool.false_eq_true, ↓reduceIte]
-              have h := hfin u ({ u with pacer := .stopped, nextTickNs := some fl, status := .stopped }, some fl)
-                ⟨none, none⟩ ⟨hu1, hu2, hu3, hu4, fun _ => ⟨hu5, hu6, rfl⟩⟩ ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
-              exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, fun heq => ⟨(h.2.2.2.2 heq).1, (h.2.2.2.2 heq).2.1⟩⟩
-            · simp only [↓reduceIte]
-              have h := hfin u ({ u with pacer := .armed, nextTickNs := some fl }, some fl)
-                ⟨none, none⟩ ⟨hu1, hu2, hu3, hu4, fun _ => ⟨hu5, hu6, rfl⟩⟩ ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
-              exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, fun heq => ⟨(h.2.2.2.2 heq).1, (h.2.2.2.2 heq).2.1⟩⟩
-          · have href : ((ack.ceEcho && decide (c.sender.congestionControl = LeanGuard.Days.Roce.CongestionControl.dcqcn)) &&
-                !isComplete c u && c.sender.variableWindow && decide (nowNs ≤ fl) && decide (dueNs ≤ fl)) = false :=
-              Bool.eq_false_iff.mpr hre
-            simp only [href, Bool.false_eq_true, ↓reduceIte]
-            have h := hfin u (u, none) ⟨none, none⟩ ⟨hu1, hu2, hu3, hu4, fun _ => ⟨hu5, hu6, rfl⟩⟩
-              ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
-            exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, fun heq => ⟨(h.2.2.2.2 heq).1, (h.2.2.2.2 heq).2.1⟩⟩
-      by_cases hadv : cp.1 > s.unaOrd
-      · simp only [hadv, ↓reduceIte]
-        by_cases hlt : cp.1 < s.highOrd
-        · simp only [hlt, ↓reduceIte]
-          exact hadvBranch
-            { s with
-              unaOrd := cp.1, acked := cp.2
-              pendingRepairs := diffOrd (filterGe cp.1 s.pendingRepairs) cp.2
-              timerGeneration := s.timerGeneration + 1
-              activeTimer := some { deadlineNs := nowNs + c.sender.rtoNs, generation := s.timerGeneration + 1 }
-              retryCount := 0
-              exhausted := false }
-            ⟨Option.map (fun x => x.deadlineNs) s.activeTimer, some (nowNs + c.sender.rtoNs)⟩
-            ⟨rfl, rfl, rfl, rfl, fun heq => by omega⟩
-        · simp only [hlt, ↓reduceIte]
-          exact hadvBranch
-            { s with
-              unaOrd := cp.1, acked := cp.2
-              pendingRepairs := diffOrd (filterGe cp.1 s.pendingRepairs) cp.2
-              timerGeneration := s.timerGeneration + 1
-              activeTimer := none
-              retryCount := 0
-              exhausted := false }
-            ⟨Option.map (fun x => x.deadlineNs) s.activeTimer, none⟩
-            ⟨rfl, rfl, rfl, rfl, fun heq => by omega⟩
-      · simp only [hadv, ↓reduceIte]
-        have h := hnoAdvBranch
-          { s with
-            unaOrd := cp.1, acked := cp.2
-            pendingRepairs := diffOrd (filterGe cp.1 s.pendingRepairs) cp.2
-            exhausted := false }
-          ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
-        exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, fun heq => ⟨(h.2.2.2.2 heq).1, (h.2.2.2.2 heq).2, trivial⟩⟩
+/-- **An ACK only adds knowledge.** It never forgets an acknowledged packet and never infers a loss from a clear bit: every
+repair that is left was a repair before. The timeout and the retries change only if the cumulative acknowledgment moves. -/
+theorem applyAck_adds {c : Config} {nowNs : Nat} {ack : SelectiveAck} {s t : SelectiveSenderState} {timers : TimerChange}
+    (valid : validSenderState c s = true) (step : applyAck c nowNs ack s = some (t, timers)) :
+    s.unaOrd ≤ t.unaOrd ∧ t.highOrd = s.highOrd ∧
+      (∀ x, (x < s.unaOrd ∨ mem x s.acked = true) → x < t.unaOrd ∨ mem x t.acked = true) ∧
+      (∀ x, mem x t.pendingRepairs = true → mem x s.pendingRepairs = true ∧ t.unaOrd ≤ x ∧ mem x t.acked = false) ∧
+      (t.unaOrd = s.unaOrd → t.retryCount = s.retryCount ∧ t.activeTimer = s.activeTimer ∧ timers = ⟨none, none⟩) := by
+  obtain ⟨order, ackS, repS, repairs⟩ := valid_parts valid
+  unfold applyAck at step
+  dsimp only at step
+  split at step
+  · simp at step
+  rename_i good
+  split at step
+  · simp only [Option.some.injEq, Prod.mk.injEq] at step
+    obtain ⟨rfl, rfl⟩ := step
+    exact ⟨Nat.le_refl _, rfl, fun x hx => hx, fun x hx => ⟨hx, (repairs x hx).1, (repairs x hx).2.2⟩, fun _ => ⟨rfl, rfl, rfl⟩⟩
+  · simp only [Bool.or_eq_true, not_or, Bool.not_eq_true, Bool.not_eq_false', legalAckAnchor, Bool.and_eq_true,
+      decide_eq_true_eq] at good
+    have base : max s.unaOrd ack.cackOrd ≤ s.highOrd := Nat.max_le.mpr ⟨order, good.2.1.1.1.1.1⟩
+    have flightS : isSortedNodup ((insertOrd ack.triggerOrd (decodeSackBits ack.sackBaseOrd ack.sackBitmap)).filter
+        (fun x => decide (max s.unaOrd ack.cackOrd ≤ x ∧ x < s.highOrd))) = true := by
+      rw [isSortedNodup_iff_pairwise]
+      exact ((isSortedNodup_iff_pairwise _).mp (insertOrd_sorted _ (decodeSackBits_sorted _ _))).filter _
+    have mergedS := unionOrd_sorted (filterGe_sorted (max s.unaOrd ack.cackOrd) ackS) flightS
+    obtain ⟨up, _, _, _, closedS, closedM⟩ := closePrefix_spec _ s.highOrd _ mergedS base
+    have low := Nat.le_max_left s.unaOrd ack.cackOrd
+    generalize closed : closePrefix (max s.unaOrd ack.cackOrd) s.highOrd _ = p at step up closedS closedM
+    obtain ⟨una, acked⟩ := p
+    simp only at step up closedS closedM
+    simp only [Option.some.injEq, Prod.mk.injEq] at step
+    obtain ⟨rfl, rfl⟩ := step
+    refine ⟨Nat.le_trans low up, rfl, fun x hx => ?_, fun x hx => ?_, fun same => ?_⟩
+    · by_cases below : x < una
+      · exact Or.inl below
+      · refine Or.inr ?_
+        rcases hx with less | known
+        · omega
+        · simp only
+          rw [closedM x, mem_unionOrd, mem_filterGe]
+          have := Nat.not_lt.mp below
+          simp [this, Nat.le_trans up this, known]
+    · simp only at hx ⊢
+      rw [mem_diffOrd x (filterGe_sorted _ repS) closedS, mem_filterGe] at hx
+      simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hx
+      exact ⟨hx.1.2, hx.1.1, hx.2⟩
+    · simp only at same
+      simp [same]
 
-/-- A targeted selective NACK schedules ONLY its named unacknowledged ordinal, never
-rewinds `highOrd`, ignores already-acknowledged ordinals, and never clears any bit of `acked`. -/
-theorem onNack_targeted_only {c : Config} {rateBps nowNs dueNs : Nat}
-    {nack : SelectiveNack} {withinStop : Bool} {floor : Option Nat}
-    {s : SelectiveSenderState} {res : SelectiveSenderResult}
-    (_hs : validSenderState c s = true)
-    (hstep : onNack c rateBps nowNs dueNs nack withinStop floor s = some res) :
-    res.state.unaOrd = s.unaOrd ∧
-      res.state.highOrd = s.highOrd ∧
-      res.state.acked = s.acked ∧
+/-- **A NACK asks for one packet.** It queues only the packet that it names, and only if that is not acknowledged. -/
+theorem applyNack_one {c : Config} {nowNs : Nat} {nack : SelectiveNack} {s t : SelectiveSenderState} {timers : TimerChange}
+    (step : applyNack c nowNs nack s = some (t, timers)) :
+    t.unaOrd = s.unaOrd ∧ t.highOrd = s.highOrd ∧ t.acked = s.acked ∧
       (nack.targetOrd < s.unaOrd ∨ mem nack.targetOrd s.acked = true →
-        res.state.pendingRepairs = s.pendingRepairs ∧
-        res.state.exhausted = s.exhausted) ∧
-      (∀ x, mem x res.state.pendingRepairs = true →
-        x = nack.targetOrd ∨ mem x s.pendingRepairs = true) := by
-  have hrest_pres : ∀ (u : SelectiveSenderState) (b : Bool),
-      let q := restartSelective c nowNs withinStop b u
-      q.1.unaOrd = u.unaOrd ∧ q.1.highOrd = u.highOrd ∧ q.1.acked = u.acked ∧
-        q.1.pendingRepairs = u.pendingRepairs ∧ q.1.exhausted = u.exhausted := by
-    intro u b
-    unfold restartSelective
-    split
-    · exact ⟨rfl, rfl, rfl, rfl, rfl⟩
-    · dsimp only; split <;> exact ⟨rfl, rfl, rfl, rfl, rfl⟩
-  unfold onNack at hstep
-  dsimp only at hstep
-  by_cases hbad : (decide (nack.targetOrd ≥ s.highOrd) || nack.targetPsn != psnOfOrd c.sender.mtuBytes nack.targetOrd) = true
-  · simp [hbad] at hstep
-  · have hbadf : (decide (nack.targetOrd ≥ s.highOrd) || nack.targetPsn != psnOfOrd c.sender.mtuBytes nack.targetOrd) = false :=
-      Bool.eq_false_iff.mpr hbad
-    simp only [hbadf, Bool.false_eq_true, ↓reduceIte] at hstep
-    by_cases hdone : (s.exhausted || isComplete c s) = true
-    · simp only [hdone, ↓reduceIte, Option.some.injEq] at hstep
-      subst hstep
-      simp [settleSelective]
-      exact fun x hx => Or.inr hx
-    · have hdonef : (s.exhausted || isComplete c s) = false := Bool.eq_false_iff.mpr hdone
-      simp only [hdonef, Bool.false_eq_true, ↓reduceIte] at hstep
-      by_cases hstale : (decide (nack.targetOrd < s.unaOrd) || mem nack.targetOrd s.acked ||
-          mem nack.targetOrd s.pendingRepairs) = true
-      · simp only [hstale, ↓reduceIte, Option.some.injEq] at hstep
-        subst hstep
-        cases floor with
-        | none =>
-          simp [settleSelective]
-          exact fun x hx => Or.inr hx
-        | some fl =>
-          dsimp only
-          split
-          · split <;> (simp [settleSelective]; exact fun x hx => Or.inr hx)
-          · simp [settleSelective]; exact fun x hx => Or.inr hx
-      · have hstalef : (decide (nack.targetOrd < s.unaOrd) || mem nack.targetOrd s.acked ||
-            mem nack.targetOrd s.pendingRepairs) = false := Bool.eq_false_iff.mpr hstale
-        simp only [hstalef, Bool.false_eq_true, ↓reduceIte] at hstep
-        by_cases hlim : (decide (nack.targetOrd = s.unaOrd) && decide (s.retryCount ≥ c.retryLimit)) = true
-        · simp only [hlim, ↓reduceIte, Option.some.injEq] at hstep
-          subst hstep
-          have hmemnil : ∀ x, mem x [] = false := fun _ => rfl
-          simp only [exhaustSender, settleSelective, hmemnil, Bool.false_eq_true,
-            false_implies, implies_true, and_true, true_and]
-          intro hbad'
-          rcases hbad' with h1 | h2
-          · simp [h1] at hstalef
-          · simp [h2] at hstalef
-        · have hlimf : (decide (nack.targetOrd = s.unaOrd) && decide (s.retryCount ≥ c.retryLimit)) = false :=
-            Bool.eq_false_iff.mpr hlim
-          simp only [hlimf, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hstep
-          subst hstep
-          let updated : SelectiveSenderState :=
-            { s with
-              pendingRepairs := insertOrd nack.targetOrd s.pendingRepairs
-              timerGeneration := s.timerGeneration + 1
-              activeTimer := some { deadlineNs := nowNs + c.sender.rtoNs, generation := s.timerGeneration + 1 }
-              retryCount := if nack.targetOrd = s.unaOrd then s.retryCount + 1 else s.retryCount }
-          have hgoal : ∀ (p : SelectiveSenderState × Option Nat),
-              (p.1.unaOrd = updated.unaOrd ∧ p.1.highOrd = updated.highOrd ∧ p.1.acked = updated.acked ∧
-                p.1.pendingRepairs = updated.pendingRepairs ∧ p.1.exhausted = updated.exhausted) →
-              let st := settleSelective c rateBps p.1 p.1.status
-              st.unaOrd = s.unaOrd ∧ st.highOrd = s.highOrd ∧ st.acked = s.acked ∧
-                (nack.targetOrd < s.unaOrd ∨ mem nack.targetOrd s.acked = true →
-                  st.pendingRepairs = s.pendingRepairs ∧ st.exhausted = s.exhausted) ∧
-                (∀ x, mem x st.pendingRepairs = true → x = nack.targetOrd ∨ mem x s.pendingRepairs = true) := by
-            intro p ⟨h1, h2, h3, h4, h5⟩
-            dsimp only [settleSelective]
-            rw [h1, h2, h3, h4, h5]
-            refine ⟨rfl, rfl, rfl, ?_, fun x hx => ?_⟩
-            · intro hbad'
-              rcases hbad' with hlt | hm
-              · simp [hlt] at hstalef
-              · simp [hm] at hstalef
-            · rw [mem_insertOrd] at hx
-              simpa [Bool.or_eq_true, decide_eq_true_eq] using hx
-          apply hgoal
-          by_cases harm : s.pacer = .armed
-          · simp only [harm, ↓reduceIte]; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
-          · simp only [harm, ↓reduceIte]
-            cases floor with
-            | none => exact hrest_pres updated false
-            | some fl =>
-              by_cases hle : nowNs ≤ fl
-              · simp only [hle, ↓reduceIte]
-                cases withinStop <;> exact ⟨rfl, rfl, rfl, rfl, rfl⟩
-              · simp only [hle, ↓reduceIte]
-                exact hrest_pres updated true
+        t.pendingRepairs = s.pendingRepairs ∧ t.exhausted = s.exhausted) ∧
+      (∀ x, mem x t.pendingRepairs = true → x = nack.targetOrd ∨ mem x s.pendingRepairs = true) := by
+  unfold applyNack at step
+  dsimp only at step
+  split at step
+  · simp at step
+  split at step
+  · simp only [Option.some.injEq, Prod.mk.injEq] at step
+    obtain ⟨rfl, rfl⟩ := step
+    exact ⟨rfl, rfl, rfl, fun _ => ⟨rfl, rfl⟩, fun x hx => Or.inr hx⟩
+  · rename_i new
+    simp only [Bool.or_eq_true, decide_eq_true_eq, not_or] at new
+    split at step
+    · simp only [exhaust, Option.some.injEq, Prod.mk.injEq] at step
+      obtain ⟨rfl, rfl⟩ := step
+      exact ⟨rfl, rfl, rfl, fun old => absurd old (by simp [new]), fun x hx => by simp [mem] at hx⟩
+    · simp only [Option.some.injEq, Prod.mk.injEq] at step
+      obtain ⟨rfl, rfl⟩ := step
+      refine ⟨rfl, rfl, rfl, fun old => absurd old (by simp [new]), fun x hx => ?_⟩
+      simp only [mem_insertOrd, Bool.or_eq_true, decide_eq_true_eq] at hx
+      exact hx
 
 end SelectiveProof

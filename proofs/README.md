@@ -116,21 +116,46 @@ run of an accepted image: `accepted_coordinated`
 so, or that the threads perform these rounds. Run
 `./proofs/mutate-horizon.sh` separately for the mutation tests.
 
+## The result of the multicore engine
+
+[Local](Proof/Local/ASSUMPTIONS.md) and [Round](Proof/Round/ASSUMPTIONS.md)
+prove that the multicore engine returns the result of the serial engine.
+
+- `same_result` ([Same](Proof/Round/End/Same.lean)) takes an image that the
+  validator accepted, a run of the serial engine and a run of the multicore
+  engine, both to the stop of the image and in `Summary` mode. If both return
+  without an error, then their two `RunResult`s are equal, in each field and
+  in the order of each list. The number of workers and the order in which
+  messages of different threads arrive do not matter.
+- The runs can have Swift, HPCC, per-packet spraying or none of them.
+- `Local` proves for each event handler that a call on the state of one
+  worker does what the serial call does: the same events, the same records,
+  and the same state for this host or switch. This covers a start at a host,
+  which takes a packet from the queue or builds the next packet of the sender
+  whose turn it is.
+- `Round` goes from the handlers to the whole run: the loader, the placement,
+  the loop of each worker, the coordinator, the messages and the result.
+
+Four concrete runs meet the premises of `accepted_multicore`
+([Multicore](Proof/Round/Multicore.lean)), the theorem about the last state of
+the workers: `reno_multicore`, `swift_multicore`, `hpcc_multicore` and
+`spray_multicore`. `same_result` does not say that the multicore engine
+returns when the serial engine does. The
+channels between the threads are read, not proved. Run
+`./proofs/mutate-round.sh` separately for the planted errors.
+
 ## Priority flow control
 
 [PFC control reception](Proof/Pfc/Control.lean) specifies one resolved
 control arrival at a host or switch egress. It computes the pause state,
-local wakeup, sender restarts and ordered children from the documented Days
-semantics. The file lists its sources and inputs. The audit also checks
-33 results for this step.
+the release of the class, and the wakeup of a switch port from the documented Days
+semantics. The file lists its sources and inputs.
 
 - [Controllers](Proof/Pfc/Controllers.lean) proves idempotent assignment,
   final release and first eligible wakeup. [Certificate](Proof/Pfc/Certificate.lean)
   characterizes acceptance of the typed LeanGuard control row, including
   the prior key and controller list when replaying it.
-- [Restart](Proof/Pfc/Restart.lean) proves the least strictly later grid
-  tick and the RoCE sender update on an unfinished pause-parked pair.
-  [Order](Proof/Pfc/Order.lean) accounts for each armed timer, the ready
+- [Order](Proof/Pfc/Order.lean) accounts for the ready
   token, origin numbers and 64-bit bounds.
 - [Terminal](Proof/Pfc/Terminal.lean) separates the frame from service
   packets and timer tokens using the image's packet identities. For an
@@ -139,10 +164,9 @@ semantics. The file lists its sources and inputs. The audit also checks
 - [Emission](Proof/Pfc/Emission.lean) constructs the Rust headers and
   proves when the extracted phase and child insertion operations can append
   the exact stream, including the cursor update and LeanGuard origin check.
-  It requires a matching parent and cursor, bounded payloads and positive
-  pacing intervals.
+  It requires a matching parent and cursor and bounded payloads.
 
-[Switch control reception](Proof/Pfc/Receive.lean) adds 15 audited results.
+[Switch control reception](Proof/Pfc/Receive.lean) covers a switch egress.
 The Time extraction includes the [shipped switch step](../executor/src/scalar/pfc.rs)
 so it shares the event types and insertion code. `receive_refines` proves
 the controller edit and ordered record, terminal payload, pending state and
@@ -178,15 +202,6 @@ stated premises**, including imported checkpoints.
   the order of the imported commands, including delivery-time ties.
   See the [role ledger](Proof/Pfc/ASSUMPTIONS.md) for the port,
   in-flight packet, service and cursor assumptions.
-- [Host control](Proof/Pfc/CheckedHost.lean) connects the validated parked
-  set to the [host specification](Proof/Pfc/Host.lean). Final release
-  scans the queue, advances due DCQCN controllers, restarts pairs in
-  flow order and emits the ready child before timers. The result includes
-  the exact state and child prefixes on grid or origin overflow.
-  [Preservation](Proof/Pfc/Preservation.lean) shows that clearing the
-  released set matches a fresh inventory, assuming the sender gates.
-  [Pacing](Proof/Pfc/Park.lean) and [responses](Proof/Pfc/Response.lean)
-  prove the insertion and removal decisions given the transport state.
 - [Selection](Proof/Pfc/CheckedQueue.lean) preserves the paused prefix.
   [FIFO storage](Proof/Pfc/StorageService.lean) relates a split class index
   to the physical queue across append and removal, using the two child
@@ -202,10 +217,9 @@ inputs to each statement.
   check](Proof/Pfc/ScopeValidation.lean) decides the dependency rule.
   [Readiness](Proof/Pfc/ReadyRefinement.lean) covers both idle ports.
 - [Reception](Proof/Pfc/Reception.lean) connects the controller, queue,
-  index, sender and output stores. [Host service](Proof/Pfc/HostRole.lean)
-  covers the actual class gates, parking, settlement and restart state.
-  [Competing controls](Proof/Pfc/HostWake.lean) account for lost host
-  service opportunities.
+  index and output stores of a switch. [At a host](Proof/Pfc/ReceptionHost.lean)
+  a frame edits the controller sets and reports the release of its class.
+  The [network card](Proof/Card/Spec.lean) of the host decides who sends then.
 - [Switch service](Proof/Pfc/SwitchRole.lean) connects admission, queue
   selection, service and completion to [occupancy](Proof/Pfc/SwitchAccounting.lean)
   and [control publication](Proof/Pfc/SwitchCapacity.lean). The
@@ -406,8 +420,7 @@ the waiting count and bytes the switch charges and places an admitted
 packet. [Arrival](Proof/Queue/Arrival.lean) covers an unmonitored egress
 and [the PFC case](Proof/Queue/Monitored.lean) instantiates the M10
 admission result with the shipped decision. [Service](Proof/Queue/Service.lean)
-covers head service and the AQM row, [the host](Proof/Queue/Host.lean)
-its plain service and completion, and [agreement](Proof/Queue/Role.lean)
+covers head service and the AQM row, and [agreement](Proof/Queue/Role.lean)
 the specification's `Port.accept`. CI checks
 [six live ramp decisions](Proof/Queue/Witness.lean), one per branch, and
 the [captured PFC arrival](Proof/Queue/WitnessRole.lean). The
@@ -807,8 +820,7 @@ The shipped [credit steps](../executor/src/scalar/credit.rs) refine it at
 [arrival](Proof/Credit/Arrival.lean), [preview](Proof/Credit/Next.lean),
 [service](Proof/Credit/Start.lean), [release](Proof/Credit/Release.lean),
 [publication](Proof/Credit/Publish.lean) and [return](Proof/Credit/Refund.lean),
-and at the host's [ready and partial wake](Proof/Credit/HostReady.lean)
-([wake](Proof/Credit/Wake.lean)). [Service](Proof/Credit/Service.lean)
+and at a host for the [price of a packet](Proof/Credit/HostReady.lean). [Service](Proof/Credit/Service.lean)
 joins the grant with Q3's DRR and WRR trial, removal and drain, and
 serves the physical head for FIFO, strict priority and WFQ. Lowering, admission and import checks are in
 [Lowering](Proof/Credit/Lowering.lean), [Capacity](Proof/Credit/Capacity.lean),
@@ -823,43 +835,26 @@ word premises. Run `./proofs/mutate-credit.sh` for the semantic mutations.
 
 ## RoCE queue pairs
 
-[The specification](Proof/Roce/Spec.lean) describes Days' reliable
-byte stream, with one cumulative frontier, optional retransmission
-timeout and a pacing grid per pair. It lists the differences from the
-InfiniBand and RoCEv2 specifications. A replay spends credit and gets
-a fresh payload ID. Only a first transmission extends the emitted
-prefix. An equal NACK rewinds to the first outstanding byte.
+[The specification](Proof/Roce/Spec.lean) describes Days' reliable byte
+stream with Go-back-N, and lists the differences from the InfiniBand and
+RoCEv2 specifications. The steps are the ones that the
+[LeanGuard checker](../lean/LeanGuard/Days/Roce/Semantics.lean) replays.
 
-- [Opening](Proof/Roce/Opening.lean) checks the compiler's initial
-  sender, token, event and receiver. [Validation](Proof/Roce/Validated.lean)
-  and [Peer](Proof/Roce/Peer.lean) give the controller, inventory and
-  packet conditions on an admitted image.
-- [Pacing](Proof/Roce/HostTick.lean), [DATA](Proof/Roce/Delivery.lean),
-  [replies](Proof/Roce/HostFeedback.lean) and
-  [timeouts](Proof/Roce/HostTimeout.lean) relate the
-  [shipped host steps](../executor/src/scalar/qp.rs) to LeanGuard.
-  They cover controller phases, typed observations, cancellation and
-  [ordered timer requests](Proof/Roce/Timers.lean).
-  [Continuity](Proof/Roce/Continuity.lean) carries the local premises
-  across these steps. [Signal](Proof/Roce/Signal.lean) applies the
-  [controller refinements](Proof/Dcqcn/Transitions.lean) to a CE echo
-  and to settlement after a final ACK.
-- [Sender replay](Proof/Roce/ReplayRecord.lean) and
-  [receiver replay](Proof/Roce/ReceiverRow.lean) connect the logs to
-  the host results. The [transport witness](Proof/Roce/WitnessBinding.lean)
-  binds packets, deadlines and stored state to a dispatch.
-- [Reservation](Proof/Roce/Reservation.lean) bounds future sends, grid
-  restarts and timer installations using the validator's checked sums.
-  [CreditRoom](Proof/Roce/CreditRoom.lean) bounds each credit addition.
-  [Wake](Proof/Roce/Wake.lean) derives the ordinary queue bound used
-  by PFC.
+- [Tick](Proof/Roce/Tick.lean), [Frame](Proof/Roce/Frame.lean),
+  [Reply](Proof/Roce/Reply.lean) and [Timeout](Proof/Roce/Timeout.lean)
+  prove the four steps of a sender, with the DCQCN controller, the row of a
+  full trace and the timers. [Delivery](Proof/Roce/Delivery.lean) does the
+  same for a receiver.
+- [Admission](Proof/Roce/Admission.lean) proves that each sender that the
+  validator accepts meets the premises of these steps in the first state,
+  and each step keeps them. [Opening](Proof/Roce/Opening.lean) covers the
+  sender and the receiver that the compiler builds.
+- [Rows](Proof/Roce/Rows.lean) and [Join](Proof/Roce/Join.lean) prove that
+  the checker accepts the rows of these steps and goes on with the state of
+  the Rust sender.
 
-CI compares [seven Scalar dispatches](../tests/roce_witness.rs) with
-[the kernel witness](Proof/Roce/Witness.lean). The trace includes a
-window park, a live timeout, a cumulative reply that cancels its
-replacement and a short final packet. The [ledger](Proof/Roce/ASSUMPTIONS.md)
-lists the event, table and word conditions. Run `./proofs/mutate-roce.sh`
-for the semantic mutations.
+The [ledger](Proof/Roce/ASSUMPTIONS.md) lists the conditions. Run
+`./proofs/mutate-roce.sh` for the planted errors.
 
 ## Swift delay-based congestion control
 
@@ -884,9 +879,13 @@ scaling tables, and bounded per-flow receiver resource pools.
   `SwiftResourceNack` without advancing `expected_psn`.
 - [Sender](Proof/Swift/Sender.lean) proves dual-window (`fcwnd`/`ncwnd`)
   feedback updates, target tie handling (`<=`), RTT decrease guards,
-  `SwiftResourceNack` NIC cuts, sub-unity `inter_packet_gap_ns` pacing
-  (`on_pace`), consecutive-timeout resets (`on_timeout`), PFC resume
-  (`on_resume`), and completion settlement.
+  `SwiftResourceNack` NIC cuts, the gap below a window of one packet, and
+  consecutive-timeout resets (`on_timeout`).
+- [Tick](Proof/Swift/Tick.lean), [Frame](Proof/Swift/Frame.lean),
+  [Reply](Proof/Swift/Reply.lean) and [Timeout](Proof/Swift/Timeout.lean)
+  prove the four steps of a sender on the card of its host.
+  [Served](Proof/Swift/Served.lean) proves that no sender with data left is
+  left without a call.
 - [Validate](Proof/Swift/Validate.lean) proves that accepted sender,
   receiver, ring, timer, and packet validation checks establish all
   specification invariants and representation premises (`SenderInv`,
@@ -905,43 +904,29 @@ for the semantic mutations.
 
 ## RoCE selective recovery
 
-[The specification](Proof/Selective/Spec.lean) follows Ultra Ethernet 1.0.2
-RUD reliability (§§3.5.7.1, 3.5.10.6, 3.5.11.4.5–7, 3.5.11.13–14,
-3.5.12.3.1, 3.5.12.5–7, 3.5.15.1–3 and 3.5.20.3) for Days queue pairs with
-`roce.recovery = "selective"`. It lists the differences from UET (no UET
-session machinery, byte PSNs mapped to 0-based ordinals, contiguous S1
-byte-frontier publication, fixed reorder window and fixed RTO).
+[The specification](../lean/LeanGuard/Days/RoceSelective/Semantics.lean)
+follows Ultra Ethernet 1.0.2 (reliable unordered delivery) for the queue
+pairs with `roce.recovery = "selective"`, and lists the differences. The
+LeanGuard checker replays the same definitions.
 
-- [Ring](Proof/Selective/Ring.lean) proves `popcount64`, `ctz64`, `cto64`,
-  circular bitmap projection to canonical finite ordinal sets, wrap safety
-  without aliasing (`no_alias_after_wrap`), and every circular bitmap
-  primitive (`ring_test`, `ring_set`, `ring_clear`, `ring_clear_range`,
-  `ring_close_prefix`, `ring_extract_sack`, `ring_or_sack`,
-  `ring_find_first_set`, `ring_fill_unacked`, `bitmap_popcount`,
-  `ring_zero_outside`, `bitmaps_disjoint`).
-- [Receiver](Proof/Selective/Receiver.lean) proves `receive_selective`
-  refines `SelectiveSpec.onData`, preserves invariants across wrap, emits
-  legal trigger-relative SACK anchors, and credits the contiguous byte
-  frontier exactly once (including short tails and `0, 2, 2, 1`).
-- [Sender](Proof/Selective/Sender.lean) proves OR-only positive SACK
-  updates, repair cancellation, targeted single-ordinal NACK without
-  rewinding `high_ord`, stale timer suppression, increasing-order timeout
-  enumeration, retry exhaustion, window bypass for repairs, and status
-  settlement.
-- [Admit](Proof/Selective/Admit.lean) covers checkpoint admission and cut
-  preservation for selective senders, receivers and packets.
-- [Guard](Proof/Selective/Guard.lean) proves step-for-step agreement
-  between LeanGuard's `LeanGuard.Days.RoceSelective` checker and
-  `SelectiveSpec`.
+- [Ring](Proof/Selective/Ring.lean) proves that each function on the
+  circular bit maps is the function on finite sets, also after the ring has
+  gone round.
+- [Receiver](Proof/Selective/Receiver.lean) proves `receive_selective`:
+  each ACK is legal, and the stage of the flow gets each byte once.
+- [Tick](Proof/Selective/Tick.lean), [Frame](Proof/Selective/Frame.lean),
+  [Ack](Proof/Selective/Ack.lean), [Nack](Proof/Selective/Nack.lean) and
+  [Timeout](Proof/Selective/Timeout.lean) prove the five steps of a sender.
+  [SpecLaws](Proof/Selective/SpecLaws.lean) has the laws of the
+  specification: an ACK only adds, a NACK repeats one packet, and a timeout
+  repeats all packets without an ACK until the last retry.
+- [Admission](Proof/Selective/Admission.lean) proves the premises of these
+  steps for each sender that the validator accepts.
+- [Rows](Proof/Selective/Rows.lean) proves that the checker accepts the rows
+  of these steps.
 
-CI checks real Scalar runs through [the witness](Proof/Selective/Witness.lean)
-and `tests/selective_roce_witness.rs`, covering `0, 2, 2, 1` with a short
-tail, dropped last ACK via RTO and `DuplicateAck`, circular wrap across a
-checkpoint cut, and negative corrupted captures. Targeted NACK cancellation
-and retry exhaustion are proved in [Sender](Proof/Selective/Sender.lean),
-tested end-to-end across backends in `tests/roce_selective.rs`, and mutated
-in `./proofs/mutate-selective.sh`. The [ledger](Proof/Selective/ASSUMPTIONS.md)
-lists caller bindings and boundaries.
+The [ledger](Proof/Selective/ASSUMPTIONS.md) lists the conditions. Run
+`./proofs/mutate-selective.sh` for the planted errors.
 
 ## Per-packet spraying
 
@@ -1071,6 +1056,12 @@ before scanning and building. For interactive Lean work, run
 before building to generate the extraction and registration files.
 Run `python3 -I proofs/test_groups.py` to test registration in isolation.
 
+`./proofs/mutate-all.py RESULTS --slots 6` runs the planted errors of all `mutate-*.sh`, six at a time
+and each in a process of its own, and writes one result file for each into the folder `RESULTS`. A
+second call goes on where the first one stopped. The checkout must be clean, with
+`proofs/.lake/packages` and `proofs/target/bin` in place. Run `python3 -I proofs/test_mutate_all.py`
+to test the script itself.
+
 Two steps run in parallel. `extract.sh` translates Time in the background
 while it extracts the other groups. After the build, `check.sh` runs the
 axiom audit, the witness checks and the kernel replay side by side, waits
@@ -1113,15 +1104,14 @@ the PFC witness tests skipped by the default matrix. The
 [control test](../tests/pfc_control.rs) replays Scalar checkpoints and sends the observed
 control arrivals to [Lean](CheckControl.lean) for comparison. The inputs
 come from the pre-state and the incoming event. The checks include
-controller sets, sender restarts and the entire ordered child list.
+controller sets, the release of the class and the entire ordered child list.
 The same test target supplies a [FIFO checkpoint](CheckInFlight.lean)
 with a pending PAUSE and an in-flight data frame. The witness pins the
 service start, arrival, busy times and monitor fields to the run.
 The [reception check](CheckReception.lean) reads both owner types.
 [Admission](CheckValidated.lean) uses a fresh image and a cut with
-traffic still in flight. [Host](CheckHostRole.lean) and
-[switch](CheckSwitchRole.lean) captures exercise a parked sender,
-feedback, threshold changes and service past a paused packet.
+traffic still in flight. The [switch](CheckSwitchRole.lean) captures exercise
+threshold changes and service past a paused packet.
 
 The check runs Charon on the locked `days-executor` and `days` libraries
 in this checkout, with default features and checked arithmetic. Aeneas

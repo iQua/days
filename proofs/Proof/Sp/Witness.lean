@@ -11,7 +11,7 @@ namespace SpProof.Witness
 open Aeneas Aeneas.Std Result RustTime.event RustTime.image RustTime.scalar
 open LeanGuard.Days.Semantics
 open PfcControl PfcControl.Switch PfcControl.SwitchRole
-open PfcControl.HostRole (Descriptors)
+open PfcControl.PortQueue (Descriptors)
 open PfcControl.Switch.Witness (inputA inputB held incoming sets mask counts trafficOf
   Service kinds fifo blocked finish empty silent)
 open PfcControl.Reception (OrderedSet)

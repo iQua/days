@@ -84,12 +84,12 @@ fn selective_recovery_preserves_all_hot_struct_size_budgets() {
     #[cfg(target_pointer_width = "64")]
     {
         assert_eq!(std::mem::size_of::<HostState>(), 224);
-        assert_eq!(std::mem::size_of::<RoceGenerator>(), 240);
+        assert_eq!(std::mem::size_of::<RoceGenerator>(), 224);
         assert_eq!(std::mem::size_of::<RoceReceiverState>(), 88);
         assert_eq!(std::mem::size_of::<RoceAckHeader>(), 24);
         assert_eq!(std::mem::size_of::<RoceSelectiveAckHeader>(), 24);
         assert_eq!(std::mem::size_of::<PacketKind>(), 32);
-        assert_eq!(std::mem::size_of::<MechanismTransitionRecord>(), 384);
+        assert_eq!(std::mem::size_of::<MechanismTransitionRecord>(), 368);
     }
 }
 
@@ -605,39 +605,33 @@ retransmit_timeout_ns = 150000
 /// A sender never looks for a repair behind its cursor, so none may be queued there.
 #[test]
 fn selective_validation_refuses_a_repair_behind_the_cursor() {
-    let path = write_temp_toml("repair_cursor", MIXED_LOSSY_DCQCN);
-    let image =
-        compile_config_with_route_workers(&path, RouteWorkers::serial()).expect("lowers cleanly");
-    let _ = fs::remove_file(&path);
-    let mut refused = 0;
-    for horizon in (50_000..3_000_000).step_by(50_000) {
-        let prefix = run_scalar_with_observations(&image, Some(horizon), ObservationMode::Summary)
-            .expect("the fixture runs");
-        let mut cut = image.clone();
-        cut.host_states = prefix.host_states;
-        cut.switch_states = prefix.switch_states;
-        cut.initial_packets = prefix.resident_packets;
-        cut.initial_events = prefix.pending_events;
-        validate(&cut, Backend::Scalar).expect("every checkpoint validates");
-        let senders = &mut cut.host_states[1]
-            .roce_selective
-            .as_deref_mut()
-            .expect("the fixture has a selective sender")
-            .senders;
-        if senders[0].pending_repair_count == 0 || senders[0].repair_cursor == senders[0].high_ord {
-            continue;
-        }
-        senders[0].repair_cursor = senders[0].high_ord;
-        let error = validate(&cut, Backend::Scalar).expect_err("the edited cursor is refused");
-        assert!(
-            error
-                .to_string()
-                .contains("pending_repairs bitmap has bits set outside [repair_cursor, high_ord)"),
-            "{error}"
-        );
-        refused += 1;
-    }
-    assert!(refused > 0, "the fixture queues repairs");
+    let image = compile_config_with_route_workers(
+        Path::new("tests/selective_acked_repair.toml"),
+        RouteWorkers::serial(),
+    )
+    .expect("lowers cleanly");
+    let prefix = run_scalar_with_observations(&image, Some(40_000), ObservationMode::Summary)
+        .expect("the fixture runs");
+    let mut cut = image.clone();
+    cut.host_states = prefix.host_states;
+    cut.switch_states = prefix.switch_states;
+    cut.initial_packets = prefix.resident_packets;
+    cut.initial_events = prefix.pending_events;
+    validate(&cut, Backend::Scalar).expect("the checkpoint validates");
+    let sender = &mut cut.host_states[2]
+        .roce_selective
+        .as_deref_mut()
+        .expect("the fixture has a selective sender")
+        .senders[0];
+    assert!(sender.pending_repair_count == 1 && sender.repair_cursor < sender.high_ord);
+    sender.repair_cursor = sender.high_ord;
+    let error = validate(&cut, Backend::Scalar).expect_err("the edited cursor is refused");
+    assert!(
+        error
+            .to_string()
+            .contains("pending_repairs bitmap has bits set outside [repair_cursor, high_ord)"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -1167,17 +1161,17 @@ retransmit_timeout_ns = 200000
     assert_metal_matches_summary(&credit_image, "selective_credit");
 }
 
-/// A pacing tick that finds no packet to send parks the pacer and earns no credit.
+/// An acknowledgment that covers the last repair takes the waiting sender away from the card.
 #[test]
-fn selective_idle_tick_earns_no_credit() {
+fn a_waiting_selective_sender_leaves_the_card_with_its_last_repair() {
     let image = compile_config_with_route_workers(
-        Path::new("tests/selective_idle_tick.toml"),
+        Path::new("tests/selective_acked_repair.toml"),
         RouteWorkers::serial(),
     )
     .expect("lowers cleanly");
     let scalar =
         run_scalar_with_observations(&image, None, ObservationMode::Full).expect("scalar succeeds");
-    let idle: Vec<_> = scalar
+    let left: Vec<_> = scalar
         .diagnostics
         .as_ref()
         .unwrap()
@@ -1186,19 +1180,19 @@ fn selective_idle_tick_earns_no_credit() {
         .filter_map(|r| match r {
             MechanismTransitionRecord::RoceSelective(inner) => match inner.as_ref() {
                 RoceSelectiveTransitionRecord::Sender(s)
-                    if s.kind == RoceSelectiveSenderKind::Tick
-                        && s.before.snd_una < s.total_bytes
-                        && s.before.bytes_emitted == s.total_bytes
-                        && s.before.pending_repair_count == 0 =>
+                    if s.kind == RoceSelectiveSenderKind::Ack
+                        && s.before.status == GeneratorStatus::Scheduled
+                        && s.after.snd_una < s.total_bytes =>
                 {
-                    Some((s.key.time_ns, s.before.credit_quanta, s.after.credit_quanta))
+                    let repairs = (s.before.pending_repair_count, s.after.pending_repair_count);
+                    Some((s.key.time_ns, repairs, s.after.status))
                 }
                 _ => None,
             },
             _ => None,
         })
         .collect();
-    assert_eq!(idle, [(48_000, 0, 0)]);
+    assert_eq!(left, [(42_048, (1, 0), GeneratorStatus::Blocked)]);
     for workers in [1, 4] {
         let cpu = run_cpu_with_observations(
             &image,
@@ -1213,5 +1207,5 @@ fn selective_idle_tick_earns_no_credit() {
         assert_eq!(scalar, cpu.result);
     }
     #[cfg(all(feature = "metal", target_vendor = "apple"))]
-    assert_metal_matches_summary(&image, "idle_tick");
+    assert_metal_matches_summary(&image, "acked_repair");
 }

@@ -125,13 +125,13 @@ fn extra_tick_cannot_share_an_armed_qp_pacing_token() {
     tick.key.time_ns += 1;
     edited.initial_events.push(tick);
     edited.initial_events.sort_by_key(|event| event.key);
-    reject(&edited, "PacingTimer has no matching generator");
-    // The ACK-first producer also parks QPs without retiring their token.
+    reject(&edited, "does not own one pending tick");
+    // A sender without a tick keeps its token.
     let parked = checkpoint(fresh, 1_120_001);
     let FlowGeneratorKind::Roce(qp) = parked.host_states[0].generators[0].kind else {
         unreachable!()
     };
-    assert!(qp.window_parked && !qp.pacer_armed);
+    assert!(!qp.pacer_armed);
     resume(&parked, Some(1_135_001));
 }
 
@@ -180,14 +180,14 @@ fn tcp_and_roce_keep_distinct_active_timeouts_on_one_host() {
 }
 
 fn tcp_rearm_checkpoint() -> SimulationImage {
-    // The first ACK at 40,280 ns rearms TCP without a new send. Its next
-    // deadline coincides with the queue pair's RTO on the same host.
+    // The first ACK at 57,280 ns rearms TCP without a new send. Its next deadline is then that
+    // of the queue pair on the same host, which an ACK at 42,048 ns set.
     let file = tempfile::NamedTempFile::new().unwrap();
     let config = include_str!("../configs/host_pfc/host_pfc_multi_qp_tcp.toml")
         .replace("size = 400000", "size = 2000")
         .replace(
             "retransmit_timeout_ns = 0",
-            "retransmit_timeout_ns = 1000033280",
+            "retransmit_timeout_ns = 1000015232",
         );
     std::fs::write(file.path(), config).unwrap();
     checkpoint(compile_config(file.path()).unwrap(), 7500)
@@ -208,10 +208,13 @@ fn check_tcp_rearm(live: SimulationImage) {
 
     // Admit the intact checkpoint before and after each sender replaces or
     // cancels its timer, even when an unrelated imported timeout is pending.
-    for end in [40_281, 60_001, 96_001] {
+    for end in [57_281, 60_001, 96_001] {
         let run = resume(&live, Some(end));
-        if end == 40_281 {
+        if end == 57_281 {
             let FlowGeneratorKind::Tcp(tcp) = run.host_states[2].generators[0].kind else {
+                unreachable!()
+            };
+            let FlowGeneratorKind::Roce(qp) = run.host_states[2].generators[1].kind else {
                 unreachable!()
             };
             let timer = tcp.active_timer.unwrap();

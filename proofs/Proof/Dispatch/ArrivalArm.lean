@@ -74,6 +74,18 @@ private theorem constant_kind {node : event.NodeId} {count stop seq seq' : U64} 
       | exact ⟨_, ‹g.kind = .Constant _›, ‹g.kind = .Constant _›⟩
   exact all _ run _ rfl
 
+/-- Only a TCP sender takes a first segment. -/
+private theorem tcp_grid {node : event.NodeId} {now sourced sourced' : U64} {packet : image.PacketDescriptor}
+    {header : image.TcpDataHeader} {g g' : image.FlowGeneratorState}
+    (run : scalar.tcp.initial node now packet header g sourced = ok (.Ok (), g', sourced')) : grid g = none := by
+  have all : Sizes.Holds (scalar.tcp.initial node now packet header g sourced) fun res => res.1 = .Ok () → grid g = none := by
+    unfold scalar.tcp.initial
+    unwind
+    all_goals first
+      | (intro eq; cases eq; done)
+      | (intro _; unfold grid; rw [show g.kind = .Tcp _ from ‹_›])
+  exact all _ run rfl
+
 /-- **A source keeps what the run says of the senders.** -/
 theorem Sources.renewed {st : Source} {a : Raw} {d : image.PacketDescriptor} {b : Born} (step : Sources st a d b)
     (counted : ∀ g ∈ st.privateState.rest.state.generators.val, Counted st.privateState.rest.state.roce_selective g) :
@@ -81,29 +93,34 @@ theorem Sources.renewed {st : Source} {a : Raw} {d : image.PacketDescriptor} {b 
       receiversOf b.state = receiversOf st.privateState.rest.state ∧
       b.state.stages = st.privateState.rest.state.stages ∧
       b.state.generators.val.map fixedOf = st.privateState.rest.state.generators.val.map fixedOf ∧
-      ∀ g ∈ b.state.generators.val, Counted st.privateState.rest.state.roce_selective g := by
+      (∀ g ∈ b.state.generators.val, Counted st.privateState.rest.state.roce_selective g) ∧
+      b.state.generators.val.map standing = st.privateState.rest.state.generators.val.map standing ∧
+      b.state.pfc = st.privateState.rest.state.pfc := by
   have one : ∀ {position : Usize} {g g' : image.FlowGeneratorState} {generators : alloc.vec.Vec image.FlowGeneratorState},
       st.privateState.rest.state.generators.val[position.val]? = some g →
-      generators.val = st.privateState.rest.state.generators.val.set position.val g' → fixedOf g' = fixedOf g →
+      generators.val = st.privateState.rest.state.generators.val.set position.val g' → fixedOf g' = fixedOf g → grid g = none →
       Counted st.privateState.rest.state.roce_selective g' →
       generators.val.map fixedOf = st.privateState.rest.state.generators.val.map fixedOf ∧
-        ∀ g ∈ generators.val, Counted st.privateState.rest.state.roce_selective g := by
-    intro position g g' generators here stored fixed now
+        (∀ g ∈ generators.val, Counted st.privateState.rest.state.roce_selective g) ∧
+        generators.val.map standing = st.privateState.rest.state.generators.val.map standing := by
+    intro position g g' generators here stored fixed plain now
     rw [stored]
-    refine ⟨set_view here _ fixed, fun k mem => ?_⟩
+    refine ⟨set_view here _ fixed, fun k mem => ?_, set_view here _ (standing_plain fixed plain)⟩
     rcases List.mem_or_eq_of_mem_set mem with old | rfl
     · exact counted k old
     · exact now
   cases step with
-  | preloaded => exact ⟨rfl, rfl, rfl, rfl, counted⟩
+  | preloaded => exact ⟨rfl, rfl, rfl, rfl, counted, rfl, rfl⟩
   | constant _ _ generator _ step _ stored =>
     obtain ⟨c, kind, kind'⟩ := constant_kind step
-    exact ⟨rfl, rfl, rfl, one generator stored (by unfold fixedOf; rw [kind, kind', (Arrival.minted step).2.1]) (by
-      unfold Counted; rw [kind']; trivial)⟩
+    obtain ⟨fixed, counts, stands⟩ := one generator stored (by unfold fixedOf; rw [kind, kind', (Arrival.minted step).2.1])
+      (by unfold grid; rw [kind]) (by unfold Counted; rw [kind']; trivial)
+    exact ⟨rfl, rfl, rfl, fixed, counts, stands, rfl⟩
   | tcp found kind generator first _ _ prepares _ stored _ =>
     obtain ⟨one', same'⟩ := TcpCounts.initial (counted _ (List.mem_of_getElem? generator)) first
     obtain ⟨two, same''⟩ := TcpCounts.prepared one' prepares
-    exact ⟨rfl, rfl, rfl, one generator stored (same''.trans same') two⟩
+    obtain ⟨fixed, counts, stands⟩ := one generator stored (same''.trans same') (tcp_grid first) two
+    exact ⟨rfl, rfl, rfl, fixed, counts, stands, rfl⟩
 
 /-- **A departure keeps the ids of the TCP senders issued.** The first segment of a sender leaves with the id that
     the sender reserved. -/
@@ -364,7 +381,8 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
     rintro q g ⟨i, index, look⟩ at'
     have index' : (indices x.hosts)[slotU.val]? = some i := by rw [table_indices table]; exact index
     refine still.finds.at' sendersAt (o := ⟨h.roce_selective, some i.index.generators_by_flow, receiversOf h, h.stages.val,
-      some i.index.stage_views, some i.index.receivers_by_flow, h.next_payload_seq.val⟩) ?_ rfl
+      some i.index.stage_views, some i.index.receivers_by_flow, h.next_payload_seq.val,
+      waitingOf h.pfc, turnsOf h.generators.val.length h.pfc⟩) ?_ rfl
       (first_position_of look) at'
     unfold HostArm.others
     rw [List.getElem?_mapIdx, stateAt, index']; rfl
@@ -464,11 +482,12 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
   have segments : Segments net shown.tcp_sent_segments := .logs still single stateAt logs
   -- A source that is finished makes nothing, so it stays.
   have renewed : Renewed R.rest (rowTo sentBits x shown slotU.val hN).rest := by
-    obtain ⟨selective, receivers, stages, fixed', counted⟩ := (E.sources sentBits).renewed
+    obtain ⟨selective, receivers, stages, fixed', counted, stands, port⟩ := (E.sources sentBits).renewed
       (still.counted.row (bits := sentBits) oldR)
-    rw [← E.erased] at selective receivers stages fixed' counted
+    rw [← E.erased] at selective receivers stages fixed' counted stands port
     refine .sends (fun i g at' idle => ⟨g, ?_, rfl, idle⟩) (fun _ => ?_) fixed' (congrArg recorded selective) rfl receivers
-      (fun i g g' at' now tcp => ?_) (.of stages) (.still (congrArg (·.val) stages) rfl)
+      (fun i g g' at' now tcp => ?_) (.still stands (congrArg waitingOf port) fun n round => (congrArg (turnsOf n) port).trans round)
+      (.of stages) (.still (congrArg (·.val) stages) rfl)
     · have status : g.next_emission.status = .Finished := idle
       have made := (E.sources sentBits).rests (i := i) (g := g) at' (by rw [status]; simp)
       rw [← E.erased] at made

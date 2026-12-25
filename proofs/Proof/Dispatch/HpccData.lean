@@ -24,9 +24,9 @@ theorem int_put {link link' : Option image.HostPfcState} {flow : event.FlowId} {
     (run : scalar.host.put_int link flow record = ok (.Ok (), link')) :
     recordIn (recordsOf link') record.payload.val = some record.hops ∧
       (∀ q, q ≠ record.payload.val → recordIn (recordsOf link') q = recordIn (recordsOf link) q) ∧
-      unrecorded link' = unrecorded link := by
+      unrecorded link' = unrecorded link ∧ waitingOf link' = waitingOf link ∧ ∀ n, turnsOf n link' = turnsOf n link := by
   unfold scalar.host.put_int at run
-  rcases link with _ | ⟨a, b, _ | (_ | _ | _)⟩
+  rcases link with _ | ⟨a, b, _ | (_ | _ | _), n⟩
   all_goals simp only [image.HostPfcState.hpcc_state_mut, bind_ok] at run
   all_goals first
     | (cases (Prod.mk.inj (same run)).1; done)
@@ -36,7 +36,7 @@ theorem int_put {link link' : Option image.HostPfcState} {flow : event.FlowId} {
        | true =>
          cases same run
          obtain ⟨mine, others⟩ := inserted insert
-         exact ⟨mine, others, rfl⟩)
+         exact ⟨mine, others, rfl, rfl, fun _ => rfl⟩)
 
 /-! ## The step of the protocol -/
 
@@ -59,7 +59,7 @@ def hpccDataReplies (sent : Sent) (carried : Carried) : Replies (Role Kept)
       first = settles input a { st with
         roce_receivers := some (rs.set position r'), received_packets := total, next_payload_seq := next
         sourced_packets := sourced } wake (step.feedback.map (·, step.ready)) false (some hops) (ends := some .Delivered) ∧
-      Arrived input.privateState.rest.net a.target a.key.time_ns st.roce_selective packet.flow
+      Arrived input.privateState.rest.net a.target a.key.time_ns packet.flow
         (.Segment header.psn (core.convert.num.FromU64U32.from header.payload_bytes) step.advance) (boardAfter input first i) ms c ∧
       plan = withStarts first i c ms ∧ timer = none
 
@@ -125,7 +125,8 @@ theorem hpcc_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pac
       scalar.hpcc.receive_data node.id count receiver packet header a.key.time_ns s.received_packets s.next_payload_seq
         s.sourced_packets s.in_service.isNone s.tx_ready_pending = ok (.Ok step, r', total, next, sourced, wake) ∧
       recordIn (recordsOf s.pfc) packet.id.val = some hops ∧
-      Moves s.pfc pfc packet.id.val (step.feedback.map (·.id.val)) (some hops) ∧ unrecorded pfc = unrecorded s.pfc ∧
+      Moves s.pfc pfc packet.id.val (step.feedback.map (·.id.val)) (some hops) ∧
+      (unrecorded pfc = unrecorded s.pfc ∧ waitingOf pfc = waitingOf s.pfc ∧ ∀ n, turnsOf n pfc = turnsOf n s.pfc) ∧
       scalar.record_inbound_progress (lentSenders s.generators) (lentStages s.stages) i.index packet.flow
         (.Segment header.psn (core.convert.num.FromU64U32.from header.payload_bytes) step.advance) node.id noCauses =
           ok (.Ok (), lentSenders s.generators, stages, index, causes) ∧
@@ -232,7 +233,7 @@ theorem hpcc_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pac
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
     refine ⟨s, i, rs, position, receiver, r', count, step, total, next, sourced, wake, record.hops, link', st, index', causes', w, _, _,
       slot,       receivers ▸ has, facts.1, facts.2.1, facts.2.2.1, facts.2.2.2, mine, ⟨?_, fun q other differs => ?_⟩,
-      plain'.trans plain, progress, (ended ends).1, (ended ends).2, by rw [answer]; exact ⟨_, send⟩, run⟩
+      ⟨plain'.1.trans plain.1, plain'.2.1.trans plain.2.1, fun n => (plain'.2.2 n).trans (plain.2.2 n)⟩, progress, (ended ends).1, (ended ends).2, by rw [answer]; exact ⟨_, send⟩, run⟩
     · intro q is
       obtain rfl : reply.id.val = q := by simpa [answer] using is
       exact new
@@ -347,7 +348,7 @@ theorem hpcc_data
     pfc := pfc, roce_receivers := some (rs.set position r') }
   have hears : Reception net t s₁ := by
     obtain ⟨⟨flow, size⟩, edges⟩ := Edges.roce_receive gone
-    refine ⟨rfl, rfl, fun all r mem => ?_, ?_, rfl⟩
+    refine ⟨rfl, rfl, fun all r mem => ?_, ?_, rfl, plain.2⟩
     · simp only [receiversOf, s₁, Option.map_some, Option.getD_some, Slice.set_val_eq] at mem
       simp only [receiversOf, has, Option.map_some, Option.getD_some] at all
       rcases List.mem_or_eq_of_mem_set mem with old | rfl
@@ -395,7 +396,7 @@ theorem hpcc_data
     have state : erase s' = { erase t with
         roce_receivers := some (rs.set position r'), received_packets := total, next_payload_seq := next
         sourced_packets := sourced, stages := keptStages stages } := by
-      rw [eq]; simp only [erase, s₁, plain]
+      rw [eq]; simp only [erase, s₁, plain.1]
     refine includes ⟨e.descriptor, header, rs, position, receiver, r', count, t.in_service, step, total, next, sourced, wake,
       hops, i, ms, c, _, (brought run there live.1 call stored).1, data, has, found, at', nodes, rfl, receive, carried, slot, rfl, ?_, ?_,
       rfl⟩

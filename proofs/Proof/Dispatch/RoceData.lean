@@ -55,7 +55,7 @@ def roceDataReplies (sent : Sent) : Replies (Role Kept)
       first = settles input a { st with
         roce_receivers := some (rs.set position r'), received_packets := total, next_payload_seq := next
         sourced_packets := sourced } wake out (ends := some .Delivered) ∧
-      Arrived input.privateState.rest.net a.target a.key.time_ns st.roce_selective packet.flow
+      Arrived input.privateState.rest.net a.target a.key.time_ns packet.flow
         (.Segment header.psn packet.size_bytes arrival.advance) (boardAfter input first i) ms c ∧
       plan = withStarts first i c ms ∧ timer = none
 
@@ -400,7 +400,7 @@ theorem roce_data
     roce_receivers := some (rs.set position r') }
   have hears : Reception net t s₁ := by
     obtain ⟨⟨flow, size⟩, edges⟩ := arrive_edges arrive
-    refine ⟨rfl, rfl, fun all r mem => ?_, ?_, rfl⟩
+    refine ⟨rfl, rfl, fun all r mem => ?_, ?_, rfl, ⟨rfl, fun _ => rfl⟩⟩
     · simp only [receiversOf, s₁, Option.map_some, Option.getD_some, Slice.set_val_eq] at mem
       simp only [receiversOf, has, Option.map_some, Option.getD_some] at all
       rcases List.mem_or_eq_of_mem_set mem with old | rfl

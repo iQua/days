@@ -17,7 +17,7 @@ open Model
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {t : Tables r.d r.image} {SWIFT : Bool} {s : Step} {before : MachineState Rows} {b : Reply} {f : Frame Rows} {n : Node}
 
 /-- The laws of the arm of this event. -/
-theorem Shipped.lawful (E : Shipped r t SWIFT) : Lawful r.image r.port.choice (Dispatched (ranBodies SWIFT r)) := .dispatched fun h => (E.proves h).lawful
+theorem Shipped.lawful (E : Shipped r t SWIFT) : Lawful r.image (HostArm.wakeChoice r.port) (Dispatched (ranBodies SWIFT r)) := .dispatched fun h => (E.proves h).lawful
 
 /-- The end of a transmission only wakes the port. -/
 theorem completes_children {disc : Discipline (SwitchArm.Role HostArm.Kept)} {h m a mark input seq rows req res}
@@ -31,7 +31,7 @@ theorem completes_children {disc : Discipline (SwitchArm.Role HostArm.Kept)} {h 
 
 /-- The body of the end of a transmission is the same with and without Swift. -/
 theorem ran_completes {h : model.TransitionHandler} {k : NodeKind} (is : handler h = (k, .txComplete)) :
-    ranBodies SWIFT r h = Completes r.image (SwitchArm.ports (HostArm.finishing r.HPCC)) := by
+    ranBodies SWIFT r h = Completes r.image (SwitchArm.ports HostArm.finishing) := by
   cases h <;> simp [handler] at is <;> cases SWIFT <;> rfl
 
 /-- A channel carries arrivals. -/
@@ -64,10 +64,10 @@ theorem Shipped.served (q : Nat) : (serves s.before n q = if q ∈ f.input.commi
     exact here
 
 omit member owner in
-theorem Shipped.started : Starts r.image r.port.choice f.node s.parent f.input f.result := E.lawful.starts T.called.returned.called.1
+theorem Shipped.started : Starts r.image (HostArm.wakeChoice r.port) f.node s.parent f.input f.result := E.lawful.starts T.called.returned.called.1
 
 /-- **What the step says about its event.** `alone` comes from `Shipped.alone`. `control` is open: a control packet that goes to another LP has no path choice. -/
-theorem Shipped.passes (alone : SWIFT = true → n.kind = .Host → s.parent.kind = .TxReady → ∀ q, Departs s.children q → ∀ k ∈ s.before.image.nodes.val, serves s.before k q = 0)
+theorem Shipped.passes (alone : SWIFT = true → n.kind = .Host → s.parent.kind = .TxReady → ∀ q ∈ lines s.before n, serves s.called n q ≠ 0 → ∀ k ∈ s.before.image.nodes.val, serves s.before k q = 0)
     (control : r.SPRAY = true → ∀ c ∈ s.sent, serves s.called n c.payload.val = 0 → picked s.called.spray c.payload.val = none) : Passes SWIFT (Left r) n s := by
   have starts := E.started T
   have served := E.served T member owner

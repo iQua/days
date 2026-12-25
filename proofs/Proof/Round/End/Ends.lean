@@ -85,7 +85,7 @@ theorem last_of_calls (a : Accepted HPCC SPRAY SWIFT im last')
     final.image = im ∧ final.observation_mode = mode ∧
       ∃ o after z, Point r last final final after [] ∧ Last c (RoundProof.Left r) (pinOf lps.val) o final after.pending z coordinator.lps.val := by
   intro r
-  obtain ⟨_, V⟩ := SetupProof.passed_of a
+  obtain ⟨_, V⟩ := a.passed
   have start : Start.Starts im mode x := new_starts new
   have stays : ∀ p ∈ imported im, (RoundProof.Left r p.id.val ↔ Loose im p) := fun p mem => V.spare_iff (l := Start.first HPCC SPRAY c d sides im x log) start mem
   obtain ⟨order, _⟩ := SetupProof.node_order a every run

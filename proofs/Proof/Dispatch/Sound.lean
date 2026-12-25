@@ -39,6 +39,11 @@ structure Sound (image : SimulationImage S) (s : MachineState S) : Prop where
   coming : ∀ e ∈ s.pending, Arrives e → ∀ n ∈ image.nodes, n.id = e.target →
     e.payload ∉ (s.localState n).wireCopies
 
+/-- No LP holds the payload, and no arrival of it is pending. -/
+def Unused (image : SimulationImage S) (s : MachineState S) (p : Nat) : Prop :=
+  (∀ m ∈ image.nodes, p ∉ (s.localState m).wireCopies) ∧
+    ∀ b ∈ s.pending, Arrives b → b.payload ≠ p
+
 /-- **What each arm owes for one call** at LP `n`, for event `e`. -/
 structure Keeps (image : SimulationImage S) (s : MachineState S) (n : NodeDescriptor) (e : Event)
     (r : TransitionResult S n.kind) : Prop where
@@ -51,9 +56,9 @@ structure Keeps (image : SimulationImage S) (s : MachineState S) (n : NodeDescri
     (Arrives e ∧ p = e.payload) ∨
     ∀ b ∈ s.pending, Arrives b → b.target = n.id → b.payload ≠ p
   phases : ∀ c ∈ r.children, c.key.phase = eventPhase c.kind
-  /-- A service starts here, for a packet that was queued before the call. -/
+  /-- A service starts here, for a packet that was queued before the call, or for a new one. -/
   starts : ∀ c ∈ r.children, c.kind = .txComplete → c.target = n.id ∧
-    c.payload ∈ r.nextState.committedService ∧ c.payload ∈ (s.localState n).serviceQueue
+    c.payload ∈ r.nextState.committedService ∧ (c.payload ∈ (s.localState n).serviceQueue ∨ Unused image s c.payload)
   /-- A packet is sent only to an LP that neither holds it nor awaits it. -/
   sends : ∀ c ∈ r.children, Arrives c →
     (∀ m ∈ image.nodes, m.id = c.target → m ≠ n → c.payload ∉ (s.localState m).wireCopies) ∧
@@ -90,6 +95,25 @@ private theorem same_mark (wire : WireEffectsValid image n e (s.localState n) r)
   · intro mem
     exact keep p here (by simp [incomingMark, mem])
 
+/-- A new packet in service has no mark, unless the event itself carries that packet. -/
+private theorem new_mark (wire : WireEffectsValid image n e (s.localState n) r) (copies : r.nextState.wireCopies.Nodup)
+    {p : Nat} (absent : p ∉ (s.localState n).wireCopies) (serves : p ∈ r.nextState.committedService)
+    (other : ¬(e.payload = p ∧ (Arrives e ∨ e.kind = .txComplete))) :
+    r.nextState.marked.contains p = (s.localState n).marked.contains p := by
+  obtain ⟨valid, _, before, _, _, new, _, _⟩ := wire
+  have clean : p ∉ (s.localState n).marked := fun mem => absent (before.2 p mem).1
+  rw [Bool.eq_iff_iff, List.contains_iff_mem, List.contains_iff_mem]
+  refine ⟨fun mem => ?_, fun mem => absurd mem clean⟩
+  rcases new p mem with old | ⟨_, kind, eq, _⟩ | echo
+  · simp only [incomingMark, Bool.or_eq_true, List.contains_iff_mem, Bool.and_eq_true, beq_iff_eq] at old
+    refine old.resolve_right fun ⟨eq, mark⟩ => other ⟨eq, ?_⟩
+    rcases (valid mark).2 with ⟨k, _⟩ | k | k
+    · exact .inl (.inr k)
+    · exact .inl (.inl k)
+    · exact .inr k
+  · exact absurd ⟨eq, .inl (.inl kind)⟩ other
+  · exact (List.disjoint_of_nodup_append copies echo.2.2.2.2.2.2.2 serves).elim
+
 /-- A pending event after the call is a child, or it was pending and is not `e`. -/
 theorem pending_after (canonical : CanonicalPending s.pending) :
     ∀ b ∈ (materializeScalarResult image n e r s).pending,
@@ -120,15 +144,17 @@ theorem Sound.step (sound : Sound image s) (canonical : CanonicalPending s.pendi
   -- A packet that starts service here was neither the arriving nor the completed one.
   have started : ∀ c ∈ r.children, c.kind = .txComplete →
       ¬(e.payload = c.payload ∧ (Arrives e ∨ e.kind = .txComplete)) := by
-    rintro c mem kind ⟨eq, came | done⟩
-    · exact sound.coming e live came n member target
-        (eq ▸ List.mem_append_left _ (keeps.starts c mem kind).2.2)
-    · exact apart (keeps.starts c mem kind).2.2 (eq ▸ (sound.serving e live done n member target).1)
+    rintro c mem kind ⟨eq, came | done⟩ <;> rcases (keeps.starts c mem kind).2.2 with queued | unused
+    · exact sound.coming e live came n member target (eq ▸ List.mem_append_left _ queued)
+    · exact unused.2 e live came eq
+    · exact apart queued (eq ▸ (sound.serving e live done n member target).1)
+    · exact unused.1 n member (eq ▸ List.mem_append_right _ (sound.serving e live done n member target).1)
   have mixed : ∀ c ∈ r.children, ∀ b ∈ s.pending, b ≠ e → Peers c b → c.target = b.target →
       c.payload = b.payload → False := by
     rintro c child b old ne (⟨kc, kb⟩ | ⟨ac, ab⟩) aim eq
-    · obtain ⟨home, _, queued⟩ := keeps.starts c child kc
-      exact apart queued (eq ▸ (sound.serving b old kb n member (home.symm.trans aim)).1)
+    · obtain ⟨home, _, queued | unused⟩ := keeps.starts c child kc
+      · exact apart queued (eq ▸ (sound.serving b old kb n member (home.symm.trans aim)).1)
+      · exact unused.1 n member (eq ▸ List.mem_append_right _ (sound.serving b old kb n member (home.symm.trans aim)).1)
     · exact (keeps.sends c child ac).2.2 b old ne ab aim.symm eq.symm
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro m mem
@@ -145,13 +171,15 @@ theorem Sound.step (sound : Sound image s) (canonical : CanonicalPending s.pendi
     · exact sound.phases b old
   · intro b mem kind m declared aim
     rcases pending b mem with child | ⟨old, ne⟩
-    · obtain ⟨home, held, queued⟩ := keeps.starts b child kind
+    · obtain ⟨home, held, from'⟩ := keeps.starts b child kind
       obtain rfl := unique m declared (aim.trans home)
       rw [here]
       refine ⟨held, ?_⟩
-      rw [same_mark wire (List.mem_append_left _ queued) (List.mem_append_right _ held)
-          (started b child kind),
-        wire.2.2.2.2.2.2.1 b child]
+      have same : r.nextState.marked.contains b.payload = (s.localState m).marked.contains b.payload := by
+        rcases from' with queued | unused
+        · exact same_mark wire (List.mem_append_left _ queued) (List.mem_append_right _ held) (started b child kind)
+        · exact new_mark wire keeps.copies (unused.1 m declared) held (started b child kind)
+      rw [same, wire.2.2.2.2.2.2.1 b child]
       simp [emittedMark, kind]
     · obtain ⟨held, mark⟩ := sound.serving b old kind m declared aim
       by_cases eq : m = n

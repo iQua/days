@@ -1,9 +1,8 @@
 # Two hosts send fixed-rate RoCE traffic to each other through one switch.
-# Each sends 1,000 B packets at 1 Gbps and acknowledges every packet. ACKs take link
-# time from the data, so each new ACK finds data waiting. A 16,000 B window eventually
-# stalls each pacer until feedback allows it to restart.
-# tests/host_control_priority.rs checks that an ACK overtakes queued data without
-# preempting service and that a checkpoint with this queue order resumes exactly.
+# Each sends 1,000 B packets at 1 Gbps and acknowledges every packet. An ACK takes link
+# time from the data, so the pair of its host is waiting for the card when the ACK comes.
+# tests/host_control_priority.rs checks that an ACK leaves before the next data packet
+# without preempting service and that a checkpoint in this state resumes exactly.
 # Both pairs must complete. CPU and device results must match Scalar.
 seed = 42
 edges = [[0, 1], [1, 2]]

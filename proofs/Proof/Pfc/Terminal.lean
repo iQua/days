@@ -1,21 +1,19 @@
 import Proof.Pfc.Controllers
 import Proof.Pfc.Order
-import Proof.Pfc.Restart
 
 namespace PfcControl
 
 open DaysExecutor
 
-variable {State : StateFamily} (image : SimulationImage State) (o : Owner) (p : Port) (f : Frame)
+variable {State : StateFamily} (image : SimulationImage State) (p : Port) (f : Frame)
 
-/-- Packet identity separates wire traffic from permanent local timer tokens.
-The input and output ports expose the same service slots. -/
+/-- The payload of the ready event is one of the waiting packets, so no
+child names a control frame. The input and output ports expose the same
+service slots. -/
 theorem step_local
     (service : ∀ id ∈ p.waiting.map Waiting.payload ++ p.busy.toList,
-      (image.packetIdentity id).kind.deliveryLane = some .service)
-    (timers : ∀ stop qs, o = .host stop qs → ∀ q ∈ qs,
-      (image.packetIdentity q.token).kind = .rocePacingTimer) :
-    let s := step o p f
+      (image.packetIdentity id).kind.deliveryLane = some .service) :
+    let s := step p f
     (∀ e ∈ s.children, e.kind ≠ .remoteArrival ∧ isPfcPayload image e.payload = false) ∧
     (∀ id ∈ s.port.waiting.map Waiting.payload ++ s.port.busy.toList,
       isPfcPayload image id = false) := by
@@ -23,16 +21,9 @@ theorem step_local
       isPfcPayload image id = false := by simp [isPfcPayload, service id mem]
   refine ⟨?_, clean⟩
   intro e he
-  rcases child_source o p f e he with ⟨ready, kind, _⟩ | ⟨r, mem, _, kind, token, _⟩
-  · obtain ⟨_, _, _, _, w, _, ⟨_, _, eq, _⟩, val⟩ := (wake_iff p f _).mp ready
-    refine ⟨by simp [kind], clean _ (List.mem_append_left _ ?_)⟩
-    exact List.mem_map.mpr ⟨w, by simp [eq], val⟩
-  · refine ⟨by simp [kind], ?_⟩
-    cases o with
-    | switch => simp [(step_switch p f).2] at mem
-    | host stop qs =>
-      have prior := ((step_resume_iff stop qs p f r).mp mem).1
-      simp [isPfcPayload, token, timers stop qs rfl r.pair prior, PacketKind.deliveryLane]
+  obtain ⟨id, ready, rfl⟩ := (child_source p f e).mp he
+  obtain ⟨_, _, _, _, w, _, ⟨_, _, eq, _⟩, val⟩ := (wake_iff p f id).mp ready
+  exact ⟨by simp [child], clean _ (List.mem_append_left _ (List.mem_map.mpr ⟨w, by simp [eq], val⟩))⟩
 
 /-- For any executor result projecting this step, the received frame is
 absent from its children and wire copies. This concerns the local owners,
@@ -41,16 +32,14 @@ theorem step_terminal (node : NodeDescriptor) (result : TransitionResult State n
     (frame : (image.packetIdentity f.payload).kind = .pfc f.header)
     (service : ∀ id ∈ p.waiting.map Waiting.payload ++ p.busy.toList,
       (image.packetIdentity id).kind.deliveryLane = some .service)
-    (timers : ∀ stop qs, o = .host stop qs → ∀ q ∈ qs,
-      (image.packetIdentity q.token).kind = .rocePacingTimer)
-    (children : result.children = (step o p f).children)
-    (copies : result.nextState.wireCopies = (step o p f).port.waiting.map Waiting.payload ++
-      (step o p f).port.busy.toList) :
+    (children : result.children = (step p f).children)
+    (copies : result.nextState.wireCopies = (step p f).port.waiting.map Waiting.payload ++
+      (step p f).port.busy.toList) :
     OutOfBandChildrenValid image node f.event result ∧
       f.payload ∉ result.children.map Event.payload ∧ f.payload ∉ result.nextState.wireCopies := by
   have control : isPfcPayload image f.payload = true := by
     simp [isPfcPayload, frame, PacketKind.deliveryLane]
-  obtain ⟨localOnly, data⟩ := step_local image o p f service timers
+  obtain ⟨localOnly, data⟩ := step_local image p f service
   rw [← children] at localOnly
   rw [← copies] at data
   have empty : (result.children.filter fun e => decide (e.kind = .remoteArrival ∧

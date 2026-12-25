@@ -9,7 +9,7 @@ deriving instance FromJson for ReceiverRow
 deriving instance FromJson for AckHeaderRow
 deriving instance FromJson for DataHeaderRow
 deriving instance FromJson for AckStepRow
-deriving instance FromJson for PaceStepRow
+deriving instance FromJson for FrameStepRow
 deriving instance FromJson for RxDataStepRow
 deriving instance FromJson for DrainStepRow
 deriving instance FromJson for ScaleTableRow

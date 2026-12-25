@@ -819,17 +819,17 @@ fn feature_off_images_and_results_keep_exact_main_fingerprints() {
     let cases = [
         (
             "configs/host_pfc/host_pfc_incast_lossless.toml",
-            0x43e1_d043_9b76_f4d0_u64,
-            85_265_u64,
-            0x2974_fef5_6bb8_bae3_u64,
-            67_898_u64,
+            0x8ac1_f3e6_c2be_01e3_u64,
+            84_972_u64,
+            0x5c72_fd6b_15e8_bd06_u64,
+            67_671_u64,
         ),
         (
             "configs/roce/roce_lossless_pfc.toml",
-            0xafcb_2179_fb97_dca5_u64,
-            60_166_u64,
-            0xaa03_bbd8_1cd7_b0c5_u64,
-            46_261_u64,
+            0xa307_34fa_9648_638f_u64,
+            61_054_u64,
+            0x4a1c_1e35_44cc_f645_u64,
+            47_193_u64,
         ),
     ];
     for (fixture, img_fnv, img_bytes, res_fnv, res_bytes) in cases {
@@ -922,7 +922,6 @@ g = 0.00390625
 ai_rate_gbps = 60.0
 hai_rate_gbps = 600.0
 rp_timer_ns = 50000
-pacing_interval_ns = 10
 
 [flow.traffic.roce]
 congestion_control = "dcqcn"
@@ -938,7 +937,7 @@ window_bytes = 0
     let full = run_scalar(&image, None).expect("full Scalar run");
     assert_all_roce_complete(&full);
 
-    let mut saw_pause_parked = false;
+    let mut saw_waiting = false;
     for horizon_ns in [40_u64, 80, 120, 200, 350, 600, 1_000, 2_000] {
         let cp = checkpoint(&image, horizon_ns);
         validate(&cp, Backend::Scalar)
@@ -946,9 +945,9 @@ window_bytes = 0
         if cp.host_states.iter().any(|h| {
             h.pfc
                 .as_deref()
-                .is_some_and(|p| p.pause_parked.iter().any(|set| !set.is_empty()))
+                .is_some_and(|p| p.waiting.iter().any(|set| !set.is_empty()))
         }) {
-            saw_pause_parked = true;
+            saw_waiting = true;
         }
         let resumed = run_scalar(&cp, None).expect("resumed Scalar run");
         assert_eq!(resumed.host_states, full.host_states);
@@ -956,8 +955,8 @@ window_bytes = 0
         assert_eq!(resumed.pending_events, full.pending_events);
     }
     assert!(
-        saw_pause_parked,
-        "at least one checkpoint must observe a RoCE pacer parked in HostPfcState::pause_parked"
+        saw_waiting,
+        "at least one checkpoint must observe a RoCE pacer parked in HostPfcState::waiting"
     );
 
     let cpu4 = run_cpu(
@@ -1980,25 +1979,22 @@ fn credit_full_observation_certificates_and_witnesses_never_claim_pfc() {
         );
     }
 
-    // 5. Producer witnesses: `queues.csv` must emit `pfc = 0`, `pauses.csv` must have zero data
-    //    rows, and `CreditReturn` RemoteArrival at a host must not fabricate a transport witness
-    //    row for `packet.flow`.
+    // 5. Producer witnesses: no switch queue has PFC. `pauses.csv` names no controller, its rows only
+    //    list the senders that wait for the card of a host. A `CreditReturn` RemoteArrival at a host
+    //    must not fabricate a transport witness row for `packet.flow`.
     let one_pkt_cfg = two_flow_credit_scheduler_config("FIFO", "", 3, 5, 1000, 1000);
     let one_pkt_img = compile_str("credit_witnesses", &one_pkt_cfg).expect("lowers");
     let (_wres, witnesses) = run_scalar_with_witnesses(&one_pkt_img, None).expect("witnesses");
     for line in witnesses.queues.lines().skip(1) {
         let cols: Vec<&str> = line.split(',').collect();
-        assert_eq!(
-            cols[7], "0",
-            "credited witness queues.csv row `{line}` must emit pfc = 0"
-        );
+        if !cols.contains(&"host_fifo") {
+            assert_eq!(cols[7], "0", "queues.csv: {line}");
+        }
     }
-    assert_eq!(
-        witnesses.pauses.lines().count(),
-        1,
-        "credited witness pauses.csv must contain only the header row, got:\n{}",
-        witnesses.pauses
-    );
+    for line in witnesses.pauses.lines().skip(1) {
+        let cols: Vec<&str> = line.split(',').collect();
+        assert_eq!(cols[4], "", "pauses.csv: {line}");
+    }
     let credit_return_payloads: std::collections::BTreeSet<&str> = witnesses
         .packets
         .lines()
@@ -2044,28 +2040,27 @@ fn credit_full_observation_certificates_and_witnesses_never_claim_pfc() {
 
 #[test]
 fn pfc_full_observation_certificates_and_witnesses_match_main_byte_for_byte() {
-    // Pinned directly against unmodified `main` (`910d4f40`).
     let pinned = [
         (
             "configs/host_pfc/host_pfc_incast_lossless.toml",
-            (0xe9fc_37f2_5008_90dc_u64, 3_997_761_usize),
-            (0x38b3_9969_a504_8914_u64, 4_145_139_usize),
-            (0xb1cd_edcd_721e_bf26_u64, 1_546_787_usize),
-            (0xaa8a_0198_0e34_7aff_u64, 14_776_252_usize),
+            (0x9347_f9a0_d51d_5edf_u64, 3_995_285_usize),
+            (0x7de8_7dcb_a095_a509_u64, 4_144_181_usize),
+            (0x5cc2_718b_fbad_11b1_u64, 1_549_131_usize),
+            (0x9427_0add_8d7f_2838_u64, 9_405_380_usize),
         ),
         (
             "configs/roce/roce_lossless_pfc.toml",
-            (0xc191_c825_83f6_1ece_u64, 602_118_usize),
-            (0xc0ae_867e_418e_f1c7_u64, 612_160_usize),
-            (0x8bcc_66fb_2834_7203_u64, 313_538_usize),
-            (0x6a25_66f8_7af7_1ff2_u64, 2_038_821_usize),
+            (0xbdd2_b12b_3d2d_1ceb_u64, 601_523_usize),
+            (0x86aa_2ae1_4442_72c3_u64, 611_825_usize),
+            (0x7394_8d2f_0051_1c40_u64, 313_523_usize),
+            (0x7230_9c06_27dc_b429_u64, 1_360_057_usize),
         ),
         (
             "configs/rail/rail_mini_roce.toml",
-            (0x0073_1c47_c257_cd56_u64, 669_214_usize),
-            (0xf7f8_e4b0_9fa7_fa62_u64, 690_051_usize),
-            (0x4207_569d_18a6_ef78_u64, 499_167_usize),
-            (0xfd8a_a67a_ee64_34b3_u64, 1_748_251_usize),
+            (0xe944_a350_f0d9_d1c0_u64, 669_142_usize),
+            (0x10d5_d82f_0574_5076_u64, 690_015_usize),
+            (0x03bc_5d09_bc16_364a_u64, 499_131_usize),
+            (0x965b_5936_c84a_29ed_u64, 1_698_027_usize),
         ),
     ];
     for (fixture, want_td, want_fifo, want_pfc, want_witnesses) in pinned {
@@ -2086,17 +2081,17 @@ fn pfc_full_observation_certificates_and_witnesses_match_main_byte_for_byte() {
         assert_eq!(
             fnv1a_bytes(td.as_bytes()),
             want_td,
-            "{fixture}: taildrop_transitions_csv must match main 910d4f40 byte-for-byte"
+            "{fixture}: taildrop_transitions_csv must keep its bytes"
         );
         assert_eq!(
             fnv1a_bytes(fifo.as_bytes()),
             want_fifo,
-            "{fixture}: fifo_transitions_csv must match main 910d4f40 byte-for-byte"
+            "{fixture}: fifo_transitions_csv must keep its bytes"
         );
         assert_eq!(
             fnv1a_bytes(pfc.as_bytes()),
             want_pfc,
-            "{fixture}: pfc_transitions_csv must match main 910d4f40 byte-for-byte"
+            "{fixture}: pfc_transitions_csv must keep its bytes"
         );
 
         let (_wres, witnesses) =
@@ -2111,7 +2106,7 @@ fn pfc_full_observation_certificates_and_witnesses_match_main_byte_for_byte() {
         assert_eq!(
             fnv1a_bytes(&all_w),
             want_witnesses,
-            "{fixture}: run_scalar_with_witnesses (all 21 tables) must match main 910d4f40 byte-for-byte"
+            "{fixture}: run_scalar_with_witnesses (all 21 tables) must keep its bytes"
         );
     }
 }

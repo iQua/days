@@ -18,7 +18,7 @@ namespace DispatchProof.HostArm
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm
 open SourceTick (Inv placed)
-open TcpSend (Leave Enter ledger fifo issues)
+open TcpSend (Leave Enter ledger fifo issues head_read)
 
 /-- `y` is `x` after packets left: one host row, the packet store and the sprayer changed, and the
     observations. -/

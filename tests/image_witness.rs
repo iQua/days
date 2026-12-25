@@ -109,7 +109,6 @@ fn generator(g: &FlowGeneratorState) -> String {
                 &w(p.pacing_interval_ns),
                 &w(p.mtu_bytes),
                 &w(p.total_bytes),
-                &format!("{}#u128", p.credit_quanta),
             ]);
             format!(
                 ".Roce {}",
@@ -124,7 +123,6 @@ fn generator(g: &FlowGeneratorState) -> String {
                     &w(r.window_bytes),
                     &r.pacer_armed,
                     &r.variable_window,
-                    &r.window_parked,
                     &format!(".{:?}", r.congestion_control)
                 ])
             )
@@ -165,7 +163,6 @@ fn generator(g: &FlowGeneratorState) -> String {
                 &q.has_sent,
                 &q.in_retransmit,
                 &q.pacer_armed,
-                &q.pause_parked,
             ])
         ),
         FlowGeneratorKind::Dcqcn(d) => {
@@ -209,9 +206,10 @@ fn no_pause(p: &HostPfcState) -> String {
     assert!(
         p.extra.is_none()
             && p.paused_by_controller.iter().all(|s| s.is_empty())
-            && p.pause_parked.iter().all(|s| s.is_empty())
+            && p.waiting.iter().all(|s| s.is_empty())
+            && p.next == 0
     );
-    "some ⟨none', none', none⟩".into()
+    "some ⟨none', none', none, 0#usize⟩".into()
 }
 
 fn host(h: &HostState) -> String {

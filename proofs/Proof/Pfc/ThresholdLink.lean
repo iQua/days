@@ -1,6 +1,5 @@
 import Proof.Pfc.ThresholdDelivery
 import Proof.Pfc.Receive
-import Proof.Pfc.ReceiveHost
 
 namespace PfcControl.Threshold
 
@@ -110,7 +109,7 @@ theorem Transmission.ordered {inventory' : Inventory} {child' : Event}
   exact Or.inr ⟨rfl, Or.inr ⟨rfl, Or.inr ⟨rfl, sequence⟩⟩⟩
 
 /-- A delivered descriptor and child supply all event and header fields
-of the shared input to `Switch.receive_refines` and `Host.receive_host_refines`.
+of the input to `Switch.receive_refines`.
 The receiver supplies its own storage, never a requested controller edit. -/
 theorem Transmission.receive
     (sent : Transmission inventory child header (deliver r lane controller count now cursor))
@@ -124,8 +123,8 @@ theorem Transmission.receive
     (cursorAtPort : port.cursor.val = p.cursor) :
     let f := (deliver r lane controller count now cursor).frame
     Switch.Input port child header p f ∧
-    (∀ o : Owner, ∃ h, RustTime.model.resolve_transition (EventProof.rustRole o.role) child.kind =
-      ok (some h) ∧ EventProof.handler h = (o.role, .remoteArrival)) ∧
+    (∀ role, ∃ h, RustTime.model.resolve_transition (EventProof.rustRole role) child.kind =
+      ok (some h) ∧ EventProof.handler h = (role, .remoteArrival)) ∧
     ∃ edit, pfc.apply port.controllers port.paused port.queue_id child header = ok edit ∧
       edit.released = released p f ∧ Switch.Mask edit.paused (f.maskAfter p.mask) ∧
       ∀ id, id ∈ edit.record.after_controllers.val ↔
@@ -137,7 +136,7 @@ theorem Transmission.receive
       congrArg DaysExecutor.PfcHeader.priority fields, congrArg DaysExecutor.PfcHeader.pause fields,
       bound, queue, before, strict, .small room, mask, busy, ready, cursorAtPort⟩
   obtain ⟨edit, run, row, release, gates⟩ := Switch.apply_refines inp
-  refine ⟨inp, fun o => arrival_supported o f child inp.frame, edit, run, release, gates, ?_⟩
+  refine ⟨inp, fun role => arrival_supported role f child inp.frame, edit, run, release, gates, ?_⟩
   intro id
   have previous : edit.record.before_controllers.val = port.controllers.val := by
     have mapped := row.before.trans before.symm

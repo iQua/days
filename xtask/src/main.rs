@@ -118,8 +118,8 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "cuda.rs",
         predicate: r#"feature = "cuda-test-hooks""#,
-        count: 51,
-        purpose: "CUDA test hooks force either days_round kernel, inject capacity faults and panics, and record run steps, captured kernel handles and live module counts. They also probe memory selection, worklist compaction, RESUME scans, merges, frame packing and import order",
+        count: 49,
+        purpose: "CUDA test hooks force either days_round kernel, inject capacity faults and panics, and record run steps, captured kernel handles and live module counts. They also probe memory selection, worklist compaction, merges, frame packing and import order",
     },
     AllowedFeatureGate {
         path: "metal.rs",
@@ -188,16 +188,10 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
         purpose: "CUDA planner test hooks count both whole-fabric PFC scans in a thread-local counter that resets on read",
     },
     AllowedFeatureGate {
-        path: "device_pfc.rs",
-        predicate: r#"any(feature = "cuda-test-hooks", all(feature = "metal-test-hooks", target_vendor = "apple"))"#,
-        count: 5,
-        purpose: "CUDA and Apple Metal test hooks collect per-LP RESUME scan counts at readback and save the last run's totals per thread",
-    },
-    AllowedFeatureGate {
         path: "lib.rs",
         predicate: r#"any(feature = "cuda-test-hooks", all(feature = "metal-test-hooks", target_vendor = "apple"))"#,
-        count: 3,
-        purpose: "CUDA and Apple Metal test hooks expose RESUME scan counts and merge audit rows",
+        count: 2,
+        purpose: "CUDA and Apple Metal test hooks expose merge audit rows",
     },
     AllowedFeatureGate {
         path: "metal.rs",
@@ -424,7 +418,6 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     "host_tcp_initial_send",
     "host_tcp_data_arrival",
     "host_tcp_ack_arrival",
-    "host_pacing_timer",
     "prepare_tcp_attempts",
     "install_tcp_attempts",
     // A host may have many queue pairs. DCQCN and RoCE transitions use keyed lookups through
@@ -434,7 +427,6 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     "store_tick",
     "rate_tick",
     "dcqcn_tick",
-    "host_roce_pacing_timer",
     "host_roce_feedback_arrival",
     "roce_feedback",
     "complete_pair",
@@ -442,31 +434,18 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     // A stage release re-anchors and arms the pair.
     "host_roce_data_arrival",
     // Selective-recovery RoCE transitions (R25) use keyed lookups through the counted view.
-    "host_roce_selective_pacing_timer",
     "host_roce_selective_feedback_arrival",
     "selective_feedback",
     "host_roce_selective_data_arrival",
     "start_roce_stage",
-    // Swift queue-pair transitions use keyed lookups through the counted view and pre-indexed
-    // Swift generator positions for PFC/credit resume.
-    "host_swift_pacing_timer",
+    // Swift queue-pair transitions use keyed lookups through the counted view.
     "host_swift_feedback_arrival",
     "host_swift_data_arrival",
     "host_swift_drain_timer",
-    "host_swift_resume_pfc",
-    "host_swift_resume_credit",
-    "swift_resume",
     // HPCC queue-pair transitions use the same keyed lookups through the counted view.
-    "host_hpcc_pacing_timer",
     "host_hpcc_feedback_arrival",
     "hpcc_feedback",
     "host_hpcc_data_arrival",
-    // A PFC RESUME restarts queue pairs parked for that class. The counted view reads
-    // them by generator position from the host's parked list.
-    "receive_pause",
-    // A credit return uses the same counted view to restart pairs parked for credit.
-    "receive_credit",
-    "restart_parked",
     // A stage notification's sender timer completes its local successors. Its arrival
     // advances waiting stages through the counted view.
     "host_notify_timer",
@@ -474,13 +453,24 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     "host_notify_arrival",
 ];
 
-/// The functions of `scalar/host.rs` that may scan a host's generator or TCP-receiver table
-/// (`audit_scalar_table_access`, default-deny): none. Every function reads those tables by key
-/// through the stage index.
-const SCALAR_TABLE_SCANNERS: &[AllowedTableScanner] = &[];
+/// The functions of `scalar/host.rs` and `scalar/host/pair.rs` that may read a host's generator or
+/// TCP-receiver table outside the stage view (`audit_scalar_table_access`, default-deny). Neither
+/// scans one.
+const SCALAR_TABLE_SCANNERS: &[AllowedTableScanner] = &[AllowedTableScanner {
+    scope: "ask_card",
+    reason: "reads the one generator at the place that the card chose",
+}];
+const PAIR_TABLE_SCANNERS: &[AllowedTableScanner] = &[AllowedTableScanner {
+    scope: "build_frame",
+    reason: "reads the one generator at the place that the card chose",
+}];
+const CARD_TABLE_SCANNERS: &[AllowedTableScanner] = &[AllowedTableScanner {
+    scope: "sends",
+    reason: "reads the size of the next frame of the one generator that the card chose",
+}];
 
-/// The pacing tick of a queue pair in `scalar/host/pair.rs`, on the counted stage view.
-const PAIR_HANDLERS: &[&str] = &["host_pair_timer", "pair_tick", "tick"];
+/// The tick and the frame of a RoCE sender in `scalar/host/pair.rs`. Both read it by its place.
+const PAIR_HANDLERS: &[&str] = &["host_pair_tick", "tick", "host_frame", "frame"];
 
 /// The timeout handlers in `scalar/host/timeout.rs`, all on the counted stage view.
 const TIMEOUT_HANDLERS: &[&str] = &[
@@ -613,27 +603,24 @@ fn run_audits(workspace: &Path) {
             HOST_STAGE_HANDLERS,
             SCALAR_TABLE_SCANNERS,
         ),
-        ("executor/src/scalar/host/pair.rs", PAIR_HANDLERS, &[][..]),
+        (
+            "executor/src/scalar/host/pair.rs",
+            PAIR_HANDLERS,
+            PAIR_TABLE_SCANNERS,
+        ),
         (
             "executor/src/scalar/host/timeout.rs",
             TIMEOUT_HANDLERS,
             TIMEOUT_TABLE_SCANNERS,
         ),
         (
-            "executor/src/scalar/pfc/resume.rs",
-            &["receive_host", "restart_all", "restart_one"][..],
-            &[][..],
-        ),
-        ("executor/src/scalar/pfc.rs", &["finish"][..], &[][..]),
-        ("executor/src/scalar/pfc/park.rs", &["tick"][..], &[][..]),
-        (
             "executor/src/scalar/pfc/host.rs",
-            &["snapshot", "phase_one", "tick", "respond", "publish"][..],
+            &["snapshot", "phase_one", "publish"][..],
             &[][..],
         ),
         (
             "executor/src/scalar/pfc/reception.rs",
-            &["host", "store", "finish"][..],
+            &["host"][..],
             &[][..],
         ),
     ] {
@@ -645,6 +632,7 @@ fn run_audits(workspace: &Path) {
     }
     for (file, allow_list) in [
         ("executor/src/scalar/switch.rs", &[][..]),
+        ("executor/src/scalar/card.rs", CARD_TABLE_SCANNERS),
         ("executor/src/scalar/pfc/order.rs", &[][..]),
         ("executor/src/scalar/pfc/egress.rs", &[][..]),
         ("executor/src/cpu.rs", CPU_TABLE_SCANNERS),

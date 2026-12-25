@@ -1,3 +1,4 @@
+import Proof.Dispatch.RoceData
 import Proof.Dispatch.SwiftFeedback
 import Proof.Dispatch.StageReceive
 import Proof.Dispatch.AnswerFits
@@ -155,7 +156,7 @@ theorem swift_received {node : event.NodeId} {count stop received next sourced r
     cases r5 with
     | Err e => simp at run
     | Ok id =>
-    obtain ⟨named, counter⟩ := allocated alloc
+    obtain ⟨named, counter⟩ := allocated (by unfold scalar.qp.allocate; unfold scalar.swift.allocate at alloc; exact alloc)
     simp only [bind_ok] at run
     obtain ⟨f, made, run⟩ := bound run
     obtain ⟨_, _, run⟩ := bound run
@@ -691,7 +692,7 @@ theorem swift_data_arrival
     tx_ready_pending := wake, next_payload_seq := next, sourced_packets := sourced, received_packets := total
     swift_receivers := some { receivers := rs.receivers.set position r' } }
   have hears : Reception net t s₁ := by
-    refine ⟨rfl, rfl, id, ?_, rfl⟩
+    refine ⟨rfl, rfl, id, ?_, rfl, ⟨rfl, fun _ => rfl⟩⟩
     simp only [Receivers.fixed, receiversOf, s₁, has, Option.map_some, Option.getD_some, Slice.set_val_eq]
     rw [set_view at' (fun r => (r.flow, r.ack_size_bytes)) (by simp only [flow, size]), set_view at' (·.drain_timer_payload) (congrArg (·.2.2) fixed)]
   let given' := out.reply.map (·, out.schedule_ready)
@@ -764,7 +765,7 @@ theorem swift_data_arrival
       exact eq.1.symm
   refine receiving (SPRAY := false) (mark := none) (ends := some .Delivered) listed returns run owned sync wf live mem owner rfl role ran F
     (fun _ _ => by simp only [packets, packets1]) sends target (own ▸ here)
-    (by rw [row']; exact ⟨hears.1, hears.2, hears.3, hears.4, hears.5⟩) (hops := none)
+    (by rw [row']; exact ⟨hears.1, hears.2, hears.3, hears.4, hears.5, hears.6⟩) (hops := none)
     (by rw [row']; rfl) (fun q is => by rw [row']; exact ⟨(made q is).1, (made q is).2, (made q is).3, (made q is).4, (made q is).5⟩)
     fitting (by simp) rfl (.still (by rw [row']; rfl) rfl) fun rows batch wires rings renewed minted sound echo' records plan => ?_
   obtain ⟨last, rows', G, batch', wires', rings', packets', timers', hosts', switches'⟩ := drained own F batch wires drain

@@ -38,25 +38,25 @@ const ROCE_FIXTURES: &[&str] = &[
 const ANCHORS: [(&str, u64, u64); 6] = [
     (
         "roce_ring_allreduce_lossless.toml",
-        190_022,
-        0x4a9f_b9b2_59df_36bf,
+        187_720,
+        0x07e7_4290_583b_7396,
     ),
     (
         "roce_allgather_lossless.toml",
-        122_162,
-        0x8ad2_3f0d_d194_e2c6,
+        121_060,
+        0x0754_2eef_6312_b2fd,
     ),
-    ("roce_ring_lossy.toml", 178_209, 0x76e1_0dbe_9c01_eec7),
-    ("roce_compute_dag.toml", 208_284, 0x1eb2_9ae4_dadc_5fa1),
+    ("roce_ring_lossy.toml", 178_010, 0x4741_b731_3574_45dd),
+    ("roce_compute_dag.toml", 205_982, 0x4b4e_8143_5813_732f),
     (
         "roce_tcp_mixed_collectives.toml",
-        136_572,
-        0x4a52_12d7_577b_8450,
+        137_071,
+        0x23b1_a349_cc26_69fa,
     ),
     (
         "roce_ring_release_paused.toml",
-        193_970,
-        0xed99_648e_b41c_6a49,
+        191_558,
+        0xe972_2146_35e1_abfb,
     ),
 ];
 
@@ -264,7 +264,6 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
 
 [collective.traffic.dcqcn]
 max_rate_gbps = 1.0
-pacing_interval_ns = 1000
 
 [collective.traffic.roce]
 retransmit_timeout_ns = 1000000

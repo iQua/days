@@ -1,240 +1,319 @@
-import Proof.Dispatch.Edges
+import Proof.Dispatch.PairTick
 import Proof.Dispatch.SelectiveSpares
 
-/-! # What a timeout keeps of a queue pair
+/-! # What a timer keeps of a queue pair
 
-`any_spares` is the premise `spares` of the host timeout (`TimeoutOpen.lean`), for the four
-transports. A live timeout goes back to the first byte that is not acknowledged. The pair keeps
-its flow, its size and its token, its sequence numbers stay packet boundaries (`Edges.lean`),
-and it is done only if all its data is acknowledged. `SelectiveSpares.lean` has the selective
-transport. -/
+A timeout and a tick end with `settle`, which finds the next turn of the pair. Before that a timeout goes back to the first
+byte that is not acknowledged, and a tick only releases the pacer. So a pair keeps its flow, its size and its token, its
+sequence numbers stay packet boundaries (`Edges.lean`), and it is done exactly if all its data is acknowledged. `any_spares`
+says this of the four timeouts, and `tick_spares` of the tick. `SelectiveSpares.lean` has the selective transport. -/
 
 namespace DispatchProof.HostArm
 
 open Aeneas Aeneas.Std Result RustTime
-open Completion Sizes Edges FelProof.Live
+open Completion Sizes FelProof.Live
 
-/-- What a restart of the pacer keeps of a pair. -/
-private abbrev Same (g g' : image.FlowGeneratorState) : Prop :=
-  g'.flow = g.flow ∧ g'.bytes_emitted = g.bytes_emitted ∧ (Idle g' → Idle g)
+attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
+  core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
 
-/-! ## Go-back-N and HPCC -/
+/-! ## The counters after `settle` -/
 
-private theorem roce_open {r : image.RoceGenerator} : Holds (roce.armed_status r) (· ≠ .Finished) := by
-  unfold roce.armed_status
-  unwind
-  all_goals simp
+variable {sel : Option roce_selective.HostSelectiveRoceState} {g g0 g1 : image.FlowGeneratorState} {tick due : Option U64}
 
-/-- `split` for a call that branches. -/
-private theorem either {α : Type} {c : Prop} [Decidable c] {a b : Result α} {P : α → Prop}
-    (yes : c → Holds a P) (no : ¬c → Holds b P) : Holds (if c then a else b) P := by
-  split
-  · exact yes ‹_›
-  · exact no ‹_›
+/-- **`settle` keeps the counters.** It may start from `g0`, which has the flow of `g` and sent no more than the total. -/
+theorem Settles.counts {total una una' : Nat} {more : Prop} (S : Settles (total ≤ una') more g0 g1)
+    (counts : Counts (Idle g) g.bytes_emitted.val una total) (grows : una ≤ una')
+    (bytes : g.bytes_emitted.val ≤ total → g0.bytes_emitted.val ≤ total) (idle : Idle g0 → Idle g) :
+    Counts (Idle g1) g1.bytes_emitted.val una' total ∧ (Idle g → Idle g1) :=
+  ⟨⟨by rw [S.bytes]; exact bytes counts.within, fun done => (S.just done).elim id fun old => (counts.all (idle old)).trans grows⟩,
+    fun old => S.done ((counts.all old).trans grows)⟩
 
-private theorem roce_rewound {g : image.FlowGeneratorState} {r : image.RoceGenerator} {now stop : U64} {back : Bool} :
-    Holds (scalar.restart_roce_pacer g r now stop back) fun res => Same g res.2.1 := by
-  unfold scalar.restart_roce_pacer
-  dsimp only [core.mem.replace, uncurry]
-  repeat' first
-    | refine either (fun _ => ?_) fun _ => ?_
-    | refine Holds.back fun _ => ?_
-    | refine Holds.bind fun _ _ => ?_
-    | refine Holds.pure ?_
-    | split
-  all_goals first
-    | exact ⟨rfl, rfl, id⟩
-    | exact ⟨rfl, rfl, fun idle => by cases idle⟩
+/-- **A Go-back-N pair that settled.** -/
+theorem roce_kept {r r1 : image.RoceGenerator} {back} (counted : Counted sel g) (kind : g.kind = .Roce r)
+    (absent : scalar.selective.find_sender_mut sel g.flow = ok (none, back)) (keeps : Edges.Keeps (Edges.roce r) (Edges.roce r1))
+    (una : r1.snd_una = r.snd_una) (kind1 : g1.kind = .Roce r1) 
+    (S : Settles (r1.pacer.total_bytes.val ≤ r1.snd_una.val) (r1.next_psn.val < r1.pacer.total_bytes.val) g0 g1)
+    (flow : g0.flow = g.flow) (bytes : g.bytes_emitted.val ≤ r.pacer.total_bytes.val → g0.bytes_emitted.val ≤ r.pacer.total_bytes.val)
+    (idle : Idle g0 → Idle g) : Spares sel g ⟨g1, sel, tick, due⟩ := by
+  have tally := Edges.roce_tally counted kind absent
+  have flow1 : g1.flow = g.flow := S.flow.trans flow
+  have total : r1.pacer.total_bytes = r.pacer.total_bytes := keeps.total
+  have ready := S.ready
+  rw [total] at S
+  obtain ⟨counts, rests⟩ := S.counts tally.counts (Nat.le_of_eq (congrArg (·.val) una.symm)) bytes idle
+  refine ⟨?_, rfl, fun _ => id, Edges.roce_counted (tally.keeps keeps (by rw [keeps.total]; exact counts)) kind1 (flow1 ▸ absent) ready, rests⟩
+  unfold fixedOf
+  rw [kind, kind1, flow1]
+  exact congrArg _ keeps.fixed
 
-private theorem roce_same {g : image.FlowGeneratorState} {r : image.RoceGenerator} {flow : event.FlowId} {now stop : U64} :
-    Holds (scalar.qp.timeout g r flow now stop) fun res => Same g res.2.1 := by
-  unfold scalar.qp.timeout
-  unwind
-  all_goals first
-    | exact ⟨rfl, rfl, id⟩
-    | exact roce_rewound _ ‹scalar.restart_roce_pacer _ _ _ _ _ = ok _›
+/-- **An HPCC pair that settled.** -/
+theorem hpcc_kept {q q1 : hpcc.HpccGenerator} (counted : Counted sel g) (kind : g.kind = .Hpcc q)
+    (keeps : Edges.Keeps (Edges.hpcc q) (Edges.hpcc q1)) (una : q1.snd_una = q.snd_una) (kind1 : g1.kind = .Hpcc q1)
+    (S : Settles (q1.pacer.total_bytes.val ≤ q1.snd_una.val) (q1.next_psn.val < q1.pacer.total_bytes.val) g0 g1)
+    (flow : g0.flow = g.flow) (bytes : g.bytes_emitted.val ≤ q.pacer.total_bytes.val → g0.bytes_emitted.val ≤ q.pacer.total_bytes.val)
+    (idle : Idle g0 → Idle g) : Spares sel g ⟨g1, sel, tick, due⟩ := by
+  have tally := Edges.hpcc_tally counted kind
+  have total : q1.pacer.total_bytes = q.pacer.total_bytes := keeps.total
+  have ready := S.ready
+  rw [total] at S
+  obtain ⟨counts, rests⟩ := S.counts tally.counts (Nat.le_of_eq (congrArg (·.val) una.symm)) bytes idle
+  refine ⟨?_, rfl, fun _ => id, Edges.hpcc_counted (tally.keeps keeps (by rw [keeps.total]; exact counts)) kind1 ready, rests⟩
+  unfold fixedOf
+  rw [kind, kind1, S.flow.trans flow]
+  exact congrArg _ keeps.fixed
 
-/-- The pair after the answer to the timeout. It is done only if all is acknowledged. -/
-private theorem finishes {e : event.Event} {cls : U8} {tracked : Option Usize} {g : image.FlowGeneratorState}
-    {r : image.RoceGenerator} {before : Option roce.RoceSenderView} (busy : ¬Idle g) :
-    Holds (scalar.pfc.Response.finish .Timeout e cls tracked g r before) fun res =>
-      res.2.flow = g.flow ∧ res.2.bytes_emitted = g.bytes_emitted ∧ res.2.kind = .Roce r ∧
-        (Idle res.2 → r.pacer.total_bytes.val ≤ r.snd_una.val) := by
-  intro res run
-  unfold scalar.pfc.Response.finish at run
-  obtain ⟨g1, settled, run⟩ := bound run
-  unfold scalar.settle_roce_sender at settled
-  obtain ⟨status, now, settled⟩ := bound settled
-  obtain ⟨_, _, settled⟩ := bound settled
-  obtain rfl := same settled
-  have done : status = .Finished → r.pacer.total_bytes.val ≤ r.snd_una.val := by
-    intro is
-    unfold roce.settled_status at now
-    split at now
-    · rename_i all; scalar_tac
-    · split at now
-      · exact absurd is (roce_open _ now)
-      · exact absurd ((same now).trans is) busy
-  obtain ⟨⟨se, rp, remove⟩, choice, run⟩ := bound run
-  obtain ⟨_, _, run⟩ := bound run
-  obtain rfl := same run
-  refine ⟨rfl, rfl, rfl, fun idle => done ?_⟩
-  have idle : se.status = .Finished := idle
-  split at choice
-  · cases same choice; exact idle
-  · obtain ⟨⟨gs, b⟩, st, choice⟩ := bound choice
-    obtain ⟨_, _, choice⟩ := bound choice
-    cases same choice
-    have idle : gs = .Finished := idle
-    dsimp only at st
-    cases status <;> cases same st <;> first | rfl | cases idle
+/-- **A Swift pair that settled.** -/
+theorem swift_kept {q q1 : image.SwiftGenerator} (counted : Counted sel g) (kind : g.kind = .Swift q)
+    (keeps : Edges.Keeps (Edges.swift q) (Edges.swift q1)) (una : q1.snd_una = q.snd_una) (kind1 : g1.kind = .Swift q1)
+    (S : Settles (q1.total_bytes.val ≤ q1.snd_una.val) (q1.next_psn.val < q1.total_bytes.val) g0 g1)
+    (flow : g0.flow = g.flow) (bytes : g.bytes_emitted.val ≤ q.total_bytes.val → g0.bytes_emitted.val ≤ q.total_bytes.val)
+    (idle : Idle g0 → Idle g) : Spares sel g ⟨g1, sel, tick, due⟩ := by
+  obtain ⟨old, _⟩ := Edges.swift_whole counted kind
+  have total : q1.total_bytes = q.total_bytes := keeps.total
+  have ready := S.ready
+  rw [total] at S
+  obtain ⟨counts, rests⟩ := S.counts old (Nat.le_of_eq (congrArg (·.val) una.symm)) bytes idle
+  refine ⟨?_, rfl, fun _ => id, Edges.swift_counted (by rw [total]; exact counts) keeps.whole kind1 ready, rests⟩
+  unfold fixedOf
+  rw [kind, kind1, S.flow.trans flow]
+  exact congrArg _ keeps.fixed
+
+/-! ## The timeouts -/
+
+/-- `anyQp` says that the host has no selective record of a Go-back-N pair. -/
+theorem plain.absent {flow : event.FlowId} (alone : plain sel flow) :
+    ∃ back, scalar.selective.find_sender_mut sel flow = ok (none, back) := by
+  unfold scalar.selective.find_sender_mut
+  cases sel with
+  | none => exact ⟨_, rfl⟩
+  | some state => dsimp only; rw [alone state rfl, bind_ok]; exact ⟨_, rfl⟩
+
+variable {net : image.SimulationImage} {flow : event.FlowId} {position : Usize} {a : Raw} {new : Renewal}
 
 /-- **What a live Go-back-N timeout keeps.** -/
-theorem roce_spares {net : image.SimulationImage} {flow : event.FlowId} {pfc : Option image.HostPfcState}
-    {sel : Option roce_selective.HostSelectiveRoceState} {position : Usize} {g : image.FlowGeneratorState} {a : Raw}
-    {new : Renewal} (alone : plain sel flow) (step : roceQp net flow pfc sel position g a (some new))
+theorem roce_spares (alone : plain sel flow) (step : roceQp net flow sel position g a (some new))
     (own : g.flow = flow) (counted : Counted sel g) : Spares sel g new := by
-  have busy : ¬Idle g := anyQp_live (.inl ⟨alone, step⟩) own counted
-  obtain ⟨r, kind, _, cls, row, ctrl, deadline, g1, r1, parked, record, _, _, late, finish, _, records, _⟩ := step
+  obtain ⟨r, kind, _, row, ctrl, deadline, r1, _, late, records, _⟩ := step
   subst own
-  obtain ⟨back, absent⟩ : ∃ back, scalar.selective.find_sender_mut sel g.flow = ok (none, back) := by
-    unfold scalar.selective.find_sender_mut
-    cases sel with
-    | none => exact ⟨_, rfl⟩
-    | some state => dsimp only; rw [alone state rfl, bind_ok]; exact ⟨_, rfl⟩
-  have tally := roce_tally counted kind absent
-  have keeps : Edges.Keeps (Edges.roce r) (Edges.roce r1) := Edges.roce_timeout (r := { r with controller := ctrl }) tally.whole _ late
-  obtain ⟨flow1, sent1, idle1⟩ := roce_same _ late
-  obtain ⟨flow2, sent2, kind2, done⟩ := finishes (fun idle => busy (idle1 idle)) _ finish
-  dsimp only at flow1 sent1 flow2 sent2 kind2 done
-  rw [← flow1, ← flow2] at absent
-  rw [Spares, records]
-  refine ⟨?_, rfl, fun _ => id, roce_counted (r := r1) (tally.keeps keeps ⟨?_, done⟩) kind2 absent⟩
-  · have fixed := keeps.fixed
-    unfold fixedOf
-    rw [kind, kind2, flow2, flow1]
-    exact congrArg _ fixed
-  · rw [sent2, sent1, keeps.total]; exact tally.counts.within
-
-private theorem hpcc_open {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} : Holds (scalar.hpcc.armed_status g q) (· ≠ .Finished) := by
-  unfold scalar.hpcc.armed_status
-  unwind
-  all_goals simp
-
-private theorem hpcc_rewound {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now stop : U64} :
-    Holds (scalar.hpcc.restart_pacer g q now stop) fun res => Same g res.2.1 := by
-  rintro ⟨_, _, _⟩ run
-  obtain ⟨_, _, _, _, rfl, rfl, live⟩ := HpccProof.restart_kept run
-  exact ⟨rfl, rfl, fun idle => (live idle).2⟩
+  obtain ⟨back, absent⟩ := alone.absent
+  have keeps : Edges.Keeps (Edges.roce r) (Edges.roce r1) :=
+    Edges.roce_timeout (r := { r with controller := ctrl }) (Edges.roce_tally counted kind absent).whole _ late
+  unfold scalar.qp.timeout at late
+  obtain ⟨_, _, late⟩ := bound late
+  obtain ⟨res, _, late⟩ := bound late
+  cases res with
+  | Err e => simp at late
+  | Ok due =>
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at late
+  obtain ⟨⟨res, g1, r2⟩, settle, late⟩ := bound late
+  cases res with
+  | Err e => simp [uncurry] at late
+  | Ok t =>
+  simp only [bind_ok, uncurry] at late
+  obtain ⟨g', s', t', d'⟩ := new
+  dsimp only at records late
+  subst records
+  have e := same late
+  simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at e
+  obtain ⟨_, rfl, rfl⟩ := e
+  obtain ⟨armed, rfl, kind1, S⟩ := roce_settles settle
+  exact roce_kept counted kind absent keeps rfl kind1 S rfl id id
 
 /-- **What a live HPCC timeout keeps.** -/
-theorem hpcc_spares {net : image.SimulationImage} {flow : event.FlowId} {pfc : Option image.HostPfcState}
-    {sel : Option roce_selective.HostSelectiveRoceState} {position : Usize} {g : image.FlowGeneratorState} {a : Raw}
-    {new : Renewal} (step : hpccQp net flow pfc sel position g a (some new)) (own : g.flow = flow)
-    (counted : Counted sel g) : Spares sel g new := by
-  have busy : ¬Idle g := anyQp_live (.inr (.inr (.inl step))) own counted
-  obtain ⟨q, kind, _, cls, deadline, q1, _, late, _, records, _⟩ := step
-  have tally := hpcc_tally counted kind
-  have keeps : Edges.Keeps (Edges.hpcc q) (Edges.hpcc q1) := Edges.hpcc_timeout tally.whole _ late
-  have kept : new.generator.flow = g.flow ∧ new.generator.bytes_emitted = g.bytes_emitted ∧
-      new.generator.kind = .Hpcc q1 ∧ (Idle new.generator → q1.pacer.total_bytes.val ≤ q1.snd_una.val) := by
-    unfold scalar.hpcc.timeout at late
-    obtain ⟨_, _, late⟩ := bound late
-    obtain ⟨_, _, late⟩ := bound late
-    obtain ⟨_, _, late⟩ := bound late
-    split at late; swap
-    · obtain ⟨_, back, late⟩ := bound late
-      obtain ⟨_, rfl⟩ := Sizes.Holds.back' (P := fun v => ∃ e, v = .Err e) (fun e => ⟨e, rfl⟩) _ back
-      cases same late
-    obtain ⟨⟨r1, g1, q2⟩, restart, late⟩ := bound late
-    obtain ⟨flow1, sent1, idle1⟩ := hpcc_rewound _ restart
-    dsimp only at flow1 sent1 idle1
-    simp only [uncurry] at late
-    obtain ⟨_, _, late⟩ := bound late
-    split at late; swap
-    · obtain ⟨_, back, late⟩ := bound late
-      obtain ⟨_, rfl⟩ := Sizes.Holds.back' (P := fun v => ∃ e, v = .Err e) (fun e => ⟨e, rfl⟩) _ back
-      cases same late
-    obtain ⟨g2, settled, late⟩ := bound late
-    obtain ⟨st, _, now, _, rfl⟩ := HpccProof.settled settled
-    have late := same late
-    simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at late
-    obtain ⟨_, eq, rfl⟩ := late
-    rw [← eq]
-    refine ⟨flow1, sent1, rfl, fun idle => ?_⟩
-    have idle : st = .Finished := idle
-    split at now
-    · assumption
-    · split at now
-      · exact absurd idle (hpcc_open _ now)
-      · exact absurd (now.symm.trans idle) fun idle => busy (idle1 idle)
-  obtain ⟨flow1, sent1, kind1, done⟩ := kept
-  rw [Spares, records]
-  refine ⟨?_, rfl, fun _ => id, hpcc_counted (q := q1) (tally.keeps keeps ⟨?_, done⟩) kind1⟩
-  · have fixed := keeps.fixed
-    unfold fixedOf
-    rw [kind, kind1, flow1]
-    exact congrArg _ fixed
-  · rw [sent1, keeps.total]; exact tally.counts.within
+theorem hpcc_spares (step : hpccQp net flow sel position g a (some new)) (counted : Counted sel g) : Spares sel g new := by
+  obtain ⟨q, kind, _, deadline, q1, late, records, _⟩ := step
+  have keeps : Edges.Keeps (Edges.hpcc q) (Edges.hpcc q1) := Edges.hpcc_timeout (Edges.hpcc_tally counted kind).whole _ late
+  unfold scalar.hpcc.timeout at late
+  obtain ⟨_, _, late⟩ := bound late
+  obtain ⟨res, _, late⟩ := bound late
+  cases res with
+  | Err e => simp at late
+  | Ok due =>
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at late
+  obtain ⟨⟨res, g1, q2⟩, settle, late⟩ := bound late
+  cases res with
+  | Err e => simp [uncurry] at late
+  | Ok t =>
+  simp only [bind_ok, uncurry] at late
+  obtain ⟨g', s', t', d'⟩ := new
+  dsimp only at records late
+  subst records
+  have e := same late
+  simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at e
+  obtain ⟨_, rfl, rfl⟩ := e
+  obtain ⟨armed, rfl, kind1, S⟩ := hpcc_settles settle
+  exact hpcc_kept counted kind keeps rfl kind1 S rfl id id
 
-/-! ## Swift -/
-
-/-- What the pacer's restart keeps. -/
-private theorem swift_schedules {q : image.SwiftGenerator} {next now stop : U64} {status : image.GeneratorStatus} :
-    Holds (swift.maybe_schedule_pace q next status now stop) fun res => swift res.2.1 = swift q ∧
-      ∀ t, res.1 = .Ok t → res.2.2.2 = .Finished → q.total_bytes.val ≤ q.snd_una.val := by
-  unfold swift.maybe_schedule_pace
-  split
-  · refine Holds.bind fun status1 now => Holds.pure ⟨rfl, fun _ _ is => ?_⟩
-    have is : status1 = .Finished := is
-    unfold swift.settle_status at now
-    split at now
-    · rename_i all; scalar_tac
-    · rw [is] at now; cases same now
-  split
-  · rename_i all; exact Holds.pure ⟨rfl, fun _ _ _ => by scalar_tac⟩
-  unwind
-  all_goals exact ⟨rfl, fun _ ok' is => by first | (cases ok'; done) | (cases is; done)⟩
-
-private theorem swift_rewinds {q : image.SwiftGenerator} {sent next stop now : U64} {status : image.GeneratorStatus} :
-    Holds (swift.on_timeout q sent next status stop now) fun res => ∀ t, res.1 = .Ok t →
-      swift res.2.1 = swift { q with next_psn := q.snd_una } ∧
-        (res.2.2.2 = .Finished → q.total_bytes.val ≤ q.snd_una.val) := by
+private theorem swift_una {q : image.SwiftGenerator} {now : U64} :
+    Holds (swift.on_timeout q now) fun res => res.2.snd_una = q.snd_una := by
   unfold swift.on_timeout
   unwind
-  all_goals intro t ok'
-  all_goals first
-    | (cases ok'; done)
-    | (obtain ⟨same', done⟩ := swift_schedules _ ‹swift.maybe_schedule_pace _ _ _ _ _ = ok _›
-       exact ⟨same', done _ (went ‹_›)⟩)
+  all_goals rfl
 
 /-- **What a live Swift timeout keeps.** -/
-theorem swift_spares {net : image.SimulationImage} {flow : event.FlowId} {pfc : Option image.HostPfcState}
-    {sel : Option roce_selective.HostSelectiveRoceState} {position : Usize} {g : image.FlowGeneratorState} {a : Raw}
-    {new : Renewal} (step : swiftQp net flow pfc sel position g a (some new)) (counted : Counted sel g) :
-    Spares sel g new := by
-  obtain ⟨q, kind, _, out, q1, departs, status, late, rfl⟩ := step
-  obtain ⟨counts, whole⟩ := swift_whole counted kind
-  obtain ⟨same', done⟩ := swift_rewinds _ late out rfl
-  have total : q1.total_bytes = q.total_bytes := congrArg Marks.total same'
-  have una : q1.snd_una = q.snd_una := congrArg Marks.una same'
-  have whole' : (swift q1).Whole := same' ▸ ⟨whole.una, whole.una⟩
-  refine ⟨?_, rfl, fun _ => id, swift_counted (q := q1) ⟨?_, fun idle => ?_⟩ whole' rfl⟩
-  · unfold fixedOf
-    rw [kind]
-    exact congrArg _ (congrArg Marks.fixed same')
-  · rw [total]; exact counts.within
-  · rw [total, una]; exact done idle
+theorem swift_spares (step : swiftQp net flow sel position g a (some new)) (counted : Counted sel g) : Spares sel g new := by
+  obtain ⟨q, kind, _, q1, late, records, _⟩ := step
+  have keeps : Edges.Keeps (Edges.swift q) (Edges.swift q1) := Edges.swift_timeout (Edges.swift_whole counted kind).2 _ late
+  unfold scalar.swift.timeout at late
+  obtain ⟨⟨res, q2⟩, expire, late⟩ := bound late
+  dsimp only [uncurry] at late
+  cases res with
+  | Err e => obtain ⟨_, _, late⟩ := bound late; cases same late
+  | Ok _ =>
+  have una := swift_una _ expire
+  obtain ⟨g', s', t', d'⟩ := new
+  dsimp only at una records late
+  subst records
+  obtain ⟨armed, rfl, kind1, S⟩ := swift_settles late
+  exact swift_kept counted kind keeps una kind1 S rfl id id
 
 /-- **What a live timeout keeps, for each of the four transports.** -/
-theorem any_spares {net : image.SimulationImage} {flow : event.FlowId} {pfc : Option image.HostPfcState}
-    {sel : Option roce_selective.HostSelectiveRoceState} {position : Usize} {g : image.FlowGeneratorState} {a : Raw}
-    {new : Renewal} (step : anyQp net flow pfc sel position g a (some new)) (own : g.flow = flow)
+theorem any_spares (step : anyQp net flow sel position g a (some new)) (own : g.flow = flow)
     (counted : Counted sel g) : Spares sel g new := by
   rcases step with ⟨alone, step⟩ | step | step | step
   · exact roce_spares alone step own counted
   · exact selective_spares step own counted
-  · exact hpcc_spares step own counted
+  · exact hpcc_spares step counted
   · exact swift_spares step counted
+
+/-! ## The tick -/
+
+/-- A search that finds no record changes none. -/
+theorem unchanged {back} (absent : scalar.selective.find_sender_mut sel flow = ok (none, back)) : back none = sel := by
+  unfold scalar.selective.find_sender_mut at absent
+  cases sel with
+  | none => cases same absent; rfl
+  | some state =>
+    dsimp only at absent
+    obtain ⟨o, _, absent⟩ := bound absent
+    cases o with
+    | none => cases same absent; rfl
+    | some p => obtain ⟨_, _, absent⟩ := bound absent; cases same absent
+
+/-- **What a tick keeps**, for each of the four transports. -/
+theorem tick_spares (step : tickQp net flow sel position g a (some new)) (own : g.flow = flow)
+    (counted : Counted sel g) : Spares sel g new := by
+  obtain ⟨new', cls, rows, e, _, run, _⟩ := step
+  cases e
+  obtain ⟨g1, sel1, tick, due⟩ := new
+  dsimp only at run
+  subst own
+  unfold scalar.host.pair.tick at run
+  cases kind : g.kind <;> simp only [kind] at run
+  case Roce r =>
+    obtain ⟨o, _, run⟩ := bound run
+    cases o with
+    | Err e => simp at run
+    | Ok _ =>
+    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+    obtain ⟨⟨o, back⟩, found, run⟩ := bound run
+    dsimp only [uncurry] at run
+    cases o with
+    | none =>
+      obtain ⟨⟨res, g2, r2, rows2⟩, ran, run⟩ := bound run
+      dsimp only [uncurry] at run
+      have e := same run
+      simp only [Prod.mk.injEq] at e
+      obtain ⟨rfl, rfl, rfl, _⟩ := e
+      unfold scalar.host.pair.go_back_n_tick at ran
+      obtain ⟨before, _, ran⟩ := bound ran
+      obtain ⟨⟨se, b⟩, freed, ran⟩ := bound ran
+      dsimp only [uncurry] at ran
+      obtain ⟨⟨o, ctrl⟩, _, ran⟩ := bound ran
+      dsimp only [uncurry] at ran
+      obtain ⟨⟨res, g3, r3⟩, settle, ran⟩ := bound ran
+      cases res with
+      | Err e => simp [uncurry] at ran
+      | Ok t =>
+      simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at ran
+      obtain ⟨_, _, ran⟩ := bound ran
+      cases same ran
+      cases same freed
+      obtain ⟨armed, rfl, kind1, S⟩ := roce_settles settle
+      rw [unchanged found]
+      exact roce_kept (r1 := { r with controller := ctrl, pacer_armed := armed }) counted kind found
+        ⟨rfl, id, rfl, rfl, (Edges.roce_tally counted kind found).whole⟩ rfl kind1 S rfl id nofun
+    | some s =>
+      obtain ⟨⟨res, g2, r2, rows2⟩, ran, run⟩ := bound run
+      dsimp only [uncurry] at run
+      have e := same run
+      simp only [Prod.mk.injEq] at e
+      obtain ⟨rfl, rfl, rfl, _⟩ := e
+      unfold scalar.host.pair.selective_tick at ran
+      obtain ⟨before, _, ran⟩ := bound ran
+      obtain ⟨⟨se, b⟩, freed, ran⟩ := bound ran
+      dsimp only [uncurry] at ran
+      obtain ⟨b1, _, ran⟩ := bound ran
+      obtain ⟨⟨s1, frozen⟩, choose, ran⟩ := bound ran
+      dsimp only [uncurry] at ran
+      obtain ⟨⟨o, ctrl⟩, _, ran⟩ := bound ran
+      dsimp only [uncurry] at ran
+      obtain ⟨⟨res, g3, r3⟩, settle, ran⟩ := bound ran
+      cases res with
+      | Err e => simp [uncurry] at ran
+      | Ok t =>
+      simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at ran
+      obtain rfl : s = s1 := by
+        split at choose <;> (cases same choose; rfl)
+      obtain ⟨rfl, rfl⟩ : t = tick ∧ g3 = g2 := by
+        cases before with
+        | none => cases same ran; exact ⟨rfl, rfl⟩
+        | some _ =>
+          obtain ⟨_, _, ran⟩ := bound ran
+          obtain ⟨_, _, ran⟩ := bound ran
+          cases same ran; exact ⟨rfl, rfl⟩
+      cases same freed
+      obtain ⟨armed, rfl, kind1, S⟩ := selective_settles settle
+      exact selective_kept (r1 := { r with controller := ctrl, pacer_armed := armed }) counted kind found
+        ⟨rfl, rfl, rfl, rfl, le_refl _, id, id⟩ rfl kind1 S rfl nofun
+  case Swift q =>
+    obtain ⟨o, _, run⟩ := bound run
+    cases o with
+    | Err e => simp at run
+    | Ok _ =>
+    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+    obtain ⟨⟨se, b⟩, freed, run⟩ := bound run
+    dsimp only [uncurry] at run
+    obtain ⟨⟨res, g3, q3⟩, settle, run⟩ := bound run
+    cases res with
+    | Err e => simp [uncurry] at run
+    | Ok t =>
+    simp only [bind_ok, uncurry, tickContext, Bool.false_eq_true, ite_false] at run
+    have e := same run
+    simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at e
+    obtain ⟨rfl, rfl, rfl, _⟩ := e
+    cases same freed
+    obtain ⟨armed, rfl, kind1, S⟩ := swift_settles settle
+    exact swift_kept (q1 := { q with pacer_armed := armed }) counted kind ⟨rfl, id, rfl, rfl, (Edges.swift_whole counted kind).2⟩ rfl
+      kind1 S rfl id nofun
+  case Hpcc q =>
+    obtain ⟨o, _, run⟩ := bound run
+    cases o with
+    | Err e => simp at run
+    | Ok _ =>
+    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+    obtain ⟨⟨se, b⟩, freed, run⟩ := bound run
+    dsimp only [uncurry] at run
+    obtain ⟨⟨res, g3, q3⟩, settle, run⟩ := bound run
+    dsimp only [uncurry] at run
+    have e := same run
+    simp only [Prod.mk.injEq] at e
+    obtain ⟨rfl, rfl, rfl, _⟩ := e
+    cases same freed
+    obtain ⟨armed, rfl, kind1, S⟩ := hpcc_settles settle
+    exact hpcc_kept (q1 := { q with pacer_armed := armed }) counted kind
+      ⟨rfl, id, rfl, rfl, (Edges.hpcc_tally counted kind).whole⟩ rfl kind1 S rfl id nofun
+  all_goals
+    obtain ⟨_, _, run⟩ := bound run
+    cases same run
+
+/-- Only a queue pair has a tick. -/
+theorem tick_pair {out : Option Renewal} (step : tickQp net flow sel position g a out) : ∀ t, g.kind ≠ .Tcp t := by
+  intro t kind
+  obtain ⟨new, cls, rows, _, _, run, _⟩ := step
+  unfold scalar.host.pair.tick at run
+  simp only [kind] at run
+  obtain ⟨_, _, run⟩ := bound run
+  cases same run
 
 end DispatchProof.HostArm

@@ -87,6 +87,20 @@ theorem egress_units (c : CreditEgressState) (bytes : U64) (hq : 0 < c.unit_byte
     ∃ n, c.packet_units bytes = ok n ∧ n.val = cost c.unit_bytes.val bytes.val :=
   units bytes c.unit_bytes hq
 
+/-- The same, read off a successful call. -/
+theorem egress_cost {c : CreditEgressState} {bytes n : U64} (run : c.packet_units bytes = ok n) :
+    n.val = cost c.unit_bytes.val bytes.val := by
+  rcases Nat.eq_zero_or_pos c.unit_bytes.val with zero | unit
+  · have empty : bytes = 0#u64 := by
+      by_contra some'
+      have divisor : c.unit_bytes = 0#u64 := UScalar.eq_of_val_eq (by simpa using zero)
+      simp [CreditEgressState.packet_units, some', divisor, core.num.U64.div_ceil, UScalar.div_ceil] at run
+    simp only [CreditEgressState.packet_units, empty, ↓reduceIte, ok.injEq] at run
+    simp [← run, cost, DaysExecutor.ceilDiv, empty]
+  · obtain ⟨m, again, value⟩ := egress_units c bytes unit
+    obtain rfl : n = m := by rw [run] at again; simpa using again
+    exact value
+
 theorem ingress_units (i : CreditIngressState) (bytes : U64) (hq : 0 < i.unit_bytes.val) :
     ∃ n, i.packet_units bytes = ok n ∧ n.val = cost i.unit_bytes.val bytes.val :=
   units bytes i.unit_bytes hq

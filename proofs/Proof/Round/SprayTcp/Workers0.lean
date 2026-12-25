@@ -16,7 +16,7 @@ set_option maxHeartbeats 8000000
 set_option maxRecDepth 20000
 
 /-- A worker copies the state of a flow. -/
-theorem flow_again (s : spray.SprayFlowState) : spray.SprayFlowState.Insts.CoreCloneClone.clone s = ok s := OnSpec.flows_copied s
+theorem flow_again (s : spray.SprayFlowState) : spray.SprayFlowState.Insts.CoreCloneClone.clone s = ok s := Cloned.flows_copied s
 
 /-- The worker's state for one LP, with the packets that the loader gives it and with its TCP segments. -/
 def opened (n : image.NodeDescriptor) (resident segments : List image.PacketDescriptor) : Result Start.State := do

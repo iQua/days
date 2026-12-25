@@ -3,7 +3,8 @@ import Proof.Hpcc.Control
 /-!
 # HPCC scalar host and switch runtime refinement
 
-Refines runtime functions of `days_executor::scalar::hpcc`. [Sender.lean](Sender.lean) and the files after it have the pacing and the whole steps.
+Refines runtime functions of `days_executor::scalar::hpcc`. [Settle.lean](Settle.lean) has the pacing, and [Tick.lean](Tick.lean), [Frame.lean](Frame.lean),
+[Reply.lean](Reply.lean) and [Timeout.lean](Timeout.lean) have the whole steps.
 - Packet size and packet build: `packet_wire_bytes`, `data_packet`
 - Go-Back-N receive in order: `receive_data`
 - The controller of a reply, and whether a timeout is live: `feedback_control`, `live_timeout`

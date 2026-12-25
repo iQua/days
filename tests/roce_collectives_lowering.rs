@@ -160,7 +160,6 @@ fn gated_roce_stages_hold_their_tokens_zero_anchors_and_no_event() {
                     (roce.next_psn, roce.snd_una, roce.rto_deadline_ns),
                     (0, 0, 0)
                 );
-                assert_eq!(roce.pacer.credit_quanta, 0);
             }
         }
         assert!(gated > 0, "{name}: some stage is gated");
@@ -252,7 +251,6 @@ g = 0.00390625
 ai_rate_gbps = 0.005
 hai_rate_gbps = 0.05
 rp_timer_ns = 50000
-pacing_interval_ns = 1000
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 500000

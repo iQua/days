@@ -354,7 +354,7 @@ fn sparse_ep36_pipeline_drains_with_the_pinned_result() {
     // 60-byte reverse ACKs are larger than the 36-byte forward transfers.
     assert!(
         result[0]
-            .contains("result_bytes=6229755 result_fnv1a64=592ede00e716ed9d pending_events=0 "),
+            .contains("result_bytes=6217085 result_fnv1a64=8af67c2d84dd08ae pending_events=0 "),
         "{stdout}"
     );
 }

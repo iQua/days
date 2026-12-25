@@ -20,6 +20,13 @@ open Completion SourceTick Arrival
 abbrev ledger := alloc.collections.btree.map.BTreeMapFlowIdBTreeMapU64PacketDescriptorGlobalGlobal.Insts.Days_executorTcp_ledgerFlowsBTreeMapU64PacketDescriptorGlobal
 /-- The shipped transmit queue. -/
 abbrev fifo := alloc.collections.vec_deque.VecDequePayloadIdGlobal.Insts.Days_executorScalarPfcHostQueue
+/-- The head of the queue. -/
+theorem head_read (q : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.alloc.Global) :
+    fifo.head q = ok q.contents.head? := by
+  change (do let o ← alloc.collections.vec_deque.VecDeque.front q; _) = _
+  cases h : q.contents.head? <;>
+    simp [alloc.collections.vec_deque.VecDeque.front, h, core.option.OptionShared0T.copied]
+
 /-- The Scalar state as the place where `tcp::publish` sends. -/
 abbrev segments := scalar.TransitionState.Insts.Days_executorScalarTcpSegmentSink
 

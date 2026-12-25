@@ -1,4 +1,5 @@
 import Proof.Roce.Spec
+import Proof.Card.Call
 import Proof.Time.Key
 
 /-! Fresh payload allocation for a first transmission, a replay or a reply.
@@ -78,5 +79,19 @@ theorem allocate_exhausted (node : NodeId) (count next sourced : U64)
   · rename_i no
     rw [ite_eq_right no] at payload
     simp [qp.allocate, allocate_payload_id, payload]
+
+/-- An allocation that has returned a payload. -/
+theorem allocated {node : NodeId} {count next sourced next' sourced' : U64} {id : PayloadId}
+    (run : qp.allocate node count next sourced = ok (.Ok id, next', sourced')) :
+    freshPayload node count next sourced id next' sourced' := by
+  by_cases room : space node count next sourced
+  · obtain ⟨id₁, n, s, again, fresh⟩ := allocate_refines node count next sourced room
+    cases CardProof.same (run.symm.trans again)
+    exact fresh
+  · have none := allocate_exhausted node count next sourced room
+    split at none
+    · obtain ⟨n, again, _⟩ := none
+      cases CardProof.same (run.symm.trans again)
+    · cases CardProof.same (run.symm.trans none)
 
 end RoceProof

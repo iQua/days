@@ -452,7 +452,7 @@ fn the_wfq_record_does_not_grow_the_mechanism_record() {
     // Full observation retains one `MechanismTransitionRecord` per transition. Boxing the WFQ
     // record keeps the size at 384 bytes. The RoCE sender's grid anchor fits in the tail
     // padding of each before and after view, leaving room for `controller_due_ns: u64`.
-    assert_eq!(std::mem::size_of::<MechanismTransitionRecord>(), 384);
+    assert_eq!(std::mem::size_of::<MechanismTransitionRecord>(), 368);
 }
 
 #[test]

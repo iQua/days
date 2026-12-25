@@ -107,10 +107,10 @@ theorem admitted_data {g : FlowGeneratorState} {r : RoceGenerator} {s : RoceRece
   obtain ⟨total, _, _, _, valid, _⟩ := hp
   simp only [packetOk, kind, RoceSpec.dataAllowed, Bool.and_eq_true, decide_eq_true_eq] at resident
   obtain ⟨⟨_, less⟩, size⟩ := resident
-  simp only [receiverConfig, PfcControl.Grid.senderConfig, packetSize] at total size
-  have hi := state.order.2.2
-  have mtu := state.mtu
-  have width := state.narrow
+  simp only [receiverConfig, senderConfig, packetSize] at total size
+  have hi : g.bytes_emitted.val ≤ r.pacer.total_bytes.val := state.order.total
+  have mtu : 0 < r.pacer.mtu_bytes.val := state.order.mtu
+  have width := state.paced.narrow
   exact ⟨valid, by omega, by omega, by omega⟩
 
 /-- Host data arrival on the side of the receiver. The call to record

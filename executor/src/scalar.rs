@@ -1,5 +1,6 @@
 //! Canonical serial priority-queue execution.
 
+pub(crate) mod card;
 pub(crate) mod credit;
 mod dcqcn;
 mod host;
@@ -529,16 +530,12 @@ struct HostView<'a> {
     /// The host's stage table, parallel to `generators` or empty; read by generator position.
     stages: ProbedTable<'a, Option<crate::CollectiveStage>>,
     tcp_receivers: ProbedTable<'a, crate::TcpReceiverState>,
-    queue: &'a mut std::collections::VecDeque<PayloadId>,
     in_service: &'a mut Option<PayloadId>,
     tx_ready_pending: &'a mut bool,
     next_payload_seq: &'a mut u64,
     next_origin_seq: &'a mut u64,
-    packets: &'a PacketStore<ResidentPacket>,
     sourced_packets: &'a mut u64,
     received_packets: &'a mut u64,
-    /// Egress link owned by this host.
-    egress_link: LinkId,
     /// Egress pause state under host-link PFC, or `None`.
     pfc: &'a mut Option<Box<crate::HostPfcState>>,
     /// Target-owned RoCE queue-pair receivers, read by binary search on the flow (never scanned).
@@ -1436,7 +1433,6 @@ struct HostEntry {
 struct SwiftHostEntry {
     entry: HostEntry,
     tables: Vec<Option<crate::swift::SwiftScaleTable>>,
-    positions: Vec<usize>,
 }
 
 /// Every host's semantic state, and the stage index derived from each, held by the Scalar LP as
@@ -1453,7 +1449,6 @@ struct HostTables {
 struct SwiftHostTables {
     tables: HostTables,
     swift_tables: Vec<Vec<Option<crate::swift::SwiftScaleTable>>>,
-    swift_positions: Vec<Vec<usize>>,
 }
 
 /// The hosts a `TransitionState` owns, with their stage indices, shaped for the executor that owns
@@ -1493,17 +1488,14 @@ impl HostStore {
             return Self::Table(Box::new(tables));
         }
         let mut swift_tables = Vec::with_capacity(tables.states.len());
-        let mut swift_positions = Vec::with_capacity(tables.states.len());
         let mut slot = 0;
         while slot < tables.states.len() {
             swift_tables.push(swift::build_host_swift_tables(&tables.states[slot]));
-            swift_positions.push(swift::host_swift_positions(&tables.states[slot]));
             slot += 1;
         }
         Self::TableSwift(Box::new(SwiftHostTables {
             tables,
             swift_tables,
-            swift_positions,
         }))
     }
 
@@ -1514,12 +1506,7 @@ impl HostStore {
         let entry = HostEntry { state, index };
         if has_swift {
             let tables = swift::build_host_swift_tables(&entry.state);
-            let positions = swift::host_swift_positions(&entry.state);
-            Self::LocalSwift(Box::new(SwiftHostEntry {
-                entry,
-                tables,
-                positions,
-            }))
+            Self::LocalSwift(Box::new(SwiftHostEntry { entry, tables }))
         } else {
             Self::Local(Box::new(entry))
         }
@@ -1630,17 +1617,6 @@ impl HostStore {
         match tables.get(generator_position) {
             Some(Some(table)) => Some(table),
             _ => None,
-        }
-    }
-
-    /// Swift generator positions owned by `state_slot`, in canonical generator order.
-    fn swift_positions(&self, state_slot: usize) -> &[usize] {
-        match self {
-            Self::LocalSwift(swift) if state_slot == 0 => &swift.positions,
-            Self::TableSwift(swift) if state_slot < swift.swift_positions.len() => {
-                &swift.swift_positions[state_slot]
-            }
-            _ => &[],
         }
     }
 
@@ -2900,7 +2876,7 @@ impl<'image> TransitionState<'image> {
                 self.host_tx_ready::<HPCC, SPRAY>(node, parent, children, hpcc_outbound)
             }
             TransitionHandler::HostTxComplete => {
-                self.host_tx_complete::<HPCC, SPRAY>(node, parent, children)
+                self.host_tx_complete::<SPRAY>(node, parent, children)
             }
             #[rustfmt::skip]
             TransitionHandler::HostRemoteArrival =>
@@ -2918,7 +2894,7 @@ impl<'image> TransitionState<'image> {
                 self.dispatch_host_retransmission_timeout::<HPCC, SPRAY>(node, parent, children)
             }
             TransitionHandler::HostPacingTimer => {
-                self.dispatch_host_pacing_timer::<HPCC, SPRAY>(node, parent, children)
+                self.dispatch_host_pacing_timer::<SPRAY>(node, parent, children)
             }
         }
     }
@@ -2936,12 +2912,8 @@ impl<'image> TransitionState<'image> {
         if node.kind == NodeKind::Host {
             match parent.kind {
                 EventKind::TxReady => {
-                    let start = children.len();
                     self.dispatch_selected::<false, false>(node, handler, parent, children, None)?;
-                    if let Some(first) = children.get(start) {
-                        self.stamp_swift_tx_ready(node.id, first.payload, parent.key.time_ns)?;
-                    }
-                    return Ok(());
+                    return self.stamp_swift_service(node, parent.key.time_ns);
                 }
                 EventKind::RemoteArrival => {
                     let packet = self.packet(parent.payload)?;
@@ -2984,27 +2956,6 @@ impl<'image> TransitionState<'image> {
                                 children,
                             );
                         }
-                        PacketKind::Pfc(header) => {
-                            let was_paused = self.host_pfc_class_paused(node, header.priority)?;
-                            self.dispatch_selected::<false, false>(
-                                node, handler, parent, children, None,
-                            )?;
-                            if was_paused && !self.host_pfc_class_paused(node, header.priority)? {
-                                self.host_swift_resume_pfc(
-                                    node,
-                                    parent,
-                                    header.priority,
-                                    children,
-                                )?;
-                            }
-                            return Ok(());
-                        }
-                        PacketKind::CreditReturn(_) => {
-                            self.dispatch_selected::<false, false>(
-                                node, handler, parent, children, None,
-                            )?;
-                            return self.host_swift_resume_credit(node, parent, children);
-                        }
                         _ => {}
                     }
                 }
@@ -3013,7 +2964,7 @@ impl<'image> TransitionState<'image> {
                     match packet.kind {
                         PacketKind::SwiftPacingTimer => {
                             self.stage_probe.note_dispatch();
-                            return self.host_swift_pacing_timer(node, parent, packet, children);
+                            return self.host_pair_tick(node, parent, packet.flow, children);
                         }
                         PacketKind::SwiftDrainTimer => {
                             self.stage_probe.note_dispatch();
@@ -3223,8 +3174,6 @@ impl<'image> TransitionState<'image> {
         };
         let (index, generator_reads, stage_reads, receiver_reads) = slot.parts_mut();
         let HostState {
-            egress_link,
-            queue,
             in_service,
             tx_ready_pending,
             generators,
@@ -3241,18 +3190,15 @@ impl<'image> TransitionState<'image> {
             ..
         } = state;
         let view = HostView {
-            packets: &self.packets,
             generators: ProbedTable::new(generators, generator_reads),
             stages: ProbedTable::new(stages, stage_reads),
             tcp_receivers: ProbedTable::new(tcp_receivers, receiver_reads),
-            queue,
             in_service,
             tx_ready_pending,
             next_payload_seq,
             next_origin_seq,
             sourced_packets,
             received_packets,
-            egress_link: *egress_link,
             pfc,
             roce_receivers,
             roce_selective,
@@ -3616,14 +3562,6 @@ impl<'image> TransitionState<'image> {
                 sender.flow_scale_ns,
             )),
         }
-    }
-
-    fn swift_generator_positions(
-        &self,
-        node: NodeDescriptor,
-    ) -> Result<Vec<usize>, ExecutionError> {
-        let slot = self.local_state_slot(node)?;
-        Ok(self.hosts.swift_positions(slot).to_vec())
     }
 
     /// Checks the byte counter and the class order of a queue against its contents, in debug
@@ -4500,18 +4438,6 @@ const fn dcqcn_record(
     }
 }
 
-/// Settle the queue pair's status and mirror its outstanding bytes in both feedback counters.
-fn settle_roce_sender(
-    generator: &mut crate::FlowGeneratorState,
-    sender: &crate::RoceGenerator,
-    parked_status: GeneratorStatus,
-) {
-    generator.next_emission.status = crate::roce::settled_status(sender, parked_status);
-    let outstanding = generator.bytes_emitted - sender.snd_una;
-    generator.feedback.outstanding_bytes = outstanding;
-    generator.feedback.unacknowledged_bytes = outstanding;
-}
-
 #[cfg(feature = "planner-test-hooks")]
 std::thread_local! {
     /// Count control-packet insertions into host queues on this thread, the packets inspected and
@@ -4549,112 +4475,6 @@ fn note_control_insert(inspected: u64, queue_len: usize) {
 #[doc(hidden)]
 pub fn take_control_insert_scans_for_testing() -> ControlInsertScans {
     CONTROL_INSERTS.take()
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Check that the windowless fixture skips both helpers without pauses or timeouts.
-    static ROCE_RESTART_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    static ROCE_CLOSING_PARK_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-/// Check whether a send that closes a window can park the pacer until feedback. Keep the second
-/// `window_bound` check and its 128-bit division out of the windowless pacing path.
-#[cold]
-#[inline(never)]
-fn closing_send_should_park(sender: &crate::RoceGenerator, floor: u64) -> bool {
-    #[cfg(test)]
-    ROCE_CLOSING_PARK_CALLS.with(|calls| calls.set(calls.get() + 1));
-    crate::roce::window_bound(sender)
-        && !(sender.variable_window && sender.controller.due_ns() <= floor)
-        && !(sender.rto_ns != 0 && sender.rto_deadline_ns == floor)
-}
-
-/// Recheck the next controller deadline after feedback arrives at or before the window floor.
-/// Return the tick by value so the unparked path can keep `tick_ns` in a register.
-#[cold]
-#[inline(never)]
-fn recheck_window_park_due(
-    generator: &mut crate::FlowGeneratorState,
-    roce: &mut crate::RoceGenerator,
-    now_ns: u64,
-    stop_time_ns: u64,
-) -> Option<u64> {
-    let floor = generator.next_emission.departure_time_ns;
-    if roce.variable_window && now_ns <= floor && roce.controller.due_ns() <= floor {
-        roce.window_parked = false;
-        if floor <= stop_time_ns {
-            roce.pacer_armed = true;
-            return Some(floor);
-        }
-        generator.next_emission.status = GeneratorStatus::Stopped;
-    }
-    None
-}
-
-/// Restart on the next grid point after `now_ns` unless a fresh ACK or a NACK at or above
-/// `snd_una` arrives during a window park.
-///
-/// At or before the floor stored in `departure_time_ns`, stay parked if the window still binds and
-/// no variable-window rate change is due by the floor. Otherwise re-arm at the floor on the
-/// existing grid. Feedback strictly after the floor starts a new grid with a tick at `now_ns`.
-///
-/// Return the next tick or `None` if no tick is scheduled. A restart past the stop time leaves the
-/// generator `Stopped`.
-fn restart_roce_pacer(
-    generator: &mut crate::FlowGeneratorState,
-    sender: &mut crate::RoceGenerator,
-    now_ns: u64,
-    stop_time_ns: u64,
-    feedback: bool,
-) -> Result<Option<u64>, ExecutionError> {
-    #[cfg(test)]
-    ROCE_RESTART_CALLS.with(|calls| calls.set(calls.get() + 1));
-    // Every restart attempt ends a window park, except feedback at or before the floor
-    // that finds the window still bound with no due variable-window rate change.
-    let window_parked = std::mem::replace(&mut sender.window_parked, false);
-    if sender.pacer_armed
-        || sender.next_psn >= sender.pacer.total_bytes
-        || sender.snd_una >= sender.pacer.total_bytes
-    {
-        return Ok(None);
-    }
-    if feedback && window_parked {
-        let floor = generator.next_emission.departure_time_ns;
-        if now_ns <= floor {
-            if crate::roce::window_bound(sender)
-                && !(sender.variable_window && sender.controller.due_ns() <= floor)
-            {
-                sender.window_parked = true;
-                return Ok(None);
-            }
-            if floor <= stop_time_ns {
-                sender.pacer_armed = true;
-                return Ok(Some(floor));
-            }
-            generator.next_emission.status = GeneratorStatus::Stopped;
-            return Ok(None);
-        }
-    }
-    let time_ns = if feedback && window_parked {
-        // The tick runs at the feedback's instant, after it (a pacing timer is phase 1), and
-        // credits one interval as every tick does. The floor (a window-blocked tick or a closing
-        // send's would-be next tick) lay at least one interval after the last crediting tick, and
-        // `now_ns > floor`, so crediting ticks stay at least one interval apart.
-        sender.pacer.first_pacing_time_ns = now_ns;
-        now_ns
-    } else {
-        crate::roce::restart_time_ns(sender, now_ns)
-            .ok_or(ExecutionError::GeneratorTimeOverflow(generator.flow))?
-    };
-    generator.next_emission.departure_time_ns = time_ns;
-    if time_ns <= stop_time_ns {
-        sender.pacer_armed = true;
-        Ok(Some(time_ns))
-    } else {
-        generator.next_emission.status = GeneratorStatus::Stopped;
-        Ok(None)
-    }
 }
 
 /// The unloaded round trip of `flow`'s data packet of `data_bytes` and the ACK of `ack_bytes`
@@ -4917,64 +4737,51 @@ fn flow_class(
     ))
 }
 
-/// The priority class of a resident packet.
-fn resident_class(
-    network: &SimulationImage,
-    packets: &PacketStore<ResidentPacket>,
-    id: PayloadId,
-) -> Result<usize, ExecutionError> {
-    let packet = resident_packet(packets, id)?;
-    flow_class(network, packet.flow, packet.kind)
-}
-
 /// A flow's data priority, read from the image (no executor borrow).
 fn image_flow_priority(network: &SimulationImage, flow: FlowId) -> Result<u8, ExecutionError> {
     Ok(image_flow(network, flow)?.priority)
 }
 
-/// A queue-pair sender record of the pinned schema.
+/// The record of a step of a queue pair's sender, if there is a state from `before` the step.
 #[allow(clippy::too_many_arguments)]
 fn roce_sender_record(
     key: EventKey,
     node: NodeId,
     flow: FlowId,
     kind: crate::RoceSenderKind,
-    park: Option<crate::roce::TickPark>,
     data_class: u8,
     sender: &crate::RoceGenerator,
-    rate_bps: Option<u64>,
+    end_ns: Option<u64>,
     input: Option<crate::RoceAckHeader>,
     emitted: Option<crate::RoceEmission>,
-    before: crate::RoceSenderView,
-    after: crate::RoceSenderView,
-) -> crate::MechanismTransitionRecord {
-    crate::MechanismTransitionRecord::Roce(crate::RoceTransitionRecord::Sender(
-        crate::RoceSenderRecord {
-            key,
-            node,
-            flow,
-            kind,
-            class_paused: matches!(park, Some(crate::roce::TickPark::ClassPaused)),
-            window_blocked: matches!(park, Some(crate::roce::TickPark::WindowBlocked)),
-            data_class,
-            mtu_bytes: sender.pacer.mtu_bytes,
-            total_bytes: sender.pacer.total_bytes,
-            pacing_interval_ns: sender.pacer.pacing_interval_ns,
-            rto_ns: sender.rto_ns,
-            window_bytes: sender.window_bytes,
-            variable_window: sender.variable_window,
-            maximum_rate_bps: sender.controller.config.maximum_rate_bps,
-            initial_rate_bps: sender.controller.config.initial_rate_bps,
-            congestion_control: sender.congestion_control,
-            rate_bps,
-            input_acknowledgment: input.map(|header| header.acknowledgment),
-            input_ce_echo: input.map(|header| header.ce_echo),
-            emitted,
-            before,
-            after,
-            controller_due_ns: sender.controller.due_ns(),
-        },
-    ))
+    before: Option<crate::RoceSenderView>,
+    generator: &crate::FlowGeneratorState,
+) -> Option<crate::MechanismTransitionRecord> {
+    let before = before?;
+    let after = crate::RoceSenderView::of(generator, sender);
+    let record = crate::RoceTransitionRecord::Sender(crate::RoceSenderRecord {
+        key,
+        node,
+        flow,
+        kind,
+        data_class,
+        mtu_bytes: sender.pacer.mtu_bytes,
+        total_bytes: sender.pacer.total_bytes,
+        rto_ns: sender.rto_ns,
+        window_bytes: sender.window_bytes,
+        variable_window: sender.variable_window,
+        maximum_rate_bps: sender.controller.config.maximum_rate_bps,
+        initial_rate_bps: sender.controller.config.initial_rate_bps,
+        congestion_control: sender.congestion_control,
+        rate_bps: sender.controller.current_rate_bps,
+        input_acknowledgment: input.map(|header| header.acknowledgment),
+        input_ce_echo: input.map(|header| header.ce_echo),
+        emitted,
+        end_ns,
+        before,
+        after,
+    });
+    Some(crate::MechanismTransitionRecord::Roce(record))
 }
 
 /// Record the feedback arrival. Constant generators need no further action. The TCP caller
@@ -5245,302 +5052,6 @@ mod tests {
         }
     }
 
-    /// On windowless RoCE (`window_bytes = 0`), the floor rule must cost
-    /// nothing on the hot path — armed feedback skips `restart_roce_pacer`, and the closing-send
-    /// park check lives in a `#[cold] #[inline(never)]` helper behind `roce.window_bytes != 0`.
-    #[test]
-    fn roce_floor_park_stays_off_the_windowless_hot_path() {
-        assert!(
-            include_str!("scalar/qp.rs").contains(
-                "if !roce.pacer_armed {\n            if roce.next_psn < total && roce.snd_una < total {\n                tick_ns = restart_roce_pacer("
-            ),
-            "host_roce_feedback_arrival must skip restart_roce_pacer when roce.pacer_armed or complete"
-        );
-        let source = include_str!("scalar.rs");
-        assert!(
-            source.contains("#[cold]\n#[inline(never)]\nfn closing_send_should_park("),
-            "`closing_send_should_park` must be #[cold] #[inline(never)]"
-        );
-        assert!(
-            source.contains("#[cold]\n#[inline(never)]\nfn recheck_window_park_due("),
-            "`recheck_window_park_due` must be #[cold] #[inline(never)]"
-        );
-    }
-
-    /// A `window_bytes = 0` RoCE run (no pause, no timeout) never enters
-    /// `restart_roce_pacer` or `closing_send_should_park`, while the same image with a 1-packet
-    /// window enters both.
-    #[test]
-    fn windowless_roce_run_never_enters_restart_or_closing_park() {
-        use std::collections::VecDeque;
-
-        let build_image = |window_bytes: u64| {
-            let h0 = crate::NodeId(0);
-            let h1 = crate::NodeId(1);
-            let l01 = crate::LinkId(0);
-            let l10 = crate::LinkId(1);
-            let flow = crate::FlowId(0);
-            let token = crate::PayloadId(0);
-            let rate_bps = 1_000_000_000_u64;
-            let mtu_bytes = 1_000_u64;
-            let total_bytes = 10_000_u64;
-            let ack_size_bytes = 64_u64;
-            let propagation_ns = 1_000_u64;
-            let pacing_interval_ns = 8_000_u64;
-            let min_data_delay =
-                crate::link_arrival_time_ns(0, mtu_bytes, rate_bps, propagation_ns)
-                    .expect("data link delay");
-            let min_ack_delay =
-                crate::link_arrival_time_ns(0, ack_size_bytes, rate_bps, propagation_ns)
-                    .expect("ack link delay");
-            let controller = crate::DcqcnController::pristine(crate::DcqcnControllerConfig {
-                initial_rate_bps: rate_bps,
-                minimum_rate_bps: 10_000_000,
-                maximum_rate_bps: rate_bps,
-                additive_rate_bps: 5_000_000,
-                hyper_rate_bps: 50_000_000,
-                g_q63: 1_u64 << 55,
-                alpha_interval_ns: 55_000,
-                decrease_interval_ns: 50_000,
-                increase_interval_ns: 50_000,
-                fast_recovery_steps: 5,
-                clamp_target_rate: false,
-            });
-            crate::SimulationImage {
-                stop_time_ns: 10_000_000,
-                nodes: vec![
-                    crate::NodeDescriptor {
-                        id: h0,
-                        kind: crate::NodeKind::Host,
-                        state_slot: 0,
-                    },
-                    crate::NodeDescriptor {
-                        id: h1,
-                        kind: crate::NodeKind::Host,
-                        state_slot: 1,
-                    },
-                ],
-                host_states: vec![
-                    crate::HostState {
-                        egress_link: l01,
-                        queue: VecDeque::new(),
-                        in_service: None,
-                        tx_ready_pending: false,
-                        generators: vec![crate::FlowGeneratorState {
-                            flow,
-                            packets_emitted: 0,
-                            bytes_emitted: 0,
-                            next_emission: crate::ScheduledEmission {
-                                departure_time_ns: 0,
-                                payload: token,
-                                status: crate::GeneratorStatus::Scheduled,
-                            },
-                            rng_state: 0,
-                            feedback: crate::GeneratorFeedbackState {
-                                arrivals: 0,
-                                outstanding_bytes: 0,
-                                unacknowledged_bytes: 0,
-                            },
-                            kind: crate::FlowGeneratorKind::Roce(crate::RoceGenerator {
-                                pacer: crate::RocePacer {
-                                    first_pacing_time_ns: 0,
-                                    pacing_interval_ns,
-                                    mtu_bytes,
-                                    total_bytes,
-                                    credit_quanta: 0,
-                                },
-                                controller,
-                                pacing_timer_payload: token,
-                                next_psn: 0,
-                                snd_una: 0,
-                                rto_deadline_ns: 0,
-                                rto_ns: 0,
-                                window_bytes,
-                                pacer_armed: true,
-                                variable_window: false,
-                                window_parked: false,
-                                congestion_control: crate::RoceCongestionControl::Dcqcn,
-                            }),
-                        }],
-                        stages: Vec::new(),
-                        tcp_receivers: crate::TcpReceivers::new(),
-                        dcqcn_receivers: None,
-                        roce_receivers: None,
-                        roce_selective: None,
-                        swift_receivers: None,
-                        pfc: None,
-                        next_origin_seq: 1,
-                        next_payload_seq: 1,
-                        sourced_packets: 0,
-                        departed_packets: 0,
-                        received_packets: 0,
-                    },
-                    crate::HostState {
-                        egress_link: l10,
-                        queue: VecDeque::new(),
-                        in_service: None,
-                        tx_ready_pending: false,
-                        generators: Vec::new(),
-                        stages: Vec::new(),
-                        tcp_receivers: crate::TcpReceivers::new(),
-                        dcqcn_receivers: None,
-                        roce_receivers: Some(Box::new([crate::RoceReceiverState {
-                            flow,
-                            total_bytes,
-                            expected_psn: 0,
-                            ack_every_packets: 1,
-                            packets_since_ack: 0,
-                            ack_size_bytes,
-                            nack_interval_ns: 1,
-                            last_nack: None,
-                            duplicate_ack: false,
-                        }])),
-                        roce_selective: None,
-                        swift_receivers: None,
-                        pfc: None,
-                        next_origin_seq: 0,
-                        next_payload_seq: 0,
-                        sourced_packets: 0,
-                        departed_packets: 0,
-                        received_packets: 0,
-                    },
-                ],
-                switch_states: Vec::new(),
-                flows: vec![crate::FlowDescriptor {
-                    id: flow,
-                    source: h0,
-                    target: h1,
-                    priority: 3,
-                    feedback_priority: 0,
-                    dctcp: false,
-                    route: vec![l01],
-                    reverse_route: vec![l10],
-                }],
-                initial_packets: vec![crate::PacketDescriptor {
-                    id: token,
-                    flow,
-                    size_bytes: 0,
-                    ecn_marked: false,
-                    kind: crate::PacketKind::RocePacingTimer,
-                }],
-                links: vec![
-                    crate::LinkDescriptor {
-                        id: l01,
-                        source: h0,
-                        target: h1,
-                        rate_bps,
-                        propagation_ns,
-                    },
-                    crate::LinkDescriptor {
-                        id: l10,
-                        source: h1,
-                        target: h0,
-                        rate_bps,
-                        propagation_ns,
-                    },
-                ],
-                channels: vec![
-                    crate::RemoteChannel {
-                        source: h0,
-                        target: h1,
-                        link: l01,
-                        event_kind: crate::EventKind::RemoteArrival,
-                        min_delay_ns: min_data_delay,
-                    },
-                    crate::RemoteChannel {
-                        source: h1,
-                        target: h0,
-                        link: l10,
-                        event_kind: crate::EventKind::RemoteArrival,
-                        min_delay_ns: min_ack_delay,
-                    },
-                ],
-                initial_events: vec![crate::Event {
-                    key: crate::EventKey {
-                        time_ns: 0,
-                        phase: crate::event_phase(crate::EventKind::PacingTimer),
-                        origin_node: h0,
-                        origin_seq: 0,
-                    },
-                    target: h0,
-                    kind: crate::EventKind::PacingTimer,
-                    payload: token,
-                }],
-                seed: 42,
-                stage_joins: Vec::new(),
-                seeded_all_to_alls: Vec::new(),
-                stage_streams: Box::default(),
-                spray: None,
-            }
-        };
-
-        // Windowless run: completes all 10 packets without entering restart or closing-send park.
-        let windowless = build_image(0);
-        super::ROCE_RESTART_CALLS.with(|c| c.set(0));
-        super::ROCE_CLOSING_PARK_CALLS.with(|c| c.set(0));
-        let run = super::run_scalar(&windowless, None).expect("windowless RoCE image runs");
-        let restart_calls = super::ROCE_RESTART_CALLS.with(std::cell::Cell::get);
-        let closing_calls = super::ROCE_CLOSING_PARK_CALLS.with(std::cell::Cell::get);
-        let (generator, _) = run.host_states[0]
-            .generators_with_stages()
-            .next()
-            .expect("the RoCE generator");
-        let crate::FlowGeneratorKind::Roce(roce) = generator.kind else {
-            unreachable!()
-        };
-        assert_eq!(
-            (
-                run.host_states[0].sourced_packets,
-                run.host_states[1].received_packets,
-                generator.feedback.arrivals,
-                roce.snd_una,
-            ),
-            (10, 10, 10, 10_000),
-            "windowless flow emits 10 data packets and processes 10 ACKs"
-        );
-        assert_eq!(
-            restart_calls, 0,
-            "windowless RoCE must never enter restart_roce_pacer"
-        );
-        assert_eq!(
-            closing_calls, 0,
-            "windowless RoCE must never enter closing_send_should_park"
-        );
-
-        // Windowed contrast: 1-packet window enters both closing-send park and feedback restart.
-        let windowed = build_image(1_000);
-        super::ROCE_RESTART_CALLS.with(|c| c.set(0));
-        super::ROCE_CLOSING_PARK_CALLS.with(|c| c.set(0));
-        let run = super::run_scalar(&windowed, None).expect("windowed RoCE image runs");
-        let restart_calls = super::ROCE_RESTART_CALLS.with(std::cell::Cell::get);
-        let closing_calls = super::ROCE_CLOSING_PARK_CALLS.with(std::cell::Cell::get);
-        let (generator, _) = run.host_states[0]
-            .generators_with_stages()
-            .next()
-            .expect("the RoCE generator");
-        let crate::FlowGeneratorKind::Roce(roce) = generator.kind else {
-            unreachable!()
-        };
-        assert_eq!(
-            (
-                run.host_states[0].sourced_packets,
-                run.host_states[1].received_packets,
-                generator.feedback.arrivals,
-                roce.snd_una,
-            ),
-            (10, 10, 10, 10_000),
-            "windowed flow emits 10 data packets and processes 10 ACKs"
-        );
-        assert!(
-            restart_calls > 0,
-            "windowed contrast must enter restart_roce_pacer"
-        );
-        assert!(
-            closing_calls > 0,
-            "windowed contrast must enter closing_send_should_park"
-        );
-    }
-
     /// The CPU stores a `TransitionState` inline per LP. On 64-bit targets, a separate stage-index
     /// vector here would add 24 bytes per LP before alignment, even on a host without stages. Keep
     /// the production state within 512 bytes and account for test probes separately.
@@ -5642,18 +5153,6 @@ impl TransitionState<'_> {
                 header,
                 children,
             ),
-            PacketKind::Pfc(header) => {
-                let was_paused = self.host_pfc_class_paused(node, header.priority)?;
-                self.host_remote_arrival::<false, false>(node, event, children, tap)?;
-                if was_paused && !self.host_pfc_class_paused(node, header.priority)? {
-                    self.host_swift_resume_pfc(node, event, header.priority, children)?;
-                }
-                Ok(())
-            }
-            PacketKind::CreditReturn(_) => {
-                self.host_remote_arrival::<false, false>(node, event, children, tap)?;
-                self.host_swift_resume_credit(node, event, children)
-            }
             _ => self.host_remote_arrival::<false, false>(node, event, children, tap),
         }
     }

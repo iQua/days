@@ -27,8 +27,7 @@ use crate::{
 
 const G_ROCE_NEXT_PSN: usize = 16;
 const G_ROCE_SND_UNA: usize = 17;
-const G_ROCE_WINDOW_PARKED: usize = 38;
-const G_ROCE_PACER_ARMED: usize = 40;
+const G_PACER_ARMED: usize = 40;
 const G_ROCE_RTO_DEADLINE: usize = 41;
 const G_ROCE_RTO: usize = 42;
 
@@ -48,8 +47,6 @@ const G_RATE_FIRST: usize = 12;
 const G_RATE_INTERVAL: usize = 13;
 const G_RATE_PACKET_SIZE: usize = 14;
 const G_RATE_TOTAL: usize = 15;
-const G_RATE_CREDIT_LOW: usize = 18;
-const G_RATE_CREDIT_HIGH: usize = 19;
 
 // HPCC-specific words inside the 43-word generator row.
 pub(crate) const G_HPCC_BASE_RTT: usize = 20;
@@ -138,8 +135,6 @@ pub(crate) fn encode_hpcc_generator(hpcc: &HpccGenerator, row: &mut [u64]) {
     row[G_RATE_TOTAL] = pacer.total_bytes;
     row[G_ROCE_NEXT_PSN] = hpcc.next_psn;
     row[G_ROCE_SND_UNA] = hpcc.snd_una;
-    row[G_RATE_CREDIT_LOW] = pacer.credit_quanta as u64;
-    row[G_RATE_CREDIT_HIGH] = (pacer.credit_quanta >> 64) as u64;
     row[G_HPCC_BASE_RTT] = config.base_rtt_ns;
     row[G_HPCC_AI_BYTES] = config.ai_bytes;
     row[G_HPCC_MIN_RATE] = config.min_rate_bps;
@@ -159,8 +154,7 @@ pub(crate) fn encode_hpcc_generator(hpcc: &HpccGenerator, row: &mut [u64]) {
     for word in HPCC_ZERO_TAIL {
         row[word] = 0;
     }
-    row[G_ROCE_WINDOW_PARKED] = u64::from(hpcc.window_parked);
-    row[G_ROCE_PACER_ARMED] = u64::from(hpcc.pacer_armed);
+    row[G_PACER_ARMED] = u64::from(hpcc.pacer_armed);
     row[G_ROCE_RTO_DEADLINE] = hpcc.rto_deadline_ns;
     row[G_ROCE_RTO] = hpcc.rto_ns;
 }
@@ -181,8 +175,7 @@ pub(crate) fn decode_hpcc_generator(
 ) -> Result<(), &'static str> {
     let mut expected = [0_u64; 43];
     encode_hpcc_generator(hpcc, &mut expected);
-    // An HPCC pair is always windowed (so feedback past the pacing floor or a stage release may
-    // move `G_RATE_FIRST`).
+    // `G_RATE_FIRST` moves with every frame, and when a stage is released.
     let immutable = [
         G_RATE_INTERVAL,
         G_RATE_PACKET_SIZE,
@@ -228,16 +221,13 @@ pub(crate) fn decode_hpcc_generator(
     hpcc.pacer.first_pacing_time_ns = row[G_RATE_FIRST];
     hpcc.next_psn = row[G_ROCE_NEXT_PSN];
     hpcc.snd_una = row[G_ROCE_SND_UNA];
-    hpcc.pacer.credit_quanta =
-        u128::from(row[G_RATE_CREDIT_LOW]) | (u128::from(row[G_RATE_CREDIT_HIGH]) << 64);
     hpcc.window_bytes = window_bytes;
     hpcc.reference_window_bytes = reference_window_bytes;
     hpcc.current_rate_bps = current_rate_bps;
     hpcc.last_update_seq = row[G_HPCC_LAST_UPDATE_SEQ];
     hpcc.smoothed_u_q32 = row[G_HPCC_SMOOTHED_U];
     hpcc.inc_stage = inc_stage;
-    hpcc.window_parked = flag_word(row[G_ROCE_WINDOW_PARKED])?;
-    hpcc.pacer_armed = flag_word(row[G_ROCE_PACER_ARMED])?;
+    hpcc.pacer_armed = flag_word(row[G_PACER_ARMED])?;
     hpcc.rto_deadline_ns = row[G_ROCE_RTO_DEADLINE];
     Ok(())
 }
@@ -255,45 +245,9 @@ pub(crate) fn hpcc_data_packet_estimate(
         .saturating_sub(generator.bytes_emitted))
     .div_ceil(mtu);
     let resend = (generator.bytes_emitted.saturating_sub(hpcc.snd_una)).div_ceil(mtu);
-    let ticks = crate::validate::hpcc_frame_slots(image.stop_time_ns, generator, &hpcc);
+    let ticks =
+        crate::validate::frame_slots(image.stop_time_ns, generator, &hpcc.pacer, hpcc.pacer_armed);
     usize::try_from((u128::from(fresh) + u128::from(resend) + 1).min(ticks)).unwrap_or(usize::MAX)
-}
-
-/// Outward-safe transition bound for one HPCC queue pair (matching `roce_transition_bound`).
-/// `releases` bounds the RESUMEs or credit returns, each of which can restart the pair.
-pub(crate) fn hpcc_transition_bound(
-    image: &SimulationImage,
-    generator: &FlowGeneratorState,
-    hpcc: HpccGenerator,
-    releases: usize,
-) -> usize {
-    let stop = image.stop_time_ns;
-    let Ok(frames) = u64::try_from(crate::validate::hpcc_frame_slots(
-        image.stop_time_ns,
-        generator,
-        &hpcc,
-    )) else {
-        return usize::MAX;
-    };
-    let timeouts = crate::validate::ticks_from(0, stop, hpcc.rto_ns);
-    let ticks = crate::validate::hpcc_ticks(
-        stop,
-        &hpcc,
-        frames,
-        frames.saturating_add(image.initial_packets.len() as u64),
-        u64::try_from(timeouts).unwrap_or(u64::MAX),
-        releases as u128,
-    );
-    let hops = image
-        .flows
-        .get(generator.flow.0 as usize)
-        .map_or(0, |flow| {
-            flow.route.len().max(flow.reverse_route.len()) as u64
-        });
-    let packet_transitions = frames
-        .saturating_mul(2)
-        .saturating_mul(1_u64.saturating_add(hops.saturating_mul(3)));
-    usize::try_from(ticks + timeouts + u128::from(packet_transitions)).unwrap_or(usize::MAX)
 }
 
 /// Planned sizes of the flat `hpcc_region` appended to `tcp_state`.
@@ -860,7 +814,6 @@ mod tests {
                 pacing_interval_ns: 84,
                 mtu_bytes: 1_000,
                 total_bytes: 20_000,
-                credit_quanta: (u128::from(0x1234_5678_u64) << 64) | 0x9abc_def0,
             },
             config,
             pacing_timer_payload: PayloadId(42),
@@ -876,7 +829,6 @@ mod tests {
             int_wire_bytes: 16,
             inc_stage: 2,
             pacer_armed: false,
-            window_parked: true,
         }
     }
 
@@ -891,7 +843,6 @@ mod tests {
         let mut decoded = original;
         decoded.next_psn = 0;
         decoded.snd_una = 0;
-        decoded.pacer.credit_quanta = 0;
         decoded.window_bytes = hpcc::window_min(original.config);
         decoded.reference_window_bytes = hpcc::window_min(original.config);
         decoded.current_rate_bps = original.config.min_rate_bps;
@@ -899,12 +850,11 @@ mod tests {
         decoded.smoothed_u_q32 = 0;
         decoded.inc_stage = 0;
         decoded.pacer_armed = true;
-        decoded.window_parked = false;
         decoded.rto_deadline_ns = 0;
         decode_hpcc_generator(&row, &mut decoded).expect("valid HPCC row must decode");
         assert_eq!(decoded, original);
 
-        // Moving `G_RATE_FIRST` is allowed (window park restart / stage release).
+        // Moving `G_RATE_FIRST` is allowed (a frame, or a stage release).
         let mut moved_anchor = row;
         moved_anchor[G_RATE_FIRST] = 777;
         decode_hpcc_generator(&moved_anchor, &mut decoded).expect("re-anchored HPCC row decodes");

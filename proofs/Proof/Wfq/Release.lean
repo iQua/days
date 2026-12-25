@@ -6,7 +6,7 @@ pause mask. A mismatched completion never runs the discipline. -/
 namespace WfqProof
 
 open Aeneas Aeneas.Std Result RustTime RustTime.event RustTime.image RustTime.scalar
-open LeanGuard.Days.Semantics PfcControl PfcControl.HostRole PfcControl.SwitchRole
+open LeanGuard.Days.Semantics PfcControl PfcControl.PortQueue PfcControl.SwitchRole
 open PfcControl.Switch
 
 variable {A T : Type} {a : wfq.Arithmetic A Q Nat} {table : wfq.Tags T Q} {get : Lookup T}
@@ -60,7 +60,7 @@ theorem release (ex : Exact a) (map : Table table get) (live : Live get s ids (s
       else result.1 = .Ok (if pending then none else next) ∧
         result.2.2.2.val = departed.val + 1 := by
   obtain ⟨out, retired, call⟩ := retire ex map live e rate time counted
-  have add := HostRole.increment departed
+  have add := PortQueue.increment departed
   refine ⟨out, ?_⟩
   simp only [pfc.egress.complete, same, ite_true, BuiltinFnOnce, call, bind_ok,
     core.result.Result.Insts.CoreOpsTry.branch, lift, retired, true_and]

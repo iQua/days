@@ -1,6 +1,6 @@
 import Proof.Dispatch.StageAnswer
 import Proof.Dispatch.StageDone
-import Proof.Dispatch.RoceFeedback
+import Proof.Dispatch.Reaction
 
 /-! # The end of a queue pair, for the stages that wait for it
 
@@ -67,16 +67,16 @@ theorem PairEnds.senders {net : image.SimulationImage} {ack : image.PacketDescri
 /-- **The step after the reaction of a pair**: if the pair has `ended`, the stages that wait for
     it count it, and those that are ready start. -/
 def PairFollows (net : image.SimulationImage) (node : event.NodeId) (now : U64)
-    (sel : Option roce_selective.HostSelectiveRoceState) (ended : Option (U64 × U64 × U64)) (ack : image.PacketDescriptor)
+    (ended : Option (U64 × U64 × U64)) (ack : image.PacketDescriptor)
     (b : Board) (ms : List Begun) (c : Board) : Prop :=
   match ended with
   | none => ms = [] ∧ c = b
-  | some (number, origin, bytes) => ∃ b1, PairEnds net ack number origin bytes b b1 ∧ Ensues net node now sel b1 ms c
+  | some (number, origin, bytes) => ∃ b1, PairEnds net ack number origin bytes b b1 ∧ Ensues net node now b1 ms c
 
-theorem PairFollows.once {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {ended : Option (U64 × U64 × U64)}
+theorem PairFollows.once {net : image.SimulationImage} {node : event.NodeId} {now : U64} {ended : Option (U64 × U64 × U64)}
     {ack : image.PacketDescriptor} {b c c' : Board} {ms ms' : List Begun}
-    (one : PairFollows net node now sel ended ack b ms c)
-    (two : PairFollows net node now sel ended ack b ms' c') : c' = c ∧ ms' = ms := by
+    (one : PairFollows net node now ended ack b ms c)
+    (two : PairFollows net node now ended ack b ms' c') : c' = c ∧ ms' = ms := by
   cases ended with
   | none => obtain ⟨rfl, rfl⟩ := one; obtain ⟨rfl, rfl⟩ := two; exact ⟨rfl, rfl⟩
   | some t =>
@@ -96,7 +96,7 @@ theorem counted_keeps {sel : Option roce_selective.HostSelectiveRoceState} {b : 
   obtain ⟨rfl, C, table, keys⟩ := locally_completed (fixed := plannedOf) (fun _ _ => rfl) run
   exact ⟨rfl, keys, fun _ g at' idle => ⟨g, at', rfl, idle⟩, id, rfl, C.same, fun old j g r t there stage off tcp => by
     obtain ⟨r0, was, live⟩ := C.live j r stage
-    exact old j g r0 t there was (live.trans off) tcp, table, fun _ old => (completed_indexed run old).1, completed_heard run⟩
+    exact old j g r0 t there was (live.trans off) tcp, table, fun _ old => (completed_indexed run old).1, completed_heard run, rfl⟩
 
 /-- **The shipped `complete_pair`** takes the step `PairEnds`. -/
 theorem pair_ended {x y : Rust} {node : image.NodeDescriptor} {ack : image.PacketDescriptor} {number origin bytes : U64}
@@ -180,7 +180,7 @@ private theorem paired {SPRAY : Bool} {x x1 y : Rust} {node : image.NodeDescript
     (host : (states x.hosts)[node.state_slot.val]? = some s) (index : (indices x.hosts)[node.state_slot.val]? = some i)
     (ends : scalar.host.TransitionState.complete_pair x node ack number origin bytes noCauses = ok (.Ok (), x1, causes))
     (act : scalar.host.TransitionState.activate_causes SPRAY x1 node a causes mid = ok (.Ok (), y, out)) :
-    ∃ c ms q last, PairFollows x.image node.id a.key.time_ns s.roce_selective (some (number, origin, bytes)) ack (boardOf x s i noCauses) ms c ∧
+    ∃ c ms q last, PairFollows x.image node.id a.key.time_ns (some (number, origin, bytes)) ack (boardOf x s i noCauses) ms c ∧
       EndStarts SPRAY x y node a s i c ms q last mid out := by
   obtain ⟨s', i', b, host', index', step, rfl, keys, K, senders, _, R, hs, rfl⟩ := pair_ended supplied.whole ends
   obtain rfl := Option.some.inj (host.symm.trans host')
@@ -209,7 +209,7 @@ theorem followed {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : 
     (supplied : Supplied x node.id s i noCauses) (owner : node.id = a.target)
     (host : (states x.hosts)[node.state_slot.val]? = some s) (index : (indices x.hosts)[node.state_slot.val]? = some i)
     (run : AfterPair SPRAY x y node a ack ended mid out) :
-    ∃ c ms q last, PairFollows x.image node.id a.key.time_ns s.roce_selective ended ack (boardOf x s i noCauses) ms c ∧
+    ∃ c ms q last, PairFollows x.image node.id a.key.time_ns ended ack (boardOf x s i noCauses) ms c ∧
       EndStarts SPRAY x y node a s i c ms q last mid out := by
   cases ended with
   | none =>
@@ -304,8 +304,8 @@ theorem written_here {s s' : image.HostState} {position : Usize} {g g' : image.F
   exact List.mem_of_getElem? (List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1)
 
 /-- Stages start only after feedback that ends its pair. -/
-theorem PairFollows.ended {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {ended : Option (U64 × U64 × U64)}
-    {ack : image.PacketDescriptor} {b c : Board} {ms : List Begun} (one : PairFollows net node now sel ended ack b ms c) (some' : ms ≠ []) :
+theorem PairFollows.ended {net : image.SimulationImage} {node : event.NodeId} {now : U64} {ended : Option (U64 × U64 × U64)}
+    {ack : image.PacketDescriptor} {b c : Board} {ms : List Begun} (one : PairFollows net node now ended ack b ms c) (some' : ms ≠ []) :
     ended ≠ none := by
   rintro rfl
   exact some' one.1

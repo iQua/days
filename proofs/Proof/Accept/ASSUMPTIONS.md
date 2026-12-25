@@ -2,8 +2,8 @@
 
 `Accepted` ([Accepted.lean](Accepted.lean)) lists what `validate_passes`
 ([validate.rs](../../../executor/src/validate.rs)) checked of an image. `Accepted.premises`, `Accepted.watching` and `Accepted.walks`
-prove from it the premises of `whole_run` about the image. `accepted_run`, `accepted_on_spec` and `accepted_swift_on_spec`
-([Run.lean](Run.lean)) and `accepted_spraying_on_spec` ([SprayOnSpec.lean](SprayOnSpec.lean)) state the theorems about a run for an accepted image.
+prove from it the premises of `whole_run` about the image. `accepted_run` ([Run.lean](Run.lean)), `accepted_on_spec`
+and `accepted_swift_on_spec` ([RunOnSpec.lean](RunOnSpec.lean)) and `accepted_spraying_on_spec` ([SprayOnSpec.lean](SprayOnSpec.lean)) state the theorems about a run for an accepted image.
 `accepted_hole_resent` and `accepted_swift_hole_resent` add one property of TCP in a run: below the recovery point each hole that an
 acknowledgment uncovers is in the queue of the host after the step of this acknowledgment, as a segment sent again
 ([HoleResent.lean](../Dispatch/OnSpec/HoleResent.lean)). They say nothing about its delivery: the network may drop it again. `accepted_rounds_exist` says that a run of an accepted image can be
@@ -52,12 +52,13 @@ One line for each fact that a theorem here takes and that no extracted function 
   monitor controls.
 - **`bound.windows`.** That `validate_hpcc_generator` makes its two calls for each HPCC sender. The second one also refuses a sender with a
   closed window that is not `Blocked`.
-- **`parking`.** That `validate_pfc` and `validate_credit` call `parked::agrees` for the sets of a host's link and the result of `parked::expected`
-  for the senders of the host, that `validate_hpcc_state` calls `parked::vacant` for a link with neither PFC nor credits, and that `validate_generators` calls
-  `qp::schedule`, `selective::schedule` or `parked::stuck` for each queue pair, with a closure that calls `parked::stops` for the link and the class of
-  the flow. That the sets hold exactly the pairs that wait for the link is proved from these results (`Parking.sound`, `Parking.recovers`).
-- **`vetted`.** That the four calls reach each Swift sender and each Swift receiver, and that the packet given to the check of a receiver is the
-  packet of the image with the number of its drain timer.
+- **`carded`.** That `validate_card` calls `card::waiting` for the senders of each host, with their stages and the host's selective records,
+  gives the result to `card::agrees` with the sets of the card, and calls `card::round` for the card. That it refuses a host without a card if one of its
+  senders takes part in the round (`card::takes_part`). That `validate_generators` calls for each queue pair the check of its tick and its status:
+  `qp::schedule`, `card::status` or `swift::validate_sender_timers`, with what the shipped `need` returns for the pair. That the sets hold exactly
+  the pairs that wait for the card is proved from these results (`Carded.attended`).
+- **`vetted`.** That the check reaches each Swift receiver, with the sender of its flow, and that the packet given to it is the packet of the
+  image with the number of its drain timer.
 - **`constants` and `rates`.** That the calls reach each constant source without a stage, and each token bucket source. `constants.whole`
   also says that `full_packet` accepted each packet of such a source.
 - **`hpcc`.** That `validate_hpcc_state` calls `wrong_receiver` for each host with Go-back-N receivers. It checks the bytes, the count of packets and the
@@ -67,13 +68,16 @@ One line for each fact that a theorem here takes and that no extracted function 
   stage `stages::join` for a list of predecessors, with the result of `is_sorted_by`, and `stages::locals` with what `localRead` reads of each local
   one. No image here has a stage with two or more predecessors on one
   side, so these images say nothing about `stages::join`.
-- **`rested` and `awake`.** That the check of each queue pair whose stage has not started calls `unreleased`, and that `validate_packets` calls
-  `senders::awake` for each data or feedback packet with the sender of its flow and its stage.
+- **`rested` and `awake`.** That the check of each queue pair whose stage has not started calls `unreleased`, with the selective record of its flow
+  if the host has one, and that `validate_packets` calls `senders::awake` for each data or feedback packet with the sender of its flow and its stage.
 - **`timed`.** That `validate_compute_stage` and `validate_notify_timer` check the packet of each scheduled timer, and give `senders::ticks_once` the
   number of its events at the host and time of the timer.
 - **`ticked`.** That `validate_events` calls `senders::tick` for the packet of each pending pacing timer, and `senders::ticks_at` with the flow of
   that packet and the host of the event.
-- **`asked`.** That `validate_generators` makes the calls of `Questioned` for each sender, for a TCP sender from `tcp::positive_sizes` to `tcp::armed`.
+- **`asked`.** That `validate_generators` makes the calls of `Questioned` for each sender: for a TCP sender from `tcp::positive_sizes` to `tcp::armed`,
+  for a RoCE sender `qp::state`, or `selective::state` and `selective::timeout` with the record of its flow, for an HPCC sender
+  `validate_generator_state`, and for a Swift sender `validate_sender_config` and `validate_sender_state`. That each queue pair starts in a state of its
+  specification is proved from these calls, `bound`, `carded` and `rested` (`senders_of`).
 - **`typed`, `streamed` and `swifts`.** That `validate_generators` calls `senders::carries` for each packet other than a timer token, with the
   transport that `GeneratorTransport::of` gives to the sender of its flow, `tcp::sequences` for each TCP sender, with an iterator over the packets
   of its flow, and that `validate_roce_packets` calls `swift::validate_packet` for each packet of Swift and refuses one whose flow has no sender.

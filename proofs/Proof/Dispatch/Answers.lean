@@ -57,7 +57,7 @@ structure Answered (image : SimulationImage (family R)) (replies : Replies R) (h
   does : replies n.kind input a plan timer
   request : Request req (wire a mark) timer
   joins : Joins image n a mark from' to' q busy marks plan.join rows
-  sent : ∃ last out, Batch a seq Plain.blank rows last out
+  sent : ∃ last out, Batch a seq noChildren rows last out
   wires : rows.map Recorded.wire = emits a seq.val plan.ops
   result : r = answered image a mark seq.val p busy marks plan timer
 
@@ -130,7 +130,7 @@ theorem Answers.returned (call : Answers image replies h n a mark input seq rows
     rw [role_round_trip, call.branch]
   have request := call.request
   obtain rfl := call.result
-  exact ⟨Plain.blank, last, out, call.owner, resolved, keep, rfl, batch, call.wires.symm, request⟩
+  exact ⟨noChildren, last, out, call.owner, resolved, keep, rfl, batch, call.wires.symm, request⟩
 
 /-- The result is a function of the arm's inputs, if the protocol is. -/
 theorem Answers.determinate

@@ -60,16 +60,6 @@ theorem new_runtime {mode : scalar.ObservationMode} {x : Rust} (has : im.spray =
   cases Completion.same choose
   exact ⟨(blank first).1, runtime, build, rfl⟩
 
-theorem flows_copied : Cloned.Copies spray.SprayFlowState.Insts.CoreCloneClone := by
-  have words32 : Cloned.Copies core.clone.CloneU32 := fun _ => rfl
-  have back : Cloned.Copies spray.SprayFeedbackState.Insts.CoreCloneClone := by
-    intro s
-    simp [spray.SprayFeedbackState.Insts.CoreCloneClone.clone, Cloned.vec Cloned.words, Cloned.vec words32, lift, core.clone.impls.CloneU64.clone,
-      core.clone.impls.CloneU32.clone]
-  intro s
-  simp [spray.SprayFlowState.Insts.CoreCloneClone.clone, Cloned.option back, lift, core.clone.impls.CloneU64.clone, core.clone.impls.CloneU32.clone,
-    core.clone.impls.CloneBool.clone]
-
 /-- The sprayer starts with the flows of the plan and with empty caches. -/
 theorem runtime_flows {runtime : scalar.SprayRuntime} (few : plan.packet_choices.val.length ≤ 2 ^ 30)
     (run : scalar.SprayRuntime.for_scalar plan = ok runtime) :
@@ -89,7 +79,7 @@ theorem runtime_flows {runtime : scalar.SprayRuntime} (few : plan.packet_choices
   subst empty
   obtain ⟨rfl, _, _⟩ := choices_loop few _ rfl (by simp [StoreInv, StoreProof.Distinct]) (by simp [StoreProof.storeSize])
     (by rw [show (0#usize : Usize).val = 0 from rfl, List.take_zero]; rfl) load
-  rw [Cloned.vec flows_copied] at clone
+  rw [Cloned.vec Cloned.flows_copied] at clone
   cases Completion.same clone
   exact (by simpa using dense : plan.flows = flows ∧ caches' = caches).1.symm
 

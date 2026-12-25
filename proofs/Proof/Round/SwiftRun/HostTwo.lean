@@ -26,6 +26,6 @@ literal second.children := second.shown.2.2
 evaluation second.taken := scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.take_timers_into (HPCC := false) (SPRAY := false) (SWIFT := true) second.after start.requests
   using [second.after, start.requests]
 literal second.state := second.taken.1
-evaluation second.handed := scalar.residency.hand_over StoreProof.shippedStore second.state.packets two.event.payload false using [second.state, two.event, StoreProof.shippedStore]
+evaluation second.handed := scalar.residency.hand_over StoreProof.shippedStore second.state.packets 6#u64 false using [second.state, two.event, StoreProof.shippedStore]
 
 end DispatchProof.Accept.Swift.Whole

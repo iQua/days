@@ -1,139 +1,80 @@
+import Proof.Accept.Checked
 import Proof.Accept.Stages
 import Proof.Accept.Images.StagesSelective
-import Proof.Dispatch.OnSpec.StageWaits
-import Proof.Dispatch.OnSpec.StageSelective
-import Proof.Dispatch.OnSpec.StageRate
-import Proof.Dispatch.OnSpec.HostControl
+import Proof.Dispatch.OnSpec.StageRun
 
-/-! # Compiled images that meet the premises of the rows with stages
+/-! # The hosts of a run from an accepted image
 
-Two ring all-reduces of two hosts, from [Stages.toml](../../../../tests/accept/Stages.toml) and
-[StagesSelective.toml](../../../../tests/accept/StagesSelective.toml). The second one uses selective recovery on a link that PFC can pause. In
-both, two of the four pairs wait for a stage that has not started. `Accepted` has `Startable` for both, and `resting_run`
-says without a premise about the image that a shipped run from it never has a packet of a pair that waits. `linked_run` says the
-same of the waiting sets of a link that PFC can pause, and `sleeping_waits` has a pair with data and no tick that is in no set. No run
-from these images is evaluated. -/
+`accepted_stands` says that each host of a shipped run is in a valid state at each of its steps (`HostStands`), if the validator accepted
+the image. It has no other premise about the image. `accepted_swift_stands` says the same of a run with Swift.
+
+The image of [StagesSelective.toml](../../../../tests/accept/StagesSelective.toml) is a ring all-reduce of two hosts with selective recovery, on
+links that PFC can pause. Two of its four pairs wait for a stage that has not started. The validator accepts it (`image_accepted`), and
+`sleeping_does_not_stand` shows on it why `HostStands` treats such a pair apart. No run from this image is evaluated. -/
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
 open DispatchProof Model Completion SwitchArm Assembly Start
 open HostArm (kindOf pathsOf)
 open DispatchProof.Small DispatchProof.Accept
 
-/-- **`shipped_resting` for an image that the validator accepted**, without a premise about its stages. -/
-theorem DispatchProof.Accept.accepted_resting {HeapT M A Y : Type} [Ord M] {HPCC SPRAY SWIFT : Bool} {c : Containers HeapT M A}
-    {d : Driver A Rust Y} {sides : Start.Sides} {im : image.SimulationImage} {x final : Rust} {log : List (Visit HeapT M Rust)} {last'}
-    (a : Accepted HPCC SPRAY SWIFT im last') (plain : SWIFT = false) {mode : scalar.ObservationMode}
-    (start : Start.Starts im mode x) {t : DispatchProof.Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
-    (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) {q last : Queue HeapT M} {before after : MachineState Rows} {y : Y}
-    {frames : List (Frame Rows)}
+namespace DispatchProof.Accept
+
+variable {HeapT M A Y : Type} [Ord M] {c : Containers HeapT M A} {d : Driver A Rust Y} {sides : Start.Sides} {im : image.SimulationImage}
+  {x final : Rust} {log : List (Visit HeapT M Rust)} {mode : scalar.ObservationMode} {q last : Queue HeapT M} {before after : MachineState Rows}
+  {y : Y} {frames : List (Frame Rows)} {id slot : Nat} {a : Raw} {mark : Bool} {input : RoleState Rows .host} {res : TransitionResult Rows .host}
+
+/-- **Each host of a run without Swift from an accepted image is in a valid state** at each of its steps. -/
+theorem accepted_stands {HPCC SPRAY : Bool} {last'} (accepted : Accepted HPCC SPRAY false im last') (start : Start.Starts im mode x)
+    {t : DispatchProof.Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
+    (init : InitialMachine (Start.first HPCC SPRAY c d sides im x log).setting.image before)
+    (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t)
     (run : let r := (Start.first HPCC SPRAY c d sides im x log).setting
-      Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
-    ∀ f ∈ frames, ∃ s, OnSpec.Resting (Start.first HPCC SPRAY c d sides im x log).setting s ∧ f.parent ∈ s.pending ∧
-      f.input = s.localState f.node := by
-  subst plain
-  intro f mem
-  obtain ⟨s, rests, _, rest⟩ := OnSpec.shipped_resting a.premises.1 a.recovery a.startable start o run f mem
-  exact ⟨s, rests, rest⟩
+      Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after)
+    (mem : (⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ : Frame Rows) ∈ frames) : OnSpec.HostStands im input.privateState.rest :=
+  (OnSpec.shipped_stands accepted.premises.1 accepted.checked.toHostsStart start init o run mem).1
 
-/-- What `accepted_resting` says of each shipped run from the image `im`, in short. -/
-def DispatchProof.Accept.RestingRun (im : image.SimulationImage) : Prop :=
-  ∀ {HeapT M A Y : Type} [Ord M] {c : Containers HeapT M A} {d : Driver A Rust Y} {sides : Start.Sides} {x final : Rust}
-    {log : List (Visit HeapT M Rust)} {mode : scalar.ObservationMode} (_ : Start.Starts im mode x)
+/-- **Each host of a run with Swift from an accepted image is in a valid state** at each of its steps. -/
+theorem accepted_swift_stands {last'} (accepted : Accepted false false true im last') (start : Start.Starts im mode x)
     {t : DispatchProof.Tables d (Start.first false false c d sides im x log).setting.image}
-    (_ : Driven (Start.first false false c d sides im x log).setting t) {q last : Queue HeapT M} {before after : MachineState Rows} {y : Y}
-    {frames : List (Frame Rows)}
-    (_ : let r := (Start.first false false c d sides im x log).setting
-      Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after),
-    ∀ f ∈ frames, ∃ s, OnSpec.Resting (Start.first false false c d sides im x log).setting s ∧ f.parent ∈ s.pending ∧
-      f.input = s.localState f.node
+    (init : InitialMachine (Start.first false false c d sides im x log).setting.image before)
+    (o : Driven (Start.first false false c d sides im x log).setting t)
+    (run : let r := (Start.first false false c d sides im x log).setting
+      Execution c d r.image (pinned (Dispatched (swiftBodies r)) origin) r.shape q before x y last final log frames after)
+    (mem : (⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ : Frame Rows) ∈ frames) : OnSpec.HostStands im input.privateState.rest := by
+  obtain ⟨_, _, p⟩ := accepted.premises.1
+  exact (OnSpec.swift_stands p accepted.checked.toHostsStart start init o run mem).1
 
-namespace DispatchProof.Accept.Stages
-open DispatchProof.OnSpec
-attribute [local congr] lazy
-set_option maxHeartbeats 4000000
-/-- **No state of a shipped run from this image has a packet of a pair that waits for its stage.** -/
-theorem resting_run : RestingRun compiled := fun start _ o _ _ _ _ _ _ run => by
-  obtain ⟨_, a⟩ := image_accepted
-  exact accepted_resting a rfl start o run
-end DispatchProof.Accept.Stages
+end DispatchProof.Accept
 
 namespace DispatchProof.Accept.StagesSelective
-open DispatchProof.OnSpec
+
 attribute [local congr] lazy
 set_option maxHeartbeats 4000000
-
-parking_premise
-
-theorem received : DispatchProof.Accept.Attended compiled := by
-  apply received_of
-  each []
-  all_goals
-    intro state has
-    obtain rfl := Option.some.inj has
-    each []
-    all_goals
-        first
-          | (refine ⟨hosts[0], List.mem_cons_self, _, List.mem_cons_self, _, _, rfl, rfl, ⟨_, by compute; exact ⟨rfl, rfl⟩⟩, ?_⟩
-             compute [no_bits, first_word, first_bit]; done)
-          | (refine ⟨hosts[0], List.mem_cons_self, _, List.mem_cons_of_mem _ List.mem_cons_self, _, _, rfl, rfl,
-               ⟨_, by compute; exact ⟨rfl, rfl⟩⟩, ?_⟩
-             compute [no_bits, first_word, first_bit]; done)
-          | (refine ⟨hosts[1], List.mem_cons_of_mem _ List.mem_cons_self, _, List.mem_cons_self, _, _, rfl, rfl,
-               ⟨_, by compute; exact ⟨rfl, rfl⟩⟩, ?_⟩
-             compute [no_bits, first_word, first_bit]; done)
-          | (refine ⟨hosts[1], List.mem_cons_of_mem _ List.mem_cons_self, _, List.mem_cons_of_mem _ List.mem_cons_self, _, _, rfl, rfl,
-               ⟨_, by compute; exact ⟨rfl, rfl⟩⟩, ?_⟩
-             compute [no_bits, first_word, first_bit]; done)
-
-theorem vetted : OnSpec.Vetted compiled := by apply vetted_of; each [HostArm.receiversOf] <;> simp
-
-theorem rates : OnSpec.RatesAll compiled := rates_of (by look [])
-
-theorem constants : OnSpec.ConstantsAll compiled := by
-  apply constants_of
-  each [List.zipIdx_cons, List.zipIdx_nil]
-  all_goals left; look []
-
-replies_premise
 
 list_premises
 extra_premises
+answered_premise
 table_premises 6#u64
 notes_premise
 path_premises
-selective_premises
 transport_premises false
-sender_premises asked
+sender_premises
 durations_premise
 /-- **The validator accepted the image.** -/
 theorem image_accepted : ∃ last, Accepted false false false compiled last := by accepted
-/-- **No state of a shipped run from this image has a packet of a pair that waits for its stage.** -/
-theorem resting_run : RestingRun compiled := fun start _ o _ _ _ _ _ _ run => by
-  obtain ⟨_, a⟩ := image_accepted
-  exact accepted_resting a rfl start o run
 
-/-- **In each state of a shipped run from this image, the waiting sets of a host hold exactly the pairs whose stage has started and that wait
-    for the link.** -/
-theorem linked_run {HeapT M A Y : Type} [Ord M] {c : Containers HeapT M A} {d : Driver A Rust Y} {sides : Start.Sides} {x final : Rust}
-    {log : List (Visit HeapT M Rust)} {mode : scalar.ObservationMode} (start : Start.Starts compiled mode x)
-    {t : DispatchProof.Tables d (Start.first false false c d sides compiled x log).setting.image}
-    (o : Driven (Start.first false false c d sides compiled x log).setting t) {q last : Queue HeapT M} {before after : MachineState Rows} {y : Y}
-    {frames : List (Frame Rows)}
-    (run : let r := (Start.first false false c d sides compiled x log).setting
-      Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
-    ∀ f ∈ frames, HostLinks compiled f.node f.input := by
-  obtain ⟨_, a⟩ := image_accepted
-  have p := a.premises.1
-  exact linking (r := (Start.first false false c d sides compiled x log).setting) p.toPassed p.bound a.recovery p.separate a.startable rfl rfl
-    (shipped_sided p a.recovery a.startable start o run) start run
+/-- **A pair whose stage has not started does not stand.** The second pair of the first host has data left, but it neither waits at the
+    card nor has a tick. So `HostStands` says of such a pair that it is fresh (`PairFresh`). -/
+theorem sleeping_does_not_stand : ∃ g, hosts[0].generators.val[1]? = some g ∧ OnSpec.Dormant hosts[0].stages.val 1 ∧
+    ¬OnSpec.PairStands hosts[0].roce_selective g := by
+  refine ⟨_, rfl, ⟨_, rfl, rfl⟩, fun stands => ?_⟩
+  rcases stands with ⟨record, _⟩ | ⟨record, stands⟩ | stands | stands
+  · exact absurd (record.symm.trans (HostArm.recordFor_some (by compute; exact ⟨rfl, rfl⟩))) (by simp)
+  · cases record.symm.trans (HostArm.recordFor_some (by compute; exact ⟨rfl, rfl⟩))
+    have kind := stands.kind
+    cases kind
+    exact absurd (by decide) (show _ ≠ LeanGuard.Days.Turn.Need.send from stands.kept.fits)
+  · cases stands.kind
+  · cases stands.kind
 
-/-- **The condition on the stage is needed**: at the first host, the second pair has data to send and no next tick, and its stage has not
-    started. It is in no waiting set. -/
-theorem sleeping_waits : ∃ s ∈ compiled.host_states.val, ∃ g r o l, s.generators.val[1]? = some g ∧ g.kind = .Roce r ∧
-    HostArm.recordFor s.roce_selective g.flow = some o ∧ s.pfc = some l ∧ SelectiveProof.Held g r o ∧ ¬HasStarted s.stages 1 ∧
-    ∀ w ∈ l.pause_parked.val, HostArm.members w = [] := by
-  refine ⟨hosts[0], List.mem_cons_self, _, _, _, _, rfl, rfl, HostArm.recordFor_some (by compute; exact ⟨rfl, rfl⟩), rfl, ?_, ?_, ?_⟩
-  · exact ⟨by rfl, rfl⟩
-  · decide
-  · look [Small.eight]
 end DispatchProof.Accept.StagesSelective

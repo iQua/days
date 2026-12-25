@@ -1,6 +1,6 @@
 import Proof.Accept.Flags
 import Proof.Dispatch.WholeRun
-import Proof.Dispatch.OnSpec.Checked
+import Proof.Dispatch.Vouched
 
 /-! # What single calls of the validator say about an image
 

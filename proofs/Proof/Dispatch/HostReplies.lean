@@ -1,9 +1,12 @@
 import Proof.Dispatch.ArrivalLaws
 import Proof.Bisect
 import Proof.Dispatch.CreditLaws
+import Proof.Dispatch.HpccFeedback
 import Proof.Dispatch.HpccLaws
 import Proof.Dispatch.PauseLaws
 import Proof.Dispatch.ReceiverLaws
+import Proof.Dispatch.RoceFeedback
+import Proof.Dispatch.SelectiveFeedback
 import Proof.Dispatch.SelectiveLaws
 import Proof.Dispatch.StageLaws
 import Proof.Dispatch.TcpAckArrival
@@ -41,11 +44,11 @@ def Kind.replies (HPCC : Bool) (sent : Sent) (carried : Carried) : Kind → Repl
   | .roceData => roceDataReplies sent
   | .plainFeedback => feedbackReplies HPCC sent
   | .cnp => cnpReplies sent
-  | .roceFeedback => roceReplies sent
+  | .roceFeedback => pairReplies sent carried roceHears
   | .selectiveData => selectiveDataReplies sent
-  | .selectiveFeedback => selectiveReplies sent
+  | .selectiveFeedback => pairReplies sent carried selectiveHears
   | .hpccData => fun k input a plan timer => HPCC = true ∧ hpccDataReplies sent carried k input a plan timer
-  | .hpccFeedback => fun k input a plan timer => HPCC = true ∧ hpccReplies sent carried k input a plan timer
+  | .hpccFeedback => fun k input a plan timer => HPCC = true ∧ pairReplies sent carried hpccHears k input a plan timer
   | .pause => pauseReplies sent
   | .credit => creditReplies sent
   | .notice => noticeReplies sent
@@ -135,17 +138,23 @@ theorem Kind.brings {sent : Sent} {carried : Carried} {i : Kind} {input : RoleSt
     exact ⟨p, came, ⟨header, kind⟩, free⟩
   | plainFeedback => obtain ⟨p, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, kind⟩
   | cnp => obtain ⟨header, p, _, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, header, kind⟩
-  | roceFeedback => obtain ⟨p, header, nack, _, _, _, _, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, header, nack, kind⟩
+  | roceFeedback =>
+    obtain ⟨p, _, _, _, _, _, _, _, _, _, came, _, _, _, ⟨header, nack, _, _, _, _, _, _, kind, _⟩, _⟩ := does
+    exact ⟨p, came, header, nack, kind⟩
   | selectiveData =>
     obtain ⟨p, header, sel, position, r, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, has, chosen, _⟩ := does
     exact ⟨p, came, ⟨header, kind⟩, sel, position, r, has, chosen⟩
   | selectiveFeedback =>
-    obtain ⟨p, said, position, i, g, out, _, _, _, came, kind, _, _, _, reacts, _⟩ := does
-    exact ⟨p, came, ⟨said, kind⟩, reacts.has⟩
+    obtain ⟨p, _, _, _, _, _, _, _, _, _, came, _, _, _, hears, _⟩ := does
+    have has := selectiveHears_has hears
+    obtain ⟨said, _, _, _, _, _, _, _, _, kind, _⟩ := hears
+    exact ⟨p, came, ⟨said, kind⟩, has⟩
   | hpccData => obtain ⟨on, p, header, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, on, header, kind⟩
-  | hpccFeedback => obtain ⟨on, p, header, nack, _, _, _, _, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, on, header, nack, kind⟩
-  | pause => obtain ⟨p, header, _, _, _, _, _, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, header, kind⟩
-  | credit => obtain ⟨p, header, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, header, kind⟩
+  | hpccFeedback =>
+    obtain ⟨on, p, _, _, _, _, _, _, _, _, _, came, _, _, _, ⟨header, nack, _, _, _, _, _, _, _, _, _, _, _, kind, _⟩, _⟩ := does
+    exact ⟨p, came, on, header, nack, kind⟩
+  | pause => obtain ⟨p, _, _, _, _, _, came, _, ⟨header, _, _, kind, _⟩, _⟩ := does; exact ⟨p, came, header, kind⟩
+  | credit => obtain ⟨p, _, _, _, _, _, came, _, ⟨header, _, _, kind, _⟩, _⟩ := does; exact ⟨p, came, header, kind⟩
   | notice => obtain ⟨p, _, _, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, kind⟩
 
 /-- The state and the event fix the step of each kind. -/
@@ -159,11 +168,11 @@ theorem Kind.once {sent : Sent} {carried : Carried} (i : Kind) {k input a plan p
   | roceData => exact roce_data_once one two
   | plainFeedback => exact feedback_once one two
   | cnp => exact cnp_once one two
-  | roceFeedback => exact HostArm.once one two
+  | roceFeedback => exact pairReplies_once (hears := roceHears) roceHears_once one two
   | selectiveData => exact selective_data_once one two
-  | selectiveFeedback => exact selective_feedback_once one two
+  | selectiveFeedback => exact pairReplies_once (hears := selectiveHears) selectiveHears_once one two
   | hpccData => exact hpcc_data_once one.2 two.2
-  | hpccFeedback => exact hpcc_feedback_once one.2 two.2
+  | hpccFeedback => exact pairReplies_once (hears := hpccHears) hpccHears_once one.2 two.2
   | pause => exact pause_once one two
   | credit => exact credit_once one two
   | notice => exact notice_once two one

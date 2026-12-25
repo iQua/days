@@ -24,19 +24,6 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch core.result.Re
 /-- Host `n` has no state of selective repeat. -/
 def Bare (n : Node) (g : State) : Prop := ∀ s, (states g.hosts)[n.state_slot.val]? = some s → s.roce_selective = none
 
-/-- The selective pacing timer of a host without selective repeat is the plain one. -/
-theorem bare_pacing {SPRAY : Bool} {packet} (whole : g.local_node = none) (bare : Bare n g)
-    (run : scalar.host.TransitionState.host_roce_pacing_timer_dispatch_selective SPRAY g n parent packet children = ok (.Ok (), g', c)) :
-    scalar.host.TransitionState.host_roce_pacing_timer false g n parent packet children = ok (.Ok (), g', c) := by
-  unfold scalar.host.TransitionState.host_roce_pacing_timer_dispatch_selective scalar.host.TransitionState.has_selective_sender at run
-  obtain ⟨r, read, run⟩ := bound run
-  obtain ⟨_ | s, read, look⟩ := bound read
-  swap
-  · simp at look; subst look; simp at run
-  simp [bare _ (HostArm.state_read whole read), scalar.selective.find_sender] at look
-  subst look
-  simpa using run
-
 /-- Storing the sender that was read changes nothing. -/
 theorem sender_same {flow p v back} (whole : g.local_node = none) (run : scalar.TransitionState.flow_source_mut g n flow = ok (.Ok (some (p, v)), back)) :
     back (.Ok (some (p, v))) = g ∧ ∃ s, (states g.hosts)[n.state_slot.val]? = some s ∧ v.selective = s.roce_selective := by

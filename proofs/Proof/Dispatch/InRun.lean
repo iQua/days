@@ -206,6 +206,15 @@ structure Resides (image : SimulationImage S) (reads : Reads S X T V W) (x y : X
   logs : reads.once x → (∀ p, reads.listed x p → Below image reads.counter s p) →
     reads.once y ∧ ∀ p, reads.listed y p → reads.listed x p ∨ p ∈ r.nextState.serviceQueue
 
+/-- **The call builds the packet `p` and sends it at once.** The packet is new, its transmission starts here in
+    this call, and it has its path. It never waits in the queue. -/
+structure Direct (image : SimulationImage S) (reads : Reads S X T V W) (y : X) (s : MachineState S)
+    {n : NodeDescriptor} (r : TransitionResult S n.kind) (p : Nat) : Prop where
+  serves : p ∈ r.nextState.committedService
+  unused : Unused image s p
+  known : ∃ t, reads.identity y p = some t ∧ reads.queued t
+  path : reads.chosen y p ≠ none
+
 /-- **What each arm owes about its call from `x` to `y`** at LP `n`, for event `e`,
     besides its effect on the machine. An LP makes new packet ids with its
     `counter`. -/
@@ -219,8 +228,8 @@ structure Stores (image : SimulationImage S) (reads : Reads S X T V W) (x y : X)
   still : reads.still y
   /-- A stored packet keeps the path that was chosen for it. -/
   chosen : ∀ p w, reads.chosen x p = some w → reads.identity y p ≠ none → reads.chosen y p = some w
-  /-- Only a packet that joins the queue gets a path choice. -/
-  noted : ∀ p, reads.noted y p → reads.noted x p ∨ p ∈ r.nextState.serviceQueue
+  /-- Only a packet that joins the queue, or that is sent at once, gets a path choice. -/
+  noted : ∀ p, reads.noted y p → reads.noted x p ∨ p ∈ r.nextState.serviceQueue ∨ Direct image reads y s r p
   /-- The choice of a packet is dropped only when the packet leaves the store. -/
   spent : ∀ p, reads.spent y p → reads.spent x p ∨
     reads.noted x p ∧ (reads.identity y p ≠ none → reads.identity x p = none)
@@ -242,9 +251,9 @@ structure Stores (image : SimulationImage S) (reads : Reads S X T V W) (x y : X)
       it is, if the call sets its timer once more. -/
   carries : ∀ c ∈ r.children, Books image c → ∃ u, reads.content y c.payload = some u ∧ reads.bare u ∧
     (Books image e → c.payload = e.payload → reads.content x e.payload = some u)
-  /-- A packet of the service lane that the call sends over a link waited in the queue. -/
-  flies : ∀ c ∈ r.children, c.kind = .remoteArrival → c.payload ∈ (s.localState n).serviceQueue ∨
-    (image.packetIdentity c.payload).kind.deliveryLane ≠ some .service
+  /-- A packet of the service lane that the call sends over a link waited in the queue, or it is new. -/
+  flies : ∀ c ∈ r.children, c.kind = .remoteArrival → (c.payload ∈ (s.localState n).serviceQueue ∨
+    (image.packetIdentity c.payload).kind.deliveryLane ≠ some .service) ∨ Direct image reads y s r c.payload
   resides : Resides image reads x y s n e r
 
 /-- The CE bit of an event: the bit that `y` stores for its packet, if the event
@@ -444,7 +453,11 @@ theorem Residing.step {image : SimulationImage S} {reads : Reads S X T V W} {cut
       · exact silent b new comes
       · exact still b old comes
     · rcases after b mem with new | ⟨old, _⟩
-      · exact absurd (is ▸ (moves.starts b new done).2.2) (off n member)
+      · obtain ⟨_, busy, queued | unused⟩ := moves.starts b new done
+        · exact absurd (is ▸ queued) (off n member)
+        · rcases moves.travels.serves _ busy with held | ⟨c, child, came, same⟩
+          · exact absurd held (unused.1 n member)
+          · exact absurd (same.trans is) (silent c child (.inl came))
       · exact bits b old done is
   · by_cases eq : m = n
     · subst eq
@@ -644,7 +657,7 @@ theorem Stage.sent (stage : Stage c d image clear reads course x₀ events log x
     (stop : d.stop.val = image.stopTimeNs) (ids : UniqueNodeIds image) (owned : ExactStateOwnership image)
     (call : Call d image c.marks reads.timers x y s n h a old out) {e : Raw} (mem : e ∈ out.val)
     (kind : e.kind = .TxComplete) (home : e.target.val = (descriptor n).id)
-    (waits : e.payload.val ∈ (s.localState (descriptor n)).serviceQueue) :
+    (waits : e.payload.val ∈ (s.localState (descriptor n)).serviceQueue ∨ ¬Below image reads.counter s e.payload.val) :
     (valuesOf reads image x₀ events log).sent (descriptor n).kind (descriptor n).stateSlot e.payload.val =
       reads.mark y e.payload.val := by
   obtain ⟨done, rest, q, popped, mid, after', y', last, final, rfl, _, _, _, _, _, _, _, _, _, gone, _⟩ :=
@@ -660,8 +673,9 @@ theorem Stage.sent (stage : Stage c d image clear reads course x₀ events log x
     rw [hit, private_slot owned (List.mem_of_find?_eq_some hit) call.node same.1 same.2]
   have never : ∀ e', (e' ∈ events ∨ ∃ visit ∈ done, e' ∈ visit.children.val) →
       ¬Leaving (descriptor n) e.payload.val e' := fun e' was ⟨kind', home', same⟩ =>
-    (gone e' was).not_served (congrArg EventProof.kind kind') call.node home'
-      (show e'.payload.val ∈ _ from same ▸ waits)
+    (gone e' was).not_served (congrArg EventProof.kind kind') call.node home' (by
+      change e'.payload.val ∈ _ ∨ ¬Below image reads.counter s e'.payload.val
+      rw [same]; exact waits)
   simp only [valuesOf, self, Option.getD_some]
   exact pick_first (P := Leaving (descriptor n) e.payload.val) (value := (reads.mark · e.payload.val))
     (v := ⟨q, mid, y, a, out⟩) (fun e' old => never e' (.inl old))
@@ -744,6 +758,23 @@ theorem Stage.made (stage : Stage c d image clear reads course x₀ events log x
   obtain ⟨done, rest, q, popped, mid, after', y', last, final, rfl, _, _, _, _, _, _, _, _, past, _⟩ :=
     stage.found reuse nodes stop ids call
   exact first_new (v := ⟨q, mid, y, a, out⟩) (fun z inside => by_contra fun used => new (past z inside p used)) held
+
+/-- **The path of a packet that this call makes** is the first that the run chooses for it. -/
+theorem Stage.drew (stage : Stage c d image clear reads course x₀ events log x s)
+    (reuse : Reuses d reads.timers clear) (nodes : d.nodes.val.map descriptor = image.nodes)
+    (stop : d.stop.val = image.stopTimeNs) (ids : UniqueNodeIds image)
+    (call : Call d image c.marks reads.timers x y s n h a old out) (still : reads.still y) {p : Nat} {t : T} {w : W}
+    (held : reads.identity y p = some t) (new : ¬Below image reads.counter s p) (fits : reads.fits t)
+    (chose : reads.chosen y p = some w) : first (fixedChoice reads x₀ log) x₀ log p = some w := by
+  have settles : fixedChoice reads x₀ log y p = some w := fixedChoice_iff.mpr
+    ⟨⟨still, held.trans (identified_iff.mpr ⟨stage.made reuse nodes stop ids call held new, .inr fits⟩).symm⟩, chose⟩
+  have read' : ∀ z u, fixedChoice reads x₀ log z p = some u → reads.chosen z p = some u := fun _ _ is => (fixedChoice_iff.mp is).2
+  generalize fixedChoice reads x₀ log = read at settles read' ⊢
+  obtain ⟨done, rest, q, popped, mid, after', y', last, final, rfl, _, _, _, _, _, _, _, _, past, _⟩ :=
+    stage.found reuse nodes stop ids call
+  refine first_new (v := ⟨q, mid, y, a, out⟩) (fun z inside => by_contra fun used => new (past z inside p (reads.stored ?_))) settles
+  obtain ⟨u, is⟩ := Option.ne_none_iff_exists'.mp used
+  rw [read' z u is]; simp
 
 /-- **The timer that this call releases is pending**, after the event of the call. The
     rest of the log removes it. -/
@@ -1035,16 +1066,18 @@ theorem Stage.next {body : Body S} (stage : Stage c d image clear reads course x
   · intro b mem kind lane
     have came : Arrives b := .inl kind
     rcases pending_after call.wf.1 b mem with new | ⟨old, other⟩
-    · -- A packet that the call sends waited here, so its path was chosen before.
+    · -- A packet that the call sends waited here, so its path was chosen before, or the call has just built it.
+      rcases stores.flies b new kind with old | direct
+      swap; · exact direct.path
       obtain ⟨u, now⟩ := Option.ne_none_iff_exists'.mp (stores.sends b new came)
-      obtain ⟨z, inside, is⟩ := waited _ call.node _ ((stores.flies b new kind).resolve_right fun off => off lane)
+      obtain ⟨z, inside, is⟩ := waited _ call.node _ (old.resolve_right fun off => off lane)
       obtain ⟨w, is⟩ := Option.ne_none_iff_exists'.mp is
       rw [chose' z inside _ w is (reads.present now)]; simp
     · obtain ⟨u, now, _⟩ := stage.comes b old came
       obtain ⟨w, is⟩ := Option.ne_none_iff_exists'.mp (stage.arrived b old kind lane)
       rw [stores.chosen _ w is (reads.present ((flown b old other came).trans now))]; simp
   · intro p now
-    rcases stores.noted p now with old | joined
+    rcases stores.noted p now with old | joined | direct
     · obtain ⟨below, free⟩ := stage.noted p old
       refine ⟨issued p below, fun b mem early eq => ?_⟩
       rcases pending_after call.wf.1 b mem with new | ⟨old, _⟩
@@ -1069,10 +1102,26 @@ theorem Stage.next {body : Body S} (stage : Stage c d image clear reads course x
       rcases early with is | kind
       · exact (booked.unused b mem is).1 _ call.node (by rw [here, eq]; exact copy)
       · exact (moves.course.queued _ call.node p (by rw [here]; exact joined)).2 b mem (.inr kind) eq
+    · have copy := List.mem_append_right (r.nextState.serviceQueue) direct.serves
+      refine ⟨moves.issued.held _ call.node p (by rw [here]; exact copy), fun b mem early eq => ?_⟩
+      rcases early with is | kind
+      · exact (booked.unused b mem is).1 _ call.node (by rw [here, eq]; exact copy)
+      · -- An arrival at the source goes to the first LP of the course, and no copy is before that.
+        have ahead := (moves.course.flying b mem (.inr kind)).2 _ call.node (by rw [here, eq]; exact copy)
+        have head : (course b.payload).head? = some b.target := by
+          rcases pending_after call.wf.1 b mem with new | ⟨old, _⟩
+          · exact ((moves.begins b new).source kind).2
+          · exact ((stage.begins b old).source kind).2
+        obtain ⟨tail, course'⟩ := List.head?_eq_some_iff.mp head
+        have low := ahead.2.2
+        rw [course', List.idxOf_cons_self] at low
+        exact Nat.not_lt_zero _ low
   · intro p now
-    rcases stores.noted p now with old | joined
+    rcases stores.noted p now with old | joined | direct
     · exact stage.steered p old
     · exact may _ call.node p (here ▸ joined)
+    · obtain ⟨t, held, may⟩ := direct.known
+      exact ⟨t, identified_iff.mpr ⟨known p t held, (fits p t held).imp_left (·.1)⟩, may⟩
   · intro p now
     rcases stores.spent p now with old | ⟨was, gone⟩
     · obtain ⟨below, none'⟩ := stage.spent p old
@@ -1247,6 +1296,10 @@ structure InRun (d : Driver A X Y) (image : SimulationImage S) (reads : Reads S 
   /-- So has a packet that this call makes, if it fits. -/
   made : ∀ {x y s n a old out}, reached x s → Call d image fix.marks reads.timers x y s n arm a old out →
     ∀ p t, reads.identity y p = some t → ¬Below image reads.counter s p → reads.fits t → fix.identity p = some t
+  /-- And it has the path that the run fixed. -/
+  drew : ∀ {x y s n a old out}, reached x s → Call d image fix.marks reads.timers x y s n arm a old out → reads.still y →
+    ∀ p t w, reads.identity y p = some t → ¬Below image reads.counter s p → reads.fits t → reads.chosen y p = some w →
+      fix.chosen p = some w
   /-- A timer that the call releases is pending. The arm says which one it is. -/
   released : ∀ {x y s n a old out req} {r : TransitionResult S (descriptor n).kind}, reached x s →
     Call d image fix.marks reads.timers x y s n arm a old out → reads.timers y = req.toList →
@@ -1303,10 +1356,10 @@ structure InRun (d : Driver A X Y) (image : SimulationImage S) (reads : Reads S 
   /-- A ready token and a timer carry no mark. -/
   quiet : ∀ e : Raw, e.kind ≠ .TxComplete → e.kind ≠ .RemoteArrival → e.kind ≠ .PacketArrival →
     fix.marks e = false
-  /-- A packet that waited here and goes into service keeps this bit until it completes. -/
+  /-- A packet that waited here or is new, and goes into service, keeps this bit until it completes. -/
   sent : ∀ {x y s n a old out}, reached x s → Call d image fix.marks reads.timers x y s n arm a old out →
     ∀ e ∈ out.val, e.kind = .TxComplete → e.target.val = (descriptor n).id →
-      e.payload.val ∈ (s.localState (descriptor n)).serviceQueue →
+      e.payload.val ∈ (s.localState (descriptor n)).serviceQueue ∨ ¬Below image reads.counter s e.payload.val →
       fix.sent (descriptor n).kind (descriptor n).stateSlot e.payload.val = reads.mark y e.payload.val
   /-- A packet that waited here or is new arrives with the record at its target. -/
   hands : ∀ {x y s n a old out}, reached x s → Call d image fix.marks reads.timers x y s n arm a old out →
@@ -1359,6 +1412,7 @@ theorem Stage.inRun {body : Body S} (reuse : Reuses d reads.timers clear)
   known stage _ _ held := stage.identified held
   made stage call p t held new fits :=
     identified_iff.mpr ⟨stage.made reuse nodes stop protocol.laws.ids (marks ▸ call) held new, .inr fits⟩
+  drew stage call still _ _ _ held new fits chose := stage.drew reuse nodes stop protocol.laws.ids (marks ▸ call) still held new fits chose
   released stage call pushed request update := by
     rw [← marks] at call request update ⊢
     exact stage.released reuse nodes stop protocol.laws.ids call pushed request update

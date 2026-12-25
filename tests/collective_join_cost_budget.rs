@@ -133,7 +133,7 @@ after = "ring"
 }
 
 const TCP: &str = "\n[collective.traffic.tcp]\ncc_algorithm = \"TCPReno\"\n";
-const ROCE: &str = "\n[collective.traffic.dcqcn]\nmax_rate_gbps = 8.0\npacing_interval_ns = 500\n\n[collective.traffic.roce]\nretransmit_timeout_ns = 1000000\n";
+const ROCE: &str = "\n[collective.traffic.dcqcn]\nmax_rate_gbps = 8.0\n\n[collective.traffic.roce]\nretransmit_timeout_ns = 1000000\n";
 
 /// Allocations of each phase: lowering, validation, Scalar (Full), Scalar (Summary), CPU LP
 /// construction.

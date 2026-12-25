@@ -37,29 +37,39 @@ variable {r : Setting HeapT M A Y} {a : Raw} {seq : U64} {mark : Bool} {rows : L
   {req : Option scalar.SupersededTimer} {id slot : Nat} {input : RoleState Rows .switch} {res : TransitionResult Rows .switch}
   {h : model.TransitionHandler}
 
+/-- A step that starts the service of a packet, ends one, or takes a packet from a link. -/
+abbrev AtSwitch (r : Setting HeapT M A Y) (h : model.TransitionHandler) (n : NodeDescriptor) (a : Raw) (mark : Bool) (input : RoleState Rows n.kind)
+    (seq : U64) (rows : List Recorded) (req : Option scalar.SupersededTimer) (res : TransitionResult Rows n.kind) : Prop :=
+  Serves r.image r.port h n a mark input seq rows req res ∨ Completes r.image (ports HostArm.finishing) h n a mark input seq rows req res ∨
+    Lands r.image (SwitchArrive.landings (HostArm.pathsOf r.values.chosen) r.values.content r.values.carried) h n a mark input seq rows req res
+
+/-- **Each call at a switch is one of the three.** -/
+theorem at_switch {n : NodeDescriptor} (switch : n.kind = .switch) {input : RoleState Rows n.kind} {res : TransitionResult Rows n.kind}
+    (call : bodies r h h n a mark input seq rows req res) : AtSwitch r h n a mark input seq rows req res := by
+  have wakes : HostArm.Wakes r.image (fun _ d => d) (HostArm.pathsOf r.values.chosen) r.port h n a mark input seq rows req res →
+      Serves r.image r.port h n a mark input seq rows req res := by
+    rintro (⟨_, call⟩ | ⟨_, call⟩)
+    · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, call⟩ := call; cases switch.symm.trans call.host
+    · exact call
+  cases h with
+  | HostTxReady | SwitchTxReady => exact .inl (wakes call)
+  | HostTxComplete | SwitchTxComplete => exact .inr (.inl call)
+  | SwitchRemoteArrival => exact .inr (.inr call)
+  | HostPacketArrival => obtain ⟨_, _, _, _, _, _, _, call⟩ := call; cases switch.symm.trans call.host
+  | HostRemoteArrival => obtain ⟨⟨_, _, _, _, _, _, _, _, call⟩, _⟩ := call; cases switch.symm.trans call.host
+  | HostRetransmissionTimeout | HostPacingTimer =>
+    rcases call with ⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
+    · cases switch.symm.trans call.2.2.2.2.1
+    · cases switch.symm.trans call.host
+
 /-- **Each call at a switch is a whole step.** -/
 theorem switch_whole (call : bodies r h h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) : SwitchStep r a mark seq input res := by
-  have serve {h} (call : Serves r.image r.port h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) : SwitchStep r a mark seq input res := by
-    have ready := serves_ready call
+  rcases at_switch rfl call with call | call | call
+  · have ready := serves_ready call
     rcases departs_or_dozes call with ⟨none', dozes⟩ | ⟨i, picks, departs⟩
     exacts [.dozes ready none' dozes, .serves ready i picks departs]
-  have complete {h} (call : Completes r.image (ports (HostArm.finishing r.HPCC)) h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
-      SwitchStep r a mark seq input res :=
-    .sent (by obtain ⟨_, _, _, _, _, _, _, kind, _⟩ := call; exact kind) (ends_of call)
-  cases h with
-  | HostTxReady => exact serve call
-  | SwitchTxReady => exact serve call
-  | HostTxComplete => exact complete call
-  | SwitchTxComplete => exact complete call
-  | HostPacketArrival => obtain ⟨_, _, _, _, _, _, _, call⟩ := call; exact absurd call.host (by simp)
-  | HostRetransmissionTimeout =>
-    rcases call with ⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
-    · exact absurd call.2.2.2.2.1 (by simp)
-    · exact absurd call.host (by simp)
-  | HostRemoteArrival => obtain ⟨⟨_, _, _, _, _, _, _, _, call⟩, _⟩ := call; exact absurd call.host (by simp)
-  | HostPacingTimer => obtain ⟨_, _, _, _, _, _, _, call⟩ := call; exact absurd call.host (by simp)
-  | SwitchRemoteArrival =>
-    obtain ⟨p, q, busy, marks, l, call⟩ := call
+  · exact .sent (by obtain ⟨_, _, _, _, _, _, _, kind, _⟩ := call; exact kind) (ends_of call)
+  · obtain ⟨p, q, busy, marks, l, call⟩ := call
     have read := call.read
     have does := call.does
     have remote := call.remote

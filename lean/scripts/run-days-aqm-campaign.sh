@@ -46,7 +46,7 @@ if [[ -z "${DAYS_AQM_CHECKER:-}" ]]; then
     "aqm_ramp_byte_overflow_executor_accept.csv:0:true:1:1:1" \
     "aqm_ramp_executor_accept.csv:0:true:40:40:6" \
     "aqm_roce_acks_compiled_executor_accept.csv:0:true:360:360:7" \
-    "aqm_roce_acks_ramp_compiled_executor_accept.csv:0:true:25273:25273:10" \
+    "aqm_roce_acks_ramp_compiled_executor_accept.csv:0:true:24782:24782:10" \
     "aqm_mark_mutation_reject.csv:1:false:4:3:4"; do
     IFS=: read -r file exp_exit exp_accept exp_rows exp_proc exp_cov <<< "$spec"
     checked=$((checked + 1))

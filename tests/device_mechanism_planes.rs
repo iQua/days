@@ -103,7 +103,7 @@ fn dcqcn_pfc_fixtures_plan_their_mechanism_state() {
 /// Each queue pair needs a marked RoCE receiver row and ten words in the RoCE region.
 /// In `host_pfc_multi_qp_tcp`, data class 3 and feedback class 0 encode as `3 | (3 << 8)`.
 /// TCP uses class 3 for both and keeps `3`. Bits 16 and above hold the queue pair's slot
-/// in the host's parked bitset. One host uses slots 0, 1 and 2, and two others use slot 0.
+/// at the card of its host. One host uses slots 0, 1 and 2, and two others use slot 0.
 #[test]
 fn roce_fixtures_plan_their_queue_pair_and_host_pfc_state() {
     for (name, pairs) in [

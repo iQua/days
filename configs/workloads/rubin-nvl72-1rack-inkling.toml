@@ -97,7 +97,6 @@ pkt_size_dist = { type = "DiscreteUniform", low = 9000, high = 9000 }
 [workload.template.transport.traffic.dcqcn]
 max_rate_gbps = 1600.0
 # One 9000 B packet at 1.6 Tb/s takes ceil(9000 * 8 * 1e9 / 1.6e12) ns.
-pacing_interval_ns = 45
 
 [workload.template.transport.traffic.roce]
 retransmit_timeout_ns = 0

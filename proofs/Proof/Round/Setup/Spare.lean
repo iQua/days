@@ -16,7 +16,7 @@ variable {H M T : Type} {P : fel.PendingHeap H} {F : fel.TimerMap M} {HPCC SPRAY
 /-- Each switch state of the image belongs to an LP. -/
 theorem switch_node (a : Accept.Accepted HPCC SPRAY SWIFT im last) {i : Nat} {s : image.SwitchState} (at' : im.switch_states.val[i]? = some s) :
     ∃ n ∈ im.nodes.val, n.kind = .Switch ∧ n.state_slot.val = i := by
-  obtain ⟨_, V⟩ := passed_of a
+  obtain ⟨_, V⟩ := a.passed
   have inside := (V.exact.2.2 i).mpr (List.getElem?_eq_some_iff.mp at').1
   simp only [Slots.named, List.mem_filterMap, Option.ite_none_right_eq_some] at inside
   obtain ⟨d, declared, kind, slot⟩ := inside
@@ -58,7 +58,7 @@ theorem placed_cases (a : Accept.Accepted HPCC SPRAY SWIFT im last) {q : PacketI
 theorem spare_pinned {OP : core.ops.function.Fn T Usize Bool} {owned : T} (a : Accept.Accepted HPCC SPRAY SWIFT im last) (every : ∀ k, OP.call owned k = ok true)
     {mode : scalar.ObservationMode} {lps : alloc.vec.Vec (cpu.CpuLp H M)} {count : U64} (run : cpu.start.build_owned_lps P F OP im mode owned = ok (.Ok (lps, count)))
     (mem : d ∈ imported im) (loose : Loose im d) : ∃ n ∈ im.nodes.val, pinOf lps.val n d.id.val := by
-  obtain ⟨_, V⟩ := passed_of a
+  obtain ⟨_, V⟩ := a.passed
   obtain ⟨toks, shares, tokens, long, long', all, kept⟩ := built (node_ids a) every run
   obtain ⟨_, names, listed⟩ := tokens_run tokens
   obtain ⟨md, stored⟩ := List.mem_filter.mp mem

@@ -77,7 +77,7 @@ theorem hole_queued (now : OccursAt net slot input.privateState.rest) (one : One
   obtain ⟨-, -, route, position, g₀, g', s₀, t, act, n, l, -, at', flow', heeded, -, -, does⟩ := row
   -- The sender of the row is the only one of the flow.
   obtain ⟨j, there⟩ := List.getElem?_of_mem mem
-  obtain rfl := now.single one _ _ _ _ there at' (flow.trans flow'.symm)
+  obtain rfl := now.single one there at' (flow.trans flow'.symm)
   obtain rfl := Option.some.inj (there.symm.trans at')
   obtain rfl : s = s₀ := by have := kind.symm.trans heeded.kind; injection this
   have valid := (((TcpCounts.counted_tcp kind).mp (now.occurs.counted g mem)).1).valid
@@ -144,9 +144,7 @@ theorem row_resends {HeapT M A Y : Type} {r : Setting HeapT M A Y} {seq : U64} {
   | stagedAck _ row =>
     obtain ⟨_, _, _, _, _, _, _, _, last, spec, _⟩ := row
     exact absurd (ends spec).1 last
-  | selectiveReply told _ => rename_i said _; rw [kind] at told; cases said <;> cases told
-  | roceAck told _ => unfold Says at told; rw [kind] at told; split at told <;> cases told
-  | hpccAck told _ _ => unfold HpccSays at told; rw [kind] at told; split at told <;> cases told
+  | reply told _ => rw [kind] at told; exact told.elim
   | tally told _ => rw [kind] at told; simp [Tallied] at told
   | delivered told _ _ => rw [kind] at told; exact told.elim
   | _ => simp_all
@@ -159,27 +157,21 @@ theorem swift_row_resends {HeapT M A Y : Type} {r : Setting HeapT M A Y} {seq : 
   cases row with
   | common _ row => exact row_resends row one now
   | switch => rintro id slot a mark input res packet header g s eq; cases eq
-  | ack _ row | nack _ row | resourceNack _ row =>
-    rintro id slot a mark input res packet header g s eq - brought kind
-    obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := same_step eq
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, came, told, _⟩ := row
-    obtain rfl := brought.once came
-    rw [kind] at told
-    exact told.elim
   | segment _ row =>
     rintro id slot a mark input res packet header g s eq - brought kind
     obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := same_step eq
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, came, told, _⟩ := row
     obtain rfl := brought.once came
     cases kind.symm.trans told
-  | reopened _ row =>
+  | reply _ row =>
     rintro id slot a mark input res packet header g s eq - brought kind
     obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := same_step eq
-    obtain ⟨_, _, _, ⟨_, _, _, _, _, _, _, _, _, came, told, _⟩ | ⟨_, _, _, _, _, _, _, _, _, _, came, told, _⟩, _⟩ := row
-    all_goals
-      obtain rfl := brought.once came
-      cases kind.symm.trans told
-  | tick on _ | expires on _ | stale on _ | unpaired on _ _ _ | drained on _ | sends on _ | pays on _ =>
+    obtain ⟨_, _, ⟨_, _, _, _, _, _, _, _, came, _, _, does, _⟩, _⟩ := row
+    obtain rfl := brought.once came
+    have told := does.replying
+    rw [kind] at told
+    exact told.elim
+  | turns on _ | sends on _ | rests on _ | drained on _ _ | tcpTimeout on _ _ | unwaited on _ _ _ =>
     rintro id slot a mark input res packet header g s eq arrives
     obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := same_step eq
     cases on.symm.trans arrives

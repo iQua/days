@@ -177,7 +177,7 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 900000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 800          # one 1,000-byte packet per tick covers 10 Gbps
+pacing_interval_ns = 800          # unreliable flows only; one 1,000-byte packet per tick covers 10 Gbps
 cnp_interval_ns = 0               # unreliable flows only
 cnp_priority = 0                  # unreliable flows only; default priority
 ```
@@ -195,7 +195,7 @@ cnp_priority = 0                  # unreliable flows only; default priority
 | `rp_timer_ns` | `900000` | The period of the rate-increase timer. |
 | `fast_recovery_times` | `1` | Rate-increase fires that average the rate toward the target before the first additive step. |
 | `clamp_target_rate` | `false` | Set the target rate to the current rate on every cut. Off, a cut does that only when an increase has fired since the last cut. |
-| `pacing_interval_ns` | `1000` | The pacing tick. The pacer sends at most one packet per tick, from the credit the current rate accrues. |
+| `pacing_interval_ns` | `1000` | Unreliable flows only. The pacing tick. The pacer sends at most one packet per tick, from the credit the current rate accrues. Rejected on a queue pair, which its rate paces. |
 | `cnp_interval_ns` | `0` | Unreliable flows only. The receiver sends at most one CNP per interval; `0` sends one CNP per CE-marked packet. Rejected on a queue pair. |
 | `cnp_priority` | `priority` | Unreliable flows only. The PFC class the CNPs ride; a class other than the data class is not held back by a pause of the data class. Rejected on a queue pair, which sets `feedback_priority` instead. |
 
@@ -218,7 +218,7 @@ The controller keeps a current rate `R_C`, a target rate `R_T`, the estimate `al
 - **Rate-decrease check.** With feedback since the last check: `R_T` is set to `R_C` when `clamp_target_rate` is on or the stage is not 0; then `R_C = max(min_rate_gbps, floor(R_C * (1 - alpha / 2)))`, the stage returns to 0, and the rate-increase timer restarts `rp_timer_ns` after the cut.
 - **Rate-increase timer.** Every `rp_timer_ns` after the last cut: below `fast_recovery_times`, fast recovery; at it, `R_T` grows by `ai_rate_gbps`; above it, by `hai_rate_gbps`, clamped to `max_rate_gbps` in both cases. Then `R_C = floor(R_C / 2) + floor(R_T / 2)` and the stage advances. The timer keeps firing until the flow completes.
 
-The controller schedules no events of its own. At the flow's next transition, it applies the three timers in the order they would have fired. At a shared timestamp, Days handles feedback first, then updates `alpha`, checks for a rate increase, checks for a decrease and finally processes the pacing tick or timeout. This gives the same result as scheduling each timer separately.
+The controller schedules no events of its own. At the flow's next transition, it applies the three timers in the order they would have fired. At a shared timestamp, Days handles feedback first, then updates `alpha`, checks for a rate increase, checks for a decrease and finally processes the pacing tick, the timeout or the packet that leaves. This gives the same result as scheduling each timer separately.
 
 Two cases differ from the order inferred from ns-3's scheduler. This comparison assumes that ns-3 processes events tied in time in the order it scheduled them.
 
@@ -247,12 +247,11 @@ size = 2_000_000                  # required: a queue pair is byte-bounded
 arr_dist = { type = "Uniform", low = 1, high = 1 }
 pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }   # the MTU
 
-[flow.traffic.dcqcn]              # the controller, required under the default congestion_control: the DCQCN keys above, without cnp_interval_ns and cnp_priority
+[flow.traffic.dcqcn]              # the controller, required under the default congestion_control: the DCQCN keys above, without pacing_interval_ns, cnp_interval_ns and cnp_priority
 max_rate_gbps = 100.0
 ai_rate_gbps = 0.02
 hai_rate_gbps = 0.2
 rp_timer_ns = 300000
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 1_000_000
@@ -271,16 +270,20 @@ window_bytes = 250_000
 | `feedback_priority` | no | PFC class of the queue pair's ACKs and NACKs, in `0..=7`; default `priority`. |
 | `duplicate_ack` | no | Whether a packet below the receiver's frontier is answered with an ACK; default `true`. `false` is allowed only with `retransmit_timeout_ns = 0`. |
 | `ack_size_bytes` | no | Wire size of an ACK or NACK; default `64`. Lowering also uses this size for the reverse path's channel lookahead and PFC headroom (see [L2 and PFC](/docs/configuration/l2#days-pfc)). |
-| `window_bytes` | no | The window (SimAI `m_win`): a tick sends only while fewer than this many bytes are unacknowledged, so the packet it sends can take the pair past the window. Default `0`, no window. |
+| `window_bytes` | no | The window (SimAI `m_win`): the pair sends a packet only while fewer than this many bytes are unacknowledged, so that packet can take the pair past the window. Default `0`, no window. |
 | `variable_window` | no | Scale the window with the controller's current rate (SimAI `m_var_win`); default `false`. `true` needs `window_bytes` above `0` and is refused with `congestion_control = "none"`. |
 
-The PSN is the byte offset of a packet's first byte. Every packet is `pkt_size_dist` bytes except a short last one, so a retransmission resends exactly the bytes of the original. The pacer sends at most one packet per `pacing_interval_ns` tick, so under DCQCN the tick must be short enough for the line rate: at 100 Gbps with 1,000-byte packets, at most 80 ns. Without congestion control the tick is derived from the link rate (below).
+The PSN is the byte offset of a packet's first byte. Every packet is `pkt_size_dist` bytes except a short last one, so a retransmission resends exactly the bytes of the original.
 
-On a NACK or a timeout, the sender rewinds to the first unacknowledged byte and resends everything from there (Go-back-N). With `recovery = "selective"` it resends only the packets that are missing; see [Selective recovery](#selective-recovery). Retransmissions are paced like first transmissions. A Go-back-N pair repeats this without a limit; only selective recovery has a `retry_limit`.
+**When a packet leaves.** A pair can send its next packet once the time of a full packet at its present rate has passed since its last packet. From then on it waits for the network card of its host. When the card is free, it takes the waiting pairs in turn, and only then does the pair build its packet. So no packet of a queue pair waits in the queue of its host, and the retransmission timeout starts when the packet leaves. The packets of other flow types, such as TCP and UDP, still go into that queue, and the queue takes one place in the turn. ACKs, NACKs and CNPs go before all data. The authors of HPCC use the same order in their ns-3 code. Several pairs of one host share its link equally, as long as each of them has packets to send and its own rate allows its share.
+
+A packet in transmission is never interrupted. A pair that waits keeps its place when its rate falls, and the new rate counts from its next packet on. A pair with a closed window does not wait for the card. It continues after its next ACK, NACK or timeout.
+
+On a NACK or a timeout, the sender rewinds to the first unacknowledged byte and resends everything from there (Go-back-N). With `recovery = "selective"` it resends only the packets that are missing; see [Selective recovery](#selective-recovery). Retransmissions are paced like first transmissions. A Go-back-N pair repeats this without a limit; only selective recovery has a `retry_limit`. Except with Swift, the timer starts again at the timeout and not when the packet is sent again. If the repeated packet waits longer than the timeout, because of a low rate, other senders of the host or a paused link, another timeout is counted before it has left. So choose a timeout that is longer than such a wait; at least longer than the time of one packet at `min_rate_gbps`.
 
 **ECN echo.** Each ACK or NACK echoes the CE bit of the data packet whose arrival produced it. With `ack_every_packets` above `1`, only the packet that produces the ACK is echoed; a NACK that the NACK interval suppresses echoes nothing. Under DCQCN, the sender's controller takes one feedback per ACK or NACK whose echo is set, until the pair completes; a pair without congestion control ignores the echo. ACKs and NACKs ride `feedback_priority`; a class other than the data class is not held back by a pause of the data class. At a host's NIC, RoCE ACKs, NACKs and CNPs go ahead of every other queued packet, data or TCP. They do not preempt the packet being transmitted, and among themselves they keep the order they were queued in.
 
-**Window.** With `window_bytes` above `0`, the window is `w = window_bytes`, or with `variable_window` the larger of `1` and `floor(window_bytes * R_C / R_max)`, with `R_C` the controller's current rate and `R_max` its `max_rate_gbps`, both in bits per second; the product is exact and does not wrap. A pacing tick that has a packet to send and finds `next_psn - snd_una >= w` sends nothing, adds no credit and parks the pacer, as a tick in a paused class does. Only a fresh ACK (one that moves `snd_una`), a NACK at or above `snd_una`, or a timeout restarts it; a rate increase or a host-link RESUME does not. A NACK first advances `snd_una` to its acknowledgment number, if that is higher, and then rewinds `next_psn` to `snd_una`. The pacer remembers a floor: the time of the tick that found the window closed, or, when a send itself closed the window and parked the pacer, the nominal time of the next tick on its grid. An ACK or NACK that arrives after the floor schedules the next tick at its own arrival instant and re-anchors the pacing grid there, so the sender is clocked by the acknowledgements. One that arrives at or before the floor schedules the tick at the floor, or leaves the pacer parked if the window is still closed (and, for a variable window, no rate change is due by the floor). A timeout restarts the pacer on the next tick of its existing grid. A restarted tick credits one interval like any tick and sends only if the credit covers the packet. SimAI sets `m_win` to a bandwidth-delay product, `(2 * propagation delay + one packet's transmission time) * line rate` in bytes, of the pair's path or the largest over all host pairs; Days takes the value from `window_bytes`.
+**Window.** With `window_bytes` above `0`, the window is `w = window_bytes`, or with `variable_window` the larger of `1` and `floor(window_bytes * R_C / R_max)`, with `R_C` the controller's current rate and `R_max` its `max_rate_gbps`, both in bits per second; the product is exact and does not wrap. A pair with a packet to send sends it only if `next_psn - snd_una < w`. Otherwise its window is closed, and the pair rests until an ACK, a NACK or a timeout; a rate increase does not wake it. A NACK first advances `snd_una` to its acknowledgment number, if that is higher, and then rewinds `next_psn` to `snd_una`. When a reply opens the window and the time of a full packet has passed since the last one, the pair waits for the card at once. SimAI sets `m_win` to a bandwidth-delay product, `(2 * propagation delay + one packet's transmission time) * line rate` in bytes, of the pair's path or the largest over all host pairs; Days takes the value from `window_bytes`.
 
 **With the timeout off, only a NACK repairs a loss.** A NACK needs a later packet of the same queue pair to arrive out of order. If the last packet is lost, or the last ACK, or a resent packet is lost again when nothing follows it, the queue pair stalls for the rest of the run. It never completes, and the run does not report an error. This is the NACK-only Go-back-N of the HPCC ns-3 model; keep the timeout on unless you need that behavior.
 
@@ -298,8 +301,6 @@ flow FlowId(0) RoCE queue pair cannot guarantee ACK progress with retransmit_tim
 The rule reads the configured rates, so it applies unchanged when a checkpoint is admitted. It is conservative for a variable window: it refuses a pair whose rate never falls to the floor in a particular run. It does not protect against a loss: with the timeout off, losing the last data packet or the last ACK still stalls the pair, as described above.
 
 On the 200,000-byte transfer, a sender with a 2,000-byte window and `ack_every_packets = 4` would stop after two 1,000-byte packets while the receiver waited for two more. To make progress, raise `window_bytes`, lower `ack_every_packets`, or enable the retransmission timeout.
-
-**Several pairs on one host.** Each pair puts its packets into the queue of its host at its own pace, also while the port is busy with other pairs. This queue has no limit. Without a window, the pairs of one host can together send more than the link carries, and the queue grows as long as they do. A flow that starts later then waits behind all of it. The retransmission timeout runs during this wait, so a pair can send data again that was never lost. Set `window_bytes`, for example to the bandwidth-delay product of the path, when a host sends several flows at a time: a packet then waits behind at most one window of each pair. HPCC sets a window of its own. Swift takes no `window_bytes`, and its measured delay starts only when a packet reaches the wire, so it does not see the wait in this queue.
 
 With `[link.pfc] host_links = true`, a switch can pause a queue pair's host. The queue pair then stops sending in its data class until the resume; see [host links](/docs/configuration/l2#host-links).
 
@@ -331,9 +332,9 @@ It needs a positive `retransmit_timeout_ns`, `ack_every_packets = 1`, `duplicate
 | `min_rate_bps`, `max_rate_bps` | no | Rate bounds. The maximum defaults to the host's link rate, the minimum to 100 Mbps. |
 | `int_bytes_per_hop` | no | Header bytes that the stamps add on the wire per switch; default `0`. |
 
-A packet leaves when two conditions hold: fewer bytes than the window are unacknowledged, and the time of a full packet at the present rate, with the bytes of the stamps, has passed since the last packet. This is the rule of the authors' ns-3 code. The time runs on while the window is closed, the link is paused or link credits are missing, but a wait never causes a burst, because at most one packet has become due.
+An HPCC pair waits for the card of its host as [every queue pair](#roce-queue-pairs) does. The time of a packet includes the bytes of the stamps. This time runs on while the window is closed, the link is paused or link credits are missing, but a wait never causes a burst, because at most one packet has become due.
 
-A sender has at most one pacing tick, which never moves once it is set. The tick is due when the next packet is due, but at most `base_rtt_ns` ahead, because a reply can raise the rate in the meantime. A tick that finds the time of the packet not yet reached sends nothing and sets the next tick. A packet can therefore leave up to one base RTT later than the new rate allows. While its window is closed, a sender has no tick, and each reply looks at the window again. If the next packet is already due when a reply opens the window or the link opens, it leaves at that moment. The last packet of a flow can be short; if a NACK or a timeout sends the flow back, the next packet still waits the time of a full one. The window of [RoCE queue pairs](#roce-queue-pairs) with DCQCN or without congestion control works differently: those pairs have a grid of ticks and collect credit on it.
+A sender has at most one pacing tick, which never moves once it is set. The tick is due when the next packet is due, but at most `base_rtt_ns` ahead, because a reply can raise the rate in the meantime. A tick that finds the time of the packet not yet reached sends nothing and sets the next tick. A packet can therefore leave up to one base RTT later than the new rate allows. The last packet of a flow can be short; if a NACK or a timeout sends the flow back, the next packet still waits the time of a full one.
 
 HPCC sets its own window, so `window_bytes` and `variable_window` are refused. It runs over Go-back-N: `recovery = "selective"` and `[routing] policy = "Spray"` are refused, and one scenario cannot hold both HPCC pairs and pairs with selective recovery, or both HPCC pairs and [Swift](#swift) pairs. It works with host-link PFC and with link credits, on Scalar, CPU, Metal and CUDA. Partitioned CUDA runs refuse it.
 
@@ -358,7 +359,7 @@ The `[flow.traffic.swift]` table (`[flow_set.traffic.swift]` in a flow set) is r
 | `rx_service_gbps` | `100` | Rate at which the receiver empties this buffer. |
 | `rx_target` | `16` | Target fill level of the buffer, in `1..=31` of 32 levels. |
 
-A data packet that finds the receive buffer full is dropped, and the receiver answers with a NACK that names this cause. The retransmission timeout starts at `retransmit_timeout_ns`. Each timeout sets it to the larger of `retransmit_timeout_ns` and twice the smoothed round-trip time. `0` turns it off. A NACK that reports a missing packet, and the first timeout, also cut the network window by `max_cut`, at most once per round-trip time. The network window falls to its minimum at the fifth timeout without feedback in between.
+A data packet that finds the receive buffer full is dropped, and the receiver answers with a NACK that names this cause. The retransmission timeout starts at `retransmit_timeout_ns`. Each timeout sets it to the larger of `retransmit_timeout_ns` and twice the smoothed round-trip time. `0` turns it off. The timer starts when a packet leaves and runs only while something is on its way. A sender has one timer, which each new ACK starts again, while Falcon has one per packet. A NACK that reports a missing packet, and the first timeout, also cut the network window by `max_cut`, at most once per round-trip time. The network window falls to its minimum at the fifth timeout without feedback in between.
 
 Swift runs over Go-back-N. A Swift pair refuses `recovery = "selective"`, a nonzero `window_bytes`, `variable_window = true` and the tables of the other controllers. Collective stages cannot use it. A scenario with a Swift pair cannot have an HPCC pair or `[routing] policy = "Spray"`; pairs with DCQCN, without congestion control or with selective recovery, and TCP flows, can run beside it. Times must fit in 56 bits, so a stop time above `2^56 - 1` ns is refused. Swift works with PFC and with link credits, on Scalar, CPU, Metal and CUDA. Partitioned CUDA runs refuse it.
 
@@ -366,7 +367,7 @@ Swift runs over Go-back-N. A Swift pair refuses `recovery = "selective"`, a nonz
 
 `congestion_control = "none"` in `[flow.traffic.roce]` gives a queue pair no rate controller. The key takes `"dcqcn"` (the default: the queue pair described above), `"none"`, [`"swift"`](#swift) or [`"hpcc"`](#hpcc), in lowercase, and every `[*.traffic.roce]` table accepts it: `flow`, `flow_set`, `collective` and `collective_set`. The collective tables refuse `"swift"`. The AICB adapter does not expose it: `[workload.aicb]` requires `CC_MODE 1` and writes a DCQCN table for every queue pair (see [Workloads](/docs/configuration/workloads)).
 
-A pair without congestion control has no `[flow.traffic.dcqcn]` table. Its pacer runs at the rate of its source host's link, which is `switch.port_rate`, or the NIC rate on the [Spectrum-X](/docs/configuration/topology#spectrum-x) topology, and sends one MTU per `ceil(MTU * 8e9 / rate)` ns: the link rate exactly when the MTU's bits divide by the rate, and one MTU per tick just below it otherwise. At 1 Gbps with 1,000-byte packets the tick is 8,000 ns; at 100 Gbps with 9,000-byte packets, 720 ns.
+A pair without congestion control has no `[flow.traffic.dcqcn]` table. It sends at the rate of its source host's link, which is `switch.port_rate`, or the NIC rate on the [Spectrum-X](/docs/configuration/topology#spectrum-x) topology.
 
 What changes at the endpoints? Only the sender's use of the ECN echo. Switches still mark the pair's data by the ECN ramp, and its receiver still echoes the mark on its ACKs and NACKs; the sender ignores the echo, never cuts, and writes no DCQCN record, not even the freeze at completion. Go-back-N, ACKs and NACKs, the retransmission timeout, a fixed `window_bytes` and PFC are those of a DCQCN pair. A scenario may mix the two kinds: in `configs/roce_fixed_rate/roce_fixed_rate_mixed.toml`, two DCQCN pairs cut behind a marking queue while two pairs without congestion control keep the link rate.
 
@@ -423,7 +424,7 @@ congestion_control = "none"
 retransmit_timeout_ns = 1000000
 ```
 
-Scalar and CPU at 2 workers both end it with `result_bytes=42641 result_fnv1a64=7fe653a9fb044849`. `configs/roce_fixed_rate/roce_fixed_rate_gbn_lossy.toml` runs four such pairs, in two incasts, without PFC and on 8-packet queues with an ECN ramp: packets are dropped, NACKs and retransmissions follow, and every pair completes.
+Scalar and CPU at 2 workers both end it with `result_bytes=43571 result_fnv1a64=b09d49d27d091929`. `configs/roce_fixed_rate/roce_fixed_rate_gbn_lossy.toml` runs four such pairs, in two incasts, without PFC and on 8-packet queues with an ECN ramp: packets are dropped, NACKs and retransmissions follow, and every pair completes.
 
 These values and combinations are refused, and each message names the key and its table. A controller table with `"none"`:
 
@@ -456,11 +457,11 @@ RoCE traffic must provide `[flow.traffic.dcqcn]` or `[flow_set.traffic.dcqcn]` f
 
 What does the option model? A RoCE NIC whose rate control is off. With PFC and no ECN ramp, nothing is dropped and nothing is marked (`roce_fixed_rate_unmarked.toml`); without PFC, Go-back-N repairs the losses (`roce_fixed_rate_gbn_lossy.toml`). Meta's SIGCOMM 2024 paper on its training clusters ("RDMA over Ethernet for Distributed AI Training at Meta Scale", §5.2.1) reports that at 400 Gbps it "proceeded without DCQCN". The option also gives a same-model comparison with htsim, whose RoCE has Go-back-N and PFC and no congestion control.
 
-The test in `tests/roce_fixed_rate.rs` compares `"none"` with a DCQCN controller fixed at link rate (`min_rate_gbps = rate_gbps = max_rate_gbps`, with `pacing_interval_ns` at the line-rate tick). Both send and deliver every packet at the same instants, even when packets are marked. The controller words, seeds and mode field differ, so the complete states have different `result_fnv1a64` values.
+The test in `tests/roce_fixed_rate.rs` compares `"none"` with a DCQCN controller fixed at link rate (`min_rate_gbps = rate_gbps = max_rate_gbps`). Both send and deliver every packet at the same instants, even when packets are marked. The controller words, seeds and mode field differ, so the complete states have different `result_fnv1a64` values.
 
-The sender certificate, `roce_sender_transitions_csv`, names each pair's mode in column 46 of its 48, `congestion_control`; see [LeanGuard](/docs/verification/leanguard#coverage-by-mechanism).
+The sender certificate, `roce_sender_transitions_csv`, names each pair's mode in the column `congestion_control`; see [LeanGuard](/docs/verification/leanguard#coverage-by-mechanism).
 
-Lowering refuses `[flow.traffic.roce]` on other flow types, `[flow.traffic.tcp]` on a queue pair, `cnp_priority` on a queue pair (use `feedback_priority`), `cnp_interval_ns` on a queue pair, `variable_window = true` without `window_bytes`, a `traffic.dcqcn` table or `variable_window = true` with `congestion_control = "none"`, duration-bounded queue pairs, an MTU above `4294967295` bytes, and a timeout-free pair whose window cannot reach its next ACK ([above](#roce-queue-pairs)). A scenario whose stop time is so close to the largest representable time, `2^64 - 1` ns, that its remaining work might not fit is refused at validation by the resource and time bounds of [Internals](/docs/internals#checkpoints-and-admission). The message names the bound; the two-pair example above with `duration = 18446744000.0` fails with `conservative service-time bound overflows for flow FlowId(0) generator on link LinkId(10)`. A queue pair with `cnp_interval_ns` fails with:
+Lowering refuses `[flow.traffic.roce]` on other flow types, `[flow.traffic.tcp]` on a queue pair, `cnp_priority` on a queue pair (use `feedback_priority`), `cnp_interval_ns` or `pacing_interval_ns` on a queue pair, `variable_window = true` without `window_bytes`, a `traffic.dcqcn` table or `variable_window = true` with `congestion_control = "none"`, duration-bounded queue pairs, an MTU above `4294967295` bytes, and a timeout-free pair whose window cannot reach its next ACK ([above](#roce-queue-pairs)). A scenario whose stop time is so close to the largest representable time, `2^64 - 1` ns, that its remaining work might not fit is refused at validation by the resource and time bounds of [Internals](/docs/internals#checkpoints-and-admission). The message names the bound; the two-pair example above with `duration = 18446744000.0` fails with `conservative service-time bound overflows for flow FlowId(0) generator on link LinkId(10)`. A queue pair with `cnp_interval_ns` fails with:
 
 ```text
 unsupported `cnp_interval_ns` on RoCE traffic. The receiver echoes ECN on ACKs and NACKs and sends no CNP

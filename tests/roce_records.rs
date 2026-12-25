@@ -11,10 +11,9 @@ use std::path::Path;
 use days::scenario::compile_config;
 use days_executor::{
     EventKey, FlowId, GeneratorStatus, MechanismTransitionRecord, NodeId, ObservationMode,
-    PacketKind, PfcControlAction, PfcControlTransitionRecord, RoceEmission, RocePacerState,
-    RoceReceiverAction, RoceReceiverRecord, RoceSenderKind, RoceSenderRecord, RoceTransitionRecord,
-    RunResult, roce_receiver_transitions_csv, roce_sender_transitions_csv,
-    run_scalar_with_observations,
+    PacketKind, PfcControlTransitionRecord, RoceEmission, RocePacerState, RoceReceiverAction,
+    RoceReceiverRecord, RoceSenderKind, RoceSenderRecord, RoceTransitionRecord, RunResult,
+    roce_receiver_transitions_csv, roce_sender_transitions_csv, run_scalar_with_observations,
 };
 
 const FIXTURES: [&str; 9] = [
@@ -29,7 +28,7 @@ const FIXTURES: [&str; 9] = [
     "host_pfc/host_pfc_multi_qp_tcp.toml",
 ];
 
-const SENDER_HEADER: &str = "time_ns,event_phase,event_origin_node,event_origin_sequence,node_id,flow_id,kind,class_paused,window_blocked,data_class,mtu_bytes,total_bytes,pacing_interval_ns,first_pacing_time_ns,rto_ns,window_bytes,variable_window,maximum_rate_bps,initial_rate_bps,rate_bps,input_acknowledgment,input_ce_echo,emitted,emitted_psn,emitted_bytes,emitted_retransmission,emitted_payload,before_next_psn,before_snd_una,before_bytes_emitted,before_packets_emitted,before_credit_quanta,before_rto_deadline_ns,before_pacer,before_next_tick_ns,before_status,after_next_psn,after_snd_una,after_bytes_emitted,after_packets_emitted,after_credit_quanta,after_rto_deadline_ns,after_pacer,after_next_tick_ns,after_status,congestion_control,after_grid_anchor_ns,controller_due_ns";
+const SENDER_HEADER: &str = "time_ns,event_phase,event_origin_node,event_origin_sequence,node_id,flow_id,kind,data_class,mtu_bytes,total_bytes,before_last_frame_ns,rto_ns,window_bytes,variable_window,maximum_rate_bps,initial_rate_bps,rate_bps,input_acknowledgment,input_ce_echo,emitted,emitted_psn,emitted_bytes,emitted_retransmission,emitted_payload,end_ns,before_next_psn,before_snd_una,before_bytes_emitted,before_packets_emitted,before_rto_deadline_ns,before_pacer,before_next_tick_ns,before_status,after_next_psn,after_snd_una,after_bytes_emitted,after_packets_emitted,after_rto_deadline_ns,after_pacer,after_next_tick_ns,after_status,congestion_control,after_last_frame_ns";
 const RECEIVER_HEADER: &str = "time_ns,event_phase,event_origin_node,event_origin_sequence,node_id,flow_id,total_bytes,ack_every_packets,nack_interval_ns,duplicate_ack,ack_size_bytes,packet_psn,packet_bytes,packet_sent_time_ns,packet_retransmission,packet_ce,action,feedback_acknowledgment,feedback_payload,feedback_ce_echo,before_expected_psn,before_packets_since_ack,before_last_nack_psn,before_last_nack_time_ns,after_expected_psn,after_packets_since_ack,after_last_nack_psn,after_last_nack_time_ns";
 
 fn run(name: &str) -> RunResult {
@@ -52,19 +51,14 @@ fn packet_size(record: &RoceSenderRecord, psn: u64) -> u64 {
     record.mtu_bytes.min(record.total_bytes - psn)
 }
 
-fn cost(bytes: u64) -> u128 {
-    u128::from(bytes) * 8 * 1_000_000_000
-}
-
 /// The next sender record for this flow must start with the previous record's reliability
-/// state, including the predicted tick and generator status.
+/// state, including the tick and the status.
 fn continuation(view: &days_executor::RoceSenderView) -> impl PartialEq + std::fmt::Debug {
     (
         view.next_psn,
         view.snd_una,
         view.bytes_emitted,
         view.packets_emitted,
-        view.credit_quanta,
         view.rto_deadline_ns,
         view.pacer,
         view.next_tick_ns,
@@ -77,10 +71,6 @@ fn check_sender(name: &str, record: &RoceSenderRecord) {
     let now = record.key.time_ns;
     let context = format!("{name}: {record:?}");
     assert!(record.data_class < 8, "{context}");
-    assert!(
-        !record.class_paused || record.kind == RoceSenderKind::Tick,
-        "only a tick finds its class paused: {context}"
-    );
     // Common invariants of every view.
     for view in [before, after] {
         assert!(
@@ -95,143 +85,78 @@ fn check_sender(name: &str, record: &RoceSenderRecord) {
             "{context}"
         );
     }
-    let rewound_restart = |time: u64| {
-        let first = record.before.grid_anchor_ns;
-        let interval = record.pacing_interval_ns;
-        if time < first {
-            first
-        } else {
-            first + ((time - first) / interval + 1) * interval
-        }
+    // The next turn comes when the time of a full frame at the present rate has passed since the
+    // last frame. A sender whose turn comes before the end of its transmission stays at the card.
+    let gap = match after.bytes_emitted {
+        0 => 0,
+        _ => (record.mtu_bytes * 8_000_000_000).div_ceil(record.rate_bps),
     };
+    let turn = after.last_frame_ns + gap;
+    let moved = record.kind == RoceSenderKind::Tick || before.pacer != after.pacer;
+    match after.pacer {
+        RocePacerState::Armed if moved => {
+            assert!(turn > record.end_ns.unwrap_or(now), "{context}");
+            assert_eq!(after.next_tick_ns, Some(turn), "{context}");
+        }
+        RocePacerState::Waiting if moved || record.end_ns.is_some() => {
+            assert!(turn <= record.end_ns.unwrap_or(now), "{context}");
+        }
+        _ => {}
+    }
+    assert_eq!(
+        record.end_ns.is_some(),
+        record.emitted.is_some(),
+        "{context}"
+    );
     match record.kind {
-        RoceSenderKind::Tick if record.class_paused => {
-            // A paused tick parks the pacer without sending or adding credit.
-            assert_eq!(before.pacer, RocePacerState::Armed, "{context}");
-            assert_eq!(before.next_tick_ns, Some(now), "{context}");
-            assert_eq!(
-                (record.emitted, record.rate_bps, record.input_acknowledgment),
-                (None, None, None),
-                "{context}"
-            );
-            assert_eq!(after.pacer, RocePacerState::Parked, "{context}");
-            assert_eq!(
-                (
-                    after.next_psn,
-                    after.snd_una,
-                    after.bytes_emitted,
-                    after.packets_emitted,
-                    after.credit_quanta,
-                    after.rto_deadline_ns
-                ),
-                (
-                    before.next_psn,
-                    before.snd_una,
-                    before.bytes_emitted,
-                    before.packets_emitted,
-                    before.credit_quanta,
-                    before.rto_deadline_ns
-                ),
-                "{context}"
-            );
-        }
-        RoceSenderKind::Resume => {
-            // Restart on the first grid point strictly after RESUME. If that tick falls
-            // beyond the stop time, the pacer stops.
-            assert_eq!(
-                (record.emitted, record.rate_bps, record.input_acknowledgment),
-                (None, None, None),
-                "{context}"
-            );
-            assert_eq!(before.pacer, RocePacerState::Parked, "{context}");
-            assert!(
-                before.next_psn < record.total_bytes && before.snd_una < record.total_bytes,
-                "{context}"
-            );
-            assert!(
-                matches!(after.pacer, RocePacerState::Armed | RocePacerState::Stopped),
-                "{context}"
-            );
-            assert_eq!(after.next_tick_ns, Some(rewound_restart(now)), "{context}");
-            assert_eq!(
-                (
-                    after.next_psn,
-                    after.snd_una,
-                    after.bytes_emitted,
-                    after.packets_emitted,
-                    after.credit_quanta,
-                    after.rto_deadline_ns
-                ),
-                (
-                    before.next_psn,
-                    before.snd_una,
-                    before.bytes_emitted,
-                    before.packets_emitted,
-                    before.credit_quanta,
-                    before.rto_deadline_ns
-                ),
-                "{context}"
-            );
-        }
         RoceSenderKind::Tick => {
+            // A tick sends nothing. The sender waits for the card, gets another tick because its
+            // rate has fallen, or rests because it has nothing that it may send.
             assert_eq!(before.pacer, RocePacerState::Armed, "{context}");
             assert_eq!(before.next_tick_ns, Some(now), "{context}");
-            assert_eq!(before.snd_una, after.snd_una, "{context}");
+            assert_eq!(
+                (record.emitted, record.input_acknowledgment),
+                (None, None),
+                "{context}"
+            );
+            let kept = |view: &days_executor::RoceSenderView| {
+                (
+                    view.next_psn,
+                    view.snd_una,
+                    view.bytes_emitted,
+                    view.packets_emitted,
+                    view.rto_deadline_ns,
+                    view.last_frame_ns,
+                )
+            };
+            assert_eq!(kept(&before), kept(&after), "{context}");
             if before.next_psn >= record.total_bytes {
-                // A no-op tick: an ACK moved the next PSN to the end while it was pending.
-                assert_eq!(record.emitted, None, "{context}");
-                assert_eq!(before.credit_quanta, after.credit_quanta, "{context}");
                 assert_eq!(after.pacer, RocePacerState::Parked, "{context}");
-                return;
             }
-            let rate = record.rate_bps.expect("a crediting tick names its rate");
-            let credited =
-                before.credit_quanta + u128::from(rate) * u128::from(record.pacing_interval_ns);
+        }
+        RoceSenderKind::Frame => {
+            assert_eq!(before.pacer, RocePacerState::Waiting, "{context}");
+            let RoceEmission {
+                psn,
+                bytes,
+                retransmission,
+                ..
+            } = record.emitted.expect("a frame");
             let size = packet_size(record, before.next_psn);
-            match record.emitted {
-                Some(RoceEmission {
-                    psn,
-                    bytes,
-                    retransmission,
-                    ..
-                }) => {
-                    assert!(credited >= cost(size), "{context}");
-                    assert_eq!((psn, bytes), (before.next_psn, size), "{context}");
-                    assert_eq!(retransmission, psn < before.bytes_emitted, "{context}");
-                    assert_eq!(after.next_psn, psn + bytes, "{context}");
-                    assert_eq!(after.credit_quanta, credited - cost(size), "{context}");
-                    let high_water = if retransmission {
-                        before.bytes_emitted
-                    } else {
-                        psn + bytes
-                    };
-                    assert_eq!(after.bytes_emitted, high_water, "{context}");
-                    if record.rto_ns != 0 && before.rto_deadline_ns.is_none() {
-                        assert_eq!(
-                            after.rto_deadline_ns,
-                            Some(now + record.rto_ns),
-                            "{context}"
-                        );
-                    } else {
-                        assert_eq!(after.rto_deadline_ns, before.rto_deadline_ns, "{context}");
-                    }
-                }
-                None => {
-                    assert!(credited < cost(size), "{context}");
-                    assert_eq!(after.credit_quanta, credited, "{context}");
-                    assert_eq!(after.next_psn, before.next_psn, "{context}");
-                }
-            }
-            match after.pacer {
-                RocePacerState::Armed | RocePacerState::Stopped => {
-                    assert!(after.next_psn < record.total_bytes, "{context}");
-                    assert_eq!(
-                        after.next_tick_ns,
-                        Some(now + record.pacing_interval_ns),
-                        "{context}"
-                    );
-                }
-                RocePacerState::Parked => assert_eq!(after.next_psn, record.total_bytes),
+            assert_eq!((psn, bytes), (before.next_psn, size), "{context}");
+            assert_eq!(retransmission, psn < before.bytes_emitted, "{context}");
+            assert_eq!(after.next_psn, psn + bytes, "{context}");
+            assert_eq!(after.snd_una, before.snd_una, "{context}");
+            assert_eq!(after.last_frame_ns, now, "the turn counts from here");
+            let high_water = before.bytes_emitted.max(psn + bytes);
+            assert_eq!(after.bytes_emitted, high_water, "{context}");
+            let deadline = match before.rto_deadline_ns {
+                None if record.rto_ns != 0 => Some(now + record.rto_ns),
+                running => running,
+            };
+            assert_eq!(after.rto_deadline_ns, deadline, "{context}");
+            if after.next_psn >= record.total_bytes {
+                assert_eq!(after.pacer, RocePacerState::Parked, "{context}");
             }
         }
         RoceSenderKind::Ack | RoceSenderKind::Nack => {
@@ -244,7 +169,6 @@ fn check_sender(name: &str, record: &RoceSenderRecord) {
             } else {
                 acknowledgment <= before.snd_una
             };
-            assert_eq!(after.credit_quanta, before.credit_quanta, "{context}");
             if stale {
                 assert_eq!(continuation(&before), continuation(&after), "{context}");
                 return;
@@ -262,8 +186,11 @@ fn check_sender(name: &str, record: &RoceSenderRecord) {
                 (record.rto_ns != 0 && outstanding).then_some(now + record.rto_ns),
                 "{context}"
             );
-            if before.pacer != RocePacerState::Armed && after.pacer == RocePacerState::Armed {
-                assert_eq!(after.next_tick_ns, Some(rewound_restart(now)), "{context}");
+            if before.pacer == RocePacerState::Armed {
+                assert_eq!(
+                    after.next_tick_ns, before.next_tick_ns,
+                    "a tick never moves"
+                );
             }
         }
         RoceSenderKind::Timeout => {
@@ -274,8 +201,11 @@ fn check_sender(name: &str, record: &RoceSenderRecord) {
                 Some(now + record.rto_ns),
                 "{context}"
             );
-            if before.pacer != RocePacerState::Armed && after.pacer == RocePacerState::Armed {
-                assert_eq!(after.next_tick_ns, Some(rewound_restart(now)), "{context}");
+            if before.pacer == RocePacerState::Armed {
+                assert_eq!(
+                    after.next_tick_ns, before.next_tick_ns,
+                    "a tick never moves"
+                );
             }
         }
     }
@@ -451,7 +381,7 @@ fn the_csv_writers_emit_the_pinned_schema_one_row_per_record() {
         for line in &receiver_lines {
             assert_eq!(columns(line), columns(RECEIVER_HEADER), "{name}: {line}");
         }
-        // Every RoCE data packet sent is one emitting tick.
+        // Every RoCE data packet sent has one row.
         let emitted = records
             .iter()
             .filter(|record| {
@@ -471,7 +401,7 @@ fn the_csv_writers_emit_the_pinned_schema_one_row_per_record() {
 
 /// Whether `class` is paused at `node` just before `key`, per the PFC control log: the last
 /// control of (node, class) before `key` leaves a nonempty controller set. Controls arrive in
-/// phase 0, before any tick (phase 1) at the same instant.
+/// phase 0, before any frame (phase 2) at the same instant.
 fn paused_before(
     controls: &[PfcControlTransitionRecord],
     node: NodeId,
@@ -484,13 +414,11 @@ fn paused_before(
         .is_some_and(|control| !control.after_controllers.is_empty())
 }
 
-/// Even a tick that sends nothing must report `class_paused` consistently with the host
-/// PFC log. When a RESUME clears the last pause on a class, each eligible parked pair
-/// must produce a `resume` row at the control frame's event key.
+/// No sender sends while the host PFC log says that its class is paused, and senders do wait in
+/// paused classes.
 #[test]
-fn pause_and_resume_rows_agree_with_the_host_pfc_log() {
-    let mut paused_ticks = 0;
-    let mut resumes = 0;
+fn no_frame_leaves_while_the_log_says_that_its_class_is_paused() {
+    let mut held = 0;
     for name in FIXTURES {
         let result = run(name);
         let records = records(&result);
@@ -502,104 +430,18 @@ fn pause_and_resume_rows_agree_with_the_host_pfc_log() {
             })
             .collect::<Vec<_>>();
         controls.sort_by_key(|control| control.key);
-        let senders = records
-            .iter()
-            .filter_map(|record| match record {
-                MechanismTransitionRecord::Roce(RoceTransitionRecord::Sender(sender)) => {
-                    Some(*sender)
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        for sender in &senders {
-            let context = format!("{name}: {sender:?}");
-            match sender.kind {
-                RoceSenderKind::Tick => {
-                    assert_eq!(
-                        sender.class_paused,
-                        paused_before(&controls, sender.node, sender.data_class, sender.key),
-                        "{context}"
-                    );
-                    paused_ticks += usize::from(sender.class_paused);
-                }
-                RoceSenderKind::Resume => {
-                    assert!(
-                        controls.iter().any(|control| control.key == sender.key
-                            && control.node == sender.node
-                            && control.priority == sender.data_class
-                            && control.action == PfcControlAction::Resume
-                            && control.after_controllers.is_empty()),
-                        "a resume row needs a host RESUME of its class: {context}"
-                    );
-                    resumes += 1;
-                }
-                _ => {}
-            }
-        }
-        // Completeness: at each RESUME that unpauses (node, class), every queue pair of that
-        // class at that node whose latest earlier row leaves it parked and restartable has a
-        // resume row at the RESUME's key.
-        for control in controls.iter().filter(|control| {
-            control.action == PfcControlAction::Resume
-                && control.after_controllers.is_empty()
-                && !control.before_controllers.is_empty()
-        }) {
-            let mut latest = BTreeMap::<FlowId, RoceSenderRecord>::new();
-            for sender in senders.iter().filter(|sender| {
-                sender.node == control.node
-                    && sender.data_class == control.priority
-                    && sender.key < control.key
-            }) {
-                latest.insert(sender.flow, *sender);
-            }
-            for (flow, last) in latest {
-                let restartable = last.after.pacer == RocePacerState::Parked
-                    && last.after.next_psn < last.total_bytes
-                    && last.after.snd_una < last.total_bytes;
-                let resumed = senders.iter().any(|sender| {
-                    sender.flow == flow
-                        && sender.key == control.key
-                        && sender.kind == RoceSenderKind::Resume
-                });
-                assert_eq!(
-                    resumed, restartable,
-                    "{name}: flow {flow:?} at {control:?} after {last:?}"
-                );
+        for record in records {
+            let MechanismTransitionRecord::Roce(RoceTransitionRecord::Sender(sender)) = record
+            else {
+                continue;
+            };
+            let paused = paused_before(&controls, sender.node, sender.data_class, sender.key);
+            if sender.kind == RoceSenderKind::Frame {
+                assert!(!paused, "{name}: {sender:?}");
+            } else if paused && sender.after.pacer == RocePacerState::Waiting {
+                held += 1;
             }
         }
     }
-    assert!(
-        paused_ticks > 0 && resumes > 0,
-        "the host-PFC fixture pauses and resumes"
-    );
-}
-
-/// Only `resume` rows for distinct flows at one node may share an event key. The CSV must
-/// list them in increasing `flow_id` order. At least one RESUME must restart multiple pairs.
-#[test]
-fn only_resume_rows_share_an_event_key() {
-    let result = run("host_pfc/host_pfc_multi_qp_tcp.toml");
-    let csv = roce_sender_transitions_csv(records(&result)).expect("sender CSV");
-    let rows = csv
-        .lines()
-        .skip(1)
-        .map(|line| line.split(',').map(str::to_owned).collect::<Vec<_>>())
-        .collect::<Vec<_>>();
-    let mut shared = 0;
-    for pair in rows.windows(2) {
-        if pair[0][..4] == pair[1][..4] {
-            shared += 1;
-            assert_eq!(
-                (pair[0][6].as_str(), pair[1][6].as_str()),
-                ("resume", "resume")
-            );
-            assert_eq!(pair[0][4], pair[1][4], "one node");
-            let flow = |row: &Vec<String>| row[5].parse::<u64>().expect("flow id");
-            assert!(flow(&pair[0]) < flow(&pair[1]), "{pair:?}");
-        }
-    }
-    assert!(
-        shared > 0,
-        "no two sender rows share an event key: the shared-key case went unexercised"
-    );
+    assert!(held > 0, "no fixture holds a sender back");
 }

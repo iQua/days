@@ -1,66 +1,52 @@
 import Proof.Dispatch.SwitchArm
-import Proof.Dispatch.HostChoice
+import Proof.Dispatch.HostAsk
+import Proof.Dispatch.Facts
 
 /-! # The arm `host_tx_complete` at D1g's interface
 
-The port wakes with the completed packet's payload, which names no choice:
-`host_tx_ready` chooses again. `finishing` states when it wakes, for host ports
-with PFC, credits or neither, with and without HPCC. -/
+After a packet the host asks its card (`Proof.Card.Spec`). The port wakes with the completed packet's payload, which
+names no choice: `host_tx_ready` chooses again. `finishing` states when it wakes, for host ports with PFC, credits or
+neither. -/
 
 namespace DispatchProof.HostArm
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm
 
-/-- **A host port after a completion.** It wakes if a packet may follow, and
+/-- **A host port after a completion.** It wakes if the card takes somebody, and
     keeps everything else. The switch part is not used. -/
-def finishing (HPCC : Bool) : Discipline (Role Kept) where
+def finishing : Discipline (Role Kept) where
   token k := match k with
-    | .host => fun kept parent queue seen =>
-      if follows HPCC kept queue seen then some parent.payload.val else none
+    | .host => fun kept parent _ seen =>
+      if (takes kept.net kept.state seen).isSome then some parent.payload.val else none
     | .switch => fun _ _ queue _ => queue.head?
   finish _ := fun kept _ _ => kept
 
 variable {sentBits : SentBits} {x y : Rust}
 
-/-- The wake of a host is the shared suffix with the completed payload. -/
-theorem issued {token : scalar.pfc.host.Completion} {parent : event.Event}
-    {departure : core.result.Result Unit scalar.ExecutionError} {cursor last : U64} {before out : Children}
-    (run : scalar.pfc.host.Completion.issue token parent departure cursor before = ok (.Ok (), last, out)) :
-    departure = .Ok () ∧ scalar.pfc.egress.Suffix.emit
-      (.Wake (if token = true then some parent.payload else none)) parent cursor before =
-        ok (.Ok (), last, out) := by
-  unfold scalar.pfc.host.Completion.issue at run
-  obtain ⟨cf, again, run⟩ := bound run
-  cases departure with
-  | Err e => cases same again; simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-  | Ok u =>
-  cases same again
-  refine ⟨rfl, ?_⟩
-  cases token with
-  | false => simpa [scalar.pfc.egress.Suffix.emit] using run
-  | true =>
-    obtain ⟨⟨r, c, o⟩, send, run⟩ := bound run
-    obtain ⟨cf, again, run⟩ := bound run
-    cases r with
-    | Err e =>
-      cases same again
-      simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-    | Ok _ =>
-      cases same again
-      cases same run
-      simpa [scalar.pfc.egress.Suffix.emit] using send
+/-- The completed packet is the one in service. -/
+private theorem in_service {busy : Option event.PayloadId} {id : event.PayloadId}
+    (run : core.cmp.PartialEq.ne.trait_default (core.option.Option.Insts.CoreCmpPartialEqOption
+      event.PayloadId.Insts.CoreCmpPartialEqPayloadId) busy (some id) = ok false) : busy = some id := by
+  cases busy with
+  | none => simp [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default, core.option.Option.Insts.CoreCmpPartialEqOption,
+      core.option.Option.Insts.CoreCmpPartialEqOption.eq] at run
+  | some a =>
+    simpa [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default, core.option.Option.Insts.CoreCmpPartialEqOption,
+      core.option.Option.Insts.CoreCmpPartialEqOption.eq, event.PayloadId.Insts.CoreCmpPartialEqPayloadId,
+      event.PayloadId.Insts.CoreCmpPartialEqPayloadId.eq] using run
 
 /-- **What one host completion does to the real state.** -/
-theorem effect {HPCC SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Event} {before out : Children}
-    (real : Real (hostStorage sentBits) x) (empty : before.val = [])
-    (run : scalar.host.TransitionState.host_tx_complete HPCC SPRAY x node parent before = ok (.Ok (), y, out)) :
+theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Event} {before out : Children}
+    (real : Real (hostStorage sentBits) x) (empty : before.val = []) (owner : node.id = parent.target)
+    (seats : ∀ {slot : Nat} {s : image.HostState}, (states x.hosts)[slot]? = some s →
+      ∀ link, s.pfc = some link → Orderly link s.generators.val.length)
+    (run : scalar.host.TransitionState.host_tx_complete SPRAY x node parent before = ok (.Ok (), y, out)) :
     ∃ (slot : Usize) (R N : Row Kept) (seq : U64) (e : StoreSpec.Entry image.PacketDescriptor),
       slot.val = node.state_slot.val ∧ N.rest = R.rest ∧
       (hostStorage sentBits).rows y .switch = (hostStorage sentBits).rows x .switch ∧
       Released (k := .host) (hostStorage sentBits) x y slot.val parent R N
-        (if follows HPCC R.rest R.queue
-            (R.queue.map fun p => ((hostStorage sentBits).table x p).map Resident.seen)
+        (if (takes R.rest.net R.rest.state (R.queue.map fun p => ((hostStorage sentBits).table x p).map Resident.seen)).isSome
           then some parent.payload else none) e seq out := by
   unfold scalar.host.TransitionState.host_tx_complete at run
   obtain ⟨r, place, run⟩ := bound run
@@ -88,27 +74,58 @@ theorem effect {HPCC SPRAY : Bool} {node : image.NodeDescriptor} {parent : event
   | none => obtain ⟨_, _, step⟩ := bound step; simp at step
   | some p =>
   obtain ⟨s, i⟩ := p
-  obtain ⟨_, got, step⟩ := bound step
-  cases same ((gate_read _).symm.trans got)
-  rw [← gate_unrecorded] at step
-  obtain ⟨⟨r, left, held, count⟩, serve, step⟩ := bound step
+  dsimp only at step
+  obtain ⟨other, test, step⟩ := bound step
+  cases other with
+  | true => cases same step
+  | false =>
+  have busy := in_service test
+  simp only [Bool.false_eq_true, ite_false] at step
+  simp only [lift, bind_ok] at step
+  have add := U64.checked_add_bv_spec s.departed_packets 1#u64
+  cases sum : U64.checked_add s.departed_packets 1#u64 with
+  | none => simp [sum, core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at step
+  | some count =>
+  rw [sum] at add
+  have counted : count.val = s.departed_packets.val + 1 := by simpa using add.2.1
+  simp only [sum, core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at step
+  obtain ⟨⟨r, after⟩, ask, step⟩ := bound step
+  dsimp only [uncurry] at step
+  cases r with
+  | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at step
+  | Ok o =>
+  simp only [bind_ok] at step
   have both := same step
   injection both with res state
-  subst res state
+  subst state
+  obtain rfl := core.result.Result.Ok.inj res
   have E := entered enter
   let R : Row Kept := row sentBits (indices x.hosts) x.tcp_sent_segments x.image slot.val s
-  obtain ⟨busy, rfl, named, holds, counted⟩ := completed (kept := R.rest) real.store rfl serve
+  obtain ⟨given, named, _⟩ := ask_spec (s := { s with in_service := none, departed_packets := count }) real.store
+    (by funext id; rfl) (fun f k => rfl) (fun link is => seats E.state link is) ask
+  let may := (takes x.image s (seenOf x s.queue.contents)).isSome
+  have due : tokenDue x.image { s with in_service := none, departed_packets := count } (seenOf x s.queue.contents) =
+      (!s.tx_ready_pending && may) := by
+    rw [asks_takes, takes_erase]; rfl
+  rw [show ({ s with in_service := none, departed_packets := count } : image.HostState).queue = s.queue from rfl, due] at given named
+  have flag : (s.tx_ready_pending || (!s.tx_ready_pending && may)) = (s.tx_ready_pending || may) := by
+    cases s.tx_ready_pending <;> rfl
+  have given : after = { s with in_service := none, departed_packets := count,
+                                tx_ready_pending := s.tx_ready_pending || (!s.tx_ready_pending && may) } := given
+  rw [flag] at given
+  subst given
+  let wake : Option event.PayloadId := if o.isSome then some parent.payload else none
   -- The departure.
   obtain ⟨⟨departure, x2⟩, record, run⟩ := bound run
-  obtain ⟨⟨o, put⟩, reenter, run⟩ := bound run
-  cases o with
-  | none => obtain ⟨_, _, run⟩ := bound run; simp at run
-  | some p =>
-  obtain ⟨s2, i2⟩ := p
-  obtain ⟨⟨r, last, sentOut⟩, send, run⟩ := bound run
-  cases same run
-  obtain ⟨rfl, wake⟩ := issued send
   unfold scalar.host.TransitionState.host_departure at record
+  cases departure with
+  | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok _ =>
+  obtain ⟨cf, again, run⟩ := bound run
+  cases same again
   obtain ⟨⟨r, x3⟩, finish, record⟩ := bound record
   cases r with
   | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch,
@@ -121,45 +138,60 @@ theorem effect {HPCC SPRAY : Bool} {node : image.NodeDescriptor} {parent : event
     finished (by exact real.whole) (by exact real.store) ended
   have wrote := departure_wrote record
   obtain ⟨a, b, d, m, rfl⟩ := departure record
-  have E2 := entered reenter
-  have old := E2.state
+  -- The token, if the card takes somebody.
+  let after : image.HostState := { s with in_service := none, departed_packets := count, tx_ready_pending := s.tx_ready_pending || may }
   have fits := (List.getElem?_eq_some_iff.mp E.state).1
   have fitsI := (List.getElem?_eq_some_iff.mp E.index).1
-  simp only [E.stored, List.getElem?_set_self fits, Option.some.injEq] at old
-  subst old
-  have oldI := E2.index
-  simp only [E.indexed, List.getElem?_set_self fitsI, Option.some.injEq] at oldI
-  subst oldI
-  obtain ⟨room, advanced, grown⟩ := emitted wake
-  let may := follows HPCC R.rest (s.queue.contents.map (·.val)) (seenOf x s.queue.contents)
-  have named : token = (!s.tx_ready_pending && may) := named
-  have holds : held = (s.tx_ready_pending || may) := holds
-  let s' : image.HostState := { s with
-    in_service := none, tx_ready_pending := held, departed_packets := count, next_origin_seq := last }
+  obtain ⟨last, hs, send, finalStates, finalIndices, rfl⟩ : ∃ last hs,
+      scalar.pfc.egress.Suffix.emit (.Wake wake) parent s.next_origin_seq before = ok (.Ok (), last, out) ∧
+      states hs = (states x.hosts).set slot.val { after with next_origin_seq := last } ∧ layout hs = layout x.hosts ∧
+      y = { x with packets := ps, spray := choices, summary := a, observed_packets := b, departures := d, mechanism_transitions := m, hosts := hs } := by
+    dsimp only [uncurry] at run
+    cases token : o.isSome with
+    | false =>
+      simp only [core.option.Option.is_some, token, Bool.false_eq_true, ite_false] at run
+      cases same run
+      exact ⟨s.next_origin_seq, _, by simp [wake, token, scalar.pfc.egress.Suffix.emit], E.stored _ _, E.kept _, rfl⟩
+    | true =>
+      simp only [core.option.Option.is_some, token, ite_true] at run
+      obtain ⟨⟨o2, put⟩, reenter, run⟩ := bound run
+      cases o2 with
+      | none => obtain ⟨_, _, run⟩ := bound run; simp at run
+      | some p =>
+      obtain ⟨s2, i2⟩ := p
+      dsimp only [uncurry] at run
+      rw [ready_emit owner] at run
+      obtain ⟨⟨r, last, sentOut⟩, send, run⟩ := bound run
+      cases same run
+      have E2 := entered reenter
+      have old := E2.state
+      simp only [E.stored, List.getElem?_set_self fits, Option.some.injEq] at old
+      subst old
+      have oldI := E2.index
+      simp only [E.indexed, List.getElem?_set_self fitsI, Option.some.injEq] at oldI
+      subst oldI
+      refine ⟨last, _, by simpa [wake, token] using send, by rw [E2.stored, E.stored, List.set_set], ?_, rfl⟩
+      refine Prod.ext ?_ ((E2.formed _ _).trans (E.formed _ _))
+      change indices _ = indices _
+      rw [E2.indexed, E.indexed, List.set_set]
+      obtain ⟨inside, same⟩ := List.getElem?_eq_some_iff.mp E.index
+      rw [← same]; exact List.set_getElem_self inside
+  obtain ⟨room, advanced, grown⟩ := emitted send
   let next := if may then some parent.payload else none
-  have wakes : (if token = true then some parent.payload else none).isSome = reserved R next := by
-    rw [named]
+  have wakes : wake.isSome = reserved R next := by
     change _ = (!s.tx_ready_pending && next.isSome)
-    simp only [next]; cases s.tx_ready_pending <;> cases may <;> rfl
+    simp only [wake, named, next]; cases s.tx_ready_pending <;> cases may <;> rfl
   have seen : (R.queue.map fun p => ((hostStorage sentBits).table x p).map Resident.seen) =
       seenOf x s.queue.contents := by
     change ((s.queue.contents.map (·.val)).map _) = _
     rw [List.map_map]; rfl
-  have asks : (if follows HPCC R.rest R.queue
-      (R.queue.map fun p => ((hostStorage sentBits).table x p).map Resident.seen)
-      then some parent.payload else none) = next := by rw [seen]; rfl
+  have wants : (if (takes R.rest.net R.rest.state (R.queue.map fun p => ((hostStorage sentBits).table x p).map Resident.seen)).isSome
+      then some parent.payload else none) = next := by
+    rw [seen]; change (if (takes x.image (erase s) _).isSome then _ else _) = _; rw [takes_erase]
   rw [wakes] at room advanced grown
-  have finalStates : states (put (some (s', i))) = (states x.hosts).set slot.val s' := by
-    rw [E2.stored, E.stored, List.set_set]
-  have finalIndices : layout (put (some (s', i))) = layout x.hosts := by
-    refine Prod.ext ?_ ((E2.formed _ _).trans (E.formed _ _))
-    change indices _ = indices _
-    rw [E2.indexed, E.indexed, List.set_set]
-    obtain ⟨inside, same⟩ := List.getElem?_eq_some_iff.mp E.index
-    rw [← same]; exact List.set_getElem_self inside
-  refine ⟨slot, R, row sentBits (indices x.hosts) x.tcp_sent_segments x.image slot.val s', s.next_origin_seq, e,
+  refine ⟨slot, R, row sentBits (indices x.hosts) x.tcp_sent_segments x.image slot.val { after with next_origin_seq := last }, s.next_origin_seq, e,
     at', rfl, rfl, ?_⟩
-  rw [asks]
+  rw [wants]
   exact {
     old := row_at (sentBits := sentBits) E.state
     own := hosts_set finalStates finalIndices rfl rfl
@@ -169,12 +201,12 @@ theorem effect {HPCC SPRAY : Bool} {node : image.NodeDescriptor} {parent : event
     busy := congrArg (Option.map UScalar.val) busy
     free := rfl, queue := rfl
     wake := by
-      change held = (s.tx_ready_pending || next.isSome)
-      rw [holds]; simp only [next]; cases may <;> rfl
+      change (s.tx_ready_pending || may) = (s.tx_ready_pending || next.isSome)
+      simp only [next]; cases may <;> rfl
     departed := counted, before := rfl, after := advanced, room := room
     sent := by
       rw [grown, empty]
-      simp only [next]; cases token <;> cases may <;> rfl
+      simp only [wake, named, next]; cases s.tx_ready_pending <;> cases may <;> rfl
     stored := stored, table := view, store := inv, whole := rfl, single := real.single, timers := rfl
     net := rfl, quiet := senders_kept (row_at (sentBits := sentBits) E.state)
       (hosts_set finalStates finalIndices rfl rfl) ⟨rfl, rfl⟩ rfl ⟨rfl, rfl, congrArg Prod.snd finalIndices⟩
@@ -186,7 +218,7 @@ variable {image : SimulationImage (family (Role Kept))}
 
 /-- **The arm `host_tx_complete`**, for every host port. The premises are the
     switch arm's, with the shipped host rows. -/
-theorem finishing_arm {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
+theorem finishing_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
     {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)}
@@ -194,15 +226,15 @@ theorem finishing_arm {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
     (packet : ∀ {p t}, fix.identity p = some t → image.packetIdentity p = ⟨p, t.flow.val, t.size.val, t.kind⟩)
-    (routes : Routes d .HostTxComplete (scalar.host.TransitionState.host_tx_complete HPCC SPRAY))
+    (routes : Routes d .HostTxComplete (scalar.host.TransitionState.host_tx_complete SPRAY))
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostTxComplete
-      (Completes image (ports (finishing HPCC))) reached)
+      (Completes image (ports finishing)) reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image
       (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image
       (Inv sentBits image (hosts sentBits) good course payloads reached)) :
-    Arm buf image (Completes image (ports (finishing HPCC))) fix.marks .HostTxComplete := by
+    Arm buf image (Completes image (ports finishing)) fix.marks .HostTxComplete := by
   refine ⟨Completes.protocol ids oracle, ?_⟩
   intro x shown before n h a old children slot this sync wf live mem owner role call read ran
   subst this
@@ -213,7 +245,7 @@ theorem finishing_arm {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
   have stays := fun {seq rows req r} => run.next (seq := seq) (rows := rows) (req := req) (r := r) here call'
   obtain ⟨blank, empty, ran⟩ := routes ran
   obtain ⟨_, _, real, fine, _⟩ := sync.valid
-  obtain ⟨at', R, N, seq, e, place, keeps, switches, E⟩ := effect real empty ran
+  obtain ⟨at', R, N, seq, e, place, keeps, switches, E⟩ := effect real empty (UScalar.eq_of_val_eq owner) (run.still here).orderly ran
   have shape : handler .HostTxComplete = (.host, .txComplete) := rfl
   rw [shape] at role
   have kindN : (descriptor n).kind = .host := (Prod.mk.inj role).1.symm
@@ -231,7 +263,7 @@ theorem finishing_arm {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
   rw [slotted] at read
   rw [place] at E
   have input := input read E.old
-  refine E.shown (disc := ports (finishing HPCC)) owned ids oracle distinct buf held rest' sync wf live
+  refine E.shown (disc := ports finishing) owned ids oracle distinct buf held rest' sync wf live
     mem owner rfl kindA input ?_ keeps ?_ ?_ trivial trivial trivial (run.still here) told
     (packet (run.known here _ _ (by change (packets x _).map _ = _; rw [E.stored]; rfl))) stays
   · change _ = if _ then _ else _

@@ -1,7 +1,6 @@
 import Proof.Dispatch.Loaded
 import Proof.Dispatch.Open
 import Proof.Dispatch.PauseSound
-import Proof.Dispatch.Restart
 import Proof.Dispatch.Setup
 import Proof.Dispatch.StartSpray
 import Proof.Dispatch.Walks
@@ -18,7 +17,7 @@ namespace DispatchProof.Start
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
 open Model Completion SwitchArm Assembly
-open HostArm (kindOf pathsOf Known)
+open HostArm (Identified kindOf pathsOf)
 
 variable {HeapT M A Y : Type} {im : Image} {l : Launch HeapT M A Y}
 
@@ -43,12 +42,12 @@ structure Bounded (im : Image) : Prop where
     (∃ hops history, validate.hpcc.validate_generator_state g q hops history = ok none)
 
 /-- `Bounded`, and three facts that follow from other calls (`Accept.Accepted.bounds`): the data of a TCP flow is TCP segments, each PFC
-    monitor of a switch has its thresholds in order, and the queue pairs in the sets of the link of a host are the ones that wait for it. -/
+    monitor of a switch has its thresholds in order, and the sets of controllers at a host are in order. -/
 structure Bound (im : Image) : Prop extends Bounded im where
   segments : ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data → ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val,
     g.flow = q.flow → (∃ t, g.kind = .Tcp t) → ∃ d, q.kind = .TcpData d
   paused : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ p, pfcOf q.pfc = some p → PauseSound p
-  waits : ∀ s ∈ im.host_states.val, ∀ l, s.pfc = some l → HostArm.LinkSound im s s.generators.val s.stages.deref l
+  ascending : ∀ s ∈ im.host_states.val, ∀ l, s.pfc = some l → ∀ c ∈ l.paused_by_controller.val, SwitchArm.Ascending c
 
 /-- **Each TCP sender runs the congestion control of its flow.** -/
 theorem Bound.controlled (bound : Bound im) : HostArm.Controlled im := fun s inS g inG t f kind flow =>
@@ -101,16 +100,15 @@ theorem Passed.nonempty {via : Wiring.Choices} (p : Passed im via) (one : HostAr
     cases HostArm.OneSender.single one s₀ inS₀ g₀ inG₀ s inS g inG (own.trans flow.symm)
     simpa only [HostArm.fixedOf, tcp, HostArm.Transport.least] using least
 
-/-- **`Open.covered`**: a declared channel covers each packet that the run stores. `walks` and `ledger` are the walks of
+/-- **`Open.covered`**: a declared channel covers each packet that the run knows. `walks` and `ledger` are the walks of
     `validate_packets_and_derive_delays` and the use of their notes in `validate_channels`. -/
 theorem Launch.covered [Ord M] {mode : scalar.ObservationMode} (moded : l.SPRAY = l.im.spray.isSome) (spraying : Sprayable l.im)
     {via : Wiring.Choices} (p : Passed l.im via) (start : Starts l.im mode l.x)
     (fits : l.fits = Edges.Fits l.im) {t : Tables l.setting.d l.setting.image}
     (tabled : Wiring.Tabled l.setting.d l.setting.image l.setting.net t) {T : Type} {n : Wiring.Notebook T} {last : T}
-    (ledger : Wiring.Used t.channels (n.limit last) (n.needed last)) (walks : Wiring.Walks n last l.im)
-    (stored : ∀ p, Known l.setting.During p → ∃ t, l.setting.values.identity p = some t ∧
-      (SwitchArm.Given l.setting.net t ∨ l.setting.fits t)) :
-    Wiring.Covered l.setting.image l.setting.net (pathsOf l.setting.values.chosen) (Known l.setting.During) := by
+    (ledger : Wiring.Used t.channels (n.limit last) (n.needed last)) (walks : Wiring.Walks n last l.im) :
+    Wiring.Covered l.setting.image l.setting.net (pathsOf l.setting.values.chosen)
+      (Identified l.setting.net l.setting.fits l.setting.values.identity) := by
   refine Wiring.covered_run tabled ledger walks Launch.listed spraying.woven (fun f on mem => ?_) (fun q known => ?_)
     fun d _ tells way is => ?_
   · rw [slice_val] at mem
@@ -118,7 +116,7 @@ theorem Launch.covered [Ord M] {mode : scalar.ObservationMode} (moded : l.SPRAY 
     obtain ⟨s, at', routed⟩ := (Option.any_eq_true ..).mp on
     obtain ⟨way, run, route⟩ := (spraying.seated plan is).first f mem s at' routed
     exact ⟨way, ⟨plan, s, 0#u32, is, at', routed, run⟩, route⟩
-  · obtain ⟨u, is, _⟩ := stored q known
+  · obtain ⟨u, is, _⟩ := known
     refine ⟨u, is, ((identified_iff.mp is).2).imp (fun held => ?_) fun new => ?_⟩
     · obtain ⟨d, inside, id, facts⟩ := start.identity held
       exact ⟨d, image_packet inside, id, facts, p.keeps moded start inside⟩

@@ -1,7 +1,7 @@
 import Proof.Round.Hpcc.First
 import Proof.Round.Hpcc.Setting
 
-/-! # The serial engine with HPCC: the host emits a packet and starts to send it -/
+/-! # The serial engine with HPCC: the host builds a packet and starts to send it -/
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live FelProof.Live.Lists
 open DispatchProof Model Completion SwitchArm Assembly Start

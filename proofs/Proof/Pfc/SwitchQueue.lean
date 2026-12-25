@@ -25,7 +25,7 @@ structure BufferView {K : Type} (contents : K → List U64) (b : pfc.egress.Buff
 variable {K : Type} {lanes : Lane K} {contents : K → List U64}
   {order : Option (PfcClassOrder K)} {ms : Meters} {q : List Traffic} {cursor : U64}
 
-theorem IndexAt.stored {xs : HostRole.Packets} {hop : Hop}
+theorem IndexAt.stored {xs : PortQueue.Packets} {hop : Hop}
     (h : IndexAt contents order (xs.map (traffic hop)) cursor) : Stored contents order xs := by
   intro o ho
   obtain ⟨es, table, waiters⟩ := h o ho

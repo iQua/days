@@ -1,4 +1,5 @@
-import Proof.Queue.Host
+import Proof.Queue.Service
+import Proof.Pfc.PortQueue
 import Proof.Queue.Monitored
 import DaysExecutor.Image
 
@@ -118,54 +119,6 @@ theorem served_agrees {node : NodeId} {ids : List PayloadId} {bytes size : U64}
   refine ⟨⟨rest, some x, false, drops.val, 0⟩, ?_, rfl, rfl, ?_, id, rfl, same.1, rfl⟩
   · simp [p, portOf, QueueSpec.Port.serve, QueueSpec.first]
   · simp only [QueueSpec.Port.depth]; omega
-
-/-- The host's plain ready step is the same service. -/
-theorem ready_agrees {xs : List QueueSpec.Packet} {ids : List PayloadId} {pending : Bool}
-    {drops : U64} (same : ids.map UScalar.val = xs.map QueueSpec.Packet.payload) :
-    let p := portOf xs none pending drops
-    (p.serve (fun _ => true)).map (fun r => (r.2.map QueueSpec.Packet.payload,
-        r.1.waiting.map QueueSpec.Packet.payload, r.1.ready)) =
-      some (ids.head?.map UScalar.val, ids.tail.map UScalar.val, false) := by
-  intro p
-  cases xs with
-  | nil =>
-    cases ids with
-    | nil => simp [p, portOf, QueueSpec.Port.serve, QueueSpec.first]
-    | cons _ _ => simp at same
-  | cons x rest =>
-    cases ids with
-    | nil => simp at same
-    | cons id ids' =>
-      simp only [List.map_cons, List.cons.injEq] at same
-      simp [p, portOf, QueueSpec.Port.serve, QueueSpec.first, same]
-
-/-- The host's plain completion is the specification's: idle server, a
-counted departure, and a request when a packet waits and none is pending. -/
-theorem completed_agrees {e : Event} {xs : List QueueSpec.Packet} {ids : List PayloadId}
-    {pending : Bool} {departed : U64} {drops : U64} {out : core.result.Result pfc.host.Completion ExecutionError}
-    {busy' : Option PayloadId} {pending' : Bool} {departed' : U64}
-    (same : ids.map UScalar.val = xs.map QueueSpec.Packet.payload)
-    (fits : departed.val + 1 ≤ U64.max)
-    (completed : Completed e ids (some e.payload) pending departed (out, busy', pending', departed')) :
-    let p : QueueSpec.Port :=
-      ⟨xs, some ⟨e.payload.val, 0, false, false⟩, pending, drops.val, departed.val⟩
-    ∃ q raise, p.complete (fun _ => true) e.payload.val = some (q, raise) ∧
-      out = .Ok raise ∧ busy' = none ∧ pending' = q.ready ∧ departed'.val = q.departed := by
-  intro p
-  simp only [Completed, ite_true, fits] at completed
-  obtain ⟨next, hn, eq⟩ := completed
-  simp only [Prod.mk.injEq] at eq
-  obtain ⟨rfl, rfl, rfl, rfl⟩ := eq
-  have head : (ids.head?.isSome) = (QueueSpec.first (fun _ => true) xs).isSome := by
-    cases xs with
-    | nil => cases ids <;> simp_all [QueueSpec.first]
-    | cons x rest => cases ids <;> simp_all [QueueSpec.first]
-  let raise := (QueueSpec.first (fun _ => true) xs).isSome && !pending
-  refine ⟨{ p with busy := none, departed := p.departed + 1, ready := p.ready || raise }, raise,
-    by simp [QueueSpec.Port.complete, p, raise], ?_, rfl, ?_, ?_⟩
-  · simp [head, raise]
-  · simp [head, raise, p]
-  · simp [hn, p]
 
 theorem ceil_div (n r : Nat) (h : 0 < r) : (n + r - 1) / r = DaysExecutor.ceilDiv n r := by
   unfold DaysExecutor.ceilDiv

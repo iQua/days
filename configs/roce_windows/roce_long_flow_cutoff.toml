@@ -1,6 +1,6 @@
 # Variant of configs/roce/roce_compute_dag.toml for testing observation log sizing.
 # The 1 ms forward compute gates a 40 MB RoCE ring all-reduce per rank. Each queue
-# pair starts blocked with a zero pacing anchor until release.
+# pair starts blocked until release.
 # tests/full_observation_sizing.rs cuts the run shortly after release. Full observation
 # must match Scalar without reserving log space for the entire transfer.
 seed = 42
@@ -54,7 +54,6 @@ g = 0.00390625
 ai_rate_gbps = 0.005
 hai_rate_gbps = 0.05
 rp_timer_ns = 50000
-pacing_interval_ns = 1000
 
 [collective.traffic.roce]
 retransmit_timeout_ns = 1000000

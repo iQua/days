@@ -1,7 +1,7 @@
 import Proof.Bisect
 import Proof.Wfq.Frontier
 import Proof.Queue.Arrival
-import Proof.Pfc.HostRoleQueue
+import Proof.Pfc.PortQueue
 
 /-! Bisect each half of a wrapped deque in finish order. A tie never
 displaces an older arrival. The same table supplies every comparison and the write. -/
@@ -76,7 +76,7 @@ theorem Inserted.tags_eq {t' : T} {id : PayloadId} (change : Inserted get t t' i
 
 theorem place_refines (ex : Exact a) (map : Table table get) (good : Good f)
     (node : NodeId) (id : PayloadId) (fresh : get t id.val = none)
-    (line : QueueRole.Line write values) (deque : PfcControl.HostRole.Deque read values q)
+    (line : QueueRole.Line write values) (deque : PfcControl.PortQueue.Deque read values q)
     (all : ∀ p ∈ values q, Bound get t p.val)
     (sorted : WfqSpec.Ordered (tags get t) ((values q).map UScalar.val)) :
     ∃ t' q', wfq.place a table read write t q id f node = ok (.Ok (), t', q') ∧

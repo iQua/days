@@ -1,4 +1,5 @@
-import Proof.Dispatch.PairMade
+import Proof.Dispatch.Sizes
+import Proof.Dispatch.Edges
 import Proof.Dispatch.Facts
 import Proof.Source.Constant
 
@@ -10,7 +11,7 @@ the packet of the next one, or ends. `Successor` names the three cases, for both
 
 namespace DispatchProof.HostArm
 
-open Aeneas Aeneas.Std Result RustTime Sizes PairTick
+open Aeneas Aeneas.Std Result RustTime Sizes
 open Completion
 
 /-- What follows a tick with the packet `d`: `next` is the next tick, `fresh` a new packet
@@ -122,6 +123,8 @@ structure Stepped (node : event.NodeId) (count next seq : U64) (d : image.Packet
   live : ¬Idle g
   counted : ∀ sel, Counted sel g → Counted sel g'
   untcp : ∀ t, g.kind ≠ .Tcp t
+  /-- The sender has no place at the card of the host. -/
+  plain : grid g = none
 
 theorem rate_step {node : event.NodeId} {count stop next sourced : U64} {a : event.Event} {d : image.PacketDescriptor}
     {g : image.FlowGeneratorState} :
@@ -142,13 +145,13 @@ theorem rate_step {node : event.NodeId} {count stop next sourced : U64} {a : eve
        obtain ⟨follows, _, same⟩ := successor_follows _ ‹scalar.source.successor _ _ _ _ _ _ _ _ _ _ _ = _› _ (went ‹_›)
        first
          | (obtain ⟨k, flow, _, bytes⟩ := count_keeps ‹scalar.source.count _ _ _ _ = _› (went ‹_›)
-            refine ⟨follows, ?_, live, fun sel counted => ?_, by rw [kind]; nofun⟩
+            refine ⟨follows, ?_, live, fun sel counted => ?_, by rw [kind]; nofun, by unfold grid; rw [kind]⟩
             · simp only [fixedOf, kind, same, flow]
             · unfold Counted at counted ⊢
               rw [kind] at counted
               simp only [same, bytes]
               exact counted.step fits)
-         | (refine ⟨follows, ?_, live, fun sel counted => ?_, by rw [kind]; nofun⟩
+         | (refine ⟨follows, ?_, live, fun sel counted => ?_, by rw [kind]; nofun, by unfold grid; rw [kind]⟩
             · simp only [fixedOf, kind, same]
             · unfold Counted at counted ⊢
               rw [kind] at counted
@@ -193,7 +196,7 @@ theorem dcqcn_step {node : event.NodeId} {count stop next sourced : U64} {full :
                  have rate := settles_rate _ ‹(if _ then _ else _) = ok (_, _)›
                  dsimp only at rate
                  cases eq
-                 refine ⟨follows, ?_, live, fun sel counted => ?_, by rw [kind]; nofun⟩
+                 refine ⟨follows, ?_, live, fun sel counted => ?_, by rw [kind]; nofun, by unfold grid; rw [kind]⟩
                  · simp only [fixedOf, kind, same, flow, rate]
                  · unfold Counted at counted ⊢
                    rw [kind] at counted
@@ -207,7 +210,7 @@ theorem dcqcn_step {node : event.NodeId} {count stop next sourced : U64} {full :
                  have rate := settles_rate _ ‹(if _ then _ else _) = ok (_, _)›
                  dsimp only at rate
                  cases eq
-                 refine ⟨follows, ?_, live, fun sel counted => ?_, by rw [kind]; nofun⟩
+                 refine ⟨follows, ?_, live, fun sel counted => ?_, by rw [kind]; nofun, by unfold grid; rw [kind]⟩
                  · simp only [fixedOf, kind, same, rate]
                  · unfold Counted at counted ⊢
                    rw [kind] at counted

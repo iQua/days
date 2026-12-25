@@ -409,14 +409,10 @@ theorem dispatched_tcp {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescri
     · cases on
   · exact branch tokenless run
 
-/-- The timers with a queue pair's token. -/
-def Ticks (image : SimulationImage (family (Role Kept))) (a : Raw) : Prop :=
-  (image.packetIdentity a.payload.val).kind = .rocePacingTimer
-
 /-- What a host timeout does: the timeout of a queue pair for a token, and the TCP
     timeout for any other timer. -/
 abbrev Timeout (image : SimulationImage (family (Role Kept))) : Body (family (Role Kept)) :=
-  Split (Ticks image) (Alarms image (Renews (tokenFlow image) anyQp)) (Queues image timeouts)
+  Split (fun _ a _ => Ticks image a) (Alarms image (Renews (tokenFlow image) anyQp)) (Queues image timeouts)
 
 /-- **The arm of `HostRetransmissionTimeout` for RoCE and TCP together**, on the
     shipped dispatcher: Go-back-N, selective repeat, HPCC and TCP, in any mix that the
@@ -435,7 +431,7 @@ theorem host_timeouts {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
       Ticks image a → ∃ e, packets x a.payload.val = some e ∧ Token HPCC e.descriptor.kind)
     (apart : HPCC = true → net.host_states.val.any (·.roce_selective.isSome) = false)
     (listed : Listed image fix.identity)
-    (spares : ∀ {net flow pfc sel position g a new}, anyQp net flow pfc sel position g a (some new) →
+    (spares : ∀ {net flow sel position g a new}, anyQp net flow sel position g a (some new) →
       g.flow = flow → Counted sel g → Spares sel g new)
     (sprayer : Sprayer SPRAY net)
     (tabled : ∀ {x s}, reached x s → ∃ t, tableOf x.hosts = some t)
@@ -450,7 +446,7 @@ theorem host_timeouts {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (Timeout image) fix.marks .HostRetransmissionTimeout := by
-  refine Arm.split ?_ ?_
+  refine Arm.split (on := fun _ _ a => Ticks image a) (fun _ _ _ _ => .rfl) ?_ ?_
   · refine queue_pair_timeouts owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real _ ran => ?_) listed spares
       (run.only fun _ _ on call => .inl ⟨on, call⟩) (buf.only _) held rest'
     obtain ⟨on, ran⟩ := Driver.only_ran ran

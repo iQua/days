@@ -36,6 +36,10 @@ def emits (parent : Raw) (seq : Nat) (ops : List scalar.ChildEmission) : List Ev
   ops.mapIdx fun i op => ⟨⟨op.time_ns.val, eventPhase (kind op.kind), parent.target.val, seq + i⟩,
     op.target.val, kind op.kind, op.payload.val, false⟩
 
+theorem emits_append (a : Raw) (s : Nat) (xs ys : List scalar.ChildEmission) :
+    emits a s (xs ++ ys) = emits a s xs ++ emits a (s + xs.length) ys := by
+  simp only [emits, List.mapIdx_append, Nat.add_assoc, Nat.add_comm xs.length]
+
 /-- The result of the call. -/
 def queued (image : SimulationImage (family R)) {n : NodeDescriptor} (a : Raw) (mark : Bool) (seq : Nat)
     (p : Private (R n.kind)) (busy : Option Nat) (marks : List Nat) (plan : Plan (R n.kind)) :
@@ -72,7 +76,7 @@ structure Queued (image : SimulationImage (family R)) (plans : Plans R) (h : mod
   valid : LocalMarksValid image input
   does : plans n.kind input a plan
   joins : Joins image n a mark from' to' q busy marks plan.join rows
-  sent : ∃ last out, Batch a seq Plain.blank rows last out
+  sent : ∃ last out, Batch a seq noChildren rows last out
   wires : rows.map Recorded.wire = emits a seq.val plan.ops
   result : r = queued image a mark seq.val p busy marks plan
 
@@ -122,7 +126,7 @@ theorem Queues.returned (call : Queues image plans h n a mark input seq rows req
     rw [role_round_trip, call.branch]
   obtain rfl := call.timer
   obtain rfl := call.result
-  exact ⟨Plain.blank, last, out, call.owner, resolved, keep, rfl, batch, call.wires.symm, trivial⟩
+  exact ⟨noChildren, last, out, call.owner, resolved, keep, rfl, batch, call.wires.symm, trivial⟩
 
 /-- The result is a function of the arm's inputs, if the plan is. -/
 theorem Queues.determinate

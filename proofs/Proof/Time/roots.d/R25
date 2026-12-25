@@ -31,8 +31,6 @@ roce_selective::has_send_work
 roce_selective::next_ordinal
 roce_selective::fresh_window_bound
 roce_selective::selective_window_bound
-roce_selective::selective_armed_status
-roce_selective::settled_selective_status
 roce_selective::apply_selective_ack
 roce_selective::exhaust_selective_sender
 roce_selective::apply_selective_nack
@@ -40,12 +38,9 @@ roce_selective::live_selective_timeout
 roce_selective::apply_selective_timeout
 roce_selective::RoceSelectiveReceiverView::of
 roce_selective::RoceSelectiveSenderView::of
-scalar::selective::settle_selective_sender
 scalar::selective::arrive
 scalar::selective::answer
 scalar::selective::reply
-scalar::selective::pace
-scalar::selective::restart_selective_pacer
 scalar::selective::feedback_ack
 scalar::selective::feedback_nack
 scalar::selective::timeout

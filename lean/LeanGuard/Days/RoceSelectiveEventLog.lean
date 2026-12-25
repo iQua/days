@@ -9,9 +9,9 @@ namespace LeanGuard.Days.RoceSelectiveEventLog
 
 open LeanGuard.Shared
 open LeanGuard.Days
-open LeanGuard.Days.RoceEventLog (parseBit parseU64 parseU128 parseOptU64 parseKey withLine
+open LeanGuard.Days.RoceEventLog (parseBit parseU64 parseOptU64 parseKey withLine
   checkKeyOrder requireAt inRole SenderKind parseSenderKind parsePacer parseCongestionControl
-  parseStatus)
+  parseStatus StopBounds checkStop stopFor)
 
 /-! # Event-log checkers for selective-recovery RoCE queue pairs (R25)
 
@@ -226,14 +226,14 @@ structure SenderView where
   rtoDeadlineNs : Option Nat
   retryCount : Nat
   exhausted : Bool
-  creditQuanta : Nat
-  pacer : Roce.Pacer
-  nextTickNs : Option Nat
-  status : Roce.Status
-  gridAnchorNs : Nat
+  lastFrameNs : Nat
+  pacer : Turn.Pacer
+  status : Turn.Status
   deriving DecidableEq, Repr
 
-def viewOfSender (c : RoceSelective.Config) (s : RoceSelective.SelectiveSenderState) : SenderView :=
+/-- What the log shows of a sender. The status does not depend on `rateBps`: of a sender that is not at its end it says
+only what its pacer does. -/
+def viewOfSender (c : RoceSelective.Config) (rateBps : Nat) (s : RoceSelective.SelectiveSenderState) : SenderView :=
   let mtu := c.sender.mtuBytes
   let total := c.sender.totalBytes
   { unaOrd := s.unaOrd
@@ -248,35 +248,32 @@ def viewOfSender (c : RoceSelective.Config) (s : RoceSelective.SelectiveSenderSt
     rtoDeadlineNs := s.activeTimer.map (·.deadlineNs)
     retryCount := s.retryCount
     exhausted := s.exhausted
-    creditQuanta := s.creditQuanta
+    lastFrameNs := s.lastFrameNs
     pacer := s.pacer
-    nextTickNs := s.nextTickNs
-    status := s.status
-    gridAnchorNs := s.gridAnchorNs }
+    status := RoceSelective.status c rateBps s }
 
 structure SenderRow where
   key : DaysExecutor.EventKey
   nodeId : Nat
   flowId : Nat
   kind : SenderKind
-  classPaused : Bool
-  windowBlocked : Bool
   dataClass : Nat
   config : RoceSelective.Config
-  rateBps : Option Nat
+  /-- The rate after the transition. -/
+  rateBps : Nat
   inputAck : Option AckWire
   inputNackPsn : Option Nat
   inputCeEcho : Option Bool
-  emitted : Bool
   emission : Option Roce.Emission
   emittedPayload : Option Nat
+  /-- When the frame has left the card. -/
+  endNs : Option Nat
   before : SenderView
   after : SenderView
-  controllerDueNs : Nat
   srcLine : Nat
   deriving DecidableEq, Repr
 
-def parseSenderView (p anchor : String) (idx : Std.HashMap String Nat) (fields : Array String) :
+def parseSenderView (p : String) (idx : Std.HashMap String Nat) (fields : Array String) :
     Except String SenderView := do
   pure
     { unaOrd := ← parseU64 (← getField idx fields s!"{p}_una_ord")
@@ -291,11 +288,10 @@ def parseSenderView (p anchor : String) (idx : Std.HashMap String Nat) (fields :
       rtoDeadlineNs := ← parseOptU64 (← getField idx fields s!"{p}_rto_deadline_ns")
       retryCount := ← parseU64 (← getField idx fields s!"{p}_retry_count")
       exhausted := ← parseBit (← getField idx fields s!"{p}_exhausted")
-      creditQuanta := ← parseU128 (← getField idx fields s!"{p}_credit_quanta")
+      lastFrameNs := ← parseU64 (← getField idx fields s!"{p}_last_frame_ns")
       pacer := ← parsePacer (← getField idx fields s!"{p}_pacer")
-      nextTickNs := ← parseOptU64 (← getField idx fields s!"{p}_next_tick_ns")
-      status := ← parseStatus (← getField idx fields s!"{p}_status")
-      gridAnchorNs := ← parseU64 (← getField idx fields anchor) }
+        (← parseOptU64 (← getField idx fields s!"{p}_next_tick_ns"))
+      status := ← parseStatus (← getField idx fields s!"{p}_status") }
 
 def parseSenderRow (lineNo : Nat) (idx : Std.HashMap String Nat) (fields : Array String) :
     Except String SenderRow := withLine lineNo do
@@ -314,24 +310,22 @@ def parseSenderRow (lineNo : Nat) (idx : Std.HashMap String Nat) (fields : Array
   let bytes ← parseOptU64 (← getField idx fields "emitted_bytes")
   let retx ← parseOpt parseBit (← getField idx fields "emitted_retransmission")
   let payload ← parseOptU64 (← getField idx fields "emitted_payload")
+  let endNs ← parseOptU64 (← getField idx fields "end_ns")
   let emission ←
-    match emitted, psn, bytes, retx, payload with
-    | true, some p, some b, some r, some _ => pure (some ⟨p, b, r⟩)
-    | false, none, none, none, none => pure none
-    | _, _, _, _, _ => throw "emitted_* fields must be present iff emitted = 1"
+    match emitted, psn, bytes, retx, payload, endNs with
+    | true, some p, some b, some r, some _, some _ => pure (some ⟨p, b, r⟩)
+    | false, none, none, none, none, none => pure none
+    | _, _, _, _, _, _ => throw "emitted_* fields and end_ns must be present iff emitted = 1"
   pure
     { key := ← parseKey idx fields
       nodeId := ← parseU64 (← getField idx fields "node_id")
       flowId := ← parseU64 (← getField idx fields "flow_id")
       kind := ← parseSenderKind (← getField idx fields "kind")
-      classPaused := ← parseBit (← getField idx fields "class_paused")
-      windowBlocked := ← parseBit (← getField idx fields "window_blocked")
       dataClass := ← parseU64 (← getField idx fields "data_class")
       config :=
         { sender :=
             { mtuBytes := ← parseU64 (← getField idx fields "mtu_bytes")
               totalBytes := ← parseU64 (← getField idx fields "total_bytes")
-              pacingIntervalNs := ← parseU64 (← getField idx fields "pacing_interval_ns")
               rtoNs := ← parseU64 (← getField idx fields "rto_ns")
               windowBytes := ← parseU64 (← getField idx fields "window_bytes")
               variableWindow := ← parseBit (← getField idx fields "variable_window")
@@ -341,61 +335,53 @@ def parseSenderRow (lineNo : Nat) (idx : Std.HashMap String Nat) (fields : Array
           ackSizeBytes := RoceSelective.minAckSizeBytes
           reorderPackets := ← parseU64 (← getField idx fields "reorder_packets")
           retryLimit := ← parseU64 (← getField idx fields "retry_limit") }
-      rateBps := ← parseOptU64 (← getField idx fields "rate_bps")
+      rateBps := ← parseU64 (← getField idx fields "rate_bps")
       inputAck := inputAck
       inputNackPsn := ← parseOptU64 (← getField idx fields "input_nack_psn")
       inputCeEcho := echo
-      emitted := emitted
       emission := emission
       emittedPayload := payload
-      before := ← parseSenderView "before" "first_pacing_time_ns" idx fields
-      after := ← parseSenderView "after" "after_grid_anchor_ns" idx fields
-      controllerDueNs := ← parseU64 (← getField idx fields "controller_due_ns")
+      endNs := endNs
+      before := ← parseSenderView "before" idx fields
+      after := ← parseSenderView "after" idx fields
       srcLine := lineNo }
 
 def senderSchema : List String := [
   "time_ns", "event_phase", "event_origin_node", "event_origin_sequence", "node_id", "flow_id",
-  "kind", "class_paused", "window_blocked", "data_class", "mtu_bytes", "total_bytes",
-  "reorder_packets", "retry_limit", "pacing_interval_ns", "first_pacing_time_ns", "rto_ns",
-  "window_bytes", "variable_window", "maximum_rate_bps", "initial_rate_bps", "rate_bps",
-  "input_cack_psn", "input_sack_bitmap", "input_trigger_offset", "input_sack_offset",
-  "input_nack_psn", "input_ce_echo", "emitted", "emitted_psn", "emitted_bytes",
-  "emitted_retransmission", "emitted_payload", "before_una_ord", "before_snd_una",
-  "before_high_ord", "before_bytes_emitted", "before_packets_emitted", "before_acked_count",
-  "before_pending_repair_count", "before_timer_generation", "before_active_timer_generation",
-  "before_rto_deadline_ns", "before_retry_count", "before_exhausted", "before_credit_quanta",
-  "before_pacer", "before_next_tick_ns", "before_status", "after_una_ord", "after_snd_una",
-  "after_high_ord", "after_bytes_emitted", "after_packets_emitted", "after_acked_count",
-  "after_pending_repair_count", "after_timer_generation", "after_active_timer_generation",
-  "after_rto_deadline_ns", "after_retry_count", "after_exhausted", "after_credit_quanta",
-  "after_pacer", "after_next_tick_ns", "after_status", "congestion_control",
-  "after_grid_anchor_ns", "controller_due_ns"]
+  "kind", "data_class", "mtu_bytes", "total_bytes", "reorder_packets", "retry_limit",
+  "before_last_frame_ns", "rto_ns", "window_bytes", "variable_window", "maximum_rate_bps",
+  "initial_rate_bps", "rate_bps", "input_cack_psn", "input_sack_bitmap", "input_trigger_offset",
+  "input_sack_offset", "input_nack_psn", "input_ce_echo", "emitted", "emitted_psn",
+  "emitted_bytes", "emitted_retransmission", "emitted_payload", "end_ns", "before_una_ord",
+  "before_snd_una", "before_high_ord", "before_bytes_emitted", "before_packets_emitted",
+  "before_acked_count", "before_pending_repair_count", "before_timer_generation",
+  "before_active_timer_generation", "before_rto_deadline_ns", "before_retry_count",
+  "before_exhausted", "before_pacer", "before_next_tick_ns", "before_status", "after_una_ord",
+  "after_snd_una", "after_high_ord", "after_bytes_emitted", "after_packets_emitted",
+  "after_acked_count", "after_pending_repair_count", "after_timer_generation",
+  "after_active_timer_generation", "after_rto_deadline_ns", "after_retry_count",
+  "after_exhausted", "after_pacer", "after_next_tick_ns", "after_status", "congestion_control",
+  "after_last_frame_ns"]
 
 def parseSenderCsv (content : String) (allowEmpty := false) : Except String (List SenderRow) :=
   parseCsvRows content senderSchema parseSenderRow allowEmpty
 
-/-- Pure replay of one selective sender row against `RoceSelective`. -/
-def replaySenderStep (row : SenderRow) (rate : Nat) (windowParkFloor : Option Nat)
-    (state : RoceSelective.SelectiveSenderState) : Option RoceSelective.SelectiveSenderResult :=
-  let withinStop := row.after.pacer != .stopped
+/-- The step of the specification for a selective sender row. `rate` is the rate after the controller's
+step. An illegal reply has none, and so has a row that lacks its input or its end. -/
+def replaySenderStep (row : SenderRow) (rate stop : Nat) (state : RoceSelective.SelectiveSenderState) :
+    Option (RoceSelective.SelectiveSenderState × Option Roce.Emission) :=
+  let now := row.key.timeNs
   match row.kind with
-  | .tick =>
-      if row.classPaused then
-        let parked := { state with pacer := .parked, nextTickNs := none }
-        some
-          { state := RoceSelective.settleSelective row.config rate parked
-              (if state.exhausted then .stopped else .blocked)
-            emission := none
-            timerChange := ⟨none, none⟩
-            stopQuery := none }
-      else
-        some (RoceSelective.onTick row.config rate row.key.timeNs row.controllerDueNs withinStop state)
+  | .tick => some (RoceSelective.onTick row.config rate now stop state, none)
+  | .frame =>
+      row.endNs.bind fun end_ =>
+        (RoceSelective.onFrame row.config rate now end_ stop state).map fun (after, emission, _) =>
+          (after, some emission)
   | .ack =>
       row.inputAck.bind fun w =>
         (decodeAckWire row.config.sender.mtuBytes row.config.sender.totalBytes
           row.config.reorderPackets w).bind fun ack =>
-          RoceSelective.onAck row.config rate row.key.timeNs row.controllerDueNs ack
-            withinStop windowParkFloor state
+          (RoceSelective.onAck row.config rate now stop ack state).map fun (after, _) => (after, none)
   | .nack =>
       row.inputNackPsn.bind fun psn =>
         let mtu := row.config.sender.mtuBytes
@@ -403,33 +389,65 @@ def replaySenderStep (row : SenderRow) (rate : Nat) (windowParkFloor : Option Na
         else
           let nack : RoceSelective.SelectiveNack :=
             { targetOrd := psn / mtu, targetPsn := psn, ceEcho := row.inputCeEcho.getD false }
-          RoceSelective.onNack row.config rate row.key.timeNs row.controllerDueNs nack
-            withinStop windowParkFloor state
+          (RoceSelective.onNack row.config rate now stop nack state).map fun (after, _) => (after, none)
   | .timeout =>
-      some (RoceSelective.onTimeout row.config rate row.key.timeNs
-        state.timerGeneration withinStop state)
-  | .resume =>
-      some (RoceSelective.onResume row.config rate row.key.timeNs withinStop state)
+      some ((RoceSelective.onTimeout row.config rate now stop state.timerGeneration state).1, none)
 
-def replayFloor (row : SenderRow) (windowParkFloor : Option Nat)
-    (afterState : RoceSelective.SelectiveSenderState) : Option Nat :=
-  let closingParkFloor : Option Nat :=
-    if row.kind = .tick && !row.classPaused && !row.windowBlocked &&
-        row.emitted && afterState.pacer = .parked && RoceSelective.hasSendWork row.config afterState then
-      some (row.key.timeNs + row.config.sender.pacingIntervalNs)
-    else none
-  if row.windowBlocked then some row.key.timeNs
-  else if let some f := closingParkFloor then some f
-  else if (row.kind = .ack || row.kind = .nack) && afterState.pacer = .parked &&
-      !afterState.exhausted && !RoceSelective.isComplete row.config afterState then
-    windowParkFloor
-  else none
+/-- The event that a row of this kind comes from, and what it needs of the sender. -/
+def checkSenderShape (row : SenderRow) (state : RoceSelective.SelectiveSenderState) : Except String Unit := do
+  let at_ := requireAt "selective-sender" row.srcLine
+  match row.kind with
+  | .tick =>
+      at_ (row.key.phase = 1 && state.pacer = .armed row.key.timeNs)
+        "selective RoCE tick of a pacer not armed for this time"
+  | .frame =>
+      at_ (row.key.phase = 2 && state.pacer = .waiting)
+        "selective RoCE frame of a sender that does not wait for the card"
+      at_ (row.endNs.any (row.key.timeNs < ·)) "selective RoCE frame ends no later than it starts"
+  | .ack | .nack => at_ (row.key.phase = 0) "selective RoCE reply must have phase 0"
+  | .timeout =>
+      at_ (row.key.phase = 1 &&
+          RoceSelective.liveTimeout state row.key.timeNs state.timerGeneration)
+        "selective RoCE timeout fires without an armed deadline at this time"
 
 structure FlowState where
   config : RoceSelective.Config
   state : RoceSelective.SelectiveSenderState
   rateBps : Nat
-  windowParkFloor : Option Nat
+
+structure SenderTrack where
+  flows : Std.HashMap (Nat × Nat) FlowState := ∅
+  stop : StopBounds := {}
+
+/-- What the checker knows of a sender before its row. The first row of a sender is its first tick. -/
+def knownFlow (row : SenderRow) (prior : Option FlowState) : FlowState :=
+  prior.getD
+    { config := row.config
+      state := RoceSelective.initialSender row.key.timeNs false
+      rateBps := row.config.sender.initialRateBps }
+
+/-- Check a sender row against the state in which the row before it left the sender. `controllerRow` is the row of the
+DCQCN controller at the same event. -/
+def checkSenderItem (track : SenderTrack) (row : SenderRow) (controllerRow : Option DcqcnEventLog.Row) :
+    Except String SenderTrack := do
+  let at_ := requireAt "selective-sender" row.srcLine
+  let current := knownFlow row (track.flows.get? (row.nodeId, row.flowId))
+  at_ (RoceSelective.validConfig row.config) "invalid selective RoCE sender config"
+  at_ (current.config = row.config) "selective RoCE sender config discontinuity"
+  at_ (row.before = viewOfSender row.config current.rateBps current.state)
+    "selective RoCE sender before-state is not where the sender stood"
+  checkSenderShape row current.state
+  let rate := (controllerRow.map (·.after.currentRateBps)).getD current.rateBps
+  at_ (row.rateBps = rate) "selective RoCE rate differs from the DCQCN controller's current rate"
+  match replaySenderStep row rate (stopFor none row.after.pacer) current.state with
+  | none => throw s!"selective-sender: line {row.srcLine}: illegal selective ACK/NACK input"
+  | some (state, emission) => do
+      at_ (row.emission = emission) "selective RoCE sender emission mismatch"
+      at_ (row.after = viewOfSender row.config rate state) "selective RoCE sender after-state mismatch"
+      let stop ← checkStop none row.srcLine row.after.pacer track.stop
+      pure
+        { flows := track.flows.insert (row.nodeId, row.flowId) { config := row.config, state := state, rateBps := rate }
+          stop := stop }
 
 private def eventFlowKey (k : DaysExecutor.EventKey) (flowId : Nat) :
     Nat × Nat × Nat × Nat × Nat :=
@@ -441,36 +459,10 @@ def checkSenderRows (rows : List SenderRow) (dcqcn : List DcqcnEventLog.Row) :
   let mut dcqcnByKey : Std.HashMap (Nat × Nat × Nat × Nat × Nat) DcqcnEventLog.Row := ∅
   for d in dcqcn do
     dcqcnByKey := dcqcnByKey.insert (eventFlowKey d.key d.flowId) d
-  let mut flows : Std.HashMap (Nat × Nat) FlowState := ∅
+  let mut track : SenderTrack := {}
   for row in rows do
-    let at_ := requireAt "selective-sender" row.srcLine
-    at_ (RoceSelective.validConfig row.config) "invalid selective RoCE sender config"
-    let key := (row.nodeId, row.flowId)
-    let current ←
-      match flows.get? key with
-      | none =>
-          let gated := row.before.pacer = .parked && row.before.gridAnchorNs = 0
-          let init := RoceSelective.initialSender row.config row.before.gridAnchorNs gated
-          at_ (row.before = viewOfSender row.config init)
-            "selective RoCE sender first state is not initial"
-          pure { config := row.config, state := init, rateBps := row.config.sender.initialRateBps,
-                 windowParkFloor := none }
-      | some f =>
-          at_ (f.config = row.config) "selective RoCE sender config discontinuity"
-          at_ (row.before = viewOfSender row.config f.state)
-            "selective RoCE sender state discontinuity"
-          pure f
-    let rate :=
-      match dcqcnByKey.get? (eventFlowKey row.key row.flowId) with
-      | some (d : DcqcnEventLog.Row) => d.after.currentRateBps
-      | none => row.rateBps.getD current.rateBps
-    let some res := replaySenderStep row rate current.windowParkFloor current.state
-      | throw s!"selective-sender: line {row.srcLine}: illegal selective ACK/NACK input"
-    at_ (row.emission = res.emission) "selective RoCE sender emission mismatch"
-    at_ (row.after = viewOfSender row.config res.state) "selective RoCE sender after-state mismatch"
-    let nextFloor := replayFloor row current.windowParkFloor res.state
-    flows := flows.insert key
-      { config := row.config, state := res.state, rateBps := rate, windowParkFloor := nextFloor }
+    track ← checkSenderItem track row (dcqcnByKey.get? (eventFlowKey row.key row.flowId))
+  track.stop.check
 
 def checkSelectiveTrace (sender : List SenderRow) (receiver : List ReceiverRow)
     (dcqcn : List DcqcnEventLog.Row) : Except String Unit := do

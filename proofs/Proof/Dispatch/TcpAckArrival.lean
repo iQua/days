@@ -70,7 +70,7 @@ def tcpAckReplies (sent : Sent) : Replies (Role Kept)
     ∃ packet header i gs note first b ms c, Credits (Brings sent) input a packet header i gs note first timer ∧
       PairStep input.privateState.rest.net packet (lastAck note header)
         ⟨gs, input.privateState.rest.state.stages, input.privateState.rest.state.next_payload_seq, i.index, noCauses, portIn input⟩ b ∧
-      Ensues input.privateState.rest.net a.target a.key.time_ns input.privateState.rest.state.roce_selective
+      Ensues input.privateState.rest.net a.target a.key.time_ns
         { boardAfter input first i b.causes with stages := b.stages, index := b.index } ms c ∧
       plan = withStarts first i c ms
 
@@ -284,10 +284,10 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
         have := unsent.2 _ kind1
         rwa [H.step.frame.next] at this
   have K1 := Keeps'.sender (sel := s.roce_selective) (b := boardOf x s i noCauses) C.generator fixed1
-    (fun idle => (H.idle counts idle).1) (fun _ => counted1) (fun _ _ unsent => (H.unsent counts unsent).1)
+    (fun idle => (H.idle counts idle).1) (fun _ => counted1) (fun _ _ unsent => (H.unsent counts unsent).1) (standing_plain fixed1 (by rw [grid, kind0]))
   have senders1 : b.senders = s.generators.set position g' := C.ended.senders
   have K2 := Keeps'.sender (sel := s.roce_selective) (b := b) (position := position) (g := g') (g' := g2) (by rw [senders1]; exact there1) fixed2
-    (fun idle => idle2 (asks_not.1 idle) ▸ idle) (fun _ => counted2) (fun t is unsent => idle2 (asks_not.2 ⟨t, is⟩ unsent) ▸ unsent)
+    (fun idle => idle2 (asks_not.1 idle) ▸ idle) (fun _ => counted2) (fun t is unsent => idle2 (asks_not.2 ⟨t, is⟩ unsent) ▸ unsent) (standing_plain fixed2 (by rw [grid, kind1]))
   -- The acknowledgment keeps the ids of the sender issued, and so does its plan.
   have issued2 : IdsIssued x.image.nodes.val.length s.next_payload_seq.val g → IdsIssued x.image.nodes.val.length s'.next_payload_seq.val g2 := by
     intro old
@@ -366,7 +366,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
       ⟨s.generators.set position g', s.stages, s.next_payload_seq, i.index, noCauses, portIn input⟩ b := by
     rw [port_in]; exact C.ended
   have follows := S.follows
-  rw [O.moved.others.2.1, own, sel, ← board] at follows
+  rw [O.moved.others.2.1, own, ← board] at follows
   have does : replies .host input a (withStarts first i c ms) (freed note) :=
     includes ⟨e.descriptor, header, i, _, note, first, b, ms, c, O.step, ends, follows, rfl⟩
   -- Stages start only if the last byte is acknowledged. Then the sender has begun, and has no timer.
@@ -428,7 +428,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
       exact ⟨own.symm, .inr (.inr rfl)⟩
     · obtain ⟨t, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp is)
       exact ⟨own.symm, .inl rfl⟩
-  · refine Keeps'.renewed (x := x) (port := (boardOf x s i noCauses).port) K C.slot index1 rfl rfl sel (by rw [shape]; rfl) fun old k inside => ?_
+  · refine Keeps'.renewed (x := x) (port := (boardOf x s i noCauses).port) K C.slot index1 rfl rfl sel (by rw [shape]; rfl) ⟨by rw [shape], fun _ => by rw [shape]⟩ (ids := fun old k inside => ?_)
     rw [show s'.generators.val = _ from writes] at inside
     rcases List.mem_or_eq_of_mem_set inside with there | rfl
     · exact (old k there).later O.grows

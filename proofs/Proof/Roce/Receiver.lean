@@ -1,4 +1,4 @@
-import Proof.Pfc.GridStatus
+import Proof.Roce.Window
 import Proof.Words
 import Proof.Roce.Spec
 
@@ -47,7 +47,7 @@ theorem opened (last interval now : U64) :
       decide (last.val + interval.val ≤ now.val) := by
   have h := UScalar.tryMkOpt_eq .U64 (last.val + interval.val)
   have he : U64.checked_add last interval = UScalar.tryMkOpt .U64 (last.val + interval.val) :=
-    PfcControl.Grid.checked_word _
+    checked_word _
   rw [he]
   cases e : UScalar.tryMkOpt .U64 (last.val + interval.val) with
   | none =>

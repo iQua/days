@@ -12,7 +12,7 @@ variable {F : Moving} {W : Way} {g k : State} {l : Option image.HostPfcState}
   walk
 
 @[agree] theorem host_host_completion_follow {node : image.NodeDescriptor} {slot : Std.Usize} {parent : event.Event} {net} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
-    Follow (Steps fun a b x y => a = b ∧ Beside W net x y) (scalar.host.TransitionState.host_completion true g node slot parent) (scalar.host.TransitionState.host_completion true k node slot parent) := by
+    Follow (Steps fun a b x y => a = b ∧ Beside W net x y) (scalar.host.TransitionState.host_completion g node slot parent) (scalar.host.TransitionState.host_completion k node slot parent) := by
   unfold scalar.host.TransitionState.host_completion
   walk
 
@@ -47,7 +47,7 @@ variable {F : Moving} {W : Way} {g k : State} {l : Option image.HostPfcState}
   walk
 
 @[agree] theorem host_host_tx_complete_follow {node : image.NodeDescriptor} {parent : event.Event} {children : alloc.vec.Vec event.Event} {net} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
-    Follow (Steps fun a b x y => a = b ∧ ∃ g' k' r, x = (g', r) ∧ y = (k', r) ∧ Beside W net g' k') (scalar.host.TransitionState.host_tx_complete true false g node parent children) (scalar.host.TransitionState.host_tx_complete true false k node parent children) := by
+    Follow (Steps fun a b x y => a = b ∧ ∃ g' k' r, x = (g', r) ∧ y = (k', r) ∧ Beside W net g' k') (scalar.host.TransitionState.host_tx_complete false g node parent children) (scalar.host.TransitionState.host_tx_complete false k node parent children) := by
   unfold scalar.host.TransitionState.host_tx_complete
   walk
 

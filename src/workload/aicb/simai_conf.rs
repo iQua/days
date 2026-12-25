@@ -327,8 +327,6 @@ pub struct SimaiDcqcn {
     pub rp_timer_ns: u64,
     pub fast_recovery_times: u32,
     pub clamp_target_rate: bool,
-    /// Time to send one MTU at the NIC rate, rounded up to whole nanoseconds.
-    pub pacing_interval_ns: u64,
 }
 
 /// The queue pairs' Go-back-N settings.
@@ -600,10 +598,6 @@ pub fn derive_fabric(
     }
     let fast_recovery_times = u32::try_from(conf.integer("FAST_RECOVERY_TIMES")?)
         .map_err(|_| AicbError::new("SimAI.conf: FAST_RECOVERY_TIMES does not fit u32"))?;
-    let pacing_interval_ns = u64::try_from(
-        (u128::from(mtu) * 8 * 1_000_000_000).div_ceil(u128::from(shape.nic_rate_bps)),
-    )
-    .map_err(|_| AicbError::new("the pacing interval overflows"))?;
     let dcqcn = SimaiDcqcn {
         max_rate_bps: shape.nic_rate_bps,
         min_rate_bps: conf.rate("MIN_RATE")?,
@@ -615,7 +609,6 @@ pub fn derive_fabric(
         rp_timer_ns: conf.microseconds("RP_TIMER")?,
         fast_recovery_times,
         clamp_target_rate: conf.flag("CLAMP_TARGET_RATE")?,
-        pacing_interval_ns,
     };
     let roce = SimaiRoce {
         retransmit_timeout_ns: 0,

@@ -52,14 +52,14 @@ def Agree (m : Mark) (HPCC S F : Bool) (left : Nat → Prop) (pin : Node → Nat
     (s.parent.kind = .RemoteArrival ∨ s.parent.kind = .PacketArrival ∨ s.parent.kind = .PacingTimer → ∀ y, packets l s.parent.payload.val = some y → y.resident.transmitters = 0) →
     (∀ q, pin n q → packets l q ≠ none) → fs.map Mail.event = cs.filter (fun b => b.target ≠ n.id) →
     Calls HPCC S F n s.parent s.before s.called s.children → Works HPCC S (flag S l) n s.parent l l' cs fs →
-    cs = s.children ∧ ∃ k', During HPCC horizon s.called (s.next m) (flight ++ fs) k' ∧ Handled F left n (project m s.parent) s.children k l k' l'
+    cs = s.children ∧ ∃ k', During HPCC horizon s.called (s.next m) (flight ++ fs) k' ∧ Handled F left n (project m s.parent) k l k' l'
 
 /-- The same for a run without HPCC, where the worker has a part of the state of the serial engine. -/
 def AgreeOff (m : Mark) (S F : Bool) (left : Nat → Prop) (pin : Node → Nat → Prop) (Stands : Node → Step → Prop) : Prop :=
   ∀ {n : Node} {s : Step} {l l' : State} {cs : List Raw}, Part n s.before l → Formed F n l → Stands n s → n.id = s.parent.target →
     (s.parent.kind = .RemoteArrival ∨ s.parent.kind = .PacketArrival ∨ s.parent.kind = .PacingTimer → ∀ y, packets l s.parent.payload.val = some y → y.resident.transmitters = 0) →
     (∀ q, pin n q → packets l q ≠ none) → Calls false S F n s.parent s.before s.called s.children → Calls false S (flag S l) n s.parent l l' cs →
-    cs = s.children ∧ Handled F left n (project m s.parent) s.children s.before l s.called l'
+    cs = s.children ∧ Handled F left n (project m s.parent) s.before l s.called l'
 
 /-- **In a run without HPCC `Agree` says no more than this.** -/
 theorem agree_off {Stands : Node → Step → Prop} : Agree m false S F left pin horizon Stands ↔ AgreeOff m S F left pin Stands := by

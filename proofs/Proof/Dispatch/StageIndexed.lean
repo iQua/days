@@ -369,8 +369,8 @@ theorem completed_heard {gens gens' : stage_index.ProbedTable image.FlowGenerato
 /-! ## The starts -/
 
 /-- **A start keeps the agreement.** -/
-theorem Opens.indexed {joins : Slice event.FlowId} {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel}
-    {b c : Board} {m : Begun} (one : Opens net node now sel b c m)
+theorem Opens.indexed {joins : Slice event.FlowId} {net : image.SimulationImage} {node : event.NodeId} {now : U64}
+    {b c : Board} {m : Begun} (one : Opens net node now b c m)
     (old : StageIndexed joins b.senders.val.length b.stages.val b.index) :
     StageIndexed joins c.senders.val.length c.stages.val c.index := by
   obtain ⟨position, _, stage, _, _, _, _, at', waiting, refresh, _, _, _, stages, _, senders, _⟩ := one
@@ -400,8 +400,8 @@ theorem Opens.indexed {joins : Slice event.FlowId} {net : image.SimulationImage}
     exact old.of has (by rw [← eq]) same' ((old.fresh has).write inside at' write)
 
 /-- **All starts of one event keep the agreement.** -/
-theorem Openings.indexed {joins : Slice event.FlowId} {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel}
-    {b c : Board} {ms : List Begun} (all : Openings net node now sel b ms c)
+theorem Openings.indexed {joins : Slice event.FlowId} {net : image.SimulationImage} {node : event.NodeId} {now : U64}
+    {b c : Board} {ms : List Begun} (all : Openings net node now b ms c)
     (old : StageIndexed joins b.senders.val.length b.stages.val b.index) :
     StageIndexed joins c.senders.val.length c.stages.val c.index := by
   induction all with
@@ -471,8 +471,8 @@ theorem ready_first {joins : Slice event.FlowId} {b : Board} {o : Option Usize}
 
 /-- **After the starts of one event no stage can start**: each stage that has all its inputs has started, or its sender does
     not wait. -/
-theorem Openings.exhausted {joins : Slice event.FlowId} {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel}
-    {b c : Board} {ms : List Begun} (all : Openings net node now sel b ms c)
+theorem Openings.exhausted {joins : Slice event.FlowId} {net : image.SimulationImage} {node : event.NodeId} {now : U64}
+    {b c : Board} {ms : List Begun} (all : Openings net node now b ms c)
     (old : StageIndexed joins b.senders.val.length b.stages.val b.index) {p : Nat} {s : image.CollectiveStage}
     (at' : c.stages.val[p]? = some (some s)) (waits : StageProof.blocked c.senders.slice p = true)
     (full : StageProof.required s.dependencies = StageProof.current s.dependencies) : s.activated = true := by

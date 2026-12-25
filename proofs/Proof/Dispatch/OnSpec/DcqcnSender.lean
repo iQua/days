@@ -1,4 +1,5 @@
-import Proof.Dispatch.OnSpec.Senders
+import Proof.Dispatch.OnSpec.HostStands
+import Proof.Dispatch.OnSpec.State
 import Proof.Dispatch.ArrivalLaws
 import Proof.Dispatch.Paces
 
@@ -23,13 +24,13 @@ def DcqcnCnp (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) 
     Follows input a mark seq (quietly input (resend input.privateState.rest position g')) res
 
 /-- **Each notification at a DCQCN source is a step of the specification**, in a run without stages. -/
-theorem dcqcn_cnp {net : image.SimulationImage} {content : Nat → Nat → Option Content} {a : Raw} {mark : Bool} {seq : Nat} {id slot : Nat}
+theorem dcqcn_cnp {net : image.SimulationImage} {content : Nat → Nat → Option Content} {a : Raw} {mark : Bool} {seq : Nat} {slot : Nat}
     {input : RoleState Rows .host} {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} {res : TransitionResult Rows .host}
-    (now : OccursAt net slot input.privateState.rest) (all : Senders net ⟨id, .host, slot⟩ input)
+    (now : OccursAt net slot input.privateState.rest) (old : HostStands net input.privateState.rest)
     (does : cnpReplies content .host input a plan timer) (follows : Follows input a mark seq plan res timer) : DcqcnCnp content a mark seq input res := by
   obtain ⟨header, packet, i, position, g, g', trace, brought, kind, index, finds, at', step, rfl, rfl⟩ := does
   obtain ⟨d, is⟩ := noticed step
-  obtain ⟨limit, _, admitted⟩ := all.fed now (List.mem_of_getElem? at') is
+  obtain ⟨limit, _, admitted⟩ := old.senders.sources at' is
   exact ⟨packet, header, position, g, g', d, trace, brought, kind, at', now.occurs.named index finds at', is, cnp_spec admitted step,
     follows⟩
 
@@ -49,17 +50,17 @@ def DcqcnTick (net : image.SimulationImage) (timed : Nat → Option Content) (a 
     own = (if t.emitted then some u.2 else none) ∧
     b = ⟨{ k.state with generators := k.state.generators.set position g', next_payload_seq := next, sourced_packets := sourced },
       k.segments, [], t.fresh.toList.map (·.id.val), (SourceTick.next a.target t.next).toList ++ readyOps a (idle input) own⟩ ∧
-    Follows input a mark seq (takes input a own b) res
+    Follows input a mark seq (tickPlan input a own b) res
 
 /-- **Each tick of a DCQCN source is a step of the specification.** -/
-theorem dcqcn_tick {net : image.SimulationImage} {a : Raw} {mark : Bool} {seq : Nat} {id slot : Nat} {input : RoleState Rows .host}
+theorem dcqcn_tick {net : image.SimulationImage} {a : Raw} {mark : Bool} {seq : Nat} {slot : Nat} {input : RoleState Rows .host}
     {res : TransitionResult Rows .host} {u : Content} {position : Usize} {g g' : image.FlowGeneratorState}
     {o : SourceTick.Decision} {next sourced : U64} {timed : Nat → Option Content} (known : timed a.payload.val = some u) (now : OccursAt net slot input.privateState.rest)
-    (all : Senders net ⟨id, .host, slot⟩ input) (time : a.key.time_ns.val ≤ net.stop_time_ns.val)
+    (old : HostStands net input.privateState.rest) (time : a.key.time_ns.val ≤ net.stop_time_ns.val)
     (at' : input.privateState.rest.state.generators.val[position.val]? = some g)
     (step : SourceSteps input.privateState.rest.net a u.2 g input.privateState.rest.state.next_payload_seq
       input.privateState.rest.state.sourced_packets o g' next sourced .Dcqcn)
-    (follows : Follows input a mark seq (takes input a (if o.1 then some u.2 else none)
+    (follows : Follows input a mark seq (tickPlan input a (if o.1 then some u.2 else none)
       ⟨{ input.privateState.rest.state with
           generators := input.privateState.rest.state.generators.set position g', next_payload_seq := next, sourced_packets := sourced },
         input.privateState.rest.segments, [], o.2.2.1.toList.map (·.id.val),
@@ -68,7 +69,7 @@ theorem dcqcn_tick {net : image.SimulationImage} {a : Raw} {mark : Bool} {seq : 
   obtain ⟨count, t, size, run, rfl⟩ := step
   rw [now.occurs.image] at size run
   obtain ⟨s, is⟩ := due run
-  have admitted := (all.fed now (List.mem_of_getElem? at') is.1).now (by rw [is.2.2.2]; exact time)
+  have admitted := (old.senders.sources at' is.1).now (by rw [is.2.2.2]; exact time)
   obtain ⟨_, _, _, _, _, run', spec⟩ := DcqcnProof.tick_refines a.target count net.stop_time_ns false a u.2 g s
     input.privateState.rest.state.next_payload_seq input.privateState.rest.state.sourced_packets none is admitted
   have eq := same (run.symm.trans run')

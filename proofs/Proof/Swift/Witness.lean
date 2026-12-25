@@ -5,11 +5,9 @@ import Proof.Swift.LeanGuardBridge
 /-!
 # Live Scalar witness for Swift congestion control (R28)
 
-Checks ten concrete transitions and tables captured from real validated Scalar runs
-(`tests/swift_witness.rs`) against both the independent specification (`SwiftSpec`) and the
-extracted shipped Rust steps (`Proof.Swift.Sender`, `Proof.Swift.Receiver`, `Proof.Swift.Scale`).
-Every premise (`validSenderConfig`, `validSenderState`, `validReceiverConfig`, `validReceiverState`,
-`SenderInv`, `RingInv`, `ackMetaValidNat`) is discharged inside Lean's kernel by pure proof terms.
+Ten steps and tables of real Scalar runs (`tests/swift_witness.rs`) are those of the specification `SwiftSpec`, with the whole new
+state of the sender or the receiver. For a reply, an arrival, a drain and the table, the theorems of this folder then say what the
+translated Rust function returns. All premises are proved by evaluation.
 -/
 
 namespace SwiftProof.Witness
@@ -66,7 +64,6 @@ structure SenderRow where
   has_sent : Bool
   in_retransmit : Bool
   pacer_armed : Bool
-  pause_parked : Bool
   deriving BEq, DecidableEq, Repr
 
 structure RxResRow where
@@ -112,9 +109,10 @@ structure DataHeaderRow where
 
 structure AckStepRow where
   now_ns : Nat
+  end_ns : Nat
   stop_ns : Nat
   kind : Nat
-  pace_count : Nat
+  frame_count : Nat
   rec_fcwnd_after_q16 : Nat
   rec_ncwnd_after_q16 : Nat
   rec_smoothed_rtt_ns : Nat
@@ -125,8 +123,9 @@ structure AckStepRow where
   after : SenderRow
   deriving BEq, DecidableEq, Repr
 
-structure PaceStepRow where
+structure FrameStepRow where
   now_ns : Nat
+  end_ns : Nat
   stop_ns : Nat
   before : SenderRow
   after : SenderRow
@@ -168,21 +167,9 @@ structure Capture where
   rx_exhaust_rnack : AckStepRow
   rx_drain : DrainStepRow
   frac_ack : AckStepRow
-  frac_pace : PaceStepRow
+  frac_frame : FrameStepRow
   scale_table : ScaleTableRow
   deriving BEq, DecidableEq, Repr
-
-def statusFromNat : Nat → SwiftSpec.Status
-  | 0 => .scheduled
-  | 1 => .blocked
-  | 2 => .finished
-  | _ => .stopped
-
-def rustStatusFromNat : Nat → image.GeneratorStatus
-  | 0 => .Scheduled
-  | 1 => .Blocked
-  | 2 => .Finished
-  | _ => .Stopped
 
 def feedbackKindFromNat : Nat → SwiftSpec.FeedbackKind
   | 0 => .ack
@@ -214,6 +201,14 @@ def toSenderConfig (r : SenderRow) : SwiftSpec.SenderConfig where
   emaQ16 := r.ema_q16
   rxTarget := r.rx_target
 
+/-- What the sender waits for: `CardProof.pacerOf` of its fields. -/
+def pacer (r : SenderRow) : LeanGuard.Days.Turn.Pacer :=
+  if r.pacer_armed then .armed r.next_departure_ns
+  else match r.next_status with
+    | 0 => .waiting
+    | 1 | 2 => .resting
+    | _ => .stopped r.next_departure_ns
+
 def toSenderState (r : SenderRow) : SwiftSpec.SenderState where
   nextPsn := r.next_psn
   sndUna := r.snd_una
@@ -234,10 +229,7 @@ def toSenderState (r : SenderRow) : SwiftSpec.SenderState where
   hasSample := r.has_sample
   hasSent := r.has_sent
   inRetransmit := r.in_retransmit
-  pacerArmed := r.pacer_armed
-  pauseParked := r.pause_parked
-  nextTickNs := r.next_departure_ns
-  status := statusFromNat r.next_status
+  pacer := pacer r
 
 def toReceiverConfig (r : ReceiverRow) : SwiftSpec.ReceiverConfig where
   totalBytes := r.total_bytes
@@ -279,24 +271,23 @@ def toDataHeader (h : DataHeaderRow) : SwiftSpec.DataHeader where
   retransmission := h.retransmission
   departed := h.departed
 
-/-- Run `n` consecutive unblocked `SwiftSpec.onPace` transitions at the same timestamp `now`. -/
-def stepPaces (cfg : SwiftSpec.SenderConfig) (st : SwiftSpec.SenderState)
-    (stop now : Nat) : Nat → Except SwiftSpec.Refusal SwiftSpec.SenderState
+/-- `n` frames that the card starts in the same nanosecond as the reply. There is at most one. -/
+def stepFrames (cfg : SwiftSpec.SenderConfig) (st : SwiftSpec.SenderState) (stop now end_ : Nat) :
+    Nat → Except SwiftSpec.Refusal SwiftSpec.SenderState
   | 0 => .ok st
   | n + 1 => do
-      let res ← SwiftSpec.onPace cfg st stop now false
-      stepPaces cfg res.state stop now n
+      let res ← SwiftSpec.onFrame cfg st stop now end_
+      stepFrames cfg res.1 stop now end_ n
 
-/-- Specification check of one captured feedback step (optionally followed by same-timestamp
-    phase-1 pacing sends). -/
+/-- The specification computes one captured reply, with the frame that follows it at once if there is one. -/
 def checkAckStep (step : AckStepRow) : Bool :=
   let cfg := toSenderConfig step.before
   let st0 := toSenderState step.before
   let st1 := toSenderState step.after
   let hdr := toFeedbackHeader step.kind step.header
   SwiftSpec.validSenderConfig cfg step.stop_ns &&
-  SwiftSpec.validSenderState cfg st0 step.stop_ns &&
-  SwiftSpec.validSenderState cfg st1 step.stop_ns &&
+  SwiftSpec.validSenderState cfg st0 &&
+  SwiftSpec.validSenderState cfg st1 &&
   ackMetaValidNat step.header.meta_word &&
   match SwiftSpec.onFeedback cfg st0 step.stop_ns step.now_ns hdr with
   | .error _ => false
@@ -306,7 +297,7 @@ def checkAckStep (step : AckStepRow) : Bool :=
       decide (fb.state.smoothedRttNs = step.rec_smoothed_rtt_ns) &&
       decide (fb.state.smoothedDelayNs = step.rec_smoothed_delay_ns) &&
       decide (fb.state.interPacketGapNs = step.rec_inter_packet_gap_ns) &&
-      match stepPaces cfg fb.state step.stop_ns step.now_ns step.pace_count with
+      match stepFrames cfg fb.state step.stop_ns step.now_ns step.end_ns step.frame_count with
       | .error _ => false
       | .ok fin => decide (fin = st1)
 
@@ -345,7 +336,6 @@ def toRustSender (r : SenderRow) : image.SwiftGenerator where
   has_sent := r.has_sent
   in_retransmit := r.in_retransmit
   pacer_armed := r.pacer_armed
-  pause_parked := r.pause_parked
 
 def toRustAckHeader (h : AckHeaderRow) : image.SwiftAckHeader :=
   image.SwiftAckHeader.mk (u64 h.acknowledgment) (u64 h.t1_ns) (u64 h.meta_word)
@@ -406,9 +396,10 @@ def zeroScaleTable : swift.SwiftScaleTable :=
 def captured : Capture where
   tie_ack := {
     now_ns := 3408
+    end_ns := 4208
     stop_ns := 1000000
     kind := 0
-    pace_count := 1
+    frame_count := 1
     rec_fcwnd_after_q16 := 163840
     rec_ncwnd_after_q16 := 196608
     rec_smoothed_rtt_ns := 3408
@@ -416,39 +407,30 @@ def captured : Capture where
     rec_inter_packet_gap_ns := 0
     header := { acknowledgment := 1000, t1_ns := 0, meta_word := 2305843009213693952 }
     before := {
-      bytes_emitted := 2000, packets_emitted := 2, next_departure_ns := 0, next_status := 1,
-      mtu_bytes := 1000, total_bytes := 4000, next_psn := 2000, snd_una := 0,
-      rto_ns := 50000, min_rto_ns := 50000, rto_deadline_ns := 50000,
-      base_target_ns := 3008, hop_ns := 100, flow_scale_ns := 0,
-      smoothed_rtt_ns := 0, smoothed_delay_ns := 0,
-      fcwnd_q16 := 131072, ncwnd_q16 := 131072,
-      fabric_marker_ns := 0, nic_marker_ns := 0, inter_packet_gap_ns := 0, last_send_ns := 0,
-      min_cwnd_q16 := 6554, max_cwnd_packets := 16,
-      ai_q16 := 65536, beta_q16 := 52429, max_cut_q16 := 32768, ema_q16 := 65536,
-      retransmit_count := 0, forward_hops := 4, rx_target := 31, ncwnd_direction := 0,
-      has_sample := false, has_sent := true, in_retransmit := false,
-      pacer_armed := false, pause_parked := false
+      bytes_emitted := 2000, packets_emitted := 2, next_departure_ns := 0, next_status := 1, mtu_bytes := 1000,
+      total_bytes := 4000, next_psn := 2000, snd_una := 0, rto_ns := 50000, min_rto_ns := 50000, rto_deadline_ns := 50000,
+      base_target_ns := 3008, hop_ns := 100, flow_scale_ns := 0, smoothed_rtt_ns := 0, smoothed_delay_ns := 0,
+      fcwnd_q16 := 131072, ncwnd_q16 := 131072, fabric_marker_ns := 0, nic_marker_ns := 0, inter_packet_gap_ns := 0,
+      last_send_ns := 800, min_cwnd_q16 := 6554, max_cwnd_packets := 16, ai_q16 := 65536, beta_q16 := 52429,
+      max_cut_q16 := 32768, ema_q16 := 65536, retransmit_count := 0, forward_hops := 4, rx_target := 31,
+      ncwnd_direction := 0, has_sample := false, has_sent := true, in_retransmit := false, pacer_armed := false
     }
     after := {
-      bytes_emitted := 3000, packets_emitted := 3, next_departure_ns := 3408, next_status := 1,
-      mtu_bytes := 1000, total_bytes := 4000, next_psn := 3000, snd_una := 1000,
-      rto_ns := 50000, min_rto_ns := 50000, rto_deadline_ns := 53408,
-      base_target_ns := 3008, hop_ns := 100, flow_scale_ns := 0,
-      smoothed_rtt_ns := 3408, smoothed_delay_ns := 3408,
-      fcwnd_q16 := 163840, ncwnd_q16 := 196608,
-      fabric_marker_ns := 0, nic_marker_ns := 3408, inter_packet_gap_ns := 0, last_send_ns := 3408,
-      min_cwnd_q16 := 6554, max_cwnd_packets := 16,
-      ai_q16 := 65536, beta_q16 := 52429, max_cut_q16 := 32768, ema_q16 := 65536,
-      retransmit_count := 0, forward_hops := 4, rx_target := 31, ncwnd_direction := 0,
-      has_sample := true, has_sent := true, in_retransmit := false,
-      pacer_armed := false, pause_parked := false
+      bytes_emitted := 3000, packets_emitted := 3, next_departure_ns := 0, next_status := 1, mtu_bytes := 1000,
+      total_bytes := 4000, next_psn := 3000, snd_una := 1000, rto_ns := 50000, min_rto_ns := 50000, rto_deadline_ns := 53408,
+      base_target_ns := 3008, hop_ns := 100, flow_scale_ns := 0, smoothed_rtt_ns := 3408, smoothed_delay_ns := 3408,
+      fcwnd_q16 := 163840, ncwnd_q16 := 196608, fabric_marker_ns := 0, nic_marker_ns := 3408, inter_packet_gap_ns := 0,
+      last_send_ns := 3408, min_cwnd_q16 := 6554, max_cwnd_packets := 16, ai_q16 := 65536, beta_q16 := 52429,
+      max_cut_q16 := 32768, ema_q16 := 65536, retransmit_count := 0, forward_hops := 4, rx_target := 31,
+      ncwnd_direction := 0, has_sample := true, has_sent := true, in_retransmit := false, pacer_armed := false
     }
   }
   over_ack := {
     now_ns := 3408
+    end_ns := 4208
     stop_ns := 1000000
     kind := 0
-    pace_count := 0
+    frame_count := 0
     rec_fcwnd_after_q16 := 131042
     rec_ncwnd_after_q16 := 196608
     rec_smoothed_rtt_ns := 3408
@@ -456,39 +438,30 @@ def captured : Capture where
     rec_inter_packet_gap_ns := 0
     header := { acknowledgment := 1000, t1_ns := 0, meta_word := 2305843009213693952 }
     before := {
-      bytes_emitted := 2000, packets_emitted := 2, next_departure_ns := 0, next_status := 1,
-      mtu_bytes := 1000, total_bytes := 4000, next_psn := 2000, snd_una := 0,
-      rto_ns := 50000, min_rto_ns := 50000, rto_deadline_ns := 50000,
-      base_target_ns := 3007, hop_ns := 100, flow_scale_ns := 0,
-      smoothed_rtt_ns := 0, smoothed_delay_ns := 0,
-      fcwnd_q16 := 131072, ncwnd_q16 := 131072,
-      fabric_marker_ns := 0, nic_marker_ns := 0, inter_packet_gap_ns := 0, last_send_ns := 0,
-      min_cwnd_q16 := 6554, max_cwnd_packets := 16,
-      ai_q16 := 65536, beta_q16 := 52429, max_cut_q16 := 32768, ema_q16 := 65536,
-      retransmit_count := 0, forward_hops := 4, rx_target := 31, ncwnd_direction := 0,
-      has_sample := false, has_sent := true, in_retransmit := false,
-      pacer_armed := false, pause_parked := false
+      bytes_emitted := 2000, packets_emitted := 2, next_departure_ns := 0, next_status := 1, mtu_bytes := 1000,
+      total_bytes := 4000, next_psn := 2000, snd_una := 0, rto_ns := 50000, min_rto_ns := 50000, rto_deadline_ns := 50000,
+      base_target_ns := 3007, hop_ns := 100, flow_scale_ns := 0, smoothed_rtt_ns := 0, smoothed_delay_ns := 0,
+      fcwnd_q16 := 131072, ncwnd_q16 := 131072, fabric_marker_ns := 0, nic_marker_ns := 0, inter_packet_gap_ns := 0,
+      last_send_ns := 800, min_cwnd_q16 := 6554, max_cwnd_packets := 16, ai_q16 := 65536, beta_q16 := 52429,
+      max_cut_q16 := 32768, ema_q16 := 65536, retransmit_count := 0, forward_hops := 4, rx_target := 31,
+      ncwnd_direction := 0, has_sample := false, has_sent := true, in_retransmit := false, pacer_armed := false
     }
     after := {
-      bytes_emitted := 2000, packets_emitted := 2, next_departure_ns := 0, next_status := 1,
-      mtu_bytes := 1000, total_bytes := 4000, next_psn := 2000, snd_una := 1000,
-      rto_ns := 50000, min_rto_ns := 50000, rto_deadline_ns := 53408,
-      base_target_ns := 3007, hop_ns := 100, flow_scale_ns := 0,
-      smoothed_rtt_ns := 3408, smoothed_delay_ns := 3408,
-      fcwnd_q16 := 131042, ncwnd_q16 := 196608,
-      fabric_marker_ns := 3408, nic_marker_ns := 3408, inter_packet_gap_ns := 0, last_send_ns := 0,
-      min_cwnd_q16 := 6554, max_cwnd_packets := 16,
-      ai_q16 := 65536, beta_q16 := 52429, max_cut_q16 := 32768, ema_q16 := 65536,
-      retransmit_count := 0, forward_hops := 4, rx_target := 31, ncwnd_direction := 0,
-      has_sample := true, has_sent := true, in_retransmit := false,
-      pacer_armed := false, pause_parked := false
+      bytes_emitted := 2000, packets_emitted := 2, next_departure_ns := 0, next_status := 1, mtu_bytes := 1000,
+      total_bytes := 4000, next_psn := 2000, snd_una := 1000, rto_ns := 50000, min_rto_ns := 50000, rto_deadline_ns := 53408,
+      base_target_ns := 3007, hop_ns := 100, flow_scale_ns := 0, smoothed_rtt_ns := 3408, smoothed_delay_ns := 3408,
+      fcwnd_q16 := 131042, ncwnd_q16 := 196608, fabric_marker_ns := 3408, nic_marker_ns := 3408, inter_packet_gap_ns := 0,
+      last_send_ns := 800, min_cwnd_q16 := 6554, max_cwnd_packets := 16, ai_q16 := 65536, beta_q16 := 52429,
+      max_cut_q16 := 32768, ema_q16 := 65536, retransmit_count := 0, forward_hops := 4, rx_target := 31,
+      ncwnd_direction := 0, has_sample := true, has_sent := true, in_retransmit := false, pacer_armed := false
     }
   }
   rtt_guard_ack1 := {
     now_ns := 3408
+    end_ns := 4208
     stop_ns := 1000000
     kind := 0
-    pace_count := 0
+    frame_count := 0
     rec_fcwnd_after_q16 := 131072
     rec_ncwnd_after_q16 := 327680
     rec_smoothed_rtt_ns := 3408
@@ -496,39 +469,30 @@ def captured : Capture where
     rec_inter_packet_gap_ns := 0
     header := { acknowledgment := 1000, t1_ns := 0, meta_word := 2305843009213693952 }
     before := {
-      bytes_emitted := 4000, packets_emitted := 4, next_departure_ns := 0, next_status := 1,
-      mtu_bytes := 1000, total_bytes := 8000, next_psn := 4000, snd_una := 0,
-      rto_ns := 50000, min_rto_ns := 50000, rto_deadline_ns := 50000,
-      base_target_ns := 300, hop_ns := 100, flow_scale_ns := 0,
-      smoothed_rtt_ns := 0, smoothed_delay_ns := 0,
-      fcwnd_q16 := 262144, ncwnd_q16 := 262144,
-      fabric_marker_ns := 0, nic_marker_ns := 0, inter_packet_gap_ns := 0, last_send_ns := 0,
-      min_cwnd_q16 := 6554, max_cwnd_packets := 16,
-      ai_q16 := 65536, beta_q16 := 52429, max_cut_q16 := 32768, ema_q16 := 65536,
-      retransmit_count := 0, forward_hops := 4, rx_target := 31, ncwnd_direction := 0,
-      has_sample := false, has_sent := true, in_retransmit := false,
-      pacer_armed := false, pause_parked := false
+      bytes_emitted := 4000, packets_emitted := 4, next_departure_ns := 0, next_status := 1, mtu_bytes := 1000,
+      total_bytes := 8000, next_psn := 4000, snd_una := 0, rto_ns := 50000, min_rto_ns := 50000, rto_deadline_ns := 50000,
+      base_target_ns := 300, hop_ns := 100, flow_scale_ns := 0, smoothed_rtt_ns := 0, smoothed_delay_ns := 0,
+      fcwnd_q16 := 262144, ncwnd_q16 := 262144, fabric_marker_ns := 0, nic_marker_ns := 0, inter_packet_gap_ns := 0,
+      last_send_ns := 2400, min_cwnd_q16 := 6554, max_cwnd_packets := 16, ai_q16 := 65536, beta_q16 := 52429,
+      max_cut_q16 := 32768, ema_q16 := 65536, retransmit_count := 0, forward_hops := 4, rx_target := 31,
+      ncwnd_direction := 0, has_sample := false, has_sent := true, in_retransmit := false, pacer_armed := false
     }
     after := {
-      bytes_emitted := 4000, packets_emitted := 4, next_departure_ns := 0, next_status := 1,
-      mtu_bytes := 1000, total_bytes := 8000, next_psn := 4000, snd_una := 1000,
-      rto_ns := 50000, min_rto_ns := 50000, rto_deadline_ns := 53408,
-      base_target_ns := 300, hop_ns := 100, flow_scale_ns := 0,
-      smoothed_rtt_ns := 3408, smoothed_delay_ns := 3408,
-      fcwnd_q16 := 131072, ncwnd_q16 := 327680,
-      fabric_marker_ns := 3408, nic_marker_ns := 3408, inter_packet_gap_ns := 0, last_send_ns := 0,
-      min_cwnd_q16 := 6554, max_cwnd_packets := 16,
-      ai_q16 := 65536, beta_q16 := 52429, max_cut_q16 := 32768, ema_q16 := 65536,
-      retransmit_count := 0, forward_hops := 4, rx_target := 31, ncwnd_direction := 0,
-      has_sample := true, has_sent := true, in_retransmit := false,
-      pacer_armed := false, pause_parked := false
+      bytes_emitted := 4000, packets_emitted := 4, next_departure_ns := 0, next_status := 1, mtu_bytes := 1000,
+      total_bytes := 8000, next_psn := 4000, snd_una := 1000, rto_ns := 50000, min_rto_ns := 50000, rto_deadline_ns := 53408,
+      base_target_ns := 300, hop_ns := 100, flow_scale_ns := 0, smoothed_rtt_ns := 3408, smoothed_delay_ns := 3408,
+      fcwnd_q16 := 131072, ncwnd_q16 := 327680, fabric_marker_ns := 3408, nic_marker_ns := 3408, inter_packet_gap_ns := 0,
+      last_send_ns := 2400, min_cwnd_q16 := 6554, max_cwnd_packets := 16, ai_q16 := 65536, beta_q16 := 52429,
+      max_cut_q16 := 32768, ema_q16 := 65536, retransmit_count := 0, forward_hops := 4, rx_target := 31,
+      ncwnd_direction := 0, has_sample := true, has_sent := true, in_retransmit := false, pacer_armed := false
     }
   }
   rtt_guard_ack2 := {
     now_ns := 4208
+    end_ns := 5008
     stop_ns := 1000000
     kind := 0
-    pace_count := 0
+    frame_count := 0
     rec_fcwnd_after_q16 := 131072
     rec_ncwnd_after_q16 := 327680
     rec_smoothed_rtt_ns := 3408
@@ -536,32 +500,22 @@ def captured : Capture where
     rec_inter_packet_gap_ns := 0
     header := { acknowledgment := 2000, t1_ns := 800, meta_word := 2305843009213693952 }
     before := {
-      bytes_emitted := 4000, packets_emitted := 4, next_departure_ns := 0, next_status := 1,
-      mtu_bytes := 1000, total_bytes := 8000, next_psn := 4000, snd_una := 1000,
-      rto_ns := 50000, min_rto_ns := 50000, rto_deadline_ns := 53408,
-      base_target_ns := 300, hop_ns := 100, flow_scale_ns := 0,
-      smoothed_rtt_ns := 3408, smoothed_delay_ns := 3408,
-      fcwnd_q16 := 131072, ncwnd_q16 := 327680,
-      fabric_marker_ns := 3408, nic_marker_ns := 3408, inter_packet_gap_ns := 0, last_send_ns := 0,
-      min_cwnd_q16 := 6554, max_cwnd_packets := 16,
-      ai_q16 := 65536, beta_q16 := 52429, max_cut_q16 := 32768, ema_q16 := 65536,
-      retransmit_count := 0, forward_hops := 4, rx_target := 31, ncwnd_direction := 0,
-      has_sample := true, has_sent := true, in_retransmit := false,
-      pacer_armed := false, pause_parked := false
+      bytes_emitted := 4000, packets_emitted := 4, next_departure_ns := 0, next_status := 1, mtu_bytes := 1000,
+      total_bytes := 8000, next_psn := 4000, snd_una := 1000, rto_ns := 50000, min_rto_ns := 50000, rto_deadline_ns := 53408,
+      base_target_ns := 300, hop_ns := 100, flow_scale_ns := 0, smoothed_rtt_ns := 3408, smoothed_delay_ns := 3408,
+      fcwnd_q16 := 131072, ncwnd_q16 := 327680, fabric_marker_ns := 3408, nic_marker_ns := 3408, inter_packet_gap_ns := 0,
+      last_send_ns := 2400, min_cwnd_q16 := 6554, max_cwnd_packets := 16, ai_q16 := 65536, beta_q16 := 52429,
+      max_cut_q16 := 32768, ema_q16 := 65536, retransmit_count := 0, forward_hops := 4, rx_target := 31,
+      ncwnd_direction := 0, has_sample := true, has_sent := true, in_retransmit := false, pacer_armed := false
     }
     after := {
-      bytes_emitted := 4000, packets_emitted := 4, next_departure_ns := 0, next_status := 1,
-      mtu_bytes := 1000, total_bytes := 8000, next_psn := 4000, snd_una := 2000,
-      rto_ns := 50000, min_rto_ns := 50000, rto_deadline_ns := 54208,
-      base_target_ns := 300, hop_ns := 100, flow_scale_ns := 0,
-      smoothed_rtt_ns := 3408, smoothed_delay_ns := 3408,
-      fcwnd_q16 := 131072, ncwnd_q16 := 327680,
-      fabric_marker_ns := 3408, nic_marker_ns := 3408, inter_packet_gap_ns := 0, last_send_ns := 0,
-      min_cwnd_q16 := 6554, max_cwnd_packets := 16,
-      ai_q16 := 65536, beta_q16 := 52429, max_cut_q16 := 32768, ema_q16 := 65536,
-      retransmit_count := 0, forward_hops := 4, rx_target := 31, ncwnd_direction := 0,
-      has_sample := true, has_sent := true, in_retransmit := false,
-      pacer_armed := false, pause_parked := false
+      bytes_emitted := 4000, packets_emitted := 4, next_departure_ns := 0, next_status := 1, mtu_bytes := 1000,
+      total_bytes := 8000, next_psn := 4000, snd_una := 2000, rto_ns := 50000, min_rto_ns := 50000, rto_deadline_ns := 54208,
+      base_target_ns := 300, hop_ns := 100, flow_scale_ns := 0, smoothed_rtt_ns := 3408, smoothed_delay_ns := 3408,
+      fcwnd_q16 := 131072, ncwnd_q16 := 327680, fabric_marker_ns := 3408, nic_marker_ns := 3408, inter_packet_gap_ns := 0,
+      last_send_ns := 2400, min_cwnd_q16 := 6554, max_cwnd_packets := 16, ai_q16 := 65536, beta_q16 := 52429,
+      max_cut_q16 := 32768, ema_q16 := 65536, retransmit_count := 0, forward_hops := 4, rx_target := 31,
+      ncwnd_direction := 0, has_sample := true, has_sent := true, in_retransmit := false, pacer_armed := false
     }
   }
   rx_exhaust_data := {
@@ -591,9 +545,10 @@ def captured : Capture where
   }
   rx_exhaust_rnack := {
     now_ns := 8416
+    end_ns := 9216
     stop_ns := 5000000
     kind := 2
-    pace_count := 1
+    frame_count := 1
     rec_fcwnd_after_q16 := 293948
     rec_ncwnd_after_q16 := 65536
     rec_smoothed_rtt_ns := 3408
@@ -601,32 +556,22 @@ def captured : Capture where
     rec_inter_packet_gap_ns := 0
     header := { acknowledgment := 2000, t1_ns := 5008, meta_word := 4539628424389459968 }
     before := {
-      bytes_emitted := 4000, packets_emitted := 4, next_departure_ns := 5808, next_status := 1,
-      mtu_bytes := 1000, total_bytes := 6000, next_psn := 4000, snd_una := 2000,
-      rto_ns := 100000, min_rto_ns := 100000, rto_deadline_ns := 105808,
-      base_target_ns := 50000, hop_ns := 1000, flow_scale_ns := 0,
-      smoothed_rtt_ns := 3408, smoothed_delay_ns := 3408,
-      fcwnd_q16 := 293948, ncwnd_q16 := 131072,
-      fabric_marker_ns := 2400, nic_marker_ns := 3408, inter_packet_gap_ns := 0, last_send_ns := 5808,
-      min_cwnd_q16 := 32768, max_cwnd_packets := 16,
-      ai_q16 := 65536, beta_q16 := 52429, max_cut_q16 := 32768, ema_q16 := 65536,
-      retransmit_count := 0, forward_hops := 4, rx_target := 8, ncwnd_direction := 1,
-      has_sample := true, has_sent := true, in_retransmit := false,
-      pacer_armed := false, pause_parked := false
+      bytes_emitted := 4000, packets_emitted := 4, next_departure_ns := 0, next_status := 1, mtu_bytes := 1000,
+      total_bytes := 6000, next_psn := 4000, snd_una := 2000, rto_ns := 100000, min_rto_ns := 100000,
+      rto_deadline_ns := 105808, base_target_ns := 50000, hop_ns := 1000, flow_scale_ns := 0, smoothed_rtt_ns := 3408,
+      smoothed_delay_ns := 3408, fcwnd_q16 := 293948, ncwnd_q16 := 131072, fabric_marker_ns := 2400, nic_marker_ns := 3408,
+      inter_packet_gap_ns := 0, last_send_ns := 6608, min_cwnd_q16 := 32768, max_cwnd_packets := 16, ai_q16 := 65536,
+      beta_q16 := 52429, max_cut_q16 := 32768, ema_q16 := 65536, retransmit_count := 0, forward_hops := 4, rx_target := 8,
+      ncwnd_direction := 1, has_sample := true, has_sent := true, in_retransmit := false, pacer_armed := false
     }
     after := {
-      bytes_emitted := 4000, packets_emitted := 4, next_departure_ns := 8416, next_status := 1,
-      mtu_bytes := 1000, total_bytes := 6000, next_psn := 3000, snd_una := 2000,
-      rto_ns := 100000, min_rto_ns := 100000, rto_deadline_ns := 108416,
-      base_target_ns := 50000, hop_ns := 1000, flow_scale_ns := 0,
-      smoothed_rtt_ns := 3408, smoothed_delay_ns := 3408,
-      fcwnd_q16 := 293948, ncwnd_q16 := 65536,
-      fabric_marker_ns := 5008, nic_marker_ns := 8416, inter_packet_gap_ns := 0, last_send_ns := 8416,
-      min_cwnd_q16 := 32768, max_cwnd_packets := 16,
-      ai_q16 := 65536, beta_q16 := 52429, max_cut_q16 := 32768, ema_q16 := 65536,
-      retransmit_count := 0, forward_hops := 4, rx_target := 8, ncwnd_direction := 1,
-      has_sample := true, has_sent := true, in_retransmit := false,
-      pacer_armed := false, pause_parked := false
+      bytes_emitted := 4000, packets_emitted := 4, next_departure_ns := 0, next_status := 1, mtu_bytes := 1000,
+      total_bytes := 6000, next_psn := 3000, snd_una := 2000, rto_ns := 100000, min_rto_ns := 100000,
+      rto_deadline_ns := 108416, base_target_ns := 50000, hop_ns := 1000, flow_scale_ns := 0, smoothed_rtt_ns := 3408,
+      smoothed_delay_ns := 3408, fcwnd_q16 := 293948, ncwnd_q16 := 65536, fabric_marker_ns := 5008, nic_marker_ns := 8416,
+      inter_packet_gap_ns := 0, last_send_ns := 8416, min_cwnd_q16 := 32768, max_cwnd_packets := 16, ai_q16 := 65536,
+      beta_q16 := 52429, max_cut_q16 := 32768, ema_q16 := 65536, retransmit_count := 0, forward_hops := 4, rx_target := 8,
+      ncwnd_direction := 1, has_sample := true, has_sent := true, in_retransmit := false, pacer_armed := false
     }
   }
   rx_drain := {
@@ -653,9 +598,10 @@ def captured : Capture where
   }
   frac_ack := {
     now_ns := 3408
+    end_ns := 4208
     stop_ns := 5000000
     kind := 0
-    pace_count := 0
+    frame_count := 0
     rec_fcwnd_after_q16 := 16384
     rec_ncwnd_after_q16 := 36045
     rec_smoothed_rtt_ns := 3408
@@ -663,64 +609,45 @@ def captured : Capture where
     rec_inter_packet_gap_ns := 13632
     header := { acknowledgment := 1000, t1_ns := 0, meta_word := 2449958197289549824 }
     before := {
-      bytes_emitted := 1000, packets_emitted := 1, next_departure_ns := 0, next_status := 1,
-      mtu_bytes := 1000, total_bytes := 4000, next_psn := 1000, snd_una := 0,
-      rto_ns := 100000, min_rto_ns := 100000, rto_deadline_ns := 100000,
-      base_target_ns := 100, hop_ns := 0, flow_scale_ns := 0,
-      smoothed_rtt_ns := 0, smoothed_delay_ns := 0,
-      fcwnd_q16 := 32768, ncwnd_q16 := 32768,
-      fabric_marker_ns := 0, nic_marker_ns := 0, inter_packet_gap_ns := 0, last_send_ns := 0,
-      min_cwnd_q16 := 16384, max_cwnd_packets := 4,
-      ai_q16 := 3277, beta_q16 := 52429, max_cut_q16 := 32768, ema_q16 := 65536,
-      retransmit_count := 0, forward_hops := 4, rx_target := 31, ncwnd_direction := 0,
-      has_sample := false, has_sent := true, in_retransmit := false,
-      pacer_armed := false, pause_parked := false
+      bytes_emitted := 1000, packets_emitted := 1, next_departure_ns := 0, next_status := 1, mtu_bytes := 1000,
+      total_bytes := 4000, next_psn := 1000, snd_una := 0, rto_ns := 100000, min_rto_ns := 100000, rto_deadline_ns := 100000,
+      base_target_ns := 100, hop_ns := 0, flow_scale_ns := 0, smoothed_rtt_ns := 0, smoothed_delay_ns := 0,
+      fcwnd_q16 := 32768, ncwnd_q16 := 32768, fabric_marker_ns := 0, nic_marker_ns := 0, inter_packet_gap_ns := 0,
+      last_send_ns := 0, min_cwnd_q16 := 16384, max_cwnd_packets := 4, ai_q16 := 3277, beta_q16 := 52429,
+      max_cut_q16 := 32768, ema_q16 := 65536, retransmit_count := 0, forward_hops := 4, rx_target := 31,
+      ncwnd_direction := 0, has_sample := false, has_sent := true, in_retransmit := false, pacer_armed := false
     }
     after := {
-      bytes_emitted := 1000, packets_emitted := 1, next_departure_ns := 13632, next_status := 0,
-      mtu_bytes := 1000, total_bytes := 4000, next_psn := 1000, snd_una := 1000,
-      rto_ns := 100000, min_rto_ns := 100000, rto_deadline_ns := 0,
-      base_target_ns := 100, hop_ns := 0, flow_scale_ns := 0,
-      smoothed_rtt_ns := 3408, smoothed_delay_ns := 3408,
-      fcwnd_q16 := 16384, ncwnd_q16 := 36045,
-      fabric_marker_ns := 3408, nic_marker_ns := 3408, inter_packet_gap_ns := 13632, last_send_ns := 0,
-      min_cwnd_q16 := 16384, max_cwnd_packets := 4,
-      ai_q16 := 3277, beta_q16 := 52429, max_cut_q16 := 32768, ema_q16 := 65536,
-      retransmit_count := 0, forward_hops := 4, rx_target := 31, ncwnd_direction := 0,
-      has_sample := true, has_sent := true, in_retransmit := false,
-      pacer_armed := true, pause_parked := false
+      bytes_emitted := 1000, packets_emitted := 1, next_departure_ns := 13632, next_status := 0, mtu_bytes := 1000,
+      total_bytes := 4000, next_psn := 1000, snd_una := 1000, rto_ns := 100000, min_rto_ns := 100000, rto_deadline_ns := 0,
+      base_target_ns := 100, hop_ns := 0, flow_scale_ns := 0, smoothed_rtt_ns := 3408, smoothed_delay_ns := 3408,
+      fcwnd_q16 := 16384, ncwnd_q16 := 36045, fabric_marker_ns := 3408, nic_marker_ns := 3408, inter_packet_gap_ns := 13632,
+      last_send_ns := 0, min_cwnd_q16 := 16384, max_cwnd_packets := 4, ai_q16 := 3277, beta_q16 := 52429,
+      max_cut_q16 := 32768, ema_q16 := 65536, retransmit_count := 0, forward_hops := 4, rx_target := 31,
+      ncwnd_direction := 0, has_sample := true, has_sent := true, in_retransmit := false, pacer_armed := true
     }
   }
-  frac_pace := {
+  frac_frame := {
     now_ns := 13632
+    end_ns := 14432
     stop_ns := 5000000
     before := {
-      bytes_emitted := 1000, packets_emitted := 1, next_departure_ns := 13632, next_status := 0,
-      mtu_bytes := 1000, total_bytes := 4000, next_psn := 1000, snd_una := 1000,
-      rto_ns := 100000, min_rto_ns := 100000, rto_deadline_ns := 0,
-      base_target_ns := 100, hop_ns := 0, flow_scale_ns := 0,
-      smoothed_rtt_ns := 3408, smoothed_delay_ns := 3408,
-      fcwnd_q16 := 16384, ncwnd_q16 := 36045,
-      fabric_marker_ns := 3408, nic_marker_ns := 3408, inter_packet_gap_ns := 13632, last_send_ns := 0,
-      min_cwnd_q16 := 16384, max_cwnd_packets := 4,
-      ai_q16 := 3277, beta_q16 := 52429, max_cut_q16 := 32768, ema_q16 := 65536,
-      retransmit_count := 0, forward_hops := 4, rx_target := 31, ncwnd_direction := 0,
-      has_sample := true, has_sent := true, in_retransmit := false,
-      pacer_armed := true, pause_parked := false
+      bytes_emitted := 1000, packets_emitted := 1, next_departure_ns := 13632, next_status := 0, mtu_bytes := 1000,
+      total_bytes := 4000, next_psn := 1000, snd_una := 1000, rto_ns := 100000, min_rto_ns := 100000, rto_deadline_ns := 0,
+      base_target_ns := 100, hop_ns := 0, flow_scale_ns := 0, smoothed_rtt_ns := 3408, smoothed_delay_ns := 3408,
+      fcwnd_q16 := 16384, ncwnd_q16 := 36045, fabric_marker_ns := 3408, nic_marker_ns := 3408, inter_packet_gap_ns := 13632,
+      last_send_ns := 0, min_cwnd_q16 := 16384, max_cwnd_packets := 4, ai_q16 := 3277, beta_q16 := 52429,
+      max_cut_q16 := 32768, ema_q16 := 65536, retransmit_count := 0, forward_hops := 4, rx_target := 31,
+      ncwnd_direction := 0, has_sample := true, has_sent := true, in_retransmit := false, pacer_armed := true
     }
     after := {
-      bytes_emitted := 2000, packets_emitted := 2, next_departure_ns := 13632, next_status := 1,
-      mtu_bytes := 1000, total_bytes := 4000, next_psn := 2000, snd_una := 1000,
-      rto_ns := 100000, min_rto_ns := 100000, rto_deadline_ns := 113632,
-      base_target_ns := 100, hop_ns := 0, flow_scale_ns := 0,
-      smoothed_rtt_ns := 3408, smoothed_delay_ns := 3408,
-      fcwnd_q16 := 16384, ncwnd_q16 := 36045,
-      fabric_marker_ns := 3408, nic_marker_ns := 3408, inter_packet_gap_ns := 13632, last_send_ns := 13632,
-      min_cwnd_q16 := 16384, max_cwnd_packets := 4,
-      ai_q16 := 3277, beta_q16 := 52429, max_cut_q16 := 32768, ema_q16 := 65536,
-      retransmit_count := 0, forward_hops := 4, rx_target := 31, ncwnd_direction := 0,
-      has_sample := true, has_sent := true, in_retransmit := false,
-      pacer_armed := false, pause_parked := false
+      bytes_emitted := 2000, packets_emitted := 2, next_departure_ns := 13632, next_status := 1, mtu_bytes := 1000,
+      total_bytes := 4000, next_psn := 2000, snd_una := 1000, rto_ns := 100000, min_rto_ns := 100000,
+      rto_deadline_ns := 113632, base_target_ns := 100, hop_ns := 0, flow_scale_ns := 0, smoothed_rtt_ns := 3408,
+      smoothed_delay_ns := 3408, fcwnd_q16 := 16384, ncwnd_q16 := 36045, fabric_marker_ns := 3408, nic_marker_ns := 3408,
+      inter_packet_gap_ns := 13632, last_send_ns := 13632, min_cwnd_q16 := 16384, max_cwnd_packets := 4, ai_q16 := 3277,
+      beta_q16 := 52429, max_cut_q16 := 32768, ema_q16 := 65536, retransmit_count := 0, forward_hops := 4, rx_target := 31,
+      ncwnd_direction := 0, has_sample := true, has_sent := true, in_retransmit := false, pacer_armed := false
     }
     emitted_psn := 1000
     emitted_size := 1000
@@ -901,28 +828,18 @@ structure Realized (c : Capture) : Prop where
   tie_increases : c.tie_ack.rec_fcwnd_after_q16 > c.tie_ack.before.fcwnd_q16
   tie_rust :
     let s := toRustSender c.tie_ack.before
-    ∃ out s' nt' st',
-      swift.on_feedback s (u64 c.tie_ack.before.bytes_emitted)
-        (u64 c.tie_ack.before.next_departure_ns)
-        (rustStatusFromNat c.tie_ack.before.next_status)
-        zeroScaleTable (rustFeedbackKindFromNat c.tie_ack.kind)
-        (toRustAckHeader c.tie_ack.header)
-        (u64 c.tie_ack.stop_ns) (u64 c.tie_ack.now_ns) =
-      ok (.Ok out, s', nt', st') ∧
+    ∃ out s',
+      swift.on_feedback s (u64 c.tie_ack.before.bytes_emitted) zeroScaleTable (rustFeedbackKindFromNat c.tie_ack.kind)
+        (toRustAckHeader c.tie_ack.header) (u64 c.tie_ack.now_ns) = ok (.Ok out, s') ∧
       s'.fcwnd_q16.val = c.tie_ack.rec_fcwnd_after_q16
   -- 2. Target + 1 ns (`smoothed_delay == target + 1` decreases `fcwnd`).
   over_spec : checkAckStep c.over_ack = true
   over_decreases : c.over_ack.rec_fcwnd_after_q16 < c.over_ack.before.fcwnd_q16
   over_rust :
     let s := toRustSender c.over_ack.before
-    ∃ out s' nt' st',
-      swift.on_feedback s (u64 c.over_ack.before.bytes_emitted)
-        (u64 c.over_ack.before.next_departure_ns)
-        (rustStatusFromNat c.over_ack.before.next_status)
-        zeroScaleTable (rustFeedbackKindFromNat c.over_ack.kind)
-        (toRustAckHeader c.over_ack.header)
-        (u64 c.over_ack.stop_ns) (u64 c.over_ack.now_ns) =
-      ok (.Ok out, s', nt', st') ∧
+    ∃ out s',
+      swift.on_feedback s (u64 c.over_ack.before.bytes_emitted) zeroScaleTable (rustFeedbackKindFromNat c.over_ack.kind)
+        (toRustAckHeader c.over_ack.header) (u64 c.over_ack.now_ns) = ok (.Ok out, s') ∧
       s'.fcwnd_q16.val = c.over_ack.rec_fcwnd_after_q16
   -- 3 & 4. Two high-delay ACKs within one RTT: first cuts `fcwnd`, second is blocked by RTT guard.
   guard1_spec : checkAckStep c.rtt_guard_ack1 = true
@@ -934,14 +851,9 @@ structure Realized (c : Capture) : Prop where
   guard2_holds : c.rtt_guard_ack2.rec_fcwnd_after_q16 = c.rtt_guard_ack2.before.fcwnd_q16
   guard2_rust :
     let s := toRustSender c.rtt_guard_ack2.before
-    ∃ out s' nt' st',
-      swift.on_feedback s (u64 c.rtt_guard_ack2.before.bytes_emitted)
-        (u64 c.rtt_guard_ack2.before.next_departure_ns)
-        (rustStatusFromNat c.rtt_guard_ack2.before.next_status)
-        zeroScaleTable (rustFeedbackKindFromNat c.rtt_guard_ack2.kind)
-        (toRustAckHeader c.rtt_guard_ack2.header)
-        (u64 c.rtt_guard_ack2.stop_ns) (u64 c.rtt_guard_ack2.now_ns) =
-      ok (.Ok out, s', nt', st') ∧
+    ∃ out s',
+      swift.on_feedback s (u64 c.rtt_guard_ack2.before.bytes_emitted) zeroScaleTable (rustFeedbackKindFromNat c.rtt_guard_ack2.kind)
+        (toRustAckHeader c.rtt_guard_ack2.header) (u64 c.rtt_guard_ack2.now_ns) = ok (.Ok out, s') ∧
       s'.fcwnd_q16.val = c.rtt_guard_ack2.before.fcwnd_q16
   -- 5. Receiver pool exhaustion emits `SwiftResourceNack` without advancing `expected_psn`.
   rx_exhaust_spec :
@@ -986,31 +898,22 @@ structure Realized (c : Capture) : Prop where
         (u64 c.rx_drain.now_ns) = ok (.Ok timer, r') ∧
       r'.used_packets.val = c.rx_drain.after.used_packets ∧
       timer.map (·.val) = some 19200
-  -- 8 & 9. Sub-unity window computes `inter_packet_gap_ns > rtt` and `on_pace` enforces spacing.
+  -- 8 & 9. Below a window of one packet the gap is longer than the RTT, and a frame leaves at the turn after it.
   frac_ack_spec : checkAckStep c.frac_ack = true
   frac_ack_sub_unity : c.frac_ack.rec_fcwnd_after_q16 < SwiftSpec.Q16 ∧
     c.frac_ack.rec_inter_packet_gap_ns > c.frac_ack.rec_smoothed_rtt_ns
-  frac_pace_spec :
-    let cfg := toSenderConfig c.frac_pace.before
-    let st0 := toSenderState c.frac_pace.before
-    let st1 := toSenderState c.frac_pace.after
-    SwiftSpec.validSenderConfig cfg c.frac_pace.stop_ns = true ∧
-    SwiftSpec.validSenderState cfg st0 c.frac_pace.stop_ns = true ∧
-    SwiftSpec.validSenderState cfg st1 c.frac_pace.stop_ns = true ∧
-    ∃ sr, SwiftSpec.onPace cfg st0 c.frac_pace.stop_ns c.frac_pace.now_ns false = .ok sr ∧
-      sr.state = st1 ∧
-      sr.emitted = some ⟨c.frac_pace.emitted_psn, c.frac_pace.emitted_size, c.frac_pace.emitted_retx⟩
-  frac_pace_rust :
-    let s := toRustSender c.frac_pace.before
-    ∃ out s' be' pe' nt' st',
-      swift.on_pace s (u64 c.frac_pace.before.bytes_emitted)
-        (u64 c.frac_pace.before.packets_emitted)
-        (u64 c.frac_pace.before.next_departure_ns)
-        (rustStatusFromNat c.frac_pace.before.next_status)
-        (u64 c.frac_pace.stop_ns) (u64 c.frac_pace.now_ns) false =
-      ok (.Ok out, s', be', pe', nt', st') ∧
-      be'.val = c.frac_pace.after.bytes_emitted ∧
-      s'.last_send_ns.val = c.frac_pace.now_ns
+  frac_frame_spec :
+    let cfg := toSenderConfig c.frac_frame.before
+    let st0 := toSenderState c.frac_frame.before
+    let st1 := toSenderState c.frac_frame.after
+    SwiftSpec.validSenderConfig cfg c.frac_frame.stop_ns = true ∧
+    SwiftSpec.validSenderState cfg st0 = true ∧
+    SwiftSpec.validSenderState cfg st1 = true ∧
+    st0.pacer = .armed c.frac_frame.now_ns ∧
+    (SwiftSpec.onTick cfg st0 c.frac_frame.stop_ns c.frac_frame.now_ns).pacer = .waiting ∧
+    ∃ timer, SwiftSpec.onFrame cfg (SwiftSpec.onTick cfg st0 c.frac_frame.stop_ns c.frac_frame.now_ns) c.frac_frame.stop_ns
+      c.frac_frame.now_ns c.frac_frame.end_ns =
+        .ok (st1, ⟨c.frac_frame.emitted_psn, c.frac_frame.emitted_size, c.frac_frame.emitted_retx⟩, timer)
   -- 10. 130-entry config-time `build_scale_table` matches both `SwiftSpec` and extracted Rust.
   scale_table_spec :
     c.scale_table.entries.length = SwiftSpec.scaleTableLen ∧
@@ -1031,43 +934,29 @@ private theorem rust_feedback_check (step : AckStepRow)
     (hbe : (u64 step.before.bytes_emitted).val ≤ (toRustSender step.before).total_bytes.val)
     (hmeta : ackMetaValidNat (toRustAckHeader step.header).meta.val = true)
     (hspec : ∃ sr,
-      SwiftSpec.onFeedback (senderConfigOf (toRustSender step.before))
-        (senderStateOf (toRustSender step.before)
-          (u64 step.before.bytes_emitted)
-          (u64 step.before.packets_emitted)
-          (u64 step.before.next_departure_ns)
-          (rustStatusFromNat step.before.next_status))
-        (u64 step.stop_ns).val
+      SwiftSpec.applyFeedback (senderConfigOf (toRustSender step.before))
+        (senderStateOf (toRustSender step.before) (u64 step.before.bytes_emitted) (u64 step.before.packets_emitted)
+          (pacer step.before))
         (u64 step.now_ns).val
         (feedbackHeaderOf (rustFeedbackKindFromNat step.kind) (toRustAckHeader step.header)) = .ok sr ∧
       sr.state.fcwndQ16 = step.rec_fcwnd_after_q16) :
     let s := toRustSender step.before
-    ∃ out s' nt' st',
-      swift.on_feedback s (u64 step.before.bytes_emitted)
-        (u64 step.before.next_departure_ns)
-        (rustStatusFromNat step.before.next_status)
-        zeroScaleTable (rustFeedbackKindFromNat step.kind)
-        (toRustAckHeader step.header)
-        (u64 step.stop_ns) (u64 step.now_ns) =
-      ok (.Ok out, s', nt', st') ∧
+    ∃ out s',
+      swift.on_feedback s (u64 step.before.bytes_emitted) zeroScaleTable (rustFeedbackKindFromNat step.kind)
+        (toRustAckHeader step.header) (u64 step.now_ns) = ok (.Ok out, s') ∧
       s'.fcwnd_q16.val = step.rec_fcwnd_after_q16 := by
   dsimp only
-  have href := on_feedback_refines (toRustSender step.before)
-    (u64 step.before.bytes_emitted)
-    (u64 step.before.packets_emitted)
-    (u64 step.before.next_departure_ns)
-    (rustStatusFromNat step.before.next_status)
-    zeroScaleTable (rustFeedbackKindFromNat step.kind) (toRustAckHeader step.header)
-    (u64 step.stop_ns) (u64 step.now_ns)
+  have href := on_feedback_refines (toRustSender step.before) (u64 step.before.bytes_emitted) (u64 step.before.packets_emitted)
+    (pacer step.before) zeroScaleTable (rustFeedbackKindFromNat step.kind) (toRustAckHeader step.header) (u64 step.now_ns)
     hinv (zeroScaleTable_matches _ hfs0) hbe
   simp only [hmeta, ↓reduceIte] at href
-  obtain ⟨res, s', nt', st', hrun, hmatch⟩ := href
+  obtain ⟨res, s', hrun, hmatch⟩ := href
   obtain ⟨sr, hsr, hfc⟩ := hspec
   rw [hsr] at hmatch
   cases res with
   | Err e => cases hmatch
   | Ok out =>
-    refine ⟨out, s', nt', st', hrun, ?_⟩
+    refine ⟨out, s', hrun, ?_⟩
     have := congrArg SwiftSpec.SenderState.fcwndQ16 hmatch.2.1
     simpa [senderStateOf, hfc] using this
 
@@ -1161,23 +1050,22 @@ private theorem fabricDelayTarget_zero (b h f w wMin wMax : Nat) :
     SwiftSpec.fabricDelayTarget b h f 0 w wMin wMax = b + h * f := by
   simp [SwiftSpec.fabricDelayTarget, SwiftSpec.flowScaleDelay_zero]
 
-private theorem onFeedback_of_checkAckStep (step : AckStepRow) (hc : checkAckStep step = true) :
-    ∃ sr, SwiftSpec.onFeedback (toSenderConfig step.before) (toSenderState step.before)
-      step.stop_ns step.now_ns (toFeedbackHeader step.kind step.header) = .ok sr ∧
-      sr.state.fcwndQ16 = step.rec_fcwnd_after_q16 := by
-  unfold checkAckStep at hc
+private theorem applied_of_checkAckStep (step : AckStepRow) (hc : checkAckStep step = true) :
+    ∃ sr, SwiftSpec.applyFeedback (toSenderConfig step.before) (toSenderState step.before) step.now_ns
+      (toFeedbackHeader step.kind step.header) = .ok sr ∧ sr.state.fcwndQ16 = step.rec_fcwnd_after_q16 := by
+  unfold checkAckStep SwiftSpec.onFeedback at hc
   simp only [Bool.and_eq_true] at hc
   obtain ⟨_, hmatch⟩ := hc
-  cases hfb : SwiftSpec.onFeedback (toSenderConfig step.before) (toSenderState step.before)
-      step.stop_ns step.now_ns (toFeedbackHeader step.kind step.header) with
+  cases hfb : SwiftSpec.applyFeedback (toSenderConfig step.before) (toSenderState step.before) step.now_ns
+      (toFeedbackHeader step.kind step.header) with
   | error e => rw [hfb] at hmatch; cases hmatch
   | ok sr =>
     rw [hfb] at hmatch
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at hmatch
+    simp only [Except.map, Bool.and_eq_true, decide_eq_true_eq] at hmatch
     exact ⟨sr, rfl, hmatch.1.1.1.1.1⟩
 
 private theorem tie_ack_ok : checkAckStep captured.tie_ack = true := by
-  unfold checkAckStep SwiftSpec.onFeedback SwiftSpec.computeFabricWindow
+  unfold checkAckStep SwiftSpec.onFeedback SwiftSpec.applyFeedback SwiftSpec.computeFabricWindow
   simp only [toSenderConfig, toSenderState, toFeedbackHeader, captured, fabricDelayTarget_zero]
   decide
 
@@ -1190,17 +1078,17 @@ theorem nack_applies :
     c.minCwndQ16 ≤ c.maxCwndQ16 ∧ h.kind = .nack ∧ s.sndUna ≤ h.acknowledgment ∧ h.acknowledgment < c.totalBytes ∧
       SwiftSpec.hasRttElapsed s.fabricMarkerNs 3408 (3408 - h.t1Ns) = true ∧ s.fcwndQ16 = 131072 ∧
       ∃ r, SwiftSpec.onFeedback c s 1000000 3408 h = .ok r ∧ r.state.fcwndQ16 = 81920 ∧ r.state.fabricMarkerNs = 3408 := by
-  unfold SwiftSpec.onFeedback SwiftSpec.computeFabricWindow
+  unfold SwiftSpec.onFeedback SwiftSpec.applyFeedback SwiftSpec.computeFabricWindow
   simp only [toSenderConfig, toSenderState, toFeedbackHeader, captured, fabricDelayTarget_zero]
   exact ⟨by decide, by decide, by decide, by decide, by decide, by decide, _, rfl, by decide, by decide⟩
 
 private theorem over_ack_ok : checkAckStep captured.over_ack = true := by
-  unfold checkAckStep SwiftSpec.onFeedback SwiftSpec.computeFabricWindow
+  unfold checkAckStep SwiftSpec.onFeedback SwiftSpec.applyFeedback SwiftSpec.computeFabricWindow
   simp only [toSenderConfig, toSenderState, toFeedbackHeader, captured, fabricDelayTarget_zero]
   decide
 
 private theorem guard2_ack_ok : checkAckStep captured.rtt_guard_ack2 = true := by
-  unfold checkAckStep SwiftSpec.onFeedback SwiftSpec.computeFabricWindow
+  unfold checkAckStep SwiftSpec.onFeedback SwiftSpec.applyFeedback SwiftSpec.computeFabricWindow
   simp only [toSenderConfig, toSenderState, toFeedbackHeader, captured, fabricDelayTarget_zero]
   decide
 
@@ -1216,11 +1104,11 @@ theorem applies : Realized captured where
     · simp [toRustSender, captured]
     · simp [toRustSender, captured]
     · simp only [toRustAckHeader, captured]; decide
-    · have h := onFeedback_of_checkAckStep captured.tie_ack tie_ack_ok
+    · have h := applied_of_checkAckStep captured.tie_ack tie_ack_ok
       simpa [senderConfigOf, senderStateOf, toRustSender, toRustAckHeader,
-        feedbackHeaderOf, feedbackKindOf, nicDirOf, statusOf, rustStatusFromNat,
+        feedbackHeaderOf, feedbackKindOf, nicDirOf,
         rustFeedbackKindFromNat, toSenderConfig, toSenderState, toFeedbackHeader,
-        statusFromNat, feedbackKindFromNat, nicDirFromNat, captured, u8_val, u32_val, u64_val]
+        feedbackKindFromNat, nicDirFromNat, captured, u8_val, u32_val, u64_val]
         using h
   over_spec := over_ack_ok
   over_decreases := by decide
@@ -1232,14 +1120,14 @@ theorem applies : Realized captured where
     · simp [toRustSender, captured]
     · simp [toRustSender, captured]
     · simp only [toRustAckHeader, captured]; decide
-    · have h := onFeedback_of_checkAckStep captured.over_ack over_ack_ok
+    · have h := applied_of_checkAckStep captured.over_ack over_ack_ok
       simpa [senderConfigOf, senderStateOf, toRustSender, toRustAckHeader,
-        feedbackHeaderOf, feedbackKindOf, nicDirOf, statusOf, rustStatusFromNat,
+        feedbackHeaderOf, feedbackKindOf, nicDirOf,
         rustFeedbackKindFromNat, toSenderConfig, toSenderState, toFeedbackHeader,
-        statusFromNat, feedbackKindFromNat, nicDirFromNat, captured, u8_val, u32_val, u64_val]
+        feedbackKindFromNat, nicDirFromNat, captured, u8_val, u32_val, u64_val]
         using h
   guard1_spec := by
-    unfold checkAckStep SwiftSpec.onFeedback SwiftSpec.computeFabricWindow
+    unfold checkAckStep SwiftSpec.onFeedback SwiftSpec.applyFeedback SwiftSpec.computeFabricWindow
     simp only [toSenderConfig, toSenderState, toFeedbackHeader, captured,
       fabricDelayTarget_zero]
     decide
@@ -1255,11 +1143,11 @@ theorem applies : Realized captured where
     · simp [toRustSender, captured]
     · simp [toRustSender, captured]
     · simp only [toRustAckHeader, captured]; decide
-    · have h := onFeedback_of_checkAckStep captured.rtt_guard_ack2 guard2_ack_ok
+    · have h := applied_of_checkAckStep captured.rtt_guard_ack2 guard2_ack_ok
       simpa [senderConfigOf, senderStateOf, toRustSender, toRustAckHeader,
-        feedbackHeaderOf, feedbackKindOf, nicDirOf, statusOf, rustStatusFromNat,
+        feedbackHeaderOf, feedbackKindOf, nicDirOf,
         rustFeedbackKindFromNat, toSenderConfig, toSenderState, toFeedbackHeader,
-        statusFromNat, feedbackKindFromNat, nicDirFromNat, captured, u8_val, u32_val, u64_val]
+        feedbackKindFromNat, nicDirFromNat, captured, u8_val, u32_val, u64_val]
         using h
   rx_exhaust_spec := ⟨by decide, by decide, by decide, _, _, rfl, rfl, rfl, rfl, rfl, rfl⟩
   rx_exhaust_rust := by
@@ -1294,7 +1182,7 @@ theorem applies : Realized captured where
         rfl
       · exact UScalar.eq_of_val_eq (by rw [hmatch.2.2.1, hadv]; rfl)
   rx_rnack_spec := by
-    unfold checkAckStep SwiftSpec.onFeedback SwiftSpec.computeFabricWindow
+    unfold checkAckStep SwiftSpec.onFeedback SwiftSpec.applyFeedback SwiftSpec.computeFabricWindow
     simp only [toSenderConfig, toSenderState, toFeedbackHeader, captured,
       fabricDelayTarget_zero]
     decide
@@ -1328,49 +1216,12 @@ theorem applies : Realized captured where
         simpa [receiverStateOf, hup] using this
       · rw [hmatch.2.1, htm]
   frac_ack_spec := by
-    unfold checkAckStep SwiftSpec.onFeedback SwiftSpec.computeFabricWindow
+    unfold checkAckStep SwiftSpec.onFeedback SwiftSpec.applyFeedback SwiftSpec.computeFabricWindow
     simp only [toSenderConfig, toSenderState, toFeedbackHeader, captured,
       fabricDelayTarget_zero]
     decide
   frac_ack_sub_unity := ⟨by decide, by decide⟩
-  frac_pace_spec := ⟨by decide, by decide, by decide, _, rfl, rfl, rfl⟩
-  frac_pace_rust := by
-    have hinv : SenderInv (toRustSender captured.frac_pace.before) :=
-      senderInv_of_row _ (by decide) (by decide) (by decide) (by decide) (by decide)
-        (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-        (by decide) (by decide) (by decide) (by decide) (by decide)
-    obtain ⟨res, s', be', pe', nt', st', hrun, hmatch⟩ := on_pace_refines
-      (toRustSender captured.frac_pace.before)
-      (u64 captured.frac_pace.before.bytes_emitted)
-      (u64 captured.frac_pace.before.packets_emitted)
-      (u64 captured.frac_pace.before.next_departure_ns)
-      (rustStatusFromNat captured.frac_pace.before.next_status)
-      (u64 captured.frac_pace.stop_ns)
-      (u64 captured.frac_pace.now_ns) false hinv
-    have hspec : ∃ sr,
-        SwiftSpec.onPace (senderConfigOf (toRustSender captured.frac_pace.before))
-          (senderStateOf (toRustSender captured.frac_pace.before)
-            (u64 captured.frac_pace.before.bytes_emitted)
-            (u64 captured.frac_pace.before.packets_emitted)
-            (u64 captured.frac_pace.before.next_departure_ns)
-            (rustStatusFromNat captured.frac_pace.before.next_status))
-          (u64 captured.frac_pace.stop_ns).val
-          (u64 captured.frac_pace.now_ns).val false = .ok sr ∧
-        sr.state.bytesEmitted = captured.frac_pace.after.bytes_emitted ∧
-        sr.state.lastSendNs = captured.frac_pace.now_ns := by
-      simp only [senderConfigOf, senderStateOf, toRustSender, nicDirOf, statusOf,
-        rustStatusFromNat, captured, u8_val, u32_val, u64_val]
-      exact ⟨_, rfl, rfl, rfl⟩
-    obtain ⟨sr, hsr, hbe, hls⟩ := hspec
-    rw [hsr] at hmatch
-    cases res with
-    | Err e => cases hmatch
-    | Ok out =>
-      refine ⟨out, s', be', pe', nt', st', hrun, ?_, ?_⟩
-      · have := congrArg SwiftSpec.SenderState.bytesEmitted hmatch.2.1
-        simpa [senderStateOf, hbe] using this
-      · have := congrArg SwiftSpec.SenderState.lastSendNs hmatch.2.1
-        simpa [senderStateOf, hls] using this
+  frac_frame_spec := ⟨by decide, by decide, by decide, rfl, by decide, _, rfl⟩
   scale_table_spec :=
     ⟨captured_scale_table_len, captured_scale_table_eq,
       by rw [captured_entries_decomp, List.getElem?_append_left (by simp only [List.length_replicate]; omega),

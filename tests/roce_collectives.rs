@@ -346,8 +346,8 @@ fn check_stage_rules(name: &str, image: &SimulationImage, result: &RunResult) {
         );
         assert_eq!(
             (row.packet_size_bytes, row.interval_ns),
-            (1000, 1000),
-            "{name}"
+            (1000, 8000),
+            "{name}: a full frame at 1 Gb/s"
         );
         if row.activated {
             // Release anchors the pacing grid and schedules the first tick immediately.
@@ -404,7 +404,7 @@ fn check_stage_rules(name: &str, image: &SimulationImage, result: &RunResult) {
             first.before.rto_deadline_ns, None,
             "{name}: no timer before a send"
         );
-        assert_eq!(first.before.grid_anchor_ns, first.key.time_ns, "{name}");
+        assert_eq!(first.before.last_frame_ns, first.key.time_ns, "{name}");
         // A released stage's first tick is its release; a root's is the initial delay.
         if let Some(&released) = activations.get(flow) {
             assert_eq!(first.key.time_ns, released, "{name}");
@@ -469,11 +469,10 @@ fn with_the_timeout_off_a_lost_tail_stalls_its_stage_and_successors_visibly() {
     assert!(contract.finished_stages < 24, "{contract:?}");
 }
 
-/// A stage released onto a paused data class still ticks at release. That tick parks
-/// the pair on its host without earning pacing credit or sending a packet. RESUME
-/// schedules a later tick on the original release grid.
+/// A stage released onto a paused data class waits at the card of its host from its first tick on.
+/// Its first frame leaves after the RESUME.
 #[test]
-fn a_stage_released_on_a_paused_class_parks_at_its_first_tick_and_resumes() {
+fn a_stage_released_on_a_paused_class_waits_from_its_first_tick() {
     let image = lower("roce_ring_release_paused.toml");
     let result = run_identical(&image, "release paused");
     let contract = contract(&image, &result);
@@ -487,61 +486,36 @@ fn a_stage_released_on_a_paused_class_parks_at_its_first_tick_and_resumes() {
         .map(|row| (row.flow, row.key.time_ns))
         .collect::<BTreeMap<_, _>>();
     let senders = sender_rows(&result);
-    let mut parked_at_release = 0;
+    let mut held = 0;
     for (flow, rows) in senders.iter().filter(|(flow, _)| stages.contains_key(flow)) {
         let first = rows[0];
-        if !first.class_paused {
+        assert_eq!(first.kind, RoceSenderKind::Tick);
+        assert!(first.emitted.is_none());
+        let state = checkpoint(&image, first.key.time_ns + 1);
+        let (host, position) = state
+            .host_states
+            .iter()
+            .find_map(|host| {
+                let same = |generator: &days_executor::FlowGeneratorState| generator.flow == *flow;
+                Some((host, host.generators.iter().position(same)?))
+            })
+            .expect("the stage's host");
+        let link = host.pfc.as_deref().expect("the state of the card");
+        if !link.is_paused(3) {
             continue;
         }
-        parked_at_release += 1;
+        held += 1;
         assert_eq!(
             Some(&first.key.time_ns),
             releases.get(flow),
             "a released stage"
         );
-        assert_eq!(first.rate_bps, None, "a paused tick credits nothing");
-        assert!(first.emitted.is_none());
-        assert_eq!(first.after.credit_quanta, 0);
-        let resume = rows
-            .iter()
-            .find(|row| row.kind == RoceSenderKind::Resume)
-            .expect("a RESUME restarts the pair");
-        let interval = resume.pacing_interval_ns;
-        let restart = resume.after.next_tick_ns.expect("armed by the RESUME");
-        assert_eq!(
-            (restart - first.key.time_ns) % interval,
-            0,
-            "on the release's grid"
-        );
-        assert!(restart > resume.key.time_ns);
-
-        // Between the paused tick and the RESUME, the pair is on its host's parked list.
-        let state = checkpoint(&image, first.key.time_ns + 1);
+        assert!(link.waiting[3].contains(&position));
         validate(&state, Backend::Scalar).expect("the mid-pause checkpoint validates");
-        let (slot, position) = state
-            .host_states
-            .iter()
-            .enumerate()
-            .find_map(|(slot, host)| {
-                host.generators
-                    .iter()
-                    .position(|generator| generator.flow == *flow)
-                    .map(|position| (slot, position))
-            })
-            .expect("the stage's host");
-        let pfc = state.host_states[slot]
-            .pfc
-            .as_deref()
-            .expect("host pause state");
-        assert!(
-            pfc.pause_parked[3].contains(&position),
-            "listed while paused"
-        );
+        assert_eq!(rows[1].kind, RoceSenderKind::Frame);
+        assert!(rows[1].key.time_ns > first.key.time_ns);
     }
-    assert!(
-        parked_at_release > 0,
-        "a stage must release on a paused class"
-    );
+    assert!(held > 0, "a stage must release on a paused class");
 }
 
 /// The TCP collective of the mixed image shares no queue with the RoCE one, so its progress is the
@@ -625,7 +599,6 @@ g = 0.00390625
 ai_rate_gbps = 0.005
 hai_rate_gbps = 0.05
 rp_timer_ns = 50000
-pacing_interval_ns = 1000
 
 [{table}.traffic.roce]
 retransmit_timeout_ns = 1000000
@@ -686,7 +659,6 @@ pkt_size_dist = {{ type = "DiscreteUniform", low = 1000, high = 1000 }}
                             row.key.time_ns,
                             row.key.phase,
                             row.kind,
-                            row.class_paused,
                             row.rate_bps,
                             row.input_acknowledgment,
                             row.emitted.map(|emitted| {
@@ -810,25 +782,25 @@ fn fingerprint(value: &impl std::fmt::Debug) -> (u64, u64) {
 const ANCHORS: [(&str, u64, u64); 6] = [
     (
         "roce_ring_allreduce_lossless.toml",
-        190_022,
-        0x4a9f_b9b2_59df_36bf,
+        187_720,
+        0x07e7_4290_583b_7396,
     ),
     (
         "roce_allgather_lossless.toml",
-        122_162,
-        0x8ad2_3f0d_d194_e2c6,
+        121_060,
+        0x0754_2eef_6312_b2fd,
     ),
-    ("roce_ring_lossy.toml", 178_209, 0x76e1_0dbe_9c01_eec7),
-    ("roce_compute_dag.toml", 208_284, 0x1eb2_9ae4_dadc_5fa1),
+    ("roce_ring_lossy.toml", 178_010, 0x4741_b731_3574_45dd),
+    ("roce_compute_dag.toml", 205_982, 0x4b4e_8143_5813_732f),
     (
         "roce_tcp_mixed_collectives.toml",
-        136_572,
-        0x4a52_12d7_577b_8450,
+        137_071,
+        0x23b1_a349_cc26_69fa,
     ),
     (
         "roce_ring_release_paused.toml",
-        193_970,
-        0xed99_648e_b41c_6a49,
+        191_558,
+        0xe972_2146_35e1_abfb,
     ),
 ];
 

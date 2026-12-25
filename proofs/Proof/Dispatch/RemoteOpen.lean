@@ -48,6 +48,15 @@ theorem _root_.DispatchProof.HostArm.OneSender.lone {net : RustTime.image.Simula
   simp only [List.getElem_map] at eq
   exact Nat.ne_of_lt less (one at' at' (List.getElem?_eq_getElem inside) (List.getElem?_eq_getElem inside') eq).2
 
+/-- What the start of a stage needs, in this run. -/
+theorem Remote.starting (o : Remote r) (given : Accepted r) (listed : Listed r.image r.values.identity)
+    {t : Tables r.d r.image} (mapped : Mapped r t) {d : Driver A Rust Y} {arm : model.TransitionHandler} {body : Body Rows}
+    (run : InRun d r.image r.facts r.course r.values arm body r.During) :
+    Starting r.SPRAY r.image r.net r.course r.values.identity r.During :=
+  { nodes := given.count, small := given.small, tokens := given.steady, lone := given.one, sprayer := o.sprayer, timers := o.timers
+    starts := fun there => mapped.opener listed (run.still there), pinned := o.pinned
+    opening := run.opening }
+
 /-- **The arm of a remote arrival at a host**, for `Open.remoteArrival`. -/
 theorem remote_arrival (m : Machine r) {choice : Choice Rows}
     (given : Accepted r) (listed : Listed r.image r.values.identity)
@@ -60,13 +69,10 @@ theorem remote_arrival (m : Machine r) {choice : Choice Rows}
   have returns := mapped.returns given listed
   have still : ∀ {x s}, r.During x s → Still r.net x := fun there => run.still there
   have fits : Fits r.image r.net r.During := ⟨given.arenas,
-    fun h host g sender q kind => given.steady h host g sender _ (by simp only [tokenOf, fixedOf, kind]),
-    fun h host g sender q kind => given.steady h host g sender _ (by simp only [tokenOf, fixedOf, kind]),
+    fun h host g sender q kind => given.steady h host g sender _ (by simp only [tokenIn, fixedOf, kind]),
+    fun h host g sender q kind => given.steady h host g sender _ (by simp only [tokenIn, fixedOf, kind]),
     OneSender.lone given.one⟩
-  have begin' : Starting r.SPRAY r.image r.net r.course r.values.identity r.During :=
-    { nodes := given.count, small := given.small, tokens := given.steady, lone := given.one, sprayer := o.sprayer, timers := o.timers
-      starts := fun there => mapped.opener listed (still there), pinned := o.pinned
-      opening := run.opening }
+  have begin' := o.starting given listed mapped run
   have includes : ∀ (i : Kind) {input a plan timer}, i.replies r.HPCC r.values.content r.values.carried .host input a plan timer →
       r.replies .host input a plan timer := fun i _ _ _ _ does => ⟨i, does⟩
   have each : ∀ i : Kind, HandlesCase w.buffer r.image (Answers r.image (r.replies)) r.values.marks .HostRemoteArrival
@@ -105,8 +111,8 @@ theorem remote_arrival (m : Machine r) {choice : Choice Rows}
       rw [on] at calls
       exact hpcc_feedback m.owned m.ids m.distinct calls (o.alone on) (fun does => includes .hpccFeedback ⟨on, does⟩) once listed o.armed
         run fits begin' o.sized w.buffer w.held w.rest this case
-    | pause => exact pause_frame m.owned m.ids m.distinct routed listed (includes .pause) run fits given.steady w.buffer w.held w.rest
-    | credit => exact credit_return m.owned m.ids m.distinct routed listed (includes .credit) run fits given.steady w.buffer w.held w.rest
+    | pause => exact pause_frame m.owned m.ids m.distinct routed listed (includes .pause) run fits w.buffer w.held w.rest
+    | credit => exact credit_return m.owned m.ids m.distinct routed listed (includes .credit) run fits w.buffer w.held w.rest
     | notice =>
       exact stage_notice m.owned m.ids m.distinct routed given.count given.small listed given.steady given.one
         o.sprayer (fun there => mapped.opener listed (still there)) o.timers (fun t => (o.sized t).2)

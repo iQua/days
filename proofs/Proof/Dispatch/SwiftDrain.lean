@@ -1,5 +1,5 @@
 import Proof.Dispatch.SwiftData
-import Proof.Dispatch.PairTurn
+import Proof.Dispatch.Turn
 
 /-! # The drain timer of a Swift receiver
 
@@ -77,7 +77,7 @@ theorem DrainTicks.renewed {flow : event.FlowId} {k : Kept} {a : Raw} {b : Born}
   have fixed : swiftFixed r' = swiftFixed r := on_drain_fixed _ step
   have flow : r'.flow = r.flow := congrArg (·.1) fixed
   have size : r'.ack_size_bytes = r.ack_size_bytes := congrArg (·.2.1) fixed
-  refine .receives rfl rfl rfl id ?_
+  refine .receives rfl rfl rfl id ?_ (.still rfl rfl fun _ => id)
   have drains : r'.drain_timer_payload = r.drain_timer_payload := congrArg (·.2.2) fixed
   simp only [Receivers.fixed, receiversOf, has, Option.map_some, Option.getD_some, Slice.set_val_eq]
   rw [set_view at' (fun r => (r.flow, r.ack_size_bytes)) (by simp only [flow, size]), set_view at' (·.drain_timer_payload) drains]

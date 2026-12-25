@@ -1,7 +1,7 @@
 import Proof.Dispatch.TcpAckCounts
 import Proof.Dispatch.TcpMade
 import Proof.Dispatch.Fresh
-import Proof.Roce.State
+import Proof.Card.Decide
 
 /-! # The ids of a TCP sender's attempts
 
@@ -358,12 +358,9 @@ theorem lapsed {nodes next : Nat} {g g' : TcpProof.Host.Gen} {node : event.NodeI
 
 private theorem status_same {s t : image.GeneratorStatus} {c : Bool}
     (run : core.cmp.PartialEq.ne.trait_default image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus s t = ok c) (off : ¬c = true) : s = t := by
-  obtain rfl : c = false := by simpa using off
-  simp only [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default, RoceProof.status_eq] at run
-  obtain ⟨b, is, run⟩ := Completion.bound run
-  have := Completion.same is
+  rw [CardProof.status_ne] at run
   have := Completion.same run
-  cases s <;> cases t <;> simp_all [PfcControl.Grid.status]
+  exact CardProof.statusOf_inj.mp (by simpa [← this] using off)
 
 private theorem names_same {a b : event.PayloadId} {c : Bool}
     (run : core.cmp.PartialEq.ne.trait_default event.PayloadId.Insts.CoreCmpPartialEqPayloadId a b = ok c) (off : ¬c = true) : a = b := by

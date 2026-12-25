@@ -1,4 +1,4 @@
-import Proof.Pfc.HostRoleQueue
+import Proof.Pfc.PortQueue
 
 /-! Concrete finite models for proof witnesses. A contiguous queue is
 one possible ring layout. Raw lookup uses descriptor IDs, leaving packet
@@ -17,7 +17,7 @@ def ops : pfc.host.Queue (Slice PayloadId) where
   remove q i := ok (q.val[i.val]?, Slice.from (q.val.eraseIdx i.val)
     ((List.eraseIdx_sublist _ _).length_le.trans q.length_ineq))
 
-theorem model (q : Slice PayloadId) : HostRole.Deque ops contents q := by
+theorem model (q : Slice PayloadId) : PortQueue.Deque ops contents q := by
   refine ⟨rfl, ⟨q, Slice.from [] (Nat.zero_le _), rfl, by simp [contents]⟩, q.length_ineq,
     fun i id hit => ?_, ⟨_, rfl, by simp [contents]⟩⟩
   unfold contents at hit

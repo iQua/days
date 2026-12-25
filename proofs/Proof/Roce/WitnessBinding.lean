@@ -1,45 +1,32 @@
-import Proof.Roce.WitnessPair
-import Proof.Roce.ReplayRecord
 import Proof.Roce.Delivery
+import Proof.Roce.Replay
+import LeanGuard.Days.RoceWitness
 
-/-! The checker binds each transition to a typed transport dispatch.
-The key lookup, descriptor table and CSV parser are outside this step. -/
+/-!
+# The witness checker binds each row to its event
+
+`checkSender` and `checkReceiver` accept a row exactly if it fits the event with its key: the cause of the step, the packets that
+the event sends, and the state and the configuration of the flow. The lookup of the key, the table of the packets and the reader
+of the logs are not part of this statement.
+-/
 
 namespace RoceProof.Guard
 
 open LeanGuard.Days.Roce LeanGuard.Days.RoceEventLog LeanGuard.Days.RoceWitness
 open LeanGuard.Days.Transport LeanGuard.Shared.Witness
 
-theorem at_then {α : Type} (role : String) (line : Nat) (b : Bool) (msg : String)
-    (f : Unit → Except String α) (out : α) :
-    (requireAt role line b msg >>= f) = .ok out ↔ b = true ∧ f () = .ok out := by
-  cases b <;> simp [requireAt, Bind.bind, Except.bind, throw, throwThe]
-  rfl
-
-theorem at_last (role : String) (line : Nat) (b : Bool) (msg : String) :
-    requireAt role line b msg = .ok () ↔ b = true := by
-  cases b <;> constructor <;> intro <;> first | rfl | contradiction
-
-theorem stop_replayed (r : SenderRow) (stop : Nat) (within : Bool) (out : SenderResult)
-    (bounds : StopBounds) :
-    checkStop (some stop) r out.stopQuery within bounds = .ok bounds ↔
-      RoceSpec.consistentStop stop within out := by
-  cases q : out.stopQuery
-  · simp [checkStop, RoceSpec.consistentStop, q, pure, Except.pure]
-  · simp only [checkStop, at_then, RoceSpec.consistentStop, q, Option.some.injEq,
-      decide_eq_true_eq]
-    cases within <;> simp [pure, Except.pure]
-
-def cause (s : Step) (p : Pair) (r : SenderRow) (packet : Packet) : Prop :=
+/-- What causes a step: its timer, the free card, or a reply. -/
+def cause (s : Step) (p : Pair) (r : SenderRow) : Prop :=
   match r.kind with
   | .tick => s.row.event.payload = p.token ∧ s.row.event.kind = "pacing_timer"
   | .timeout => s.row.event.payload = p.token ∧ s.row.event.kind = "timeout"
-  | .resume => packet.kind = "pfc" ∧ packet.pause = some false
-  | .ack | .nack =>
+  | .frame => s.row.event.kind = "tx_ready"
+  | .ack | .nack => ∃ packet, s.packet = some packet ∧
     s.row.disposition = "feedback" ∧ s.row.ce = some false ∧ packet.flow = r.flowId ∧
     packet.kind = (if r.kind = .ack then "roce_ack" else "roce_nack") ∧
     packet.ack = r.inputAcknowledgment ∧ packet.ceEcho = r.inputCeEcho
 
+/-- The packet of a frame is the first that the event sends. -/
 def enqueuedData (s : Step) (r : SenderRow) : Prop :=
   match r.emission with
   | none => True
@@ -48,23 +35,36 @@ def enqueuedData (s : Step) (r : SenderRow) : Prop :=
       p.retransmission = some e.retransmission ∧ p.sentTime = some s.row.event.key.time
 
 def senderBinding (s : Step) (p : Pair) (r : SenderRow) : Prop :=
-  ∃ packet, s.packet = some packet ∧
-    s.row.event.target = r.nodeId ∧ p.source.node = r.nodeId ∧ r.dataClass = p.source.priority ∧
-    p.config = r.config ∧ p.state = r.before ∧ cause s p r packet ∧ enqueuedData s r
+  s.row.event.target = r.nodeId ∧ p.source.node = r.nodeId ∧ r.dataClass = p.source.priority ∧
+    p.config = r.config ∧ p.state = r.before ∧ cause s p r ∧ enqueuedData s r
+
+private theorem sent_iff (s : Step) (r : SenderRow) :
+    (match r.emission with
+      | some data => do
+        let some packet := s.enqueued.head? | throw "missing RoCE emission"
+        requireAt "sender" r.srcLine (some packet.payload == r.emittedPayload && packet.flow == r.flowId &&
+          packet.kind == "roce_data" && packet.sequence == some data.psn && packet.bytes == data.bytes &&
+          packet.retransmission == some data.retransmission && packet.sentTime == some s.row.event.key.time)
+          "wrong RoCE data payload"
+      | _ => pure () : Except String Unit) = .ok () ↔ enqueuedData s r := by
+  unfold enqueuedData
+  cases r.emission with
+  | none => simp [pure, Except.pure]
+  | some e => cases s.enqueued.head? <;> simp [throw, throwThe, MonadExceptOf.throw, at_last, and_assoc]
 
 theorem sender_binding_iff (s : Step) (p : Pair) (r : SenderRow) :
     checkSender s p r = .ok () ↔ senderBinding s p r := by
-  cases hp : s.packet with
-  | none => simp [checkSender, hp, senderBinding, throw, throwThe]
-  | some packet =>
-    cases hk : r.kind <;>
-      simp only [checkSender, hp, hk, at_then, senderBinding, cause, enqueuedData,
-        Bool.and_eq_true, beq_iff_eq, Option.some.injEq, exists_eq_left', and_assoc]
-    all_goals
-      cases r.emission
-      · simp [pure, Except.pure]
-      · cases s.enqueued.head? <;>
-          simp [throw, throwThe, at_last, and_assoc]
+  have sent := sent_iff s r
+  cases kind : r.kind <;>
+    simp only [checkSender, kind, at_then, senderBinding, cause, Bool.and_eq_true, beq_iff_eq, and_assoc, reduceCtorEq, ite_true, ite_false] <;>
+    try exact and_congr_right fun _ => and_congr_right fun _ => and_congr_right fun _ => and_congr_right fun _ =>
+      and_congr_right fun _ => by first | exact and_congr_right fun _ => and_congr_right fun _ => sent | exact and_congr_right fun _ => sent
+  all_goals
+    cases s.packet with
+    | none => simp [throw, throwThe, MonadExceptOf.throw, Bind.bind, Except.bind]
+    | some packet =>
+      simp only [at_then, ← sent, Bool.and_eq_true, beq_iff_eq, and_assoc, Option.some.injEq, exists_eq_left']
+      rfl
 
 def enqueuedReply (s : Step) (r : ReceiverRow) (p : Packet) : Prop :=
   match r.feedbackPayload with

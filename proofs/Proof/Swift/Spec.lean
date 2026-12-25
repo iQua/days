@@ -1,4 +1,4 @@
-import Std
+import LeanGuard.Days.Turn
 
 /-!
 # Swift delay-based congestion control (R28)
@@ -116,12 +116,17 @@ independently of the Rust implementation.
    timers (`PacingTimer`, `RetransmissionTimeout`, `TxComplete`) at phase 1, and
    transmission starts (`TxReady`) at phase 2. A drain timer at `t` (phase 1) runs
    after any arrival at `t` (phase 0). Each Swift sender holds at most one pending
-   `PacingTimer` (each tick emits at most one packet) and at most one live
-   `RetransmissionTimeout`. When `effective_cwnd < 1`, the first permitted send time
-   is `max(now, last_send_ns + inter_packet_gap_ns)` (after the first packet); when
-   `effective_cwnd ≥ 1`, `inter_packet_gap_ns = 0` and sends are gated only by
-   `in_flight_packets < floor(effective_cwnd / Q16)` and host link flow control.
-   The simulation stop time `stop_time_ns` is inclusive.
+   `PacingTimer` and at most one live `RetransmissionTimeout`. When its turn has come
+   and its window is open, it waits at the network card of its host, which chooses its
+   waiting senders in turn and lets one of them build a packet (`LeanGuard.Days.Turn`).
+   The turn is `last_send_ns + inter_packet_gap_ns`. The gap is `0` when
+   `effective_cwnd ≥ 1`, and then only `in_flight_packets < floor(effective_cwnd / Q16)`,
+   the card and the flow control of its link limit the sender. Falcon and the paper
+   compute the gap after each ACK. Days takes the present gap when it looks at the turn.
+   It does not look while the sender waits at the card, and a tick that is set does not
+   move. So after a reply that makes the gap longer, a waiting sender may still send one
+   packet before the new gap has passed. After a reply that makes it shorter, a sender
+   with a tick sends at its tick. The simulation stop time `stop_time_ns` is inclusive.
 8. **A NACK that reports a loss cuts the window.**
    Kumar et al., Algorithm 1 (lines 3 and 22-25): on fast recovery the window is cut by the largest factor if one RTT
    has passed since the last cut. Falcon has the same cut in `ProcessRetransmit` (§10.3.2), which it calls for an early
@@ -132,9 +137,19 @@ independently of the Rust implementation.
    `HasRttElapsed` and `UpdateTimeMarker` use the same one. Falcon uses the smoothed RTT for a retransmission only
    because that event has no measurement (Table 24, `rtt_state`); `onTimeout` does so.
    The retransmission count becomes 0, as in the paper. Falcon sets it to 1, so its next timeout counts as the second.
+9. **One retransmission timer for each sender.**
+   Falcon has one timer for each packet (§9). It starts when the packet is sent, and again when it is sent again, after the
+   packet has passed the limits of the window (§9.1.5). An ACK of the packet clears it. Days has one timer for each sender,
+   and it runs exactly while a packet is on its way (`onItsWay`). A packet that leaves while no other is on its way starts
+   it. A new ACK starts it again if other packets are still on their way, as in TCP, and stops it if not. After a NACK or a
+   timeout nothing is on its way, so the timer starts again with the next packet, however long the sender waits for its
+   turn. For the oldest packet on its way, the timeout therefore comes never earlier than in Falcon, and later by at most the
+   time from its departure to the last new ACK. The other packets on their way are sent again with it (Go-back-N).
 -/
 
 namespace SwiftSpec
+
+open LeanGuard.Days
 
 /-! ## Constants and arithmetic helpers -/
 
@@ -552,13 +567,6 @@ inductive NicDirection where
   | decrease
   deriving DecidableEq, Repr
 
-inductive Status where
-  | scheduled
-  | blocked
-  | stopped
-  | finished
-  deriving DecidableEq, Repr
-
 structure SenderConfig where
   mtuBytes : Nat
   totalBytes : Nat
@@ -619,10 +627,8 @@ structure SenderState where
   hasSample : Bool
   hasSent : Bool
   inRetransmit : Bool
-  pacerArmed : Bool
-  pauseParked : Bool
-  nextTickNs : Nat
-  status : Status
+  /-- Its tick, its place at the card of the host, or neither. -/
+  pacer : Turn.Pacer
   deriving DecidableEq, Repr
 
 /-- Effective congestion window in Q16.16 packets (Falcon §10.3.5). -/
@@ -637,18 +643,31 @@ def allowedPackets (cwndQ16 : Nat) : Nat :=
 def inFlightPackets (c : SenderConfig) (s : SenderState) : Nat :=
   packetsForBytes (s.nextPsn - s.sndUna) c.mtuBytes
 
+/-- A packet is on its way: it has left and is not acknowledged, and the sender has not gone back before it. The timeout runs
+exactly as long (point 9 of the list above). -/
+abbrev onItsWay (s : SenderState) : Prop := s.sndUna < s.nextPsn
+
 /-- Window is open iff more packets may be sent before the effective window fills. -/
 def windowOpen (c : SenderConfig) (s : SenderState) : Bool :=
   inFlightPackets c s < allowedPackets (effectiveCwndQ16 s)
 
-/-- First permitted send time at or after `nowNs` given current sub-unity pacing state. -/
-def firstPermittedSend (s : SenderState) (nowNs : Nat) : Except Refusal Nat :=
-  if s.hasSent && s.interPacketGapNs > 0 then
-    let due := s.lastSendNs + s.interPacketGapNs
-    if due > maxU64 then .error .timeOverflow
-    else .ok (max nowNs due)
-  else
-    .ok nowNs
+/-- What the sender could do if it were its turn. -/
+def need (c : SenderConfig) (s : SenderState) : Turn.Need :=
+  if c.totalBytes ≤ s.sndUna then .finished
+  else if c.totalBytes ≤ s.nextPsn || !windowOpen c s then .rest
+  else .send
+
+/-- Its next turn: the gap after its last packet (Swift Algorithm 1, Falcon §10.3.5). Before the first packet it may send at
+once, because its first tick is at the start of the flow. -/
+def turnNs (s : SenderState) : Nat := if s.hasSent then s.lastSendNs + s.interPacketGapNs else 0
+
+/-- **What comes next**, after each step: a tick, a place at the card, or neither. `byNs` is the present, or the end of the
+packet that has just left. -/
+def settle (c : SenderConfig) (byNs stopNs : Nat) (s : SenderState) : SenderState :=
+  { s with pacer := s.pacer.next (need c s) (turnNs s) (turnNs s) byNs stopNs }
+
+/-- The status that Days shows (`GeneratorStatus`). -/
+def status (c : SenderConfig) (s : SenderState) : Turn.Status := s.pacer.status (need c s)
 
 /-- RTT guard predicate (Falcon §§10.3.4, 10.3.6). -/
 def hasRttElapsed (markerNs nowNs rttNs : Nat) : Bool :=
@@ -736,14 +755,10 @@ def computeNicResourceNack (c : SenderConfig) (ncwndQ16 : Nat) (dir : NicDirecti
   else
     (ncwndQ16, dir, markerNs)
 
-/-- Initial sender state at `startNs` (or blocked with anchor 0 when gated by a collective stage). -/
+/-- The sender of a flow that starts at `startNs`. The sender of a later stage of a collective has no tick until the stage
+starts it. -/
 def initialSender (c : SenderConfig) (startNs stopTimeNs : Nat) (gated : Bool) : SenderState :=
   let initW := c.initialCwndQ16
-  let armed := !gated && startNs ≤ stopTimeNs
-  let st :=
-    if gated then Status.blocked
-    else if startNs ≤ stopTimeNs then Status.scheduled
-    else Status.stopped
   { nextPsn := 0
     sndUna := 0
     bytesEmitted := 0
@@ -763,12 +778,9 @@ def initialSender (c : SenderConfig) (startNs stopTimeNs : Nat) (gated : Bool) :
     hasSample := false
     hasSent := false
     inRetransmit := false
-    pacerArmed := armed
-    pauseParked := false
-    nextTickNs := if gated then 0 else startNs
-    status := st }
+    pacer := if gated then .resting else if startNs ≤ stopTimeNs then .armed startNs else .stopped startNs }
 
-def validSenderState (c : SenderConfig) (s : SenderState) (stopTimeNs : Nat) : Bool :=
+def validSenderState (c : SenderConfig) (s : SenderState) : Bool :=
   let wMax := c.maxCwndQ16
   let expectedBytes := min (s.packetsEmitted * c.mtuBytes) c.totalBytes
   s.sndUna ≤ s.nextPsn && s.nextPsn ≤ s.bytesEmitted && s.bytesEmitted ≤ c.totalBytes &&
@@ -779,7 +791,7 @@ def validSenderState (c : SenderConfig) (s : SenderState) (stopTimeNs : Nat) : B
     (c.minRtoNs = 0 ↔ s.rtoNs = 0) &&
     (c.minRtoNs = 0 || c.minRtoNs ≤ s.rtoNs) &&
     s.rtoNs ≤ maxU64 &&
-    (if s.rtoNs > 0 ∧ s.sndUna < s.bytesEmitted then s.rtoDeadlineNs ≤ maxU64 else s.rtoDeadlineNs = 0) &&
+    (if s.rtoNs > 0 ∧ onItsWay s then s.rtoDeadlineNs ≤ maxU64 else s.rtoDeadlineNs = 0) &&
     c.minCwndQ16 ≤ s.fcwndQ16 && s.fcwndQ16 ≤ wMax &&
     c.minCwndQ16 ≤ s.ncwndQ16 && s.ncwndQ16 ≤ wMax &&
     s.fabricMarkerNs ≤ maxSwiftTimeNs &&
@@ -787,46 +799,19 @@ def validSenderState (c : SenderConfig) (s : SenderState) (stopTimeNs : Nat) : B
     s.lastSendNs ≤ maxSwiftTimeNs &&
     (s.hasSample || (s.smoothedRttNs = 0 && s.smoothedDelayNs = 0 && s.interPacketGapNs = 0)) &&
     (effectiveCwndQ16 s < Q16 || s.interPacketGapNs = 0) &&
-    (if s.inRetransmit then s.retransmitCount ≥ 1 else s.retransmitCount = 0) &&
-    (!s.pacerArmed || !s.pauseParked) &&
-    ((s.status = .finished) ↔ (s.sndUna = c.totalBytes)) &&
-    (s.status ≠ .stopped || (!s.pacerArmed && s.nextTickNs > stopTimeNs))
-
-/-- Status after a sender transition given whether the pacer is armed, stopped, or parked. -/
-def settleStatus (c : SenderConfig) (s : SenderState) (parked : Status) : Status :=
-  if s.sndUna ≥ c.totalBytes then .finished
-  else if s.pacerArmed then .scheduled
-  else parked
-
-/-- Arm a single pacing timer if not already armed, data remains, the window is open,
-    and the sender is not parked by host link flow control. -/
-def maybeSchedulePace (c : SenderConfig) (s : SenderState) (nowNs stopTimeNs : Nat) :
-    Except Refusal (SenderState × Option Nat) :=
-  if s.pacerArmed then
-    .ok ({ s with status := settleStatus c s .blocked }, none)
-  else if s.sndUna ≥ c.totalBytes then
-    .ok ({ s with pauseParked := false, status := .finished }, none)
-  else if s.pauseParked ∨ s.nextPsn ≥ c.totalBytes ∨ !windowOpen c s then
-    .ok ({ s with status := .blocked }, none)
-  else do
-    let target ← firstPermittedSend s nowNs
-    if target > stopTimeNs then
-      .ok ({ s with nextTickNs := target, status := .stopped }, none)
-    else
-      .ok ({ s with pacerArmed := true, nextTickNs := target, status := .scheduled }, some target)
+    (if s.inRetransmit then s.retransmitCount ≥ 1 else s.retransmitCount = 0)
 
 structure FeedbackStepResult where
   state : SenderState
   supersededRtoNs : Option Nat
   newRtoNs : Option Nat
-  paceTimerNs : Option Nat
   completedNow : Bool
   deriving DecidableEq, Repr
 
-/-- Sender feedback transition on `SwiftAck`, `SwiftNack`, or `SwiftResourceNack` at `nowNs = T4`
+/-- What a `SwiftAck`, `SwiftNack`, or `SwiftResourceNack` at `nowNs = T4` changes
     (Falcon §§9.2.4, 10.1, 10.3.1–10.3.6). A `SwiftNack` also starts a repair, so the window is cut for the loss after the
-    rule for each ACK (point 8 of the list above). -/
-def onFeedback (c : SenderConfig) (s : SenderState) (stopTimeNs nowNs : Nat)
+    rule for each ACK (point 8 of the list above). The sender then looks at its next turn (`onFeedback`). -/
+def applyFeedback (c : SenderConfig) (s : SenderState) (nowNs : Nat)
     (h : FeedbackHeader) : Except Refusal FeedbackStepResult :=
   if !h.departed then .error .unstampedPacket
   else if h.t1Ns > nowNs ∨ nowNs > maxSwiftTimeNs then .error .nonMonotoneTimestamp
@@ -840,7 +825,6 @@ def onFeedback (c : SenderConfig) (s : SenderState) (stopTimeNs nowNs : Nat)
       { state := s
         supersededRtoNs := none
         newRtoNs := none
-        paceTimerNs := none
         completedNow := false }
   else do
     let rtt := nowNs - h.t1Ns
@@ -853,15 +837,14 @@ def onFeedback (c : SenderConfig) (s : SenderState) (stopTimeNs nowNs : Nat)
     let newUna := max oldUna h.acknowledgment
     let numAcked := if newUna > oldUna then packetsForBytes (newUna - oldUna) c.mtuBytes else 0
     let fresh := h.acknowledgment > oldUna ∨ (isNack ∧ h.acknowledgment = oldUna)
-    let outstandingBefore := oldUna < s.bytesEmitted
     let nextPsn' :=
       if !fresh then s.nextPsn
       else if isNack then newUna
       else max s.nextPsn newUna
     let (superseded, newRto, rtoDeadline') ←
       if fresh ∧ s.rtoNs > 0 then
-        let sup := if outstandingBefore then some s.rtoDeadlineNs else none
-        if newUna < s.bytesEmitted then
+        let sup := if onItsWay s then some s.rtoDeadlineNs else none
+        if newUna < nextPsn' then
           let d := nowNs + s.rtoNs
           if d > maxU64 then .error .timeOverflow
           else .ok (sup, some d, d)
@@ -880,14 +863,11 @@ def onFeedback (c : SenderConfig) (s : SenderState) (stopTimeNs nowNs : Nat)
           smoothedDelayNs := sdelay'
           retransmitCount := 0
           hasSample := true
-          inRetransmit := false
-          pauseParked := false
-          status := .finished }
+          inRetransmit := false }
       .ok
         { state := doneState
           supersededRtoNs := superseded
           newRtoNs := newRto
-          paceTimerNs := none
           completedNow := completedNow }
     else
       let ackWindow := computeFabricWindow c s.fcwndQ16 s.fabricMarkerNs sdelay' rtt nowNs numAcked
@@ -918,27 +898,24 @@ def onFeedback (c : SenderConfig) (s : SenderState) (stopTimeNs nowNs : Nat)
           ncwndDirection := nicDir'
           hasSample := true
           inRetransmit := false }
-      let (finalState, paceTimer) ← maybeSchedulePace c updated nowNs stopTimeNs
       .ok
-        { state := finalState
+        { state := updated
           supersededRtoNs := superseded
           newRtoNs := newRto
-          paceTimerNs := paceTimer
           completedNow := false }
 
-structure TimeoutStepResult where
-  state : SenderState
-  newRtoNs : Nat
-  paceTimerNs : Option Nat
-  deriving DecidableEq, Repr
+/-- A `SwiftAck`, `SwiftNack`, or `SwiftResourceNack` at `nowNs`. -/
+def onFeedback (c : SenderConfig) (s : SenderState) (stopTimeNs nowNs : Nat) (h : FeedbackHeader) :
+    Except Refusal FeedbackStepResult :=
+  (applyFeedback c s nowNs h).map fun r => { r with state := settle c nowNs stopTimeNs r.state }
 
 /-- Live retransmission timeout predicate. -/
 def liveTimeout (s : SenderState) (nowNs : Nat) : Bool :=
-  s.rtoNs > 0 && s.sndUna < s.bytesEmitted && s.rtoDeadlineNs = nowNs
+  s.rtoNs > 0 && onItsWay s && s.rtoDeadlineNs = nowNs
 
-/-- Sender retransmission timeout transition at `nowNs` (Falcon §10.3.2). -/
-def onTimeout (c : SenderConfig) (s : SenderState) (stopTimeNs nowNs : Nat) :
-    Except Refusal TimeoutStepResult :=
+/-- What a retransmission timeout at `nowNs` changes (Falcon §10.3.2). Nothing is on its way after it, so no timer runs until
+the next packet leaves. -/
+def applyTimeout (c : SenderConfig) (s : SenderState) (nowNs : Nat) : Except Refusal SenderState :=
   if !liveTimeout s nowNs then .error .invalidState
   else if nowNs > maxSwiftTimeNs then .error .nonMonotoneTimestamp
   else do
@@ -955,25 +932,21 @@ def onTimeout (c : SenderConfig) (s : SenderState) (stopTimeNs nowNs : Nat) :
     if scaledRtt > maxU64 then .error .timeOverflow
     else
       let rto' := max scaledRtt c.minRtoNs
-      let deadline' := nowNs + rto'
-      if deadline' > maxU64 then .error .timeOverflow
-      else do
-        let ipg' ← computeIpg (min fcwnd' s.ncwndQ16) s.smoothedRttNs
-        let updated : SenderState :=
-          { s with
-            nextPsn := s.sndUna
-            rtoNs := rto'
-            rtoDeadlineNs := deadline'
-            fcwndQ16 := fcwnd'
-            fabricMarkerNs := fabricMarker'
-            interPacketGapNs := ipg'
-            retransmitCount := retxCount'
-            inRetransmit := true }
-        let (finalState, paceTimer) ← maybeSchedulePace c updated nowNs stopTimeNs
-        .ok
-          { state := finalState
-            newRtoNs := deadline'
-            paceTimerNs := paceTimer }
+      let ipg' ← computeIpg (min fcwnd' s.ncwndQ16) s.smoothedRttNs
+      .ok
+        { s with
+          nextPsn := s.sndUna
+          rtoNs := rto'
+          rtoDeadlineNs := 0
+          fcwndQ16 := fcwnd'
+          fabricMarkerNs := fabricMarker'
+          interPacketGapNs := ipg'
+          retransmitCount := retxCount'
+          inRetransmit := true }
+
+/-- The retransmission timeout at `nowNs`. -/
+def onTimeout (c : SenderConfig) (s : SenderState) (stopTimeNs nowNs : Nat) : Except Refusal SenderState :=
+  (applyTimeout c s nowNs).map (settle c nowNs stopTimeNs)
 
 structure Emission where
   psn : Nat
@@ -981,75 +954,43 @@ structure Emission where
   retransmission : Bool
   deriving DecidableEq, Repr
 
-structure PaceStepResult where
-  state : SenderState
-  emitted : Option Emission
-  paceTimerNs : Option Nat
-  rtoTimerNs : Option Nat
-  deriving DecidableEq, Repr
+/-- The tick at `nowNs`: the sender waits at the card if its turn has come. Otherwise it sets the next tick, or it rests if
+its window has closed. -/
+def onTick (c : SenderConfig) (s : SenderState) (stopTimeNs nowNs : Nat) : SenderState :=
+  settle c nowNs stopTimeNs { s with pacer := .resting }
 
-/-- Sender pacing timer transition at `nowNs` (phase 1). Emits at most one packet. -/
-def onPace (c : SenderConfig) (s : SenderState) (stopTimeNs nowNs : Nat) (linkBlocked : Bool) :
-    Except Refusal PaceStepResult :=
-  if !s.pacerArmed then .error .invalidState
-  else if nowNs > maxSwiftTimeNs then .error .nonMonotoneTimestamp
-  else
-    let disarmed := { s with pacerArmed := false }
-    if s.sndUna ≥ c.totalBytes then
-      .ok { state := { disarmed with pauseParked := false, status := .finished }, emitted := none, paceTimerNs := none, rtoTimerNs := none }
-    else if s.nextPsn ≥ c.totalBytes then
-      .ok { state := { disarmed with status := .blocked }, emitted := none, paceTimerNs := none, rtoTimerNs := none }
-    else if linkBlocked then
-      .ok { state := { disarmed with pauseParked := true, status := .blocked }, emitted := none, paceTimerNs := none, rtoTimerNs := none }
-    else if !windowOpen c disarmed then
-      .ok { state := { disarmed with status := .blocked }, emitted := none, paceTimerNs := none, rtoTimerNs := none }
-    else do
-      let permitted ← firstPermittedSend disarmed nowNs
-      if nowNs < permitted then
-        if permitted > stopTimeNs then
-          .ok { state := { disarmed with nextTickNs := permitted, status := .stopped }, emitted := none, paceTimerNs := none, rtoTimerNs := none }
-        else
-          .ok { state := { disarmed with pacerArmed := true, nextTickNs := permitted, status := .scheduled }, emitted := none, paceTimerNs := some permitted, rtoTimerNs := none }
-      else
-        let psn := disarmed.nextPsn
-        let size := packetSize c.mtuBytes c.totalBytes psn
-        let retx := psn < disarmed.bytesEmitted
-        let outstandingBefore := disarmed.sndUna < disarmed.bytesEmitted
-        let nextPsn' := psn + size
-        let bytesEmitted' := if retx then disarmed.bytesEmitted else nextPsn'
-        let packetsEmitted' := if retx then disarmed.packetsEmitted else disarmed.packetsEmitted + 1
-        if packetsEmitted' > maxU64 then .error .counterOverflow
-        else do
-          let (rtoTimer, rtoDeadline') ←
-            if disarmed.rtoNs > 0 ∧ !outstandingBefore then
-              let d := nowNs + disarmed.rtoNs
-              if d > maxU64 then .error .timeOverflow
-              else .ok (some d, d)
-            else
-              .ok (none, disarmed.rtoDeadlineNs)
-          let afterSend : SenderState :=
-            { disarmed with
-              nextPsn := nextPsn'
-              bytesEmitted := bytesEmitted'
-              packetsEmitted := packetsEmitted'
-              rtoDeadlineNs := rtoDeadline'
-              lastSendNs := nowNs
-              hasSent := true }
-          let (finalState, paceTimer) ← maybeSchedulePace c afterSend nowNs stopTimeNs
-          .ok
-            { state := finalState
-              emitted := some ⟨psn, size, retx⟩
-              paceTimerNs := paceTimer
-              rtoTimerNs := rtoTimer }
+/-- The next packet starts the timeout: there is one, and no other packet is on its way. -/
+abbrev timerStarts (s : SenderState) : Prop := s.rtoNs > 0 ∧ ¬onItsWay s
 
-/-- Resume a Swift sender parked by host-link PFC or hop-by-hop credit backpressure. -/
-def onResume (c : SenderConfig) (s : SenderState) (stopTimeNs nowNs : Nat) :
-    Except Refusal (SenderState × Option Nat) :=
-  if !s.pauseParked then .error .invalidState
-  else if nowNs > maxSwiftTimeNs then .error .nonMonotoneTimestamp
+/-- The next packet leaves at `nowNs`. The timeout starts if nothing else is on its way. The result has the deadline of a
+timeout that it starts. -/
+def send (c : SenderConfig) (s : SenderState) (nowNs : Nat) :
+    Except Refusal (SenderState × Emission × Option Nat) :=
+  if nowNs > maxSwiftTimeNs then .error .nonMonotoneTimestamp
   else
-    let unparked := { s with pauseParked := false }
-    maybeSchedulePace c unparked nowNs stopTimeNs
+    let size := packetSize c.mtuBytes c.totalBytes s.nextPsn
+    let retx := s.nextPsn < s.bytesEmitted
+    let packets := if retx then s.packetsEmitted else s.packetsEmitted + 1
+    let starts := timerStarts s
+    if packets > maxU64 then .error .counterOverflow
+    else if starts ∧ nowNs + s.rtoNs > maxU64 then .error .timeOverflow
+    else
+      .ok
+        ({ s with
+            nextPsn := s.nextPsn + size
+            bytesEmitted := if retx then s.bytesEmitted else s.nextPsn + size
+            packetsEmitted := packets
+            rtoDeadlineNs := if starts then nowNs + s.rtoNs else s.rtoDeadlineNs
+            lastSendNs := nowNs
+            hasSent := true
+            pacer := .resting },
+          ⟨s.nextPsn, size, retx⟩, if starts then some (nowNs + s.rtoNs) else none)
+
+/-- **The card has chosen the sender** at `nowNs`. It sends its next packet, and `endNs` is when that has left the card. If
+its next turn comes before then, it stays at the card. -/
+def onFrame (c : SenderConfig) (s : SenderState) (stopTimeNs nowNs endNs : Nat) :
+    Except Refusal (SenderState × Emission × Option Nat) :=
+  (send c s nowNs).map fun (sent, emitted, timer) => (settle c endNs stopTimeNs sent, emitted, timer)
 
 /-! ## Spec-level sanity theorems (endpoints, zero scaling, quantization bounds) -/
 

@@ -35,8 +35,13 @@ This handler treats a packet of Swift as one without a transport. In a run with 
 The other handlers of a host cover the first packet of a source (constant, TCP, or put into the image), a pacing timer (of a queue pair with
 go-back-N or selective repeat, of a DCQCN sender, of a sender with a rate, and the two that end a stage of a
 collective), a retransmission timeout of TCP and of a queue pair, and the start of a transmission.
-[PairCase.lean](PairCase.lean) has one state from which five calls start: a pacing timer and a timeout with selective repeat, a start,
-and at a host without selective repeat the first packet of a constant source and an arrival. No call of a DCQCN sender, of a sender
+A queue pair makes no packet at its pacing timer. The timer puts the pair into the line of senders at the card of its host, and wakes the
+card. The start then takes either a packet that waits in the queue or the pair whose turn it is. In the second case the same call builds the next
+packet of the pair, puts it into the table and starts to send it ([HostFrame.lean](HostFrame.lean)). So a start can make a packet with a new number, and in
+a run with spraying it draws the path choice of this packet.
+[PairCase.lean](PairCase.lean) has three states of a host that differ in the queue, the card and the timer. Six calls start from them: a pacing timer, a timeout, a start that
+takes a packet from the queue, and one that builds a packet, all with selective repeat; and at a host without selective repeat
+the first packet of a constant source and an arrival. No call of a DCQCN sender, of a sender
 with a rate, or of the stages of a collective is evaluated there.
 
 All nine cover a run with spraying. When a data packet of a sprayed flow starts, its host chooses a path and keeps the
@@ -44,15 +49,15 @@ choice in a table; each switch on the way reads it, and the last node drops it. 
 choices. A worker has the flows that its host sends and the choices of the packets in its own table. `Sprays` in `Part` says how
 they belong together. [SprayCase.lean](SprayCase.lean) has a state of a run with spraying from which five calls start: a packet that gets its choice
 from a constant source, one that gets it from a pacing timer, the start of a packet that waits with its choice, an arrival at
-a switch where the choice decides the port, and an arrival at a host, where the choice is dropped. No call that carries the choice of a packet back in an acknowledgment is evaluated.
+a switch where the choice decides the port, and an arrival at a host, where the choice is dropped. No start that builds a packet of a sprayed flow is evaluated, and no call that carries the choice of a packet back in an acknowledgment.
 
 In a run with Swift the serial engine calls another dispatcher (`dispatch_swift_selected`), which treats four events of a host in its own way: an arrival, a
 start, a pacing timer and a timeout. [SwiftCall.lean](SwiftCall.lean) has the theorems about them. A worker calls this dispatcher only
 if its LP is a host with a sender or a receiver of Swift, and the common dispatcher otherwise, so the theorems compare the
-serial call with both. They cover data and the reply of its receiver, acknowledgments and the two negative ones, pauses and credits that let a sender
-go on, the timers of the sender and of the receiver, a timeout, and the start of a transmission, where both engines write the departure time into the
-packet. All other calls go to the common dispatcher in both engines (`Handles.common`), and the theorems above apply to them.
-[SwiftCase.lean](SwiftCase.lean) has a state from which six calls start: a pacing timer, a timeout, a start, data, an acknowledgment, and at a host without Swift
+serial call with both. They cover data and the reply of its receiver, acknowledgments and the two negative ones, the timers of the sender and of the receiver, a timeout,
+and the start of a transmission, where both engines write the departure time into the packet. A pause and a credit are common to all transports: they change the state of the card,
+and wake it if a sender can go on. All other calls go to the common dispatcher in both engines (`Handles.common`), and the theorems above apply to them.
+[SwiftCase.lean](SwiftCase.lean) has three states of a host, as above. Seven calls start from them: a pacing timer, a timeout, a start of a packet from the queue, a start that builds a packet, data, an acknowledgment, and at a host without Swift
 an arrival, where the engines use different dispatchers. No call with a pause, a credit or a negative acknowledgment of Swift is evaluated.
 
 In a run with HPCC a switch or a host sends the telemetry record of a packet to the next LP when the packet leaves. The serial engine writes the record into the
@@ -103,6 +108,8 @@ a whole run with HPCC.
 - **`once`: no packet waits twice at a host or at a switch**, for a start. The start takes one packet out of the queue, and the
   worker's packet then no longer waits. The two queues are equal, so this is a fact about the serial state alone. The serial
   proofs have it (`once` in [Queues.lean](../Dispatch/Queues.lean)).
+- **`roots`: the flow of each sender of the host starts at this host**, for a start. The packet that the start builds then belongs to a flow of the host. The validator
+  puts each sender at the source of its flow, and no call adds one.
 - **The packet of an event that a host makes for itself.** The premises `fresh` and `away` also stand in the theorems about
   `host_packet_arrival` and the pacing timer (`absent` in the place of `away`), but no message brings this packet:
   - The first packet of a source and the packet of a stage timer were never started, so their count is 0, and only the
@@ -121,10 +128,12 @@ a whole run with HPCC.
 - **Taking a received packet into the table** is not covered. There the copy in the message must equal the serial
   packet, because `Part` asks for an exact copy of a packet that the worker does not transmit.
 - **What a run with spraying adds.** The two engines run the same variant of a handler, so the constant `SPRAY` is the same in
-  both calls, and it is set exactly if the state has a sprayer (`on`). There are five more premises. In a run without spraying they are all trivial:
+  both calls, and it is set exactly if the state has a sprayer (`on`). There are six more premises. In a run without spraying they are all trivial:
   - `ready`: a data packet of a sprayed flow that waits at the host, or that the switch has, has its choice in the serial table. Without a choice, both
     engines take the route of the image. But a worker looks only into its own table, so the two could differ in what they do later.
     The serial proofs have this (`InRun` in [InRun.lean](../Dispatch/InRun.lean)). It is a fact about the serial state alone.
+  - `steered`, for a start at a host: the sprayer has a state for each flow of the image, at the place of its number. A start that builds a packet draws the choice from it, so
+    the packet has its choice when the host looks for the way. This is a fact about the serial state alone.
   - `plain`: a pause, a credit return or a stage notice has no choice. The handlers release these packets as in a run
     without spraying, so a choice would stay behind. Only data packets and the
     acknowledgments that answer them get one. This is a fact about the serial state alone.
@@ -142,7 +151,7 @@ a whole run with HPCC.
   and the messages about a packet come after its start.
 - **What the worker does with the sprayer outside the handlers is not covered**: how a worker's tables are taken from the image,
   the choice that a message to another worker carries, and the list of departed choices (`departed`), which `Part` leaves free.
-- **What a run with Swift adds.** There are six more premises. The last one is for the theorem about another LP.
+- **What a run with Swift adds.** There are seven more premises. The last one is for the theorem about another LP.
   - `off`: the run has no sprayer. The serial engine uses the dispatcher of Swift only then, and no call makes one.
   - `form`: the worker takes its dispatcher from its store (`swifted`). It does so at the start, and no call changes the form of the store (`Twin.same_form`).
   - `idle`: a host whose worker has a store without Swift has no sender and no receiver of Swift. The worker is built this way
@@ -150,8 +159,11 @@ a whole run with HPCC.
   - `plain`, for a start: a packet that leaves a host without Swift is not one of Swift. If it were, only the serial engine would write the departure time into it. A
     host sends such a packet only as a sender or receiver of Swift. This is a fact about the serial state alone, and `Shipped.plain` ([Leaving.lean](../Round/Leaving.lean)) proves it for a run.
   - `known'`, for a timeout: the same as `Tokened`, for the token of a sender of Swift.
-  - `alone`, for a start at another host: only the worker of that host has the packet that leaves, because the serial call changes its header. It waited there when the call
-    began, so this is the same fact as `absent`. The serial half, that nobody transmits it, is `Shipped.alone` in the same file.
+  - `typed`, for a pacing timer at a host whose worker has no store for Swift: a timer packet of Swift is the token of no other queue pair. The Rust code finds the pair by its flow and its
+    token, and does not compare the kinds. The validator does: `Accepted.swift_typed` ([SenderKinds.lean](../Accept/SenderKinds.lean)) proves it for an accepted image, and no call changes
+    a token (`Shipped.typed` in [Swifts.lean](../Round/Swifts.lean)).
+  - `alone`, for a start at another host: only the worker of that host has the packet that leaves, because the serial call changes its header. Either it waited there when the call
+    began, so this is the same fact as `absent`, or the call built it, and then no table had it before. The serial half of the first case, that nobody transmits it, is `Shipped.alone` in the same file.
 - **What a run with HPCC adds.** `call_hpcc` has the premises of the theorems above (`Fits`), and these:
   - `off`, `plain`: the run has no sprayer, and the image no spraying. The validator refuses HPCC together with spraying.
   - `alone`: the serial engine has no selective repeat. The validator refuses HPCC together with selective repeat and with Swift.

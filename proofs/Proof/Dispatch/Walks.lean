@@ -159,22 +159,22 @@ theorem Fanned.noted {T : Type} {n : Notebook T} {last : T} {net : RustTime.imag
 
 /-! ## The packets of the run -/
 
-/-- **A declared channel covers each packet that the run has stored.** `same'` is about a packet of the image that has
+/-- **A declared channel covers each packet that is `used`.** `same'` is about a packet of the image that has
     its choice at the start or needs none, and `offered` about a packet with a path of its own. `stored` tells
     whether the packet is one of the image. -/
 theorem covered_run {A Y : Type} {d : Driver A Rust Y} {image : SimulationImage (family (Role HostArm.Kept))}
-    {net : RustTime.image.SimulationImage} {tables : Tables d image} {via : Choices} {reached : Reached HostArm.Kept}
+    {net : RustTime.image.SimulationImage} {tables : Tables d image} {via : Choices} {used : Nat → Prop}
     {T : Type} {n : Notebook T} {last : T} {identity : Nat → Option SwitchArm.Facts}
     (tabled : Tabled d image net tables) (ledger : Used tables.channels (n.limit last) (n.needed last))
     (walks : Walks n last net) (listed : Listed image identity)
     (woven : ∀ plan, net.spray = some plan → Woven net plan)
     (first : ∀ f, fanned net f.id = true → f ∈ net.flows.deref.val → ∃ way, Offered net f way ∧ f.route.val = decodedLinks way)
-    (stored : ∀ p, Known reached p → ∃ t, identity p = some t ∧
+    (stored : ∀ p, used p → ∃ t, identity p = some t ∧
       ((∃ q ∈ net.initial_packets.val, q.id.val = p ∧ factsOf q = t ∧
         ((sprays net q = true → imagePath net q.id ≠ none) → via q.id = imagePath net q.id)) ∨ Edges.Fits net t))
-    (offered : ∀ p : RustTime.image.PacketDescriptor, Known reached p.id.val → Tells image p → ∀ way, via p.id = some way →
+    (offered : ∀ p : RustTime.image.PacketDescriptor, used p.id.val → Tells image p → ∀ way, via p.id = some way →
       forward p.kind = true ∧ fanned net p.flow = true ∧ ∀ f : RustTime.image.FlowDescriptor, f.id = p.flow → Offered net f way) :
-    Covered image net via (Known reached) := by
+    Covered image net via used := by
   refine covered tabled ledger fun p known tells lane => ?_
   obtain ⟨t, is, given⟩ := stored _ known
   have packet := listed.packet is

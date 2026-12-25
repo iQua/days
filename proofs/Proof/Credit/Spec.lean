@@ -1,4 +1,4 @@
-import Proof.Pfc.Host
+import Proof.Pfc.Control
 import Proof.Pfc.Scope
 
 /-!
@@ -17,8 +17,8 @@ dependency criterion see Dally and Seitz (1987), §II, Theorem 1, as in
 
 Days fixes the abstraction in days-gpu `plans/briefs/directions/reports/fabrics.md`
 §4 option (b) and D4, and `plans/briefs/fabrics/reports/b.md` §1, "Scalar
-transitions" (rule Y), "Lowering" and "Validation". For a parked sender we
-use the pacing grid and transport specifications cited in `Proof.Pfc.Host`.
+transitions" (rule Y), "Lowering" and "Validation". `Proof.Card.Spec` says
+whom the network card of a host serves next.
 
 ## Differences from the standard
 
@@ -34,8 +34,9 @@ use the pacing grid and transport specifications cited in `Proof.Pfc.Host`.
   flushing any remainder when that input drains. The reverse control lane
   carries a 64-byte message with its own delay and no credit charge.
 * A ready token only requests a fresh nonpreemptive selection. A shortage
-  never lets a smaller packet bypass the winner. A credit return can also
-  restart several RoCE pairs. Each tests the same new balance.
+  never lets a smaller packet bypass the winner. At a host the winner can be
+  a sender that waits at the network card. The credits must then pay for the
+  packet that it builds next.
 * Credit and pause control are exclusive. Days restricts lowering to a
   forest or up/down routes and checks the dependency graph at admission.
   This is a single-hop safety specification. Event delivery, progress and
@@ -43,8 +44,6 @@ use the pacing grid and transport specifications cited in `Proof.Pfc.Host`.
 -/
 
 namespace CreditSpec
-
-open LeanGuard.Days LeanGuard.Days.Semantics
 
 structure Grant where
   units : Nat
@@ -185,20 +184,9 @@ structure Return where
 def message (source nodes seq flow link amount target now delay : Nat) : Return :=
   ⟨seq * nodes + source, flow, link, amount, target, now + delay⟩
 
-/-- The next payload of a pair may be shorter than an MTU. No sender
-spends a link credit at restart. The input list is in generator order. -/
-def wakes (b : Balance) (q : PfcControl.Host.Pair) : Bool :=
-  decide (Roce.packetSize q.config q.before.nextPsn ≤ b.free * b.quantum)
-
-def restarts (b : Balance) (now stop : Nat) (parked : List PfcControl.Host.Pair) :
-    List PfcControl.Host.Effect :=
-  (parked.filter (wakes b)).map fun q => q.resume now stop
-
-def member (active windowPark : Bool) (b : Balance) (config : Roce.SenderConfig)
-    (s : Roce.SenderState) : Bool :=
-  active && !windowPark && s.pacer == .parked &&
-    decide (s.nextPsn < config.totalBytes ∧ s.sndUna < config.totalBytes ∧
-      b.free * b.quantum < Roce.packetSize config s.nextPsn)
+/-- The bytes of the packet that a sender builds next. The last packet of a
+flow may be shorter than an MTU, and after it nothing is left. -/
+def nextBytes (mtu total first : Nat) : Nat := min mtu (total - first)
 
 /-! ## Admission and lowering -/
 

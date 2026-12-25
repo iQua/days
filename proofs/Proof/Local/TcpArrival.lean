@@ -23,7 +23,7 @@ variable {n : Node} {A : Owned} {o : State × State} {g l : State} {parent : eve
   · apply Borrow.out (out := out)
     · assumption
     · rfl
-    · exact ⟨_, rfl, by listed⟩
+    · exact ⟨rfl, by listed⟩
     · rfl
 
 /-- An acknowledgment completes the pairs of a stage in both engines. -/

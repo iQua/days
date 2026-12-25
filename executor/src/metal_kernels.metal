@@ -157,6 +157,13 @@ constant ulong SR_INBOUND_CREDIT = 1ul << 31; // In the immutable list word.
 constant ulong SR_JOIN_ONE = 1ul << 32;
 constant uint PFC_ROW_HEADER_WORDS = 5;
 constant uint PFC_INGRESS_WORDS = 43;
+// The card of a host in its PFC or credit row, `device_pfc::append_card`.
+constant uint CARD_NEXT = 0;
+constant uint CARD_SENDERS = 1;
+constant uint CARD_CLASSES = 2;
+constant uint CARD_FLOWS = 3;
+// Marks a slot of the card in the result of `card_sends`, apart from a position in the queue.
+constant ulong CARD_SENDER = 1ul << 62;
 constant uint PI_LINK = 0;
 constant uint PI_TARGET = 1;
 constant uint PI_DELAY = 2;
@@ -220,18 +227,6 @@ constant uint P_QUEUE_HIGH_WATER_OFFSET = 37;
 #define RECORD_QUEUE_HIGH_WATER(params, meta, entity, occupancy) ((void)0)
 #endif
 
-// Test hooks append one row per LP to `scheduler_state`. Each host counts
-// RESUMEs scanned, queue pairs examined and parked-bitset words read in its own row, so no
-// atomics are needed. Production builds compile `RECORD_RESUME_SCAN` to nothing.
-#ifdef DAYS_RESUME_SCAN_COUNT
-constant uint P_RESUME_SCAN_COUNT_OFFSET = 38;
-constant uint RESUME_SCAN_COUNT_WORDS = 3;
-#define RECORD_RESUME_SCAN(params, state, node, counter, amount) \
-    ((state)[(params)[P_RESUME_SCAN_COUNT_OFFSET] + (node) * RESUME_SCAN_COUNT_WORDS + (counter)] += \
-        (ulong)(amount))
-#else
-#define RECORD_RESUME_SCAN(params, state, node, counter, amount) ((void)0)
-#endif
 // The merge audit appends one counter row per LP to `stream_state`, then one source LP per
 // flow to check generator ownership. Each merge thread updates only its own LP's counters.
 // Production builds omit the audit and compile `RECORD_MERGE` to nothing.
@@ -551,7 +546,7 @@ constant uint DR_CNP_SIZE = 3;
 // A RoCE queue-pair generator (kind 4) shares DCQCN's pacer words 12..15 and 18..19 and its
 // controller words 20..35. Word 6 (`G_PAYLOAD`) is the stable pacing token.
 //   16 next PSN  17 cumulative acknowledgment  36 window bytes  37 variable window
-//   38 window-parked  40 pacer armed  41 timeout deadline  42 timeout
+//   40 pacer armed  41 timeout deadline  42 timeout
 // The flow's receiver row holds marker 4 and, at +1, the absolute `tcp_state` offset of its
 // record in the RoCE region; words 2..6 stay zero (the readback compaction reads 4..6).
 constant ulong GENERATOR_KIND_ROCE = 4;
@@ -567,10 +562,9 @@ constant uint G_ROCE_NEXT_PSN = 16;
 constant uint G_ROCE_SND_UNA = 17;
 constant uint G_ROCE_WINDOW = 36;
 constant uint G_ROCE_VARIABLE_WINDOW = 37;
-constant uint G_ROCE_WINDOW_PARKED = 38;
 // `RoceCongestionControl` encodes DCQCN as 0 and no congestion control as 1.
 constant uint G_ROCE_CONGESTION_CONTROL = 39;
-constant uint G_ROCE_PACER_ARMED = 40;
+constant uint G_PACER_ARMED = 40;
 constant uint G_ROCE_RTO_DEADLINE = 41;
 constant uint G_ROCE_RTO = 42;
 constant ulong ROCE_RECEIVER_MARKER = 4;
@@ -624,13 +618,15 @@ constant ulong STX_FLAG_FIRST_SEND = 2;
 // Swift delay-based RoCE generator (kind 5) and receiver record layout, shared with
 // `device_mechanism.rs` and `cuda_kernels.cu`.
 constant ulong GENERATOR_KIND_SWIFT = 5;
-constant uint G_SWIFT_MTU = 12;
-constant uint G_SWIFT_TOTAL = 13;
-constant uint G_SWIFT_NEXT_PSN = 14;
-constant uint G_SWIFT_SND_UNA = 15;
-constant uint G_SWIFT_RTO = 16;
-constant uint G_SWIFT_MIN_RTO = 17;
-constant uint G_SWIFT_RTO_DEADLINE = 18;
+// Words 12 to 17 and 40 to 42 have the meaning that they have in the row of another RoCE sender, so
+// the functions of the card read every sender alike.
+constant uint G_SWIFT_LAST_SEND = 12;
+constant uint G_SWIFT_IPG = 13;
+constant uint G_SWIFT_MTU = 14;
+constant uint G_SWIFT_TOTAL = 15;
+constant uint G_SWIFT_NEXT_PSN = 16;
+constant uint G_SWIFT_SND_UNA = 17;
+constant uint G_SWIFT_MIN_RTO = 18;
 constant uint G_SWIFT_BASE_TARGET = 19;
 constant uint G_SWIFT_HOP_NS = 20;
 constant uint G_SWIFT_FLOW_SCALE = 21;
@@ -640,8 +636,6 @@ constant uint G_SWIFT_FCWND = 24;
 constant uint G_SWIFT_NCWND = 25;
 constant uint G_SWIFT_FABRIC_MARKER = 26;
 constant uint G_SWIFT_NIC_MARKER = 27;
-constant uint G_SWIFT_IPG = 28;
-constant uint G_SWIFT_LAST_SEND = 29;
 constant uint G_SWIFT_MIN_CWND = 30;
 constant uint G_SWIFT_MAX_CWND = 31;
 constant uint G_SWIFT_AI_BETA = 32;
@@ -649,12 +643,12 @@ constant uint G_SWIFT_MAXCUT_EMA = 33;
 constant uint G_SWIFT_HOPS_TARGET = 34;
 constant uint G_SWIFT_STATE = 35;
 constant uint G_SWIFT_SCALE_OFFSET = 36;
+constant uint G_SWIFT_RTO_DEADLINE = 41;
+constant uint G_SWIFT_RTO = 42;
 constant ulong SWIFT_STATE_NIC_DECREASE_BIT = 1ul << 32;
 constant ulong SWIFT_STATE_HAS_SAMPLE_BIT = 1ul << 33;
 constant ulong SWIFT_STATE_HAS_SENT_BIT = 1ul << 34;
 constant ulong SWIFT_STATE_IN_RETRANSMIT_BIT = 1ul << 35;
-constant ulong SWIFT_STATE_PACER_ARMED_BIT = 1ul << 36;
-constant ulong SWIFT_STATE_PAUSE_PARKED_BIT = 1ul << 37;
 constant ulong SWIFT_RECEIVER_MARKER = 7;
 constant uint SWIFT_RECEIVER_HEADER_WORDS = 22;
 constant uint SW_TOTAL = 0;
@@ -3054,35 +3048,6 @@ inline ulong pfc_packet_priority(
         packet[PK_KIND]);
 }
 
-// A flow's data class (the class a queue pair's pacer pauses on).
-inline ulong pfc_flow_data_class(
-    ulong flow,
-    const device ulong *params,
-    const device ulong *scheduler_state
-) {
-    return scheduler_state[params[P_PFC_OFFSET] + params[P_NODE_COUNT] + flow] & 0xfful;
-}
-
-// The host PFC row stores eight parked bitsets after its queue-pair list.
-// Each class takes `ceil(Q / 64)` words for the Q pairs in that list.
-inline ulong pfc_parked_bitset(ulong list, ulong pairs, ulong priority) {
-    return list + 1 + pairs + priority * ((pairs + 63) / 64);
-}
-
-// Mark the pair in its data class when a paused tick parks it.
-inline void pfc_mark_parked(
-    ulong pfc_row,
-    ulong flow,
-    const device ulong *params,
-    device ulong *scheduler_state
-) {
-    ulong word = scheduler_state[params[P_PFC_OFFSET] + params[P_NODE_COUNT] + flow];
-    ulong slot = word >> 16;
-    ulong list = scheduler_state[pfc_row + 4];
-    ulong bitset = pfc_parked_bitset(list, scheduler_state[list], word & 0xfful);
-    scheduler_state[bitset + slot / 64] |= 1ul << (slot % 64);
-}
-
 inline bool scheduler_first_packet_for_class(
     ulong node,
     ulong class_count,
@@ -5102,20 +5067,6 @@ inline ulong credit_queue_row(
         ? NONE : scheduler_state[(region & CREDIT_REGION_OFFSET_MASK) + node];
 }
 
-// A tick blocked by insufficient credits marks the pair in the host's link-wide bitset.
-inline void credit_mark_parked(
-    ulong credit_row,
-    ulong flow,
-    const device ulong *params,
-    device ulong *scheduler_state
-) {
-    ulong region = params[P_PFC_OFFSET] & CREDIT_REGION_OFFSET_MASK;
-    ulong slot = scheduler_state[region + params[P_NODE_COUNT] + flow];
-    ulong pairs = scheduler_state[credit_row + CR_TAIL_COUNT];
-    ulong bitset = credit_row + CREDIT_ROW_HEADER_WORDS + pairs;
-    scheduler_state[bitset + slot / 64] |= 1ul << (slot % 64);
-}
-
 // Find the switch's ingress tracker for this link, or return NONE.
 [[gnu::noinline]] ulong credit_ingress_for_link(
     ulong credit_row,
@@ -5153,14 +5104,14 @@ inline void credit_mark_parked(
         return 0;
     }
     ulong available = scheduler_state[credit_row + CR_AVAILABLE_CREDITS];
-    if (scheduler_kind != NONE && available == 0) {
+    if (available == 0) {
         return NONE;
     }
     ulong unit_bytes = scheduler_state[credit_row + CR_UNIT_BYTES];
     ulong offset = queue_meta[meta_base];
     ulong capacity = max(queue_meta[meta_base + 1], 1ul);
     ulong head = queue_meta[meta_base + 2];
-    if (scheduler_kind == NONE || scheduler_kind == SCHED_FIFO || scheduler_kind == SCHED_SP) {
+    if (scheduler_kind == SCHED_FIFO || scheduler_kind == SCHED_SP) {
         ulong size = queue_records[(offset + head) * EVENT_WORDS + PK_SIZE];
         return available >= credit_packet_units(size, unit_bytes) ? 0 : NONE;
     }
@@ -6121,19 +6072,6 @@ inline bool hpcc_exchange_merge_node(
 // The source LP owns the generator row. The target LP owns the receiver record.
 // ACKs and NACKs carry the ECN echo back to the sender.
 
-// The zero-byte pacing token, the payload of every pacing tick and timeout of the queue pair.
-inline void roce_token_packet(const device ulong *row, ulong flow, thread ulong *packet) {
-    packet_clear(packet);
-    packet[PK_ID] = row[G_PAYLOAD];
-    packet[PK_FLOW] = flow;
-#if DAYS_HPCC
-    packet[PK_KIND] = row[G_KIND] == GENERATOR_KIND_HPCC
-        ? HPCC_PACING_TIMER_PACKET : ROCE_PACING_TIMER_PACKET;
-#else
-    packet[PK_KIND] = ROCE_PACING_TIMER_PACKET;
-#endif
-}
-
 // `roce::packet_size`: `min(mtu, total - psn)`.
 inline ulong roce_packet_size(const device ulong *row, ulong psn) {
     ulong remaining = row[G_RATE_TOTAL] - psn;
@@ -6154,238 +6092,6 @@ inline bool roce_window_bound(const device ulong *row) {
         window = max(window, 1ul);
     }
     return row[G_ROCE_NEXT_PSN] - row[G_ROCE_SND_UNA] >= window;
-}
-
-#if DAYS_HPCC
-// `hpcc::turn_has_come`: the time of a full frame at the present rate has passed since the last
-// frame. G_RATE_FIRST is the time of the last frame, or the start of a flow that has sent nothing.
-inline bool hpcc_turn_has_come(const device ulong *row, ulong now) {
-    ulong last = row[G_RATE_FIRST];
-    if (row[G_BYTES] == 0) {
-        return last <= now;
-    }
-    ulong frame_low, frame_high, passed_low, passed_high;
-    u128_from_mul_u64(
-        row[G_RATE_PACKET_SIZE] + row[G_HPCC_INT_WIRE], HPCC_BITS_PER_BYTE_NS, frame_low, frame_high);
-    u128_from_mul_u64(
-        row[G_HPCC_CURRENT_RATE], now > last ? now - last : 0, passed_low, passed_high);
-    return u128_at_least(passed_low, passed_high, frame_low, frame_high);
-}
-
-// `hpcc::ready`: whether a tick at `now` sends a frame.
-inline bool hpcc_ready(const device ulong *row, ulong now) {
-    return row[G_ROCE_NEXT_PSN] < row[G_RATE_TOTAL] && !roce_window_bound(row) &&
-        hpcc_turn_has_come(row, now);
-}
-
-// `hpcc::next_tick_ns`: when the turn comes, but at most one base RTT ahead. False on overflow.
-inline bool hpcc_next_tick(const device ulong *row, ulong now, thread ulong &time) {
-    time = now;
-    if (hpcc_turn_has_come(row, now)) {
-        return true;
-    }
-    ulong look;
-    if (!checked_add(now, row[G_HPCC_BASE_RTT], look)) {
-        return false;
-    }
-    ulong turn = row[G_RATE_FIRST];
-    if (row[G_BYTES] == 0) {
-        time = min(turn, look);
-        return true;
-    }
-    ulong rate = row[G_HPCC_CURRENT_RATE];
-    ulong units_low, units_high, frame_low, frame_high;
-    u128_from_mul_u64(
-        row[G_RATE_PACKET_SIZE] + row[G_HPCC_INT_WIRE], HPCC_BITS_PER_BYTE_NS, units_low, units_high);
-    if (!u128_add(units_low, units_high, rate - 1, 0, units_low, units_high)) {
-        return false;
-    }
-    u128_div_u64(units_low, units_high, rate, frame_low, frame_high);
-    if (frame_high != 0 || !checked_add(turn, frame_low, turn)) {
-        return false;
-    }
-    time = min(turn, look);
-    return true;
-}
-
-// `hpcc::restart_pacer`: set the next tick after a tick, a reply, a timeout or a release of the
-// link. A scheduled tick stays. False on overflow.
-inline bool hpcc_restart(device ulong *row, ulong now, ulong stop, thread bool &emit_tick) {
-    emit_tick = false;
-    if (row[G_ROCE_PACER_ARMED] != 0) {
-        return true;
-    }
-    row[G_ROCE_WINDOW_PARKED] = 0;
-    if (row[G_ROCE_NEXT_PSN] >= row[G_RATE_TOTAL]) {
-        row[G_STATUS] = 1;
-        return true;
-    }
-    if (row[G_STATUS] == 3) {
-        return true;
-    }
-    row[G_STATUS] = 1;
-    if (roce_window_bound(row)) {
-        row[G_ROCE_WINDOW_PARKED] = 1;
-        return true;
-    }
-    ulong time;
-    if (!hpcc_next_tick(row, now, time)) {
-        return false;
-    }
-    row[G_DEPARTURE] = time;
-    if (time > stop) {
-        row[G_STATUS] = 3;
-        return true;
-    }
-    row[G_ROCE_PACER_ARMED] = 1;
-    emit_tick = true;
-    return true;
-}
-#endif
-
-// `settle_roce_sender`: the status (`roce::settled_status`) and the outstanding-byte mirrors.
-inline void roce_settle(device ulong *row, ulong parked_status) {
-    ulong total = row[G_RATE_TOTAL];
-    ulong status = parked_status;
-    if (row[G_ROCE_SND_UNA] >= total) {
-        status = 2;
-    } else if (row[G_ROCE_PACER_ARMED] != 0) {
-        // `roce::armed_status`: Scheduled when one more tick of credit covers the next packet and
-        // the window, if any, is open.
-        status = 1;
-#if DAYS_HPCC
-        if (row[G_KIND] == GENERATOR_KIND_HPCC) {
-            status = hpcc_ready(row, row[G_DEPARTURE]) ? 0 : 1;
-        } else
-#endif
-        if (row[G_ROCE_NEXT_PSN] < total &&
-            (row[G_ROCE_WINDOW] == 0 || !roce_window_bound(row))) {
-            ulong tick_low;
-            ulong tick_high;
-            u128_from_mul_u64(
-                row[G_DCQCN_CURRENT_RATE], row[G_RATE_INTERVAL], tick_low, tick_high);
-            ulong credit_low;
-            ulong credit_high;
-            ulong size = roce_packet_size(row, row[G_ROCE_NEXT_PSN]);
-            ulong cost_low;
-            ulong cost_high;
-            u128_mul(size << 3, size >> 61, DCQCN_SCALE, 0, cost_low, cost_high);
-            if (u128_add(row[G_RATE_CREDIT_LOW], row[G_RATE_CREDIT_HIGH], tick_low, tick_high,
-                    credit_low, credit_high) &&
-                u128_at_least(credit_low, credit_high, cost_low, cost_high)) {
-                status = 0;
-            }
-        }
-    }
-    row[G_STATUS] = status;
-    ulong outstanding = row[G_BYTES] - row[G_ROCE_SND_UNA];
-    row[G_OUTSTANDING] = outstanding;
-    row[G_UNACKNOWLEDGED] = outstanding;
-}
-
-// For feedback during a window park, use the pacing floor in G_DEPARTURE. At or before
-// the floor, stay parked while the window binds unless a variable-window rate change is
-// due by the floor. Otherwise rearm at the floor. Feedback strictly after the floor
-// restarts pacing at `now` on a new grid.
-// Other restarts use the next grid point strictly after `now`. Emit a tick through the
-// stop time, stop the pacer beyond it and return false on time overflow.
-inline bool roce_restart(
-    device ulong *row,
-    ulong now,
-    ulong stop,
-    bool feedback,
-    thread bool &emit_tick
-) {
-#if DAYS_HPCC
-    if (row[G_KIND] == GENERATOR_KIND_HPCC) {
-        return hpcc_restart(row, now, stop, emit_tick);
-    }
-#endif
-    emit_tick = false;
-    // Only feedback at or before the pacing floor can preserve a window park.
-    bool window_parked = row[G_ROCE_WINDOW_PARKED] != 0;
-    row[G_ROCE_WINDOW_PARKED] = 0;
-    ulong total = row[G_RATE_TOTAL];
-    if (row[G_ROCE_PACER_ARMED] != 0 || row[G_ROCE_NEXT_PSN] >= total ||
-        row[G_ROCE_SND_UNA] >= total) {
-        return true;
-    }
-    if (feedback && window_parked) {
-        ulong park_floor = row[G_DEPARTURE];
-        if (now <= park_floor) {
-            if (row[G_ROCE_WINDOW] != 0 && roce_window_bound(row) &&
-                !(row[G_ROCE_VARIABLE_WINDOW] != 0 && dcqcn_due(row) <= park_floor)) {
-                row[G_ROCE_WINDOW_PARKED] = 1;
-                return true;
-            }
-            if (park_floor <= stop) {
-                row[G_ROCE_PACER_ARMED] = 1;
-                emit_tick = true;
-            } else {
-                row[G_STATUS] = 3;
-            }
-            return true;
-        }
-    }
-    ulong first = row[G_RATE_FIRST];
-    ulong interval = row[G_RATE_INTERVAL];
-    ulong time = first;
-    if (feedback && window_parked) {
-        // Anchor the new grid at the feedback time.
-        row[G_RATE_FIRST] = now;
-        time = now;
-    } else if (now >= first) {
-        // The 128-bit product, not a `> NONE / interval` test: LLVM folds that test into a 64-bit
-        // multiply-with-overflow, which Apple's GPU backend cannot legalize.
-        ulong ticks = (now - first) / interval;
-        ulong product_low;
-        ulong product_high;
-        u128_from_mul_u64(ticks + 1, interval, product_low, product_high);
-        if (ticks == NONE || product_high != 0 || !checked_add(product_low, first, time)) {
-            return false;
-        }
-    }
-    row[G_DEPARTURE] = time;
-    if (time <= stop) {
-        row[G_ROCE_PACER_ARMED] = 1;
-        emit_tick = true;
-    } else {
-        row[G_STATUS] = 3;
-    }
-    return true;
-}
-
-// Emit only timers installed by this transition, in Scalar order. The row stores
-// their deadlines separately, so every timestamp including ULONG_MAX is valid.
-inline bool roce_emit_timers(
-    ulong node,
-    const thread ulong *event,
-    const device ulong *row,
-    ulong flow,
-    bool emit_tick,
-    bool emit_timeout,
-    device ulong *error,
-    const device ulong *params,
-    device ulong *node_state,
-    device ulong *fel_meta,
-    device ulong *fel_records,
-    device ulong *remote_meta,
-    device ulong *remote_staging,
-    device ulong *stream_state,
-    device ulong *stream_records,
-    device ulong *tcp_state
-) {
-    ulong token[EVENT_WORDS];
-    roce_token_packet(row, flow, token);
-    if (emit_tick && !emit_child(
-            node, event, node, PACING_TIMER, row[G_DEPARTURE], token, error, params, node_state,
-            fel_meta, fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state)) {
-        return false;
-    }
-    return !emit_timeout || emit_child(
-        node, event, node, RETRANSMISSION_TIMEOUT, row[G_ROCE_RTO_DEADLINE], token, error, params,
-        node_state, fel_meta, fel_records, remote_meta, remote_staging, stream_state, stream_records,
-        tcp_state);
 }
 
 #if DAYS_SELECTIVE
@@ -6667,537 +6373,43 @@ inline bool roce_selective_window_bound(const device ulong *row, const device ul
     return row[G_ROCE_WINDOW] != 0ul && roce_window_bound(row);
 }
 
-inline void roce_selective_settle(device ulong *row, const device ulong *tx, ulong parked_status) {
-    ulong status = parked_status;
-    if (roce_selective_is_complete(row, tx)) {
-        status = 2ul;
-    } else if (row[G_ROCE_PACER_ARMED] != 0ul) {
-        status = 1ul;
-        ulong ord = roce_selective_next_ordinal(row, tx);
-        if (ord != NONE && !roce_selective_window_bound(row, tx)) {
-            ulong tick_low;
-            ulong tick_high;
-            u128_from_mul_u64(
-                row[G_DCQCN_CURRENT_RATE], row[G_RATE_INTERVAL], tick_low, tick_high);
-            ulong credit_low;
-            ulong credit_high;
-            ulong size = sel_size_of_ord(row[G_RATE_PACKET_SIZE], row[G_RATE_TOTAL], ord);
-            ulong cost_low;
-            ulong cost_high;
-            u128_mul(size << 3, size >> 61, DCQCN_SCALE, 0ul, cost_low, cost_high);
-            if (u128_add(row[G_RATE_CREDIT_LOW], row[G_RATE_CREDIT_HIGH], tick_low, tick_high,
-                    credit_low, credit_high) &&
-                u128_at_least(credit_low, credit_high, cost_low, cost_high)) {
-                status = 0ul;
-            }
-        }
-    } else if ((tx[STX_FLAGS] & STX_FLAG_EXHAUSTED) != 0ul) {
-        status = 3ul;
+#endif
+
+// The tick of a RoCE sender.
+inline bool sender_ticks(ulong kind) {
+    ulong timer = kind & PK_KIND_MASK;
+#if DAYS_HPCC
+    if (timer == HPCC_PACING_TIMER_PACKET) {
+        return true;
     }
-    row[G_STATUS] = status;
-    ulong outstanding = row[G_BYTES] - row[G_ROCE_SND_UNA];
-    row[G_OUTSTANDING] = outstanding;
-    row[G_UNACKNOWLEDGED] = outstanding;
+#endif
+#if DAYS_SWIFT
+    if (timer == SWIFT_PACING_TIMER_PACKET) {
+        return true;
+    }
+#endif
+    return timer == ROCE_PACING_TIMER_PACKET;
 }
 
-inline bool roce_selective_restart(
-    device ulong *row,
-    const device ulong *tx,
-    ulong now,
-    ulong stop,
-    bool feedback,
-    thread bool &emit_tick
-) {
-    emit_tick = false;
-    bool window_parked = row[G_ROCE_WINDOW_PARKED] != 0ul;
-    row[G_ROCE_WINDOW_PARKED] = 0ul;
-    if (row[G_ROCE_PACER_ARMED] != 0ul || !roce_selective_has_work(row, tx)) {
-        return true;
-    }
-    if (feedback && window_parked) {
-        ulong park_floor = row[G_DEPARTURE];
-        if (now <= park_floor) {
-            if (roce_selective_window_bound(row, tx) &&
-                !(row[G_ROCE_VARIABLE_WINDOW] != 0ul && dcqcn_due(row) <= park_floor)) {
-                row[G_ROCE_WINDOW_PARKED] = 1ul;
-                return true;
-            }
-            if (park_floor <= stop) {
-                row[G_ROCE_PACER_ARMED] = 1ul;
-                emit_tick = true;
-            } else {
-                row[G_STATUS] = 3ul;
-            }
-            return true;
-        }
-    }
-    ulong first = row[G_RATE_FIRST];
-    ulong interval = row[G_RATE_INTERVAL];
-    ulong time = first;
-    if (feedback && window_parked) {
-        row[G_RATE_FIRST] = now;
-        time = now;
-    } else if (now >= first) {
-        ulong ticks = (now - first) / interval;
-        ulong product_low;
-        ulong product_high;
-        u128_from_mul_u64(ticks + 1ul, interval, product_low, product_high);
-        if (ticks == NONE || product_high != 0ul || !checked_add(product_low, first, time)) {
-            return false;
-        }
-    }
-    row[G_DEPARTURE] = time;
-    if (time <= stop) {
-        row[G_ROCE_PACER_ARMED] = 1ul;
-        emit_tick = true;
-    } else {
-        row[G_STATUS] = 3ul;
-    }
-    return true;
+// A RoCE sender waits at the card of its host exactly while it is Scheduled without a tick.
+inline bool card_waits(const device ulong *row) {
+    return row[G_STATUS] == 0 && row[G_PACER_ARMED] == 0;
 }
 
-#endif
-
-// `host_roce_pacing_timer`: one tick of credit at the controller's current rate, the packet at the
-// next PSN when the credit covers it, and the next tick on the grid. A tick that finds its data
-// class paused at its host (host-link PFC, tested first) sends nothing, adds no credit and parks.
-[[gnu::noinline]]
-inline bool roce_pacing_tick(
-    ulong node,
-    const thread ulong *event,
-#if DAYS_HPCC
-    bool is_hpcc,
-#endif
-    device ulong *error,
-    const device ulong *params,
-    device ulong *node_state,
-    device ulong *generators,
-    device ulong *fel_meta,
-    device ulong *fel_records,
-    device ulong *queue_meta,
-    device ulong *queue_records,
-    device ulong *remote_meta,
-    device ulong *remote_staging,
-    device ulong *stream_state,
-    device ulong *stream_records,
-    device ulong *summary,
-    device ulong *observation_meta,
-    device ulong *observed,
-    device ulong *scheduler_state,
-    device ulong *tcp_state
-) {
-    ulong node_base = node * NODE_WORDS;
-    ulong flow = event[PK_FLOW];
-    device ulong *row = generators + flow * GENERATOR_WORDS;
-#if DAYS_HPCC
-    ulong expected_kind = is_hpcc ? GENERATOR_KIND_HPCC : GENERATOR_KIND_ROCE;
-#else
-    ulong expected_kind = GENERATOR_KIND_ROCE;
-#endif
-    if (flow >= params[P_FLOW_COUNT] || row[G_VALID] == 0 || row[G_OWNER] != node ||
-        row[G_KIND] != expected_kind || row[G_ROCE_PACER_ARMED] == 0 ||
-        row[G_PAYLOAD] != event[E_PAYLOAD] || row[G_DEPARTURE] != event[E_TIME]) {
-        set_semantic_error(error, 80, node);
-        return false;
-    }
-    ulong now = event[E_TIME];
-    ulong total = row[G_RATE_TOTAL];
-    row[G_ROCE_PACER_ARMED] = 0;
-#if DAYS_SELECTIVE
-    ulong sel_tx_off = roce_selective_tx_offset(flow, params, tcp_state);
-    bool is_sel = sel_tx_off != NONE;
-    device ulong *sel_tx = is_sel ? (tcp_state + sel_tx_off) : tcp_state;
-    bool sel_exhausted = is_sel && (sel_tx[STX_FLAGS] & STX_FLAG_EXHAUSTED) != 0ul;
-    bool frozen_now = is_sel
-        ? (roce_selective_is_complete(row, sel_tx) || sel_exhausted)
-        : (row[G_ROCE_SND_UNA] >= total);
-    dcqcn_materialize_if_due(row, frozen_now, saturating_add_u64(now, 1));
-    bool has_work_now = is_sel
-        ? roce_selective_has_work(row, sel_tx)
-        : (row[G_ROCE_NEXT_PSN] < total && row[G_ROCE_SND_UNA] < total);
-    ulong sel_ord = is_sel ? roce_selective_next_ordinal(row, sel_tx) : NONE;
-#else
-#if DAYS_HPCC
-    if (!is_hpcc) {
-        dcqcn_materialize_if_due(row, row[G_ROCE_SND_UNA] >= total, saturating_add_u64(now, 1));
-    }
-#else
-    dcqcn_materialize_if_due(row, row[G_ROCE_SND_UNA] >= total, saturating_add_u64(now, 1));
-#endif
-#endif
-    ulong pfc_row = pfc_queue_row(node, params, scheduler_state);
-    if (pfc_row != NONE &&
-        pfc_priority_paused(
-            pfc_row, pfc_flow_data_class(flow, params, scheduler_state), scheduler_state)) {
-        // Mark pairs with data left for RESUME. Readback reconstructs the parked set.
-#if DAYS_SELECTIVE
-        if (has_work_now) {
-            pfc_mark_parked(pfc_row, flow, params, scheduler_state);
-        }
-        if (is_sel) {
-            roce_selective_settle(row, sel_tx, sel_exhausted ? 3ul : 1ul);
-        } else {
-            roce_settle(row, 1);
-        }
-#else
-        if (row[G_ROCE_NEXT_PSN] < total && row[G_ROCE_SND_UNA] < total) {
-            pfc_mark_parked(pfc_row, flow, params, scheduler_state);
-        }
-        roce_settle(row, 1);
-#endif
-        return true;
-    }
-#if DAYS_CREDIT
-    ulong credit_row = credit_queue_row(node, params, scheduler_state);
-#if DAYS_SELECTIVE
-    bool credit_check = is_sel ? (sel_ord != NONE) : (row[G_ROCE_NEXT_PSN] < total);
-    if (credit_row != NONE && credit_check) {
-        ulong cand_size = is_sel
-            ? sel_size_of_ord(row[G_RATE_PACKET_SIZE], total, sel_ord)
-            : roce_packet_size(row, row[G_ROCE_NEXT_PSN]);
-        ulong needed = credit_packet_units(cand_size, scheduler_state[credit_row + CR_UNIT_BYTES]);
-        if (scheduler_state[credit_row + CR_AVAILABLE_CREDITS] < needed) {
-            if (has_work_now) {
-                credit_mark_parked(credit_row, flow, params, scheduler_state);
-            }
-            if (is_sel) {
-                roce_selective_settle(row, sel_tx, sel_exhausted ? 3ul : 1ul);
-            } else {
-                roce_settle(row, 1);
-            }
-            return true;
-        }
-    }
-#else
-    if (credit_row != NONE && row[G_ROCE_NEXT_PSN] < total) {
-        ulong next_wire = roce_packet_size(row, row[G_ROCE_NEXT_PSN]);
-#if DAYS_HPCC
-        if (is_hpcc && !checked_add(next_wire, row[G_HPCC_INT_WIRE], next_wire)) {
-            next_wire = NONE;
-        }
-#endif
-        ulong needed = credit_packet_units(
-            next_wire, scheduler_state[credit_row + CR_UNIT_BYTES]);
-        if (scheduler_state[credit_row + CR_AVAILABLE_CREDITS] < needed) {
-            if (row[G_ROCE_SND_UNA] < total) {
-                credit_mark_parked(credit_row, flow, params, scheduler_state);
-            }
-            roce_settle(row, 1);
-            return true;
-        }
-    }
-#endif
-#endif
-#if DAYS_SELECTIVE
-    if (is_sel && frozen_now) {
-        row[G_ROCE_WINDOW_PARKED] = 0ul;
-        roce_selective_settle(row, sel_tx, sel_exhausted ? 3ul : 1ul);
-        return true;
-    }
-    bool win_bound_now = is_sel
-        ? roce_selective_window_bound(row, sel_tx)
-        : (row[G_ROCE_WINDOW] != 0 && row[G_ROCE_NEXT_PSN] < total && roce_window_bound(row));
-    if (win_bound_now) {
-        row[G_ROCE_WINDOW_PARKED] = 1;
-        if (is_sel) {
-            roce_selective_settle(row, sel_tx, 1ul);
-        } else {
-            roce_settle(row, 1);
-        }
-        return true;
-    }
-#else
-    // A closed window parks the pacer without adding pacing credit. Feedback or a
-    // timeout can restart it. HPCC needs no credit: `hpcc_ready` also looks at the window.
-#if DAYS_HPCC
-    bool has_window = !is_hpcc && row[G_ROCE_WINDOW] != 0;
-#else
-    bool has_window = row[G_ROCE_WINDOW] != 0;
-#endif
-    if (has_window && row[G_ROCE_NEXT_PSN] < total && roce_window_bound(row)) {
-        row[G_ROCE_WINDOW_PARKED] = 1;
-        roce_settle(row, 1);
-        return true;
-    }
-#endif
-    bool emitted = false;
-    ulong psn = row[G_ROCE_NEXT_PSN];
-    ulong size = 0;
-#if DAYS_HPCC
-    ulong wire_bytes = 0;
-#endif
-    ulong payload = 0;
-    bool retransmission = false;
-    bool emit_timeout = false;
-#if DAYS_SELECTIVE
-    // The last queued repair can be acknowledged after this tick was armed. A tick that finds
-    // no packet earns no credit.
-    if (is_sel ? sel_ord != NONE : psn < total) {
-#else
-    if (psn < total) {
-#endif
-        ulong tick_low;
-        ulong tick_high;
-#if DAYS_HPCC
-        ulong rate = is_hpcc ? 0 : row[G_DCQCN_CURRENT_RATE];
-#else
-        ulong rate = row[G_DCQCN_CURRENT_RATE];
-#endif
-        u128_from_mul_u64(rate, row[G_RATE_INTERVAL], tick_low, tick_high);
-        ulong credit_low;
-        ulong credit_high;
-        if (!u128_add(row[G_RATE_CREDIT_LOW], row[G_RATE_CREDIT_HIGH], tick_low, tick_high,
-                credit_low, credit_high)) {
-            set_semantic_error(error, 81, node);
-            return false;
-        }
-        {
-#if DAYS_SELECTIVE
-            size = is_sel
-                ? sel_size_of_ord(row[G_RATE_PACKET_SIZE], total, sel_ord)
-                : roce_packet_size(row, psn);
-#else
-            size = roce_packet_size(row, psn);
-#endif
-            ulong cost_low;
-            ulong cost_high;
-#if DAYS_HPCC
-            wire_bytes = size;
-            if (is_hpcc && !checked_add(size, row[G_HPCC_INT_WIRE], wire_bytes)) {
-                set_semantic_error(error, 81, node);
-                return false;
-            }
-            if (is_hpcc) {
-                cost_low = hpcc_ready(row, now) ? 0 : 1;
-                cost_high = 0;
-            } else {
-                u128_mul(size << 3, size >> 61, DCQCN_SCALE, 0, cost_low, cost_high);
-            }
-#else
-            u128_mul(size << 3, size >> 61, DCQCN_SCALE, 0, cost_low, cost_high);
-#endif
-            if (u128_at_least(credit_low, credit_high, cost_low, cost_high)) {
-                u128_sub(credit_low, credit_high, cost_low, cost_high, credit_low, credit_high);
-                if (!allocate_tcp_payload(node, node_state, params, payload) ||
-                    node_state[node_base + N_COUNTER_0] == NONE
-#if DAYS_HPCC
-                    || (is_hpcc && size > 0xfffffffful)
-#endif
-                ) {
-                    set_semantic_error(error, 81, node);
-                    return false;
-                }
-                node_state[node_base + N_COUNTER_0] += 1;
-#if DAYS_SELECTIVE
-                if (is_sel) {
-                    ulong mtu = row[G_RATE_PACKET_SIZE];
-                    psn = sel_ord * mtu;
-                    retransmission = sel_tx[STX_REPAIR_COUNT] > 0ul;
-                    if (retransmission) {
-                        ulong words = sel_tx[STX_WORDS];
-                        device ulong *repairs = sel_tx + STX_ACKED + words;
-                        sel_ring_clear(repairs, words, sel_ord);
-                        sel_tx[STX_REPAIR_COUNT] -= 1ul;
-                        sel_tx[STX_REPAIR_CURSOR] = sel_tx[STX_REPAIR_COUNT] == 0ul
-                            ? sel_tx[STX_UNA_ORD] : sel_ord + 1ul;
-                    } else {
-                        bool had_outstanding = sel_tx[STX_UNA_ORD] < sel_tx[STX_HIGH_ORD];
-                        sel_tx[STX_HIGH_ORD] += 1ul;
-                        ulong new_bytes = sel_frontier_bytes(mtu, total, sel_tx[STX_HIGH_ORD]);
-                        if (row[G_PACKETS] == NONE) {
-                            set_semantic_error(error, 81, node);
-                            return false;
-                        }
-                        row[G_ROCE_NEXT_PSN] = new_bytes;
-                        row[G_BYTES] = new_bytes;
-                        row[G_PACKETS] += 1ul;
-                        if ((sel_tx[STX_FLAGS] & STX_FLAG_FIRST_SEND) == 0ul) {
-                            sel_tx[STX_FLAGS] |= STX_FLAG_FIRST_SEND;
-                            sel_tx[STX_FIRST_SEND_NS] = now;
-                        }
-                        if (!had_outstanding) {
-                            ulong next_gen;
-                            ulong timeout;
-                            if (!checked_add(sel_tx[STX_TIMER_GEN], 1ul, next_gen) ||
-                                !checked_add(now, row[G_ROCE_RTO], timeout)) {
-                                set_semantic_error(error, 81, node);
-                                return false;
-                            }
-                            sel_tx[STX_TIMER_GEN] = next_gen;
-                            sel_tx[STX_ACTIVE_GEN] = next_gen;
-                            row[G_ROCE_RTO_DEADLINE] = timeout;
-                            emit_timeout = true;
-                        }
-                    }
-                } else
-#endif
-                {
-                    retransmission = psn < row[G_BYTES];
-                    bool outstanding_before = row[G_ROCE_SND_UNA] < row[G_BYTES];
-#if DAYS_HPCC
-                    if (is_hpcc) {
-                        row[G_RATE_FIRST] = now;
-                    }
-#endif
-                    row[G_ROCE_NEXT_PSN] = psn + size;
-                    if (!retransmission) {
-                        if (row[G_PACKETS] == NONE) {
-                            set_semantic_error(error, 81, node);
-                            return false;
-                        }
-                        row[G_BYTES] = psn + size;
-                        row[G_PACKETS] += 1;
-                    }
-                    if (row[G_ROCE_RTO] != 0 && !outstanding_before) {
-                        ulong timeout;
-                        if (!checked_add(now, row[G_ROCE_RTO], timeout)) {
-                            set_semantic_error(error, 81, node);
-                            return false;
-                        }
-                        row[G_ROCE_RTO_DEADLINE] = timeout;
-                        emit_timeout = true;
-                    }
-                }
-                emitted = true;
-            }
-        }
-        row[G_RATE_CREDIT_LOW] = credit_low;
-        row[G_RATE_CREDIT_HIGH] = credit_high;
-    }
-    ulong parked = 1;
-    bool emit_tick = false;
-#if DAYS_SELECTIVE
-    bool work_after = is_sel ? roce_selective_has_work(row, sel_tx) : (row[G_ROCE_NEXT_PSN] < total);
-    if (!work_after) {
-        if (is_sel) {
-            row[G_ROCE_WINDOW_PARKED] = 0ul;
-        }
-    } else {
-        ulong next;
-        if (!checked_add(now, row[G_RATE_INTERVAL], next)) {
-            set_semantic_error(error, 81, node);
-            return false;
-        }
-        row[G_DEPARTURE] = next;
-        if (next <= params[P_STOP_TIME]) {
-            bool close_park = is_sel
-                ? (emitted && roce_selective_window_bound(row, sel_tx) &&
-                    !(row[G_ROCE_VARIABLE_WINDOW] != 0ul && dcqcn_due(row) <= next) &&
-                    !(sel_tx[STX_ACTIVE_GEN] != 0ul && row[G_ROCE_RTO_DEADLINE] == next))
-                : (emitted && row[G_ROCE_WINDOW] != 0 && roce_window_bound(row) &&
-                    !(row[G_ROCE_VARIABLE_WINDOW] != 0 && dcqcn_due(row) <= next) &&
-                    !(row[G_ROCE_RTO] != 0 && row[G_ROCE_RTO_DEADLINE] == next));
-            if (close_park) {
-                row[G_ROCE_WINDOW_PARKED] = 1;
-            } else {
-                row[G_ROCE_WINDOW_PARKED] = 0;
-                row[G_ROCE_PACER_ARMED] = 1;
-                emit_tick = true;
-            }
-        } else {
-            if (is_sel) {
-                row[G_ROCE_WINDOW_PARKED] = 0ul;
-            }
-            parked = 3;
-        }
-    }
-    if (is_sel) {
-        roce_selective_settle(row, sel_tx, parked);
-    } else {
-        roce_settle(row, parked);
-    }
-#else
-#if DAYS_HPCC
-    if (is_hpcc) {
-        if (!hpcc_restart(row, now, params[P_STOP_TIME], emit_tick)) {
-            set_semantic_error(error, 81, node);
-            return false;
-        }
-        parked = row[G_STATUS];
-    } else
-#endif
-    if (row[G_ROCE_NEXT_PSN] < total) {
-        ulong next;
-        if (!checked_add(now, row[G_RATE_INTERVAL], next)) {
-            set_semantic_error(error, 81, node);
-            return false;
-        }
-        row[G_DEPARTURE] = next;
-        if (next <= params[P_STOP_TIME]) {
-            // A send that closes the window can park with `next` as the floor. Keep the tick
-            // if a variable-window rate change is due by then or a timeout falls exactly there.
-            bool keep_var_win = row[G_ROCE_VARIABLE_WINDOW] != 0 && dcqcn_due(row) <= next;
-            if (emitted && has_window && roce_window_bound(row) &&
-                !keep_var_win &&
-                !(row[G_ROCE_RTO] != 0 && row[G_ROCE_RTO_DEADLINE] == next)) {
-                row[G_ROCE_WINDOW_PARKED] = 1;
-            } else {
-                row[G_ROCE_PACER_ARMED] = 1;
-                emit_tick = true;
-            }
-        } else {
-            parked = 3;
-        }
-    }
-    roce_settle(row, parked);
-#endif
-    if (!roce_emit_timers(
-            node, event, row, flow, emit_tick, emit_timeout, error, params, node_state, fel_meta,
-            fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state)) {
-        return false;
-    }
-    if (!emitted) {
-        return true;
-    }
-    ulong data[EVENT_WORDS];
-    packet_clear(data);
-    data[E_TIME] = now;
-    data[E_PHASE] = 1;
-    data[PK_ID] = payload;
-    data[PK_FLOW] = flow;
-#if DAYS_HPCC
-    data[PK_SIZE] = wire_bytes;
-    data[PK_KIND] = is_hpcc ? HPCC_DATA_PACKET : ROCE_DATA_PACKET;
-    data[PK_META_0] = psn;
-    data[PK_META_1] = now;
-    data[PK_META_2] = is_hpcc
-        ? (size | (retransmission ? (1ul << 32) : 0ul))
-        : (retransmission ? 1 : 0);
-#else
-    data[PK_SIZE] = size;
-    data[PK_KIND] = ROCE_DATA_PACKET;
-    data[PK_META_0] = psn;
-    data[PK_META_1] = now;
-    data[PK_META_2] = retransmission ? 1 : 0;
-#if DAYS_SPRAY
-    if (DAYS_MECHANISMS) {
-        ulong sk = spray_commit_kind(data[PK_FLOW], data[PK_KIND], now, params, tcp_state);
-        if (sk == NONE) {
-            set_semantic_error(error, 81, node);
-            return false;
-        }
-        data[PK_KIND] = sk;
-    }
-#endif
-#endif
-    if (!source_queue_insert(node, data, error, params, queue_meta, queue_records) ||
-        !record_sourced(node, data, error, params, summary, observation_meta, observed)) {
-        return false;
-    }
-    if (node_state[node_base + N_SERVICE_VALID] == 0 &&
-        node_state[node_base + N_READY_PENDING] == 0) {
-        node_state[node_base + N_READY_PENDING] = 1;
-        return emit_child(
-            node, event, node, TX_READY, now, data, error, params, node_state, fel_meta,
-            fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state);
-    }
-    return true;
-}
-
+// What an event leaves to do at the card of its host, see `card_step`.
+struct CardStep {
+    // The sender of the event's flow has made a step. `waited` and `timeout` are the arguments of
+    // `sender_next`.
+    bool sender;
+    bool waited;
+    bool timeout;
+    // The link has opened: a pause has ended, or credit has come back.
+    bool link;
+};
 // An ACK above `snd_una` advances it. A NACK at or above it also rewinds the next PSN.
 // Remove the superseded timeout in this transition and rearm it only if enabled and
-// data remains outstanding. A parked pacer may restart even on an equal-PSN NACK.
-// Apply DCQCN updates strictly before the arrival, then freeze on completion.
+// data remains outstanding. Apply DCQCN updates strictly before the arrival, then freeze on
+// completion. The sender's own next step follows in `sender_next`.
 [[gnu::noinline]]
 inline bool roce_feedback_arrival(
     ulong node,
@@ -7219,15 +6431,13 @@ inline bool roce_feedback_arrival(
     const device ulong *flows,
     device ulong *fel_meta,
     device ulong *fel_records,
-    device ulong *remote_meta,
-    device ulong *remote_staging,
     device ulong *stream_state,
-    device ulong *stream_records,
     device ulong *summary,
     device ulong *observation_meta,
     device ulong *observed,
     device ulong *arrivals,
-    device ulong *tcp_state
+    device ulong *tcp_state,
+    thread CardStep &step
 ) {
     ulong flow = event[PK_FLOW];
     device ulong *row = generators + flow * GENERATOR_WORDS;
@@ -7271,8 +6481,8 @@ inline bool roce_feedback_arrival(
     ulong total = row[G_RATE_TOTAL];
     ulong snd_una_before = row[G_ROCE_SND_UNA];
     ulong old_deadline = row[G_ROCE_RTO_DEADLINE];
-    bool emit_tick = false;
     bool emit_timeout = false;
+    bool waited = card_waits(row);
     bool remove_timer = false;
 #if DAYS_SELECTIVE
     device ulong *sel_tx = is_sel_pkt ? (tcp_state + sel_tx_off) : tcp_state;
@@ -7321,10 +6531,6 @@ inline bool roce_feedback_arrival(
                 } else {
                     row[G_ROCE_RTO_DEADLINE] = 0;
                 }
-            }
-            if (!roce_restart(row, now, params[P_STOP_TIME], true, emit_tick)) {
-                set_semantic_error(error, 84, node);
-                return false;
             }
         }
     } else if (packet_kind == ROCE_SELECTIVE_ACK_PACKET) {
@@ -7422,17 +6628,6 @@ inline bool roce_feedback_arrival(
                     row[G_ROCE_RTO_DEADLINE] = 0ul;
                     sel_tx[STX_ACTIVE_GEN] = 0ul;
                 }
-                if (row[G_ROCE_PACER_ARMED] == 0ul) {
-                    if (roce_selective_has_work(row, sel_tx)) {
-                        if (!roce_selective_restart(
-                                row, sel_tx, now, params[P_STOP_TIME], true, emit_tick)) {
-                            set_semantic_error(error, 84, node);
-                            return false;
-                        }
-                    } else {
-                        row[G_ROCE_WINDOW_PARKED] = 0ul;
-                    }
-                }
             }
         }
     } else {
@@ -7470,7 +6665,6 @@ inline bool roce_feedback_arrival(
                     sel_tx[STX_REPAIR_CURSOR] = sel_tx[STX_UNA_ORD];
                     sel_tx[STX_ACTIVE_GEN] = 0ul;
                     row[G_ROCE_RTO_DEADLINE] = 0ul;
-                    row[G_ROCE_WINDOW_PARKED] = 0ul;
                     sel_tx[STX_FLAGS] |= STX_FLAG_EXHAUSTED;
                     exhausted = true;
                     exhausted_now = true;
@@ -7492,12 +6686,6 @@ inline bool roce_feedback_arrival(
                     sel_tx[STX_ACTIVE_GEN] = next_gen;
                     row[G_ROCE_RTO_DEADLINE] = timeout;
                     emit_timeout = true;
-                    if (row[G_ROCE_PACER_ARMED] == 0ul &&
-                        !roce_selective_restart(
-                            row, sel_tx, now, params[P_STOP_TIME], true, emit_tick)) {
-                        set_semantic_error(error, 84, node);
-                        return false;
-                    }
                 }
             }
         }
@@ -7515,22 +6703,6 @@ inline bool roce_feedback_arrival(
     if (ce_echo && row[G_ROCE_SND_UNA] < total && !exhausted &&
         row[G_ROCE_CONGESTION_CONTROL] == 0) {
         dcqcn_on_feedback(row, now);
-        ulong park_floor = row[G_DEPARTURE];
-        if (!emit_tick && row[G_ROCE_WINDOW_PARKED] != 0 && row[G_ROCE_VARIABLE_WINDOW] != 0 &&
-            now <= park_floor && dcqcn_due(row) <= park_floor) {
-            row[G_ROCE_WINDOW_PARKED] = 0;
-            if (park_floor <= params[P_STOP_TIME]) {
-                row[G_ROCE_PACER_ARMED] = 1;
-                emit_tick = true;
-            } else {
-                row[G_STATUS] = 3;
-            }
-        }
-    }
-    if (is_sel_pkt) {
-        roce_selective_settle(row, sel_tx, exhausted ? 3ul : row[G_STATUS]);
-    } else {
-        roce_settle(row, row[G_STATUS]);
     }
 #else
 #if DAYS_HPCC
@@ -7568,7 +6740,6 @@ inline bool roce_feedback_arrival(
         }
     }
 #if DAYS_HPCC
-    bool want_restart = !stale;
     if (is_hpcc) {
         if (snd_una_before < total && row[G_ROCE_SND_UNA] < total) {
             if (!hpcc_on_ack(
@@ -7579,12 +6750,6 @@ inline bool roce_feedback_arrival(
             }
         }
         hpcc_live_int_delete_at(node, int_slot, params, tcp_state);
-        // A sender that waits for its window looks at it again after every reply.
-        want_restart = !stale || row[G_ROCE_WINDOW_PARKED] != 0;
-    }
-    if (want_restart && !roce_restart(row, now, params[P_STOP_TIME], true, emit_tick)) {
-        set_semantic_error(error, 84, node);
-        return false;
     }
     if (remove_timer && !heap_remove_timer(
             node, flow, row[G_PAYLOAD], old_deadline, error, params,
@@ -7598,24 +6763,9 @@ inline bool roce_feedback_arrival(
         if ((event[PK_META_2] >> 32) != 0 && row[G_ROCE_SND_UNA] < total &&
             row[G_ROCE_CONGESTION_CONTROL] == 0) {
             dcqcn_on_feedback(row, now);
-            ulong park_floor = row[G_DEPARTURE];
-            if (row[G_ROCE_WINDOW_PARKED] != 0 && row[G_ROCE_VARIABLE_WINDOW] != 0 &&
-                now <= park_floor && dcqcn_due(row) <= park_floor) {
-                row[G_ROCE_WINDOW_PARKED] = 0;
-                if (park_floor <= params[P_STOP_TIME]) {
-                    row[G_ROCE_PACER_ARMED] = 1;
-                    emit_tick = true;
-                } else {
-                    row[G_STATUS] = 3;
-                }
-            }
         }
     }
 #else
-    if (!stale && !roce_restart(row, now, params[P_STOP_TIME], true, emit_tick)) {
-        set_semantic_error(error, 84, node);
-        return false;
-    }
     if (remove_timer && !heap_remove_timer(
             node, flow, row[G_PAYLOAD], old_deadline, error, params,
             fel_meta, fel_records, stream_state, tcp_state)) {
@@ -7629,31 +6779,19 @@ inline bool roce_feedback_arrival(
     if ((event[PK_META_2] >> 32) != 0 && row[G_ROCE_SND_UNA] < total &&
         row[G_ROCE_CONGESTION_CONTROL] == 0) {
         dcqcn_on_feedback(row, now);
-        // Feedback can schedule a rate decrease by the floor. Rearm there to apply it
-        // and recheck the variable window.
-        ulong park_floor = row[G_DEPARTURE];
-        if (row[G_ROCE_WINDOW_PARKED] != 0 && row[G_ROCE_VARIABLE_WINDOW] != 0 &&
-            now <= park_floor && dcqcn_due(row) <= park_floor) {
-            row[G_ROCE_WINDOW_PARKED] = 0;
-            if (park_floor <= params[P_STOP_TIME]) {
-                row[G_ROCE_PACER_ARMED] = 1;
-                emit_tick = true;
-            } else {
-                row[G_STATUS] = 3;
-            }
-        }
     }
 #endif
-    roce_settle(row, row[G_STATUS]);
 #endif
-    return roce_emit_timers(
-        node, event, row, flow, emit_tick, emit_timeout, error, params, node_state, fel_meta, fel_records,
-        remote_meta, remote_staging, stream_state, stream_records, tcp_state);
+    step.sender = true;
+    step.waited = waited;
+    step.timeout = emit_timeout;
+    return true;
 }
 
 // `host_roce_timeout`: Go-back-N rewinds to the cumulative acknowledgment, the fixed timeout
-// re-arms, and a parked pacer restarts. The popped record's slot was cleared by the pop; a record
-// owned by the flow must be the armed timeout, exactly as for TCP (the live-state contract).
+// re-arms, and `sender_next` decides what comes next. The pop cleared the slot of the popped
+// record. A record owned by the flow must be the armed timeout, exactly as for TCP (the live-state
+// contract).
 [[gnu::noinline]]
 inline bool roce_timeout(
     ulong node,
@@ -7661,15 +6799,9 @@ inline bool roce_timeout(
     ulong popped_timer_owner,
     device ulong *error,
     const device ulong *params,
-    device ulong *node_state,
     device ulong *generators,
-    device ulong *fel_meta,
-    device ulong *fel_records,
-    device ulong *remote_meta,
-    device ulong *remote_staging,
-    device ulong *stream_state,
-    device ulong *stream_records,
-    device ulong *tcp_state
+    device ulong *tcp_state,
+    thread CardStep &step
 ) {
     ulong flow = event[PK_FLOW];
     device ulong *row = generators + flow * GENERATOR_WORDS;
@@ -7703,21 +6835,21 @@ inline bool roce_timeout(
         return true;
     }
     // Apply controller changes through the timeout before rewinding the incomplete pair.
+    ulong bound = saturating_add_u64(now, 1);
 #if DAYS_HPCC
     if (row[G_KIND] != GENERATOR_KIND_HPCC) {
-        dcqcn_materialize_if_due(row, false, saturating_add_u64(now, 1));
+        dcqcn_materialize_if_due(row, false, bound);
     }
 #else
-    dcqcn_materialize_if_due(row, false, saturating_add_u64(now, 1));
+    dcqcn_materialize_if_due(row, false, bound);
 #endif
-    bool emit_tick = false;
+    bool waited = card_waits(row);
     bool emit_timeout = true;
 #if DAYS_SELECTIVE
     if (is_sel) {
         ulong words = sel_tx[STX_WORDS];
         device ulong *acked = sel_tx + STX_ACKED;
         device ulong *repairs = acked + words;
-        bool exhausted = false;
         emit_timeout = false;
         if (sel_tx[STX_RETRY_COUNT] >= sel_tx[STX_RETRY_LIMIT]) {
             for (ulong i = 0ul; i < words; ++i) {
@@ -7733,11 +6865,9 @@ inline bool roce_timeout(
             sel_tx[STX_TIMER_GEN] = next_gen;
             sel_tx[STX_ACTIVE_GEN] = 0ul;
             row[G_ROCE_RTO_DEADLINE] = 0ul;
-            row[G_ROCE_WINDOW_PARKED] = 0ul;
             sel_tx[STX_FLAGS] |= STX_FLAG_EXHAUSTED;
-            exhausted = true;
             if (row[G_ROCE_CONGESTION_CONTROL] == 0ul) {
-                dcqcn_settle(row, now);
+                dcqcn_settle(row, bound);
             }
         } else {
             sel_tx[STX_RETRY_COUNT] += 1ul;
@@ -7747,8 +6877,7 @@ inline bool roce_timeout(
             ulong next_gen;
             ulong timeout;
             if (!checked_add(sel_tx[STX_TIMER_GEN], 1ul, next_gen) ||
-                !checked_add(now, row[G_ROCE_RTO], timeout) ||
-                !roce_selective_restart(row, sel_tx, now, params[P_STOP_TIME], false, emit_tick)) {
+                !checked_add(now, row[G_ROCE_RTO], timeout)) {
                 set_semantic_error(error, 85, node);
                 return false;
             }
@@ -7757,23 +6886,21 @@ inline bool roce_timeout(
             row[G_ROCE_RTO_DEADLINE] = timeout;
             emit_timeout = true;
         }
-        roce_selective_settle(row, sel_tx, exhausted ? 3ul : row[G_STATUS]);
     } else
 #endif
     {
         row[G_ROCE_NEXT_PSN] = row[G_ROCE_SND_UNA];
         ulong timeout;
-        if (!checked_add(now, row[G_ROCE_RTO], timeout) ||
-            !roce_restart(row, now, params[P_STOP_TIME], false, emit_tick)) {
+        if (!checked_add(now, row[G_ROCE_RTO], timeout)) {
             set_semantic_error(error, 85, node);
             return false;
         }
         row[G_ROCE_RTO_DEADLINE] = timeout;
-        roce_settle(row, row[G_STATUS]);
     }
-    return roce_emit_timers(
-        node, event, row, flow, emit_tick, emit_timeout, error, params, node_state, fel_meta, fel_records,
-        remote_meta, remote_staging, stream_state, stream_records, tcp_state);
+    step.sender = true;
+    step.waited = waited;
+    step.timeout = emit_timeout;
+    return true;
 }
 
 // Apply the Go-back-N receive rule to one packet. The receiver echoes ECN in
@@ -8219,6 +7346,11 @@ inline ulong swift_effective_cwnd(const device ulong *row) {
     return f <= n ? f : n;
 }
 
+// The retransmission timer runs exactly while something is on its way to the receiver.
+inline bool swift_on_its_way(const device ulong *row) {
+    return row[G_SWIFT_SND_UNA] < row[G_SWIFT_NEXT_PSN];
+}
+
 inline bool swift_window_open(const device ulong *row) {
     ulong eff = swift_effective_cwnd(row);
     ulong allowed = eff / SWIFT_Q16;
@@ -8230,23 +7362,6 @@ inline bool swift_window_open(const device ulong *row) {
     ulong in_flight_bytes = next_psn >= snd_una ? (next_psn - snd_una) : 0;
     ulong in_flight = swift_div_ceil_u64(in_flight_bytes, row[G_SWIFT_MTU]);
     return in_flight < allowed;
-}
-
-inline bool swift_first_permitted_send(
-    const device ulong *row,
-    ulong now_ns,
-    thread ulong &permitted
-) {
-    if ((row[G_SWIFT_STATE] & SWIFT_STATE_HAS_SENT_BIT) != 0 && row[G_SWIFT_IPG] > 0) {
-        ulong due;
-        if (!checked_add(row[G_SWIFT_LAST_SEND], row[G_SWIFT_IPG], due)) {
-            return false;
-        }
-        permitted = now_ns >= due ? now_ns : due;
-        return true;
-    }
-    permitted = now_ns;
-    return true;
 }
 
 inline bool swift_compute_ipg(ulong cwnd_q16, ulong rtt_ns, thread ulong &ipg) {
@@ -8271,76 +7386,6 @@ inline void swift_token_packet(ulong payload, ulong flow, ulong kind, thread ulo
     packet[PK_ID] = payload;
     packet[PK_FLOW] = flow;
     packet[PK_KIND] = kind;
-}
-
-[[gnu::noinline]] bool swift_emit_timers(
-    ulong node,
-    const thread ulong *event,
-    const device ulong *row,
-    ulong flow,
-    bool emit_tick,
-    bool emit_timeout,
-    device ulong *error,
-    const device ulong *params,
-    device ulong *node_state,
-    device ulong *fel_meta,
-    device ulong *fel_records,
-    device ulong *remote_meta,
-    device ulong *remote_staging,
-    device ulong *stream_state,
-    device ulong *stream_records,
-    device ulong *tcp_state
-) {
-    ulong token[EVENT_WORDS];
-    swift_token_packet(row[G_PAYLOAD], flow, SWIFT_PACING_TIMER_PACKET, token);
-    if (emit_tick && !emit_child(
-            node, event, node, PACING_TIMER, row[G_DEPARTURE], token, error, params, node_state,
-            fel_meta, fel_records, remote_meta, remote_staging, stream_state, stream_records,
-            tcp_state)) {
-        return false;
-    }
-    return !emit_timeout || emit_child(
-        node, event, node, RETRANSMISSION_TIMEOUT, row[G_SWIFT_RTO_DEADLINE], token, error,
-        params, node_state, fel_meta, fel_records, remote_meta, remote_staging, stream_state,
-        stream_records, tcp_state);
-}
-
-inline bool swift_maybe_schedule_pace(
-    device ulong *row,
-    ulong now_ns,
-    ulong stop_time_ns,
-    thread bool &emit_tick
-) {
-    emit_tick = false;
-    ulong state = row[G_SWIFT_STATE];
-    if ((state & SWIFT_STATE_PACER_ARMED_BIT) != 0) {
-        row[G_STATUS] = row[G_SWIFT_SND_UNA] >= row[G_SWIFT_TOTAL] ? 2 : 0;
-        return true;
-    }
-    if (row[G_SWIFT_SND_UNA] >= row[G_SWIFT_TOTAL]) {
-        row[G_SWIFT_STATE] = state & ~SWIFT_STATE_PAUSE_PARKED_BIT;
-        row[G_STATUS] = 2;
-        return true;
-    }
-    if ((state & SWIFT_STATE_PAUSE_PARKED_BIT) != 0 ||
-        row[G_SWIFT_NEXT_PSN] >= row[G_SWIFT_TOTAL] ||
-        !swift_window_open(row)) {
-        row[G_STATUS] = 1;
-        return true;
-    }
-    ulong target;
-    if (!swift_first_permitted_send(row, now_ns, target)) {
-        return false;
-    }
-    row[G_DEPARTURE] = target;
-    if (target > stop_time_ns) {
-        row[G_STATUS] = 3;
-        return true;
-    }
-    row[G_SWIFT_STATE] = state | SWIFT_STATE_PACER_ARMED_BIT;
-    row[G_STATUS] = 0;
-    emit_tick = true;
-    return true;
 }
 
 inline bool swift_stamp_tx_ready(
@@ -8381,205 +7426,23 @@ inline bool swift_stamp_tx_ready(
     return true;
 }
 
-[[gnu::noinline]] bool swift_pacing_tick(
-    ulong node,
-    const thread ulong *event,
-    device ulong *error,
-    const device ulong *params,
-    device ulong *node_state,
-    device ulong *generators,
-    device ulong *fel_meta,
-    device ulong *fel_records,
-    device ulong *queue_meta,
-    device ulong *queue_records,
-    device ulong *remote_meta,
-    device ulong *remote_staging,
-    device ulong *stream_state,
-    device ulong *stream_records,
-    device ulong *summary,
-    device ulong *observation_meta,
-    device ulong *observed,
-    device ulong *scheduler_state,
-    device ulong *tcp_state
-) {
-    ulong node_base = node * NODE_WORDS;
-    ulong flow = event[PK_FLOW];
-    device ulong *row = generators + flow * GENERATOR_WORDS;
-    if (flow >= params[P_FLOW_COUNT] || row[G_VALID] == 0 || row[G_OWNER] != node ||
-        row[G_KIND] != GENERATOR_KIND_SWIFT ||
-        (row[G_SWIFT_STATE] & SWIFT_STATE_PACER_ARMED_BIT) == 0 ||
-        row[G_PAYLOAD] != event[E_PAYLOAD] || row[G_DEPARTURE] != event[E_TIME] ||
-        event[E_TIME] > SWIFT_MAX_TIME_NS) {
-        set_semantic_error(error, 80, node);
-        return false;
-    }
-    ulong now = event[E_TIME];
-    ulong total = row[G_SWIFT_TOTAL];
-    row[G_SWIFT_STATE] &= ~SWIFT_STATE_PACER_ARMED_BIT;
-    if (row[G_SWIFT_SND_UNA] >= total) {
-        row[G_SWIFT_STATE] &= ~SWIFT_STATE_PAUSE_PARKED_BIT;
-        row[G_STATUS] = 2;
-        ulong outstanding = row[G_BYTES] - row[G_SWIFT_SND_UNA];
-        row[G_OUTSTANDING] = outstanding;
-        row[G_UNACKNOWLEDGED] = outstanding;
-        return true;
-    }
-    if (row[G_SWIFT_NEXT_PSN] >= total) {
-        row[G_STATUS] = 1;
-        ulong outstanding = row[G_BYTES] - row[G_SWIFT_SND_UNA];
-        row[G_OUTSTANDING] = outstanding;
-        row[G_UNACKNOWLEDGED] = outstanding;
-        return true;
-    }
-    ulong pfc_row = pfc_queue_row(node, params, scheduler_state);
-    if (pfc_row != NONE &&
-        pfc_priority_paused(
-            pfc_row, pfc_flow_data_class(flow, params, scheduler_state), scheduler_state)) {
-        row[G_SWIFT_STATE] |= SWIFT_STATE_PAUSE_PARKED_BIT;
-        row[G_STATUS] = 1;
-        pfc_mark_parked(pfc_row, flow, params, scheduler_state);
-        ulong outstanding = row[G_BYTES] - row[G_SWIFT_SND_UNA];
-        row[G_OUTSTANDING] = outstanding;
-        row[G_UNACKNOWLEDGED] = outstanding;
-        return true;
-    }
-#if DAYS_CREDIT
-    ulong credit_row = credit_queue_row(node, params, scheduler_state);
-    if (credit_row != NONE) {
-        ulong needed = credit_packet_units(
-            swift_packet_size(row[G_SWIFT_MTU], total, row[G_SWIFT_NEXT_PSN]),
-            scheduler_state[credit_row + CR_UNIT_BYTES]);
-        if (scheduler_state[credit_row + CR_AVAILABLE_CREDITS] < needed) {
-            row[G_SWIFT_STATE] |= SWIFT_STATE_PAUSE_PARKED_BIT;
-            row[G_STATUS] = 1;
-            credit_mark_parked(credit_row, flow, params, scheduler_state);
-            ulong outstanding = row[G_BYTES] - row[G_SWIFT_SND_UNA];
-            row[G_OUTSTANDING] = outstanding;
-            row[G_UNACKNOWLEDGED] = outstanding;
-            return true;
-        }
-    }
-#endif
-    if (!swift_window_open(row)) {
-        row[G_STATUS] = 1;
-        ulong outstanding = row[G_BYTES] - row[G_SWIFT_SND_UNA];
-        row[G_OUTSTANDING] = outstanding;
-        row[G_UNACKNOWLEDGED] = outstanding;
-        return true;
-    }
-    ulong permitted;
-    if (!swift_first_permitted_send(row, now, permitted)) {
-        set_semantic_error(error, 81, node);
-        return false;
-    }
-    if (now < permitted) {
-        row[G_DEPARTURE] = permitted;
-        ulong outstanding = row[G_BYTES] - row[G_SWIFT_SND_UNA];
-        row[G_OUTSTANDING] = outstanding;
-        row[G_UNACKNOWLEDGED] = outstanding;
-        if (permitted > params[P_STOP_TIME]) {
-            row[G_STATUS] = 3;
-            return true;
-        }
-        row[G_SWIFT_STATE] |= SWIFT_STATE_PACER_ARMED_BIT;
-        row[G_STATUS] = 0;
-        return swift_emit_timers(
-            node, event, row, flow, true, false, error, params, node_state, fel_meta, fel_records,
-            remote_meta, remote_staging, stream_state, stream_records, tcp_state);
-    }
-
-    ulong psn = row[G_SWIFT_NEXT_PSN];
-    ulong size = swift_packet_size(row[G_SWIFT_MTU], total, psn);
-    bool retransmission = psn < row[G_BYTES];
-    bool outstanding_before = row[G_SWIFT_SND_UNA] < row[G_BYTES];
-    ulong next_psn = psn + size;
-    if (!retransmission) {
-        if (row[G_PACKETS] == NONE) {
-            set_semantic_error(error, 81, node);
-            return false;
-        }
-        row[G_BYTES] = next_psn;
-        row[G_PACKETS] += 1;
-    }
-    bool emit_timeout = false;
-    if (row[G_SWIFT_RTO] > 0 && !outstanding_before) {
-        ulong deadline;
-        if (!checked_add(now, row[G_SWIFT_RTO], deadline)) {
-            set_semantic_error(error, 81, node);
-            return false;
-        }
-        row[G_SWIFT_RTO_DEADLINE] = deadline;
-        emit_timeout = true;
-    }
-    row[G_SWIFT_NEXT_PSN] = next_psn;
-    row[G_SWIFT_LAST_SEND] = now;
-    row[G_SWIFT_STATE] |= SWIFT_STATE_HAS_SENT_BIT;
-    bool emit_tick = false;
-    if (!swift_maybe_schedule_pace(row, now, params[P_STOP_TIME], emit_tick)) {
-        set_semantic_error(error, 81, node);
-        return false;
-    }
-    ulong payload = 0;
-    if (!allocate_tcp_payload(node, node_state, params, payload) ||
-        node_state[node_base + N_COUNTER_0] == NONE) {
-        set_semantic_error(error, 82, node);
-        return false;
-    }
-    node_state[node_base + N_COUNTER_0] += 1;
-    ulong outstanding = row[G_BYTES] - row[G_SWIFT_SND_UNA];
-    row[G_OUTSTANDING] = outstanding;
-    row[G_UNACKNOWLEDGED] = outstanding;
-
-    if (!swift_emit_timers(
-            node, event, row, flow, emit_tick, emit_timeout, error, params, node_state, fel_meta,
-            fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state)) {
-        return false;
-    }
-    ulong data[EVENT_WORDS];
-    packet_clear(data);
-    data[E_TIME] = now;
-    data[E_PHASE] = 1;
-    data[PK_ID] = payload;
-    data[PK_FLOW] = flow;
-    data[PK_SIZE] = size;
-    data[PK_KIND] = SWIFT_DATA_PACKET;
-    data[PK_META_0] = psn;
-    data[PK_META_1] = now;
-    data[PK_META_2] = retransmission ? 1ul : 0ul;
-    if (!source_queue_insert(node, data, error, params, queue_meta, queue_records) ||
-        !record_sourced(node, data, error, params, summary, observation_meta, observed)) {
-        return false;
-    }
-    if (node_state[node_base + N_SERVICE_VALID] == 0 &&
-        node_state[node_base + N_READY_PENDING] == 0) {
-        node_state[node_base + N_READY_PENDING] = 1;
-        return emit_child(
-            node, event, node, TX_READY, now, data, error, params, node_state, fel_meta,
-            fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state);
-    }
-    return true;
-}
-
 [[gnu::noinline]] bool swift_feedback_arrival(
     ulong node,
     const thread ulong *event,
     ulong fb_kind,
     device ulong *error,
     const device ulong *params,
-    device ulong *node_state,
     device ulong *generators,
     const device ulong *flows,
     device ulong *fel_meta,
     device ulong *fel_records,
-    device ulong *remote_meta,
-    device ulong *remote_staging,
     device ulong *stream_state,
-    device ulong *stream_records,
     device ulong *summary,
     device ulong *observation_meta,
     device ulong *observed,
     device ulong *arrivals,
-    device ulong *tcp_state
+    device ulong *tcp_state,
+    thread CardStep &step
 ) {
     ulong flow = event[PK_FLOW];
     device ulong *row = generators + flow * GENERATOR_WORDS;
@@ -8594,6 +7457,8 @@ inline bool swift_stamp_tx_ready(
         return false;
     }
     row[G_FEEDBACK] += 1;
+    step.sender = true;
+    step.waited = card_waits(row);
     ulong now = event[E_TIME];
     ulong meta = event[PK_META_2];
     if ((meta & SWIFT_META_RESERVED_MASK) != 0 || (meta & SWIFT_DEPARTED_BIT) == 0) {
@@ -8649,7 +7514,7 @@ inline bool swift_stamp_tx_ready(
     ulong new_una = acknowledgment >= old_una ? acknowledgment : old_una;
     ulong num_acked = new_una > old_una ? swift_div_ceil_u64(new_una - old_una, mtu) : 0;
     bool fresh = acknowledgment > old_una || (is_nack && acknowledgment == old_una);
-    bool outstanding_before = old_una < bytes_emitted;
+    bool on_its_way_before = swift_on_its_way(row);
     if (fresh) {
         row[G_SWIFT_SND_UNA] = new_una;
         if (is_nack) {
@@ -8658,34 +7523,26 @@ inline bool swift_stamp_tx_ready(
             row[G_SWIFT_NEXT_PSN] = new_una;
         }
     }
-    bool emit_timeout = false;
     if (fresh && row[G_SWIFT_RTO] > 0) {
-        if (outstanding_before && !heap_remove_timer(
+        if (on_its_way_before && !heap_remove_timer(
                 node, flow, row[G_PAYLOAD], row[G_SWIFT_RTO_DEADLINE], error, params,
                 fel_meta, fel_records, stream_state, tcp_state)) {
             return false;
         }
-        if (row[G_SWIFT_SND_UNA] < bytes_emitted) {
+        if (swift_on_its_way(row)) {
             ulong deadline;
             if (!checked_add(now, row[G_SWIFT_RTO], deadline)) {
                 set_semantic_error(error, 84, node);
                 return false;
             }
             row[G_SWIFT_RTO_DEADLINE] = deadline;
-            emit_timeout = true;
+            step.timeout = true;
         } else {
             row[G_SWIFT_RTO_DEADLINE] = 0;
         }
     }
     if (row[G_SWIFT_SND_UNA] >= total) {
-        row[G_SWIFT_STATE] &= ~SWIFT_STATE_PAUSE_PARKED_BIT;
-        row[G_STATUS] = 2;
-        ulong outstanding = bytes_emitted - row[G_SWIFT_SND_UNA];
-        row[G_OUTSTANDING] = outstanding;
-        row[G_UNACKNOWLEDGED] = outstanding;
-        return swift_emit_timers(
-            node, event, row, flow, false, emit_timeout, error, params, node_state, fel_meta,
-            fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state);
+        return true;
     }
 
     // Fabric window update.
@@ -8791,18 +7648,7 @@ inline bool swift_stamp_tx_ready(
     } else {
         row[G_SWIFT_STATE] &= ~SWIFT_STATE_NIC_DECREASE_BIT;
     }
-
-    bool emit_tick = false;
-    if (!swift_maybe_schedule_pace(row, now, params[P_STOP_TIME], emit_tick)) {
-        set_semantic_error(error, 84, node);
-        return false;
-    }
-    ulong outstanding = bytes_emitted - row[G_SWIFT_SND_UNA];
-    row[G_OUTSTANDING] = outstanding;
-    row[G_UNACKNOWLEDGED] = outstanding;
-    return swift_emit_timers(
-        node, event, row, flow, emit_tick, emit_timeout, error, params, node_state, fel_meta,
-        fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state);
+    return true;
 }
 
 [[gnu::noinline]] bool swift_timeout(
@@ -8811,21 +7657,14 @@ inline bool swift_stamp_tx_ready(
     ulong popped_timer_owner,
     device ulong *error,
     const device ulong *params,
-    device ulong *node_state,
     device ulong *generators,
-    device ulong *fel_meta,
-    device ulong *fel_records,
-    device ulong *remote_meta,
-    device ulong *remote_staging,
-    device ulong *stream_state,
-    device ulong *stream_records,
-    device ulong *tcp_state
+    thread CardStep &step
 ) {
     ulong flow = event[PK_FLOW];
     device ulong *row = generators + flow * GENERATOR_WORDS;
     ulong now = event[E_TIME];
     bool armed = row[G_OWNER] == node && row[G_SWIFT_RTO] != 0 &&
-        row[G_SWIFT_SND_UNA] < row[G_BYTES] && row[G_SWIFT_RTO_DEADLINE] == now &&
+        swift_on_its_way(row) && row[G_SWIFT_RTO_DEADLINE] == now &&
         row[G_PAYLOAD] == event[E_PAYLOAD];
     bool owned = popped_timer_owner != NONE && popped_timer_owner == flow;
     if (armed != owned) {
@@ -8839,6 +7678,8 @@ inline bool swift_stamp_tx_ready(
         set_semantic_error(error, 85, node);
         return false;
     }
+    step.sender = true;
+    step.waited = card_waits(row);
     ulong state = row[G_SWIFT_STATE];
     ulong retx_count;
     if ((state & SWIFT_STATE_IN_RETRANSMIT_BIT) == 0) {
@@ -8868,11 +7709,6 @@ inline bool swift_stamp_tx_ready(
     }
     ulong scaled_rtt = srtt * SWIFT_RETRANSMIT_TIMEOUT_SCALAR;
     ulong rto_next = scaled_rtt >= row[G_SWIFT_MIN_RTO] ? scaled_rtt : row[G_SWIFT_MIN_RTO];
-    ulong deadline_next;
-    if (!checked_add(now, rto_next, deadline_next)) {
-        set_semantic_error(error, 85, node);
-        return false;
-    }
     ulong eff = fcwnd_next <= row[G_SWIFT_NCWND] ? fcwnd_next : row[G_SWIFT_NCWND];
     ulong ipg;
     if (!swift_compute_ipg(eff, srtt, ipg)) {
@@ -8881,19 +7717,12 @@ inline bool swift_stamp_tx_ready(
     }
     row[G_SWIFT_NEXT_PSN] = row[G_SWIFT_SND_UNA];
     row[G_SWIFT_RTO] = rto_next;
-    row[G_SWIFT_RTO_DEADLINE] = deadline_next;
+    row[G_SWIFT_RTO_DEADLINE] = 0;
     row[G_SWIFT_FCWND] = fcwnd_next;
     row[G_SWIFT_FABRIC_MARKER] = fmarker_next;
     row[G_SWIFT_IPG] = ipg;
     row[G_SWIFT_STATE] = (state & ~0xfffffffful) | retx_count | SWIFT_STATE_IN_RETRANSMIT_BIT;
-    bool emit_tick = false;
-    if (!swift_maybe_schedule_pace(row, now, params[P_STOP_TIME], emit_tick)) {
-        set_semantic_error(error, 85, node);
-        return false;
-    }
-    return swift_emit_timers(
-        node, event, row, flow, emit_tick, true, error, params, node_state, fel_meta, fel_records,
-        remote_meta, remote_staging, stream_state, stream_records, tcp_state);
+    return true;
 }
 
 [[gnu::noinline]] bool swift_data_arrival(
@@ -9174,40 +8003,374 @@ inline bool swift_stamp_tx_ready(
 }
 #endif
 
-// At event boundaries a stage is active exactly when its prerequisites are complete.
-// Readback can derive the activation flag from these counts.
-inline bool stage_prerequisites(ulong flags) {
-    return ((flags & SR_HAS_LOCAL) == 0 || (flags & SR_LOCAL_COMPLETE) != 0) &&
-        ((flags & SR_HAS_INBOUND) == 0 || (flags & SR_INBOUND_COMPLETE) != 0);
+// The network card of a host serves its waiting senders in turn (`scalar::card`). A sender builds a
+// frame only when the card is free and it is the sender's turn. `device_pfc::append_card` describes
+// the words of a card.
+
+// The card of a host, or NONE if the image has no RoCE sender and no link control at hosts.
+inline ulong host_card(
+    ulong node,
+    const device ulong *params,
+    const device ulong *scheduler_state
+) {
+#if DAYS_CREDIT
+    ulong row = credit_queue_row(node, params, scheduler_state);
+    return row == NONE ? NONE : row + CREDIT_ROW_HEADER_WORDS;
+#else
+    ulong row = pfc_queue_row(node, params, scheduler_state);
+    return row == NONE ? NONE : scheduler_state[row + 4];
+#endif
 }
 
-// A collective stage waits until its prerequisites are complete. A plan without
-// a stage region has no gated flows.
-inline bool stage_unreleased(
+// `card::seat`: the sender of `flow` begins to wait, or waits no longer.
+inline void card_seat(
+    ulong node,
+    ulong flow,
+    bool waits,
+    const device ulong *params,
+    device ulong *scheduler_state
+) {
+    ulong region = params[P_PFC_OFFSET];
+#if DAYS_CREDIT
+    region &= CREDIT_REGION_OFFSET_MASK;
+#endif
+    ulong word = scheduler_state[region + params[P_NODE_COUNT] + flow];
+    ulong slot = word >> 16;
+    ulong card = host_card(node, params, scheduler_state);
+    ulong bits = card + CARD_FLOWS + scheduler_state[card + CARD_SENDERS] + slot / 64 * 8 +
+        (word & 0xfful);
+    ulong bit = 1ul << (slot % 64);
+    scheduler_state[bits] = waits ? scheduler_state[bits] | bit : scheduler_state[bits] & ~bit;
+}
+
+// `card::first_from`: the first waiting slot from `from` on in one of the classes `open`, or NONE.
+inline ulong card_first(
+    ulong card,
+    ulong from,
+    ulong open,
+    const device ulong *scheduler_state
+) {
+    ulong senders = scheduler_state[card + CARD_SENDERS];
+    ulong bits = card + CARD_FLOWS + senders;
+    for (ulong word = from / 64; word * 64 < senders; ++word) {
+        ulong waiting = 0;
+        for (ulong classes = open; classes != 0; classes &= classes - 1) {
+            waiting |= scheduler_state[bits + word * 8 + ctz(classes)];
+        }
+        if (word == from / 64) {
+            waiting &= ~0ul << (from % 64);
+        }
+        if (waiting != 0) {
+            return word * 64 + ctz(waiting);
+        }
+    }
+    return NONE;
+}
+
+#if DAYS_CREDIT
+// `credit::next_units` in bytes: the wire bytes of a sender's next frame, or zero without one.
+inline ulong sender_frame_bytes(
+    const device ulong *row,
     ulong flow,
     const device ulong *params,
     const device ulong *tcp_state
 ) {
-    ulong region = params[P_STAGE_OFFSET];
-    if (region == NONE) {
-        return false;
+#if DAYS_SELECTIVE
+    ulong tx = roce_selective_tx_offset(flow, params, tcp_state);
+    if (tx != NONE) {
+        ulong ord = roce_selective_next_ordinal(row, tcp_state + tx);
+        return ord == NONE ? 0 : sel_size_of_ord(row[G_RATE_PACKET_SIZE], row[G_RATE_TOTAL], ord);
     }
-    ulong flags = tcp_state[region + flow * STAGE_ROW_WORDS + SR_FLAGS];
-    return (flags & SR_IS_STAGE) != 0 && !stage_prerequisites(flags);
+#endif
+    if (row[G_ROCE_NEXT_PSN] >= row[G_RATE_TOTAL]) {
+        return 0;
+    }
+    ulong size = roce_packet_size(row, row[G_ROCE_NEXT_PSN]);
+#if DAYS_HPCC
+    if (row[G_KIND] == GENERATOR_KIND_HPCC) {
+        size = saturating_add_u64(size, row[G_HPCC_INT_WIRE]);
+    }
+#endif
+    return size;
+}
+#endif
+
+// `card::sends`: who may send now. The position of a packet of the queue, or the slot of a waiting
+// sender with the flag CARD_SENDER, or NONE. A control packet goes first. Otherwise it is the first
+// slot from the round's next one on, then the queue, then the first slot of all. Too few credits for
+// the chosen one mean that nobody sends.
+[[gnu::noinline]] ulong card_sends(
+    ulong node,
+    ulong card,
+    const device ulong *queue_meta,
+    const device ulong *queue_records,
+#if DAYS_CREDIT
+    const device ulong *generators,
+    const device ulong *tcp_state,
+#endif
+    const device ulong *params,
+    const device ulong *scheduler_state
+) {
+    ulong meta = node * QUEUE_META_WORDS;
+    ulong paused = 0;
+    ulong position = queue_meta[meta + 3] == 0 ? NONE : 0;
+#if !DAYS_CREDIT
+    paused = pfc_paused_mask(pfc_queue_row(node, params, scheduler_state), scheduler_state);
+    if (paused != 0) {
+        position = pfc_first_eligible(
+            node, paused, queue_meta, queue_records, params, scheduler_state);
+    }
+#endif
+    ulong queued = 0;
+    if (position != NONE) {
+        ulong index = queue_meta[meta + 2] + position;
+        ulong capacity = queue_meta[meta + 1];
+        queued = (queue_meta[meta] + (index < capacity ? index : index - capacity)) * EVENT_WORDS;
+    }
+    ulong choice = position;
+    if (position == NONE || !roce_control_kind(queue_records[queued + PK_KIND])) {
+        ulong open = scheduler_state[card + CARD_CLASSES] & ~paused;
+        ulong next = scheduler_state[card + CARD_NEXT];
+        ulong slot = card_first(card, next, open, scheduler_state);
+        if (slot == NONE && position == NONE && next != 0) {
+            slot = card_first(card, 0, open, scheduler_state);
+        }
+        if (slot != NONE) {
+            choice = CARD_SENDER | slot;
+        }
+    }
+#if DAYS_CREDIT
+    ulong row = card - CREDIT_ROW_HEADER_WORDS;
+    if (choice != NONE && scheduler_state[row + CR_HAS_EGRESS] != 0) {
+        ulong bytes;
+        if ((choice & CARD_SENDER) != 0) {
+            ulong flow = scheduler_state[card + CARD_FLOWS + (choice ^ CARD_SENDER)];
+            bytes = sender_frame_bytes(
+                generators + flow * GENERATOR_WORDS, flow, params,
+                tcp_state);
+        } else {
+            bytes = queue_records[queued + PK_SIZE];
+        }
+        if (credit_packet_units(bytes, scheduler_state[row + CR_UNIT_BYTES]) >
+            scheduler_state[row + CR_AVAILABLE_CREDITS]) {
+            choice = NONE;
+        }
+    }
+#endif
+    return choice;
 }
 
-// On the last RESUME for a class, visit its parked bits in generator order. Each word
-// is cleared before restarting its pairs. An ACK, NACK, timeout or completion can leave
-// a stale bit, so apply the same checks as `validate::expected_pause_parked` after the
-// class becomes eligible. Skip unreleased, armed, stopped or window-parked pairs and
-// those with no data left to send. Restart the others on the first grid point after
-// the RESUME. This preserves Scalar's tick emission order.
-[[gnu::noinline]]
-inline bool roce_resume_parked(
+// `card::ask`: a `TxReady` if the card is idle, none is pending and somebody may send now.
+inline bool card_ask(
     ulong node,
     const thread ulong *event,
-    ulong row,
-    ulong priority,
+    device ulong *error,
+    const device ulong *params,
+    device ulong *node_state,
+    const device ulong *generators,
+    const device ulong *queue_meta,
+    const device ulong *queue_records,
+    const device ulong *scheduler_state,
+    device ulong *fel_meta,
+    device ulong *fel_records,
+    device ulong *remote_meta,
+    device ulong *remote_staging,
+    device ulong *stream_state,
+    device ulong *stream_records,
+    device ulong *tcp_state
+) {
+    ulong node_base = node * NODE_WORDS;
+    if (node_state[node_base + N_SERVICE_VALID] != 0 ||
+        node_state[node_base + N_READY_PENDING] != 0) {
+        return true;
+    }
+    ulong card = host_card(node, params, scheduler_state);
+    if (card == NONE || card_sends(
+            node, card, queue_meta, queue_records,
+#if DAYS_CREDIT
+            generators, tcp_state,
+#endif
+            params, scheduler_state) == NONE) {
+        return true;
+    }
+    node_state[node_base + N_READY_PENDING] = 1;
+    return emit_child(
+        node, event, node, TX_READY, event[E_TIME], event, error, params, node_state, fel_meta,
+        fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state);
+}
+
+// The timers that a step of a sender sets, in Scalar order: its tick at G_DEPARTURE, then its
+// timeout. The row holds the times, so every time including the greatest one is valid.
+inline bool sender_emit_timers(
+    ulong node,
+    const thread ulong *event,
+    const device ulong *row,
+    ulong flow,
+    bool emit_tick,
+    bool emit_timeout,
+    device ulong *error,
+    const device ulong *params,
+    device ulong *node_state,
+    device ulong *fel_meta,
+    device ulong *fel_records,
+    device ulong *remote_meta,
+    device ulong *remote_staging,
+    device ulong *stream_state,
+    device ulong *stream_records,
+    device ulong *tcp_state
+) {
+    // The zero-byte token, the payload of every tick and timeout of the sender.
+    ulong token[EVENT_WORDS];
+    packet_clear(token);
+    token[PK_ID] = row[G_PAYLOAD];
+    token[PK_FLOW] = flow;
+    token[PK_KIND] = ROCE_PACING_TIMER_PACKET;
+#if DAYS_HPCC
+    if (row[G_KIND] == GENERATOR_KIND_HPCC) {
+        token[PK_KIND] = HPCC_PACING_TIMER_PACKET;
+    }
+#endif
+#if DAYS_SWIFT
+    if (row[G_KIND] == GENERATOR_KIND_SWIFT) {
+        token[PK_KIND] = SWIFT_PACING_TIMER_PACKET;
+    }
+#endif
+    if (emit_tick && !emit_child(
+            node, event, node, PACING_TIMER, row[G_DEPARTURE], token, error, params, node_state,
+            fel_meta, fel_records, remote_meta, remote_staging, stream_state, stream_records,
+            tcp_state)) {
+        return false;
+    }
+    return !emit_timeout || emit_child(
+        node, event, node, RETRANSMISSION_TIMEOUT, row[G_ROCE_RTO_DEADLINE], token, error, params,
+        node_state, fel_meta, fel_records, remote_meta, remote_staging, stream_state,
+        stream_records, tcp_state);
+}
+
+// `roce::turn_ns` and `swift::turn_ns`: the last frame plus the time of a full frame at the present
+// rate, or the start of a sender that has sent nothing. Swift has its own gap. False on overflow.
+inline bool sender_turn(const device ulong *row, thread ulong &turn) {
+    turn = row[G_RATE_FIRST];
+    if (row[G_BYTES] == 0) {
+        return true;
+    }
+#if DAYS_SWIFT
+    if (row[G_KIND] == GENERATOR_KIND_SWIFT) {
+        return checked_add(turn, row[G_RATE_INTERVAL], turn);
+    }
+#endif
+    ulong bytes = row[G_RATE_PACKET_SIZE];
+    ulong rate = row[G_DCQCN_CURRENT_RATE];
+#if DAYS_HPCC
+    if (row[G_KIND] == GENERATOR_KIND_HPCC) {
+        bytes += row[G_HPCC_INT_WIRE];
+        rate = row[G_HPCC_CURRENT_RATE];
+    }
+#endif
+    ulong frame;
+    return serialization_ns(bytes, rate, frame) && checked_add(turn, frame, turn);
+}
+
+// The `need` of every transport: whether the sender has a frame and its window is open. If not, its
+// status is final here (`card::decide`).
+inline bool sender_needs(
+    device ulong *row
+#if DAYS_SELECTIVE
+    , const device ulong *tx
+#endif
+) {
+    bool complete = row[G_ROCE_SND_UNA] >= row[G_RATE_TOTAL];
+    bool rests;
+#if DAYS_SELECTIVE
+    if (tx != nullptr) {
+        complete = roce_selective_is_complete(row, tx);
+        if (!complete && (tx[STX_FLAGS] & STX_FLAG_EXHAUSTED) != 0ull) {
+            row[G_STATUS] = 3;
+            return false;
+        }
+        rests = !roce_selective_has_work(row, tx) || roce_selective_window_bound(row, tx);
+    } else
+#endif
+#if DAYS_HPCC
+    if (row[G_KIND] == GENERATOR_KIND_HPCC) {
+        rests = row[G_ROCE_NEXT_PSN] >= row[G_RATE_TOTAL] || roce_window_bound(row);
+    } else
+#endif
+#if DAYS_SWIFT
+    if (row[G_KIND] == GENERATOR_KIND_SWIFT) {
+        rests = row[G_ROCE_NEXT_PSN] >= row[G_RATE_TOTAL] || !swift_window_open(row);
+    } else
+#endif
+    {
+        rests = row[G_ROCE_NEXT_PSN] >= row[G_RATE_TOTAL] ||
+            (row[G_ROCE_WINDOW] != 0 && roce_window_bound(row));
+    }
+    if (complete) {
+        row[G_STATUS] = 2;
+        return false;
+    }
+    if (rests && row[G_PACER_ARMED] == 0 && row[G_STATUS] != 3) {
+        row[G_STATUS] = 1;
+    }
+    return !rests;
+}
+
+// `settle` of every transport: what the sender does after its frame, its tick, a reply or a timeout
+// (`card::decide`). If its next turn comes at `by` or before, it waits at the card. Otherwise it gets
+// a tick at its turn, or for HPCC at most one base RTT after `now`. A sender that has a tick or waits
+// already keeps it. Returns 0 without a tick, 1 with one at G_DEPARTURE, and 2 on overflow of time.
+inline uint sender_settle(
+    device ulong *row,
+#if DAYS_SELECTIVE
+    const device ulong *tx,
+#endif
+    ulong now,
+    ulong by,
+    ulong stop
+) {
+    ulong outstanding = row[G_BYTES] - row[G_ROCE_SND_UNA];
+    row[G_OUTSTANDING] = outstanding;
+    row[G_UNACKNOWLEDGED] = outstanding;
+#if DAYS_SELECTIVE
+    bool sends = sender_needs(row, tx);
+#else
+    bool sends = sender_needs(row);
+#endif
+    if (!sends || row[G_STATUS] != 1) {
+        return 0;
+    }
+    ulong turn;
+    if (!sender_turn(row, turn)) {
+        return 2;
+    }
+    if (turn <= by) {
+        row[G_STATUS] = 0;
+        return 0;
+    }
+#if DAYS_HPCC
+    if (row[G_KIND] == GENERATOR_KIND_HPCC) {
+        turn = min(turn, saturating_add_u64(now, row[G_HPCC_BASE_RTT]));
+    }
+#endif
+    row[G_DEPARTURE] = turn;
+    if (turn > stop) {
+        row[G_STATUS] = 3;
+        return 0;
+    }
+    row[G_PACER_ARMED] = 1;
+    row[G_STATUS] = 0;
+    return 1;
+}
+
+// The end of every step of a sender: it decides what comes next, begins to wait at the card or
+// leaves it, and sets its timers. `waited` tells whether it waited before the step.
+inline bool sender_next(
+    ulong node,
+    const thread ulong *event,
+    ulong flow,
+    bool waited,
+    bool emit_timeout,
+    ulong by,
     device ulong *error,
     const device ulong *params,
     device ulong *node_state,
@@ -9221,185 +8384,196 @@ inline bool roce_resume_parked(
     device ulong *stream_records,
     device ulong *tcp_state
 ) {
-#if DAYS_CREDIT
-    // One link-wide list and bitset. A return can leave larger packets parked.
-    ulong list = row + CR_TAIL_COUNT;
-    ulong pairs = scheduler_state[list];
-    ulong bitset = row + CREDIT_ROW_HEADER_WORDS + pairs;
-    ulong words = (pairs + 63) / 64;
-    ulong unit_bytes = scheduler_state[row + CR_UNIT_BYTES];
-    ulong available = scheduler_state[row + CR_AVAILABLE_CREDITS];
-#else
-    ulong list = scheduler_state[row + 4];
-    ulong pairs = scheduler_state[list];
-    ulong bitset = pfc_parked_bitset(list, pairs, priority);
-    ulong words = (pairs + 63) / 64;
-    RECORD_RESUME_SCAN(params, scheduler_state, node, 0, 1);
-    RECORD_RESUME_SCAN(params, scheduler_state, node, 2, words);
-#endif
-    for (ulong word = 0; word < words; ++word) {
-        ulong bits = scheduler_state[bitset + word];
-        if (bits == 0) {
-            continue;
-        }
-#if DAYS_CREDIT
-        ulong keep_bits = 0;
-#else
-        scheduler_state[bitset + word] = 0;
-#endif
-        while (bits != 0) {
-            ulong slot = word * 64 + ctz(bits);
-            bits &= bits - 1;
-#if !DAYS_CREDIT
-            RECORD_RESUME_SCAN(params, scheduler_state, node, 1, 1);
-#endif
-            ulong flow = scheduler_state[list + 1 + slot];
-            device ulong *generator = generators + flow * GENERATOR_WORDS;
-#if DAYS_SWIFT
-            if (generator[G_KIND] == GENERATOR_KIND_SWIFT) {
-                ulong state = generator[G_SWIFT_STATE];
-                if ((state & SWIFT_STATE_PAUSE_PARKED_BIT) == 0) {
-                    continue;
-                }
-#if DAYS_CREDIT
-                ulong needed = generator[G_SWIFT_NEXT_PSN] < generator[G_SWIFT_TOTAL]
-                    ? credit_packet_units(
-                        swift_packet_size(
-                            generator[G_SWIFT_MTU],
-                            generator[G_SWIFT_TOTAL],
-                            generator[G_SWIFT_NEXT_PSN]),
-                        unit_bytes)
-                    : 0;
-                if (available < needed) {
-                    keep_bits |= 1ul << (slot % 64);
-                    continue;
-                }
-#endif
-                if (event[E_TIME] > SWIFT_MAX_TIME_NS) {
-                    set_semantic_error(error, 88, node);
-                    return false;
-                }
-                generator[G_SWIFT_STATE] = state & ~SWIFT_STATE_PAUSE_PARKED_BIT;
-                bool emit_tick = false;
-                if (!swift_maybe_schedule_pace(
-                        generator, event[E_TIME], params[P_STOP_TIME], emit_tick)) {
-                    set_semantic_error(error, 88, node);
-                    return false;
-                }
-                if (!swift_emit_timers(
-                        node, event, generator, flow, emit_tick, false, error, params, node_state,
-                        fel_meta, fel_records, remote_meta, remote_staging, stream_state,
-                        stream_records, tcp_state)) {
-                    return false;
-                }
-                continue;
-            }
-#endif
-            ulong total = generator[G_RATE_TOTAL];
+    device ulong *row = generators + flow * GENERATOR_WORDS;
 #if DAYS_SELECTIVE
-            ulong sel_tx_off = roce_selective_tx_offset(flow, params, tcp_state);
-            bool is_sel = sel_tx_off != NONE;
-            const device ulong *sel_tx = is_sel ? (tcp_state + sel_tx_off) : tcp_state;
-            bool skip = is_sel
-                ? (generator[G_ROCE_PACER_ARMED] != 0 || generator[G_ROCE_WINDOW_PARKED] != 0 ||
-                    generator[G_STATUS] == 3 || !roce_selective_has_work(generator, sel_tx) ||
-                    stage_unreleased(flow, params, tcp_state))
-                : (generator[G_ROCE_PACER_ARMED] != 0 || generator[G_ROCE_WINDOW_PARKED] != 0 ||
-                    generator[G_STATUS] == 3 || generator[G_ROCE_NEXT_PSN] >= total ||
-                    generator[G_ROCE_SND_UNA] >= total ||
-                    stage_unreleased(flow, params, tcp_state));
-            if (skip) {
-                continue;
-            }
-#if DAYS_CREDIT
-            ulong needed = 0ul;
-            if (is_sel) {
-                ulong cand = roce_selective_next_ordinal(generator, sel_tx);
-                if (cand != NONE) {
-                    needed = credit_packet_units(
-                        sel_size_of_ord(generator[G_RATE_PACKET_SIZE], total, cand), unit_bytes);
-                }
-            } else {
-                needed = credit_packet_units(
-                    roce_packet_size(generator, generator[G_ROCE_NEXT_PSN]), unit_bytes);
-            }
-            if (available < needed) {
-                keep_bits |= 1ul << (slot % 64);
-                continue;
-            }
-#endif
-            dcqcn_materialize_if_due(generator, false, event[E_TIME]);
-            bool emit_tick;
-            bool ok = is_sel
-                ? roce_selective_restart(
-                    generator, sel_tx, event[E_TIME], params[P_STOP_TIME], false, emit_tick)
-                : roce_restart(generator, event[E_TIME], params[P_STOP_TIME], false, emit_tick);
-            if (!ok) {
-                set_semantic_error(error, 88, node);
-                return false;
-            }
-            if (is_sel) {
-                roce_selective_settle(generator, sel_tx, generator[G_STATUS]);
-            } else {
-                roce_settle(generator, generator[G_STATUS]);
-            }
+    ulong tx = roce_selective_tx_offset(flow, params, tcp_state);
+    uint tick = sender_settle(
+        row, tx == NONE ? nullptr : tcp_state + tx, event[E_TIME], by, params[P_STOP_TIME]);
 #else
-            if (generator[G_ROCE_PACER_ARMED] != 0 || generator[G_ROCE_WINDOW_PARKED] != 0 ||
-                generator[G_STATUS] == 3 || generator[G_ROCE_NEXT_PSN] >= total ||
-                generator[G_ROCE_SND_UNA] >= total || stage_unreleased(flow, params, tcp_state)) {
-                continue;
-            }
-#if DAYS_CREDIT
-            ulong size = roce_packet_size(generator, generator[G_ROCE_NEXT_PSN]);
-#if DAYS_HPCC
-            if (generator[G_KIND] == GENERATOR_KIND_HPCC) {
-                if (!checked_add(size, generator[G_HPCC_INT_WIRE], size)) {
-                    size = NONE;
-                }
-            }
+    uint tick = sender_settle(row, event[E_TIME], by, params[P_STOP_TIME]);
 #endif
-            ulong needed = credit_packet_units(size, unit_bytes);
-            if (available < needed) {
-                keep_bits |= 1ul << (slot % 64);
-                continue;
-            }
-#endif
-            // A phase-0 transition: the controller's due instants before the RESUME apply first.
-#if DAYS_HPCC
-            if (generator[G_KIND] != GENERATOR_KIND_HPCC) {
-                dcqcn_materialize_if_due(generator, false, event[E_TIME]);
-            }
-#else
-            dcqcn_materialize_if_due(generator, false, event[E_TIME]);
-#endif
-            bool emit_tick;
-            if (!roce_restart(generator, event[E_TIME], params[P_STOP_TIME], false, emit_tick)) {
-                set_semantic_error(error, 88, node);
-                return false;
-            }
-            roce_settle(generator, generator[G_STATUS]);
-#endif
-            if (!roce_emit_timers(
-                    node, event, generator, flow, emit_tick, false, error, params, node_state, fel_meta,
-                    fel_records, remote_meta, remote_staging, stream_state, stream_records,
-                    tcp_state)) {
-                return false;
-            }
+    if (tick == 2) {
+        set_semantic_error(error, 81, node);
+        return false;
+    }
+    bool waits = card_waits(row);
+    if (waits != waited) {
+        card_seat(node, flow, waits, params, scheduler_state);
+    }
+    return sender_emit_timers(
+        node, event, row, flow, tick != 0, emit_timeout, error, params, node_state, fel_meta,
+        fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state);
+}
+
+// The tick of a sender: its turn has come, and it waits at the card, or sets another tick because
+// its rate has changed, or rests (`pair::tick`). `sender_next` decides that.
+inline bool sender_tick(
+    ulong node,
+    const thread ulong *event,
+    device ulong *error,
+    const device ulong *params,
+    device ulong *generators,
+    const device ulong *tcp_state
+) {
+    ulong flow = event[PK_FLOW];
+    device ulong *row = generators + flow * GENERATOR_WORDS;
+    if (flow >= params[P_FLOW_COUNT] || row[G_VALID] == 0 || row[G_OWNER] != node ||
+        row[G_PACER_ARMED] == 0 || row[G_PAYLOAD] != event[E_PAYLOAD] ||
+        row[G_DEPARTURE] != event[E_TIME]) {
+        set_semantic_error(error, 80, node);
+        return false;
+    }
+    row[G_PACER_ARMED] = 0;
+    row[G_STATUS] = 1;
+    if (row[G_KIND] == GENERATOR_KIND_ROCE) {
+        bool frozen = row[G_ROCE_SND_UNA] >= row[G_RATE_TOTAL];
+#if DAYS_SELECTIVE
+        ulong tx = roce_selective_tx_offset(flow, params, tcp_state);
+        if (tx != NONE) {
+            frozen = roce_selective_is_complete(row, tcp_state + tx) ||
+                (tcp_state[tx + STX_FLAGS] & STX_FLAG_EXHAUSTED) != 0ull;
         }
-#if DAYS_CREDIT
-        scheduler_state[bitset + word] = keep_bits;
 #endif
+        dcqcn_materialize_if_due(row, frozen, saturating_add_u64(event[E_TIME], 1));
     }
     return true;
 }
 
-// `switch_pfc_remote_arrival`: assign one controller's pause bit; on the last resume, schedule
-// service for the first packet whose priority is no longer paused.
-[[gnu::noinline]]
-inline bool pfc_frame_arrival(
+// The card has chosen a sender, which builds its next frame at the rate as it is stored. Then its
+// controller is brought up to the present (`pair::frame`). `sender_next` decides what comes next, as
+// soon as the end of the transmission is known.
+inline bool sender_frame(
+    ulong node,
+    ulong flow,
+    ulong now,
+    const device ulong *params,
+    device ulong *node_state,
+    device ulong *generators,
+    device ulong *tcp_state,
+    thread ulong *data,
+    thread bool &emit_timeout
+) {
+    device ulong *row = generators + flow * GENERATOR_WORDS;
+    ulong psn = row[G_ROCE_NEXT_PSN];
+    ulong size = 0;
+    bool retransmission = false;
+    bool start_timer = false;
+    ulong payload;
+    ulong sourced = node * NODE_WORDS + N_COUNTER_0;
+    if (!allocate_tcp_payload(node, node_state, params, payload) || node_state[sourced] == NONE) {
+        return false;
+    }
+    node_state[sourced] += 1;
+#if DAYS_SELECTIVE
+    ulong tx_offset = roce_selective_tx_offset(flow, params, tcp_state);
+    if (tx_offset != NONE) {
+        device ulong *tx = tcp_state + tx_offset;
+        ulong mtu = row[G_RATE_PACKET_SIZE];
+        ulong total = row[G_RATE_TOTAL];
+        ulong ord = roce_selective_next_ordinal(row, tx);
+        if (ord == NONE) {
+            return false;
+        }
+        psn = ord * mtu;
+        size = sel_size_of_ord(mtu, total, ord);
+        retransmission = tx[STX_REPAIR_COUNT] > 0ull;
+        if (retransmission) {
+            ulong words = tx[STX_WORDS];
+            sel_ring_clear(tx + STX_ACKED + words, words, ord);
+            tx[STX_REPAIR_COUNT] -= 1ull;
+            tx[STX_REPAIR_CURSOR] =
+                tx[STX_REPAIR_COUNT] == 0ull ? tx[STX_UNA_ORD] : ord + 1ull;
+        } else {
+            start_timer = tx[STX_UNA_ORD] >= tx[STX_HIGH_ORD];
+            tx[STX_HIGH_ORD] += 1ull;
+            ulong bytes = sel_frontier_bytes(mtu, total, tx[STX_HIGH_ORD]);
+            row[G_ROCE_NEXT_PSN] = bytes;
+            row[G_BYTES] = bytes;
+            if ((tx[STX_FLAGS] & STX_FLAG_FIRST_SEND) == 0ull) {
+                tx[STX_FLAGS] |= STX_FLAG_FIRST_SEND;
+                tx[STX_FIRST_SEND_NS] = now;
+            }
+            if (start_timer) {
+                if (tx[STX_TIMER_GEN] == NONE) {
+                    return false;
+                }
+                tx[STX_TIMER_GEN] += 1ull;
+                tx[STX_ACTIVE_GEN] = tx[STX_TIMER_GEN];
+            }
+        }
+    } else
+#endif
+    {
+        size = roce_packet_size(row, psn);
+        retransmission = psn < row[G_BYTES];
+        ulong sent = row[G_BYTES];
+#if DAYS_SWIFT
+        if (row[G_KIND] == GENERATOR_KIND_SWIFT) {
+            sent = psn;
+        }
+#endif
+        start_timer = row[G_ROCE_RTO] != 0 && row[G_ROCE_SND_UNA] >= sent;
+        row[G_ROCE_NEXT_PSN] = psn + size;
+        if (!retransmission) {
+            row[G_BYTES] = psn + size;
+        }
+    }
+    if (!retransmission) {
+        if (row[G_PACKETS] == NONE) {
+            return false;
+        }
+        row[G_PACKETS] += 1;
+    }
+    row[G_RATE_FIRST] = now;
+    if (start_timer) {
+        ulong deadline;
+        if (!checked_add(now, row[G_ROCE_RTO], deadline)) {
+            return false;
+        }
+        row[G_ROCE_RTO_DEADLINE] = deadline;
+    }
+    emit_timeout = start_timer;
+    packet_clear(data);
+    data[E_TIME] = now;
+    data[E_PHASE] = 1;
+    data[PK_ID] = payload;
+    data[PK_FLOW] = flow;
+    data[PK_SIZE] = size;
+    data[PK_KIND] = ROCE_DATA_PACKET;
+    data[PK_META_0] = psn;
+    data[PK_META_1] = now;
+    data[PK_META_2] = retransmission ? 1 : 0;
+#if DAYS_HPCC
+    if (row[G_KIND] == GENERATOR_KIND_HPCC) {
+        ulong wire;
+        if (size > 0xfffffffful || !checked_add(size, row[G_HPCC_INT_WIRE], wire)) {
+            return false;
+        }
+        data[PK_SIZE] = wire;
+        data[PK_KIND] = HPCC_DATA_PACKET;
+        data[PK_META_2] = size | (retransmission ? (1ul << 32) : 0ul);
+    }
+#endif
+#if DAYS_SWIFT
+    if (row[G_KIND] == GENERATOR_KIND_SWIFT) {
+        data[PK_KIND] = SWIFT_DATA_PACKET;
+        row[G_SWIFT_STATE] |= SWIFT_STATE_HAS_SENT_BIT;
+    }
+#endif
+    // It leaves the card. Its next turn decides whether it stays.
+    row[G_STATUS] = 1;
+    if (row[G_KIND] == GENERATOR_KIND_ROCE) {
+        dcqcn_materialize_if_due(row, false, saturating_add_u64(now, 1));
+    }
+    return true;
+}
+
+// What follows the transition of an event at a host: the next step of the event's sender, and then,
+// as also when the link has opened, the question to the card whether somebody may send.
+inline bool card_step(
     ulong node,
     const thread ulong *event,
-    ulong role,
+    CardStep step,
     device ulong *error,
     const device ulong *params,
     device ulong *node_state,
@@ -9415,9 +8589,52 @@ inline bool pfc_frame_arrival(
     device ulong *stream_records,
     device ulong *tcp_state
 ) {
+    if (step.sender && !sender_next(
+            node, event, event[PK_FLOW], step.waited, step.timeout, event[E_TIME], error, params,
+            node_state, generators, scheduler_state, fel_meta, fel_records, remote_meta,
+            remote_staging, stream_state, stream_records, tcp_state)) {
+        return false;
+    }
+    return !(step.sender || step.link) ||
+        card_ask(
+            node, event, error, params, node_state, generators, queue_meta, queue_records,
+            scheduler_state, fel_meta, fel_records, remote_meta, remote_staging, stream_state,
+            stream_records, tcp_state);
+}
+
+// At event boundaries a stage is active exactly when its prerequisites are complete.
+// Readback can derive the activation flag from these counts.
+inline bool stage_prerequisites(ulong flags) {
+    return ((flags & SR_HAS_LOCAL) == 0 || (flags & SR_LOCAL_COMPLETE) != 0) &&
+        ((flags & SR_HAS_INBOUND) == 0 || (flags & SR_INBOUND_COMPLETE) != 0);
+}
+
+// `switch_pfc_remote_arrival` and `host_pfc_remote_arrival`: assign one controller's pause bit. On
+// the last resume a switch schedules service for the first packet whose priority is no longer
+// paused, and a host asks its card.
+[[gnu::noinline]]
+inline bool pfc_frame_arrival(
+    ulong node,
+    const thread ulong *event,
+    ulong role,
+    device ulong *error,
+    const device ulong *params,
+    device ulong *node_state,
+    const device ulong *queue_meta,
+    const device ulong *queue_records,
+    device ulong *scheduler_state,
+    device ulong *fel_meta,
+    device ulong *fel_records,
+    device ulong *remote_meta,
+    device ulong *remote_staging,
+    device ulong *stream_state,
+    device ulong *stream_records,
+    device ulong *tcp_state,
+    thread CardStep &step
+) {
     ulong node_base = node * NODE_WORDS;
 #if DAYS_CREDIT
-    // A return wakes the FIFO host or the next eligible switch packet.
+    // A return wakes the next eligible packet of a switch. At a host the card chooses.
     ulong row = DAYS_MECHANISMS ? credit_queue_row(node, params, scheduler_state) : NONE;
     ulong credits = event[PK_META_1];
     if (row == NONE || scheduler_state[row + CR_HAS_EGRESS] == 0 ||
@@ -9432,11 +8649,14 @@ inline bool pfc_frame_arrival(
         return false;
     }
     scheduler_state[row + CR_AVAILABLE_CREDITS] = available + credits;
-    ulong priority = 0; // The link-wide parked bitset has no priority classes.
+    if (role == HOST) {
+        step.link = true;
+        return true;
+    }
     ulong position = NONE;
     if (node_state[node_base + N_SERVICE_VALID] == 0 && node_state[node_base + N_READY_PENDING] == 0) {
         position = credit_next_eligible_position(
-            node, row, role == SWITCH ? scheduler_state[node * SCHEDULER_NODE_WORDS + S_KIND] : NONE,
+            node, row, scheduler_state[node * SCHEDULER_NODE_WORDS + S_KIND],
             queue_meta, queue_records, scheduler_state);
         if (position != NONE && position >= CREDIT_ERR_WRR) {
             set_semantic_error(error, 32 + (CREDIT_ERR_SCHED - position), node);
@@ -9476,6 +8696,10 @@ inline bool pfc_frame_arrival(
     if (pfc_priority_paused(row, priority, scheduler_state)) {
         return true;
     }
+    if (role == HOST) {
+        step.link = true;
+        return true;
+    }
     ulong position = pfc_first_eligible(
         node, pfc_paused_mask(row, scheduler_state), queue_meta, queue_records, params,
         scheduler_state);
@@ -9485,27 +8709,17 @@ inline bool pfc_frame_arrival(
         node_state[node_base + N_READY_PENDING] = 1;
         ulong next[EVENT_WORDS];
         pfc_copy_queue_record(node, position, queue_meta, queue_records, next);
-        if (!emit_child(
-                node, event, node, TX_READY, event[E_TIME], next, error, params, node_state,
-                fel_meta, fel_records, remote_meta, remote_staging, stream_state, stream_records,
-                tcp_state)) {
-            return false;
-        }
-    }
-    // After TX_READY, restart the host's eligible pairs in this class in flow order.
-    if (DAYS_MECHANISMS && role == HOST) {
-        return roce_resume_parked(
-            node, event, row, priority, error, params, node_state, generators, scheduler_state,
-            fel_meta, fel_records, remote_meta, remote_staging, stream_state, stream_records,
-            tcp_state);
+        return emit_child(
+            node, event, node, TX_READY, event[E_TIME], next, error, params, node_state, fel_meta,
+            fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state);
     }
     return true;
 }
 
 // Release a blocked stage when this event completes its prerequisites. TCP fills the
-// initial window from sequence zero. RoCE anchors its grid and arms the first tick at
-// release. Its first send starts any configured timeout. A compute or notification stage
-// schedules its timer after the configured duration unless that would exceed the stop.
+// initial window from sequence zero. A RoCE sender starts with a tick at the release. Its first
+// send starts any configured timeout. A compute or notification stage schedules its timer after the
+// configured duration unless that would exceed the stop.
 [[gnu::noinline]]
 inline bool stage_release(
     ulong node,
@@ -9547,10 +8761,10 @@ inline bool stage_release(
     if (kind == GENERATOR_KIND_ROCE) {
 #endif
         row[G_RATE_FIRST] = now;
-        row[G_ROCE_PACER_ARMED] = 1;
+        row[G_PACER_ARMED] = 1;
         row[G_DEPARTURE] = now;
-        roce_settle(row, row[G_STATUS]);
-        return roce_emit_timers(
+        row[G_STATUS] = 0;
+        return sender_emit_timers(
             node, event, row, flow, true, false, error, params, node_state, fel_meta, fel_records,
             remote_meta, remote_staging, stream_state, stream_records, tcp_state);
     }
@@ -9871,38 +9085,16 @@ inline bool dispatch_pacing_timer(
     {
         ulong flow = event[PK_FLOW];
         ulong generator = flow * GENERATOR_WORDS;
-        // Dispatch the queue pair's pacing token first, as in Scalar.
-#if DAYS_HPCC
-        uint timer_kind = hpcc_packet_kind_u32(event[PK_KIND]);
-        if (DAYS_MECHANISMS &&
-            (timer_kind == uint(ROCE_PACING_TIMER_PACKET) ||
-                timer_kind == uint(HPCC_PACING_TIMER_PACKET))) {
-            return roce_pacing_tick(
-                node, event, timer_kind == uint(HPCC_PACING_TIMER_PACKET), error, params,
-                node_state, generators, fel_meta, fel_records, queue_meta, queue_records,
-                remote_meta, remote_staging, stream_state, stream_records, summary,
-                observation_meta, observed, scheduler_state, tcp_state);
-        }
-        // The notification token identifies the sending stage's timer.
-        if (DAYS_MECHANISMS && timer_kind == uint(STAGE_NOTIFY_PACKET)) {
-            return notify_timer(
-                node, event, error, params, node_state, generators, flows, fel_meta, fel_records,
-                remote_meta, remote_staging, stream_state, stream_records, tcp_state);
-        }
-#else
-        if (DAYS_MECHANISMS && (event[PK_KIND] & PK_KIND_MASK) == ROCE_PACING_TIMER_PACKET) {
-            return roce_pacing_tick(
-                node, event, error, params, node_state, generators, fel_meta, fel_records,
-                queue_meta, queue_records, remote_meta, remote_staging, stream_state,
-                stream_records, summary, observation_meta, observed, scheduler_state, tcp_state);
+        // The tick of a RoCE sender comes first, as in Scalar.
+        if (DAYS_MECHANISMS && sender_ticks(event[PK_KIND])) {
+            CardStep step = {true, false, false, false};
+            return sender_tick(node, event, error, params, generators, tcp_state) &&
+                card_step(
+                    node, event, step, error, params, node_state, generators, queue_meta,
+                    queue_records, scheduler_state, fel_meta, fel_records, remote_meta,
+                    remote_staging, stream_state, stream_records, tcp_state);
         }
 #if DAYS_SWIFT
-        if (DAYS_MECHANISMS && (event[PK_KIND] & PK_KIND_MASK) == SWIFT_PACING_TIMER_PACKET) {
-            return swift_pacing_tick(
-                node, event, error, params, node_state, generators, fel_meta, fel_records,
-                queue_meta, queue_records, remote_meta, remote_staging, stream_state,
-                stream_records, summary, observation_meta, observed, scheduler_state, tcp_state);
-        }
         if (DAYS_MECHANISMS && (event[PK_KIND] & PK_KIND_MASK) == SWIFT_DRAIN_TIMER_PACKET) {
             return swift_drain_tick(
                 node, event, error, params, node_state, flows, fel_meta, fel_records,
@@ -9915,7 +9107,6 @@ inline bool dispatch_pacing_timer(
                 node, event, error, params, node_state, generators, flows, fel_meta, fel_records,
                 remote_meta, remote_staging, stream_state, stream_records, tcp_state);
         }
-#endif
         if (DAYS_MECHANISMS && flow < params[P_FLOW_COUNT] &&
             generators[generator + G_VALID] != 0 && generators[generator + G_OWNER] == node &&
             generators[generator + G_KIND] == GENERATOR_KIND_DCQCN) {
@@ -10428,10 +9619,6 @@ inline bool dispatch_tx_ready(
     device ulong *tcp_state
 ) {
     (void)popped_timer_owner;
-    (void)generators;
-    (void)summary;
-    (void)observation_meta;
-    (void)observed;
     (void)departures;
     (void)arrivals;
     ulong node_base = node * NODE_WORDS;
@@ -10447,27 +9634,93 @@ inline bool dispatch_tx_ready(
         ulong scheduler_kind = role == SWITCH
             ? scheduler_state[scheduler_base + S_KIND]
             : SCHED_FIFO;
-        ulong selected_position = 0;
-        bool selected_position_valid = true;
-        // Select only unpaused priorities. Hosts and FIFO switches take the first eligible
-        // packet. If none is eligible, leave the scheduler unchanged.
-        ulong pfc_row = DAYS_MECHANISMS ? pfc_queue_row(node, params, scheduler_state) : NONE;
-        ulong paused_mask = DAYS_MECHANISMS && pfc_row != NONE
-            ? pfc_paused_mask(pfc_row, scheduler_state) : 0;
-        if (DAYS_MECHANISMS && paused_mask != 0) {
-            selected_position = pfc_first_eligible(
-                node, paused_mask, queue_meta, queue_records, params, scheduler_state);
-            if (selected_position == NONE) {
-                return true;
-            }
-        }
+        // The card of a host chooses a packet of the queue or a sender, which builds its frame here.
+        ulong card = DAYS_MECHANISMS && role == HOST
+            ? host_card(node, params, scheduler_state) : NONE;
 #if DAYS_CREDIT
         ulong credit_row = DAYS_MECHANISMS ? credit_queue_row(node, params, scheduler_state) : NONE;
+#endif
+        ulong pfc_row = DAYS_MECHANISMS && role == SWITCH
+            ? pfc_queue_row(node, params, scheduler_state) : NONE;
+        if (DAYS_MECHANISMS && card != NONE) {
+            ulong choice = card_sends(
+                node, card, queue_meta, queue_records,
+#if DAYS_CREDIT
+                generators, tcp_state,
+#endif
+                params, scheduler_state);
+            if (choice == NONE) {
+                return true;
+            }
+            if ((choice & CARD_SENDER) == 0) {
+                if (!queue_remove_at(node, choice, queue_meta, queue_records, selected)) {
+                    set_semantic_error(error, 35, node);
+                    return false;
+                }
+                // The queue has the last place in the round. A control packet is not part of it.
+                if (!roce_control_kind(selected[PK_KIND])) {
+                    scheduler_state[card + CARD_NEXT] = 0;
+                }
+            } else {
+                choice ^= CARD_SENDER;
+                ulong sender = scheduler_state[card + CARD_FLOWS + choice];
+                scheduler_state[card + CARD_NEXT] = choice + 1;
+                bool timeout = false;
+                if (!sender_frame(
+                        node, sender, event[E_TIME], params, node_state, generators, tcp_state,
+                        selected, timeout)) {
+                    set_semantic_error(error, 81, node);
+                    return false;
+                }
+#if DAYS_SPRAY
+                selected[PK_KIND] = spray_commit_kind(
+                    sender, selected[PK_KIND], event[E_TIME], params, tcp_state);
+                if (selected[PK_KIND] == NONE) {
+                    set_semantic_error(error, 81, node);
+                    return false;
+                }
+#endif
+                if (!record_sourced(
+                        node, selected, error, params, summary, observation_meta, observed)) {
+                    return false;
+                }
+                ulong egress = node_state[node_base + N_EGRESS];
+                ulong end;
+                if (!serialization_ns(selected[PK_SIZE], links[egress * LINK_WORDS + 2], end) ||
+                    !checked_add(event[E_TIME], end, end)) {
+                    set_semantic_error(error, 13, node);
+                    return false;
+                }
+                // The frame is in service while the sender decides what comes next. That needs
+                // fewer registers than to hold it here.
+                copy_thread_to_device(selected, in_service, node);
+                if (!sender_next(
+                        node, event, sender, true, timeout, end, error, params, node_state,
+                        generators, scheduler_state, fel_meta, fel_records, remote_meta,
+                        remote_staging, stream_state, stream_records, tcp_state)) {
+                    return false;
+                }
+                copy_device_to_thread(in_service, node, selected);
+            }
+        } else {
+            ulong selected_position = 0;
+            bool selected_position_valid = true;
+            // Select only unpaused priorities. A FIFO switch takes the first eligible packet. If none
+            // is eligible, leave the scheduler unchanged.
+            ulong paused_mask = DAYS_MECHANISMS && pfc_row != NONE
+                ? pfc_paused_mask(pfc_row, scheduler_state) : 0;
+            if (DAYS_MECHANISMS && paused_mask != 0) {
+                selected_position = pfc_first_eligible(
+                    node, paused_mask, queue_meta, queue_records, params, scheduler_state);
+                if (selected_position == NONE) {
+                    return true;
+                }
+        }
+#if DAYS_CREDIT
         // Check credits before committing any DRR or WRR changes.
         if (DAYS_MECHANISMS && credit_row != NONE) {
             ulong credit_pos = credit_next_eligible_position(
-                node, credit_row, role == SWITCH ? scheduler_kind : NONE,
-                queue_meta, queue_records, scheduler_state);
+                node, credit_row, scheduler_kind, queue_meta, queue_records, scheduler_state);
             if (credit_pos == NONE) {
                 return true;
             }
@@ -10515,6 +9768,7 @@ inline bool dispatch_tx_ready(
             }
             return true;
         }
+        }
 #if DAYS_CREDIT
         if (DAYS_MECHANISMS && credit_row != NONE &&
             scheduler_state[credit_row + CR_HAS_EGRESS] != 0) {
@@ -10558,13 +9812,8 @@ inline bool dispatch_tx_ready(
         ulong resume_priority = 0;
         if (DAYS_MECHANISMS && role == SWITCH && pfc_row != NONE) {
             resume_priority = pfc_packet_priority(selected, params, scheduler_state);
-#if DAYS_SPRAY
-            ulong incoming = packet_incoming_link(node, selected, flows, routes, links, params, tcp_state);
-#else
-            ulong incoming = packet_incoming_link(node, selected, flows, routes, links);
-#endif
-            ulong ingress = incoming == NONE
-                ? NONE : pfc_enabled_ingress(pfc_row, incoming, resume_priority, scheduler_state);
+            // The monitor that counted the packet at admission.
+            ulong ingress = selected[E_TARGET];
             if (ingress != NONE) {
                 ulong occupancy = scheduler_state[ingress + PI_OCCUPANCY + resume_priority];
                 if (occupancy < selected[PK_SIZE]) {
@@ -10752,7 +10001,6 @@ inline bool dispatch_tx_complete(
     device ulong *tcp_state
 ) {
     (void)popped_timer_owner;
-    (void)generators;
     (void)flows;
     (void)routes;
     (void)links;
@@ -10786,38 +10034,52 @@ inline bool dispatch_tx_complete(
         )) {
             return false;
         }
-        if (
-            queue_meta[node * QUEUE_META_WORDS + 3] != 0 &&
-            node_state[node_base + N_READY_PENDING] == 0
-        ) {
-            ulong next[EVENT_WORDS];
+        ulong card = DAYS_MECHANISMS && role == HOST
+            ? host_card(node, params, scheduler_state) : NONE;
+        bool more = queue_meta[node * QUEUE_META_WORDS + 3] != 0;
+        if (DAYS_MECHANISMS && card != NONE) {
+            more = card_sends(
+                node, card, queue_meta, queue_records,
 #if DAYS_CREDIT
-            ulong credit_row = DAYS_MECHANISMS ? credit_queue_row(node, params, scheduler_state) : NONE;
-            if (DAYS_MECHANISMS && credit_row != NONE) {
-                ulong position = credit_next_eligible_position(
-                    node, credit_row, role == SWITCH
-                        ? scheduler_state[node * SCHEDULER_NODE_WORDS + S_KIND] : NONE,
-                    queue_meta, queue_records, scheduler_state);
-                if (position != NONE && position >= CREDIT_ERR_WRR) {
-                    set_semantic_error(error, 32 + (CREDIT_ERR_SCHED - position), node);
+                generators, tcp_state,
+#endif
+                params, scheduler_state) != NONE;
+        }
+        if (more && node_state[node_base + N_READY_PENDING] == 0) {
+            ulong next[EVENT_WORDS];
+            if (DAYS_MECHANISMS && card != NONE) {
+                // The card chooses again when the event is due. Any packet serves as its payload.
+                for (uint word = 0; word < EVENT_WORDS; ++word) {
+                    next[word] = event[word];
+                }
+            } else {
+#if DAYS_CREDIT
+                ulong credit_row = DAYS_MECHANISMS ? credit_queue_row(node, params, scheduler_state) : NONE;
+                if (DAYS_MECHANISMS && credit_row != NONE) {
+                    ulong position = credit_next_eligible_position(
+                        node, credit_row, scheduler_state[node * SCHEDULER_NODE_WORDS + S_KIND],
+                        queue_meta, queue_records, scheduler_state);
+                    if (position != NONE && position >= CREDIT_ERR_WRR) {
+                        set_semantic_error(error, 32 + (CREDIT_ERR_SCHED - position), node);
+                        return false;
+                    }
+#else
+                ulong pfc_row = DAYS_MECHANISMS ? pfc_queue_row(node, params, scheduler_state) : NONE;
+                if (DAYS_MECHANISMS && pfc_row != NONE) {
+                    // PFC: the next decision point serves the first packet whose priority is unpaused;
+                    // with none eligible, service waits for a resume.
+                    ulong position = pfc_first_eligible(
+                        node, pfc_paused_mask(pfc_row, scheduler_state), queue_meta, queue_records,
+                        params, scheduler_state);
+#endif
+                    if (position == NONE) {
+                        return true;
+                    }
+                    pfc_copy_queue_record(node, position, queue_meta, queue_records, next);
+                } else if (!queue_front(node, queue_meta, queue_records, next)) {
+                    set_semantic_error(error, 17, node);
                     return false;
                 }
-#else
-            ulong pfc_row = DAYS_MECHANISMS ? pfc_queue_row(node, params, scheduler_state) : NONE;
-            if (DAYS_MECHANISMS && pfc_row != NONE) {
-                // PFC: the next decision point serves the first packet whose priority is unpaused;
-                // with none eligible, service waits for a resume.
-                ulong position = pfc_first_eligible(
-                    node, pfc_paused_mask(pfc_row, scheduler_state), queue_meta, queue_records,
-                    params, scheduler_state);
-#endif
-                if (position == NONE) {
-                    return true;
-                }
-                pfc_copy_queue_record(node, position, queue_meta, queue_records, next);
-            } else if (!queue_front(node, queue_meta, queue_records, next)) {
-                set_semantic_error(error, 17, node);
-                return false;
             }
             node_state[node_base + N_READY_PENDING] = 1;
             return emit_child(
@@ -10886,10 +10148,11 @@ inline bool dispatch_switch_remote(
 #else
         if (DAYS_MECHANISMS && (event[PK_KIND] & PK_KIND_MASK) == PFC_PACKET) {
 #endif
+            CardStep step = {false, false, false, false};
             return pfc_frame_arrival(
-                node, event, role, error, params, node_state, generators, queue_meta,
-                queue_records, scheduler_state, fel_meta, fel_records, remote_meta,
-                remote_staging, stream_state, stream_records, tcp_state);
+                node, event, role, error, params, node_state, queue_meta, queue_records,
+                scheduler_state, fel_meta, fel_records, remote_meta, remote_staging, stream_state,
+                stream_records, tcp_state, step);
         }
         if (node_state[node_base + N_COUNTER_0] == NONE) {
             set_semantic_error(error, 18, node);
@@ -10930,6 +10193,8 @@ inline bool dispatch_switch_remote(
 #endif
             pfc_ingress = incoming == NONE
                 ? NONE : pfc_enabled_ingress(pfc_row, incoming, pfc_priority, scheduler_state);
+            // The queue record keeps the monitor for TX_READY.
+            event[E_TARGET] = pfc_ingress;
         }
         ulong admission;
         if (DAYS_MECHANISMS && pfc_ingress != NONE &&
@@ -11476,7 +10741,6 @@ inline bool dispatch_host_timeout(
     (void)routes;
     (void)links;
     (void)in_service;
-    (void)scheduler_state;
     (void)departures;
     (void)arrivals;
     // Handle RoCE and Swift timeouts before checking ownership of TCP timers.
@@ -11489,9 +10753,13 @@ inline bool dispatch_host_timeout(
 #else
         if (timeout_kind == GENERATOR_KIND_ROCE) {
 #endif
+            CardStep step = {false, false, false, false};
             return roce_timeout(
-                node, event, popped_timer_owner, error, params, node_state, generators, fel_meta,
-                fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state);
+                    node, event, popped_timer_owner, error, params, generators, tcp_state, step) &&
+                card_step(
+                    node, event, step, error, params, node_state, generators, queue_meta,
+                    queue_records, scheduler_state, fel_meta, fel_records, remote_meta,
+                    remote_staging, stream_state, stream_records, tcp_state);
         }
     }
 #if DAYS_SWIFT
@@ -11499,9 +10767,13 @@ inline bool dispatch_host_timeout(
         event[PK_FLOW] < params[P_FLOW_COUNT] &&
         generators[event[PK_FLOW] * GENERATOR_WORDS + G_VALID] != 0 &&
         generators[event[PK_FLOW] * GENERATOR_WORDS + G_KIND] == GENERATOR_KIND_SWIFT) {
+        CardStep step = {false, false, false, false};
         return swift_timeout(
-            node, event, popped_timer_owner, error, params, node_state, generators, fel_meta,
-            fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state);
+                node, event, popped_timer_owner, error, params, generators, step) &&
+            card_step(
+                node, event, step, error, params, node_state, generators, queue_meta,
+                queue_records, scheduler_state, fel_meta, fel_records, remote_meta,
+                remote_staging, stream_state, stream_records, tcp_state);
     }
 #endif
 
@@ -11632,11 +10904,15 @@ inline bool dispatch_host_other_remote(
                 packet_kind == HPCC_ACK_PACKET || packet_kind == HPCC_NACK_PACKET)) {
             bool is_hpcc = packet_kind == HPCC_ACK_PACKET || packet_kind == HPCC_NACK_PACKET;
             bool is_nack = packet_kind == ROCE_NACK_PACKET || packet_kind == HPCC_NACK_PACKET;
+            CardStep step = {false, false, false, false};
             return roce_feedback_arrival(
-                node, event, is_nack, is_hpcc, routes, links, error, params, node_state,
-                generators, flows, fel_meta, fel_records, remote_meta, remote_staging,
-                stream_state, stream_records, summary, observation_meta, observed, arrivals,
-                tcp_state);
+                    node, event, is_nack, is_hpcc, routes, links, error, params, node_state,
+                    generators, flows, fel_meta, fel_records, stream_state, summary,
+                    observation_meta, observed, arrivals, tcp_state, step) &&
+                card_step(
+                    node, event, step, error, params, node_state, generators, queue_meta,
+                    queue_records, scheduler_state, fel_meta, fel_records, remote_meta,
+                    remote_staging, stream_state, stream_records, tcp_state);
         }
 #else
         if (DAYS_MECHANISMS && packet_kind == ROCE_DATA_PACKET) {
@@ -11650,19 +10926,28 @@ inline bool dispatch_host_other_remote(
             (packet_kind == ROCE_ACK_PACKET || packet_kind == ROCE_NACK_PACKET ||
                 packet_kind == ROCE_SELECTIVE_ACK_PACKET ||
                 packet_kind == ROCE_SELECTIVE_NACK_PACKET)) {
+            CardStep step = {false, false, false, false};
             return roce_feedback_arrival(
-                node, event, packet_kind, error, params, node_state, generators, flows, fel_meta,
-                fel_records, remote_meta, remote_staging, stream_state, stream_records, summary,
-                observation_meta, observed, arrivals, tcp_state);
+                    node, event, packet_kind, error, params, node_state, generators, flows,
+                    fel_meta, fel_records, stream_state, summary, observation_meta, observed,
+                    arrivals, tcp_state, step) &&
+                card_step(
+                    node, event, step, error, params, node_state, generators, queue_meta,
+                    queue_records, scheduler_state, fel_meta, fel_records, remote_meta,
+                    remote_staging, stream_state, stream_records, tcp_state);
         }
 #else
         if (DAYS_MECHANISMS &&
             (packet_kind == ROCE_ACK_PACKET || packet_kind == ROCE_NACK_PACKET)) {
+            CardStep step = {false, false, false, false};
             return roce_feedback_arrival(
-                node, event, packet_kind == ROCE_NACK_PACKET, error, params, node_state,
-                generators, flows, fel_meta, fel_records, remote_meta, remote_staging,
-                stream_state, stream_records, summary, observation_meta, observed, arrivals,
-                tcp_state);
+                    node, event, packet_kind == ROCE_NACK_PACKET, error, params, node_state,
+                    generators, flows, fel_meta, fel_records, stream_state, summary,
+                    observation_meta, observed, arrivals, tcp_state, step) &&
+                card_step(
+                    node, event, step, error, params, node_state, generators, queue_meta,
+                    queue_records, scheduler_state, fel_meta, fel_records, remote_meta,
+                    remote_staging, stream_state, stream_records, tcp_state);
         }
 #endif
 #endif
@@ -11676,10 +10961,15 @@ inline bool dispatch_host_other_remote(
         if (DAYS_MECHANISMS && (packet_kind == SWIFT_ACK_PACKET ||
                 packet_kind == SWIFT_NACK_PACKET ||
                 packet_kind == SWIFT_RESOURCE_NACK_PACKET)) {
+            CardStep step = {false, false, false, false};
             return swift_feedback_arrival(
-                node, event, packet_kind, error, params, node_state, generators, flows,
-                fel_meta, fel_records, remote_meta, remote_staging, stream_state,
-                stream_records, summary, observation_meta, observed, arrivals, tcp_state);
+                    node, event, packet_kind, error, params, generators, flows, fel_meta,
+                    fel_records, stream_state, summary, observation_meta, observed, arrivals,
+                    tcp_state, step) &&
+                card_step(
+                    node, event, step, error, params, node_state, generators, queue_meta,
+                    queue_records, scheduler_state, fel_meta, fel_records, remote_meta,
+                    remote_staging, stream_state, stream_records, tcp_state);
         }
 #endif
         // The stage pass credits the chunk to inbound successors after this arrival.
@@ -11695,10 +10985,15 @@ inline bool dispatch_host_other_remote(
 #else
         if (DAYS_MECHANISMS && packet_kind == PFC_PACKET) {
 #endif
+            CardStep step = {false, false, false, false};
             return pfc_frame_arrival(
-                node, event, role, error, params, node_state, generators, queue_meta,
-                queue_records, scheduler_state, fel_meta, fel_records, remote_meta,
-                remote_staging, stream_state, stream_records, tcp_state);
+                    node, event, role, error, params, node_state, queue_meta, queue_records,
+                    scheduler_state, fel_meta, fel_records, remote_meta, remote_staging,
+                    stream_state, stream_records, tcp_state, step) &&
+                card_step(
+                    node, event, step, error, params, node_state, generators, queue_meta,
+                    queue_records, scheduler_state, fel_meta, fel_records, remote_meta,
+                    remote_staging, stream_state, stream_records, tcp_state);
         }
         if (DAYS_MECHANISMS && packet_kind == DCQCN_CNP_PACKET) {
 #if DAYS_SPRAY
