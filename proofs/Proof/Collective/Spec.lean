@@ -62,8 +62,8 @@ nonempty pairs are `SeededSpec.sends`.
   is not sent. Every all-to-all pair carries `⌊S/n⌋` bytes, or its seeded size.
 * Channels are explicit rank orders, each a permutation of the ranks. Without `channels` a
   ring is the ranks in declared order, one channel. More than one channel requires
-  `UniformFloor`; one explicit channel may use either policy (lowering admits it; the executor
-  refuses one `EqualRemainderLast` channel that emits stages).
+  `UniformFloor`; one explicit channel may use either policy here (the compiler refuses one
+  `EqualRemainderLast` channel that emits stages, before it lowers the collective).
 * All-to-all stages are named by `(rank, step)` with target `rank + step (mod n)`, and a pair
   with no bytes has no stage. Send/recv sends all `S` bytes from rank 0 to rank 1 in one stage.
 * Release inside a collective: a ring stage waits for its own rank's previous step on the same
