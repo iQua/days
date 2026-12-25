@@ -165,6 +165,13 @@ static CUDA_DEVICES: Mutex<BTreeMap<usize, CudaDeviceSlot>> = Mutex::new(BTreeMa
 
 /// Returns the shared handle for one device ordinal, initializing it on first use.
 fn direct_cuda(device_index: usize) -> Result<Arc<DirectCuda>, CudaError> {
+    // The host-only `cuda-planner-test` build embeds empty files instead of kernels, and the
+    // driver crashes when it loads one.
+    if RoundModule::fatbin(RoundKernel::Plain, false, false, false, false, false).is_empty() {
+        return Err(CudaError::Unavailable(
+            "this build has no CUDA kernels; build without `cuda-planner-test`".to_owned(),
+        ));
+    }
     let slot = {
         let mut devices = CUDA_DEVICES
             .lock()
@@ -8361,18 +8368,11 @@ mod tests {
     fn direct_cuda_stops_submitting_waves_at_explicit_round_limit() {
         if super::RoundModule::fatbin(super::RoundKernel::Plain, false, false, false, false, false)
             .is_empty()
-            || super::RoundModule::fatbin(
-                super::RoundKernel::Mechanisms,
-                false,
-                false,
-                false,
-                false,
-                false,
-            )
-            .is_empty()
         {
-            // Host-only `cuda-planner-test` builds embed empty fatbin placeholders so planner
-            // tests can compile and run without nvcc or a CUDA device.
+            // Host-only `cuda-planner-test` builds embed empty files instead of kernels, so that
+            // planner tests compile and run without nvcc or a CUDA device.
+            let error = super::CudaExecutor::new().err().expect("no kernels to run");
+            assert!(error.to_string().contains("this build has no CUDA kernels"));
             return;
         }
         let executor = super::CudaExecutor::new().expect("CUDA executor");
