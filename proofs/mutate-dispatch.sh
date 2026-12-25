@@ -317,7 +317,7 @@ mutate dcqcn-next executor/src/scalar/host.rs SourceHost.dcqcn_hosted \
         )?;
         let next = pacing_tick(node.id, None);' 'Application type mismatch'
 # The card looks at all eight classes.
-mutate card-classes executor/src/scalar/card.rs HostCard.first_from_refines \
+mutate card-classes executor/src/scalar/card.rs HostCard.scan_loop \
   '    while class < 8 {' \
   '    while class < 7 {' ''
 # Behind the last waiting sender the round starts again.
