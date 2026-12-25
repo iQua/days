@@ -11,8 +11,12 @@ import subprocess
 import sys
 
 
+# The handlers of events, the loops of a worker and of the coordinator, the driver and the gather.
+# A generic routine counts with each of its instances.
 HOT = (
-    '<days_executor::scalar::TransitionState>::dispatch',
+    '<days_executor::scalar::TransitionState>::dispatch_selected',
+    'days_executor::cpu::pool::worker_thread',
+    'days_executor::cpu::pool::run',
     'days_executor::cpu::run_cpu_with_progress',
     'days_executor::cpu::end::gather_lps',
 )
@@ -162,15 +166,23 @@ def executable(path):
     return m
 
 
+def instance(name, method):
+    return name == method or name.startswith(method + '::<')
+
+
+def missing(names, hot):
+    return [method for method in hot if not any(instance(name, method) for name in names)]
+
+
 def names(path, image, hot=HOT):
     nm = llvm('llvm-nm', '--defined-only', '--numeric-sort', '--demangle', str(path))
     result = {}
     for m in re.finditer(r'^([0-9a-f]+) [Tt] (.+)$', nm, re.M):
-        if m[2] in hot:
+        if any(instance(m[2], method) for method in hot):
             labels = image.by_addr[int(m[1], 16)]
             require(len(labels) == 1 and m[2] not in result, f'ambiguous Out symbol {m[2]}')
             result[m[2]], = labels
-    require(set(hot) == set(result), f'missing Out symbols {set(hot)-result.keys()}')
+    require(not missing(result, hot), f'missing Out symbols {missing(result, hot)}')
     return result
 
 
@@ -408,8 +420,7 @@ def guard_mach(out_path, off_path, out_lib, metal_bridge):
     failures = []
     calls = {}
     totals = Counter()
-    for method in hot:
-        symbol = raw_names[method]
+    for method, symbol in raw_names.items():
         try:
             result = compare(symbol, out, off, objects, calls)
             pre, linked, branches, operands, changed, sha = result
@@ -421,8 +432,8 @@ def guard_mach(out_path, off_path, out_lib, metal_bridge):
         except (ValueError, StopIteration) as error:
             print('FAIL', method, str(error) or 'invalid section address')
             failures.append(method)
-    require(not failures, f'{len(failures)}/{len(hot)} ordinary routines failed')
-    print('PASS all', len(hot), 'ordinary routines, pre-link and linked', dict(totals))
+    require(not failures, f'{len(failures)}/{len(raw_names)} ordinary routines failed')
+    print('PASS all', len(raw_names), 'ordinary routines, pre-link and linked', dict(totals))
 
 
 @dataclass(frozen=True)
@@ -610,33 +621,25 @@ def check_elf_link(obj, routine, image):
     return normalized, n
 
 
-def elf_hot(name):
-    # Rust v0 impl paths encode an impl index and a crate back-reference.
-    prefix = r'_RNv(?:M(?:s[0-9A-Za-z]*_)?)?Nt' + CRATE.pattern
-    for method in HOT:
-        path, leaf = method.strip('<').split('>::') if method.startswith('<') else method.rsplit('::', 1)
-        _, module, *owner = path.split('::')
-        tail = str(len(module)) + module
-        if owner:
-            tail += 'NtB[0-9A-Za-z]+_' + str(len(owner[0])) + owner[0]
-        if re.fullmatch(prefix + tail + str(len(leaf)) + leaf + r'(?:\.llvm\.\d+)?', name):
-            return method
-    return None
+def elf_names(image):
+    raw = [name for name in image.by_name if '13days_executor' in name]
+    text = '\n'.join(re.sub(r'\.llvm\.\d+$', '', name) for name in raw)
+    plain = subprocess.check_output(['c++filt'], input=text, text=True)
+    plain = re.sub(r'\[[0-9a-f]+\]', '', plain).splitlines()  # GNU prints the hash of a crate
+    return {name: method for name, method in zip(raw, plain, strict=True)
+            if any(instance(method, hot) for hot in HOT)}
 
 
 def guard_elf(out_path, off_path, out_lib):
     out, off = Elf(out_path.read_bytes()), Elf(off_path.read_bytes())
     objects = [Elf(b, True) for b in members(out_lib) if b.startswith(b'\x7fELF')]
     check_out(out, objects)
-    hot = {name: elf_hot(name) for name in out.by_name if '13days_executor' in name}
-    hot = {name: method for name, method in hot.items() if method}
+    hot = elf_names(out)
     off.function(check_graphs(off, hot))
-    retained = set(hot.values())
-    require(retained.intersection(HOT[:1]) and retained.intersection(HOT[1:]),
-            'missing ordinary event loop or CPU driver')
-    for method in HOT:
-        if method not in retained:
-            print('No standalone symbol in Out', method)
+    absent = missing(hot.values(), HOT)
+    require(HOT[0] not in absent and HOT[1] not in absent, 'missing ordinary event handlers or worker loop')
+    for method in absent:
+        print('No standalone symbol in Out', method)
     for name, method in sorted(hot.items()):
         obj = only_owner(objects, name)
         routine = obj.function(name)
