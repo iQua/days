@@ -116,6 +116,34 @@ run of an accepted image: `accepted_coordinated`
 so, or that the threads perform these rounds. Run
 `./proofs/mutate-horizon.sh` separately for the mutation tests.
 
+## The result of the multicore engine
+
+[Local](Proof/Local/ASSUMPTIONS.md) and [Round](Proof/Round/ASSUMPTIONS.md)
+prove that the multicore engine returns the result of the serial engine.
+
+- `same_result` ([Same](Proof/Round/End/Same.lean)) takes an image that the
+  validator accepted, a run of the serial engine and a run of the multicore
+  engine, both to the stop of the image and in `Summary` mode. If both return
+  without an error, then their two `RunResult`s are equal, in each field and
+  in the order of each list. The number of workers and the order in which
+  messages of different threads arrive do not matter.
+- The runs can have Swift, HPCC, per-packet spraying or none of them.
+- `Local` proves for each event handler that a call on the state of one
+  worker does what the serial call does: the same events, the same records,
+  and the same state for this host or switch. This covers a start at a host,
+  which takes a packet from the queue or builds the next packet of the sender
+  whose turn it is.
+- `Round` goes from the handlers to the whole run: the loader, the placement,
+  the loop of each worker, the coordinator, the messages and the result.
+
+Four concrete runs meet the premises of `accepted_multicore`
+([Multicore](Proof/Round/Multicore.lean)), the theorem about the last state of
+the workers: `reno_multicore`, `swift_multicore`, `hpcc_multicore` and
+`spray_multicore`. `same_result` does not say that the multicore engine
+returns when the serial engine does. The
+channels between the threads are read, not proved. Run
+`./proofs/mutate-round.sh` separately for the planted errors.
+
 ## Priority flow control
 
 [PFC control reception](Proof/Pfc/Control.lean) specifies one resolved
