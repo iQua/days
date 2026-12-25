@@ -7128,16 +7128,17 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             }
         });
     };
-    for (descriptor, input) in flow_descriptors.iter().zip(&flows) {
-        let TrafficKind::Roce(ordinal) = input.traffic.kind else {
-            continue;
-        };
-        if !matches!(
-            roce_key(&roce_keys, ordinal).control,
-            RoceControlKey::Hpcc(_)
-        ) {
-            continue;
-        }
+    // One history for each HPCC sender. A stage notify has the traffic of its collective, but
+    // no sender, no route and no receiver.
+    let mut hpcc_flows = host_states
+        .iter()
+        .flat_map(|host_state| &host_state.generators)
+        .filter(|sender| matches!(sender.kind, FlowGeneratorKind::Hpcc(_)))
+        .map(|sender| sender.flow)
+        .collect::<Vec<_>>();
+    hpcc_flows.sort_unstable();
+    for flow in hpcc_flows {
+        let descriptor = &flow_descriptors[flow.0 as usize];
         let src_slot = nodes[descriptor.source.0 as usize].state_slot as usize;
         let hpcc_src = ensure_host_hpcc(&mut host_states[src_slot]);
         hpcc_src.histories.push(HpccSenderHistory {

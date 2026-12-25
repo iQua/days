@@ -300,6 +300,51 @@ fn every_engine_records_the_same_full_observation() {
     }
 }
 
+/// Eight GPUs on two servers. The messages inside a server are stage notifies, which have no HPCC
+/// sender.
+#[test]
+fn same_server_messages_have_no_hpcc_sender() {
+    let rail = r#"
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 8
+gpus_per_server = 4
+nics_per_asw = 2
+psws = 2
+gpu_type = "H100"
+nic_rate_bps = 100000000000
+uplink_rate_bps = 400000000000
+nvlink_rate_bps = 2400000000000
+link_delay_ns = 500
+nvlink_delay_ns = 25
+
+[routing]
+policy = "SimAiEcmp"
+
+[switch]
+"#;
+    let all_to_all = r#"collective_type = "AllToAll"
+flow_count = 8
+sources = [0, 1, 2, 3, 4, 5, 6, 7]
+"#;
+    let config = text(("rail", "", 400, "", all_to_all, 64_000))
+        .replace("\n[switch]\nport_rate = 10000000000\n", rail)
+        .replace("\n[link]\npropagation_ns = 1000\n", "");
+    let image = lower_text("rail", &config);
+    let count = |hpcc: bool| {
+        let senders = image.host_states.iter().flat_map(|host| &host.generators);
+        senders
+            .filter(|sender| matches!(sender.kind, FlowGeneratorKind::Hpcc(_)) == hpcc)
+            .count()
+    };
+    assert_eq!((count(true), count(false)), (32, 24));
+    let done = run_everywhere("rail", &image, None, ObservationMode::Full);
+    let mut senders = done.host_states.iter().flat_map(|host| &host.generators);
+    assert!(senders.all(|sender| sender.next_emission.status == GeneratorStatus::Finished));
+}
+
 /// Two cuts for each scenario: one while stages wait for others and a later one. The telemetry
 /// must have cut some window to less than 70% by the second: a pair alone on its path keeps 94%
 /// of the largest window, so the pairs that share a link did it.
