@@ -7,7 +7,7 @@ import Proof.Dispatch.Wired
 
 A sprayed packet takes the path of its choice. `imagePath` is the path of a choice that the image
 stores, as the validator reads it (`live_sprayed_data_path`), and `Lively` what
-`validate_live_packet_choices` checks of these choices. `choice_decoded` is about any choice that the
+`validate_live_packet_choices` checks of these choices. `Lively.decodes` is about any choice that the
 run stores later: its path is a path of the fabric between the two hosts of the flow, so
 `Wiring.Decoded` holds for the paths of the whole run. -/
 

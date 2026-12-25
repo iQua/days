@@ -4,7 +4,7 @@ import Proof.Accept.Images.StageSource
 /-! # A compiled image with a constant source and a stage at the same host
 
 The compiler makes the image of [StageSource.toml](../../../../tests/accept/StageSource.toml): the host 0 has a constant source and a
-compute stage. The validator accepts it, so `accepted_run_on_spec` ([RunOnSpec.lean](../../Accept/RunOnSpec.lean)) has a premise that such an
+compute stage. The validator accepts it, so the theorem on accepted images ([RunOnSpec.lean](../../Accept/RunOnSpec.lean)) has a premise that such an
 image meets. `stage_refused` shows why `ConstantsAll` asks only for the places without a stage: the compute stage fails
 `constant_shape`. -/
 

@@ -1,4 +1,4 @@
-import Proof.Dispatch.HostMoves
+import Proof.Dispatch.OnSpec.Path
 import Proof.Dcqcn.Admission
 import Proof.Dcqcn.Preserve
 
@@ -63,70 +63,5 @@ theorem noticed {node : event.NodeId} {a : Raw} {flow : event.FlowId} {g g' : im
       | (simp at eq; done)
       | exact ⟨_, ‹g.kind = .Dcqcn _›⟩
   exact all _ step _ rfl
-
-section
-variable {g g' : image.FlowGeneratorState} {d : image.DcqcnGenerator}
-
-/-- The calls for the other sources refuse a DCQCN source. -/
-theorem constantless' {a : Raw} {p : image.PacketDescriptor} {next next' nodes stop : U64} {o} (kind : g.kind = .Dcqcn d)
-    (step : scalar.source.constant a.target nodes stop a p g next = ok (.Ok o, g', next')) : False := by
-  have all : Sizes.Holds (scalar.source.constant a.target nodes stop a p g next) fun res => ∀ t, res.1 = .Ok t → False := by
-    unfold scalar.source.constant
-    simp only [kind]
-    unwind
-    all_goals intro t eq; simp at eq
-  exact all _ step _ rfl
-
-theorem rateless {a : Raw} {p : image.PacketDescriptor} {next sourced seq total nodes stop : U64} {o} (kind : g.kind = .Dcqcn d)
-    (step : scalar.source.rate a.target nodes stop a p g next sourced = ok (.Ok o, g', seq, total)) : False := by
-  have all : Sizes.Holds (scalar.source.rate a.target nodes stop a p g next sourced) fun res => ∀ t, res.1 = .Ok t → False := by
-    unfold scalar.source.rate
-    simp only [kind]
-    unwind
-    all_goals intro t eq; simp at eq
-  exact all _ step _ rfl
-
-end
-
-/-- **Each listed call that writes a DCQCN source keeps it admitted**, on a host without stages, at an event that is not
-    after the stop. -/
-theorem Fed.moved {k : HostArm.Kept} {a : Raw} {g g' : image.FlowGeneratorState} {d : image.DcqcnGenerator}
-    (move : Moved k a g g') (alone : ¬Staged k.state.stages.val) (time : a.key.time_ns.val ≤ k.net.stop_time_ns.val)
-    (kind : g.kind = .Dcqcn d) (fed : Fed k.net.stop_time_ns g d) :
-    ∃ d', g'.kind = .Dcqcn d' ∧ Fed k.net.stop_time_ns g' d' := by
-  cases move with
-  | start staged _ => exact absurd staged alone
-  | pair was => rcases was with ⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩ <;> cases kind.symm.trans is
-  | tallied one =>
-    obtain ⟨limit, le, h⟩ := fed
-    exact ⟨d, kind, limit, le, kind, h.config, h.valid, h.den, h.mirror, h.bytes, h.predicted, h.interval, h.window, h.room⟩
-  | tcpAck route step => unfold scalar.tcp.feedback at step; simp [kind] at step
-  | tcpSend step => unfold scalar.tcp.prepare at step; simp [kind] at step
-  | tcpFirst step => unfold scalar.tcp.initial at step; simp [kind] at step
-  | tcpExpire step => unfold scalar.tcp.timeout at step; simp [kind] at step
-  | constant count step => exact (constantless' kind step).elim
-  | @source _ _ _ _ _ _ _ _ source step =>
-    cases source with
-    | Compute => exact step.elim
-    | Dcqcn =>
-      obtain ⟨count, t, _, run, _⟩ := step
-      obtain ⟨d1, is⟩ := due run
-      cases kind.symm.trans is.1
-      have admitted := fed.now (by rw [is.2.2.2]; exact time)
-      obtain ⟨d', h⟩ := tick_preserves _ _ _ _ _ _ _ _ _ is admitted _ _ _ _ run
-      exact ⟨d', h.kind, _, le_rfl, h⟩
-    | Rate =>
-      obtain ⟨_, _, _, step, _⟩ := step
-      exact (rateless kind step).elim
-  | cnp step =>
-    obtain ⟨limit, le, h⟩ := fed
-    obtain ⟨d', h'⟩ := feedback_preserves _ _ _ h _ step
-    exact ⟨d', h'.kind, limit, le, h'⟩
-  | @ends message _ stage _ _ _ _ staged step =>
-    cases message with
-    | true => unfold StageEnds scalar.stage.notify at step; simp [kind] at step
-    | false =>
-      obtain ⟨s, _, is, _⟩ := step.computes
-      exact absurd (staged s is) alone
 
 end DispatchProof.OnSpec

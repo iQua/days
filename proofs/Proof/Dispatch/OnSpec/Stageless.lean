@@ -57,15 +57,6 @@ theorem unstaged_ensues (none' : b.causes = noCauses) (starts : Ensues net node 
   · exact ⟨rfl, rfl⟩
   · exact absurd (by rw [none']; rfl) some'
 
-theorem unstaged_follows {ended : Option (U64 × U64 × U64)} (alone : ¬Staged b.stages.val) (none' : b.causes = noCauses)
-    (follows : PairFollows net node now ended ack b ms c) : ms = [] ∧ c = b := by
-  cases ended with
-  | none => exact follows
-  | some t =>
-    obtain ⟨_, ends, starts⟩ := follows
-    obtain rfl := unstaged_ends alone ends
-    exact unstaged_ensues none' starts
-
 /-- A delivery at a host without stages moves no counter and releases nothing. The index only counts the look-up. -/
 theorem unstaged_counts {gens gens' : stage_index.ProbedTable image.FlowGeneratorState}
     {stages stages' : stage_index.ProbedTable (Option image.CollectiveStage)} {index index' : stage_index.HostStageIndex}

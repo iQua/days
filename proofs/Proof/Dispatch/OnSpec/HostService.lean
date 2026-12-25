@@ -132,11 +132,4 @@ theorem sends_of {write} {net : image.SimulationImage} (now : OccursAt net slot 
   change _ ∈ (_ ++ servicePair s d arr next).map Recorded.wire
   simp [servicePair]
 
-theorem host_sends {net : image.SimulationImage} (now : OccursAt net slot input.privateState.rest)
-    (queue : ∀ p, takes input.privateState.rest.net input.privateState.rest.state input.privateState.waiting ≠ some (.sender p))
-    (call : Serves r.image r.port h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
-    HostSends r r.port a seq input res ∨ Rests r a mark seq input res := by
-  have := sends_of (write := fun _ d => d) now queue (by rw [writing_none rfl]; exact call)
-  rwa [writing_none rfl] at this
-
 end DispatchProof.OnSpec

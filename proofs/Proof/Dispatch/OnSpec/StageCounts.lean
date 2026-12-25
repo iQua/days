@@ -6,7 +6,7 @@ import Proof.Dispatch.StageDone
 The end of a flow at its own host, and data or a message from another host, move the counters of the stages that wait for
 the flow. `CountedAt` says so without the index of the host: each stage that lists the flow and still waits takes one
 `StageSpec.advance`, and no other record changes. `completed_at` and `delivered_at` prove it for the two shipped calls.
-A call that leaves no cause has moved no counter (`completed_quiet`, `delivered_quiet`). The witness is in `StageWitness`. -/
+A call that leaves no cause has moved no counter (`delivered_quiet`). The witness is in `StageWitness`. -/
 
 namespace DispatchProof.OnSpec
 

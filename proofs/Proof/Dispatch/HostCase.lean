@@ -195,24 +195,6 @@ theorem Fits.token {image : SimulationImage (family (Role Kept))} {net : RustTim
   rw [← (Transport.roce.inj eq).1]
   exact given.tokens h0 first g0 there _ old
 
-/-- `Fits.token` for an HPCC pair. -/
-theorem Fits.hpcc_token {image : SimulationImage (family (Role Kept))} {net : RustTime.image.SimulationImage}
-    {reached : Reached Kept} {x : Rust} (given : Fits image net reached) (still : Still net x)
-    {h : RustTime.image.HostState} (host : h ∈ states x.hosts) {g : RustTime.image.FlowGeneratorState}
-    (sender : g ∈ h.generators.val) {q : hpcc.HpccGenerator} (hpcc : g.kind = .Hpcc q) :
-    (image.packetIdentity q.pacing_timer_payload.val).kind = .rocePacingTimer := by
-  have here : h.generators.val.map fixedOf ∈ (senders x).map (·.map fixedOf) :=
-    List.mem_map_of_mem (List.mem_map_of_mem (f := fun h : RustTime.image.HostState => h.generators.val) host)
-  rw [still.fixed] at here
-  obtain ⟨h0, first, same⟩ := List.mem_map.mp here
-  have inside : fixedOf g ∈ h0.generators.val.map fixedOf := same ▸ List.mem_map_of_mem sender
-  obtain ⟨g0, there, eq⟩ := List.mem_map.mp inside
-  have eq := congrArg Prod.snd eq
-  simp only [fixedOf, hpcc] at eq
-  cases old : g0.kind <;> rw [old] at eq <;> first | cases eq; done | skip
-  rw [← (Transport.hpcc.inj eq).1]
-  exact given.hpcc_tokens h0 first g0 there _ old
-
 /-- The end of one packet changes no other packet. -/
 theorem drop_other {m m' : Nat → Option (StoreSpec.Entry RustTime.image.PacketDescriptor)} {p q : Nat} {b : Bool}
     (drops : StoreSpec.drop m q b = .ok m') (other : p ≠ q) : m' p = m p := by

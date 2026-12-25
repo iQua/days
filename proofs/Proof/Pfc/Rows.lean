@@ -71,7 +71,4 @@ def packetRow (p : PacketDescriptor) : PacketRow :=
 def holders (sets : Sets OrderedSet) : List (List Nat) :=
   sets.val.map fun s => (OrderedSet.ids s).map UScalar.val
 
-def atThree {T : Type} (empty value : T) : Sets T :=
-  Aeneas.Std.Array.from [empty, empty, empty, value, empty, empty, empty, empty] rfl
-
 end PfcControl.Rows

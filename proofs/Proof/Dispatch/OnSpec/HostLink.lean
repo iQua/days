@@ -186,9 +186,6 @@ theorem LinkStep.served {node : event.NodeId} {class' : U8} {place : Usize} {g g
 
 /-! ## The link at the start of a step -/
 
-theorem credit_unrecorded (port : Option image.HostPfcState) : creditOf (unrecorded port) = creditOf port := by
-  rcases port with _ | ⟨_, _, _ | (_ | _ | _), _⟩ <;> rfl
-
 /-- **In each state of the run** the senders that wait at the card of a host are those that have a packet to send now. -/
 theorem OccursAt.attended {slot : Nat} {k : HostArm.Kept} (now : OccursAt net slot k) :
     Attended net k.state.generators.val (waitingOf k.state.pfc) := by

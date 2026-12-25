@@ -3,8 +3,8 @@ import Proof.Dispatch.Determinism
 
 /-! # Steps that no row accepts
 
-Each theorem takes a wrong step of a run without Swift and says that no row of `OnSpec` holds for it. `host_rows`, `arrival_rows` and
-`switch_rows` say which rows an event can have: the kind of the event selects them, and for a packet that arrives, the kind of the packet. The last
+Each theorem takes a wrong step of a run without Swift and says that no row of `OnSpec` holds for it. `ready_rows`, `timeout_rows`, `pacing_rows` and
+`arrival_rows` say which rows an event can have: the kind of the event selects them, and for a packet that arrives, the kind of the packet. The last
 part is about steps that change a receiver, a sender or the link in a field that the step may not touch. -/
 
 namespace DispatchProof.OnSpec

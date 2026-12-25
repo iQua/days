@@ -8,9 +8,8 @@ import Proof.Dispatch.OnSpec.SwiftService
 `SwiftOnSpec` has the rows of a run without Swift (`OnSpec`) and one row for each step that only a run with Swift has: Swift data and the drain
 timer at a receiver, and a packet that leaves with its time stamp. The tick, the timeout and the feedback of a Swift sender are rows of
 `OnSpec`, because the queue pairs of all transports share them. `swift_run_on_spec` says that every step of the shipped run has a row, without an
-exception. [SwiftWitness.lean](SwiftWitness.lean) checks the premises about the image on a compiled image, and [SwiftFirst.lean](SwiftFirst.lean)
-runs the shipped code for the first segment. [StagesSwiftRun.lean](../../Accept/StagesSwiftRun.lean) is a run that meets all
-premises. -/
+exception. [SwiftFirst.lean](SwiftFirst.lean) runs the shipped code for the first segment, and
+[StagesSwiftRun.lean](../../Accept/StagesSwiftRun.lean) is a run that meets all premises. -/
 
 namespace DispatchProof.OnSpec
 
@@ -28,11 +27,14 @@ inductive SwiftOnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Pro
   | switch {id slot parent input res} (row : OnSpec r seq ⟨⟨id, .switch, slot⟩, parent, input, res⟩) :
       SwiftOnSpec r seq ⟨⟨id, .switch, slot⟩, parent, input, res⟩
   /-- The card of the host takes a sender, and its next packet leaves. A Swift packet gets its departure time. -/
-  | turns {id slot a mark input res} (on : a.kind = .TxReady) (row : SwiftTurns r a seq input res) : SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  | turns {id slot a mark input res} (on : a.kind = .TxReady) (row : SwiftTurns r a seq input res) :
+      SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The card of the host takes the first packet of the queue whose class is not paused. A Swift packet gets its departure time. -/
-  | sends {id slot a mark input res} (on : a.kind = .TxReady) (row : SwiftSends r a seq input res) : SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  | sends {id slot a mark input res} (on : a.kind = .TxReady) (row : SwiftSends r a seq input res) :
+      SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A wake-up that finds nobody for the card. -/
-  | rests {id slot a mark input res} (on : a.kind = .TxReady) (row : Rests r a mark seq input res) : SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  | rests {id slot a mark input res} (on : a.kind = .TxReady) (row : Rests r a mark seq input res) :
+      SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- Data arrives at a Swift receiver. -/
   | segment {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : SwiftSegment r.net r.values.content a mark seq input res) :
       SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩

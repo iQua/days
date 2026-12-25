@@ -28,10 +28,6 @@ def waking (o : scalar.ChildEmission) : Bool := match o.kind with
   | .TxReady => true
   | _ => false
 
-/-- A pacing or retransmission timer does not wake the transmitter. -/
-theorem waking_timers (a : Raw) (tick deadline : Option U64) : (timerOps a tick deadline).any waking = false := by
-  cases tick <;> cases deadline <;> rfl
-
 theorem waking_next (node : event.NodeId) (n : Option (event.PayloadId × U64)) : (next node n).toList.any waking = false := by
   cases n <;> rfl
 

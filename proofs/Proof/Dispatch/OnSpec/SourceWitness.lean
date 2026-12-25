@@ -116,7 +116,7 @@ theorem constant_returns : ∃ d g seq, scalar.source.constant 0#u64 6#u64 10000
     packet source 1#u64 = ok (.Ok (some (d, 1000#u64)), g, seq) := by
   evaluate [source, shape, packet]
 
-/-- **The premises of `emitters_run` and `numbering_run` about the sources of the image hold together.** -/
+/-- **What the theorems on a run assume of the sources of the image holds together.** -/
 theorem constant_premises : OnSpec.ConstantsAll constant ∧ OnSpec.PacketsApart constant ∧ OnSpec.Silent constant ∧ HostArm.OneSender constant :=
   ⟨constants, .of (by decide +kernel), fun q mq notice => (by look [] at mq; subst mq; cases notice), alone (g := source) (by look [])⟩
 
