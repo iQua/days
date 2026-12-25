@@ -524,7 +524,10 @@ fn export(config: &Path, dir: &Path, cut: Option<u64>) -> Result<(), Box<dyn std
 }
 ```
 
-The directory holds 30 CSV files. Every table has its header even when it has no rows. Each mode
+The directory holds 30 CSV files. Every table has its header even when it has no rows. The column
+`pfc` of `queues.csv` is 1 for a queue that has rows in `pauses.csv`. At a switch this means that the
+queue has PFC. At a host it means PFC, link credits or RoCE senders, because `pauses.csv` also lists
+the senders that wait for the card. Each mode
 reads the tables it needs and stops with an error if one of them is missing. The tests `tests/leanguard_switch_replay.rs`, `tests/leanguard_transport/mod.rs` and
 `tests/leanguard_collective_replay.rs` write such directories.
 

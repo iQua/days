@@ -95,6 +95,7 @@ impl ProducerWitnesses {
                         h.departed_packets
                     )
                     .unwrap();
+                    // `pfc` says that the host has rows in `pauses`, as a host with only a card does.
                     writeln!(
                         self.queues,
                         "{at},{id},0,{},{},{},{},{},,,,,,,,host_fifo,,,,,,,",
