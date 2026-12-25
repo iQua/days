@@ -124,3 +124,28 @@ fn nvlink_lowering_refusals_keep_their_messages() {
          no message delay (a message of 0 bytes)"
     );
 }
+
+/// Only stages are refused with the default chunk policy: a ring inside one server is a delay.
+#[test]
+fn one_explicit_channel_with_stages_needs_uniform_floor() {
+    let channel = |text: &str, sinks: &str, ring: &str| {
+        let channel = format!("channels = [[{ring}]]");
+        assert!(text.contains(sinks), "{text}");
+        text.replace(sinks, &channel)
+    };
+    let local = channel(&local_ring(), "sinks = [1, 0]", "0, 1");
+    compile(&local).expect("a folded ring emits no stage");
+    let spread = channel(
+        MINI,
+        "sinks = [1, 2, 3, 4, 5, 6, 7, 0]",
+        "0, 1, 2, 3, 4, 5, 6, 7",
+    );
+    assert_eq!(
+        compile(&spread).unwrap_err().to_string(),
+        "invalid scenario: a collective of one explicit ring channel requires chunk = \
+         \"UniformFloor\"; for EqualRemainderLast, omit `channels` and list the ring in \
+         `sources` and `sinks`"
+    );
+    let floor = spread.replace("channels =", "chunk = \"UniformFloor\"\nchannels =");
+    compile(&floor).expect("one channel of floored messages");
+}

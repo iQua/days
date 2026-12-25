@@ -641,6 +641,7 @@ SendRecv flow_count must be 2: sources = [sender, receiver]
 AllToAll takes `sources` only: no `sinks`
 TCP collective byte size 2 must be at least flow_count 3
 a collective of several ring channels requires chunk = "UniformFloor"
+a collective of one explicit ring channel requires chunk = "UniformFloor"; for EqualRemainderLast, omit `channels` and list the ring in `sources` and `sinks`
 every ring channel must order exactly the collective's sources
 `[collective.alltoall]` sizes apply to an AllToAll only
 a seeded all-to-all's size 3000 must equal tokens x topk x bytes_per_copy

@@ -7852,6 +7852,17 @@ fn canonical_flows<const CAPTURE: bool>(
             groups = resolve_stage_groups(&collectives, &computes)?;
         }
     }
+    // The folded rings are gone and a single rank has no stages, so these rings have some.
+    if collectives.iter().any(|key| {
+        key.flow_count > 1
+            && key.channels().len() == 1
+            && key.chunk == CollectiveChunkPolicy::EqualRemainderLast
+    }) {
+        return Err(CompileError::Invalid(
+            "a collective of one explicit ring channel requires chunk = \"UniformFloor\"; for EqualRemainderLast, omit `channels` and list the ring in `sources` and `sinks`"
+                .to_owned(),
+        ));
+    }
 
     if CAPTURE {
         *groups_csv = witnesses::groups_csv(&collectives, &computes, streams, &folded);
