@@ -985,6 +985,26 @@ ack_size_bytes = 60
         ObservationMode::Full,
         &[(true, 256), (false, 32)],
     );
+
+    // The channels of the credit returns start large enough: no attempt fails.
+    #[cfg(all(feature = "metal", target_vendor = "apple"))]
+    {
+        let config = days_executor::MetalConfig {
+            max_capacity_retries: 0,
+            ..Default::default()
+        };
+        let run = days_executor::run_metal(&image, None, config).unwrap();
+        assert_eq!(run.result, expected);
+    }
+    #[cfg(feature = "cuda")]
+    {
+        let config = days_executor::CudaConfig {
+            max_capacity_retries: 0,
+            ..Default::default()
+        };
+        let run = days_executor::run_cuda(&image, None, config).unwrap();
+        assert_eq!(run.result, expected);
+    }
 }
 
 #[cfg(all(feature = "metal", feature = "viz", target_vendor = "apple"))]
