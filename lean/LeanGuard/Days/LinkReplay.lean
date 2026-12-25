@@ -230,12 +230,20 @@ private def senderStates (sources senders : String) :
 /-- The waiting sender that the card of a host serves now, if the queue does not go first. Its
 order is that of the flow numbers. `queued` is the first packet of the queue that may leave. A
 control packet goes before every sender. The queue has the place after the last sender. -/
-private def turn (ps : Pauses) (id next : Nat) (queued : Option Packet) : Option Nat :=
+def turn (ps : Pauses) (id next : Nat) (queued : Option Packet) : Option Nat :=
   let open_ := (List.range 8).flatMap fun priority =>
     let held := ps.getD (id, priority) {}
     if held.controllers.isEmpty then held.waiting else []
   if queued.any isControl then none
   else (open_.filter (next ≤ ·)).min? <|> (if queued.isNone then open_.min? else none)
+
+/-- The flow number from which the card goes on after the packet `p` has left. `sender` is the sender
+that built it, or nobody if it was in the queue. After a packet of the queue the round starts again,
+unless it is a control packet, which does not take part in the round. -/
+def turnAfter (served : Nat) (sender : Option Nat) (p : Packet) : Nat :=
+  match sender with
+  | some flow => flow + 1
+  | none => if isControl p then served else 0
 
 /-- A sender waits exactly while it is scheduled and has no tick. -/
 private def wait (net : Network) (ps : Pauses) (ticks : Std.HashSet Nat)
@@ -357,7 +365,7 @@ def replay (net : Network) (cs : Channels) (run : Run) (fresh : Bool)
         let [p] := created | throw s!"line {line}: no frame of flow {flow}, whose turn it is"
         require line (p.flow == flow && isFrame p && p.payload == id + count * n.payload &&
           row.enqueued == [p.payload]) "a frame of a sender whose turn it is not"
-        served := served.insert id (flow + 1)
+        served := served.insert id (turnAfter (served.getD id 0) sender p)
         q := {q with ready := false, busy := some (p.payload, 0)}
         n := {n with payload := n.payload + 1, sourced := n.sourced + 1}
         let timers := child.filter (fun c => c.kind == "pacing_timer" || c.kind == "timeout")
@@ -366,7 +374,7 @@ def replay (net : Network) (cs : Channels) (run : Run) (fresh : Bool)
       q := next
       if let some (pid, hop) := chosen then
         let p ← lookup packets pid "selected packet"
-        if n.host && !isControl p then served := served.insert id 0
+        if n.host then served := served.insert id (turnAfter (served.getD id 0) sender p)
         if !n.host then depths := depths.insert id (depths.getD id 0 - p.bytes)
         if q.pfc && !n.host then
           let f ← lookup net.flows p.flow "flow"
