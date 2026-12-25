@@ -34,11 +34,16 @@ impl Random {
 
 fn deque(random: &mut Random) -> Value {
     let mut queue = VecDeque::new();
-    let steps = (0..STEPS).map(|_| match random.below(9) {
+    let steps = (0..STEPS).map(|_| match random.below(10) {
         0..=2 => {
             let x = random.next();
             queue.push_back(x);
             json!(["push_back", x, null])
+        }
+        3 => {
+            let x = random.next();
+            queue.push_front(x);
+            json!(["push_front", x, null])
         }
         4 | 5 => json!(["pop_front", 0, queue.pop_front()]),
         6 => {
@@ -115,7 +120,9 @@ fn set(random: &mut Random) -> Value {
             ("remove", set.remove(&x))
         };
         let copy = set.clone();
-        json!([name, x, changed, set.len(), copy, y, set.contains(&y)])
+        let mut range = set.range(y..);
+        let from = [(); 3].map(|()| range.next());
+        json!([name, x, changed, set.len(), copy, y, set.contains(&y), from])
     });
     steps.collect()
 }
@@ -139,11 +146,15 @@ fn slice(random: &mut Random) -> Value {
         heaviest.sort_unstable_by_key(|(i, word)| (u64::MAX - *word, *i));
         heaviest.truncate(5);
         let [a, b] = [0, 1].map(|_| [random.below(3), random.below(3)]);
+        // A shift by 64 gives zero, which has no lowest one bit.
+        let bits = random.next().checked_shl(random.below(65) as u32);
+        let bits = bits.unwrap_or(0);
         let core = json!([
             [words.first(), last, left],
             [wide, wide.saturating_mul(1), wide.saturating_mul(2)],
             [a, b, (a[0], a[1]) >= (b[0], b[1])],
-            heaviest
+            heaviest,
+            [bits, bits.trailing_zeros(), std::slice::from_ref(&bits)]
         ]);
         json!([words, sorted, joined, rest, first, core])
     });
