@@ -7876,10 +7876,15 @@ fn canonical_flows<const CAPTURE: bool>(
         .collect::<Vec<_>>();
     // Rings in rank order (every TOML ring without `channels`) need no layout table.
     let layouts = if collective_table.iter().any(CollectiveLayout::needed) {
+        let matrices = SeededMatrices::of(
+            collective_table
+                .iter()
+                .filter_map(|key| Some((key.seeded()?, key.flow_count))),
+        );
         collective_table
             .iter()
             .map(|semantic| {
-                CollectiveLayout::of(semantic, &SeededMatrices).map_err(|error| {
+                CollectiveLayout::of(semantic, &matrices).map_err(|error| {
                     CompileError::Invalid(match error {
                         stages::LayoutError::Group => "collective group exceeds usize".to_owned(),
                         stages::LayoutError::Seeded => {
@@ -7977,12 +7982,45 @@ struct StagePlan<'a> {
     computes: &'a [ComputeKey],
 }
 
-/// The seeded all-to-all matrices, from the executor's shared implementation.
-struct SeededMatrices;
+/// The copies of each seeded routing from rank to rank, from the executor's shared implementation.
+/// Collectives that differ only in `transpose` and `bytes_per_copy` share one routing.
+struct SeededMatrices(BTreeMap<(SeededAllToAll, u64), Option<Vec<u64>>>);
 
+impl SeededMatrices {
+    fn of<'a>(declared: impl Iterator<Item = (&'a SeededAllToAll, u64)>) -> Self {
+        let mut routings = BTreeMap::new();
+        for (seeded, n) in declared {
+            let routing = Self::routing(seeded);
+            routings
+                .entry((routing, n))
+                .or_insert_with(|| routing.bytes(n));
+        }
+        Self(routings)
+    }
+
+    fn routing(seeded: &SeededAllToAll) -> SeededAllToAll {
+        SeededAllToAll {
+            transpose: false,
+            bytes_per_copy: 1,
+            ..*seeded
+        }
+    }
+}
+
+/// [`SeededAllToAll::bytes`]
 impl stages::Matrices for SeededMatrices {
     fn bytes(&self, seeded: &SeededAllToAll, n: u64) -> Option<Vec<u64>> {
-        seeded.bytes(n)
+        let copies = self.0.get(&(Self::routing(seeded), n))?.as_ref()?;
+        let n = n as usize;
+        let scaled = |pair: usize| {
+            let pair = if seeded.transpose {
+                pair % n * n + pair / n
+            } else {
+                pair
+            };
+            copies[pair].checked_mul(seeded.bytes_per_copy)
+        };
+        (0..copies.len()).map(scaled).collect()
     }
 }
 
@@ -8759,8 +8797,8 @@ fn mix_seed(mut value: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        AfterGroups, CollectiveKey, ComputeKey, FlowInput, RoceTrafficKey, SourceFlow, SourceRoce,
-        SourceTraffic, parsed_decimal,
+        AfterGroups, CollectiveKey, ComputeKey, FlowInput, RoceTrafficKey, SeededMatrices,
+        SourceFlow, SourceRoce, SourceTraffic, parsed_decimal, stages::Matrices,
     };
 
     const RAIL: &str = include_str!("../../configs/rail/rail_mini_tcp_allgather.toml");
@@ -8798,6 +8836,43 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn seeded_collectives_of_one_routing_share_its_derivation() {
+        let base = super::SeededAllToAll {
+            seed: 7,
+            matrix: 0,
+            group: 1,
+            transpose: false,
+            experts: 16,
+            topk: 3,
+            tokens: 50,
+            bytes_per_copy: 1,
+            skew: super::RoutingSkew::Zipf1,
+        };
+        let (n, mut declared) = (8, Vec::new());
+        // No matrix has 15 experts on 8 ranks.
+        for (matrix, experts) in [(0, 16), (1, 16), (2, 15)] {
+            for transpose in [false, true] {
+                for bytes_per_copy in [1, 4_608, u64::MAX] {
+                    declared.push(super::SeededAllToAll {
+                        matrix,
+                        experts,
+                        transpose,
+                        bytes_per_copy,
+                        ..base
+                    });
+                }
+            }
+        }
+        let matrices = SeededMatrices::of(declared.iter().map(|seeded| (seeded, n)));
+        assert_eq!(matrices.0.len(), 3, "one derivation for each routing");
+        for seeded in &declared {
+            assert_eq!(matrices.bytes(seeded, n), seeded.bytes(n), "{seeded:?}");
+        }
+        assert!(matrices.bytes(&declared[4], n).is_some());
+        assert!(matrices.bytes(&declared[5], n).is_none(), "overflow");
     }
 
     #[test]
