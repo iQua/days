@@ -2472,6 +2472,29 @@ impl MetalPlan {
         let mut node_state = vec![0_u64; node_count * NODE_WORDS];
         let mut generators = vec![0_u64; image.flows.len().max(1) * GENERATOR_WORDS];
 
+        let mut scheduler_state =
+            prepare_device_schedulers(image).map_err(MetalError::Validation)?;
+        let pfc_param = if (has_pfc || has_card) && !has_credit {
+            scheduler_state.reserve_exact(dimensions.scheduler - scheduler_state.len());
+            let offset = crate::device_pfc::append_pfc_region(image, &mut scheduler_state)
+                .map_err(MetalError::Validation)?;
+            debug_assert_eq!(scheduler_state.len(), dimensions.scheduler);
+            offset.map_or(NONE, |offset| offset as u64)
+        } else if has_credit {
+            scheduler_state.reserve_exact(dimensions.scheduler - scheduler_state.len());
+            let offset = crate::device_credit::append_credit_region(image, &mut scheduler_state)
+                .map_err(MetalError::Validation)?;
+            debug_assert_eq!(scheduler_state.len(), dimensions.scheduler);
+            match offset {
+                Some(offset) => crate::device_credit::encode_credit_region_offset(offset)
+                    .map_err(MetalError::Validation)?,
+                None => NONE,
+            }
+        } else {
+            NONE
+        };
+        let pfc_region = crate::device_credit::pfc_region_offset(pfc_param);
+
         for node in &image.nodes {
             let slot = node.id.0 as usize;
             let base = slot * NODE_WORDS;
@@ -2593,6 +2616,13 @@ impl MetalPlan {
                         for payload in &queue.queue {
                             let packet = packet_for(&initial_by_payload, *payload)?;
                             let mut record = packet_record(packet);
+                            record[4] = crate::device_pfc::packet_monitor(
+                                image,
+                                &scheduler_state,
+                                pfc_region,
+                                packet,
+                                node.id,
+                            );
                             record[10] |= crate::device_spray::encode_spray_bits(image, packet.id);
                             queue_push_host(
                                 slot,
@@ -2612,28 +2642,6 @@ impl MetalPlan {
                 }
             }
         }
-
-        let mut scheduler_state =
-            prepare_device_schedulers(image).map_err(MetalError::Validation)?;
-        let pfc_param = if (has_pfc || has_card) && !has_credit {
-            scheduler_state.reserve_exact(dimensions.scheduler - scheduler_state.len());
-            let offset = crate::device_pfc::append_pfc_region(image, &mut scheduler_state)
-                .map_err(MetalError::Validation)?;
-            debug_assert_eq!(scheduler_state.len(), dimensions.scheduler);
-            offset.map_or(NONE, |offset| offset as u64)
-        } else if has_credit {
-            scheduler_state.reserve_exact(dimensions.scheduler - scheduler_state.len());
-            let offset = crate::device_credit::append_credit_region(image, &mut scheduler_state)
-                .map_err(MetalError::Validation)?;
-            debug_assert_eq!(scheduler_state.len(), dimensions.scheduler);
-            match offset {
-                Some(offset) => crate::device_credit::encode_credit_region_offset(offset)
-                    .map_err(MetalError::Validation)?,
-                None => NONE,
-            }
-        } else {
-            NONE
-        };
 
         for event in &image.initial_events {
             // As in Scalar's `host_retransmission_timeout`, a RoCE or HPCC timeout carries the

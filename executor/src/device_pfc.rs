@@ -40,8 +40,10 @@
 
 use std::collections::BTreeSet;
 
+use crate::validate::packet_incoming_link_at;
 use crate::{
-    HostState, LinkId, NodeId, NodeKind, PfcQueueState, SimulationImage, SwitchQueueState,
+    HostState, LinkId, NodeId, NodeKind, PacketDescriptor, PfcQueueState, SimulationImage,
+    SwitchQueueState,
 };
 
 pub(crate) const NONE: u64 = u64::MAX;
@@ -505,6 +507,32 @@ pub(crate) fn append_pfc_region(
     }
     debug_assert_eq!(words.len() - region, pfc_region_words(image));
     Ok(Some(region))
+}
+
+/// The ingress record that counts a packet in the queue of `node`, or [`NONE`]. The kernels write it
+/// into the target word of the queue record at admission, and the planner does so for the packets
+/// that an image starts with.
+pub(crate) fn packet_monitor(
+    image: &SimulationImage,
+    words: &[u64],
+    region: Option<usize>,
+    packet: PacketDescriptor,
+    node: NodeId,
+) -> u64 {
+    let row = region.map_or(NONE, |region| words[region + node.0 as usize]);
+    if row == NONE {
+        return NONE;
+    }
+    let Some(link) = packet_incoming_link_at(image, &packet, node) else {
+        return NONE;
+    };
+    let priority = image.flows[packet.flow.0 as usize].packet_priority(packet.kind);
+    let (count, first) = (words[row as usize + 1], words[row as usize + 4]);
+    (0..count)
+        .map(|index| first + index * PFC_INGRESS_WORDS as u64)
+        .find(|&ingress| words[ingress as usize + INGRESS_LINK] == link.0)
+        .filter(|&ingress| words[ingress as usize + INGRESS_XOFF + usize::from(priority)] != 0)
+        .unwrap_or(NONE)
 }
 
 /// Restores a host's egress pause sets and its card from its PFC row, and checks that the host still
