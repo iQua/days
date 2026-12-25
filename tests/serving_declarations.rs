@@ -7,7 +7,9 @@ use std::collections::BTreeSet;
 
 use days::scenario::workload::Workload;
 use days::serving::graft::{Graft, Instance};
-use days_executor::{Backend, FlowGeneratorKind, NodeKind, SimulationImage, ValidatedImage};
+use days_executor::{
+    Backend, FlowGeneratorKind, FlowGeneratorState, NodeKind, SimulationImage, ValidatedImage,
+};
 use serving_helpers::{MINI, kv};
 
 fn instances() -> [Instance; 2] {
@@ -176,7 +178,12 @@ fn a_second_priority_is_ready_on_switches_without_host_pfc() {
     std::fs::write(temp.path(), scenario).unwrap();
     let mut run = Graft::new(temp.path(), Some(&kv(0, 4, 9000, 1)), &[], 9000, 1000).unwrap();
     let image = run.image();
-    assert!(image.host_states.iter().all(|h| h.pfc.is_none()));
+    // Without PFC on host links only a host with a RoCE sender has the record, for its card.
+    for host in &image.host_states {
+        let roce = |g: &FlowGeneratorState| matches!(g.kind, FlowGeneratorKind::Roce(_));
+        let record = host.generators.iter().any(roce).then(Default::default);
+        assert_eq!(host.pfc.as_deref(), record.as_ref());
+    }
     for switch in &image.switch_states {
         for ingress in &switch.queues[0].pfc_state().unwrap().ingresses {
             assert_eq!(ingress.max_frame_bytes, [0, 0, 0, 9000, 9000, 0, 0, 0]);
