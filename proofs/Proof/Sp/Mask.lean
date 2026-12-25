@@ -36,14 +36,14 @@ partial release by one of several controllers. Event ordering and the
 absence of a missed service across timestamps are dispatch premises. -/
 theorem control_step {p : PfcControl.Port} {f : PfcControl.Frame}
     {r : PfcControlTransitionRecord} {g : Global} {st : SchedulerState}
-    (record : PfcControl.Switch.RecordView r (PfcControl.step .switch p f).record)
+    (record : PfcControl.Switch.RecordView r (PfcControl.step p f).record)
     (strict : (p.mask.getD f.header.priority []).Pairwise (· < ·))
     (line : Nat) (rate : Option Nat)
     (lookup : g.schedulers.getD (SpSpec.schedulerId r.node.val r.queue_id.val) {rate} = st)
     (speed : st.rate = rate) (prior : Mask p.mask st.paused)
     (timely : st.observed.any (· < r.key.time_ns.val) = true → st.idleWithWork = false) :
     ∃ changed id, sp_changed r = ok changed ∧ sp_scheduler_id r.node r.queue_id = ok id ∧
-    let m := (PfcControl.step .switch p f).port.mask
+    let m := (PfcControl.step p f).port.mask
     if changed then
       ∃ xs, Mask m xs ∧ step line g (controlEvent r id rate) =
         .ok (setScheduler g id.val {st with paused := xs, observed := some r.key.time_ns.val})
@@ -51,13 +51,13 @@ theorem control_step {p : PfcControl.Port} {f : PfcControl.Frame}
   obtain ⟨changed, call, edge⟩ := control_refines record strict
   obtain ⟨id, get, value⟩ := scheduler_id_refines r.node r.queue_id
   refine ⟨changed, id, call, get, ?_⟩
-  let m := (PfcControl.step .switch p f).port.mask
+  let m := (PfcControl.step p f).port.mask
   let c := f.header.priority
   have phase : r.key.phase.val = 0 := congrArg DaysExecutor.EventKey.phase record.key
   have cls : r.priority.val = c := record.priority
   have other (k : Nat) (ne : k ≠ c) : k ∈ st.paused ↔ m.getD k [] ≠ [] := by
     rw [prior.2, show m.getD k [] = p.mask.getD k [] from
-      PfcControl.step_other_priority .switch p f ne]
+      PfcControl.step_other_priority p f ne]
   change (if changed then some (controlKind r.action) else none) =
     SpSpec.edge (p.mask.getD c []) (m.getD c []) at edge
   have seen := prior.2 c

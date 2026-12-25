@@ -77,7 +77,7 @@ private theorem next_token (rep : SpSpec.Represents (level t) xs history) (m : P
       if pending then none
       else (SpSpec.select (level t) (allowed m) history).map fun p => p.2.id.val := by
   rw [← rep.first]
-  simp only [SwitchRole.completion, port, Host.eligible, List.find?_map, Option.map_map]
+  simp only [SwitchRole.completion, port, PfcControl.eligible, List.find?_map, Option.map_map]
   rfl
 
 /-- A completion commits exactly the busy payload. The completion-time

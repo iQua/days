@@ -19,14 +19,18 @@ if [[ $selected == all || $selected == return ]]; then
     'if ingress.pending_return_units >= ingress.coalesce_units || ingress.occupancy_units == 0 {' \
     'if ingress.pending_return_units > ingress.coalesce_units || ingress.occupancy_units == 0 {' \
     'unsolved goals'
-  mutate wake-strict "$credit" Wake.loop \
-    'if credit.available_credits >= needed {' 'if credit.available_credits > needed {' \
-    'unsolved goals'
 fi
 if [[ $selected == all || $selected == service ]]; then
   mutate start-forget-busy "$credit" Start.start_refines \
     '    *busy = Some(id);' '    *busy = None;' \
     'unsolved goals'
+  # The credit may be just enough for the packet.
+  mutate next-exact "$credit" Next.decide_fit \
+    'credit.available_credits >= credit.packet_units(winner.size_bytes)' \
+    'credit.available_credits > credit.packet_units(winner.size_bytes)' ''
+  # The price of a host's next packet is that of the packet which the sender builds.
+  mutate price-go-back-n "$credit" HostReady.go_back_n_price \
+    'crate::roce::packet_size(sender, sender.next_psn)' 'crate::roce::packet_size(sender, sender.snd_una)' ''
   mutate next-empty-pool "$credit" Next.next_head \
     'if credit.available_credits == 0 {' 'if credit.available_credits == 1 {' \
     'unsolved goals'

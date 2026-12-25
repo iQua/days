@@ -106,12 +106,12 @@ theorem edge_refines (r : PfcControlTransitionRecord)
 
 theorem control_refines {p : PfcControl.Port} {f : PfcControl.Frame}
     {r : PfcControlTransitionRecord}
-    (record : PfcControl.Switch.RecordView r (PfcControl.step .switch p f).record)
+    (record : PfcControl.Switch.RecordView r (PfcControl.step p f).record)
     (strict : (p.mask.getD f.header.priority []).Pairwise (· < ·)) :
     ∃ changed, sp_changed r = ok changed ∧
       (if changed then some (controlKind r.action) else none) =
-        SpSpec.edge (PfcControl.step .switch p f).record.before
-          (PfcControl.step .switch p f).record.after := by
+        SpSpec.edge (PfcControl.step p f).record.before
+          (PfcControl.step p f).record.after := by
   rw [← record.before, ← record.after]
   exact edge_refines r (record.controller_edit strict)
 

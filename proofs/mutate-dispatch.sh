@@ -44,8 +44,10 @@ mutate sibling-order executor/src/validate/placement.rs Transmission.one_transmi
   '        && adds(completion.key.origin_seq, 0, arrival.key.origin_seq)' ''
 # A switch wakes for the packet it may serve next, not for the one that completed.
 mutate wake-payload executor/src/scalar/switch.rs Completion.arm_split \
-  '        egress::Suffix::Wake(next).emit(' \
-  '        egress::Suffix::Wake(Some(parent.payload)).emit(' ''
+  '        egress::Suffix::Wake(next).emit(
+            parent,' \
+  '        egress::Suffix::Wake(Some(parent.payload)).emit(
+            parent,' ''
 # The WFQ clock runs at the rate of the port's link.
 mutate wfq-rate executor/src/scalar/switch.rs Completion.decided \
   '(SchedulerKind::WeightedFairQueue(_), Some(link)) => self.link(link)?.rate_bps,' \
@@ -61,12 +63,10 @@ mutate pfc-head executor/src/scalar/switch.rs Completion.decided \
   '                (queue.queue.front().copied(), reads)
             }
             Some(SwitchLinkControl::PfcInt(both)) => {' ''
-# A host port wakes only if PFC or the credits let a packet follow.
+# A host wakes after a service only if somebody may send next.
 mutate host-control executor/src/scalar/host.rs HostComplete.effect \
-  '            crate::HostPfcState::link_control_parts::<HPCC>(&state.pfc),
-            move |id| resident_packet(packets, id),' \
-  '            crate::HostPfcState::link_control_parts::<HPCC>(&None),
-            move |id| resident_packet(packets, id),' ''
+  '        Ok(choice.is_some())' \
+  '        Ok(true)' ''
 # A packet keeps its sprayed path while the packet table holds it.
 mutate spray-drop executor/src/scalar.rs Completion.finish_mode \
   '        let packet = self.finish_transmission(node, payload)?;
@@ -117,8 +117,8 @@ mutate timers-taken executor/src/scalar.rs Into.take \
   '        sink.append(&mut self.superseded_timers);' '        self.superseded_timers.append(sink);' ''
 # The dispatcher passes the spraying of the run to the pacing timer.
 mutate dispatch-spray executor/src/scalar.rs Routed.pacing \
-  '                self.dispatch_host_pacing_timer::<HPCC, SPRAY>(node, parent, children)' \
-  '                self.dispatch_host_pacing_timer::<HPCC, false>(node, parent, children)' ''
+  '                self.dispatch_host_pacing_timer::<SPRAY>(node, parent, children)' \
+  '                self.dispatch_host_pacing_timer::<false>(node, parent, children)' ''
 # Each call of the dispatcher starts from an empty buffer.
 mutate children-kept executor/src/scalar.rs Routed.enters \
   '        children.clear();' '' ''
@@ -126,22 +126,20 @@ mutate timers-kept executor/src/scalar.rs Routed.takes \
   '        timers.clear();' '' ''
 # A Go-back-N timeout acts on an armed timer only.
 mutate timeout-stale executor/src/scalar/host/timeout.rs RoceTimeout.roce_rung \
-  '        if !qp::live_timeout(generator, &roce, parent) {' \
-  '        if qp::live_timeout(generator, &roce, parent) {' ''
+  '        if !qp::live_timeout(generator, &sender, parent) {' \
+  '        if qp::live_timeout(generator, &sender, parent) {' ''
 # An HPCC timeout arms the next one.
 mutate timeout-rearm executor/src/scalar/host/timeout.rs HpccTimeout.hpcc_rung \
-  '        if !hpcc::keep_parked(generator, &sender) {
-            unpark(state.pfc, class, position);
-        }
+  '        let (deadline, tick_ns) = hpcc::timeout(generator, &mut sender, flow, now, stop_time_ns)?;
+        reseat(node.id, state.pfc, class, position, waited, generator)?;
         qp::timers(
             node.id,
             parent,
             parent.payload,
             tick_ns,
             Some(deadline),' \
-  '        if !hpcc::keep_parked(generator, &sender) {
-            unpark(state.pfc, class, position);
-        }
+  '        let (deadline, tick_ns) = hpcc::timeout(generator, &mut sender, flow, now, stop_time_ns)?;
+        reseat(node.id, state.pfc, class, position, waited, generator)?;
         qp::timers(
             node.id,
             parent,
@@ -177,24 +175,11 @@ mutate tcp-data-echo executor/src/scalar/host.rs TcpData.tcp_received \
   '                header.sent_time_ns,
                 true,' 'Type mismatch'
 # The timer that an ACK replaces is withdrawn.
-mutate timer-kept executor/src/scalar/host.rs RoceFeedback.fed \
+mutate timer-kept executor/src/scalar/host.rs RoceFeedback.roce_heard \
   '        self.supersede(node.id, settled.token, settled.superseded_ns);
-        pfc::host::publish(
-            self.observation_mode == ObservationMode::Full,
-            rows.controller,
-            rows.sender,
-            &mut self.mechanism_transitions,
-        );
-        if !settled.completed {' \
+        self.publish_rows(rows);' \
   '        self.supersede(node.id, settled.token, None);
-        pfc::host::publish(
-            self.observation_mode == ObservationMode::Full,
-            rows.controller,
-            rows.sender,
-            &mut self.mechanism_transitions,
-        );
-        if !settled.completed {' \
-  'Tactic `rewrite` failed'
+        self.publish_rows(rows);' ''
 # A host counts each data packet once.
 mutate data-twice executor/src/scalar/host.rs PlainArrival.counted \
   '            .checked_add(1)
@@ -205,17 +190,16 @@ mutate data-twice executor/src/scalar/host.rs PlainArrival.counted \
         Ok(ArrivalDisposition::Delivered)' \
   'invalid projection'
 # The timer that an HPCC ACK replaces is withdrawn.
-mutate hpcc-timer executor/src/scalar/host.rs HpccFeedback.hpcc_fed \
+mutate hpcc-timer executor/src/scalar/host.rs HpccFeedback.hpcc_heard \
   '        self.supersede(node.id, settled.token, settled.superseded_ns);
-        if !settled.completed {' \
+        self.ask_card(' \
   '        self.supersede(node.id, settled.token, None);
-        if !settled.completed {' \
-  'Tactic `rewrite` failed'
+        self.ask_card(' ''
 # The timer that a selective ACK replaces is withdrawn.
-mutate selective-timer executor/src/scalar/host.rs SelectiveArrival.echo_settled \
+mutate selective-timer executor/src/scalar/host.rs SelectiveFeedback.heard_settled \
   '        self.supersede(node.id, token, outcome.timers.superseded_ns);' \
   '        self.supersede(node.id, token, None);' \
-  'Tactic `rewrite` failed'
+  ''
 # A CNP ends at the source.
 mutate cnp-kept executor/src/scalar/host.rs FeedbackArrival.cnp_does \
   '                    .push(crate::MechanismTransitionRecord::Dcqcn(row));
@@ -332,49 +316,74 @@ mutate dcqcn-next executor/src/scalar/host.rs SourceHost.dcqcn_hosted \
   '            record,
         )?;
         let next = pacing_tick(node.id, None);' 'Application type mismatch'
-# An HPCC pair that waits for a paused link is blocked, not finished.
-mutate hpcc-gate-status executor/src/scalar/hpcc.rs HpccTick.hpcc_gate_keeps \
-  '    generator.next_emission.status = GeneratorStatus::Blocked;
-    settle_sender(generator, sender);
-    generator.kind = FlowGeneratorKind::Hpcc(*sender);
-    Ok(true)' \
-  '    generator.next_emission.status = GeneratorStatus::Finished;
-    settle_sender(generator, sender);
-    generator.kind = FlowGeneratorKind::Hpcc(*sender);
-    Ok(true)' 'unsolved goals'
-# An HPCC token runs the HPCC step.
+# The card looks at all eight classes.
+mutate card-classes executor/src/scalar/card.rs HostCard.first_from_refines \
+  '    while class < 8 {' \
+  '    while class < 7 {' ''
+# Behind the last waiting sender the round starts again.
+mutate card-round executor/src/scalar/card.rs HostCard.choose_refines \
+  '        (None, None) => first_from(link, 0),' \
+  '        (None, None) => None,' ''
+# A control packet goes first.
+mutate card-control executor/src/scalar/card.rs HostCard.choose_refines \
+  '        (Some(_), Some((_, payload))) if packet(payload)?.kind.is_roce_control() => {' \
+  '        (Some(_), Some((_, payload))) if !packet(payload)?.kind.is_roce_control() => {' ''
+# The credit may be just enough.
+mutate card-credit executor/src/scalar/card.rs HostChoice.sends_refines \
+  '    if units <= credit.available_credits {' \
+  '    if units < credit.available_credits {' ''
+# A sender that waits has its place at the card.
+mutate card-seat executor/src/scalar/card.rs HostCard.seated \
+  '    if waits {
+        waiting.insert(place);' \
+  '    if !waits {
+        waiting.insert(place);' ''
+# The next round starts behind the sender that was served.
+mutate card-next executor/src/scalar/card.rs HostDraft.served_rest \
+  '        link.next = place + 1;' \
+  '        link.next = place;' ''
+# The wake-up for a sender names the token of this sender.
+mutate card-token executor/src/scalar/card.rs HostToken.ask_at \
+  '        Some(Choice::Sender { place, .. }) => token(&generators[place]),' \
+  '        Some(Choice::Sender { place: _, .. }) => token(&generators[0]),' ''
+# After a packet of the queue the round starts again, but not after a control packet.
+mutate card-queue executor/src/scalar/host.rs HostPick.round_at \
+  'link.next != 0 && !resident_packet(packets, payload)?.kind.is_roce_control()' \
+  'link.next != 0 && resident_packet(packets, payload)?.kind.is_roce_control()' ''
+# The sender that the card has chosen builds the packet.
+mutate card-place executor/src/scalar/host/pair.rs HostFrame.placement \
+  '        let generator = &mut state.generators[place];' \
+  '        let generator = &mut state.generators[0];' ''
+# A sender that began or stopped to wait changes its place at the card.
+mutate card-reseat executor/src/scalar/host.rs Reseat.Attended \
+  '    if waits == waited {' \
+  '    if waits != waited {' ''
+# The token of an HPCC pair is a tick.
 mutate hpcc-token-step executor/src/scalar/host.rs Paces.paced \
-  'self.host_pair_timer::<{ pair::HPCC }, true, false>(node, parent, packet, children)' \
-  'self.host_pair_timer::<{ pair::GO_BACK_N }, true, false>(node, parent, packet, children)' 'Type mismatch'
-# A credit return wakes the host with the balance after the credits came back.
-mutate credit-balance executor/src/scalar/host.rs CreditArrival.refund_bare \
-  '            credit::refund(node, egress, credit, header)?;
-            Ok(*credit)' \
-  '            let before = *credit;
-            credit::refund(node, egress, credit, header)?;
-            Ok(before)' ''
-# A credit return does not wake a transmitter that serves a packet.
-mutate credit-busy executor/src/scalar/host.rs CreditArrival.repaid \
-  '            *state.in_service,
-            state.tx_ready_pending,
-        );
-        // Select against' \
-  '            None,
-            state.tx_ready_pending,
-        );
-        // Select against' ''
-# A resume frame does not wake a transmitter that already has a wake-up.
-mutate pause-pending executor/src/scalar/host.rs PauseArrival.pause_frame \
-  '            *state.tx_ready_pending,
-            *state.next_origin_seq,
-            state.queue.as_slices(),' \
-  '            false,
-            *state.next_origin_seq,
-            state.queue.as_slices(),' ''
-# A resume frame restarts the pairs that are parked for its own class.
-mutate pause-class executor/src/scalar/host.rs PauseArrival.pause_frame \
-  'pfc::resume::members(&link.pause_parked[usize::from(header.priority)])' \
-  'pfc::resume::members(&link.pause_parked[0])' ''
+  '            PacketKind::RocePacingTimer | PacketKind::HpccPacingTimer
+        ) {
+            return self.host_pair_tick(' \
+  '            PacketKind::RocePacingTimer
+        ) {
+            return self.host_pair_tick(' ''
+# A credit return gives its credits back before the host asks its card.
+mutate credit-balance executor/src/scalar/host.rs CreditArrival.repaid \
+  '                Some(credit) => credit::refund(node.id, egress, credit, header)?,' \
+  '                Some(credit) => {
+                    credit::refund(node.id, egress, credit, crate::CreditReturnHeader { credits: 0, ..header })?
+                }' ''
+# The host does not ask for a wake-up while it serves a packet.
+mutate credit-busy executor/src/scalar/card.rs HostAsk.ask_spec \
+  '    if host.in_service.is_some() || host.tx_ready_pending {' \
+  '    if host.tx_ready_pending {' ''
+# The host does not ask for a second wake-up.
+mutate pause-pending executor/src/scalar/card.rs HostAsk.ask_spec \
+  '    if host.in_service.is_some() || host.tx_ready_pending {' \
+  '    if host.in_service.is_some() {' ''
+# A resume frame that ends the last pause of its class asks the card.
+mutate pause-class executor/src/scalar/host.rs PauseArrival.pause_heard \
+  '        if released {' \
+  '        if !released {' ''
 # A stage message ends at its host.
 mutate notice-ends executor/src/scalar/host.rs StageArrival.told \
   '        self.mark_terminal(parent.payload)?;
@@ -439,14 +448,14 @@ mutate spray-tick executor/src/scalar/host.rs SprayTick.stored_tick \
             }
             record::sourced(self, node, packet)?;
         } else if terminal {' ''
-# The tick of a queue pair injects its new packet, not the token of the timer.
-mutate spray-pair executor/src/scalar/host/pair.rs SprayTick.pair_stored \
+# A queue pair injects its new packet, not the one that the wake-up names.
+mutate spray-pair executor/src/scalar/host/pair.rs HostFrame.frame_left \
   '            self.spray_commit_injection(data.flow, data.id, now)?;' \
   '            self.spray_commit_injection(data.flow, parent.payload, now)?;' ''
-# The timer of a selective pair keeps the spraying flag.
-mutate spray-selective executor/src/scalar/host.rs Paces.paced \
-  'self.host_pair_timer::<{ pair::SELECTIVE }, false, SPRAY>(node, parent, packet, children)' \
-  'self.host_pair_timer::<{ pair::SELECTIVE }, false, false>(node, parent, packet, children)' ''
+# A queue pair keeps the spraying flag.
+mutate spray-selective executor/src/scalar/host.rs HostReady.took \
+  'self.host_frame::<SPRAY>(node, parent, place, class, children)?;' \
+  'self.host_frame::<false>(node, parent, place, class, children)?;' ''
 # A segment of a TCP sender gets a path for its own id.
 mutate spray-tcp-segment executor/src/scalar/host.rs TcpSend.segment \
   '            self.spray_commit_injection(packet.flow, packet.id, now_ns)?;' \
@@ -472,10 +481,10 @@ mutate spray-tcp-timeout executor/src/scalar/host/timeout.rs TcpTimeout.split \
 mutate spray-tcp-stage executor/src/scalar/host.rs StageBurst.burst \
   'self.install_tcp_attempts::<SPRAY>(work.node, work.parent, plan, &mut work.children)' \
   'self.install_tcp_attempts::<false>(work.node, work.parent, plan, &mut work.children)' ''
-# A queue pair records the packet that it sends, not the one that the timer names.
-mutate record-pair executor/src/scalar/host/pair.rs SprayTick.pair_stored \
+# A queue pair records the packet that it sends.
+mutate record-pair executor/src/scalar/host/pair.rs HostFrame.frame_left \
   '        record::sourced(self, node.id, data)' \
-  '        record::sourced(self, node.id, packet)' ''
+  '        record::sourced(self, node.id, PacketDescriptor { ecn_marked: true, ..data })' ''
 # A packet that arrives at its source is recorded once. A first segment is recorded too.
 mutate record-source executor/src/scalar/host.rs Arrival.constant_stored \
   '        record::sourced(self, node.id, packet)?;
@@ -487,17 +496,21 @@ mutate record-segment executor/src/scalar/host.rs TcpSend.segment \
   '        self.enqueue_source_packet(node, &packet, now_ns)' ''
 # A pause frame, a credit return and a stage message are not recorded.
 mutate record-pause executor/src/scalar/host.rs PauseArrival.pause_heard \
-  '        self.receive_pause(node, parent, header, children)?' \
-  '        let frame = self.packet(parent.payload)?;
-        record::arrival(self, node.id, frame, parent.key, ArrivalDisposition::Feedback)?;
-        self.receive_pause(node, parent, header, children)?' ''
-mutate record-credit executor/src/scalar/host.rs CreditArrival.repaid \
   '        self.mark_terminal(parent.payload)?;
-        let mut records = Vec::new();' \
+        if released {' \
   '        let frame = self.packet(parent.payload)?;
         record::arrival(self, node.id, frame, parent.key, ArrivalDisposition::Feedback)?;
         self.mark_terminal(parent.payload)?;
-        let mut records = Vec::new();' ''
+        if released {' ''
+mutate record-credit executor/src/scalar/host.rs CreditArrival.repaid \
+  '        self.mark_terminal(parent.payload)?;
+        {
+            let state = match self.host_state_mut(node) {' \
+  '        let frame = self.packet(parent.payload)?;
+        record::arrival(self, node.id, frame, parent.key, ArrivalDisposition::Feedback)?;
+        self.mark_terminal(parent.payload)?;
+        {
+            let state = match self.host_state_mut(node) {' ''
 mutate record-notice executor/src/scalar/host.rs StageArrival.told \
   '            )?;
         }
@@ -537,7 +550,7 @@ mutate record-roce-data executor/src/scalar/host.rs RoceData.roce_data_does \
         if self.observation_mode' \
   '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
         if self.observation_mode' ''
-mutate record-roce-ack executor/src/scalar/host.rs RoceFeedback.fed \
+mutate record-roce-ack executor/src/scalar/host.rs RoceFeedback.roce_heard \
   '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
         let mut rows = RoceRows {' \
   '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
@@ -547,7 +560,7 @@ mutate record-hpcc-data executor/src/scalar/host.rs HpccData.hpcc_data_does \
         if let Some(reply) = step.feedback {' \
   '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
         if let Some(reply) = step.feedback {' ''
-mutate record-hpcc-ack executor/src/scalar/host.rs HpccFeedback.hpcc_fed \
+mutate record-hpcc-ack executor/src/scalar/host.rs HpccFeedback.hpcc_heard \
   '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
         let (settled, int_wire_bytes) =' \
   '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
@@ -557,7 +570,7 @@ mutate record-selective-data executor/src/scalar/host.rs SelectiveData.selective
         if let Some(record) = record {' \
   '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
         if let Some(record) = record {' ''
-mutate record-selective-ack executor/src/scalar/host.rs SelectiveArrival.echo_settled \
+mutate record-selective-ack executor/src/scalar/host.rs SelectiveFeedback.heard_settled \
   '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
         let (outcome, token) =' \
   '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
@@ -659,17 +672,12 @@ mutate silent-replies executor/src/validate/packets.rs PacketWalks.sent_of \
 # The LP after a link inside a route is a switch.
 mutate inner-host executor/src/validate/route.rs Returned.hop_relays \
   '    if !last && !forwards(nodes, target) {' '    if !last && !forwards(nodes, link.source) {' ''
-# A sender of Swift that PFC did not park is not resumed.
-mutate swift-resume-all executor/src/scalar/swift.rs SwiftResume.loop_revives \
-  'sender.pause_parked && released(generator.flow, &sender)?' 'released(generator.flow, &sender)?' ''
-# Feedback of Swift arms the timer with the token of the sender.
-mutate swift-feedback-token executor/src/scalar/host.rs SwiftFeedback.swift_fed \
-  '            token,
-            out.pace_timer_ns,
-            out.new_rto_ns,' \
-  '            packet.id,
-            out.pace_timer_ns,
-            out.new_rto_ns,' ''
+# Feedback of Swift arms the timers with the token of the sender.
+mutate swift-feedback-token executor/src/scalar/host.rs SwiftFeedback.swift_heard \
+  '                token,
+                out.tick_ns,' \
+  '                packet.id,
+                out.tick_ns,' ''
 # The drain timer of a receiver names its token and is a pacing timer.
 mutate swift-drain-token executor/src/scalar/host.rs SwiftData.swift_data_does \
   'payload: out.drain_token,' 'payload: packet.id,' ''
@@ -685,14 +693,9 @@ mutate swift-drain-route executor/src/scalar.rs SwiftRoutes.swift_drain \
   'return self.host_swift_drain_timer(node, parent, packet, children);' \
   'return self.host_swift_pacing_timer(node, parent, packet, children);' ''
 # The time stamp goes into the packet that starts service.
-mutate swift-stamp-packet executor/src/scalar.rs SwiftRoutes.swift_ready \
-  'self.stamp_swift_tx_ready(node.id, first.payload' 'self.stamp_swift_tx_ready(node.id, parent.payload' ''
-# The end of a pause resumes the senders, and only after a pause.
-mutate swift-pause-kept executor/src/scalar.rs SwiftRoutes.swift_pause \
-  'if was_paused && !self.host_pfc_class_paused(node, header.priority)? {
-                                self.host_swift_resume_pfc(' \
-  'if !was_paused && !self.host_pfc_class_paused(node, header.priority)? {
-                                self.host_swift_resume_pfc(' ''
+mutate swift-stamp-packet executor/src/scalar/host.rs SwiftReady.swift_ready_routes \
+  '        let in_service = state.in_service;' \
+  '        let in_service = state.queue.front().copied();' ''
 # A released TCP stage fills its first window.
 mutate tcp-stage-window executor/src/scalar/host.rs StageBurst.burst \
   '                match self.prepare_tcp_attempts(node, flow, now, tcp::Request::START) {' \
