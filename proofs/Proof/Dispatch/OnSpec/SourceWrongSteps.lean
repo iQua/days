@@ -1,4 +1,4 @@
-import Proof.Dispatch.OnSpec
+import Proof.Dispatch.OnSpec.WrongSteps
 
 /-! # Steps of a constant source and of a rate source that the specification refuses
 
@@ -52,37 +52,20 @@ theorem other_rate_refused (on : a.kind = .PacingTimer) (rates : ∀ g ∈ input
     (other : wrong.nextState ≠ right.nextState ∨ wrong.children ≠ right.children ∨ wrong.supersededTimer ≠ right.supersededTimer) :
     ¬ OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, wrong⟩ := by
   intro h
-  generalize eq : wire a mark = e at h
   have rate : ∀ {i : Usize} {g : image.FlowGeneratorState}, input.privateState.rest.state.generators.val[i.val]? = some g → ∃ s, g.kind = .Rate s :=
     fun at' => rates _ (List.mem_of_getElem? at')
-  cases h
-  case rateTick row' =>
-    obtain ⟨rfl, rfl⟩ := wire_injective eq
-    obtain ⟨state, children, timer⟩ := row'.once row
+  rcases pacing_rows on h with ⟨_, _, _, _, at', _, _, does, _⟩ | ⟨_, row' | row' | row'⟩
+  · obtain ⟨_, is⟩ := rate at'
+    cases does with
+    | _ kind => cases is.symm.trans kind
+  · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, at', kind, _⟩ := row'
+    obtain ⟨_, is⟩ := rate at'; cases kind.symm.trans is
+  · obtain ⟨state, children, timer⟩ := row'.once row
     exact other.elim (· state) (·.elim (· children) (· timer))
-  case dcqcnTick row' =>
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, at', kind, _⟩ := row'
-    obtain ⟨_, is⟩ := rate at'; cases kind.symm.trans is
-  case roceTick row' =>
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, at', _, kind, _⟩ := row'
-    obtain ⟨_, is⟩ := rate at'; cases kind.symm.trans is
-  case selectiveTick row' =>
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, at', kind, _⟩ := row'
-    obtain ⟨_, is⟩ := rate at'; cases kind.symm.trans is
-  case hpccTick row' =>
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, at', kind, _⟩ := row'
-    obtain ⟨_, is⟩ := rate at'; cases kind.symm.trans is
-  case stageTimer row' =>
-    obtain ⟨_, _, position, _, _, _, _, _, _, _, at', _, expires, _⟩ := row'
+  · obtain ⟨_, _, position, _, _, _, _, _, _, _, at', _, expires, _⟩ := row'
     rw [stageless] at expires
     cases expires with
     | compute own => cases own
     | message kind => obtain ⟨_, is⟩ := rate at'; cases kind.symm.trans is
-  case hostIdle why =>
-    obtain ⟨rfl, rfl⟩ := wire_injective eq
-    cases why <;> cases on.symm.trans ‹_ = _›
-  all_goals
-    obtain ⟨rfl, rfl⟩ := wire_injective eq
-    cases on.symm.trans ‹_ = _›
 
 end DispatchProof.OnSpec

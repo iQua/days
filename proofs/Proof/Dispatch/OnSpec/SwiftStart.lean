@@ -1,4 +1,5 @@
 import Proof.Dispatch.SwiftImageWitness
+import Proof.Swift.Scale
 
 /-! # The first state of the run of one compiled image with Swift
 

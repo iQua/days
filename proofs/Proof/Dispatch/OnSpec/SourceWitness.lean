@@ -1,4 +1,4 @@
-import Proof.Dispatch.OnSpec.StageSourceIds
+import Proof.Dispatch.OnSpec.SourceNumbers
 import Proof.Dispatch.OnSpec.SourceRate
 import Proof.Dispatch.SwiftImageWitness
 import Proof.Accept.Images.Constant
