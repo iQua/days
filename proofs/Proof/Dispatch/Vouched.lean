@@ -28,7 +28,7 @@ structure ConstantsAll (im : image.SimulationImage) : Prop where
     Ungated s.stages.val i → ∀ c, g.kind = .Constant c → g.flow = q.flow →
       validate.source.full_packet q c.packet_size_bytes = ok true
 
-/-- **The checks of the validator for the rate sources of the image**, which `validate_packets` makes (`source::rate`). -/
+/-- **The checks of the validator for the rate sources of the image**, which `validate_generators` makes (`source::rate`). -/
 def RatesAll (im : image.SimulationImage) : Prop := ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ r, g.kind = .Rate r →
   ∃ (P T : Type) (read : core.ops.function.Fn P event.PayloadId (Option image.PacketDescriptor))
     (count : core.ops.function.Fn T (event.PayloadId × U64) Usize) (packets : P) (ticks : T) (active : Bool),
@@ -45,11 +45,5 @@ structure Vetted (im : image.SimulationImage) : Prop where
     ∃ q, g.flow = r.flow ∧ g.kind = .Swift q ∧ ∃ (token : Option image.PacketDescriptor) (ticks head : Usize),
       (∀ d, token = some d → d ∈ im.initial_packets.val ∧ d.id = r.drain_timer_payload) ∧
       RustSwift.validate.swift.validate_receiver_state q g.bytes_emitted r im.stop_time_ns token ticks head = ok (.Ok ())
-
-/-- The image has no sender with HPCC. -/
-def HpccFree (im : image.SimulationImage) : Prop := ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ q, g.kind ≠ .Hpcc q
-
-/-- The image has no Swift sender. -/
-def SwiftFree (im : image.SimulationImage) : Prop := ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ q, g.kind ≠ .Swift q
 
 end DispatchProof.OnSpec

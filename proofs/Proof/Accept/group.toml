@@ -57,8 +57,6 @@ results = [
   "DispatchProof.Accept.accepted_spraying_on_spec",
   "DispatchProof.Accept.spraying_applies",
   "DispatchProof.Accept.SprayFeedback.blocked_accepted",
-  "DispatchProof.Accept.Accepted.hpcc_free",
-  "DispatchProof.Accept.Accepted.swift_free",
   "DispatchProof.Accept.Compute.image_accepted",
   "DispatchProof.Accept.StagesSelective.image_accepted",
   "DispatchProof.Accept.accepted_stands",
