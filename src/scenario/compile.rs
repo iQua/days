@@ -3859,9 +3859,9 @@ fn validate_traffic(
                     TcpAlgorithm::Dctcp
                 }
                 unsupported => {
-                    // Legacy scenario lowering pins this diagnostic and the loss-only ECN refusal.
+                    // `legacy/tests/scenario_lowering.rs` pins this text and the ECN refusal's.
                     return Err(CompileError::Unsupported(format!(
-                        "unsupported TCP congestion control `{unsupported}`; Days executor supports exact Reno and CUBIC"
+                        "unsupported TCP congestion control `{unsupported}`; Days supports Reno, CUBIC and DCTCP"
                     )));
                 }
             };
