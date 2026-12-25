@@ -1,6 +1,7 @@
 imports = [
   "Proof.Card.Turn",
   "Proof.Card.Scan",
+  "Proof.Card.Guard",
 ]
 checks = []
 
@@ -19,4 +20,8 @@ results = [
   "CardSpec.History.served_between",
   "CardSpec.History.in_turn",
   "CardSpec.History.waits_one_round",
+  "CardSpec.Shows.start",
+  "CardSpec.Shows.turn_eq",
+  "CardSpec.Shows.serve",
+  "CardSpec.Shows.wakes",
 ]
