@@ -336,8 +336,12 @@ theorem vetted : OnSpec.Vetted compiled := by
     | (constructor
        each [HostArm.receiversOf]
        all_goals first
-         | sender_found (⟨_, rfl, rfl, some packets[1], 0#usize, 0#usize, by rintro _ ⟨⟩; look [], by swift_check [compiled, packets]⟩)
-         | sender_found (⟨_, rfl, rfl, some packets[2], 0#usize, 0#usize, by rintro _ ⟨⟩; look [], by swift_check [compiled, packets]⟩))
+         | (refine ⟨hosts[0], List.mem_of_getElem? (i := 0) rfl, _, List.mem_of_getElem? (i := 0) rfl, _, rfl, rfl, some packets[1], 0#usize, 0#usize, ?_, ?_⟩
+            · rintro _ ⟨⟩; look []; done
+            · swift_check [compiled, packets]; done)
+         | (refine ⟨hosts[1], List.mem_of_getElem? (i := 1) rfl, _, List.mem_of_getElem? (i := 0) rfl, _, rfl, rfl, some packets[2], 0#usize, 0#usize, ?_, ?_⟩
+            · rintro _ ⟨⟩; look []; done
+            · swift_check [compiled, packets]; done))
 theorem rates : OnSpec.RatesAll compiled := rates_of (by look [])
 theorem constants : OnSpec.ConstantsAll compiled := by
   apply constants_of

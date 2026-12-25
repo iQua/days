@@ -17,7 +17,7 @@ variable {asks : Asks} {x y : scalar.TransitionState} {node : image.NodeDescript
 /-- **The host acts on the congestion that `packet` tells of.** This is the condition of the shipped code: a notification of DCQCN always counts, the CE mark
     of a TCP acknowledgment only if the flow uses DCTCP, a reply of selective recovery with `ce_echo` in a run that has such senders, and a plain
     feedback packet with the CE mark. -/
-def Heeds (x : scalar.TransitionState) (packet : image.PacketDescriptor) : Prop := match packet.kind with
+def ActsOn (x : scalar.TransitionState) (packet : image.PacketDescriptor) : Prop := match packet.kind with
   | .DcqcnCnp _ => True
   | .RoceSelectiveAck header => header.ce_echo = true ∧ x.has_selective_roce = true
   | .RoceSelectiveNack header => header.ce_echo = true ∧ x.has_selective_roce = true
@@ -25,8 +25,8 @@ def Heeds (x : scalar.TransitionState) (packet : image.PacketDescriptor) : Prop 
   | .Feedback => packet.ecn_marked = true
   | _ => False
 
-theorem Heeds.congested (h : Heeds x packet) : Congested packet := by
-  unfold Heeds at h
+theorem ActsOn.congested (h : ActsOn x packet) : Congested packet := by
+  unfold ActsOn at h
   unfold Congested
   cases kind : packet.kind <;> rw [kind] at h <;> first | exact h.elim | trivial | exact h.1
 
@@ -275,11 +275,11 @@ theorem echo_hears {HPCC : Bool} (may : asks.drop) (there : x.packet parent.payl
   exact heard
 
 /-- **The arrival of a packet that tells of congestion notes this congestion**, for the flow of the packet and the path of its choice. -/
-theorem arrival_hears {HPCC : Bool} (may : asks.drop) (there : x.packet parent.payload = ok (.Ok packet)) (heeds : Heeds x packet)
+theorem arrival_hears {HPCC : Bool} (may : asks.drop) (there : x.packet parent.payload = ok (.Ok packet)) (heeds : ActsOn x packet)
     (drawn : x.spray_packet_choice packet.id = ok (some value))
     (run : scalar.host.TransitionState.host_remote_arrival HPCC true x node parent old = ok (.Ok (), y, children)) :
     Heard parent.key.time_ns asks packet value x y := by
-  unfold Heeds at heeds
+  unfold ActsOn at heeds
   cases kind : packet.kind <;> rw [kind] at heeds <;> try exact heeds.elim
   case RoceSelectiveAck header => exact echo_hears may there heeds.2 (.inl ⟨header, heeds.1, kind⟩) drawn run
   case RoceSelectiveNack header => exact echo_hears may there heeds.2 (.inr ⟨header, heeds.1, kind⟩) drawn run
@@ -294,7 +294,7 @@ theorem arrival_hears {HPCC : Bool} (may : asks.drop) (there : x.packet parent.p
     exact ack_hears may drawn mark run
 
 /-- The same of the call of the dispatcher. -/
-theorem dispatch_hears {HPCC : Bool} (may : asks.drop) (there : x.packet parent.payload = ok (.Ok packet)) (heeds : Heeds x packet)
+theorem dispatch_hears {HPCC : Bool} (may : asks.drop) (there : x.packet parent.payload = ok (.Ok packet)) (heeds : ActsOn x packet)
     (drawn : x.spray_packet_choice packet.id = ok (some value))
     (run : (scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC true false).dispatch_into x node .HostRemoteArrival parent old =
       ok (.Ok (), y, children)) : Heard parent.key.time_ns asks packet value x y := by

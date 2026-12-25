@@ -220,7 +220,8 @@ theorem rested : Rested compiled := by
   refine rested_of ?_
   pairs
   look [] <;> (repeat' with_reducible apply And.intro) <;> first
-    | exact ⟨none, by compute, by compute [half]⟩
+    | (refine ⟨none, ?_, ?_⟩ <;> compute [half] <;> done)
+    | (refine ⟨_, by compute; rfl, ?_⟩; compute [half, no_bits, first_word, first_bit]; done)
     | (compute; done)
 theorem awake : Awake compiled := by
   refine awake_of ?_

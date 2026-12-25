@@ -73,9 +73,7 @@ theorem sleeping_does_not_stand : ∃ g, hosts[0].generators.val[1]? = some g �
   · cases record.symm.trans (HostArm.recordFor_some (by compute; exact ⟨rfl, rfl⟩))
     have kind := stands.kind
     cases kind
-    have kept := stands.kept
-    revert kept
-    decide
+    exact absurd (by decide) (show _ ≠ LeanGuard.Days.Turn.Need.send from stands.kept.fits)
   · cases stands.kind
   · cases stands.kind
 
