@@ -1,11 +1,11 @@
 import Proof.Accept.Accepted
 
-/-! # An accepted image for a run with Swift has no HPCC sender, and one for a run without Swift has no Swift sender
+/-! # The timer packet of a queue pair gives its transport
 
-The token of a queue pair is a packet of the image (`Tokens`). `packets::packet` asks for each timer packet who owns it (`ownToken`): a
-RoCE sender, a Swift sender, a Swift receiver, or an HPCC sender for a packet of the kind `HpccPacingTimer`. So the kind of the token
-gives the transport of the pair (`Accepted.kinds`), and `Accepted.timers` says which kinds the image has. So `accepted_on_spec` and
-`accepted_swift_on_spec` have no premise about the senders of the other runs. -/
+The timer packet of a queue pair is a packet of the image (`Tokens`). `packets::packet` asks for each timer packet who owns it (`ownToken`): a
+RoCE sender, a Swift sender, a Swift receiver, or an HPCC sender for a packet of the kind `HpccPacingTimer`. So the kind of the packet
+gives the transport of the pair (`Accepted.kinds`). In particular, a timer packet of Swift belongs to no sender of another transport
+(`Accepted.swift_typed`). The multicore engine needs this: a worker without Swift handles its timers with the common handlers. -/
 
 namespace DispatchProof.Accept
 
@@ -118,23 +118,5 @@ theorem Accepted.swift_typed {HPCC SPRAY SWIFT : Bool} (a : Accepted HPCC SPRAY 
   · cases swift.symm.trans kind
   · cases swift.symm.trans kind
   · exact ⟨q, is⟩
-
-/-- **The image of a run with Swift has no HPCC sender.** -/
-theorem Accepted.hpcc_free {HPCC SPRAY : Bool} (a : Accepted HPCC SPRAY true im last) : OnSpec.HpccFree im := by
-  obtain ⟨_, _, p⟩ := a.premises.1
-  intro s hs g mg q is
-  obtain ⟨d, md, _, _, ⟨_, _, kind⟩ | ⟨_, token, _⟩ | ⟨_, _, kind⟩⟩ := a.kinds p.toPassed hs mg (token := q.pacing_timer_payload) (by simp only [Start.tokenOf, is])
-  exacts [(nomatch is.symm.trans kind), p.unpaced d md token, (nomatch is.symm.trans kind)]
-
-/-- **The image of a run without Swift has no Swift sender.** -/
-theorem Accepted.swift_free {HPCC SPRAY : Bool} (a : Accepted HPCC SPRAY false im last) : OnSpec.SwiftFree im := by
-  intro s hs g mg q is
-  obtain ⟨d, md, _, timer, ⟨_, _, kind⟩ | ⟨_, _, kind⟩ | ⟨_, token, _⟩⟩ :=
-    a.kinds a.premises.1.toPassed hs mg (token := q.pacing_timer_payload) (by simp only [Start.tokenOf, is])
-  · exact nomatch is.symm.trans kind
-  · exact nomatch is.symm.trans kind
-  · have known : HostArm.Token HPCC d.kind := a.timers.1 rfl d md timer
-    unfold HostArm.Token at known
-    rcases token with token | token <;> simp [token] at known
 
 end DispatchProof.Accept
