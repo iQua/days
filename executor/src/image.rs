@@ -148,8 +148,8 @@ pub struct HostState {
     /// that receives no Swift flow (8 B, zero allocation when unused). `validate` refuses `Some`
     /// of an empty slice.
     pub swift_receivers: Option<Box<SwiftHostReceivers>>,
-    /// Host egress flow control for PFC (`[link.pfc] host_links`) or hop-by-hop credits.
-    /// A host with neither pays for the 8-byte pointer and makes no allocation.
+    /// Host egress state for PFC (`[link.pfc] host_links`), hop-by-hop credits or the card that
+    /// serves RoCE senders. A host with none of them pays for the 8-byte pointer only.
     pub pfc: Option<Box<HostPfcState>>,
     pub next_origin_seq: u64,
     /// Per-node packet identity cursor. Every generated packet consumes one sequence value.

@@ -27,8 +27,10 @@
     allow(dead_code)
 )]
 
+use std::collections::BTreeMap;
+
 use crate::device_pfc::{append_card, host_card_words, restore_card};
-use crate::{HostState, NodeKind, SimulationImage, SwitchQueueState};
+use crate::{HostState, LinkId, NodeId, NodeKind, SimulationImage, SwitchQueueState};
 
 pub(crate) const NONE: u64 = u64::MAX;
 
@@ -120,6 +122,41 @@ pub(crate) fn credit_control_lane_producers(
         .flat_map(|credit| &credit.ingresses)
         .filter_map(|ingress| image.channels.get(ingress.control_channel_index as usize))
         .map(|channel| (channel.source.0, channel.target.0 as usize))
+}
+
+/// Counts the most credit returns that each reverse channel can hold at once. A return carries at
+/// least one credit that the sender has spent and not received back, so there are never more
+/// returns than initial credits. Each return also follows a packet on the controlled link.
+pub(crate) fn count_credit_returns(
+    image: &SimulationImage,
+    packet_channels: &BTreeMap<(LinkId, NodeId), usize>,
+    counts: &mut [usize],
+) {
+    let grants: BTreeMap<usize, u64> = credit_rows(image)
+        .filter_map(|(lp, row)| {
+            let egress = match row {
+                CreditRow::Switch(queue) => queue.credit_state()?.egress,
+                CreditRow::Host(state) => state.credit_state().copied(),
+            };
+            egress.map(|egress| (lp, egress.initial_credits))
+        })
+        .collect();
+    let queues = image.switch_states.iter().flat_map(|state| &state.queues);
+    for ingress in queues
+        .filter_map(|queue| queue.credit_state())
+        .flat_map(|credit| &credit.ingresses)
+    {
+        let control = ingress.control_channel_index as usize;
+        let Some(lane) = image.channels.get(control) else {
+            continue;
+        };
+        let packets = packet_channels
+            .get(&(ingress.controlled_link, lane.source))
+            .map_or(0, |&channel| counts[channel]);
+        let grant = grants.get(&(lane.target.0 as usize)).copied().unwrap_or(0);
+        let returns = packets.min(usize::try_from(grant).unwrap_or(usize::MAX));
+        counts[control] = counts[control].saturating_add(returns);
+    }
 }
 
 /// Upper bound on credit-return control transitions (`emit` + `RemoteArrival` dispatch): at most
@@ -651,6 +688,21 @@ pub(crate) mod tests {
         assert_ne!(encoded, NONE);
         assert_eq!(pfc_region_offset(encoded), None);
         assert_eq!(credit_region_offset(encoded), Some(42));
+    }
+
+    #[test]
+    fn a_return_channel_holds_the_credits_or_the_packets_of_its_link() {
+        let mut image = sample_credit_image();
+        let channels = BTreeMap::from([((LinkId(0), NodeId(1)), 0), ((LinkId(1), NodeId(2)), 1)]);
+        let count = |image: &SimulationImage, packets| {
+            let mut counts = [packets, packets, 0];
+            count_credit_returns(image, &channels, &mut counts);
+            counts
+        };
+        assert_eq!(count(&image, 100), [100, 100, 8]);
+        assert_eq!(count(&image, 5), [5, 5, 5]);
+        image.switch_states[0].queues[0].pfc = None;
+        assert_eq!(count(&image, 100), [100, 100, 0]);
     }
 
     #[test]

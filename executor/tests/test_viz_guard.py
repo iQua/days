@@ -27,7 +27,7 @@ def mach_checks(out_path, off_path, frozen, metal):
     objects = guard.archive(frozen)
     hot = guard.METAL_HOT if metal else guard.HOT
     symbols = guard.names(out_path, out, hot)
-    symbol = symbols[hot[0]]
+    symbol = next(symbols[name] for name in symbols if guard.instance(name, hot[0]))
     _, code, rel = guard.prelink(objects, symbol)
     pc, linked = off.span(symbol)
     start = off.text.offset + pc - off.text.address
@@ -108,7 +108,7 @@ def merged_string_check():
 def elf_checks(off_path, frozen):
     off = guard.Elf(off_path.read_bytes())
     objects = [guard.Elf(b, True) for b in guard.members(frozen) if b.startswith(b'\x7fELF')]
-    name = next(n for n in off.by_name if guard.elf_hot(n) in guard.HOT[:1]
+    name = next(n for n, method in guard.elf_names(off).items() if guard.instance(method, guard.HOT[0])
                 and any(n in obj.by_name for obj in objects))
     obj = guard.only_owner(objects, name)
     routine = obj.function(name)

@@ -18,7 +18,7 @@ if "--crate-name" in args and "--crate-type" in args:
                 expected.append('feature="viz"')
         if sorted(cfg) != sorted(expected):
             sys.exit(f"conflicting effective cfg for {name}: {cfg}")
-    if (kind == "bin" and os.environ.get("CARGO_PKG_NAME") == "days"
+    if (kind == "bin" and name != "build_script_build" and os.environ.get("CARGO_PKG_NAME") == "days"
             and os.environ["DAYS_VIZ_METAL"] == "1"):
         # Freeze the generic entry once using the consumer's ordinary --extern
         # and dependency paths. Both links must use that same read-only rlib.

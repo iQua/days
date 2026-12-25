@@ -2681,6 +2681,7 @@ fn validate_generators(
                 claimed_ticks += usize::from(receiver.drain_armed);
             }
         }
+        let mut last_history = 0;
         for (index, generator) in staged_generators(state).enumerate() {
             let flow = senders::sender_flow(&image.flows, owner.id, &state.generators, index)
                 .map_err(|refusal| {
@@ -3066,6 +3067,7 @@ fn validate_generators(
                     flow,
                     hpcc_gen,
                     &pacing_counts,
+                    &mut last_history,
                 )?;
                 claimed_ticks += usize::from(hpcc_gen.pacer_armed);
                 continue;
@@ -6707,6 +6709,7 @@ fn validate_hpcc_generator(
     flow: &FlowDescriptor,
     sender: crate::HpccGenerator,
     pacing_counts: &BTreeMap<(NodeId, PayloadId, u64), usize>,
+    last_history: &mut usize,
 ) -> Result<(), ValidationError> {
     let invalid = |what: &str| ValidationError::new(format!("flow {:?} HPCC {what}", flow.id));
     if flow.route.len() < 2 || flow.reverse_route.len() < 2 {
@@ -6737,9 +6740,10 @@ fn validate_hpcc_generator(
     let hpcc_state = host
         .hpcc_state()
         .ok_or_else(|| invalid("sender host is missing HostHpccState"))?;
-    let hist_idx = crate::hpcc::history_index(&hpcc_state.histories, flow.id)
+    // A host's senders ascend by flow, so each search starts at the history of the sender before.
+    *last_history += crate::hpcc::history_index(&hpcc_state.histories[*last_history..], flow.id)
         .ok_or_else(|| invalid("sender host is missing HpccSenderHistory for this flow"))?;
-    let history = &hpcc_state.histories[hist_idx].entries;
+    let history = &hpcc_state.histories[*last_history].entries;
     if let Some(reason) =
         hpcc::validate_generator_state(generator.generator, &sender, hops, history)
     {

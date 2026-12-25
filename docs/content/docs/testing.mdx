@@ -136,7 +136,7 @@ On a host without `nvcc`, the `cuda-planner-test` feature runs the same test for
 cargo test -p days --features cuda-planner-test --test planner_bit_equal
 ```
 
-Adding `cuda-test-hooks` to that build compiles the kernels again, so it needs `nvcc`.
+A simulation on the GPU is refused in that build: "this build has no CUDA kernels". Adding `cuda-test-hooks` compiles the kernels again, so it needs `nvcc`.
 
 Run the tests of partitions on CUDA one at a time. Some of them ask for the free memory of the GPU, and CUDA refuses that while another test of the same process records its graph:
 
