@@ -1,10 +1,8 @@
 import Proof.Pfc.AdmissionClass
-import Proof.Pfc.Host
 import Proof.Pfc.Scan
 
 /-! The host and switch use the same class lookup on resident packets.
-Service uses the host rule in `Proof.Pfc.Host` and the controller mask
-from `Proof.Pfc.Control`. -/
+Service uses the controller mask from `Proof.Pfc.Control`. -/
 
 namespace PfcControl.Switch
 

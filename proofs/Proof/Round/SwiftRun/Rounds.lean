@@ -103,15 +103,15 @@ theorem handed {left : Nat → Prop} (stays : ∀ p ∈ imported compiled, (left
 variable (m : FelProof.Live.Mark)
 
 /-- The three events that wait at the end: the timer of the sender, the end of the transmission, and the arrival at the switch port. -/
-def timer : event.Event := ⟨⟨50000#u64, 1#u16, 0#u64, 1#u64⟩, 0#u64, .RetransmissionTimeout, 0#u64⟩
+def timer : event.Event := ⟨⟨50000#u64, 1#u16, 0#u64, 2#u64⟩, 0#u64, .RetransmissionTimeout, 0#u64⟩
 def ending : event.Event := ⟨⟨1000#u64, 1#u16, 0#u64, 3#u64⟩, 0#u64, .TxComplete, 6#u64⟩
 def arrival : event.Event := ⟨⟨1000#u64, 0#u16, 0#u64, 4#u64⟩, 3#u64, .RemoteArrival, 6#u64⟩
 
-theorem first_children : one.children.val = [timer, two.event] := (vec_lit _ rfl).trans rfl
-theorem second_children : two.children.val = [ending, arrival] := (vec_lit _ rfl).trans rfl
+theorem first_children : one.children.val = [two.event] := (vec_lit _ rfl).trans rfl
+theorem second_children : two.children.val = [timer, ending, arrival] := (vec_lit _ rfl).trans rfl
 
-/-- The start of the transmission and its end are before the timer. -/
-theorem order : EventProof.key two.event.key ≤ EventProof.key timer.key ∧ EventProof.key ending.key ≤ EventProof.key timer.key := by decide +kernel
+/-- The end of the transmission is before the timer. -/
+theorem order : EventProof.key ending.key ≤ EventProof.key timer.key := by decide +kernel
 
 /-- The host after the round. -/
 noncomputable def sender : Seat := ⟨{ second.state with packets := second.handed.2 }, [FelProof.Live.project m ending, FelProof.Live.project m timer]⟩
@@ -132,37 +132,38 @@ theorem before_round (n : image.NodeDescriptor) : (seated m (canonicalizeEvents 
 theorem puts_back {l : Start.State} {d : image.PacketDescriptor} (there : SwitchArm.packets l d.id.val ≠ none) : Puts l l d :=
   ⟨l.packets, rfl, fun inv => ⟨inv, fun q => by rw [ite_eq_right (fun h : q = d.id.val ∧ _ => there (h.1 ▸ h.2))]⟩⟩
 
-/-- The packet of the pacing timer is in the table of the host, before the handler runs and after it. -/
-theorem timer_kept : (∃ y, SwitchArm.packets local0 0 = some y ∧ y.descriptor = packets[0]) ∧ SwitchArm.packets first.after 0 ≠ none := by
-  constructor <;>
-    simp [SwitchArm.packets, StoreProof.specOf, StoreProof.storeView, StoreProof.lookup, StoreProof.payloadOf, StoreProof.entryOf, local0, first.after, vec_lit, packets]
+/-- The packet of the pacing timer is in the table of the host before both handlers run and after them. -/
+theorem timer_kept : ((∃ y, SwitchArm.packets local0 0 = some y ∧ y.descriptor = packets[0]) ∧ SwitchArm.packets first.after 0 ≠ none) ∧
+    (∃ y, SwitchArm.packets first.state 0 = some y ∧ y.descriptor = packets[0]) ∧ SwitchArm.packets second.after 0 ≠ none := by
+  refine ⟨⟨?_, ?_⟩, ?_, ?_⟩ <;>
+    simp [SwitchArm.packets, StoreProof.specOf, StoreProof.storeView, StoreProof.lookup, StoreProof.payloadOf, StoreProof.entryOf, local0, first.after, first.state, second.after, vec_lit, packets]
 
 /-- **The host with the Swift sender handles its two events before the horizon** with the handlers for Swift, and sends one message. -/
 theorem host_turns : Turns m false false true 64 (pins one.node) one.node ⟨local0, [FelProof.Live.project m one.event]⟩ ([] ++ ([message] ++ [])) (sender m) := by
-  refine .turn (a := one.event) (y := ⟨first.state, [FelProof.Live.project m two.event, FelProof.Live.project m timer]⟩) (by decide)
+  refine .turn (a := one.event) (y := ⟨first.state, [FelProof.Live.project m two.event]⟩) (by decide)
     ⟨first.after, first.after, some 0#u64, one.node, one.children.val, rfl,
       ⟨⟨one.handler, first.children, one.target_eq, first.shown_eq, rfl⟩, fun _ h => absurd h List.not_mem_nil⟩,
-      .inl ⟨.inl ⟨rfl, rfl⟩, packets[0], rfl, fun _ => timer_kept.1, puts_back timer_kept.2⟩, ?_, ?_⟩
+      .inl ⟨.inl ⟨rfl, rfl⟩, packets[0], rfl, fun _ => timer_kept.1.1, puts_back timer_kept.1.2⟩, ?_, ?_⟩
     (.turn (a := two.event) (y := sender m) (by decide)
-      ⟨second.after, second.after, none, two.node, two.children.val, rfl,
-        ⟨⟨two.handler, second.children, two.target_eq, second.shown_eq, rfl⟩, fun f h => by rw [List.mem_singleton.mp h]; rfl⟩, .inr ⟨?free, rfl, rfl⟩, ?_, ?_⟩
+      -- the event names packet 0 as well: a start has no packet, and its number is 0
+      ⟨second.after, second.after, some 0#u64, two.node, two.children.val, rfl,
+        ⟨⟨two.handler, second.children, two.target_eq, second.shown_eq, rfl⟩, fun f h => by rw [List.mem_singleton.mp h]; rfl⟩,
+        .inl ⟨.inl ⟨rfl, rfl⟩, packets[0], rfl, fun _ => timer_kept.2.1, puts_back timer_kept.2.2⟩, ?_, ?_⟩
       (.over ?_))
-  case free => rintro (⟨_, no⟩ | ⟨no, _⟩) <;> cases no
   · have : (one.children.val.filter fun b => b.target ≠ one.node.id) = [] := by rw [first_children]; rfl
     rw [this]; exact .nil _
-  · have own : (one.children.val.filter fun b => b.target = one.node.id) = [timer, two.event] := by rw [first_children]; rfl
+  · have own : (one.children.val.filter fun b => b.target = one.node.id) = [two.event] := by rw [first_children]; rfl
     have none' : first.after.superseded_timers.val = [] := by simp [first.after, vec_lit]
     rw [own, none', settle, List.erase_cons_head]
-    change _ = insertEvent (FelProof.Live.project m two.event) [FelProof.Live.project m timer]
-    rw [insertEvent, ite_eq_left (show (FelProof.Live.project m two.event).key ≤ (FelProof.Live.project m timer).key from order.1)]
+    rfl
   · have : (two.children.val.filter fun b => b.target ≠ one.node.id) = [arrival] := by rw [second_children]; rfl
     rw [this]
     exact .cons second.handed_eq rfl (.nil _)
-  · have own : (two.children.val.filter fun b => b.target = one.node.id) = [ending] := by rw [second_children]; rfl
+  · have own : (two.children.val.filter fun b => b.target = one.node.id) = [timer, ending] := by rw [second_children]; rfl
     have none' : second.after.superseded_timers.val = [] := by simp [second.after, vec_lit]
     rw [own, none', settle, List.erase_cons_head]
     change _ = insertEvent (FelProof.Live.project m ending) [FelProof.Live.project m timer]
-    rw [insertEvent, ite_eq_left (show (FelProof.Live.project m ending).key ≤ (FelProof.Live.project m timer).key from order.2)]; rfl
+    rw [insertEvent, ite_eq_left (show (FelProof.Live.project m ending).key ≤ (FelProof.Live.project m timer).key from order)]; rfl
   · intro e mem
     simp only [sender, List.mem_cons, List.not_mem_nil, or_false] at mem
     rcases mem with rfl | rfl <;> simp [FelProof.Live.project, EventProof.wire, EventProof.key, ending, timer]
@@ -275,7 +276,7 @@ theorem swift_multicore :
   obtain ⟨w, rounds⟩ := one_round r.c.marks
   obtain ⟨calls, memory⟩ := ran (marking compiled start.state log)
   let _ : Ord FelProof.Live.Lists.L := ⟨fun _ _ => .eq⟩
-  obtain ⟨_, V⟩ := SetupProof.passed_of accepts
+  obtain ⟨_, V⟩ := accepts.passed
   have stays : ∀ p ∈ imported compiled, (Left r p.id.val ↔ Loose compiled p) := fun p mem => V.spare_iff (l := launch true compiled 500#u64 start.state log) started mem
   obtain ⟨after, point, whole⟩ := accepted_multicore accepts new (checks.driven accepts) (checks.agree accepts) rfl
     (started_up (HPCC := false) (SPRAY := false) (SWIFT := true) (horizon := 500#u64) (log := log) started start.out_eq)

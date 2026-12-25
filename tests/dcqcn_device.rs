@@ -179,13 +179,13 @@ fn blocked_dcqcn_checkpoint() -> SimulationImage {
     checkpoint_image(&image, &prefix)
 }
 
-/// At 9.92 ms, a queue pair in `roce_gbn_lossy` has an armed controller, pacing tick and
+/// At 6.42 ms, a queue pair in `roce_gbn_lossy` has an armed controller, pacing tick and
 /// retransmission timeout. The two timer records force a retry with a one-record fallback
 /// heap. The late checkpoint keeps the replay short.
 fn armed_queue_pair_checkpoint() -> SimulationImage {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("configs/roce/roce_gbn_lossy.toml");
     let image = compile_config(&path).expect("the lossy queue-pair fixture lowers");
-    let prefix = run_scalar_with_observations(&image, Some(9_920_000), ObservationMode::Full)
+    let prefix = run_scalar_with_observations(&image, Some(6_420_000), ObservationMode::Full)
         .expect("checkpoint prefix must run");
     assert!(
         prefix

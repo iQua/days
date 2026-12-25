@@ -7,7 +7,7 @@ These proofs concern the indicated PFC steps within those cuts. -/
 namespace PfcControl.Switch.Witness
 
 open Aeneas Aeneas.Std Result RustTime.event RustTime.image RustTime.scalar
-open SwitchRole HostRole Reception Reception.Witness
+open SwitchRole PortQueue Reception Reception.Witness
 open Reception.Witness.Fifo (flow0 flow1)
 open LeanGuard.Days.Semantics
 

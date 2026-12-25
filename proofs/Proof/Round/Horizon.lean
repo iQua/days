@@ -89,7 +89,7 @@ theorem Shipped.course (E : Shipped r t SWIFT)
     exact T.pending ▸ E.settled T.sync R.machine
   · obtain ⟨m, b, f, T⟩ := taken s mem
     obtain ⟨q, R⟩ := T.queue
-    exact ⟨E.passes T member owner (fun on host due q leaves => (E.alone T member owner (E.ends on).2 host due (T.pending ▸ E.settled T.sync R.machine) leaves).2) (fun _ => E.unrouted T member owner), _, _, _, T⟩
+    exact ⟨E.passes T member owner (fun on host due _ waits leaves => E.alone T member owner (E.ends on).2 host due (T.pending ▸ E.settled T.sync R.machine) waits leaves) (fun _ => E.unrouted T member owner), _, _, _, T⟩
   · obtain ⟨m, b, f, T⟩ := taken s mem
     obtain ⟨channel, declared, delay⟩ := Backed.delayed T inside
     obtain ⟨l, is, le⟩ := minimumChannelDelay_le_of_mem r.image declared

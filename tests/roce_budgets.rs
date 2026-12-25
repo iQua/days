@@ -61,7 +61,7 @@ const ADDED_HOSTS: u64 = EDGE_SWITCHES * (LARGE_HOSTS_PER_EDGE - SMALL_HOSTS_PER
 /// All three transports specify 1,540,000 bytes per flow and 1,540-byte packets.
 const OPEN_LOOP_TRAFFIC: &str = "traffic = { initial_delay = 0.0, size = 1_540_000, arr_dist = { type = \"Uniform\", low = 0.000001232, high = 0.000001232 }, pkt_size_dist = { type = \"DiscreteUniform\", low = 1540, high = 1540 } }";
 const TCP_TRAFFIC: &str = "traffic = { initial_delay = 0.0, size = 1_540_000, arr_dist = { type = \"Uniform\", low = 1, high = 1 }, pkt_size_dist = { type = \"DiscreteUniform\", low = 1540, high = 1540 }, tcp = { cc_algorithm = \"Reno\" } }";
-const QUEUE_PAIR_TRAFFIC: &str = "traffic = { initial_delay = 0.0, size = 1_540_000, arr_dist = { type = \"Uniform\", low = 1, high = 1 }, pkt_size_dist = { type = \"DiscreteUniform\", low = 1540, high = 1540 }, dcqcn = { rate_gbps = 100.0, min_rate_gbps = 0.1, max_rate_gbps = 100.0, g = 0.00390625, ai_rate_gbps = 0.02, hai_rate_gbps = 0.2, rp_timer_ns = 50000, pacing_interval_ns = 100 }, roce = { retransmit_timeout_ns = 1_000_000 } }";
+const QUEUE_PAIR_TRAFFIC: &str = "traffic = { initial_delay = 0.0, size = 1_540_000, arr_dist = { type = \"Uniform\", low = 1, high = 1 }, pkt_size_dist = { type = \"DiscreteUniform\", low = 1540, high = 1540 }, dcqcn = { rate_gbps = 100.0, min_rate_gbps = 0.1, max_rate_gbps = 100.0, g = 0.00390625, ai_rate_gbps = 0.02, hai_rate_gbps = 0.2, rp_timer_ns = 50000 }, roce = { retransmit_timeout_ns = 1_000_000 } }";
 
 /// All flows in a derived scenario use the same transport.
 #[derive(Clone, Copy, Debug)]
@@ -139,14 +139,14 @@ fn phase_allocations(hosts_per_edge: u64, transport: Transport) -> [u64; 3] {
 
 /// Allocations each added queue-pair host may make beyond an added open-loop host, per phase.
 ///
-/// - Lowering, measured at 3.98 per host when this budget was set: the receiver slice, and the
+/// - Lowering, measured at 5.19 per host: the receiver slice, the state of the card, and the
 ///   reverse-route feedback a closed-loop flow adds (channel bounds and their derived delays, as
 ///   TCP's ACKs add), plus one for container drift. Lowering builds each slice at its exact length
 ///   and the validator checks a pair with fixed-width arithmetic, so neither reallocates nor
 ///   allocates per pair.
-/// - CPU and Scalar runs, measured below the open-loop marginal (no pre-produced data packet):
-///   one for container drift.
-const MAX_EXTRA_ALLOCATIONS_PER_HOST: [u64; 3] = [5, 1, 1];
+/// - CPU and Scalar runs, measured at 1.98 and 3.17 per host: the state of the card and the set of
+///   the senders that wait for it, which Scalar also returns, plus one for container drift.
+const MAX_EXTRA_ALLOCATIONS_PER_HOST: [u64; 3] = [6, 3, 4];
 
 #[test]
 fn a_queue_pair_host_costs_one_receiver_table_and_bounded_bookkeeping() {

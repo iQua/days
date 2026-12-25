@@ -36,6 +36,10 @@ structure alloc.collections.btree.set.BTreeSet (T : Type) (A : Type) : Type wher
 structure alloc.collections.btree.set.Iter (T : Type) : Type where
   rest : List T
 
+/-- The elements a range of a set has yet to return, in ascending order. -/
+structure alloc.collections.btree.set.Range (T : Type) : Type where
+  rest : List T
+
 /-- The place of a missing key, between the smaller and the greater entries. -/
 structure alloc.collections.btree.map.entry.VacantEntry (K : Type) (V : Type) (A : Type) : Type where
   before : List (K × V)

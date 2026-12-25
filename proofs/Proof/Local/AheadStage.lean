@@ -1,4 +1,4 @@
-import Proof.Local.AheadBase
+import Proof.Local.AheadCard
 
 /-! # Stages, with and without the telemetry records that are on their way -/
 

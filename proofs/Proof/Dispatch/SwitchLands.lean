@@ -119,7 +119,7 @@ structure Lands.Call (image : SimulationImage (family R)) (landing : Landings R)
   /-- The call wakes this LP, and it may send one control frame. -/
   sends : ∀ c ∈ l.rows, Woken a c ∨ SentFirst image n a marks c
   single : ∀ c ∈ l.rows, ∀ d ∈ l.rows, Arrives c.wire → Arrives d.wire → c.wire.payload = d.wire.payload → c = d
-  sent : ∃ last out, Batch a seq Plain.blank rows last out
+  sent : ∃ last out, Batch a seq noChildren rows last out
   records : rows = l.rows
   result : r = landed image a mark seq.val p q busy marks l
 
@@ -300,7 +300,7 @@ theorem Lands.returned (call : Lands image landing h n a mark input seq rows req
   have resolved : model.resolve_transition (rustRole n.kind) a.kind = Result.ok (some h) := by
     refine (handler_iff ..).mpr ?_
     rw [role_round_trip, call.branch]
-  refine ⟨Plain.blank, last, out, call.owner, resolved, keep, rfl, batch, ?_, ?_⟩
+  refine ⟨noChildren, last, out, call.owner, resolved, keep, rfl, batch, ?_, ?_⟩
   · rw [call.result, call.records]; rfl
   · rw [call.timer, call.result]; trivial
 
@@ -419,11 +419,11 @@ theorem travels (issued : Issued image next s) (member : n ∈ image.nodes) (liv
     · exact .inr (.inl ⟨call.came, rfl⟩)
     · exact .inl (by rw [call.read]; exact waits)
   · rw [call.result] at serves
-    rw [call.held]; exact List.mem_append_right _ serves
+    rw [call.held]; exact .inl (List.mem_append_right _ serves)
   · obtain ⟨x, there, rfl, _⟩ := call.children inside
     have fresh := call.unissued member novel there goes
     have gone : x.wire.payload ∉ r.nextState.wireCopies := fun held' => fresh (call.below issued member live held')
-    exact ⟨fun waits => gone (List.mem_append_left _ waits), .inr ⟨issued.fresh fresh, (novel x there goes).2.2.2, gone⟩⟩
+    exact ⟨fun waits => gone (List.mem_append_left _ waits), .inr ⟨issued.fresh fresh, (novel x there goes).2.2.2, fun held => absurd held gone⟩⟩
   · obtain ⟨x, there, rfl, _⟩ := call.children inside
     obtain ⟨y, there', rfl, _⟩ := call.children inside'
     rw [call.single x there y there' goes goes' same]

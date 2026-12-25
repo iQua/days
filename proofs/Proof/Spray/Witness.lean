@@ -71,6 +71,7 @@ structure RetryCutCapture where
   finalDroppedPackets : Nat
   finalReceivedPackets : Nat
   finalOrdinals : List Nat
+  finalAckedBytes : List Nat
   deriving DecidableEq, Repr, Inhabited
 
 structure Capture where
@@ -106,7 +107,10 @@ def FeedbackCutCapture.check (f : FeedbackCutCapture) : Bool :=
   decide (f.cutOrdinal < f.finalOrdinal) &&
   decide (0 < f.finalReceivedPackets)
 
-/-- Executable check for lossy Selective RoCE retry across an unedited checkpoint cut. -/
+/-- Executable check for lossy Selective RoCE retry across an unedited checkpoint cut. All data of the three senders is
+acknowledged, and each frame is either dropped or received. The number of received packets counts a repeated packet
+twice: here 37 for the 36 different ones, because a sender repeats a packet before its acknowledgment arrives. No rule
+of the protocol makes this number 36. -/
 def RetryCutCapture.check (r : RetryCutCapture) : Bool :=
   decide (0 < r.cutTimeNs) &&
   decide (0 < r.finalDroppedPackets) &&
@@ -115,7 +119,8 @@ def RetryCutCapture.check (r : RetryCutCapture) : Bool :=
   decide (0 < r.finalOrdinals.length) &&
   (r.cutOrdinals.zip r.finalOrdinals).all (fun p => decide (p.1 ≤ p.2)) &&
   r.finalOrdinals.any (fun ord => decide (ord > 12)) &&
-  r.finalReceivedPackets == 36
+  r.finalAckedBytes == [12000, 12000, 12000] &&
+  r.finalOrdinals.sum == r.finalDroppedPackets + r.finalReceivedPackets
 
 /-- The penalty queue at the feedback cut. -/
 def FeedbackCutCapture.fifo (f : FeedbackCutCapture) : FifoCapture where
@@ -166,7 +171,8 @@ def Realized (c : Capture) : Prop :=
   0 < c.retryCut.finalDroppedPackets ∧
   0 < c.retryCut.cutLiveChoices ∧
   (∃ ord ∈ c.retryCut.finalOrdinals, ord > 12) ∧
-  c.retryCut.finalReceivedPackets = 36
+  c.retryCut.finalAckedBytes = [12000, 12000, 12000] ∧
+  c.retryCut.finalOrdinals.sum = c.retryCut.finalDroppedPackets + c.retryCut.finalReceivedPackets
 
 theorem sound (c : Capture) (h : c.check = true) : Realized c := by
   simp only [Capture.check, PermuteRunCapture.check, FeedbackCutCapture.check, RetryCutCapture.check,
@@ -174,10 +180,10 @@ theorem sound (c : Capture) (h : c.check = true) : Realized c := by
   rcases h with ⟨⟨hp, hf⟩, hr⟩
   rcases hp with ⟨⟨⟨⟨⟨⟨⟨⟨⟨hk, hcm⟩, hc9⟩, _⟩, hobs⟩, hhits⟩, hp3⟩, hrcm⟩, _⟩, hrobs⟩
   rcases hf with ⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hfc⟩, _⟩, hsat⟩, hord⟩, _⟩
-  rcases hr with ⟨⟨⟨⟨⟨⟨⟨_, hdrop⟩, hlive⟩, _⟩, _⟩, _⟩, hgt12⟩, hrec⟩
+  rcases hr with ⟨⟨⟨⟨⟨⟨⟨⟨_, hdrop⟩, hlive⟩, _⟩, _⟩, _⟩, hgt12⟩, hacked⟩, hsent⟩
   rw [hc9] at hcm hobs
   rw [hp3] at hrobs
-  exact ⟨hk, hcm, hobs, hhits, hp3, hrcm, hrobs, hfc, hsat, hord, hdrop, hlive, hgt12, hrec⟩
+  exact ⟨hk, hcm, hobs, hhits, hp3, hrcm, hrobs, hfc, hsat, hord, hdrop, hlive, hgt12, hacked, hsent⟩
 
 /-- Lowered link table of the `k=6` FatTree run. -/
 def capturedFatTree : FabricCapture where
@@ -312,9 +318,10 @@ def captured : Capture :=
         cutDroppedPackets := 18
         cutLiveChoices := 12
         cutOrdinals := [12, 13, 13]
-        finalDroppedPackets := 34
-        finalReceivedPackets := 36
-        finalOrdinals := [16, 26, 28] } }
+        finalDroppedPackets := 37
+        finalReceivedPackets := 37
+        finalOrdinals := [15, 28, 31]
+        finalAckedBytes := [12000, 12000, 12000] } }
 
 theorem applies : Realized captured := sound captured (by decide +kernel)
 

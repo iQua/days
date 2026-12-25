@@ -80,7 +80,7 @@ fn transport(flow: &str) -> &'static str {
     if flow == "TCP" {
         "\n[collective.traffic.tcp]\ncc_algorithm = \"TCPReno\"\n"
     } else {
-        "\n[collective.traffic.dcqcn]\nmax_rate_gbps = 100.0\npacing_interval_ns = 80\n\n[collective.traffic.roce]\nretransmit_timeout_ns = 1000000\n"
+        "\n[collective.traffic.dcqcn]\nmax_rate_gbps = 100.0\n\n[collective.traffic.roce]\nretransmit_timeout_ns = 1000000\n"
     }
 }
 

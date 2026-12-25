@@ -3,19 +3,20 @@
 set -euo pipefail
 if [[ $# == 0 ]]; then
   failed=0
-  for case_name in target_tie fabric_guard loss_cut nic_guard sub_unity_ipg; do
+  for case_name in target_tie fabric_guard loss_cut nic_guard sub_unity_ipg timer_test; do
     "$0" "$case_name" || failed=1
   done
   exit $failed
 fi
 
 case "$#:$1" in
-  1:target_tie|1:fabric_guard|1:loss_cut|1:nic_guard|1:sub_unity_ipg) ;;
-  *) echo "usage: $0 [target_tie|fabric_guard|loss_cut|nic_guard|sub_unity_ipg]" >&2; exit 2 ;;
+  1:target_tie|1:fabric_guard|1:loss_cut|1:nic_guard|1:sub_unity_ipg) group=Swift ;;
+  1:timer_test) group=Time ;;
+  *) echo "usage: $0 [target_tie|fabric_guard|loss_cut|nic_guard|sub_unity_ipg|timer_test]" >&2; exit 2 ;;
 esac
 
 # shellcheck source=compiler-mutation.sh
-source "$(dirname "$0")/compiler-mutation.sh" Swift Swift
+source "$(dirname "$0")/compiler-mutation.sh" "$group" Swift
 swift=executor/src/swift.rs
 
 case "$1" in
@@ -38,10 +39,19 @@ case "$1" in
     mutate nic_guard "$swift" Sender.compute_nic_resource_nack_refines \
       $'if sender.ncwnd_direction == SWIFT_NIC_INCREASE\n        || has_rtt_elapsed(sender.nic_marker_ns, now_ns, rtt_ns)' \
       $'if sender.ncwnd_direction == SWIFT_NIC_INCREASE\n        || true' \
-      'Tactic `simp` made no progress' ;;
+      '`simp` made no progress' ;;
   sub_unity_ipg)
     mutate sub_unity_ipg "$swift" Sender.compute_ipg_refines \
       'if cwnd_q16 >= SWIFT_Q16 || rtt_ns == 0 {' \
       'if cwnd_q16 > SWIFT_Q16 || rtt_ns == 0 {' \
       'unsolved goals' ;;
+  # After a timeout nothing is on its way, but bytes sent before are not acknowledged. The packet
+  # that is sent again must start the timer.
+  timer_test)
+    mutate timer_test "$swift" Send.emit_spec \
+      'let on_its_way_before = on_its_way(sender);
+    let next_psn' \
+      'let on_its_way_before = sender.snd_una < *bytes_emitted;
+    let next_psn' \
+      'Application type mismatch' ;;
 esac

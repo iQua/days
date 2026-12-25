@@ -6,7 +6,7 @@
 //! - single-switch incast, coalesced credit returns, exact timing of the first blocked
 //!   departure and single-pool HOL blocking;
 //! - multi-tier up/down SpectrumX and FatTree `k = 4`, plus mid-stall checkpoints;
-//! - RoCE multi-QP + DCQCN + ECN + window + RTO + variable-MTU partial wakeup (`pause_parked`);
+//! - RoCE multi-QP + DCQCN + ECN + window + RTO + two packet sizes that wait for credits;
 //! - TCP Reno and CUBIC over credited links;
 //! - switch schedulers `FIFO`, `SP`, `DRR`, `WRR` with variable packet sizes (non-mutating DRR/WRR
 //!   credit parking);
@@ -436,9 +436,9 @@ coalesce_units = 2
     );
 
     // Mid-stall checkpoints on multi-tier SpectrumX (capturing depleted credits, queued packets,
-    // in-flight CreditReturn frames, and parked RoCE QPs).
+    // in-flight CreditReturn frames, and waiting RoCE QPs).
     let mut saw_zero_credit = false;
-    let mut saw_parked_qp = false;
+    let mut saw_waiting_qp = false;
     for horizon_ns in [100_u64, 300, 800, 1_500] {
         let cp = checkpoint(&sx, horizon_ns);
         validate(&cp, Backend::Scalar).expect("mid-stall checkpoint validates");
@@ -454,9 +454,9 @@ coalesce_units = 2
             .host_states
             .iter()
             .filter_map(|h| h.pfc.as_deref())
-            .any(|p| p.pause_parked.iter().any(|set| !set.is_empty()))
+            .any(|p| p.waiting.iter().any(|set| !set.is_empty()))
         {
-            saw_parked_qp = true;
+            saw_waiting_qp = true;
         }
         assert_device_matches_scalar(
             &format!("multi_tier_sx@{horizon_ns}"),
@@ -471,8 +471,8 @@ coalesce_units = 2
         "at least one checkpoint must capture zero available_credits"
     );
     assert!(
-        saw_parked_qp,
-        "at least one checkpoint must capture credit-parked RoCE QPs"
+        saw_waiting_qp,
+        "at least one checkpoint must capture RoCE QPs that wait for credits"
     );
 
     // 2) Multi-tier FatTree k = 4.
@@ -580,7 +580,6 @@ pkt_size_dist = {{ type = "DiscreteUniform", low = 9000, high = 9000 }}
 
 [flow.traffic.dcqcn]
 max_rate_gbps = 100.0
-pacing_interval_ns = 720
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 50000
@@ -611,10 +610,9 @@ window_bytes = 27000
         &[(true, 256), (false, 32)],
     );
 
-    // 2) Variable-MTU partial wakeup: host 0 runs TWO RoCE QPs with different packet sizes
-    //    (9000 B = 6 units and 1500 B = 1 unit, with unit_bytes = 1500, initial_credits = 6, m = 1).
-    //    When both QPs park and a 1-unit CreditReturn arrives (available = 1), ONLY the 1500 B QP
-    //    wakes while the 9000 B QP stays parked in the host's parked bitset until 6 units accumulate!
+    // 2) Host 0 runs two RoCE QPs with different packet sizes (9000 B = 6 units and 1500 B = 1 unit,
+    //    with unit_bytes = 1500, initial_credits = 6, m = 1). When it is the turn of the 9000 B QP,
+    //    the card waits until 6 units have come back and does not take the 1500 B QP instead.
     let partial_cfg = r#"
 seed = 23
 duration = 0.005
@@ -694,8 +692,8 @@ window_bytes = 0
         ObservationMode::Full,
         &[(true, 256), (false, 32)],
     );
-    // Capture a mid-run checkpoint where the 6-unit QP is parked while available_credits > 0.
-    let mut saw_partial_park = false;
+    // Capture a mid-run checkpoint where the 6-unit QP waits while available_credits > 0.
+    let mut saw_partial_wait = false;
     for horizon_ns in (2_000..=30_000).step_by(2_000) {
         let cp = checkpoint(&partial, horizon_ns);
         let host0 = &cp.host_states[0];
@@ -703,16 +701,16 @@ window_bytes = 0
             .credit_state()
             .expect("host0 credit")
             .available_credits;
-        let parked_count: usize = host0
+        let waiting_count: usize = host0
             .pfc
             .as_deref()
             .expect("host0 pfc")
-            .pause_parked
+            .waiting
             .iter()
             .map(|s| s.len())
             .sum();
-        if avail > 0 && avail < 6 && parked_count > 0 {
-            saw_partial_park = true;
+        if avail > 0 && avail < 6 && waiting_count > 0 {
+            saw_partial_wait = true;
             assert_device_matches_scalar(
                 &format!("partial_wakeup@{horizon_ns}"),
                 &cp,
@@ -724,8 +722,8 @@ window_bytes = 0
         }
     }
     assert!(
-        saw_partial_park,
-        "must capture a mid-run checkpoint with 0 < available_credits < 6 and a credit-parked QP"
+        saw_partial_wait,
+        "must capture a mid-run checkpoint with 0 < available_credits < 6 and a waiting QP"
     );
 }
 
@@ -947,7 +945,6 @@ arr_dist = { type = "Uniform", low = 1, high = 1 }
 pkt_size_dist = { type = "DiscreteUniform", low = 9000, high = 9000 }
 [collective.traffic.dcqcn]
 max_rate_gbps = 12000.0
-pacing_interval_ns = 6
 [collective.traffic.roce]
 retransmit_timeout_ns = 0
 ack_size_bytes = 60
@@ -968,7 +965,6 @@ arr_dist = { type = "Uniform", low = 1, high = 1 }
 pkt_size_dist = { type = "DiscreteUniform", low = 9000, high = 9000 }
 [collective.traffic.dcqcn]
 max_rate_gbps = 12000.0
-pacing_interval_ns = 6
 [collective.traffic.roce]
 retransmit_timeout_ns = 0
 ack_size_bytes = 60

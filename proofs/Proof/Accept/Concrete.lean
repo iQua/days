@@ -1,7 +1,7 @@
 import Proof.Accept.Interpret
 import Proof.Accept.Run
 import Proof.Accept.Evaluate
-import Proof.Dispatch.Projection
+import Proof.Fel.LiveWitness
 
 /-! # A run that exists
 
@@ -282,7 +282,7 @@ noncomputable def fallback (n : NodeDescriptor) : RoleState Assembly.Rows n.kind
 theorem launched (a : Accepted HPCC SPRAY SWIFT im last) {q q' : Pending} {x' : State} (new : started im = ok x) (load : loaded im = ok q)
     (run : ∀ marks, Ran (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon marks q x (alloc.vec.Vec.new _) (alloc.vec.Vec.new _) log q' x') :
     Start.Starts im .Summary x ∧
-      (let r := (launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting; Lawful r.image r.port.choice (Dispatched (ranBodies SWIFT r))) ∧
+      (let r := (launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting; Lawful r.image (HostArm.wakeChoice r.port) (Dispatched (ranBodies SWIFT r))) ∧
       ∃ before frames after, InitialMachine (launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting.image before ∧
       Execution (containers (marking (HPCC := HPCC) im x log)) (driver (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon) (launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting.image
         (pinned (Dispatched (ranBodies SWIFT (launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting)) origin) (launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting.shape

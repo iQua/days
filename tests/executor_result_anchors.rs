@@ -45,7 +45,7 @@ fn cli_fingerprint_matches_the_complete_encoded_smoke_result() {
 #[test]
 #[ignore = "full MoE smoke finish, run explicitly in release"]
 fn smoke_finishes_at_the_reviewed_nanosecond() {
-    const FINISH_NS: u64 = 581_038_119;
+    const FINISH_NS: u64 = 581_058_736;
     let image = aicb::lower("smoke-simai.toml");
     for (cut, left) in [(FINISH_NS, 1), (FINISH_NS + 1, 0)] {
         let result = run_scalar(&image, Some(cut)).unwrap();

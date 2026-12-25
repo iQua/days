@@ -66,7 +66,7 @@ fn residency_step() {
         String::from_utf8_lossy(&check.stderr)
     );
     assert!(
-        stdout.contains("PASS 1 residency drop at 50 resident packets"),
+        stdout.contains("PASS 1 residency drop at 46 resident packets"),
         "{stdout}"
     );
     print!("{stdout}");

@@ -83,15 +83,15 @@ theorem Transmission.forwarded {packets : Reception.Packets}
     (descriptor : (packets arrival.payload).map Reception.Resident.descriptor =
       (table child.payload.val).map Resident.descriptor) :
     Reception.Control arrival header d.frame ∧
-      (∀ o : Owner, ∃ h, RustTime.model.resolve_transition (EventProof.rustRole o.role) arrival.kind =
-        ok (some h) ∧ EventProof.handler h = (o.role, .remoteArrival)) ∧
+      (∀ role, ∃ h, RustTime.model.resolve_transition (EventProof.rustRole role) arrival.kind =
+        ok (some h) ∧ EventProof.handler h = (role, .remoteArrival)) ∧
       ∃ localPacket, packets arrival.payload = some localPacket ∧
         localPacket.descriptor.id = arrival.payload ∧ localPacket.descriptor.kind = .Pfc header ∧
         packetView localPacket.descriptor = some d.packet := by
   obtain ⟨packet, created, present, id, kind, view, _⟩ := sent.packet
   have ctrl := sent.control bound
   refine ⟨{ ctrl with frame := event.trans ctrl.frame },
-    fun o => arrival_supported o d.frame arrival (event.trans ctrl.frame), ?_⟩
+    fun role => arrival_supported role d.frame arrival (event.trans ctrl.frame), ?_⟩
   have same : child.payload = arrival.payload :=
     UScalar.eq_of_val_eq (congrArg DaysExecutor.Event.payload event.symm)
   rw [present] at descriptor
@@ -128,16 +128,15 @@ end Switch
 
 namespace Reception
 
-variable {arrival : Event} {header : PfcHeader} {f : Frame} {p : Port} {o : Owner}
+variable {arrival : Event} {header : PfcHeader} {f : Frame} {p : Port}
 
-/-- Both the host proposal and the switch proposal are instances of
-`step`. Retirement consumes the incoming control on deferred failures as
-well as successes. Other resident entries are unchanged. -/
-theorem Delivered.retire {B : Type} {before after : Projection B} {written : List Row}
+/-- Retirement consumes the incoming control on an exhausted cursor as
+well as on success. Other resident entries are unchanged. -/
+theorem Delivered.retire {B : Type} {before after : Projection B}
     {status : Status} {packet : Resident}
-    (applied : Delivered (step o p f) written before after status)
+    (applied : Delivered (step p f) before after status)
     (input : Control arrival header f) (resident : before.packets arrival.payload = some packet) :
-    Exit f.node ((step o p f).failure.map Error.deferred) status ∧
+    Exit f.node (if (step p f).fits then none else some .origin) status ∧
       after.packets arrival.payload =
         (if packet.transmitters.val = 0 then none else some { packet with terminal := true }) ∧
       ∀ id, id ≠ arrival.payload → after.packets id = before.packets id := by
@@ -158,7 +157,7 @@ selection's eight counts. The physical slot changes only for the
 addressed priority and only for the controller that sent the child. -/
 theorem State.next {S : Type} {ops : pfc.reception.Controllers S} {ids : S → List NodeId}
     {prior current : Sets S} {busy : Option PayloadId} {ready : Bool} {cursor : U64}
-    (state : State ids current busy ready cursor (committed p (step o p f)))
+    (state : State ids current busy ready cursor (committed p (step p f)))
     (lib : Ordered ops ids) (initial : Holds ids prior p.mask) (input : Control arrival header f) :
     Counts ops current (f.maskAfter p.mask) ∧
       ∀ i : Nat, i < 8 → ∃ s, current.val[i]? = some s ∧
@@ -171,11 +170,11 @@ theorem State.next {S : Type} {ops : pfc.reception.Controllers S} {ids : S → L
   refine ⟨s, slot, ?_⟩
   intro a
   rw [members]
-  change a ∈ (step o p f).port.mask.getD i [] ↔ _
+  change a ∈ (step p f).port.mask.getD i [] ↔ _
   by_cases hit : i = f.header.priority
   · subst i
-    simpa only [true_and] using step_controller_mem o p f a (initial.strict lib _ input.bound).nodup
-  · simp [step_other_priority o p f hit, hit]
+    simpa only [true_and] using step_controller_mem p f a (initial.strict lib _ input.bound).nodup
+  · simp [step_other_priority p f hit, hit]
 
 end Reception
 

@@ -1,4 +1,4 @@
-import Proof.Dispatch.OnSpec.Senders
+import Proof.Dispatch.OnSpec.Stageless
 import Proof.Dispatch.SelectiveData
 import Proof.Selective.Receiver
 import Proof.Selective.Send
@@ -16,20 +16,20 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelP
 open Model Completion SwitchArm HostArm Assembly
 open SelectiveSpec SelectiveProof
 
-/-- **The reaction of the receiver `r` to a data packet**, for each configuration with the packet size, the length of the message
-    and the window of the receiver. Nothing else of the receiver changes, and `expected_psn` is the frontier in bytes. -/
+/-- **The reaction of the receiver `r` to a data packet**, with the packet size, the length of the message and the window of the
+    receiver. Nothing else of the receiver changes, and `expected_psn` is the frontier in bytes. -/
 def Received (r : roce_selective.RoceSelectiveReceiverState) (packet : image.PacketDescriptor) (header : image.RoceDataHeader)
     (arrival : scalar.selective.SelectiveArrival) (r' : roce_selective.RoceSelectiveReceiverState) : Prop :=
   r' = { r with expected_ord := r'.expected_ord, expected_psn := r'.expected_psn, high_ord := r'.high_ord, received := r'.received } ∧
   r'.expected_psn.val = frontierBytes r.mtu_bytes.val r.total_bytes.val r'.expected_ord.val ∧
-  ∀ c : Config, c.sender.mtuBytes = r.mtu_bytes.val → c.sender.totalBytes = r.total_bytes.val → c.reorderPackets = r.reorder_packets.val →
-    ∃ out, onData c (receiverState r) ⟨header.psn.val, packet.size_bytes.val, packet.ecn_marked⟩ = some out ∧
-      receiverState r' = out.state ∧ receiverAction arrival.outcome.action = out.action ∧
-      arrival.outcome.frontier_advance.val = out.frontierAdvance ∧
-      match arrival.outcome.reply, out.reply with
-      | none, none => True
-      | some h, some a => ackMatches out.state.expectedOrd h a
-      | _, _ => False
+  ∃ out, onData r.mtu_bytes.val r.total_bytes.val r.reorder_packets.val (receiverState r)
+      ⟨header.psn.val, packet.size_bytes.val, packet.ecn_marked⟩ = some out ∧
+    receiverState r' = out.state ∧ receiverAction arrival.outcome.action = out.action ∧
+    arrival.outcome.frontier_advance.val = out.frontierAdvance ∧
+    match arrival.outcome.reply, out.reply with
+    | none, none => True
+    | some h, some a => ackMatches out.state.expectedOrd h a
+    | _, _ => False
 
 /-- **What a packet leaves of the receiver**: its flow, its message, its window and the size of its answers. -/
 theorem arrive_keeps {r r' : roce_selective.RoceSelectiveReceiverState} {packet : image.PacketDescriptor} {header : image.RoceDataHeader}
@@ -67,27 +67,19 @@ theorem arrive_received {r r' : roce_selective.RoceSelectiveReceiverState} {pack
   | some o =>
   simp only [core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
   cases same run
-  have all : ∀ c : Config, c.sender.mtuBytes = r.mtu_bytes.val → c.sender.totalBytes = r.total_bytes.val →
-      c.reorderPackets = r.reorder_packets.val → ReceiverInv r' ∧
-        ∃ out, onData c (receiverState r) ⟨header.psn.val, packet.size_bytes.val, packet.ecn_marked⟩ = some out ∧
-          receiverState r' = out.state ∧ receiverAction o.action = out.action ∧ o.frontier_advance.val = out.frontierAdvance ∧
-          match o.reply, out.reply with
-          | none, none => True
-          | some h, some a => ackMatches out.state.expectedOrd h a
-          | _, _ => False := fun c mtu total reorder => by
-    obtain ⟨out, r2, run, spec⟩ := receive_selective_refines mtu total reorder inv header.psn packet.size_bytes packet.ecn_marked
-    have eq := same (receive.symm.trans run)
-    simp only [Prod.mk.injEq] at eq
-    obtain ⟨rfl, rfl⟩ := eq
-    split at spec
-    · rename_i eq; cases eq
-    · rename_i res out here eq
-      obtain rfl := Option.some.inj eq
-      obtain ⟨inv, _, state, action, advance, reply⟩ := spec
-      exact ⟨inv, res, here, state, action, advance, reply⟩
-    · exact spec.elim
-  refine (fun good => ⟨⟨keeps, ?_, fun c mtu total reorder => (all c mtu total reorder).2⟩, good⟩) (all ⟨⟨r.mtu_bytes.val, r.total_bytes.val, 0, 0, 0, false, 0, 0, .none⟩, 0, r.reorder_packets.val, 0⟩
-    rfl rfl rfl).1
+  let c : Config := ⟨⟨r.mtu_bytes.val, r.total_bytes.val, 0, 0, false, 0, 0, .none⟩, 0, r.reorder_packets.val, 0⟩
+  obtain ⟨out, r2, run, spec⟩ := receive_selective_refines (c := c) rfl rfl rfl inv header.psn packet.size_bytes packet.ecn_marked
+  have eq := same (receive.symm.trans run)
+  simp only [Prod.mk.injEq] at eq
+  obtain ⟨rfl, rfl⟩ := eq
+  split at spec
+  · rename_i eq; cases eq
+  swap
+  · exact spec.elim
+  rename_i res out here eq
+  obtain rfl := Option.some.inj eq
+  obtain ⟨good, _, state, action, advance, reply⟩ := spec
+  refine ⟨⟨keeps, ?_, res, here, state, action, advance, reply⟩, good⟩
   have bytes := good.2.2.2.2.2.2.2.1
   rw [keeps] at bytes
   exact bytes
@@ -134,10 +126,7 @@ theorem selective_answered {node : event.NodeId} {count : U64} {key : event.Even
     | Err e => simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
     | Ok id =>
     simp only [uncurry, bind_ok, Bool.false_eq_true, ite_false] at run
-    have fresh : RoceProof.freshPayload node count next sourced id n1 s1 := by
-      obtain ⟨_, _, _, issue', fresh⟩ := allocate_cases node count next sourced
-      cases same (issue.symm.trans issue')
-      exact fresh id rfl
+    have fresh : RoceProof.freshPayload node count next sourced id n1 s1 := RoceProof.allocated issue
     cases idle <;> cases pending <;> simp at run <;> obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := run <;>
       exact ⟨grown, rfl, id, fresh, rfl, rfl⟩
 

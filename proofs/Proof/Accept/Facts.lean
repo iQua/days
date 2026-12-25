@@ -71,14 +71,21 @@ theorem parents_one {joins : Slice event.FlowId} {flow : event.FlowId} : HostArm
 
 /-- `Rested` and `Awake`, from one check for each sender with a stage. -/
 theorem rested_of {im : Start.Image} (each : ∀ s ∈ im.host_states.val, ∀ p ∈ s.generators.val.zip s.stages.val, ∀ stage, p.2 = some stage →
-    stage.activated = false → (∀ r, p.1.kind = .Roce r → validate.qp.unreleased p.1 r = ok (.Ok ()) ∨ ∃ record, validate.selective.unreleased p.1 r record = ok (.Ok ())) ∧
-      ∀ q, p.1.kind = .Hpcc q → validate.hpcc.unreleased p.1 q = ok true) : Rested im :=
-  fun s ms _ _ stage one two off => each s ms _ (paired one two) stage rfl off
+    stage.activated = false → (∀ r, p.1.kind = .Roce r → ∃ record, scalar.selective.find_sender s.roce_selective p.1.flow = ok record ∧ match record with
+        | none => validate.qp.unreleased p.1 r = ok (.Ok ())
+        | some x => validate.selective.unreleased p.1 r x = ok (.Ok ())) ∧
+      ∀ q, p.1.kind = .Hpcc q → validate.hpcc.unreleased p.1 q = ok true) : Rested im := by
+  intro s ms i g stage one two off
+  obtain ⟨roce, hpcc⟩ := each s ms _ (paired one two) stage rfl off
+  refine ⟨fun r kind record look => ?_, hpcc⟩
+  obtain ⟨record', look', run⟩ := roce r kind
+  cases Completion.same (look.symm.trans look')
+  exact run
 
 theorem awake_of {im : Start.Image} (each : ∀ s ∈ im.host_states.val, ∀ p ∈ s.generators.val.zip s.stages.val, ∀ stage, p.2 = some stage →
-    stage.activated = false → ((∃ r, p.1.kind = .Roce r) ∨ ∃ q, p.1.kind = .Hpcc q) → ∀ q ∈ im.initial_packets.val, OnSpec.travels q = true → p.1.flow ≠ q.flow) :
-    Awake im := by
-  intro q mq moves s ms i g stage at' there _ flow
+    stage.activated = false → ((∃ r, p.1.kind = .Roce r) ∨ ∃ q, p.1.kind = .Hpcc q) → ∀ q ∈ im.initial_packets.val,
+      (image.PacketKind.is_data q.kind = ok true ∨ image.PacketKind.is_feedback q.kind = ok true) → p.1.flow ≠ q.flow) : Awake im := by
+  intro q mq moves s ms i g stage at' there flow
   unfold validate.senders.awake
   have free (pair : (∃ r, g.kind = .Roce r) ∨ ∃ x, g.kind = .Hpcc x) : ∀ t, stage = some t → t.activated = true := fun t is => by
     by_contra off
@@ -212,11 +219,14 @@ theorem shaped : Shaped compiled := by
 theorem rested : Rested compiled := by
   refine rested_of ?_
   pairs
-  look [] <;> (repeat' with_reducible apply And.intro) <;> first | exact .inl (by compute [half]; done) | (compute; done)
+  look [] <;> (repeat' with_reducible apply And.intro) <;> first
+    | (refine ⟨none, ?_, ?_⟩ <;> compute [half] <;> done)
+    | (refine ⟨_, by compute; rfl, ?_⟩; compute [half, no_bits, first_word, first_bit]; done)
+    | (compute; done)
 theorem awake : Awake compiled := by
   refine awake_of ?_
   pairs
-  look [OnSpec.travels, OnSpec.Carrying, HostArm.kindOf]
+  look [image.PacketKind.is_data, image.PacketKind.is_feedback]
 theorem depending : Depending compiled := by
   refine depending_of ?_
   look [List.Forall, parents_none, parents_one, localRead, sourceOf, senderOf, staged, feeder]

@@ -34,7 +34,7 @@ fn ring_image(k: usize) -> SimulationImage {
              pkt_size_dist = {{ type = \"DiscreteUniform\", low = 1000, high = 1000 }}\n\n\
              [collective.traffic.dcqcn]\nrate_gbps = 1.0\nmin_rate_gbps = 0.01\n\
              max_rate_gbps = 1.0\ng = 0.00390625\nai_rate_gbps = 0.005\nhai_rate_gbps = 0.05\n\
-             rp_timer_ns = 50000\npacing_interval_ns = 1000\n\n\
+             rp_timer_ns = 50000\n\n\
              [collective.traffic.roce]\nretransmit_timeout_ns = 0\nfeedback_priority = 0\n"
         ));
     }

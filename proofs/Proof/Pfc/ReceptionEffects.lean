@@ -3,7 +3,7 @@ import Proof.Pfc.PortStateControllers
 
 /-! Receipt publication and terminal descriptor accounting at either
 egress. The projection keeps an arbitrary remainder so that preserving
-the port, its queue and the sender table is part of the contract. -/
+the port and its queue is part of the contract. -/
 
 namespace PfcControl.Reception
 
@@ -48,8 +48,6 @@ structure SinkOps {T B : Type} (ops : pfc.reception.Sink T) (view : T → Projec
   mode : ∀ t, ops.mode t = ok (if (view t).full then .Full else .Summary)
   push : ∀ t row, (view t).log.length < Usize.max → ∃ u,
     ops.push t row = ok u ∧ view u = (view t).append [row]
-  extend : ∀ t (rows : alloc.vec.Vec Row), (view t).log.length + rows.val.length ≤ Usize.max →
-    ∃ u, ops.extend t rows = ok u ∧ view u = (view t).append rows.val
   terminal : ∀ t id, ∃ u, ops.terminal t id = ok
     ((if ((view t).packets id).isSome then .Ok () else .Err (.UnknownPacket id)), u) ∧
     view u = (view t).consume id
@@ -58,61 +56,42 @@ def Exit (node : Nat) (expected : Option Error) (status : Status) : Prop :=
   match expected with
   | none => status = .Ok ()
   | some (.missing id) => ∃ x : PayloadId, x.val = id ∧ status = .Err (.UnknownPacket x)
-  | some (.deferred .origin) =>
-      ∃ x : NodeId, x.val = node ∧ status = .Err (.OriginSequenceOverflow x)
-  | some (.deferred (.tick flow)) =>
-      ∃ x : FlowId, x.val = flow ∧ status = .Err (.GeneratorTimeOverflow x)
+  | some .origin => ∃ x : NodeId, x.val = node ∧ status = .Err (.OriginSequenceOverflow x)
 
-structure Prepared (receipt : pfc.reception.Receipt) (s : Step) (written : List Row) : Prop where
+structure Prepared (receipt : pfc.reception.Receipt) (s : Step) : Prop where
   record : Switch.RecordView receipt.record s.record
   terminal : receipt.terminal.val = s.record.frame.payload
-  restarts : receipt.restarts.val = match s.failure with
-    | some (.tick _) => []
-    | _ => written
-  status : Exit s.record.frame.node (s.failure.map .deferred) receipt.result
+  status : Exit s.record.frame.node (if s.fits then none else some .origin) receipt.result
 
-structure Delivered {B : Type} (s : Step) (written : List Row)
-    (before after : Projection B) (status : Status) : Prop where
+structure Delivered {B : Type} (s : Step) (before after : Projection B) (status : Status) :
+    Prop where
   row : ∃ (r : PfcControlTransitionRecord) (id : PayloadId),
     Switch.RecordView r s.record ∧ id.val = s.record.frame.payload ∧
-    after = (before.append (observations before.full s (.PfcControl r) written)).consume id ∧
+    after = (before.append (observations before.full (.PfcControl r))).consume id ∧
     Exit s.record.frame.node (outcome (before.packets id).isSome s) status
 
 variable {T B : Type} {ops : pfc.reception.Sink T} {view : T → Projection B}
-  {receipt : pfc.reception.Receipt} {s : Step} {written : List Row}
+  {receipt : pfc.reception.Receipt} {s : Step}
 
 private theorem publish (lib : SinkOps ops view) (t : T)
-    (ready : Prepared receipt s written)
-    (room : (view t).log.length + 1 + receipt.restarts.val.length ≤ Usize.max) :
+    (room : (view t).log.length < Usize.max) :
     ∃ mid, (match (if (view t).full then ObservationMode.Full else .Summary) with
       | .Summary => ok t
-      | .Full => do
-        let u ← ops.push t (.PfcControl receipt.record)
-        ops.extend u receipt.restarts) = ok mid ∧
-      view mid = (view t).append
-        (observations (view t).full s (.PfcControl receipt.record) written) := by
+      | .Full => ops.push t (.PfcControl receipt.record)) = ok mid ∧
+      view mid = (view t).append (observations (view t).full (.PfcControl receipt.record)) := by
   cases full : (view t).full with
-  | false =>
-    exact ⟨t, rfl, by simp [observations, Projection.append]⟩
+  | false => exact ⟨t, rfl, by simp [observations, Projection.append]⟩
   | true =>
-    obtain ⟨u, pushed, first⟩ := lib.push t (.PfcControl receipt.record) (by omega)
-    obtain ⟨v, added, final⟩ := lib.extend u receipt.restarts
-      (by simpa [first, Projection.append] using room)
-    refine ⟨v, by simp [pushed, added], ?_⟩
-    rw [final, first]
-    simp [observations, Projection.append, ready.restarts]
-    cases s.failure with
-    | none => rfl
-    | some e => cases e <;> rfl
+    obtain ⟨u, pushed, first⟩ := lib.push t (.PfcControl receipt.record) room
+    exact ⟨u, by simp [pushed], by simp [first, observations]⟩
 
-/-- A storage error overrides the deferred result. In both modes the
-control packet is retired, and no further sender or port write occurs. -/
-theorem finish_refines (lib : SinkOps ops view) (t : T)
-    (ready : Prepared receipt s written)
-    (room : (view t).log.length + 1 + receipt.restarts.val.length ≤ Usize.max) :
+/-- A storage error overrides the exhausted cursor. In both modes the
+control packet is retired, and no further port write occurs. -/
+theorem finish_refines (lib : SinkOps ops view) (t : T) (ready : Prepared receipt s)
+    (room : (view t).log.length < Usize.max) :
     ∃ status out, pfc.reception.Receipt.finish ops receipt t = ok (status, out) ∧
-      Delivered s written (view t) (view out) status := by
-  obtain ⟨mid, run, logged⟩ := publish lib t ready room
+      Delivered s (view t) (view out) status := by
+  obtain ⟨mid, run, logged⟩ := publish (receipt := receipt) lib t room
   obtain ⟨out, retire, done⟩ := lib.terminal mid receipt.terminal
   rw [logged] at done retire
   simp only [Projection.append] at retire

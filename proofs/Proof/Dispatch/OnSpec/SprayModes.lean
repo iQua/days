@@ -749,9 +749,9 @@ structure SprayCall (d : Driver A Rust Y) (im : image.SimulationImage) (plan : s
   /-- If a packet of a sprayed flow enters at its source and has no choice yet, the call injects this packet, and the specification draws its choice. -/
   enters : handler = .HostPacketArrival → ∀ packet, z.packet visit.parent.payload = ok (.Ok packet) → sprays im packet = true → choiceNow z packet.id = none →
     Enters im plan visit.parent.key.time_ns (Permits z node visit.parent.payload) packet z visit.shown
-  /-- If a packet with a choice arrives at a host, the host acts on the congestion that the packet tells of (`Heeds`), and the flow is sprayed, then the
+  /-- If a packet with a choice arrives at a host, the host acts on the congestion that the packet tells of (`ActsOn`), and the flow is sprayed, then the
       call notes this congestion for this flow on the path of this choice. -/
-  hears : handler = .HostRemoteArrival → ∀ packet value, z.packet visit.parent.payload = ok (.Ok packet) → Heeds z packet → choiceNow z packet.id = some value →
+  hears : handler = .HostRemoteArrival → ∀ packet value, z.packet visit.parent.payload = ok (.Ok packet) → ActsOn z packet → choiceNow z packet.id = some value →
     (∃ g, entryOf plan packet.flow = some g ∧ g.routed = true) →
     Hears im plan visit.parent.key.time_ns (Permits z node visit.parent.payload) packet value z visit.shown
   /-- If a data packet with a choice arrives at a host and its receiver replies (`Replies`), then the call stores the reply, and after the call the reply has
@@ -976,7 +976,7 @@ theorem run_in_order {HPCC SPRAY SWIFT : Bool} (ops : d.ops = scalar.ScalarRun.I
       sprayed packet without a choice enter at its source injects this packet. The draws of the call are those for the data packets that the model records as
       sent for the first time, one for each and in the order of the record (`SprayCall.order`). In the mode `Feedback` this fixes the number and the order of
       the draws, and not that each packet has the value of its own place. If the packet of the event arrives at a host and tells of congestion that the
-      host acts on (`Heeds`), the call makes the congestion note. If a data packet arrives and its receiver replies (`Replies`), the reply has the choice of the
+      host acts on (`ActsOn`), the call makes the congestion note. If a data packet arrives and its receiver replies (`Replies`), the reply has the choice of the
       data packet after the call. Each other choice stays as it is until its packet is no longer stored.
     * Let the sprayer hold a choice for the packet `p` after the call `i`. Then `ChoiceOf` traces it back: the image has it, or the specification
       drew it for the packet, or the packet is a reply and has the choice of the packet that it answers, which is traced back in the same way.

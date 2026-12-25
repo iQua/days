@@ -45,7 +45,7 @@ set_option maxRecDepth 2400 in
 theorem enqueue_refines (ex : Exact a) (map : Table table get) (valid : Valid s)
     (now rate : U64) (node : NodeId) (busy : Option PayloadId)
     (monotone : s.last_updated_ns.val ≤ now.val) (room : count s p < U64.max)
-    (line : QueueRole.Line write values) (deque : PfcControl.HostRole.Deque read values q)
+    (line : QueueRole.Line write values) (deque : PfcControl.PortQueue.Deque read values q)
     (all : ∀ id ∈ values q, Bound get s.packet_finish_times id.val)
     (sorted : WfqSpec.Ordered (tags get s.packet_finish_times) ((values q).map UScalar.val))
     (fresh : get s.packet_finish_times p.id.val = none) :

@@ -451,7 +451,8 @@ pub(crate) fn roce_data_packet_estimate(
         .saturating_sub(generator.bytes_emitted))
     .div_ceil(mtu);
     let resend = (generator.bytes_emitted.saturating_sub(roce.snd_una)).div_ceil(mtu);
-    let ticks = crate::validate::roce_grid_ticks(image.stop_time_ns, generator, &roce);
+    let ticks =
+        crate::validate::frame_slots(image.stop_time_ns, generator, &roce.pacer, roce.pacer_armed);
     usize::try_from((u128::from(fresh) + u128::from(resend) + 1).min(ticks)).unwrap_or(usize::MAX)
 }
 
@@ -1313,8 +1314,12 @@ fn flow_packet_counts(
                     .div_ceil(mtu);
                     let resend =
                         (generator.bytes_emitted.saturating_sub(hpcc.snd_una)).div_ceil(mtu);
-                    let ticks =
-                        crate::validate::hpcc_frame_slots(image.stop_time_ns, generator, &hpcc);
+                    let ticks = crate::validate::frame_slots(
+                        image.stop_time_ns,
+                        generator,
+                        &hpcc.pacer,
+                        hpcc.pacer_armed,
+                    );
                     let est =
                         usize::try_from((u128::from(fresh) + u128::from(resend) + 1).min(ticks))
                             .unwrap_or(usize::MAX);

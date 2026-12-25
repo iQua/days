@@ -32,7 +32,8 @@ theorem Reception.answer_fits {image : SimulationImage (family (Role Kept))} {SP
   have still := run.still there
   have others' : (others x)[slot]? = some ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow,
       receiversOf s, s.stages.val, (indices x.hosts)[slot]?.map fun i => i.index.stage_views,
-      (indices x.hosts)[slot]?.map fun i => i.index.receivers_by_flow, s.next_payload_seq.val⟩ := by
+      (indices x.hosts)[slot]?.map fun i => i.index.receivers_by_flow, s.next_payload_seq.val,
+      waitingOf s.pfc, turnsOf s.generators.val.length s.pfc⟩ := by
     unfold others; rw [List.getElem?_mapIdx, host]; rfl
   have cause := (run.fits there p (factsOf e.descriptor) (by change (packets x p).map _ = _; rw [stored]; rfl)).imp_right (sized _).1
   refine (sized _).2 (Edges.fits_reply still others' cause data kind flow swift ?_ (fun n is => ?_) fun n is => ?_)

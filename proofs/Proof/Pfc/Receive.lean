@@ -48,19 +48,17 @@ structure RecordView (actual : PfcControlTransitionRecord) (r : Record) : Prop w
 specified suffix. Exhaustion leaves both the cursor and buffer intact. -/
 def Issued (p : Port) (f : Frame) (before : Children)
     (status : core.result.Result Unit ExecutionError) (cursor : U64) (out : Children) : Prop :=
-  let s := step .switch p f
-  match s.failure with
-  | none => status = .Ok () ∧ cursor.val = s.port.cursor ∧
+  let s := step p f
+  if s.fits then status = .Ok () ∧ cursor.val = s.port.cursor ∧
       ∃ suffix, out.val = before.val ++ suffix ∧ suffix.map (fun e => wire e false) = s.children
-  | some .origin => (∃ node, node.val = f.node ∧ status = .Err (.OriginSequenceOverflow node)) ∧
+  else (∃ node, node.val = f.node ∧ status = .Err (.OriginSequenceOverflow node)) ∧
       cursor.val = p.cursor ∧ out = before
-  | some (.tick _) => False
 
 structure Output (p : Port) (f : Frame) (q : pfc.Waiting) (before : Children)
     (actual : pfc.Step) (out : Children) : Prop where
-  record : RecordView actual.record (step .switch p f).record
+  record : RecordView actual.record (step p f).record
   terminal : actual.terminal.val = f.payload
-  ready : actual.ready = (step .switch p f).port.ready
+  ready : actual.ready = (step p f).port.ready
   cached : q.order.isSome → actual.reads.val = 0
   emitted : Issued p f before actual.emission actual.cursor out
 
@@ -83,7 +81,7 @@ private theorem set_gate (inp : Input port parent header p f)
   · subst i
     exact List.getElem?_set_self (by simpa using hi)
   have other : (f.maskAfter p.mask).getD i [] = p.mask.getD i [] :=
-    step_other_priority .switch p f same
+    step_other_priority p f same
   rw [List.getElem?_set_ne (Ne.symm same), inp.mask i hi]
   simp only [Pfc.eligible, other]
 
@@ -93,8 +91,7 @@ private theorem silent (inp : Input port parent header p f)
   have limit : p.cursor ≤ maxWord := by
     rw [← inp.cursor]
     exact U64.le_max port.cursor
-  have ok := Nat.not_lt_of_ge limit
-  simp [Issued, step, Step.failure, restartPairs, requests, no, issue, ok, inp.cursor]
+  simp [Issued, step, Step.fits, no, limit, inp.cursor]
 
 private theorem waking (inp : Input port parent header p f)
     (children : Children) (space : children.val.length < Usize.max)
@@ -108,22 +105,22 @@ private theorem waking (inp : Input port parent header p f)
   have small : port.cursor.val ≤ U64.max := by
     rw [U64.max_eq]
     exact U64.le_max port.cursor
-  simp only [Issued, step, Step.failure, restartPairs, requests, hit, issue, Option.toList,
-    List.map_cons, List.map_nil, List.filter_nil, List.append_nil, List.find?_nil, List.length_cons,
-    List.length_nil, show maxWord = U64.max from U64.max_eq.symm, ← inp.cursor]
+  simp only [Issued, step, Step.fits, hit, Option.toList, List.map_cons, List.map_nil,
+    List.length_cons, List.length_nil, show maxWord = U64.max from U64.max_eq.symm, ← inp.cursor,
+    decide_eq_true_eq]
   split at result
   · rename_i full
-    rw [ite_eq_left (by omega)]
+    rw [ite_eq_right (by omega)]
     exact ⟨⟨_, node, result.1⟩, congrArg UScalar.val result.2.1, result.2.2⟩
   · obtain ⟨success, advance, one, write, value⟩ := result
-    rw [ite_eq_right (by omega)]
+    rw [ite_eq_left (by omega)]
     exact ⟨success, advance, [one], write, by simp [value]⟩
 
-/-- Both roles assign the same controller bit and agree on the release edge.
-The queue-zero record has the same interpretation for either role. -/
+/-- A host and a switch assign the same controller bit and agree on the
+release edge. The queue-zero record has the same meaning at both. -/
 theorem apply_refines (inp : Input port parent header p f) :
     ∃ edit, pfc.apply port.controllers port.paused port.queue_id parent header = ok edit ∧
-      RecordView edit.record (step .switch p f).record ∧
+      RecordView edit.record (step p f).record ∧
       edit.released = released p f ∧ Mask edit.paused (f.maskAfter p.mask) := by
   have key : EventProof.key parent.key = f.event.key := congrArg DaysExecutor.Event.key inp.frame
   have node : parent.target.val = f.node := congrArg DaysExecutor.Event.target inp.frame
@@ -135,7 +132,7 @@ theorem apply_refines (inp : Input port parent header p f) :
   have record : RecordView
       ⟨parent.key, parent.target, port.queue_id, header.controlled_link, parent.key.origin_node,
         header.priority, if f.header.pause then .Pause else .Resume, port.controllers, after⟩
-      (step .switch p f).record :=
+      (step p f).record :=
     ⟨key, node, inp.queue, inp.link, control, inp.priority, rfl, inp.before, value⟩
   have old : port.controllers.is_empty = ok (Pfc.eligible p.mask f.header.priority) :=
     empty_iff _ _ inp.before
@@ -186,7 +183,7 @@ theorem receive_refines {T : Type} {lookup : ClassRead T} {ctx : T} {q : pfc.Wai
       bind_ok, core.result.Result.Insts.CoreOpsTry.branch]
     have chosen : hit.map (fun a => a.2.val) = wake p f := by
       have payload := congrArg (Option.map Prod.snd) first
-      simpa [wake, go, Option.map_map, Function.comp_def] using payload
+      simpa [wake, go, eligible, Option.map_map, Function.comp_def] using payload
     cases hit with
     | none =>
       refine ⟨_, _, rfl, ?_⟩
@@ -209,7 +206,7 @@ variable {q : pfc.Waiting} {children out : Children} {actual : pfc.Step}
 /-- Applying the record's single membership edit to the observed pre-state
 gives exactly the post-state in that record, including repeated frames. -/
 theorem RecordView.controller_edit {actual : PfcControlTransitionRecord}
-    (row : RecordView actual (step .switch p f).record)
+    (row : RecordView actual (step p f).record)
     (strict : (p.mask.getD f.header.priority []).Pairwise (· < ·)) (id : NodeId) :
     id ∈ actual.after_controllers.val ↔
       if id = actual.controller then actual.action = .Pause
@@ -219,11 +216,11 @@ theorem RecordView.controller_edit {actual : PfcControlTransitionRecord}
     simp [List.mem_map, ← UScalar.eq_equiv]
   rw [← mem, ← mem, row.after, row.before]
   simp only [UScalar.eq_equiv id, row.controller, row.action]
-  change id.val ∈ (step .switch p f).port.mask.getD f.header.priority [] ↔
+  change id.val ∈ (step p f).port.mask.getD f.header.priority [] ↔
     if id.val = f.controller then
       (if f.header.pause then PfcControlAction.Pause else .Resume) = .Pause
     else id.val ∈ p.mask.getD f.header.priority []
-  rw [step_controller_mem .switch p f _ (strict.imp Nat.ne_of_lt)]
+  rw [step_controller_mem p f _ (strict.imp Nat.ne_of_lt)]
   cases f.header.pause <;> simp
 
 theorem Output.controller_edit (output : Output p f q children actual out)
@@ -237,23 +234,13 @@ theorem Output.controller_edit (output : Output p f q children actual out)
 theorem Output.success_iff (output : Output p f q children actual out)
     (bound : p.cursor ≤ maxWord) :
     actual.emission = .Ok () ↔ p.cursor < maxWord ∨ wake p f = none := by
-  have status : actual.emission = .Ok () ↔ (step .switch p f).failure = none := by
+  have status : actual.emission = .Ok () ↔ (step p f).fits := by
     have issued := output.emitted
     unfold Issued at issued
-    cases fail : (step .switch p f).failure with
-    | none =>
-      simp only [fail] at issued
-      simp [issued.1]
-    | some err =>
-      cases err with
-      | tick _ => simp [fail] at issued
-      | origin =>
-        simp only [fail] at issued
-        obtain ⟨_, _, eq⟩ := issued.1
-        simp [eq]
-  rw [status, failure_none_iff]
-  cases wakeup : wake p f <;>
-    simp [step, restartPairs, requests, issue, wakeup]
-  omega
+    by_cases room : (step p f).fits <;> simp only [room, Bool.false_eq_true, ↓reduceIte] at issued ⊢
+    · simp [issued.1]
+    · obtain ⟨_, _, eq⟩ := issued.1
+      simp [eq]
+  rw [status, fits_iff p f bound]
 
 end PfcControl.Switch

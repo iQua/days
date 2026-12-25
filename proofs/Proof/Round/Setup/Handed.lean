@@ -52,7 +52,7 @@ theorem targets_iff {e : Raw} (here : im.nodes.val[k]? = some n) : targets im k 
 /-- **How an LP uses a packet** of an accepted image: an event brings it, it waits at the LP, or the LP transmits it. A pending end of a transmission is one of a packet in transmission there. -/
 theorem uses_cases (a : Accept.Accepted HPCC SPRAY SWIFT im last) (here : im.nodes.val[k]? = some n) {u : Use} (use : uses im k q u) :
     (∃ e ∈ im.initial_events.val, e.target = n.id ∧ (e.kind = .RemoteArrival ∨ e.kind = .PacketArrival ∨ e.kind = .PacingTimer) ∧ e.payload = q) ∨ q.val ∈ waitsAt im n ∨ q ∈ sendsAt im n := by
-  obtain ⟨_, V⟩ := passed_of a
+  obtain ⟨_, V⟩ := a.passed
   rcases use with ⟨e, listed, target, kept, id, rfl⟩ | ⟨_, m, at', names⟩
   · have target := (targets_iff here).mp target
     cases kind : e.kind with
@@ -116,7 +116,7 @@ theorem sends_placed (sends : q ∈ sendsAt im n) : q ∈ placed im := by
 /-- A TCP segment that an LP uses is on a wire. A pacing timer never names one (`senders::tick`). -/
 theorem used_placed (a : Accept.Accepted HPCC SPRAY SWIFT im last) (here : im.nodes.val[k]? = some n) (mem : p ∈ im.initial_packets.val) (tcp : isTcpData p = true) {u : Use}
     (use : uses im k p.id u) : p.id ∈ placed im := by
-  obtain ⟨_, V⟩ := passed_of a
+  obtain ⟨_, V⟩ := a.passed
   rcases uses_cases a here use with ⟨e, listed, _, kind, id⟩ | waits | sends
   · have arrives : e.kind = .RemoteArrival ∨ e.kind = .PacketArrival → p.id ∈ placed im := fun kind => by
       refine List.mem_append_left _ (List.mem_append_left _ (List.mem_filterMap.mpr ⟨e, listed, ?_⟩))
@@ -135,7 +135,7 @@ theorem used_placed (a : Accept.Accepted HPCC SPRAY SWIFT im last) (here : im.no
 
 /-- **A pinned packet goes nowhere**: it waits in no queue, and no event brings it. -/
 theorem pins_loose (a : Accept.Accepted HPCC SPRAY SWIFT im last) (mem : p ∈ im.initial_packets.val) (pins : Pins im (uses im) toks p k) : Loose im p := by
-  obtain ⟨_, V⟩ := passed_of a
+  obtain ⟨_, V⟩ := a.passed
   cases pins with
   | timer is j named at' => exact V.token_loose mem (timer_kind.mp is)
   | rest no rests served =>
@@ -161,7 +161,7 @@ theorem pins_placed (tcp : isTcpData p = true) (pins : Pins im (uses im) toks p 
 /-- **In a run with spraying only hosts pin packets.** A switch would pin a packet in transmission whose arrival is not among the events. -/
 theorem pins_host (a : Accept.Accepted HPCC SPRAY SWIFT im last) (names : ∀ q (j : Usize), (q, j) ∈ toks.entries → TokenAt im j.val q)
     (here : im.nodes.val[k]? = some n) (pins : Pins im (uses im) toks p k) : n.kind = .Host := by
-  obtain ⟨_, V⟩ := passed_of a
+  obtain ⟨_, V⟩ := a.passed
   have sent : ∀ {j : Nat} {m : Node}, im.nodes.val[j]? = some m → p.id ∈ sendsAt im m → ∃ i, uses im i p.id .Waits := fun at' sends => by
     obtain ⟨e, listed, kind, id⟩ := arrives a _ (List.mem_of_getElem? at') _ sends
     have there := List.getElem?_eq_getElem (V.targets e listed)
@@ -213,7 +213,7 @@ theorem handed_of (a : Accept.Accepted HPCC SPRAY SWIFT im last) {left : Nat →
     {resident : Node → List Packet} {pin : Node → Nat → Prop} {segments : Node → Slice Packet}
     (given : ∀ n ∈ im.nodes.val, ∃ (k : Nat) (s : cpu.start.Share H M), im.nodes.val[k]? = some n ∧ Share P F im toks k s ∧ resident n = s.packets.entries.map (·.2) ∧
       (∀ q, pin n q ↔ ∃ id ∈ s.pinned.entries, id.val = q) ∧ (segments n).val = s.tcp_segments.val) : Handed im left resident pin segments := by
-  obtain ⟨_, V⟩ := passed_of a
+  obtain ⟨_, V⟩ := a.passed
   have same_one : ∀ {d d' : Packet}, d ∈ im.initial_packets.val → d' ∈ im.initial_packets.val → d.id = d'.id → d = d' := fun md md' id => List.inj_on_of_nodup_map V.packets md md' (congrArg UScalar.val id)
   -- a share has the packet of each id that it has
   have got : ∀ {k : Nat} {s : cpu.start.Share H M} {q : PacketId}, Share P F im toks k s → Has s q → ∃ d ∈ s.packets.entries.map (·.2), d.id = q := fun {k s q} S has => by

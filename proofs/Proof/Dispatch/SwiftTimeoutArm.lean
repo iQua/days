@@ -22,7 +22,7 @@ def Paired (image : SimulationImage (family (Role Kept))) (loaded : Nat → Opti
 
 /-- **What a host timeout does in a run with Swift.** -/
 abbrev SwiftTimeout (image : SimulationImage (family (Role Kept))) (loaded : Nat → Option Content) : Body (family (Role Kept)) :=
-  Split (Paired image loaded) (Alarms image (Renews (tokenFlow image) anyQp)) (Queues image timeouts)
+  Split (fun _ a _ => Paired image loaded a) (Alarms image (Renews (tokenFlow image) anyQp)) (Queues image timeouts)
 
 /-- **The arm of `HostRetransmissionTimeout` in a run with Swift**, which may also have RoCE and TCP.
     It admits neither HPCC nor spraying. -/
@@ -37,7 +37,7 @@ theorem swift_host_timeouts {image : SimulationImage (family (Role Kept))} {A Y 
     (start : SwiftLoaded image fix.loaded)
     (away : ∀ p, (image.packetIdentity p).kind = .rocePacingTimer → course p = [])
     (listed : Listed image fix.identity)
-    (spares : ∀ {net flow pfc sel position g a new}, anyQp net flow pfc sel position g a (some new) →
+    (spares : ∀ {net flow sel position g a new}, anyQp net flow sel position g a (some new) →
       g.flow = flow → Counted sel g → Spares sel g new)
     (one : OneSender net) (small : ∀ m ∈ image.nodes, m.id < image.nodes.length)
     (filled : ∀ {x s}, reached x s → Filled sentBits image x)
@@ -53,7 +53,7 @@ theorem swift_host_timeouts {image : SimulationImage (family (Role Kept))} {A Y 
   have common : Into.RoutesFor d .HostRetransmissionTimeout
       (scalar.host.timeout.TransitionState.dispatch_host_retransmission_timeout false false) Into.Common :=
     Into.commonly enters Into.timeout
-  refine Arm.split ?_ ?_
+  refine Arm.split (on := fun _ _ a => Paired image fix.loaded a) (fun _ _ _ _ => .rfl) ?_ ?_
   · refine queue_pair_timeouts owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real host ran => ?_) listed spares
       (run.only fun _ _ on call => .inl ⟨on, call⟩) (buf.only _) held rest'
     obtain ⟨⟨ticks, u, loaded, kind⟩, ran⟩ := Driver.only_ran ran

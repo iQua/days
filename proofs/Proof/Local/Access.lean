@@ -18,55 +18,31 @@ variable {F : Moving} {H : Bool}
 section host
 variable {e : Option image.HostLinkExtra} {l : image.HostPfcState}
 
-@[agree] theorem credit_follow (f : Full F (records e)) : Follow (Calls fun x y => ∃ o b, x = (o, b) ∧ y = (o, fun c => thinExtra F (b c)) ∧ ∀ c, Full F (records (b c)))
-    (image.HostPfcState.credit_in_mut H e) (image.HostPfcState.credit_in_mut H (thinExtra F e)) := by
-  rintro x one -
-  rcases e with _ | _ | _ | _ <;> simp only [image.HostPfcState.credit_in_mut] at one ⊢ <;> (try split at one) <;> cases same one
-  all_goals first
-    | exact ⟨_, rfl, _, _, rfl, rfl, fun _ => f⟩
-    | (simp only [*, ite_true, ite_false, Bool.false_eq_true]; exact ⟨_, rfl, _, _, rfl, rfl, fun _ => f⟩)
-
 @[agree] theorem credit_mut_follow (f : Full F (records l.extra)) : Follow (Calls fun x y => ∃ o b, x = (o, b) ∧ y = (o, fun c => thinPfc F (b c)) ∧ ∀ c, Full F (records (b c).extra))
     (image.HostPfcState.credit_state_mut l) (image.HostPfcState.credit_state_mut (thinPfc F l)) := by
   rintro x one -
-  rcases l with ⟨a, b, _ | _ | _ | _⟩ <;> simp only [image.HostPfcState.credit_state_mut] at one ⊢ <;> cases same one <;> exact ⟨_, rfl, _, _, rfl, rfl, fun _ => f⟩
+  rcases l with ⟨a, b, _ | _ | _ | _, w⟩ <;> simp only [image.HostPfcState.credit_state_mut] at one ⊢ <;> cases same one <;> exact ⟨_, rfl, _, _, rfl, rfl, fun _ => f⟩
 
 @[agree] theorem credit_state_follow : Follow (Calls Eq) (image.HostPfcState.credit_state l) (image.HostPfcState.credit_state (thinPfc F l)) := by
   rintro x one -
-  rcases l with ⟨a, b, _ | _ | _ | _⟩ <;> exact ⟨_, one, rfl⟩
-
-@[agree] theorem paused_follow {p} : Follow (Calls Eq) (image.HostPfcState.paused_in H p e) (image.HostPfcState.paused_in H p (thinExtra F e)) := by
-  rintro x one -
-  rcases e with _ | _ | _ | _ <;> exact ⟨_, one, rfl⟩
+  rcases l with ⟨a, b, _ | _ | _ | _, w⟩ <;> exact ⟨_, one, rfl⟩
 
 @[agree] theorem is_pfc_follow : Follow (Calls Eq) (image.HostPfcState.is_pfc l) (image.HostPfcState.is_pfc (thinPfc F l)) := by
   rintro x one -
-  rcases l with ⟨a, b, _ | _ | _ | _⟩ <;> exact ⟨_, one, rfl⟩
-
-@[agree] theorem control_follow {l : Option image.HostPfcState} : Follow (Calls Eq) (image.HostPfcState.link_control_parts H l) (image.HostPfcState.link_control_parts H (thinLink F l)) := by
-  rintro x one -
-  rcases l with _ | ⟨a, b, _ | _ | _ | _⟩ <;> exact ⟨_, one, rfl⟩
-
-@[agree] theorem tick_parts_follow (f : Full F (records l.extra)) : Follow (Calls fun x y => ∃ o b, x = (o, b) ∧ y = (o, fun c => thinPfc F (b c)) ∧ ∀ c, Full F (records (b c).extra))
-    (image.HostPfcState.link_tick_parts_mut H l) (image.HostPfcState.link_tick_parts_mut H (thinPfc F l)) := by
-  rintro x one -
-  rcases l with ⟨a, b, _ | _ | u | _⟩ <;> simp only [image.HostPfcState.link_tick_parts_mut] at one ⊢ <;> (try split at one) <;> (try split at one) <;> cases same one
-  all_goals first
-    | exact ⟨_, rfl, _, _, rfl, rfl, fun _ => f⟩
-    | (simp only [*, ite_true, ite_false, Bool.false_eq_true]; exact ⟨_, rfl, _, _, rfl, rfl, fun _ => f⟩)
+  rcases l with ⟨a, b, _ | _ | _ | _, w⟩ <;> exact ⟨_, one, rfl⟩
 
 /-- The link lends its telemetry. There is none, or it stands alone, or with credits. -/
 inductive Purse (F : Moving) : image.HostPfcState → Option hpcc.HostHpccState × (Option hpcc.HostHpccState → image.HostPfcState) →
     Option hpcc.HostHpccState × (Option hpcc.HostHpccState → image.HostPfcState) → Prop
   | bare {l : image.HostPfcState} : Full F (records l.extra) → Purse F l (none, fun _ => l) (none, fun _ => thinPfc F l)
-  | alone {a b} {u : hpcc.HostHpccState} : Full F u.live_int.val → Purse F ⟨a, b, some (.Hpcc u)⟩
-      (some u, fun o => ⟨a, b, some (.Hpcc (match o with | some v => v | _ => u))⟩) (some (thinHpcc F u), fun o => ⟨a, b, some (.Hpcc (match o with | some v => v | _ => thinHpcc F u))⟩)
-  | credit {a b c} {u : hpcc.HostHpccState} : Full F u.live_int.val → Purse F ⟨a, b, some (.CreditHpcc c u)⟩
-      (some u, fun o => ⟨a, b, some (.CreditHpcc c (match o with | some v => v | _ => u))⟩) (some (thinHpcc F u), fun o => ⟨a, b, some (.CreditHpcc c (match o with | some v => v | _ => thinHpcc F u))⟩)
+  | alone {a b w} {u : hpcc.HostHpccState} : Full F u.live_int.val → Purse F ⟨a, b, some (.Hpcc u), w⟩
+      (some u, fun o => ⟨a, b, some (.Hpcc (match o with | some v => v | _ => u)), w⟩) (some (thinHpcc F u), fun o => ⟨a, b, some (.Hpcc (match o with | some v => v | _ => thinHpcc F u)), w⟩)
+  | credit {a b w c} {u : hpcc.HostHpccState} : Full F u.live_int.val → Purse F ⟨a, b, some (.CreditHpcc c u), w⟩
+      (some u, fun o => ⟨a, b, some (.CreditHpcc c (match o with | some v => v | _ => u)), w⟩) (some (thinHpcc F u), fun o => ⟨a, b, some (.CreditHpcc c (match o with | some v => v | _ => thinHpcc F u)), w⟩)
 
 @[agree] theorem purse_follow (f : Full F (records l.extra)) : Follow (Calls (Purse F l)) (image.HostPfcState.hpcc_state_mut l) (image.HostPfcState.hpcc_state_mut (thinPfc F l)) := by
   rintro x one -
-  rcases l with ⟨a, b, _ | _ | _ | _⟩ <;> simp only [image.HostPfcState.hpcc_state_mut] at one ⊢ <;> cases same one
+  rcases l with ⟨a, b, _ | _ | _ | _, w⟩ <;> simp only [image.HostPfcState.hpcc_state_mut] at one ⊢ <;> cases same one
   exacts [⟨_, rfl, .bare f⟩, ⟨_, rfl, .bare f⟩, ⟨_, rfl, .alone f⟩, ⟨_, rfl, .credit f⟩]
 
 /-- The serial engine stores a new record, so none for this packet is on its way. -/
@@ -98,7 +74,7 @@ inductive Purse (F : Moving) : image.HostPfcState → Option hpcc.HostHpccState 
     | true =>
     cases same one
     obtain ⟨put', full⟩ := store full put
-    refine ⟨(.Ok (), some ⟨_, _, some (.Hpcc ⟨_, _, thin F t⟩)⟩), ?_, (), (), rfl, rfl, rfl, full⟩
+    refine ⟨(.Ok (), some ⟨_, _, some (.Hpcc ⟨_, _, thin F t⟩), _⟩), ?_, (), (), rfl, rfl, rfl, full⟩
     simp only [bind_ok, uncurry, put']; rfl
   | credit full =>
     obtain ⟨⟨b, t⟩, put, one⟩ := bound one
@@ -107,7 +83,7 @@ inductive Purse (F : Moving) : image.HostPfcState → Option hpcc.HostHpccState 
     | true =>
     cases same one
     obtain ⟨put', full⟩ := store full put
-    refine ⟨(.Ok (), some ⟨_, _, some (.CreditHpcc _ ⟨_, _, thin F t⟩)⟩), ?_, (), (), rfl, rfl, rfl, full⟩
+    refine ⟨(.Ok (), some ⟨_, _, some (.CreditHpcc _ ⟨_, _, thin F t⟩), _⟩), ?_, (), (), rfl, rfl, rfl, full⟩
     simp only [bind_ok, uncurry, put']; rfl
 
 end host

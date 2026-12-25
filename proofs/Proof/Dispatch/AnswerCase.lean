@@ -847,7 +847,7 @@ theorem answered {S : Bool}
     (by rw [shape] at role; exact (Prod.mk.inj role).1.symm) own call whole T sent named M port
   exact replying (SPRAY := SPRAY) (out := some (reply, ready)) (s' := s') owned ids distinct listed returns run given buf
     held rest' sync wf live mem owner shape role ran F empty sends other target (own ▸ here)
-    (by rw [row]; exact ⟨hears.1, hears.2, hears.3, hears.4, hears.5⟩) (by rw [row]; exact pfc) timers
+    (by rw [row]; exact ⟨hears.1, hears.2, hears.3, hears.4, hears.5, hears.6⟩) (by rw [row]; exact pfc) timers
     (fun r is => by cases is; exact ⟨M.id, by rw [row]; exact M.counter, M.mark, M.kind, M.flow⟩) (fun r is => by cases is; exact sized) (does s' row) echo finds
     (by rw [row]; exact views) logged
 

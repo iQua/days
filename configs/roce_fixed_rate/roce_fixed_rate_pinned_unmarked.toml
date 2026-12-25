@@ -34,13 +34,12 @@ size = 200000
 arr_dist = { type = "Uniform", low = 1, high = 1 }
 pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
 
-# Equal minimum and maximum rates keep DCQCN at 1 Gbps on the same 8,000 ns
-# pacing grid as the fixed-rate pairs.
+# Equal minimum and maximum rates keep DCQCN at 1 Gbps, the rate of the
+# fixed-rate pairs.
 [flow.traffic.dcqcn]
 rate_gbps = 1.0
 min_rate_gbps = 1.0
 max_rate_gbps = 1.0
-pacing_interval_ns = 8000
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 1000000
@@ -60,7 +59,6 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
 rate_gbps = 1.0
 min_rate_gbps = 1.0
 max_rate_gbps = 1.0
-pacing_interval_ns = 8000
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 1000000
@@ -80,7 +78,6 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
 rate_gbps = 1.0
 min_rate_gbps = 1.0
 max_rate_gbps = 1.0
-pacing_interval_ns = 8000
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 1000000
@@ -100,7 +97,6 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
 rate_gbps = 1.0
 min_rate_gbps = 1.0
 max_rate_gbps = 1.0
-pacing_interval_ns = 8000
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 1000000

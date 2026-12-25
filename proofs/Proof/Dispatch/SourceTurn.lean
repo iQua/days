@@ -642,6 +642,7 @@ theorem SourceTicks.renewed {d : image.PacketDescriptor} {k : Kept} {free : Bool
   have flow : g'.flow = g.flow := congrArg Prod.fst fixed
   have idle : Idle g → Idle g' := fun rests => absurd rests stepped.live
   refine .sends (fun j g0 there rests => ?_) (fun all g0 mem => ?_) ?_ rfl rfl rfl (fun j g0 g1 there now tcp => ?_)
+    (.still (by simp only [alloc.vec.Vec.set_val_eq]; exact set_view at' _ (standing_plain fixed stepped.plain)) rfl fun _ => id)
   · by_cases here : j = position.val
     · subst here
       obtain rfl := Option.some.inj (at'.symm.trans there)

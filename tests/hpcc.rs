@@ -188,7 +188,7 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
     );
 }
 
-/// Pacing runs on while the window is closed. When a reply opens the window and the time of a full
+/// The turn of a sender does not depend on its window. When a reply opens the window and the time of a full
 /// packet has passed since the last one, at the rate after the reply, a packet leaves with the
 /// reply. Otherwise the sender gets a tick for later.
 #[test]
@@ -221,7 +221,10 @@ fn a_reply_that_opens_the_window_sends_the_paced_packet_at_once() {
         let now = arrival.time_ns;
         let (waiting, _, held) = before(now);
         let (sent, tick, sender) = before(now + 1);
-        if !held.window_parked || sender.window_parked && sent == waiting {
+        let rests = |sender: &days_executor::HpccGenerator| {
+            sender.next_psn - sender.snd_una >= sender.window_bytes
+        };
+        if held.pacer_armed || !rests(&held) || rests(&sender) && sent == waiting {
             continue;
         }
         let packet = u128::from(1_000 + sender.int_wire_bytes) * 8_000_000_000;

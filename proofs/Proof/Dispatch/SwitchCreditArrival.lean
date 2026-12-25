@@ -218,7 +218,7 @@ theorem credited_touched (real : Real (hostStorage fix.sent) x) (owner : node.id
       simp only [next]
       cases ad.wake <;> simp [direct, rings]
     rw [cursor] at emit
-    obtain ⟨count', batch⟩ := rang emit
+    obtain ⟨count', batch⟩ := HostArm.token_sent emit
     have statesY : y.switch_states.val = x.switch_states.val.set slot.val s2 := by
       rw [yEq]; change states2.val = _; rw [wrote]; change states.val.set _ _ = _; rw [statesT, List.set_set]
     have bytesY : y.switch_queue_bytes = bytes := by rw [yEq]

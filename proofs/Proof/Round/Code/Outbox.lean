@@ -139,7 +139,11 @@ theorem host_posts (T : Straight x.image) : Holds (scalar.host.TransitionState.h
     | (intro no; cases no; done)
     | exact fun _ => .none
     | (intro done
-       have one := (Image.scalar.host.TransitionState.host_service _ _ _ _ x.image rfl _ ‹scalar.host.TransitionState.host_service _ _ _ _ = ok _›).2
+       have chose := (Image.scalar.host.TransitionState.host_choice _ _ _ x.image rfl _ ‹scalar.host.TransitionState.host_choice _ _ _ = ok _›).2
+       first
+         | have took := (Image.scalar.host.TransitionState.next_round _ _ _ _ x.image chose _ ‹scalar.host.TransitionState.next_round _ _ _ _ = ok _›).2
+         | have took := (Image.scalar.host.pair.TransitionState.host_frame _ _ _ _ _ _ _ x.image chose _ ‹scalar.host.pair.TransitionState.host_frame _ _ _ _ _ _ _ = ok _›).2.1
+       have one := (Image.scalar.host.TransitionState.host_service _ _ _ _ x.image took _ ‹scalar.host.TransitionState.host_service _ _ _ _ = ok _›).2
        have two := (Image.scalar.TransitionState.start_transmission _ _ _ x.image one _ ‹scalar.TransitionState.start_transmission _ _ _ = ok _›).2
        exact host_sent T ‹_› ‹_› ‹_› ‹_› ‹_› one two ‹_› ‹_› done)
 

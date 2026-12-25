@@ -1,6 +1,9 @@
-import Proof.Dispatch.OnSpec.Senders
+import Proof.Dispatch.OnSpec.HostStands
+import Proof.Dispatch.OnSpec.Untold
 import Proof.Dispatch.TcpArrival
 import Proof.Tcp.Admit
+import Proof.Dispatch.Frames
+import Proof.Dispatch.StartArms
 
 /-! # The receivers of TCP in a whole run
 
@@ -79,88 +82,30 @@ theorem host_hears {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq :
     res.nextState.privateState.rest.state.tcp_receivers = input.privateState.rest.state.tcp_receivers ∨
       a.kind = .RemoteArrival ∧ ∃ packet header i advance first timer, Acknowledges (Brings r.values.content) input a packet header i advance first timer ∧
         res.nextState.privateState.rest.state.tcp_receivers = first.rest.state.tcp_receivers := by
-  have serve : Serves r.image r.port h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
-      res.nextState.privateState.rest.state.tcp_receivers = input.privateState.rest.state.tcp_receivers := by
-    rintro ⟨p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩
-    split at pick
-    · obtain ⟨_, rfl⟩ := pick; rfl
-    · obtain ⟨_, _, _, _, _, _, _, rfl⟩ := pick; rfl
-  have complete : Completes r.image (ports (finishing r.HPCC)) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
-      res.nextState.privateState.rest.state.tcp_receivers = input.privateState.rest.state.tcp_receivers := by
-    rintro ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩; rfl
-  cases h with
-  | HostTxReady => exact .inl (serve call)
-  | SwitchTxReady => exact .inl (serve call)
-  | HostTxComplete => exact .inl (complete call)
-  | SwitchTxComplete => exact .inl (complete call)
-  | HostPacketArrival =>
-    obtain ⟨p, q, busy, marks, _, _, plan, call⟩ := call
-    obtain ⟨_, _, b, _, does, eq⟩ := call.does
-    rw [call.result, eq]
-    cases does with
-    | preloaded => exact .inl rfl
-    | constant _ _ _ _ _ _ stored => simp only [stored]; exact .inl rfl
-    | tcp _ _ _ _ _ _ _ _ stored => simp only [stored]; exact .inl rfl
-  | HostRetransmissionTimeout =>
-    rcases call with ⟨_, _, _, _, _, _, _, _, _, _, rest, ops, _, _, renews, _, _, _, _, rfl⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
-    · obtain ⟨_, _, _, _, out, _, _, _, _, _, how⟩ := renews
-      cases out with
-      | none => obtain ⟨rfl, _⟩ := how; exact .inl rfl
-      | some new => obtain ⟨_, rfl⟩ := how; exact .inl rfl
-    · rw [call.result]
-      cases call.does with
-      | stale => exact .inl rfl
-      | due R => exact .inl rfl
-  | HostRemoteArrival =>
-    obtain ⟨⟨p, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
-    rw [call.result]
-    obtain ⟨kind, does⟩ := call.does
-    cases kind with
-    | plain => obtain ⟨_, _, _, _, _, _, rfl, _⟩ := does; exact .inl rfl
-    | dcqcn =>
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, _⟩ := does; exact .inl rfl
-    | tcpData =>
-      obtain ⟨_, _, _, _, _, _, _, takes, starts, rfl⟩ := does
-      exact .inr ⟨call.remote, _, _, _, _, _, _, takes, rfl⟩
-    | tcpAck =>
-      obtain ⟨_, _, _, _, _, _, b', _, _, credits, ends, starts, rfl⟩ := does
-      cases credits <;> exact .inl rfl
-    | roceData =>
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, starts, rfl, _⟩ := does
-      exact .inl rfl
-    | plainFeedback =>
-      obtain ⟨_, _, count, _, _, _, _, _, how, rfl, _⟩ := does
-      rcases how with ⟨_, g, _, at', one, rfl, _⟩ | ⟨_, _, rfl, _⟩ <;> exact .inl rfl
-    | cnp => obtain ⟨_, _, _, _, _, _, _, _, _, _, _, at', step, rfl, _⟩ := does; exact .inl rfl
-    | roceFeedback =>
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, what, _, _, at', _, step, rfl, starts, rfl, _⟩ := does; exact .inl rfl
-    | selectiveData =>
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, starts, rfl, _⟩ := does
-      exact .inl rfl
-    | selectiveFeedback =>
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, index, first, at', step, rfl, starts, rfl, _⟩ := does; exact .inl rfl
-    | hpccData =>
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, starts, rfl, _⟩ := does
-      exact .inl rfl
-    | hpccFeedback =>
-      obtain ⟨on, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, at', step, rfl, starts, rfl, _⟩ := does; exact .inl rfl
-    | pause =>
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, resumed, rfl, _⟩ := does; exact .inl rfl
-    | credit =>
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, starts, rfl, _⟩ := does; exact .inl rfl
-    | notice => obtain ⟨_, _, _, _, _, _, _, _, _, _, counts, starts, rfl, _⟩ := does; exact .inl rfl
-  | HostPacingTimer =>
-    obtain ⟨p, q, busy, marks, _, _, plan, call⟩ := call
-    obtain ⟨own, b, mark, does, eq⟩ := call.does
-    rw [call.result, eq]
-    cases does with
-    | pair _ _ does => obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := does; exact .inl rfl
-    | source _ _ _ does => obtain ⟨_, _, _, _, _, _, _, _, _, _, _, rfl⟩ := does; exact .inl rfl
-    | compute _ _ _ _ does | message _ _ _ does =>
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, _⟩ := does; exact .inl rfl
-  | SwitchRemoteArrival =>
-    obtain ⟨_, _, _, _, _, call⟩ := call
-    exact absurd call.switch (by simp)
+  rcases host_untold call with same' | ⟨remote, kind, plan, timer, rfl | rfl | rfl, does, eq⟩
+  · exact .inl same'.1
+  · obtain ⟨_, _, _, _, _, _, _, takes, starts, rfl⟩ := does
+    exact .inr ⟨remote, _, _, _, _, _, _, takes, by rw [eq]; rfl⟩
+  · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, starts, rfl, _⟩ := does
+    exact .inl (by rw [eq]; rfl)
+  · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, starts, rfl, _⟩ := does
+    exact .inl (by rw [eq]; rfl)
+
+/-- **Each call keeps the receivers of TCP.** -/
+theorem host_listens {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq : U64}
+    {rows : List Recorded} {req : Option scalar.SupersededTimer} {res : TransitionResult Rows .host}
+    (now : OccursAt r.net slot input.privateState.rest) (told : a.kind = .RemoteArrival → Told r.net r.values.content a)
+    (call : bodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res)
+    (old : Listens r.net input.privateState.rest.state.tcp_receivers) : Listens r.net res.nextState.privateState.rest.state.tcp_receivers := by
+  rcases host_hears call with kept | ⟨kind, _, _, _, _, _, _, takes, wrote⟩
+  · rw [kept]; exact old
+  · obtain ⟨_, _, _, _, position, r0, r', _, n, ⟨named, transfer⟩, at', writes, reception, _⟩ :=
+      takes.refines (Listens.ready now (told kind) old)
+    rw [wrote, writes]
+    intro r1 mem
+    rcases List.mem_or_eq_of_mem_set (by simpa using mem) with mem | rfl
+    · exact old r1 mem
+    · exact ⟨n, by rw [reception.1, named]; exact transfer, reception.2.2.2.1⟩
 
 /-- The first host states of a run hold the receivers of the image. -/
 theorem heard {im : image.SimulationImage} (checked : Start.Bound im) : ∀ s ∈ im.host_states.val, Listens im s.tcp_receivers := by
@@ -205,17 +150,7 @@ theorem listens {im : image.SimulationImage} {mode : scalar.ObservationMode} {c 
     | switch => trivial
     | host =>
       have now : OccursAt r.net slot input.privateState.rest := by subst eq; exact occurs sync member
-      change Listens r.net res.nextState.privateState.rest.state.tcp_receivers
-      rcases host_hears called with kept | ⟨kind, _, _, _, _, _, _, takes, wrote⟩
-      · rw [kept]; exact old
-      · have heard := told fits sync pending (.inl (by simp only [wire, kind]; rfl))
-        obtain ⟨_, _, _, _, position, r0, r', _, n, ⟨named, transfer⟩, at', writes, reception, _⟩ :=
-          takes.refines (Listens.ready now heard old)
-        rw [wrote, writes]
-        intro r1 mem
-        rcases List.mem_or_eq_of_mem_set (by simpa using mem) with mem | rfl
-        · exact old r1 mem
-        · exact ⟨n, by rw [reception.1, named]; exact transfer, reception.2.2.2.1⟩
+      exact host_listens now (fun kind => told fits sync pending (.inl (by simp only [wire, kind]; rfl))) called old
 
 /-- **Each TCP segment of a run is a step of the specification.** -/
 theorem tcp_segment {seq : Nat} {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} {res : TransitionResult Rows .host}

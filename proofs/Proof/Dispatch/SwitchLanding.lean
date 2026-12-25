@@ -354,7 +354,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         |> List.mem_append.mpr
   let result : TransitionResult (family (Role H)) mid.kind := landed image a (fix.marks a) seq.val p R.queue R.busy bits l
   obtain ⟨last, batch⟩ := T.batch
-  obtain rfl : blank = Plain.blank := alloc.vec.Vec.ext _ _ empty
+  obtain rfl : blank = noChildren := alloc.vec.Vec.ext _ _ empty
   obtain ⟨keys, _, grown⟩ := batch_result batch
   replace grown : children.val = l.rows.map Recorded.event := by rw [grown]; rfl
   have body : Lands.Call image landing .SwitchRemoteArrival mid a (fix.marks a) (before.localState mid) seq l.rows none result
@@ -623,7 +623,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         obtain ⟨c, there, rfl⟩ := List.mem_map.mp inside
         rcases first' c there with woken | first
         · have := woken.wire.1; rw [is] at this; cases this
-        · exact .inr first.lane
+        · exact .inl (.inr first.lane)
       resides :=
         { waits := by
             intro all p waits

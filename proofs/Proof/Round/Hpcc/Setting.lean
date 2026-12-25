@@ -34,8 +34,8 @@ def second' : image.PacketDescriptor := ⟨12#u64, 0#u64, 1016#u64, false, .Hpcc
 /-- **The telemetry record** that port 3 makes for port 4 when it starts to send the first packet: its queue is empty, and it has sent nothing before. -/
 def record : scalar.hpcc.OutboundHpccInt := ⟨4#u64, first', ⟨6#u64, v [⟨0#u64, 1016#u64, 0#u64⟩]⟩⟩
 /-- The batches of worker 0 for itself: the first packet in the first round, and the second one in the second round. Both go from host 0 to port 3. -/
-def own₀ : cpu.rounds.Batch := ⟨0#u64, v [⟨⟨⟨1016#u64, 0#u16, 0#u64, 5#u64⟩, 3#u64, .RemoteArrival, 6#u64⟩, first'⟩], none⟩
-def own₁ : cpu.rounds.Batch := ⟨1#u64, v [⟨⟨⟨2032#u64, 0#u16, 0#u64, 8#u64⟩, 3#u64, .RemoteArrival, 12#u64⟩, second'⟩], none⟩
+def own₀ : cpu.rounds.Batch := ⟨0#u64, v [⟨⟨⟨1016#u64, 0#u16, 0#u64, 4#u64⟩, 3#u64, .RemoteArrival, 6#u64⟩, first'⟩], none⟩
+def own₁ : cpu.rounds.Batch := ⟨1#u64, v [⟨⟨⟨2032#u64, 0#u16, 0#u64, 7#u64⟩, 3#u64, .RemoteArrival, 12#u64⟩, second'⟩], none⟩
 /-- The batch of the second round for worker 1: the first packet on its way from port 3 to port 4, and its telemetry record. -/
 def across : cpu.rounds.Batch := ⟨1#u64, v [⟨⟨⟨2032#u64, 0#u16, 3#u64, 2#u64⟩, 4#u64, .RemoteArrival, 6#u64⟩, first'⟩], some ⟨v [], v [record]⟩⟩
 

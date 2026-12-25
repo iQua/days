@@ -144,7 +144,7 @@ theorem Shipped.sources {n : Node} (host : n.kind = .Host) {e : Event} (pending 
 
 /-- **A run with spraying handles nothing of go-back-N.** Such a packet belongs to a pair of go-back-N, and the image has none. -/
 theorem Shipped.unreturned (on : r.SPRAY = true) {HPCC : Bool} {n : Node} {a : Raw} {blank children : alloc.vec.Vec event.Event} {y : State} {x : StoreSpec.Entry image.PacketDescriptor}
-    (here : packets g a.payload.val = some x) (run : scalar.host.TransitionState.host_remote_arrival HPCC r.SPRAY g n a blank = ok (.Ok (), y, children)) : returned x.descriptor.kind = false := by
+    (owner : n.id = a.target) (here : packets g a.payload.val = some x) (run : scalar.host.TransitionState.host_remote_arrival HPCC r.SPRAY g n a blank = ok (.Ok (), y, children)) : returned x.descriptor.kind = false := by
   by_contra some'
   obtain ⟨header, nack, spoken⟩ : ∃ header nack, HostArm.Says x.descriptor.kind header nack := by
     cases h : x.descriptor.kind <;> rw [h] at some' <;> first
@@ -153,15 +153,17 @@ theorem Shipped.unreturned (on : r.SPRAY = true) {HPCC : Bool} {n : Node} {a : R
       | exact ⟨_, true, rfl⟩
   have real := sync.valid.2.2.1
   have still := still_of sync
-  obtain ⟨x1, mid, s, s', i, v, position, cls, cursor, out, F, -⟩ := HostArm.fed real.whole real.store (HostArm.roce_routed real.store here spoken run)
-  obtain ⟨u, P⟩ := F.pair
-  have flows : v.flow = x.descriptor.flow := HostArm.found_flow still F.host F.index F.first F.generator
-  refine (E.shared.remoteArrival.selecting on).recorded still F.host (List.mem_of_getElem? F.generator) P.before ?_
-  rw [flows]
-  refine Edges.cumulative_feedback E.shared.remoteArrival.separate (SwitchArm.factsOf x.descriptor) (((during_of sync).fits a.payload.val _
-    (by change (packets g a.payload.val).map _ = _; rw [here]; rfl)).imp And.right (E.shared.remoteArrival.sized _).1) ?_ header.acknowledgment.val ?_ <;>
-  · unfold HostArm.Says at spoken
-    cases nack <;> simp only [Bool.false_eq_true, ite_false, ite_true] at spoken <;> simp [SwitchArm.factsOf, SwitchArm.edgeOf, HostArm.kindOf, spoken]
+  have cumulative : Edges.Cumulative r.net x.descriptor.flow := by
+    refine Edges.cumulative_feedback E.shared.remoteArrival.separate (SwitchArm.factsOf x.descriptor) (((during_of sync).fits a.payload.val _
+      (by change (packets g a.payload.val).map _ = _; rw [here]; rfl)).imp And.right (E.shared.remoteArrival.sized _).1) ?_ header.acknowledgment.val ?_ <;>
+    · unfold HostArm.Says at spoken
+      cases nack <;> simp only [Bool.false_eq_true, ite_false, ite_true] at spoken <;> simp [SwitchArm.factsOf, SwitchArm.edgeOf, HostArm.kindOf, spoken]
+  obtain ⟨x', _, _, _, _, _, _, _, _, _, _, _, stored, _, R, _, _⟩ := HostArm.roce_heard real owner here spoken (fun s host => HostArm.unrecorded_bare
+    (cumulative.unrecorded still (by unfold HostArm.others; rw [List.getElem?_mapIdx, host]; rfl))) (HostArm.roce_routed real.store here spoken run)
+  obtain rfl : x' = x := Option.some.inj (stored.symm.trans here)
+  have flows := R.owns still
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, kind, _⟩ := R.step
+  exact (E.shared.remoteArrival.selecting on).recorded still R.host (List.mem_of_getElem? R.generator) kind (flows ▸ cumulative)
 
 end
 

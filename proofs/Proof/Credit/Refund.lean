@@ -55,11 +55,4 @@ theorem receive_refines (node : NodeId) (c : CreditEgressState) (h : CreditRetur
   obtain ⟨n, val, result⟩ := run
   exact ⟨_, result, val, rfl, receive_conserved whole flight⟩
 
-/-- Both callers claim at most one ready token. Pending survives a
-duplicate opportunity. Its label is only a request for a new decision. -/
-theorem claim_refines (candidate busy : Option PayloadId) (pending : Bool) :
-    ∃ issued, scalar.credit.claim candidate busy pending = ok (issued, pending || issued.isSome) ∧
-      issued.map UScalar.val = claim busy.isSome pending (candidate.map UScalar.val) := by
-  cases candidate <;> cases busy <;> cases pending <;> exact ⟨_, rfl, rfl⟩
-
 end CreditProof

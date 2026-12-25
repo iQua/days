@@ -65,9 +65,7 @@ theorem SwiftApproved.arms (p : SwiftApproved im) (start : Starts im mode x)
       · exact .inr (.inr (.inl kind))
       · exact .inl kind
       · exact .inr (.inl kind)
-    pairs := Passed.swift_tokens (l := first false false c d sides im x log) p.toPassed start
     drains := Passed.drain_tokens (l := first false false c d sides im x log) p.toPassed start p.drained fun stage => stage.still
-    apart := p.sided
     relayed := Relays.relayed (l := first false false c d sides im x log) p.relays
     unsprayed := fun q => by
       unfold Wiring.chosen
@@ -92,7 +90,7 @@ theorem first_swift_run (p : SwiftApproved im) (start : Starts im mode x)
     (calls : Calls c d q x y (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final)
     (memory : ∀ visit ∈ log, StorageOK c visit) :
     let r := (first false false c d sides im x log).setting
-    ∃ before, InitialMachine r.image before ∧ Lawful r.image r.port.choice (Dispatched (swiftBodies r)) ∧
+    ∃ before, InitialMachine r.image before ∧ Lawful r.image (HostArm.wakeChoice r.port) (Dispatched (swiftBodies r)) ∧
       ∃ frames after, Execution c d r.image (pinned (Dispatched (swiftBodies r)) origin) r.shape q before x y last final log
         frames after ∧
       Ledger.Sees HostArm.kindOf (Completion.ledger final) (observe after) := by

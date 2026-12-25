@@ -84,7 +84,7 @@ theorem Inv.push (inv : Inv es next cursor) (deque : es.length < 2 ^ 63)
   · intro p
     by_cases same : w.priority = p <;> simp [classKeys, List.filter_append, same]
 
-/-- Construction by the same sequence of appends as `ensure_pfc_order`.
+/-- Construction by one append after the other, as the switch builds its order of the classes.
 The keys are precisely the initial physical positions, starting at zero. -/
 theorem build (xs : List Waiting) (cursor : U64) (deque : xs.length < 2 ^ 63)
     (priority : ∀ w ∈ xs, w.priority < 8) :

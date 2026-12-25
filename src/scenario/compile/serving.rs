@@ -144,7 +144,8 @@ pub(super) struct Tables {
     pub(super) switches: Vec<SwitchState>,
     pub(super) links: Vec<LinkDescriptor>,
     pub(super) controls: Vec<RemoteChannel>,
-    pub(super) pfc_hosts: Vec<usize>,
+    /// The hosts that a PFC control lane can pause. A host with a RoCE sender alone is not one.
+    pub(super) pfc_hosts: BTreeSet<usize>,
 }
 
 pub(super) struct Emission<'a> {
@@ -232,11 +233,11 @@ impl Compiler {
                     switches: image.switch_states.clone(),
                     links: image.links.clone(),
                     controls: image.channels[..controls].to_vec(),
-                    pfc_hosts: image
-                        .host_states
+                    pfc_hosts: image.channels[..controls]
                         .iter()
-                        .enumerate()
-                        .filter_map(|(slot, h)| h.pfc.is_some().then_some(slot))
+                        .map(|lane| image.nodes[lane.target.0 as usize])
+                        .filter(|upstream| upstream.kind == NodeKind::Host)
+                        .map(|host| host.state_slot as usize)
                         .collect(),
                 },
                 graph,

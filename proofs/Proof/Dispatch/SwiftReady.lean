@@ -1,13 +1,13 @@
 import Proof.Dispatch.SwiftStamp
 import Proof.Dispatch.HostArm
+import Proof.Dispatch.PlainArrival
 import Proof.Dispatch.Wired
 
 /-! # A Swift host sends its next packet
 
 In a run with Swift, a wake of the transmitter goes to the common handler `host_tx_ready`, and
-the dispatcher then writes the time into the packet that leaves. `swift_ready_handles` shows that
-this pair is one step of the model: the packet that waited leaves, and in service it has its
-departure time. -/
+the dispatcher then writes the time into the packet that leaves (`swift_ready_routes`). `wake_handles`
+(`HostTurn.lean`) takes both as one step: in service the packet has its departure time. -/
 
 namespace DispatchProof.HostArm
 
@@ -23,47 +23,32 @@ theorem swift_ready_routes {A Y : Type} {d : Driver A Rust Y} (enters : Into.Ent
     ReadyRoutes d (step false false) stamped := by
   intro x n a old y out host due ran
   obtain ⟨x1, arm, stamp⟩ := Into.swift_ready enters host due ran
-  refine ⟨_, x1, rfl, arm, fun store => ?_⟩
-  unfold leaver
-  revert stamp
-  cases out.val.head? with
+  refine ⟨_, x1, rfl, arm, fun whole store => ?_⟩
+  unfold scalar.host.TransitionState.stamp_swift_service at stamp
+  obtain ⟨r, look, stamp⟩ := bound stamp
+  cases r with
+  | Err e => cases same stamp
+  | Ok s =>
+  have at' := state_read whole look
+  dsimp only at stamp
+  have one : serviced x1 n = s.in_service.map (·.val) := by simp only [serviced, at', Option.bind_some]
+  rw [one]
+  cases busy : s.in_service with
   | none =>
-    intro stamp
-    obtain rfl : y = x1 := stamp
+    rw [busy] at stamp
+    cases same stamp
     exact ⟨⟨_, _, rfl⟩, store, by funext q; simp, .inl rfl⟩
   | some first =>
-    intro stamp
+    rw [busy] at stamp
     obtain ⟨alone, kept, e, stored, table, noted⟩ := stamp_left store stamp
     refine ⟨alone, kept, ?_, .inr ⟨_, e, rfl, stored, noted⟩⟩
     rw [table]
     funext q
-    by_cases here : q = first.payload.val
+    by_cases here : q = first.val
     · subst here; simp [stored]
     · simp [here, Ne.symm here]
 
 variable {image : SimulationImage (family (Role Kept))}
-
-/-- **The arm `host_tx_ready` in a run with Swift.** -/
-theorem swift_ready_handles {A Y : Type} {d : Driver A Rust Y} {other : Port (Role Kept)}
-    {net : RustTime.image.SimulationImage} {good : SwitchArm.Kept → Prop} {course : Course}
-    {reached : Reached Kept} {fits : SwitchArm.Facts → Prop}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
-    (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
-    (distinct : ∀ p, (course p).Nodup)
-    (enters : Into.Enters d Into.swiftly)
-    (lone : Lone image course fix.sent reached)
-    (wired : Wired image net (pathsOf fix.chosen) course (Known reached))
-    (listed : Listed image fix.identity)
-    (run : InRun d image (reads false net fits payloads) course fix .HostTxReady
-      (Serves image (writing stamped (portOf false fix other))) reached)
-    (buf : TimerBuffer d (view (hostStorage fix.sent) image
-      (Inv fix.sent image (hosts fix.sent) good course payloads reached)))
-    (held : buf.held = (hostStorage fix.sent).timers)
-    (rest' : buf.rest = Rest (hostStorage fix.sent) image
-      (Inv fix.sent image (hosts fix.sent) good course payloads reached)) :
-    HandlesAt buf image (Serves image (writing stamped (portOf false fix other))) fix.marks .HostTxReady := by
-  intro x shown before n h a old children slot
-  exact ready_writes owned ids distinct stamped_writes (fun _ => lone) (swift_ready_routes enters) wired listed run buf held rest'
 
 /-- **Only switches relay packets**: on the route and on the reverse route of each flow, each link
     after the first starts at a switch. -/

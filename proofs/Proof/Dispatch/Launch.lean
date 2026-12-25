@@ -50,6 +50,10 @@ structure Passed (im : Image) (via : Wiring.Choices) : Prop where
   asked : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, Asked s.roce_selective g
   heard : Heard im
   unreleased : ∀ s ∈ im.host_states.val, HostArm.Unreleased s.generators.val s.stages.val
+  /-- The card of a host names exactly the senders that wait for it, and its round goes on at a sender of the host, or behind the
+      last one. -/
+  attended : ∀ s ∈ im.host_states.val, HostArm.Attended im s.generators.val (HostArm.waitingOf s.pfc) ∧
+    HostArm.turnsOf s.generators.val.length s.pfc = true
   /-- A TCP sender that waits for its next departure, or that has data in flight, has an attempt with an
       issued id, and only a sender that waits for an acknowledgment has a timer. -/
   issued : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val,
@@ -173,7 +177,7 @@ theorem Passed.stage (p : Passed im via) (start : Starts im mode x) (choices : D
     exact ⟨q, image_packet mem, id, facts⟩
   have residual := h.residual p.one owned keys p.marks p.owners reserved
   refine Stage.start reuse start.unused.timers calls memory init rep ?_ ?_ ?_ (fun e me => ?_)
-    (start.still p.few (fun s host g sends => (p.asked s host g sends).counted) (fun s host r mem => p.heard.edged host mem) p.unreleased p.issued
+    (start.still p.few (fun s host g sends => (p.asked s host g sends).counted) (fun s host r mem => p.heard.edged host mem) p.unreleased p.attended p.issued
       (start.segments p.sequenced p.full))
     (h.booked owned p.one positions outside single named) (fun p' t held => ?_)
     (start.waits h owned p.one p.stands outside positions.served choices) ids marks

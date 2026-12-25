@@ -30,10 +30,6 @@ hpcc::live_int_remove
 hpcc::history_index
 hpcc::valid_control_state
 scalar::hpcc::packet_wire_bytes
-scalar::hpcc::armed_status
-scalar::hpcc::settle_sender
-scalar::hpcc::restart_pacer
-scalar::hpcc::pace
 scalar::hpcc::data_packet
 scalar::hpcc::receive_data
 scalar::hpcc::feedback

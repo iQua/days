@@ -2,27 +2,23 @@ import Proof.Stage.Transport
 import Proof.Stage.HostSpec
 import Proof.Pfc.Append
 
-/-! Host-side writes for a released queue pair. The pacer may still be
-credit-blocked. Its reservation is consumed by a tick in either case. -/
+/-! What the host writes for a queue pair whose stage starts: its first tick is now, with the token that it has kept for its ticks. -/
 
 namespace StageProof
 
 open Aeneas Aeneas.Std Result RustTime RustTime.scalar RustTime.image RustTime.event
-open RoceProof (machineArmed armed_status_all)
-
 def armed (r : RoceGenerator) (now : U64) : RoceGenerator :=
   { r with pacer := { r.pacer with first_pacing_time_ns := now }, pacer_armed := true }
 
 def anchored (g : FlowGeneratorState) (r : RoceGenerator) (now : U64) : FlowGeneratorState :=
   { g with
     kind := .Roce (armed r now)
-    next_emission := ⟨machineArmed (armed r now), now, r.pacing_timer_payload⟩ }
+    next_emission := ⟨.Scheduled, now, r.pacing_timer_payload⟩ }
 
 def tick (host now : U64) (r : RoceGenerator) : ChildEmission :=
   ⟨host, .PacingTimer, r.pacing_timer_payload, now⟩
 
-/-- Exactly the post-state in `roce_release`, now obtained from Rust. All
-other fields of the generator and the controller are preserved. -/
+/-- What `stage::start_roce` writes. All other fields of the generator and the controller stay as they were. -/
 theorem start_roce (g : FlowGeneratorState) (r : RoceGenerator) (host now : U64)
     (kind : g.kind = .Roce r) :
     stage.start_roce g host now = ok (some (tick host now r), anchored g r now) ∧
@@ -32,7 +28,7 @@ theorem start_roce (g : FlowGeneratorState) (r : RoceGenerator) (host now : U64)
       (anchored g r now).next_emission.payload.val (tick host now r).target.val
       (tick host now r).time_ns.val (tick host now r).payload.val := by
   constructor
-  · simp only [stage.start_roce, kind, armed_status_all, bind_ok]
+  · simp only [stage.start_roce, kind]
     rfl
   · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 

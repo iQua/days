@@ -150,7 +150,7 @@ theorem hostPfc : Copies image.HostPfcState.Insts.CoreCloneClone := by
       image.CreditEgressState.Insts.CoreCloneClone.clone, hostInt]
   simp [image.HostPfcState.Insts.CoreCloneClone.clone,
     array controllers, array parked,
-    option extra]
+    option extra, lift]
 
 /-- **A cloned host is the host**, up to the wrap point of its queue. -/
 theorem host (h : image.HostState) :
@@ -233,5 +233,16 @@ theorem queue (q : image.SwitchQueueState) :
     option (c := event.LinkId.Insts.CoreCloneClone) (fun _ => rfl), lift,
     model.DropMarkPolicy.Insts.CoreCloneClone.clone, core.clone.impls.CloneU64.clone,
     core.clone.impls.CloneBool.clone]
+
+/-- A cloned flow of the sprayer is the flow. -/
+theorem flows_copied : Copies spray.SprayFlowState.Insts.CoreCloneClone := by
+  have words32 : Copies core.clone.CloneU32 := fun _ => rfl
+  have back : Copies spray.SprayFeedbackState.Insts.CoreCloneClone := by
+    intro s
+    simp [spray.SprayFeedbackState.Insts.CoreCloneClone.clone, vec words, vec words32, lift,
+      core.clone.impls.CloneU64.clone, core.clone.impls.CloneU32.clone]
+  intro s
+  simp [spray.SprayFlowState.Insts.CoreCloneClone.clone, option back, lift, core.clone.impls.CloneU64.clone,
+    core.clone.impls.CloneU32.clone, core.clone.impls.CloneBool.clone]
 
 end DispatchProof.Cloned

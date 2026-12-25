@@ -92,9 +92,13 @@ theorem Settled.unsent (S : Settled left g pending) (F : Ferried horizon g.image
     exact no (alone t mem (kind.trans switch.symm) at' ▸ later)
   cases h with
   | HostTxReady =>
-    intro s here q inside
     have host : n.kind = .Host := serves
-    exact atHost host (waits (by simp only [lines, host, here, Option.elim_some]; exact List.mem_map_of_mem inside))
+    refine ⟨fun s here q inside => atHost host (waits ?_), fun q absent => atHost host fun later => ?_⟩
+    · simp only [lines, host, here, Option.elim_some]; exact List.mem_map_of_mem inside
+    · -- Each packet that is on its way is in the table.
+      obtain ⟨e, mem, kind, _, payload, _⟩ := later
+      obtain ⟨_, there, _⟩ := S.stored q (.way e) ⟨mem, .inl kind, payload⟩
+      cases absent.symm.trans there
   | SwitchTxReady =>
     intro c s u here row q inside
     have switch : n.kind = .Switch := serves

@@ -862,19 +862,17 @@ pub(crate) fn decode_dcqcn_generator(
 }
 
 // A RoCE generator stores its pacing token in word 6 (`G_PAYLOAD`). Words 12 through 15 hold
-// the grid anchor, interval, MTU and total bytes. Words 16 and 17 hold the sender's PSNs.
-// Words 18 through 35 share the DCQCN layout for pacing credit and controller state.
-// Words 36 through 38 hold the window size, variable-window flag and window-parked bit.
-// Only the parked bit can change during the run.
+// the time of the last frame (or of the start), the interval, MTU and total bytes. Words 16 and 17 hold the sender's PSNs.
+// Words 20 through 35 share the DCQCN layout for the controller state.
+// Words 36 and 37 hold the window size and the variable-window flag. Both are immutable.
 pub(crate) const G_ROCE_NEXT_PSN: usize = 16;
 pub(crate) const G_ROCE_SND_UNA: usize = 17;
 pub(crate) const G_ROCE_WINDOW: usize = 36;
 pub(crate) const G_ROCE_VARIABLE_WINDOW: usize = 37;
-pub(crate) const G_ROCE_WINDOW_PARKED: usize = 38;
 /// Immutable `RoceCongestionControl` mode. DCQCN uses zero. Fixed-rate pairs use one and
 /// ignore congestion feedback.
 pub(crate) const G_ROCE_CONGESTION_CONTROL: usize = 39;
-pub(crate) const G_ROCE_PACER_ARMED: usize = 40;
+pub(crate) const G_PACER_ARMED: usize = 40;
 pub(crate) const G_ROCE_RTO_DEADLINE: usize = 41;
 pub(crate) const G_ROCE_RTO: usize = 42;
 
@@ -888,37 +886,24 @@ pub(crate) fn encode_roce_generator(roce: &crate::RoceGenerator, row: &mut [u64]
     row[G_RATE_TOTAL] = pacer.total_bytes;
     row[G_ROCE_NEXT_PSN] = roce.next_psn;
     row[G_ROCE_SND_UNA] = roce.snd_una;
-    row[G_RATE_CREDIT_LOW] = pacer.credit_quanta as u64;
-    row[G_RATE_CREDIT_HIGH] = (pacer.credit_quanta >> 64) as u64;
     encode_dcqcn_controller(&roce.controller, row);
     row[G_ROCE_WINDOW] = roce.window_bytes;
     row[G_ROCE_VARIABLE_WINDOW] = u64::from(roce.variable_window);
-    row[G_ROCE_WINDOW_PARKED] = u64::from(roce.window_parked);
     row[G_ROCE_CONGESTION_CONTROL] = roce.congestion_control as u64;
-    row[G_ROCE_PACER_ARMED] = u64::from(roce.pacer_armed);
+    row[G_PACER_ARMED] = u64::from(roce.pacer_armed);
     row[G_ROCE_RTO_DEADLINE] = roce.rto_deadline_ns;
     row[G_ROCE_RTO] = roce.rto_ns;
 }
 
 /// Restores a RoCE row after checking its kind, pacing token and immutable configuration.
-///
-/// A gated stage released during this run moves `G_RATE_FIRST` from zero to its release time
-/// (`anchor_released`). A windowed pair can also move its grid anchor when an ACK or NACK
-/// restarts a window-parked pacer strictly after its pacing floor. At or before the floor,
-/// feedback leaves the anchor unchanged. Readback rejects a changed anchor on any pair
-/// that has neither a window nor a new stage release.
+/// `G_RATE_FIRST` moves with every frame, and when a stage is released.
 pub(crate) fn decode_roce_generator(
     row: &[u64],
     roce: &mut crate::RoceGenerator,
-    anchor_released: bool,
 ) -> Result<(), &'static str> {
     let mut expected = [0_u64; 43];
     encode_roce_generator(roce, &mut expected);
-    if anchor_released || roce.window_bytes != 0 {
-        expected[G_RATE_FIRST] = row[G_RATE_FIRST];
-    }
     let immutable = [
-        G_RATE_FIRST,
         G_RATE_INTERVAL,
         G_RATE_PACKET_SIZE,
         G_RATE_TOTAL,
@@ -947,10 +932,7 @@ pub(crate) fn decode_roce_generator(
     roce.controller = controller;
     roce.next_psn = row[G_ROCE_NEXT_PSN];
     roce.snd_una = row[G_ROCE_SND_UNA];
-    roce.pacer.credit_quanta =
-        u128::from(row[G_RATE_CREDIT_LOW]) | (u128::from(row[G_RATE_CREDIT_HIGH]) << 64);
-    roce.pacer_armed = flag_word(row[G_ROCE_PACER_ARMED])?;
-    roce.window_parked = flag_word(row[G_ROCE_WINDOW_PARKED])?;
+    roce.pacer_armed = flag_word(row[G_PACER_ARMED])?;
     roce.rto_deadline_ns = row[G_ROCE_RTO_DEADLINE];
     roce.pacer.first_pacing_time_ns = row[G_RATE_FIRST];
     Ok(())
@@ -1433,15 +1415,17 @@ pub(crate) fn queue_pair_tokens(
 
 // Swift delay-based RoCE generator row layout (`G_KIND == GENERATOR_KIND_SWIFT`).
 // Words `0..=11` follow the common generator prefix (`G_PAYLOAD` holds `pacing_timer_payload`).
-// Words `12..=36` hold Swift configuration, state and the `tcp_state` offset of the 130-word
-// flow-scaling table (`PLAN_NONE` when `flow_scale_ns == 0`). Words `37..=42` stay zero.
-pub(crate) const G_SWIFT_MTU: usize = 12;
-pub(crate) const G_SWIFT_TOTAL: usize = 13;
-pub(crate) const G_SWIFT_NEXT_PSN: usize = 14;
-pub(crate) const G_SWIFT_SND_UNA: usize = 15;
-pub(crate) const G_SWIFT_RTO: usize = 16;
-pub(crate) const G_SWIFT_MIN_RTO: usize = 17;
-pub(crate) const G_SWIFT_RTO_DEADLINE: usize = 18;
+// Words `12..=17` and `40..=42` have the meaning that they have in the row of another RoCE sender:
+// the last frame, the gap, the MTU, the total, the two sequence numbers, the armed flag, the deadline
+// of the timeout and the timeout. The others hold Swift configuration, state and the `tcp_state`
+// offset of the 130-word flow-scaling table (`PLAN_NONE` when `flow_scale_ns == 0`).
+pub(crate) const G_SWIFT_LAST_SEND: usize = 12;
+pub(crate) const G_SWIFT_IPG: usize = 13;
+pub(crate) const G_SWIFT_MTU: usize = 14;
+pub(crate) const G_SWIFT_TOTAL: usize = 15;
+pub(crate) const G_SWIFT_NEXT_PSN: usize = 16;
+pub(crate) const G_SWIFT_SND_UNA: usize = 17;
+pub(crate) const G_SWIFT_MIN_RTO: usize = 18;
 pub(crate) const G_SWIFT_BASE_TARGET: usize = 19;
 pub(crate) const G_SWIFT_HOP_NS: usize = 20;
 pub(crate) const G_SWIFT_FLOW_SCALE: usize = 21;
@@ -1451,8 +1435,6 @@ pub(crate) const G_SWIFT_FCWND: usize = 24;
 pub(crate) const G_SWIFT_NCWND: usize = 25;
 pub(crate) const G_SWIFT_FABRIC_MARKER: usize = 26;
 pub(crate) const G_SWIFT_NIC_MARKER: usize = 27;
-pub(crate) const G_SWIFT_IPG: usize = 28;
-pub(crate) const G_SWIFT_LAST_SEND: usize = 29;
 pub(crate) const G_SWIFT_MIN_CWND: usize = 30;
 pub(crate) const G_SWIFT_MAX_CWND: usize = 31;
 pub(crate) const G_SWIFT_AI_BETA: usize = 32;
@@ -1460,13 +1442,13 @@ pub(crate) const G_SWIFT_MAXCUT_EMA: usize = 33;
 pub(crate) const G_SWIFT_HOPS_TARGET: usize = 34;
 pub(crate) const G_SWIFT_STATE: usize = 35;
 pub(crate) const G_SWIFT_SCALE_OFFSET: usize = 36;
+pub(crate) const G_SWIFT_RTO_DEADLINE: usize = 41;
+pub(crate) const G_SWIFT_RTO: usize = 42;
 
 pub(crate) const SWIFT_STATE_NIC_DECREASE_BIT: u64 = 1 << 32;
 pub(crate) const SWIFT_STATE_HAS_SAMPLE_BIT: u64 = 1 << 33;
 pub(crate) const SWIFT_STATE_HAS_SENT_BIT: u64 = 1 << 34;
 pub(crate) const SWIFT_STATE_IN_RETRANSMIT_BIT: u64 = 1 << 35;
-pub(crate) const SWIFT_STATE_PACER_ARMED_BIT: u64 = 1 << 36;
-pub(crate) const SWIFT_STATE_PAUSE_PARKED_BIT: u64 = 1 << 37;
 
 /// Swift receiver marker in the 7-word per-flow receiver row. Word 1 holds the absolute
 /// `tcp_state` offset of the Swift receiver record. Words `2..=6` stay zero.
@@ -1595,11 +1577,10 @@ pub(crate) fn encode_swift_generator(
         )
         | bit(swift.has_sample, SWIFT_STATE_HAS_SAMPLE_BIT)
         | bit(swift.has_sent, SWIFT_STATE_HAS_SENT_BIT)
-        | bit(swift.in_retransmit, SWIFT_STATE_IN_RETRANSMIT_BIT)
-        | bit(swift.pacer_armed, SWIFT_STATE_PACER_ARMED_BIT)
-        | bit(swift.pause_parked, SWIFT_STATE_PAUSE_PARKED_BIT);
+        | bit(swift.in_retransmit, SWIFT_STATE_IN_RETRANSMIT_BIT);
     row[G_SWIFT_SCALE_OFFSET] = scale_table_offset;
-    row[37..43].fill(0);
+    row[37..G_PACER_ARMED].fill(0);
+    row[G_PACER_ARMED] = u64::from(swift.pacer_armed);
 }
 
 /// Restores the mutable words of one Swift generator row after verifying immutable configuration.
@@ -1625,12 +1606,13 @@ pub(crate) fn decode_swift_generator(
     if row[11] != GENERATOR_KIND_SWIFT
         || row[6] != swift.pacing_timer_payload.0
         || immutable.iter().any(|&word| row[word] != expected[word])
-        || row[37..43].iter().any(|&word| word != 0)
+        || row[37..G_PACER_ARMED].iter().any(|&word| word != 0)
+        || row[28..30].iter().any(|&word| word != 0)
     {
         return Err("Swift generator row changed immutable configuration");
     }
     let state = row[G_SWIFT_STATE];
-    if state >> 38 != 0 {
+    if state >> 36 != 0 {
         return Err("Swift generator row carries unknown state bits");
     }
     swift.next_psn = row[G_SWIFT_NEXT_PSN];
@@ -1654,8 +1636,7 @@ pub(crate) fn decode_swift_generator(
     swift.has_sample = state & SWIFT_STATE_HAS_SAMPLE_BIT != 0;
     swift.has_sent = state & SWIFT_STATE_HAS_SENT_BIT != 0;
     swift.in_retransmit = state & SWIFT_STATE_IN_RETRANSMIT_BIT != 0;
-    swift.pacer_armed = state & SWIFT_STATE_PACER_ARMED_BIT != 0;
-    swift.pause_parked = state & SWIFT_STATE_PAUSE_PARKED_BIT != 0;
+    swift.pacer_armed = flag_word(row[G_PACER_ARMED])?;
     Ok(())
 }
 
@@ -1926,74 +1907,50 @@ pub(crate) fn swift_transition_bound(
     .unwrap_or(usize::MAX)
 }
 
-/// Recomputes parked pairs from the restored pause or credit state and the decoded generators.
-/// The device bitsets can include stale entries, so readback uses the validator's predicate.
-pub(crate) fn recompute_pause_parked(image: &SimulationImage, state: &mut crate::HostState) {
-    if let Some(pfc) = state.pfc.as_deref() {
-        let parked = crate::validate::expected_pause_parked(image, state, pfc);
-        if let Some(pfc) = state.pfc.as_deref_mut() {
-            pfc.pause_parked = parked;
-        }
-    }
-}
-
 /// Bounds transitions for one RoCE pair even when retransmissions exceed the packet estimate.
 /// The bound affects round and dispatch counts only.
 ///
-/// Ticks that earn credit are at least one pacing interval apart. Each sends at most one
-/// packet, which can elicit one ACK or NACK. Each packet costs at most `1 + 3 * hops` transitions.
-/// Count extra pacing ticks for window restarts and at most one timeout firing per `rto_ns`
-/// when enabled. The DCQCN controller uses no separate timer event.
+/// Two frames are at least the time of a full frame at the maximum rate apart. Each can elicit one ACK
+/// or NACK, and each packet costs at most `1 + 3 * hops` transitions. The ticks and timeouts are those
+/// of the validator (`sender_ticks`).
 pub(crate) fn roce_transition_bound(
     image: &crate::SimulationImage,
     generator: &crate::FlowGeneratorState,
     roce: crate::RoceGenerator,
 ) -> usize {
+    sender_transition_bound(image, generator, &roce.pacer, roce.pacer_armed, roce.rto_ns)
+}
+
+/// The bound of [`roce_transition_bound`] for any RoCE sender with this pacer.
+pub(crate) fn sender_transition_bound(
+    image: &crate::SimulationImage,
+    generator: &crate::FlowGeneratorState,
+    pacer: &crate::RocePacer,
+    armed: bool,
+    rto_ns: u64,
+) -> usize {
     let stop = image.stop_time_ns;
-    let Ok(pacing) = u64::try_from(crate::validate::roce_grid_ticks(
-        image.stop_time_ns,
-        generator,
-        &roce,
-    )) else {
+    let Ok(frames) = u64::try_from(crate::validate::frame_slots(stop, generator, pacer, armed))
+    else {
         return usize::MAX;
     };
-    // Feedback after a window park's floor can restart pacing off the original grid.
-    let is_selective = image
-        .flows
-        .get(generator.flow.0 as usize)
-        .and_then(|f| image.nodes.get(f.source.0 as usize))
-        .and_then(|n| image.host_states.get(n.state_slot as usize))
-        .is_some_and(|h| h.selective_sender(generator.flow).is_some());
-    let restarts = if is_selective {
-        if pacing == 0 {
-            0
-        } else {
-            let unacked = roce
-                .pacer
-                .total_bytes
-                .saturating_sub(roce.snd_una)
-                .div_ceil(roce.pacer.mtu_bytes.max(1));
-            pacing
-                .saturating_add(unacked)
-                .saturating_add(u64::from(roce.window_parked))
-        }
-    } else {
-        crate::validate::roce_restart_ticks(roce, pacing)
-    };
-    let timeouts = crate::validate::ticks_from(0, stop, roce.rto_ns);
+    let timeouts = crate::validate::ticks_from(0, stop, rto_ns);
+    let ticks = crate::validate::sender_ticks(
+        frames,
+        crate::validate::looks(stop, generator),
+        frames.saturating_add(image.initial_packets.len() as u64),
+        u64::try_from(timeouts).unwrap_or(u64::MAX),
+    );
     let hops = image
         .flows
         .get(generator.flow.0 as usize)
         .map_or(0, |flow| {
             flow.route.len().max(flow.reverse_route.len()) as u64
         });
-    let packet_transitions = pacing
+    let packet_transitions = frames
         .saturating_mul(2)
         .saturating_mul(1_u64.saturating_add(hops.saturating_mul(3)));
-    usize::try_from(
-        u128::from(pacing) + u128::from(restarts) + timeouts + u128::from(packet_transitions),
-    )
-    .unwrap_or(usize::MAX)
+    usize::try_from(ticks + timeouts + u128::from(packet_transitions)).unwrap_or(usize::MAX)
 }
 
 /// Writes one DCQCN notification point into its flow's 7-word receiver row.
@@ -2356,14 +2313,10 @@ mod tests {
         }
     }
 
-    /// A host with egress pause state gets a PFC row. Its pause sets round-trip through bitsets
-    /// and its queue-pair list follows generator order. The class word stores the pair's list
-    /// slot in bits `16..64`.
-    ///
-    /// Each class's parked bitset follows the list and uses `ceil(Q/64)` words. The planner maps
-    /// the image's parked generator positions to list slots. Readback recomputes the parked set.
+    /// A host with RoCE senders gets a row with its card. Its pause sets, the round and the waiting
+    /// senders return as they were. The class word of a sender holds its slot at the card.
     #[test]
-    fn host_egress_pause_state_round_trips_through_the_pfc_region() {
+    fn a_host_and_its_card_round_trip_through_the_pfc_region() {
         let mut image = switch_image(pfc_queue());
         image.nodes.push(crate::NodeDescriptor {
             id: crate::NodeId(1),
@@ -2373,17 +2326,18 @@ mod tests {
         image.flows = (0..8).map(|id| class_flow(id, 3)).collect();
         let mut pair = generator_state(FlowGeneratorKind::Roce(roce_generator()));
         pair.flow = FlowId(5);
-        let mut parked = pair;
-        parked.flow = FlowId(7);
+        let mut second = pair;
+        second.flow = FlowId(7);
         let mut paused_host = host(vec![
             generator_state(FlowGeneratorKind::Rate(generator().rate)),
             pair,
-            parked,
+            second,
         ]);
         let mut pfc = crate::HostPfcState::default();
         pfc.paused_by_controller[3].insert(crate::NodeId(0));
-        // Generator position 2 is the second queue pair: list slot 1.
-        pfc.pause_parked[3].insert(2);
+        // The place 2 is that of the second sender, whose slot is 1. The first one was served last.
+        pfc.waiting[3].insert(2);
+        pfc.next = 2;
         paused_host.pfc = Some(Box::new(pfc));
         image.host_states.push(paused_host);
         assert!(crate::device_pfc::image_has_pfc(&image));
@@ -2400,25 +2354,11 @@ mod tests {
         assert_ne!(words[region + 1], u64::MAX, "the host has a row");
         let row = words[region + 1] as usize;
         assert_eq!(words[row + 1], 0, "hosts hold no ingress monitors");
-        let list = words[row + 4] as usize;
+        let card = words[row + 4] as usize;
         assert_eq!(
-            &words[list..list + 3],
-            &[2, 5, 7],
-            "two queue pairs, flows 5 and 7"
-        );
-        let bitsets = list + 3;
-        assert_eq!(
-            words.len(),
-            bitsets + 8,
-            "eight classes of one parked-bitset word"
-        );
-        let parked_bits = (0..8)
-            .map(|class| words[bitsets + class])
-            .collect::<Vec<_>>();
-        assert_eq!(
-            parked_bits,
-            [0, 0, 0, 0b10, 0, 0, 0, 0],
-            "slot 1 parked on class 3"
+            &words[card..],
+            &[1, 2, 1 << 3, 5, 7, 0, 0, 0, 0b10, 0, 0, 0, 0],
+            "the next slot, two senders, their classes and flows, and one word of bits per class"
         );
         let class_words = &words[region + 2..region + 2 + 8];
         assert_eq!(class_words[5], 3, "slot 0, class 3");
@@ -2427,91 +2367,36 @@ mod tests {
             [0, 1, 2, 3, 4, 6]
                 .iter()
                 .all(|flow| class_words[*flow] == 3),
-            "flows that are not a host's queue pair keep their class word"
+            "a flow without a sender keeps its class word"
         );
 
         let mut restored = image.host_states[0].clone();
         restored.pfc = Some(Box::default());
         crate::device_pfc::restore_host_pfc(&words, region, 1, &mut restored)
             .expect("the row restores");
-        let mut expected = image.host_states[0].pfc.clone();
-        expected.as_deref_mut().unwrap().pause_parked = Default::default();
-        assert_eq!(
-            restored.pfc, expected,
-            "the pause sets restore; the parked set is derived"
-        );
-
-        let mut stale = words.clone();
-        stale[bitsets + 3] = 0b11;
-        let mut from_stale = image.host_states[0].clone();
-        from_stale.pfc = Some(Box::default());
-        crate::device_pfc::restore_host_pfc(&stale, region, 1, &mut from_stale)
-            .expect("the parked bitsets are derived device state, not decoded");
-        assert_eq!(from_stale.pfc, restored.pfc);
+        assert_eq!(restored.pfc, image.host_states[0].pfc);
 
         let mut changed = words.clone();
-        changed[list + 1] = 6;
+        changed[card + 3] = 6;
         assert!(
             crate::device_pfc::restore_host_pfc(&changed, region, 1, &mut restored).is_err(),
-            "the queue-pair list is image data, checked rather than trusted"
+            "the flows of a card are checked rather than trusted"
         );
 
-        let mut misparked = image.clone();
-        misparked.host_states[0]
-            .pfc
-            .as_deref_mut()
-            .unwrap()
-            .pause_parked[3]
-            .insert(0);
+        let mut foreign = image.clone();
+        foreign.host_states[0].pfc.as_deref_mut().unwrap().waiting[3].insert(0);
         assert!(
-            crate::device_pfc::append_pfc_region(&misparked, &mut Vec::new()).is_err(),
-            "a parked position must be a queue pair"
+            crate::device_pfc::append_pfc_region(&foreign, &mut Vec::new()).is_err(),
+            "only a RoCE sender waits at the card"
         );
     }
 
-    /// Parked bitsets cost `8 * ceil(Q/64)` words per host. Switch rows and hosts with no pairs
-    /// need no parked bits. With 65 pairs, each class needs two words.
+    /// A card has eight words of bits for each 64 senders, and none without a sender.
     #[test]
-    fn parked_bitsets_cost_nothing_without_host_link_pfc_queue_pairs() {
-        let switch_only = switch_image(pfc_queue());
-        let mut words = Vec::new();
-        let region = crate::device_pfc::append_pfc_region(&switch_only, &mut words)
-            .expect("switch rows are planned")
-            .expect("the region exists");
-        // The node's row offset precedes a five-word header and eight one-word pause bitsets.
-        // This switch has no controllers.
-        let switch_row_without_resume_bits = crate::device_pfc::PFC_ROW_HEADER_WORDS + 8;
-        assert_eq!(words.len() - region, 1 + switch_row_without_resume_bits);
-
-        let mut tcp_host = switch_image(pfc_queue());
-        tcp_host.nodes.push(crate::NodeDescriptor {
-            id: crate::NodeId(1),
-            kind: crate::NodeKind::Host,
-            state_slot: 0,
-        });
-        tcp_host.flows = vec![class_flow(0, 3)];
-        let mut host_without_pairs = host(vec![generator_state(FlowGeneratorKind::Rate(
-            generator().rate,
-        ))]);
-        host_without_pairs.pfc = Some(Box::default());
-        tcp_host.host_states.push(host_without_pairs);
-        let mut words = Vec::new();
-        let region = crate::device_pfc::append_pfc_region(&tcp_host, &mut words)
-            .expect("host rows are planned")
-            .expect("the region exists");
-        // The host row has a header, no controllers, eight pause words and the empty list `[0]`.
-        let host_row_without_resume_bits = crate::device_pfc::PFC_ROW_HEADER_WORDS + 8 + 1;
-        assert_eq!(
-            words.len() - region,
-            2 + 1 + switch_row_without_resume_bits + host_row_without_resume_bits,
-            "a host row without queue pairs plans no bitset word"
-        );
-        assert_eq!(words[region + 2], 3, "the class word is unchanged");
-
-        assert_eq!(crate::device_pfc::parked_bitset_words(0), 0);
-        assert_eq!(crate::device_pfc::parked_bitset_words(64), 1);
-        assert_eq!(crate::device_pfc::parked_bitset_words(65), 2);
-        assert_eq!(crate::device_pfc::parked_bitset_words(11_293), 177);
+    fn a_card_without_senders_has_three_words() {
+        assert_eq!(crate::device_pfc::card_words(0), 3);
+        assert_eq!(crate::device_pfc::card_words(64), 3 + 64 + 8);
+        assert_eq!(crate::device_pfc::card_words(65), 3 + 65 + 16);
     }
 
     /// When the classes agree, `flow_class_word` returns the data class alone. Otherwise it
@@ -3038,6 +2923,7 @@ mod tests {
                 ("uint G_DCQCN_NEXT_DECREASE", G_DCQCN_NEXT_DECREASE),
                 ("uint G_DCQCN_NEXT_INCREASE", G_DCQCN_NEXT_INCREASE),
                 ("uint G_DCQCN_STATE", G_DCQCN_STATE),
+                ("uint CARD_FLOWS", crate::device_pfc::CARD_HEADER_WORDS),
                 ("ulong ROCE_DATA_PACKET", ROCE_DATA_PACKET as usize),
                 ("ulong ROCE_ACK_PACKET", ROCE_ACK_PACKET as usize),
                 ("ulong ROCE_NACK_PACKET", ROCE_NACK_PACKET as usize),
@@ -3094,9 +2980,8 @@ mod tests {
                 ("uint G_ROCE_SND_UNA", G_ROCE_SND_UNA),
                 ("uint G_ROCE_WINDOW", G_ROCE_WINDOW),
                 ("uint G_ROCE_VARIABLE_WINDOW", G_ROCE_VARIABLE_WINDOW),
-                ("uint G_ROCE_WINDOW_PARKED", G_ROCE_WINDOW_PARKED),
                 ("uint G_ROCE_CONGESTION_CONTROL", G_ROCE_CONGESTION_CONTROL),
-                ("uint G_ROCE_PACER_ARMED", G_ROCE_PACER_ARMED),
+                ("uint G_PACER_ARMED", G_PACER_ARMED),
                 ("uint G_ROCE_RTO_DEADLINE", G_ROCE_RTO_DEADLINE),
                 ("uint G_ROCE_RTO", G_ROCE_RTO),
                 ("uint RR_TOTAL", RR_TOTAL),
@@ -3364,7 +3249,6 @@ mod tests {
                 pacing_interval_ns: 16,
                 mtu_bytes: 17,
                 total_bytes: 180,
-                credit_quanta: (u128::from(u64::MAX) << 64) | 20,
             },
             controller: dcqcn.controller,
             pacing_timer_payload: PayloadId(23),
@@ -3375,65 +3259,22 @@ mod tests {
             pacer_armed: true,
             window_bytes: 8_000,
             variable_window: true,
-            window_parked: false,
             congestion_control: crate::RoceCongestionControl::Dcqcn,
         }
     }
 
-    /// Stage release moves a gated pair's grid anchor from zero to its release time.
-    /// For a pair without a window, readback accepts a moved anchor only on release.
+    /// Every frame and a stage release move the time from which the next turn counts.
     #[test]
-    fn a_released_stage_row_restores_its_grid_anchor() {
-        let mut gated = roce_generator();
-        gated.window_bytes = 0;
-        gated.variable_window = false;
-        gated.pacer.first_pacing_time_ns = 0;
-        gated.pacer_armed = false;
-        gated.next_psn = 0;
-        gated.snd_una = 0;
-        let released = crate::RoceGenerator {
-            pacer: crate::RocePacer {
-                first_pacing_time_ns: 1_234,
-                ..gated.pacer
-            },
-            pacer_armed: true,
-            ..gated
-        };
+    fn a_roce_row_restores_the_time_of_the_last_frame() {
+        let before = roce_generator();
+        let mut after = before;
+        after.pacer.first_pacing_time_ns += 5;
         let mut row = [0_u64; 43];
-        row[6] = released.pacing_timer_payload.0;
-        encode_roce_generator(&released, &mut row);
-        let mut decoded = gated;
-        decode_roce_generator(&row, &mut decoded, true).expect("a released stage row decodes");
-        assert_eq!(decoded, released);
-        let mut ordinary = gated;
-        assert!(decode_roce_generator(&row, &mut ordinary, false).is_err());
-    }
-
-    /// A windowed pair can restart on a new grid when feedback arrives after the pacing floor.
-    /// Readback restores the moved anchor even without a stage release.
-    #[test]
-    fn a_windowed_pair_row_restores_a_moved_grid_anchor() {
-        let parked = crate::RoceGenerator {
-            pacer_armed: false,
-            window_parked: true,
-            ..roce_generator()
-        };
-        assert_ne!(parked.window_bytes, 0);
-        let restarted = crate::RoceGenerator {
-            pacer: crate::RocePacer {
-                first_pacing_time_ns: parked.pacer.first_pacing_time_ns + 5,
-                ..parked.pacer
-            },
-            pacer_armed: true,
-            window_parked: false,
-            ..parked
-        };
-        let mut row = [0_u64; 43];
-        row[6] = restarted.pacing_timer_payload.0;
-        encode_roce_generator(&restarted, &mut row);
-        let mut decoded = parked;
-        decode_roce_generator(&row, &mut decoded, false).expect("a re-anchored row decodes");
-        assert_eq!(decoded, restarted);
+        row[6] = after.pacing_timer_payload.0;
+        encode_roce_generator(&after, &mut row);
+        let mut decoded = before;
+        decode_roce_generator(&row, &mut decoded).expect("the row decodes");
+        assert_eq!(decoded, after);
     }
 
     /// Word 39 fixes the congestion mode. A fixed-rate pair must also retain its inert
@@ -3456,11 +3297,11 @@ mod tests {
         encode_roce_generator(&nocc, &mut row);
         assert_eq!(row[G_ROCE_CONGESTION_CONTROL], 1);
         let mut decoded = nocc;
-        decode_roce_generator(&row, &mut decoded, false).expect("an untouched row decodes");
+        decode_roce_generator(&row, &mut decoded).expect("an untouched row decodes");
         assert_eq!(decoded, nocc);
         let mut flipped = row;
         flipped[G_ROCE_CONGESTION_CONTROL] = 0;
-        assert!(decode_roce_generator(&flipped, &mut decoded, false).is_err());
+        assert!(decode_roce_generator(&flipped, &mut decoded).is_err());
         // An armed controller is a valid DCQCN state, but not for a pair without congestion
         // control: the device must never have fed it.
         let mut armed = nocc;
@@ -3469,7 +3310,7 @@ mod tests {
         encode_roce_generator(&armed, &mut moved);
         let mut decoded = nocc;
         assert_eq!(
-            decode_roce_generator(&moved, &mut decoded, false),
+            decode_roce_generator(&moved, &mut decoded),
             Err("RoCE row without congestion control changed its controller")
         );
     }
@@ -3478,7 +3319,6 @@ mod tests {
     fn roce_generator_rows_round_trip_every_mutable_word() {
         let original = crate::RoceGenerator {
             pacer_armed: false,
-            window_parked: true,
             ..roce_generator()
         };
         let mut row = [0_u64; 43];
@@ -3488,12 +3328,10 @@ mod tests {
         let mut decoded = original;
         decoded.next_psn = 0;
         decoded.snd_una = 0;
-        decoded.pacer.credit_quanta = 0;
         decoded.pacer_armed = true;
-        decoded.window_parked = false;
         decoded.rto_deadline_ns = 0;
         decoded.controller = crate::DcqcnController::pristine(original.controller.config);
-        decode_roce_generator(&row, &mut decoded, false).expect("row must decode");
+        decode_roce_generator(&row, &mut decoded).expect("row must decode");
         assert_eq!(decoded, original);
 
         for (word, value) in [
@@ -3507,18 +3345,13 @@ mod tests {
             let mut changed = row;
             changed[word] = value;
             assert!(
-                decode_roce_generator(&changed, &mut decoded, false).is_err(),
+                decode_roce_generator(&changed, &mut decoded).is_err(),
                 "immutable word {word}"
             );
         }
-        for word in [G_ROCE_PACER_ARMED, G_ROCE_WINDOW_PARKED] {
-            let mut changed = row;
-            changed[word] = 2;
-            assert!(
-                decode_roce_generator(&changed, &mut decoded, false).is_err(),
-                "flag word {word}"
-            );
-        }
+        let mut changed = row;
+        changed[G_PACER_ARMED] = 2;
+        assert!(decode_roce_generator(&changed, &mut decoded).is_err());
     }
 
     #[test]
@@ -3671,18 +3504,13 @@ mod tests {
         }
     }
 
-    /// Readback restores RoCE receivers, retains each pair's pacing token and recomputes the
-    /// host's pause-parked set. Without receivers, the planner appends no RoCE records.
+    /// Readback restores RoCE receivers and retains the token of each sender. Without receivers,
+    /// the planner appends no RoCE records.
     #[test]
-    fn roce_region_tokens_and_parked_pairs_round_trip() {
-        let mut parked = roce_generator();
-        parked.pacer_armed = false;
-        let mut pair = generator_state(FlowGeneratorKind::Roce(parked));
-        pair.next_emission.status = crate::GeneratorStatus::Blocked;
+    fn roce_region_and_tokens_round_trip() {
+        let pair = generator_state(FlowGeneratorKind::Roce(roce_generator()));
         let mut sender = host(vec![pair]);
-        let mut pfc = crate::HostPfcState::default();
-        pfc.paused_by_controller[3].insert(crate::NodeId(9));
-        sender.pfc = Some(Box::new(pfc));
+        sender.pfc = Some(Box::default());
         let receiver = crate::RoceReceiverState {
             flow: FlowId(0),
             total_bytes: 180,
@@ -3743,20 +3571,10 @@ mod tests {
             tokens.iter().map(|packet| packet.id.0).collect::<Vec<_>>(),
             vec![23]
         );
-
-        let mut state = image.host_states[0].clone();
-        recompute_pause_parked(&image, &mut state);
-        let parked_set = &state.pfc.as_deref().unwrap().pause_parked;
-        assert_eq!(parked_set[3].iter().copied().collect::<Vec<_>>(), vec![0]);
-        assert!(
-            (0..8)
-                .filter(|class| *class != 3)
-                .all(|class| parked_set[class].is_empty())
-        );
     }
 
-    /// Count pacing ticks, timeout firings and up to two packets per grid tick at
-    /// `1 + 3 * hops` transitions each. DCQCN adds no timer event.
+    /// Count ticks, timeout firings and up to two packets per frame at `1 + 3 * hops` transitions
+    /// each.
     #[test]
     fn roce_transition_bound_covers_ticks_packets_and_timers() {
         let mut image = image(Vec::new(), Vec::new());
@@ -3772,37 +3590,28 @@ mod tests {
             reverse_route: vec![crate::LinkId(2), crate::LinkId(3)],
         });
         let mut roce = roce_generator();
-        // Without a window first: every tick lies on the grid.
-        roce.window_bytes = 0;
-        roce.variable_window = false;
+        roce.congestion_control = crate::RoceCongestionControl::None;
         let mut generator = generator_state(FlowGeneratorKind::Roce(roce));
         generator.next_emission.departure_time_ns = 0;
-        // 11 grid ticks (0, 16, ..., 160), 4 timeout firings
-        // (`rto_ns` 50 up to 160), and 2 packets per tick (data and its ACK or NACK) at 1 + 3 * 2 transitions each.
+        // 11 frames (0, 16, ..., 160) with 11 replies and 4 timeout firings (`rto_ns` 50 up to 160):
+        // a tick per frame and timeout and two per reply; 2 packets per frame (data and its ACK or
+        // NACK) at 1 + 3 * 2 transitions each.
         assert_eq!(
             roce_transition_bound(&image, &generator, roce),
-            11 + 4 + 11 * 2 * 7
+            (11 + 2 * 11 + 4) + 4 + 11 * 2 * 7
         );
         roce.rto_ns = 0;
         assert_eq!(
             roce_transition_bound(&image, &generator, roce),
-            11 + 11 * 2 * 7
+            (11 + 2 * 11) + 11 * 2 * 7
         );
-        // A window restart can follow any blocked grid tick (11 here), a blocked restart
-        // (at most one per unacknowledged packet) or a park already present in the image.
-        roce.window_bytes = 2 * roce.pacer.mtu_bytes;
-        // (180 - 17) / 17, rounded up: 10.
-        let unacknowledged =
-            usize::try_from((roce.pacer.total_bytes - roce.snd_una).div_ceil(roce.pacer.mtu_bytes))
-                .unwrap();
+        // DCQCN lowers the rate at the instants of its decrease timer: 0, 40, ..., 160.
+        roce.congestion_control = crate::RoceCongestionControl::Dcqcn;
+        roce.controller.config.decrease_interval_ns = 40;
+        generator.kind = FlowGeneratorKind::Roce(roce);
         assert_eq!(
             roce_transition_bound(&image, &generator, roce),
-            11 + (11 + unacknowledged) + 11 * 2 * 7
-        );
-        roce.window_parked = true;
-        assert_eq!(
-            roce_transition_bound(&image, &generator, roce),
-            11 + (11 + unacknowledged + 1) + 11 * 2 * 7
+            (11 + 5 + 2 * 11) + 11 * 2 * 7
         );
     }
 
@@ -3841,7 +3650,6 @@ mod tests {
             has_sent: true,
             in_retransmit: true,
             pacer_armed: true,
-            pause_parked: true,
         }
     }
 
@@ -3949,7 +3757,6 @@ mod tests {
         decoded.has_sent = false;
         decoded.in_retransmit = false;
         decoded.pacer_armed = false;
-        decoded.pause_parked = false;
         decode_swift_generator(&row, &mut decoded).expect("Swift generator row decodes");
         assert_eq!(decoded, original);
 

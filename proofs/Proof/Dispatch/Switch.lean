@@ -1,4 +1,5 @@
 import Proof.Dispatch.Inventory
+import Proof.Queue.Role
 import Proof.Credit.Publish
 
 /-! # The ordinary switch head service

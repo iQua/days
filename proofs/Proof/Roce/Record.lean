@@ -1,66 +1,70 @@
-import Proof.Roce.Tick
-import Proof.Pfc.HostRoleObservation
+import Proof.Roce.View
+import Proof.Roce.Send
 
-/-! Full observations use the final controller's next due time. The
-input comes only from feedback. Class and window parks are disjoint. -/
+/-!
+# The rows of a sender in a full trace
+
+With a full trace, each step of a sender writes one row. It shows the sender before and after the step.
+-/
 
 namespace RoceProof
 
-open Aeneas Aeneas.Std Result RustTime RustTime.scalar RustTime.event RustTime.image
-open RustTime.roce RustTime.mechanism_trace LeanGuard.Days.Roce
-open PfcControl.Grid (senderConfig senderState senderView sender_view_refines resumeRecord)
+open Aeneas Aeneas.Std Result RustTime RustTime.event RustTime.image LeanGuard.Days.Roce
+open CardProof (ran)
 
-def senderRecord (key : EventKey) (node : NodeId) (flow : FlowId) (kind : RoceSenderKind)
-    (park : Option TickPark) (priority : U8) (r : RoceGenerator) (rate : Option U64)
-    (input : Option RoceAckHeader) (e : Option RoceEmission)
-    (before after : RoceSenderView) (due : U64) : RoceSenderRecord :=
-  {resumeRecord key node flow priority r before after due with
-    kind
-    class_paused := match park with | some .ClassPaused => true | _ => false
-    window_blocked := match park with | some .WindowBlocked => true | _ => false
-    rate_bps := rate
-    input_acknowledgment := input.map RoceAckHeader.acknowledgment
-    input_ce_echo := input.map RoceAckHeader.ce_echo
-    emitted := e}
+/-- **What a row says.** `before` and `after` are the sender of the specification, with the status that Rust shows. -/
+structure Shows (x : roce.RoceSenderRecord) (key : EventKey) (node : NodeId) (flow : FlowId) (kind : roce.RoceSenderKind)
+    (priority : U8) (g : FlowGeneratorState) (r : RoceGenerator) (g' : FlowGeneratorState) (r' : RoceGenerator)
+    (input : Option RoceAckHeader) (emitted : Option roce.RoceEmission) (end_ : Option U64) : Prop where
+  key : x.key = key
+  node : x.node = node
+  flow : x.flow = flow
+  kind : x.kind = kind
+  priority : x.data_class = priority
+  config : (⟨x.mtu_bytes.val, x.total_bytes.val, x.rto_ns.val, x.window_bytes.val, x.variable_window, x.maximum_rate_bps.val,
+    x.initial_rate_bps.val, match x.congestion_control with | .Dcqcn => .dcqcn | .None => .none⟩ : SenderConfig) = senderConfig r'
+  rate : x.rate_bps.val = rate r'
+  ack : x.input_acknowledgment = input.map (·.acknowledgment)
+  echo : x.input_ce_echo = input.map (·.ce_echo)
+  emitted : x.emitted = emitted
+  leaves : x.end_ns = end_
+  before : senderView x.before = senderState g r ∧ x.before.status = g.next_emission.status ∧
+    ((x.before.pacer = .Armed ∨ x.before.pacer = .Stopped) ↔ x.before.next_tick_ns.isSome)
+  after : senderView x.after = senderState g' r' ∧ x.after.status = g'.next_emission.status ∧
+    ((x.after.pacer = .Armed ∨ x.after.pacer = .Stopped) ↔ x.after.next_tick_ns.isSome)
 
-theorem sender_record_refines (key : EventKey) (node : NodeId) (flow : FlowId)
-    (kind : RoceSenderKind) (park : Option TickPark) (priority : U8) (r : RoceGenerator)
-    (rate : Option U64) (input : Option RoceAckHeader) (e : Option RoceEmission)
-    (before after : RoceSenderView) :
-    ∃ due, roce_sender_record key node flow kind park priority r rate input e before after =
-      ok (.Roce (.Sender (senderRecord key node flow kind park priority r rate input e
-        before after due))) ∧ due.val = controllerDue r.controller := by
-  obtain ⟨d, hd, vd⟩ := due_refines r.controller
-  refine ⟨d, ?_, vd⟩
-  rcases park with _ | (_ | _) <;> cases input <;>
-    simp [roce_sender_record, core.option.Option.map, hd, senderRecord, resumeRecord,
-      roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64.call_once,
-      roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool.call_once]
+/-- One row with a full trace, and none without. -/
+def Rowed (full : Bool) (row : Option mechanism_trace.MechanismTransitionRecord) (shown : roce.RoceSenderRecord → Prop) : Prop :=
+  if full then ∃ x, row = some (.Roce (.Sender x)) ∧ shown x else row = none
 
-def tickPark (tick : qp.Tick) : Option TickPark :=
-  tick.blocked_class.map fun _ => .WindowBlocked
-
-theorem tick_record_refines {P : Type} (lookup : ClassRead P) (ctx : P) (tick : qp.Tick)
-    (parent : Event) (node : NodeId) (flow : FlowId) (post : FlowGeneratorState)
-    (a : RoceGenerator) (before : RoceSenderView) (priority : U8)
-    (read : tick.blocked_class = none → lookup.call_once ctx () = ok (.Ok priority))
-    (stored : ∀ k, tick.blocked_class = some k → k = priority) :
-    ∃ after due, qp.Tick.record lookup tick parent node flow post a before ctx =
-      ok (.Ok (.Roce (.Sender (senderRecord parent.key node flow .Tick (tickPark tick)
-        priority a tick.rate none tick.emission before after due)))) ∧
-      senderView after = senderState post a ∧ due.val = controllerDue a.controller := by
-  obtain ⟨after, ha, va⟩ := sender_view_refines post a
-  obtain ⟨d, hd, vd⟩ := sender_record_refines parent.key node flow .Tick (tickPark tick)
-    priority a tick.rate none tick.emission before after
-  refine ⟨after, d, ?_, va, vd⟩
-  cases hp : tick.blocked_class with
-  | none =>
-    simp only [tickPark, hp, Option.map_none] at hd ⊢
-    simp [qp.Tick.record, hp, read hp, core.result.Result.Insts.CoreOpsTry.branch, ha, hd]
-  | some k =>
-    have same := stored k hp
-    subst k
-    simp only [tickPark, hp, Option.map_some] at hd ⊢
-    simp [qp.Tick.record, hp, ha, hd]
+/-- `pfc::host::snapshot` before the step and `roce_sender_record` after it. -/
+theorem record_spec {full : Bool} {g g' : FlowGeneratorState} {r r' : RoceGenerator} {before : Option roce.RoceSenderView}
+    {key : EventKey} {node : NodeId} {flow : FlowId} {kind : roce.RoceSenderKind} {priority : U8}
+    {input : Option RoceAckHeader} {emitted : Option roce.RoceEmission} {end_ : Option U64}
+    {row : Option mechanism_trace.MechanismTransitionRecord}
+    (seen : scalar.pfc.host.snapshot full g r = ok before)
+    (run : scalar.roce_sender_record key node flow kind priority r' end_ input emitted before g' = ok row) :
+    Rowed full row fun x => Shows x key node flow kind priority g r g' r' input emitted end_ := by
+  unfold scalar.pfc.host.snapshot at seen
+  unfold scalar.roce_sender_record at run
+  obtain ⟨v, read, view, status, tick⟩ := sender_view_refines g r
+  obtain ⟨v', read', view', status', tick'⟩ := sender_view_refines g' r'
+  cases full
+  · cases CardProof.same seen
+    simpa [Rowed, core.option.Option.Insts.CoreOpsTry_traitTry.branch,
+      core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual, eq_comm] using run
+  · simp only [ite_true, read, bind_ok] at seen
+    cases CardProof.same seen
+    have line : ∃ x, row = some (.Roce (.Sender x)) ∧ x = ⟨key, node, flow, kind, priority, r'.pacer.mtu_bytes,
+        r'.pacer.total_bytes, r'.rto_ns, r'.window_bytes, r'.variable_window, r'.controller.config.maximum_rate_bps,
+        r'.controller.config.initial_rate_bps, r'.congestion_control, r'.controller.current_rate_bps,
+        input.map (·.acknowledgment), input.map (·.ce_echo), emitted, end_, v, v'⟩ := by
+      cases input <;>
+        simp [core.option.Option.Insts.CoreOpsTry_traitTry.branch, read', core.option.Option.map,
+          scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64.call_once,
+          scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool.call_once] at run ⊢ <;>
+        exact run.symm
+    obtain ⟨x, rfl, rfl⟩ := line
+    exact ⟨_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ⟨view, status, tick⟩, ⟨view', status', tick'⟩⟩
 
 end RoceProof

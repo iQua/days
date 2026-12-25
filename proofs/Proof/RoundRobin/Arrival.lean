@@ -8,7 +8,7 @@ mask at the later service opportunity permits it. -/
 namespace RoundProof
 
 open Aeneas Aeneas.Std RustTime.event RustTime.scalar
-open LeanGuard.Days.Semantics PfcControl HostRole
+open LeanGuard.Days.Semantics PfcControl PortQueue
 
 def appended (xs : Packets) (x : Switch.Packet) (keep : Bool) : Packets :=
   if keep then xs ++ [x] else xs

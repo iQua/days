@@ -3,6 +3,7 @@
 //! Kept out-of-line (`#[cold] #[inline(never)]` at dispatch call sites) so non-HPCC
 //! scenarios incur zero branch or code-layout cost.
 
+use super::card::Need;
 use super::*;
 use crate::hpcc::{self, HpccDataHeader, HpccGenerator, HpccIntHop, HpccPacketInt, SwitchIntState};
 use crate::{
@@ -55,123 +56,49 @@ pub(crate) const fn look_ns(sender: &HpccGenerator) -> u64 {
     sender.config.base_rtt_ns
 }
 
-/// Whether the pacing permits the next frame at `now_ns`: the time of a full frame at the present
-/// rate has passed since the last frame. `first_pacing_time_ns` is the time of the last frame, or
-/// the start of the flow if it has sent nothing.
+/// What a sender could do if it were its turn.
 #[inline(always)]
-fn turn_has_come(generator: &FlowGeneratorState, sender: &HpccGenerator, now_ns: u64) -> bool {
-    let last = sender.pacer.first_pacing_time_ns;
-    if generator.bytes_emitted == 0 {
-        return last <= now_ns;
-    }
-    let wire_bytes = sender.pacer.mtu_bytes + sender.int_wire_bytes;
-    u128::from(wire_bytes) * u128::from(hpcc::BITS_PER_BYTE_NS)
-        <= u128::from(sender.current_rate_bps) * u128::from(now_ns.saturating_sub(last))
-}
-
-/// When a sender that may send looks again: when its turn comes, but at most [`look_ns`] ahead.
-/// `None` on overflow.
-#[inline(always)]
-fn next_tick_ns(
-    generator: &FlowGeneratorState,
-    sender: &HpccGenerator,
-    now_ns: u64,
-) -> Option<u64> {
-    if turn_has_come(generator, sender, now_ns) {
-        return Some(now_ns);
-    }
-    let look = now_ns.checked_add(look_ns(sender))?;
-    let last = sender.pacer.first_pacing_time_ns;
-    let turn = if generator.bytes_emitted == 0 {
-        last
-    } else {
-        let wire_bytes = sender.pacer.mtu_bytes + sender.int_wire_bytes;
-        last.checked_add(hpcc::pacing_interval_ns(
-            wire_bytes,
-            sender.current_rate_bps,
-        )?)?
-    };
-    Some(turn.min(look))
-}
-
-/// Whether a tick at `now_ns` sends a frame.
-#[inline(always)]
-fn ready(generator: &FlowGeneratorState, sender: &HpccGenerator, now_ns: u64) -> bool {
-    sender.next_psn < sender.pacer.total_bytes
-        && !hpcc::window_bound(sender.next_psn, sender.snd_una, sender.window_bytes)
-        && turn_has_come(generator, sender, now_ns)
-}
-
-/// Status of an armed HPCC pacer: `Scheduled` if its tick sends a frame, as the sender is now.
-pub(crate) fn armed_status(
-    generator: &FlowGeneratorState,
-    sender: &HpccGenerator,
-) -> GeneratorStatus {
-    if ready(generator, sender, generator.next_emission.departure_time_ns) {
-        GeneratorStatus::Scheduled
-    } else {
-        GeneratorStatus::Blocked
-    }
-}
-
-/// Mirror settled status and outstanding payload bytes into the generator envelope. A sender
-/// without a tick keeps its status until it has finished.
-pub(crate) fn settle_sender(generator: &mut FlowGeneratorState, sender: &HpccGenerator) {
+pub(crate) fn need(sender: &HpccGenerator) -> Need {
     if sender.snd_una >= sender.pacer.total_bytes {
-        generator.next_emission.status = GeneratorStatus::Finished;
-    } else if sender.pacer_armed {
-        generator.next_emission.status = armed_status(generator, sender);
+        Need::Finished
+    } else if sender.next_psn >= sender.pacer.total_bytes
+        || hpcc::window_bound(sender.next_psn, sender.snd_una, sender.window_bytes)
+    {
+        Need::Rest
+    } else {
+        Need::Send
     }
-    let outstanding = generator.bytes_emitted - sender.snd_una;
-    generator.feedback.outstanding_bytes = outstanding;
-    generator.feedback.unacknowledged_bytes = outstanding;
 }
 
-/// Set the next tick, after a tick, a reply, a timeout or a release of the link. A scheduled tick
-/// stays, and a stopped sender stays stopped. A sender with nothing to send or with a closed window
-/// has no tick. Returns the new tick.
-pub(crate) fn restart_pacer(
+/// Decides what the sender does next, see [`card::decide`], and installs it. Returns its tick.
+#[inline(always)]
+pub(super) fn settle(
     generator: &mut FlowGeneratorState,
     sender: &mut HpccGenerator,
     now_ns: u64,
-    stop_time_ns: u64,
+    by_ns: u64,
+    stop_ns: u64,
 ) -> Result<Option<u64>, ExecutionError> {
-    if sender.pacer_armed {
-        return Ok(None);
-    }
-    sender.window_parked = false;
-    if sender.next_psn >= sender.pacer.total_bytes {
-        generator.next_emission.status = GeneratorStatus::Blocked;
-        return Ok(None);
-    }
-    if matches!(generator.next_emission.status, GeneratorStatus::Stopped) {
-        return Ok(None);
-    }
-    generator.next_emission.status = GeneratorStatus::Blocked;
-    if hpcc::window_bound(sender.next_psn, sender.snd_una, sender.window_bytes) {
-        sender.window_parked = true;
-        return Ok(None);
-    }
-    let time_ns = next_tick_ns(generator, sender, now_ns)
-        .ok_or(ExecutionError::GeneratorTimeOverflow(generator.flow))?;
-    generator.next_emission.departure_time_ns = time_ns;
-    if time_ns > stop_time_ns {
-        generator.next_emission.status = GeneratorStatus::Stopped;
-        return Ok(None);
-    }
-    sender.pacer_armed = true;
-    Ok(Some(time_ns))
-}
-
-/// Whether a sender on a closed link stays in the list of the link. A sender that waits for its
-/// window does not: the ACK that opens the window restarts it.
-#[inline(always)]
-pub(super) fn keep_parked(generator: &FlowGeneratorState, sender: &HpccGenerator) -> bool {
-    !sender.pacer_armed
-        && !sender.window_parked
-        && !matches!(generator.next_emission.status, GeneratorStatus::Stopped)
-        && sender.next_psn < sender.pacer.total_bytes
-        && sender.snd_una < sender.pacer.total_bytes
+    let has_sent = generator.bytes_emitted != 0;
+    let wire_bytes = sender.pacer.mtu_bytes + sender.int_wire_bytes;
+    let (pacer, rate_bps) = (sender.pacer, sender.current_rate_bps);
+    let need = need(sender);
+    let latest_ns = now_ns.saturating_add(look_ns(sender));
+    let tick = card::decide(
+        generator.flow,
+        &mut generator.next_emission,
+        &mut sender.pacer_armed,
+        need,
+        || crate::roce::turn_ns(&pacer, has_sent, wire_bytes, rate_bps),
+        latest_ns,
+        by_ns,
+        stop_ns,
+    )?;
+    let outstanding = generator.bytes_emitted - sender.snd_una;
+    generator.feedback.outstanding_bytes = outstanding;
+    generator.feedback.unacknowledged_bytes = outstanding;
+    generator.kind = FlowGeneratorKind::Hpcc(*sender);
+    Ok(tick)
 }
 
 /// Allocate a fresh payload ID on `node`.
@@ -190,59 +117,10 @@ fn allocate(
     Ok(id)
 }
 
-/// Parks a queue pair whose host link is paused for its class or out of credit. Returns whether it
-/// did.
-#[allow(clippy::len_zero)] // The proofs model the length of a set.
-#[inline(always)]
-pub(super) fn gate_tick(
-    position: usize,
-    network: &SimulationImage,
-    flow: FlowId,
-    generator: &mut FlowGeneratorState,
-    sender: &HpccGenerator,
-    link: &mut Option<Box<crate::HostPfcState>>,
-) -> Result<bool, ExecutionError> {
-    let Some(link) = link else {
-        return Ok(false);
-    };
-    let Some((controllers, parked, credit)) = link.link_tick_parts_mut::<true>() else {
-        return Ok(false);
-    };
-    let class = usize::from(image_flow_priority(network, flow)?);
-    let unsent = sender.next_psn < sender.pacer.total_bytes;
-    let blocked = match credit {
-        Some(credit) => {
-            let needed = if unsent {
-                let wire = packet_wire_bytes(sender, sender.next_psn).unwrap_or(u64::MAX);
-                credit.packet_units(wire)
-            } else {
-                0
-            };
-            credit.available_credits < needed
-        }
-        None => controllers[class].len() != 0,
-    };
-    if !blocked {
-        return Ok(false);
-    }
-    if unsent && sender.snd_una < sender.pacer.total_bytes {
-        parked[class].insert(position);
-    }
-    generator.next_emission.status = GeneratorStatus::Blocked;
-    settle_sender(generator, sender);
-    generator.kind = FlowGeneratorKind::Hpcc(*sender);
-    Ok(true)
-}
-
-pub(super) struct TickOutcome {
-    pub emission: Option<(RoceEmission, u64)>,
-    pub tick_ns: Option<u64>,
-    pub timer_ns: Option<u64>,
-}
-
-/// Send the next frame. Returns it, and the deadline of a timeout that it arms.
+/// Builds the next frame. The card has chosen the sender, so neither the turn nor the window is
+/// looked at. Returns the frame with its wire bytes, and the deadline of a timeout that it arms.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn pace_emit(
+pub(super) fn emit(
     generator: &mut FlowGeneratorState,
     sender: &mut HpccGenerator,
     next: &mut u64,
@@ -289,38 +167,6 @@ fn pace_emit(
         ),
         timer,
     ))
-}
-
-/// A pacing tick on an open link: send a frame if its turn has come and the window is open, and set
-/// the next tick.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn pace(
-    generator: &mut FlowGeneratorState,
-    sender: &mut HpccGenerator,
-    next: &mut u64,
-    sourced: &mut u64,
-    node: NodeId,
-    count: u64,
-    parent: Event,
-    flow: FlowId,
-    stop: u64,
-) -> Result<TickOutcome, ExecutionError> {
-    let now = parent.key.time_ns;
-    let (emission, timer_ns) = if ready(generator, sender, now) {
-        let (emission, timer) =
-            pace_emit(generator, sender, next, sourced, node, count, now, flow)?;
-        (Some(emission), timer)
-    } else {
-        (None, None)
-    };
-    let tick_ns = restart_pacer(generator, sender, now, stop)?;
-    settle_sender(generator, sender);
-    generator.kind = FlowGeneratorKind::Hpcc(*sender);
-    Ok(TickOutcome {
-        emission,
-        tick_ns,
-        timer_ns,
-    })
 }
 
 /// Build an `HpccData` packet descriptor with `size_bytes = wire_bytes`.
@@ -445,10 +291,10 @@ fn feedback_advance(
     acknowledgment: u64,
     nack: bool,
     now: u64,
-) -> Result<(bool, Option<u64>, Option<u64>), ExecutionError> {
+) -> Result<(Option<u64>, Option<u64>), ExecutionError> {
     let fresh = acknowledgment > hpcc_gen.snd_una || (nack && acknowledgment == hpcc_gen.snd_una);
     if !fresh {
-        return Ok((false, None, None));
+        return Ok((None, None));
     }
     let outstanding_before = hpcc_gen.snd_una < bytes_emitted;
     hpcc_gen.snd_una = hpcc_gen.snd_una.max(acknowledgment);
@@ -457,7 +303,7 @@ fn feedback_advance(
         hpcc_gen.next_psn = hpcc_gen.snd_una;
     }
     if hpcc_gen.rto_ns == 0 {
-        return Ok((true, None, None));
+        return Ok((None, None));
     }
     let superseded_ns = if outstanding_before {
         Some(hpcc_gen.rto_deadline_ns)
@@ -474,7 +320,7 @@ fn feedback_advance(
         hpcc_gen.rto_deadline_ns = 0;
         None
     };
-    Ok((true, superseded_ns, timer_ns))
+    Ok((superseded_ns, timer_ns))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -513,22 +359,6 @@ fn feedback_control(
     Ok(())
 }
 
-/// The pacer after a reply. A sender that waits for its window looks at it again after every reply.
-/// Any other sender without a tick gets one if the reply was fresh.
-fn feedback_resume(
-    generator: &mut FlowGeneratorState,
-    hpcc_gen: &mut HpccGenerator,
-    fresh: bool,
-    now: u64,
-    stop_time_ns: u64,
-) -> Result<Option<u64>, ExecutionError> {
-    if fresh || hpcc_gen.window_parked {
-        restart_pacer(generator, hpcc_gen, now, stop_time_ns)
-    } else {
-        Ok(None)
-    }
-}
-
 /// Apply an arriving `HpccAck` or `HpccNack` and its echoed INT vector to the sender.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn feedback(
@@ -550,7 +380,7 @@ pub(super) fn feedback(
         });
     }
     let snd_una_before = hpcc_gen.snd_una;
-    let (fresh, superseded_ns, timer_ns) = feedback_advance(
+    let (superseded_ns, timer_ns) = feedback_advance(
         generator.bytes_emitted,
         hpcc_gen,
         packet.flow,
@@ -567,9 +397,7 @@ pub(super) fn feedback(
         header.acknowledgment,
         snd_una_before,
     )?;
-    let tick_ns = feedback_resume(generator, hpcc_gen, fresh, now, stop_time_ns)?;
-    settle_sender(generator, hpcc_gen);
-    generator.kind = FlowGeneratorKind::Hpcc(*hpcc_gen);
+    let tick_ns = settle(generator, hpcc_gen, now, now, stop_time_ns)?;
     Ok(FeedbackTimers {
         superseded_ns,
         timer_ns,
@@ -603,9 +431,7 @@ pub(super) fn timeout(
         .checked_add(sender.rto_ns)
         .ok_or(ExecutionError::GeneratorTimeOverflow(flow))?;
     sender.rto_deadline_ns = deadline;
-    let tick = restart_pacer(generator, sender, now, stop)?;
-    settle_sender(generator, sender);
-    generator.kind = FlowGeneratorKind::Hpcc(*sender);
+    let tick = settle(generator, sender, now, now, stop)?;
     Ok((deadline, tick))
 }
 

@@ -9,6 +9,8 @@ scenario::compile::initial_roce_receiver
 --include=days_executor::dcqcn::_::validate
 --include=days_executor::dcqcn::_::pristine
 --include=days_executor::dcqcn::DCQCN_ALPHA_ONE
+--include=days_executor::hpcc::pacing_interval_ns
+--include=days_executor::hpcc::BITS_PER_BYTE_NS
 --include=days_executor::image::RoceCongestionControl
 --include=days_executor::image::RoceGenerator
 --include=days_executor::image::RocePacer

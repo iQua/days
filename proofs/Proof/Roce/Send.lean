@@ -1,151 +1,112 @@
-import Proof.Roce.Write
-import Proof.Roce.Answer
+import Proof.Roce.Settle
+import Proof.Roce.Allocate
 
-/-! Relate actual pacing updates to the first half of onTick. In
-particular the high-water mark and the replay cursor need not coincide. -/
+/-!
+# The packet that leaves with a frame
+
+`qp::emit` builds the next packet. It is `send` of the specification.
+-/
 
 namespace RoceProof
 
-open Aeneas Aeneas.Std Result Protocols RustTime RustTime.scalar RustTime.event RustTime.image
-open RustTime.roce LeanGuard.Days.Roce
-open PfcControl.Grid (senderConfig senderState)
+open Aeneas Aeneas.Std Result RustTime RustTime.image RustTime.event LeanGuard.Days LeanGuard.Days.Roce
+open CardProof (ran)
 
-def afterSend (r : RoceGenerator) (q : U128) (pos d : U64) : RoceGenerator :=
-  {advanced r q pos with rto_deadline_ns := d}
+variable {g g' : FlowGeneratorState} {r r' : RoceGenerator}
 
-theorem Debit.outstanding {g : FlowGeneratorState} {r : RoceGenerator}
-    {n pos packets : U64} {q : U128} (h : Debit g r n pos packets q)
-    (ord : Sequence g r) (hp : r.next_psn.val < r.pacer.total_bytes.val) :
-    r.snd_una.val < (firstSend g r pos packets).bytes_emitted.val := by
-  have hn := h.size
-  simp only [packetSize, senderConfig] at hn
-  have hc := h.cursor
-  have ha := ord.una
-  have hm := ord.mtu
-  unfold firstSend
-  split <;> (try dsimp only) <;> omega
+/-- A packet in the terms of the specification. -/
+def emission (e : roce.RoceEmission) : Emission := ⟨e.psn.val, e.bytes.val, e.retransmission⟩
 
-theorem paid_refines (g : FlowGeneratorState) (r : RoceGenerator) (id : PayloadId)
-    (now n pos packets d : U64) (q : U128) (debit : Debit g r n pos packets q)
-    (ord : Sequence g r) (hp : r.next_psn.val < r.pacer.total_bytes.val)
-    (fund : Funds r)
-    (timer : if armOnSend g r then d.val = now.val + r.rto_ns.val
-      else d = r.rto_deadline_ns) :
-    (senderState (firstSend g r pos packets) (afterSend r q pos d),
-      some (emitted (sentPacket g r n id))) =
-      pay (senderConfig r) r.controller.current_rate_bps.val now.val (senderState g r) := by
-  have okCost := fund.1
-  have hi := debit.outstanding ord hp
-  have front := ord.una
-  have val := debit.size
-  have cursor := debit.cursor
-  have credit := debit.credit
-  simp only [price, credited] at credit okCost
-  simp only [pay, senderState, afterSend, advanced, deposit, emitted, sentPacket,
-    show (senderConfig r).totalBytes = r.pacer.total_bytes.val from rfl,
-    show (senderConfig r).rtoNs = r.rto_ns.val from rfl, okCost, hp, ite_true,
-    withDeadline, hi, and_true, credit, cursor, val]
-  by_cases replay : r.next_psn.val < g.bytes_emitted.val
-  · have ho := front.trans_lt replay
-    simp [armOnSend, ho] at timer
-    simp [firstSend, replay, ho, timer]
-  · have ho : r.snd_una.val < r.next_psn.val + packetSize (senderConfig r) r.next_psn.val := by
-      simpa [firstSend, replay, cursor, val] using hi
-    simp only [firstSend, replay, ite_false, debit.count replay, decide_false, ho, cursor, val]
-    by_cases on : r.rto_ns.val = 0 <;> by_cases active : r.snd_una.val < g.bytes_emitted.val <;>
-      simp [armOnSend, on, active] at timer <;> simp [on, active, timer]
+/-- What a new packet changes in the Rust state. The tick and the status are not among it. -/
+structure Sent (g : FlowGeneratorState) (r : RoceGenerator) (now : U64) (g' : FlowGeneratorState) (r' : RoceGenerator) :
+    Prop where
+  sender : r' = { r with
+    pacer := { r.pacer with first_pacing_time_ns := now }
+    next_psn := r'.next_psn, rto_deadline_ns := r'.rto_deadline_ns }
+  generator : g' = { g with packets_emitted := g'.packets_emitted, bytes_emitted := g'.bytes_emitted }
+  quiet : Quiet g r → Quiet g' r'
 
-def sendFits (g : FlowGeneratorState) (r : RoceGenerator) (next sourced : U64)
-    (node : NodeId) (count now : U64) : Prop :=
-  credited r ≤ maxU128 ∧ (price r ≤ credited r →
-    space node count next sourced ∧ (armOnSend g r → now.val + r.rto_ns.val ≤ maxU64))
+/-- The timeout that the packet starts, if nothing else was on its way. -/
+def sendTimer (c : SenderConfig) (s : SenderState) (now : Nat) : Option Nat :=
+  if c.rtoNs ≠ 0 ∧ ¬s.sndUna < s.bytesEmitted then some (now + c.rtoNs) else none
 
-structure Sent (g : FlowGeneratorState) (r : RoceGenerator) (next sourced : U64)
-    (node : NodeId) (count now : U64) (g' : FlowGeneratorState) (r' : RoceGenerator)
-    (k v : U64) (e : Option RoceEmission) (timer : Option U64) : Prop where
-  view : (senderState g' r', e.map emitted) =
-    pay (senderConfig r) r.controller.current_rate_bps.val now.val (senderState g r)
-  fresh : charged node count next sourced k v (e.map RoceEmission.payload)
-  deadline : timer.map UScalar.val = if e.isSome then sendTimer g r now else none
-  config : senderConfig r' = senderConfig r
-  control : r'.controller = r.controller
-  kind : g'.kind = g.kind
-  flow : g'.flow = g.flow
-  token : r'.pacing_timer_payload = r.pacing_timer_payload
-  armed : r'.pacer_armed = r.pacer_armed
-  floor : r'.window_parked = r.window_parked
-  una : r'.snd_una = r.snd_una
-  before : r'.snd_una.val ≤ g'.bytes_emitted.val
-  live : e.isSome = true → r'.snd_una.val < g'.bytes_emitted.val
-
-theorem send_refines (g : FlowGeneratorState) (r : RoceGenerator)
-    (next sourced : U64) (node : NodeId) (count now : U64) (flow : FlowId)
-    (ord : Sequence g r) (hp : r.next_psn.val < r.pacer.total_bytes.val)
-    (fits : sendFits g r next sourced node count now) :
-    ∃ e t g' r' k v, qp.send g r next sourced node count now flow =
-      ok (.Ok (e, t), g', r', k, v) ∧ Sent g r next sourced node count now g' r' k v e t := by
-  by_cases enough : price r ≤ credited r
-  · obtain ⟨room, time⟩ := fits.2 enough
-    obtain ⟨id, k, v, ha, fresh⟩ := allocate_refines node count next sourced room
-    have fund : Funds r := ⟨enough, fits.1⟩
-    obtain ⟨n, pos, packets, q, debit, step⟩ :=
-      send_paid g r next sourced node count now flow ord hp fund id k v ha
-    have hi := debit.outstanding ord hp
-    have kind : (firstSend g r pos packets).kind = g.kind := by unfold firstSend; split <;> rfl
-    have flowId : (firstSend g r pos packets).flow = g.flow := by unfold firstSend; split <;> rfl
-    by_cases start : armOnSend g r
-    · have hd := check_add now r.rto_ns
-      rw [ite_eq_left (time start)] at hd
-      obtain ⟨d, hd, vd⟩ := hd
-      rw [startRto, ite_eq_left start, hd] at step
-      exact ⟨_, _, _, _, _, _, step,
-        paid_refines g r id now n pos packets d q debit ord hp fund (by simpa [start]),
-        fresh, by simp [sendTimer, start, vd], rfl, rfl, kind, flowId, rfl, rfl, rfl, rfl, hi.le, fun _ => hi⟩
-    · rw [startRto, ite_eq_right start] at step
-      exact ⟨_, _, _, _, _, _, step,
-        paid_refines g r id now n pos packets r.rto_deadline_ns q debit ord hp fund (by simp [start]),
-        fresh, by simp [sendTimer, start], rfl, rfl, kind, flowId, rfl, rfl, rfl, rfl, hi.le, fun _ => hi⟩
-  · obtain ⟨q, step, vq⟩ :=
-      send_unfunded g r next sourced node count now flow hp fits.1 (Nat.lt_of_not_ge enough)
-    refine ⟨_, _, _, _, _, _, step, ?_, ⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-      ord.una.trans ord.high, by simp⟩
-    simp only [price, credited] at enough vq
-    simp [pay, senderState, deposit, vq, hp, enough,
-      show (senderConfig r).totalBytes = r.pacer.total_bytes.val from rfl]
-    exact ⟨rfl, rfl⟩
-
-/-- Completeness on the checked-error side of the boundary. Only the
-credit sum, payload allocation or deadline can be exhausted here. -/
-theorem send_refused (g : FlowGeneratorState) (r : RoceGenerator)
-    (next sourced : U64) (node : NodeId) (count now : U64) (flow : FlowId)
-    (ord : Sequence g r) (hp : r.next_psn.val < r.pacer.total_bytes.val)
-    (bad : ¬sendFits g r next sourced node count now) :
-    ∃ err g' r' k v, qp.send g r next sourced node count now flow = ok (.Err err, g', r', k, v) ∧
-      (err = .CounterOverflow node ∨ err = .PayloadSequenceOverflow node ∨
-        err = .GeneratorTimeOverflow flow) := by
-  by_cases fits : credited r ≤ maxU128
-  · have enough : price r ≤ credited r :=
-      Classical.byContradiction fun low => bad ⟨fits, fun h => (low h).elim⟩
-    have fund : Funds r := ⟨enough, fits⟩
-    by_cases room : space node count next sourced
-    · have hd : ¬(armOnSend g r → now.val + r.rto_ns.val ≤ maxU64) :=
-        fun good => bad ⟨fits, fun _ => ⟨room, good⟩⟩
-      obtain ⟨start, late⟩ := not_imp.mp hd
-      obtain ⟨id, k, v, ha, _⟩ := allocate_refines node count next sourced room
-      obtain ⟨_, _, _, _, _, step⟩ :=
-        send_paid g r next sourced node count now flow ord hp fund id k v ha
-      have hc := check_add now r.rto_ns
-      rw [ite_eq_right late] at hc
-      rw [startRto, ite_eq_left start, hc] at step
-      exact ⟨_, _, _, _, _, step, Or.inr (Or.inr rfl)⟩
-    · have ha := allocate_exhausted node count next sourced room
-      split at ha
-      · obtain ⟨_, ha, _⟩ := ha
-        obtain ⟨_, step, _⟩ := send_no_payload g r next sourced node count now flow hp fund _ _ _ ha
-        exact ⟨_, _, _, _, _, step, Or.inl rfl⟩
-      · obtain ⟨_, step, _⟩ := send_no_payload g r next sourced node count now flow hp fund _ _ _ ha
-        exact ⟨_, _, _, _, _, step, Or.inr (Or.inl rfl)⟩
-  · exact ⟨_, _, _, _, _, send_overflow g r next sourced node count now flow
-      (Nat.lt_of_not_ge fits), Or.inl rfl⟩
+/-- **`qp::emit` is `send`.** -/
+theorem emit_spec {node : NodeId} {count now next sourced next' sourced' : U64} {flow : FlowId}
+    {e : roce.RoceEmission} {timer : Option U64} (mtu : 0 < r.pacer.mtu_bytes.val)
+    (una : r.snd_una.val ≤ r.next_psn.val) (left : r.next_psn.val < r.pacer.total_bytes.val)
+    (run : scalar.qp.emit g r next sourced node count now flow = ok (.Ok (e, timer), g', r', next', sourced')) :
+    { senderState g' r' with pacer := .resting } = (send (senderConfig r) now.val (senderState g r)).1 ∧
+      emission e = (send (senderConfig r) now.val (senderState g r)).2 ∧
+      timer.map (·.val) = sendTimer (senderConfig r) (senderState g r) now.val ∧
+      freshPayload node count next sourced e.payload next' sourced' ∧ Sent g r now g' r' := by
+  unfold scalar.qp.emit at run
+  obtain ⟨size, sized, run⟩ := ran run
+  obtain ⟨size', again, value⟩ := packet_size_refines r r.next_psn left.le
+  obtain rfl : size = size' := CardProof.same (sized.symm.trans again)
+  have wide : 0 < size.val := by
+    rw [value]
+    simp only [packetSize, senderConfig]
+    omega
+  obtain ⟨⟨res, n, s⟩, alloc, run⟩ := ran run
+  pass run as id
+  have fresh := allocated alloc
+  obtain ⟨top, added, run⟩ := ran run
+  have top_eq := CardProof.more added
+  have none_ : r.rto_ns != 0#u64 ↔ r.rto_ns.val ≠ 0 := by simp [UScalar.eq_equiv]
+  have parts : emission ⟨r.next_psn, size, decide (r.next_psn < g.bytes_emitted), id⟩ =
+      (send (senderConfig r) now.val (senderState g r)).2 := by
+    simp only [emission, send, value]
+    rfl
+  split at run
+  · rename_i replay
+    have replay : r.next_psn.val < g.bytes_emitted.val := replay
+    have busy : r.snd_una.val < g.bytes_emitted.val := by omega
+    split at run
+    · rename_i on
+      have on := none_.mp on
+      rw [ite_eq_left (show r.snd_una < g.bytes_emitted from busy)] at run
+      cases CardProof.same run
+      refine ⟨?_, parts, ?_, fresh, rfl, rfl, fun _ => quiet_live on (show r.snd_una.val < _ from busy)⟩
+      · simp [senderState, send, senderConfig, replay, busy, on, top_eq, value]
+      · simp [sendTimer, senderState, busy]
+    · rename_i off
+      have off : r.rto_ns.val = 0 := by simpa [UScalar.eq_equiv] using off
+      cases CardProof.same run
+      refine ⟨?_, parts, ?_, fresh, rfl, rfl, fun q => quiet_off q off rfl⟩
+      · simp [senderState, send, senderConfig, replay, off, top_eq, value]
+      · simp [sendTimer, senderConfig, off]
+  · rename_i first
+    have first : ¬r.next_psn.val < g.bytes_emitted.val := first
+    have busy : r.snd_una.val < top.val := by omega
+    sum run as total counted
+    have counted : total.val = g.packets_emitted.val + 1 := counted
+    split at run
+    · rename_i on
+      have on := none_.mp on
+      split at run
+      · rename_i before
+        have before : r.snd_una.val < g.bytes_emitted.val := before
+        cases CardProof.same run
+        refine ⟨?_, parts, ?_, fresh, rfl, rfl, fun _ => quiet_live on (show r.snd_una.val < _ from busy)⟩
+        · have set : (senderConfig r).rtoNs ≠ 0 := on
+          have width : packetSize (senderConfig r) r.next_psn.val = size.val := value.symm
+          simp [senderState, send, first, busy, before, on, set, width, ← top_eq, counted]
+        · simp [sendTimer, senderState, before]
+      · rename_i before
+        have before : ¬r.snd_una.val < g.bytes_emitted.val := before
+        sum run as deadline due
+        cases CardProof.same run
+        refine ⟨?_, parts, ?_, fresh, rfl, rfl, fun _ => quiet_live on (show r.snd_una.val < _ from busy)⟩
+        · have set : (senderConfig r).rtoNs ≠ 0 := on
+          have width : packetSize (senderConfig r) r.next_psn.val = size.val := value.symm
+          simp [senderState, send, first, busy, before, on, set, width, ← top_eq, counted, due]
+          rfl
+        · simp [sendTimer, senderState, senderConfig, before, on, due]
+    · rename_i off
+      have off : r.rto_ns.val = 0 := by simpa [UScalar.eq_equiv] using off
+      cases CardProof.same run
+      refine ⟨?_, parts, ?_, fresh, rfl, rfl, fun q => quiet_off q off rfl⟩
+      · simp [senderState, send, senderConfig, first, off, top_eq, value, counted]
+      · simp [sendTimer, senderConfig, off]
 
 end RoceProof

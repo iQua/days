@@ -102,8 +102,7 @@ theorem asked : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val, 
   look [] at ms
   rcases ms with rfl | rfl <;> look [] at mg
   subst mg
-  refine ⟨100000#u64, ?_⟩
-  evaluate [shifted]
+  exact ⟨by evaluate [shifted], fun is => by simp [HostArm.Idle, scalar.card.waits] at is⟩
 
 theorem heard : Heard compiled := by
   intro s ms r mr
@@ -214,7 +213,7 @@ theorem flow_of {id : event.FlowId} {f : image.FlowDescriptor} (found : HostArm.
   exact this
 
 theorem bound : Bound compiled := by
-  refine ⟨⟨?echoes, ?heard, ?pairs, ?rated, ?windows⟩, ?segments, ?paused, ?waits⟩
+  refine ⟨⟨?echoes, ?heard, ?pairs, ?rated, ?windows⟩, ?segments, ?paused, ?ascending⟩
   case segments =>
     look [kindOf]
   case echoes =>
@@ -230,10 +229,10 @@ theorem bound : Bound compiled := by
     intro s ms q mq p which
     look [] at ms
     rcases ms with rfl | rfl | rfl | rfl <;> look [] at mq <;> subst mq <;> simp [pfcOf] at which
-  case waits =>
-    intro s ms l has
+  case ascending =>
+    intro s ms l has c mem
     look [] at ms
-    rcases ms with rfl | rfl <;> simp at has
+    rcases ms with rfl | rfl <;> simp at has <;> subst has <;> look [none', eight] at mem <;> subst mem <;> simp [Ascending]
   all_goals
     intro s ms g mg r kind
     look [] at ms
@@ -302,7 +301,27 @@ theorem walks : Wiring.Walks notebook walkedHops compiled := by
 
 /-! ## Together -/
 
+/-- No sender waits for the card at the start: the one Swift pair has its first tick. -/
+theorem attended : ∀ s ∈ compiled.host_states.val, HostArm.Attended compiled s.generators.val (HostArm.waitingOf s.pfc) ∧
+    HostArm.turnsOf s.generators.val.length s.pfc = true := by
+  intro s ms
+  look [] at ms
+  have empty : ∀ k : CardSpec.Class, HostArm.members (none'.val[k.val]'(by simp)) = [] := by
+    intro k; fin_cases k <;> rfl
+  rcases ms with rfl | rfl
+  · refine ⟨⟨?_, fun k p => ?_⟩, by simp [HostArm.turnsOf]⟩
+    · intro s mem; look [none', eight] at mem; subst mem; simp [HostArm.members]
+    · rw [show HostArm.members (none'.val[k.val]'(by simp)) = [] from empty k]
+      refine ⟨fun mem => absurd mem List.not_mem_nil, fun ⟨g, at', waits, _⟩ => ?_⟩
+      have mg := List.mem_of_getElem? at'
+      look [] at mg
+      subst mg
+      simp [scalar.card.waits] at waits
+  · refine ⟨fun g mg => ?_, rfl⟩
+    look [] at mg
+
 theorem approved : SwiftApproved compiled where
+  attended := attended
   flowIds := flow_ids
   packetIds := packet_ids
   nodeIds := node_ids

@@ -26,7 +26,7 @@ theorem lands_agree {packet : Packet} {rec : hpcc.HpccPacketInt} (T : Twin n A o
   have asked : Asked n A o l.spray packet := fun _ _ h => by rw [free] at h; cases h
   unfold scalar.TransitionState.install_hpcc_int_at
   cases kind : n.kind
-  · walk <;> exact .inl ((purse_queue ‹_› _) ▸ ‹_›)
+  · walk <;> exact .inl ((purse_queue ‹_› _).1 ▸ ‹_›)
   · have read : Read n A o packet.id.val := .inl kind
     walk <;> exact .put rfl (by assumption) (int_queue (by assumption) _)
 

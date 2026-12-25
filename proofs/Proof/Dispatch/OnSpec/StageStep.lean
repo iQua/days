@@ -1,10 +1,9 @@
-import Proof.Dispatch.OnSpec.StageCounts
+import Proof.Dispatch.OnSpec.HostStands
 import Proof.Dispatch.StageIndexed
 import Proof.Dispatch.StageStarts
 import Proof.Dispatch.TcpPrepared
 import Proof.Dispatch.TcpAckSpec
 import Proof.Dispatch.Occurs
-import Proof.Hpcc.Host
 import Proof.Stage.Pacing
 
 /-! # The starts of stages, against the specification
@@ -44,29 +43,12 @@ inductive Launches (net : image.SimulationImage) (node : event.NodeId) (now : U6
       (does : StageProof.StartRel t node g.flow next (.ok r) (.Ok start, next')) :
       Launches net node now sel g s next port
         { sender := { g with next_emission := start.next }, next := next', child := start.request.map fun r => (some r.1, r.2) } port
-  /-- A queue pair that goes back sends its first pacing tick at once (`StageSpec.Paced`). -/
-  | pair {q : image.RoceGenerator} (kind : g.kind = .Roce q) (plain : scalar.selective.find_sender sel g.flow = ok none)
-      (paced : let g' := StageProof.anchored g q now; let o := StageProof.tick node now q
-        StageSpec.Paced now.val node.val q.pacing_timer_payload.val (StageProof.armed q now).pacer.first_pacing_time_ns.val
-          (StageProof.armed q now).pacer_armed g'.next_emission.departure_time_ns.val g'.next_emission.payload.val o.target.val
-          o.time_ns.val o.payload.val) :
+  /-- A queue pair of RoCE or HPCC becomes the sender of its specification that starts at `now` (`PairStarts`). It gets its first tick at
+      once, and the tick puts it at the card of the host. No stage starts a Swift pair. -/
+  | pair {g' : image.FlowGeneratorState} {token : event.PayloadId} (starts : PairStarts sel now g g') (stands : PairStands sel g')
+      (flow : g'.flow = g.flow) (owned : scalar.card.token g = ok (some token)) :
       Launches net node now sel g s next port
-        { sender := StageProof.anchored g q now, next := next, child := some (none, StageProof.tick node now q) } port
-  /-- A selective queue pair does the same. Its status is the one of its selective record. -/
-  | selective {q : image.RoceGenerator} {record : roce_selective.RoceSelectiveSenderState} {status : image.GeneratorStatus}
-      (kind : g.kind = .Roce q) (own : scalar.selective.find_sender sel g.flow = ok (some record))
-      (reads : roce_selective.selective_armed_status (StageProof.armed q now) record = ok status) :
-      Launches net node now sel g s next port
-        { sender := { StageProof.anchored g q now with next_emission := ⟨status, now, q.pacing_timer_payload⟩ }, next := next,
-          child := some (none, StageProof.tick node now q) } port
-  /-- An HPCC pair does the same. It is scheduled if its window allows a packet. -/
-  | hpcc {q q' : hpcc.HpccGenerator} {status : image.GeneratorStatus} (kind : g.kind = .Hpcc q)
-      (arms : q' = { q with pacer := { q.pacer with first_pacing_time_ns := now }, pacer_armed := true })
-      (reads : scalar.hpcc.armed_status
-        { g with next_emission := { g.next_emission with departure_time_ns := now, payload := q.pacing_timer_payload } } q' = ok status) :
-      Launches net node now sel g s next port
-        { sender := { g with kind := .Hpcc q', next_emission := ⟨status, now, q.pacing_timer_payload⟩ }, next := next,
-          child := some (none, ⟨node, .PacingTimer, q.pacing_timer_payload, now⟩) } port
+        { sender := g', next := next, child := some (none, ⟨node, .PacingTimer, token, now⟩) } port
   /-- A TCP sender sends its first window and arms its timer (`BatchResult`, `install`). The segments join the queue, and an
       idle transmitter wakes. The host counts the segments (`sourced`), and its ledger of sent segments has them too (`record_attempts`). -/
   | window {q u : TcpProof.Host.Sender} {nodes next' emitted : U64} {timer : Option image.TcpTimerState} {ps : TcpProof.Host.Packets}
@@ -82,6 +64,48 @@ inductive Launches (net : image.SimulationImage) (node : event.NodeId) (now : U6
       Launches net node now sel g s next port
         (windowOf node g.flow now (TcpProof.Host.planned g (TcpProof.Host.armed u timer) emitted false) next' ps.val timer ready) port'
 
+/-- A start leaves the senders of the host in order. -/
+theorem Launches.stands {net : image.SimulationImage} {node : event.NodeId} {now next : U64} {sel : Option roce_selective.HostSelectiveRoceState}
+    {g : image.FlowGeneratorState} {s : image.CollectiveStage} {port port' : TcpBurst.Port} {m : Begun} (launch : Launches net node now sel g s next port m port')
+    {stop : U64} {gens : List image.FlowGeneratorState} {stages : Records} (old : SendersStand stop sel gens stages) {p : Nat} (at' : gens[p]? = some g)
+    (stage : stages[p]? = some (some s)) :
+    SendersStand stop sel (gens.set p m.sender) (stages.set p (some (started s))) := by
+  have inside := (List.getElem?_eq_some_iff.mp stage).1
+  have dormant : ∀ {i : Nat}, Dormant (stages.set p (some (started s))) i ↔ i ≠ p ∧ Dormant stages i := fun {i} => by
+    by_cases eq : p = i
+    · subst eq
+      refine ⟨fun ⟨t, is, off⟩ => ?_, fun h => absurd rfl h.1⟩
+      rw [List.getElem?_set_self inside] at is
+      cases is; cases off
+    · unfold Dormant
+      rw [List.getElem?_set_ne eq]
+      exact ⟨fun h => ⟨Ne.symm eq, h⟩, fun h => h.2⟩
+  have new : (QueuePair m.sender → PairStands sel m.sender) ∧ (∀ d, m.sender.kind ≠ .Dcqcn d) ∧ ∀ r, m.sender.kind ≠ .Rate r := by
+    cases launch with
+    | timer is =>
+      cases kind : g.kind with
+      | Constant c => exact ⟨fun pair => (by rcases pair with ⟨_, is'⟩ | ⟨_, is'⟩ | ⟨_, is'⟩ <;> cases is'), fun d is => (by cases is), fun d is => (by cases is)⟩
+      | _ => rw [kind] at is; simp [StageProof.classify] at is
+    | pair _ stands =>
+      refine ⟨fun _ => stands, fun d is => ?_, fun d is => ?_⟩ <;> rcases stands.pair with ⟨_, is'⟩ | ⟨_, is'⟩ | ⟨_, is'⟩ <;> cases is.symm.trans is'
+    | window => exact ⟨fun pair => absurd pair (Sourced.tcp (g := g) (stop := stop) rfl).other, fun d is => (by cases is), fun d is => (by cases is)⟩
+  refine ⟨fun there pair d => ?_, fun there pair d => ?_, fun there kind => ?_, fun there kind => ?_, fun there kind free => ?_⟩
+  · rcases at_place at' there with ⟨rfl, _⟩ | ⟨_, there⟩
+    · exact absurd rfl (dormant.mp d).1
+    · exact old.fresh there pair (dormant.mp d).2
+  · rcases at_place at' there with ⟨_, rfl⟩ | ⟨other, there⟩
+    · exact new.1 pair
+    · exact old.stands there pair fun h => d (dormant.mpr ⟨other, h⟩)
+  · rcases at_place at' there with ⟨_, rfl⟩ | ⟨_, there⟩
+    · exact absurd kind (new.2.1 _)
+    · exact old.sources there kind
+  · rcases at_place at' there with ⟨_, rfl⟩ | ⟨_, there⟩
+    · exact absurd kind (new.2.2 _)
+    · exact old.rates there kind
+  · rcases at_place at' there with ⟨rfl, _⟩ | ⟨other, there⟩
+    · exact absurd (List.getElem?_set_self inside) (free _)
+    · exact old.constants there kind fun w => List.getElem?_set_ne (Ne.symm other) ▸ free w
+
 /-- **All starts of one event**, in order. -/
 inductive Launched (net : image.SimulationImage) (node : event.NodeId) (now : U64) (sel : Option roce_selective.HostSelectiveRoceState) :
     Tables → List Begun → Tables → Prop
@@ -90,6 +114,37 @@ inductive Launched (net : image.SimulationImage) (node : event.NodeId) (now : U6
       (stage : t.stages[p]? = some (some s)) (launch : Launches net node now sel g s t.next t.port m port)
       (rest : Launched net node now sel ⟨t.senders.set p m.sender, t.stages.set p (some (started s)), m.next, port⟩ ms t') :
       Launched net node now sel t (m :: ms) t'
+
+theorem Launched.stands {net : image.SimulationImage} {node : event.NodeId} {now stop : U64} {sel : Option roce_selective.HostSelectiveRoceState}
+    {t t' : Tables} {ms : List Begun} (all : Launched net node now sel t ms t') (old : SendersStand stop sel t.senders t.stages) :
+    SendersStand stop sel t'.senders t'.stages := by
+  induction all with
+  | done => exact old
+  | more _ sender stage launch _ ih => exact ih (launch.stands old sender stage)
+
+/-- A start leaves a stage started, and changes no counter. -/
+theorem Launched.fewer {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel : Option roce_selective.HostSelectiveRoceState}
+    {t t' : Tables} {ms : List Begun} (all : Launched net node now sel t ms t') (within : Within t.stages) :
+    Within t'.stages ∧ ∀ i, Dormant t'.stages i → Dormant t.stages i := by
+  induction all with
+  | done => exact ⟨within, fun _ => id⟩
+  | @more t _ _ _ p _ s _ _ _ stage _ _ ih =>
+    have back : ∀ {q r}, (t.stages.set p (some (started s)))[q]? = some (some r) → q = p ∧ r = started s ∨ t.stages[q]? = some (some r) := by
+      intro q r at'
+      by_cases eq : p = q
+      · subst eq
+        rw [List.getElem?_set_self (List.getElem?_eq_some_iff.mp stage).1] at at'
+        exact .inl ⟨rfl, by cases at'; rfl⟩
+      · rw [List.getElem?_set_ne eq] at at'; exact .inr at'
+    obtain ⟨within', less⟩ := ih fun q r at' => by
+      rcases back at' with ⟨_, rfl⟩ | was
+      · exact within p s stage
+      · exact within q r was
+    refine ⟨within', fun i d => ?_⟩
+    obtain ⟨r, at', off⟩ := less i d
+    rcases back at' with ⟨_, rfl⟩ | was
+    · cases off
+    · exact ⟨r, was, off⟩
 
 /-- **The starts after the counters of an event**: if no counter has moved, nothing starts. -/
 def Launching (net : image.SimulationImage) (node : event.NodeId) (now : U64) (sel : Option roce_selective.HostSelectiveRoceState)
@@ -118,8 +173,8 @@ theorem _root_.DispatchProof.HostArm.Counted.windowed {sel} {g : image.FlowGener
 /-- **One start of the shipped code.** -/
 theorem _root_.DispatchProof.HostArm.Starts.launches {net : image.SimulationImage} {node : event.NodeId} {flow : event.FlowId} {now : U64} {sel}
     {g : image.FlowGeneratorState} {s : image.CollectiveStage} {b : Board} {m : Begun} {port : TcpBurst.Port}
-    (S : HostArm.Starts net node flow now sel g (some (started s)) b m port) (own : g.flow = flow) (counted : Windowed g) :
-    Launches net node now sel g s b.next b.port m port := by
+    (S : HostArm.Starts net node flow now g (some (started s)) b m port) (own : g.flow = flow) (counted : Windowed g)
+    (fresh : QueuePair g → PairFresh sel g) : Launches net node now sel g s b.next b.port m port := by
   subst own
   cases S with
   | plain run stays =>
@@ -146,40 +201,17 @@ theorem _root_.DispatchProof.HostArm.Starts.launches {net : image.SimulationImag
       simp only [ControlFrame.result_ok, Option.bind_eq_bind, Option.bind_some] at run
       obtain ⟨⟨o, g1⟩, start, run⟩ := Option.bind_eq_some_iff.mp run
       have start := result_some start
-      cases kind : g.kind with
-      | Roce q =>
-        obtain ⟨eq, paced⟩ := StageProof.start_roce g q node now kind
-        cases same (start.symm.trans eq)
-        obtain ⟨g3, arm, rfl⟩ := Option.map_eq_some_iff.mp run
-        unfold reopened at arm
-        simp only [Option.bind_eq_bind] at arm
-        obtain ⟨record, look, arm⟩ := Option.bind_eq_some_iff.mp arm
-        have look := result_some look
-        cases record with
-        | none => cases arm; exact .pair kind look paced
-        | some record =>
-          obtain ⟨status, read, arm⟩ := Option.bind_eq_some_iff.mp arm
-          cases arm
-          exact .selective kind look (result_some read)
-      | Hpcc q =>
-        unfold scalar.stage.start_roce at start
-        rw [kind] at start
-        obtain ⟨status, reads, start⟩ := bound start
-        cases same start
-        obtain ⟨g3, arm, rfl⟩ := Option.map_eq_some_iff.mp run
-        unfold reopened at arm
-        simp only [Option.bind_eq_bind] at arm
-        obtain ⟨record, look, arm⟩ := Option.bind_eq_some_iff.mp arm
-        have : g3 = { g with kind := .Hpcc { q with pacer := { q.pacer with first_pacing_time_ns := now }, pacer_armed := true }
-                             next_emission := ⟨status, now, q.pacing_timer_payload⟩ } := by
-          cases record <;> cases arm <;> rfl
-        subst this
-        exact .hpcc kind rfl reads
-      | _ =>
-        unfold scalar.stage.start_roce at start
-        rw [kind] at start
-        cases same start
-        cases run
+      cases o with
+      | none => cases run
+      | some child =>
+        cases Option.some.inj run
+        have pair : QueuePair g := by
+          unfold scalar.stage.start_roce at start
+          unfold QueuePair
+          cases kind : g.kind <;> simp [kind] at start ⊢
+        obtain ⟨starts, stands, flow, _, owned, is⟩ := (fresh pair).starts start (by simp)
+        cases Option.some.inj is
+        exact .pair starts stands flow owned
   | @window q timer ready kind B made =>
     obtain ⟨nodes, plan, count, prepares, packets, rfl, records⟩ := B.plans
     have T := ((TcpCounts.counted_tcp kind).mp (counted _ kind)).1
@@ -206,11 +238,17 @@ theorem eligible_iff (b : Board) (p : Nat) :
   · rintro ⟨g, s, at', there, blocked, off, full⟩
     exact ⟨⟨g, at', blocked⟩, s, there, off, by simpa [StageSpec.ready, eq_comm] using full⟩
 
+/-- The first eligible stage has not started. -/
+theorem first_off {t : Tables} {p : Nat} {s : image.CollectiveStage} (first : StageSpec.First (Eligible t) (some p)) (stage : t.stages[p]? = some (some s)) :
+    s.activated = false := by
+  obtain ⟨_, _, _, there, _, off, _⟩ := first.1
+  cases stage.symm.trans there; exact off
+
 /-- **One release of the shipped code** is one start of the specification: the first eligible stage of the table, and its own
     sender. -/
 theorem _root_.DispatchProof.HostArm.Opens.launches {joins : Slice event.FlowId} {net : image.SimulationImage} {node : event.NodeId} {now : U64}
-    {sel} {b c : Board} {m : Begun} (one : Opens net node now sel b c m) (sound : HostArm.Sound b) (counted : ∀ g ∈ b.senders.val, Windowed g)
-    (old : StageIndexed joins b.senders.val.length b.stages.val b.index) :
+    {sel} {b c : Board} {m : Begun} (one : Opens net node now b c m) (sound : HostArm.Sound b) (counted : ∀ g ∈ b.senders.val, Windowed g)
+    {stop : U64} (stands : SendersStand stop sel b.senders.val b.stages.val) (old : StageIndexed joins b.senders.val.length b.stages.val b.index) :
     ∃ (p : Nat) (g : image.FlowGeneratorState) (s : image.CollectiveStage), StageSpec.First (Eligible (tablesOf b)) (some p) ∧
       b.senders.val[p]? = some g ∧ b.stages.val[p]? = some (some s) ∧ Launches net node now sel g s b.next b.port m c.port ∧
       tablesOf c = ⟨b.senders.val.set p m.sender, b.stages.val.set p (some (started s)), m.next, c.port⟩ := by
@@ -226,20 +264,21 @@ theorem _root_.DispatchProof.HostArm.Opens.launches {joins : Slice event.FlowId}
   have record : c.stages.val[place.val]?.join = some (started stage) := by
     rw [stages, here, alloc.vec.Vec.set_val_eq, List.getElem?_set_self inside']; rfl
   rw [record] at start
-  refine ⟨position.val, g, stage, found, here ▸ at2, at', start.launches flow (counted g (List.mem_of_getElem? at2)), ?_⟩
+  refine ⟨position.val, g, stage, found, here ▸ at2, at', start.launches flow (counted g (List.mem_of_getElem? at2))
+    fun pair => stands.fresh at2 pair (here ▸ ⟨stage, at', first_off found at'⟩), ?_⟩
   unfold tablesOf
   rw [senders, stages, next, alloc.vec.Vec.set_val_eq, alloc.vec.Vec.set_val_eq, here]
 
 /-- What the search and the starts need of the tables stays after one start. -/
-theorem _root_.DispatchProof.HostArm.Opens.tabled {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {m : Begun}
-    (one : Opens net node now sel b c m) (sound : HostArm.Sound b) (counted : ∀ g ∈ b.senders.val, Windowed g) :
+theorem _root_.DispatchProof.HostArm.Opens.tabled {net : image.SimulationImage} {node : event.NodeId} {now : U64} {b c : Board} {m : Begun}
+    (one : Opens net node now b c m) (sound : HostArm.Sound b) (counted : ∀ g ∈ b.senders.val, Windowed g) :
     HostArm.Sound c ∧ (∀ g ∈ c.senders.val, Windowed g) ∧ c.senders.val.map fixedOf = b.senders.val.map fixedOf := by
   obtain ⟨position, place, stage, waiting, g, cause, _, _, _, refresh, take, _, at2, _, start, senders, _⟩ := one
   have known := counted g (List.mem_of_getElem? at2)
   have kept : fixedOf m.sender = fixedOf g ∧ Windowed m.sender := by
     cases start with
     | plain run _ =>
-      have K := opened_kept run
+      have K := opened_kept (sel := none) run
       refine ⟨K.1, fun t kind => ?_⟩
       have same' := congrArg Prod.snd K.1
       simp only [fixedOf, kind] at same'
@@ -272,9 +311,9 @@ theorem _root_.DispatchProof.HostArm.Opens.tabled {net : image.SimulationImage} 
 
 /-- **The shipped loop starts exactly the stages of the specification**, in its order, until no stage is eligible. -/
 theorem _root_.DispatchProof.HostArm.Openings.launched {joins : Slice event.FlowId} {net : image.SimulationImage} {node : event.NodeId} {now : U64}
-    {sel} {b c : Board} {ms : List Begun} (all : Openings net node now sel b ms c) (sound : HostArm.Sound b)
-    (counted : ∀ g ∈ b.senders.val, Windowed g) (old : StageIndexed joins b.senders.val.length b.stages.val b.index) :
-    Launched net node now sel (tablesOf b) ms (tablesOf c) := by
+    {sel} {b c : Board} {ms : List Begun} (all : Openings net node now b ms c) (sound : HostArm.Sound b)
+    (counted : ∀ g ∈ b.senders.val, Windowed g) {stop : U64} (stands : SendersStand stop sel b.senders.val b.stages.val)
+    (old : StageIndexed joins b.senders.val.length b.stages.val b.index) : Launched net node now sel (tablesOf b) ms (tablesOf c) := by
   induction all with
   | done none' =>
     have found := ready_first old none'
@@ -282,18 +321,24 @@ theorem _root_.DispatchProof.HostArm.Openings.launched {joins : Slice event.Flow
     exact .done found
   | more one _ ih =>
     obtain ⟨sound1, counted1, _⟩ := one.tabled sound counted
-    obtain ⟨p, g, s, first, sender, stage, launch, tables⟩ := one.launches sound counted old
-    have rest := ih sound1 counted1 (one.indexed old)
+    obtain ⟨p, g, s, first, sender, stage, launch, tables⟩ := one.launches sound counted stands old
+    have rest := ih sound1 counted1 (by
+      have := launch.stands stands sender stage
+      have eq := congrArg Tables.senders tables
+      have eq' := congrArg Tables.stages tables
+      simp only [tablesOf] at eq eq'
+      rw [eq, eq']; exact this) (one.indexed old)
     rw [tables] at rest
     exact .more first sender stage launch rest
 
 /-- **The shipped end of an event** starts what the specification starts. -/
 theorem _root_.DispatchProof.HostArm.Ensues.launching {joins : Slice event.FlowId} {net : image.SimulationImage} {node : event.NodeId} {now : U64}
-    {sel} {b c : Board} {ms : List Begun} (all : Ensues net node now sel b ms c) (sound : HostArm.Sound b)
-    (counted : ∀ g ∈ b.senders.val, Windowed g) (old : StageIndexed joins b.senders.val.length b.stages.val b.index) {moved : Prop}
+    {sel} {b c : Board} {ms : List Begun} (all : Ensues net node now b ms c) (sound : HostArm.Sound b)
+    (counted : ∀ g ∈ b.senders.val, Windowed g) {stop : U64} (stands : SendersStand stop sel b.senders.val b.stages.val)
+    (old : StageIndexed joins b.senders.val.length b.stages.val b.index) {moved : Prop}
     (quiet : b.causes.causes.val = [] → ¬moved) : Launching net node now sel moved (tablesOf b) ms (tablesOf c) := by
   rcases all with ⟨none', rfl, rfl⟩ | ⟨_, all⟩
   · exact .inl ⟨quiet none', rfl, rfl⟩
-  · exact .inr (all.launched sound counted old)
+  · exact .inr (all.launched sound counted stands old)
 
 end DispatchProof.OnSpec

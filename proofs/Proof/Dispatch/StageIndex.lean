@@ -7,7 +7,7 @@ import Proof.Stage.OrderSpec
 
 The index of a host has two tables, which name the stages that wait for a flow, and the set of
 the stages that can start. `StageIndexed` says that all three are what the stage records say.
-`built_agrees` proves it for the index that a run starts with. -/
+`StageIndexed.fresh` proves it for the index that a run starts with. -/
 
 namespace DispatchProof.HostArm
 

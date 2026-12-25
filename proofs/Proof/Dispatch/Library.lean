@@ -1,4 +1,4 @@
-import Proof.Pfc.HostRoleQueue
+import Proof.Pfc.PortQueue
 import Proof.Wfq.Model
 
 /-! # The library models meet the contracts the rows assume
@@ -21,7 +21,7 @@ abbrev queueOps :=
 
 /-- The queue is its contents, for every wrap point. -/
 theorem deque (q : Ids) (fits : q.contents.length ≤ Usize.max) :
-    PfcControl.HostRole.Deque queueOps (·.contents) q where
+    PfcControl.PortQueue.Deque queueOps (·.contents) q where
   head := by
     cases h : q.contents.head? <;>
       simp [alloc.collections.vec_deque.VecDequePayloadIdGlobal.Insts.Days_executorScalarPfcHostQueue.head,

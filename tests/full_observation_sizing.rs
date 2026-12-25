@@ -1,6 +1,6 @@
 //! Size full observation logs for the requested horizon. In
 //! `configs/roce_windows/roce_long_flow_cutoff.toml` each queue pair waits for a long compute stage before
-//! sending 10 MB. The pacing grid starts at zero. Only a few hundred records are needed by the
+//! sending 10 MB. Only a few hundred records are needed by the
 //! cutoff shortly after release, even though each flow sends about 40,000 packets over the full
 //! run.
 //!
@@ -21,15 +21,16 @@ use days_executor::{
 const FIXTURE: &str = "configs/roce_windows/roce_long_flow_cutoff.toml";
 
 /// Offsets past the first event (the end of the 1 ms compute) the tests cut the run at: before
-/// any packet departs, while the first packets are in flight, and after 50 departures.
+/// any packet departs, while the first packets are in flight, and after 65 departures.
 const CUTOFFS_NS: [u64; 4] = [1, 10_000, 50_000, 100_000];
 
-/// The observation-log bytes a cutoff run may plan. A queue pair sends at most one packet per
-/// 1,000 ns pacing tick, and none before the first event, so by `cutoff` it has sent at most
-/// `cutoff / 1,000 + 2` data packets and as many ACKs. Each one takes a record slot at its source
-/// and three per link (an observed and a departure record at the link's source, an arrival at its
-/// target) on a route of at most 4 links: 13 per direction, 26 per pair, over 24 pairs. Each slot is
-/// 32 words across the three logs, and every LP plus every initial event adds one slot.
+/// The observation-log bytes a cutoff run may plan. A queue pair sends 1,000-byte packets at no
+/// more than 1 Gb/s, so less than one per 1,000 ns, and none before the first event. By `cutoff` it
+/// has sent at most `cutoff / 1,000 + 2` data packets and as many ACKs. Each one takes a record slot
+/// at its source and three per link (an observed and a departure record at the link's source, an
+/// arrival at its target) on a route of at most 4 links: 13 per direction, 26 per pair, over 24
+/// pairs. Each slot is 32 words across the three logs, and every LP plus every initial event adds
+/// one slot.
 fn cutoff_observation_bytes(cutoff_ns: u64) -> usize {
     let packets = (cutoff_ns / 1_000 + 2) as usize;
     (24 * 26 * packets + 64) * 32 * 8
@@ -73,7 +74,7 @@ fn the_fixture_is_a_long_flow_image_cut_early() {
     let full = scalar_full(&image, first + 50_000);
     assert_eq!(
         full.departures.len(),
-        50,
+        65,
         "the +50 us cutoff sees the rings start"
     );
 }

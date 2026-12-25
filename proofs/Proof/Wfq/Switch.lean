@@ -6,7 +6,7 @@ planner. The reservation's payload is not a premise about the winner. -/
 namespace WfqProof
 
 open Aeneas Aeneas.Std Result RustTime RustTime.event RustTime.image RustTime.scalar
-open LeanGuard.Days.Semantics PfcControl PfcControl.HostRole PfcControl.SwitchRole
+open LeanGuard.Days.Semantics PfcControl PfcControl.PortQueue PfcControl.SwitchRole
 open PfcControl.Switch
 
 variable {T D K C P F I : Type} {table : wfq.Tags T Q} {get : Lookup T}

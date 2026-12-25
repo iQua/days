@@ -531,6 +531,21 @@ theorem cnp_does {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : 
     (keeps.around rfl rfl rfl rfl rfl) run, L.index, L.first, L.generator, react,
     quiet_wrote store (.inr rfl) ⟨hs, sp, rows, rfl⟩ run⟩
 
+/-- A source with a rate has no place at the card. -/
+theorem cut_stands {a : Raw} {node : event.NodeId} {flow : event.FlowId} {g g' : image.FlowGeneratorState}
+    {trace : Option dcqcn.DcqcnTransitionRecord} (run : scalar.dcqcn.feedback a node flow g = ok (.Ok trace, g')) :
+    standing g' = standing g := by
+  refine standing_plain (feedback_cut run).1.1 ?_
+  unfold scalar.dcqcn.feedback at run
+  obtain ⟨o, _, run⟩ := bound run
+  obtain ⟨r, _, run⟩ := bound run
+  cases r with
+  | Err e => simp at run
+  | Ok count =>
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  unfold grid
+  cases kind : g.kind <;> rw [kind] at run <;> first | rfl | (simp at run; done)
+
 /-- A DCQCN source has no retransmission timer, before the cut and after it. -/
 theorem cut_unarmed {a : Raw} {node : event.NodeId} {flow : event.FlowId} {g g' : image.FlowGeneratorState}
     {trace : Option dcqcn.DcqcnTransitionRecord} (sel : Option roce_selective.HostSelectiveRoceState)
@@ -632,7 +647,7 @@ theorem plain_feedback
     refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
       owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran'
       (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
-      (renewed_one generator rfl rfl rfl id id rfl (fun _ _ => .alike rfl rfl)) trivial (by rw [Q.timers]; simp)
+      (renewed_one generator rfl rfl rfl id id rfl (fun _ _ => .alike rfl rfl) (carded_one generator rfl rfl)) trivial (by rw [Q.timers]; simp)
       (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call (flow := g.flow.val) back named'
         (host_state mem (Prod.mk.inj role).1.symm sync host) does others fun seq => ?_) ?_
       (ends := some .Feedback) (logged := ⟨e, stored, wrote⟩)
@@ -699,7 +714,7 @@ theorem cnp_arrival
   refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
     owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran'
     (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
-    (renewed_one generator rfl rfl fixed over (counted _) rfl (feedback_waits react)) trivial (by rw [Q.timers]; simp)
+    (renewed_one generator rfl rfl fixed over (counted _) rfl (feedback_waits react) (carded_one generator rfl (cut_stands react))) trivial (by rw [Q.timers]; simp)
     (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call (flow := g.flow.val)
       (by rw [listed.packet identity]; simp [factsOf, kind', kindOf])
       (by rw [listed.packet identity, found_flow (run.still there) Q.host index first generator]; rfl)

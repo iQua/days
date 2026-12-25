@@ -1,6 +1,8 @@
 import Proof.Dispatch.Evaluate
 import Proof.Dispatch.Cloned
 import Proof.Dispatch.Started
+import Proof.Local.Returns
+import Proof.Pfc.Ring
 
 /-! # Evaluation of a whole step of the engine
 
@@ -187,8 +189,35 @@ simproc_decl closedMax' (core.cmp.impls.OrdU128.max _ _) := closed
 simproc_decl closedZeros (core.num.U64.leading_zeros _) := closed
 simproc_decl closedWrapMul (core.num.U64.wrapping_mul _ _) := closed
 
+/-- The first packet of a queue, cut at any wrap point. -/
+theorem first_queued (left right : Slice event.PayloadId) :
+    scalar.card.first_packet left right = ok ((left.val ++ right.val).head?.map (0#usize, ·)) := by
+  have front : ∀ inside : 0 < (left.val ++ right.val).length,
+      (do let pi ← scalar.pfc.at event.PayloadId.Insts.CoreMarkerCopy left right 0#usize; ok (some (0#usize, pi))) =
+        ok ((left.val ++ right.val).head?.map (0#usize, ·)) := by
+    intro inside
+    rw [PfcControl.Switch.at_refines _ _ _ _ (by simpa using inside), bind_ok, List.head?_eq_getElem?, List.getElem?_eq_getElem inside]
+    rfl
+  unfold scalar.card.first_packet
+  simp only [core.slice.Slice.is_empty, bind_ok, decide_eq_true_eq, Slice.length]
+  split
+  · next left0 =>
+    split
+    · next right0 => rw [List.eq_nil_of_length_eq_zero left0, List.eq_nil_of_length_eq_zero right0]; rfl
+    · next more => exact front (by simp only [List.length_append]; omega)
+  · next more => exact front (by simp only [List.length_append]; omega)
+theorem first_lit (a b : List event.PayloadId) (small : Nat.ble a.length 4294967295 = true) (small' : Nat.ble b.length 4294967295 = true) :
+    scalar.card.first_packet (lit a) (lit b) = ok ((a ++ b).head?.map (0#usize, ·)) := by
+  rw [first_queued, lit_val a small, lit_val b small']
+/-- The wrap point of a queue is unknown after a clone. Its first packet does not depend on it. -/
+theorem first_cut (m : ℕ) (a : event.PayloadId) (l : List event.PayloadId) (small : Nat.ble (a :: l).length 4294967295 = true) :
+    scalar.card.first_packet (lit (List.take m (a :: l))) (lit (List.drop m (a :: l))) = ok (some (0#usize, a)) := by
+  have less : ∀ {k : ℕ}, k ≤ (a :: l).length → Nat.ble k 4294967295 = true := fun le => Nat.ble_eq_true_of_le (le.trans (Nat.le_of_ble_eq_true small))
+  rw [first_lit _ _ (less (List.length_take_le' _ _)) (less (List.length_drop.trans_le (Nat.sub_le _ _))), List.take_append_drop]
+  rfl
+
 open Lean Meta in
-/-- All extracted functions and library models that `e` calls: first those with a loop. -/
+/-- All extracted functions and library models that `e` calls: first those with a loop. `first_lit` and `first_cut` stand for `first_packet`. -/
 def reached (start : Array Name) : MetaM (Array Name × Array Name) := do
   let env ← getEnv
   let mut todo := start.toList
@@ -205,7 +234,7 @@ def reached (start : Array Name) : MetaM (Array Name × Array Name) := do
     let some i := env.getModuleIdxFor? n | todo := d.value.getUsedConstants.toList ++ todo; continue
     let m := env.header.moduleNames[i.toNat]!
     unless m == `Proof.Time.Funs || (`Proof.Time).isPrefixOf m && n.getString! == "read_discriminant" || m == `Proof.Time.FunsExternal do continue
-    if (n.toString.splitOn "CoreCloneClone").length != 1 then continue
+    if (n.toString.splitOn "CoreCloneClone").length != 1 || n == ``scalar.card.first_packet then continue
     let used := d.value.getUsedConstants
     if used.any fun m => m == ``Lean.Order.fix || (m matches .str _ "mutual") then
       loops := loops.push n
@@ -229,7 +258,7 @@ theorem sub_wide (x y : U128) : U128.checked_sub x y = match (x - y : Result U12
 
 /-- `ev` with the rules for the values that the engine reads and writes. -/
 macro "engine_ev" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic| ev [
-    hosts_again, switches_again, again, alloc.vec.Vec.with_capacity, Sorted.insert, Sorted.of, sliceOf,
+    hosts_again, switches_again, again, first_lit, first_cut, LocalCase.climb, alloc.vec.Vec.with_capacity, Sorted.insert, Sorted.of, sliceOf,
     Pair.Insts.CoreCmpOrd.cmp, fits_max, closedSatSub, closedSatAdd, closedSatSub', closedSatAdd', closedWrapAdd,
     closedWrapSub, closedWrapMul, try_mk, zero_wide, closedMin, closedMax, closedMin', closedMax', closedZeros,
     core.cmp.PartialOrd.le.trait_default, core.cmp.PartialOrd.le.default, core.cmp.PartialOrd.lt.default,
@@ -282,6 +311,29 @@ partial def finish (ls : Array (TSyntax `Lean.Parser.Tactic.simpLemma)) : Tactic
         evalTactic (← `(tactic| obtain ⟨$(mkIdent `h1), $(mkIdent `h2), $(mkIdent `h3), $(mkIdent `h4)⟩ := $(mkIdent rule) (by assumption) $packet))
         finish (ls ++ facts)
 
+open Lean Elab Tactic Meta in
+/-- Evaluate the program in the goal, one call after the other (`LocalCase.valueOf`). A step of the engine is too long for `simp` alone.
+    This fails at a queue whose wrap point decides which branch is taken. -/
+def stepwise (ls : Array (TSyntax `Lean.Parser.Tactic.simpLemma)) : TacticM Unit := withMainContext do
+  let some (_, lhs, rhs) := (← instantiateMVars (← getMainTarget)).consumeMData.eq? | throwError "not an equation"
+  let mut start := lhs.getUsedConstants
+  for l in ls do
+    let some n := (← try resolveGlobalConst l.raw[2] catch _ => pure [])[0]? | continue
+    if let some (.defnInfo d) := (← getEnv).find? n then start := start ++ d.value.getUsedConstants
+  let (loops, others) ← reached start
+  let env ← getEnv
+  let models := (loops ++ others).filter fun n => (env.getModuleIdxFor? n).any fun i =>
+    env.header.moduleNames[i.toNat]! != `Proof.Time.Funs || (env.find? n).any (!·.type.isForall)
+  let all := ls ++ (← models.mapM fun n => `(Lean.Parser.Tactic.simpLemma| $(mkIdent n):term))
+  let some short ← liftMacroM (expandMacro? (← `(tactic| engine_ev [$all,*]))) | throwError "no macro"
+  let some simp ← liftMacroM (expandMacro? short) | throwError "no macro"
+  let { ctx, simprocs, .. } ← mkSimpContext simp (eraseLocal := false)
+  let (a, h) ← LocalCase.valueOf (known := [``scalar.card.first_packet]) (m := lhs) fun e => do
+    let (r, _) ← tryCatchRuntimeEx (do Meta.simp (← instantiateMVars e) ctx simprocs) fun f => throwError "{f.toMessageData}"
+    return (r.expr, ← r.getProof)
+  unless ← isDefEq rhs (← mkAppM ``Result.ok #[a]) do throwError "another value: {a}"
+  closeMainGoal `stepwise h
+
 set_option hygiene false in
 /-- What each table of the image `compiled` of the open namespace is. The image itself stays folded: the state has it. -/
 macro "image_tables" : command => `(
@@ -313,7 +365,9 @@ elab "evaluation " f:ident " := " e:term " using " "[" ls:Lean.Parser.Tactic.sim
   let ok' (v : Expr) := mkApp2 (mkConst ``Aeneas.Std.Result.ok ty.getAppFn.constLevels!) α v
   let goal ← mkFreshExprSyntheticOpaqueMVar (← mkEq e (ok' value))
   let own ← tables.mapM fun n => `(Lean.Parser.Tactic.simpLemma| $(mkIdent n):term)
-  let rest ← Tactic.run goal.mvarId! (finish (own ++ ls.getElems))
+  let rest ← Tactic.run goal.mvarId! (tryCatchRuntimeEx (stepwise (own ++ ls.getElems)) fun e => do
+    trace[Meta.Tactic.simp] "{f.getId}: {e.toMessageData}"
+    finish (own ++ ls.getElems))
   unless rest.isEmpty do throwError "{rest}"
   let v ← instantiateMVars value
   if v.hasExprMVar then throwError "the value has a hole{indentExpr v}"

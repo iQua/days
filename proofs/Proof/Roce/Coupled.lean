@@ -1,9 +1,16 @@
-import Proof.Roce.Movement
+import Proof.Roce.Boundary
 import Proof.Roce.Delivery
 
-/-! In-flight packets remain admissible after other events of this
-pair. The receiver frontier can lead the replay cursor, so compare
-it with the high-water mark. -/
+/-!
+# A sender, its receiver, and the packets between them
+
+The receiver expects a byte between the first one that is not acknowledged and the last one that was sent. Every step of the
+sender and of the receiver keeps that. After the receiver has moved on, a sender that goes back can be behind it, so the
+upper bound is `bytesEmitted` and not `nextPsn`.
+
+A packet on its way is checked against `bytesEmitted` (data) or against the byte that the receiver expects (replies). Both
+only grow, so a packet that was good when it left is good when it arrives.
+-/
 
 namespace RoceProof
 
@@ -16,7 +23,7 @@ structure Coupled (c : SenderConfig) (s : SenderState) (v : ReceiverConfig)
   peer : eligibleReceiver c s v r = true
 
 variable {c : SenderConfig} {s t : SenderState} {v : ReceiverConfig} {r : ReceiverState}
-  {ack n rate due : Nat} {nack within : Bool} {p : DataArrival}
+  {ack n rate end_ stop : Nat} {nack : Bool} {p : DataArrival}
 
 theorem aligned_at {i : Nat} :
     RoceSpec.aligned c.mtuBytes c.totalBytes i = true ↔
@@ -73,33 +80,56 @@ theorem Coupled.answer (h : Coupled c s v r) {out : ReceiverResult} {a : RoceSpe
     exact ⟨⟨peer.2.trans h.sent.total, peer.1.1.2⟩, le_rfl⟩
   · contradiction
 
-theorem Coupled.reply (h : Coupled c s v r) (packet : replyAllowed c r.expectedPsn ack)
-    (ce : Option Bool) (floor : Option Nat) :
-    Coupled c (onFeedback c rate n ack due nack ce within floor s).state v r := by
+/-! ## The steps of the sender -/
+
+theorem Coupled.reply (h : Coupled c s v r) (packet : replyAllowed c r.expectedPsn ack) :
+    Coupled c (onFeedback c rate n ack stop nack s) v r := by
   simp only [replyAllowed, Bool.and_eq_true, decide_eq_true_eq, aligned_at] at packet
-  have same := feedback_data (s := s) (c := c) (rate := rate) (n := n) (ack := ack)
-    (due := due) (nack := nack) (within := within) (f := floor) ce
   have low := h.bounds.1
-  apply h.move (h.sent.reply (packet.2.trans h.bounds.2) packet.1.2 ce floor)
-  · rw [same.una]
-    unfold ackState
-    split
-    · exact max_le low packet.2
-    · exact low
-  · rw [same.high]
-    unfold ackState
-    split <;> exact le_rfl
+  refine h.move (h.sent.reply (packet.2.trans h.bounds.2) packet.1.2) ?_ ?_ <;>
+    simp only [onFeedback, settle] <;> split
+  · exact max_le low packet.2
+  · exact low
+  · exact le_rfl
+  · exact le_rfl
 
-theorem Coupled.timeout (h : Coupled c s v r) :
-    Coupled c (onTimeout c rate n within s).state v r := by
-  apply h.move h.sent.loss
-  · rw [timeout_data.una]; exact h.bounds.1
-  · rw [timeout_data.high]; exact le_rfl
+theorem Coupled.timeout (h : Coupled c s v r) : Coupled c (onTimeout c rate n stop s) v r :=
+  h.move h.sent.loss h.bounds.1 le_rfl
 
-theorem Coupled.resume (h : Coupled c s v r) :
-    Coupled c (onResume c rate n within s).state v r := by
-  apply h.move h.sent.resume
-  · rw [release_data.una]; exact h.bounds.1
-  · rw [release_data.high]
+theorem Coupled.tick (h : Coupled c s v r) : Coupled c (onTick c rate n stop s) v r :=
+  h.move h.sent.tick h.bounds.1 le_rfl
+
+theorem send_grows (n : Nat) : s.bytesEmitted ≤ (send c n s).1.bytesEmitted := by
+  simp only [send, decide_eq_true_eq]
+  split <;> omega
+
+/-- The packet of a frame starts at the end of another packet, has its full size, and lies below `bytesEmitted`. -/
+theorem Prefix.packet (h : Prefix c s) (live : s.nextPsn < c.totalBytes) (n : Nat) :
+    dataAllowed c (send c n s).1.bytesEmitted (send c n s).2.psn (send c n s).2.bytes := by
+  have some_ : 0 < packetSize c s.nextPsn := by
+    have := h.mtu
+    unfold packetSize
+    omega
+  simp only [send, dataAllowed, Bool.and_eq_true, decide_eq_true_eq, aligned_at]
+  refine ⟨⟨⟨live.le, h.cursor⟩, ?_⟩, trivial⟩
+  split <;> omega
+
+theorem Coupled.frame (h : Coupled c s v r) (live : s.nextPsn < c.totalBytes) :
+    Coupled c (onFrame c rate n end_ stop s).1 v r ∧
+      dataAllowed c (onFrame c rate n end_ stop s).1.bytesEmitted (onFrame c rate n end_ stop s).2.psn
+        (onFrame c rate n end_ stop s).2.bytes :=
+  ⟨h.move (h.sent.frame live) h.bounds.1 (send_grows n), h.sent.packet live n⟩
+
+/-! ## Packets on their way -/
+
+theorem data_in_flight {high high' i bytes : Nat} (packet : dataAllowed c high i bytes)
+    (increased : high ≤ high') : dataAllowed c high' i bytes := by
+  simp only [dataAllowed, Bool.and_eq_true, decide_eq_true_eq] at packet ⊢
+  exact ⟨⟨packet.1.1, packet.1.2.trans_le increased⟩, packet.2⟩
+
+theorem reply_in_flight {front front' ack : Nat} (packet : replyAllowed c front ack)
+    (increased : front ≤ front') : replyAllowed c front' ack := by
+  simp only [replyAllowed, Bool.and_eq_true, decide_eq_true_eq] at packet ⊢
+  exact ⟨packet.1, packet.2.trans increased⟩
 
 end RoceProof

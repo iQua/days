@@ -106,25 +106,21 @@ theorem fixed_rate_refines (rate : U64) :
   · obtain ⟨e, he⟩ := h
     simp [*]
 
-/-- The DCQCN arm forwards its configured interval. The caller's validation
-    is precisely what keeps the unreachable branch from panicking. -/
-theorem dcqcn_pacer_refines (r : RoceTrafficKey) (t : TrafficKey) (rate : U64)
-    (k : DcqcnTrafficKey) (h : r.control = .Dcqcn k) :
+/-- The controller of a flow with DCQCN. The caller has validated its configuration, or this step panics. -/
+theorem lowered_controller_refines (k : DcqcnTrafficKey) :
     if validConfig (cfg (keyConfig k)) then
-      ∃ p, roce_pacer r t rate = ok (.Ok p) ∧ p.controller.config = keyConfig k ∧
-        state p.controller = pristine (cfg (keyConfig k)) ∧
-        p.interval_ns = k.pacing_interval_ns ∧ p.congestion_control = .Dcqcn
-    else roce_pacer r t rate = fail .panic := by
-  have hnew := new_refines (keyConfig k)
+      ∃ s, lowered_dcqcn_controller k = ok s ∧ s.config = keyConfig k ∧ state s = pristine (cfg (keyConfig k))
+    else lowered_dcqcn_controller k = fail .panic := by
+  have made := new_refines (keyConfig k)
   have lowered : dcqcn_controller_config k = ok (keyConfig k) := rfl
   split
-  · rename_i hv
-    rw [ite_eq_left hv] at hnew
-    obtain ⟨s, hs, hc, hp⟩ := hnew
-    simp [roce_pacer, h, lowered_dcqcn_controller, lowered, hs, hc, hp]
-  · rename_i hv
-    rw [ite_eq_right hv] at hnew
-    obtain ⟨e, he⟩ := hnew
-    simp [roce_pacer, h, lowered_dcqcn_controller, lowered, he]
+  · rename_i valid
+    rw [ite_eq_left valid] at made
+    obtain ⟨s, new, config, fresh⟩ := made
+    exact ⟨s, by simp [lowered_dcqcn_controller, lowered, new], config, fresh⟩
+  · rename_i valid
+    rw [ite_eq_right valid] at made
+    obtain ⟨e, new⟩ := made
+    simp [lowered_dcqcn_controller, lowered, new]
 
 end RoceProof.Setup

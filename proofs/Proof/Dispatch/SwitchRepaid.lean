@@ -315,19 +315,18 @@ theorem repaid_took {SPRAY : Bool} {image : SimulationImage (family (Role H))} {
   obtain ⟨atQueue', writeQueue'⟩ := taken readQueue'
   rw [queue1V, zero] at atQueue'
   obtain rfl : q1 = q3 := by simpa using atQueue'
-  obtain ⟨⟨claimed, b⟩, claim, run⟩ := bound run
-  have claims : claimed = next ∧ b = next.isSome := by
-    simp only [q1, busy, pending, scalar.credit.claim, core.option.Option.is_some, core.option.Option.is_none,
-      Option.isSome_none, Bool.false_eq_true, ite_false] at claim
-    cases next <;> simp at claim <;> exact ⟨claim.1.symm, claim.2⟩
-  obtain ⟨rfl, rfl⟩ := claims
+  obtain ⟨q4, raise, run⟩ := bound run
+  obtain rfl : q4 = { q1 with tx_ready_pending := next.isSome } := by
+    cases next with
+    | none => simpa [q1, pending, core.option.Option.is_some] using (same raise).symm
+    | some _ => simpa [core.option.Option.is_some] using (same raise).symm
   try simp only [uncurry] at run
   obtain ⟨⟨r4, last, out'⟩, sends, run⟩ := bound run
   try simp only [uncurry] at run
   have run := same run
   simp only [Prod.mk.injEq] at run
   obtain ⟨rfl, rfl, rfl⟩ := run
-  refine no <| close claimed last { s with queues := putQueue' { q1 with tx_ready_pending := claimed.isSome }, next_origin_seq := last } (by rw [which', seen1]; simp [busy, pending, q1]) sends ?_ ?_ ?_ rfl
+  refine no <| close next last { s with queues := putQueue' { q1 with tx_ready_pending := next.isSome }, next_origin_seq := last } (by rw [which', seen1]; simp [busy, pending, q1]) sends ?_ ?_ ?_ rfl
   rotate_left
   · exact rfl
   · try dsimp only

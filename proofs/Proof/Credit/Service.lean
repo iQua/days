@@ -11,7 +11,7 @@ namespace CreditProof
 
 open Aeneas Aeneas.Std Result RustTime RustTime.event RustTime.image RustTime.scalar CreditSpec
 open Aeneas.Std.alloc.vec (Vec)
-open PfcControl.HostRole (Deque)
+open PfcControl.PortQueue (Deque)
 
 variable {Q T C : Type} {ops : pfc.host.Queue Q}
   {contents : Q → List PayloadId} {queue : Q} {trial : T}

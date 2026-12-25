@@ -21,8 +21,9 @@ starts”, “RoCE stages” and “Traces”), the host table contract in
 * Issue is local, in table order. Each release spends one matching cause.
   The Full trace numbers releases before unused causes, starting from zero
   on each parent event. The child list preserves each opening's own order.
-* A released queue pair starts its pacing grid at the release time with
-  its reserved token, even if sending data would require more credit.
+* A released queue pair has its first tick at the release, with its
+  reserved token. The tick takes it to the card of its host, which lets
+  its waiting senders send in turn (`LeanGuard.Days.Turn`).
 -/
 
 namespace StageSpec

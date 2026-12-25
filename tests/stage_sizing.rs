@@ -180,12 +180,12 @@ const STAGELESS_PLAN_BYTES: &[(&str, usize, usize)] = &[
         1_417_256,
     ),
     ("configs/dcqcn/dcqcn_1s_zero_xoff.toml", 261_120, 261_096),
-    ("configs/roce/roce_lossless_pfc.toml", 854_720, 854_696),
-    ("configs/roce/roce_gbn_lossy.toml", 668_352, 668_328),
+    ("configs/roce/roce_lossless_pfc.toml", 855_120, 855_096),
+    ("configs/roce/roce_gbn_lossy.toml", 668_752, 668_728),
     (
         "configs/host_pfc/host_pfc_multi_qp_tcp.toml",
-        5_509_776,
-        5_509_752,
+        5_509_840,
+        5_509_816,
     ),
 ];
 
@@ -350,7 +350,6 @@ pkt_size_dist = {{ type = "DiscreteUniform", low = 1000, high = 1000 }}
 rate_gbps = 1.0
 min_rate_gbps = 0.01
 max_rate_gbps = 1.0
-pacing_interval_ns = 1000
 
 [collective.traffic.roce]
 retransmit_timeout_ns = 0
@@ -600,7 +599,7 @@ fn widened_release_paused(ranks: usize, variant: Variant) -> SimulationImage {
             (
                 "[collective.traffic.dcqcn]\nrate_gbps = 1.0\nmin_rate_gbps = 0.01\n\
                  max_rate_gbps = 1.0\ng = 0.00390625\nai_rate_gbps = 0.005\n\
-                 hai_rate_gbps = 0.05\nrp_timer_ns = 50000\npacing_interval_ns = 1000\n\n\
+                 hai_rate_gbps = 0.05\nrp_timer_ns = 50000\n\n\
                  [collective.traffic.roce]\nretransmit_timeout_ns = 1000000\n\
                  feedback_priority = 0\n",
                 "[collective.traffic.tcp]\ncc_algorithm = \"TCPReno\"\n",
@@ -621,9 +620,9 @@ fn widened_release_paused(ranks: usize, variant: Variant) -> SimulationImage {
 #[allow(dead_code)]
 const PINNED_RETRIES: &[(&str, usize)] = &[
     ("hostpfc_multi_qp_window_50000", 1),
-    ("hostpfc_multi_qp_tcp", 8),
+    ("hostpfc_multi_qp_tcp", 3),
     ("release_paused_ring16", 0),
-    ("release_paused_ring16_no_host_pfc", 2),
+    ("release_paused_ring16_no_host_pfc", 0),
     ("release_paused_ring16_tcp", 0),
     ("release_paused_ring16_stage_window", 0),
     ("release_paused_ring16_stage_window_rto100us", 0),

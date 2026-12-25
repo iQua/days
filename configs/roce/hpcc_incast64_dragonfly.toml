@@ -24,8 +24,7 @@
 # duplicates dropped silently, a 60-byte ACK/NACK echoing ECN, an ACK per packet, a 500 us NACK
 # interval. The DCQCN controller is HPCC's Mellanox form (CC_MODE 1) with HPCC's config 02 block:
 # EWMA gain 1/256, alpha resume 1 us, rate decrease 4 us, RP timer 300 us, one fast-recovery step,
-# no target clamp, AI 20 Mb/s, HAI 200 Mb/s, min 100 Mb/s. The pacing tick is 80 ns, so one packet
-# per tick can carry 104.8 Gbps, above the port rate.
+# no target clamp, AI 20 Mb/s, HAI 200 Mb/s, min 100 Mb/s.
 seed = 1
 duration = 0.05
 
@@ -78,7 +77,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -111,7 +109,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -144,7 +141,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -177,7 +173,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -210,7 +205,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -243,7 +237,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -276,7 +269,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -309,7 +301,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -342,7 +333,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -375,7 +365,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -408,7 +397,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -441,7 +429,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -474,7 +461,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -507,7 +493,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -540,7 +525,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -573,7 +557,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -606,7 +589,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -639,7 +621,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -672,7 +653,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -705,7 +685,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -738,7 +717,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -771,7 +749,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -804,7 +781,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -837,7 +813,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -870,7 +845,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -903,7 +877,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -936,7 +909,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -969,7 +941,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1002,7 +973,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1035,7 +1005,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1068,7 +1037,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1101,7 +1069,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1134,7 +1101,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1167,7 +1133,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1200,7 +1165,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1233,7 +1197,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1266,7 +1229,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1299,7 +1261,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1332,7 +1293,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1365,7 +1325,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1398,7 +1357,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1431,7 +1389,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1464,7 +1421,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1497,7 +1453,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1530,7 +1485,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1563,7 +1517,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1596,7 +1549,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1629,7 +1581,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1662,7 +1613,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1695,7 +1645,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1728,7 +1677,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1761,7 +1709,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1794,7 +1741,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1827,7 +1773,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1860,7 +1805,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1893,7 +1837,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1926,7 +1869,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1959,7 +1901,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -1992,7 +1933,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -2025,7 +1965,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -2058,7 +1997,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -2091,7 +2029,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -2124,7 +2061,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0
@@ -2157,7 +2093,6 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 300000
 fast_recovery_times = 1
 clamp_target_rate = false
-pacing_interval_ns = 80
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 0

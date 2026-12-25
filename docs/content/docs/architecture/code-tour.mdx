@@ -46,7 +46,7 @@ Parallel execution:
 - `executor/src/cuda.rs` and `executor/src/cuda_kernels.cu`: CUDA planning, execution, retry, gather, and readback.
 - `executor/src/device_sizing.rs`: shared arena sizing.
 - `executor/src/stage_sizing.rs`: the stage-aware (width) and window-aware bounds the planners apply to stage flows.
-- `executor/src/device_pfc.rs`: the device PFC rows, including the per-class parked bitsets of host-link PFC.
+- `executor/src/device_pfc.rs`: the device PFC rows, with the sets of RoCE senders that wait at the card of a host.
 - `executor/src/seeded_matrix.rs`: the seeded routing matrix of an imbalanced all-to-all.
 - `executor/src/device_capacity.rs`: caps, per-entity floors, retries, and `CapacityWarmStart`.
 - `executor/src/device_compaction.rs`: canonical live-record readback plans.

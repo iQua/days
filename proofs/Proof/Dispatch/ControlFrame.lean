@@ -28,6 +28,15 @@ def nodes (net : image.SimulationImage) : Option U64 := result do
   let r ← U64.Insts.CoreConvertTryFromUsizeTryFromIntError.try_from (alloc.vec.Vec.len net.nodes)
   lift (core.result.Result.unwrap_or r core.num.U64.MAX)
 
+/-- The count is the number of LPs. -/
+theorem _root_.DispatchProof.HostArm.nodes_total {net : image.SimulationImage} {count : U64} (run : nodes net = some count) :
+    count.val = net.nodes.val.length := by
+  unfold nodes U64.Insts.CoreConvertTryFromUsizeTryFromIntError.try_from at run
+  simp only [lift, bind_ok, result_ok, Option.some.injEq] at run
+  subst run
+  have : net.nodes.val.length ≤ Usize.max := net.nodes.property
+  simp [core.result.Result.unwrap_or, U64.ofNatCore]
+
 /-- The packet of a PFC frame. -/
 def pfcPacket (plan : scalar.PfcFramePlan) (id : event.PayloadId) : image.PacketDescriptor :=
   ⟨id, plan.flow, 64#u64, false, .Pfc plan.header⟩

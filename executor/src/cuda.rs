@@ -97,6 +97,8 @@ impl From<CudaError> for AttemptFailure {
 }
 const DEFAULT_TRANSITIONS_PER_DISPATCH: usize = 4_096;
 const ROUND_LPS_PER_WARP: usize = include!("cuda_round_lps_per_warp.inc");
+/// A round puts more LPs into a warp only when it would need more warps, as in `cuda_kernels.cu`.
+const ROUND_WARPS: usize = 512;
 const DEFAULT_ATTEMPTS_PER_GRAPH_WAVE: usize = 64;
 const MAX_ATTEMPTS_PER_GRAPH_WAVE: usize = 16_384;
 const NONE: u64 = u64::MAX;
@@ -110,11 +112,7 @@ const PARAM_PFC_OFFSET: usize = 31;
 const PARAM_ROCE_OFFSET: usize = 32;
 /// Stage offset in `tcp_state`, or `NONE` without stages.
 const PARAM_STAGE_OFFSET: usize = 33;
-/// Test-only offset of the RESUME counters in `scheduler_state`. This parameter follows all
-/// production parameters.
-#[cfg(feature = "cuda-test-hooks")]
-const PARAM_RESUME_SCAN_COUNT_OFFSET: usize = 34;
-/// Test-only offset of the merge audit in `stream_state`. It follows the RESUME parameter.
+/// Test-only offset of the merge audit in `stream_state`.
 #[cfg(feature = "cuda-test-hooks")]
 const PARAM_MERGE_AUDIT_OFFSET: usize = 35;
 /// Per-packet spraying offset in `tcp_state`, or `NONE` on static images (follows hook slots).
@@ -1660,7 +1658,6 @@ impl CudaExecutor {
     ) -> Result<CudaRun, CudaError> {
         #[cfg(feature = "cuda-test-hooks")]
         {
-            crate::device_pfc::take_resume_scan_counts_for_testing();
             crate::merge_audit::reset();
         }
         // Reuse CUDA validation only while the validated image still owns its state tables.
@@ -3143,14 +3140,16 @@ impl CudaPlan {
             }
         }
 
+        // Whether a switch sends PFC frames, a link uses credit, and a host has a card.
         let mut has_pfc = false;
         let mut has_credit = false;
+        let mut has_card = false;
         for node in &image.nodes {
             let slot = node.id.0 as usize;
             match node.kind {
                 NodeKind::Host => {
                     let state = &image.host_states[node.state_slot as usize];
-                    has_pfc |= state.pfc_state().is_some();
+                    has_card |= state.pfc.is_some();
                     has_credit |= state.credit_state().is_some();
                     queue_caps[slot] = queue_caps[slot].max(state.queue.len());
                 }
@@ -3433,6 +3432,8 @@ impl CudaPlan {
         let queue_slots = checked_sum_usize(&queue_caps, "queue slots")?;
         let (inbound, max_controllers) =
             crate::device_sizing::inbound_producers(image, notify.as_ref(), has_pfc, has_credit);
+        // A host with a card has a row in the PFC region also when no switch sends PFC frames.
+        let controllers = max_controllers.or((has_card && !has_credit).then_some(0));
         let inbound_words = inbound.iter().map(|row| row.len()).sum();
         let has_stages = concurrency.as_ref().is_some_and(|c| c.has_stages());
         let worklist_capacity = node_count
@@ -3499,7 +3500,7 @@ impl CudaPlan {
             inbound: inbound_words,
             stream_state: streams.state.words,
             stream_records: streams.records.len(),
-            scheduler: crate::planner_capacity::scheduler_words(image, max_controllers)
+            scheduler: crate::planner_capacity::scheduler_words(image, controllers)
                 .map_err(CudaError::Validation)?,
         };
         let exchange = partition
@@ -3546,6 +3547,29 @@ impl CudaPlan {
         let mut node_state = vec![0_u64; node_count * NODE_WORDS];
         let generator_words = (source_rows * GENERATOR_WORDS).max(1);
         let mut generators = vec![0_u64; generator_words];
+
+        let mut scheduler_state =
+            prepare_device_schedulers(image).map_err(CudaError::Validation)?;
+        let pfc_param = if (has_pfc || has_card) && !has_credit {
+            scheduler_state.reserve_exact(dimensions.scheduler - scheduler_state.len());
+            let offset = crate::device_pfc::append_pfc_region(image, &mut scheduler_state)
+                .map_err(CudaError::Validation)?;
+            debug_assert_eq!(scheduler_state.len(), dimensions.scheduler);
+            offset.map_or(NONE, |offset| offset as u64)
+        } else if has_credit {
+            scheduler_state.reserve_exact(dimensions.scheduler - scheduler_state.len());
+            let offset = crate::device_credit::append_credit_region(image, &mut scheduler_state)
+                .map_err(CudaError::Validation)?;
+            debug_assert_eq!(scheduler_state.len(), dimensions.scheduler);
+            match offset {
+                Some(offset) => crate::device_credit::encode_credit_region_offset(offset)
+                    .map_err(CudaError::Validation)?,
+                None => NONE,
+            }
+        } else {
+            NONE
+        };
+        let pfc_region = crate::device_credit::pfc_region_offset(pfc_param);
 
         for node in &image.nodes {
             let slot = node.id.0 as usize;
@@ -3691,6 +3715,13 @@ impl CudaPlan {
                         for payload in &queue.queue {
                             let packet = packet_for(&initial_by_payload, *payload)?;
                             let mut record = packet_record(packet);
+                            record[4] = crate::device_pfc::packet_monitor(
+                                image,
+                                &scheduler_state,
+                                pfc_region,
+                                packet,
+                                node.id,
+                            );
                             record[10] |= crate::device_spray::encode_spray_bits(image, packet.id);
                             queue_push_host(
                                 slot,
@@ -3710,28 +3741,6 @@ impl CudaPlan {
                 }
             }
         }
-
-        let mut scheduler_state =
-            prepare_device_schedulers(image).map_err(CudaError::Validation)?;
-        let pfc_param = if has_pfc {
-            scheduler_state.reserve_exact(dimensions.scheduler - scheduler_state.len());
-            let offset = crate::device_pfc::append_pfc_region(image, &mut scheduler_state)
-                .map_err(CudaError::Validation)?;
-            debug_assert_eq!(scheduler_state.len(), dimensions.scheduler);
-            offset.map_or(NONE, |offset| offset as u64)
-        } else if has_credit {
-            scheduler_state.reserve_exact(dimensions.scheduler - scheduler_state.len());
-            let offset = crate::device_credit::append_credit_region(image, &mut scheduler_state)
-                .map_err(CudaError::Validation)?;
-            debug_assert_eq!(scheduler_state.len(), dimensions.scheduler);
-            match offset {
-                Some(offset) => crate::device_credit::encode_credit_region_offset(offset)
-                    .map_err(CudaError::Validation)?,
-                None => NONE,
-            }
-        } else {
-            NONE
-        };
 
         for event in image
             .initial_events
@@ -5004,8 +5013,12 @@ fn derived_transition_bound(
                 ))
                 .saturating_add(1)),
             FlowGeneratorKind::Hpcc(hpcc) => Ok(bound
-                .saturating_add(crate::device_hpcc::hpcc_transition_bound(
-                    image, generator, hpcc, pfc_frames,
+                .saturating_add(crate::device_mechanism::sender_transition_bound(
+                    image,
+                    generator,
+                    &hpcc.pacer,
+                    hpcc.pacer_armed,
+                    hpcc.rto_ns,
                 ))
                 .saturating_add(1)),
             FlowGeneratorKind::Tcp(tcp) => {
@@ -5631,22 +5644,12 @@ impl CudaBuffers {
         provisioning: CudaProvisioning,
         partition: Option<Vec<u64>>,
     ) -> Result<Self, CudaError> {
-        // Test hooks append one zeroed RESUME counter row per LP to `scheduler_state`.
-        // Parameter word 34 records the start of these rows.
+        // Parameter word 35 locates the merge audit and its flow-source table.
         #[cfg(feature = "cuda-test-hooks")]
         {
-            let offset = plan.scheduler_state.len();
-            plan.scheduler_state.resize(
-                offset
-                    + (plan.params[0] as usize)
-                        .saturating_mul(crate::device_pfc::RESUME_SCAN_COUNT_WORDS),
-                0,
-            );
-            if plan.params.len() == PARAM_RESUME_SCAN_COUNT_OFFSET {
+            if plan.params.len() <= PARAM_MERGE_AUDIT_OFFSET {
                 plan.params.resize(PARAM_MERGE_AUDIT_OFFSET + 1, 0);
             }
-            plan.params[PARAM_RESUME_SCAN_COUNT_OFFSET] = offset as u64;
-            // Parameter word 35 locates the merge audit and its flow-source table.
             let merge_audit_offset = plan.stream_state.len();
             let region = crate::merge_audit::hook_region(
                 plan.params[0] as usize,
@@ -5999,14 +6002,6 @@ impl CudaBuffers {
             .expect("one readback per decoded fixed-width plane");
         #[cfg(feature = "cuda-test-hooks")]
         {
-            let offset = params[PARAM_RESUME_SCAN_COUNT_OFFSET] as usize;
-            crate::device_pfc::record_resume_scan_counts(
-                &scheduler_state
-                    [offset..offset + self.node_count * crate::device_pfc::RESUME_SCAN_COUNT_WORDS],
-            );
-        }
-        #[cfg(feature = "cuda-test-hooks")]
-        {
             let [rows] = bounded_plane_words(
                 stream,
                 [(
@@ -6313,18 +6308,14 @@ impl CudaBuffers {
             RunImage::Validated(_) => run_image.take_states(),
         };
         let image = run_image.image();
-        // Decode stages before restoring pacer anchors and rebuilding the parked sets.
-        // A stage released during this run can move its pair's pacing anchor.
-        let released = match &stage_rows {
-            None => Vec::new(),
-            Some(rows) => crate::device_stage::decode_stage_rows(rows, image, &mut host_states)
-                .map_err(|_| CudaError::DeviceExecution {
+        if let Some(rows) = &stage_rows {
+            crate::device_stage::decode_stage_rows(rows, image, &mut host_states).map_err(
+                |_| CudaError::DeviceExecution {
                     code: 96,
                     node: None,
-                })?,
-        };
-        // Decode RoCE receivers and selective state before restoring generators and rebuilding
-        // the parked sets so selective senders see their restored state and off-grid anchors.
+                },
+            )?;
+        }
         if let Some(region) = &roce_region {
             let decoded = if flow_rows.is_partitioned() {
                 let receivers = host_states
@@ -6469,20 +6460,9 @@ impl CudaBuffers {
                                 })?;
                             }
                             FlowGeneratorKind::Roce(roce) => {
-                                let is_selective =
-                                    state.roce_selective.as_deref().is_some_and(|sel| {
-                                        sel.senders
-                                            .binary_search_by_key(&generator.flow, |s| s.flow)
-                                            .is_ok()
-                                    });
                                 crate::device_mechanism::decode_roce_generator(
                                     &generators[offset..offset + GENERATOR_WORDS],
                                     roce,
-                                    is_selective
-                                        || released
-                                            .get(generator.flow.0 as usize)
-                                            .copied()
-                                            .unwrap_or(false),
                                 )
                                 .map_err(|_| {
                                     CudaError::DeviceExecution {
@@ -6561,7 +6541,6 @@ impl CudaBuffers {
                             state,
                         )
                         .map_err(CudaError::Validation)?;
-                        crate::device_mechanism::recompute_pause_parked(image, state);
                     } else if let Some(credit_offset) =
                         crate::device_credit::credit_region_offset(params[PARAM_PFC_OFFSET])
                     {
@@ -6572,7 +6551,6 @@ impl CudaBuffers {
                             state,
                         )
                         .map_err(CudaError::Validation)?;
-                        crate::device_mechanism::recompute_pause_parked(image, state);
                     }
                 }
                 NodeKind::Switch => {
@@ -7718,7 +7696,8 @@ fn round_kernel_name(
 
 /// One [`LaunchConfig`] per entry of [`KERNEL_NAMES`], in launch order.
 ///
-/// The round kernel packs at most `ROUND_LPS_PER_WARP` worklist entries into each warp.
+/// The round kernel packs at most `ROUND_LPS_PER_WARP` worklist entries into each warp, and fewer
+/// while `ROUND_WARPS` warps suffice.
 /// Compaction and exchange still use one LP per thread.
 fn attempt_launch_configs(
     lp_count: usize,
@@ -7732,7 +7711,8 @@ fn attempt_launch_configs(
     let parallel_blocks = blocks_for(threads)?;
     let round_lps_per_block =
         (threads / 32) * ROUND_LPS_PER_WARP + (threads % 32).min(ROUND_LPS_PER_WARP);
-    let round_blocks = blocks_for(round_lps_per_block)?;
+    let spread_blocks = lp_count.min(ROUND_WARPS).div_ceil((threads / 32).max(1));
+    let round_blocks = blocks_for(round_lps_per_block)?.max(spread_blocks as u32);
     let parallel_threads = u32::try_from(threads)
         .map_err(|_| CudaError::Validation("round_threads_per_block does not fit in u32".into()))?;
     let control = LaunchConfig {
@@ -7852,22 +7832,29 @@ mod tests {
     fn cuda_round_grid_covers_the_worklist() {
         // Enumerate physical lanes independently of the launch arithmetic, including partial warps.
         for threads in 1..=256 {
-            let owners = (0..threads)
-                .filter(|thread| thread % 32 < super::ROUND_LPS_PER_WARP)
-                .count();
-            for lps in [0, 1, owners, owners + 1, 4096] {
+            for lps in [0, 1, 31, 512, 513, 1200, 4096, 5000] {
                 let configs = super::attempt_launch_configs(lps, threads).unwrap();
                 for index in super::PARALLEL_KERNELS {
-                    let capacity = if index == super::ROUND_KERNEL_INDEX {
-                        owners
-                    } else {
-                        threads
-                    };
-                    assert_eq!(
-                        configs[index].grid_dim,
-                        (lps.div_ceil(capacity).max(1) as u32, 1, 1)
-                    );
                     assert_eq!(configs[index].block_dim, (threads as u32, 1, 1));
+                    if index != super::ROUND_KERNEL_INDEX {
+                        let blocks = lps.div_ceil(threads).max(1) as u32;
+                        assert_eq!(configs[index].grid_dim, (blocks, 1, 1));
+                    }
+                }
+                // Any number of the LPs may be active, and the round sets the LPs per warp from it.
+                let blocks = configs[super::ROUND_KERNEL_INDEX].grid_dim.0 as usize;
+                for active in 0..=lps {
+                    let mut per_warp = 1;
+                    while per_warp < super::ROUND_LPS_PER_WARP
+                        && per_warp * super::ROUND_WARPS < active
+                    {
+                        per_warp *= 2;
+                    }
+                    let owners = threads / 32 * per_warp + (threads % 32).min(per_warp);
+                    assert!(
+                        blocks * owners >= active,
+                        "{threads} threads, {active} of {lps}"
+                    );
                 }
             }
         }

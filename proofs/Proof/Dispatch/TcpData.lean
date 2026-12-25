@@ -146,7 +146,7 @@ theorem Receives.hears {SPRAY dctcp : Bool} {x w x1 y : Rust} {node : image.Node
       cursor echoed) : Reception net s s' := by
   obtain ⟨flow, size⟩ := received_fixed does.receives
   rw [does.row]
-  refine ⟨rfl, rfl, fun all => all, ?_, rfl⟩
+  refine ⟨rfl, rfl, fun all => all, ?_, rfl, ⟨rfl, fun _ => rfl⟩⟩
   have kept : (s.tcp_receivers.val.set position.val r').map (fun r => (r.flow, r.ack_size_bytes)) =
       s.tcp_receivers.val.map fun r => (r.flow, r.ack_size_bytes) := by
     obtain ⟨fits, at'⟩ := List.getElem?_eq_some_iff.mp does.receiver

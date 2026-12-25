@@ -1,6 +1,7 @@
 //! Load-time validation for backend-neutral simulation images.
 
 mod broadcast;
+pub(crate) mod card;
 mod channel;
 mod control;
 mod credit;
@@ -14,7 +15,6 @@ mod nvls;
 mod ownership;
 mod pacing;
 mod packets;
-mod parked;
 mod partitions;
 mod pfc;
 mod placement;
@@ -1418,9 +1418,11 @@ fn validate_pfc<'image>(
         let Some(pfc) = state.pfc_state() else {
             continue;
         };
-        if !frame_bounds
-            .as_ref()
-            .is_some_and(|bounds| bounds.contains_key(&state.egress_link))
+        // Every host with RoCE senders has this state, for the senders that wait for its card.
+        if !card::has_sender(&state.generators)
+            && !frame_bounds
+                .as_ref()
+                .is_some_and(|bounds| bounds.contains_key(&state.egress_link))
         {
             return Err(ValidationError::new(format!(
                 "host node {:?} owns egress PFC state, but its egress link is not PFC-controlled ({:?})",
@@ -1434,13 +1436,6 @@ fn validate_pfc<'image>(
             return Err(ValidationError::new(format!(
                 "host node {:?} PFC priority {priority} has pause state for undeclared controller {:?}",
                 owner.id, controller
-            )));
-        }
-        let parked = expected_pause_parked(image, state, pfc);
-        if !parked::agrees(&pfc.pause_parked, &parked) {
-            return Err(ValidationError::new(format!(
-                "host node {:?} PFC parked list {:?} differs from its paused, parked, restartable queue pairs {:?}",
-                owner.id, pfc.pause_parked, parked
             )));
         }
     }
@@ -1558,7 +1553,7 @@ fn validate_credit<'image>(
     })?;
 
     // Verify every host and switch egress owning credit state is monitored by at least one
-    // downstream ingress tracker, and pin every host's credit-parked RoCE queue-pair set.
+    // downstream ingress tracker.
     for owner in &image.nodes {
         match owner.kind {
             NodeKind::Host => {
@@ -1579,13 +1574,6 @@ fn validate_credit<'image>(
                     return Err(ValidationError::new(format!(
                         "host node {:?} owns invalid egress credit state {credit:?}",
                         owner.id
-                    )));
-                }
-                let parked = expected_pause_parked(image, state, pfc);
-                if !parked::agrees(&pfc.pause_parked, &parked) {
-                    return Err(ValidationError::new(format!(
-                        "host node {:?} credit parked list {:?} differs from its credit-blocked, parked, restartable queue pairs {:?}",
-                        owner.id, pfc.pause_parked, parked
                     )));
                 }
             }
@@ -1856,24 +1844,6 @@ fn validate_credit_conservation(
     Ok(())
 }
 
-/// Whether the egress link of the host `owner` stops the next packet of the pair.
-fn host_link_stops(
-    image: &SimulationImage,
-    owner: NodeId,
-    priority: u8,
-    generator: &crate::FlowGeneratorState,
-    record: Option<&crate::RoceSelectiveSenderState>,
-) -> bool {
-    node(image, owner)
-        .filter(|descriptor| descriptor.kind == NodeKind::Host)
-        .and_then(|descriptor| {
-            image.host_states[descriptor.state_slot as usize]
-                .pfc
-                .as_deref()
-        })
-        .is_some_and(|link| parked::stops(link, usize::from(priority), generator, record))
-}
-
 /// The bytes a link can put on the wire during a PFC reaction window: one controlled-link
 /// propagation plus the reverse link's 64-byte pause-frame delay, at the controlled link's rate,
 /// rounded up. The first term of [`pfc_required_headroom_bytes`].
@@ -1910,16 +1880,12 @@ pub fn pfc_required_headroom_bytes(
         .ok_or("PFC required headroom overflows u128")
 }
 
-/// Reconstruct each class's parked list. Include active pairs with data left whose pacers
-/// parked on a PFC pause or insufficient link credits. Exclude armed, stopped and window-parked
-/// pacers because a RESUME or credit return must leave them alone.
-pub(crate) fn expected_pause_parked(
+/// The senders that wait for the card of a host, by class.
+pub(crate) fn waiting_senders(
     image: &SimulationImage,
     state: &crate::HostState,
-    pfc: &crate::HostPfcState,
 ) -> [BTreeSet<usize>; 8] {
-    parked::expected(
-        pfc,
+    card::waiting(
         &state.generators,
         &state.stages,
         &state.roce_selective,
@@ -1982,7 +1948,6 @@ fn validate_roce_generator(
                 Some(ns) => pacing_counts.get(&(owner, token, ns)).copied().unwrap_or(0),
                 None => pending_ticks_with_payload(pacing_counts, owner, token),
             },
-            || host_link_stops(image, owner, flow.priority, generator.generator, Some(sel)),
             |time| match time {
                 Some(ns) => flow_index.retransmission_timeout_events(owner, token, ns),
                 None => flow_index.retransmission_timeout_events_with_payload(owner, token),
@@ -2003,7 +1968,6 @@ fn validate_roce_generator(
             Some(ns) => pacing_counts.get(&(owner, token, ns)).copied().unwrap_or(0),
             None => pending_ticks_with_payload(pacing_counts, owner, token),
         },
-        || host_link_stops(image, owner, flow.priority, generator.generator, None),
         |time| match time {
             Some(ns) => flow_index.retransmission_timeout_events(owner, token, ns),
             None => flow_index.retransmission_timeout_events_with_payload(owner, token),
@@ -2135,7 +2099,7 @@ fn validate_swift_generator(
     }
     swift::validate_sender_config(&sender, forward_hops, image.stop_time_ns)
         .map_err(|r| ValidationError::new(r.message(flow.id)))?;
-    swift::validate_sender_state(generator.generator, &sender, image.stop_time_ns)
+    swift::validate_sender_state(generator.generator, &sender)
         .map_err(|r| ValidationError::new(r.message(flow.id)))?;
     let token = sender.pacing_timer_payload;
     let ticks = if sender.pacer_armed {
@@ -2160,6 +2124,7 @@ fn validate_swift_generator(
         ticks,
         rto_total,
         rto_at_deadline,
+        image.stop_time_ns,
     )
     .map_err(|r| ValidationError::new(r.message(flow.id)))?;
     if sender.pacer_armed && pending_ticks_with_payload(pacing_counts, owner, token) != ticks {
@@ -2167,22 +2132,6 @@ fn validate_swift_generator(
             "flow {:?} Swift queue pair has extra PacingTimer events for token {:?}",
             flow.id, token
         )));
-    }
-    if sender.pause_parked {
-        let host = node(image, owner)
-            .and_then(|n| image.host_states.get(n.state_slot as usize))
-            .ok_or_else(|| {
-                ValidationError::new(format!(
-                    "flow {:?} Swift queue pair owner {:?} not found",
-                    flow.id, owner
-                ))
-            })?;
-        if host.pfc.is_none() {
-            return Err(ValidationError::new(format!(
-                "flow {:?} Swift queue pair is pause_parked on a host without PFC or credit control",
-                flow.id
-            )));
-        }
     }
     let receiver = swift_receiver(image, flow).ok_or_else(|| {
         ValidationError::new(format!(
@@ -4893,6 +4842,73 @@ fn validate_packets_and_derive_delays(
     Ok(derived)
 }
 
+/// The card of a host holds exactly the senders that wait for it, and it is idle only if nobody may
+/// send now: nothing would ever start that sender.
+fn validate_card(
+    image: &SimulationImage,
+    owner: NodeId,
+    state: &crate::HostState,
+) -> Result<(), ValidationError> {
+    let waiting = waiting_senders(image, state);
+    match state.pfc.as_deref() {
+        None => {
+            if card::has_sender(&state.generators) {
+                return Err(ValidationError::new(format!(
+                    "host node {owner:?} has RoCE senders but no state of its card"
+                )));
+            }
+        }
+        Some(link) => {
+            if !card::agrees(&link.waiting, &waiting) {
+                return Err(ValidationError::new(format!(
+                    "host node {owner:?} has waiting senders {:?}, but those that wait for the card are {waiting:?}",
+                    link.waiting
+                )));
+            }
+            if !card::round(link, &state.generators) {
+                return Err(ValidationError::new(format!(
+                    "host node {owner:?} continues its round at place {}, which no sender has",
+                    link.next
+                )));
+            }
+        }
+    }
+    let nobody = state.queue.is_empty() && waiting.iter().all(BTreeSet::is_empty);
+    if state.tx_ready_pending && nobody {
+        return Err(ValidationError::new(format!(
+            "host node {owner:?} has TxReady pending with an empty queue"
+        )));
+    }
+    if state.in_service.is_some() || state.tx_ready_pending || nobody {
+        return Ok(());
+    }
+    let next = crate::scalar::card::sends(
+        owner,
+        state,
+        |id| {
+            packet(image, id)
+                .copied()
+                .ok_or(crate::ExecutionError::UnknownPacket(id))
+        },
+        |id, kind| {
+            flow(image, id)
+                .map(|flow| usize::from(flow.packet_priority(kind)))
+                .ok_or(crate::ExecutionError::UnknownFlow(id))
+        },
+    );
+    match next {
+        Ok(None) => Ok(()),
+        Ok(Some(crate::scalar::card::Choice::Sender { place, .. })) => {
+            Err(ValidationError::new(format!(
+                "host node {owner:?} has a waiting sender at place {place} but neither active service nor TxReady pending"
+            )))
+        }
+        _ => Err(ValidationError::new(format!(
+            "host node {owner:?} has queued packets but neither active service nor TxReady pending"
+        ))),
+    }
+}
+
 fn validate_owned_service_state(
     image: &SimulationImage,
     flow_index: &FlowIndex,
@@ -4939,47 +4955,7 @@ fn validate_owned_service_state(
                 owner.id
             )));
         }
-        if state.tx_ready_pending && state.queue.is_empty() {
-            return Err(ValidationError::new(format!(
-                "host node {:?} has TxReady pending with an empty queue",
-                owner.id
-            )));
-        }
-        // With host-link PFC, a packet whose class is paused at the host's egress waits for its
-        // RESUME, which schedules the service.
-        // Without host-link PFC this is today's emptiness test: no per-packet work.
-        let has_eligible_packet = match state.pfc.as_deref() {
-            None => !state.queue.is_empty(),
-            Some(pfc) if pfc.has_credit() => {
-                let credit = pfc
-                    .credit_state()
-                    .copied()
-                    .expect("credit host has credit state");
-                credit::ready(credit, state.queue.front().copied(), |id| {
-                    packet(image, id).map(|p| p.size_bytes)
-                })
-            }
-            Some(pfc) if pfc.is_pfc() => pfc::ready::eligible(
-                state.queue.as_slices(),
-                Some(&pfc.paused_by_controller),
-                BTreeSet::is_empty,
-                |id| {
-                    let packet = packet(image, id)?;
-                    Some((flow(image, packet.flow)?, packet))
-                },
-            ),
-            Some(_) => !state.queue.is_empty(),
-        };
-        if pfc::ready::missing(
-            has_eligible_packet,
-            state.in_service,
-            state.tx_ready_pending,
-        ) {
-            return Err(ValidationError::new(format!(
-                "host node {:?} has queued packets but neither active service nor TxReady pending",
-                owner.id
-            )));
-        }
+        validate_card(image, owner.id, state)?;
     }
 
     let room = |owner: &NodeDescriptor, queue_index: usize, queue: &crate::SwitchQueueState| {
@@ -6440,39 +6416,21 @@ fn fastest_rate(generator: StagedGenerator<'_>) -> crate::RateGenerator {
     }
 }
 
-/// The device planner has no event index. Allow the entire grid for parked senders
-/// there, and use the tighter checkpoint bound below for validation.
-pub(crate) fn roce_grid_ticks(
+/// Upper bound on the frames that a sender can still send. The device planner has no event index, so
+/// a sender without a tick counts from its last frame, or from the start of its flow.
+pub(crate) fn frame_slots(
     stop: u64,
     generator: &crate::FlowGeneratorState,
-    roce: &crate::RoceGenerator,
+    pacer: &crate::RocePacer,
+    armed: bool,
 ) -> u128 {
-    let start = if roce.pacer_armed {
-        generator.next_emission.departure_time_ns
-    } else if generator.next_emission.status == GeneratorStatus::Blocked {
-        roce.pacer.first_pacing_time_ns
-    } else {
-        return 0;
-    };
-    ticks_from(start, stop, roce.pacer.pacing_interval_ns)
-}
-
-/// Upper bound on the frames that an HPCC sender can still send: they are at least one pacing
-/// interval apart. The device planner has no event index, so a sender without a tick counts from
-/// its last frame, or from the start of its flow.
-pub(crate) fn hpcc_frame_slots(
-    stop: u64,
-    generator: &crate::FlowGeneratorState,
-    hpcc: &crate::HpccGenerator,
-) -> u128 {
-    let start = if hpcc.pacer_armed {
-        generator.next_emission.departure_time_ns
-    } else if generator.next_emission.status == GeneratorStatus::Blocked {
-        hpcc.pacer.first_pacing_time_ns
-    } else {
-        return 0;
-    };
-    ticks_from(start, stop, hpcc.pacer.pacing_interval_ns)
+    card::frames(
+        &generator.next_emission,
+        armed,
+        Some(pacer.first_pacing_time_ns),
+        pacer.pacing_interval_ns,
+        stop,
+    )
 }
 
 /// The inclusive unit grid from zero through MAX has 2^64 points.
@@ -6483,9 +6441,8 @@ pub(crate) fn ticks_from(start: u64, stop: u64, interval: u64) -> u128 {
     u128::from((stop - start) / interval) + 1
 }
 
-/// Crediting ticks are at least one interval apart and each sends at most one packet.
-/// A parked sender cannot spend time preceding the first event in this checkpoint.
-fn remaining_roce_ticks(
+/// Upper bound on the frames that a sender with Go-back-N or selective recovery can still send.
+fn remaining_roce_frames(
     image: &SimulationImage,
     flow_index: &FlowIndex,
     generator: StagedGenerator<'_>,
@@ -6494,35 +6451,10 @@ fn remaining_roce_ticks(
     qp::opportunities(
         generator.generator,
         &roce,
-        generator.stage.is_some_and(|stage| !stage.activated),
         image.stop_time_ns,
         flow_index.first_admissible_event_time_ns,
     )
     .map_err(|error| ValidationError::new(error.message(&generator, &roce)))
-}
-
-/// Extra pacing ticks beyond [`roce_grid_ticks`] before the stop time. Feedback that reopens a
-/// window after the parked pacer's floor can cause an immediate tick off the old grid. The ACK or
-/// NACK then anchors the new grid.
-///
-/// Every tick but such a restart lies at least one interval after the tick before it, so at most
-/// [`roce_grid_ticks`] of them remain. Each restart follows the window-blocked tick that parked
-/// the pacer: a future grid tick, the park the pair is in now, or a restarted tick that found the
-/// window still closed. Such a tick was restarted by an ACK that moved `snd_una` by at least a
-/// packet (a NACK's restart rewinds `next_psn` to `snd_una`, which opens the window), so there are
-/// at most as many as unacknowledged packets. None without a window, or with no tick left.
-pub(crate) fn roce_restart_ticks(roce: crate::RoceGenerator, grid_ticks: u64) -> u64 {
-    if roce.window_bytes == 0 || grid_ticks == 0 {
-        return 0;
-    }
-    let unacknowledged = roce
-        .pacer
-        .total_bytes
-        .saturating_sub(roce.snd_una)
-        .div_ceil(roce.pacer.mtu_bytes.max(1));
-    grid_ticks
-        .saturating_add(unacknowledged)
-        .saturating_add(u64::from(roce.window_parked))
 }
 
 /// Retransmission-timeout installations a RoCE queue pair can still make until the stop time.
@@ -6718,26 +6650,21 @@ fn hpcc_future_data_min_bytes(sender: crate::HpccGenerator) -> u64 {
         .saturating_add(sender.int_wire_bytes)
 }
 
-/// Upper bound on the frames that an HPCC sender can still send through the stop time. Two frames
-/// are at least one pacing interval apart, and none leaves before the first event.
+/// Upper bound on the frames that an HPCC sender can still send through the stop time.
 fn remaining_hpcc_frames(
     image: &SimulationImage,
     flow_index: &FlowIndex,
     generator: StagedGenerator<'_>,
     sender: crate::HpccGenerator,
 ) -> Result<u64, ValidationError> {
-    let start = if sender.pacer_armed {
-        generator.next_emission.departure_time_ns
-    } else if generator.next_emission.status != GeneratorStatus::Blocked {
-        return Ok(0);
-    } else {
-        let Some(first) = flow_index.first_admissible_event_time_ns else {
-            return Ok(0);
-        };
-        first
-    };
-    let slots = ticks_from(start, image.stop_time_ns, sender.pacer.pacing_interval_ns);
-    u64::try_from(slots).map_err(|_| {
+    let frames = card::frames(
+        &generator.next_emission,
+        sender.pacer_armed,
+        flow_index.first_admissible_event_time_ns,
+        sender.pacer.pacing_interval_ns,
+        image.stop_time_ns,
+    );
+    u64::try_from(frames).map_err(|_| {
         ValidationError::new(format!(
             "flow {:?} HPCC frame bound exceeds u64",
             generator.flow
@@ -6745,28 +6672,30 @@ fn remaining_hpcc_frames(
     })
 }
 
-/// Upper bound on the ticks of an HPCC sender that can send at most `frames` frames.
+/// How often the turn of a sender can still move without a reply. A DCQCN sender's rate falls at the
+/// instants of its decrease timer, and an HPCC sender looks again once per base RTT.
+pub(crate) fn looks(stop: u64, generator: &crate::FlowGeneratorState) -> u128 {
+    let interval_ns = match &generator.kind {
+        FlowGeneratorKind::Roce(sender)
+            if sender.congestion_control == crate::RoceCongestionControl::Dcqcn =>
+        {
+            sender.controller.config.decrease_interval_ns
+        }
+        FlowGeneratorKind::Hpcc(sender) => crate::scalar::hpcc::look_ns(sender),
+        _ => 0,
+    };
+    ticks_from(0, stop, interval_ns)
+}
+
+/// Upper bound on the ticks of a sender that can send at most `frames` frames.
 ///
-/// A tick sends a frame, or it does not. One that does not was set by the tick before it, one base
-/// RTT ago, or something came in between: a reply lowered the rate, closed the window or
-/// acknowledged the rest, or the link closed. Each reply, timeout and release of the link also sets
-/// at most one tick.
-pub(crate) fn hpcc_ticks(
-    stop: u64,
-    sender: &crate::HpccGenerator,
-    frames: u64,
-    replies: u64,
-    timeouts: u64,
-    releases: u128,
-) -> u128 {
+/// A frame, a reply, a timeout and a tick each set at most one tick. A tick that sets another one was
+/// too early: the rate fell after it was set, at a reply or at one of the `looks`.
+pub(crate) fn sender_ticks(frames: u64, looks: u128, replies: u64, timeouts: u64) -> u128 {
     if frames == 0 {
         return 0;
     }
-    u128::from(frames)
-        + ticks_from(0, stop, crate::scalar::hpcc::look_ns(sender))
-        + 2 * u128::from(replies)
-        + u128::from(timeouts)
-        + releases
+    u128::from(frames) + looks + 2 * u128::from(replies) + u128::from(timeouts)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6860,12 +6789,10 @@ fn validate_hpcc_generator(
             "unexpected RetransmissionTimeout for HPCC flow without armed RTO",
         ));
     }
-    if !gated
-        && host.pfc.as_deref().is_some_and(|link| {
-            parked::stuck(link, usize::from(flow.priority), generator.generator, None)
-        })
-    {
-        return Err(invalid("parked pacer has packets left to send"));
+    if !gated {
+        let need = crate::scalar::hpcc::need(&sender);
+        let next = &generator.next_emission;
+        card::status(next, sender.pacer_armed, need, image.stop_time_ns).map_err(invalid)?;
     }
     Ok(())
 }
@@ -6877,15 +6804,6 @@ fn validate_hpcc_state(
     _flow_index: &FlowIndex,
 ) -> Result<(), ValidationError> {
     let used = hpcc::alone(image).map_err(ValidationError::new)?;
-    for owner in image.nodes.iter().filter(|n| n.kind == NodeKind::Host) {
-        let host = &image.host_states[owner.state_slot as usize];
-        if let Some(link) = host.pfc.as_deref().filter(|link| !parked::vacant(link)) {
-            return Err(ValidationError::new(format!(
-                "host {:?} has parked queue pairs {:?} on a link without PFC and credits",
-                owner.id, link.pause_parked
-            )));
-        }
-    }
     if !used {
         return Ok(());
     }
@@ -8014,7 +7932,7 @@ fn executable_generator_packets(
     }
     if let FlowGeneratorKind::Roce(roce) = generator.kind {
         remaining_generator_packets(generator)?;
-        return remaining_roce_ticks(image, flow_index, generator, roce);
+        return remaining_roce_frames(image, flow_index, generator, roce);
     }
     if let FlowGeneratorKind::Swift(swift) = generator.kind {
         return swift_attempt_upper_bound(image, flow_index, generator, swift);
@@ -8138,17 +8056,16 @@ fn check_counter(
     Ok(())
 }
 
-/// Per target host, count imported RESUMEs plus the frames that can race a
-/// runtime RESUME, and the largest single control lane's share of those frames.
-fn host_pfc_wakeup_bounds(
+/// Per target host, how many PFC control frames can still arrive.
+fn host_pfc_controls(
     image: &SimulationImage,
     work: &FutureWork,
     actions: &PfcActions,
-) -> Vec<(u128, u128)> {
-    let mut bounds = vec![(0_u128, 0_u128); image.nodes.len()];
+) -> Vec<u128> {
+    let mut bounds = vec![0_u128; image.nodes.len()];
     let history =
         (!actions.is_empty()).then_some(|lane, priority| control::history(actions, lane, priority));
-    reserve::wakes(
+    reserve::controls(
         &image.nodes,
         &image.channels,
         &work.pfc_by_channel,
@@ -8156,6 +8073,25 @@ fn host_pfc_wakeup_bounds(
         &mut bounds,
     );
     bounds
+}
+
+/// Upper bound on the events that the own steps of a sender emit: its ticks, its timeouts, and one
+/// `TxReady` for each tick, reply and timeout.
+fn sender_events(
+    stop: u64,
+    generator: StagedGenerator<'_>,
+    frames: u64,
+    replies: u64,
+    timers: u64,
+) -> Result<u64, ValidationError> {
+    let ticks = sender_ticks(frames, looks(stop, generator.generator), replies, timers);
+    let events = 2 * (ticks + u128::from(timers)) + u128::from(replies);
+    u64::try_from(events).map_err(|_| {
+        ValidationError::new(format!(
+            "flow {:?} RoCE timer event count exceeds u64",
+            generator.flow
+        ))
+    })
 }
 
 fn validate_origin_sequences(
@@ -8168,7 +8104,7 @@ fn validate_origin_sequences(
     let latest = reserve::latest(&image.initial_events, image.nodes.len());
     let mut transmissions_by_node = vec![0_u128; image.nodes.len()];
     let mut emissions_by_node = vec![0_u128; image.nodes.len()];
-    let mut pfc_wakeups = None;
+    let mut pfc_controls = None;
     for (flow, (data_count, feedback_count)) in image
         .flows
         .iter()
@@ -8246,11 +8182,9 @@ fn validate_origin_sequences(
                     pacing_successors
                 }
                 FlowGeneratorKind::Roce(roce) => {
-                    // Count each pacing tick, including off-grid restarts, and each timeout
-                    // installation as one emitted event. This overcounts the already pending tick.
-                    let pacing_ticks = remaining_roce_ticks(image, flow_index, generator, roce)?;
+                    let frames = remaining_roce_frames(image, flow_index, generator, roce)?;
                     let slot = generator.flow.0 as usize;
-                    paced.sender(work.data_by_flow[slot], pacing_ticks, roce.rto_ns);
+                    paced.sender(work.data_by_flow[slot], frames);
                     let feedback_packets = work.feedback_by_flow[slot];
                     let selective_sender = state.selective_sender(generator.flow);
                     let armed_deadline = match selective_sender {
@@ -8266,7 +8200,7 @@ fn validate_origin_sequences(
                         flow_index.first_admissible_event_time_ns,
                         roce.rto_ns,
                         armed_deadline,
-                        pacing_ticks,
+                        frames,
                         feedback_packets,
                     )
                     .ok_or_else(|| {
@@ -8284,31 +8218,13 @@ fn validate_origin_sequences(
                             )));
                         }
                     }
-                    let restarts = if selective_sender.is_some() {
-                        let unacknowledged = roce
-                            .pacer
-                            .total_bytes
-                            .saturating_sub(roce.snd_una)
-                            .div_ceil(roce.pacer.mtu_bytes.max(1));
-                        if pacing_ticks == 0 {
-                            0
-                        } else {
-                            pacing_ticks
-                                .saturating_add(unacknowledged)
-                                .saturating_add(u64::from(roce.window_parked))
-                        }
-                    } else {
-                        roce_restart_ticks(roce, pacing_ticks)
-                    };
-                    pacing_ticks
-                        .checked_add(timers)
-                        .and_then(|events| events.checked_add(restarts))
-                        .ok_or_else(|| {
-                            ValidationError::new(format!(
-                                "flow {:?} RoCE timer event count exceeds u64",
-                                generator.flow
-                            ))
-                        })?
+                    sender_events(
+                        image.stop_time_ns,
+                        generator,
+                        frames,
+                        feedback_packets,
+                        timers,
+                    )?
                 }
                 FlowGeneratorKind::Swift(swift) => {
                     let sends = swift_attempt_upper_bound(image, flow_index, generator, swift)?;
@@ -8346,7 +8262,7 @@ fn validate_origin_sequences(
                 FlowGeneratorKind::Hpcc(hpcc_gen) => {
                     let frames = remaining_hpcc_frames(image, flow_index, generator, hpcc_gen)?;
                     let slot = generator.flow.0 as usize;
-                    paced.sender(work.data_by_flow[slot], frames, hpcc_gen.rto_ns);
+                    paced.sender(work.data_by_flow[slot], frames);
                     let feedback_packets = work.feedback_by_flow[slot];
                     let timers = roce_timer_installations(
                         image.stop_time_ns,
@@ -8360,45 +8276,13 @@ fn validate_origin_sequences(
                     .ok_or_else(|| {
                         ValidationError::new("HPCC timer installation bound exceeds u64")
                     })?;
-                    // Each RESUME or credit return can release the sender.
-                    let releases = if state.credit_state().is_some() {
-                        credit::host_events(
-                            owner.id,
-                            &image.channels,
-                            transmissions_by_node[owner.id.0 as usize],
-                            |lane| {
-                                credit_inflight
-                                    .imported_returns_by_channel
-                                    .get(&lane)
-                                    .copied()
-                                    .unwrap_or(0)
-                            },
-                        )
-                    } else if state.pfc_state().is_some() {
-                        pfc_wakeups
-                            .get_or_insert_with(|| host_pfc_wakeup_bounds(image, work, actions))
-                            [owner.id.0 as usize]
-                            .0
-                    } else {
-                        0
-                    };
-                    let ticks = hpcc_ticks(
+                    sender_events(
                         image.stop_time_ns,
-                        &hpcc_gen,
+                        generator,
                         frames,
                         feedback_packets,
                         timers,
-                        releases,
-                    );
-                    u64::try_from(ticks)
-                        .ok()
-                        .and_then(|ticks| ticks.checked_add(timers))
-                        .ok_or_else(|| {
-                            ValidationError::new(format!(
-                                "flow {:?} HPCC timer event count exceeds u64",
-                                generator.flow
-                            ))
-                        })?
+                    )?
                 }
             };
             emissions_by_node[owner.id.0 as usize] += u128::from(emissions);
@@ -8456,7 +8340,7 @@ fn validate_origin_sequences(
                 &mut transmissions_by_node[slot],
                 &mut emissions_by_node[slot],
                 || {
-                    pfc_wakeups.get_or_insert_with(|| host_pfc_wakeup_bounds(image, work, actions))
+                    pfc_controls.get_or_insert_with(|| host_pfc_controls(image, work, actions))
                         [slot]
                 },
             );

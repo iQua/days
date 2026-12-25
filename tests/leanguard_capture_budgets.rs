@@ -104,7 +104,7 @@ fn scenario_path(relative: &str) -> std::path::PathBuf {
 #[test]
 fn hot_structs_keep_base_598e66ab_sizes() {
     assert_eq!(std::mem::size_of::<FlowGeneratorState>(), 352);
-    assert_eq!(std::mem::size_of::<MechanismTransitionRecord>(), 384);
+    assert_eq!(std::mem::size_of::<MechanismTransitionRecord>(), 368);
     assert_eq!(std::mem::size_of::<SimulationImage>(), 280);
     assert_eq!(std::mem::size_of::<RunResult>(), 432);
     assert_eq!(std::mem::size_of::<HostState>(), 224);
@@ -240,13 +240,13 @@ fn existing_leanguard_and_ecmp_fixtures_keep_base_summary_and_full_fingerprints(
         ),
         (
             "configs/leanguard/aqm_roce_acks.toml",
-            (48_549, 0x131a_3289_276a_a9cf),
-            (5_401_970, 0x0baf_80a9_c449_28ec),
+            (49_934, 0x3aa6_e1cc_0a5c_abf6),
+            (2_468_136, 0x7ec3_ebf0_efd5_089d),
         ),
         (
             "configs/leanguard/aqm_roce_acks_ramp.toml",
-            (68_721, 0x2c2d_176f_8d3a_013e),
-            (321_069_532, 0x2a60_eaac_42de_2041),
+            (68_255, 0xdb01_7335_c2b4_1d73),
+            (167_759_027, 0xde71_b050_d37c_8551),
         ),
         // The cross-pod loss fixture exercises NewReno recovery.
         (
@@ -257,13 +257,13 @@ fn existing_leanguard_and_ecmp_fixtures_keep_base_summary_and_full_fingerprints(
         // Reverse rail links use the 60 B ACK size for `max_frame_bytes`.
         (
             "configs/rail/rail_mini_roce.toml",
-            (663_358, 0x2dfa_b3b6_7734_cf2b),
-            (28_355_971, 0x64e2_a374_2cf6_1974),
+            (657_190, 0xb6eb_36c0_83e3_0c17),
+            (28_131_047, 0xc9dc_3241_fbd5_5f4c),
         ),
         (
             "configs/roce/roce_gbn_lossy.toml",
-            (46_488, 0x9159_37dc_3c0c_15fb),
-            (100_755_239, 0xe3a6_b389_6761_3010),
+            (47_393, 0x926a_cace_770d_0ecb),
+            (34_914_382, 0x0dc4_86c8_95d6_833c),
         ),
     ];
     for (relative, summary_pin, full_pin) in pins {
@@ -284,7 +284,7 @@ fn corpus_workloads_keep_base_summary_and_full_fingerprints() {
 
     type Fingerprint = (u64, u64);
     let external_root = PathBuf::from(std::env::var("DAYS_CORPUS_FIXTURES").unwrap_or_else(|_| {
-        "/Users/bli/Playground/days-gpu/evidence/P18/timing/tooling/fixtures".to_owned()
+        "/Users/bli/Playground/days-gpu/evidence/sigcomm27/host-card/corpus".to_owned()
     }));
 
     // Each workload pins both Scalar fingerprints at the same exclusive horizon in ns.

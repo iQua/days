@@ -80,11 +80,7 @@ theorem held_at {d : Node} {q : Nat} {w : Bool} : (q, w) ∈ heldAt im d ↔ (w 
 
 /-- **The image has the arrival of each packet in transmission.** The validator asks for it (`Accepted.arriving`). -/
 theorem arrives {HPCC SPRAY : Bool} {last : DispatchProof.Accept.Notes} (a : DispatchProof.Accept.Accepted HPCC SPRAY SWIFT im last) : Arriving im := by
-  obtain ⟨_, V⟩ : ∃ via, Start.Passed im via := by
-    have p := a.premises.1
-    cases SWIFT with
-    | false => exact ⟨_, p.toPassed⟩
-    | true => obtain ⟨rfl, rfl, p⟩ := p; exact ⟨_, p.toPassed⟩
+  obtain ⟨_, V⟩ := a.passed
   intro n mem p sends
   obtain ⟨e, listed, kind, _, id⟩ := (Start.completions_match V.services V.nodes V.targets V.one).2 n mem p.val (held_at.mpr (.inr ⟨rfl, List.mem_map_of_mem sends⟩))
   obtain ⟨f, arrival, comes, same⟩ := a.arriving e listed kind

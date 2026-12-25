@@ -1,6 +1,6 @@
 import Proof.Dispatch.Facts
 import Proof.Dispatch.Sizes
-import Proof.Hpcc.Sender
+import Proof.Hpcc.Arith
 
 /-! # The shipped functions keep the packet boundaries
 
@@ -140,65 +140,50 @@ private theorem Marks.Whole.back {m : Marks} (whole : m.Whole) : Keeps m ⟨m.fi
 
 /-! ## Go-back-N -/
 
-private theorem roce_restart {g : image.FlowGeneratorState} {r : image.RoceGenerator} {now stop : U64}
-    {back : Bool} : Holds (scalar.restart_roce_pacer g r now stop back) fun res => roce res.2.2 = roce r := by
-  unfold scalar.restart_roce_pacer
-  dsimp only [core.mem.replace, uncurry]
-  walk
-  all_goals rfl
-
-private theorem roce_recheck {g : image.FlowGeneratorState} {r : image.RoceGenerator} {now stop : U64} :
-    Holds (scalar.recheck_window_park_due g r now stop) fun res => roce res.2.2 = roce r := by
-  unfold scalar.recheck_window_park_due
+/-- Finding the next turn changes no sequence number. -/
+theorem roce_settle {g : image.FlowGeneratorState} {r : image.RoceGenerator} {end_ stop : U64} :
+    Holds (scalar.qp.settle g r end_ stop) fun res => roce res.2.2 = roce r := by
+  unfold scalar.qp.settle
+  refine Holds.bind fun _ _ => step (Q := fun res => roce res.2.2 = roce r) ?_ fun _ same => ?_
+  · unfold scalar.qp.decide
+    unwind
+    all_goals rfl
   unwind
-  all_goals rfl
+  all_goals exact same
 
-private theorem roce_reschedule {g : image.FlowGeneratorState} {r : image.RoceGenerator}
-    {flow : event.FlowId} {sent : Option roce.RoceEmission} {now stop : U64} :
-    Holds (scalar.qp.reschedule g r flow sent now stop) fun res => roce res.2.2 = roce r := by
-  unfold scalar.qp.reschedule
-  dsimp only
-  walk
-  all_goals rfl
-
-private theorem roce_send {g : image.FlowGeneratorState} {r : image.RoceGenerator}
+private theorem roce_emit {g : image.FlowGeneratorState} {r : image.RoceGenerator}
     {next sourced count now : U64} {node : event.NodeId} {flow : event.FlowId} (whole : (roce r).Whole) :
-    Holds (scalar.qp.send g r next sourced node count now flow) fun res => Keeps (roce r) (roce res.2.2.1) := by
-  unfold scalar.qp.send
+    Holds (scalar.qp.emit g r next sourced node count now flow) fun res => Keeps (roce r) (roce res.2.2.1) := by
+  unfold scalar.qp.emit
+  refine Holds.bind fun size eq => ?_
+  have value := packet_size eq
   unwind
   all_goals first
     | exact whole.keeps
-    | exact whole.sent (packet_size ‹roce.packet_size _ _ = _›) ‹r.next_psn + _ = ok _›
+    | exact whole.sent value ‹r.next_psn + _ = ok _›
 
 private theorem roce_acknowledge {g : image.FlowGeneratorState} {r : image.RoceGenerator}
-    {packet : image.PacketDescriptor} {ack now stop : U64} {nack : Bool} (whole : (roce r).Whole)
+    {packet : image.PacketDescriptor} {ack now : U64} {nack : Bool} (whole : (roce r).Whole)
     (edge : (roce r).edge ack.val) :
-    Holds (scalar.qp.acknowledge g r packet ack nack now stop) fun res => Keeps (roce r) (roce res.2.2) := by
+    Holds (scalar.qp.acknowledge g r packet ack nack now) fun res => Keeps (roce r) (roce res.2.2) := by
   unfold scalar.qp.acknowledge
   walk
   all_goals first
     | exact whole.keeps
     | exact whole.acked edge ‹lift (core.cmp.impls.OrdU64.max r.snd_una _) = ok _›
         ‹lift (core.cmp.impls.OrdU64.max r.next_psn _) = ok _› ‹(if nack then ok _ else ok _) = ok _›
-    | (have same := roce_restart _ ‹scalar.restart_roce_pacer _ _ _ _ _ = ok _›
-       rw [same]
-       exact whole.acked edge ‹lift (core.cmp.impls.OrdU64.max r.snd_una _) = ok _›
-         ‹lift (core.cmp.impls.OrdU64.max r.next_psn _) = ok _› ‹(if nack then ok _ else ok _) = ok _›)
 
-/-- **Pacing keeps the edges.** -/
-theorem roce_pace {T : Type} {cls : core.ops.function.FnOnce T Unit (core.result.Result U8 scalar.ExecutionError)}
-    {g : image.FlowGeneratorState} {r : image.RoceGenerator} {next sourced count stop : U64}
-    {node : event.NodeId} {flow : event.FlowId} {parent : event.Event} {priority : T} (whole : (roce r).Whole) :
-    Holds (scalar.qp.pace cls g r next sourced node count parent flow stop priority) fun res =>
-      Keeps (roce r) (roce res.2.2.1) := by
-  unfold scalar.qp.pace
+/-- **A frame keeps the edges.** -/
+theorem roce_frame {c : scalar.host.pair.Context} {g : image.FlowGeneratorState} {r : image.RoceGenerator}
+    {next sourced : U64} {link : image.LinkDescriptor} {rows : scalar.host.RoceRows} (whole : (roce r).Whole) :
+    Holds (scalar.host.pair.go_back_n_frame c g r next sourced link rows) fun res => Keeps (roce r) (roce res.2.2.1) := by
+  unfold scalar.host.pair.go_back_n_frame
+  refine Holds.bind fun _ _ => step (roce_emit whole) fun _ keeps => ?_
   unwind
   all_goals first
-    | exact whole.keeps
-    | exact roce_send whole _ ‹scalar.qp.send _ _ _ _ _ _ _ _ = ok _›
-    | (rw [roce_reschedule _ ‹scalar.qp.reschedule _ _ _ _ _ _ = ok _›]; exact whole.keeps)
-    | (rw [roce_reschedule _ ‹scalar.qp.reschedule _ _ _ _ _ _ = ok _›]
-       exact roce_send whole _ ‹scalar.qp.send _ _ _ _ _ _ _ _ = ok _›)
+    | exact keeps
+    | (have same := roce_settle _ ‹scalar.qp.settle _ _ _ _ = ok _›
+       exact same ▸ keeps)
 
 /-- **A timeout keeps the edges.** -/
 theorem roce_timeout {g : image.FlowGeneratorState} {r : image.RoceGenerator} {flow : event.FlowId}
@@ -208,7 +193,7 @@ theorem roce_timeout {g : image.FlowGeneratorState} {r : image.RoceGenerator} {f
   unwind
   all_goals first
     | exact whole.back
-    | (rw [roce_restart _ ‹scalar.restart_roce_pacer _ _ _ _ _ = ok _›]; exact whole.back)
+    | (rw [roce_settle _ ‹scalar.qp.settle _ _ _ _ = ok _›]; exact whole.back)
 
 /-- **An ACK or NACK at an edge keeps the edges.** -/
 theorem roce_feedback {g : image.FlowGeneratorState} {r : image.RoceGenerator} {node : event.NodeId}
@@ -229,16 +214,9 @@ theorem roce_feedback {g : image.FlowGeneratorState} {r : image.RoceGenerator} {
   rw [← same] at keeps
   refine Holds.pair (step (Q := fun z => roce z.1 = roce y.1) (by unwind <;> rfl) fun z same => ?_)
   rw [← same] at keeps
-  refine Holds.pair (step (Q := fun w => roce w.2.1 = roce z.1) ?_ fun w same => ?_)
-  · split
-    · refine Holds.bind fun _ _ => Holds.pair (Holds.bind fun _ _ => Holds.bind fun _ _ => Holds.bind fun _ _ => ?_)
-      refine step (Q := fun v => roce v.2.1 = roce z.1) ?_ fun v same => Holds.pair (Holds.pair (Holds.pure same))
-      unwind
-      all_goals first
-        | rfl
-        | (have same := roce_recheck _ ‹scalar.recheck_window_park_due _ _ _ _ = ok _›
-           exact same)
-    · exact Holds.pure rfl
+  refine Holds.pair (step (Q := fun v => roce v.1 = roce z.1) (by unwind <;> rfl) fun v same => ?_)
+  rw [← same] at keeps
+  refine Holds.pair (step roce_settle fun w same => ?_)
   rw [← same] at keeps
   unwind
   all_goals exact keeps
@@ -353,19 +331,12 @@ theorem roce_reply {packet made : image.PacketDescriptor} {d : image.RoceDataHea
 
 /-! ## HPCC -/
 
-private theorem hpcc_restart {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now stop : U64} :
-    Holds (scalar.hpcc.restart_pacer g q now stop) fun res => hpcc res.2.2 = hpcc q := by
-  rintro ⟨_, _, _⟩ run
-  obtain ⟨_, _, _, _, rfl, rfl, _⟩ := HpccProof.restart_kept run
-  rfl
-
-private theorem hpcc_resume {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {moved : Bool}
-    {now stop : U64} : Holds (scalar.hpcc.feedback_resume g q moved now stop) fun res => hpcc res.2.2 = hpcc q := by
-  unfold scalar.hpcc.feedback_resume
+/-- Finding the next turn changes no sequence number. -/
+theorem hpcc_settle {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {now end_ stop : U64} :
+    Holds (scalar.hpcc.settle g q now end_ stop) fun res => hpcc res.2.2 = hpcc q := by
+  unfold scalar.hpcc.settle
   unwind
-  all_goals first
-    | rfl
-    | exact hpcc_restart
+  all_goals rfl
 
 private theorem hpcc_control {q : hpcc.HpccGenerator} {history : alloc.vec.Vec hpcc.HpccHistoryEntry}
     {links : Slice (event.LinkId × U64)} {hops : Slice hpcc.HpccIntHop} {packet : image.PacketDescriptor}
@@ -379,15 +350,18 @@ private theorem hpcc_control {q : hpcc.HpccGenerator} {history : alloc.vec.Vec h
        cases Completion.same applied
        rfl)
 
-private theorem hpcc_emit {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator}
+/-- **A frame keeps the edges.** -/
+theorem hpcc_emit {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator}
     {next sourced count now : U64} {node : event.NodeId} {flow : event.FlowId} (whole : (hpcc q).Whole) :
-    Holds (scalar.hpcc.pace_emit g q next sourced node count now flow) fun res =>
+    Holds (scalar.hpcc.emit g q next sourced node count now flow) fun res =>
       Keeps (hpcc q) (hpcc res.2.2.1) := by
-  unfold scalar.hpcc.pace_emit
+  unfold scalar.hpcc.emit
+  refine Holds.bind fun size eq => ?_
+  have value := hpcc_payload eq
   unwind
   all_goals first
     | exact whole.keeps
-    | exact whole.sent (hpcc_payload ‹hpcc.packet_payload_bytes _ _ _ = ok _›) ‹q.next_psn + _ = ok _›
+    | exact whole.sent value ‹q.next_psn + _ = ok _›
 
 private theorem hpcc_advance {bytes ack now : U64} {q : hpcc.HpccGenerator} {flow : event.FlowId} {nack : Bool}
     (whole : (hpcc q).Whole) (edge : (hpcc q).edge ack.val) :
@@ -399,20 +373,6 @@ private theorem hpcc_advance {bytes ack now : U64} {q : hpcc.HpccGenerator} {flo
     | exact whole.acked edge ‹lift (core.cmp.impls.OrdU64.max q.snd_una _) = ok _›
         ‹lift (core.cmp.impls.OrdU64.max q.next_psn _) = ok _› ‹(if nack then ok _ else ok _) = ok _›
 
-/-- **Pacing keeps the edges.** -/
-theorem hpcc_pace {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {next sourced count stop : U64}
-    {node : event.NodeId} {flow : event.FlowId} {parent : event.Event} (whole : (hpcc q).Whole) :
-    Holds (scalar.hpcc.pace g q next sourced node count parent flow stop) fun res =>
-      Keeps (hpcc q) (hpcc res.2.2.1) := by
-  unfold scalar.hpcc.pace
-  unwind
-  all_goals first
-    | exact whole.keeps
-    | exact hpcc_emit whole _ ‹scalar.hpcc.pace_emit _ _ _ _ _ _ _ _ = ok _›
-    | (rw [hpcc_restart _ ‹scalar.hpcc.restart_pacer g q _ _ = ok _›]; exact whole.keeps)
-    | (rw [hpcc_restart _ ‹scalar.hpcc.restart_pacer _ _ _ _ = ok _›]
-       exact hpcc_emit whole _ ‹scalar.hpcc.pace_emit _ _ _ _ _ _ _ _ = ok _›)
-
 /-- **A timeout keeps the edges.** -/
 theorem hpcc_timeout {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {flow : event.FlowId}
     {now stop : U64} (whole : (hpcc q).Whole) :
@@ -421,7 +381,7 @@ theorem hpcc_timeout {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {fl
   unwind
   all_goals first
     | exact whole.back
-    | (rw [hpcc_restart _ ‹scalar.hpcc.restart_pacer _ _ _ _ = ok _›]; exact whole.back)
+    | (rw [hpcc_settle _ ‹scalar.hpcc.settle _ _ _ _ _ = ok _›]; exact whole.back)
 
 /-- **An ACK or NACK at an edge keeps the edges.** -/
 theorem hpcc_feedback {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator}
@@ -436,11 +396,11 @@ theorem hpcc_feedback {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator}
   refine step (hpcc_advance whole edge) fun one keeps => Holds.pair (Holds.bind fun _ _ => ?_)
   split; swap
   · exact Holds.back fun _ => Holds.pure keeps
-  refine Holds.pair (Holds.pair (step hpcc_control fun two same => Holds.pair (Holds.pair (Holds.bind fun _ _ => ?_))))
+  refine Holds.pair (step hpcc_control fun two same => Holds.pair (Holds.pair (Holds.bind fun _ _ => ?_)))
   rw [← same] at keeps
   split; swap
   · exact Holds.back fun _ => Holds.pure keeps
-  refine step hpcc_resume fun three same => ?_
+  refine step hpcc_settle fun three same => ?_
   rw [← same] at keeps
   unwind
   all_goals exact keeps
@@ -498,9 +458,10 @@ private theorem swift_aligned {mtu total pos : U64} (run : swift.aligned mtu tot
            (eq.symm.trans ‹pos % mtu = ok _›)))).trans zero)
   exact all _ run rfl
 
-private theorem swift_schedule {q : image.SwiftGenerator} {tick now stop : U64} {st : image.GeneratorStatus} :
-    Holds (swift.maybe_schedule_pace q tick st now stop) fun res => swift res.2.1 = swift q := by
-  unfold swift.maybe_schedule_pace
+/-- Finding the next turn changes no sequence number. -/
+theorem swift_settle {g : image.FlowGeneratorState} {q : image.SwiftGenerator} {end_ stop : U64} :
+    Holds (scalar.swift.settle g q end_ stop) fun res => swift res.2.2 = swift q := by
+  unfold scalar.swift.settle
   unwind
   all_goals rfl
 
@@ -511,16 +472,16 @@ private theorem swift_windows {q : image.SwiftGenerator} {table : swift.SwiftSca
   unwind
   all_goals rfl
 
-private theorem swift_frontier {q : image.SwiftGenerator} {bytes ack now : U64}
+private theorem swift_frontier {q : image.SwiftGenerator} {ack now : U64}
     {kind : swift.SwiftFeedbackKind} {sample : swift.SwiftFeedbackSample} (whole : (swift q).Whole)
     (edge : (swift q).edge ack.val) :
-    Holds (swift.apply_feedback_frontier q bytes kind ack sample now) fun res => Keeps (swift q) (swift res.2) := by
+    Holds (swift.apply_feedback_frontier q kind ack sample now) fun res => Keeps (swift q) (swift res.2) := by
   unfold swift.apply_feedback_frontier
   refine Holds.bind fun _ _ => Holds.pair (Holds.pair (Holds.bind fun _ _ => ?_))
   refine step (Q := fun una => (swift q).edge una.val) (by unwind; exacts [edge, whole.una]) fun una here => ?_
-  refine Holds.bind fun _ _ => Holds.bind fun _ _ => ?_
+  refine Holds.bind fun _ _ => Holds.bind fun _ _ => Holds.bind fun _ _ => ?_
   refine step (Q := fun both => (swift q).edge both.1.val ∧ (swift q).edge both.2.val ∧
-      (q.snd_una.val ≤ q.next_psn.val → both.2.val ≤ both.1.val)) ?_ fun _ edges => Holds.pair ?_
+      (q.snd_una.val ≤ q.next_psn.val → both.2.val ≤ both.1.val)) ?_ fun _ edges => ?_
   · unwind
     all_goals first
       | exact ⟨whole.next, whole.una, id⟩
@@ -553,8 +514,8 @@ theorem swift_feedback {node : event.NodeId} {parent : event.Event} {packet : im
     (whole : (swift q).Whole) :
     Holds (scalar.swift.feedback node parent packet kind header stop full table g q) fun res =>
       Keeps (swift q) (swift res.2.2) := by
-  have all : Holds (swift.on_feedback q g.bytes_emitted g.next_emission.departure_time_ns g.next_emission.status
-      table kind header stop parent.key.time_ns) fun res => Keeps (swift q) (swift res.2.1) := by
+  have all : Holds (swift.on_feedback q g.bytes_emitted table kind header parent.key.time_ns) fun res =>
+      Keeps (swift q) (swift res.2) := by
     unfold swift.on_feedback
     refine step swift_header fun checked edge => Holds.bind fun flow eq => ?_
     split; swap
@@ -571,10 +532,6 @@ theorem swift_feedback {node : event.NodeId} {parent : event.Event} {packet : im
     · exact Holds.pure keeps
     refine step swift_windows fun two same => Holds.pair (Holds.bind fun _ _ => ?_)
     rw [← same] at keeps
-    split; swap
-    · exact Holds.back fun _ => Holds.pure keeps
-    refine step swift_schedule fun three same => ?_
-    rw [← same] at keeps
     unwind
     all_goals exact keeps
   unfold scalar.swift.feedback
@@ -583,51 +540,46 @@ theorem swift_feedback {node : event.NodeId} {parent : event.Event} {packet : im
   · exact Holds.back fun _ => Holds.pure whole.keeps
   refine step all fun one keeps => ?_
   unwind
-  all_goals exact keeps
+  all_goals first
+    | exact keeps
+    | (have same := swift_settle _ ‹scalar.swift.settle _ _ _ _ = ok _›
+       exact same ▸ keeps)
 
 /-- **A timeout keeps the edges.** -/
 theorem swift_timeout {node : event.NodeId} {parent : event.Event} {flow : event.FlowId} {stop : U64}
-    {full : Bool} {g : image.FlowGeneratorState} {q : image.SwiftGenerator} (whole : (swift q).Whole) :
-    Holds (scalar.swift.timeout node parent flow stop full g q) fun res => Keeps (swift q) (swift res.2.2) := by
-  have all : Holds (swift.on_timeout q g.bytes_emitted g.next_emission.departure_time_ns g.next_emission.status
-      stop parent.key.time_ns) fun res => Keeps (swift q) (swift res.2.1) := by
+    {g : image.FlowGeneratorState} {q : image.SwiftGenerator} (whole : (swift q).Whole) :
+    Holds (scalar.swift.timeout node parent flow stop g q) fun res => Keeps (swift q) (swift res.2.2) := by
+  have all : Holds (swift.on_timeout q parent.key.time_ns) fun res => Keeps (swift q) (swift res.2) := by
     unfold swift.on_timeout
     unwind
     all_goals first
       | exact whole.keeps
-      | (rw [swift_schedule _ ‹swift.maybe_schedule_pace _ _ _ _ _ = ok _›]; exact whole.back)
+      | exact whole.back
   unfold scalar.swift.timeout
   refine step all fun one keeps => ?_
   unwind
   all_goals exact keeps
 
-private theorem swift_emit {q : image.SwiftGenerator} {bytes count tick stop now : U64}
-    {st : image.GeneratorStatus} (whole : (swift q).Whole) :
-    Holds (swift.emit_paced_packet q bytes count tick st stop now) fun res => Keeps (swift q) (swift res.2.1) := by
-  unfold swift.emit_paced_packet
-  refine Holds.bind fun size sized => Holds.bind fun next moved => ?_
+private theorem swift_emit {q : image.SwiftGenerator} {bytes count now : U64} (whole : (swift q).Whole) :
+    Holds (swift.emit q bytes count now) fun res => Keeps (swift q) (swift res.2.1) := by
+  unfold swift.emit
+  refine Holds.bind fun _ _ => ?_
+  split
+  · exact Holds.pure whole.keeps
+  refine Holds.bind fun size sized => Holds.bind fun _ _ => Holds.bind fun next moved => ?_
   have keeps := whole.sent (swift_size sized) moved
   unwind
   all_goals first
     | exact whole.keeps
-    | (rw [swift_schedule _ ‹swift.maybe_schedule_pace _ _ _ _ _ = ok _›]; exact keeps)
+    | exact keeps
 
-attribute [local irreducible] swift.emit_paced_packet in
-/-- **Pacing keeps the edges.** -/
-theorem swift_pace {node : event.NodeId} {nodes stop seq sourced : U64} {parent : event.Event}
-    {flow : event.FlowId} {full blocked : Bool} {g : image.FlowGeneratorState} {q : image.SwiftGenerator}
-    (whole : (swift q).Whole) :
-    Holds (scalar.swift.pace node nodes parent flow stop full blocked g q seq sourced) fun res =>
-      Keeps (swift q) (swift res.2.2.1) := by
-  have all : Holds (swift.on_pace q g.bytes_emitted g.packets_emitted g.next_emission.departure_time_ns
-      g.next_emission.status stop parent.key.time_ns blocked) fun res => Keeps (swift q) (swift res.2.1) := by
-    unfold swift.on_pace
-    unwind
-    all_goals first
-      | exact whole.keeps
-      | exact swift_emit (q := { q with pacer_armed := _ }) whole
-  unfold scalar.swift.pace
-  refine step all fun one keeps => ?_
+attribute [local irreducible] swift.emit in
+/-- **A frame keeps the edges.** -/
+theorem swift_frame {g : image.FlowGeneratorState} {q : image.SwiftGenerator} {next sourced count : U64}
+    {node : event.NodeId} {parent : event.Event} {flow : event.FlowId} (whole : (swift q).Whole) :
+    Holds (scalar.swift.frame g q next sourced node count parent flow) fun res => Keeps (swift q) (swift res.2.2.1) := by
+  unfold scalar.swift.frame
+  refine step (swift_emit whole) fun one keeps => ?_
   unwind
   all_goals exact keeps
 
@@ -660,15 +612,15 @@ theorem roce_tally {r : image.RoceGenerator} (counted : HostArm.Counted selectiv
     Tally (Idle g) g.bytes_emitted.val (roce r) := by
   unfold HostArm.Counted at counted
   rw [kind] at counted
-  obtain ⟨counts, una, next, order⟩ := counted.1 back plain
+  obtain ⟨counts, una, next, order, _⟩ := counted.1 back plain
   exact ⟨counts, ⟨una, next⟩, order⟩
 
 theorem roce_counted {r : image.RoceGenerator} (tally : Tally (Idle g) g.bytes_emitted.val (roce r))
-    (kind : g.kind = .Roce r) {back} (plain : scalar.selective.find_sender_mut selective g.flow = ok (none, back)) :
-    HostArm.Counted selective g := by
+    (kind : g.kind = .Roce r) {back} (plain : scalar.selective.find_sender_mut selective g.flow = ok (none, back))
+    (ready : scalar.card.waits g = ok true → r.next_psn.val < r.pacer.total_bytes.val) : HostArm.Counted selective g := by
   unfold HostArm.Counted
   rw [kind]
-  refine ⟨fun _ _ => ⟨tally.counts, tally.whole.una, tally.whole.next, tally.order⟩, fun s _ found => ?_⟩
+  refine ⟨fun _ _ => ⟨tally.counts, tally.whole.una, tally.whole.next, tally.order, ready⟩, fun s _ found => ?_⟩
   rw [plain] at found
   cases Completion.same found
 
@@ -676,27 +628,29 @@ theorem hpcc_tally {q : hpcc.HpccGenerator} (counted : HostArm.Counted selective
     Tally (Idle g) g.bytes_emitted.val (hpcc q) := by
   unfold HostArm.Counted at counted
   rw [kind] at counted
-  obtain ⟨counts, una, next, order⟩ := counted
+  obtain ⟨counts, una, next, order, _⟩ := counted
   exact ⟨counts, ⟨una, next⟩, order⟩
 
 theorem hpcc_counted {q : hpcc.HpccGenerator} (tally : Tally (Idle g) g.bytes_emitted.val (hpcc q))
-    (kind : g.kind = .Hpcc q) : HostArm.Counted selective g := by
+    (kind : g.kind = .Hpcc q) (ready : scalar.card.waits g = ok true → q.next_psn.val < q.pacer.total_bytes.val) :
+    HostArm.Counted selective g := by
   unfold HostArm.Counted
   rw [kind]
-  exact ⟨tally.counts, tally.whole.una, tally.whole.next, tally.order⟩
+  exact ⟨tally.counts, tally.whole.una, tally.whole.next, tally.order, ready⟩
 
 theorem swift_whole {q : image.SwiftGenerator} (counted : HostArm.Counted selective g) (kind : g.kind = .Swift q) :
     HostArm.Counts (Idle g) g.bytes_emitted.val q.snd_una.val q.total_bytes.val ∧ (swift q).Whole := by
   unfold HostArm.Counted at counted
   rw [kind] at counted
-  exact ⟨counted.1, ⟨counted.2.1, counted.2.2⟩⟩
+  exact ⟨counted.1, ⟨counted.2.1, counted.2.2.1⟩⟩
 
 theorem swift_counted {q : image.SwiftGenerator}
     (counts : HostArm.Counts (Idle g) g.bytes_emitted.val q.snd_una.val q.total_bytes.val)
-    (whole : (swift q).Whole) (kind : g.kind = .Swift q) : HostArm.Counted selective g := by
+    (whole : (swift q).Whole) (kind : g.kind = .Swift q)
+    (ready : scalar.card.waits g = ok true → q.next_psn.val < q.total_bytes.val) : HostArm.Counted selective g := by
   unfold HostArm.Counted
   rw [kind]
-  exact ⟨counts, whole.una, whole.next⟩
+  exact ⟨counts, whole.una, whole.next, ready⟩
 
 end Counted
 
@@ -781,29 +735,28 @@ theorem dcqcn_new {node : event.NodeId} {nodes stop seq seq' sourced sourced' : 
   obtain ⟨_, d, is, next⟩ := Sizes.dcqcn run fresh
   exact next_new (counted d is).1 (counted d is).2 next (by simp [fixedOf, is, Transport.least]) (by simp [fixedOf, is])
 
-theorem roce_new {T : Type} {cls : core.ops.function.FnOnce T Unit (core.result.Result U8 scalar.ExecutionError)}
-    {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator} {next sourced next' sourced' count stop now : U64}
-    {node : event.NodeId} {flow flow' : event.FlowId} {parent : event.Event} {priority : T} {tick : scalar.qp.Tick}
-    {e : roce.RoceEmission} {made : image.PacketDescriptor}
-    (run : scalar.qp.pace cls g r next sourced node count parent flow stop priority =
-      ok (.Ok tick, g', r', next', sourced')) (sent : tick.emission = some e)
-    (built : scalar.qp.data flow' now e = ok made) (whole : (roce r).Whole) : Made (roce r).fixed made := by
-  obtain ⟨start, inside, size⟩ := Sizes.roce_pace run sent
-  cases Completion.same built
+theorem roce_new {c : scalar.host.pair.Context} {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator}
+    {next sourced next' sourced' : U64} {link : image.LinkDescriptor} {rows rows' : scalar.host.RoceRows}
+    {f : scalar.host.pair.Frame}
+    (run : scalar.host.pair.go_back_n_frame c g r next sourced link rows = ok (.Ok f, g', r', next', sourced', rows'))
+    (whole : (roce r).Whole) (inside : r.next_psn.val < r.pacer.total_bytes.val) : Made (roce r).fixed f.data := by
+  obtain ⟨e, built, start, size⟩ := Sizes.roce_frame run
+  have built := Completion.same built
   have edge : (roce r).edge e.psn.val := start ▸ whole.next
-  refine ⟨rfl, edge.least inside size, fun n ends => ⟨fun mtu total grid => ?_, fun _ _ _ is => nomatch is⟩, fun _ _ is => (nomatch is), nofun⟩
+  rw [← built]
+  refine ⟨rfl, edge.least (start ▸ inside) size, fun n ends => ⟨fun mtu total grid => ?_, fun _ _ _ is => nomatch is⟩, fun _ _ is => (nomatch is), nofun⟩
   cases ends; cases grid
   exact edge.next size
 
 /-- A packet of selective retransmission starts at a multiple of the MTU. -/
-theorem selective_new {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator}
-    {s s' : roce_selective.RoceSelectiveSenderState} {next sourced next' sourced' count now now' : U64}
-    {node : event.NodeId} {flow flow' : event.FlowId} {e : roce.RoceEmission} {timer : Option U64}
-    {made : image.PacketDescriptor}
-    (run : scalar.selective.send g r s next sourced node count now flow =
-      ok (.Ok (some e, timer), g', r', s', next', sourced')) (built : scalar.qp.data flow' now' e = ok made)
-    (inside : e.psn.val < r.pacer.total_bytes.val) : Made (roce r).fixed made := by
-  obtain ⟨_, ord, _, start, size⟩ := Sizes.selective_send run
+theorem selective_new {c : scalar.host.pair.Context} {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator}
+    {s s' : roce_selective.RoceSelectiveSenderState} {next sourced next' sourced' : U64} {link : image.LinkDescriptor}
+    {rows rows' : scalar.host.RoceRows} {f : scalar.host.pair.Frame}
+    (run : scalar.host.pair.selective_frame c g r s next sourced link rows =
+      ok (.Ok f, g', r', s', next', sourced', rows'))
+    (inside : ∀ ord, roce_selective.next_ordinal r s = ok (some ord) →
+      ord.val * r.pacer.mtu_bytes.val < r.pacer.total_bytes.val) : Made (roce r).fixed f.data := by
+  obtain ⟨e, ord, built, chosen, start, size⟩ := Sizes.selective_frame run
   have at' : e.psn.val = ord.val * r.pacer.mtu_bytes.val := by
     have product := UScalar.mul_equiv ord r.pacer.mtu_bytes
     rw [show UScalar.mul ord r.pacer.mtu_bytes = ok e.psn from start] at product
@@ -812,20 +765,19 @@ theorem selective_new {g g' : image.FlowGeneratorState} {r r' : image.RoceGenera
   have edge : Edge r.pacer.mtu_bytes.val r.pacer.total_bytes.val e.psn.val := .inr (at' ▸ Nat.mul_mod_left _ _)
   have size : e.bytes.val = min r.pacer.mtu_bytes.val (r.pacer.total_bytes.val - e.psn.val) :=
     at' ▸ Sizes.ordinal_size size
-  cases Completion.same built
-  refine ⟨rfl, edge.least inside size, fun n ends => ⟨fun mtu total grid => ?_, fun _ _ _ is => nomatch is⟩, fun _ _ is => (nomatch is), nofun⟩
+  have built := Completion.same built
+  rw [← built]
+  refine ⟨rfl, edge.least (at' ▸ inside ord chosen) size, fun n ends => ⟨fun mtu total grid => ?_, fun _ _ _ is => nomatch is⟩, fun _ _ is => (nomatch is), nofun⟩
   cases ends; cases grid
   exact edge.next size
 
-theorem hpcc_new {g g' : image.FlowGeneratorState} {q q' : hpcc.HpccGenerator}
-    {next sourced next' sourced' count stop now : U64} {node : event.NodeId} {flow flow' : event.FlowId}
-    {parent : event.Event} {tick : scalar.hpcc.TickOutcome} {sent : roce.RoceEmission × U64}
+theorem hpcc_new {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {next sourced count now now' : U64}
+    {node : event.NodeId} {flow flow' : event.FlowId} {sent : roce.RoceEmission × U64} {timer : Option U64} {res}
     {made : image.PacketDescriptor}
-    (run : scalar.hpcc.pace g q next sourced node count parent flow stop =
-      ok (.Ok tick, g', q', next', sourced')) (some' : tick.emission = some sent)
-    (built : scalar.hpcc.data_packet flow' now sent.1 sent.2 = ok (.Ok made)) (whole : (hpcc q).Whole) :
-    Made (hpcc q).fixed made := by
-  obtain ⟨start, inside, wire, size⟩ := Sizes.hpcc_pace run some'
+    (run : scalar.hpcc.emit g q next sourced node count now' flow = ok (.Ok (sent, timer), res))
+    (built : scalar.hpcc.data_packet flow' now sent.1 sent.2 = ok (.Ok made)) (whole : (hpcc q).Whole)
+    (inside : q.next_psn.val < q.pacer.total_bytes.val) : Made (hpcc q).fixed made := by
+  obtain ⟨start, wire, size⟩ := Sizes.hpcc_emit _ run _ _ rfl
   have all : Holds (scalar.hpcc.data_packet flow' now sent.1 sent.2) fun res => ∀ made, res = .Ok made →
       kindOf made.kind = .data ∧ made.size_bytes = sent.2 ∧ SwitchArm.dated made.kind = false ∧
         edgeOf made = some (sent.1.psn.val + sent.1.bytes.val) := by
@@ -856,13 +808,12 @@ theorem hpcc_new {g g' : image.FlowGeneratorState} {q q' : hpcc.HpccGenerator}
     rw [start]
     exact edge.next size
 
-theorem swift_new {node : event.NodeId} {nodes stop seq seq' sourced sourced' : U64} {parent : event.Event}
-    {flow : event.FlowId} {full blocked : Bool} {g g' : image.FlowGeneratorState}
-    {q q' : image.SwiftGenerator} {out : scalar.swift.PaceOut} {made : image.PacketDescriptor}
-    (run : scalar.swift.pace node nodes parent flow stop full blocked g q seq sourced =
-      ok (.Ok out, g', q', seq', sourced')) (fresh : out.data = some made) (whole : (swift q).Whole) :
-    Made (swift q).fixed made := by
-  obtain ⟨inside, size, header, kind⟩ := Sizes.swift_data run fresh
+theorem swift_new {g g' : image.FlowGeneratorState} {q q' : image.SwiftGenerator}
+    {next sourced next' sourced' count : U64} {node : event.NodeId} {parent : event.Event} {flow : event.FlowId}
+    {made : image.PacketDescriptor} {timer : Option U64}
+    (run : scalar.swift.frame g q next sourced node count parent flow = ok (.Ok (made, timer), g', q', next', sourced'))
+    (whole : (swift q).Whole) (inside : q.next_psn.val < q.total_bytes.val) : Made (swift q).fixed made := by
+  obtain ⟨size, header, kind⟩ := Sizes.swift_frame run
   exact ⟨by rw [kind]; rfl, whole.next.least inside size, by simp [edgeOf, kind], fun _ _ is => (nomatch is), fun _ => ⟨_, _, _, _, _, _, rfl⟩⟩
 
 /-- A segment carries at least one byte (`Sizes.Full`), and ends within its flow. -/

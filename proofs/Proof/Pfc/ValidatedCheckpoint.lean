@@ -1,4 +1,4 @@
-import Proof.Pfc.ValidatedRacers
+import Proof.Pfc.ValidatedControls
 
 namespace PfcControl.Validated
 
@@ -27,7 +27,7 @@ theorem Journal.retained (j : Journal log index ctx table initial final xs) (k :
   simpa [j.empty, bits, assignments] using all.1
 
 /-- The same raw input sequence, with repetitions, feeds both the
-controller-state comparison and the race budget. -/
+controller-state comparison and the count of control frames. -/
 theorem Journal.replayed (j : Journal log index ctx table initial final xs)
     {B H : Type} {held : Held B} {history : History H} {b : B} {hist : H}
     {owner : NodeId} {m : PfcIngressState} (p : Usize) (h : p.val < 8)
@@ -42,7 +42,7 @@ theorem Journal.replayed (j : Journal log index ctx table initial final xs)
   rw [← j.retained, ← reads]
   exact mismatch_free p h paused row holding pending enabled run
 
-/-- Natural indices used by the race proof, extending by empty outside
+/-- Natural indices used by the count of control frames, extending by empty outside
 the representable key space. The Rust lane cast happens before lookup. -/
 def pendingBits (table : Address → Option PfcIngressState) (xs : List Command) : Commands :=
   fun l p =>
@@ -52,7 +52,7 @@ def pendingBits (table : Address → Option PfcIngressState) (xs : List Command)
       else []
     else []
 
-theorem Journal.racers (j : Journal log index ctx table initial final xs)
+theorem Journal.commands (j : Journal log index ctx table initial final xs)
     {H : Type} {history : History H} {cur : Option H}
     (reads : match cur with
       | none => ∀ k, log.atKey final k = none

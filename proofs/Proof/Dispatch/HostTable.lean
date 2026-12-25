@@ -87,40 +87,4 @@ theorem table_entry {store : scalar.HostStore} {t : scalar.HostTables} (table : 
     · simp only [unwritten (writeA _) atA, unwritten (writeB _) atB]
     · simp only [retable, unwritten (writeB _) atB]
 
-/-- **`host_state` reads the host of the node**, from any shape of the store. -/
-theorem HostArm.host_seen {x : scalar.TransitionState} {node : image.NodeDescriptor} {s : image.HostState} (whole : x.local_node = none)
-    (host : (states x.hosts)[node.state_slot.val]? = some s) {r : core.result.Result image.HostState scalar.ExecutionError}
-    (run : scalar.TransitionState.host_state x node = ok r) : r = .Ok s := by
-  unfold scalar.TransitionState.host_state at run
-  obtain ⟨r0, slot, run⟩ := bound run
-  simp only [scalar.TransitionState.local_state_slot, scalar.state_slot, whole, lift, bind_ok] at slot
-  obtain rfl := same slot
-  have at' : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
-  rw [← at'] at host
-  generalize UScalar.cast .Usize node.state_slot = slot at run host
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  obtain ⟨o, read, run⟩ := bound run
-  have eq : o = some s := by
-    cases store : x.hosts <;> rw [store] at read host <;>
-      simp only [scalar.HostStore.state, states] at read host
-    · simp at host
-    · split at read
-      · rename_i zero; subst zero; cases same read; simpa using host
-      · rename_i more
-        have : slot.val ≠ 0 := fun zero => more (UScalar.eq_of_val_eq zero)
-        obtain ⟨k, eq⟩ := Nat.exists_eq_succ_of_ne_zero this
-        rw [eq] at host; simp at host
-    · simp only [core.slice.Slice.get, core.slice.index.Usize.get] at read
-      rw [← same read, ← host]; simp [alloc.vec.Vec.deref]
-    · split at read
-      · rename_i zero; subst zero; cases same read; simpa using host
-      · rename_i more
-        have : slot.val ≠ 0 := fun zero => more (UScalar.eq_of_val_eq zero)
-        obtain ⟨k, eq⟩ := Nat.exists_eq_succ_of_ne_zero this
-        rw [eq] at host; simp at host
-    · simp only [core.slice.Slice.get, core.slice.index.Usize.get] at read
-      rw [← same read, ← host]; simp [alloc.vec.Vec.deref]
-  subst eq
-  exact (same run).symm
-
 end DispatchProof

@@ -8,8 +8,7 @@
 # 500,000 B from host 3 to host 0. It shares the stages' DCQCN settings, class 3 data
 # and class 0 feedback. Starting it at 100 us keeps class 3 paused on host 3 at a stage
 # release even with ACKs and NACKs taking priority in the host queue.
-# The first tick parks the stage at release. RESUME restarts it on the original pacing
-# grid, and all stages finish without drops.
+# The stage waits at the card of host 3 until RESUME, and all stages finish without drops.
 seed = 42
 edges = [[0, 1], [1, 2], [2, 3]]
 hosts = [0, 1, 2, 3]
@@ -54,7 +53,6 @@ g = 0.00390625
 ai_rate_gbps = 0.005
 hai_rate_gbps = 0.05
 rp_timer_ns = 50000
-pacing_interval_ns = 1000
 
 [collective.traffic.roce]
 retransmit_timeout_ns = 1000000
@@ -79,7 +77,6 @@ g = 0.00390625
 ai_rate_gbps = 0.005
 hai_rate_gbps = 0.05
 rp_timer_ns = 50000
-pacing_interval_ns = 1000
 
 [flow.traffic.roce]
 retransmit_timeout_ns = 1000000

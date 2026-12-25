@@ -52,6 +52,8 @@ variable {n : Node} {A : Owned} {o : State × State} {g l : State} {p : Packet} 
 /-- The timer token of an HPCC pair. -/
 def paces (k : image.PacketKind) : Bool := match k with | .HpccPacingTimer => true | _ => false
 
+theorem paces_token {k : image.PacketKind} (h : paces k = true) : token k = true := by cases k <;> first | rfl | cases h
+
 /-- A packet with a telemetry record. -/
 def carries (k : image.PacketKind) : Bool := match k with | .HpccData _ | .HpccAck _ | .HpccNack _ => true | _ => false
 
@@ -80,21 +82,6 @@ theorem arrival_hpcc {x : State} (plain : x.has_selective_roce = false) : scalar
   rw [plain]
   forms
   cases kind <;> simp only [carries, Bool.false_eq_true, ite_false, ite_true] <;> first | (unfold arrive plainly ending; peel) | (unfold hears ending; peel)
-
-theorem pacing_hpcc (x : State) : scalar.host.TransitionState.host_pacing_timer true S false x n parent children = (do
-    let r ← scalar.TransitionState.packet x parent.payload
-    match r with
-    | .Err e => ok (.Err e, x, children)
-    | .Ok p =>
-      if paces p.kind then scalar.host.TransitionState.host_hpcc_pacing_timer x n parent p children
-      else if token p.kind then scalar.host.TransitionState.host_roce_pacing_timer true x n parent p children
-      else tick S false x n parent p children) := by
-  unfold scalar.host.TransitionState.host_pacing_timer
-  refine congrArg (Std.bind _) (funext fun r => ?_)
-  obtain ⟨id, flow, size, ecn, kind⟩ | e := r
-  · forms
-    cases kind <;> simp only [paces, tick, token, notice] <;> forms <;> peel
-  · forms
 
 theorem timeout_hpcc (x : State) :
     scalar.host.timeout.TransitionState.host_retransmission_timeout true S false x n parent children = (do
@@ -145,42 +132,6 @@ theorem remote_arrival_hpcc (T : Twin n A o g l) (host : n.kind = .Host) (mine :
   · exact hears_agree T host mine' out' on
   · exact arrive_agree T host mine' here' out' key on nofun (key ▸ plain y here)
 
-/-- **A pacing timer expires at a host in a run with HPCC.** The call owns the packet of the timer, unless it is the token of a pair. -/
-theorem pacing_hpcc_agree (T : Twin n A o g l) (host : n.kind = .Host) (which : Chosen n g) (alone : g.has_selective_roce = false) (out : parent.payload.val ∉ waiting l)
-    (on : false = o.1.spray.isSome)
-    (mine : ∀ x, packets g parent.payload.val = some x → token x.descriptor.kind = false → paces x.descriptor.kind = false →
-      A parent.payload.val ∧ A.first parent.payload.val ∧ picked g.spray parent.payload.val = none) :
-    Agree (Step fun _ _ x y => Alongside n A o x y)
-      (scalar.host.TransitionState.dispatch_host_pacing_timer true false g n parent children) (scalar.host.TransitionState.dispatch_host_pacing_timer true false l n parent children) := by
-  unfold scalar.host.TransitionState.dispatch_host_pacing_timer
-  rw [alone, T.alone which alone]
-  simp only [Bool.false_eq_true, ite_false]
-  rw [pacing_hpcc, pacing_hpcc]
-  rintro ⟨_, _⟩ ⟨_, _⟩ one two
-  obtain ⟨p | _, readG, one⟩ := bound one
-  swap
-  · cases same one; exact .left
-  obtain ⟨p' | _, readL, two⟩ := bound two
-  swap
-  · cases same two; exact .right
-  have near : Near p p' := token_agree T _ _ readG readL _ _ rfl rfl
-  have kind : p'.kind = p.kind := by obtain ⟨_, rfl, _⟩ := near; rfl
-  dsimp only at one two
-  rw [kind] at two
-  cases pace : paces p.kind <;> simp only [pace, Bool.false_eq_true, ite_false, ite_true] at one two
-  swap
-  · obtain ⟨_, rfl, _⟩ := near
-    exact pair_timer_agree (K := 2#u8) (H := true) T host _ _ one two
-  cases tok : token p.kind <;> simp only [tok, Bool.false_eq_true, ite_false, ite_true] at one two
-  swap
-  · obtain ⟨_, rfl, _⟩ := near
-    exact pair_timer_agree (K := 0#u8) (H := true) T host _ _ one two
-  refine tick_agree T host near (fun _ => ?_) out on _ _ one two
-  obtain ⟨_, here, rfl⟩ := read T.store readG
-  have ⟨own, first, bare⟩ := mine _ here tok pace
-  have ⟨eq, key⟩ := arrived_agree T own _ _ readG readL _ _ rfl rfl
-  exact ⟨eq, key, own, first, bare⟩
-
 /-- If the serial engine has a packet of the kind `f` for the payload, the worker has a packet for it. Then both engines answer in the same way whether the packet is of this kind. -/
 theorem kinds_agree {f : image.PacketKind → Bool} (T : Twin n A o g l) (known : ∀ x, packets g parent.payload.val = some x → f x.descriptor.kind = true → packets l parent.payload.val ≠ none) :
     Agree (fun a b => a.any (f ·.descriptor.kind) = b.any (f ·.descriptor.kind))
@@ -208,7 +159,7 @@ theorem kinds_agree {f : image.PacketKind → Bool} (T : Twin n A o g l) (known 
 
 /-- **A retransmission timer expires at a host in a run with HPCC.** `known`: the worker has the timer token of a pair if the serial engine has it. -/
 theorem timeout_hpcc_agree (T : Twin n A o g l) (host : n.kind = .Host) (which : Chosen n g) (alone : g.has_selective_roce = false)
-    (known : ∀ x, packets g parent.payload.val = some x → token x.descriptor.kind = true ∨ paces x.descriptor.kind = true → packets l parent.payload.val ≠ none) :
+    (known : ∀ x, packets g parent.payload.val = some x → token x.descriptor.kind = true → packets l parent.payload.val ≠ none) :
     Agree (Step fun _ _ x y => Alongside n A o x y)
       (scalar.host.timeout.TransitionState.dispatch_host_retransmission_timeout true false g n parent children)
       (scalar.host.timeout.TransitionState.dispatch_host_retransmission_timeout true false l n parent children) := by
@@ -216,7 +167,7 @@ theorem timeout_hpcc_agree (T : Twin n A o g l) (host : n.kind = .Host) (which :
   rw [alone, T.alone which alone]
   simp only [Bool.false_eq_true, ite_false]
   rw [timeout_hpcc, timeout_hpcc]
-  refine Agree.call (fun a b x y => And.intro (kinds_agree T (fun x h is => known x h (.inr is)) a b x y) (kinds_agree T (fun x h is => known x h (.inl is)) a b x y)) ?_
+  refine Agree.call (fun a b x y => And.intro (kinds_agree T (fun x h is => known x h (paces_token is)) a b x y) (kinds_agree T (fun x h is => known x h is) a b x y)) ?_
   intro a b ⟨pace, tok⟩
   rw [pace, tok]
   walk

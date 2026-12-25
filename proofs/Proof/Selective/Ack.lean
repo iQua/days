@@ -1,613 +1,295 @@
-import Proof.Selective.Choice
+import Proof.Roce.Feedback
+import Proof.Selective.Control
 
-/-! # The ACK of a selective sender
+/-!
+# An ACK at a sender with selective recovery
 
-`ack_refines`: the shipped `scalar.selective.feedback_ack` is `onAck` of the specification. -/
+`selective::feedback_ack` is `onAck` of the specification, together with `control` for the rate.
+-/
 
 namespace SelectiveProof
 
-open Aeneas Aeneas.Std Result Protocols RustTime RustTime.image RustTime.roce RustTime.event
-  RustTime.roce_selective RustTime.scalar RustTime.scalar.selective SelectiveSpec
-open dcqcn (DcqcnController DcqcnAdvance)
-open PfcControl.Grid (senderConfig status)
-open LeanGuard.Days.Roce (Pacer Status)
+open Aeneas Aeneas.Std Result Protocols RustTime RustTime.event RustTime.image RustTime.roce RustTime.dcqcn SelectiveSpec
+open RustTime.roce_selective hiding need
+open RoceProof (senderConfig rate enabled note note_spec prior_refines action_refines Combined)
+open CardProof (ran)
+open DcqcnProof (counts)
 
-/-- The look at a parked tick after an echo. -/
-theorem look_plain {g : FlowGeneratorState} {r : RoceGenerator} {d : DcqcnController} {now stop : U64}
-    {v : FlowGeneratorState × RoceGenerator × Option U64} (run : (if r.variable_window then
-        if r.window_parked then do
-          let (t, g', r') ← scalar.recheck_window_park_due g { r with controller := d } now stop
-          ok (g', r', t)
-        else ok (g, { r with controller := d }, none)
-      else ok (g, { r with controller := d }, none)) = ok v) :
-    Looked g v.1 { r with controller := d } v.2.1 true now.val stop.val none v.2.2 := by
-  by_cases vary : r.variable_window = true
-  · by_cases parked : r.window_parked = true
-    · rw [ite_eq_left vary, ite_eq_left parked] at run
-      obtain ⟨⟨t, g', r'⟩, looked, run⟩ := bind_eq_ok run
-      simp only [uncurry_apply_pair, ok.injEq] at run
-      subst run
-      exact recheck_refines (r := { r with controller := d }) parked looked
-    · rw [ite_eq_left vary, ite_eq_right parked, ok.injEq] at run
-      subst run
-      exact ⟨fun no => by simp [parked] at no, fun _ => ⟨rfl, rfl, rfl⟩⟩
-  · rw [ite_eq_right vary, ok.injEq] at run
-    subst run
-    exact ⟨fun no => by simp [vary] at no, fun _ => ⟨rfl, rfl, rfl⟩⟩
+variable {g g' : FlowGeneratorState} {r r' : RoceGenerator} {s s' : RoceSelectiveSenderState}
 
-/-- The same look after a restart: a tick that the restart armed stays. -/
-theorem look_tick {g : FlowGeneratorState} {r : RoceGenerator} {d : DcqcnController} {now stop : U64}
-    {val : Option U64} {v : FlowGeneratorState × RoceGenerator × Option U64}
-    (idle : r.window_parked = true → val = none) (run : (if r.variable_window then
-        if r.window_parked then
-          match val with
-          | none => do
-            let (t, g', r') ← scalar.recheck_window_park_due g { r with controller := d } now stop
-            ok (g', r', t)
-          | some _ => ok (g, { r with controller := d }, val)
-        else ok (g, { r with controller := d }, val)
-      else ok (g, { r with controller := d }, val)) = ok v) :
-    Looked g v.1 { r with controller := d } v.2.1 true now.val stop.val val v.2.2 := by
-  by_cases parked : r.window_parked = true
-  · obtain rfl := idle parked
-    exact look_plain run
-  · have run : ok (g, { r with controller := d }, val) = ok v := by
-      simpa only [parked, Bool.false_eq_true, ite_false, ite_self] using run
-    rw [ok.injEq] at run
-    subst run
-    exact ⟨fun no => by simp [parked] at no, fun _ => ⟨rfl, rfl, rfl⟩⟩
+theorem Stands.noted (h : Stands g r s) (n : U64) : Stands (note g n) r s :=
+  ⟨h.kind, facts_iff.mpr {h.inv.facts with}, h.cursor, h.ready, h.kept, h.outstanding, h.unacknowledged⟩
 
-/-- The echo and the look, as one step. -/
-theorem feed_look {fed : Bool} {c : DcqcnController} {now stop : U64} {k : DcqcnAdvance} {g : FlowGeneratorState}
-    {r : RoceGenerator} {before : Option U64}
-    {p : DcqcnController → Result (FlowGeneratorState × RoceGenerator × Option U64)}
-    {y : FlowGeneratorState × RoceGenerator × DcqcnAdvance × Option U64}
-    (look : ∀ {d v}, p d = ok v → Looked g v.1 { r with controller := d } v.2.1 true now.val stop.val before v.2.2)
-    (run : (if fed then do
-        let (a, d) ← DcqcnController.on_feedback c now
-        let i ← k.alpha_ticks + a.alpha_ticks
-        let i1 ← k.increase_fires + a.increase_fires
-        let i2 ← k.decrease_cuts + a.decrease_cuts
-        let (g, r, t) ← p d
-        ok (g, r, ({ alpha_ticks := i, increase_fires := i1, decrease_cuts := i2 } : DcqcnAdvance), t)
-      else ok (g, { r with controller := c }, k, before)) = ok y) :
-    ∃ d, (if fed then ∃ a, DcqcnController.on_feedback c now = ok (a, d) else d = c) ∧
-      Looked g y.1 { r with controller := d } y.2.1 fed now.val stop.val before y.2.2.2 := by
-  have step := feed_step run
-  cases fed with
-  | true =>
-    simp only [ite_true] at step ⊢
-    obtain ⟨a, d, made, looked⟩ := step
-    exact ⟨d, ⟨a, made⟩, look looked⟩
-  | false =>
-    simp only [Bool.false_eq_true, ite_false] at step ⊢
-    subst step
-    exact ⟨c, rfl, .same _ _ _ _ _⟩
+theorem uses_dcqcn (a : RoceGenerator) :
+    RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq a.congestion_control .Dcqcn = ok (enabled a) := by
+  cases kind : a.congestion_control <;> simp [enabled, senderConfig, kind,
+    RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq, RoceCongestionControl.read_discriminant]
 
-theorem froze_only {y : Bool} {old total una : U64} {r : RoceGenerator} (run : (if old < total then
-      if una ≥ total then
-        RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq r.congestion_control .Dcqcn else ok false
-    else ok false) = ok y) :
-    y = (decide (old.val < total.val) && decide (total.val ≤ una.val) && RoceProof.enabled r) := by
-  simp only [mode_test, ge_iff_le, UScalar.le_equiv, UScalar.lt_equiv] at run
-  by_cases open' : old.val < total.val
-  · by_cases full : total.val ≤ una.val <;> simp only [open', full, ite_true, ite_false, ok.injEq] at run <;>
-      simp [open', full, ← run]
-  · simp only [open', ite_false, ok.injEq] at run
-    simp [open', ← run]
+/-- The test of an echo: it reaches the controller only if the sender is not at its end. -/
+theorem echo_call {q r₄ : RoceGenerator} {z s₄ : RoceSelectiveSenderState} {echo done fed : Bool}
+    (complete : is_complete q z = ok done)
+    (run : (if echo then do
+        let b1 ← is_complete q z
+        if b1 then ok (q, z, false) else do
+          let (rg, b2) ← if z.exhausted then ok (q, false) else do
+            let cc ← RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq q.congestion_control .Dcqcn
+            ok (q, cc)
+          ok (rg, z, b2)
+      else ok (q, z, false)) = ok (r₄, s₄, fed)) :
+    r₄ = q ∧ s₄ = z ∧ fed = (echo && !done && !z.exhausted && enabled q) := by
+  simp only [complete, uses_dcqcn, bind_ok] at run
+  cases echo <;> cases done <;> cases up : z.exhausted <;>
+    simp only [up, Bool.false_eq_true, ite_true, ite_false, bind_ok, uncurry_apply_pair] at run <;>
+    cases CardProof.same run <;> simp
 
-theorem stage_only {r : RoceGenerator} {s : RoceSelectiveSenderState} {old total ord : U64} {is_stage : Bool}
-    {y : RocePacer × RoceSelectiveSenderState × Option (U64 × U64 × U64)} (run : (if old < total then
-        if r.snd_una ≥ total then
-          if is_stage then do
-            let bytes ← roce_selective.size_of_ord r.pacer.mtu_bytes r.pacer.total_bytes ord
-            let (o3, i) ← match s.first_send_time_ns with
-              | none => ok (none, 0#u64)
-              | some t => ok (s.first_send_time_ns, t)
-            ok (r.pacer, { s with first_send_time_ns := o3 }, some (r.snd_una, i, bytes))
-          else ok (r.pacer, s, none)
-        else ok (r.pacer, s, none)
-      else ok (r.pacer, s, none)) = ok y) : ∃ o, y = (r.pacer, s, o) := by
-  split_ifs at run
-  · obtain ⟨_, -, run⟩ := bind_eq_ok run
-    cases first : s.first_send_time_ns <;>
-      simp only [first, bind_ok, uncurry_apply_pair, ok.injEq] at run <;>
-      exact ⟨_, by rw [← run, ← first]⟩
-  all_goals exact ⟨_, (ok_eq run).symm⟩
+/-- The first test of a reply: whether the sender is at its end. -/
+theorem halt_spec {frozen : Bool} (h : SenderInv g r s)
+    (run : (do
+      let b ← is_complete r s
+      if b then ok (s, true) else ok (s, s.exhausted)) = ok (s', frozen)) : s' = s ∧ frozen = ended r s := by
+  rw [complete_spec h, bind_ok] at run
+  unfold ended
+  split at run <;> cases CardProof.same run <;> rename_i done
+  · exact ⟨rfl, by rw [done]; rfl⟩
+  · exact ⟨rfl, by rw [Bool.eq_false_iff.mpr done]; rfl⟩
 
-/-- The same echo where no tick can be parked. -/
-theorem feed_only {fed vary : Bool} {c : DcqcnController} {now : U64} {k : DcqcnAdvance}
-    {y : DcqcnController × DcqcnAdvance} (run : (if fed then do
-        let (a, d) ← DcqcnController.on_feedback c now
-        let i ← k.alpha_ticks + a.alpha_ticks
-        let i1 ← k.increase_fires + a.increase_fires
-        let i2 ← k.decrease_cuts + a.decrease_cuts
-        let e ← if vary then ok d else ok d
-        ok (e, ({ alpha_ticks := i, increase_fires := i1, decrease_cuts := i2 } : DcqcnAdvance))
-      else ok (c, k)) = ok y) :
-    if fed then ∃ a, DcqcnController.on_feedback c now = ok (a, y.1) else y.1 = c := by
-  cases fed with
-  | false =>
-    simp only [Bool.false_eq_true, ite_false, ok.injEq] at run ⊢
-    rw [← run]
-  | true =>
-    simp only [ite_true] at run ⊢
-    obtain ⟨⟨a, d⟩, made, run⟩ := bind_eq_ok run
-    simp only [uncurry_apply_pair] at run
-    obtain ⟨_, -, run⟩ := bind_eq_ok run
-    obtain ⟨_, -, run⟩ := bind_eq_ok run
-    obtain ⟨_, -, run⟩ := bind_eq_ok run
-    simp only [ite_self, bind_ok, ok.injEq] at run
-    rw [← run]
-    exact ⟨a, made⟩
-
-theorem total_le_frontier {mtu total : Nat} (some : 0 < mtu) : total ≤ totalPackets mtu total * mtu := by
-  unfold totalPackets
-  have := Nat.lt_div_mul_add (a := total + mtu - 1) some
-  omega
-
-/-- The code compares bytes, and the specification compares ordinals. -/
-theorem complete_bytes {g r s} (h : Facts g r s) (ack : Nat) :
-    isComplete (selectiveConfig r s ack) (selectiveSenderState g r s) =
-      decide (r.pacer.total_bytes.val ≤ r.snd_una.val) := by
-  have una := h.una
-  change decide (s.una_ord.val ≥ totalPackets r.pacer.mtu_bytes.val r.pacer.total_bytes.val) = _
-  rw [decide_eq_decide]
+/-- All bytes are acknowledged just if all packets are. -/
+theorem complete_bytes (h : SenderInv g r s) : r.pacer.total_bytes.val ≤ r.snd_una.val ↔
+    totalPackets r.pacer.mtu_bytes.val r.pacer.total_bytes.val ≤ s.una_ord.val := by
+  have f := h.facts
+  have una := f.una
+  unfold frontierBytes at una
   constructor
   · intro done
-    have full := Nat.le_trans (total_le_frontier (total := r.pacer.total_bytes.val) h.mtu) (Nat.mul_le_mul_right _ done)
-    rw [una, frontierBytes]
+    by_contra more
+    have := packet_start (total := r.pacer.total_bytes.val) f.mtu (Nat.lt_of_not_le more)
     omega
   · intro done
-    by_contra more
-    have := frontier_mul_lt_total h.mtu (Nat.lt_of_not_le more)
-    unfold frontierBytes at una
+    have full : r.pacer.total_bytes.val ≤ totalPackets r.pacer.mtu_bytes.val r.pacer.total_bytes.val * r.pacer.mtu_bytes.val := by
+      unfold totalPackets
+      have := Nat.lt_div_mul_add (a := r.pacer.total_bytes.val + r.pacer.mtu_bytes.val - 1) f.mtu
+      omega
+    have := full.trans (Nat.mul_le_mul_right _ done)
     omega
 
-theorem Chosen.settled {g g' r r' d s stop within t y G} {parked : GeneratorStatus} (ack : Nat)
-    (h : Chosen g g' r r' d s stop within t y) (config : d.config = r.controller.config)
-    (keeps : s.exhausted = false → parked = g'.next_emission.status)
-    (run : settle_selective_sender g' r' s parked = ok G) :
-    let y' := settleSelective (selectiveConfig r s ack) (rate r') y.1 y.1.status
-    selectiveSenderState {G with kind := .Roce r'} r' s = y' ∧ Live {G with kind := .Roce r'} r' s ∧
-      t.map UScalar.val = armedTick (selectiveSenderState g r s) y' := by
-  obtain ⟨view, inv⟩ := settles h.live.valid.inv h.live.valid.cursor ack keeps run (.Roce r')
-  have same : selectiveConfig r' s ack = selectiveConfig r s ack := by
-    obtain ⟨a, p, w, rfl⟩ := h.sender
-    unfold selectiveConfig
-    exact congrArg (fun z => Config.mk z ack s.reorder_packets.val s.retry_limit.val) (RoceProof.same_config r d config)
-  rw [same, h.state] at view
-  exact ⟨view, ⟨⟨inv, h.live.valid.cursor, h.live.valid.parked⟩, h.live.ready⟩, by rw [armedTick_settle]; exact h.tick⟩
+/-- **What an ACK does.** `k` counts the timers of the controller, and `bytes` is the size of the packet that the ACK answers. A
+stage of a collective ends with the ACK that acknowledges its last packet. -/
+structure Acks (node : NodeId) (parent : Event) (flow : FlowId) (hdr : RoceSelectiveAckHeader) (priority : U8) (stage full : Bool)
+    (stop : U64) (g : FlowGeneratorState) (r : RoceGenerator) (s : RoceSelectiveSenderState)
+    (out : scalar.selective.SelectiveFeedbackResult) (g' : FlowGeneratorState) (r' : RoceGenerator) (s' : RoceSelectiveSenderState)
+    (k : DcqcnAdvance) : Prop where
+  /-- The packet that the ACK answers is one of the flow. -/
+  offset : 0 ≤ ((ackOf r hdr).cackOrd : Int) + hdr.trigger_offset.val
+  step : onAck (conf r s) (rate r') parent.key.time_ns.val stop.val (ackOf r hdr) (selectiveSenderState g r s) =
+    some (selectiveSenderState g' r' s', ⟨out.timers.superseded_ns.map (·.val), out.timers.timer_ns.map (·.val)⟩)
+  reacts : Reacts g r s hdr.ce_echo parent.key.time_ns out.timers.tick_ns g' r' s' k
+  line : out.dcqcn = controlRow parent.key node flow full (cuts r s s' hdr.ce_echo) (finishes r s s') parent.key.time_ns
+    r.controller r'.controller k
+  row : Rowed full out.record fun x => Shows x parent.key node flow .Ack priority g r s g' r' s' (some hdr) none (some hdr.ce_echo)
+    none none
+  stage : ∃ bytes : U64, bytes.val = sizeOfOrd r.pacer.mtu_bytes.val r.pacer.total_bytes.val (ackOf r hdr).triggerOrd ∧
+    out.completed_stage = if stage = true ∧ r.snd_una.val < r.pacer.total_bytes.val ∧ r.pacer.total_bytes.val ≤ r'.snd_una.val
+      then some (r'.snd_una, s'.first_send_time_ns.getD 0#u64, bytes) else none
 
-theorem armedTick_before {a b y : SelectiveSenderState} (same : a.pacer = .armed ↔ b.pacer = .armed) :
-    armedTick a y = armedTick b y := by
-  simp only [armedTick, ne_eq, same]
-
-theorem echoRearm_off (c : Config) (now sooner : Nat) (within : Bool) (f : Option Nat) (x : SelectiveSenderState) :
-    echoRearm c now sooner false within f x = (x, none) := by
-  cases f <;> simp [echoRearm]
-
-theorem noted {g g1 : FlowGeneratorState} {node : NodeId} {n : Unit}
-    (run : scalar.qp.note_feedback g node = ok (.Ok n, g1)) :
-    ∃ n, g1 = {g with feedback := {g.feedback with arrivals := n}} := by
-  unfold scalar.qp.note_feedback at run
-  obtain ⟨o, -, run⟩ := bind_eq_ok run
-  cases o with
-  | none =>
-    simp [core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch,
-      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-  | some o =>
-    simp only [core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch, bind_ok, ok.injEq,
-      Prod.mk.injEq] at run
-    exact ⟨_, run.2.symm⟩
-
-theorem ackUpdate_rise {g r s} (h : Facts g r s) (c : Config) (now : Nat) (a : SelectiveAck)
-    (low : a.cackOrd ≤ s.high_ord.val) :
-    s.una_ord.val ≤ (ackUpdate c now a (selectiveSenderState g r s)).1.unaOrd :=
-  Nat.le_trans (Nat.le_max_left _ _) (closed_base s.una_ord.val a.cackOrd s.high_ord.val a.triggerOrd a.sackBaseOrd
-    a.sackBitmap _ (sliceSet_sorted s.acked s.una_ord.val s.high_ord.val) (Nat.max_le.mpr ⟨h.order, low⟩))
-
-set_option hygiene false in
-/-- The steps after the choice of the pacer, which three of the four branches write. -/
-local macro "ack_tail" look:term : tactic => `(tactic| (
-  obtain ⟨_, step, run⟩ := bind_eq_ok run
-  obtain rfl := froze_step step
+/-- **`selective::feedback_ack` is `onAck`**, with `control` for the rate, and the sender stands. The generator first counts one more
+reply (`note`). -/
+theorem ack_spec {node : NodeId} {parent : Event} {packet : PacketDescriptor} {hdr : RoceSelectiveAckHeader} {priority : U8}
+    {stop : U64} {stage full : Bool} {out : scalar.selective.SelectiveFeedbackResult} (stands : Stands g r s)
+    (run : scalar.selective.feedback_ack g r s node parent packet hdr priority stop stage full = ok (.Ok out, g', r', s')) :
+    ∃ n, n.val = g.feedback.arrivals.val + 1 ∧ Stands g' r' s' ∧
+      ∃ k, Acks node parent packet.flow hdr priority stage full stop (note g n) r s out g' r' s' k := by
+  unfold scalar.selective.feedback_ack at run
+  obtain ⟨⟨res, g₁⟩, counted, run⟩ := ran run
   simp only [uncurry_apply_pair] at run
-  obtain ⟨_, step, run⟩ := bind_eq_ok run
-  obtain ⟨d0, k0, rfl, one⟩ := settle_step step
+  pass run as none_
+  obtain ⟨n, rfl, count⟩ := note_spec counted
+  refine ⟨n, count, ?_⟩
+  clear counted count
+  have stands := stands.noted n
+  generalize note g n = g at stands run
+  obtain ⟨before, seen, run⟩ := ran run
+  have seen := seen_spec stands seen
+  obtain ⟨b, asked, run⟩ := ran run
+  obtain ⟨⟨s₀, frozen⟩, choice, run⟩ := ran run
+  obtain ⟨rfl, rfl⟩ := halt_spec stands.inv (by rw [asked, bind_ok]; exact choice)
   simp only [uncurry_apply_pair] at run
-  obtain ⟨_, step, run⟩ := bind_eq_ok run
-  first
-    | obtain rfl := echo_step (known d0 _ _ _) step
-    | obtain rfl := echo_step_with (known d0 _ _ _) step
+  -- the controller up to the present
+  obtain ⟨⟨o, c'⟩, first, run⟩ := ran run
   simp only [uncurry_apply_pair] at run
-  obtain ⟨⟨g2, r2, k2, t⟩, step, run⟩ := bind_eq_ok run
-  obtain ⟨d, two, looked⟩ := feed_look $look step
+  obtain ⟨x', counting, run⟩ := ran run
+  -- the acknowledgment
+  obtain ⟨⟨res, r₁, s₁⟩, acked, run⟩ := ran run
   simp only [uncurry_apply_pair] at run
-  obtain ⟨_, step, run⟩ := bind_eq_ok run
-  obtain ⟨dtr, rfl⟩ := note_step (f := fun z => (r2, packet, z)) step
-  simp only [uncurry_apply_pair] at run
-  obtain ⟨G, settled, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, step, run⟩ := bind_eq_ok run
-  obtain ⟨stage, rfl⟩ := stage_step step
-  simp only [uncurry_apply_pair] at run
-  have ends : o.timers = ⟨u.superseded_deadline_ns, u.armed_deadline_ns, t⟩ ∧ g' = {G with kind := .Roce r2} ∧
-      r' = r2 ∧ s' = s1 := by
-    cases before with
-    | none =>
-      simp only [ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at run
-      obtain ⟨rfl, rfl, rfl, rfl⟩ := run
-      exact ⟨rfl, rfl, rfl, rfl⟩
-    | some b =>
-      obtain ⟨_, -, run⟩ := bind_eq_ok run
-      obtain ⟨_, -, run⟩ := bind_eq_ok run
-      simp only [ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at run
-      obtain ⟨rfl, rfl, rfl, rfl⟩ := run
-      exact ⟨rfl, rfl, rfl, rfl⟩
-  clear run))
-
-theorem ack_refines {g g' : FlowGeneratorState} {r r' : RoceGenerator} {s s' : RoceSelectiveSenderState}
-    {node : NodeId} {parent : Event} {packet : PacketDescriptor} {hdr : RoceSelectiveAckHeader} {cls : U8}
-    {stop : U64} {is_stage full : Bool} {o : SelectiveFeedbackResult} (ack : Nat) (l : Live g r s)
-    (run : feedback_ack g r s node parent packet hdr cls stop is_stage full = ok (.Ok o, g', r', s')) :
-    let c := selectiveConfig r s ack
-    let x := selectiveSenderState g r s
-    let now := parent.key.time_ns.val
-    ∃ within out, onAck c (rate r') now (due r') (ackOf r hdr) within (floor g r) x = some out ∧
-      Reacted g g' r r' s s' stop.val within o.timers.tick_ns out ∧
-      ⟨o.timers.superseded_ns.map UScalar.val, o.timers.timer_ns.map UScalar.val⟩ = out.timerChange ∧
-      Controlled r r'.controller (reactTo r (!isComplete c x && isComplete c out.state && RoceProof.enabled r)
-        (hdr.ce_echo && !isComplete c out.state && !s.exhausted && RoceProof.enabled r) now
-        (if isComplete c x || s.exhausted then DcqcnProof.state r.controller
-          else (LeanGuard.Days.Dcqcn.materialize (DcqcnProof.cfg r.controller.config)
-            (DcqcnProof.state r.controller) now).1)) := by
-  intro c x now
-  unfold feedback_ack at run
-  obtain ⟨⟨n, g1⟩, counted, run⟩ := bind_eq_ok run
-  simp only [uncurry_apply_pair] at run
-  cases n with
-  | Err e =>
-    simp [core.result.Result.Insts.CoreOpsTry.branch,
-      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-  | Ok n =>
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  have counted : ∃ n, g1 = {g with feedback := {g.feedback with arrivals := n}} := noted counted
-  obtain ⟨n, rfl⟩ := counted
-  obtain ⟨before, -, run⟩ := bind_eq_ok run
-  rw [is_complete_refines (ackSize := ack) l.valid.inv] at run
-  simp only [bind_ok] at run
-  obtain ⟨⟨s0, fixed⟩, choice, run⟩ := bind_eq_ok run
-  have choice : s0 = s ∧ fixed = (isComplete c x || s.exhausted) := by
-    cases done : isComplete (selectiveConfig r s ack) (selectiveSenderState g r s) <;>
-      simp only [done, Bool.false_eq_true, ite_false, ite_true, ok.injEq, Prod.mk.injEq] at choice <;>
-      simp [← choice.1, ← choice.2]
-  obtain ⟨rfl, rfl⟩ := choice
-  simp only [uncurry_apply_pair] at run
-  obtain ⟨⟨a, c0⟩, advanced, run⟩ := bind_eq_ok run
-  obtain ⟨control, late⟩ := advance_refines l.ready advanced
-  simp only [uncurry_apply_pair] at run
-  obtain ⟨advance, -, run⟩ := bind_eq_ok run
-  obtain ⟨⟨u, r1, s1⟩, applied, run⟩ := bind_eq_ok run
-  simp only [uncurry_apply_pair] at run
-  cases u with
+  cases res with
   | Err e => simp at run
   | Ok u =>
   cases u with
   | none => simp at run
   | some u =>
   dsimp only at run
-  have l1 : Live {g with feedback := {g.feedback with arrivals := n}} r s0 :=
-    ⟨⟨facts_iff.mpr {l.valid.inv.facts with}, l.valid.cursor, l.valid.parked⟩, l.ready⟩
-  have moved := control.live l1
-  obtain ⟨whole, legal, old, parks, inv, cur, same, ended, going⟩ := ack_applied ack moved.valid applied
-  have after := same.live inv cur moved
-  have config := (same.config ack).trans (control.selective ack)
-  have mode : RoceProof.enabled r1 = RoceProof.enabled r := by
-    obtain ⟨⟨_, _, _, rfl, -⟩, -⟩ := same; rfl
-  have held : r1.controller = c0 := by
-    obtain ⟨⟨_, _, _, rfl, -⟩, -⟩ := same; rfl
-  have pacer : r1.pacer = r.pacer := by
-    obtain ⟨⟨_, _, _, rfl, -⟩, -⟩ := same; rfl
-  let X := selectiveSenderState {g with feedback := {g.feedback with arrivals := n}} r1 s1
-  have known : ∀ d f a w, is_complete {r1 with
-      controller := d, pacer := {r1.pacer with first_pacing_time_ns := f}, pacer_armed := a, window_parked := w} s1 =
-        ok (isComplete c X) := by
-    intro d f a w
-    have := is_complete_refines (ackSize := ack) inv
-    rw [config] at this
-    exact this
-  have exhausted : s1.exhausted = s0.exhausted := by
-    cases off : s0.exhausted with
-    | true => rw [(ended off).2.1, off]
-    | false => exact congrArg SelectiveSenderState.exhausted (going off).1 |>.trans off
-  have rise : s0.una_ord.val ≤ s1.una_ord.val := by
-    cases off : s0.exhausted with
-    | true => rw [(ended off).2.1]
-    | false =>
-      have up := ackUpdate_rise moved.valid.inv.facts c now (ackOf r hdr) (by
-        simp only [legalAckAnchor, Bool.and_eq_true, decide_eq_true_eq] at legal
-        exact legal.1.1.1.1.1)
-      exact up.trans (le_of_eq (congrArg SelectiveSenderState.unaOrd (going off).1).symm)
-  have done0 : isComplete c x = decide (r.pacer.total_bytes.val ≤ r.snd_una.val) := complete_bytes l.valid.inv.facts ack
-  have done1 : isComplete c X = decide (r.pacer.total_bytes.val ≤ r1.snd_una.val) := by
-    have := complete_bytes inv.facts ack
-    rw [config, pacer] at this
-    exact this
-  have stays : isComplete c x = true → isComplete c X = true := fun done =>
-    decide_eq_true (Nat.le_trans (of_decide_eq_true done) rise)
+  -- the end of the sender, or a cut of the rate, or neither
+  have prior := prior_refines (ended r s₀) r parent.key.time_ns stands.ready
+  obtain ⟨a₀, c₀, prior₀⟩ := prior
+  obtain ⟨rfl, rfl⟩ := prior_same prior₀ first counting
+  have inv₀ : SenderInv g { r with controller := c' } s₀ :=
+    facts_iff.mpr {stands.inv.facts with rate := by rw [prior₀.config]; exact stands.inv.facts.rate}
+  obtain ⟨state, inv, cursor, same, ⟨old, trig, near, far⟩, up, rise⟩ := ack_applied minAckSizeBytes inv₀ stands.cursor acked
+  obtain ⟨x, c, d, k, acted⟩ := action_refines r (ended r s₀) (finishes r s₀ s₁) (cuts r s₀ s₁ hdr.ce_echo) parent.key.time_ns
+    stands.ready finishes_live cuts_live
+  obtain ⟨rfl, rfl⟩ := prior_same acted.prior first counting
+  obtain ⟨e, y, ends, feeds⟩ := action_calls acted.action finishes_apart
+  have ctrl₁ : r₁.controller = c' := by obtain ⟨⟨_, _, eq⟩, -⟩ := same; rw [eq]
+  have pacer₁ : r₁.pacer = r.pacer := by obtain ⟨⟨_, _, eq⟩, -⟩ := same; rw [eq]
+  have mode₁ : enabled r₁ = enabled r := by obtain ⟨⟨_, _, eq⟩, -⟩ := same; rw [eq]; rfl
   have old : u.old_snd_una = r.snd_una := old
-  let F := decide (u.old_snd_una.val < r.pacer.total_bytes.val) && decide (r.pacer.total_bytes.val ≤ r1.snd_una.val) &&
-    RoceProof.enabled r1
-  let C := hdr.ce_echo && !isComplete c X && !s1.exhausted && RoceProof.enabled r1
-  have F_is : F = (!isComplete c x && isComplete c X && RoceProof.enabled r) := by
-    simp only [F, old, done0, done1, mode]
-    congr 2
-    by_cases low : r.snd_una.val < r.pacer.total_bytes.val
-    · simp [low]
-    · simp [low, Nat.le_of_not_lt low]
-  have F_ends : F = true → isComplete c x = false ∧ isComplete c X = true := by
-    intro yes
-    rw [F_is] at yes
-    simp only [Bool.and_eq_true, Bool.not_eq_true'] at yes
-    exact yes.1
-  have C_live : C = true → isComplete c X = false ∧ s1.exhausted = false ∧ RoceProof.enabled r = true := by
-    intro yes
-    simp only [C, Bool.and_eq_true, Bool.not_eq_true', mode] at yes
-    exact ⟨yes.1.1.2, yes.1.2, yes.2⟩
-  have quiet : (F || C) = true → (isComplete c x || s0.exhausted) = false := by
-    intro yes
-    rcases Bool.or_eq_true_iff.mp yes with yes | yes
-    · obtain ⟨a, b⟩ := F_ends yes
-      cases off : s0.exhausted with
-      | false => rw [a]; rfl
-      | true =>
-        have : isComplete c X = isComplete c x := by rw [done1, done0, (ended off).1]
-        rw [this, a] at b; cases b
-    · obtain ⟨a, b, -⟩ := C_live yes
-      rw [← exhausted, b]
-      cases done : isComplete c x with
-      | false => rfl
-      | true => rw [stays done] at a; cases a
-  have C_is : C = (hdr.ce_echo && !isComplete c X && !s0.exhausted && RoceProof.enabled r) := by
-    simp only [C, exhausted, mode]
-  have steps : ∀ {d0 d}, (if F then ∃ a, DcqcnController.settle r1.controller parent.key.time_ns = ok (a, d0)
-        else d0 = r1.controller) →
-      (if C then ∃ a, DcqcnController.on_feedback d0 parent.key.time_ns = ok (a, d) else d = d0) →
-      Controlled r d (reactTo r F C now (if (isComplete c x || s0.exhausted) = true then DcqcnProof.state r.controller
-          else (LeanGuard.Days.Dcqcn.materialize (DcqcnProof.cfg r.controller.config)
-            (DcqcnProof.state r.controller) now).1)) ∧
-        rate {r1 with controller := d} = rate r1 ∧ (F = false → due {r1 with controller := d} ≤ due r1) := by
-    intro d0 d one two
-    rw [held] at one
-    obtain ⟨a, b, e⟩ := control_steps control (fun yes => late (quiet yes))
-      (fun yes => Bool.eq_false_iff.mpr fun no => by
-        have := (F_ends yes).2
-        rw [(C_live no).1] at this; cases this)
-      (fun yes => by
-        have := (C_live yes).2.2
-        cases kind : r.congestion_control <;> simp [RoceProof.enabled, senderConfig, kind] at this ⊢) one two
-    refine ⟨a, ?_, ?_⟩
-    · change d.current_rate_bps.val = r1.controller.current_rate_bps.val
-      rw [held]; exact b
-    · change _ → DcqcnProof.due d ≤ DcqcnProof.due r1.controller
-      rw [held]; exact e
-  have live1 : ∀ {d y}, Controlled r d y →
-      Live {g with feedback := {g.feedback with arrivals := n}} {r1 with controller := d} s1 := by
-    intro d y h
-    refine Controlled.live (x := y) ⟨h.config.trans (by rw [held]; exact control.config.symm), h.view, ?_⟩ after
-    obtain ⟨⟨_, _, _, rfl, -⟩, -⟩ := same
-    exact h.ready.follows rfl rfl rfl h.ready.alpha h.ready.dormant h.ready.fixed
-  let Y : Nat → Bool → SelectiveSenderState × Option Nat := fun sooner within =>
-    if u.una_advanced then restartFeedback c (rate r1) now sooner within
-      (floor {g with feedback := {g.feedback with arrivals := n}} r1) X
-    else echoRearm c now sooner C within (floor {g with feedback := {g.feedback with arrivals := n}} r1) X
-  have finish : ∀ {d0 d g2 r2 t within G}, (if F then ∃ a, DcqcnController.settle r1.controller parent.key.time_ns = ok (a, d0)
-        else d0 = r1.controller) →
-      (if C then ∃ a, DcqcnController.on_feedback d0 parent.key.time_ns = ok (a, d) else d = d0) →
-      Chosen {g with feedback := {g.feedback with arrivals := n}} g2 r1 r2 d s1 stop.val within t (Y (due r2) within) →
-      settle_selective_sender g2 r2 s1 g2.next_emission.status = ok G →
-      (o.timers = ⟨u.superseded_deadline_ns, u.armed_deadline_ns, t⟩ ∧ g' = {G with kind := .Roce r2} ∧ r' = r2 ∧ s' = s1) →
-      ∃ within out, onAck c (rate r') now (due r') (ackOf r hdr) within (floor g r) x = some out ∧
-        Reacted g g' r r' s0 s' stop.val within o.timers.tick_ns out ∧
-        ⟨o.timers.superseded_ns.map UScalar.val, o.timers.timer_ns.map UScalar.val⟩ = out.timerChange ∧
-        Controlled r r'.controller (reactTo r (!isComplete c x && isComplete c out.state && RoceProof.enabled r)
-          (hdr.ce_echo && !isComplete c out.state && !s0.exhausted && RoceProof.enabled r) now
-          (if isComplete c x || s0.exhausted then DcqcnProof.state r.controller
-            else (LeanGuard.Days.Dcqcn.materialize (DcqcnProof.cfg r.controller.config)
-              (DcqcnProof.state r.controller) now).1)) := by
-    rintro d0 d g2 r2 t within G one two chosen settled ⟨timers, rfl, rfl, rfl⟩
-    obtain ⟨moved', pace, -⟩ := steps one two
-    obtain ⟨view, live', tick⟩ := chosen.settled ack (moved'.config.trans (by rw [held]; exact control.config.symm))
-      (fun _ => rfl) settled
-    rw [config] at view tick
-    have kept : selectiveConfig r' s' ack = c := by
-      refine Eq.trans ?_ config
-      obtain ⟨_, _, _, eq⟩ := chosen.sender
-      rw [eq]
-      exact congrArg (fun z => Config.mk z ack s'.reorder_packets.val s'.retry_limit.val)
-        (RoceProof.same_config r1 d (moved'.config.trans (by rw [held]; exact control.config.symm)))
-    have ctl : r'.controller = d := by obtain ⟨_, _, _, eq⟩ := chosen.sender; rw [eq]
-    have paced : rate r' = rate r1 := by rw [← pace]; change r'.controller.current_rate_bps.val = _; rw [ctl]
-    have same' : isComplete c (settleSelective c (rate r') (Y (due r') within).1 (Y (due r') within).1.status) =
-        isComplete c X := by
-      rw [← chosen.state]; rfl
-    refine ⟨within, ⟨settleSelective c (rate r') (Y (due r') within).1 (Y (due r') within).1.status, none,
-      ⟨u.superseded_deadline_ns.map UScalar.val, u.armed_deadline_ns.map UScalar.val⟩, (Y (due r') within).2⟩, ?_, ?_, ?_, ?_⟩
-    · have still : floor {g with feedback := {g.feedback with arrivals := n}} r1 = floor g r := by
-        unfold floor; rw [parks]
-      cases off : s0.exhausted with
-      | true =>
-        obtain ⟨-, eq, no, sup, arm⟩ := ended off
-        have idle : C = false := Bool.eq_false_iff.mpr fun yes => by
-          have := (C_live yes).2.1
-          rw [exhausted, off] at this; cases this
-        have X_is : X = x := by
-          obtain ⟨eq', -⟩ := ended off
-          change selectiveSenderState _ r1 s' = _
-          rw [eq, eq']; rfl
-        have Y_is : Y (due r') within = (x, none) := by
-          simp only [Y, no, Bool.false_eq_true, ite_false, idle, X_is]
-          exact echoRearm_off _ _ _ _ _ _
-        rw [Y_is, sup, arm]
-        unfold onAck
-        dsimp only
-        rw [ite_eq_right (by
-          have h1 := whole; have h2 := legal
-          rw [control.selective] at h1 h2
-          simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_or, not_not, Bool.not_eq_false]
-          exact ⟨h1, h2⟩), ite_eq_left (by exact off)]
-        rfl
-      | false =>
-        obtain ⟨state, time, more⟩ := going off
-        rw [control.selective] at whole legal state time
-        rw [onAck_parts c (rate r') now (due r') (ackOf r hdr) within (floor g r) x whole legal off]
-        have state : X = (ackUpdate c now (ackOf r hdr) x).1 := state
-        have time : _ = (ackUpdate c now (ackOf r hdr) x).2 := time
-        have echo : C = ((ackOf r hdr).ceEcho && c.sender.congestionControl = .dcqcn && !isComplete c X) := by
-          rw [C_is, off]
-          change (hdr.ce_echo && !isComplete c X && !false && RoceProof.enabled r) =
-            (hdr.ce_echo && RoceProof.enabled r && !isComplete c X)
-          cases hdr.ce_echo <;> cases isComplete c X <;> cases RoceProof.enabled r <;> rfl
-        dsimp only
-        rw [← state, ← time, ← echo, paced]
-        have pick : Y (due r') within = if X.unaOrd > x.unaOrd then restartFeedback c (rate r1) now (due r') within (floor g r) X
-            else echoRearm c now (due r') C within (floor g r) X := by
-          simp only [Y, more, still, decide_eq_true_eq]
-          rfl
-        rw [← pick]
-    · refine ⟨view, ?_, chosen.stop, live', rfl, config_any (ack := ack) kept, ?_⟩
-      · rw [timers]
-        refine tick.trans (armedTick_before ?_)
-        rw [state_armed, state_armed, same.armed]
-      by_cases waits : waitsOn (selectiveConfig r s0 0) (settleSelective c (rate r') (Y (due r') within).1 (Y (due r') within).1.status) = true
-      case neg => exact held_off view (config_any (ack := ack) kept 0) waits
-      have rested : Rested c (Y (due r') within).1 := settle_waits waits
-      obtain ⟨window, is⟩ := chosen.rests (by rw [config_any (ack := ack) config 0]; exact rested)
-      refine held_on view (config_any (ack := ack) kept 0) (window.trans parks) fun free => ?_
-      have is : _ = X := is
-      have ready : Rested c X := by rw [← is]; exact rested
-      have alive : s0.exhausted = false := by
-        have := ready.2.1
-        simp only [hasSendWork, Bool.and_eq_true, Bool.not_eq_true'] at this
-        exact exhausted ▸ this.1.1
-      obtain ⟨state, -, more⟩ := going alive
-      rw [control.selective] at state
-      have state : X = (ackUpdate c now (ackOf r hdr) x).1 := state
-      have slow : ¬u.una_advanced = true := fun yes => by
-        have none' : floor {g with feedback := {g.feedback with arrivals := n}} r1 = none := by
-          unfold floor; rw [parks, free]; rfl
-        simp only [Y, yes, ite_true, none'] at rested
-        exact restartFeedback_never _ _ _ _ _ _ rested
-      refine state_waits.mpr ⟨fun on => ready.1 (by rw [state]; exact on), ?_, fun stop => ready.2.2 (by rw [state]; exact stop)⟩
-      refine ack_work (now := now) (ack := ackOf r hdr) ?_ (state ▸ ready.2.1)
-      have low : ¬ X.unaOrd > x.unaOrd := fun up => slow (more.trans (decide_eq_true up))
-      rw [state] at low
-      exact Nat.le_antisymm (Nat.le_of_not_lt low) (state ▸ rise)
-    · rw [timers]
-    · dsimp only
-      rw [same', ← F_is, ← C_is, ctl]
-      exact moved'
-  by_cases advance' : u.una_advanced = true
-  · rw [ite_eq_left advance'] at run
-    by_cases armed : r1.pacer_armed = true
-    · rw [ite_eq_left armed] at run
-      ack_tail look_plain
-      have free : r1.window_parked = false := Bool.eq_false_iff.mpr fun yes => by
-        rw [after.valid.parked yes] at armed; cases armed
-      obtain ⟨rfl, rfl, rfl⟩ := looked.off (by
-        rw [show ({r1 with controller := d} : RoceGenerator).window_parked = false from free]; simp)
-      have chosen := chosen_keep (stop := stop.val) r1.window_parked after (live1 (steps one two).1) id (.inl rfl)
-      refine finish (within := false) one two ?_ settled ends
-      rw [show Y _ false = (X, none) from by
-        simp only [Y, advance', ite_true, restartFeedback, show X.pacer = .armed from state_armed.mpr armed, decide_true,
-          Bool.true_or]]
-      exact chosen
-    · rw [ite_eq_right armed, has_send_work_refines (ackSize := ack) inv, config] at run
-      simp only [bind_ok] at run
-      have armed' : X.pacer ≠ .armed := fun yes => armed (state_armed.mp yes)
-      by_cases work : hasSendWork c X = true
-      · rw [ite_eq_left work] at run
-        have open' : F = false := Bool.eq_false_iff.mpr fun yes => by
-          have := (F_ends yes).2
-          simp [hasSendWork, this] at work
-        obtain ⟨⟨v, g3, r3⟩, restarted, run⟩ := bind_eq_ok run
-        simp only [uncurry_apply_pair] at run
-        cases v with
-        | Err e =>
-          simp [core.result.Result.Insts.CoreOpsTry.branch,
-            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-        | Ok v =>
-        simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-        obtain ⟨shape, idle⟩ := restart_shape after true restarted
-        have shaped := shape
-        obtain ⟨-, ⟨f, p, w, rfl⟩, -⟩ := shaped
-        ack_tail (look_tick idle)
-        have facts := steps (d0 := d0) (d := d) one two
-        have fixed : C = false → d = r1.controller := by
-          intro no
-          have one' : (if F then _ else d0 = r1.controller) := one
-          have two' : (if C then _ else d = d0) := two
-          rw [open'] at one'
-          rw [no] at two'
-          exact two'.trans one'
-        obtain ⟨within, chosen⟩ := chosen_restart ack after
-          ((live1 facts.1).moved shape.generator ⟨f, p, w, rfl⟩ shape.parked)
-          (by
-            have : X.exhausted = false := by
-              simp only [hasSendWork, Bool.and_eq_true, Bool.not_eq_true'] at work
-              exact work.1.1
-            exact this) (facts.2.2 open') fixed restarted looked
-        refine finish (within := within) one two ?_ settled ends
-        rw [config] at chosen
-        simp only [Y, advance', ite_true]
-        exact chosen
-      · rw [ite_eq_right work] at run
-        obtain ⟨_, step, run⟩ := bind_eq_ok run
-        obtain rfl := froze_only step
-        obtain ⟨_, step, run⟩ := bind_eq_ok run
-        obtain ⟨d0, k0, rfl, one⟩ := settle_step step
-        simp only [uncurry_apply_pair] at run
-        obtain ⟨_, step, run⟩ := bind_eq_ok run
-        obtain rfl := echo_step (known d0 _ _ _) step
-        simp only [uncurry_apply_pair] at run
-        obtain ⟨⟨d, k2⟩, step, run⟩ := bind_eq_ok run
-        have two := feed_only step
-        simp only [uncurry_apply_pair] at run two
-        obtain ⟨_, step, run⟩ := bind_eq_ok run
-        obtain ⟨dtr, rfl⟩ := note_step (f := fun z => (packet, z)) step
-        simp only [uncurry_apply_pair] at run
-        obtain ⟨G, settled, run⟩ := bind_eq_ok run
-        obtain ⟨_, -, run⟩ := bind_eq_ok run
-        obtain ⟨_, step, run⟩ := bind_eq_ok run
-        obtain ⟨stage, rfl⟩ := stage_only step
-        simp only [uncurry_apply_pair] at run
-        have ends : o.timers = ⟨u.superseded_deadline_ns, u.armed_deadline_ns, none⟩ ∧
-            g' = {G with kind := .Roce {r1 with controller := d, window_parked := false}} ∧
-            r' = {r1 with controller := d, window_parked := false} ∧ s' = s1 := by
-          cases before with
-          | none =>
-            simp only [ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at run
-            obtain ⟨rfl, rfl, rfl, rfl⟩ := run
-            exact ⟨rfl, rfl, rfl, rfl⟩
-          | some b =>
-            obtain ⟨_, -, run⟩ := bind_eq_ok run
-            obtain ⟨_, -, run⟩ := bind_eq_ok run
-            simp only [ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at run
-            obtain ⟨rfl, rfl, rfl, rfl⟩ := run
-            exact ⟨rfl, rfl, rfl, rfl⟩
-        have chosen := chosen_keep (stop := stop.val) false after (live1 (steps one two).1) (fun no => by cases no)
-          (.inr (by rw [config_any (ack := ack) config 0]; exact Bool.eq_false_iff.mpr work))
-        refine finish (within := false) one two ?_ settled ends
-        rw [show Y _ false = (X, none) from by
-          simp only [Y, advance', ite_true, restartFeedback, Bool.eq_false_iff.mpr work, Bool.not_false, Bool.or_true]]
-        exact chosen
-  · rw [ite_eq_right advance'] at run
-    ack_tail look_plain
-    obtain ⟨within, chosen⟩ := chosen_echo ack after (live1 (steps one two).1) (fun yes => (C_live yes).2.1) looked
-    refine finish (within := within) one two ?_ settled ends
-    rw [config] at chosen
-    simp only [Y, advance', ite_false]
-    exact chosen
+  have done₀ := complete_bytes stands.inv
+  have done₁ : r.pacer.total_bytes.val ≤ r₁.snd_una.val ↔ _ := pacer₁ ▸ complete_bytes inv
+  have alive : totalPackets r.pacer.mtu_bytes.val r.pacer.total_bytes.val ≤ s₁.una_ord.val → s₁.exhausted = false := fun full =>
+    Bool.eq_false_iff.mpr fun yes => by have := (inv.facts.ended yes).2.2.2; rw [pacer₁] at this; omega
+  have crossing : (decide (r.snd_una.val < r.pacer.total_bytes.val) && decide (r.pacer.total_bytes.val ≤ r₁.snd_una.val) &&
+      enabled r) = finishes r s₀ s₁ := by
+    unfold finishes ended
+    rw [Bool.eq_iff_iff]
+    simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true', Bool.or_eq_false_iff, decide_eq_false_iff_not, Bool.or_eq_true,
+      done₁, ← Nat.not_le, done₀]
+    constructor
+    · rintro ⟨⟨a, b⟩, c⟩
+      exact ⟨⟨⟨a, by rw [← up]; exact alive b⟩, .inl b⟩, c⟩
+    · rintro ⟨⟨⟨a, a'⟩, b⟩, c⟩
+      exact ⟨⟨a, b.resolve_right (by rw [up, a']; simp)⟩, c⟩
+  obtain ⟨⟨r₂, s₂, froze⟩, step, run⟩ := ran run
+  have step : r₂ = r₁ ∧ s₂ = s₁ ∧ froze = finishes r s₀ s₁ := by
+    rw [← crossing, ← mode₁]
+    simp only [uses_dcqcn, old, ge_iff_le, UScalar.le_equiv, UScalar.lt_equiv] at step
+    by_cases a : r.snd_una.val < r.pacer.total_bytes.val
+    · by_cases b : r.pacer.total_bytes.val ≤ r₁.snd_una.val <;> simp only [a, b, ite_true, ite_false, bind_ok] at step <;>
+        cases CardProof.same step <;> simp [a, b]
+    · simp only [a, ite_false] at step
+      cases CardProof.same step
+      simp [a]
+  obtain ⟨rfl, rfl, rfl⟩ := step
+  simp only [uncurry_apply_pair] at run
+  obtain ⟨⟨r₃, x₃⟩, step, run⟩ := ran run
+  have step : r₃ = { r₂ with controller := e } ∧ x₃ = y := by
+    cases on : finishes r s₀ s₂ <;> simp only [on, Bool.false_eq_true, ite_true, ite_false] at ends step
+    · cases CardProof.same step
+      exact ⟨by rw [ends.1, ← ctrl₁], ends.2.symm⟩
+    · obtain ⟨b, call, one, two, three, -⟩ := ends
+      simp only [ctrl₁, call, bind_ok, uncurry_apply_pair, one, two, three] at step
+      cases CardProof.same step
+      exact ⟨rfl, rfl⟩
+  obtain ⟨rfl, rfl⟩ := step
+  simp only [uncurry_apply_pair] at run
+  obtain ⟨⟨r₄, s₄, fed⟩, step, run⟩ := ran run
+  have step : r₄ = { r₂ with controller := e } ∧ s₄ = s₂ ∧ fed = cuts r s₀ s₂ hdr.ce_echo := by
+    have complete : is_complete { r₂ with controller := e } s₂ =
+        ok (decide (totalPackets r.pacer.mtu_bytes.val r.pacer.total_bytes.val ≤ s₂.una_ord.val)) := by
+      rw [← pacer₁]
+      exact (rfl : _ = is_complete r₂ s₂).trans (complete_spec inv)
+    have open' : ended r s₂ = false → ended r s₀ = false := by
+      rw [ended_off, ended_off, up]
+      exact fun h => ⟨by omega, h.2⟩
+    obtain ⟨a, b, both⟩ := echo_call complete step
+    refine ⟨a, b, both.trans ?_⟩
+    rw [show enabled { r₂ with controller := e } = enabled r from mode₁]
+    unfold cuts
+    cases live : ended r s₂
+    · rw [open' live]
+      obtain ⟨more, up'⟩ := ended_off.mp live
+      simp [Nat.not_le.mpr more, up', Bool.and_comm]
+    · rcases (ended_iff r s₂).mp live with all | gone
+      · simp [all]
+      · simp [gone]
+  obtain ⟨rfl, rfl, rfl⟩ := step
+  simp only [uncurry_apply_pair] at run
+  obtain ⟨⟨r₅, x₅⟩, step, run⟩ := ran run
+  have step : r₅ = { r₂ with controller := d } ∧ x₅ = k := by
+    cases on : cuts r s₀ s₄ hdr.ce_echo <;> simp only [on, Bool.false_eq_true, ite_true, ite_false] at feeds step
+    · cases CardProof.same step
+      exact ⟨by rw [feeds.1], feeds.2.symm⟩
+    · obtain ⟨b, call, one, two, three, -⟩ := feeds
+      simp only [call, bind_ok, uncurry_apply_pair, one, two, three] at step
+      cases CardProof.same step
+      exact ⟨rfl, rfl⟩
+  obtain ⟨rfl, rfl⟩ := step
+  simp only [uncurry_apply_pair] at run
+  -- the row of the controller
+  obtain ⟨⟨r₆, packet', line⟩, step, run⟩ := ran run
+  have step : r₆ = { r₂ with controller := d } ∧ packet' = packet ∧ line = controlRow parent.key node packet.flow full
+      (cuts r s₀ s₄ hdr.ce_echo) (finishes r s₀ s₄) parent.key.time_ns r.controller d x₅ := by
+    unfold controlRow
+    simp only [scalar.dcqcn_record, bind_ok, DcqcnProof.applied_rate_change_refines] at step
+    cases full
+    · cases CardProof.same step
+      simp
+    · cases cut : cuts r s₀ s₄ hdr.ce_echo <;> cases done : finishes r s₀ s₄ <;>
+        by_cases some_ : 0 < (counts x₅).increaseFires + (counts x₅).decreaseCuts <;>
+        simp only [cut, done, some_, ite_true, Bool.false_eq_true, ite_false, bind_ok, decide_true, decide_false] at step <;>
+        cases CardProof.same step <;> simp [some_]
+  obtain ⟨rfl, rfl, rfl⟩ := step
+  simp only [uncurry_apply_pair] at run
+  -- the next turn
+  obtain ⟨⟨res, g₂, r₇⟩, decided, run⟩ := ran run
+  simp only [uncurry_apply_pair] at run
+  pass run as found
+  obtain ⟨stands', here, after, reacts⟩ := reacted_spec stands inv cursor same rise acted decided
+  have mtu : r₇.pacer.mtu_bytes = r.pacer.mtu_bytes := by rw [reacts.moved.sender]
+  have total : r₇.pacer.total_bytes = r.pacer.total_bytes := by rw [reacts.moved.sender]
+  obtain ⟨bytes, sized, size⟩ := size_of_ord_refines r.pacer.mtu_bytes r.pacer.total_bytes u.trigger_ord
+    (packet_start stands.inv.facts.mtu (by have := stands.inv.facts.high; omega)).le
+  -- the end of a stage
+  obtain ⟨⟨g₃, r₈, s₅, ended'⟩, step, rest⟩ := ran run
+  simp only [uncurry_apply_pair] at rest
+  have step : g₃ = g₂ ∧ r₈ = r₇ ∧ s₅ = s₄ ∧ ended' = if stage = true ∧ r.snd_una.val < r.pacer.total_bytes.val ∧
+      r.pacer.total_bytes.val ≤ r₇.snd_una.val then some (r₇.snd_una, s₄.first_send_time_ns.getD 0#u64, bytes) else none := by
+    rw [old] at step
+    split at step
+    · rename_i before'
+      have before' : r.snd_una.val < r.pacer.total_bytes.val := before'
+      split at step
+      · rename_i after'
+        have after' : r.pacer.total_bytes.val ≤ r₇.snd_una.val := after'
+        cases stage
+        · simp only [Bool.false_eq_true, ite_false, bind_ok, uncurry_apply_pair] at step
+          cases CardProof.same step
+          simp
+        · simp only [ite_true, mtu, total, sized, bind_ok] at step
+          cases first' : s₄.first_send_time_ns <;> simp only [first', bind_ok, uncurry_apply_pair] at step <;>
+            cases CardProof.same step <;>
+            exact ⟨rfl, rfl, by rw [← first'], by simp [before', after']⟩
+      · rename_i after'
+        have after' : ¬r.pacer.total_bytes.val ≤ r₇.snd_una.val := after'
+        simp only [bind_ok, uncurry_apply_pair] at step
+        cases CardProof.same step
+        simp [after']
+    · rename_i before'
+      have before' : ¬r.snd_una.val < r.pacer.total_bytes.val := before'
+      cases CardProof.same step
+      simp [before']
+  obtain ⟨rfl, rfl, rfl, stage'⟩ := step
+  -- the row of the sender
+  have result : out.timers = ⟨u.superseded_deadline_ns, u.armed_deadline_ns, found⟩ ∧ out.completed_stage = ended' ∧
+      out.dcqcn = controlRow parent.key node packet'.flow full (cuts r s₀ s₅ hdr.ce_echo) (finishes r s₀ s₅) parent.key.time_ns
+        r.controller d x₅ ∧ g' = g₃ ∧ r' = r₈ ∧ s' = s₅ ∧
+      Rowed full out.record fun x => Shows x parent.key node packet'.flow .Ack priority g r s₀ g₃ r₈ s₅ (some hdr) none
+        (some hdr.ce_echo) none none := by
+    cases full <;> simp only [Bool.false_eq_true, ite_true, ite_false] at seen
+    · subst seen
+      cases CardProof.same rest
+      exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    · obtain ⟨v, rfl, view⟩ := seen
+      obtain ⟨w, made, rest⟩ := ran rest
+      obtain ⟨m, wrote, rest⟩ := ran rest
+      cases CardProof.same rest
+      refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+      obtain ⟨x, rfl, shows⟩ := written_spec (row := m) stands' view (by rw [made, bind_ok]; exact wrote)
+      exact ⟨x, rfl, shows⟩
+  obtain ⟨timers, stage'', line, rfl, rfl, rfl, row⟩ := result
+  refine ⟨stands', x₅, ⟨far ▸ Int.natCast_nonneg _, ?_, by rw [timers]; exact reacts, by rw [here]; exact line, row, bytes, size.trans (by rw [trig]; rfl), by rw [stage'', stage']⟩⟩
+  have same : conf r s₀ = conf { r with controller := c' } s₀ := by
+    simp [conf, selectiveConfig, senderConfig, prior₀.config]
+  have state := (congrArg (fun q => applyAck q parent.key.time_ns.val (ackOf r hdr) (selectiveSenderState g r s₀)) same).trans state
+  rw [onAck, state, Option.map_some, after, timers]
+  rfl
 
 end SelectiveProof

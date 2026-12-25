@@ -917,6 +917,20 @@ fn live_pfc_checkpoints_revalidate_across_pause_and_resume_delivery() {
     }
 }
 
+/// The device kernels read the monitor of a queued packet from its queue record. Here no arrival
+/// wrote it: the packet lies in the queue when the run starts.
+#[test]
+fn a_packet_queued_at_the_start_leaves_its_monitor() {
+    let mut cut = checkpoint(live_pfc_checkpoint_image(100), 5);
+    assert_eq!(cut.switch_states[1].queues[0].queue, [DATA_1]);
+    let occupancy = monitor(&mut cut).occupancy_bytes;
+    assert_eq!(occupancy[usize::from(PRIORITY)], 1_000);
+
+    let result = run_scalar_cpu(&cut);
+    let pfc = result.switch_states[1].queues[0].pfc_state().unwrap();
+    assert_eq!(pfc.ingresses[0].occupancy_bytes, [0; 8]);
+}
+
 #[test]
 fn asserted_monitor_reserves_its_future_resume_frame() {
     let mut image = path_image();

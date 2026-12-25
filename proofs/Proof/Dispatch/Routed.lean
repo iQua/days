@@ -49,7 +49,7 @@ theorem switch_ready (enters : Enters d (shipped HPCC SPRAY)) : Routes d .Switch
     simp [shipped, scalar.TransitionState.dispatch_selected, stage_index.StageScanProbe.note_dispatch, SwitchReady.step]
 
 theorem host_done (enters : Enters d (shipped HPCC SPRAY)) :
-    Routes d .HostTxComplete (scalar.host.TransitionState.host_tx_complete HPCC SPRAY) := direct enters
+    Routes d .HostTxComplete (scalar.host.TransitionState.host_tx_complete SPRAY) := direct enters
 
 theorem switch_done (enters : Enters d (shipped HPCC SPRAY)) :
     Routes d .SwitchTxComplete (scalar.switch.TransitionState.switch_tx_complete SPRAY) := direct enters
@@ -68,7 +68,7 @@ theorem timeout (enters : Enters d (shipped HPCC SPRAY)) :
       (scalar.host.timeout.TransitionState.dispatch_host_retransmission_timeout HPCC SPRAY) := direct enters
 
 theorem pacing (enters : Enters d (shipped HPCC SPRAY)) :
-    Routes d .HostPacingTimer (scalar.host.TransitionState.dispatch_host_pacing_timer HPCC SPRAY) := direct enters
+    Routes d .HostPacingTimer (scalar.host.TransitionState.dispatch_host_pacing_timer SPRAY) := direct enters
 
 /-- **`dispatch_into` clears the buffer and calls `dispatch_selected`** in a run without Swift. -/
 theorem enters (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY false) :

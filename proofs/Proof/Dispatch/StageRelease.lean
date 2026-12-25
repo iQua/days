@@ -40,20 +40,9 @@ def Begun.op (m : Begun) : Option scalar.ChildEmission := m.child.map (·.2)
 /-- All events to send, in order. -/
 def Begun.ops (m : Begun) : List scalar.ChildEmission := m.op.toList ++ m.rings
 
-/-- The status of a queue pair that has a selective record comes from that record. -/
-def reopened (sel : Option roce_selective.HostSelectiveRoceState) (flow : event.FlowId) (g : image.FlowGeneratorState) :
-    Option image.FlowGeneratorState := do
-  let record ← ControlFrame.result (scalar.selective.find_sender sel flow)
-  match record, g.kind with
-  | some q, .Roce r =>
-    let status ← ControlFrame.result (roce_selective.selective_armed_status r q)
-    some { g with next_emission := { g.next_emission with status := status } }
-  | _, _ => some g
-
 /-- **The start of a sender at time `now`.** `none` if the call fails, and for a TCP sender. -/
 def opened (net : image.SimulationImage) (node : event.NodeId) (flow : event.FlowId) (now : U64)
-    (sel : Option roce_selective.HostSelectiveRoceState) (g : image.FlowGeneratorState)
-    (stage : Option image.CollectiveStage) (seq : U64) : Option Begun := do
+    (g : image.FlowGeneratorState) (stage : Option image.CollectiveStage) (seq : U64) : Option Begun := do
   match ← ControlFrame.result (scalar.stage.opening g.kind stage) with
   | some (.Timer timer) =>
     let count ← ControlFrame.nodes net
@@ -63,22 +52,22 @@ def opened (net : image.SimulationImage) (node : event.NodeId) (flow : event.Flo
     | _ => none
   | some .Roce =>
     match ← ControlFrame.result (scalar.stage.start_roce g node now) with
-    | (some child, g') => (reopened sel flow g').map fun g'' => { sender := g'', next := seq, child := some (none, child) }
+    | (some child, g') => some { sender := g', next := seq, child := some (none, child) }
     | _ => none
   | _ => none
 
 /-- A TCP sender does not start with a timer or a pacing tick. -/
-theorem opened_tcp {net : image.SimulationImage} {node : event.NodeId} {flow : event.FlowId} {now : U64} {sel}
+theorem opened_tcp {net : image.SimulationImage} {node : event.NodeId} {flow : event.FlowId} {now : U64}
     {g : image.FlowGeneratorState} {stage : Option image.CollectiveStage} {seq : U64} {t : image.TcpGenerator}
-    (kind : g.kind = .Tcp t) : opened net node flow now sel g stage seq = none := by
+    (kind : g.kind = .Tcp t) : opened net node flow now g stage seq = none := by
   have opens : scalar.stage.opening g.kind stage = ok (some .Tcp) := by unfold scalar.stage.opening; rw [kind]
   unfold opened
   rw [opens]; rfl
 
 /-- A start that is not TCP makes no segment and arms no timer. -/
-theorem opened_bare {net : image.SimulationImage} {node : event.NodeId} {flow : event.FlowId} {now : U64} {sel}
+theorem opened_bare {net : image.SimulationImage} {node : event.NodeId} {flow : event.FlowId} {now : U64}
     {g : image.FlowGeneratorState} {stage : Option image.CollectiveStage} {seq : U64} {m : Begun}
-    (run : opened net node flow now sel g stage seq = some m) : m.burst = [] ∧ m.rings = [] ∧ m.armed = [] := by
+    (run : opened net node flow now g stage seq = some m) : m.burst = [] ∧ m.rings = [] ∧ m.armed = [] := by
   unfold opened at run
   simp only [Option.bind_eq_bind] at run
   obtain ⟨_, _, run⟩ := Option.bind_eq_some_iff.mp run
@@ -89,8 +78,7 @@ theorem opened_bare {net : image.SimulationImage} {node : event.NodeId} {flow : 
     exact ⟨rfl, rfl, rfl⟩
   · obtain ⟨_, _, run⟩ := Option.bind_eq_some_iff.mp run
     split at run
-    · obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp run
-      exact ⟨rfl, rfl, rfl⟩
+    · cases run; exact ⟨rfl, rfl, rfl⟩
     · cases run
   · cases run
 
@@ -122,16 +110,16 @@ structure Board where
 /-- **The start of the sender `g`**: a timer or a pacing tick, or the first window of a TCP sender. `port` is
     the sending side after it. -/
 inductive Starts (net : image.SimulationImage) (node : event.NodeId) (flow : event.FlowId) (now : U64)
-    (sel : Option roce_selective.HostSelectiveRoceState) (g : image.FlowGeneratorState)
+    (g : image.FlowGeneratorState)
     (stage : Option image.CollectiveStage) (b : Board) (m : Begun) (port : TcpBurst.Port) : Prop
-  | plain (run : opened net node flow now sel g stage b.next = some m) (stays : port = b.port)
+  | plain (run : opened net node flow now g stage b.next = some m) (stays : port = b.port)
   | window {t : image.TcpGenerator} {timer : Option image.TcpTimerState} {ready : Option event.PayloadId} (kind : g.kind = .Tcp t)
     (sends : TcpBurst.Bursts node net.nodes.val.length flow now g m.sender b.next m.next b.port port m.burst timer ready)
     (made : m = windowOf node flow now m.sender m.next m.burst timer ready)
 
-theorem Starts.once {net : image.SimulationImage} {node : event.NodeId} {flow : event.FlowId} {now : U64} {sel}
+theorem Starts.once {net : image.SimulationImage} {node : event.NodeId} {flow : event.FlowId} {now : U64}
     {g : image.FlowGeneratorState} {stage : Option image.CollectiveStage} {b : Board} {m m' : Begun} {p p' : TcpBurst.Port}
-    (one : Starts net node flow now sel g stage b m p) (two : Starts net node flow now sel g stage b m' p') : m' = m ∧ p' = p := by
+    (one : Starts net node flow now g stage b m p) (two : Starts net node flow now g stage b m' p') : m' = m ∧ p' = p := by
   cases one with
   | plain run stays =>
     cases two with
@@ -154,7 +142,7 @@ def Ready (b : Board) (o : Option Usize) : Prop :=
 /-- **One release.** The first stage that is ready becomes active, its cause is taken, and its
     sender starts. -/
 structure Opens (net : image.SimulationImage) (node : event.NodeId) (now : U64)
-    (sel : Option roce_selective.HostSelectiveRoceState) (b b' : Board) (m : Begun) : Prop where
+    (b b' : Board) (m : Begun) : Prop where
   found : ∃ (position place : Usize) (stage : image.CollectiveStage) (waiting g : image.FlowGeneratorState)
     (cause : scalar.PendingCollectiveProgress),
     Ready b (some position) ∧ b.stages.val[position.val]? = some (some stage) ∧
@@ -164,19 +152,19 @@ structure Opens (net : image.SimulationImage) (node : event.NodeId) (now : U64)
     stage_index.HostStageIndex.first_generator b'.index cause.flow = ok (some place, b'.index) ∧
     b.senders.val[place.val]? = some g ∧
     b'.stages = b.stages.set position (some (started stage)) ∧
-    Starts net node cause.flow now sel g (b'.stages.val[place.val]?.join) b m b'.port ∧
+    Starts net node cause.flow now g (b'.stages.val[place.val]?.join) b m b'.port ∧
     b'.senders = b.senders.set place m.sender ∧ b'.next = m.next
 
 /-- **All releases of one event**, in order: until no stage is ready. -/
-inductive Openings (net : image.SimulationImage) (node : event.NodeId) (now : U64)
-    (sel : Option roce_selective.HostSelectiveRoceState) : Board → List Begun → Board → Prop
-  | done {b} (none' : Ready b none) : Openings net node now sel b [] b
-  | more {b b' b'' m ms} (one : Opens net node now sel b b' m) (rest : Openings net node now sel b' ms b'') :
-    Openings net node now sel b (m :: ms) b''
+inductive Openings (net : image.SimulationImage) (node : event.NodeId) (now : U64) :
+    Board → List Begun → Board → Prop
+  | done {b} (none' : Ready b none) : Openings net node now b [] b
+  | more {b b' b'' m ms} (one : Opens net node now b b' m) (rest : Openings net node now b' ms b'') :
+    Openings net node now b (m :: ms) b''
 
 /-- The state fixes the release. -/
-theorem Opens.once {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c c' : Board} {m m' : Begun}
-    (one : Opens net node now sel b c m) (two : Opens net node now sel b c' m') : c' = c ∧ m' = m := by
+theorem Opens.once {net : image.SimulationImage} {node : event.NodeId} {now : U64} {b c c' : Board} {m m' : Begun}
+    (one : Opens net node now b c m) (two : Opens net node now b c' m') : c' = c ∧ m' = m := by
   obtain ⟨p, q, s, w, g, k, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11⟩ := one
   obtain ⟨p', q', s', w', g', k', b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11⟩ := two
   have eq := same (a1.symm.trans b1); simp only [Prod.mk.injEq, Option.some.injEq, and_true] at eq; subst eq
@@ -197,8 +185,8 @@ theorem Opens.once {net : image.SimulationImage} {node : event.NodeId} {now : U6
   simp only [a8, a10, a11, b8, b10, b11, index, causes, port]
 
 /-- **The state fixes all releases.** -/
-theorem Openings.once {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {ms : List Begun}
-    (one : Openings net node now sel b ms c) : ∀ {c' ms'}, Openings net node now sel b ms' c' → c' = c ∧ ms' = ms := by
+theorem Openings.once {net : image.SimulationImage} {node : event.NodeId} {now : U64} {b c : Board} {ms : List Begun}
+    (one : Openings net node now b ms c) : ∀ {c' ms'}, Openings net node now b ms' c' → c' = c ∧ ms' = ms := by
   induction one with
   | done none' =>
     intro c' ms' two
@@ -465,7 +453,7 @@ theorem prepare_took {x x1 : Rust} {work work1 : scalar.stage.Work} {flow : even
       (indices x.hosts)[work.node.state_slot.val]? = some i ∧
       stage_index.HostStageIndex.first_generator i.index flow = ok (some place, i.index) ∧
       s.generators.val[place.val]? = some g ∧
-      opened x.image work.node.id flow work.parent.key.time_ns s.roce_selective g (s.stages.val[place.val]?.join)
+      opened x.image work.node.id flow work.parent.key.time_ns g (s.stages.val[place.val]?.join)
         s.next_payload_seq = some m ∧
       ((∃ o, plan = .Timer o ∧ m.child = o.map fun r => (some r.1, r.2)) ∨ ∃ c, plan = .Pace c ∧ m.child = some (none, c)) ∧
       work1 = work ∧ Restocked x x1 ∧
@@ -602,27 +590,11 @@ theorem prepare_took {x x1 : Rust} {work work1 : scalar.stage.Work} {flow : even
     | none => cases same act9
     | some child =>
     try simp only [uncurry] at act9
-    obtain ⟨record', find, act10⟩ := bound act9
-    clear act9
-    have find' : scalar.selective.find_sender s.roce_selective flow = ok record' := find
-    suffices ∃ g2, reopened s.roce_selective flow g1 = some g2 ∧ plan = .Pace child ∧
-        x1 = back1 (.Ok (some (position, { SourceTick.view s g x.packets with generator := g2 }))) by
-      obtain ⟨g2, arm, rfl, rfl⟩ := this
-      have R := relent (g' := g2) (seq := s.next_payload_seq) L
-      refine ⟨s, i, position, g, { sender := g2, next := s.next_payload_seq, child := some (none, child) }, host, slot, first, sender, ?_,
-        .inr ⟨child, rfl, rfl⟩, rfl, R.1, back0 R.2⟩
-      simp only [opened, opening', start', arm, Option.bind_some, Option.bind_eq_bind, ControlFrame.result_ok, Option.map_some]
-    cases record' with
-    | none => cases same act10; exact ⟨g1, by simp [reopened, find'], rfl, rfl⟩
-    | some q =>
-      try dsimp only at act10
-      cases kind : g1.kind with
-      | Roce r =>
-        rw [kind] at act10
-        obtain ⟨status, read, act11⟩ := bound act10
-        cases same act11
-        exact ⟨_, by simp only [reopened, find', kind, read, ControlFrame.result_ok, Option.bind_eq_bind, Option.bind_some], rfl, rfl⟩
-      | _ => rw [kind] at act10; cases same act10; exact ⟨g1, by simp [reopened, find', kind], rfl, rfl⟩
+    cases same act9
+    have R := relent (g' := g1) (seq := s.next_payload_seq) L
+    refine ⟨s, i, position, g, { sender := g1, next := s.next_payload_seq, child := some (none, child) }, host, slot, first, sender, ?_,
+      .inr ⟨child, rfl, rfl⟩, rfl, R.1, back0 R.2⟩
+    simp only [opened, opening', start', Option.bind_some, Option.bind_eq_bind, ControlFrame.result_ok]
 
 /-- `y` holds the packets of `made` in addition to those of `x`. -/
 structure Holds' (x y : Rust) (a : Raw) (made : List image.PacketDescriptor) : Prop where

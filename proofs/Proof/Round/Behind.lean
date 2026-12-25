@@ -103,7 +103,7 @@ theorem Alike.passes {s : Step} (A : Alike s.before k) (B : Alike s.called k') (
   frees q := by simp only [Step.on, A.serves, B.serves]; exact P.frees q
   ends := by simp only [Step.on, B.serves]; exact P.ends
   starts q := by simp only [Step.on, A.serves, B.serves, B.packets]; exact P.starts q
-  alone := by simp only [Step.on, A.serves, A.image]; exact P.alone
+  alone := by simp only [Step.on, A.serves, A.lines, B.serves, A.image]; exact P.alone
   timers := by simp only [Step.on, Step.timers, B.timers]; exact P.timers
   crosses := by simp only [Step.on, B.serves, B.spray]; exact P.crosses
 

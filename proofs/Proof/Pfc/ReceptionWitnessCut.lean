@@ -19,35 +19,11 @@ structure WaitingAt where
   feedback : Nat
   deriving DecidableEq, Repr
 
-structure ParkedAt where
-  position : Nat
-  count : Nat
-  stages : Nat
-  flow : Nat
-  priority : Nat
-  data : Nat
-  token : Nat
-  anchor : Nat
-  interval : Nat
-  blocked : Bool
-  armed : Bool
-  window : Bool
-  «variable» : Bool
-  next : Nat
-  una : Nat
-  sent : Nat
-  total : Nat
-  controllerArmed : Bool
-  increaseArmed : Bool
-  decreasePending : Bool
-  deriving DecidableEq, Repr
-
 structure Capture where
   host : Bool
   node : Nat
   slot : Nat
   link : Nat
-  stop : Nat
   now : Nat
   phase : Nat
   controller : Nat
@@ -63,7 +39,6 @@ structure Capture where
   ready : Bool
   holders : List (List Nat)
   waiting : List WaitingAt
-  parked : List ParkedAt
   deriving DecidableEq, Repr
 
 def class3 {A : Type} (other held : A) : Sets A :=
@@ -77,7 +52,6 @@ structure Input where
   link : LinkId
   payload : PayloadId
   pause : Bool
-  stop : U64
   cursor : U64
   busy : Option PayloadId
   held : OrderedSet
@@ -102,16 +76,16 @@ def port : Port := ⟨i.mask, i.waiting.map Switch.waiter, i.busy.map (·.val), 
 def frame : Frame := ⟨i.owner.id.val, i.key.time_ns.val, i.key.origin_node.val,
   i.key.origin_seq.val, i.payload.val, ⟨i.link.val, 3, i.pause⟩⟩
 
-def capture (parked : List ParkedAt) : Capture :=
+def capture : Capture :=
   let host := match i.owner.kind with | .Host => true | .Switch => false
   let waiting := i.waiting.map fun (f, d) =>
     let kind := match d.kind with | .Data => "data" | _ => "other"
     WaitingAt.mk d.id.val kind d.flow.val d.size_bytes.val f.priority.val f.feedback_priority.val
-  ⟨host, i.owner.id.val, i.slot.val, i.header.controlled_link.val, i.stop.val,
+  ⟨host, i.owner.id.val, i.slot.val, i.header.controlled_link.val,
     i.event.key.time_ns.val, i.event.key.phase.val, i.event.key.origin_node.val,
     i.event.key.origin_seq.val, i.event.payload.val, i.control.flow.val, i.control.size_bytes.val,
     i.header.priority.val, i.header.pause, i.fifo, i.cursor.val, i.busy.map (·.val), i.port.ready,
-    i.sets.val.map (fun s => s.values.map (·.val)), waiting, parked⟩
+    i.sets.val.map (fun s => s.values.map (·.val)), waiting⟩
 
 theorem resident (id : PayloadId) (same : id.val = i.frame.payload) :
     (i.packets id).isSome := by

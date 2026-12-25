@@ -36,7 +36,7 @@ private theorem bind_unit {α : Type} (m : Except String Unit)
 
 private theorem checked (w : Row) (h : checkRow w = .ok ()) :
     Dcqcn.validConfig w.config ∧ Dcqcn.validState w.config w.before ∧
-    Dcqcn.validState w.config w.after ∧ w.boundNs = w.key.timeNs + w.key.phase ∧
+    Dcqcn.validState w.config w.after ∧ w.boundNs = w.key.timeNs + min w.key.phase 1 ∧
     (w.kind = .feedback → w.key.phase = 0 ∧ w.frozen = false) ∧
     (w.kind = .tick → w.key.phase = 1) ∧ (w.after, w.counts) = expected w := by
   unfold checkRow at h
@@ -56,7 +56,7 @@ theorem row_iff (w : Row) : checkRow w = .ok () ∧ w.kind ≠ .advance ↔ Cont
       exact ⟨hp, by simpa [hp] using bound, hf, by simpa [expected, k] using out⟩
     | tick =>
       have hp := tick k
-      rw [hp] at bound
+      rw [hp, Nat.min_self] at bound
       refine ⟨hp, bound, ?_⟩
       cases frozen : w.frozen <;> simpa [expected, k, bound, frozen] using out
     | advance => exact (ne k).elim

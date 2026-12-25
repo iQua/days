@@ -93,6 +93,9 @@ fn cuda_round_kernels_and_host_share_the_lps_per_warp() {
     assert!(CUDA_HOST.contains(r#"include!("cuda_round_lps_per_warp.inc")"#));
     assert!(CUDA.contains(r#"#include "cuda_round_lps_per_warp.inc""#));
 
+    assert!(CUDA_HOST.contains("const ROUND_WARPS: usize = 512;"));
+    assert!(CUDA.contains("constexpr ulong ROUND_WARPS = 512;"));
+
     // A dense kernel on the widened grid still drains every LP and passes Scalar identity.
     // Pin the owning lanes and their worklist ranks in the body shared by all three modules.
     let body = CUDA_ROUND_BODY
@@ -101,9 +104,10 @@ fn cuda_round_kernels_and_host_share_the_lps_per_warp() {
         .join(" ");
     for statement in [
         "uint lane = threadIdx.x % 32;",
-        "if (lane >= ROUND_LPS_PER_WARP) { return; }",
-        "uint lps_per_block = (blockDim.x / 32) * ROUND_LPS_PER_WARP + min(blockDim.x % 32, ROUND_LPS_PER_WARP);",
-        "ulong active_index = ulong(blockIdx.x) * lps_per_block + (threadIdx.x / 32) * ROUND_LPS_PER_WARP + lane;",
+        "while (lps_per_warp < ROUND_LPS_PER_WARP && lps_per_warp * ROUND_WARPS < control[C_ACTIVE]) { lps_per_warp *= 2; }",
+        "if (lane >= lps_per_warp) { return; }",
+        "uint lps_per_block = (blockDim.x / 32) * lps_per_warp + min(blockDim.x % 32, lps_per_warp);",
+        "ulong active_index = ulong(blockIdx.x) * lps_per_block + (threadIdx.x / 32) * lps_per_warp + lane;",
     ] {
         assert!(
             body.contains(statement),

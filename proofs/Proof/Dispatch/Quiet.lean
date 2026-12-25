@@ -52,13 +52,6 @@ theorem noted {ε : Type} {m : Result (γ × δ × ε)} {k : γ × δ × ε → 
   obtain ⟨rfl, rfl⟩ := first _ eq
   exact h c
 
-theorem noted' {m : Result (γ × δ)} {k : γ × δ → Result α} {m' : Result β} {a : γ}
-    (first : Sizes.Holds m fun v => v.1 = a) (h : ∀ c, Partnered (k (a, c)) m' P) : Partnered (m >>= k) m' P :=
-  skip fun v eq => by
-    obtain ⟨x, c⟩ := v
-    obtain rfl := first _ eq
-    exact h c
-
 theorem pair {f : γ → δ → Result α} {f' : γ → δ → Result β} {x : γ × δ} (h : Partnered (f x.1 x.2) (f' x.1 x.2) P) :
     Partnered (uncurry f x) (uncurry f' x) P := h
 

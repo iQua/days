@@ -4,9 +4,8 @@ import Proof.Dispatch.Split
 /-! # Each arm is the call that the dispatcher of a Swift run makes
 
 A run with Swift calls `dispatch_swift_selected` (`executor/src/scalar.rs`). It takes the
-Swift packets of a host out first, and sends every other call to `dispatch_selected`. Two
-calls get a second step: a pause frame and a credit return may let parked Swift pairs send
-again, and a wake of the transmitter writes the departure time into the Swift packet that
+Swift packets of a host out first, and sends every other call to `dispatch_selected`. A turn of
+the transmitter gets a second step: it writes the departure time into the Swift packet that
 leaves. `enters_swift` proves `Enters` for this dispatcher. The other theorems say which
 handler runs, for each transition and each kind of packet. -/
 
@@ -54,7 +53,7 @@ def Carries (P : image.PacketKind → Prop) (x : Rust) (a : event.Event) : Prop 
 
 /-- A packet that arrives at a host and that Swift leaves alone. -/
 def Foreign : image.PacketKind → Prop
-  | .SwiftData _ | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ | .Pfc _ | .CreditReturn _ => False
+  | .SwiftData _ | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ => False
   | _ => True
 
 /-- A timer packet that Swift leaves alone. -/
@@ -220,14 +219,6 @@ section Swift
 variable {arm : model.TransitionHandler} {x y : Rust} {n : image.NodeDescriptor} {a : event.Event}
   {old out : alloc.vec.Vec event.Event} {e : StoreSpec.Entry image.PacketDescriptor}
 
-/-- The common dispatcher calls the handler of the arrivals. -/
-private theorem arrival_call {blank r probe}
-    (run : scalar.TransitionState.dispatch_selected false false x n .HostRemoteArrival a blank none = ok (r, y, out, probe)) :
-    scalar.host.TransitionState.host_remote_arrival false false x n a blank = ok (r, y, out) := by
-  simp only [scalar.TransitionState.dispatch_selected, stage_index.StageScanProbe.note_dispatch, bind_ok] at run
-  obtain ⟨⟨r1, y1, out1⟩, call, run⟩ := bound run
-  cases same run; exact call
-
 private theorem ready_call {blank r probe}
     (run : scalar.TransitionState.dispatch_selected false false x n .HostTxReady a blank none = ok (r, y, out, probe)) :
     HostArm.step false false x n a blank = ok (r, y, out) := by
@@ -285,80 +276,11 @@ theorem swift_feedback {said : swift.SwiftFeedbackKind} {header : image.SwiftAck
     | (obtain rfl : _ = _ := kind
        simpa [is, stage_index.StageScanProbe.note_dispatch] using run)
 
-/-- **A pause frame** goes to the common handler first. If it lifts the pause of its class, the
-    parked Swift pairs of the class get their turn. -/
-theorem swift_pause {header : image.PfcHeader} (enters : Enters d swiftly) (host : n.kind = .Host)
-    (due : a.kind = .RemoteArrival) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
-    (stored : packets x a.payload.val = some e) (kind : e.descriptor.kind = .Pfc header)
-    (run : d.ops.dispatch_into x n .HostRemoteArrival a old = ok (.Ok (), y, out)) :
-    ∃ was x1 out1, scalar.host.TransitionState.host_pfc_class_paused x n header.priority = ok (.Ok was) ∧
-      scalar.host.TransitionState.host_remote_arrival false false x n a (alloc.vec.Vec.new _) = ok (.Ok (), x1, out1) ∧
-      if was then ∃ now, scalar.host.TransitionState.host_pfc_class_paused x1 n header.priority = ok (.Ok now) ∧
-        if now then y = x1 ∧ out = out1
-        else scalar.host.TransitionState.host_swift_resume_pfc x1 n a header.priority out1 = ok (.Ok (), y, out)
-      else y = x1 ∧ out = out1 := by
-  arrival
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, kind] at run
-  obtain ⟨r1, before, run⟩ := bound run
-  cases r1 with
-  | Err e => simp at run
-  | Ok was =>
-  simp only [bind_ok] at run
-  obtain ⟨⟨r3, x2, out2, _⟩, step, run⟩ := bound run
-  have common := arrival_call step
-  cases r3 with
-  | Err e => simp at run
-  | Ok _ =>
-  simp only [uncurry, bind_ok] at run
-  refine ⟨was, x2, out2, before, common, ?_⟩
-  cases was with
-  | false =>
-    simp only [Bool.false_eq_true, ite_false] at run ⊢
-    cases same run; exact ⟨rfl, rfl⟩
-  | true =>
-  simp only [ite_true] at run ⊢
-  obtain ⟨r4, after, run⟩ := bound run
-  cases r4 with
-  | Err e => simp at run
-  | Ok now =>
-  simp only [bind_ok] at run
-  refine ⟨now, after, ?_⟩
-  cases now with
-  | true =>
-    simp only [ite_true] at run ⊢
-    cases same run; exact ⟨rfl, rfl⟩
-  | false =>
-  simp only [Bool.false_eq_true, ite_false] at run ⊢
-  obtain ⟨⟨r5, x3, out3⟩, resume, run⟩ := bound run
-  cases r5 with
-  | Err e => simp at run
-  | Ok _ =>
-    simp only [uncurry, bind_ok] at run
-    cases same run; exact resume
-
-/-- **A credit return** goes to the common handler first. Then the parked Swift pairs of the
-    host get their turn. -/
-theorem swift_credit {header : image.CreditReturnHeader} (enters : Enters d swiftly) (host : n.kind = .Host)
-    (due : a.kind = .RemoteArrival) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
-    (stored : packets x a.payload.val = some e) (kind : e.descriptor.kind = .CreditReturn header)
-    (run : d.ops.dispatch_into x n .HostRemoteArrival a old = ok (.Ok (), y, out)) :
-    ∃ x1 out1, scalar.host.TransitionState.host_remote_arrival false false x n a (alloc.vec.Vec.new _) = ok (.Ok (), x1, out1) ∧
-      scalar.host.TransitionState.host_swift_resume_credit x1 n a out1 = ok (.Ok (), y, out) := by
-  arrival
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, kind] at run
-  obtain ⟨⟨r3, x2, out2, _⟩, step, run⟩ := bound run
-  have common := arrival_call step
-  cases r3 with
-  | Err e => simp at run
-  | Ok _ =>
-  simp only [uncurry, bind_ok] at run
-  exact ⟨x2, out2, common, run⟩
-
-/-- **The tick of a Swift pair** goes to `host_swift_pacing_timer`. -/
+/-- **The tick of a Swift pair** goes to `host_pair_tick`, as for the other pairs. -/
 theorem swift_pacing (enters : Enters d swiftly) (host : n.kind = .Host) (due : a.kind = .PacingTimer)
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (stored : packets x a.payload.val = some e)
     (kind : e.descriptor.kind = .SwiftPacingTimer) (run : d.ops.dispatch_into x n arm a old = ok (.Ok (), y, out)) :
-    scalar.host.TransitionState.host_swift_pacing_timer x n a e.descriptor (alloc.vec.Vec.new _) = ok (.Ok (), y, out) := by
+    scalar.host.pair.TransitionState.host_pair_tick x n a e.descriptor.flow (alloc.vec.Vec.new _) = ok (.Ok (), y, out) := by
   arrival
   simpa [kind, stage_index.StageScanProbe.note_dispatch] using run
 
@@ -387,14 +309,12 @@ theorem swift_timeout (enters : Enters d swiftly) (host : n.kind = .Host) (due :
   obtain rfl := iff.mpr rfl
   simpa [stage_index.StageScanProbe.note_dispatch] using run
 
-/-- **A wake of the transmitter** goes to the common handler. If a packet leaves, the dispatcher
-    then writes the time of the event into it, if it is a Swift packet. -/
+/-- **A turn of the transmitter** goes to the common handler. Then the dispatcher writes the time of the event into the packet
+    that leaves, if it is a Swift packet. -/
 theorem swift_ready (enters : Enters d swiftly) (host : n.kind = .Host) (due : a.kind = .TxReady)
     (run : d.ops.dispatch_into x n .HostTxReady a old = ok (.Ok (), y, out)) :
     ∃ x1, HostArm.step false false x n a (alloc.vec.Vec.new _) = ok (.Ok (), x1, out) ∧
-      match out.val.head? with
-      | none => y = x1
-      | some first => scalar.host.TransitionState.stamp_swift_tx_ready x1 n.id first.payload a.key.time_ns = ok (.Ok (), y) := by
+      scalar.host.TransitionState.stamp_swift_service x1 n a.key.time_ns = ok (.Ok (), y) := by
   rw [enters] at run
   unfold swiftly scalar.TransitionState.dispatch_swift_selected at run
   obtain ⟨b, test, iff⟩ := hosted n.kind
@@ -406,23 +326,9 @@ theorem swift_ready (enters : Enters d swiftly) (host : n.kind = .Host) (due : a
   | Err e => simp at run
   | Ok _ =>
   simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  obtain ⟨o, first, run⟩ := bound run
-  have first' : o = out2.val.head? := by
-    simp only [core.slice.Slice.get, core.slice.index.Usize.get] at first
-    rw [← same first]
-    simp [alloc.vec.Vec.deref, List.head?_eq_getElem?]
-  cases o with
-  | none =>
-    cases same run
-    exact ⟨_, common, by rw [← first']⟩
-  | some f =>
-    obtain ⟨⟨r4, x3⟩, stamp, run⟩ := bound run
-    cases r4 with
-    | Err e => simp at run
-    | Ok _ =>
-      simp only [uncurry, bind_ok] at run
-      cases same run
-      exact ⟨_, common, by rw [← first']; exact stamp⟩
+  obtain ⟨⟨r4, x3⟩, stamp, run⟩ := bound run
+  cases same run
+  exact ⟨_, common, stamp⟩
 
 end Swift
 

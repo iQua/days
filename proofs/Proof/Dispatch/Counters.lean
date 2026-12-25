@@ -1,4 +1,6 @@
 import Proof.Dispatch.Opening
+import Proof.Card.Decide
+import Proof.Dispatch.Settles
 import Proof.Roce.State
 import Proof.Source.RateToken
 
@@ -12,6 +14,12 @@ namespace DispatchProof.Start
 
 open Aeneas Aeneas.Std Result RustTime HostArm
 
+/-- **The validator found the status of the sender in agreement with what the sender does next.** It asks this of every
+    sender that has started, so of each one that is done or waits at the card. -/
+def StatusFits (g : image.FlowGeneratorState) (need : Result scalar.card.Need) (armed : Bool) : Prop :=
+  Idle g ∨ scalar.card.waits g = ok true →
+    ∃ asked stop, need = ok asked ∧ validate.card.status g.next_emission armed asked stop = ok (.Ok ())
+
 /-- **The calls of the validator for one sender returned without a refusal.** The RoCE
     lines name the record that the engine finds for the sender. The last two TCP facts are
     checks in the text of `validate_for`: the packet size is positive, and the congestion
@@ -24,13 +32,14 @@ def Asked (selective : Option roce_selective.HostSelectiveRoceState) (g : image.
       (t.active_timer.isSome → g.next_emission.status = .Blocked → ∃ timer, validate.tcp.armed t = ok (.Ok timer)) ∧
       0 < t.mss_bytes.val ∧ (TcpProof.controlOf t.control).Valid t.mss_bytes.val t.next_sequence.val
   | .Roce r => (∀ back, scalar.selective.find_sender_mut selective g.flow = ok (none, back) →
-        validate.qp.state g r = ok (.Ok ())) ∧
+        validate.qp.state g r = ok (.Ok ()) ∧ StatusFits g (roce.need r) r.pacer_armed) ∧
       ∀ s back, scalar.selective.find_sender_mut selective g.flow = ok (some s, back) →
         validate.selective.state g r s = ok (.Ok ()) ∧
           ∃ (F : Type) (at_deadline : core.ops.function.FnOnce F Unit U64) (count : U64) (f : F),
             validate.selective.timeout at_deadline r s count f = ok (.Ok ())
-  | .Hpcc q => ∃ hops history, validate.hpcc.validate_generator_state g q hops history = ok none
-  | .Swift q => ∃ stop, validate.swift.validate_sender_state g q stop = ok (.Ok ())
+  | .Hpcc q => (∃ hops history, validate.hpcc.validate_generator_state g q hops history = ok none) ∧
+      StatusFits g (scalar.hpcc.need q) q.pacer_armed
+  | .Swift q => validate.swift.validate_sender_state g q = ok (.Ok ()) ∧ StatusFits g (swift.need q) q.pacer_armed
   | .Rate r => ∃ left, validate.source.rate_remaining g r = ok (.Ok left)
   | .Dcqcn d => ∃ left, validate.source.rate_remaining g d.rate = ok (.Ok left)
   | .Constant _ => True
@@ -49,14 +58,14 @@ theorem passed {α ε : Type} {c : Prop} [Decidable c] {e : ε} {r : α}
     {next : Result (core.result.Result α ε)} (run : (if c then ok (.Err e) else next) = ok (.Ok r)) :
     ¬c ∧ next = ok (.Ok r) := by
   by_cases h : c
-  · rw [if_pos h] at run; exact nomatch same run
-  · rw [if_neg h] at run; exact ⟨h, run⟩
+  · rw [ite_eq_left h] at run; exact nomatch same run
+  · rw [ite_eq_right h] at run; exact ⟨h, run⟩
 
 theorem either {α : Type} {c : Prop} [Decidable c] {m m' : Result α} {r : α}
     (run : (if c then m else m') = ok r) : c ∧ m = ok r ∨ ¬c ∧ m' = ok r := by
   by_cases h : c
-  · rw [if_pos h] at run; exact .inl ⟨h, run⟩
-  · rw [if_neg h] at run; exact .inr ⟨h, run⟩
+  · rw [ite_eq_left h] at run; exact .inl ⟨h, run⟩
+  · rw [ite_eq_right h] at run; exact .inr ⟨h, run⟩
 
 /-! ## Packet boundaries -/
 
@@ -282,20 +291,20 @@ theorem armed_flight {t : image.TcpGenerator} {timer : image.TcpTimerState}
 private theorem finished_eq (s : image.GeneratorStatus) :
     ∃ b, image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq s .Finished = ok b ∧
       (b = true ↔ s = .Finished) :=
-  ⟨_, RoceProof.status_eq s .Finished, by cases s <;> simp [PfcControl.Grid.status]⟩
+  ⟨_, CardProof.status_eq s .Finished, by cases s <;> simp [CardProof.statusOf]⟩
 
 /-- A status that differs is refused. -/
 private theorem status_eq {s t : image.GeneratorStatus}
     (run : core.cmp.PartialEq.ne.trait_default image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus s t =
       ok false) : s = t := by
-  simp only [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default, RoceProof.status_eq] at run
+  simp only [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default, CardProof.status_eq] at run
   obtain ⟨b, is, run⟩ := bound run
   have := same is
   have := same run
-  cases s <;> cases t <;> simp_all [PfcControl.Grid.status]
+  cases s <;> cases t <;> simp_all [CardProof.statusOf]
 
-theorem swift_done {g : image.FlowGeneratorState} {q : image.SwiftGenerator} {stop : U64}
-    (run : validate.swift.validate_sender_status g q stop = ok (.Ok ())) :
+theorem swift_done {g : image.FlowGeneratorState} {q : image.SwiftGenerator}
+    (run : validate.swift.validate_sender_status g q = ok (.Ok ())) :
     Idle g ↔ q.snd_una = q.total_bytes := by
   unfold validate.swift.validate_sender_status at run
   obtain ⟨b, is, done⟩ := finished_eq g.next_emission.status
@@ -328,8 +337,8 @@ theorem swift_sent {g : image.FlowGeneratorState} {q : image.SwiftGenerator}
     · exact nomatch same run
   · exact nomatch same run
 
-theorem swift_counts {g : image.FlowGeneratorState} {q : image.SwiftGenerator} {stop : U64}
-    (run : validate.swift.validate_sender_state g q stop = ok (.Ok ())) :
+theorem swift_counts {g : image.FlowGeneratorState} {q : image.SwiftGenerator}
+    (run : validate.swift.validate_sender_state g q = ok (.Ok ())) :
     Counts (Idle g) g.bytes_emitted.val q.snd_una.val q.total_bytes.val ∧
       Edge q.mtu_bytes.val q.total_bytes.val q.snd_una.val ∧
       Edge q.mtu_bytes.val q.total_bytes.val q.next_psn.val := by
@@ -349,36 +358,30 @@ theorem swift_counts {g : image.FlowGeneratorState} {q : image.SwiftGenerator} {
       simp only [bind_ok] at run
       exact ⟨⟨within, fun idle => ((swift_done run).mp idle ▸ le_rfl)⟩, edges⟩
 
-private theorem armed_going {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {s : image.GeneratorStatus}
-    (run : scalar.hpcc.armed_status g q = ok s) : s ≠ .Finished := by
-  unfold scalar.hpcc.armed_status at run
-  repeat' first
-    | (obtain rfl := same run; exact nofun)
-    | split at run
-    | obtain ⟨_, _, run⟩ := bound run
+/-- **A sender that waits at the card in the first state has a frame to send.** -/
+theorem StatusFits.sends {g : image.FlowGeneratorState} {ask : Result scalar.card.Need} {armed : Bool} (A : StatusFits g ask armed)
+    (waits : scalar.card.waits g = ok true) (own : armed = false) : ask = ok .Send := by
+  obtain ⟨need, stop, asks, run⟩ := A (.inr waits)
+  have status := (waits_free waits).1
+  rw [asks]
+  unfold validate.card.status at run
+  cases need <;> simp [status, own, CardProof.status_eq, CardProof.statusOf] at run ⊢
 
-theorem hpcc_done {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator}
-    (run : validate.hpcc.validate_generator_status g q = ok none) (idle : Idle g) :
-    q.pacer.total_bytes.val ≤ q.snd_una.val := by
-  by_contra more
-  unfold validate.hpcc.validate_generator_status at run
-  obtain ⟨o, _, run⟩ := bound run
-  cases o with
-  | some _ => exact nomatch same run
-  | none =>
-  dsimp only at run
-  obtain ⟨_, _, run⟩ := bound run
-  split at run
-  · exact nomatch same run
-  rw [if_neg (by simpa [UScalar.le_equiv] using more),
-    show g.next_emission.status = .Finished from idle] at run
-  split at run
-  · obtain ⟨s, armed, run⟩ := bound run
-    obtain ⟨b, differs, run⟩ := bound run
-    cases b with
-    | true => exact nomatch same run
-    | false => exact armed_going armed (status_eq differs).symm
-  · exact nomatch same run
+theorem hpcc_done {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {need : scalar.card.Need} {stop : U64}
+    (asks : scalar.hpcc.need q = ok need) (run : validate.card.status g.next_emission q.pacer_armed need stop = ok (.Ok ()))
+    (idle : Idle g) : q.pacer.total_bytes.val ≤ q.snd_una.val := by
+  have done : need = .Finished := by
+    have idle : g.next_emission.status = .Finished := idle
+    unfold validate.card.status at run
+    cases need <;> cases armed : q.pacer_armed <;> simp [idle, armed, CardProof.status_eq, CardProof.statusOf] at run ⊢
+  subst done
+  unfold scalar.hpcc.need at asks
+  rcases either asks with ⟨all, _⟩ | ⟨_, asks⟩
+  · simpa [UScalar.le_equiv] using all
+  · rcases either asks with ⟨_, asks⟩ | ⟨_, asks⟩
+    · cases same asks
+    · obtain ⟨_, _, asks⟩ := bound asks
+      split at asks <;> cases same asks
 
 theorem hpcc_sent {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator}
     (run : validate.hpcc.validate_generator_counters g q = ok none) :
@@ -386,8 +389,6 @@ theorem hpcc_sent {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator}
       Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.snd_una.val ∧
       Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.next_psn.val ∧ q.snd_una.val ≤ q.next_psn.val := by
   unfold validate.hpcc.validate_generator_counters at run
-  rcases either run with ⟨_, run⟩ | ⟨_, run⟩
-  · exact nomatch same run
   rcases either run with ⟨_, run⟩ | ⟨sent, run⟩
   · exact nomatch same run
   rcases either run with ⟨_, run⟩ | ⟨acked, run⟩
@@ -407,7 +408,8 @@ theorem hpcc_sent {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator}
 
 theorem hpcc_counts {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {hops : Usize}
     {history : Slice hpcc.HpccHistoryEntry}
-    (run : validate.hpcc.validate_generator_state g q hops history = ok none) :
+    (run : validate.hpcc.validate_generator_state g q hops history = ok none)
+    (starts : StatusFits g (scalar.hpcc.need q) q.pacer_armed) :
     Counts (Idle g) g.bytes_emitted.val q.snd_una.val q.pacer.total_bytes.val ∧
       Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.snd_una.val ∧
       Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.next_psn.val ∧ q.snd_una.val ≤ q.next_psn.val := by
@@ -421,7 +423,7 @@ theorem hpcc_counts {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {hop
   obtain ⟨_, _, run⟩ := bound run
   rcases either run with ⟨_, run⟩ | ⟨_, run⟩
   · obtain ⟨within, edges⟩ := hpcc_sent counters
-    exact ⟨⟨within, hpcc_done run⟩, edges⟩
+    exact ⟨⟨within, fun idle => have ⟨_, _, asks, status⟩ := starts (.inl idle); hpcc_done asks status idle⟩, edges⟩
   · exact nomatch same run
 
 theorem selective_done {g : image.FlowGeneratorState} {r : image.RoceGenerator}
@@ -441,11 +443,12 @@ theorem selective_counts {g : image.FlowGeneratorState} {r : image.RoceGenerator
     ∃ total, roce_selective.total_packets r.pacer.mtu_bytes r.pacer.total_bytes = ok total ∧
       Counts (Idle g) s.high_ord.val s.una_ord.val total.val ∧ s.una_ord.val ≤ s.high_ord.val ∧ 0 < r.rto_ns.val := by
   unfold validate.selective.state at run
-  obtain ⟨_, run⟩ := passed run
-  obtain ⟨_, run⟩ := passed run
-  obtain ⟨positive, run⟩ := passed run
-  obtain ⟨_, _, run⟩ := bound run
-  obtain ⟨_, run⟩ := passed run
+  obtain ⟨o, _, run⟩ := bound run
+  cases o with
+  | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok u =>
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
   obtain ⟨positive, run⟩ := passed run
   obtain ⟨_, run⟩ := passed run
   obtain ⟨_, run⟩ := passed run
@@ -476,7 +479,7 @@ theorem selective_timed {F : Type} {at_deadline : core.ops.function.FnOnce F Uni
     (run : validate.selective.timeout at_deadline r s count f = ok (.Ok ())) (going : s.exhausted = false) :
     s.active_timer_generation.val ≠ 0 ↔ s.una_ord.val < s.high_ord.val := by
   unfold validate.selective.timeout at run
-  rw [going, if_neg (by simp)] at run
+  rw [going, ite_eq_right (by simp)] at run
   rcases either run with ⟨all, run⟩ | ⟨open', run⟩
   · obtain ⟨_, run⟩ := passed run
     obtain ⟨_, run⟩ := passed run
@@ -526,20 +529,21 @@ theorem Asked.counted {selective : Option roce_selective.HostSelectiveRoceState}
     · obtain ⟨state, _, _, _, _, timer⟩ := asked.2 s back some
       obtain ⟨total, count, counts, order, positive⟩ := selective_counts state
       exact ⟨total, count, counts, order, positive, selective_timed timer⟩
-    have ok := RoceProof.state_refines g r (asked.1 back none)
-    have edges := ok.sequence
-    simp only [RoceSpec.sequence, LeanGuard.Days.Roce.boundary, PfcControl.Grid.senderConfig,
-      PfcControl.Grid.senderState, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, and_assoc] at edges
-    refine ⟨⟨ok.order.2.2, fun idle => (ok.completion.mp ?_).ge⟩, edges.2.2.2.1.symm.imp of_decide_eq_true of_decide_eq_true,
-      edges.2.2.2.2.1.symm.imp of_decide_eq_true of_decide_eq_true, ok.order.1⟩
-    rw [show g.next_emission.status = .Finished from idle]; rfl
+    have ok := RoceProof.state_spec (asked.1 back none).1
+    obtain ⟨_, low, high, most, first, next', _, _⟩ := ok.order
+    simp only [LeanGuard.Days.Roce.boundary, RoceProof.senderConfig, RoceProof.senderState, Bool.or_eq_true] at first next'
+    refine ⟨⟨most, fun idle => ?_⟩, first.symm.imp of_decide_eq_true of_decide_eq_true,
+      next'.symm.imp of_decide_eq_true of_decide_eq_true, low, fun waits =>
+        roce_more ((asked.1 back none).2.sends waits ((waits_free waits).2.1 _ kind)) rfl⟩
+    rw [ok.completion.mp idle]
   | Hpcc q =>
     simp only [kind] at asked ⊢
-    obtain ⟨hops, history, run⟩ := asked
-    exact hpcc_counts run
+    obtain ⟨⟨hops, history, run⟩, starts⟩ := asked
+    obtain ⟨counts, una, next, order⟩ := hpcc_counts run starts
+    exact ⟨counts, una, next, order, fun waits => hpcc_more (starts.sends waits ((waits_free waits).2.2.1 _ kind)) rfl⟩
   | Swift q =>
     simp only [kind] at asked ⊢
-    obtain ⟨stop, run⟩ := asked
-    exact swift_counts run
+    obtain ⟨counts, una, next⟩ := swift_counts asked.1
+    exact ⟨counts, una, next, fun waits => swift_more (asked.2.sends waits ((waits_free waits).2.2.2 _ kind)) rfl⟩
 
 end DispatchProof.Start

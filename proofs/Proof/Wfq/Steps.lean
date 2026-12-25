@@ -54,7 +54,7 @@ theorem Tagged.mark {out : State T} {start finish : Rat}
 
 theorem admitted (ex : Exact a) (map : Table table get)
     (live : Live get s ids busy) (counts : Accounted classOf (port get s ids busy))
-    (line : QueueRole.Line write values) (deque : PfcControl.HostRole.Deque read values q)
+    (line : QueueRole.Line write values) (deque : PfcControl.PortQueue.Deque read values q)
     (staged : values q = ids) (classEq : classOf p.id.val = classId s p)
     (e : Event) (rate : U64) (slot : Usize) (priority : U8) (ce : Bool)
     (same : e.payload = p.id) (fresh : get s.packet_finish_times e.payload.val = none)

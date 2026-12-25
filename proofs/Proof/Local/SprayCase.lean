@@ -101,7 +101,7 @@ scoped notation "starting'" => scalar.host.TransitionState.host_packet_arrival t
 scoped notation "service'" => scalar.host.TransitionState.host_tx_ready false true
 scoped notation "crossing'" => scalar.switch.TransitionState.switch_remote_arrival false true
 scoped notation "landing'" => scalar.host.TransitionState.host_remote_arrival false true
-scoped notation "pacing'" => scalar.host.TransitionState.dispatch_host_pacing_timer false true
+scoped notation "pacing'" => scalar.host.TransitionState.dispatch_host_pacing_timer true
 
 macro "looks" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic|
   simp [picked, v, v₀, v₁, v₂, chosen, StoreProof.storeMap, StoreProof.lookup, DispatchProof.Completion.choiceOf, vec_val, $ls,*])
@@ -284,6 +284,20 @@ theorem ready₀ : Ready n₀ nothing (v, v₀) := by
   · cases h
   · obtain rfl : p = 9 := by simpa using (show p ∈ [9] from h)
     exact fun _ => nofun
+/-- The flows 0 and 1 start at host 0. -/
+theorem roots₀ : Roots v.image n₀ v₀.hosts := fun s _ seat f mem => by
+  cases (show seats v₀.hosts 0 = some (u₀, listed 0#u64) from rfl).symm.trans seat
+  obtain rfl : f = source' 0#u64 7#u64 (.Constant ⟨13000#u64, 8000#u64, 1000#u64, .Bytes 3000#u64⟩) 0#u64 0#u64 := by simpa [u₀, vec_val] using mem
+  exact owned.1
+
+/-- The table of the serial engine has the flows of the plan, and nothing in its caches. -/
+theorem steered : DispatchProof.Completion.Steered v := fun p s is has => by
+  obtain rfl : p = plan := (Option.some.inj is).symm
+  obtain rfl := (Option.some.inj has).symm
+  refine ⟨_, _, rfl, rfl, rfl, fun i f c m _ at' _ valid => ?_⟩
+  obtain rfl : c = fresh := by simpa [vec_val] using List.mem_of_getElem? at'
+  cases valid
+
 /-- Packet 8 has its choice when it arrives at switch 2. -/
 theorem ready₂ : Ready n₂ (arrival crosses.payload) (v, v₂) := fun p y h _ => by
   revert y; revert p
@@ -327,9 +341,9 @@ theorem serve_case : ∃ g' l' c, service' v n₀ serves (vec []) none = ok (.Ok
     Part n₀ g' l' ∧ Part n₁ g' v₁ := by
   obtain ⟨g', c, serial, told⟩ := serve_serial
   obtain ⟨l', c', local', _⟩ := serve_local
-  obtain ⟨rfl, T⟩ := host_tx_ready_same part₀ rfl (by decide) ready₀ serial local'
+  obtain ⟨rfl, T⟩ := host_tx_ready_same part₀ rfl (by decide) roots₀ ready₀ (fun _ => steered) serial local'
   exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part,
-    host_tx_ready_elsewhere part₁ part₀ (apart (by decide) fun _ => by decide) rfl (fun p => by rw [(idle p).1.2, (idle p).2.1]; exact Nat.zero_le _) (by decide) ready₀ serial local'⟩
+    host_tx_ready_elsewhere part₁ part₀ (apart (by decide) fun _ => by decide) rfl (fun p => by rw [(idle p).1.2, (idle p).2.1]; exact Nat.zero_le _) (by decide) roots₀ ready₀ (fun _ => steered) serial local'⟩
 
 /-- Packet 8 arrives at switch 2, and its choice sends it to the third port. -/
 theorem cross_case : ∃ g' l' c, crossing' v n₂ crosses (vec []) = ok (.Ok (), g', c) ∧ crossing' v₂ n₂ crosses (vec []) = ok (.Ok (), l', c) ∧ lines g' 0 = some [[], [], [8]] ∧
@@ -361,9 +375,9 @@ theorem tick_case : ∃ g' l' c, pacing' v n₁ ticks (vec []) = ok (.Ok (), g',
   obtain ⟨g', c, serial, told, after⟩ := tick_serial
   obtain ⟨l', c', local', _, after'⟩ := tick_local
   have fresh : ∀ y, packets v₁ ticks.payload.val = some y → y.resident.transmitters = 0 := fun _ h => still (idle _).2.1 h
-  obtain ⟨rfl, T⟩ := host_pacing_same part₁ rfl rfl usual fresh (by decide) (fun _ => rfl) serial local'
+  obtain ⟨rfl, T⟩ := host_pacing_same part₁ rfl rfl fresh (by decide) (fun _ => rfl) serial local'
   exact ⟨g', l', c, serial, local', by rw [told]; simp, ⟨rfl, after, after'⟩, T.part,
-    host_pacing_elsewhere part₀ part₁ rfl rfl usual (apart (by decide) fun _ => by decide) (fun p => by rw [(idle p).1.2, (idle p).2.1]; exact Nat.zero_le _) (fun _ => rfl) fresh (by decide) (fun _ => rfl) serial local'⟩
+    host_pacing_elsewhere part₀ part₁ rfl rfl (apart (by decide) fun _ => by decide) (fun p => by rw [(idle p).1.2, (idle p).2.1]; exact Nat.zero_le _) (fun _ => rfl) fresh (by decide) (fun _ => rfl) serial local'⟩
 
 /-- Packet 11 is in the table and no token, so the premise about its choice says something. -/
 theorem carried : Carried v ticks.payload ticks.payload.val := ⟨rfl, _, rfl, rfl⟩

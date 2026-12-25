@@ -2,79 +2,16 @@ import Proof.Dispatch.HostAnswer
 import Proof.Dispatch.HostArm
 import Proof.Dispatch.HostLogs
 import Proof.Dispatch.PacketEnd
-import Proof.Dispatch.RoceFeedback
+import Proof.Dispatch.HostTimeout
+import Proof.Dispatch.Inbound
+import Proof.Dispatch.HostRecords
 import Proof.Dispatch.Line
 import Proof.Dispatch.Split
 
 /-! # `host_remote_arrival`, one kind of packet at a time
 
-`HandlesCase` is `HandlesAt` for the calls whose packet is of one kind. The arm is proved
-one kind at a time, because no run brings only one kind of packet to its hosts.
-`HandlesAt.of_cases` puts the kinds together. This file has what the kinds share. -/
-
-namespace DispatchProof
-
-open Aeneas.Std RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
-
-variable {A X Y : Type} {S : StateFamily} {d : Driver A X Y} {v : View S X}
-
-/-- `HandlesAt` for the calls that meet `case`. -/
-def HandlesCase (buf : TimerBuffer d v) (image : SimulationImage S) (body : Body S)
-    (marks : Mark) (arm : model.TransitionHandler)
-    (case : X → RustTime.image.NodeDescriptor → Raw → Prop) : Prop :=
-  ∀ {x shown before n h a old children slot}, h = arm → case x n a →
-    Synced image v x before → MachineWellFormed image before →
-    IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project marks a) before.pending →
-    descriptor n ∈ image.nodes → (descriptor n).id = a.target.val →
-    handler h = ((descriptor n).kind, kind a.kind) →
-    scalar.state_slot none n = Aeneas.Std.Result.ok (.Ok slot) →
-    (v.arena x (descriptor n).kind)[slot.val]? = some (before.localState (descriptor n)) →
-    d.ops.dispatch_into x n h a old = Aeneas.Std.Result.ok (.Ok (), shown, children) →
-    ∃ seq rows req r, Shown buf image body marks before x shown (descriptor n) h a
-      children seq rows req r
-
-/-- Cases that cover every call of the arm give the arm. -/
-theorem HandlesAt.of_cases {buf : TimerBuffer d v} {image : SimulationImage S} {body : Body S}
-    {marks : Mark} {arm : model.TransitionHandler} {ι : Type} {case : ι → X → RustTime.image.NodeDescriptor → Raw → Prop}
-    (each : ∀ i, HandlesCase buf image body marks arm (case i))
-    (all : ∀ {x n a old y out}, d.ops.dispatch_into x n arm a old = Aeneas.Std.Result.ok (.Ok (), y, out) →
-      ∃ i, case i x n a) : HandlesAt buf image body marks arm := by
-  intro x shown before n h a old children slot this sync wf live mem owner role call read ran
-  subst this
-  obtain ⟨i, here⟩ := all ran
-  exact each i rfl here sync wf live mem owner role call read ran
-
-/-- **An arm of the restricted driver is a case of the arm.** It has the calls that meet the restriction. `into` puts
-    its body into the body of the arm. -/
-theorem HandlesAt.part {buf : TimerBuffer d v} {image : SimulationImage S} {part body : Body S} {marks : Mark}
-    {arm : model.TransitionHandler} {on : X → RustTime.image.NodeDescriptor → Raw → Prop}
-    (one : HandlesAt (buf.only on) image part marks arm)
-    (into : ∀ {x before n a h m mark input seq rows req r}, Synced image v x before → project marks a ∈ before.pending →
-      handler arm = ((descriptor n).kind, kind a.kind) → on x n a → part h m a mark input seq rows req r →
-      body h m a mark input seq rows req r) : HandlesCase buf image body marks arm on := by
-  intro x shown before n h a old children slot this is sync wf live mem owner role call read ran
-  subst this
-  obtain ⟨seq, rows, req, r, S⟩ := one rfl sync wf live mem owner role call read (Driver.only_runs is ran)
-  exact ⟨seq, rows, req, r, S.whole (into sync live.1 role is S.op)⟩
-
-/-- **Every call meets the case**, so the case is the arm. -/
-theorem HandlesCase.all {buf : TimerBuffer d v} {image : SimulationImage S} {body : Body S} {marks : Mark}
-    {arm : model.TransitionHandler} {case : X → RustTime.image.NodeDescriptor → Raw → Prop}
-    (one : HandlesCase buf image body marks arm case)
-    (every : ∀ {x before n a}, Synced image v x before → project marks a ∈ before.pending → descriptor n ∈ image.nodes →
-      handler arm = ((descriptor n).kind, kind a.kind) → case x n a) : HandlesAt buf image body marks arm := by
-  intro x shown before n h a old children slot this sync wf live mem owner role call read ran
-  subst this
-  exact one rfl (every sync live.1 mem role) sync wf live mem owner role call read ran
-
-/-- Two cases that together have every call make the arm. -/
-theorem HandlesCase.or {buf : TimerBuffer d v} {image : SimulationImage S} {body : Body S} {marks : Mark}
-    {arm : model.TransitionHandler} {case other : X → RustTime.image.NodeDescriptor → Raw → Prop}
-    (one : HandlesCase buf image body marks arm case) (two : HandlesCase buf image body marks arm other) :
-    HandlesCase buf image body marks arm fun x n a => case x n a ∨ other x n a :=
-  fun this is => is.elim (one this) (two this)
-
-end DispatchProof
+The arm is proved one kind at a time (`HandlesCase`), because no run brings only one kind of packet to its hosts.
+This file has what the kinds share. -/
 
 namespace DispatchProof.HostArm
 
@@ -85,6 +22,13 @@ variable {sentBits : SentBits}
 
 attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+
+/-- A node with the role of a host is a host. -/
+theorem hosted_by {n : image.NodeDescriptor} (kind : NodeKind.host = (descriptor n).kind) : n.kind = .Host := by
+  change _ = role n.kind at kind
+  cases k : n.kind with
+  | Host => rfl
+  | Switch => rw [k] at kind; cases kind
 
 /-! ## From the handler to the run
 
@@ -206,6 +150,20 @@ theorem Fits.filled {image : SimulationImage (family (Role Kept))} {net : RustTi
   | host => exact List.length_mapIdx.trans still.lengths.1
   | switch => exact List.length_mapIdx.trans still.lengths.2
 
+/-- The host `slot` of a reached state is the host `slot` of the image, with the same fixed parts. -/
+theorem Still.host_at {net : RustTime.image.SimulationImage} {x : Rust} (still : Still net x) {slot : Nat}
+    {h : RustTime.image.HostState} (at' : (states x.hosts)[slot]? = some h) :
+    ∃ h0, net.host_states.val[slot]? = some h0 ∧ h0.generators.val.map fixedOf = h.generators.val.map fixedOf ∧
+      HostArm.planned h0.stages.val = HostArm.planned h.stages.val := by
+  have gens := congrArg (·[slot]?) still.fixed
+  have stages := congrArg (·[slot]?) still.planned
+  simp only [senders, others, List.getElem?_map, List.getElem?_mapIdx, at', Option.map_some] at gens stages
+  cases first : net.host_states.val[slot]? with
+  | none => rw [first] at gens; cases gens
+  | some h0 =>
+  rw [first] at gens stages
+  exact ⟨h0, rfl, (Option.some.inj gens).symm, (Option.some.inj stages).symm⟩
+
 /-- The senders keep their flows, so no two senders of a reached host have the same one. -/
 theorem Fits.distinct {image : SimulationImage (family (Role Kept))} {net : RustTime.image.SimulationImage}
     {reached : Reached Kept} {x : Rust} (given : Fits image net reached) (still : Still net x)
@@ -237,24 +195,6 @@ theorem Fits.token {image : SimulationImage (family (Role Kept))} {net : RustTim
   rw [← (Transport.roce.inj eq).1]
   exact given.tokens h0 first g0 there _ old
 
-/-- `Fits.token` for an HPCC pair. -/
-theorem Fits.hpcc_token {image : SimulationImage (family (Role Kept))} {net : RustTime.image.SimulationImage}
-    {reached : Reached Kept} {x : Rust} (given : Fits image net reached) (still : Still net x)
-    {h : RustTime.image.HostState} (host : h ∈ states x.hosts) {g : RustTime.image.FlowGeneratorState}
-    (sender : g ∈ h.generators.val) {q : hpcc.HpccGenerator} (hpcc : g.kind = .Hpcc q) :
-    (image.packetIdentity q.pacing_timer_payload.val).kind = .rocePacingTimer := by
-  have here : h.generators.val.map fixedOf ∈ (senders x).map (·.map fixedOf) :=
-    List.mem_map_of_mem (List.mem_map_of_mem (f := fun h : RustTime.image.HostState => h.generators.val) host)
-  rw [still.fixed] at here
-  obtain ⟨h0, first, same⟩ := List.mem_map.mp here
-  have inside : fixedOf g ∈ h0.generators.val.map fixedOf := same ▸ List.mem_map_of_mem sender
-  obtain ⟨g0, there, eq⟩ := List.mem_map.mp inside
-  have eq := congrArg Prod.snd eq
-  simp only [fixedOf, hpcc] at eq
-  cases old : g0.kind <;> rw [old] at eq <;> first | cases eq; done | skip
-  rw [← (Transport.hpcc.inj eq).1]
-  exact given.hpcc_tokens h0 first g0 there _ old
-
 /-- The end of one packet changes no other packet. -/
 theorem drop_other {m m' : Nat → Option (StoreSpec.Entry RustTime.image.PacketDescriptor)} {p q : Nat} {b : Bool}
     (drops : StoreSpec.drop m q b = .ok m') (other : p ≠ q) : m' p = m p := by
@@ -272,7 +212,8 @@ theorem at_host {P} {x : Rust} (each : Each P x) {slot : Nat} {s : image.HostSta
     (host : (states x.hosts)[slot]? = some s) : P s.generators.val
       ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow, receiversOf s, s.stages.val,
         (indices x.hosts)[slot]?.map fun i => i.index.stage_views,
-        (indices x.hosts)[slot]?.map fun i => i.index.receivers_by_flow, s.next_payload_seq.val⟩ :=
+        (indices x.hosts)[slot]?.map fun i => i.index.receivers_by_flow, s.next_payload_seq.val,
+        waitingOf s.pfc, turnsOf s.generators.val.length s.pfc⟩ :=
   each.at' (slot := slot) (by unfold senders; rw [List.getElem?_map, host]; rfl)
     (by unfold others; rw [List.getElem?_mapIdx, host]; rfl)
 
@@ -349,13 +290,14 @@ theorem renewed_one {sentBits : SentBits} {indices indices' : List stage_index.H
     (counted : Counted s.roce_selective g → Counted s.roce_selective g')
     (receivers : receiversOf s' = receiversOf s)
     (keeps : ∀ t, g.kind = .Tcp t → TcpKept net.nodes.val.length s.next_payload_seq.val s'.next_payload_seq.val g g')
+    (card : Carded (row sentBits indices ledger net slot s).rest (row sentBits indices' ledger' net' slot s').rest)
     (stages : Progress s.stages.val s'.stages.val := by rfl) (finds : tableAt indices' slot = tableAt indices slot := by rfl)
     (indexed : Agreeing (row sentBits indices ledger net slot s).rest (row sentBits indices' ledger' net' slot s').rest := by exact .still rfl rfl) :
     Renewed (row sentBits indices ledger net slot s).rest (row sentBits indices' ledger' net' slot s').rest := by
   have list : s'.generators.val = s.generators.val.set position.val g' := by rw [write]; simp
   obtain ⟨inside, here⟩ := List.getElem?_eq_some_iff.mp at'
   refine .sends (fun i g0 old done => ?_) (fun all g0 mem => ?_) ?_ (congrArg recorded sel) finds receivers
-    (fun i g0 g1 old now tcp => ?_) stages indexed
+    (fun i g0 g1 old now tcp => ?_) card stages indexed
   · change s.generators.val[i]? = some g0 at old
     change ∃ g1 : image.FlowGeneratorState, s'.generators.val[i]? = some g1 ∧ _
     rw [list]
@@ -388,6 +330,18 @@ theorem renewed_one {sentBits : SentBits} {indices indices' : List stage_index.H
     · rw [List.getElem?_set_ne eq] at now
       obtain rfl := Option.some.inj (old.symm.trans now)
       exact .same
+
+/-- A call that rewrites one sender leaves the card alone if the sender has the same place there. -/
+theorem carded_one {sentBits : SentBits} {indices indices' : List stage_index.HostStageSlot} {ledger ledger' : Ledger}
+    {net net' : image.SimulationImage} {slot : Nat} {s s' : image.HostState} {position : Usize}
+    {g g' : image.FlowGeneratorState} (at' : s.generators.val[position.val]? = some g)
+    (write : s'.generators = s.generators.set position g') (same : standing g' = standing g)
+    (port : waitingOf s'.pfc = waitingOf s.pfc ∧ ∀ n, turnsOf n s'.pfc = turnsOf n s.pfc := by exact ⟨rfl, fun _ => rfl⟩) :
+    Carded (row sentBits indices ledger net slot s).rest (row sentBits indices' ledger' net' slot s').rest :=
+  .still (by change s'.generators.val.map standing = s.generators.val.map standing
+             rw [write, alloc.vec.Vec.set_val_eq]; exact set_view at' standing same)
+    ((waiting_unrecorded _).trans (port.1.trans (waiting_unrecorded _).symm))
+    fun n round => (turns_unrecorded n _).trans ((port.2 n).trans ((turns_unrecorded n _).symm.trans round))
 
 /-- What a call keeps that writes no sender, of the selective records: the senders, and the
     flow and the ACK size of each receiver. -/
@@ -441,12 +395,16 @@ structure Reception (net : image.SimulationImage) (s s' : image.HostState) : Pro
     ∀ r ∈ (receiversOf s').roce, Edged net r.flow r.expected_psn.val
   replies : (receiversOf s').fixed = (receiversOf s).fixed
   stages : Progress s.stages.val s'.stages.val := by rfl
+  /-- The card has the same senders. -/
+  card : waitingOf s'.pfc = waitingOf s.pfc ∧ ∀ n, turnsOf n s'.pfc = turnsOf n s.pfc := by exact ⟨rfl, fun _ => rfl⟩
 
 /-- A call that writes no receiver either. -/
 theorem Reception.same {net : image.SimulationImage} {s s' : image.HostState} (senders : s'.generators = s.generators)
     (selective : s'.roce_selective = s.roce_selective) (receivers : receiversOf s' = receiversOf s)
-    (stages : Progress s.stages.val s'.stages.val := by rfl) : Reception net s s' :=
-  ⟨senders, congrArg senderSide selective, by rw [receivers]; exact id, by rw [receivers], stages⟩
+    (stages : Progress s.stages.val s'.stages.val := by rfl)
+    (card : waitingOf s'.pfc = waitingOf s.pfc ∧ ∀ n, turnsOf n s'.pfc = turnsOf n s.pfc := by exact ⟨rfl, fun _ => rfl⟩) :
+    Reception net s s' :=
+  ⟨senders, congrArg senderSide selective, by rw [receivers]; exact id, by rw [receivers], stages, card⟩
 
 theorem Reception.renewed {sentBits : SentBits} {indices indices' : List stage_index.HostStageSlot} {ledger ledger' : Ledger}
     {net net' : image.SimulationImage} {slot : Nat} {s s' : image.HostState} (own : Reception net s s')
@@ -458,6 +416,9 @@ theorem Reception.renewed {sentBits : SentBits} {indices indices' : List stage_i
     change ∀ g ∈ s'.generators.val, Counted s'.roce_selective g
     rw [own.senders]
     exact fun g mem => (all g mem).heard own.selective
+  attended := .still (congrArg (·.val.map standing) own.senders)
+    ((waiting_unrecorded _).trans (own.card.1.trans (waiting_unrecorded _).symm))
+    fun n round => (turns_unrecorded n _).trans ((own.card.2 n).trans ((turns_unrecorded n _).symm.trans round))
   fixed := congrArg (·.val.map fixedOf) own.senders
   records := congrArg Prod.snd own.selective
   planned := own.stages.planned

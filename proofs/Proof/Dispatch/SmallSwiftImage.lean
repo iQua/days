@@ -22,10 +22,10 @@ def nodes : List image.NodeDescriptor := [
 
 def hosts : List image.HostState := [
   { egress_link := 0#u64, queue := ⟨[], 0⟩, in_service := none, tx_ready_pending := false,
-    generators := vec [⟨0#u64, 0#u64, 0#u64, ⟨.Scheduled, 0#u64, 0#u64⟩, 12146610455407328235#u64, ⟨0#u64, 0#u64, 0#u64⟩, .Swift ⟨1000#u64, 4000#u64, 0#u64, 0#u64, 0#u64, 50000#u64, 50000#u64, 0#u64, 2500#u64, 1000#u64, 0#u64, 0#u64, 0#u64, 65536#u64, 65536#u64, 0#u64, 0#u64, 0#u64, 0#u64, 66#u64, 1000#u64, 65536#u32, 52429#u32, 32768#u32, 16384#u32, 0#u32, 3#u32, 16#u8, 0#u8, false, false, false, true, false⟩⟩],
+    generators := vec [⟨0#u64, 0#u64, 0#u64, ⟨.Scheduled, 0#u64, 0#u64⟩, 12146610455407328235#u64, ⟨0#u64, 0#u64, 0#u64⟩, .Swift ⟨1000#u64, 4000#u64, 0#u64, 0#u64, 0#u64, 50000#u64, 50000#u64, 0#u64, 2500#u64, 1000#u64, 0#u64, 0#u64, 0#u64, 65536#u64, 65536#u64, 0#u64, 0#u64, 0#u64, 0#u64, 66#u64, 1000#u64, 65536#u32, 52429#u32, 32768#u32, 16384#u32, 0#u32, 3#u32, 16#u8, 0#u8, false, false, false, true⟩⟩],
     stages := vec [], tcp_receivers := slice [], dcqcn_receivers := none,
     roce_receivers := none,
-    roce_selective := none, swift_receivers := none, pfc := none,
+    roce_selective := none, swift_receivers := none, pfc := some ⟨none', none', none, 0#usize⟩,
     next_origin_seq := 1#u64, next_payload_seq := 1#u64,
     sourced_packets := 0#u64, departed_packets := 0#u64, received_packets := 0#u64 },
   { egress_link := 1#u64, queue := ⟨[], 0⟩, in_service := none, tx_ready_pending := false,

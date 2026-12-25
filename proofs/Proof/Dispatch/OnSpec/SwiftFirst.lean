@@ -1,10 +1,14 @@
+import Proof.Accept.Checked
+import Proof.Accept.Swift
+import Proof.Dispatch.OnSpec.SwiftRun
 import Proof.Dispatch.OnSpec.SwiftStart
 
-/-! # The first tick and the first segment of one compiled image with Swift
+/-! # The first segment of one compiled image with Swift
 
-The rows of `SwiftOnSpec` ask for a host in a state of the run and for a call that returned. Here the image of
-[SwiftWitness.lean](SwiftWitness.lean) supplies both: [SwiftStart.lean](SwiftStart.lean) gives the first state of the engine,
-and the shipped code runs on the sender and on the receiver of this state. -/
+The row `SwiftSegment` asks for a host in a state of the run and for a call that returned. Here the image of
+[SwiftImageWitness.lean](../SwiftImageWitness.lean) supplies both: [SwiftStart.lean](SwiftStart.lean) gives the first state of the engine,
+and the shipped code runs on the receiver of this state. The turns and ticks of a sender have a concrete run in
+[StagesSwiftRun.lean](../../Accept/StagesSwiftRun.lean). -/
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
 open DispatchProof Model Completion SwitchArm Assembly Start
@@ -38,37 +42,9 @@ theorem begins (start : Start.Starts compiled mode x) {id slot : Nat} (one : slo
   have copy := (List.forall₂_iff_get.mp start.hosts).2 slot (List.getElem?_eq_some_iff.mp at').1 inside
   simp only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp at').2] at copy
   refine ⟨_, copy, List.getElem?_eq_getElem inside, ⟨x, _, approved.toPassed.still start, List.getElem?_eq_getElem inside, rfl, rfl, rfl⟩, ?_⟩
-  refine OnSpec.Healthy.start approved.bound vetted at' ?_ ?_ ?_ <;>
+  obtain ⟨_, accepted⟩ := Accept.Swift.image_accepted
+  refine OnSpec.Healthy.start approved.bound accepted.checked.rings (List.mem_of_getElem? at') ?_ ?_ <;>
     (simp only [host, HostArm.erase]; rw [copy.1])
-
-/-- The pacing event of the image. -/
-def tick0 : Raw := events[0]
-
-/-- The stage index that the engine builds for the first host finds the pair. -/
-theorem indexed (s : image.HostState) (copy : HostCopy hosts[0] s) : ∃ i,
-    stage_index.HostStageSlot.build s compiled.stage_joins.deref = ok i ∧
-      stage_index.HostStageIndex.first_generator i.index 0#u64 = ok (some 0#usize, i.index) := by
-  rw [copy.1]
-  refine ⟨?_, ?_, ?_⟩
-  rotate_left
-  · evaluate [hosts, compiled, core.slice.Slice.sort_unstable, Sorted.of, sliceOf, bare]
-    rfl
-  · evaluate
-
-/-- The Swift pair of the image. -/
-def sender : image.FlowGeneratorState := hosts[0].generators.val[0]'(by simp [hosts, vec_val])
-
-/-- **The shipped tick runs on the pair**: the pair sends its first 1,000 bytes. -/
-theorem first_paced : ∃ step g' seq sourced pfc sel,
-    (∃ d, step.data = some d ∧ d.size_bytes = 1000#u64) ∧
-    scalar.host.pair.tick (HostArm.transportOf sender.kind false) false
-      { network := compiled, full := false, node := tick0.target, node_count := 6#u64, parent := tick0, flow := 0#u64, position := 0#usize }
-      sender 1#u64 0#u64 none none ⟨none, none⟩ = ok (.Ok step, g', seq, sourced, pfc, sel, ⟨none, none⟩) := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  rotate_left 7
-  · evaluate [sender, hosts, compiled, tick0, events, HostArm.transportOf, HostArm.swiftPair, core.result.Result.map_err, shifted]
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> rfl
-  · exact ⟨_, rfl, rfl⟩
 
 /-- The Swift receiver of the image. -/
 def receiver : image.SwiftReceiverState := ((hosts[1].swift_receivers).get (by simp [hosts])).receivers.val[0]'(by simp [hosts, slice_val'])
@@ -101,37 +77,6 @@ def carriedOut (input : RoleState Rows .host) (a : Raw) (seq : Nat) (plan : Plan
     packetReferenceIncrements := [], packetReferenceConsumptions := [], summaryDelta := summary
     observedPackets := [], departures := [], arrivals := [], decisions := [] }
 
-/-- **The premises of the row of a pacing tick hold together**, and the tick sends a packet. -/
-theorem tick_premises (summary : RunSummary) : ∃ input b res,
-    OnSpec.OccursAt compiled 0 input.privateState.rest ∧ OnSpec.Healthy compiled ⟨0, .host, 0⟩ input ∧
-      HostArm.PairTicks false 0#u64 input.privateState.rest (HostArm.idle input) tick0 b ∧
-      OnSpec.Follows input tick0 false 1 (HostArm.takes input tick0 none b) res ∧ b.fresh ≠ [] ∧ OnSpec.SwiftTick compiled 0 tick0 false 1 input res := by
-  obtain ⟨x, _, start⟩ := first_state
-  obtain ⟨s, copy, at', now, all⟩ := begins (id := 0) start (slot := 0) (by decide)
-  obtain ⟨i, build, first⟩ := indexed s copy
-  obtain ⟨step, g', seq, sourced, pfc, sel, ⟨d, data, _⟩, run⟩ := first_paced
-  have index : (HostArm.indices x.hosts)[0]? = some i := by
-    have inside : 0 < (HostArm.indices x.hosts).length := by
-      rw [start.indexed]; exact (List.getElem?_eq_some_iff.mp at').1
-    have built := start.built 0 _ s (List.getElem?_eq_getElem inside) at'
-    rw [List.getElem?_eq_getElem inside]; exact congrArg some (by simpa using built.symm.trans build)
-  obtain ⟨b, does, fresh⟩ : ∃ b, HostArm.PairTicks false 0#u64 (host x 0 s).privateState.rest (HostArm.idle (host x 0 s)) tick0 b ∧
-      b.fresh ≠ [] := by
-    refine ⟨_, ⟨none, 0#usize, sender, 6#u64, step, g', seq, sourced, pfc, sel, ⟨i, index, first⟩, ?_, ?_, ?_, ?_, rfl⟩, by simp [data]⟩
-    · simp only [host, HostArm.erase]; rw [copy.1]; rfl
-    · simp only [host, HostArm.erase]; rw [copy.1]; evaluate [hosts]
-    · rfl
-    · simp only [host, HostArm.erase]; rw [copy.1]; exact run
-  have follows : OnSpec.Follows (host x 0 s) tick0 false 1 (HostArm.takes (host x 0 s) tick0 none b) (carriedOut _ tick0 1 _ summary) := ⟨rfl, rfl, rfl⟩
-  refine ⟨_, _, _, now, all, does, follows, fresh, ?_⟩
-  refine (OnSpec.swift_tick (token := 0) rfl now all does follows).resolve_right ?_
-  rintro ⟨position, g, _, at', other⟩
-  simp only [host, HostArm.erase] at at'
-  rw [copy.1] at at'
-  have mem := List.mem_of_getElem? at'
-  look [] at mem
-  exact other _ (by rw [mem])
-
 /-- **The premises of the row of data hold together**, and the receiver answers. -/
 theorem segment_premises (summary : RunSummary) : ∃ input plan res,
     let sent : Nat → Nat → Option Content := fun _ _ => some (0#u64, segment)
@@ -154,6 +99,6 @@ theorem segment_premises (summary : RunSummary) : ∃ input plan res,
       simp only [List.length_nil, Nat.le_zero] at zero
       simp [zero]
   have follows : OnSpec.Follows (host x 1 s) arrival false 0 plan (carriedOut _ arrival 0 plan summary) := ⟨rfl, rfl, rfl⟩
-  exact ⟨_, _, _, now, all, does, follows, joins, OnSpec.swift_segment now all does follows⟩
+  exact ⟨_, _, _, now, all, does, follows, joins, OnSpec.swift_segment now all.1 does follows⟩
 
 end DispatchProof.Small.Swift

@@ -243,94 +243,94 @@ fn every_roce_fixture_lowers_to_the_image_it_lowered_to_on_main() {
     const IMAGES: &[(&str, usize, u64)] = &[
         (
             "configs/host_pfc/host_pfc_bidir_drr.toml",
-            122_238,
-            0x05a8_c135_6e00_b570,
+            121_553,
+            0xade7_cf93_9093_6725,
         ),
         (
             "configs/host_pfc/host_pfc_bidir_wrr.toml",
-            122_178,
-            0x532d_ff28_1da3_dd38,
+            121_493,
+            0xa964_5161_abc4_56d5,
         ),
         (
             "configs/host_pfc/host_pfc_incast_lossless.toml",
-            85_265,
-            0x43e1_d043_9b76_f4d0,
+            84_972,
+            0x8ac1_f3e6_c2be_01e3,
         ),
         (
             "configs/host_pfc/host_pfc_multi_qp_tcp.toml",
-            99_363,
-            0xc38b_5e8a_c1fd_b1a6,
+            98_874,
+            0xeac8_c988_c9a4_cbde,
         ),
         (
             "configs/roce/roce_allgather_compute_lossy.toml",
-            227_129,
-            0xc0c6_3e8a_5c42_b224,
+            226_704,
+            0x4653_ce81_207e_825b,
         ),
         (
             "configs/roce/roce_allgather_lossless.toml",
-            147_693,
-            0x0115_6e0e_e52a_f78d,
+            146_499,
+            0xfc77_f3b3_2070_e0ba,
         ),
         (
             "configs/roce/roce_cnp_under_pfc.toml",
-            75_237,
-            0xfb52_1ffd_7b16_8161,
+            77_010,
+            0x2517_e37e_70d8_d4cc,
         ),
         (
             "configs/roce/roce_compute_dag.toml",
-            246_845,
-            0xeb10_7a23_0b0a_3a6f,
+            244_442,
+            0x4184_7bb2_fac6_9b9e,
         ),
         (
             "configs/roce/roce_feedback_priority.toml",
-            75_374,
-            0xb6e8_e52c_bffe_88cc,
+            77_147,
+            0x04f6_e28f_7c6a_a31f,
         ),
         (
             "configs/roce/roce_gbn_lossy.toml",
-            59_942,
-            0x845e_ae71_9452_0f53,
+            60_830,
+            0xd69d_dad0_728e_8215,
         ),
         (
             "configs/roce/roce_lossless_pfc.toml",
-            60_166,
-            0xafcb_2179_fb97_dca5,
+            61_054,
+            0xa307_34fa_9648_638f,
         ),
         (
             "configs/roce/roce_mixed_tcp.toml",
-            68_739,
-            0xbb85_f1e2_21f8_d77e,
+            69_625,
+            0xead4_6490_8b0e_096f,
         ),
         (
             "configs/roce/roce_nack_only.toml",
-            44_540,
-            0xc531_3610_25f7_f455,
+            44_983,
+            0xd824_b646_87e5_8f0c,
         ),
         (
             "configs/roce/roce_ring_allreduce_lossless.toml",
-            225_599,
-            0x56dd_7a39_3734_a5f7,
+            223_204,
+            0xd284_d698_abf4_b40a,
         ),
         (
             "configs/roce/roce_ring_lossy.toml",
-            208_670,
-            0x07f5_58f6_aea3_833f,
+            208_439,
+            0x5a2a_01ce_eb5f_f7fc,
         ),
         // The background pair starts at 100 us so a stage releases on a paused class.
         (
             "configs/roce/roce_ring_release_paused.toml",
-            230_915,
-            0x63c7_1f96_4689_e058,
+            228_421,
+            0x822f_dd07_a355_e9c6,
         ),
         (
             "configs/roce/roce_tcp_mixed_collectives.toml",
-            177_930,
-            0xe39d_56ac_49c8_b5eb,
+            178_360,
+            0xd247_efec_f453_43cc,
         ),
         (
             "configs/roce/roce_timeout.toml",
-            44_545,
-            0x0b66_b1c1_a195_21a7,
+            44_989,
+            0xa78f_25a1_7562_071e,
         ),
         (
             "configs/dcqcn_controller/dcqcn_mlx_blocked.toml",
@@ -339,8 +339,8 @@ fn every_roce_fixture_lowers_to_the_image_it_lowered_to_on_main() {
         ),
         (
             "configs/dcqcn_controller/dcqcn_mlx_coincident_grid_qp.toml",
-            75_211,
-            0xe86e_621b_e25c_c5d5,
+            76_981,
+            0xad70_2700_fca5_dbc2,
         ),
         (
             "configs/dcqcn_controller/dcqcn_mlx_coincident_pending.toml",
@@ -349,8 +349,8 @@ fn every_roce_fixture_lowers_to_the_image_it_lowered_to_on_main() {
         ),
         (
             "configs/dcqcn_controller/dcqcn_mlx_coincident_qp.toml",
-            75_229,
-            0x2a54_6bf2_59a0_ba93,
+            77_003,
+            0x1be7_a627_bd9c_cbaa,
         ),
         (
             "configs/dcqcn_controller/dcqcn_mlx_coincident.toml",
@@ -359,14 +359,14 @@ fn every_roce_fixture_lowers_to_the_image_it_lowered_to_on_main() {
         ),
         (
             "configs/dcqcn_controller/dcqcn_mlx_window.toml",
-            90_282,
-            0xac6e_e785_2741_e5cc,
+            89_889,
+            0x03e3_2ed9_7df3_0442,
         ),
         // Reverse rail links use the 60 B ACK size for `max_frame_bytes`.
         (
             "configs/rail/rail_mini_roce.toml",
-            775_146,
-            0xa099_7888_345e_b01e,
+            769_546,
+            0xe666_49e8_a7ca_4018,
         ),
         (
             "configs/rail/rail_mini_tcp_allgather.toml",
@@ -375,14 +375,14 @@ fn every_roce_fixture_lowers_to_the_image_it_lowered_to_on_main() {
         ),
         (
             "configs/roce_windows/roce_long_flow_cutoff.toml",
-            236_648,
-            0x5b0a_f26f_a7d6_6742,
+            234_254,
+            0x4fd1_eabb_78d9_2eeb,
         ),
         // Frame bounds account for the different sizes of forward and reply packets.
         (
             "tests/fixtures/aicb/reduced-dense-megatron.toml",
-            1_654_663,
-            0xe826_886f_e908_e294,
+            1_648_263,
+            0xd8d5_beba_fd57_bd64,
         ),
     ];
     for &(path, bytes, fnv1a64) in IMAGES {

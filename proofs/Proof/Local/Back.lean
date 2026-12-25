@@ -90,16 +90,16 @@ theorem install_back {packet : Packet} {rec : hpcc.HpccPacketInt} {W' : Way} (A 
     cases link : s.pfc with
     | none => simp only [link, linkRecords] at mem; cases mem
     | some l =>
-    rcases l with ⟨a, b, _ | _ | u | ⟨c, u⟩⟩
+    rcases l with ⟨a, b, _ | _ | u | ⟨c, u⟩, nx⟩
     · simp only [link, linkRecords, records] at mem; cases mem
     · simp only [link, linkRecords, records] at mem; cases mem
     · simp only [link, linkRecords, records] at full
       obtain ⟨run, full'⟩ := install_due full due
-      refine ⟨_, ?_, done (l' := ⟨a, b, some (.Hpcc (thinHpcc (without (W.host (home n).val) rec) u))⟩) (by rw [link]) (by rw [link]; exact full')⟩
+      refine ⟨_, ?_, done (l' := ⟨a, b, some (.Hpcc (thinHpcc (without (W.host (home n).val) rec) u)), nx⟩) (by rw [link]) (by rw [link]; exact full')⟩
       simp only [bind_ok, image.HostState.hpcc_state_mut, image.HostPfcState.hpcc_state_mut, link, thinLink, thinPfc, thinExtra, thinHpcc, uncurry, run, ite_true, whole']
     · simp only [link, linkRecords, records] at full
       obtain ⟨run, full'⟩ := install_due full due
-      refine ⟨_, ?_, done (l' := ⟨a, b, some (.CreditHpcc c (thinHpcc (without (W.host (home n).val) rec) u))⟩) (by rw [link]) (by rw [link]; exact full')⟩
+      refine ⟨_, ?_, done (l' := ⟨a, b, some (.CreditHpcc c (thinHpcc (without (W.host (home n).val) rec) u)), nx⟩) (by rw [link]) (by rw [link]; exact full')⟩
       simp only [bind_ok, image.HostState.hpcc_state_mut, image.HostPfcState.hpcc_state_mut, link, thinLink, thinPfc, thinExtra, thinHpcc, uncurry, run, ite_true, whole']
   | switch kind out due =>
     simp only [kind]

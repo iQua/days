@@ -20,8 +20,8 @@ use std::process::Command;
 use days::scenario::compile_config_with_route_workers;
 use days::topos::route::RouteWorkers;
 use days_executor::{
-    Backend, FifoTransitionKind, MechanismTransitionRecord, ObservationMode, RunResult,
-    SimulationImage, SprayImage, run_scalar_with_observations, validate,
+    Backend, FifoTransitionKind, FlowGeneratorKind, MechanismTransitionRecord, ObservationMode,
+    RunResult, SimulationImage, SprayImage, run_scalar_with_observations, validate,
 };
 use serde_json::{Value, json};
 
@@ -506,6 +506,16 @@ ack_size_bytes = 64
         .map(|f| f.send_ordinal)
         .collect();
 
+    let final_acked: Vec<u64> = full_retry
+        .host_states
+        .iter()
+        .flat_map(|host| &host.generators)
+        .map(|generator| match &generator.kind {
+            FlowGeneratorKind::Roce(sender) => sender.snd_una,
+            _ => unreachable!("RoCE flows only"),
+        })
+        .collect();
+
     let capture = json!({
         "fatTree": fabric_capture(&img_k6),
         "rail": fabric_capture(&img_rail),
@@ -551,6 +561,7 @@ ack_size_bytes = 64
             "finalDroppedPackets": full_retry.summary.dropped_packets as u64,
             "finalReceivedPackets": full_retry.summary.received_packets as u64,
             "finalOrdinals": final_ordinals,
+            "finalAckedBytes": final_acked,
         },
     });
     println!("capture={capture}");

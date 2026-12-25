@@ -5,9 +5,7 @@ import Proof.Dispatch.PairTick
 
 /-! # The events of a tick, from their wires
 
-A tick posts its timers, and then the ready event of a packet that departs. `sent_rows`
-gives the rows of both parts. The other lemmas read the kind, the payload and the target of
-each row from the wires. -/
+The lemmas read the kind, the payload and the target of each row from its wire. -/
 
 namespace DispatchProof.HostArm
 
@@ -57,10 +55,6 @@ theorem only_one {α β : Type} [BEq β] [LawfulBEq β] {f : α → β} {v : β}
     · exact absurd fx (none' fy x mx)
     · exact only_one (l := l) (by omega) mx my fx fy
 
-/-- The timers of a tick, as events of its host. -/
-def timerOps (a : Raw) (tick deadline : Option U64) : List scalar.ChildEmission :=
-  (Alarm.timers tick deadline).map fun op => { target := a.target, kind := op.1, payload := a.payload, time_ns := op.2 }
-
 /-- The ready event of the packet that departs, if the transmitter was idle. -/
 def readyOps (a : Raw) (idle : Bool) (data : Option image.PacketDescriptor) : List scalar.ChildEmission :=
   if idle then (data.map (ready a.target a)).toList else []
@@ -72,55 +66,5 @@ theorem readyOps_due {a : Raw} {idle : Bool} {data : Option image.PacketDescript
   split at mem
   · obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp mem); rfl
   · cases mem
-
-theorem ready_list (a : Raw) (b : Bool) (d : image.PacketDescriptor) :
-    (if true && b then some (ready a.target a d) else none).toList = readyOps a b (some d) := by
-  cases b <;> rfl
-
-theorem timer_wires (a : Raw) (seq : Nat) (tick deadline : Option U64) :
-    Alarm.sends a seq (Alarm.timers tick deadline) = emits a seq (timerOps a tick deadline) := by
-  unfold Alarm.sends emits timerOps
-  apply List.ext_getElem?
-  intro i
-  simp only [List.getElem?_mapIdx, List.getElem?_map, Option.map_map]
-  rfl
-
-/-- **The rows of a tick of a queue pair**: its timers, then the ready event. -/
-theorem sent_rows {look : Look} {a : Raw} {step : scalar.host.pair.Tick} {port after : scalar.HostPort}
-    {before out : Children} (went : PairTick.Sent look a step port after before out) :
-    ∃ rows last, Batch a port.next_origin_seq before rows last out ∧
-      rows.map Recorded.wire = emits a port.next_origin_seq.val
-        (timerOps a step.tick_ns step.timer_ns ++ readyOps a (SourceTick.idle port) step.data) ∧
-      after.next_origin_seq.val = port.next_origin_seq.val +
-        (timerOps a step.tick_ns step.timer_ns ++ readyOps a (SourceTick.idle port) step.data).length ∧
-      ∀ r ∈ rows, r.marked = false := by
-  obtain ⟨cursor, mid, timers, rest⟩ := went
-  obtain ⟨rows, posts⟩ := timed timers
-  have wires := posts.wires.trans (timer_wires ..)
-  have count : cursor.val = port.next_origin_seq.val + (timerOps a step.tick_ns step.timer_ns).length := by
-    have := (batch_result posts.batch).2.1
-    have same := congrArg List.length wires
-    simp only [List.length_map, emits, List.length_mapIdx] at same
-    omega
-  cases data : step.data with
-  | none =>
-    rw [data] at rest
-    obtain ⟨rfl, rfl⟩ := rest
-    exact ⟨rows, _, posts.batch, by simpa [readyOps] using wires, by simpa [readyOps] using count, posts.plain⟩
-  | some d =>
-    rw [data] at rest
-    obtain ⟨m, s, first, second⟩ := rest.events
-    obtain ⟨rfl, rfl⟩ := first
-    obtain ⟨rows', batch', wires', _, count', all⟩ := offered second
-    have same : (if true && SourceTick.idle { port with next_origin_seq := m } then some (ready a.target a d) else none).toList =
-        readyOps a (SourceTick.idle port) (some d) := ready_list ..
-    rw [same] at wires' count'
-    refine ⟨rows ++ rows', _, batch_append posts.batch batch', ?_, ?_, fun r mem => ?_⟩
-    · rw [List.map_append, wires, wires', emits_append, count]
-    · rw [List.length_append, count', count, Nat.add_assoc]
-    · rcases List.mem_append.mp mem with mem | mem
-      · exact posts.plain r mem
-      · obtain ⟨_, _, _, _, _, plain⟩ := all r mem
-        exact plain
 
 end DispatchProof.HostArm

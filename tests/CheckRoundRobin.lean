@@ -2,7 +2,7 @@ import Lean
 import Proof.RoundRobin.Witness
 
 open Lean RoundProof.Witness
-open PfcControl.HostRole.Witness (EventRow FlowRow)
+open PfcControl.Rows (EventRow FlowRow)
 open PfcControl.Switch.Witness (MeterRow Snapshot FrameRow ChangeRow Cut)
 
 deriving instance FromJson for EventRow

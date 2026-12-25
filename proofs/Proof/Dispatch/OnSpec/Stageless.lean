@@ -1,3 +1,4 @@
+import Proof.Dispatch.Occurs
 import Proof.Dispatch.OnSpec.State
 import Proof.Dispatch.StagePair
 import Proof.Dispatch.TcpAck
@@ -16,6 +17,16 @@ open Model Completion SwitchArm HostArm Assembly
 
 /-- The host has a stage of a collective. -/
 def Staged (stages : List (Option image.CollectiveStage)) : Prop := ∃ s, some s ∈ stages
+
+/-- The plan of the stages does not change, so a host never gets its first stage. -/
+theorem Staged.planned {l l' : List (Option image.CollectiveStage)} (same : planned l' = planned l) (has : Staged l') : Staged l := by
+  obtain ⟨s, mem⟩ := has
+  have there : (some s).map plannedOf ∈ HostArm.planned l' := List.mem_map_of_mem mem
+  rw [same] at there
+  obtain ⟨o, mem, eq⟩ := List.mem_map.mp there
+  cases o with
+  | none => cases eq
+  | some s => exact ⟨s, mem⟩
 
 /-- A record that a table answers with is in the table. -/
 theorem joined_mem {T : Type} {l : List (Option T)} {i : Nat} {s : T} (is : l[i]?.join = some s) : some s ∈ l := by
@@ -41,19 +52,10 @@ theorem unstaged_step {ended : Option (U64 × U64 × U64)} (alone : ended = none
   | none => exact step
   | some t => exact unstaged_ends (alone.resolve_left (by simp)) step
 
-theorem unstaged_ensues (none' : b.causes = noCauses) (starts : Ensues net node now sel b ms c) : ms = [] ∧ c = b := by
+theorem unstaged_ensues (none' : b.causes = noCauses) (starts : Ensues net node now b ms c) : ms = [] ∧ c = b := by
   rcases starts with ⟨_, rfl, rfl⟩ | ⟨some', _⟩
   · exact ⟨rfl, rfl⟩
   · exact absurd (by rw [none']; rfl) some'
-
-theorem unstaged_follows {ended : Option (U64 × U64 × U64)} (alone : ¬Staged b.stages.val) (none' : b.causes = noCauses)
-    (follows : PairFollows net node now sel ended ack b ms c) : ms = [] ∧ c = b := by
-  cases ended with
-  | none => exact follows
-  | some t =>
-    obtain ⟨_, ends, starts⟩ := follows
-    obtain rfl := unstaged_ends alone ends
-    exact unstaged_ensues none' starts
 
 /-- A delivery at a host without stages moves no counter and releases nothing. The index only counts the look-up. -/
 theorem unstaged_counts {gens gens' : stage_index.ProbedTable image.FlowGeneratorState}
@@ -106,7 +108,7 @@ theorem unstaged_counts {gens gens' : stage_index.ProbedTable image.FlowGenerato
 
 /-- Data that arrives at a host without stages changes only the index of the stages, which counts the look-up. -/
 theorem unstaged_arrived {flow : event.FlowId} {progress : scalar.InboundProgress} (alone : ¬Staged b.stages.val)
-    (none' : b.causes = noCauses) (arrived : Arrived net node now sel flow progress b ms c) :
+    (none' : b.causes = noCauses) (arrived : Arrived net node now flow progress b ms c) :
     ms = [] ∧ ∃ index, c = { b with index := index } := by
   obtain ⟨stages, index, causes, run, starts⟩ := arrived
   obtain ⟨rfl, rfl⟩ := unstaged_counts (by exact alone) run
@@ -129,5 +131,19 @@ theorem withStarts_quiet {input : RoleState Rows .host} {first : Plan HostArm.Ke
     withStarts first i (boardAfter input first i) [] = first := by
   refine (withStarts_indexed later).trans ?_
   rw [← index]
+
+/-! ## A run without stages -/
+
+/-- No host has a stage of a collective. -/
+def Unstaged (net : image.SimulationImage) : Prop := ∀ s ∈ net.host_states.val, ¬Staged s.stages.val
+
+/-- In an image without stages no host gets one. -/
+theorem OccursAt.unstaged {slot : Nat} {k : HostArm.Kept} (now : OccursAt net slot k) (flat : Unstaged net) : ¬Staged k.state.stages.val := by
+  obtain ⟨x, s, still, host, state, _⟩ := now
+  have same := congrArg (·[slot]?) still.planned
+  simp only [others, List.getElem?_map, List.getElem?_mapIdx, host, Option.map_some] at same
+  obtain ⟨s₀, first, eq⟩ := Option.map_eq_some_iff.mp same.symm
+  rw [state]
+  exact fun has => flat s₀ (List.mem_of_getElem? first) (Staged.planned eq.symm has)
 
 end DispatchProof.OnSpec

@@ -49,7 +49,7 @@ The main theorem joins these parts:
 | Between any two events, the serial state is in order: each packet has one place, and its entry counts its transmissions | `Shipped.settled` |
 | The serial driver takes the steps before the horizon, and no step sends an event to another LP that is due before the horizon | `Shipped.steps`, `Shipped.course` |
 | With spraying, each packet that waits or arrives has the path choice that it needs, and no other kind of packet has one ([Sprayed.lean](Sprayed.lean)) | `Shipped.lined`, `Shipped.comes`, `Shipped.plainly`, `Shipped.unrouted` |
-| With Swift, a packet that waits at a host is not in transmission anywhere, so the time stamp that the host writes changes no other copy ([Leaving.lean](Leaving.lean)) | `Shipped.alone`, `Shipped.plain` |
+| With Swift, a packet that waits at a host is not in transmission anywhere, and one that a start builds is new. So the time stamp that the host writes changes no other copy ([Leaving.lean](Leaving.lean)) | `Shipped.alone`, `Shipped.plain` |
 | Each of the nine event handlers does on the worker's state what it does on the serial state | `Shipped.agree` |
 | With HPCC, the messages of a round carry exactly the telemetry records that the serial engine has already installed at another LP, and no call of the round reads one of them | `Behind`, `Ferried.mails`, `Settled.unsent` |
 | One event, one round and one merge keep `Whole` | `Once.turn`, `Whole.round`, `Whole.merge`, `Merged.whole` |
@@ -75,10 +75,10 @@ The main theorem joins these parts:
   the packet with its path choice.
 - `swift_multicore` ([SwiftRun/Rounds.lean](SwiftRun/Rounds.lean)): the whole of `accepted_multicore` with `SWIFT = true`, for the image of `tests/swift_image_witness.toml` with its stop
   at 499 ns ([SwiftShort.lean](../Accept/Images/SwiftShort.lean)). It has one Swift flow and six LPs. Lean evaluates the shipped code of the two serial steps and of the workers. In the round,
-  the worker of the host handles the pacing timer with the handlers for Swift and puts the pinned timer packet back. Then the host marks its first Swift packet as departed and sends it to a
-  switch port, whose worker enters it. The run has only this one round: no receiver of Swift and no switch port handles an event in it.
+  the worker of the host handles the pacing timer with the handlers for Swift, puts the sender into the line at the card, and puts the pinned timer packet back. Then the start builds the first
+  Swift packet, marks it as departed and sends it to a switch port, whose worker enters it. The run has only this one round: no receiver of Swift and no switch port handles an event in it.
 - `hpcc_multicore` ([Hpcc/Case.lean](Hpcc/Case.lean)): the whole of `accepted_multicore` with `HPCC = true`, for the image of `tests/accept/Hpcc.toml` with its stop at 1499 ns
-  ([HpccShort.lean](../Accept/Images/HpccShort.lean)). It has one queue pair and six LPs. Lean evaluates the seven steps of the serial driver, and the shipped loops of two workers and of the
+  ([HpccShort.lean](../Accept/Images/HpccShort.lean)). It has one queue pair and six LPs. Lean evaluates the six steps of the serial driver, and the shipped loops of two workers and of the
   coordinator, so the case is one for `ThreadCode.threads` too. In the second round, a switch port of worker 0 starts to send a packet and makes a telemetry record for the next port, which is
   at worker 1. `record_travels` says that the record goes through a batch, and that worker 1 installs it: the table of the port is empty at the start and has this record at the end, as in the serial
   engine.
@@ -101,8 +101,8 @@ The main theorem joins these parts:
    before the horizon, in the order of their keys, and returns without an error (`Turns`). Then each message is merged once, by the worker of its LP
    (`Merged`). `ThreadCode.threads`
    proves `Rounds` for a run of the threads, see [The loop of a worker, and the threads](#the-loop-of-a-worker-and-the-threads).
-8. **Only for a run with Swift: both ends of a flow of Swift have a state of Swift** (`ended`, `SwiftEnds`). `Accepted.swift_ends` ([Accept](../Accept/SwiftEnds.lean)) proves
-   it for an accepted image, so `accepted_multicore` does not have this premise.
+8. **Only for a run with Swift** (`pairs`, `SwiftPairs` in [Swifts.lean](Swifts.lean)): both ends of a flow of Swift have a state of Swift, and a timer packet of Swift is the token of no other queue
+   pair. `Accepted.swift_ends` and `Accepted.swift_typed` ([SwiftEnds.lean](../Accept/SwiftEnds.lean), [SenderKinds.lean](../Accept/SenderKinds.lean)) prove it for an accepted image (`swift_pairs`), so `accepted_multicore` does not have this premise.
 
 ## Premises at the start of a run
 
@@ -170,6 +170,8 @@ One premise is left: **the loader builds all processes** (`every`). `owned` acce
 | all nine | both engines run the same variant for spraying | `Shipped.sprayer` |
 | start of a transmission, at a host and at a switch | no packet waits twice | `Shipped.settled` |
 | | each waiting packet of a sprayed flow has its path choice | at a switch `Formed.routed`, at a host `Shipped.lined` |
+| start of a transmission, at a host | the flow of each sender of the host starts there | `Shipped.roots` |
+| | the sprayer knows the flows of the image, only with spraying | `Still.choosing` ([Dispatch](../Dispatch/Choices.lean)), a fact about the serial state |
 | end of a transmission, at a host and at a switch | none besides the first two | |
 | first packet of a source | nobody transmits the packet | `Whole.reason`, `Settled.quiet` |
 | | the flow belongs to the host, only with spraying | `Shipped.sources` |
@@ -190,6 +192,7 @@ A worker calls the handlers of Swift only if the store of its LP has a table of 
 | all four | a host whose worker has no table of Swift has no sender and no receiver of Swift | `Formed.idle` and `Backed.without` |
 | start of a transmission | such a host sends no packet of Swift | `Shipped.plain`, premise 8 |
 | | nobody transmits a packet that waits at a host | `Shipped.alone` |
+| pacing timer | such a host has no queue pair with a timer packet of Swift | `Shipped.typed`, premise 8 |
 | timeout | the host has the sender of the packet's flow | `swift_timeout_sends`, from the serial call |
 
 In a run with HPCC, `Shipped.agree_hpcc` ([Hpccs.lean](Hpccs.lean)) uses the one theorem `call_hpcc` for all handlers. It has the premises of the first table, and these:

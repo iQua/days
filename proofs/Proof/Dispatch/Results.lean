@@ -1,5 +1,4 @@
 import Proof.Dispatch.Export
-import Proof.Dispatch.Plain
 
 /-! # F3 on the returned driver, for a deterministic graph
 

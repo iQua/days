@@ -1,12 +1,117 @@
-import Proof.Pfc.GridTick
+import Proof.Roce.View
 import Proof.Roce.Spec
+
+/-! The size of a packet and the window of a sender, for every value of the machine words. -/
 
 namespace RoceProof
 
-open PfcControl.Grid (senderConfig pacer senderState machineWindow window_all machineBound
-  window_bound_all limit)
-
 open Aeneas Aeneas.Std Result Protocols RustTime RustTime.image RustTime.roce LeanGuard.Days.Roce
+
+/-- Converting a failed unsigned operation to an option preserves the
+distinction between exact success and overflow. -/
+theorem checked_word {ty : UScalarTy} (n : Nat) :
+    Option.ofResult (UScalar.tryMk ty n) = UScalar.tryMkOpt ty n := by
+  unfold UScalar.tryMk
+  cases UScalar.tryMkOpt ty n <;> rfl
+
+/-- Any two word-sized natural numbers have a double-word product. -/
+private theorem mul_fits {x y : Nat} (hx : x ≤ U64.max) (hy : y ≤ U64.max) :
+    x * y ≤ U128.max :=
+  (Nat.mul_le_mul hx hy).trans (by rw [U64.max_eq, U128.max_eq]; decide)
+
+theorem packet_size_refines (r : RoceGenerator) (psn : U64)
+    (h : psn.val ≤ r.pacer.total_bytes.val) :
+    ∃ n, packet_size r psn = ok n ∧ n.val = packetSize (senderConfig r) psn.val := by
+  obtain ⟨remain, he, hv, _⟩ := success (U64.sub_spec (x := r.pacer.total_bytes) (y := psn) h)
+  simp only [packet_size, he, bind_ok, packetSize, senderConfig, UScalar.lt_equiv, hv]
+  split
+  · rename_i hlt
+    exact ⟨_, rfl, (min_eq_left hlt.le).symm⟩
+  · rename_i hge
+    exact ⟨_, rfl, hv.trans (min_eq_right (Nat.le_of_not_gt hge)).symm⟩
+
+theorem widen_product (x y : U64) :
+    ∃ p, (core.convert.num.FromU128U64.from x * core.convert.num.FromU128U64.from y) = ok p ∧
+      p.val = x.val * y.val := by
+  obtain ⟨p, hp, vp⟩ := success (U128.mul_spec
+    (x := core.convert.num.FromU128U64.from x) (y := core.convert.num.FromU128U64.from y) (by
+      simp only [core.convert.num.FromU128U64.from_val_eq]
+      exact mul_fits (by rw [U64.max_eq]; exact U64.le_max x)
+        (by rw [U64.max_eq]; exact U64.le_max y)))
+  simp only [core.convert.num.FromU128U64.from_val_eq] at vp
+  exact ⟨p, hp, vp⟩
+
+/-- The extracted conversion and fallback saturate to the maximum word. -/
+private theorem narrow (x : U128) :
+    ∃ r, RustTime.U64.Insts.CoreConvertTryFromU128TryFromIntError.try_from x = ok r ∧
+      (core.result.Result.unwrap_or r core.num.U64.MAX).val = min maxU64 x.val := by
+  unfold RustTime.U64.Insts.CoreConvertTryFromU128TryFromIntError.try_from
+  simp only [gt_iff_lt, UScalar.lt_equiv, lift, bind_ok]
+  split
+  · rename_i h
+    change maxU64 < x.val at h
+    refine ⟨_, rfl, ?_⟩
+    rw [core.result.Result.unwrap_or_err, min_eq_left h.le]
+    rfl
+  · rename_i h
+    change ¬ maxU64 < x.val at h
+    refine ⟨_, rfl, ?_⟩
+    rw [core.result.Result.unwrap_or_ok, UScalar.cast_val_eq, UScalarTy.U64_numBits_eq,
+      Nat.mod_eq_of_lt (by unfold maxU64 at h; omega), min_eq_right (Nat.le_of_not_gt h)]
+
+/-- Behavior on the entire word domain, including a zero controller maximum
+or a scaled window beyond the representable range. -/
+def machineWindow (c : SenderConfig) (rate : Nat) : Option Nat :=
+  if c.windowBytes = 0 then none
+  else if c.variableWindow then
+    some (max 1 (min maxU64 (c.windowBytes * rate / max c.maximumRateBps 1)))
+  else some c.windowBytes
+
+theorem window_all (r : RoceGenerator) (rate : U64) :
+    ∃ w, window_bytes_at_rate r rate = ok w ∧
+      w.map UScalar.val = machineWindow (senderConfig r) rate.val := by
+  simp only [window_bytes_at_rate, machineWindow, senderConfig, UScalar.eq_equiv,
+    show (0#u64).val = 0 by rfl, lift, bind_ok]
+  by_cases disabled : r.window_bytes.val = 0
+  · simp [disabled]
+  by_cases variableWin : r.variable_window = true
+  · obtain ⟨prod, hp, vp⟩ := widen_product r.window_bytes rate
+    let divisor := core.convert.num.FromU128U64.from
+      (core.cmp.impls.OrdU64.max r.controller.config.maximum_rate_bps 1#u64)
+    have hd : divisor.val = max r.controller.config.maximum_rate_bps.val 1 := by
+      unfold divisor
+      rw [core.convert.num.FromU128U64.from_val_eq,
+        core.cmp.impls.OrdU64.max_val]
+      rfl
+    obtain ⟨quot, hq, vq⟩ := success (U128.div_spec prod (y := divisor) (by rw [hd]; omega))
+    obtain ⟨result, hr, vr⟩ := narrow quot
+    dsimp only [divisor] at hq
+    simp only [disabled, variableWin, ite_false, ite_true, hp, hq, hr, bind_ok]
+    refine ⟨_, rfl, ?_⟩
+    simp only [Option.map_some, core.cmp.impls.OrdU64.max_val, vr, vq, vp, hd, max_comm _ (1#u64).val]
+    rfl
+  · simp [disabled, variableWin]
+
+def machineBound (r : RoceGenerator) : Bool :=
+  (machineWindow (senderConfig r) r.controller.current_rate_bps.val).any
+    (fun w => r.next_psn.val - r.snd_una.val ≥ w)
+
+theorem window_bound_all (r : RoceGenerator) :
+    window_bound r = ok (machineBound r) := by
+  obtain ⟨w, hw, hw'⟩ := window_all r r.controller.current_rate_bps
+  simp only [window_bound, window_bytes, machineBound, hw, bind_ok, ← hw']
+  cases w with
+  | none => rfl
+  | some bytes =>
+    have hs : (core.num.U64.saturating_sub r.next_psn r.snd_una).val =
+        r.next_psn.val - r.snd_una.val := by
+      have := U64.le_max r.next_psn
+      simp only [core.num.U64.saturating_sub, UScalar.saturating_sub, UScalar.val,
+        BitVec.toNat_ofNat, UScalarTy.U64_numBits_eq, Nat.zero_max]
+      exact Nat.mod_eq_of_lt (by omega)
+    simp [core.option.Option.is_some_and,
+      window_bound.closure.Insts.CoreOpsFunctionFnOnceTupleU64Bool.call_once,
+      lift, hs]
 
 theorem branch {α : Type} (p : Prop) [Decidable p] (x y : α) :
     (if p then ok x else ok y) = ok (if p then x else y) := by
@@ -98,6 +203,7 @@ theorem boundDomain_of_scales (r : RoceGenerator)
   obtain ⟨hq, hz⟩ := h hw hv
   exact ⟨fun h₀ ho => (min_le_right _ _).trans ((hz h₀).trans ho), fun hm => hq.trans hm⟩
 
+/-- A pair with bytes left to send is within the domain, if a variable window comes with a maximum rate. -/
 theorem boundDomain_pending (r : RoceGenerator)
     (h : r.variable_window = true → 0 < r.controller.config.maximum_rate_bps.val)
     (hp : r.next_psn.val < r.pacer.total_bytes.val) :

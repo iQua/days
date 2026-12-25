@@ -1,5 +1,4 @@
-import Proof.Hpcc.Sender
-import Proof.Hpcc.SenderStart
+import Proof.Hpcc.State
 import Proof.Roce.Stream
 
 /-!
@@ -15,7 +14,7 @@ namespace HpccProof
 
 open Aeneas Aeneas.Std Result RustTime
 open LeanGuard.Days.Roce RoceProof
-open Run
+open CardProof (ran same)
 
 /-- The reply to a data packet. It names the next byte that the receiver expects. The host adds the
 telemetry of the data packet to it. -/
@@ -63,32 +62,31 @@ theorem receive_spec {node count r packet header now received next sourced idle 
     else step.feedback = none ∧ step.ready = false ∧ next' = next ∧ sourced' = sourced ∧ pending' = pending := by
   intro out
   unfold scalar.hpcc.receive_data at run
-  obtain ⟨bytes, wide, run⟩ := bound run
+  obtain ⟨bytes, wide, run⟩ := ran run
   have bytesv : bytes.val = header.payload_bytes.val := by
     rw [← same wide]; exact core.convert.num.FromU64U32.from_val_eq _
-  by_cases zero : bytes = 0#u64
-  · rw [ite_eq_left zero] at run; cases same run
-  rw [ite_eq_right zero] at run
+  split at run
+  · cases same run
+  rename_i zero
+  split at run
+  · cases same run
   have pos : 0 < header.payload_bytes.val := by
     rw [← bytesv]; exact Nat.pos_of_ne_zero fun e => zero (UScalar.eq_of_val_eq e)
-  by_cases small : packet.size_bytes < bytes
-  · rw [ite_eq_left small] at run; cases same run
-  rw [ite_eq_right small] at run
-  obtain ⟨o, add, run⟩ := bound run
-  obtain ⟨b, beyond, run⟩ := bound run
-  by_cases over : b = true
-  · rw [ite_eq_left over] at run; cases same run
-  rw [ite_eq_right over] at run
+  obtain ⟨o, add, run⟩ := ran run
+  obtain ⟨b, beyond, run⟩ := ran run
+  split at run
+  · cases same run
+  rename_i over
   have inside : header.psn.val + bytes.val ≤ r.total_bytes.val := by
     cases o with
     | none => exact absurd (same (beyond.symm.trans rfl)) (by simpa using over)
     | some last =>
-      have lastv := plus (same add)
+      have lastv := CardProof.checked_add_spec (same add)
       have : b = decide (last > r.total_bytes) := same (beyond.symm.trans rfl)
       rw [this, decide_eq_true_eq] at over
       have := mt (UScalar.lt_equiv _ _).mpr over
       omega
-  obtain ⟨⟨a, t⟩, got, run⟩ := bound run
+  obtain ⟨⟨a, t⟩, got, run⟩ := ran run
   have fit := fits_of_valid r header.psn bytes valid inside
   obtain ⟨a', t', send, got', sends, flow, config, is⟩ := receive_refines r header.psn bytes now packet.ecn_marked fit
   cases same (got.symm.trans got')
@@ -101,41 +99,32 @@ theorem receive_spec {node count r packet header now received next sourced idle 
     UScalar.eq_of_val_eq (congrArg ReceiverConfig.ackSizeBytes config)
   have sendv : send = out.action.sendsFeedback := by
     rw [← act]; exact same (sends.symm.trans (sends_feedback_refines a))
-  obtain ⟨advance, sub, run⟩ := bound run
+  obtain ⟨advance, sub, run⟩ := ran run
   have advancev : advance.val = out.state.expectedPsn - r.expected_psn.val := by
-    have value := UScalar.sub_equiv t.expected_psn r.expected_psn
-    rw [sub] at value
-    simp only [Result.match.ok] at value
-    rw [← state]; show _ = t.expected_psn.val - _; omega
-  obtain ⟨o1, add1, run⟩ := bound run
-  obtain ⟨n, made, run⟩ | ⟨e, run⟩ := asked run
-  rotate_left
-  · dsimp only at run; obtain ⟨_, run⟩ := broken run; cases same run
-  dsimp only at run
-  have nv : n.val = received.val + 1 := plus ((same add1).trans made)
-  obtain ⟨b1, sends', run⟩ := bound run
+    rw [← state]
+    exact (CardProof.less sub).2
+  sum run as n nv
+  obtain ⟨b1, sends', run⟩ := ran run
   have b1v : b1 = out.action.sendsFeedback := (same (sends'.symm.trans sends)).trans sendv
-  have base : receiverState t = out.state ∧ receiverConfig t = receiverConfig r ∧ t.flow = r.flow ∧
-      validReceiverState (receiverConfig t) (receiverState t) := ⟨state, config, flow, by rw [config, state]; exact keep⟩
+  have rest : receiverState t = out.state ∧ receiverConfig t = receiverConfig r ∧ t.flow = r.flow ∧
+      validReceiverState (receiverConfig t) (receiverState t) ∧
+      advance.val = out.state.expectedPsn - r.expected_psn.val ∧ n.val = received.val + 1 :=
+    ⟨state, config, flow, by rw [config, state]; exact keep, advancev, nv⟩
   cases b1 with
   | false =>
     simp only [Bool.false_eq_true, ite_false] at run
     cases same run
     rw [← b1v]
-    exact ⟨pos, by rw [← bytesv]; exact inside, base.1, base.2.1, base.2.2.1, base.2.2.2, advancev, nv,
-      rfl, rfl, rfl, rfl, rfl⟩
+    exact ⟨pos, by rw [← bytesv]; exact inside, rest.1, rest.2.1, rest.2.2.1, rest.2.2.2.1, rest.2.2.2.2.1,
+      rest.2.2.2.2.2, rfl, rfl, rfl, rfl, rfl⟩
   | true =>
     simp only [ite_true] at run
-    obtain ⟨⟨r1, n1, s1⟩, alloc, run⟩ := bound run
-    obtain ⟨id, good, run⟩ | ⟨e, run⟩ := tried run
-    rotate_left
-    · dsimp only at run; obtain ⟨_, run⟩ := broken run; cases same run
-    dsimp only at run
-    rw [good] at alloc
-    obtain ⟨ready, readyv, run⟩ := bound run
-    obtain ⟨pend, pendv, run⟩ := bound run
+    obtain ⟨⟨r1, n1, s1⟩, alloc, run⟩ := ran run
+    pass run as id
+    obtain ⟨ready, readyv, run⟩ := ran run
+    obtain ⟨pend, pendv, run⟩ := ran run
     have ce := data_ce data
-    obtain ⟨ec, code, run⟩ := bound run
+    obtain ⟨ec, code, run⟩ := ran run
     rw [code, bind_ok] at ce
     rw [ce, bind_ok, is_nack, bind_ok, act] at run
     have readyv : ready = (idle && !pending) := by
@@ -146,10 +135,6 @@ theorem receive_spec {node count r packet header now received next sourced idle 
     rw [← b1v]
     have nack : decide (out.action = .nack) = true ∨ decide (out.action = .nack) = false := by
       cases decide (out.action = .nack) <;> simp
-    have rest : receiverState t = out.state ∧ receiverConfig t = receiverConfig r ∧ t.flow = r.flow ∧
-        validReceiverState (receiverConfig t) (receiverState t) ∧
-        advance.val = out.state.expectedPsn - r.expected_psn.val ∧ n.val = received.val + 1 :=
-      ⟨base.1, base.2.1, base.2.2.1, base.2.2.2, advancev, nv⟩
     rcases nack with nack | nack <;> rw [nack] at run <;> simp only [ite_true, Bool.false_eq_true, ite_false] at run <;>
       cases same run <;>
       exact ⟨pos, by rw [← bytesv]; exact inside, rest.1, rest.2.1, rest.2.2.1, rest.2.2.2.1, rest.2.2.2.2.1,
@@ -166,15 +151,15 @@ private theorem admitted_from {rows : Slice image.RoceReceiverState} : ∀ (n : 
     have inside : i.val < rows.val.length := by omega
     rw [validate.hpcc.wrong_receiver_loop] at run
     simp only [UScalar.lt_equiv, Slice.len_val, Slice.length, inside, ite_true] at run
-    obtain ⟨row, at', run⟩ := bound run
+    obtain ⟨row, at', run⟩ := ran run
     obtain rfl : rows.val[i.val] = row := by
       obtain ⟨r, get, is⟩ := Protocols.success (Slice.index_usize_spec rows i inside)
       exact is.symm.trans (same (get.symm.trans at'))
-    obtain ⟨nacked, last, run⟩ := bound run
-    obtain ⟨front, run⟩ := passed run
-    obtain ⟨count, run⟩ := passed run
-    obtain ⟨mark, run⟩ := passed run
-    obtain ⟨k, next, run⟩ := bound run
+    obtain ⟨nacked, last, run⟩ := ran run
+    obtain ⟨front, run⟩ := rejectS.mp run
+    obtain ⟨count, run⟩ := rejectS.mp run
+    obtain ⟨mark, run⟩ := rejectS.mp run
+    obtain ⟨k, next, run⟩ := ran run
     have next : k.val = i.val + 1 := by
       obtain ⟨r, add, is⟩ := Protocols.success (Usize.add_spec (x := i) (y := 1#usize) (by scalar_tac))
       rw [← same (add.symm.trans next)]; simpa using is

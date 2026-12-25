@@ -33,7 +33,7 @@ fn two_streams(w_stream: Option<u32>, w_declared_mid: bool) -> String {
     };
     let collective = |name: &str, kind: &str, extra: &str| {
         format!(
-            "\n[[collective]]\nname = \"{name}\"\ncollective_type = \"{kind}\"\nflow_type = \"RoCE\"\nflow_count = {n}\nsources = [{hosts}]\n{extra}\n[collective.traffic]\ninitial_delay = 0.0\nsize = {size}\narr_dist = {{ type = \"Uniform\", low = 1, high = 1 }}\npkt_size_dist = {{ type = \"DiscreteUniform\", low = 1000, high = 1000 }}\n\n[collective.traffic.dcqcn]\nrate_gbps = 1.0\nmax_rate_gbps = 1.0\npacing_interval_ns = 1000\n\n[collective.traffic.roce]\nretransmit_timeout_ns = 1000000\n",
+            "\n[[collective]]\nname = \"{name}\"\ncollective_type = \"{kind}\"\nflow_type = \"RoCE\"\nflow_count = {n}\nsources = [{hosts}]\n{extra}\n[collective.traffic]\ninitial_delay = 0.0\nsize = {size}\narr_dist = {{ type = \"Uniform\", low = 1, high = 1 }}\npkt_size_dist = {{ type = \"DiscreteUniform\", low = 1000, high = 1000 }}\n\n[collective.traffic.dcqcn]\nrate_gbps = 1.0\nmax_rate_gbps = 1.0\n\n[collective.traffic.roce]\nretransmit_timeout_ns = 1000000\n",
             size = 20_000 * n
         )
     };
@@ -96,7 +96,7 @@ fn flagship_shape(layers: usize, microbatches: usize, tagged: bool) -> String {
         .join(", ");
     let traffic = |size: u64| {
         format!(
-            "\n[collective.traffic]\ninitial_delay = 0.0\nsize = {size}\narr_dist = {{ type = \"Uniform\", low = 1, high = 1 }}\npkt_size_dist = {{ type = \"DiscreteUniform\", low = 1000, high = 1000 }}\n\n[collective.traffic.dcqcn]\nrate_gbps = 100.0\nmax_rate_gbps = 100.0\npacing_interval_ns = 10\n\n[collective.traffic.roce]\nretransmit_timeout_ns = 0\nwindow_bytes = 20000\n"
+            "\n[collective.traffic]\ninitial_delay = 0.0\nsize = {size}\narr_dist = {{ type = \"Uniform\", low = 1, high = 1 }}\npkt_size_dist = {{ type = \"DiscreteUniform\", low = 1000, high = 1000 }}\n\n[collective.traffic.dcqcn]\nrate_gbps = 100.0\nmax_rate_gbps = 100.0\n\n[collective.traffic.roce]\nretransmit_timeout_ns = 0\nwindow_bytes = 20000\n"
         )
     };
     let mut body = String::new();

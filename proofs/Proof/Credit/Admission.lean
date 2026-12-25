@@ -1,9 +1,8 @@
 import Proof.Credit.Units
 import Proof.Pfc.ScopeRoute
-import Proof.Pfc.GridStatus
 
 /-! The remaining admission checks of the validator: protocol exclusion,
-the imported ready and parked states, coverage of every controlled pair,
+coverage of every controlled pair,
 the host event budget and the credit dependency graph. -/
 
 namespace CreditProof
@@ -48,44 +47,6 @@ theorem exclusive_refines {C T : Type} (empty : core.ops.function.Fn T C Bool) (
     simp only [validate.credit.exclusive, core.option.Option.is_none, Option.isNone_some,
       Bool.false_eq_true, ↓reduceIte, Option.isSome_some, Bool.true_and]
     simpa using loop 0#usize (by decide)
-
-/-- An imported pending ready token on a credited host is justified
-exactly when the head fits the grant. An unknown head descriptor or a
-zero quantum is left to the descriptor and grant checks. -/
-theorem ready_refines {T : Type} (size : core.ops.function.FnOnce T PayloadId (Option U64))
-    (ctx : T) (c : CreditEgressState) (hq : 0 < c.unit_bytes.val) (id : PayloadId) (bytes : U64)
-    (read : size.call_once ctx id = ok (some bytes)) :
-    validate.credit.ready size c none ctx = ok false ∧
-    validate.credit.ready size c (some id) ctx =
-      ok (decide (bytes.val ≤ c.available_credits.val * c.unit_bytes.val)) := by
-  obtain ⟨n, units, value⟩ := egress_units c bytes hq
-  have le := cost_le hq bytes.val c.available_credits.val
-  rw [← value] at le
-  have nonzero : c.unit_bytes ≠ 0#u64 := by
-    intro h; rw [h] at hq; simp at hq
-  refine ⟨rfl, ?_⟩
-  simp only [validate.credit.ready, read, bind_ok, nonzero, ↓reduceIte, units, ge_iff_le,
-    UScalar.le_equiv]
-  by_cases h : n.val ≤ c.available_credits.val
-  · simp [h, le.mp h]
-  · simp [h, mt le.mpr h]
-
-/-- A parked imported sender must really be short of credit for its next
-payload, compared in bytes (`CreditSpec.member`). -/
-theorem blocked_refines (c : CreditEgressState) (r : RoceGenerator) (hq : 0 < c.unit_bytes.val)
-    (pending : r.next_psn.val ≤ r.pacer.total_bytes.val) :
-    validate.credit.blocked c r = ok (decide (c.available_credits.val * c.unit_bytes.val <
-      LeanGuard.Days.Roce.packetSize (PfcControl.Grid.senderConfig r) r.next_psn.val)) := by
-  obtain ⟨size, get, bytes⟩ := PfcControl.Grid.packet_size_refines r r.next_psn pending
-  obtain ⟨n, units, value⟩ := egress_units c size hq
-  have le := cost_le hq size.val c.available_credits.val
-  rw [← value] at le
-  simp only [validate.credit.blocked, get, bind_ok, units, UScalar.lt_equiv, ← bytes]
-  by_cases h : n.val ≤ c.available_credits.val
-  · have := le.mp h
-    simp [Nat.not_lt.mpr h, Nat.not_lt.mpr this]
-  · have := mt le.mpr h
-    simp [Nat.lt_of_not_le h, Nat.lt_of_not_le this]
 
 /-- Every consecutive pair whose input is credited, or whose next queue
 holds trackers, must be declared (`CreditSpec.monitored`). The first

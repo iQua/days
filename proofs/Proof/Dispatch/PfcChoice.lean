@@ -385,7 +385,7 @@ theorem entry_of {x : Rust} {ids : List event.PayloadId}
 theorem described {x : Rust} (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     {ids : List event.PayloadId} {xs : List (image.FlowDescriptor × image.PacketDescriptor)}
     (all : List.Forall₂ (Entry x) ids xs) :
-    HostRole.Descriptors readOps flowOps x.packets x.image ids xs := by
+    PortQueue.Descriptors readOps flowOps x.packets x.image ids xs := by
   refine ⟨?_, fun p mem => (entry_of all p mem).choose_spec.classes, ?_, ?_⟩
   · clear inv
     induction all with

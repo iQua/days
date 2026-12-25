@@ -4,7 +4,7 @@
 //! 1. Exact target tie (`smoothed_delay_ns == target` increases) vs 1 ns over (`target + 1` decreases);
 //! 2. Two high-delay ACKs arriving within one RTT (fabric RTT guard blocks the second cut);
 //! 3. Receiver pool exhaustion emitting `SwiftResourceNack`, sender NIC cut, and `on_drain` release;
-//! 4. Fractional window (`effective_cwnd < 1.0`, `inter_packet_gap_ns > rtt`) and paced send spacing;
+//! 4. Fractional window (`effective_cwnd < 1.0`, `inter_packet_gap_ns > rtt`) and a frame at its turn;
 //! 5. 130-entry config-time `build_scale_table` match;
 //! 6. Negative corruption check: flipping one captured field must fail `CheckSwift.lean`.
 
@@ -16,7 +16,7 @@ use days_executor::{
     Backend, FlowGeneratorKind, FlowGeneratorState, GeneratorStatus, MechanismTransitionRecord,
     ObservationMode, PacketKind, RunResult, SimulationImage, SwiftAckHeader, SwiftDataHeader,
     SwiftGenerator, SwiftReceiverState, SwiftTransitionKind, SwiftTransitionRecord,
-    run_scalar_with_observations, swift, validate,
+    run_scalar_with_observations, swift, time::serialization_time_ns, validate,
 };
 use serde_json::{Value, json};
 
@@ -109,7 +109,6 @@ fn sender_json(gen: &FlowGeneratorState) -> Value {
         "has_sent": s.has_sent,
         "in_retransmit": s.in_retransmit,
         "pacer_armed": s.pacer_armed,
-        "pause_parked": s.pause_parked,
     })
 }
 
@@ -163,6 +162,17 @@ fn data_header_json(h: SwiftDataHeader) -> Value {
     })
 }
 
+/// The end of a frame that the sender starts at `start_ns`. The card looks at its turn as of then.
+fn frame_end_ns(image: &SimulationImage, start_ns: u64, bytes: u64) -> u64 {
+    let source = image.flows[0].source;
+    let link = image
+        .links
+        .iter()
+        .find(|link| link.source == source)
+        .expect("the source host has a link");
+    start_ns + serialization_time_ns(bytes, link.rate_bps).unwrap()
+}
+
 fn capture_ack_step(
     image: &SimulationImage,
     recs: &[SwiftTransitionRecord],
@@ -179,12 +189,12 @@ fn capture_ack_step(
     for extra in &same_time_sender[1..] {
         assert_eq!(
             extra.kind,
-            SwiftTransitionKind::Pace,
+            SwiftTransitionKind::Frame,
             "unexpected extra sender event at t={t}: {same_time_sender:?}"
         );
         assert!(extra.key.phase > rec.key.phase);
     }
-    let pace_count = (same_time_sender.len() - 1) as u64;
+    let frame_count = (same_time_sender.len() - 1) as u64;
     let before = cut(image, t);
     let after = cut(image, t + 1);
     let pid = rec.payload.expect("feedback record carries payload");
@@ -209,23 +219,28 @@ fn capture_ack_step(
         other => panic!("unexpected feedback packet kind: {other:?}"),
     };
     let src_slot = image.nodes[image.flows[0].source.0 as usize].state_slot as usize;
+    let sender = &before.host_states[src_slot].generators[0];
+    let FlowGeneratorKind::Swift(queue_pair) = &sender.kind else {
+        panic!("expected Swift generator");
+    };
     json!({
         "now_ns": t,
+        "end_ns": frame_end_ns(image, t, queue_pair.mtu_bytes),
         "stop_ns": image.stop_time_ns,
         "kind": feedback_kind,
-        "pace_count": pace_count,
+        "frame_count": frame_count,
         "rec_fcwnd_after_q16": rec.fcwnd_after_q16,
         "rec_ncwnd_after_q16": rec.ncwnd_after_q16,
         "rec_smoothed_rtt_ns": rec.smoothed_rtt_ns,
         "rec_smoothed_delay_ns": rec.smoothed_delay_ns,
         "rec_inter_packet_gap_ns": rec.inter_packet_gap_ns,
         "header": ack_header_json(hdr),
-        "before": sender_json(&before.host_states[src_slot].generators[0]),
+        "before": sender_json(sender),
         "after": sender_json(&after.host_states[src_slot].generators[0]),
     })
 }
 
-fn capture_pace_step(
+fn capture_frame_step(
     image: &SimulationImage,
     recs: &[SwiftTransitionRecord],
     rec: &SwiftTransitionRecord,
@@ -235,14 +250,15 @@ fn capture_pace_step(
         .iter()
         .filter(|r| r.key.time_ns == t && r.node == rec.node)
         .collect();
+    // Its turn comes with a tick, and then the card, which is free, takes it.
+    let kinds: Vec<_> = same_time_sender.iter().map(|r| r.kind).collect();
     assert_eq!(
-        same_time_sender.len(),
-        1,
-        "witness Pace at t={t} must be isolated on sender: {same_time_sender:?}"
+        kinds,
+        [SwiftTransitionKind::Tick, SwiftTransitionKind::Frame]
     );
     let before = cut(image, t);
     let after = cut(image, t + 1);
-    let pid = rec.payload.expect("pace emission carries payload");
+    let pid = rec.payload.expect("a frame carries its payload");
     let pkt = after
         .resident_packets
         .iter()
@@ -254,6 +270,7 @@ fn capture_pace_step(
     let src_slot = image.nodes[image.flows[0].source.0 as usize].state_slot as usize;
     json!({
         "now_ns": t,
+        "end_ns": frame_end_ns(image, t, pkt.size_bytes),
         "stop_ns": image.stop_time_ns,
         "before": sender_json(&before.host_states[src_slot].generators[0]),
         "after": sender_json(&after.host_states[src_slot].generators[0]),
@@ -600,13 +617,13 @@ rx_target = 31
         .iter()
         .find(|r| r.kind == SwiftTransitionKind::Ack)
         .expect("fractional ACK");
-    let frac_pace_rec = frac_recs
+    let frac_frame_rec = frac_recs
         .iter()
-        .filter(|r| r.kind == SwiftTransitionKind::Pace && r.payload.is_some())
+        .filter(|r| r.kind == SwiftTransitionKind::Frame && r.payload.is_some())
         .nth(1)
-        .expect("second fractional Pace emission");
+        .expect("second fractional frame");
     let frac_ack = capture_ack_step(&frac_img, &frac_recs, frac_ack_rec, 0);
-    let frac_pace = capture_pace_step(&frac_img, &frac_recs, frac_pace_rec);
+    let frac_frame = capture_frame_step(&frac_img, &frac_recs, frac_frame_rec);
 
     // 10. 130-entry config-time `build_scale_table` match.
     let table_w_min = 16_384_u64; // 0.25 pkt
@@ -630,7 +647,7 @@ rx_target = 31
         "rx_exhaust_rnack": rx_exhaust_rnack,
         "rx_drain": rx_drain,
         "frac_ack": frac_ack,
-        "frac_pace": frac_pace,
+        "frac_frame": frac_frame,
         "scale_table": scale_table,
     });
 

@@ -1,4 +1,5 @@
 import Proof.Dispatch.OnSpec.SwitchCredits
+import Proof.Dispatch.OnSpec.SwitchStep
 import Proof.Dispatch.StartArms
 import Proof.Dispatch.Frames
 
@@ -67,7 +68,7 @@ end
 /-- **Each step of a switch keeps its PFC state sound.** -/
 theorem Monitored.step {net : image.SimulationImage} (off : r.HPCC = false) (port : OnSpec.Port a.key.time_ns.val input)
     (phase : a.key.phase.val = eventPhase (kind a.kind)) (classes : Classed net)
-    (call : bodies r h h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res)
+    (call : AtSwitch r h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res)
     (old : Monitored net ⟨id, .switch, slot⟩ input) : Monitored net ⟨id, .switch, slot⟩ res.nextState := by
   have classes : Classed input.privateState.rest.net := old.1 ▸ classes
   have serve : Serves r.image r.port h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res →
@@ -96,7 +97,7 @@ theorem Monitored.step {net : image.SimulationImage} (off : r.HPCC = false) (por
         rw [uncontrolled which] at this
         cases this
       · exact old.rests same
-  have complete : Completes r.image (ports (HostArm.finishing r.HPCC)) h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res →
+  have complete : Completes r.image (ports HostArm.finishing) h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res →
       Monitored net ⟨id, .switch, slot⟩ res.nextState := fun call => by
     rcases switch_ends port call with ⟨q, _, _, _, _, one, _, _, eq, _⟩ | ⟨_, same⟩
     · refine old.same (by rw [eq]) fun q' one' => ⟨q, one, fun p' is => ⟨p', ?_, fun good => good⟩⟩
@@ -104,20 +105,10 @@ theorem Monitored.step {net : image.SimulationImage} (off : r.HPCC = false) (por
       obtain rfl := List.singleton_inj.mp one'
       exact is
     · exact old.rests same
-  cases h with
-  | HostTxReady => exact serve call
-  | SwitchTxReady => exact serve call
-  | HostTxComplete => exact complete call
-  | SwitchTxComplete => exact complete call
-  | HostPacketArrival => obtain ⟨_, _, _, _, _, _, _, call⟩ := call; exact absurd call.host (by simp)
-  | HostRetransmissionTimeout =>
-    rcases call with ⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
-    · exact absurd call.2.2.2.2.1 (by simp)
-    · exact absurd call.host (by simp)
-  | HostRemoteArrival => obtain ⟨⟨_, _, _, _, _, _, _, _, call⟩, _⟩ := call; exact absurd call.host (by simp)
-  | HostPacingTimer => obtain ⟨_, _, _, _, _, _, _, call⟩ := call; exact absurd call.host (by simp)
-  | SwitchRemoteArrival =>
-    have remote : a.kind = .RemoteArrival := by obtain ⟨_, _, _, _, _, call⟩ := call; exact call.remote
+  rcases call with call | call | call
+  · exact serve call
+  · exact complete call
+  · have remote : a.kind = .RemoteArrival := by obtain ⟨_, _, _, _, _, call⟩ := call; exact call.remote
     have phase : a.key.phase.val = 0 := by rw [phase, remote]; rfl
     by_cases frame : ∃ time packet header, r.values.content a.payload.val a.target.val = some (time, packet) ∧ packet.kind = .Pfc header
     · obtain ⟨time, packet, header, came, kind⟩ := frame
@@ -210,7 +201,7 @@ theorem monitored_of {B : model.TransitionHandler → Body Rows} {im : image.Sim
     subst parent eq
     cases role with
     | host => trivial
-    | switch => exact Monitored.step off (port sync member pending) (phased sync pending) p.routed.classed (sub called) old
+    | switch => exact Monitored.step off (port sync member pending) (phased sync pending) p.routed.classed (at_switch rfl (sub called)) old
 
 /-- **The PFC state of each switch is sound in every state of a run.** -/
 theorem monitored {im : image.SimulationImage} {via : Wiring.Choices} {mode : scalar.ObservationMode} {c : Containers HeapT M A}

@@ -317,6 +317,37 @@ fn ep16_cuda_sizes_host_delivery_inboxes_separately_from_pfc() {
     assert_eq!(deliveries, 16);
 }
 
+/// Without PFC on host links a host has no record for its card until a graft brings its first RoCE
+/// sender. A rail fabric does not validate the joined image, so the run itself has to show it.
+#[test]
+fn a_graft_brings_the_card_of_a_host_with_its_first_roce_sender() {
+    let scenario = tempfile::NamedTempFile::new().unwrap();
+    let text = std::fs::read_to_string(MINI)
+        .unwrap()
+        .replace("host_links = true", "host_links = false");
+    std::fs::write(scenario.path(), text).unwrap();
+    let start = base(scenario.path(), false);
+    assert!(start.image().host_states.iter().all(|h| h.pfc.is_none()));
+
+    let expected = run_grid(scenario.path(), false, |image, end| {
+        run_scalar_with_observations(image, Some(end), Full).unwrap()
+    });
+    // Hosts 2 and 6 send the first transfers.
+    for host in [2, 6] {
+        assert!(expected.image.host_states[host].pfc.is_some());
+    }
+    let actual = run_grid(scenario.path(), false, |image, end| {
+        let config = CpuConfig {
+            workers: 4,
+            ..CpuConfig::default()
+        };
+        run_cpu_with_observations(image, Some(end), config, Full)
+            .unwrap()
+            .result
+    });
+    assert_eq!(actual, expected);
+}
+
 #[test]
 fn fixed_grid_is_identical_across_workers_partitions_and_devices() {
     let ramp = tempfile::NamedTempFile::new().unwrap();

@@ -659,10 +659,8 @@ ack_size_bytes = 64
         full.summary.dropped_packets > 0,
         "expected drops forcing retransmissions"
     );
-    assert_eq!(
-        full.summary.received_packets, 36,
-        "selective recovery must deliver all 36 segments despite drops"
-    );
+    // Every one of the 36 segments arrives, and one of them twice.
+    assert_eq!(full.summary.received_packets, 37);
     let full_spray = full.spray.as_deref().expect("spray state");
     let total_ordinals: u64 = full_spray.flows.iter().map(|f| f.send_ordinal).sum();
     assert!(
@@ -818,6 +816,68 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
     let img_credit = lower(credit).expect("Credit spray lowers");
     let run_credit = run_all_backends(&img_credit, "credit_permute_spray");
     assert_eq!(run_credit.summary.received_packets, 16);
+}
+
+/// Every backend continues a sprayed run in which packets wait at switch ports with PFC monitors.
+/// The path that a packet drew decides which monitor holds its bytes.
+#[test]
+fn a_cut_with_sprayed_packets_in_monitored_queues_matches_backends() {
+    let mut scenario = r#"
+seed = 306
+duration = 0.0005
+
+[topology]
+category = "FatTree"
+[topology.fat_tree]
+k = 4
+hosts_per_edge = 1
+
+[switch]
+port_rate = 10000000000
+capacity = 64
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+mode = "Pfc"
+propagation_ns = 100
+[link.pfc]
+xoff = [8000, 0, 0, 0, 0, 0, 0, 0]
+xon = [4000, 0, 0, 0, 0, 0, 0, 0]
+buffer_capacity = [64000, 0, 0, 0, 0, 0, 0, 0]
+host_links = true
+
+[routing]
+policy = "Spray"
+spray = "permute"
+
+"#
+    .to_string();
+    for source in [0, 1, 2] {
+        scenario.push_str(&format!(
+            r#"
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[{source}, 4]]
+[flow.traffic]
+initial_delay = 0.0
+size = 32000
+arr_dist = {{ type = "Uniform", low = 0.0000005, high = 0.0000005 }}
+pkt_size_dist = {{ type = "DiscreteUniform", low = 1000, high = 1000 }}
+"#
+        ));
+    }
+    let image = lower(&scenario).expect("three sprayed flows into one host lower");
+    let cut = run_scalar_with_observations(&image, Some(12_000), ObservationMode::Summary)
+        .expect("the scenario runs");
+    let monitored = cut.switch_states.iter().flat_map(|state| &state.queues);
+    let monitors: usize = monitored
+        .filter_map(|queue| queue.pfc_state())
+        .flat_map(|pfc| &pfc.ingresses)
+        .filter(|ingress| ingress.occupancy_bytes[0] > 0)
+        .count();
+    assert!(monitors > 1, "{monitors} monitors hold bytes at the cut");
+    run_all_backends(&checkpoint_from(&image, &cut), "sprayed_pfc_cut");
 }
 
 /// Nine packets of one flow. One comes every 10 ns, and each takes 80 ns on a link.
