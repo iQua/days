@@ -51,8 +51,8 @@ if [[ $selected == all || $selected == receive ]]; then
     'ranges[index].end < start' 'ranges[index].end <= start' 'Type mismatch'
   mutate touching-join "$scalar" Receive.loop1_spec \
     'ranges[index].start <= high' 'ranges[index].start < high' 'Type mismatch'
-  mutate frontier-advance "$scalar" Receive.receive_eq \
-    'let next = if low <= frontier {' 'let next = if low < frontier {' "Tactic \`rewrite\` failed"
+  mutate frontier-advance "$scalar" Receive.receive_split \
+    'let next = if low <= frontier {' 'let next = if low < frontier {' 'unsolved goals'
 fi
 
 if [[ $selected == all || $selected == ledger ]]; then
