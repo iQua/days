@@ -220,6 +220,7 @@ inputs to each statement.
   index and output stores of a switch. [At a host](Proof/Pfc/ReceptionHost.lean)
   a frame edits the controller sets and reports the release of its class.
   The [network card](Proof/Card/Spec.lean) of the host decides who sends then.
+  LeanGuard's replay of a run [chooses the same sender](Proof/Card/Guard.lean).
 - [Switch service](Proof/Pfc/SwitchRole.lean) connects admission, queue
   selection, service and completion to [occupancy](Proof/Pfc/SwitchAccounting.lean)
   and [control publication](Proof/Pfc/SwitchCapacity.lean). The

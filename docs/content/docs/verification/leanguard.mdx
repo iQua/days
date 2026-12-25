@@ -148,8 +148,9 @@ It rejects a log that lacks any of them and names the missing columns with exit 
   queue pairs of one host must not overlap. The checker also requires every tick and timeout to
   fire before any later event of the pair.
 - These logs do not show which waiting pair the card had to choose, or whether PFC had paused its
-  class. `days_mechanisms_check replay` checks both from the witnesses of a run. The value of
-  `data_class` in a row is trusted.
+  class. `days_mechanisms_check replay` checks both from the witnesses of a run. Its rule for the
+  next pair is proved equal to the specification of the card (`proofs/Proof/Card/Guard.lean`). The
+  value of `data_class` in a row is trusted.
 - `--horizon-ns <ns>` checks a prefix of a run: the logs must hold exactly the run's events with
   `time_ns < ns`. Pending events at or after the horizon need not have fired; stop decisions are
   still checked against the run's stop time.
