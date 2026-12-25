@@ -39,7 +39,7 @@ case "$1" in
     mutate nic_guard "$swift" Sender.compute_nic_resource_nack_refines \
       $'if sender.ncwnd_direction == SWIFT_NIC_INCREASE\n        || has_rtt_elapsed(sender.nic_marker_ns, now_ns, rtt_ns)' \
       $'if sender.ncwnd_direction == SWIFT_NIC_INCREASE\n        || true' \
-      'Tactic `simp` made no progress' ;;
+      '`simp` made no progress' ;;
   sub_unity_ipg)
     mutate sub_unity_ipg "$swift" Sender.compute_ipg_refines \
       'if cwnd_q16 >= SWIFT_Q16 || rtt_ns == 0 {' \
