@@ -37,7 +37,7 @@ if [[ $selected == all || $selected == control ]]; then
   mutate dup-threshold "$tcp" Control.dup_ack_refines \
     '} else if (duplicate_acks == 3) & (self.recovery_high_sequence() == 0) {' \
     '} else if (duplicate_acks == 2) & (self.recovery_high_sequence() == 0) {' "Tactic \`rfl\` failed"
-  mutate recovery-clear "$tcp" Control.new_ack_refines \
+  mutate recovery-clear "$tcp" Control.new_ack_mode_refines \
     'if high != 0 && acknowledgment > high {' 'if high != 0 && acknowledgment >= high {' \
     'Type mismatch'
 fi
@@ -51,8 +51,8 @@ if [[ $selected == all || $selected == receive ]]; then
     'ranges[index].end < start' 'ranges[index].end <= start' 'Type mismatch'
   mutate touching-join "$scalar" Receive.loop1_spec \
     'ranges[index].start <= high' 'ranges[index].start < high' 'Type mismatch'
-  mutate frontier-advance "$scalar" Receive.receive_eq \
-    'let next = if low <= frontier {' 'let next = if low < frontier {' "Tactic \`rewrite\` failed"
+  mutate frontier-advance "$scalar" Receive.receive_split \
+    'let next = if low <= frontier {' 'let next = if low < frontier {' 'unsolved goals'
 fi
 
 if [[ $selected == all || $selected == ledger ]]; then

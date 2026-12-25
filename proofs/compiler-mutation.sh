@@ -15,9 +15,10 @@ missing=
 trap 'rm -rf "$work"; [[ -z $missing ]] || { echo "FAIL not planted:$missing" >&2; exit 1; }' EXIT
 echo "snapshot base $(git -C "$root" rev-parse HEAD), group $group"
 generated=proofs/Proof/$group/Funs.lean
-only=$group
-[[ $group != Endpoints ]] || only=
 extract_unchanged
+# extract.sh links the types that two groups share only when it extracts all groups.
+only=$group
+! grep -q "before sharing types" "proofs/Proof/$group/Types.lean" || only=
 echo "generated $(git hash-object "$generated")"
 cp "$generated" "$work/original.lean"
 
