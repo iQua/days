@@ -39,24 +39,28 @@ cannot establish that it came from a particular simulation.
 
   | Library type | Model | Operations |
   |---|---|---|
-  | `VecDeque` | its contents, and a wrap point of which nothing is known | `push_back`, `pop_front`, `front`, `remove`, `insert`, `len`, `as_slices`, `clone`, `default` |
-  | `BTreeMap` | its entries in ascending key order | `new`, `default`, `get`, `get_mut`, `insert`, `remove`, `split_off`, `pop_last`, `len`, `is_empty`, `into_values`, `clone`, `entry` with `or_default`, `range` from a key |
-  | `BTreeSet`, its iterator | its elements in ascending order | `new`, `default`, `insert`, `remove`, `contains`, `len`, `iter`, `next`, `clone` |
-  | `Box<[T]>`, `Vec`, slices | Aeneas's slices and vectors | `Box` `default` and `clone`, `Vec::default`, `Vec::append`, `Vec::clear`, `Vec::pop`, `Vec::truncate`, `first`, `into_boxed_slice`, `sort_unstable`, `sort_unstable_by_key` |
-  | `num_bigint::BigUint` | a natural number | `+`, `*`, `-`, `/`, `%`, comparison, `clone`, conversion from words, zero, one, `gcd`, `lcm`, `num-integer` division |
+  | `VecDeque` | its contents, and a wrap point of which nothing is known | `push_back`, `push_front`, `pop_front`, `front`, `remove`, `insert`, `len`, `as_slices`, `clone`, `default` |
+  | `BTreeMap`, its iterators | its entries in ascending key order | `new`, `default`, `get`, `get_mut`, `insert`, `remove`, `split_off`, `pop_last`, `len`, `is_empty`, `into_values`, `clone`, `entry` with `or_default`, `range` from a key, `next` |
+  | `BTreeSet`, its iterators | its elements in ascending order | `new`, `default`, `insert`, `remove`, `contains`, `len`, `iter`, `range` from an element, `next`, `clone` |
+  | `Box<[T]>`, `Vec`, slices | Aeneas's slices and vectors | `Box` `default` and `clone`, `Vec::default`, `Vec::append`, `Vec::clear`, `Vec::pop`, `Vec::truncate`, `first`, `slice::from_ref`, `into_boxed_slice`, `sort_unstable`, `sort_unstable_by_key` |
+  | `num_bigint::BigUint` | a natural number | `+`, `*`, `-`, `/`, `%`, comparison, `clone`, conversion from words, zero, one, parity, `gcd`, `lcm`, `num-integer` division, `is_multiple_of` |
 
   From core, they define equality and `Debug` of `Option`, comparison
   and `Debug` of pairs, equality and `reverse` of `Ordering`,
-  `Option::flatten`, `Option::as_mut`, `?` on `None`,
-  `usize::saturating_mul` and `mem::take`. `sort_unstable` keeps equal
+  `Option::flatten`, `Option::as_mut`, `?` on `None`, the bounds of
+  `RangeFrom`, `usize::saturating_mul`, `u64::trailing_zeros` and
+  `mem::take`. `sort_unstable` keeps equal
   elements in order here, which the library does not promise. It is
   sound only where equal elements are identical, as for words.
   `sort_unstable_by_key` returns the same elements in ascending order of
   their keys, and leaves the order of equal keys open. `Debug` output
   and the parsing of a `BigUint` are not modelled. No extracted function
   uses either result. The random test does not call `BigUint`'s
-  identities, parity, `lcm` or `div_rem`, the pairs' `<=`, `flatten`,
-  `?`, `into_boxed_slice`, `mem::take` or the `default` functions.
+  identities, parity, `clone`, `partial_cmp`, conversion from `u8`, `lcm`,
+  `is_multiple_of` or `num-integer` division, the equality of `Option`, `Ordering` and
+  pairs, the pairs' `<` and `<=`, `reverse`, `flatten`, `?`,
+  `Vec::clear`, `into_boxed_slice`, `mem::take` or the `new` and
+  `default` functions.
 - The theorems about the loop of a multicore worker (`RoundProof.Pushes`)
   assume that a push on the standard library's `BinaryHeap` that returns has
   added its element, also when the heap has more than 512 events. For the

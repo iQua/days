@@ -65,6 +65,7 @@ def deque : Step (vec_deque.VecDeque U64 Unit) := fun q step j => do
   let arg ← nat j 1
   match ← (← item j 0).getStr? with
   | "push_back" => run what step (vec_deque.VecDeque.push_back q (word arg))
+  | "push_front" => run what step (vec_deque.VecDeque.push_front q (word arg))
   | "pop_front" =>
     let (x, q) ← run what step (vec_deque.VecDeque.pop_front q)
     equal what step (x.map (·.val)) (← maybe j 2)
@@ -173,6 +174,14 @@ def set : Step (btree.set.BTreeSet U64 Unit) := fun s step j => do
   equal what step size.val (← nat j 3)
   let it ← run what step (btree.set.BTreeSet.iter allocator s)
   equal what step (← drain what step size.val it) (← nats (← item j 4))
+  let mut range ← run what step (btree.set.BTreeSet.range allocator ord (self U64) ord
+    ⟨core.ops.range.RangeFrom.Insts.CoreOpsRangeRangeBounds.start_bound,
+      core.ops.range.RangeFrom.Insts.CoreOpsRangeRangeBounds.end_bound⟩ s ⟨word (← nat j 5)⟩)
+  for i in [0, 1, 2] do
+    let (x, rest) ← run what step
+      (btree.set.Range.Insts.CoreIterTraitsIteratorIteratorSharedAT.next range)
+    equal what step (x.map (·.val)) (← maybe (← item j 7) i)
+    range := rest
   return s
 
 /-- The heaviest word first, then by index. -/
@@ -215,6 +224,10 @@ def slice : Step Unit := fun _ step j => do
   let heaviest ← run what step (alloc.vec.Vec.truncate Unit ⟨heaviest⟩ (index 5))
   equal what step (heaviest.val.map fun e => [e.1.val, e.2.val])
     (← (← (← item (← item j 5) 3).getArr?).toList.mapM nats)
+  let bits ← item (← item j 5) 4
+  let x := word (← nat bits 0)
+  equal what step (← run what step (core.num.U64.trailing_zeros x)).val (← nat bits 1)
+  equal what step ((← run what step (core.slice.raw.from_ref x)).val.map (·.val)) (← nats (← item bits 2))
 
 open num_bigint.biguint.BigUint.Insts in
 def natural : Step Unit := fun _ step j => do
