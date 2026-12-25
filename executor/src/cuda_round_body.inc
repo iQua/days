@@ -1,14 +1,18 @@
 // Both CUDA round entry points include this body directly. The enclosing kernel supplies
 // `DAYS_BUFFERS` and the compile-time `MECHANISMS` flag.
     uint lane = threadIdx.x % 32;
-    if (lane >= ROUND_LPS_PER_WARP) {
+    // The lanes of a warp wait for each other, so a round with few active LPs spreads them.
+    uint lps_per_warp = 1;
+    while (lps_per_warp < ROUND_LPS_PER_WARP && lps_per_warp * ROUND_WARPS < control[C_ACTIVE]) {
+        lps_per_warp *= 2;
+    }
+    if (lane >= lps_per_warp) {
         return;
     }
-    // The last warp in a block may have fewer than ROUND_LPS_PER_WARP physical lanes.
-    uint lps_per_block = (blockDim.x / 32) * ROUND_LPS_PER_WARP +
-        min(blockDim.x % 32, ROUND_LPS_PER_WARP);
+    // The last warp in a block may have fewer than lps_per_warp physical lanes.
+    uint lps_per_block = (blockDim.x / 32) * lps_per_warp + min(blockDim.x % 32, lps_per_warp);
     ulong active_index = ulong(blockIdx.x) * lps_per_block +
-        (threadIdx.x / 32) * ROUND_LPS_PER_WARP + lane;
+        (threadIdx.x / 32) * lps_per_warp + lane;
     if (
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||

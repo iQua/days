@@ -9512,13 +9512,8 @@ __device__ __forceinline__ bool event_transition(
         ulong resume_priority = 0;
         if (MECHANISMS && role == SWITCH && pfc_row != NONE) {
             resume_priority = pfc_packet_priority(selected, params, scheduler_state);
-#if DAYS_SPRAY
-            ulong incoming = packet_incoming_link(node, selected, flows, routes, links, params, tcp_state);
-#else
-            ulong incoming = packet_incoming_link(node, selected, flows, routes, links);
-#endif
-            ulong ingress = incoming == NONE
-                ? NONE : pfc_enabled_ingress(pfc_row, incoming, resume_priority, scheduler_state);
+            // The monitor that counted the packet at admission.
+            ulong ingress = selected[E_TARGET];
             if (ingress != NONE) {
                 ulong occupancy = scheduler_state[ingress + PI_OCCUPANCY + resume_priority];
                 if (occupancy < selected[PK_SIZE]) {
@@ -9840,6 +9835,8 @@ __device__ __forceinline__ bool event_transition(
 #endif
             pfc_ingress = incoming == NONE
                 ? NONE : pfc_enabled_ingress(pfc_row, incoming, pfc_priority, scheduler_state);
+            // The queue record keeps the monitor for TX_READY.
+            event[E_TARGET] = pfc_ingress;
         }
         ulong admission;
         if (MECHANISMS && pfc_ingress != NONE &&
@@ -10502,7 +10499,9 @@ __device__ __forceinline__ bool dispatch_event(
             counted_continuation, step)) {
         return false;
     }
-    if (MECHANISMS) {
+    // The test stands here, and not in `card_step`, for the runs without RoCE senders: they never
+    // enter it.
+    if (MECHANISMS && (step.sender || step.link)) {
         return card_step(
             node, event, step, error, params, node_state, generators, queue_meta, queue_records,
             scheduler_state, fel_meta, fel_records, remote_meta, remote_staging, stream_state,
@@ -10934,7 +10933,15 @@ extern "C" __global__ void days_round_prepare(DAYS_BUFFERS) {
 constexpr uint ROUND_LPS_PER_WARP = uint(
 #include "cuda_round_lps_per_warp.inc"
 );
-static_assert(ROUND_LPS_PER_WARP >= 1 && ROUND_LPS_PER_WARP <= 32);
+// A round doubles the LPs per warp up to this maximum.
+static_assert(
+    ROUND_LPS_PER_WARP >= 1 && ROUND_LPS_PER_WARP <= 32 &&
+    (ROUND_LPS_PER_WARP & (ROUND_LPS_PER_WARP - 1)) == 0
+);
+// A round puts more LPs into a warp only when it would need more warps than this. The value was
+// measured on an RTX A4500 and a GB10, and is more than the 448 and 384 warps that fit there at
+// once. `cuda.rs` has the same constant for the grid.
+constexpr ulong ROUND_WARPS = 512;
 
 // Each module includes one round entry point. Keeping the body in the entry point lets
 // the compiler hoist launch-invariant parameter loads. The plain build removes mechanism

@@ -9812,13 +9812,8 @@ inline bool dispatch_tx_ready(
         ulong resume_priority = 0;
         if (DAYS_MECHANISMS && role == SWITCH && pfc_row != NONE) {
             resume_priority = pfc_packet_priority(selected, params, scheduler_state);
-#if DAYS_SPRAY
-            ulong incoming = packet_incoming_link(node, selected, flows, routes, links, params, tcp_state);
-#else
-            ulong incoming = packet_incoming_link(node, selected, flows, routes, links);
-#endif
-            ulong ingress = incoming == NONE
-                ? NONE : pfc_enabled_ingress(pfc_row, incoming, resume_priority, scheduler_state);
+            // The monitor that counted the packet at admission.
+            ulong ingress = selected[E_TARGET];
             if (ingress != NONE) {
                 ulong occupancy = scheduler_state[ingress + PI_OCCUPANCY + resume_priority];
                 if (occupancy < selected[PK_SIZE]) {
@@ -10198,6 +10193,8 @@ inline bool dispatch_switch_remote(
 #endif
             pfc_ingress = incoming == NONE
                 ? NONE : pfc_enabled_ingress(pfc_row, incoming, pfc_priority, scheduler_state);
+            // The queue record keeps the monitor for TX_READY.
+            event[E_TARGET] = pfc_ingress;
         }
         ulong admission;
         if (DAYS_MECHANISMS && pfc_ingress != NONE &&

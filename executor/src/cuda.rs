@@ -97,6 +97,8 @@ impl From<CudaError> for AttemptFailure {
 }
 const DEFAULT_TRANSITIONS_PER_DISPATCH: usize = 4_096;
 const ROUND_LPS_PER_WARP: usize = include!("cuda_round_lps_per_warp.inc");
+/// A round puts more LPs into a warp only when it would need more warps, as in `cuda_kernels.cu`.
+const ROUND_WARPS: usize = 512;
 const DEFAULT_ATTEMPTS_PER_GRAPH_WAVE: usize = 64;
 const MAX_ATTEMPTS_PER_GRAPH_WAVE: usize = 16_384;
 const NONE: u64 = u64::MAX;
@@ -3546,6 +3548,29 @@ impl CudaPlan {
         let generator_words = (source_rows * GENERATOR_WORDS).max(1);
         let mut generators = vec![0_u64; generator_words];
 
+        let mut scheduler_state =
+            prepare_device_schedulers(image).map_err(CudaError::Validation)?;
+        let pfc_param = if (has_pfc || has_card) && !has_credit {
+            scheduler_state.reserve_exact(dimensions.scheduler - scheduler_state.len());
+            let offset = crate::device_pfc::append_pfc_region(image, &mut scheduler_state)
+                .map_err(CudaError::Validation)?;
+            debug_assert_eq!(scheduler_state.len(), dimensions.scheduler);
+            offset.map_or(NONE, |offset| offset as u64)
+        } else if has_credit {
+            scheduler_state.reserve_exact(dimensions.scheduler - scheduler_state.len());
+            let offset = crate::device_credit::append_credit_region(image, &mut scheduler_state)
+                .map_err(CudaError::Validation)?;
+            debug_assert_eq!(scheduler_state.len(), dimensions.scheduler);
+            match offset {
+                Some(offset) => crate::device_credit::encode_credit_region_offset(offset)
+                    .map_err(CudaError::Validation)?,
+                None => NONE,
+            }
+        } else {
+            NONE
+        };
+        let pfc_region = crate::device_credit::pfc_region_offset(pfc_param);
+
         for node in &image.nodes {
             let slot = node.id.0 as usize;
             let base = slot * NODE_WORDS;
@@ -3690,6 +3715,13 @@ impl CudaPlan {
                         for payload in &queue.queue {
                             let packet = packet_for(&initial_by_payload, *payload)?;
                             let mut record = packet_record(packet);
+                            record[4] = crate::device_pfc::packet_monitor(
+                                image,
+                                &scheduler_state,
+                                pfc_region,
+                                packet,
+                                node.id,
+                            );
                             record[10] |= crate::device_spray::encode_spray_bits(image, packet.id);
                             queue_push_host(
                                 slot,
@@ -3709,28 +3741,6 @@ impl CudaPlan {
                 }
             }
         }
-
-        let mut scheduler_state =
-            prepare_device_schedulers(image).map_err(CudaError::Validation)?;
-        let pfc_param = if (has_pfc || has_card) && !has_credit {
-            scheduler_state.reserve_exact(dimensions.scheduler - scheduler_state.len());
-            let offset = crate::device_pfc::append_pfc_region(image, &mut scheduler_state)
-                .map_err(CudaError::Validation)?;
-            debug_assert_eq!(scheduler_state.len(), dimensions.scheduler);
-            offset.map_or(NONE, |offset| offset as u64)
-        } else if has_credit {
-            scheduler_state.reserve_exact(dimensions.scheduler - scheduler_state.len());
-            let offset = crate::device_credit::append_credit_region(image, &mut scheduler_state)
-                .map_err(CudaError::Validation)?;
-            debug_assert_eq!(scheduler_state.len(), dimensions.scheduler);
-            match offset {
-                Some(offset) => crate::device_credit::encode_credit_region_offset(offset)
-                    .map_err(CudaError::Validation)?,
-                None => NONE,
-            }
-        } else {
-            NONE
-        };
 
         for event in image
             .initial_events
@@ -7686,7 +7696,8 @@ fn round_kernel_name(
 
 /// One [`LaunchConfig`] per entry of [`KERNEL_NAMES`], in launch order.
 ///
-/// The round kernel packs at most `ROUND_LPS_PER_WARP` worklist entries into each warp.
+/// The round kernel packs at most `ROUND_LPS_PER_WARP` worklist entries into each warp, and fewer
+/// while `ROUND_WARPS` warps suffice.
 /// Compaction and exchange still use one LP per thread.
 fn attempt_launch_configs(
     lp_count: usize,
@@ -7700,7 +7711,8 @@ fn attempt_launch_configs(
     let parallel_blocks = blocks_for(threads)?;
     let round_lps_per_block =
         (threads / 32) * ROUND_LPS_PER_WARP + (threads % 32).min(ROUND_LPS_PER_WARP);
-    let round_blocks = blocks_for(round_lps_per_block)?;
+    let spread_blocks = lp_count.min(ROUND_WARPS).div_ceil((threads / 32).max(1));
+    let round_blocks = blocks_for(round_lps_per_block)?.max(spread_blocks as u32);
     let parallel_threads = u32::try_from(threads)
         .map_err(|_| CudaError::Validation("round_threads_per_block does not fit in u32".into()))?;
     let control = LaunchConfig {
@@ -7820,22 +7832,29 @@ mod tests {
     fn cuda_round_grid_covers_the_worklist() {
         // Enumerate physical lanes independently of the launch arithmetic, including partial warps.
         for threads in 1..=256 {
-            let owners = (0..threads)
-                .filter(|thread| thread % 32 < super::ROUND_LPS_PER_WARP)
-                .count();
-            for lps in [0, 1, owners, owners + 1, 4096] {
+            for lps in [0, 1, 31, 512, 513, 1200, 4096, 5000] {
                 let configs = super::attempt_launch_configs(lps, threads).unwrap();
                 for index in super::PARALLEL_KERNELS {
-                    let capacity = if index == super::ROUND_KERNEL_INDEX {
-                        owners
-                    } else {
-                        threads
-                    };
-                    assert_eq!(
-                        configs[index].grid_dim,
-                        (lps.div_ceil(capacity).max(1) as u32, 1, 1)
-                    );
                     assert_eq!(configs[index].block_dim, (threads as u32, 1, 1));
+                    if index != super::ROUND_KERNEL_INDEX {
+                        let blocks = lps.div_ceil(threads).max(1) as u32;
+                        assert_eq!(configs[index].grid_dim, (blocks, 1, 1));
+                    }
+                }
+                // Any number of the LPs may be active, and the round sets the LPs per warp from it.
+                let blocks = configs[super::ROUND_KERNEL_INDEX].grid_dim.0 as usize;
+                for active in 0..=lps {
+                    let mut per_warp = 1;
+                    while per_warp < super::ROUND_LPS_PER_WARP
+                        && per_warp * super::ROUND_WARPS < active
+                    {
+                        per_warp *= 2;
+                    }
+                    let owners = threads / 32 * per_warp + (threads % 32).min(per_warp);
+                    assert!(
+                        blocks * owners >= active,
+                        "{threads} threads, {active} of {lps}"
+                    );
                 }
             }
         }
