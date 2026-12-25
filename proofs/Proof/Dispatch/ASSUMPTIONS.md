@@ -56,10 +56,16 @@ in every mode and, in Full observation, the recorded packets, the departures and
   - `pairReply` and `hpccData` cover both cases in one row.
 - *A sender that can go is called again.* `OccursAt.called` ([Called.lean](OnSpec/Called.lean)) says for each state of a run: a queue pair
   that has a packet to send waits at the card, or it has a tick, or its next turn comes after the end of the run. `OccursAt.swift_called` says
-  the same of a Swift sender that has data left and nothing on its way. Such a sender has no timeout. `waits_one_round` in
+  the same of a Swift sender that has data left and nothing on its way. Such a sender has no timeout. `accepted_called` and
+  `accepted_swift_called` ([CalledRun.lean](OnSpec/CalledRun.lean)) state both for a run from an accepted image. `waits_one_round` in
   [Card/Laws.lean](../Card/Laws.lean) says that the card then serves it after at most one service of each other sender, as long as its class
-  is not paused. We did not prove as one statement about a run that a host with work for its card transmits or has a token. The rows say it step
-  by step: each step after which the card may have new work ends with the question to the card.
+  is not paused.
+- *A port that is idle has nobody to serve.* `accepted_idle` and `accepted_swift_idle` ([Idle.lean](OnSpec/Idle.lean)) say for the state after
+  each step of a run from an accepted image: if no packet is in service at a host, then its card takes nobody, or a token of the host (the
+  event `TxReady`) waits in the queue of events. They have one more premise about the image, `Unhindered`: at the start no token is pending,
+  and the card of a host without a packet in service takes nobody. The validator checks it (`validate_card` and `placement::port`), but
+  `validate_card` is not in the extracted code. We read there that it asks `card::sends` for each host and did not prove it. `Unhindered` is a
+  finite check over the tables of an image, and `image_unhindered` makes it for one image.
 - *The byte counter of HPCC* is defined for switch ports on a forward HPCC route. At any other port the shipped code leaves
   the counter as it is; the row (`Counts`) proves this, and that no HPCC data packet leaves there. It is a statement about the code
   and not a step of `HpccSpec`.
