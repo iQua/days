@@ -280,6 +280,10 @@ CPU-1 and CPU-16 exercise the same backend.
   and scheduling inputs, and delivery of the same events and descriptors.
   The static dependency check gives no runtime progress guarantee.
   The typed row results do not authenticate a standalone log.
+  LeanGuard's replay [chooses the same sender](Proof/Card/Guard.lean) for
+  the network card of a host as the specification, if its record of who
+  waits and what is paused is right. That the replay keeps this record
+  right is not proved.
 - [Distinct-source sampling and canonical flow sets](Proof/Endpoints/ASSUMPTIONS.md)
   have zero known counterexamples within their two theorem domains.
   They rely on unique host IDs, matching attachments, valid RoCE indices
