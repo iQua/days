@@ -691,7 +691,7 @@ mutate swift-drain-kind executor/src/scalar/host.rs SwiftDrain.drain_does \
 # A drain timer goes to the receiver and not to a sender.
 mutate swift-drain-route executor/src/scalar.rs SwiftRoutes.swift_drain \
   'return self.host_swift_drain_timer(node, parent, packet, children);' \
-  'return self.host_swift_pacing_timer(node, parent, packet, children);' ''
+  'return self.host_pair_tick(node, parent, packet.flow, children);' ''
 # The time stamp goes into the packet that starts service.
 mutate swift-stamp-packet executor/src/scalar/host.rs SwiftReady.swift_ready_routes \
   '        let in_service = state.in_service;' \
