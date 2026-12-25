@@ -12,8 +12,8 @@ open alloc.vec (Vec)
 open LeanGuard.Days.Semantics
 
 def input : Input :=
-  ⟨⟨1#u64, .Host, 1#u32⟩, ⟨487512#u64, 0#u16, 7#u64, 181#u64⟩, 1#u64, 2541#u64,
-    false, 462#u64, none, ⟨[7#u64], by simp, by simp; scalar_tac⟩, [], Nat.zero_le _, false⟩
+  ⟨⟨1#u64, .Host, 1#u32⟩, ⟨480512#u64, 0#u16, 7#u64, 181#u64⟩, 1#u64, 2541#u64,
+    false, 124#u64, none, ⟨[7#u64], by simp, by simp; scalar_tac⟩, [], Nat.zero_le _, false⟩
 
 private theorem freed : released input.port input.frame = true := by
   have held : Pfc.eligible input.mask 3 = false := by simp [Pfc.eligible, Input.mask, input]
