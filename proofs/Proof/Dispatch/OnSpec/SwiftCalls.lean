@@ -25,7 +25,7 @@ variable {HeapT M A Y : Type}
     one of a queue pair. -/
 structure Foreign (r : Setting HeapT M A Y) (a : Raw) : Prop where
   wakes : a.kind ≠ .TxReady
-  data : a.kind = .RemoteArrival → ∃ packet, Brings r.values.content a packet ∧ ∀ header, packet.kind ≠ .SwiftData header
+  data : a.kind = .RemoteArrival → ∃ packet, Brings r.values.content a packet ∧ Into.Foreign packet.kind
   paces : a.kind = .PacingTimer → HostArm.Ticks r.image a → Paired r.image r.values.loaded a
   expires : a.kind = .RetransmissionTimeout → Paired r.image r.values.loaded a
 
@@ -74,7 +74,7 @@ theorem swift_call (hpcc : r.HPCC = false) (branch : handler h = (NodeKind.host,
     have follows := answered_follows call
     have remote := call.remote
     obtain ⟨packet, came, does⟩ := call.does
-    have foreign : (∀ header, packet.kind ≠ .SwiftData header) → hostReplies false r.values.content r.values.carried .host input a plan timer →
+    have foreign : Into.Foreign packet.kind → hostReplies false r.values.content r.values.carried .host input a plan timer →
         SwiftCall r .HostRemoteArrival id slot a mark input seq rows req res := fun free does => by
       refine .common ⟨⟨p, q, busy, marks, from', to', plan, timer, { call with does := ?_ }⟩, effect⟩
         ⟨by simp [remote], fun _ => ⟨packet, came, free⟩, by simp [remote], by simp [remote]⟩
@@ -83,7 +83,7 @@ theorem swift_call (hpcc : r.HPCC = false) (branch : handler h = (NodeKind.host,
     cases kind : packet.kind <;> rw [kind] at does <;> first
       | exact .data remote does follows
       | exact .feedback remote does follows
-      | exact foreign (by rw [kind]; exact nofun) does
+      | exact foreign (by rw [kind]; trivial) does
   | HostRetransmissionTimeout =>
     have kind : a.kind = .RetransmissionTimeout := kind_injective kind.symm
     rcases call with ⟨paired, call⟩ | ⟨no, p, q, busy, marks, from', to', plan, call⟩

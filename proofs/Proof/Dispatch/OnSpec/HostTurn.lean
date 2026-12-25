@@ -155,6 +155,9 @@ structure SenderTurn (r : Setting HeapT M A Y) (write : U64 → image.PacketDesc
   ready : a.kind = .TxReady
   taken : takes input.privateState.rest.net input.privateState.rest.state input.privateState.waiting = some (.sender place.val)
   sender : input.privateState.rest.state.generators.val[place.val]? = some g
+  /-- The class of its data, and the number of the LPs. -/
+  priority : scalar.image_flow_priority input.privateState.rest.net g.flow = ok (.Ok class')
+  counted : ControlFrame.nodes input.privateState.rest.net = some count
   owned : scalar.card.token g = ok (some token)
   egress : linkOf input.privateState.rest.net input.privateState.rest.state.egress_link = some link
   /-- The packet and the sender after it are those of the specification. -/
@@ -218,7 +221,7 @@ theorem turns_of {write} (writes : HeaderWrites write) {net : image.SimulationIm
   have start : due.val = a.key.time_ns.val + serializationTimeNs o.packet.size_bytes.val link.rate_bps.val := by
     rw [← (writes.alike a.key.time_ns o.packet).size]; exact start
   refine ⟨place, class', link, g, count, token, o, port, _, target,
-    ⟨call.ready, taken, sends.sender, sends.owned, sends.egress, frame, sends.issued,
+    ⟨call.ready, taken, sends.sender, sends.priority, sends.counted, sends.owned, sends.egress, frame, sends.issued,
       .served seats sends.sender left.own sends.priority waits sat round fits, path, ⟨?_, ?_⟩, ⟨mid, due, dest, next, start, land, ?_⟩, ?_⟩, left⟩
   · rw [call.read]
   all_goals rw [call.result]

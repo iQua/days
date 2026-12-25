@@ -36,6 +36,9 @@ inductive SwiftOnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Pro
   /-- Data arrives at a Swift receiver. -/
   | segment {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : SwiftSegment r.net r.values.content a mark seq input res) :
       SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  /-- Feedback arrives at a Swift sender. -/
+  | reply {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : PairReply r.net r.values.content r.values.carried a mark seq input res) :
+      SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The drain timer of a Swift receiver is due. -/
   | drained {id slot a mark input res} (on : a.kind = .PacingTimer) (unpaired : ¬Paired r.image r.values.loaded a)
       (row : SwiftDrained r.net (tokenFlow r.image a) a mark seq input res) : SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
@@ -68,10 +71,7 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
     exacts [.turns ready ⟨_, stamps, row⟩, .sends ready ⟨_, stamps, row⟩, .rests ready why]
   | data remote does follows => exact .segment remote (swift_segment now good.1 does follows)
   | feedback remote does follows =>
-    refine .common ⟨by simp [remote], fun _ => ?_, by simp [remote], by simp [remote]⟩ (.pairReply remote ⟨_, _, pair_plans now one joined (heeds.told remote)
-      old (heeds.quiet remote) (.inr ∘ .inr ∘ .inr) does, follows⟩)
-    obtain ⟨packet, _, _, _, _, _, _, _, _, _, came, _, _, _, ⟨_, _, _, _, _, _, _, speaks, _⟩, _⟩ := does
-    exact ⟨packet, came, fun header is => by rw [is] at speaks; exact speaks.elim⟩
+    exact .reply remote ⟨_, _, pair_plans now one joined (heeds.told remote) old (heeds.quiet remote) (.inr ∘ .inr ∘ .inr) does, follows⟩
   | drain kind unpaired named does follows => exact .drained kind unpaired (swift_drained named now good.1 does follows)
   | alarm kind unpaired does follows =>
     rcases tcp_timeout now.occurs one does follows with row | ⟨none', follows⟩

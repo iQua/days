@@ -1,8 +1,8 @@
-import Proof.Dispatch.OnSpec.SwiftWitness
+import Proof.Dispatch.SwiftImageWitness
 
 /-! # The first state of the run of one compiled image with Swift
 
-`TransitionState::new` runs here on the image of [SwiftWitness.lean](SwiftWitness.lean), on the extracted definitions. It
+`TransitionState::new` runs here on the image of [SwiftImageWitness.lean](../SwiftImageWitness.lean), on the extracted definitions. It
 returns a state, and `new_starts` says that this is the state that the theorems about a run start from. -/
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
