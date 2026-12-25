@@ -25,7 +25,7 @@ if [[ $selected == all || $selected == service ]]; then
     '    *busy = Some(id);' '    *busy = None;' \
     'unsolved goals'
   # The credit may be just enough for the packet.
-  mutate next-exact "$credit" Next.decide_fit \
+  mutate next-exact "$credit" Next.next_head \
     'credit.available_credits >= credit.packet_units(winner.size_bytes)' \
     'credit.available_credits > credit.packet_units(winner.size_bytes)' ''
   # The price of a host's next packet is that of the packet which the sender builds.
