@@ -994,7 +994,10 @@ theorem took {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {par
     | Ok _ =>
     obtain ⟨cf, again, run⟩ := bound run
     cases same again
-    change serve HPCC SPRAY x2 node parent slot i before none = _ at run
+    -- `serve` is the rest of the shipped arm term by term. Without the limit, Lean does not find a difference but runs
+    -- out of time.
+    replace run : serve HPCC SPRAY x2 node parent slot i before none = ok (.Ok (), y, out, outbound) := by
+      unfold serve; with_reducible_and_instances exact run
     obtain ⟨s1, kept2, F2⟩ := round_at (by rw [kept]; exact store) turn
     obtain rfl := Option.some.inj (F.now.symm.trans F2.read)
     have seen1 : seenAt x1 id = seenAt x id := by simp only [seenAt, packets, kept]
@@ -1022,6 +1025,8 @@ theorem took {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {par
     obtain ⟨cf, again, run⟩ := bound run
     cases same again
     obtain ⟨link, is, waits⟩ := sender place class' rfl
+    replace run : serve HPCC SPRAY x2 node parent slot 0#usize mid none = ok (.Ok (), y, out, outbound) := by
+      unfold serve; with_reducible_and_instances exact run
     exact .inr ⟨place, class', link, x1, x2, mid, outbound, asks, is, waits, kept, F, frame, run⟩
 
 end DispatchProof.HostArm
