@@ -113,13 +113,13 @@ theorem senderDrafts.names (writes : HeaderWrites write) {input : RoleState (fam
 
 /-! ## What the step keeps -/
 
-/-- `served` changes the round alone. -/
+/-- `served` changes the round alone: the next one starts behind the sender at `place`. -/
 theorem served_rest {seated port : Option image.HostPfcState} {place : Usize} (run : scalar.card.served seated place = ok port) :
     waitingOf port = waitingOf seated ∧ recordsOf port = recordsOf seated ∧
-      (∀ n, place.val < n → turnsOf n port = true) ∧ scalar.card.served (unrecorded seated) place = ok (unrecorded port) := by
+      port.map (·.next.val) = seated.map (fun _ => place.val + 1) ∧ scalar.card.served (unrecorded seated) place = ok (unrecorded port) := by
   unfold scalar.card.served at run ⊢
   cases seated with
-  | none => cases same run; exact ⟨rfl, rfl, fun _ _ => rfl, rfl⟩
+  | none => cases same run; exact ⟨rfl, rfl, rfl, rfl⟩
   | some link =>
     dsimp only at run
     obtain ⟨next, more, run⟩ := bound run
@@ -128,9 +128,8 @@ theorem served_rest {seated port : Option image.HostPfcState} {place : Usize} (r
       have := UScalar.add_equiv place 1#usize
       rw [more] at this
       exact this.2.1
-    refine ⟨rfl, ?_, fun n less => ?_, ?_⟩
+    refine ⟨rfl, ?_, congrArg some value, ?_⟩
     · obtain ⟨_, _, _ | (_ | _ | _), _⟩ := link <;> rfl
-    · simp only [turnsOf, Option.all_some, decide_eq_true_eq, value]; omega
     · obtain ⟨_, _, _ | (_ | _ | _), _⟩ := link <;> simp only [unrecorded, more, bind_ok]
 
 theorem billed_card (packet : Seen) (port : Option image.HostPfcState) :
@@ -188,7 +187,10 @@ theorem Sending.renewed {kept : Kept} {a : Raw} {place : Usize} {class' : U8} {l
       rw [list, (billed_card _ _).1, sets]; exact card.1
     · change turnsOf (kept.sends now place o port).state.generators.val.length (billed _ port) = true
       rw [list, (billed_card _ _).2, List.length_set]
-      exact round _ inside
+      simp only [turnsOf, Option.all_eq_true, decide_eq_true_eq]
+      rintro link rfl
+      cases seated <;> simp at round
+      omega
 
 /-! ## From the shipped state to the step -/
 
