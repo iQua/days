@@ -285,7 +285,9 @@ fn the_reset_snapshots_each_channel_tail_and_count() {
             if backend == "Metal" {
                 "stream_state[batch + 1] = tail < capacity ? tail : tail - capacity;"
             } else {
-                "stream_state[batch + 1] = (stream_state[stream_base + 2] + count) %"
+                "stream_state[batch + 1] = ring_slot(
+                stream_state[stream_base + 2], count, stream_state[stream_base + 1]
+            );"
             },
             "stream_state[batch + 2] = count;",
             if backend == "CUDA" {

@@ -98,14 +98,8 @@
                     active_count += 1;
                     RECORD_MERGE(params, stream_state, target, MA_APPENDED, 1);
                     stream_state[entry] = stream;
-                    ulong capacity = stream_state[stream_base + 1];
-                    ulong physical = stream_state[stream_base + 2] % max(capacity, 1ul);
-                    ulong record = stream_record_offset(
-                        stream,
-                        physical,
-                        params,
-                        stream_state
-                    );
+                    ulong head = stream_state[stream_base + 2];
+                    ulong record = stream_record_offset(stream, head, params, stream_state);
                     for (uint word = 0; word < 4; ++word) {
                         stream_state[entry + 1 + word] = stream_records[record + word];
                     }
