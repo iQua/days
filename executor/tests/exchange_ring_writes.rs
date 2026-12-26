@@ -277,7 +277,11 @@ fn the_reset_snapshots_each_channel_tail_and_count() {
         let body = production(kernel_body(source, start, end));
         for fragment in [
             "stream_state[batch] = 0;",
-            "stream_state[batch + 1] = (stream_state[stream_base + 2] + count) %",
+            if backend == "Metal" {
+                "stream_state[batch + 1] = tail < capacity ? tail : tail - capacity;"
+            } else {
+                "stream_state[batch + 1] = (stream_state[stream_base + 2] + count) %"
+            },
             "stream_state[batch + 2] = count;",
             "stream_state[batch + 3] = horizon_last;",
         ] {

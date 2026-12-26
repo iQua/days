@@ -5266,9 +5266,11 @@ inline bool pfc_priority_paused(
 
 inline ulong pfc_paused_mask(ulong row, const device ulong *scheduler_state) {
     ulong mask = 0;
-    for (ulong priority = 0; priority < 8; ++priority) {
-        if (pfc_priority_paused(row, priority, scheduler_state)) {
-            mask |= 1ul << priority;
+    ulong words = scheduler_state[row + 2];
+    for (ulong word = 0; word < words; ++word) {
+        ulong base = scheduler_state[row + 3] + word;
+        for (uint priority = 0; priority < 8; ++priority) {
+            mask |= ulong(scheduler_state[base + priority * words] != 0) << priority;
         }
     }
     return mask;
@@ -11738,14 +11740,13 @@ kernel void days_round_reset(
             channel < params[P_CHANNEL_COUNT];
             channel += stride
         ) {
-            ulong batch =
-                params[P_CHANNEL_BATCH_OFFSET] +
-                channel * CHANNEL_BATCH_WORDS;
+            ulong batch = params[P_CHANNEL_BATCH_OFFSET] + channel * CHANNEL_BATCH_WORDS;
             ulong stream_base = channel * META_WORDS;
+            ulong capacity = max(stream_state[stream_base + 1], 1ul);
             ulong count = stream_state[stream_base + 3];
+            ulong tail = stream_state[stream_base + 2] + count;
             stream_state[batch] = 0;
-            stream_state[batch + 1] = (stream_state[stream_base + 2] + count) %
-                max(stream_state[stream_base + 1], 1ul);
+            stream_state[batch + 1] = tail < capacity ? tail : tail - capacity;
             stream_state[batch + 2] = count;
             stream_state[batch + 3] = horizon_last;
 #ifdef DAYS_MERGE_AUDIT

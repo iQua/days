@@ -151,3 +151,13 @@ fn metal_does_not_upload_spare_ring_capacity() {
     }
     assert!(!include_str!("../src/metal/viz.rs").contains("planes[10].as_slice()"));
 }
+
+#[test]
+fn metal_builds_the_pause_mask_in_one_scan_of_the_word_positions() {
+    let mask = METAL.split_once("inline ulong pfc_paused_mask(").unwrap().1;
+    let mask = mask.split("\n}").next().unwrap();
+    assert!(!mask.contains("pfc_priority_paused("));
+    let (_, scan) = mask.split_once("word < words").unwrap();
+    assert!(scan.contains("priority < 8"));
+    assert!(scan.contains("priority * words"));
+}
