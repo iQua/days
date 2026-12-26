@@ -10,7 +10,7 @@ fn metal_wraps_live_ring_indices_without_division() {
         .split_once("kernel void days_exchange_merge(")
         .unwrap()
         .1;
-    // Keep the independent remainder in the audit and the round-start snapshot.
+    // Only the audit keeps an independent remainder.
     for remainder in ["% capacity", "% max(capacity,", "% max(queue_meta["] {
         assert!(!events.contains(remainder), "{remainder} on the event path");
     }

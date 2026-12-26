@@ -1,5 +1,5 @@
-//! Host plans keep only the lengths of the all-zero planes. The backend clears
-//! the allocated buffers in place, including the stream rings and observation logs.
+//! Host plans keep only the lengths of the planes that start empty. The backend clears
+//! the allocated buffers in place, except the stream rings on Metal, which need no clearing.
 //!
 //! This binary's global allocator counts live heap bytes on the run's thread. The
 //! `planner-test-hooks` callback in `days_executor::phase_marks` measures the host plan
