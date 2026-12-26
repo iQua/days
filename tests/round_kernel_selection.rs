@@ -494,8 +494,6 @@ mod cuda {
         vec![
             "days_horizon_sweep",
             "days_horizon",
-            "days_round_reset",
-            "days_round_prepare",
             round,
             "days_round_control_sweep",
             "days_round_control",
@@ -530,7 +528,7 @@ mod cuda {
             .position(|name| *name == "days_round_mechanisms")
         {
             let name = held.remove(position);
-            held.insert(4, name);
+            held.insert(2, name);
         }
         assert_eq!(
             held, mechanisms,
@@ -553,8 +551,8 @@ mod cuda {
                 RoundKernel::Plain => &mechanisms,
                 RoundKernel::Mechanisms => &plain,
             };
-            for borrowed in [vec![0], vec![4], vec![0, 5, 11]] {
-                let expected = (0..12)
+            for borrowed in [vec![0], vec![2], vec![0, 3, 9]] {
+                let expected = (0..10)
                     .map(|index| {
                         if borrowed.contains(&index) {
                             (other, theirs[index])

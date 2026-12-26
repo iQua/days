@@ -20,7 +20,7 @@ fn metal_kernel(entry: &str) -> &'static str {
 fn continuation_control_scans_only_the_canonical_current_worklist() {
     for (backend, sweep) in [
         ("CUDA", cuda_kernel("days_round_control_sweep")),
-        ("Metal", metal_kernel("days_round_control_sweep")),
+        ("Metal", metal_kernel("days_round_control")),
     ] {
         assert!(
             !sweep.contains("P_NODE_COUNT"),

@@ -259,7 +259,6 @@ fn cuda_matches_the_scalar_fingerprint() {
     assert!(ok, "{stderr}");
     let golden = include_str!("fixtures/days_cli/metal.txt")
         .replace("engine=metal", "engine=cuda")
-        .replace("same_time_continuations=0", "same_time_continuations=890")
         .replace(
             "round_threads_per_block=256 cuda_device=none",
             "round_threads_per_block=64 cuda_device=0",

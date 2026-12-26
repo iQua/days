@@ -19,25 +19,27 @@ fn metal_wraps_live_ring_indices_without_division() {
 }
 
 #[test]
-fn metal_control_minima_need_only_one_barrier_per_sweep() {
-    for kernel in ["days_horizon", "days_round_control"] {
-        for suffix in ["_sweep", ""] {
-            let name = format!("kernel void {kernel}{suffix}(");
-            let body = METAL
-                .split_once(&name)
-                .unwrap()
-                .1
-                .split("\n}")
-                .next()
-                .unwrap();
-            assert!(!body.contains("threadgroup_barrier("), "{name}");
-            let helper = if suffix.is_empty() {
-                "reduce_control_simd("
-            } else {
-                "reduce_control_group("
-            };
-            assert_eq!(body.matches(helper).count(), 1, "{name}");
-        }
+fn metal_control_minima_need_only_one_barrier_per_group() {
+    for (kernel, helper, barriers) in [
+        ("days_horizon_sweep", "reduce_control_group(", 0),
+        // One barrier publishes the horizon and one exchanges counts per tile.
+        ("days_horizon", "reduce_control_simd(", 2),
+        ("days_round_control", "reduce_control_group(", 0),
+    ] {
+        let name = format!("kernel void {kernel}(");
+        let body = METAL
+            .split_once(&name)
+            .unwrap()
+            .1
+            .split("\n}")
+            .next()
+            .unwrap();
+        assert_eq!(
+            body.matches("threadgroup_barrier(").count(),
+            barriers,
+            "{name}"
+        );
+        assert_eq!(body.matches(helper).count(), 1, "{name}");
     }
     let group = METAL
         .split_once("inline bool reduce_control_group(")
@@ -45,21 +47,20 @@ fn metal_control_minima_need_only_one_barrier_per_sweep() {
         .1;
     let group = group.split("\n}").next().unwrap();
     assert_eq!(group.matches("threadgroup_barrier(").count(), 1);
+    assert!(group.contains("mem_flags::mem_device | mem_flags::mem_threadgroup"));
     assert_eq!(group.matches("reduce_control_simd(").count(), 2);
 }
 
 #[test]
-fn metal_spaces_sparse_drains_within_one_simd_group_per_configured_thread() {
+fn metal_quadruples_drain_spacing_as_the_active_list_halves() {
     let (prepare, drain) = METAL.split_once("kernel void days_round(").unwrap();
-    let prepare = prepare
-        .rsplit_once("kernel void days_round_prepare(")
-        .unwrap()
-        .1;
+    let prepare = prepare.rsplit_once("kernel void days_horizon(").unwrap().1;
     // Bound the expansion both per node and across the grid. The drain must
     // have exactly one owner for each rank, including a partial last group.
     assert!(prepare.contains("uint width [[threads_per_simdgroup]]"));
+    assert!(prepare.contains("uint block_size = uint(params[P_ROUND_THREADS])"));
     assert!(prepare.contains("(2u << shift) <= width"));
-    assert!(prepare.contains("(active << (shift + 1)) <= width * block_size"));
+    assert!(prepare.contains("(active << (shift / 2 + 1)) <= width * block_size"));
     assert!(prepare.contains("(active << shift) + block_size - 1"));
     assert!(drain.contains("uint active_index = slot >> shift;"));
     assert!(drain.contains("(slot & ((1u << shift) - 1)) != 0"));
@@ -70,7 +71,7 @@ fn metal_spaces_sparse_drains_within_one_simd_group_per_configured_thread() {
 fn metal_retains_only_winning_children_that_fit_the_attempt() {
     let drain = METAL.split_once("kernel void days_round(").unwrap().1;
     let drain = drain
-        .split_once("kernel void days_round_control_sweep(")
+        .split_once("kernel void days_round_control(")
         .unwrap()
         .0;
     assert!(drain.contains("if (!has_continuation)"));

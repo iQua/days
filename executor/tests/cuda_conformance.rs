@@ -741,6 +741,56 @@ fn assert_full_parity(image: &SimulationImage, exclusive_horizon_ns: Option<u64>
 }
 
 #[test]
+fn cuda_receiver_rows_publish_all_heads_across_warp_boundaries() {
+    let image = multi_producer_target_image(34);
+    let mode = ObservationMode::Full;
+    let mut expected = run_scalar_with_observations(&image, None, mode).expect("Scalar");
+    expected.diagnostics = None;
+    for round_threads_per_block in [1, 2, 3, 4, 6, 8, 16, 32, 37, 48, 64, 128, 256] {
+        let config = CudaConfig {
+            round_threads_per_block,
+            ..CudaConfig::default()
+        };
+        let run = run_cuda_with_observations(&image, None, config, mode).expect("CUDA");
+        assert_eq!(run.result, expected, "threads={round_threads_per_block}");
+        #[cfg(feature = "cuda-test-hooks")]
+        {
+            let audit = days_executor::take_merge_audit_for_testing().expect("CUDA merge audit");
+            let sink = audit.last().unwrap();
+            assert_eq!(sink.appended, 34);
+            assert_eq!(sink.mismatches, 0);
+            assert_eq!(sink.visibility_mismatches, 0);
+        }
+    }
+}
+
+#[cfg(feature = "cuda-test-hooks")]
+#[test]
+fn cuda_simultaneous_queue_faults_report_the_lowest_lp_across_blocks() {
+    // All 1,025 sources enqueue at time zero with no queue space.
+    let image = multi_producer_target_image(1_025);
+    let config = CudaConfig {
+        max_queue_packets_per_lp: Some(0),
+        max_capacity_retries: 0,
+        ..CudaConfig::default()
+    };
+    for mode in [ObservationMode::Summary, ObservationMode::Full] {
+        let error = run_cuda_with_observations(&image, None, config, mode).unwrap_err();
+        assert_eq!(
+            error,
+            CudaError::CapacityExceeded {
+                arena: CudaArena::Queue,
+                node: Some(NodeId(0)),
+                flow: None,
+                stream: None,
+                capacity: 0,
+                demand: 1,
+            }
+        );
+    }
+}
+
+#[test]
 #[ignore = "release-only 257/1,025-producer CUDA geometry matrix"]
 fn cuda_block_boundaries_and_geometry_match_full_scalar_result() {
     for producers in [257, 1_025] {

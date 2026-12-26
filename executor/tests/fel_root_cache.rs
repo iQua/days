@@ -1,5 +1,5 @@
 //! Check that both device backends evaluate each LP's future event list (FEL) root
-//! once per round. The horizon sweep caches it for both worklist passes.
+//! once per round. The horizon sweep caches it for worklist construction.
 //!
 //! These source checks count queries and cache accesses. `control_phase_grid.rs`
 //! checks launch geometry and scratch sizing. The frozen anchors and four-backend
@@ -34,27 +34,34 @@ fn each_kernel_span_stops_at_the_next_entry_point_whatever_form_it_takes() {
         "the `__launch_bounds__` entry form must be recognized, or the kernel before it absorbs \
          `days_round`: saw {cuda:?}",
     );
-    // The attributed `days_round` entry immediately follows `days_round_prepare`.
-    let prepare = cuda_kernel("days_round_prepare");
+    // The attributed `days_round` entry immediately follows `days_horizon`.
+    let horizon = cuda_kernel("days_horizon");
     assert!(
-        !prepare.contains("days_round(") && !prepare.contains("active_index"),
-        "CUDA `days_round_prepare`'s span must stop before `days_round`",
+        !horizon.contains("days_round(") && !horizon.contains("active_index"),
+        "CUDA `days_horizon`'s span must stop before `days_round`",
     );
     assert!(
-        !prepare.contains("__launch_bounds__"),
+        !horizon.contains("__launch_bounds__"),
         "no attribute from the NEXT kernel's declaration may appear in this span",
     );
     for (backend, names) in [
         ("CUDA", cuda),
         ("Metal", kernel_names(METAL_KERNELS, METAL_MARKER)),
     ] {
+        for name in ["days_round_reset", "days_round_prepare"] {
+            assert!(
+                !names.iter().any(|n| n == name),
+                "{backend} still has {name}"
+            );
+        }
+        assert_eq!(
+            names.iter().any(|n| n == "days_round_control_sweep"),
+            backend == "CUDA"
+        );
         for named in [
             "days_horizon_sweep",
             "days_horizon",
-            "days_round_reset",
-            "days_round_prepare",
             "days_round",
-            "days_round_control_sweep",
             "days_round_control",
             "days_exchange_prefix",
             "days_exchange_scatter",
@@ -71,23 +78,12 @@ fn each_kernel_span_stops_at_the_next_entry_point_whatever_form_it_takes() {
     }
 }
 
-/// `days_horizon_sweep` queries each root once. Reset reads the cached result to
-/// count eligible LPs and prepare reads it again to write the worklist.
+/// Both backends compact the cached roots once in the horizon block.
 #[test]
 fn the_fel_root_query_is_evaluated_once_per_node_per_round() {
-    for (backend, horizon, reset, prepare) in [
-        (
-            "CUDA",
-            cuda_kernel("days_horizon_sweep"),
-            cuda_kernel("days_round_reset"),
-            cuda_kernel("days_round_prepare"),
-        ),
-        (
-            "Metal",
-            metal_kernel("days_horizon_sweep"),
-            metal_kernel("days_round_reset"),
-            metal_kernel("days_round_prepare"),
-        ),
+    for (backend, horizon) in [
+        ("CUDA", cuda_kernel("days_horizon_sweep")),
+        ("Metal", metal_kernel("days_horizon_sweep")),
     ] {
         assert_eq!(
             horizon.matches("fel_root_time(").count(),
@@ -99,21 +95,31 @@ fn the_fel_root_query_is_evaluated_once_per_node_per_round() {
             1,
             "{backend} `days_horizon_sweep` must publish that evaluation to the round scratch",
         );
-        assert_eq!(
-            reset.matches("fel_root_time(").count() + prepare.matches("fel_root_time(").count(),
-            0,
-            "{backend} worklist compaction must not re-evaluate the FEL root",
-        );
-        assert_eq!(
-            reset.matches("load_fel_root(").count(),
-            1,
-            "{backend} `days_round_reset` must read one cached root while counting",
-        );
-        assert_eq!(
-            prepare.matches("load_fel_root(").count(),
-            1,
-            "{backend} `days_round_prepare` must read one cached root while writing",
-        );
+    }
+    for pass in [
+        kernel_span::cuda_compaction(CUDA_KERNELS),
+        metal_kernel("days_horizon"),
+    ] {
+        assert_eq!(pass.matches("fel_root_time(").count(), 0);
+        assert_eq!(pass.matches("load_fel_root(").count(), 1);
+    }
+    assert_eq!(
+        metal_kernel("days_horizon_sweep")
+            .matches("load_fel_root(")
+            .count(),
+        0
+    );
+    assert_eq!(
+        metal_kernel("days_horizon")
+            .matches("worklist[write++]")
+            .count(),
+        1
+    );
+    for name in ["days_horizon", "days_partition_start"] {
+        let body = cuda_kernel(name);
+        assert_eq!(body.matches("fel_root_time(").count(), 0);
+        assert_eq!(body.matches("load_fel_root(").count(), 0);
+        assert!(body.contains("compact_active("));
     }
 }
 

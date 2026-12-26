@@ -106,6 +106,8 @@ The device PFC row of a host with RoCE senders holds the card of this host (`exe
 
 A successful device run returns a `CapacityWarmStart`. Despite the name, this is only a **sizing hint** for a later run of the same image: it seeds the capacity floors that a previous retry chain learned. It does not contain simulated state, resume an interrupted run, or represent a compiled-pipeline cache. Passing the hint to `run_with_observations_warm_started` can avoid repeating known failed sizing attempts without changing simulation semantics.
 
+To use this from the command line, add `--dump-capacity-warm-start plan.txt` to the first run and `--capacity-warm-start plan.txt` to later runs of the same simulation. The file records the buffer sizes that worked. Each later run still starts at time zero and produces the same result, but it can avoid the attempts that stop because a buffer is full. Both options need a run on one device. [Examples](/docs/examples#capacity-warm-start) shows the full commands.
+
 ## Compact readback
 
 Large striped record arenas are not copied back at their full planned capacity. Metal and CUDA first read the arena metadata, build a unique plan from each entity's offset, capacity, ring head, and live count, and run a gather kernel into a compact buffer. The destination offsets follow the same entity order and ring-slot arithmetic as the canonical decoder.
@@ -140,12 +142,14 @@ per backend rather than assumed portable:
   general paths are interchangeable (Metal and CUDA);
 - worklist compaction for the round's active-LP set (Metal and CUDA).
 
-On CUDA, a round also chooses how many active LPs share a 32-thread warp. The lanes of a warp follow different paths and wait for each other, so a round with at most 512 active LPs gives each of them a warp of its own. The number per warp doubles while the round would need more than 512 warps, up to eight. The value 512 was measured on an RTX A4500 and a GB10. The results do not depend on it. Metal does the same with its SIMD groups: a short worklist is spread over more of them, up to one active LP per group, as long as the round needs at most as many groups as `--round-threads-per-block`.
+On CUDA, a round also chooses how many active LPs share a 32-thread warp. The lanes of a warp follow different paths and wait for each other, so a round with at most 512 active LPs gives each of them a warp of its own. The number per warp doubles while the round would need more than 512 warps, up to eight. The value 512 was measured on an RTX A4500 and a GB10. The results do not depend on it. Metal does the same with its SIMD groups. A long worklist puts one active LP on every lane. When at most half of the lanes of `--round-threads-per-block` SIMD groups would be in use, the active LPs are placed four lanes apart. Each further halving of the worklist makes this distance four times larger, up to one active LP per group. With the default of 256 threads and 32 lanes per group, a round with at most 1,024 active LPs gives each of them a group of its own.
 
-Between drains, two CUDA control sweeps reduce over the LPs: one finds the least pending event time over the LPs it owns (the frontier from which the next horizon is computed), the other the round's first error and whether any LP is unfinished over the round's active LPs. Each thread block reduces within each 32-thread warp using warp-wide reductions (`__reduce_min_sync`, `__any_sync`), then reduces the warps' results in one warp, and a block with no LP to scan publishes the identity value without entering the reduction. These change how the sweeps compute, not what they return.
+Between drains, two CUDA control sweeps reduce over the LPs: one finds the least pending event time over the LPs it owns (the frontier from which the next horizon is computed), the other the round's first error and whether any LP is unfinished over the round's active LPs. In the first sweep, half of the blocks do this and also reset the LPs for the round. The other half record the positions of the channel rings and reduce nothing. Each block that reduces does so within each 32-thread warp using warp-wide reductions (`__reduce_min_sync`, `__any_sync`), then reduces the warps' results in one warp. A reducing block with no LP to scan publishes the identity value without entering the reduction. These change how the sweeps compute, not what they return.
 
-On Metal, the sweeps reduce in the same two steps with SIMD-group
-operations (`simd_min`, `simd_or`). The engine does not choose the
+On Metal, the first sweep reduces in the same two steps with SIMD-group
+operations (`simd_min`, `simd_or`). There is no second sweep: one group of 1,024 threads
+reads the active LPs, finds the round's first error and whether any LP is unfinished,
+and writes the result. The engine does not choose the
 parallel launch width: it is a per-run parameter (`--round-threads-per-block` on the
 [`days` CLI](/docs/reference/cli/days)), and the `days_protocol` record
 prints the value used, so a reported time names the geometry that

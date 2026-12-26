@@ -11,13 +11,10 @@ const CUDA_HOST: &str = include_str!("../src/cuda.rs");
 const CUDA_CONFORMANCE: &str = include_str!("cuda_conformance.rs");
 const METAL: &str = include_str!("../src/metal_kernels.metal");
 
-const ATTEMPT_KERNELS: [&str; 12] = [
+const ATTEMPT_KERNELS: [&str; 9] = [
     "days_horizon_sweep",
     "days_horizon",
-    "days_round_reset",
-    "days_round_prepare",
     "days_round",
-    "days_round_control_sweep",
     "days_round_control",
     "days_exchange_prefix",
     "days_exchange_scatter",
@@ -133,7 +130,6 @@ fn metal_attempt_kernel_buffers_are_not_restrict_qualified() {
             );
         }
     }
-    // Direct ring writes omit nine of 96 base bindings (87 base), plus two `#if DAYS_HPCC`-gated
-    // bindings (`tcp_state` in `days_round_control` and `hpcc_arms` in `days_round_step`).
-    assert_eq!(pointer_count, 89, "the 12-kernel Metal ABI shape moved");
+    // Include the HPCC bindings, including the outbound counts reset by the sweep.
+    assert_eq!(pointer_count, 74, "the nine-kernel Metal ABI shape moved");
 }

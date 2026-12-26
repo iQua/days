@@ -192,7 +192,7 @@ fn assemble_observed_metal() {
             "viz_enqueue(viz_owner(error, node, params), event[PK_SIZE]);",
         ),
         (
-            "lp_state[state + L_ERROR_DEMAND] = 0;",
+            "uint pick = uint(load_fel_root(stream_state, params, node, time)",
             "viz_reset(lp_state, node, params, control);",
         ),
         ("kernel void days_round_finalize(", reduce.as_str()),

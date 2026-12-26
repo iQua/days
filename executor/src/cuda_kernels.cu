@@ -1,9 +1,9 @@
 // CUDA translation of metal_kernels.metal for the production CUDA backend.
 //
-// Keep transition bodies, record layouts, reduction shapes, and integer operations aligned with
+// Keep transition bodies, record layouts, and integer operations aligned with
 // the MSL source. The CUDA entry ABI is deliberately uniform so a complete attempt DAG can be
 // captured once and replayed as a graph without host-side argument mutation. There are no atomics:
-// one lane owns each LP and all cross-LP compaction/reductions have fixed deterministic shapes.
+// one lane drains each LP and the merge gives each receiver a disjoint row of lanes.
 #include <stdint.h>
 
 // `executor/build.rs` compiles the shared kernels and one round kernel per DAYS_ROUND_MODULE.
@@ -98,7 +98,9 @@ constexpr uint C_HORIZON_HI = 6;
 constexpr uint C_RUN_END_LO = 7;
 constexpr uint C_RUN_END_HI = 8;
 constexpr uint C_ROUNDS = 9;
-constexpr uint C_TRANSITIONS = 10;
+// A fresh permit for this attempt. On Summary streams the control kernel can count
+// the round before the merge, so C_CONTINUATION alone cannot distinguish a skipped attempt.
+constexpr uint C_MERGE = 10;
 constexpr uint C_OUTBOX = 11;
 constexpr uint C_OBSERVED = 12;
 constexpr uint C_DEPARTURES = 13;
@@ -140,7 +142,7 @@ constexpr uint P_STREAM_ORDER_CHECKS = 27;
 constexpr uint P_TCP_RECEIVER_OFFSET = 28;
 constexpr uint P_TCP_LEDGER_META_OFFSET = 29;
 // The round scratch region in `stream_state` starts with two words per LP, {root time, validity}.
-// `days_horizon_sweep` evaluates `fel_root_time` once per owned LP. Reset and prepare can reuse it
+// `days_horizon_sweep` evaluates `fel_root_time` once per owned LP. The worklist reuses it
 // because no intervening write affects the FEL. Readback excludes this scratch from complete state.
 constexpr uint P_ROUND_SCRATCH_OFFSET = 30;
 // Absolute offset in `scheduler_state`, untagged for PFC or tagged with `CREDIT_REGION_FLAG`
@@ -188,7 +190,7 @@ constexpr uint MA_VISIBILITY_MISMATCHES = 7;
 #define RECORD_MERGE(params, state, node, counter, amount) \
     ((state)[(params)[P_MERGE_AUDIT_OFFSET] + (node) * MERGE_AUDIT_WORDS + (counter)] += \
         (ulong)(amount))
-// After the LP rows and flow-source table, each channel has two words reset by `days_round_reset`.
+// After the LP rows and flow-source table, each channel has two words reset by `days_horizon_sweep`.
 // The producer computes FNV-1a over the words it writes this round. The consumer counts its pops.
 // Each word has a single writer per kernel, so neither update needs atomics.
 constexpr uint VISIBILITY_WORDS = 2;
@@ -2230,7 +2232,7 @@ static __device__ inline ulong order_limit(const ulong *params) {
 }
 
 // With streams enabled, the producer writes directly into the consumer's channel ring.
-// Use the tail and count captured by `days_round_reset`. A pop advances the head and reduces
+// Use the tail and count captured by `days_horizon_sweep`. A pop advances the head and reduces
 // the count by one, so it leaves the tail unchanged. The consumer can read only slots that
 // were occupied at round start. The producer writes slot `tail0 + b` modulo capacity only
 // for `b < capacity - count0`, so those writes cannot overlap the consumer's reads.
@@ -5924,7 +5926,7 @@ __device__ __noinline__ bool hpcc_int_dequeue(
     return true;
 }
 
-__device__ __noinline__ bool hpcc_exchange_merge_node(
+__device__ __forceinline__ bool hpcc_exchange_merge_node(
     ulong target,
     ulong *error,
     const ulong *params,
@@ -10535,9 +10537,8 @@ __device__ __forceinline__ bool hydrate_tx_complete_event(
     return true;
 }
 
-// Cache each LP's earliest event time and validity for worklist construction. Until prepare
-// finishes, no kernel changes the heap, active entries, stream headers or records used by
-// the lookup. Reset writes channel snapshots to a separate region of `stream_state`.
+// From this lookup through worklist construction, the heap, active entries, stream headers
+// and records are unchanged. Channel snapshots use a separate region of stream_state.
 static __device__ inline ulong round_scratch_cache(const ulong *params) {
     return params[P_ROUND_SCRATCH_OFFSET];
 }
@@ -10593,31 +10594,7 @@ static __device__ inline ulong load_round_partial(
     ];
 }
 
-// One count per block, sized for a grid as wide as `max(P_NODE_COUNT, 1)`.
-// Reset writes every launched slot before prepare reads any of them.
-static __device__ inline ulong round_scratch_compaction_counts(const ulong *params) {
-    return round_scratch_partials(params) +
-        CONTROL_SWEEP_BLOCKS * ROUND_SCRATCH_PARTIAL_WORDS;
-}
-
-static __device__ inline void store_compaction_count(
-    ulong *stream_state,
-    const ulong *params,
-    ulong block,
-    ulong value
-) {
-    stream_state[round_scratch_compaction_counts(params) + block] = value;
-}
-
-static __device__ inline ulong load_compaction_count(
-    const ulong *stream_state,
-    const ulong *params,
-    ulong block
-) {
-    return stream_state[round_scratch_compaction_counts(params) + block];
-}
-
-// The horizon kernels launch 32 full warps per block. Reduce unsigned times
+// The horizon kernels use whole warps. Reduce unsigned times
 // lexicographically: only lanes with the least high word can supply the low word.
 // Vote on validity separately because a real head can have all 64 bits set.
 __device__ __forceinline__ void reduce_horizon_warp(ulong &minimum, bool &valid) {
@@ -10628,6 +10605,58 @@ __device__ __forceinline__ void reduce_horizon_warp(ulong &minimum, bool &valid)
     uint best_low = __reduce_min_sync(mask, low);
     valid = __any_sync(mask, valid);
     minimum = valid ? (ulong(best_high) << 32) | best_low : 0;
+}
+
+// One 1,024-thread block. Each tile visits consecutive LPs in order. Every
+// warp gets its offset and the tile count from 32 population counts.
+__device__ __forceinline__ void compact_active(
+    ulong *control, const ulong *params, ulong *stream_state, ulong *worklist DAYS_PARTITION_BUFFER
+) {
+    __shared__ uint counts[2][32];
+    constexpr uint full = 0xffffffffu;
+    uint lane = threadIdx.x % 32;
+    uint warp = threadIdx.x / 32;
+    ulong total = 0;
+    for (ulong base = 0; base < OWNED_LP_COUNT; base += 1024) {
+        ulong index = base + threadIdx.x;
+        ulong node = index < OWNED_LP_COUNT ? OWNED_LP(index) : 0;
+        ulong time;
+        bool eligible = index < OWNED_LP_COUNT &&
+            load_fel_root(stream_state, params, node, time) && before_horizon(time, control);
+        uint mask = __ballot_sync(full, eligible);
+        // Alternate rows. The next barrier also protects this row from reuse.
+        uint *tile = counts[(base / 1024) % 2];
+        if (lane == 0) {
+            tile[warp] = __popc(mask);
+        }
+        __syncthreads();
+        uint count = tile[lane];
+        uint prefix = __reduce_add_sync(full, lane < warp ? count : 0);
+        ulong write = total + prefix + __popc(mask & ((1u << lane) - 1));
+        if (eligible && write < params[P_WORKLIST_CAPACITY]) {
+            worklist[write] = node;
+        }
+        total += __reduce_add_sync(full, count);
+    }
+    if (threadIdx.x != 0) {
+        return;
+    }
+    if (total > params[P_WORKLIST_CAPACITY]) {
+        control[C_ERROR] = ERROR_CAPACITY;
+        control[C_ERROR_ARENA] = ARENA_WORKLIST;
+        control[C_ERROR_NODE] = NONE;
+        control[C_ERROR_CAPACITY] = params[P_WORKLIST_CAPACITY];
+        control[C_ERROR_DEMAND] = total;
+        return;
+    }
+    control[C_ACTIVE] = total;
+    control[C_OUTBOX] = 0;
+    control[C_CONTINUATION] = 1;
+    if (params[P_STREAMS_ENABLED] != 0 && params[P_STREAM_ORDER_CHECKS] != 0) {
+        stream_state[order_limit(params)] = control[C_HORIZON_HI] != 0
+            ? NONE
+            : control[C_HORIZON_LO] - min(control[C_HORIZON_LO], 1ul);
+    }
 }
 
 // Find the earliest valid FEL root in each block. An invalid result contributes
@@ -10644,16 +10673,62 @@ extern "C" __global__ void days_horizon_sweep(DAYS_BUFFERS) {
     ) {
         return;
     }
-    ulong block_first = ulong(blockIdx.x) * ulong(blockDim.x);
-    if (block_first >= OWNED_LP_COUNT) {
-        if (lane == 0) {
-            store_round_partial(stream_state, params, blockIdx.x, 0, 0);
-            store_round_partial(stream_state, params, blockIdx.x, 1, 0);
+    // Even blocks find roots and reset the LP. Odd blocks snapshot channels.
+    // Neither set consumes anything the other writes.
+    uint row = blockIdx.x / 2;
+    ulong block_first = ulong(row) * blockDim.x;
+    ulong first = block_first + lane;
+    ulong stride = ulong(gridDim.x / 2) * blockDim.x;
+#if DAYS_ROUND_MODULE == 2
+    // The second sweep supplies the export minimum. Preserve the outgoing batches.
+    bool reset = control[C_PART_ARMED] != 0;
+#else
+    constexpr bool reset = true;
+#endif
+    if (blockIdx.x % 2 != 0) {
+        if (!reset || params[P_STREAMS_ENABLED] == 0) {
+            return;
+        }
+        // Invert the packed inbound lists once. Outgoing shadows have no local slot
+        // and retain zero. Service IDs follow the channels and have no batch.
+        if (control[C_ROUNDS] == 0) {
+            for (ulong slot = params[P_LP_STREAM_IDS_OFFSET] + first;
+                 slot < params[P_LP_ACTIVE_IDS_OFFSET]; slot += stride) {
+                ulong stream = stream_state[slot];
+                if (stream < params[P_SERVICE_STREAM_BASE]) {
+                    stream_state[params[P_CHANNEL_BATCH_OFFSET] + stream * CHANNEL_BATCH_WORDS + 3] = slot;
+                }
+            }
+        }
+        for (
+            ulong channel = first;
+            channel < params[P_CHANNEL_COUNT];
+            channel += stride
+        ) {
+            ulong batch =
+                params[P_CHANNEL_BATCH_OFFSET] +
+                channel * CHANNEL_BATCH_WORDS;
+            ulong stream_base = channel * META_WORDS;
+            ulong count = stream_state[stream_base + 3];
+            stream_state[batch] = 0;
+            stream_state[batch + 1] = ring_slot(
+                stream_state[stream_base + 2], count, stream_state[stream_base + 1]
+            );
+            stream_state[batch + 2] = count;
+#ifdef DAYS_MERGE_AUDIT
+            stream_state[VISIBILITY_ROW(params, channel)] = VISIBILITY_FNV_BASIS;
+            stream_state[VISIBILITY_ROW(params, channel) + 1] = 0;
+#endif
         }
         return;
     }
-    ulong first = block_first + ulong(threadIdx.x);
-    ulong stride = ulong(gridDim.x) * ulong(blockDim.x);
+    if (block_first >= OWNED_LP_COUNT) {
+        if (lane == 0) {
+            store_round_partial(stream_state, params, row, 0, 0);
+            store_round_partial(stream_state, params, row, 1, 0);
+        }
+        return;
+    }
     ulong minimum = 0;
     bool valid = false;
     for (ulong index = first; index < OWNED_LP_COUNT; index += stride) {
@@ -10667,7 +10742,23 @@ extern "C" __global__ void days_horizon_sweep(DAYS_BUFFERS) {
             stream_state,
             candidate
         );
-        // Reuse this lookup in both worklist passes.
+        if (reset) {
+            ulong state = node * LP_STATE_WORDS;
+            lp_state[state + L_FINISHED] = 0;
+            lp_state[state + L_ERROR] = 0;
+            lp_state[state + L_ERROR_NODE] = NONE;
+            lp_state[state + L_ERROR_CAPACITY] = 0;
+            lp_state[state + L_ERROR_DEMAND] = 0;
+            if (params[P_STREAMS_ENABLED] == 0) {
+                remote_meta[node * META_WORDS + 3] = 0;
+            }
+#if DAYS_HPCC
+            ulong hpcc_base = params[P_HPCC_OFFSET];
+            if (hpcc_base != NONE) {
+                tcp_state[hpcc_base + HPCC_HEADER_WORDS + node * HPCC_LP_WORDS + HPCC_LP_OUT_COUNT] = 0;
+            }
+#endif
+        }
         store_fel_root(stream_state, params, node, present, candidate);
         if (present && (!valid || candidate < minimum)) {
             minimum = candidate;
@@ -10683,12 +10774,12 @@ extern "C" __global__ void days_horizon_sweep(DAYS_BUFFERS) {
     if (lane >= 32) {
         return;
     }
-    minimum = minima[lane];
-    valid = validity[lane] != 0;
+    minimum = lane < blockDim.x / 32 ? minima[lane] : 0;
+    valid = lane < blockDim.x / 32 && validity[lane] != 0;
     reduce_horizon_warp(minimum, valid);
     if (lane == 0) {
-        store_round_partial(stream_state, params, blockIdx.x, 0, minimum);
-        store_round_partial(stream_state, params, blockIdx.x, 1, ulong(valid));
+        store_round_partial(stream_state, params, row, 0, minimum);
+        store_round_partial(stream_state, params, row, 1, ulong(valid));
     }
 }
 
@@ -10728,210 +10819,47 @@ extern "C" __global__ void days_horizon(DAYS_BUFFERS) {
         validity[lane / 32] = valid;
     }
     __syncthreads();
-    if (lane >= 32) {
-        return;
-    }
-    minimum = minima[lane];
-    valid = validity[lane] != 0;
-    reduce_horizon_warp(minimum, valid);
-    if (lane != 0) {
-        return;
-    }
-    if (
-        !valid ||
-        (control[C_RUN_END_HI] == 0 && minimum >= control[C_RUN_END_LO])
-    ) {
-        control[C_DONE] = 1;
-        return;
-    }
-    control[C_FRONTIER] = minimum;
-    ulong horizon_lo = control[C_RUN_END_LO];
-    ulong horizon_hi = control[C_RUN_END_HI];
-    if (params[P_HAS_LOOKAHEAD] != 0) {
-        ulong candidate_lo = minimum + params[P_LOOKAHEAD];
-        ulong candidate_hi = candidate_lo < minimum ? 1 : 0;
-        if (
-            candidate_hi < horizon_hi ||
-            (candidate_hi == horizon_hi && candidate_lo < horizon_lo)
-        ) {
-            horizon_lo = candidate_lo;
-            horizon_hi = candidate_hi;
-        }
-    }
-    control[C_HORIZON_LO] = horizon_lo;
-    control[C_HORIZON_HI] = horizon_hi;
-}
-
-// Reset LP errors and channel batches with one writer per entry. Each block publishes
-// its eligible LP count or `NONE` if the round is disabled. Prepare can then test this
-// snapshot without reading control words it updates.
-// Keep the continuation count in the error arena slot until a capacity fault needs it.
-extern "C" __global__ void days_round_reset(DAYS_BUFFERS) {
-    uint lane = threadIdx.x;
-    __shared__ ulong counts[1024];
-    bool enabled = !(
-        control[C_ERROR] != 0 ||
-        control[C_DONE] != 0 ||
-        control[C_CONTINUATION] != 0 ||
-        control[C_ROUNDS] >= params[P_ROUND_CAPACITY]
-    );
-    if (!enabled) {
+    if (lane < 32) {
+        minimum = minima[lane];
+        valid = validity[lane] != 0;
+        reduce_horizon_warp(minimum, valid);
         if (lane == 0) {
-            store_compaction_count(stream_state, params, blockIdx.x, NONE);
+            minima[0] = minimum;
+            validity[0] = valid;
+        }
+    }
+    __syncthreads();
+    minimum = minima[0];
+    if (!validity[0] || (control[C_RUN_END_HI] == 0 && minimum >= control[C_RUN_END_LO])) {
+        if (lane == 0) {
+            control[C_DONE] = 1;
         }
         return;
     }
-
-    ulong first = ulong(blockIdx.x) * ulong(blockDim.x) + ulong(lane);
-    ulong stride = ulong(gridDim.x) * ulong(blockDim.x);
-    if (params[P_STREAMS_ENABLED] != 0) {
-        // Invert the packed inbound lists once. Outgoing shadows have no local slot
-        // and retain zero. Service IDs follow the channels and have no batch.
-        if (control[C_ROUNDS] == 0) {
-            for (ulong slot = params[P_LP_STREAM_IDS_OFFSET] + first;
-                 slot < params[P_LP_ACTIVE_IDS_OFFSET]; slot += stride) {
-                ulong stream = stream_state[slot];
-                if (stream < params[P_SERVICE_STREAM_BASE]) {
-                    stream_state[params[P_CHANNEL_BATCH_OFFSET] + stream * CHANNEL_BATCH_WORDS + 3] = slot;
-                }
-            }
-        }
-        if (first == 0 && params[P_STREAM_ORDER_CHECKS] != 0) {
-            stream_state[order_limit(params)] = control[C_HORIZON_HI] != 0
-                ? NONE
-                : control[C_HORIZON_LO] - min(control[C_HORIZON_LO], 1ul);
-        }
-        for (
-            ulong channel = first;
-            channel < params[P_CHANNEL_COUNT];
-            channel += stride
-        ) {
-            ulong batch =
-                params[P_CHANNEL_BATCH_OFFSET] +
-                channel * CHANNEL_BATCH_WORDS;
-            ulong stream_base = channel * META_WORDS;
-            ulong count = stream_state[stream_base + 3];
-            stream_state[batch] = 0;
-            stream_state[batch + 1] = ring_slot(
-                stream_state[stream_base + 2], count, stream_state[stream_base + 1]
-            );
-            stream_state[batch + 2] = count;
-#ifdef DAYS_MERGE_AUDIT
-            stream_state[VISIBILITY_ROW(params, channel)] = VISIBILITY_FNV_BASIS;
-            stream_state[VISIBILITY_ROW(params, channel) + 1] = 0;
-#endif
-        }
-    }
-    ulong local_count = 0;
-    if (first < OWNED_LP_COUNT) {
-        ulong node = OWNED_LP(first);
-        ulong state = node * LP_STATE_WORDS;
-        lp_state[state + L_ERROR] = 0;
-        lp_state[state + L_ERROR_NODE] = NONE;
-        lp_state[state + L_ERROR_CAPACITY] = 0;
-        lp_state[state + L_ERROR_DEMAND] = 0;
-        if (params[P_STREAMS_ENABLED] == 0) {
-            remote_meta[node * META_WORDS + 3] = 0;
-        }
-#if DAYS_HPCC
-        ulong hpcc_base = params[P_HPCC_OFFSET];
-        if (hpcc_base != NONE) {
-            tcp_state[hpcc_base + HPCC_HEADER_WORDS + node * HPCC_LP_WORDS + HPCC_LP_OUT_COUNT] = 0;
-        }
-#endif
-        ulong time;
-        local_count = ulong(
-            load_fel_root(stream_state, params, node, time) &&
-            before_horizon(time, control)
-        );
-    }
-
-    counts[lane] = local_count;
-    __syncthreads();
-    for (uint offset = 1; offset < blockDim.x; offset <<= 1) {
-        ulong addend = lane >= offset ? counts[lane - offset] : 0;
-        __syncthreads();
-        counts[lane] += addend;
-        __syncthreads();
-    }
-    if (lane + 1 == blockDim.x) {
-        store_compaction_count(stream_state, params, blockIdx.x, counts[lane]);
-    }
-}
-
-// Skip disabled rounds using the count snapshot. Prefix sums across blocks and
-// within each block give eligible LPs disjoint slots in ascending node order.
-extern "C" __global__ void days_round_prepare(DAYS_BUFFERS) {
-    uint lane = threadIdx.x;
-    __shared__ ulong counts[1024];
-    __shared__ ulong block_base;
-    __shared__ ulong active_total;
-    ulong block_count = load_compaction_count(stream_state, params, blockIdx.x);
-    if (block_count == NONE) {
-        return;
-    }
-
-    ulong node = ulong(blockIdx.x) * ulong(blockDim.x) + ulong(lane);
-    ulong local_count = 0;
-    if (node < OWNED_LP_COUNT) {
-#if DAYS_ROUND_MODULE == 2
-        node = OWNED_LP(node);
-#endif
-        ulong time;
-        if (
-            load_fel_root(stream_state, params, node, time) &&
-            before_horizon(time, control)
-        ) {
-            local_count += 1;
-        }
-    }
-
-    counts[lane] = local_count;
-    __syncthreads();
-    for (uint offset = 1; offset < blockDim.x; offset <<= 1) {
-        ulong addend = lane >= offset ? counts[lane - offset] : 0;
-        __syncthreads();
-        counts[lane] += addend;
-        __syncthreads();
-    }
-
     if (lane == 0) {
-        ulong base = 0;
-        ulong total = 0;
-        for (ulong block = 0; block < gridDim.x; ++block) {
-            ulong count = load_compaction_count(stream_state, params, block);
-            if (block < blockIdx.x) {
-                base += count;
+        control[C_FRONTIER] = minimum;
+        ulong horizon_lo = control[C_RUN_END_LO];
+        ulong horizon_hi = control[C_RUN_END_HI];
+        if (params[P_HAS_LOOKAHEAD] != 0) {
+            ulong candidate_lo = minimum + params[P_LOOKAHEAD];
+            ulong candidate_hi = candidate_lo < minimum ? 1 : 0;
+            if (
+                candidate_hi < horizon_hi ||
+                (candidate_hi == horizon_hi && candidate_lo < horizon_lo)
+            ) {
+                horizon_lo = candidate_lo;
+                horizon_hi = candidate_hi;
             }
-            total += count;
         }
-        block_base = base;
-        active_total = total;
+        control[C_HORIZON_LO] = horizon_lo;
+        control[C_HORIZON_HI] = horizon_hi;
     }
     __syncthreads();
-
-    if (active_total > params[P_WORKLIST_CAPACITY]) {
-        if (blockIdx.x == 0 && lane == 0) {
-            control[C_ERROR] = ERROR_CAPACITY;
-            control[C_ERROR_ARENA] = ARENA_WORKLIST;
-            control[C_ERROR_NODE] = NONE;
-            control[C_ERROR_CAPACITY] = params[P_WORKLIST_CAPACITY];
-            control[C_ERROR_DEMAND] = active_total;
-        }
-        return;
-    }
-
-    if (local_count != 0) {
-        ulong write = block_base + counts[lane] - local_count;
-        worklist[write] = node;
-        lp_state[node * LP_STATE_WORDS + L_FINISHED] = 0;
-    }
-    __syncthreads();
-    if (lane == 0 && blockIdx.x + 1 == gridDim.x) {
-        control[C_ACTIVE] = active_total;
-        control[C_OUTBOX] = 0;
-        control[C_CONTINUATION] = 1;
-    }
+#if DAYS_ROUND_MODULE == 2
+    compact_active(control, params, stream_state, worklist, partition);
+#else
+    compact_active(control, params, stream_state, worklist);
+#endif
 }
 
 // Also included by the Rust graph builder. Each participating lane owns one worklist entry.
@@ -11046,6 +10974,9 @@ extern "C" __global__ void days_round_control_sweep(DAYS_BUFFERS) {
 // An LP error takes precedence over relaunch or exchange. Report the lowest faulting LP ID.
 extern "C" __global__ void days_round_control(DAYS_BUFFERS) {
     uint lane = threadIdx.x;
+    if (lane == 0) {
+        control[C_MERGE] = 0;
+    }
     __shared__ ulong first_errors[32];
     __shared__ uint unfinished_lanes[32];
     if (
@@ -11094,7 +11025,15 @@ extern "C" __global__ void days_round_control(DAYS_BUFFERS) {
     } else if (unfinished != 0) {
         control[C_RELAUNCHES] += 1;
     } else {
-        control[C_CONTINUATION] = 2;
+        // Only this merge cannot raise an LP error. The graph still orders it before
+        // the next attempt and before the host reads the completed round count.
+        control[C_MERGE] = 1;
+        if (!DAYS_HPCC && params[P_STREAMS_ENABLED] != 0 && params[P_FULL_OBSERVATIONS] == 0) {
+            control[C_CONTINUATION] = 0;
+            control[C_ROUNDS] += 1;
+        } else {
+            control[C_CONTINUATION] = 2;
+        }
     }
 }
 
@@ -11388,7 +11327,8 @@ extern "C" __global__ void days_exchange_merge(DAYS_BUFFERS) {
 #include "cuda_exchange_merge_body.inc"
 }
 
-extern "C" __global__ void days_exchange_merge_tracked(DAYS_BUFFERS) {
+// At 64 threads, 56 registers retain 18 resident blocks per SM on sm_121.
+extern "C" __global__ __maxnreg__(56) void days_exchange_merge_tracked(DAYS_BUFFERS) {
     constexpr bool TRACK_CHANNEL_HIGH_WATER = true;
 #include "cuda_exchange_merge_body.inc"
 }
@@ -11478,29 +11418,17 @@ extern "C" __global__ void days_round_finalize_sweep(DAYS_BUFFERS) {
     }
 }
 
-// Check LP errors before log capacities. Streams with summary observations skip the
-// sweep and finish without reading its partials.
+// Check post-merge LP errors before log capacities. Summary streams without HPCC
+// omit both this launch and the preceding sweep.
 extern "C" __global__ void days_round_finalize(DAYS_BUFFERS) {
     uint lane = threadIdx.x;
     __shared__ ulong values[1024];
     __shared__ uint exceeded[1024];
-    // Only lane zero publishes a streams + Summary round. Select it from immutable
-    // parameters before any other lane can read the continuation word it clears.
-    bool fast = !DAYS_HPCC && params[P_STREAMS_ENABLED] != 0 && params[P_FULL_OBSERVATIONS] == 0;
-    if (fast && lane != 0) {
-        return;
-    }
     if (
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
         control[C_CONTINUATION] != 2
     ) {
-        return;
-    }
-
-    if (fast) {
-        control[C_CONTINUATION] = 0;
-        control[C_ROUNDS] += 1;
         return;
     }
 
@@ -11839,6 +11767,7 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_start(DAYS_BUF
         control[C_PART_IMPORT_VALID] = valid ? 1 : 0;
         control[C_PART_ARMED] = 0;
     }
+    compact_active(control, params, stream_state, worklist, partition);
 }
 
 // Set bits of this bitmap word belonging to [start, end). Neighbouring lanes can split a

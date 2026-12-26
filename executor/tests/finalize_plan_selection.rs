@@ -52,8 +52,10 @@ fn only_streams_summary_omits_the_finalize_sweep() {
         "CUDA production encoding must apply the lowered-plan policy directly",
     );
     assert!(
-        CUDA_BACKEND.contains("FINALIZE_SWEEP_KERNEL_INDEX => finalize_sweep_required,"),
-        "CUDA must apply the finalize policy to the finalize-sweep entry",
+        CUDA_BACKEND.contains(
+            "FINALIZE_SWEEP_KERNEL_INDEX | FINALIZE_KERNEL_INDEX => finalize_sweep_required,"
+        ),
+        "CUDA must apply the finalize policy to both final launches",
     );
     assert_eq!(
         METAL_BACKEND
@@ -66,27 +68,27 @@ fn only_streams_summary_omits_the_finalize_sweep() {
         METAL_BACKEND.contains("Self::FinalControlSweep => finalize_sweep_required,"),
         "Metal must apply the finalize policy to the finalize-sweep dispatch",
     );
-    for (backend, finalize) in [
-        ("CUDA", cuda_kernel("days_round_finalize")),
-        ("Metal", metal_kernel("days_round_finalize")),
-    ] {
-        assert!(
-            finalize.contains("P_STREAMS_ENABLED") && finalize.contains("P_FULL_OBSERVATIONS"),
-            "{backend} ordered finalize must have an explicit streams+Summary fast path",
-        );
-        assert!(
-            finalize
-                .find("params[P_STREAMS_ENABLED]")
-                .expect("streams+Summary predicate")
-                < finalize
-                    .find("load_round_partial(")
-                    .expect("Full/legacy partial reduction"),
-            "{backend} streams+Summary finalize must return before reading omitted-sweep partials",
-        );
-        assert!(
-            finalize.contains("control[C_CONTINUATION] = 0")
-                && finalize.contains("control[C_ROUNDS] += 1"),
-            "{backend} ordered finalize must publish round completion before the next horizon",
-        );
+    // Summary streams without HPCC complete in control. A stale permit would merge
+    // a second time when a later attempt stops or the drain needs another launch.
+    let control = cuda_kernel("days_round_control");
+    let (entry, decision) = control.split_once("control[C_MERGE] = 0;").unwrap();
+    assert!(!entry.contains("return;"));
+    let (errors, success) = decision.split_once("control[C_MERGE] = 1;").unwrap();
+    assert!(errors.contains("control[C_RELAUNCHES] += 1;"));
+    assert!(success.contains(
+        "!DAYS_HPCC && params[P_STREAMS_ENABLED] != 0 && params[P_FULL_OBSERVATIONS] == 0"
+    ));
+    assert!(success.contains("control[C_CONTINUATION] = 2;"));
+    assert!(include_str!("../src/cuda_exchange_merge_body.inc").contains("control[C_MERGE] == 0"));
+
+    let metal = metal_kernel("days_round_finalize");
+    assert!(metal.contains("P_FULL_OBSERVATIONS"));
+    assert!(
+        metal.find("params[P_STREAMS_ENABLED]").unwrap()
+            < metal.find("load_round_partial(").unwrap()
+    );
+    for finish in [success, cuda_kernel("days_round_finalize"), metal] {
+        assert!(finish.contains("control[C_CONTINUATION] = 0"));
+        assert!(finish.contains("control[C_ROUNDS] += 1"));
     }
 }

@@ -6,7 +6,7 @@
 //! ```
 //!
 //! End each body at the next entry point, including declarations with attributes. Otherwise
-//! `days_round_prepare` can absorb `days_round`, inflating the recompute count and allowing
+//! `days_horizon` can absorb `days_round`, inflating the recompute count and allowing
 //! a launch bound in the next signature to satisfy a width check on the preceding body.
 
 // This module is compiled separately into each gate binary, and neither uses every item, so an
@@ -17,6 +17,17 @@
 pub const CUDA_MARKER: &str = "extern \"C\" __global__";
 /// The token that opens a Metal entry-point declaration.
 pub const METAL_MARKER: &str = "kernel";
+
+/// The tiled worklist code is shared by the direct and partitioned CUDA horizon kernels.
+pub fn cuda_compaction(source: &str) -> &str {
+    source
+        .split_once("void compact_active(")
+        .unwrap()
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0
+}
 
 /// One entry point: its name, the byte offset its declaration starts at, and the byte offset just
 /// past the `(` that opens its argument list.

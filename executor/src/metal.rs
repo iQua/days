@@ -196,21 +196,18 @@ fn reset_dominant_arena_high_water() {
 ///
 /// A full-grid sweep writes one partial per threadgroup. A single threadgroup then combines
 /// the partials. The serial compute encoder orders those dispatches, just as it orders
-/// `days_round_prepare` before `days_round` reads the worklist. No kernel needs a barrier
+/// `days_horizon` before `days_round` reads the worklist. No kernel needs a barrier
 /// between threadgroups.
 ///
-/// [`AttemptKernel::encoded`] selects all twelve dispatches for heap plans. Stream producers
+/// [`AttemptKernel::encoded`] selects all nine dispatches for heap plans. Stream producers
 /// write directly to channel rings and `TargetMerge` publishes their writes, so stream plans
-/// skip `ExchangePrefix` and `ExchangeScatter`. This leaves ten dispatches under Full
-/// observation. Summary also skips `FinalControlSweep`, leaving nine.
+/// skip `ExchangePrefix` and `ExchangeScatter`. This leaves seven dispatches for Full
+/// observations or HPCC. Other Summary runs skip `FinalControlSweep`, leaving six.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum AttemptKernel {
     HorizonSweep,
     Horizon,
-    RoundReset,
-    Compaction,
     DrainExecute,
-    ContinuationControlSweep,
     ContinuationControl,
     ExchangePrefix,
     ExchangeScatter,
@@ -237,18 +234,12 @@ impl DispatchGeometry {
     }
 }
 
-const ATTEMPT_DISPATCHES: [(AttemptKernel, DispatchGeometry); 12] = [
+const ATTEMPT_DISPATCHES: [(AttemptKernel, DispatchGeometry); 9] = [
     (AttemptKernel::HorizonSweep, DispatchGeometry::ControlSweep),
     (AttemptKernel::Horizon, DispatchGeometry::FixedControl),
-    (AttemptKernel::RoundReset, DispatchGeometry::Parallel),
-    (AttemptKernel::Compaction, DispatchGeometry::Parallel),
     (
         AttemptKernel::DrainExecute,
         DispatchGeometry::ActiveWorklist,
-    ),
-    (
-        AttemptKernel::ContinuationControlSweep,
-        DispatchGeometry::ControlSweep,
     ),
     (
         AttemptKernel::ContinuationControl,
@@ -272,10 +263,7 @@ impl AttemptKernel {
         match self {
             Self::HorizonSweep => MetalKernel::HorizonSweep,
             Self::Horizon => MetalKernel::Horizon,
-            Self::RoundReset => MetalKernel::RoundReset,
-            Self::Compaction => MetalKernel::RoundPrepare,
             Self::DrainExecute => MetalKernel::Round,
-            Self::ContinuationControlSweep => MetalKernel::ControlSweep,
             Self::ContinuationControl => MetalKernel::Control,
             Self::ExchangePrefix => MetalKernel::ExchangePrefix,
             Self::ExchangeScatter => MetalKernel::ExchangeScatter,
@@ -314,13 +302,8 @@ enum MetalKernel {
     /// Scan the future-event list roots across the full grid.
     HorizonSweep,
     Horizon,
-    /// Reset per-LP and per-channel state and count eligible LPs by threadgroup.
-    RoundReset,
-    RoundPrepare,
     /// Plain `days_round` with the optional mechanisms compiled out (`DAYS_MECHANISMS = false`).
     Round,
-    /// Scan round-control state across the full grid.
-    ControlSweep,
     Control,
     ExchangePrefix,
     ExchangeScatter,
@@ -338,13 +321,10 @@ enum MetalKernel {
 
 impl MetalKernel {
     /// In discriminant order, so `ALL[kernel as usize] == kernel`.
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 11] = [
         Self::HorizonSweep,
         Self::Horizon,
-        Self::RoundReset,
-        Self::RoundPrepare,
         Self::Round,
-        Self::ControlSweep,
         Self::Control,
         Self::ExchangePrefix,
         Self::ExchangeScatter,
@@ -359,10 +339,7 @@ impl MetalKernel {
         match self {
             Self::HorizonSweep => "days_horizon_sweep",
             Self::Horizon => "days_horizon",
-            Self::RoundReset => "days_round_reset",
-            Self::RoundPrepare => "days_round_prepare",
             Self::Round | Self::RoundMechanisms => "days_round",
-            Self::ControlSweep => "days_round_control_sweep",
             Self::Control => "days_round_control",
             Self::ExchangePrefix => "days_exchange_prefix",
             Self::ExchangeScatter => "days_exchange_scatter",
@@ -405,17 +382,13 @@ impl MetalKernel {
         match self {
             Self::HorizonSweep
             | Self::Horizon
-            | Self::ControlSweep
             | Self::Control
             | Self::ExchangePrefix
             | Self::FinalizeSweep
             | Self::Finalize => ThreadgroupWidth::Lanes,
-            Self::RoundReset
-            | Self::RoundPrepare
-            | Self::Round
-            | Self::RoundMechanisms
-            | Self::ExchangeScatter
-            | Self::ExchangeMerge => ThreadgroupWidth::Round,
+            Self::Round | Self::RoundMechanisms | Self::ExchangeScatter | Self::ExchangeMerge => {
+                ThreadgroupWidth::Round
+            }
             Self::CompactGather => ThreadgroupWidth::Compact,
         }
     }
@@ -1080,9 +1053,8 @@ impl MetalExecutor {
         })
     }
 
-    /// Runs the production reset and worklist pipelines over synthetic future-event list
-    /// roots at the requested threadgroup width. Returns the active count and the stable
-    /// prefix of eligible LPs.
+    /// Run the production horizon on synthetic cached roots. The requested width
+    /// configures the indirect drain grid, while the horizon always uses one full group.
     #[cfg(feature = "metal-test-hooks")]
     #[doc(hidden)]
     pub fn worklist_compaction_for_testing(
@@ -1095,41 +1067,20 @@ impl MetalExecutor {
                 "worklist test threads per threadgroup must be in 1..={LANES}"
             )));
         }
+        let horizon = self.direct.pipeline(MetalKernel::Horizon);
         let execution_width = self
             .direct
-            .pipeline(MetalKernel::RoundReset)
-            .threadExecutionWidth()
-            .max(
-                self.direct
-                    .pipeline(MetalKernel::RoundPrepare)
-                    .threadExecutionWidth(),
-            );
+            .pipeline(MetalKernel::Round)
+            .threadExecutionWidth();
         if !threads_per_threadgroup.is_multiple_of(execution_width) {
             return Err(MetalError::Validation(format!(
                 "worklist test threads per threadgroup must be a multiple of execution width \
                  {execution_width}"
             )));
         }
-        let supported = self
-            .direct
-            .pipeline(MetalKernel::RoundReset)
-            .maxTotalThreadsPerThreadgroup()
-            .min(
-                self.direct
-                    .pipeline(MetalKernel::RoundPrepare)
-                    .maxTotalThreadsPerThreadgroup(),
-            );
-        if threads_per_threadgroup > supported {
-            return Err(MetalError::Validation(format!(
-                "worklist test threads per threadgroup {threads_per_threadgroup} exceeds supported \
-                 maximum {supported}"
-            )));
-        }
-
         let node_count = eligible.len();
-        let groups = node_count.div_ceil(threads_per_threadgroup).max(1);
         let mut control = vec![0_u64; CONTROL_STORAGE_WORDS];
-        control[5] = 1;
+        control[CONTROL_RUN_END_LO] = 1;
         let mut params = vec![0_u64; 35];
         params[0] = node_count as u64;
         params[4] = node_count.max(1) as u64;
@@ -1140,6 +1091,8 @@ impl MetalExecutor {
                 MetalError::Validation("worklist test scratch overflows usize".into())
             })?;
         let mut stream_state = vec![0_u64; scratch_words];
+        // A valid minimum at time zero exercises publication even for an empty list.
+        stream_state[node_count * crate::device_sizing::ROUND_SCRATCH_CACHE_WORDS + 1] = 1;
         for (node, present) in eligible.iter().copied().enumerate() {
             stream_state[node * crate::device_sizing::ROUND_SCRATCH_CACHE_WORDS + 1] =
                 u64::from(present);
@@ -1150,7 +1103,6 @@ impl MetalExecutor {
         host_planes[1] = params;
         host_planes[13] = vec![NONE; node_count.max(1)];
         host_planes[18] = vec![0; node_count.saturating_mul(LP_STATE_WORDS).max(1)];
-        host_planes[19] = vec![0; node_count.saturating_mul(ARENA_META_WORDS).max(1)];
         host_planes[25] = stream_state;
 
         let _execution_guard = metal_device_execution_guard();
@@ -1158,7 +1110,6 @@ impl MetalExecutor {
             .into_iter()
             .map(|words| SharedBuffer::new(&self.direct.device, words))
             .collect::<Result<Vec<_>, _>>()?;
-        let tcp_state = SharedBuffer::new(&self.direct.device, vec![0])?;
         let command_buffer = self.direct.queue.commandBuffer().ok_or_else(|| {
             MetalError::Unavailable("worklist test command buffer creation failed".into())
         })?;
@@ -1172,26 +1123,18 @@ impl MetalExecutor {
                 encoder.setBuffer_offset_atIndex(Some(&plane.raw), 0, index);
             }
         }
-        unsafe {
-            encoder.setBuffer_offset_atIndex(Some(&tcp_state.raw), 0, 30);
-        }
         let grid = MTLSize {
-            width: groups,
+            width: 1,
             height: 1,
             depth: 1,
         };
         let group = MTLSize {
-            width: threads_per_threadgroup,
+            width: LANES,
             height: 1,
             depth: 1,
         };
-        for pipeline in [
-            self.direct.pipeline(MetalKernel::RoundReset),
-            self.direct.pipeline(MetalKernel::RoundPrepare),
-        ] {
-            encoder.setComputePipelineState(pipeline);
-            encoder.dispatchThreadgroups_threadsPerThreadgroup(grid, group);
-        }
+        encoder.setComputePipelineState(horizon);
+        encoder.dispatchThreadgroups_threadsPerThreadgroup(grid, group);
         encoder.endEncoding();
         command_buffer.commit();
         command_buffer.waitUntilCompleted();
@@ -1220,6 +1163,15 @@ impl MetalExecutor {
                 worklist.len()
             )));
         }
+
+        // Each factor of two in spare capacity buys two bits of spacing.
+        let width = horizon.threadExecutionWidth();
+        let spare = (width * threads_per_threadgroup / active.max(1)).max(1);
+        let shift = (2 * spare.ilog2()).min(width.ilog2());
+        let groups = (active << shift).div_ceil(threads_per_threadgroup);
+        assert_eq!(control[10], u64::from(shift));
+        assert_eq!(control[CONTROL_INDIRECT_OFFSET_WORDS] as u32, groups as u32);
+
         Ok((active as u64, worklist[..active].to_vec()))
     }
 
@@ -3444,7 +3396,7 @@ fn prepare_streams(
     )?;
     if !config.streams_enabled {
         // In both exchange modes, `days_horizon_sweep` caches the earliest event for each LP.
-        // The worklist count and write passes use that snapshot. Without stream metadata,
+        // The horizon uses that snapshot to build the worklist. Without stream metadata,
         // the cache starts at offset zero.
         let round_scratch_words = crate::device_sizing::round_scratch_words(image.nodes.len())
             .ok_or_else(|| MetalError::Validation("round scratch size overflows usize".into()))?;
@@ -7115,7 +7067,7 @@ mod tests {
 
     #[test]
     fn production_attempt_assigns_every_geometry_class() {
-        assert_eq!(ATTEMPT_DISPATCHES.len(), 12);
+        assert_eq!(ATTEMPT_DISPATCHES.len(), 9);
         for kernel in [
             AttemptKernel::Horizon,
             AttemptKernel::ContinuationControl,
@@ -7137,7 +7089,6 @@ mod tests {
         // Control sweeps use the full grid with a fixed number of threads per group.
         for kernel in [
             AttemptKernel::HorizonSweep,
-            AttemptKernel::ContinuationControlSweep,
             AttemptKernel::FinalControlSweep,
         ] {
             let (_, geometry) = ATTEMPT_DISPATCHES
@@ -7148,11 +7099,11 @@ mod tests {
             assert_eq!(geometry.threads_per_threadgroup(256), LANES);
         }
 
-        for kernel in [AttemptKernel::RoundReset, AttemptKernel::Compaction] {
+        for kernel in [AttemptKernel::ExchangeScatter, AttemptKernel::TargetMerge] {
             let (_, geometry) = ATTEMPT_DISPATCHES
                 .into_iter()
                 .find(|(candidate, _)| *candidate == kernel)
-                .expect("round reset and compaction must both have dispatch entries");
+                .expect("scatter and merge must both have dispatch entries");
             assert_eq!(geometry, DispatchGeometry::Parallel);
             assert_eq!(geometry.threads_per_threadgroup(256), 256);
         }
@@ -7164,15 +7115,15 @@ mod tests {
         assert_eq!(drain_geometry, DispatchGeometry::ActiveWorklist);
     }
 
-    /// Direct channel writes leave ten dispatches under Full observation and nine under
-    /// Summary. Heap plans require all twelve dispatches, including staged exchange.
+    /// Without HPCC, direct writes leave seven dispatches under Full observation and
+    /// six under Summary. Heap plans need all nine, including staged exchange.
     #[test]
     fn streams_attempts_encode_no_staged_exchange() {
         for (streams_enabled, full_observations, encoded) in [
-            (true, true, 10),
-            (true, false, 9),
-            (false, true, 12),
-            (false, false, 12),
+            (true, true, 7),
+            (true, false, 6),
+            (false, true, 9),
+            (false, false, 9),
         ] {
             let finalize =
                 crate::device_sizing::finalize_sweep_required(full_observations, streams_enabled);
@@ -7351,15 +7302,12 @@ mod tests {
 
     #[test]
     fn apple_m1_limits_accept_the_default_round_width() {
-        // maxTotalThreadsPerThreadgroup and staticThreadgroupMemoryLength per pipeline, measured on
-        // an Apple M1 Max (32 KiB of threadgroup memory).
+        // Keep the old M1 Max limits as a validation fixture. The changed kernels
+        // have not been remeasured on that device.
         let measured = [
             (MetalKernel::HorizonSweep, 1_024, 12_288),
             (MetalKernel::Horizon, 1_024, 12_288),
-            (MetalKernel::RoundReset, 1_024, 8_192),
-            (MetalKernel::RoundPrepare, 1_024, 8_208),
             (MetalKernel::Round, 384, 0),
-            (MetalKernel::ControlSweep, 1_024, 12_288),
             (MetalKernel::Control, 1_024, 12_288),
             // The heap exchange prefix uses 8 KiB for `sums` and 4 KiB for `exceeded`.
             (MetalKernel::ExchangePrefix, 1_024, 12_288),
@@ -7402,8 +7350,7 @@ mod tests {
             matches!(&error, MetalError::Validation(message) if message.contains("days_round pipeline")),
             "{error}",
         );
-        // All listed pipelines fit in 16 KiB. The reset fits in 8 KiB, but the control
-        // scans require 12 KiB.
+        // All listed pipelines fit in 16 KiB. The control scans require 12 KiB.
         assert_eq!(check_all(16_384, None), Ok(()));
         let error = check_all(8_192, None).expect_err("the control scans need 12 KiB");
         assert!(
