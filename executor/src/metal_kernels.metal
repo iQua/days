@@ -11494,6 +11494,46 @@ static inline ulong load_compaction_count(
     return stream_state[round_scratch_compaction_counts(params) + block];
 }
 
+// Metal reduces 32-bit words. Only keys with the winning high word can
+// contribute a low word. Keep the vote independent, since NONE is a valid time.
+inline void reduce_control_simd(thread ulong &key, thread uint &vote) {
+    uint high = uint(key >> 32);
+    uint first = simd_min(high);
+    uint low = simd_min(high == first ? uint(key) : ~0u);
+    key = (ulong(first) << 32) | ulong(low);
+    vote = simd_or(vote);
+}
+
+// One thread publishes each SIMD result. Only the final winner writes device memory.
+inline bool reduce_control_group(
+    thread ulong &key,
+    thread uint &vote,
+    threadgroup ulong *keys,
+    threadgroup uint *votes,
+    uint group,
+    uint groups,
+    uint lane,
+    uint width
+) {
+    reduce_control_simd(key, vote);
+    if (lane == 0) {
+        keys[group] = key;
+        votes[group] = vote;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (group != 0) {
+        return false;
+    }
+    key = NONE;
+    vote = 0;
+    for (uint i = lane; i < groups; i += width) {
+        key = min(key, keys[i]);
+        vote |= votes[i];
+    }
+    reduce_control_simd(key, vote);
+    return lane == 0;
+}
+
 // Find the earliest valid FEL root in each threadgroup. An invalid result contributes
 // nothing to the minimum, so empty threadgroups and grid geometry cannot change the frontier.
 kernel void days_horizon_sweep(
@@ -11503,6 +11543,10 @@ kernel void days_horizon_sweep(
     const device ulong *fel_records [[buffer(8)]],
     device ulong *stream_state [[buffer(25)]],
     const device ulong *stream_records [[buffer(26)]],
+    uint group [[simdgroup_index_in_threadgroup]],
+    uint groups [[simdgroups_per_threadgroup]],
+    uint simd_lane [[thread_index_in_simdgroup]],
+    uint width [[threads_per_simdgroup]],
     uint lane [[thread_index_in_threadgroup]],
     uint block [[threadgroup_position_in_grid]],
     uint block_size [[threads_per_threadgroup]],
@@ -11520,8 +11564,8 @@ kernel void days_horizon_sweep(
     }
     ulong first = ulong(block) * ulong(block_size) + ulong(lane);
     ulong stride = ulong(blocks) * ulong(block_size);
-    ulong minimum = 0;
-    bool valid = false;
+    ulong minimum = NONE;
+    uint valid = 0;
     for (ulong node = first; node < params[P_NODE_COUNT]; node += stride) {
         ulong candidate = 0;
         bool present = fel_root_time(
@@ -11535,32 +11579,16 @@ kernel void days_horizon_sweep(
         );
         // Reuse this lookup in both worklist passes.
         store_fel_root(stream_state, params, node, present, candidate);
-        if (present && (!valid || candidate < minimum)) {
-            minimum = candidate;
-            valid = true;
+        if (present) {
+            minimum = min(minimum, candidate);
+            valid = 1;
         }
     }
-    minima[lane] = minimum;
-    validity[lane] = valid ? 1 : 0;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint stride_lanes = 512; stride_lanes != 0; stride_lanes >>= 1) {
-        if (lane < stride_lanes) {
-            if (
-                validity[lane + stride_lanes] != 0 &&
-                (
-                    validity[lane] == 0 ||
-                    minima[lane + stride_lanes] < minima[lane]
-                )
-            ) {
-                minima[lane] = minima[lane + stride_lanes];
-                validity[lane] = 1;
-            }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-    if (lane == 0) {
-        store_round_partial(stream_state, params, block, 0, minima[0]);
-        store_round_partial(stream_state, params, block, 1, ulong(validity[0]));
+    if (reduce_control_group(
+        minimum, valid, minima, validity, group, groups, simd_lane, width
+    )) {
+        store_round_partial(stream_state, params, block, 0, valid != 0 ? minimum : 0ul);
+        store_round_partial(stream_state, params, block, 1, ulong(valid));
     }
 }
 
@@ -11570,11 +11598,12 @@ kernel void days_horizon(
     device ulong *control [[buffer(0)]],
     const device ulong *params [[buffer(1)]],
     const device ulong *stream_state [[buffer(25)]],
-    uint lane [[thread_index_in_threadgroup]]
+    uint group [[simdgroup_index_in_threadgroup]],
+    uint width [[threads_per_simdgroup]],
+    uint lane [[thread_index_in_simdgroup]]
 ) {
-    threadgroup ulong minima[1024];
-    threadgroup uint validity[1024];
     if (
+        group != 0 ||
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
         control[C_CONTINUATION] != 0 ||
@@ -11582,46 +11611,20 @@ kernel void days_horizon(
     ) {
         return;
     }
-    ulong minimum = 0;
-    bool valid = false;
-    for (
-        ulong block = lane;
-        block < CONTROL_SWEEP_BLOCKS;
-        block += 1024
-    ) {
-        if (load_round_partial(stream_state, params, block, 1) == 0) {
-            continue;
-        }
-        ulong candidate = load_round_partial(stream_state, params, block, 0);
-        if (!valid || candidate < minimum) {
-            minimum = candidate;
-            valid = true;
+    ulong minimum = NONE;
+    uint valid = 0;
+    for (ulong block = lane; block < CONTROL_SWEEP_BLOCKS; block += width) {
+        if (load_round_partial(stream_state, params, block, 1) != 0) {
+            minimum = min(minimum, load_round_partial(stream_state, params, block, 0));
+            valid = 1;
         }
     }
-    minima[lane] = minimum;
-    validity[lane] = valid ? 1 : 0;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint stride = 512; stride != 0; stride >>= 1) {
-        if (lane < stride) {
-            if (
-                validity[lane + stride] != 0 &&
-                (
-                    validity[lane] == 0 ||
-                    minima[lane + stride] < minima[lane]
-                )
-            ) {
-                minima[lane] = minima[lane + stride];
-                validity[lane] = 1;
-            }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
+    reduce_control_simd(minimum, valid);
     if (lane != 0) {
         return;
     }
-    minimum = minima[0];
     if (
-        validity[0] == 0 ||
+        valid == 0 ||
         (control[C_RUN_END_HI] == 0 && minimum >= control[C_RUN_END_LO])
     ) {
         control[C_DONE] = 1;
@@ -11995,6 +11998,10 @@ kernel void days_round_control_sweep(
     const device ulong *worklist [[buffer(13)]],
     const device ulong *lp_state [[buffer(18)]],
     device ulong *stream_state [[buffer(25)]],
+    uint group [[simdgroup_index_in_threadgroup]],
+    uint groups [[simdgroups_per_threadgroup]],
+    uint simd_lane [[thread_index_in_simdgroup]],
+    uint width [[threads_per_simdgroup]],
     uint lane [[thread_index_in_threadgroup]],
     uint block [[threadgroup_position_in_grid]],
     uint block_size [[threads_per_threadgroup]],
@@ -12027,25 +12034,11 @@ kernel void days_round_control_sweep(
             break;
         }
     }
-    first_errors[lane] = first_error;
-    unfinished_lanes[lane] = unfinished;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint stride_lanes = 512; stride_lanes != 0; stride_lanes >>= 1) {
-        if (lane < stride_lanes) {
-            first_errors[lane] = min(first_errors[lane], first_errors[lane + stride_lanes]);
-            unfinished_lanes[lane] |= unfinished_lanes[lane + stride_lanes];
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-    if (lane == 0) {
-        store_round_partial(stream_state, params, block, 0, first_errors[0]);
-        store_round_partial(
-            stream_state,
-            params,
-            block,
-            1,
-            ulong(unfinished_lanes[0])
-        );
+    if (reduce_control_group(
+        first_error, unfinished, first_errors, unfinished_lanes, group, groups, simd_lane, width
+    )) {
+        store_round_partial(stream_state, params, block, 0, first_error);
+        store_round_partial(stream_state, params, block, 1, ulong(unfinished));
     }
 }
 
@@ -12055,11 +12048,12 @@ kernel void days_round_control(
     const device ulong *params [[buffer(1)]],
     const device ulong *lp_state [[buffer(18)]],
     const device ulong *stream_state [[buffer(25)]],
-    uint lane [[thread_index_in_threadgroup]]
+    uint group [[simdgroup_index_in_threadgroup]],
+    uint width [[threads_per_simdgroup]],
+    uint lane [[thread_index_in_simdgroup]]
 ) {
-    threadgroup ulong first_errors[1024];
-    threadgroup uint unfinished_lanes[1024];
     if (
+        group != 0 ||
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
         control[C_CONTINUATION] != 1
@@ -12069,38 +12063,25 @@ kernel void days_round_control(
 
     ulong first_error = NONE;
     uint unfinished = 0;
-    for (
-        ulong block = lane;
-        block < CONTROL_SWEEP_BLOCKS;
-        block += 1024
-    ) {
+    for (ulong block = lane; block < CONTROL_SWEEP_BLOCKS; block += width) {
         first_error = min(
             first_error,
             load_round_partial(stream_state, params, block, 0)
         );
         unfinished |= uint(load_round_partial(stream_state, params, block, 1) != 0);
     }
-    first_errors[lane] = first_error;
-    unfinished_lanes[lane] = unfinished;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint stride = 512; stride != 0; stride >>= 1) {
-        if (lane < stride) {
-            first_errors[lane] = min(first_errors[lane], first_errors[lane + stride]);
-            unfinished_lanes[lane] |= unfinished_lanes[lane + stride];
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
+    reduce_control_simd(first_error, unfinished);
     if (lane != 0) {
         return;
     }
-    if (first_errors[0] != NONE) {
-        ulong state = first_errors[0] * LP_STATE_WORDS;
+    if (first_error != NONE) {
+        ulong state = first_error * LP_STATE_WORDS;
         control[C_ERROR] = lp_state[state + L_ERROR];
         control[C_ERROR_ARENA] = lp_state[state + L_ERROR_ARENA];
         control[C_ERROR_NODE] = lp_state[state + L_ERROR_NODE];
         control[C_ERROR_CAPACITY] = lp_state[state + L_ERROR_CAPACITY];
         control[C_ERROR_DEMAND] = lp_state[state + L_ERROR_DEMAND];
-    } else if (unfinished_lanes[0] != 0) {
+    } else if (unfinished != 0) {
         control[C_RELAUNCHES] += 1;
     } else {
         control[C_CONTINUATION] = 2;

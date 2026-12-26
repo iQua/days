@@ -19,6 +19,36 @@ fn metal_wraps_live_ring_indices_without_division() {
 }
 
 #[test]
+fn metal_control_minima_need_only_one_barrier_per_sweep() {
+    for kernel in ["days_horizon", "days_round_control"] {
+        for suffix in ["_sweep", ""] {
+            let name = format!("kernel void {kernel}{suffix}(");
+            let body = METAL
+                .split_once(&name)
+                .unwrap()
+                .1
+                .split("\n}")
+                .next()
+                .unwrap();
+            assert!(!body.contains("threadgroup_barrier("), "{name}");
+            let helper = if suffix.is_empty() {
+                "reduce_control_simd("
+            } else {
+                "reduce_control_group("
+            };
+            assert_eq!(body.matches(helper).count(), 1, "{name}");
+        }
+    }
+    let group = METAL
+        .split_once("inline bool reduce_control_group(")
+        .unwrap()
+        .1;
+    let group = group.split("\n}").next().unwrap();
+    assert_eq!(group.matches("threadgroup_barrier(").count(), 1);
+    assert_eq!(group.matches("reduce_control_simd(").count(), 2);
+}
+
+#[test]
 fn metal_spaces_sparse_drains_within_one_simd_group_per_configured_thread() {
     let (prepare, drain) = METAL.split_once("kernel void days_round(").unwrap();
     let prepare = prepare
