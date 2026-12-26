@@ -176,6 +176,10 @@ fn assemble_observed_metal() {
             "viz_command(error, node, params, scheduler_state, ingress, pause);",
         ),
         (
+            "copy_thread_to_device(selected, in_service, node);\n                if (!sender_next(",
+            "viz_enqueue(viz_owner(error, node, params), selected[PK_SIZE]);",
+        ),
+        (
             "if (DAYS_MECHANISMS && resume_ingress != NONE && !emit_pfc_frame(",
             "viz_service(viz_owner(error, node, params), event[E_TIME], departure_time, selected[PK_SIZE]);",
         ),

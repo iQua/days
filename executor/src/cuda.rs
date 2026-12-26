@@ -506,7 +506,7 @@ fn stream_compaction_plan(
 ///
 /// Readback needs the contiguous TCP metadata regions and the ring metadata prefix of
 /// `stream_state`. Validate each range with `device_compaction::metadata_region` first so
-/// corrupt bounds yield an error before `CudaSlice::slice` can panic.
+/// corrupt bounds yield an error before slicing either kind of storage.
 fn bounded_plane_words<const N: usize>(
     stream: &std::sync::Arc<CudaStream>,
     ranges: [(&CudaBuffer, usize, usize, &'static str); N],
@@ -514,11 +514,9 @@ fn bounded_plane_words<const N: usize>(
     let mut regions = Vec::with_capacity(N);
     let mut readback_error = None;
     for (plane, start, len, region) in ranges {
-        // `CudaSlice::slice` panics on an out-of-range range, so the extent is validated before it
-        // is built — by the same shared function Metal validates its clamped `read_range` with, so
-        // the two backends refuse identically and one unit test covers both.
+        // Use the same bounds check as Metal so both backends refuse malformed extents alike.
         let range = metadata_region(plane.len(), start, len, region).map_err(compaction_error)?;
-        match stream.clone_dtoh(&plane.slice(range)) {
+        match plane.result_words(range) {
             Ok(words) => regions.push(words),
             Err(error) => {
                 readback_error = Some(driver_error(format!("{region} readback copy"), error));
@@ -2311,7 +2309,7 @@ impl CudaPlan {
             self.fel_meta.len(),
             self.fel_records.len(),
             self.queue_meta.len(),
-            self.queue_records.len(),
+            self.queue_plane.len(),
             self.in_service.len(),
             self.outbox.len(),
             self.worklist.len(),
@@ -2339,8 +2337,7 @@ impl CudaPlan {
             .expect("the planner checked every device plane before packing")
     }
 
-    /// Bytes of plane data held on the host until upload. The device creates zero-filled
-    /// planes from their lengths alone.
+    /// Shared admission budget. It conservatively counts the queue plane even when empty.
     fn host_bytes(&self) -> usize {
         crate::planner_capacity::host_plane_bytes(&self.plane_words(), self.device_bytes())
     }
@@ -2405,6 +2402,7 @@ struct CudaPlan {
     fel_meta: Vec<u64>,
     fel_records: Vec<u64>,
     queue_meta: Vec<u64>,
+    queue_plane: ZeroPlane,
     queue_records: Vec<u64>,
     in_service: Vec<u64>,
     outbox: ZeroPlane,
@@ -3549,7 +3547,21 @@ impl CudaPlan {
         let fel_slots = assign_arena_offsets(&mut fel_meta, &fel_caps)?;
         assign_queue_offsets(&mut queue_meta, &queue_caps)?;
         let mut fel_records = zero_words(fel_slots, EVENT_WORDS)?;
-        let mut queue_records = zero_words(queue_slots, EVENT_WORDS)?;
+        // Only a queued packet owned by this plan needs a host copy of the queue plane.
+        let queue_plane = zero_plane(queue_slots, EVENT_WORDS)?;
+        let mut queue_records = Vec::new();
+        let mut push_queue = |slot, record, track_bytes| {
+            if queue_records.is_empty() {
+                queue_records = vec![0; queue_plane.len()];
+            }
+            queue_push_host(
+                slot,
+                record,
+                track_bytes,
+                &mut queue_meta,
+                &mut queue_records,
+            )
+        };
         let mut in_service = zero_words(node_count, EVENT_WORDS)?;
         let mut node_state = vec![0_u64; node_count * NODE_WORDS];
         let generator_words = (source_rows * GENERATOR_WORDS).max(1);
@@ -3598,7 +3610,7 @@ impl CudaPlan {
                         let packet = packet_for(&initial_by_payload, *payload)?;
                         let mut record = packet_record(packet);
                         record[10] |= crate::device_spray::encode_spray_bits(image, packet.id);
-                        queue_push_host(slot, record, false, &mut queue_meta, &mut queue_records)?;
+                        push_queue(slot, record, false)?;
                     }
                     if let Some(payload) = state.in_service.filter(|_| plan_owns(ownership, slot)) {
                         let packet = packet_for(&initial_by_payload, payload)?;
@@ -3730,13 +3742,7 @@ impl CudaPlan {
                                 node.id,
                             );
                             record[10] |= crate::device_spray::encode_spray_bits(image, packet.id);
-                            queue_push_host(
-                                slot,
-                                record,
-                                true,
-                                &mut queue_meta,
-                                &mut queue_records,
-                            )?;
+                            push_queue(slot, record, true)?;
                         }
                         if let Some(payload) = queue.in_service {
                             let packet = packet_for(&initial_by_payload, payload)?;
@@ -3931,6 +3937,7 @@ impl CudaPlan {
             fel_meta,
             fel_records,
             queue_meta,
+            queue_plane,
             queue_records,
             in_service,
             outbox: zero_plane(outbox_records, EVENT_WORDS)?,
@@ -5453,9 +5460,10 @@ enum PlaneSource {
     Zero(ZeroPlane),
 }
 
+const QUEUE_RECORDS_PLANE: usize = 10;
+
 impl CudaBuffer {
-    /// Allocate and clear a plane on the run's stream before the first kernel launch.
-    /// This avoids building and copying a host buffer of zeros.
+    /// Clear the allocation before the first kernel launch without staging a host copy.
     fn zeroed(
         stream: &Arc<CudaStream>,
         plane: ZeroPlane,
@@ -5467,7 +5475,8 @@ impl CudaBuffer {
             CudaProvisioning::Managed => {
                 stream.context().bind_to_thread()?;
                 let mut allocation = unsafe { stream.context().alloc_unified::<u64>(len, true) }?;
-                stream.memset_zeros(&mut allocation)?;
+                // First touch on the CPU avoids stalling the first wave on managed clears.
+                allocation.as_mut_slice()?.fill(0);
                 CudaBufferStorage::Managed(allocation)
             }
         };
@@ -5513,6 +5522,18 @@ impl CudaBuffer {
             raw,
             len,
             stream: Arc::clone(stream),
+        }
+    }
+
+    /// The control screen has synchronized the stream, including all graph writes.
+    /// Read managed memory directly to avoid a driver transfer between CPU-visible buffers.
+    fn result_words(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> Result<Vec<u64>, cudarc::driver::DriverError> {
+        match &self.storage {
+            CudaBufferStorage::Device(_) => self.stream.clone_dtoh(&self.slice(range)),
+            CudaBufferStorage::Managed(allocation) => Ok(allocation.as_slice()?[range].to_vec()),
         }
     }
 
@@ -5687,7 +5708,7 @@ impl CudaBuffers {
                 plan.params[8] != 0,
                 plan.params[14] != 0,
             );
-        // Upload populated planes and let the device clear the rest.
+        // Upload populated planes and clear the rest in place.
         let host = PlaneSource::Host;
         let zero = PlaneSource::Zero;
         let planes = [
@@ -5701,7 +5722,11 @@ impl CudaBuffers {
             host(plan.fel_meta),
             host(plan.fel_records),
             host(plan.queue_meta),
-            host(plan.queue_records),
+            if plan.queue_records.is_empty() {
+                zero(plan.queue_plane)
+            } else {
+                host(plan.queue_records)
+            },
             host(plan.in_service),
             zero(plan.outbox),
             zero(plan.worklist),
@@ -5977,7 +6002,7 @@ impl CudaBuffers {
         let mut readback_error = None;
         for index in WHOLE_PLANES {
             let plane = live_plane(&planes, index);
-            match stream.clone_dtoh(plane) {
+            match plane.result_words(0..plane.len()) {
                 Ok(words) => whole.push(words),
                 Err(error) => {
                     readback_error = Some(driver_error(
@@ -6174,7 +6199,7 @@ impl CudaBuffers {
             "queue record",
             CompactionShape::Ring,
             EVENT_WORDS,
-            live_plane(&planes, 10).len(),
+            live_plane(&planes, QUEUE_RECORDS_PLANE).len(),
             node_count,
             |lp| {
                 let base = lp * QUEUE_META_WORDS;
@@ -6281,7 +6306,7 @@ impl CudaBuffers {
             module,
             &[
                 (live_plane(&planes, 8), &fel_plan),
-                (live_plane(&planes, 10), &queue_plan),
+                (live_plane(&planes, QUEUE_RECORDS_PLANE), &queue_plan),
                 (live_plane(&planes, 26), &channel_stream_plan),
                 (live_plane(&planes, 26), &service_stream_plan),
                 (live_plane(&planes, 26), &generator_stream_plan),
@@ -6775,8 +6800,8 @@ impl CudaBuffers {
                     })
                     .or_insert(packet);
             }
-            let mut keyed_departures = Vec::new();
-            let mut keyed_arrivals = Vec::new();
+            let mut keyed_departures = Vec::with_capacity(departure_words.len() / DEPARTURE_WORDS);
+            let mut keyed_arrivals = Vec::with_capacity(arrival_words.len() / ARRIVAL_WORDS);
             for words in departure_words.as_chunks::<DEPARTURE_WORDS>().0 {
                 let key = decode_key(words)?;
                 let packet = PacketDescriptor {
@@ -7868,19 +7893,42 @@ mod tests {
         }
     }
 
-    #[test]
-    fn unclipped_stream_plan_preserves_round_table_offsets() {
-        let image = crate::cpu::target_interleaved_outbox_image();
-        let plan = super::CudaPlan::new_with_entity_capacity_floors(
-            &image,
+    fn test_plan(image: &crate::SimulationImage, mode: crate::ObservationMode) -> super::CudaPlan {
+        super::CudaPlan::new_with_entity_capacity_floors(
+            image,
             None,
             super::CudaConfig::default(),
-            crate::ObservationMode::Summary,
+            mode,
             &mut Default::default(),
             &mut Default::default(),
             None,
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    fn empty_queues_do_not_allocate_host_records() {
+        let mut image = crate::stage_sizing::tests::routed_tcp_image();
+        let empty = test_plan(&image, crate::ObservationMode::Summary);
+        assert!(empty.plane_words()[super::QUEUE_RECORDS_PLANE] >= super::EVENT_WORDS);
+        assert_eq!(empty.queue_records.capacity(), 0);
+
+        let packet = image.initial_packets[0];
+        image.initial_events.clear();
+        image.host_states[0].queue.push_back(packet.id);
+        let seeded = test_plan(&image, crate::ObservationMode::Summary);
+        assert_eq!(
+            seeded.queue_records.len(),
+            seeded.plane_words()[super::QUEUE_RECORDS_PLANE]
+        );
+        let record = super::read_record(&seeded.queue_records, 0);
+        assert_eq!(record, super::packet_record(packet));
+    }
+
+    #[test]
+    fn unclipped_stream_plan_preserves_round_table_offsets() {
+        let image = crate::cpu::target_interleaved_outbox_image();
+        let plan = test_plan(&image, crate::ObservationMode::Summary);
         let layout = plan.stream_layout;
         assert!(layout.channel_count > 0);
         assert_eq!(layout.channel_high_water_offset, 0);
@@ -8312,16 +8360,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let tcp_long = super::CudaPlan::new_with_entity_capacity_floors(
-            &tcp,
-            None,
-            super::CudaConfig::default(),
-            crate::ObservationMode::Full,
-            &mut Default::default(),
-            &mut Default::default(),
-            None,
-        )
-        .unwrap();
+        let tcp_long = test_plan(&tcp, crate::ObservationMode::Full);
         // Finite E = 1 initial + 1 + 18 packets * (1 + 3*1) = 74; Full observation stays on E.
         assert_eq!(tcp_short.params[5], 74);
         assert_eq!(tcp_long.params[5], 74);
@@ -8536,18 +8575,7 @@ mod tests {
     #[test]
     fn cuda_plan_packs_credit_region_and_refuses_plain_kernel() {
         let image = crate::device_credit::tests::sample_credit_image();
-        let mut channel_floors = crate::device_capacity::ChannelCapacityFloors::default();
-        let mut tcp_floors = crate::device_capacity::TcpCapacityFloors::default();
-        let plan = super::CudaPlan::new_with_entity_capacity_floors(
-            &image,
-            None,
-            super::CudaConfig::default(),
-            crate::ObservationMode::Summary,
-            &mut channel_floors,
-            &mut tcp_floors,
-            None,
-        )
-        .expect("CudaPlan builds for credited image");
+        let plan = test_plan(&image, crate::ObservationMode::Summary);
         let raw_param = plan.params[super::PARAM_PFC_OFFSET];
         assert_eq!(crate::device_credit::pfc_region_offset(raw_param), None);
         let region = crate::device_credit::credit_region_offset(raw_param)

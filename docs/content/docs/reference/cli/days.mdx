@@ -187,7 +187,7 @@ Printed after writing a snapshot: `path`, and the number of per-entity records i
 | `continuation_relaunches` | round-kernel continuation dispatches beyond the first launch per round |
 | `retry_count`, `grown_stream_count`, `retry_trace` | capacity retries, the number of channel streams they grew, and the retry records |
 | `channel_capacity_distribution` | `capacity:stream_count` pairs for the final channel-stream capacities |
-| `same_time_continuations` | local `TxComplete` to same-time `TxReady` continuations taken through the device bypass; an optimization diagnostic, zero where the bypass is compiled out (Metal) |
+| `same_time_continuations` | local `TxComplete` to same-time `TxReady` continuations handled without a pass through the event queue (Metal and CUDA); an optimization diagnostic |
 
 ### `days_plan`
 

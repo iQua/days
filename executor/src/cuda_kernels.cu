@@ -72,6 +72,8 @@ constexpr uint LP_STREAM_META_WORDS = 4;
 constexpr uint OUTBOUND_META_WORDS = 2;
 constexpr uint OUTBOUND_ENTRY_WORDS = 2;
 constexpr uint CHANNEL_BATCH_WORDS = 4;
+// Each stream requires at least four metadata words, so no ID needs this bit.
+constexpr ulong CHANNEL_READY = 1ul << 63;
 constexpr uint ACTIVE_STREAM_ENTRY_WORDS = 5;
 constexpr uint TCP_RECEIVER_WORDS = 7;
 // TCP ledger ring metadata matches `executor/src/tcp_ledger_ring.rs`.
@@ -1465,6 +1467,14 @@ __device__ __forceinline__ bool heap_remove_timer(
     );
 }
 
+// Packet and stream heads are below capacity and the logical offset is at most
+// capacity. Checked record allocations bound the sum. A zero-capacity snapshot
+// has head and count zero, so its tail is zero too.
+__device__ __forceinline__ ulong ring_slot(ulong head, ulong logical, ulong capacity) {
+    ulong slot = head + logical;
+    return slot < capacity ? slot : slot - capacity;
+}
+
 __device__ __forceinline__ bool stream_push(
     ulong node,
     ulong stream,
@@ -1491,14 +1501,14 @@ __device__ __forceinline__ bool stream_push(
         return false;
     }
     if (params[P_STREAM_ORDER_CHECKS] != 0 && count != 0) {
-        ulong tail = (head + count - 1) % max(capacity, 1ul);
+        ulong tail = ring_slot(head, count - 1, capacity);
         ulong tail_word = offset + tail * ulong(stream_record_words(stream, params));
         if (!key_less(stream_records + tail_word, record)) {
             set_semantic_error(error, 39, node);
             return false;
         }
     }
-    ulong physical = (head + count) % max(capacity, 1ul);
+    ulong physical = ring_slot(head, count, capacity);
     encode_stream_record(
         record,
         stream,
@@ -1662,15 +1672,9 @@ __device__ __forceinline__ bool fel_peek(
         if (stream_state[base + 3] == 0) {
             return false;
         }
-        ulong capacity = stream_state[base + 1];
-        ulong physical = stream_state[base + 2] % max(capacity, 1ul);
+        ulong head = stream_state[base + 2];
         decode_stream_record(
-            stream_records + stream_record_offset(
-                selected_stream,
-                physical,
-                params,
-                stream_state
-            ),
+            stream_records + stream_record_offset(selected_stream, head, params, stream_state),
             selected_stream,
             node,
             params,
@@ -1686,29 +1690,23 @@ __device__ __forceinline__ bool fel_root_time(
     const ulong *fel_meta,
     const ulong *fel_records,
     const ulong *stream_state,
-    const ulong *stream_records,
     ulong &time
 ) {
     if (params[P_STREAMS_ENABLED] == 0) {
         return heap_root_time(node, fel_meta, fel_records, time);
     }
-    ulong record[EVENT_WORDS];
-    ulong selected_active;
-    ulong selected_stream;
-    if (!fel_peek(
-        node,
-        params,
-        fel_meta,
-        fel_records,
-        stream_state,
-        stream_records,
-        record,
-        selected_active,
-        selected_stream
-    )) {
+    ulong meta = params[P_LP_STREAM_META_OFFSET] + node * LP_STREAM_META_WORDS;
+    ulong count = stream_state[meta + 3];
+    if (count == 0) {
         return false;
     }
-    time = record[E_TIME];
+    // Every active source, including the heap, carries its current head key.
+    ulong first = stream_state[meta + 2] + 1;
+    time = stream_state[first];
+#pragma unroll 1
+    for (ulong index = 1; index < count; ++index) {
+        time = min(time, stream_state[first + index * ACTIVE_STREAM_ENTRY_WORDS]);
+    }
     return true;
 }
 
@@ -1765,20 +1763,19 @@ __device__ __forceinline__ bool fel_pop_selected(
     }
     ulong base = STREAM_META_ROW(selected_stream, params) * META_WORDS;
     ulong capacity = stream_state[base + 1];
-    ulong head = stream_state[base + 2];
+    ulong next_head = ring_slot(stream_state[base + 2], 1, capacity);
     ulong count = stream_state[base + 3] - 1;
-    stream_state[base + 2] = (head + 1) % max(capacity, 1ul);
+    stream_state[base + 2] = next_head;
     stream_state[base + 3] = count;
     RECORD_CHANNEL_POP(params, stream_state, selected_stream);
     if (count == 0) {
         active_remove(node, selected_active, params, stream_state);
     } else {
-        ulong physical = stream_state[base + 2] % max(capacity, 1ul);
         active_update_stream_key(
             node,
             selected_active,
             selected_stream,
-            physical,
+            next_head,
             params,
             stream_state,
             stream_records
@@ -1860,7 +1857,7 @@ __device__ __forceinline__ bool queue_push(
         set_capacity_error(error, ARENA_QUEUE, node, capacity, count + 1);
         return false;
     }
-    ulong physical = (head + count) % max(capacity, 1ul);
+    ulong physical = ring_slot(head, count, capacity);
     copy_thread_to_device(record, records, offset + physical);
     meta[base + 3] = count + 1;
     return true;
@@ -1937,25 +1934,25 @@ __device__ __forceinline__ bool source_queue_insert(
         // shift only the prefix toward the head, leaving the queued data in place.
         ulong run = 0;
         while (run < count) {
-            ulong slot = offset + (head + run) % capacity;
+            ulong slot = offset + ring_slot(head, run, capacity);
             if (!roce_control_kind(records[slot * EVENT_WORDS + PK_KIND]) ||
                 !source_queue_key_less_or_equal<MECHANISMS>(records, slot, record, true)) {
                 break;
             }
             run += 1;
         }
-        ulong position = (head + run) % capacity;
+        ulong position = ring_slot(head, run, capacity);
         if (run < count) {
-            ulong first = (head + capacity - 1) % capacity;
+            ulong first = head == 0 ? capacity - 1 : head - 1;
             for (ulong index = 0; index < run; ++index) {
                 copy_device_record(
                     records,
-                    offset + (head + index) % capacity,
+                    offset + ring_slot(head, index, capacity),
                     records,
-                    offset + (first + index) % capacity
+                    offset + ring_slot(first, index, capacity)
                 );
             }
-            position = (first + run) % capacity;
+            position = ring_slot(first, run, capacity);
             meta[base + 2] = first;
         }
         copy_thread_to_device(record, records, offset + position);
@@ -1965,19 +1962,15 @@ __device__ __forceinline__ bool source_queue_insert(
     ulong insertion = count;
     while (insertion != 0) {
         ulong previous = insertion - 1;
-        ulong previous_slot = offset + (head + previous) % max(capacity, 1ul);
+        ulong previous_slot = offset + ring_slot(head, previous, capacity);
         if (source_queue_key_less_or_equal<MECHANISMS>(records, previous_slot, record, false)) {
             break;
         }
-        ulong destination = offset + (head + insertion) % max(capacity, 1ul);
+        ulong destination = offset + ring_slot(head, insertion, capacity);
         copy_device_record(records, previous_slot, records, destination);
         insertion = previous;
     }
-    copy_thread_to_device(
-        record,
-        records,
-        offset + (head + insertion) % max(capacity, 1ul)
-    );
+    copy_thread_to_device(record, records, offset + ring_slot(head, insertion, capacity));
     meta[base + 3] = count + 1;
     return true;
 }
@@ -1997,7 +1990,7 @@ __device__ __forceinline__ bool queue_pop(
         return false;
     }
     copy_device_to_thread(records, offset + head, record);
-    meta[base + 2] = (head + 1) % max(capacity, 1ul);
+    meta[base + 2] = ring_slot(head, 1, capacity);
     meta[base + 3] = count - 1;
     return true;
 }
@@ -2020,11 +2013,11 @@ __device__ __forceinline__ bool queue_remove_at(
     if (logical == 0) {
         return queue_pop(node, meta, records, record);
     }
-    ulong physical = (head + logical) % max(capacity, 1ul);
+    ulong physical = ring_slot(head, logical, capacity);
     copy_device_to_thread(records, offset + physical, record);
     for (ulong cursor = logical; cursor + 1 < count; ++cursor) {
-        ulong source = offset + (head + cursor + 1) % max(capacity, 1ul);
-        ulong target = offset + (head + cursor) % max(capacity, 1ul);
+        ulong source = offset + ring_slot(head, cursor + 1, capacity);
+        ulong target = offset + ring_slot(head, cursor, capacity);
         copy_device_record(records, source, records, target);
     }
     meta[base + 3] = count - 1;
@@ -2225,6 +2218,17 @@ __device__ __forceinline__ bool record_arrival(
     return true;
 }
 
+// Each sweep reserves one row per block after the FEL root cache.
+static __device__ inline ulong round_scratch_partials(const ulong *params) {
+    return params[P_ROUND_SCRATCH_OFFSET] +
+        params[P_NODE_COUNT] * ROUND_SCRATCH_CACHE_WORDS;
+}
+
+// Horizon and control use only the first two words of each row until finalize.
+static __device__ inline ulong order_limit(const ulong *params) {
+    return round_scratch_partials(params) + 2;
+}
+
 // With streams enabled, the producer writes directly into the consumer's channel ring.
 // Use the tail and count captured by `days_round_reset`. A pop advances the head and reduces
 // the count by one, so it leaves the tail unchanged. The consumer can read only slots that
@@ -2235,8 +2239,8 @@ __device__ __forceinline__ bool record_arrival(
 // Slots freed this round become available next round. Only `days_exchange_merge` publishes
 // the new count, after all drains for this round finish.
 //
-// The four batch words are the number written this round, `tail0`, `count0` and, with order
-// checks enabled, the horizon minus one. Only the producer advances the first word.
+// The four batch words are the number written this round, `tail0`, `count0` and the packed
+// receiver slot. The producer marks its own slot once. Only merge reads it after the drain.
 __device__ __forceinline__ bool append_remote(
     ulong node,
     const ulong *record,
@@ -2289,6 +2293,7 @@ __device__ __forceinline__ bool append_remote(
         ulong written = stream_state[batch];
         ulong tail = stream_state[batch + 1];
         ulong pending = stream_state[batch + 2];
+        ulong receiver = stream_state[batch + 3];
         ulong stream_base = channel * META_WORDS;
         ulong capacity = stream_state[stream_base + 1];
         // `pending <= capacity` is a ring invariant, so the subtraction cannot wrap.
@@ -2327,13 +2332,16 @@ __device__ __forceinline__ bool append_remote(
                     return false;
                 }
             }
-            if (written == 0 && record[E_TIME] <= stream_state[batch + 3]) {
+            if (written == 0 && record[E_TIME] <= stream_state[order_limit(params)]) {
                 set_semantic_error(error, 42, channel);
                 return false;
             }
         }
         ulong word = offset + slot * CHANNEL_EVENT_WORDS;
         encode_channel_record(record, stream_records + word);
+        if (written == 0 && receiver != 0) {
+            stream_state[receiver] = channel | CHANNEL_READY;
+        }
         stream_state[batch] = written + 1;
 #if DAYS_ROUND_MODULE == 2
         // One producer owns each channel. Distinct producers can set bits in the same word.
@@ -3052,7 +3060,7 @@ __device__ __forceinline__ bool scheduler_first_packet_for_class(
     ulong head = queue_meta[meta_base + 2];
     ulong count = queue_meta[meta_base + 3];
     for (ulong logical = 0; logical < count; ++logical) {
-        ulong physical = (head + logical) % max(capacity, 1ul);
+        ulong physical = ring_slot(head, logical, capacity);
         ulong record_base = (offset + physical) * EVENT_WORDS;
         if (MECHANISMS && paused_mask != 0 &&
             ((paused_mask >> pfc_packet_priority(
@@ -3378,7 +3386,7 @@ __device__ __forceinline__ bool sp_queue_insert(
         ];
     ulong insertion = count;
     for (ulong logical = 0; logical < count; ++logical) {
-        ulong physical = (head + logical) % max(capacity, 1ul);
+        ulong physical = ring_slot(head, logical, capacity);
         ulong record_base = (offset + physical) * EVENT_WORDS;
         ulong queued_class = queue_records[record_base + PK_FLOW] % class_count;
         ulong queued_priority =
@@ -3391,15 +3399,11 @@ __device__ __forceinline__ bool sp_queue_insert(
         }
     }
     for (ulong logical = count; logical > insertion; --logical) {
-        ulong source = offset + (head + logical - 1) % max(capacity, 1ul);
-        ulong target = offset + (head + logical) % max(capacity, 1ul);
+        ulong source = offset + ring_slot(head, logical - 1, capacity);
+        ulong target = offset + ring_slot(head, logical, capacity);
         copy_device_record(queue_records, source, queue_records, target);
     }
-    copy_thread_to_device(
-        record,
-        queue_records,
-        offset + (head + insertion) % max(capacity, 1ul)
-    );
+    copy_thread_to_device(record, queue_records, offset + ring_slot(head, insertion, capacity));
     queue_meta[meta_base + 3] = count + 1;
     return true;
 }
@@ -5028,7 +5032,7 @@ __device__ __noinline__ ulong credit_next_eligible_position(
     }
     ulong unit_bytes = scheduler_state[credit_row + CR_UNIT_BYTES];
     ulong offset = queue_meta[meta_base];
-    ulong capacity = max(queue_meta[meta_base + 1], 1ul);
+    ulong capacity = queue_meta[meta_base + 1];
     ulong head = queue_meta[meta_base + 2];
     if (scheduler_kind == SCHED_FIFO || scheduler_kind == SCHED_SP) {
         ulong size = queue_records[(offset + head) * EVENT_WORDS + PK_SIZE];
@@ -5062,7 +5066,7 @@ __device__ __noinline__ ulong credit_next_eligible_position(
         ulong candidate = NONE;
         ulong size = 0;
         for (ulong logical = 0; logical < count; ++logical) {
-            ulong record_base = (offset + (head + logical) % capacity) * EVENT_WORDS;
+            ulong record_base = (offset + ring_slot(head, logical, capacity)) * EVENT_WORDS;
             if (queue_records[record_base + PK_FLOW] % class_count == class_index) {
                 candidate = logical;
                 size = queue_records[record_base + PK_SIZE];
@@ -5152,7 +5156,7 @@ __device__ __noinline__ ulong pfc_first_eligible(
     ulong head = queue_meta[meta_base + 2];
     ulong count = queue_meta[meta_base + 3];
     for (ulong logical = 0; logical < count; ++logical) {
-        ulong record_base = (offset + (head + logical) % max(capacity, 1ul)) * EVENT_WORDS;
+        ulong record_base = (offset + ring_slot(head, logical, capacity)) * EVENT_WORDS;
         ulong priority =
             pfc_packet_priority(queue_records + record_base, params, scheduler_state);
         if (((paused_mask >> priority) & 1ul) == 0) {
@@ -5170,7 +5174,7 @@ __device__ __forceinline__ void pfc_copy_queue_record(
     ulong *record
 ) {
     ulong meta_base = node * QUEUE_META_WORDS;
-    ulong physical = (queue_meta[meta_base + 2] + logical) % max(queue_meta[meta_base + 1], 1ul);
+    ulong physical = ring_slot(queue_meta[meta_base + 2], logical, queue_meta[meta_base + 1]);
     copy_device_to_thread(queue_records, queue_meta[meta_base] + physical, record);
 }
 
@@ -9987,8 +9991,9 @@ __device__ __forceinline__ bool event_transition(
                     return false;
                 }
                 ulong meta_base = node * QUEUE_META_WORDS;
-                ulong physical = (queue_meta[meta_base + 2] + position) %
-                    max(queue_meta[meta_base + 1], 1ul);
+                ulong physical = ring_slot(
+                    queue_meta[meta_base + 2], position, queue_meta[meta_base + 1]
+                );
                 ulong record_base = (queue_meta[meta_base] + physical) * EVENT_WORDS;
                 for (uint word = PK_ID; word < EVENT_WORDS; ++word) {
                     event[word] = queue_records[record_base + word];
@@ -10560,13 +10565,7 @@ static __device__ inline bool load_fel_root(
     return stream_state[slot + 1] != 0;
 }
 
-// Each sweep reserves one row per block after the FEL root cache. Only lane zero writes
-// its block's row. The next dispatch combines the rows after all writes are visible.
-static __device__ inline ulong round_scratch_partials(const ulong *params) {
-    return params[P_ROUND_SCRATCH_OFFSET] +
-        params[P_NODE_COUNT] * ROUND_SCRATCH_CACHE_WORDS;
-}
-
+// Only lane zero writes its block's partials. The next dispatch combines the rows.
 static __device__ inline void store_round_partial(
     ulong *stream_state,
     const ulong *params,
@@ -10666,7 +10665,6 @@ extern "C" __global__ void days_horizon_sweep(DAYS_BUFFERS) {
             fel_meta,
             fel_records,
             stream_state,
-            stream_records,
             candidate
         );
         // Reuse this lookup in both worklist passes.
@@ -10787,12 +10785,19 @@ extern "C" __global__ void days_round_reset(DAYS_BUFFERS) {
     ulong first = ulong(blockIdx.x) * ulong(blockDim.x) + ulong(lane);
     ulong stride = ulong(gridDim.x) * ulong(blockDim.x);
     if (params[P_STREAMS_ENABLED] != 0) {
-        // Snapshot the tail and count before producers write and consumers pop. With order
-        // checks, the last word holds the greatest time below a positive exclusive horizon.
-        // For a horizon of 2^64 that time is `NONE`. A zero horizon admits no events.
-        ulong horizon_last = 0;
-        if (params[P_STREAM_ORDER_CHECKS] != 0) {
-            horizon_last = control[C_HORIZON_HI] != 0
+        // Invert the packed inbound lists once. Outgoing shadows have no local slot
+        // and retain zero. Service IDs follow the channels and have no batch.
+        if (control[C_ROUNDS] == 0) {
+            for (ulong slot = params[P_LP_STREAM_IDS_OFFSET] + first;
+                 slot < params[P_LP_ACTIVE_IDS_OFFSET]; slot += stride) {
+                ulong stream = stream_state[slot];
+                if (stream < params[P_SERVICE_STREAM_BASE]) {
+                    stream_state[params[P_CHANNEL_BATCH_OFFSET] + stream * CHANNEL_BATCH_WORDS + 3] = slot;
+                }
+            }
+        }
+        if (first == 0 && params[P_STREAM_ORDER_CHECKS] != 0) {
+            stream_state[order_limit(params)] = control[C_HORIZON_HI] != 0
                 ? NONE
                 : control[C_HORIZON_LO] - min(control[C_HORIZON_LO], 1ul);
         }
@@ -10807,10 +10812,10 @@ extern "C" __global__ void days_round_reset(DAYS_BUFFERS) {
             ulong stream_base = channel * META_WORDS;
             ulong count = stream_state[stream_base + 3];
             stream_state[batch] = 0;
-            stream_state[batch + 1] = (stream_state[stream_base + 2] + count) %
-                max(stream_state[stream_base + 1], 1ul);
+            stream_state[batch + 1] = ring_slot(
+                stream_state[stream_base + 2], count, stream_state[stream_base + 1]
+            );
             stream_state[batch + 2] = count;
-            stream_state[batch + 3] = horizon_last;
 #ifdef DAYS_MERGE_AUDIT
             stream_state[VISIBILITY_ROW(params, channel)] = VISIBILITY_FNV_BASIS;
             stream_state[VISIBILITY_ROW(params, channel) + 1] = 0;
@@ -10955,14 +10960,19 @@ extern "C" __global__ __launch_bounds__(256) void days_round(DAYS_BUFFERS) {
 #include "cuda_round_body.inc"
 }
 #else
-// The mechanisms build: every image, including DCQCN and PFC state. It states one resident block
-// per SM: with `__launch_bounds__(256)` alone, CUDA 13.0's ptxas targets 128 registers on sm_121
-// for this body and spills; with the minimum stated it allocates 232 and does not (sm_86 and sm_89
-// are unchanged).
-extern "C" __global__ __launch_bounds__(256, 1) void days_round_mechanisms(DAYS_BUFFERS) {
+// A limit of 168 registers admits six 64-thread blocks per SM. Modules 1–5 fit
+// without spilling on these targets. The others spill or already fit. On sm_121
+// the explicit one-block minimum avoids spills from the compiler's default limit.
+#if (__CUDA_ARCH__ == 860 || __CUDA_ARCH__ == 890) && DAYS_ROUND_MODULE <= 5
+#define MECHANISMS_BOUNDS __maxnreg__(168)
+#else
+#define MECHANISMS_BOUNDS __launch_bounds__(256, 1)
+#endif
+extern "C" __global__ MECHANISMS_BOUNDS void days_round_mechanisms(DAYS_BUFFERS) {
     constexpr bool MECHANISMS = true;
 #include "cuda_round_body.inc"
 }
+#undef MECHANISMS_BOUNDS
 #endif
 
 // Both round-control launches use 32 whole warps. NONE is the unsigned
@@ -11756,7 +11766,7 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_import(DAYS_BU
                 continue;
             }
             for (ulong record = 0; record < written; ++record) {
-                ulong physical = (head + count + record) % max(capacity, 1ul);
+                ulong physical = ring_slot(head, count + record, capacity);
                 ulong target = offset + physical * CHANNEL_EVENT_WORDS;
                 ulong from = source + record * CHANNEL_EVENT_WORDS;
                 for (uint word = 0; word < CHANNEL_EVENT_WORDS; ++word) {
@@ -11772,7 +11782,7 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_import(DAYS_BU
                 ulong entry = active + active_count * ACTIVE_STREAM_ENTRY_WORDS;
                 active_count += 1;
                 stream_state[entry] = stream;
-                ulong first = offset + (head % max(capacity, 1ul)) * CHANNEL_EVENT_WORDS;
+                ulong first = offset + head * CHANNEL_EVENT_WORDS;
                 for (uint word = 0; word < 4; ++word) {
                     stream_state[entry + 1 + word] = stream_records[first + word];
                 }
