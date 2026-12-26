@@ -12478,8 +12478,13 @@ kernel void days_exchange_merge(
                 }
             }
         }
+        // Each channel has a successor in this prefix, at least the service marker.
+        // Load adjacent counts together, but publish nonempty batches in order.
+        ulong second_stream = NONE;
+        ulong second_written = 0;
         for (ulong index = 0; index < declared_count; ++index) {
-            ulong stream = stream_state[declared + index];
+            bool first = (index & 1ul) == 0;
+            ulong stream = first ? stream_state[declared + index] : second_stream;
             RECORD_MERGE(params, stream_state, target, MA_STREAMS_READ, 1);
             if (stream >= params[P_SERVICE_STREAM_BASE]) {
                 break;
@@ -12487,9 +12492,23 @@ kernel void days_exchange_merge(
 #ifdef DAYS_MERGE_AUDIT
             visibility_audit(target, stream, params, stream_state, stream_records);
 #endif
-            ulong written = stream_state[
-                params[P_CHANNEL_BATCH_OFFSET] + stream * CHANNEL_BATCH_WORDS
-            ];
+            ulong written = second_written;
+            if (first) {
+                second_stream = stream_state[declared + index + 1];
+                written = stream_state[params[P_CHANNEL_BATCH_OFFSET] + stream * CHANNEL_BATCH_WORDS];
+                if (second_stream < params[P_SERVICE_STREAM_BASE]) {
+                    second_written = stream_state[
+                        params[P_CHANNEL_BATCH_OFFSET] + second_stream * CHANNEL_BATCH_WORDS
+                    ];
+                    if ((written | second_written) == 0) {
+                        ++index;
+                        RECORD_MERGE(params, stream_state, target, MA_STREAMS_READ, 1);
+#ifdef DAYS_MERGE_AUDIT
+                        visibility_audit(target, second_stream, params, stream_state, stream_records);
+#endif
+                    }
+                }
+            }
             if (written == 0) {
                 continue;
             }

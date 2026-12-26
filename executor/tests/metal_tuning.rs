@@ -82,6 +82,26 @@ fn metal_retains_only_winning_children_that_fit_the_attempt() {
 }
 
 #[test]
+fn metal_merge_skips_an_empty_pair_without_reading_past_service() {
+    let merge = METAL
+        .split_once("kernel void days_exchange_merge(")
+        .unwrap()
+        .1;
+    let (_, channels) = merge
+        .split_once("if (stream >= params[P_SERVICE_STREAM_BASE])")
+        .unwrap();
+    let (_, second) = channels
+        .split_once("stream_state[declared + index + 1]")
+        .unwrap();
+    let (_, pair) = second
+        .split_once("if (second_stream < params[P_SERVICE_STREAM_BASE])")
+        .unwrap();
+    let (skip, _) = pair.split_once("if (written == 0)").unwrap();
+    assert!(skip.contains("(written | second_written) == 0"));
+    assert!(skip.contains("++index;"));
+}
+
+#[test]
 fn cuda_retains_the_continuation_fast_path() {
     for token in [
         "L_SAME_TIME_CONTINUATIONS",
