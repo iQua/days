@@ -6,6 +6,8 @@
 //! directly, avoiding a host allocation and upload for each one.
 
 /// The length in words of an all-zero plane. Like an uploaded host plane, it is at least one word.
+/// Metal uses only the length for initially empty stream rings. It writes each record in full
+/// before publishing the slot, so unused slots need no clearing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ZeroPlane(usize);
 

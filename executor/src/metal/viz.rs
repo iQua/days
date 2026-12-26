@@ -566,7 +566,7 @@ pub(super) trait Wave {
 }
 impl Wave for () {}
 
-fn host_wait(queue_meta: &[u64], base: usize, queue_records: &[u64]) -> u128 {
+fn host_wait(queue_meta: &[u64], base: usize, queue_records: &SharedBuffer) -> u128 {
     let count = queue_meta[base + 3] as usize;
     if count == 0 {
         return 0;
@@ -576,7 +576,7 @@ fn host_wait(queue_meta: &[u64], base: usize, queue_records: &[u64]) -> u128 {
     let mut pos = queue_meta[base + 2] as usize;
     let mut bytes = 0u128;
     for _ in 0..count {
-        bytes += u128::from(queue_records[(offset + pos) * EVENT_WORDS + 9]);
+        bytes += u128::from(queue_records.word((offset + pos) * EVENT_WORDS + 9));
         pos += 1;
         if pos == cap {
             pos = 0;
@@ -658,7 +658,7 @@ impl Wave for WindowReader<'_> {
         let h = u128_at(control, CONTROL_HORIZON_LO);
         let node_state = buffers.planes[2].as_slice();
         let queue_meta = buffers.planes[9].as_slice();
-        let queue_records = buffers.planes[10].as_slice();
+        let queue_records = &buffers.planes[10];
         let summary = buffers.planes[14].as_slice();
         let scheduler = buffers.planes[27].as_slice();
         let pfc_offset =

@@ -116,3 +116,18 @@ fn metal_forces_the_timer_heap_removal_inline_as_cuda_does() {
         "Metal's timer-heap removal must be force-inlined like CUDA's",
     );
 }
+
+#[test]
+fn metal_does_not_upload_spare_ring_capacity() {
+    let upload = include_str!("../src/metal.rs")
+        .split_once("impl MetalBuffers {")
+        .unwrap()
+        .1
+        .split_once("fn bind(")
+        .unwrap()
+        .0;
+    for plane in ["queue_records", "stream_records"] {
+        assert!(upload.contains(&format!("PlaneSource::Ring(plan.{plane}.len())")));
+    }
+    assert!(!include_str!("../src/metal/viz.rs").contains("planes[10].as_slice()"));
+}
