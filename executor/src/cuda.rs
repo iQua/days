@@ -5468,7 +5468,6 @@ impl CudaBuffer {
         stream: &Arc<CudaStream>,
         plane: ZeroPlane,
         provisioning: CudaProvisioning,
-        index: usize,
     ) -> Result<Self, cudarc::driver::DriverError> {
         let len = plane.len();
         let storage = match provisioning {
@@ -5476,13 +5475,8 @@ impl CudaBuffer {
             CudaProvisioning::Managed => {
                 stream.context().bind_to_thread()?;
                 let mut allocation = unsafe { stream.context().alloc_unified::<u64>(len, true) }?;
-                // A second large managed clear behind the queue can delay the first round.
-                // Fill the queue here so the stream remains free to clear the ring buffers.
-                if index == QUEUE_RECORDS_PLANE {
-                    allocation.as_mut_slice()?.fill(0);
-                } else {
-                    stream.memset_zeros(&mut allocation)?;
-                }
+                // First touch on the CPU avoids stalling the first wave on managed clears.
+                allocation.as_mut_slice()?.fill(0);
                 CudaBufferStorage::Managed(allocation)
             }
         };
@@ -5758,7 +5752,7 @@ impl CudaBuffers {
         .map(|(index, source)| {
             match source {
                 PlaneSource::Host(words) => CudaBuffer::from_host(stream, words, provisioning),
-                PlaneSource::Zero(plane) => CudaBuffer::zeroed(stream, plane, provisioning, index),
+                PlaneSource::Zero(plane) => CudaBuffer::zeroed(stream, plane, provisioning),
             }
             .map_err(|error| driver_error(format!("result plane {index} upload"), error))
         })
