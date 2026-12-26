@@ -160,15 +160,15 @@ fn ep32_confirmation_does_not_consume_the_output_deadline() {
         .output()
         .unwrap();
 
-    // Scalar at this cut. Confirmation hashes the full 1.8 GB Summary.
+    // Scalar at this cut. Confirmation hashes all 1,784,056,974 bytes of the Summary.
     let bytes = std::fs::read(trace).unwrap();
     let end = bytes.last_chunk::<96>().unwrap();
     assert_eq!(&end[..12], b"DVIZ\x02\0\x05\0\x60\0\0\0");
     assert_eq!(&end[12..24], &bytes[12..24]);
     assert_eq!(&end[32..40], &35u64.to_le_bytes());
-    assert_eq!(&end[40..56], &5943u128.to_le_bytes());
-    assert_eq!(&end[80..88], &1_812_396_855u64.to_le_bytes());
-    assert_eq!(&end[88..96], &0x5ffd_c95d_2f9f_8503u64.to_le_bytes());
+    assert_eq!(&end[40..56], &4_604u128.to_le_bytes());
+    assert_eq!(&end[80..88], &1_784_056_974u64.to_le_bytes());
+    assert_eq!(&end[88..96], &0x9020_6895_f4a3_1a01u64.to_le_bytes());
     assert!(
         output.status.success(),
         "{}",

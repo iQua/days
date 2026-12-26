@@ -78,7 +78,7 @@ constant uint C_HORIZON_HI = 6;
 constant uint C_RUN_END_LO = 7;
 constant uint C_RUN_END_HI = 8;
 constant uint C_ROUNDS = 9;
-constant uint C_TRANSITIONS = 10;
+constant uint C_DRAIN_SHIFT = 10;
 constant uint C_OUTBOX = 11;
 constant uint C_OBSERVED = 12;
 constant uint C_DEPARTURES = 13;
@@ -736,6 +736,8 @@ constant uint L_FINISHED = 0;
 constant uint L_TRANSITIONS = 1;
 constant uint L_ERROR = 2;
 constant uint L_ERROR_ARENA = 3;
+// A capacity fault replaces the success count with its arena.
+constant uint L_SAME_TIME_CONTINUATIONS = L_ERROR_ARENA;
 constant uint L_ERROR_NODE = 4;
 constant uint L_ERROR_CAPACITY = 5;
 constant uint L_ERROR_DEMAND = 6;
@@ -1435,6 +1437,12 @@ inline void active_remove(
     );
 }
 
+// A live ring has head < capacity and advances by at most capacity.
+// A single subtraction therefore wraps any stream or packet queue index.
+inline ulong ring_index(ulong index, ulong capacity) {
+    return index < capacity ? index : index - capacity;
+}
+
 inline bool stream_push(
     ulong node,
     ulong stream,
@@ -1461,14 +1469,14 @@ inline bool stream_push(
         return false;
     }
     if (params[P_STREAM_ORDER_CHECKS] != 0 && count != 0) {
-        ulong tail = (head + count - 1) % max(capacity, 1ul);
+        ulong tail = ring_index(head + count - 1, capacity);
         ulong tail_word = offset + tail * ulong(stream_record_words(stream, params));
         if (!stored_word_thread_key_less(stream_records, tail_word, record)) {
             set_semantic_error(error, 39, node);
             return false;
         }
     }
-    ulong physical = (head + count) % max(capacity, 1ul);
+    ulong physical = ring_index(head + count, capacity);
     encode_stream_record(
         record,
         stream,
@@ -1583,6 +1591,40 @@ inline bool active_key_less(
     return false;
 }
 
+inline bool thread_stored_key_less(const thread ulong *child, const device ulong *head) {
+    for (uint word = E_TIME; word <= E_SEQUENCE; ++word) {
+        if (child[word] != head[word]) {
+            return child[word] < head[word];
+        }
+    }
+    return false;
+}
+
+// The active entries include the fallback heap and every nonempty stream.
+inline bool child_precedes_lp_next_key(
+    ulong node,
+    const thread ulong *child,
+    const device ulong *params,
+    const device ulong *fel_meta,
+    const device ulong *fel_records,
+    const device ulong *stream_state
+) {
+    if (params[P_STREAMS_ENABLED] == 0) {
+        ulong heap = node * META_WORDS;
+        return fel_meta[heap + 3] == 0 ||
+            thread_stored_key_less(child, fel_records + fel_meta[heap] * EVENT_WORDS);
+    }
+    ulong meta = params[P_LP_STREAM_META_OFFSET] + node * LP_STREAM_META_WORDS;
+    ulong active = stream_state[meta + 2];
+    for (ulong i = 0; i < stream_state[meta + 3]; ++i) {
+        ulong entry = active + i * ACTIVE_STREAM_ENTRY_WORDS;
+        if (!thread_stored_key_less(child, stream_state + entry + 1)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 inline bool fel_peek(
     ulong node,
     const device ulong *params,
@@ -1633,8 +1675,7 @@ inline bool fel_peek(
         if (stream_state[base + 3] == 0) {
             return false;
         }
-        ulong capacity = stream_state[base + 1];
-        ulong physical = stream_state[base + 2] % max(capacity, 1ul);
+        ulong physical = stream_state[base + 2];
         decode_stream_record(
             stream_records + stream_record_offset(
                 selected_stream,
@@ -1738,18 +1779,18 @@ inline bool fel_pop_selected(
     ulong capacity = stream_state[base + 1];
     ulong head = stream_state[base + 2];
     ulong count = stream_state[base + 3] - 1;
-    stream_state[base + 2] = (head + 1) % max(capacity, 1ul);
+    ulong next_head = ring_index(head + 1, capacity);
+    stream_state[base + 2] = next_head;
     stream_state[base + 3] = count;
     RECORD_CHANNEL_POP(params, stream_state, selected_stream);
     if (count == 0) {
         active_remove(node, selected_active, params, stream_state);
     } else {
-        ulong physical = stream_state[base + 2] % max(capacity, 1ul);
         active_update_stream_key(
             node,
             selected_active,
             selected_stream,
-            physical,
+            next_head,
             params,
             stream_state,
             stream_records
@@ -1832,7 +1873,7 @@ inline bool queue_push(
         set_capacity_error(error, ARENA_QUEUE, node, capacity, count + 1);
         return false;
     }
-    ulong physical = (head + count) % max(capacity, 1ul);
+    ulong physical = ring_index(head + count, capacity);
     copy_thread_to_device(record, records, offset + physical);
     meta[base + 3] = count + 1;
     RECORD_QUEUE_HIGH_WATER(params, meta, node, count + 1);
@@ -1914,25 +1955,25 @@ inline bool source_queue_insert(
         // shift only the prefix toward the head, leaving the queued data in place.
         ulong run = 0;
         while (run < count) {
-            ulong slot = offset + (head + run) % capacity;
+            ulong slot = offset + ring_index(head + run, capacity);
             if (!roce_control_kind(records[slot * EVENT_WORDS + PK_KIND]) ||
                 !source_queue_key_less_or_equal(records, slot, record, true)) {
                 break;
             }
             run += 1;
         }
-        ulong position = (head + run) % capacity;
+        ulong position = ring_index(head + run, capacity);
         if (run < count) {
-            ulong first = (head + capacity - 1) % capacity;
+            ulong first = (head == 0 ? capacity : head) - 1;
             for (ulong index = 0; index < run; ++index) {
                 copy_device_record(
                     records,
-                    offset + (head + index) % capacity,
+                    offset + ring_index(head + index, capacity),
                     records,
-                    offset + (first + index) % capacity
+                    offset + ring_index(first + index, capacity)
                 );
             }
-            position = (first + run) % capacity;
+            position = ring_index(first + run, capacity);
             meta[base + 2] = first;
         }
         copy_thread_to_device(record, records, offset + position);
@@ -1943,18 +1984,18 @@ inline bool source_queue_insert(
     ulong insertion = count;
     while (insertion != 0) {
         ulong previous = insertion - 1;
-        ulong previous_slot = offset + (head + previous) % max(capacity, 1ul);
+        ulong previous_slot = offset + ring_index(head + previous, capacity);
         if (source_queue_key_less_or_equal(records, previous_slot, record, false)) {
             break;
         }
-        ulong destination = offset + (head + insertion) % max(capacity, 1ul);
+        ulong destination = offset + ring_index(head + insertion, capacity);
         copy_device_record(records, previous_slot, records, destination);
         insertion = previous;
     }
     copy_thread_to_device(
         record,
         records,
-        offset + (head + insertion) % max(capacity, 1ul)
+        offset + ring_index(head + insertion, capacity)
     );
     meta[base + 3] = count + 1;
     RECORD_QUEUE_HIGH_WATER(params, meta, node, count + 1);
@@ -1976,7 +2017,7 @@ inline bool queue_pop(
         return false;
     }
     copy_device_to_thread(records, offset + head, record);
-    meta[base + 2] = (head + 1) % max(capacity, 1ul);
+    meta[base + 2] = ring_index(head + 1, capacity);
     meta[base + 3] = count - 1;
     return true;
 }
@@ -1999,11 +2040,11 @@ inline bool queue_remove_at(
     if (logical == 0) {
         return queue_pop(node, meta, records, record);
     }
-    ulong physical = (head + logical) % max(capacity, 1ul);
+    ulong physical = ring_index(head + logical, capacity);
     copy_device_to_thread(records, offset + physical, record);
     for (ulong cursor = logical; cursor + 1 < count; ++cursor) {
-        ulong source = offset + (head + cursor + 1) % max(capacity, 1ul);
-        ulong target = offset + (head + cursor) % max(capacity, 1ul);
+        ulong source = offset + ring_index(head + cursor + 1, capacity);
+        ulong target = offset + ring_index(head + cursor, capacity);
         copy_device_record(records, source, records, target);
     }
     meta[base + 3] = count - 1;
@@ -2344,6 +2385,42 @@ inline bool append_remote(
     return true;
 }
 
+inline bool build_child(
+    ulong node, const thread ulong *parent,
+    ulong target, ulong kind, ulong time,
+    const thread ulong *packet,
+    device ulong *error,
+    device ulong *node_state,
+    thread ulong *child
+) {
+    ulong node_base = node * NODE_WORDS;
+    ulong sequence = node_state[node_base + N_NEXT_ORIGIN];
+    if (sequence == NONE) {
+        set_semantic_error(error, 1, node);
+        return false;
+    }
+    node_state[node_base + N_NEXT_ORIGIN] = sequence + 1;
+    child[E_TIME] = time;
+    child[E_PHASE] = event_phase(kind);
+    child[E_ORIGIN] = node;
+    child[E_SEQUENCE] = sequence;
+    child[E_TARGET] = target;
+    child[E_KIND] = kind;
+    child[E_PAYLOAD] = packet[PK_ID];
+    child[PK_ID] = packet[PK_ID];
+    child[PK_FLOW] = packet[PK_FLOW];
+    child[PK_SIZE] = packet[PK_SIZE];
+    child[PK_KIND] = packet[PK_KIND];
+    child[PK_META_0] = packet[PK_META_0];
+    child[PK_META_1] = packet[PK_META_1];
+    child[PK_META_2] = packet[PK_META_2];
+    if (!key_less(parent, child)) {
+        set_semantic_error(error, 2, node);
+        return false;
+    }
+    return true;
+}
+
 [[gnu::noinline]]
 inline bool emit_child(
     ulong node,
@@ -2363,30 +2440,8 @@ inline bool emit_child(
     device ulong *stream_records,
     device ulong *tcp_state
 ) {
-    ulong node_base = node * NODE_WORDS;
-    ulong sequence = node_state[node_base + N_NEXT_ORIGIN];
-    if (sequence == NONE) {
-        set_semantic_error(error, 1, node);
-        return false;
-    }
-    node_state[node_base + N_NEXT_ORIGIN] = sequence + 1;
     ulong child[EVENT_WORDS];
-    child[E_TIME] = time;
-    child[E_PHASE] = event_phase(kind);
-    child[E_ORIGIN] = node;
-    child[E_SEQUENCE] = sequence;
-    child[E_TARGET] = target;
-    child[E_KIND] = kind;
-    child[E_PAYLOAD] = packet[PK_ID];
-    child[PK_ID] = packet[PK_ID];
-    child[PK_FLOW] = packet[PK_FLOW];
-    child[PK_SIZE] = packet[PK_SIZE];
-    child[PK_KIND] = packet[PK_KIND];
-    child[PK_META_0] = packet[PK_META_0];
-    child[PK_META_1] = packet[PK_META_1];
-    child[PK_META_2] = packet[PK_META_2];
-    if (!key_less(parent, child)) {
-        set_semantic_error(error, 2, node);
+    if (!build_child(node, parent, target, kind, time, packet, error, node_state, child)) {
         return false;
     }
     if (target == node) {
@@ -3066,7 +3121,7 @@ inline bool scheduler_first_packet_for_class(
     ulong head = queue_meta[meta_base + 2];
     ulong count = queue_meta[meta_base + 3];
     for (ulong logical = 0; logical < count; ++logical) {
-        ulong physical = (head + logical) % max(capacity, 1ul);
+        ulong physical = ring_index(head + logical, capacity);
         ulong record_base = (offset + physical) * EVENT_WORDS;
         if (DAYS_MECHANISMS && paused_mask != 0 &&
             ((paused_mask >> pfc_packet_priority(
@@ -3391,7 +3446,7 @@ inline bool sp_queue_insert(
         ];
     ulong insertion = count;
     for (ulong logical = 0; logical < count; ++logical) {
-        ulong physical = (head + logical) % max(capacity, 1ul);
+        ulong physical = ring_index(head + logical, capacity);
         ulong record_base = (offset + physical) * EVENT_WORDS;
         ulong queued_class = queue_records[record_base + PK_FLOW] % class_count;
         ulong queued_priority =
@@ -3404,14 +3459,14 @@ inline bool sp_queue_insert(
         }
     }
     for (ulong logical = count; logical > insertion; --logical) {
-        ulong source = offset + (head + logical - 1) % max(capacity, 1ul);
-        ulong target = offset + (head + logical) % max(capacity, 1ul);
+        ulong source = offset + ring_index(head + logical - 1, capacity);
+        ulong target = offset + ring_index(head + logical, capacity);
         copy_device_record(queue_records, source, queue_records, target);
     }
     copy_thread_to_device(
         record,
         queue_records,
-        offset + (head + insertion) % max(capacity, 1ul)
+        offset + ring_index(head + insertion, capacity)
     );
     queue_meta[meta_base + 3] = count + 1;
     RECORD_QUEUE_HIGH_WATER(params, queue_meta, node, count + 1);
@@ -5143,7 +5198,7 @@ inline ulong credit_queue_row(
         ulong candidate = NONE;
         ulong size = 0;
         for (ulong logical = 0; logical < count; ++logical) {
-            ulong record_base = (offset + (head + logical) % capacity) * EVENT_WORDS;
+            ulong record_base = (offset + ring_index(head + logical, capacity)) * EVENT_WORDS;
             if (queue_records[record_base + PK_FLOW] % class_count == class_index) {
                 candidate = logical;
                 size = queue_records[record_base + PK_SIZE];
@@ -5211,9 +5266,11 @@ inline bool pfc_priority_paused(
 
 inline ulong pfc_paused_mask(ulong row, const device ulong *scheduler_state) {
     ulong mask = 0;
-    for (ulong priority = 0; priority < 8; ++priority) {
-        if (pfc_priority_paused(row, priority, scheduler_state)) {
-            mask |= 1ul << priority;
+    ulong words = scheduler_state[row + 2];
+    for (ulong word = 0; word < words; ++word) {
+        ulong base = scheduler_state[row + 3] + word;
+        for (uint priority = 0; priority < 8; ++priority) {
+            mask |= ulong(scheduler_state[base + priority * words] != 0) << priority;
         }
     }
     return mask;
@@ -5234,7 +5291,7 @@ inline ulong pfc_first_eligible(
     ulong head = queue_meta[meta_base + 2];
     ulong count = queue_meta[meta_base + 3];
     for (ulong logical = 0; logical < count; ++logical) {
-        ulong record_base = (offset + (head + logical) % max(capacity, 1ul)) * EVENT_WORDS;
+        ulong record_base = (offset + ring_index(head + logical, capacity)) * EVENT_WORDS;
         ulong priority =
             pfc_packet_priority(queue_records + record_base, params, scheduler_state);
         if (((paused_mask >> priority) & 1ul) == 0) {
@@ -5252,7 +5309,7 @@ inline void pfc_copy_queue_record(
     thread ulong *record
 ) {
     ulong meta_base = node * QUEUE_META_WORDS;
-    ulong physical = (queue_meta[meta_base + 2] + logical) % max(queue_meta[meta_base + 1], 1ul);
+    ulong physical = ring_index(queue_meta[meta_base + 2] + logical, queue_meta[meta_base + 1]);
     copy_device_to_thread(queue_records, queue_meta[meta_base] + physical, record);
 }
 
@@ -10082,24 +10139,16 @@ inline bool dispatch_tx_complete(
                 }
             }
             node_state[node_base + N_READY_PENDING] = 1;
-            return emit_child(
-                node,
-                event,
-                node,
-                TX_READY,
-                event[E_TIME],
-                next,
-                error,
-                params,
-                node_state,
-                fel_meta,
-                fel_records,
-                remote_meta,
-                remote_staging,
-                stream_state,
-                stream_records,
-                tcp_state
-            );
+            // Return this sole same-time child in the consumed event, including for HPCC.
+            ulong child[EVENT_WORDS];
+            if (!build_child(
+                node, event, node, TX_READY, event[E_TIME], next, error, node_state, child
+            )) {
+                return false;
+            }
+            for (uint word = 0; word < EVENT_WORDS; ++word) {
+                event[word] = child[word];
+            }
         }
         return true;
     }
@@ -10346,8 +10395,9 @@ inline bool dispatch_switch_remote(
                     return false;
                 }
                 ulong meta_base = node * QUEUE_META_WORDS;
-                ulong physical = (queue_meta[meta_base + 2] + position) %
-                    max(queue_meta[meta_base + 1], 1ul);
+                ulong physical = ring_index(
+                    queue_meta[meta_base + 2] + position, queue_meta[meta_base + 1]
+                );
                 ulong record_base = (queue_meta[meta_base] + physical) * EVENT_WORDS;
                 for (uint word = PK_ID; word < EVENT_WORDS; ++word) {
                     event[word] = queue_records[record_base + word];
@@ -11488,6 +11538,46 @@ static inline ulong load_compaction_count(
     return stream_state[round_scratch_compaction_counts(params) + block];
 }
 
+// Metal reduces 32-bit words. Only keys with the winning high word can
+// contribute a low word. Keep the vote independent, since NONE is a valid time.
+inline void reduce_control_simd(thread ulong &key, thread uint &vote) {
+    uint high = uint(key >> 32);
+    uint first = simd_min(high);
+    uint low = simd_min(high == first ? uint(key) : ~0u);
+    key = (ulong(first) << 32) | ulong(low);
+    vote = simd_or(vote);
+}
+
+// One thread publishes each SIMD result. Only the final winner writes device memory.
+inline bool reduce_control_group(
+    thread ulong &key,
+    thread uint &vote,
+    threadgroup ulong *keys,
+    threadgroup uint *votes,
+    uint group,
+    uint groups,
+    uint lane,
+    uint width
+) {
+    reduce_control_simd(key, vote);
+    if (lane == 0) {
+        keys[group] = key;
+        votes[group] = vote;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (group != 0) {
+        return false;
+    }
+    key = NONE;
+    vote = 0;
+    for (uint i = lane; i < groups; i += width) {
+        key = min(key, keys[i]);
+        vote |= votes[i];
+    }
+    reduce_control_simd(key, vote);
+    return lane == 0;
+}
+
 // Find the earliest valid FEL root in each threadgroup. An invalid result contributes
 // nothing to the minimum, so empty threadgroups and grid geometry cannot change the frontier.
 kernel void days_horizon_sweep(
@@ -11497,6 +11587,10 @@ kernel void days_horizon_sweep(
     const device ulong *fel_records [[buffer(8)]],
     device ulong *stream_state [[buffer(25)]],
     const device ulong *stream_records [[buffer(26)]],
+    uint group [[simdgroup_index_in_threadgroup]],
+    uint groups [[simdgroups_per_threadgroup]],
+    uint simd_lane [[thread_index_in_simdgroup]],
+    uint width [[threads_per_simdgroup]],
     uint lane [[thread_index_in_threadgroup]],
     uint block [[threadgroup_position_in_grid]],
     uint block_size [[threads_per_threadgroup]],
@@ -11514,8 +11608,8 @@ kernel void days_horizon_sweep(
     }
     ulong first = ulong(block) * ulong(block_size) + ulong(lane);
     ulong stride = ulong(blocks) * ulong(block_size);
-    ulong minimum = 0;
-    bool valid = false;
+    ulong minimum = NONE;
+    uint valid = 0;
     for (ulong node = first; node < params[P_NODE_COUNT]; node += stride) {
         ulong candidate = 0;
         bool present = fel_root_time(
@@ -11529,32 +11623,16 @@ kernel void days_horizon_sweep(
         );
         // Reuse this lookup in both worklist passes.
         store_fel_root(stream_state, params, node, present, candidate);
-        if (present && (!valid || candidate < minimum)) {
-            minimum = candidate;
-            valid = true;
+        if (present) {
+            minimum = min(minimum, candidate);
+            valid = 1;
         }
     }
-    minima[lane] = minimum;
-    validity[lane] = valid ? 1 : 0;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint stride_lanes = 512; stride_lanes != 0; stride_lanes >>= 1) {
-        if (lane < stride_lanes) {
-            if (
-                validity[lane + stride_lanes] != 0 &&
-                (
-                    validity[lane] == 0 ||
-                    minima[lane + stride_lanes] < minima[lane]
-                )
-            ) {
-                minima[lane] = minima[lane + stride_lanes];
-                validity[lane] = 1;
-            }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-    if (lane == 0) {
-        store_round_partial(stream_state, params, block, 0, minima[0]);
-        store_round_partial(stream_state, params, block, 1, ulong(validity[0]));
+    if (reduce_control_group(
+        minimum, valid, minima, validity, group, groups, simd_lane, width
+    )) {
+        store_round_partial(stream_state, params, block, 0, valid != 0 ? minimum : 0ul);
+        store_round_partial(stream_state, params, block, 1, ulong(valid));
     }
 }
 
@@ -11564,11 +11642,12 @@ kernel void days_horizon(
     device ulong *control [[buffer(0)]],
     const device ulong *params [[buffer(1)]],
     const device ulong *stream_state [[buffer(25)]],
-    uint lane [[thread_index_in_threadgroup]]
+    uint group [[simdgroup_index_in_threadgroup]],
+    uint width [[threads_per_simdgroup]],
+    uint lane [[thread_index_in_simdgroup]]
 ) {
-    threadgroup ulong minima[1024];
-    threadgroup uint validity[1024];
     if (
+        group != 0 ||
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
         control[C_CONTINUATION] != 0 ||
@@ -11576,46 +11655,20 @@ kernel void days_horizon(
     ) {
         return;
     }
-    ulong minimum = 0;
-    bool valid = false;
-    for (
-        ulong block = lane;
-        block < CONTROL_SWEEP_BLOCKS;
-        block += 1024
-    ) {
-        if (load_round_partial(stream_state, params, block, 1) == 0) {
-            continue;
-        }
-        ulong candidate = load_round_partial(stream_state, params, block, 0);
-        if (!valid || candidate < minimum) {
-            minimum = candidate;
-            valid = true;
+    ulong minimum = NONE;
+    uint valid = 0;
+    for (ulong block = lane; block < CONTROL_SWEEP_BLOCKS; block += width) {
+        if (load_round_partial(stream_state, params, block, 1) != 0) {
+            minimum = min(minimum, load_round_partial(stream_state, params, block, 0));
+            valid = 1;
         }
     }
-    minima[lane] = minimum;
-    validity[lane] = valid ? 1 : 0;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint stride = 512; stride != 0; stride >>= 1) {
-        if (lane < stride) {
-            if (
-                validity[lane + stride] != 0 &&
-                (
-                    validity[lane] == 0 ||
-                    minima[lane + stride] < minima[lane]
-                )
-            ) {
-                minima[lane] = minima[lane + stride];
-                validity[lane] = 1;
-            }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
+    reduce_control_simd(minimum, valid);
     if (lane != 0) {
         return;
     }
-    minimum = minima[0];
     if (
-        validity[0] == 0 ||
+        valid == 0 ||
         (control[C_RUN_END_HI] == 0 && minimum >= control[C_RUN_END_LO])
     ) {
         control[C_DONE] = 1;
@@ -11687,14 +11740,13 @@ kernel void days_round_reset(
             channel < params[P_CHANNEL_COUNT];
             channel += stride
         ) {
-            ulong batch =
-                params[P_CHANNEL_BATCH_OFFSET] +
-                channel * CHANNEL_BATCH_WORDS;
+            ulong batch = params[P_CHANNEL_BATCH_OFFSET] + channel * CHANNEL_BATCH_WORDS;
             ulong stream_base = channel * META_WORDS;
+            ulong capacity = max(stream_state[stream_base + 1], 1ul);
             ulong count = stream_state[stream_base + 3];
+            ulong tail = stream_state[stream_base + 2] + count;
             stream_state[batch] = 0;
-            stream_state[batch + 1] = (stream_state[stream_base + 2] + count) %
-                max(stream_state[stream_base + 1], 1ul);
+            stream_state[batch + 1] = tail < capacity ? tail : tail - capacity;
             stream_state[batch + 2] = count;
             stream_state[batch + 3] = horizon_last;
 #ifdef DAYS_MERGE_AUDIT
@@ -11708,7 +11760,6 @@ kernel void days_round_reset(
         ulong node = first;
         ulong state = node * LP_STATE_WORDS;
         lp_state[state + L_ERROR] = 0;
-        lp_state[state + L_ERROR_ARENA] = 0;
         lp_state[state + L_ERROR_NODE] = NONE;
         lp_state[state + L_ERROR_CAPACITY] = 0;
         lp_state[state + L_ERROR_DEMAND] = 0;
@@ -11753,6 +11804,7 @@ kernel void days_round_prepare(
     device ulong *remote_meta [[buffer(19)]],
     device ulong *stream_state [[buffer(25)]],
     const device ulong *stream_records [[buffer(26)]],
+    uint width [[threads_per_simdgroup]],
     uint lane [[thread_index_in_threadgroup]],
     uint block [[threadgroup_position_in_grid]],
     uint block_size [[threads_per_threadgroup]],
@@ -11831,9 +11883,14 @@ kernel void days_round_prepare(
         control[C_ACTIVE] = active;
         control[C_OUTBOX] = 0;
         control[C_CONTINUATION] = 1;
-        drain_dispatch[0] = uint(
-            (active + params[P_ROUND_THREADS] - 1) / params[P_ROUND_THREADS]
-        );
+        // Spread sparse work over SIMD groups to separate divergent event paths.
+        // Stop expanding at one group per configured thread or one per active LP.
+        uint shift = 0;
+        while ((2u << shift) <= width && (active << (shift + 1)) <= width * block_size) {
+            ++shift;
+        }
+        control[C_DRAIN_SHIFT] = shift;
+        drain_dispatch[0] = uint(((active << shift) + block_size - 1) / block_size);
         drain_dispatch[1] = 1;
         drain_dispatch[2] = 1;
     }
@@ -11868,9 +11925,12 @@ kernel void days_round(
     visible_function_table<HpccArmFn> hpcc_arms [[buffer(29)]],
 #endif
     device ulong *tcp_state [[buffer(30)]],
-    uint active_index [[thread_position_in_grid]]
+    uint slot [[thread_position_in_grid]]
 ) {
+    uint shift = uint(control[C_DRAIN_SHIFT]);
+    uint active_index = slot >> shift;
     if (
+        (slot & ((1u << shift) - 1)) != 0 ||
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
         control[C_CONTINUATION] != 1 ||
@@ -11884,42 +11944,47 @@ kernel void days_round(
         return;
     }
 
+    ulong event[EVENT_WORDS];
+    bool has_continuation = false;
     ulong dispatch_transitions = 0;
     while (dispatch_transitions < params[P_TRANSITION_CAPACITY]) {
-        ulong event[EVENT_WORDS];
-        ulong selected_active;
-        ulong selected_stream;
-        if (!fel_peek(
-            node,
-            params,
-            fel_meta,
-            fel_records,
-            stream_state,
-            stream_records,
-            event,
-            selected_active,
-            selected_stream
-        ) || !before_horizon(event[E_TIME], control)) {
-            state[L_FINISHED] = 1;
-            return;
+        ulong popped_timer_owner = NONE;
+        if (!has_continuation) {
+            ulong selected_active;
+            ulong selected_stream;
+            if (!fel_peek(
+                node,
+                params,
+                fel_meta,
+                fel_records,
+                stream_state,
+                stream_records,
+                event,
+                selected_active,
+                selected_stream
+            ) || !before_horizon(event[E_TIME], control)) {
+                state[L_FINISHED] = 1;
+                return;
+            }
+            if (!fel_pop_selected(
+                node,
+                selected_active,
+                selected_stream,
+                params,
+                fel_meta,
+                fel_records,
+                stream_state,
+                stream_records,
+                tcp_state,
+                event,
+                popped_timer_owner
+            )) {
+                set_semantic_error(state, 26, node);
+                return;
+            }
         }
-        ulong popped_timer_owner;
-        if (!fel_pop_selected(
-            node,
-            selected_active,
-            selected_stream,
-            params,
-            fel_meta,
-            fel_records,
-            stream_state,
-            stream_records,
-            tcp_state,
-            event,
-            popped_timer_owner
-        )) {
-            set_semantic_error(state, 26, node);
-            return;
-        }
+        has_continuation = false;
+        bool was_complete = event[E_KIND] == TX_COMPLETE;
         if (!hydrate_tx_complete_event(node, event, state, in_service)) {
             return;
         }
@@ -11956,7 +12021,21 @@ kernel void days_round(
         )) {
             return;
         }
-        // Check stage successors after dispatch emits the transition's events.
+        if (was_complete && event[E_KIND] == TX_READY) {
+            bool wins = child_precedes_lp_next_key(
+                node, event, params, fel_meta, fel_records, stream_state
+            );
+            has_continuation = wins && dispatch_transitions + 1 < params[P_TRANSITION_CAPACITY];
+            if (!has_continuation && !classified_push(
+                node, event, params, state, fel_meta, fel_records, stream_state, stream_records, tcp_state
+            )) {
+                return;
+            }
+            if (wins && state[L_SAME_TIME_CONTINUATIONS] != NONE) {
+                state[L_SAME_TIME_CONTINUATIONS] += 1;
+            }
+        }
+        // Neither a completion nor its service child advances a stage.
         if (DAYS_MECHANISMS && params[P_STAGE_OFFSET] != NONE && !stage_after_event(
                 node, event, state, params, node_state, generators, fel_meta, fel_records,
                 queue_meta, queue_records, remote_meta, remote_staging, stream_state,
@@ -11980,6 +12059,10 @@ kernel void days_round_control_sweep(
     const device ulong *worklist [[buffer(13)]],
     const device ulong *lp_state [[buffer(18)]],
     device ulong *stream_state [[buffer(25)]],
+    uint group [[simdgroup_index_in_threadgroup]],
+    uint groups [[simdgroups_per_threadgroup]],
+    uint simd_lane [[thread_index_in_simdgroup]],
+    uint width [[threads_per_simdgroup]],
     uint lane [[thread_index_in_threadgroup]],
     uint block [[threadgroup_position_in_grid]],
     uint block_size [[threads_per_threadgroup]],
@@ -12012,25 +12095,11 @@ kernel void days_round_control_sweep(
             break;
         }
     }
-    first_errors[lane] = first_error;
-    unfinished_lanes[lane] = unfinished;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint stride_lanes = 512; stride_lanes != 0; stride_lanes >>= 1) {
-        if (lane < stride_lanes) {
-            first_errors[lane] = min(first_errors[lane], first_errors[lane + stride_lanes]);
-            unfinished_lanes[lane] |= unfinished_lanes[lane + stride_lanes];
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-    if (lane == 0) {
-        store_round_partial(stream_state, params, block, 0, first_errors[0]);
-        store_round_partial(
-            stream_state,
-            params,
-            block,
-            1,
-            ulong(unfinished_lanes[0])
-        );
+    if (reduce_control_group(
+        first_error, unfinished, first_errors, unfinished_lanes, group, groups, simd_lane, width
+    )) {
+        store_round_partial(stream_state, params, block, 0, first_error);
+        store_round_partial(stream_state, params, block, 1, ulong(unfinished));
     }
 }
 
@@ -12040,11 +12109,12 @@ kernel void days_round_control(
     const device ulong *params [[buffer(1)]],
     const device ulong *lp_state [[buffer(18)]],
     const device ulong *stream_state [[buffer(25)]],
-    uint lane [[thread_index_in_threadgroup]]
+    uint group [[simdgroup_index_in_threadgroup]],
+    uint width [[threads_per_simdgroup]],
+    uint lane [[thread_index_in_simdgroup]]
 ) {
-    threadgroup ulong first_errors[1024];
-    threadgroup uint unfinished_lanes[1024];
     if (
+        group != 0 ||
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
         control[C_CONTINUATION] != 1
@@ -12054,38 +12124,25 @@ kernel void days_round_control(
 
     ulong first_error = NONE;
     uint unfinished = 0;
-    for (
-        ulong block = lane;
-        block < CONTROL_SWEEP_BLOCKS;
-        block += 1024
-    ) {
+    for (ulong block = lane; block < CONTROL_SWEEP_BLOCKS; block += width) {
         first_error = min(
             first_error,
             load_round_partial(stream_state, params, block, 0)
         );
         unfinished |= uint(load_round_partial(stream_state, params, block, 1) != 0);
     }
-    first_errors[lane] = first_error;
-    unfinished_lanes[lane] = unfinished;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint stride = 512; stride != 0; stride >>= 1) {
-        if (lane < stride) {
-            first_errors[lane] = min(first_errors[lane], first_errors[lane + stride]);
-            unfinished_lanes[lane] |= unfinished_lanes[lane + stride];
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
+    reduce_control_simd(first_error, unfinished);
     if (lane != 0) {
         return;
     }
-    if (first_errors[0] != NONE) {
-        ulong state = first_errors[0] * LP_STATE_WORDS;
+    if (first_error != NONE) {
+        ulong state = first_error * LP_STATE_WORDS;
         control[C_ERROR] = lp_state[state + L_ERROR];
         control[C_ERROR_ARENA] = lp_state[state + L_ERROR_ARENA];
         control[C_ERROR_NODE] = lp_state[state + L_ERROR_NODE];
         control[C_ERROR_CAPACITY] = lp_state[state + L_ERROR_CAPACITY];
         control[C_ERROR_DEMAND] = lp_state[state + L_ERROR_DEMAND];
-    } else if (unfinished_lanes[0] != 0) {
+    } else if (unfinished != 0) {
         control[C_RELAUNCHES] += 1;
     } else {
         control[C_CONTINUATION] = 2;
@@ -12422,8 +12479,13 @@ kernel void days_exchange_merge(
                 }
             }
         }
+        // Each channel has a successor in this prefix, at least the service marker.
+        // Load adjacent counts together, but publish nonempty batches in order.
+        ulong second_stream = NONE;
+        ulong second_written = 0;
         for (ulong index = 0; index < declared_count; ++index) {
-            ulong stream = stream_state[declared + index];
+            bool first = (index & 1ul) == 0;
+            ulong stream = first ? stream_state[declared + index] : second_stream;
             RECORD_MERGE(params, stream_state, target, MA_STREAMS_READ, 1);
             if (stream >= params[P_SERVICE_STREAM_BASE]) {
                 break;
@@ -12431,9 +12493,23 @@ kernel void days_exchange_merge(
 #ifdef DAYS_MERGE_AUDIT
             visibility_audit(target, stream, params, stream_state, stream_records);
 #endif
-            ulong written = stream_state[
-                params[P_CHANNEL_BATCH_OFFSET] + stream * CHANNEL_BATCH_WORDS
-            ];
+            ulong written = second_written;
+            if (first) {
+                second_stream = stream_state[declared + index + 1];
+                written = stream_state[params[P_CHANNEL_BATCH_OFFSET] + stream * CHANNEL_BATCH_WORDS];
+                if (second_stream < params[P_SERVICE_STREAM_BASE]) {
+                    second_written = stream_state[
+                        params[P_CHANNEL_BATCH_OFFSET] + second_stream * CHANNEL_BATCH_WORDS
+                    ];
+                    if ((written | second_written) == 0) {
+                        ++index;
+                        RECORD_MERGE(params, stream_state, target, MA_STREAMS_READ, 1);
+#ifdef DAYS_MERGE_AUDIT
+                        visibility_audit(target, second_stream, params, stream_state, stream_records);
+#endif
+                    }
+                }
+            }
             if (written == 0) {
                 continue;
             }
@@ -12450,8 +12526,7 @@ kernel void days_exchange_merge(
                 active_count += 1;
                 RECORD_MERGE(params, stream_state, target, MA_APPENDED, 1);
                 stream_state[entry] = stream;
-                ulong capacity = stream_state[stream_base + 1];
-                ulong physical = stream_state[stream_base + 2] % max(capacity, 1ul);
+                ulong physical = stream_state[stream_base + 2];
                 ulong record = stream_record_offset(
                     stream,
                     physical,

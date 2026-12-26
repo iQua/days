@@ -610,16 +610,22 @@ fn both_cuda_round_kernels_include_one_body_without_a_forwarding_function() {
         !CUDA.contains("DAYS_BUFFER_ARGS"),
         "no forwarded argument list"
     );
-    // Request one resident block per SM for the mechanisms kernel. With only
-    // `__launch_bounds__(256)`, CUDA 13.0 ptxas targets 128 registers on sm_121
-    // and spills. The plain kernel keeps its own launch bounds.
+    // The cap and the launch bounds are mutually exclusive. Keep the explicit
+    // one-block minimum on sm_121, where the cap would spill.
+    assert!(CUDA.contains(
+        "#if (__CUDA_ARCH__ == 860 || __CUDA_ARCH__ == 890) && DAYS_ROUND_MODULE <= 5\n\
+         #define MECHANISMS_BOUNDS __maxnreg__(168)\n\
+         #else\n\
+         #define MECHANISMS_BOUNDS __launch_bounds__(256, 1)\n\
+         #endif"
+    ));
     for (build, bounds, value) in [
-        ("days_round", "256", "false"),
-        ("days_round_mechanisms", "256, 1", "true"),
+        ("days_round", "__launch_bounds__(256)", "false"),
+        ("days_round_mechanisms", "MECHANISMS_BOUNDS", "true"),
     ] {
         assert!(
             CUDA.contains(&format!(
-                "extern \"C\" __global__ __launch_bounds__({bounds}) void {build}(DAYS_BUFFERS) {{\n    \
+                "extern \"C\" __global__ {bounds} void {build}(DAYS_BUFFERS) {{\n    \
                  constexpr bool MECHANISMS = {value};\n#include \"cuda_round_body.inc\"\n}}"
             )),
             "{build}"
@@ -673,7 +679,7 @@ fn each_round_kernel_is_built_into_its_own_module() {
         .expect("the mechanisms branch")
         + plain;
     let end = CUDA[split..]
-        .find("#endif\n")
+        .find("#undef MECHANISMS_BOUNDS\n#endif\n")
         .expect("the end of the branches")
         + split;
     assert!(CUDA[plain..split].contains("void days_round(DAYS_BUFFERS)"));

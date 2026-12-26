@@ -224,6 +224,11 @@ fn producers_write_their_rings_without_atomics_or_a_modulo() {
             check_cuda_bitmap_hook(streams)
         });
         let streams = production(shared.as_deref().unwrap_or(streams));
+        if backend == "CUDA" {
+            assert!(streams.contains("if (written == 0 && receiver != 0)"));
+            assert!(streams.contains("stream_state[receiver] = channel | CHANNEL_READY;"));
+            assert!(streams.contains("record[E_TIME] <= stream_state[order_limit(params)]"));
+        }
         for fragment in [
             "ulong tail = stream_state[batch + 1];",
             "ulong pending = stream_state[batch + 2];",
@@ -277,9 +282,19 @@ fn the_reset_snapshots_each_channel_tail_and_count() {
         let body = production(kernel_body(source, start, end));
         for fragment in [
             "stream_state[batch] = 0;",
-            "stream_state[batch + 1] = (stream_state[stream_base + 2] + count) %",
+            if backend == "Metal" {
+                "stream_state[batch + 1] = tail < capacity ? tail : tail - capacity;"
+            } else {
+                "stream_state[batch + 1] = ring_slot(
+                stream_state[stream_base + 2], count, stream_state[stream_base + 1]
+            );"
+            },
             "stream_state[batch + 2] = count;",
-            "stream_state[batch + 3] = horizon_last;",
+            if backend == "CUDA" {
+                "stream_state[params[P_CHANNEL_BATCH_OFFSET] + stream * CHANNEL_BATCH_WORDS + 3] = slot;"
+            } else {
+                "stream_state[batch + 3] = horizon_last;"
+            },
         ] {
             assert!(
                 body.contains(fragment),
@@ -314,12 +329,31 @@ fn merge_publishes_the_inbound_channel_prefix() {
             ),
         ),
     ] {
-        let production = production(body);
+        let production = production(body)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if backend == "CUDA" {
+            let pass = "for (uint i = 0; i < GROUP; ++i)";
+            assert_eq!(production.matches(pass).count(), 2);
+            assert_eq!(production.matches("stream_state[first + i]").count(), 1);
+            assert!(production.contains("constexpr uint GROUP = 32 / sizeof(ulong);"));
+            assert!(production.contains("first += GROUP"));
+            assert!(production.contains("first + i < end ? stream_state[first + i] : 0"));
+            assert!(production.contains("ids[i] = marked & ~CHANNEL_READY;"));
+            assert!(production.contains("ready |= uint((marked & CHANNEL_READY) != 0) << i;"));
+            assert!(production.contains("uint selected = __ffs(ready) - 1; ready &= ready - 1;"));
+            let (scan, publish) = production.split_once("while (ready != 0)").unwrap();
+            assert!(!scan.contains("P_CHANNEL_BATCH_OFFSET"));
+            assert!(publish.contains("if (i == selected) { stream = ids[i];"));
+            assert!(publish.contains("stream_state[first + selected] = stream;"));
+        } else {
+            assert!(production.contains("if (stream >= params[P_SERVICE_STREAM_BASE]) { break;"));
+            assert!(production.contains("if (written == 0) { continue;"));
+        }
         for fragment in [
             "ulong active_count = stream_state[meta + 3];",
-            "if (stream >= params[P_SERVICE_STREAM_BASE]) {\n                break;",
             "params[P_CHANNEL_BATCH_OFFSET] + stream * CHANNEL_BATCH_WORDS",
-            "if (written == 0) {\n                continue;",
             "stream_state[stream_base + 3] = count + written;",
             "if (count == 0) {",
         ] {

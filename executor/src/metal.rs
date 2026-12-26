@@ -56,8 +56,7 @@ use crate::{
 };
 
 const LANES: usize = 1_024;
-// Metal disables the same-time continuation bypass. LP word 3 names the error arena on
-// failure and stays zero on successful readback, preserving the zero diagnostic count.
+// LP word 3 counts winning service children unless a capacity fault needs its arena.
 const LP_SAME_TIME_CONTINUATIONS: usize = 3;
 use crate::tcp_ledger_ring::{
     LEDGER_META_HEAD, LEDGER_META_HIGH_WATER, TCP_LEDGER_META_WORDS, TCP_LEDGER_RECORD_WORDS,
@@ -940,8 +939,8 @@ pub struct MetalRun {
     pub channel_stream_capacity_distribution: Vec<crate::ChannelStreamCapacityLevel>,
     pub rounds: u64,
     pub transitions: u64,
-    /// Number of local `TxComplete` to same-time `TxReady` transitions handled by a bypass.
-    /// Metal runs these through normal event dispatch, so this diagnostic is zero.
+    /// Same-time `TxReady` children that win the next selection after `TxComplete`,
+    /// including those requeued at the transition limit.
     pub same_time_continuations: u64,
     /// Physical round attempts encoded into submitted command buffers, including termination and
     /// speculative no-op tail attempts.
@@ -4407,10 +4406,11 @@ fn queue_push_host(
     Ok(())
 }
 
-/// A plane starts with host-provided words or a specified number of zero words.
+/// Ring capacity is reserved in words. Only live records need initial contents.
 enum PlaneSource {
     Host(Vec<u64>),
     Zero(ZeroPlane),
+    Ring(usize),
 }
 
 struct SharedBuffer {
@@ -4469,8 +4469,7 @@ impl SharedBuffer {
 
     /// Allocates `words` device words without staging a host-side zero buffer.
     ///
-    /// The gather kernel overwrites every destination word before readback. Using
-    /// [`Self::new`] would allocate and copy a host vector just to overwrite it.
+    /// Gather writes its whole destination. Ring slots must be filled before publication.
     fn uninitialized(
         device: &ProtocolObject<dyn MTLDevice>,
         words: usize,
@@ -4488,7 +4487,7 @@ impl SharedBuffer {
         Ok(Self { raw, words })
     }
 
-    /// Borrows unified-memory words during readback, after the command buffer has completed.
+    /// Borrows a fully initialized plane. Ring storage must be read only at live positions.
     fn as_slice(&self) -> &[u64] {
         unsafe {
             std::slice::from_raw_parts(self.raw.contents().cast::<u64>().as_ptr(), self.words)
@@ -4650,7 +4649,7 @@ impl MetalBuffers {
                 plan.params[14] != 0,
             );
         let tcp_state = SharedBuffer::new(device, plan.tcp_state)?;
-        // Upload populated planes and let the device clear the rest.
+        // Stream rings start empty, even on a checkpoint. Initial events are in the heap.
         let host = PlaneSource::Host;
         let zero = PlaneSource::Zero;
         let planes = [
@@ -4664,7 +4663,7 @@ impl MetalBuffers {
             host(plan.fel_meta),
             host(plan.fel_records),
             host(plan.queue_meta),
-            host(plan.queue_records),
+            PlaneSource::Ring(plan.queue_records.len()),
             host(plan.in_service),
             zero(plan.outbox),
             zero(plan.worklist),
@@ -4680,15 +4679,32 @@ impl MetalBuffers {
             host(plan.inbound_producers),
             zero(plan.merge_cursors),
             host(plan.stream_state),
-            zero(plan.stream_records),
+            PlaneSource::Ring(plan.stream_records.len()),
             host(plan.scheduler_state),
         ]
         .into_iter()
         .map(|source| match source {
             PlaneSource::Host(words) => SharedBuffer::new(device, words),
             PlaneSource::Zero(plane) => SharedBuffer::zeroed(device, plane),
+            PlaneSource::Ring(words) => SharedBuffer::uninitialized(device, words),
         })
         .collect::<Result<Vec<_>, _>>()?;
+        // Packing appends to each queue from slot zero. Ignore any trailing test counters.
+        let packets = planes[10].raw.contents().cast::<u64>().as_ptr();
+        let meta = &planes[9].as_slice()[..node_count * QUEUE_META_WORDS];
+        let (queues, _) = meta.as_chunks::<QUEUE_META_WORDS>();
+        for queue in queues {
+            if queue[3] == 0 {
+                continue;
+            }
+            assert_eq!(queue[2], 0);
+            let start = queue[0] as usize * EVENT_WORDS;
+            let live = &plan.queue_records[start..][..queue[3] as usize * EVENT_WORDS];
+            // The fresh plane has the same extent as the checked source, in a separate allocation.
+            unsafe {
+                std::ptr::copy_nonoverlapping(live.as_ptr(), packets.add(start), live.len());
+            }
+        }
         Ok(Self {
             planes,
             tcp_state,
@@ -7622,6 +7638,97 @@ mod tests {
         assert_eq!(finished_plan.dispatch_capacity, 3);
     }
 
+    fn run_test_buffers(
+        direct: &super::DirectMetal,
+        buffers: &super::MetalBuffers,
+        image: &crate::SimulationImage,
+        config: MetalConfig,
+    ) -> super::MetalTiming {
+        direct
+            .run(
+                buffers,
+                config,
+                super::selected_round_kernel(image, config),
+                &mut None,
+                &mut None,
+                #[cfg(feature = "viz")]
+                (),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn unused_ring_words_do_not_affect_heap_or_stream_results() {
+        use super::{ARENA_META_WORDS, QUEUE_META_WORDS};
+        use objc2_metal::MTLBuffer;
+        use std::num::NonZeroUsize;
+
+        let image = crate::stage_sizing::tests::routed_tcp_image();
+        let executor = super::MetalExecutor::new().unwrap();
+        let direct = &executor.direct;
+        let mode = crate::ObservationMode::Full;
+        let cut = Some(100_000);
+        let mut scalar = crate::run_scalar_with_observations(&image, cut, mode).unwrap();
+        scalar.diagnostics = None;
+        let expected = crate::state_digest(&scalar, NonZeroUsize::MIN);
+        assert!(scalar.summary.received_packets > 0);
+        for streams_enabled in [false, true] {
+            let config = MetalConfig {
+                streams_enabled,
+                ..MetalConfig::default()
+            };
+            let [zero, poisoned] = [0, 0xa5].map(|byte| {
+                let mut floors = Default::default();
+                let plan = super::MetalPlan::new_with_entity_capacity_floors(
+                    &image,
+                    cut,
+                    config,
+                    mode,
+                    &mut floors,
+                    &mut Default::default(),
+                )
+                .unwrap();
+                // Every slot in both rings is spare in this starting image.
+                assert!(plan.queue_records.len() > 1);
+                assert!(!streams_enabled || plan.stream_records.len() > 1);
+                let (queues, _) = plan.queue_meta.as_chunks::<QUEUE_META_WORDS>();
+                assert!(queues.iter().all(|q| q[3] == 0));
+                let meta = &plan.stream_state[..plan.stream_layout.stream_count * ARENA_META_WORDS];
+                let (streams, _) = meta.as_chunks::<ARENA_META_WORDS>();
+                assert!(streams.iter().all(|s| s[3] == 0));
+                let buffers = super::MetalBuffers::new(&direct.device, plan).unwrap();
+                let _guard = super::metal_device_execution_guard();
+                for plane in [10, 26] {
+                    let ring = &buffers.planes[plane];
+                    // No GPU work has been submitted for these fresh shared buffers.
+                    unsafe {
+                        std::ptr::write_bytes(
+                            ring.raw.contents().cast::<u64>().as_ptr(),
+                            byte,
+                            ring.words,
+                        );
+                    }
+                }
+                let timing = run_test_buffers(direct, &buffers, &image, config);
+                buffers
+                    .finish(
+                        direct,
+                        &mut crate::RunImage::from(&image),
+                        mode,
+                        timing,
+                        &floors,
+                    )
+                    .map_err(|failure| failure.error)
+                    .unwrap()
+                    .result
+            });
+            assert_eq!(crate::state_digest(&zero, NonZeroUsize::MIN), expected);
+            assert_eq!(crate::state_digest(&poisoned, NonZeroUsize::MIN), expected);
+            assert_eq!(zero, scalar);
+            assert_eq!(zero, poisoned);
+        }
+    }
+
     #[test]
     fn direct_metal_stops_submitting_waves_at_explicit_round_limit() {
         let executor = super::MetalExecutor::new().expect("Metal executor");
@@ -7634,7 +7741,6 @@ mod tests {
                 max_transitions_per_lp_per_round: lp_budget,
                 ..MetalConfig::default()
             };
-            let round_kernel = super::selected_round_kernel(image, config);
             let mut channel_floors = Default::default();
             let mut tcp_floors = Default::default();
             let plan = super::MetalPlan::new_with_entity_capacity_floors(
@@ -7648,18 +7754,7 @@ mod tests {
             .unwrap();
             let buffers = super::MetalBuffers::new(&executor.direct.device, plan).unwrap();
             let _guard = super::metal_device_execution_guard();
-            let timing = executor
-                .direct
-                .run(
-                    &buffers,
-                    config,
-                    round_kernel,
-                    &mut None,
-                    &mut None,
-                    #[cfg(feature = "viz")]
-                    (),
-                )
-                .unwrap();
+            let timing = run_test_buffers(&executor.direct, &buffers, image, config);
             let counts = (
                 timing.wave_boundary_syncs,
                 timing.mid_round_wave_boundary_syncs,

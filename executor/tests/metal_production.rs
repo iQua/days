@@ -28,7 +28,7 @@ const GENERATOR_FLOW: FlowId = FlowId(0);
 const GENERATOR_FIRST_PACKET: PayloadId = PayloadId(0);
 
 #[test]
-fn metal_disables_same_time_continuation_bypass_and_preserves_complete_state() {
+fn metal_same_time_continuations_match_scalar_and_complete_state() {
     let image = continuation::tcp_service_continuation_image();
     let scalar = run_scalar_rounds_with_observations(&image, None, ObservationMode::Full)
         .expect("scalar continuation oracle must run");
@@ -51,9 +51,12 @@ fn metal_disables_same_time_continuation_bypass_and_preserves_complete_state() {
     let mut expected_result = scalar.result;
     expected_result.diagnostics = None;
 
-    for (streams_enabled, round_threads_per_threadgroup, max_transitions_per_lp_per_round) in
-        [(false, 32, 4_096), (true, 256, 4_096), (true, 32, 1)]
-    {
+    for (streams_enabled, round_threads_per_threadgroup, max_transitions_per_lp_per_round) in [
+        (false, 32, 4_096),
+        (true, 256, 4_096),
+        (true, 32, 1),
+        (false, 32, 1),
+    ] {
         let metal = run_metal_with_observations(
             &image,
             None,
@@ -70,11 +73,54 @@ fn metal_disables_same_time_continuation_bypass_and_preserves_complete_state() {
         assert_eq!(metal.rounds, expected_rounds);
         assert_eq!(metal.transitions, expected_transitions);
         assert_eq!(
-            metal.same_time_continuations, 0,
-            "the Metal-only specialization must compile out the diagnostic bypass at \
-             streams={streams_enabled} threadgroup={round_threads_per_threadgroup} \
+            metal.same_time_continuations, expected_continuations,
+            "streams={streams_enabled} threadgroup={round_threads_per_threadgroup} \
              transition_cap={max_transitions_per_lp_per_round}"
         );
+    }
+}
+
+#[test]
+fn metal_same_time_service_yields_to_an_earlier_timeout() {
+    let mut image = admission::after_ready(backlog_drain_image(), 1);
+    // The completion has an earlier sequence in phase 1. Its service child
+    // belongs to phase 2, after this stale timer, even though all share a time.
+    image.initial_events.push(Event {
+        key: EventKey {
+            time_ns: 1,
+            phase: event_phase(EventKind::RetransmissionTimeout),
+            origin_node: GENERATOR_SOURCE,
+            origin_seq: image.host_states[0].next_origin_seq,
+        },
+        target: GENERATOR_SOURCE,
+        kind: EventKind::RetransmissionTimeout,
+        payload: PayloadId(24),
+    });
+    image.host_states[0].next_origin_seq += 1;
+    image.initial_events.sort_by_key(|event| event.key);
+    let scalar =
+        run_scalar_rounds_with_observations(&image, Some(2), ObservationMode::Full).unwrap();
+    assert!(
+        scalar
+            .rounds
+            .iter()
+            .flat_map(|r| &r.lp_work)
+            .all(|lp| lp.same_time_continuations == 0)
+    );
+    for streams_enabled in [true, false] {
+        let metal = run_metal_with_observations(
+            &image,
+            Some(2),
+            MetalConfig {
+                streams_enabled,
+                ..MetalConfig::default()
+            },
+            ObservationMode::Full,
+        )
+        .unwrap();
+        assert_eq!(metal.transitions, 3);
+        assert_eq!(metal.same_time_continuations, 0);
+        assert_metal_full_result_matches_scalar(&metal.result, &scalar.result, "competing timeout");
     }
 }
 
