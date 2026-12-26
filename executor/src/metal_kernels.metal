@@ -1435,6 +1435,12 @@ inline void active_remove(
     );
 }
 
+// A live ring has head < capacity and advances by at most capacity.
+// A single subtraction therefore wraps any stream or packet queue index.
+inline ulong ring_index(ulong index, ulong capacity) {
+    return index < capacity ? index : index - capacity;
+}
+
 inline bool stream_push(
     ulong node,
     ulong stream,
@@ -1461,14 +1467,14 @@ inline bool stream_push(
         return false;
     }
     if (params[P_STREAM_ORDER_CHECKS] != 0 && count != 0) {
-        ulong tail = (head + count - 1) % max(capacity, 1ul);
+        ulong tail = ring_index(head + count - 1, capacity);
         ulong tail_word = offset + tail * ulong(stream_record_words(stream, params));
         if (!stored_word_thread_key_less(stream_records, tail_word, record)) {
             set_semantic_error(error, 39, node);
             return false;
         }
     }
-    ulong physical = (head + count) % max(capacity, 1ul);
+    ulong physical = ring_index(head + count, capacity);
     encode_stream_record(
         record,
         stream,
@@ -1633,8 +1639,7 @@ inline bool fel_peek(
         if (stream_state[base + 3] == 0) {
             return false;
         }
-        ulong capacity = stream_state[base + 1];
-        ulong physical = stream_state[base + 2] % max(capacity, 1ul);
+        ulong physical = stream_state[base + 2];
         decode_stream_record(
             stream_records + stream_record_offset(
                 selected_stream,
@@ -1738,18 +1743,18 @@ inline bool fel_pop_selected(
     ulong capacity = stream_state[base + 1];
     ulong head = stream_state[base + 2];
     ulong count = stream_state[base + 3] - 1;
-    stream_state[base + 2] = (head + 1) % max(capacity, 1ul);
+    ulong next_head = ring_index(head + 1, capacity);
+    stream_state[base + 2] = next_head;
     stream_state[base + 3] = count;
     RECORD_CHANNEL_POP(params, stream_state, selected_stream);
     if (count == 0) {
         active_remove(node, selected_active, params, stream_state);
     } else {
-        ulong physical = stream_state[base + 2] % max(capacity, 1ul);
         active_update_stream_key(
             node,
             selected_active,
             selected_stream,
-            physical,
+            next_head,
             params,
             stream_state,
             stream_records
@@ -1832,7 +1837,7 @@ inline bool queue_push(
         set_capacity_error(error, ARENA_QUEUE, node, capacity, count + 1);
         return false;
     }
-    ulong physical = (head + count) % max(capacity, 1ul);
+    ulong physical = ring_index(head + count, capacity);
     copy_thread_to_device(record, records, offset + physical);
     meta[base + 3] = count + 1;
     RECORD_QUEUE_HIGH_WATER(params, meta, node, count + 1);
@@ -1914,25 +1919,25 @@ inline bool source_queue_insert(
         // shift only the prefix toward the head, leaving the queued data in place.
         ulong run = 0;
         while (run < count) {
-            ulong slot = offset + (head + run) % capacity;
+            ulong slot = offset + ring_index(head + run, capacity);
             if (!roce_control_kind(records[slot * EVENT_WORDS + PK_KIND]) ||
                 !source_queue_key_less_or_equal(records, slot, record, true)) {
                 break;
             }
             run += 1;
         }
-        ulong position = (head + run) % capacity;
+        ulong position = ring_index(head + run, capacity);
         if (run < count) {
-            ulong first = (head + capacity - 1) % capacity;
+            ulong first = (head == 0 ? capacity : head) - 1;
             for (ulong index = 0; index < run; ++index) {
                 copy_device_record(
                     records,
-                    offset + (head + index) % capacity,
+                    offset + ring_index(head + index, capacity),
                     records,
-                    offset + (first + index) % capacity
+                    offset + ring_index(first + index, capacity)
                 );
             }
-            position = (first + run) % capacity;
+            position = ring_index(first + run, capacity);
             meta[base + 2] = first;
         }
         copy_thread_to_device(record, records, offset + position);
@@ -1943,18 +1948,18 @@ inline bool source_queue_insert(
     ulong insertion = count;
     while (insertion != 0) {
         ulong previous = insertion - 1;
-        ulong previous_slot = offset + (head + previous) % max(capacity, 1ul);
+        ulong previous_slot = offset + ring_index(head + previous, capacity);
         if (source_queue_key_less_or_equal(records, previous_slot, record, false)) {
             break;
         }
-        ulong destination = offset + (head + insertion) % max(capacity, 1ul);
+        ulong destination = offset + ring_index(head + insertion, capacity);
         copy_device_record(records, previous_slot, records, destination);
         insertion = previous;
     }
     copy_thread_to_device(
         record,
         records,
-        offset + (head + insertion) % max(capacity, 1ul)
+        offset + ring_index(head + insertion, capacity)
     );
     meta[base + 3] = count + 1;
     RECORD_QUEUE_HIGH_WATER(params, meta, node, count + 1);
@@ -1976,7 +1981,7 @@ inline bool queue_pop(
         return false;
     }
     copy_device_to_thread(records, offset + head, record);
-    meta[base + 2] = (head + 1) % max(capacity, 1ul);
+    meta[base + 2] = ring_index(head + 1, capacity);
     meta[base + 3] = count - 1;
     return true;
 }
@@ -1999,11 +2004,11 @@ inline bool queue_remove_at(
     if (logical == 0) {
         return queue_pop(node, meta, records, record);
     }
-    ulong physical = (head + logical) % max(capacity, 1ul);
+    ulong physical = ring_index(head + logical, capacity);
     copy_device_to_thread(records, offset + physical, record);
     for (ulong cursor = logical; cursor + 1 < count; ++cursor) {
-        ulong source = offset + (head + cursor + 1) % max(capacity, 1ul);
-        ulong target = offset + (head + cursor) % max(capacity, 1ul);
+        ulong source = offset + ring_index(head + cursor + 1, capacity);
+        ulong target = offset + ring_index(head + cursor, capacity);
         copy_device_record(records, source, records, target);
     }
     meta[base + 3] = count - 1;
@@ -3066,7 +3071,7 @@ inline bool scheduler_first_packet_for_class(
     ulong head = queue_meta[meta_base + 2];
     ulong count = queue_meta[meta_base + 3];
     for (ulong logical = 0; logical < count; ++logical) {
-        ulong physical = (head + logical) % max(capacity, 1ul);
+        ulong physical = ring_index(head + logical, capacity);
         ulong record_base = (offset + physical) * EVENT_WORDS;
         if (DAYS_MECHANISMS && paused_mask != 0 &&
             ((paused_mask >> pfc_packet_priority(
@@ -3391,7 +3396,7 @@ inline bool sp_queue_insert(
         ];
     ulong insertion = count;
     for (ulong logical = 0; logical < count; ++logical) {
-        ulong physical = (head + logical) % max(capacity, 1ul);
+        ulong physical = ring_index(head + logical, capacity);
         ulong record_base = (offset + physical) * EVENT_WORDS;
         ulong queued_class = queue_records[record_base + PK_FLOW] % class_count;
         ulong queued_priority =
@@ -3404,14 +3409,14 @@ inline bool sp_queue_insert(
         }
     }
     for (ulong logical = count; logical > insertion; --logical) {
-        ulong source = offset + (head + logical - 1) % max(capacity, 1ul);
-        ulong target = offset + (head + logical) % max(capacity, 1ul);
+        ulong source = offset + ring_index(head + logical - 1, capacity);
+        ulong target = offset + ring_index(head + logical, capacity);
         copy_device_record(queue_records, source, queue_records, target);
     }
     copy_thread_to_device(
         record,
         queue_records,
-        offset + (head + insertion) % max(capacity, 1ul)
+        offset + ring_index(head + insertion, capacity)
     );
     queue_meta[meta_base + 3] = count + 1;
     RECORD_QUEUE_HIGH_WATER(params, queue_meta, node, count + 1);
@@ -5143,7 +5148,7 @@ inline ulong credit_queue_row(
         ulong candidate = NONE;
         ulong size = 0;
         for (ulong logical = 0; logical < count; ++logical) {
-            ulong record_base = (offset + (head + logical) % capacity) * EVENT_WORDS;
+            ulong record_base = (offset + ring_index(head + logical, capacity)) * EVENT_WORDS;
             if (queue_records[record_base + PK_FLOW] % class_count == class_index) {
                 candidate = logical;
                 size = queue_records[record_base + PK_SIZE];
@@ -5234,7 +5239,7 @@ inline ulong pfc_first_eligible(
     ulong head = queue_meta[meta_base + 2];
     ulong count = queue_meta[meta_base + 3];
     for (ulong logical = 0; logical < count; ++logical) {
-        ulong record_base = (offset + (head + logical) % max(capacity, 1ul)) * EVENT_WORDS;
+        ulong record_base = (offset + ring_index(head + logical, capacity)) * EVENT_WORDS;
         ulong priority =
             pfc_packet_priority(queue_records + record_base, params, scheduler_state);
         if (((paused_mask >> priority) & 1ul) == 0) {
@@ -5252,7 +5257,7 @@ inline void pfc_copy_queue_record(
     thread ulong *record
 ) {
     ulong meta_base = node * QUEUE_META_WORDS;
-    ulong physical = (queue_meta[meta_base + 2] + logical) % max(queue_meta[meta_base + 1], 1ul);
+    ulong physical = ring_index(queue_meta[meta_base + 2] + logical, queue_meta[meta_base + 1]);
     copy_device_to_thread(queue_records, queue_meta[meta_base] + physical, record);
 }
 
@@ -10346,8 +10351,9 @@ inline bool dispatch_switch_remote(
                     return false;
                 }
                 ulong meta_base = node * QUEUE_META_WORDS;
-                ulong physical = (queue_meta[meta_base + 2] + position) %
-                    max(queue_meta[meta_base + 1], 1ul);
+                ulong physical = ring_index(
+                    queue_meta[meta_base + 2] + position, queue_meta[meta_base + 1]
+                );
                 ulong record_base = (queue_meta[meta_base] + physical) * EVENT_WORDS;
                 for (uint word = PK_ID; word < EVENT_WORDS; ++word) {
                     event[word] = queue_records[record_base + word];
@@ -12459,8 +12465,7 @@ kernel void days_exchange_merge(
                 active_count += 1;
                 RECORD_MERGE(params, stream_state, target, MA_APPENDED, 1);
                 stream_state[entry] = stream;
-                ulong capacity = stream_state[stream_base + 1];
-                ulong physical = stream_state[stream_base + 2] % max(capacity, 1ul);
+                ulong physical = stream_state[stream_base + 2];
                 ulong record = stream_record_offset(
                     stream,
                     physical,

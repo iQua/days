@@ -4,6 +4,21 @@ const CUDA: &str = include_str!("../src/cuda_kernels.cu");
 const METAL: &str = include_str!("../src/metal_kernels.metal");
 
 #[test]
+fn metal_wraps_live_ring_indices_without_division() {
+    let (events, kernels) = METAL.split_once("kernel void days_horizon_sweep(").unwrap();
+    let merge = kernels
+        .split_once("kernel void days_exchange_merge(")
+        .unwrap()
+        .1;
+    // Keep the independent remainder in the audit and the round-start snapshot.
+    for remainder in ["% capacity", "% max(capacity,", "% max(queue_meta["] {
+        assert!(!events.contains(remainder), "{remainder} on the event path");
+    }
+    assert!(!merge.contains("stream_state[stream_base + 2] %"));
+    assert!(events.contains("return index < capacity ? index : index - capacity;"));
+}
+
+#[test]
 fn metal_spaces_sparse_drains_within_one_simd_group_per_configured_thread() {
     let (prepare, drain) = METAL.split_once("kernel void days_round(").unwrap();
     let prepare = prepare
