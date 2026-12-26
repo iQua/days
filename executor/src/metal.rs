@@ -4691,9 +4691,9 @@ impl MetalBuffers {
         .collect::<Result<Vec<_>, _>>()?;
         // Packing appends to each queue from slot zero. Ignore any trailing test counters.
         let packets = planes[10].raw.contents().cast::<u64>().as_ptr();
-        for queue in
-            planes[9].as_slice()[..node_count * QUEUE_META_WORDS].chunks_exact(QUEUE_META_WORDS)
-        {
+        let meta = &planes[9].as_slice()[..node_count * QUEUE_META_WORDS];
+        let (queues, _) = meta.as_chunks::<QUEUE_META_WORDS>();
+        for queue in queues {
             if queue[3] == 0 {
                 continue;
             }
@@ -7638,8 +7638,28 @@ mod tests {
         assert_eq!(finished_plan.dispatch_capacity, 3);
     }
 
+    fn run_test_buffers(
+        direct: &super::DirectMetal,
+        buffers: &super::MetalBuffers,
+        image: &crate::SimulationImage,
+        config: MetalConfig,
+    ) -> super::MetalTiming {
+        direct
+            .run(
+                buffers,
+                config,
+                super::selected_round_kernel(image, config),
+                &mut None,
+                &mut None,
+                #[cfg(feature = "viz")]
+                (),
+            )
+            .unwrap()
+    }
+
     #[test]
     fn unused_ring_words_do_not_affect_heap_or_stream_results() {
+        use super::{ARENA_META_WORDS, QUEUE_META_WORDS};
         use objc2_metal::MTLBuffer;
         use std::num::NonZeroUsize;
 
@@ -7671,17 +7691,11 @@ mod tests {
                 // Every slot in both rings is spare in this starting image.
                 assert!(plan.queue_records.len() > 1);
                 assert!(!streams_enabled || plan.stream_records.len() > 1);
-                assert!(
-                    plan.queue_meta
-                        .chunks_exact(super::QUEUE_META_WORDS)
-                        .all(|q| q[3] == 0)
-                );
-                let meta =
-                    &plan.stream_state[..plan.stream_layout.stream_count * super::ARENA_META_WORDS];
-                assert!(
-                    meta.chunks_exact(super::ARENA_META_WORDS)
-                        .all(|s| s[3] == 0)
-                );
+                let (queues, _) = plan.queue_meta.as_chunks::<QUEUE_META_WORDS>();
+                assert!(queues.iter().all(|q| q[3] == 0));
+                let meta = &plan.stream_state[..plan.stream_layout.stream_count * ARENA_META_WORDS];
+                let (streams, _) = meta.as_chunks::<ARENA_META_WORDS>();
+                assert!(streams.iter().all(|s| s[3] == 0));
                 let buffers = super::MetalBuffers::new(&direct.device, plan).unwrap();
                 let _guard = super::metal_device_execution_guard();
                 for plane in [10, 26] {
@@ -7695,17 +7709,7 @@ mod tests {
                         );
                     }
                 }
-                let timing = direct
-                    .run(
-                        &buffers,
-                        config,
-                        super::selected_round_kernel(&image, config),
-                        &mut None,
-                        &mut None,
-                        #[cfg(feature = "viz")]
-                        (),
-                    )
-                    .unwrap();
+                let timing = run_test_buffers(direct, &buffers, &image, config);
                 buffers
                     .finish(
                         direct,
@@ -7737,7 +7741,6 @@ mod tests {
                 max_transitions_per_lp_per_round: lp_budget,
                 ..MetalConfig::default()
             };
-            let round_kernel = super::selected_round_kernel(image, config);
             let mut channel_floors = Default::default();
             let mut tcp_floors = Default::default();
             let plan = super::MetalPlan::new_with_entity_capacity_floors(
@@ -7751,18 +7754,7 @@ mod tests {
             .unwrap();
             let buffers = super::MetalBuffers::new(&executor.direct.device, plan).unwrap();
             let _guard = super::metal_device_execution_guard();
-            let timing = executor
-                .direct
-                .run(
-                    &buffers,
-                    config,
-                    round_kernel,
-                    &mut None,
-                    &mut None,
-                    #[cfg(feature = "viz")]
-                    (),
-                )
-                .unwrap();
+            let timing = run_test_buffers(&executor.direct, &buffers, image, config);
             let counts = (
                 timing.wave_boundary_syncs,
                 timing.mid_round_wave_boundary_syncs,
