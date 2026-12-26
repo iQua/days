@@ -736,6 +736,8 @@ constant uint L_FINISHED = 0;
 constant uint L_TRANSITIONS = 1;
 constant uint L_ERROR = 2;
 constant uint L_ERROR_ARENA = 3;
+// A capacity fault replaces the success count with its arena.
+constant uint L_SAME_TIME_CONTINUATIONS = L_ERROR_ARENA;
 constant uint L_ERROR_NODE = 4;
 constant uint L_ERROR_CAPACITY = 5;
 constant uint L_ERROR_DEMAND = 6;
@@ -1589,6 +1591,40 @@ inline bool active_key_less(
     return false;
 }
 
+inline bool thread_stored_key_less(const thread ulong *child, const device ulong *head) {
+    for (uint word = E_TIME; word <= E_SEQUENCE; ++word) {
+        if (child[word] != head[word]) {
+            return child[word] < head[word];
+        }
+    }
+    return false;
+}
+
+// The active entries include the fallback heap and every nonempty stream.
+inline bool child_precedes_lp_next_key(
+    ulong node,
+    const thread ulong *child,
+    const device ulong *params,
+    const device ulong *fel_meta,
+    const device ulong *fel_records,
+    const device ulong *stream_state
+) {
+    if (params[P_STREAMS_ENABLED] == 0) {
+        ulong heap = node * META_WORDS;
+        return fel_meta[heap + 3] == 0 ||
+            thread_stored_key_less(child, fel_records + fel_meta[heap] * EVENT_WORDS);
+    }
+    ulong meta = params[P_LP_STREAM_META_OFFSET] + node * LP_STREAM_META_WORDS;
+    ulong active = stream_state[meta + 2];
+    for (ulong i = 0; i < stream_state[meta + 3]; ++i) {
+        ulong entry = active + i * ACTIVE_STREAM_ENTRY_WORDS;
+        if (!thread_stored_key_less(child, stream_state + entry + 1)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 inline bool fel_peek(
     ulong node,
     const device ulong *params,
@@ -2349,6 +2385,42 @@ inline bool append_remote(
     return true;
 }
 
+inline bool build_child(
+    ulong node, const thread ulong *parent,
+    ulong target, ulong kind, ulong time,
+    const thread ulong *packet,
+    device ulong *error,
+    device ulong *node_state,
+    thread ulong *child
+) {
+    ulong node_base = node * NODE_WORDS;
+    ulong sequence = node_state[node_base + N_NEXT_ORIGIN];
+    if (sequence == NONE) {
+        set_semantic_error(error, 1, node);
+        return false;
+    }
+    node_state[node_base + N_NEXT_ORIGIN] = sequence + 1;
+    child[E_TIME] = time;
+    child[E_PHASE] = event_phase(kind);
+    child[E_ORIGIN] = node;
+    child[E_SEQUENCE] = sequence;
+    child[E_TARGET] = target;
+    child[E_KIND] = kind;
+    child[E_PAYLOAD] = packet[PK_ID];
+    child[PK_ID] = packet[PK_ID];
+    child[PK_FLOW] = packet[PK_FLOW];
+    child[PK_SIZE] = packet[PK_SIZE];
+    child[PK_KIND] = packet[PK_KIND];
+    child[PK_META_0] = packet[PK_META_0];
+    child[PK_META_1] = packet[PK_META_1];
+    child[PK_META_2] = packet[PK_META_2];
+    if (!key_less(parent, child)) {
+        set_semantic_error(error, 2, node);
+        return false;
+    }
+    return true;
+}
+
 [[gnu::noinline]]
 inline bool emit_child(
     ulong node,
@@ -2368,30 +2440,8 @@ inline bool emit_child(
     device ulong *stream_records,
     device ulong *tcp_state
 ) {
-    ulong node_base = node * NODE_WORDS;
-    ulong sequence = node_state[node_base + N_NEXT_ORIGIN];
-    if (sequence == NONE) {
-        set_semantic_error(error, 1, node);
-        return false;
-    }
-    node_state[node_base + N_NEXT_ORIGIN] = sequence + 1;
     ulong child[EVENT_WORDS];
-    child[E_TIME] = time;
-    child[E_PHASE] = event_phase(kind);
-    child[E_ORIGIN] = node;
-    child[E_SEQUENCE] = sequence;
-    child[E_TARGET] = target;
-    child[E_KIND] = kind;
-    child[E_PAYLOAD] = packet[PK_ID];
-    child[PK_ID] = packet[PK_ID];
-    child[PK_FLOW] = packet[PK_FLOW];
-    child[PK_SIZE] = packet[PK_SIZE];
-    child[PK_KIND] = packet[PK_KIND];
-    child[PK_META_0] = packet[PK_META_0];
-    child[PK_META_1] = packet[PK_META_1];
-    child[PK_META_2] = packet[PK_META_2];
-    if (!key_less(parent, child)) {
-        set_semantic_error(error, 2, node);
+    if (!build_child(node, parent, target, kind, time, packet, error, node_state, child)) {
         return false;
     }
     if (target == node) {
@@ -10087,24 +10137,16 @@ inline bool dispatch_tx_complete(
                 }
             }
             node_state[node_base + N_READY_PENDING] = 1;
-            return emit_child(
-                node,
-                event,
-                node,
-                TX_READY,
-                event[E_TIME],
-                next,
-                error,
-                params,
-                node_state,
-                fel_meta,
-                fel_records,
-                remote_meta,
-                remote_staging,
-                stream_state,
-                stream_records,
-                tcp_state
-            );
+            // Return this sole same-time child in the consumed event, including for HPCC.
+            ulong child[EVENT_WORDS];
+            if (!build_child(
+                node, event, node, TX_READY, event[E_TIME], next, error, node_state, child
+            )) {
+                return false;
+            }
+            for (uint word = 0; word < EVENT_WORDS; ++word) {
+                event[word] = child[word];
+            }
         }
         return true;
     }
@@ -11717,7 +11759,6 @@ kernel void days_round_reset(
         ulong node = first;
         ulong state = node * LP_STATE_WORDS;
         lp_state[state + L_ERROR] = 0;
-        lp_state[state + L_ERROR_ARENA] = 0;
         lp_state[state + L_ERROR_NODE] = NONE;
         lp_state[state + L_ERROR_CAPACITY] = 0;
         lp_state[state + L_ERROR_DEMAND] = 0;
@@ -11902,42 +11943,47 @@ kernel void days_round(
         return;
     }
 
+    ulong event[EVENT_WORDS];
+    bool has_continuation = false;
     ulong dispatch_transitions = 0;
     while (dispatch_transitions < params[P_TRANSITION_CAPACITY]) {
-        ulong event[EVENT_WORDS];
-        ulong selected_active;
-        ulong selected_stream;
-        if (!fel_peek(
-            node,
-            params,
-            fel_meta,
-            fel_records,
-            stream_state,
-            stream_records,
-            event,
-            selected_active,
-            selected_stream
-        ) || !before_horizon(event[E_TIME], control)) {
-            state[L_FINISHED] = 1;
-            return;
+        ulong popped_timer_owner = NONE;
+        if (!has_continuation) {
+            ulong selected_active;
+            ulong selected_stream;
+            if (!fel_peek(
+                node,
+                params,
+                fel_meta,
+                fel_records,
+                stream_state,
+                stream_records,
+                event,
+                selected_active,
+                selected_stream
+            ) || !before_horizon(event[E_TIME], control)) {
+                state[L_FINISHED] = 1;
+                return;
+            }
+            if (!fel_pop_selected(
+                node,
+                selected_active,
+                selected_stream,
+                params,
+                fel_meta,
+                fel_records,
+                stream_state,
+                stream_records,
+                tcp_state,
+                event,
+                popped_timer_owner
+            )) {
+                set_semantic_error(state, 26, node);
+                return;
+            }
         }
-        ulong popped_timer_owner;
-        if (!fel_pop_selected(
-            node,
-            selected_active,
-            selected_stream,
-            params,
-            fel_meta,
-            fel_records,
-            stream_state,
-            stream_records,
-            tcp_state,
-            event,
-            popped_timer_owner
-        )) {
-            set_semantic_error(state, 26, node);
-            return;
-        }
+        has_continuation = false;
+        bool was_complete = event[E_KIND] == TX_COMPLETE;
         if (!hydrate_tx_complete_event(node, event, state, in_service)) {
             return;
         }
@@ -11974,7 +12020,21 @@ kernel void days_round(
         )) {
             return;
         }
-        // Check stage successors after dispatch emits the transition's events.
+        if (was_complete && event[E_KIND] == TX_READY) {
+            bool wins = child_precedes_lp_next_key(
+                node, event, params, fel_meta, fel_records, stream_state
+            );
+            has_continuation = wins && dispatch_transitions + 1 < params[P_TRANSITION_CAPACITY];
+            if (!has_continuation && !classified_push(
+                node, event, params, state, fel_meta, fel_records, stream_state, stream_records, tcp_state
+            )) {
+                return;
+            }
+            if (wins && state[L_SAME_TIME_CONTINUATIONS] != NONE) {
+                state[L_SAME_TIME_CONTINUATIONS] += 1;
+            }
+        }
+        // Neither a completion nor its service child advances a stage.
         if (DAYS_MECHANISMS && params[P_STAGE_OFFSET] != NONE && !stage_after_event(
                 node, event, state, params, node_state, generators, fel_meta, fel_records,
                 queue_meta, queue_records, remote_meta, remote_staging, stream_state,

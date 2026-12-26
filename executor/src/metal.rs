@@ -56,8 +56,7 @@ use crate::{
 };
 
 const LANES: usize = 1_024;
-// Metal disables the same-time continuation bypass. LP word 3 names the error arena on
-// failure and stays zero on successful readback, preserving the zero diagnostic count.
+// LP word 3 counts winning service children unless a capacity fault needs its arena.
 const LP_SAME_TIME_CONTINUATIONS: usize = 3;
 use crate::tcp_ledger_ring::{
     LEDGER_META_HEAD, LEDGER_META_HIGH_WATER, TCP_LEDGER_META_WORDS, TCP_LEDGER_RECORD_WORDS,
@@ -940,8 +939,8 @@ pub struct MetalRun {
     pub channel_stream_capacity_distribution: Vec<crate::ChannelStreamCapacityLevel>,
     pub rounds: u64,
     pub transitions: u64,
-    /// Number of local `TxComplete` to same-time `TxReady` transitions handled by a bypass.
-    /// Metal runs these through normal event dispatch, so this diagnostic is zero.
+    /// Same-time `TxReady` children that win the next selection after `TxComplete`,
+    /// including those requeued at the transition limit.
     pub same_time_continuations: u64,
     /// Physical round attempts encoded into submitted command buffers, including termination and
     /// speculative no-op tail attempts.
