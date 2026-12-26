@@ -506,7 +506,7 @@ fn stream_compaction_plan(
 ///
 /// Readback needs the contiguous TCP metadata regions and the ring metadata prefix of
 /// `stream_state`. Validate each range with `device_compaction::metadata_region` first so
-/// corrupt bounds yield an error before `CudaSlice::slice` can panic.
+/// corrupt bounds yield an error before slicing either kind of storage.
 fn bounded_plane_words<const N: usize>(
     stream: &std::sync::Arc<CudaStream>,
     ranges: [(&CudaBuffer, usize, usize, &'static str); N],
@@ -514,11 +514,9 @@ fn bounded_plane_words<const N: usize>(
     let mut regions = Vec::with_capacity(N);
     let mut readback_error = None;
     for (plane, start, len, region) in ranges {
-        // `CudaSlice::slice` panics on an out-of-range range, so the extent is validated before it
-        // is built — by the same shared function Metal validates its clamped `read_range` with, so
-        // the two backends refuse identically and one unit test covers both.
+        // Use the same bounds check as Metal so both backends refuse malformed extents alike.
         let range = metadata_region(plane.len(), start, len, region).map_err(compaction_error)?;
-        match stream.clone_dtoh(&plane.slice(range)) {
+        match plane.result_words(range) {
             Ok(words) => regions.push(words),
             Err(error) => {
                 readback_error = Some(driver_error(format!("{region} readback copy"), error));
@@ -5533,6 +5531,18 @@ impl CudaBuffer {
         }
     }
 
+    /// The control screen has synchronized the stream, including all graph writes.
+    /// Read managed memory directly to avoid a driver transfer between CPU-visible buffers.
+    fn result_words(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> Result<Vec<u64>, cudarc::driver::DriverError> {
+        match &self.storage {
+            CudaBufferStorage::Device(_) => self.stream.clone_dtoh(&self.slice(range)),
+            CudaBufferStorage::Managed(allocation) => Ok(allocation.as_slice()?[range].to_vec()),
+        }
+    }
+
     fn slice(&self, bounds: impl RangeBounds<usize>) -> CudaBufferView<'_> {
         let start = match bounds.start_bound() {
             Bound::Included(&start) => start,
@@ -5998,7 +6008,7 @@ impl CudaBuffers {
         let mut readback_error = None;
         for index in WHOLE_PLANES {
             let plane = live_plane(&planes, index);
-            match stream.clone_dtoh(plane) {
+            match plane.result_words(0..plane.len()) {
                 Ok(words) => whole.push(words),
                 Err(error) => {
                     readback_error = Some(driver_error(
