@@ -167,14 +167,16 @@ fn reset_precedes_stable_worklist_compaction() {
         );
         let compaction = if backend == "CUDA" {
             assert!(reset.contains("lp_state[state + L_FINISHED] = 0"));
-            assert!(prepare.contains("base += 1024"));
-            assert!(prepare.contains(
-                "load_fel_root(stream_state, params, node, time) && before_horizon(time, control)"
-            ));
-            assert!(prepare.contains("tile[warp] = __popc(mask)"));
-            assert!(prepare.contains("total + prefix + __popc(mask & ((1u << lane) - 1))"));
-            assert!(prepare.contains("write < params[P_WORKLIST_CAPACITY]"));
-            assert!(prepare.contains("worklist[write] = node"));
+            assert!(prepare.contains("constexpr uint nodes_per_thread = 8;"));
+            assert!(prepare.contains("tile_size = 1024 * nodes_per_thread"));
+            assert!(prepare.contains("base += tile_size"));
+            assert!(prepare.contains("load_fel_root(roots, OWNED_LP(index)) < limit"));
+            assert!(prepare.contains("beyond_max ? 1 : horizon_lo"));
+            assert!(prepare.contains("counts[(base / tile_size) % 2]"));
+            assert!(prepare.contains("tile[warp] = warp_count"));
+            assert!(prepare.contains("total + prefix"));
+            assert!(prepare.contains("write < capacity"));
+            assert!(prepare.contains("worklist[write] = OWNED_LP(first + 32 * i)"));
             assert!(prepare.contains("control[C_ERROR_DEMAND] = total"));
             assert_eq!(prepare.matches("__syncthreads()").count(), 1);
             prepare
@@ -191,9 +193,11 @@ fn reset_precedes_stable_worklist_compaction() {
                 assert!(!publish.contains(&format!("control[{guard}] = ")));
             }
             assert!(publish.contains("control[C_HORIZON_LO] = horizon_lo"));
-            assert!(scan.contains("base += 4096"));
+            assert!(scan.contains("constexpr uint nodes_per_lane = 8;"));
+            assert!(scan.contains("tile_size = 1024 * nodes_per_lane"));
+            assert!(scan.contains("base += tile_size"));
             assert!(scan.contains("simd_prefix_exclusive_sum(popcount(selected))"));
-            assert!(scan.contains("counts[(base / 4096) & 1]"));
+            assert!(scan.contains("counts[(base / tile_size) & 1]"));
             assert_eq!(scan.matches("threadgroup_barrier(").count(), 1);
             assert!(scan.contains("active + simd_sum(before) + rank"));
             assert!(scan.contains("write < params[P_WORKLIST_CAPACITY]"));
@@ -611,7 +615,7 @@ fn sweep_partials_and_compaction_counts_are_sized_exactly() {
     );
 }
 
-/// One barrier exchanges warp winners. The combine then broadcasts its minimum and horizon.
+/// The sweep exchanges warp winners. The combine broadcasts the final horizon directly.
 #[test]
 fn cuda_horizon_barriers_publish_the_reduction_and_worklist_inputs() {
     assert!(CUDA_BACKEND.contains("const LANES: usize = 1_024;"));
@@ -619,19 +623,26 @@ fn cuda_horizon_barriers_publish_the_reduction_and_worklist_inputs() {
         let body = cuda_kernel(name);
         assert_eq!(
             body.matches("__syncthreads()").count(),
-            if name == "days_horizon" { 3 } else { 1 },
+            1,
             "{name} reduction and broadcast barriers"
         );
-        if name == "days_horizon" {
-            let phases = body.split("__syncthreads()").collect::<Vec<_>>();
-            assert!(phases[1].contains("minima[0] = minimum;"));
-            assert!(phases[2].contains("control[C_HORIZON_LO] = horizon_lo;"));
-            assert!(phases[3].contains("compact_active("));
-        }
         let (publish, combine) = body.split_once("__syncthreads()").unwrap();
-        assert!(publish.contains("__shared__ ulong minima[32]"));
-        assert!(publish.contains("__shared__ uint validity[32]"));
         assert!(publish.contains("reduce_horizon_warp(minimum, valid);"));
-        assert!(combine.contains("reduce_horizon_warp(minimum, valid);"));
+        if name == "days_horizon" {
+            assert!(publish.contains("if (lane < 32)"));
+            assert!(publish.contains("first += 32"));
+            assert!(publish.contains("uint block = first + lane;"));
+            assert!(publish.contains("control[C_HORIZON_LO] = lo;"));
+            assert!(publish.contains("control[C_HORIZON_HI] = hi;"));
+            // All warps must read the entry guard before lane zero can change it.
+            assert!(!publish.contains("control[C_DONE] = 1"));
+            assert!(combine.contains("if (!enabled)"));
+            assert!(combine.contains("control[C_DONE] = 1"));
+            assert!(combine.contains("compact_active("));
+        } else {
+            assert!(publish.contains("__shared__ ulong minima[32]"));
+            assert!(publish.contains("__shared__ uint validity[32]"));
+            assert!(combine.contains("reduce_horizon_warp(minimum, valid);"));
+        }
     }
 }

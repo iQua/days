@@ -1094,8 +1094,8 @@ impl MetalExecutor {
         // A valid minimum at time zero exercises publication even for an empty list.
         stream_state[node_count * crate::device_sizing::ROUND_SCRATCH_CACHE_WORDS + 1] = 1;
         for (node, present) in eligible.iter().copied().enumerate() {
-            stream_state[node * crate::device_sizing::ROUND_SCRATCH_CACHE_WORDS + 1] =
-                u64::from(present);
+            stream_state[node] = if present { 0 } else { NONE };
+            stream_state[node_count + node] = u64::from(!present);
         }
 
         let mut host_planes = (0..28).map(|_| vec![0_u64]).collect::<Vec<_>>();
