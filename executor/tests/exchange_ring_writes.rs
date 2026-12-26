@@ -269,14 +269,14 @@ fn the_reset_snapshots_each_channel_tail_and_count() {
         (
             "CUDA",
             CUDA,
-            "extern \"C\" __global__ void days_round_reset(",
-            "extern \"C\" __global__ void days_round_prepare(",
+            "extern \"C\" __global__ void days_horizon_sweep(",
+            "extern \"C\" __global__ void days_horizon(",
         ),
         (
             "Metal",
             METAL,
-            "kernel void days_round_reset(",
-            "kernel void days_round_prepare(",
+            "kernel void days_horizon_sweep(",
+            "kernel void days_horizon(",
         ),
     ] {
         let body = production(kernel_body(source, start, end));
@@ -293,7 +293,7 @@ fn the_reset_snapshots_each_channel_tail_and_count() {
             if backend == "CUDA" {
                 "stream_state[params[P_CHANNEL_BATCH_OFFSET] + stream * CHANNEL_BATCH_WORDS + 3] = slot;"
             } else {
-                "stream_state[batch + 3] = horizon_last;"
+                "ulong tail = stream_state[stream_base + 2] + count;"
             },
         ] {
             assert!(
@@ -302,6 +302,16 @@ fn the_reset_snapshots_each_channel_tail_and_count() {
             );
         }
     }
+    let horizon = production(kernel_body(
+        METAL,
+        "kernel void days_horizon(",
+        "kernel void days_round(",
+    ));
+    assert!(horizon.contains("store_round_partial(stream_state, params, 0, 7,"));
+    assert!(horizon.contains("horizon_hi != 0 ? NONE : horizon_lo - min(horizon_lo, 1ul)"));
+    assert!(METAL.contains(
+        "written == 0 && record[E_TIME] <= stream_state[round_scratch_partials(params) + 7]"
+    ));
 }
 
 /// The streams exchange merge maintains the active list incrementally. It reads only inbound
@@ -316,7 +326,7 @@ fn merge_publishes_the_inbound_channel_prefix() {
             "CUDA",
             kernel_body(
                 CUDA_MERGE,
-                "uint target =",
+                "ulong target =",
                 "    ulong inbound_base = ulong(target) * INBOUND_META_WORDS;",
             ),
         ),
@@ -334,28 +344,39 @@ fn merge_publishes_the_inbound_channel_prefix() {
             .collect::<Vec<_>>()
             .join(" ");
         if backend == "CUDA" {
-            let pass = "for (uint i = 0; i < GROUP; ++i)";
-            assert_eq!(production.matches(pass).count(), 2);
-            assert_eq!(production.matches("stream_state[first + i]").count(), 1);
-            assert!(production.contains("constexpr uint GROUP = 32 / sizeof(ulong);"));
-            assert!(production.contains("first += GROUP"));
-            assert!(production.contains("first + i < end ? stream_state[first + i] : 0"));
-            assert!(production.contains("ids[i] = marked & ~CHANNEL_READY;"));
-            assert!(production.contains("ready |= uint((marked & CHANNEL_READY) != 0) << i;"));
-            assert!(production.contains("uint selected = __ffs(ready) - 1; ready &= ready - 1;"));
-            let (scan, publish) = production.split_once("while (ready != 0)").unwrap();
+            assert!(production.contains("ulong(blockIdx.x) * blockDim.y + threadIdx.y"));
+            assert!(production.contains("uint width = blockDim.x;"));
+            assert!(production.contains("uint part = threadIdx.x;"));
+            assert!(production.contains("base = declared; base < end; base += width"));
+            assert!(production.contains("ulong slot = base + part;"));
+            assert_eq!(
+                production
+                    .matches("slot < end ? stream_state[slot] : 0")
+                    .count(),
+                1
+            );
+            assert!(production.contains("ulong stream = marked & ~CHANNEL_READY;"));
+            let (scan, publish) = production.split_once("if (marked != stream)").unwrap();
             assert!(!scan.contains("P_CHANNEL_BATCH_OFFSET"));
-            assert!(publish.contains("if (i == selected) { stream = ids[i];"));
-            assert!(publish.contains("stream_state[first + selected] = stream;"));
+            assert!(publish.contains("stream_state[slot] = stream;"));
+            assert!(publish.contains("append = count == 0;"));
+            assert!(publish.contains("__ballot_sync(mask, append) & mask"));
+            assert!(publish.contains("rank = __popc(heads & ((1u << lane) - 1))"));
+            assert!(publish.contains("(active_count + rank) * ACTIVE_STREAM_ENTRY_WORDS"));
+            assert!(publish.contains("active_count += __popc(heads);"));
+            let (writes, commit) = publish.split_once("__syncwarp(mask)").unwrap();
+            assert!(writes.contains("stream_state[entry] = stream;"));
+            assert!(commit.contains("if (part != 0) { return; }"));
+            assert!(commit.contains("stream_state[meta + 3] = active_count;"));
         } else {
             assert!(production.contains("if (stream >= params[P_SERVICE_STREAM_BASE]) { break;"));
             assert!(production.contains("if (written == 0) { continue;"));
+            assert!(production.contains("if (count == 0) {"));
         }
         for fragment in [
             "ulong active_count = stream_state[meta + 3];",
             "params[P_CHANNEL_BATCH_OFFSET] + stream * CHANNEL_BATCH_WORDS",
             "stream_state[stream_base + 3] = count + written;",
-            "if (count == 0) {",
         ] {
             assert!(
                 production.contains(fragment),
@@ -418,7 +439,8 @@ fn cuda_captures_the_tracked_merge_only_when_final_ring_capacities_clip() {
         ("days_exchange_merge", false),
         ("days_exchange_merge_tracked", true),
     ] {
-        let declaration = format!("extern \"C\" __global__ void {name}(DAYS_BUFFERS)");
+        let bound = if tracked { "__maxnreg__(56) " } else { "" };
+        let declaration = format!("extern \"C\" __global__ {bound}void {name}(DAYS_BUFFERS)");
         let entry = kernel_body(CUDA, &declaration, "\n}");
         assert!(entry.contains(&format!(
             "constexpr bool TRACK_CHANNEL_HIGH_WATER = {tracked};"

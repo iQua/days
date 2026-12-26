@@ -64,6 +64,21 @@ fn cuda_worklist_and_active_count_are_geometry_independent() {
             .worklist_compaction_for_testing(eligible, threads)
             .map_err(|error| error.to_string())
     });
+    for n in [1_023, 1_024, 1_025, 2_049, 49_152] {
+        // A stride of 2,048 leaves entire tiles empty between occupied tiles.
+        for stride in [1, 7, 2_048, n + 1] {
+            let eligible = (0..n).map(|i| (i + 1) % stride == 0).collect::<Vec<_>>();
+            let expected = (stride..=n)
+                .step_by(stride)
+                .map(|i| (i - 1) as u64)
+                .collect::<Vec<_>>();
+            let (count, list) = executor
+                .worklist_compaction_for_testing(&eligible, 64)
+                .unwrap();
+            assert_eq!(count as usize, expected.len());
+            assert_eq!(list, expected, "n={n}, stride={stride}");
+        }
+    }
 }
 
 #[cfg(all(feature = "metal-test-hooks", target_vendor = "apple"))]

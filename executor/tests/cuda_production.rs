@@ -547,43 +547,79 @@ fn cuda_two_runs_are_byte_exact() {
 #[test]
 fn cuda_continuation_state_crosses_graph_waves_exactly() {
     let image = admission::after_ready(long_continuation_image(), 1);
-    let scalar = run_scalar_with_observations(&image, None, ObservationMode::Full)
-        .expect("scalar continuation oracle must run");
-    let uncapped = run_cuda_with_observations(
-        &image,
-        None,
-        CudaConfig {
-            max_transitions_per_lp_per_round: usize::MAX,
-            ..CudaConfig::default()
-        },
-        ObservationMode::Full,
-    )
-    .expect("uncapped CUDA run must succeed");
-    let crossed = run_cuda_with_observations(
-        &image,
-        None,
-        CudaConfig {
-            max_transitions_per_lp_per_round: 1,
-            attempts_per_graph_wave: 8,
-            ..CudaConfig::default()
-        },
-        ObservationMode::Full,
-    )
-    .expect("continuation state must survive graph-wave boundaries");
+    for mode in [ObservationMode::Full, ObservationMode::Summary] {
+        let scalar = run_scalar_with_observations(&image, None, mode)
+            .expect("scalar continuation oracle must run");
+        let uncapped = run_cuda_with_observations(
+            &image,
+            None,
+            CudaConfig {
+                max_transitions_per_lp_per_round: usize::MAX,
+                ..CudaConfig::default()
+            },
+            mode,
+        )
+        .expect("uncapped CUDA run must succeed");
+        let crossed = run_cuda_with_observations(
+            &image,
+            None,
+            CudaConfig {
+                max_transitions_per_lp_per_round: 1,
+                attempts_per_graph_wave: 8,
+                ..CudaConfig::default()
+            },
+            mode,
+        )
+        .expect("continuation state must survive graph-wave boundaries");
 
-    assert!(scalar.diagnostics.is_some());
-    assert!(uncapped.result.diagnostics.is_none());
-    assert!(crossed.result.diagnostics.is_none());
-    let mut expected = scalar.clone();
-    expected.diagnostics = None;
-    assert_eq!(uncapped.result, expected);
-    assert_eq!(crossed.result, expected);
-    assert_eq!(crossed.rounds, uncapped.rounds);
-    assert_eq!(crossed.transitions, uncapped.transitions);
-    assert!(crossed.continuation_relaunches > 64);
-    assert!(crossed.graph_replays > 1);
-    assert!(crossed.mid_round_wave_boundary_syncs > 0);
-    assert_eq!(crossed.graph_replays, crossed.wave_boundary_syncs);
+        assert_eq!(scalar.diagnostics.is_some(), mode == ObservationMode::Full);
+        #[cfg(feature = "cuda-test-hooks")]
+        {
+            let audit = days_executor::take_merge_audit_for_testing().expect("CUDA merge audit");
+            assert_eq!(audit.len(), image.nodes.len());
+            for row in audit {
+                assert_eq!(row.invocations, crossed.rounds, "publish once per round");
+            }
+        }
+        assert!(uncapped.result.diagnostics.is_none());
+        assert!(crossed.result.diagnostics.is_none());
+        let mut expected = scalar.clone();
+        expected.diagnostics = None;
+        assert_eq!(uncapped.result, expected);
+        assert_eq!(crossed.result, expected);
+        assert_eq!(crossed.rounds, uncapped.rounds);
+        assert_eq!(crossed.transitions, uncapped.transitions);
+        assert!(crossed.continuation_relaunches > 64);
+        assert!(crossed.graph_replays > 1);
+        assert!(crossed.mid_round_wave_boundary_syncs > 0);
+        assert_eq!(crossed.graph_replays, crossed.wave_boundary_syncs);
+    }
+}
+
+#[test]
+fn cuda_summary_partition_relaunch_preserves_unpublished_batches() {
+    use days_executor::partition::{
+        PartitionKind, PartitionPolicy, PartitionedConfig, run_partitioned,
+    };
+
+    let image = admission::after_ready(long_continuation_image(), 1);
+    let config = CudaConfig {
+        max_transitions_per_lp_per_round: 1,
+        ..CudaConfig::default()
+    };
+    let partitions = PartitionedConfig {
+        kinds: vec![PartitionKind::Cuda { config }; 2],
+        policy: PartitionPolicy::Lpt,
+        hint: None,
+        round_records: true,
+        timing: false,
+        cross_channel_capacity: None,
+    };
+    let mode = ObservationMode::Summary;
+    let run = run_partitioned(&image, None, &partitions, mode).expect("partitioned CUDA");
+    assert!(run.totals.relaunches > 0);
+    let expected = run_scalar_with_observations(&image, None, mode).expect("Scalar");
+    assert_eq!(run.result.into_run_result(&image).unwrap(), expected);
 }
 
 #[test]

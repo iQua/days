@@ -27,6 +27,31 @@ const GENERATOR_REVERSE: LinkId = LinkId(1);
 const GENERATOR_FLOW: FlowId = FlowId(0);
 const GENERATOR_FIRST_PACKET: PayloadId = PayloadId(0);
 
+#[cfg(feature = "metal-test-hooks")]
+#[test]
+fn metal_worklist_keeps_order_across_partial_and_reused_tiles() {
+    let executor = MetalExecutor::new().expect("Metal executor must initialize");
+    for n in [
+        1_023, 1_024, 1_025, 2_049, 4_095, 4_096, 4_097, 8_193, 49_152,
+    ] {
+        // A stride of 8,192 leaves entire tiles empty between hits.
+        for stride in [1, 7, 8_192, n + 1] {
+            let eligible = (0..n).map(|i| (i + 1) % stride == 0).collect::<Vec<_>>();
+            let expected = (stride..=n)
+                .step_by(stride)
+                .map(|i| (i - 1) as u64)
+                .collect::<Vec<_>>();
+            for width in [32, 96, 128, 512, 1_024] {
+                let (count, list) = executor
+                    .worklist_compaction_for_testing(&eligible, width)
+                    .unwrap();
+                assert_eq!(count as usize, expected.len());
+                assert_eq!(list, expected, "n={n} stride={stride} width={width}");
+            }
+        }
+    }
+}
+
 #[test]
 fn metal_same_time_continuations_match_scalar_and_complete_state() {
     let image = continuation::tcp_service_continuation_image();

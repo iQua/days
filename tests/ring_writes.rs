@@ -1,7 +1,7 @@
 //! A producer LP writes remote events directly into its consumer's channel ring. The merge
 //! publishes those records in emission order.
 //!
-//! `days_round_reset` snapshots the tail as `tail0`. After writing `b` records this round,
+//! The start of the round records the tail as `tail0`. After writing `b` records this round,
 //! the producer writes the next one at `(tail0 + b) mod capacity`. Only the consumer's pops
 //! change the visible count until the merge publishes `count += b`.
 //!
@@ -282,10 +282,10 @@ mod cuda {
         ];
         let image = lower(FIXTURES[0]);
         for (streams_enabled, mode, attempt_kernels) in [
-            (true, ObservationMode::Full, 10),
-            (true, ObservationMode::Summary, 9),
-            (false, ObservationMode::Full, 12),
-            (false, ObservationMode::Summary, 12),
+            (true, ObservationMode::Full, 8),
+            (true, ObservationMode::Summary, 6),
+            (false, ObservationMode::Full, 10),
+            (false, ObservationMode::Summary, 10),
         ] {
             let run = run_cuda_with_observations(
                 &image,

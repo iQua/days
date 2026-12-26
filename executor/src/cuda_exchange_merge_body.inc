@@ -1,20 +1,26 @@
-    uint target = blockIdx.x * blockDim.x + threadIdx.x;
+    // Within a power-of-two subgroup, adjoining lanes handle adjoining channels.
+    ulong target = ulong(blockIdx.x) * blockDim.y + threadIdx.y;
     if (
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
-        control[C_CONTINUATION] != 2 ||
+        control[C_MERGE] == 0 ||
         target >= OWNED_LP_COUNT
     ) {
         return;
     }
 #if DAYS_ROUND_MODULE == 2
     ulong owned_index = target;
-    target = uint(OWNED_LP(target));
+    target = OWNED_LP(target);
 #endif
+    uint width = blockDim.x;
+    uint part = threadIdx.x;
+    uint lane = (threadIdx.y * width + part) % 32;
+    uint mask = (0xffffffffu >> (32 - width)) << (lane - part);
 #if DAYS_HPCC
-    if (!hpcc_exchange_merge_node(
-            ulong(target), lp_state + ulong(target) * LP_STATE_WORDS, params, inbound_meta,
-            inbound_producers, tcp_state)) {
+    bool failed = part == 0 && !hpcc_exchange_merge_node(
+        target, lp_state + target * LP_STATE_WORDS, params, inbound_meta,
+        inbound_producers, tcp_state);
+    if (__any_sync(mask, failed)) {
         return;
     }
 #endif
@@ -37,9 +43,20 @@
             ? stream_state[meta + LP_STREAM_META_WORDS] : params[P_LP_ACTIVE_IDS_OFFSET];
         ulong active = stream_state[meta + 2];
         ulong active_count = stream_state[meta + 3];
-        RECORD_MERGE(params, stream_state, target, MA_INVOCATIONS, 1);
+#ifdef DAYS_MERGE_AUDIT
+        if (part == 0) {
+            RECORD_MERGE(params, stream_state, target, MA_INVOCATIONS, 1);
+            for (ulong i = declared; i < end; ++i) {
+                ulong id = stream_state[i] & ~CHANNEL_READY;
+                if (id < params[P_SERVICE_STREAM_BASE]) {
+                    visibility_audit(target, id, params, stream_state, stream_records);
+                }
+            }
+        }
+        __syncwarp(mask);
+#endif
         if (
-            active_count > 1 &&
+            part == 0 && active_count > 1 &&
             fel_meta[ulong(target) * META_WORDS + 3] != 0 &&
             stream_state[active] != NONE
         ) {
@@ -55,35 +72,21 @@
                 }
             }
         }
-        // Read the packed IDs together. Only marked channels need a batch lookup.
-        constexpr uint GROUP = 32 / sizeof(ulong);
-        for (ulong first = declared; first < end; first += GROUP) {
-            ulong ids[GROUP];
-            uint ready = 0;
-#pragma unroll
-            for (uint i = 0; i < GROUP; ++i) {
-                ulong marked = first + i < end ? stream_state[first + i] : 0;
-                ids[i] = marked & ~CHANNEL_READY;
-                ready |= uint((marked & CHANNEL_READY) != 0) << i;
+        // Append in inbound order. The rank counts marked, previously empty channels
+        // in earlier lanes of this receiver's row. A partial final row still votes.
+        ulong original_count = active_count;
+        for (ulong base = declared; base < end; base += width) {
+            ulong slot = base + part;
 #ifdef DAYS_MERGE_AUDIT
-                RECORD_MERGE(params, stream_state, target, MA_STREAMS_READ, first + i < end);
-                if (first + i < end && ids[i] < params[P_SERVICE_STREAM_BASE]) {
-                    visibility_audit(target, ids[i], params, stream_state, stream_records);
-                }
-#endif
+            if (part == 0) {
+                RECORD_MERGE(params, stream_state, target, MA_STREAMS_READ, min(ulong(width), end - base));
             }
-            while (ready != 0) {
-                uint selected = __ffs(ready) - 1;
-                ready &= ready - 1;
-                // Fixed indices keep the IDs in registers.
-                ulong stream = 0;
-#pragma unroll
-                for (uint i = 0; i < GROUP; ++i) {
-                    if (i == selected) {
-                        stream = ids[i];
-                    }
-                }
-                stream_state[first + selected] = stream;
+#endif
+            ulong marked = slot < end ? stream_state[slot] : 0;
+            ulong stream = marked & ~CHANNEL_READY;
+            bool append = false;
+            if (marked != stream) {
+                stream_state[slot] = stream;
                 ulong written = stream_state[params[P_CHANNEL_BATCH_OFFSET] + stream * CHANNEL_BATCH_WORDS];
                 ulong stream_base = stream * META_WORDS;
                 ulong count = stream_state[stream_base + 3];
@@ -93,21 +96,31 @@
                         params[P_CHANNEL_HIGH_WATER_OFFSET], stream_state, stream, count + written
                     );
                 }
-                if (count == 0) {
-                    ulong entry = active + active_count * ACTIVE_STREAM_ENTRY_WORDS;
-                    active_count += 1;
-                    RECORD_MERGE(params, stream_state, target, MA_APPENDED, 1);
-                    stream_state[entry] = stream;
-                    ulong head = stream_state[stream_base + 2];
-                    ulong record = stream_record_offset(stream, head, params, stream_state);
-                    for (uint word = 0; word < 4; ++word) {
-                        stream_state[entry + 1 + word] = stream_records[record + word];
-                    }
+                append = count == 0;
+            }
+            uint heads = __ballot_sync(mask, append) & mask;
+            if (append) {
+                ulong rank = __popc(heads & ((1u << lane) - 1));
+                ulong entry = active + (active_count + rank) * ACTIVE_STREAM_ENTRY_WORDS;
+                stream_state[entry] = stream;
+                ulong head = stream_state[stream * META_WORDS + 2];
+                ulong record = stream_record_offset(stream, head, params, stream_state);
+                for (uint word = 0; word < 4; ++word) {
+                    stream_state[entry + 1 + word] = stream_records[record + word];
                 }
             }
+            active_count += __popc(heads);
         }
-        stream_state[meta + 3] = active_count;
+        // All participating lanes must consume the old count before the leader publishes it.
+        __syncwarp(mask);
+        if (part != 0) {
+            return;
+        }
+        if (active_count != original_count) {
+            stream_state[meta + 3] = active_count;
+        }
 #ifdef DAYS_MERGE_AUDIT
+        RECORD_MERGE(params, stream_state, target, MA_APPENDED, active_count - original_count);
         merge_audit(
             target,
             params,
@@ -123,6 +136,10 @@
 #endif
         );
 #endif
+        return;
+    }
+    // The heap cursor walk still has one owner per receiver.
+    if (part != 0) {
         return;
     }
     ulong inbound_base = ulong(target) * INBOUND_META_WORDS;

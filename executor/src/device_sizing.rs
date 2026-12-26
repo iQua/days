@@ -63,8 +63,8 @@ pub(crate) const STREAMS_OUTBOX_RECORD_SLOTS: usize = 1;
 /// Words per LP for the root of its future-event list in `stream_state`.
 ///
 /// Once per round, `days_horizon_sweep` caches the root time and a validity flag.
-/// `days_round_reset` and `days_round_prepare` read the same snapshot when counting and
-/// writing the worklist. This scratch space stays on the device and outside complete state.
+/// Worklist construction reads that snapshot and does not search the event lists again.
+/// This scratch space stays on the device and outside complete state.
 pub const ROUND_SCRATCH_CACHE_WORDS: usize = 2;
 
 /// Stock block size for CUDA round and exchange dispatches.
@@ -87,12 +87,10 @@ pub const ROUND_SCRATCH_PARTIAL_WORDS: usize = 8;
 pub const ROUND_SCRATCH_PARTIAL_TOTAL_WORDS: usize =
     CONTROL_SWEEP_BLOCKS * ROUND_SCRATCH_PARTIAL_WORDS;
 
-/// Per-block counts for deterministic worklist compaction.
+/// One word per LP, reserved for per-block counts of worklist compaction.
 ///
-/// Worklist compaction follows the configurable per-LP grid. The smallest supported block has one
-/// lane, so a plan with `N` LPs can launch at most `N` compaction blocks. An empty image still
-/// launches one inert block, hence the retained one-word minimum. This tail is fixed when the plan
-/// is built and reused every round; no runtime allocation participates in simulation execution.
+/// No CUDA kernel uses these words. They remain in the layout that both engines share. The
+/// smallest block has one lane, so `N` LPs need at most `N` counts. An empty image keeps one word.
 pub const fn round_compaction_count_words(node_count: usize) -> usize {
     if node_count == 0 { 1 } else { node_count }
 }
@@ -101,8 +99,10 @@ pub const fn round_compaction_count_words(node_count: usize) -> usize {
 ///
 /// Summary observations need no cumulative log totals. With streams, continuation control
 /// already collects drain errors, including ring capacity and order faults. Stream merge writes
-/// no LP errors, so Summary needs only the ordered width-one finalize dispatch. Full observations
-/// and the staged exchange still need the sweep.
+/// no LP errors, so Summary needs no sweep after it. CUDA then also skips the width-one finalize
+/// and counts the round in `days_round_control`. Metal still dispatches the finalize. Full
+/// observations and the staged exchange need the sweep. With HPCC both engines always launch it,
+/// because that merge can report an LP error.
 ///
 /// This selector depends only on lowering inputs, never on timing, occupancy, or prior rounds.
 #[doc(hidden)]
@@ -114,7 +114,7 @@ pub const fn finalize_sweep_required(full_observations: bool, streams_enabled: b
 /// (each producer's outbox compaction base) and `days_exchange_scatter` (the copy into the
 /// outbox).
 ///
-/// With streams, `days_round_reset` snapshots the ring positions at the start of the round.
+/// With streams, the ring positions are recorded at the start of the round.
 /// Producers write remote events directly into those slots and `days_exchange_merge` publishes
 /// them. Like [`finalize_sweep_required`], the choice depends only on lowering inputs.
 #[doc(hidden)]
@@ -123,7 +123,7 @@ pub const fn staged_exchange_required(streams_enabled: bool) -> bool {
 }
 
 /// Scratch words in `stream_state` for the cached roots (two per LP), reduction partials
-/// (1,024 words) and one worklist count per block at the widest supported grid geometry.
+/// (1,024 words) and the words of [`round_compaction_count_words`].
 pub fn round_scratch_words(node_count: usize) -> Option<usize> {
     node_count
         .checked_mul(ROUND_SCRATCH_CACHE_WORDS)?

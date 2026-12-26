@@ -900,8 +900,8 @@ pub(crate) fn plan_budget(
     budget(&words)
 }
 
-/// Managed CUDA also budgets the host copy. The device creates these ten
-/// all-zero planes directly.
+/// Managed CUDA also budgets the host copies of the planes. These ten planes start as
+/// zeros and have no host copy. They are cleared in their own allocation.
 pub(crate) fn host_plane_bytes(words: &[usize; 28], device_bytes: usize) -> usize {
     let zero_words: usize = [12, 13, 14, 15, 16, 17, 18, 20, 24, 26]
         .into_iter()

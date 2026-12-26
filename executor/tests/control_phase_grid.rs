@@ -1,9 +1,9 @@
 //! Check how CUDA and Metal split round control across dispatches.
 //!
-//! Each parallel reduction starts with a full-grid sweep. Each block publishes its own
+//! Each multi-block reduction starts with a full-grid sweep. Each block publishes its own
 //! partial result, then a single block combines those results in a separate dispatch.
 //! CUDA stream ordering and Metal `MTLDispatchType::Serial` make the writes visible to
-//! the combine. The same ordering lets `days_round` read the worklist from `days_round_prepare`.
+//! the combine. This also publishes the worklist from the horizon to the drain.
 //!
 //! A last-arrival ticket within a dispatch cannot by itself guarantee that the winning
 //! block sees all partials. In particular, `volatile device ulong *` does not provide
@@ -134,71 +134,95 @@ fn writes_control(body: &str) -> bool {
     false
 }
 
-/// Reset publishes each block's eligible count or a skip marker without writing control words.
-/// Prepare uses that snapshot so its own control writes cannot change which blocks participate.
+/// Both backends reset in the sweep and compact in a single ordered pass over tiles.
 #[test]
-fn reset_and_count_publish_for_the_stable_write_dispatch() {
+fn reset_precedes_stable_worklist_compaction() {
     for (backend, reset, prepare) in [
         (
             "CUDA",
-            cuda_kernel("days_round_reset"),
-            cuda_kernel("days_round_prepare"),
+            cuda_kernel("days_horizon_sweep"),
+            kernel_span::cuda_compaction(CUDA_KERNELS),
         ),
         (
             "Metal",
-            metal_kernel("days_round_reset"),
-            metal_kernel("days_round_prepare"),
+            metal_kernel("days_horizon_sweep"),
+            metal_kernel("days_horizon"),
         ),
     ] {
         assert!(
             reset.contains("L_ERROR_DEMAND] = 0"),
-            "{backend} `days_round_reset` owns the per-LP error reset",
+            "{backend} reset owns the per-LP error reset",
         );
         assert!(
             reset.contains("remote_meta["),
-            "{backend} `days_round_reset` owns the per-LP remote-count reset",
+            "{backend} reset owns the per-LP remote-count reset",
         );
         assert!(
             reset.contains("CHANNEL_BATCH_WORDS"),
-            "{backend} `days_round_reset` owns the per-channel batch reset",
+            "{backend} reset owns the per-channel batch reset",
         );
         assert!(
             !writes_control(reset),
-            "{backend} `days_round_reset` must not write a control word",
+            "{backend} reset must not write a control word",
         );
+        let compaction = if backend == "CUDA" {
+            assert!(reset.contains("lp_state[state + L_FINISHED] = 0"));
+            assert!(prepare.contains("base += 1024"));
+            assert!(prepare.contains(
+                "load_fel_root(stream_state, params, node, time) && before_horizon(time, control)"
+            ));
+            assert!(prepare.contains("tile[warp] = __popc(mask)"));
+            assert!(prepare.contains("total + prefix + __popc(mask & ((1u << lane) - 1))"));
+            assert!(prepare.contains("write < params[P_WORKLIST_CAPACITY]"));
+            assert!(prepare.contains("worklist[write] = node"));
+            assert!(prepare.contains("control[C_ERROR_DEMAND] = total"));
+            assert_eq!(prepare.matches("__syncthreads()").count(), 1);
+            prepare
+        } else {
+            assert!(reset.contains("lp_state[state + L_FINISHED] = 0"));
+            let (publish, scan) = prepare
+                .split_once(
+                    "threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup)",
+                )
+                .expect("every lane sees the new horizon before compaction");
+            for guard in ["C_ERROR", "C_DONE", "C_CONTINUATION", "C_ROUNDS"] {
+                assert!(reset.contains(&format!("control[{guard}]")));
+                assert!(publish.contains(&format!("control[{guard}]")));
+                assert!(!publish.contains(&format!("control[{guard}] = ")));
+            }
+            assert!(publish.contains("control[C_HORIZON_LO] = horizon_lo"));
+            assert!(scan.contains("base += 4096"));
+            assert!(scan.contains("simd_prefix_exclusive_sum(popcount(selected))"));
+            assert!(scan.contains("counts[(base / 4096) & 1]"));
+            assert_eq!(scan.matches("threadgroup_barrier(").count(), 1);
+            assert!(scan.contains("active + simd_sum(before) + rank"));
+            assert!(scan.contains("write < params[P_WORKLIST_CAPACITY]"));
+            assert!(scan.contains("worklist[write++] = node"));
+            assert!(scan.contains("control[C_ERROR_DEMAND] = active"));
+            scan
+        };
         assert!(
-            reset.contains("store_compaction_count(") && reset.contains("load_fel_root("),
-            "{backend} `days_round_reset` publishes one eligible count per block",
-        );
-        assert!(
-            prepare.contains("load_compaction_count(")
-                && prepare.contains("block_count == NONE")
-                && prepare.contains("counts[lane] - local_count"),
-            "{backend} `days_round_prepare` consumes the previous-dispatch snapshot and writes a \
-             stable rank",
-        );
-        assert!(
-            !prepare.contains("control[C_DONE] != 0")
-                && !prepare.contains("control[C_CONTINUATION] != 0")
-                && !prepare.contains("control[C_ROUNDS] >="),
-            "{backend} Dispatch B must not guard on control words it can publish",
+            !compaction.contains("control[C_DONE] != 0")
+                && !compaction.contains("control[C_CONTINUATION] != 0")
+                && !compaction.contains("control[C_ROUNDS] >="),
+            "{backend} compaction must not guard on control words it can publish",
         );
         assert!(
             !prepare.contains("L_ERROR_DEMAND] = 0"),
-            "{backend} `days_round_prepare` no longer performs the Θ(N) reset",
+            "{backend} compaction no longer performs the Θ(N) reset",
         );
         assert!(
             !prepare.contains("CHANNEL_BATCH_WORDS"),
-            "{backend} `days_round_prepare` no longer performs the Θ(C) reset",
+            "{backend} compaction no longer performs the Θ(C) reset",
         );
     }
     assert!(
-        CUDA_BACKEND.contains("\"days_round_reset\""),
-        "the CUDA attempt DAG dispatches the reset",
+        CUDA_BACKEND.contains("\"days_horizon_sweep\""),
+        "the CUDA attempt DAG dispatches the sweep with reset",
     );
     assert!(
-        METAL_BACKEND.contains("AttemptKernel::RoundReset"),
-        "the Metal attempt DAG dispatches the reset",
+        METAL_BACKEND.contains("AttemptKernel::HorizonSweep"),
+        "the Metal attempt DAG dispatches the sweep with reset",
     );
 }
 
@@ -261,8 +285,11 @@ fn cuda_round_control_reductions_use_one_block_barrier() {
 /// The first error is a minimum and the unfinished flag is a logical OR. Both reductions
 /// give the same result for any partition of the active worklist.
 #[test]
-fn the_round_control_scan_runs_on_the_whole_grid() {
-    for (backend, sweep, combine) in phase("days_round_control_sweep", "days_round_control") {
+fn round_control_reduces_all_active_nodes_before_publishing() {
+    {
+        let backend = "CUDA";
+        let sweep = cuda_kernel("days_round_control_sweep");
+        let combine = cuda_kernel("days_round_control");
         assert!(
             sweep.contains("L_FINISHED") && sweep.contains("L_ERROR"),
             "{backend} `days_round_control_sweep` owns both scans",
@@ -280,6 +307,17 @@ fn the_round_control_scan_runs_on_the_whole_grid() {
             "{backend} `days_round_control` reads the partials the sweep published",
         );
     }
+    let control = metal_kernel("days_round_control");
+    let (scan, winner) = control.split_once("if (!reduce_control_group(").unwrap();
+    assert!(scan.contains("L_FINISHED") && scan.contains("L_ERROR"));
+    assert!(scan.contains("active += 1024"));
+    assert!(!writes_control(scan));
+    assert!(!control.contains("round_partial("));
+    assert!(winner.contains("first_error, unfinished"));
+    let fault = winner.find("if (first_error != NONE)").unwrap();
+    let retry = winner.find("control[C_RELAUNCHES] += 1").unwrap();
+    let exchange = winner.find("control[C_CONTINUATION] = 2").unwrap();
+    assert!(fault < retry && retry < exchange);
 }
 
 /// The combine reads all 128 rows. A block with no input must overwrite both words
@@ -294,7 +332,17 @@ fn empty_cuda_control_blocks_publish_identities_before_the_first_barrier() {
         let (guard, empty) = before_barrier
             .split_once(&format!("if (block_first >= {count}) {{"))
             .unwrap_or_else(|| panic!("{name} must skip the reduction for empty blocks"));
-        assert!(guard.contains("ulong block_first = ulong(blockIdx.x) * ulong(blockDim.x);"));
+        let row = if name == "days_horizon_sweep" {
+            assert!(guard.contains("uint row = blockIdx.x / 2;"));
+            assert!(guard.contains("ulong block_first = ulong(row) * blockDim.x;"));
+            assert!(guard.contains("ulong first = block_first + lane;"));
+            assert!(guard.contains("ulong stride = ulong(gridDim.x / 2) * blockDim.x;"));
+            "row"
+        } else {
+            assert!(guard.contains("ulong block_first = ulong(blockIdx.x) * ulong(blockDim.x);"));
+            assert!(empty.contains("block_first + ulong(threadIdx.x)"));
+            "blockIdx.x"
+        };
         assert!(
             guard.contains("return;"),
             "{name} must honor the entry guard first"
@@ -303,10 +351,10 @@ fn empty_cuda_control_blocks_publish_identities_before_the_first_barrier() {
         assert!(stores.contains("if (lane == 0) {"));
         for (word, value) in [(0, identity), (1, "0")] {
             assert!(stores.contains(&format!(
-                "store_round_partial(stream_state, params, blockIdx.x, {word}, {value});"
+                "store_round_partial(stream_state, params, {row}, {word}, {value});"
             )));
         }
-        assert!(rest.contains("block_first + ulong(threadIdx.x)"));
+        assert!(rest.contains("= first;"));
     }
 }
 
@@ -382,14 +430,9 @@ fn no_kernel_synchronizes_across_blocks_inside_a_dispatch() {
             );
         }
     }
-    // A Metal threadgroup can order its own device writes with a barrier. The reset
-    // and three sweeps need no device-memory fence.
-    for sweep in [
-        "days_round_reset",
-        "days_horizon_sweep",
-        "days_round_control_sweep",
-        "days_round_finalize_sweep",
-    ] {
+    // The sweeps do not fence between groups. The horizon and control each use
+    // a barrier within one group to order reads before a guard word can change.
+    for sweep in ["days_horizon_sweep", "days_round_finalize_sweep"] {
         assert_eq!(
             metal_kernel(sweep).matches("mem_flags::mem_device").count(),
             0,
@@ -398,24 +441,19 @@ fn no_kernel_synchronizes_across_blocks_inside_a_dispatch() {
     }
 }
 
-/// Both backends define twelve possible dispatches. Streams skip the staged exchange
-/// (`days_exchange_prefix` and `days_exchange_scatter`). With Summary observations,
-/// streams also skip `FinalControlSweep`, leaving nine dispatches.
+/// Both backends join reset and prepare with the two horizon launches and skip the
+/// exchange prefix and scatter on streams.
 #[test]
-fn the_full_and_legacy_attempt_dag_is_twelve_dispatches() {
+fn both_attempt_graphs_keep_their_dispatch_order() {
     assert!(
-        CUDA_BACKEND.contains("const KERNEL_NAMES: [&str; 12]"),
-        "the CUDA Full/legacy attempt DAG is twelve launches",
-    );
-    assert!(
-        METAL_BACKEND.contains("const ATTEMPT_DISPATCHES: [(AttemptKernel, DispatchGeometry); 12]"),
-        "the Metal Full/legacy attempt DAG is twelve dispatches",
+        METAL_BACKEND.contains("const ATTEMPT_DISPATCHES: [(AttemptKernel, DispatchGeometry); 9]"),
+        "the Metal heap attempt has nine dispatches",
     );
     assert!(
         METAL_BACKEND.contains("DispatchGeometry::ControlSweep"),
         "the Metal backend has a full-grid control geometry",
     );
-    for name in [
+    let names = [
         "days_horizon_sweep",
         "days_horizon",
         "days_round_reset",
@@ -428,32 +466,38 @@ fn the_full_and_legacy_attempt_dag_is_twelve_dispatches() {
         "days_exchange_merge",
         "days_round_finalize_sweep",
         "days_round_finalize",
-    ] {
-        assert!(
-            CUDA_BACKEND.contains(&format!("\"{name}\"")),
-            "the CUDA DAG loads `{name}`",
-        );
-        assert!(
+    ];
+    let cuda = const_strings(CUDA_BACKEND, "KERNEL_NAMES");
+    assert_eq!(cuda.len(), 10);
+    assert_eq!(
+        cuda,
+        names
+            .into_iter()
+            .filter(|name| !matches!(*name, "days_round_reset" | "days_round_prepare"))
+            .collect::<Vec<_>>(),
+    );
+    for name in names {
+        assert_eq!(
             METAL_BACKEND.contains(&format!("\"{name}\"")),
-            "the Metal DAG compiles a pipeline for `{name}`",
+            !matches!(
+                name,
+                "days_round_reset" | "days_round_prepare" | "days_round_control_sweep"
+            ),
+            "unexpected Metal pipeline selection for `{name}`",
         );
     }
 }
 
-/// Check every entry in both dispatch tables. Reset and prepare use the configurable
-/// per-LP grid. Only the combines and the heap exchange prefix use a single block.
+/// Check every entry in both dispatch tables. Metal also votes in a single block.
 /// `worklist_compaction.rs` checks the resulting worklist on the devices.
 #[test]
 fn every_attempt_dispatch_has_its_intended_geometry() {
     // The complete expected geometry of the attempt DAG, in encode order. `FixedControl` is one
     // threadgroup; `ControlSweep` is `CONTROL_SWEEP_BLOCKS` of them.
-    const EXPECTED: [(&str, &str); 12] = [
+    const EXPECTED: [(&str, &str); 9] = [
         ("HorizonSweep", "ControlSweep"),
         ("Horizon", "FixedControl"),
-        ("RoundReset", "Parallel"),
-        ("Compaction", "Parallel"),
         ("DrainExecute", "ActiveWorklist"),
-        ("ContinuationControlSweep", "ControlSweep"),
         ("ContinuationControl", "FixedControl"),
         // The legacy node-ordered prefix still depends on its retained partition.
         ("ExchangePrefix", "FixedControl"),
@@ -483,16 +527,10 @@ fn every_attempt_dispatch_has_its_intended_geometry() {
     let names = const_strings(CUDA_BACKEND, "KERNEL_NAMES");
     let sweeps = const_indices(CUDA_BACKEND, "SWEEP_KERNELS");
     let parallel = const_indices(CUDA_BACKEND, "PARALLEL_KERNELS");
-    assert_eq!(
-        names.len(),
-        12,
-        "the CUDA DAG is twelve launches: {names:?}"
-    );
+    assert_eq!(names.len(), 10, "CUDA launch order {names:?}");
     for (kernel, expected) in [
-        ("days_round_prepare", "Parallel"),
         ("days_exchange_prefix", "FixedControl"),
         ("days_horizon_sweep", "ControlSweep"),
-        ("days_round_reset", "Parallel"),
         ("days_round_control_sweep", "ControlSweep"),
         ("days_round_finalize_sweep", "ControlSweep"),
         ("days_horizon", "FixedControl"),
@@ -559,8 +597,8 @@ fn sweep_partials_and_compaction_counts_are_sized_exactly() {
             "{backend} kernels pin the same partial stride the host allocates for",
         );
         assert!(
-            source.contains("round_scratch_compaction_counts"),
-            "{backend} kernels address the planner-sized count tail",
+            !source.contains("round_scratch_compaction_counts"),
+            "{backend} must not use the retired compaction counts",
         );
     }
     assert!(
@@ -573,18 +611,23 @@ fn sweep_partials_and_compaction_counts_are_sized_exactly() {
     );
 }
 
-/// A fixed horizon block consists of 32 whole warps. The only block-wide
-/// synchronization needed is between publishing and reading their winners.
+/// One barrier exchanges warp winners. The combine then broadcasts its minimum and horizon.
 #[test]
-fn cuda_horizon_reductions_use_one_block_barrier() {
+fn cuda_horizon_barriers_publish_the_reduction_and_worklist_inputs() {
     assert!(CUDA_BACKEND.contains("const LANES: usize = 1_024;"));
     for name in ["days_horizon_sweep", "days_horizon"] {
         let body = cuda_kernel(name);
         assert_eq!(
             body.matches("__syncthreads()").count(),
-            1,
-            "{name} must synchronize only between warp reductions"
+            if name == "days_horizon" { 3 } else { 1 },
+            "{name} reduction and broadcast barriers"
         );
+        if name == "days_horizon" {
+            let phases = body.split("__syncthreads()").collect::<Vec<_>>();
+            assert!(phases[1].contains("minima[0] = minimum;"));
+            assert!(phases[2].contains("control[C_HORIZON_LO] = horizon_lo;"));
+            assert!(phases[3].contains("compact_active("));
+        }
         let (publish, combine) = body.split_once("__syncthreads()").unwrap();
         assert!(publish.contains("__shared__ ulong minima[32]"));
         assert!(publish.contains("__shared__ uint validity[32]"));

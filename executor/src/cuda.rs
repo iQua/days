@@ -1,7 +1,7 @@
 //! Correctness-first production CUDA executor.
 //!
 //! The backend keeps the safe-horizon round loop resident in explicit CUDA device buffers. One
-//! fixed attempt DAG (at most twelve kernels) is captured as a CUDA Graph and replayed in bounded
+//! fixed attempt DAG (at most ten kernels) is captured as a CUDA Graph and replayed in bounded
 //! waves. Deterministic reductions publish each exact exclusive horizon and compact active LPs; one
 //! CUDA lane owns each active LP transition drain; on the streams path that lane writes each remote
 //! event straight into its consumer's channel ring at a slot fixed by a round-start snapshot, and
@@ -293,7 +293,8 @@ fn clone_owned_states(
 /// Estimates the host memory that shares the managed device's budget. Count the image plus
 /// the larger of the host planes needed for upload and any copy of the host and switch states
 /// needed for readback. Readback clones borrowed states and moves owned states. Table lengths
-/// and element sizes give a lower bound independent of allocator state.
+/// and element sizes make the estimate independent of allocator state. It is not a strict lower
+/// bound, because the host planes include the queue plane even when that plane has no host copy.
 fn run_host_bytes(image: &SimulationImage, plan_host_bytes: usize, readback_clones: bool) -> usize {
     use std::mem::size_of;
     let states = image
@@ -1461,7 +1462,7 @@ impl CudaExecutor {
         launch_record(&[own, &other], &functions, true, true)
     }
 
-    /// Runs the worklist reset/count and stable-write kernels on a synthetic FEL-root cache.
+    /// Runs the production horizon and worklist kernel on a synthetic FEL-root cache.
     ///
     /// `eligible[node]` supplies that node's cached `load_fel_root && before_horizon` result.
     /// Returns the active count and the corresponding prefix of the device worklist.
@@ -1482,38 +1483,11 @@ impl CudaExecutor {
         let held =
             self.direct
                 .hold_round_module(RoundKernel::Plain, false, false, false, false, false)?;
-        let supported = [2_usize, 3]
-            .into_iter()
-            .map(|index| {
-                held.module.functions[index]
-                    .max_threads_per_block()
-                    .map(|threads| threads as usize)
-                    .map_err(|error| {
-                        driver_error(
-                            format!("kernel `{}` thread limit query", KERNEL_NAMES[index]),
-                            error,
-                        )
-                    })
-            })
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .min()
-            .unwrap_or(0);
-        if threads_per_block > supported {
-            return Err(CudaError::Validation(format!(
-                "worklist test threads per block {threads_per_block} exceeds supported maximum \
-                 {supported}"
-            )));
-        }
-
         let node_count = eligible.len();
-        let blocks = node_count.div_ceil(threads_per_block).max(1);
-        let blocks = u32::try_from(blocks)
-            .map_err(|_| CudaError::Validation("worklist test grid exceeds u32".into()))?;
-        let threads = threads_per_block as u32;
-
+        let horizon = 1;
+        let config = attempt_launch_configs(node_count, threads_per_block)?[horizon];
         let mut control = vec![0_u64; CONTROL_WORDS];
-        control[5] = 1;
+        control[CONTROL_RUN_END_LO] = 1;
         let mut params = vec![0_u64; 32];
         params[PARAM_PFC_OFFSET] = NONE;
         params[0] = node_count as u64;
@@ -1528,12 +1502,14 @@ impl CudaExecutor {
                 u64::from(present);
         }
 
+        // A present root has time zero. One valid sweep partial suffices to set horizon 1.
+        let partials = node_count * crate::device_sizing::ROUND_SCRATCH_CACHE_WORDS;
+        stream_state[partials + 1] = u64::from(eligible.contains(&true));
+
         let mut host_planes = (0..29).map(|_| vec![0_u64]).collect::<Vec<_>>();
         host_planes[0] = control;
         host_planes[1] = params;
         host_planes[13] = vec![NONE; node_count.max(1)];
-        host_planes[18] = vec![0; node_count.saturating_mul(LP_STATE_WORDS).max(1)];
-        host_planes[19] = vec![0; node_count.saturating_mul(ARENA_META_WORDS).max(1)];
         host_planes[25] = stream_state;
 
         let planes = host_planes
@@ -1544,26 +1520,15 @@ impl CudaExecutor {
                     .map_err(|error| driver_error(format!("worklist test plane {index}"), error))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let config = LaunchConfig {
-            grid_dim: (blocks, 1, 1),
-            block_dim: (threads, 1, 1),
-            shared_mem_bytes: 0,
-        };
-        for index in [2_usize, 3] {
-            let mut arguments = self
-                .direct
-                .stream
-                .launch_builder(&held.module.functions[index]);
-            for plane in &planes {
-                arguments.arg(plane);
-            }
-            unsafe { arguments.launch(config) }.map_err(|error| {
-                driver_error(
-                    format!("worklist test `{}` launch", KERNEL_NAMES[index]),
-                    error,
-                )
-            })?;
+        let mut arguments = self
+            .direct
+            .stream
+            .launch_builder(&held.module.functions[horizon]);
+        for plane in &planes {
+            arguments.arg(plane);
         }
+        unsafe { arguments.launch(config) }
+            .map_err(|error| driver_error("worklist test horizon launch", error))?;
         let control = self
             .direct
             .stream
@@ -4549,7 +4514,7 @@ fn prepare_streams(
     )?;
     if !config.streams_enabled {
         // In both exchange modes, `days_horizon_sweep` caches the earliest event for each LP.
-        // The worklist count and write passes use that snapshot. Without stream metadata,
+        // Worklist construction uses that snapshot. Without stream metadata,
         // the cache starts at offset zero.
         let round_scratch_words = crate::device_sizing::round_scratch_words(image.nodes.len())
             .ok_or_else(|| CudaError::Validation("round scratch size overflows usize".into()))?;
@@ -6913,15 +6878,12 @@ struct Decoded {
 /// Each full-grid `_sweep` computes per-block partials. A single block combines them in
 /// the next launch. The launch boundary supplies the barrier between blocks.
 ///
-/// Without streams all twelve kernels run. With streams, producers write directly to the
-/// channel rings and `days_exchange_merge` publishes the records. This skips the exchange
-/// prefix and scatter, leaving ten launches for Full observations. Summary also skips
-/// `days_round_finalize_sweep`, leaving nine. See [`attempt_kernel_launched`].
-const KERNEL_NAMES: [&str; 12] = [
+/// The horizon sweep resets LPs and snapshots channels. Its combine builds the worklist.
+/// Heap plans run all ten kernels. Streams skip prefix and scatter. Summary streams without
+/// HPCC also skip both final checks because their merge cannot raise an LP error.
+const KERNEL_NAMES: [&str; 10] = [
     "days_horizon_sweep",
     "days_horizon",
-    "days_round_reset",
-    "days_round_prepare",
     "days_round",
     "days_round_control_sweep",
     "days_round_control",
@@ -6936,23 +6898,23 @@ const KERNEL_NAMES: [&str; 12] = [
 const COMPACT_KERNEL_NAME: &str = "days_compact_gather";
 /// Position of `days_round` in [`KERNEL_NAMES`]. Both mechanisms builds substitute
 /// [`MECHANISMS_ROUND_KERNEL_NAME`] here.
-const ROUND_KERNEL_INDEX: usize = 4;
+const ROUND_KERNEL_INDEX: usize = 2;
 /// Round entry point shared by the PFC and credit specializations of [`crate::RoundKernel`].
 const MECHANISMS_ROUND_KERNEL_NAME: &str = "days_round_mechanisms";
 // Each thread gathers one entity's live records. A block of 256 uses whole warps
 // without reserving the maximum block footprint. Block size does not affect the output.
 const COMPACT_THREADS_PER_BLOCK: usize = 256;
-/// Launches that need the full [`LANES`]-wide block their deterministic reduction assumes.
-const CONTROL_KERNELS: [usize; 7] = [0, 1, 5, 6, 7, 10, 11];
-/// Launches that take the full-grid control geometry:
-/// [`crate::device_sizing::CONTROL_SWEEP_BLOCKS`] blocks of [`LANES`] threads.
-const SWEEP_KERNELS: [usize; 3] = [0, 5, 10];
-const PARALLEL_KERNELS: [usize; 5] = [2, 3, 4, 8, 9];
-const EXCHANGE_PREFIX_KERNEL_INDEX: usize = 7;
-const EXCHANGE_SCATTER_KERNEL_INDEX: usize = 8;
-const EXCHANGE_MERGE_KERNEL_INDEX: usize = 9;
+/// Kernels with fixed block sizes, independent of the requested drain width.
+const CONTROL_KERNELS: [usize; 7] = [0, 1, 3, 4, 5, 8, 9];
+/// Each sweep produces [`crate::device_sizing::CONTROL_SWEEP_BLOCKS`] partials.
+const SWEEP_KERNELS: [usize; 3] = [0, 3, 8];
+const PARALLEL_KERNELS: [usize; 3] = [2, 6, 7];
+const EXCHANGE_PREFIX_KERNEL_INDEX: usize = 5;
+const EXCHANGE_SCATTER_KERNEL_INDEX: usize = 6;
+const EXCHANGE_MERGE_KERNEL_INDEX: usize = 7;
 const TRACKED_MERGE_KERNEL_NAME: &str = "days_exchange_merge_tracked";
-const FINALIZE_SWEEP_KERNEL_INDEX: usize = 10;
+const FINALIZE_SWEEP_KERNEL_INDEX: usize = 8;
+const FINALIZE_KERNEL_INDEX: usize = 9;
 
 /// Whether the attempt DAG of a plan launches entry `index` of [`KERNEL_NAMES`]. Both inputs are
 /// lowered-plan policy ([`crate::device_sizing::finalize_sweep_required`],
@@ -6963,7 +6925,7 @@ const fn attempt_kernel_launched(
     staged_exchange_required: bool,
 ) -> bool {
     match index {
-        FINALIZE_SWEEP_KERNEL_INDEX => finalize_sweep_required,
+        FINALIZE_SWEEP_KERNEL_INDEX | FINALIZE_KERNEL_INDEX => finalize_sweep_required,
         EXCHANGE_PREFIX_KERNEL_INDEX | EXCHANGE_SCATTER_KERNEL_INDEX => staged_exchange_required,
         _ => true,
     }
@@ -6987,7 +6949,7 @@ struct DirectCuda {
 /// One run's CUDA module and kernel handles.
 ///
 /// Direct runs select the plain module or one of the PFC and credit mechanisms modules.
-/// Each provides the twelve attempt slots and readback gather. The first clipped attempt
+/// Each provides the ten attempt slots and readback gather. The first clipped attempt
 /// also resolves the tracked merge. Every graph and gather in the run uses that same module.
 ///
 /// [`HeldRoundModule`] keeps other runs from loading a second module into the same context
@@ -7166,7 +7128,10 @@ impl RoundModule {
             #[cfg(feature = "cuda-test-hooks")]
             _live: LiveRoundModule::register(&direct.live_round_modules),
         };
+        // Only the parallel kernels depend on the LP count or requested thread count.
+        let configs = attempt_launch_configs(1, 1)?;
         for index in CONTROL_KERNELS {
+            let required = configs[index].block_dim.0 as usize;
             let supported = loaded.functions[index]
                 .max_threads_per_block()
                 .map_err(|error| {
@@ -7175,9 +7140,9 @@ impl RoundModule {
                         error,
                     )
                 })? as usize;
-            if supported < LANES {
+            if supported < required {
                 return Err(CudaError::Unavailable(format!(
-                    "kernel `{}` supports only {supported} threads per block; {LANES} are required \
+                    "kernel `{}` supports only {supported} threads per block; {required} are required \
                      by its deterministic reduction",
                     KERNEL_NAMES[index]
                 )));
@@ -7731,7 +7696,7 @@ fn round_kernel_name(
 ///
 /// The round kernel packs at most `ROUND_LPS_PER_WARP` worklist entries into each warp, and fewer
 /// while `ROUND_WARPS` warps suffice.
-/// Compaction and exchange still use one LP per thread.
+/// Each merge row owns one receiver. Every row fits in a single warp.
 fn attempt_launch_configs(
     lp_count: usize,
     threads: usize,
@@ -7769,6 +7734,22 @@ fn attempt_launch_configs(
         };
     }
     configs[ROUND_KERNEL_INDEX].grid_dim = (round_blocks, 1, 1);
+    // One block for the LP partial and one for independent channel snapshots.
+    configs[0].block_dim.0 = 256;
+    configs[0].grid_dim.0 *= 2;
+
+    // Widen rows to spread the receivers over ROUND_WARPS when possible.
+    // A power of two dividing the block size and 32 keeps even the last row in one warp.
+    let mut width = 1;
+    while width < 32 && threads.is_multiple_of(2 * width) && lp_count < ROUND_WARPS * 32 / width {
+        width *= 2;
+    }
+    let rows = threads / width;
+    configs[EXCHANGE_MERGE_KERNEL_INDEX] = LaunchConfig {
+        grid_dim: (blocks_for(rows)?, 1, 1),
+        block_dim: (width as u32, rows as u32, 1),
+        shared_mem_bytes: 0,
+    };
     Ok(configs)
 }
 
@@ -7867,7 +7848,19 @@ mod tests {
         for threads in 1..=256 {
             for lps in [0, 1, 31, 512, 513, 1200, 4096, 5000] {
                 let configs = super::attempt_launch_configs(lps, threads).unwrap();
+                assert_eq!(configs[0].grid_dim, (256, 1, 1));
+                assert_eq!(configs[0].block_dim, (256, 1, 1));
+                assert_eq!(configs[1].grid_dim, (1, 1, 1));
+                assert_eq!(configs[1].block_dim, (1_024, 1, 1));
                 for index in super::PARALLEL_KERNELS {
+                    if index == super::EXCHANGE_MERGE_KERNEL_INDEX {
+                        let (width, rows, depth) = configs[index].block_dim;
+                        assert!(width.is_power_of_two() && width <= 32);
+                        assert_eq!((width * rows, depth), (threads as u32, 1));
+                        let blocks = lps.div_ceil(rows as usize).max(1) as u32;
+                        assert_eq!(configs[index].grid_dim, (blocks, 1, 1));
+                        continue;
+                    }
                     assert_eq!(configs[index].block_dim, (threads as u32, 1, 1));
                     if index != super::ROUND_KERNEL_INDEX {
                         let blocks = lps.div_ceil(threads).max(1) as u32;
