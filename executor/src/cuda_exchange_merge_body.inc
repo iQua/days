@@ -55,38 +55,36 @@
                 }
             }
         }
-        // Read up to 32 bytes of adjacent IDs and their independent counts before publishing.
+        // Read the packed IDs together. Only marked channels need a batch lookup.
         constexpr uint GROUP = 32 / sizeof(ulong);
         for (ulong first = declared; first < end; first += GROUP) {
-            ulong ids[GROUP], writes[GROUP];
+            ulong ids[GROUP];
             uint ready = 0;
 #pragma unroll
             for (uint i = 0; i < GROUP; ++i) {
-                ulong stream = first + i < end ? stream_state[first + i] : NONE;
-                ids[i] = stream;
-                writes[i] = stream < params[P_SERVICE_STREAM_BASE]
-                    ? stream_state[params[P_CHANNEL_BATCH_OFFSET] + stream * CHANNEL_BATCH_WORDS]
-                    : 0;
-                ready |= uint(writes[i] != 0) << i;
+                ulong marked = first + i < end ? stream_state[first + i] : 0;
+                ids[i] = marked & ~CHANNEL_READY;
+                ready |= uint((marked & CHANNEL_READY) != 0) << i;
 #ifdef DAYS_MERGE_AUDIT
-                RECORD_MERGE(params, stream_state, target, MA_STREAMS_READ, stream != NONE);
-                if (stream < params[P_SERVICE_STREAM_BASE]) {
-                    visibility_audit(target, stream, params, stream_state, stream_records);
+                RECORD_MERGE(params, stream_state, target, MA_STREAMS_READ, first + i < end);
+                if (first + i < end && ids[i] < params[P_SERVICE_STREAM_BASE]) {
+                    visibility_audit(target, ids[i], params, stream_state, stream_records);
                 }
 #endif
             }
             while (ready != 0) {
                 uint selected = __ffs(ready) - 1;
                 ready &= ready - 1;
-                // Fixed indices keep both arrays in registers.
-                ulong stream = 0, written = 0;
+                // Fixed indices keep the IDs in registers.
+                ulong stream = 0;
 #pragma unroll
                 for (uint i = 0; i < GROUP; ++i) {
                     if (i == selected) {
                         stream = ids[i];
-                        written = writes[i];
                     }
                 }
+                stream_state[first + selected] = stream;
+                ulong written = stream_state[params[P_CHANNEL_BATCH_OFFSET] + stream * CHANNEL_BATCH_WORDS];
                 ulong stream_base = stream * META_WORDS;
                 ulong count = stream_state[stream_base + 3];
                 stream_state[stream_base + 3] = count + written;

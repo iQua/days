@@ -72,6 +72,8 @@ constexpr uint LP_STREAM_META_WORDS = 4;
 constexpr uint OUTBOUND_META_WORDS = 2;
 constexpr uint OUTBOUND_ENTRY_WORDS = 2;
 constexpr uint CHANNEL_BATCH_WORDS = 4;
+// Each stream requires at least four metadata words, so no ID needs this bit.
+constexpr ulong CHANNEL_READY = 1ul << 63;
 constexpr uint ACTIVE_STREAM_ENTRY_WORDS = 5;
 constexpr uint TCP_RECEIVER_WORDS = 7;
 // TCP ledger ring metadata matches `executor/src/tcp_ledger_ring.rs`.
@@ -2225,6 +2227,17 @@ __device__ __forceinline__ bool record_arrival(
     return true;
 }
 
+// Each sweep reserves one row per block after the FEL root cache.
+static __device__ inline ulong round_scratch_partials(const ulong *params) {
+    return params[P_ROUND_SCRATCH_OFFSET] +
+        params[P_NODE_COUNT] * ROUND_SCRATCH_CACHE_WORDS;
+}
+
+// Horizon and control use only the first two words of each row until finalize.
+static __device__ inline ulong order_limit(const ulong *params) {
+    return round_scratch_partials(params) + 2;
+}
+
 // With streams enabled, the producer writes directly into the consumer's channel ring.
 // Use the tail and count captured by `days_round_reset`. A pop advances the head and reduces
 // the count by one, so it leaves the tail unchanged. The consumer can read only slots that
@@ -2235,8 +2248,8 @@ __device__ __forceinline__ bool record_arrival(
 // Slots freed this round become available next round. Only `days_exchange_merge` publishes
 // the new count, after all drains for this round finish.
 //
-// The four batch words are the number written this round, `tail0`, `count0` and, with order
-// checks enabled, the horizon minus one. Only the producer advances the first word.
+// The four batch words are the number written this round, `tail0`, `count0` and the packed
+// receiver slot. The producer marks its own slot once. Only merge reads it after the drain.
 __device__ __forceinline__ bool append_remote(
     ulong node,
     const ulong *record,
@@ -2289,6 +2302,7 @@ __device__ __forceinline__ bool append_remote(
         ulong written = stream_state[batch];
         ulong tail = stream_state[batch + 1];
         ulong pending = stream_state[batch + 2];
+        ulong receiver = stream_state[batch + 3];
         ulong stream_base = channel * META_WORDS;
         ulong capacity = stream_state[stream_base + 1];
         // `pending <= capacity` is a ring invariant, so the subtraction cannot wrap.
@@ -2327,13 +2341,16 @@ __device__ __forceinline__ bool append_remote(
                     return false;
                 }
             }
-            if (written == 0 && record[E_TIME] <= stream_state[batch + 3]) {
+            if (written == 0 && record[E_TIME] <= stream_state[order_limit(params)]) {
                 set_semantic_error(error, 42, channel);
                 return false;
             }
         }
         ulong word = offset + slot * CHANNEL_EVENT_WORDS;
         encode_channel_record(record, stream_records + word);
+        if (written == 0 && receiver != 0) {
+            stream_state[receiver] = channel | CHANNEL_READY;
+        }
         stream_state[batch] = written + 1;
 #if DAYS_ROUND_MODULE == 2
         // One producer owns each channel. Distinct producers can set bits in the same word.
@@ -10560,13 +10577,7 @@ static __device__ inline bool load_fel_root(
     return stream_state[slot + 1] != 0;
 }
 
-// Each sweep reserves one row per block after the FEL root cache. Only lane zero writes
-// its block's row. The next dispatch combines the rows after all writes are visible.
-static __device__ inline ulong round_scratch_partials(const ulong *params) {
-    return params[P_ROUND_SCRATCH_OFFSET] +
-        params[P_NODE_COUNT] * ROUND_SCRATCH_CACHE_WORDS;
-}
-
+// Only lane zero writes its block's partials. The next dispatch combines the rows.
 static __device__ inline void store_round_partial(
     ulong *stream_state,
     const ulong *params,
@@ -10787,12 +10798,19 @@ extern "C" __global__ void days_round_reset(DAYS_BUFFERS) {
     ulong first = ulong(blockIdx.x) * ulong(blockDim.x) + ulong(lane);
     ulong stride = ulong(gridDim.x) * ulong(blockDim.x);
     if (params[P_STREAMS_ENABLED] != 0) {
-        // Snapshot the tail and count before producers write and consumers pop. With order
-        // checks, the last word holds the greatest time below a positive exclusive horizon.
-        // For a horizon of 2^64 that time is `NONE`. A zero horizon admits no events.
-        ulong horizon_last = 0;
-        if (params[P_STREAM_ORDER_CHECKS] != 0) {
-            horizon_last = control[C_HORIZON_HI] != 0
+        // Invert the packed inbound lists once. Outgoing shadows have no local slot
+        // and retain zero. Service IDs follow the channels and have no batch.
+        if (control[C_ROUNDS] == 0) {
+            for (ulong slot = params[P_LP_STREAM_IDS_OFFSET] + first;
+                 slot < params[P_LP_ACTIVE_IDS_OFFSET]; slot += stride) {
+                ulong stream = stream_state[slot];
+                if (stream < params[P_SERVICE_STREAM_BASE]) {
+                    stream_state[params[P_CHANNEL_BATCH_OFFSET] + stream * CHANNEL_BATCH_WORDS + 3] = slot;
+                }
+            }
+        }
+        if (first == 0 && params[P_STREAM_ORDER_CHECKS] != 0) {
+            stream_state[order_limit(params)] = control[C_HORIZON_HI] != 0
                 ? NONE
                 : control[C_HORIZON_LO] - min(control[C_HORIZON_LO], 1ul);
         }
@@ -10810,7 +10828,6 @@ extern "C" __global__ void days_round_reset(DAYS_BUFFERS) {
             stream_state[batch + 1] = (stream_state[stream_base + 2] + count) %
                 max(stream_state[stream_base + 1], 1ul);
             stream_state[batch + 2] = count;
-            stream_state[batch + 3] = horizon_last;
 #ifdef DAYS_MERGE_AUDIT
             stream_state[VISIBILITY_ROW(params, channel)] = VISIBILITY_FNV_BASIS;
             stream_state[VISIBILITY_ROW(params, channel) + 1] = 0;
