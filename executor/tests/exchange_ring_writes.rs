@@ -318,12 +318,29 @@ fn merge_publishes_the_inbound_channel_prefix() {
             ),
         ),
     ] {
-        let production = production(body);
+        let production = production(body)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if backend == "CUDA" {
+            let pass = "for (uint i = 0; i < GROUP; ++i)";
+            assert_eq!(production.matches(pass).count(), 2);
+            assert_eq!(production.matches("stream_state[first +").count(), 1);
+            assert!(production.contains("constexpr uint GROUP = 32 / sizeof(ulong);"));
+            assert!(production.contains("first += GROUP"));
+            assert!(production.contains("first + i < end ? stream_state[first + i] : NONE"));
+            assert!(production.contains("writes[i] = stream < params[P_SERVICE_STREAM_BASE]"));
+            assert!(production.contains("ready |= uint(writes[i] != 0) << i;"));
+            assert!(production.contains("uint selected = __ffs(ready) - 1; ready &= ready - 1;"));
+            let select = "if (i == selected) { stream = ids[i]; written = writes[i];";
+            assert!(production.contains(select));
+        } else {
+            assert!(production.contains("if (stream >= params[P_SERVICE_STREAM_BASE]) { break;"));
+            assert!(production.contains("if (written == 0) { continue;"));
+        }
         for fragment in [
             "ulong active_count = stream_state[meta + 3];",
-            "if (stream >= params[P_SERVICE_STREAM_BASE]) {\n                break;",
             "params[P_CHANNEL_BATCH_OFFSET] + stream * CHANNEL_BATCH_WORDS",
-            "if (written == 0) {\n                continue;",
             "stream_state[stream_base + 3] = count + written;",
             "if (count == 0) {",
         ] {

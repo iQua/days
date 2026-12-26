@@ -32,7 +32,9 @@
             params[P_LP_STREAM_META_OFFSET] +
             ulong(target) * LP_STREAM_META_WORDS;
         ulong declared = stream_state[meta];
-        ulong declared_count = stream_state[meta + 1];
+        // The packed prefixes end at the next LP's start, then at the active lists.
+        ulong end = ulong(target) + 1 < params[P_NODE_COUNT]
+            ? stream_state[meta + LP_STREAM_META_WORDS] : params[P_LP_ACTIVE_IDS_OFFSET];
         ulong active = stream_state[meta + 2];
         ulong active_count = stream_state[meta + 3];
         RECORD_MERGE(params, stream_state, target, MA_INVOCATIONS, 1);
@@ -53,44 +55,62 @@
                 }
             }
         }
-        for (ulong index = 0; index < declared_count; ++index) {
-            ulong stream = stream_state[declared + index];
-            RECORD_MERGE(params, stream_state, target, MA_STREAMS_READ, 1);
-            if (stream >= params[P_SERVICE_STREAM_BASE]) {
-                break;
-            }
+        // Read up to 32 bytes of adjacent IDs and their independent counts before publishing.
+        constexpr uint GROUP = 32 / sizeof(ulong);
+        for (ulong first = declared; first < end; first += GROUP) {
+            ulong ids[GROUP], writes[GROUP];
+            uint ready = 0;
+#pragma unroll
+            for (uint i = 0; i < GROUP; ++i) {
+                ulong stream = first + i < end ? stream_state[first + i] : NONE;
+                ids[i] = stream;
+                writes[i] = stream < params[P_SERVICE_STREAM_BASE]
+                    ? stream_state[params[P_CHANNEL_BATCH_OFFSET] + stream * CHANNEL_BATCH_WORDS]
+                    : 0;
+                ready |= uint(writes[i] != 0) << i;
 #ifdef DAYS_MERGE_AUDIT
-            visibility_audit(target, stream, params, stream_state, stream_records);
+                RECORD_MERGE(params, stream_state, target, MA_STREAMS_READ, stream != NONE);
+                if (stream < params[P_SERVICE_STREAM_BASE]) {
+                    visibility_audit(target, stream, params, stream_state, stream_records);
+                }
 #endif
-            ulong written = stream_state[
-                params[P_CHANNEL_BATCH_OFFSET] + stream * CHANNEL_BATCH_WORDS
-            ];
-            if (written == 0) {
-                continue;
             }
-            ulong stream_base = stream * META_WORDS;
-            ulong count = stream_state[stream_base + 3];
-            stream_state[stream_base + 3] = count + written;
-            if constexpr (TRACK_CHANNEL_HIGH_WATER) {
-                record_channel_high_water(
-                    params[P_CHANNEL_HIGH_WATER_OFFSET], stream_state, stream, count + written
-                );
-            }
-            if (count == 0) {
-                ulong entry = active + active_count * ACTIVE_STREAM_ENTRY_WORDS;
-                active_count += 1;
-                RECORD_MERGE(params, stream_state, target, MA_APPENDED, 1);
-                stream_state[entry] = stream;
-                ulong capacity = stream_state[stream_base + 1];
-                ulong physical = stream_state[stream_base + 2] % max(capacity, 1ul);
-                ulong record = stream_record_offset(
-                    stream,
-                    physical,
-                    params,
-                    stream_state
-                );
-                for (uint word = 0; word < 4; ++word) {
-                    stream_state[entry + 1 + word] = stream_records[record + word];
+            while (ready != 0) {
+                uint selected = __ffs(ready) - 1;
+                ready &= ready - 1;
+                // Fixed indices keep both arrays in registers.
+                ulong stream = 0, written = 0;
+#pragma unroll
+                for (uint i = 0; i < GROUP; ++i) {
+                    if (i == selected) {
+                        stream = ids[i];
+                        written = writes[i];
+                    }
+                }
+                ulong stream_base = stream * META_WORDS;
+                ulong count = stream_state[stream_base + 3];
+                stream_state[stream_base + 3] = count + written;
+                if constexpr (TRACK_CHANNEL_HIGH_WATER) {
+                    record_channel_high_water(
+                        params[P_CHANNEL_HIGH_WATER_OFFSET], stream_state, stream, count + written
+                    );
+                }
+                if (count == 0) {
+                    ulong entry = active + active_count * ACTIVE_STREAM_ENTRY_WORDS;
+                    active_count += 1;
+                    RECORD_MERGE(params, stream_state, target, MA_APPENDED, 1);
+                    stream_state[entry] = stream;
+                    ulong capacity = stream_state[stream_base + 1];
+                    ulong physical = stream_state[stream_base + 2] % max(capacity, 1ul);
+                    ulong record = stream_record_offset(
+                        stream,
+                        physical,
+                        params,
+                        stream_state
+                    );
+                    for (uint word = 0; word < 4; ++word) {
+                        stream_state[entry + 1 + word] = stream_records[record + word];
+                    }
                 }
             }
         }
