@@ -78,7 +78,7 @@ constant uint C_HORIZON_HI = 6;
 constant uint C_RUN_END_LO = 7;
 constant uint C_RUN_END_HI = 8;
 constant uint C_ROUNDS = 9;
-constant uint C_TRANSITIONS = 10;
+constant uint C_DRAIN_SHIFT = 10;
 constant uint C_OUTBOX = 11;
 constant uint C_OBSERVED = 12;
 constant uint C_DEPARTURES = 13;
@@ -11753,6 +11753,7 @@ kernel void days_round_prepare(
     device ulong *remote_meta [[buffer(19)]],
     device ulong *stream_state [[buffer(25)]],
     const device ulong *stream_records [[buffer(26)]],
+    uint width [[threads_per_simdgroup]],
     uint lane [[thread_index_in_threadgroup]],
     uint block [[threadgroup_position_in_grid]],
     uint block_size [[threads_per_threadgroup]],
@@ -11831,9 +11832,14 @@ kernel void days_round_prepare(
         control[C_ACTIVE] = active;
         control[C_OUTBOX] = 0;
         control[C_CONTINUATION] = 1;
-        drain_dispatch[0] = uint(
-            (active + params[P_ROUND_THREADS] - 1) / params[P_ROUND_THREADS]
-        );
+        // Spread sparse work over SIMD groups to separate divergent event paths.
+        // Stop expanding at one group per configured thread or one per active LP.
+        uint shift = 0;
+        while ((2u << shift) <= width && (active << (shift + 1)) <= width * block_size) {
+            ++shift;
+        }
+        control[C_DRAIN_SHIFT] = shift;
+        drain_dispatch[0] = uint(((active << shift) + block_size - 1) / block_size);
         drain_dispatch[1] = 1;
         drain_dispatch[2] = 1;
     }
@@ -11868,9 +11874,12 @@ kernel void days_round(
     visible_function_table<HpccArmFn> hpcc_arms [[buffer(29)]],
 #endif
     device ulong *tcp_state [[buffer(30)]],
-    uint active_index [[thread_position_in_grid]]
+    uint slot [[thread_position_in_grid]]
 ) {
+    uint shift = uint(control[C_DRAIN_SHIFT]);
+    uint active_index = slot >> shift;
     if (
+        (slot & ((1u << shift) - 1)) != 0 ||
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
         control[C_CONTINUATION] != 1 ||

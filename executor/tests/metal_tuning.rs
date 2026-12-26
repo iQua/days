@@ -4,6 +4,24 @@ const CUDA: &str = include_str!("../src/cuda_kernels.cu");
 const METAL: &str = include_str!("../src/metal_kernels.metal");
 
 #[test]
+fn metal_spaces_sparse_drains_within_one_simd_group_per_configured_thread() {
+    let (prepare, drain) = METAL.split_once("kernel void days_round(").unwrap();
+    let prepare = prepare
+        .rsplit_once("kernel void days_round_prepare(")
+        .unwrap()
+        .1;
+    // Bound the expansion both per node and across the grid. The drain must
+    // have exactly one owner for each rank, including a partial last group.
+    assert!(prepare.contains("uint width [[threads_per_simdgroup]]"));
+    assert!(prepare.contains("(2u << shift) <= width"));
+    assert!(prepare.contains("(active << (shift + 1)) <= width * block_size"));
+    assert!(prepare.contains("(active << shift) + block_size - 1"));
+    assert!(drain.contains("uint active_index = slot >> shift;"));
+    assert!(drain.contains("(slot & ((1u << shift) - 1)) != 0"));
+    assert!(drain.contains("active_index >= control[C_ACTIVE]"));
+}
+
+#[test]
 fn metal_omits_the_cuda_continuation_fast_path() {
     for token in [
         "DAYS_ENABLE_SAME_TIME_CONTINUATION_FAST_PATH",
