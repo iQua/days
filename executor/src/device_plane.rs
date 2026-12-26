@@ -2,10 +2,12 @@
 //!
 //! The plan stores only the lengths of ten planes that start at zero. They hold the channel
 //! and generator stream rings, remote staging, the outbox, three observation logs, the worklist,
-//! summary counters, LP state and merge cursors. The device allocates and clears these planes
-//! directly, avoiding a host allocation and upload for each one.
+//! summary counters, LP state and merge cursors. The engine allocates these planes and clears them
+//! in place, avoiding a host copy and upload for each one.
 
 /// The length in words of an all-zero plane. Like an uploaded host plane, it is at least one word.
+/// Metal uses only the length for initially empty stream rings. It writes each record in full
+/// before publishing the slot, so unused slots need no clearing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ZeroPlane(usize);
 
