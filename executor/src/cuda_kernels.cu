@@ -1690,29 +1690,23 @@ __device__ __forceinline__ bool fel_root_time(
     const ulong *fel_meta,
     const ulong *fel_records,
     const ulong *stream_state,
-    const ulong *stream_records,
     ulong &time
 ) {
     if (params[P_STREAMS_ENABLED] == 0) {
         return heap_root_time(node, fel_meta, fel_records, time);
     }
-    ulong record[EVENT_WORDS];
-    ulong selected_active;
-    ulong selected_stream;
-    if (!fel_peek(
-        node,
-        params,
-        fel_meta,
-        fel_records,
-        stream_state,
-        stream_records,
-        record,
-        selected_active,
-        selected_stream
-    )) {
+    ulong meta = params[P_LP_STREAM_META_OFFSET] + node * LP_STREAM_META_WORDS;
+    ulong count = stream_state[meta + 3];
+    if (count == 0) {
         return false;
     }
-    time = record[E_TIME];
+    // Every active source, including the heap, carries its current head key.
+    ulong first = stream_state[meta + 2] + 1;
+    time = stream_state[first];
+#pragma unroll 1
+    for (ulong index = 1; index < count; ++index) {
+        time = min(time, stream_state[first + index * ACTIVE_STREAM_ENTRY_WORDS]);
+    }
     return true;
 }
 
@@ -10671,7 +10665,6 @@ extern "C" __global__ void days_horizon_sweep(DAYS_BUFFERS) {
             fel_meta,
             fel_records,
             stream_state,
-            stream_records,
             candidate
         );
         // Reuse this lookup in both worklist passes.
