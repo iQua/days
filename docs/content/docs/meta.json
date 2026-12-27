@@ -13,6 +13,7 @@
     "components",
     "reference",
     "internals",
+    "how-the-proofs-work",
     "verification",
     "research",
     "legacy"
@@ -23,6 +24,7 @@
   "examples": "Examples",
   "testing": "Testing",
   "how-we-measured": "How we measured",
+  "how-the-proofs-work": "How the proofs work",
   "verification": "Verification",
   "configuration": "Configuration",
   "architecture": "Architecture",

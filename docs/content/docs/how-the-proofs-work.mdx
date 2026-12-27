@@ -1,0 +1,137 @@
+---
+title: How the proofs work
+description: From the RFC to the running engine, how the Rust code of Days is proved in Lean, with one rule followed through every step.
+---
+
+Two statements are proved about the Rust code of Days:
+
+- **The protocols.** In a serial run, every protocol step is the step that the specification of its protocol defines.
+- **The multicore engine.** A multicore run returns the same result as the serial run, with any number of workers.
+
+Both are about scenarios that the validator of Days accepted, and about runs that return without an error. The second one is about the default Summary mode, runs to the stop time, and no partitions. The CUDA and Metal engines are separate code. They are tested against the serial engine, not proved.
+
+## The chain
+
+```mermaid
+flowchart TD
+  SRC[RFC, standard or paper] -->|compared by people| SPEC[Specification in Lean]
+  RUST[Rust code of Days] -->|Charon and Aeneas| CODE[The same code in Lean]
+  SPEC --> STEP[Proved: each step of the code is as specified]
+  CODE --> STEP
+  STEP --> RUN[Proved: so is every protocol step of a serial run]
+  RUN --> SAME[Proved: a multicore run returns the same result]
+```
+
+1. **The specification.** Each protocol has a specification in Lean, written from its RFC, standard, paper or reference code and not from our Rust code. It records its sources and where Days differs from them. No tool can tell whether it is right. That takes people who compare it with the source.
+2. **The translation.** The tools [Charon and Aeneas](https://github.com/AeneasVerif/aeneas) translate the Rust code into Lean definitions. They read the code that you compile, not a copy of it, and [`extract.sh`](https://github.com/iQua/days/blob/main/proofs/extract.sh) runs them again for every check.
+3. **One step.** For each protocol, theorems say that the translated code does what the specification says, for every input that they admit.
+4. **A serial run.** [`accepted_run`](https://github.com/iQua/days/blob/main/proofs/Proof/Accept/Run.lean) says that the event loop makes the steps of an abstract machine, in its order. [`accepted_on_spec`](https://github.com/iQua/days/blob/main/proofs/Proof/Accept/RunOnSpec.lean) says that every protocol step of such a run is the specified one. Runs with Swift have the same theorem in the same file, `accepted_swift_on_spec`.
+5. **A multicore run.** [`same_result`](https://github.com/iQua/days/blob/main/proofs/Proof/Round/End/Same.lean) says that the results of the two engines are equal in every field, and every list has the same order.
+
+## One rule through the chain
+
+DCQCN tells the receiver of a flow when to send a congestion notification packet (CNP).
+
+**The paper**, Zhu et al., SIGCOMM 2015, Section 3.1:
+
+> If a marked packet arrives for a flow, and no CNP has been sent for the flow in last N microseconds, a CNP is sent immediately.
+
+**The specification**, in [`HostSpec.lean`](https://github.com/iQua/days/blob/main/proofs/Proof/Dcqcn/HostSpec.lean). `ce` is the mark:
+
+```lean
+def Np.sends (np : Np) (now : ℕ) (ce : Bool) : Bool :=
+  ce && np.last.all (fun last => decide (last + np.interval ≤ now))
+```
+
+The sentence leaves open what happens after exactly *N* microseconds. The file records our choice: the receiver sends. It also records that the interval is 0 by default in Days, where the authors used 50 microseconds.
+
+**The Rust code**, in [`roce.rs`](https://github.com/iQua/days/blob/main/executor/src/roce.rs):
+
+```rust
+pub(crate) fn notification_point_sends_cnp(
+    np: &mut crate::DcqcnReceiverState,
+    now_ns: u64,
+    congestion_experienced: bool,
+) -> bool {
+    let interval_open = np.last_cnp_time_ns.is_none_or(|last| {
+        last.checked_add(np.cnp_interval_ns)
+            .is_some_and(|earliest| now_ns >= earliest)
+    });
+    if !congestion_experienced || !interval_open {
+        return false;
+    }
+    np.last_cnp_time_ns = Some(now_ns);
+    true
+}
+```
+
+**The translation.** The function becomes a Lean definition that also returns the new state. The comparison `now_ns >= earliest` is in a definition of its own, which has the long name here. Generated files are not in the repository; `extract.sh` writes this one to `proofs/Proof/Time/Funs.lean`:
+
+```lean
+def roce.notification_point_sends_cnp
+  (np : image.DcqcnReceiverState) (now_ns : Std.U64)
+  (congestion_experienced : Bool) :
+  Result (Bool × image.DcqcnReceiverState)
+  := do
+  let interval_open ←
+    core.option.Option.is_none_or
+      roce.notification_point_sends_cnp.closure.Insts.CoreOpsFunctionFnOnceTupleU64Bool
+      np.last_cnp_time_ns (np.cnp_interval_ns, now_ns)
+  if congestion_experienced
+  then
+    if interval_open
+    then ok (true, { np with last_cnp_time_ns := (some now_ns) })
+    else ok (false, np)
+  else ok (false, np)
+```
+
+**The theorem about this step**, in [`Np.lean`](https://github.com/iQua/days/blob/main/proofs/Proof/Dcqcn/Np.lean):
+
+```lean
+theorem cnp_refines (r : DcqcnReceiverState) (now : U64) (ce : Bool) :
+    ∃ r', roce.notification_point_sends_cnp r now ce =
+        ok ((np r).sends now.val ce, r') ∧
+      np r' = (np r).after now.val ce ∧
+      r'.flow = r.flow ∧ r'.cnp_size_bytes = r.cnp_size_bytes
+```
+
+Here `np r` is the receiver `r` as the specification sees it, and `now.val` is the time as a natural number. For every receiver, time and mark, the Rust function returns the decision of the specification, `sends`, and leaves the state that the specification gives, `after`. This includes sums that do not fit in 64 bits. The specification counts with unlimited numbers, so the proof has to show that Rust decides the same there.
+
+**The whole run.** `accepted_on_spec` uses this theorem for each data packet that arrives at such a receiver ([`DcqcnReceiver.lean`](https://github.com/iQua/days/blob/main/proofs/Proof/Dispatch/OnSpec/DcqcnReceiver.lean)). `same_result` then carries the run over to the multicore engine.
+
+## What stops a wrong proof
+
+- **The audit.** [`check.sh`](https://github.com/iQua/days/blob/main/proofs/check.sh) translates the Rust code again and builds all proofs. It refuses unfinished proofs, and any axiom other than Lean's three standard ones: `propext`, `Classical.choice` and `Quot.sound`. Then a fresh Lean kernel checks all of them once more.
+- **442 planted errors.** Each changes the code at one place: 426 the Rust code, and 16 the Lean code of LeanGuard. A named proof must then fail with a recorded message, and every one does. In the rule above, changing `>=` to `>` moves the decision by one nanosecond, and the proof fails.
+
+## Check it yourself
+
+You need Git, Python 3.11 or newer, rustup, elan, jq, ripgrep, a C and C++ compiler, and the packages for building the two translation tools. The [README of the proofs](https://github.com/iQua/days/blob/main/proofs/README.md#reproduce) lists them. Plan about 20 GB of disk space. From the root of a checkout, install once:
+
+```sh
+(cd proofs && rustup toolchain install --no-self-update && lean --version)
+./proofs/build-tools.sh
+./proofs/cache.sh
+```
+
+Then check all proofs:
+
+```sh
+./proofs/check.sh
+```
+
+On a server with 32 cores and 117 GB of memory, the check took about 40 minutes with 24 threads. We have not measured how much memory it needs at least.
+
+The planted errors run separately. This is the one above, which took 15 minutes:
+
+```sh
+./proofs/mutate-dcqcn.sh interval
+```
+
+## Proofs and LeanGuard
+
+A proof is about the Rust code and covers every accepted scenario, within the conditions at the top of this page. [LeanGuard](/docs/verification) checks one recorded run: it reads the records of that run and replays them on a reference model in Lean. It needs no translation of the Rust code, and it says nothing about other runs. Its records come from the serial engine, so LeanGuard does not check runs of the CUDA and Metal engines either. Tests compare the results of those engines with the serial engine, byte for byte.
+
+## Limits
+
+A proof cannot show that a specification is right, and some parts of a run are outside the theorems: see [what the proofs do not show](/docs/how-we-measured#what-the-proofs-do-not-show).

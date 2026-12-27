@@ -261,7 +261,7 @@ The line that starts with `record=days_result` has the time of the simulation, `
 
 ## What is proved
 
-Both proofs are about scenarios that Days’ validator accepted and about runs that return without an error. The multicore proof covers the default summary mode, without partitions. Runs that record every observation and runs divided into partitions are tested. Charon and Aeneas translate 34,153 lines of Rust. The proofs take 384,130 lines of Lean and have 5,635 named results. The repository has 442 planted errors, each a change at one place: 426 in the Rust code and 16 in the Lean code that checks recorded runs. A proof refuses every one of them.
+Both proofs are about scenarios that Days’ validator accepted and about runs that return without an error. The multicore proof covers the default summary mode, without partitions. Runs that record every observation and runs divided into partitions are tested. Charon and Aeneas translate 34,153 lines of Rust. The proofs take 384,130 lines of Lean and have 5,635 named results. The repository has 442 planted errors, each a change at one place: 426 in the Rust code and 16 in the Lean code that checks recorded runs. A proof refuses every one of them. [How the proofs work](/docs/how-the-proofs-work) follows one rule from its paper to a whole run, and shows how to check the proofs.
 
 ## What the proofs do not show
 
