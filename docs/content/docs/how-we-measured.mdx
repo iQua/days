@@ -5,7 +5,7 @@ description: The method, the conditions and all numbers behind the speed figures
 
 {/* This page is generated from the measured values of the website (`bun run numbers` there). Change it there, not here. */}
 
-This page has the details behind the figures on the [start page](https://days.sh/), the [Speed page](https://days.sh/speed) and the [Proofs page](https://days.sh/proofs). The numbers are also in CSV files: [comparisons](https://days.sh/data/comparisons.csv), [iteration](https://days.sh/data/iteration.csv), [which-engine](https://days.sh/data/which-engine.csv), [threads](https://days.sh/data/threads.csv), [link-delay](https://days.sh/data/link-delay.csv), [nspy](https://days.sh/data/nspy.csv).
+This page has the details behind the figures on the [start page](https://days.sh/), the [Speed page](https://days.sh/speed), the [Exactness page](https://days.sh/exactness) and the [Proofs page](https://days.sh/proofs). The numbers are also in CSV files: [comparisons](https://days.sh/data/comparisons.csv), [iteration](https://days.sh/data/iteration.csv), [which-engine](https://days.sh/data/which-engine.csv), [threads](https://days.sh/data/threads.csv), [link-delay](https://days.sh/data/link-delay.csv), [exact-runs](https://days.sh/data/exact-runs.csv), [one-slot](https://days.sh/data/one-slot.csv), [same-traffic](https://days.sh/data/same-traffic.csv), [delivered](https://days.sh/data/delivered.csv), [nspy](https://days.sh/data/nspy.csv).
 
 ## What we compare
 
@@ -181,7 +181,31 @@ A simulator can also divide time into slots of a fixed length and run every step
 
 **Idle time costs almost nothing.** In the TCP experiment, the network is busy for less than 1.1 ms. Then hosts wait for timeouts of one second. This wait takes Days 6 ms. In a small test with bursts, 462 idle slots of 1,000 ns took 3 rounds.
 
-**Fixed slots also change the result.** We gave Days and GeDES the same TCP flows, routes and queue sizes:
+## Exactness
+
+Days returns one result for a scenario, at every number of threads and on every engine. “The same result” means that the complete final state is equal, byte for byte: every host, port, queue, flow and statistic. The fingerprint is a hash of these bytes.
+
+### One scenario on every engine
+
+This is TCP Reno with 8,192 flows on 8,192 hosts. Every recorded run returned 50,571,869 bytes with the fingerprint `53e27255a0b57ca0`: the serial engine, the multicore engine with 1 to 48 threads, the CUDA engine on an RTX 4090, an RTX 4000 Ada and a GB10, and the Metal engine on an M5 Max. To repeat it:
+
+```sh
+cargo run --release --bin days -- \
+  configs/benchmarks/evaluation/tcp_reno_wide_k32_q200.toml \
+  --engine cpu --workers 7
+```
+
+This file stops at 3 s of simulated time. The file that we recorded on all machines stops at 4 s and is otherwise the same scenario. The network is idle before 3 s, so both return the same bytes. We checked this on an M5 Max with the serial engine, with 1, 2, 7 and 22 threads, and with Metal. The run with 7 threads was made only there.
+
+A scenario can contain random choices, such as the gaps between the packets of a source. They come from a generator whose seed is part of the scenario, so one seed gives one run. For another random run, change the seed.
+
+### The order of events
+
+Each event has a key with four parts: its time, its phase, its sender, and a number that the sender counts up. Two events never have the same key. Inside one nanosecond, arrivals come first, then timers and ends of transmissions, then the starts of service. So a port chooses the next packet after all arrivals of that nanosecond. Times are whole nanoseconds, and rates are integers or exact fractions. Days uses no floating point in the simulation.
+
+### Days and GeDES with the same traffic
+
+We gave Days and GeDES the same TCP flows, routes and queue sizes. For this, we added TCP Reno, the same routes and counters to GeDES. The rest is GeDES as published, at revision `1376c63`.
 
 |  | Days | GeDES |
 | :--- | --- | --- |
@@ -190,7 +214,37 @@ A simulator can also divide time into slots of a fixed length and run every step
 | Retransmission timeouts | 3 | 19 |
 | Last flow finishes at | 1,000 ms | 11,000 ms |
 
-GeDES takes all packets that arrive in one slot together and decides which to drop before it sorts them by time. This explains the additional lost acknowledgments. It does not explain the additional timeouts.
+GeDES works in slots of 1,000 ns. It takes all packets that arrive at a queue in one slot together, one input port after another. It decides which of them to drop, and sorts the rest by time afterwards. GeDES is deterministic: three runs returned the same bytes. But inside a slot, it does not follow the order of time.
+
+The picture on the Exactness page is a slot that we recorded: 15 packets arrive at a queue with 191 of 200 places taken. GeDES drops 6 acknowledgments that arrived before all data packets. In the order of time, and also without a packet leaving, the queue drops the same number of data packets instead.
+
+We did the same for all 243 slots and queues in which GeDES dropped a packet. In the order of time, 244 of the 259 acknowledgments are not dropped. That is more than the difference between the two simulators, 192. This has limits:
+
+- We took each slot by itself, with the queue as GeDES had it. We did not run GeDES again with another order.
+- It explains the additional lost acknowledgments. It does not explain the additional timeouts: no flow that lost an acknowledgment had a timeout. So we give the timeouts and the end of the last flow only as differences between the two results.
+
+### Other simulators
+
+UDP on 8,192 hosts, packets delivered:
+
+| Load | ns-3, one thread | OMNeT++ | ns-3, parallel | Unison | Days |
+| :--- | --- | --- | --- | --- | --- |
+| 1% | 59,826,176 | 59,826,176 | 59,826,176 | 59,826,176 | 59,826,176 |
+| 10% | 126,138,593 | 126,138,593 | 126,138,593 | 126,138,593 | 126,138,593 |
+| 30% | 76,927,998 | 76,927,998 | 76,927,998 | 76,927,998 | 76,874,546 |
+| 60% | 56,089,156 | 56,089,156 | 56,089,156 | 56,089,199 | 55,798,326 |
+
+- **Days** counts whole nanoseconds. A packet of 1,540 bytes takes 123.2 ns at 100 Gbit/s, and Days rounds it up to 124 ns. So it delivers 0.07% fewer packets at 30% load and 0.52% fewer at 60%. When we computed the same traffic with 123.2 ns, the totals were those of ns-3. With equal totals, the counts at single hosts can still differ.
+- **OMNeT++** agrees with ns-3 at each host, in the packets, the bytes, and the times of the first and the last packet. This needed two changes to INET, which are described [below](#versions-and-build-options). We ran it on one thread only.
+- **Unison** returned the same result with 1, 24, 32 and 48 threads. It orders simultaneous events by its own rule, so its result differs from that of ns-3 also with one thread: at 60% load, it delivers 43 packets more.
+- **Parallel ns-3** delivers the same number of packets as ns-3 on one thread, but the arrivals at the hosts differ from run to run. With TCP, the number of drops differs too.
+- **The retired version of Days** had a multithreaded mode. Its packet counts differ from run to run: 76,867,645 and 76,867,837 in two runs at 30% load, both with 24 threads.
+
+### What exact does not mean
+
+- **Exact is not real.** The result is equal to the serial run of our own model. It can differ from real hardware, and from a simulator with another model.
+- **The model has documented differences from the standards.** Most are small choices of an implementation. Examples are how far TCP sends again after a timeout, and when Reno sends a short segment. The [configuration pages](/docs/configuration/flows) describe them for each protocol.
+- **Multicore is proved, the GPU engines are tested.** For the multicore engine, a theorem covers each scenario that Days accepts, in the default mode and without partitions, when both runs end without an error. For CUDA and Metal, we took 126 scenarios and compared runs with those of the serial engine: 1,617 comparisons with CUDA and 1,610 with Metal. All that ran were equal. The GPU engines refuse the scenarios with WFQ, and a few comparisons did not run because the memory of the GPU or of the Mac was too small.
 
 ## ns.py
 
