@@ -3,9 +3,18 @@
 Days simulates packet networks exactly and in parallel. It compiles a TOML
 scenario into a simulation image, splits the network into logical processes,
 and advances them concurrently in rounds bounded by a safe
-horizon. Lean proofs (`lean/DaysExecutor/`) show that this round execution
-reaches the same result as serial execution, and every backend that runs a
-scenario produces byte-identical complete state.
+horizon. Lean proofs (`lean/DaysExecutor/`) show, for a model of this design, that
+round execution reaches the same result as serial execution. Every backend that runs a
+scenario must produce byte-identical complete state, and tests check this.
+
+The proofs in [`proofs/`](proofs/README.md) are about the Rust code. In a serial
+run that returns without an error, every protocol step is the step that the
+specification of its protocol defines. If a serial run and a multicore run of the
+same scenario both return without an error,
+[their results are equal](proofs/README.md#the-result-of-the-multicore-engine).
+This second theorem covers the default Summary mode, runs to the stop time of the
+scenario, and no partitions. The Metal and CUDA engines are tested against the
+serial engine, not proved.
 
 Four backends run the same image:
 
@@ -93,7 +102,7 @@ long-running gates.
 - `src/`: scenario compiler, topologies, and runners
 - `executor/`: the Days executor and its four backends
 - `lean/`: executor theorems and LeanGuard protocol checkers
-- [`proofs/`](proofs/README.md) covers extraction and Lean proofs for the Rust protocol code, the event queue and whole runs of the Scalar engine
+- [`proofs/`](proofs/README.md) covers extraction and Lean proofs for the Rust protocol code, the event queue, whole runs of the Scalar engine and the result of the multicore engine
 - `legacy/`: the retired engine, unsupported; it is documented in the Legacy Days section of the docs
 - `validation/`: cross-backend validation tests
 - `configs/`: scenarios, benchmarks, and fixtures
