@@ -5,7 +5,7 @@ description: The method, the conditions and all numbers behind the speed figures
 
 {/* This page is generated from the measured values of the website (`bun run numbers` there). Change it there, not here. */}
 
-This page has the details behind the figures on the [start page](https://days.sh/), the [Speed page](https://days.sh/speed), the [Exactness page](https://days.sh/exactness) and the [Proofs page](https://days.sh/proofs). The numbers are also in CSV files: [comparisons](https://days.sh/data/comparisons.csv), [iteration](https://days.sh/data/iteration.csv), [which-engine](https://days.sh/data/which-engine.csv), [threads](https://days.sh/data/threads.csv), [link-delay](https://days.sh/data/link-delay.csv), [exact-runs](https://days.sh/data/exact-runs.csv), [one-slot](https://days.sh/data/one-slot.csv), [same-traffic](https://days.sh/data/same-traffic.csv), [delivered](https://days.sh/data/delivered.csv), [nspy](https://days.sh/data/nspy.csv).
+This page has the details behind the figures on the [start page](https://days.sh/), the [Speed page](https://days.sh/speed), the [Exactness page](https://days.sh/exactness), the [Proofs page](https://days.sh/proofs) and the [LeanGuard page](https://days.sh/leanguard). The numbers are also in CSV files: [comparisons](https://days.sh/data/comparisons.csv), [iteration](https://days.sh/data/iteration.csv), [which-engine](https://days.sh/data/which-engine.csv), [threads](https://days.sh/data/threads.csv), [link-delay](https://days.sh/data/link-delay.csv), [exact-runs](https://days.sh/data/exact-runs.csv), [one-slot](https://days.sh/data/one-slot.csv), [same-traffic](https://days.sh/data/same-traffic.csv), [delivered](https://days.sh/data/delivered.csv), [nspy](https://days.sh/data/nspy.csv), [leanguard-tlc](https://days.sh/data/leanguard-tlc.csv).
 
 ## What we compare
 
@@ -245,6 +245,71 @@ UDP on 8,192 hosts, packets delivered:
 - **Exact is not real.** The result is equal to the serial run of our own model. It can differ from real hardware, and from a simulator with another model.
 - **The model has documented differences from the standards.** Most are small choices of an implementation. Examples are how far TCP sends again after a timeout, and when Reno sends a short segment. The [configuration pages](/docs/configuration/flows) describe them for each protocol.
 - **Multicore is proved, the GPU engines are tested.** For the multicore engine, a theorem covers each scenario that Days accepts, in the default mode and without partitions, when both runs end without an error. For CUDA and Metal, we took 126 scenarios and compared runs with those of the serial engine: 1,617 comparisons with CUDA and 1,610 with Metal. All that ran were equal. The GPU engines refuse the scenarios with WFQ, and a few comparisons did not run because the memory of the GPU or of the Mac was too small.
+
+## LeanGuard
+
+[LeanGuard](/docs/verification/leanguard) checks one run. The simulator writes a certificate, with one row for each protocol step: its time, its event, and the state before and after it. After the run, a checker written in Lean replays the rows on the specification. It prints `ACCEPT`, or `REJECT` with the first wrong row. The method and the checkers are described in the [LeanGuard paper](https://iqua.ece.toronto.edu/papers/leanguard-infocom27.pdf), IEEE INFOCOM 2027.
+
+### The certificate on the LeanGuard page
+
+It has 82 rows, from 4 TCP Reno connections. These commands write and check it, in a copy of the repository:
+
+```sh
+bash lean/scripts/build-all-executables.sh
+cargo run --bin leanguard-run -- \
+  --config configs/leanguard/tcp_reno.toml \
+  --log-path logs/tcp_reno \
+  --checker-dir lean/.lake/build/bin
+```
+
+The page shows 8 rows of one connection. For each number of duplicate ACKs, we made it larger by 1 in a copy of the file, and recorded what the checker printed. The checker names the line and the kind of the mistake. The sentence beside the message, with the two numbers, is ours.
+
+Not every change is a mistake for the checker. For example, it accepts a time that is later by 1 ns, because the TCP rules do not say when a packet arrives.
+
+### Three deviations in ns-3
+
+We wrote three programs for ns-3 3.47, of 69, 147 and 150 lines. They call its queue or its congestion control and write the rows. The ns-3 library is unmodified, and the checkers are those that were written for the retired version of Days. For this website, we ran the checkers again on the recorded rows, and not ns-3.
+
+- **RED, full queue.** The queue has room for two packets, and two wait. For the packet that arrives, the rule allows only a drop. ns-3 marks it first and then drops it. The checker prints `REJECT: line 4: missing RED witness`.
+- **RED, short queue.** The average length is at the upper threshold, so the rule asks for a drop. ns-3 lets the packet in, because it looks at the average only when more than one packet waits. The checker prints `REJECT: line 3: missing RED witness`.
+- **CUBIC, after a loss.** The window has 1,000,000 bytes, and 100,000 bytes are in flight. RFC 9438 reduces to 70% of the bytes in flight, and ns-3 to 70% of the window. The RFC knows implementations that use the window, and asks them for other measures against a window that grows without limit. The checker prints `REJECT: line 2: cwnd_bytes mismatch: got 700000, expected 70000 ± 1000`.
+
+With a small patch of ns-3 for each case, the checker accepts the rows. These are our own tests. The ns-3 project has not confirmed them.
+
+### Time
+
+A TCP certificate of 420,029 rows took 3.1 s. We also compared LeanGuard with TLC, the model checker of TLA+: the same certificates, and the same rules written in TLA+. On 21 certificates that both finish, LeanGuard is 54 to 703 times as fast, with a median of 151. TLC finished 1 of the 6 certificates with 100,000 rows or more, within 120 s and 8 GB of memory. TLC can do much more than replay a certificate, so this says nothing about TLC in general.
+
+These are medians of five runs of the whole checker process on an M5 Max with 128 GB, on December 13, 2026, with the checkers at revision `e08f2d10`, TLA+ 1.7.4 and TLC 2.19. Writing a certificate takes time too: such a run records every step and is slower. No time of Days on this page is from such a run.
+
+### The proofs and the checkers
+
+For these mechanisms, the checker and the proofs use one specification. Most are tied by theorems about the code of the checker, some by using the same definitions:
+
+| Mechanism | The checker and the specification | Files in `proofs/Proof` |
+| :--- | --- | --- |
+| TCP Reno, TCP CUBIC | Accepts the rows of the specified steps | [Tcp/Trace](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Tcp/Trace.lean) |
+| DCQCN | Accepts a row exactly when it is the step of the specification | [Dcqcn/Replay](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Dcqcn/Replay.lean), [Dcqcn/Join](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Dcqcn/Join.lean) |
+| RoCE, both kinds of recovery | Accepts a row exactly when it is the step of the specification | [Roce/Replay](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Roce/Replay.lean), [Selective/Replay](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Selective/Replay.lean) |
+| PFC, pause and resume | Accepts a row exactly when it is the step of the specification | [Pfc/Certificate](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Pfc/Certificate.lean) |
+| PFC, thresholds | Accepts the rows of the specified steps | [Pfc/ThresholdCertificate](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Pfc/ThresholdCertificate.lean) |
+| ECN marking | Accepts a row exactly when it is the step of the specification | [Queue/Replay](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Queue/Replay.lean), [Queue/Bridge](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Queue/Bridge.lean) |
+| Strict priority | Accepts the rows of the specified steps | [Sp/Certificate](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Sp/Certificate.lean) |
+| Deficit and weighted round robin | The specification uses the definitions of the checker | [RoundRobin/Spec](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/RoundRobin/Spec.lean) |
+| Weighted fair queueing | The specification uses the definitions of the checker | [Wfq/Spec](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Wfq/Spec.lean) |
+| ECMP on fat trees and rail fabrics | Accepts a row exactly when it is the step of the specification | [FatTree/GuardRows](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/FatTree/GuardRows.lean), [Rail/GuardRows](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Rail/GuardRows.lean) |
+| Packet spraying | Computes the same steps | [Spray/Guard](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Spray/Guard.lean) |
+| Collectives | Derives the same messages and waits | [Collective/GuardReplay](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Collective/GuardReplay.lean), [Recursive/GuardReplay](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Recursive/GuardReplay.lean), [Trees/Guard](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Trees/Guard.lean), [Hierarchy/Guard](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Hierarchy/Guard.lean), [Nvls/Guard](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Nvls/Guard.lean), [Broadcast/Guard](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Broadcast/Guard.lean), [Seeded/Guard](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Seeded/Guard.lean) |
+| Rate sources | Computes the same steps | [Source/Transport](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Source/Transport.lean) |
+
+The theorems are about rows that are already read. Reading the CSV file is outside most of them, and each theorem has its own conditions. FIFO and tail drop have a checker, but we found no such theorem for them. HPCC, Swift, DCTCP and hop-by-hop credits have no checker for their own steps. The [guide](/docs/verification/leanguard#coverage-by-mechanism) lists what each checker covers and leaves out.
+
+### What ACCEPT does not mean
+
+- **The simulator must record the step.** LeanGuard cannot see a step that is not in the certificate.
+- **The specification can be wrong.** Then a wrong step is accepted. People compare the specification with its source.
+- **It is one run.** A rule that the run did not use is not tested.
+- **The serial engine writes the certificates.** For the test scenarios, the multicore engine with two threads must write the same bytes. CUDA, Metal and ns.py write no certificates. Tests compare their results with those of the serial engine.
 
 ## ns.py
 
