@@ -29,7 +29,7 @@ The **Abilene** shortcut (`?demo=abilene`) serves a recording from the path in `
 DAYS_VIZ_ABILENE=$PWD/../../abilene.dvz npm start
 ```
 
-Without that variable, the server looks for `days-gpu/plans/briefs/viz/reports/real/abilene-scalar.dvz` two directories above the repository root (`<checkout>/../../days-gpu/...`). Whether that path exists depends on where the checkout sits. If the file is absent, `/recordings/abilene.dvz` returns HTTP 404 and the shortcut reports an error. File and URL sources work without it.
+Set the variable whenever you use the shortcut. Without it, the server looks for the recording at a path outside the repository, which a fresh checkout does not provide. If the file is absent, `/recordings/abilene.dvz` returns HTTP 404 and the shortcut reports an error. File and URL sources work without it.
 
 ## Sources
 
