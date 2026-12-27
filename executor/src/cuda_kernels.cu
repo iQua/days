@@ -141,7 +141,7 @@ constexpr uint P_CHANNEL_HIGH_WATER_OFFSET = 26;
 constexpr uint P_STREAM_ORDER_CHECKS = 27;
 constexpr uint P_TCP_RECEIVER_OFFSET = 28;
 constexpr uint P_TCP_LEDGER_META_OFFSET = 29;
-// The round scratch region in `stream_state` starts with two words per LP, {root time, validity}.
+// Round scratch starts with a root time array and an absence flag array, one word per LP each.
 // `days_horizon_sweep` evaluates `fel_root_time` once per owned LP. The worklist reuses it
 // because no intervening write affects the FEL. Readback excludes this scratch from complete state.
 constexpr uint P_ROUND_SCRATCH_OFFSET = 30;
@@ -10550,20 +10550,13 @@ static __device__ inline void store_fel_root(
     bool present,
     ulong time
 ) {
-    ulong slot = round_scratch_cache(params) + node * ROUND_SCRATCH_CACHE_WORDS;
-    stream_state[slot] = present ? time : 0;
-    stream_state[slot + 1] = present ? 1 : 0;
+    ulong slot = round_scratch_cache(params) + node;
+    stream_state[slot] = present ? time : NONE;
+    stream_state[slot + params[P_NODE_COUNT]] = !present;
 }
 
-static __device__ inline bool load_fel_root(
-    const ulong *stream_state,
-    const ulong *params,
-    ulong node,
-    ulong &time
-) {
-    ulong slot = round_scratch_cache(params) + node * ROUND_SCRATCH_CACHE_WORDS;
-    time = stream_state[slot];
-    return stream_state[slot + 1] != 0;
+static __device__ inline ulong load_fel_root(const ulong *roots, ulong node) {
+    return roots[node];
 }
 
 // Only lane zero writes its block's partials. The next dispatch combines the rows.
@@ -10607,36 +10600,65 @@ __device__ __forceinline__ void reduce_horizon_warp(ulong &minimum, bool &valid)
     minimum = valid ? (ulong(best_high) << 32) | best_low : 0;
 }
 
-// One 1,024-thread block. Each tile visits consecutive LPs in order. Every
-// warp gets its offset and the tile count from 32 population counts.
+// Each thread counts a consecutive group of nodes. The warp cooperates on
+// reads and writes to keep both sides contiguous. Exchange counts once per tile.
 __device__ __forceinline__ void compact_active(
-    ulong *control, const ulong *params, ulong *stream_state, ulong *worklist DAYS_PARTITION_BUFFER
+    ulong *control, const ulong *params, ulong *stream_state, ulong *worklist,
+    ulong horizon_lo, bool beyond_max DAYS_PARTITION_BUFFER
 ) {
     __shared__ uint counts[2][32];
     constexpr uint full = 0xffffffffu;
+    constexpr uint nodes_per_thread = 8;
+    static_assert(32 % nodes_per_thread == 0, "A group must fit within one ballot");
+    constexpr uint tile_size = 1024 * nodes_per_thread;
     uint lane = threadIdx.x % 32;
     uint warp = threadIdx.x / 32;
+    // A finite exclusive horizon rejects both an empty root and a real time of
+    // UINT64_MAX. Beyond that, every present root qualifies, including UINT64_MAX.
+    const ulong *roots = stream_state + round_scratch_cache(params) +
+        (beyond_max ? params[P_NODE_COUNT] : 0);
+    ulong limit = beyond_max ? 1 : horizon_lo;
+    ulong capacity = params[P_WORKLIST_CAPACITY];
     ulong total = 0;
-    for (ulong base = 0; base < OWNED_LP_COUNT; base += 1024) {
-        ulong index = base + threadIdx.x;
-        ulong node = index < OWNED_LP_COUNT ? OWNED_LP(index) : 0;
-        ulong time;
-        bool eligible = index < OWNED_LP_COUNT &&
-            load_fel_root(stream_state, params, node, time) && before_horizon(time, control);
-        uint mask = __ballot_sync(full, eligible);
+    for (ulong base = 0; base < OWNED_LP_COUNT; base += tile_size) {
+        // Each ballot covers 32 adjacent LPs. Split it into consecutive
+        // groups and reduce the group sizes to get one count per warp.
+        ulong first = base + warp * 32 * nodes_per_thread + lane;
+        uint stripe = lane * nodes_per_thread / 32;
+        uint bit = lane * nodes_per_thread % 32;
+        uint mask = 0;
+        uint ballots[nodes_per_thread];
+        #pragma unroll
+        for (uint i = 0; i < nodes_per_thread; ++i) {
+            ulong index = first + 32 * i;
+            bool pick = index < OWNED_LP_COUNT &&
+                load_fel_root(roots, OWNED_LP(index)) < limit;
+            ballots[i] = __ballot_sync(full, pick);
+            if (i == stripe) {
+                mask = ballots[i];
+            }
+        }
+        uint selected = (mask >> bit) & (full >> (32 - nodes_per_thread));
+        uint warp_count = __reduce_add_sync(full, __popc(selected));
         // Alternate rows. The next barrier also protects this row from reuse.
-        uint *tile = counts[(base / 1024) % 2];
+        uint *tile = counts[(base / tile_size) % 2];
         if (lane == 0) {
-            tile[warp] = __popc(mask);
+            tile[warp] = warp_count;
         }
         __syncthreads();
         uint count = tile[lane];
         uint prefix = __reduce_add_sync(full, lane < warp ? count : 0);
-        ulong write = total + prefix + __popc(mask & ((1u << lane) - 1));
-        if (eligible && write < params[P_WORKLIST_CAPACITY]) {
-            worklist[write] = node;
-        }
+        ulong start = total + prefix;
         total += __reduce_add_sync(full, count);
+        #pragma unroll
+        for (uint i = 0; i < nodes_per_thread; ++i) {
+            uint picks = ballots[i];
+            ulong write = start + __popc(picks & ((1u << lane) - 1));
+            if ((picks & (1u << lane)) && write < capacity) {
+                worklist[write] = OWNED_LP(first + 32 * i);
+            }
+            start += __popc(picks);
+        }
     }
     if (threadIdx.x != 0) {
         return;
@@ -10653,9 +10675,7 @@ __device__ __forceinline__ void compact_active(
     control[C_OUTBOX] = 0;
     control[C_CONTINUATION] = 1;
     if (params[P_STREAMS_ENABLED] != 0 && params[P_STREAM_ORDER_CHECKS] != 0) {
-        stream_state[order_limit(params)] = control[C_HORIZON_HI] != 0
-            ? NONE
-            : control[C_HORIZON_LO] - min(control[C_HORIZON_LO], 1ul);
+        stream_state[order_limit(params)] = beyond_max ? NONE : horizon_lo - min(horizon_lo, 1ul);
     }
 }
 
@@ -10787,8 +10807,9 @@ extern "C" __global__ void days_horizon_sweep(DAYS_BUFFERS) {
 // Lane zero publishes the frontier and exclusive horizon or marks the run complete.
 extern "C" __global__ void days_horizon(DAYS_BUFFERS) {
     uint lane = threadIdx.x;
-    __shared__ ulong minima[32];
-    __shared__ uint validity[32];
+    __shared__ bool enabled;
+    __shared__ ulong horizon_lo;
+    __shared__ ulong horizon_hi;
     if (
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
@@ -10797,68 +10818,55 @@ extern "C" __global__ void days_horizon(DAYS_BUFFERS) {
     ) {
         return;
     }
-    ulong minimum = 0;
-    bool valid = false;
-    for (
-        ulong block = lane;
-        block < CONTROL_SWEEP_BLOCKS;
-        block += 1024
-    ) {
-        if (load_round_partial(stream_state, params, block, 1) == 0) {
-            continue;
-        }
-        ulong candidate = load_round_partial(stream_state, params, block, 0);
-        if (!valid || candidate < minimum) {
-            minimum = candidate;
-            valid = true;
-        }
-    }
-    reduce_horizon_warp(minimum, valid);
-    if (lane % 32 == 0) {
-        minima[lane / 32] = minimum;
-        validity[lane / 32] = valid;
-    }
-    __syncthreads();
+    // One warp combines the 128 sweep partials. The other warps only need
+    // the resulting limit.
     if (lane < 32) {
-        minimum = minima[lane];
-        valid = validity[lane] != 0;
+        ulong minimum = NONE;
+        bool valid = false;
+        // A fixed trip count lets the compiler issue all four rows of loads together.
+        static_assert(CONTROL_SWEEP_BLOCKS % 32 == 0, "A row must fill a warp");
+        #pragma unroll
+        for (uint first = 0; first < CONTROL_SWEEP_BLOCKS; first += 32) {
+            uint block = first + lane;
+            ulong time = load_round_partial(stream_state, params, block, 0);
+            bool present = load_round_partial(stream_state, params, block, 1) != 0;
+            minimum = present ? min(minimum, time) : minimum;
+            valid |= present;
+        }
         reduce_horizon_warp(minimum, valid);
         if (lane == 0) {
-            minima[0] = minimum;
-            validity[0] = valid;
+            ulong lo = control[C_RUN_END_LO];
+            ulong hi = control[C_RUN_END_HI];
+            enabled = valid && (hi != 0 || minimum < lo);
+            if (enabled) {
+                control[C_FRONTIER] = minimum;
+                if (params[P_HAS_LOOKAHEAD] != 0) {
+                    ulong candidate_lo = minimum + params[P_LOOKAHEAD];
+                    ulong candidate_hi = candidate_lo < minimum ? 1 : 0;
+                    if (candidate_hi < hi || (candidate_hi == hi && candidate_lo < lo)) {
+                        lo = candidate_lo;
+                        hi = candidate_hi;
+                    }
+                }
+                control[C_HORIZON_LO] = lo;
+                control[C_HORIZON_HI] = hi;
+                horizon_lo = lo;
+                horizon_hi = hi;
+            }
         }
     }
+    // Every warp must finish reading the entry guard before C_DONE changes.
     __syncthreads();
-    minimum = minima[0];
-    if (!validity[0] || (control[C_RUN_END_HI] == 0 && minimum >= control[C_RUN_END_LO])) {
+    if (!enabled) {
         if (lane == 0) {
             control[C_DONE] = 1;
         }
         return;
     }
-    if (lane == 0) {
-        control[C_FRONTIER] = minimum;
-        ulong horizon_lo = control[C_RUN_END_LO];
-        ulong horizon_hi = control[C_RUN_END_HI];
-        if (params[P_HAS_LOOKAHEAD] != 0) {
-            ulong candidate_lo = minimum + params[P_LOOKAHEAD];
-            ulong candidate_hi = candidate_lo < minimum ? 1 : 0;
-            if (
-                candidate_hi < horizon_hi ||
-                (candidate_hi == horizon_hi && candidate_lo < horizon_lo)
-            ) {
-                horizon_lo = candidate_lo;
-                horizon_hi = candidate_hi;
-            }
-        }
-        control[C_HORIZON_LO] = horizon_lo;
-        control[C_HORIZON_HI] = horizon_hi;
-    }
-    __syncthreads();
 #if DAYS_ROUND_MODULE == 2
-    compact_active(control, params, stream_state, worklist, partition);
+    compact_active(control, params, stream_state, worklist, horizon_lo, horizon_hi != 0, partition);
 #else
-    compact_active(control, params, stream_state, worklist);
+    compact_active(control, params, stream_state, worklist, horizon_lo, horizon_hi != 0);
 #endif
 }
 
@@ -11767,7 +11775,8 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_start(DAYS_BUF
         control[C_PART_IMPORT_VALID] = valid ? 1 : 0;
         control[C_PART_ARMED] = 0;
     }
-    compact_active(control, params, stream_state, worklist, partition);
+    compact_active(control, params, stream_state, worklist,
+        control[C_HORIZON_LO], control[C_HORIZON_HI] != 0, partition);
 }
 
 // Set bits of this bitmap word belonging to [start, end). Neighbouring lanes can split a

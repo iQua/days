@@ -121,9 +121,8 @@ constant uint P_STREAM_ORDER_CHECKS = 27;
 constant uint P_TCP_RECEIVER_OFFSET = 28;
 constant uint P_TCP_LEDGER_META_OFFSET = 29;
 constant uint P_ROUND_THREADS = 30;
-// The round scratch region in `stream_state` starts with two words per LP, {root time, validity}.
-// `days_horizon_sweep` evaluates `fel_root_time` once per owned LP. The horizon can reuse it
-// because no intervening write affects the FEL. Readback excludes this scratch from complete state.
+// Scratch holds one root time and one absence flag per LP in separate arrays.
+// The sweep fills them once per round. Readback excludes both.
 constant uint P_ROUND_SCRATCH_OFFSET = 31;
 constant uint ROUND_SCRATCH_CACHE_WORDS = 2;
 // Absolute offset in `scheduler_state`, untagged for PFC or tagged with `CREDIT_REGION_FLAG`
@@ -11455,13 +11454,8 @@ inline bool hydrate_tx_complete_event(
     return true;
 }
 
-// Cache each LP's earliest event time and validity for worklist construction. Until the horizon
-// finishes, no kernel changes the heap, active entries, stream headers or records used by
-// the lookup. Reset writes channel snapshots to a separate region of `stream_state`.
-static inline ulong round_scratch_cache(const device ulong *params) {
-    return params[P_ROUND_SCRATCH_OFFSET];
-}
-
+// The FEL and streams stay unchanged until the horizon consumes the cache.
+// Channel snapshots occupy a separate region.
 static inline void store_fel_root(
     device ulong *stream_state,
     const device ulong *params,
@@ -11469,20 +11463,21 @@ static inline void store_fel_root(
     bool present,
     ulong time
 ) {
-    ulong slot = round_scratch_cache(params) + node * ROUND_SCRATCH_CACHE_WORDS;
-    stream_state[slot] = present ? time : 0;
-    stream_state[slot + 1] = present ? 1 : 0;
+    ulong slot = params[P_ROUND_SCRATCH_OFFSET] + node;
+    stream_state[slot] = present ? time : NONE;
+    stream_state[slot + params[P_NODE_COUNT]] = !present;
 }
 
 static inline bool load_fel_root(
     const device ulong *stream_state,
     const device ulong *params,
     ulong node,
-    thread ulong &time
+    ulong2 horizon
 ) {
-    ulong slot = round_scratch_cache(params) + node * ROUND_SCRATCH_CACHE_WORDS;
-    time = stream_state[slot];
-    return stream_state[slot + 1] != 0;
+    // A finite horizon excludes NONE. Above it even a real root at NONE qualifies.
+    bool beyond_max = horizon.y != 0;
+    ulong slot = params[P_ROUND_SCRATCH_OFFSET] + (beyond_max ? params[P_NODE_COUNT] : 0);
+    return stream_state[slot + node] < (beyond_max ? 1ul : horizon.x);
 }
 
 static inline void store_round_partial(
@@ -11723,22 +11718,23 @@ kernel void days_horizon(
     // Alternate rows so the next barrier also protects reuse of the previous row.
     ulong active = 0;
     uint participating = simd_sum(1u);
-    // Group four consecutive roots per lane so a tile needs only one count exchange.
-    for (ulong base = 0; base < params[P_NODE_COUNT]; base += 4096) {
-        ulong first = base + 4 * (group * width + lane);
+    ulong2 time = ulong2(control[C_HORIZON_LO], control[C_HORIZON_HI]);
+    // One count exchange per tile of consecutive roots.
+    constexpr uint nodes_per_lane = 8;
+    constexpr uint tile_size = 1024 * nodes_per_lane;
+    for (ulong base = 0; base < params[P_NODE_COUNT]; base += tile_size) {
+        ulong first = base + nodes_per_lane * (group * width + lane);
         uint selected = 0;
-        for (uint i = 0; i < 4; ++i) {
+        for (uint i = 0; i < nodes_per_lane; ++i) {
             ulong node = first + i;
             if (node < params[P_NODE_COUNT]) {
-                ulong time;
-                uint pick = uint(load_fel_root(stream_state, params, node, time) &&
-                    before_horizon(time, control));
+                uint pick = uint(load_fel_root(stream_state, params, node, time));
                 selected |= pick << i;
             }
         }
         uint rank = simd_prefix_exclusive_sum(popcount(selected));
         uint size = simd_sum(popcount(selected));
-        threadgroup uint *row = counts[(base / 4096) & 1];
+        threadgroup uint *row = counts[(base / tile_size) & 1];
         if (lane == 0) {
             row[group] = size;
         }

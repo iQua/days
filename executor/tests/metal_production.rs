@@ -31,11 +31,23 @@ const GENERATOR_FIRST_PACKET: PayloadId = PayloadId(0);
 #[test]
 fn metal_worklist_keeps_order_across_partial_and_reused_tiles() {
     let executor = MetalExecutor::new().expect("Metal executor must initialize");
+    let tile = 1_024 * 8;
     for n in [
-        1_023, 1_024, 1_025, 2_049, 4_095, 4_096, 4_097, 8_193, 49_152,
+        1_023,
+        1_024,
+        1_025,
+        2_049,
+        4_095,
+        4_096,
+        4_097,
+        tile - 1,
+        tile,
+        tile + 1,
+        4 * tile + 1,
+        49_152,
     ] {
-        // A stride of 8,192 leaves entire tiles empty between hits.
-        for stride in [1, 7, 8_192, n + 1] {
+        // Exercise full, partial, alternating empty and entirely empty tiles.
+        for stride in [1, 7, 2 * tile, n + 1] {
             let eligible = (0..n).map(|i| (i + 1) % stride == 0).collect::<Vec<_>>();
             let expected = (stride..=n)
                 .step_by(stride)

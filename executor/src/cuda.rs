@@ -1464,7 +1464,7 @@ impl CudaExecutor {
 
     /// Runs the production horizon and worklist kernel on a synthetic FEL-root cache.
     ///
-    /// `eligible[node]` supplies that node's cached `load_fel_root && before_horizon` result.
+    /// `eligible[node]` supplies whether that node has a root before the horizon.
     /// Returns the active count and the corresponding prefix of the device worklist.
     #[cfg(feature = "cuda-test-hooks")]
     #[doc(hidden)]
@@ -1498,13 +1498,13 @@ impl CudaExecutor {
             .ok_or_else(|| CudaError::Validation("worklist test scratch overflows usize".into()))?;
         let mut stream_state = vec![0_u64; scratch_words];
         for (node, present) in eligible.iter().copied().enumerate() {
-            stream_state[node * crate::device_sizing::ROUND_SCRATCH_CACHE_WORDS + 1] =
-                u64::from(present);
+            stream_state[node] = if present { 0 } else { NONE };
+            stream_state[node_count + node] = u64::from(!present);
         }
 
-        // A present root has time zero. One valid sweep partial suffices to set horizon 1.
+        // Force the scan to run even for an empty list.
         let partials = node_count * crate::device_sizing::ROUND_SCRATCH_CACHE_WORDS;
-        stream_state[partials + 1] = u64::from(eligible.contains(&true));
+        stream_state[partials + 1] = 1;
 
         let mut host_planes = (0..29).map(|_| vec![0_u64]).collect::<Vec<_>>();
         host_planes[0] = control;
