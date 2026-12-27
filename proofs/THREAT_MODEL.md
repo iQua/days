@@ -65,6 +65,10 @@ cannot establish that it came from a particular simulation.
   assume that a push on the standard library's `BinaryHeap` that returns has
   added its element, also when the heap has more than 512 events. For the
   serial engine the contract of the heap has this only up to 512 events.
+- For the multicore engine, the threads and channels of `crossbeam`, and the
+  code that connects them to the loops of the workers and the coordinator
+  (`executor/src/cpu/pool.rs` and parts of `executor/src/cpu.rs`). They are read,
+  not proved. The [ledger](Proof/Round/ASSUMPTIONS.md) says what is assumed of them.
 - The specifications. Review their cited standards, papers and Days
   semantics, especially the documented differences from each standard.
 
@@ -75,9 +79,10 @@ and serialization (including TOML, serde, JSON and CSV), the CLI, file
 handling and diagnostics lie outside the claim. The sampler still has
 to satisfy its endpoint contract on every permitted draw stream.
 
-Complete-state comparisons with Scalar test CPU rounds and channels
-(`crossbeam`), device interfaces and the Metal and CUDA kernels; none of
-these is proved. The F1–F5 scheduling theorems hold for a run of the shipped
+The multicore CPU engine is proved to return the result of the serial engine,
+within the limits of its row below. The device interfaces and the Metal and
+CUDA kernels are not proved. Complete-state comparisons with Scalar test the
+CPU, Metal and CUDA engines. The F1–F5 scheduling theorems hold for a run of the shipped
 Scalar driver that returns without an error, with its nine handlers, under
 the premises of [Scalar dispatch](Proof/Dispatch/ASSUMPTIONS.md).
 CPU-1 and CPU-16 exercise the same backend.
@@ -90,8 +95,9 @@ CPU-1 and CPU-16 exercise the same backend.
   the host injection position, and the validator's admission and remaining
   counts, lowering's constant count and the admission of the fresh
   constant source it builds, and the constant step and the rate tick agree
-  with LeanGuard's replayed steps. The handlers' lookups and the order of
-  their effects, and the lowering loop's construction of the fresh state,
+  with LeanGuard's replayed steps. No scenario makes a rate source of its own:
+  the compiler builds a `RateGenerator` only inside a DCQCN flow. The
+  handlers' lookups and the order of their effects, and the lowering loop's construction of the fresh state,
   are reviewed wiring. An imported rate credit within two ticks of
   `u128::MAX` is a documented limit. The DCQCN group proves the rate
   forecasts at the big-integer interface below.
@@ -171,6 +177,18 @@ CPU-1 and CPU-16 exercise the same backend.
   Not covered are a run that returns an error, whether a run returns, the step from the final state to the `RunResult`, and the trace rows of
   the schedulers, the ECN queues and the transports. The extraction has
   debug assertions on, so a release build that would fail one is not covered.
+- [The multicore engine](Proof/Round/ASSUMPTIONS.md) returns the result of the
+  serial engine (`same_result`). The theorem takes an image that passed the checks
+  of the validator (`Accepted`), a serial run and a multicore run, both to the stop
+  of the image and in `Summary` mode. If both return without an error, their two
+  `RunResult`s are equal, in each field and in the order of each list. The number
+  of workers and the order in which messages of different threads arrive do not matter.
+  The proof uses the groups [Local](Proof/Local/ASSUMPTIONS.md), for the event handlers,
+  and [Horizon](Proof/Horizon/ASSUMPTIONS.md), for the end of each round.
+  Not covered are a run that returns an error, whether a run returns, the result in `Full`
+  mode, a run that ends before the stop of the image, a run over several partitions,
+  and the hooks for a viewer. A release build that would fail a debug assertion is
+  not covered here either.
 - [Packet store and residency](Proof/PacketStore/ASSUMPTIONS.md) has zero
   known counterexamples for the shipped packet store (association list,
   open-addressing slab with backward-shift deletion, promotion and release)

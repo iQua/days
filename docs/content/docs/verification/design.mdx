@@ -98,8 +98,8 @@ a run of Scalar's event loop that returned without an error.
 | Theorem | What it states |
 |---|---|
 | `accepted_run` (`Run.lean`) | The calls of the run are the steps of the model, in its order, with the proved bodies of all nine event handlers. |
-| `accepted_on_spec` (`Run.lean`), for runs without Swift | Every protocol step of the run is the step that the specification of its protocol defines for the state before it. The step leaves the protocol in the specified state, creates the specified packets, sends the specified events and cancels the specified timer. |
-| `accepted_swift_on_spec` (`Run.lean`), for runs with Swift | The same. |
+| `accepted_on_spec` (`RunOnSpec.lean`), for runs without Swift | Every protocol step of the run is the step that the specification of its protocol defines for the state before it. The step leaves the protocol in the specified state, creates the specified packets, sends the specified events and cancels the specified timer. |
+| `accepted_swift_on_spec` (`RunOnSpec.lean`), for runs with Swift | The same. |
 | `accepted_spraying_on_spec` (`SprayOnSpec.lean`) | The path choices of a sprayed run are those of the specification, in all four modes. The mode `feedback` has a limit; see below. |
 
 For spraying, each call draws exactly for the data packets that it sends for the first time, once
@@ -134,9 +134,10 @@ far as the model has kinds. The theorems do not cover:
 - the diagnostic records of the schedulers, the ECN queues and the transports, which the model does
   not have;
 - a run that returns an error;
+- a release build that would fail a debug assertion, because the extracted code has them on;
 - termination: the theorems start from a run that has returned.
 
-They are about Scalar only. They assume the contracts of the event queue's containers and of
+These four theorems are about Scalar only. They assume the contracts of the event queue's containers and of
 memory. The premises about the image are the results of validator functions that are extracted, for a
 table or for each of its rows. That the validator's loops make each of these calls is read, not
 proved. No premise about the image comes from the scenario compiler alone, so the theorems also cover
@@ -146,6 +147,22 @@ premises of `accepted_run`. The runs with TCP Reno and HPCC (`hpcc_run`, `HpccRu
 those of `accepted_on_spec`, and the run with Swift those of `accepted_swift_on_spec`. Each has two
 steps, with a pair of sorted lists as the event queue. No acknowledgment arrives in the HPCC run, so
 its window does not change.
+
+A fifth theorem, `same_result` in `proofs/Proof/Round/End/Same.lean`, is about the multicore CPU
+engine. Take an image that the validator accepted, a run of Scalar and a run of the CPU engine, both to
+the stop of the image and in Summary mode. If both return without an error, their two `RunResult`s are
+equal, in each field and in the order of each list. The number of workers and the order in which
+messages of different threads arrive do not matter. The theorem does not cover:
+
+- the result in Full observation;
+- a run that ends before the stop of the image;
+- [partitioned execution](/docs/architecture/partitioning);
+- a run that returns an error, or a release build that would fail a debug assertion;
+- termination: it does not say that the CPU engine returns when Scalar does.
+
+The channels between the threads, and the code that connects them to the loops of the workers and the
+coordinator, are read, not proved. `proofs/Proof/Round/ASSUMPTIONS.md` lists the premises. No proof
+covers the Metal and CUDA backends; they are tested.
 
 The model includes the transitions the Rust executor takes that change pending events and packet
 state outside ordinary service:
@@ -167,16 +184,17 @@ What the proof establishes, and what it does not:
   valid roles and targets, children whose keys follow their parent's, coherent descriptor effects,
   and observations keyed by their event. The theorems prove that two schedules of the modelled
   transition relation agree. That the Rust handlers implement this relation is a separate result,
-  `accepted_run`, with the limits above. No proof connects the CPU, Metal or
-  CUDA backend to the model. The byte-identity tests compare each backend with Scalar, and the
+  `accepted_run`, with the limits above. That the CPU backend returns the result of Scalar is
+  `same_result`, also with the limits above. No proof covers the Metal or CUDA backend. The byte-identity tests compare each backend with Scalar, and the
   LeanGuard certificates check Scalar traces against separate protocol semantics.
 - **The compared result is a projection.** It covers each LP's modelled state, its descriptor
   store, and six fields of `RunResult`: the summary, resident packets, observed packets, departures,
   arrivals and pending events. It does not cover the diagnostic planes (the TCP, AQM and mechanism
   records), the byte encoding of a result, or the reconstruction of a checkpoint.
 - **Resident packets follow Scalar.** Both schedules export resident packets by Scalar's rule;
-  Scalar is the oracle. The proof does not show that the CPU or Metal backend exports the same
-  resident packets, or that a saved state can be loaded again.
+  Scalar is the oracle. The proof about the model does not show that another backend exports the same
+  resident packets, or that a saved state can be loaded again. For the CPU backend, `same_result`
+  shows that the resident packets are the same, within its limits.
 
 `lean/scripts/audit-days-executor-axioms.sh` checks the proof tree. It rejects `sorry`, `admit` and
 `native_decide` and project axioms, requires every module under `lean/DaysExecutor/` to be

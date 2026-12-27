@@ -20,11 +20,13 @@ with the engine (`Time`, [roots.d/MC1](../Time/roots.d/MC1)). The [threat model]
 ## What is not shown
 
 - **The replies of the workers.** `Reports` is a premise of each round: each time in `minima` is the time of a pending event, and no event is
-  pending before all of them. That the replies of the threads meet it is not shown. A worker reports the least of its own pending times and of
+  pending before all of them. This group does not show that the replies of the threads meet it. [Round](../Round/ASSUMPTIONS.md)
+  does (`ThreadCode.threads`). A worker reports the least of its own pending times and of
   the times of the events that it has just sent, so the premise is about the replies together and not about one worker. It includes the
   replies `Ready` before the first round, and that `minima` has the replies of the last round and no older ones.
 - **The rounds of the threads.** That the workers perform the round of `Coordinated`: that each executes its processes up to the horizon in the
   command, sends the events for other processes, and merges what it receives before the next round. `RoundTo` is the round of the model.
+  `ThreadCode.threads` of [Round](../Round/ASSUMPTIONS.md) proves that the threads perform rounds, in its own form (`Rounds`).
 - **The use of the index.** That the slots of `entries` are the processes of a worker, each with its least pending time, is part of `Holds` in the
   group [Round](../Round/ASSUMPTIONS.md). `run_round` and `merge_batch` keep it.
 - **The arguments of the rule.** `run_tapped` and `run_end` in `cpu.rs` compute L and G. They are read and not extracted. `least` and `ends` in `accepted_coordinated` say what they compute.

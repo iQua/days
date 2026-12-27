@@ -11,12 +11,15 @@ helps to know which one a page is about:
 
 1. **Execution-model proofs** (`lean/DaysExecutor*`): four Lean theorems
    about the Days machinery: the safe-horizon bound family, round and
-   run serializability, and the reordering license. These govern the executor itself.
-2. **Proofs of the shipped Rust** (`proofs/`): the protocol code and the
-   Scalar event loop, extracted to Lean and proved there. The theorems about
-   whole runs start from an image that the validator accepted. They say that every
+   run serializability, and the reordering license. These are about a model of the executor.
+2. **Proofs of the shipped Rust** (`proofs/`): the protocol code, the
+   Scalar event loop and the multicore CPU engine, extracted to Lean and proved
+   there. The theorems about whole runs start from an image that the validator accepted. They say that every
    protocol step of a successful Scalar run is the step that the specification
-   of its protocol defines.
+   of its protocol defines, and that a successful run of the CPU engine returns
+   the result of the successful Scalar run. The second statement is about Summary mode,
+   runs to the stop of the image, and no partitions. The Metal and CUDA engines are
+   tested, not proved. See the [limits](/docs/verification/design#executor-proof-surface).
 3. **Days certificates**: trace-level conformance for the Days
    protocols (`days_*_check`), keyed by the full `EventKey` order.
 

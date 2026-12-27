@@ -46,15 +46,21 @@ step of the run is the step that the specification of its protocol defines, with
 `accepted_spraying_on_spec` is about the path choices of a sprayed run. Each call draws exactly for
 the data packets that it sends for the first time, once for each and in the order in which it makes
 them. In the modes `random`, `permute` and `ecmp` this fixes the path of each packet. In the mode
-`feedback` it does not fix which packet of the call gets which value, and the image must start
-without a blocked value. The theorems do not cover per-packet spraying together with HPCC or Swift,
-the step that makes a run's result from its final state, the diagnostic records, a run that returns
-an error, or termination.
+`feedback` it does not fix which packet of the call gets which value. The image can start with
+blocked values, as a checkpoint does. The theorems do not cover per-packet spraying together with
+HPCC or Swift, the step that makes a run's result from its final state, the diagnostic records, a run
+that returns an error, or termination.
+
+`same_result` in `proofs/Proof/Round/End/Same.lean` is about the multicore CPU engine. If the
+validator accepted the image, and a run of Scalar and a run of the CPU engine both return without an
+error, then their results are equal, for any number of workers and any order in which messages of
+different threads arrive. Both runs go to the stop of the image, in Summary mode and without
+partitions. The channels between the threads are read, not proved.
 
 An audit driver checks that every declaration these theorems
 reach rests only on Lean's three standard axioms. The Lean comments name the
-Rust function for each modelled transition. No proof connects the CPU, Metal or
-CUDA backend to the model; byte-identity tests compare them with Scalar. See
+Rust function for each modelled transition. No proof covers the Metal or
+CUDA backend. Byte-identity tests compare the CPU, Metal and CUDA backends with Scalar. See
 [Executor proof surface](/docs/verification/design#executor-proof-surface).
 
 ## Trace certificates: workflow and trust boundary

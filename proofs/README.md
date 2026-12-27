@@ -73,7 +73,9 @@ The theorems do not say everything about a run:
   ends.
 - They leave out the step from the final state to the `RunResult`, and the
   trace rows of the schedulers, the ECN queues and the transports.
-- They are about Scalar only. Tests compare CPU, Metal and CUDA with Scalar.
+- They are about Scalar only. The multicore engine has a
+  [theorem of its own](#the-result-of-the-multicore-engine). Tests compare CPU,
+  Metal and CUDA with Scalar.
 - The extracted code has debug assertions on. The theorems leave out a release
   build that would fail one.
 
@@ -112,8 +114,9 @@ least channel delay, but not after the end of the run
 ([Rule](Proof/Horizon/Rule.lean)). If the replies of the workers name the
 least pending time, rounds with this horizon end in the result of the serial
 run of an accepted image: `accepted_coordinated`
-([Accepted](Proof/Horizon/Accepted.lean)). It is not shown that the replies do
-so, or that the threads perform these rounds. Run
+([Accepted](Proof/Horizon/Accepted.lean)). This group does not show that the
+replies do so, or that the threads perform the rounds. The next section is about
+`Round`, which proves both for threads that return without an error. Run
 `./proofs/mutate-horizon.sh` separately for the mutation tests.
 
 ## The result of the multicore engine
@@ -140,8 +143,10 @@ Four concrete runs meet the premises of `accepted_multicore`
 ([Multicore](Proof/Round/Multicore.lean)), the theorem about the last state of
 the workers: `reno_multicore`, `swift_multicore`, `hpcc_multicore` and
 `spray_multicore`. `same_result` does not say that the multicore engine
-returns when the serial engine does. The
-channels between the threads are read, not proved. Run
+returns when the serial engine does, and it does not cover a run over several
+partitions. Like the theorems about Scalar, it leaves out a release build that
+would fail a debug assertion. The channels between the threads and the code that
+connects them to the loops are read, not proved. Run
 `./proofs/mutate-round.sh` separately for the planted errors.
 
 ## Priority flow control
@@ -715,7 +720,8 @@ Run `./proofs/mutate-tcp.sh host` for the host mutations.
 apart, while the bound allows) and RFC 2697 §3 token-bucket metering for
 the rational rate source, with Days' byte or exclusive-duration bound,
 inclusive stop, bits as tokens, no bucket depth and at most one packet per
-tick. It also states the host queue's injection order.
+tick. It also states the host queue's injection order. No scenario makes a rate
+source of its own: the compiler builds a `RateGenerator` only inside a DCQCN flow.
 
 - [Constant](Proof/Source/Constant.lean) proves the extracted arrival step
   (`scalar::source::constant`) emits packet `k` and moves to packet `k + 1`
@@ -1088,7 +1094,7 @@ on `PATH`, the build step is optional.
 ./proofs/cache.sh
 ```
 
-Run the same check as CI on every change.
+Run this check before every merge. CI runs it only when it is started by hand.
 
 ```sh
 ./proofs/check.sh

@@ -10,8 +10,11 @@ complete `EventKey`, while `lean/DaysExecutor/` formalizes the image, transition
 round-execution model. A second tree, `proofs/`, proves properties of the shipped Rust code itself,
 including the event loop and handlers of the Scalar backend. Its theorems about whole runs start
 from an image that the validator accepted. They say that every protocol step of a successful Scalar
-run is the step that the specification of its protocol defines. [Design
-sketch](/docs/verification/design#executor-proof-surface) gives their limits.
+run is the step that the specification of its protocol defines. A further theorem is about the
+multicore CPU engine: if a Scalar run and a CPU run of such an image both return without an error, their
+results are equal. It covers Summary mode, runs to the stop of the image, and no partitions. The Metal
+and CUDA backends are tested, not proved. [Design
+sketch](/docs/verification/design#executor-proof-surface) gives the limits.
 
 An accepted certificate means every recorded transition satisfies that checker's executable
 reference semantics. It does not, by itself, prove code that was not represented in the trace.

@@ -4,7 +4,9 @@ description: Days, an exact safe-horizon network simulator whose Scalar, CPU, Me
 icon: Network
 ---
 
-Days simulates packet networks exactly and in parallel. It compiles a TOML scenario into a `SimulationImage`, splits the network into logical processes (LPs), and advances them concurrently in rounds bounded by a safe horizon. Lean proofs in `lean/DaysExecutor/` show that round execution reaches the same result as serial execution in canonical event order.
+Days simulates packet networks exactly and in parallel. It compiles a TOML scenario into a `SimulationImage`, splits the network into logical processes (LPs), and advances them concurrently in rounds bounded by a safe horizon. Lean proofs in `lean/DaysExecutor/` show, for a model of this design, that round execution reaches the same result as serial execution in canonical event order.
+
+The proofs in `proofs/` are about the Rust code. In a serial run that returns without an error, every protocol step is the step that the specification of its protocol defines. If a serial run and a multicore run of the same scenario both return without an error, their results are equal. This second theorem covers the default Summary mode, runs to the stop time of the scenario, and no partitions. The Metal and CUDA engines are tested against the serial engine, not proved. See [what the proofs cover](/docs/verification/design#executor-proof-surface).
 
 Four backends run the same image:
 
