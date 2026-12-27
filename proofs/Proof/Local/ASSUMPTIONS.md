@@ -4,7 +4,7 @@ A worker of the multicore engine calls the same event handlers as the serial eng
 holds one LP: `local_node = some n`, and the tables of `n` at slot 0. This folder proves, for all nine
 handlers and for those of Swift, that such a call does what the serial call does. In a run with HPCC the two states
 differ by the telemetry records that were sent in this round, and there is a theorem of its own for these runs.
-It says nothing yet about a whole multicore run.
+It says nothing about a whole multicore run. [Round](../Round/ASSUMPTIONS.md) uses it to prove the theorem about one.
 
 ## What is proved
 
@@ -81,13 +81,13 @@ a whole run with HPCC.
 
 ## Limits of the statements
 
-- **Both calls must return.** The final theorem will say: "if the serial run and the multicore run both
-  return without an error, their results are equal". The theorems do not say that the worker's call returns
+- **Both calls must return.** `same_result` of [Round](../Round/ASSUMPTIONS.md) says: if the serial run and the multicore run both
+  return without an error, their results are equal. The theorems do not say that the worker's call returns
   whenever the serial one does. This would need three more facts in `Part`: the worker has each packet that waits
   or is in service at a switch `n` or is in service at a host `n`, its lists of records are not longer than the serial ones, and its packet table has
   room.
 - **The other worker's call returned as well**, in the theorems about another LP. This is the same limit.
-- **`share`, `away` and `fresh` are premises.** They must follow from an invariant of the whole round:
+- **`share`, `away` and `fresh` are premises.** They follow from an invariant of the whole round, which [Round](../Round/ASSUMPTIONS.md) proves:
   - For each packet, the serial count of its transmissions is the sum of the counts at all workers. This gives `share`.
   - While an arrival of a packet at `m` is pending, each worker other than `m` that has the packet transmits it.
     This gives `away`. A packet that a port sends is in transmission when its arrival is scheduled. Pauses, resumes, credit
@@ -97,7 +97,8 @@ a whole run with HPCC.
     and `Part.hands` that `Part` still holds after it. A pinned packet is the exception: its entry stays with the count 0. Pinned are the
     tokens of pacing timers, and the packets of the image that no pending event names, except a completion. No handler
     sends one of these to another node: a token stays with its sender, and the others neither wait in a queue nor arrive. This is an argument about the
-    code and not yet a theorem.
+    code. [Round](../Round/ASSUMPTIONS.md) proves what a run needs of it: no event brings a pinned packet (`Once.pinned`,
+    [Turn.lean](../Round/Turn.lean)).
   - A worker takes a received packet into its table with the count 0. If it has the packet already, it accepts it when the
     descriptor is the same, whatever the count is (`install_packet` in `scalar.rs`). So nothing at the receiver gives `fresh`. It
     follows from the fact behind `away`: while an arrival of a packet is pending, only its sender transmits it, so the worker of `m` does not.
