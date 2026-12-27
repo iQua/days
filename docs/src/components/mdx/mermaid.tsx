@@ -33,6 +33,30 @@ function resolveTheme(): MermaidTheme {
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'default';
 }
 
+// The colors of days.sh.
+const THEME_VARIABLES = {
+  default: {
+    darkMode: false,
+    background: '#ffffff',
+    primaryColor: '#edf5fe',
+    primaryBorderColor: '#2766e3',
+    primaryTextColor: '#12181a',
+    textColor: '#12181a',
+    lineColor: '#5b676a',
+    edgeLabelBackground: '#ffffff',
+  },
+  dark: {
+    darkMode: true,
+    background: '#0e1314',
+    primaryColor: '#0f1b27',
+    primaryBorderColor: '#1d8ae3',
+    primaryTextColor: '#eaf0ee',
+    textColor: '#eaf0ee',
+    lineColor: '#93a09e',
+    edgeLabelBackground: '#0e1314',
+  },
+};
+
 function normalizeChart(chart: string): string {
   return chart.replaceAll('\\n', '\n');
 }
@@ -94,7 +118,8 @@ export function Mermaid({ chart, className, ...props }: MermaidProps) {
         mermaid.initialize({
           startOnLoad: false,
           securityLevel: 'strict',
-          theme,
+          theme: 'base',
+          themeVariables: THEME_VARIABLES[theme],
           fontFamily: 'inherit',
         });
 
