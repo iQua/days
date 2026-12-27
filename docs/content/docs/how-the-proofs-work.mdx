@@ -8,7 +8,7 @@ Two statements are proved about the Rust code of Days:
 - **The protocols.** In a serial run, every protocol step is the step that the specification of its protocol defines.
 - **The multicore engine.** A multicore run returns the same result as the serial run, with any number of workers.
 
-Both are about scenarios that the validator of Days accepted, and about runs that return without an error. The second one is about the default Summary mode, runs to the stop time, and no partitions. The CUDA and Metal engines are separate code. They are tested against the serial engine, not proved.
+Both are about scenarios that the validator of Days accepted, and about runs that return without an error. The second one is about the default Summary mode, runs to the stop time, and runs without [partitions](/docs/architecture/partitioning). The CUDA and Metal engines are separate code. They are tested against the serial engine, not proved.
 
 ## The chain
 
@@ -22,9 +22,9 @@ flowchart TD
   RUN --> SAME[Proved: a multicore run returns the same result]
 ```
 
-1. **The specification.** Each protocol has a specification in Lean, written from its RFC, standard, paper or reference code and not from our Rust code. It records its sources and where Days differs from them. No tool can tell whether it is right. That takes people who compare it with the source.
-2. **The translation.** The tools [Charon and Aeneas](https://github.com/AeneasVerif/aeneas) translate the Rust code into Lean definitions. They read the code that you compile, not a copy of it, and [`extract.sh`](https://github.com/iQua/days/blob/main/proofs/extract.sh) runs them again for every check.
-3. **One step.** For each protocol, theorems say that the translated code does what the specification says, for every input that they admit.
+1. **The specification.** Each protocol has a specification in Lean, which follows an RFC, a standard, a paper or reference code ([list of the sources](/docs/how-we-measured#the-34-protocols-and-the-source-of-each-specification)). The specifications are in the folders of [`proofs/Proof/`](https://github.com/iQua/days/tree/main/proofs/Proof), for example [`Dcqcn/HostSpec.lean`](https://github.com/iQua/days/blob/main/proofs/Proof/Dcqcn/HostSpec.lean). No tool can tell whether a specification is right. That takes people who compare it with the source.
+2. **The translation.** The tools [Charon and Aeneas](https://github.com/AeneasVerif/aeneas) translate the Rust code into Lean definitions. They read the source files of your checkout, not a copy that somebody made by hand. [`extract.sh`](https://github.com/iQua/days/blob/main/proofs/extract.sh) runs them again for every check.
+3. **One step.** For each protocol, theorems say that the translated code does what the specification says, for every input that they admit. They are in the same folders, for example [`Dcqcn/Np.lean`](https://github.com/iQua/days/blob/main/proofs/Proof/Dcqcn/Np.lean).
 4. **A serial run.** [`accepted_run`](https://github.com/iQua/days/blob/main/proofs/Proof/Accept/Run.lean) says that the event loop makes the steps of an abstract machine, in its order. [`accepted_on_spec`](https://github.com/iQua/days/blob/main/proofs/Proof/Accept/RunOnSpec.lean) says that every protocol step of such a run is the specified one. Runs with Swift have the same theorem in the same file, `accepted_swift_on_spec`.
 5. **A multicore run.** [`same_result`](https://github.com/iQua/days/blob/main/proofs/Proof/Round/End/Same.lean) says that the results of the two engines are equal in every field, and every list has the same order.
 
@@ -65,7 +65,7 @@ pub(crate) fn notification_point_sends_cnp(
 }
 ```
 
-**The translation.** The function becomes a Lean definition that also returns the new state. The comparison `now_ns >= earliest` is in a definition of its own, which has the long name here. Generated files are not in the repository; `extract.sh` writes this one to `proofs/Proof/Time/Funs.lean`:
+**The translation.** The function becomes a Lean definition that also returns the new state. The part between the bars, `|last| { … }`, becomes a definition of its own, which is used here under its long name. Generated files are not in the repository; `extract.sh` writes this one to `proofs/Proof/Time/Funs.lean`:
 
 ```lean
 def roce.notification_point_sends_cnp
@@ -97,7 +97,7 @@ theorem cnp_refines (r : DcqcnReceiverState) (now : U64) (ce : Bool) :
 
 Here `np r` is the receiver `r` as the specification sees it, and `now.val` is the time as a natural number. For every receiver, time and mark, the Rust function returns the decision of the specification, `sends`, and leaves the state that the specification gives, `after`. This includes sums that do not fit in 64 bits. The specification counts with unlimited numbers, so the proof has to show that Rust decides the same there.
 
-**The whole run.** `accepted_on_spec` uses this theorem for each data packet that arrives at such a receiver ([`DcqcnReceiver.lean`](https://github.com/iQua/days/blob/main/proofs/Proof/Dispatch/OnSpec/DcqcnReceiver.lean)). `same_result` then carries the run over to the multicore engine.
+**The whole run.** `accepted_on_spec` uses this theorem for each data packet that arrives at such a receiver ([`DcqcnReceiver.lean`](https://github.com/iQua/days/blob/main/proofs/Proof/Dispatch/OnSpec/DcqcnReceiver.lean)). By `same_result`, a multicore run of the same scenario returns the result of this serial run.
 
 ## What stops a wrong proof
 
@@ -122,7 +122,7 @@ Then check all proofs:
 
 On a server with 32 cores and 117 GB of memory, the check took about 40 minutes with 24 threads. We have not measured how much memory it needs at least.
 
-The planted errors run separately. This is the one above, which took 15 minutes:
+The planted errors run separately. This is the one above. It took about 15 minutes in our run on a Mac:
 
 ```sh
 ./proofs/mutate-dcqcn.sh interval
