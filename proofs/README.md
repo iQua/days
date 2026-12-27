@@ -1094,7 +1094,7 @@ on `PATH`, the build step is optional.
 ./proofs/cache.sh
 ```
 
-Run the same check as CI on every change.
+Run this check before every merge. CI runs it only when it is started by hand.
 
 ```sh
 ./proofs/check.sh
