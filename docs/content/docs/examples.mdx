@@ -29,7 +29,7 @@ Each wide TCP fixture sends one 1 MiB flow per host across pods in a k=32 fat tr
 - `configs/benchmarks/evaluation/tcp_cubic_wide_k32_q200.toml` (CUBIC, 200-packet queues)
 - `configs/benchmarks/evaluation/tcp_reno_wide_k32_q256.toml` (Reno, 256-packet queues)
 
-The repository fixtures stop at three simulated seconds. A run can reach that limit with unfinished flows, especially with 200-packet queues. The paper uses separate measurement windows. Check the pending events and resident packets before treating the run as complete.
+The repository fixtures stop at three simulated seconds. A run can reach that limit with unfinished flows, especially with 200-packet queues. Check the pending events and resident packets before treating the run as complete.
 
 Run the Reno fixture on the CPU engine.
 

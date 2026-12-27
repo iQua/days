@@ -55,8 +55,8 @@ unified-memory hosts.
 Start with the [wide TCP fixtures](/docs/examples#wide-tcp). Each runs
 8,192 byte-terminated TCP flows on a k=32 fat tree. The main case uses Reno
 with 200-packet queues. The variants use CUBIC or raise the Reno queue
-depth to 256 packets. The project's evidence archive records run times
-alongside the hardware used for each measurement.
+depth to 256 packets. [How we measured](/docs/how-we-measured) has times of
+Days and of other simulators, with the machine and the clock of each.
 
 ## Measured negatives, kept on the record
 
@@ -69,10 +69,11 @@ and **not merged**. They are recorded here because the method is the point:
   device time increased for wide TCP and every constant-rate workload
   in the paired runs. One comparison tied on process wall time.
 
-## External campaign evidence
+## Comparisons with other simulators
 
-The [constant-rate traffic fixtures](/docs/examples#constant-rate-traffic)
-run from this checkout. The project's evidence archive records comparisons
-with sequential and MPI ns-3, Unison and GeDES on the machines tested. Results
-quoted from those campaigns carry their machine and clock definitions at the
-citation site.
+[How we measured](/docs/how-we-measured) has the times of other simulators
+and of Days, for constant-rate traffic, TCP and AI workloads. It describes the
+machines, the clocks, the versions and the conditions, and it lists the cases
+in which one engine of Days is slower. The
+[constant-rate traffic fixtures](/docs/examples#constant-rate-traffic) behind
+the UDP rows run from this checkout.
