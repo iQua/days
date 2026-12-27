@@ -99,6 +99,6 @@ The cost has an attributed floor. In a CPU-1 profile of the same revision:
 
 Short rounds therefore pay a larger relative cost.
 
-On Berlin, a Linux host with a 24-core Threadripper PRO 5965WX, the split build passed the same check at that revision. All nine ordinary routines matched after linking. The default unstripped Base and compiled-out Linux executables differed in build IDs and local symbols. Their text sections matched. Building both with `CARGO_PROFILE_RELEASE_STRIP=symbols` produced byte-identical executables.
+On a Linux host with a 24-core Threadripper PRO 5965WX, the split build passed the same check at that revision. All nine ordinary routines matched after linking. The default unstripped Base and compiled-out Linux executables differed in build IDs and local symbols. Their text sections matched. Building both with `CARGO_PROFILE_RELEASE_STRIP=symbols` produced byte-identical executables.
 
-Berlin denied access to hardware counters, so the CPU-16 instruction gates remain open. Two quiet-host wall-time series with the reader sharing the workers' core set were inconclusive. The identical-build control missed dispersion on both inputs. On CPU-16 on the Mac, the tap delivered all 35,344 rounds of `inkling-inference-ep32` without a GAP and the Summary matched Scalar. That test establishes delivery only.
+That host denied access to hardware counters, so the CPU-16 instruction gates remain open. Two quiet-host wall-time series with the reader sharing the workers' core set were inconclusive. The identical-build control missed dispersion on both inputs. On CPU-16 on the Mac, the tap delivered all 35,344 rounds of `inkling-inference-ep32` without a GAP and the Summary matched Scalar. That test establishes delivery only.

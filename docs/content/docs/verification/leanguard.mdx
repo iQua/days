@@ -369,8 +369,8 @@ waiting packets whose class is not paused.
 ## Days DCQCN rows
 
 `days_dcqcn_check` replays `dcqcn_transitions_csv`: one row per controller transition of an
-unreliable DCQCN flow or a RoCE queue pair (schema: `days-gpu/plans/briefs/p16/dcqcn-schema.md`;
-Lean rules: `lean/LeanGuard/Days/Dcqcn/Semantics.lean` and `DcqcnEventLog.lean`). The
+unreliable DCQCN flow or a RoCE queue pair (Lean rules:
+`lean/LeanGuard/Days/Dcqcn/Semantics.lean` and `DcqcnEventLog.lean`). The
 Mellanox-form controller owns no events, so each row sits at the event key of the flow transition
 that applied its timers, and `bound_ns` is the exclusive bound of the instants applied: the
 event's time at a feedback arrival (phase 0), one nanosecond later at a pacing tick or timeout
