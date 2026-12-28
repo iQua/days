@@ -80,6 +80,7 @@ fn scalar_and_cpu_agree_on_the_complete_state_fingerprint() {
             "cpu",
             "--workers",
             workers,
+            "--pin-workers=never",
             "--repetitions",
             "2",
         ]);
@@ -89,7 +90,7 @@ fn scalar_and_cpu_agree_on_the_complete_state_fingerprint() {
         for (repetition, line) in cpu.iter().enumerate() {
             assert!(line.starts_with(&format!(
                 "record=days_cpu config={SMOKE} repetition={repetition} mode=cpu \
-                 workers={workers} static_partition=route-load rounds=64 events=8464 "
+                 workers={workers} pin_workers=no static_partition=route-load rounds=64 events=8464 "
             )));
         }
         let results = record(&stdout, "days_result");
@@ -102,12 +103,56 @@ fn scalar_and_cpu_agree_on_the_complete_state_fingerprint() {
 }
 
 #[test]
+fn cpu_defaults_to_one_worker_per_core_within_the_cpu_limit() {
+    let (ok, stdout, stderr) = days(&[SMOKE, "--engine", "cpu"]);
+    assert!(ok, "{stderr}");
+    let cpu = record(&stdout, "days_cpu")[0];
+    let expected = days_executor::cpu::physical_cores();
+    assert!(expected <= std::thread::available_parallelism().unwrap().get());
+    assert!(cpu.contains(&format!(" workers={expected} ")), "{cpu}");
+    assert!(
+        cpu.contains(" pin_workers=no ") || cpu.contains(" pin_workers=yes "),
+        "{cpu}"
+    );
+    if !cfg!(target_os = "linux") {
+        assert!(cpu.contains(" pin_workers=no "), "{cpu}");
+    }
+    assert!(record(&stdout, "days_result")[0].contains(SMOKE_RESULT));
+    let (ok, stdout, stderr) = days(&[SMOKE, "--engine", "cpu", "--pin-workers=never"]);
+    assert!(ok, "{stderr}");
+    assert!(record(&stdout, "days_cpu")[0].contains(" pin_workers=no "));
+}
+
+#[test]
+fn pin_workers_requires_the_cpu_engine_and_always_requires_linux() {
+    for engine in ["scalar", "cuda", "metal"] {
+        let (ok, stdout, stderr) = days(&[SMOKE, "--engine", engine, "--pin-workers=never"]);
+        assert!(!ok && stdout.is_empty());
+        assert!(
+            stderr.contains("--pin-workers is a CPU-engine option"),
+            "{stderr}"
+        );
+    }
+    if !cfg!(target_os = "linux") {
+        let (ok, stdout, stderr) = days(&[
+            SMOKE,
+            "--engine",
+            "cpu",
+            "--workers",
+            "2",
+            "--pin-workers=always",
+        ]);
+        assert!(!ok && stdout.is_empty());
+        assert!(
+            stderr.contains("pinning CPU workers requires Linux"),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
 fn misuse_is_refused_with_an_explicit_error() {
     let (ok, _, stderr) = days(&[SMOKE, "--engine", "scalar", "--workers", "2"]);
-    assert!(!ok);
-    assert!(stderr.contains("--workers"), "{stderr}");
-
-    let (ok, _, stderr) = days(&[SMOKE, "--engine", "cpu"]);
     assert!(!ok);
     assert!(stderr.contains("--workers"), "{stderr}");
 
@@ -155,7 +200,8 @@ fn exit_codes_separate_argument_errors_from_run_failures() {
             "--straggler-threshold",
             "5",
         ],
-        &[SMOKE, "--engine", "cpu"],
+        &[SMOKE, "--engine", "cpu", "--pin-workers=true"],
+        &[SMOKE, "--engine", "cpu", "--pin-workers"],
         &[SMOKE, "--engine", "cpu", "--workers", "0"],
         &[
             SMOKE,
@@ -403,7 +449,14 @@ fn smoke_stdout_matches_main() {
     for (args, golden) in [
         (&[SMOKE, "--engine", "scalar"][..], SCALAR_STDOUT),
         (
-            &[SMOKE, "--engine", "cpu", "--workers", "2"][..],
+            &[
+                SMOKE,
+                "--engine",
+                "cpu",
+                "--workers",
+                "2",
+                "--pin-workers=never",
+            ][..],
             CPU_STDOUT,
         ),
     ] {
@@ -503,7 +556,12 @@ fn output_requires_force_for_a_nonempty_directory_and_preserves_other_files() {
 fn quiet_suppresses_every_human_line_without_changing_records_or_artifacts() {
     for (flag, engine, extra, golden) in [
         ("-q", "scalar", &[][..], SCALAR_STDOUT),
-        ("--quiet", "cpu", &["--workers", "2"][..], CPU_STDOUT),
+        (
+            "--quiet",
+            "cpu",
+            &["--workers", "2", "--pin-workers=never"][..],
+            CPU_STDOUT,
+        ),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let mut args = vec![

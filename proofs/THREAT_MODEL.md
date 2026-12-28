@@ -67,7 +67,8 @@ cannot establish that it came from a particular simulation.
   serial engine the contract of the heap has this only up to 512 events.
 - For the multicore engine, the threads and channels of `crossbeam`, and the
   code that connects them to the loops of the workers and the coordinator
-  (`executor/src/cpu/pool.rs` and parts of `executor/src/cpu.rs`). They are read,
+  (`executor/src/cpu/pool.rs` and parts of `executor/src/cpu.rs`), also where it
+  gives each worker the slots and shares of its processes. They are read,
   not proved. The [ledger](Proof/Round/ASSUMPTIONS.md) says what is assumed of them.
 - The specifications. Review their cited standards, papers and Days
   semantics, especially the documented differences from each standard.

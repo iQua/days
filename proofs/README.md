@@ -136,8 +136,10 @@ prove that the multicore engine returns the result of the serial engine.
   and the same state for this host or switch. This covers a start at a host,
   which takes a packet from the queue or builds the next packet of the sender
   whose turn it is.
-- `Round` goes from the handlers to the whole run: the loader, the placement,
-  the loop of each worker, the coordinator, the messages and the result.
+- `Round` goes from the handlers to the whole run: the shares that the
+  coordinator collects for the hosts and switches, the placement, the processes
+  that each worker makes from its shares, the loop of each worker, the
+  coordinator, the messages and the result.
 
 Four concrete runs meet the premises of `accepted_multicore`
 ([Multicore](Proof/Round/Multicore.lean)), the theorem about the last state of

@@ -1252,7 +1252,7 @@ pub struct CudaRun {
     pub rounds: u64,
     /// Model events processed, including completions folded into service starts.
     pub transitions: u64,
-    /// Scalar-equivalent local `TxComplete` to same-time `TxReady` continuations.
+    /// Same-time `TxComplete` to `TxReady` continuations, zero on ports without an end event.
     pub same_time_continuations: u64,
     /// Physical attempts present in launched graph replays, including deterministic no-op tails.
     pub encoded_attempts: u64,

@@ -99,11 +99,13 @@ pub(crate) fn run_cpu_partition(
                 "partitioned CPU execution does not support per-packet spraying",
             ));
         }
-        let (lps, seeded_events) =
-            start::build_owned_lps(task.image, task.observation_mode, &|slot| {
-                task.map.owner(slot) == me
-            })?;
-        let (shards, placement) = place_static_ownership(lps, task.image, task.config, true)?;
+        let (shards, placement, seeded_events) = place_static_ownership(
+            task.image,
+            task.config,
+            task.observation_mode,
+            true,
+            |slot| task.map.owner(slot) == me,
+        )?;
         let cross = CrossChannels::new(task.image, task.map, me)?;
         Ok((shards, placement, cross, seeded_events))
     })();

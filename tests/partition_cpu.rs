@@ -16,8 +16,9 @@ use days_executor::partition::{
     PartitionedResult, PartitionedRun, run_partitioned,
 };
 use days_executor::{
-    CpuConfig, CpuFaultInjection, CpuFaultKind, ExecutionError, NodeKind, ObservationMode,
-    RunResult, SimulationImage, run_cpu_with_observations, run_scalar_with_observations,
+    CpuConfig, CpuFaultInjection, CpuFaultKind, CpuPinning, ExecutionError, NodeKind,
+    ObservationMode, RunResult, SimulationImage, run_cpu_with_observations,
+    run_scalar_with_observations,
 };
 
 /// Small fixtures over the mechanisms the codec must carry: the CUDA identity fixture (UDP on a
@@ -89,6 +90,25 @@ fn text_fingerprint(text: &str) -> (u64, u64) {
         (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
     });
     (hash, text.len() as u64)
+}
+
+#[test]
+fn cpu_partitions_refuse_worker_pinning_even_for_one_partition() {
+    let image = lower(FIXTURES[0]);
+    let mut workers = cpu(2);
+    for count in [1, 2] {
+        workers.pin_workers = CpuPinning::Auto;
+        let config = PartitionedConfig::cpu(count, PartitionPolicy::Lpt, workers);
+        run(&image, None, &config, ObservationMode::Summary);
+        workers.pin_workers = CpuPinning::Always;
+        let config = PartitionedConfig::cpu(count, PartitionPolicy::Lpt, workers);
+        let error = run_partitioned(&image, None, &config, ObservationMode::Summary).unwrap_err();
+        assert!(matches!(
+            error,
+            PartitionError::Execution(ExecutionError::InvalidCpuConfig(message))
+                if message.contains("pinning") && message.contains("partitions")
+        ));
+    }
 }
 
 #[test]

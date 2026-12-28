@@ -10,22 +10,21 @@
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use days::scenario::compile_config;
 use days_executor::{CpuConfig, SimulationImage, run_cpu, run_scalar};
 
 struct ThreadCountingAllocator;
 
-thread_local! {
-    static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
-}
+// This binary runs one test. Count both the coordinator and the worker that opens the hosts.
+static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
 
 unsafe impl GlobalAlloc for ThreadCountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let _ = ALLOCATIONS.try_with(|count| count.set(count.get().wrapping_add(1)));
+        ALLOCATIONS.fetch_add(1, Relaxed);
         unsafe { System.alloc(layout) }
     }
 
@@ -34,7 +33,7 @@ unsafe impl GlobalAlloc for ThreadCountingAllocator {
     }
 
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let _ = ALLOCATIONS.try_with(|count| count.set(count.get().wrapping_add(1)));
+        ALLOCATIONS.fetch_add(1, Relaxed);
         unsafe { System.realloc(pointer, layout, new_size) }
     }
 }
@@ -43,7 +42,7 @@ unsafe impl GlobalAlloc for ThreadCountingAllocator {
 static ALLOCATOR: ThreadCountingAllocator = ThreadCountingAllocator;
 
 fn allocations() -> u64 {
-    ALLOCATIONS.with(Cell::get)
+    ALLOCATIONS.load(Relaxed)
 }
 
 const FIXTURE: &str = "configs/roce/hpcc_incast64_dragonfly.toml";
@@ -71,8 +70,7 @@ fn state_allocations(image: &SimulationImage) -> [u64; 3] {
     let copy = image.clone();
     let clone = allocations() - before;
     drop(copy);
-    // A coordinator that parks in its reply channel allocates up to three more blocks, depending on
-    // the scheduler. The minimum is the count of a run that never parks.
+    // Take the minimum to exclude extra allocations when a thread parks in a channel.
     let cpu = (0..64)
         .map(|_| {
             let before = allocations();

@@ -415,9 +415,21 @@ fn worker_thread<'image, T: Drain>(
     mut channels: WorkerChannels<'image, T>,
 ) -> Vec<WatchedRound> {
     let worker = shard.worker;
-    let (hpcc, spray) = (shard.hpcc_enabled, shard.has_spray);
+    let (hpcc, spray) = (shard.hpcc_enabled, shard.image.spray.is_some());
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        let mut state = open_worker(worker, channels.routes.len(), shard.lps)?;
+        #[cfg(target_os = "linux")]
+        if let Some(cpu) = shard.cpu {
+            pin::bind(cpu)?;
+        }
+        let mut lps = start::build_owned_lps(shard.image, shard.observation_mode, shard.shares)?;
+        // Opening rebuilt the packet store here. Only the event queue and pins still
+        // use the coordinator's memory. Replace them one process at a time.
+        for (i, lp) in lps.iter_mut().enumerate() {
+            debug_assert_eq!(placement.locate(lp.lp_slot), Some((worker, i)));
+            lp.futures = lp.futures.clone();
+            lp.pinned_packets = lp.pinned_packets.clone();
+        }
+        let mut state = open_worker(worker, channels.routes.len(), lps)?;
         let least_ns = least_pending(&mut state);
         // The rounds are counted, not the entry of every process before them.
         state.counters.probes = 0;
@@ -568,6 +580,12 @@ pub(super) fn run<'image>(
     mut tap: impl Collect,
 ) -> Result<CpuRun, ExecutionError> {
     let workers = config.workers;
+    #[cfg(target_os = "linux")]
+    let mut shards = shards;
+    #[cfg(target_os = "linux")]
+    let pin_workers = pin::assign(config.pin_workers, &mut shards)?;
+    #[cfg(not(target_os = "linux"))]
+    let pin_workers = false;
     let clock = Clock(config.timings.then(Instant::now));
     crossbeam::scope(|scope| {
         let pool = Pool::start(scope, shards, placement, config, clock, None, &mut tap);
@@ -587,6 +605,7 @@ pub(super) fn run<'image>(
         totals.worker_idle_ns =
             (totals.round_wall_time_ns * workers as u128).saturating_sub(totals.worker_busy_ns);
         Ok(CpuRun {
+            pin_workers,
             result: end::assemble_result(image, state.lps, observation_mode)?,
             totals,
             rounds: lines.map(|(_, lines)| round_records(lines, watched)),
@@ -664,4 +683,36 @@ fn messages_keep_their_size() {
     assert!(size_of::<Batch>() <= 40);
     assert_eq!(size_of::<FromWorker<'static>>(), 64);
     assert_eq!(align_of::<FromWorker<'static>>(), 64);
+}
+
+#[cfg(test)]
+#[test]
+fn a_worker_that_cannot_open_a_process_stops_the_pool() {
+    struct Workers<'a>(&'a mut usize);
+    impl Collect for Workers<'_> {
+        fn worker(&mut self, _: usize) -> impl Drain + Send + 'static {
+            *self.0 += 1;
+        }
+    }
+
+    let mut image = super::target_interleaved_outbox_image();
+    image.initial_packets[0].size_bytes = u64::MAX;
+    image.switch_states[0].queues[0]
+        .queue
+        .extend(image.initial_packets.iter().map(|p| p.id));
+    let config = CpuConfig {
+        workers: 3,
+        ..CpuConfig::default()
+    };
+    let mut started = 0;
+    let result = run_tapped(
+        &image,
+        None,
+        config,
+        ObservationMode::Summary,
+        None,
+        Workers(&mut started),
+    );
+    assert_eq!(started, config.workers);
+    assert!(matches!(result, Err(ExecutionError::CounterOverflow(_))));
 }

@@ -1,3 +1,4 @@
+cpu::start::share_all
 cpu::start::build_owned_lps
 cpu::start::deal
 cpu::start::locate

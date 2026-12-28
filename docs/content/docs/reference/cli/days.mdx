@@ -23,7 +23,7 @@ cargo run --release --bin days -- --engine scalar \
 | Engine | Runs | Build |
 | --- | --- | --- |
 | `scalar` | The global Scalar oracle: one thread, one event calendar in canonical order. | default |
-| `cpu` | The safe-horizon CPU executor on a worker pool. `--workers 1` is its serial round path. | default |
+| `cpu` | The safe-horizon CPU executor defaults to one worker per available physical core up to the CPU quota. Use `--workers 1` for serial rounds. | default |
 | `metal` | The Metal device executor. | `--features metal`, Apple targets only |
 | `cuda` | The CUDA device executor. | `--features cuda`, CUDA 13 `nvcc` |
 
@@ -34,7 +34,7 @@ error: --engine metal requires a build with `--features metal` on an Apple targe
 error: --engine cuda requires a build with `--features cuda`; this binary was built without it
 ```
 
-Argument errors exit with status 2: a missing or malformed argument, an option that does not apply to the selected engine, `--engine cpu` without `--workers`, a zero `--workers` or `--repetitions`, and an engine this binary was not built with. Run-time errors exit with status 1: a scenario file that is missing or fails to compile, a configuration the executor refuses, or a failed run. Every error prints an `error:` line to standard error; errors from the argument parser also print a usage line or a pointer to `--help`. A scenario that uses a mechanism the selected backend does not implement fails validation with a message naming the backend.
+Argument errors exit with status 2: a missing or malformed argument, an option that does not apply to the selected engine, a zero `--workers` or `--repetitions`, and an engine this binary was not built with. Run-time errors exit with status 1: a scenario file that is missing or fails to compile, a configuration the executor refuses, or a failed run. Every error prints an `error:` line to standard error; errors from the argument parser also print a usage line or a pointer to `--help`. A scenario that uses a mechanism the selected backend does not implement fails validation with a message naming the backend.
 
 ## Options
 
@@ -57,7 +57,8 @@ error: --workers is a CPU-engine option and does not apply to --engine scalar
 
 ### CPU engine
 
-- `--workers <N>`: worker threads, `N >= 1`. Required with `--engine cpu`.
+- `--workers <N>` sets the number of worker threads (`N >= 1`). With no count, Days uses one worker per available physical core up to the process's CPU limit. On Linux this respects both an inherited CPU mask such as `taskset` and a container's CPU quota. If the physical core count is unavailable, Days uses the available parallelism.
+- `--pin-workers=auto|always|never` controls CPU placement. The default, `auto`, pins one worker to each available physical core on Linux when the worker count matches the core count. With fewer or more workers the operating system places them. `always` requires pinning for any worker count. `never` leaves placement to the operating system. On other systems, with unreadable topology, or with CPU partitions, `auto` leaves workers unpinned and `always` reports an error. Use `--pin-workers=never` when the machine is busy with other work or when running two full-size simulations together. For two runs you can also use separate CPU masks.
 - `--spin-before-park <N>`: spin iterations before an idle worker parks; default `4096`.
 - `--timings`: measure where the worker threads spend their time and add it to the `days_cpu` record. Without it, a run never reads the clock during its rounds.
 - `--static-partition <modulo|route-load>`: how LPs are assigned to workers; default `route-load`.
@@ -153,7 +154,7 @@ Fields, in order: `config`, `stop_time_ns` (the scenario's stop time, even when 
 
 ### `days_cpu`
 
-Configuration fields: `config`, `repetition`, `mode=cpu`, `workers`, `static_partition`.
+The configuration fields are `config`, `repetition`, `mode=cpu`, `workers`, `pin_workers` and `static_partition`. The record reports the actual worker count and whether workers were pinned (`pin_workers=yes` or `pin_workers=no`).
 
 Round fields: `rounds`, `events`, `mean_events_per_round`, `max_events_per_round`, `mean_active_lps`, `max_active_lps`, `max_lp_events`, `mean_horizon_advance_ns`, `remote_events`, `same_time_continuations`, `physical_lp_probes` (visits of the workers' indexes of pending LPs; an LP with nothing to do adds none).
 

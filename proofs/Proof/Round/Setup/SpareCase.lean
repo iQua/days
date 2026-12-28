@@ -10,7 +10,8 @@ goes to another LP. Lean runs the shipped loader on this image, so some LP pins 
 open Aeneas Aeneas.Std Result RustTime FelProof FelProof.Live FelProof.Live.Lists
 open DispatchProof Start
 open DispatchProof.Small DispatchProof.Accept
-open DispatchProof.Accept.Reno.Whole (accept part_lit owner_lit single_lit builds)
+open DispatchProof.Accept.Reno.Whole (accept okay okay_is six hand hands dealt_one starts_one together_one part_lit owner_lit single_lit)
+open SetupProof (begun taken ended)
 
 namespace DispatchProof.Accept.GoBackN
 
@@ -20,40 +21,13 @@ set_option maxRecDepth 20000
 
 image_tables
 
-def shared : Result (alloc.vec.Vec (cpu.start.Share L L) × U64) := do
-  let r ← cpu.start.share_all heap timers accept compiled ()
-  match r with
-  | .Ok x => ok x
-  | .Err _ => fail .panic
+evaluation shares := okay (cpu.start.share_all heap timers accept compiled ()) using [okay, accept, reads, heap, timers, Lists.storage, drain_lit, place_cons, place_nil, Lists.same, Lists.copy]
 
-evaluation shares := shared using [shared, accept, reads, heap, timers, Lists.storage, drain_lit, place_cons, place_nil, Lists.same, Lists.copy]
+evaluation lps := okay (cpu.start.build_owned_lps heap timers compiled .Summary (hand shares.1.val)) using [okay, hand, shares, begun, taken, ended, List.zip_cons_cons, List.zip_nil_left, heap, timers, Lists.storage, drain_lit, place_cons, place_nil, Lists.same, Lists.copy, host_again, switch_again, part_lit, List.slice, owner_lit, single_lit]
 
-noncomputable def processes : Result (alloc.vec.Vec (cpu.CpuLp L L)) := do
-  let (r, o, _) ← cpu.start.open_owned heap timers (cpu.start.Opened.Insts.Days_executorCpuStartOpen L L) accept { input := compiled, observation_mode := .Summary, lps := alloc.vec.Vec.new _ } ()
-    shares.1.deref_mut.1
-  match r with
-  | .Ok _ => ok o.lps
-  | .Err _ => fail .panic
-
-evaluation lps := processes using [processes, shares, accept, reads, heap, timers, Lists.storage, drain_lit, place_cons, place_nil, Lists.same, Lists.copy, host_again, switch_again, part_lit, List.slice, owner_lit, single_lit]
-
-/-- **The shipped loader returns these processes.** -/
-theorem loader_runs : cpu.start.build_owned_lps heap timers accept compiled .Summary () = ok (.Ok (lps, shares.2)) := by
-  have first := shares_eq
-  unfold shared at first
-  obtain ⟨r, first, same⟩ := Start.bound first
-  cases r with
-  | Err => simp at same
-  | Ok =>
-    cases Start.same same
-    have second := lps_eq
-    unfold processes at second
-    obtain ⟨⟨r, o, s⟩, second, same⟩ := Start.bound second
-    cases r with
-    | Err => simp at same
-    | Ok =>
-      have same : o.lps = lps := Start.same same
-      exact same ▸ builds first second
+theorem slots_are : SetupProof.Numbered compiled six.val := by
+  unfold SetupProof.Numbered
+  rw [six, vec_lit _ rfl, nodes_is, vec_val]; rfl
 
 /-- The packet of the pacing timer. -/
 def pacing : image.PacketDescriptor := { id := #0, flow := #0, size_bytes := #0, ecn_marked := false, kind := .RocePacingTimer }
@@ -70,6 +44,8 @@ theorem kept : pacing ∈ imported compiled ∧ Loose compiled pacing := by
 /-- **A case for `spare_pinned`.** -/
 theorem spare_case : ∃ n ∈ compiled.nodes.val, SetupProof.pinOf lps.val n 0 := by
   obtain ⟨_, a⟩ := image_accepted
-  exact SetupProof.spare_pinned a (fun _ => rfl) loader_runs kept.1 kept.2
+  obtain ⟨_, made⟩ := SetupProof.built (SetupProof.node_ids a) (fun _ => rfl) (okay_is shares_eq) slots_are (dealt_one six) (starts_one six)
+    (fun _ => hands ((congrArg List.length (vec_lit _ rfl)).trans rfl)) fun _ => okay_is lps_eq
+  exact together_one lps ▸ SetupProof.spare_pinned a made kept.1 kept.2
 
 end DispatchProof.Accept.GoBackN

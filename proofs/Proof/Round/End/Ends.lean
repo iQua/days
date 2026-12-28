@@ -12,7 +12,7 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelP
 open DispatchProof DispatchProof.Start DispatchProof.Accept Model Completion SwitchArm Assembly RoundProof
 open Opening (Handed seated)
 open LocalProof (Node owns picked fits)
-open SetupProof (pinOf)
+open SetupProof (pinOf together Numbered Given Complete dealing)
 
 variable {HeapT M A Y T U : Type} {c : Containers HeapT M A} {p : cpu.StaticPlacement} {im : Image}
 
@@ -66,13 +66,10 @@ theorem last_of_calls (a : Accepted HPCC SPRAY SWIFT im last')
     (startup : Startup c (Start.first HPCC SPRAY c d sides im x log).setting.image q)
     (calls : DispatchProof.Calls c d q x y₀ (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final)
     (memory : ∀ visit ∈ log, StorageOK c visit)
-    -- the loader
-    {B : Type} {OP : core.ops.function.Fn B Usize Bool} {owned : B} (every : ∀ k, OP.call owned k = ok true) {lps : alloc.vec.Vec (cpu.CpuLp HeapT M)} {count : U64}
-    (run : cpu.start.build_owned_lps c.store.heap c.store.map OP im mode owned = ok (.Ok (lps, count)))
+    -- the start of the workers
+    {n : Usize} {parts : Fin n.val → alloc.vec.Vec (cpu.CpuLp HeapT M)} {toks : SetupProof.Tokens} (made : Complete c.store.heap c.store.map im mode toks (together parts))
+    (owner : ∀ w (s : Usize) lp, (parts w).val[s.val]? = some lp → cpu.rounds.owner_of p lp.node.id = ok (.Ok (number w, s)))
     -- the threads
-    {n : Usize} {loads : Option (Slice U128)} {lists : alloc.vec.Vec (alloc.vec.Vec (cpu.CpuLp HeapT M))} (deals : cpu.start.deal (dealing c) lps loads n = ok lists)
-    {many : Usize} {foreign : Bool} (locates : cpu.start.locate (dealing c) (alloc.vec.Vec.deref lists) many foreign = ok (.Ok p))
-    {parts : Fin n.val → alloc.vec.Vec (cpu.CpuLp HeapT M)} (starts : ∀ w, lists.val[w.val]? = some (parts w))
     (full : ∀ t ∈ d.cut, im.stop_time_ns.val < t) {delay : Option U64} {stop : U128}
     (least : delay.map (·.val) = (im.channels.val.map (·.min_delay_ns.val)).min?) (ends : stop.val = im.stop_time_ns.val + 1) (fits : stop.val ≤ U64.max)
     {L : cpu.rounds.WorkerLinks T} {out : T → List (Usize × cpu.rounds.Batch)} {said : T → List cpu.rounds.RoundReply} {heard : T → List cpu.rounds.Inbound}
@@ -83,16 +80,15 @@ theorem last_of_calls (a : Accepted HPCC SPRAY SWIFT im last')
     (leading : Coordinator.Thread C told took n delay stop k coordinator) (delivered : Delivered n h k) :
     let r := (Start.first HPCC SPRAY c d sides im x log).setting
     final.image = im ∧ final.observation_mode = mode ∧
-      ∃ o after z, Point r last final final after [] ∧ Last c (RoundProof.Left r) (pinOf lps.val) o final after.pending z coordinator.lps.val := by
+      ∃ o after z, Point r last final final after [] ∧ Last c (RoundProof.Left r) (pinOf (together parts)) o final after.pending z coordinator.lps.val := by
   intro r
   obtain ⟨_, V⟩ := a.passed
   have start : Start.Starts im mode x := new_starts new
   have stays : ∀ p ∈ imported im, (RoundProof.Left r p.id.val ↔ Loose im p) := fun p mem => V.spare_iff (l := Start.first HPCC SPRAY c d sides im x log) start mem
-  obtain ⟨order, _⟩ := SetupProof.node_order a every run
-  obtain ⟨y, reads, after, z, P, W, holds, dealt', nodes⟩ := threads_of_calls a new o tables ops startup calls memory every run deals locates starts full least ends fits pushes hears leads
+  obtain ⟨y, reads, after, z, P, W, holds, dealt', nodes⟩ := threads_of_calls a new o tables ops startup calls memory made owner full least ends fits pushes hears leads
     runs leading delivered
   obtain ⟨before, init, P₀, E⟩ := accepted_shipped a start o tables ops startup calls memory
-  obtain ⟨_, _, ⟨it, resident, segments, locals, _⟩, _⟩ := SetupProof.started a stays every run reads
+  obtain ⟨⟨it, resident, segments, locals, _⟩, _⟩ := SetupProof.started a stays made reads
   have still := still_of P.sync
   have net : final.image = im := still.image
   obtain ⟨⟨q, _, _, _, stop', rep⟩, _, sync⟩ := id P
@@ -145,7 +141,7 @@ theorem last_of_calls (a : Accepted HPCC SPRAY SWIFT im last')
       obtain ⟨d, found, _⟩ := stored
       have mem := List.mem_of_find?_eq_some found
       have id : d.id.val = q := by simpa using List.find?_some found
-      exact id ▸ SetupProof.spare_pinned a every run mem ((stays d mem).mp (id ▸ left))
+      exact id ▸ SetupProof.spare_pinned a made mem ((stays d mem).mp (id ▸ left))
     lack := fun q gone => no_choice E P₀ P (fun n mem => ⟨_, W.part n mem⟩) gone
     sources := fun e mem some' => by
       obtain ⟨h, mh, g, mg, flow⟩ := still.sent.sender e mem some'
@@ -179,13 +175,16 @@ theorem accepted_last (a : Accepted HPCC SPRAY SWIFT im last')
     -- the tables of links and channels that the validator made; they do not depend on the log, so `[]` stands for any log (`same_tables`)
     {t : Tables (scalarDriver HPCC SPRAY SWIFT hot copy callback im horizon) (Start.first HPCC SPRAY c (scalarDriver HPCC SPRAY SWIFT hot copy callback im horizon) sides im x []).setting.image}
     (tables : Tables' last' t) (tabled : Wiring.Tabled _ _ im t)
-    -- the loader
-    {B : Type} {OP : core.ops.function.Fn B Usize Bool} {owned : B} (every : ∀ k, OP.call owned k = ok true) {lps : alloc.vec.Vec (cpu.CpuLp HeapT M)} {count : U64}
-    (run : cpu.start.build_owned_lps c.store.heap c.store.map OP im mode owned = ok (.Ok (lps, count)))
+    -- the coordinator collects the shares and deals the slots of all LPs
+    {B : Type} {OP : core.ops.function.Fn B Usize Bool} {owned : B} (every : ∀ k, OP.call owned k = ok true) {shares : alloc.vec.Vec (cpu.start.Share HeapT M)} {count : U64}
+    (share : cpu.start.share_all c.store.heap c.store.map OP im owned = ok (.Ok (shares, count))) {slots : alloc.vec.Vec (Usize × event.NodeId)} (all : Numbered im slots.val)
+    {n : Usize} {loads : Option (Slice U128)} {lists : alloc.vec.Vec (alloc.vec.Vec (Usize × event.NodeId))} (deals : cpu.start.deal dealing slots loads n = ok lists)
+    {many : Usize} {foreign : Bool} (locates : cpu.start.locate dealing (alloc.vec.Vec.deref lists) many foreign = ok (.Ok p))
+    -- each worker gets the shares of its slots and opens its LPs
+    {mine : Fin n.val → alloc.vec.Vec (Usize × event.NodeId)} (starts : ∀ w, lists.val[w.val]? = some (mine w))
+    {got : Fin n.val → alloc.vec.Vec (Usize × cpu.start.Share HeapT M)} (gives : ∀ w, Given shares.val (mine w).val (got w).val)
+    {parts : Fin n.val → alloc.vec.Vec (cpu.CpuLp HeapT M)} (opens : ∀ w, cpu.start.build_owned_lps c.store.heap c.store.map im mode (got w) = ok (.Ok (parts w)))
     -- the threads
-    {n : Usize} {loads : Option (Slice U128)} {lists : alloc.vec.Vec (alloc.vec.Vec (cpu.CpuLp HeapT M))} (deals : cpu.start.deal (dealing c) lps loads n = ok lists)
-    {many : Usize} {foreign : Bool} (locates : cpu.start.locate (dealing c) (alloc.vec.Vec.deref lists) many foreign = ok (.Ok p))
-    {parts : Fin n.val → alloc.vec.Vec (cpu.CpuLp HeapT M)} (starts : ∀ w, lists.val[w.val]? = some (parts w))
     (full : ∀ t ∈ horizon.map (·.val), im.stop_time_ns.val < t) {delay : Option U64} {stop : U128}
     (least : delay.map (·.val) = (im.channels.val.map (·.min_delay_ns.val)).min?) (ends : stop.val = im.stop_time_ns.val + 1) (fits : stop.val ≤ U64.max)
     {L : cpu.rounds.WorkerLinks T} {out : T → List (Usize × cpu.rounds.Batch)} {said : T → List cpu.rounds.RoundReply} {heard : T → List cpu.rounds.Inbound}
@@ -197,9 +196,10 @@ theorem accepted_last (a : Accepted HPCC SPRAY SWIFT im last')
     final.image = im ∧ final.observation_mode = mode ∧ ∃ log, let c' := c.marked (marksOf SPRAY im x log)
       let r := (Start.first HPCC SPRAY c' (scalarDriver HPCC SPRAY SWIFT hot copy callback im horizon) sides im x log).setting
       DispatchProof.Calls c' (scalarDriver HPCC SPRAY SWIFT hot copy callback im horizon) q x y₀ (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final ∧
-      ∃ o after z, Point r last final final after [] ∧ Last c' (RoundProof.Left r) (pinOf lps.val) o final after.pending z coordinator.lps.val := by
+      ∃ o after z, Point r last final final after [] ∧ Last c' (RoundProof.Left r) (pinOf (together parts)) o final after.pending z coordinator.lps.val := by
   obtain ⟨log, t', o, tables', ⟨startup⟩, calls, memory'⟩ := looped (sides := sides) a (new_starts new) load loop memory tables tabled
-  obtain ⟨net, mode', rest⟩ := last_of_calls a new o tables' rfl startup calls memory' every run deals locates starts full least ends fits pushes hears leads runs leading delivered
+  obtain ⟨⟨_, made⟩, owner⟩ := begun a every share all deals locates starts gives opens
+  obtain ⟨net, mode', rest⟩ := last_of_calls a new o tables' rfl startup calls memory' made owner full least ends fits pushes hears leads runs leading delivered
   exact ⟨net, mode', log, calls, rest⟩
 
 end EndCode

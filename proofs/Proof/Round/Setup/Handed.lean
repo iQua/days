@@ -4,7 +4,7 @@ import Proof.Round.Opens
 
 /-! # The loader gives each worker what the theorem about the rounds asks for
 
-`Handed` (`Round/Start.lean`) lists what the loader gives to the worker of each LP. Here it follows from what `build_owned_lps` returns (`Share`) and from the acceptance of the image. The validator lets a
+`Handed` (`Round/Start.lean`) lists what the loader gives to the worker of each LP. Here it follows from what `share_all` collects (`Share`) and from the acceptance of the image. The validator lets a
 packet be in one place only, so a packet that no event brings and that waits nowhere stays where it is for the whole run: the loader pins exactly these. -/
 
 namespace SetupProof

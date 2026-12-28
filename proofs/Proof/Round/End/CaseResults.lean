@@ -10,6 +10,7 @@ open Aeneas Aeneas.Std Result RustTime FelProof FelProof.Live FelProof.Live.List
 open DispatchProof Start RoundProof
 open DispatchProof.Small DispatchProof.Accept
 open LocalCase (run_bind)
+open SetupProof (over begun taken ended)
 open EndCode (ids_to events_to)
 open scoped ThreadCase
 
@@ -80,7 +81,6 @@ theorem resumes : scalar.resumable_packets scalar.TransitionState.finish.closure
 calls served := scalar.HostStore.into_states two.state.hosts using [two.state]
 noncomputable def parts₁ : result.RunParts := ⟨served, two.state.switch_states, two.state.summary, ⟨lit [first₁, second₁]⟩, two.state.observed_packets, two.state.departures, two.state.arrivals, none, ⟨lit waiting⟩, none⟩
 theorem shuffled_nil {A : Type} : (Sorted.shuffled ([] : List A)).val = [] := List.perm_nil.mp (Sorted.shuffled _).property
-theorem begun {α : Type} (l : List α) : alloc.vec.IntoIteratorVec.into_iter (⟨lit l⟩ : alloc.vec.Vec α) = ok (over l) := rfl
 calls result₁ := result.run_result parts₁ using [parts₁, two.state, served, shuffled_nil, ↓begun, ↓ended]
 /-- **The serial engine returns its result.** -/
 theorem finishes : scalar.TransitionState.finish two.state ⟨lit waiting⟩ = ok result₁ := by

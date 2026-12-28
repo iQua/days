@@ -111,8 +111,8 @@ pub use certificate_capture::{
 #[doc(hidden)]
 pub use cpu::take_unreferenced_cpu_packets_for_testing;
 pub use cpu::{
-    CpuConfig, CpuFaultInjection, CpuFaultKind, CpuRoundMetrics, CpuRoundRecords, CpuRun,
-    CpuRunTotals, StaticPartitionPolicy, run_cpu, run_cpu_with_observations,
+    CpuConfig, CpuFaultInjection, CpuFaultKind, CpuPinning, CpuRoundMetrics, CpuRoundRecords,
+    CpuRun, CpuRunTotals, StaticPartitionPolicy, run_cpu, run_cpu_with_observations,
 };
 #[cfg(all(feature = "cuda", feature = "planner-test-hooks"))]
 #[doc(hidden)]

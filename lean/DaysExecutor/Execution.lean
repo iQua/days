@@ -813,7 +813,7 @@ def CanonicalSerialThroughStop
 
 /--
 Canonical initial owned store derived for each LP. Rust derives the future, queue, and in-service
-ownership partition in `build_owned_lps` in `executor/src/cpu/start.rs`.
+ownership partition in `share_all` in `executor/src/cpu/start.rs`.
 -/
 def initialPacketStore
     (image : SimulationImage State)
@@ -832,7 +832,7 @@ def machineOwnedReferencesFor
 Structural machine invariant used at round boundaries: pending events are declared and supported,
 their lifetime keys remain allocated below the corresponding cursor, and every LP holds the exact
 pending, queue, and in-service owner multiset derived from its public state
-(`CpuLp` in `executor/src/cpu.rs`, `build_owned_lps` in `cpu/start.rs` and
+(`CpuLp` in `executor/src/cpu.rs`, `share_all` in `cpu/start.rs` and
 `gather_lps` in `cpu/end.rs`).
 -/
 def MachineWellFormed

@@ -3,7 +3,7 @@ import Proof.Round.Setup.Loader
 
 /-! # The shares of a concrete image
 
-Lean runs the first half of the shipped loader (`share_all`) on the accepted Reno image of [RenoWhole.lean](../../Accept/RenoWhole.lean): it gives the events and the packets of the image to the six LPs. -/
+Lean runs `share_all`, the part of the shipped loader that the coordinator calls, on the accepted Reno image of [RenoWhole.lean](../../Accept/RenoWhole.lean): it gives the events and the packets of the image to the six LPs. -/
 
 open Aeneas Aeneas.Std Result RustTime FelProof FelProof.Live FelProof.Live.Lists
 open DispatchProof Start
@@ -15,15 +15,22 @@ attribute [local congr] lazy
 set_option maxHeartbeats 8000000
 set_option maxRecDepth 20000
 
-/-- The loader builds every process. -/
+/-- The coordinator collects the shares of all LPs. -/
 abbrev accept : core.ops.function.Fn Unit Usize Bool := reads fun _ => true
 
-def shared : Result (alloc.vec.Vec (cpu.start.Share L L) × U64) := do
-  let r ← cpu.start.share_all heap timers accept compiled ()
+/-- What a call returns in `Ok`. -/
+def okay {A E : Type} (call : Result (core.result.Result A E)) : Result A := do
+  let r ← call
   match r with
   | .Ok x => ok x
   | .Err _ => fail .panic
 
-evaluation shares := shared using [shared, accept, reads, heap, timers, Lists.storage, drain_lit, place_cons, place_nil, Lists.same, Lists.copy]
+theorem okay_is {A E : Type} {call : Result (core.result.Result A E)} {x : A} (run : okay call = ok x) : call = ok (.Ok x) := by
+  obtain ⟨r, run, same⟩ := Start.bound run
+  cases r with
+  | Err => simp at same
+  | Ok => cases Start.same same; exact run
+
+evaluation shares := okay (cpu.start.share_all heap timers accept compiled ()) using [okay, accept, reads, heap, timers, Lists.storage, drain_lit, place_cons, place_nil, Lists.same, Lists.copy]
 
 end DispatchProof.Accept.Reno.Whole

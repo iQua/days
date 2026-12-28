@@ -3,8 +3,8 @@ import Proof.Round.Threads.Histories
 
 /-! # The processes are dealt to the workers
 
-`deal` gives each process of the loader to one worker, and `locate` writes the table with the worker and the place of each process ([start.rs](../../../../executor/src/cpu/start.rs)). `dealt_run` says what
-both return: each process is in the list of exactly one worker, and `owner_of` names this worker and the place in its list. It holds for any loads, any number of workers, and any order that the sort
+`deal` gives each process to one worker, and `locate` writes the table with the worker and the place of each process ([start.rs](../../../../executor/src/cpu/start.rs)). The engine deals only the slot of a
+process and the number of its node, and the worker opens the process later. `dealt_run` says what both return: each process is in the list of exactly one worker, and `owner_of` names this worker and the place in its list. It holds for any loads, any number of workers, and any order that the sort
 gives to processes with equal keys. -/
 
 namespace SetupProof
@@ -60,6 +60,9 @@ theorem sorted_by_key {K C : Type} {key : core.ops.function.FnMut C α K} {ord :
 
 /-! ## The lists of the workers -/
 
+/-- What `deal` and `locate` read of a process: its slot and the number of its node. The engine deals these pairs. -/
+abbrev dealing : cpu.start.Placed (Usize × event.NodeId) := PairUsizeNodeId.Insts.Days_executorCpuStartPlaced
+
 /-- The elements of all lists, one list after the other. -/
 abbrev flat (owned : List (alloc.vec.Vec α)) : List α := owned.flatMap (·.val)
 
@@ -84,13 +87,6 @@ private theorem nothing_run {workers : Usize} {v : alloc.vec.Vec (alloc.vec.Vec 
         cases same run
         rw [← Nat.le_antisymm le full]; exact all
   exact loop _ rfl (by simp [alloc.vec.Vec.with_capacity]) (by simp [alloc.vec.Vec.with_capacity]) run
-
-private theorem next_run {it it' : alloc.vec.into_iter.IntoIter α} {o : Option α} (run : alloc.vec.into_iter.IteratorIntoIter.next it = ok (o, it')) :
-    (it.val = [] ∧ o = none) ∨ ∃ x, o = some x ∧ it.val = x :: it'.val := by
-  unfold alloc.vec.into_iter.IteratorIntoIter.next at run
-  split at run
-  · next none' => cases same run; exact .inl ⟨none', rfl⟩
-  · next x rest eq => cases same run; refine .inr ⟨x, rfl, eq.trans ?_⟩; simp
 
 /-- One more element at the end of one list. -/
 private theorem flat_set : ∀ {owned : List (alloc.vec.Vec α)} {k : Nat} {v w : alloc.vec.Vec α} {x : α}, owned[k]? = some v → w.val = v.val ++ [x] → (flat (owned.set k w)).Perm (flat owned ++ [x])
@@ -296,7 +292,7 @@ theorem owner_run {p : cpu.StaticPlacement} {n : event.NodeId} {k w s : Usize} (
   simp [cpu.rounds.owner_of, Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from, lift, cpu.StaticPlacement.locate, core.slice.Slice.get, core.slice.index.Usize.get, alloc.vec.Vec.deref,
     cast, one, two, core.option.Option.Insts.CoreOpsTry_traitTry.branch]
 
-/-- **The processes are dealt to the workers.** `lps` are the processes that the loader returns: they have different slots, and the slot of a process is the number of its node. `deal` returned the lists
+/-- **The processes are dealt to the workers.** `lps` are the processes that are dealt: they have different slots, and the slot of a process is the number of its node. `deal` returned the lists
     `owned` for `workers` workers, and `locate` returned the table `p` for these lists. Then the lists together have each process once, and `owner_of` finds the worker of a process and its place there. -/
 theorem dealt_run (node : ∀ x, I.node x = ok (slot x, id x)) {lps : alloc.vec.Vec α} (once : (lps.val.map fun x => (slot x).val).Nodup) (own : ∀ x ∈ lps.val, (slot x).val = (id x).val)
     {loads : Option (Slice U128)} {workers : Usize} {owned : alloc.vec.Vec (alloc.vec.Vec α)} (deals : cpu.start.deal I lps loads workers = ok owned)

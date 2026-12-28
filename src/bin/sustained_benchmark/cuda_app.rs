@@ -3,8 +3,8 @@ use std::time::Instant;
 
 use days::scenario::compile_config;
 use days_executor::{
-    CpuConfig, CpuRoundRecords, CudaConfig, CudaExecutor, RunResult, RunSummary, SimulationImage,
-    run_cpu, run_scalar_rounds,
+    CpuConfig, CpuPinning, CpuRoundRecords, CudaConfig, CudaExecutor, RunResult, RunSummary,
+    SimulationImage, run_cpu, run_scalar_rounds,
 };
 
 use super::{
@@ -33,6 +33,7 @@ struct Measurement {
     engine: &'static str,
     backend: &'static str,
     workers: usize,
+    pin_workers: &'static str,
     fixed_method: &'static str,
     separation_quality: &'static str,
     end_to_end_ns: u128,
@@ -114,6 +115,7 @@ fn scalar(
         engine: "scalar",
         backend: "scalar",
         workers: 1,
+        pin_workers: "no",
         fixed_method: "zero_round_calibration",
         separation_quality: "calibrated_estimate",
         end_to_end_ns,
@@ -137,22 +139,15 @@ fn scalar(
 
 fn cpu(
     image: &SimulationImage,
-    workers: usize,
+    config: CpuConfig,
     best_workers: usize,
     expected_result: &RunResult,
 ) -> Measurement {
+    let workers = config.workers;
     let engine = cpu_engine_name(workers, best_workers);
     let started = Instant::now();
-    let run = run_cpu(
-        image,
-        None,
-        CpuConfig {
-            round_records: CpuRoundRecords::PerRound,
-            workers,
-            ..CpuConfig::default()
-        },
-    )
-    .unwrap_or_else(|error| panic!("{engine} W{workers} benchmark run failed: {error}"));
+    let run = run_cpu(image, None, config)
+        .unwrap_or_else(|error| panic!("{engine} W{workers} benchmark run failed: {error}"));
     let end_to_end_ns = started.elapsed().as_nanos();
     assert_eq!(
         &run.result, expected_result,
@@ -177,6 +172,7 @@ fn cpu(
         resident_packets: run.result.resident_packets.len(),
         pending_events: run.result.pending_events.len(),
     };
+    let pin_workers = if run.pin_workers { "yes" } else { "no" };
     drop(run);
 
     let (warm_fixed_ns, marginal_ns) = split_fixed(end_to_end_ns, marginal_ns);
@@ -187,6 +183,7 @@ fn cpu(
         engine,
         backend: "cpu",
         workers,
+        pin_workers,
         fixed_method: "round_wall_sum",
         separation_quality: "exact_boundary",
         end_to_end_ns,
@@ -272,6 +269,7 @@ fn cuda(
         engine: "cuda",
         backend: "cuda",
         workers: 0,
+        pin_workers: "no",
         fixed_method: "backend_wall_with_cold_initialization",
         separation_quality: "exact_boundary",
         end_to_end_ns,
@@ -295,12 +293,12 @@ fn cuda(
 
 fn cpu_after_predecessor(
     image: &SimulationImage,
-    workers: usize,
+    config: CpuConfig,
     best_workers: usize,
     expected_result: &RunResult,
 ) -> Measurement {
-    let _ = cpu(image, workers, best_workers, expected_result);
-    let mut measurement = cpu(image, workers, best_workers, expected_result);
+    let _ = cpu(image, config, best_workers, expected_result);
+    let mut measurement = cpu(image, config, best_workers, expected_result);
     measurement.predecessor = recorded_predecessor_for_engine(measurement.engine);
     measurement
 }
@@ -342,7 +340,7 @@ fn print_record(
 ) {
     println!(
         "record=sustained_cuda_{kind} config={fixture} workload={} rq={} sample={} order={} predecessor={} \
-         engine={} backend={} workers={} round_threads_per_block={} rounds={} transitions={} \
+         engine={} backend={} workers={} pin_workers={} round_threads_per_block={} rounds={} transitions={} \
          active_lp_denominator=all_rounds mean_active_lps={:.6} min_active_lps={} \
          max_active_lps={} median_active_lps={:.6} \
          fixed_method={} separation_quality={} end_to_end_ns={} cold_end_to_end_ns={} \
@@ -358,6 +356,7 @@ fn print_record(
         measurement.engine,
         measurement.backend,
         measurement.workers,
+        measurement.pin_workers,
         round_threads_per_block,
         measurement.outcome.rounds,
         measurement.outcome.transitions,
@@ -401,6 +400,7 @@ fn print_summary(
         selected.iter().all(|measurement| {
             measurement.engine == first.engine
                 && measurement.workers == first.workers
+                && measurement.pin_workers == first.pin_workers
                 && measurement.outcome == first.outcome
                 && measurement.predecessor == first.predecessor
                 && measurement.fixed_method == first.fixed_method
@@ -420,7 +420,7 @@ fn print_summary(
     println!(
         "record=sustained_cuda_{kind} statistic=median \
          aggregation=component_medians_with_derived_fixed_closure config={fixture} workload={} rq={} order={order} \
-         predecessor={} engine={} backend={} workers={} samples={} round_threads_per_block={} \
+         predecessor={} engine={} backend={} workers={} pin_workers={} samples={} round_threads_per_block={} \
          rounds={} transitions={} active_lp_denominator=all_rounds mean_active_lps={:.6} \
          min_active_lps={} max_active_lps={} median_active_lps={:.6} \
          fixed_method={} separation_quality={} end_to_end_ns={} \
@@ -435,6 +435,7 @@ fn print_summary(
         first.engine,
         first.backend,
         first.workers,
+        first.pin_workers,
         selected.len(),
         round_threads_per_block,
         first.outcome.rounds,
@@ -520,6 +521,7 @@ fn run_worker_sweep(
     fixture: &str,
     workload: BenchmarkWorkload,
     workers: &[usize],
+    config: CpuConfig,
 ) {
     let mut expected_result = None;
     for &worker_count in workers {
@@ -528,9 +530,8 @@ fn run_worker_sweep(
             image,
             None,
             CpuConfig {
-                round_records: CpuRoundRecords::PerRound,
                 workers: worker_count,
-                ..CpuConfig::default()
+                ..config
             },
         )
         .unwrap_or_else(|error| panic!("W{worker_count} worker sweep run failed: {error}"));
@@ -558,7 +559,7 @@ fn run_worker_sweep(
         });
         let (fixed_ns, marginal_ns) = split_fixed(end_to_end_ns, marginal_ns);
         println!(
-            "record=sustained_cuda_worker_sweep config={fixture} workload={} rq={} workers={worker_count} samples=1 \
+            "record=sustained_cuda_worker_sweep config={fixture} workload={} rq={} workers={worker_count} pin_workers={} samples=1 \
              predecessor=none rounds={rounds} transitions={transitions} \
              active_lp_denominator=all_rounds mean_active_lps={:.6} min_active_lps={} \
              max_active_lps={} median_active_lps={:.6} \
@@ -566,6 +567,7 @@ fn run_worker_sweep(
              marginal_ns_per_round={}",
             workload.workload(),
             workload.rq(),
+            if run.pin_workers { "yes" } else { "no" },
             active_lps.mean(),
             active_lps.minimum,
             active_lps.maximum,
@@ -573,6 +575,18 @@ fn run_worker_sweep(
             marginal_ns / u128::from(rounds)
         );
     }
+}
+
+fn parse_pinning(argument: &str, arguments: &mut impl Iterator<Item = String>) -> CpuPinning {
+    let value = argument
+        .strip_prefix("--pin-workers=")
+        .map(str::to_owned)
+        .or_else(|| arguments.next())
+        .unwrap_or_default();
+    value.parse().unwrap_or_else(|error| {
+        eprintln!("error: --pin-workers {error}");
+        std::process::exit(2)
+    })
 }
 
 pub fn main() {
@@ -583,9 +597,21 @@ pub fn main() {
     let mut best_workers = 19_usize;
     let mut round_threads_per_block = CudaConfig::default().round_threads_per_block;
     let mut worker_sweep = None;
+    let mut pin_workers = CpuPinning::Auto;
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
+            "--help" | "-h" => {
+                println!(
+                    "sustained-benchmark [CONFIG] [--samples N] [--best-workers N] \
+                     [--round-threads-per-block N] [--worker-sweep N,...] [--pin-workers=auto|always|never]\n\
+                     Auto (default) pins at one CPU worker per available physical core on Linux."
+                );
+                return;
+            }
+            value if value == "--pin-workers" || value.starts_with("--pin-workers=") => {
+                pin_workers = parse_pinning(value, &mut arguments);
+            }
             "--samples" => {
                 samples = arguments
                     .next()
@@ -639,20 +665,22 @@ pub fn main() {
     let image = compile_config(&path)
         .unwrap_or_else(|error| panic!("failed to lower {}: {error}", path.display()));
     let workload = benchmark_workload(&image);
+    let w4 = CpuConfig {
+        workers: 4,
+        pin_workers,
+        round_records: CpuRoundRecords::PerRound,
+        ..CpuConfig::default()
+    };
     if let Some(workers) = worker_sweep {
-        run_worker_sweep(&image, &fixture, workload, &workers);
+        run_worker_sweep(&image, &fixture, workload, &workers, w4);
         return;
     }
-    let oracle_run = run_cpu(
-        &image,
-        None,
-        CpuConfig {
-            round_records: CpuRoundRecords::PerRound,
-            workers: 4,
-            ..CpuConfig::default()
-        },
-    )
-    .expect("W4 benchmark oracle must succeed");
+    let wbest = CpuConfig {
+        workers: best_workers,
+        ..w4
+    };
+    let oracle_run = run_cpu(&image, None, w4)
+        .unwrap_or_else(|error| panic!("W4 benchmark oracle failed: {error}"));
     let oracle_active_lps = active_lp_stats(
         oracle_run
             .rounds()
@@ -688,8 +716,8 @@ pub fn main() {
     );
 
     let warmups = [
-        cpu(&image, 4, best_workers, &oracle),
-        cpu(&image, best_workers, best_workers, &oracle),
+        cpu(&image, w4, best_workers, &oracle),
+        cpu(&image, wbest, best_workers, &oracle),
         cuda(
             &executor,
             &image,
@@ -722,8 +750,8 @@ pub fn main() {
                 ordered.push(scalar(&image, scalar_calibration(&image), &oracle));
             }
             ordered.extend([
-                cpu_after_predecessor(&image, 4, best_workers, &oracle),
-                cpu_after_predecessor(&image, best_workers, best_workers, &oracle),
+                cpu_after_predecessor(&image, w4, best_workers, &oracle),
+                cpu_after_predecessor(&image, wbest, best_workers, &oracle),
                 cuda_after_predecessor(
                     &executor,
                     &image,
@@ -746,8 +774,8 @@ pub fn main() {
                 ordered.push(scalar(&image, scalar_calibration(&image), &oracle));
             }
             ordered.extend([
-                cpu_after_predecessor(&image, 4, best_workers, &oracle),
-                cpu_after_predecessor(&image, best_workers, best_workers, &oracle),
+                cpu_after_predecessor(&image, w4, best_workers, &oracle),
+                cpu_after_predecessor(&image, wbest, best_workers, &oracle),
             ]);
         }
         for mut measurement in ordered {

@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use crate::SimulationImage;
 use crate::cpu::partitioned::{CpuPartitionTask, RunnerEnd, run_cpu_partition};
-use crate::cpu::{CpuConfig, CpuRunTotals, run_cpu_with_observations};
+use crate::cpu::{CpuConfig, CpuPinning, CpuRunTotals, run_cpu_with_observations};
 #[cfg(feature = "cuda")]
 use crate::cuda::partitioned::{DeviceEnd, DeviceRetry, DeviceTask, run_device_partitions};
 use crate::partition::map::{PartitionHint, PartitionMap, PartitionPolicy};
@@ -353,6 +353,16 @@ pub fn run_partitioned(
     observation_mode: ObservationMode,
     #[cfg(feature = "viz")] observer: Option<&mut crate::viz::VizObserver>,
 ) -> Result<PartitionedRun, PartitionError> {
+    if config
+        .kinds
+        .iter()
+        .any(|kind| matches!(kind, PartitionKind::Cpu { config } if config.pin_workers == CpuPinning::Always))
+    {
+        return Err(ExecutionError::InvalidCpuConfig(
+            "worker pinning is unavailable for CPU partitions",
+        )
+        .into());
+    }
     let partitions = config.kinds.len();
     if partitions > 1 && image.has_spray() {
         return Err(PartitionError::Execution(ExecutionError::InvalidPartition(
@@ -364,6 +374,7 @@ pub fn run_partitioned(
         let map = PartitionMap::single(image.nodes.len());
         return match config.kinds[0] {
             PartitionKind::Cpu { config: mut cpu } => {
+                cpu.pin_workers = CpuPinning::Never;
                 if config.round_records {
                     cpu.round_records = crate::CpuRoundRecords::PerRound;
                 }

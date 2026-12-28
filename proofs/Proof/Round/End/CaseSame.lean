@@ -1,11 +1,10 @@
 import Proof.Round.End.CaseResults
 import Proof.Round.End.Same
 import Proof.Round.Setup.RenoCase
-import Proof.Round.Setup.DealingCase
 
 /-! # A run that meets all premises of `same_result`
 
-`reno_same` is the accepted Reno image with one worker. Lean evaluated the loader ([RenoLps.lean](../Setup/RenoLps.lean)), the worker ([CaseRun.lean](CaseRun.lean)), the coordinator
+`reno_same` is the accepted Reno image with one worker. Lean evaluated the loader ([RenoShares.lean](../Setup/RenoShares.lean), [RenoLps.lean](../Setup/RenoLps.lean)), the worker ([CaseRun.lean](CaseRun.lean)), the coordinator
 ([CaseLead.lean](CaseLead.lean)), and both results ([CaseResults.lean](CaseResults.lean)). This file adds the placement, and joins them. -/
 
 open Aeneas Aeneas.Std Result RustTime FelProof FelProof.Live FelProof.Live.Lists
@@ -27,11 +26,6 @@ theorem opens_run : cpu.rounds.open_worker heap timers ops 0#usize 1#usize lps =
   cases r with
   | Err => simp at same
   | Ok => cases Start.same same; exact run
-
-theorem sole (w : Fin (1#usize : Usize).val) : w = ⟨0, by decide⟩ := by
-  obtain ⟨w, h⟩ := w
-  have h' : w < 1 := h
-  exact Fin.ext (by simp; omega)
 
 theorem thread₀ {marks} (w : Fin (1#usize : Usize).val) : Worker.Thread (Accept.containers marks) solo false false wires (·.out) (·.said) (·.heard) 1#usize (number w) lps heard₀ took₂.2.1 := by
   rw [sole w]
@@ -55,18 +49,11 @@ theorem same_lps : done₁.2.1.lps = took₂.2.1.lps := lit_is _
 
 /-! ## The placement -/
 
-theorem unowned : cpu.start.nothing_owned (cpu.CpuLp L L) 1#usize = ok ⟨lit [⟨lit []⟩]⟩ := by
-  evaluate [alloc.vec.Vec.with_capacity]
-/-- `deal` gives all LPs to the one worker. -/
-theorem deals {marks} : cpu.start.deal (RoundProof.dealing (Accept.containers marks)) lps none 1#usize = ok ⟨lit [lps]⟩ := by
-  unfold cpu.start.deal
-  simp only [bind_ok, unowned, ite_true]
-  exact LocalCase.run_bind (a := (⟨lit []⟩, fun l => ⟨lit [l]⟩)) (by ev []) rfl
 /-- `locate` returns the placement. -/
-theorem locates {marks} : cpu.start.locate (RoundProof.dealing (Accept.containers marks)) (alloc.vec.Vec.deref ⟨lit [lps]⟩) 6#usize false = ok (.Ok solo) := by
+theorem locates : cpu.start.locate SetupProof.dealing (alloc.vec.Vec.deref ⟨lit [six]⟩) 6#usize false = ok (.Ok solo) := by
   have large : core.num.Usize.MAX ≠ 0#usize := by intro eq; have := congrArg UScalar.val eq; simp [core.num.Usize.MAX] at this; scalar_tac
   have returns (b : Bool) : (pure b : Result Bool) = ok b := rfl
-  evaluate [RoundProof.dealing, cpu.CpuLp.Insts.Days_executorCpuStartPlaced, cpu.CpuLp.Insts.Days_executorCpuStartPlaced.node, lps, solo, SetupProof.unplaced, core.slice.Slice.contains, large, returns]
+  evaluate [SetupProof.dealing, PairUsizeNodeId.Insts.Days_executorCpuStartPlaced.node, six, solo, SetupProof.unplaced, core.slice.Slice.contains, large, returns]
 
 theorem pushes {marks} : RoundProof.Pushes (Accept.containers marks) := fun _ _ _ run => by
   cases Completion.same run; exact ⟨.refl _, fun _ order => order, fun _ => rfl⟩
@@ -90,8 +77,8 @@ theorem reno_same : ∃ r r', scalar.TransitionState.finish two.state ⟨lit wai
   have load : fel.ScalarFutureEvents.load heap timers Lists.copy allocate compiled.initial_events.deref () = ok (.Ok start.out) := (started_up (HPCC := false) (SPRAY := false) (SWIFT := false) (horizon := 500#u64) (log := log) (new_starts new) start.out_eq).load
   -- `drive` returns `Ok`, since its calls do
   exact EndCode.same_result (c := Accept.containers (marking compiled start.state [])) (sides := sides compiled) (horizon := some 500#u64) accepts new load moves.replay (moves.storage memory)
-    (checks.agree accepts) (checks.driven accepts).tabled (fun _ => rfl) loader_runs
-    (n := 1#usize) (lists := ⟨lit [lps]⟩) deals locates (parts := fun _ => lps) (fun w => by rw [sole w]; exact (congrArg (·[0]?) (vlit [lps] rfl)).trans rfl)
+    (checks.agree accepts) (checks.driven accepts).tabled (fun _ => rfl) (okay_is shares_eq) slots_are
+    (dealt_one six) locates (starts_one six) (fun _ => gives) (fun _ => okay_is lps_eq)
     (fun t cut => by cases cut; decide) (delay := some 1#u64) (stop := 500#u128) (by rw [channels_is]; rfl) rfl (by scalar_tac)
     (h := fun _ => heard₀) (workers := fun _ => took₂.2.1) (k := led) pushes ThreadCase.hears ThreadCase.leading thread₀ thread₁ delivered
     EndCode.events_sorts drained₁ finishes both

@@ -1,9 +1,9 @@
-import Proof.Round.Setup.Lists
+import Proof.Round.Setup.Dealing
 
 /-! # What the loader returns
 
-`share_all` collects a share for each LP, and `open_owned` builds the LP from it with `new_local`. `Share` says what a share has, and `built` what `build_owned_lps` returns when it builds all LPs, as
-the default multicore run does (`cpu.rs`, `initialize_lps`). -/
+The coordinator calls `share_all`, which collects a share for each LP. It deals the slots of the LPs to the workers, and each worker gets the shares of its slots. The worker calls `build_owned_lps`, which
+opens an LP from each share with `new_local`. `Share` says what a share has, and `built` what the LPs of all workers together are. -/
 
 namespace SetupProof
 
@@ -139,30 +139,28 @@ theorem open_run {o o' : cpu.start.Opened H M} {k : Usize} {s : cpu.start.Share 
   cases same run
   exact ⟨rfl, rfl, _, pushed push, rfl, vec_at read, make, rfl, rfl⟩
 
-theorem open_owned_run (every : ∀ k, OP.call owned k = ok true) {o o' : cpu.start.Opened H M} {a b : Slice (cpu.start.Share H M)}
-    (run : cpu.start.open_owned P F (cpu.start.Opened.Insts.Days_executorCpuStartOpen H M) OP o owned a = ok (.Ok (), o', b)) :
-    ∃ more : List (cpu.CpuLp H M), o'.lps.val = o.lps.val ++ more ∧ List.Forall₂ (fun (e : cpu.start.Share H M × Nat) lp => Built o.input o.observation_mode e.2 e.1 lp) a.val.zipIdx more := by
-  have loop : ∀ (n : Nat) {o : cpu.start.Opened H M} {a : Slice (cpu.start.Share H M)} {i : Usize}, a.val.length - i.val = n →
-      cpu.start.open_owned_loop P F (cpu.start.Opened.Insts.Days_executorCpuStartOpen H M) OP o owned a i = ok (.Ok (), o', b) →
-      ∃ more : List (cpu.CpuLp H M), o'.lps.val = o.lps.val ++ more ∧
-        List.Forall₂ (fun (e : cpu.start.Share H M × Nat) lp => Built o.input o.observation_mode e.2 e.1 lp) ((a.val.drop i.val).zipIdx i.val) more := by
-    intro n
-    induction n using Nat.strongRecOn with
-    | _ n ih =>
-      intro o a i left run
+/-- `build_owned_lps` opens one LP for each share that it gets, in their order. -/
+theorem open_run_all {mode : scalar.ObservationMode} {got : alloc.vec.Vec (Usize × cpu.start.Share H M)} {lps : alloc.vec.Vec (cpu.CpuLp H M)}
+    (run : cpu.start.build_owned_lps P F im mode got = ok (.Ok lps)) : List.Forall₂ (fun e lp => Built im mode e.1.val e.2 lp) got.val lps.val := by
+  have loop : ∀ (l : List (Usize × cpu.start.Share H M)) {it : alloc.vec.into_iter.IntoIter (Usize × cpu.start.Share H M)} {o o' : cpu.start.Opened H M}, it.val = l →
+      cpu.start.open_owned_loop (cpu.start.Opened.Insts.Days_executorCpuStartOpen H M) it o = ok (.Ok (), o') →
+      ∃ more, o'.lps.val = o.lps.val ++ more ∧ List.Forall₂ (fun e lp => Built o.input o.observation_mode e.1.val e.2 lp) l more := by
+    intro l
+    induction l with
+    | nil =>
+      intro it o o' rest run
       rw [cpu.start.open_owned_loop] at run
-      split at run
-      swap
-      · rename_i done
-        have gone : a.val.drop i.val = [] := List.drop_eq_nil_of_le (by simpa using done)
-        rw [gone]
-        cases same run
-        exact ⟨[], by simp, .nil⟩
-      obtain ⟨b1, call, run⟩ := bound run
-      cases same (call.symm.trans (every i))
-      obtain ⟨⟨s, back⟩, borrow, run⟩ := bound run
-      obtain ⟨at', write⟩ := lent borrow
-      obtain ⟨s1, make, run⟩ := bound run
+      obtain ⟨⟨x, it'⟩, step, run⟩ := bound run
+      rcases next_run step with ⟨_, rfl⟩ | ⟨x, rfl, eq⟩
+      · cases same run; exact ⟨[], by simp, .nil⟩
+      · rw [rest] at eq; cases eq
+    | cons y l ih =>
+      intro it o o' rest run
+      rw [cpu.start.open_owned_loop] at run
+      obtain ⟨⟨x, it'⟩, step, run⟩ := bound run
+      rcases next_run step with ⟨none', _⟩ | ⟨x, rfl, eq⟩
+      · rw [rest] at none'; cases none'
+      obtain ⟨rfl, rfl⟩ := List.cons.inj (rest.symm.trans eq)
       obtain ⟨⟨r, o1⟩, one, run⟩ := bound run
       obtain ⟨c, branch, run⟩ := bound run
       rcases carried branch with ⟨⟨⟩, rfl, rfl⟩ | ⟨x, rfl, rfl⟩
@@ -170,51 +168,117 @@ theorem open_owned_run (every : ∀ k, OP.call owned k = ok true) {o o' : cpu.st
       · obtain ⟨r1, res, run⟩ := bound run
         cases same run
         exact absurd rfl (no_break res)
-      obtain ⟨j, step, run⟩ := bound run
-      have step := next step
-      obtain ⟨low, at''⟩ := List.getElem?_eq_some_iff.mp at'
       obtain ⟨input, mode, lp, lps, built⟩ := open_run one
-      obtain ⟨more, all, rest⟩ := ih _ (by rw [write, List.length_set]; omega) rfl run
-      refine ⟨lp :: more, by rw [all, lps, List.append_assoc]; rfl, ?_⟩
-      rw [List.drop_eq_getElem_cons low, List.zipIdx_cons, at'']
-      refine .cons built ?_
-      rw [input, mode, write, List.drop_set_of_lt (by omega), step] at rest
-      exact rest
-  simpa using loop _ rfl run
-
-/-- **What `build_owned_lps` returns** when it builds every LP: one LP for each node, in the order of the image, each from its share.
-    Each packet of the image is pinned in some share, or the loader leaves it alone. -/
-theorem built (ids : (im.nodes.val.map (·.id)).Nodup) (every : ∀ k, OP.call owned k = ok true) {mode : scalar.ObservationMode} {lps : alloc.vec.Vec (cpu.CpuLp H M)} {count : U64}
-    (run : cpu.start.build_owned_lps P F OP im mode owned = ok (.Ok (lps, count))) :
-    ∃ (toks : Tokens) (shares : List (cpu.start.Share H M)), cpu.start.queue_pair_tokens im = ok toks ∧ lps.val.length = im.nodes.val.length ∧ shares.length = im.nodes.val.length ∧
-      (∀ (k : Nat) lp, lps.val[k]? = some lp → ∃ s, shares[k]? = some s ∧ Share P F im toks k s ∧ Built im mode k s lp) ∧
-      ∀ p ∈ im.initial_packets.val, Skips (uses im) p ∨ ∃ (k : Nat) (s : cpu.start.Share H M), shares[k]? = some s ∧ p.id ∈ s.pinned.entries := by
+      obtain ⟨more, all, rest⟩ := ih rfl run
+      rw [input, mode] at rest
+      exact ⟨lp :: more, by rw [all, lps, List.append_assoc]; rfl, .cons built rest⟩
   unfold cpu.start.build_owned_lps at run
-  obtain ⟨r, all, run⟩ := bound run
-  obtain ⟨c, branch, run⟩ := bound run
-  rcases carried branch with ⟨⟨shares, n⟩, rfl, rfl⟩ | ⟨x, rfl, rfl⟩
-  swap
-  · exact absurd rfl (no_break run)
-  obtain ⟨⟨s, back⟩, lend, run⟩ := bound run
-  have val := (mut_val shares).1
-  rw [same lend] at val
-  obtain ⟨⟨r1, o, b⟩, opened, run⟩ := bound run
+  obtain ⟨⟨r, o⟩, opened, run⟩ := bound run
   obtain ⟨c, branch, run⟩ := bound run
   rcases carried branch with ⟨⟨⟩, rfl, rfl⟩ | ⟨x, rfl, rfl⟩
   swap
   · exact absurd rfl (no_break run)
   cases same run
-  obtain ⟨toks, tokens, long, each, kept⟩ := share_all_run ids every all
-  obtain ⟨more, eq, lps⟩ := open_owned_run every opened
-  rw [val] at lps
-  have eq : o.lps.val = more := by simpa using eq
-  have count : more.length = shares.val.length := by rw [← lps.length_eq]; simp
-  refine ⟨toks, shares.val, tokens, by rw [eq, count, long], long, fun k lp at' => ?_, kept⟩
-  rw [eq] at at'
-  have low := (List.getElem?_eq_some_iff.mp at').1
-  have low' : k < shares.val.length := count ▸ low
-  have B := (List.forall₂_iff_get.mp lps).2 k (by simpa using low') low
-  simp only [List.get_eq_getElem, List.getElem_zipIdx, Nat.zero_add, (List.getElem?_eq_some_iff.mp at').2] at B
-  exact ⟨_, List.getElem?_eq_getElem low', each k _ (List.getElem?_eq_getElem low'), B⟩
+  unfold cpu.start.open_owned at opened
+  obtain ⟨it, into, opened⟩ := bound opened
+  cases same into
+  obtain ⟨more, eq, all⟩ := loop _ rfl opened
+  rwa [show o.lps.val = more by simpa [alloc.vec.Vec.with_capacity] using eq]
+
+/-! ## The LPs of all workers -/
+
+/-- The list that is dealt: each slot with the number of its node, in the order of the image. -/
+def Numbered (im : image.SimulationImage) (slots : List (Usize × event.NodeId)) : Prop :=
+  slots.map (fun e => (e.1.val, e.2)) = im.nodes.val.zipIdx.map fun e => (e.2, e.1.id)
+
+/-- **What a worker gets**: for each slot that was dealt to it (`mine`), the slot and its share, in the same order. -/
+def Given (shares : List (cpu.start.Share H M)) (mine : List (Usize × event.NodeId)) (got : List (Usize × cpu.start.Share H M)) : Prop :=
+  List.Forall₂ (fun e g => g.1 = e.1 ∧ shares[e.1.val]? = some g.2) mine got
+
+/-- The LPs of all workers, one worker after the other. -/
+abbrev together {n : Nat} (parts : Fin n → alloc.vec.Vec (cpu.CpuLp H M)) : List (cpu.CpuLp H M) := (List.finRange n).flatMap fun w => (parts w).val
+
+/-- **The LPs `lps` are those of the image**: each slot has one LP, and the LP was opened with the share of its slot. Each packet of the image is pinned in some LP, or the loader leaves it alone. -/
+structure Complete (P : fel.PendingHeap H) (F : fel.TimerMap M) (im : image.SimulationImage) (mode : scalar.ObservationMode) (toks : Tokens) (lps : List (cpu.CpuLp H M)) : Prop where
+  tokens : cpu.start.queue_pair_tokens im = ok toks
+  slots : (lps.map (·.lp_slot.val)).Perm (List.range im.nodes.val.length)
+  each : ∀ lp ∈ lps, ∃ s, Share P F im toks lp.lp_slot.val s ∧ Built im mode lp.lp_slot.val s lp
+  kept : ∀ p ∈ im.initial_packets.val, Skips (uses im) p ∨ ∃ lp ∈ lps, p.id ∈ lp.pinned_packets.entries
+
+/-- Each slot of the image has an LP. -/
+theorem Complete.at {mode : scalar.ObservationMode} {lps : List (cpu.CpuLp H M)} (L : Complete P F im mode toks lps) {k : Nat} (low : k < im.nodes.val.length) : ∃ lp ∈ lps, lp.lp_slot.val = k :=
+  List.mem_map.mp (L.slots.mem_iff.mpr (List.mem_range.mpr low))
+
+theorem Numbered.slots {slots : List (Usize × event.NodeId)} (all : Numbered im slots) : slots.map (·.1.val) = List.range im.nodes.val.length := by
+  have := congrArg (List.map Prod.fst) all
+  rw [List.map_map, List.map_map] at this
+  rw [List.range_eq_range', ← List.zipIdx_map_snd]
+  exact this
+
+theorem Numbered.node {slots : List (Usize × event.NodeId)} (all : Numbered im slots) {e : Usize × event.NodeId} (mem : e ∈ slots) : ∃ n, im.nodes.val[e.1.val]? = some n ∧ n.id = e.2 := by
+  have : (e.1.val, e.2) ∈ im.nodes.val.zipIdx.map fun e => (e.2, e.1.id) := all ▸ List.mem_map_of_mem mem
+  obtain ⟨⟨n, k⟩, inside, eq⟩ := List.mem_map.mp this
+  obtain ⟨place, id⟩ := Prod.mk.inj eq
+  exact ⟨n, place ▸ List.mem_zipIdx_iff_getElem?.mp inside, id⟩
+
+/-- The LPs that a worker opens, beside the slots that were dealt to it. -/
+theorem opens_run {shares : List (cpu.start.Share H M)} {mine : alloc.vec.Vec (Usize × event.NodeId)} {got : alloc.vec.Vec (Usize × cpu.start.Share H M)} {mode : scalar.ObservationMode}
+    {lps : alloc.vec.Vec (cpu.CpuLp H M)} (gives : Given shares mine.val got.val) (opens : cpu.start.build_owned_lps P F im mode got = ok (.Ok lps)) :
+    List.Forall₂ (fun e lp => ∃ s, shares[e.1.val]? = some s ∧ Built im mode e.1.val s lp) mine.val lps.val := by
+  have all := open_run_all opens
+  unfold Given at gives
+  generalize lps.val = l, mine.val = m, got.val = g at all gives ⊢
+  induction gives generalizing l with
+  | nil => cases all; exact .nil
+  | cons one _ ih =>
+    cases all with | cons built rest =>
+    exact .cons ⟨_, one.2, one.1 ▸ built⟩ (ih _ rest)
+
+/-- The lists that `deal` returned are the lists of the workers. -/
+theorem dealt_lists {α : Type} {n : Nat} {lists : List α} {mine : Fin n → α} (long : lists.length = n) (starts : ∀ w, lists[w.val]? = some (mine w)) : lists = (List.finRange n).map mine := by
+  refine List.ext_getElem (by simp [long]) fun k low _ => ?_
+  have := starts ⟨k, long ▸ low⟩
+  rw [List.getElem?_eq_getElem low] at this
+  simpa using this
+
+/-- **What the workers have after the calls of `build_owned_lps`.** The coordinator called `share_all` for all LPs, and `deal` for the list of all slots. Worker `w` got the shares of the slots `mine w`
+    and opened the LPs `parts w`. Then the workers together have one LP for each slot. -/
+theorem built (ids : (im.nodes.val.map (·.id)).Nodup) (every : ∀ k, OP.call owned k = ok true) {shares : alloc.vec.Vec (cpu.start.Share H M)} {count : U64}
+    (share : cpu.start.share_all P F OP im owned = ok (.Ok (shares, count))) {slots : alloc.vec.Vec (Usize × event.NodeId)} (all : Numbered im slots.val)
+    {n : Usize} {loads : Option (Slice U128)} {lists : alloc.vec.Vec (alloc.vec.Vec (Usize × event.NodeId))} (deals : cpu.start.deal dealing slots loads n = ok lists)
+    {mine : Fin n.val → alloc.vec.Vec (Usize × event.NodeId)} (starts : ∀ w, lists.val[w.val]? = some (mine w))
+    {got : Fin n.val → alloc.vec.Vec (Usize × cpu.start.Share H M)} (gives : ∀ w, Given shares.val (mine w).val (got w).val)
+    {mode : scalar.ObservationMode} {parts : Fin n.val → alloc.vec.Vec (cpu.CpuLp H M)} (opens : ∀ w, cpu.start.build_owned_lps P F im mode (got w) = ok (.Ok (parts w))) :
+    ∃ toks, Complete P F im mode toks (together parts) := by
+  obtain ⟨toks, tokens, long, each, kept⟩ := share_all_run ids every share
+  obtain ⟨long', perm⟩ := deal_run deals
+  rw [dealt_lists long' starts, flat, List.flatMap_map] at perm
+  have run := fun w => opens_run (gives w) (opens w)
+  have places : ∀ w, (parts w).val.map (·.lp_slot.val) = (mine w).val.map (·.1.val) := fun w => by
+    have := run w
+    generalize (parts w).val = l, (mine w).val = m at this
+    induction this with
+    | nil => rfl
+    | cons one _ ih => obtain ⟨_, _, B⟩ := one; rw [List.map_cons, List.map_cons, ih, B.slot]
+  have slots' : ((together parts).map (·.lp_slot.val)).Perm (List.range im.nodes.val.length) := by
+    rw [← all.slots, List.map_flatMap, List.flatMap_congr fun w _ => places w, ← List.map_flatMap]
+    exact perm.map _
+  have open' : ∀ lp ∈ together parts, ∃ s, shares.val[lp.lp_slot.val]? = some s ∧ Built im mode lp.lp_slot.val s lp := fun lp mem => by
+    obtain ⟨w, _, mem⟩ := List.mem_flatMap.mp mem
+    obtain ⟨i, at'⟩ := List.getElem?_of_mem mem
+    obtain ⟨low, is⟩ := List.getElem?_eq_some_iff.mp at'
+    obtain ⟨s, here, B⟩ := (List.forall₂_iff_get.mp (run w)).2 i ((run w).length_eq ▸ low) low
+    simp only [List.get_eq_getElem, is] at B
+    rw [B.slot]
+    exact ⟨s, here, B⟩
+  refine ⟨toks, tokens, slots', fun lp mem => ?_, fun p mem => (kept p mem).imp_right ?_⟩
+  · obtain ⟨s, here, B⟩ := open' lp mem
+    exact ⟨s, each _ s here, B⟩
+  · rintro ⟨k, s, here, pinned⟩
+    obtain ⟨lp, mem', slot⟩ := List.mem_map.mp (slots'.mem_iff.mpr (List.mem_range.mpr (long ▸ (List.getElem?_eq_some_iff.mp here).1)))
+    obtain ⟨s', here', B⟩ := open' lp mem'
+    rw [slot] at here'
+    cases here.symm.trans here'
+    exact ⟨lp, mem', B.pinned ▸ pinned⟩
 
 end SetupProof
