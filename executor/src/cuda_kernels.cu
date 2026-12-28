@@ -17,6 +17,7 @@
 #if !defined(DAYS_ROUND_MODULE) || DAYS_ROUND_MODULE < 0 || DAYS_ROUND_MODULE > 13
 #error "DAYS_ROUND_MODULE must be 0..=13"
 #endif
+#define DAYS_PLAIN (DAYS_ROUND_MODULE == 0)
 #define DAYS_CREDIT (DAYS_ROUND_MODULE == 3 || DAYS_ROUND_MODULE == 5 || DAYS_ROUND_MODULE == 7 || DAYS_ROUND_MODULE == 9 || DAYS_ROUND_MODULE == 11 || DAYS_ROUND_MODULE == 13)
 #define DAYS_SELECTIVE (DAYS_ROUND_MODULE == 4 || DAYS_ROUND_MODULE == 5 || DAYS_ROUND_MODULE == 6 || DAYS_ROUND_MODULE == 7 || DAYS_ROUND_MODULE == 10 || DAYS_ROUND_MODULE == 11)
 #define DAYS_SPRAY (DAYS_ROUND_MODULE == 6 || DAYS_ROUND_MODULE == 7)
@@ -335,6 +336,14 @@ constexpr uint N_READY_PENDING = 3;
 constexpr uint N_SERVICE_VALID = 4;
 constexpr uint N_NEXT_ORIGIN = 5;
 constexpr uint N_NEXT_PAYLOAD = 6;
+#if DAYS_PLAIN
+// Switches never allocate payload IDs. This word starts at zero and is local to the run.
+constexpr uint N_SWITCH_FREE = N_NEXT_PAYLOAD;
+// Hosts have neither a switch queue capacity nor a physical switch ID. Keep the key
+// of the committed end here until the next event ordered after it.
+constexpr uint N_HOST_FREE = N_SEMANTIC_QUEUE_CAPACITY;
+constexpr uint N_HOST_END_SEQUENCE = 10;
+#endif
 constexpr uint N_COUNTER_0 = 7;
 constexpr uint N_COUNTER_1 = 8;
 constexpr uint N_COUNTER_2 = 9;
@@ -1048,6 +1057,17 @@ __device__ __forceinline__ void set_semantic_error(ulong *error, ulong code, ulo
         error[L_ERROR] = ERROR_SEMANTIC + code;
         error[L_ERROR_NODE] = node;
     }
+}
+
+// Progress and the final result count model events. The round budget counts
+// dispatches separately, so a folded completion spends no extra dispatch.
+__device__ __forceinline__ bool count_model_event(ulong *state, ulong node) {
+    if (state[L_TRANSITIONS] == NONE) {
+        set_semantic_error(state, 27, node);
+        return false;
+    }
+    state[L_TRANSITIONS] += 1;
+    return true;
 }
 
 // `pending_events` includes only live events. Remove a superseded retransmission timeout from
@@ -2534,6 +2554,17 @@ __device__ __forceinline__ bool emit_child(
     )) {
         return false;
     }
+#if DAYS_PLAIN
+    // A delayed start is only a token until the original end key. Return its
+    // ordinal for earlier children, borrowing the end's slot in the service stream.
+    ulong base = node * NODE_WORDS;
+    if (kind == TX_READY && node_state[base + N_KIND] == HOST &&
+        node_state[base + N_HOST_FREE] != 0) {
+        node_state[base + N_NEXT_ORIGIN] = child[E_SEQUENCE];
+        child[E_TIME] = node_state[base + N_HOST_FREE];
+        child[E_SEQUENCE] = node_state[base + N_HOST_END_SEQUENCE];
+    }
+#endif
     if (target == node) {
         return classified_push(
             node,
@@ -8880,6 +8911,9 @@ __device__ __forceinline__ bool event_transition(
     ulong popped_timer_owner,
     ulong *error,
     const ulong *params,
+#if DAYS_PLAIN
+    const ulong *control,
+#endif
     ulong *node_state,
     ulong *generators,
     const ulong *flows,
@@ -8909,6 +8943,25 @@ __device__ __forceinline__ bool event_transition(
     ulong node_base = node * NODE_WORDS;
     ulong role = node_state[node_base + N_KIND];
     ulong kind = event[E_KIND];
+
+#if DAYS_PLAIN
+    if (role == HOST && node_state[node_base + N_HOST_FREE] != 0) {
+        // A phase-one timer can tie either side of the end. Take the queued start's
+        // actual sequence where the end would have posted it, before the next child.
+        ulong end[] = {node_state[node_base + N_HOST_FREE], event_phase(TX_COMPLETE),
+                       node, node_state[node_base + N_HOST_END_SEQUENCE]};
+        if (key_less(end, event)) {
+            node_state[node_base + N_HOST_FREE] = 0;
+            if (node_state[node_base + N_READY_PENDING] != 0) {
+                if (node_state[node_base + N_NEXT_ORIGIN] == NONE) {
+                    set_semantic_error(error, 1, node);
+                    return false;
+                }
+                node_state[node_base + N_NEXT_ORIGIN] += 1;
+            }
+        }
+    }
+#endif
 
     if (kind == PACING_TIMER && role == HOST) {
         ulong flow = event[PK_FLOW];
@@ -9581,8 +9634,11 @@ __device__ __forceinline__ bool event_transition(
             }
         }
 #endif
+#if !DAYS_PLAIN
+        // Save the packet before any telemetry is stamped on the outgoing copy.
         node_state[node_base + N_SERVICE_VALID] = 1;
         copy_thread_to_device(selected, in_service, node);
+#endif
         ulong egress = node_state[node_base + N_EGRESS];
         if (egress == NONE || egress >= params[P_LINK_COUNT]) {
             set_semantic_error(error, 10, node);
@@ -9627,6 +9683,59 @@ __device__ __forceinline__ bool event_transition(
             return false;
         }
 #endif
+#if DAYS_PLAIN
+        bool fold_end = scheduler_kind == SCHED_FIFO && params[P_FULL_OBSERVATIONS] == 0 &&
+            departure_time < control[C_RUN_END_LO];
+        if (fold_end) {
+            // No event can interrupt FIFO service or read its Summary counters.
+            // Commit the end at launch, reserving its sequence before the arrival.
+            // The free time still gates the next start, even if the queue is empty.
+            ulong end[EVENT_WORDS];
+            if (!build_child(node, event, node, TX_COMPLETE, departure_time, selected,
+                    error, node_state, end)) {
+                return false;
+            }
+            uint counter = role == HOST ? N_COUNTER_1 : N_COUNTER_2;
+            if (node_state[node_base + counter] == NONE) {
+                set_semantic_error(error, 16, node);
+                return false;
+            }
+            node_state[node_base + counter] += 1;
+            if (!count_model_event(error, node) ||
+                !record_departure(node, end, error, params, summary, observation_meta,
+                    observed, departures)) {
+                return false;
+            }
+            if (role == HOST) {
+                node_state[node_base + N_HOST_FREE] = departure_time;
+                node_state[node_base + N_HOST_END_SEQUENCE] = end[E_SEQUENCE];
+            } else {
+                node_state[node_base + N_SWITCH_FREE] = departure_time;
+            }
+        } else {
+            // An end at or beyond a cut must retain both the packet and the real event.
+            node_state[node_base + N_SERVICE_VALID] = 1;
+            copy_thread_to_device(selected, in_service, node);
+            if (!emit_child(node, event, node, TX_COMPLETE, departure_time, selected,
+                    error, params, node_state, fel_meta, fel_records, remote_meta, remote_staging,
+                    stream_state, stream_records, tcp_state)) {
+                return false;
+            }
+        }
+        if (!emit_child(node, event, target, REMOTE_ARRIVAL, arrival_time, selected, error,
+                params, node_state, fel_meta, fel_records, remote_meta, remote_staging,
+                stream_state, stream_records, tcp_state)) {
+            return false;
+        }
+        // A waiting packet needs only a token. Dequeue in phase two, after tied arrivals.
+        if (fold_end && queue_meta[node * QUEUE_META_WORDS + 3] != 0) {
+            node_state[node_base + N_READY_PENDING] = 1;
+            return emit_child(node, event, node, TX_READY, departure_time, selected, error,
+                params, node_state, fel_meta, fel_records, remote_meta, remote_staging,
+                stream_state, stream_records, tcp_state);
+        }
+        return true;
+#else
         if (MECHANISMS && resume_ingress != NONE && !emit_pfc_frame(
                 node, event, resume_ingress, selected[PK_FLOW], resume_priority, 0, error,
                 params, node_state, scheduler_state, fel_meta, fel_records, remote_meta,
@@ -9669,6 +9778,7 @@ __device__ __forceinline__ bool event_transition(
             stream_state,
             stream_records,
             tcp_state);
+#endif
     }
 
     if (kind == TX_COMPLETE) {
@@ -10008,7 +10118,11 @@ __device__ __forceinline__ bool event_transition(
                 event,
                 node,
                 TX_READY,
+#if DAYS_PLAIN
+                max(event[E_TIME], node_state[node_base + N_SWITCH_FREE]),
+#else
                 event[E_TIME],
+#endif
                 event,
                 error,
                 params,
@@ -10472,6 +10586,9 @@ __device__ __forceinline__ bool dispatch_event(
     ulong popped_timer_owner,
     ulong *error,
     const ulong *params,
+#if DAYS_PLAIN
+    const ulong *control,
+#endif
     ulong *node_state,
     ulong *generators,
     const ulong *flows,
@@ -10499,8 +10616,12 @@ __device__ __forceinline__ bool dispatch_event(
 ) {
     CardStep step = {false, false, false, false};
     if (!event_transition<MECHANISMS>(
-            node, event, popped_timer_owner, error, params, node_state, generators, flows, routes,
-            links, fel_meta, fel_records, queue_meta, queue_records, in_service, scheduler_state,
+            node, event, popped_timer_owner, error, params,
+#if DAYS_PLAIN
+            control,
+#endif
+            node_state, generators, flows, routes, links, fel_meta, fel_records, queue_meta,
+            queue_records, in_service, scheduler_state,
             remote_meta, remote_staging, stream_state, stream_records, summary, observation_meta,
             observed, departures, arrivals, tcp_state, retain_continuation, has_continuation,
             counted_continuation, step)) {

@@ -32,7 +32,7 @@ use crate::device_event_record::{
     CHANNEL_EVENT_WORDS, EVENT_WORDS, GENERATOR_EVENT_WORDS, SERVICE_EVENT_WORDS, StoredEventClass,
     decode_event_record,
 };
-use crate::device_mechanism::RoundKernel;
+use crate::device_mechanism::{RoundKernel, mechanism_flags};
 use crate::device_plane::ZeroPlane;
 use crate::device_scheduler::{
     QUEUE_META_WORDS, prepare_device_schedulers, restore_device_scheduler,
@@ -106,6 +106,31 @@ static METAL_DEVICE_EXECUTION: Mutex<()> = Mutex::new(());
 // spraying, and HPCC with selective recovery, spraying or Swift, so those slots stay empty.
 type PipelineCache = [Mutex<Option<Arc<DirectMetal>>>; 32];
 static METAL_DIRECT: PipelineCache = [const { Mutex::new(None) }; 32];
+// An eligible image never needs one of the optional libraries. Keep the service
+// specialization separate so other images pay no per-event cost for it.
+static METAL_FOLD_ENDS: Mutex<Option<Arc<DirectMetal>>> = Mutex::new(None);
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum LibraryKind {
+    Ordinary,
+    FoldEnds,
+    ChannelHighWater,
+    #[cfg(feature = "viz")]
+    Observed,
+}
+
+impl LibraryKind {
+    fn for_service(flags: u64) -> Self {
+        use crate::device_mechanism::{MECHANISM_DCTCP, MECHANISM_ECN};
+        // Viewer builds need the same waves with recording on or off. ECN marks
+        // at admission and DCTCP reacts at the endpoints, outside port service.
+        if cfg!(feature = "viz") || flags & !(MECHANISM_ECN | MECHANISM_DCTCP) != 0 {
+            Self::Ordinary
+        } else {
+            Self::FoldEnds
+        }
+    }
+}
 
 #[inline(always)]
 const fn pipeline_cache_slot(
@@ -911,6 +936,7 @@ pub struct MetalRun {
     /// Ascending final-plan channel capacity levels after all targeted retries.
     pub channel_stream_capacity_distribution: Vec<crate::ChannelStreamCapacityLevel>,
     pub rounds: u64,
+    /// Model events processed, including completions folded into service starts.
     pub transitions: u64,
     /// Same-time `TxReady` children that win the next selection after `TxComplete`,
     /// including those requeued at the transition limit.
@@ -960,15 +986,7 @@ pub fn run_metal_with_observations<'image>(
     observation_mode: ObservationMode,
 ) -> Result<MetalRun, MetalError> {
     let run_image = image.into();
-    let img = run_image.image();
-    let credit = crate::device_pfc::image_has_credit(img);
-    let selective = img.has_selective_roce();
-    let spray = img.has_spray();
-    let swift = crate::device_mechanism::mechanism_flags(img)
-        & crate::device_mechanism::MECHANISM_SWIFT
-        != 0;
-    let hpcc = crate::device_hpcc::image_has_hpcc(img);
-    MetalExecutor::cached(credit, selective, spray, swift, hpcc)?.run_with_observations(
+    MetalExecutor::for_image(run_image.image())?.run_with_observations(
         run_image,
         exclusive_horizon_ns,
         config,
@@ -998,20 +1016,27 @@ impl MetalExecutor {
     /// Only the first successful call pays for initialization.
     /// Cache hits report zero initialization times.
     pub fn new() -> Result<Self, MetalError> {
-        Self::cached(false, false, false, false, false)
+        Self::cached(
+            false,
+            false,
+            false,
+            false,
+            false,
+            LibraryKind::for_service(0),
+        )
     }
 
-    /// Selects the cached library matching `image`'s link-control, recovery, spraying and HPCC
-    /// features so CLI runs do not compile unused Metal libraries up front.
+    /// Select the service and protocol library for this image so CLI runs only
+    /// compile the pipelines they need.
     pub fn for_image(image: &SimulationImage) -> Result<Self, MetalError> {
+        let flags = mechanism_flags(image);
         Self::cached(
             crate::device_pfc::image_has_credit(image),
             image.has_selective_roce(),
             image.has_spray(),
-            crate::device_mechanism::mechanism_flags(image)
-                & crate::device_mechanism::MECHANISM_SWIFT
-                != 0,
+            flags & crate::device_mechanism::MECHANISM_SWIFT != 0,
             crate::device_hpcc::image_has_hpcc(image),
+            LibraryKind::for_service(flags),
         )
     }
 
@@ -1021,11 +1046,16 @@ impl MetalExecutor {
         spray: bool,
         swift: bool,
         hpcc: bool,
+        kind: LibraryKind,
     ) -> Result<Self, MetalError> {
         let selective = selective || spray;
-        let mut cached = METAL_DIRECT[pipeline_cache_slot(credit, selective, spray, swift, hpcc)]
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let slot = if kind == LibraryKind::FoldEnds {
+            debug_assert!(!(credit || selective || spray || swift || hpcc));
+            &METAL_FOLD_ENDS
+        } else {
+            &METAL_DIRECT[pipeline_cache_slot(credit, selective, spray, swift, hpcc)]
+        };
+        let mut cached = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(direct) = cached.as_ref() {
             return Ok(Self {
                 direct: Arc::clone(direct),
@@ -1037,13 +1067,7 @@ impl MetalExecutor {
             });
         }
         let direct = Arc::new(DirectMetal::new(
-            credit,
-            selective,
-            spray,
-            swift,
-            hpcc,
-            #[cfg(feature = "viz")]
-            false,
+            credit, selective, spray, swift, hpcc, kind,
         )?);
         let initialization_timings = direct.initialization_timings;
         *cached = Some(Arc::clone(&direct));
@@ -1285,7 +1309,8 @@ impl MetalExecutor {
         crate::phase_marks::mark("validated", 0);
         let image = run_image.image();
         validate_config(config)?;
-        let round_kernel = selected_round_kernel(image, config);
+        let flags = mechanism_flags(image);
+        let round_kernel = selected_round_kernel(flags, config);
 
         let retry_budget = config.max_capacity_retries;
         let mut attempt_config = config;
@@ -1331,19 +1356,23 @@ impl MetalExecutor {
                 let planned_bytes = plan.device_bytes();
                 #[cfg(not(feature = "viz"))]
                 let (buffers, active) = {
+                    let kind = LibraryKind::for_service(flags);
+                    let mut plan = plan;
+                    if observation_mode == ObservationMode::Summary && kind == LibraryKind::FoldEnds
+                    {
+                        // Summary has no departure log. Its capacity word can hold the
+                        // exclusive run end, which validation guarantees fits in 64 bits.
+                        const PARAM_FOLD_BEFORE: usize = 6;
+                        plan.params[PARAM_FOLD_BEFORE] = plan.control[CONTROL_RUN_END_LO];
+                    }
                     let tag = plan.params[PARAM_PFC_OFFSET];
                     let credit = crate::device_credit::credit_region_offset(tag).is_some();
                     let selective = image.has_selective_roce();
                     let spray = image.has_spray();
-                    let swift = crate::device_mechanism::mechanism_flags(image)
-                        & crate::device_mechanism::MECHANISM_SWIFT
-                        != 0;
+                    let swift = flags & crate::device_mechanism::MECHANISM_SWIFT != 0;
                     let hpcc = plan.hpcc_offset.is_some();
-                    let active = if credit || selective || spray || swift || hpcc {
-                        Self::cached(credit, selective, spray, swift, hpcc)?.direct
-                    } else {
-                        Arc::clone(&self.direct)
-                    };
+                    // A reusable executor can be handed a different image on each run.
+                    let active = Self::cached(credit, selective, spray, swift, hpcc, kind)?.direct;
                     (MetalBuffers::new(&active.device, plan)?, active)
                 };
                 #[cfg(feature = "viz")]
@@ -5734,13 +5763,13 @@ fn stream_compaction_plan(
 }
 
 /// The round kernel build for this run: from the image, unless a test forces one.
-fn selected_round_kernel(image: &SimulationImage, config: MetalConfig) -> RoundKernel {
+fn selected_round_kernel(flags: u64, config: MetalConfig) -> RoundKernel {
     #[cfg(feature = "metal-test-hooks")]
     if let Some(forced) = config.round_kernel_override {
         return forced;
     }
     let _ = config;
-    RoundKernel::for_image(image)
+    RoundKernel::from_flags(flags)
 }
 
 fn decode_device_error(control: &[u64]) -> MetalError {
@@ -6152,7 +6181,7 @@ impl DirectMetal {
         spray: bool,
         swift: bool,
         hpcc: bool,
-        #[cfg(feature = "viz")] observed: bool,
+        kind: LibraryKind,
     ) -> Result<Self, MetalError> {
         let initialization_started = Instant::now();
         let device = MTLCreateSystemDefaultDevice().ok_or_else(|| {
@@ -6165,9 +6194,17 @@ impl DirectMetal {
             .ok_or_else(|| MetalError::Unavailable("command queue creation failed".into()))?;
         let pipeline_started = Instant::now();
         #[cfg(feature = "viz")]
-        let library = viz::compile(&device, observed, credit, selective, spray, swift, hpcc)?;
+        let library = viz::compile(
+            &device,
+            kind == LibraryKind::Observed,
+            credit,
+            selective,
+            spray,
+            swift,
+            hpcc,
+        )?;
         #[cfg(not(feature = "viz"))]
-        let library = compile_library(&device, false, credit, selective, spray, swift, hpcc)?;
+        let library = compile_library(&device, kind, credit, selective, spray, swift, hpcc)?;
         let (hpcc_plain_arms, hpcc_mech_arms) = if hpcc {
             let (plain, mech) = std::thread::scope(|scope| {
                 let p = scope.spawn(|| compile_hpcc_arm_functions(&library, false));
@@ -6401,7 +6438,7 @@ impl DirectMetal {
                 None => {
                     let library = compile_library(
                         &self.device,
-                        true,
+                        LibraryKind::ChannelHighWater,
                         false,
                         false,
                         false,
@@ -6708,7 +6745,7 @@ fn gpu_family_outcome(verdict: GpuFamilyVerdict, device_name: &str) -> Result<()
 /// Compiles the MSL source for the shared pipelines or a capped run's merge specialization.
 fn compile_library(
     device: &ProtocolObject<dyn MTLDevice>,
-    channel_high_water: bool,
+    kind: LibraryKind,
     credit: bool,
     selective: bool,
     spray: bool,
@@ -6725,8 +6762,11 @@ fn compile_library(
     #[cfg(not(feature = "metal-test-hooks"))]
     let source = include_str!("metal_kernels.metal");
     let mut prefix = String::new();
-    if channel_high_water {
+    if kind == LibraryKind::ChannelHighWater {
         prefix.push_str("#define DAYS_CHANNEL_HIGH_WATER 1\n");
+    }
+    if kind == LibraryKind::FoldEnds {
+        prefix.push_str("#define DAYS_FOLD_ENDS 1\n");
     }
     if credit {
         prefix.push_str("#define DAYS_CREDIT 1\n");
@@ -7595,7 +7635,7 @@ mod tests {
             .run(
                 buffers,
                 config,
-                super::selected_round_kernel(image, config),
+                super::selected_round_kernel(super::mechanism_flags(image), config),
                 &mut None,
                 &mut None,
                 #[cfg(feature = "viz")]

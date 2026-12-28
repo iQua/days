@@ -18,7 +18,15 @@ pub(super) fn compile(
     hpcc: bool,
 ) -> Result<Retained<ProtocolObject<dyn MTLLibrary>>, MetalError> {
     if !observed {
-        return compile_library(device, false, credit, selective, spray, swift, hpcc);
+        return compile_library(
+            device,
+            LibraryKind::Ordinary,
+            credit,
+            selective,
+            spray,
+            swift,
+            hpcc,
+        );
     }
     let source = include_str!(concat!(env!("OUT_DIR"), "/observed_metal_kernels.metal"));
     let mut prefix = String::new();
@@ -66,7 +74,12 @@ fn observed(
         Some(direct) => direct.clone(),
         None => {
             let direct = Arc::new(DirectMetal::new(
-                credit, selective, spray, swift, hpcc, true,
+                credit,
+                selective,
+                spray,
+                swift,
+                hpcc,
+                LibraryKind::Observed,
             )?);
             *cached = Some(direct.clone());
             direct
@@ -89,7 +102,8 @@ fn window_direct(
     if let Some(direct) = cached.as_ref() {
         return Ok(direct.clone());
     }
-    let ordinary = MetalExecutor::cached(credit, selective, spray, swift, hpcc)?.direct;
+    let ordinary =
+        MetalExecutor::cached(credit, selective, spray, swift, hpcc, LibraryKind::Ordinary)?.direct;
     let library = ordinary
         .device
         .newLibraryWithSource_options_error(&NSString::from_str(include_str!("window.metal")), None)
@@ -510,13 +524,17 @@ impl Driver<'_, '_> {
         let Some((session, (shape, mut plane))) = prepared else {
             if let Some(session) = self.session.take() {
                 session.tap.invalidate(3);
-                self.pipelines = None;
             }
-            if credit || selective || spray || swift || hpcc || self.pipelines.is_none() {
-                self.pipelines =
-                    Some(MetalExecutor::cached(credit, selective, spray, swift, hpcc)?.direct);
-            }
-            let direct = self.pipelines.as_deref().unwrap();
+            // The executor may have been initialized for a different protocol library.
+            let ordinary = MetalExecutor::cached(
+                credit,
+                selective,
+                spray,
+                swift,
+                hpcc,
+                LibraryKind::Ordinary,
+            )?;
+            let direct = self.pipelines.insert(ordinary.direct);
             let timing = direct.run(&buffers, config, kernel, high_water, progress, ())?;
             return Ok((buffers, timing, direct));
         };

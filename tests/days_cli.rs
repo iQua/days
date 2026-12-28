@@ -232,7 +232,16 @@ fn an_unbuilt_device_engine_is_an_error_that_names_its_feature() {
 fn metal_matches_the_scalar_fingerprint() {
     let (ok, stdout, stderr) = days(&[SMOKE, "--engine", "metal"]);
     assert!(ok, "{stderr}");
-    assert_smoke_stdout(&stdout, include_str!("fixtures/days_cli/metal.txt"));
+    let golden = include_str!("fixtures/days_cli/metal.txt");
+    if cfg!(feature = "viz") {
+        // The viewer keeps explicit completions so recording sees every event.
+        assert_smoke_stdout(
+            &stdout,
+            &golden.replace("same_time_continuations=0", "same_time_continuations=890"),
+        );
+    } else {
+        assert_smoke_stdout(&stdout, golden);
+    }
     let protocol = record(&stdout, "days_protocol");
     assert_eq!(protocol.len(), 1, "{stdout}");
     assert!(
