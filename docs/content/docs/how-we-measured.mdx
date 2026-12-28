@@ -9,15 +9,15 @@ This page has the details behind the figures on the [start page](https://days.sh
 
 ## What we compare
 
-There are 48 comparisons with 10 other simulators. “The fastest” on the start page rests on these comparisons. Each speedup divides the time of the other simulator by the time of the fastest engine of Days that ran on the same machine. The smallest speedup is 1.38×. ASTRA-sim with ns-3 is on the Speed page and not in the chart of the start page, because it reads the same training iteration as other rows in another format.
+There are 48 comparisons with 10 other simulators. “The fastest” on the start page rests on these comparisons. Each speedup divides the time of the other simulator by the time of the fastest engine of Days that ran on the same machine. The smallest speedup is 1.56×. ASTRA-sim with ns-3 is on the Speed page and not in the chart of the start page, because it reads the same training iteration as other rows in another format.
 
 - **Same machine.** Both sides of a comparison ran on the same machine, and we checked that no other program kept it busy. We never compare times of two machines.
-- **Same clock.** Both times are of one kind. For general traffic, it is the simulation without reading the scenario and writing the result, or the simulation loop on a GPU. For AI workloads, it is the whole process. For general traffic, the speedup of the whole process over parallel ns-3 is 12.9 to 38.6, and over Unison 11.3 to 29.1.
+- **Same clock.** Both times are of one kind. For general traffic, it is the simulation without reading the scenario and writing the result, or the simulation loop on a GPU. For AI workloads, it is the whole process: the start, reading the scenario, and the simulation. For general traffic, the speedup of the whole process over parallel ns-3 is 23.3 to 60.0, and over Unison 22.0 to 43.4.
 - **Different hardware.** Most other simulators run on the CPU only, while our fastest engine is often the GPU of the same machine. So the tables also give the time of our multicore engine.
 - **Same work.** For general traffic, all simulators send the same flows over the same routes and links. They do not always drop the same packets when a queue is full, so the counts at single receivers can differ. For AI workloads, the table shows how far the finish times differ.
-- **Fastest setting.** We tried several numbers of threads or processes for ns-3, Unison and SimAI, and we show the fastest. The HPCC simulator, htsim, OMNeT++ and sequential ns-3 use one thread.
-- **Number of runs.** Times are medians. The last column has the number of runs of the other simulator. Some long runs were made only once. Days ran 3 to 8 times in each comparison, and once in the two longest ones.
-- **Dates.** Days ran on December 25 and 26, 2026, at revision `184d6d890`. The other simulators ran between November 28 and December 26, 2026.
+- **Fastest setting.** We tried several numbers of threads or processes for ns-3, Unison and SimAI, and we show the fastest. In all comparisons on the Threadripper, Days is fastest with 48 threads. The HPCC simulator, htsim, OMNeT++ and sequential ns-3 use one thread.
+- **Number of runs.** Times are medians. The last column has the number of runs of the other simulator. Some long runs were made only once. Days ran 3 to 6 times in each comparison, and once in the longest one.
+- **Dates.** Days ran on December 27 and 28, 2026, at revision `7c02cdcbe`, except the run on three GPUs, which is of revision `4dba3187d`. The other simulators ran between November 28 and December 26, 2026.
 
 A time of Days in bold is slower than the other simulator.
 
@@ -27,50 +27,50 @@ A fat-tree network with 8,192 hosts carries UDP at four loads, and TCP with one 
 
 | Simulator | Traffic | Its time (s) | Days, multicore (s) | Days, GPU (s) | Speedup | Speedup, whole process | Its runs |
 | :--- | --- | --- | --- | --- | --- | --- | --- |
-| ns-3, parallel, 32 processes | UDP, 1% load | 121 | 19.82 | 4.89 | 24.8× | 22.3× | 3 |
-| Unison, 32 threads | UDP, 1% load | 146 | 19.82 | 4.89 | 29.8× | 26.6× | 3 |
-| ns-3, one thread | UDP, 1% load | 1,985 | 19.82 | 4.89 | 406× | 360× | 1 |
-| OMNeT++, one thread | UDP, 1% load | 7,697 | 19.82 | 4.89 | 1,575× | 1,406× | 1 |
-| ns-3, parallel, 32 processes | UDP, 10% load | 275 | 19.16 | 6.05 | 45.5× | 38.6× | 3 |
-| Unison, 32 threads | UDP, 10% load | 207 | 19.16 | 6.05 | 34.3× | 29.1× | 3 |
-| ns-3, one thread | UDP, 10% load | 4,643 | 19.16 | 6.05 | 767× | 647× | 1 |
-| OMNeT++, one thread | UDP, 10% load | 18,216 | 19.16 | 6.05 | 3,010× | 2,546× | 1 |
-| ns-3, parallel, 32 processes | UDP, 30% load | 179 | 10.93 | 3.66 | 48.8× | 30.6× | 3 |
-| Unison, 32 threads | UDP, 30% load | 129 | 10.93 | 3.66 | 35.2× | 22.1× | 3 |
-| ns-3, one thread | UDP, 30% load | 3,016 | 10.93 | 3.66 | 824× | 510× | 1 |
-| OMNeT++, one thread | UDP, 30% load | 12,034 | 10.93 | 3.66 | 3,288× | 2,044× | 1 |
-| ns-3, parallel, 32 processes | UDP, 60% load | 142 | 8.98 | 3.22 | 44.2× | 19.7× | 3 |
-| Unison, 32 threads | UDP, 60% load | 110 | 8.98 | 3.22 | 34.2× | 15.4× | 3 |
-| ns-3, one thread | UDP, 60% load | 2,493 | 8.98 | 3.22 | 775× | 340× | 1 |
-| OMNeT++, one thread | UDP, 60% load | 10,636 | 8.98 | 3.22 | 3,305× | 1,459× | 1 |
-| ns-3, parallel, 32 processes | TCP Reno, 8,192 flows | 28.08 | 2.32 | 1.40 | 20.0× | 14.6× | 3 |
-| Unison, 48 threads | TCP Reno, 8,192 flows | 26.99 | 2.32 | 1.40 | 19.3× | 13.8× | 3 |
-| ns-3, one thread | TCP Reno, 8,192 flows | 555 | 2.32 | 1.40 | 397× | 268× | 3 |
-| ns-3, parallel, 32 processes | TCP DCTCP, 8,192 flows | 42.60 | 2.92 | not run | 14.6× | 12.9× | 3 |
-| Unison, 24 threads | TCP DCTCP, 8,192 flows | 37.26 | 2.92 | not run | 12.8× | 11.3× | 3 |
-| ns-3, one thread | TCP DCTCP, 8,192 flows | 842 | 2.92 | not run | 289× | 241× | 3 |
+| ns-3, parallel, 32 processes | UDP, 1% load | 121 | 6.97 | 4.12 | 29.4× | 27.3× | 3 |
+| Unison, 32 threads | UDP, 1% load | 146 | 6.97 | 4.12 | 35.4× | 32.7× | 3 |
+| ns-3, one thread | UDP, 1% load | 1,985 | 6.97 | 4.12 | 482× | 441× | 1 |
+| OMNeT++, one thread | UDP, 1% load | 7,697 | 6.97 | 4.12 | 1,867× | 1,725× | 1 |
+| ns-3, parallel, 32 processes | UDP, 10% load | 275 | 10.61 | 4.72 | 58.3× | 54.2× | 3 |
+| Unison, 32 threads | UDP, 10% load | 207 | 10.61 | 4.72 | 44.0× | 40.9× | 3 |
+| ns-3, one thread | UDP, 10% load | 4,643 | 10.61 | 4.72 | 984× | 909× | 1 |
+| OMNeT++, one thread | UDP, 10% load | 18,216 | 10.61 | 4.72 | 3,863× | 3,577× | 1 |
+| ns-3, parallel, 32 processes | UDP, 30% load | 179 | 7.17 | 2.63 | 68.1× | 60.0× | 3 |
+| Unison, 32 threads | UDP, 30% load | 129 | 7.17 | 2.63 | 49.1× | 43.4× | 3 |
+| ns-3, one thread | UDP, 30% load | 3,016 | 7.17 | 2.63 | 1,148× | 999× | 1 |
+| OMNeT++, one thread | UDP, 30% load | 12,034 | 7.17 | 2.63 | 4,582× | 4,007× | 1 |
+| ns-3, parallel, 32 processes | UDP, 60% load | 142 | 6.75 | 2.43 | 58.5× | 50.8× | 3 |
+| Unison, 32 threads | UDP, 60% load | 110 | 6.75 | 2.43 | 45.3× | 39.8× | 3 |
+| ns-3, one thread | UDP, 60% load | 2,493 | 6.75 | 2.43 | 1,025× | 876× | 1 |
+| OMNeT++, one thread | UDP, 60% load | 10,636 | 6.75 | 2.43 | 4,373× | 3,756× | 1 |
+| ns-3, parallel, 32 processes | TCP Reno, 8,192 flows | 28.08 | 1.57 | 0.88 | 31.9× | 23.3× | 3 |
+| Unison, 48 threads | TCP Reno, 8,192 flows | 26.99 | 1.57 | 0.88 | 30.7× | 22.0× | 3 |
+| ns-3, one thread | TCP Reno, 8,192 flows | 555 | 1.57 | 0.88 | 632× | 427× | 3 |
+| ns-3, parallel, 32 processes | TCP DCTCP, 8,192 flows | 42.60 | 1.60 | not run | 26.6× | 25.2× | 3 |
+| Unison, 24 threads | TCP DCTCP, 8,192 flows | 37.26 | 1.60 | not run | 23.2× | 22.1× | 3 |
+| ns-3, one thread | TCP DCTCP, 8,192 flows | 842 | 1.60 | not run | 525× | 469× | 3 |
 
-With DCTCP, we ran Days on 22 CPU threads and not on the GPU, and Unison with 24 threads only.
+With DCTCP, we ran Unison with 24 threads only. The table has the time of Days with 48 threads; with 24, it is 1.82 s. We did not run DCTCP on the GPU.
 
 ### Threads
 
-TCP Reno with 8,192 flows, on the same machine, which has 24 cores. Medians of three runs. This is the only machine for which we have a run with one thread.
+TCP Reno with 8,192 flows, on the same machine, which has 24 cores. Each thread is pinned to a processor. Medians of three runs. This is the only machine for which we have a run with one thread.
 
 | Threads | Simulation (s) | Speedup over one thread |
 | :--- | --- | --- |
-| 1 | 38.98 | 1.0× |
-| 2 | 19.82 | 2.0× |
-| 4 | 10.14 | 3.8× |
-| 8 | 5.85 | 6.7× |
-| 12 | 4.28 | 9.1× |
-| 16 | 3.41 | 11.4× |
-| 20 | 3.27 | 11.9× |
-| 22 | 3.00 | 13.0× |
-| 24 | 2.74 | 14.2× |
-| 28 | 2.53 | 15.4× |
-| 32 | 2.34 | 16.7× |
-| 40 | 2.86 | 13.6× |
-| 48 | 2.45 | 15.9× |
+| 1 | 38.51 | 1.0× |
+| 2 | 18.60 | 2.1× |
+| 4 | 8.51 | 4.5× |
+| 8 | 4.44 | 8.7× |
+| 12 | 3.03 | 12.7× |
+| 16 | 2.35 | 16.4× |
+| 20 | 2.21 | 17.4× |
+| 22 | 1.94 | 19.8× |
+| 24 | 1.82 | 21.2× |
+| 28 | 2.10 | 18.4× |
+| 32 | 1.86 | 20.7× |
+| 40 | 1.93 | 20.0× |
+| 48 | 1.58 | 24.4× |
 
 ### GeDES
 
@@ -78,13 +78,13 @@ GeDES runs on GPUs, as our CUDA engine does. Our speedup is large when the netwo
 
 | Simulator | Traffic | Its time (s) | Days, multicore (s) | Days, GPU (s) | Speedup | Speedup, whole process | Its runs |
 | :--- | --- | --- | --- | --- | --- | --- | --- |
-| GeDES | UDP, 1% load | 18.70 | not run | 2.05 | 9.11× | 9.37× | 5 |
-| GeDES | UDP, 10% load | 5.07 | not run | 2.36 | 2.14× | 3.24× | 5 |
-| GeDES | UDP, 30% load | 1.81 | not run | 1.28 | 1.41× | 2.28× | 5 |
-| GeDES | UDP, 60% load | 1.31 | not run | 0.94 | 1.40× | 1.46× | 5 |
-| GeDES | TCP Reno, busy first phase | 0.56 | not run | 0.41 | 1.38× | 4.36× | 5 |
+| GeDES | UDP, 1% load | 18.70 | not run | 1.63 | 11.5× | 12.7× | 5 |
+| GeDES | UDP, 10% load | 5.07 | not run | 1.84 | 2.76× | 5.02× | 5 |
+| GeDES | UDP, 30% load | 1.81 | not run | 0.97 | 1.86× | 5.38× | 5 |
+| GeDES | UDP, 60% load | 1.31 | not run | 0.72 | 1.83× | 4.93× | 5 |
+| GeDES | TCP Reno, busy first phase | 0.56 | not run | 0.31 | 1.79× | 7.14× | 5 |
 
-For TCP, we compare the time until the network is idle for the first time. After it, GeDES steps through the idle seconds between the timeouts, so a full run takes 2,197 s, against 0.41 s in Days. We do not count that as a speedup, because the two runs end at different simulated times.
+For TCP, we compare the time until the network is idle for the first time. After it, GeDES steps through the idle seconds between the timeouts, so a full run takes 2,197 s, against 0.33 s in Days. We do not count that as a speedup, because the two runs end at different simulated times.
 
 ## AI workloads
 
@@ -92,30 +92,30 @@ Each workload comes from the other simulator: its own example, or an input that 
 
 | Simulator | Traffic | Its time (s) | Days, multicore (s) | Days, GPU (s) | Speedup | Workload ends in Days | Its runs |
 | :--- | --- | --- | --- | --- | --- | --- | --- |
-| htsim, one thread | All-to-all, 128 GPUs | 6.66 | 1.49 | 2.79 | 4.47× | 1.34% earlier | 3 |
-| htsim, one thread | Reduce-scatter, one ring of 16 | 11.17 | 3.75 | **23.95** | 2.98× | 0.58% earlier | 3 |
-| htsim, one thread | Reduce-scatter, 8 rings of 16 | 120 | 19.09 | 23.57 | 6.29× | 0.58% earlier | 1 |
-| Unison, 16 threads | TCP all-to-all, 128 GPUs | 54.73 | 4.21 | 6.45 | 13.0× | 7.09% earlier | 3 |
-| ns-3, parallel, 16 processes | TCP all-to-all, 128 GPUs | 46.34 | 4.21 | 6.45 | 11.0× | 8.89% earlier | 3 |
-| ns-3, one thread | TCP all-to-all, 128 GPUs | 345 | 4.21 | 6.45 | 82.0× | 8.33% earlier | 3 |
-| Unison, 16 threads | TCP reduce-scatter, one ring of 16 | 1,016 | 15.34 | 84.70 | 66.2× | 2.18% earlier | 1 |
-| SimAI, one thread | All-to-all, 128 GPUs | 18.15 | 1.54 | 2.76 | 11.8× | 0.72% earlier | 3 |
-| SimAI, one thread | Reduce-scatter, 128 GPUs | 10.81 | 0.56 | 0.96 | 19.3× | 1.29% earlier | 3 |
-| SimAI, 16 threads | Training iteration, dense model, 128 GPUs | 271 | 19.25 | 24.03 | 14.1× | 1.05% earlier | 2 |
-| SimAI, 16 threads | Gradient exchange, 1,024 GPUs | 198 | 56.34 | 38.08 | 5.21× | 0.44% earlier | 2 |
-| SimAI, 16 threads | Gradient exchange, 2,048 GPUs | 505 | 173 | 89.57 | 5.64× | 0.47% earlier | 2 |
-| HPCC simulator, one thread | DCQCN, all-to-all, 128 GPUs | 14.09 | 1.82 | 4.14 | 7.74× | 0.03% earlier | 3 |
-| HPCC simulator, one thread | DCQCN, training iteration, dense model, 128 GPUs | 357 | 18.38 | 23.76 | 19.4× | 0.02% earlier | 3 |
-| HPCC simulator, one thread | DCQCN, training iteration, MoE model, 128 GPUs | 832 | 82.52 | 228 | 10.1× | 0.01% earlier | 2 |
-| HPCC simulator, one thread | HPCC, all-to-all, 128 GPUs | 16.34 | 2.43 | 9.21 | 6.72× | not compared | 3 |
-| HPCC simulator, one thread | HPCC, training iteration, MoE model, 128 GPUs | 1,249 | 201 | 546 | 6.22× | not compared | 3 |
-| HPCC simulator, one thread | HPCC, 64 senders to one receiver | 1.08 | 0.70 | **3.66** | 1.54× | not compared | 3 |
-| HPCC simulator, one thread | DCQCN, one of 48 layers of the iteration, 2,048 GPUs | 12,095 | 773 | 601 | 20.1× | not compared | 1 |
-| ASTRA-sim with ns-3, one thread | Training iteration, dense model, 128 GPUs | 1,051 | 19.25 | 24.03 | 54.6× | not compared | 1 |
+| htsim, one thread | All-to-all, 128 GPUs | 6.66 | 0.69 | 1.37 | 9.62× | 1.34% earlier | 3 |
+| htsim, one thread | Reduce-scatter, one ring of 16 | 11.17 | 3.50 | **20.60** | 3.19× | 0.58% earlier | 3 |
+| htsim, one thread | Reduce-scatter, 8 rings of 16 | 120 | 18.45 | 20.33 | 6.51× | 0.58% earlier | 1 |
+| Unison, 16 threads | TCP all-to-all, 128 GPUs | 54.73 | 4.00 | 5.41 | 13.7× | 7.09% earlier | 3 |
+| ns-3, parallel, 16 processes | TCP all-to-all, 128 GPUs | 46.34 | 4.00 | 5.41 | 11.6× | 8.89% earlier | 3 |
+| ns-3, one thread | TCP all-to-all, 128 GPUs | 345 | 4.00 | 5.41 | 86.4× | 8.33% earlier | 3 |
+| Unison, 16 threads | TCP reduce-scatter, one ring of 16 | 1,016 | 14.03 | 74.91 | 72.4× | 2.18% earlier | 1 |
+| SimAI, one thread | All-to-all, 128 GPUs | 18.15 | 0.71 | 1.37 | 25.6× | 0.72% earlier | 3 |
+| SimAI, one thread | Reduce-scatter, 128 GPUs | 10.81 | 0.39 | 0.73 | 27.9× | 1.29% earlier | 3 |
+| SimAI, 16 threads | Training iteration, dense model, 128 GPUs | 271 | 18.53 | 20.99 | 14.6× | 1.05% earlier | 2 |
+| SimAI, 16 threads | Gradient exchange, 1,024 GPUs | 198 | 45.40 | 18.41 | 10.8× | 0.44% earlier | 2 |
+| SimAI, 16 threads | Gradient exchange, 2,048 GPUs | 505 | 131 | 35.24 | 14.3× | 0.47% earlier | 2 |
+| HPCC simulator, one thread | DCQCN, all-to-all, 128 GPUs | 14.09 | 1.10 | 2.78 | 12.8× | 0.03% earlier | 3 |
+| HPCC simulator, one thread | DCQCN, training iteration, dense model, 128 GPUs | 357 | 18.00 | 20.46 | 19.8× | 0.02% earlier | 3 |
+| HPCC simulator, one thread | DCQCN, training iteration, MoE model, 128 GPUs | 832 | 71.39 | 161 | 11.7× | 0.01% earlier | 2 |
+| HPCC simulator, one thread | HPCC, all-to-all, 128 GPUs | 16.34 | 1.55 | 7.38 | 10.5× | not compared | 3 |
+| HPCC simulator, one thread | HPCC, training iteration, MoE model, 128 GPUs | 1,249 | 185 | 454 | 6.77× | not compared | 3 |
+| HPCC simulator, one thread | HPCC, 64 senders to one receiver | 1.08 | 0.69 | **3.35** | 1.56× | not compared | 3 |
+| HPCC simulator, one thread | DCQCN, one of 48 layers of the iteration, 2,048 GPUs | 12,095 | 636 | 431 | 28.0× | not compared | 1 |
+| ASTRA-sim with ns-3, one thread | Training iteration, dense model, 128 GPUs | 1,051 | 18.53 | 20.99 | 56.7× | not compared | 1 |
 
 “Workload ends in Days” says how much earlier the workload ends in Days than in the other simulator, in simulated time. The models differ in details, such as the headers of the packets, a fixed delay for each send, and the choice of routes. With 16 processes, the results of ns-3 vary from run to run.
 
-“One of 48 layers” is the network traffic of one layer of the iteration below. Days takes 10 min, and the HPCC simulator 3 h 22 min, of which 43 minutes are setup. Each ran once.
+“One of 48 layers” is the network traffic of one layer of the iteration below. Days takes 7 min 11 s, and the HPCC simulator 3 h 22 min, of which 43 minutes are setup. Each ran once.
 
 ### Multiverse
 
@@ -123,7 +123,7 @@ Multiverse is a simulator for AI networks on GPUs. This is the ring of its own e
 
 | Simulator | Traffic | Its time (s) | Days, multicore (s) | Days, GPU (s) | Speedup | Speedup, whole process | Its runs |
 | :--- | --- | --- | --- | --- | --- | --- | --- |
-| Multiverse | Ring, 686 flows | 8.67 | 2.71 | 0.91 | 9.55× | 39.3× | 6 |
+| Multiverse | Ring, 686 flows | 8.67 | 2.69 | 0.57 | 15.3× | 56.8× | 6 |
 
 The timer of Multiverse leaves out its setup and its first step, and ours includes the setup of CUDA. The flows of Multiverse finish about 41 µs earlier, probably because it leaves out the time to send acknowledgments.
 
@@ -134,11 +134,11 @@ This is one training iteration of a mixture-of-experts model in the style of Qwe
 | Machine | Engine | Simulation (min) | Whole process (min) |
 | :--- | --- | --- | --- |
 | One server with three NVIDIA RTX A4500 | CUDA, three GPUs | 59.6 | 108.8 |
-| One server with three NVIDIA RTX A4500 | Multicore, 16 threads | 125.3 | 174.8 |
-| One NVIDIA GB10 | CUDA, one GPU | 66.2 | 81.0 |
-| One NVIDIA GB10 | Multicore, 16 threads | 90.4 | 104.9 |
+| One server with three NVIDIA RTX A4500 | Multicore, 20 threads | 99.9 | 108.7 |
+| One NVIDIA GB10 | CUDA, one GPU | 62.5 | 65.5 |
+| One NVIDIA GB10 | Multicore, 20 threads | 69.8 | 72.6 |
 
-One run each. The whole process includes reading the scenario and computing the fingerprint. All four runs returned the same 159,146,433,550 bytes. Packets between servers are simulated one by one. Messages inside a server take a computed delay.
+One run each. All four runs returned the same result, which has 159,146,433,550 bytes. Packets between servers are simulated one by one. Messages inside a server take a computed delay.
 
 ## Which engine to choose
 
@@ -147,7 +147,7 @@ All engines return the same result, so this is only a question of time.
 - **Serial:** for very small networks, and to find the cause of a problem.
 - **Multicore:** for most runs. On every AI workload with 128 GPUs or fewer, it was faster than our CUDA engine.
 - **CUDA:** for large networks with traffic in many places at once: general traffic on 8,192 hosts, and AI workloads with 1,024 GPUs or more.
-- **Metal:** for tests of GPU code on a Mac. It was slower than the CPU of the same Mac at each size that we measured.
+- **Metal:** for tests of GPU code on a Mac. It can be slower or faster than the CPU of the same Mac, as the next section shows.
 
 ### Where a GPU is slower than our multicore engine
 
@@ -155,14 +155,16 @@ A GPU needs many hosts and ports that have events in the same round. The table g
 
 | Processes with events in a round | RTX 4000 Ada | GB10 | M5 Max, with Metal |
 | :--- | --- | --- | --- |
-| 914 | 0.60× | 0.22× | 0.11× |
-| 10,132 | 1.30× | 1.20× | 0.71× |
-| 23,739 | 1.38× | 1.16× | 0.57× |
+| 914 | 0.61× | 0.66× | 0.13× |
+| 10,132 | 0.95× | 1.34× | 0.63× |
+| 23,739 | 1.10× | 1.31× | 0.56× |
+
+The number of these processes is not the only cause. With TCP Reno on 8,192 hosts, Metal takes 1.375 s and the CPU of the same Mac 1.839 s, so Metal is 1.34 times as fast.
 
 ### Where our CUDA engine is slower than the other simulator
 
-- **One ring of 16 GPUs, against htsim.** htsim takes 11.17 s and our CUDA engine 23.95 s, because each round has few events. With 16 CPU threads, Days takes 3.75 s.
-- **64 senders to one receiver, against the HPCC simulator.** That simulator takes 1.08 s and our CUDA engine 3.66 s. With 16 CPU threads, Days takes 0.70 s.
+- **One ring of 16 GPUs, against htsim.** htsim takes 11.17 s and our CUDA engine 20.60 s, because each round has few events. With 16 CPU threads, Days takes 3.50 s.
+- **64 senders to one receiver, against the HPCC simulator.** That simulator takes 1.08 s and our CUDA engine 3.35 s. With 16 CPU threads, Days takes 0.69 s.
 
 ## Why rounds beat fixed slots
 
@@ -172,14 +174,14 @@ A simulator can also divide time into slots of a fixed length and run every step
 
 | Link delay | Days (s) | GeDES (s) | Speedup | Rounds of Days | Slots of GeDES |
 | :--- | --- | --- | --- | --- | --- |
-| 1 µs | 3.91 | 18.71 | 4.79× | 51,138 | 90,000 |
-| 2.5 µs | 2.95 | 18.71 | 6.34× | 29,222 | 90,000 |
-| 5 µs | 2.05 | 18.70 | 9.11× | 17,046 | 90,000 |
-| 10 µs | 1.41 | 18.72 | 13.3× | 8,767 | 90,000 |
+| 1 µs | 3.26 | 18.71 | 5.73× | 51,138 | 90,000 |
+| 2.5 µs | 2.41 | 18.71 | 7.77× | 29,222 | 90,000 |
+| 5 µs | 1.63 | 18.70 | 11.5× | 17,046 | 90,000 |
+| 10 µs | 1.18 | 18.72 | 15.8× | 8,767 | 90,000 |
 
-**Two numbers describe the time on a GPU.** On the RTX 4090, a run takes about 0.067 ms for each round and 0.81 ns for each event. We fitted the two numbers to the four UDP loads. For six other runs, the median error was 7%, and the largest 12%. For TCP, an event costs about twice as much.
+**Two numbers describe the time on a GPU.** On the RTX 4090, a run takes about 0.055 ms for each round and 0.62 ns for each event. We fitted the two numbers to the four UDP loads. For six other runs, the median error was 4.4%, and the largest 10.5%. For TCP, an event costs about twice as much.
 
-**Idle time costs almost nothing.** In the TCP experiment, the network is busy for less than 1.1 ms. Then hosts wait for timeouts of one second. This wait takes Days 6 ms. In a small test with bursts, 462 idle slots of 1,000 ns took 3 rounds.
+**Idle time costs almost nothing.** In the TCP experiment, the network is busy for less than 1.1 ms. Then hosts wait for timeouts of one second. This wait takes Days less time than the difference between two runs of the same scenario. In a small test with bursts, 462 idle slots of 1,000 ns took 3 rounds.
 
 ## Exactness
 
@@ -195,7 +197,7 @@ cargo run --release --bin days -- \
   --engine cpu --workers 7
 ```
 
-This file stops at 3 s of simulated time. The file that we recorded on all machines stops at 4 s and is otherwise the same scenario. The network is idle before 3 s, so both return the same bytes. We checked this on an M5 Max with the serial engine, with 1, 2, 7 and 22 threads, and with Metal. The run with 7 threads was made only there.
+This file stops at 3 s of simulated time. The file that we recorded on all machines stops at 4 s and is otherwise the same scenario. The network is idle before 3 s, so both return the same bytes. We checked this on an M5 Max with the serial engine, with 1, 2, 7 and 22 threads, and with Metal.
 
 A scenario can contain random choices, such as the gaps between the packets of a source. They come from a generator whose seed is part of the scenario, so one seed gives one run. For another random run, change the seed.
 
@@ -328,7 +330,8 @@ ns.py needs Python 3.14 or later, except 3.14.1.
 
 ## Versions and build options
 
-- **Days:** release build with `--features cuda`, Rust 1.100.1 and CUDA 13. On the CPU we ran 22 and 32 threads on the Threadripper and show the faster, and 16 threads on the Xeon server.
+- **Days:** release build with `--features cuda`, Rust 1.100.1 and CUDA 13.
+- **Threads of Days:** On the Threadripper, we ran 24 and 48 threads and show the faster. The default is 24, one for each core, each pinned to its core. The runs with 48 are pinned with `--pin-workers=always`. On the Xeon server, we ran 16 pinned threads, and 20 for the iteration of 2,048 GPUs. On the GB10, we ran 20 threads, pinned only for this iteration. On the M5 Max, we ran 18 threads, not pinned. The other simulators placed their threads themselves.
 - **ns-3:** 3.46.1, release build, `-O3`, assertions and logging off. Parallel ns-3 is the same version with MPI.
 - **Unison:** 3.46.1 (`d3b620b`), with the same options as ns-3.
 - **OMNeT++:** 6.5.0 with INET 4.7.0, release build, `-O3`. We changed INET in two places, so that packets have the same size and simultaneous events the same order as in ns-3. OMNeT++ is free for academic use, and its source code is public, but its license is not an open-source license.
@@ -365,12 +368,12 @@ Complete state 102538 bytes, FNV-1a 0xb39c4c693ba3e330
 
 The last line has the fingerprint of the complete final state. Every engine that accepts the scenario gives the same one. This is a release build, and debug assertions are not part of a release build: see [what the proofs do not show](#what-the-proofs-do-not-show).
 
-The scenarios of the UDP experiment are in the repository. This is the one with 1% load, on the CPU and on an NVIDIA GPU:
+The scenarios of the UDP experiment are in the repository. This is the one with 1% load, on the CPU and on an NVIDIA GPU. The two options for the threads are those of our runs on the Threadripper, which has 48 hardware threads:
 
 ```sh
 cargo run --release --bin days -- \
   configs/benchmarks/evaluation/cbr_k32_load_01.toml \
-  --engine cpu --workers 22
+  --engine cpu --workers 48 --pin-workers=always
 cargo run --release --features cuda --bin days -- \
   configs/benchmarks/evaluation/cbr_k32_load_01.toml \
   --engine cuda
@@ -380,7 +383,7 @@ The line that starts with `record=days_result` has the time of the simulation, `
 
 ## What is proved
 
-Both proofs are about scenarios that Days’ validator accepted and about runs that return without an error. The multicore proof covers the default summary mode, without partitions. Runs that record every observation and runs divided into partitions are tested. Charon and Aeneas translate 34,153 lines of Rust. The proofs take 384,130 lines of Lean and have 5,635 named results. The repository has 442 planted errors, each a change at one place: 426 in the Rust code and 16 in the Lean code that checks recorded runs. A proof refuses every one of them. [How the proofs work](/docs/how-the-proofs-work) follows one rule from its paper to a whole run, and shows how to check the proofs.
+Both proofs are about scenarios that Days’ validator accepted and about runs that return without an error. The multicore proof covers the default summary mode, without partitions. Runs that record every observation and runs divided into partitions are tested. Charon and Aeneas translate 34,153 lines of Rust. The proofs take 384,139 lines of Lean and have 5,636 named results. The repository has 442 planted errors, each a change at one place: 426 in the Rust code and 16 in the Lean code that checks recorded runs. A proof refuses every one of them. [How the proofs work](/docs/how-the-proofs-work) follows one rule from its paper to a whole run, and shows how to check the proofs.
 
 ## What the proofs do not show
 
