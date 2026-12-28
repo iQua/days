@@ -302,7 +302,7 @@ The archived packet simulation completed a full training step on a GB10 with zer
 
 The current lowering records the actual RoCE reply and transfer sizes in the image's PFC frame maxima (see [L2 and PFC](/docs/configuration/l2#days-pfc)), so the complete-state fingerprint changes even though the finish time stays the same.
 
-The opt-in 16-rack release gate covers host-side lowering and sizing. Both uncapped default GPU plan projections exceed one GB10's 128 GB of unified memory. Inkling-like projects 184,652,066,248 B and DeepSeek-V3-like projects 2,424,486,772,168 B. Both images lower 78,230,016 flows. The `queue_records` plane sizes switch queues from data and feedback packet counts along their routes. DeepSeek-V3-like's larger expert-DP gradient and parameter payloads drive most of the 13× gap. The stock CLI applies capacity caps. Actual 16-rack device allocation and completion remain unmeasured.
+The opt-in 16-rack release gate covers host-side lowering and sizing. Both uncapped default GPU plan projections exceed one GB10's 128 GB of unified memory. Inkling-like projects 169,005,307,336 B and DeepSeek-V3-like projects 2,408,840,013,256 B. Both images lower 78,230,016 flows. The `queue_records` plane sizes switch queues from data and feedback packet counts along their routes. DeepSeek-V3-like's larger expert-DP gradient and parameter payloads drive most of the 14× gap. The stock CLI applies capacity caps. Actual 16-rack device allocation and completion remain unmeasured.
 
 For each one-rack fixture, the parity test uses sequence length 16 and drains the workload through the first forward MoE combine. It compares complete state byte for byte on Scalar, CPU with one, two and four workers, and Metal.
 
