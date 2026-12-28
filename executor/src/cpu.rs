@@ -22,6 +22,8 @@ use crate::{
 
 pub(crate) mod end;
 pub(crate) mod partitioned;
+#[cfg(any(target_os = "linux", test))]
+mod pin;
 mod pool;
 mod rounds;
 mod start;
@@ -68,10 +70,50 @@ pub struct CpuFaultInjection {
     pub kind: CpuFaultKind,
 }
 
+/// Linux worker placement for a single CPU pool.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CpuPinning {
+    /// Bind only when the pool has one worker per available physical core.
+    Auto,
+    /// Require binding, even for a smaller or larger pool.
+    Always,
+    /// Leave placement to the operating system.
+    #[default]
+    Never,
+}
+
+impl std::str::FromStr for CpuPinning {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "auto" => Ok(Self::Auto),
+            "always" => Ok(Self::Always),
+            "never" => Ok(Self::Never),
+            _ => Err("expected auto, always or never"),
+        }
+    }
+}
+
+/// Physical cores available to the caller, capped by the process's CPU quota.
+pub fn physical_cores() -> usize {
+    let available = std::thread::available_parallelism().map_or(1, usize::from);
+    #[cfg(target_os = "linux")]
+    {
+        pin::physical_cores().map_or(available, |cores| cores.min(available))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        num_cpus::get_physical().max(1).min(available)
+    }
+}
+
 /// CPU safe-horizon execution policy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CpuConfig {
     pub workers: usize,
+    /// Bind each worker to a CPU on Linux. Only for a single, unpartitioned simulation.
+    pub pin_workers: CpuPinning,
     pub static_partition: StaticPartitionPolicy,
     /// Empty channel polls before a per-round wait parks the thread. Zero parks immediately.
     ///
@@ -108,6 +150,7 @@ impl Default for CpuConfig {
     fn default() -> Self {
         Self {
             workers: 1,
+            pin_workers: CpuPinning::Never,
             static_partition: StaticPartitionPolicy::RouteLoad,
             spin_before_park: 4_096,
             max_outbox_events_per_lp: None,
@@ -129,6 +172,8 @@ pub struct CpuRoundMetrics {
 /// Complete CPU result. Errors are returned instead of a partially assembled value.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CpuRun {
+    /// Whether all workers ran bound to their assigned CPUs.
+    pub pin_workers: bool,
     pub result: RunResult,
     /// Run totals over every round, in either `CpuRoundRecords` mode.
     pub totals: CpuRunTotals,
@@ -258,8 +303,8 @@ fn run_tapped(
         events: 0,
         stop_ns: image.stop_time_ns,
     });
-    let lps = build_lps(image, observation_mode)?;
-    let (shards, placement) = partition_static_ownership(lps, image, config)?;
+    let (shards, placement, _) =
+        place_static_ownership(image, config, observation_mode, false, |_| true)?;
     let minimum_lookahead_ns = image.channels.iter().map(|c| c.min_delay_ns).min();
     if minimum_lookahead_ns == Some(0) {
         return Err(ExecutionError::NonPositiveLookahead);
@@ -298,6 +343,11 @@ pub(crate) fn validate_config(config: CpuConfig) -> Result<(), ExecutionError> {
     if config.workers == 0 {
         return Err(ExecutionError::InvalidCpuConfig(
             "workers must be greater than zero",
+        ));
+    }
+    if config.pin_workers == CpuPinning::Always && !cfg!(target_os = "linux") {
+        return Err(ExecutionError::InvalidCpuConfig(
+            "pinning CPU workers requires Linux",
         ));
     }
     if let Some(fault) = config.fault_injection {
@@ -529,12 +579,15 @@ impl OwnerFrontierIndex {
     }
 }
 
-/// The processes of one worker.
+/// Everything one worker needs to open its processes in placement order.
 struct WorkerShard<'image> {
     worker: usize,
+    #[cfg(target_os = "linux")]
+    cpu: Option<usize>,
+    image: &'image SimulationImage,
+    observation_mode: ObservationMode,
     hpcc_enabled: bool,
-    has_spray: bool,
-    lps: Vec<CpuLp<'image>>,
+    shares: Vec<(usize, start::Share)>,
 }
 
 struct StaticPlacement {
@@ -579,56 +632,47 @@ fn next_horizon(
     Some((frontier_ns, run_end.min(lookahead_end)))
 }
 
-fn build_lps<'image>(
-    image: &'image SimulationImage,
+/// Deal only slot numbers and node IDs. In a partition the runner owns all foreign slots.
+fn place_static_ownership(
+    image: &SimulationImage,
+    config: CpuConfig,
     observation_mode: ObservationMode,
-) -> Result<Vec<CpuLp<'image>>, ExecutionError> {
-    start::build_owned_lps(image, observation_mode, &|_| true).map(|(lps, _)| lps)
-}
-
-fn partition_static_ownership<'image>(
-    lps: Vec<CpuLp<'image>>,
-    image: &SimulationImage,
-    config: CpuConfig,
-) -> Result<(Vec<WorkerShard<'image>>, StaticPlacement), ExecutionError> {
-    place_static_ownership(lps, image, config, false)
-}
-
-/// Assigns `lps` to the workers. With `foreign_owner`, the list contains one partition's LPs.
-/// All other LPs map to owner `config.workers`, the runner that exports their envelopes.
-fn place_static_ownership<'image>(
-    mut lps: Vec<CpuLp<'image>>,
-    image: &SimulationImage,
-    config: CpuConfig,
     foreign_owner: bool,
-) -> Result<(Vec<WorkerShard<'image>>, StaticPlacement), ExecutionError> {
-    let lp_count = if foreign_owner {
-        image.nodes.len()
-    } else {
-        lps.len()
-    };
+    owned: impl Fn(usize) -> bool,
+) -> Result<(Vec<WorkerShard<'_>>, StaticPlacement, u64), ExecutionError> {
+    let (mut shares, events) = start::share_all(image, &owned)?;
+    let slots = image
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(slot, _)| owned(*slot))
+        .map(|(slot, node)| (slot, node.id))
+        .collect();
     let loads = match config.static_partition {
         StaticPartitionPolicy::Modulo => None,
         StaticPartitionPolicy::RouteLoad => Some(route_offered_load(image)),
     };
-    // The list has grown by doubling, and one worker keeps it for the whole run.
-    lps.shrink_to_fit();
-    let owned = start::deal(lps, loads.as_deref(), config.workers);
-    let placement = start::locate(&owned, lp_count, foreign_owner)?;
+    let owned = start::deal(slots, loads.as_deref(), config.workers);
+    let placement = start::locate(&owned, image.nodes.len(), foreign_owner)?;
     // The same for all workers, also for one without processes.
     let hpcc_enabled = crate::scalar::image_has_hpcc(image);
-    let has_spray = image.spray.is_some();
     let shards = owned
         .into_iter()
         .enumerate()
-        .map(|(worker, lps)| WorkerShard {
+        .map(|(worker, slots)| WorkerShard {
             worker,
+            #[cfg(target_os = "linux")]
+            cpu: None,
+            image,
+            observation_mode,
             hpcc_enabled,
-            has_spray,
-            lps,
+            shares: slots
+                .into_iter()
+                .map(|(slot, _)| (slot, std::mem::take(&mut shares[slot])))
+                .collect(),
         })
         .collect();
-    Ok((shards, placement))
+    Ok((shards, placement, events))
 }
 
 /// The share each link between two leaf switches carries, summed over the sprayed flows of the
@@ -1116,13 +1160,13 @@ fn route_load_estimator_uses_only_declared_routes_and_generator_rates() {
 
     // Result assembly consumes LPs in owner order. Even a single owner must
     // retain descending load and break ties by node ID.
-    let lps = build_lps(&image, ObservationMode::Summary).unwrap();
     let config = CpuConfig {
         workers: 1,
         static_partition: StaticPartitionPolicy::RouteLoad,
         ..CpuConfig::default()
     };
-    let (_, placement) = partition_static_ownership(lps, &image, config).unwrap();
+    let (_, placement, _) =
+        place_static_ownership(&image, config, ObservationMode::Summary, false, |_| true).unwrap();
     assert_eq!(placement.owner_slots, [0, 2, 1, 3, 4]);
 }
 

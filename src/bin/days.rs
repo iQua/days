@@ -33,7 +33,7 @@ use days::topos::route::RouteWorkers;
 ))]
 use days_executor::CapacityRetryRecord;
 use days_executor::{
-    Backend, CpuConfig, CpuRunTotals, DeviceCapacityCaps, ObservationMode, RunResult,
+    Backend, CpuConfig, CpuPinning, CpuRun, DeviceCapacityCaps, ObservationMode, RunResult,
     SimulationImage, StaticPartitionPolicy, ValidatedImage, cpu::run_cpu_with_progress,
     scalar::run_scalar_with_progress,
 };
@@ -110,9 +110,12 @@ struct Cli {
     #[arg(long)]
     exclusive_horizon_ns: Option<u64>,
 
-    /// CPU: worker threads (N >= 1; `--workers 1` is the serial round path). Required.
+    /// CPU worker threads. Defaults to one per physical core up to the CPU quota. Use 1 for serial rounds.
     #[arg(long, help_heading = "CPU engine")]
     workers: Option<usize>,
+    /// Linux CPU pinning. Auto (default) pins at one worker per available physical core.
+    #[arg(long, value_name = "auto|always|never", help_heading = "CPU engine")]
+    pin_workers: Option<CpuPinning>,
     /// CPU: spin iterations before a worker parks.
     #[arg(long, help_heading = "CPU engine")]
     spin_before_park: Option<u32>,
@@ -212,9 +215,10 @@ impl Cli {
             .min(image.stop_time_ns)
     }
 
-    fn cpu_options(&self) -> [(&'static str, bool); 5] {
+    fn cpu_options(&self) -> [(&'static str, bool); 6] {
         [
             ("--workers", self.workers.is_some()),
+            ("--pin-workers", self.pin_workers.is_some()),
             ("--spin-before-park", self.spin_before_park.is_some()),
             ("--timings", self.timings),
             ("--static-partition", self.static_partition.is_some()),
@@ -327,10 +331,8 @@ impl Cli {
             Engine::Cpu => {
                 refuse(&self.device_options(), "device-engine")?;
                 refuse(&self.cuda_options(), "CUDA-engine")?;
-                match self.workers {
-                    None => return Err("--engine cpu requires --workers N (N >= 1)".to_owned()),
-                    Some(0) => return Err("--workers must be at least 1".to_owned()),
-                    Some(_) => {}
+                if self.workers == Some(0) {
+                    return Err("--workers must be at least 1".to_owned());
                 }
                 match self.repetitions {
                     Some(0) => Err("--repetitions must be at least 1".to_owned()),
@@ -360,7 +362,10 @@ impl Cli {
     fn cpu_config(&self) -> CpuConfig {
         let default = CpuConfig::default();
         CpuConfig {
-            workers: self.workers.unwrap_or(default.workers),
+            workers: self
+                .workers
+                .unwrap_or_else(days_executor::cpu::physical_cores),
+            pin_workers: self.pin_workers.unwrap_or(CpuPinning::Auto),
             static_partition: match self.static_partition {
                 None => default.static_partition,
                 Some(StaticPartition::Modulo) => StaticPartitionPolicy::Modulo,
@@ -882,8 +887,7 @@ fn run_cpu_engine(
             config,
             static_partition,
             wall_ns,
-            &run.totals,
-            run.result.summary,
+            &run,
         );
         print_result(
             output,
@@ -897,7 +901,6 @@ fn run_cpu_engine(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn print_cpu_record(
     output: &mut Output,
     path: &Path,
@@ -905,9 +908,10 @@ fn print_cpu_record(
     config: CpuConfig,
     static_partition: &str,
     wall_ns: u128,
-    totals: &CpuRunTotals,
-    summary: days_executor::RunSummary,
+    run: &CpuRun,
 ) {
+    let totals = &run.totals;
+    let summary = run.result.summary;
     let per_round = |total: u128| total as f64 / totals.rounds.max(1) as f64;
     let timings = if config.timings {
         format!(
@@ -923,7 +927,7 @@ fn print_cpu_record(
         String::new()
     };
     output.record(format_args!(
-        "record=days_cpu config={} repetition={repetition} mode=cpu workers={} \
+        "record=days_cpu config={} repetition={repetition} mode=cpu workers={} pin_workers={} \
          static_partition={static_partition} \
          rounds={} events={} \
          mean_events_per_round={:.3} max_events_per_round={} \
@@ -938,6 +942,7 @@ fn print_cpu_record(
          sourced_packets={} received_packets={} dropped_packets={} wall_ns={wall_ns}",
         path.display(),
         config.workers,
+        if run.pin_workers { "yes" } else { "no" },
         totals.rounds,
         totals.events,
         per_round(totals.events),
@@ -1394,7 +1399,8 @@ mod tests {
     use clap::Parser;
     use days_executor::scalar::run_scalar_with_event_count;
     use days_executor::{
-        CapacityRetryRecord, CapacityWarmStart, DeviceCapacityFloors, StaticPartitionPolicy,
+        CapacityRetryRecord, CapacityWarmStart, CpuPinning, DeviceCapacityFloors,
+        StaticPartitionPolicy,
     };
 
     use super::{
@@ -1506,6 +1512,12 @@ mod tests {
         assert_eq!(stock.check_options(), Ok(()));
         let config = stock.cpu_config();
         assert_eq!(config.workers, 3);
+        assert_eq!(config.pin_workers, CpuPinning::Auto);
+        let pinned = parse(&["--engine", "cpu", "--workers", "3", "--pin-workers=always"]);
+        assert_eq!(pinned.check_options(), Ok(()));
+        assert_eq!(pinned.cpu_config().pin_workers, CpuPinning::Always);
+        let free = parse(&["--engine", "cpu", "--pin-workers", "never"]);
+        assert_eq!(free.cpu_config().pin_workers, CpuPinning::Never);
         assert_eq!(config.static_partition, StaticPartitionPolicy::RouteLoad);
         assert_eq!(config.spin_before_park, 4_096);
         assert!(!config.timings);
@@ -1539,7 +1551,13 @@ mod tests {
                 .is_err(),
             "zero repetitions would run nothing and exit successfully"
         );
-        assert!(parse(&["--engine", "cpu"]).check_options().is_err());
+        let default = parse(&["--engine", "cpu"]);
+        assert_eq!(default.check_options(), Ok(()));
+        assert_eq!(
+            default.cpu_config().workers,
+            days_executor::cpu::physical_cores()
+        );
+        assert_eq!(default.cpu_config().pin_workers, CpuPinning::Auto);
         assert!(
             parse(&["--engine", "cpu", "--workers", "0"])
                 .check_options()

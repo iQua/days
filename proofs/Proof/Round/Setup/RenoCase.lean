@@ -4,14 +4,14 @@ import Proof.Round.Setup.Workers
 
 /-! # The loader and the workers of a concrete run
 
-`reno_loaded` is a case for `loaded_multicore`: the accepted Reno image, the six processes that the shipped loader builds from it, and the round of [RenoRounds.lean](../RenoRounds.lean). -/
+`reno_loaded` is a case for `loaded_multicore`: the accepted Reno image, one worker that opens its six processes with the shipped loader, and the round of [RenoRounds.lean](../RenoRounds.lean). -/
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor
 open DispatchProof Start
 open DispatchProof.Small DispatchProof.Accept
 open RoundProof
 open RoundProof.Opening (seated)
-open SetupProof (pinOf)
+open SetupProof (pinOf dealing)
 
 namespace DispatchProof.Accept.Reno.Whole
 
@@ -31,7 +31,7 @@ theorem loaded_pins : pinOf lps.val = none' := by
   simp only [List.mem_cons, List.not_mem_nil, or_false] at mem
   rcases mem with rfl | rfl | rfl | rfl | rfl | rfl <;> cases inside
 
-/-- **A case for `loaded_multicore`**: all its premises hold for this run, beginning with the call of the loader. After the round the workers together have the last state of the serial engine. -/
+/-- **A case for `loaded_multicore`**: all its premises hold for this run, beginning with the calls of the loader. After the round the workers together have the last state of the serial engine. -/
 theorem reno_loaded :
     let r := (launch false compiled 500#u64 start.state log).setting
     ∃ w after, Rounds r.c.marks false false compiled.nodes.val (pinOf lps.val) (some 1#u64) 500#u128
@@ -49,9 +49,11 @@ theorem reno_loaded :
   obtain ⟨calls, memory⟩ := ran (marking compiled start.state log)
   let _ : Ord FelProof.Live.Lists.L := ⟨fun _ _ => .eq⟩
   rw [← loaded_pins] at rounds
+  rw [← together_one lps] at rounds ⊢
   obtain ⟨after, point, whole⟩ := SetupProof.loaded_multicore accepts new (checks.driven accepts) (checks.agree accepts) rfl
     (started_up (HPCC := false) (SPRAY := false) (SWIFT := false) (horizon := 500#u64) (log := log) (new_starts new) start.out_eq)
-    calls memory (fun _ => rfl) loader_runs loaded_states (fun t cut => by cases cut; decide) (delay := some 1#u64) (stop := 500#u128) (by rw [channels_is]; rfl) rfl
+    calls memory (fun _ => rfl) (okay_is shares_eq) slots_are
+    (dealt_one six) (starts_one six) (fun _ => gives) (fun _ => okay_is lps_eq) (y := locals) (by rw [together_one]; exact loaded_states) (fun t cut => by cases cut; decide) (delay := some 1#u64) (stop := 500#u128) (by rw [channels_is]; rfl) rfl
     rounds
   exact ⟨w, after, rounds, point, whole⟩
 

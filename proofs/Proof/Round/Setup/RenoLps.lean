@@ -1,13 +1,16 @@
 import Proof.Round.RenoStart
 import Proof.Round.Setup.RenoShares
+import Proof.Round.Setup.DealingCase
 
 /-! # The processes of a concrete image
 
-Lean runs the second half of the shipped loader (`open_owned`) on the shares of [RenoShares.lean](RenoShares.lean). It calls `new_local` for each of the six LPs. -/
+One worker gets all six slots with the shares of [RenoShares.lean](RenoShares.lean). Lean runs `build_owned_lps`, the part of the shipped loader that a worker calls: it calls `new_local` for each of the
+six LPs. -/
 
 open Aeneas Aeneas.Std Result RustTime FelProof FelProof.Live FelProof.Live.Lists
 open DispatchProof Start
 open DispatchProof.Small DispatchProof.Accept
+open SetupProof (dealing together Given begun taken ended)
 
 namespace DispatchProof.Accept.Reno.Whole
 
@@ -15,42 +18,48 @@ attribute [local congr] lazy
 set_option maxHeartbeats 8000000
 set_option maxRecDepth 20000
 
-noncomputable def processes : Result (alloc.vec.Vec (cpu.CpuLp L L)) := do
-  let (r, o, _) ← cpu.start.open_owned heap timers (cpu.start.Opened.Insts.Days_executorCpuStartOpen L L) accept { input := compiled, observation_mode := .Summary, lps := alloc.vec.Vec.new _ } ()
-    shares.1.deref_mut.1
-  match r with
-  | .Ok _ => ok o.lps
-  | .Err _ => fail .panic
+/-! ## One worker for six LPs -/
 
-evaluation lps := processes using [processes, shares, accept, reads, heap, timers, Lists.storage, drain_lit, place_cons, place_nil, Lists.same, Lists.copy, host_again, switch_again, part_lit, List.slice, owner_lit, single_lit]
+/-- The list that is dealt. -/
+def six : alloc.vec.Vec (Usize × event.NodeId) := ⟨lit [(0#usize, 0#u64), (1#usize, 1#u64), (2#usize, 2#u64), (3#usize, 3#u64), (4#usize, 4#u64), (5#usize, 5#u64)]⟩
 
-/-- The two loops of the loader in one call: the first collects the shares, the second makes the processes. -/
-theorem builds {im : image.SimulationImage} {given : alloc.vec.Vec (cpu.start.Share L L) × U64} {o : cpu.start.Opened L L} {u : Unit} {s : Slice (cpu.start.Share L L)}
-    (first : cpu.start.share_all heap timers accept im () = ok (.Ok given))
-    (second : cpu.start.open_owned heap timers (cpu.start.Opened.Insts.Days_executorCpuStartOpen L L) accept { input := im, observation_mode := .Summary, lps := alloc.vec.Vec.new _ } ()
-      given.1.deref_mut.1 = ok (.Ok u, o, s)) :
-    cpu.start.build_owned_lps heap timers accept im .Summary () = ok (.Ok (o.lps, given.2)) := by
-  obtain ⟨given, events⟩ := given
-  rcases split : given.deref_mut with ⟨slice, back⟩
-  simp only [split] at second
-  simp only [cpu.start.build_owned_lps, first, bind_ok, core.result.Result.Insts.CoreOpsTry.branch, lift, Std.uncurry_apply_pair, split, second]
+/-- `deal` gives all slots to the one worker. -/
+theorem dealt_one (slots : alloc.vec.Vec (Usize × event.NodeId)) : cpu.start.deal dealing slots none 1#usize = ok ⟨lit [slots]⟩ := by
+  have unowned : cpu.start.nothing_owned (Usize × event.NodeId) 1#usize = ok ⟨lit [⟨lit []⟩]⟩ := by evaluate [alloc.vec.Vec.with_capacity]
+  unfold cpu.start.deal
+  simp only [bind_ok, unowned, ite_true]
+  exact LocalCase.run_bind (a := (⟨lit []⟩, fun l => ⟨lit [l]⟩)) (by ev []) rfl
 
-/-- **The shipped loader returns these processes.** -/
-theorem loader_runs : cpu.start.build_owned_lps heap timers accept compiled .Summary () = ok (.Ok (lps, shares.2)) := by
-  have first := shares_eq
-  unfold shared at first
-  obtain ⟨r, first, same⟩ := Start.bound first
-  cases r with
-  | Err => simp at same
-  | Ok =>
-    cases Start.same same
-    have second := lps_eq
-    unfold processes at second
-    obtain ⟨⟨r, o, s⟩, second, same⟩ := Start.bound second
-    cases r with
-    | Err => simp at same
-    | Ok =>
-      have same : o.lps = lps := Start.same same
-      exact same ▸ builds first second
+theorem sole (w : Fin (1#usize : Usize).val) : w = ⟨0, by decide⟩ := by
+  obtain ⟨w, h⟩ := w
+  have h' : w < 1 := h
+  exact Fin.ext (by simp; omega)
+
+theorem starts_one {A : Type} (x : A) (w : Fin (1#usize : Usize).val) : (⟨lit [x]⟩ : alloc.vec.Vec A).val[w.val]? = some x := by
+  rw [sole w]; exact (congrArg (·[0]?) (vlit [x] rfl)).trans rfl
+
+/-- The LPs of all workers are those of the one worker. -/
+theorem together_one (lps : alloc.vec.Vec (cpu.CpuLp L L)) : together (fun _ : Fin (1#usize : Usize).val => lps) = lps.val := by
+  exact List.append_nil lps.val
+
+/-- The worker gets each slot with its share. -/
+def hand (shares : List (cpu.start.Share L L)) : alloc.vec.Vec (Usize × cpu.start.Share L L) := ⟨lit ([0#usize, 1#usize, 2#usize, 3#usize, 4#usize, 5#usize].zip shares)⟩
+
+theorem hands {shares : List (cpu.start.Share L L)} (all : shares.length = 6) : Given shares six.val (hand shares).val := by
+  match shares, all with
+  | [a, b, c, d, e, f], _ =>
+    rw [six, vec_lit _ rfl, hand, vec_lit _ rfl]
+    exact .cons ⟨rfl, rfl⟩ (.cons ⟨rfl, rfl⟩ (.cons ⟨rfl, rfl⟩ (.cons ⟨rfl, rfl⟩ (.cons ⟨rfl, rfl⟩ (.cons ⟨rfl, rfl⟩ .nil)))))
+
+/-! ## The LPs -/
+
+evaluation lps := okay (cpu.start.build_owned_lps heap timers compiled .Summary (hand shares.1.val)) using [okay, hand, shares, begun, taken, ended, List.zip_cons_cons, List.zip_nil_left, heap, timers, Lists.storage, drain_lit, place_cons, place_nil, Lists.same, Lists.copy, host_again, switch_again, part_lit, List.slice, owner_lit, single_lit]
+
+theorem slots_are : SetupProof.Numbered compiled six.val := by
+  unfold SetupProof.Numbered
+  rw [six, vec_lit _ rfl, nodes_is, vec_val]; rfl
+
+/-- The worker gets the shares that the coordinator collected. -/
+theorem gives : Given shares.1.val six.val (hand shares.1.val).val := hands ((congrArg List.length (vec_lit _ rfl)).trans rfl)
 
 end DispatchProof.Accept.Reno.Whole

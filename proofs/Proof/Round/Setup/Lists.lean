@@ -20,6 +20,14 @@ theorem pushed {α : Type} {v w : alloc.vec.Vec α} {a : α} (run : alloc.vec.Ve
   · cases same run; simp
   · simp at run
 
+/-- One call of `next` on the iterator of a list. -/
+theorem next_run {α : Type} {it it' : alloc.vec.into_iter.IntoIter α} {o : Option α} (run : alloc.vec.into_iter.IteratorIntoIter.next it = ok (o, it')) :
+    (it.val = [] ∧ o = none) ∨ ∃ x, o = some x ∧ it.val = x :: it'.val := by
+  unfold alloc.vec.into_iter.IteratorIntoIter.next at run
+  split at run
+  · next none' => cases same run; exact .inl ⟨none', rfl⟩
+  · next x rest eq => cases same run; refine .inr ⟨x, rfl, eq.trans ?_⟩; simp
+
 /-! ## The list of the packets -/
 
 private structure Listing (ps : List Packet) (n : Nat) (entries : packet_store.PacketStore cpu.start.Entry) (found : List cpu.start.Found) : Prop where

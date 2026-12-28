@@ -11,7 +11,7 @@ open Aeneas Aeneas.Std Result RustTime DispatchProof RoundProof RoundProof.Openi
 open DispatchProof.Start (imported placed Loose heldAt isTcpData)
 open DispatchProof.HostArm (kindOf)
 
-variable {H M T : Type} {P : fel.PendingHeap H} {F : fel.TimerMap M} {HPCC SPRAY SWIFT : Bool} {im : image.SimulationImage} {last : DispatchProof.Accept.Notes} {d : Packet}
+variable {H M : Type} {P : fel.PendingHeap H} {F : fel.TimerMap M} {HPCC SPRAY SWIFT : Bool} {im : image.SimulationImage} {last : DispatchProof.Accept.Notes} {d : Packet}
 
 /-- Each switch state of the image belongs to an LP. -/
 theorem switch_node (a : Accept.Accepted HPCC SPRAY SWIFT im last) {i : Nat} {s : image.SwitchState} (at' : im.switch_states.val[i]? = some s) :
@@ -55,30 +55,26 @@ theorem placed_cases (a : Accept.Accepted HPCC SPRAY SWIFT im last) {q : PacketI
       exact ⟨u, port, by simpa using sends⟩
 
 /-- **The loader pins each packet that goes nowhere.** `d` is a packet that the serial engine keeps for the whole run without using it. Then some LP pins it. -/
-theorem spare_pinned {OP : core.ops.function.Fn T Usize Bool} {owned : T} (a : Accept.Accepted HPCC SPRAY SWIFT im last) (every : ∀ k, OP.call owned k = ok true)
-    {mode : scalar.ObservationMode} {lps : alloc.vec.Vec (cpu.CpuLp H M)} {count : U64} (run : cpu.start.build_owned_lps P F OP im mode owned = ok (.Ok (lps, count)))
-    (mem : d ∈ imported im) (loose : Loose im d) : ∃ n ∈ im.nodes.val, pinOf lps.val n d.id.val := by
+theorem spare_pinned (a : Accept.Accepted HPCC SPRAY SWIFT im last) {mode : scalar.ObservationMode} {toks : Tokens} {lps : List (cpu.CpuLp H M)} (L : Complete P F im mode toks lps)
+    (mem : d ∈ imported im) (loose : Loose im d) : ∃ n ∈ im.nodes.val, pinOf lps n d.id.val := by
   obtain ⟨_, V⟩ := a.passed
-  obtain ⟨toks, shares, tokens, long, long', all, kept⟩ := built (node_ids a) every run
-  obtain ⟨_, names, listed⟩ := tokens_run tokens
+  obtain ⟨_, names, listed⟩ := tokens_run L.tokens
   obtain ⟨md, stored⟩ := List.mem_filter.mp mem
-  have enough : ∀ (k : Nat) (s : cpu.start.Share H M), shares[k]? = some s → d.id ∈ s.pinned.entries → ∃ n ∈ im.nodes.val, pinOf lps.val n d.id.val := fun k s at' pinned => by
-    have low : k < lps.val.length := by rw [long, ← long']; exact (List.getElem?_eq_some_iff.mp at').1
-    obtain ⟨s', at'', _, B⟩ := all k _ (List.getElem?_eq_getElem low)
-    cases at'.symm.trans at''
-    exact ⟨_, List.mem_of_getElem? B.node, _, List.getElem_mem low, rfl, d.id, B.pinned ▸ pinned, rfl⟩
+  have enough : ∀ lp ∈ lps, d.id ∈ lp.pinned_packets.entries → ∃ n ∈ im.nodes.val, pinOf lps n d.id.val := fun lp inside pinned => by
+    obtain ⟨_, _, B⟩ := L.each lp inside
+    exact ⟨_, List.mem_of_getElem? B.node, _, inside, rfl, d.id, pinned, rfl⟩
   cases is : isTimer d with
   | true =>
     obtain ⟨k, at'⟩ := named a md is
     obtain ⟨j, inside⟩ := listed _ _ at'
     obtain ⟨n, _, here, _⟩ := names _ _ inside
-    have low : j.val < lps.val.length := by rw [long]; exact (List.getElem?_eq_some_iff.mp here).1
-    obtain ⟨s, at'', S, _⟩ := all j.val _ (List.getElem?_eq_getElem low)
-    exact enough _ s at'' (S.timers d md is j inside rfl)
+    obtain ⟨lp, mem', slot⟩ := L.at (List.getElem?_eq_some_iff.mp here).1
+    obtain ⟨s, S, B⟩ := L.each lp mem'
+    exact enough lp mem' (B.pinned ▸ S.timers d md is j inside slot.symm)
   | false =>
-    rcases kept d md with skips | ⟨k, s, at', pinned⟩
+    rcases L.kept d md with skips | ⟨lp, inside, pinned⟩
     swap
-    · exact enough k s at' pinned
+    · exact enough lp inside pinned
     exfalso
     -- nothing brings the packet, and it waits nowhere
     have calm : ∀ e ∈ im.initial_events.val, e.kind = .RemoteArrival ∨ e.kind = .PacketArrival ∨ e.kind = .PacingTimer → e.payload ≠ d.id := fun e listed kind id => by

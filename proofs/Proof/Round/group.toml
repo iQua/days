@@ -95,6 +95,7 @@ results = [
   "ThreadCase.runs₁",
   "ThreadCase.runs₂",
   "ThreadCase.threads_case",
+  "RoundProof.begun",
   "RoundProof.dealt_placed",
   "RoundProof.looped",
   "RoundProof.accepted_threads",

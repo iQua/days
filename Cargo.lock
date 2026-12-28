@@ -379,9 +379,11 @@ dependencies = [
  "cudarc",
  "num-bigint",
  "num-rational",
+ "num_cpus",
  "objc2",
  "objc2-foundation",
  "objc2-metal",
+ "rustix",
 ]
 
 [[package]]

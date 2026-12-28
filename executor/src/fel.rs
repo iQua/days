@@ -220,7 +220,7 @@ fn sorted(
 /// The pending events of one CPU LP, popped in ascending `EventKey` order.
 ///
 /// Holds no iteration API: events leave in key order through `pop` and `into_sorted_vec`.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct FutureEvents<H = BinaryHeap<Pending>, M = BTreeMap<EventKey, Event>> {
     /// Every pending event but the retransmission timeouts.
     heap: H,

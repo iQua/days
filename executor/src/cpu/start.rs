@@ -51,7 +51,8 @@ enum Use {
 }
 
 /// What one process starts with.
-struct Share<H, M> {
+#[derive(Default)]
+pub(super) struct Share<H = BinaryHeap<Pending>, M = BTreeMap<EventKey, Event>> {
     futures: FutureEvents<H, M>,
     packets: BTreeMap<PayloadId, PacketDescriptor>,
     pinned: BTreeSet<PayloadId>,
@@ -59,24 +60,23 @@ struct Share<H, M> {
     tcp_segments: Vec<PacketDescriptor>,
 }
 
-/// Builds the processes that `owned` accepts, and counts the events they start with.
+/// Opens the processes on the worker that runs them.
 pub(super) fn build_owned_lps<'image, H: PendingHeap, M: TimerMap>(
     input: &'image SimulationImage,
     observation_mode: ObservationMode,
-    owned: &impl Fn(usize) -> bool,
-) -> Result<(Vec<CpuLp<'image, H, M>>, u64), ExecutionError> {
-    let (mut shares, events) = share_all(input, owned)?;
+    shares: Vec<(usize, Share<H, M>)>,
+) -> Result<Vec<CpuLp<'image, H, M>>, ExecutionError> {
     let mut opened = Opened {
         input,
         observation_mode,
-        lps: Vec::new(),
+        lps: Vec::with_capacity(shares.len()),
     };
-    open_owned(&mut opened, owned, &mut shares)?;
-    Ok((opened.lps, events))
+    open_owned(&mut opened, shares)?;
+    Ok(opened.lps)
 }
 
 /// The shares of all processes, and the number of events in those that `owned` accepts.
-fn share_all<H: PendingHeap, M: TimerMap>(
+pub(super) fn share_all<H: PendingHeap, M: TimerMap>(
     input: &SimulationImage,
     owned: &impl Fn(usize) -> bool,
 ) -> Result<(Vec<Share<H, M>>, u64), ExecutionError> {
@@ -447,17 +447,12 @@ impl<H, M> Open<H, M> for Opened<'_, H, M> {
     }
 }
 
-fn open_owned<H: PendingHeap, M: TimerMap>(
+fn open_owned<H, M>(
     opened: &mut impl Open<H, M>,
-    owned: &impl Fn(usize) -> bool,
-    shares: &mut [Share<H, M>],
+    shares: Vec<(usize, Share<H, M>)>,
 ) -> Result<(), ExecutionError> {
-    let mut slot = 0;
-    while slot < shares.len() {
-        if owned(slot) {
-            opened.open(slot, std::mem::replace(&mut shares[slot], empty_share()))?;
-        }
-        slot += 1;
+    for (slot, share) in shares {
+        opened.open(slot, share)?;
     }
     Ok(())
 }
@@ -468,9 +463,9 @@ pub(super) trait Placed {
     fn node(&self) -> (usize, NodeId);
 }
 
-impl<H: PendingHeap, M: TimerMap> Placed for CpuLp<'_, H, M> {
+impl Placed for (usize, NodeId) {
     fn node(&self) -> (usize, NodeId) {
-        (self.lp_slot, self.node.id)
+        *self
     }
 }
 

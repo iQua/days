@@ -16,11 +16,12 @@ with none of them.
 `new_local` returns the state of the worker of each LP. If the loader gave each LP the right packets, then the workers together have the state of the serial engine
 (`Opening.opens`, `Opening.whole_start`), and the main theorem applies. It covers the same runs as the main theorem.
 
-`loaded_multicore` ([Setup/Workers.lean](Setup/Workers.lean)) begins at the call of the loader, `build_owned_lps` ([start.rs](../../../executor/src/cpu/start.rs)), which makes the process of each LP.
-If the call returns the processes, then their states, packets and events are the ones that `accepted_multicore` asks for. The section on the loader below says what it proves.
+`loaded_multicore` ([Setup/Workers.lean](Setup/Workers.lean)) begins at the calls of the loader ([start.rs](../../../executor/src/cpu/start.rs)). The coordinator calls `share_all`, which collects a share for each LP, and
+deals the LPs to the workers. Each worker calls `build_owned_lps`, which makes the processes of its own LPs. If these calls return `Ok`, then the states, packets and events of all processes are the ones that
+`accepted_multicore` asks for. The section on the loader below says what it proves.
 
-`accepted_threads` ([Engine.lean](Engine.lean)) joins all parts of this folder, from the accepted image to the last state of the threads. The loader makes the processes, `deal`
-gives them to the workers, and each worker runs a thread. If the serial run, the loader, the placement and all threads return without an error, then the processes of all workers together have the last state of the serial engine, and
+`accepted_threads` ([Engine.lean](Engine.lean)) joins all parts of this folder, from the accepted image to the last state of the threads. The coordinator collects the shares, `deal`
+gives the LPs to the workers, and each worker makes the processes of its LPs and runs a thread. If the serial run, the loader, the placement and all threads return without an error, then the processes of all workers together have the last state of the serial engine, and
 the coordinator has these processes. Its premises about the code between the loader and the threads are in the section on the threads, and those about the serial engine in the section on the serial engine.
 
 `EndCode.same_result` ([End/Same.lean](End/Same.lean)) goes on to the results. The serial engine sorts the events that are left and calls `finish`, and the multicore engine calls `assemble_result`
@@ -63,11 +64,11 @@ The main theorem joins these parts:
 - `reno_multicore` ([RenoRounds.lean](RenoRounds.lean)): the whole of `accepted_multicore` for that image. Lean evaluates the shipped code of its six workers: the states that they
   start with, and one round, in which the source handles two events and the worker of a switch port merges a message. All premises hold, and the theorem gives the last state
   of the serial engine.
-- `reno_loaded` ([Setup/RenoCase.lean](Setup/RenoCase.lean)): the whole of `loaded_multicore` for the same image and the same round. Lean evaluates the shipped loader (`loader_runs`): it returns
-  six processes with the states of `reno_multicore`, and it pins no packet.
+- `reno_loaded` ([Setup/RenoCase.lean](Setup/RenoCase.lean)): the whole of `loaded_multicore` for the same image and the same round. One worker has all six LPs. Lean evaluates the shipped loader (`shares_eq`,
+  `lps_eq`): it returns six processes with the states of `reno_multicore`, and it pins no packet.
 - `spare_case` ([Setup/SpareCase.lean](Setup/SpareCase.lean)): the shipped loader on the image of `tests/accept/GoBackN.toml`. Its one packet is the timer packet of a queue pair. Nobody
   sends it, and an LP pins it.
-- `three_placed` ([Setup/DealingCase.lean](Setup/DealingCase.lean)): the premises of `dealt_run` for three processes with the loads 1, 5 and 3, and two workers. Lean evaluates the shipped `deal` and
+- `three_placed` ([Setup/DealingCase.lean](Setup/DealingCase.lean)): the premises of `dealt_run` for the slots of three processes with the loads 1, 5 and 3, and two workers. Lean evaluates the shipped `deal` and
   `locate`, with the sort by load in each order that it could start from. The first worker gets the process with the load 5, and the second gets the other two.
 - `spray_multicore` ([SprayTcp/Rounds.lean](SprayTcp/Rounds.lean)): the whole of `accepted_multicore` with `SPRAY = true`, for the image of `tests/accept/SprayTcp.toml` with its
   stop at 499 ns ([SprayShort.lean](../Accept/Images/SprayShort.lean)). It has one TCP flow over two paths, and twelve LPs. Lean evaluates the shipped code of the two serial
@@ -116,7 +117,7 @@ The main theorem joins these parts:
    - for a host, the timer packets of its queue pairs, pinned (`tokens`), and the TCP segments of its flows (`segments`);
    - a pinned packet is there, and nothing sends it anywhere (`pins`). With spraying, only hosts pin packets (`hosts`).
 
-   `loaded_multicore` has the call of the loader in the place of this premise and of the next one.
+   `loaded_multicore` has the calls of the loader in the place of this premise and of the next one.
 2. **`new_local` returned the states of the workers**, for an iterator that returns the packets of the LP one after the other (`locals`).
 
 There is no premise on the number of packets. A packet store takes at most 2^30 packets, and one more insertion panics. So if `new` or `new_local` returned, each insertion had room
@@ -142,23 +143,32 @@ These lines of `scalar.rs` are read and not proved: `run_scalar` and `run_scalar
 
 ## The loader
 
-`build_owned_lps` goes through the events, the ports and the packets of the image and collects a share for each LP: its events, its packets, the packets that it pins, and the TCP segments of its host.
-Then it calls `new_local` for each share. All its functions are translated, and [Setup](Setup) proves what they return:
+The loader has two parts. The coordinator calls `share_all`. It goes through the events, the ports and the packets of the image and collects a share for each LP: its events, its packets, the packets that it
+pins, and the TCP segments of its host. Then the coordinator deals the slots of the LPs, and each worker gets the shares of its own slots. The worker calls `build_owned_lps`, which calls `new_local` for each of
+these shares and so makes the processes. All functions of both parts are translated, and [Setup](Setup) proves what they return:
 
 | What | Theorem |
 |---|---|
-| One process for each node, in the order of the image, each with the state that `new_local` returned for its share | `SetupProof.built`, `SetupProof.node_order` |
+| The workers together have one process for each node, each with the state that `new_local` returned for its share | `SetupProof.built` (`Complete`), `SetupProof.node_order` |
 | An LP has the packets that an event brings it, that wait there or that it transmits, and those that it pins | `SetupProof.Share` (`has`, `pins`) |
 | Its event list got each event of the image for this LP by one call of `insert`, and no other event | `SetupProof.Share` (`futures`) |
 | Each timer packet is named by exactly one host, and it is pinned there | `SetupProof.named`, `SetupProof.named_once` |
 | Some LP pins each packet that the serial engine keeps and that goes nowhere, so no packet of the serial engine is lost | `SetupProof.spare_pinned` |
 | The shares of an accepted image are what the workers need | `SetupProof.handed_of`, `SetupProof.started` |
 
-`deal` then gives the processes to the workers, and `locate` writes the table that names the worker of each process and its place there (`StaticPlacement`). `SetupProof.dealt_run`
-([Setup/Dealing.lean](Setup/Dealing.lean)) proves both: the lists of the workers together have each process once, and `owner_of` finds each process where it is. This holds for all loads, for any number
+Between the two parts, `deal` gives the LPs to the workers, and `locate` writes the table that names the worker of each LP and its place there (`StaticPlacement`). They work on pairs of a slot and the number of
+its node, not on processes. `SetupProof.dealt_run` ([Setup/Dealing.lean](Setup/Dealing.lean)) proves both: the lists of the workers together have each slot once, and `owner_of` finds each slot where it is. A worker opens
+its processes in the order of its list, so `owner_of` finds the processes too (`RoundProof.begun`, [Engine.lean](Engine.lean)). This holds for all loads, for any number
 of workers, and for a run over several partitions. The sort by load may leave processes of equal load in any order. That the load is shared well is not a part of the theorem, because no result depends on it.
 
-One premise is left: **the loader builds all processes** (`every`). `owned` accepts each place, as in `build_lps` (`cpu.rs`). A run over several partitions is not covered.
+These premises are left. They are read from `place_static_ownership` ([cpu.rs](../../../executor/src/cpu.rs)) and `worker_thread` ([pool.rs](../../../executor/src/cpu/pool.rs)):
+
+1. **The run has all LPs** (`every`). `owned` accepts each slot, as in `run_tapped` (`cpu.rs`). A run over several partitions is not covered.
+2. **The list that is dealt has each slot with the number of its node**, in the order of the image (`all`, `Numbered`).
+3. **`deal` gets this list, `locate` gets the result of `deal`, and worker `w` gets list `w`** (`deals`, `locates`, `starts`).
+4. **A worker gets the shares of its slots, in the order of its list** (`gives`, `Given`). The code takes each share out of the list with `mem::take`, which leaves an empty one. `deal_run` proves that each slot
+   is in one list only, so each share is taken once and is the one that `share_all` collected.
+5. **Each worker calls `build_owned_lps` with these shares**, and the call returns `Ok` (`opens`).
 
 ## Premises about the handlers
 
@@ -245,12 +255,13 @@ read and assumed, for the default run (no partition, no viewer):
   the workers send, itself included. The coordinator has one channel for replies. The messages of a sender arrive in the order in which it sent them, and a
   message arrives at most once (`Arrived`). Nothing is assumed about time or about the order between senders.
 - **The calls of a worker on its channels** (`WorkerChannels`, `Hears`), and those of the coordinator (`CoordinatorChannels`, `Leads`).
-- **The thread of a worker** (`worker_thread`, `Worker.Thread`). It calls `open_worker` and `least_pending`, sets one counter to zero, sends `Ready`, calls
+- **The thread of a worker** (`worker_thread`, `Worker.Thread`). It opens its processes with `build_owned_lps` and replaces the event list and the pinned packets of each process by a clone, which is the same value.
+  Then it calls `open_worker` and `least_pending`, sets one counter to zero, sends `Ready`, calls
   `work`, and sends `Finished` with its processes.
 - **The start of the coordinator** (`pool::coordinator`, `Coordinator.Thread`).
 - **The start of a run** (`Placed`, and the premises about `nodes` and `stop` in `Threads`). `run_end` refuses an end after the largest 64-bit time.
-  `accepted_threads` ([Engine.lean](Engine.lean)) proves `Placed` from the loader and the two functions of the placement (`dealt_of`, `dealt_placed`). What is read here is their caller,
-  `place_static_ownership`: it passes the list of the loader to `deal` and the result of `deal` to `locate`, and the thread of worker `w` starts with list `w` (`starts`). The Rust tests fail if the
+  `accepted_threads` ([Engine.lean](Engine.lean)) proves `Placed` from the loader and the two functions of the placement (`begun`, `dealt_placed`). What is read here is their caller,
+  `place_static_ownership`, see [The loader](#the-loader). The Rust tests fail if the
   lists or the inboxes go to the threads in reverse order.
 
 Only runs in which each thread returns `Ok` are covered. That a run ends is not shown.
@@ -285,6 +296,6 @@ processes of the coordinator.
 - `threads_case` ([Case.lean](Threads/Case.lean)): a run that meets all premises of `ThreadCode.threads`, with two workers and the coordinator. There are two rounds, and
   one message in each direction. One worker takes the message of the other worker before the command for the round in which it was sent. Lean evaluates the calls of all three threads
   (`runs₀`, `runs₁`, `runs₂`), and each returns `Ok`. The states are made by hand and are not from an accepted image, so this is no case for `Shipped.threads`.
-- `reno_same` ([End/CaseSame.lean](End/CaseSame.lean)): a run that meets all premises of `same_result`. The image is the one of `reno_loaded`, and one worker has all six processes. Lean evaluates `deal`,
-  `locate`, the threads of the worker and of the coordinator (`works`, `leads_run`), `finish` (`finishes`) and `assemble_result` (`assembles`). It evaluates the calls of the serial loop one by one, and `Calls.replay` joins them to the `drive` that returned. In the one round, the host sends a packet to a switch port of the same
+- `reno_same` ([End/CaseSame.lean](End/CaseSame.lean)): a run that meets all premises of `same_result`. The image is the one of `reno_loaded`, and one worker has all six processes. Lean evaluates `share_all`, `deal`, `locate`, `build_owned_lps`,
+  the threads of the worker and of the coordinator (`works`, `leads_run`), `finish` (`finishes`) and `assemble_result` (`assembles`). It evaluates the calls of the serial loop one by one, and `Calls.replay` joins them to the `drive` that returned. In the one round, the host sends a packet to a switch port of the same
   worker. So two processes have this packet, and three events are left. The premises therefore have a case together, and both calls return a result.
