@@ -109,6 +109,9 @@ struct Cli {
     /// Optional exclusive endpoint for a shorter partial run (every engine).
     #[arg(long)]
     exclusive_horizon_ns: Option<u64>,
+    /// Measure time spent in rounds by CPU workers or by two or more CUDA devices.
+    #[arg(long)]
+    timings: bool,
 
     /// CPU worker threads. Defaults to one per physical core up to the CPU quota. Use 1 for serial rounds.
     #[arg(long, help_heading = "CPU engine")]
@@ -119,9 +122,6 @@ struct Cli {
     /// CPU: spin iterations before a worker parks.
     #[arg(long, help_heading = "CPU engine")]
     spin_before_park: Option<u32>,
-    /// CPU: measure where the worker threads spend their time, and print it.
-    #[arg(long, help_heading = "CPU engine")]
-    timings: bool,
     /// CPU: static partition policy.
     #[arg(long, value_enum, help_heading = "CPU engine")]
     static_partition: Option<StaticPartition>,
@@ -215,12 +215,11 @@ impl Cli {
             .min(image.stop_time_ns)
     }
 
-    fn cpu_options(&self) -> [(&'static str, bool); 6] {
+    fn cpu_options(&self) -> [(&'static str, bool); 5] {
         [
             ("--workers", self.workers.is_some()),
             ("--pin-workers", self.pin_workers.is_some()),
             ("--spin-before-park", self.spin_before_park.is_some()),
-            ("--timings", self.timings),
             ("--static-partition", self.static_partition.is_some()),
             ("--repetitions", self.repetitions.is_some()),
         ]
@@ -320,6 +319,14 @@ impl Cli {
         if self.digest == Digest::Parallel && self.output.is_some() {
             return Err(
                 "--output saves the text form of the state: use --digest text or both".to_owned(),
+            );
+        }
+        let several_cuda_devices = self.engine == Engine::Cuda
+            && matches!(&self.cuda_devices, Some(devices) if devices.len() > 1);
+        if self.timings && self.engine != Engine::Cpu && !several_cuda_devices {
+            return Err(
+                "--timings requires --engine cpu or --engine cuda with at least two devices in --cuda-devices"
+                    .to_owned(),
             );
         }
         match self.engine {
@@ -1321,7 +1328,7 @@ fn run_cuda_cards(
         policy,
         hint: None,
         round_records: false,
-        timing: true,
+        timing: cli.timings,
         cross_channel_capacity: None,
     };
     // The partitioned runner reports no progress, so the bar would stand still.
@@ -1340,19 +1347,25 @@ fn run_cuda_cards(
     let run_ns = started.elapsed().as_nanos();
     let totals = &run.totals;
     for (partition, device) in devices.iter().enumerate() {
-        let clock = totals.partition_clocks[partition];
+        let timings = if config.timing {
+            let clock = totals.partition_clocks[partition];
+            format!(
+                "device_ns={} loop_ns={} wait_ns={} copy_ns={} exchange_ns={} ",
+                clock.graph_device_ns.unwrap_or(0),
+                clock.loop_wall_ns,
+                clock.exchange_wait_ns,
+                clock.frame_copy_ns.unwrap_or(0),
+                clock.exchange_host_ns,
+            )
+        } else {
+            String::new()
+        };
         let memory = totals.partition_memory[partition];
         output.record(format_args!(
-            "record=days_card device={device} lps={} planned_bytes={} device_ns={} loop_ns={} \
-             wait_ns={} copy_ns={} exchange_ns={} \
+            "record=days_card device={device} lps={} planned_bytes={} {timings}\
              heap_peak={}/{} channel_peak={}/{} channel_peaks={}",
             run.map.owned_count(partition),
             memory.planned_bytes,
-            clock.graph_device_ns.unwrap_or(0),
-            clock.loop_wall_ns,
-            clock.exchange_wait_ns,
-            clock.frame_copy_ns.unwrap_or(0),
-            clock.exchange_host_ns,
             memory.heap_peak,
             memory.heap_capacity,
             memory.channel_peak,
@@ -1541,6 +1554,35 @@ mod tests {
         assert!(config.timings);
         assert_eq!(config.static_partition, StaticPartitionPolicy::Modulo);
         assert_eq!(tuned.repetitions, Some(3));
+    }
+
+    #[test]
+    fn timings_are_opt_in_for_several_cuda_devices() {
+        let mut args = vec!["--engine", "cuda", "--cuda-devices", "2,0"];
+        let default = parse(&args);
+        assert_eq!(default.check_options(), Ok(()));
+        assert!(!default.timings);
+
+        args.push("--timings");
+        let timed = parse(&args);
+        assert_eq!(timed.check_options(), Ok(()));
+        assert!(timed.timings);
+        assert_eq!(protocol_record(&timed), protocol_record(&default));
+    }
+
+    #[test]
+    fn timings_require_cpu_or_several_cuda_devices() {
+        for args in [
+            &["--engine", "scalar"][..],
+            &["--engine", "metal"],
+            &["--engine", "cuda"],
+            &["--engine", "cuda", "--cuda-device", "2"],
+            &["--engine", "cuda", "--cuda-devices", "2"],
+        ] {
+            let mut args = args.to_vec();
+            args.push("--timings");
+            assert!(parse(&args).check_options().is_err(), "{args:?}");
+        }
     }
 
     #[test]
