@@ -239,7 +239,6 @@ UDP on 8,192 hosts, packets delivered:
 - **Unison** returned the same result with 1, 24, 32 and 48 threads. It orders simultaneous events by its own rule, so its result differs from that of ns-3 also with one thread: at 60% load, it delivers 43 packets more.
 - **Parallel ns-3** delivers the same number of packets as ns-3 on one thread, but the arrivals at the hosts differ from run to run. With TCP, the number of drops differs too.
 - **SimAI** as shipped gave two end times for one iteration of a mixture-of-experts model on 128 GPUs, both with one thread: 341,224 and 341,205 µs. We do not know the cause. For a model without experts, 1 and 8 threads gave the same result.
-- **The retired version of Days** had a multithreaded mode. Its packet counts differ from run to run: 76,867,645 and 76,867,837 in two runs at 30% load, both with 24 threads.
 
 ### What exact does not mean
 
