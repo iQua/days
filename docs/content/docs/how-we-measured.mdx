@@ -15,7 +15,7 @@ There are 48 comparisons with 10 other simulators. “The fastest” on the star
 - **Same clock.** Both times are of one kind. For general traffic, it is the simulation without reading the scenario and writing the result, or the simulation loop on a GPU. For AI workloads, it is the whole process: the start, reading the scenario, and the simulation. For general traffic, the speedup of the whole process over parallel ns-3 is 23.3 to 60.0, and over Unison 22.0 to 43.4.
 - **Different hardware.** Most other simulators run on the CPU only, while our fastest engine is often the GPU of the same machine. So the tables also give the time of our multicore engine.
 - **Same work.** For general traffic, all simulators send the same flows over the same routes and links. They do not always drop the same packets when a queue is full, so the counts at single receivers can differ. For AI workloads, the table shows how far the finish times differ.
-- **Fastest setting.** We tried several numbers of threads or processes for ns-3, Unison and SimAI, and we show the fastest. In all comparisons on the Threadripper, Days is fastest with 48 threads. The HPCC simulator, htsim, OMNeT++ and sequential ns-3 use one thread.
+- **Fastest setting.** We tried several numbers of threads or processes for ns-3, Unison and SimAI, and we show the fastest. In all comparisons on the Threadripper, our multicore engine is fastest with 48 threads. The HPCC simulator, htsim, OMNeT++ and sequential ns-3 use one thread.
 - **Number of runs.** Times are medians. The last column has the number of runs of the other simulator. Some long runs were made only once. Days ran 3 to 6 times in each comparison, and once in the longest one.
 - **Dates.** Days ran on December 27 and 28, 2026, at revision `7c02cdcbe`, except the run on three GPUs, which is of revision `4dba3187d`. The other simulators ran between November 28 and December 26, 2026.
 
@@ -138,7 +138,7 @@ This is one training iteration of a mixture-of-experts model in the style of Qwe
 | One NVIDIA GB10 | CUDA, one GPU | 62.5 | 65.5 |
 | One NVIDIA GB10 | Multicore, 20 threads | 69.8 | 72.6 |
 
-One run each. All four runs returned the same result, which has 159,146,433,550 bytes. Packets between servers are simulated one by one. Messages inside a server take a computed delay.
+One run each. All four runs returned the same result. In separate runs of the same scenario, we counted its 159,146,433,550 bytes. Packets between servers are simulated one by one. Messages inside a server take a computed delay.
 
 ## Which engine to choose
 
@@ -368,12 +368,12 @@ Complete state 102538 bytes, FNV-1a 0xb39c4c693ba3e330
 
 The last line has the fingerprint of the complete final state. Every engine that accepts the scenario gives the same one. This is a release build, and debug assertions are not part of a release build: see [what the proofs do not show](#what-the-proofs-do-not-show).
 
-The scenarios of the UDP experiment are in the repository. This is the one with 1% load, on the CPU and on an NVIDIA GPU. The two options for the threads are those of our runs on the Threadripper, which has 48 hardware threads:
+The scenarios of the UDP experiment are in the repository. This is the one with 1% load, on the CPU and on an NVIDIA GPU. For our runs on the Threadripper, we added `--workers 48 --pin-workers=always` to the first command:
 
 ```sh
 cargo run --release --bin days -- \
   configs/benchmarks/evaluation/cbr_k32_load_01.toml \
-  --engine cpu --workers 48 --pin-workers=always
+  --engine cpu
 cargo run --release --features cuda --bin days -- \
   configs/benchmarks/evaluation/cbr_k32_load_01.toml \
   --engine cuda
