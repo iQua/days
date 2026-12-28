@@ -91,6 +91,7 @@ error: --cuda-device is a CUDA-engine option and does not apply to --engine meta
 ```
 
 - `--cuda-devices <N,N,...>`: run on several devices, one part of the network on each, in the order given. The result is byte-identical to a run on one device or on another engine; [Partitioned execution](/docs/architecture/partitioning) explains the division. A list with one device is the same as `--cuda-device`. A device may not appear twice, and `--capacity-warm-start`, `--dump-capacity-warm-start` and `--observe` need a run on one device.
+- `--timings` measures time spent in the rounds on each device when `--cuda-devices` lists at least two devices.
 - `--plan-only`: compile the scenario, print the memory that the first attempt needs on each device as `days_plan` records, and stop. The exit status is 1 if a plan does not fit.
 
 A run whose plan does not fit on one of several devices stops before its first round and names that device. If the plan grew because an arena was too small and the run had to start again, the message also lists those restarts:
@@ -196,7 +197,7 @@ One line per device with `--plan-only`: `device`, `lps` (logical processes the d
 
 ### `days_card`
 
-One line per device after a run on several devices.
+One line per device after a run on several devices. The five `_ns` fields appear only with `--timings`.
 
 | Field | Meaning |
 | --- | --- |

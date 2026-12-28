@@ -151,6 +151,18 @@ fn pin_workers_requires_the_cpu_engine_and_always_requires_linux() {
 }
 
 #[test]
+fn timings_on_one_cuda_device_explain_where_the_option_works() {
+    let (ok, stdout, stderr) = days(&[SMOKE, "--engine=cuda", "--cuda-devices=0", "--timings"]);
+    assert!(!ok && stdout.is_empty());
+    assert!(
+        stderr.contains(
+            "--timings requires --engine cpu or --engine cuda with at least two devices in --cuda-devices"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn misuse_is_refused_with_an_explicit_error() {
     let (ok, _, stderr) = days(&[SMOKE, "--engine", "scalar", "--workers", "2"]);
     assert!(!ok);
@@ -231,6 +243,9 @@ fn exit_codes_separate_argument_errors_from_run_failures() {
         ],
         &[SMOKE, "--engine", "metal", "--repetitions", "2"],
         &[SMOKE, "--engine", "cuda", "--workers", "2"],
+        &[SMOKE, "--engine", "scalar", "--timings"],
+        &[SMOKE, "--engine", "metal", "--timings"],
+        &[SMOKE, "--engine", "cuda", "--timings"],
     ];
     for arguments in argument_errors {
         assert_eq!(
