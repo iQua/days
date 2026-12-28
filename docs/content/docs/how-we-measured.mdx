@@ -214,7 +214,7 @@ We gave Days and GeDES the same TCP flows, routes and queue sizes. For this, we 
 | Retransmission timeouts | 3 | 19 |
 | Last flow finishes at | 1,000 ms | 11,000 ms |
 
-GeDES works in slots of 1,000 ns. It takes all packets that arrive at a queue in one slot together, one input port after another. It decides which of them to drop, and sorts the rest by time afterwards. GeDES is deterministic: three runs returned the same bytes. But inside a slot, it does not follow the order of time.
+GeDES works in slots of 1,000 ns. It takes all packets that arrive at a queue in one slot together, one input port after another. It decides which of them to drop, and sorts the rest by time afterwards. On this network, three runs of GeDES returned the same bytes. But inside a slot, it does not follow the order of time.
 
 The picture on the Exactness page is a slot that we recorded: 15 packets arrive at a queue with 191 of 200 places taken. GeDES drops 6 acknowledgments that arrived before all data packets. In the order of time, and also without a packet leaving, the queue drops the same number of data packets instead.
 
@@ -238,6 +238,7 @@ UDP on 8,192 hosts, packets delivered:
 - **OMNeT++** agrees with ns-3 at each host, in the packets, the bytes, and the times of the first and the last packet. This needed two changes to INET, which are described [below](#versions-and-build-options). We ran it on one thread only.
 - **Unison** returned the same result with 1, 24, 32 and 48 threads. It orders simultaneous events by its own rule, so its result differs from that of ns-3 also with one thread: at 60% load, it delivers 43 packets more.
 - **Parallel ns-3** delivers the same number of packets as ns-3 on one thread, but the arrivals at the hosts differ from run to run. With TCP, the number of drops differs too.
+- **SimAI** as shipped gave two end times for one iteration of a mixture-of-experts model on 128 GPUs, both with one thread: 341,224 and 341,205 µs. We do not know the cause. For a model without experts, 1 and 8 threads gave the same result.
 - **The retired version of Days** had a multithreaded mode. Its packet counts differ from run to run: 76,867,645 and 76,867,837 in two runs at 30% load, both with 24 threads.
 
 ### What exact does not mean
