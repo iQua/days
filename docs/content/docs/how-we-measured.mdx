@@ -315,7 +315,7 @@ The theorems are about rows that are already read. Reading the CSV file is outsi
 
 [ns.py](https://github.com/TL-System/ns.py) is a network simulator in Python with the same 34 protocols. “The same packet records” means this: for one scenario, ns.py and the serial engine of Days write the files `departures.csv`, `arrivals.csv` and `packets.csv` with the same bytes. Days writes them with `--observe full`. On every change, the tests of ns.py compare its records with recorded ones of Days for 34 scenarios. The repository also has programs that compare random scenarios with an installed Days. ns.py is tested in this way and not proved.
 
-ns.py takes about twice the time of sequential ns-3. The times below come from the README of ns.py. They were measured on one core of a virtual machine with a Xeon processor, with ns.py 0.6.0, ns-3.46.1 and Python 3.15, as medians of 10 to 12 runs. They must not be compared with the times of Days on this page, which come from other machines.
+ns.py takes about twice the time of sequential ns-3. The times below come from the README of ns.py 0.6.1. They were measured on one core of a virtual machine with a Xeon processor, with ns.py 0.6.0, ns-3.46.1 and Python 3.15, as medians of 10 to 12 runs. They must not be compared with the times of Days on this page, which come from other machines.
 
 | Hosts | Traffic | ns-3 (s) | ns.py (s) | ns.py / ns-3 |
 | :--- | --- | --- | --- | --- |
