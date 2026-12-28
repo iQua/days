@@ -132,7 +132,7 @@ start of the round. The round's merge then publishes the new records, so
 nothing a round produces is visible inside that round, and every ring slot
 ends the round where a separate copy step would have put it.
 
-The drain kernels themselves carry three measured optimizations, selected
+The drain kernels themselves carry four measured optimizations, selected
 per backend rather than assumed portable:
 
 - a restrict-qualified kernel ABI with explicit launch bounds, or a limit on
@@ -140,6 +140,12 @@ per backend rather than assumed portable:
 - a same-time continuation fast path, guarded by its own conformance
   oracle (`same_time_continuations` in the device record) so the fast and
   general paths are interchangeable (Metal and CUDA);
+- no event for the end of a transmission at plain FIFO ports of hosts and
+  switches (Metal and CUDA): the port keeps the time at which it is free again,
+  and a waiting packet gets its start event at that time. The end still counts
+  as one event, so all engines report the same number. Runs with `--observe full`,
+  other schedulers, protocols with their own kernels, runs on several devices
+  and ends at or after the end of the run keep the event;
 - worklist compaction for the round's active-LP set (Metal and CUDA).
 
 On CUDA, a round also chooses how many active LPs share a 32-thread warp. The lanes of a warp follow different paths and wait for each other, so a round with at most 512 active LPs gives each of them a warp of its own. The number per warp doubles while the round would need more than 512 warps, up to eight. The value 512 was measured on an RTX A4500 and a GB10. The results do not depend on it. Metal does the same with its SIMD groups. A long worklist puts one active LP on every lane. When at most half of the lanes of `--round-threads-per-block` SIMD groups would be in use, the active LPs are placed four lanes apart. Each further halving of the worklist makes this distance four times larger, up to one active LP per group. With the default of 256 threads and 32 lanes per group, a round with at most 1,024 active LPs gives each of them a group of its own.

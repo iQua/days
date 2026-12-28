@@ -78,6 +78,9 @@
             popped_timer_owner,
             state,
             params,
+#if DAYS_PLAIN
+            control,
+#endif
             node_state,
             generators,
             flows,
@@ -116,10 +119,8 @@
         if (counted_continuation && state[L_SAME_TIME_CONTINUATIONS] != NONE) {
             state[L_SAME_TIME_CONTINUATIONS] += 1;
         }
-        if (state[L_TRANSITIONS] == NONE) {
-            set_semantic_error(state, 27, node);
+        if (!count_model_event(state, node)) {
             return;
         }
-        state[L_TRANSITIONS] += 1;
         dispatch_transitions += 1;
     }

@@ -97,6 +97,10 @@ constant uint P_OUTBOX_CAPACITY = 3;
 constant uint P_WORKLIST_CAPACITY = 4;
 constant uint P_OBSERVED_CAPACITY = 5;
 constant uint P_DEPARTURE_CAPACITY = 6;
+#ifdef DAYS_FOLD_ENDS
+// Summary can commit a departure strictly before the exclusive run end.
+constant uint P_FOLD_BEFORE = P_DEPARTURE_CAPACITY;
+#endif
 constant uint P_ARRIVAL_CAPACITY = 7;
 constant uint P_FULL_OBSERVATIONS = 8;
 constant uint P_LOOKAHEAD = 9;
@@ -326,6 +330,13 @@ constant uint N_READY_PENDING = 3;
 constant uint N_SERVICE_VALID = 4;
 constant uint N_NEXT_ORIGIN = 5;
 constant uint N_NEXT_PAYLOAD = 6;
+#ifdef DAYS_FOLD_ENDS
+// Run-local words, zero on upload. Only hosts allocate payloads. Only switches
+// have a queue capacity and a physical switch ID.
+constant uint N_SWITCH_FREE = N_NEXT_PAYLOAD;
+constant uint N_HOST_FREE = N_SEMANTIC_QUEUE_CAPACITY;
+constant uint N_HOST_END_SEQUENCE = 10;
+#endif
 constant uint N_COUNTER_0 = 7;
 constant uint N_COUNTER_1 = 8;
 constant uint N_COUNTER_2 = 9;
@@ -1011,6 +1022,17 @@ inline void set_semantic_error(device ulong *error, ulong code, ulong node) {
         error[L_ERROR] = ERROR_SEMANTIC + code;
         error[L_ERROR_NODE] = node;
     }
+}
+
+// Progress and the final result count model events. The round budget counts
+// dispatches separately, so a folded completion spends no extra dispatch.
+inline bool count_model_event(device ulong *state, ulong node) {
+    if (state[L_TRANSITIONS] == NONE) {
+        set_semantic_error(state, 27, node);
+        return false;
+    }
+    state[L_TRANSITIONS] += 1;
+    return true;
 }
 
 // `pending_events` includes only live events. Remove a superseded retransmission timeout from
@@ -2448,6 +2470,17 @@ inline bool emit_child(
     if (!build_child(node, parent, target, kind, time, packet, error, node_state, child)) {
         return false;
     }
+#ifdef DAYS_FOLD_ENDS
+    // A busy host posts a phase-two token using the reserved end ordinal.
+    // Return the new ordinal for children emitted before the end's actual key.
+    ulong base = node * NODE_WORDS;
+    if (kind == TX_READY && node_state[base + N_KIND] == HOST &&
+        node_state[base + N_HOST_FREE] != 0) {
+        node_state[base + N_NEXT_ORIGIN] = child[E_SEQUENCE];
+        child[E_TIME] = node_state[base + N_HOST_FREE];
+        child[E_SEQUENCE] = node_state[base + N_HOST_END_SEQUENCE];
+    }
+#endif
     if (target == node) {
         return classified_push(
             node,
@@ -9936,8 +9969,10 @@ inline bool dispatch_tx_ready(
             }
         }
 #endif
+#ifndef DAYS_FOLD_ENDS
         node_state[node_base + N_SERVICE_VALID] = 1;
         copy_thread_to_device(selected, in_service, node);
+#endif
         ulong egress = node_state[node_base + N_EGRESS];
         if (egress == NONE || egress >= params[P_LINK_COUNT]) {
             set_semantic_error(error, 10, node);
@@ -9975,6 +10010,52 @@ inline bool dispatch_tx_ready(
             set_semantic_error(error, 14, node);
             return false;
         }
+#ifdef DAYS_FOLD_ENDS
+        if (scheduler_kind == SCHED_FIFO && params[P_FULL_OBSERVATIONS] == 0 &&
+            departure_time < params[P_FOLD_BEFORE]) {
+            // No event can interrupt FIFO service or read its Summary counters.
+            // Commit the end at launch, reserving its sequence before the arrival.
+            // The free time still gates the next start, even if the queue is empty.
+            ulong end[EVENT_WORDS];
+            if (!build_child(node, event, node, TX_COMPLETE, departure_time, selected,
+                    error, node_state, end)) {
+                return false;
+            }
+            uint counter = role == HOST ? N_COUNTER_1 : N_COUNTER_2;
+            if (node_state[node_base + counter] == NONE) {
+                set_semantic_error(error, 16, node);
+                return false;
+            }
+            node_state[node_base + counter] += 1;
+            if (!count_model_event(error, node) ||
+                !record_departure(node, end, error, params, summary, observation_meta,
+                    observed, departures)) {
+                return false;
+            }
+            if (role == HOST) {
+                node_state[node_base + N_HOST_FREE] = departure_time;
+                node_state[node_base + N_HOST_END_SEQUENCE] = end[E_SEQUENCE];
+            } else {
+                node_state[node_base + N_SWITCH_FREE] = departure_time;
+            }
+            if (!emit_child(node, event, target, REMOTE_ARRIVAL, arrival_time, selected,
+                    error, params, node_state, fel_meta, fel_records, remote_meta,
+                    remote_staging, stream_state, stream_records, tcp_state)) {
+                return false;
+            }
+            // Leave the queue intact until phase two, after all tied arrivals.
+            if (queue_meta[node * QUEUE_META_WORDS + 3] != 0) {
+                node_state[node_base + N_READY_PENDING] = 1;
+                return emit_child(node, event, node, TX_READY, departure_time, selected,
+                    error, params, node_state, fel_meta, fel_records, remote_meta,
+                    remote_staging, stream_state, stream_records, tcp_state);
+            }
+            return true;
+        }
+        // Keep the real in-service packet and end at cuts and in Full mode.
+        node_state[node_base + N_SERVICE_VALID] = 1;
+        copy_thread_to_device(selected, in_service, node);
+#endif
 #if DAYS_HPCC
         if (DAYS_MECHANISMS && !hpcc_int_dequeue(
                 role, node, egress, target, selected, queue_meta[node * QUEUE_META_WORDS + 4],
@@ -10414,7 +10495,11 @@ inline bool dispatch_switch_remote(
                 event,
                 node,
                 TX_READY,
+#ifdef DAYS_FOLD_ENDS
+                max(event[E_TIME], node_state[node_base + N_SWITCH_FREE]),
+#else
                 event[E_TIME],
+#endif
                 event,
                 error,
                 params,
@@ -11343,6 +11428,24 @@ inline bool dispatch_event(
     ulong node_base = node * NODE_WORDS;
     ulong role = node_state[node_base + N_KIND];
     ulong kind = event[E_KIND];
+#ifdef DAYS_FOLD_ENDS
+    if (role == HOST && node_state[node_base + N_HOST_FREE] != 0) {
+        // A phase-one timer can tie on either side. Consume the waiting start's
+        // ordinal exactly where the end would have emitted it.
+        ulong end[] = {node_state[node_base + N_HOST_FREE], event_phase(TX_COMPLETE),
+                       node, node_state[node_base + N_HOST_END_SEQUENCE]};
+        if (key_less(end, event)) {
+            node_state[node_base + N_HOST_FREE] = 0;
+            if (node_state[node_base + N_READY_PENDING] != 0) {
+                if (node_state[node_base + N_NEXT_ORIGIN] == NONE) {
+                    set_semantic_error(error, 1, node);
+                    return false;
+                }
+                node_state[node_base + N_NEXT_ORIGIN] += 1;
+            }
+        }
+    }
+#endif
 #if DAYS_HPCC
     uint arm = 8;
     if (kind == PACING_TIMER && role == HOST) {
@@ -11931,11 +12034,9 @@ kernel void days_round(
                 stream_records, summary, observation_meta, observed, tcp_state)) {
             return;
         }
-        if (state[L_TRANSITIONS] == NONE) {
-            set_semantic_error(state, 27, node);
+        if (!count_model_event(state, node)) {
             return;
         }
-        state[L_TRANSITIONS] += 1;
         dispatch_transitions += 1;
     }
 }

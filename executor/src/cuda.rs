@@ -1250,6 +1250,7 @@ pub struct CudaRun {
     /// Ascending final-plan channel capacity levels after all targeted retries.
     pub channel_stream_capacity_distribution: Vec<crate::ChannelStreamCapacityLevel>,
     pub rounds: u64,
+    /// Model events processed, including completions folded into service starts.
     pub transitions: u64,
     /// Scalar-equivalent local `TxComplete` to same-time `TxReady` continuations.
     pub same_time_continuations: u64,
