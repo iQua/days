@@ -568,11 +568,11 @@ appended runtime and diagnostic rows, as `join_two_windows` in `tests/leanguard_
 it). On a continuation alone they reject at its first arrival (`arrival without injection`).
 
 The four commands accept whole runs of `configs/leanguard/tcp_reno.toml`
-(1,374 dispatches), `configs/leanguard/sched_drr.toml` (156), `configs/leanguard/wfq_pfc.toml`
-(438), `configs/roce/roce_compute_dag.toml` (77,510), `configs/rail/rail_mini_tcp_allgather.toml`
-(40,380) and `tests/fixtures/leanguard_mixed_transport.toml` (2,360), and the `tcp_reno.toml` prefix cut at 5,001 ns (8
-dispatches). `replay` accepts that prefix followed by its continuation, with 1,374 dispatches in
-total.
+(2,022 dispatches), `configs/leanguard/sched_drr.toml` (156), `configs/leanguard/wfq_pfc.toml`
+(438), `configs/roce/roce_compute_dag.toml` (57,884), `configs/rail/rail_mini_tcp_allgather.toml`
+(40,380) and `tests/fixtures/leanguard_mixed_transport.toml` (2,324), and the `tcp_reno.toml` prefix cut at 5,001 ns (8
+dispatches). `replay` also accepts `tcp_reno.toml` cut into windows that follow each other
+(`tests/leanguard_switch_replay.rs`).
 
 Limits of witness replay:
 
