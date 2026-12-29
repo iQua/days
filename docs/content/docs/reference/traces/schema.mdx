@@ -17,8 +17,9 @@ projections use the complete canonical key:
 
 The TCP serializer sorts by this key and rejects duplicates. Some `days_*_check`
 checkers instead require the input to be in strict canonical order and
-reject an out-of-order row. Days families cover TCP Reno/CUBIC, SP,
-PFC/DRR/WRR mechanisms, AQM, DCQCN, RoCE queue pairs, and collectives.
+reject an out-of-order row. Days families cover TCP Reno and CUBIC, SP, DRR,
+WRR, WFQ, FIFO, TailDrop, PFC, ECMP, per-packet spraying, AQM, DCQCN, RoCE queue pairs and
+collectives.
 
 ## Diagnostics
 

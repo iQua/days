@@ -22,7 +22,7 @@ The Lean build (`lean/lakefile.lean`) carries these Days checkers and tools:
 
 - **Days families** (full `EventKey`): TCP (`days_tcp_check`), Static
   Priority (`days_sp_check`), and the other `days_*_check` executables for mechanisms
-  (PFC, DRR, WRR, WFQ, FIFO, TailDrop and ECMP), AQM, DCQCN, collectives, and RoCE queue pairs.
+  (PFC, DRR, WRR, WFQ, FIFO, TailDrop, ECMP and per-packet spraying), AQM, DCQCN, collectives, and RoCE queue pairs.
 - **Days witness replay**: `days_mechanisms_check replay`, `days_roce_check witnesses` and
   `days_collective_check witnesses` read every table of one Scalar run together with the
   compiler's input-only lowering tables, re-derive routes, sources, transports and collectives
@@ -55,8 +55,8 @@ stateless draw. See [LeanGuard](/docs/verification/leanguard#days-aqm-rows).
 
 `days_mechanisms_check pfc` checks each switch-link PAUSE and RESUME
 against the per-link thresholds and the controller sets of its queue.
-Host-link PFC is checked inside the RoCE sender certificate, and the paused
-priorities of WFQ and FIFO switch queues inside their scheduling rows.
+Witness replay checks host-link PFC. The paused priorities of WFQ and FIFO
+switch queues are checked inside their scheduling rows.
 
 ### DCQCN (`dcqcn_events.csv`)
 
