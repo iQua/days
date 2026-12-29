@@ -48,16 +48,25 @@ before it) are `CollectiveSpec.Waits.previous`; this file defines `CollectiveSpe
 * Ranks are hosts, and groups are matched by host: a dependent at host `h` waits for each
   listed group at its rank on `h`. Groups of different sizes and rank orders may follow each
   other. A listed group that does not run at `h` contributes nothing there.
-* Completion is per stage: a sent message completes at the acknowledgement of its last byte
-  (local) and a received one at the in-order delivery of its last byte (inbound). A join
-  waits for a set of stages; each stage counts once, and the bytes a join waits for are the
-  sum over its distinct inbound stages.
+* A compute group is a delay, with no queue for the GPU. Two ready groups can
+  overlap even on one stream. A stream number affects device sizing. Use `after`
+  to order the groups. ASTRA-sim's `Workload.cc` and `HardwareResource.cc` serialize
+  work that uses the same compute resource.
+* On the network, the sender completes at the acknowledgement of the last byte
+  and the receiver at its in-order delivery. For an NVLink stage notification,
+  the sender completes when its timer fires. That timer covers the message delay
+  minus the lane latency, just 1 ns for the shortest message on the lane. A
+  dependent send can start while the notification is still on its way. The
+  receiver waits for delivery. A join counts each distinct inbound stage once.
 * An all-to-all rank with nothing to send has no local send to wait for, so its completion
   also takes its own release: the waits its all-to-all has at that host.
 * A collective that follows other groups follows at least one compute group, and a listed
   collective has at least two ranks. Chakra and MPI have no such rules.
-* A collective's ranks start at all its hosts, a send/recv at its sender only; every host where
-  a group starts must run a listed group, and every listed group must run at one of them.
+* A send/recv starts at its sender and a broadcast at its root. Other collectives
+  start at all ranks. Only the starting hosts import the `after` waits. A relay
+  can forward a broadcast stripe and finish before the group named at its own
+  host finishes. Every starting host must run a listed group when the list is
+  nonempty, and every listed group must run at a starting host.
 -/
 
 namespace DependencySpec

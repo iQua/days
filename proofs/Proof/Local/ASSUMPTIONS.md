@@ -25,31 +25,29 @@ network and states that meet all premises. The arrival and the completions in it
 ECN ramp, and [ReadyCase.lean](ReadyCase.lean) starts a packet at a DRR port. Both are in `Full`, without PFC and credits.
 No call with WFQ, PFC or credits is evaluated.
 
-An arrival at a host covers all kinds of packets but those of HPCC, which come below: TCP and DCTCP, DCQCN with its CNPs, RoCE with
-go-back-N and with selective repeat, pauses, credits, the end of a stage, and packets without a transport. It covers
-what follows the arrival at the host: the transition of the sender, new and repeated segments,
-the reply, the ledger of sent segments, timers, and the stages of a collective that it completes or starts.
+An arrival at a host covers TCP and DCTCP, RoCE with go-back-N and with selective repeat, pauses, credits, the end of a stage,
+and packets without a transport. The proof covers the sender transition, new and repeated segments, the reply,
+the ledger of sent segments, timers, and the stages of a collective that the arrival completes or starts. HPCC is covered below.
 This handler treats a packet of Swift as one without a transport. In a run with Swift, another handler takes it (see below).
 [TcpCase.lean](TcpCase.lean) has an acknowledgment that takes a segment out of the ledger and sends a new one.
 
-The other handlers of a host cover the first packet of a source (constant, TCP, or put into the image), a pacing timer (of a queue pair with
-go-back-N or selective repeat, of a DCQCN sender, of a sender with a rate, and the two that end a stage of a
-collective), a retransmission timeout of TCP and of a queue pair, and the start of a transmission.
+The other host handlers cover the first packet of a source (constant, TCP, or put into the image), queue-pair pacing timers,
+the two timers that end collective stages, retransmission timeouts of TCP and queue pairs, and the start of a transmission.
 A queue pair makes no packet at its pacing timer. The timer puts the pair into the line of senders at the card of its host, and wakes the
 card. The start then takes either a packet that waits in the queue or the pair whose turn it is. In the second case the same call builds the next
 packet of the pair, puts it into the table and starts to send it ([HostFrame.lean](HostFrame.lean)). So a start can make a packet with a new number, and in
 a run with spraying it draws the path choice of this packet.
 [PairCase.lean](PairCase.lean) has three states of a host that differ in the queue, the card and the timer. Six calls start from them: a pacing timer, a timeout, a start that
 takes a packet from the queue, and one that builds a packet, all with selective repeat; and at a host without selective repeat
-the first packet of a constant source and an arrival. No call of a DCQCN sender, of a sender
-with a rate, or of the stages of a collective is evaluated there.
+the first packet of a constant source and an arrival. These examples do not evaluate the stages of a collective.
 
 All nine cover a run with spraying. When a data packet of a sprayed flow starts, its host chooses a path and keeps the
-choice in a table; each switch on the way reads it, and the last node drops it. The serial engine has one table of flows and one of
+choice in a table. A receiver copies that choice under the id of each reply. The reply uses the rank of the data packet
+with the host slots exchanged. Each switch on the way reads the choice, and the last node drops it. The serial engine has one table of flows and one of
 choices. A worker has the flows that its host sends and the choices of the packets in its own table. `Sprays` in `Part` says how
-they belong together. [SprayCase.lean](SprayCase.lean) has a state of a run with spraying from which five calls start: a packet that gets its choice
-from a constant source, one that gets it from a pacing timer, the start of a packet that waits with its choice, an arrival at
-a switch where the choice decides the port, and an arrival at a host, where the choice is dropped. No start that builds a packet of a sprayed flow is evaluated, and no call that carries the choice of a packet back in an acknowledgment.
+they belong together. [SprayCase.lean](SprayCase.lean) evaluates five calls from one state. Two constant sources choose paths for their
+packets. One already has a pending `TxReady` and the other wakes its idle link. The other calls start a packet that waits with its choice,
+deliver a packet to a switch where the choice decides the port, and deliver one to a host where the choice is dropped. No start that builds a packet of a sprayed flow is evaluated, and no call that carries the choice of a packet back in an acknowledgment.
 
 In a run with Swift the serial engine calls another dispatcher (`dispatch_swift_selected`), which treats four events of a host in its own way: an arrival, a
 start, a pacing timer and a timeout. [SwiftCall.lean](SwiftCall.lean) has the theorems about them. A worker calls this dispatcher only
@@ -130,7 +128,7 @@ a whole run with HPCC.
   packet, because `Part` asks for an exact copy of a packet that the worker does not transmit.
 - **What a run with spraying adds.** The two engines run the same variant of a handler, so the constant `SPRAY` is the same in
   both calls, and it is set exactly if the state has a sprayer (`on`). There are six more premises. In a run without spraying they are all trivial:
-  - `ready`: a data packet of a sprayed flow that waits at the host, or that the switch has, has its choice in the serial table. Without a choice, both
+  - `ready`: a data packet or reply of a sprayed flow that waits at the host, or that the switch has, has its choice in the serial table. Without a choice, both
     engines take the route of the image. But a worker looks only into its own table, so the two could differ in what they do later.
     The serial proofs have this (`InRun` in [InRun.lean](../Dispatch/InRun.lean)). It is a fact about the serial state alone.
   - `steered`, for a start at a host: the sprayer has a state for each flow of the image, at the place of its number. A start that builds a packet draws the choice from it, so
@@ -144,12 +142,11 @@ a whole run with HPCC.
     That no such acknowledgment is on the way needs an invariant of the serial run.
   - `starts`, for the first packet of a source: a data packet that starts at a host belongs to a flow of this host. The
     validator checks it for the packets of the image, and a source makes only packets of its own flow.
-  - `bare`, for a pacing timer: the packet of the timer has no choice yet, unless it is a token. It was not sent before. The serial proofs
-    have this (`unnoted` in [InRun.lean](../Dispatch/InRun.lean)). It is a fact about the serial state alone.
-- **`absent`: a packet that starts at a host is in no table of another worker.** The theorems about the first packet of a source and about a
-  pacing timer have this premise in the place of `away`. The call may give the packet a choice, and then a worker with the
-  same packet would lack it. This is a fact about the tables of the other workers. It holds because a packet reaches another worker only by a message,
-  and the messages about a packet come after its start.
+  - `bare` says that the packet of a stage timer has no path choice. The timer packet has never been sent.
+    This follows from `unnoted` in [InRun.lean](../Dispatch/InRun.lean).
+- **`absent` gives the host exclusive access to a packet starting at its source or carried by a stage timer.**
+  The host may choose a path for the packet. Another worker with a copy would lack that choice.
+  The packet reaches another worker only by a message after its start.
 - **What the worker does with the sprayer outside the handlers is not covered**: how a worker's tables are taken from the image,
   the choice that a message to another worker carries, and the list of departed choices (`departed`), which `Part` leaves free.
 - **What a run with Swift adds.** There are seven more premises. The last one is for the theorem about another LP.

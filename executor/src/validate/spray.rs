@@ -536,7 +536,6 @@ pub(crate) const fn packet_needs_spray_choice(kind: PacketKind) -> bool {
             kind,
             PacketKind::Feedback
                 | PacketKind::TcpAck(_)
-                | PacketKind::DcqcnCnp(_)
                 | PacketKind::RoceSelectiveAck(_)
                 | PacketKind::RoceSelectiveNack(_)
                 | PacketKind::RoceNsccAck(_)
@@ -604,25 +603,25 @@ fn validate_live_packet_choices(
     Ok(())
 }
 
-/// Decodes a live data packet's exact sprayed forward route if `image.spray` is enabled and the
+/// Decodes a live packet's exact route in either direction if `image.spray` is enabled and the
 /// packet carries a committed choice; returns `None` to fall back to `flow.route` / `reverse_route`.
-pub(super) fn live_sprayed_data_path(
+pub(super) fn live_sprayed_path(
     image: &SimulationImage,
     packet: &crate::PacketDescriptor,
 ) -> Option<crate::spray::DecodedPath> {
     let spray = image.spray.as_deref()?;
-    sprayed_data_path(image.seed, spray, &spray.packet_choices, packet)
+    sprayed_path(image.seed, spray, &spray.packet_choices, packet)
 }
 
-/// Whether the packet is data of a sprayed flow. Its path follows its choice once it has one.
-pub(super) fn is_sprayed_data(image: &SimulationImage, packet: &crate::PacketDescriptor) -> bool {
+/// Whether a sprayed packet takes a path. Its path follows its choice once it has one.
+pub(super) fn is_sprayed_packet(image: &SimulationImage, packet: &crate::PacketDescriptor) -> bool {
     image.spray.as_deref().is_some_and(|spray| {
-        packet.kind.is_data()
+        packet_needs_spray_choice(packet.kind)
             && (spray.flows.get(packet.flow.0 as usize)).is_some_and(|flow| flow.routed)
     })
 }
 
-/// The links an observed packet follows. A data packet of a sprayed flow follows the path of its
+/// The links an observed packet follows. A sprayed packet follows the path of its
 /// recorded choice, so its route is empty before its first departure. `spray` is the image's seed
 /// and spray tables.
 pub fn observed_route<'a>(
@@ -633,25 +632,24 @@ pub fn observed_route<'a>(
 ) -> Cow<'a, [LinkId]> {
     let slot = packet.flow.0 as usize;
     if let Some((seed, spray)) = spray.filter(|(_, spray)| spray.flows[slot].routed) {
-        if packet.kind.is_data() {
+        if packet_needs_spray_choice(packet.kind) {
             let choices = (result.spray.as_deref()).map_or(&[][..], |run| &run.observed_choices);
-            return sprayed_data_path(seed, spray, choices, packet)
-                .map_or(Cow::Borrowed(&[]), |path| {
-                    Cow::Owned(path.links[..path.len as usize].to_vec())
-                });
+            return sprayed_path(seed, spray, choices, packet).map_or(Cow::Borrowed(&[]), |path| {
+                Cow::Owned(path.links[..path.len as usize].to_vec())
+            });
         }
     }
     Cow::Borrowed(super::packet_route(&flows[slot], packet.kind))
 }
 
-/// Decodes a data packet's sprayed forward route from its entry in `choices`.
-fn sprayed_data_path(
+/// Decodes a packet's sprayed route from its entry in `choices`.
+fn sprayed_path(
     seed: u64,
     spray: &SprayImage,
     choices: &[SprayPacketChoice],
     packet: &crate::PacketDescriptor,
 ) -> Option<crate::spray::DecodedPath> {
-    if !packet.kind.is_data() {
+    if !packet_needs_spray_choice(packet.kind) {
         return None;
     }
     let sf = spray.flows.get(packet.flow.0 as usize)?;
@@ -672,78 +670,56 @@ fn sprayed_data_path(
         dst_sw,
         choice,
     )?;
-    decode_path_links(
-        &spray.fabric,
-        sf.src_slot as usize,
-        sf.dst_slot as usize,
-        rank,
-    )
+    let (src, dst) = sf.slots(!packet.kind.is_data());
+    decode_path_links(&spray.fabric, src, dst, rank)
 }
 
-/// Invokes `f(link_id, target_lp)` for every forward `(link, target_lp)` hop in the union of
-/// candidate paths of `flow` (using `collect_pair_forward_hops` when `image.spray` is present,
-/// or `flow.route` otherwise).
-pub(super) fn for_each_forward_hop(
-    image: &SimulationImage,
-    flow: &FlowDescriptor,
-    mut f: impl FnMut(LinkId, NodeId),
-) {
-    if let Some(spray) = image.spray.as_deref() {
-        if let Some(sf) = spray.flows.get(flow.id.0 as usize).filter(|sf| sf.routed) {
-            let mut hops = Vec::new();
-            if collect_pair_forward_hops(
-                &spray.fabric,
-                sf.src_slot as usize,
-                sf.dst_slot as usize,
-                &mut hops,
-            ) {
-                for (link_id, next_opt) in hops {
-                    let target = match next_opt {
-                        Some(next_id) => image.links[next_id.0 as usize].source,
-                        None => flow.target,
-                    };
-                    f(link_id, target);
+impl SimulationImage {
+    /// Adjacent links for this direction, once per possible queue transition.
+    pub(super) fn route_edges<'a>(
+        &self,
+        flow: &'a FlowDescriptor,
+        reply: bool,
+    ) -> impl Iterator<Item = (LinkId, Option<LinkId>)> + 'a {
+        let mut edges = Vec::new();
+        let fixed: &[LinkId] = match &self.spray {
+            Some(plan) => {
+                if let Some(pair) = plan.flows.get(flow.id.0 as usize).filter(|p| p.routed) {
+                    let (src, dst) = pair.slots(reply);
+                    collect_pair_forward_hops(&plan.fabric, src, dst, &mut edges);
                 }
-                return;
+                &[]
             }
-        }
+            None if reply => &flow.reverse_route,
+            None => &flow.route,
+        };
+        let path = (0..fixed.len()).map(move |i| (fixed[i], fixed.get(i + 1).copied()));
+        edges.into_iter().chain(path)
     }
-    for (index, &link_id) in flow.route.iter().enumerate() {
-        let target = flow
-            .route
-            .get(index + 1)
-            .map_or(flow.target, |next| image.links[next.0 as usize].source);
-        f(link_id, target);
-    }
-}
 
-/// Invokes `f(link_id)` for every distinct forward link reachable by `flow`.
-pub(super) fn for_each_forward_link(
-    image: &SimulationImage,
-    flow: &FlowDescriptor,
-    mut f: impl FnMut(LinkId),
-) {
-    if let Some(spray) = image.spray.as_deref() {
-        if let Some(sf) = spray.flows.get(flow.id.0 as usize).filter(|sf| sf.routed) {
-            let mut hops = Vec::new();
-            if collect_pair_forward_hops(
-                &spray.fabric,
-                sf.src_slot as usize,
-                sf.dst_slot as usize,
-                &mut hops,
-            ) {
-                let mut seen = BTreeSet::new();
-                for (link_id, _) in hops {
-                    if seen.insert(link_id) {
-                        f(link_id);
-                    }
-                }
-                return;
+    pub(crate) fn route_hops<'a>(
+        &'a self,
+        flow: &'a FlowDescriptor,
+        reply: bool,
+    ) -> impl Iterator<Item = (LinkId, NodeId)> + 'a {
+        let end = if reply { flow.source } else { flow.target };
+        self.route_edges(flow, reply)
+            .map(move |(link, next)| (link, next.map_or(end, |n| self.links[n.0 as usize].source)))
+    }
+
+    /// A producer transmits once per packet even if several queues are reachable.
+    #[inline]
+    pub(crate) fn link_union<'a>(&self, flow: &'a FlowDescriptor, back: bool) -> Cow<'a, [LinkId]> {
+        match &self.spray {
+            None if back => Cow::Borrowed(&flow.reverse_route),
+            None => Cow::Borrowed(&flow.route),
+            Some(_) => {
+                let mut links: Vec<_> = self.route_edges(flow, back).map(|(id, _)| id).collect();
+                links.sort_unstable();
+                links.dedup();
+                Cow::Owned(links)
             }
         }
-    }
-    for &link_id in &flow.route {
-        f(link_id);
     }
 }
 

@@ -47,9 +47,6 @@ mutate descriptor-id "$descriptors" Descriptor.descriptors_loop_spec \
 mutate descriptor-source "$descriptors" Descriptor.descriptors_loop_spec \
   '            source: nodes.host(flow.source),' '            source: nodes.host(flow.target),' \
   'Type mismatch'
-mutate cnp-priority "$compile" Descriptor.feedback_spec \
-  '            TrafficKind::Dcqcn(dcqcn) => dcqcn.cnp_priority,' \
-  '            TrafficKind::Dcqcn(_) => priority,' 'unsolved goals'
 mutate admission-count "$admission" Admission.count_inv \
   '        CollectiveAlgorithm::SendRecv => (2, 2),' '        CollectiveAlgorithm::SendRecv => (2, 3),' \
   'scalar_tac failed'

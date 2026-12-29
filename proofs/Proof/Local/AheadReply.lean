@@ -16,19 +16,9 @@ variable {F : Moving} {W : Way} {g k : State} {l : Option image.HostPfcState}
   unfold scalar.host.TransitionState.host_credit_return_arrival
   walk
 
-@[agree] theorem host_host_dcqcn_cnp_arrival_follow {node : image.NodeDescriptor} {parent : event.Event} {packet : image.PacketDescriptor} {net} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
-    Follow (Steps fun a b x y => a = b ∧ Beside W net x y) (scalar.host.TransitionState.host_dcqcn_cnp_arrival false g node parent packet) (scalar.host.TransitionState.host_dcqcn_cnp_arrival false k node parent packet) := by
-  unfold scalar.host.TransitionState.host_dcqcn_cnp_arrival
-  walk
-
 @[agree] theorem host_send_reply_follow {node : image.NodeDescriptor} {parent : event.Event} {reply : image.PacketDescriptor} {echoed : Option Std.U32} {ready : Bool} {children : alloc.vec.Vec event.Event} {net} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
     Follow (Steps fun a b x y => a = b ∧ ∃ g' k' r, x = (g', r) ∧ y = (k', r) ∧ Beside W net g' k') (scalar.host.TransitionState.send_reply false g node parent reply echoed ready children) (scalar.host.TransitionState.send_reply false k node parent reply echoed ready children) := by
   unfold scalar.host.TransitionState.send_reply
-  walk
-
-@[agree] theorem host_host_dcqcn_data_arrival_follow {node : image.NodeDescriptor} {parent : event.Event} {packet : image.PacketDescriptor} {position : Std.Usize} {children : alloc.vec.Vec event.Event} {net} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
-    Follow (Steps fun a b x y => a = b ∧ ∃ g' k' r, x = (g', r) ∧ y = (k', r) ∧ Beside W net g' k') (scalar.host.TransitionState.host_dcqcn_data_arrival false g node parent packet position children) (scalar.host.TransitionState.host_dcqcn_data_arrival false k node parent packet position children) := by
-  unfold scalar.host.TransitionState.host_dcqcn_data_arrival
   walk
 
 @[agree] theorem host_host_notify_arrival_follow {node : image.NodeDescriptor} {parent : event.Event} {packet : image.PacketDescriptor} {children : alloc.vec.Vec event.Event} {net} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :

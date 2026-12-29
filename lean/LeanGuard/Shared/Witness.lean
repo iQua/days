@@ -59,7 +59,6 @@ structure Packet where
   ackedBytes : Option Nat
   echoTime : Option Nat
   ceEcho : Option Bool
-  trigger : Option Nat
   controlledLink : Option Nat
   priority : Option Nat
   pause : Option Bool
@@ -112,14 +111,14 @@ def parseEvents (csv : String) : Except String (List EventRow) :=
         ← parseOpt bit (← get "ce"), ← ids (← get "enqueued")⟩
 
 def parsePackets (csv : String) : Except String (List Packet) :=
-  rows csv "at,payload,flow_id,kind,size_bytes,ce,sequence,sent_time_ns,retransmission,ack,acked_bytes,echo_ns,ce_echo,trigger_payload,controlled_link,priority,pause"
+  rows csv "at,payload,flow_id,kind,size_bytes,ce,sequence,sent_time_ns,retransmission,ack,acked_bytes,echo_ns,ce_echo,controlled_link,priority,pause"
     fun _ get => do
       let opt := fun name => do parseOpt u64 (← get name)
       return ⟨← stamp (← get "at"), ← u64 (← get "payload"), ← u64 (← get "flow_id"),
         ← get "kind", ← u64 (← get "size_bytes"), ← bit (← get "ce"),
         ← opt "sequence", ← opt "sent_time_ns", ← parseOpt bit (← get "retransmission"),
         ← opt "ack", ← opt "acked_bytes", ← opt "echo_ns", ← parseOpt bit (← get "ce_echo"),
-        ← opt "trigger_payload", ← opt "controlled_link", ← opt "priority",
+        ← opt "controlled_link", ← opt "priority",
         ← parseOpt bit (← get "pause")⟩
 
 /-- Structural conservation only. Protocol replay must derive which children are due. -/

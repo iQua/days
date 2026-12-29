@@ -366,6 +366,15 @@ def senderSchema : List String := [
 def parseSenderCsv (content : String) (allowEmpty := false) : Except String (List SenderRow) :=
   parseCsvRows content senderSchema parseSenderRow allowEmpty
 
+/-- The trace stores times in 64 bits. The protocol uses natural numbers.
+A later deadline stays armed at the end of the clock so that an ACK can still
+cancel it. A cancelled deadline already came from the previous trace state. -/
+def onClock (step : RoceSelective.SelectiveSenderState × RoceSelective.TimerChange) :
+    RoceSelective.SelectiveSenderState × RoceSelective.TimerChange :=
+  let time := fun d : Nat => min d (2 ^ 64 - 1)
+  ({ step.1 with activeTimer := step.1.activeTimer.map fun t => { t with deadlineNs := time t.deadlineNs } },
+   { step.2 with armedDeadlineNs := step.2.armedDeadlineNs.map time })
+
 /-- The step of the specification for a selective sender row. `rate` is the rate after the controller's
 step. An illegal reply has none, and so has a row that lacks its input or its end. -/
 def replaySenderStep (row : SenderRow) (rate stop : Nat) (state : RoceSelective.SelectiveSenderState) :
@@ -389,9 +398,9 @@ def replaySenderStep (row : SenderRow) (rate stop : Nat) (state : RoceSelective.
         else
           let nack : RoceSelective.SelectiveNack :=
             { targetOrd := psn / mtu, targetPsn := psn, ceEcho := row.inputCeEcho.getD false }
-          (RoceSelective.onNack row.config rate now stop nack state).map fun (after, _) => (after, none)
+          (RoceSelective.onNack row.config rate now stop nack state).map fun step => ((onClock step).1, none)
   | .timeout =>
-      some ((RoceSelective.onTimeout row.config rate now stop state.timerGeneration state).1, none)
+      some ((onClock (RoceSelective.onTimeout row.config rate now stop state.timerGeneration state)).1, none)
 
 /-- The event that a row of this kind comes from, and what it needs of the sender. -/
 def checkSenderShape (row : SenderRow) (state : RoceSelective.SelectiveSenderState) : Except String Unit := do

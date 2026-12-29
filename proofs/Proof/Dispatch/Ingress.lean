@@ -25,7 +25,7 @@ def ledOver (net : image.SimulationImage) (terminal node : event.NodeId) :
 def cameOver (net : image.SimulationImage) (via : Option spray.DecodedPath) (node : event.NodeId)
     (packet : image.PacketDescriptor) : Option (Option event.LinkId) :=
   (flowOf net packet.flow).map fun f => match via with
-    | some path => ledOver net f.target node (path.links.val.take path.len.val)
+    | some path => ledOver net (if forward packet.kind then f.target else f.source) node (path.links.val.take path.len.val)
     | none => if forward packet.kind then ledOver net f.target node f.route.val
         else ledOver net f.source node f.reverse_route.val
 
@@ -241,11 +241,14 @@ theorem came {SPRAY : Bool} {x : Rust} {packet : image.PacketDescriptor} {node :
         rw [forward_of data]; dsimp only
         rw [ite_eq_right (by simp), ← whole read]; exact either run
     | some path =>
-      obtain ⟨n, cut', run⟩ := bound run
-      cases same cut'
-      obtain ⟨route, cut, run⟩ := bound run
-      have cut := cut_links cut
-      dsimp only
-      rw [← cut]; exact either run
+      obtain ⟨d, data, run⟩ := bound run
+      rw [forward_of data]
+      cases d <;> simp only [Bool.false_eq_true, ite_false, ite_true] at run ⊢
+      all_goals
+        obtain ⟨n, cut', run⟩ := bound run
+        cases same cut'
+        obtain ⟨route, cut, run⟩ := bound run
+        have cut := cut_links cut
+        rw [← cut]; exact either run
 
 end DispatchProof.SwitchReady

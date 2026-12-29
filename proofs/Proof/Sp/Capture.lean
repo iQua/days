@@ -34,8 +34,8 @@ structure Feedback where
   links : Nat
   slots : List (List Nat)
   pending : List (List Nat)
-  cnp : List Nat
-  other : List Nat
+  ack : List Nat
+  timer : List Nat
   rows : List (List String)
   deriving DecidableEq
 
@@ -62,16 +62,22 @@ def split : FlowDescriptor :=
   ⟨0#u64, 0#u64, 1#u64, 0#u8, 1#u8, false,
     alloc.vec.Vec.from [0#u64, 3#u64, 4#u64] (by simp; scalar_tac),
     alloc.vec.Vec.from [1#u64, 5#u64, 2#u64] (by simp; scalar_tac)⟩
-def trigger := 0#u64
-def cnp : PacketDescriptor := ⟨1#u64, 0#u64, 64#u64, false, .DcqcnCnp ⟨trigger⟩⟩
-def otherData : PacketDescriptor := ⟨6#u64, 0#u64, 1000#u64, false, .Data⟩
-def splitPackets := [cnp, otherData]
+def ackHeader : RoceAckHeader :=
+  { acknowledgment := 1000#u64, echoed_sent_time_ns := 0#u64,
+    acknowledged_bytes := 1000#u32, ce_echo := true }
+def ack : PacketDescriptor :=
+  { id := 1#u64, flow := split.id, size_bytes := 64#u64, ecn_marked := false,
+    kind := .RoceAck ackHeader }
+def timer : PacketDescriptor :=
+  { id := 0#u64, flow := split.id, size_bytes := 0#u64, ecn_marked := false,
+    kind := .RocePacingTimer }
+def splitPackets := [timer, ack]
 def feedbackTable := Slice.from [7#u64] (by simp; scalar_tac)
-def complete : Event := ⟨⟨758#u64, 1#u16, 2#u64, 1#u64⟩, 2#u64, .TxComplete, cnp.id⟩
+def complete : Event := ⟨⟨758#u64, 1#u16, 2#u64, 1#u64⟩, 2#u64, .TxComplete, ack.id⟩
 
 def splitEvents : List Event := [complete,
-  ⟨⟨858#u64, 0#u16, 2#u64, 2#u64⟩, 0#u64, .RemoteArrival, cnp.id⟩,
-  ⟨⟨1000#u64, 1#u16, 0#u64, 1#u64⟩, 0#u64, .PacingTimer, otherData.id⟩]
+  ⟨⟨800#u64, 1#u16, 0#u64, 2#u64⟩, 0#u64, .PacingTimer, timer.id⟩,
+  ⟨⟨858#u64, 0#u16, 2#u64, 2#u64⟩, 0#u64, .RemoteArrival, ack.id⟩]
 
 private def eventCode : EventKind → Nat
   | .PacketArrival => 0
@@ -121,14 +127,15 @@ def bypassCut : ServiceCut :=
 def feedbackCut : Feedback :=
   let data := row 2 (some 100000000000) feedbackTable
   let time := complete.key.time_ns.val
-  ⟨flowRow split, table feedbackTable, 6, [[5, 5, 0], [2, 2, cnp.id.val + 1]],
+  ⟨flowRow split, table feedbackTable, 6, [[5, 5, 0], [2, 2, ack.id.val + 1]],
     splitEvents.map (fun e => [e.target.val, e.payload.val, e.key.time_ns.val, e.key.phase.val,
       e.key.origin_node.val, e.key.origin_seq.val, eventCode e.kind]),
-    [cnp.id.val, cnp.flow.val, cnp.size_bytes.val, trigger.val],
-    [otherData.id.val, otherData.flow.val, otherData.size_bytes.val,
-      if otherData.ecn_marked then 1 else 0],
-    [data none "initial_in_service" (some time) (split, cnp),
-      data (some complete) "depart" (some time) (split, cnp)]⟩
+    [ack.id.val, ack.flow.val, ack.size_bytes.val, ackHeader.acknowledgment.val,
+      ackHeader.echoed_sent_time_ns.val, ackHeader.acknowledged_bytes.val,
+      if ackHeader.ce_echo then 1 else 0],
+    [timer.id.val, timer.flow.val, timer.size_bytes.val, if timer.ecn_marked then 1 else 0],
+    [data none "initial_in_service" (some time) (split, ack),
+      data (some complete) "depart" (some time) (split, ack)]⟩
 
 def tiedTable := alloc.vec.Vec.from [7#u64, 7#u64] (by simp; scalar_tac)
 def tieLink := PfcControl.Validated.Witness.link 11#u64 8#u64

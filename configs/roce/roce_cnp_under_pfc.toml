@@ -1,8 +1,8 @@
-# Opposing incasts on the four-switch line of configs/dcqcn/dcqcn_multi_zero_xoff.toml.
+# Opposing incasts on a four-switch line.
 # Hosts 2 and 3 send to host 0 while hosts 0 and 1 send to host 3 at 1 Gbps.
 # Class 0 carries both data and feedback, so PFC can pause feedback from the other incast.
 # ACKs and NACKs echo ECN marks. tests/roce_fixtures.rs checks for echoes, pauses,
-# completion of all four queue pairs and zero standalone CNPs.
+# and completion of all four queue pairs.
 seed = 42
 edges = [[0, 1], [1, 2], [2, 3]]
 hosts = [0, 1, 2, 3]

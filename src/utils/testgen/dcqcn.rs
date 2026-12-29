@@ -12,7 +12,6 @@ pub const DCQCN_ALPHA_ONE_Q63: u64 = 1_u64 << 63;
 pub struct DcqcnTraceSummary {
     pub total_rows: usize,
     pub feedback_rows: usize,
-    pub tick_rows: usize,
     pub advance_rows: usize,
     pub frozen_rows: usize,
     pub armed_rows: usize,
@@ -88,7 +87,7 @@ fn update_max(slot: &mut Option<u64>, value: u64) {
     *slot = Some(slot.map_or(value, |cur| cur.max(value)));
 }
 
-/// Analyzes Days' 45-column `dcqcn_transitions_csv` (`feedback`, `tick`, `advance`) and
+/// Analyzes Days' 45-column `dcqcn_transitions_csv` (`feedback`, `advance`) and
 /// derives steering features for goal-directed DCQCN calibration.
 pub fn analyze_dcqcn_trace(path: &Path) -> Result<DcqcnTraceSummary, String> {
     let (mut reader, index) = open_csv(path)?;
@@ -102,7 +101,7 @@ pub fn analyze_dcqcn_trace(path: &Path) -> Result<DcqcnTraceSummary, String> {
             Some(value) if !value.is_empty() => value.to_ascii_lowercase(),
             _ => continue,
         };
-        if !matches!(kind.as_str(), "feedback" | "tick" | "advance") {
+        if !matches!(kind.as_str(), "feedback" | "advance") {
             continue;
         }
 
@@ -309,21 +308,6 @@ pub fn analyze_dcqcn_trace(path: &Path) -> Result<DcqcnTraceSummary, String> {
                 };
                 summary.observed_coverpoints.insert(cp.to_string());
             }
-            "tick" => {
-                summary.tick_rows += 1;
-                let cp = if frozen {
-                    if before_armed {
-                        "freeze_armed"
-                    } else {
-                        "freeze_unarmed"
-                    }
-                } else if increase_fires > 0 || decrease_cuts > 0 {
-                    "tick_rate_update"
-                } else {
-                    "tick_idle"
-                };
-                summary.observed_coverpoints.insert(cp.to_string());
-            }
             "advance" => {
                 summary.advance_rows += 1;
                 if frozen {
@@ -370,7 +354,7 @@ mod tests {
             a = DCQCN_ALPHA_ONE_Q63
         );
         let row2 = format!(
-            "6000,1,0,2,0,0,tick,6001,0,4,0,1,10000000000,1000000000,20000000000,500000000,1000000000,4611686018427387904,1000,4000,100000,1,0,{a},10000000000,10000000000,2000,5001,0,0,1,0,1,0,576460752303423488,9687500000,10000000000,6000,9001,105001,0,1,0,0,1\n",
+            "6000,1,0,2,0,0,advance,6001,0,4,0,1,10000000000,1000000000,20000000000,500000000,1000000000,4611686018427387904,1000,4000,100000,1,0,{a},10000000000,10000000000,2000,5001,0,0,1,0,1,0,576460752303423488,9687500000,10000000000,6000,9001,105001,0,1,0,0,1\n",
             a = DCQCN_ALPHA_ONE_Q63
         );
         let row3 = "10000,0,0,3,0,0,advance,10000,1,4,0,0,10000000000,1000000000,20000000000,500000000,1000000000,4611686018427387904,1000,4000,100000,1,0,576460752303423488,9687500000,10000000000,6000,9001,105001,0,1,0,0,1,36028797018963968,9687500000,10000000000,10000,13001,105001,0,1,0,0,1\n";
@@ -379,8 +363,7 @@ mod tests {
         let summary = analyze_dcqcn_trace(&path).expect("analyze");
         assert_eq!(summary.total_rows, 3);
         assert_eq!(summary.feedback_rows, 1);
-        assert_eq!(summary.tick_rows, 1);
-        assert_eq!(summary.advance_rows, 1);
+        assert_eq!(summary.advance_rows, 2);
         assert_eq!(summary.frozen_rows, 1);
         assert_eq!(summary.total_decrease_cuts, 1);
         assert_eq!(summary.min_after_alpha_q63, Some(36_028_797_018_963_968));
@@ -391,7 +374,7 @@ mod tests {
         assert_eq!(summary.min_inc_dec_gap_ns, Some(92_000));
         assert_eq!(summary.stages_short_of_hyper, 3);
         assert!(summary.observed_coverpoints.contains("first_feedback_arm"));
-        assert!(summary.observed_coverpoints.contains("tick_rate_update"));
+        assert!(summary.observed_coverpoints.contains("advance_rate_update"));
         assert!(summary.observed_coverpoints.contains("freeze_armed"));
     }
 }

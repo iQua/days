@@ -253,9 +253,6 @@ fn rewrite(
         for rx in &mut host.tcp_receivers {
             rx.flow.0 += flow_offset;
         }
-        for rx in host.dcqcn_receivers.iter_mut().flatten() {
-            rx.flow.0 += flow_offset;
-        }
         for rx in host.roce_receivers.iter_mut().flatten() {
             rx.flow.0 += flow_offset;
         }
@@ -333,12 +330,6 @@ fn append_host(host: &mut HostState, mut new: HostState) {
     if !new.tcp_receivers.is_empty() {
         let all = host.tcp_receivers.iter().chain(&new.tcp_receivers);
         host.tcp_receivers = all.cloned().collect::<Vec<_>>().into();
-    }
-    if let Some(receivers) = new.dcqcn_receivers {
-        let mut all = host.dcqcn_receivers.take().unwrap_or_default().into_vec();
-        all.reserve_exact(receivers.len());
-        all.extend(receivers.into_vec());
-        host.dcqcn_receivers = Some(all.into_boxed_slice());
     }
     if let Some(receivers) = new.roce_receivers {
         let mut all = host.roce_receivers.take().unwrap_or_default().into_vec();

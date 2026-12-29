@@ -8,15 +8,15 @@ import Proof.Swift.State
 
 /-! # The senders of an accepted image are in states of their specifications
 
-The theorems about the steps of a run start from `OnSpec.SendersStand`: each queue pair is in a state that its specification allows, a
-queue pair whose stage has not started has sent nothing, and each DCQCN source is admitted. The validator checks each sender once, by
-its transport. This file proves `SendersStand` for each host from these checks. -/
+The theorems about the steps of a run start from `OnSpec.SendersStand`. Each queue pair is in a state that its specification allows,
+each queue pair whose stage has not started has sent nothing, and each constant source without a stage has consistent counters.
+This file proves `SendersStand` for each host from the checks of its senders. -/
 
 namespace DispatchProof.Accept
 
 open Aeneas Aeneas.Std Result RustTime
 open DispatchProof.Start (Image Bounded)
-open DispatchProof.OnSpec (QueuePair PairStands PairFresh SendersStand Dormant Fed)
+open DispatchProof.OnSpec (QueuePair PairStands PairFresh SendersStand Dormant)
 open Completion (bound same)
 
 variable {im : Image} {stop : U64} {sel : Option roce_selective.HostSelectiveRoceState} {g : image.FlowGeneratorState}
@@ -140,28 +140,23 @@ theorem pair_fresh (bounded : ∀ r, g.kind = .Roce r → validate.qp.mode r = o
     exact nomatch (SwiftProof.validate_sender_timers_sound turn).free
 
 /-- **The senders of each host of an accepted image are in states of their specifications.** -/
-theorem senders_of (bounded : Bounded im) (carded : Carded im) (rested : Rested im) (rates : OnSpec.RatesAll im) (constants : OnSpec.ConstantsAll im)
-    (asked : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, openLoop g = none → Questioned im.stop_time_ns s.roce_selective g) :
+theorem senders_of (bounded : Bounded im) (carded : Carded im) (rested : Rested im) (constants : OnSpec.ConstantsAll im)
+    (asked : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, Questioned im.stop_time_ns s.roce_selective g) :
     ∀ s ∈ im.host_states.val, SendersStand im.stop_time_ns s.roce_selective s.generators.val s.stages.val := by
   intro s ms
-  have closed : ∀ {g : image.FlowGeneratorState}, QueuePair g → openLoop g = none := by
-    rintro g (⟨_, kind⟩ | ⟨_, kind⟩ | ⟨_, kind⟩) <;> simp [openLoop, kind]
-  refine ⟨fun {i g} at' pair dormant => ?_, fun {i g} at' pair awake => ?_, fun {i g d} at' kind => ?_,
-    fun at' kind => rates.start s ms _ (List.mem_of_getElem? at') _ kind, fun at' kind free => constants.start ms at' kind free⟩
+  refine ⟨fun {i g} at' pair dormant => ?_, fun {i g} at' pair awake => ?_, fun at' kind free => constants.start ms at' kind free⟩
   · have mg := List.mem_of_getElem? at'
     obtain ⟨stage, there, off⟩ := dormant
     obtain ⟨roce, hpcc⟩ := rested s ms i g stage at' there off
     have on := gated_iff.mpr ⟨stage, there, off⟩
-    exact pair_fresh (bounded.pairs s ms g mg) (fun q kind => (bounded.windows s ms g mg q kind).1) (asked s ms g mg (closed pair))
+    exact pair_fresh (bounded.pairs s ms g mg) (fun q kind => (bounded.windows s ms g mg q kind).1) (asked s ms g mg)
       (fun record look => on ▸ carded.scheduled s ms i g at' record look) roce hpcc pair
   · have mg := List.mem_of_getElem? at'
     have off : gated (stageAt s.stages.val i) = false := by
       cases is : gated (stageAt s.stages.val i) with
       | false => rfl
       | true => exact absurd (gated_iff.mp is) awake
-    exact pair_stands (bounded.pairs s ms g mg) (fun q kind => (bounded.windows s ms g mg q kind).1) (asked s ms g mg (closed pair))
+    exact pair_stands (bounded.pairs s ms g mg) (fun q kind => (bounded.windows s ms g mg q kind).1) (asked s ms g mg)
       (fun record look => off ▸ carded.scheduled s ms i g at' record look) pair
-  · obtain ⟨P, T, read, count, packets, ticks, active, run⟩ := bounded.rated s ms g (List.mem_of_getElem? at') d kind
-    exact Fed.start kind run
 
 end DispatchProof.Accept

@@ -22,8 +22,8 @@ open HostArm (Identified kindOf pathsOf)
 variable {HeapT M A Y : Type} {im : Image} {l : Launch HeapT M A Y}
 
 /-- **What the validator checks of the senders** (`validate_generators`), beyond `Asked`: both ends of a TCP flow agree on DCTCP, a TCP
-    receiver has the sender of its flow and holds ranges of the bytes of the flow (`heard`), and the calls for a queue pair, for a DCQCN source and for
-    an HPCC sender (`windows`) returned without a refusal. -/
+    receiver has the sender of its flow and holds ranges of the bytes of the flow (`heard`), and the calls for a RoCE queue pair
+    and an HPCC sender (`windows`) returned without a refusal. -/
 structure Bounded (im : Image) : Prop where
   echoes : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ t, g.kind = .Tcp t → ∀ f,
     scalar.image_flow im g.flow = ok (.Ok f) → validate.tcp.dctcp t f.dctcp = ok true
@@ -32,10 +32,6 @@ structure Bounded (im : Image) : Prop where
       validate.tcp.receive_ranges r.next_expected_sequence r.out_of_order.deref t.total_bytes = ok (.Ok ())
   pairs : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ r, g.kind = .Roce r → validate.qp.mode r = ok (.Ok ()) ∧
     r.controller.config.validate = ok (.Ok ()) ∧ validate.dcqcn.controller_state r.controller = ok (.Ok ())
-  rated : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ d, g.kind = .Dcqcn d →
-    ∃ (P T : Type) (read : core.ops.function.Fn P event.PayloadId (Option image.PacketDescriptor))
-      (count : core.ops.function.Fn T (event.PayloadId × U64) Usize) (packets : P) (ticks : T) (active : Bool),
-      validate.dcqcn.sender read count g d im.stop_time_ns packets ticks = ok (.Ok active)
   windows : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ q, g.kind = .Hpcc q →
     (∃ path every, validate.hpcc.validate_config q.config path q.pacer.mtu_bytes q.pacer.total_bytes q.rto_ns every q.pacer.pacing_interval_ns
       q.int_wire_bytes = ok none) ∧
@@ -114,8 +110,14 @@ theorem Launch.covered [Ord M] {mode : scalar.ObservationMode} (moded : l.SPRAY 
   · rw [slice_val] at mem
     obtain ⟨plan, is, on⟩ := (Option.any_eq_true ..).mp on
     obtain ⟨s, at', routed⟩ := (Option.any_eq_true ..).mp on
-    obtain ⟨way, run, route⟩ := (spraying.seated plan is).first f mem s at' routed
-    exact ⟨way, ⟨plan, s, 0#u32, is, at', routed, run⟩, route⟩
+    intro data
+    cases data with
+    | true =>
+      obtain ⟨way, run, route⟩ := (spraying.seated plan is).first f mem s at' routed
+      exact ⟨way, ⟨plan, s, 0#u32, is, at', routed, run⟩, route⟩
+    | false =>
+      obtain ⟨way, run, route⟩ := (spraying.seated plan is).back f mem s at' routed
+      exact ⟨way, ⟨plan, s, 0#u32, is, at', routed, run⟩, route⟩
   · obtain ⟨u, is, _⟩ := known
     refine ⟨u, is, ((identified_iff.mp is).2).imp (fun held => ?_) fun new => ?_⟩
     · obtain ⟨d, inside, id, facts⟩ := start.identity held
@@ -125,7 +127,9 @@ theorem Launch.covered [Ord M] {mode : scalar.ObservationMode} (moded : l.SPRAY 
   · obtain ⟨u, known, _, data, on, each⟩ := Launch.offered is
     have packet := Launch.listed.packet known
     have flow : u.flow = d.flow := UScalar.eq_of_val_eq (by rw [← tells.flow, packet])
-    exact ⟨tells.data.mp (by rw [packet]; exact data), flow ▸ on, fun f own => each f (own.trans flow.symm)⟩
+    have dir : decide (u.kind = .data) = HostArm.forward d.kind := by
+      rw [Bool.eq_iff_iff, decide_eq_true_iff, ← tells.data, packet]
+    exact ⟨flow ▸ on, fun f own => dir ▸ each f (own.trans flow.symm)⟩
 
 /-- **What the run proves about the paths of its sprayed packets.** -/
 theorem Launch.decoding [Ord M] {mode : scalar.ObservationMode} (moded : l.SPRAY = l.im.spray.isSome) (spraying : Sprayable l.im) {via : Wiring.Choices} (p : Passed l.im via)

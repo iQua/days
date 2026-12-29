@@ -268,7 +268,7 @@ fn check_receiver(name: &str, record: &RoceReceiverRecord) {
         assert_eq!(after.packets_since_ack, 0, "{context}");
         assert_eq!(record.feedback_acknowledgment, Some(after.expected_psn));
     }
-    // Each ACK or NACK echoes the triggering packet's CE bit. The receiver sends no CNP.
+    // Each ACK or NACK echoes the triggering packet's CE bit.
     assert_eq!(
         record.feedback_ce_echo,
         sends.then_some(record.packet_ce),

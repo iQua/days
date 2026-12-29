@@ -185,7 +185,7 @@ theorem constant_departed {x y : Rust} {node : image.NodeDescriptor} {parent : e
       scalar.source.constant node.id count x.image.stop_time_ns parent packet g
         h.next_payload_seq = ok (.Ok next, g', seq) ∧
       sourced.val = h.sourced_packets.val + 1 ∧
-      Departs look parent packet true (arriving node.id next) (view h g x.packets).port port
+      Departs look parent packet (arriving node.id next) (view h g x.packets).port port
         before out ∧
       Stored h h' position { generator := g', next_payload_seq := seq, sourced_packets := sourced
                              pfc := h.pfc, selective := h.roce_selective, port := port } ∧
@@ -279,7 +279,7 @@ theorem preloaded_departed {x y : Rust} {node : image.NodeDescriptor} {parent : 
       ok (.Ok (), y, out)) :
     ∃ h port sourced, t.states.val[node.state_slot.val]? = some h ∧
       sourced.val = h.sourced_packets.val + 1 ∧
-      Departs look parent packet true none (portOf h x.packets) port before out ∧
+      Departs look parent packet none (portOf h x.packets) port before out ∧
       Rehosted x y t node.state_slot.val (Ported h port sourced) := by
   unfold scalar.host.TransitionState.preloaded_departure at run
   obtain ⟨⟨r1, back⟩, source, run⟩ := bound run
@@ -314,39 +314,23 @@ theorem stamped {x y : Rust} {payload : event.PayloadId} {time : U64} {packet : 
       entries y = (entries x).put payload.val { e with sourceTime := some time.val } := by
   unfold scalar.TransitionState.source_packet at run
   obtain ⟨⟨o, back⟩, read, run⟩ := bound run
-  have set : scalar.TransitionState.set_source_time x payload time = ok (.Ok (), y) := by
-    unfold scalar.TransitionState.set_source_time
-    rw [read, bind_ok]
-    cases o with
-    | none => cases same run
-    | some r => cases same run; rfl
-  obtain ⟨e, at', moved, inv', after⟩ := dated inv set
-  refine ⟨e, at', ?_, moved, inv', ?_, after⟩
-  rotate_left
-  · cases o with
-    | none => cases same run
-    | some r =>
-      cases same run
-      have here := (Prod.mk.inj (same (read.symm.trans (StoreProof.packet_store_ops.get_mut x.packets payload inv).choose_spec.1))).1
-      have here : StoreProof.storeView x.packets payload.val = some r := here.symm
-      have named : r.descriptor.id = payload :=
-        UScalar.eq_of_val_eq (StoreProof.packet_store_ops.keys _ inv _ _ here)
-      exact StoreProof.shipped_sized.get_mut _ _ inv _ _ read _
-        named (by rw [here]; simp)
-  obtain ⟨back', read', _, _⟩ := StoreProof.packet_store_ops.get_mut x.packets payload inv
+  obtain ⟨back', read', _, write⟩ := StoreProof.packet_store_ops.get_mut x.packets payload inv
   change packet_store.PacketStore.get_mut _ _ x.packets payload = _ at read'
   rw [read] at read'
-  obtain ⟨found, _⟩ := Prod.mk.inj (same read')
+  obtain ⟨found, rfl⟩ := Prod.mk.inj (same read')
   cases o with
   | none => cases same run
   | some r =>
     cases same run
     have here : StoreProof.storeView x.packets payload.val = some r := found.symm
-    have view : entries x payload.val = some (StoreProof.entryOf r) := by
-      show (StoreProof.storeView x.packets payload.val).map StoreProof.entryOf = _
-      rw [here]; rfl
-    rw [view] at at'
-    cases at'; rfl
+    have named : r.descriptor.id = payload :=
+      UScalar.eq_of_val_eq (StoreProof.packet_store_ops.keys _ inv _ _ here)
+    obtain ⟨kept, view⟩ := write { r with source_time_ns := some time } named (by rw [here]; simp)
+    refine ⟨StoreProof.entryOf r, by simp [entries, StoreProof.specOf, here], rfl, ⟨_, rfl⟩, kept, ?_, ?_⟩
+    · exact StoreProof.shipped_sized.get_mut _ _ inv _ _ read _ named (by rw [here]; simp)
+    · funext k
+      simp only [entries, StoreProof.specOf, view, StoreSpec.Map.put]
+      split <;> simp [StoreProof.entryOf]
 
 /-- The host's index says which generator of the flow is the first here, if any. -/
 def Looks (t : scalar.HostTables) (slot : Nat) (flow : event.FlowId) (found : Option Usize) : Prop :=

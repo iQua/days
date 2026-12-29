@@ -504,18 +504,10 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     have inside : p ∈ ps.map (·.id.val) := by simpa [plan, Join.own] using inside
     obtain ⟨q, is, rfl⟩ := List.mem_map.mp inside
     have now := entry q (List.mem_append_left _ is)
-    by_cases answer : q ∈ rs
-    · have back := (sound q answer).2.1
-      refine ⟨⟨_, now, by simp [Facts.travels, factsOf, back, PacketKind.deliveryLane]⟩, ?_⟩
-      have silent : RustTime.image.PacketKind.is_data q.kind = ok false := by rw [data_kind, back]; rfl
-      have none' : decodes SPRAY shown q = ok none := by
-        unfold decodes scalar.TransitionState.spray_decoded_data_path
-        cases SPRAY <;> simp [silent]
-      unfold chosenPath sprays
-      rw [now, Option.bind_some, none', forward_kind, back]
-      simp [Result.match.ok]
-    exact ⟨⟨_, now, by simp [Facts.travels, factsOf, (F.data q is).resolve_left answer, PacketKind.deliveryLane]⟩,
-      drawn.chosen F.net is answer now⟩
+    refine ⟨⟨_, now, ?_⟩, drawn.chosen F.net is now⟩
+    rcases F.data q is with answer | data
+    · simp [Facts.travels, factsOf, (sound q answer).2.1, PacketKind.deliveryLane]
+    · simp [Facts.travels, factsOf, data, PacketKind.deliveryLane]
   case records =>
     intro m declared p
     rcases records with pfc | records

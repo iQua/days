@@ -1,9 +1,9 @@
 import Proof.Sp.Capture
 import Proof.Sp.Import
 
-/-! At 753 ns a CNP and a data packet share the split flow. Neither
+/-! At 753 ns a pacing timer and a RoCE ACK share the split flow. Neither
 contributes a generic feedback start, whatever the route positions.
-Link 5 is idle and link 2 is serving the CNP. -/
+Link 5 is idle and link 2 is serving the ACK carrying the CE echo. -/
 namespace SpProof.Witness
 
 open Aeneas Aeneas.Std Result RustTime.event RustTime.image RustTime.mechanism_trace
@@ -11,7 +11,7 @@ open RustTime.validate.sp RustTime.scalar
 open PfcControl.Validated.Witness (reader items enumeration)
 
 def switches : Slots := fun l =>
-  if l = 5#u64 then some none else if l = 2#u64 then some (some cnp) else none
+  if l = 5#u64 then some none else if l = 2#u64 then some (some ack) else none
 def monitors : Monitor Unit := reader fun _ => switches
 def scratch := Slice.from [false, false, false, false, false, false] (by simp; scalar_tac)
 def position (pos : PayloadId → Usize) : PfcControl.Scope.Position Unit := reader fun _ => pos
@@ -35,7 +35,7 @@ private theorem reserved : ReservedFrom split switches [] 1 := by
     cases h
     exact Or.inr ⟨by decide, by simp, by simp [serving]⟩
   · change Safe split switches [] 2 2#u64
-    rw [Safe, show switches 2#u64 = some (some cnp) from rfl]
+    rw [Safe, show switches 2#u64 = some (some ack) from rfl]
     intro b h
     cases h
     refine Or.inr ⟨by decide, by simp, ?_⟩
@@ -49,13 +49,13 @@ def FeedbackChecked : Prop :=
     ambiguous monitors split marked start () = ok none ∧
     mark marked split.route.deref false = ok reset ∧ reset.val = scratch.val) ∧
   ReservedFrom split switches [] 1 ∧
-  sp_physical split 2#u64 = ok 1#u8 ∧ split.packet_priority cnp.kind = ok 1#u8 ∧
-  sp_departure events 2#u64 cnp.id = ok (some 758#u64) ∧
-  ∃ q k v r id, sp_packet 2#u64 feedbackTable cnp = ok (.Ok (q, k, v)) ∧
-    fields q k v 1 = project feedbackTable (split, cnp) ∧
-    sp_record .Depart complete.key 2#u64 0#usize feedbackTable cnp (some 758#u64) =
+  sp_physical split 2#u64 = ok 1#u8 ∧ split.packet_priority ack.kind = ok 1#u8 ∧
+  sp_departure events 2#u64 ack.id = ok (some 758#u64) ∧
+  ∃ q k v r id, sp_packet 2#u64 feedbackTable ack = ok (.Ok (q, k, v)) ∧
+    fields q k v 1 = project feedbackTable (split, ack) ∧
+    sp_record .Depart complete.key 2#u64 0#usize feedbackTable ack (some 758#u64) =
       ok (.Ok (.Sp r)) ∧ sp_scheduler_id r.node r.queue_id = ok id ∧
-    BusyPair id.val 1 (project feedbackTable (split, cnp)) 758 (some 100000000000)
+    BusyPair id.val 1 (project feedbackTable (split, ack)) 758 (some 100000000000)
       (observe r id 1 (some 100000000000))
 
 theorem feedback_checked : FeedbackChecked := by
@@ -75,7 +75,7 @@ theorem feedback_checked : FeedbackChecked := by
     change 2#u64 ∈ [1#u64, 5#u64, 2#u64]
     simp
   obtain ⟨c, q, k, v, r, id, get, kind, eq, time, row, view, emit, identify, steps⟩ :=
-    busy_record (t := feedbackTable) (d := cnp) (route := split.reverse_route.deref)
+    busy_record (t := feedbackTable) (d := ack) (route := split.reverse_route.deref)
       (by simp [feedbackTable]) reserved source rfl rfl rfl atLink
       2#u64 0#usize 100000000000#u64 events complete rfl rfl
   have physical : c = 1#u8 := UScalar.eq_of_val_eq eq

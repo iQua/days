@@ -181,9 +181,9 @@ fn hostpfc_multi_qp_tcp_serves_within_budget() {
 }
 
 #[test]
-fn dcqcn_single_flow_pfc_serves_within_budget() {
+fn dcqcn_queue_pairs_with_separate_feedback_priority_serve_within_budget() {
     assert_within_budget(
-        "configs/dcqcn/dcqcn_single_flow_pfc.toml",
+        "configs/roce/roce_feedback_priority.toml",
         Allocations::PerDecision(MAX_ALLOCATIONS_PER_DECISION),
     );
 }

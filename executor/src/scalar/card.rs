@@ -4,7 +4,7 @@
 //! it waits at the card. Each sender of a host has a place, its position in the list of generators.
 //! The queue of the host, which holds the TCP packets and the packets of plain sources, takes part
 //! like one more sender: its place is after all others, and its class is that of its first packet
-//! that may leave. ACKs, NACKs and CNPs are not part of the round: the card sends them first.
+//! that may leave. ACKs and NACKs are not part of the round: the card sends them first.
 //!
 //! The order is that of `RdmaEgressQueue::GetNextQindex` in the simulator of the HPCC authors: the
 //! first waiting sender after the one served last whose class is not paused, or else the first of

@@ -125,37 +125,66 @@ theorem reno_more_dup (s : tcp.TcpReno) :
   rw [phase_eq_ok]
   cases hp : s.phase <;> simp [lift, renoOf, hp, phaseOf]
 
+/-- Equation (4) for the flight covered by the window, in bytes. -/
+theorem reno_threshold (s : tcp.TcpReno) (flight window : U64) :
+    ∃ t, tcp.TcpReno.loss_threshold s flight window = ok t ∧
+      t.val = lossThreshold (lossFlight flight.val window.val id) s.mss_bytes.val := by
+  obtain ⟨m, hm, mv⟩ := product_eq s.mss_bytes 2#u64
+  obtain ⟨q, hq, qv⟩ := success (U64.div_spec
+    (core.cmp.impls.OrdU64.min flight window) (y := 2#u64) (by decide))
+  have two : (2#u64).val = 2 := rfl
+  rw [two, Nat.mul_comm] at mv
+  rw [two, core.cmp.impls.OrdU64.min_val] at qv
+  refine ⟨_, by simp only [tcp.TcpReno.loss_threshold, hq, hm, lift, bind_ok]; rfl, ?_⟩
+  rw [core.cmp.impls.OrdU64.max_val, qv, mv]
+  rfl
+
 theorem reno_fast_retransmit (s : tcp.TcpReno) (flight : U64) :
     ∃ r, tcp.TcpReno.on_fast_retransmit s flight = ok r ∧
       renoOf r = { (renoOf s) with
-        ssthresh := lossThreshold flight.val s.mss_bytes.val
-        cwnd := sat (lossThreshold flight.val s.mss_bytes.val + sat (3 * s.mss_bytes.val))
+        ssthresh := lossThreshold (lossFlight flight.val s.cwnd_bytes.val id) s.mss_bytes.val
+        cwnd := sat (lossThreshold (lossFlight flight.val s.cwnd_bytes.val id) s.mss_bytes.val +
+          sat (3 * s.mss_bytes.val))
         phase := .recovery
         counted := 0 } := by
-  obtain ⟨m2, h2, v2⟩ := product_eq s.mss_bytes 2#u64
+  obtain ⟨t, ht, tv⟩ := reno_threshold s flight s.cwnd_bytes
   obtain ⟨m3, h3, v3⟩ := product_eq s.mss_bytes 3#u64
-  obtain ⟨q, hq, qv⟩ := success (U64.div_spec flight (y := 2#u64) (by decide))
-  have two : (2#u64).val = 2 := rfl
-  have three : (3#u64).val = 3 := rfl
-  rw [two] at qv v2; rw [three] at v3
-  refine ⟨_, by simp only [tcp.TcpReno.on_fast_retransmit, h2, hq, h3, lift, bind_ok]; rfl, ?_⟩
-  simp only [renoOf, sat_add_val, core.cmp.impls.OrdU64.max_val, qv, v2, v3, lossThreshold,
-    phaseOf, zero_val, mul_comm]
+  rw [show (3#u64).val = 3 by rfl, Nat.mul_comm] at v3
+  refine ⟨_, by simp only [tcp.TcpReno.on_fast_retransmit, ht, h3, lift, bind_ok]; rfl, ?_⟩
+  simp only [renoOf, sat_add_val, tv, v3, phaseOf, zero_val]
 
-theorem reno_timeout (s : tcp.TcpReno) (flight : U64) :
-    ∃ r, tcp.TcpReno.on_timeout s flight = ok r ∧
-      renoOf r = { (renoOf s) with
-        ssthresh := lossThreshold flight.val s.mss_bytes.val
-        cwnd := s.mss_bytes.val
-        phase := .slowStart
-        dupacks := 0
-        counted := 0 } := by
-  obtain ⟨m2, h2, v2⟩ := product_eq s.mss_bytes 2#u64
-  obtain ⟨q, hq, qv⟩ := success (U64.div_spec flight (y := 2#u64) (by decide))
-  have two : (2#u64).val = 2 := rfl
-  rw [two] at qv v2
-  refine ⟨_, by simp only [tcp.TcpReno.on_timeout, h2, hq, lift, bind_ok]; rfl, ?_⟩
-  simp only [renoOf, core.cmp.impls.OrdU64.max_val, qv, v2, lossThreshold, phaseOf, zero_val,
-    mul_comm]
+theorem loss_window_eq (p : tcp.TcpPhase) (cwnd old : U64) :
+    ∃ w, tcp.loss_window p cwnd old = ok w ∧
+      w.val = if phaseOf p = .recovery then old.val else cwnd.val := by
+  cases p <;> simp [tcp.loss_window, phase_eq_ok, phaseOf]
+
+/-- Apply the cap or hold to both saved windows, in either controller's units. -/
+theorem timeout_loss_eq (p : tcp.TcpPhase) (recover flight high cwnd old one prior cut window : U64)
+    (bytes threshold : ℕ → ℕ)
+    (hw : window.val = if phaseOf p = .recovery then old.val else cwnd.val)
+    (ht : cut.val = threshold (lossFlight flight.val window.val bytes)) :
+    ∃ saved : U64 × U64, tcp.timeout_loss p (core.num.U64.saturating_sub high flight < recover)
+        one (old, prior) (cut, window) = ok saved ∧
+      (saved.1.val, saved.2.val) = timeoutWindows (phaseOf p) recover.val flight.val high.val
+        cwnd.val old.val one.val prior.val bytes threshold := by
+  cases p <;> simp [phaseOf] at hw
+  all_goals
+    simp [tcp.timeout_loss, phase_eq_ok, phaseOf, lift, UScalar.eq_equiv, UScalar.lt_equiv,
+      sat_sub_val, timeoutWindows, ht, hw, core.cmp.impls.OrdU64.min_val]
+  all_goals split_ifs <;> simp_all [core.cmp.impls.OrdU64.min_val]
+
+/-- The sender writes the new recovery point after the controller step. -/
+theorem reno_timeout (s : tcp.TcpReno) (flight high : U64) :
+    ∃ r, tcp.TcpReno.on_timeout s flight (core.num.U64.saturating_sub high flight) = ok r ∧
+      renoOf r = { (renoOf s).timeout flight.val high.val with
+        recover := s.recovery_high_sequence.val } := by
+  obtain ⟨w, hw, wv⟩ := loss_window_eq s.phase s.cwnd_bytes s.ssthresh_bytes
+  obtain ⟨t, ht, tv⟩ := reno_threshold s flight w
+  obtain ⟨⟨a, b⟩, ha, av⟩ := timeout_loss_eq s.phase s.recovery_high_sequence flight high
+    s.cwnd_bytes s.ssthresh_bytes s.mss_bytes 0#u64 t w id
+    (fun f => lossThreshold f s.mss_bytes.val) wv tv
+  refine ⟨_, by simp only [tcp.TcpReno.on_timeout, hw, ht, ha, bind_ok]; rfl, ?_⟩
+  simp only [zero_val, phaseOf] at av
+  simp only [renoOf, Reno.timeout, ← av, zero_val, phaseOf]
 
 end TcpProof

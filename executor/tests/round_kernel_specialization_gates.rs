@@ -80,7 +80,7 @@ fn both_kernels_include_every_shared_text_once() {
 /// Helpers for DCTCP, DCQCN, PFC, link credits, RoCE queue pairs and pacing, Swift delay-based CC,
 /// HPCC INT and controller transitions, the RoCE senders of a card, collective and compute stages, and stage notifications.
 /// Only calls from outside this set need a separate specialization guard.
-const MECHANISM_FUNCTIONS: [&str; 101] = [
+const MECHANISM_FUNCTIONS: [&str; 98] = [
     "card_ask",
     "card_first",
     "card_seat",
@@ -93,8 +93,6 @@ const MECHANISM_FUNCTIONS: [&str; 101] = [
     "credit_packet_units",
     "credit_queue_row",
     "dcqcn_alpha_through",
-    "dcqcn_cnp_arrival",
-    "dcqcn_data_arrival",
     "dcqcn_decrease_check",
     "dcqcn_decrease_due",
     "dcqcn_due",
@@ -105,7 +103,6 @@ const MECHANISM_FUNCTIONS: [&str; 101] = [
     "dcqcn_materialize_if_due",
     "dcqcn_mul_shr63",
     "dcqcn_on_feedback",
-    "dcqcn_pacing_timer",
     "dcqcn_settle",
     "dctcp_observe",
     "emit_pfc_frame",
@@ -186,9 +183,8 @@ const MECHANISM_FUNCTIONS: [&str; 101] = [
 ];
 
 /// Optional link-control, receiver, sender and stage state.
-const MECHANISM_READS: [&str; 5] = [
+const MECHANISM_READS: [&str; 4] = [
     "params[P_PFC_OFFSET]",
-    "DCQCN_RECEIVER_NO_CNP",
     "DCTCP_RECEIVER_MARKER",
     "CTL_DCTCP_ALPHA",
     "params[P_STAGE_OFFSET]",
@@ -512,7 +508,7 @@ fn both_kernels_guard_the_same_entry_points() {
 
 /// Even a dead credit branch can change register allocation in the plain round.
 /// The preprocessor must remove credit state and helpers before either compiler
-/// sees a non-credit build. The pacer's 128-bit rate credit is independent of link credits.
+/// sees a non-credit build.
 #[test]
 fn non_credit_builds_exclude_link_credit_code() {
     for (backend, source) in [("CUDA", cuda_source()), ("Metal", metal_source())] {
@@ -520,9 +516,6 @@ fn non_credit_builds_exclude_link_credit_code() {
             let ordinary = preprocess(&source, flags(false, selective, false, swift, hpcc));
             for (index, line) in ordinary.lines().enumerate() {
                 for token in code(line).split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
-                    if matches!(token, "credit_low" | "credit_high") {
-                        continue;
-                    }
                     assert!(
                         !["credit_", "CREDIT_", "CR_", "CI_"]
                             .iter()
@@ -867,9 +860,6 @@ fn metal_keeps_the_large_round_helpers_out_of_line() {
         "source_queue_insert",
         "emit_child",
         "prepare_tcp_attempts",
-        "dcqcn_pacing_timer",
-        "dcqcn_cnp_arrival",
-        "dcqcn_data_arrival",
         "roce_feedback_arrival",
         "roce_timeout",
         "roce_data_arrival",

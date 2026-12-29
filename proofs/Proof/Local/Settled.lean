@@ -3,7 +3,7 @@ import Proof.Dispatch.Injection
 
 /-! # The path choice of a packet that a host sends
 
-The engine decodes the path of a data packet of a sprayed flow from its choice. After the commit of an injection the packet has a choice, because
+The engine decodes the path of a sprayed packet from its choice and direction. After the commit of an injection the packet has a choice, because
 the table of flows says the same about a flow as the image. -/
 
 namespace LocalProof

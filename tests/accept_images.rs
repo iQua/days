@@ -88,7 +88,7 @@ fn host(h: &HostState) -> String {
         .as_ref()
         .map_or("none".into(), |p| format!("some {}", link_extra(p)));
     fields!(h; egress_link, queue, in_service, tx_ready_pending, generators, stages, tcp_receivers,
-        dcqcn_receivers, roce_receivers, roce_selective, swift_receivers, pfc = pfc, next_origin_seq,
+        roce_receivers, roce_selective, swift_receivers, pfc = pfc, next_origin_seq,
         next_payload_seq, sourced_packets, departed_packets, received_packets)
 }
 

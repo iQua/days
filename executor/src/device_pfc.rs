@@ -8,7 +8,7 @@
 //!
 //! - `R + node`: the node's PFC queue row offset (absolute in the plane), or [`NONE`].
 //! - `R + node_count + flow`: the flow's PFC class word, `priority | ((feedback_priority ^
-//!   priority) << 8) | (slot << 16)`. Bits 0..8 hold the data class. A CNP, RoCE ACK or RoCE NACK
+//!   priority) << 8) | (slot << 16)`. Bits 0..8 hold the data class. A RoCE ACK or NACK
 //!   uses `(word ^ (word >> 8)) & 0xff` for its feedback class. Bits 16..64 hold a RoCE sender's
 //!   slot at the card of its host and are zero for every other flow. If the classes agree and the
 //!   slot is zero, the word equals `priority`.

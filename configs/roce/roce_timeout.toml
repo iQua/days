@@ -1,5 +1,5 @@
-# A 30 KB queue pair from host 2 to host 0 starts at 0.5 ms on the four-switch line
-# from configs/dcqcn/dcqcn_multi_zero_xoff.toml. Host 1 sends 1,000 bytes to host 0 every
+# A 30 KB queue pair from host 2 to host 0 starts at 0.5 ms on a four-switch line.
+# Host 1 sends 1,000 bytes to host 0 every
 # 8.5 us, drifting against the 8 us serialization grid. Eight-packet queues drop packets
 # without triggering PFC. The 1 ms timeout repairs a loss that the NACK rate limit masks.
 # tests/roce_fixtures.rs checks for timeouts and completion.

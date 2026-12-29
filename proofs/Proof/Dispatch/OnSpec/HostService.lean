@@ -43,11 +43,10 @@ inductive Rests (r : Setting HeapT M A Y) (a : Raw) (mark : Bool) (seq : U64) (i
   | stale (kind : a.kind = .RetransmissionTimeout) (unpaired : ¬Ticks r.image a)
       (none' : ∀ g ∈ input.privateState.rest.state.generators.val, TcpProof.Host.fires a g = false)
       (follows : Follows input a mark seq (still input input.privateState.rest) res)
-  /-- Data without a transport arrives, and no notification point of DCQCN has its flow. The host counts it. In a run without Swift or without
-      HPCC this holds for data of these transports too. -/
+  /-- The host counts data without a transport. In a run without Swift or without HPCC this holds
+      for data of these transports too. -/
   | delivered (kind : a.kind = .RemoteArrival) (packet : image.PacketDescriptor) (count : U64) (brought : Brings r.values.content a packet)
       (plain : PlainKind r.HPCC packet.kind)
-      (unwatched : packet.kind = .Data → Unwatched input.privateState.rest.state.dcqcn_receivers packet.flow)
       (counts : count.val = input.privateState.rest.state.received_packets.val + 1)
       (follows : Follows input a mark seq (still input { input.privateState.rest with
         state := { input.privateState.rest.state with received_packets := count } }) res)

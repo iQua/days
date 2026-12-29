@@ -9,9 +9,8 @@ open LeanGuard.Days.MechanismEventLog.EcmpLog
 abbrev Packets := Std.HashMap Nat Packet
 
 private def isControl (p : Packet) : Bool :=
-  ["dcqcn_cnp", "roce_ack", "roce_nack", "roce_selective_ack", "roce_selective_nack",
-   "swift_ack", "swift_nack", "swift_resource_nack", "hpcc_ack",
-    "hpcc_nack"].contains p.kind
+  ["roce_ack", "roce_nack", "roce_selective_ack", "roce_selective_nack",
+   "swift_ack", "swift_nack", "swift_resource_nack", "hpcc_ack", "hpcc_nack"].contains p.kind
 
 private def isData (p : Packet) : Bool := ["data", "tcp_data", "roce_data", "swift_data", "hpcc_data"].contains p.kind
 
@@ -24,15 +23,13 @@ private def candidate (p : Packet) : Semantics.Packet := ⟨p.payload, p.flow, p
 
 private def legalKind (source : String) (p : Packet) : Bool :=
   match p.kind with
-  | "data" => if p.bytes == 0 then source == "compute"
-              else ["constant", "rate", "dcqcn"].contains source
+  | "data" => if p.bytes == 0 then source == "compute" else source == "constant"
   | "tcp_data" | "tcp_ack" => source == "tcp"
   | "roce_data" | "roce_ack" | "roce_nack" | "roce_selective_ack" | "roce_selective_nack"
   | "roce_pacing_timer" => source == "roce"
   | "swift_data" | "swift_ack" | "swift_nack" | "swift_resource_nack"
   | "swift_pacing_timer" | "swift_drain_timer" => source == "swift"
   | "hpcc_data" | "hpcc_ack" | "hpcc_nack" | "hpcc_pacing_timer" => source == "hpcc"
-  | "dcqcn_cnp" => source == "dcqcn"
   | "stage_notify" => source == "notify"
   | "pfc" => p.bytes == 64 && p.controlledLink.isSome && p.pause.isSome && p.priority.isSome
   | _ => false
@@ -140,19 +137,15 @@ private def checkOrigin (line : Nat) (node : Node) (e : Event) (children : List 
       require line (c.target == e.target && c.hop.isNone) "invalid local child"
 
 private def injection (line : Nat) (e : Event) (packet : Option Packet) (node : Node) (count : Nat)
-    (created : List Packet) (children : List Event) (observed : List Nat) : Except String (List Nat) := do
+    (created : List Packet) (children : List Event) : Except String (List Nat) := do
   let mut result := []
   if e.kind == "packet_arrival" then
     let some p := packet | throw "missing initial injection"
     require line (physical p && isData p) "unexpected initial injection"
     result := [p.payload]
-  else if e.kind == "pacing_timer" && packet.any physical then
-    -- The source checker owns the emission decision on a silent final tick.
-    if observed.contains e.payload then result := [e.payload]
   for a in created, seq in [node.payload:node.payload + created.length] do
     require line (a.payload == e.target + count * seq && a.kind != "pfc") "host payload cursor mismatch"
-    if physical a && !children.any (fun c => c.payload == a.payload &&
-        (c.kind == "packet_arrival" || c.kind == "pacing_timer")) then
+    if physical a && !children.any (fun c => c.payload == a.payload && c.kind == "packet_arrival") then
       result := a.payload :: result
   return result.reverse
 
@@ -418,7 +411,7 @@ def replay (net : Network) (cs : Channels) (run : Run) (fresh : Bool)
     | _ => require line n.host "unexpected switch event"
     require line (row.disposition == disposition && row.ce == ce) "admission or received CE mismatch"
     if n.host && e.kind != "tx_ready" && e.kind != "tx_complete" then
-      let expected ← injection line e (packets.get? e.payload) n count created child row.enqueued
+      let expected ← injection line e (packets.get? e.payload) n count created child
       require line (expected == row.enqueued) "host injection mismatch"
       for pid in expected do
         let p ← lookup packets pid "injection"

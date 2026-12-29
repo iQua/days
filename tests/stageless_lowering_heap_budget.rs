@@ -2,14 +2,14 @@
 //! A thread-local allocator measures serial lowering, including routing and validation.
 //!
 //! For the peak, compare one and two sets of 8,192 flows on the same k = 32 fat tree.
-//! Subtracting the peaks cancels the fixed topology cost. Each added flow may use 376 B
-//! for `FlowInput`, 713 B for the other live storage and 128 B of layout headroom. That
+//! Subtracting the peaks cancels the fixed topology cost. Each added flow may use 200 B
+//! for `FlowInput`, 836 B for the other live storage and 128 B of layout headroom. That
 //! headroom is smaller than either boxed stage sidecar, so storing one inline breaks
-//! the 1,217 B budget. `tests/lowering_transient_budget.rs` checks stage-heavy scenarios.
+//! the 1,164 B budget. `tests/lowering_transient_budget.rs` checks stage-heavy scenarios.
 //!
 //! For retained image bytes, compare four and eight flows per host on a k = 16 fat tree
 //! with 1,024 hosts. At these sizes the per-host vectors grow by one slot per extra flow.
-//! The 837 B budget allows 352 B for `FlowGeneratorState`, 421 B for other image storage
+//! The 829 B budget allows 344 B for `FlowGeneratorState`, 421 B for other image storage
 //! and 64 B of headroom. An inline 144 B stage record would exceed that allowance.
 //!
 //! Run `cargo test -p days --test stageless_lowering_heap_budget` in any profile.
@@ -93,22 +93,22 @@ const FLOWS_PER_SET: u64 = 8_192;
 const FIXTURE_SETS: usize = 32;
 
 /// `FlowInput`'s bound, asserted in `src/scenario/compile.rs`.
-const FLOW_INPUT_BYTES: u64 = 376;
+const FLOW_INPUT_BYTES: u64 = 200;
 /// Measured per-flow storage live at the peak, excluding `FlowInput`.
-const OTHER_PEAK_BYTES_PER_FLOW: u64 = 713;
+const OTHER_PEAK_BYTES_PER_FLOW: u64 = 836;
 /// Headroom for container-layout drift; below the smaller stage sidecar's 416 B.
 const HEADROOM_BYTES_PER_FLOW: u64 = 128;
-/// The cap on the marginal peak heap per stageless flow: 1,217 B.
+/// The cap on the marginal peak heap per stageless flow: 1,164 B.
 const MAX_PEAK_BYTES_PER_FLOW: u64 =
     FLOW_INPUT_BYTES + OTHER_PEAK_BYTES_PER_FLOW + HEADROOM_BYTES_PER_FLOW;
 
 /// `FlowGeneratorState`'s bound, asserted in `executor/src/image.rs`.
-const FLOW_GENERATOR_STATE_BYTES: u64 = 352;
+const FLOW_GENERATOR_STATE_BYTES: u64 = 344;
 /// Every other retained image byte per flow, measured with the stage record inline.
 const OTHER_RETAINED_BYTES_PER_FLOW: u64 = 421;
 /// Headroom for container-layout drift; below the inline stage record's 144 B.
 const RETAINED_HEADROOM_BYTES_PER_FLOW: u64 = 64;
-/// The cap on the marginal retained image bytes per stageless flow: 837 B.
+/// The cap on the marginal retained image bytes per stageless flow: 829 B.
 const MAX_RETAINED_BYTES_PER_FLOW: u64 =
     FLOW_GENERATOR_STATE_BYTES + OTHER_RETAINED_BYTES_PER_FLOW + RETAINED_HEADROOM_BYTES_PER_FLOW;
 /// Fat-tree arity of the retained-bytes scenarios, and its host count.

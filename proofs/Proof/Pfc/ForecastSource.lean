@@ -7,12 +7,10 @@ open RustTime.event RustTime.image RustTime.validate RustTime.validate.pfc.forec
 open private PfcControl.InFlight.difference from Proof.Pfc.InFlightRefinement
 
 /-- Read-only transport state. The ledger includes historical packets,
-whereas the live set consists of payloads represented in the execution.
-Markability is the ordinary ECN reachability query on remaining data. -/
+whereas the live set consists of payloads represented in the execution. -/
 structure Inventory where
   packets : FlowId → List PacketDescriptor
   live : PayloadId → Bool
-  markable : FlowId → Bool
   roceAck : FlowDescriptor → U64
 
 def Inventory.liveTcp (v : Inventory) (id : FlowId) : Bool :=
@@ -33,7 +31,6 @@ structure Supply {P T : Type} (next : Packets P) (ops : Transport T) (ctx : T)
     ∃ it, Enumerates next it (v.packets g.flow) ∧
       tcp_ledger_limit next g.next_emission.status t it = ok cap
   live : ∀ id, ops.live_tcp ctx id = ok (v.liveTcp id)
-  ecn : ∀ id, ops.can_mark ctx id = ok (v.markable id)
   roce : ∀ id, ops.resident_roce ctx id = ok (v.residentRoce id)
   reply : ∀ f, ops.reply_size ctx f = ok (v.roceAck f)
 
@@ -41,9 +38,6 @@ def source (v : Inventory) (f : FlowDescriptor) (g : FlowGeneratorState)
     (suffix : Nat) : Source :=
   match g.kind with
   | .Constant c => .constant c.packet_size_bytes.val
-  | .Rate r => .rate r.packet_size_bytes.val (r.total_bytes.val - g.bytes_emitted.val)
-  | .Dcqcn d => .dcqcn d.rate.packet_size_bytes.val
-      (d.rate.total_bytes.val - g.bytes_emitted.val) d.cnp_size_bytes.val (v.markable f.id)
   | .Tcp t => .tcp t.mss_bytes.val suffix t.ack_size_bytes.val
       (decide (t.bytes_in_flight.val ≠ 0)) (v.liveTcp f.id)
   | .Roce r => .roce r.pacer.mtu_bytes.val (r.pacer.total_bytes.val - r.snd_una.val)
@@ -76,38 +70,12 @@ theorem sizes_cover {f : FlowDescriptor} {g : FlowGeneratorState} {attempts data
     bytes ≤ if answer then reply.val else data.val := by
   cases kind : g.kind <;>
     simp only [sizes, kind, bne_iff_ne, ne_eq, UScalar.eq_equiv, UScalar.lt_equiv,
-      supply.live, supply.ecn, supply.roce, supply.reply] at run
+      supply.live, supply.roce, supply.reply] at run
   case Constant c =>
     by_cases enabled : attempts.val = 0 <;>
       simp [enabled] at run <;>
       cases answer <;> simp [source, kind, offers, enabled] at offered ⊢
     simp_all
-  case Rate r =>
-    by_cases enabled : attempts.val = 0
-    · cases answer <;> simp [source, kind, offers, enabled] at offered
-    simp [enabled] at run
-    obtain ⟨remaining, sub, run⟩ := bound run
-    have amount := UScalar.sub_equiv r.total_bytes g.bytes_emitted
-    simp [sub] at amount
-    simp at run
-    cases answer <;> simp [source, kind, offers, enabled] at offered ⊢
-    rw [← run.1, core.cmp.impls.OrdU64.min_val]
-    omega
-  case Dcqcn d =>
-    by_cases enabled : attempts.val = 0
-    · cases reported : v.markable f.id <;>
-        simp [enabled, reported] at run <;>
-        cases answer <;> simp [source, kind, offers, enabled, reported] at offered ⊢
-      simp_all
-    simp [enabled] at run
-    obtain ⟨remaining, sub, run⟩ := bound run
-    have amount := UScalar.sub_equiv d.rate.total_bytes g.bytes_emitted
-    simp [sub] at amount
-    simp at run
-    cases answer <;> simp [source, kind, offers, enabled] at offered ⊢
-    · rw [← run.1, core.cmp.impls.OrdU64.min_val]
-      omega
-    · rw [← run.2, offered]
   case Tcp t =>
     by_cases issued : t.bytes_in_flight.val = 0
     · by_cases enabled : attempts.val = 0 <;> cases live : v.liveTcp f.id <;>

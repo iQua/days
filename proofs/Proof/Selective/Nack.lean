@@ -22,7 +22,8 @@ structure Nacks (node : NodeId) (parent : Event) (flow : FlowId) (hdr : RoceSele
     (stop : U64) (g : FlowGeneratorState) (r : RoceGenerator) (s : RoceSelectiveSenderState)
     (out : scalar.selective.SelectiveFeedbackResult) (g' : FlowGeneratorState) (r' : RoceGenerator) (s' : RoceSelectiveSenderState)
     (k : DcqcnAdvance) : Prop where
-  step : onNack (conf r s) (rate r') parent.key.time_ns.val stop.val (nackOf r hdr) (selectiveSenderState g r s) =
+  step : (onNack (conf r s) (rate r') parent.key.time_ns.val stop.val (nackOf r hdr)
+    (selectiveSenderState g r s)).map onClock =
     some (selectiveSenderState g' r' s', ⟨out.timers.superseded_ns.map (·.val), out.timers.timer_ns.map (·.val)⟩)
   reacts : Reacts g r s hdr.ce_echo parent.key.time_ns out.timers.tick_ns g' r' s' k
   line : out.dcqcn = controlRow parent.key node flow full (cuts r s s' hdr.ce_echo) (finishes r s s') parent.key.time_ns
@@ -173,8 +174,9 @@ theorem nack_spec {node : NodeId} {parent : Event} {packet : PacketDescriptor} {
   refine ⟨stands', x₅, ⟨?_, by rw [timers]; exact reacts, by rw [here]; exact line, row, stage⟩⟩
   have same : conf r s₀ = conf { r with controller := c' } s₀ := by
     simp [conf, selectiveConfig, senderConfig, prior₀.config]
-  have state := (congrArg (fun q => applyNack q parent.key.time_ns.val (nackOf r hdr) (selectiveSenderState g r s₀)) same).trans state
-  rw [onNack, state, Option.map_some, after, timers]
+  have state := (congrArg (fun q =>
+    (applyNack q parent.key.time_ns.val (nackOf r hdr) (selectiveSenderState g r s₀)).map onClock) same).trans state
+  rw [clock_nack, state, Option.map_some, after, timers]
   rfl
 
 end SelectiveProof

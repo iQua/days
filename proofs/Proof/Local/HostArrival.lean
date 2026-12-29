@@ -2,8 +2,7 @@ import Proof.Local.TcpArrival
 
 /-! # The other packets that arrive at a host
 
-A CNP, data of DCQCN and RoCE, feedback of RoCE, a pause, a credit, the end of a stage, a packet without a
-transport, and data and feedback of selective repeat. -/
+RoCE data and feedback with Go-back-N or selective repeat, pauses, credits, the end of a stage, and packets without a transport. -/
 
 namespace LocalProof
 
@@ -16,19 +15,6 @@ variable {n : Node} {A : Owned} {o : State × State} {g l : State} {p : Packet} 
 /-- A packet does not wait after a host with the same queue is stored. -/
 macro "stays" : tactic => `(tactic| (
   apply Borrow.out (out := ‹_›) <;> first | assumption | rfl | exact ⟨_, rfl⟩ | exact ⟨_, rfl, by listed⟩ | exact ⟨rfl, by listed⟩))
-
-@[agree] theorem cnp_arrival_agree (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (here : packets l p.id.val ≠ none) (out : p.id.val ∉ waiting l)
-    (on : S = o.1.spray.isSome) (own : S = false ∨ owns o.1.image n p.flow = true) :
-    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.host.TransitionState.host_dcqcn_cnp_arrival S g n parent p) (scalar.host.TransitionState.host_dcqcn_cnp_arrival S l n parent p) := by
-  unfold scalar.host.TransitionState.host_dcqcn_cnp_arrival
-  have out : p.id.val ∉ (seats l.hosts 0).elim [] (·.1.queue.contents.map (·.val)) := out
-  walk <;> first | assumption | stays
-
-@[agree] theorem dcqcn_arrival_agree {position} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (here : packets l p.id.val ≠ none) (out : p.id.val ∉ waiting l)
-    (on : S = o.1.spray.isSome) :
-    Agree (Step fun _ _ x y => Alongside n A o x y) (scalar.host.TransitionState.host_dcqcn_data_arrival S g n parent p position children) (scalar.host.TransitionState.host_dcqcn_data_arrival S l n parent p position children) := by
-  unfold scalar.host.TransitionState.host_dcqcn_data_arrival
-  walk; stays
 
 theorem roce_arrival_agree {header} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (out : p.id.val ∉ waiting l)
     (on : false = o.1.spray.isSome) :
@@ -59,8 +45,7 @@ theorem roce_feedback_agree {header nack} (T : Twin n A o g l) (host : n.kind = 
 
 /-- The credits of a host are lent without its queue. -/
 theorem lent_credit_queue {s : image.HostState} {u b} (run : image.HostState.credit_state_mut s = ok (u, b)) (v) : (b v).queue = s.queue := by
-  cases s with
-  | mk link waiting serving wake f1 f2 f3 f4 f5 f6 f7 pfc f8 f9 f10 f11 f12 =>
+  obtain ⟨base, pfc, rfl⟩ := host_link s
   rcases pfc with _ | ⟨a, b, _ | (_ | _ | _)⟩ <;> simp only [image.HostState.credit_state_mut, image.HostPfcState.credit_state_mut, bind_ok] at run <;> cases same run <;> rfl
 
 @[agree] theorem credit_arrival_agree {header s} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A parent.payload.val) (out : parent.payload.val ∉ waiting l)
@@ -97,10 +82,6 @@ theorem endpoint_eq {a b : event.NodeId} {f} (run : scalar.host.endpoint a b f =
   unfold scalar.host.TransitionState.note_plain_packet
   have back : p.kind = .Feedback → image.PacketKind.is_data p.kind = ok true → Q := fun h => by rw [h]; simp [image.PacketKind.is_data]
   walk <;> first | assumption | stays | rfl | exact back ‹_› ‹_› | exact start (endpoint_eq ‹_›) | exact own (‹_ → owns _ _ _ = _› rfl)
-
-@[agree] theorem dcqcn_receiver_agree {flow} (T : Twin n A o g l) : Agree (Both Eq) (scalar.host.TransitionState.dcqcn_receiver g n flow) (scalar.host.TransitionState.dcqcn_receiver l n flow) := by
-  unfold scalar.host.TransitionState.dcqcn_receiver
-  walk
 
 @[agree] theorem has_receiver_agree {flow} (T : Twin n A o g l) : Agree (Both Eq) (scalar.host.TransitionState.has_selective_receiver g n flow) (scalar.host.TransitionState.has_selective_receiver l n flow) := by
   unfold scalar.host.TransitionState.has_selective_receiver

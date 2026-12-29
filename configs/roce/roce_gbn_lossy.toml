@@ -1,5 +1,5 @@
-# Hosts 2 and 3 send to host 0 on the four-switch line of
-# configs/dcqcn/dcqcn_multi_zero_xoff.toml with 1 Gbps ports and matching DCQCN rates.
+# Hosts 2 and 3 send to host 0 on a four-switch line
+# with 1 Gbps ports and matching DCQCN rates.
 # Zero XOFF thresholds disable PFC. Eight-packet drop-tail queues force losses.
 # Both pairs must finish after NACKs and Go-Back-N retransmissions.
 seed = 42

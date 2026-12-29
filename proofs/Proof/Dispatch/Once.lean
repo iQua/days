@@ -17,9 +17,8 @@ open DaysExecutor DispatchSpec
 
 variable {S : StateFamily}
 
-/-- The kinds of packets that a pacing timer carries for later: the data packet of the
-    next tick, which the tick before made and stored, and the notice of a stage. A
-    queue pair's token is neither. -/
+/-- A pacing timer may carry a data packet for a compute stage or the notice of a stage.
+    A queue pair's token is neither. -/
 def Deferred (kind : PacketKind) : Prop := kind = .data ∨ kind = .stageNotify
 
 /-- **The packet of an event that starts at an LP.** An arrival at the source puts data into its queue, at the

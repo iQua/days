@@ -8,53 +8,10 @@
 mod continuation;
 
 use days_executor::{
-    Backend, ConstantGenerator, EventKind, FlowGeneratorKind, GeneratorTermination, MetalConfig,
-    MetalError, ObservationMode, PacketKind, RateGenerator, event_phase,
-    run_metal_with_observations, run_scalar_rounds_with_observations, run_scalar_with_observations,
+    Backend, ConstantGenerator, FlowGeneratorKind, GeneratorTermination, MetalConfig, MetalError,
+    ObservationMode, PacketKind, run_metal_with_observations, run_scalar_rounds_with_observations,
     validate,
 };
-
-#[test]
-fn rate_source_at_max_stop_counts_the_zero_tick() {
-    let mut image = continuation::tcp_service_continuation_image();
-    image.stop_time_ns = u64::MAX - 1;
-    image.initial_packets[0].kind = PacketKind::Data;
-    image.initial_packets[0].size_bytes = 1;
-    image.host_states[1].tcp_receivers.clear();
-    image.channels.truncate(1);
-    image.initial_events[0].kind = EventKind::PacingTimer;
-    image.initial_events[0].key.phase = event_phase(EventKind::PacingTimer);
-    image.host_states[0].generators[0].kind = FlowGeneratorKind::Rate(RateGenerator {
-        first_pacing_time_ns: 0,
-        pacing_interval_ns: 1,
-        packet_size_bytes: 1,
-        total_bytes: 10,
-        rate_numerator_bits_per_second: 8_000_000_000,
-        rate_denominator: 1,
-        credit_quanta: 0,
-    });
-    assert!(
-        validate(&image, Backend::Metal)
-            .unwrap_err()
-            .to_string()
-            .contains("service and timer horizon")
-    );
-    // Keep the full-domain sizing check independent of execution admission.
-    let full = days_executor::size_default_device_plan(&image).unwrap();
-    image.stop_time_ns -= 10 * image.links[0].delay_ns(1).unwrap() + 1;
-    validate(&image, Backend::Metal).unwrap();
-    assert_eq!(
-        days_executor::size_default_device_plan(&image).unwrap(),
-        full
-    );
-    let mode = ObservationMode::Summary;
-    let mut scalar = run_scalar_with_observations(&image, None, mode).unwrap();
-    scalar.diagnostics = None;
-    assert_eq!(scalar.summary.received_packets, 10);
-    let metal = run_metal_with_observations(&image, None, MetalConfig::default(), mode)
-        .expect("the finite source must finish at the admission boundary");
-    assert_eq!(metal.result, scalar);
-}
 
 #[test]
 fn oversized_queue_is_refused_before_host_materialization() {

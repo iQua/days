@@ -23,6 +23,6 @@ This ownership is the unit used by Scalar, persistent CPU workers, Metal, and CU
 
 The compiler rejects mechanisms outside the Days model, such as VirtualClock and the drop policies `RED`, `RED_ECN` and `ECN_THRESHOLD`. Use the ECN ramp to mark packets as the queue fills.
 
-Metal and CUDA support the ECN ramp, collective and compute stages, counted joins, stage notifies, PFC on switch and host links, link credits, [per-packet spraying](/docs/configuration/topology#per-packet-spraying), DCQCN, and RoCE queue pairs, also with Swift, HPCC or [selective recovery](/docs/configuration/flows#selective-recovery). Before launch, both backends reject images with a zero-lookahead channel, a WFQ queue, or a queue capacity beyond 32 bits.
+Metal and CUDA support the ECN ramp, collective and compute stages, counted joins, stage notifies, PFC on switch and host links, link credits, [per-packet spraying](/docs/configuration/topology#per-packet-spraying), and RoCE queue pairs. Pairs with DCQCN or with congestion control disabled support both Go-back-N and [selective recovery](/docs/configuration/flows#selective-recovery). Swift and HPCC use Go-back-N. Before launch, both backends reject images with a zero-lookahead channel, a WFQ queue, or a queue capacity beyond 32 bits.
 
 Errors name the backend and direct the caller to Scalar or CPU. A capability failure returns no partial run result.

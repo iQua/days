@@ -30,12 +30,12 @@ The viewer places a geographic block on a globe and a Cartesian block in 3D spac
 
 ## The Abilene and globe scenarios
 
-Two scenarios in `configs/viz/` use both kinds of fields. Each WAN edge has a propagation delay equal to the great-circle distance divided by two-thirds of the speed of light, rounded up to a nanosecond. Each site has one host on a 2 ms, 100 Mb/s access link. The traffic is seeded random TCP/CUBIC transfers: large transfers at time zero and a burst of 12,000-byte transfers at 50 ms, through 12-packet FIFO TailDrop queues.
+Two scenarios in `configs/viz/` use both kinds of fields. Each WAN edge has a propagation delay equal to the great-circle distance divided by two-thirds of the speed of light, rounded up to a nanosecond. Each site has one host on a 2 ms, 100 Mb/s access link. The traffic is seeded random TCP/CUBIC transfers: large transfers at time zero and a burst of 12,000-byte transfers at 50 ms, through 12-packet FIFO TailDrop queues. The table gives the rounds and events reported by `days` on four CPU workers.
 
 | Scenario | Network | Rounds | Events | Recording |
 |---|---|---:|---:|---|
-| `configs/viz/abilene.toml` | 11 sites, 14 links at 9,953,280,000 b/s (OC-192c) | 421 | 102,255 | `days-viz record` accepts it. |
-| `configs/viz/globe.toml` | 512 synthetic sites, 1,365 links at 100 Mb/s or 50 Mb/s | 7,783 | 471,342 | Above the recorder's 4,096-round limit for offline export. |
+| `configs/viz/abilene.toml` | 11 sites, 14 links at 9,953,280,000 b/s (OC-192c) | 408 | 95,433 | `days-viz record` accepts it. |
+| `configs/viz/globe.toml` | 512 synthetic sites, 1,365 links at 100 Mb/s or 50 Mb/s | 4,216 | 447,241 | Above the recorder's 4,096-round limit for offline export. |
 
 Record Abilene and replay it into the viewer:
 
@@ -44,7 +44,7 @@ target/release/days-viz record configs/viz/abilene.toml --backend scalar --out a
 target/release/days-viz serve abilene.dvz --port 8080 --pace 6
 ```
 
-Then open `http://127.0.0.1:8079/?demo=recorder` in a running [viewer](/docs/visualization/viewer#start). The recording has 423 records and 721,656 bytes. The viewer's `?demo=globe` world uses the 512 positions and links of `configs/viz/globe.toml` with synthetic traffic, not a recorded run.
+Then open `http://127.0.0.1:8079/?demo=recorder` in a running [viewer](/docs/visualization/viewer#start). The recording has 410 records and 699,712 bytes. The viewer's `?demo=globe` world uses the 512 positions and links of `configs/viz/globe.toml` with synthetic traffic, not a recorded run.
 
 Both scenarios also run with the `days` CLI. On an Apple M5 Max, Scalar, CPU-16 and Metal returned identical Summary bytes for each.
 

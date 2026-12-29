@@ -44,7 +44,7 @@ fn a_new_controller_is_pristine() {
 
 #[test]
 fn the_first_check_halves_the_rate_when_feedback_continues() {
-    // Feedback in every alpha window keeps alpha at one (spec section 7: the first CNP does not
+    // Feedback in every alpha window keeps alpha at one (spec section 7: the first echo does not
     // count, each later window's does), so the first cut, at 4,001 ns, is R - ceil(R/2).
     let mut controller = DcqcnController::new(shipped()).unwrap();
     for time in [0, 84, 1_500, 2_500, 3_500] {

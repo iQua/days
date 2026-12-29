@@ -5,11 +5,11 @@ namespace RoundProof.Drr
 open LeanGuard.Days.Semantics
 open LeanGuard.Shared (require)
 
-/-- Apply one conditional grant at each wrap, holding the heads fixed
+/-- Apply one conditional grant at each arrival, holding the heads fixed
     until service. Empty and paused classes keep their credit. -/
 def balance (s : State) (v i : Nat) : Nat :=
   match s.head i with
-  | some p => funding p.sizeBytes s.credit[i]! s.quanta[i]! (v / s.count)
+  | some p => funding p.sizeBytes s.credit[i]! s.quanta[i]! (arrivals s v i)
   | none => s.credit[i]!
 
 def short (s : State) (i : Nat) : Bool :=
@@ -132,8 +132,8 @@ theorem paid_get (valid : Valid s) (first : First s v p)
 
 theorem no_underflow (valid : Valid s) (first : First s v p)
     (width : s.credit.size = s.count) :
-    p.sizeBytes ≤ (paid s v)[v % s.count]! := by
-  rw [paid_get valid first width (Nat.mod_lt _ (Nat.zero_lt_of_lt valid.1)), balance, first.1.2.1]
-  exact first.1.2.2
+    p.sizeBytes ≤ (paid s v)[position s v]! := by
+  rw [paid_get valid first width (position_lt valid v), balance, first.1.1]
+  exact first.1.2
 
 end RoundProof.Drr

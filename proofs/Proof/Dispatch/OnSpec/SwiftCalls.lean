@@ -21,7 +21,7 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 variable {HeapT M A Y : Type}
 
 /-- **The event `a` of a host is none that only a run with Swift has**: no wake-up, no Swift data, and no timer whose packet belongs to a Swift
-    receiver. A pacing timer may be one of a queue pair, which can be a Swift sender, or one of a source or a stage. A retransmission timer is
+    receiver. A pacing timer may be one of a queue pair, which can be a Swift sender, or one of a stage. A retransmission timer is
     one of a queue pair. -/
 structure Foreign (r : Setting HeapT M A Y) (a : Raw) : Prop where
   wakes : a.kind ≠ .TxReady

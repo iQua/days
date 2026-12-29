@@ -39,7 +39,7 @@ theorem Selects.aimed {j value : Nat} (is : Selects im plan f j value) (eq : aim
   unfold Selects pathCount at *
   rw [key, src, dst]; exact is
 
-theorem Routes.aimed {value : U32} {way : spray.DecodedPath} (is : Routes im plan f value way) (eq : aim g = aim f) : Routes im plan g value way := by
+theorem Routes.aimed {data : Bool} {value : U32} {way : spray.DecodedPath} (is : Routes im plan f value data way) (eq : aim g = aim f) : Routes im plan g value data way := by
   obtain ⟨_, key, src, dst⟩ := aim_parts eq
   unfold Routes at *
   rw [key, src, dst]; exact is
@@ -100,7 +100,7 @@ theorem entry_aimed {x : Rust} (choosing : Choosing x) (net : x.image = im) (has
 /-- **The packet `d` has the choice of the specification for the ordinal `j` of its flow, and its path.** -/
 def GivenChoice (im : Image) (plan : spray.SprayImage) (y : Rust) (d : image.PacketDescriptor) (j : Nat) : Prop :=
   ∃ f value way, entryOf plan d.flow = some f ∧ Selects im plan f j value.val ∧
-    decodes true y d = ok (some way) ∧ Routes im plan f value way
+    decodes true y d = ok (some way) ∧ Routes im plan f value (HostArm.forward d.kind) way
 
 /-- The packets of `ps` for the flow `flow`. The engine finds the entry of a flow by this number. -/
 def ofFlow (flow : event.FlowId) (ps : List image.PacketDescriptor) : List image.PacketDescriptor :=

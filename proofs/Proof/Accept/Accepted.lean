@@ -12,8 +12,6 @@ import Proof.Accept.CardRows
 import Proof.Accept.SprayRows
 import Proof.Dispatch.WholeRun
 import Proof.Dispatch.MonitorLanes
-import Proof.Source.RateAdmitted
-import Proof.Dcqcn.Admission
 
 /-! # What the validator checked, as one premise
 
@@ -33,7 +31,7 @@ namespace DispatchProof.Accept
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec FelProof.Live
 open DispatchProof.Start DispatchProof.Model DispatchProof.SwitchArm DispatchProof.Completion
-open HostArm (kindOf flowOf Idle fixedOf receiversOf)
+open HostArm (kindOf flowOf receiversOf)
 
 /-- `flows::check` returned `Ok`, where `carrier` read the stage of the flow's sender. -/
 def RoutedBy (im : Image) : Prop :=
@@ -41,11 +39,11 @@ def RoutedBy (im : Image) : Prop :=
     validate.flows.check sender (reads (carrier im)) im.nodes.deref im.links.deref im.switch_states.deref im.flows.deref a () = ok (.Ok (), a')
 
 /-- `packets::check` and then `packets::senders` returned `Ok` and left the notes `last`. Both have one closure for the
-    hops of a flow. It is called only for an image with a spray plan, and then it lists what `for_each_forward_hop` does. -/
+    hops of a flow. It is called only for an image with a spray plan, and then it lists what `route_hops` does. -/
 def Noted (im : Image) (last : Notes) : Prop :=
   ∃ (E F P : Type) (frame : core.ops.function.Fn F (image.PacketDescriptor × image.FlowDescriptor) (core.result.Result Unit E))
-    (hops : core.ops.function.Fn P image.FlowDescriptor (alloc.vec.Vec (event.LinkId × event.NodeId))) (f : F) (p : P) (first : Notes),
-    (im.spray.isSome = true → ∀ f ∈ im.flows.val, ∀ all, hops.call p f = ok all → forwardHops im f = some all.val) ∧
+    (hops : core.ops.function.Fn P (image.FlowDescriptor × Bool) (alloc.vec.Vec (event.LinkId × event.NodeId))) (f : F) (p : P) (first : Notes),
+    (im.spray.isSome = true → ∀ f ∈ im.flows.val, ∀ back all, hops.call p (f, back) = ok all → routeHops im f back = some all.val) ∧
     validate.packets.check (reads (token im)) (reads (ownToken im)) frame (wayOf im hops p) noting
       im.links.deref im.flows.deref im.initial_packets.deref () () f () ⟨[], []⟩ = ok (.Ok (), first) ∧
     validate.packets.senders hops (reads (replyBytes im)) (reads (hasData im)) noting
@@ -115,6 +113,8 @@ theorem flags_of {im : Image} {HPCC SPRAY SWIFT : Bool} (driven : ∃ h, scalar.
 
 /-- **The validator accepted the image** and left the notes `last`. The flags are those of the driver. -/
 structure Accepted (HPCC SPRAY SWIFT : Bool) (im : Image) (last : Notes) : Prop where
+  /-- The validation pipeline reserves the largest time for the exclusive end of a run. -/
+  finite : im.stop_time_ns.val < U64.max
   -- Returns.
   nodeIds : validate.structure.node_ids im.nodes.deref = ok (.Ok ())
   linkIds : validate.structure.link_ids im.links.deref = ok (.Ok ())
@@ -136,7 +136,7 @@ structure Accepted (HPCC SPRAY SWIFT : Bool) (im : Image) (last : Notes) : Prop 
   planned : Planned im
   -- Rows of `validate_generators` and of the checks of one transport.
   sends : Sends im
-  asked : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, openLoop g = none → Questioned im.stop_time_ns s.roce_selective g
+  asked : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, Questioned im.stop_time_ns s.roce_selective g
   heard : Listened im
   bound : Bounded im
   received : Attended im
@@ -144,7 +144,6 @@ structure Accepted (HPCC SPRAY SWIFT : Bool) (im : Image) (last : Notes) : Prop 
   hpcc : scalar.image_has_hpcc im = ok true → OnSpec.HpccChecked im
   vetted : OnSpec.Vetted im
   constants : OnSpec.ConstantsAll im
-  rates : OnSpec.RatesAll im
   shaped : Shaped im
   depending : Depending im
   rested : Rested im
@@ -300,33 +299,15 @@ theorem hasData_of {q : Packet} (mem : q ∈ im.initial_packets.val) (data : kin
   refine List.any_eq_true.mpr ⟨q, mem, ?_⟩
   cases kind : q.kind <;> simp_all [kindOf, HostArm.forward, image.PacketKind.is_data]
 
-/-- **The counts of an open-loop source agree** (`source::rate`, `dcqcn::sender`). -/
-theorem Accepted.counted (a : Accepted HPCC SPRAY SWIFT im last) : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ r, openLoop g = some r →
-    SourceProof.Counted g r := by
-  intro s ms g mg r own
-  unfold openLoop at own
-  split at own <;> cases own
-  · obtain ⟨_, _, _, _, _, _, _, run⟩ := a.rates s ms g mg r ‹_›
-    exact SourceProof.rate_counted _ _ _ _ run
-  · obtain ⟨_, _, _, _, _, _, _, run⟩ := a.bound.rated s ms g mg _ ‹_›
-    exact DcqcnProof.sender_counted _ _ _ _ ‹_› run
-
-/-- The checks of each sender, with those of an open-loop source. -/
+/-- The checks of each sender combine its state with its card and stage. -/
 theorem Accepted.asks (a : Accepted HPCC SPRAY SWIFT im last) : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, Asked s.roce_selective g := by
   intro s ms g mg
-  cases own : openLoop g with
-  | none =>
-    obtain ⟨i, at'⟩ := List.getElem?_of_mem mg
-    refine (a.asked s ms g mg own).asked (a.carded.scheduled s ms i g at') (fun off pair => by
-      obtain ⟨stage, there, off⟩ := gated_iff.mp off
-      exact a.rested.asleep s ms i g stage at' there off pair) own fun t kind => ?_
-    obtain ⟨f, found⟩ := sourced_of (by simpa [slice_val] using (Slots.state_slots a.slots).1) a.sends s ms g mg
-    exact ⟨_, a.bound.echoes s ms g mg t kind f found⟩
-  | some r =>
-    have counted := (a.counted s ms g mg r own).1
-    unfold openLoop at own
-    unfold Asked
-    split at own <;> cases own <;> rename_i kind <;> simp only [kind] <;> exact counted
+  obtain ⟨i, at'⟩ := List.getElem?_of_mem mg
+  refine (a.asked s ms g mg).asked (a.carded.scheduled s ms i g at') (fun off pair => by
+    obtain ⟨stage, there, off⟩ := gated_iff.mp off
+    exact a.rested.asleep s ms i g stage at' there off pair) fun t kind => ?_
+  obtain ⟨f, found⟩ := sourced_of (by simpa [slice_val] using (Slots.state_slots a.slots).1) a.sends s ms g mg
+  exact ⟨_, a.bound.echoes s ms g mg t kind f found⟩
 
 /-- The check of the sizes of a plan. -/
 theorem plan_fits_iff (planes : U32) (choices : Usize) :
@@ -372,7 +353,7 @@ theorem Accepted.swift_target (a : Accepted HPCC SPRAY SWIFT im last) {t : image
 
 /-- **What the closures of the two loops read** (`Noting`). -/
 theorem Accepted.noting (a : Accepted HPCC SPRAY SWIFT im last) {P : Type}
-    {hops : core.ops.function.Fn P image.FlowDescriptor (alloc.vec.Vec (event.LinkId × event.NodeId))} {p : P} :
+    {hops : core.ops.function.Fn P (image.FlowDescriptor × Bool) (alloc.vec.Vec (event.LinkId × event.NodeId))} {p : P} :
     Noting (reads (token im)) (wayOf im hops p) hops (reads (replyBytes im)) (reads (hasData im)) im () () p () () where
   paths q _ f taken run := by
     simp only [wayOf, reader] at run
@@ -393,16 +374,6 @@ theorem Accepted.noting (a : Accepted HPCC SPRAY SWIFT im last) {P : Type}
     obtain ⟨mem, id⟩ := Wiring.flow_known found
     exact a.flows.timer (by simpa [slice_val] using mem) (by rw [id]; simpa [reads, token] using is)
   resident q mem data := by simp [reads, hasData_of mem data]
-  counted s ms g mg busy size total := by
-    have whole {r : image.RateGenerator} (own : openLoop g = some r) :
-        g.bytes_emitted.val % r.packet_size_bytes.val = 0 ∧ g.bytes_emitted.val < r.total_bytes.val := by
-      obtain ⟨⟨n, run⟩, ends⟩ := a.counted s ms g mg r own
-      have left : g.bytes_emitted.val ≠ r.total_bytes.val := fun all => busy (ends.mpr all)
-      exact ⟨(rate_edge run).resolve_left left, Nat.lt_of_le_of_ne (rate_within run) left⟩
-    cases kind : g.kind <;> simp only [fixedOf, kind, reduceCtorEq, false_or, or_false, false_implies]
-    all_goals
-      rintro ⟨rfl, rfl⟩
-      exact whole (by simp [openLoop, kind])
   answered := answered_of a.lone a.hosts a.dense a.nodup a.answered a.hears a.received a.recorded a.plain
 
 theorem Accepted.unmixed (a : Accepted HPCC SPRAY SWIFT im last) : Unmixed im := unmixed_of a.alone.choose_spec a.planned

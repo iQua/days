@@ -269,18 +269,18 @@ theorem Twin.pick (T : Twin n A o g l) {p : Nat} (here : packets l p ≠ none) :
 /-- Both engines decode the same path for a packet that has its choice. -/
 theorem settled_path_agree {a b : Packet} (T : Twin n A o g l) (same' : b.id = a.id ∧ b.flow = a.flow ∧ b.kind = a.kind) (here : sprays l.image b = true → packets l b.id.val ≠ none)
     (settled : sprays l.image b = true → l.spray.isSome = true → picked l.spray b.id.val ≠ none) :
-    Agree Eq (scalar.TransitionState.spray_decoded_data_path g a) (scalar.TransitionState.spray_decoded_data_path l b) := by
+    Agree Eq (scalar.TransitionState.spray_decoded_path g a) (scalar.TransitionState.spray_decoded_path l b) := by
   obtain ⟨id, flow, kind⟩ := same'
   by_cases needs : sprays l.image b = true
   swap
-  · have plain : ∀ {x : State} {d : Packet}, sprays x.image d ≠ true → scalar.TransitionState.spray_decoded_data_path x d = ok none := fun h =>
+  · have plain : ∀ {x : State} {d : Packet}, sprays x.image d ≠ true → scalar.TransitionState.spray_decoded_path x d = ok none := fun h =>
       HostArm.decoded_plain (SPRAY := true) (by simpa using h)
     have needs' : sprays g.image a ≠ true := by rw [T.net] at needs; unfold sprays at needs ⊢; rwa [← kind, ← flow]
     rw [plain needs, plain needs']; exact fun _ _ x y => same (x.symm.trans y)
   have pick := T.pick (here needs)
   have both := T.sprays.both
   have some' := settled needs
-  unfold scalar.TransitionState.spray_decoded_data_path
+  unfold scalar.TransitionState.spray_decoded_path
   rw [← kind, ← flow, ← id, ← T.net]
   cases y : l.spray <;> cases x : g.spray <;> rw [x, y] at both <;> try cases both
   · exact fun _ _ one two => same (one.symm.trans two)
@@ -295,7 +295,7 @@ theorem settled_path_agree {a b : Packet} (T : Twin n A o g l) (same' : b.id = a
 /-- Both engines decode the same path for a packet. A call that decodes one for a sprayed packet finds a choice in both tables. -/
 @[agree] theorem path_agree {a b : Packet} (T : Twin n A o g l) (same' : b.id = a.id ∧ b.flow = a.flow ∧ b.kind = a.kind)
     (ready : Ready n A o) (read : Read n A o b.id.val) (asked : Asked n A o l.spray b) :
-    Agree Eq (scalar.TransitionState.spray_decoded_data_path g a) (scalar.TransitionState.spray_decoded_data_path l b) :=
+    Agree Eq (scalar.TransitionState.spray_decoded_path g a) (scalar.TransitionState.spray_decoded_path l b) :=
   have known := asked ready read
   have net : l.image = o.1.image := T.net.trans T.still.1
   settled_path_agree T same' (fun needs gone => known (net ▸ needs) ((T.sprays.same _).trans (ite_eq_left gone))) fun needs _ => known (net ▸ needs)

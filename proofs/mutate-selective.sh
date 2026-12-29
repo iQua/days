@@ -4,15 +4,15 @@
 set -euo pipefail
 if [[ $# == 0 ]]; then
   failed=0
-  for case_name in sack_or frontier_mtu targeted_nack stale_timer retry_limit; do
+  for case_name in sack_or frontier_mtu targeted_nack stale_timer retry_limit backoff overflow nack_retry; do
     "$0" "$case_name" || failed=1
   done
   exit $failed
 fi
 
 case "$#:$1" in
-  1:sack_or|1:frontier_mtu|1:targeted_nack|1:stale_timer|1:retry_limit) group=Time ;;
-  *) echo "usage: $0 [sack_or|frontier_mtu|targeted_nack|stale_timer|retry_limit]" >&2; exit 2 ;;
+  1:sack_or|1:frontier_mtu|1:targeted_nack|1:stale_timer|1:retry_limit|1:backoff|1:overflow|1:nack_retry) group=Time ;;
+  *) echo "usage: $0 [sack_or|frontier_mtu|targeted_nack|stale_timer|retry_limit|backoff|overflow|nack_retry]" >&2; exit 2 ;;
 esac
 
 # shellcheck source=compiler-mutation.sh
@@ -20,6 +20,18 @@ source "$(dirname "$0")/compiler-mutation.sh" "$group" Selective
 core=executor/src/roce_selective.rs
 
 case "$1" in
+  backoff)
+    mutate backoff "$core" Repairs.selective_deadline_refines \
+      'match base.checked_mul(1_u64 << retries) {' \
+      'match base.checked_mul(1_u64) {' '' ;;
+  overflow)
+    mutate overflow "$core" Repairs.selective_deadline_refines \
+      '        None => u64::MAX,' '        None => 0,' '' ;;
+  nack_retry)
+    mutate nack_retry "$core" Apply.nack_applied \
+      '    selective.pending_repair_count += 1;' \
+      '    selective.pending_repair_count += 1;
+    selective.retry_count += 1;' '' ;;
   sack_or)
     mutate sack_or "$core" Ring.ring_or_sack_refines \
       'acked[w0] |= lo_mask;' 'acked[w0] = lo_mask;' '' ;;

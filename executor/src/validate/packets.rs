@@ -13,8 +13,8 @@ use crate::{
 
 use super::route::{self, HopError};
 use super::{
-    ValidationError, hop_error, hpcc_future_data_min_bytes, least_packet_bytes, packet_route,
-    packet_terminal, placement, roce_future_data_min_bytes, senders, swift_future_data_min_bytes,
+    ValidationError, hop_error, hpcc_future_data_min_bytes, packet_route, packet_terminal,
+    placement, roce_future_data_min_bytes, senders, swift_future_data_min_bytes,
 };
 
 /// The first rule that a packet breaks, in the order the rules are checked.
@@ -208,14 +208,6 @@ fn least(sender: &FlowGeneratorState) -> u64 {
         // TCP may send a short last segment, or one that the congestion window limits. So one byte
         // is the lower bound for every later segment.
         FlowGeneratorKind::Tcp(_) => 1,
-        FlowGeneratorKind::Rate(rate) => least_packet_bytes(
-            rate.total_bytes.saturating_sub(sender.bytes_emitted),
-            rate.packet_size_bytes,
-        ),
-        FlowGeneratorKind::Dcqcn(dcqcn) => least_packet_bytes(
-            dcqcn.rate.total_bytes.saturating_sub(sender.bytes_emitted),
-            dcqcn.rate.packet_size_bytes,
-        ),
         FlowGeneratorKind::Roce(roce) => roce_future_data_min_bytes(roce),
         FlowGeneratorKind::Swift(swift) => swift_future_data_min_bytes(swift),
         FlowGeneratorKind::Hpcc(hpcc) => hpcc_future_data_min_bytes(hpcc),
@@ -230,9 +222,8 @@ fn reply(
     reply_bytes: &impl Fn(&FlowDescriptor) -> u64,
 ) -> Option<(u64, bool)> {
     match sender.kind {
-        FlowGeneratorKind::Constant(_) | FlowGeneratorKind::Rate(_) => None,
+        FlowGeneratorKind::Constant(_) => None,
         FlowGeneratorKind::Tcp(tcp) => Some((tcp.ack_size_bytes, false)),
-        FlowGeneratorKind::Dcqcn(dcqcn) => Some((dcqcn.cnp_size_bytes, false)),
         FlowGeneratorKind::Roce(roce) => {
             Some((reply_bytes(flow), roce.snd_una < sender.bytes_emitted))
         }
@@ -275,7 +266,7 @@ fn sender<'a>(
     flows: &[FlowDescriptor],
     sender: &'a FlowGeneratorState,
     sprayed: bool,
-    hops: &impl Fn(&FlowDescriptor) -> Vec<(LinkId, NodeId)>,
+    hops: &impl Fn(&FlowDescriptor, bool) -> Vec<(LinkId, NodeId)>,
     reply_bytes: &impl Fn(&FlowDescriptor) -> u64,
     data: &impl Fn(FlowId) -> bool,
     note: &mut impl FnMut(LinkId, NodeId, u64, bool),
@@ -285,7 +276,12 @@ fn sender<'a>(
     if let Some((bytes, caused)) = reply(sender, flow, reply_bytes) {
         let live = live || caused || data(flow.id);
         let (path, end) = (&flow.reverse_route, flow.source);
-        if let Err((link, error)) = route::delays(links, path, end, bytes, live, false, note) {
+        let walked = if sprayed {
+            spread(links, &hops(flow, true), bytes, live, note)
+        } else {
+            route::delays(links, path, end, bytes, live, false, note)
+        };
+        if let Err((link, error)) = walked {
             return Err(SenderRefusal {
                 sender,
                 reply: true,
@@ -296,7 +292,7 @@ fn sender<'a>(
     }
     let bytes = least(sender);
     let walked = if sprayed {
-        spread(links, &hops(flow), bytes, live, note)
+        spread(links, &hops(flow, false), bytes, live, note)
     } else {
         route::delays(links, &flow.route, flow.target, bytes, live, false, note)
     };
@@ -318,7 +314,7 @@ fn table_senders<'a>(
     flows: &[FlowDescriptor],
     table: &'a [FlowGeneratorState],
     sprayed: bool,
-    hops: &impl Fn(&FlowDescriptor) -> Vec<(LinkId, NodeId)>,
+    hops: &impl Fn(&FlowDescriptor, bool) -> Vec<(LinkId, NodeId)>,
     reply_bytes: &impl Fn(&FlowDescriptor) -> u64,
     data: &impl Fn(FlowId) -> bool,
     note: &mut impl FnMut(LinkId, NodeId, u64, bool),
@@ -342,7 +338,7 @@ pub(super) fn senders<'a>(
     flows: &[FlowDescriptor],
     hosts: &'a [HostState],
     sprayed: bool,
-    hops: &impl Fn(&FlowDescriptor) -> Vec<(LinkId, NodeId)>,
+    hops: &impl Fn(&FlowDescriptor, bool) -> Vec<(LinkId, NodeId)>,
     reply_bytes: &impl Fn(&FlowDescriptor) -> u64,
     data: &impl Fn(FlowId) -> bool,
     note: &mut impl FnMut(LinkId, NodeId, u64, bool),
@@ -363,12 +359,9 @@ impl SenderRefusal<'_> {
         } else {
             match self.sender.kind {
                 FlowGeneratorKind::Tcp(_) => "TCP ACK",
-                FlowGeneratorKind::Dcqcn(_) => "DCQCN CNP",
                 FlowGeneratorKind::Swift(_) => "Swift feedback",
                 FlowGeneratorKind::Hpcc(_) => "HPCC feedback",
-                FlowGeneratorKind::Roce(_)
-                | FlowGeneratorKind::Constant(_)
-                | FlowGeneratorKind::Rate(_) => "RoCE feedback",
+                FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Constant(_) => "RoCE feedback",
             }
         };
         let who = format_args!("flow {:?} {what}", self.sender.flow).to_string();

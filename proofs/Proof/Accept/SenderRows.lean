@@ -17,16 +17,8 @@ open HostArm (kindOf)
 
 variable {im : Image}
 
-/-- The least packet and the length of an open-loop source: a token bucket or plain DCQCN. -/
-def openLoop (g : image.FlowGeneratorState) : Option image.RateGenerator :=
-  match g.kind with
-  | .Rate r => some r
-  | .Dcqcn d => some d.rate
-  | _ => none
-
 /-- **The checks of the state of one sender**, as `validate_generators` calls them. `stop` is the end of the run. A queue pair of RoCE is
-    checked with the selective record of its flow, if its host has one. The checks of an open-loop source are `RatesAll` and
-    `Bounded.rated`. -/
+    checked with the selective record of its flow, if its host has one. -/
 def Questioned (stop : U64) (selective : Option roce_selective.HostSelectiveRoceState) (g : image.FlowGeneratorState) : Prop :=
   match g.kind with
   | .Tcp t => validate.tcp.positive_sizes t = ok true ∧ validate.tcp.positive_timeouts t = ok true ∧ validate.tcp.one_mss t = ok true ∧
@@ -100,7 +92,6 @@ theorem Questioned.asked {stop : U64} {selective : Option roce_selective.HostSel
     (q : Questioned stop selective g)
     (turn : ∀ record, scalar.selective.find_sender selective g.flow = ok record → Scheduled stop g record off)
     (asleep : off = true → ((∃ r, g.kind = .Roce r) ∨ ∃ q, g.kind = .Hpcc q) → g.next_emission.status = .Blocked)
-    (closed : openLoop g = none)
     (echo : ∀ t, g.kind = .Tcp t → ∃ e, validate.tcp.dctcp t e = ok true) : Asked selective g := by
   unfold Questioned at q
   unfold Asked
@@ -137,8 +128,6 @@ theorem Questioned.asked {stop : U64} {selective : Option roce_selective.HostSel
     obtain ⟨need, is, card⟩ := timed.card
     exact ⟨need, (show swift.need x = RustSwift.swift.need x by with_unfolding_all rfl).trans is, card⟩
   | Constant _ => trivial
-  | Rate _ => simp [openLoop, kind] at closed
-  | Dcqcn _ => simp [openLoop, kind] at closed
 
 /-- **`senders::carries` accepted each packet that is no timer token**, with the transport of the sender of its flow. -/
 def Typed (im : Image) : Prop :=

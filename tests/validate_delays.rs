@@ -44,7 +44,6 @@ fn refuses(config: &str, label: &str) {
 fn feedback_delay_refusals_name_the_packet() {
     for (config, label) in [
         ("configs/leanguard/tcp_reno.toml", "TCP ACK"),
-        ("configs/dcqcn/dcqcn_single_flow.toml", "DCQCN CNP"),
         ("configs/roce/roce_gbn_lossy.toml", "RoCE feedback"),
         ("configs/roce/swift_example.toml", "Swift feedback"),
         ("configs/roce/hpcc_int.toml", "HPCC feedback"),

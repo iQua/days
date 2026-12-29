@@ -5,7 +5,7 @@ import Proof.Dispatch.SwiftTimeoutArm
 
 The Swift dispatcher takes the timer of a Swift pair and the drain timer of a Swift receiver, and sends every other pacing
 timer to the common dispatcher. `queue_pair_ticks` covers the timers of all queue pairs, `source_pacing` those of the
-sources and the stages, and `drain_step` the drain timer. `swift_pacing_arm` is the arm of all of them. -/
+stages, and `drain_step` the drain timer. `swift_pacing_arm` is the arm of all of them. -/
 
 namespace DispatchProof.HostArm
 
@@ -22,7 +22,7 @@ def DrainTimed (x : Rust) (a : Raw) : Prop :=
 abbrev SwiftPacing (image : SimulationImage (family (Role Kept))) (loaded timed : Nat → Option Content) : Body (family (Role Kept)) :=
   Split (fun _ a _ => Paired image loaded a) (Alarms image (Renews (tokenFlow image) tickQp)) (Queues image (SwiftPaces image timed))
 
-/-- **The arm of `HostPacingTimer` in a run with Swift**, which may also have RoCE, DCQCN, rate sources and
+/-- **The arm of `HostPacingTimer` in a run with Swift**, which may also have RoCE, constant sources and
     stages. It admits neither HPCC nor spraying. -/
 theorem swift_pacing_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d : Driver A Rust Y}
     {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
@@ -86,7 +86,7 @@ theorem swift_pacing_arm {image : SimulationImage (family (Role Kept))} {A Y : T
   -- The timers of the common dispatcher.
   have others : HandlesCase buf' image (Queues image (SwiftPaces image fix.timed)) fix.marks .HostPacingTimer Into.Common := by
     refine HandlesAt.part (Arm.handles (source_pacing owned ids oracle distinct listed nodes small (SPRAY := false)
-      (fun ran => ?_) (fun {x _ _ n a _ _} there _ due host ran ticks => ?_) (fun there => has_table (run.still there).form) alone nofun nofun
+      (fun ran => ?_) (fun {x _ _ n a _ _} there _ due host ran ticks => ?_) alone nofun nofun
       steady staffed ways starts filled lone timers sized (run'.only fun _ _ _ => Queues.widen Paces.swift) (buf'.only _) held rest'))
         fun _ _ _ _ => Queues.widen Paces.swift
     · obtain ⟨is, ran⟩ := Driver.only_ran ran

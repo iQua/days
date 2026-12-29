@@ -26,7 +26,7 @@ theorem entry_is : entryOf plan 0#u64 = some entry := by
 
 /-- A data packet of the flow is sprayed. -/
 theorem sprayed (d : image.PacketDescriptor) (header) (flow : d.flow = 0#u64) (kind : d.kind = .RoceData header) : sprays compiled d = true :=
-  sprays_iff.mpr ⟨by rw [HostArm.forward, kind]; rfl, plan, entry, planned, by rw [flow]; exact entry_is, by simp [entry, plan, compiled, Small.vec_val]⟩
+  sprays_iff.mpr ⟨by rw [kind]; rfl, plan, entry, planned, by rw [flow]; exact entry_is, by simp [entry, plan, compiled, Small.vec_val]⟩
 
 /-- The two paths of the fabric, by their choice. -/
 def ways : Nat → Option (List (RailSpec.Node × RailSpec.Node)) := (SprayProof.fabricOf plan.fabric.kind plan.fabric.param_a.val plan.fabric.param_b.val).packetLinks

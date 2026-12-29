@@ -3,7 +3,7 @@ import Proof.Accept.Together
 /-! # The premises about spraying
 
 `spray_premises` proves for the image `compiled` of the open namespace what `validate_spray_image` checks, and the notes of the two
-loops. The argument is the list of the hops of both paths of the one flow, as `for_each_forward_hop` gives them. No packet of the
+loops. The lists give the hops of both paths of the flow in each direction, as `route_hops` reports them. No packet of the
 image has a choice. -/
 
 namespace DispatchProof.Accept
@@ -11,8 +11,16 @@ namespace DispatchProof.Accept
 open Aeneas Aeneas.Std Result RustTime
 open DispatchProof.Small DispatchProof.Start DispatchProof.Wiring
 
+/-- The two routes in each direction share their last hop. The third column of a
+    channel row is the link, and the second is the next LP. -/
+def railHops (reply : Bool) : List (event.LinkId × event.NodeId) :=
+  if reply then
+    [(1#u64, 6#u64), (6#u64, 8#u64), (8#u64, 2#u64), (1#u64, 7#u64), (7#u64, 10#u64), (10#u64, 2#u64), (2#u64, 0#u64)]
+  else
+    [(0#u64, 3#u64), (3#u64, 9#u64), (9#u64, 5#u64), (0#u64, 4#u64), (4#u64, 11#u64), (11#u64, 5#u64), (5#u64, 1#u64)]
+
 set_option hygiene false in
-macro "spray_premises" hops:term : command => `(
+macro "spray_premises" : command => `(
 def plan : spray.SprayImage := (compiled.spray.toList.head (by simp [compiled]))
 theorem planned : compiled.spray = some plan := rfl
 theorem image_paths : imagePath compiled = fun _ => none := by
@@ -39,6 +47,17 @@ theorem tabled : FabricTables compiled plan.fabric := by
         | refine ⟨_, 3#u64, 1#u64, rfl, rfl, rfl, ?_⟩
       compute [core.slice.Slice.get, core.slice.index.Usize.get, Slice.getElem?_Usize_eq, lit_val, switches]
 theorem rows : SprayRows compiled plan where
+  back := by
+    intro f mf s is _
+    look [] at mf
+    subst mf
+    look [plan, entryOf] at is
+    subst is
+    refine ⟨?path, ?_, ?_⟩
+    rotate_left
+    · unfold plan
+      compute [Array.index_usize, Array.make]; rfl
+    · look [SprayProof.decodedLinks]
   tables := tabled
   hosts := by
     each [List.zipIdx_cons, List.zipIdx_nil]
@@ -90,29 +109,35 @@ theorem plan_accepted : ∀ p, compiled.spray = some p → validate.spray.plan c
     compute [four_fit]
   · exact UScalar.eq_of_val_eq rfl
   · exact UScalar.eq_of_val_eq rfl
-theorem forward : ∀ f ∈ compiled.flows.val, Start.forwardHops compiled f =
-    some $hops := by
-  intro f mem
+theorem route_hops : ∀ f ∈ compiled.flows.val, ∀ reply,
+    Start.routeHops compiled f reply = some (railHops reply) := by
+  intro f mem reply
   look [] at mem
   subst mem
-  have found : (spray.collect_pair_forward_hops plan.fabric 0#usize 1#usize (alloc.vec.Vec.new _)) = ok (true, ?_) := by
-    unfold plan
-    compute; rfl
-  look [plan] at found
   have one : UScalar.cast .Usize 0#u32 = 0#usize := UScalar.eq_of_val_eq (by simp)
   have two : UScalar.cast .Usize 1#u32 = 1#usize := UScalar.eq_of_val_eq (by simp)
-  look [Start.forwardHops, planned, entryOf, one, two, found, Option.filter_some, Option.map_some, Option.bind_some]
-  rw [show ∀ (l : Slice (event.LinkId × Option event.LinkId)), (⟨l⟩ : alloc.vec.Vec _).val = l.val from fun _ => rfl, lit_val _ (by decide)]
-  look []
+  have out : spray.collect_pair_forward_hops plan.fabric 0#usize 1#usize (alloc.vec.Vec.new _) = ok (true, ?_) := by
+    unfold plan
+    compute; rfl
+  have back : spray.collect_pair_forward_hops plan.fabric 1#usize 0#usize (alloc.vec.Vec.new _) = ok (true, ?_) := by
+    unfold plan
+    compute; rfl
+  look [plan] at out back
+  cases reply <;> look [Start.routeHops, planned, entryOf, Completion.fromSlot, Completion.toSlot, one, two, out, back, Option.filter_some, Option.bind_some]
+  all_goals
+    rw [show ∀ (l : Slice (event.LinkId × Option event.LinkId)), (⟨l⟩ : alloc.vec.Vec _).val = l.val from fun _ => rfl, lit_val _ (by decide)]
+    look [railHops]
 theorem noted : ∃ last, Noted compiled last := by
-  refine ⟨?last, Unit, Unit, Unit, answers _ _ (.Ok ()), reads fun _ => ⟨lit $hops⟩, (), (), ?first, fun _ f mem all is => by
-    cases Completion.same is; rw [forward f mem]; exact congrArg some (lit_val _ (by decide)).symm, ?one, ?two⟩
+  refine ⟨?last, Unit, Unit, Unit, answers _ _ (.Ok ()), reads fun pair => ⟨lit (railHops pair.2)⟩, (), (), ?first, fun _ f mem back all is => by
+    cases Completion.same is
+    rw [route_hops f mem]
+    cases back <;> exact congrArg some (lit_val _ (by decide)).symm, ?one, ?two⟩
   case one =>
-    compute [answers, reads, token, ownToken, HostArm.sprays, HostArm.forward, image.PacketKind.is_data, reader, wayOf, senderOf, staged, computes, HostArm.receiversOf, no_links, noting, Notes.put, note, leastAt,
+    compute [railHops, answers, reads, token, ownToken, HostArm.sprays, HostArm.needsChoice, HostArm.forward, image.PacketKind.is_data, reader, wayOf, senderOf, staged, computes, HostArm.receiversOf, no_links, noting, Notes.put, note, leastAt,
       imagePath, choices, StoreSpec.Map.empty]
     rfl
   case two =>
-    compute [reads, answers, replyBytes, hasData, HostArm.receiversOf, HostArm.recorded, HostArm.forward, image.PacketKind.is_data, noting,
+    compute [railHops, reads, answers, replyBytes, hasData, HostArm.receiversOf, HostArm.recorded, HostArm.forward, image.PacketKind.is_data, noting,
       Notes.put, note, leastAt, lit_max, lit_sum]
     rfl)
 

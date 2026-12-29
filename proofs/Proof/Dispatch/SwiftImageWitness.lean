@@ -213,7 +213,7 @@ theorem flow_of {id : event.FlowId} {f : image.FlowDescriptor} (found : HostArm.
   exact this
 
 theorem bound : Bound compiled := by
-  refine ⟨⟨?echoes, ?heard, ?pairs, ?rated, ?windows⟩, ?segments, ?paused, ?ascending⟩
+  refine ⟨⟨?echoes, ?heard, ?pairs, ?windows⟩, ?segments, ?paused, ?ascending⟩
   case segments =>
     look [kindOf]
   case echoes =>
@@ -321,6 +321,7 @@ theorem attended : ∀ s ∈ compiled.host_states.val, HostArm.Attended compiled
     look [] at mg
 
 theorem approved : SwiftApproved compiled where
+  finite := by rw [U64.max_eq]; decide
   attended := attended
   flowIds := flow_ids
   packetIds := packet_ids

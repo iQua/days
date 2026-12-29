@@ -49,7 +49,7 @@ def parseBit (value : String) : Except String Bool :=
 kind Days marks. -/
 def dataKind : String → Except String Bool
   | "data" | "tcp_data" | "roce_data" | "swift_data" | "hpcc_data" | "roce_trimmed" => pure true
-  | "feedback" | "tcp_ack" | "pfc" | "dcqcn_cnp" | "roce_ack" | "roce_nack"
+  | "feedback" | "tcp_ack" | "pfc" | "roce_ack" | "roce_nack"
   | "roce_selective_ack" | "roce_selective_nack"
   | "roce_pacing_timer" | "hpcc_ack" | "hpcc_nack" | "hpcc_pacing_timer"
   | "stage_notify" | "swift_ack" | "swift_nack"

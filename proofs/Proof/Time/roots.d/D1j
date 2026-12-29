@@ -78,7 +78,6 @@ validate::hpcc::live_int_is
 validate::senders::ascends
 validate::senders::ticks_once
 validate::tcp::acked_by
-validate::dcqcn::cnp
 validate::wfq::agrees
 validate::senders::GeneratorTransport::serves
 validate::card::waiting

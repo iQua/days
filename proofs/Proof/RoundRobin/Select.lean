@@ -91,21 +91,21 @@ theorem first_service (valid : Valid s) (selected : select s = some (v, p)) :
   obtain ⟨⟨j, lt, live, rfl⟩, lower⟩ := choice
   refine ⟨due_eligible valid lt live, ?_⟩
   intro t q works
-  exact (lower _ (Nat.mod_lt t (Nat.zero_lt_of_lt valid.1)) _ works.2.1).trans (earlier_due valid works)
+  exact (lower _ (position_lt valid t) _ works.1).trans (earlier_due valid works)
 
 theorem select_iff (valid : Valid s) : select s = some (v, p) ↔ First s v p := by
   refine ⟨first_service valid, ?_⟩
   intro first
   cases h : select s with
   | none =>
-    have live := first.1.2.1
-    rw [(no_service_iff s).mp h _ (Nat.mod_lt _ (Nat.zero_lt_of_lt valid.1))] at live
+    have live := first.1.1
+    rw [(no_service_iff s).mp h _ (position_lt valid v)] at live
     contradiction
   | some c =>
     obtain ⟨u, q⟩ := c
     have other := first_service valid h
     have eq := Nat.le_antisymm (other.2 _ _ first.1) (first.2 _ _ other.1)
     subst u
-    rw [show q = p from Option.some.inj (other.1.2.1.symm.trans first.1.2.1)]
+    rw [show q = p from Option.some.inj (other.1.1.symm.trans first.1.1)]
 
 end RoundProof.Drr

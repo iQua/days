@@ -10,17 +10,13 @@
     )
 ))]
 
-use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use days::scenario::compile_config;
 use days_executor::{
-    ChannelStreamCapacityLevel, DeviceCapacityCaps, DeviceSizingReport, Event, EventKey, EventKind,
-    FlowDescriptor, FlowGeneratorKind, FlowGeneratorState, FlowId, GeneratorFeedbackState,
-    GeneratorStatus, HostState, LinkDescriptor, LinkId, NodeDescriptor, NodeId, NodeKind,
-    ObservationMode, PacketDescriptor, PacketKind, PayloadId, RateGenerator, RemoteChannel,
-    ScheduledEmission, SimulationImage, event_phase,
+    ChannelStreamCapacityLevel, DeviceCapacityCaps, DeviceSizingReport, FlowGeneratorKind,
+    ObservationMode, SimulationImage,
 };
 #[cfg(any(feature = "cuda", feature = "cuda-planner-test"))]
 use days_executor::{
@@ -33,7 +29,7 @@ use days_executor::{
 use tempfile::NamedTempFile;
 
 const FIXTURES: &[&str] = &[
-    // Constant/open-loop FIFO and exact-rate source pacing.
+    // Constant open-loop FIFO.
     "configs/benchmarks/baseline/fattree_k4_f8_st.toml",
     // Sustained closed-loop TCP and the short TCP corpus.
     "configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml",
@@ -89,144 +85,6 @@ fn compile_variant(name: &str, replacements: &[(&str, &str)]) -> SimulationImage
     let file = NamedTempFile::new().expect("temporary planner fixture must open");
     fs::write(file.path(), config).expect("temporary planner fixture must be written");
     compile_config(file.path()).unwrap_or_else(|error| panic!("failed to lower {name}: {error}"))
-}
-
-fn rate_image() -> SimulationImage {
-    let source = NodeId(0);
-    let sink = NodeId(1);
-    let forward_id = LinkId(0);
-    let reverse_id = LinkId(1);
-    let flow = FlowId(0);
-    let token = PayloadId(0);
-    let rate = RateGenerator {
-        first_pacing_time_ns: 0,
-        pacing_interval_ns: 2,
-        packet_size_bytes: 2,
-        total_bytes: 4,
-        rate_numerator_bits_per_second: 8_000_000_000,
-        rate_denominator: 1,
-        credit_quanta: 0,
-    };
-    let packet = PacketDescriptor {
-        id: token,
-        flow,
-        size_bytes: rate.packet_size_bytes,
-        ecn_marked: false,
-        kind: PacketKind::Data,
-    };
-    let forward = LinkDescriptor {
-        id: forward_id,
-        source,
-        target: sink,
-        rate_bps: 8_000_000_000,
-        propagation_ns: 0,
-    };
-    let empty_host = |egress_link| HostState {
-        egress_link,
-        queue: VecDeque::new(),
-        in_service: None,
-        tx_ready_pending: false,
-        generators: vec![],
-        stages: vec![],
-        tcp_receivers: days_executor::TcpReceivers::new(),
-        dcqcn_receivers: None,
-        roce_receivers: None,
-        roce_selective: None,
-        swift_receivers: None,
-        pfc: None,
-        next_origin_seq: 0,
-        next_payload_seq: 0,
-        sourced_packets: 0,
-        departed_packets: 0,
-        received_packets: 0,
-    };
-    let mut source_state = empty_host(forward_id);
-    source_state.generators.push(FlowGeneratorState {
-        flow,
-        packets_emitted: 0,
-        bytes_emitted: 0,
-        next_emission: ScheduledEmission {
-            status: GeneratorStatus::Scheduled,
-            departure_time_ns: 0,
-            payload: token,
-        },
-        rng_state: 25,
-        feedback: GeneratorFeedbackState {
-            arrivals: 0,
-            outstanding_bytes: 0,
-            unacknowledged_bytes: 0,
-        },
-        kind: FlowGeneratorKind::Rate(rate),
-    });
-    source_state.next_origin_seq = 1;
-    source_state.next_payload_seq = 1;
-
-    SimulationImage {
-        stop_time_ns: 1_000,
-        nodes: vec![
-            NodeDescriptor {
-                id: source,
-                kind: NodeKind::Host,
-                state_slot: 0,
-            },
-            NodeDescriptor {
-                id: sink,
-                kind: NodeKind::Host,
-                state_slot: 1,
-            },
-        ],
-        host_states: vec![source_state, empty_host(reverse_id)],
-        switch_states: vec![],
-        flows: vec![FlowDescriptor {
-            id: flow,
-            source,
-            target: sink,
-            priority: 0,
-            feedback_priority: 0,
-            dctcp: false,
-            route: vec![forward_id],
-            reverse_route: vec![reverse_id],
-        }],
-        initial_packets: vec![packet],
-        links: vec![
-            forward,
-            LinkDescriptor {
-                id: reverse_id,
-                source: sink,
-                target: source,
-                rate_bps: 8_000_000_000,
-                propagation_ns: 0,
-            },
-        ],
-        channels: vec![
-            RemoteChannel::for_packet_link(forward, rate.packet_size_bytes)
-                .expect("rate channel delay must fit"),
-        ],
-        initial_events: vec![Event {
-            key: EventKey {
-                time_ns: 0,
-                phase: event_phase(EventKind::PacingTimer),
-                origin_node: source,
-                origin_seq: 0,
-            },
-            target: source,
-            kind: EventKind::PacingTimer,
-            payload: token,
-        }],
-        seed: 25,
-        stage_joins: Vec::new(),
-        seeded_all_to_alls: Vec::new(),
-        stage_streams: Box::default(),
-        spray: None,
-    }
-}
-
-/// Zero XOFF and XON thresholds keep PFC inert while both planners account for its
-/// state alongside DCQCN. Compare the plans for the same lowered image.
-fn compile_dcqcn_inert_pfc_fixture() -> SimulationImage {
-    let path = fixture_path("configs/dcqcn/dcqcn_1s_zero_xoff.toml");
-    compile_config(&path)
-        .unwrap_or_else(|error| panic!("failed to lower the DCQCN inert-PFC fixture: {error}"))
 }
 
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
@@ -340,14 +198,6 @@ fn device_planners_are_bit_equal_to_legacy_planning_across_fixture_families() {
     ] {
         assert_planners_equal(name, &image, true, ObservationMode::Full, false);
     }
-
-    assert_planners_equal(
-        "rate-generator",
-        &rate_image(),
-        true,
-        ObservationMode::Full,
-        false,
-    );
 }
 
 #[test]
@@ -725,6 +575,23 @@ fn device_planner_equality_covers_stream_and_observation_modes() {
 }
 
 #[test]
+fn planners_account_for_reply_paths_and_selective_joins() {
+    for file in [
+        "tests/sprayed_pair.toml",
+        "tests/accept/SprayTcp.toml",
+        "tests/fixtures/spray_feedback.toml",
+        "tests/fixtures/tree-selective-8.toml",
+    ] {
+        let image = compile_fixture(file);
+        for streams in [false, true] {
+            for observation in [ObservationMode::Summary, ObservationMode::Full] {
+                assert_planners_equal(file, &image, streams, observation, false);
+            }
+        }
+    }
+}
+
+#[test]
 fn unsupported_device_families_are_rejected_before_planning() {
     let mut planner_rejections = 0;
     for relative in ["configs/collective_tcp.toml", "configs/pfc.toml"] {
@@ -771,7 +638,7 @@ fn unsupported_device_families_are_rejected_before_planning() {
 
     // Both device planners accept DCQCN with inert PFC. Set TailDrop capacity one
     // packet above the 32-bit limit to exercise rejection on the same image.
-    let dcqcn = compile_dcqcn_inert_pfc_fixture();
+    let dcqcn = compile_fixture("configs/roce/roce_gbn_lossy.toml");
     let mut oversized = dcqcn.clone();
     for queue in oversized
         .switch_states

@@ -24,15 +24,16 @@ without duplicating enum discriminants.
   `link_a`..`link_d`). Validation (`validate_fabric_links`) checks that every
   table entry points to the exact directed physical link between the named
   switches or host/leaf endpoints, and that `FlowDescriptor::route` equals the
-  canonical rank-0 path while `reverse_route` remains unsprayed.
+  canonical rank-0 path. Lowering also sets `reverse_route` to rank zero.
 - **Host / switch dispatch and union channels.** At image entry, Scalar, CPU,
   Metal, and CUDA select the static or sprayed path once (`<const SPRAY: bool>`
   on Scalar/CPU; dedicated `DAYS_SPRAY` modules on Metal/CUDA), keeping static
   hot paths, struct sizes, and existing CUDA fatbins `0..=5` unchanged.
-  Feedback packets (`Feedback`, `TcpAck`, `DcqcnCnp`, `RoceSelectiveAck`,
-  `RoceSelectiveNack`) carry the triggering data packet's entropy value back on
-  the unsprayed `reverse_route`; link control frames (`Pfc`, `CreditReturn`)
-  and `StageNotify` never spray.
+  Feedback, TCP ACKs with or without SACK, selective ACKs and NACKs and NSCC
+  ACKs carry the choice of the data packet that triggered the reply. The
+  decoder finds the rank with the original endpoints, then exchanges them
+  to retrace the path. PFC and link credits cover both sets of links.
+  Link control frames and stage notifications never spray.
 
 ## State invariants and proved properties
 
@@ -64,8 +65,10 @@ without duplicating enum discriminants.
   `choice_to_rank`, and `decode_path_links` refine `SpraySpec.Fabric` on both
   FatTree and SpectrumX Rail topologies, and `collect_pair_forward_hops`
   covers every `(link, next_link_opt)` hop of every canonical candidate path
-  (`packetLinks_covered_by_flowUnionChannels`,
-  `collect_pair_forward_hops_covers_all_ranks`).
+  in either direction. The forward and reverse claims are
+  `packetLinks_covered_by_flowUnionChannels`,
+  `feedbackLinks_covered_by_flowUnionChannels`,
+  `collect_pair_forward_hops_covers_all_ranks` and `collect_reply_hops`.
 - **Admission and checkpoint cuts (`Admit.lean`).** Extracted `config_valid`,
   `fabric_shape_valid`, `validate_flow_spray_state`, `packet_choices_sorted`,
   `valid_packet_choice`, and `lookup_packet_choice` enforce `SpraySpec`
@@ -90,7 +93,8 @@ matching the repository's LeanGuard replay boundary.
   non-power-of-two fanout (`k=6` FatTree `m=9` over 2 full epochs and Rail
   `psws=3`), all-paths-penalized feedback saturation bypass (`fifo_count = 3`
   of `E = 3`), and Selective RoCE retry across an unedited checkpoint cut with
-  live in-flight choices, plus 4 negative corrupted captures rejected by
+  live in-flight choices. The witness checks the queues each reply visits
+  against the reversed path of its data packet. There are five corruptions rejected by
   `CheckSpray.lean` and positive/negative `days_mechanisms_check spray` runs.
 - **Premises met by real runs (`Premises.lean`, `SprayWitness.premises`).** The
   path and channel theorems assume `FabricWired`: every link table entry joins
@@ -103,8 +107,8 @@ matching the repository's LeanGuard replay boundary.
   at admission; that Rust function is tested, not extracted.
 - **Mutation suite (`proofs/mutate-spray.sh`).** Mutating the permutation
   epoch, omitting one candidate channel hop, bypassing penalized EV checks,
-  altering the saturation boundary, and admitting Go-Back-N RoCE each changes
-  the extracted Lean and fails its named proof.
+  altering the saturation boundary, swapping the directions of the two paths
+  and admitting Go-Back-N RoCE are each checked against a named proof.
 - **Multi-backend parity and off-path gate.** Scalar, CPU-1, CPU-16, Metal,
   and CUDA complete-state identity is verified across both existing and
   sprayed corpora; partitioned execution explicitly rejects sprayed images,

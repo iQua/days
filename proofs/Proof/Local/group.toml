@@ -66,7 +66,7 @@ results = [
   "LocalCase.Spray.serve_case",
   "LocalCase.Spray.cross_case",
   "LocalCase.Spray.land_case",
-  "LocalCase.Spray.tick_case",
+  "LocalCase.Spray.wake_case",
   "LocalCase.Swift.tick_case",
   "LocalCase.Swift.timeout_case",
   "LocalCase.Swift.start_case",

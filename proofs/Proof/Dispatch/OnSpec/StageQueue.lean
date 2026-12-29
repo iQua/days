@@ -165,34 +165,6 @@ theorem initial_source {node : event.NodeId} {now : U64} {d header} {g g' : imag
       | (rintro (⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩) <;> simp_all)
   exact all _ run _ rfl
 
-/-- The calls for the other sources and for DCQCN refuse a queue pair. -/
-theorem pair_sourceless {a : Raw} {d : image.PacketDescriptor} {g g' : image.FlowGeneratorState} {next sourced seq total : U64}
-    {o : SourceTick.Decision} {source : scalar.TickSource} (step : SourceSteps net a d g next sourced o g' seq total source) : ¬QueuePair g := by
-  cases source with
-  | Compute => exact step.elim
-  | Dcqcn =>
-    obtain ⟨count, t, _, step, _⟩ := step
-    have all : Sizes.Holds (scalar.dcqcn.tick a.target count net.stop_time_ns false a d g next sourced none)
-        fun res => ∀ t, res.1 = .Ok t → ¬QueuePair g := by
-      unfold scalar.dcqcn.tick
-      unwind
-      all_goals intro t eq
-      all_goals first
-        | (simp at eq; done)
-        | (rintro (⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩) <;> simp_all)
-    exact all _ step _ rfl
-  | Rate =>
-    obtain ⟨count, t, _, step, _⟩ := step
-    have all : Sizes.Holds (scalar.source.rate a.target count net.stop_time_ns a d g next sourced)
-        fun res => ∀ t, res.1 = .Ok t → ¬QueuePair g := by
-      unfold scalar.source.rate
-      unwind
-      all_goals intro t eq
-      all_goals first
-        | (simp at eq; done)
-        | (rintro (⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩) <;> simp_all)
-    exact all _ step _ rfl
-
 theorem stored_flow {g g' : image.FlowGeneratorState} {t : image.TcpGenerator} (run : scalar.tcp.store g t = ok g') : g'.flow = g.flow := by
   have all : Sizes.Holds (scalar.tcp.store g t) fun g' => g'.flow = g.flow := by
     unfold scalar.tcp.store
@@ -318,17 +290,7 @@ theorem Adds.replies (now : OccursAt net slot input.privateState.rest) (one : On
   have tcps := awake.tcps
   obtain ⟨kind, does⟩ := does
   cases kind with
-  | plain => obtain ⟨_, _, _, _, _, _, rfl, _⟩ := does; exact ⟨tame, rfl⟩
-  | dcqcn =>
-    obtain ⟨packet, _, _, _, _, _, _, _, _, _, _, out, brings, data, _, _, _, _, _, run, rfl, _⟩ := does
-    refine ⟨tame.answered fun r is => ?_, rfl⟩
-    have made := (notify_made data run).2
-    cases out with
-    | none => cases is
-    | some p =>
-      cases is
-      obtain ⟨_, _, _, _, flow⟩ := made
-      rw [flow]; exact came packet brings (.inl (by rw [data]; rfl))
+  | plain => obtain ⟨_, _, _, _, _, rfl, _⟩ := does; exact ⟨tame, rfl⟩
   | tcpData =>
     obtain ⟨packet, header, i, advance, first, ms, c, takes, arrived, rfl⟩ := does
     have table := arrived_table arrived
@@ -386,7 +348,6 @@ theorem Adds.replies (now : OccursAt net slot input.privateState.rest) (one : On
   | plainFeedback =>
     obtain ⟨_, _, count, _, _, brings, tallied, index, how, rfl, _⟩ := does
     rcases how with ⟨_, g, found, at', one', rfl, _⟩ | ⟨_, _, rfl, _⟩ <;> exact ⟨tame, rfl⟩
-  | cnp => obtain ⟨_, _, _, _, _, _, _, brings, kind, index, found, at', step, rfl, _⟩ := does; exact ⟨tame, rfl⟩
   | roceFeedback => exact .pairs awake tame (pair_plans now one joined told old quiet .inl does)
   | selectiveData =>
     obtain ⟨packet, _, sel, _, _, _, _, _, _, reply, _, _, _, _, _, out, i, ms, c, _, brings, data, _, _, _, _, _, _, carries, index, rfl, starts, rfl, _⟩ := does
@@ -439,16 +400,7 @@ theorem Adds.paces {image : SimulationImage Rows} {timed : Nat → Option Conten
     cases kind'.symm.trans is
   obtain ⟨own, b, mark, does, rfl⟩ := does
   cases does with
-  | source _ _ _ does =>
-    obtain ⟨source, position, g, o, _, _, _, owner, at', step, rfl, rfl⟩ := does
-    refine ⟨Tame.line tame fun d mem _ => ?_, rfl⟩
-    obtain ⟨i, owners, has, read, ⟨f, head⟩, _⟩ := owner
-    split at mem
-    case isFalse => simp [HostArm.joining] at mem
-    simp only [HostArm.joining, Option.toList_some, List.singleton_append, List.mem_singleton] at mem
-    rw [mem, ← now.occurs.named has (owner_first read head) at']
-    exact awake.plain at' (pair_sourceless step)
-  | compute _ _ _ _ does => exact ticks (by simp) does
+  | compute _ _ _ does => exact ticks (by simp) does
   | message carries known notice does => exact ticks (fun _ => now.gated one (noticed carries _ known notice)) does
 
 /-- The timeout of the TCP senders of a host. -/

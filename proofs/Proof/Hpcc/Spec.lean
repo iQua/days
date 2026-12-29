@@ -13,8 +13,8 @@ Cross-checked for telemetry fields, dequeue boundary, and the two ACK regimes
 against the pinned simulator implementations (without inheriting their floating-point
 rounding or mismatched queue boundaries):
 * HPCC ns-3 (`alibaba-edu/High-Precision-Congestion-Control` at `9f4be2a9`):
-  `simulation/src/point-to-point/model/rdma-hw.cc:748–915` (`HandleAckHp`, `UpdateRateHp`),
-  `switch-node.cc:225–228, 297` (`SwitchNotifyDequeue`), and `int-header.h`.
+  `simulation/src/point-to-point/model/rdma-hw.cc:744–913` (`HandleAckHp`, `UpdateRateHp`),
+  `switch-node.cc:195, 223–224` (`SwitchNotifyDequeue`), and `int-header.h`.
 * `Broadcom/csg-htsim` at `841d9e7b`:
   `sim/hpcc.cpp:192–203, 355–418, 498–512` and `sim/queue_lossless_output.cpp:124–141`.
 
@@ -39,7 +39,7 @@ rounding or mismatched queue boundaries):
   `int_bytes_per_hop` (zero permitted). Total INT wire overhead `H * int_bytes_per_hop`
   is charged on both data packets (`payload_bytes + int_wire_bytes`) and echoed feedback
   packets (`ack_size_bytes + int_wire_bytes`) in link serialization, switch queueing,
-  MTU/headroom, pacing credit, and channel lookahead. Application PSNs, `total_bytes`,
+  MTU/headroom, pacing, and channel lookahead. Application PSNs, `total_bytes`,
   `expected_psn`, `snd_una`, `next_psn`, and `bytes_emitted` count application payload
   bytes only.
 * **Q32.32 fixed-point arithmetic.** No floating point appears on the simulation path.
@@ -65,15 +65,23 @@ rounding or mismatched queue boundaries):
   (`ts_new == ts_prev`) neither difference nor overwrite history, and strictly newer
   matched links (`ts_new > ts_prev`) are measured and refresh their slot on both full-RTT
   (`ack_seq > last_update_seq`) and fast-react (`ack_seq <= last_update_seq`) replies.
+* **Loss of the first packet.** Days saves the first complete INT vector even on
+  NACK 0. The next ACK can then change the window. The authors' ns-3 code tests
+  `m_lastUpdateSeq == 0` and uses that ACK to start its history again. For example,
+  at 100 Gb/s with T = 13 μs, let NACK 0 report a queue of 100 kB and ACK 1000
+  report 120 kB. After that ACK the window is 95,645 bytes in Days and 162,500
+  bytes with the ns-3 history rule.
 * **Window bounds, pacing, and Days RoCE transport.** Initial and maximum window is the
   bandwidth-delay product `W_max = floor(max_rate_bps * T / (8 * 10^9)) >= 1`, minimum
   window is `W_min = max(1, floor(min_rate_bps * T / (8 * 10^9)))`, and pacing rate is
   `R(W) = clamp(floor(W * 8 * 10^9 / T), min_rate_bps, max_rate_bps)`. Underlying
   reliability is Days' Go-Back-N RoCE queue pair (nonwrapping byte PSNs, cumulative
   ACKs and NACKs both echoing the triggering packet's INT prefix, optional fixed RTO
-  without timeout-driven window reduction, exact credit pacer with
-  `pacing_interval_ns = ceil(wire_mtu * 8 * 10^9 / max_rate_bps)`, window parking and
-  floor-aware restart, host-link PFC and credit compatibility). Completed pairs
+  without timeout-driven window reduction, host-link PFC and link credits). After
+  the first send, the pair can take its next turn once
+  `ceil(wire_bytes * 8 * 10^9 / R)` ns have passed since its last send at the
+  card. The calculation uses the current rate and the full MTU plus INT bytes.
+  The pair also needs room in its window and a turn at the card. Completed pairs
   (`snd_una >= total_bytes`) ignore further feedback.
 -/
 

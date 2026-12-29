@@ -2,7 +2,7 @@ import LeanGuard.Days.SplitMix
 
 /-!
 Executable per-packet spraying semantics (R26, Ultra Ethernet 1.0.2 §§3.5.10.1,
-3.6.16.1, 3.6.16.3–3.6.16.4) used by `LeanGuard.Days.SprayEventLog`.
+3.5.12.2, 3.5.12.7, 3.6.16.1, 3.6.16.3–3.6.16.4) used by `LeanGuard.Days.SprayEventLog`.
 
 `Proof.Spray.Guard` proves exact step-for-step equality between these replay
 definitions and the separate specification
@@ -175,6 +175,12 @@ def Fabric.choiceToRank (f : Fabric) (mode : SprayMode) (seed key srcSw dstSw ch
   | .ecmp | .feedback =>
       f.ecmpRank seed key srcSw dstSw choice
 
+/-- Switches of the ACK or NACK of a packet that carried `choice`: those of the packet, in reverse order
+(UE 1.0.2 §§3.5.12.2, 3.5.12.7). `key`, `srcSw` and `dstSw` are those of the data. -/
+def Fabric.feedbackSwitchPath (f : Fabric) (mode : SprayMode) (seed key srcSw dstSw choice : Nat) :
+    Option (List Nat) :=
+  ((f.choiceToRank mode seed key srcSw dstSw choice).bind (f.switchPath srcSw dstSw)).map List.reverse
+
 def selectRandom (seed key m j : Nat) : Option (Nat × Nat) :=
   if m == 0 || j + 1 ≥ word then none
   else
@@ -268,9 +274,7 @@ def choiceDomain (cfg : Config) (m : Nat) : Nat :=
 
 inductive FlowTransport where
   | constant
-  | rate
   | tcp
-  | dcqcn
   | roceGoBackN
   | roceSelective
   deriving DecidableEq, Repr

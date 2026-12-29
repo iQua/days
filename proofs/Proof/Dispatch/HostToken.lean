@@ -49,7 +49,7 @@ theorem tokenOf_erase (busy : Option Nat) (wake : Bool) (net : image.SimulationI
     (queue : List Nat) : tokenOf busy wake net (erase s) seen queue = tokenOf busy wake net s seen queue := by
   unfold tokenOf
   rw [takes_erase]
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, pfc, _, _, _, _, _⟩ := s
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, pfc, _, _, _, _, _⟩ := s
   rcases pfc with _ | ⟨_, _, _ | (_ | _ | _), _⟩ <;> rfl
 
 /-- The card of a host is in order, if no sender is lost at it. -/

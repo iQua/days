@@ -1,6 +1,6 @@
 //! Device PFC must reproduce Scalar's complete state for each supported discipline.
 //!
-//! The DCQCN and PFC cases cover active pauses and inert PFC state with zero XOFF.
+//! The RoCE and PFC cases cover active pauses and inert PFC state with zero XOFF.
 //! Incast pauses two priorities while a third remains eligible. Checkpoints include live
 //! pauses. Scalar also exercises WFQ, which devices must reject at validation.
 
@@ -118,11 +118,9 @@ fn pfc_controls(image: &SimulationImage) -> usize {
 fn pfc_images() -> Vec<(String, SimulationImage)> {
     let mut images = Vec::new();
     for name in [
-        "dcqcn/dcqcn_single_flow_pfc.toml",
         "pfc/leanguard_pfc_executable.toml",
-        "dcqcn/dcqcn_simple_zero_xoff.toml",
-        "dcqcn/dcqcn_multi_zero_xoff.toml",
-        "dcqcn/leanguard_dcqcn_zero_xoff.toml",
+        "roce/roce_gbn_lossy.toml",
+        "roce/roce_feedback_priority.toml",
     ] {
         images.push((name.to_owned(), lower(name)));
     }
@@ -132,7 +130,7 @@ fn pfc_images() -> Vec<(String, SimulationImage)> {
     let active = images
         .iter()
         .filter(|(name, _)| {
-            name.starts_with("incast") || name == "dcqcn/dcqcn_single_flow_pfc.toml"
+            name.starts_with("incast") || name == "roce/roce_feedback_priority.toml"
         })
         .cloned()
         .collect::<Vec<_>>();

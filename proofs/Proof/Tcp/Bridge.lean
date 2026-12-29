@@ -70,7 +70,7 @@ theorem floor_preserved (c : Control) (t : ℕ) (i : Input)
       simp only [reaction, Control.newAck, reno_newAck_core, Floor, th, v.1]
       exact fun p => h (v.2.2 p)
     | duplicate f k =>
-      have th : s.smss ≤ lossThreshold f s.smss := by unfold lossThreshold sat; omega
+      have th : s.smss ≤ lossThreshold (lossFlight f s.cwnd id) s.smss := by unfold lossThreshold sat; omega
       simp only [reaction, Control.dupAck, Floor, Reno.dupAck]
       split_ifs <;> simp_all
     | expiry f k => simp [reaction, Control.timeout, Floor, Reno.timeout]
@@ -86,12 +86,13 @@ theorem floor_preserved (c : Control) (t : ℕ) (i : Input)
       simp only [reaction, Control.newAck, newAck_core, Floor, th]
       exact fun p => h (v.2.2 p)
     | duplicate f k =>
-      have th : seg ≤ s.threshold f ∧ s.threshold f ≤ maxWindow := by
+      let covered := lossFlight f s.cwnd s.windowBytes
+      have th : seg ≤ s.threshold covered ∧ s.threshold covered ≤ maxWindow := by
         unfold Cubic.threshold
         refine ⟨le_trans (by simp [seg] : seg ≤ 2 * seg) (le_max_right _ _),
           max_le ?_ (by simp [seg, maxWindow])⟩
         exact le_trans (Nat.div_le_of_le_mul (by omega) :
-          min (toSeg f s.smss) maxWindow * 7 / 10 ≤ min (toSeg f s.smss) maxWindow) (min_le_right _ _)
+          min (toSeg covered s.smss) maxWindow * 7 / 10 ≤ min (toSeg covered s.smss) maxWindow) (min_le_right _ _)
       by_cases hr : s.phase = .recovery
       · simp only [reaction, Control.dupAck, Floor, Cubic.dupAck, hr, ↓reduceIte]
         exact fun _ => h hr

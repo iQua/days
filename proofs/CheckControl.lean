@@ -64,9 +64,9 @@ def childRow (e : DaysExecutor.Event) : Child :=
     | _ => "unexpected"
   ⟨e.key.timeNs, e.key.phase, e.key.originNode, e.key.originSeq, kind, e.target, e.payload⟩
 
-/-- An ACK, a NACK or a CNP. The hosts of these runs have no HPCC and no Swift. -/
+/-- An ACK or a NACK. The hosts of these runs have no HPCC and no Swift. -/
 def acknowledges (kind : String) : Bool :=
-  ["dcqcn_cnp", "roce_ack", "roce_nack", "roce_selective_ack", "roce_selective_nack"].contains kind
+  ["roce_ack", "roce_nack", "roce_selective_ack", "roce_selective_nack"].contains kind
 
 /-- The ready event of a host. The Boolean says that the capture determines its payload. -/
 def asked (c : Capture) (port : Port) (frame : Frame) : Option (Nat × Bool) :=

@@ -1,6 +1,5 @@
-//! The small images of the proofs are what the compiler makes: `SmallImage.lean` from
-//! `tests/image_witness.toml`, `SmallSwiftImage.lean` from `tests/swift_image_witness.toml` and
-//! `SmallDcqcnImage.lean` from `tests/dcqcn_image_witness.toml`, all in `proofs/Proof/Dispatch/`.
+//! Compare the compiler output for `tests/image_witness.toml` and `tests/swift_image_witness.toml`
+//! with `SmallImage.lean` and `SmallSwiftImage.lean` in `proofs/Proof/Dispatch/`.
 //! `IMAGE_WITNESS=write` writes the Lean terms again.
 use std::fmt::Display;
 
@@ -165,23 +164,7 @@ fn generator(g: &FlowGeneratorState) -> String {
                 &q.pacer_armed,
             ])
         ),
-        FlowGeneratorKind::Dcqcn(d) => {
-            let r = d.rate;
-            let rate = row(&[
-                &w(r.first_pacing_time_ns),
-                &w(r.pacing_interval_ns),
-                &w(r.packet_size_bytes),
-                &w(r.total_bytes),
-                &w(r.rate_numerator_bits_per_second),
-                &w(r.rate_denominator),
-                &format!("{}#u128", r.credit_quanta),
-            ]);
-            format!(
-                ".Dcqcn {}",
-                row(&[&rate, &controller(&d.controller), &w(d.cnp_size_bytes)])
-            )
-        }
-        _ => panic!("only TCP, DCQCN, RoCE and Swift"),
+        _ => panic!("only TCP, RoCE and Swift"),
     };
     row(&[
         &w(g.flow.0),
@@ -215,20 +198,6 @@ fn no_pause(p: &HostPfcState) -> String {
 fn host(h: &HostState) -> String {
     assert!(h.queue.is_empty() && h.in_service.is_none() && h.stages.is_empty());
     assert!(h.roce_selective.is_none());
-    let dcqcn = h.dcqcn_receivers.as_ref().map_or("none".into(), |all| {
-        format!(
-            "some (slice {})",
-            list(all.iter(), |r| {
-                assert!(r.last_cnp_time_ns.is_none());
-                row(&[
-                    &w(r.flow.0),
-                    &w(r.cnp_interval_ns),
-                    &w(r.cnp_size_bytes),
-                    &"none",
-                ])
-            })
-        )
-    });
     let tcp = list(h.tcp_receivers.iter(), |r| {
         assert!(r.out_of_order.is_empty());
         row(&[
@@ -295,7 +264,7 @@ fn host(h: &HostState) -> String {
         )
     });
     format!(
-        "  {{ egress_link := {}, queue := ⟨[], 0⟩, in_service := none, tx_ready_pending := {},\n    generators := vec {},\n    stages := vec [], tcp_receivers := slice {}, dcqcn_receivers := {dcqcn},\n    roce_receivers := {},\n    roce_selective := none, swift_receivers := {}, pfc := {},\n    next_origin_seq := {}, next_payload_seq := {},\n    sourced_packets := {}, departed_packets := {}, received_packets := {} }}",
+        "  {{ egress_link := {}, queue := ⟨[], 0⟩, in_service := none, tx_ready_pending := {},\n    generators := vec {},\n    stages := vec [], tcp_receivers := slice {},\n    roce_receivers := {},\n    roce_selective := none, swift_receivers := {}, pfc := {},\n    next_origin_seq := {}, next_payload_seq := {},\n    sourced_packets := {}, departed_packets := {}, received_packets := {} }}",
         w(h.egress_link.0),
         h.tx_ready_pending,
         list(&h.generators, generator),
@@ -561,13 +530,5 @@ fn the_small_swift_image_of_the_proofs_is_the_compiled_one() {
     compare(
         "tests/swift_image_witness.toml",
         "proofs/Proof/Dispatch/SmallSwiftImage.lean",
-    );
-}
-
-#[test]
-fn the_small_dcqcn_image_of_the_proofs_is_the_compiled_one() {
-    compare(
-        "tests/dcqcn_image_witness.toml",
-        "proofs/Proof/Dispatch/SmallDcqcnImage.lean",
     );
 }

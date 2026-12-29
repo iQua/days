@@ -22,6 +22,7 @@ noncomputable def Setting.replies (r : Setting HeapT M A Y) : Replies (Role Host
 /-- **What `host_remote_arrival` still needs.** `alone` and `selecting` are the limits of the arm: an image has no
     HPCC with spraying, and a sprayed image has no Go-back-N pair. -/
 structure Remote (r : Setting HeapT M A Y) : Prop where
+  finite : r.image.stopTimeNs < U64.max
   alone : r.HPCC = true → r.SPRAY = false
   selecting : r.SPRAY = true → Selecting r.net
   /-- A run with spraying has a sprayed image, and each choice of a sprayed flow leads to a path of the fabric. -/
@@ -80,7 +81,6 @@ theorem remote_arrival (m : Machine r) {choice : Choice Rows}
     intro i x shown before n h a old children slot
     cases i with
     | plain => exact plain_data m.owned m.ids m.distinct routed listed (includes .plain) run fits w.buffer w.held w.rest
-    | dcqcn => exact dcqcn_data m.owned m.ids m.distinct routed listed returns o.sized (includes .dcqcn) run fits w.buffer w.held w.rest
     | tcpData => exact tcp_data m.owned m.ids m.distinct routed listed returns begin' o.sized (includes .tcpData) run fits w.buffer w.held w.rest
     | tcpAck =>
       exact tcp_ack m.owned m.ids m.distinct routed listed o.armed o.controlled (fun t => (o.sized t).2)
@@ -89,7 +89,6 @@ theorem remote_arrival (m : Machine r) {choice : Choice Rows}
       exact roce_data m.owned m.ids m.distinct routed o.separate o.selecting listed returns begin' o.sized (includes .roceData) run fits
         w.buffer w.held w.rest
     | plainFeedback => exact tallied_feedback m.owned m.ids m.distinct routed (includes .plainFeedback) run fits once listed o.armed w.buffer w.held w.rest
-    | cnp => exact cnp_arrival m.owned m.ids m.distinct routed (includes .cnp) run fits once listed o.armed w.buffer w.held w.rest
     | roceFeedback =>
       exact roce_feedback m.owned m.ids m.distinct routed (includes .roceFeedback) once listed o.armed run fits o.separate
         o.selecting begin' o.sized
@@ -97,7 +96,7 @@ theorem remote_arrival (m : Machine r) {choice : Choice Rows}
     | selectiveData =>
       exact selective_data m.owned m.ids m.distinct routed listed returns begin' o.sized (includes .selectiveData) run fits w.buffer w.held w.rest
     | selectiveFeedback =>
-      exact selective_feedback m.owned m.ids m.distinct routed (includes .selectiveFeedback) once listed o.armed run fits begin' o.sized
+      exact selective_feedback m.owned m.ids m.distinct o.finite routed (includes .selectiveFeedback) once listed o.armed run fits begin' o.sized
         w.buffer w.held w.rest
     | hpccData =>
       intro this ⟨on, case⟩

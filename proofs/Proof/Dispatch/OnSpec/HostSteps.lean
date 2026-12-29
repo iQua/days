@@ -64,8 +64,8 @@ theorem quiet (old : HostStands net k) (gens : k'.state.generators = k.state.gen
     (paused : k'.state.pfc.map (·.paused_by_controller) = k.state.pfc.map (·.paused_by_controller) := by rfl) : HostSteps net node k k' :=
   .written old (by rw [sel, gens]; exact old.senders) stages (by rw [sel]) grows (fun _ is => gens ▸ is) paused
 
-/-- A step of TCP senders and of sources without a stage. -/
-theorem others (old : HostStands net k) (path : Path (Sourced net.stop_time_ns) k.state.generators.val k'.state.generators.val)
+/-- A step of TCP senders. -/
+theorem others (old : HostStands net k) (path : Path Sourced k.state.generators.val k'.state.generators.val)
     (stages : k'.state.stages = k.state.stages) (sel : k'.state.roce_selective = k.state.roce_selective)
     (grows : k.state.next_payload_seq.val ≤ k'.state.next_payload_seq.val)
     (paused : k'.state.pfc.map (·.paused_by_controller) = k.state.pfc.map (·.paused_by_controller) := by rfl) : HostSteps net node k k' :=
@@ -128,13 +128,6 @@ theorem reaction_away {out : Reaction} : ∀ o ∈ reactionOps a out ready, o.ki
     cases out.tick <;> cases out.deadline <;> simp [HostArm.asks]
   exact fun o mem => (List.mem_append.mp mem).elim (asked o) (token_away o)
 
-theorem ready_away {free data} : ∀ o ∈ readyOps a free data, o.kind ≠ .PacketArrival := by
-  intro o mem
-  unfold readyOps at mem
-  split at mem
-  · obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp mem); simp [SourceTick.ready]
-  · cases mem
-
 end
 
 /-- The counter after a call that makes at most one packet. -/
@@ -165,14 +158,7 @@ theorem replies_steps {HPCC : Bool} (now : OccursAt net slot input.privateState.
   have own' := now.occurs.image
   obtain ⟨kind, does⟩ := does
   cases kind with
-  | plain => obtain ⟨_, _, _, _, _, _, rfl, _⟩ := does; exact ⟨.quiet old rfl rfl rfl le_rfl, by simp⟩
-  | dcqcn =>
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, out, brings, data, _, _, _, _, _, step, rfl, _⟩ := does
-    refine ⟨.quiet old rfl rfl rfl (made_grows (out := out) ?_), wakes_away⟩
-    have made := (notify_made data step).2
-    cases out with
-    | none => exact made
-    | some _ => exact made.2.1
+  | plain => obtain ⟨_, _, _, _, _, rfl, _⟩ := does; exact ⟨.quiet old rfl rfl rfl le_rfl, by simp⟩
   | tcpData =>
     obtain ⟨packet, header, i, advance, first, ms, c, takes, arrived, rfl⟩ := does
     rw [own'] at arrived
@@ -187,7 +173,7 @@ theorem replies_steps {HPCC : Bool} (now : OccursAt net slot input.privateState.
     exact .starts mid (arrived.feeds (hosted_after now one joined index senders stages) mid.stands.senders rfl)
   | tcpAck =>
     obtain ⟨packet, header, i, gs, note, first, b, ms, c, credits, counts, starts, rfl⟩ := does
-    obtain ⟨path, stages, index, later, records, grows, away, gates⟩ : Path (Sourced net.stop_time_ns) input.privateState.rest.state.generators.val
+    obtain ⟨path, stages, index, later, records, grows, away, gates⟩ : Path Sourced input.privateState.rest.state.generators.val
           first.rest.state.generators.val ∧
         first.rest.state.stages = input.privateState.rest.state.stages ∧ first.rest.index = some i ∧ first.join.later = [] ∧
         first.rest.state.roce_selective = input.privateState.rest.state.roce_selective ∧
@@ -232,9 +218,6 @@ theorem replies_steps {HPCC : Bool} (now : OccursAt net slot input.privateState.
       have := old.senders.tallied at' (quiet _ brings tallied.feedback.1 _ _ at' (now.occurs.named index found at')) count
       simpa [quietly, resend] using this
     · exact ⟨.quiet old rfl rfl rfl le_rfl, by simp [quietly]⟩
-  | cnp =>
-    obtain ⟨_, _, _, _, _, _, _, brings, kind, index, found, at', step, rfl, _⟩ := does
-    exact ⟨.others old (Path.at at' (.noted step)) rfl rfl le_rfl, by simp [quietly]⟩
   | roceFeedback => exact (pair_plans now one joined told old quiet .inl does).steps now one old quiet
   | selectiveData =>
     obtain ⟨_, _, sel, position, _, r', _, _, _, answer, _, _, _, _, _, _, i, ms, c, _, _, data, some', chosen, _, _, arrive, respond, _, index, rfl, starts, rfl, _⟩ := does
@@ -277,9 +260,9 @@ theorem replies_steps {HPCC : Bool} (now : OccursAt net slot input.privateState.
     have feeds := Arrived.feeds (now.hosted one joined has (portIn input)) old.senders rfl ⟨stages, index, causes, counts, starts⟩
     exact ⟨.fed old feeds old.senders rfl rfl fun _ => id, by simpa [startsPlan] using feeds.numbered.2⟩
 
-/-- **A pacing timer of a source or of a stage.** -/
+/-- **A pacing timer of a stage.** -/
 theorem paces_steps {image : SimulationImage Rows} {timed : Nat → Option Content} (now : OccursAt net slot input.privateState.rest)
-    (one : OneSender net) (joined : Joined net) (staffed : Staffed net) (time : a.key.time_ns.val ≤ net.stop_time_ns.val)
+    (one : OneSender net) (joined : Joined net) (staffed : Staffed net)
     (noticed : Announced net image timed a) (old : HostStands net input.privateState.rest) (does : Paces image timed .host input a plan) :
     PlanSteps net a.target input.privateState.rest plan := by
   have ticks : ∀ {message flow b mark}, (message = true → Gated input.privateState.rest flow) →
@@ -301,19 +284,7 @@ theorem paces_steps {image : SimulationImage Rows} {timed : Nat → Option Conte
     | message => obtain rfl := Option.some.inj (Option.mem_toList.mp mem); simp
   obtain ⟨own, b, mark, does, rfl⟩ := does
   cases does with
-  | source _ _ _ does =>
-    obtain ⟨_, _, _, o, _, _, _, _, at', step, _, rfl⟩ := does
-    rw [now.occurs.image] at step
-    refine ⟨.others old (Path.at at' (.ticked step time)) rfl rfl ?_, fun o mem => (List.mem_append.mp mem).elim (fun mem => ?_) (ready_away o)⟩
-    · obtain ⟨_, _, stepped⟩ := step.stepped
-      have follows := stepped.follows
-      generalize o.1 = o1, o.2.1 = o2, o.2.2.1 = o3, o.2.2.2 = o4 at follows
-      cases follows with
-      | sent _ _ more => exact more ▸ Nat.le_succ _
-      | waits same => exact (congrArg UScalar.val same).ge
-      | ends same => exact (congrArg UScalar.val same).ge
-    · obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp mem); simp
-  | compute _ _ _ _ does => exact ticks (by simp) does
+  | compute _ _ _ does => exact ticks (by simp) does
   | message carries known notice does => exact ticks (fun _ => now.gated one (noticed carries _ known notice)) does
 
 /-- **The timeout of the TCP senders of a host.** -/
@@ -323,7 +294,7 @@ theorem expiry_steps (old : HostStands net input.privateState.rest) (does : TcpT
   | stale => exact ⟨.quiet old rfl rfl rfl le_rfl, by simp⟩
   | due R =>
     refine ⟨.others old ?_ rfl rfl ((Nat.le_add_right _ _).trans (TcpMade.prepared R.prepares).1.used.ge), issues_away⟩
-    have := Path.set (R := Sourced net.stop_time_ns) R.sender (.tcp (tcp_prepared R.prepares).choose_spec)
+    have := Path.set (R := Sourced) R.sender (.tcp (tcp_prepared R.prepares).choose_spec)
     rw [← R.stores] at this
     exact (Path.expired_loop (fun due => .tcp (tcp_expired due).choose_spec) _ _ R.expires).trans this
 
@@ -402,7 +373,7 @@ theorem injects_steps {brings : Raw → Seen} {marks : Mark} {seq : Nat} (now : 
       exact made new.2.1
   | tcp _ _ at' first _ _ prepares _ stored =>
     refine ⟨.others old ?_ rfl rfl ((Nat.le_add_right _ _).trans (TcpMade.prepared prepares).1.used.ge), .none' (emits_away issues_away)⟩
-    have two := (Path.set (R := Sourced net.stop_time_ns) at' (.tcp (first_tcp first).choose_spec)).trans
+    have two := (Path.set (R := Sourced) at' (.tcp (first_tcp first).choose_spec)).trans
       (Path.set (List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1) (.tcp (tcp_prepared prepares).choose_spec))
     rw [List.set_set] at two
     exact stored ▸ two
@@ -536,7 +507,7 @@ theorem host_steps (now : OccursAt r.net slot input.privateState.rest) (one : On
   | HostPacingTimer =>
     rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · exact alarms_steps now one old (.inl call)
-    · exact (paces_steps now one joined staffed heeds.time (heeds.noticed (kind_injective (congrArg Prod.snd call.branch).symm)) old
+    · exact (paces_steps now one joined staffed (heeds.noticed (kind_injective (congrArg Prod.snd call.branch).symm)) old
         call.does).call (queued_follows call)
   | SwitchRemoteArrival =>
     obtain ⟨_, _, _, _, _, call⟩ := call
@@ -583,7 +554,7 @@ theorem swift_steps (now : OccursAt r.net slot input.privateState.rest) (one : O
     · refine PlanSteps.call ?_ (queued_follows call)
       obtain ⟨own, b, mark, does, rfl⟩ := call.does
       cases does with
-      | sender does => exact paces_steps now one joined staffed heeds.time (heeds.noticed (kind_injective (congrArg Prod.snd call.branch).symm)) old ⟨own, b, mark, does, rfl⟩
+      | sender does => exact paces_steps now one joined staffed (heeds.noticed (kind_injective (congrArg Prod.snd call.branch).symm)) old ⟨own, b, mark, does, rfl⟩
       | drain _ _ does =>
         obtain ⟨_, _, _, _, _, _, _, _, _, _, rfl⟩ := does
         refine ⟨.quiet old rfl rfl rfl le_rfl, fun o mem => ?_⟩

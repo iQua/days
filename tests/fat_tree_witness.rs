@@ -35,9 +35,9 @@ fn dcqcn(d: &EcmpDcqcnInputs) -> [u64; 14] {
         d.increase_interval_ns,
         u64::from(d.fast_recovery_steps),
         u64::from(d.clamp_target_rate),
-        d.cnp_interval_ns,
+        0,
         d.pacing_interval_ns,
-        u64::from(d.cnp_priority),
+        u64::from(d.feedback_priority),
     ]
 }
 
@@ -141,10 +141,6 @@ fn fat_tree_routes() {
                 EcmpTrafficKindInputs::TcpReno => words.push(1),
                 EcmpTrafficKindInputs::TcpCubic => words.push(2),
                 EcmpTrafficKindInputs::TcpDctcp => words.push(6),
-                EcmpTrafficKindInputs::Dcqcn { dcqcn: d } => {
-                    words.push(3);
-                    words.extend(dcqcn(&d));
-                }
                 EcmpTrafficKindInputs::RoceDcqcn {
                     dcqcn: d,
                     retransmit_timeout_ns,

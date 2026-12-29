@@ -3,7 +3,7 @@ import Proof.FatTree.Hash
 
 /-! CI lowers `tests/fixtures/fat_tree_witness.toml`, a fresh k = 4 FatTree with two hosts per edge
 switch and every flow on `FatTreeEcmp`: explicit flows on one edge switch, within a pod and across
-pods with each transport (constant, TCP Reno and CUBIC, DCQCN, RoCE with DCQCN and a variable
+pods with each transport (constant, TCP Reno and CUBIC, RoCE with DCQCN and a variable
 window, line-rate RoCE with a fixed window), byte and duration termination and a duplicate; flow
 sets with random, SwitchOffsetHalf and SameSwitchNext pairing; a two-channel ring AllGather across
 pods after a compute stage; and a line-rate RoCE SendRecv. The test reads the builder's cables and
@@ -153,7 +153,7 @@ def captured : Capture where
   traffic := [[0, 0, 1000, 0, 3000, 1],
             [0, 0, 1000, 0, 3000, 1],
             [0, 1000, 1000, 1, 5000, 0],
-            [0, 1000, 1000, 0, 4000, 3, 2000000000, 100000000, 100000000000, 50000000, 100000000, 36028797018963968, 1000, 4000, 900000, 1, 0, 50000, 1000, 6],
+            [0, 80, 1000, 0, 4000, 4, 2000000000, 100000000, 100000000000, 50000000, 100000000, 36028797018963968, 1000, 4000, 900000, 1, 0, 0, 80, 6, 0, 1, 500000, 1, 64, 0, 0],
             [0, 0, 1000, 0, 4000, 5, 3, 0, 1, 500000, 1, 64, 16000, 0],
             [1000, 0, 1000, 0, 5000, 2],
             [0, 80, 1000, 0, 4000, 4, 2000000000, 100000000, 100000000000, 50000000, 100000000, 36028797018963968, 1000, 4000, 900000, 2, 1, 0, 80, 5, 1000000, 1, 50000, 1, 64, 32000, 1],
@@ -319,7 +319,7 @@ def routesOf (c : Capture) : List (List (Node × Node) × List (Node × Node)) :
 /-! ## The specification's keys, decoded from the captured fields -/
 
 def dcqcnOf (w : List Nat) : Dcqcn :=
-  ⟨w[0]!, w[1]!, w[2]!, w[3]!, w[4]!, w[5]!, w[6]!, w[7]!, w[8]!, w[9]!, w[10]! = 1, w[11]!,
+  ⟨w[0]!, w[1]!, w[2]!, w[3]!, w[4]!, w[5]!, w[6]!, w[7]!, w[8]!, w[9]!, w[10]! = 1,
     w[12]!, w[13]!⟩
 
 def trafficOf (t : List Nat) : Option Traffic :=
@@ -332,7 +332,6 @@ def trafficOf (t : List Nat) : Option Traffic :=
       | 1 => some .reno
       | 2 => some .cubic
       | 6 => some .dctcp
-      | 3 => some (.dcqcn (dcqcnOf rest))
       | 4 => some (.roce ⟨.dcqcn (dcqcnOf rest), rest[14]!, rest[15]!, rest[16]!, rest[17]! = 1,
           rest[18]!, rest[19]!, rest[20]! = 1, .goBackN⟩)
       | 5 => some (.roce ⟨.lineRate rest[0]!, rest[1]!, rest[2]!, rest[3]!, rest[4]! = 1, rest[5]!,
@@ -381,9 +380,8 @@ def rDcqcn (w : List Nat) : DcqcnTrafficKey where
   increase_interval_ns := w64 w[8]!
   fast_recovery_steps := w32 w[9]!
   clamp_target_rate := w[10]! = 1
-  cnp_interval_ns := w64 w[11]!
   pacing_interval_ns := w64 w[12]!
-  cnp_priority := w8 w[13]!
+  feedback_priority := w8 w[13]!
 
 open RustEndpoints.scenario.compile in
 /-- Flow `i`'s RoCE key, or a line-rate stand-in for a flow without one. -/
@@ -408,7 +406,6 @@ def rTraffic (t : List Nat) (i : Nat) : TrafficKey where
     | 1 => .Tcp .Reno
     | 2 => .Tcp .Cubic
     | 6 => .Tcp .Dctcp
-    | 3 => .Dcqcn (rDcqcn (t.drop 6))
     | _ => .Roce (w64 i)
 
 def rPhase : Nat → RustEndpoints.days_executor.image.CollectivePhase

@@ -2038,6 +2038,8 @@ fn credit_full_observation_certificates_and_witnesses_never_claim_pfc() {
     }
 }
 
+/// Pin the bytes of the TailDrop, FIFO and PFC certificates independently.
+/// The last hash covers the names, order and CSV contents of all 20 witness tables.
 #[test]
 fn pfc_full_observation_certificates_and_witnesses_match_main_byte_for_byte() {
     let pinned = [
@@ -2046,21 +2048,21 @@ fn pfc_full_observation_certificates_and_witnesses_match_main_byte_for_byte() {
             (0x9347_f9a0_d51d_5edf_u64, 3_995_285_usize),
             (0x7de8_7dcb_a095_a509_u64, 4_144_181_usize),
             (0x5cc2_718b_fbad_11b1_u64, 1_549_131_usize),
-            (0x9427_0add_8d7f_2838_u64, 9_405_380_usize),
+            (0x937f_4fa2_c61d_3019_u64, 9_386_760_usize),
         ),
         (
             "configs/roce/roce_lossless_pfc.toml",
             (0xbdd2_b12b_3d2d_1ceb_u64, 601_523_usize),
             (0x86aa_2ae1_4442_72c3_u64, 611_825_usize),
             (0x7394_8d2f_0051_1c40_u64, 313_523_usize),
-            (0x7230_9c06_27dc_b429_u64, 1_360_057_usize),
+            (0xcf61_57cb_d6ac_eb2e_u64, 1_357_519_usize),
         ),
         (
             "configs/rail/rail_mini_roce.toml",
             (0xe944_a350_f0d9_d1c0_u64, 669_142_usize),
             (0x10d5_d82f_0574_5076_u64, 690_015_usize),
             (0x03bc_5d09_bc16_364a_u64, 499_131_usize),
-            (0x965b_5936_c84a_29ed_u64, 1_698_027_usize),
+            (0x486f_9644_ad41_f59e_u64, 1_693_489_usize),
         ),
     ];
     for (fixture, want_td, want_fifo, want_pfc, want_witnesses) in pinned {
@@ -2106,7 +2108,7 @@ fn pfc_full_observation_certificates_and_witnesses_match_main_byte_for_byte() {
         assert_eq!(
             fnv1a_bytes(&all_w),
             want_witnesses,
-            "{fixture}: run_scalar_with_witnesses (all 21 tables) must keep its bytes"
+            "{fixture}: run_scalar_with_witnesses (all 20 tables) must keep its bytes"
         );
     }
 }

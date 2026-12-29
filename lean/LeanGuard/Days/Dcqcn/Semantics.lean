@@ -209,7 +209,7 @@ def firstDecreaseAtOrAfter (config : Config) (state : State) (time : Nat) : Nat 
     let steps := (time - anchor + interval - 1) / interval
     min maxU64 (anchor + steps * interval)
 
-/-- A feedback (an echoing ACK or NACK, or a CNP) at `time`, a phase-0 transition. -/
+/-- An echoing ACK or NACK at `time`, a phase-0 transition. -/
 def onFeedback (config : Config) (state : State) (time : Nat) : State × Counts :=
   if !state.armed then
     ({ state with

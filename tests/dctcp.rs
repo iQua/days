@@ -31,7 +31,7 @@ fn dctcp_fits_the_existing_packet_and_controller_budgets() {
     assert_eq!(size_of::<TcpReceiverState>(), 48);
     assert_eq!(size_of::<TcpCongestionControl>(), 104);
     assert_eq!(size_of::<TcpGenerator>(), 256);
-    assert_eq!(size_of::<FlowGeneratorState>(), 352);
+    assert_eq!(size_of::<FlowGeneratorState>(), 344);
     assert_eq!(size_of::<TcpTransitionRecord>(), 304);
 }
 
@@ -179,7 +179,7 @@ fn dctcp_counts_crossing_bytes_and_never_reduces_twice_for_loss() {
         (closed.window_end, closed.bytes_acked, closed.bytes_marked),
         (6000, 0, 0)
     );
-    cc.on_timeout(2000, 7);
+    cc.on_timeout(2000, 7, 8000);
     assert_eq!(cc.cwnd_bytes(1000), 1000);
     assert!(matches!(cc, TcpCongestionControl::Dctcp(_, same) if same == closed));
 }

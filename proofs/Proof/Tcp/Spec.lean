@@ -16,12 +16,16 @@ below and from the documented Days rules, not from the Rust code.
   avoidance, "the RECOMMENDED way to increase cwnd ... is to count the
   number of bytes that have been acknowledged by ACKs for new data ... When
   the number of bytes acknowledged reaches cwnd, then cwnd can be
-  incremented by up to SMSS bytes" (also RFC 3465, §2.1). On a timeout
-  "the value of ssthresh MUST be set to no more than" equation (4),
-  `ssthresh = max (FlightSize / 2, 2*SMSS)`, and "cwnd MUST be set to no
-  more than the loss window, LW, which equals 1 full-sized segment".
+  incremented by up to SMSS bytes" (also RFC 3465, §2.1).
+* **Loss detected by the timer.** RFC 5681 §3.1 limits ssthresh on the
+  first timeout of a segment to equation (4),
+  `max (FlightSize / 2, 2*SMSS)`. On a further timeout of that segment
+  the sender holds ssthresh constant. Every timeout reduces cwnd to the
+  loss window of one SMSS. RFC 5681 §4.3 requires a second reduction of
+  cwnd and ssthresh when a retransmission is lost. See also
+  [RFC 3168 §6.1.2](https://www.rfc-editor.org/rfc/rfc3168#section-6.1.2).
 * **Fast retransmit and fast recovery.** RFC 5681, §3.2, steps 2–4: on the
-  third duplicate ACK set ssthresh per equation (4), retransmit, and set
+  third duplicate ACK bound ssthresh by equation (4), retransmit, and set
   "cwnd ... to ssthresh plus 3*SMSS"; "For each additional duplicate ACK
   received (after the third), cwnd MUST be incremented by SMSS".
 * **NewReno.** RFC 6582, §3.2. Step 2 enters fast retransmit only if the
@@ -34,7 +38,11 @@ below and from the documented Days rules, not from the Rust code.
   and stays in fast recovery. Step 4: after a retransmit timeout, "record
   the highest sequence number transmitted in the variable recover, and exit
   the fast recovery procedure".
-* **CUBIC.** RFC 9438, §4. Figure 1 `W_cubic(t) = C * (t - K)^3 + W_max`;
+* **CUBIC.** RFC 9438 §4.1.2 defines `cwnd_prior` as the window when the
+  sender last set ssthresh. A timeout in fast recovery saves the window
+  before inflation (the old ssthresh). A repeated timeout holds both
+  ssthresh and `cwnd_prior`. Other timeouts save cwnd.
+  Figure 1 `W_cubic(t) = C * (t - K)^3 + W_max`;
   Figure 2 `K = cubic_root((W_max - cwnd_epoch) / C)`; §4.2 `target` is
   `W_cubic(t + RTT)` bounded below by cwnd and above by `1.5 * cwnd`; §4.3
   `W_est` starts at `cwnd_epoch` and grows by
@@ -59,11 +67,12 @@ below and from the documented Days rules, not from the Rust code.
   at least 60 seconds may be placed on it. (2.1) the initial RTO is 1 second.
   §5 (5.5): on expiry "RTO <- RTO * 2", bounded by the (2.5) maximum.
 * **Days rules.** `executor/src/tcp.rs` module documentation and
-  `docs/content/docs/components/flows.mdx` (TCP senders): windows are in
+  `docs/content/docs/configuration/flows.mdx` (Days TCP v1). Windows are in
   bytes for Reno and in fixed-point nanosegments (10^9 per SMSS) for CUBIC,
   times are integer nanoseconds, and sequence numbers are byte offsets.
 
-Fetched texts and their SHA-256 digests are kept with the H4 evidence
+The texts of RFCs 3465, 5681, 6298, 6582, 9293 and 9438 and their
+SHA-256 digests are kept with the H4 evidence
 (`evidence/proof/coverage/H4/spec/rfc`).
 
 ## Differences from the standard
@@ -72,7 +81,11 @@ Fetched texts and their SHA-256 digests are kept with the H4 evidence
   written below. CUBIC windows are in nanosegments, so `alpha_cubic = 9/17`,
   `beta_cubic = 7/10`, `(1 + beta_cubic) / 2 = 17/20` and C = 0.4
   segments/s^3 is `1 / 2.5 * 10^18` nanosegments per ns^3. K is the floor
-  of the exact cube root.
+  of the cube root for `cwnd_epoch ≤ W_max`. Above W_max, RFC 9438 Figure 2
+  gives a negative K and Days uses zero. After a recovery entered under
+  the rule below, only the two-segment floor can cause this. Before the
+  floor the cut gives at most 70% of the old cwnd, while even fast
+  convergence keeps 85% in W_max (both rounded down).
 * Counters and windows have 64 bits. Reno additions and the byte to
   nanosegment conversion saturate at `2^64 - 1`. CUBIC windows and W_est
   are kept within `[1, 2 * 10^6]` segments (the W_cubic value also below
@@ -80,7 +93,11 @@ Fetched texts and their SHA-256 digests are kept with the H4 evidence
 * Initial windows: Reno starts at `2 * SMSS` bytes, CUBIC at one segment
   (RFC 5681 allows up to 2–4 segments). The initial ssthresh is 65,535
   bytes, the largest unscaled advertised window, not "arbitrarily high".
-  Slow start runs while `cwnd < ssthresh`; equality selects avoidance.
+  At `cwnd = ssthresh`, RFC 5681 §3.1 allows either algorithm. RFC 9438
+  §4.10 says "When cwnd is no more than ssthresh, CUBIC MUST employ a slow
+  start algorithm." Days leaves slow start at equality even for CUBIC.
+  RFC 5681 §4.3 requires avoidance after recovery, when cwnd equals
+  ssthresh here. We use the same rule at every transition.
 * Reno leaves slow start by clamping cwnd to ssthresh. Congestion avoidance
   spends the byte counter one current window (at least one byte) at a time
   and adds one SMSS per window spent, possibly more than one SMSS for one
@@ -89,13 +106,34 @@ Fetched texts and their SHA-256 digests are kept with the H4 evidence
   sequence number to send), and 0 means that no recovery point is pending:
   an ACK beyond recover clears it, and a third duplicate ACK enters fast
   retransmit only when it is 0. A full ACK is one with `ack >= recover`.
-  Duplicate ACKs beyond the third outside fast recovery do nothing; Limited
-  Transmit (RFC 3042) is off.
+  Duplicate ACKs beyond the third outside fast recovery do nothing.
+  Limited Transmit (RFC 3042) is off despite the SHOULD in RFC 5681 §3.2
+  step 1. A loss with fewer than three later segments in flight waits for
+  the timer, at least 1 s.
 * NewReno uses the full-ACK option (2) but never deflates below one SMSS;
   a partial ACK's deflated window is also at least one SMSS, and every
   duplicate ACK in fast recovery inflates, including after a partial ACK.
-* A timeout always recomputes ssthresh by equation (4) (or Figure 5), even
-  for a segment already retransmitted by the timer.
+* Data sent using duplicate ACK credit can still count in SND.NXT − SND.UNA
+  after recovery ends. RFC 5681 §3.2 step 4 notes that without advanced
+  recovery "this increase in FlightSize can cause equation (4) to slightly
+  inflate cwnd and ssthresh". The excess here can span many windows. We
+  follow §4.3 and lower both twice on successive losses. Equation (4) is
+  an upper bound (§§3.1, 3.2). For CUBIC we give the required reduction
+  in RFC 9438 §4.6 precedence over using the entire flight in Figure 5.
+* Every cut at fast retransmit or timeout uses the smaller of the flight
+  and the window without inflation. This window is ssthresh during fast
+  recovery and cwnd otherwise, rounded down to whole bytes for CUBIC.
+  A smaller flight still counts in full as RFC 9438 §4.6 requires. On timeout
+  in fast recovery or below recover the result also cannot exceed the
+  old threshold. Outside fast recovery SND.UNA = recover is ordinary.
+* On fresh flows, slow start at one SMSS below recover identifies a
+  repeated timeout. Only a timeout can put a sender below recover outside
+  fast recovery. Duplicates cannot restart recovery there. The first
+  advancing ACK grows the loss window or ends slow start, including for
+  DCTCP while recover is pending. CUBIC sends whole segments except for
+  the flow tail, whose ACK reaches recover. Imported states use the same
+  test. It can miss progress when a short imported segment rounds to zero
+  nanosegments (see `Examples.lean`).
 * CUBIC grows cwnd to `W_est` only upward (`max (cwnd, W_est)`), applies
   the concave/convex increment once per new ACK, and keeps W_est in every
   region. Its smoothed RTT is the RFC 6298 SRTT recurrence without RTTVAR.
@@ -157,6 +195,23 @@ and keep at least one SMSS. -/
 def deflate (cwnd acked smss : ℕ) : ℕ :=
   max smss (if smss ≤ acked then cwnd - (acked - smss) else cwnd - acked)
 
+/-- Bytes covered by the uninflated window at fast retransmit or timeout. -/
+def lossFlight (flight window : ℕ) (bytes : ℕ → ℕ) : ℕ := min flight (bytes window)
+
+/-- The new threshold and RFC 9438 §4.1.2 prior window. Reno uses only
+the threshold. The flight and its exclusive end `high` are bytes,
+so `high - flight` is SND.UNA. The controller supplies its window conversion
+to bytes and its cut, RFC 5681 equation (4) or RFC 9438 Figure 5. -/
+def timeoutWindows (phase : Phase) (recover flight high cwnd ssthresh one prior : ℕ)
+    (bytes cut : ℕ → ℕ) : ℕ × ℕ :=
+  let fast := phase = .recovery
+  let window := if fast then ssthresh else cwnd
+  let threshold := cut (lossFlight flight window bytes)
+  if fast ∨ high - flight < recover then
+    if phase = .slowStart ∧ cwnd = one then (ssthresh, prior)
+    else (min ssthresh threshold, window)
+  else (threshold, window)
+
 /-! ## Reno and NewReno, in bytes -/
 
 /-- RFC 5681 §§3.1–3.2 and RFC 6582 §3.2 state, in bytes. -/
@@ -217,15 +272,16 @@ def Reno.dupAck (s : Reno) (flight high : ℕ) : Reno × Bool :=
     ({ s with dupacks := d, cwnd := sat (s.cwnd + s.smss) }, false)
   else if d = 3 ∧ s.recover = 0 then
     -- RFC 5681 §3.2 steps 2–3 and RFC 6582 step 2.
-    let t := lossThreshold flight s.smss
+    let t := lossThreshold (lossFlight flight s.cwnd id) s.smss
     ({ s with dupacks := d, ssthresh := t, cwnd := sat (t + sat (3 * s.smss)),
               phase := .recovery, counted := 0, recover := high }, true)
   else ({ s with dupacks := d }, false)
 
-/-- A retransmission timeout: RFC 5681 §3.1 equation (4) and the loss window,
-RFC 6582 step 4. -/
+/-- RFC 5681 §§3.1, 4.3 and RFC 6582 §3.2 step 4. -/
 def Reno.timeout (s : Reno) (flight high : ℕ) : Reno :=
-  { s with ssthresh := lossThreshold flight s.smss, cwnd := s.smss, phase := .slowStart,
+  let windows := timeoutWindows s.phase s.recover flight high s.cwnd s.ssthresh s.smss 0
+    id (fun f => lossThreshold f s.smss)
+  { s with ssthresh := windows.1, cwnd := s.smss, phase := .slowStart,
            dupacks := 0, counted := 0, recover := high }
 
 /-! ## CUBIC, in nanosegments and nanoseconds -/
@@ -262,8 +318,8 @@ def Cubic.initial (smss : ℕ) : Cubic :=
 /-- The floor of the cube root. -/
 def cbrt (r : ℕ) : ℕ := Nat.findGreatest (fun k => k ^ 3 ≤ r) r
 
-/-- RFC 9438 Figure 2 in nanoseconds: `K^3 = (W_max - cwnd_epoch) / C` with
-`1 / C = 2.5 * 10^18` ns^3 per nanosegment. -/
+/-- RFC 9438 Figure 2 in nanoseconds, with `1 / C = 2.5 * 10^18` ns^3 per
+nanosegment. Natural subtraction gives K = 0 when the epoch starts above W_max. -/
 def kOf (wmax cwnd : ℕ) : ℕ := cbrt ((wmax - cwnd) * 2500000000000000000)
 
 /-- RFC 9438 Figure 1 at elapsed time `t`, truncating `C * |t - K|^3` and
@@ -318,7 +374,10 @@ def Cubic.newAck (s : Cubic) (acked now rtt ack : ℕ) : Cubic :=
         else { s0 with cwnd := deflate s.cwnd a seg }
   { s1 with recover := passed s1.recover ack }
 
-/-- RFC 9438 Figure 5 threshold from the flight in bytes. -/
+/-- Window in whole bytes, rounded down before bounding the flight. -/
+def Cubic.windowBytes (s : Cubic) (window : ℕ) : ℕ := sat (window * s.smss / seg)
+
+/-- RFC 9438 Figure 5 threshold from the covered flight in bytes. -/
 def Cubic.threshold (s : Cubic) (flight : ℕ) : ℕ :=
   max (min (toSeg flight s.smss) maxWindow * 7 / 10) (2 * seg)
 
@@ -332,7 +391,7 @@ def Cubic.dupAck (s : Cubic) (flight high : ℕ) : Cubic × Bool :=
   if s.phase = .recovery then
     ({ s with dupacks := d, cwnd := min (s.cwnd + seg) maxWindow }, false)
   else if d = 3 ∧ s.recover = 0 then
-    let r := s.reduce flight
+    let r := s.reduce (lossFlight flight s.cwnd s.windowBytes)
     ({ r with dupacks := d, wmax := if s.cwnd < s.wmax then s.cwnd * 17 / 20 else s.cwnd,
               cwnd := min (r.ssthresh + 3 * seg) maxWindow, phase := .recovery,
               recover := high }, true)
@@ -340,8 +399,10 @@ def Cubic.dupAck (s : Cubic) (flight high : ℕ) : Cubic × Bool :=
 
 /-- RFC 9438 §4.8 timeout, with RFC 6582 step 4. -/
 def Cubic.timeout (s : Cubic) (flight high : ℕ) : Cubic :=
-  { s.reduce flight with cwnd := seg, wmax := 0, phase := .slowStart, dupacks := 0,
-                         recover := high }
+  let windows := timeoutWindows s.phase s.recover flight high s.cwnd s.ssthresh seg s.prior
+    s.windowBytes s.threshold
+  { s with ssthresh := windows.1, prior := windows.2, cwnd := seg, wmax := 0,
+           epoch := word, k := 0, west := 0, phase := .slowStart, dupacks := 0, recover := high }
 
 /-! ## Retransmission timeout, RFC 6298 §2 and §5 -/
 

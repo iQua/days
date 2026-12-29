@@ -30,7 +30,6 @@ theorem packet_kind_exists (s x : String) (h : parsePacketKind s = .ok x) :
   · exact ⟨.Feedback, rfl⟩
   · exact ⟨.TcpAck ⟨0#u64, 0#u64, 0#u64⟩, rfl⟩
   · exact ⟨.Pfc ⟨0#u64, 0#u8, false⟩, rfl⟩
-  · exact ⟨.DcqcnCnp ⟨0#u64⟩, rfl⟩
   · exact ⟨.RoceAck ⟨0#u64, 0#u64, 0#u32, false⟩, rfl⟩
   · exact ⟨.RoceNack ⟨0#u64, 0#u64, 0#u32, false⟩, rfl⟩
   · exact ⟨.RoceSelectiveAck ⟨0#u64, 0#u64, 0#i32, 0#u16, false⟩, rfl⟩

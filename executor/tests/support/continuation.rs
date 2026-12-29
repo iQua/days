@@ -91,7 +91,6 @@ pub fn tcp_service_continuation_image() -> SimulationImage {
                 }],
                 stages: Vec::new(),
                 tcp_receivers: days_executor::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -112,7 +111,6 @@ pub fn tcp_service_continuation_image() -> SimulationImage {
                 tcp_receivers: days_executor::TcpReceivers::from_vec(vec![TcpReceiverState::new(
                     FLOW, ACK_BYTES,
                 )]),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,

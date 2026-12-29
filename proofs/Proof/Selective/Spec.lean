@@ -15,6 +15,6 @@ export LeanGuard.Days.RoceSelective (maxReorderPackets minAckSizeBytes maxU32 bi
   frontierBytes ordOfFrontier validConfig validDataPacket sackAnchor SelectiveAck SelectiveNack legalAckAnchor ReceiverAction
   ReceiverState ReceiverResult initialReceiver isSortedNodup validReceiverState onData ActiveTimer SelectiveSenderState
   isComplete hasSendWork nextOrdinal freshWindowBound selectiveWindowBound need turnNs settle status validSenderState
-  initialSender TimerChange onTick send onFrame exhaust applyAck applyNack liveTimeout applyTimeout onAck onNack onTimeout)
+  initialSender TimerChange onTick send onFrame timeoutNs exhaust applyAck applyNack liveTimeout applyTimeout onAck onNack onTimeout)
 
 end SelectiveSpec

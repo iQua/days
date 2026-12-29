@@ -39,7 +39,9 @@ All classed schedulers map `class_id = flow_id % class_count`.
 
 For SP, `priorities[class_id]` gives the service priority; larger values run first, with FIFO order inside a priority. Missing priorities default to `[1]`.
 
-WFQ, DRR, and WRR require a non-empty weights array in which every weight is positive. Lowering converts DRR weights into 1500-byte-relative quanta. In Days, DRR visits classes in fixed index order, resets a class's deficit when its last packet leaves for service, and keeps the deficit of a class that PFC has paused; see [Schedulers](/docs/components/schedulers#disciplines).
+WFQ, DRR, and WRR require a non-empty weights array in which every weight is positive. Lowering converts DRR weights into 1500-byte-relative quanta.
+
+With WRR, if a port goes idle partway through a class’s turn, that class keeps its unused credit. When service resumes it can send up to `weight - 1` packets from that turn before the next class gets a turn. In Days, DRR visits classes in fixed index order, resets a class's deficit when its last packet leaves for service, and keeps the deficit of a class that PFC has paused; see [Schedulers](/docs/components/schedulers#disciplines).
 
 For WFQ in Days, use `--engine scalar` or `--engine cpu`. Exact fluid virtual time can require arbitrarily large denominators, so Metal and CUDA reject both fresh WFQ images and WFQ checkpoints at validation.
 
@@ -79,11 +81,11 @@ ecn = { kmin_bytes = 400000, kmax_bytes = 1600000, pmax = 0.2 }
 The decision is made once, when a packet arrives at a switch egress queue. Let `d` be the queue's bytes after admitting the packet. It counts all classes, also a class that PFC has paused, but not the packet in service:
 
 1. If `d` exceeds `ecn_capacity_bytes`, the packet is dropped.
-2. A packet without data (an ACK, NACK, CNP or PFC frame) is admitted unmarked, at any depth. The next two rules apply to the data of every flow type, also of types that ignore the mark; see [Which senders react to a mark](#which-senders-react-to-a-mark).
-3. Below `kmin_bytes` the packet is admitted unmarked; at or above `kmax_bytes` it is marked.
+2. A packet without data (an ACK, NACK or PFC frame) is admitted unmarked, at any depth. The next two rules apply to the data of every flow type, also of types that ignore the mark; see [Which senders react to a mark](#which-senders-react-to-a-mark).
+3. Below `kmin_bytes` the packet is admitted unmarked. At or above `kmax_bytes` it is marked. Equality follows RED and ns-3. The example in RFC 8257 §3.1 and DCQCN equation (5) put the unconditional mark above the threshold.
 4. In between, it is marked with probability `pmax * (d - kmin) / (kmax - kmin)`.
 
-The probability is decided by an exact integer test. With `span = pmax_den * (kmax - kmin)`, the packet is marked when `floor(u * span / 2^64) < pmax_num * (d - kmin)`, where `u` is a 64-bit draw. This equals `u / 2^64 < P(d)`, so the probability is never rounded; the draw has a resolution of `2^-64`. At `d = kmin` the probability is zero.
+The probability is decided by an exact integer test. With `span = pmax_den * (kmax - kmin)`, the packet is marked when `floor(u * span / 2^64) < pmax_num * (d - kmin)`, where `u` is a 64-bit draw. This equals `u / 2^64 < P(d)`, so the probability is never rounded; the draw has a resolution of `2^-64`. When the two thresholds differ, the marking probability at `d = kmin` is zero.
 
 The draw is stateless: `u = mix(queue_key ^ payload_id)`, where `queue_key = mix(mix(mix(seed ^ ECN_RAMP) ^ node) ^ queue)` and `mix` is SplitMix64's output function. Its inputs are the scenario `seed`, the switch egress port, and the packet's payload id (one per transmission attempt), so the draw does not depend on event order, worker count or backend, and no packet (an ACK included) can consume or reset another's draw. A retransmitted packet draws again.
 
@@ -100,11 +102,11 @@ Days decides when a packet arrives, as the DCQCN paper describes; SimAI and the 
 | Flow | At a queue with a ramp |
 | --- | --- |
 | TCP with `DCTCP` | Marked; the sender cuts its window. |
-| `DCQCN`, and `RoCE` with `congestion_control = "dcqcn"` (the default) | Marked; the sender cuts its rate. |
+| `RoCE` with `congestion_control = "dcqcn"` (the default) | Marked; the sender cuts its rate. |
 | `RoCE` with `"none"`, `"swift"` or `"hpcc"` | Marked; the sender does not slow down. Swift reacts to delay, HPCC to the queue lengths that switches report. |
 | TCP with Reno or CUBIC, and `PacketDistribution` | Marked, not dropped; the sender ignores the mark. |
 
-In [RFC 3168, section 5](https://www.rfc-editor.org/rfc/rfc3168#section-5), a switch marks only packets of senders that use ECN; a packet of another sender is dropped instead. Days marks both, so for Reno, CUBIC and `PacketDistribution` the ramp has no effect: they lose packets only at `ecn_capacity_bytes`. If such a flow shares a queue with DCTCP or DCQCN flows, those slow down at the marks and it does not, so it can take most of the link. Use a ramp only in scenarios whose flows are DCTCP, DCQCN or RoCE.
+In [RFC 3168, section 5](https://www.rfc-editor.org/rfc/rfc3168#section-5), a switch marks only packets of senders that use ECN; a packet of another sender is dropped instead. Days marks both, so for Reno, CUBIC and `PacketDistribution` the ramp has no effect: they lose packets only at `ecn_capacity_bytes`. If such a flow shares a queue with DCTCP or DCQCN flows, those slow down at the marks and it does not, so it can take most of the link. Use a ramp only in scenarios whose senders use DCTCP or RoCE with DCQCN.
 
 The TCP table refuses `ecn = true` for Reno and CUBIC. That key concerns the sender; it does not keep a switch from marking the data.
 

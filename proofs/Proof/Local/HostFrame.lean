@@ -5,7 +5,7 @@ import Proof.Local.Settled
 
 If the card of a host chooses a sender, the host builds the next packet of this sender and sends it at once. It first puts the packet
 at the front of its queue, and only then does the packet enter the packet table. Between the two steps the packet waits, but
-no table has an entry for it. `Due` describes this moment. A pacing timer of DCQCN or of a constant rate has the same order. -/
+no table has an entry for it. `Due` describes this moment. -/
 
 namespace LocalProof
 
@@ -17,8 +17,7 @@ open StoreProof (specOf storeView)
 
 variable {n : Node} {A : Owned} {o : State × State} {g l x y : State} {S : Bool} {parent : event.Event} {children c : alloc.vec.Vec event.Event}
 
-/-- Both engines stored the host with packet `id` in its queue. The packet gets its source time after that, or
-    enters the packet table. -/
+/-- Both engines stored the host with packet `id` in its queue. The packet enters the packet table afterwards. -/
 def Due (n : Node) (A : Owned) (o : State × State) (id : event.PayloadId) (x y : State) : Prop :=
   ∃ (g l : State) (R : Type) (q : Library.Ids) (like : R → R → Prop) (queue : R → Library.Ids) (h h' : R → scalar.HostStore) (r r' : R) (t t' : _),
     Twin n A o g l ∧ Borrow n g.hosts l.hosts q like queue h h' ∧ like r r' ∧ Joined q id (queue r) ∧

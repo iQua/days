@@ -992,15 +992,15 @@ private def checkNotifyChannels (csv : String) (hostToLp : Std.HashMap Nat Nat)
 private def expectedTimerSender (s : DerivedStage) (phase : TimerPhase) : Sender :=
   let isNotify := s.carrier == "notify"
   match phase with
-  | .gated => ⟨0, 0, "blocked", 0, 0, 0, 0, 0, 0, 0⟩
-  | .stopped d => ⟨0, 0, "stopped", d, 0, 0, 0, 0, 0, 0⟩
-  | .armed d p => ⟨0, 0, "scheduled", d, p, 0, 0, 0, 0, 0⟩
+  | .gated => ⟨0, 0, "blocked", 0, 0, 0, 0, 0, 0⟩
+  | .stopped d => ⟨0, 0, "stopped", d, 0, 0, 0, 0, 0⟩
+  | .armed d p => ⟨0, 0, "scheduled", d, p, 0, 0, 0, 0⟩
   | .inFlight _ p =>
     ⟨if isNotify then 1 else 0, if isNotify then s.chunk else 0, "finished",
-      0, p, 0, 0, 0, 0, 0⟩
+      0, p, 0, 0, 0, 0⟩
   | .done d p =>
     ⟨if isNotify then 1 else 0, if isNotify then s.chunk else 0, "finished",
-      d, p, 0, 0, 0, 0, 0⟩
+      d, p, 0, 0, 0, 0⟩
 
 /-- Initial and released timers use the same host and descriptor checks. -/
 @[inline] private def timerMatches (e : Event) (p : Witness.Packet) (label : Stamp)
@@ -1142,7 +1142,7 @@ private def checkComputeAndNotifyRuntime (t : Trace) (flowToStage : Std.HashMap 
             else
               pure (TimerPhase.done deadline payload)
           let expectedSnd : Sender := ⟨if isNotify then 1 else 0, if isNotify then s.chunk else 0,
-            "finished", deadline, payload, 0, 0, 0, 0, 0⟩
+            "finished", deadline, payload, 0, 0, 0, 0⟩
           require line (t.senders.get? (label, f) == some expectedSnd)
             s!"{s.carrier} {f} post-timer sender mismatch"
           timers := timers.insert f (s, srcLp, dstLp, nextPhase, deadline)
@@ -1164,7 +1164,7 @@ private def checkComputeAndNotifyRuntime (t : Trace) (flowToStage : Std.HashMap 
       | .inFlight _ p =>
         let isNotify := s.carrier == "notify"
         ⟨if isNotify then 1 else 0, if isNotify then s.chunk else 0, "finished",
-          firedAt, p, 0, 0, 0, 0, 0⟩
+          firedAt, p, 0, 0, 0, 0⟩
       | other => expectedTimerSender s other
     unless t.senders.get? (.final, f) == some expectedFinal do
       throw s!"final {s.carrier} sender mismatch for flow {f}"

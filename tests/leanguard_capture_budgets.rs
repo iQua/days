@@ -102,12 +102,12 @@ fn scenario_path(relative: &str) -> std::path::PathBuf {
 
 #[cfg(target_pointer_width = "64")]
 #[test]
-fn hot_structs_keep_base_598e66ab_sizes() {
-    assert_eq!(std::mem::size_of::<FlowGeneratorState>(), 352);
+fn hot_structs_keep_their_pinned_sizes() {
+    assert_eq!(std::mem::size_of::<FlowGeneratorState>(), 344);
     assert_eq!(std::mem::size_of::<MechanismTransitionRecord>(), 368);
     assert_eq!(std::mem::size_of::<SimulationImage>(), 280);
     assert_eq!(std::mem::size_of::<RunResult>(), 432);
-    assert_eq!(std::mem::size_of::<HostState>(), 224);
+    assert_eq!(std::mem::size_of::<HostState>(), 208);
     assert_eq!(std::mem::size_of::<SwitchState>(), 64);
     assert_eq!(std::mem::size_of::<SwitchQueueState>(), 496);
     assert_eq!(std::mem::size_of::<FlowDescriptor>(), 80);
@@ -204,8 +204,8 @@ fn existing_leanguard_and_ecmp_fixtures_keep_base_summary_and_full_fingerprints(
         // DRR resets a class's credit when its queue drains.
         (
             "configs/leanguard/sched_drr.toml",
-            (13_951, 0x77c0_1aa3_84bf_2fa2),
-            (100_398, 0xaee7_11ec_ed14_ef84),
+            (13_951, 0x8d2d_5c88_eeff_9475),
+            (100_392, 0x61f4_e288_c2e5_ac83),
         ),
         (
             "configs/leanguard/sched_wrr.toml",

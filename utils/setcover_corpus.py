@@ -739,7 +739,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--checker",
         default=None,
-        help="Restrict coverpoints to a single checker ID (e.g., days_dcqcn_check:trace).",
+        help="Restrict coverpoints to a single checker ID (e.g., days_dcqcn_check).",
     )
     parser.add_argument(
         "--catalog",

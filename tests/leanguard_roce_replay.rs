@@ -318,6 +318,11 @@ fn a_selective_sender_that_gives_up_is_accepted() {
     let (senders, _, logs) = selective_pair(&[
         ("size = 2000", "size = 5000"),
         ("retry_limit = 16", "retry_limit = 1"),
+        // Exhaust at 72 us, after the 24 us and 48 us intervals.
+        (
+            "retransmit_timeout_ns = 36000",
+            "retransmit_timeout_ns = 24000",
+        ),
         (
             "drop = \"TailDrop\"",
             "drop = \"TailDrop\"\necn_capacity_bytes = 1000\necn = { kmin_bytes = 500, kmax_bytes = 500, pmax = 1 }",

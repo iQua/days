@@ -684,11 +684,13 @@ theorem arrival_starts {image : SimulationImage (family (Role Kept))} {arm : mod
 /-- An arrival with at most one answer is a first part. -/
 theorem Answering.first {SPRAY : Bool} {x x1 : Rust} {slot : Nat} {a : Raw} {s s1 : image.HostState} {reply : Option image.PacketDescriptor}
     {ops : List scalar.ChildEmission} {mark : Option stage_index.HostStageSlot} {i : stage_index.HostStageSlot}
-    (F : Answering x x1 slot a s s1 reply ops mark) (whole : x.local_node = none) (choosing : Choosing x) (index : (indices x1.hosts)[slot]? = some i) :
+    (F : Answering x x1 slot a s s1 reply ops mark) (whole : x.local_node = none) (choosing : Choosing x) (index : (indices x1.hosts)[slot]? = some i)
+    (paths : ∀ r ∈ reply, HasPath SPRAY x x1 r) :
     FirstPart SPRAY x x1 slot a s s1 i reply.toList reply.toList := by
   obtain ⟨m, drops, entered⟩ := F.entered
   exact ⟨F.host, F.moved whole index, index, ⟨F.busy, F.departed⟩, F.grows, ⟨m, drops, entered, F.lined entered⟩, fun _ is => is, fun _ is => .inl is,
-    by rw [F.ledger]; exact .refl _ _ _, .kept F.paths choosing fun _ ⟨r, is, who⟩ => ⟨r, by rw [is]; exact List.mem_singleton_self r, who⟩⟩
+    by rw [F.ledger]; exact .refl _ _ _, .kept F.paths choosing
+      (fun _ ⟨r, is, who⟩ => ⟨r, by rw [is]; exact List.mem_singleton_self r, who⟩) (by simpa using paths)⟩
 
 /-- **The run-level half of an arrival with at most one answer, which may start stages.** `F` is the call without the
     starts, `T` are the starts, and `does` is the protocol of both. -/
@@ -736,6 +738,7 @@ theorem staging {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     (minted : ∀ r ∈ reply, r.id.val % image.nodes.length = a.target.val ∧
       s.next_payload_seq.val ≤ r.id.val / image.nodes.length ∧
       r.id.val / image.nodes.length < s1.next_payload_seq.val)
+    (paths : ∀ r ∈ reply, HasPath SPRAY x x1 r)
     (sound : ∀ r ∈ reply, r.ecn_marked = (fix.marks a && echoes) ∧ kindOf r.kind = .feedback ∧ fits (factsOf r) ∧
       a.target.val ∈ course r.id.val)
     (echo : echoes = true → ∀ r ∈ reply, (image.packetIdentity a.payload.val).kind = .data ∧
@@ -760,7 +763,7 @@ theorem staging {image : SimulationImage (family (Role Kept))} {arm : model.Tran
   have parts := wires_proposed wires fun row inside => (rings row inside).2.1
   have line : ∀ slot, landedLine (sentBits := sentBits) x slot a s reply.toList = queueAfter (sentBits := sentBits) x slot a s reply := fun _ => rfl
   refine arrival_starts owned ids distinct listed begin' sized run given buf held rest' sync wf live mem owner shape role ran
-    (F.first real.whole (run.still sync.valid.2.2.2.2.2.2.2.2.2).choosing slot) T senders empty ⟨rows, batch, wires, parts⟩ (fun o isOp => ?_) (by rw [eq, F.ledger]; exact renewed)
+    (F.first real.whole (run.still sync.valid.2.2.2.2.2.2.2.2.2).choosing slot paths) T senders empty ⟨rows, batch, wires, parts⟩ (fun o isOp => ?_) (by rw [eq, F.ledger]; exact renewed)
     request released releases (fun r is => minted r (by simpa using is)) (fun r is => (sound r (by simpa using is)).2.2.1)
     (fun r is => ?_) (fun on r is => echo on r (by simpa using is)) records (by rw [eq, F.ledger]; exact does) logged now
   · have there' : (o.target, o.kind, o.payload, o.time_ns, false) ∈ rows.map proposed := parts ▸ List.mem_map_of_mem isOp

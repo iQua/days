@@ -98,8 +98,7 @@ theorem _root_.DispatchProof.HostArm.Entered.serves {h : scalar.HostStore} {s v 
   exact ⟨_, _, seat_now F _ _, same'.trans is⟩
 
 theorem purse_queue {s : image.HostState} {u b} (run : image.HostState.hpcc_state_mut s = ok (u, b)) (v) : (b v).queue = s.queue ∧ (b v).in_service = s.in_service := by
-  cases s with
-  | mk link waiting serving wake f1 f2 f3 f4 f5 f6 f7 pfc f8 f9 f10 f11 f12 =>
+  obtain ⟨base, pfc, rfl⟩ := host_link s
   rcases pfc with _ | ⟨a, b, _ | (_ | _ | _)⟩ <;> simp only [image.HostState.hpcc_state_mut, image.HostPfcState.hpcc_state_mut, bind_ok] at run <;> cases same run <;> exact ⟨rfl, rfl⟩
 
 theorem Serves.same {h h' : scalar.HostStore} {r} (eq : h' = h) (S : Serves h r) : Serves h' r := eq ▸ S

@@ -8,9 +8,9 @@ use assert_cmd::{Command, cargo::cargo_bin_cmd};
 use days::scenario::compile_config;
 use days_executor::{
     CaptureRequest, ObservationMode, aqm_transitions_csv, collective_transitions_csv,
-    dcqcn_cnp_arrivals_csv, dcqcn_transitions_csv, drr_transitions_csv, fifo_transitions_csv,
-    pfc_transitions_csv, run_scalar_with_certificate_capture, run_scalar_with_observations,
-    sp_transitions_csv, taildrop_transitions_csv, wfq_transitions_csv, wrr_transitions_csv,
+    dcqcn_transitions_csv, drr_transitions_csv, fifo_transitions_csv, pfc_transitions_csv,
+    run_scalar_with_certificate_capture, run_scalar_with_observations, sp_transitions_csv,
+    taildrop_transitions_csv, wfq_transitions_csv, wrr_transitions_csv,
 };
 use tempfile::tempdir;
 
@@ -263,48 +263,32 @@ fn fresh_aqm_producer_trace_emits_coverage_and_rejects_mutation() {
 }
 
 #[test]
-fn fresh_dcqcn_producer_trace_emits_coverage_in_single_and_trace_modes() {
-    let image = compile_config("configs/dcqcn/dcqcn_single_flow.toml").unwrap();
+fn fresh_dcqcn_queue_pair_trace_emits_controller_coverage() {
+    let image = compile_config("configs/leanguard/testgen/dcqcn_single_flow.toml").unwrap();
     let result = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
     let diagnostics = result.diagnostics.as_ref().unwrap();
     let dcqcn_csv = dcqcn_transitions_csv(&diagnostics.mechanism_transitions).unwrap();
-    let cnp_csv = dcqcn_cnp_arrivals_csv(&result.arrivals, &result.observed_packets);
     let dir = tempdir().unwrap();
     let dcqcn_path = dir.path().join("dcqcn.csv");
-    let cnp_path = dir.path().join("cnp.csv");
     fs::write(&dcqcn_path, &dcqcn_csv).unwrap();
-    fs::write(&cnp_path, &cnp_csv).unwrap();
     let rows = dcqcn_csv.lines().count() - 1;
 
-    let single_cov = dir.path().join("dcqcn_single.json");
+    let coverage_path = dir.path().join("dcqcn_single.json");
     Command::new("lean/.lake/build/bin/days_dcqcn_check")
         .arg("--coverage-out")
-        .arg(&single_cov)
+        .arg(&coverage_path)
         .arg(&dcqcn_path)
         .assert()
         .success()
         .stdout("ACCEPT\n");
-    let single: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&single_cov).unwrap()).unwrap();
-    assert_eq!(single["checker"], "days_dcqcn_check");
-    assert_eq!(single["accept"], true);
-    assert_eq!(single["stats"]["rows"], rows);
-    assert_eq!(single["stats"]["processed_rows"], rows);
+    let report: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&coverage_path).unwrap()).unwrap();
+    assert_eq!(report["checker"], "days_dcqcn_check");
+    assert_eq!(report["accept"], true);
+    assert_eq!(report["stats"]["rows"], rows);
+    assert_eq!(report["stats"]["processed_rows"], rows);
 
-    let trace_cov = dir.path().join("dcqcn_trace.json");
-    Command::new("lean/.lake/build/bin/days_dcqcn_check")
-        .arg("trace")
-        .arg(&dcqcn_path)
-        .arg(&cnp_path)
-        .arg("--coverage-out")
-        .arg(&trace_cov)
-        .assert()
-        .success()
-        .stdout("ACCEPT\n");
-    let traced: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&trace_cov).unwrap()).unwrap();
-    assert_eq!(traced, single);
-    let cover: Vec<&str> = traced["cover"]
+    let cover: Vec<&str> = report["cover"]
         .as_array()
         .unwrap()
         .iter()
@@ -318,13 +302,12 @@ fn fresh_dcqcn_producer_trace_emits_coverage_in_single_and_trace_modes() {
         "decrease_cut",
         "decrease_keeps_target",
         "freeze_armed",
-        "tick_idle",
-        "tick_rate_update",
+        "advance_rate_update",
     ] {
         assert!(cover.contains(&expected), "missing {expected} in {cover:?}");
     }
 
-    let mutated = dcqcn_csv.replacen(",feedback,", ",tick,", 1);
+    let mutated = dcqcn_csv.replacen(",feedback,", ",advance,", 1);
     assert_ne!(mutated, dcqcn_csv);
     let bad_path = dir.path().join("dcqcn_bad.csv");
     let bad_cov = dir.path().join("dcqcn_bad.json");
@@ -398,7 +381,7 @@ fn mechanism_checkers_emit_coverage_on_fresh_producer_traces() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|v| v == "multi_wrap_grant"),
+            .any(|v| v == "scan_wraps_multiple_times"),
         "{cov}"
     );
 
@@ -440,11 +423,11 @@ fn mechanism_checkers_emit_coverage_on_fresh_producer_traces() {
     // Unsupported mechanism rejects --coverage-out with exit 2.
     Command::new("lean/.lake/build/bin/days_mechanisms_check")
         .args([
-            "rate",
-            "lean/fixtures/days/protocols/rate_executor_accept.csv",
+            "fifo",
+            "lean/fixtures/days/protocols/fifo_compiled_executor_accept.csv",
             "--coverage-out",
         ])
-        .arg(dir.path().join("rate.coverage.json"))
+        .arg(dir.path().join("fifo.coverage.json"))
         .assert()
         .code(2);
 }

@@ -33,8 +33,10 @@ the root's local copy and synchronization.
 * Initially only the root holds the message. The root starts each channel
   at its own entry after the named groups at that host. A relay waits only
   for delivery of its stripe, with no local send or cross-channel barrier.
-  A following group at a rank waits for all its sends to be acknowledged
-  and all its receives to arrive, including receipts at a terminal rank.
+  A relay can therefore finish while its own named compute group still runs.
+  A following group at a rank waits for its network sends to be acknowledged,
+  its local send timers to fire and all its receives to arrive, including
+  receipts at a terminal rank.
   One rank needs no messages and cannot gate another group.
 * Emit in channel then source-rank order. Step j starts at 1 and counts
   hops from the root. Canonical group ordinals precede these keys. This

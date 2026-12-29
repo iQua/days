@@ -11,7 +11,7 @@ open LeanGuard.Days.MechanismEventLog
 
 def usage : String :=
   "usage: days_mechanisms_check [--coverage-out <path>] <pfc|drr|wrr|wfq> <events.csv> | " ++
-  "days_mechanisms_check <rate|fifo> <events.csv> | " ++
+  "days_mechanisms_check fifo <events.csv> | " ++
   "days_mechanisms_check [--coverage-out <path>] wfq <events.csv> <pfc_events.csv> | " ++
   "days_mechanisms_check fifo <events.csv> <pfc_events.csv> | " ++
   "days_mechanisms_check taildrop <events.csv> [--pfc <pfc.csv>] --fifo <fifo.csv> | " ++
@@ -113,16 +113,15 @@ def main (args : List String) : IO UInt32 := do
       | .ok parsed =>
           match parsed.inputs with
           | [mechanism, path] =>
-              unless ["rate", "pfc", "drr", "wrr", "wfq", "fifo", "spray"].contains mechanism do
+              unless ["pfc", "drr", "wrr", "wfq", "fifo", "spray"].contains mechanism do
                 IO.eprintln s!"invalid mechanism: {mechanism}"
                 return 2
               if parsed.coverageOut.isSome &&
-                  (mechanism = "rate" || mechanism = "fifo" || mechanism = "spray") then
+                  (mechanism = "fifo" || mechanism = "spray") then
                 IO.eprintln usage
                 return 2
               let content ← IO.FS.readFile path
               match mechanism with
-              | "rate" => runChecked (RateLog.parseCsv content) RateLog.checkRows
               | "spray" => runChecked (SprayLog.parseCsv content) SprayLog.checkRows
               | "pfc" =>
                   runCheckedWithCoverage "days_mechanisms_check:pfc" parsed.coverageOut

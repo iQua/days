@@ -82,13 +82,26 @@ fn executor_reno_uses_real_flight_while_legacy_standalone_recovery_sees_zero() {
     let mut legacy = TCPReno::new();
     let mut executor = TcpCongestionControl::reno(MSS);
 
+    // Grow Reno's initial two-segment window to cover the whole flight.
+    let flight = 8 * MSS;
+    for round in 1..=6 {
+        executor.on_new_ack(
+            MSS,
+            round * RTT_NS,
+            RTT_NS,
+            executor.cwnd_bytes(MSS),
+            round * MSS,
+        );
+    }
+    assert_eq!(executor.cwnd_bytes(MSS), flight);
+
     legacy.consecutive_dupacks_received();
-    executor.on_fast_retransmit(8 * MSS, 0);
+    executor.on_fast_retransmit(flight, 7 * RTT_NS);
 
     assert_eq!(legacy.get_cwnd(), 5 * MSS as usize);
     assert_eq!(executor.cwnd_bytes(MSS), 7 * MSS);
     println!(
-        "reno fast_recovery executor={} legacy={} (executor flight=4096; legacy controller packet_sent hook is a no-op, flight=0)",
+        "reno fast_recovery executor={} legacy={} (executor flight={flight}; legacy controller packet_sent hook is a no-op, flight=0)",
         executor.cwnd_bytes(MSS),
         legacy.get_cwnd()
     );

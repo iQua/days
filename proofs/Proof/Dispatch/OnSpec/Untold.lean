@@ -86,9 +86,7 @@ theorem host_untold {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq 
     rw [call.result]
     obtain ⟨kind, does⟩ := call.does
     cases kind with
-    | plain => obtain ⟨_, _, _, _, _, _, rfl, _⟩ := does; exact .inl ⟨rfl, rfl, rfl⟩
-    | dcqcn =>
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, _⟩ := does; exact .inl ⟨rfl, rfl, rfl⟩
+    | plain => obtain ⟨_, _, _, _, _, rfl, _⟩ := does; exact .inl ⟨rfl, rfl, rfl⟩
     | tcpData => exact .inr ⟨call.remote, .tcpData, plan, timer, .inl rfl, does, rfl⟩
     | tcpAck =>
       obtain ⟨_, _, _, _, _, _, b', _, _, credits, ends, starts, rfl⟩ := does
@@ -97,7 +95,6 @@ theorem host_untold {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq 
     | plainFeedback =>
       obtain ⟨_, _, count, _, _, _, _, _, how, rfl, _⟩ := does
       rcases how with ⟨_, g, _, at', one, rfl, _⟩ | ⟨_, _, rfl, _⟩ <;> exact .inl ⟨rfl, rfl, rfl⟩
-    | cnp => obtain ⟨_, _, _, _, _, _, _, _, _, _, _, at', step, rfl, _⟩ := does; exact .inl ⟨rfl, rfl, rfl⟩
     | roceFeedback | selectiveFeedback => exact .inl (pair_unheard does)
     | selectiveData =>
       obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, starts, rfl, _⟩ := does
@@ -113,8 +110,7 @@ theorem host_untold {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq 
     · obtain ⟨own, b, mark, does, eq⟩ := call.does
       rw [call.result, eq]
       cases does with
-      | source _ _ _ does => obtain ⟨_, _, _, _, _, _, _, _, _, _, _, rfl⟩ := does; exact .inl ⟨rfl, rfl, rfl⟩
-      | compute _ _ _ _ does | message _ _ _ does =>
+      | compute _ _ _ does | message _ _ _ does =>
         obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, _⟩ := does; exact .inl ⟨rfl, rfl, rfl⟩
   | SwitchRemoteArrival =>
     obtain ⟨_, _, _, _, _, call⟩ := call

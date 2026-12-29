@@ -6,70 +6,7 @@
 mod admission;
 
 use days::scenario::compile_config;
-use days_executor::{
-    EventKind, FlowGeneratorKind, GeneratorStatus, PacketKind, PayloadId, SimulationImage,
-};
-
-fn blocked_pacer() -> SimulationImage {
-    let mut image = compile_config("configs/dcqcn/dcqcn_single_flow.toml").unwrap();
-    let generator = &mut image.host_states[0].generators[0];
-    let FlowGeneratorKind::Dcqcn(dcqcn) = &mut generator.kind else {
-        panic!("expected the fixture's DCQCN source");
-    };
-    // At 10 Gbit/s, each 400 ns tick earns half of a 1,000-byte packet.
-    dcqcn.rate.pacing_interval_ns = 400;
-    generator.next_emission.status = GeneratorStatus::Blocked;
-    image.initial_packets[0].ecn_marked = true;
-    image
-}
-
-fn check_first_tick(mut image: SimulationImage) {
-    admission::reject(&image, "unissued pacing token is ECN-marked");
-
-    // The first emission at 400 ns produces a new, still-blocked token.
-    image.initial_packets[0].ecn_marked = false;
-    let prefix = admission::checkpoint(image, 401);
-    let generator = &prefix.host_states[0].generators[0];
-    assert_eq!(generator.next_emission.status, GeneratorStatus::Blocked);
-    let token = generator.next_emission.payload;
-    let packet = prefix
-        .initial_packets
-        .iter()
-        .find(|p| p.id == token)
-        .unwrap();
-    assert!(!packet.ecn_marked);
-    let result = admission::resume(&prefix, Some(801));
-    assert_eq!(result.summary.sourced_packets, 0);
-    assert!(result.resident_packets.contains(packet));
-    assert!(
-        result
-            .pending_events
-            .iter()
-            .any(|event| event.kind == EventKind::PacingTimer
-                && event.key.time_ns == 1200
-                && event.payload == token)
-    );
-}
-
-#[test]
-fn metal_blocked_dcqcn_tick_preserves_ecn() {
-    check_first_tick(blocked_pacer());
-}
-
-#[test]
-fn metal_blocked_rate_tick_preserves_ecn() {
-    let mut image = blocked_pacer();
-    let generator = &mut image.host_states[0].generators[0];
-    let FlowGeneratorKind::Dcqcn(dcqcn) = generator.kind else {
-        unreachable!();
-    };
-    generator.kind = FlowGeneratorKind::Rate(dcqcn.rate);
-    image.host_states[1].dcqcn_receivers = None;
-    image
-        .channels
-        .retain(|channel| image.flows[0].route.contains(&channel.link));
-    check_first_tick(image);
-}
+use days_executor::{EventKind, PacketKind, PayloadId};
 
 #[test]
 fn metal_notify_stage_ignores_an_unrelated_data_timer() {

@@ -33,29 +33,6 @@ fn head(packets: &[PacketDescriptor], count: usize, class: usize) -> Option<usiz
     None
 }
 
-/// A paused class keeps its balance. Even after a resume, spend a
-/// sufficient balance before granting more bytes.
-fn refill(
-    state: &mut DrrSchedulerState,
-    packets: &[PacketDescriptor],
-    node: NodeId,
-) -> Result<(), ExecutionError> {
-    let count = state.quanta_bytes.len();
-    let mut class = 0;
-    while class < count {
-        if let Some(position) = head(packets, count, class) {
-            let deficit = state.deficits_bytes[class];
-            if deficit < packets[position].size_bytes {
-                state.deficits_bytes[class] = deficit
-                    .checked_add(state.quanta_bytes[class])
-                    .ok_or(ExecutionError::InvalidSchedulerState(node))?;
-            }
-        }
-        class += 1;
-    }
-    Ok(())
-}
-
 pub(super) fn drr(
     state: &mut DrrSchedulerState,
     packets: &[PacketDescriptor],
@@ -74,6 +51,14 @@ pub(super) fn drr(
     loop {
         if let Some(position) = head(packets, count, current) {
             let size = packets[position].size_bytes;
+            // Step zero continues the current visit. A resumed class may
+            // already have enough credit when the pointer reaches it.
+            let deficit = state.deficits_bytes[current];
+            if steps != 0 && deficit < size {
+                state.deficits_bytes[current] = deficit
+                    .checked_add(state.quanta_bytes[current])
+                    .ok_or(ExecutionError::InvalidSchedulerState(node))?;
+            }
             if size <= state.deficits_bytes[current] {
                 state.deficits_bytes[current] -= size;
                 state.current_class = current as u64;
@@ -83,7 +68,6 @@ pub(super) fn drr(
         current += 1;
         steps += 1;
         if current == count {
-            refill(state, packets, node)?;
             current = 0;
         }
     }
@@ -303,3 +287,6 @@ pub(super) fn serve<Fair, K: order::Lane, Q: host::Queue>(
         ),
     })
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,5 +1,6 @@
-import Proof.Dcqcn.Reservation
 import Proof.Dcqcn.InventorySpec
+import Proof.Source.Admit
+import Proof.Pfc.ValidatedTable
 
 /-! The inventory at a cut. Lists retain order and multiplicity. The
 read-only membership callbacks are the two sets maintained by the
@@ -24,15 +25,14 @@ def append (initial : Table) : core.ops.function.FnMut (List PacketDescriptor) U
     let p ← initial.index_usize i
     ok ((), ps ++ [p])⟩
 
-/-- A blocked pacing tick owns an unissued descriptor just as a scheduled
-one does. Frozen senders have no reservation in the exclusion set. -/
-theorem pending_payload (g : FlowGeneratorState) (d : DcqcnGenerator) (kind : g.kind = .Dcqcn d) :
+/-- The exclusion set contains the next payload of each scheduled generator. -/
+theorem pending_payload (g : FlowGeneratorState) :
     pending_emission_payload g = ok
-      (if DcqcnHostSpec.pending (SourceProof.next g.next_emission)
+      (if (SourceProof.next g.next_emission).status = .scheduled
        then some g.next_emission.payload else none) := by
   cases hs : g.next_emission.status <;>
     simp [pending_emission_payload, SourceProof.status_eq, SourceProof.next, SourceProof.status,
-      DcqcnHostSpec.pending, kind, hs, core.bool.Bool.then_some]
+      hs, core.bool.Bool.then_some]
 
 def issued (scheduled live : Membership) (p : PacketDescriptor) : Bool :=
   match p.kind with
@@ -68,8 +68,8 @@ private theorem collect (initial : Table) (scheduled live : Membership) (before 
 termination_by initial.val.length - i.val
 decreasing_by omega
 
-/-- Every eligible occurrence, including data from an already frozen
-sender, appears once in descriptor order. -/
+/-- Every eligible occurrence appears once in descriptor order, even if its
+sender has finished. -/
 theorem image_scan (initial : Table) (scheduled live : Membership) :
     inventory.executable_resident_packets member member (append initial) initial
       scheduled live [] = ok (residents initial scheduled live) := by

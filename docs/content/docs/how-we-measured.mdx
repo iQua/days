@@ -151,7 +151,7 @@ All engines return the same result, so this is only a question of time.
 
 ### Where a GPU is slower than our multicore engine
 
-A GPU needs many hosts and ports that have events in the same round. The table gives the speedup of each GPU over our multicore engine on the same machine, with TCP on fat trees. Below 1, the CPU is faster.
+A GPU needs many hosts and ports that have events in the same round. The table gives the speedup of each GPU over our multicore engine on the same machine. All three inputs use fat trees. The row with 914 active processes uses TCP. The two larger inputs use UDP. Below 1, the CPU is faster.
 
 | Processes with events in a round | RTX 4000 Ada | GB10 | M5 Max, with Metal |
 | :--- | --- | --- | --- |
@@ -189,7 +189,7 @@ Days returns one result for a scenario, at every number of threads and on every 
 
 ### One scenario on every engine
 
-This is TCP Reno with 8,192 flows on 8,192 hosts. Every recorded run returned 50,571,869 bytes with the fingerprint `53e27255a0b57ca0`: the serial engine, the multicore engine with 1 to 48 threads, the CUDA engine on an RTX 4090, an RTX 4000 Ada and a GB10, and the Metal engine on an M5 Max. To repeat it:
+For TCP Reno with 8,192 flows on 8,192 hosts, each engine returned 50,571,867 bytes with the fingerprint `7ff968b42bac20f8`. We checked the serial engine, the multicore engine with 1, 4 and 18 workers, Metal on an M5 Max and CUDA on a GB10. You can repeat the run with seven workers.
 
 ```sh
 cargo run --release --bin days -- \
@@ -197,7 +197,7 @@ cargo run --release --bin days -- \
   --engine cpu --workers 7
 ```
 
-This file stops at 3 s of simulated time. The file that we recorded on all machines stops at 4 s and is otherwise the same scenario. The network is idle before 3 s, so both return the same bytes. We checked this on an M5 Max with the serial engine, with 1, 2, 7 and 22 threads, and with Metal.
+This file stops at 3 s of simulated time. The run on all four engines stopped at 4 s. The network is idle before 3 s, so both runs return the same bytes.
 
 A scenario can contain random choices, such as the gaps between the packets of a source. They come from a generator whose seed is part of the scenario, so one seed gives one run. For another random run, change the seed.
 
@@ -291,7 +291,7 @@ For these mechanisms, the checker and the proofs use one specification. Most are
 | Mechanism | The checker and the specification | Files in `proofs/Proof` |
 | :--- | --- | --- |
 | TCP Reno, TCP CUBIC | Accepts the rows of the specified steps | [Tcp/Trace](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Tcp/Trace.lean) |
-| DCQCN | Accepts a row exactly when it is the step of the specification | [Dcqcn/Replay](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Dcqcn/Replay.lean), [Dcqcn/Join](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Dcqcn/Join.lean) |
+| DCQCN on RoCE | Checks each controller transition against the specification | [Dcqcn/Replay](https://github.com/iqua/days/blob/main/proofs/Proof/Dcqcn/Replay.lean) |
 | RoCE, both kinds of recovery | Accepts a row exactly when it is the step of the specification | [Roce/Replay](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Roce/Replay.lean), [Selective/Replay](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Selective/Replay.lean) |
 | PFC, pause and resume | Accepts a row exactly when it is the step of the specification | [Pfc/Certificate](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Pfc/Certificate.lean) |
 | PFC, thresholds | Accepts the rows of the specified steps | [Pfc/ThresholdCertificate](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Pfc/ThresholdCertificate.lean) |
@@ -302,7 +302,6 @@ For these mechanisms, the checker and the proofs use one specification. Most are
 | ECMP on fat trees and rail fabrics | Accepts a row exactly when it is the step of the specification | [FatTree/GuardRows](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/FatTree/GuardRows.lean), [Rail/GuardRows](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Rail/GuardRows.lean) |
 | Packet spraying | Computes the same steps | [Spray/Guard](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Spray/Guard.lean) |
 | Collectives | Derives the same messages and waits | [Collective/GuardReplay](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Collective/GuardReplay.lean), [Recursive/GuardReplay](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Recursive/GuardReplay.lean), [Trees/Guard](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Trees/Guard.lean), [Hierarchy/Guard](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Hierarchy/Guard.lean), [Nvls/Guard](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Nvls/Guard.lean), [Broadcast/Guard](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Broadcast/Guard.lean), [Seeded/Guard](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Seeded/Guard.lean) |
-| Rate sources | Computes the same steps | [Source/Transport](https://github.com/iqua/days/blob/e3eedb722/proofs/Proof/Source/Transport.lean) |
 
 The theorems are about rows that are already read. Reading the CSV file is outside most of them, and each theorem has its own conditions. FIFO and tail drop have a checker, but we found no such theorem for them. HPCC, Swift, DCTCP and hop-by-hop credits have no checker for their own steps. The [guide](/docs/verification/leanguard#coverage-by-mechanism) lists what each checker covers and leaves out.
 
@@ -315,7 +314,7 @@ The theorems are about rows that are already read. Reading the CSV file is outsi
 
 ## ns.py
 
-[ns.py](https://github.com/TL-System/ns.py) is a network simulator in Python with the same 34 protocols. “The same packet records” means this: for one scenario, ns.py and the serial engine of Days write the files `departures.csv`, `arrivals.csv` and `packets.csv` with the same bytes. Days writes them with `--observe full`. On every change, the tests of ns.py compare its records with recorded ones of Days for 34 scenarios. The repository also has programs that compare random scenarios with an installed Days. ns.py is tested in this way and not proved.
+[ns.py](https://github.com/TL-System/ns.py) is a network simulator in Python that implements many of the same protocols as Days. “The same packet records” means this: for one scenario, ns.py and the serial engine of Days write the files `departures.csv`, `arrivals.csv` and `packets.csv` with the same bytes. Days writes them with `--observe full`. On every change, the tests of ns.py compare its records with recorded ones of Days for 34 scenarios. The repository also has programs that compare random scenarios with an installed Days. ns.py is tested in this way and not proved.
 
 ns.py takes about twice the time of sequential ns-3. The times below come from the README of ns.py 0.6.1. They were measured on one core of a virtual machine with a Xeon processor, with ns.py 0.6.0, ns-3.46.1 and Python 3.15, as medians of 10 to 12 runs. They must not be compared with the times of Days on this page, which come from other machines.
 
@@ -383,7 +382,7 @@ The line that starts with `record=days_result` has the time of the simulation, `
 
 ## What is proved
 
-Both proofs are about scenarios that Days’ validator accepted and about runs that return without an error. The multicore proof covers the default summary mode, without partitions. Runs that record every observation and runs divided into partitions are tested. Charon and Aeneas translate 34,153 lines of Rust. The proofs take 384,139 lines of Lean and have 5,636 named results. The repository has 442 planted errors, each a change at one place: 426 in the Rust code and 16 in the Lean code that checks recorded runs. A proof refuses every one of them. [How the proofs work](/docs/how-the-proofs-work) follows one rule from its paper to a whole run, and shows how to check the proofs.
+Both proofs are about scenarios that Days’ validator accepted and about runs that return without an error. The multicore proof covers the default summary mode, without partitions. Runs that record every observation and runs divided into partitions are tested. Each proof group lists the named results it checks in `group.toml`. The [proof package](https://github.com/iqua/days/tree/main/proofs) also contains tests that change one expression and require a specific proof to fail. [How the proofs work](/docs/how-the-proofs-work) follows one rule from its paper to a whole run, and shows how to check the proofs.
 
 ## What the proofs do not show
 
@@ -404,7 +403,7 @@ Both proofs are about scenarios that Days’ validator accepted and about runs t
 - **Library code:** the containers of the Rust standard library, the library for big integers, and the crossbeam threads and channels between workers.
 - **Reviewed code:** the lines that start the threads, connect the channels and call the proved functions are read by people, not proved.
 
-## The 34 protocols and the source of each specification
+## The 33 protocols and the source of each specification
 
 ### RDMA transport
 
@@ -426,10 +425,9 @@ Both proofs are about scenarios that Days’ validator accepted and about runs t
 
 ### Traffic sources
 
-| Protocol | Source | Note |
-| :--- | --- | --- |
-| Constant rate | ns-3 UdpClient |  |
-| Token bucket | RFC 2697 | no scenario selects it yet |
+| Protocol | Source |
+| :--- | --- |
+| Constant rate | ns-3 UdpClient |
 
 ### Switch queues
 

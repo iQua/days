@@ -112,8 +112,8 @@ Endpoints roots.
   not proved.
 - [Descriptors](Descriptor.lean): `descriptors_refines` shows that
   `descriptors` gives flow `i` of the canonical table identity `i`, its two
-  hosts' nodes, its priority and the spec's feedback class (a DCQCN flow's
-  CNP class, a queue pair's ACK and NACK class, otherwise its priority; the
+  hosts' nodes, its priority and the spec's feedback class
+  (a queue pair's ACK and NACK class, otherwise its priority; the
   priority for a flow that does not cross the fabric), and no route.
   It also proves that `descriptors` sets the receiver's CE echo flag
   exactly for routed flows whose traffic selects [DCTCP](../Tcp/Dctcp.lean).
@@ -350,7 +350,7 @@ seven declarations as written (five `[[collective]]` tables and two set
 members) and all 89 descriptors: `declarations_match` proves that each
 declaration is admissible over the six hosts and denotes a captured
 group's collective, and `descriptors_match` that every descriptor is the
-spec's for its flow. No seeded, RoCE or DCQCN collective is in the
+spec's for its flow. No seeded or RoCE collective is in the
 witness; the identity corpus covers them.
 
 CI also lowers [the dependency fixture](../../../tests/fixtures/dependency_witness.toml)

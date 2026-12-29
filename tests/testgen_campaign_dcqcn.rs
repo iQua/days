@@ -78,7 +78,7 @@ fn test_campaign_dcqcn_days_targeted_mutations_in_dry_run() {
     fs::create_dir_all(&seeds_src).expect("create seeds src");
 
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let seed_src = repo_root.join("configs/dcqcn/dcqcn_single_flow.toml");
+    let seed_src = repo_root.join("configs/leanguard/testgen/dcqcn_single_flow.toml");
     fs::copy(&seed_src, seeds_src.join("dcqcn_single_flow.toml")).expect("copy seed");
 
     let opts = TestGenOptions {
@@ -125,29 +125,27 @@ fn test_campaign_dcqcn_days_targeted_mutations_in_dry_run() {
                     | Mutation::TweakDcqcnRpTimerNs { .. }
                     | Mutation::TweakDcqcnFastRecoveryTimes { .. }
                     | Mutation::TweakDcqcnClampTargetRate { .. }
-                    | Mutation::TweakDcqcnCnpIntervalNs { .. }
-                    | Mutation::TweakDcqcnPacingIntervalNs { .. }
-                    | Mutation::TweakSwitchEcnRamp { .. }
             )
         })
     });
     assert!(
         has_days_dcqcn_mutation,
-        "expected Days Mellanox DCQCN or ECN ramp mutation in dry run"
+        "expected a DCQCN controller mutation on the queue pair"
     );
 
-    let has_legacy_only = summary.planned.iter().any(|case| {
+    let has_unsupported = summary.planned.iter().any(|case| {
         case.mutations.iter().any(|mutation| {
             matches!(
                 mutation,
                 Mutation::TweakDcqcnMiFactor { .. }
+                    | Mutation::TweakDcqcnCnpIntervalNs { .. }
                     | Mutation::TweakSwitchEcnThreshold { .. }
                     | Mutation::SetThreadingSingle
             )
         })
     });
     assert!(
-        !has_legacy_only,
-        "Days DCQCN dry run must never emit legacy-only mutations"
+        !has_unsupported,
+        "queue pairs must not receive legacy mutations"
     );
 }

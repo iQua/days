@@ -335,38 +335,34 @@ fn stage_fixtures_stay_scalar_cpu_byte_identical() {
     }
 }
 
-/// An unchecked table can put the generator that selects the handler
-/// after the one that handler will inspect. Preserve both scan orders: a
-/// timer that does not fit the first owner is an error.
+/// On an unchecked table with duplicate owners, a later valid compute
+/// stage cannot claim a timer that does not fit the first owner.
 #[test]
-fn pacing_timer_uses_the_first_owner_after_selecting_the_handler() {
-    use days_executor::{ExecutionError, FlowGeneratorKind};
+fn a_compute_timer_uses_the_first_owner() {
+    use days_executor::ExecutionError;
 
-    let mut image = compile_config(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("configs/dcqcn_controller/dcqcn_mlx_blocked.toml"),
-    )
-    .unwrap();
+    let mut image = tcp::compile_text("compute", &compute_chain_config());
     image.initial_events.truncate(1);
     let event = image.initial_events[0];
     let slot = image.nodes[event.target.0 as usize].state_slot as usize;
-    let first = image.host_states[slot].generators[0];
-    let FlowGeneratorKind::Dcqcn(sender) = first.kind else {
-        unreachable!()
-    };
+    let host = &mut image.host_states[slot];
+    let index = host
+        .generators
+        .iter()
+        .position(|g| {
+            g.next_emission.status == GeneratorStatus::Scheduled
+                && g.next_emission.payload == event.payload
+        })
+        .unwrap();
+    let first = host.generators[index];
+    let compute = host.stages[index];
+    assert!(matches!(compute.unwrap().role, StageRole::Compute(_)));
     let run = |image: &SimulationImage| {
         run_scalar_with_observations(image, Some(event.key.time_ns + 1), ObservationMode::Full)
     };
-    let mut rate = first;
-    rate.kind = FlowGeneratorKind::Rate(sender.rate);
-    let mut stale = first;
-    stale.next_emission.departure_time_ns += 1;
-    let unexpected = ExecutionError::UnexpectedGeneratorEmission {
-        node: event.target,
-        flow: first.flow,
-        payload: event.payload,
-    };
-    image.host_states[slot].generators = vec![];
+
+    host.generators.clear();
+    host.stages.clear();
     assert_eq!(
         run(&image).unwrap_err(),
         ExecutionError::UnknownGenerator {
@@ -374,20 +370,19 @@ fn pacing_timer_uses_the_first_owner_after_selecting_the_handler() {
             flow: first.flow,
         }
     );
-    for owners in [vec![rate, first], vec![stale, first]] {
-        image.host_states[slot].generators = owners;
-        assert_eq!(run(&image).unwrap_err(), unexpected);
-    }
 
-    // A later compute stage must take precedence over the DCQCN sender.
-    let compute = tcp::compile_text("compute", &compute_chain_config())
-        .host_states
-        .into_iter()
-        .flat_map(|host| host.stages)
-        .flatten()
-        .find(|stage| matches!(stage.role, StageRole::Compute(_)))
-        .unwrap();
-    image.host_states[slot].generators = vec![first, first];
-    image.host_states[slot].stages = vec![None, Some(compute)];
-    assert_eq!(run(&image).unwrap_err(), unexpected);
+    let mut stale = first;
+    stale.next_emission.departure_time_ns += 1;
+    for (owner, stage) in [(stale, compute), (first, None)] {
+        image.host_states[slot].generators = vec![owner, first];
+        image.host_states[slot].stages = vec![stage, compute];
+        assert_eq!(
+            run(&image).unwrap_err(),
+            ExecutionError::UnexpectedGeneratorEmission {
+                node: event.target,
+                flow: first.flow,
+                payload: event.payload,
+            }
+        );
+    }
 }

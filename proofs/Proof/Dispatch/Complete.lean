@@ -50,6 +50,7 @@ noncomputable def first (HPCC SPRAY : Bool) (c : Containers HeapT M A) (d : Driv
     no selective records (`apart`). The driver sprays exactly the images with a spray plan (`moded`). `alone` is a
     limit of the theorem: it leaves out HPCC with spraying. `flag` says that `HPCC` is the flag of the driver. -/
 structure Screened (HPCC SPRAY : Bool) (im : Image) : Prop extends Passed im (imagePath im) where
+  finite : im.stop_time_ns.val < U64.max
   bound : Bound im
   paced : Paced im
   ranked : Ranked im
@@ -66,12 +67,12 @@ structure Approved (HPCC SPRAY : Bool) (im : Image) : Prop extends Screened HPCC
   ticks : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → HostArm.Token HPCC d.kind
 
 /-- **An image without a spray plan** needs only what the theorem asked before it covered spraying. -/
-theorem Approved.unsprayed {HPCC : Bool} {im : Image} (passed : Passed im fun _ => none) (off : im.spray = none)
+theorem Approved.unsprayed {HPCC : Bool} {im : Image} (finite : im.stop_time_ns.val < U64.max) (passed : Passed im fun _ => none) (off : im.spray = none)
     (bound : Bound im) (paced : Paced im) (ranked : Ranked im) (flag : scalar.image_has_hpcc im = ok HPCC) (separate : Edges.Separate im)
     (apart : HPCC = true → im.host_states.val.any (·.roce_selective.isSome) = false)
     (ticks : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → HostArm.Token HPCC d.kind) : Approved HPCC false im :=
   { imagePath_off off ▸ passed with
-    bound, paced, ranked, flag, separate, apart, ticks, moded := by simp [off], spraying := .off off, alone := fun _ => rfl }
+    finite, bound, paced, ranked, flag, separate, apart, ticks, moded := by simp [off], spraying := .off off, alone := fun _ => rfl }
 
 variable {HPCC SPRAY : Bool} {c : Containers HeapT M A} {d : Driver A State Y} {sides : Sides} {im : Image} {x : State}
   {log : List (Visit HeapT M State)} {mode : scalar.ObservationMode}
@@ -131,7 +132,7 @@ theorem Screened.shared (p : Screened HPCC SPRAY im)
     accepted := Passed.accepted (l := first HPCC SPRAY c d sides im x log) p.toPassed start p.toPassed.single
     staffed := staging.staffed
     packetArrival := ⟨sprayer, p.toPassed.nonempty p.toPassed.single p.bound, fun _ fits => fits⟩
-    remoteArrival := ⟨p.alone, fun on => (woven on).elim fun _ is => p.spraying.selecting is, sprayer, runImage_armed, p.bound.controlled, p.toPassed.pinned (l := first HPCC SPRAY c d sides im x log), p.separate, staging.timers,
+    remoteArrival := ⟨p.finite, p.alone, fun on => (woven on).elim fun _ is => p.spraying.selecting is, sprayer, runImage_armed, p.bound.controlled, p.toPassed.pinned (l := first HPCC SPRAY c d sides im x log), p.separate, staging.timers,
       fun _ => Iff.rfl⟩
     switchReady := ⟨p.moded.symm, rfl, frame_fits im⟩
     switchArrival := ⟨p.flowing.classed, Launch.rooted (l := first HPCC SPRAY c d sides im x log) linking⟩

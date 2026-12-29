@@ -33,10 +33,10 @@ theorem Sprayable.off {im : Image} (off : im.spray = none) : Sprayable im where
   seated plan is := by simp [off] at is
   lively := .off off
 
-/-- **A path of the run belongs to a data packet of a sprayed flow, and it is one of the fabric's paths of the flow.** -/
+/-- **A path of the run belongs to data or a reply of a sprayed flow, and it is one of the fabric's paths of the flow.** -/
 theorem Launch.offered {id : event.PayloadId} {way : spray.DecodedPath} (is : pathsOf l.setting.values.chosen id = some way) :
-    ∃ t, l.setting.values.identity id.val = some t ∧ l.SPRAY = true ∧ t.kind = .data ∧
-      Wiring.fanned l.im t.flow = true ∧ ∀ f : image.FlowDescriptor, f.id = t.flow → Offered l.im f way := by
+    ∃ t, l.setting.values.identity id.val = some t ∧ l.SPRAY = true ∧ t.kind.deliveryLane = some .service ∧
+      Wiring.fanned l.im t.flow = true ∧ ∀ f : image.FlowDescriptor, f.id = t.flow → Offered l.im f (decide (t.kind = .data)) way := by
   unfold pathsOf at is
   have at' := Option.join_eq_some_iff.mp is
   obtain ⟨z, _, read⟩ := List.exists_of_findSome?_eq_some
@@ -52,12 +52,12 @@ theorem Launch.offered {id : event.PayloadId} {way : spray.DecodedPath} (is : pa
   obtain ⟨on, data, each⟩ := decodes_offered still run
   have route := decoded_sprays run
   rw [Bool.and_eq_true, show z.image = l.im from still.image, Wiring.sprays_fanned, Bool.and_eq_true] at route
-  refine ⟨factsOf e.descriptor, ?_, on, ?_, route.2.2, each⟩
+  refine ⟨factsOf e.descriptor, ?_, on, HostArm.choice_lane data, route.2.2, ?_⟩
   · change identified l.setting.facts l.x l.log id.val = _
     rw [← same']
     change (SwitchArm.packets z id.val).map _ = _
     rw [stored]; rfl
-  · rw [forward_kind] at data; exact of_decide_eq_true data
+  · rw [forward_kind] at each; exact each
 
 /-- Without a record the search finds none. -/
 theorem unfound {sel : Option roce_selective.HostSelectiveRoceState} {flow : event.FlowId} (none' : Edges.Unrecorded sel flow) :
@@ -112,7 +112,7 @@ theorem Launch.decoded (spraying : Sprayable l.im) {via : Wiring.Choices} (p : P
     rw [packet] at flow ⊢
     refine ⟨data, ?_⟩
     rw [slice_val] at mem
-    exact (each f (UScalar.eq_of_val_eq flow)).wired p.placing (Launch.joining tabled nodes) spraying.woven spraying.seated mem
+    simpa only [decide_eq_true_eq] using (each f (UScalar.eq_of_val_eq flow)).wired p.placing (Launch.joining tabled nodes) spraying.woven spraying.seated mem
 
 /-! ## From the stored paths to the paths of the run -/
 
@@ -153,39 +153,31 @@ theorem Passed.keeps {q : Packet} (mem : q ∈ imported l.im) (has : sprays l.im
     pathsOf l.setting.values.chosen q.id = imagePath l.im q.id := by
   have known := p.identity start mem
   have own := image_packet mem
-  by_cases on : sprays l.im q = true
-  · obtain ⟨path, is⟩ := Option.ne_none_iff_exists'.mp (has on)
-    have spray : l.SPRAY = true := by
-      obtain ⟨_, plan, _, some', _⟩ := sprays_iff.mp on
-      rw [moded, some']; rfl
-    obtain ⟨e, stored, own'⟩ := start.stored mem
-    replace stored : SwitchArm.packets l.x q.id.val = some e := stored
-    have here : l.setting.facts.chosen l.x q.id.val = some (some path) := by
-      change chosenPath l.SPRAY l.x q.id.val = _
-      rw [spray, chosenPath, stored]
-      simp only [Option.bind_some, own', start.lived p.few p.packets own is, Result.match.ok]
-    have settles : fixedChoice l.setting.facts l.x l.log l.x q.id.val = some (some path) := by
-      refine fixedChoice_iff.mpr ⟨⟨p.still start, ?_⟩, here⟩
-      refine Eq.trans ?_ known.symm
-      change (SwitchArm.packets l.x q.id.val).map _ = _
-      rw [stored, ← own']; rfl
-    rw [is]
-    unfold pathsOf
-    have : l.setting.values.chosen q.id.val = some (some path) := by
-      change first (fixedChoice l.setting.facts l.x l.log) l.x l.log q.id.val = _
-      unfold first; rw [List.findSome?_cons, settles]
-    rw [this]; rfl
-  · have none' : imagePath l.im q.id = none := by
-      by_contra some'; exact on (imagePath_sprays p.packets own some')
-    rw [none']
-    cases is : pathsOf l.setting.values.chosen q.id with
-    | none => rfl
-    | some way =>
-      obtain ⟨u, known', _, data, route, _⟩ := Launch.offered is
-      cases known.symm.trans known'
-      refine absurd ?_ on
-      rw [Wiring.sprays_fanned, forward_kind, Bool.and_eq_true]
-      exact ⟨decide_eq_true data, route⟩
+  obtain ⟨e, stored, own'⟩ := start.stored mem
+  replace stored : SwitchArm.packets l.x q.id.val = some e := stored
+  have here : l.setting.facts.chosen l.x q.id.val = some (imagePath l.im q.id) := by
+    change chosenPath l.SPRAY l.x q.id.val = _
+    rw [chosenPath, stored, Option.bind_some, own']
+    by_cases on : sprays l.im q = true
+    · obtain ⟨path, is⟩ := Option.ne_none_iff_exists'.mp (has on)
+      have spray : l.SPRAY = true := by
+        obtain ⟨_, plan, _, some', _⟩ := sprays_iff.mp on
+        rw [moded, some']; rfl
+      simp only [spray, is, start.lived p.few p.packets own is, Result.match.ok]
+    · have none' : imagePath l.im q.id = none := by
+        by_contra some'; exact on (imagePath_sprays p.packets own some')
+      have plain : (l.SPRAY && sprays l.x.image q) = false := by rw [(p.still start).image]; simp [on]
+      simp [none', HostArm.decoded_plain plain, plain]
+  have settles : fixedChoice l.setting.facts l.x l.log l.x q.id.val = some (imagePath l.im q.id) := by
+    refine fixedChoice_iff.mpr ⟨⟨p.still start, ?_⟩, here⟩
+    refine Eq.trans ?_ known.symm
+    change (SwitchArm.packets l.x q.id.val).map _ = _
+    rw [stored, ← own']; rfl
+  unfold pathsOf
+  have : l.setting.values.chosen q.id.val = some (imagePath l.im q.id) := by
+    change first (fixedChoice l.setting.facts l.x l.log) l.x l.log q.id.val = _
+    unfold first; rw [List.findSome?_cons, settles]
+  rw [this]; rfl
 
 end Along
 
@@ -193,11 +185,11 @@ end Along
 
 /-- **A path from the source of its flow leaves there.** -/
 theorem Offered.leaves {im : Image} (placing : Placing im) (joining : Joining im) (spraying : Sprayable im)
-    {f : image.FlowDescriptor} (mem : f ∈ im.flows.val) {way : spray.DecodedPath} (offered : Offered im f way)
+    {f : image.FlowDescriptor} (mem : f ∈ im.flows.val) {way : spray.DecodedPath} (offered : Offered im f true way)
     {path : Slice event.LinkId} (is : path.val = decodedLinks way) :
     validate.placement.leaving im.links.deref path f.source = ok (some 0#usize) ∧ path.val ≠ [] := by
   obtain ⟨plan, s, rank, plan', at', routed, run⟩ := id offered
-  obtain ⟨here, there, source, _⟩ := seats placing joining spraying.woven spraying.seated plan' mem at' routed
+  obtain ⟨here, there, _, source, _⟩ := seats placing joining spraying.woven spraying.seated plan' mem at' routed
   have joined := (spraying.woven plan plan').joined
   have here' : (UScalar.cast .Usize s.src_slot).val < plan.fabric.host_switch.length := by rw [SprayProof.u32_to_usize_val]; exact here
   have there' : (UScalar.cast .Usize s.dst_slot).val < plan.fabric.host_switch.length := by rw [SprayProof.u32_to_usize_val]; exact there
@@ -254,19 +246,19 @@ theorem Passed.along (moded : l.SPRAY = l.im.spray.isSome) (spraying : Sprayable
       cases (p.identity start inside).symm.trans known
       obtain ⟨q', mem', id', f, mf, flow, input⟩ := p.lanes.inputs e me kind
       cases List.inj_on_of_nodup_map p.packets mem mem' (congrArg UScalar.val (id.trans id'.symm))
-      have offered := each f flow
+      have ⟨data, source⟩ : forward q.kind = true ∧ e.target = f.source := by
+        unfold validate.senders.input at input
+        obtain ⟨b, read, input⟩ := bound input
+        cases b with
+        | false => simp at input
+        | true => exact ⟨by unfold forward; rw [read]; rfl, by simpa [event.NodeId.Insts.CoreCmpPartialEqNodeId.eq] using input⟩
+      have offered : Offered l.im f true decoded := by
+        rw [← data, forward_kind]; exact each f flow
       have small : (decodedLinks decoded).length ≤ Usize.max := by
         have := decoded.links.property
         unfold decodedLinks
         simp only [List.length_take]; scalar_tac
       obtain ⟨leaves, travels⟩ := offered.leaves p.placing (Launch.joining tabled nodes) spraying mf (path := Slice.from (decodedLinks decoded) small) (Slice.from_val ..)
-      have data : forward q.kind = true := (sprays_iff.mp on).1
-      have source : e.target = f.source := by
-        unfold validate.senders.input at input
-        obtain ⟨b, _, input⟩ := bound input
-        cases b with
-        | false => simp at input
-        | true => simpa [event.NodeId.Insts.CoreCmpPartialEqNodeId.eq] using input
       refine ⟨_, f.target, ⟨f, mf, flow, ?_, data, Slice.from_val ..⟩, travels, .inr ⟨_, by rw [source]; exact leaves⟩⟩
       unfold validate.packet_terminal
       cases kind : q.kind <;> simp_all [forward, image.PacketKind.is_data]

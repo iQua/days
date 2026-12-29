@@ -59,8 +59,6 @@ answer data still in the network. The two directions have independent
 class and size bounds. TCP uses the data class even on the return trip. -/
 inductive Source where
   | constant (packet : Nat)
-  | rate (packet unsent : Nat)
-  | dcqcn (packet unsent cnp : Nat) (markable : Bool)
   | tcp (mss suffix ack : Nat) (outstanding resident : Bool)
   | roce (mtu unacked reply : Nat) (outstanding resident : Bool)
   | hpcc (mtu unacked intWire reply : Nat) (outstanding resident : Bool)
@@ -72,7 +70,6 @@ For RoCE, unacknowledged bytes include unsent bytes. -/
 def offers (s : Source) (executable reply : Bool) (bytes : Nat) : Bool :=
   match s, reply with
   | .constant packet, false => executable && decide (bytes ≤ packet)
-  | .rate packet rest, false | .dcqcn packet rest .., false
   | .roce packet rest .., false => executable && decide (bytes ≤ packet ∧ bytes ≤ rest)
   | .hpcc packet rest intWire .., false =>
       executable && decide (bytes ≤ min (min packet rest + intWire) (2 ^ 64 - 1))
@@ -81,7 +78,6 @@ def offers (s : Source) (executable reply : Bool) (bytes : Nat) : Bool :=
   | .tcp _ _ ack issued resident, true | .roce _ _ ack issued resident, true
   | .hpcc _ _ _ ack issued resident, true =>
       (executable || issued || resident) && decide (bytes = ack)
-  | .dcqcn _ _ cnp markable, true => (executable || markable) && decide (bytes = cnp)
   | _, true => false
 
 /-- Remaining occurrences on a route entering one monitor. A resident

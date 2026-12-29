@@ -6,10 +6,7 @@ open LeanGuard.Shared
 open LeanGuard.Days.DcqcnEventLog
 
 def usage : String :=
-  "usage: days_dcqcn_check [--coverage-out <path>] <dcqcn.csv>\n" ++
-  "       days_dcqcn_check [--coverage-out <path>] trace <dcqcn.csv> <cnp_arrivals.csv>\n" ++
-  "  trace mode also joins the run's CNP arrivals (dcqcn_cnp_arrivals_csv) to the unreliable\n" ++
-  "  flows' feedback rows: each CNP before its flow's freeze is exactly one feedback row."
+  "usage: days_dcqcn_check [--coverage-out <path>] <dcqcn.csv>"
 
 def report (result : Except String Unit) : IO UInt32 :=
   match result with
@@ -88,20 +85,6 @@ def main (args : List String) : IO UInt32 := do
               match parsed.coverageOut with
               | none => report (checkRows rows)
               | some output => reportOutcome output rows.length (checkRowsWithCoverage rows)
-      | ["trace", dcqcnPath, cnpPath] =>
-          let dcqcn ← IO.FS.readFile dcqcnPath
-          let cnps ← IO.FS.readFile cnpPath
-          let parsedCsv := do
-            let rows ← parseCsv dcqcn
-            let arrivals ← inRole "cnp" (parseCnpCsv cnps)
-            pure (rows, arrivals)
-          match parsedCsv with
-          | .error error => reportParseError parsed.coverageOut error
-          | .ok (rows, arrivals) =>
-              match parsed.coverageOut with
-              | none => report (checkTrace rows arrivals)
-              | some output =>
-                  reportOutcome output rows.length (checkTraceWithCoverage rows arrivals)
       | _ =>
           IO.eprintln usage
           pure 2

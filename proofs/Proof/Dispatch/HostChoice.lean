@@ -26,7 +26,7 @@ def passes (net : image.SimulationImage) (sets : Paused) (packet : Seen) : Bool 
 def affords (credit : image.CreditEgressState) (packet : Seen) : Bool :=
   packet.all fun p => decide (p.2.size_bytes.val ≤ credit.available_credits.val * credit.unit_bytes.val)
 
-/-- An ACK, a NACK or a CNP. -/
+/-- An ACK or a NACK. -/
 def control (kind : image.PacketKind) : Bool :=
   match (image.PacketKind.is_roce_control kind).match with
   | .ok b => b
@@ -542,7 +542,7 @@ theorem sends_refines (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets)
 /-- The choice reads neither the queue of the state nor what `erase` takes away. -/
 theorem takes_erase (net : image.SimulationImage) (s : image.HostState) (seen : List Seen) :
     takes net (erase s) seen = takes net s seen := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, pfc, _, _, _, _, _⟩ := s
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, pfc, _, _, _, _, _⟩ := s
   rcases pfc with _ | ⟨_, _, _ | (_ | _ | _), _⟩ <;> rfl
 
 end DispatchProof.HostArm

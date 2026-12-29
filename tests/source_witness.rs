@@ -1,17 +1,13 @@
-//! Bind the Lean source proofs to real constant and rate source steps.
-//!
-//! The constant run is the FIFO fixture with a byte bound that is not a packet multiple and a
-//! duration whose exclusive end falls on a departure. The rate run is the standalone rational
-//! rate source of `leanguard_capture_transport.rs`, an image-API source with denominator 3. The
-//! transport capture records every generator state; `CheckSource.lean` requires the exact
-//! captured steps and the Lean instance proves that each is the specification's step from a
-//! state meeting the theorems' premises.
+//! Bind the Lean constant source proofs to real steps. One FIFO flow has a byte limit
+//! between whole packets. The other has an exclusive duration bound on a departure.
+//! `CheckSource.lean` compares the captured states to the steps whose preconditions and
+//! results the Lean instance checks.
 
 use std::collections::HashMap;
 use std::process::Command;
 
 use days::scenario::compile_config;
-use days_executor::{FlowGeneratorKind, GeneratorStatus, RateGenerator, run_scalar_with_witnesses};
+use days_executor::run_scalar_with_witnesses;
 use serde_json::json;
 
 fn rows(csv: &str) -> Vec<HashMap<String, String>> {
@@ -43,18 +39,15 @@ fn status(row: &HashMap<String, String>) -> u128 {
 }
 
 /// The distinct sender states of one flow, in capture order: each change is one source step.
-fn steps(senders: &[HashMap<String, String>], flow: &str, credit: bool) -> Vec<Vec<u128>> {
+fn steps(senders: &[HashMap<String, String>], flow: &str) -> Vec<Vec<u128>> {
     let mut states: Vec<Vec<u128>> = Vec::new();
     for row in senders.iter().filter(|row| row["flow_id"] == flow) {
-        let mut state = vec![
+        let state = vec![
             number(row, "packets_emitted"),
             number(row, "bytes_emitted"),
             status(row),
             number(row, "next_time_ns"),
         ];
-        if credit {
-            state.push(number(row, "credit_quanta"));
-        }
         if states.last() != Some(&state) {
             states.push(state);
         }
@@ -85,55 +78,18 @@ fn source_steps() {
                     mode,
                     number(&row, "limit"),
                 ],
-                "steps": steps(&senders, &row["flow_id"], false),
+                "steps": steps(&senders, &row["flow_id"]),
             })
         })
         .collect::<Vec<_>>();
     assert_eq!(constants.len(), 2);
-
-    let mut image = lower(
-        &include_str!("../configs/dcqcn/dcqcn_single_flow.toml")
-            .replace("size = 20_000", "size = 1250"),
-    );
-    let generator = &mut image.host_states[0].generators[0];
-    let FlowGeneratorKind::Dcqcn(dcqcn) = generator.kind else {
-        unreachable!("the fixture's one flow is DCQCN")
-    };
-    generator.kind = FlowGeneratorKind::Rate(RateGenerator {
-        rate_denominator: 3,
-        ..dcqcn.rate
-    });
-    generator.next_emission.status = GeneratorStatus::Blocked;
-    image.host_states[1].dcqcn_receivers = None;
-    let route = image.flows[0].route.clone();
-    image
-        .channels
-        .retain(|channel| route.contains(&channel.link));
-    image.stop_time_ns = 3000;
-    let (_, trace) = run_scalar_with_witnesses(&image, None).unwrap();
-    let senders = rows(&trace.transport.senders);
-    let source = &rows(&trace.transport.sources)[0];
-    assert_eq!(source["kind"], "rate");
-    let rate = json!({
-        "params": [
-            number(source, "first_ns"),
-            number(source, "interval_ns"),
-            number(source, "packet_size_bytes"),
-            number(source, "limit"),
-            number(source, "rate_numerator_bps"),
-            number(source, "rate_denominator"),
-        ],
-        "steps": steps(&senders, &source["flow_id"], true),
-    });
 
     let input = tempfile::NamedTempFile::new().unwrap();
     serde_json::to_writer(
         input.as_file(),
         &json!({
             "stop": constant.stop_time_ns,
-            "rateStop": image.stop_time_ns,
             "constants": constants,
-            "rate": rate,
         }),
     )
     .unwrap();

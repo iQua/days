@@ -42,7 +42,7 @@ pub(crate) const HPCC_ACK_PACKET: u64 = 22;
 pub(crate) const HPCC_NACK_PACKET: u64 = 23;
 pub(crate) const HPCC_PACING_TIMER_PACKET: u64 = 24;
 
-// Common pacer slots shared with Rate / DCQCN / RoCE (`device_mechanism.rs`).
+// Common pacer slots shared with RoCE (`device_mechanism.rs`).
 const G_RATE_FIRST: usize = 12;
 const G_RATE_INTERVAL: usize = 13;
 const G_RATE_PACKET_SIZE: usize = 14;

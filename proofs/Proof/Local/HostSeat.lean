@@ -34,9 +34,6 @@ theorem index_same {r} (run : stage_index.HostStageIndex.first_generator i f = o
 theorem list_receiver {r} (run : stage_index.HostStageIndex.first_receiver i f = ok (r, j)) : j.generators_by_flow = i.generators_by_flow := by
   obtain ⟨_, _, run⟩ := bound run; obtain ⟨_, _, run⟩ := bound run; cases same run; rfl
 
-theorem list_senders {r} (run : stage_index.HostStageIndex.generators_of i f = ok (r, j)) : j.generators_by_flow = i.generators_by_flow := by
-  obtain ⟨_, _, run⟩ := bound run; obtain ⟨_, _, run⟩ := bound run; obtain ⟨_, _, run⟩ := bound run; obtain ⟨_, _, run⟩ := bound run; cases same run; rfl
-
 theorem list_ready {gens stages r} (run : stage_index.HostStageIndex.first_ready i gens stages = ok (r, j)) : j.generators_by_flow = i.generators_by_flow := by
   unfold stage_index.HostStageIndex.first_ready stage_index.HostStageIndex.first_ready_in at run
   obtain ⟨⟨_, _⟩, _, run⟩ := bound run
@@ -65,7 +62,6 @@ macro "listed" : tactic => `(tactic| (
     | rfl
     | refine (list_sender ‹_›).trans ?_
     | refine (list_receiver ‹_›).trans ?_
-    | refine (list_senders ‹_›).trans ?_
     | refine (list_ready ‹_›).trans ?_
     | refine (HostArm.refresh_table ‹_›).trans ?_
     | refine (list_done ‹_›).trans ?_

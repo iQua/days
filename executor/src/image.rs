@@ -25,7 +25,7 @@ pub struct NodeDescriptor {
 }
 
 /// Target-owned TCP cumulative-ACK table stored as a boxed slice (16 B) so `HostState`
-/// keeps its 224-byte budget while carrying both `roce_selective` (R25) and `swift_receivers`
+/// keeps its 208-byte budget while carrying both `roce_selective` (R25) and `swift_receivers`
 /// (R28). Empty tables make zero allocations and render identically to `Vec<TcpReceiverState>`.
 #[derive(Clone, Default, Eq, PartialEq)]
 pub struct TcpReceivers(Box<[TcpReceiverState]>);
@@ -128,12 +128,6 @@ pub struct HostState {
     pub stages: Vec<Option<CollectiveStage>>,
     /// Target-owned TCP cumulative-ACK state in canonical `FlowId` order.
     pub tcp_receivers: TcpReceivers,
-    /// Target-owned DCQCN CNP interval state in canonical `FlowId` order, or `None` on a host
-    /// that receives no DCQCN flow.
-    ///
-    /// Stored as an optional boxed slice matching `roce_receivers`: a host without any pays the
-    /// 16-B pointer and no allocation. `validate` refuses `Some` of an empty slice.
-    pub dcqcn_receivers: Option<Box<[DcqcnReceiverState]>>,
     /// Target-owned RoCE queue-pair receivers in canonical `FlowId` order, or `None` on a host
     /// that receives no queue pair.
     ///
@@ -264,18 +258,6 @@ impl HostState {
         }
     }
 
-    /// Target-owned DCQCN receiver slice (empty when absent).
-    #[inline(always)]
-    pub fn dcqcn_receivers_slice(&self) -> &[DcqcnReceiverState] {
-        self.dcqcn_receivers.as_deref().unwrap_or(&[])
-    }
-
-    /// Mutable target-owned DCQCN receiver slice (empty when absent).
-    #[inline(always)]
-    pub fn dcqcn_receivers_slice_mut(&mut self) -> &mut [DcqcnReceiverState] {
-        self.dcqcn_receivers.as_deref_mut().unwrap_or(&mut [])
-    }
-
     /// Whether this host owns any selective-recovery RoCE sender or receiver.
     #[inline(always)]
     pub fn has_selective_roce(&self) -> bool {
@@ -361,12 +343,6 @@ impl fmt::Debug for HostState {
             // Each generator with its stage record inline; the stage table is not printed.
             .field("generators", &GeneratorsWithStages(self))
             .field("tcp_receivers", &self.tcp_receivers);
-        // Omit empty DCQCN receiver lists to preserve the frozen image bytes.
-        if let Some(receivers) = &self.dcqcn_receivers {
-            if !receivers.is_empty() {
-                debug.field("dcqcn_receivers", receivers);
-            }
-        }
         // Omit absent RoCE receivers to preserve the frozen image bytes.
         if let Some(receivers) = &self.roce_receivers {
             debug.field("roce_receivers", receivers);
@@ -655,7 +631,7 @@ pub struct CreditQueueState {
 }
 
 /// Optional host-level credit and/or HPCC INT extensions boxed inside `HostPfcState`.
-/// Keeps `HostPfcState` at 392 B (zero byte growth on PFC-only runs) and `HostState` at 224 B.
+/// Keeps `HostPfcState` at 392 B (zero byte growth on PFC-only runs) and `HostState` at 208 B.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HostLinkExtra {
     Credit(CreditEgressState),
@@ -681,7 +657,7 @@ pub struct HostPfcState {
     /// in the host's generators, which are in the order of their flows.
     pub waiting: [BTreeSet<usize>; 8],
     /// Optional credit and/or HPCC state. Boxed behind one pointer so `HostPfcState` stays 400 B
-    /// and `HostState` stays 224 B.
+    /// and `HostState` stays 208 B.
     pub extra: Option<Box<HostLinkExtra>>,
     /// Where the round goes on: the place after the sender served last. The queue of the host has
     /// the last place, so after a packet of the queue the round starts again at 0.
@@ -878,9 +854,9 @@ pub struct FlowDescriptor {
     pub target: NodeId,
     /// IEEE 802.1Q priority code point used by link-level eligibility mechanisms.
     pub priority: u8,
-    /// Priority code point of the flow's receiver feedback: DCQCN CNPs and RoCE ACKs and NACKs.
+    /// Priority code point of the flow's receiver feedback: RoCE ACKs and NACKs.
     ///
-    /// Equal to `priority` unless a DCQCN or RoCE flow names another class; every other packet of
+    /// Equal to `priority` unless a RoCE queue pair names another class; every other packet of
     /// the flow, TCP ACKs included, uses `priority` (see [`Self::packet_priority`]).
     pub feedback_priority: u8,
     /// Echo each data segment's CE bit in its ACK (RFC 8257 §3.2).
@@ -918,15 +894,14 @@ impl fmt::Debug for FlowDescriptor {
 impl FlowDescriptor {
     /// The PFC priority class of a packet of this flow.
     ///
-    /// Receiver feedback (a DCQCN CNP, a RoCE ACK or NACK) rides `feedback_priority`; every other
+    /// Receiver feedback (a RoCE ACK or NACK) rides `feedback_priority`; every other
     /// packet rides `priority`. Derived from the flow and the packet kind, so no packet carries a
     /// priority field. Called on every PFC-monitored switch arrival and service decision, so it
     /// must inline (`packet_priority_is_force_inlined` checks the attribute).
     #[inline(always)]
     pub const fn packet_priority(&self, kind: PacketKind) -> u8 {
         match kind {
-            PacketKind::DcqcnCnp(_)
-            | PacketKind::RoceAck(_)
+            PacketKind::RoceAck(_)
             | PacketKind::RoceNack(_)
             | PacketKind::RoceSelectiveAck(_)
             | PacketKind::RoceSelectiveNack(_)
@@ -1244,19 +1219,18 @@ pub struct CollectiveStage {
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FlowGeneratorKind {
-    Constant(ConstantGenerator),
-    Tcp(TcpGenerator),
-    Rate(RateGenerator),
-    Dcqcn(DcqcnGenerator),
-    Roce(RoceGenerator),
-    Swift(SwiftGenerator),
-    Hpcc(HpccGenerator),
+    Constant(ConstantGenerator) = 0,
+    Tcp(TcpGenerator) = 1,
+    // Codes 2 and 3 are reserved.
+    Roce(RoceGenerator) = 4,
+    Swift(SwiftGenerator) = 5,
+    Hpcc(HpccGenerator) = 6,
 }
 
 /// Source-owned Swift delay-based congestion controller and Go-Back-N sender state (200 B).
 ///
 /// Fits inside the 256-byte `FlowGeneratorKind` payload without growing `FlowGeneratorState`
-/// (352 B). All windows and gains use exact Q16.16 fixed point.
+/// (344 B). All windows and gains use exact Q16.16 fixed point.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SwiftGenerator {
@@ -1301,34 +1275,6 @@ pub struct SwiftGenerator {
     pub has_sent: bool,
     pub in_retransmit: bool,
     pub pacer_armed: bool,
-}
-
-/// Exact rational rate source paced by a timer in the fallback heap.
-///
-/// Credit uses `rate_denominator * 1_000_000_000` quanta per bit. Each pacing tick adds
-/// `rate_numerator_bits_per_second * pacing_interval_ns` quanta and one packet is emitted when the
-/// accumulated credit covers `packet_size_bytes * 8` bits.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RateGenerator {
-    pub first_pacing_time_ns: u64,
-    pub pacing_interval_ns: u64,
-    pub packet_size_bytes: u64,
-    pub total_bytes: u64,
-    pub rate_numerator_bits_per_second: u64,
-    pub rate_denominator: u64,
-    pub credit_quanta: u128,
-}
-
-/// An unreliable flow with a Mellanox-form DCQCN controller and a rate generator. The receiver
-/// answers CE-marked data with CNP packets. The pacing tick is the only timer event because
-/// the controller applies its own timers lazily.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DcqcnGenerator {
-    pub rate: RateGenerator,
-    pub controller: DcqcnController,
-    pub cnp_size_bytes: u64,
 }
 
 /// What sets the turns of a RoCE sender: its next frame leaves at the earliest when the time of a
@@ -1536,16 +1482,6 @@ impl TcpReceiverState {
     }
 }
 
-/// Target-owned DCQCN notification-point state.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DcqcnReceiverState {
-    pub flow: FlowId,
-    pub cnp_interval_ns: u64,
-    pub cnp_size_bytes: u64,
-    pub last_cnp_time_ns: Option<u64>,
-}
-
 /// The last NACK a RoCE receiver sent: the expected PSN it carried and when.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1555,7 +1491,7 @@ pub struct RoceNackMark {
 }
 
 /// Target-owned Go-back-N receiver for one RoCE queue pair. Its ACKs and NACKs echo the
-/// triggering packet's ECN mark, so the receiver needs no separate notification point.
+/// triggering packet's ECN mark.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RoceReceiverState {
@@ -1663,13 +1599,6 @@ pub struct PfcHeader {
 pub struct CreditReturnHeader {
     pub controlled_link: LinkId,
     pub credits: u64,
-}
-
-/// Typed CNP feedback metadata carried by an ordinary reverse-channel `RemoteArrival`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DcqcnCnpHeader {
-    pub trigger_payload: PayloadId,
 }
 
 /// Exact ECN codepoint represented by packet kind plus the persistent congestion bit.
@@ -1837,9 +1766,7 @@ pub enum PacketKind {
     TcpData(TcpDataHeader) = 2,
     TcpAck(TcpAckHeader) = 3,
     Pfc(PfcHeader) = 4,
-    DcqcnCnp(DcqcnCnpHeader) = 5,
-    // Leave code 6 reserved for the retired DCQCN control tick to keep later codes stable.
-    // The Mellanox-form controller schedules no timer events.
+    // Codes 5 and 6 are reserved.
     RoceData(RoceDataHeader) = 7,
     RoceAck(RoceAckHeader) = 8,
     /// A cumulative NACK: `acknowledgment` is the expected PSN the sender rewinds to.
@@ -1901,7 +1828,6 @@ impl PartialEq for PacketKind {
             (Self::TcpData(a), Self::TcpData(b)) => a == b,
             (Self::TcpAck(a), Self::TcpAck(b)) => a == b,
             (Self::Pfc(a), Self::Pfc(b)) => a == b,
-            (Self::DcqcnCnp(a), Self::DcqcnCnp(b)) => a == b,
             (Self::RoceData(a), Self::RoceData(b)) => a == b,
             (Self::RoceAck(a), Self::RoceAck(b))
             | (Self::RoceNack(a), Self::RoceNack(b))
@@ -1952,7 +1878,6 @@ impl PacketKind {
                 | Self::TcpAck(_)
                 | Self::Pfc(_)
                 | Self::CreditReturn(_)
-                | Self::DcqcnCnp(_)
                 | Self::RoceAck(_)
                 | Self::RoceNack(_)
                 | Self::RoceSelectiveAck(_)
@@ -1967,7 +1892,7 @@ impl PacketKind {
         )
     }
 
-    /// A host NIC serves RoCE, Swift and HPCC ACKs and NACKs and DCQCN CNPs ahead of other queued
+    /// A host NIC serves RoCE, Swift and HPCC ACKs and NACKs ahead of other queued
     /// packets. [`FlowDescriptor::packet_priority`] assigns only these kinds to
     /// `feedback_priority`. The broader `is_feedback` also includes TCP ACKs, PFC frames, credit
     /// returns and constant-generator feedback.
@@ -1981,7 +1906,6 @@ impl PacketKind {
                 | Self::RoceSelectiveNack(_)
                 | Self::HpccAck(_)
                 | Self::HpccNack(_)
-                | Self::DcqcnCnp(_)
                 | Self::SwiftAck(_)
                 | Self::SwiftNack(_)
                 | Self::SwiftResourceNack(_)
@@ -2007,7 +1931,6 @@ impl PacketKind {
             Self::TcpData(_) => 2,
             Self::TcpAck(_) => 3,
             Self::Pfc(_) => 4,
-            Self::DcqcnCnp(_) => 5,
             Self::RoceData(_) => 7,
             Self::RoceAck(_) => 8,
             Self::RoceNack(_) => 9,
@@ -2240,17 +2163,14 @@ mod tests {
         );
     }
 
-    /// The RoCE congestion-control mode fits in the queue pair's tail padding. The 224-byte
-    /// pair fits in the 256-byte generator union, whose 248-byte `TcpGenerator` rounds up for
-    /// the 16-byte alignment of the `u128` credit of a rate source. Exceeding that budget would grow every
-    /// generator by at least 16 bytes. At 262,144 flows that costs 4.2 MB per copy, so
-    /// stage records live separately in `HostState::stages`.
+    /// The congestion-control mode fits in the queue pair's tail padding. Stage records
+    /// live separately so each flow pays for its generator only.
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn the_queue_pair_mode_costs_no_byte() {
         assert_eq!(std::mem::size_of::<RoceGenerator>(), 224);
-        assert_eq!(std::mem::size_of::<super::FlowGeneratorKind>(), 272);
-        assert_eq!(std::mem::size_of::<super::FlowGeneratorState>(), 352);
+        assert_eq!(std::mem::size_of::<super::FlowGeneratorKind>(), 264);
+        assert_eq!(std::mem::size_of::<super::FlowGeneratorState>(), 344);
         assert_eq!(std::mem::size_of::<super::RoceCongestionControl>(), 1);
     }
 
@@ -2351,7 +2271,7 @@ mod tests {
         let checks = [
             ("RoceGenerator", std::mem::size_of::<RoceGenerator>(), 224),
             ("FlowDescriptor", std::mem::size_of::<FlowDescriptor>(), 80),
-            ("HostState", std::mem::size_of::<HostState>(), 224),
+            ("HostState", std::mem::size_of::<HostState>(), 208),
             (
                 "RoceReceiverState",
                 std::mem::size_of::<RoceReceiverState>(),
@@ -2369,9 +2289,7 @@ mod tests {
 
     /// The Mellanox-form controller fits 80 B of configuration and 56 B of state into 136 B.
     /// Four flags follow the `u32` stage. Deriving the frozen state from the generator avoids
-    /// a fifth flag that would round the controller up to 144 B. Without a control token, the
-    /// unreliable generator fits in 208 B and the queue pair in 240 B. Echoing ECN in ACKs
-    /// keeps the header within 24 B and the receiver within 88 B without a notification point.
+    /// a fifth flag that would round the controller up to 144 B.
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn mellanox_dcqcn_state_fits_its_budgets() {
@@ -2380,11 +2298,6 @@ mod tests {
                 "DcqcnController",
                 std::mem::size_of::<super::DcqcnController>(),
                 136,
-            ),
-            (
-                "DcqcnGenerator",
-                std::mem::size_of::<super::DcqcnGenerator>(),
-                208,
             ),
             ("RoceGenerator", std::mem::size_of::<RoceGenerator>(), 224),
             (
@@ -2421,7 +2334,6 @@ mod tests {
             generators: Vec::new(),
             stages: Vec::new(),
             tcp_receivers: super::TcpReceivers::new(),
-            dcqcn_receivers: None,
             roce_receivers: None,
             roce_selective: None,
             swift_receivers: None,
@@ -2480,7 +2392,7 @@ mod tests {
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn credit_state_preserves_host_and_packet_kind_budgets_and_pfc_debug() {
-        assert_eq!(std::mem::size_of::<HostState>(), 224);
+        assert_eq!(std::mem::size_of::<HostState>(), 208);
         assert_eq!(std::mem::size_of::<super::SwitchState>(), 64);
         assert_eq!(std::mem::size_of::<super::SwitchQueueState>(), 496);
         assert_eq!(std::mem::size_of::<super::PfcQueueState>(), 216);

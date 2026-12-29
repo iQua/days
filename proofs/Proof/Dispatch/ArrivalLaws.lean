@@ -1,12 +1,10 @@
 import Proof.Dispatch.Lawful
 import Proof.Dispatch.FeedbackArrival
-import Proof.Dcqcn.Feedback
 
 /-! # What the scheduling theorems and the specification take from an arrival
 
 `Answers.lawful` is the part of the results that this body owes. The state and the event
-fix the step of each kind: `plain_once`, `feedback_once` and `cnp_once`. `cnp_spec` says that
-the reaction to a CNP is the one of the DCQCN specification. -/
+fix the steps of plain data and feedback (`plain_once` and `feedback_once`). -/
 
 namespace DispatchProof
 
@@ -54,8 +52,8 @@ theorem plain_once {HPCC : Bool} {sent : Sent}
   cases k with
   | switch => exact one.elim
   | host =>
-  obtain ⟨flow, count, _, _, _, more, rfl, rfl⟩ := one
-  obtain ⟨flow', count', _, _, _, more', rfl, rfl⟩ := two
+  obtain ⟨flow, count, _, _, more, rfl, rfl⟩ := one
+  obtain ⟨flow', count', _, _, more', rfl, rfl⟩ := two
   obtain rfl : count = count' := UScalar.eq_of_val_eq (more.trans more'.symm)
   exact ⟨rfl, rfl⟩
 
@@ -80,31 +78,6 @@ theorem feedback_once {HPCC : Bool} {sent : Sent}
   · exact absurd (first.symm.trans first') (by simp)
   · obtain rfl : count = count' := UScalar.eq_of_val_eq (more.trans more'.symm)
     exact ⟨rfl, rfl⟩
-
-/-- **The state and the event fix the step of a CNP.** -/
-theorem cnp_once {sent : Sent}
-    {k input a plan plan' timer timer'} (one : cnpReplies sent k input a plan timer)
-    (two : cnpReplies sent k input a plan' timer') : plan = plan' ∧ timer = timer' := by
-  cases k with
-  | switch => exact one.elim
-  | host =>
-  obtain ⟨_, p, i, position, g, out, _, came, _, index, first, gen, react, rfl, rfl⟩ := one
-  obtain ⟨_, p', i', position', g', out', _, came', _, index', first', gen', react', rfl, rfl⟩ := two
-  obtain rfl := came.once came'
-  obtain rfl := Option.some.inj (index.symm.trans index')
-  obtain rfl : position = position' := by simpa using first.symm.trans first'
-  obtain rfl := Option.some.inj (gen.symm.trans gen')
-  obtain ⟨-, rfl⟩ : _ ∧ out = out' := by simpa using react.symm.trans react'
-  exact ⟨rfl, rfl⟩
-
-/-- **The reaction to a CNP is the one of the DCQCN specification**, for an admitted source. -/
-theorem cnp_spec {a : Raw} {node : event.NodeId} {flow : event.FlowId} {g g' : image.FlowGeneratorState}
-    {d : image.DcqcnGenerator} {stop : U64} {trace : Option dcqcn.DcqcnTransitionRecord}
-    (admitted : DcqcnProof.Admitted g d stop) (react : scalar.dcqcn.feedback a node flow g = ok (.Ok trace, g')) :
-    DcqcnProof.FeedbackRefines a node flow g d (.Ok trace) g' := by
-  obtain ⟨_, _, run, refines⟩ := DcqcnProof.feedback_refines a node flow g d admitted
-  obtain ⟨rfl, rfl⟩ : _ ∧ _ := by simpa using react.symm.trans run
-  exact refines
 
 end HostArm
 

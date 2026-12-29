@@ -331,7 +331,7 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {SPRAY : Boo
     have at' : packets shown q.id.val = _ := M.enters q isNew
     refine ⟨⟨_, at', ?_⟩, ?_⟩
     · simp [Facts.travels, factsOf, (M.data q isNew).2.1, PacketKind.deliveryLane]
-    · exact drawn.chosen netY isNew List.not_mem_nil at'
+    · exact drawn.chosen netY isNew at'
   case books =>
     rw [silent]
     refine sourced_same listed (by rw [M.join]; simp [Join.own]) fun q isNew => ?_

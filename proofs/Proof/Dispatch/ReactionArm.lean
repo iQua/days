@@ -194,6 +194,7 @@ theorem pair_feedback {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
       n.id = a.target → handler .HostRemoteArrival = ((descriptor n).kind, kind a.kind) → d.ops.dispatch_into x n .HostRemoteArrival a old = ok (.Ok (), y, children) →
       ∃ blank, blank.val = [] ∧ Heard SPRAY hears x y n a blank children)
     (spares : ∀ {net packet hops sel link position g a out}, hears net packet hops sel link position g a out →
+      a.key.time_ns.val ≤ image.stopTimeNs →
       g.flow = packet.flow → Counted sel g →
       (∀ n size total, (factsOf packet).edge = some n → grid g = some (size, total) → Edge size total n) → Spared sel g a out)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
@@ -215,7 +216,7 @@ theorem pair_feedback {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
   have sender := List.mem_of_getElem? R.generator
   have flows : g.flow = e.descriptor.flow := R.owns still
   have counted0 : ∀ g ∈ s.generators.val, Counted s.roce_selective g := at_host still.counted R.host
-  have P0 := spares R.step flows (counted0 g sender) fun k size total ends grid => edge_here still inside sender (n := k)
+  have P0 := spares R.step live.2.1.1 flows (counted0 g sender) fun k size total ends grid => edge_here still inside sender (n := k)
     (by rw [flows]; exact edged_here run (fun t is => Edges.bounded t ((sized t).1 is)) there stored ends) grid
   have P : Spared s.roce_selective g a out :=
     ⟨P0.fixed, P0.over, P0.pair, P0.token, P0.records, P0.kept, P0.others, P0.counted, P0.swap, P0.quits⟩
@@ -330,7 +331,7 @@ theorem pair_feedback {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
       (host_state mem kindN sync R.host) does (own ▸ T.begins) T.timers (by rw [T.port]; exact news)
       (T.sole distinct1) (fun entry inside => flow ▸ T.apart distinct1 mine (fun some' => (quits some').1) entry inside)
       others (fun seq => ?swap) fun some' => new.trans (quits some').2)
-    (by simp) (by simp) (by simp)
+    (by simp) (by simp) (by simp) (by simp)
     (fun m declared p => ?records) ?does
   case now =>
     rcases List.mem_append.mp mem with there | there

@@ -757,7 +757,7 @@ theorem ready_writes {HPCC SPRAY : Bool}
               obtain ⟨e1, mid1, _, one⟩ := W.same writes p e' now
               obtain ⟨e0, old, two⟩ := T.same p e1 mid1
               exact ⟨e0, old, one.id.trans two.id, one.size.trans two.size, one.flow.trans two.flow,
-                one.kind.trans two.kind, one.edge.trans two.edge, one.dated.trans two.dated⟩) grows
+                one.kind.trans two.kind, one.edge.trans two.edge, one.dated.trans two.dated, one.choice.trans two.choice⟩) grows
             (fun p waits => body.old p (.inl (List.mem_append_left _ waits))) records
             (fun p => by
               by_cases here : serviced x1 n = some p

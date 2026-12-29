@@ -442,26 +442,6 @@ fn stage_never_activates_before_both_predecessors_complete() {
     }
 }
 
-#[test]
-fn dcqcn_collectives_stay_rejected_at_lowering() {
-    let config = tcp_collective_config("RingAllReduce", 3, 10_001, 100)
-        .replace("flow_type = \"TCP\"", "flow_type = \"DCQCN\"");
-    static ID: AtomicU64 = AtomicU64::new(0);
-    let path = std::env::temp_dir().join(format!(
-        "days-collective-dcqcn-reject-{}-{}.toml",
-        std::process::id(),
-        ID.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::write(&path, config).unwrap();
-    let error =
-        compile_config(&path).expect_err("DCQCN collectives stay refused: DCQCN is unreliable");
-    fs::remove_file(path).unwrap();
-    assert_eq!(
-        error.to_string(),
-        "unsupported collective flow type `DCQCN`; collectives require a reliable transport, flow_type = \"TCP\" or \"RoCE\" (a RoCE queue pair is DCQCN with Go-back-N)"
-    );
-}
-
 /// Both device backends accept wrapped TCP stages.
 /// `tests/collective_device.rs` checks the results against Scalar.
 #[test]

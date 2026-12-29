@@ -109,7 +109,7 @@ jobs:
       - name: Run Days RoCE queue-pair checks
         run: bash lean/scripts/run-days-roce-campaign.sh
 
-      - name: Run Days switch mechanism checks (rate, switch-link PFC, DRR, WRR, WFQ, FIFO)
+      - name: Run Days switch mechanism checks (switch-link PFC, DRR, WRR, WFQ, FIFO)
         run: bash lean/scripts/run-days-mechanism-campaign.sh
 
       - name: Run Days TailDrop admission and drop checks
@@ -181,13 +181,13 @@ jobs:
             checkers: days_tcp_check,days_mechanisms_check:fifo,days_mechanisms_check:taildrop
             coverage_checkers: days_tcp_check
           - protocol: dcqcn
-            config: configs/dcqcn/dcqcn_single_flow.toml
-            checkers: days_dcqcn_check:trace,days_aqm_check,days_mechanisms_check:fifo,days_mechanisms_check:taildrop
-            coverage_checkers: days_dcqcn_check:trace,days_aqm_check
+            config: configs/leanguard/testgen/dcqcn_single_flow.toml
+            checkers: days_dcqcn_check,days_roce_check:trace,days_aqm_check,days_mechanisms_check:fifo,days_mechanisms_check:taildrop
+            coverage_checkers: days_dcqcn_check,days_aqm_check
           - protocol: aqm
             config: configs/leanguard/aqm_roce_acks_ramp.toml
-            checkers: days_aqm_check,days_dcqcn_check:trace,days_roce_check:trace,days_mechanisms_check:fifo,days_mechanisms_check:taildrop
-            coverage_checkers: days_aqm_check,days_dcqcn_check:trace
+            checkers: days_aqm_check,days_dcqcn_check,days_roce_check:trace,days_mechanisms_check:fifo,days_mechanisms_check:taildrop
+            coverage_checkers: days_aqm_check,days_dcqcn_check
           - protocol: pfc
             config: configs/leanguard/pfc_switch.toml
             checkers: days_mechanisms_check:pfc,days_mechanisms_check:fifo,days_mechanisms_check:taildrop

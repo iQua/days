@@ -1,6 +1,5 @@
 import LeanGuard.Days.EcmpEventLog
-import LeanGuard.Days.MechanismEventLog
-import LeanGuard.Days.Roce.Semantics
+import LeanGuard.Days.Turn
 import LeanGuard.Shared.Witness
 
 /-! Replay ordinary data generators from the input grid. Closed-loop and stage
@@ -8,15 +7,14 @@ generators share the source inventory, but their own checkers own their steps. -
 
 namespace LeanGuard.Days.Sources
 
-open LeanGuard.Shared LeanGuard.Shared.Witness LeanGuard.Days.Semantics
-open LeanGuard.Days.MechanismEventLog (parseStatus)
+open LeanGuard.Shared LeanGuard.Shared.Witness
 open LeanGuard.Days.MechanismEventLog.EcmpLog (Network)
 
 def sourceHeader :=
   "node_id,flow_id,kind,first_ns,interval_ns,packet_size_bytes,termination,limit,rate_numerator_bps,rate_denominator,feedback_size_bytes,algorithm"
 
 def senderHeader :=
-  "at,node_id,flow_id,packets_emitted,bytes_emitted,status,next_time_ns,next_payload,feedback_arrivals,outstanding_bytes,unacknowledged_bytes,credit_quanta,rate_numerator_bps"
+  "at,node_id,flow_id,packets_emitted,bytes_emitted,status,next_time_ns,next_payload,feedback_arrivals,outstanding_bytes,unacknowledged_bytes,rate_numerator_bps"
 
 structure Source where
   node : Nat
@@ -25,7 +23,6 @@ structure Source where
   size : Nat
   duration : Bool
   limit : Nat
-  rate : Option Rate.State
 
 private def declarations (net : Network) (csv : String) :
     Except String (Std.HashMap Nat String × Std.HashMap Nat Source × Std.HashMap Nat (Nat × Nat)) := do
@@ -47,7 +44,6 @@ private def declarations (net : Network) (csv : String) :
       | some (.roceDcqcn ..) | some (.roceLineRate ..) => "roce"
       | some (.roceSwift ..) => "swift"
       | some (.roceHpcc ..) => "hpcc"
-      | some (.dcqcn _) => if feedback.isEmpty then "rate" else "dcqcn"
     unless kind == expected do throw "source kind disagrees with routing manifest"
     if kind == "tcp" then
       let some t := decl.traffic | throw "missing TCP traffic declaration"
@@ -87,7 +83,7 @@ private def declarations (net : Network) (csv : String) :
               (← get "algorithm") == "none" && feedback.isEmpty do
             throw s!"NoCC RoCE source {id} disagrees with host link rate or MTU"
       return (id, kind, none, none)
-    unless kind == "constant" || kind == "rate" do return (id, kind, none, none)
+    unless kind == "constant" do return (id, kind, none, none)
     let some t := decl.traffic | throw "missing traffic declaration"
     let (mode, limit) := match t.termination with
       | .bytes b => ("bytes", b)
@@ -99,21 +95,9 @@ private def declarations (net : Network) (csv : String) :
         interval == t.intervalNs && size == t.packetSizeBytes && (← get "termination") == mode &&
         (← n "limit") == limit && (← get "algorithm").isEmpty && feedback.isEmpty do
       throw "source grid, size or termination mismatch"
-    -- Standalone Rate uses the image API on a lowered DCQCN flow. The image
-    -- supplies the denominator and the manifest fixes the original numerator.
-    let mut rate := none
-    if let .dcqcn d := t.kind then
-      let num ← n "rate_numerator_bps"
-      let den ← n "rate_denominator"
-      let r : Rate.State := ⟨num, den, interval, size, limit, 0, 0⟩
-      unless mode == "bytes" && limit > 0 && num > 0 && den > 0 && Nat.gcd num den == 1 &&
-          num == d.initialRateBps && interval == d.pacingIntervalNs &&
-          Rate.tickCredit r ≤ Rate.packetCost r size do throw "invalid rational source rate"
-      rate := some r
-    else
-      unless (← get "rate_numerator_bps").isEmpty && (← get "rate_denominator").isEmpty do
-        throw "unexpected rate on constant source"
-    return (id, kind, some (Source.mk node first interval size (mode == "duration_ns") limit rate), none)
+    unless (← get "rate_numerator_bps").isEmpty && (← get "rate_denominator").isEmpty do
+      throw "unexpected rate on constant source"
+    return (id, kind, some (Source.mk node first interval size (mode == "duration_ns") limit), none)
   let mut kinds := ∅
   let mut inputs := ∅
   let mut tcpStarts := ∅
@@ -128,13 +112,18 @@ private def declarations (net : Network) (csv : String) :
 structure Sender where
   count : Nat
   bytes : Nat
-  status : Rate.Status
+  status : Turn.Status
   time : Nat
   payload : Nat
-  credit : Nat
   deriving BEq
 
-private def Sender.active (s : Sender) := s.status == .scheduled || s.status == .blocked
+private def Sender.active (s : Sender) := s.status == .scheduled
+
+private def parseStatus : String → Except String Turn.Status
+  | "scheduled" => pure .scheduled
+  | "finished" => pure .finished
+  | "stopped" => pure .stopped
+  | other => throw s!"invalid constant source status: '{other}'"
 
 private def snapshots (csv : String) (inputs : Std.HashMap Nat Source) (last : Nat) :
     Except String (Std.HashMap (Nat × Nat) Sender) := do
@@ -149,44 +138,28 @@ private def snapshots (csv : String) (inputs : Std.HashMap Nat Source) (last : N
       | .step i => do
         if i > last then throw "source step past cut"
         pure i
-    let credit ← parseOpt parseNat (← get "credit_quanta")
-    unless g.node == (← n "node_id") && credit.isSome == g.rate.isSome &&
-        (← parseOpt u64 (← get "rate_numerator_bps")) == g.rate.map (·.rateNumeratorBitsPerSecond) &&
+    unless g.node == (← n "node_id") && (← get "rate_numerator_bps").isEmpty &&
         (← n "feedback_arrivals") + (← n "outstanding_bytes") + (← n "unacknowledged_bytes") == 0 do
       throw "source owner, rate or feedback mismatch"
     return some ((id, index), Sender.mk (← n "packets_emitted") (← n "bytes_emitted")
-      (← parseStatus (← get "status")) (← n "next_time_ns") (← n "next_payload") (credit.getD 0))
+      (← parseStatus (← get "status")) (← n "next_time_ns") (← n "next_payload"))
   let records := records.filterMap id
   let table := Std.HashMap.ofList records
   unless table.size == records.length do throw "duplicate source state"
   return table
 
-private def Source.packet (g : Source) (bytes : Nat) :=
-  if g.rate.isSome then min g.size (g.limit - bytes) else g.size
-
 private def Source.start (g : Source) (payload : Nat) : Sender :=
-  if g.limit == 0 then ⟨0, 0, .finished, 0, 0, 0⟩ else
-  let blocked := g.rate.any (fun r => Rate.tickCredit r < Rate.packetCost r (g.packet 0))
-  ⟨0, 0, if blocked then .blocked else .scheduled, g.first, payload, 0⟩
+  if g.limit == 0 then ⟨0, 0, .finished, 0, 0⟩ else ⟨0, 0, .scheduled, g.first, payload⟩
 
 def Source.step (g : Source) (s : Sender) (stop nextPayload : Nat) : Sender :=
-  let (bytes, credit, status) := match g.rate with
-    | some r =>
-      let result := Rate.tick { r with emittedBytes := s.bytes, creditQuanta := s.credit }
-        (g.packet s.bytes) s.time stop
-      (result.state.emittedBytes, result.state.creditQuanta, result.nextStatus)
-    | none =>
-      let total := s.bytes + g.size
-      let next := s.time + g.interval
-      let done := if g.duration then next ≥ g.first + g.limit else total ≥ g.limit
-      (total, 0, if done then .finished else if next > stop then .stopped else .scheduled)
-  let emitted := bytes > s.bytes
-  let time := if status == .finished then s.time else s.time + g.interval
-  let allocate := emitted && (status == .scheduled || status == .blocked)
-  ⟨s.count + (if emitted then 1 else 0), bytes, status, time,
-    if allocate then nextPayload else s.payload, credit⟩
+  let bytes := s.bytes + g.size
+  let next := s.time + g.interval
+  let done := if g.duration then next ≥ g.first + g.limit else bytes ≥ g.limit
+  let status : Turn.Status := if done then .finished else if next > stop then .stopped else .scheduled
+  ⟨s.count + 1, bytes, status, if done then s.time else next,
+    if status == .scheduled then nextPayload else s.payload⟩
 
-/-- Each active sender must have exactly one scheduled tick. The event
+/-- Each active sender must have exactly one scheduled packet. The event
 inventory then requires either its dispatch or its presence beyond the cut. -/
 def check (net : Network) (run : Run) (fresh : Bool) (sources senders : String)
     (events : List EventRow) (packets : Std.HashMap Nat Witness.Packet) :
@@ -228,39 +201,37 @@ def check (net : Network) (run : Run) (fresh : Bool) (sources senders : String)
   let mut allocated := if fresh then due.size else 0
   for row in events do
     let e := row.event
-    let tick := e.kind == "packet_arrival" || e.kind == "pacing_timer"
     for id in row.enqueued do
       if (packets.get? id).any (fun p => inputs.contains p.flow) then
-        require row.line (tick && e.payload == id && row.action == "dispatch") "unexpected source injection"
-    unless tick do continue
+        require row.line (e.kind == "packet_arrival" && e.payload == id && row.action == "dispatch")
+          "unexpected source injection"
+    unless e.kind == "packet_arrival" || e.kind == "pacing_timer" do continue
     let p ← requireSome row.line "source descriptor" (packets.get? e.payload)
     let some g := inputs.get? p.flow | continue
     let s ← requireSome row.line "source state" (current.get? p.flow)
-    let (kind, phase) := if g.rate.isSome then ("pacing_timer", 1) else ("packet_arrival", 0)
-    require row.line (s.active && e.kind == kind && e.key.phase == phase && e.key.time == s.time &&
-      e.target == g.node && e.key.origin == g.node && e.payload == s.payload && e.hop.isNone)
-      "source tick mismatch"
-    require row.line (p.kind == "data" && !p.ce && p.bytes == g.packet s.bytes)
+    require row.line (s.active && e.kind == "packet_arrival" && e.key.phase == 0 &&
+      e.key.time == s.time && e.target == g.node && e.key.origin == g.node &&
+      e.payload == s.payload && e.hop.isNone)
+      "source event mismatch"
+    require row.line (p.kind == "data" && !p.ce && p.bytes == g.size)
       "source packet kind, size or CE mismatch"
     match row.action, row.stamp with
     | "pending", .final => pure ()
     | "pending", .initial | "child", .step _ =>
       require row.line (due.get? p.flow == some row.stamp &&
-        (row.stamp != .initial || p.stamp == .initial)) "unexpected source timer"
+        (row.stamp != .initial || p.stamp == .initial)) "unexpected source event"
       due := due.erase p.flow
     | "dispatch", .step n =>
-      require row.line (run.includes s.time && !due.contains p.flow) "source tick outside cut"
+      require row.line (run.includes s.time && !due.contains p.flow) "source event outside cut"
       let actual ← requireSome row.line "source step" (history.get? (p.flow, n))
       let next := g.step s run.stop actual.payload
-      let sent := s.bytes < next.bytes
-      require row.line (row.enqueued == if sent then [p.payload] else []) "source injection mismatch"
+      require row.line (row.enqueued == [p.payload]) "source injection mismatch"
       require row.line (actual == next) "source transition mismatch"
       if next.active then
         due := due.insert p.flow row.stamp
-        if sent then
-          allocated := allocated + 1
-          require row.line ((packets.get? next.payload).any (fun q => q.stamp == row.stamp && q.flow == p.flow))
-            "source successor allocation mismatch"
+        allocated := allocated + 1
+        require row.line ((packets.get? next.payload).any (fun q => q.stamp == row.stamp && q.flow == p.flow))
+          "source successor allocation mismatch"
       current := current.insert p.flow next
       steps := steps + 1
     | _, _ => throw s!"line {row.line}: invalid source event"

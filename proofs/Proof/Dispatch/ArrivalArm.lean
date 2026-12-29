@@ -664,7 +664,7 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
         rw [at'] at is
         obtain rfl := Option.some.inj is
         exact ⟨_, at', kind, List.mem_cons_of_mem _ isNew⟩
-    refine ⟨⟨f, at', ?_⟩, drawn.chosen netY new List.not_mem_nil at'⟩
+    refine ⟨⟨f, at', ?_⟩, drawn.chosen netY new at'⟩
     simp [SwitchArm.Facts.travels, factsOf, data, PacketKind.deliveryLane]
   case records =>
     intro m _ p

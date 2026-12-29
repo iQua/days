@@ -7,6 +7,7 @@ deriving instance FromJson for SprayProof.FabricCapture
 deriving instance FromJson for PermuteRunCapture
 deriving instance FromJson for FeedbackCutCapture
 deriving instance FromJson for RetryCutCapture
+deriving instance FromJson for ReplyRunCapture
 deriving instance FromJson for Capture
 
 def main (args : List String) : IO Unit := do

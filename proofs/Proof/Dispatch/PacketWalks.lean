@@ -280,14 +280,14 @@ end Packets
 section Senders
 
 variable {P B D T : Type}
-  {hops : core.ops.function.Fn P image.FlowDescriptor (alloc.vec.Vec (event.LinkId × event.NodeId))}
+  {hops : core.ops.function.Fn P (image.FlowDescriptor × Bool) (alloc.vec.Vec (event.LinkId × event.NodeId))}
   {reply : core.ops.function.Fn B image.FlowDescriptor U64}
   {data : core.ops.function.Fn D event.FlowId Bool}
   {note : core.ops.function.FnMut T (event.LinkId × event.NodeId × U64 × Bool) Unit}
   {spread : Bool} {p : P} {r : B} {d : D} {a b : T}
 
 /-- The call for one sender. `spread` says whether the image has a spray plan. -/
-abbrev Sender (hops : core.ops.function.Fn P image.FlowDescriptor (alloc.vec.Vec (event.LinkId × event.NodeId)))
+abbrev Sender (hops : core.ops.function.Fn P (image.FlowDescriptor × Bool) (alloc.vec.Vec (event.LinkId × event.NodeId)))
     (reply : core.ops.function.Fn B image.FlowDescriptor U64) (data : core.ops.function.Fn D event.FlowId Bool)
     (note : core.ops.function.FnMut T (event.LinkId × event.NodeId × U64 × Bool) Unit) (im : Image) (spread : Bool) (p : P) (r : B) (d : D)
     (g : image.FlowGeneratorState) (x y : T) : Prop :=
@@ -336,26 +336,27 @@ theorem senders_run (run : validate.packets.senders hops reply data note im.link
         exact .inl ⟨by simpa [below] using out, rfl⟩) run
   simpa using all
 
-/-- What the validator notes for the data of a sender: the fixed route of the flow, or in an image with a spray plan
+/-- What the validator notes for a packet in either direction: the fixed route of the flow, or in an image with a spray plan
     each hop that the closure `hops` lists. -/
-def Forth (hops : core.ops.function.Fn P image.FlowDescriptor (alloc.vec.Vec (event.LinkId × event.NodeId)))
+def Forth (hops : core.ops.function.Fn P (image.FlowDescriptor × Bool) (alloc.vec.Vec (event.LinkId × event.NodeId)))
     (note : core.ops.function.FnMut T (event.LinkId × event.NodeId × U64 × Bool) Unit) (im : Image) (p : P)
-    (f : image.FlowDescriptor) (least : U64) (live : Bool) (z y : T) : Bool → Prop
-  | false => validate.route.delays note im.links.deref f.route.deref f.target least live false z = ok (.Ok (), y)
-  | true => ∃ all, hops.call p f = ok all ∧ validate.packets.spread note im.links.deref all.deref least live z = ok (.Ok (), y)
+    (f : image.FlowDescriptor) (outbound : Bool) (least : U64) (live : Bool) (z y : T) : Bool → Prop
+  | false => validate.route.delays note im.links.deref (if outbound then f.route else f.reverse_route).deref
+      (if outbound then f.target else f.source) least live false z = ok (.Ok (), y)
+  | true => ∃ all, hops.call p (f, !outbound) = ok all ∧ validate.packets.spread note im.links.deref all.deref least live z = ok (.Ok (), y)
 
 /-- **What one accepted sender passed**: both routes of its flow are walked. The walk of the
     replies asks for channels if a packet can still cause one. -/
-structure Sent (hops : core.ops.function.Fn P image.FlowDescriptor (alloc.vec.Vec (event.LinkId × event.NodeId)))
+structure Sent (hops : core.ops.function.Fn P (image.FlowDescriptor × Bool) (alloc.vec.Vec (event.LinkId × event.NodeId)))
     (reply : core.ops.function.Fn B image.FlowDescriptor U64) (data : core.ops.function.Fn D event.FlowId Bool)
     (note : core.ops.function.FnMut T (event.LinkId × event.NodeId × U64 × Bool) Unit) (im : Image) (spread : Bool) (p : P) (r : B) (d : D)
     (g : image.FlowGeneratorState) (x y : T) : Prop where
   walks : ∃ f least z, HostArm.flowOf im g.flow = some f ∧ validate.packets.least g = ok least ∧
-    Forth hops note im p f least (decide (¬Idle g)) z y spread ∧
+    Forth hops note im p f true least (decide (¬Idle g)) z y spread ∧
     ∃ o, validate.packets.reply reply g f r = ok o ∧
       (o = none → z = x) ∧ ∀ bytes caused, o = some (bytes, caused) → ∃ live,
         (¬Idle g → live = true) ∧ (data.call d f.id = ok true → live = true) ∧
-        validate.route.delays note im.links.deref f.reverse_route.deref f.source bytes live false x = ok (.Ok (), z)
+        Forth hops note im p f false bytes live x z spread
 
 theorem sent_of {g : image.FlowGeneratorState} {x y : T} (run : Sender hops reply data note im spread p r d g x y) :
     Sent hops reply data note im spread p r d g x y := by
@@ -375,7 +376,7 @@ theorem sent_of {g : image.FlowGeneratorState} {x y : T} (run : Sender hops repl
       let bytes ← validate.packets.least g
       let (note1, walked) ← do
         if spread then
-          let v ← hops.call p f
+          let v ← hops.call p (f, false)
           let (walked1, note2) ← validate.packets.spread note im.links.deref v.deref bytes (!decide (Idle g)) z
           ok (note2, walked1)
         else
@@ -387,7 +388,7 @@ theorem sent_of {g : image.FlowGeneratorState} {x y : T} (run : Sender hops repl
         let (link, error) := p
         ok (core.result.Result.Err ({ sender := g, reply := false, link, error } : validate.packets.SenderRefusal), note1)) = ok (.Ok (), y) →
       ∃ least, validate.packets.least g = ok least ∧
-        Forth hops note im p f least (decide (¬Idle g)) z y spread := by
+        Forth hops note im p f true least (decide (¬Idle g)) z y spread := by
     intro z run
     obtain ⟨least, size, run⟩ := bound run
     obtain ⟨⟨w, walked⟩, walk, run⟩ := bound run
@@ -424,14 +425,24 @@ theorem sent_of {g : image.FlowGeneratorState} {x y : T} (run : Sender hops repl
           exact ⟨rfl, fun no => absurd idle no, fun yes => same (has.symm.trans yes)⟩
       · simp only [idle, decide_false, Bool.false_eq_true, not_false_eq_true, ↓reduceIte] at alive
         cases same alive; simp
-    obtain ⟨⟨o, z⟩, back, rest⟩ := bound rest
+    obtain ⟨⟨z, o⟩, back, rest⟩ := bound rest
     cases o with
     | Err p => obtain ⟨_, _⟩ := p; simp at rest
     | Ok =>
     obtain ⟨least, size, walk⟩ := forth z rest
     refine ⟨f', least, z, flow, size, walk, some (bytes, caused), answer, by simp, ?_⟩
     rintro b c ⟨⟩
-    exact ⟨live, stays, asks, back⟩
+    refine ⟨live, stays, asks, ?_⟩
+    cases spread with
+    | false =>
+      obtain ⟨⟨_, _⟩, walk, out⟩ := bound back
+      cases same out
+      exact walk
+    | true =>
+      obtain ⟨all, listed, back⟩ := bound back
+      obtain ⟨⟨_, _⟩, walk, out⟩ := bound back
+      cases same out
+      exact ⟨all, listed, walk⟩
 
 end Senders
 
@@ -444,7 +455,7 @@ variable {E C O F W P B D T : Type}
   {owned : core.ops.function.Fn O (image.PacketDescriptor × image.FlowDescriptor) Bool}
   {frame : core.ops.function.Fn F (image.PacketDescriptor × image.FlowDescriptor) (core.result.Result Unit E)}
   {way : core.ops.function.Fn W (image.PacketDescriptor × image.FlowDescriptor) validate.packets.Way}
-  {hops : core.ops.function.Fn P image.FlowDescriptor (alloc.vec.Vec (event.LinkId × event.NodeId))}
+  {hops : core.ops.function.Fn P (image.FlowDescriptor × Bool) (alloc.vec.Vec (event.LinkId × event.NodeId))}
   {reply : core.ops.function.Fn B image.FlowDescriptor U64}
   {data : core.ops.function.Fn D event.FlowId Bool}
   {note : core.ops.function.FnMut T (event.LinkId × event.NodeId × U64 × Bool) Unit}
@@ -455,22 +466,18 @@ variable {E C O F W P B D T : Type}
 
     `paths` says which hops a packet takes: those of its path, those of all paths of its flow if it is sprayed and
     has no path yet, or the fixed route.
-    `counted` is a check of `validate_generators`: an open-loop sender that is not done has
-    sent whole packets, and not all of its bytes. `answered` is about its receivers: each has a sender
+    `answered` gives each receiver a sender
     of its flow, with a reply of the same size. -/
 structure Noting (compute : core.ops.function.Fn C image.PacketDescriptor Bool)
     (way : core.ops.function.Fn W (image.PacketDescriptor × image.FlowDescriptor) validate.packets.Way)
-    (hops : core.ops.function.Fn P image.FlowDescriptor (alloc.vec.Vec (event.LinkId × event.NodeId)))
+    (hops : core.ops.function.Fn P (image.FlowDescriptor × Bool) (alloc.vec.Vec (event.LinkId × event.NodeId)))
     (reply : core.ops.function.Fn B image.FlowDescriptor U64)
     (data : core.ops.function.Fn D event.FlowId Bool) (im : Image) (c : C) (w : W) (p : P) (r : B) (d : D) : Prop where
   paths : ∀ q ∈ im.initial_packets.val, ∀ f taken, way.call w (q, f) = ok taken → match imagePath im q.id with
     | some path => taken = .Chosen path
-    | none => if sprays im q = true then ∃ all, taken = .Any all ∧ hops.call p f = ok all else taken = .Fixed
+    | none => if sprays im q = true then ∃ all, taken = .Any all ∧ hops.call p (f, !forward q.kind) = ok all else taken = .Fixed
   computes : ∀ q ∈ im.initial_packets.val, compute.call c q = ok true → ∀ f, HostArm.flowOf im q.flow = some f → f.route.val = []
   resident : ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data → data.call d q.flow = ok true
-  counted : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ¬Idle g → ∀ size total,
-    (fixedOf g).2 = .rate size total ∨ (fixedOf g).2 = .dcqcn size total →
-      g.bytes_emitted.val % size.val = 0 ∧ g.bytes_emitted.val < total.val
   answered : ∀ s ∈ im.host_states.val, ∀ row ∈ Edges.replies (receiversOf s) s.roce_selective,
     ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧
       ∀ f, HostArm.flowOf im g.flow = some f → ∃ bytes caused, validate.packets.reply reply g f r = ok (some (bytes, caused)) ∧
@@ -614,30 +621,27 @@ theorem spread_walk (notes : n.Notes note) {links : Slice image.LinkDescriptor} 
     simp only [add, bind_ok]
     exact ih (by omega) run
 
-/-- `for_each_forward_hop`: each link that data of the flow can take, with the LP that it leads to. A sprayed flow can
-    take each path of its pair in the fabric. There is no list if the function reads a link that the image lacks. -/
-def forwardHops (im : Image) (f : image.FlowDescriptor) : Option (List (event.LinkId × event.NodeId)) := do
-  let route := f.route.val.mapIdx fun i l => (l, f.route.val[i + 1]?)
-  let entry := im.spray.bind fun plan => ((entryOf plan f.id).filter (·.routed)).map (plan, ·)
-  let hops ← match entry with
-    | none => some route
-    | some (plan, entry) =>
-      match (spray.collect_pair_forward_hops plan.fabric (UScalar.cast .Usize entry.src_slot) (UScalar.cast .Usize entry.dst_slot)
-          (alloc.vec.Vec.new _)).match with
-      | .ok (true, hops) => some hops.val
-      | .ok (false, _) => some route
-      | _ => none
-  hops.mapM fun hop => match hop.2 with
-    | none => some (hop.1, f.target)
-    | some next => im.links.val[next.val]?.map fun k => (hop.1, k.source)
+/-- The result of `route_hops` with a plan. A routed pair lists the links of the
+    fabric in the requested direction. For a local pair both routes must be empty. -/
+def routeHops (im : Image) (f : image.FlowDescriptor) (reply : Bool) : Option (List (event.LinkId × event.NodeId)) := do
+  let plan ← im.spray
+  match (entryOf plan f.id).filter (·.routed) with
+  | none => if (if !reply then f.route else f.reverse_route).val.isEmpty then some [] else none
+  | some entry =>
+    match (spray.collect_pair_forward_hops plan.fabric (fromSlot entry (!reply)) (toSlot entry (!reply))
+        (alloc.vec.Vec.new _)).match with
+    | .ok (true, hops) => hops.val.mapM fun hop => match hop.2 with
+      | none => some (hop.1, if !reply then f.target else f.source)
+      | some next => im.links.val[next.val]?.map fun k => (hop.1, k.source)
+    | _ => none
 
 /-- **What the walks need of a spray plan**, beside the two returns.
 
     `hops` is what the closure for the hops of a flow returns. `narrow` is about memory: the list of the hops of a pair
     fits. `plan_fits` asks for it. -/
-structure Spreading (hops : core.ops.function.Fn P image.FlowDescriptor (alloc.vec.Vec (event.LinkId × event.NodeId))) (im : Image) (p : P)
+structure Spreading (hops : core.ops.function.Fn P (image.FlowDescriptor × Bool) (alloc.vec.Vec (event.LinkId × event.NodeId))) (im : Image) (p : P)
     (plan : spray.SprayImage) : Prop where
-  hops : ∀ f ∈ im.flows.val, ∀ all, hops.call p f = ok all → forwardHops im f = some all.val
+  hops : ∀ f ∈ im.flows.val, ∀ back all, hops.call p (f, back) = ok all → routeHops im f back = some all.val
   ids : (im.initial_packets.val.map (·.id.val)).Nodup
   links : ∀ (i : Nat) (l : image.LinkDescriptor), im.links.val[i]? = some l → l.id.val = i
   woven : Woven im plan
@@ -653,8 +657,8 @@ theorem Packed.later (notes : n.Notes note) {q : image.PacketDescriptor} {x y : 
   | walked _ _ _ _ _ _ _ _ run => exact delays_later notes run
   | spread _ _ _ _ _ _ run => exact (spread_notes notes _ rfl run).1
 
-theorem Forth.later (notes : n.Notes note) {f : image.FlowDescriptor} {least : U64} {live : Bool} {x y : T}
-    (is : Forth hops note im p f least live x y spread) : n.Later x y := by
+theorem Forth.later (notes : n.Notes note) {outbound : Bool} {f : image.FlowDescriptor} {least : U64} {live : Bool} {x y : T}
+    (is : Forth hops note im p f outbound least live x y spread) : n.Later x y := by
   cases spread with
   | false => exact delays_later notes is
   | true => obtain ⟨_, _, run⟩ := is; exact (spread_notes notes _ rfl run).1
@@ -665,34 +669,11 @@ theorem Sent.later (notes : n.Notes note) {g : image.FlowGeneratorState} {x y : 
   refine Notebook.Later.trans ?_ (forth.later notes)
   cases o with
   | none => rw [none' rfl]; exact .refl n _
-  | some pair => obtain ⟨live, _, _, back⟩ := some' _ _ rfl; exact delays_later notes back
+  | some pair => obtain ⟨live, _, _, back⟩ := some' _ _ rfl; exact back.later notes
 
 /-- The size that the validator walks with is at most the least size of a new packet. -/
 theorem least_fixed {g : image.FlowGeneratorState} {least : U64} (run : validate.packets.least g = ok least)
-    (counted : ∀ size total, (fixedOf g).2 = .rate size total ∨ (fixedOf g).2 = .dcqcn size total →
-      g.bytes_emitted.val % size.val = 0 ∧ g.bytes_emitted.val < total.val) : least.val ≤ (fixedOf g).2.least := by
-  have left {total size : U64} {lo : U64} (whole : g.bytes_emitted.val % size.val = 0) (more : g.bytes_emitted.val < total.val)
-      (run : validate.least_packet_bytes (core.num.U64.saturating_sub total g.bytes_emitted) size = ok lo) :
-      lo.val ≤ Sizes.least total.val size.val := by
-    obtain ⟨lo', eq, val⟩ := Sizes.least_refines (core.num.U64.saturating_sub total g.bytes_emitted) size
-    cases same (run.symm.trans eq)
-    rw [val]
-    have sub : (core.num.U64.saturating_sub total g.bytes_emitted).val = total.val - g.bytes_emitted.val := by
-      have := U64.le_max total
-      simp only [core.num.U64.saturating_sub, UScalar.saturating_sub, UScalar.val, BitVec.toNat_ofNat, UScalarTy.U64_numBits_eq,
-        Nat.zero_max]
-      exact Nat.mod_eq_of_lt (by omega)
-    rw [sub]
-    refine Nat.le_of_eq ?_
-    unfold Sizes.least
-    by_cases zero : size.val = 0
-    · simp [zero, Nat.mod_one]
-    rw [max_eq_left (by omega : 1 ≤ size.val)]
-    have : (total.val - g.bytes_emitted.val) % size.val = total.val % size.val := by
-      obtain ⟨k, eq⟩ := Nat.dvd_of_mod_eq_zero whole
-      rw [eq] at more ⊢
-      exact Nat.sub_mul_mod (by omega)
-    rw [this]
+    : least.val ≤ (fixedOf g).2.least := by
   have plain {total size : U64} {lo : U64} (run : validate.least_packet_bytes total size = ok lo) : lo.val = Sizes.least total.val size.val := by
     obtain ⟨lo', eq, val⟩ := Sizes.least_refines total size
     cases same (run.symm.trans eq); exact val
@@ -700,12 +681,6 @@ theorem least_fixed {g : image.FlowGeneratorState} {least : U64} (run : validate
   cases is : g.kind <;> rw [is] at run <;> dsimp only at run
   case Constant q => cases same run; simp [fixedOf, is, Transport.least]
   case Tcp q => cases same run; simp [fixedOf, is, Transport.least]
-  case Rate q =>
-    obtain ⟨whole, more⟩ := counted q.packet_size_bytes q.total_bytes (.inl (by simp [fixedOf, is]))
-    simpa [fixedOf, is, Transport.least] using left whole more (by simpa [lift] using run)
-  case Dcqcn q =>
-    obtain ⟨whole, more⟩ := counted q.rate.packet_size_bytes q.rate.total_bytes (.inr (by simp [fixedOf, is]))
-    simpa [fixedOf, is, Transport.least] using left whole more (by simpa [lift] using run)
   case Roce q => simpa [fixedOf, is, Transport.least] using (plain run).le
   case Swift q => simpa [fixedOf, is, Transport.least] using (plain run).le
   case Hpcc q =>
@@ -740,38 +715,29 @@ private theorem Spreading.linked {plan : spray.SprayImage} (sp : Spreading hops 
     (by rw [SprayProof.u32_to_usize_val]; exact there) decoded
   rw [route, eq]; simp
 
-/-- **Data of a flow without spraying takes the fixed route**, and `spread` walked it. -/
+/-- In a plan, a flow without paths is local in both directions. -/
 private theorem Spreading.plain {plan : spray.SprayImage} (sp : Spreading hops im p plan) (on : im.spray = some plan) (notes : n.Notes note)
-    {g : image.FlowDescriptor} (mem : g ∈ im.flows.val) (off : fanned im g.id = false) {least : U64} {live : Bool} {x y : T}
-    (forth : Forth hops note im p g least live x y true) :
-    validate.route.delays note im.links.deref g.route.deref g.target least live false x = ok (.Ok (), y) := by
+    {g : image.FlowDescriptor} (mem : g ∈ im.flows.val) (off : fanned im g.id = false) {least : U64} {outbound live : Bool} {x y : T}
+    (forth : Forth hops note im p g outbound least live x y true) :
+    validate.route.delays note im.links.deref (if outbound then g.route else g.reverse_route).deref
+      (if outbound then g.target else g.source) least live false x = ok (.Ok (), y) := by
   obtain ⟨all, listed, run⟩ := forth
-  have list := sp.hops g mem all listed
+  have list := sp.hops g mem _ all listed
   have none' : (entryOf plan g.id).filter (·.routed) = none := by
     simp only [fanned, on, Option.any_some] at off
     cases at' : entryOf plan g.id <;> simp_all
-  simp only [forwardHops, on, Option.bind_some, none', Option.map_none, Option.bind_eq_bind] at list
-  have pairs := List.mapM_eq_some_iff_forall₂.mp list
-  have size : g.route.val.length = all.val.length := by simpa using pairs.length_eq
-  refine spread_walk notes (by simpa using size) (fun i id u at' => ?_) _ rfl run
-  obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp (show all.val[i]? = some (id, u) by simpa using at')
-  have within : i < g.route.val.length := size ▸ inside
-  have pair := pairs.get (i := i) (by simpa using within) inside
-  simp only [List.get_eq_getElem, List.getElem_mapIdx, eq] at pair
-  simp only [slice_val, List.getElem?_eq_getElem within]
-  cases after : g.route.val[i + 1]? with
-  | none =>
-    simp only [after, Option.some.injEq, Prod.mk.injEq] at pair
-    exact ⟨congrArg some pair.1, pair.2.symm⟩
-  | some next =>
-    simp only [after, Option.map_eq_some_iff, Prod.mk.injEq] at pair
-    obtain ⟨k, look, one, two⟩ := pair
-    exact ⟨congrArg some one, k, by simpa using look, two.symm⟩
+  simp only [routeHops, on, Option.bind_some, none', Option.bind_eq_bind, Bool.not_not] at list
+  by_cases empty : (if outbound then g.route else g.reverse_route).val.isEmpty = true
+  · rw [ite_eq_left empty] at list
+    have nil := (Option.some.inj list).symm
+    have zero := List.isEmpty_iff.mp empty
+    exact spread_walk notes (by simp [zero, nil]) (fun i id u at' => by simp [nil] at at') _ rfl run
+  · rw [ite_eq_right empty] at list; cases list
 
 /-- **Each hop of all paths of a sprayed flow is noted.** -/
 private theorem Spreading.fans {plan : spray.SprayImage} (sp : Spreading hops im p plan) (on : im.spray = some plan) (notes : n.Notes note)
     {g : image.FlowDescriptor} (known : HostArm.flowOf im g.id = some g) (routes : fanned im g.id = true) {least : U64} {bytes : Nat} (small : least.val ≤ bytes) {x y : T}
-    (forth : Forth hops note im p g least true x y true) (later : n.Later y last) : Fanned n last im g.id bytes := by
+    (outbound : Bool) (forth : Forth hops note im p g outbound least true x y true) (later : n.Later y last) : Fanned n last im g.id outbound bytes := by
   intro f' found plan' s is at'
   cases Option.some.inj (known.symm.trans found)
   cases Option.some.inj (on.symm.trans is)
@@ -785,12 +751,12 @@ private theorem Spreading.fans {plan : spray.SprayImage} (sp : Spreading hops im
     have none' : (alloc.vec.Vec.new (event.LinkId × Option event.LinkId)).length = 0 := by simp
     rw [none', Nat.mul_assoc]
     omega
+  obtain ⟨a, b⟩ := slot_bounds outbound here there
   obtain ⟨out, collect, _⟩ := SprayProof.collect_pair_forward_hops_covers_all_ranks plan.fabric _ sp.woven.joined.wired
-    (UScalar.cast .Usize s.src_slot) (UScalar.cast .Usize s.dst_slot) (by rw [SprayProof.u32_to_usize_val]; exact here)
-    (by rw [SprayProof.u32_to_usize_val]; exact there) _ room
+    (fromSlot s outbound) (toSlot s outbound) a b _ room
   obtain ⟨all, listed, run⟩ := forth
-  have list := sp.hops g (by simpa using (flow_known known).1) all listed
-  simp only [forwardHops, on, Option.bind_some, at', Option.filter_some, routed, ↓reduceIte, Option.map_some, collect, Result.match.ok,
+  have list := sp.hops g (by simpa using (flow_known known).1) _ all listed
+  simp only [routeHops, on, Option.bind_some, at', Option.filter_some, routed, ↓reduceIte, Bool.not_not, collect, Result.match.ok,
     Option.bind_eq_bind] at list
   have pairs := List.mapM_eq_some_iff_forall₂.mp list
   refine ⟨_, out, room, collect, fun hop mem => ?_⟩
@@ -836,11 +802,11 @@ theorem walks_of (one : HostArm.OneSender im) (notes : n.Notes note) (reads : No
     exact ⟨z, w, sent_of own, (more.along (.refl n) (fun x y => x.trans y) fun _ _ _ here => (sent_of here).later notes).trans
       (after.along (.refl n) (fun x y => x.trans y) fun _ _ _ here => table here)⟩
   refine ⟨fun q mem travels has f' found => ?_, fun q mem route none' => ?_, fun s inS g inG busy off f' found => ?_,
-    fun s inS g inG busy routes => ?_, fun s inS row inRow cause f' found => ?_⟩
+    fun s inS g inG busy routes => ?_, fun s inS row inRow cause => ?_⟩
   · obtain ⟨x, y, _, _, _, here, after⟩ := packets.each q mem
     have later := (after.along (.refl n) (fun x y => x.trans y) fun _ _ _ here => (Packed.of here).later notes).trans rest
-    -- A packet with a path is data of a sprayed flow.
-    have own {way : spray.DecodedPath} (is : imagePath im q.id = some way) : kindOf q.kind = .data ∧ f'.route.val ≠ [] := by
+    -- A packet with a path travels on the service lane.
+    have own {way : spray.DecodedPath} (is : imagePath im q.id = some way) : (kindOf q.kind).deliveryLane = some .service ∧ f'.route.val ≠ [] := by
       obtain ⟨plan, plan'⟩ : ∃ plan, im.spray = some plan := by
         cases plan' : im.spray with
         | none => rw [imagePath_off plan'] at is; cases is
@@ -849,7 +815,7 @@ theorem walks_of (one : HostArm.OneSender im) (notes : n.Notes note) (reads : No
       obtain ⟨data, plan2, entry, two, at', routed⟩ := sprays_iff.mp (path_sprays sp.ids mem is)
       cases Option.some.inj (plan'.symm.trans two)
       obtain ⟨inF, id⟩ := flow_known found
-      exact ⟨by rw [forward_kind] at data; exact of_decide_eq_true data, sp.linked (by simpa using inF) (by rw [id]; exact at') routed⟩
+      exact ⟨choice_lane data, sp.linked (by simpa using inF) (by rw [id]; exact at') routed⟩
     cases Packed.of here with
     | computes own' token still =>
       have none' := reads.computes q mem own' f' found
@@ -886,7 +852,7 @@ theorem walks_of (one : HostArm.OneSender im) (notes : n.Notes note) (reads : No
         cases k : q.kind <;> rw [k] at ends data <;> simp only [validate.packet_terminal, ok.injEq] at ends <;>
           first
             | (subst ends; simp [trip, kindOf]; done)
-            | simp [kindOf] at data
+            | simp [kindOf, PacketKind.deliveryLane] at data
       | none =>
       obtain ⟨_, route⟩ | ⟨choice, chosen, _⟩ := taken
       case inr =>
@@ -910,8 +876,8 @@ theorem walks_of (one : HostArm.OneSender im) (notes : n.Notes note) (reads : No
     have later := (after.along (.refl n) (fun x y => x.trans y) fun _ _ _ here => (Packed.of here).later notes).trans rest
     cases Packed.of here with
     | computes own => exact absurd (reads.computes q mem own f' found) (sp.linked (by simpa using inF) (by rw [id]; exact at') routed)
-    | token _ is => cases k : q.kind <;> simp [image.PacketKind.is_timer_token, k, forward, image.PacketKind.is_data] at is data
-    | control _ is => cases k : q.kind <;> simp [image.PacketKind.is_control_frame, k, forward, image.PacketKind.is_data] at is data
+    | token _ is => cases k : q.kind <;> simp [image.PacketKind.is_timer_token, k, needsChoice, forward, image.PacketKind.is_data] at is data
+    | control _ is => cases k : q.kind <;> simp [image.PacketKind.is_control_frame, k, needsChoice, forward, image.PacketKind.is_data] at is data
     | walked g _ _ _ _ _ _ taken =>
       obtain ⟨fixed, _⟩ | ⟨choice, chosen, _⟩ := taken
       · have paths := reads.paths q mem g _ fixed
@@ -924,12 +890,12 @@ theorem walks_of (one : HostArm.OneSender im) (notes : n.Notes note) (reads : No
       simp only [none', route, ↓reduceIte] at paths
       obtain ⟨_, same', listed⟩ := paths
       cases same'
-      have fan := sp.fans is notes (id ▸ found) (by simp [fanned, is, id, at', routed]) (Nat.le_refl q.size_bytes.val) ⟨all, listed, run⟩ later
+      have fan := sp.fans is notes (id ▸ found) (by simp [fanned, is, id, at', routed]) (Nat.le_refl q.size_bytes.val) (forward q.kind) ⟨all, listed, run⟩ later
       rw [id] at fan
       exact fan f' found
   · obtain ⟨x, y, ⟨f, least, z, flow, size, forth, _⟩, later⟩ := sent s inS g inG
     cases (Option.some.inj (flow.symm.trans found))
-    have small := least_fixed size (reads.counted s inS g inG busy)
+    have small := least_fixed size
     simp only [busy, not_false_eq_true, decide_true] at forth
     refine ⟨f'.route.deref, f'.target, least, false, note, z, y, by simp [trip], small, notes, ?_, later⟩
     cases plan' : im.spray with
@@ -948,15 +914,14 @@ theorem walks_of (one : HostArm.OneSender im) (notes : n.Notes note) (reads : No
     simp only [busy, not_false_eq_true, decide_true] at forth
     have id := (flow_known flow).2
     have fan := (spreads plan plan').fans plan' notes (id ▸ flow) (id ▸ routes)
-      (least_fixed size (reads.counted s inS g inG busy)) forth later
+      (least_fixed size) true forth later
     rw [id] at fan
     exact fan
   · obtain ⟨t, inT, g, inG, own, answer⟩ := reads.answered s inS row inRow
     obtain ⟨x, y, is, later⟩ := sent t inT g inG
     obtain ⟨f, least, z, flow, _, forth, o, asked, _, back⟩ := is
     rw [own] at flow
-    cases (Option.some.inj (flow.symm.trans found))
-    obtain ⟨bytes, caused, eq, small⟩ := answer f' (by rw [own]; exact flow)
+    obtain ⟨bytes, caused, eq, small⟩ := answer f (by rw [own]; exact flow)
     cases same (asked.symm.trans eq)
     obtain ⟨live, busy, resident, walk⟩ := back _ _ rfl
     obtain rfl : live = true := by
@@ -964,7 +929,29 @@ theorem walks_of (one : HostArm.OneSender im) (notes : n.Notes note) (reads : No
       · cases HostArm.OneSender.single one u inU g' inG' t inT g inG (own'.trans own.symm)
         exact busy busy'
       · exact resident (by rw [(flow_known flow).2, ← own']; exact reads.resident q mem kind)
-    exact ⟨f'.reverse_route.deref, f'.source, bytes, false, note, x, z, by simp [trip], small, notes, walk, (forth.later notes).trans later⟩
+    have tail := (forth.later notes).trans later
+    have id := (flow_known flow).2
+    split
+    next routes =>
+      obtain ⟨plan, plan'⟩ : ∃ plan, im.spray = some plan := by
+        cases is : im.spray with
+        | none => simp [fanned, is] at routes
+        | some plan => exact ⟨plan, rfl⟩
+      obtain rfl : spread = true := by rw [← on, plan']; rfl
+      have fan := (spreads plan plan').fans plan' notes (id ▸ flow) (id ▸ routes) small false walk tail
+      rw [id] at fan
+      exact fan
+    next off =>
+      intro f' found
+      cases Option.some.inj (flow.symm.trans found)
+      refine ⟨f.reverse_route.deref, f.source, bytes, false, note, x, z, by simp [trip], small, notes, ?_, tail⟩
+      cases plan' : im.spray with
+      | none =>
+        obtain rfl : spread = false := by rw [← on, plan']; rfl
+        exact walk
+      | some plan =>
+        obtain rfl : spread = true := by rw [← on, plan']; rfl
+        exact (spreads plan plan').plain plan' notes (by simpa using (flow_known flow).1) (by simpa [id] using off) walk
 
 end Walks
 

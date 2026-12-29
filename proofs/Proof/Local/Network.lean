@@ -29,7 +29,7 @@ def net : image.SimulationImage :=
 /-- A host with the link `link`, the packets `queue` and the packet `busy` in service. -/
 def host (link : U64) (queue : List U64) (busy : Option U64) (n : U64) : image.HostState :=
   { egress_link := link, queue := ⟨queue, queue.length⟩, in_service := busy, tx_ready_pending := false,
-    generators := vec [], stages := vec [], tcp_receivers := slice [], dcqcn_receivers := none, roce_receivers := none,
+    generators := vec [], stages := vec [], tcp_receivers := slice [], roce_receivers := none,
     roce_selective := none, swift_receivers := none, pfc := none, next_origin_seq := n, next_payload_seq := n,
     sourced_packets := n, departed_packets := 0#u64, received_packets := 0#u64 }
 def seat : stage_index.HostStageSlot := ⟨⟨.Many (vec []), .Many (vec []), none, ()⟩, (), (), ()⟩

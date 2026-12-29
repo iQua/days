@@ -1,6 +1,6 @@
 //! Per-packet spraying and entropy-based multipath selection (R26).
 //!
-//! Follows Ultra Ethernet Specification 1.0.2 (January 2026) §§3.5.10.1,
+//! Follows Ultra Ethernet Specification 1.0.2 (January 2026) §§3.5.12.2, 3.5.12.7,
 //! 3.6.16.1, and 3.6.16.3–3.6.16.4.
 //!
 //! Every selection, permutation, feedback FIFO, path-decoding, and channel-union
@@ -30,7 +30,7 @@ pub const TAG_OFFSET: u64 = 0x5350_5241_595f_4f46;
 pub const TAG_STRIDE: u64 = 0x5350_5241_595f_5354;
 pub const TAG_HOP: u64 = 0x5350_5241_595f_4850;
 
-/// Canonical direction word for forward data traffic (feedback stays unsprayed on `reverse_route`).
+/// Data and its replies use the same direction word to hash the original endpoints.
 pub const DIR_FORWARD: u64 = 0;
 
 /// Sentinel index for empty head/tail/prev/next slots in the feedback blocked-EV FIFO.
@@ -164,6 +164,14 @@ pub struct SprayFlowState {
     pub feedback: Option<SprayFeedbackState>,
 }
 
+impl SprayFlowState {
+    /// Hash the original endpoints first. The same rank visits the switches in reverse.
+    pub fn slots(&self, reply: bool) -> (usize, usize) {
+        let (src, dst) = (self.src_slot as usize, self.dst_slot as usize);
+        if reply { (dst, src) } else { (src, dst) }
+    }
+}
+
 /// Immutable per-packet spray choice (path rank or entropy value), keyed by `PayloadId`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -189,7 +197,7 @@ pub struct SprayImage {
 pub struct SprayRunState {
     pub flows: Vec<SprayFlowState>,
     pub packet_choices: Vec<SprayPacketChoice>,
-    /// Full observation only: the choice of every data packet with a departure or an arrival
+    /// Full observation only: the choice of every data packet or reply with a departure or an arrival
     /// row, by ascending payload. A packet's path follows from its choice, not from
     /// `FlowDescriptor::route`.
     pub observed_choices: Vec<SprayPacketChoice>,

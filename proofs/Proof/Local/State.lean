@@ -64,6 +64,10 @@ end tables
 
 /-! ## The host -/
 
+/-- Expose the link state while keeping the rest of the host together. -/
+theorem host_link (s : image.HostState) : ∃ (base : image.HostState) (pfc : Option image.HostPfcState), s = { base with pfc := pfc } :=
+  ⟨s, s.pfc, rfl⟩
+
 abbrev Lent := Option Host × (Option Host → scalar.HostStore)
 
 /-- Storing the host that was read changes nothing. -/

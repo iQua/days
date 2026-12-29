@@ -1,8 +1,6 @@
-//! Device DCQCN reaction and notification points must reproduce Scalar's complete state.
-//!
-//! Checkpoints exercise in-flight CNPs, blocked pacing tokens and armed controllers with
-//! pending rate changes. The DCQCN fixtures in `configs/dcqcn/` with zero XOFF thresholds
-//! have their inert PFC state stripped to isolate the controller.
+//! Device DCQCN controllers on RoCE queue pairs must reproduce Scalar's complete state.
+//! Resume with marked ACKs in flight and rate changes pending, including feedback
+//! coincident with a controller timer under PFC.
 
 #![cfg(any(
     feature = "cuda",
@@ -14,7 +12,7 @@ use std::path::PathBuf;
 
 use days::scenario::compile_config;
 use days_executor::{
-    FlowGeneratorKind, GeneratorStatus, ObservationMode, PacketKind, RunResult, SimulationImage,
+    FlowGeneratorKind, ObservationMode, PacketDescriptor, PacketKind, RunResult, SimulationImage,
     run_scalar_with_observations,
 };
 
@@ -23,46 +21,6 @@ fn lower(name: &str) -> SimulationImage {
         .join("configs")
         .join(name);
     compile_config(&path).unwrap_or_else(|error| panic!("{} must lower: {error}", path.display()))
-}
-
-/// Removes PFC state whose every monitor is disabled (XOFF zero) and whose pause sets are empty,
-/// together with the reverse PFC control channels, which lowering appends after every flow
-/// channel. With no enabled priority the PFC paths are semantic no-ops, so the result is the same
-/// DCQCN scenario without PFC state.
-fn strip_inert_pfc(mut image: SimulationImage) -> SimulationImage {
-    let mut control_channels = image
-        .switch_states
-        .iter()
-        .flat_map(|state| &state.queues)
-        .filter_map(|queue| queue.pfc_state())
-        .flat_map(|pfc| &pfc.ingresses)
-        .map(|ingress| ingress.control_channel_index as usize)
-        .collect::<Vec<_>>();
-    control_channels.sort_unstable();
-    let first = image.channels.len() - control_channels.len();
-    assert_eq!(
-        control_channels,
-        (first..image.channels.len()).collect::<Vec<_>>(),
-        "PFC control channels must be the channel-table suffix"
-    );
-    image.channels.truncate(first);
-    for queue in image
-        .switch_states
-        .iter_mut()
-        .flat_map(|state| &mut state.queues)
-    {
-        if let Some(pfc) = queue.pfc_state() {
-            assert!(
-                pfc.ingresses
-                    .iter()
-                    .all(|ingress| ingress.xoff_threshold_bytes == [0; 8])
-                    && pfc.paused_by_controller.iter().all(|set| set.is_empty()),
-                "only inert PFC state may be stripped"
-            );
-            queue.pfc = None;
-        }
-    }
-    image
 }
 
 fn checkpoint_image(original: &SimulationImage, checkpoint: &RunResult) -> SimulationImage {
@@ -84,99 +42,101 @@ fn scalar(image: &SimulationImage, horizon: Option<u64>) -> RunResult {
     expected
 }
 
-/// Sample the single-flow and CNP-heavy multi-hop runs every `step` ns. Include a one-second
-/// run and two cases where CNPs coincide with alpha ticks, a rate increase or a pending
-/// decrease check. Resume both coincidence cases at 1.7 ms with the controllers armed.
+/// Replay the first 4 ms of the long trace from several cuts, including 146 us
+/// between the first two congestion echoes. At 3 ms all four controllers in
+/// each timer-coincidence fixture are armed.
 fn dcqcn_images() -> Vec<(String, SimulationImage)> {
-    let single_flow_dcqcn = lower("dcqcn/dcqcn_single_flow.toml");
-    let multi = strip_inert_pfc(lower("dcqcn/dcqcn_multi_zero_xoff.toml"));
-    let one_second = strip_inert_pfc(lower("dcqcn/dcqcn_1s_zero_xoff.toml"));
-    let coincident = strip_inert_pfc(lower("dcqcn_controller/dcqcn_mlx_coincident.toml"));
-    let pending = strip_inert_pfc(lower("dcqcn_controller/dcqcn_mlx_coincident_pending.toml"));
-    let mut images = vec![
-        ("dcqcn_single_flow".to_owned(), single_flow_dcqcn.clone()),
-        ("dcqcn_multi".to_owned(), multi.clone()),
-        ("dcqcn_1s".to_owned(), one_second),
-        ("dcqcn_mlx_coincident".to_owned(), coincident.clone()),
-        ("dcqcn_mlx_coincident_pending".to_owned(), pending.clone()),
-    ];
-    for (name, image, step) in [
-        ("dcqcn_single_flow", &single_flow_dcqcn, 25_000),
-        ("dcqcn_multi", &multi, 9_000_000),
+    let one_second = lower("leanguard/dcqcn_active_100k.toml");
+    let mut multi = one_second.clone();
+    multi.stop_time_ns = 4_000_000;
+    let mut images = Vec::new();
+    for (name, image, cuts) in [
+        (
+            "dcqcn_single_flow",
+            lower("leanguard/testgen/dcqcn_single_flow.toml"),
+            &[600, 1_000, 4_000, 8_000, 25_000, 75_000][..],
+        ),
+        (
+            "dcqcn_multi",
+            multi,
+            &[146_000, 500_000, 1_000_000, 1_500_000],
+        ),
+        (
+            "dcqcn_mlx_coincident_qp",
+            lower("dcqcn_controller/dcqcn_mlx_coincident_qp.toml"),
+            &[3_000_000],
+        ),
+        (
+            "dcqcn_mlx_coincident_grid_qp",
+            lower("dcqcn_controller/dcqcn_mlx_coincident_grid_qp.toml"),
+            &[3_000_000],
+        ),
     ] {
-        let mut horizon = step;
-        while horizon < image.stop_time_ns {
-            let prefix = run_scalar_with_observations(image, Some(horizon), ObservationMode::Full)
-                .expect("checkpoint prefix must run");
+        for &horizon in cuts {
+            let prefix =
+                run_scalar_with_observations(&image, Some(horizon), ObservationMode::Summary)
+                    .expect("checkpoint prefix must run");
             images.push((
                 format!("{name}@{horizon}"),
-                checkpoint_image(image, &prefix),
+                checkpoint_image(&image, &prefix),
             ));
-            horizon += step;
         }
+        images.push((name.to_owned(), image));
     }
-    for (name, image) in [
-        ("dcqcn_mlx_coincident", &coincident),
-        ("dcqcn_mlx_coincident_pending", &pending),
-    ] {
-        let horizon = 1_700_000;
-        let prefix = run_scalar_with_observations(image, Some(horizon), ObservationMode::Full)
-            .expect("checkpoint prefix must run");
-        images.push((
-            format!("{name}@{horizon}"),
-            checkpoint_image(image, &prefix),
-        ));
-    }
+    images.push(("dcqcn_1s".to_owned(), one_second));
     images
 }
 
 #[test]
-fn dcqcn_fixtures_exercise_the_controller_and_carry_no_pfc_state() {
-    for (name, image) in dcqcn_images() {
-        assert!(
-            image
-                .switch_states
-                .iter()
-                .flat_map(|state| &state.queues)
-                .all(|queue| queue.pfc.is_none()),
-            "{name}"
-        );
-        days_executor::validate(&image, days_executor::Backend::Scalar)
+fn dcqcn_fixtures_exercise_ecn_echoes_and_pending_decreases() {
+    let images = dcqcn_images();
+    for (name, image) in &images {
+        days_executor::validate(image, days_executor::Backend::Scalar)
             .unwrap_or_else(|error| panic!("{name} must validate: {error}"));
+        let switch_pfc = image
+            .switch_states
+            .iter()
+            .flat_map(|s| &s.queues)
+            .any(|q| q.pfc.is_some());
+        assert_eq!(switch_pfc, name.starts_with("dcqcn_mlx_"), "{name}");
     }
-    let multi = scalar(
-        &strip_inert_pfc(lower("dcqcn/dcqcn_multi_zero_xoff.toml")),
-        None,
-    );
-    let cnps = multi
-        .observed_packets
-        .iter()
-        .filter(|packet| matches!(packet.kind, PacketKind::DcqcnCnp(_)))
-        .count();
-    assert_eq!(cnps, 195, "the multi-hop fixture must stay CNP-heavy");
-}
-
-/// `configs/dcqcn_controller/dcqcn_mlx_blocked.toml` earns less than one packet per tick. At 1.7 ms a
-/// source is blocked with its controller armed. Lazy controller updates leave the pacing
-/// chain as the source's only live timer.
-fn blocked_dcqcn_checkpoint() -> SimulationImage {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("configs/dcqcn_controller/dcqcn_mlx_blocked.toml");
-    let image = compile_config(&path).expect("the blocked-source fixture lowers");
-    let prefix = run_scalar_with_observations(&image, Some(1_700_000), ObservationMode::Full)
-        .expect("checkpoint prefix must run");
-    assert!(
-        prefix
+    let marked_ack = |p: &PacketDescriptor| matches!(p.kind, PacketKind::RoceAck(a) if a.ce_echo);
+    let pending_decrease = |image: &SimulationImage| {
+        image
             .host_states
             .iter()
-            .flat_map(|state| &state.generators)
-            .any(|generator| {
-                matches!(generator.kind, FlowGeneratorKind::Dcqcn(dcqcn) if dcqcn.controller.armed)
-                    && generator.next_emission.status == GeneratorStatus::Blocked
+            .flat_map(|host| &host.generators)
+            .any(|g| {
+                matches!(g.kind, FlowGeneratorKind::Roce(pair)
+                if pair.controller.armed && pair.controller.decrease_pending)
+            })
+    };
+    for fixture in [
+        "dcqcn_single_flow",
+        "dcqcn_multi",
+        "dcqcn_mlx_coincident_qp",
+        "dcqcn_mlx_coincident_grid_qp",
+    ] {
+        assert!(
+            images.iter().any(|(name, image)| {
+                name.starts_with(fixture)
+                    && image.initial_packets.iter().any(marked_ack)
+                    && pending_decrease(image)
             }),
-        "the checkpoint has a Blocked source with an armed controller"
-    );
-    checkpoint_image(&image, &prefix)
+            "{fixture} must resume with an ECN echo and a pending decrease"
+        );
+    }
+    let (_, multi) = images
+        .iter()
+        .find(|(name, _)| name == "dcqcn_multi")
+        .unwrap();
+    let echoes = scalar(multi, None)
+        .observed_packets
+        .iter()
+        .filter(|packet| marked_ack(packet))
+        .count();
+    // At 4 ms, 384 marked ACKs have reached the senders and two are in flight.
+    assert_eq!(echoes, 386, "the multi-hop path must stay feedback-heavy");
 }
 
 /// At 6.42 ms, a queue pair in `roce_gbn_lossy` has an armed controller, pacing tick and
@@ -201,41 +161,13 @@ fn armed_queue_pair_checkpoint() -> SimulationImage {
     checkpoint_image(&image, &prefix)
 }
 
-#[test]
-fn the_blocked_checkpoint_validates_and_owns_one_live_timer_chain() {
-    let image = blocked_dcqcn_checkpoint();
-    days_executor::validate(&image, days_executor::Backend::Scalar)
-        .expect("the checkpoint must validate");
-    let timers = image
-        .initial_events
-        .iter()
-        .filter(|event| event.kind == days_executor::EventKind::PacingTimer)
-        .count();
-    let active_sources = image
-        .host_states
-        .iter()
-        .flat_map(|state| &state.generators)
-        .filter(|generator| {
-            matches!(generator.kind, FlowGeneratorKind::Dcqcn(_))
-                && matches!(
-                    generator.next_emission.status,
-                    GeneratorStatus::Scheduled | GeneratorStatus::Blocked
-                )
-        })
-        .count();
-    assert_eq!(
-        timers, active_sources,
-        "each active source's pacing chain is its only live timer"
-    );
-}
-
-/// The DCQCN planner terms (packet and CNP counts, the timer chain, the CNP feedback minimum) agree between the precomputed and legacy capacity modes.
+/// Queue-pair data, ACKs and timers must have the same capacities in both planner modes.
 #[cfg(all(feature = "test", any(feature = "cuda", feature = "cuda-planner-test")))]
 #[test]
 fn cuda_dcqcn_planner_is_bit_equal_to_legacy_planning() {
     use days_executor::{CudaConfig, assert_cuda_planner_bit_equal_for_testing};
     let mut images = dcqcn_images();
-    images.push(("blocked checkpoint".to_owned(), blocked_dcqcn_checkpoint()));
+    images.push(("armed queue pair".to_owned(), armed_queue_pair_checkpoint()));
     for (name, image) in images {
         for streams_enabled in [true, false] {
             for observation_mode in [ObservationMode::Summary, ObservationMode::Full] {
@@ -333,7 +265,7 @@ mod cuda {
 fn metal_dcqcn_planner_is_bit_equal_to_legacy_planning() {
     use days_executor::{MetalConfig, assert_metal_planner_bit_equal_for_testing};
     let mut images = dcqcn_images();
-    images.push(("blocked checkpoint".to_owned(), blocked_dcqcn_checkpoint()));
+    images.push(("armed queue pair".to_owned(), armed_queue_pair_checkpoint()));
     for (name, image) in images {
         for streams_enabled in [true, false] {
             for observation_mode in [ObservationMode::Summary, ObservationMode::Full] {

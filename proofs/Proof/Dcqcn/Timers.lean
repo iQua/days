@@ -543,10 +543,10 @@ private theorem shipped_late (calls : List (Call U64)) (s : DcqcnController)
     · rw [List.foldlM_cons, hr]; simpa using hl
     · rw [hle, he]; rfl
 
-/-- From the shipped Rust to the machine with three timers. A controller in a valid state (the
-validator accepts no other: `controller_state_ok`, `sender_admitted`) receives any sequence of feedbacks
-and advances with times that do not decrease. Every call returns, the state is valid again, and it
-agrees with the machine at every later bound; `settle` returns the machine's state in every field. -/
+/-- Starting from a controller accepted by `controller_state_ok`, the shipped Rust handles
+any sequence of feedbacks and advances with nondecreasing times. Every call returns a valid
+state that agrees with the three timers at every later bound. After `settle`, every field
+agrees with the timer machine. -/
 theorem shipped_timers (s : DcqcnController) (calls : List (Call U64)) (bound : U64)
     (hc : validConfig (cfg s.config) = true) (hs : validState (cfg s.config) (state s) = true)
     (sorted : (calls.map (·.time.val)).Pairwise (· ≤ ·))

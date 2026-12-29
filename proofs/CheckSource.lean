@@ -12,8 +12,7 @@ def main (args : List String) : IO Unit := do
   let actual ← IO.ofExcept (Json.parse text >>= fromJson? (α := Capture))
   if h : actual = captured then
     have _proof : Realized actual := h.symm ▸ applies
-    let steps := actual.constants.foldl (fun n run => n + (pairs run.steps).length) 0 +
-      (pairs actual.rate.steps).length
+    let steps := actual.constants.foldl (fun n run => n + (pairs run.steps).length) 0
     IO.println s!"PASS {steps} source steps"
   else
     throw (IO.userError s!"source witness mismatch: {repr actual}")

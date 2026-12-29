@@ -18,14 +18,13 @@ use days_executor::{
 };
 
 /// One image of each `tcp_state` composition: queue pairs only (with and without a window, and
-/// with checkpoint-free resident packets), TCP with queue pairs, DCQCN rows, stages over RoCE, over
+/// with checkpoint-free resident packets), TCP with queue pairs, stages over RoCE, over
 /// RoCE and TCP, and with compute stages, and an open-loop image.
 const FIXTURES: &[&str] = &[
     "configs/roce/roce_gbn_lossy.toml",
     "configs/roce/roce_lossless_pfc.toml",
     "configs/dcqcn_controller/dcqcn_mlx_window.toml",
     "configs/host_pfc/host_pfc_multi_qp_tcp.toml",
-    "configs/dcqcn/dcqcn_1s_zero_xoff.toml",
     "configs/roce/roce_ring_allreduce_lossless.toml",
     "configs/roce/roce_tcp_mixed_collectives.toml",
     "tests/fixtures/tree_witness.toml",
@@ -179,7 +178,6 @@ const STAGELESS_PLAN_BYTES: &[(&str, usize, usize)] = &[
         1_417_280,
         1_417_256,
     ),
-    ("configs/dcqcn/dcqcn_1s_zero_xoff.toml", 261_120, 261_096),
     ("configs/roce/roce_lossless_pfc.toml", 855_120, 855_096),
     ("configs/roce/roce_gbn_lossy.toml", 668_752, 668_728),
     (

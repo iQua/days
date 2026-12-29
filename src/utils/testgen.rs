@@ -166,8 +166,6 @@ pub const DAYS_DCQCN_COVERPOINTS: &[&str] = &[
     "increase_odd_average_floor",
     "rate_clamped_min",
     "target_clamped_max",
-    "tick_idle",
-    "tick_rate_update",
 ];
 
 pub const DAYS_AQM_COVERPOINTS: &[&str] = &[
@@ -210,11 +208,11 @@ pub const DAYS_DRR_COVERPOINTS: &[&str] = &[
     "deficit_positive_remaining",
     "deficit_reset_on_drain",
     "multi_class_eligible",
-    "multi_wrap_grant",
     "other_class_accumulates_deficit",
-    "scan_advance_no_wrap",
+    "scan_moves_without_wrap",
     "scan_steps_zero",
-    "single_wrap_grant",
+    "scan_wraps_multiple_times",
+    "scan_wraps_once",
 ];
 
 pub const DAYS_WFQ_COVERPOINTS: &[&str] = &[
@@ -290,10 +288,10 @@ pub const DAYS_PROTOCOL_REGISTRY: &[DaysProtocolSpec] = &[
         protocol: TargetProtocol::Dcqcn,
         name: "dcqcn",
         checker_exe: "days_dcqcn_check",
-        subcommand: Some("trace"),
-        checker_ids: &["days_dcqcn_check:trace", "days_dcqcn_check"],
+        subcommand: None,
+        checker_ids: &["days_dcqcn_check"],
         trace_file: "dcqcn_events.csv",
-        seed_tags: &["has_dcqcn_flows", "has_roce_dcqcn_flows"],
+        seed_tags: &["has_roce_dcqcn_flows"],
         coverpoints: DAYS_DCQCN_COVERPOINTS,
     },
     DaysProtocolSpec {
@@ -620,10 +618,6 @@ pub enum Mutation {
     TweakDcqcnClampTargetRate {
         from: bool,
         to: bool,
-    },
-    TweakDcqcnPacingIntervalNs {
-        from: u64,
-        to: u64,
     },
     TweakTcpCcAlgorithm {
         from: String,
@@ -2191,10 +2185,7 @@ fn mutate_dcqcn_targeted(
     rng: &mut StdRng,
     goal: &[String],
 ) -> Vec<Mutation> {
-    // DCQCN config surface (from configs/*dcqcn*.toml):
-    // - flow.traffic.dcqcn: rate_gbps, min_rate_gbps, max_rate_gbps, g, ai_rate_gbps,
-    //   hai_rate_gbps, mi_factor, rtt_ns, cnp_interval_ns, pacing_interval_ns, cnp_priority
-    // - switch: drop="ECN_THRESHOLD", ecn_threshold
+    // Legacy DCQCN and ECN threshold mutations.
     let mut mutations = Vec::new();
     let mutators: Vec<fn(&mut toml::Value, &mut StdRng) -> Option<Mutation>> = vec![
         mutate_dcqcn_cnp_interval,
@@ -2580,7 +2571,6 @@ fn cal_dcqcn_fast_recovery(
             "fast_recovery_times",
             1,
             u64::from(steps),
-            false,
             |f, t| Mutation::TweakDcqcnFastRecoveryTimes {
                 from: f as u32,
                 to: t as u32,
@@ -2597,7 +2587,7 @@ fn cal_dcqcn_rp_timer(
     reason: impl Into<String>,
 ) -> Option<CalibrationChange> {
     cal_step(
-        set_days_dcqcn_u64(config, "rp_timer_ns", 900_000, ns.max(1), false, |f, t| {
+        set_days_dcqcn_u64(config, "rp_timer_ns", 900_000, ns.max(1), |f, t| {
             Mutation::TweakDcqcnRpTimerNs { from: f, to: t }
         }),
         "rp_timer_ns",
@@ -2616,27 +2606,9 @@ fn cal_dcqcn_decrease_interval(
             "rate_decrease_interval_ns",
             4_000,
             ns.max(1),
-            false,
             |f, t| Mutation::TweakDcqcnDecreaseIntervalNs { from: f, to: t },
         ),
         "rate_decrease_interval_ns",
-        reason,
-    )
-}
-
-fn cal_dcqcn_cnp_interval(
-    config: &mut toml::Value,
-    ns: u64,
-    reason: impl Into<String>,
-) -> Option<CalibrationChange> {
-    cal_step(
-        set_days_dcqcn_u64(config, "cnp_interval_ns", 0, ns, true, |f, t| {
-            Mutation::TweakDcqcnCnpIntervalNs {
-                from: f as f64,
-                to: t as f64,
-            }
-        }),
-        "cnp_interval_ns",
         reason,
     )
 }
@@ -2652,7 +2624,6 @@ fn cal_dcqcn_alpha_interval(
             "alpha_resume_interval_ns",
             1_000,
             ns.max(1),
-            false,
             |f, t| Mutation::TweakDcqcnAlphaIntervalNs { from: f, to: t },
         ),
         "alpha_resume_interval_ns",
@@ -2745,17 +2716,10 @@ fn calibrate_dcqcn(
 
     if missing("feedback_decrease_gated") {
         if summary.feedback_rows < 2 {
-            return cal_dcqcn_cnp_interval(
+            return calibrate_dcqcn_trigger_feedback(
                 config,
-                (dec_ns / 2).clamp(500, 2_000),
-                "shorten CNP interval to produce back-to-back feedbacks",
-            )
-            .or_else(|| {
-                calibrate_dcqcn_trigger_feedback(
-                    config,
-                    "increase feedback count for feedback_decrease_gated",
-                )
-            });
+                "increase feedback count for feedback_decrease_gated",
+            );
         }
         let gap = summary.min_feedback_gap_ns.unwrap_or(dec_ns);
         if dec_ns <= gap {
@@ -2767,12 +2731,7 @@ fn calibrate_dcqcn(
                 return Some(c);
             }
         }
-        return cal_dcqcn_cnp_interval(
-            config,
-            (dec_ns / 4).max(500),
-            "deliver second feedback while decrease is pending",
-        )
-        .or_else(|| cal_extend_flow(config, 60_000, "extend flow for back-to-back feedbacks"));
+        return cal_extend_flow(config, 60_000, "extend flow for back-to-back feedbacks");
     }
 
     if summary.total_decrease_cuts == 0 {
@@ -2910,17 +2869,10 @@ fn calibrate_dcqcn(
             }
         }
         if summary.feedback_rows < 2 || iter.is_multiple_of(2) {
-            if let Some(c) = cal_dcqcn_cnp_interval(
+            if let Some(c) = calibrate_dcqcn_trigger_feedback(
                 config,
-                (dec_ns / 2).clamp(500, 2_000),
-                "reopen decreasePending on aligned grid via feedback after first cut",
-            )
-            .or_else(|| {
-                calibrate_dcqcn_trigger_feedback(
-                    config,
-                    "increase feedback frequency for coincident_increase_decrease",
-                )
-            }) {
+                "increase feedback frequency for coincident_increase_decrease",
+            ) {
                 return Some(c);
             }
         }
@@ -2980,12 +2932,7 @@ fn calibrate_dcqcn(
                 return Some(c);
             }
         }
-        return cal_dcqcn_cnp_interval(
-            config,
-            1_000,
-            "increase cuts to produce odd current/target pair",
-        )
-        .or_else(|| cal_extend_flow(config, 80_000, "extend flow for odd-rate increase average"));
+        return cal_extend_flow(config, 80_000, "extend flow for odd-rate increase average");
     }
 
     if missing("additive_increase") {

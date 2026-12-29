@@ -101,10 +101,6 @@ mutate packet-owner executor/src/validate/pfc/reserve.rs Reserved.owned_from \
 mutate hop-walk executor/src/validate/route.rs Covered.walk_notes \
   '        let link = link_at(links, path[step]).expect("route links were resolved before validation");' \
   '        let link = link_at(links, path[0]).expect("route links were resolved before validation");' ''
-# The last packet of a flow carries the bytes that are left.
-mutate last-packet executor/src/scalar/source.rs Sizes.successor \
-  '                (payload, rate.packet_size_bytes.min(remaining))' \
-  '                (payload, rate.packet_size_bytes)' ''
 # An ACK has the size that the receiver declares, not that of the data.
 mutate ack-size executor/src/scalar/tcp.rs Sizes.tcp_ack \
   '        size_bytes: receiver.ack_size_bytes,' '        size_bytes: packet.size_bytes,' ''
@@ -200,34 +196,6 @@ mutate selective-timer executor/src/scalar/host.rs SelectiveFeedback.heard_settl
   '        self.supersede(node.id, token, outcome.timers.superseded_ns);' \
   '        self.supersede(node.id, token, None);' \
   ''
-# A CNP ends at the source.
-mutate cnp-kept executor/src/scalar/host.rs FeedbackArrival.cnp_does \
-  '                    .push(crate::MechanismTransitionRecord::Dcqcn(row));
-            }
-        }
-        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)' \
-  '                    .push(crate::MechanismTransitionRecord::Dcqcn(row));
-            }
-        }
-        Ok(())' \
-  'Application type mismatch'
-# A CNP wakes a host only if no packet is in service.
-mutate cnp-wake executor/src/scalar/host.rs DcqcnData.dcqcn_does \
-  '                &mut state.sourced_packets,
-                state.in_service,
-                &mut state.tx_ready_pending,
-            )?
-        };
-        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
-        match cnp {' \
-  '                &mut state.sourced_packets,
-                None,
-                &mut state.tx_ready_pending,
-            )?
-        };
-        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
-        match cnp {' \
-  'Application type mismatch'
 # An ACK wakes a host only if no packet is in service.
 mutate reply-wake executor/src/scalar/host.rs RoceData.roce_data_does \
   '                state.in_service.is_none(),
@@ -308,14 +276,6 @@ mutate compute-token executor/src/scalar/host.rs StageDone.compute_ticked \
 mutate message-target executor/src/scalar/host.rs StageDone.notify_ticked \
   '        let child = stage::delivery(parent, target, lane_ns)?;' \
   '        let child = stage::delivery(parent, node.id, lane_ns)?;' 'Application type mismatch'
-# A DCQCN source that has more to send arms its next tick.
-mutate dcqcn-next executor/src/scalar/host.rs SourceHost.dcqcn_hosted \
-  '            record,
-        )?;
-        let next = pacing_tick(node.id, tick.next);' \
-  '            record,
-        )?;
-        let next = pacing_tick(node.id, None);' 'Application type mismatch'
 # The card looks at all eight classes.
 mutate card-classes executor/src/scalar/card.rs HostCard.scan_loop \
   '    while class < 8 {' \
@@ -438,16 +398,6 @@ mutate first-step executor/src/validate/placement.rs StartSpray.Offered \
   '    let mut step = 1;
     while step < path.len() {
         if leaves(' ''
-# The tick of a rate source injects the packet of the timer.
-mutate spray-tick executor/src/scalar/host.rs SprayTick.stored_tick \
-  '                self.spray_commit_injection(packet.flow, packet.id, parent.key.time_ns)?;
-            }
-            record::sourced(self, node, packet)?;
-        } else if terminal {' \
-  '                self.spray_commit_injection(packet.flow, crate::PayloadId(0), parent.key.time_ns)?;
-            }
-            record::sourced(self, node, packet)?;
-        } else if terminal {' ''
 # A queue pair injects its new packet, not the one that the wake-up names.
 mutate spray-pair executor/src/scalar/host/pair.rs HostFrame.frame_left \
   '            self.spray_commit_injection(data.flow, data.id, now)?;' \
@@ -532,11 +482,6 @@ mutate record-tcp-ack executor/src/scalar/host.rs TcpAck.credited \
         let unknown = ExecutionError::UnknownGenerator {' \
   '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
         let unknown = ExecutionError::UnknownGenerator {' ''
-mutate record-cnp executor/src/scalar/host.rs FeedbackArrival.cnp_does \
-  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)
-' \
-  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)
-' ''
 mutate record-plain executor/src/scalar/host.rs FeedbackArrival.feedback_does \
   '            return Ok(ArrivalDisposition::Feedback);' \
   '            return Ok(ArrivalDisposition::Delivered);' ''
@@ -544,7 +489,7 @@ mutate record-plain executor/src/scalar/host.rs FeedbackArrival.feedback_does \
 mutate record-answer executor/src/scalar/host.rs HostRecords.replied_wrote \
   '        record::sourced(self, node.id, *reply)?;' \
   '        record::sourced(self, node.id, PacketDescriptor { ecn_marked: true, ..*reply })?;' ''
-# Data of RoCE, HPCC and DCQCN is recorded as delivered, and their feedback as feedback.
+# Data of RoCE and HPCC is recorded as delivered, and their feedback as feedback.
 mutate record-roce-data executor/src/scalar/host.rs RoceData.roce_data_does \
   '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
         if self.observation_mode' \
@@ -575,11 +520,6 @@ mutate record-selective-ack executor/src/scalar/host.rs SelectiveFeedback.heard_
         let (outcome, token) =' \
   '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
         let (outcome, token) =' ''
-mutate record-dcqcn-data executor/src/scalar/host.rs DcqcnData.dcqcn_does \
-  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
-        match cnp {' \
-  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
-        match cnp {' ''
 # A packet that a switch drops is recorded as dropped.
 mutate record-drop executor/src/scalar/switch.rs SwitchArrive.bare_touched \
   '                admission.choice,

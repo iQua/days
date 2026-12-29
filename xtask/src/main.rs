@@ -316,8 +316,8 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "planner_capacity.rs",
         predicate: r#"any(test, feature = "planner-test-hooks")"#,
-        count: 22,
-        purpose: "Unit tests and planner test hooks compare precomputed capacity tables with reference scans for TCP, DCQCN, RoCE and Swift. The reference TCP ledger bound needs the original planning horizon",
+        count: 21,
+        purpose: "Unit tests and planner test hooks compare precomputed capacity tables with reference scans for TCP, RoCE and Swift. The reference TCP ledger bound needs the original planning horizon",
     },
     AllowedFeatureGate {
         path: "planner_capacity.rs",
@@ -420,13 +420,7 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     "host_tcp_ack_arrival",
     "prepare_tcp_attempts",
     "install_tcp_attempts",
-    // A host may have many queue pairs. DCQCN and RoCE transitions use keyed lookups through
-    // the counted view. The DCQCN controller schedules no timer events of its own.
-    "host_dcqcn_cnp_arrival",
-    "host_dcqcn_pacing_timer",
-    "store_tick",
-    "rate_tick",
-    "dcqcn_tick",
+    // Queue-pair transitions use keyed lookups through the counted view.
     "host_roce_feedback_arrival",
     "roce_feedback",
     "complete_pair",
@@ -486,18 +480,11 @@ const TIMEOUT_TABLE_SCANNERS: &[AllowedTableScanner] = &[AllowedTableScanner {
     reason: "runs per timeout firing and matches by timer identity, not flow; keying it needs a timer map refreshed at every active_timer store",
 }];
 
-/// The keyed accessors of `executor/src/scalar.rs` that read a host table outside the stage view.
-/// Neither scans one.
-const SOURCE_ACCESSORS: &[AllowedTableScanner] = &[
-    AllowedTableScanner {
-        scope: "source_view",
-        reason: "borrows the one generator at a position the stage index gave; the view it returns holds no table",
-    },
-    AllowedTableScanner {
-        scope: "tick_owner",
-        reason: "reads only the entries of one flow, at the positions the stage index gave",
-    },
-];
+/// The keyed accessor in `executor/src/scalar.rs` that reads one generator outside the stage view.
+const SOURCE_ACCESSORS: &[AllowedTableScanner] = &[AllowedTableScanner {
+    scope: "source_view",
+    reason: "borrows the one generator at a position the stage index gave; the view it returns holds no table",
+}];
 
 /// `executor/src/cpu.rs` runs the same transitions through `scalar::TransitionState`; its own
 /// host-table reads are pool setup and a unit test. Default-deny keeps a CPU-only helper from

@@ -136,64 +136,6 @@ fn a_sprayed_packet_without_a_sender_has_the_channels_of_all_paths() {
 }
 
 #[test]
-fn a_dcqcn_source_that_ended_has_its_counts() {
-    let base = image("tests/dcqcn_image_witness.toml");
-    let host = (base.host_states.iter())
-        .position(|host| !host.generators.is_empty())
-        .expect("a sender");
-    let edited = |status, bytes, packets| {
-        let mut image = base.clone();
-        image
-            .initial_events
-            .retain(|event| event.kind != EventKind::PacingTimer);
-        let sender = &mut image.host_states[host].generators[0];
-        sender.next_emission.status = status;
-        sender.next_emission.departure_time_ns = image.stop_time_ns + 1_000;
-        sender.bytes_emitted = bytes;
-        sender.packets_emitted = packets;
-        error(&image)
-    };
-    use GeneratorStatus::{Finished, Stopped};
-    assert_eq!(
-        edited(Stopped, 4_000, 4),
-        "flow FlowId(0) DCQCN status Stopped is inconsistent with 0 remaining bytes"
-    );
-    assert_eq!(
-        edited(Stopped, 1_000, 2),
-        "flow FlowId(0) DCQCN records 1000 emitted bytes, expected 2000"
-    );
-    assert_eq!(
-        edited(Finished, 4_000, 3),
-        "flow FlowId(0) DCQCN records 4000 emitted bytes, expected 3000"
-    );
-}
-
-/// A pending tick counts, also after the stop: its credit must fit.
-#[test]
-fn a_dcqcn_source_has_room_for_a_tick_after_the_stop() {
-    let mut image = image("tests/dcqcn_image_witness.toml");
-    let after = image.stop_time_ns + 1_000;
-    for event in &mut image.initial_events {
-        if event.kind == EventKind::PacingTimer {
-            event.key.time_ns = after;
-        }
-    }
-    let sender = (image.host_states.iter_mut())
-        .find(|host| !host.generators.is_empty())
-        .map(|host| &mut host.generators[0])
-        .expect("a sender");
-    sender.next_emission.departure_time_ns = after;
-    let FlowGeneratorKind::Dcqcn(dcqcn) = &mut sender.kind else {
-        panic!("the fixture has a DCQCN sender");
-    };
-    dcqcn.rate.credit_quanta = u128::MAX;
-    assert_eq!(
-        error(&image),
-        "flow FlowId(0) DCQCN pacing credit can exceed u128 before stop"
-    );
-}
-
-#[test]
 fn a_data_packet_has_the_size_of_its_constant_source() {
     let base = image("tests/accept/Constant.toml");
     let mut image = checkpoint(&base, 2_500);
@@ -342,9 +284,6 @@ fn a_host_has_one_receiver_of_a_flow() {
                     host.tcp_receivers.push(row);
                 }
             }),
-            refused("tests/dcqcn_image_witness.toml", &|host| {
-                host.dcqcn_receivers = host.dcqcn_receivers.as_deref().map(doubled);
-            }),
             refused("tests/accept/GoBackN.toml", &|host| {
                 host.roce_receivers = host.roce_receivers.as_deref().map(doubled);
             }),
@@ -363,7 +302,6 @@ fn a_host_has_one_receiver_of_a_flow() {
         ],
         [
             "host node NodeId(1) has duplicate receiver state or non-increasing TCP receiver flow FlowId(0)",
-            "host node NodeId(1) has duplicate or non-increasing DCQCN receiver flow FlowId(0)",
             "host node NodeId(1) has duplicate or non-increasing RoCE receiver flow FlowId(0)",
             "host node NodeId(1) has duplicate or non-increasing selective RoCE receiver flow FlowId(0)",
             "host node NodeId(2) has duplicate or non-increasing Swift receiver flow FlowId(0)",
@@ -377,24 +315,9 @@ fn a_reply_has_the_size_that_its_sender_expects() {
     (acks.host_states.iter_mut())
         .flat_map(|host| &mut host.tcp_receivers)
         .for_each(|row| row.ack_size_bytes += 1);
-    let base = image("tests/dcqcn_image_witness.toml");
-    let mut received = base.clone();
-    (received.host_states.iter_mut())
-        .flat_map(|host| host.dcqcn_receivers.iter_mut().flatten())
-        .for_each(|row| row.cnp_size_bytes = 65);
-    let mut sent = base;
-    for generator in (sent.host_states.iter_mut()).flat_map(|host| &mut host.generators) {
-        if let FlowGeneratorKind::Dcqcn(dcqcn) = &mut generator.kind {
-            dcqcn.cnp_size_bytes = 65;
-        }
-    }
     assert_eq!(
-        [error(&acks), error(&received), error(&sent)],
-        [
-            "flow FlowId(0) TCP receiver ACK size 41 does not match generator ACK size 40",
-            "flow FlowId(0) DCQCN receiver requires a 64-byte CNP",
-            "flow FlowId(0) DCQCN sender requires a 64-byte CNP",
-        ]
+        error(&acks),
+        "flow FlowId(0) TCP receiver ACK size 41 does not match generator ACK size 40"
     );
 }
 
@@ -478,14 +401,12 @@ fn a_receiver_has_a_sender_of_its_transport() {
     };
     assert_eq!(
         [
-            refused("tests/dcqcn_image_witness.toml", false),
             refused("tests/accept/GoBackN.toml", false),
             refused("tests/accept/Selective.toml", true),
             refused("tests/accept/Selective.toml", false),
             refused("tests/swift_image_witness.toml", false),
         ],
         [
-            "host node NodeId(1) owns DCQCN receiver state for flow FlowId(0), but the flow generator is not DCQCN",
             "host node NodeId(1) owns RoCE receiver state for flow FlowId(0), but the flow generator is not a Go-Back-N RoCE queue pair",
             "host node NodeId(0) owns selective RoCE sender state for flow FlowId(0), but the flow generator is not a RoCE queue pair",
             "host node NodeId(1) owns selective RoCE receiver state for flow FlowId(0), but the flow generator is not a selective RoCE queue pair",
@@ -511,9 +432,6 @@ fn a_receiver_has_no_sender_of_another_transport() {
             refused(TCP, ROCE, &|tables, host| {
                 host.tcp_receivers = tables.tcp_receivers;
             }),
-            refused("tests/dcqcn_image_witness.toml", TCP, &|tables, host| {
-                host.dcqcn_receivers = tables.dcqcn_receivers;
-            }),
             refused(ROCE, TCP, &|tables, host| {
                 host.roce_receivers = tables.roce_receivers;
             }),
@@ -526,7 +444,6 @@ fn a_receiver_has_no_sender_of_another_transport() {
         ],
         [
             "host node NodeId(1) owns TCP receiver state for flow FlowId(0), but the flow generator is not TCP",
-            "host node NodeId(1) owns DCQCN receiver state for flow FlowId(0), but the flow generator is not DCQCN",
             "host node NodeId(1) owns RoCE receiver state for flow FlowId(0), but the flow generator is not a Go-Back-N RoCE queue pair",
             "host node NodeId(0) owns selective RoCE sender state for flow FlowId(0), but the flow generator is not a RoCE queue pair",
             "host node NodeId(1) owns Swift receiver state for flow FlowId(0), but the flow generator is not a Swift queue pair",

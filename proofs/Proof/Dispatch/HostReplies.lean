@@ -32,18 +32,16 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 
 /-- The packet kinds of `host_remote_arrival`. -/
 inductive Kind
-  | plain | dcqcn | tcpData | tcpAck | roceData | plainFeedback | cnp | roceFeedback | selectiveData | selectiveFeedback
+  | plain | tcpData | tcpAck | roceData | plainFeedback | roceFeedback | selectiveData | selectiveFeedback
   | hpccData | hpccFeedback | pause | credit | notice
 
 /-- The step of each kind. HPCC packets have their own step only in a run with HPCC. -/
 def Kind.replies (HPCC : Bool) (sent : Sent) (carried : Carried) : Kind → Replies (Role Kept)
   | .plain => plainReplies HPCC sent
-  | .dcqcn => dcqcnReplies sent
   | .tcpData => tcpDataReplies sent
   | .tcpAck => tcpAckReplies sent
   | .roceData => roceDataReplies sent
   | .plainFeedback => feedbackReplies HPCC sent
-  | .cnp => cnpReplies sent
   | .roceFeedback => pairReplies sent carried roceHears
   | .selectiveData => selectiveDataReplies sent
   | .selectiveFeedback => pairReplies sent carried selectiveHears
@@ -55,14 +53,11 @@ def Kind.replies (HPCC : Bool) (sent : Sent) (carried : Carried) : Kind → Repl
 
 /-- **Which packet is of this kind**, at a host in this state. -/
 def Kind.takes (HPCC : Bool) : Kind → RustTime.image.PacketDescriptor → RustTime.image.HostState → Prop
-  | .plain, p, s => PlainKind HPCC p.kind ∧ (p.kind = .Data → Unwatched s.dcqcn_receivers p.flow)
-  | .dcqcn, p, s => p.kind = .Data ∧ ∃ rs position, s.dcqcn_receivers = some rs ∧
-      scalar.flow_position image.DcqcnReceiverState.Insts.Days_executorScalarOfFlow rs p.flow = ok (some position)
+  | .plain, p, _ => PlainKind HPCC p.kind
   | .tcpData, p, _ => ∃ header, p.kind = .TcpData header
   | .tcpAck, p, _ => ∃ header, p.kind = .TcpAck header
   | .roceData, p, s => (∃ header, p.kind = .RoceData header) ∧ Unselective s.roce_selective p.flow
   | .plainFeedback, p, s => Tallied HPCC s.roce_selective.isSome p.kind
-  | .cnp, p, _ => ∃ header, p.kind = .DcqcnCnp header
   | .roceFeedback, p, _ => ∃ header nack, Says p.kind header nack
   | .selectiveData, p, s => (∃ header, p.kind = .RoceData header) ∧
       ∃ sel position r, s.roce_selective = some sel ∧ Selects sel p.flow position r
@@ -78,8 +73,8 @@ theorem Kind.takes_once {i j : Kind} {p : RustTime.image.PacketDescriptor} {s : 
     (one : i.takes HPCC p s) (two : j.takes HPCC p s) : i = j := by
   cases i <;> cases j <;> first
     | rfl
-    | exact absurd ((PlainKind.data (And.left one)).symm.trans (Tallied.feedback two).1) (by simp)
-    | exact absurd ((PlainKind.data (And.left two)).symm.trans (Tallied.feedback one).1) (by simp)
+    | exact absurd ((PlainKind.data one).symm.trans (Tallied.feedback two).1) (by simp)
+    | exact absurd ((PlainKind.data two).symm.trans (Tallied.feedback one).1) (by simp)
     | (obtain ⟨⟨said, kind⟩, has⟩ := one
        change Tallied HPCC _ p.kind at two
        rw [kind] at two
@@ -90,14 +85,6 @@ theorem Kind.takes_once {i j : Kind} {p : RustTime.image.PacketDescriptor} {s : 
        rw [kind] at one
        have none' : s.roce_selective.isSome = false := by cases said <;> exact one
        exact absurd (Option.isNone_iff_eq_none.mp (Option.isSome_eq_false_iff.mp none')) has)
-    | (obtain ⟨_, free⟩ := one
-       obtain ⟨data, rs, position, has, first⟩ := two
-       have := (free data rs has).symm.trans first
-       simp at this)
-    | (obtain ⟨_, free⟩ := two
-       obtain ⟨data, rs, position, has, first⟩ := one
-       have := (free data rs has).symm.trans first
-       simp at this)
     | (obtain ⟨_, free⟩ := one
        obtain ⟨_, sel, position, r, has, chosen⟩ := two
        have := (free sel has).symm.trans chosen.1
@@ -121,10 +108,7 @@ theorem Kind.brings {sent : Sent} {carried : Carried} {i : Kind} {input : RoleSt
     {timer : Option ArmedTimer} (does : i.replies HPCC sent carried .host input a plan timer) :
     ∃ p, Brings sent a p ∧ i.takes HPCC p input.privateState.rest.state := by
   cases i with
-  | plain => obtain ⟨p, _, came, kind, free, _⟩ := does; exact ⟨p, came, kind, free⟩
-  | dcqcn =>
-    obtain ⟨p, rs, position, _, _, _, _, _, _, _, _, _, came, kind, has, first, _⟩ := does
-    exact ⟨p, came, kind, rs, position, has, first⟩
+  | plain => obtain ⟨p, _, came, kind, _⟩ := does; exact ⟨p, came, kind⟩
   | tcpData =>
     obtain ⟨p, header, _, _, _, _, _, takes, _⟩ := does
     cases takes with
@@ -137,7 +121,6 @@ theorem Kind.brings {sent : Sent} {carried : Carried} {i : Kind} {input : RoleSt
     obtain ⟨p, header, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, free, _⟩ := does
     exact ⟨p, came, ⟨header, kind⟩, free⟩
   | plainFeedback => obtain ⟨p, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, kind⟩
-  | cnp => obtain ⟨header, p, _, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, header, kind⟩
   | roceFeedback =>
     obtain ⟨p, _, _, _, _, _, _, _, _, _, came, _, _, _, ⟨header, nack, _, _, _, _, _, _, kind, _⟩, _⟩ := does
     exact ⟨p, came, header, nack, kind⟩
@@ -162,12 +145,10 @@ theorem Kind.once {sent : Sent} {carried : Carried} (i : Kind) {k input a plan p
     (one : i.replies HPCC sent carried k input a plan timer) (two : i.replies HPCC sent carried k input a plan' timer') : plan = plan' ∧ timer = timer' := by
   cases i with
   | plain => exact plain_once one two
-  | dcqcn => exact dcqcn_data_once one two
   | tcpData => exact tcp_data_once one two
   | tcpAck => exact tcp_ack_once one two
   | roceData => exact roce_data_once one two
   | plainFeedback => exact feedback_once one two
-  | cnp => exact cnp_once one two
   | roceFeedback => exact pairReplies_once (hears := roceHears) roceHears_once one two
   | selectiveData => exact selective_data_once one two
   | selectiveFeedback => exact pairReplies_once (hears := selectiveHears) selectiveHears_once one two
@@ -203,12 +184,10 @@ theorem hostReplies_once {sent : Sent} {carried : Carried} {k input a plan plan'
 /-- The event brings a packet of this kind. The cases of the arm use these predicates. -/
 def Kind.case (HPCC : Bool) : Kind → Rust → RustTime.image.NodeDescriptor → Raw → Prop
   | .plain => PlainData HPCC
-  | .dcqcn => DcqcnData
   | .tcpData => TcpData
   | .tcpAck => TcpAck
   | .roceData => RoceData
   | .plainFeedback => TalliedFeedback HPCC
-  | .cnp => Cnp
   | .roceFeedback => Feedback
   | .selectiveData => SelectiveData
   | .selectiveFeedback => SelectiveFeedback
@@ -260,16 +239,6 @@ theorem Kind.every (HPCC : Bool) (p : RustTime.image.PacketDescriptor) (s : Rust
   | RocePacingTimer | SwiftPacingTimer | SwiftDrainTimer | HpccPacingTimer => exact .inr rfl
   | StageNotify =>
     exact .inl ⟨.notice, kind⟩
-  | Data =>
-    refine .inl ?_
-    cases has : s.dcqcn_receivers with
-    | none => exact ⟨.plain, by rw [kind]; trivial, fun _ rs is => by rw [has] at is; cases is⟩
-    | some rs =>
-      obtain ⟨found, run, _⟩ := position_total (inst := image.DcqcnReceiverState.Insts.Days_executorScalarOfFlow)
-        (fun t => ⟨t.flow, rfl⟩) rs p.flow
-      cases found with
-      | none => exact ⟨.plain, by rw [kind]; trivial, fun _ rs' is => by rw [has] at is; cases is; exact run⟩
-      | some position => exact ⟨.dcqcn, kind, rs, position, has, run⟩
   | RoceData header =>
     refine .inl ?_
     cases has : s.roce_selective with
@@ -284,12 +253,12 @@ theorem Kind.every (HPCC : Bool) (p : RustTime.image.PacketDescriptor) (s : Rust
         exact ⟨.selectiveData, ⟨header, kind⟩, sel, position, _, has, run, List.getElem?_eq_getElem (inside _ rfl)⟩
   | TcpData header => exact .inl ⟨.tcpData, header, kind⟩
   | TcpAck header => exact .inl ⟨.tcpAck, header, kind⟩
-  | DcqcnCnp header => exact .inl ⟨.cnp, header, kind⟩
   | Pfc header => exact .inl ⟨.pause, header, kind⟩
   | CreditReturn header => exact .inl ⟨.credit, header, kind⟩
   | RoceAck header => exact .inl ⟨.roceFeedback, header, false, kind⟩
   | RoceNack header => exact .inl ⟨.roceFeedback, header, true, kind⟩
-  | SwiftData header | RoceTrimmed header => exact .inl ⟨.plain, by rw [kind]; trivial, fun data => by rw [kind] at data; cases data⟩
+  | Data | SwiftData header | RoceTrimmed header =>
+    exact .inl ⟨.plain, by change PlainKind HPCC p.kind; rw [kind]; trivial⟩
   | Feedback | SwiftAck header | SwiftNack header | SwiftResourceNack header | RoceNsccAck header | TcpSackAck header =>
     exact .inl ⟨.plainFeedback, by change Tallied HPCC _ p.kind; rw [kind]; trivial⟩
   | RoceSelectiveAck header =>
@@ -302,7 +271,7 @@ theorem Kind.every (HPCC : Bool) (p : RustTime.image.PacketDescriptor) (s : Rust
     | some sel => exact .inl ⟨.selectiveFeedback, ⟨.nack header, kind⟩, by simp [has]⟩
   | HpccData header =>
     cases HPCC with
-    | false => exact .inl ⟨.plain, by rw [kind]; rfl, fun data => by rw [kind] at data; cases data⟩
+    | false => exact .inl ⟨.plain, by change PlainKind false p.kind; rw [kind]; rfl⟩
     | true => exact .inl ⟨.hpccData, rfl, header, kind⟩
   | HpccAck header =>
     cases HPCC with
@@ -318,13 +287,11 @@ theorem Kind.case_of {i : Kind} {x : Rust} {n : RustTime.image.NodeDescriptor} {
     (stored : packets x a.payload.val = some e) (host : (states x.hosts)[n.state_slot.val]? = some s)
     (takes : i.takes HPCC e.descriptor s) : i.case HPCC x n a := by
   cases i with
-  | plain => exact ⟨e, s, stored, takes.1, host, takes.2⟩
-  | dcqcn => obtain ⟨kind, rs, position, has, first⟩ := takes; exact ⟨e, s, rs, position, stored, kind, host, has, first⟩
+  | plain => exact ⟨e, s, stored, takes, host⟩
   | tcpData => obtain ⟨header, kind⟩ := takes; exact ⟨e, header, stored, kind⟩
   | tcpAck => obtain ⟨header, kind⟩ := takes; exact ⟨e, header, stored, kind⟩
   | roceData => obtain ⟨⟨header, kind⟩, free⟩ := takes; exact ⟨e, header, s, stored, kind, host, free⟩
   | plainFeedback => exact ⟨e, s, stored, host, takes⟩
-  | cnp => obtain ⟨header, kind⟩ := takes; exact ⟨e, header, stored, kind⟩
   | roceFeedback => obtain ⟨header, nack, kind⟩ := takes; exact ⟨e, header, nack, stored, kind⟩
   | selectiveData =>
     obtain ⟨⟨header, kind⟩, sel, position, r, has, chosen⟩ := takes

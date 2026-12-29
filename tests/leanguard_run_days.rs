@@ -242,15 +242,18 @@ fn days_aqm_accepts_and_rejects_mutation() {
 }
 
 #[test]
-fn days_dcqcn_trace_accepts_and_rejects_state_and_cnp_mutations() {
+fn days_dcqcn_accepts_and_rejects_a_controller_state_mutation() {
     let tmp = tempfile::tempdir().unwrap();
     let log_path = tmp.path().join("logs");
-    let config = repo_path("configs/dcqcn/dcqcn_single_flow.toml");
+    let config = repo_path("configs/leanguard/testgen/dcqcn_single_flow.toml");
 
     let accepted = run_days(&config, &log_path, &["--coverage"], 0);
-    let dcqcn = find_checker(&accepted, "days_dcqcn_check:trace");
+    let dcqcn = find_checker(&accepted, "days_dcqcn_check");
     assert_eq!(dcqcn["status"], "accept");
-    assert_eq!(dcqcn["argv"][1], "trace");
+    assert_eq!(
+        dcqcn["argv"][1],
+        log_path.join("dcqcn_events.csv").to_str().unwrap()
+    );
     assert!(
         dcqcn["coverage"]
             .as_array()
@@ -265,7 +268,7 @@ fn days_dcqcn_trace_accepts_and_rejects_state_and_cnp_mutations() {
 
     // Mutate one DCQCN transition field.
     let dcqcn_path = log_path.join("dcqcn_events.csv");
-    let orig_dcqcn = mutate_csv_field(&dcqcn_path, "after_current_rate_bps", |_, _| true, bump_u64);
+    mutate_csv_field(&dcqcn_path, "after_current_rate_bps", |_, _| true, bump_u64);
     let rejected = run_days(
         &config,
         &log_path,
@@ -273,25 +276,9 @@ fn days_dcqcn_trace_accepts_and_rejects_state_and_cnp_mutations() {
         1,
     );
     assert_eq!(
-        find_checker(&rejected, "days_dcqcn_check:trace")["status"],
+        find_checker(&rejected, "days_dcqcn_check")["status"],
         "reject"
     );
-    fs::write(&dcqcn_path, orig_dcqcn).unwrap();
-
-    // Mutate one CNP companion field.
-    let cnp_path = log_path.join("dcqcn_cnp_arrivals.csv");
-    let orig_cnp = mutate_csv_field(&cnp_path, "time_ns", |_, _| true, bump_u64);
-    let rejected = run_days(
-        &config,
-        &log_path,
-        &["--mode", "check-only", "--coverage"],
-        1,
-    );
-    assert_eq!(
-        find_checker(&rejected, "days_dcqcn_check:trace")["status"],
-        "reject"
-    );
-    fs::write(&cnp_path, orig_cnp).unwrap();
 }
 
 #[test]
@@ -372,33 +359,6 @@ fn days_mechanisms_single_log_families_accept_and_reject_mutation() {
         "egress_link",
         |cells, col| cells[col("kind")] == "tx_start",
         bump_u64,
-    );
-}
-
-#[test]
-fn days_mechanisms_rate_check_only_accepts_and_rejects_mutation() {
-    let tmp = tempfile::tempdir().unwrap();
-    let log_path = tmp.path().join("logs");
-    fs::create_dir_all(&log_path).unwrap();
-    let rate_path = log_path.join("rate_events.csv");
-    fs::copy(
-        repo_path("lean/fixtures/days/protocols/rate_executor_accept.csv"),
-        &rate_path,
-    )
-    .unwrap();
-    let config = repo_path("configs/leanguard/sched_fifo.toml");
-
-    let accepted = run_days(&config, &log_path, &["--mode", "check-only"], 0);
-    assert_eq!(
-        find_checker(&accepted, "days_mechanisms_check:rate")["status"],
-        "accept"
-    );
-
-    mutate_csv_field(&rate_path, "after_credit_quanta", |_, _| true, bump_u64);
-    let rejected = run_days(&config, &log_path, &["--mode", "check-only"], 1);
-    assert_eq!(
-        find_checker(&rejected, "days_mechanisms_check:rate")["status"],
-        "reject"
     );
 }
 
@@ -702,6 +662,10 @@ fn days_mechanisms_spray_accepts_real_trace_and_rejects_mutation() {
             "send,,,,,,,,,0,,,,,{t},0,{ord},{ev},{rank},{},{path}\n",
             fb.cursor
         ));
+        fb_csv.push_str(&format!(
+            "reply,,,,,,,,,0,,,,,{t},,{ord},{ev},{rank},,2;{};0\n",
+            4 + rank
+        ));
         ord = next_ord;
     }
     let good_fb = tmp.path().join("spray_feedback_accept.csv");
@@ -716,6 +680,28 @@ fn days_mechanisms_spray_accepts_real_trace_and_rejects_mutation() {
         String::from_utf8_lossy(&ok_fb.stdout),
         String::from_utf8_lossy(&ok_fb.stderr)
     );
+
+    // A reply names its triggering send. A different choice can hash to the
+    // same spine, so both the choice and the actual switch path must match.
+    for field in ["switch_path", "ordinal", "choice", "rank"] {
+        fs::write(&good_fb, &fb_csv).unwrap();
+        mutate_csv_field(
+            &good_fb,
+            field,
+            |cells, col| cells[col("kind")] == "reply",
+            |v| match field {
+                "switch_path" => v.split(';').rev().collect::<Vec<_>>().join(";"),
+                "ordinal" => "1".to_owned(),
+                _ => ((v.parse::<u64>().unwrap() + 1) % 3).to_string(),
+            },
+        );
+        let bad = std::process::Command::new(&checker)
+            .arg("spray")
+            .arg(&good_fb)
+            .output()
+            .unwrap();
+        assert_eq!(bad.status.code(), Some(1), "{field}: {bad:?}");
+    }
 
     // Mutate one choice and confirm REJECT.
     mutate_csv_field(

@@ -10,7 +10,7 @@ def dcqcn (d : DcqcnTrafficKey) : DcqcnInputs :=
   ⟨d.initial_rate_bps.val, d.minimum_rate_bps.val, d.maximum_rate_bps.val,
     d.additive_rate_bps.val, d.hyper_rate_bps.val, d.g_q63.val, d.alpha_interval_ns.val,
     d.decrease_interval_ns.val, d.increase_interval_ns.val, d.fast_recovery_steps.val,
-    d.clamp_target_rate.toNat, d.cnp_interval_ns.val, d.pacing_interval_ns.val, d.cnp_priority.val⟩
+    d.clamp_target_rate.toNat, d.pacing_interval_ns.val, d.feedback_priority.val⟩
 
 def swift (s : SwiftTrafficKey) : SwiftInputs :=
   ⟨s.base_target_ns.val, s.hop_ns.val, s.flow_scale_ns.val, s.min_cwnd_q16.val,
@@ -61,7 +61,6 @@ def trafficKind (rs : List RoceTrafficKey) : TrafficKind → Option TrafficKindI
   | .Tcp .Reno => some .tcpReno
   | .Tcp .Cubic => some .tcpCubic
   | .Tcp .Dctcp => some .tcpDctcp
-  | .Dcqcn d => some (.dcqcn (dcqcn d))
   | .Roce i => rs[i.val]?.map roce
 
 def traffic (rs : List RoceTrafficKey) (t : TrafficKey) : Option TrafficInputs :=

@@ -2,8 +2,8 @@
 //!
 //! Canonicalizes the structured FatTree or SpectrumX Rail fabric into flow-independent
 //! indexed link slices, validates `[routing]` options and R25 selective recovery
-//! requirements, sets each routed flow's rank-0 `route` and unsprayed `reverse_route`,
-//! and provides attachment-pair-factored forward hop unions for channel, PFC, and
+//! requirements, sets each routed flow's rank-0 `route` and rank-0 `reverse_route`,
+//! and caches the hops of each ordered host pair for channels, PFC, and
 //! credit lowering.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -152,7 +152,7 @@ pub(super) fn parse_spray_config(routing: &SourceRouting) -> Result<SprayConfig,
 
 /// Builds the flow-independent [`SprayFabric`] and per-flow [`SprayImage`], verifies R25
 /// selective recovery on all routed RoCE flows, and installs canonical rank-0 `route` and
-/// unsprayed `reverse_route` into `flow_descriptors`.
+/// rank-0 `reverse_route` into `flow_descriptors`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_spray_image(
     config: SprayConfig,
@@ -421,10 +421,10 @@ fn build_fabric(
 
 pub(super) type PairHop = (LinkId, Option<LinkId>);
 
-/// Cache of union forward hops factored by `(src_slot, dst_slot)` attachment pair.
+/// Cache of all link transitions for each ordered `(src_slot, dst_slot)` attachment pair.
 pub(super) struct PairHopCache<'a> {
     fabric: &'a SprayFabric,
-    entries: BTreeMap<(u32, u32), Vec<PairHop>>,
+    entries: BTreeMap<(usize, usize), Vec<PairHop>>,
 }
 
 impl<'a> PairHopCache<'a> {
@@ -435,14 +435,13 @@ impl<'a> PairHopCache<'a> {
         }
     }
 
-    /// Returns every `(link, next_link_opt)` hop across the union of forward paths for `(src, dst)`.
-    pub(super) fn edges(&mut self, src_slot: u32, dst_slot: u32) -> &[PairHop] {
+    pub(super) fn edges(&mut self, (src_slot, dst_slot): (usize, usize)) -> &[PairHop] {
         let fabric = self.fabric;
         self.entries
             .entry((src_slot, dst_slot))
             .or_insert_with(|| {
                 let mut out = Vec::new();
-                collect_pair_forward_hops(fabric, src_slot as usize, dst_slot as usize, &mut out);
+                collect_pair_forward_hops(fabric, src_slot, dst_slot, &mut out);
                 out
             })
             .as_slice()

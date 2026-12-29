@@ -40,10 +40,16 @@ Ultra Ethernet Consortium, *Ultra Ethernet Specification*, version 1.0.2
   `Max_RTO_Retx_Cnt`):** a targeted NACK signals loss of its specific packet
   and schedules retransmission of only that packet; out-of-window arrivals
   MUST NOT generate a NACK; exceeding `Max_RTO_Retx_Cnt` declares failure.
+* **§3.5.12.7 (Backoff):** "Each time a packet is retransmitted because of an
+  RTO, the RTO time period is exponentially increased as follows: RTO_TIMER =
+  RTO_INIT_TIME * 2^retry_count", "Where retry_count is the number of times a
+  packet has been retransmitted due to RTO". The example of the source: 30 µs,
+  then 60, then 120. UE 1.1 has this list under "MUST be supported".
 * **§3.5.15.1–3.5.15.3 (Table 3-60, Loss Detection and Recovery):** NACK loss
-  detection marks only the named PSN as lost and restarts `RTO_TIMER` without
-  backoff; `RTO_TIMER` expiry schedules all currently unacknowledged packets
-  for retransmission, bounded by `Max_RTO_Retx_Cnt`.
+  detection marks only the named PSN as lost and restarts `RTO_TIMER` "without
+  exponential increase", in the words of UE 1.1 "to its last value without
+  exponential increase"; `RTO_TIMER` expiry schedules all currently
+  unacknowledged packets for retransmission, bounded by `Max_RTO_Retx_Cnt`.
 * **§3.5.20.3 (§§3.5.20.3.1–2, Figures 3-82 to 3-84):** specifies single-packet
   NACK retry and exhaustion, dropped request recovery by RTO, and dropped ACK
   recovery (duplicate retransmit in window elicits an ACK without re-delivery;
@@ -79,26 +85,46 @@ Ultra Ethernet Consortium, *Ultra Ethernet Specification*, version 1.0.2
   always holds and every out-of-order trigger is covered alongside up to 63
   preceding ordinals. Minimum feedback wire size is 32 bytes (Table 3-36
   `ACK_CC` header).
-* **Single generation-tagged QP timer with fixed RTO:** one generation-tagged
-  QP timer per pair with fixed positive `retransmit_timeout_ns` (no
-  exponential backoff, no per-packet timer table, no `NACK_Retx_Time` delay,
-  and no OOO early loss detection §3.5.15.4). Cumulative advance resets the
-  timer; pure SACK progress without cumulative advance leaves the timer
-  running so the missing frontier cannot starve.
+* **Single generation-tagged QP timer:** one generation-tagged QP timer per
+  pair with positive `retransmit_timeout_ns` (no per-packet timer table, no
+  `NACK_Retx_Time` delay, and no OOO early loss detection §3.5.15.4).
+  Cumulative advance resets the timer; pure SACK progress without cumulative
+  advance leaves the timer running so the missing frontier cannot starve.
+* **The timeout doubles at each expiry in a row** (`timeoutNs`): after the
+  `n`-th it is `retransmit_timeout_ns * 2^n`. UE counts for each packet, Days
+  for the pair, because it has one timer. So `n` goes back to 0 when the first
+  missing packet advances, and the ACK that does this starts the timer with
+  the first value. A NACK starts it again with its present value. A new packet
+  that leaves after an expiry waits for the longer timeout too.
+* **No largest timeout.** UE names none, and none is needed: `n` expiries in a
+  row take `(2^n - 1) * retransmit_timeout_ns`, so a deadline is at most twice
+  the present time plus one first timeout, whatever `retry_limit` is.
 * **The timer starts again at the timeout and not when the packet is sent again.** In UE (§3.5.15.3) the timer is set
   when the packet is transmitted. So after a timeout the next one comes earlier in Days, by the time that the repeated
   packet waits: for the turn of its sender, for the other senders at the card, and for a paused link. If it waits longer
   than the timeout, a timeout is counted before the packet has left. Without other senders and pauses, this needs a rate
   at which one packet takes longer than the timeout.
-* **Retry limit and exhaustion:** `retry_limit` (at least 1) counts
-  consecutive RTO expirations and targeted NACKs against `unaOrd`, resetting
-  to 0 whenever `unaOrd` advances. Exceeding `retry_limit` transitions the
-  queue pair cleanly to a terminal `exhausted` / `stopped` state (clearing
-  pending repairs, disarming the timer, and freezing DCQCN) rather than
-  aborting unrelated flows.
+* **Retry limit and exhaustion:** `retry_limit` (at least 1) is UE's
+  `Max_RTO_Retx_Cnt`. It counts consecutive RTO expirations, resetting to 0
+  whenever `unaOrd` advances. Days treats 15 as a finite limit. UE uses 15 for unlimited retries.
+  Without a NACK or cumulative progress, a pair gives up
+  `(2^(retry_limit + 1) - 1) * retransmit_timeout_ns` after its timer started.
+  Exceeding `retry_limit` transitions the queue pair cleanly to a terminal
+  `exhausted` / `stopped` state (clearing pending repairs, disarming the
+  timer, and freezing DCQCN) rather than aborting unrelated flows.
+* **A NACK is no retry.** Days behaves like UE with the optional
+  `Max_NACK_Retx_Cnt` at its largest value: "Maximum setting indicates
+  infinite retry", and `Max_RTO_Retx_Cnt` then "only counts RTO
+  retransmissions" (Table 3-57). So a packet that is answered by a NACK every
+  time never makes the pair give up.
+* **Byte window.** UE §3.5.12.6 defines the reorder range. For new packets the optional byte
+  window follows the sequence distance in IRN §3.2. It spans the first missing byte through the
+  highest byte sent. Selectively acknowledged packets still occupy that distance. A single gap
+  can therefore stop new sends until the timer fires and the repair arrives. UE §§3.6 and
+  3.6.12.3 remove newly acknowledged packets from the congestion controller's count of bytes in flight.
 * **Pacing, congestion control, and NACK origination:** a retransmission waits
   for its turn like a new packet (`LeanGuard.Days.Turn`), at the DCQCN or the fixed rate, and it
-  passes the reorder and byte windows (UE §3.5.12.6). Feedback echoes the triggering packet's CE bit instead of carrying `ack_cc_state`.
+  bypasses the reorder and byte windows. Feedback echoes the triggering packet's CE bit instead of carrying `ack_cc_state`.
   Switch trimming (§3.5.15.1) and receiver buffer-drop NACK origination belong
   to R31 and R28; R25 defines the complete targeted-NACK sender reaction and
   admits in-flight targeted NACKs across checkpoints.
@@ -401,6 +427,7 @@ structure SelectiveSenderState where
   pendingRepairs : List Nat
   timerGeneration : Nat
   activeTimer : Option ActiveTimer
+  /-- Timeouts in a row since the first missing packet last advanced. -/
   retryCount : Nat
   exhausted : Bool
   /-- The time of the last frame, or the start of the flow if it has sent none. -/
@@ -430,7 +457,7 @@ def nextOrdinal (c : Config) (s : SelectiveSenderState) : Option Nat :=
         else none
 
 /-- Whether sending a fresh packet `highOrd` is blocked by `reorderPackets` (`MP_RANGE`)
-or by the configured byte window. Retransmissions are never window-blocked (UE §3.5.12.6). -/
+or by the optional byte window. Only the reorder range comes from UE §3.5.12.6. Neither window blocks repairs. -/
 def freshWindowBound (c : Config) (rateBps : Nat) (s : SelectiveSenderState) : Bool :=
   let mtu := c.sender.mtuBytes
   let total := c.sender.totalBytes
@@ -543,14 +570,17 @@ def onFrame (c : Config) (rateBps nowNs endNs stopNs : Nat) (s : SelectiveSender
     Option (SelectiveSenderState × Emission × Option Nat) :=
   (send c nowNs s).map fun (sent, emitted, timer) => (settle c rateBps endNs stopNs sent, emitted, timer)
 
+/-- The timeout after `n` expiries in a row (UE 1.0.2 §3.5.12.7: `RTO_TIMER = RTO_INIT_TIME * 2^retry_count`). -/
+def timeoutNs (c : Config) (n : Nat) : Nat := c.sender.rtoNs * 2 ^ n
+
 /-- The retries are used up: the sender gives up. -/
-def exhaust (cancelActive : Bool) (s : SelectiveSenderState) : SelectiveSenderState × TimerChange :=
+def exhaust (s : SelectiveSenderState) : SelectiveSenderState × TimerChange :=
   ({ s with
       pendingRepairs := []
       timerGeneration := s.timerGeneration + 1
       activeTimer := none
       exhausted := true },
-    ⟨if cancelActive then s.activeTimer.map (·.deadlineNs) else none, none⟩)
+    ⟨none, none⟩)
 
 /-- What a selective ACK says (UE 1.0.2 §§3.5.11.14, 3.5.12.3.1, 3.5.12.5).
 ORs positive evidence from `cackOrd`, `triggerOrd`, and `sackBitmap`; never infers
@@ -599,8 +629,8 @@ def applyAck (c : Config) (nowNs : Nat) (ack : SelectiveAck) (s : SelectiveSende
         timerChange)
 
 /-- What a targeted selective NACK asks for (UE 1.0.2 §§3.5.12.7, 3.5.15.2, 3.5.20.3.1).
-Schedules ONLY the named outstanding ordinal (ignoring already-acked ordinals), resets the
-RTO timer without exponential backoff, and checks retry exhaustion when targeting `unaOrd`. -/
+Schedules ONLY the named outstanding ordinal (ignoring already-acked ordinals) and restarts the
+RTO timer with its present value, "without exponential increase". It is no retry: the count stays. -/
 def applyNack (c : Config) (nowNs : Nat) (nack : SelectiveNack) (s : SelectiveSenderState) :
     Option (SelectiveSenderState × TimerChange) :=
   let mtu := c.sender.mtuBytes
@@ -610,17 +640,14 @@ def applyNack (c : Config) (nowNs : Nat) (nack : SelectiveNack) (s : SelectiveSe
       mem nack.targetOrd s.pendingRepairs then
     -- Stale or already queued: never undo positive ACK evidence.
     some (s, ⟨none, none⟩)
-  else if nack.targetOrd = s.unaOrd && s.retryCount ≥ c.retryLimit then
-    some (exhaust true s)
   else
     let g := s.timerGeneration + 1
-    let d := nowNs + c.sender.rtoNs
+    let d := nowNs + timeoutNs c s.retryCount
     some
       ({ s with
           pendingRepairs := insertOrd nack.targetOrd s.pendingRepairs
           timerGeneration := g
-          activeTimer := some (ActiveTimer.mk d g)
-          retryCount := if nack.targetOrd = s.unaOrd then s.retryCount + 1 else s.retryCount },
+          activeTimer := some (ActiveTimer.mk d g) },
         ⟨s.activeTimer.map (·.deadlineNs), some d⟩)
 
 /-- Generation-tagged QP timer liveness predicate. -/
@@ -630,14 +657,15 @@ def liveTimeout (s : SelectiveSenderState) (nowNs generation : Nat) : Bool :=
     s.activeTimer = some { deadlineNs := nowNs, generation := generation } &&
     generation = s.timerGeneration
 
-/-- A live RTO expiry (UE 1.0.2 §3.5.15.3) either exhausts (`retryCount ≥ retryLimit`) or queues all
-still-unacknowledged ordinals `[unaOrd, highOrd) \ acked` in strictly increasing order and re-arms the timer. -/
+/-- A live RTO expiry (UE 1.0.2 §§3.5.12.7, 3.5.15.3) either exhausts (`retryCount ≥ retryLimit`) or queues all
+still-unacknowledged ordinals `[unaOrd, highOrd) \ acked` in strictly increasing order and re-arms the timer with twice
+the value that has just expired. -/
 def applyTimeout (c : Config) (nowNs : Nat) (s : SelectiveSenderState) :
     SelectiveSenderState × TimerChange :=
-  if s.retryCount ≥ c.retryLimit then exhaust false s
+  if s.retryCount ≥ c.retryLimit then exhaust s
   else
     let g := s.timerGeneration + 1
-    let d := nowNs + c.sender.rtoNs
+    let d := nowNs + timeoutNs c (s.retryCount + 1)
     ({ s with
         pendingRepairs := diffOrd (rangeOrd s.unaOrd s.highOrd) s.acked
         timerGeneration := g

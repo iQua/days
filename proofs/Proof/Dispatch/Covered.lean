@@ -252,7 +252,7 @@ structure Used {A X Y : Type} {S : StateFamily} {d : Driver A X Y} {image : Simu
 
 /-- **Each hop of the packet's route is noted**, with at most the packet's delay. The
     validator notes the hops of a fixed route with `delays`, and those of sprayed
-    data with `spray::for_each_forward_hop`. -/
+    data and replies with `route_hops` in the corresponding direction. -/
 def Noted (net : RustTime.image.SimulationImage) (via : Choices) (limit : Crossing → Option U64)
     (needed : Crossing → Prop) (d : RustTime.image.PacketDescriptor) : Prop :=
   ∀ f, flowOf net d.flow = some f → ∃ (path : Slice event.LinkId) (terminal : event.NodeId),

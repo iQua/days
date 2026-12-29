@@ -84,7 +84,7 @@ theorem tcp_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bo
   refine received (SPRAY := SPRAY) owned ids distinct listed returns begin' (fun t => (sized t).2) run given buf held
     rest' sync wf live mem owner rfl role ran' own call real.whole does.slot does.tallies (t₀ := s₁) (hops := none) (echoes := flow.dctcp)
     (out := some (acknowledgment flow.dctcp e.descriptor header.sent_time_ns r' id, s.in_service.isNone && !s.tx_ready_pending))
-    does.taken ⟨_, does.sent⟩ does.act empty (by rw [data]; simp) (by unfold flowOf; rw [route]; rfl) here named
+    does.taken (fun _ => ⟨e, stored, rfl, by rw [kind']; rfl⟩) ⟨_, fun _ => does.echo, does.sent⟩ does.act empty (by rw [data]; simp) (by unfold flowOf; rw [route]; rfl) here named
     ⟨by rw [← own, ← many]; exact DispatchProof.made minted, by rw [row]; exact does.counts.2.2, rfl, rfl, rfl⟩ (fun q is => ?fits)
     (by rw [row]; exact ⟨rfl, rfl, rfl, rfl⟩) (((show { s₁ with stages := s.stages } = s₁ by rw [row]) ▸ does.hears net)) (by change _ = _; rw [row])
     (fun s' ms c after => ?step) (fun _ => ⟨mark, data, by rw [packet]; rfl⟩)

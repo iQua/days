@@ -1,0 +1,79 @@
+seed = 101
+duration = 0.001
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 8
+gpus_per_server = 4
+nics_per_asw = 1
+psws = 3
+gpu_type = "H100"
+nic_rate_bps = 10000000000
+uplink_rate_bps = 10000000000
+nvlink_rate_bps = 400000000000
+link_delay_ns = 100
+nvlink_delay_ns = 25
+
+[switch]
+capacity = 64
+discipline = "FIFO"
+drop = "TailDrop"
+ecn_capacity_bytes = 64000
+ecn = { kmin_bytes = 1000, kmax_bytes = 1000, pmax = 1 }
+
+[routing]
+policy = "Spray"
+spray = "feedback"
+entropy_count = 3
+hold_ns = 10000
+saturated_pct = 100
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[0, 4]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 40000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 10.0
+min_rate_gbps = 2.0
+max_rate_gbps = 10.0
+g = 0.0625
+ai_rate_gbps = 0.5
+hai_rate_gbps = 1.0
+
+[flow.traffic.roce]
+recovery = "selective"
+reorder_packets = 32
+retry_limit = 16
+retransmit_timeout_ns = 100000
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[1, 4]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 40000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 10.0
+min_rate_gbps = 2.0
+max_rate_gbps = 10.0
+g = 0.0625
+ai_rate_gbps = 0.5
+hai_rate_gbps = 1.0
+
+[flow.traffic.roce]
+recovery = "selective"
+reorder_packets = 32
+retry_limit = 16
+retransmit_timeout_ns = 100000

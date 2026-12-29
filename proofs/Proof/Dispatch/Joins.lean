@@ -17,8 +17,7 @@ variable {R : NodeKind → Type}
 
 /-- **What an arm chooses.** -/
 structure Join where
-  /-- The packet of the event waits here: a packet's arrival at its source, or a tick
-      that sends the data packet that its timer carried. -/
+  /-- The event leaves its own packet in the queue, as on arrival at its source. -/
   stays : Bool
   /-- The new packets that wait here, in the order in which they are made. -/
   fresh : List Nat
@@ -120,7 +119,7 @@ theorem Onward.none {image : SimulationImage (family R)} {course : Course} {a : 
 structure Joins (image : SimulationImage (family R)) (n : NodeDescriptor) (a : Raw) (mark : Bool)
     (from' to' : Nat) (q : List Nat) (busy : Option Nat) (marks : List Nat) (j : Join)
     (rows : List Recorded) : Prop where
-  /-- Only an arrival at the source and a source's tick leave their packet here. -/
+  /-- A packet left in the queue arrived or was held by a timer. -/
   stays : j.stays = true → a.kind = .PacketArrival ∨ Books image (wire a false)
   /-- A packet that comes to wait, that carries a mark or that a timer carried was not here. -/
   absent : j.stays = true ∨ mark = true ∨ Books image (wire a false) → a.payload.val ∉ q ++ busy.toList

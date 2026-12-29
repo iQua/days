@@ -7,6 +7,9 @@
 //! `run-days-mechanism-campaign.sh` (its `wfq` mode certifies exact-rational WFQ in Days), and
 //! `run-sp-campaign.sh` for Static Priority. Set `DAYS_UPDATE_LEANGUARD_FIXTURES=1` to regenerate.
 
+#[path = "tcp_witness/loss.rs"]
+mod loss;
+
 use std::fs;
 use std::path::Path;
 
@@ -193,6 +196,10 @@ fn compiled_tcp_certificates_cover_loss_recovery_and_timeout() {
             "{config} never enters fast recovery"
         );
         assert_fixture(&csv, fixture);
+    }
+    for (name, history) in loss::histories() {
+        let csv = tcp_transitions_csv(&history).unwrap();
+        assert_fixture(&csv, &format!("tcp/{name}-tcp-events.csv"));
     }
 }
 

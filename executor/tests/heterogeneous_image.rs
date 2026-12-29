@@ -33,7 +33,6 @@ fn one_image_contains_host_and_switch_state_arenas() {
             generators: vec![],
             stages: Vec::new(),
             tcp_receivers: days_executor::TcpReceivers::new(),
-            dcqcn_receivers: None,
             roce_receivers: None,
             roce_selective: None,
             swift_receivers: None,

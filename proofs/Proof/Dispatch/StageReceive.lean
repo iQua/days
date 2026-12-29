@@ -1,4 +1,5 @@
 import Proof.Dispatch.StageAnswer
+import Proof.Dispatch.SprayPaths
 import Proof.Dispatch.StageTurn
 import Proof.Dispatch.StageLaws
 import Proof.Dispatch.AnswerFits
@@ -47,23 +48,25 @@ theorem Arrived.counts {net : image.SimulationImage} {node : event.NodeId} {now 
   obtain ⟨stages, index, causes, counts, follows⟩ := does
   exact ⟨{ b with stages := keptStages stages, index := index, causes := causes }, by have := counted_spec counts; exact this, rfl, follows⟩
 
-/-- **The answer of the receiver was sent**, from `w` to `y`. -/
-def AnswerSent (S : Bool) (w y : Rust) (node : image.NodeDescriptor) (a : Raw) (blank mid : Children) :
+/-- The receiver reads the data packet's choice in `x` before delivery.
+    If there is an answer, it sends the answer with that value from `w` to `y`. -/
+def AnswerSent (S : Bool) (x w y : Rust) (packet : image.PacketDescriptor) (node : image.NodeDescriptor) (a : Raw) (blank mid : Children) :
     Option (image.PacketDescriptor × Bool) → Prop
   | none => y = w ∧ mid = blank
-  | some (reply, ready) => ∃ echoed, scalar.host.TransitionState.send_reply S w node a reply echoed ready blank =
-      ok (.Ok (), y, mid)
+  | some (reply, ready) => ∃ echoed,
+      (S = true → scalar.host.TransitionState.echoed_choice S x packet.id = ok echoed) ∧
+      scalar.host.TransitionState.send_reply S w node a reply echoed ready blank = ok (.Ok (), y, mid)
 
 /-- The answer is recorded after the arrival. -/
 theorem AnswerSent.logged {S : Bool} {x w y : Rust} {node : image.NodeDescriptor} {a : Raw} {blank mid : Children}
     {out : Option (image.PacketDescriptor × Bool)} {ends : Option scalar.ArrivalDisposition}
     (whole : w.local_node = none) (store : StoreProof.StoreInv StoreProof.payloadOf w.packets)
-    (sent : AnswerSent S w y node a blank mid out) (logged : Logged x w a ends []) :
+    {packet : image.PacketDescriptor} (sent : AnswerSent S x w y packet node a blank mid out) (logged : Logged x w a ends []) :
     Logged x y a ends (out.map (·.1)).toList := by
   cases out with
   | none => obtain ⟨rfl, _⟩ := sent; exact logged
   | some q =>
-    obtain ⟨_, sent⟩ := sent
+    obtain ⟨_, _, sent⟩ := sent
     exact logged.then (qs := [q.1]) (HostReply.replied_wrote whole store sent)
 
 /-- What the code tells of the answer (`Made`). Without an answer the counter of the ids stays. -/
@@ -111,6 +114,34 @@ theorem receiver_parts {x : Rust} {node : image.NodeDescriptor} {v : scalar.Host
   exact ⟨s, i, at' ▸ E.state, at' ▸ E.index, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
     fun _ _ _ _ _ _ _ _ _ => ⟨_, rfl, Prod.ext (at' ▸ E.indexed _ _) (E.formed _ _), at' ▸ E.stored _ _⟩⟩
 
+/-- The receiver reads the active choice of the data packet. Its answer
+    carries that value under a new id, so the decoder uses the same rank. -/
+theorem Copied.return_path {x w y : Rust} {e : StoreSpec.Entry image.PacketDescriptor}
+    {reply : image.PacketDescriptor} {echoed : Option U32}
+    (copy : Copied true w y reply echoed) (steers : Steers true x) (before : KeepsPaths x w)
+    (after : Choosing y) (net : y.image = x.image)
+    (stored : packets x e.descriptor.id.val = some e) (current : ¬Spent x e.descriptor.id.val)
+    (chosen : chosenPath true x e.descriptor.id.val ≠ none)
+    (read : scalar.host.TransitionState.echoed_choice true x e.descriptor.id = ok echoed)
+    (data : forward e.descriptor.kind = true) (flow : reply.flow = e.descriptor.flow) (kind : kindOf reply.kind = .feedback)
+    (need : sprays x.image reply = true) : ∃ path, decodes true y reply = ok (some path) := by
+  obtain ⟨eligible, plan, f, is, at', routed⟩ := Start.sprays_iff.mp need
+  obtain ⟨runtime, entry, path, has, live, way⟩ := Start.chosen_active steers.choosing (steers.on rfl)
+    stored current chosen (choice_forward data) is (flow ▸ at') routed
+  have echo : echoed = some entry.value := by
+    unfold scalar.host.TransitionState.echoed_choice scalar.TransitionState.spray_packet_choice at read
+    rw [ite_eq_left rfl, has] at read
+    dsimp only at read
+    rw [StoreProof.store_get choiceInst choiceCopy choiceOf choice_reads _ (steers.choosing.table runtime has),
+      bind_ok, live] at read
+    simpa [core.option.Option.map,
+      scalar.TransitionState.spray_packet_choice.closure.Insts.CoreOpsFunctionFnOnceTupleShared1SprayPacketEntryU32.call_once] using read.symm
+  have assigned := copy rfl (before.choosing steers.choosing) (before.sprays.trans (steers.on rfl)) _ echo
+  obtain ⟨rt, holds, value⟩ := Option.bind_eq_some_iff.mp assigned
+  rw [Start.decodes_choice after (net ▸ is) holds eligible at' routed, value, forward_kind, kind, net]
+  rw [data] at way
+  exact Start.leads_reply (steers.charted rfl plan is) (List.mem_of_getElem? at') routed way
+
 section
 variable {image : SimulationImage (family (Role Kept))} {arm : model.TransitionHandler} {SPRAY : Bool}
     {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
@@ -120,7 +151,7 @@ variable {image : SimulationImage (family (Role Kept))} {arm : model.TransitionH
 /-- **The run-level half of a receiver whose data may start stages.** The host is `t` before the
     call, and `t₀` with the new counters of the stages after the receiver. The packet ended in
     `w`, the answer is `out`, and `act` are the starts. -/
-theorem received {S : Bool}
+theorem received
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
     (begin' : Starting SPRAY image net course fix.identity reached)
@@ -148,7 +179,8 @@ theorem received {S : Bool}
     (counts : scalar.record_inbound_progress (lentSenders t.generators) (lentStages t.stages) i.index packet.flow progress n.id
       noCauses = ok (.Ok (), lentSenders t.generators, stages, index, causes))
     (T : Taken x w n.state_slot.val packet t { t₀ with stages := keptStages stages } (some { i with index := index }))
-    (sent : AnswerSent S w x1 n a blank mid out)
+    (incoming : SPRAY = true → ∃ e, packets x a.payload.val = some e ∧ e.descriptor = packet ∧ forward packet.kind = true)
+    (sent : AnswerSent SPRAY x w x1 packet n a blank mid out)
     (act : scalar.host.TransitionState.activate_causes SPRAY x1 n a causes mid = ok (.Ok (), shown, children))
     (empty : blank.val = []) (other : (image.packetIdentity a.payload.val).kind ≠ .feedback)
     (target : flowOf x.image packet.flow = some f) (here : n.id = f.target) (named : packet.id = a.payload)
@@ -199,8 +231,29 @@ theorem received {S : Bool}
       refine ⟨s₁, rfl, T.silent whole named (by change _ ≤ t₀.next_payload_seq.val; rw [show t₀.next_payload_seq = _ from made]) port, rfl, T.timers⟩
     | some q =>
       obtain ⟨reply, ready⟩ := q
-      obtain ⟨echoed, sent⟩ := sent
+      obtain ⟨echoed, _, sent⟩ := sent
       exact sent_answer returns still.image.symm sync live.1 mem owner kindN own call whole T sent named (made' _ rfl) port
+  have paths : ∀ r ∈ out.map (·.1), HasPath SPRAY x x1 r := by
+    intro r is need
+    obtain ⟨on, need⟩ := Bool.and_eq_true_iff.mp need
+    subst on
+    obtain ⟨e, stored, rfl, data⟩ := incoming rfl
+    obtain ⟨⟨reply, ready⟩, some', rfl⟩ := Option.map_eq_some_iff.mp (show out.map (·.1) = some r from is)
+    have M := made' _ some'
+    rw [some'] at sent
+    obtain ⟨_, read, send⟩ := sent
+    obtain ⟨_, _, _, copy, _⟩ := replied (T.whole.trans whole) T.store send
+    have arrived : chosenPath true x a.payload.val ≠ none := by
+      have known : fix.identity a.payload.val = some (factsOf e.descriptor) :=
+        run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
+      refine run.arrived there _ live.1 (by change kind a.kind = _; rw [call]; rfl) ?_
+      change (image.packetIdentity a.payload.val).kind.deliveryLane = _
+      rw [listed.packet known]; exact choice_lane (choice_forward data)
+    have active : ¬Spent x a.payload.val := fun done => by
+      have gone : (packets x a.payload.val).map _ = none := run.spent there _ done
+      rw [stored] at gone; cases gone
+    exact copy.return_path (begin'.sprayer.steers still) T.paths (F.paths.choosing still.choosing) F.net
+      (named ▸ stored) (named ▸ active) (named ▸ arrived) (read rfl) data M.flow M.kind need
   have pay : s'.next_payload_seq = t₀.next_payload_seq := by rw [row']
   have sel : s'.roce_selective = t₀.roce_selective := by rw [row']
   have gens' : s'.generators = t.generators := by rw [row']; exact gens
@@ -280,7 +333,7 @@ theorem received {S : Bool}
     (req := none) (timer := none) owned ids distinct listed begin' sized run given buf held rest' sync wf live mem owner shape role
     ran F starts slot1 (by rw [gens']) empty batch wires
     (fun row inside => ⟨(rings row inside).1, (rings row inside).2.1, .inl (rings row inside).2.2⟩)
-    renewed trivial (by rw [timers]; simp) (fun _ _ _ _ _ silent _ => data_effect other silent) minted sound echo' records
+    renewed trivial (by rw [timers]; simp) (fun _ _ _ _ _ silent _ => data_effect other silent) minted paths sound echo' records
     (Eq.mpr (congrArg (fun plan => replies .host _ a (withStarts plan i' c ms) none) plan)
       (show replies .host _ a (withStarts (settles _ a (erase s') s'.tx_ready_pending out echoes hops (some i') ends) i' c ms) none from
         does s' ms c (by rw [row']) arrived))

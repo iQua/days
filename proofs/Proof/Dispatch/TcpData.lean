@@ -108,6 +108,7 @@ structure Receives (SPRAY dctcp : Bool) (x w x1 y : Rust) (node : image.NodeDesc
   tallies : scalar.record_inbound_progress (lentSenders s.generators) (lentStages s.stages) i.index packet.flow
     (.Segment header.sequence packet.size_bytes advance) node.id noCauses = ok (.Ok (), lentSenders s.generators, stages, index, causes)
   taken : Taken x w node.state_slot.val packet s { s' with stages := keptStages stages } (some { i with index := index })
+  echo : scalar.host.TransitionState.echoed_choice SPRAY x packet.id = ok echoed
   sent : scalar.host.TransitionState.send_reply SPRAY w node a (acknowledgment dctcp packet header.sent_time_ns r' id)
     echoed (s.in_service.isNone && !s.tx_ready_pending) blank = ok (.Ok (), x1, mid)
   act : scalar.host.TransitionState.activate_causes SPRAY x1 node a causes mid = ok (.Ok (), y, children)
@@ -164,7 +165,7 @@ theorem tcp_received {SPRAY DCTCP : Bool} {x y : Rust} {node : image.NodeDescrip
       Receives SPRAY DCTCP x w x1 y node a packet header blank mid children s s' i stages index causes position r r' advance id count total cursor
         echoed := by
   unfold scalar.host.TransitionState.host_tcp_data_arrival at run
-  obtain ⟨echoed, _, run⟩ := bound run
+  obtain ⟨echoed, echo, run⟩ := bound run
   obtain ⟨conv, convert, run⟩ := bound run
   obtain ⟨nodes, many, run⟩ := bound run
   obtain ⟨causes, fresh, run⟩ := bound run
@@ -255,6 +256,7 @@ theorem tcp_received {SPRAY DCTCP : Bool} {x y : Rust} {node : image.NodeDescrip
       taken := quiet (mark := some { i with index := index2 }) store (.inl rfl) (at' ▸ E.state)
         ⟨_, x.spray, x.mechanism_transitions, rfl⟩ (Prod.ext (at' ▸ E.indexed _ _) (E.formed _ _)) (at' ▸ E.stored _ _)
         (.of rfl rfl) ends
+      echo := echo
       sent := answer
       act := run
       wrote := quiet_wrote store (.inl rfl) ⟨_, x.spray, x.mechanism_transitions, rfl⟩ ends }⟩

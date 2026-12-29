@@ -1,15 +1,12 @@
 import Proof.Dispatch.SwitchArm
 import Proof.Dispatch.HostTable
 import Proof.Source.Inject
-import Proof.Dcqcn.TickSpec
 
-/-! # The host side of a source's pacing tick, on the shipped code
+/-! # Borrowing a sender and transmitting from its host
 
-`scalar::host::depart` (`executor/src/scalar/host.rs`) is what the rate,
-DCQCN and Go-back-N ticks do to their host after the source's own step. The
-next tick is sent, the packet that leaves joins the host queue, and an idle
-transmitter gets a `TxReady` at this instant. `Departs` states that, and
-`departs` proves it of every successful call. -/
+For a constant or preloaded arrival, `scalar::host::depart` schedules the next
+arrival if due, queues the packet and wakes an idle transmitter.
+`departs` proves this for every successful call. -/
 
 namespace DispatchProof.SourceTick
 
@@ -131,28 +128,26 @@ def Offers (parent : event.Event) (op : Option scalar.ChildEmission) (seq last :
   | none => last = seq ∧ out = before
   | some op => Sends parent op seq last before out
 
-/-- **What a source's tick does to its host's port.** The next tick is sent
-    before the `TxReady`, so its cursor value is the smaller one. -/
+/-- The next arrival is emitted before `TxReady`, so it takes the smaller sequence number. -/
 structure Departs (look : Look) (parent : event.Event) (packet : image.PacketDescriptor)
-    (sent : Bool) (next : Option scalar.ChildEmission) (port after : scalar.HostPort)
+    (next : Option scalar.ChildEmission) (port after : scalar.HostPort)
     (before out : Children) : Prop where
   queue : after.queue.contents =
-    if sent then placed look packet parent.key.time_ns port.queue.contents else port.queue.contents
-  pending : after.tx_ready_pending = (port.tx_ready_pending || (sent && idle port))
+    placed look packet parent.key.time_ns port.queue.contents
+  pending : after.tx_ready_pending = (port.tx_ready_pending || idle port)
   busy : after.in_service = port.in_service
   packets : after.packets = port.packets
   events : ∃ (mid : U64) (some' : Children), Offers parent next port.next_origin_seq mid before some' ∧
-    Offers parent (if sent && idle port then some (ready parent.target parent packet) else none)
+    Offers parent (if idle port then some (ready parent.target parent packet) else none)
       mid after.next_origin_seq some' out
 
-/-- The part of `depart` after the next tick is sent. -/
+/-- The queue insertion and wake-up after scheduling any next arrival. -/
 private theorem leaves {look : Look} {parent : event.Event} {packet : image.PacketDescriptor}
     {node : event.NodeId} {port after : scalar.HostPort} {before out : Children}
     (owner : node = parent.target) (reads : SourceProof.Reads port.packets look)
-    (run : scalar.host.depart port node parent packet true none before = ok (.Ok (), after, out)) :
-    Departs look parent packet true none port after before out := by
+    (run : scalar.host.depart port node parent packet none before = ok (.Ok (), after, out)) :
+    Departs look parent packet none port after before out := by
   unfold scalar.host.depart at run
-  simp only [ite_true] at run
   obtain ⟨q, queue, run⟩ := bound run
   have contents := enqueued reads queue
   obtain ⟨⟨b, held⟩, claim, run⟩ := bound run
@@ -179,19 +174,19 @@ private theorem leaves {look : Look} {parent : event.Event} {packet : image.Pack
       simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
       cases same run
       refine ⟨by simp [contents], by simp [on], rfl, rfl, _, _, ⟨rfl, rfl⟩, ?_⟩
-      simp only [on, Bool.and_true, ite_true, Offers]
+      simp only [on, ite_true, Offers]
       subst owner
       exact sends rfl emit
 
-/-- The next tick is sent first. What is left is a departure without one. -/
-private theorem split {parent : event.Event} {packet : image.PacketDescriptor} {sent : Bool}
+/-- A next arrival changes the sequence number and the list of emitted events. -/
+private theorem split {parent : event.Event} {packet : image.PacketDescriptor}
     {node : event.NodeId} {op : scalar.ChildEmission} {port after : scalar.HostPort}
     {before out : Children}
-    (run : scalar.host.depart port node parent packet sent (some op) before =
+    (run : scalar.host.depart port node parent packet (some op) before =
       ok (.Ok (), after, out)) :
     ∃ mid some', scalar.switch.ChildEmission.emit op node port.next_origin_seq parent before =
         ok (.Ok (), mid, some') ∧
-      scalar.host.depart { port with next_origin_seq := mid } node parent packet sent none some' =
+      scalar.host.depart { port with next_origin_seq := mid } node parent packet none some' =
         ok (.Ok (), after, out) := by
   unfold scalar.host.depart at run ⊢
   obtain ⟨⟨r, mid, some'⟩, emit, run⟩ := bound run
@@ -206,30 +201,18 @@ private theorem split {parent : event.Event} {packet : image.PacketDescriptor} {
 
 /-- **`depart` on the shipped code**, for the event of this host. -/
 theorem departs {look : Look} {parent : event.Event} {packet : image.PacketDescriptor}
-    {sent : Bool} {next : Option scalar.ChildEmission} {node : event.NodeId}
+    {next : Option scalar.ChildEmission} {node : event.NodeId}
     {port after : scalar.HostPort} {before out : Children}
     (owner : node = parent.target) (reads : SourceProof.Reads port.packets look)
-    (run : scalar.host.depart port node parent packet sent next before =
+    (run : scalar.host.depart port node parent packet next before =
       ok (.Ok (), after, out)) :
-    Departs look parent packet sent next port after before out := by
-  have plain : ∀ {port : scalar.HostPort} {before : Children},
-      SourceProof.Reads port.packets look →
-      scalar.host.depart port node parent packet sent none before = ok (.Ok (), after, out) →
-      Departs look parent packet sent none port after before out := by
-    intro port before reads run
-    cases sent with
-    | true => exact leaves owner reads run
-    | false =>
-      unfold scalar.host.depart at run
-      simp only [Bool.false_eq_true, ite_false] at run
-      cases same run
-      exact ⟨by simp, by simp, rfl, rfl, _, _, ⟨rfl, rfl⟩, by simp [Offers]⟩
+    Departs look parent packet next port after before out := by
   cases next with
-  | none => exact plain reads run
+  | none => exact leaves owner reads run
   | some op =>
     obtain ⟨mid, some', emit, rest⟩ := split run
     obtain ⟨queue, pending, busy, packets, m, c, start, last⟩ :=
-      plain (port := { port with next_origin_seq := mid }) reads rest
+      leaves (port := { port with next_origin_seq := mid }) owner reads rest
     obtain ⟨rfl, rfl⟩ := start
     exact ⟨queue, pending, busy, packets, _, _, sends owner emit, last⟩
 
@@ -286,49 +269,6 @@ theorem viewed {x : Rust} {node : image.NodeDescriptor} {position : Usize} {v : 
   refine ⟨h, g, hostAt, generatorAt, rfl, fun w => ?_⟩
   obtain ⟨states, eq, set⟩ := put _
   exact ⟨_, ⟨⟨_, rfl⟩, generatorPut w.generator⟩, states, by rw [← eq], set⟩
-
-/-! ## The host part of the DCQCN tick -/
-
-/-- The next tick of the token at its own payload and time. -/
-def next (node : event.NodeId) (n : Option (event.PayloadId × U64)) : Option scalar.ChildEmission :=
-  n.map fun p => { target := node, kind := .PacingTimer, payload := p.1, time_ns := p.2 }
-
-theorem pacing (node : event.NodeId) (n : Option (event.PayloadId × U64)) :
-    scalar.host.pacing_tick node n = ok (next node n) := by
-  rcases n with _ | ⟨payload, time⟩ <;> simp [scalar.host.pacing_tick, next, core.option.Option.map,
-    scalar.host.pacing_tick.closure.Insts.CoreOpsFunctionFnOnceTuplePairPayloadIdU64ChildEmission,
-    scalar.host.pacing_tick.closure.Insts.CoreOpsFunctionFnOnceTuplePairPayloadIdU64ChildEmission.call_once]
-
-/-- **The DCQCN handler is its host tick, then its store part.** A full trace adds one
-    row, and `store_tick` writes the packet store and the run's records. What
-    `store_tick` does is not proved here. -/
-theorem dcqcn_handled {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor}
-    {parent : event.Event} {packet : image.PacketDescriptor} {position : Usize}
-    {before out : Children}
-    (run : scalar.host.TransitionState.host_dcqcn_pacing_timer SPRAY x node parent packet position
-      before = ok (.Ok (), y, out)) :
-    ∃ z record tick w, scalar.host.TransitionState.dcqcn_tick x node parent packet position none before =
-          ok (.Ok tick, z, record, out) ∧ Rowed z w ∧
-        scalar.host.TransitionState.store_tick SPRAY w node.id parent packet tick.emitted
-          tick.terminal tick.fresh = ok (.Ok (), y) := by
-  unfold scalar.host.TransitionState.host_dcqcn_pacing_timer at run
-  obtain ⟨⟨r, z, record, all⟩, ticked, run⟩ := bound run
-  cases r with
-  | Err e =>
-    simp [core.result.Result.Insts.CoreOpsTry.branch,
-      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-  | Ok tick =>
-  simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  obtain ⟨w, traced, run⟩ := bound run
-  have kept : Rowed z w := by
-    cases record with
-    | none => cases same traced; exact ⟨_, rfl⟩
-    | some row =>
-      obtain ⟨_, _, traced⟩ := bound traced
-      cases same traced; exact ⟨_, rfl⟩
-  obtain ⟨⟨r1, v⟩, stored, run⟩ := bound run
-  cases same run
-  exact ⟨z, record, tick, w, ticked, kept, stored⟩
 
 /-! ## The host part of a queue pair's tick -/
 

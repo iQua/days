@@ -1,5 +1,5 @@
-# TCP Reno and two RoCE queue pairs share the 1 Gbps bottleneck into host 0 on
-# the four-switch line of configs/dcqcn/dcqcn_multi_zero_xoff.toml.
+# TCP Reno and two RoCE queue pairs share the 1 Gbps bottleneck into host 0
+# on a four-switch line.
 # Host 1 sends TCP on class 0 without PFC. Hosts 2 and 3 send RoCE on class 3 with PFC.
 # The queue pairs acknowledge every four in-order packets. All three flows must finish.
 seed = 42

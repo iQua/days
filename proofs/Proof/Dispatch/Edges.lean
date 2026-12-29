@@ -662,7 +662,6 @@ A packet that starts at an edge has at least this size. -/
 /-- The least data packet of a sender. TCP may send one byte. -/
 def _root_.DispatchProof.HostArm.Transport.least : Transport → Nat
   | .constant size _ => size.val
-  | .rate size total | .dcqcn size total => Sizes.least total.val size.val
   | .tcp .. => 1
   | .roce _ mtu total | .swift _ mtu total .. => Sizes.least total.val mtu.val
   | .hpcc _ mtu wire total => Sizes.least total.val mtu.val + wire.val
@@ -702,38 +701,6 @@ theorem constant_new {node : event.NodeId} {nodes stop seq seq' at' : U64} {pare
   · simp only [fixedOf, is] at fixed
     cases fixed
     exact size
-
-/-- The packet after the stored one, if that one is full or the last. -/
-private theorem next_new {r : image.RateGenerator} {sent size : Nat} {made : image.PacketDescriptor}
-    {fixed : Transport} (edge : Edge r.packet_size_bytes.val r.total_bytes.val sent)
-    (stored : size = min r.packet_size_bytes.val (r.total_bytes.val - sent)) (next : Sizes.Next r (sent + size) made)
-    (least : fixed.least = Sizes.least r.total_bytes.val r.packet_size_bytes.val)
-    (other : ∀ size lead, fixed ≠ .constant size lead) : Made fixed made :=
-  ⟨by rw [next.2.2]; rfl, least ▸ (edge.next stored).least next.1 next.2.1, by simp [edgeOf, next.2.2],
-    fun _ _ is => absurd is (other _ _), by simp [SwitchArm.dated, next.2.2]⟩
-
-/-- `counted` has the size that the tick checks of the packet that it sends. -/
-theorem rate_new {node : event.NodeId} {nodes stop seq seq' sourced sourced' : U64} {parent : event.Event}
-    {packet made : image.PacketDescriptor} {g g' : image.FlowGeneratorState} {out : scalar.source.Tick}
-    (run : scalar.source.rate node nodes stop parent packet g seq sourced =
-      ok (.Ok out, g', seq', sourced')) (fresh : out.fresh = some made)
-    (counted : ∀ r, g.kind = .Rate r → Edge r.packet_size_bytes.val r.total_bytes.val g.bytes_emitted.val ∧
-      packet.size_bytes.val = min r.packet_size_bytes.val (r.total_bytes.val - g.bytes_emitted.val)) :
-    Made (fixedOf g).2 made := by
-  obtain ⟨_, r, is, next⟩ := Sizes.rate run fresh
-  exact next_new (counted r is).1 (counted r is).2 next (by simp [fixedOf, is, Transport.least]) (by simp [fixedOf, is])
-
-theorem dcqcn_new {node : event.NodeId} {nodes stop seq seq' sourced sourced' : U64} {full : Bool}
-    {parent : event.Event} {packet made : image.PacketDescriptor} {g g' : image.FlowGeneratorState}
-    {out : scalar.dcqcn.Tick} {record record' : Option dcqcn.DcqcnTransitionRecord}
-    (run : scalar.dcqcn.tick node nodes stop full parent packet g seq sourced record =
-      ok (.Ok out, g', seq', sourced', record')) (fresh : out.fresh = some made)
-    (counted : ∀ d, g.kind = .Dcqcn d →
-      Edge d.rate.packet_size_bytes.val d.rate.total_bytes.val g.bytes_emitted.val ∧
-        packet.size_bytes.val = min d.rate.packet_size_bytes.val (d.rate.total_bytes.val - g.bytes_emitted.val)) :
-    Made (fixedOf g).2 made := by
-  obtain ⟨_, d, is, next⟩ := Sizes.dcqcn run fresh
-  exact next_new (counted d is).1 (counted d is).2 next (by simp [fixedOf, is, Transport.least]) (by simp [fixedOf, is])
 
 theorem roce_new {c : scalar.host.pair.Context} {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator}
     {next sourced next' sourced' : U64} {link : image.LinkDescriptor} {rows rows' : scalar.host.RoceRows}
@@ -1046,7 +1013,7 @@ theorem Separate.receiver {net : image.SimulationImage} (separate : Separate net
   obtain ⟨s, at', eq⟩ := Option.map_eq_some_iff.mp same.symm
   unfold Receivers.fixed at eq
   simp only [Prod.mk.injEq, List.cons.injEq, and_true] at eq
-  exact separate.apart s (List.mem_of_getElem? at') (r.flow, r.ack_size_bytes) (eq.1.2.2.1 ▸ List.mem_map_of_mem mem)
+  exact separate.apart s (List.mem_of_getElem? at') (r.flow, r.ack_size_bytes) (eq.1.2.1 ▸ List.mem_map_of_mem mem)
 
 /-- **Feedback with an edge is of a flow without selective records**, for a packet of the image and
     for a new one. -/

@@ -404,33 +404,6 @@ theorem selective_silent {node nodes key packet header receiver arrival received
   refine .skip fun _ => .skip fun _ => ?_
   exact .branch (.skip fun _ => .ret fun _ _ is => by cases is) (.ret fun _ _ is => by cases is)
 
-theorem cnp_answers {node nodes parent packet receiver received cursor sourced serving pending} :
-    Yields (RustTime.scalar.dcqcn.notify node nodes parent packet receiver received cursor sourced serving pending)
-      fun a => ∀ reply ready, a.1 = .Ok (some (reply, ready)) →
-        ReplyTo packet reply ∧ RustTime.scalar.allocate_payload_id node nodes cursor = ok (some reply.id) := by
-  unfold RustTime.scalar.dcqcn.notify
-  refine .skip fun _ => .skip fun _ => .skip fun cf => ?_
-  cases cf with
-  | Break => exact .skipEq fun _ failed => .ret fun _ _ is => (Moved.failed failed is).elim
-  | Continue =>
-  refine .skip fun _ => .skip fun _ => .skip fun a => ?_
-  obtain ⟨sends, receiver⟩ := a
-  refine .branch (.skipEq fun o run => .skipEq fun r is => .skipEq fun cf went => ?_) (.ret nofun)
-  cases cf with
-  | Break => exact .skipEq fun _ failed => .ret fun _ _ is => (Moved.failed failed is).elim
-  | Continue v =>
-  refine .skip fun _ => .skip fun _ => .skip fun cf => ?_
-  cases cf with
-  | Break => exact .skipEq fun _ failed => .ret fun _ _ is => (Moved.failed failed is).elim
-  | Continue =>
-  refine .skip fun _ => .skip fun cf => ?_
-  cases cf with
-  | Break => exact .skipEq fun _ failed => .ret fun _ _ is => (Moved.failed failed is).elim
-  | Continue =>
-    refine .ret fun _ _ eq => ?_
-    cases eq
-    exact ⟨⟨rfl, rfl⟩, by rw [run, Moved.held is went]⟩
-
 set_option maxHeartbeats 4000000 in
 prove_moves RustTime.scalar.host.TransitionState.deliver
 set_option maxHeartbeats 4000000 in
@@ -472,26 +445,11 @@ theorem host_roce_selective_data_arrival (packet : image.PacketDescriptor) (head
     exact asked rfl _ _ (show RustTime.scalar.host.TransitionState.echoed_choice true _ _ = _ from ‹_›) answers
       (.parts ‹self.host_parts_mut _ = _› ‹_› ‹_› (is ▸ number))
 
-theorem host_dcqcn_data_arrival (packet : image.PacketDescriptor) (position : Usize) (children : alloc.vec.Vec event.Event)
-    (may : asks.drop) (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
-    (asked : SPRAY = true → ∀ reply v, self.spray_packet_choice packet.id = ok (some v) → ReplyTo packet reply → NextNumber self node reply.id → asks reply v) :
-    Yields (RustTime.scalar.host.TransitionState.host_dcqcn_data_arrival SPRAY self node parent packet position children)
-      fun a => SprayMoves now asks x a.2.1 := by
-  unfold RustTime.scalar.host.TransitionState.host_dcqcn_data_arrival
-  walk x now asks
-  case _ =>
-    rename_i spray v is
-    subst spray is
-    obtain ⟨answers, number⟩ := cnp_answers _ ‹RustTime.scalar.dcqcn.notify _ _ _ _ _ _ _ _ _ _ = _› _ _ (Moved.passed ‹_›)
-    exact asked rfl _ _ (show RustTime.scalar.host.TransitionState.echoed_choice true _ _ = _ from ‹_›) answers
-      (.state ‹self.host_state_mut _ = _› ‹_› ‹_› number)
-
 end Moved.scalar.host.TransitionState
 
-/-- **The packet tells its source that a path is congested**: a notification of DCQCN, a reply of selective recovery with `ce_echo`, or a TCP
-    acknowledgment or a plain feedback packet with the CE mark. -/
+/-- **The packet reports congestion on a path.** It carries `ce_echo` on a selective recovery reply or the CE mark
+    on a TCP acknowledgment or plain feedback. -/
 def Congested (packet : image.PacketDescriptor) : Prop := match packet.kind with
-  | .DcqcnCnp _ => True
   | .RoceSelectiveAck header => header.ce_echo = true
   | .RoceSelectiveNack header => header.ce_echo = true
   | .TcpAck _ => packet.ecn_marked = true
@@ -536,12 +494,6 @@ theorem note_marked_choice (packet : image.PacketDescriptor) (before : SprayMove
   unfold RustTime.scalar.host.TransitionState.note_marked_choice
   walk x now asks
   case heard => exact heard ‹_› _ ‹_›
-
-theorem host_dcqcn_cnp_arrival (packet : image.PacketDescriptor) (may : asks.drop) (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
-    (heard : SPRAY = true → ∀ v, self.spray_packet_choice packet.id = ok (some v) → asks.note packet.flow v) :
-    Yields (RustTime.scalar.host.TransitionState.host_dcqcn_cnp_arrival SPRAY self node parent packet) fun a => SprayMoves now asks x a.2 := by
-  unfold RustTime.scalar.host.TransitionState.host_dcqcn_cnp_arrival
-  walk x now asks
 
 theorem host_tcp_ack_arrival (DCTCP : Bool) (packet : image.PacketDescriptor) (header : image.TcpAckHeader) (children : alloc.vec.Vec event.Event)
     (may : asks.drop) (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)

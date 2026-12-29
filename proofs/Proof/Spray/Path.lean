@@ -16,6 +16,13 @@ theorem u32_to_usize_val (l : U32) : (UScalar.cast .Usize l).val = l.val := by
   apply UScalar.cast_val_mod_pow_of_inBounds_eq
   scalar_tac
 
+/-- The pair used to decode a reply exchanges the two host slots. -/
+theorem slots_refines (flow : spray.SprayFlowState) (reply : Bool) :
+    flow.slots reply = ok (if reply then
+      (UScalar.cast .Usize flow.dst_slot, UScalar.cast .Usize flow.src_slot)
+    else (UScalar.cast .Usize flow.src_slot, UScalar.cast .Usize flow.dst_slot)) := by
+  cases reply <;> simp [spray.SprayFlowState.slots, lift, bind_ok]
+
 theorem vec_not_ge_len {α : Type} (v : alloc.vec.Vec α) (i : Usize) (h : i.val < v.length) :
     ¬ i >= alloc.vec.Vec.len v := by
   intro hge
@@ -811,5 +818,23 @@ theorem decode_path_links_refines (fabric : SprayFabric)
       split at hrank <;> rename_i hc1
       · simp only [hc1, ↓reduceIte]; split <;> [omega; rfl]
       · simp only [hc1, ↓reduceIte]; split <;> [omega; rfl]
+
+/-- Given the rank of the original choice, the extracted decoder takes exactly
+the links of its feedback. The hash still sees the original endpoints. -/
+theorem decode_reply_refines (fabric : SprayFabric)
+    (ep : event.LinkId → RailSpec.Node × RailSpec.Node) (hw : FabricWired fabric ep)
+    (src dst : Usize) (rank : U32)
+    (hs : src.val < fabric.host_switch.length) (hd : dst.val < fabric.host_switch.length)
+    {mode : SpraySpec.SprayMode} {seed key choice : Nat}
+    (hr : (fabricOf fabric.kind fabric.param_a.val fabric.param_b.val).choiceToRank mode seed key
+      (fabric.host_switch.val[src.val]'hs).val (fabric.host_switch.val[dst.val]'hd).val choice =
+        some rank.val) :
+    ∃ res, spray.decode_path_links fabric dst src rank = ok res ∧
+      res.map (fun dp => (decodedLinks dp).map ep) =
+        (fabricOf fabric.kind fabric.param_a.val fabric.param_b.val).feedbackLinks
+          mode seed key src.val dst.val (fabric.host_switch.val[src.val]'hs).val
+          (fabric.host_switch.val[dst.val]'hd).val choice := by
+  rw [feedbackLinks_of_rank src.val dst.val hr]
+  exact decode_path_links_refines fabric ep hw dst src rank hd hs
 
 end SprayProof

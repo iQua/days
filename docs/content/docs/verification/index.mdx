@@ -4,7 +4,7 @@ description: Trace-certificate checking and executable Lean models for Days.
 ---
 
 The repository ships a Lean 4 verification tree under `lean/`. The executor exposes exact-integer
-transition records for TCP, AQM, DCQCN, RoCE queue pairs, PFC, schedulers, rate sources, and
+transition records for TCP, AQM, DCQCN, RoCE queue pairs, PFC, schedulers, and
 collectives. The `days_*_check` executables replay their CSV projections using the executor's
 complete `EventKey`, while `lean/DaysExecutor/` formalizes the image, transition, safe-horizon, and
 round-execution model. A second tree, `proofs/`, proves properties of the shipped Rust code itself,

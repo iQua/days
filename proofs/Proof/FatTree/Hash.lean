@@ -15,7 +15,6 @@ open Aeneas Aeneas.Std Result Protocols RustEndpoints RustEndpoints.scenario.com
 @[simp] theorem tag_reno : tag "TPC_RENO" = 6075429974004026959 := by decide
 @[simp] theorem tag_cubic : tag "TPC_CUBI" = 6075429973753414217 := by decide
 @[simp] theorem tag_dctcp : tag "TPC_DCTC" = 6075429973769016387 := by decide
-@[simp] theorem tag_dcqcn : tag "DCQCN" = 4918864567531995136 := by decide
 @[simp] theorem tag_roce : tag "ROCE_QP" = 5931033199501201408 := by decide
 @[simp] theorem tag_selectiv : tag "SELECTIV" = 6000285938907105622 := by decide
 @[simp] theorem tag_line : tag "NOCCLINE" = 5642802814440263237 := by decide
@@ -51,7 +50,7 @@ theorem traffic_val (state : U64) (t : TrafficKey) (rs : Slice RoceTrafficKey) (
   obtain ⟨delay, interval, size, term, kind⟩ := t
   simp only [trafficOf, Option.map_eq_some_iff] at h
   obtain ⟨k, hk, rfl⟩ := h
-  rcases kind with _ | ta | d | i
+  rcases kind with _ | ta | i
   · simp only [kindOf, Option.some.injEq] at hk
     subst hk
     cases term <;>
@@ -65,17 +64,6 @@ theorem traffic_val (state : U64) (t : TrafficKey) (rs : Slice RoceTrafficKey) (
       simp only [Traffic.words, terminationOf, mixW_val, UScalar.val_xor, List.cons_append,
         List.nil_append, absorb_cons, List.append_nil, absorb_nil, lit64, tag_bytes, tag_duration,
         tag_reno, tag_cubic, tag_dctcp]
-  · simp only [kindOf, Option.some.injEq] at hk
-    subst hk
-    cases term <;>
-    · simp only [mix_traffic_seed, lift, bind_ok, mix_seed_eq, DcqcnTrafficKey.seed_words,
-        mix_words_eq]
-      refine ⟨_, rfl, ?_⟩
-      simp only [Traffic.words, terminationOf, mixW_val, wordsW_val, UScalar.val_xor,
-        List.cons_append, List.nil_append, absorb_cons, List.append_nil, absorb_nil, lit64,
-        tag_bytes, tag_duration, tag_dcqcn, Dcqcn.words, dcqcnOf, Array.to_slice, Array.make,
-        List.map_cons, List.map_nil, bit_eq, UScalar.cast_fromBool_val_eq, cast32, cast8,
-        Slice.from_val, Array.from_val]
   · simp only [kindOf, Option.map_eq_some_iff, Function.comp_apply] at hk
     obtain ⟨x, hx, rfl⟩ := hk
     have hr : roce_key rs i = ok x := entry_some rs i x hx
@@ -114,10 +102,9 @@ theorem traffic_fail (state : U64) (t : TrafficKey) (rs : Slice RoceTrafficKey)
   intro r
   obtain ⟨delay, interval, size, term, kind⟩ := t
   simp only [trafficOf, Option.map_eq_none_iff] at h
-  rcases kind with _ | ta | d | i
+  rcases kind with _ | ta | i
   · simp [kindOf] at h
   · cases ta <;> simp [kindOf] at h
-  · simp [kindOf] at h
   · simp only [kindOf, Option.map_eq_none_iff] at h
     have := entry_none rs i h
     cases term <;> simp only [mix_traffic_seed, lift, bind_ok, mix_seed_eq, roce_key] <;>

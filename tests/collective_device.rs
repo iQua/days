@@ -642,6 +642,33 @@ fn stage_images_cover_every_stage_state() {
     );
 }
 
+#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
+fn selective_tree(device: impl Fn(&SimulationImage, Option<u64>) -> RunResult, resume: bool) {
+    let image = compile_config("tests/fixtures/tree-selective-8.toml").unwrap();
+    let expected = scalar(&image, None, ObservationMode::Full);
+    if !resume {
+        assert_eq!(device(&image, None), expected);
+        return;
+    }
+    // Several children have supplied part of a chunk when the checkpoint is taken.
+    let cut = Some(7_500);
+    let prefix = scalar(&image, cut, ObservationMode::Full);
+    assert!(prefix.host_states.iter().any(|host| {
+        host.generators_with_stages().any(|(_, stage)| {
+            stage.is_some_and(|s| {
+                let d = s.dependencies;
+                d.inbound.count() > 1 && d.inbound_bytes_received > 0 && !d.inbound_complete()
+            })
+        })
+    }));
+    let saved = checkpoint_image(&image, &prefix);
+    let suffix = device(&saved, None);
+    assert_eq!(suffix, scalar(&saved, None, ObservationMode::Full));
+    assert_eq!(suffix.host_states, expected.host_states);
+    assert_eq!(suffix.switch_states, expected.switch_states);
+    assert_eq!(device(&image, cut), prefix);
+}
+
 #[cfg(feature = "cuda")]
 mod cuda {
     use days_executor::{CudaConfig, ObservationMode, run_cuda_with_observations};
@@ -666,6 +693,22 @@ mod cuda {
         )
         .map(|run| run.result)
         .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn cuda_selective_tree_join() {
+        super::selective_tree(
+            |image, cut| run(image, cut, ObservationMode::Full, (true, 256)).unwrap(),
+            false,
+        );
+    }
+
+    #[test]
+    fn cuda_selective_tree_join_from_checkpoint() {
+        super::selective_tree(
+            |image, cut| run(image, cut, ObservationMode::Full, (true, 256)).unwrap(),
+            true,
+        );
     }
 
     #[test]
@@ -777,6 +820,22 @@ mod metal {
         )
         .map(|run| run.result)
         .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn metal_selective_tree_join() {
+        super::selective_tree(
+            |image, cut| run(image, cut, ObservationMode::Full, (true, 256)).unwrap(),
+            false,
+        );
+    }
+
+    #[test]
+    fn metal_selective_tree_join_from_checkpoint() {
+        super::selective_tree(
+            |image, cut| run(image, cut, ObservationMode::Full, (true, 256)).unwrap(),
+            true,
+        );
     }
 
     #[test]

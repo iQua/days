@@ -288,7 +288,7 @@ class SetCoverCorpusTests(unittest.TestCase):
                 "case_a",
                 protocol="dcqcn",
                 per_checker={
-                    "days_dcqcn_check:trace": ["first_feedback_arm", "decrease_cut"],
+                    "days_dcqcn_check": ["first_feedback_arm", "decrease_cut"],
                     "days_aqm_check": ["below_kmin", "inside_ramp_mark"],
                 },
             )
@@ -297,7 +297,7 @@ class SetCoverCorpusTests(unittest.TestCase):
                 "case_b",
                 protocol="dcqcn",
                 per_checker={
-                    "days_dcqcn_check:trace": ["rate_clamped_min"],
+                    "days_dcqcn_check": ["rate_clamped_min"],
                     "days_aqm_check": ["below_kmin"],
                 },
             )
@@ -311,20 +311,20 @@ class SetCoverCorpusTests(unittest.TestCase):
                 corpus,
                 "case_d_sig",
                 protocol="dcqcn",
-                per_checker={"days_dcqcn_check:trace": ["trace_kind_hash:dcqcn_events.csv:deadbeef"]},
+                per_checker={"days_dcqcn_check": ["trace_kind_hash:dcqcn_events.csv:deadbeef"]},
                 coverage_mode="trace_signature",
             )
 
-            dcqcn_res, _ = sc.run_setcover(corpus, checker="days_dcqcn_check:trace")
+            dcqcn_res, _ = sc.run_setcover(corpus, checker="days_dcqcn_check")
             self.assertEqual(dcqcn_res.accepted, 2)
             self.assertEqual(dcqcn_res.selected, 2)
             self.assertEqual(dcqcn_res.chosen_case_ids, ["case_a", "case_b"])
             self.assertEqual(
                 dcqcn_res.covered_coverpoints,
                 (
-                    "days_dcqcn_check:trace::decrease_cut",
-                    "days_dcqcn_check:trace::first_feedback_arm",
-                    "days_dcqcn_check:trace::rate_clamped_min",
+                    "days_dcqcn_check::decrease_cut",
+                    "days_dcqcn_check::first_feedback_arm",
+                    "days_dcqcn_check::rate_clamped_min",
                 ),
             )
 

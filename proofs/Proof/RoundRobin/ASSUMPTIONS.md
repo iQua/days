@@ -11,21 +11,23 @@ required.
 
 | Step | Result in `RoundProof` | Observable consequence |
 | --- | --- | --- |
-| Initialize | `startup_refines`, `drr_starts_ready`, `wrr_starts_ready` | Positive nonempty weights give floor(1500 × weight / minimum) for DRR if every product fits. Overflow gives no state. Both constructors initialize every counter and the cursor to zero and establish the service guard. Successful scaling grants each class at least 1500 bytes. |
+| Initialize | `startup_refines`, `drr_starts_ready`, `wrr_starts_ready` | Positive nonempty weights give floor(1500 × weight / minimum) for DRR if every product fits. Overflow gives no state. Both constructors zero the counters and establish the service guard. DRR starts on the last class and WRR on class 0. Successful scaling gives each class a quantum of at least 1500 bytes. |
 | Arrive | `plain_tail`, `monitored_tail`, `offered_after` | Q1's placement appends only a kept packet. The mask at service decides if that packet enters the eligible list. |
 | Project | `scheduler_class_refines`, `head_refines`, `scheduler_packets_refines` | Flow modulo the number of classes, first eligible packet of that class and the exact ordered packet list. Zero classes have no class projection. |
 | Scan | `scheduler_select_position_refines`, `select_idle`, `select_reject` | The live scan agrees with `RoundSpec.choose` after applying its drain rule. Empty input returns no selection before the guard. Invalid shape on nonempty input rejects the state. |
-| Schedule | `Drr.drr_refines`, `Drr.scan_bound`, `Wrr.wrr_refines`, `Wrr.two_cycles` | The first affordable absolute visit determines the DRR winner and every grant. The skip count fits 128 bits. WRR resets a quota on leaving the class and spends one on success within two cycles. |
+| Schedule | `Drr.drr_refines`, `Drr.scan_bound`, `Wrr.wrr_refines`, `Wrr.two_cycles` | The first payable move determines the DRR winner. Every arrival through that move determines the grants. The move count fits 128 bits. WRR resets a quota on leaving the class and spends one on success within two cycles. |
 | Commit | `switch_tx_ready_refines`, `serve_refines` | The optional controller table, claim, chosen rank, physical slot, removed descriptor, updated byte total, PFC pressure, busy token and scheduler post-state describe one operation. A busy port rejects the claim. A queue with no eligible packet has no service or row. |
 | Drain | `drain_refines`, `physical_nonempty`, `retained_if_waiting` | The two slices after erasure contain all remaining waiters. A different packet of the same class retains a DRR balance even if it is paused. An empty class loses its residual. WRR leaves its counts unchanged at this step. |
-| Observe | `snapshot_refines`, `record_refines`, `ordered_records` | Full emits the correct variant, event key, egress, class count, shares, both vectors and cursors, eligible packets, selected payload and DRR skips. Summary emits neither row. The optional threshold row precedes the scheduler row. |
+| Observe | `snapshot_refines`, `record_refines`, `ordered_records` | Full emits the correct variant, event key, egress, class count, shares, both vectors and cursors, eligible packets, selected payload and DRR moves. Summary emits neither row. The optional threshold row precedes the scheduler row. |
 | Other uses | `credit_candidate_refines`, `service_times` | Selection on a credit queue's proposed scheduler uses the whole queue. A grant commits the corresponding removal, drain and record. Q1's serialization formula uses the size of the physical winner. |
 
 The proof compares the Rust loops to the LeanGuard reference schedules.
-The DRR argument derives the minimum payable visit from the ceiling of
-the shortfall divided by a positive quantum. It proves that conditional
-refills stop as soon as the head fits. A class with no eligible head
-gets no refill. A 64-bit bound on the winning size and a positive share
+DRR first tests the saved credit at the cursor. A continuation takes
+zero moves. Otherwise the distance to each eligible class and the ceiling
+of its shortfall divided by its quantum give its first payable move.
+Only the class reached can gain credit. An arrival gives no quantum
+if the head already fits or the class has no eligible packet.
+A 64-bit bound on the winning size and a positive share
 bound the scan even for one-byte quanta. No iteration limit is placed
 on the Rust loop. The WRR proof derives the bound on visits from the
 cursor, the eligible class and quota resets. The debit, grant, index
@@ -104,5 +106,6 @@ checks the independent schedules at the captured states. [The adapter](../../../
 compares both complete records, physical queues, parent events, child
 order, holders and meter changes. The DRR example bypasses a paused
 packet and crosses two wraps. The WRR example leaves a class with a
-spent quota. [Semantic mutations](../../mutate-round-robin.sh) exercise
-the refill condition, WRR increment and physical drain predicate.
+spent quota. [Semantic mutations](../../mutate-round-robin.sh) target
+the DRR start, grant timing and recipients, continuation, saved credit,
+physical drain and the WRR increment.

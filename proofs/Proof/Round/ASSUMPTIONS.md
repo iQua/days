@@ -179,7 +179,7 @@ These premises are left. They are read from `place_static_ownership` ([cpu.rs](.
 | all nine | the worker's state is a part of the serial state | `Whole.part` |
 | all nine | both engines run the same variant for spraying | `Shipped.sprayer` |
 | start of a transmission, at a host and at a switch | no packet waits twice | `Shipped.settled` |
-| | each waiting packet of a sprayed flow has its path choice | at a switch `Formed.routed`, at a host `Shipped.lined` |
+| | each waiting data packet or reply of a sprayed flow has its choice | at a switch `Formed.routed`, at a host `Shipped.lined` |
 | start of a transmission, at a host | the flow of each sender of the host starts there | `Shipped.roots` |
 | | the sprayer knows the flows of the image, only with spraying | `Still.choosing` ([Dispatch](../Dispatch/Choices.lean)), a fact about the serial state |
 | end of a transmission, at a host and at a switch | none besides the first two | |

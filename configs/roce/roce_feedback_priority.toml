@@ -1,8 +1,7 @@
-# Use the opposing 1 Gbps incasts from roce_cnp_under_pfc.toml on the four-switch line
-# of configs/dcqcn/dcqcn_multi_zero_xoff.toml. Class 0 carries data with PFC.
-# Class 1 carries ACKs and NACKs with ECN echoes and stays eligible during class 0 pauses.
-# tests/roce_fixtures.rs checks that this changes the schedule, all four pairs complete
-# and the receivers send no standalone CNPs.
+# Use the opposing 1 Gbps incasts from roce_cnp_under_pfc.toml.
+# Class 0 carries data with PFC. Class 1 carries ACKs and NACKs with
+# ECN echoes and stays eligible during class 0 pauses.
+# tests/roce_fixtures.rs checks that this changes the schedule and all four pairs finish.
 seed = 42
 edges = [[0, 1], [1, 2], [2, 3]]
 hosts = [0, 1, 2, 3]

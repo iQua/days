@@ -33,7 +33,7 @@ theorem fits_before (valid : Valid s) (upto : t ≤ v) (fits : Fits s v) : Fits 
     · exact Nat.le_refl _
     · simp only [funding_closed (valid.2 i lt)]
       exact Nat.add_le_add_left (Nat.mul_le_mul_right _ (min_le_min_right _
-        (Nat.div_le_div_right upto))) _
+        (arrivals_mono upto s i))) _
   exact mono.trans_lt small
 
 theorem service_result (line : Nat) (waiting : List Packet) (valid : Valid s)
@@ -45,26 +45,25 @@ theorem service_result (line : Nat) (waiting : List Packet) (valid : Valid s)
   split_ifs <;> rfl
 
 /-- Only the winning packet needs a byte bound to justify the scan
-    counter. Starting above class zero may force one extra wrap. -/
+    counter. Even the first arrival costs at most one cycle. -/
 theorem scan_bound (valid : Valid s) (first : First s v p)
     (classes : s.count < 2^64) (width : p.sizeBytes < 2^64) :
     v < 2^128 := by
-  let i := v % s.count
-  have lt : i < s.count := Nat.mod_lt _ (Nat.zero_lt_of_lt valid.1)
+  let i := position s v
+  have lt : i < s.count := position_lt valid v
   have q := valid.2 i lt
   have grantsLe : grants p.sizeBytes s.credit[i]! s.quanta[i]! ≤ p.sizeBytes := by
     apply (needed_iff q _ _ _).mpr
     have le := Nat.mul_le_mul_left p.sizeBytes q
     rw [Nat.mul_one] at le
     omega
-  have turnsLt : turns s i p < 2^64 := by
-    unfold turns
-    split <;> omega
-  have le : v ≤ turns s i p * s.count + i :=
-    first.2 _ _ (due_eligible valid lt first.1.2.1)
-  have upto : (turns s i p + 1) * s.count ≤ 2^64 * 2^64 :=
-    Nat.mul_le_mul turnsLt (Nat.le_of_lt classes)
+  have le : v ≤ due s i p := first.2 _ _ (due_eligible valid lt first.1.1)
+  have upto : (grants p.sizeBytes s.credit[i]! s.quanta[i]! - 1 + 1) * s.count ≤
+      2^64 * (2^64 - 1) := Nat.mul_le_mul (by omega) (by omega)
   rw [Nat.succ_mul] at upto
-  omega
+  have distance := arrival_le valid i
+  unfold due at le
+  dsimp only at le
+  split at le <;> omega
 
 end RoundProof.Drr

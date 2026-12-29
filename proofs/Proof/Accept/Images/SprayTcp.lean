@@ -22,8 +22,8 @@ def nodes : List image.NodeDescriptor := [
   { id := #11, kind := .Switch , state_slot := #9 }]
 
 def hosts : List image.HostState := [
-  { egress_link := #0, queue := list![], in_service := #none, tx_ready_pending := false, generators := list![{ flow := #0, packets_emitted := #0, bytes_emitted := #0, next_emission := { status := .Scheduled , departure_time_ns := #0, payload := #0 }, rng_state := #10497687940279419522, feedback := { arrivals := #0, outstanding_bytes := #0, unacknowledged_bytes := #0 }, kind := .Tcp ({ total_bytes := #4000, mss_bytes := #1000, ack_size_bytes := #40, next_sequence := #0, highest_ack := #0, bytes_in_flight := #0, duplicate_acks := #0, recovery_high_sequence := #0, last_attempt := #0, timer_generation := #0, active_timer := #none, srtt_ns := #0, rtt_var_ns := #0, rto_ns := #1000000000, control := .Reno ({ mss_bytes := #1000, cwnd_bytes := #2000, ssthresh_bytes := #65535, phase := .SlowStart , duplicate_acks := #0, recovery_high_sequence := #0, ca_credit := #0 }) }) }], stages := list![], tcp_receivers := list![], dcqcn_receivers := #none, roce_receivers := #none, roce_selective := #none, swift_receivers := #none, pfc := none, next_origin_seq := #1, next_payload_seq := #1, sourced_packets := #0, departed_packets := #0, received_packets := #0 },
-  { egress_link := #1, queue := list![], in_service := #none, tx_ready_pending := false, generators := list![], stages := list![], tcp_receivers := list![{ flow := #0, ack_size_bytes := #40, next_expected_sequence := #0, out_of_order := list![] }], dcqcn_receivers := #none, roce_receivers := #none, roce_selective := #none, swift_receivers := #none, pfc := none, next_origin_seq := #0, next_payload_seq := #0, sourced_packets := #0, departed_packets := #0, received_packets := #0 }]
+  { egress_link := #0, queue := list![], in_service := #none, tx_ready_pending := false, generators := list![{ flow := #0, packets_emitted := #0, bytes_emitted := #0, next_emission := { status := .Scheduled , departure_time_ns := #0, payload := #0 }, rng_state := #10497687940279419522, feedback := { arrivals := #0, outstanding_bytes := #0, unacknowledged_bytes := #0 }, kind := .Tcp ({ total_bytes := #4000, mss_bytes := #1000, ack_size_bytes := #40, next_sequence := #0, highest_ack := #0, bytes_in_flight := #0, duplicate_acks := #0, recovery_high_sequence := #0, last_attempt := #0, timer_generation := #0, active_timer := #none, srtt_ns := #0, rtt_var_ns := #0, rto_ns := #1000000000, control := .Reno ({ mss_bytes := #1000, cwnd_bytes := #2000, ssthresh_bytes := #65535, phase := .SlowStart , duplicate_acks := #0, recovery_high_sequence := #0, ca_credit := #0 }) }) }], stages := list![], tcp_receivers := list![], roce_receivers := #none, roce_selective := #none, swift_receivers := #none, pfc := none, next_origin_seq := #1, next_payload_seq := #1, sourced_packets := #0, departed_packets := #0, received_packets := #0 },
+  { egress_link := #1, queue := list![], in_service := #none, tx_ready_pending := false, generators := list![], stages := list![], tcp_receivers := list![{ flow := #0, ack_size_bytes := #40, next_expected_sequence := #0, out_of_order := list![] }], roce_receivers := #none, roce_selective := #none, swift_receivers := #none, pfc := none, next_origin_seq := #0, next_payload_seq := #0, sourced_packets := #0, departed_packets := #0, received_packets := #0 }]
 
 def switches : List image.SwitchState := [
   { physical_switch := #0, queues := list![{ egress_link := some (#2), scheduler := .Fifo , queue_capacity_packets := #100, drop_mark := .TailDrop , pfc := #none, queue := list![], in_service := #none, tx_ready_pending := false }], next_origin_seq := #0, arrived_packets := #0, dropped_packets := #0, departed_packets := #0 },
@@ -61,13 +61,16 @@ def channels : List image.RemoteChannel := [
   { source := #0, target := #3, link := #0, event_kind := .RemoteArrival , min_delay_ns := #101 },
   { source := #0, target := #4, link := #0, event_kind := .RemoteArrival , min_delay_ns := #101 },
   { source := #1, target := #6, link := #1, event_kind := .RemoteArrival , min_delay_ns := #140 },
+  { source := #1, target := #7, link := #1, event_kind := .RemoteArrival , min_delay_ns := #140 },
   { source := #2, target := #0, link := #2, event_kind := .RemoteArrival , min_delay_ns := #140 },
   { source := #3, target := #9, link := #3, event_kind := .RemoteArrival , min_delay_ns := #101 },
   { source := #4, target := #11, link := #4, event_kind := .RemoteArrival , min_delay_ns := #101 },
   { source := #5, target := #1, link := #5, event_kind := .RemoteArrival , min_delay_ns := #101 },
   { source := #6, target := #8, link := #6, event_kind := .RemoteArrival , min_delay_ns := #140 },
+  { source := #7, target := #10, link := #7, event_kind := .RemoteArrival , min_delay_ns := #140 },
   { source := #8, target := #2, link := #8, event_kind := .RemoteArrival , min_delay_ns := #140 },
   { source := #9, target := #5, link := #9, event_kind := .RemoteArrival , min_delay_ns := #101 },
+  { source := #10, target := #2, link := #10, event_kind := .RemoteArrival , min_delay_ns := #140 },
   { source := #11, target := #5, link := #11, event_kind := .RemoteArrival , min_delay_ns := #101 }]
 
 def events : List event.Event := [

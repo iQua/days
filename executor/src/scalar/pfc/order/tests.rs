@@ -61,8 +61,11 @@ fn service_rechecks_the_gate_and_keeps_original_round_robin_positions() {
             kind: if id == PayloadId(12) {
                 PacketKind::Data
             } else {
-                PacketKind::DcqcnCnp(crate::DcqcnCnpHeader {
-                    trigger_payload: PayloadId(12),
+                PacketKind::RoceAck(crate::RoceAckHeader {
+                    acknowledgment: 0,
+                    echoed_sent_time_ns: 0,
+                    acknowledged_bytes: 0,
+                    ce_echo: true,
                 })
             },
         })

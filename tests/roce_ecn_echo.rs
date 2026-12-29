@@ -1,4 +1,4 @@
-//! A RoCE receiver echoes congestion marks on ACKs and NACKs and sends no CNP.
+//! A RoCE receiver echoes congestion marks on ACKs and NACKs.
 //! Each echo that leaves the queue pair incomplete triggers exactly one DCQCN feedback
 //! transition at the sender. An ACK that completes the transfer triggers none.
 
@@ -8,7 +8,7 @@ use std::path::Path;
 use days::scenario::compile_config;
 
 use days_executor::{
-    DcqcnTransitionKind, MechanismTransitionRecord, ObservationMode, PacketKind, RoceSenderKind,
+    DcqcnTransitionKind, MechanismTransitionRecord, ObservationMode, RoceSenderKind,
     RoceTransitionRecord, RunResult, run_scalar_with_observations,
 };
 
@@ -45,15 +45,9 @@ fn dcqcn_feedback_rows(result: &RunResult) -> usize {
 }
 
 #[test]
-fn queue_pairs_send_no_cnp_and_react_to_echoing_acks() {
+fn queue_pairs_react_to_echoing_acks() {
     for name in ECHOING {
         let result = run(name);
-        let cnps = result
-            .observed_packets
-            .iter()
-            .filter(|packet| matches!(packet.kind, PacketKind::DcqcnCnp(_)))
-            .count();
-        assert_eq!(cnps, 0, "{name}: a queue pair's receiver sends no CNP");
         assert!(
             dcqcn_feedback_rows(&result) > 0,
             "{name}: echoing ACKs reach the controller"

@@ -293,7 +293,7 @@ def Owned.finishes (p : event.PayloadId) : Owned := { has := fun _ => False, end
 def arrival (p : event.PayloadId) : Owned := { has := fun q => q = p.val }
 def starting (own : Nat → Prop) : Owned := { has := own, first := own }
 
-/-- The packet needs a path choice: it is a data packet of a sprayed flow. Then the sprayer has one. -/
+/-- The sprayer holds the choice for a data packet or reply that needs one. -/
 def Decided (net : image.SimulationImage) (x : Sprayer) (p : Nat) (d : Packet) : Prop := sprays net d = true → picked x p ≠ none
 
 /-- The packet was in the table before the call, but then `n` alone had it. So it may have left, and its id may have come back. -/

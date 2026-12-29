@@ -1,6 +1,6 @@
 //! Each run selects the plain or mechanisms round kernel from the image.
 //!
-//! The DCQCN and PFC fixtures and their checkpoints require mechanisms. Forcing the plain
+//! The RoCE and PFC fixtures and their checkpoints require mechanisms. Forcing the plain
 //! kernel on these images must return `MechanismsKernelRequired` before launch, even after
 //! a generator finishes. The benchmarks and plain scheduler images select the plain kernel.
 //! Forcing mechanisms on a plain scheduler image must preserve the Scalar result.
@@ -12,19 +12,14 @@ use std::path::PathBuf;
 
 use days::scenario::compile_config;
 use days_executor::{
-    Backend, GeneratorStatus, ObservationMode, RoundKernel, RunResult, SimulationImage,
+    Backend, ObservationMode, RoundKernel, RunResult, SimulationImage,
     run_scalar_with_observations, validate,
 };
 
-const MECHANISM_FIXTURES: [&str; 9] = [
-    "dcqcn/dcqcn_10s_zero_xoff.toml",
-    "dcqcn/dcqcn_1s_zero_xoff.toml",
-    "dcqcn/dcqcn_2s_zero_xoff.toml",
-    "dcqcn/dcqcn_multi_zero_xoff.toml",
-    "dcqcn/dcqcn_simple_zero_xoff.toml",
-    "dcqcn/dcqcn_single_flow_pfc.toml",
-    "dcqcn/dcqcn_single_flow.toml",
-    "dcqcn/leanguard_dcqcn_zero_xoff.toml",
+const MECHANISM_FIXTURES: [&str; 4] = [
+    "leanguard/testgen/dcqcn_single_flow.toml",
+    "roce/roce_gbn_lossy.toml",
+    "roce/swift_example.toml",
     "pfc/leanguard_pfc_executable.toml",
 ];
 
@@ -49,7 +44,7 @@ fn fixture(name: &str) -> SimulationImage {
     lower(&format!("configs/{name}"))
 }
 
-/// A three-source incast under `discipline`, without PFC or DCQCN: every scheduler path whose PFC
+/// A three-source incast under `discipline`, without PFC or RoCE: every scheduler path whose PFC
 /// branch the plain build compiles out (DRR and WRR class scans, SP) runs.
 fn scheduler_image(discipline: &str) -> SimulationImage {
     let directory = tempfile::TempDir::new().expect("temporary directory");
@@ -117,81 +112,12 @@ fn scalar(image: &SimulationImage, horizon: Option<u64>) -> RunResult {
     expected
 }
 
-/// Removing the PFC link section isolates the plain-kernel check for DCQCN generator rows
-/// and receiver markers. The plan must still be refused without a PFC region.
-fn without_pfc(name: &str) -> Option<SimulationImage> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("configs")
-        .join(name);
-    let source = fs::read_to_string(&path).expect("fixture must be readable");
-    let mut kept = Vec::new();
-    let mut in_pfc_table = false;
-    let mut had_pfc = false;
-    for line in source.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') {
-            in_pfc_table = trimmed == "[link.pfc]";
-        }
-        if in_pfc_table || trimmed == r#"mode = "Pfc""# {
-            had_pfc = true;
-            continue;
-        }
-        kept.push(line);
-    }
-    if !had_pfc {
-        return None;
-    }
-    let directory = tempfile::TempDir::new().expect("temporary directory");
-    let stripped = directory.path().join(path.file_name().unwrap());
-    fs::write(&stripped, kept.join("\n")).expect("scenario must be written");
-    let image = compile_config(&stripped)
-        .unwrap_or_else(|error| panic!("{name} without PFC must lower: {error}"));
-    assert!(!image_has_pfc_state(&image), "{name}");
-    validate(&image, Backend::Scalar)
-        .unwrap_or_else(|error| panic!("{name} without PFC must validate: {error}"));
-    Some(image)
-}
-
-/// Include the nine DCQCN and PFC fixtures and a stripped variant of each DCQCN fixture
-/// that declares PFC.
-fn fail_closed_fixtures() -> Vec<(String, SimulationImage)> {
+/// Each RoCE and PFC fixture contributes its initial image and seven Scalar checkpoints
+/// spaced one eighth of the run apart.
+fn mechanism_images() -> Vec<(String, SimulationImage)> {
     let mut images = Vec::new();
     for name in MECHANISM_FIXTURES {
         let image = fixture(name);
-        if name.starts_with("dcqcn/") {
-            if let Some(stripped) = without_pfc(name) {
-                images.push((format!("{name} without PFC"), stripped));
-            }
-        }
-        images.push((name.to_owned(), image));
-    }
-    images
-}
-
-#[test]
-fn dcqcn_only_variants_exercise_the_plan_check_without_a_pfc_region() {
-    let dcqcn_only = fail_closed_fixtures()
-        .into_iter()
-        .filter(|(_, image)| !image_has_pfc_state(image))
-        .map(|(name, _)| name)
-        .collect::<Vec<_>>();
-    // dcqcn_single_flow has no PFC state; each of the seven DCQCN fixtures with PFC contributes a variant.
-    assert_eq!(dcqcn_only.len(), 8, "{dcqcn_only:?}");
-}
-
-fn image_has_pfc_state(image: &SimulationImage) -> bool {
-    image
-        .switch_states
-        .iter()
-        .flat_map(|state| &state.queues)
-        .any(|queue| queue.pfc.is_some())
-}
-
-/// Each DCQCN and PFC fixture and each stripped variant contributes its initial image and
-/// seven Scalar checkpoints spaced one eighth of the run apart.
-fn mechanism_images() -> Vec<(String, SimulationImage)> {
-    let mut images = Vec::new();
-    for (name, image) in fail_closed_fixtures() {
         for step in 1..8 {
             let horizon = image.stop_time_ns / 8 * step;
             let prefix = run_scalar_with_observations(&image, Some(horizon), ObservationMode::Full)
@@ -201,13 +127,13 @@ fn mechanism_images() -> Vec<(String, SimulationImage)> {
                 checkpoint_image(&image, &prefix),
             ));
         }
-        images.push((name, image));
+        images.push((name.to_owned(), image));
     }
     images
 }
 
 #[test]
-fn every_dcqcn_pfc_fixture_and_checkpoint_selects_the_mechanisms_round_kernel() {
+fn every_roce_pfc_fixture_and_checkpoint_selects_the_mechanisms_round_kernel() {
     for (name, image) in mechanism_images() {
         assert_eq!(
             RoundKernel::for_image(&image),
@@ -245,180 +171,13 @@ fn evaluation_cells_and_plain_scheduler_images_select_the_plain_round_kernel() {
     }
 }
 
-/// A notification point can still receive CE-marked data and emit a CNP after the last
-/// pacing tick. The checkpoint retains the receiver state, so kernel selection must keep
-/// DCQCN enabled even when no generator timer remains.
-#[test]
-fn dcqcn_tail_checkpoints_select_the_mechanisms_round_kernel() {
-    for (fixture_name, image) in [
-        ("dcqcn_single_flow", fixture("dcqcn/dcqcn_single_flow.toml")),
-        ("dcqcn_single_flow bottleneck", single_flow_bottleneck(None)),
-    ] {
-        let tails = dcqcn_checkpoints(&image, CheckpointPhase::GeneratorFinished);
-        assert!(
-            !tails.is_empty(),
-            "{fixture_name} must have a finished-generator tail"
-        );
-        for (horizon, tail) in &tails {
-            assert_eq!(
-                RoundKernel::for_image(tail),
-                RoundKernel::Mechanisms,
-                "{fixture_name}@{horizon}"
-            );
-        }
-    }
-}
-
-/// A receiver can also emit a CNP between pacing ticks. Sample the lengthened bottleneck
-/// at packet arrivals and 1 ns before them while the generator is `Scheduled` and data is
-/// in flight.
-#[test]
-fn active_dcqcn_generator_checkpoints_select_the_mechanisms_round_kernel() {
-    let image = single_flow_bottleneck(Some("size = 200_000"));
-    let active = dcqcn_checkpoints(&image, CheckpointPhase::GeneratorActive);
-    // The variant keeps its generator active across most of its arrivals.
-    assert!(
-        active.len() >= 100,
-        "only {} active-generator checkpoints",
-        active.len()
-    );
-    for (horizon, checkpoint) in &active {
-        assert_eq!(
-            RoundKernel::for_image(checkpoint),
-            RoundKernel::Mechanisms,
-            "@{horizon}"
-        );
-    }
-}
-
-/// `dcqcn_single_flow` behind a 1 Gbps bottleneck with a one-packet (1,000 B) ECN step: CE-marked data keeps
-/// arriving at the notification point, between the 10 Gbps generator's ticks and after it
-/// finishes. `flow_size` replaces the flow's 20,000 B `size` line, to lengthen the active phase.
-fn single_flow_bottleneck(flow_size: Option<&str>) -> SimulationImage {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("configs/dcqcn/dcqcn_single_flow.toml");
-    let source = fs::read_to_string(&path).expect("fixture must be readable");
-    let mut variant = source
-        .replace("port_rate = 100_000_000_000", "port_rate = 1_000_000_000")
-        .replace("capacity = 1\n", "capacity = 100\n")
-        .replace(
-            "ecn_capacity_bytes = 1_000\n",
-            "ecn_capacity_bytes = 100_000\n",
-        );
-    if let Some(size) = flow_size {
-        assert!(variant.contains("size = 20_000"));
-        variant = variant.replace("size = 20_000", size);
-    }
-    assert_ne!(variant, source, "the variant must change the fixture");
-    let directory = tempfile::TempDir::new().expect("temporary directory");
-    let stripped = directory.path().join("single_flow_bottleneck.toml");
-    fs::write(&stripped, variant).expect("scenario must be written");
-    compile_config(&stripped).unwrap_or_else(|error| panic!("the variant must lower: {error}"))
-}
-
-/// Which DCQCN checkpoints [`dcqcn_checkpoints`] keeps.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CheckpointPhase {
-    /// A DCQCN generator is still `Scheduled`: windows between its pacing ticks.
-    GeneratorActive,
-    /// No generator has a pacing timer left: windows after its last tick.
-    GeneratorFinished,
-}
-
-/// Checkpoints of `image` taken at each packet arrival of its Scalar run (and, for the active
-/// phase, 1 ns before it), keeping those in `phase` with DCQCN data still in flight.
-fn dcqcn_checkpoints(
-    image: &SimulationImage,
-    phase: CheckpointPhase,
-) -> Vec<(u64, SimulationImage)> {
-    let full = run_scalar_with_observations(image, None, ObservationMode::Full)
-        .expect("scalar oracle must run");
-    let mut horizons = full
-        .arrivals
-        .iter()
-        .flat_map(|arrival| match phase {
-            CheckpointPhase::GeneratorActive => {
-                vec![arrival.time_ns.saturating_sub(1), arrival.time_ns]
-            }
-            CheckpointPhase::GeneratorFinished => vec![arrival.time_ns],
-        })
-        .collect::<Vec<_>>();
-    horizons.sort_unstable();
-    horizons.dedup();
-    horizons
-        .into_iter()
-        .filter_map(|horizon| {
-            let prefix = run_scalar_with_observations(image, Some(horizon), ObservationMode::Full)
-                .expect("checkpoint prefix must run");
-            let mut statuses = prefix
-                .host_states
-                .iter()
-                .flat_map(|state| &state.generators)
-                .map(|generator| generator.next_emission.status);
-            let in_phase = match phase {
-                CheckpointPhase::GeneratorActive => {
-                    statuses.any(|status| status == GeneratorStatus::Scheduled)
-                }
-                CheckpointPhase::GeneratorFinished => statuses.all(|status| {
-                    !matches!(
-                        status,
-                        GeneratorStatus::Scheduled | GeneratorStatus::Blocked
-                    )
-                }),
-            };
-            let data_in_flight = prefix
-                .resident_packets
-                .iter()
-                .any(|packet| packet.kind.is_data());
-            if in_phase && data_in_flight {
-                Some((horizon, checkpoint_image(image, &prefix)))
-            } else {
-                None
-            }
-        })
-        .collect()
-}
-
-/// Extend the DCQCN and PFC images and checkpoints with the finished-generator tails of
-/// `dcqcn_single_flow` and its bottleneck variant, plus 104 active-generator checkpoints of the
-/// lengthened bottleneck. The host must refuse every forced plain launch in this set.
-#[cfg(any(
-    all(feature = "metal-test-hooks", target_vendor = "apple"),
-    feature = "cuda-test-hooks"
-))]
-fn refused_images() -> Vec<(String, SimulationImage)> {
-    let mut images = mechanism_images();
-    for (name, image) in [
-        ("dcqcn_single_flow", fixture("dcqcn/dcqcn_single_flow.toml")),
-        ("dcqcn_single_flow bottleneck", single_flow_bottleneck(None)),
-    ] {
-        for (horizon, tail) in dcqcn_checkpoints(&image, CheckpointPhase::GeneratorFinished) {
-            images.push((format!("{name} tail@{horizon}"), tail));
-        }
-    }
-    let lengthened = single_flow_bottleneck(Some("size = 200_000"));
-    let active = dcqcn_checkpoints(&lengthened, CheckpointPhase::GeneratorActive);
-    assert_eq!(
-        active.len(),
-        104,
-        "the active-generator checkpoint set for Mellanox DCQCN"
-    );
-    for (horizon, checkpoint) in active {
-        images.push((
-            format!("dcqcn_single_flow lengthened active@{horizon}"),
-            checkpoint,
-        ));
-    }
-    images
-}
-
 #[cfg(all(feature = "metal-test-hooks", target_vendor = "apple"))]
 mod metal {
     use days_executor::{
         MetalConfig, MetalError, ObservationMode, RoundKernel, run_metal_with_observations,
     };
 
-    use super::{DISCIPLINES, refused_images, scalar, scheduler_image};
+    use super::{DISCIPLINES, mechanism_images, scalar, scheduler_image};
 
     fn forced(round_kernel: RoundKernel, round_threads_per_threadgroup: usize) -> MetalConfig {
         MetalConfig {
@@ -428,12 +187,12 @@ mod metal {
         }
     }
 
-    /// The host refuses the plain kernel on every image with DCQCN or PFC state, before launch:
+    /// The host refuses the plain kernel on every image with RoCE or PFC state, before launch:
     /// the plain kernel carries no device-side stop, so `MechanismsKernelRequired` can only come
     /// from the host's check of the encoded plan before upload.
     #[test]
     fn metal_plain_round_kernel_is_refused_before_launch_on_every_mechanism_image() {
-        for (name, image) in refused_images() {
+        for (name, image) in mechanism_images() {
             match run_metal_with_observations(
                 &image,
                 None,
@@ -485,7 +244,7 @@ mod cuda {
         run_cuda_with_observations,
     };
 
-    use super::{DISCIPLINES, fixture, lower, refused_images, scalar, scheduler_image};
+    use super::{DISCIPLINES, fixture, lower, mechanism_images, scalar, scheduler_image};
 
     const TRACKED_MERGE: &str = "days_exchange_merge_tracked";
 
@@ -571,7 +330,6 @@ mod cuda {
 
         // One-record caps force retries. The record describes the final attempt. Use a queue
         // pair with both a pacing tick and a retransmission timeout to overflow the heap.
-        // In `dcqcn_single_flow` the controller updates lazily and only the pacing timer is live.
         let retrying = CudaConfig {
             max_channel_events_per_stream: Some(1),
             max_fel_events_per_lp: Some(1),
@@ -588,7 +346,7 @@ mod cuda {
             ),
             (
                 "dcqcn_single_flow",
-                fixture("dcqcn/dcqcn_single_flow.toml"),
+                fixture("leanguard/testgen/dcqcn_single_flow.toml"),
                 RoundKernel::Mechanisms,
                 None,
                 CudaConfig::default(),
@@ -682,7 +440,7 @@ mod cuda {
             ),
             (
                 "dcqcn_single_flow",
-                fixture("dcqcn/dcqcn_single_flow.toml"),
+                fixture("leanguard/testgen/dcqcn_single_flow.toml"),
                 RoundKernel::Mechanisms,
                 CudaConfig::default(),
                 false,
@@ -767,7 +525,7 @@ mod cuda {
             ),
             (
                 "dcqcn_single_flow",
-                fixture("dcqcn/dcqcn_single_flow.toml"),
+                fixture("leanguard/testgen/dcqcn_single_flow.toml"),
                 CudaConfig::default(),
             ),
             (
@@ -818,7 +576,7 @@ mod cuda {
                 ("FIFO incast", scheduler_image("FIFO"), RoundKernel::Plain),
                 (
                     "dcqcn_single_flow",
-                    fixture("dcqcn/dcqcn_single_flow.toml"),
+                    fixture("leanguard/testgen/dcqcn_single_flow.toml"),
                     RoundKernel::Mechanisms,
                 ),
             ] {
@@ -851,7 +609,7 @@ mod cuda {
         }
     }
 
-    /// The host refuses the plain kernel on every image with DCQCN or PFC state, before launch:
+    /// The host refuses the plain kernel on every image with RoCE or PFC state, before launch:
     /// the plain kernel carries no device-side stop, so `MechanismsKernelRequired` can only come
     /// from the host's check of the encoded plan before upload.
     ///
@@ -860,7 +618,7 @@ mod cuda {
     #[test]
     fn cuda_plain_round_kernel_is_refused_before_launch_on_every_mechanism_image() {
         use days_executor::cuda::take_cuda_run_steps_for_testing;
-        for (name, image) in refused_images() {
+        for (name, image) in mechanism_images() {
             take_cuda_run_steps_for_testing();
             match run_cuda_with_observations(
                 &image,

@@ -9,11 +9,14 @@ Ultra Ethernet Consortium, *Ultra Ethernet Specification*, version 1.0.2
 (January 2026), Packet Delivery Sublayer (PDS) and Congestion Management
 Sublayer (CMS):
 
-* **§3.5.10.1 (Entropy Value carriage and echo):** a source endpoint assigns a
-  per-packet entropy value (EV) in the packet header (e.g., UDP source port or
-  UET entropy header) so fabric switches spread packets of one flow across
-  equal-cost paths; the receiver echoes the triggering packet's entropy value
-  on feedback so congestion indications can be attributed back to that EV.
+* **§3.5.10.1 (Entropy value):** a source endpoint assigns a per-packet entropy
+  value (EV) in the packet header (e.g., UDP source port or UET entropy header)
+  so fabric switches spread packets of one flow across equal-cost paths.
+* **§3.5.12.2 and §3.5.12.7 (Entropy value of the feedback):** "PDS ACKs MUST
+  use the entropy from the packet that triggered the ACK generation." "NACKs
+  MUST use the EV from the packet that triggered the NACK." So ACKs and NACKs
+  spread over the paths as the data do, and a congestion indication can be
+  attributed to the EV of the data (§3.6.16.4). UE 1.1 has the same sentences.
 * **§3.6.16.1 (Multipath Path Selection Overview):** separates logical entropy
   values from physical next-hop ports, permits per-packet spraying across
   equal-cost shortest paths, and requires reliable multi-path streams to
@@ -42,21 +45,37 @@ Sublayer (CMS):
   Distinct entropy values may collide onto the same physical path, faithfully
   modeling EV-to-ECMP hashing without claiming bit-level equivalence to any
   vendor switch ASIC hash function.
+* **The ACK or NACK of a packet takes the path of that packet, reversed**, in all
+  four modes (`Fabric.feedbackLinks`). The source fixes only its entropy value.
+  A real switch hashes that value with the rest of the reverse header, so the
+  reply can pass other switches than its packet did. Here it passes the same
+  switches in reverse order, as the feedback of `FatTreeSpec` does. The packet
+  is the one whose arrival makes the receiver send the reply. A packet that is
+  sent again has a new choice, and its ACK follows that one.
+* **The ACK of TCP follows the same rule.** UE does not speak of TCP, and no
+  source of the TCP rows gives a path for its ACKs. A receiver answers each
+  segment with one ACK, so the ACK takes the path of that segment, reversed.
+  Reordering alone can cause retransmissions. On a lossless FatTree with
+  k = 8, `SwitchOffsetHalf` and seed 26, 128 Reno flows of 400,000 bytes
+  require 51,200 full data packets of 1,000 bytes. `permute` sent 56,474
+  (10.3% extra) and per-flow `FatTreeEcmp` sent 51,456.
 * **Days routing underneath (structured fabrics):** applies to canonical
   equal-cost shortest paths of a k-ary FatTree (using `(agg_group, core)`
   coordinates, `FatTreeSpec.Tree`) or a SpectrumX Rail fabric (using PSW spine
   ordinals, `RailSpec.Fabric`), canonicalized by ascending physical `LinkId`.
   Any topology other than a canonical k-ary FatTree or SpectrumX Rail fabric,
   or any routed endpoint not attached to a legal leaf switch / GPU, is refused.
-  Feedback packets stay on the unsprayed `reverse_route`; link control frames
-  (`Pfc`, `CreditReturn`) and out-of-band `StageNotify` never spray.
+  Link control frames (`Pfc`, `CreditReturn`) and out-of-band `StageNotify`
+  never spray.
 * **Seeded affine permutation:** for domain size `d ≥ 1` and ordinal `j`, write
   `(epoch, i) = (j / d, j % d)`. The permutation is `(a * i + b) mod d` with
   `b = H(seed, tagOffset, [flowKey, epoch]) mod d` and `a = 1` when bit 0 of
   `H(seed, tagStride, [flowKey, epoch])` is zero and `d - 1` otherwise (both
   coprime to `d`; for `d = 1` the result is `0`). This is a deterministic
   seeded bijection per epoch with no claim of uniformity over all `d!`
-  permutations.
+  permutations. Between pods of a FatTree, ranks in a block of k/2 share
+  an aggregation switch. Since the order steps by one in either direction,
+  `permute` can send k/2 consecutive packets to the same aggregation switch.
 * **Feedback-mode cursor walk and constant-hold FIFO:** `feedback` mode walks
   a checkpointed `cursor` through one fixed epoch permutation (`epoch =
   cursor / E`) for at most `E` probes `(startI + step) mod E`, consuming
@@ -99,7 +118,8 @@ def tagStride : Nat := 0x53505241595f5354
 /-- Tag for per-switch ECMP hop hashing in `ecmp` and `feedback` modes (`"SPRAY_HP"`). -/
 def tagHop : Nat := 0x53505241595f4850
 
-/-- Direction tag for forward data traffic. Feedback stays unsprayed on `reverse_route`. -/
+/-- Direction tag for forward data traffic. Feedback has no key of its own: it takes the path that the key of its
+data packet gives, reversed (`Fabric.feedbackLinks`). -/
 def dirForward : Nat := 0
 
 /-- Exact seeded hash `H(seed, tag, words)`:
@@ -309,11 +329,6 @@ def Fabric.routeLinks (f : Fabric) (srcHost dstHost srcSw dstSw rank : Nat) :
     Option (List (Node × Node)) :=
   (f.switchPath srcSw dstSw rank).map (links srcHost dstHost)
 
-/-- Unsprayed feedback route: rank 0 reversed from `dstHost` back to `srcHost`. -/
-def Fabric.unsprayedFeedbackLinks (f : Fabric) (srcHost dstHost srcSw dstSw : Nat) :
-    Option (List (Node × Node)) :=
-  (f.switchPath srcSw dstSw 0).map fun p => links dstHost srcHost p.reverse
-
 /-- Per-switch ECMP hop hashing in `ecmp` and `feedback` modes (UE §3.6.16.3):
 hashes `[key, ev, physicalSwitchId, hopIdx]` modulo the switch's equal-cost fanout at each
 branching tier, producing a canonical path rank `< candidateCount`. Distinct EVs may collide
@@ -367,6 +382,21 @@ def Fabric.packetLinks (f : Fabric) (mode : SprayMode)
     (seed key srcHost dstHost srcSw dstSw choice : Nat) : Option (List (Node × Node)) :=
   (f.choiceToRank mode seed key srcSw dstSw choice).bind (f.routeLinks srcHost dstHost srcSw dstSw)
 
+/-! ## The path of the feedback (UE §§3.5.12.2, 3.5.12.7)
+
+An ACK or NACK carries the `choice` of the data packet whose arrival makes the receiver send it. `key`, `srcHost`,
+`dstHost`, `srcSw` and `dstSw` are those of the data, not exchanged. -/
+
+/-- Switches of the feedback for a packet that carried `choice`: those of the packet, in reverse order. -/
+def Fabric.feedbackSwitchPath (f : Fabric) (mode : SprayMode) (seed key srcSw dstSw choice : Nat) :
+    Option (List Nat) :=
+  ((f.choiceToRank mode seed key srcSw dstSw choice).bind (f.switchPath srcSw dstSw)).map List.reverse
+
+/-- Physical link sequence of the feedback, from `dstHost` back to `srcHost`. -/
+def Fabric.feedbackLinks (f : Fabric) (mode : SprayMode)
+    (seed key srcHost dstHost srcSw dstSw choice : Nat) : Option (List (Node × Node)) :=
+  (f.feedbackSwitchPath mode seed key srcSw dstSw choice).map (links dstHost srcHost)
+
 /-! ## Union of reachable `(link, targetLp)` channels -/
 
 /-- Logical process identity of a route's next hop: either a host LP or the switch-port LP
@@ -390,17 +420,19 @@ def Fabric.forwardUnionChannels (f : Fabric) (srcHost dstHost srcSw dstSw : Nat)
   (f.allSwitchPaths srcSw dstSw).flatMap fun sp =>
     routeChannels dstHost (links srcHost dstHost sp)
 
-/-- All reachable `(link, targetLp)` channels of one routed flow, including its unsprayed
-reverse feedback route when `hasFeedback = true`. -/
+/-- The union of all reachable `(link, targetLp)` channels of the feedback of that flow: every canonical candidate
+path, reversed. -/
+def Fabric.feedbackUnionChannels (f : Fabric) (srcHost dstHost srcSw dstSw : Nat) :
+    List ((Node × Node) × TargetLp) :=
+  (f.allSwitchPaths srcSw dstSw).flatMap fun sp =>
+    routeChannels srcHost (links dstHost srcHost sp.reverse)
+
+/-- All reachable `(link, targetLp)` channels of one routed flow, including those of its feedback
+when `hasFeedback = true`. -/
 def Fabric.flowUnionChannels (f : Fabric) (srcHost dstHost srcSw dstSw : Nat)
     (hasFeedback : Bool) : List ((Node × Node) × TargetLp) :=
   let fwd := f.forwardUnionChannels srcHost dstHost srcSw dstSw
-  if hasFeedback then
-    match f.unsprayedFeedbackLinks srcHost dstHost srcSw dstSw with
-    | some rev => fwd ++ routeChannels srcHost rev
-    | none => fwd
-  else
-    fwd
+  if hasFeedback then fwd ++ f.feedbackUnionChannels srcHost dstHost srcSw dstSw else fwd
 
 /-! ## Oblivious selection steps (`random`, `permute`, `ecmp`, UE §3.6.16.3) -/
 
@@ -579,9 +611,7 @@ def validPacketChoice (cfg : Config) (m choice : Nat) : Prop :=
 /-- Transport family classification for spray admission. -/
 inductive FlowTransport where
   | constant
-  | rate
   | tcp
-  | dcqcn
   | roceGoBackN
   | roceSelective
   deriving DecidableEq, Repr
@@ -600,7 +630,7 @@ def fifoCutConsistent (holdNs minPendingTimeNs : Nat) (q : List FifoEntry) : Pro
   ∀ e ∈ q, e.untilNs ≤ minPendingTimeNs + holdNs
 
 /-- Whether a declared channel set `declared` covers every reachable `(link, targetLp)` hop
-of every candidate path (forward union plus optional unsprayed reverse) for a routed flow. -/
+of every candidate path (forward union, plus the reverse union if the flow has feedback) for a routed flow. -/
 def channelsCoverFlow (f : Fabric) (srcHost dstHost srcSw dstSw : Nat)
     (hasFeedback : Bool) (declared : List ((Node × Node) × TargetLp)) : Prop :=
   ∀ ch ∈ f.flowUnionChannels srcHost dstHost srcSw dstSw hasFeedback, ch ∈ declared

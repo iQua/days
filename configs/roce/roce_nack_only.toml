@@ -1,5 +1,5 @@
-# The same 1 Gbps incast as roce_timeout.toml on the four-switch line of
-# configs/dcqcn/dcqcn_multi_zero_xoff.toml. The HPCC profile disables retransmission
+# The same 1 Gbps incast as roce_timeout.toml on a four-switch line.
+# The HPCC profile disables retransmission
 # timeouts and discards duplicates silently. A retransmission is lost during the NACK
 # interval, and no later packet triggers another NACK. The pair stalls without a
 # timer. The 1 ms timeout in roce_timeout.toml repairs this loss.

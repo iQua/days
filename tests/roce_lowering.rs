@@ -252,18 +252,8 @@ fn queue_pair_options_are_refused_where_they_do_not_apply() {
         ),
         "feedback_priority",
     );
-    refused(
-        base.replacen(
-            "[flow.traffic.dcqcn]\n",
-            "[flow.traffic.dcqcn]\ncnp_priority = 0\n",
-            1,
-        ),
-        "cnp_priority",
-    );
-    // Queue pairs echo ECN on ACKs and NACKs, so a separate CNP interval is invalid.
     // Check the diagnostic for each unsupported controller option.
     for (line, expected) in [
-        ("cnp_interval_ns = 0\n", "cnp_interval_ns"),
         ("mi_factor = 0.5\n", "mi_factor"),
         ("rtt_ns = 50000\n", "rp_timer_ns"),
         (
@@ -284,7 +274,7 @@ fn queue_pair_options_are_refused_where_they_do_not_apply() {
     }
     refused(
         base.replacen("flow_type = \"RoCE\"", "flow_type = \"DCQCN\"", 1),
-        "RoCE options",
+        r#"Use flow_type = "RoCE" with congestion_control = "dcqcn" instead of flow_type = "DCQCN"."#,
     );
     refused(
         base.replacen(

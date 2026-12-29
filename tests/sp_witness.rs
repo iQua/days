@@ -145,15 +145,16 @@ fn feedback() -> Value {
     let cut = checkpoint(&image, &before);
     let queue = &cut.switch_states[cut.nodes[2].state_slot as usize].queues[0];
     let d = packet(&before, queue.in_service.unwrap().0);
-    let [serving, other] = cut.initial_packets.as_slice() else {
-        panic!("expected the CNP and a data packet")
+    let [timer, serving] = cut.initial_packets.as_slice() else {
+        panic!("expected the pacing timer and an ACK")
     };
     assert_eq!(serving, d);
-    assert_eq!(other.kind, PacketKind::Data);
+    assert_eq!(timer.kind, PacketKind::RocePacingTimer);
     assert!(!d.ecn_marked);
-    let PacketKind::DcqcnCnp(cnp) = d.kind else {
-        panic!("expected CNP")
+    let PacketKind::RoceAck(ack) = d.kind else {
+        panic!("expected ACK")
     };
+    assert!(ack.ce_echo);
     let SchedulerKind::StaticPriority { priorities } = &queue.scheduler else {
         panic!("expected SP")
     };
@@ -185,8 +186,9 @@ fn feedback() -> Value {
     json!({
         "flow": descriptor(&cut.flows[d.flow.0 as usize]), "priorities": priorities,
         "links": cut.links.len(), "slots": slots, "pending": pending,
-        "cnp": [d.id.0, d.flow.0, d.size_bytes, cnp.trigger_payload.0],
-        "other": [other.id.0, other.flow.0, other.size_bytes, u64::from(other.ecn_marked)],
+        "ack": [d.id.0, d.flow.0, d.size_bytes, ack.acknowledgment, ack.echoed_sent_time_ns,
+            u64::from(ack.acknowledged_bytes), u64::from(ack.ce_echo)],
+        "timer": [timer.id.0, timer.flow.0, timer.size_bytes, u64::from(timer.ecn_marked)],
         "rows": rows(&cut, &after, 2),
     })
 }

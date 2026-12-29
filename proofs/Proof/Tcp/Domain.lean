@@ -102,7 +102,7 @@ theorem cubic_dupAck_admitted {s : Cubic} (h : Admitted s) (f hi : ℕ) :
     Admitted (s.dupAck f hi).1 := by
   have win := seg_le_max
   obtain ⟨m, fl, c, t, w, x, p⟩ := h
-  obtain ⟨tlo, thi⟩ := threshold_bounds s f
+  obtain ⟨tlo, thi⟩ := threshold_bounds s (lossFlight f s.cwnd s.windowBytes)
   by_cases hr : s.phase = .recovery
   · simp only [Cubic.dupAck, hr, ↓reduceIte]
     exact ⟨m, le_min (le_trans fl (Nat.le_add_right _ _)) win, min_le_right _ _, t, w, x, p⟩
@@ -115,9 +115,11 @@ theorem cubic_dupAck_admitted {s : Cubic} (h : Admitted s) (f hi : ℕ) :
 theorem cubic_timeout_admitted {s : Cubic} (h : Admitted s) (f hi : ℕ) :
     Admitted (s.timeout f hi) := by
   obtain ⟨m, fl, c, t, w, x, p⟩ := h
-  obtain ⟨-, thi⟩ := threshold_bounds s f
-  simp only [Cubic.timeout, Cubic.reduce, word_lit]
-  exact ⟨m, Nat.le_refl _, seg_le_max, thi, Nat.zero_le _, Nat.zero_le _, c⟩
+  refine ⟨m, Nat.le_refl _, seg_le_max, ?_, Nat.zero_le _, Nat.zero_le _, ?_⟩
+  · simp only [Cubic.timeout, timeoutWindows]
+    split_ifs <;> first | exact le_trans (min_le_left _ _) t | exact t | exact (threshold_bounds s _).2
+  · simp only [Cubic.timeout, timeoutWindows]
+    split_ifs <;> assumption
 
 /-! ### The fields validation checks beside the windows -/
 
@@ -242,7 +244,7 @@ theorem Control.timeout_valid {c : Control} {mss nxt : ℕ} (h : c.Valid mss nxt
   | reno s => exact ⟨adm, hm, hh⟩
   | cubic s =>
     refine ⟨cubic_timeout_admitted adm f hi, ?_⟩
-    simp only [Control.timeout, Control.smss, Control.recover, Cubic.timeout, Cubic.reduce, word_lit] at *
+    simp only [Control.timeout, Control.smss, Control.recover, Cubic.timeout, word_lit] at *
     exact ⟨hm, hh⟩
   | dctcp s => exact ⟨adm, hm, hh⟩
 
@@ -287,7 +289,7 @@ open Aeneas Aeneas.Std Result RustTime in
 /-- A timeout followed by the recovery-point write. -/
 theorem timeout_valid {mss nxt : ℕ} (c : tcp.TcpCongestionControl) (flight now high : U64)
     (h : (controlOf c).Valid mss nxt) (hh : high.val ≤ nxt) :
-    ∃ r r', c.on_timeout flight now = ok r ∧ r.set_recovery_high_sequence high = ok r' ∧
+    ∃ r r', c.on_timeout flight now high = ok r ∧ r.set_recovery_high_sequence high = ok r' ∧
       (controlOf r').Valid mss nxt := by
   obtain ⟨r, r', hr, hr', rv⟩ := timeout_refines c flight now high h.1
   exact ⟨r, r', hr, hr', rv ▸ Control.timeout_valid h _ _ hh⟩

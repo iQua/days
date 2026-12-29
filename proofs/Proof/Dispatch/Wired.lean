@@ -231,12 +231,12 @@ structure Tabled {A X Y : Type} {S : StateFamily} (d : Driver A X Y) (image : Si
 
 /-- **A sprayed packet's path is a decoded one**, between two hosts of a wired
     fabric. `ep` gives the physical ends of a link, and `place` the physical node
-    of an LP: they agree where a link of the path starts. Only data is sprayed. -/
+    of an LP. Data goes to the target of the flow. Its reply goes to the source. -/
 structure Decoded {S : StateFamily} (image : SimulationImage S) (net : RustTime.image.SimulationImage)
     (via : Choices) : Prop where
   paths : ∀ p path, chosen via p = some path → ∀ f ∈ net.flows.deref.val,
     f.id.val = (image.packetIdentity p).flow →
-    (image.packetIdentity p).kind = .data ∧
+    (image.packetIdentity p).kind.deliveryLane = some .service ∧
     ∃ (fabric : spray.SprayFabric) (ep : event.LinkId → RailSpec.Node × RailSpec.Node)
       (place : Nat → RailSpec.Node) (source target : Usize) (rank : U32),
       SprayProof.FabricWired fabric ep ∧ source.val < fabric.host_switch.length ∧
@@ -244,8 +244,9 @@ structure Decoded {S : StateFamily} (image : SimulationImage S) (net : RustTime.
       spray.decode_path_links fabric source target rank = ok (some path) ∧
       (∀ id ∈ SprayProof.decodedLinks path,
         (ep id).1 = place (sourceOf net.links.deref id).val) ∧
-      place f.target.val = .host target.val ∧
-      ∀ id, (SprayProof.decodedLinks path).head? = some id → sourceOf net.links.deref id = f.source
+      place (if (image.packetIdentity p).kind = .data then f.target else f.source).val = .host target.val ∧
+      ∀ id, (SprayProof.decodedLinks path).head? = some id →
+        sourceOf net.links.deref id = if (image.packetIdentity p).kind = .data then f.source else f.target
 
 /-- A run without spraying decodes no path. -/
 theorem Decoded.off {S : StateFamily} (image : SimulationImage S)
@@ -363,17 +364,18 @@ theorem wired {A X Y : Type} {S : StateFamily} {d : Driver A X Y} {image : Simul
         · simpa [trip, data] using accepted f.route f.source f.target (by simp)
         · simpa [trip, data] using accepted f.reverse_route f.target f.source (by simp)
       | some path =>
-        obtain ⟨data, fabric, ep, place, source, target, rank, wiring, a, b, apart, run, starts, last, _⟩ :=
+        obtain ⟨_, fabric, ep, place, source, target, rank, wiring, a, b, apart, run, starts, last, _⟩ :=
           decoded.paths p path way f memF idF
         have nodup := SprayRoute.decoded_distinct fabric ep wiring a b apart run
         refine List.Nodup.of_map place ?_
-        have : ((lps net.links.deref (SprayProof.decodedLinks path) f.target).map (·.val)).map place =
+        let terminal := if (image.packetIdentity p).kind = .data then f.target else f.source
+        have : ((lps net.links.deref (SprayProof.decodedLinks path) terminal).map (·.val)).map place =
             SprayRoute.stops ((SprayProof.decodedLinks path).map ep) target.val := by
-          simp only [lps, SprayRoute.stops, List.map_append, List.map_map, List.map_cons, List.map_nil, last]
+          simp only [terminal, lps, SprayRoute.stops, List.map_append, List.map_map, List.map_cons, List.map_nil, last]
           congr 1
           exact List.map_congr_left fun id mem => (starts id mem).symm
-        simp only [data, decide_true]
-        change (((lps net.links.deref (SprayProof.decodedLinks path) f.target).map (·.val)).map place).Nodup
+        simp only [trip, decide_eq_true_eq]
+        change (((lps net.links.deref (SprayProof.decodedLinks path) terminal).map (·.val)).map place).Nodup
         rw [this]
         exact nodup
 
@@ -425,10 +427,10 @@ theorem origin {A X Y : Type} {S : StateFamily} {d : Driver A X Y} {image : Simu
     · simp only [data, decide_false, ite_false, Bool.false_eq_true] at travels ⊢
       rw [accepted f.reverse_route f.target f.source (by simp) travels]; rfl
   | some path =>
-    obtain ⟨data, _, _, _, _, _, _, _, _, _, _, _, _, _, first⟩ := decoded.paths p path way f mem flow.symm
-    simp only [way, trip, data, decide_true, ite_true] at travels ⊢
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, first⟩ := decoded.paths p path way f mem flow.symm
+    simp only [way, trip, decide_eq_true_eq] at travels ⊢
     obtain ⟨id, rest, eq⟩ := List.exists_cons_of_ne_nil travels
-    have start : sourceOf net.links.deref id = f.source := first id (by
+    have start := first id (by
       rw [show SprayProof.decodedLinks path = id :: rest from eq]; rfl)
     simp [eq, lps, start]
 

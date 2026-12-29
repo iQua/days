@@ -124,8 +124,8 @@ private theorem list_nat_le_trans {a b c : List Nat} (h1 : a ≤ b) (h2 : b ≤ 
 private theorem dcqcn_seedWords_inj {a b : DcqcnInputs} (h : a.seedWords = b.seedWords) :
     a = b := by
   cases a; cases b
-  simp only [DcqcnInputs.seedWords, List.cons.injEq, and_true] at h
-  rcases h with ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  simp only [DcqcnInputs.seedWords, List.cons.injEq, and_true, true_and] at h
+  rcases h with ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   rfl
 
 private theorem swift_seedWords_inj {a b : SwiftInputs} (h : a.seedWords = b.seedWords) :
@@ -151,7 +151,6 @@ private def kindOrd : TrafficKindInputs → Nat × List Nat
   | .tcpReno => (1, [])
   | .tcpCubic => (2, [])
   | .tcpDctcp => (3, [])
-  | .dcqcn d => (4, d.seedWords)
   | .roceDcqcn d rto ackEvery nackInt dupAck ackSize winBytes varWin rec =>
     (5, d.seedWords ++ [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] ++ rec.ordWords)
   | .roceLineRate fb rto ackEvery nackInt dupAck ackSize winBytes varWin rec =>
@@ -184,7 +183,6 @@ private theorem traffic_ordKey_inj {a b : TrafficInputs} (h : a.ordKey = b.ordKe
   all_goals first
     | rfl
     | exact absurd hk.1 (by decide)
-    | rw [dcqcn_seedWords_inj hk.2]
     | (have hlen1 : ∀ (d : DcqcnInputs), d.seedWords.length = 14 := fun _ => rfl
        have hlen_l : ∀ (d : DcqcnInputs) (a b c e f g h : Nat),
            (d.seedWords ++ [a, b, c, e, f, g, h]).length = 21 := fun d _ _ _ _ _ _ _ => by

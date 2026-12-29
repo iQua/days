@@ -1,7 +1,7 @@
 //! Count calls to each host's generator iterator during Metal validation. The number of
 //! passes must stay constant as the number of queue pairs per host grows.
 //!
-//! Receiver checks and source lookups for pacing timers, CNPs, feedback, RoCE packets and
+//! Receiver checks and source lookups for pacing timers, feedback, RoCE packets and
 //! distinct feedback classes all need individual generators. Scanning the host's table for
 //! each lookup would make validation quadratic in the number of queue pairs per host.
 #![cfg(feature = "test")]

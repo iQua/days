@@ -18,17 +18,10 @@ use days_executor::{
 };
 use oracle::{EagerDcqcn, rate_state_matches};
 
-/// DCQCN and queue-pair fixtures for the controller oracle.
+/// DCQCN queue-pair fixtures for the controller oracle.
 /// A separate release-only test covers the 64-pair HPCC incast.
-const FIXTURES: [&str; 31] = [
-    "dcqcn/dcqcn_10s_zero_xoff.toml",
-    "dcqcn/dcqcn_1s_zero_xoff.toml",
-    "dcqcn/dcqcn_2s_zero_xoff.toml",
-    "dcqcn/dcqcn_multi_zero_xoff.toml",
-    "dcqcn/dcqcn_simple_zero_xoff.toml",
-    "dcqcn/dcqcn_single_flow.toml",
-    "dcqcn/dcqcn_single_flow_pfc.toml",
-    "dcqcn/leanguard_dcqcn_zero_xoff.toml",
+const FIXTURES: [&str; 23] = [
+    "leanguard/testgen/dcqcn_single_flow.toml",
     "host_pfc/host_pfc_bidir_drr.toml",
     "host_pfc/host_pfc_bidir_wrr.toml",
     "host_pfc/host_pfc_incast_lossless.toml",
@@ -47,10 +40,9 @@ const FIXTURES: [&str; 31] = [
     "roce/roce_ring_release_paused.toml",
     "roce/roce_tcp_mixed_collectives.toml",
     "roce/roce_timeout.toml",
-    "dcqcn_controller/dcqcn_mlx_coincident.toml",
     "dcqcn_controller/dcqcn_mlx_coincident_qp.toml",
     "dcqcn_controller/dcqcn_mlx_coincident_grid_qp.toml",
-    "dcqcn_controller/dcqcn_mlx_coincident_pending.toml",
+    "dcqcn_controller/dcqcn_mlx_coincident_pending_qp.toml",
     "dcqcn_controller/dcqcn_mlx_window.toml",
 ];
 
@@ -138,7 +130,7 @@ fn replay(name: &str, coverage: &mut Coverage) {
                     coverage.feedbacks += 1;
                     eager.as_controller()
                 }
-                DcqcnTransitionKind::Tick | DcqcnTransitionKind::Advance => eager.as_controller(),
+                DcqcnTransitionKind::Advance => eager.as_controller(),
             };
             if row.kind == DcqcnTransitionKind::Feedback || row.frozen {
                 coverage.freezes += usize::from(row.frozen);
@@ -178,10 +170,9 @@ fn the_lazy_controller_equals_the_eager_oracle_on_every_fixture() {
 fn the_coincident_fixtures_exercise_same_instant_order() {
     let mut total = Coverage::default();
     for name in [
-        "dcqcn_controller/dcqcn_mlx_coincident.toml",
         "dcqcn_controller/dcqcn_mlx_coincident_qp.toml",
         "dcqcn_controller/dcqcn_mlx_coincident_grid_qp.toml",
-        "dcqcn_controller/dcqcn_mlx_coincident_pending.toml",
+        "dcqcn_controller/dcqcn_mlx_coincident_pending_qp.toml",
     ] {
         let mut coverage = Coverage::default();
         replay(name, &mut coverage);

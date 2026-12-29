@@ -118,22 +118,11 @@ fn every_converted_config_lowers_to_its_byte_policy() {
             32_768,
             4_096,
         ),
-        ("configs/dcqcn/dcqcn_10s_zero_xoff.toml", 512_000, 103_000),
-        ("configs/dcqcn/dcqcn_1s_zero_xoff.toml", 512_000, 103_000),
-        ("configs/dcqcn/dcqcn_2s_zero_xoff.toml", 512_000, 103_000),
-        ("configs/dcqcn/dcqcn_multi_zero_xoff.toml", 512_000, 103_000),
         (
-            "configs/dcqcn/dcqcn_simple_zero_xoff.toml",
-            512_000,
-            103_000,
+            "configs/leanguard/testgen/dcqcn_single_flow.toml",
+            2_000,
+            1_000,
         ),
-        (
-            "configs/dcqcn/leanguard_dcqcn_zero_xoff.toml",
-            512_000,
-            103_000,
-        ),
-        ("configs/dcqcn/dcqcn_single_flow.toml", 1_000, 1_000),
-        ("configs/dcqcn/dcqcn_single_flow_pfc.toml", 1_000, 1_000),
         ("configs/host_pfc/host_pfc_bidir_drr.toml", 300_000, 300_000),
         ("configs/host_pfc/host_pfc_bidir_wrr.toml", 300_000, 300_000),
         (
@@ -181,24 +170,9 @@ fn every_converted_config_lowers_to_its_byte_policy() {
             300_000,
         ),
         (
-            "configs/dcqcn_controller/dcqcn_mlx_blocked.toml",
-            512_000,
-            103_000,
-        ),
-        (
-            "configs/dcqcn_controller/dcqcn_mlx_coincident.toml",
-            512_000,
-            103_000,
-        ),
-        (
             "configs/dcqcn_controller/dcqcn_mlx_coincident_grid_qp.toml",
             1_000_000,
             50_000,
-        ),
-        (
-            "configs/dcqcn_controller/dcqcn_mlx_coincident_pending.toml",
-            512_000,
-            103_000,
         ),
         (
             "configs/dcqcn_controller/dcqcn_mlx_coincident_qp.toml",

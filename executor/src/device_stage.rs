@@ -232,6 +232,9 @@ fn inbound_frontier(
             return Some(receivers[position].expected_psn);
         }
     }
+    if let Some(receiver) = state.selective_receiver(flow) {
+        return Some(receiver.expected_psn);
+    }
     if let Ok(position) = state
         .tcp_receivers
         .binary_search_by_key(&flow, |receiver| receiver.flow)
@@ -451,7 +454,6 @@ mod tests {
             generators,
             stages,
             tcp_receivers: crate::TcpReceivers::new(),
-            dcqcn_receivers: None,
             roce_receivers: None,
             roce_selective: None,
             swift_receivers: None,

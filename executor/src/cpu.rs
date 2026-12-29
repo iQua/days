@@ -786,8 +786,6 @@ pub(crate) fn route_offered_load(image: &SimulationImage) -> Vec<u128> {
                 let packets = tcp.total_bytes.div_ceil(tcp.mss_bytes).max(1);
                 image.stop_time_ns.max(1).div_ceil(packets)
             }
-            FlowGeneratorKind::Rate(rate) => rate.pacing_interval_ns,
-            FlowGeneratorKind::Dcqcn(dcqcn) => dcqcn.rate.pacing_interval_ns,
             FlowGeneratorKind::Roce(roce) => roce.pacer.pacing_interval_ns,
             FlowGeneratorKind::Swift(swift) => {
                 let packets = swift.total_bytes.div_ceil(swift.mtu_bytes.max(1)).max(1);
@@ -963,7 +961,6 @@ pub(crate) fn target_interleaved_outbox_image() -> SimulationImage {
                 generators: vec![],
                 stages: Vec::new(),
                 tcp_receivers: crate::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -982,7 +979,6 @@ pub(crate) fn target_interleaved_outbox_image() -> SimulationImage {
                 generators: vec![],
                 stages: Vec::new(),
                 tcp_receivers: crate::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -1001,7 +997,6 @@ pub(crate) fn target_interleaved_outbox_image() -> SimulationImage {
                 generators: vec![],
                 stages: Vec::new(),
                 tcp_receivers: crate::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,

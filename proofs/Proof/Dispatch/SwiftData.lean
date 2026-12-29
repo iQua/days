@@ -713,7 +713,7 @@ theorem swift_data_arrival
       exact List.mem_of_getElem? (List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1)
     rw [show (reply.flow, reply.size_bytes) = (r'.flow, r'.ack_size_bytes) from Prod.ext
       (flow'.trans (called.symm.trans flow.symm)) (bytes.trans size.symm)]
-    exact List.mem_append_left _ (List.mem_flatten.mpr ⟨_, .tail _ (.tail _ (.tail _ (.head _))), List.mem_map_of_mem mem⟩)
+    exact List.mem_append_left _ (List.mem_flatten.mpr ⟨_, .tail _ (.tail _ (.head _)), List.mem_map_of_mem mem⟩)
   have joins : Completion.Wrote ((given'.map (·.1)).toList.map .sourced) w x1 := sent.wrote
   -- The answer.
   obtain ⟨s', row', F, sends, timers⟩ : ∃ s', s' = { s₁ with queue := s'.queue, next_origin_seq := s'.next_origin_seq } ∧
@@ -776,7 +776,7 @@ theorem swift_data_arrival
   refine answering (SPRAY := false) (later := []) (reply := given'.map (·.1)) (echoes := false) (rows := rows ++ rows')
     (req := none) (timer := none) owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran G rfl
     batch' wires' (fun row inside => ?_) renewed trivial (by rw [timers', timers]; simp) (fun silent _ => data_effect other silent)
-    minted sound echo' (fun m declared p => ?_) ?_ (ends := some .Delivered)
+    minted (fun _ _ h => by cases h) sound echo' (fun m declared p => ?_) ?_ (ends := some .Delivered)
     (logged := ⟨e, stored, (wrote.trans joins).frame rfl (drain.silent F.whole)⟩)
     (now := fun o mem is => (List.mem_append.mp mem).elim (fun mem => wakes_due o mem is) fun mem => drainOps_due o mem is)
   · rcases List.mem_append.mp inside with one | two

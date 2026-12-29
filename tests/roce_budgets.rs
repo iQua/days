@@ -1,6 +1,6 @@
 //! Allocation budgets for RoCE queue pairs.
 //!
-//! The sender fits inline in the 352-byte generator record. Each receiving host allocates
+//! The sender fits inline in the 344-byte generator record. Each receiving host allocates
 //! one boxed `roce_receivers` slice for all its pairs. Hosts without receivers skip it.
 //!
 //! Measure thread-local allocations during lowering and during one-worker CPU and Scalar

@@ -34,10 +34,19 @@ pair if this time has come, it has bytes left, and `IsWinBound` is false.
   early if the rate falls while the sender waits, and late if the rate rises while it has a tick (an HPCC sender sets
   its tick at most one base RTT ahead). Compared with the rule of DCQCN, a frame leaves later if the rate falls while
   the sender has a tick.
+* **A closed window on another pair.** When no pair can send, the simulator's
+  `DequeueAndTransmit` takes the earliest turn even of a pair whose window is
+  closed. If that turn has passed it can leave the port without a timer. A paced
+  pair then waits for another event at the port. Days follows the HPCC paper.
+  Each pair has its own tick and can ask the card at its turn.
 * **The window.** A reply that closes the window of a waiting sender takes it out at once, as in the simulator. If the
   window follows the rate (`m_var_win` with DCQCN), it can also open because the timer of the controller raises the
   rate. The simulator sees that at the next event of the port. Days sees it at the next reply or timeout of the sender.
   A closed window means that data is on its way, so there is one, unless all of that data is lost and the timeout is off.
+* **A paced sender beside a closed window.** When no sender is ready, the simulator takes the earliest
+  turn among all pairs with bytes left, even a pair whose window is closed. If that turn has passed,
+  it sets no port timer. A second pair can then wait past its turn until another event wakes the port.
+  In Days each paced sender has its own tick, so the closed window cannot delay that tick.
 * **A full frame.** The turn counts the time of a full frame, also after a short last one. The simulator counts the
   frame that it sent.
 * **Rounding.** The time of a frame is rounded up to a full ns. The simulator rounds it down.

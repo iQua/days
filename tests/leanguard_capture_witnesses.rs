@@ -80,36 +80,6 @@ fn every_host_injection_and_service_has_a_real_dispatch() {
     }
 }
 
-#[test]
-fn each_cnp_links_one_marked_arrival_to_one_sender_delivery() {
-    let image = compile_config("configs/dcqcn/dcqcn_single_flow.toml").unwrap();
-    let (_, w) = capture(&image, None);
-    let events = rows(&w.events);
-    let mut cnps = BTreeSet::new();
-    let mut triggers = BTreeSet::new();
-    for cnp in rows(&w.packets)
-        .into_iter()
-        .filter(|p| p["kind"] == "dcqcn_cnp")
-    {
-        assert!(cnps.insert(cnp["payload"].clone()));
-        assert!(triggers.insert(cnp["trigger_payload"].clone()));
-        let cause = events
-            .iter()
-            .find(|e| e["action"] == "dispatch" && e["at"] == cnp["at"])
-            .unwrap();
-        assert_eq!(cause["payload"], cnp["trigger_payload"]);
-        assert_eq!(cause["ce"], "1");
-        assert_eq!(cause["enqueued"], cnp["payload"]);
-    }
-    let delivered: Vec<_> = events
-        .iter()
-        .filter(|e| e["disposition"] == "feedback")
-        .map(|e| e["payload"].clone())
-        .collect();
-    assert_eq!(delivered.len(), 2);
-    assert_eq!(cnps, delivered.into_iter().collect());
-}
-
 fn boundary(csv: &str, label: &str) -> Vec<String> {
     csv.lines()
         .filter_map(|line| line.strip_prefix(label).and_then(|s| s.strip_prefix(',')))
@@ -125,7 +95,7 @@ fn captured_prefix_and_suffix_match_metal_with_both_stream_settings() {
     for (file, cut) in [
         ("configs/leanguard/ecmp_fattree_short.toml", 601),
         ("configs/leanguard/fifo_pfc.toml", 20_000),
-        ("configs/dcqcn/dcqcn_single_flow.toml", 600),
+        ("configs/leanguard/testgen/dcqcn_single_flow.toml", 600),
         ("tests/fixtures/leanguard_mixed_transport.toml", 13_000),
     ] {
         let mut image = compile_config(file).unwrap();
@@ -156,7 +126,7 @@ fn captured_prefix_and_suffix_match_metal_with_both_stream_settings() {
 }
 
 #[test]
-fn producer_checkpoints_preserve_route_positions_queues_timers_and_credits() {
+fn producer_checkpoints_preserve_route_positions_queues_and_timers() {
     for (name, cut) in [
         ("tcp_reno", 50_000),
         ("fifo_pfc", 20_000),
@@ -231,7 +201,7 @@ fn lean_reads_fresh_prefix_and_resumed_witnesses_and_rejects_a_missing_dispatch(
     };
     for path in [
         "configs/leanguard/ecmp_fattree_short.toml",
-        "configs/dcqcn/dcqcn_single_flow.toml",
+        "configs/leanguard/testgen/dcqcn_single_flow.toml",
         "configs/leanguard/fifo_pfc.toml",
         "tests/fixtures/leanguard_mixed_transport.toml",
     ] {

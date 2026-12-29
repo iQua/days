@@ -1,6 +1,6 @@
 //! Production plans allocate mechanism state according to the image.
 //!
-//! The TCP and constant-rate benchmarks need no PFC or RoCE region and no DCQCN or RoCE
+//! TCP and constant-rate benchmarks need no PFC region, RoCE region or RoCE
 //! receiver rows. The shared link-control offset still occupies one parameter word.
 //! Fixtures with each mechanism exercise the same counters on nonempty plans.
 #![cfg(all(
@@ -60,7 +60,7 @@ fn measure(image: &SimulationImage) -> Vec<(&'static str, MechanismPlaneWords)> 
 }
 
 #[test]
-fn evaluation_fixtures_plan_no_dcqcn_or_pfc_words() {
+fn evaluation_fixtures_plan_no_roce_or_pfc_words() {
     for name in EVALUATION {
         let image = lower(&format!("configs/benchmarks/evaluation/{name}"));
         for (backend, words) in measure(&image) {
@@ -68,7 +68,6 @@ fn evaluation_fixtures_plan_no_dcqcn_or_pfc_words() {
                 words,
                 MechanismPlaneWords {
                     pfc_region_words: 0,
-                    dcqcn_receiver_rows: 0,
                     pfc_params_words: 1,
                     roce_region_words: 0,
                     roce_receiver_rows: 0,
@@ -80,42 +79,26 @@ fn evaluation_fixtures_plan_no_dcqcn_or_pfc_words() {
     }
 }
 
-#[test]
-fn dcqcn_pfc_fixtures_plan_their_mechanism_state() {
-    for (name, pfc, dcqcn) in [
-        ("dcqcn/dcqcn_single_flow.toml", false, 1),
-        ("dcqcn/dcqcn_single_flow_pfc.toml", true, 1),
-        ("pfc/leanguard_pfc_executable.toml", true, 0),
-        ("dcqcn/dcqcn_multi_zero_xoff.toml", true, 2),
-    ] {
-        let image = lower(&format!("configs/{name}"));
-        for (backend, words) in measure(&image) {
-            assert_eq!(
-                words.pfc_region_words != 0,
-                pfc,
-                "{backend} {name}: {words:?}"
-            );
-            assert_eq!(words.dcqcn_receiver_rows, dcqcn, "{backend} {name}");
-        }
-    }
-}
-
 /// Each queue pair needs a marked RoCE receiver row and ten words in the RoCE region.
+/// The PFC region holds the sender's card even without switch PFC.
 /// In `host_pfc_multi_qp_tcp`, data class 3 and feedback class 0 encode as `3 | (3 << 8)`.
 /// TCP uses class 3 for both and keeps `3`. Bits 16 and above hold the queue pair's slot
 /// at the card of its host. One host uses slots 0, 1 and 2, and two others use slot 0.
 #[test]
 fn roce_fixtures_plan_their_queue_pair_and_host_pfc_state() {
     for (name, pairs) in [
+        ("leanguard/testgen/dcqcn_single_flow.toml", 1),
+        ("pfc/leanguard_pfc_executable.toml", 0),
         ("roce/roce_gbn_lossy.toml", 2),
         ("roce/roce_lossless_pfc.toml", 2),
+        ("roce/roce_feedback_priority.toml", 4),
         ("host_pfc/host_pfc_multi_qp_tcp.toml", 5),
     ] {
         let image = lower(&format!("configs/{name}"));
         for (backend, words) in measure(&image) {
+            assert!(words.pfc_region_words > 0, "{backend} {name}");
             assert_eq!(words.roce_receiver_rows, pairs, "{backend} {name}");
             assert_eq!(words.roce_region_words, 10 * pairs, "{backend} {name}");
-            assert_eq!(words.dcqcn_receiver_rows, 0, "{backend} {name}");
         }
     }
     let image = lower("configs/host_pfc/host_pfc_multi_qp_tcp.toml");

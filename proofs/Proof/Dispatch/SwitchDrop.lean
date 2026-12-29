@@ -32,11 +32,7 @@ theorem int_dropped {int int' : hpcc.SwitchIntState} {packet : image.PacketDescr
     ∃ table, int' = { int with live_int := table } ∧
       ∀ p, p ≠ packet.id.val → recordIn table.val p = recordIn int.live_int.val p := by
   unfold scalar.hpcc.switch_int_drop at run
-  split at run
-  case h_21 =>
-    split at run
-    · cases same run; exact ⟨_, rfl, fun _ _ => rfl⟩
-    · exact int_removed run
+  split at run <;> try split at run
   all_goals first
     | (cases same run; exact ⟨_, rfl, fun _ _ => rfl⟩)
     | exact int_removed run

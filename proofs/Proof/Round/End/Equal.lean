@@ -17,7 +17,7 @@ theorem same_kind {a b : image.PacketKind} (run : image.PacketKind.Insts.CoreCmp
     rename_i a b
     cases a; cases b
     simp only [image.TcpDataHeader.Insts.CoreCmpPartialEqTcpDataHeader.eq, image.TcpAckHeader.Insts.CoreCmpPartialEqTcpAckHeader.eq, image.PfcHeader.Insts.CoreCmpPartialEqPfcHeader.eq,
-      image.DcqcnCnpHeader.Insts.CoreCmpPartialEqDcqcnCnpHeader.eq, image.RoceDataHeader.Insts.CoreCmpPartialEqRoceDataHeader.eq,
+      image.RoceDataHeader.Insts.CoreCmpPartialEqRoceDataHeader.eq,
       image.RoceAckHeader.Insts.CoreCmpPartialEqRoceAckHeader.eq, image.CreditReturnHeader.Insts.CoreCmpPartialEqCreditReturnHeader.eq,
       roce_selective.RoceSelectiveAckHeader.Insts.CoreCmpPartialEqRoceSelectiveAckHeader.eq, image.SwiftDataHeader.Insts.CoreCmpPartialEqSwiftDataHeader.eq,
       image.SwiftAckHeader.Insts.CoreCmpPartialEqSwiftAckHeader.eq, hpcc.HpccDataHeader.Insts.CoreCmpPartialEqHpccDataHeader.eq,

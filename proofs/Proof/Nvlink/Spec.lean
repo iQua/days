@@ -64,6 +64,11 @@ NVLink through one NVSwitch per server in ns-3. All vendor lines below are pinne
   rank releases in one all-to-all, and 1 for a same-server hop of a ring spanning servers and
   for a send/recv. In SimAI the spanning ring's hops overlap less than its channel count (P16,
   section 6).
+* A local leg of a tree, broadcast, hierarchical or recursive exchange uses
+  `k = 1`. If c stripes use a port together, each takes the time it would take
+  alone. In NVLS a head shares its port among the stripes it owns. A rank's
+  transfers to or from h different heads can each use the full rate, so together
+  they can take as little as 1/h of the time needed at one port.
 * Load model (opt-in): an all-to-all message is charged `max(R_s, C_d)`, the busier of its
   sender's outgoing and its receiver's incoming same-server bytes in that exchange, which is a
   bound for the whole exchange rather than a schedule. Rings and send/recv keep the port model.
@@ -74,13 +79,18 @@ NVLink through one NVSwitch per server in ns-3. All vendor lines below are pinne
 * A ring whose ranks all share one server folds into one delay per rank of `steps × d`, with
   `d` the port delay of one channel's message `⌊⌊S/n⌋/c⌋` and `k = c`. Ranks do not wait for
   one another. An ungated ring's delay counts from the collective's initial delay, a gated
-  ring's from its release.
+  ring's from its release. This agrees with timing the steps when the ranks
+  start together. With unequal releases an early rank can finish before a late
+  rank starts. A ring spanning servers keeps the waits at each step.
 * Locality uses GPU identities only: a GPU never sends to itself over NVLink, and an identity
   outside the fabric has no server. Only collective stages use NVLink; an explicit flow between
   two GPUs of one server is routed over the NIC fabric.
 * A lane's latency is the smallest delay of its ordered host pair's messages minus 1 ns, and
   each message's lead is its delay minus that latency. The sender's timer is due at the start
   offset plus the lead, which must fit in `u64` even when a gated message ignores the offset.
+  The sender counts the message as complete when the timer fires. For the shortest
+  message on a lane a successor can start after 1 ns. The receiver still waits
+  for the full message delay.
 -/
 
 namespace NvlinkSpec

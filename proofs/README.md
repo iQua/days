@@ -653,10 +653,17 @@ Run `./proofs/mutate-sp.sh` separately for the sensitivity tests.
 The [switch service proof](Proof/RoundRobin/Service.lean) connects the
 [shipped DRR and WRR loops](../executor/src/scalar/round_robin.rs) to the
 [independent schedules](Proof/RoundRobin/Spec.lean). It covers every
-admitted cursor, counter vector and physical queue. The selected rank
-in the eligible list locates the physical slot to remove. A paused class
-retains its DRR grant without receiving extra bytes, and the transition
-row records the actual states before selection and after drain.
+admitted cursor, counter vector and physical queue. DRR starts on the
+last class and visits class 0 first. The [scan proof](Proof/RoundRobin/DrrRun.lean)
+matches each move to the [arrival count](Proof/RoundRobin/Ticket.lean)
+of the class reached. A continuing visit spends saved credit. On arrival
+only a class with an eligible head that costs more than its credit gets
+one quantum. A fully paused class keeps its balance.
+
+The selected rank in the eligible list locates the physical slot to
+remove. Only physical drain clears the residual DRR credit. The row
+records both states and counts pointer moves through the winner, with
+zero moves for a continuation. WRR starts on class 0 and counts packets.
 
 CI checks [two imported Scalar cuts](../tests/round_robin_witness.rs).
 The [ledger](Proof/RoundRobin/ASSUMPTIONS.md) lists the admission
@@ -705,7 +712,7 @@ corresponding ACK input. CI checks [18 real ACKs](../tests/dctcp_witness.rs)
 and changes one ECE bit to test sensitivity. Run `./proofs/mutate-dctcp.sh`
 to change the shipped window boundary and check rejection by the proof.
 
-CI checks [21 transition classes](../tests/tcp_witness.rs) and
+CI checks [20 phase transitions and ten loss cases](../tests/tcp_witness.rs) and
 [two real sender launches and ACKs](../tests/tcp_witness/host.rs) from
 Scalar. It compares the ordered packets, sender, counters, timers and
 records with extracted steps. It also checks
@@ -713,110 +720,51 @@ records with extracted steps. It also checks
 their domains and replays the merge, ledger and validation checks.
 The [assumptions](Proof/Tcp/ASSUMPTIONS.md) give the exact boundaries,
 including table and queue bindings and the decision-1111 refusal.
-Run `./proofs/mutate-tcp.sh host` for the host mutations.
+Run `./proofs/mutate-tcp.sh timeout` to check the loss cuts and
+`./proofs/mutate-tcp.sh host` for the host mutations.
 
-## Constant and rational rate sources
+## Constant sources and host injection
 
 [The source specification](Proof/Source/Spec.lean) follows ns-3's
-`UdpClient` for the constant source (packets of one size, one interval
-apart, while the bound allows) and RFC 2697 §3 token-bucket metering for
-the rational rate source, with Days' byte or exclusive-duration bound,
-inclusive stop, bits as tokens, no bucket depth and at most one packet per
-tick. It also states the host queue's injection order. No scenario makes a rate
-source of its own: the compiler builds a `RateGenerator` only inside a DCQCN flow.
+`UdpClient`. A source emits packets of one size at a fixed interval
+until its byte bound or exclusive duration runs out. The scenario stop
+is inclusive.
 
-- [Constant](Proof/Source/Constant.lean) proves the extracted arrival step
-  (`scalar::source::constant`) emits packet `k` and moves to packet `k + 1`
-  (`constant_refines`), and the injection count and transmitter claim
-  (`inject_spec`).
-- [Tick](Proof/Source/Tick.lean) composes the rate tick from its credit,
-  counter and successor steps ([Rate](Proof/Source/Rate.lean)), and
-  [Bucket](Proof/Source/Bucket.lean) proves it is the specification's
-  token-bucket tick on the bucket the credit quanta represent
-  (`rate_refines`). [Transport](Proof/Source/Transport.lean) proves it
-  agrees with the quanta tick LeanGuard replays over rate records and
-  captured transport senders (`rate_guarded`).
-  [Replay](Proof/Source/Replay.lean) proves the same for the constant step
-  and LeanGuard's constant replay (`replay_emit`, `constant_replayed`).
+- [Constant](Proof/Source/Constant.lean) proves that
+  `scalar::source::constant` emits packet `k` and moves to packet `k + 1`.
+  [Replay](Proof/Source/Replay.lean) relates the same step to LeanGuard's
+  replay of the captured sender.
 - [Inject](Proof/Source/Inject.lean) characterizes the injection position on
-  every queue (`position_eq`), and [Order](Proof/Source/Order.lean) proves
-  it is `SourceSpec.inject` on a queue in injection order (`place_sorted`).
-- [Admit](Proof/Source/Admit.lean) and
-  [RateAdmitted](Proof/Source/RateAdmitted.lean) prove the validator admits
-  only consistent generators with the steps' premises and the remaining
-  packet counts; [Preserve](Proof/Source/Preserve.lean) proves each step
-  keeps them. [Lowering](Proof/Source/Lowering.lean) proves that the
-  extracted `scenario::compile::packet_count` is the validator's constant
-  total and that the fresh constant source lowering builds passes the
-  three constant checks and starts as `SourceSpec.Constant.start`
-  (`lowering_admitted`). The [ledger](Proof/Source/ASSUMPTIONS.md) lists
-  the wiring and the one documented limit.
-- `tests/source_witness.rs` feeds nine captured steps of two real runs,
-  and the two lowered constant sources' first states, to
-  [the witness](Proof/Source/Witness.lean) through `CheckSource.lean`. Run
-  `./proofs/mutate-source.sh` for the semantic mutations.
+  every queue. [Order](Proof/Source/Order.lean) proves that on a queue in
+  injection order the result agrees with `SourceSpec.inject`.
+- [Admit](Proof/Source/Admit.lean) and [Preserve](Proof/Source/Preserve.lean)
+  relate the validator's checks and remaining packet count to each
+  emission. [Lowering](Proof/Source/Lowering.lean) proves that
+  `scenario::compile::packet_count` gives the same count and that the
+  fresh source satisfies the admission checks.
+- [The witness](Proof/Source/Witness.lean) checks five captured steps and
+  the two sources' initial states from [the FIFO run](../tests/source_witness.rs).
+  The [ledger](Proof/Source/ASSUMPTIONS.md) lists the caller obligations.
 
-## DCQCN at the hosts
+## DCQCN on RoCE queue pairs
 
-[The host specification](Proof/Dcqcn/HostSpec.lean) follows Zhu et al.
-(SIGCOMM 2015, §3.1) and the Mellanox form of HPCC/SimAI's `rdma-hw.cc`:
-the notification point sends at most one CNP per interval for CE-marked
-data, the reaction point applies each CNP with `onFeedback`, and each
-pacing tick advances the controller's timers to `now + 1` before the
-rate source spends tokens at the new rate. Its differences from the
-standard are listed in the file.
+A sender reacts to congestion echoed on an ACK or NACK. The
+[controller](../lean/LeanGuard/Days/Dcqcn/Semantics.lean) applies elapsed
+timer firings at the next transition. [Timers](Proof/Dcqcn/Timers.lean)
+proves agreement with a [machine](Proof/Dcqcn/TimerSpec.lean) that fires
+the alpha, increase and decrease timers individually.
 
-- [Np](Proof/Dcqcn/Np.lean) proves the extracted notification point
-  (`scalar::dcqcn::notify`) sends exactly the CNPs of `Np.sends` and keeps
-  the arrival counts (`notify_refines`).
-- [Feedback](Proof/Dcqcn/Feedback.lean) proves the CNP step at the source
-  (`scalar::dcqcn::feedback`) is `DcqcnHostSpec.feedback`
-  (`feedback_refines`).
-- [Tick](Proof/Dcqcn/Tick.lean) composes the pacing tick from the
-  controller advance, the rate pieces of the Source group and the freeze,
-  and [TickSpec](Proof/Dcqcn/TickSpec.lean) proves it is
-  `DcqcnHostSpec.tick` (`tick_refines`), reusing the token-bucket proof
-  ([Pacer](Proof/Dcqcn/Pacer.lean)).
-- [Materialize](Proof/Dcqcn/Materialize.lean) proves the controller's
-  timer advance (`materialize_refines`), and
-  [Transitions](Proof/Dcqcn/Transitions.lean) and
-  [Validity](Proof/Dcqcn/Validity.lean) prove its feedback, freeze and
-  first-decrease entries and that they keep the controller valid.
-- [Guard](Proof/Dcqcn/Guard.lean) proves that every record the
-  specification and the shipped steps write passes LeanGuard's DCQCN row
-  check (`tick_guarded`, `feedback_guarded`, `tick_record_guarded`,
-  `feedback_record_guarded`).
-- [Admission](Proof/Dcqcn/Admission.lean) and
-  [Preserve](Proof/Dcqcn/Preserve.lean) derive and preserve the
-  [remaining grid budget](Proof/Dcqcn/CoverageSpec.lean). Pending
-  deadlines must lie within the stop. A frozen sender needs no deposit.
-- [Replay](Proof/Dcqcn/Replay.lean) and [Join](Proof/Dcqcn/Join.lean)
-  characterize controller continuity, tick spacing and the CNP join.
-  [Transport](Proof/Dcqcn/Transport.lean) and
-  [Dispatch](Proof/Dcqcn/Dispatch.lean) relate the witness checks to the
-  host specification, including the converse on a matching dispatch.
-- [ImageScan](Proof/Dcqcn/ImageScan.lean) proves which resident
-  occurrences count. [LiveFlows](Proof/Dcqcn/LiveFlows.lean) relates
-  the extracted marking scan to the reverse frame forecast.
-  [ReserveCut](Proof/Dcqcn/ReserveCut.lean) connects the dense counts
-  and the checked receiver sum to a fresh payload ID, including for
-  data in flight after the sender freezes.
-- [R2](Proof/Dcqcn/R2.lean) proves the extracted remaining ticks,
-  packet prefix and successor allocations against the rational bucket.
-  [Bounds](Proof/Dcqcn/Bounds.lean) proves the formulas and
-  [Capacity](Proof/Dcqcn/Capacity.lean) bounds adaptive sends by the
-  maximum-rate forecast. The library boundary is the individual
-  operations on `BigUint`.
-- `tests/dcqcn_witness.rs` feeds 22 captured steps of a real run to
-  [the witness](Proof/Dcqcn/Witness.lean) through `CheckDcqcn.lean`.
-  [CutWitness](Proof/Dcqcn/CutWitness.lean) checks the joint log and
-  forecast. It proves that the extracted validator accepts the initial
-  generator and a frozen sender at extreme credit.
-  [InventoryWitness](Proof/Dcqcn/InventoryWitness.lean) checks the
-  extracted forecasts and two revalidated cuts of the same run.
-  Run `./proofs/mutate-dcqcn.sh` for the semantic mutations.
-  The [ledger](Proof/Dcqcn/ASSUMPTIONS.md) gives
-  the precise domains, documented limits and reviewed wiring.
+- [Materialize](Proof/Dcqcn/Materialize.lean) and
+  [Transitions](Proof/Dcqcn/Transitions.lean) prove the extracted timer
+  advance, feedback, first decrease and settlement steps.
+  [Validity](Proof/Dcqcn/Validity.lean) proves the state invariants.
+- [Replay](Proof/Dcqcn/Replay.lean) characterizes the controller steps,
+  event order and continuity checked by LeanGuard.
+  [TimersWitness](Proof/Dcqcn/TimersWitness.lean) evaluates a concrete
+  sequence on both machines and the shipped steps.
+- The [ledger](Proof/Dcqcn/ASSUMPTIONS.md) lists the timer order,
+  premises and boundaries. The [RoCE group](Proof/Roce/ASSUMPTIONS.md)
+  covers the queue pair.
 
 ## Credit flow control
 

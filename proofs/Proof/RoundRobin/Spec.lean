@@ -18,9 +18,9 @@ import Proof.Pfc.SwitchRole
   transmission gate. See `docs/content/docs/components/schedulers.mdx`,
   “Service sequence” and “Disciplines”, and `configuration/switches.mdx`
   for the Days conventions. LeanGuard's `Semantics.Drr.schedule` gives the
-  minimum payable absolute visit by ceiling division of each shortfall.
-  `Semantics.Wrr.schedule` enumerates at most two cycles of opportunities.
-  Both use the first eligible packet of each class.
+  first arrival of the pointer at which a class can pay, by ceiling division
+  of each shortfall. `Semantics.Wrr.schedule` enumerates at most two cycles
+  of opportunities. Both use the first eligible packet of each class.
 
 ## Differences from the standard
 
@@ -31,15 +31,39 @@ import Proof.Pfc.SwitchRole
 * Selection is nonpreemptive, one packet per ready event. The cursor stays
   on the winning class. A delayed wake token identifies the port only.
   With no eligible packets there is no visit and no service record.
-* DRR grants at a wrap to every eligible class whose current head still
-  costs more than its credit. An entirely paused class keeps its balance
-  without a grant. Only physical drain cancels a residual balance.
-  The initial quantum is floor(1500 × weight / minimum weight) bytes.
-  Products and balances must fit 64 bits. The observation counts every
-  skipped class, including empty and paused classes, in a 128-bit word.
+* DRR visits the classes in index order. The source visits them in the order
+  in which they became active: it puts a class that becomes active, and a
+  class whose visit ends with packets left, at the end of a list.
+  In both, a class gets its quantum when its visit begins.
+* The next packet is chosen when the link is free. The source does not say when
+  `Send` returns. A visit ends when the last packet of the class leaves for
+  service, and the residual credit is lost then. A packet of the class that
+  arrives during that transmission waits for the next visit.
+* The cursor is the class whose visit is under way, or the last one that sent.
+  A new DRR scheduler starts with the cursor on the last class, so that the
+  pointer reaches class 0 first. The state needs no mark for a quantum already
+  given. The class at the cursor has had it, or has credit 0. The cursor stays
+  while the port is idle, so the class that sent last comes last when several
+  classes become active together.
+* The source has no PAUSE. An entirely paused class keeps its credit and gets
+  no quantum while the pointer passes it. A resume grants nothing by itself.
+  When the pointer next arrives, the class gets its quantum, unless its credit
+  already pays for its next eligible packet. Only a pause can cause this: it cut
+  off the last visit, or it hides a larger packet. The class then spends the
+  credit it holds. The credit thus stays below the quantum plus the largest
+  waiting packet, and quanta missed during a pause are not made up. If no other
+  class sent during the pause, the visit continues.
+* The quantum is floor(1500 × weight / minimum weight) bytes.
+  Products and balances must fit 64 bits. The observation counts the moves of
+  the pointer, so also the arrival at the winner. This 128-bit count includes
+  moves past empty and paused classes. It is zero if and only if the visit
+  under way continues.
 * WRR charges one opportunity regardless of size. Skipping an ineligible
-  class ends its visit. Packet counts can survive across service events
-  and through a checkpoint. Full observations carry both counter vectors,
+  class ends its visit. When the entire port goes idle, there is no skip.
+  The cursor and count survive. If that class can send on the first turn
+  after idle, it finishes the old visit. It can get up to its weight minus
+  one fewer packets than with a fresh visit. The count also survives a
+  checkpoint. Full observations carry both counter vectors,
   the two cursors and the ordered eligible packets. They do not expose
   every paused waiter.
 -/
@@ -61,8 +85,13 @@ structure State where
   counters : List Nat
   deriving DecidableEq, Repr
 
+/-- The DRR pointer moves before the first service, so it starts on the last
+class. WRR first asks the class at its cursor. -/
 def fresh (kind : Kind) (shares : List Nat) : State :=
-  ⟨kind, shares, 0, List.replicate shares.length 0⟩
+  let cursor := match kind with
+    | .drr => shares.length - 1
+    | .wrr => 0
+  ⟨kind, shares, cursor, List.replicate shares.length 0⟩
 
 /-- Configuration supplies nonempty positive weights. Multiplication
 must fit before division, even if the final quotient would fit. -/

@@ -237,16 +237,13 @@ fn enqueue(
     }
 }
 
-/// The host's own part of a source's tick: the next tick is sent, the packet, when it leaves
-/// (`sent`), joins the queue, and an idle transmitter gets a `TxReady` for it at this instant. None of it
-/// reads the packet's own store entry, which the caller writes afterwards.
+/// Schedule the source's next event, enqueue this packet, and start an idle transmitter.
 #[inline(always)]
 fn depart(
     port: HostPort<'_>,
     node: NodeId,
     parent: Event,
     packet: &PacketDescriptor,
-    sent: bool,
     next: Option<ChildEmission>,
     children: &mut Vec<Event>,
 ) -> Result<(), ExecutionError> {
@@ -254,30 +251,17 @@ fn depart(
     if let Some(next) = next {
         next.emit(node, port.next_origin_seq, parent, children)?;
     }
-    if sent {
-        enqueue(port.queue, port.packets, packet, now);
-        if source::claim(port.in_service, port.tx_ready_pending) {
-            let ready = ChildEmission {
-                target: node,
-                kind: EventKind::TxReady,
-                payload: packet.id,
-                time_ns: now,
-            };
-            ready.emit(node, port.next_origin_seq, parent, children)?;
-        }
+    enqueue(port.queue, port.packets, packet, now);
+    if source::claim(port.in_service, port.tx_ready_pending) {
+        let ready = ChildEmission {
+            target: node,
+            kind: EventKind::TxReady,
+            payload: packet.id,
+            time_ns: now,
+        };
+        ready.emit(node, port.next_origin_seq, parent, children)?;
     }
     Ok(())
-}
-
-/// The next pacing tick of a source's token.
-#[inline(always)]
-fn pacing_tick(node: NodeId, next: Option<(PayloadId, u64)>) -> Option<ChildEmission> {
-    next.map(|(payload, time_ns)| ChildEmission {
-        target: node,
-        kind: EventKind::PacingTimer,
-        payload,
-        time_ns,
-    })
 }
 
 impl tcp::SegmentSink for TransitionState<'_> {
@@ -376,9 +360,7 @@ impl TransitionState<'_> {
             payload: next.id,
             time_ns,
         });
-        depart(
-            state.port, node.id, parent, &packet, true, arrival, children,
-        )?;
+        depart(state.port, node.id, parent, &packet, arrival, children)?;
         Ok(next)
     }
 
@@ -785,7 +767,7 @@ impl TransitionState<'_> {
         *sourced = sourced
             .checked_add(1)
             .ok_or(ExecutionError::CounterOverflow(node.id))?;
-        depart(port, node.id, parent, packet, true, None, children)
+        depart(port, node.id, parent, packet, None, children)
     }
 
     /// The card is free. It serves whom [`card::sends`] names: a packet of the queue, or a sender,
@@ -1139,10 +1121,6 @@ impl TransitionState<'_> {
                     )
                 };
             }
-            PacketKind::DcqcnCnp(_) => {
-                endpoint(node.id, flow.source, flow.id)?;
-                return self.host_dcqcn_cnp_arrival::<SPRAY>(node, parent, &packet);
-            }
             PacketKind::RoceData(header) => {
                 endpoint(node.id, flow.target, flow.id)?;
                 return self.host_roce_data_arrival(node, parent, &packet, header, children);
@@ -1169,7 +1147,7 @@ impl TransitionState<'_> {
                 return self
                     .host_hpcc_feedback_arrival(node, parent, &packet, header, true, children);
             }
-            // Keep PFC after the triggering flow lookup to preserve TCP/CNP inlining
+            // Keep PFC after the triggering flow lookup to preserve TCP inlining
             // in `dispatch` (see `hostpfc-impl/tooling/inline-probe/`).
             PacketKind::Pfc(header) => {
                 return self.host_pfc_remote_arrival(node, parent, header, children);
@@ -1179,14 +1157,6 @@ impl TransitionState<'_> {
             }
             PacketKind::StageNotify => {
                 return self.host_notify_arrival::<SPRAY>(node, parent, &packet, children);
-            }
-            PacketKind::Data => {
-                if let Some(position) = self.dcqcn_receiver(node, packet.flow)? {
-                    endpoint(node.id, flow.target, flow.id)?;
-                    return self.host_dcqcn_data_arrival::<SPRAY>(
-                        node, parent, &packet, position, children,
-                    );
-                }
             }
             _ => {}
         }
@@ -1241,88 +1211,6 @@ impl TransitionState<'_> {
             Ok(None) => Ok(false),
             Err(error) => Err(error),
         }
-    }
-
-    /// The position of the flow's DCQCN receiver at this host, or `None` for a plain flow.
-    #[inline(always)]
-    fn dcqcn_receiver(
-        &self,
-        node: NodeDescriptor,
-        flow: FlowId,
-    ) -> Result<Option<usize>, ExecutionError> {
-        match &self.host_state(node)?.dcqcn_receivers {
-            Some(receivers) => Ok(flow_position(receivers, flow)),
-            None => Ok(None),
-        }
-    }
-
-    fn host_dcqcn_data_arrival<const SPRAY: bool>(
-        &mut self,
-        node: NodeDescriptor,
-        parent: Event,
-        packet: &PacketDescriptor,
-        position: usize,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
-        let echoed = self.echoed_choice::<SPRAY>(packet.id);
-        let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
-        let cnp = {
-            let state = match self.host_state_mut(node) {
-                Ok(state) => state,
-                Err(error) => return Err(error),
-            };
-            let Some(receivers) = &mut state.dcqcn_receivers else {
-                return Err(ExecutionError::UnknownGenerator {
-                    node: node.id,
-                    flow: packet.flow,
-                });
-            };
-            dcqcn::notify(
-                node.id,
-                node_count,
-                parent,
-                *packet,
-                &mut receivers[position],
-                &mut state.received_packets,
-                &mut state.next_payload_seq,
-                &mut state.sourced_packets,
-                state.in_service,
-                &mut state.tx_ready_pending,
-            )?
-        };
-        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
-        match cnp {
-            Some((cnp, ready)) => {
-                self.send_reply::<SPRAY>(node, parent, &cnp, echoed, ready, children)
-            }
-            None => Ok(()),
-        }
-    }
-
-    fn host_dcqcn_cnp_arrival<const SPRAY: bool>(
-        &mut self,
-        node: NodeDescriptor,
-        parent: Event,
-        packet: &PacketDescriptor,
-    ) -> Result<(), ExecutionError> {
-        self.note_marked_choice::<SPRAY>(packet, parent)?;
-        let unknown = ExecutionError::UnknownGenerator {
-            node: node.id,
-            flow: packet.flow,
-        };
-        let generator = match self.flow_source_mut(node, packet.flow) {
-            Ok(Some((_, state))) => state.generator,
-            Ok(None) => return Err(unknown),
-            Err(error) => return Err(error),
-        };
-        let transition = dcqcn::feedback(parent, node.id, packet.flow, generator)?;
-        if self.observation_mode == ObservationMode::Full {
-            if let Some(row) = transition {
-                self.mechanism_transitions
-                    .push(crate::MechanismTransitionRecord::Dcqcn(row));
-            }
-        }
-        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)
     }
 
     fn host_tcp_data_arrival<const SPRAY: bool, const DCTCP: bool>(
@@ -1469,173 +1357,7 @@ impl TransitionState<'_> {
         if matches!(packet.kind, PacketKind::StageNotify) {
             return self.host_notify_timer::<SPRAY>(node, parent, packet.flow, children);
         }
-        match self.tick_owner(node, packet.flow)? {
-            (TickSource::Compute, _) => {
-                self.host_compute_timer::<SPRAY>(node, parent, packet.flow, children)
-            }
-            (TickSource::Dcqcn, position) => {
-                self.host_dcqcn_pacing_timer::<SPRAY>(node, parent, packet, position, children)
-            }
-            (TickSource::Rate, position) => {
-                self.host_rate_pacing_timer::<SPRAY>(node, parent, packet, position, children)
-            }
-        }
-    }
-
-    fn host_rate_pacing_timer<const SPRAY: bool>(
-        &mut self,
-        node: NodeDescriptor,
-        parent: Event,
-        packet: PacketDescriptor,
-        position: usize,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
-        let tick = self.rate_tick(node, parent, packet, position, children)?;
-        if self.observation_mode == ObservationMode::Full {
-            self.mechanism_transitions
-                .push(crate::MechanismTransitionRecord::Rate(tick.record));
-        }
-        self.store_tick::<SPRAY>(
-            node.id,
-            parent,
-            packet,
-            tick.emitted,
-            tick.terminal,
-            tick.fresh,
-        )
-    }
-
-    /// A rate source's tick in its host's own state.
-    #[inline(always)]
-    fn rate_tick(
-        &mut self,
-        node: NodeDescriptor,
-        parent: Event,
-        packet: PacketDescriptor,
-        position: usize,
-        children: &mut Vec<Event>,
-    ) -> Result<source::Tick, ExecutionError> {
-        let stop_time_ns = self.image.stop_time_ns;
-        let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
-        let state = match self.source_mut(node, position) {
-            Ok(state) => state,
-            Err(error) => return Err(error),
-        };
-        let tick = source::rate(
-            node.id,
-            node_count,
-            stop_time_ns,
-            parent,
-            packet,
-            state.generator,
-            state.next_payload_seq,
-            state.sourced_packets,
-        )?;
-        let next = pacing_tick(node.id, tick.next);
-        depart(
-            state.port,
-            node.id,
-            parent,
-            &packet,
-            tick.emitted,
-            next,
-            children,
-        )?;
-        Ok(tick)
-    }
-
-    fn host_dcqcn_pacing_timer<const SPRAY: bool>(
-        &mut self,
-        node: NodeDescriptor,
-        parent: Event,
-        packet: PacketDescriptor,
-        position: usize,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
-        let mut record = None;
-        let tick = self.dcqcn_tick(node, parent, packet, position, &mut record, children)?;
-        if let Some(record) = record {
-            self.mechanism_transitions
-                .push(crate::MechanismTransitionRecord::Dcqcn(record));
-        }
-        self.store_tick::<SPRAY>(
-            node.id,
-            parent,
-            packet,
-            tick.emitted,
-            tick.terminal,
-            tick.fresh,
-        )
-    }
-
-    /// A DCQCN source's tick in its host's own state.
-    #[inline(always)]
-    fn dcqcn_tick(
-        &mut self,
-        node: NodeDescriptor,
-        parent: Event,
-        packet: PacketDescriptor,
-        position: usize,
-        record: &mut Option<crate::DcqcnTransitionRecord>,
-        children: &mut Vec<Event>,
-    ) -> Result<dcqcn::Tick, ExecutionError> {
-        let stop_time_ns = self.image.stop_time_ns;
-        let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
-        let full = self.observation_mode == ObservationMode::Full;
-        let state = match self.source_mut(node, position) {
-            Ok(state) => state,
-            Err(error) => return Err(error),
-        };
-        let tick = dcqcn::tick(
-            node.id,
-            node_count,
-            stop_time_ns,
-            full,
-            parent,
-            packet,
-            state.generator,
-            state.next_payload_seq,
-            state.sourced_packets,
-            record,
-        )?;
-        let next = pacing_tick(node.id, tick.next);
-        depart(
-            state.port,
-            node.id,
-            parent,
-            &packet,
-            tick.emitted,
-            next,
-            children,
-        )?;
-        Ok(tick)
-    }
-
-    /// What a rate or DCQCN source's tick writes outside its host: the token packet's source time
-    /// and records when it left, its release when no tick follows, and the next tick's fresh token.
-    #[inline(always)]
-    fn store_tick<const SPRAY: bool>(
-        &mut self,
-        node: NodeId,
-        parent: Event,
-        packet: PacketDescriptor,
-        emitted: bool,
-        terminal: bool,
-        fresh: Option<PacketDescriptor>,
-    ) -> Result<(), ExecutionError> {
-        if emitted {
-            self.set_source_time(packet.id, parent.key.time_ns)?;
-            if SPRAY {
-                self.spray_commit_injection(packet.flow, packet.id, parent.key.time_ns)?;
-            }
-            record::sourced(self, node, packet)?;
-        } else if terminal {
-            self.mark_terminal_mode::<SPRAY>(packet.id)?;
-        }
-        match fresh {
-            Some(fresh) => self.insert_packet(fresh, None),
-            None => Ok(()),
-        }
+        self.host_compute_timer::<SPRAY>(node, parent, packet.flow, children)
     }
 
     /// A RoCE ACK or NACK at its queue pair's sender.
@@ -2139,7 +1861,7 @@ impl TransitionState<'_> {
     /// A RoCE data packet at its queue pair's receiver.
     ///
     /// The Go-back-N receiver accepts the in-order packet, or drops the packet and answers it. An
-    /// ACK or NACK echoes the packet's CE mark; the receiver sends no CNP.
+    /// ACK or NACK echoes the packet's CE mark.
     // Out of line: queue-pair transitions must not grow the shared `dispatch` that every
     // event of every image runs through.
     #[inline(never)]

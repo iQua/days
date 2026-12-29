@@ -121,7 +121,6 @@ fn image(
                 generators: vec![],
                 stages: Vec::new(),
                 tcp_receivers: days_executor::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -140,7 +139,6 @@ fn image(
                 generators: vec![],
                 stages: Vec::new(),
                 tcp_receivers: days_executor::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -1277,7 +1275,8 @@ fn drr_checkpoint_bounds_credit_by_the_waiting_class() {
     };
     // Class 0 is in the middle of its visit. Its next grant would overflow now,
     // but it must serve the two-byte waiter before it could receive that grant.
-    assert_eq!(state.deficits_bytes, [u64::MAX - 2, 3, 0]);
+    // The pointer has yet to visit class 1.
+    assert_eq!(state.deficits_bytes, [u64::MAX - 2, 0, 0]);
     for backend in [
         Backend::Scalar,
         Backend::Cpu { workers: 1 },

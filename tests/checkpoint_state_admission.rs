@@ -86,32 +86,17 @@ fn a_resident_notification_has_exactly_one_lane_delay() {
 }
 
 #[test]
-fn unissued_tokens_are_pristine_even_when_scheduled() {
-    let fresh = compile_config("configs/dcqcn/dcqcn_single_flow.toml").unwrap();
+fn a_scheduled_queue_pair_timer_is_unmarked() {
+    let fresh = compile_config("configs/leanguard/testgen/dcqcn_single_flow.toml").unwrap();
     let mut marked = fresh.clone();
     assert_eq!(
         marked.host_states[0].generators[0].next_emission.status,
         GeneratorStatus::Scheduled
     );
+    assert_eq!(marked.initial_packets[0].kind, PacketKind::RocePacingTimer);
     marked.initial_packets[0].ecn_marked = true;
-    reject(&marked, "unissued pacing token is ECN-marked");
+    reject(&marked, "timer token is inconsistent");
     resume(&fresh, Some(1));
-}
-
-#[test]
-fn both_unreliable_endpoints_use_the_wire_cnp_size() {
-    let fresh = compile_config("configs/dcqcn/dcqcn_single_flow.toml").unwrap();
-    for (sender, receiver) in [(80, 64), (64, 80), (80, 80)] {
-        let mut edited = fresh.clone();
-        let FlowGeneratorKind::Dcqcn(ref mut dcqcn) = edited.host_states[0].generators[0].kind
-        else {
-            unreachable!()
-        };
-        dcqcn.cnp_size_bytes = sender;
-        edited.host_states[1].dcqcn_receivers_slice_mut()[0].cnp_size_bytes = receiver;
-        reject(&edited, "64-byte CNP");
-    }
-    resume(&fresh, None);
 }
 
 #[test]

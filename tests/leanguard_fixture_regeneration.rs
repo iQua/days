@@ -1,16 +1,15 @@
-//! Regenerate 53 LeanGuard acceptance traces with Scalar. Compare 50 CSVs and the
+//! Regenerate 44 LeanGuard acceptance traces with Scalar. Compare 41 CSVs and the
 //! stop-time and horizon files byte for byte. For three cases where ECN units
 //! differ, check the fixture header and the regenerated trace's row count, byte
 //! count and FNV-1a64 hash. Set `DAYS_UPDATE_LEANGUARD_FIXTURES=1` to write the traces.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use days::scenario::compile_config;
 use days_executor::{
-    ObservationMode, SimulationImage, collective_transitions_csv, dcqcn_cnp_arrivals_csv,
-    dcqcn_transitions_csv, roce_receiver_transitions_csv, roce_sender_transitions_csv,
-    run_scalar_with_observations,
+    ObservationMode, SimulationImage, collective_transitions_csv, dcqcn_transitions_csv,
+    roce_receiver_transitions_csv, roce_sender_transitions_csv, run_scalar_with_observations,
 };
 
 fn root() -> PathBuf {
@@ -82,10 +81,6 @@ fn check_fixture(name: &str, actual: &str, failures: &mut Vec<String>) {
     if expected != actual {
         failures.push(format!("{name}: {}", first_diff(&expected, actual)));
     }
-}
-
-fn check_fixture_path(path: &Path) -> String {
-    path.file_name().unwrap().to_string_lossy().into_owned()
 }
 
 #[test]
@@ -350,25 +345,13 @@ fn collective_roce_accept_fixtures_match_merged_producer() {
 }
 
 #[test]
-fn dcqcn_controller_and_cnp_join_accept_fixtures_match_merged_producer() {
+fn dcqcn_controller_accept_fixtures_match_merged_producer() {
     let mut failures = Vec::new();
 
-    // 2 standalone controller CSVs that match byte-for-byte.
-    const EXACT_CONTROLLERS: &[(&str, &str, Option<u64>)] = &[
-        (
-            "dcqcn_qp_timeout_accept.csv",
-            "configs/roce/roce_timeout.toml",
-            None,
-        ),
-        (
-            "dcqcn_single_flow_ticks_accept.csv",
-            "configs/dcqcn/dcqcn_single_flow.toml",
-            None,
-        ),
-    ];
-    for &(name, config, horizon) in EXACT_CONTROLLERS {
-        let image = compile_with_edits(config, &[]);
-        let result = run_scalar_with_observations(&image, horizon, ObservationMode::Full)
+    {
+        let name = "dcqcn_qp_timeout_accept.csv";
+        let image = compile_with_edits("configs/roce/roce_timeout.toml", &[]);
+        let result = run_scalar_with_observations(&image, None, ObservationMode::Full)
             .unwrap_or_else(|e| panic!("run {name}: {e}"));
         let records = &result.diagnostics.as_ref().unwrap().mechanism_transitions;
         let csv = dcqcn_transitions_csv(records).unwrap();
@@ -401,52 +384,9 @@ fn dcqcn_controller_and_cnp_join_accept_fixtures_match_merged_producer() {
         );
     }
 
-    // 4 CNP join pairs (8 CSVs), all byte-for-byte.
-    const JOINS: &[(&str, &str, Option<u64>)] = &[
-        (
-            "dcqcn_cnp_join_single_flow_accept",
-            "configs/dcqcn/dcqcn_single_flow.toml",
-            None,
-        ),
-        (
-            "dcqcn_cnp_join_blocked_prefix_accept",
-            "configs/dcqcn_controller/dcqcn_mlx_blocked.toml",
-            Some(1_800_000),
-        ),
-        (
-            "dcqcn_cnp_join_coincident_prefix_accept",
-            "configs/dcqcn_controller/dcqcn_mlx_coincident.toml",
-            Some(2_050_000),
-        ),
-        (
-            "dcqcn_cnp_join_multi_accept",
-            "configs/dcqcn/dcqcn_multi_zero_xoff.toml",
-            None,
-        ),
-    ];
-    for &(stem, config, horizon) in JOINS {
-        let image = compile_with_edits(config, &[]);
-        let result = run_scalar_with_observations(&image, horizon, ObservationMode::Full)
-            .unwrap_or_else(|e| panic!("run {stem}: {e}"));
-        let records = &result.diagnostics.as_ref().unwrap().mechanism_transitions;
-        let dcqcn = dcqcn_transitions_csv(records).unwrap();
-        let cnp = dcqcn_cnp_arrivals_csv(&result.arrivals, &result.observed_packets);
-        check_fixture(
-            &check_fixture_path(&fixture_path(&format!("{stem}.dcqcn.csv"))),
-            &dcqcn,
-            &mut failures,
-        );
-        check_fixture(
-            &check_fixture_path(&fixture_path(&format!("{stem}.cnp.csv"))),
-            &cnp,
-            &mut failures,
-        );
-    }
-
-    assert_eq!(EXACT_CONTROLLERS.len() + 1 + 2 * JOINS.len(), 11);
     assert!(
         failures.is_empty(),
-        "stale DCQCN/CNP fixtures ({}):\n{}",
+        "stale DCQCN fixtures ({}):\n{}",
         failures.len(),
         failures.join("\n")
     );

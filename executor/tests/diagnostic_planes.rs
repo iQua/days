@@ -20,7 +20,6 @@ fn empty_image() -> SimulationImage {
             generators: Vec::new(),
             stages: Vec::new(),
             tcp_receivers: days_executor::TcpReceivers::new(),
-            dcqcn_receivers: None,
             roce_receivers: None,
             roce_selective: None,
             swift_receivers: None,

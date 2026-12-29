@@ -3,10 +3,11 @@ import LeanGuard.Days.Dcqcn.Semantics
 /-!
 # The DCQCN reaction point with three timers that fire one by one
 
-The source of `LeanGuard.Days.Dcqcn` keeps three periodic timers for each flow, and each firing is
-an event of its own: HPCC's ns-3 at `9f4be2a`, `CC_MODE 1`, identical in SimAI's, `rdma-hw.cc`,
-`UpdateAlphaMlx` :811-824, `cnp_received_mlx` :830-845, `CheckRateDecreaseMlx` :847-869 and
-`RateIncEventTimerMlx` :875-889, as read in days-gpu `evidence/P16/simai-dcqcn-spec.md` §7.
+The reaction point in `LeanGuard.Days.Dcqcn` follows the Mellanox model (`CC_MODE 1`).
+Its three timers fire as separate events in HPCC's ns-3 at `9f4be2a9`, `rdma-hw.cc` lines 618–697.
+The corresponding functions in SimAI's `ns-3-alibabacloud` at `7e3cb5b8` are
+`UpdateAlphaMlx` (811–824), `cnp_received_mlx` (830–845), `CheckRateDecreaseMlx`
+(847–869) and `RateIncEventTimerMlx` (875–889) in its `rdma-hw.cc`.
 `materialize`, `onFeedback` and `settle` instead apply the timers late, at the next transition of
 the flow. This file is the machine of the source; `Timers.lean` proves that the two agree.
 
@@ -22,6 +23,23 @@ flow are those of the specification, which are the source's (`State.nextAlphaNs`
 `nextDecreaseNs` and `nextIncreaseNs` are the times of the three scheduled events). The order at
 one time is the specification's: feedback, alpha, increase, decrease. The source orders events at
 one time by when they were scheduled. An instant at `maxU64` never fires.
+
+## Differences from the DCQCN paper
+
+The comparison uses equations 1–4 and Figure 7. Times and rates in the last column
+are the defaults for a Days queue pair. A feedback report here is a congestion
+notification, carried by the CE echo in the pair's ACK or NACK.
+
+| Rule | Paper | Mellanox model in Days |
+|---|---|---|
+| Rate cut | Each notification cuts the rate immediately. | The first check comes 4 μs plus 1 ns after the first report. Checks repeat every 4 μs. Reports up to the same check give one cut. |
+| Target rate | Each cut sets the target to the current rate before the cut. | A cut resets the target only after a rate increase or when `clamp_target_rate` is set. |
+| Alpha | Each notification raises alpha and restarts its timer. | The first report starts the clock at alpha one and leaves the flag clear. Later reports set one flag per period. |
+| Rate increase | A timer and a 10 MB byte counter drive increases. | Only the timer runs. |
+| Hyper increase | Both the timer and byte stages must exceed F. | After fast recovery one additive step precedes hyper increase. Only timer firings count. |
+| Increase period T and recovery steps F | T is 55 μs and F is 5. | T is 900 μs and F is 1. |
+| Alpha period and additive rate | 55 μs and 40 Mb/s. | 1 μs and 50 Mb/s. |
+| Minimum rate | The paper gives no minimum. | The cut has a floor of 100 Mb/s. |
 -/
 
 namespace DcqcnTimers
@@ -92,8 +110,7 @@ def feedback (c : Config) (s : State) (time : Nat) : State :=
       nextAlphaNs := later time c.alphaIntervalNs
       nextDecreaseNs := later (later time c.decreaseIntervalNs) 1 }
 
-/-- What the hosts do with a controller: a feedback at a time, or an advance to a bound (a pacing
-tick at `now` advances to `now + 1`). -/
+/-- A queue pair gives feedback at a time or advances the controller to a bound. -/
 inductive Call (α : Type) where
   | feedback (time : α)
   | advance (bound : α)

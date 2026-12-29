@@ -21,7 +21,7 @@ answered_premise
 table_premises 12#u64
 path_premises
 transport_premises false
-spray_premises [(0#u64, 3#u64), (3#u64, 9#u64), (9#u64, 5#u64), (0#u64, 4#u64), (4#u64, 11#u64), (11#u64, 5#u64), (5#u64, 1#u64)]
+spray_premises
 sender_premises
 durations_premise
 

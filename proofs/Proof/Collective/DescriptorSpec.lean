@@ -11,18 +11,13 @@ in their own rows; the policies set them after the shared fields and change noth
   Tag Control Information"): every frame carries a 3-bit priority, `0 … 7`; priority-based
   flow control pauses and resumes each priority on its own (IEEE 802.1Q-2022, clause 36,
   "Priority-based Flow Control (PFC)").
-* **Feedback.** DCQCN (Y. Zhu et al., "Congestion Control for Large-Scale RDMA Deployments",
-  SIGCOMM 2015, §3.1 "Algorithm", the NP algorithm, and §3.3 "Discussion"): the receiver
-  (notification point) answers marked data with congestion notification packets (CNPs), which
-  the NIC sends on a configured priority of its own (NVIDIA DOCA-Host, formerly MLNX_OFED,
-  "DCQCN CC Parameters", notification point parameter `cnp_802p_prio`). A RoCEv2
+* **Feedback.** A RoCEv2
   reliable-connection queue pair acknowledges data with ACK and NACK packets (InfiniBand Trade
   Association, *InfiniBand Architecture Specification*, volume 1, chapter 9 (transport), and
   its *Annex A17: RoCEv2*, 2014), which Days lets ride a priority of their own.
 * **Days' semantics.** `docs/content/docs/components/flows.mdx` ("Lowering creates a
   `FlowDescriptor` with a stable `FlowId`, source and target `NodeId` values, priority, a
   directed data route, and a reverse feedback route"); `docs/content/docs/configuration/flows.mdx`,
-  the `cnp_priority` row (an unreliable DCQCN flow's CNP class, default `priority`) and the
   `feedback_priority` row (a queue pair's ACK and NACK class, default `priority`).
 
 ## Differences from the standard
@@ -31,8 +26,7 @@ in their own rows; the policies set them after the shared fields and change noth
   name no flow identities.
 * A flow has one data priority. Every packet but receiver feedback rides it, TCP ACKs included.
   There is no DSCP and no per-packet priority mapping.
-* Feedback rides one class per flow: a DCQCN flow's CNP class, a queue pair's ACK and NACK
-  class, otherwise the data priority.
+* A queue pair can use its own feedback class for ACKs and NACKs. Other flows use the data priority.
 * A flow that does not cross the fabric (a compute stage, or a collective message between two
   GPUs of one server, which lowers to an NVLink notification) has no feedback packets; its
   feedback class is its data priority.
@@ -40,11 +34,9 @@ in their own rows; the policies set them after the shared fields and change noth
 
 namespace DescriptorSpec
 
-/-- The feedback a flow's traffic names: none of its own (constant-rate or TCP traffic), a
-DCQCN flow's CNPs on class `p`, or a queue pair's ACKs and NACKs on class `p`. -/
+/-- Only a queue pair can request a separate feedback class. -/
 inductive Feedback
   | data
-  | cnp (p : Nat)
   | ack (p : Nat)
   deriving DecidableEq, Repr
 
@@ -71,7 +63,6 @@ structure Fields where
 def feedbackClass (f : Flow) : Nat :=
   if f.routed then
     match f.feedback with
-    | .cnp p => p
     | .ack p => p
     | .data => f.priority
   else f.priority

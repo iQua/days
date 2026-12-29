@@ -1,9 +1,8 @@
 import Proof.Dcqcn.Transitions
 import Proof.Dcqcn.Validity
 
-/-! A tick that freezes the controller first advances it to the tick's bound, then settles it at
-the same bound. Together they are `settle` from the controller before the tick, and the
-diagnostic counts add up in `u64`. -/
+/-! Advancing a controller and settling it at the same bound gives the same state
+and diagnostic counts as a single `settle` from its original state. -/
 
 namespace DcqcnProof
 
@@ -22,8 +21,7 @@ theorem materialize_stop (c : Config) (s : State) (b : Nat) (a : Counts)
   | case2 s a _ _ ih => exact ih
   | case3 s a _ _ _ ih => exact ih
 
-/-- The freeze of the controller before a tick is the tick's advance followed by a freeze at
-the same bound, with the counts added. -/
+/-- A freeze may follow an advance at the same bound. The counts add. -/
 theorem settle_split (c : Config) (s : State) (b : Nat) (hc : validConfig c = true)
     (hs : validState c s = true) (hb : b ≤ maxU64) :
     settle c s b = ((settle c (materialize c s b).1 b).1,

@@ -82,7 +82,7 @@ checkpoints.
   routes of length below two.
 - `TrafficAt` states the transport location facts used by
   `physical_refines`. Data, RoCE data and TCP data use forward links.
-  CNP and RoCE ACK and NACK use reverse links. TCP ACK requires equal
+  RoCE ACK and NACK use reverse links. TCP ACK requires equal
   classes. Generic feedback must still have a selection at the reverse
   occurrence or already occupy the service slot there. A link sourced
   at a switch occurs beyond hop zero. The theorem derives the kind-aware
@@ -163,7 +163,7 @@ packet and removes packet 1. The proof checks the resulting meters
 and byte count, then uses the captured egress and selected packet to
 derive the 8000 ns deadline and the checker's pending service. At
 753 ns it exercises both residents of the split flow, for every route
-position function. The busy CNP's class follows from M4. Its 758 ns
+position function. The busy ACK's class follows from M4. Its 758 ns
 completion comes from the full pending event list. The checker sets
 and clears its pending slot. The test also compares all the rows at
 those egresses. Run [mutate-sp.sh](../../mutate-sp.sh) separately.

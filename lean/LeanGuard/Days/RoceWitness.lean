@@ -63,7 +63,7 @@ def snapshot (p : Pair) : Qp × Sender :=
     | .stopped => "stopped" | .finished => "finished"
   let outstanding := s.bytesEmitted - s.sndUna
   let sender : Sender := ⟨s.packetsEmitted, s.bytesEmitted, status, p.departure, p.token,
-    p.arrivals, outstanding, outstanding, 0, p.rate⟩
+    p.arrivals, outstanding, outstanding, p.rate⟩
   (qp, sender)
 
 private def observe (t : Trace) (qps : Table Qp) (stamp : Stamp) (p : Pair) : Except String Unit := do
@@ -210,9 +210,8 @@ def check (t : Trace) (senderCsv receiverCsv roceCsv roceReceiversCsv : String)
   let rx ← readReceivers t roceReceiversCsv
   let mut (pairs, lastRx, timers) ← initialPairs t qps rx maxRates
   if pairs.isEmpty && senders.isEmpty && receivers.isEmpty then return
-  let controllers := dcqcn.filter (fun r => pairs.contains r.flowId)
-  checkTrace (some t.run.stop) t.run.horizon senders receivers controllers
-  let mut rates := Std.HashMap.ofList (controllers.map fun d => ((key d.key, d.flowId), d.after.currentRateBps))
+  checkTrace (some t.run.stop) t.run.horizon senders receivers dcqcn
+  let mut rates := Std.HashMap.ofList (dcqcn.map fun d => ((key d.key, d.flowId), d.after.currentRateBps))
   let mut observations := 2 * pairs.size
   for (id, f) in t.progress do
     let some p := pairs.get? f | continue

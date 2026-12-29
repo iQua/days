@@ -26,6 +26,10 @@ https://www.isa-afp.org/browser_info/current/AFP/ShortestPath/outline.pdf#page=2
   path qualifies, independent of enumeration, worker count, cache hits
   or the order in which equally distant switches were visited. There are
   no link-state advertisements, protocol areas or next-hop sets here.
+* The compiler takes the first minimum-hop path in a fixed search order.
+  Flows between the same switches share that path. Over all pairs of edge
+  switches in different pods, the default FatTree uses only 2 of 4 cores
+  at k = 4 and 2 of 9 at k = 6. Minimum cost leaves this choice open.
 * Only the two endpoints need tight distance labels. A real walk supplies
   the upper bound. Other labels can be lower bounds. For disconnection a
   cut separates the endpoints with no edge crossing it.

@@ -7,7 +7,7 @@ import Proof.Dispatch.Steered
 A sprayed run chooses a path for each data packet when it injects the packet,
 and keeps the choice in a table of its own. `drop_spray_choice` removes a choice
 only after the packet has left the packet table, and a Full run then moves it to
-a list. So the path that `spray_decoded_data_path` decodes for a packet stays
+a list. So the path that `spray_decoded_path` decodes for a packet stays
 the same for as long as the packet is stored. -/
 
 namespace DispatchProof.Completion
@@ -102,8 +102,8 @@ def choiceAt (runtime : scalar.SprayRuntime) (p : U64) : Option U32 :=
 theorem path_congr {x y : scalar.TransitionState} (net : y.image = x.image) {d : image.PacketDescriptor}
     (before : Choosing x) (after : Choosing y)
     (same : y.spray.map (choiceAt · d.id) = x.spray.map (choiceAt · d.id)) :
-    scalar.TransitionState.spray_decoded_data_path y d = scalar.TransitionState.spray_decoded_data_path x d := by
-  unfold scalar.TransitionState.spray_decoded_data_path
+    scalar.TransitionState.spray_decoded_path y d = scalar.TransitionState.spray_decoded_path x d := by
+  unfold scalar.TransitionState.spray_decoded_path
   rw [net]
   cases left : y.spray with
   | none =>
@@ -149,8 +149,8 @@ structure AddsPaths (x y : scalar.TransitionState) : Prop where
   choosing : Choosing x → Choosing y
   stays : Choosing x → ∀ (d : image.PacketDescriptor) (path : spray.DecodedPath), storeMap payloadOf y.packets d.id.val ≠ none →
     storeMap payloadOf x.packets d.id.val ≠ none →
-    scalar.TransitionState.spray_decoded_data_path x d = ok (some path) →
-    scalar.TransitionState.spray_decoded_data_path y d = ok (some path)
+    scalar.TransitionState.spray_decoded_path x d = ok (some path) →
+    scalar.TransitionState.spray_decoded_path y d = ok (some path)
   sprays : y.spray.isSome = x.spray.isSome
   drops : Dropping x y
 
@@ -197,7 +197,7 @@ structure KeepsPaths (x y : scalar.TransitionState) (answers : U64 → Prop := f
   choosing : Choosing x → Choosing y
   path : Choosing x → ∀ d : image.PacketDescriptor, storeMap payloadOf y.packets d.id.val ≠ none →
     storeMap payloadOf x.packets d.id.val ≠ none →
-    scalar.TransitionState.spray_decoded_data_path y d = scalar.TransitionState.spray_decoded_data_path x d
+    scalar.TransitionState.spray_decoded_path y d = scalar.TransitionState.spray_decoded_path x d
   sprays : y.spray.isSome = x.spray.isSome
   noted : Choosing x → ∀ p, drawnFor y p ≠ none → drawnFor x p ≠ none ∨ answers p
   counts : Choosing x → Undrawing x y

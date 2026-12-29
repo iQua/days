@@ -221,10 +221,10 @@ theorem selective_data_does {SPRAY : Bool} {x y : Rust} {node : image.NodeDescri
         roce_selective := some { sel with receivers := sel.receivers.set position r' }, stages := keptStages stages }
           (some { i with index := index }) ∧
       Completion.Wrote [.arrived packet a.key .Delivered] x w ∧
-      AnswerSent SPRAY w x1 node a blank mid out ∧
+      AnswerSent SPRAY x w x1 packet node a blank mid out ∧
       scalar.host.TransitionState.activate_causes SPRAY x1 node a causes mid = ok (.Ok (), y, children) := by
   unfold scalar.host.TransitionState.host_roce_selective_data_arrival at run
-  obtain ⟨echoed, _, run⟩ := bound run
+  obtain ⟨echoed, echo, run⟩ := bound run
   obtain ⟨r, convert, run⟩ := bound run
   obtain ⟨count, read, run⟩ := bound run
   obtain ⟨full, _, run⟩ := bound run
@@ -307,7 +307,7 @@ theorem selective_data_does {SPRAY : Bool} {x y : Rust} {node : image.NodeDescri
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
     exact ⟨s, i, sel, position, receiver, r', count, arrival, some answer, ready, record, full, total, next, sourced, wake,
       some (reply, ready), st, index', causes', _, _, _, slot, selective ▸ has, chosen, Arrival.node_count convert read, arrive, respond,
-      ⟨reply, made, rfl⟩, progress, T, booked, ⟨echoed, send⟩, run⟩
+      ⟨reply, made, rfl⟩, progress, T, booked, ⟨echoed, fun _ => echo, send⟩, run⟩
 
 /-- **The receiver keeps its flow and the size of its answers.** -/
 theorem selective_fixed {receiver r' : roce_selective.RoceSelectiveReceiverState} {packet : image.PacketDescriptor}
@@ -393,7 +393,8 @@ theorem selective_data
     rw [set_view chosen.2 (fun r => (r.flow, r.ack_size_bytes)) (by simp only [flow, size])]
   refine received (SPRAY := SPRAY) (ends := some .Delivered) (t₀ := s₁) (hops := none) (echoes := false) owned ids distinct listed returns begin'
     (fun t => (sized t).2) run given
-    buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T sent act empty other target here named ?_ ?_
+    buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T
+    (fun _ => ⟨e, stored, rfl, by rw [data]; rfl⟩) sent act empty other target here named ?_ ?_
     ⟨rfl, rfl, rfl, rfl⟩ hears rfl ?_
     (logged := by exact ⟨e, stored, booked⟩)
   · cases answer with

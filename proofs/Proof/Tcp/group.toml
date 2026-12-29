@@ -1,4 +1,5 @@
 imports = [
+  "Proof.Tcp.Examples",
   "Proof.Tcp.DctcpStep", "Proof.Tcp.DctcpHost", "Proof.Tcp.DctcpWitness",
   "Proof.Tcp.Witness", "Proof.Tcp.Count", "Proof.Tcp.Domain", "Proof.Tcp.StreamWitness",
   "Proof.Tcp.MapModel",
@@ -11,7 +12,7 @@ imports = [
 ]
 checks = [
   { test = "dctcp_witness", expect = ["PASS 18 DCTCP transitions"] },
-  { test = "tcp_witness", expect = ["PASS 20 TCP transitions", "PASS 2 TCP host launches and ACKs"] },
+  { test = "tcp_witness", expect = ["PASS 30 TCP transitions", "PASS 2 TCP host launches and ACKs"] },
   { test = "tcp_stream_witness", expect = ["PASS 6 TCP receivers, 54 TCP ledgers"] },
 ]
 
@@ -28,7 +29,7 @@ results = [
   "TcpProof.product_eq",
   "TcpProof.distance_eq",
   "TcpProof.mul_ratio_eq",
-  "TcpProof.to_seg_eq",
+  "TcpProof.to_seg_eq", "TcpProof.scaled_to_bytes_eq",
   "TcpProof.clamp_eq",
   "TcpProof.cbrt_eq",
   "TcpProof.k_loop",
@@ -39,8 +40,8 @@ results = [
   "TcpProof.count_closed",
   "TcpProof.reno_new_ack",
   "TcpProof.reno_more_dup",
-  "TcpProof.reno_fast_retransmit",
-  "TcpProof.reno_timeout",
+  "TcpProof.reno_threshold", "TcpProof.reno_fast_retransmit", "TcpProof.loss_window_eq",
+  "TcpProof.timeout_loss_eq", "TcpProof.reno_timeout",
   "TcpProof.start_eq",
   "TcpProof.grow_eq",
   "TcpProof.smooth_val",
@@ -101,7 +102,7 @@ results = [
   "TcpStreamWitness.receivers_apply",
   "TcpStreamWitness.ledgers_apply",
   "TcpStreamWitness.applies",
-  "TcpProof.Guard.credit",
+  "TcpProof.Guard.credit", "TcpProof.Guard.expiry_windows",
   "TcpProof.Guard.reno_initial",
   "TcpProof.Guard.cubic_initial",
   "TcpProof.Guard.initial_floor",

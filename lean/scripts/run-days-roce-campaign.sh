@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# RoCE queue-pair LeanGuard campaign. ACKs and NACKs echo ECN marks instead of sending
-# a separate CNP. The checker joins Mellanox-form controller rows to the sender rows
+# RoCE queue-pair LeanGuard campaign. ACKs and NACKs echo ECN marks.
+# The checker joins Mellanox-form controller rows to the sender rows
 # that produce them. Each accept fixture, reject fixture and awk mutation has an exact
 # expected verdict. tests/leanguard_fixture_regeneration.rs writes the executor traces.
 #

@@ -600,7 +600,7 @@ theorem pacing_interval_ns_refines (wire_mtu max_rate : U64) :
         rw [cast_u128_u64, u64_max_val]
       by_cases hbig : per > UScalar.cast .U128 core.num.U64.MAX
       · refine ⟨none, ?_, ?_⟩
-        · simp only [hpcc.pacing_interval_ns, h0, h1, ↓reduceIte, lift, bind_ok,
+        · simp only [hpcc.pacing_interval_ns, hpcc.paced_packet_cost, h0, h1, ↓reduceIte, lift, bind_ok,
             hnum, hs, hd, hper, hbig]
         · have hgt : per.val > HpccSpec.maxU64 := by
             rw [← hmax]; exact (UScalar.lt_equiv _ _).mp hbig
@@ -612,7 +612,7 @@ theorem pacing_interval_ns_refines (wire_mtu max_rate : U64) :
             fun h => hbig ((UScalar.lt_equiv _ _).mpr h)
           omega
         refine ⟨some (UScalar.cast .U64 per), ?_, ?_⟩
-        · simp only [hpcc.pacing_interval_ns, h0, h1, ↓reduceIte, lift, bind_ok,
+        · simp only [hpcc.pacing_interval_ns, hpcc.paced_packet_cost, h0, h1, ↓reduceIte, lift, bind_ok,
             hnum, hs, hd, hper, hbig]
         · simp only [Option.map_some, cast_u64_u128 hle, HpccSpec.pacingIntervalNs,
             hw, hr, or_self, ↓reduceIte]

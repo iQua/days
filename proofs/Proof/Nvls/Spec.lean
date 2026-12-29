@@ -55,6 +55,9 @@ comes from NVIDIA NCCL v2.30.7-1 at
 * Use the C4 delay model on the immutable rail. Stripes may overlap.
   At a head, share the sender port among the stripes it owns. Each
   gather leg and each receiver's service are independent C4 transfers.
+  A rank's transfers to different heads do not divide its port rate among
+  the heads. With h heads they can take as little as 1/h of the time that
+  one shared port would need. The same applies at the receiving port.
   Each costs two propagation delays, one serialization of the bytes and
   one final packet forwarding delay. Round each serialization up to ns
   at the NVLink rate in bits/s. Do not scale the sender by fan-out.

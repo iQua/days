@@ -196,7 +196,7 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     rw [← D.choice]
     unfold decodes
     split
-    · rw [alike.path]; unfold scalar.TransitionState.spray_decoded_data_path; rw [netW, sprayW]
+    · rw [alike.path]; unfold scalar.TransitionState.spray_decoded_path; rw [netW, sprayW]
     · rfl
   have chosen : (reads (H := Kept) SPRAY net fits payloads).chosen shown o.packet.id.val = some via := by
     change chosenPath SPRAY shown _ = _
@@ -211,8 +211,8 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
         have on' : (SPRAY && sprays x.image o.packet) = true := by
           rw [Bool.not_eq_false] at on'
           rw [← on', show sprays shown.image (write a.key.time_ns o.packet) = sprays x.image o.packet by
-            unfold sprays; rw [alike.forward, alike.flow, L.net]]
-        obtain ⟨path, has⟩ := (drawn.path _ (List.mem_singleton_self _)).resolve_left nofun on'
+            unfold sprays; rw [alike.choice, alike.flow, L.net]]
+        obtain ⟨path, has⟩ := drawn.path _ (List.mem_singleton_self _) on'
         have : decodes SPRAY shown o.packet = decodes SPRAY shown (write a.key.time_ns o.packet) := by
           unfold decodes; rw [alike.path]
         rw [this, choice, which] at has

@@ -16,7 +16,7 @@ the complete canonical `EventKey`:
 (time_ns, event_phase, event_origin_node, event_origin_sequence)
 ```
 
-The TCP, Static Priority, AQM, rate, PFC, DRR, WRR, WFQ, and collective checkers canonicalize by this key
+The TCP, Static Priority, AQM, PFC, DRR, WRR, WFQ, and collective checkers canonicalize by this key
 (the collective schema adds an activation ordinal where one executor event produces multiple
 rows). The Days DCQCN checker, `days_dcqcn_check`, instead requires the input to already be in strictly increasing
 `(EventKey, flow_id)` order, so rows of distinct flows may share a key. The RoCE sender log admits no
@@ -47,7 +47,7 @@ reference transition.
 |---|---|
 | `days_tcp_check` | Days TCP v1 (Reno with NewReno recovery, and CUBIC) |
 | `days_sp_check` | Days Static Priority |
-| `days_mechanisms_check` | Days rate, PFC, DRR, WRR, WFQ or FIFO transitions, TailDrop admission, or ECMP path selection (`rate`, `pfc`, `drr`, `wrr`, `wfq`, `fifo`, `taildrop`, `ecmp`); `replay`: witness replay of sources, routes, service, admission, PFC and scheduling, over one run or a chain of checkpoint windows |
+| `days_mechanisms_check` | Days PFC, DRR, WRR, WFQ or FIFO transitions, TailDrop admission, or ECMP path selection (`pfc`, `drr`, `wrr`, `wfq`, `fifo`, `taildrop`, `ecmp`); `replay`: witness replay of sources, routes, service, admission, PFC and scheduling, over one run or a chain of checkpoint windows |
 | `days_aqm_check` | Days AQM |
 | `days_dcqcn_check` | Days DCQCN |
 | `days_collective_check` | Days collective progress; `witnesses`: transport replay plus the collective graph rebuilt from the lowering tables |

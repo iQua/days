@@ -10,7 +10,7 @@ inhibition. See `Proof.Pfc.Control` and days-gpu
 
 ## Differences from the standard
 
-Days assigns classes by flow and packet kind. A DCQCN CNP or RoCE ACK
+Days assigns classes by flow and packet kind. A RoCE ACK
 or NACK can pass on a separate feedback class. A TCP ACK shares the
 data class. The independent traffic rule is LeanGuard's
 `TailDropLog.derivePfcPriority` for a monitored queue. The total classifier
@@ -35,7 +35,6 @@ def packetTag : PacketKind → String
   | .TcpData _ => "tcp_data"
   | .TcpAck _ => "tcp_ack"
   | .Pfc _ => "pfc"
-  | .DcqcnCnp _ => "dcqcn_cnp"
   | .RoceData _ => "roce_data"
   | .RoceAck _ => "roce_ack"
   | .RoceNack _ => "roce_nack"

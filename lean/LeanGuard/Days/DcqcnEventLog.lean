@@ -10,21 +10,20 @@ namespace LeanGuard.Days.DcqcnEventLog
 /-! Replay each `dcqcn_transitions_csv` row from its `before` state. Apply `onFeedback` for
 feedback, `settle` for other rows that freeze the flow and `materialize` for the rest.
 The exclusive bound is the event time for arrivals (phase 0) and the next nanosecond for
-timers (phase 1) and frames of a queue pair (phase 2). Rows follow (event key, flow) order. Each source starts with a pristine
-controller, continues from its previous row and emits no rows after freezing. -/
+timers (phase 1) and frames of a queue pair (phase 2). Rows follow (event key, flow) order.
+Each source starts with a pristine controller, continues from its previous row and emits
+no rows after freezing. -/
 
 open LeanGuard.Shared
 open LeanGuard.Days
 
 inductive Kind
   | feedback
-  | tick
   | advance
   deriving DecidableEq, Repr
 
 def parseKind : String → Except String Kind
   | "feedback" => pure .feedback
-  | "tick" => pure .tick
   | "advance" => pure .advance
   | other => throw s!"invalid DCQCN row kind: '{other}'"
 
@@ -139,7 +138,7 @@ def checkOrder : List Row → Except String Unit
 def expected (row : Row) : Dcqcn.State × Dcqcn.Counts :=
   match row.kind with
   | .feedback => Dcqcn.onFeedback row.config row.before row.key.timeNs
-  | .tick | .advance =>
+  | .advance =>
       if row.frozen then Dcqcn.settle row.config row.before row.boundNs
       else Dcqcn.materialize row.config row.before row.boundNs
 
@@ -154,8 +153,6 @@ def checkRow (row : Row) : Except String Unit := do
   | .feedback =>
       require row.srcLine (row.key.phase = 0) "DCQCN feedback must be an arrival (phase 0)"
       require row.srcLine (!row.frozen) "DCQCN feedback on a frozen controller"
-  | .tick =>
-      require row.srcLine (row.key.phase = 1) "DCQCN pacing tick must have phase 1"
   | .advance => pure ()
   let (state, counts) := expected row
   require row.srcLine (row.after = state) "DCQCN after-state mismatch"
@@ -169,8 +166,6 @@ structure SourceState where
   config : Dcqcn.Config
   after : Dcqcn.State
   frozen : Bool
-  lastTick : Option Nat
-  interval : Option Nat
   deriving Repr
 
 structure ReplayState where
@@ -186,45 +181,29 @@ def canonicalizeRows (rows : List Row) : Except String (List Row) := do
   checkOrder rows
   pure rows
 
-/-- A flow has one owner and one controller. Every unreliable tick has a row, so even the
-standalone log must fit a single grid. Witness replay additionally pins its origin and spacing. -/
+/-- Each queue pair has one sender and one controller. -/
 def stepRow (state : ReplayState) (row : Row) : Except String ReplayState := do
   match state.lastKey with
   | none => pure ()
   | some previous =>
       require row.srcLine (rowKeyLt previous (row.key, row.flowId))
         "duplicate or backward (event key, flow)"
-  let (lastTick, interval) ←
-    match state.sources.get? row.flowId with
-    | none =>
-        require row.srcLine (row.before = Dcqcn.pristine row.config)
-          s!"DCQCN first state is not pristine for source (node_id={row.nodeId}, flow_id={row.flowId})"
-        pure (none, none)
-    | some prior =>
-        require row.srcLine (prior.node = row.nodeId) "DCQCN flow changed sender"
-        require row.srcLine (!prior.frozen)
-          s!"DCQCN row after the freeze of source (node_id={row.nodeId}, flow_id={row.flowId})"
-        require row.srcLine (prior.config = row.config)
-          s!"DCQCN config discontinuity for source (node_id={row.nodeId}, flow_id={row.flowId})"
-        require row.srcLine (prior.after = row.before)
-          s!"DCQCN state discontinuity for source (node_id={row.nodeId}, flow_id={row.flowId})"
-        pure (prior.lastTick, prior.interval)
+  match state.sources.get? row.flowId with
+  | none =>
+      require row.srcLine (row.before = Dcqcn.pristine row.config)
+        s!"DCQCN first state is not pristine for source (node_id={row.nodeId}, flow_id={row.flowId})"
+  | some prior =>
+      require row.srcLine (prior.node = row.nodeId) "DCQCN flow changed sender"
+      require row.srcLine (!prior.frozen)
+        s!"DCQCN row after the freeze of source (node_id={row.nodeId}, flow_id={row.flowId})"
+      require row.srcLine (prior.config = row.config)
+        s!"DCQCN config discontinuity for source (node_id={row.nodeId}, flow_id={row.flowId})"
+      require row.srcLine (prior.after = row.before)
+        s!"DCQCN state discontinuity for source (node_id={row.nodeId}, flow_id={row.flowId})"
   checkRow row
-  let (lastTick, interval) ←
-    if row.kind = .tick then
-      let interval ←
-        match lastTick with
-        | none => pure interval
-        | some t =>
-            let gap := row.key.timeNs - t
-            require row.srcLine (gap > 0 && interval.all (· == gap)) "irregular DCQCN tick grid"
-            pure (some gap)
-      pure (some row.key.timeNs, interval)
-    else
-      pure (lastTick, interval)
   pure
     { sources := state.sources.insert row.flowId
-        ⟨row.nodeId, row.config, row.after, row.frozen, lastTick, interval⟩
+        ⟨row.nodeId, row.config, row.after, row.frozen⟩
       lastKey := some (row.key, row.flowId) }
 
 /-- Observational alpha-update coverpoints mirroring `Dcqcn.alphaThrough`. -/
@@ -327,7 +306,7 @@ def recordCover (coverage : CoverageState) (row : Row) : CoverageState :=
             covHit cov "feedback_decrease_gated"
           else
             covHit cov "feedback_decrease_opened"
-    | .tick | .advance =>
+    | .advance =>
         if row.frozen then
           if !row.before.armed then
             covHit cov "freeze_unarmed"
@@ -340,12 +319,7 @@ def recordCover (coverage : CoverageState) (row : Row) : CoverageState :=
         else
           let (_, cov, changed) :=
             observeMaterialize row.config row.before row.boundNs cov
-          match row.kind with
-          | .tick =>
-              if changed then covHit cov "tick_rate_update" else covHit cov "tick_idle"
-          | .advance =>
-              if changed then covHit cov "advance_rate_update" else cov
-          | .feedback => cov
+          if changed then covHit cov "advance_rate_update" else cov
 
 def traceSpec : TraceSpec :=
   { Row := Row
@@ -427,125 +401,5 @@ def readCompanion (csv : String) : Except String (List Row) := do
   let rows ← parseCsv csv (allowEmpty := true)
   unless rows.isEmpty do checkRows rows
   return rows
-
-/-! ## Matching congestion notifications to feedback on unreliable flows
-
-`dcqcn_cnp_arrivals_csv` records each delivered CNP as `time_ns,flow_id,payload`.
-A flow with `tick` rows is unreliable. Its finishing or stopping tick freezes the controller.
-At the same timestamp an arrival runs before the tick, so a CNP at the freeze still applies.
-Each CNP up to and including the freeze must match exactly one feedback row for that flow
-and time, and every feedback row must have such a match. Later CNPs are ignored.
-Queue pairs use ECN echoes instead of CNPs. The RoCE checker matches those echoes. -/
-
-structure CnpArrival where
-  timeNs : Nat
-  flowId : Nat
-  payload : Nat
-  srcLine : Nat
-  deriving Repr
-
-def parseCnpCsv (content : String) : Except String (List CnpArrival) :=
-  parseCsvRows content ["time_ns", "flow_id", "payload"] (allowEmpty := true) fun lineNo idx fields => do
-    let row : Except String CnpArrival := do
-      pure
-        { timeNs := ← parseU64 (← getField idx fields "time_ns")
-          flowId := ← parseU64 (← getField idx fields "flow_id")
-          payload := ← parseU64 (← getField idx fields "payload")
-          srcLine := lineNo }
-    row.mapError fun error => s!"line {lineNo}: {error}"
-
-/-- Strict `(time, flow, payload)` order. Payload identity also spans distinct times and flows. -/
-def checkCnpOrder : List CnpArrival → Except String Unit
-  | [] | [_] => pure ()
-  | first :: second :: rest => do
-      let lt := first.timeNs < second.timeNs ||
-        (first.timeNs = second.timeNs && (first.flowId < second.flowId ||
-          (first.flowId = second.flowId && first.payload < second.payload)))
-      require second.srcLine lt "duplicate or backward (time, flow, payload)"
-      checkCnpOrder (second :: rest)
-
-def inRole {α : Type} (role : String) (result : Except String α) : Except String α :=
-  match result with
-  | .ok value => pure value
-  | .error error => throw s!"{role}: {error}"
-
-def checkCnpJoin (rows : List Row) (cnps : List CnpArrival) : Except String Unit := do
-  inRole "cnp" (checkCnpOrder cnps)
-  let mut unreliable : Std.HashSet Nat := ∅
-  let mut freeze : Std.HashMap Nat Nat := ∅
-  for row in rows do
-    if row.kind = .tick then unreliable := unreliable.insert row.flowId
-    if row.frozen then freeze := freeze.insert row.flowId row.key.timeNs
-  -- The unreliable flows' feedback rows, as a multiset over (time, flow).
-  let mut feedback : Std.HashMap (Nat × Nat) Nat := ∅
-  for row in rows do
-    if row.kind = .feedback && unreliable.contains row.flowId then
-      let key := (row.key.timeNs, row.flowId)
-      feedback := feedback.insert key (feedback.getD key 0 + 1)
-  let mut seen : Std.HashSet Nat := ∅
-  for cnp in cnps do
-    if seen.contains cnp.payload then
-      throw s!"cnp: line {cnp.srcLine}: CNP payload {cnp.payload} already delivered"
-    seen := seen.insert cnp.payload
-    if !unreliable.contains cnp.flowId then
-      throw s!"cnp: line {cnp.srcLine}: CNP arrival for flow {cnp.flowId}, which has no DCQCN tick rows (not an unreliable DCQCN flow)"
-    let live := (freeze.get? cnp.flowId).all (cnp.timeNs ≤ ·)
-    if live then
-      let key := (cnp.timeNs, cnp.flowId)
-      match feedback.getD key 0 with
-      | 0 =>
-          throw s!"cnp: line {cnp.srcLine}: CNP arrival at {cnp.timeNs} before the freeze of flow {cnp.flowId} has no DCQCN feedback row"
-      | count + 1 => feedback := feedback.insert key count
-  for row in rows do
-    if row.kind = .feedback && unreliable.contains row.flowId &&
-        feedback.getD (row.key.timeNs, row.flowId) 0 > 0 then
-      throw s!"dcqcn: line {row.srcLine}: DCQCN feedback row of unreliable flow {row.flowId} with no CNP arrival at its time"
-
-def checkTrace (rows : List Row) (cnps : List CnpArrival) : Except String Unit :=
-  match checkRows rows with
-  | .error error => .error error
-  | .ok _ => checkCnpJoin rows cnps
-
-def checkTraceWithCoverage (rows : List Row) (cnps : List CnpArrival) : CheckOutcome :=
-  match checkRowsWithCoverage rows with
-  | .error error => .error error
-  | .ok coverage =>
-      match checkCnpJoin rows cnps with
-      | .ok _ => .ok coverage
-      | .error error => .error (error, coverage)
-
-theorem checkTraceWithCoverage_sound {rows : List Row} {cnps : List CnpArrival}
-    {coverage : CoverageState} :
-    checkTraceWithCoverage rows cnps = .ok coverage →
-      ∃ sorted state,
-        canonicalizeRows rows = .ok sorted ∧
-        TraceSpec.Replay traceSpec traceSpec.init sorted state ∧
-        checkCnpJoin rows cnps = .ok () := by
-  intro h
-  unfold checkTraceWithCoverage at h
-  cases hrows : checkRowsWithCoverage rows with
-  | error error => simp [hrows] at h
-  | ok cov =>
-      simp [hrows] at h
-      cases hjoin : checkCnpJoin rows cnps with
-      | error error => simp [hjoin] at h
-      | ok u =>
-          cases u
-          rcases checkRowsWithCoverage_sound hrows with ⟨sorted, state, hcanon, hreplay⟩
-          exact ⟨sorted, state, hcanon, hreplay, rfl⟩
-
-theorem checkTraceWithCoverage_agrees (rows : List Row) (cnps : List CnpArrival) :
-    Except.mapError Prod.fst ((checkTraceWithCoverage rows cnps).map (fun _ => ())) =
-      checkTrace rows cnps := by
-  unfold checkTraceWithCoverage checkTrace
-  have hagrees := checkRowsWithCoverage_agrees rows
-  cases hrows : checkRowsWithCoverage rows with
-  | error err =>
-      simp [hrows, Except.map, Except.mapError] at hagrees ⊢
-      simp [← hagrees]
-  | ok cov =>
-      simp [hrows, Except.map, Except.mapError] at hagrees ⊢
-      rw [← hagrees]
-      cases checkCnpJoin rows cnps <;> rfl
 
 end LeanGuard.Days.DcqcnEventLog

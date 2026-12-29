@@ -244,7 +244,7 @@ fn every_roce_fixture_lowers_to_the_image_it_lowered_to_on_main() {
         (
             "configs/host_pfc/host_pfc_bidir_drr.toml",
             121_553,
-            0xade7_cf93_9093_6725,
+            0xfd45_1471_6227_4751,
         ),
         (
             "configs/host_pfc/host_pfc_bidir_wrr.toml",
@@ -333,29 +333,14 @@ fn every_roce_fixture_lowers_to_the_image_it_lowered_to_on_main() {
             0xa78f_25a1_7562_071e,
         ),
         (
-            "configs/dcqcn_controller/dcqcn_mlx_blocked.toml",
-            63_608,
-            0x28f7_ddcc_aa6e_f72d,
-        ),
-        (
             "configs/dcqcn_controller/dcqcn_mlx_coincident_grid_qp.toml",
             76_981,
             0xad70_2700_fca5_dbc2,
         ),
         (
-            "configs/dcqcn_controller/dcqcn_mlx_coincident_pending.toml",
-            63_619,
-            0xafa4_e5af_33c1_76c9,
-        ),
-        (
             "configs/dcqcn_controller/dcqcn_mlx_coincident_qp.toml",
             77_003,
             0x1be7_a627_bd9c_cbaa,
-        ),
-        (
-            "configs/dcqcn_controller/dcqcn_mlx_coincident.toml",
-            63_614,
-            0x0282_68fc_c7b0_d97e,
         ),
         (
             "configs/dcqcn_controller/dcqcn_mlx_window.toml",

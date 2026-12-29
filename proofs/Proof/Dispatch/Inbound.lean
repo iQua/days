@@ -27,6 +27,23 @@ theorem rehomed {x : Rust} {slot : Usize} {at' : Nat} {s : image.HostState} {i :
     Rehomed x { x with hosts := back (some (h, i)) } at' h := by
   exact ⟨_, rfl, E.kept h, same ▸ E.stored h i⟩
 
+/-- The state of a host, lent from any shape of the store. -/
+theorem state_lent {x : Rust} {node : image.NodeDescriptor} {s : image.HostState}
+    {back : core.result.Result image.HostState scalar.ExecutionError → Rust} (whole : x.local_node = none)
+    (run : scalar.TransitionState.host_state_mut x node = ok (.Ok s, back)) :
+    (states x.hosts)[node.state_slot.val]? = some s ∧ ∀ s', Rehomed x (back (.Ok s')) node.state_slot.val s' := by
+  unfold scalar.TransitionState.host_state_mut at run
+  simp only [scalar.TransitionState.local_state_slot, scalar.state_slot, whole, lift, bind_ok] at run
+  obtain ⟨⟨o, put⟩, read, run⟩ := bound run
+  cases o with
+  | none => simp at run
+  | some p =>
+  obtain ⟨t, i⟩ := p
+  cases same run
+  have E := entered read
+  have at' : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
+  exact ⟨at' ▸ E.state, fun s' => by have := rehomed E at' s'; simpa only [whole] using this⟩
+
 /-- **The borrow of a host's port.** -/
 theorem port_lent {x : Rust} {node : image.NodeDescriptor} {p : scalar.HostPort × U64}
     {back : core.result.Result (scalar.HostPort × U64) scalar.ExecutionError → Rust}

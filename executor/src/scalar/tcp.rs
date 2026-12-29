@@ -347,9 +347,11 @@ fn timeout(
     }
     sender.active_timer = None;
     let before = sender.control;
-    sender
-        .control
-        .on_timeout(sender.bytes_in_flight, expiry.key.time_ns);
+    sender.control.on_timeout(
+        sender.bytes_in_flight,
+        expiry.key.time_ns,
+        sender.next_sequence,
+    );
     sender.duplicate_acks = 0;
     sender.recovery_high_sequence = sender.next_sequence;
     sender

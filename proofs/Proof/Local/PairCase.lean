@@ -1,6 +1,7 @@
 import Proof.Local.TcpCase
 import Proof.Local.HostPacing
 import Proof.Local.HostReady
+import Proof.Local.HostSource
 
 /-! # A queue pair with selective repeat, and a constant source
 
@@ -86,9 +87,9 @@ theorem pacing_local : ∃ l' c, pacing (q₀ ticks) n₀ paces (vec []) = ok (.
 set_option maxHeartbeats 1000000 in
 theorem pacing_serial : ∃ g' c, pacing (q ticks) n₀ paces (vec []) = ok (.Ok (), g', c) ∧ told c = [(.TxReady, 13000, 7)] := ⟨_, _, by runs [roce.RocePacerState.read_discriminant], by simp [told, vlit]⟩
 set_option maxHeartbeats 1000000 in
-theorem timeout_local : ∃ l' c, timeout (q₀ ticks) n₀ expires (vec []) = ok (.Ok (), l', c) ∧ told c = [(.RetransmissionTimeout, 21000, 7)] := ⟨_, _, by runs [roce.RocePacerState.read_discriminant], by simp [told, vlit]⟩
+theorem timeout_local : ∃ l' c, timeout (q₀ ticks) n₀ expires (vec []) = ok (.Ok (), l', c) ∧ told c = [(.RetransmissionTimeout, 29000, 7)] := ⟨_, _, by runs [roce.RocePacerState.read_discriminant], by simp [told, vlit]⟩
 set_option maxHeartbeats 1000000 in
-theorem timeout_serial : ∃ g' c, timeout (q ticks) n₀ expires (vec []) = ok (.Ok (), g', c) ∧ told c = [(.RetransmissionTimeout, 21000, 7)] := ⟨_, _, by runs [roce.RocePacerState.read_discriminant], by simp [told, vlit]⟩
+theorem timeout_serial : ∃ g' c, timeout (q ticks) n₀ expires (vec []) = ok (.Ok (), g', c) ∧ told c = [(.RetransmissionTimeout, 29000, 7)] := ⟨_, _, by runs [roce.RocePacerState.read_discriminant], by simp [told, vlit]⟩
 theorem service_local : ∃ l' c, service (q₀ queues) n₀ serves (vec []) none = ok (.Ok (), l', c, none) ∧ told c = [(.TxComplete, 14000, 9), (.RemoteArrival, 14000, 9)] := ⟨_, _, by runs [], by simp [told, vlit]⟩
 theorem service_serial : ∃ g' c, service (q queues) n₀ serves (vec []) none = ok (.Ok (), g', c, none) ∧ told c = [(.TxComplete, 14000, 9), (.RemoteArrival, 14000, 9)] := ⟨_, _, by runs [], by simp [told, vlit]⟩
 set_option maxHeartbeats 1000000 in

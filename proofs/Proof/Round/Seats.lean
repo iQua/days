@@ -226,7 +226,7 @@ theorem hosting {im : image.SimulationImage} {mode : scalar.ObservationMode} {n 
   obtain ⟨segments', sorted⟩ := segments_agree start.ledger seed one here given rooted
   have copy := host_copy clone
   have bare : Bare c ↔ Bare h := by unfold Bare; rw [copy.1]
-  have serial : seats x.hosts (home n).val = some (c, i) := by simp only [seats, states, there, at', Option.bind_some, Option.map_some]
+  have serial : seats x.hosts (home n).val = some (c, i) := by simp only [LocalProof.seats, states, there, at', Option.bind_some, Option.map_some]
   -- the store of the worker
   unfold scalar.HostStore.local at build
   obtain ⟨i', index, build⟩ := bound build

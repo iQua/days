@@ -590,6 +590,7 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
     (minted : ∀ r ∈ reply, r.id.val % image.nodes.length = a.target.val ∧
       s.next_payload_seq.val ≤ r.id.val / image.nodes.length ∧
       r.id.val / image.nodes.length < s'.next_payload_seq.val)
+    (paths : ∀ r ∈ reply, HasPath SPRAY x shown r)
     (sound : ∀ r ∈ reply, r.ecn_marked = (fix.marks a && echoes) ∧ kindOf r.kind = .feedback ∧ fits (factsOf r) ∧
       a.target.val ∈ course r.id.val)
     (echo : echoes = true → ∀ r ∈ reply, (image.packetIdentity a.payload.val).kind = .data ∧
@@ -944,13 +945,7 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
     have back := (sound r is).2.1
     have now := entry r (List.mem_append_left _ (by simpa using is))
     refine ⟨⟨_, now, by simp [Facts.travels, factsOf, back, PacketKind.deliveryLane]⟩, ?_⟩
-    have silent : RustTime.image.PacketKind.is_data r.kind = ok false := by rw [data_kind, back]; rfl
-    have none' : decodes SPRAY shown r = ok none := by
-      unfold decodes scalar.TransitionState.spray_decoded_data_path
-      cases SPRAY <;> simp [silent]
-    unfold chosenPath sprays
-    rw [now, Option.bind_some, none', forward_kind, back]
-    simp [Result.match.ok]
+    exact (paths r is).chosen F.net now
   case records =>
     intro m declared p
     rcases records m declared p with same | ⟨eq, waits | came⟩
@@ -1014,7 +1009,7 @@ theorem alone {image : SimulationImage (family (Role Kept))} {arm : model.Transi
     ⟨F.host, F.hosts, F.slots, F.switches, F.whole, F.net, F.ledger, F.flag, F.store, ⟨_, F.ends, by simp, rfl⟩, F.waits, F.paths.weaken fun _ => False.elim, F.grows,
       F.busy, F.departed, congrArg Row.cursor port⟩ empty batch wires
     (fun row inside => ⟨(rings row inside).1, (rings row inside).2.1, .inr ((rings row inside).2.2.imp_left fun ⟨timer, token⟩ => ⟨timer, .inl token⟩)⟩) renewed request released
-    releases (by simp) (by simp) (by simp)
+    releases (by simp) (by simp) (by simp) (by simp)
     (fun m _ p => .inl (held_host F.host F.hosts F.switches.1 fun _ _ => by rw [F.records])) ?_ (logged := logged)
     (now := no_wakes wires fun row inside is => by rcases (rings row inside).2.2 with ⟨k, _⟩ | k <;> rw [is] at k <;> cases k)
   intro R N l new

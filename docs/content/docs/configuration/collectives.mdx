@@ -72,7 +72,7 @@ Both runs end with `result_bytes=69710 result_fnv1a64=bf4bb10a72685679`. `--engi
 | `after` | Optional. One stage-group name, or a list of names. Rank `r` of the collective waits, at its host, for each listed group that runs on that host, through that group's stage there; see [Host-matched `after`](#host-matched-after). At least one listed group must be a compute group. |
 | `stream` | Optional, default `0`. The issue stream the collective runs on at each rank (SimAI's queue). The image records a nonzero stream for device sizing; see [Internals](/docs/internals#device-planning-and-bounded-arenas). |
 | `collective_type` | `RingAllReduce`, `TreeAllReduce`, `HierarchicalAllReduce`, `RecursiveAllReduce`, `RecursiveReduceScatter`, `RecursiveAllGather`, `AllGather`, `ReduceScatter`, `AllToAll`, `Broadcast`, `NvlsAllReduce`, or `SendRecv`. |
-| `flow_type` | `TCP` or `RoCE`. Any other value is rejected, and so is an omitted `flow_type`: a stage completes when its last byte is acknowledged, which `PacketDistribution` and unreliable `DCQCN` flows cannot report. |
+| `flow_type` | `TCP` or `RoCE`. Any other value is rejected, and so is an omitted `flow_type`: a stage completes when its last byte is acknowledged, which `PacketDistribution` flows cannot report. |
 | `flow_count` | The rank count. At least 2 for `RingAllReduce`, `TreeAllReduce` and `NvlsAllReduce`, exactly 2 for `SendRecv`, a positive power of two for [recursive exchanges](#recursive-halving-and-doubling), at least 1 otherwise. |
 | `sources`, `sinks` | The ranks in order. A ring exchange takes both or neither, in ring-next order, or `sources` with `channels`; see [Endpoints](#endpoints). Broadcast, NVLS, trees, hierarchical and recursive exchanges and all-to-all take `sources` only, or neither. `SendRecv` takes `sources = [sender, receiver]` and no `sinks`. |
 | `root_rank` | Required only for [Ring broadcast](#ring-broadcast). A zero-based index into `sources`. |
@@ -102,7 +102,7 @@ Lowering rejects `first_flow_id`, `routing`, a nonempty `graph` and a nonempty `
 | `hosts` | Required. One stage runs on each listed host, and a host's rank is its position in the list. Hosts must be distinct configured host attachments. |
 | `duration_ns` | Required. The stage's duration in integer nanoseconds; must be positive. |
 | `after` | Optional. One stage-group name, or a list of compute groups and collectives whose stages at this host the compute stage joins; see [Host-matched `after`](#host-matched-after). |
-| `stream` | Optional, default `0`; as for a collective. |
+| `stream` | Optional, default `0`. The stream affects device sizing. Two ready compute groups can overlap even on the same stream. Use `after` to order them. |
 
 Lowering rejects an unknown or duplicate name and a cycle of `after` references.
 
@@ -308,6 +308,8 @@ itself, this serialization takes `ceil(8 × 10^9 × m × b / nvlink_rate_bps)`
 nanoseconds. The count includes all stripes assigned to that head in
 the declaration.
 
+A rank sends parts to different heads and receives results from them independently. Those transfers do not share the rank’s NVLink port in the model. With `h` heads, the model can give as little as `1/h` of the time a single port needs.
+
 When the timer completes, the result goes to every other rank. Each
 recipient incurs the same NVLink service delay as a gather of `b` bytes.
 A shared lane can split this delay between the sender timer and the
@@ -491,7 +493,7 @@ A step across the network therefore waits for the acknowledgement of the rank's 
 
 For a tree stripe, a non-root rank sends up after its local release and all its child reductions arrive. The root broadcasts after the same conditions hold there. Each relay forwards the result when its parent’s broadcast arrives. Sibling sends can start together.
 
-In a broadcast, only the root takes the entry waits. A relay forwards a stripe as soon as that stripe arrives. Other stripes can still be in flight.
+In a broadcast, only the root takes the entry waits. A relay forwards a stripe as soon as that stripe arrives. Other stripes can still be in flight. At a relay or a leaf, the broadcast can finish while a group in its `after` list is still running there. A later group that needs both must list both.
 
 Trees and broadcasts are not pipelined. A rank forwards a stripe only when the whole stripe has arrived, and there is no smaller unit. NCCL cuts a stripe into chunks and passes each one on at once, which is much faster for large messages. In Days, a broadcast over one path of `n` ranks takes about `n - 1` times as long as sending the message once. With 8 ranks and 10 MB at 100 Gb/s, the double tree took 2.7 times as long as the ring. Do not use these times to decide whether a tree or a ring is faster in NCCL.
 
@@ -520,7 +522,11 @@ Two limits of the zero-send case are recorded rather than fixed: in an all-to-al
 
 ### RoCE stages
 
-With `flow_type = "RoCE"`, each stage is a RoCE queue pair with Go-back-N recovery, as described for [RoCE flows](/docs/configuration/flows#roce-queue-pairs): by default under Mellanox-form DCQCN rate control, fed by the ECN echo on its ACKs and NACKs, or with `congestion_control = "none"` at the host's link rate and with no controller. With `recovery = "selective"` a stage uses [selective recovery](/docs/configuration/flows#selective-recovery) instead of Go-back-N. A stage can also use [HPCC](/docs/configuration/flows#hpcc), but not Swift. `tests/hpcc_collectives.rs` runs rings, trees, recursive exchanges and broadcasts over HPCC, some of them with PFC, link credits or packet loss. Scalar, CPU with 1, 2 and 4 workers, Metal and CUDA give the same results. The collective's tables replace the flow's:
+With `flow_type = "RoCE"`, each stage is a [RoCE queue pair](/docs/configuration/flows#roce-queue-pairs). Recovery defaults to Go-back-N. Set `recovery = "selective"` for [selective recovery](/docs/configuration/flows#selective-recovery). At a join, each inbound pair contributes the bytes its receiver has accepted in order, including when a GPU resumes a saved run with selective recovery.
+
+The default controller is Mellanox-form DCQCN. It reads the ECN echo on ACKs and NACKs. A stage with `congestion_control = "none"` runs at the host's link rate. A stage can also use [HPCC](/docs/configuration/flows#hpcc) with Go-back-N. Swift is unavailable for collective stages. The tests in `tests/hpcc_collectives.rs` cover rings, trees, recursive exchanges and broadcasts over HPCC, including runs with PFC, link credits or packet loss.
+
+The collective supplies its own traffic tables.
 
 ```toml
 [[collective]]
@@ -564,6 +570,19 @@ feedback_priority = 0
 
 Its fabric has host-link PFC on class 3 and a 20 to 60 KB ECN ramp; a mark is echoed on the stage's ACKs and ignored by its sender. All 24 stages finish, with PFC pauses and no drop, and Scalar and CPU at 2 workers both end it with `result_bytes=189498 result_fnv1a64=6f46b8c38c69763f`.
 
+For an HPCC stage, replace the controller and RoCE tables with these two tables. As for an individual flow, omitting `ai_bytes` selects an additive increase of 80 bytes.
+
+```toml
+[collective.traffic.roce]
+congestion_control = "hpcc"
+retransmit_timeout_ns = 1000000
+feedback_priority = 0
+
+[collective.traffic.hpcc]
+base_rtt_ns = 15000
+ai_bytes = 80
+```
+
 A RoCE stage differs from a TCP stage in four points:
 
 - **Start.** A stage that starts at time `t` behaves exactly like a queue pair whose `initial_delay` is `t`. Its first pacing tick is at `t`. Under DCQCN its controller is pristine until the stage's first ECN echo (a stage without congestion control has no controller), and its retransmission timeout is armed by its first packet. Before it starts, a stage sends nothing and has no pending event.
@@ -586,6 +605,8 @@ A compute stage is a timer on its host; it sends no packets and has no route. It
 
 - A compute group without `after` starts at time 0.
 - With `after`, the stage at host `h` starts when every listed group has completed at `h`: a compute group's stage there when its timer fires, and a collective as described in [Completion](#completion).
+
+Two compute stages that are ready on the same GPU can run at the same time. Days gives each its full duration and does not model a queue for the GPU. ASTRA-sim runs the two stages in sequence. To enforce that order here, list the first group in the second group’s `after`.
 
 In the first example, every `forward` stage finishes at 5,000 ns, and each `backward` stage finishes 7,000 ns after it starts. A stage whose finish time falls after the scenario's stop time does not finish.
 
@@ -623,7 +644,7 @@ The compiler and the validator name the rejected field or backend:
 
 ```text
 unsupported collective algorithm `...`; Days lowers RingAllReduce, TreeAllReduce, HierarchicalAllReduce, RecursiveAllReduce, RecursiveReduceScatter, RecursiveAllGather, AllGather, ReduceScatter, AllToAll, Broadcast, NvlsAllReduce and SendRecv
-unsupported collective flow type `...`; collectives require a reliable transport, flow_type = "TCP" or "RoCE" (a RoCE queue pair is DCQCN with Go-back-N)
+unsupported collective flow type `...`; collectives require a reliable transport, flow_type = "TCP" or "RoCE"
 NvlsAllReduce requires nvls_heads, nvls_chunk_bytes and reduce_ns
 NvlsAllReduce requires one server with a positive NVLink rate
 nvls_heads must be distinct zero-based source ranks

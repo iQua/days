@@ -9,8 +9,11 @@ fn packet(id: PayloadId, control: bool) -> PacketDescriptor {
         size_bytes: 100,
         ecn_marked: false,
         kind: if control {
-            PacketKind::DcqcnCnp(crate::DcqcnCnpHeader {
-                trigger_payload: id,
+            PacketKind::RoceAck(crate::RoceAckHeader {
+                acknowledgment: 0,
+                echoed_sent_time_ns: 0,
+                acknowledged_bytes: 0,
+                ce_echo: true,
             })
         } else {
             PacketKind::Data
