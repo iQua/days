@@ -16,7 +16,7 @@ LenTrace == Len(Trace)
 
 BIG_MAX_U32 == <<16383, 16383, 15>>  \* 2^32 - 1
 
-ValidKind(k) == k \in {"feedback", "tick", "advance"}
+ValidKind(k) == k \in {"feedback", "advance"}
 
 ConfigOf(r) ==
   [initial_rate_bps     |-> r.initial_rate_bps,
@@ -284,7 +284,7 @@ Expected(r, c, b) ==
 
 RowDomainOk(r) ==
   /\ ValidKind(r.kind)
-  /\ r.event_phase >= 0 /\ r.event_phase <= 1
+  /\ r.event_phase >= 0 /\ r.event_phase <= 2
   /\ BigIsU64(r.time_ns)
   /\ BigIsU64(r.event_origin_node)
   /\ BigIsU64(r.event_origin_sequence)
@@ -332,11 +332,7 @@ DefaultSource ==
    node         |-> BIG_ZERO,
    config       |-> EmptyConfig,
    after        |-> EmptyState,
-   frozen       |-> FALSE,
-   has_last_tick |-> FALSE,
-   last_tick    |-> BIG_ZERO,
-   has_interval |-> FALSE,
-   interval     |-> BIG_ZERO]
+   frozen       |-> FALSE]
 
 EmptyOrderKey ==
   [key |-> [time_ns |-> BIG_ZERO, phase |-> 0, origin_node |-> BIG_ZERO, origin_seq |-> BIG_ZERO],
@@ -368,9 +364,6 @@ StepOk ==
       cnt == CountsOf(r)
       prior == sources[r.flow_id]
       exp == Expected(r, c, b)
-      tickGap == IF prior.present /\ prior.has_last_tick
-                 THEN BigSub(r.time_ns, prior.last_tick)
-                 ELSE BIG_ZERO
   IN
     /\ (IF has_last_key THEN OrderKeyLt(last_key, ok) ELSE TRUE)
     /\ RowDomainOk(r)
@@ -384,20 +377,15 @@ StepOk ==
          /\ ~prior.frozen
          /\ prior.config = c
          /\ prior.after = b
-    /\ r.bound_ns = BigAdd(r.time_ns, BigFromNat(r.event_phase))
+    \* Arrivals exclude the current nanosecond. Timers and frames include it.
+    /\ r.bound_ns = (IF r.event_phase = 0 THEN r.time_ns ELSE BigAdd(r.time_ns, BIG_ONE))
     /\ IF r.kind = "feedback" THEN
          r.event_phase = 0 /\ ~r.frozen
-       ELSE IF r.kind = "tick" THEN
-         r.event_phase = 1
-       ELSE
-         TRUE
+       ELSE TRUE
     /\ a = exp.state
     /\ cnt = exp.counts
     /\ IF r.kind = "advance" THEN
          r.frozen \/ BigIsPos(BigAdd(exp.counts.increase_fires, exp.counts.decrease_cuts))
-       ELSE TRUE
-    /\ IF r.kind = "tick" /\ prior.present /\ prior.has_last_tick THEN
-         BigIsPos(tickGap) /\ (IF prior.has_interval THEN prior.interval = tickGap ELSE TRUE)
        ELSE TRUE
 
 Next ==
@@ -407,18 +395,6 @@ Next ==
          ok == OrderKeyOf(r)
          c == ConfigOf(r)
          a == AfterState(r)
-         prior == sources[r.flow_id]
-         tickGap == IF prior.present /\ prior.has_last_tick
-                    THEN BigSub(r.time_ns, prior.last_tick)
-                    ELSE BIG_ZERO
-         nextHasLastTick == IF r.kind = "tick" THEN TRUE
-                            ELSE IF prior.present THEN prior.has_last_tick ELSE FALSE
-         nextLastTick == IF r.kind = "tick" THEN r.time_ns
-                         ELSE IF prior.present THEN prior.last_tick ELSE BIG_ZERO
-         nextHasInterval == IF r.kind = "tick" /\ prior.present /\ prior.has_last_tick THEN TRUE
-                            ELSE IF prior.present THEN prior.has_interval ELSE FALSE
-         nextInterval == IF r.kind = "tick" /\ prior.present /\ prior.has_last_tick THEN tickGap
-                         ELSE IF prior.present THEN prior.interval ELSE BIG_ZERO
      IN
        /\ l' = l + 1
        /\ has_last_key' = TRUE
@@ -428,11 +404,7 @@ Next ==
              node          |-> r.node_id,
              config        |-> c,
              after         |-> a,
-             frozen        |-> r.frozen,
-             has_last_tick |-> nextHasLastTick,
-             last_tick     |-> nextLastTick,
-             has_interval  |-> nextHasInterval,
-             interval      |-> nextInterval]]
+             frozen        |-> r.frozen]]
 
 TraceSpec == Init /\ [][Next]_Vars
 

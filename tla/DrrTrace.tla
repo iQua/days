@@ -28,15 +28,18 @@ FirstIdxForClass(pkts, n, c) ==
 
 ClassHead(pkts, n, c) == pkts[FirstIdxForClass(pkts, n, c)]
 
-VisitOfClass(pkts, quanta, deficits, n, cursor, c) ==
+\* Number of moves to the first arrival, in 1..n even for the cursor.
+Arrival(n, cursor, c) == IF c > cursor THEN c - cursor ELSE n - (cursor - c)
+
+MovesToService(pkts, quanta, deficits, n, cursor, c) ==
   LET p == ClassHead(pkts, n, c)
       credit == deficits[c + 1]
       quantum == quanta[c + 1]
       shortfall == BigSub(p.size_bytes, credit)
-      grants == BigDiv(BigSub(BigAdd(shortfall, quantum), BIG_ONE), quantum)
-      minWraps == IF c < cursor THEN BIG_ONE ELSE BIG_ZERO
-      wraps == BigMax(grants, minWraps)
-  IN BigAdd(BigMul(wraps, BigFromNat(n)), BigFromNat(c))
+      grants == BigCeilDiv(shortfall, quantum)
+  IN IF c = cursor /\ grants = BIG_ZERO THEN BIG_ZERO
+     ELSE BigAdd(BigFromNat(Arrival(n, cursor, c)),
+                 BigMul(BigSub(grants, BIG_ONE), BigFromNat(n)))
 
 CandidatesOk(nodeId, pkts, retired) ==
   /\ Cardinality({ pkts[i].id : i \in 1..Len(pkts) }) = Len(pkts)
@@ -78,14 +81,12 @@ ScheduleOk(r) ==
       eligClasses == { c \in 0..(n - 1) : HasClassHead(pkts, n, c) }
   IN
     /\ eligClasses # {}
-    /\ LET bestClass ==
+    /\ LET moves(c) == MovesToService(pkts, quanta, deficits, n, cursor, c)
+           bestClass ==
              CHOOSE c \in eligClasses :
-               \A other \in eligClasses :
-                 BigLe(
-                   VisitOfClass(pkts, quanta, deficits, n, cursor, c),
-                   VisitOfClass(pkts, quanta, deficits, n, cursor, other))
-           bestVisit == VisitOfClass(pkts, quanta, deficits, n, cursor, bestClass)
-           bestWraps == BigDiv(bestVisit, BigFromNat(n))
+               \A other \in eligClasses : BigLe(moves(c), moves(other))
+           move == moves(bestClass)
+           arrivals(c) == BigDiv(BigAdd(move, BigFromNat(n - Arrival(n, cursor, c))), BigFromNat(n))
            bestPkt == ClassHead(pkts, n, bestClass)
            nonempty ==
              \E k \in 1..Len(pkts) :
@@ -93,7 +94,7 @@ ScheduleOk(r) ==
            availFor(c) ==
              LET cur == deficits[c + 1]
              IN IF c \in eligClasses /\ BigLt(cur, ClassHead(pkts, n, c).size_bytes)
-                THEN BigAdd(cur, BigMul(bestWraps, quanta[c + 1]))
+                THEN BigAdd(cur, BigMul(arrivals(c), quanta[c + 1]))
                 ELSE cur
            expDeficits ==
              [idx \in 1..n |->
@@ -105,7 +106,7 @@ ScheduleOk(r) ==
        IN
          /\ \A c \in eligClasses : BigIsU64(availFor(c))
          /\ bestPkt.id = r.selected_payload
-         /\ BigSub(bestVisit, BigFromNat(cursor)) = r.scan_steps
+         /\ move = r.scan_steps
          /\ expDeficits = r.after_deficits_bytes
          /\ bestClass = r.after_current_class
 

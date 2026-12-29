@@ -122,8 +122,9 @@ def run_tlc_check(
     workdir: Path | None = None,
     no_dfs: bool = False,
     jvm_heap: str | None = None,
+    measure: bool = True,
 ) -> dict[str, Any]:
-    start_total = time.monotonic()
+    start_total = time.monotonic() if measure else None
     repo_root = Path(__file__).resolve().parent.parent
     spec_dir = spec_dir or (repo_root / "tla")
 
@@ -153,7 +154,7 @@ def run_tlc_check(
                 module_name="TraceData",
             )
         except days_tlc_export.ExportError as exc:
-            total_ms = int((time.monotonic() - start_total) * 1000)
+            total_ms = int((time.monotonic() - start_total) * 1000) if start_total is not None else None
             return {
                 "family": family,
                 "csv": str(csv_path),
@@ -202,10 +203,10 @@ def run_tlc_check(
             ]
         )
 
-        start_cmd = time.monotonic()
+        start_cmd = time.monotonic() if measure else None
         proc = subprocess.run(argv, cwd=spec_ws, capture_output=True, text=True, check=False)
-        cmd_ms = int((time.monotonic() - start_cmd) * 1000)
-        total_ms = int((time.monotonic() - start_total) * 1000)
+        cmd_ms = int((time.monotonic() - start_cmd) * 1000) if start_cmd is not None else None
+        total_ms = int((time.monotonic() - start_total) * 1000) if start_total is not None else None
 
         combined = proc.stdout + "\n" + proc.stderr
         diameter = parse_tlc_diameter(combined)
@@ -300,6 +301,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--java", type=Path, default=None, help="Path to java binary.")
     parser.add_argument("--workdir", type=Path, default=None, help="Keep TLC workspace here.")
     parser.add_argument("--no-dfs", action="store_true", help="Disable StateDeque DFS queue.")
+    parser.add_argument("--no-timing", action="store_true", help="Replay without measuring runtimes.")
     parser.add_argument("--jvm-heap", default=None, help="Optional JVM heap size (e.g. 4g).")
     args = parser.parse_args(argv)
 
@@ -312,6 +314,7 @@ def main(argv: list[str] | None = None) -> int:
         workdir=args.workdir,
         no_dfs=args.no_dfs,
         jvm_heap=args.jvm_heap,
+        measure=not args.no_timing,
     )
     print(json.dumps(result, indent=2))
     if result["status"] == "accept":

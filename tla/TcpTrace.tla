@@ -177,9 +177,27 @@ PartialWindow(window, acked, smss) ==
   LET debit == IF BigGe(acked, smss) THEN BigSub(acked, smss) ELSE acked
   IN BigMax(smss, BigSub(window, debit))
 
+\* SnapshotShapeOk checks both whole-byte projections. In fast recovery
+\* ssthresh is the uninflated window. Bound the flight before scaling it.
+LossFlight(r, b) ==
+  BigMin(r.flight_bytes, IF b.phase = "fast_recovery" THEN b.ssthresh_bytes ELSE b.cwnd_bytes)
+
+\* SND.UNA is the exclusive high sequence minus the outstanding flight.
+\* Equality with recover is ordinary. A repeated expiry keeps both values.
+ExpiryWindows(r, b, cwnd, threshold, one, prior, cut) ==
+  LET below == BigLt(BigSub(r.recovery_high_input, r.flight_bytes), b.recovery_high)
+      fast == b.phase = "fast_recovery"
+  IN IF below /\ b.phase = "slow_start" /\ cwnd = one
+     THEN [threshold |-> threshold, prior |-> prior]
+     ELSE [threshold |-> IF fast \/ below THEN BigMin(threshold, cut) ELSE cut,
+           prior |-> IF fast THEN threshold ELSE cwnd]
+
 \* ---------------------------------------------------------------------------
 \* RFC 6582 NewReno
 \* ---------------------------------------------------------------------------
+
+RenoThreshold(r, b) ==
+  BigMax(BigDivSmall(LossFlight(r, b), 2), BigSatMul(BIG_TWO, r.mss_bytes))
 
 RECURSIVE ConsumeRenoCredit(_, _, _)
 ConsumeRenoCredit(cwnd, credit, mss) ==
@@ -211,7 +229,7 @@ RenoExpected(r, b) ==
   ELSE IF r.kind = "duplicate_ack" THEN
     LET dup == BigSatSucc(b.dupacks)
     IN IF EnterRecovery(b, dup) THEN
-         LET threshold == BigMax(BigDivSmall(r.flight_bytes, 2), BigSatMul(BIG_TWO, r.mss_bytes))
+         LET threshold == RenoThreshold(r, b)
              cwnd == BigSatAdd(threshold, BigSatMul(BIG_THREE, r.mss_bytes))
          IN [b EXCEPT
               !.phase = "fast_recovery",
@@ -231,7 +249,8 @@ RenoExpected(r, b) ==
        ELSE
          [b EXCEPT !.dupacks = dup]
   ELSE  \* timeout
-    LET threshold == BigMax(BigDivSmall(r.flight_bytes, 2), BigSatMul(BIG_TWO, r.mss_bytes))
+    LET threshold == ExpiryWindows(r, b, b.cwnd_bytes, b.ssthresh_bytes, r.mss_bytes,
+                                   BIG_ZERO, RenoThreshold(r, b)).threshold
     IN [b EXCEPT
          !.phase = "slow_start",
          !.cwnd_bytes = r.mss_bytes,
@@ -299,8 +318,8 @@ CubicAckStep(cwnd, rawTarget) ==
       inc == BigDiv(BigMul(BigSub(target, cwnd), BIG_1E9), BigMax(cwnd, BIG_1E9))
   IN BigMin(BIG_2E15, BigAdd(cwnd, inc))
 
-CubicThreshold(r) ==
-  LET flight == BigMin(BytesToScaled(r.flight_bytes, r.mss_bytes), BIG_2E15)
+CubicThreshold(r, b) ==
+  LET flight == BigMin(BytesToScaled(LossFlight(r, b), r.mss_bytes), BIG_2E15)
   IN BigMax(BigDivSmall(BigMulSmall(flight, 7), 10), BigMulSmall(BIG_1E9, 2))
 
 SetCubicWindow(s, mss, window, threshold) ==
@@ -354,7 +373,7 @@ CubicTransitionOk(r, b, a) ==
   ELSE IF r.kind = "duplicate_ack" THEN
     LET dup == BigSatSucc(b.dupacks)
     IN IF EnterRecovery(b, dup) THEN
-         LET threshold == CubicThreshold(r)
+         LET threshold == CubicThreshold(r, b)
              window == BigMin(BigAdd(threshold, BigMulSmall(BIG_1E9, 3)), BIG_2E15)
              wMax == IF BigLt(b.cwnd_scaled, b.w_max_scaled)
                      THEN BigDivSmall(BigMulSmall(b.cwnd_scaled, 17), 20)
@@ -376,17 +395,19 @@ CubicTransitionOk(r, b, a) ==
        ELSE
          a = [b EXCEPT !.dupacks = dup]
   ELSE  \* timeout
-    LET base == [b EXCEPT
+    LET windows == ExpiryWindows(r, b, b.cwnd_scaled, b.ssthresh_scaled, BIG_1E9,
+                                 b.w_last_max_scaled, CubicThreshold(r, b))
+        base == [b EXCEPT
                   !.phase = "slow_start",
                   !.dupacks = BIG_ZERO,
                   !.recovery_high = r.recovery_high_input,
                   !.w_max_scaled = BIG_ZERO,
-                  !.w_last_max_scaled = b.cwnd_scaled,
+                  !.w_last_max_scaled = windows.prior,
                   !.ca_credit = BIG_ZERO,
                   !.has_epoch = FALSE,
                   !.epoch_ns = BIG_ZERO,
                   !.k_ns = BIG_ZERO]
-    IN a = SetCubicWindow(base, r.mss_bytes, BIG_1E9, CubicThreshold(r))
+    IN a = SetCubicWindow(base, r.mss_bytes, BIG_1E9, windows.threshold)
 
 \* ---------------------------------------------------------------------------
 \* Trace replay state machine

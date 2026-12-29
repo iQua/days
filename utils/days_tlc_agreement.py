@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify ACCEPT and single-field mutation REJECT agreement between Days Lean
+"""Verify acceptance and fault-injection agreement between Days Lean
 checkers and the TLA+/TLC specifications across all six single-log families:
 TCP (Reno + CUBIC), DCQCN, AQM (step + SplitMix64 ramp), PFC, DRR, and
 standalone WFQ (no PFC companion).
@@ -7,8 +7,8 @@ standalone WFQ (no PFC companion).
 For every trace:
 - unmodified trace: both Lean and TLC must ACCEPT;
 - single-field mutations: both Lean and TLC must REJECT at the exact same first
-  canonical row (same CSV source line and 4-tuple canonical EventKey, or both
-  end-of-trace on delivery-balance faults).
+  canonical row (same CSV source line and 4-tuple canonical EventKey);
+- missing PFC control delivery: both must reject at end of trace.
 """
 
 from __future__ import annotations
@@ -26,7 +26,6 @@ from typing import Any, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import days_tlc_check  # noqa: E402
-import days_tlc_export  # noqa: E402
 
 
 @dataclass
@@ -98,6 +97,8 @@ def find_second_occurrence(
     for idx, row in enumerate(data):
         rec = dict(zip(header, row))
         k = key_fn(rec)
+        if k is None:
+            continue
         if k in seen:
             return idx
         seen.add(k)
@@ -136,7 +137,7 @@ def build_default_suite(repo_root: Path, traces_dir: Path | None) -> tuple[
         tcp_reno = traces_dir / "tcp_reno.csv"
         tcp_cubic = traces_dir / "tcp_cubic.csv"
         dcqcn_qp = traces_dir / "dcqcn_qp.csv"
-        dcqcn_ticks = traces_dir / "dcqcn_ticks.csv"
+        dcqcn_feedback = traces_dir / "dcqcn_feedback.csv"
         aqm_step = traces_dir / "aqm_step.csv"
         aqm_ramp = traces_dir / "aqm_ramp.csv"
         pfc_csv = traces_dir / "pfc.csv"
@@ -146,18 +147,19 @@ def build_default_suite(repo_root: Path, traces_dir: Path | None) -> tuple[
         fdir = repo_root / "lean/fixtures/days"
         tcp_reno = fdir / "tcp/reno-compiled-tcp-events.csv"
         tcp_cubic = fdir / "tcp/cubic-compiled-tcp-events.csv"
-        dcqcn_qp = fdir / "p10c/dcqcn_qp_timeout_accept.csv"
-        dcqcn_ticks = fdir / "p10c/dcqcn_t26_ticks_accept.csv"
-        aqm_step = fdir / "p10c/aqm_roce_acks_compiled_executor_accept.csv"
-        aqm_ramp = fdir / "p10c/aqm_ramp_executor_accept.csv"
-        pfc_csv = fdir / "p10c/pfc_compiled_executor_accept.csv"
-        drr_csv = fdir / "p10c/drr_compiled_executor_accept.csv"
-        wfq_csv = fdir / "p10c/wfq_compiled_executor_accept.csv"
+        protocols = fdir / "protocols"
+        dcqcn_qp = protocols / "dcqcn_qp_timeout_accept.csv"
+        dcqcn_feedback = protocols / "dcqcn_coincident_prefix_accept.csv"
+        aqm_step = protocols / "aqm_roce_acks_compiled_executor_accept.csv"
+        aqm_ramp = protocols / "aqm_ramp_executor_accept.csv"
+        pfc_csv = protocols / "pfc_compiled_executor_accept.csv"
+        drr_csv = protocols / "drr_compiled_executor_accept.csv"
+        wfq_csv = protocols / "wfq_compiled_executor_accept.csv"
 
     accepts: list[tuple[str, str, Path]] = [
         ("tcp", "tcp_reno_fresh", tcp_reno),
         ("tcp", "tcp_cubic_fresh", tcp_cubic),
-        ("dcqcn", "dcqcn_ticks_fresh", dcqcn_ticks),
+        ("dcqcn", "dcqcn_feedback_fresh", dcqcn_feedback),
         ("dcqcn", "dcqcn_qp_fresh", dcqcn_qp),
         ("aqm", "aqm_step_fresh", aqm_step),
         ("aqm", "aqm_ramp_fresh", aqm_ramp),
@@ -221,7 +223,7 @@ def build_default_suite(repo_root: Path, traces_dir: Path | None) -> tuple[
 
     # --- DCQCN mutations ---
     def mut_dcqcn_alpha_q63_plus1(h: list[str], d: list[list[str]]) -> None:
-        ri = find_row(h, d, lambda r: int(r["alpha_ticks"]) > 0)
+        ri = find_row(h, d, lambda r: int(r["alpha_ticks"]) > 0 and int(r["after_alpha_q63"]) < 2**63)
         ci = h.index("after_alpha_q63")
         d[ri][ci] = str(int(d[ri][ci]) + 1)
 
@@ -231,7 +233,8 @@ def build_default_suite(repo_root: Path, traces_dir: Path | None) -> tuple[
         d[ri][ci] = str(int(d[ri][ci]) - 1)
 
     def mut_dcqcn_rate_plus1bps(h: list[str], d: list[list[str]]) -> None:
-        ri = find_row(h, d, lambda r: int(r["increase_fires"]) > 0 or int(r["decrease_cuts"]) > 0)
+        ri = find_row(h, d, lambda r: int(r["decrease_cuts"]) > 0
+                      and int(r["after_current_rate_bps"]) < int(r["maximum_rate_bps"]))
         ci = h.index("after_current_rate_bps")
         d[ri][ci] = str(int(d[ri][ci]) + 1)
 
@@ -241,8 +244,9 @@ def build_default_suite(repo_root: Path, traces_dir: Path | None) -> tuple[
         d[ri][ci] = str(int(d[ri][ci]) + 1)
 
     def mut_dcqcn_bound_plus1(h: list[str], d: list[list[str]]) -> None:
+        ri = find_row(h, d, lambda r: r["kind"] == "advance" and r["event_phase"] == "2")
         ci = h.index("bound_ns")
-        d[1][ci] = str(int(d[1][ci]) + 1)
+        d[ri][ci] = str(int(d[ri][ci]) + 1)
 
     def mut_dcqcn_config_splice(h: list[str], d: list[list[str]]) -> None:
         ri = find_second_occurrence(h, d, lambda r: r["flow_id"])
@@ -265,18 +269,20 @@ def build_default_suite(repo_root: Path, traces_dir: Path | None) -> tuple[
             ),
             MutationCase("dcqcn", "rate_plus1bps", dcqcn_qp, mut_dcqcn_rate_plus1bps),
             MutationCase("dcqcn", "counts_plus1", dcqcn_qp, mut_dcqcn_counts_plus1),
-            MutationCase("dcqcn", "bound_plus1", dcqcn_ticks, mut_dcqcn_bound_plus1),
-            MutationCase("dcqcn", "config_splice", dcqcn_qp, mut_dcqcn_config_splice),
+            MutationCase("dcqcn", "frame_bound_plus1", dcqcn_qp, mut_dcqcn_bound_plus1),
+            MutationCase("dcqcn", "config_splice", dcqcn_feedback, mut_dcqcn_config_splice),
             MutationCase("dcqcn", "state_splice", dcqcn_qp, mut_dcqcn_state_splice),
-            MutationCase("dcqcn", "u64_overflow", dcqcn_ticks, mut_dcqcn_u64_overflow),
+            MutationCase("dcqcn", "feedback_origin_u64_overflow", dcqcn_feedback, mut_dcqcn_u64_overflow),
         ]
     )
 
     # --- AQM mutations ---
-    def mut_aqm_action_flip(h: list[str], d: list[list[str]]) -> None:
-        ri = find_row(h, d, lambda r: r["action"] == "mark")
-        d[ri][h.index("action")] = "enqueue"
-        d[ri][h.index("ecn_after")] = d[ri][h.index("ecn_before")]
+    def mut_aqm_below_step(h: list[str], d: list[list[str]]) -> None:
+        # Move just below the step, keeping the logged mark and CE bit consistent.
+        ri = find_row(h, d, lambda r: r["action"] == "mark"
+                      and int(r["packet_size_bytes"]) < int(r["kmin_bytes"]))
+        r = dict(zip(h, d[ri]))
+        d[ri][h.index("queued_bytes_before")] = str(int(r["kmin_bytes"]) - int(r["packet_size_bytes"]) - 1)
 
     def mut_aqm_ecn_after_flip(h: list[str], d: list[list[str]]) -> None:
         ri = find_row(h, d, lambda r: r["action"] == "enqueue" and r["ecn_before"] == "0")
@@ -286,14 +292,15 @@ def build_default_suite(repo_root: Path, traces_dir: Path | None) -> tuple[
         ri = find_row(
             h,
             d,
-            lambda r: int(r["kmin_bytes"])
-            <= int(r["queued_bytes_before"]) + int(r["packet_size_bytes"])
+            lambda r: r["action"] == "mark"
+            and int(r["packet_size_bytes"]) <= int(r["kmin_bytes"]) + 1
+            and int(r["kmin_bytes"]) + 1
+            < int(r["queued_bytes_before"]) + int(r["packet_size_bytes"])
             < int(r["kmax_bytes"]),
         )
-        cur = d[ri][h.index("action")]
-        nxt = "enqueue" if cur == "mark" else "mark"
-        d[ri][h.index("action")] = nxt
-        d[ri][h.index("ecn_after")] = "1" if nxt == "mark" else d[ri][h.index("ecn_before")]
+        # The same SplitMix draw passes at the first byte inside the ramp.
+        r = dict(zip(h, d[ri]))
+        d[ri][h.index("queued_bytes_before")] = str(int(r["kmin_bytes"]) + 1 - int(r["packet_size_bytes"]))
 
     def mut_aqm_seed_splice(h: list[str], d: list[list[str]]) -> None:
         ri = find_row(
@@ -314,7 +321,7 @@ def build_default_suite(repo_root: Path, traces_dir: Path | None) -> tuple[
 
     mutations.extend(
         [
-            MutationCase("aqm", "step_mark_to_enqueue", aqm_step, mut_aqm_action_flip),
+            MutationCase("aqm", "mark_below_step", aqm_step, mut_aqm_below_step),
             MutationCase("aqm", "step_ecn_after_flip", aqm_step, mut_aqm_ecn_after_flip),
             MutationCase("aqm", "ramp_splitmix_draw_flip", aqm_ramp, mut_aqm_ramp_draw_flip),
             MutationCase("aqm", "ramp_seed_splice", aqm_ramp, mut_aqm_seed_splice),
@@ -346,7 +353,7 @@ def build_default_suite(repo_root: Path, traces_dir: Path | None) -> tuple[
                 r["priority"],
             )
             if r["kind"] == "threshold"
-            else ("__skip__", id(r)),
+            else None,
         )
         ci = h.index("xon_bytes")
         d[ri][ci] = str(int(d[ri][ci]) + 1)
@@ -368,7 +375,7 @@ def build_default_suite(repo_root: Path, traces_dir: Path | None) -> tuple[
                 r["priority"],
             )
             if r["kind"] == "threshold"
-            else ("__skip__", id(r)),
+            else None,
         )
         ci = h.index("before_occupancy_bytes")
         d[ri][ci] = str(int(d[ri][ci]) + 1)
@@ -491,6 +498,8 @@ def main(argv: list[str] | None = None) -> int:
         help="Directory containing compiled days_*_check binaries.",
     )
     parser.add_argument("--spec-dir", type=Path, default=None, help="Directory with tla/*.tla.")
+    parser.add_argument("--days-root", type=Path, help="Days checkout with current fixtures and checkers.")
+    parser.add_argument("--jvm-heap", default=None, help="Optional heap cap for each TLC invocation.")
     parser.add_argument("--tlc-jar", type=Path, default=None, help="Path to tla2tools.jar.")
     parser.add_argument("--java", type=Path, default=None, help="Path to java binary.")
     parser.add_argument(
@@ -503,13 +512,25 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     repo_root = Path(__file__).resolve().parent.parent
-    checker_dir = args.checker_dir or (repo_root / "lean/.lake/build/bin")
+    days_root = args.days_root or repo_root
+    checker_dir = args.checker_dir or (days_root / "lean/.lake/build/bin")
     spec_dir = args.spec_dir or (repo_root / "tla")
     selected = set(args.families)
 
-    accepts, mutations = build_default_suite(repo_root, args.traces_dir)
+    accepts, mutations = build_default_suite(days_root, args.traces_dir)
     results: list[dict[str, Any]] = []
-    failures = 0
+
+    def save_summary() -> dict[str, Any]:
+        summary = {
+            "total": len(results),
+            "passed": sum(r["agreed"] for r in results),
+            "failed": sum(not r["agreed"] for r in results),
+            "results": results,
+        }
+        if args.out is not None:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        return summary
 
     def record(
         family: str,
@@ -519,7 +540,6 @@ def main(argv: list[str] | None = None) -> int:
         expect_status: str,
         expect_eot: bool = False,
     ) -> None:
-        nonlocal failures
         lean_status, lean_line, lean_out = run_lean_checker(family, checker_dir, csv_path)
         tlc_res = days_tlc_check.run_tlc_check(
             csv_path=csv_path,
@@ -527,6 +547,8 @@ def main(argv: list[str] | None = None) -> int:
             spec_dir=spec_dir,
             tlc_jar=args.tlc_jar,
             java_bin=args.java,
+            jvm_heap=args.jvm_heap,
+            measure=False,
         )
         tlc_status = tlc_res["status"]
         tlc_ff = tlc_res.get("first_failure") or {}
@@ -541,6 +563,7 @@ def main(argv: list[str] | None = None) -> int:
                     lean_status == "reject"
                     and tlc_status == "reject"
                     and lean_line is None
+                    and "missing PFC control delivery" in lean_out
                     and tlc_eot
                 )
             else:
@@ -550,9 +573,13 @@ def main(argv: list[str] | None = None) -> int:
                     and lean_line is not None
                     and lean_line == tlc_line
                 )
-
-        if not agreed:
-            failures += 1
+                if agreed:
+                    header, rows = load_csv(csv_path)
+                    row = dict(zip(header, rows[lean_line - 2]))
+                    agreed = all(
+                        int(row[field]) == tlc_ff.get(field)
+                        for field in ("time_ns", "event_phase", "event_origin_node", "event_origin_sequence")
+                    )
 
         entry = {
             "family": family,
@@ -593,8 +620,10 @@ def main(argv: list[str] | None = None) -> int:
             f"tlc={tlc_status}({loc})"
         )
         if not agreed:
+            save_summary()
             print(f"       LEAN: {lean_out}")
             print(f"       TLC : {json.dumps(tlc_res)}")
+            raise SystemExit("Stopping at the first disagreement.")
 
     for family, name, path in accepts:
         if family not in selected:
@@ -607,7 +636,14 @@ def main(argv: list[str] | None = None) -> int:
             if m.family not in selected:
                 continue
             header, data = load_csv(m.source_csv)
+            original = [row.copy() for row in data]
             m.mutate(header, data)
+            if m.expect_end_of_trace:
+                if len(data) != len(original) - 1:
+                    raise ValueError(f"{m.name}: expected one missing row")
+            elif sum(a != b for row, new in zip(original, data, strict=True)
+                     for a, b in zip(row, new, strict=True)) != 1:
+                raise ValueError(f"{m.name}: expected one changed field")
             mut_path = td_path / f"{m.family}_{m.name}.csv"
             write_csv(mut_path, header, data)
             record(
@@ -619,18 +655,9 @@ def main(argv: list[str] | None = None) -> int:
                 expect_eot=m.expect_end_of_trace,
             )
 
-    summary = {
-        "total": len(results),
-        "passed": len(results) - failures,
-        "failed": failures,
-        "results": results,
-    }
-    if args.out is not None:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-
-    print(f"\nAgreement summary: {summary['passed']}/{summary['total']} passed, {failures} failed.")
-    return 0 if failures == 0 else 1
+    summary = save_summary()
+    print(f"\nAgreement summary: {summary['passed']}/{summary['total']} passed, {summary['failed']} failed.")
+    return 0
 
 
 if __name__ == "__main__":

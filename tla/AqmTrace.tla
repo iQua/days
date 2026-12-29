@@ -16,10 +16,14 @@ EXTENDS Naturals, Integers, Sequences, TLC, FiniteSets, DaysArith, TraceData
 
 LenTrace == Len(Trace)
 
-DataKinds == {"data", "tcp_data", "roce_data"}
+DataKinds == {"data", "tcp_data", "roce_data", "swift_data", "hpcc_data", "roce_trimmed"}
 NonDataKinds ==
-  {"feedback", "tcp_ack", "pfc", "dcqcn_cnp", "roce_ack", "roce_nack",
-   "roce_pacing_timer", "stage_notify"}
+  {"feedback", "tcp_ack", "pfc", "roce_ack", "roce_nack",
+   "roce_selective_ack", "roce_selective_nack",
+   "roce_pacing_timer", "hpcc_ack", "hpcc_nack", "hpcc_pacing_timer",
+   "stage_notify", "swift_ack", "swift_nack",
+   "swift_resource_nack", "swift_pacing_timer", "swift_drain_timer",
+   "roce_nscc_ack", "tcp_sack_ack"}
 AllPacketKinds == DataKinds \cup NonDataKinds
 AllActions == {"enqueue", "mark", "drop"}
 
