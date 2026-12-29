@@ -17,7 +17,7 @@ There are 48 comparisons with 10 other simulators. “The fastest” on the star
 - **Same work.** For general traffic, all simulators send the same flows over the same routes and links. They do not always drop the same packets when a queue is full, so the counts at single receivers can differ. For AI workloads, the table shows how far the finish times differ.
 - **Fastest setting.** We tried several numbers of threads or processes for ns-3, Unison and SimAI, and we show the fastest. In all comparisons on the Threadripper, our multicore engine is fastest with 48 threads. The HPCC simulator, htsim, OMNeT++ and sequential ns-3 use one thread.
 - **Number of runs.** Times are medians. The last column has the number of runs of the other simulator. Some long runs were made only once. Days ran 3 to 6 times in each comparison, and once in the longest one.
-- **Dates.** Days ran on December 27 and 28, 2026, at revision `7c02cdcbe`, except the run on three GPUs, which is of revision `4dba3187d`. Revision `c2ea0aa7f` corrects some protocol rules. We timed the older and the corrected code against each other in 24 cases. In none of them was the corrected code slower beyond the spread of the runs. The other simulators ran between November 28 and December 26, 2026.
+- **Dates.** Days ran on December 27 and 28, 2026, at revision `7c02cdcbe`, except the run on three GPUs, which is of revision `4dba3187d`. Revision `c2ea0aa7f` corrects some protocol rules. The other simulators ran between November 28 and December 26, 2026.
 
 A time of Days in bold is slower than the other simulator.
 
@@ -316,6 +316,8 @@ The theorems are about rows that are already read. Reading the CSV file is outsi
 ## ns.py
 
 [ns.py](https://github.com/TL-System/ns.py) is a network simulator in Python with many of the same protocols. “The same packet records” means this: for one scenario, ns.py and the serial engine of Days write the files `departures.csv`, `arrivals.csv` and `packets.csv` with the same bytes. Days writes them with `--observe full`. On every change, the tests of ns.py compare its records with recorded ones of Days for 34 scenarios. The repository also has programs that compare random scenarios with an installed Days. ns.py is tested in this way and not proved.
+
+This is about the current code of ns.py on GitHub. The released 0.6.1 was made before Days corrected some rules, for example in deficit round robin. In these cases, its records differ. For equal records, install the current code with `pip install git+https://github.com/TL-System/ns.py`.
 
 ns.py takes about twice the time of sequential ns-3. The times below come from the README of ns.py 0.6.1. They were measured on one core of a virtual machine with a Xeon processor, with ns.py 0.6.0, ns-3.46.1 and Python 3.15, as medians of 10 to 12 runs. They must not be compared with the times of Days on this page, which come from other machines.
 
