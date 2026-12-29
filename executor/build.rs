@@ -4,15 +4,24 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
+#[path = "src/kernel_modules.rs"]
+#[allow(dead_code)]
+mod kernel_modules;
+
 fn main() {
     println!("cargo:rerun-if-env-changed=NVCC");
+    println!("cargo:rerun-if-changed=src/kernel_modules.rs");
     println!("cargo:rerun-if-changed=src/cuda_kernels.cu");
     println!("cargo:rerun-if-changed=src/cuda_round_body.inc");
     println!("cargo:rerun-if-changed=src/cuda_round_lps_per_warp.inc");
     println!("cargo:rerun-if-changed=src/cuda_exchange_merge_body.inc");
+    println!("cargo:rerun-if-changed=src/kernels");
 
-    if env::var_os("CARGO_FEATURE_METAL").is_some() && env::var_os("CARGO_FEATURE_VIZ").is_some() {
-        assemble_observed_metal();
+    if env::var_os("CARGO_FEATURE_METAL").is_some() {
+        let source = assemble_metal();
+        if env::var_os("CARGO_FEATURE_VIZ").is_some() {
+            assemble_observed_metal(source);
+        }
     }
 
     if env::var_os("CARGO_FEATURE_CUDA").is_none() {
@@ -20,37 +29,16 @@ fn main() {
     }
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo provides OUT_DIR"));
-    // Each CUDA module includes the shared kernels and one round kernel. The runtime selects the
-    // plain (0), mechanisms (1), partitioned (2), credit (3), selective (4), selective+credit (5),
-    // spray (6), spray+credit (7), swift (8), swift+credit (9), swift+selective (10),
-    // swift+selective+credit (11), HPCC (12) or HPCC+credit (13) variant. Modules 0..=5 contain no
-    // spray, Swift or HPCC code. Admission refuses an image that combines HPCC with selective
-    // recovery, spraying or Swift, or Swift with spraying, so no module holds such a pair.
-    let modules = [
-        ("0", out_dir.join("days_cuda_kernels.fatbin")),
-        ("1", out_dir.join("days_cuda_kernels_mechanisms.fatbin")),
-        ("2", out_dir.join("days_cuda_kernels_partitioned.fatbin")),
-        ("3", out_dir.join("days_cuda_kernels_credit.fatbin")),
-        ("4", out_dir.join("days_cuda_kernels_selective.fatbin")),
-        (
-            "5",
-            out_dir.join("days_cuda_kernels_selective_credit.fatbin"),
-        ),
-        ("6", out_dir.join("days_cuda_kernels_spray.fatbin")),
-        ("7", out_dir.join("days_cuda_kernels_spray_credit.fatbin")),
-        ("8", out_dir.join("days_cuda_kernels_swift.fatbin")),
-        ("9", out_dir.join("days_cuda_kernels_swift_credit.fatbin")),
-        (
-            "10",
-            out_dir.join("days_cuda_kernels_swift_selective.fatbin"),
-        ),
-        (
-            "11",
-            out_dir.join("days_cuda_kernels_swift_selective_credit.fatbin"),
-        ),
-        ("12", out_dir.join("days_cuda_kernels_hpcc.fatbin")),
-        ("13", out_dir.join("days_cuda_kernels_hpcc_credit.fatbin")),
-    ];
+    // Each CUDA module includes the shared kernels and one round kernel. `kernel_modules.rs` lists
+    // the modules, and `cuda.rs` embeds the files in that order.
+    let modules = kernel_modules::KERNEL_MODULES
+        .map(|(flags, name)| (flags, out_dir.join(format!("{name}.fatbin"))));
+    let embedded = modules
+        .iter()
+        .map(|(_, output)| format!("include_bytes!({output:?}),\n"))
+        .collect::<String>();
+    fs::write(out_dir.join("fatbins.rs"), format!("[{embedded}]"))
+        .expect("the list of the CUDA modules must be written");
     if env::var_os("CARGO_FEATURE_CUDA_PLANNER_TEST").is_some()
         && env::var_os("CARGO_FEATURE_CUDA_TEST_HOOKS").is_none()
     {
@@ -87,7 +75,9 @@ fn main() {
         &[]
     };
     // The compiles are independent: run them concurrently and wait for all of them.
-    let compiling = modules.map(|(module, output)| {
+    let mut numbers = 0..;
+    let compiling = modules.map(|(flags, output)| {
+        let module = numbers.next().expect("module numbers do not end");
         let child = Command::new(&nvcc)
             .arg("-std=c++17")
             .arg("-O3")
@@ -95,6 +85,7 @@ fn main() {
             .arg("-lineinfo")
             .arg("--diag-suppress=177")
             .arg(format!("-DDAYS_ROUND_MODULE={module}"))
+            .args(kernel_modules::module_macros(flags).map(|name| format!("-D{name}=1")))
             .args(hook_defines)
             .arg("--generate-code=arch=compute_121,code=sm_121")
             .arg("--generate-code=arch=compute_90,code=sm_90")
@@ -140,8 +131,35 @@ fn require_success(nvcc: &OsString, operation: &str, output: Output) {
     );
 }
 
-fn assemble_observed_metal() {
+/// Writes the Metal source with the text of `src/kernels` in place of its includes, because Metal
+/// compiles a string and finds no files. Both kernels include each of these texts.
+fn assemble_metal() -> String {
     println!("cargo:rerun-if-changed=src/metal_kernels.metal");
+    let source = PathBuf::from(
+        env::var_os("CARGO_MANIFEST_DIR").expect("Cargo provides CARGO_MANIFEST_DIR"),
+    )
+    .join("src");
+    let read = |name: &str| {
+        fs::read_to_string(source.join(name))
+            .unwrap_or_else(|error| panic!("failed to read src/{name}: {error}"))
+    };
+    let mut assembled = String::new();
+    for line in read("metal_kernels.metal").split_inclusive('\n') {
+        let included = line
+            .strip_prefix("#include \"")
+            .and_then(|rest| rest.strip_suffix("\"\n"));
+        match included {
+            Some(name) => assembled.push_str(&read(name)),
+            None => assembled.push_str(line),
+        }
+    }
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo provides OUT_DIR"));
+    fs::write(out_dir.join("metal_kernels.metal"), &assembled)
+        .expect("Metal shader source must be written");
+    assembled
+}
+
+fn assemble_observed_metal(mut source: String) {
     println!("cargo:rerun-if-changed=src/metal/viz.metal");
     println!("cargo:rerun-if-changed=src/metal/reduce.metal");
     let manifest_dir = PathBuf::from(
@@ -151,7 +169,6 @@ fn assemble_observed_metal() {
         fs::read_to_string(manifest_dir.join(rel))
             .unwrap_or_else(|e| panic!("failed to read {rel}: {e}"))
     };
-    let mut source = read("src/metal_kernels.metal");
     let viz = read("src/metal/viz.metal");
     let reduce = read("src/metal/reduce.metal");
     for (site, addition) in [

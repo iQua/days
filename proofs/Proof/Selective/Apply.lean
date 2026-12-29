@@ -347,7 +347,7 @@ theorem ack_applied {g r s hdr} {now : U64} {u : SelectiveAckUpdate} {r1 s1} (ac
 /-! ## A NACK and a timeout -/
 
 /-- The negative acknowledgment that a wire header states to this sender. -/
-def nackOf (r : RoceGenerator) (hdr : RoceAckHeader) : SelectiveNack :=
+def nackOf (r : RoceGenerator) (hdr : RoceSelectiveNackHeader) : SelectiveNack :=
   { targetOrd := hdr.acknowledgment.val / r.pacer.mtu_bytes.val
     targetPsn := hdr.acknowledgment.val
     ceEcho := hdr.ce_echo }
@@ -486,7 +486,7 @@ theorem applyNack_repair (sent : a.targetOrd < x.highOrd) (psn : a.targetPsn = p
 end
 
 /-- **`apply_selective_nack` is `applyNack`.** -/
-theorem nack_applied {g r s} {hdr : RoceAckHeader} {now : U64} {u : SelectiveNackUpdate} {r1 s1} (ack : Nat)
+theorem nack_applied {g r s} {hdr : RoceSelectiveNackHeader} {now : U64} {u : SelectiveNackUpdate} {r1 s1} (ack : Nat)
     (h : SenderInv g r s) (cursor : CursorLeMin s)
     (run : apply_selective_nack r s hdr.acknowledgment now = ok (.Ok (some u), r1, s1)) :
     applyNack (selectiveConfig r s ack) now.val (nackOf r hdr) (selectiveSenderState g r s) =

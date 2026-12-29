@@ -112,7 +112,15 @@ impl ProducerWitnesses {
                 h.echoed_sent_time_ns,
                 if packet.ecn_marked { "1" } else { "" }
             ),
-            RoceAck(h) | RoceNack(h) | RoceSelectiveNack(h) | HpccAck(h) | HpccNack(h) => writeln!(
+            RoceAck(h) | RoceNack(h) | HpccAck(h) | HpccNack(h) => writeln!(
+                csv,
+                ",,,{},{},{},{},,,,",
+                h.acknowledgment,
+                h.acknowledged_bytes,
+                h.echoed_sent_time_ns,
+                bit(h.ce_echo)
+            ),
+            RoceSelectiveNack(h) => writeln!(
                 csv,
                 ",,,{},{},{},{},,,,",
                 h.acknowledgment,
@@ -146,6 +154,8 @@ impl ProducerWitnesses {
             CreditReturn(h) => writeln!(csv, ",,,,,,,,{},{},", h.controlled_link.0, h.credits),
             Data | Feedback | RocePacingTimer | StageNotify | SwiftPacingTimer
             | SwiftDrainTimer | HpccPacingTimer => writeln!(csv, ",,,,,,,,,,"),
+            // No engine makes these yet, so their fields have no columns.
+            RoceTrimmed(_) | RoceNsccAck(_) | TcpSackAck(_) => writeln!(csv, ",,,,,,,,,,"),
         }
         .unwrap();
     }

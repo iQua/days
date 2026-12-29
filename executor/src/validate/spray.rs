@@ -539,6 +539,8 @@ pub(crate) const fn packet_needs_spray_choice(kind: PacketKind) -> bool {
                 | PacketKind::DcqcnCnp(_)
                 | PacketKind::RoceSelectiveAck(_)
                 | PacketKind::RoceSelectiveNack(_)
+                | PacketKind::RoceNsccAck(_)
+                | PacketKind::TcpSackAck(_)
         )
 }
 

@@ -7,22 +7,30 @@
 #include <stdint.h>
 
 // `executor/build.rs` compiles the shared kernels and one round kernel per DAYS_ROUND_MODULE.
-// Module 0 runs `days_round`. Modules 1 (mechanisms), 2 (partitioned), 3 (credit), 4 (selective),
-// 5 (selective credit), 6 (spray), 7 (spray credit), 8 (swift), 9 (swift credit), 10 (swift
-// selective), 11 (swift selective credit), 12 (hpcc) and 13 (hpcc credit) run
-// `days_round_mechanisms`. Module 2 adds partition kernels and a thirtieth buffer argument. Credit
-// modules substitute credit returns for PFC. Validation excludes mixed images. Strip unused
-// mechanism code before nvcc sees it. Even dead branches in dispatch_event can change the
-// generated plain and mechanisms kernels.
-#if !defined(DAYS_ROUND_MODULE) || DAYS_ROUND_MODULE < 0 || DAYS_ROUND_MODULE > 13
-#error "DAYS_ROUND_MODULE must be 0..=13"
+// `kernel_modules.rs` lists the modules and the macros that each one sets. Module 0 runs
+// `days_round`, every other module `days_round_mechanisms`. Module 2 adds partition kernels and a
+// thirtieth buffer argument. Credit modules substitute credit returns for PFC. Validation excludes
+// mixed images. Strip unused mechanism code before nvcc sees it. Even dead branches in
+// dispatch_event can change the generated plain and mechanisms kernels.
+#ifndef DAYS_ROUND_MODULE
+#error "DAYS_ROUND_MODULE must be a module of kernel_modules.rs"
 #endif
 #define DAYS_PLAIN (DAYS_ROUND_MODULE == 0)
-#define DAYS_CREDIT (DAYS_ROUND_MODULE == 3 || DAYS_ROUND_MODULE == 5 || DAYS_ROUND_MODULE == 7 || DAYS_ROUND_MODULE == 9 || DAYS_ROUND_MODULE == 11 || DAYS_ROUND_MODULE == 13)
-#define DAYS_SELECTIVE (DAYS_ROUND_MODULE == 4 || DAYS_ROUND_MODULE == 5 || DAYS_ROUND_MODULE == 6 || DAYS_ROUND_MODULE == 7 || DAYS_ROUND_MODULE == 10 || DAYS_ROUND_MODULE == 11)
-#define DAYS_SPRAY (DAYS_ROUND_MODULE == 6 || DAYS_ROUND_MODULE == 7)
-#define DAYS_SWIFT (DAYS_ROUND_MODULE >= 8 && DAYS_ROUND_MODULE <= 11)
-#define DAYS_HPCC (DAYS_ROUND_MODULE == 12 || DAYS_ROUND_MODULE == 13)
+#ifndef DAYS_CREDIT
+#define DAYS_CREDIT 0
+#endif
+#ifndef DAYS_SELECTIVE
+#define DAYS_SELECTIVE 0
+#endif
+#ifndef DAYS_SPRAY
+#define DAYS_SPRAY 0
+#endif
+#ifndef DAYS_SWIFT
+#define DAYS_SWIFT 0
+#endif
+#ifndef DAYS_HPCC
+#define DAYS_HPCC 0
+#endif
 
 using uint = uint32_t;
 using ulong = uint64_t;
@@ -2769,6 +2777,12 @@ __device__ __forceinline__ ulong cubic_window_scaled(
     return min(max(saturating_add_u64(w_max_scaled, magnitude), CUBIC_SCALE), CUBIC_MAX_WINDOW);
 }
 
+// The rules of the newer protocols, one text for both kernels. `build.rs` puts the same files into
+// the Metal source. Those that use the hashes of spraying come after them.
+#include "kernels/trim.inc"
+#include "kernels/nscc.inc"
+#include "kernels/sack.inc"
+#include "kernels/bbr.inc"
 __device__ __forceinline__ ulong controller_cwnd_bytes(const ulong *control) {
     if (control[CTL_KIND] == 0) {
         return control[CTL_CWND];
@@ -3957,6 +3971,9 @@ __device__ __noinline__ ulong spray_query_hop(
 }
 #endif
 
+#include "kernels/plb.inc"
+#include "kernels/falcon.inc"
+#include "kernels/adaptive.inc"
 // The mechanisms kernel also routes RoCE data (kind 7) on the forward path.
 __device__ __forceinline__ bool flow_route_mechanisms(
     const ulong *packet,

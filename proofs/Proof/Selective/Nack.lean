@@ -18,7 +18,7 @@ open DcqcnProof (counts)
 variable {g g' : FlowGeneratorState} {r r' : RoceGenerator} {s s' : RoceSelectiveSenderState}
 
 /-- **What a NACK does.** `k` counts the timers of the controller. -/
-structure Nacks (node : NodeId) (parent : Event) (flow : FlowId) (hdr : RoceAckHeader) (priority : U8) (full : Bool)
+structure Nacks (node : NodeId) (parent : Event) (flow : FlowId) (hdr : RoceSelectiveNackHeader) (priority : U8) (full : Bool)
     (stop : U64) (g : FlowGeneratorState) (r : RoceGenerator) (s : RoceSelectiveSenderState)
     (out : scalar.selective.SelectiveFeedbackResult) (g' : FlowGeneratorState) (r' : RoceGenerator) (s' : RoceSelectiveSenderState)
     (k : DcqcnAdvance) : Prop where
@@ -33,7 +33,7 @@ structure Nacks (node : NodeId) (parent : Event) (flow : FlowId) (hdr : RoceAckH
 
 /-- **`selective::feedback_nack` is `onNack`**, with `control` for the rate, and the sender stands. The generator first counts one more
 reply (`note`). -/
-theorem nack_spec {node : NodeId} {parent : Event} {packet : PacketDescriptor} {hdr : RoceAckHeader} {priority : U8}
+theorem nack_spec {node : NodeId} {parent : Event} {packet : PacketDescriptor} {hdr : RoceSelectiveNackHeader} {priority : U8}
     {stop : U64} {full : Bool} {out : scalar.selective.SelectiveFeedbackResult} (stands : Stands g r s)
     (run : scalar.selective.feedback_nack g r s node parent packet hdr priority stop full = ok (.Ok out, g', r', s')) :
     ∃ n, n.val = g.feedback.arrivals.val + 1 ∧ Stands g' r' s' ∧

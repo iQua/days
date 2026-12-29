@@ -23,7 +23,7 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 /-- Selective feedback with its header. -/
 inductive SelectiveSaid where
   | ack (header : roce_selective.RoceSelectiveAckHeader)
-  | nack (header : image.RoceAckHeader)
+  | nack (header : image.RoceSelectiveNackHeader)
 
 namespace SelectiveSaid
 

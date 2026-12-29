@@ -23,6 +23,7 @@
 use cudarc::driver::CudaEvent;
 
 use super::*;
+use crate::kernel_modules::PARTITIONED_MODULE;
 use crate::partition::frame::Frame;
 use crate::partition::protocol::{CapacityFault, Exchanged, PeerLinks, RoundStatus};
 use crate::partition::run::{
@@ -66,15 +67,6 @@ const IMPORT_ROW_WORDS: usize = 3;
 const PP_IMPORT_OVERFLOW: u64 = 1 << 63;
 const SEGMENT_HEADER_WORDS: usize = 2;
 
-/// The partitioned module's fatbin: every shared kernel, the mechanisms round kernel and the
-/// partition kernels.
-fn partitioned_fatbin() -> &'static [u8] {
-    include_bytes!(concat!(
-        env!("OUT_DIR"),
-        "/days_cuda_kernels_partitioned.fatbin"
-    ))
-}
-
 const IMPORT_KERNEL_NAME: &str = "days_partition_import";
 const START_KERNEL_NAME: &str = "days_partition_start";
 const END_KERNEL_NAME: &str = "days_partition_end";
@@ -111,7 +103,8 @@ impl DirectCuda {
         next_device: Option<crossbeam::channel::Sender<()>>,
     ) -> Result<HeldPartitionedModule<'_>, CudaError> {
         let execution_guard = acquire_in_turn(next_device, || self.execution_guard());
-        let round = RoundModule::load_from(self, RoundKernel::Mechanisms, partitioned_fatbin())?;
+        let round =
+            RoundModule::load_from(self, RoundKernel::Mechanisms, FATBINS[PARTITIONED_MODULE])?;
         let load = |name: &str| {
             round
                 .handle

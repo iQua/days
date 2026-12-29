@@ -1328,6 +1328,9 @@ const fn packet_kind_name(kind: PacketKind) -> &'static str {
         PacketKind::HpccAck(_) => "hpcc_ack",
         PacketKind::HpccNack(_) => "hpcc_nack",
         PacketKind::HpccPacingTimer => "hpcc_pacing_timer",
+        PacketKind::RoceTrimmed(_) => "roce_trimmed",
+        PacketKind::RoceNsccAck(_) => "roce_nscc_ack",
+        PacketKind::TcpSackAck(_) => "tcp_sack_ack",
     }
 }
 

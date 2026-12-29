@@ -24,16 +24,17 @@ def Unwatched (receivers : Option (Slice image.DcqcnReceiverState)) (flow : even
 /-- **Data without a branch of its own** in `host_remote_arrival`. A run without HPCC, or
     without Swift, sends data of these transports to the plain handler too. -/
 def PlainKind (HPCC : Bool) : image.PacketKind → Prop
-  | .Data | .SwiftData _ => True
+  | .Data | .SwiftData _ | .RoceTrimmed _ => True
   | .HpccData _ => HPCC = false
   | _ => False
 
 theorem PlainKind.shape {HPCC : Bool} {kind : image.PacketKind} (plain : PlainKind HPCC kind) :
-    kind = .Data ∨ (∃ header, kind = .SwiftData header) ∨ ∃ header, kind = .HpccData header ∧ HPCC = false := by
+    kind = .Data ∨ (∃ header, kind = .SwiftData header) ∨ (∃ header, kind = .RoceTrimmed header) ∨
+      ∃ header, kind = .HpccData header ∧ HPCC = false := by
   cases kind <;> simp_all [PlainKind]
 
 theorem PlainKind.data {HPCC : Bool} {kind : image.PacketKind} (plain : PlainKind HPCC kind) : kindOf kind = .data := by
-  rcases plain.shape with rfl | ⟨_, rfl⟩ | ⟨_, rfl, _⟩ <;> rfl
+  rcases plain.shape with rfl | ⟨_, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl, _⟩ <;> rfl
 
 /-- **What plain data does to its host**: the counter of received packets grows by one. -/
 def plainReplies (HPCC : Bool) (sent : Sent) : Replies (Role Kept)
@@ -202,8 +203,8 @@ private theorem plain_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.Node
   obtain ⟨e', stored', rfl⟩ := packet_read store read
   obtain rfl : e' = e := Option.some.inj (stored'.symm.trans stored)
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  rcases data.shape with found | ⟨header, found⟩ | ⟨header, found, rfl⟩ <;> split at run
-  case' inl.isTrue | inr.inl.isTrue | inr.inr.isTrue =>
+  rcases data.shape with found | ⟨header, found⟩ | ⟨header, found⟩ | ⟨header, found, rfl⟩ <;> split at run
+  case' inl.isTrue | inr.inl.isTrue | inr.inr.inl.isTrue | inr.inr.inr.isTrue =>
     obtain ⟨⟨r1, x1, out1⟩, selective, run⟩ := bound run
     unfold scalar.host.TransitionState.host_remote_arrival_maybe_selective at selective
     rw [found] at selective
@@ -221,7 +222,7 @@ private theorem plain_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.Node
     · simp at run
     obtain rfl := unwatched found watch
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  case' inr.inl.isTrue | inr.inl.isFalse | inr.inr.isTrue | inr.inr.isFalse =>
+  case' inr.inl.isTrue | inr.inl.isFalse | inr.inr.inl.isTrue | inr.inr.inl.isFalse | inr.inr.inr.isTrue | inr.inr.inr.isFalse =>
     obtain ⟨r2, flowed, run⟩ := bound run
     rcases r2 with flow | e
     swap

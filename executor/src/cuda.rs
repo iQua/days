@@ -167,7 +167,7 @@ static CUDA_DEVICES: Mutex<BTreeMap<usize, CudaDeviceSlot>> = Mutex::new(BTreeMa
 fn direct_cuda(device_index: usize) -> Result<Arc<DirectCuda>, CudaError> {
     // The host-only `cuda-planner-test` build embeds empty files instead of kernels, and the
     // driver crashes when it loads one.
-    if RoundModule::fatbin(RoundKernel::Plain, false, false, false, false, false).is_empty() {
+    if FATBINS[0].is_empty() {
         return Err(CudaError::Unavailable(
             "this build has no CUDA kernels; build without `cuda-planner-test`".to_owned(),
         ));
@@ -732,7 +732,7 @@ fn decode_packet_kind(value: u64, metadata: &[u64]) -> Result<PacketKind, CudaEr
                 code: 93,
                 node: None,
             }),
-        14 => crate::device_mechanism::roce_ack_header_of_words(metadata)
+        14 => crate::packet_words::roce_selective_nack_of_words(metadata)
             .map(PacketKind::RoceSelectiveNack)
             .ok_or(CudaError::DeviceExecution {
                 code: 93,
@@ -783,6 +783,24 @@ fn decode_packet_kind(value: u64, metadata: &[u64]) -> Result<PacketKind, CudaEr
                 node: None,
             }),
         24 if metadata == [0, 0, 0] => Ok(PacketKind::HpccPacingTimer),
+        25 => crate::packet_words::roce_trimmed_of_words(metadata)
+            .map(PacketKind::RoceTrimmed)
+            .ok_or(CudaError::DeviceExecution {
+                code: 93,
+                node: None,
+            }),
+        26 => crate::packet_words::roce_nscc_ack_of_words(metadata)
+            .map(PacketKind::RoceNsccAck)
+            .ok_or(CudaError::DeviceExecution {
+                code: 93,
+                node: None,
+            }),
+        27 => crate::packet_words::tcp_sack_ack_of_words(metadata)
+            .map(PacketKind::TcpSackAck)
+            .ok_or(CudaError::DeviceExecution {
+                code: 93,
+                node: None,
+            }),
         _ => Err(CudaError::DeviceExecution {
             code: 93,
             node: None,
@@ -1412,7 +1430,7 @@ impl CudaExecutor {
     pub fn round_module_kernels_for_testing(&self, build: RoundKernel) -> Vec<&'static str> {
         let held = self
             .direct
-            .hold_round_module(build, false, false, false, false, false)
+            .hold_round_module(build, 0)
             .unwrap_or_else(|error| panic!("{build:?} round module: {error}"));
         let module = &held.module.handle;
         KERNEL_NAMES
@@ -1447,11 +1465,11 @@ impl CudaExecutor {
         };
         let held = self
             .direct
-            .hold_round_module(build, false, false, false, false, false)
+            .hold_round_module(build, 0)
             .unwrap_or_else(|error| panic!("{build:?} round module: {error}"));
         let own = &held.module;
         // Declared after `held`, so it is dropped (unloaded) first, while the guard is held.
-        let other = RoundModule::load(&self.direct, other_build, false, false, false, false, false)
+        let other = RoundModule::load(&self.direct, other_build, 0)
             .unwrap_or_else(|error| panic!("{other_build:?} round module: {error}"));
         let functions: [&CudaFunction; KERNEL_NAMES.len()] = std::array::from_fn(|index| {
             if borrowed.contains(&index) {
@@ -1481,9 +1499,7 @@ impl CudaExecutor {
         }
         // The plain round module, held with the execution guard for the whole hook, as a run holds
         // its module.
-        let held =
-            self.direct
-                .hold_round_module(RoundKernel::Plain, false, false, false, false, false)?;
+        let held = self.direct.hold_round_module(RoundKernel::Plain, 0)?;
         let node_count = eligible.len();
         let horizon = 1;
         let config = attempt_launch_configs(node_count, threads_per_block)?[horizon];
@@ -1640,8 +1656,7 @@ impl CudaExecutor {
         let image = run_image.image();
         validate_config(config)?;
         let direct = self.direct_for(config.device_index)?;
-        let (round_kernel, credit, selective, spray, swift, hpcc) =
-            selected_round_kernel(image, config);
+        let (round_kernel, flags) = selected_round_kernel(image, config);
 
         let retry_budget = config.max_capacity_retries;
         let mut attempt_config = config;
@@ -1659,7 +1674,7 @@ impl CudaExecutor {
         // Load the module under the execution guard before planning so the temporary fatbin
         // copy is gone when the planner allocates its planes. Hold the module and guard
         // across retries. On return or unwinding, unload the module before releasing the guard.
-        let held = direct.hold_round_module(round_kernel, credit, selective, spray, swift, hpcc)?;
+        let held = direct.hold_round_module(round_kernel, flags)?;
         loop {
             let attempt = (|| {
                 let image = run_image.image();
@@ -1686,8 +1701,9 @@ impl CudaExecutor {
                     plan.refuse_plain_round_kernel()?;
                 } else if crate::device_credit::credit_region_offset(plan.params[PARAM_PFC_OFFSET])
                     .is_some()
-                    != credit
-                    || plan.hpcc_offset.is_some() != hpcc
+                    != (flags & crate::device_mechanism::MECHANISM_CREDIT != 0)
+                    || plan.hpcc_offset.is_some()
+                        != (flags & crate::device_mechanism::MECHANISM_HPCC != 0)
                 {
                     return Err(CudaError::Validation(
                         "CUDA round module and planned mechanism regions disagree".into(),
@@ -2231,25 +2247,15 @@ fn validate_config(config: CudaConfig) -> Result<(), CudaError> {
     Ok(())
 }
 
-/// Select the kernel and its credit, selective, spray, Swift and HPCC specializations in a single
-/// pass, before planning.
-fn selected_round_kernel(
-    image: &SimulationImage,
-    config: CudaConfig,
-) -> (RoundKernel, bool, bool, bool, bool, bool) {
+/// Select the round kernel and the mechanism flags, which select its build, in a single pass before
+/// planning.
+fn selected_round_kernel(image: &SimulationImage, config: CudaConfig) -> (RoundKernel, u64) {
     let flags = crate::device_mechanism::mechanism_flags(image);
     let kernel = RoundKernel::from_flags(flags);
     #[cfg(feature = "cuda-test-hooks")]
     let kernel = config.round_kernel_override.unwrap_or(kernel);
     let _ = config;
-    (
-        kernel,
-        flags & crate::device_mechanism::MECHANISM_CREDIT != 0,
-        flags & crate::device_mechanism::MECHANISM_ROCE_SELECTIVE != 0,
-        flags & crate::device_mechanism::MECHANISM_SPRAY != 0,
-        flags & crate::device_mechanism::MECHANISM_SWIFT != 0,
-        flags & crate::device_mechanism::MECHANISM_HPCC != 0,
-    )
+    (kernel, flags)
 }
 
 fn injected_capacity(config: CudaConfig, arena: CudaArena, default: usize) -> usize {
@@ -4187,9 +4193,10 @@ fn add_flow_route_capacities(
             )
         }
         PacketKind::DcqcnCnp(_) => (flow.reverse_route.as_slice(), flow.source),
-        PacketKind::RoceData(_) | PacketKind::SwiftData(_) | PacketKind::HpccData(_) => {
-            (flow.route.as_slice(), flow.target)
-        }
+        PacketKind::RoceData(_)
+        | PacketKind::SwiftData(_)
+        | PacketKind::HpccData(_)
+        | PacketKind::RoceTrimmed(_) => (flow.route.as_slice(), flow.target),
         PacketKind::RoceAck(_)
         | PacketKind::RoceNack(_)
         | PacketKind::RoceSelectiveAck(_)
@@ -4198,7 +4205,9 @@ fn add_flow_route_capacities(
         | PacketKind::SwiftNack(_)
         | PacketKind::SwiftResourceNack(_)
         | PacketKind::HpccAck(_)
-        | PacketKind::HpccNack(_) => (flow.reverse_route.as_slice(), flow.source),
+        | PacketKind::HpccNack(_)
+        | PacketKind::RoceNsccAck(_)
+        | PacketKind::TcpSackAck(_) => (flow.reverse_route.as_slice(), flow.source),
         PacketKind::RocePacingTimer
         | PacketKind::SwiftPacingTimer
         | PacketKind::SwiftDrainTimer
@@ -5230,7 +5239,6 @@ fn packet_metadata(kind: PacketKind) -> [u64; 3] {
         ],
         PacketKind::RoceAck(header)
         | PacketKind::RoceNack(header)
-        | PacketKind::RoceSelectiveNack(header)
         | PacketKind::HpccAck(header)
         | PacketKind::HpccNack(header) => [
             header.acknowledgment,
@@ -5257,6 +5265,12 @@ fn packet_metadata(kind: PacketKind) -> [u64; 3] {
         | PacketKind::SwiftPacingTimer
         | PacketKind::SwiftDrainTimer
         | PacketKind::HpccPacingTimer => [0; 3],
+        PacketKind::RoceSelectiveNack(header) => {
+            crate::packet_words::roce_selective_nack_words(header)
+        }
+        PacketKind::RoceTrimmed(header) => crate::packet_words::roce_trimmed_words(header),
+        PacketKind::RoceNsccAck(header) => crate::packet_words::roce_nscc_ack_words(header),
+        PacketKind::TcpSackAck(header) => crate::packet_words::tcp_sack_ack_words(header),
     }
 }
 
@@ -7011,86 +7025,26 @@ struct HeldRoundModule<'device> {
     _execution_guard: MutexGuard<'device, ()>,
 }
 
-impl RoundModule {
-    /// The embedded fatbin of `build`'s module, for every one of [`KERNEL_TARGETS`].
-    fn fatbin(
-        build: RoundKernel,
-        credit: bool,
-        selective: bool,
-        spray: bool,
-        swift: bool,
-        hpcc: bool,
-    ) -> &'static [u8] {
-        match build {
-            RoundKernel::Plain => {
-                include_bytes!(concat!(env!("OUT_DIR"), "/days_cuda_kernels.fatbin"))
-            }
-            RoundKernel::Mechanisms if swift && selective && credit => include_bytes!(concat!(
-                env!("OUT_DIR"),
-                "/days_cuda_kernels_swift_selective_credit.fatbin"
-            )),
-            RoundKernel::Mechanisms if swift && selective => include_bytes!(concat!(
-                env!("OUT_DIR"),
-                "/days_cuda_kernels_swift_selective.fatbin"
-            )),
-            RoundKernel::Mechanisms if swift && credit => include_bytes!(concat!(
-                env!("OUT_DIR"),
-                "/days_cuda_kernels_swift_credit.fatbin"
-            )),
-            RoundKernel::Mechanisms if swift => {
-                include_bytes!(concat!(env!("OUT_DIR"), "/days_cuda_kernels_swift.fatbin"))
-            }
-            RoundKernel::Mechanisms if hpcc && credit => include_bytes!(concat!(
-                env!("OUT_DIR"),
-                "/days_cuda_kernels_hpcc_credit.fatbin"
-            )),
-            RoundKernel::Mechanisms if hpcc => {
-                include_bytes!(concat!(env!("OUT_DIR"), "/days_cuda_kernels_hpcc.fatbin"))
-            }
-            RoundKernel::Mechanisms if spray && credit => include_bytes!(concat!(
-                env!("OUT_DIR"),
-                "/days_cuda_kernels_spray_credit.fatbin"
-            )),
-            RoundKernel::Mechanisms if spray => {
-                include_bytes!(concat!(env!("OUT_DIR"), "/days_cuda_kernels_spray.fatbin"))
-            }
-            RoundKernel::Mechanisms if selective && credit => include_bytes!(concat!(
-                env!("OUT_DIR"),
-                "/days_cuda_kernels_selective_credit.fatbin"
-            )),
-            RoundKernel::Mechanisms if selective => include_bytes!(concat!(
-                env!("OUT_DIR"),
-                "/days_cuda_kernels_selective.fatbin"
-            )),
-            RoundKernel::Mechanisms if credit => {
-                include_bytes!(concat!(env!("OUT_DIR"), "/days_cuda_kernels_credit.fatbin"))
-            }
-            RoundKernel::Mechanisms => include_bytes!(concat!(
-                env!("OUT_DIR"),
-                "/days_cuda_kernels_mechanisms.fatbin"
-            )),
-        }
-    }
+/// The embedded fatbin of each module, for every one of [`KERNEL_TARGETS`].
+static FATBINS: [&[u8]; crate::kernel_modules::KERNEL_MODULES.len()] =
+    include!(concat!(env!("OUT_DIR"), "/fatbins.rs"));
 
-    /// Loads `build`'s module into the device's context, resolves the default DAG and gather, and
-    /// checks the control kernels' thread limits. Fail-closed: any failure is returned before a
-    /// kernel can be launched from the module.
+impl RoundModule {
+    /// Loads `build`'s module for an image with these mechanism flags into the device's context,
+    /// resolves the default DAG and gather, and checks the control kernels' thread limits.
+    /// Fail-closed: any failure is returned before a kernel can be launched from the module.
     ///
     /// The caller holds the device's execution guard.
-    fn load(
-        direct: &DirectCuda,
-        build: RoundKernel,
-        credit: bool,
-        selective: bool,
-        spray: bool,
-        swift: bool,
-        hpcc: bool,
-    ) -> Result<Self, CudaError> {
-        Self::load_from(
-            direct,
-            build,
-            Self::fatbin(build, credit, selective, spray, swift, hpcc),
-        )
+    fn load(direct: &DirectCuda, build: RoundKernel, flags: u64) -> Result<Self, CudaError> {
+        let module = match build {
+            RoundKernel::Plain => 0,
+            RoundKernel::Mechanisms => {
+                crate::kernel_modules::kernel_module(flags).ok_or_else(|| {
+                    CudaError::Validation("no CUDA module holds these mechanisms together".into())
+                })?
+            }
+        };
+        Self::load_from(direct, build, FATBINS[module])
     }
 
     /// Loads the supplied fatbin and resolves the round entry point for `build`.
@@ -7229,15 +7183,11 @@ impl DirectCuda {
     fn hold_round_module(
         &self,
         build: RoundKernel,
-        credit: bool,
-        selective: bool,
-        spray: bool,
-        swift: bool,
-        hpcc: bool,
+        flags: u64,
     ) -> Result<HeldRoundModule<'_>, CudaError> {
         let execution_guard = self.execution_guard();
         let load_started = Instant::now();
-        let module = RoundModule::load(self, build, credit, selective, spray, swift, hpcc)?;
+        let module = RoundModule::load(self, build, flags)?;
         Ok(HeldRoundModule {
             module,
             load_ns: duration_ns(load_started.elapsed()),
@@ -8399,9 +8349,7 @@ mod tests {
 
     #[test]
     fn direct_cuda_stops_submitting_waves_at_explicit_round_limit() {
-        if super::RoundModule::fatbin(super::RoundKernel::Plain, false, false, false, false, false)
-            .is_empty()
-        {
+        if super::FATBINS[0].is_empty() {
             // Host-only `cuda-planner-test` builds embed empty files instead of kernels, so that
             // planner tests compile and run without nvcc or a CUDA device.
             let error = super::CudaExecutor::new().err().expect("no kernels to run");
@@ -8418,12 +8366,9 @@ mod tests {
                 max_transitions_per_lp_per_round: lp_budget,
                 ..super::CudaConfig::default()
             };
-            let (round_kernel, credit, selective, spray, swift, hpcc) =
-                super::selected_round_kernel(image, config);
+            let (round_kernel, flags) = super::selected_round_kernel(image, config);
             let direct = executor.direct_for(config.device_index).unwrap();
-            let held = direct
-                .hold_round_module(round_kernel, credit, selective, spray, swift, hpcc)
-                .unwrap();
+            let held = direct.hold_round_module(round_kernel, flags).unwrap();
             let mut channel_floors = Default::default();
             let mut tcp_floors = Default::default();
             let plan = super::CudaPlan::new_with_entity_capacity_floors(
@@ -8522,37 +8467,22 @@ mod tests {
 
     #[test]
     fn only_credit_images_select_the_credit_module() {
-        let config = super::CudaConfig::default();
+        let selected = |image: &crate::SimulationImage| {
+            let (kernel, flags) = super::selected_round_kernel(image, super::CudaConfig::default());
+            let module = crate::kernel_modules::kernel_module(flags).unwrap();
+            (kernel, crate::kernel_modules::KERNEL_MODULES[module].1)
+        };
+        let mechanisms = super::RoundKernel::Mechanisms;
         let mut image = crate::device_credit::tests::sample_credit_image();
-        assert_eq!(
-            super::selected_round_kernel(&image, config),
-            (
-                super::RoundKernel::Mechanisms,
-                true,
-                false,
-                false,
-                false,
-                false
-            )
-        );
+        assert_eq!(selected(&image), (mechanisms, "days_cuda_kernels_credit"));
         image.host_states[0].pfc = Some(Box::default());
         image.switch_states[0].queues[0].pfc = None;
         assert_eq!(
-            super::selected_round_kernel(&image, config),
-            (
-                super::RoundKernel::Mechanisms,
-                false,
-                false,
-                false,
-                false,
-                false
-            )
+            selected(&image),
+            (mechanisms, "days_cuda_kernels_mechanisms")
         );
         let plain = crate::stage_sizing::tests::routed_tcp_image();
-        assert_eq!(
-            super::selected_round_kernel(&plain, config),
-            (super::RoundKernel::Plain, false, false, false, false, false)
-        );
+        assert_eq!(selected(&plain).0, super::RoundKernel::Plain);
     }
 
     /// The spray offset sits in the word where a partition keeps its flow counts.

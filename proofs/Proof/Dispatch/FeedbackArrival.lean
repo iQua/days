@@ -91,7 +91,7 @@ def quietly (input : RoleState (family (Role Kept)) .host) (rest : Kept)
     transport, Swift feedback, HPCC feedback in a run without HPCC, and selective feedback at a
     host without selective records. -/
 def Tallied (HPCC selective : Bool) : RustTime.image.PacketKind → Prop
-  | .Feedback | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ => True
+  | .Feedback | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ | .RoceNsccAck _ | .TcpSackAck _ => True
   | .HpccAck _ | .HpccNack _ => HPCC = false
   | .RoceSelectiveAck _ | .RoceSelectiveNack _ => selective = false
   | _ => False

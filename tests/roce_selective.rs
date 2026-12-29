@@ -14,11 +14,11 @@ use days_executor::roce_selective::{
 use days_executor::{
     Backend, CpuConfig, Event, EventKey, EventKind, FlowGeneratorKind, GeneratorStatus, HostState,
     MechanismTransitionRecord, ObservationMode, PacketDescriptor, PacketKind, PayloadId,
-    RoceAckHeader, RoceDataHeader, RoceGenerator, RoceReceiverState, RoceSelectiveAckHeader,
-    RoceSelectiveReceiverAction, RoceSelectiveSenderKind, RoceSelectiveTransitionRecord,
-    SimulationImage, roce_selective_receiver_transitions_csv,
-    roce_selective_sender_transitions_csv, run_cpu_with_observations, run_scalar_with_observations,
-    validate,
+    RoceAckHeader, RoceDataHeader, RoceGenerator, RoceNackReason, RoceReceiverState,
+    RoceSelectiveAckHeader, RoceSelectiveNackHeader, RoceSelectiveReceiverAction,
+    RoceSelectiveSenderKind, RoceSelectiveTransitionRecord, SimulationImage,
+    roce_selective_receiver_transitions_csv, roce_selective_sender_transitions_csv,
+    run_cpu_with_observations, run_scalar_with_observations, validate,
 };
 
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
@@ -850,11 +850,13 @@ fn selective_targeted_nack_and_retry_exhaustion_match_backends() {
         flow: image.flows[0].id,
         size_bytes: 64,
         ecn_marked: false,
-        kind: PacketKind::RoceSelectiveNack(RoceAckHeader {
+        kind: PacketKind::RoceSelectiveNack(RoceSelectiveNackHeader {
             acknowledgment: 1_000,
             echoed_sent_time_ns: 0,
             acknowledged_bytes: 1_000,
             ce_echo: false,
+            reason: RoceNackReason::Missing,
+            retransmission: false,
         }),
     });
     nack_cut.initial_packets.sort_by_key(|p| p.id);
@@ -890,6 +892,28 @@ fn selective_targeted_nack_and_retry_exhaustion_match_backends() {
     });
     nack_cut.initial_events.sort_by_key(|e| e.key);
     validate(&nack_cut, Backend::Scalar).expect("targeted NACK cut validates");
+    // Only packet trimming gives a NACK a reason or answers a retransmission with one.
+    for (reason, retransmission) in [
+        (RoceNackReason::Trimmed, false),
+        (RoceNackReason::TrimmedLastHop, false),
+        (RoceNackReason::Missing, true),
+    ] {
+        let mut trimmed = nack_cut.clone();
+        let nack = trimmed.initial_packets.iter_mut().find(|p| p.id == nack_id);
+        let Some(PacketKind::RoceSelectiveNack(header)) = nack.map(|p| &mut p.kind) else {
+            panic!("the cut holds the NACK");
+        };
+        header.reason = reason;
+        header.retransmission = retransmission;
+        let error = validate(&trimmed, Backend::Scalar).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            format!(
+                "packet {nack_id:?} of kind roce_selective_nack needs packet trimming, which no \
+                 engine supports yet"
+            )
+        );
+    }
     let nack_scalar =
         run_scalar_with_observations(&nack_cut, None, ObservationMode::Full).expect("scalar");
     assert!(nack_scalar

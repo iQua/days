@@ -436,7 +436,7 @@ theorem ack_parts {header : roce_selective.RoceSelectiveAckHeader}
   exact ⟨rfl, fed noted steps settle fun some' => over (last some').1 (by rw [← pacer]; exact (last some').2)⟩
 
 /-- **A NACK**, on the shipped `feedback_nack`. It ends no pair. -/
-theorem nack_parts {header : image.RoceAckHeader}
+theorem nack_parts {header : image.RoceSelectiveNackHeader}
     (run : scalar.selective.feedback_nack g r s node a packet header cls stop full = ok (.Ok res, g', r', s')) :
     scalar.selective.feedback_nack g r s node a packet header cls stop false =
         ok (.Ok { res with dcqcn := none, record := none }, g', r', s') ∧ Fed a.key.time_ns g r s res g' r' s' := by

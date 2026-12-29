@@ -13,7 +13,7 @@ use crate::{
 /// Whether a packet may carry the ECN bit: a congestion mark on data, or the echo on the ACK of a
 /// DCTCP receiver.
 pub(super) fn may_mark(kind: PacketKind, dctcp: bool) -> bool {
-    kind.is_data() || (dctcp && matches!(kind, PacketKind::TcpAck(_)))
+    kind.is_data() || (dctcp && matches!(kind, PacketKind::TcpAck(_) | PacketKind::TcpSackAck(_)))
 }
 
 /// The pending service events of one LP.

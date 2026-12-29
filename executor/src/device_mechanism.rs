@@ -12,6 +12,9 @@
 //! point or RoCE receiver pointer. DCQCN uses words `0..=3` in this shared row, so it requires no
 //! additional receiver storage. Words `4..=6` stay zero for the TCP receive-range compaction pass.
 
+pub(crate) use crate::kernel_modules::{
+    MECHANISM_CREDIT, MECHANISM_HPCC, MECHANISM_ROCE_SELECTIVE, MECHANISM_SPRAY, MECHANISM_SWIFT,
+};
 use crate::tcp::{TcpCubic, TcpReno};
 use crate::{
     DcqcnGenerator, DcqcnReceiverState, FlowGeneratorKind, PacketKind, SimulationImage,
@@ -35,22 +38,23 @@ pub(crate) const MECHANISM_STAGES: u64 = 16;
 /// A switch queue uses ECN step or ramp marking (`crate::ecn_ramp`). The plain build uses
 /// TailDrop alone. Queue policies are fixed for the run.
 pub(crate) const MECHANISM_ECN: u64 = 32;
-/// The image contains hop-by-hop credit state or a resident `CreditReturn` frame.
-/// Credit and PFC select separate builds and share the `P_PFC_OFFSET` slot.
-pub(crate) const MECHANISM_CREDIT: u64 = 64;
 /// DCTCP observes every advancing ACK, including on a path with no marking queue.
 pub(crate) const MECHANISM_DCTCP: u64 = 128;
-/// The image contains selective-recovery RoCE queue pairs (R25). Selects the selective device
-/// module so Go-Back-N and non-selective builds compile zero selective instructions or registers.
-pub(crate) const MECHANISM_ROCE_SELECTIVE: u64 = 256;
-/// The image uses per-packet spraying (R26). Selects the specialized spray device module so
-/// non-spray builds compile zero spray instructions, registers, or branches (decision 1097).
-pub(crate) const MECHANISM_SPRAY: u64 = 512;
-/// The image contains a Swift delay-based RoCE generator, receiver, packet or timer token (R28).
-/// Swift compiles into dedicated Metal/CUDA builds so the other modules stay unchanged.
-pub(crate) const MECHANISM_SWIFT: u64 = 1024;
-/// The image contains an HPCC queue pair, INT switch state, or HPCC packets.
-pub(crate) const MECHANISM_HPCC: u64 = 2048;
+// The flags 64 and 256 to 2048 select a build of the kernels and are in `kernel_modules`.
+/// The image trims packets. No build holds this mechanism or one of the next four yet, and
+/// validation refuses the images that would set them.
+pub(crate) const MECHANISM_TRIM: u64 = 4096;
+/// A queue pair has the controller NSCC.
+pub(crate) const MECHANISM_NSCC: u64 = 8192;
+/// A connection moves to another path under congestion (Protective Load Balancing).
+#[allow(dead_code)]
+pub(crate) const MECHANISM_PLB: u64 = 16384;
+/// A TCP flow has selective acknowledgments.
+pub(crate) const MECHANISM_TCP_SACK: u64 = 32768;
+/// A switch queue marks when a packet leaves it. Unlike marking on arrival, this changes the
+/// service of a port, so it is a flag of its own besides [`MECHANISM_ECN`].
+#[allow(dead_code)]
+pub(crate) const MECHANISM_MARK_AT_DEPARTURE: u64 = 65536;
 
 /// The round kernel reported by both device backends. The mechanisms kernel has
 /// separate builds for PFC and credit, which cannot occur in the same image.
@@ -148,6 +152,13 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
             | PacketKind::HpccAck(_)
             | PacketKind::HpccNack(_)
             | PacketKind::HpccPacingTimer => MECHANISM_ROCE | MECHANISM_HPCC,
+            PacketKind::RoceTrimmed(_) => {
+                MECHANISM_ROCE | MECHANISM_ROCE_SELECTIVE | MECHANISM_TRIM
+            }
+            PacketKind::RoceNsccAck(_) => {
+                MECHANISM_ROCE | MECHANISM_ROCE_SELECTIVE | MECHANISM_NSCC
+            }
+            PacketKind::TcpSackAck(_) => MECHANISM_TCP_SACK,
             // The host's stage table already sets `MECHANISM_STAGES` for a stage notification.
             PacketKind::StageNotify => 0,
             PacketKind::Data

@@ -21,8 +21,8 @@ use crate::roce_selective::{
     live_selective_timeout, next_ordinal, psn_of_ord, receive_selective, ring_clear, size_of_ord,
 };
 use crate::{
-    DcqcnAdvance, DcqcnTransitionKind, DcqcnTransitionRecord, FlowGeneratorState, RoceAckHeader,
-    RoceCongestionControl, RoceDataHeader, RoceEmission, RoceGenerator,
+    DcqcnAdvance, DcqcnTransitionKind, DcqcnTransitionRecord, FlowGeneratorState,
+    RoceCongestionControl, RoceDataHeader, RoceEmission, RoceGenerator, RoceSelectiveNackHeader,
 };
 
 #[inline(always)]
@@ -491,7 +491,7 @@ pub(super) fn feedback_nack(
     node: NodeId,
     parent: Event,
     packet: PacketDescriptor,
-    header: RoceAckHeader,
+    header: RoceSelectiveNackHeader,
     data_class: u8,
     stop_time_ns: u64,
     full: bool,

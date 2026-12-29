@@ -59,7 +59,10 @@ def mach_checks(out_path, off_path, frozen, metal):
         sel = next(i for i, (kind, name, _, _) in rel.items()
                    if kind == 5 and 'waitUntilCompleted' in name)
         bad('Metal selector', sel+4, guard.word(linked, sel+4) ^ 1024, 'wrong reference')
-        shader = (Path(__file__).parents[1] / 'src/metal_kernels.metal').read_bytes()
+        source = Path(__file__).parents[1] / 'src'
+        shader = (source / 'metal_kernels.metal').read_bytes()
+        for text in (source / 'kernels').iterdir():
+            shader = shader.replace(b'#include "kernels/%s"\n' % text.name.encode(), text.read_bytes())
         symbol = symbols['days_executor::metal::compile_library']
         # The two libraries can contain separate copies of the source.
         modified = []

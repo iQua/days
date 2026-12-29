@@ -275,7 +275,7 @@ theorem ack_passes {parent : Event} {h : RoceSelectiveAckHeader} {stage full : B
     rw [settle_free fits, state]
 
 /-- **The row of a NACK passes.** -/
-theorem nack_passes {parent : Event} {h : RoceAckHeader} {full : Bool} {stop : U64}
+theorem nack_passes {parent : Event} {h : RoceSelectiveNackHeader} {full : Bool} {stop : U64}
     {out : scalar.selective.SelectiveFeedbackResult} {k : DcqcnAdvance} (stands : Stands g r s)
     (nacks : Nacks node parent flow h priority full stop g r s out g' r' s' k) (phase : parent.key.phase = 0#u16)
     (shown : Shows m parent.key node flow .Nack priority g r s g' r' s' none (some h.acknowledgment) (some h.ce_echo) none none) :

@@ -32,7 +32,7 @@ use crate::device_event_record::{
     CHANNEL_EVENT_WORDS, EVENT_WORDS, GENERATOR_EVENT_WORDS, SERVICE_EVENT_WORDS, StoredEventClass,
     decode_event_record,
 };
-use crate::device_mechanism::{RoundKernel, mechanism_flags};
+use crate::device_mechanism::{MECHANISM_HPCC, MECHANISM_SPRAY, RoundKernel, mechanism_flags};
 use crate::device_plane::ZeroPlane;
 use crate::device_scheduler::{
     QUEUE_META_WORDS, prepare_device_schedulers, restore_device_scheduler,
@@ -43,6 +43,7 @@ use crate::device_sizing::{
     NODE_WORDS, OBSERVATION_META_WORDS, OBSERVED_WORDS, OUTBOUND_ENTRY_WORDS, OUTBOUND_META_WORDS,
     SUMMARY_COUNTERS, TCP_RANGE_WORDS, TCP_RECEIVER_WORDS,
 };
+use crate::kernel_modules::{KERNEL_MODULES, kernel_module, module_macros};
 use crate::planner_capacity::{
     PlannerCapacityContext, PlannerCapacityMode, StreamLayout, StreamState, TcpMinimumPacketSize,
 };
@@ -101,11 +102,10 @@ const DEFAULT_ROUNDS_PER_COMMAND_BUFFER: usize = MAX_ENCODED_PAIRS_PER_COMMAND_B
 const MAX_COMMAND_BUFFERS: usize = 64;
 
 static METAL_DEVICE_EXECUTION: Mutex<()> = Mutex::new(());
-// Index by `(credit, selective, spray, swift, hpcc)`. Ordinary runs never compile optional
-// libraries. A spray library also compiles selective recovery. Admission refuses Swift with
-// spraying, and HPCC with selective recovery, spraying or Swift, so those slots stay empty.
-type PipelineCache = [Mutex<Option<Arc<DirectMetal>>>; 32];
-static METAL_DIRECT: PipelineCache = [const { Mutex::new(None) }; 32];
+// Index by `kernel_module`. Ordinary runs never compile optional libraries. The slots of the plain
+// and the partitioned CUDA module stay empty.
+type PipelineCache = [Mutex<Option<Arc<DirectMetal>>>; KERNEL_MODULES.len()];
+static METAL_DIRECT: PipelineCache = [const { Mutex::new(None) }; KERNEL_MODULES.len()];
 // An eligible image never needs one of the optional libraries. Keep the service
 // specialization separate so other images pay no per-event cost for it.
 static METAL_FOLD_ENDS: Mutex<Option<Arc<DirectMetal>>> = Mutex::new(None);
@@ -132,19 +132,18 @@ impl LibraryKind {
     }
 }
 
-#[inline(always)]
-const fn pipeline_cache_slot(
-    credit: bool,
-    selective: bool,
-    spray: bool,
-    swift: bool,
-    hpcc: bool,
-) -> usize {
-    (credit as usize)
-        | ((selective as usize) << 1)
-        | ((spray as usize) << 2)
-        | ((swift as usize) << 3)
-        | ((hpcc as usize) << 4)
+/// The slot in a [`PipelineCache`] for an image with these mechanism flags.
+fn pipeline_cache_slot(flags: u64) -> Result<usize, MetalError> {
+    kernel_module(flags).ok_or_else(|| {
+        MetalError::Validation("no Metal library holds these mechanisms together".into())
+    })
+}
+
+/// The lines that compile the mechanisms in `flags` into the kernel source.
+fn mechanism_defines(flags: u64) -> String {
+    module_macros(flags)
+        .map(|name| format!("#define {name} 1\n"))
+        .collect()
 }
 
 #[cfg(feature = "metal-test-hooks")]
@@ -1016,44 +1015,23 @@ impl MetalExecutor {
     /// Only the first successful call pays for initialization.
     /// Cache hits report zero initialization times.
     pub fn new() -> Result<Self, MetalError> {
-        Self::cached(
-            false,
-            false,
-            false,
-            false,
-            false,
-            LibraryKind::for_service(0),
-        )
+        Self::cached(0, LibraryKind::for_service(0))
     }
 
     /// Select the service and protocol library for this image so CLI runs only
     /// compile the pipelines they need.
     pub fn for_image(image: &SimulationImage) -> Result<Self, MetalError> {
         let flags = mechanism_flags(image);
-        Self::cached(
-            crate::device_pfc::image_has_credit(image),
-            image.has_selective_roce(),
-            image.has_spray(),
-            flags & crate::device_mechanism::MECHANISM_SWIFT != 0,
-            crate::device_hpcc::image_has_hpcc(image),
-            LibraryKind::for_service(flags),
-        )
+        Self::cached(flags, LibraryKind::for_service(flags))
     }
 
-    fn cached(
-        credit: bool,
-        selective: bool,
-        spray: bool,
-        swift: bool,
-        hpcc: bool,
-        kind: LibraryKind,
-    ) -> Result<Self, MetalError> {
-        let selective = selective || spray;
+    fn cached(flags: u64, kind: LibraryKind) -> Result<Self, MetalError> {
+        let module = pipeline_cache_slot(flags)?;
         let slot = if kind == LibraryKind::FoldEnds {
-            debug_assert!(!(credit || selective || spray || swift || hpcc));
+            debug_assert_eq!(KERNEL_MODULES[module].0, 0);
             &METAL_FOLD_ENDS
         } else {
-            &METAL_DIRECT[pipeline_cache_slot(credit, selective, spray, swift, hpcc)]
+            &METAL_DIRECT[module]
         };
         let mut cached = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(direct) = cached.as_ref() {
@@ -1066,9 +1044,7 @@ impl MetalExecutor {
                 },
             });
         }
-        let direct = Arc::new(DirectMetal::new(
-            credit, selective, spray, swift, hpcc, kind,
-        )?);
+        let direct = Arc::new(DirectMetal::new(KERNEL_MODULES[module].0, kind)?);
         let initialization_timings = direct.initialization_timings;
         *cached = Some(Arc::clone(&direct));
         Ok(Self {
@@ -1365,14 +1341,8 @@ impl MetalExecutor {
                         const PARAM_FOLD_BEFORE: usize = 6;
                         plan.params[PARAM_FOLD_BEFORE] = plan.control[CONTROL_RUN_END_LO];
                     }
-                    let tag = plan.params[PARAM_PFC_OFFSET];
-                    let credit = crate::device_credit::credit_region_offset(tag).is_some();
-                    let selective = image.has_selective_roce();
-                    let spray = image.has_spray();
-                    let swift = flags & crate::device_mechanism::MECHANISM_SWIFT != 0;
-                    let hpcc = plan.hpcc_offset.is_some();
                     // A reusable executor can be handed a different image on each run.
-                    let active = Self::cached(credit, selective, spray, swift, hpcc, kind)?.direct;
+                    let active = Self::cached(flags, kind)?.direct;
                     (MetalBuffers::new(&active.device, plan)?, active)
                 };
                 #[cfg(feature = "viz")]
@@ -3099,9 +3069,10 @@ fn add_flow_route_capacities(
             )
         }
         PacketKind::DcqcnCnp(_) => (flow.reverse_route.as_slice(), flow.source),
-        PacketKind::RoceData(_) | PacketKind::SwiftData(_) | PacketKind::HpccData(_) => {
-            (flow.route.as_slice(), flow.target)
-        }
+        PacketKind::RoceData(_)
+        | PacketKind::SwiftData(_)
+        | PacketKind::HpccData(_)
+        | PacketKind::RoceTrimmed(_) => (flow.route.as_slice(), flow.target),
         PacketKind::RoceAck(_)
         | PacketKind::RoceNack(_)
         | PacketKind::RoceSelectiveAck(_)
@@ -3110,7 +3081,9 @@ fn add_flow_route_capacities(
         | PacketKind::SwiftNack(_)
         | PacketKind::SwiftResourceNack(_)
         | PacketKind::HpccAck(_)
-        | PacketKind::HpccNack(_) => (flow.reverse_route.as_slice(), flow.source),
+        | PacketKind::HpccNack(_)
+        | PacketKind::RoceNsccAck(_)
+        | PacketKind::TcpSackAck(_) => (flow.reverse_route.as_slice(), flow.source),
         PacketKind::RocePacingTimer
         | PacketKind::SwiftPacingTimer
         | PacketKind::SwiftDrainTimer
@@ -4221,7 +4194,6 @@ fn encode_packet_metadata(kind: PacketKind, words: &mut [u64]) {
         }
         PacketKind::RoceAck(header)
         | PacketKind::RoceNack(header)
-        | PacketKind::RoceSelectiveNack(header)
         | PacketKind::HpccAck(header)
         | PacketKind::HpccNack(header) => {
             words[0] = header.acknowledgment;
@@ -4244,6 +4216,18 @@ fn encode_packet_metadata(kind: PacketKind, words: &mut [u64]) {
             words[0] = header.acknowledgment;
             words[1] = header.t1_ns;
             words[2] = header.meta;
+        }
+        PacketKind::RoceSelectiveNack(header) => {
+            words.copy_from_slice(&crate::packet_words::roce_selective_nack_words(header));
+        }
+        PacketKind::RoceTrimmed(header) => {
+            words.copy_from_slice(&crate::packet_words::roce_trimmed_words(header));
+        }
+        PacketKind::RoceNsccAck(header) => {
+            words.copy_from_slice(&crate::packet_words::roce_nscc_ack_words(header));
+        }
+        PacketKind::TcpSackAck(header) => {
+            words.copy_from_slice(&crate::packet_words::tcp_sack_ack_words(header));
         }
     }
 }
@@ -5977,7 +5961,7 @@ fn decode_packet_kind(value: u64, metadata: &[u64]) -> Result<PacketKind, MetalE
                 code: 93,
                 node: None,
             }),
-        14 => crate::device_mechanism::roce_ack_header_of_words(metadata)
+        14 => crate::packet_words::roce_selective_nack_of_words(metadata)
             .map(PacketKind::RoceSelectiveNack)
             .ok_or(MetalError::DeviceExecution {
                 code: 93,
@@ -6028,6 +6012,24 @@ fn decode_packet_kind(value: u64, metadata: &[u64]) -> Result<PacketKind, MetalE
                 node: None,
             }),
         24 if metadata == [0, 0, 0] => Ok(PacketKind::HpccPacingTimer),
+        25 => crate::packet_words::roce_trimmed_of_words(metadata)
+            .map(PacketKind::RoceTrimmed)
+            .ok_or(MetalError::DeviceExecution {
+                code: 93,
+                node: None,
+            }),
+        26 => crate::packet_words::roce_nscc_ack_of_words(metadata)
+            .map(PacketKind::RoceNsccAck)
+            .ok_or(MetalError::DeviceExecution {
+                code: 93,
+                node: None,
+            }),
+        27 => crate::packet_words::tcp_sack_ack_of_words(metadata)
+            .map(PacketKind::TcpSackAck)
+            .ok_or(MetalError::DeviceExecution {
+                code: 93,
+                node: None,
+            }),
         _ => Err(MetalError::DeviceExecution {
             code: 93,
             node: None,
@@ -6175,14 +6177,8 @@ impl DirectMetal {
         configured.map_or(working_set, |configured| configured.min(working_set))
     }
 
-    fn new(
-        credit: bool,
-        selective: bool,
-        spray: bool,
-        swift: bool,
-        hpcc: bool,
-        kind: LibraryKind,
-    ) -> Result<Self, MetalError> {
+    /// The pipelines of one library. `flags` are those of a row of [`KERNEL_MODULES`].
+    fn new(flags: u64, kind: LibraryKind) -> Result<Self, MetalError> {
         let initialization_started = Instant::now();
         let device = MTLCreateSystemDefaultDevice().ok_or_else(|| {
             MetalError::Unavailable("system default device is unavailable".into())
@@ -6194,18 +6190,10 @@ impl DirectMetal {
             .ok_or_else(|| MetalError::Unavailable("command queue creation failed".into()))?;
         let pipeline_started = Instant::now();
         #[cfg(feature = "viz")]
-        let library = viz::compile(
-            &device,
-            kind == LibraryKind::Observed,
-            credit,
-            selective,
-            spray,
-            swift,
-            hpcc,
-        )?;
+        let library = viz::compile(&device, kind == LibraryKind::Observed, flags)?;
         #[cfg(not(feature = "viz"))]
-        let library = compile_library(&device, kind, credit, selective, spray, swift, hpcc)?;
-        let (hpcc_plain_arms, hpcc_mech_arms) = if hpcc {
+        let library = compile_library(&device, kind, flags)?;
+        let (hpcc_plain_arms, hpcc_mech_arms) = if flags & MECHANISM_HPCC != 0 {
             let (plain, mech) = std::thread::scope(|scope| {
                 let p = scope.spawn(|| compile_hpcc_arm_functions(&library, false));
                 let m = scope.spawn(|| compile_hpcc_arm_functions(&library, true));
@@ -6232,7 +6220,7 @@ impl DirectMetal {
                     None => None,
                 };
                 scope.spawn(move || {
-                    if spray && kernel == MetalKernel::Round {
+                    if flags & MECHANISM_SPRAY != 0 && kernel == MetalKernel::Round {
                         Ok(None)
                     } else {
                         create_pipeline(device, library, kernel, arms).map(Some)
@@ -6436,15 +6424,12 @@ impl DirectMetal {
             let active = match high_water_pipeline {
                 Some(pipeline) => pipeline,
                 None => {
-                    let library = compile_library(
-                        &self.device,
-                        LibraryKind::ChannelHighWater,
-                        false,
-                        false,
-                        false,
-                        false,
-                        buffers.hpcc_offset.is_some(),
-                    )?;
+                    let flags = match buffers.hpcc_offset {
+                        Some(_) => MECHANISM_HPCC,
+                        None => 0,
+                    };
+                    let library =
+                        compile_library(&self.device, LibraryKind::ChannelHighWater, flags)?;
                     high_water_pipeline.insert(create_pipeline(
                         &self.device,
                         &library,
@@ -6742,25 +6727,24 @@ fn gpu_family_outcome(verdict: GpuFamilyVerdict, device_name: &str) -> Result<()
     }
 }
 
+/// `metal_kernels.metal` with the texts of `kernels/`, which `build.rs` puts in.
+const KERNEL_SOURCE: &str = include_str!(concat!(env!("OUT_DIR"), "/metal_kernels.metal"));
+
 /// Compiles the MSL source for the shared pipelines or a capped run's merge specialization.
 fn compile_library(
     device: &ProtocolObject<dyn MTLDevice>,
     kind: LibraryKind,
-    credit: bool,
-    selective: bool,
-    spray: bool,
-    swift: bool,
-    hpcc: bool,
+    flags: u64,
 ) -> Result<Retained<ProtocolObject<dyn MTLLibrary>>, MetalError> {
     #[cfg(feature = "metal-test-hooks")]
     let instrumented_source = format!(
         "#define DAYS_DOMINANT_ARENA_HIGH_WATER 1\n#define DAYS_MERGE_AUDIT 1\n{}",
-        include_str!("metal_kernels.metal")
+        KERNEL_SOURCE
     );
     #[cfg(feature = "metal-test-hooks")]
     let source = instrumented_source.as_str();
     #[cfg(not(feature = "metal-test-hooks"))]
-    let source = include_str!("metal_kernels.metal");
+    let source = KERNEL_SOURCE;
     let mut prefix = String::new();
     if kind == LibraryKind::ChannelHighWater {
         prefix.push_str("#define DAYS_CHANNEL_HIGH_WATER 1\n");
@@ -6768,21 +6752,7 @@ fn compile_library(
     if kind == LibraryKind::FoldEnds {
         prefix.push_str("#define DAYS_FOLD_ENDS 1\n");
     }
-    if credit {
-        prefix.push_str("#define DAYS_CREDIT 1\n");
-    }
-    if selective {
-        prefix.push_str("#define DAYS_SELECTIVE 1\n");
-    }
-    if spray {
-        prefix.push_str("#define DAYS_SPRAY 1\n");
-    }
-    if swift {
-        prefix.push_str("#define DAYS_SWIFT 1\n");
-    }
-    if hpcc {
-        prefix.push_str("#define DAYS_HPCC 1\n");
-    }
+    prefix.push_str(&mechanism_defines(flags));
     let active_source;
     let source = if prefix.is_empty() {
         source
@@ -7037,7 +7007,7 @@ mod tests {
 
     #[test]
     fn semantic_fault_decodes_the_word_the_kernels_write() {
-        let source = include_str!("metal_kernels.metal");
+        let source = super::KERNEL_SOURCE;
         assert!(source.contains("constant ulong ERROR_SEMANTIC = 3;"));
         // The producer reports semantic error 42 with the channel index. Continuation
         // control copies that error into the control plane.
@@ -7211,7 +7181,7 @@ mod tests {
                 "{kernel:?} is out of discriminant order"
             );
         }
-        let mut source_kernels = include_str!("metal_kernels.metal")
+        let mut source_kernels = super::KERNEL_SOURCE
             .lines()
             .filter_map(|line| line.strip_prefix("kernel void "))
             .map(|rest| {

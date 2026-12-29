@@ -289,8 +289,8 @@ theorem Kind.every (HPCC : Bool) (p : RustTime.image.PacketDescriptor) (s : Rust
   | CreditReturn header => exact .inl ⟨.credit, header, kind⟩
   | RoceAck header => exact .inl ⟨.roceFeedback, header, false, kind⟩
   | RoceNack header => exact .inl ⟨.roceFeedback, header, true, kind⟩
-  | SwiftData header => exact .inl ⟨.plain, by rw [kind]; trivial, fun data => by rw [kind] at data; cases data⟩
-  | Feedback | SwiftAck header | SwiftNack header | SwiftResourceNack header =>
+  | SwiftData header | RoceTrimmed header => exact .inl ⟨.plain, by rw [kind]; trivial, fun data => by rw [kind] at data; cases data⟩
+  | Feedback | SwiftAck header | SwiftNack header | SwiftResourceNack header | RoceNsccAck header | TcpSackAck header =>
     exact .inl ⟨.plainFeedback, by change Tallied HPCC _ p.kind; rw [kind]; trivial⟩
   | RoceSelectiveAck header =>
     cases has : s.roce_selective with

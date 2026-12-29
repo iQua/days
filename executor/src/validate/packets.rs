@@ -7,7 +7,8 @@
 
 use crate::{
     FlowDescriptor, FlowGeneratorKind, FlowGeneratorState, FlowId, GeneratorStatus, HostState,
-    LinkDescriptor, LinkId, NodeId, PacketDescriptor, spray::DecodedPath,
+    LinkDescriptor, LinkId, NodeId, PacketDescriptor, PacketKind, RoceNackReason,
+    spray::DecodedPath,
 };
 
 use super::route::{self, HopError};
@@ -20,6 +21,8 @@ use super::{
 enum Rule<E> {
     /// The token of a compute stage names its timer event. It is never enqueued or sent.
     ComputeToken,
+    /// No engine has the mechanism of the packet yet.
+    Unsupported,
     Empty,
     Flow,
     Mark,
@@ -54,6 +57,18 @@ fn flow_at(flows: &[FlowDescriptor], id: FlowId) -> Option<&FlowDescriptor> {
     }
 }
 
+/// Whether the packet belongs to packet trimming, NSCC or TCP with selective acknowledgments, whose
+/// kinds are reserved and which no engine executes.
+fn unsupported(kind: PacketKind) -> bool {
+    match kind {
+        PacketKind::RoceTrimmed(_) | PacketKind::RoceNsccAck(_) | PacketKind::TcpSackAck(_) => true,
+        PacketKind::RoceSelectiveNack(header) => {
+            header.retransmission || !matches!(header.reason, RoceNackReason::Missing)
+        }
+        _ => false,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn packet<E>(
     links: &[LinkDescriptor],
@@ -70,6 +85,9 @@ fn packet<E>(
             return Ok(());
         }
         return Err(Rule::ComputeToken);
+    }
+    if unsupported(packet.kind) {
+        return Err(Rule::Unsupported);
     }
     let token = packet.kind.is_timer_token();
     if packet.size_bytes == 0 && !token {
@@ -145,6 +163,17 @@ impl Refusal<ValidationError> {
         ValidationError::new(match self.rule {
             Rule::ComputeToken => {
                 format!("compute timer token {id:?} must be a zero-byte NotECT data token")
+            }
+            Rule::Unsupported => {
+                let mechanism = match kind {
+                    PacketKind::RoceNsccAck(_) => "NSCC",
+                    PacketKind::TcpSackAck(_) => "TCP selective acknowledgments",
+                    _ => "packet trimming",
+                };
+                format!(
+                    "packet {id:?} of kind {} needs {mechanism}, which no engine supports yet",
+                    crate::packet_kind_name(kind)
+                )
             }
             Rule::Empty => {
                 format!("packet {id:?} has zero size, which cannot certify positive serialization")

@@ -8,6 +8,9 @@ namespace EndCode
 
 open Aeneas Aeneas.Std Result RustTime
 
+private theorem same_reason {a b : image.RoceNackReason} (run : image.RoceNackReason.Insts.CoreCmpPartialEqRoceNackReason.eq a b = ok true) : a = b := by
+  cases a <;> cases b <;> simp_all [image.RoceNackReason.Insts.CoreCmpPartialEqRoceNackReason.eq, image.RoceNackReason.read_discriminant]
+
 theorem same_kind {a b : image.PacketKind} (run : image.PacketKind.Insts.CoreCmpPartialEqPacketKind.eq a b = ok true) : a = b := by
   cases a <;> cases b <;> simp only [image.PacketKind.Insts.CoreCmpPartialEqPacketKind.eq, ok.injEq, Bool.false_eq_true] at run ⊢
   all_goals
@@ -18,9 +21,13 @@ theorem same_kind {a b : image.PacketKind} (run : image.PacketKind.Insts.CoreCmp
       image.RoceAckHeader.Insts.CoreCmpPartialEqRoceAckHeader.eq, image.CreditReturnHeader.Insts.CoreCmpPartialEqCreditReturnHeader.eq,
       roce_selective.RoceSelectiveAckHeader.Insts.CoreCmpPartialEqRoceSelectiveAckHeader.eq, image.SwiftDataHeader.Insts.CoreCmpPartialEqSwiftDataHeader.eq,
       image.SwiftAckHeader.Insts.CoreCmpPartialEqSwiftAckHeader.eq, hpcc.HpccDataHeader.Insts.CoreCmpPartialEqHpccDataHeader.eq,
+      image.RoceSelectiveNackHeader.Insts.CoreCmpPartialEqRoceSelectiveNackHeader.eq, image.RoceTrimmedHeader.Insts.CoreCmpPartialEqRoceTrimmedHeader.eq,
+      image.RoceNsccAckHeader.Insts.CoreCmpPartialEqRoceNsccAckHeader.eq, image.TcpSackAckHeader.Insts.CoreCmpPartialEqTcpSackAckHeader.eq,
       event.LinkId.Insts.CoreCmpPartialEqLinkId.eq, event.PayloadId.Insts.CoreCmpPartialEqPayloadId.eq] at run
     repeat' split at run
-    all_goals simp_all
+    all_goals first
+      | (simp_all; done)
+      | (have := same_reason run; simp_all)
 
 theorem same_packet {a b : image.PacketDescriptor} (run : image.PacketDescriptor.Insts.CoreCmpPartialEqPacketDescriptor.eq a b = ok true) : a = b := by
   cases a; cases b
