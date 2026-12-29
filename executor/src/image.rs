@@ -1722,6 +1722,90 @@ pub struct RoceAckHeader {
     pub ce_echo: bool,
 }
 
+/// Why a targeted NACK was sent: `pds.nack_code` of UE 1.1, Table 3-68.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RoceNackReason {
+    /// The packet was not trimmed.
+    Missing = 0,
+    /// `UET_TRIMMED`: a switch before the last one trimmed the packet.
+    Trimmed = 1,
+    /// `UET_TRIMMED_LASTHOP`: the last switch trimmed the packet.
+    TrimmedLastHop = 2,
+}
+
+/// The NACK of selective recovery. `acknowledgment` is the PSN of the packet that the sender must
+/// send again.
+#[repr(C)]
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct RoceSelectiveNackHeader {
+    pub acknowledgment: u64,
+    pub echoed_sent_time_ns: u64,
+    pub acknowledged_bytes: u32,
+    pub ce_echo: bool,
+    pub reason: RoceNackReason,
+    /// The packet was a retransmission.
+    pub retransmission: bool,
+}
+
+/// The fingerprint of a run hashes this text. Without packet trimming it is the text of a
+/// [`RoceAckHeader`], which this NACK carried before it had a header of its own.
+impl std::fmt::Debug for RoceSelectiveNackHeader {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut header = formatter.debug_struct("RoceAckHeader");
+        header
+            .field("acknowledgment", &self.acknowledgment)
+            .field("echoed_sent_time_ns", &self.echoed_sent_time_ns)
+            .field("acknowledged_bytes", &self.acknowledged_bytes)
+            .field("ce_echo", &self.ce_echo);
+        if self.reason != RoceNackReason::Missing || self.retransmission {
+            header
+                .field("reason", &self.reason)
+                .field("retransmission", &self.retransmission);
+        }
+        header.finish()
+    }
+}
+
+/// RoCE data that a switch cut down to its headers. The packet keeps its congestion mark.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RoceTrimmedHeader {
+    pub psn: u64,
+    pub sent_time_ns: u64,
+    pub retransmission: bool,
+    /// The last switch of the path trimmed it.
+    pub last_hop: bool,
+}
+
+/// The ACK of a queue pair with NSCC. Packets are named by their ordinals.
+///
+/// `meta` packs the received bytes in units of 256 (bits `0..24`), the ECN echo (bit `24`) and
+/// whether the acknowledged packet was a retransmission (bit `25`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RoceNsccAckHeader {
+    pub sack_bitmap: u64,
+    /// The first packet that has not arrived.
+    pub expected_ord: u32,
+    /// The packet that caused this ACK.
+    pub trigger_ord: u32,
+    /// The send time of that packet plus the time between its arrival and this ACK, modulo 2^32.
+    pub sent_plus_service_ns: u32,
+    pub meta: u32,
+}
+
+/// The ACK of a TCP flow with selective acknowledgments. Its blocks do not fit in a packet
+/// descriptor and travel in a table beside it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TcpSackAckHeader {
+    pub acknowledgment: u64,
+    pub echoed_sent_time_ns: u64,
+    /// The number of blocks, at most four (RFC 2018 §3).
+    pub block_count: u8,
+}
+
 /// Swift data packet metadata (24 B). `t1_ns` is stamped at sender host `TxReady`
 /// (`departed = true`).
 #[repr(C)]
@@ -1774,7 +1858,7 @@ pub enum PacketKind {
     RoceSelectiveAck(crate::RoceSelectiveAckHeader) = 13,
     /// Targeted selective NACK naming the specific missing byte PSN in `acknowledgment`
     /// (UE 1.0.2 §§3.5.12.7, 3.5.15.2).
-    RoceSelectiveNack(RoceAckHeader) = 14,
+    RoceSelectiveNack(RoceSelectiveNackHeader) = 14,
     /// Swift data packet carrying PSN and wire-departure timestamp `T1`.
     SwiftData(SwiftDataHeader) = 15,
     /// Swift cumulative ACK carrying frontier, echoed `T1`, turnaround `T3 - T2`, and RX level.
@@ -1795,6 +1879,12 @@ pub enum PacketKind {
     HpccNack(RoceAckHeader) = 23,
     /// A source-local zero-byte token of an HPCC pacer. Never enqueued or transmitted.
     HpccPacingTimer = 24,
+    /// RoCE data that a switch trimmed. It travels on as data does.
+    RoceTrimmed(RoceTrimmedHeader) = 25,
+    /// Selective ACK that also carries the signals of NSCC.
+    RoceNsccAck(RoceNsccAckHeader) = 26,
+    /// TCP cumulative ACK with selective acknowledgment blocks.
+    TcpSackAck(TcpSackAckHeader) = 27,
 }
 
 impl PartialEq for PacketKind {
@@ -1815,16 +1905,19 @@ impl PartialEq for PacketKind {
             (Self::RoceData(a), Self::RoceData(b)) => a == b,
             (Self::RoceAck(a), Self::RoceAck(b))
             | (Self::RoceNack(a), Self::RoceNack(b))
-            | (Self::RoceSelectiveNack(a), Self::RoceSelectiveNack(b))
             | (Self::HpccAck(a), Self::HpccAck(b))
             | (Self::HpccNack(a), Self::HpccNack(b)) => a == b,
             (Self::RoceSelectiveAck(a), Self::RoceSelectiveAck(b)) => a == b,
+            (Self::RoceSelectiveNack(a), Self::RoceSelectiveNack(b)) => a == b,
             (Self::CreditReturn(a), Self::CreditReturn(b)) => a == b,
             (Self::SwiftData(a), Self::SwiftData(b)) => a == b,
             (Self::SwiftAck(a), Self::SwiftAck(b))
             | (Self::SwiftNack(a), Self::SwiftNack(b))
             | (Self::SwiftResourceNack(a), Self::SwiftResourceNack(b)) => a == b,
             (Self::HpccData(a), Self::HpccData(b)) => a == b,
+            (Self::RoceTrimmed(a), Self::RoceTrimmed(b)) => a == b,
+            (Self::RoceNsccAck(a), Self::RoceNsccAck(b)) => a == b,
+            (Self::TcpSackAck(a), Self::TcpSackAck(b)) => a == b,
             _ => false,
         }
     }
@@ -1840,6 +1933,7 @@ impl PacketKind {
                 | Self::RoceData(_)
                 | Self::SwiftData(_)
                 | Self::HpccData(_)
+                | Self::RoceTrimmed(_)
         )
     }
 
@@ -1868,6 +1962,8 @@ impl PacketKind {
                 | Self::SwiftResourceNack(_)
                 | Self::HpccAck(_)
                 | Self::HpccNack(_)
+                | Self::RoceNsccAck(_)
+                | Self::TcpSackAck(_)
         )
     }
 
@@ -1930,6 +2026,9 @@ impl PacketKind {
             Self::HpccAck(_) => 22,
             Self::HpccNack(_) => 23,
             Self::HpccPacingTimer => 24,
+            Self::RoceTrimmed(_) => 25,
+            Self::RoceNsccAck(_) => 26,
+            Self::TcpSackAck(_) => 27,
         }
     }
 }
@@ -2219,6 +2318,31 @@ mod tests {
                 expected.trim_end_matches(" }")
             )
         );
+    }
+
+    #[test]
+    fn a_nack_without_a_reason_prints_as_a_roce_ack() {
+        let nack = super::RoceSelectiveNackHeader {
+            acknowledgment: 5,
+            echoed_sent_time_ns: 6,
+            acknowledged_bytes: 7,
+            ce_echo: true,
+            reason: super::RoceNackReason::Missing,
+            retransmission: false,
+        };
+        let ack = super::RoceAckHeader {
+            acknowledgment: 5,
+            echoed_sent_time_ns: 6,
+            acknowledged_bytes: 7,
+            ce_echo: true,
+        };
+        assert_eq!(format!("{nack:?}"), format!("{ack:?}"));
+        assert_eq!(format!("{nack:#?}"), format!("{ack:#?}"));
+        let trimmed = super::RoceSelectiveNackHeader {
+            reason: super::RoceNackReason::Trimmed,
+            ..nack
+        };
+        assert_ne!(format!("{trimmed:?}"), format!("{ack:?}"));
     }
 
     #[cfg(target_pointer_width = "64")]

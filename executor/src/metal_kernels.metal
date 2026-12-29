@@ -2821,6 +2821,10 @@ inline ulong cubic_window_scaled(ulong w_max_scaled, ulong k_ns, ulong elapsed_n
     );
 }
 
+#include "kernels/trim.inc"
+#include "kernels/nscc.inc"
+#include "kernels/sack.inc"
+#include "kernels/bbr.inc"
 inline ulong controller_cwnd_bytes(const thread ulong *control) {
     return control[CTL_KIND] == 0
         ? control[CTL_CWND]
@@ -4024,6 +4028,9 @@ inline uint spray_permute_in_epoch(uint domain, uint i, uint offset, bool desc) 
 }
 #endif
 
+#include "kernels/plb.inc"
+#include "kernels/falcon.inc"
+#include "kernels/adaptive.inc"
 // The mechanisms kernel also routes RoCE data (kind 7) on the forward path.
 inline bool flow_route_mechanisms(
     const thread ulong *packet,

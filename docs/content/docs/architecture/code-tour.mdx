@@ -44,6 +44,8 @@ Parallel execution:
 - `executor/src/cpu.rs`: the multicore engine: whole-LP ownership and the workers' indexes of pending LPs. `cpu/start.rs` builds the LPs, `cpu/rounds.rs` holds the round loops of the workers and the coordinator, `cpu/pool.rs` their threads and channels, `cpu/end.rs` the assembly of the result, and `cpu/partitioned.rs` the use of the same workers by one partition.
 - `executor/src/metal.rs` and `executor/src/metal_kernels.metal`: Metal planning, execution, retry, gather, and readback.
 - `executor/src/cuda.rs` and `executor/src/cuda_kernels.cu`: CUDA planning, execution, retry, gather, and readback.
+- `executor/src/kernel_modules.rs`: the builds of the kernels, one row each: the mechanisms it contains and its name. The build script and both backends read it.
+- `executor/src/kernels/`: kernel text that Metal and CUDA share, one file per protocol. The files are empty until their protocols are added.
 - `executor/src/device_sizing.rs`: shared arena sizing.
 - `executor/src/stage_sizing.rs`: the stage-aware (width) and window-aware bounds the planners apply to stage flows.
 - `executor/src/device_pfc.rs`: the device PFC rows, with the sets of RoCE senders that wait at the card of a host.

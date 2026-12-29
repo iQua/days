@@ -323,7 +323,7 @@ theorem marks_data {kept : Kept} {q : image.SwitchQueueState} {bytes : U64} {n :
     rcases ite_eq_iff.mp (Option.some.inj h) with ⟨_, no⟩ | ⟨_, h⟩
     · cases no
     rcases ite_eq_iff.mp h with ⟨capable, _⟩ | ⟨_, no⟩
-    · rcases (QueueProof.capable_iff packet.kind).mp capable.1 with h | ⟨_, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ <;> rw [h] <;> rfl
+    · rcases (QueueProof.capable_iff packet.kind).mp capable.1 with h | ⟨_, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ <;> rw [h] <;> rfl
     · cases no
 
 theorem named_left {x : Rust} {queue busy : List Nat} (named : Named x (queue ++ busy)) : Named x queue := by

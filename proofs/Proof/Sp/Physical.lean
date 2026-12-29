@@ -47,12 +47,12 @@ in service at the checkpoint. No intended class is supplied. -/
 def TrafficAt (f : FlowDescriptor) (slots : Slots) (starts : List Nat) (d : PacketDescriptor)
     (link : LinkId) : Prop :=
   match d.kind with
-  | .Data | .RoceData _ | .SwiftData _ | .TcpData _ | .HpccData _ => link ∈ f.route.val
+  | .Data | .RoceData _ | .SwiftData _ | .TcpData _ | .HpccData _ | .RoceTrimmed _ => link ∈ f.route.val
   | .DcqcnCnp _ | .RoceAck _ | .RoceNack _ | .RoceSelectiveAck _ | .RoceSelectiveNack _
   | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _
   | .HpccAck _ | .HpccNack _ =>
     link ∈ f.reverse_route.val
-  | .TcpAck _ => f.feedback_priority = f.priority
+  | .TcpAck _ | .RoceNsccAck _ | .TcpSackAck _ => f.feedback_priority = f.priority
   | .Feedback =>
     (∃ j, 1 ≤ j ∧ f.reverse_route.val[j]? = some link ∧ ∃ k ∈ starts, k ≤ j) ∨
       (link ∈ f.reverse_route.val ∧ slots link = some (some d))
@@ -108,7 +108,7 @@ theorem physical_refines (safe : ReservedFrom f slots starts 1)
   case Feedback =>
     obtain ⟨rev, hc⟩ := feedback admitted
     simp [rev, hc]
-  case TcpAck => exact False.elim (eq admitted)
+  case TcpAck | RoceNsccAck | TcpSackAck => exact False.elim (eq admitted)
   all_goals first
     | rw [ite_eq_right (data admitted)]; simpa [tag, FlowDescriptor.packet_priority] using run
     | rw [ite_eq_left admitted]; simpa [tag, FlowDescriptor.packet_priority] using run

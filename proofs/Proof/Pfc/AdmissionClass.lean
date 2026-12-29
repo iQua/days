@@ -54,6 +54,9 @@ def packetTag : PacketKind → String
   | .SwiftResourceNack _ => "swift_resource_nack"
   | .SwiftPacingTimer => "swift_pacing_timer"
   | .SwiftDrainTimer => "swift_drain_timer"
+  | .RoceTrimmed _ => "roce_trimmed"
+  | .RoceNsccAck _ => "roce_nscc_ack"
+  | .TcpSackAck _ => "tcp_sack_ack"
 
 /-- Traffic uses the monitored queue rule directly. Its four excluded
 tags receive the total replay classifier's data class. -/

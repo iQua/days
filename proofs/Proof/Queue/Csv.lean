@@ -26,6 +26,7 @@ theorem packet_kind_exists (s x : String) (h : parsePacketKind s = .ok x) :
   · exact ⟨.RoceData ⟨0#u64, 0#u64, false⟩, rfl⟩
   · exact ⟨.SwiftData ⟨0#u64, 0#u64, false, false⟩, rfl⟩
   · exact ⟨.HpccData ⟨0#u64, 0#u64, 0#u32, false⟩, rfl⟩
+  · exact ⟨.RoceTrimmed ⟨0#u64, 0#u64, false, false⟩, rfl⟩
   · exact ⟨.Feedback, rfl⟩
   · exact ⟨.TcpAck ⟨0#u64, 0#u64, 0#u64⟩, rfl⟩
   · exact ⟨.Pfc ⟨0#u64, 0#u8, false⟩, rfl⟩
@@ -33,7 +34,7 @@ theorem packet_kind_exists (s x : String) (h : parsePacketKind s = .ok x) :
   · exact ⟨.RoceAck ⟨0#u64, 0#u64, 0#u32, false⟩, rfl⟩
   · exact ⟨.RoceNack ⟨0#u64, 0#u64, 0#u32, false⟩, rfl⟩
   · exact ⟨.RoceSelectiveAck ⟨0#u64, 0#u64, 0#i32, 0#u16, false⟩, rfl⟩
-  · exact ⟨.RoceSelectiveNack ⟨0#u64, 0#u64, 0#u32, false⟩, rfl⟩
+  · exact ⟨.RoceSelectiveNack ⟨0#u64, 0#u64, 0#u32, false, .Missing, false⟩, rfl⟩
   · exact ⟨.RocePacingTimer, rfl⟩
   · exact ⟨.HpccAck ⟨0#u64, 0#u64, 0#u32, false⟩, rfl⟩
   · exact ⟨.HpccNack ⟨0#u64, 0#u64, 0#u32, false⟩, rfl⟩
@@ -44,6 +45,8 @@ theorem packet_kind_exists (s x : String) (h : parsePacketKind s = .ok x) :
   · exact ⟨.SwiftResourceNack ⟨0#u64, 0#u64, 0#u64⟩, rfl⟩
   · exact ⟨.SwiftPacingTimer, rfl⟩
   · exact ⟨.SwiftDrainTimer, rfl⟩
+  · exact ⟨.RoceNsccAck ⟨0#u64, 0#u32, 0#u32, 0#u32, 0#u32⟩, rfl⟩
+  · exact ⟨.TcpSackAck ⟨0#u64, 0#u64, 0#u8⟩, rfl⟩
   · contradiction
 
 theorem parsed_kind (line : Nat) (idx : _root_.Std.HashMap String Nat) (fields : Array String)

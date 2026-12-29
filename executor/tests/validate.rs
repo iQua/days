@@ -1968,6 +1968,56 @@ fn a_timer_token_without_its_queue_pair_is_refused() {
     }
 }
 
+/// The packet kinds of the protocols that are not implemented yet.
+#[test]
+fn packets_of_reserved_kinds_are_refused_by_name() {
+    use days_executor::{PacketKind, RoceNsccAckHeader, RoceTrimmedHeader, TcpSackAckHeader};
+    let kinds = [
+        (
+            PacketKind::RoceTrimmed(RoceTrimmedHeader {
+                psn: 0,
+                sent_time_ns: 0,
+                retransmission: false,
+                last_hop: false,
+            }),
+            "roce_trimmed needs packet trimming",
+        ),
+        (
+            PacketKind::RoceNsccAck(RoceNsccAckHeader {
+                sack_bitmap: 0,
+                expected_ord: 0,
+                trigger_ord: 0,
+                sent_plus_service_ns: 0,
+                meta: 0,
+            }),
+            "roce_nscc_ack needs NSCC",
+        ),
+        (
+            PacketKind::TcpSackAck(TcpSackAckHeader {
+                acknowledgment: 0,
+                echoed_sent_time_ns: 0,
+                block_count: 0,
+            }),
+            "tcp_sack_ack needs TCP selective acknowledgments",
+        ),
+    ];
+    let mut image = valid_image();
+    for (kind, needs) in kinds {
+        image.initial_packets[0].kind = kind;
+        for backend in [
+            Backend::Scalar,
+            Backend::Cpu { workers: 1 },
+            Backend::Metal,
+            Backend::Cuda,
+        ] {
+            assert_eq!(
+                rejection(&image, backend),
+                format!("packet PayloadId(0) of kind {needs}, which no engine supports yet")
+            );
+        }
+    }
+}
+
 /// The checks of the switch ports, in the order in which they apply to one port.
 #[test]
 fn switch_port_refusals_keep_their_messages_and_precedence() {

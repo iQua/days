@@ -17,14 +17,14 @@ open RustTime DaysExecutor
     each timer token has the pinned kind. Header fields that a transmission may
     stamp are left out. -/
 def kindOf : image.PacketKind → PacketKind
-  | .Data | .TcpData _ | .RoceData _ | .SwiftData _ | .HpccData _ => .data
+  | .Data | .TcpData _ | .RoceData _ | .SwiftData _ | .HpccData _ | .RoceTrimmed _ => .data
   | .Pfc h => .pfc ⟨h.controlled_link.val, h.priority.val, h.pause⟩
   | .CreditReturn h => .pfc ⟨h.controlled_link.val, 0, false⟩
   | .RocePacingTimer | .SwiftPacingTimer | .SwiftDrainTimer | .HpccPacingTimer => .rocePacingTimer
   | .StageNotify => .stageNotify
   | .Feedback | .TcpAck _ | .DcqcnCnp _ | .RoceAck _ | .RoceNack _ | .RoceSelectiveAck _
   | .RoceSelectiveNack _ | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ | .HpccAck _
-  | .HpccNack _ => .feedback
+  | .HpccNack _ | .RoceNsccAck _ | .TcpSackAck _ => .feedback
 
 end DispatchProof.HostArm
 

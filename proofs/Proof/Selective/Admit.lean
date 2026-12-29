@@ -321,7 +321,7 @@ theorem validate_selective_packet_admits_ack
 
 theorem validate_selective_packet_admits_nack
     {pkt : PacketDescriptor} {g : FlowGeneratorState} {r : RoceGenerator}
-    {s : RoceSelectiveSenderState} {peer : RoceSelectiveReceiverState} {hdr : RoceAckHeader}
+    {s : RoceSelectiveSenderState} {peer : RoceSelectiveReceiverState} {hdr : RoceSelectiveNackHeader}
     (hkind : g.kind = .Roce r) (hpk : pkt.kind = .RoceSelectiveNack hdr)
     (hmtu : 0 < r.pacer.mtu_bytes.val)
     (hval : validate.selective.packet pkt g s peer = ok (.Ok ())) :

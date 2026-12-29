@@ -1634,6 +1634,8 @@ fn validate_credit<'image>(
                 | PacketKind::SwiftResourceNack(_)
                 | PacketKind::HpccAck(_)
                 | PacketKind::HpccNack(_)
+                | PacketKind::RoceNsccAck(_)
+                | PacketKind::TcpSackAck(_)
         ) {
             reverse_route_flows.insert(packet.flow);
         }
@@ -8766,7 +8768,8 @@ pub(crate) fn packet_route(flow: &FlowDescriptor, packet_kind: PacketKind) -> &[
         | PacketKind::TcpData(_)
         | PacketKind::RoceData(_)
         | PacketKind::SwiftData(_)
-        | PacketKind::HpccData(_) => &flow.route,
+        | PacketKind::HpccData(_)
+        | PacketKind::RoceTrimmed(_) => &flow.route,
         PacketKind::Feedback
         | PacketKind::TcpAck(_)
         | PacketKind::Pfc(_)
@@ -8780,7 +8783,9 @@ pub(crate) fn packet_route(flow: &FlowDescriptor, packet_kind: PacketKind) -> &[
         | PacketKind::SwiftNack(_)
         | PacketKind::SwiftResourceNack(_)
         | PacketKind::HpccAck(_)
-        | PacketKind::HpccNack(_) => &flow.reverse_route,
+        | PacketKind::HpccNack(_)
+        | PacketKind::RoceNsccAck(_)
+        | PacketKind::TcpSackAck(_) => &flow.reverse_route,
         PacketKind::RocePacingTimer
         | PacketKind::StageNotify
         | PacketKind::SwiftPacingTimer
@@ -8796,6 +8801,7 @@ fn packet_terminal(flow: &FlowDescriptor, packet_kind: PacketKind) -> NodeId {
         | PacketKind::RoceData(_)
         | PacketKind::HpccData(_)
         | PacketKind::SwiftData(_)
+        | PacketKind::RoceTrimmed(_)
         | PacketKind::StageNotify
         | PacketKind::SwiftDrainTimer => flow.target,
         PacketKind::Feedback
@@ -8814,6 +8820,8 @@ fn packet_terminal(flow: &FlowDescriptor, packet_kind: PacketKind) -> NodeId {
         | PacketKind::SwiftPacingTimer
         | PacketKind::HpccAck(_)
         | PacketKind::HpccNack(_)
+        | PacketKind::RoceNsccAck(_)
+        | PacketKind::TcpSackAck(_)
         | PacketKind::HpccPacingTimer => flow.source,
     }
 }

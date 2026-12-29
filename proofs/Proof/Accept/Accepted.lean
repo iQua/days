@@ -218,6 +218,31 @@ theorem Noted.carried (noted : Noted im last) : Carried im := by
   obtain ⟨E, F, _, frame, _, f, _, first, _, run, _⟩ := noted
   exact ⟨E, _, _, F, _, _, _, _, frame, _, _, _, _, f, _, _, _, run, fun q _ is => token_sent (by simpa [reads] using is)⟩
 
+/-- **No packet is trimmed** (`packets::unsupported`). -/
+theorem Noted.whole (noted : Noted im last) : ∀ d ∈ im.initial_packets.val, ∀ h, d.kind ≠ .RoceTrimmed h := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, run, _⟩ := noted
+  intro q mem h is
+  obtain ⟨x, y, _, _, _, here, _⟩ := (packets_run run).each q mem
+  unfold Judged validate.packets.packet at here
+  obtain ⟨own, _, here⟩ := Completion.bound here
+  cases own with
+  | true =>
+    obtain ⟨token, run, here⟩ := Completion.bound here
+    cases token with
+    | false => simp at here
+    | true =>
+    unfold validate.senders.compute_token at run
+    obtain ⟨_, _, run⟩ := Completion.bound run
+    split at run
+    · split at run
+      · obtain ⟨plain, kind, run⟩ := Completion.bound run
+        cases plain with
+        | false => simp at run
+        | true => rw [is] at kind; exact nomatch Completion.same kind
+      · simp at run
+    · simp at run
+  | false => simp [is, validate.packets.unsupported] at here
+
 /-- **Only data and the ACK of a DCTCP receiver have the ECN bit** (`placement::may_mark`). -/
 theorem Noted.marks (noted : Noted im last) : ∀ d ∈ im.initial_packets.val, d.ecn_marked = true → (kindOf d.kind).carriesMark = true := by
   obtain ⟨_, _, _, _, _, _, _, _, _, run, _⟩ := noted
@@ -244,6 +269,11 @@ theorem Noted.marks (noted : Noted im last) : ∀ d ∈ im.initial_packets.val, 
           | _ => rw [k] at kind; exact nomatch Completion.same kind
       · simp at is
     · simp at is
+  | false =>
+  simp only [Bool.false_eq_true, ↓reduceIte] at here
+  obtain ⟨odd, _, here⟩ := Completion.bound here
+  cases odd with
+  | true => simp at here
   | false =>
   simp only [Bool.false_eq_true, ↓reduceIte, mark] at here
   obtain ⟨timer, _, here⟩ := Completion.bound here
@@ -438,7 +468,7 @@ theorem Accepted.arriving (a : Accepted HPCC SPRAY SWIFT im last) :
 theorem Accepted.sequenced (a : Accepted HPCC SPRAY SWIFT im last) : Sequenced im := a.typed.sequenced a.streamed a.fit
 
 theorem Accepted.bounds (a : Accepted HPCC SPRAY SWIFT im last) : Bound im :=
-  { a.bound with segments := a.typed.segments a.fit a.swifts a.lone, paused := a.metered.sound a.sets, ascending := a.carded.ascending }
+  { a.bound with segments := a.typed.segments a.fit a.swifts a.lone a.packets.whole, paused := a.metered.sound a.sets, ascending := a.carded.ascending }
 
 /-- **What `validate_spray_image` checked**, as the theorems about a sprayed run ask for it. -/
 theorem Accepted.spraying (a : Accepted HPCC SPRAY SWIFT im last) : Sprayable im :=

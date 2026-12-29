@@ -235,8 +235,9 @@ theorem sender_once (lone : Start.Lone im) {s t : image.HostState} (ms : s ∈ i
   cases Option.some.inj (one.symm.trans two)
   exact ⟨rfl, Option.some.inj (at'.symm.trans there)⟩
 
-/-- **The data of a TCP flow is TCP segments.** -/
-theorem Typed.segments (c : Typed im) (fit : Fit im) (swifts : Swifts im) (lone : Lone im) : ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data →
+/-- **The data of a TCP flow is TCP segments.** `packets::unsupported` refuses trimmed data. -/
+theorem Typed.segments (c : Typed im) (fit : Fit im) (swifts : Swifts im) (lone : Lone im)
+    (whole : ∀ q ∈ im.initial_packets.val, ∀ h, q.kind ≠ .RoceTrimmed h) : ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data →
     ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, g.flow = q.flow → (∃ t, g.kind = .Tcp t) → ∃ d, q.kind = .TcpData d := by
   rintro q mq data s ms g mg flow ⟨t, tcp⟩
   have check := fit q mq s ms g mg flow
@@ -254,6 +255,7 @@ theorem Typed.segments (c : Typed im) (fit : Fit im) (swifts : Swifts im) (lone 
     rw [tcp] at run
     cases same run
   case HpccData => obtain ⟨_, other, _⟩ := check; cases tcp.symm.trans other
+  case RoceTrimmed h => exact absurd is (whole q mq h)
 
 /-- The engine finds the flow of each sender. -/
 theorem sourced_of {im : Image} (hosts : Slots.Exact .Host im.nodes.val im.host_states.val.length) (sends : Sends im) :

@@ -41,6 +41,9 @@ pub mod ecn_ramp;
 pub mod event;
 mod fel;
 pub mod image;
+// `build.rs` and each backend use a part of it.
+#[allow(dead_code)]
+mod kernel_modules;
 mod mechanism_trace;
 
 /// Shared vocabulary for the lowering manifest and the runtime stage certificate.
@@ -63,6 +66,7 @@ pub mod metal;
 pub mod model;
 pub mod nvls;
 mod packet_store;
+mod packet_words;
 pub mod partition;
 pub mod phase_marks;
 #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
@@ -164,12 +168,13 @@ pub use image::{
     FlowGeneratorState, GeneratorFeedbackState, GeneratorStatus, GeneratorTermination,
     HostLinkExtra, HostPfcState, HostState, LinkDescriptor, NodeDescriptor, PacketDescriptor,
     PacketKind, PfcHeader, PfcIngressState, PfcQueueState, RateGenerator, RemoteChannel,
-    RoceAckHeader, RoceCongestionControl, RoceDataHeader, RoceGenerator, RoceNackMark, RocePacer,
-    RoceReceiverState, ScheduledEmission, SeededCollective, SimulationImage, StageDependencies,
+    RoceAckHeader, RoceCongestionControl, RoceDataHeader, RoceGenerator, RoceNackMark,
+    RoceNackReason, RoceNsccAckHeader, RocePacer, RoceReceiverState, RoceSelectiveNackHeader,
+    RoceTrimmedHeader, ScheduledEmission, SeededCollective, SimulationImage, StageDependencies,
     StageOperation, StagePredecessors, StageRole, StageStream, SwiftAckHeader, SwiftDataHeader,
     SwiftGenerator, SwiftHostReceivers, SwiftReceiverState, SwiftRxReservation, SwitchLinkControl,
     SwitchQueueState, SwitchState, TcpAckHeader, TcpDataHeader, TcpGenerator, TcpReceiveRange,
-    TcpReceiverState, TcpReceivers, TcpTimerState, default_propagation_ns,
+    TcpReceiverState, TcpReceivers, TcpSackAckHeader, TcpTimerState, default_propagation_ns,
 };
 pub use mechanism_trace::{
     CollectiveActivationCause, CollectiveProgressRecord, CollectiveStageKind, CollectiveTraceError,

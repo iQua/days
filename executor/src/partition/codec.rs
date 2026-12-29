@@ -15,6 +15,7 @@
 //! decoder checks the arrival phase, packet kind and metadata before import.
 
 use crate::device_event_record::CHANNEL_EVENT_WORDS;
+use crate::packet_words;
 use crate::scalar::ExecutionError;
 use crate::{
     CreditReturnHeader, DcqcnCnpHeader, Event, EventKey, EventKind, FlowId, HpccDataHeader, LinkId,
@@ -144,7 +145,6 @@ fn packet_metadata(kind: PacketKind) -> [u64; 3] {
         ],
         PacketKind::RoceAck(header)
         | PacketKind::RoceNack(header)
-        | PacketKind::RoceSelectiveNack(header)
         | PacketKind::HpccAck(header)
         | PacketKind::HpccNack(header) => [
             header.acknowledgment,
@@ -173,6 +173,10 @@ fn packet_metadata(kind: PacketKind) -> [u64; 3] {
         | PacketKind::SwiftResourceNack(header) => {
             [header.acknowledgment, header.t1_ns, header.meta]
         }
+        PacketKind::RoceSelectiveNack(header) => packet_words::roce_selective_nack_words(header),
+        PacketKind::RoceTrimmed(header) => packet_words::roce_trimmed_words(header),
+        PacketKind::RoceNsccAck(header) => packet_words::roce_nscc_ack_words(header),
+        PacketKind::TcpSackAck(header) => packet_words::tcp_sack_ack_words(header),
     }
 }
 
@@ -203,6 +207,7 @@ fn decode_packet_kind(code: u64, metadata: &[u64]) -> Result<PacketKind, Executi
                 "a selective RoCE ACK's metadata word is corrupt",
             ))
     };
+    let corrupt = ExecutionError::InvalidFrame("a record's packet kind or its metadata is invalid");
     match code {
         0 => Ok(PacketKind::Data),
         1 => Ok(PacketKind::Feedback),
@@ -240,7 +245,9 @@ fn decode_packet_kind(code: u64, metadata: &[u64]) -> Result<PacketKind, Executi
             }))
         }
         13 => roce_selective_ack().map(PacketKind::RoceSelectiveAck),
-        14 => roce_ack().map(PacketKind::RoceSelectiveNack),
+        14 => packet_words::roce_selective_nack_of_words(metadata)
+            .map(PacketKind::RoceSelectiveNack)
+            .ok_or(corrupt),
         15 if metadata[2] <= 3 => Ok(PacketKind::SwiftData(SwiftDataHeader {
             psn: metadata[0],
             t1_ns: metadata[1],
@@ -279,17 +286,28 @@ fn decode_packet_kind(code: u64, metadata: &[u64]) -> Result<PacketKind, Executi
         22 => roce_ack().map(PacketKind::HpccAck),
         23 => roce_ack().map(PacketKind::HpccNack),
         24 if metadata == [0, 0, 0] => Ok(PacketKind::HpccPacingTimer),
-        _ => Err(ExecutionError::InvalidFrame(
-            "a record's packet kind or its metadata is invalid",
-        )),
+        25 => packet_words::roce_trimmed_of_words(metadata)
+            .map(PacketKind::RoceTrimmed)
+            .ok_or(corrupt),
+        26 => packet_words::roce_nscc_ack_of_words(metadata)
+            .map(PacketKind::RoceNsccAck)
+            .ok_or(corrupt),
+        27 => packet_words::tcp_sack_ack_of_words(metadata)
+            .map(PacketKind::TcpSackAck)
+            .ok_or(corrupt),
+        _ => Err(corrupt),
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::{
+        RoceNackReason, RoceNsccAckHeader, RoceSelectiveNackHeader, RoceTrimmedHeader,
+        TcpSackAckHeader,
+    };
 
-    /// One packet of every kind code (0 to 14, code 6 retired), with non-zero metadata where the
+    /// One packet of every kind code (0 to 27, code 6 retired), with non-zero metadata where the
     /// kind has any, and the synthetic descriptor the device readback builds for a TCP timeout
     /// (`cuda.rs` `timer_packet_for`: no flow, zero bytes, a retransmitted `TcpData`).
     pub(crate) fn every_packet_kind() -> Vec<PacketDescriptor> {
@@ -344,11 +362,13 @@ pub(crate) mod tests {
                 sack_offset: 0,
                 ce_echo: true,
             }),
-            PacketKind::RoceSelectiveNack(RoceAckHeader {
+            PacketKind::RoceSelectiveNack(RoceSelectiveNackHeader {
                 acknowledgment: 63_000,
                 echoed_sent_time_ns: 0,
                 acknowledged_bytes: 64,
                 ce_echo: true,
+                reason: RoceNackReason::TrimmedLastHop,
+                retransmission: true,
             }),
             PacketKind::SwiftData(SwiftDataHeader {
                 psn: 8_000,
@@ -373,6 +393,43 @@ pub(crate) mod tests {
             }),
             PacketKind::SwiftPacingTimer,
             PacketKind::SwiftDrainTimer,
+            PacketKind::HpccData(HpccDataHeader {
+                psn: 9_000,
+                sent_time_ns: 5_555,
+                payload_bytes: 1_000,
+                retransmission: true,
+            }),
+            PacketKind::HpccAck(RoceAckHeader {
+                acknowledgment: 9_000,
+                echoed_sent_time_ns: 5_555,
+                acknowledged_bytes: 1_000,
+                ce_echo: false,
+            }),
+            PacketKind::HpccNack(RoceAckHeader {
+                acknowledgment: 9_000,
+                echoed_sent_time_ns: 5_555,
+                acknowledged_bytes: 1_000,
+                ce_echo: true,
+            }),
+            PacketKind::HpccPacingTimer,
+            PacketKind::RoceTrimmed(RoceTrimmedHeader {
+                psn: 72_000,
+                sent_time_ns: 2_222,
+                retransmission: false,
+                last_hop: true,
+            }),
+            PacketKind::RoceNsccAck(RoceNsccAckHeader {
+                sack_bitmap: u64::MAX,
+                expected_ord: 7,
+                trigger_ord: u32::MAX,
+                sent_plus_service_ns: 0x8000_0001,
+                meta: 0x03ff_ffff,
+            }),
+            PacketKind::TcpSackAck(TcpSackAckHeader {
+                acknowledgment: 18_000,
+                echoed_sent_time_ns: 1_111,
+                block_count: 4,
+            }),
         ];
         let mut packets = kinds
             .into_iter()
@@ -500,7 +557,7 @@ pub(crate) mod tests {
         };
         reject(&|bad| bad[1] = u64::from(u16::MAX) + 1);
         reject(&|bad| bad[7] = 6);
-        reject(&|bad| bad[7] = 25);
+        reject(&|bad| bad[7] = 28);
         reject(&|bad| bad[9] = 8);
         reject(&|bad| bad[10] = 2);
         let selective_ack = every_packet_kind()[12];

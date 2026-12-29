@@ -2107,7 +2107,8 @@ fn add_flow_route_capacities(
         | PacketKind::TcpData(_)
         | PacketKind::RoceData(_)
         | PacketKind::SwiftData(_)
-        | PacketKind::HpccData(_) => (flow.route.as_slice(), flow.target),
+        | PacketKind::HpccData(_)
+        | PacketKind::RoceTrimmed(_) => (flow.route.as_slice(), flow.target),
         PacketKind::Feedback
         | PacketKind::TcpAck(_)
         | PacketKind::Pfc(_)
@@ -2121,7 +2122,9 @@ fn add_flow_route_capacities(
         | PacketKind::SwiftNack(_)
         | PacketKind::SwiftResourceNack(_)
         | PacketKind::HpccAck(_)
-        | PacketKind::HpccNack(_) => (flow.reverse_route.as_slice(), flow.source),
+        | PacketKind::HpccNack(_)
+        | PacketKind::RoceNsccAck(_)
+        | PacketKind::TcpSackAck(_) => (flow.reverse_route.as_slice(), flow.source),
         PacketKind::RocePacingTimer
         | PacketKind::SwiftPacingTimer
         | PacketKind::SwiftDrainTimer
