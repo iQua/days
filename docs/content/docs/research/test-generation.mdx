@@ -47,8 +47,8 @@ The generator loop:
    rejection.
 5. Persist the outcome into the corpus.
 
-Campaigns currently support the **DCQCN, AQM, PFC, WFQ, DRR, and CUBIC**
-protocol families.
+Campaigns support nine protocol families: **DCQCN, AQM, PFC, DRR, WRR, WFQ, SP,
+TCP Reno and CUBIC**.
 
 ## Corpus management
 
@@ -67,7 +67,7 @@ Practical corpus strategies:
 - **Minimization**: shrink failing scenarios while preserving the same
   first failure (delta debugging), via the `minimize` subcommand.
 
-**Set-cover reduction** — selecting a minimal subset of accepted tests that
+**Set-cover reduction** — selecting a small subset of accepted tests that
 covers all reached coverpoints — is a method described in the paper; the
 current CLI does not expose a set-cover subcommand, so it is applied
 offline when needed.
@@ -75,4 +75,6 @@ offline when needed.
 Quantitative campaign results (coverpoint counts, goal-directed calibration
 hit rates, reduction factors) belong to the paper's evaluation; this tree
 does not pin those result artifacts, so this page states the mechanisms
-and leaves the numbers to the paper.
+and leaves the numbers to the paper. The tag
+[`leanguard-infocom27`](https://github.com/iQua/days/tree/leanguard-infocom27)
+holds the code for its experiments.

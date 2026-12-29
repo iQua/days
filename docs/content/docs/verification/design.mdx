@@ -47,18 +47,18 @@ reference transition.
 |---|---|
 | `days_tcp_check` | Days TCP v1 (Reno with NewReno recovery, and CUBIC) |
 | `days_sp_check` | Days Static Priority |
-| `days_mechanisms_check` | Days PFC, DRR, WRR, WFQ or FIFO transitions, TailDrop admission, or ECMP path selection (`pfc`, `drr`, `wrr`, `wfq`, `fifo`, `taildrop`, `ecmp`); `replay`: witness replay of sources, routes, service, admission, PFC and scheduling, over one run or a chain of checkpoint windows |
+| `days_mechanisms_check` | Days PFC, DRR, WRR, WFQ or FIFO transitions, TailDrop admission, ECMP path selection, or per-packet spraying (`pfc`, `drr`, `wrr`, `wfq`, `fifo`, `taildrop`, `ecmp`, `spray`); `replay`: witness replay of sources, routes, service, admission, PFC and scheduling, over one run or a chain of checkpoint windows |
 | `days_aqm_check` | Days AQM |
 | `days_dcqcn_check` | Days DCQCN |
 | `days_collective_check` | Days collective progress; `witnesses`: transport replay plus the collective graph rebuilt from the lowering tables |
-| `days_roce_check` | Days RoCE queue pairs (receiver, sender joined with DCQCN, cross-role); `witnesses`: TCP, DCQCN and RoCE replay from a witness directory |
+| `days_roce_check` | Days RoCE queue pairs with Go-back-N or selective recovery (receiver, sender joined with DCQCN, cross-role); `witnesses`: TCP, DCQCN and RoCE replay from a witness directory |
 | `days_collective_diff` | test only: the collective checker against its retained list-scan reference |
 | `days_aqm_diff` | test only: the Days AQM checker against its retained list-scan reference |
 | `days_witness_schema` | structural check of a witness directory (`run`, `events`, `packets`); no protocol claim |
 
 ## Checker cost
 
-A Days trace can run to tens of thousands of rows, so the replay passes of the RoCE, DCQCN,
+A Days trace can have more than 500,000 rows, so the replay passes of the RoCE, DCQCN,
 collective and AQM checkers keep their state in hash maps keyed by flow, queue or stage and do not
 search earlier rows per row: each row looks up its state in constant expected time, or, for the
 collective checker's TCP frontier, in an ordered map (log n). The total is not simply linear in
@@ -67,8 +67,7 @@ instant due before a row's bound, and the collective checker walks each row's pr
 and re-derives each seeded all-to-all's routing matrix, which draws `topk` experts for every token
 of every source. The whole
 checkers are not all linear: the AQM and collective checkers first sort their rows into canonical
-order (n log n), and `days_roce_check` checks its PFC companion with the Days PFC rules, whose
-continuity check searches the earlier rows of the PFC log. For AQM and collectives,
+order (n log n). For AQM and collectives,
 CI compares the optimized checkers with test-only list scans on every fixture and on
 generated mutants. See [Continuous integration](/docs/verification/leanguard#continuous-integration).
 
