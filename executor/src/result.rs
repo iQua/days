@@ -148,7 +148,7 @@ fn move_departures(
 ) {
     let mut i = 0;
     while i < rows.len() {
-        move_data(rows[i].1.payload, observed, moved);
+        move_packet(rows[i].1.payload, observed, moved);
         i += 1;
     }
 }
@@ -160,19 +160,19 @@ fn move_arrivals(
 ) {
     let mut i = 0;
     while i < rows.len() {
-        move_data(rows[i].1.payload, observed, moved);
+        move_packet(rows[i].1.payload, observed, moved);
         i += 1;
     }
 }
 
-/// Adds a packet of data. The others do not choose a path.
-fn move_data(
+/// Keep the choices of both data packets and the replies that echo them.
+fn move_packet(
     id: PayloadId,
     observed: &BTreeMap<PayloadId, PacketDescriptor>,
     moved: &mut BTreeSet<PayloadId>,
 ) {
     if let Some(packet) = observed.get(&id) {
-        if packet.kind.is_data() {
+        if crate::validate::spray::packet_needs_spray_choice(packet.kind) {
             moved.insert(id);
         }
     }

@@ -54,7 +54,7 @@ impl Counts for Degrees {
 
 /// An arrival via hop j-1 can wait for service at j. Starting service
 /// ends that dependency. Repeated hops across flows contribute one edge.
-fn path(
+pub(in crate::validate) fn path(
     edges: &mut impl Adjacency,
     degrees: &mut impl Counts,
     route: &[LinkId],

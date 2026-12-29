@@ -12,7 +12,6 @@ use crate::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum GeneratorTransport {
     Tcp,
-    Dcqcn,
     Roce,
     Swift,
     /// A constant source without a stage, and the size of its packets.
@@ -31,10 +30,8 @@ impl GeneratorTransport {
                 }
             }
             FlowGeneratorKind::Tcp(_) => Self::Tcp,
-            FlowGeneratorKind::Dcqcn(_) => Self::Dcqcn,
             FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_) => Self::Roce,
             FlowGeneratorKind::Swift(_) => Self::Swift,
-            FlowGeneratorKind::Rate(_) => Self::Other,
         }
     }
 
@@ -42,7 +39,6 @@ impl GeneratorTransport {
     pub(super) const fn serves(self, table: Self) -> bool {
         match table {
             Self::Tcp => matches!(self, Self::Tcp),
-            Self::Dcqcn => matches!(self, Self::Dcqcn),
             Self::Roce => matches!(self, Self::Roce),
             Self::Swift => matches!(self, Self::Swift),
             Self::Constant(_) | Self::Other => false,
@@ -221,7 +217,7 @@ pub(super) fn input(packet: &PacketDescriptor, source: NodeId, target: NodeId) -
     packet.kind.is_data() && target == source
 }
 
-/// A pending pacing timer has a timer token, or the next packet of an open-loop source or a stage.
+/// A pending pacing timer carries a queue-pair token, a compute packet or a stage notice.
 pub(super) fn tick(packet: &PacketDescriptor) -> bool {
     packet.kind.is_timer_token()
         || !packet.ecn_marked && matches!(packet.kind, PacketKind::Data | PacketKind::StageNotify)

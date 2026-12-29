@@ -313,14 +313,31 @@ theorem applyNack_one {c : Config} {nowNs : Nat} {nack : SelectiveNack} {s t : S
     exact ⟨rfl, rfl, rfl, fun _ => ⟨rfl, rfl⟩, fun x hx => Or.inr hx⟩
   · rename_i new
     simp only [Bool.or_eq_true, decide_eq_true_eq, not_or] at new
-    split at step
-    · simp only [exhaust, Option.some.injEq, Prod.mk.injEq] at step
-      obtain ⟨rfl, rfl⟩ := step
-      exact ⟨rfl, rfl, rfl, fun old => absurd old (by simp [new]), fun x hx => by simp [mem] at hx⟩
-    · simp only [Option.some.injEq, Prod.mk.injEq] at step
-      obtain ⟨rfl, rfl⟩ := step
-      refine ⟨rfl, rfl, rfl, fun old => absurd old (by simp [new]), fun x hx => ?_⟩
-      simp only [mem_insertOrd, Bool.or_eq_true, decide_eq_true_eq] at hx
-      exact hx
+    simp only [Option.some.injEq, Prod.mk.injEq] at step
+    obtain ⟨rfl, rfl⟩ := step
+    refine ⟨rfl, rfl, rfl, fun old => absurd old (by simp [new]), fun x hx => ?_⟩
+    simp only [mem_insertOrd, Bool.or_eq_true, decide_eq_true_eq] at hx
+    exact hx
+
+/-- The retry limit concerns expired timers only. Even at that limit a NACK
+for the first gap leaves the retry count and the exhaustion flag alone. -/
+theorem applyNack_no_retry {c : Config} {nowNs : Nat} {nack : SelectiveNack}
+    {s t : SelectiveSenderState} {timers : TimerChange}
+    (step : applyNack c nowNs nack s = some (t, timers)) :
+    t.retryCount = s.retryCount ∧ t.exhausted = s.exhausted ∧
+      (∀ d, timers.armedDeadlineNs = some d → d = nowNs + timeoutNs c s.retryCount) := by
+  unfold applyNack at step
+  dsimp only at step
+  split at step
+  · simp at step
+  split at step <;> simp only [Option.some.injEq, Prod.mk.injEq] at step <;>
+    obtain ⟨rfl, rfl⟩ := step <;> simp
+
+/-- Only an expiry advances the exponent. -/
+theorem applyTimeout_doubles {c : Config} {nowNs : Nat} {s : SelectiveSenderState}
+    (below : s.retryCount < c.retryLimit) :
+    (applyTimeout c nowNs s).2.armedDeadlineNs =
+      some (nowNs + timeoutNs c s.retryCount * 2) := by
+  simp [applyTimeout, Nat.not_le.mpr below, timeoutNs, Nat.pow_succ, Nat.mul_assoc]
 
 end SelectiveProof

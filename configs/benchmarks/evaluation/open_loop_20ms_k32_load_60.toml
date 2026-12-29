@@ -10,7 +10,7 @@
 # A 1,460 B payload and 80 B header occupy 1,540 B on the wire, or 123.2 ns
 # at 100 Gbit/s. Intervals round to whole nanoseconds. Across the four loads
 # the largest deviation is 0.098 percentage points at 60% (0.163% relative).
-# The GeDES token bucket stayed within 0.005% of nominal in relative terms.
+# The measured GeDES load was within 0.005% of the nominal load.
 #
 # The short budget would run out at 204,795 ns. For the full span,
 # emissions at 0, I, 2I, ... require N = floor(20000000 / 205) + 1 = 97,561

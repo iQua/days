@@ -27,9 +27,7 @@ def enteredOver (net : image.SimulationImage) (via : Option spray.DecodedPath) (
   let route := match via with
     | some path => path.links.val.take path.len.val
     | none => if forward kind then f.route.val else f.reverse_route.val
-  let terminal := match via with
-    | some _ => f.target
-    | none => if forward kind then f.target else f.source
+  let terminal := if forward kind then f.target else f.source
   match egress with
   | none => ledOver net terminal node route
   | some link =>
@@ -105,16 +103,19 @@ theorem entered {SPRAY : Bool} {x : Rust} {f : image.FlowDescriptor} {packet : i
     refine ⟨way, by simpa only [decodes, ite_true] using look, ?_⟩
     rcases way with _ | path
     swap
-    · obtain ⟨n, cut', run⟩ := bound run
-      cases same cut'
-      obtain ⟨route, cut, run⟩ := bound run
-      have cut := cut_links cut
+    · obtain ⟨d, data, run⟩ := bound run
       unfold enteredOver
-      dsimp only
-      rw [← cut]
-      cases egress with
-      | none => exact unnamed run
-      | some link => exact named run
+      rw [forward_of data]
+      cases d <;> simp only [Bool.false_eq_true, ite_false, ite_true] at run ⊢
+      all_goals
+        obtain ⟨n, cut', run⟩ := bound run
+        cases same cut'
+        obtain ⟨route, cut, run⟩ := bound run
+        have cut := cut_links cut
+        rw [← cut]
+        cases egress with
+        | none => exact unnamed run
+        | some link => exact named run
   all_goals
   obtain ⟨d, data, run⟩ := bound run
   unfold enteredOver

@@ -1,15 +1,14 @@
 import Proof.Dcqcn.Guard
+import Mathlib.Tactic.Tauto
 
-/-! The controller log, from the typed row to chronological replay.
-The replay argument adapts DcqcnHost/Replay and Record from the protocol
-campaign (97493f6f). Here the rows are the unreliable host specification's
-records. A tick's freeze bit comes from the transport, which the controller
-log alone cannot reconstruct. -/
+/-! The controller log, from a typed row to chronological replay. The RoCE
+sender supplies the freeze decision. Every controller for a flow continues
+from its own preceding state across interleaved events. -/
 
 namespace DcqcnProof.Trace
 
 open LeanGuard.Shared LeanGuard.Days LeanGuard.Days.DcqcnEventLog
-open DcqcnHostSpec (ControllerStep Continuous Grid)
+open DcqcnHostSpec (ControllerStep Continuous)
 
 theorem require_then {α : Type} (line : Nat) (c : Bool) (msg : String)
     (k : Unit → Except String α) (out : α) :
@@ -36,125 +35,63 @@ private theorem bind_unit {α : Type} (m : Except String Unit)
 
 private theorem checked (w : Row) (h : checkRow w = .ok ()) :
     Dcqcn.validConfig w.config ∧ Dcqcn.validState w.config w.before ∧
-    Dcqcn.validState w.config w.after ∧ w.boundNs = w.key.timeNs + min w.key.phase 1 ∧
+    Dcqcn.validState w.config w.after ∧ w.key.phase ≤ 2 ∧
+    w.boundNs = w.key.timeNs + min w.key.phase 1 ∧
     (w.kind = .feedback → w.key.phase = 0 ∧ w.frozen = false) ∧
-    (w.kind = .tick → w.key.phase = 1) ∧ (w.after, w.counts) = expected w := by
+    (w.kind = .advance → w.frozen = true ∨
+      0 < (expected w).2.increaseFires + (expected w).2.decreaseCuts) ∧
+    (w.after, w.counts) = expected w := by
   unfold checkRow at h
   generalize expected w = result at h ⊢
   obtain ⟨out, diag⟩ := result
   cases hk : w.kind <;>
     simp [hk, require_last, bind_unit] at h ⊢ <;> tauto
 
-theorem row_iff (w : Row) : checkRow w = .ok () ∧ w.kind ≠ .advance ↔ ControllerStep w := by
+theorem row_iff (w : Row) : checkRow w = .ok () ↔ ControllerStep w := by
   constructor
-  · rintro ⟨h, ne⟩
-    obtain ⟨hc, hb, ha, bound, fb, tick, out⟩ := checked w h
+  · intro h
+    obtain ⟨hc, hb, ha, phase, bound, fb, adv, out⟩ := checked w h
     refine ⟨hc, hb, ha, ?_⟩
     cases k : w.kind with
     | feedback =>
       obtain ⟨hp, hf⟩ := fb k
       exact ⟨hp, by simpa [hp] using bound, hf, by simpa [expected, k] using out⟩
-    | tick =>
-      have hp := tick k
-      rw [hp, Nat.min_self] at bound
-      refine ⟨hp, bound, ?_⟩
-      cases frozen : w.frozen <;> simpa [expected, k, bound, frozen] using out
-    | advance => exact (ne k).elim
+    | advance =>
+      have work := adv k
+      rw [← out] at work
+      exact ⟨phase, bound, work, by simpa [expected, k] using out⟩
   · rintro ⟨hc, hb, ha, step⟩
     cases k : w.kind <;> rw [k] at step
     · obtain ⟨hp, bound, hf, out⟩ := step
-      exact ⟨checkRow_ok w hc hb ha (by simpa [hp] using bound)
-        (Or.inl ⟨k, hp, hf⟩) (by simpa [expected, k] using out.symm), by simp⟩
-    · obtain ⟨hp, bound, out⟩ := step
-      refine ⟨checkRow_ok w hc hb ha (by simpa [hp] using bound) (Or.inr ⟨k, hp⟩) ?_, by simp⟩
-      cases frozen : w.frozen <;> simpa [expected, k, bound, frozen] using out.symm
-    · exact False.elim step
-
-/-- A checked row is uniquely determined by its input, kind and freeze decision. -/
-private theorem unique (w : Row) (r : DcqcnHostSpec.Record) (h : checkRow w = .ok ())
-    (hr : checkRow (guardRow w.key w.nodeId w.flowId w.config r w.srcLine) = .ok ())
-    (hk : guardKind r.kind = w.kind) (hf : r.frozen = w.frozen) (hb : r.before = w.before) :
-    guardRow w.key w.nodeId w.flowId w.config r w.srcLine = w := by
-  obtain ⟨-, -, -, bound, -, -, out⟩ := checked w h
-  obtain ⟨-, -, -, br, -, -, result⟩ := checked _ hr
-  have rb : r.bound = w.boundNs := br.trans bound.symm
-  have eq : (r.after, r.counts) = (w.after, w.counts) := by
-    rw [out]
-    simpa only [expected, guardRow, hk, hf, hb, rb] using result
-  obtain ⟨ha, hc⟩ := Prod.mk.inj eq
-  simp only [guardRow, hk, hf, hb, rb, ha, hc]
-
-theorem feedback_converse (w : Row) (p : DcqcnHostSpec.Pacing) (s : DcqcnHostSpec.Source)
-    (h : checkRow w = .ok ()) (hk : w.kind = .feedback) (hb : s.controller = w.before)
-    (live : DcqcnHostSpec.pending s.next) :
-    ∃ r, (DcqcnHostSpec.feedback w.config p s w.key.timeNs).2 = some r ∧
-      guardRow w.key w.nodeId w.flowId w.config r w.srcLine = w := by
-  obtain ⟨hc, hs, -, -, fb, -⟩ := checked w h
-  obtain ⟨phase, frozen⟩ := fb hk
-  rcases eq : Dcqcn.onFeedback w.config s.controller w.key.timeNs with ⟨ct, k⟩
-  have step := spec_pending w.config p s w.key.timeNs live ct k eq
-  rw [step]
-  refine ⟨_, rfl, unique w _ h ?_ hk.symm frozen.symm hb⟩
-  exact feedback_guarded _ p s _ _ _ _ hc (hb.symm ▸ hs) phase _ (by rw [step])
-
-theorem tick_converse (w : Row) (p : DcqcnHostSpec.Pacing) (s : DcqcnHostSpec.Source)
-    (stop : ℕ) (h : checkRow w = .ok ()) (hk : w.kind = .tick) (hb : s.controller = w.before)
-    (below : w.key.timeNs < Dcqcn.maxU64)
-    (freeze : w.frozen = !DcqcnHostSpec.pending
-      (DcqcnHostSpec.tick w.config p s w.key.timeNs stop).source.next) :
-    guardRow w.key w.nodeId w.flowId w.config
-      (DcqcnHostSpec.tick w.config p s w.key.timeNs stop).record w.srcLine = w := by
-  obtain ⟨hc, hs, -, -, -, phase, -⟩ := checked w h
-  apply unique w _ h (tick_guarded _ p s _ _ _ _ _ hc (hb.symm ▸ hs) (phase hk) below)
-  · exact hk.symm
-  · exact freeze.symm
-  · exact hb
+      exact checkRow_ok w hc hb ha (by simp [hp]) (by simpa [hp] using bound)
+        (Or.inl ⟨k, hp, hf⟩) (by simpa [expected, k] using out.symm)
+    · obtain ⟨phase, bound, work, out⟩ := step
+      exact checkRow_ok w hc hb ha phase bound (Or.inr ⟨k, work⟩)
+        (by simpa [expected, k] using out.symm)
 
 def inOrder (last : Option (DaysExecutor.EventKey × Nat)) (w : Row) : Prop :=
   last.all (fun x => rowKeyLt x (w.key, w.flowId))
 
 def history (p : ReplayState) (w : Row) : Prop :=
-  inOrder p.lastKey w ∧ Continuous (p.sources.get? w.flowId) w ∧
-    Grid (p.sources.get? w.flowId) w
-
-def nextSource (previous : Option SourceState) (w : Row) : SourceState :=
-  let tick := previous.bind (·.lastTick)
-  let interval := previous.bind (·.interval)
-  let nextTick := if w.kind = .tick then some w.key.timeNs else tick
-  let nextInterval := if w.kind = .tick then
-    match tick with
-    | some t => some (w.key.timeNs - t)
-    | none => interval
-    else interval
-  ⟨w.nodeId, w.config, w.after, w.frozen, nextTick, nextInterval⟩
+  inOrder p.lastKey w ∧ Continuous (p.sources.get? w.flowId) w
 
 def update (p : ReplayState) (w : Row) : ReplayState :=
-  { sources := p.sources.insert w.flowId (nextSource (p.sources.get? w.flowId) w)
+  { sources := p.sources.insert w.flowId ⟨w.nodeId, w.config, w.after, w.frozen⟩
     lastKey := some (w.key, w.flowId) }
-
-private theorem gap_positive (a b : ℕ) : 0 < a - b ↔ b < a := by omega
 
 /-- One actual replay step with all of the inter-row checks explicit. -/
 theorem step_checked (p : ReplayState) (w : Row) (out : ReplayState) :
     stepRow p w = .ok out ↔
       history p w ∧ checkRow w = .ok () ∧ update p w = out := by
   rw [stepRow]
-  unfold history inOrder Continuous Grid update nextSource
-  cases p.lastKey <;> cases hp : p.sources.get? w.flowId
-  all_goals try rename_i s; cases ht : s.lastTick
-  all_goals by_cases tick : w.kind = .tick <;>
-    simp only [ite_true, ite_false, pure_bind, bind_unit,
-      require_last, decide_eq_true_eq, Option.bind, Option.all,
-      gap_positive, gt_iff_lt, Bool.not_eq_true', Bool.and_eq_true, pure_ok, *] <;>
-    simp only [and_assoc, true_and, and_true, true_implies, false_implies]
-  all_goals tauto
-
+  unfold history inOrder Continuous update
+  cases p.lastKey <;> cases hp : p.sources.get? w.flowId <;>
+    simp only [bind_unit, require_last, decide_eq_true_eq, Option.all,
+      Bool.not_eq_true', pure_ok, *] <;> tauto
 
 theorem step_iff (p : ReplayState) (w : Row) (out : ReplayState) :
-    stepRow p w = .ok out ∧ w.kind ≠ .advance ↔
-      history p w ∧ ControllerStep w ∧ update p w = out := by
-  rw [step_checked, ← row_iff]
-  tauto
+    stepRow p w = .ok out ↔ history p w ∧ ControllerStep w ∧ update p w = out := by
+  rw [step_checked, row_iff]
 
 /-- The chronological run contains one controller transition
     per row. Inclusion of previous state makes history sensitive to interleaving. -/
@@ -163,33 +100,31 @@ def runRows (p : ReplayState) : List Row → Prop
   | w :: tail => history p w ∧ ControllerStep w ∧ runRows (update p w) tail
 
 theorem replay_iff (p : ReplayState) (rows : List Row) :
-    (∃ next, TraceSpec.replayM traceSpec p rows = .ok next) ∧ (∀ w ∈ rows, w.kind ≠ .advance) ↔
-      runRows p rows := by
+    (∃ next, TraceSpec.replayM traceSpec p rows = .ok next) ↔ runRows p rows := by
   induction rows generalizing p with
-  | nil => exact iff_of_true ⟨⟨p, rfl⟩, by simp⟩ trivial
+  | nil => exact iff_of_true ⟨p, rfl⟩ trivial
   | cons w tail ih =>
-    erw [runRows, TraceSpec.replayM.eq_2, List.forall_mem_cons]
+    erw [runRows, TraceSpec.replayM.eq_2]
     cases st : traceSpec.step p w with
     | error e =>
       refine iff_of_false ?_ ?_
-      · rintro ⟨⟨_, h⟩, _⟩
+      · rintro ⟨_, h⟩
         cases h
       · rintro ⟨past, generated, _⟩
-        have h := ((step_iff p w _).mpr ⟨past, generated, rfl⟩).1
+        have h := (step_iff p w _).mpr ⟨past, generated, rfl⟩
         change stepRow p w = .error e at st
         rw [st] at h
         cases h
     | ok q =>
       change stepRow p w = .ok q at st
       constructor
-      · rintro ⟨tailOK, bound, bounds⟩
-        obtain ⟨past, generated, eq⟩ := (step_iff p w q).mp ⟨st, bound⟩
-        exact ⟨past, generated, eq.symm ▸ (ih q).mp ⟨tailOK, bounds⟩⟩
+      · intro tailOK
+        obtain ⟨past, generated, eq⟩ := (step_iff p w q).mp st
+        exact ⟨past, generated, eq.symm ▸ (ih q).mp tailOK⟩
       · rintro ⟨past, generated, later⟩
-        obtain ⟨result, bound⟩ := (step_iff p w _).mpr ⟨past, generated, rfl⟩
-        obtain ⟨tailOK, bounds⟩ := (ih _).mpr later
+        have result := (step_iff p w _).mpr ⟨past, generated, rfl⟩
         have eq := Except.ok.inj (st.symm.trans result)
-        exact ⟨eq.symm ▸ tailOK, bound, bounds⟩
+        exact eq.symm ▸ (ih _).mpr later
 
 private theorem canonical_iff (rows out : List Row) :
     canonicalizeRows rows = .ok out ↔
@@ -213,34 +148,24 @@ private theorem ordered {p : ReplayState} {rows : List Row} (h : runRows p rows)
       simpa [inOrder, rowKeyLt, update] using next.1.1
 
 theorem check_rows_iff (rows : List Row) :
-    checkRows rows = .ok () ∧ (∀ w ∈ rows, w.kind ≠ .advance) ↔ rows ≠ [] ∧ runRows {} rows := by
+    checkRows rows = .ok () ↔ rows ≠ [] ∧ runRows {} rows := by
   constructor
-  · rintro ⟨ok, bounds⟩
+  · intro ok
     unfold checkRows at ok
     cases hc : canonicalizeRows rows with
     | error => rw [hc] at ok; cases ok
     | ok sorted =>
       obtain ⟨hne, _, rfl⟩ := (canonical_iff rows sorted).mp hc
       rw [hc] at ok
-      refine ⟨hne, (replay_iff {} rows).mp ⟨?_, bounds⟩⟩
+      refine ⟨hne, (replay_iff {} rows).mp ?_⟩
       cases hr : traceSpec.replayM traceSpec.init rows with
       | error => simp [hr] at ok
       | ok p => exact ⟨p, hr⟩
   · rintro ⟨hne, run⟩
-    obtain ⟨⟨p, hr⟩, bounds⟩ := (replay_iff {} rows).mpr run
-    refine ⟨?_, bounds⟩
+    obtain ⟨p, hr⟩ := (replay_iff {} rows).mpr run
     have hc := (canonical_iff rows rows).mpr ⟨hne, ordered run, rfl⟩
     change traceSpec.replayM traceSpec.init rows = .ok p at hr
     simp [checkRows, hc, hr]
-
-/-- The CNP arrival join remains an independent gate. -/
-theorem check_trace_iff (rows : List Row) (cnps : List CnpArrival) :
-    checkTrace rows cnps = .ok () ∧ (∀ w ∈ rows, w.kind ≠ .advance) ↔
-      rows ≠ [] ∧ runRows {} rows ∧ checkCnpJoin rows cnps = .ok () := by
-  rw [← and_assoc, ← check_rows_iff, checkTrace]
-  cases checkRows rows with
-  | error => simp
-  | ok u => cases u; simp [and_comm]
 
 private theorem coverage_iff (out : CheckOutcome) (plain : Except String Unit)
     (agree : Except.mapError Prod.fst (out.map (fun _ => ())) = plain) :
@@ -249,13 +174,7 @@ private theorem coverage_iff (out : CheckOutcome) (plain : Except String Unit)
   cases out <;> simp [Except.map, Except.mapError]
 
 theorem observed_rows_iff (rows : List Row) :
-    (∃ cov, checkRowsWithCoverage rows = .ok cov) ∧ (∀ w ∈ rows, w.kind ≠ .advance) ↔
-      rows ≠ [] ∧ runRows {} rows := by
+    (∃ cov, checkRowsWithCoverage rows = .ok cov) ↔ rows ≠ [] ∧ runRows {} rows := by
   rw [coverage_iff _ _ (checkRowsWithCoverage_agrees rows), check_rows_iff]
-
-theorem observed_trace_iff (rows : List Row) (cnps : List CnpArrival) :
-    (∃ cov, checkTraceWithCoverage rows cnps = .ok cov) ∧ (∀ w ∈ rows, w.kind ≠ .advance) ↔
-      rows ≠ [] ∧ runRows {} rows ∧ checkCnpJoin rows cnps = .ok () := by
-  rw [coverage_iff _ _ (checkTraceWithCoverage_agrees rows cnps), check_trace_iff]
 
 end DcqcnProof.Trace

@@ -360,7 +360,7 @@ macro "notes_premise" : command => `(
 theorem noted : ∃ last, Noted compiled last := by
   refine ⟨?last, Unit, Unit, Unit, answers _ _ (.Ok ()), answers _ _ (alloc.vec.Vec.new _), (), (), ?first, by simp [compiled], ?one, ?two⟩
   case one =>
-    compute [answers, reads, token, ownToken, HostArm.sprays, HostArm.forward, image.PacketKind.is_data, reader, wayOf, senderOf, staged, computes, HostArm.receiversOf, no_links, noting, Notes.put, note, leastAt,
+    compute [answers, reads, token, ownToken, HostArm.sprays, HostArm.needsChoice, HostArm.forward, image.PacketKind.is_data, reader, wayOf, senderOf, staged, computes, HostArm.receiversOf, no_links, noting, Notes.put, note, leastAt,
       imagePath]
     rfl
   case two =>

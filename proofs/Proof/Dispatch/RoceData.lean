@@ -161,7 +161,7 @@ theorem roce_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pac
         tx_ready_pending := wake, next_payload_seq := next, sourced_packets := sourced, received_packets := total
         roce_receivers := some (rs.set position r'), stages := keptStages stages } (some { i with index := index }) ∧
       Completion.Wrote [.arrived packet a.key .Delivered] x w ∧
-      AnswerSent false w x1 node a blank mid out ∧
+      AnswerSent false x w x1 packet node a blank mid out ∧
       scalar.host.TransitionState.activate_causes false x1 node a causes mid = ok (.Ok (), y, children) := by
   unfold scalar.host.TransitionState.host_roce_data_arrival at run
   obtain ⟨r, convert, run⟩ := bound run
@@ -239,7 +239,7 @@ theorem roce_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pac
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
     exact ⟨s, i, rs, position, receiver, r', count, arrival, some answer, ready, record, total, next, sourced, wake,
       some (reply, ready), st, index', causes', _, _, _, slot, receivers ▸ has, facts.1, facts.2.1, facts.2.2.1, facts.2.2.2.1,
-      facts.2.2.2.2, ⟨reply, made, rfl⟩, progress, T, booked, ⟨_, send⟩, run⟩
+      facts.2.2.2.2, ⟨reply, made, rfl⟩, progress, T, booked, ⟨_, nofun, send⟩, run⟩
 
 /-- **The receiver keeps its flow and the size of its answers**, and it expects a packet
     boundary again. -/
@@ -425,7 +425,7 @@ theorem roce_data
       rw [none'] at at'; cases at'
   refine received (SPRAY := false) (ends := some .Delivered) (t₀ := s₁) (hops := none) (echoes := false) owned ids distinct listed returns begin'
     (fun t => (sized t).2) run given
-    buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T sent act empty other target here named ?_ ?_
+    buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T nofun sent act empty other target here named ?_ ?_
     ⟨rfl, rfl, rfl, rfl⟩ hears rfl ?_
     (logged := by exact ⟨e, stored, booked⟩)
   · cases answer with

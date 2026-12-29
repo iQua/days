@@ -12,13 +12,13 @@ fn repeated_flows(template: &str, count: usize) -> SimulationImage {
     assert_eq!(image.flows.len(), count);
     assert_eq!(image.initial_packets.len(), count);
     assert_eq!(image.initial_events.len(), count);
-    assert!(
-        image
-            .host_states
-            .iter()
-            .any(|state| state.tcp_receivers.len() == count
-                || state.dcqcn_receivers_slice().len() == count)
-    );
+    assert!(image.host_states.iter().any(|state| {
+        state.tcp_receivers.len() == count
+            || state
+                .roce_receivers
+                .as_deref()
+                .is_some_and(|rows| rows.len() == count)
+    }));
     image
 }
 
@@ -29,6 +29,6 @@ pub(super) fn images() -> (SimulationImage, SimulationImage) {
 }
 
 pub(super) fn dcqcn_images() -> (SimulationImage, SimulationImage) {
-    let dcqcn = include_str!("../../configs/dcqcn/leanguard_dcqcn_zero_xoff.toml");
+    let dcqcn = include_str!("../../configs/leanguard/testgen/dcqcn_single_flow.toml");
     (repeated_flows(dcqcn, 8192), repeated_flows(dcqcn, 32768))
 }

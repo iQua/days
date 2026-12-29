@@ -28,13 +28,11 @@ pub(super) fn describe(cli: &Cli, image: &SimulationImage, lookahead: Option<u64
                 continue;
             }
             FlowGeneratorKind::Constant(_) => "PacketDistribution",
-            FlowGeneratorKind::Rate(_) => "paced traffic",
             FlowGeneratorKind::Tcp(tcp) => match tcp.control {
                 TcpCongestionControl::Reno(_) => "TCP Reno",
                 TcpCongestionControl::Cubic(_) => "TCP CUBIC",
                 TcpCongestionControl::Dctcp(..) => "DCTCP",
             },
-            FlowGeneratorKind::Dcqcn(_) => "DCQCN",
             FlowGeneratorKind::Roce(qp) => match qp.congestion_control {
                 RoceCongestionControl::Dcqcn => "RoCE with DCQCN",
                 RoceCongestionControl::None => "RoCE",

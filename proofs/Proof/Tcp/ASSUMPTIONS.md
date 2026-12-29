@@ -6,7 +6,7 @@ plans, replies, timer decisions and finite-run demand. It applies to
 admitted inputs regardless of their producer. The separate log claim
 starts from the initial state expected by LeanGuard.
 
-The [controller specification](Spec.lean) follows RFC 5681 §§3.1–3.2,
+The [controller specification](Spec.lean) follows RFC 5681 §§3.1–3.2, 4.3,
 RFC 6582 §3.2, RFC 9438 §4 and RFC 6298 §§2, 5. The
 [byte-stream specification](Stream.lean) follows RFC 9293 §§3.3.1, 3.10.7.4
 and RFC 1122 §4.2.2.15. The [host specification](Host.lean) combines them
@@ -157,6 +157,13 @@ scheduler, capacity and device boundaries below still apply.
   `seg ≤ cwnd ≤ maxWindow` and `ssthresh`, `W_est`, `W_max`, `cwnd_prior`
   at most `maxWindow`. The `Control.Valid` conditions above also apply. Validation refuses
   every other controller. FastRecovery with recovery point 0 is covered.
+- At expiry, `timeout_refines` uses the exclusive send end and the flight
+  before the sender writes the new recovery point. `Valid.flight` relates
+  their difference to SND.UNA. The proof covers the state test for a
+  repeated expiry on all admitted inputs. Its interpretation as the same
+  missing segment relies on the fresh sender's segment sizes. An imported
+  short segment can advance the ACK by less than one CUBIC nanosegment
+  (see [Examples](Examples.lean)).
 - Receiver: `ReceiverAdmitted total frontier held` (frontier within the flow,
   canonical held ranges ending within it), which validation's
   `receive_ranges` accepts exactly. A representation premise: the held
@@ -275,8 +282,11 @@ rejects a trim inside a segment.
 
 ## Vacuity
 
-- `tests/tcp_witness.rs` (pinned `PASS 20 TCP transitions`): the first
-  controller transition of each class from three real Scalar runs;
+- `tests/tcp_witness.rs` (pinned `PASS 30 TCP transitions`) takes the first
+  occurrence of each of 20 phase transitions from three Scalar runs. Six
+  incasts add ten rows covering both controllers at a lost retransmission,
+  a timeout below the recovery point, a repeated expiry and a flight above
+  the window at fast retransmit or ordinary expiry.
   `TcpWitness.applies` proves every state admitted, and `CheckTcp.lean`
   replays each row through the extracted controller.
 - `tests/tcp_stream_witness.rs` (pinned `PASS 6 TCP receivers, 54 TCP

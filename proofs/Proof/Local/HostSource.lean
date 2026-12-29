@@ -102,8 +102,8 @@ theorem same_hosts {x : State} {h} (e : h = x.hosts) : { x with hosts := h } = x
 @[agree] theorem depart_agree {q ps ps' serv pend seq next node packet} {R : Type} {like queue} {h h' : R → scalar.HostStore} (T : Twin n A o g l)
     (e : g.packets = ps) (e' : l.packets = ps') (B : Borrow n g.hosts l.hosts q like queue h h') :
     Agree (Step fun _ _ x y => y.1 = { x.1 with packets := ps' } ∧ Joined q packet.id x.1.queue ∧ x.2 = y.2)
-      (scalar.host.depart ⟨q, ps, serv, pend, seq⟩ node parent packet true next children)
-      (scalar.host.depart ⟨q, ps', serv, pend, seq⟩ node parent packet true next children) := by
+      (scalar.host.depart ⟨q, ps, serv, pend, seq⟩ node parent packet next children)
+      (scalar.host.depart ⟨q, ps', serv, pend, seq⟩ node parent packet next children) := by
   unfold scalar.host.depart
   walk
 

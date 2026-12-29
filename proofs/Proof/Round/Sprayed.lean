@@ -6,8 +6,8 @@ import Proof.Dispatch.SprayPaths
 
 /-! # What a run with spraying knows between two events
 
-With spraying, each data packet of a routed flow gets a path choice when it joins the queue of its host, and it loses the choice when it leaves the packet
-table. The worker of an LP has the choices of its packets. These theorems say, for the serial run alone, which packets have a choice at each moment. -/
+Each routed data packet gets a choice at injection. Its reply gets the same choice under its own id.
+Each retains that choice until it leaves the packet table. The worker of an LP has the choices of its packets. These theorems say, for the serial run alone, which packets have a choice at each moment. -/
 
 namespace RoundProof
 
@@ -51,23 +51,14 @@ theorem decided_of (on : r.SPRAY = true) {p : Nat} {x : StoreSpec.Entry image.Pa
   have still := still_of sync
   obtain rfl := SwitchArm.stored_id sync.valid.2.2.1.store here
   obtain ⟨data, plan, f, is, at', routed⟩ := Start.sprays_iff.mp need
-  obtain ⟨runtime, has⟩ : ∃ rt, g.spray = some rt := by
-    have := still.sprays
-    rw [← still.image, is] at this
-    exact Option.isSome_iff_exists.mp this
-  have value : Completion.choiceAt runtime x.descriptor.id ≠ none := fun no => by
-    have run : HostArm.decodes true g x.descriptor = ok none := by rw [decodes_choice still.choosing is has data at' routed, no]
-    refine chosen ?_
-    unfold SwitchArm.chosenPath
-    simp only [on, here, Option.bind_some, run, Result.match.ok, need, Bool.and_self, ite_true]
-  intro none'
-  rw [has] at none'
-  have none' : StoreProof.storeMap Completion.choiceOf runtime.packets x.descriptor.id.val = none := none'
-  unfold Completion.choiceAt at value
-  rw [none'] at value
-  have gone := ((during_of sync).spent x.descriptor.id.val ⟨x.descriptor.id, rfl, runtime, has, value⟩).2
-  have gone : (packets g x.descriptor.id.val).map _ = none := gone
-  rw [here] at gone; cases gone
+  have on' : g.spray.isSome = true := by rw [still.sprays, ← still.image, is]; rfl
+  have live : ¬SwitchArm.Spent g x.descriptor.id.val := fun done => by
+    have gone : (packets g x.descriptor.id.val).map _ = none := ((during_of sync).spent _ done).2
+    rw [here] at gone; cases gone
+  rw [on] at chosen
+  obtain ⟨rt, entry, _, has, active, _⟩ :=
+    Start.chosen_active still.choosing on' here live chosen data is at' routed
+  simp [picked, has, active]
 
 /-- **A packet that waits at an LP has the path choice that it needs.** -/
 theorem Shipped.lined (on : r.SPRAY = true) {n : Node} (member : n ∈ g.image.nodes.val) {q : Nat} (waits : q ∈ lines g n) {x : StoreSpec.Entry image.PacketDescriptor}
@@ -84,9 +75,8 @@ theorem Shipped.lined (on : r.SPRAY = true) {n : Node} (member : n ∈ g.image.n
 theorem Shipped.comes (on : r.SPRAY = true) {e : Event} (pending : e ∈ m.pending) (kind' : e.kind = .remoteArrival) {x : StoreSpec.Entry image.PacketDescriptor}
     (here : packets g e.payload = some x) : Decided g.image g.spray e.payload x.descriptor := fun need => by
   obtain ⟨data, _⟩ := Start.sprays_iff.mp need
-  rw [HostArm.forward_kind] at data
   refine decided_of sync on here ((during_of sync).arrived e pending kind' ?_) need
-  rw [(E.kind_of sync here).2, of_decide_eq_true data]; rfl
+  rw [(E.kind_of sync here).2]; exact HostArm.choice_lane data
 
 /-- **A packet with a path choice goes over links in the service lane.** -/
 theorem Shipped.steered {p : event.PayloadId} (some' : picked g.spray p.val ≠ none) : (r.image.packetIdentity p.val).kind.deliveryLane = some .service := by

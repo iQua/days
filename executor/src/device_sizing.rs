@@ -6,10 +6,8 @@
 //! `size_cuda_plan_for_testing` and `size_metal_plan_for_testing`.
 
 use std::cell::LazyCell;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-
-use num_bigint::BigUint;
 
 use crate::device_event_record::{
     CHANNEL_EVENT_WORDS, EVENT_WORDS, GENERATOR_EVENT_WORDS, SERVICE_EVENT_WORDS,
@@ -42,7 +40,6 @@ const WORD_BYTES: usize = std::mem::size_of::<u64>();
 
 // The streams path reserves one extra fallback record per paced controller
 // beyond the live timer chains charged to a legacy heap.
-pub(crate) const DCQCN_FALLBACK_SLOTS: usize = 2;
 pub(crate) const ROCE_FALLBACK_SLOTS: usize = 3;
 pub(crate) const SWIFT_DRAIN_FALLBACK_SLOTS: usize = 1;
 // A queue pair may retransmit a short segment. Size both data and feedback
@@ -193,15 +190,11 @@ impl DeviceEventArenaSizing {
     }
 }
 
-/// Space for DCQCN, PFC and RoCE in a production device plan. Receiver markers reuse existing
-/// rows. PFC and RoCE regions are allocated only when the image needs them.
+/// Space for PFC and RoCE in a production device plan. Only images using them need these regions.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct MechanismPlaneWords {
     /// Words of the PFC region appended to the scheduler plane; zero without PFC state.
     pub pfc_region_words: usize,
-    /// Per-flow transport receiver rows that carry DCQCN notification-point state. The rows
-    /// already exist for every flow, so DCQCN itself adds no words.
-    pub dcqcn_receiver_rows: usize,
     /// One shared parameter word holds a PFC offset, a tagged credit offset or `u64::MAX`
     /// when neither form of link flow control is present.
     pub pfc_params_words: usize,
@@ -373,68 +366,6 @@ pub(crate) fn plan_report(
     })
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct RateDeviceWork {
-    pub pacing_ticks: usize,
-    pub packets: usize,
-    pub payload_allocations: usize,
-}
-
-/// Upper bounds on the device work one DCQCN reaction point can still perform.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct DcqcnDeviceWork {
-    /// Pacing-timer transitions until the flow finishes or the stop time passes.
-    pub pacing_ticks: usize,
-    /// Data packets the flow can still source.
-    pub packets: usize,
-}
-
-/// Bounds a DCQCN source's remaining work without simulating its controller.
-///
-/// The Mellanox controller has no separate timer event. Pacing ticks drive emission.
-/// Its rate never falls below `dcqcn_rate_floor_bps(minimum)` (the cut floors at
-/// the minimum, and the average truncates each half), so every pacing tick adds at least
-/// `floor * interval` credit quanta and one packet needs at most
-/// `ceil(packet_bits * denominator * 1e9 / (floor * interval))` ticks. Pacing therefore ends
-/// within that many ticks per remaining packet, and never after the stop time. Every packet costs
-/// at least one tick, so `packets <= pacing_ticks`. The bounds are outward-safe: they size arenas
-/// and the round bound, and an over-estimate costs only memory.
-pub(crate) fn dcqcn_device_work(
-    image: &SimulationImage,
-    generator: &crate::FlowGeneratorState,
-    dcqcn: crate::DcqcnGenerator,
-) -> DcqcnDeviceWork {
-    let stop = image.stop_time_ns;
-    let control = &dcqcn.controller;
-    let rate = dcqcn.rate;
-    if !matches!(
-        generator.next_emission.status,
-        GeneratorStatus::Scheduled | GeneratorStatus::Blocked
-    ) || generator.bytes_emitted >= rate.total_bytes
-        || generator.next_emission.departure_time_ns > stop
-    {
-        return DcqcnDeviceWork::default();
-    }
-    let stop_ticks = 1 + u128::from(stop - generator.next_emission.departure_time_ns)
-        / u128::from(rate.pacing_interval_ns.max(1));
-    let remaining = rate.total_bytes - generator.bytes_emitted;
-    let packets = u128::from(remaining.div_ceil(rate.packet_size_bytes.max(1)));
-    let cost = u128::from(rate.packet_size_bytes)
-        .saturating_mul(8)
-        .saturating_mul(u128::from(rate.rate_denominator))
-        .saturating_mul(1_000_000_000);
-    let tick = u128::from(crate::dcqcn::dcqcn_rate_floor_bps(
-        control.config.minimum_rate_bps,
-    ))
-    .saturating_mul(u128::from(rate.pacing_interval_ns.max(1)));
-    let ticks_per_packet = cost.div_ceil(tick).max(1);
-    let pacing_ticks = stop_ticks.min(packets.saturating_mul(ticks_per_packet).saturating_add(1));
-    DcqcnDeviceWork {
-        pacing_ticks: usize::try_from(pacing_ticks).unwrap_or(usize::MAX),
-        packets: usize::try_from(packets.min(pacing_ticks)).unwrap_or(usize::MAX),
-    }
-}
-
 /// Estimate RoCE data packets for the event and queue arenas. Count the remaining fresh
 /// packets, one Go-back-N resend of the outstanding bytes and one extra slot. Cap the sum
 /// at the remaining pacing ticks. More losses can cause additional resends. On overflow,
@@ -479,138 +410,6 @@ pub(crate) fn swift_data_packet_estimate(
         .saturating_sub(swift.snd_una)
         .div_ceil(mtu);
     usize::try_from(u128::from(fresh) + u128::from(resend) + 4).unwrap_or(usize::MAX)
-}
-
-pub(crate) fn rate_device_work(
-    image: &SimulationImage,
-    generator: &crate::FlowGeneratorState,
-    rate: crate::RateGenerator,
-) -> Result<RateDeviceWork, DeviceSizingError> {
-    if !matches!(
-        generator.next_emission.status,
-        GeneratorStatus::Scheduled | GeneratorStatus::Blocked
-    ) || generator.bytes_emitted >= rate.total_bytes
-        || generator.next_emission.departure_time_ns > image.stop_time_ns
-    {
-        return Ok(RateDeviceWork::default());
-    }
-    let available_ticks = BigUint::from(crate::validate::ticks_from(
-        generator.next_emission.departure_time_ns,
-        image.stop_time_ns,
-        rate.pacing_interval_ns,
-    ));
-    let credit = BigUint::from(rate.credit_quanta);
-    let tick =
-        BigUint::from(rate.rate_numerator_bits_per_second) * BigUint::from(rate.pacing_interval_ns);
-    let scale = BigUint::from(rate.rate_denominator) * BigUint::from(1_000_000_000_u64);
-    let remaining = rate.total_bytes - generator.bytes_emitted;
-    let full_packets = (remaining - 1) / rate.packet_size_bytes;
-    let last_size = remaining - full_packets * rate.packet_size_bytes;
-    let full_cost = BigUint::from(rate.packet_size_bytes) * BigUint::from(8_u8) * &scale;
-    let last_cost = BigUint::from(last_size) * BigUint::from(8_u8) * &scale;
-
-    fn ceil_deficit(deficit: BigUint, tick: &BigUint) -> BigUint {
-        if deficit == BigUint::from(0_u8) {
-            BigUint::from(0_u8)
-        } else {
-            (deficit + tick - BigUint::from(1_u8)) / tick
-        }
-    }
-    fn sub_floor(left: BigUint, right: &BigUint) -> BigUint {
-        if left > *right {
-            left - right
-        } else {
-            BigUint::from(0_u8)
-        }
-    }
-    fn full_by_ticks(
-        ticks: &BigUint,
-        full_packets: u64,
-        credit: &BigUint,
-        tick: &BigUint,
-        cost: &BigUint,
-    ) -> BigUint {
-        let by_credit = (credit + ticks * tick) / cost;
-        by_credit
-            .min(ticks.clone())
-            .min(BigUint::from(full_packets))
-    }
-    fn packet_count(
-        ticks: &BigUint,
-        full_packets: u64,
-        credit: &BigUint,
-        tick: &BigUint,
-        full_cost: &BigUint,
-        last_cost: &BigUint,
-    ) -> BigUint {
-        let full = full_by_ticks(ticks, full_packets, credit, tick, full_cost);
-        if full < BigUint::from(full_packets) {
-            return full;
-        }
-        let full_count = BigUint::from(full_packets);
-        let full_deficit = sub_floor(&full_count * full_cost, credit);
-        let ticks_for_full = full_count.clone().max(ceil_deficit(full_deficit, tick));
-        let credit_after_full = credit + &ticks_for_full * tick - &full_count * full_cost;
-        let last_deficit = sub_floor(last_cost.clone(), &credit_after_full);
-        let extra = BigUint::from(1_u8).max(ceil_deficit(last_deficit, tick));
-        full_count + BigUint::from(u8::from(ticks_for_full + extra <= *ticks))
-    }
-
-    let packets = packet_count(
-        &available_ticks,
-        full_packets,
-        &credit,
-        &tick,
-        &full_cost,
-        &last_cost,
-    );
-    let prior_ticks = sub_floor(available_ticks.clone(), &BigUint::from(1_u8));
-    let payload_allocations = packet_count(
-        &prior_ticks,
-        full_packets,
-        &credit,
-        &tick,
-        &full_cost,
-        &last_cost,
-    )
-    .min(BigUint::from(full_packets));
-    let all_packets = BigUint::from(full_packets + 1);
-    let pacing_ticks = if packets == all_packets {
-        let full_count = BigUint::from(full_packets);
-        let full_deficit = sub_floor(&full_count * &full_cost, &credit);
-        let ticks_for_full = full_count.clone().max(ceil_deficit(full_deficit, &tick));
-        let credit_after_full = &credit + &ticks_for_full * &tick - &full_count * &full_cost;
-        let last_deficit = sub_floor(last_cost, &credit_after_full);
-        ticks_for_full + BigUint::from(1_u8).max(ceil_deficit(last_deficit, &tick))
-    } else {
-        available_ticks
-    };
-    Ok(RateDeviceWork {
-        pacing_ticks: pacing_ticks.try_into().unwrap_or(usize::MAX),
-        packets: packets.try_into().unwrap_or(usize::MAX),
-        payload_allocations: payload_allocations.try_into().unwrap_or(usize::MAX),
-    })
-}
-
-/// Smallest packet that can still be emitted by a finite, fixed-MTU generator.
-///
-/// Rate-based and collective generators truncate their final packet to the remaining byte count,
-/// so a non-divisible transfer has a tail smaller than the nominal packet size. A finished
-/// generator returns one byte, which is conservative and keeps zero out of serialization and
-/// byte-capacity divisors.
-pub(crate) fn finite_generator_minimum_packet_size(
-    total_bytes: u64,
-    bytes_emitted: u64,
-    packet_size_bytes: u64,
-) -> u64 {
-    let packet_size_bytes = packet_size_bytes.max(1);
-    let remaining = total_bytes.saturating_sub(bytes_emitted);
-    let tail = remaining % packet_size_bytes;
-    if tail == 0 {
-        packet_size_bytes.min(remaining.max(1))
-    } else {
-        tail
-    }
 }
 
 impl fmt::Display for DeviceSizingError {
@@ -705,7 +504,6 @@ pub fn size_default_device_plan(
         }
         legacy_fel_capacities[source_slot] = legacy_fel_capacities[source_slot].saturating_add(4);
         let (legacy, fallback) = match context.generators[flow_index] {
-            Some(FlowGeneratorKind::Dcqcn(_)) => (1, DCQCN_FALLBACK_SLOTS),
             Some(FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_)) => {
                 (2, ROCE_FALLBACK_SLOTS)
             }
@@ -1031,27 +829,6 @@ impl<'a> CapacityContext<'a> {
                         *data = 1;
                         update_minimum_packet_size(feedback, tcp.ack_size_bytes);
                     }
-                    FlowGeneratorKind::Rate(rate) => {
-                        update_minimum_packet_size(
-                            data,
-                            finite_generator_minimum_packet_size(
-                                rate.total_bytes,
-                                generator.bytes_emitted,
-                                rate.packet_size_bytes,
-                            ),
-                        );
-                    }
-                    FlowGeneratorKind::Dcqcn(dcqcn) => {
-                        update_minimum_packet_size(
-                            data,
-                            finite_generator_minimum_packet_size(
-                                dcqcn.rate.total_bytes,
-                                generator.bytes_emitted,
-                                dcqcn.rate.packet_size_bytes,
-                            ),
-                        );
-                        update_minimum_packet_size(feedback, dcqcn.cnp_size_bytes);
-                    }
                     FlowGeneratorKind::Roce(_)
                     | FlowGeneratorKind::Swift(_)
                     | FlowGeneratorKind::Hpcc(_) => {
@@ -1192,7 +969,8 @@ pub(crate) fn initial_packet_is_routed(packet: &crate::PacketDescriptor) -> bool
     ) || (packet.kind == PacketKind::Data && packet.size_bytes == 0))
 }
 
-fn flow_packet_counts(
+/// Per-flow total and feedback packet bounds shared by both planners and the sizing projection.
+pub(crate) fn flow_packet_counts(
     image: &SimulationImage,
 ) -> Result<(Vec<usize>, Vec<usize>), DeviceSizingError> {
     // Only resident TCP data needs a distinction between a live packet and a ledger record.
@@ -1213,16 +991,6 @@ fn flow_packet_counts(
         };
         counts[packet.flow.0 as usize] = counts[packet.flow.0 as usize].saturating_add(1);
     }
-    // A stage notification also uses a pacing timer. Only Rate and DCQCN
-    // generators need to subtract a pacing token from the packet count.
-    let pacing_timer_tokens = LazyCell::new(|| {
-        image
-            .initial_events
-            .iter()
-            .filter(|event| event.kind == EventKind::PacingTimer)
-            .map(|event| (event.target, event.payload, event.key.time_ns))
-            .collect::<HashSet<_>>()
-    });
     for state in &image.host_states {
         for generator in &state.generators {
             let index = generator.flow.0 as usize;
@@ -1273,30 +1041,6 @@ fn flow_packet_counts(
                     let future = tcp_future_data_attempt_bound(generator, tcp);
                     data_counts[index] = data_counts[index].saturating_add(future);
                 }
-                FlowGeneratorKind::Rate(rate) => {
-                    let work = rate_device_work(image, generator, rate)?;
-                    let owns_timer_token = pacing_timer_tokens.contains(&(
-                        image.flows[index].source,
-                        generator.next_emission.payload,
-                        generator.next_emission.departure_time_ns,
-                    ));
-                    if owns_timer_token {
-                        data_counts[index] = data_counts[index].saturating_sub(1);
-                    }
-                    data_counts[index] = data_counts[index].saturating_add(work.packets);
-                }
-                FlowGeneratorKind::Dcqcn(dcqcn) => {
-                    let work = dcqcn_device_work(image, generator, dcqcn);
-                    let owns_timer_token = pacing_timer_tokens.contains(&(
-                        image.flows[index].source,
-                        generator.next_emission.payload,
-                        generator.next_emission.departure_time_ns,
-                    ));
-                    if owns_timer_token {
-                        data_counts[index] = data_counts[index].saturating_sub(1);
-                    }
-                    data_counts[index] = data_counts[index].saturating_add(work.packets);
-                }
                 FlowGeneratorKind::Roce(roce) => {
                     data_counts[index] = data_counts[index]
                         .saturating_add(roce_data_packet_estimate(image, generator, roce));
@@ -1306,44 +1050,19 @@ fn flow_packet_counts(
                         .saturating_add(swift_data_packet_estimate(generator, swift));
                 }
                 FlowGeneratorKind::Hpcc(hpcc) => {
-                    let mtu = hpcc.pacer.mtu_bytes.max(1);
-                    let fresh = (hpcc
-                        .pacer
-                        .total_bytes
-                        .saturating_sub(generator.bytes_emitted))
-                    .div_ceil(mtu);
-                    let resend =
-                        (generator.bytes_emitted.saturating_sub(hpcc.snd_una)).div_ceil(mtu);
-                    let ticks = crate::validate::frame_slots(
-                        image.stop_time_ns,
-                        generator,
-                        &hpcc.pacer,
-                        hpcc.pacer_armed,
+                    data_counts[index] = data_counts[index].saturating_add(
+                        crate::device_hpcc::hpcc_data_packet_estimate(image, generator, hpcc),
                     );
-                    let est =
-                        usize::try_from((u128::from(fresh) + u128::from(resend) + 1).min(ticks))
-                            .unwrap_or(usize::MAX);
-                    data_counts[index] = data_counts[index].saturating_add(est);
                 }
             }
         }
     }
     for state in &image.host_states {
         for generator in &state.generators {
-            // Allow one TCP ACK or at most one DCQCN CNP per packet. A RoCE or Swift receiver sends
-            // at most one ACK or NACK per arrival and echoes ECN in feedback without a separate CNP.
-            let per_packet = match generator.kind {
-                FlowGeneratorKind::Tcp(_)
-                | FlowGeneratorKind::Dcqcn(_)
-                | FlowGeneratorKind::Roce(_)
-                | FlowGeneratorKind::Swift(_)
-                | FlowGeneratorKind::Hpcc(_) => 1,
-                FlowGeneratorKind::Constant(_) | FlowGeneratorKind::Rate(_) => 0,
-            };
-            if per_packet != 0 {
+            // TCP and queue pairs generate at most one feedback packet per data packet.
+            if !matches!(generator.kind, FlowGeneratorKind::Constant(_)) {
                 let flow = generator.flow.0 as usize;
-                feedback_counts[flow] = feedback_counts[flow]
-                    .saturating_add(data_counts[flow].saturating_mul(per_packet));
+                feedback_counts[flow] = feedback_counts[flow].saturating_add(data_counts[flow]);
             }
         }
     }
@@ -2026,6 +1745,10 @@ struct FlowRouteCapacities<'a> {
     minimum_queue_packet_bytes: &'a mut [u64],
 }
 
+pub(crate) fn route_counts(data: usize, replies: usize) -> [(usize, PacketKind); 2] {
+    [(data, PacketKind::Data), (replies, PacketKind::Feedback)]
+}
+
 fn add_flow_route_capacities(
     image: &SimulationImage,
     context: &CapacityContext,
@@ -2038,104 +1761,7 @@ fn add_flow_route_capacities(
         return;
     }
     let flow = &image.flows[flow_index];
-    if image.spray.is_some() && packet_kind.is_data() {
-        let mut hops = Vec::new();
-        let sf = &image.spray.as_deref().unwrap().flows[flow_index];
-        if sf.routed {
-            crate::spray::collect_pair_forward_hops(
-                &image.spray.as_deref().unwrap().fabric,
-                sf.src_slot as usize,
-                sf.dst_slot as usize,
-                &mut hops,
-            );
-        }
-        for &(link_id, next_link) in &hops {
-            let target = next_link.map_or(flow.target, |next| image.links[next.0 as usize].source);
-            let target_slot = target.0 as usize;
-            let burst = flow_link_fel_bound(
-                image,
-                context,
-                flow_index,
-                packet_count,
-                packet_kind,
-                link_id,
-            );
-            crate::stage_sizing::charge(
-                capacities.fel,
-                capacities.fel_charges,
-                capacities.group,
-                target_slot,
-                crate::stage_sizing::charge_class(packet_kind),
-                burst,
-            );
-            if image.nodes[target_slot].kind == NodeKind::Switch {
-                capacities.aggregate_queue_packets[target_slot] =
-                    capacities.aggregate_queue_packets[target_slot].saturating_add(packet_count);
-                capacities.minimum_queue_packet_bytes[target_slot] = capacities
-                    .minimum_queue_packet_bytes[target_slot]
-                    .min(context.minimum_packet_sizes[flow_index][0]);
-                let queue = image.switch_states[image.nodes[target_slot].state_slot as usize]
-                    .queues
-                    .first();
-                let contribution = if queue.is_some_and(|queue| {
-                    matches!(queue.drop_mark, crate::DropMarkPolicy::EcnRamp(_))
-                }) {
-                    let link = image.links[link_id.0 as usize];
-                    horizon_queue_packet_bound(
-                        packet_count,
-                        context.lookahead,
-                        flow_link_serialization_ns(
-                            image,
-                            context,
-                            flow_index,
-                            packet_kind,
-                            link_id,
-                        ),
-                        link.propagation_ns,
-                    )
-                } else {
-                    packet_count
-                };
-                capacities.queue[target_slot] =
-                    capacities.queue[target_slot].saturating_add(contribution);
-            }
-        }
-        return;
-    }
-    let (route, terminal) = match packet_kind {
-        PacketKind::Data
-        | PacketKind::TcpData(_)
-        | PacketKind::RoceData(_)
-        | PacketKind::SwiftData(_)
-        | PacketKind::HpccData(_)
-        | PacketKind::RoceTrimmed(_) => (flow.route.as_slice(), flow.target),
-        PacketKind::Feedback
-        | PacketKind::TcpAck(_)
-        | PacketKind::Pfc(_)
-        | PacketKind::CreditReturn(_)
-        | PacketKind::DcqcnCnp(_)
-        | PacketKind::RoceAck(_)
-        | PacketKind::RoceNack(_)
-        | PacketKind::RoceSelectiveAck(_)
-        | PacketKind::RoceSelectiveNack(_)
-        | PacketKind::SwiftAck(_)
-        | PacketKind::SwiftNack(_)
-        | PacketKind::SwiftResourceNack(_)
-        | PacketKind::HpccAck(_)
-        | PacketKind::HpccNack(_)
-        | PacketKind::RoceNsccAck(_)
-        | PacketKind::TcpSackAck(_) => (flow.reverse_route.as_slice(), flow.source),
-        PacketKind::RocePacingTimer
-        | PacketKind::SwiftPacingTimer
-        | PacketKind::SwiftDrainTimer
-        | PacketKind::HpccPacingTimer
-        | PacketKind::StageNotify => return,
-    };
-    for index in 0..route.len() {
-        let target = route
-            .get(index + 1)
-            .map(|next| image.links[next.0 as usize].source)
-            .unwrap_or(terminal);
+    for (link_id, target) in image.route_hops(flow, !packet_kind.is_data()) {
         let target_slot = target.0 as usize;
         let burst = flow_link_fel_bound(
             image,
@@ -2143,7 +1769,7 @@ fn add_flow_route_capacities(
             flow_index,
             packet_count,
             packet_kind,
-            route[index],
+            link_id,
         );
         crate::stage_sizing::charge(
             capacities.fel,
@@ -2166,17 +1792,11 @@ fn add_flow_route_capacities(
             let contribution = if queue
                 .is_some_and(|queue| matches!(queue.drop_mark, crate::DropMarkPolicy::EcnRamp(_)))
             {
-                let link = image.links[route[index].0 as usize];
+                let link = image.links[link_id.0 as usize];
                 horizon_queue_packet_bound(
                     packet_count,
                     context.lookahead,
-                    flow_link_serialization_ns(
-                        image,
-                        context,
-                        flow_index,
-                        packet_kind,
-                        route[index],
-                    ),
+                    flow_link_serialization_ns(image, context, flow_index, packet_kind, link_id),
                     link.propagation_ns,
                 )
             } else {
@@ -2218,9 +1838,7 @@ pub(crate) fn generator_round_burst(
 ) -> usize {
     let interval = match kind {
         FlowGeneratorKind::Constant(generator) => generator.interval_ns,
-        FlowGeneratorKind::Rate(generator) => generator.pacing_interval_ns,
         FlowGeneratorKind::Tcp(_)
-        | FlowGeneratorKind::Dcqcn(_)
         | FlowGeneratorKind::Roce(_)
         | FlowGeneratorKind::Swift(_)
         | FlowGeneratorKind::Hpcc(_) => {
@@ -2345,98 +1963,22 @@ fn derived_channel_stream_capacities(
     let channels = packet_channel_indices(image);
     let mut packet_counts = vec![0_usize; image.channels.len()];
     let mut minimum_serialization = vec![None::<u64>; image.channels.len()];
-    let mut spray_hops = Vec::new();
     for (flow_index, flow) in image.flows.iter().enumerate() {
         let feedback_count = context.feedback_counts[flow_index];
         let data_count = context.data_counts[flow_index];
-        if let Some(spray) = image.spray.as_deref() {
-            if data_count != 0 && spray.flows[flow_index].routed {
-                let sf = &spray.flows[flow_index];
-                spray_hops.clear();
-                crate::spray::collect_pair_forward_hops(
-                    &spray.fabric,
-                    sf.src_slot as usize,
-                    sf.dst_slot as usize,
-                    &mut spray_hops,
-                );
-                for &(link_id, next_link) in &spray_hops {
-                    let target =
-                        next_link.map_or(flow.target, |next| image.links[next.0 as usize].source);
-                    let channel = channels.get(&(link_id, target)).copied().ok_or_else(|| {
-                        sizing_error(format!(
-                            "no stream classification for link {link_id:?} to node {target:?}"
-                        ))
-                    })?;
-                    packet_counts[channel] = packet_counts[channel].saturating_add(data_count);
-                    let serialization = flow_link_serialization_ns(
-                        image,
-                        context,
-                        flow_index,
-                        PacketKind::Data,
-                        link_id,
-                    );
-                    minimum_serialization[channel] = Some(
-                        minimum_serialization[channel]
-                            .map_or(serialization, |current| current.min(serialization)),
-                    );
-                }
-            }
-            if feedback_count != 0 {
-                for (step, link_id) in flow.reverse_route.iter().enumerate() {
-                    let target = flow
-                        .reverse_route
-                        .get(step + 1)
-                        .map_or(flow.source, |next| image.links[next.0 as usize].source);
-                    let channel = channels.get(&(*link_id, target)).copied().ok_or_else(|| {
-                        sizing_error(format!(
-                            "no stream classification for link {link_id:?} to node {target:?}"
-                        ))
-                    })?;
-                    packet_counts[channel] = packet_counts[channel].saturating_add(feedback_count);
-                    let serialization = flow_link_serialization_ns(
-                        image,
-                        context,
-                        flow_index,
-                        PacketKind::Feedback,
-                        *link_id,
-                    );
-                    minimum_serialization[channel] = Some(
-                        minimum_serialization[channel]
-                            .map_or(serialization, |current| current.min(serialization)),
-                    );
-                }
-            }
-            continue;
-        }
-        for (route, terminal, packet_count, packet_kind) in [
-            (
-                flow.route.as_slice(),
-                flow.target,
-                data_count,
-                PacketKind::Data,
-            ),
-            (
-                flow.reverse_route.as_slice(),
-                flow.source,
-                feedback_count,
-                PacketKind::Feedback,
-            ),
-        ] {
+        for (packet_count, packet_kind) in route_counts(data_count, feedback_count) {
             if packet_count == 0 {
                 continue;
             }
-            for (step, link_id) in route.iter().enumerate() {
-                let target = route
-                    .get(step + 1)
-                    .map_or(terminal, |next| image.links[next.0 as usize].source);
-                let channel = channels.get(&(*link_id, target)).copied().ok_or_else(|| {
+            for (link_id, target) in image.route_hops(flow, !packet_kind.is_data()) {
+                let channel = channels.get(&(link_id, target)).copied().ok_or_else(|| {
                     sizing_error(format!(
                         "no stream classification for link {link_id:?} to node {target:?}"
                     ))
                 })?;
                 packet_counts[channel] = packet_counts[channel].saturating_add(packet_count);
                 let serialization =
-                    flow_link_serialization_ns(image, context, flow_index, packet_kind, *link_id);
+                    flow_link_serialization_ns(image, context, flow_index, packet_kind, link_id);
                 minimum_serialization[channel] = Some(
                     minimum_serialization[channel]
                         .map_or(serialization, |current| current.min(serialization)),
@@ -2598,48 +2140,10 @@ pub(crate) fn inbound_producers(
             inbound[target].insert(producer);
         }
     }
-    let mut spray_hops = Vec::new();
-    for (flow_index, flow) in image.flows.iter().enumerate() {
-        if let Some(spray) = image.spray.as_deref() {
-            let sf = &spray.flows[flow_index];
-            if sf.routed {
-                spray_hops.clear();
-                crate::spray::collect_pair_forward_hops(
-                    &spray.fabric,
-                    sf.src_slot as usize,
-                    sf.dst_slot as usize,
-                    &mut spray_hops,
-                );
-                for &(link_id, next_link) in &spray_hops {
-                    let producer = image.links[link_id.0 as usize].source.0;
-                    let target = next_link
-                        .map_or(flow.target, |next| image.links[next.0 as usize].source)
-                        .0 as usize;
-                    inbound[target].insert(producer);
-                }
-            }
-            for (step, link_id) in flow.reverse_route.iter().enumerate() {
-                let producer = image.links[link_id.0 as usize].source.0;
-                let target = flow
-                    .reverse_route
-                    .get(step + 1)
-                    .map_or(flow.source, |next| image.links[next.0 as usize].source)
-                    .0 as usize;
-                inbound[target].insert(producer);
-            }
-            continue;
-        }
-        for (route, terminal) in [
-            (flow.route.as_slice(), flow.target),
-            (flow.reverse_route.as_slice(), flow.source),
-        ] {
-            for (step, link_id) in route.iter().enumerate() {
-                let producer = image.links[link_id.0 as usize].source.0;
-                let target = route
-                    .get(step + 1)
-                    .map_or(terminal, |next| image.links[next.0 as usize].source)
-                    .0 as usize;
-                inbound[target].insert(producer);
+    for flow in &image.flows {
+        for reply in [false, true] {
+            for (link, target) in image.route_hops(flow, reply) {
+                inbound[target.0 as usize].insert(image.links[link.0 as usize].source.0);
             }
         }
     }
@@ -2682,9 +2186,9 @@ fn sizing_error(message: impl Into<String>) -> DeviceSizingError {
 #[cfg(test)]
 mod tests {
     use super::{
-        ecn_queue_packet_bound, exact_plan_report, finite_generator_minimum_packet_size,
-        horizon_queue_packet_bound, paced_single_source_queue_bound, planning_horizon_ns,
-        tcp_fallback_timer_packet_bound, tcp_ledger_segment_bound, tcp_receiver_range_bound,
+        ecn_queue_packet_bound, exact_plan_report, horizon_queue_packet_bound,
+        paced_single_source_queue_bound, planning_horizon_ns, tcp_fallback_timer_packet_bound,
+        tcp_ledger_segment_bound, tcp_receiver_range_bound,
     };
     use crate::{DeviceEventArenaSizing, EcnRampPolicy, TcpCongestionControl, TcpGenerator};
 
@@ -2853,29 +2357,6 @@ mod tests {
             ecn_queue_packet_bound(800, byte_policy, 256),
             800,
             "the semantic bound remains capped by the aggregate finite-flow count"
-        );
-    }
-
-    #[test]
-    fn finite_rate_tail_is_included_in_the_byte_queue_minimum() {
-        let minimum = finite_generator_minimum_packet_size(1_025, 0, 256);
-        assert_eq!(minimum, 1);
-        assert_eq!(finite_generator_minimum_packet_size(1_024, 0, 256), 256);
-        assert_eq!(finite_generator_minimum_packet_size(1_025, 256, 256), 1);
-        assert_eq!(
-            ecn_queue_packet_bound(
-                2_000,
-                EcnRampPolicy {
-                    capacity_bytes: 1_024,
-                    kmin_bytes: 1_024,
-                    kmax_bytes: 1_024,
-                    pmax_numerator: 1,
-                    pmax_denominator: 1,
-                },
-                minimum,
-            ),
-            1_024,
-            "the reachable one-byte tail must control byte-capacity composition"
         );
     }
 
@@ -3076,7 +2557,6 @@ mod tests {
                     }],
                     stages: Vec::new(),
                     tcp_receivers: crate::TcpReceivers::new(),
-                    dcqcn_receivers: None,
                     roce_receivers: None,
                     roce_selective: None,
                     swift_receivers: None,
@@ -3095,7 +2575,6 @@ mod tests {
                     generators: Vec::new(),
                     stages: Vec::new(),
                     tcp_receivers: crate::TcpReceivers::new(),
-                    dcqcn_receivers: None,
                     roce_receivers: None,
                     roce_selective: None,
                     swift_receivers: None,

@@ -97,7 +97,7 @@ impl SizingConcurrency {
         let mut has_queue_pairs = false;
         for state in &image.host_states {
             has_stages |= !state.stages.is_empty();
-            // Every queue pair has a receiver, so a host walk finds them without the generators.
+            // Only Go-back-N pairs can turn off their timer and use the window bound below.
             has_queue_pairs |= state.roce_receivers.is_some();
         }
         let window_packets = if has_queue_pairs {
@@ -599,7 +599,6 @@ pub(crate) mod tests {
             generators,
             stages,
             tcp_receivers: crate::TcpReceivers::new(),
-            dcqcn_receivers: None,
             roce_receivers: None,
             roce_selective: None,
             swift_receivers: None,

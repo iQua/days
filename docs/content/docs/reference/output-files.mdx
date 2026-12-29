@@ -78,7 +78,7 @@ Full writes three UTF-8 CSV files with a header even if there are no observation
 | Column | Meaning |
 | --- | --- |
 | `payload`, `flow` | Packet ID and owning flow ID. |
-| `kind` | Data (`data`, `tcp_data`, `roce_data`) or feedback (`feedback`, `tcp_ack`, `dcqcn_cnp`, `roce_ack`, `roce_nack`). |
+| `kind` | Data (`data`, `tcp_data`, `roce_data`) or feedback (`feedback`, `tcp_ack`, `roce_ack`, `roce_nack`). |
 | `size_bytes` | Size of this packet in bytes. |
 | `route` | Ordered directed link IDs separated by semicolons. Feedback uses the reverse route. |
 | `hop` | Number of processed link arrivals by the cutoff, including the arrival at a drop. A packet still on its first link has zero. |
@@ -107,8 +107,7 @@ In the incast example, three 1,000-byte packets compete for port 10. It admits t
 ## Transition files
 
 Days writes each transition file only when it has rows. Scalar and CPU retain
-these decisions in full mode. All engines can produce
-`dcqcn_cnp_arrivals.csv` from packet and arrival records.
+these decisions in full mode.
 
 ### Shared columns and units
 
@@ -164,7 +163,7 @@ a congestion mark.
 
 | Columns | Meaning |
 | --- | --- |
-| `packet_kind` | Packet type. Data types are `data`, `tcp_data` and `roce_data`. Other labels are `feedback`, `tcp_ack`, `pfc`, `dcqcn_cnp`, `roce_ack`, `roce_nack`, `roce_pacing_timer`, `stage_notify` and `credit_return`. |
+| `packet_kind` | Packet type. Data types are `data`, `tcp_data` and `roce_data`. Other labels are `feedback`, `tcp_ack`, `pfc`, `roce_ack`, `roce_nack`, `roce_pacing_timer`, `stage_notify` and `credit_return`. |
 | `queued_bytes_before`, `packet_size_bytes` | Waiting bytes before admission and size of the arriving packet. |
 | `ecn_before`, `ecn_after` | Data CE before and after this decision. On a DCTCP ACK both fields preserve the incoming ECE bit. ACKs remain Not-ECT. |
 | `seed` | Scenario seed used for the marking draw. |
@@ -239,21 +238,6 @@ weighted round robin. Each list of class values is in class index order.
 | `scan_steps` | Number of class advances DRR made before selection. |
 | `weights`, `before_packets_sent`, `after_packets_sent` | WRR packet allowance and packets sent in the current round per class. |
 
-### Rate pacing
-
-`rate.csv` includes ticks that earned too little credit to send a packet.
-Compare the packet counters to see whether the tick sent one. A candidate
-`payload_id` can repeat across ticks and may never be sent.
-
-| Columns | Meaning |
-| --- | --- |
-| `current_packet_size_bytes`, `packet_size_bytes`, `total_bytes` | Candidate packet size, nominal packet size and flow byte target. The last packet may be short. |
-| `pacing_interval_ns` | Time between ticks. |
-| `rate_numerator_bits_per_second`, `rate_denominator` | Divide the numerator by the denominator for the configured rate. |
-| `before_packets_emitted`, `after_packets_emitted`, `before_bytes_emitted`, `after_bytes_emitted` | Cumulative packets and bytes sent. |
-| `before_credit_quanta`, `after_credit_quanta` | Unspent pacing credit. One bit costs `rate_denominator * 10^9` quanta. |
-| `before_status`, `after_status`, `before_next_time_ns`, `after_next_time_ns` | Generator status and stored time of the next tick. Check status before treating it as a pending tick. |
-
 ### Priority flow control
 
 `pfc.csv` separates occupancy changes from received control frames. To measure
@@ -272,16 +256,12 @@ paused time, use the intervals when the set of controllers is nonempty on
 
 ### DCQCN
 
-`dcqcn_cnp_arrivals.csv` lists congestion notification packets (CNPs) received
-by the sender, including arrivals after the controller froze. Its three columns
-are arrival time (`time_ns`), affected flow (`flow_id`) and CNP ID (`payload`).
-
 `dcqcn.csv` records controller updates. Divide Q63 values by `2^63` to recover
 fractions. One event may update more than one flow.
 
 | Columns | Meaning |
 | --- | --- |
-| `kind` | `feedback` for a CNP or an ECN echo, `tick` for an unreliable flow's pacing tick, or `advance` for another update that applies a rate change or freezes the controller. |
+| `kind` | `feedback` when a queue pair receives an ECN echo or `advance` when a timer update or completion advances the controller. |
 | `bound_ns`, `frozen` | Exclusive time bound for due timer actions and whether the flow completed and froze the controller. |
 | `alpha_ticks`, `increase_fires`, `decrease_cuts` | Counts of congestion estimate updates, rate increase timer firings and cuts applied by this transition. |
 | `initial_rate_bps`, `minimum_rate_bps`, `maximum_rate_bps` | Starting rate, floor after a decrease and ceiling on the target rate. |

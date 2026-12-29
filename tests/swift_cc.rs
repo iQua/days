@@ -135,8 +135,8 @@ fn swift_records(result: &RunResult) -> Vec<days_executor::SwiftTransitionRecord
 #[cfg(target_pointer_width = "64")]
 #[test]
 fn swift_preserves_hot_struct_sizes() {
-    assert_eq!(std::mem::size_of::<FlowGeneratorState>(), 352);
-    assert_eq!(std::mem::size_of::<HostState>(), 224);
+    assert_eq!(std::mem::size_of::<FlowGeneratorState>(), 344);
+    assert_eq!(std::mem::size_of::<HostState>(), 208);
     assert_eq!(std::mem::size_of::<SimulationImage>(), 280);
     assert_eq!(std::mem::size_of::<RunResult>(), 432);
     assert_eq!(std::mem::size_of::<FlowDescriptor>(), 80);
@@ -160,6 +160,30 @@ fn swift_example_completes_and_matches_scalar_and_cpu() {
     assert_eq!(summary.host_states, full.host_states);
     assert_eq!(summary.switch_states, full.switch_states);
     assert!(!swift_records(&full).is_empty());
+}
+
+#[test]
+fn swift_requires_an_ack_for_every_packet() {
+    let example = include_str!("../configs/roce/swift_example.toml");
+    let no_timer = example.replace("retransmit_timeout_ns = 50000", "retransmit_timeout_ns = 0");
+    for text in [example, &no_timer] {
+        for every in [2, 16, 0] {
+            let input = text.replace(
+                "ack_every_packets = 1",
+                &format!("ack_every_packets = {every}"),
+            );
+            let error = compile_str("swift_ack", &input).unwrap_err().to_string();
+            assert!(
+                error.contains("Swift requires `ack_every_packets = 1`"),
+                "{error}"
+            );
+        }
+        let implicit = text.replace("ack_every_packets = 1\n", "");
+        assert_eq!(
+            compile_str("default_ack", &implicit).unwrap(),
+            compile_str("single_ack", text).unwrap()
+        );
+    }
 }
 
 #[test]

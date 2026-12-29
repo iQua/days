@@ -14,11 +14,9 @@ variable {asks : Asks} {x y : scalar.TransitionState} {node : image.NodeDescript
 
 /-! ## Congestion -/
 
-/-- **The host acts on the congestion that `packet` tells of.** This is the condition of the shipped code: a notification of DCQCN always counts, the CE mark
-    of a TCP acknowledgment only if the flow uses DCTCP, a reply of selective recovery with `ce_echo` in a run that has such senders, and a plain
-    feedback packet with the CE mark. -/
+/-- **The host acts on congestion reported by `packet`.** It reads the CE mark on plain feedback and on TCP acknowledgments
+    for DCTCP flows. It also reads `ce_echo` on selective recovery replies when the run has selective senders. -/
 def ActsOn (x : scalar.TransitionState) (packet : image.PacketDescriptor) : Prop := match packet.kind with
-  | .DcqcnCnp _ => True
   | .RoceSelectiveAck header => header.ce_echo = true ∧ x.has_selective_roce = true
   | .RoceSelectiveNack header => header.ce_echo = true ∧ x.has_selective_roce = true
   | .TcpAck _ => packet.ecn_marked = true ∧ ∃ flow, x.flow packet.flow = ok (.Ok flow) ∧ flow.dctcp = true
@@ -46,20 +44,6 @@ local macro "goes_on" w:ident : tactic => `(tactic| (
   have before : SprayMoves parent.key.time_ns asks $w $w := .refl
   have eq : parent.key.time_ns = parent.key.time_ns := rfl
   walk $w (parent.key.time_ns) asks))
-
-theorem cnp_hears (may : asks.drop) (drawn : x.spray_packet_choice packet.id = ok (some value))
-    (run : scalar.host.TransitionState.host_dcqcn_cnp_arrival true x node parent packet = ok (.Ok (), y)) :
-    Heard parent.key.time_ns asks packet value x y := by
-  unfold scalar.host.TransitionState.host_dcqcn_cnp_arrival at run
-  obtain ⟨⟨r, w⟩, first, run⟩ := Completion.bound run
-  dsimp only [uncurry] at run
-  obtain ⟨cf, went, run⟩ := Completion.bound run
-  cases cf with
-  | Break => obtain ⟨_, err, run⟩ := Completion.bound run; cases Completion.same run; exact absurd rfl (Moved.failed err)
-  | Continue v =>
-  refine ⟨x, w, ⟨rfl, rfl⟩, Moved.passed went ▸ marked_note first drawn, ?_⟩
-  refine (?_ : Yields _ fun a => SprayMoves parent.key.time_ns asks w a.2) _ run
-  goes_on w
 
 theorem ack_hears {header} (may : asks.drop) (drawn : x.spray_packet_choice packet.id = ok (some value)) (mark : packet.ecn_marked = true)
     (run : scalar.host.TransitionState.host_tcp_ack_arrival true true x node parent packet header old = ok (.Ok (), y, children)) :
@@ -186,32 +170,6 @@ theorem ack_arrives {HPCC : Bool} {header} (there : x.packet parent.payload = ok
   refine ⟨f, b, flowed, profile, ?_⟩
   cases b <;> simpa using run
 
-/-- A notification of DCQCN reaches its handler. -/
-theorem cnp_arrives {HPCC : Bool} {header} (there : x.packet parent.payload = ok (.Ok packet)) (kind : packet.kind = .DcqcnCnp header)
-    (run : scalar.host.TransitionState.host_remote_arrival HPCC true x node parent old = ok (.Ok (), y, children)) :
-    scalar.host.TransitionState.host_dcqcn_cnp_arrival true x node parent packet = ok (.Ok (), y) := by
-  unfold scalar.host.TransitionState.host_remote_arrival at run
-  rw [there, bind_ok] at run
-  obtain ⟨cf, went, run⟩ := Completion.bound run
-  cases Completion.same went
-  simp only [kind] at run
-  have run := looked (by unfold Common; rw [kind]; trivial) run
-  obtain ⟨r, flowed, run⟩ := Completion.bound run
-  obtain ⟨cf, went, run⟩ := Completion.bound run
-  cases cf with
-  | Break => obtain ⟨_, err, run⟩ := Completion.bound run; cases Completion.same run; exact absurd rfl (Moved.failed err)
-  | Continue f =>
-  rw [Moved.passed went] at flowed
-  dsimp only at run
-  obtain ⟨r, _, run⟩ := Completion.bound run
-  obtain ⟨cf, went, run⟩ := Completion.bound run
-  cases cf with
-  | Break => obtain ⟨_, err, run⟩ := Completion.bound run; cases Completion.same run; exact absurd rfl (Moved.failed err)
-  | Continue b =>
-  obtain ⟨⟨r, w⟩, told, run⟩ := Completion.bound run
-  cases Completion.same run
-  exact told
-
 /-- Plain feedback with the CE mark notes its choice. -/
 theorem feedback_hears {HPCC : Bool} (may : asks.drop) (there : x.packet parent.payload = ok (.Ok packet)) (kind : packet.kind = .Feedback)
     (mark : packet.ecn_marked = true) (drawn : x.spray_packet_choice packet.id = ok (some value))
@@ -283,7 +241,6 @@ theorem arrival_hears {HPCC : Bool} (may : asks.drop) (there : x.packet parent.p
   cases kind : packet.kind <;> rw [kind] at heeds <;> try exact heeds.elim
   case RoceSelectiveAck header => exact echo_hears may there heeds.2 (.inl ⟨header, heeds.1, kind⟩) drawn run
   case RoceSelectiveNack header => exact echo_hears may there heeds.2 (.inr ⟨header, heeds.1, kind⟩) drawn run
-  case DcqcnCnp header => exact cnp_hears may drawn (cnp_arrives there kind run)
   case Feedback => exact feedback_hears may there kind heeds drawn run
   case TcpAck header =>
     obtain ⟨mark, f', there', dctcp⟩ := heeds
@@ -316,22 +273,15 @@ theorem dispatch_hears {HPCC : Bool} (may : asks.drop) (there : x.packet parent.
 /-- Nothing is permitted: no copy, no note and no drop. -/
 def silent : Asks := ⟨fun _ _ => False, fun _ _ => False, False⟩
 
-/-- **The receiver replies to `packet`.** A TCP receiver replies to each segment. A receiver of selective recovery and one of DCQCN reply if the shipped
-    function of the receiver decides so in the state `x`. -/
-inductive Replies (x : scalar.TransitionState) (node : image.NodeDescriptor) (a : event.Event) (packet : image.PacketDescriptor) : Prop
+/-- **The receiver replies to `packet`.** A TCP receiver replies to each segment. A selective recovery receiver
+    replies if its shipped step in state `x` asks for a reply. -/
+inductive Replies (x : scalar.TransitionState) (node : image.NodeDescriptor) (packet : image.PacketDescriptor) : Prop
   | tcp {header} (kind : packet.kind = .TcpData header)
   | selective {header state index back receiver receiver' put arrival} (kind : packet.kind = .RoceData header) (on : x.has_selective_roce = true)
       (test : scalar.host.TransitionState.has_selective_receiver x node packet.flow = ok (.Ok true))
       (host : x.host_parts_mut node = ok (.Ok (state, index), back))
       (serves : scalar.selective.find_receiver_mut state.roce_selective packet.flow = ok (some receiver, put))
       (arrives : scalar.selective.arrive receiver packet header = ok (.Ok arrival, receiver')) (wants : arrival.outcome.reply ≠ none)
-  | dcqcn {position state back receivers receiver put count reply rest} (kind : packet.kind = .Data)
-      (serves : scalar.host.TransitionState.dcqcn_receiver x node packet.flow = ok (.Ok (some position)))
-      (host : x.host_state_mut node = ok (.Ok state, back)) (has : state.dcqcn_receivers = some receivers)
-      (own : Slice.index_mut_usize receivers position = ok (receiver, put))
-      (nodes : U64.Insts.CoreConvertTryFromUsizeTryFromIntError.try_from (alloc.vec.Vec.len x.image.nodes) = ok count)
-      (wants : scalar.dcqcn.notify node.id (core.result.Result.unwrap_or count core.num.U64.MAX) a packet receiver state.received_packets state.next_payload_seq
-        state.sourced_packets state.in_service state.tx_ready_pending = ok (.Ok (some reply), rest))
 
 /-- The call from `x` to `y` stores a reply to `packet` and gives it the choice `value`. After that it drops no choice and copies none. -/
 def Copied (now : U64) (asks : Asks) (node : image.NodeDescriptor) (packet : image.PacketDescriptor) (value : U32) (x y : scalar.TransitionState) : Prop :=
@@ -502,51 +452,8 @@ theorem selective_copies {header state index back receiver receiver' put arrival
   exact ⟨reply, u', z, w, answers, .parts host many is (own ▸ number), moved, insert, copy,
     Moved.scalar.host.TransitionState.activate_causes w _ silent _ _ _ _ _ _ after rfl _ run⟩
 
-theorem notified_copies {position state back receivers receiver put count reply rest} (may : asks.drop)
-    (drawn : x.spray_packet_choice packet.id = ok (some value))
-    (host : x.host_state_mut node = ok (.Ok state, back)) (has : state.dcqcn_receivers = some receivers)
-    (own : Slice.index_mut_usize receivers position = ok (receiver, put))
-    (nodes : U64.Insts.CoreConvertTryFromUsizeTryFromIntError.try_from (alloc.vec.Vec.len x.image.nodes) = ok count)
-    (wants : scalar.dcqcn.notify node.id (core.result.Result.unwrap_or count core.num.U64.MAX) parent packet receiver state.received_packets state.next_payload_seq
-      state.sourced_packets state.in_service state.tx_ready_pending = ok (.Ok (some reply), rest))
-    (run : scalar.host.TransitionState.host_dcqcn_data_arrival true x node parent packet position old = ok (.Ok (), y, children)) :
-    Copied parent.key.time_ns asks node packet value x y := by
-  unfold scalar.host.TransitionState.host_dcqcn_data_arrival at run
-  obtain ⟨echoed, read, run⟩ := Completion.bound run
-  unfold scalar.host.TransitionState.echoed_choice at read
-  rw [ite_eq_left rfl, drawn] at read
-  cases Completion.same read
-  dsimp only at run
-  rw [nodes, bind_ok] at run
-  obtain ⟨many, is, run⟩ := Completion.bound run
-  cases Completion.same is
-  rw [host, bind_ok] at run
-  dsimp only [uncurry] at run
-  rw [has] at run
-  dsimp only at run
-  rw [own, bind_ok] at run
-  dsimp only [uncurry] at run
-  rw [wants, bind_ok] at run
-  obtain ⟨r1, r2, r3, r4, r5⟩ := rest
-  obtain ⟨reply, ready⟩ := reply
-  obtain ⟨answers, number⟩ := cnp_answers _ wants _ _ rfl
-  dsimp only [uncurry] at run
-  obtain ⟨cf, went, run⟩ := Completion.bound run
-  cases Completion.same went
-  dsimp only at run
-  obtain ⟨⟨r, u⟩, delivered, run⟩ := Completion.bound run
-  dsimp only [uncurry] at run
-  have moved := Moved.scalar.host.TransitionState.deliver x _ asks _ _ _ _ _ _ may
-    (Moved.scalar.TransitionState.host_state_mut x parent.key.time_ns asks x node .refl _ host _) _ delivered
-  obtain ⟨cf, _, run⟩ := Completion.bound run
-  cases cf with
-  | Break => obtain ⟨_, err, run⟩ := Completion.bound run; cases Completion.same run; exact absurd rfl (Moved.failed err)
-  | Continue v =>
-  obtain ⟨z, w, insert, copy, after⟩ := reply_sent run
-  exact ⟨reply, u, z, w, answers, .state host nodes rfl number, moved, insert, copy, after⟩
-
 /-- **The call for a data packet copies the choice of this packet to the reply.** -/
-theorem arrival_copies {HPCC : Bool} (may : asks.drop) (there : x.packet parent.payload = ok (.Ok packet)) (replies : Replies x node parent packet)
+theorem arrival_copies {HPCC : Bool} (may : asks.drop) (there : x.packet parent.payload = ok (.Ok packet)) (replies : Replies x node packet)
     (drawn : x.spray_packet_choice packet.id = ok (some value))
     (run : scalar.host.TransitionState.host_remote_arrival HPCC true x node parent old = ok (.Ok (), y, children)) :
     Copied parent.key.time_ns asks node packet value x y := by
@@ -610,25 +517,6 @@ theorem arrival_copies {HPCC : Bool} (may : asks.drop) (there : x.packet parent.
       cases Completion.same first
       cases Completion.same run
       exact selective_copies may drawn host serves arrives wants arrived
-  | dcqcn kind serves host has own nodes wants =>
-    simp only [kind] at run
-    have run := looked (by unfold Common; rw [kind]; trivial) run
-    obtain ⟨r, flowed, run⟩ := Completion.bound run
-    obtain ⟨cf, went, run⟩ := Completion.bound run
-    cases cf with
-    | Break => obtain ⟨_, err, run⟩ := Completion.bound run; cases Completion.same run; exact absurd rfl (Moved.failed err)
-    | Continue f =>
-    dsimp only at run
-    rw [serves, bind_ok] at run
-    obtain ⟨cf, went, run⟩ := Completion.bound run
-    cases Completion.same went
-    dsimp only at run
-    obtain ⟨r, _, run⟩ := Completion.bound run
-    obtain ⟨cf, went, run⟩ := Completion.bound run
-    cases cf with
-    | Break => obtain ⟨_, err, run⟩ := Completion.bound run; cases Completion.same run; exact absurd rfl (Moved.failed err)
-    | Continue v =>
-    exact notified_copies may drawn host has own nodes wants run
 
 /-- The probe of the stage scan is not read: a host is the same without it. -/
 theorem state_probed {probe r back} (run : x.host_state_mut node = ok (r, back)) :
@@ -673,7 +561,7 @@ theorem parts_probed {probe r back} (run : x.host_parts_mut node = ok (r, back))
   exact ⟨_, rfl⟩
 
 /-- The same of the call of the dispatcher. -/
-theorem dispatch_copies {HPCC : Bool} (may : asks.drop) (there : x.packet parent.payload = ok (.Ok packet)) (replies : Replies x node parent packet)
+theorem dispatch_copies {HPCC : Bool} (may : asks.drop) (there : x.packet parent.payload = ok (.Ok packet)) (replies : Replies x node packet)
     (drawn : x.spray_packet_choice packet.id = ok (some value))
     (run : (scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC true false).dispatch_into x node .HostRemoteArrival parent old =
       ok (.Ok (), y, children)) : Copied parent.key.time_ns asks node packet value x y := by
@@ -687,15 +575,12 @@ theorem dispatch_copies {HPCC : Bool} (may : asks.drop) (there : x.packet parent
   dsimp only at run
   obtain ⟨⟨r', z', c'⟩, arrived, eq⟩ := Completion.bound run
   cases Completion.same eq
-  have replies : Replies { x with stage_probe := probe } node parent packet := by
+  have replies : Replies { x with stage_probe := probe } node packet := by
     cases replies with
     | tcp kind => exact .tcp kind
     | selective kind on test host serves arrives wants =>
       obtain ⟨_, host⟩ := parts_probed (probe := probe) host
       exact .selective kind on test host serves arrives wants
-    | dcqcn kind serves host has own nodes wants =>
-      obtain ⟨_, host⟩ := state_probed (probe := probe) host
-      exact .dcqcn kind serves host has own nodes wants
   obtain ⟨reply, u, z, w, answers, number, moves, rest⟩ := arrival_copies (x := { x with stage_probe := probe }) may there replies drawn arrived
   obtain ⟨state, back, count, host, many, number⟩ := number
   obtain ⟨_, host⟩ := state_probed (probe := x.stage_probe) host

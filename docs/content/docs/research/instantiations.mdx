@@ -21,8 +21,8 @@ See also:
 The Lean build (`lean/lakefile.lean`) carries these Days checkers and tools:
 
 - **Days families** (full `EventKey`): TCP (`days_tcp_check`), Static
-  Priority (`days_sp_check`), and the other `days_*_check` executables for mechanisms (rate,
-  PFC, DRR, WRR, WFQ, FIFO, TailDrop and ECMP), AQM, DCQCN, collectives, and RoCE queue pairs.
+  Priority (`days_sp_check`), and the other `days_*_check` executables for mechanisms
+  (PFC, DRR, WRR, WFQ, FIFO, TailDrop and ECMP), AQM, DCQCN, collectives, and RoCE queue pairs.
 - **Days witness replay**: `days_mechanisms_check replay`, `days_roce_check witnesses` and
   `days_collective_check witnesses` read every table of one Scalar run together with the
   compiler's input-only lowering tables, re-derive routes, sources, transports and collectives
@@ -62,7 +62,7 @@ priorities of WFQ and FIFO switch queues inside their scheduling rows.
 
 `days_dcqcn_check` replays the Mellanox-form controller in exact integer
 arithmetic, with a 63-bit fixed-point `alpha` and integer rates, one floor
-per update. Its rows are the controller's `feedback`, `tick` and `advance`
+per update. Its rows are the controller's `feedback` and `advance`
 transitions. DCQCN runs on all four backends, but device runs do not return
 the transition records, so DCQCN certificates come from Scalar and CPU runs.
 See [LeanGuard](/docs/verification/leanguard#days-dcqcn-rows).

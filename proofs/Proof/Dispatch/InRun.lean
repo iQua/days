@@ -1345,6 +1345,8 @@ structure InRun (d : Driver A X Y) (image : SimulationImage S) (reads : Reads S 
   /-- **An arriving packet of the service lane has its path.** -/
   arrived : ∀ {x s}, reached x s → ∀ b ∈ s.pending, b.kind = .remoteArrival →
     (image.packetIdentity b.payload).kind.deliveryLane = some .service → reads.chosen x b.payload ≠ none
+  /-- A packet whose choice is in the departure log has left the live store. -/
+  spent : ∀ {x s}, reached x s → ∀ p, reads.spent x p → reads.identity x p = none
   /-- **A packet that has yet to join its first queue has no path choice**, and an id that was
       never issued has none. -/
   unnoted : ∀ {x s}, reached x s → ∀ p, ¬Below image reads.counter s p ∨ (∃ b ∈ s.pending, Early image b ∧ b.payload = p) →
@@ -1437,6 +1439,7 @@ theorem Stage.inRun {body : Body S} (reuse : Reuses d reads.timers clear)
   bare stage b mem is m declared := by_contra fun some' => (stage.blank m declared _ some').2 b mem is rfl
   valid stage := stage.valid
   arrived stage := stage.arrived
+  spent stage p gone := (stage.spent p gone).2
   unnoted stage p early on := early.elim (· (stage.noted p on).1) fun ⟨b, mem, is, eq⟩ => (stage.noted p on).2 b mem is eq
   marked stage call keys e mem := by
     rw [← marks] at call

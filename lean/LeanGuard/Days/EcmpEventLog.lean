@@ -68,13 +68,11 @@ structure DcqcnInputs where
   increaseIntervalNs : Nat
   fastRecoverySteps : Nat
   clampTargetRate : Nat
-  cnpIntervalNs : Nat
   pacingIntervalNs : Nat
-  cnpPriority : Nat
+  feedbackPriority : Nat
   deriving DecidableEq, Repr
 
-/-- Independently assembles the 14-word DCQCN controller hash fold order in Lean from named
-controller fields (`initial_rate_bps`, `minimum_rate_bps`, `maximum_rate_bps`, ...). -/
+/-- The 14-word DCQCN hash input uses 13 named fields. Word 12 is reserved and always zero. -/
 def DcqcnInputs.seedWords (d : DcqcnInputs) : List Nat :=
   [ d.initialRateBps
   , d.minimumRateBps
@@ -87,9 +85,9 @@ def DcqcnInputs.seedWords (d : DcqcnInputs) : List Nat :=
   , d.increaseIntervalNs
   , d.fastRecoverySteps
   , d.clampTargetRate
-  , d.cnpIntervalNs
+  , 0
   , d.pacingIntervalNs
-  , d.cnpPriority
+  , d.feedbackPriority
   ]
 
 structure SwiftInputs where
@@ -176,7 +174,6 @@ inductive TrafficKindInputs
   | tcpReno
   | tcpCubic
   | tcpDctcp
-  | dcqcn (dcqcn : DcqcnInputs)
   | roceDcqcn (dcqcn : DcqcnInputs) (rto ackEvery nackInt dupAck ackSize winBytes varWin : Nat)
       (recovery : RoceRecoveryInputs := .goBackN)
   | roceLineRate (fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin : Nat)
@@ -246,7 +243,6 @@ def mixTrafficSeed (state : Nat) (t : TrafficInputs) : Nat :=
   | .tcpReno => mixWord s 0x5450435f52454e4f
   | .tcpCubic => mixWord s 0x5450435f43554249
   | .tcpDctcp => mixWord s 0x5450435f44435443
-  | .dcqcn dcqcn => foldWords (mixWord s 0x444351434e000000) dcqcn.seedWords
   | .roceDcqcn dcqcn rto ackEvery nackInt dupAck ackSize winBytes varWin recovery =>
     let s := foldWords (mixWord s 0x524f43455f515000) dcqcn.seedWords
     let s := foldWords s [rto, ackEvery, nackInt, dupAck, ackSize]
@@ -415,8 +411,8 @@ private def parseKeyFields (kind fieldsStr : String) : Except String FlowKeyInpu
   | other => throw s!"invalid flow_key_kind: '{other}'"
 
 private def parseDcqcnNamedFields (tokens : List String) : Except String DcqcnInputs := do
-  unless tokens.length = 14 do
-    throw s!"dcqcn traffic requires 14 named controller fields, got {tokens.length}"
+  unless tokens.length = 13 do
+    throw s!"dcqcn traffic requires 13 named controller fields, got {tokens.length}"
   let mut kv : Std.HashMap String String := {}
   for tok in tokens do
     match tok.splitOn "=" with
@@ -441,13 +437,12 @@ private def parseDcqcnNamedFields (tokens : List String) : Except String DcqcnIn
   let fastRecoverySteps ← parseU64Token (← req "fast_recovery_steps")
   unless fastRecoverySteps < 2 ^ 32 do throw "dcqcn fast_recovery_steps exceeds u32"
   let clampTargetRate ← parseBitToken (← req "clamp_target_rate")
-  let cnpIntervalNs ← parseU64Token (← req "cnp_interval_ns")
   let pacingIntervalNs ← parseU64Token (← req "pacing_interval_ns")
-  let cnpPriority ← parseU64Token (← req "cnp_priority")
-  unless cnpPriority < 8 do throw "dcqcn cnp_priority must be < 8"
+  let feedbackPriority ← parseU64Token (← req "feedback_priority")
+  unless feedbackPriority < 8 do throw "dcqcn feedback_priority must be < 8"
   pure (DcqcnInputs.mk initialRateBps minimumRateBps maximumRateBps additiveRateBps hyperRateBps
     gQ63 alphaIntervalNs decreaseIntervalNs increaseIntervalNs fastRecoverySteps clampTargetRate
-    cnpIntervalNs pacingIntervalNs cnpPriority)
+    pacingIntervalNs feedbackPriority)
 
 private def parseTrafficFields (s : String) : Except String TrafficInputs := do
   let parts := s.splitOn ";"
@@ -474,12 +469,10 @@ private def parseTrafficFields (s : String) : Except String TrafficInputs := do
       | "tcp_dctcp" =>
         unless rest.isEmpty do throw "tcp_dctcp traffic takes no extra fields"
         pure TrafficKindInputs.tcpDctcp
-      | "dcqcn" =>
-        TrafficKindInputs.dcqcn <$> parseDcqcnNamedFields rest
       | "roce_dcqcn" =>
-        unless rest.length = 21 do throw "roce_dcqcn traffic requires 21 fields"
-        let dcqcn ← parseDcqcnNamedFields (rest.take 14)
-        match rest.drop 14 with
+        unless rest.length = 20 do throw "roce_dcqcn traffic requires 20 fields"
+        let dcqcn ← parseDcqcnNamedFields (rest.take 13)
+        match rest.drop 13 with
         | [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] =>
           pure (TrafficKindInputs.roceDcqcn dcqcn
             (← parseU64Token rto) (← parseU64Token ackEvery) (← parseU64Token nackInt)
@@ -709,7 +702,7 @@ def isDataPacketKind : String → Bool
 
 def isFeedbackPacketKind : String → Bool
   | "feedback" | "tcp_ack" | "roce_ack" | "roce_nack" | "roce_selective_ack"
-  | "roce_selective_nack" | "hpcc_ack" | "hpcc_nack" | "dcqcn_cnp" => true
+  | "roce_selective_nack" | "hpcc_ack" | "hpcc_nack" => true
   | _ => false
 
 private def parseEventKey (idx : Std.HashMap String Nat) (fields : Array String) :
@@ -1044,7 +1037,6 @@ def TrafficInputs.ordKey (t : TrafficInputs) : List Nat :=
     | .tcpReno => (1, [])
     | .tcpCubic => (2, [])
     | .tcpDctcp => (3, [])
-    | .dcqcn d => (4, d.seedWords)
     | .roceDcqcn d rto ackEvery nackInt dupAck ackSize winBytes varWin recovery =>
       (5, d.seedWords ++ [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] ++
         recovery.ordWords)
@@ -1442,7 +1434,7 @@ private def checkPriorities (decl : FlowDecl) (f : RunFlow) : Except String Unit
     | .explicit p _ | .setMember _ p .. => p
     | _ => f.priority
   let feedback := match decl.traffic.map (·.kind) with
-    | some (.dcqcn d) | some (.roceDcqcn d ..) => d.cnpPriority
+    | some (.roceDcqcn d ..) => d.feedbackPriority
     | some (.roceLineRate p ..) => p
     | some (.roceSwift s ..) => s.feedbackPriority
     | some (.roceHpcc h ..) => h.feedbackPriority

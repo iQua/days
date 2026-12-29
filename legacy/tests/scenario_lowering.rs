@@ -1321,7 +1321,7 @@ fn unsupported_source_behaviour_is_rejected_with_specific_diagnostics() {
     let directory = TempDir::new().expect("temporary directory should be available");
     let cases = [
         (
-            "dcqcn-missing-config",
+            "dcqcn-transport",
             r#"
 seed = 1
 edges = [[0, 1]]
@@ -1339,7 +1339,7 @@ size = 1
 arr_dist = { type = "Uniform", low = 1, high = 1 }
 pkt_size_dist = { type = "Uniform", low = 1, high = 1 }
 "#,
-            "invalid scenario: DCQCN traffic must provide `[flow.traffic.dcqcn]` or `[flow_set.traffic.dcqcn]`",
+            r#"Use flow_type = "RoCE" with congestion_control = "dcqcn" instead of flow_type = "DCQCN"."#,
         ),
         (
             "zero-rate",

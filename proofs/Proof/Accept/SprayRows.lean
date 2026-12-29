@@ -39,8 +39,9 @@ def FabricTables (im : Image) (f : spray.SprayFabric) : Prop :=
 def Underway (im : Image) (q : Packet) : Prop :=
   (∃ d ∈ im.nodes.val, ∃ w, (q.id.val, w) ∈ heldAt im d) ∨ ∃ e ∈ im.initial_events.val, e.kind = .RemoteArrival ∧ e.payload = q.id
 
-/-- **What `validate_spray_image` and `validate_live_packet_choices` check**, as the results of their calls. -/
+/-- The return route from lowering and the checks of `validate_spray_image` and `validate_live_packet_choices`. -/
 structure SprayRows (im : Image) (plan : spray.SprayImage) : Prop where
+  back : Start.ReturnRoute im plan
   tables : FabricTables im plan.fabric
   hosts : ∀ x ∈ im.host_states.val.zipIdx, ∃ slot : Usize, slot.val = x.2 ∧ ∃ n ∈ im.nodes.val, n.kind = .Host ∧ n.state_slot.val = slot.val ∧
       host_links im.nodes.deref im.switch_states.deref im.links.deref plan.fabric slot n.id x.1.egress_link = ok (.Ok ())
@@ -288,6 +289,7 @@ theorem seated_links {f : spray.SprayFabric} {s : spray.SprayFlowState} {a b : U
   · rw [List.getElem?_eq_none outside, List.getElem?_eq_none (by rw [List.length_take]; omega)]
 
 theorem SprayRows.seated (rows : SprayRows im plan) : Start.Seated im plan where
+  back := rows.back
   source f mem s is routed := by
     obtain ⟨a, inside, _, _, id, _, run⟩ := rows.seats f mem s is routed
     exact ⟨a, inside, id, (seated_links run).1⟩
@@ -334,17 +336,17 @@ theorem valid_low {config : spray.SprayConfig} {m value : U32} (run : valid_pack
   unfold valid_packet_choice spray.choice_domain at run
   rcases mode with mode | mode <;> simpa [mode] using run
 
-/-- **An accepted choice of a data packet leads to a path.** -/
+/-- **An accepted choice of a data packet or reply leads to a path.** -/
 theorem choice_leads (charted : Charted plan) (sorted : packet_choices_sorted plan.packet_choices.deref = ok true) {q : Packet} {f : spray.SprayFlowState}
-    {b : Bool} (run : choice plan q = ok (.Ok b)) (data : forward q.kind = true) (is : entryOf plan q.flow = some f) (routed : f.routed = true)
-    (seed : U64) : ∃ e path, choices plan.packet_choices.val q.id.val = some e ∧ leads plan seed f e.value = ok (some path) := by
-  have onward : image.PacketKind.is_data q.kind = ok true := by rw [HostArm.data_kind, ← HostArm.forward_kind, data]
+    {b : Bool} (run : choice plan q = ok (.Ok b)) (data : HostArm.needsChoice q.kind = true) (is : entryOf plan q.flow = some f) (routed : f.routed = true)
+    (seed : U64) : ∃ e path, choices plan.packet_choices.val q.id.val = some e ∧ leads plan seed f e.value (forward q.kind) = ok (some path) := by
+  have onward := (HostArm.needs_choice q.kind).trans (congrArg ok data)
   unfold choice at run
   have get : core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice spray.SprayFlowState) plan.flows.deref (UScalar.cast .Usize q.flow) =
       ok (some f) := by
     simp only [core.slice.Slice.get, core.slice.index.Usize.get, Slice.getElem?_Usize_eq, slice_val]
     exact congrArg ok is
-  simp only [lift, bind_ok, get, routed, ↓reduceIte, packet_needs_spray_choice, onward] at run
+  simp only [lift, bind_ok, get, routed, ↓reduceIte, onward] at run
   obtain ⟨res, look, spec⟩ := SprayProof.lookup_packet_choice_spec plan.packet_choices.deref q.id sorted
   rw [look, bind_ok] at run
   cases res with
@@ -367,7 +369,8 @@ theorem choice_leads (charted : Charted plan) (sorted : packet_choices_sorted pl
   have value' : e.value = value := by
     have := (spec c.value).mpr ⟨j, by simpa [slice_val] using inside', by simp [slice_val, at', UScalar.eq_of_val_eq key'], by simp [slice_val, at']⟩
     rw [eq]; exact (Option.some.inj this).symm
-  obtain ⟨_, _, _, path, one, two, rank, decoded⟩ := charted.leads (List.mem_of_getElem? is) routed seed counted (valid_low valid)
+  obtain ⟨_, _, _, one, two, rank, both⟩ := charted.leads (List.mem_of_getElem? is) routed seed counted (valid_low valid)
+  obtain ⟨path, decoded⟩ := both (forward q.kind)
   refine ⟨e, path, entry, ?_⟩
   unfold leads
   simp only [lift, bind_ok, one, two, value', rank, decoded]
@@ -387,8 +390,8 @@ theorem choice_lane {plan : spray.SprayImage} {q : Packet} (run : choice plan q 
       cases b with
       | false => simp at run
       | true =>
-        unfold packet_needs_spray_choice at needs
-        cases kind : q.kind <;> simp_all [HostArm.kindOf, image.PacketKind.is_data, DaysExecutor.PacketKind.deliveryLane]
+        rw [HostArm.needs_choice] at needs
+        exact HostArm.choice_lane (same needs)
     · simp at run
 
 theorem SprayRows.lively (rows : SprayRows im plan) (has : im.spray = some plan) (charted : Charted plan)

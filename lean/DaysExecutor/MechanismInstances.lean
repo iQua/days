@@ -8,9 +8,9 @@ Facts of the model about the mechanisms of Days: where their events stand in the
 which role handles them, and how a packet carries a mark or a control frame.
 
 The state of a mechanism is private to its handler, so this library does not define the DRR and WRR
-counters, the ECN ramp, the credit of a rate source or the paused priorities of PFC. The shipped
+counters, the ECN ramp, the constant source counters or the paused priorities of PFC. The shipped
 Rust handlers are proved in `proofs/Proof/`: `RoundRobin` (DRR and WRR), `Queue` (tail drop and
-the ECN ramp), `Source` (rate sources) and `Pfc`. `first_run` and `first_swift_run` in
+the ECN ramp), `Source` (constant sources) and `Pfc`. `first_run` and `first_swift_run` in
 `proofs/Proof/Dispatch/` prove that a run of the shipped Scalar engine is an execution of this model
 with these handlers. They leave out per-packet spraying together with HPCC or Swift.
 -/

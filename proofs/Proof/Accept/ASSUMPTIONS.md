@@ -11,11 +11,11 @@ executed in rounds ([Dispatch](../Dispatch/ASSUMPTIONS.md)). The [threat model](
 
 ## Witnesses
 
-`image_accepted` in each of the 21 image files says that the validator's checks return `Ok` for one compiled image. The configurations
+`image_accepted` in each of the 20 image files says that the validator's checks return `Ok` for one compiled image. The configurations
 of 18 of them are in [tests/accept](../../../tests/accept): `Constant`, `Reno`, `Cubic`, `Dctcp`, `GoBackN`, `Selective`, `Hpcc`,
 `Credits`, `PfcClasses`, `Spray`, `SprayTcp`, `SprayFeedback`, `Stages`, `StagesSelective`, `StagesSwift`, `StageSource`, `Notice`, `Compute`. [accept_images.rs](../../../tests/accept_images.rs) compiles them and
-compares the result with `Images/<name>.lean`. `Main`, `Dcqcn` and `Swift` are the images of [Dispatch](../Dispatch/ASSUMPTIONS.md).
-All images are in their first state. No configuration makes a token bucket source (`FlowGeneratorKind::Rate`).
+compares the result with `Images/<name>.lean`. `Main` and `Swift` are the images of [Dispatch](../Dispatch/ASSUMPTIONS.md).
+All images are in their first state.
 
 `reno_run` ([RenoRun.lean](RenoRun.lean)) is a run that meets all premises of `accepted_run` and `accepted_on_spec`: the extracted driver
 takes the two steps of the image `Reno` before 500 ns, a TCP timer that admits two segments and the start of the first transmission. Its event
@@ -35,7 +35,11 @@ One line for each fact that a theorem here takes and that no extracted function 
 
 - **The calls.** That `validate_passes` makes the calls of `Accepted`, for this image, and stops at the first error. `validate.rs` is not extracted.
 - **The closures.** [Readers.lean](Readers.lean) and [Notes.lean](Notes.lean) say what a closure of `validate.rs` reads and writes, and
-  `forwardHops` ([PacketWalks.lean](../Dispatch/PacketWalks.lean)) what `for_each_forward_hop` lists. They are reviewed against the Rust.
+  `routeHops` ([PacketWalks.lean](../Dispatch/PacketWalks.lean)) what `route_hops` lists for either direction. They are reviewed against the Rust.
+- **The stop time.** The outer validator rejects a stop at the largest 64-bit time. Each compiled image proves `finite` directly.
+- **The return route.** `build_spray_image` sets both fixed routes to rank zero. The validator's `seated` checks the forward one.
+  The return equality is a separate lowering premise (`SprayRows.back`). The concrete images discharge it by running
+  `decode_path_links` with the two host slots exchanged and comparing the result with `reverse_route`.
 - **The rows.** A field under "Rows" says that the check of one row returned `Ok` for each row. The loop and the lookup around it are not extracted.
 - **`unstarted` and `attempted`.** That `validate_generators` calls `tcp::unreleased` for each TCP sender whose stage has not started, `senders::scheduled`
   for each one that has its next packet, and `tcp::attempts` for each other one that waits, with the number of LPs and the counter of the host.
@@ -59,7 +63,7 @@ One line for each fact that a theorem here takes and that no extracted function 
   the pairs that wait for the card is proved from these results (`Carded.attended`).
 - **`vetted`.** That the check reaches each Swift receiver, with the sender of its flow, and that the packet given to it is the packet of the
   image with the number of its drain timer.
-- **`constants` and `rates`.** That the calls reach each constant source without a stage, and each token bucket source. `constants.whole`
+- **`constants`.** That the calls reach each constant source without a stage. `constants.whole`
   also says that `full_packet` accepted each packet of such a source.
 - **`hpcc`.** That `validate_hpcc_state` calls `wrong_receiver` for each host with Go-back-N receivers. It checks the bytes, the count of packets and the
   notification mark of each receiver, also of one that no HPCC sender has.
@@ -105,7 +109,7 @@ One line for each fact that a theorem here takes and that no extracted function 
 - **`heard`, `received`, `hears` and `answered`.** That `validate_generators` calls `senders::ascends` and `senders::hears` for each receiver of the
   Go-back-N, selective and Swift tables, with the flow of the receiver before it, and `GeneratorTransport::serves` for each receiver and the sender
   of its flow. Also that this pair passes its check: `qp::receiver` or `hpcc::validate_receiver`, `selective::receiver`, `tcp::acked_by`,
-  `dcqcn::cnp` for both sizes of a DCQCN pair, and `swift::validate_receiver_state` for each Swift sender and the receiver of its flow. That a flow
+  and `swift::validate_receiver_state` for each Swift sender and the receiver of its flow. That a flow
   has one receiver, and that `packets::reply` counts with its size, is proved from these results (`answered_of`).
 - **The order of a set.** That a `BTreeSet` of the image is in ascending order. It is a property of the type, and no check reads it.
 - **`sprayed.flows`.** That `validate_spray_image` calls `earliest` for the events of the image and gives its result to the check of each flow. So a value can be
@@ -117,5 +121,5 @@ One line for each fact that a theorem here takes and that no extracted function 
 - **`StorageOK`.** The contract of the memory of each visit.
 - **`calls`.** The driver returned without an error. Nothing is said of a run that returns one, or that does not end.
 - **The image.** That the image that runs is the one that was validated: `run_scalar` does not validate, `compile_config_with_source` does.
-- **The exporter.** That `tests/accept_images.rs` writes each field of an image as it is. It covers the witnesses only. For the three images of
+- **The exporter.** That `tests/accept_images.rs` writes each field of an image as it is. It covers the witnesses only. For the two images of
   Dispatch its terms equal the ones of [image_witness.rs](../../../tests/image_witness.rs).

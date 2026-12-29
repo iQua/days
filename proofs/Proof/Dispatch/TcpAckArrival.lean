@@ -342,7 +342,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
     { host := hostX, moved := O.moved, slot := index1, calm := by rw [shape]; exact ⟨rfl, rfl⟩, grows := O.grows
       stock := ⟨_, O.ends, O.holds.entered, O.joined⟩, answers := by simp
       own := fun p is => .inr ((O.own p is).imp_right id), notes := notes
-      paths := (DrawnAll.kept O.paths still.choosing (fun _ => False.elim) : DrawnAll SPRAY x w [] []).more (begin'.sprayer.steers still) C.taken.net O.injects
+      paths := (DrawnAll.kept O.paths still.choosing (fun _ => False.elim) (by simp) : DrawnAll SPRAY x w [] []).more (begin'.sprayer.steers still) C.taken.net O.injects
         (fun p now was => (stored_at _ p).mpr (O.stays p ((stored_at _ p).mp now) ((stored_at _ p).mp was)))
         (fun p is => run.unnoted there _ (.inl (new_id mem hostKind sync hostX ((minted p is).1.trans owner.symm) (minted p is).2.1))) O.holds.distinct }
   -- The protocol.

@@ -31,11 +31,6 @@ theorem kind_cmp (canon : Canonical rs) {a b : TrafficKind} {ka kb : TrafficKind
     obtain ⟨a, ha, rfl⟩ := Option.map_eq_some_iff.mp left
     obtain ⟨b, hb, rfl⟩ := Option.map_eq_some_iff.mp right
     exact rank_cmp canon (i := i) (j := j) ha hb
-  case Dcqcn.Dcqcn a b =>
-    simp only [trafficKind, Option.some.injEq] at left right
-    subst ka kb
-    change Compares _ (4 :: (dcqcn a).seedWords) (4 :: (dcqcn b).seedWords)
-    simpa [Compares, TrafficKind.Insts.CoreCmpOrd.cmp, List.compare_cons_cons] using dcqcn_cmp a b
   all_goals repeat' cases_type TcpAlgorithm
   all_goals
     simp only [trafficKind, Option.some.injEq, Option.map_eq_some_iff] at left right
@@ -89,8 +84,6 @@ private theorem term_words (a b : Termination) : termWords a = termWords b ↔ a
 private theorem kind_cmp_eq (a b : TrafficKind) :
     TrafficKind.Insts.CoreCmpOrd.cmp a b = ok .eq ↔ a = b := by
   cases a <;> cases b
-  case Dcqcn.Dcqcn a b =>
-    simp [TrafficKind.Insts.CoreCmpOrd.cmp, (dcqcn_cmp a b).1, dcqcn_words]
   all_goals repeat' cases_type TcpAlgorithm
   all_goals
     simp [TrafficKind.Insts.CoreCmpOrd.cmp, TcpAlgorithm.Insts.CoreCmpOrd.cmp,

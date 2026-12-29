@@ -339,7 +339,7 @@ mod tests {
             "configs/ci/executor_smoke.toml",
             "configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml",
             "configs/leanguard/fifo_pfc.toml",
-            "configs/dcqcn/dcqcn_simple_zero_xoff.toml",
+            "configs/leanguard/testgen/dcqcn_single_flow.toml",
             "configs/roce/hpcc_incast64_dragonfly.toml",
             "configs/host_pfc/host_pfc_bidir_drr.toml",
             "configs/host_pfc/host_pfc_bidir_wrr.toml",
@@ -373,7 +373,7 @@ mod tests {
             ("configs/ci/executor_smoke.toml", 2),
             ("configs/rail/rail_mini_tcp_allgather.toml", 2),
             ("configs/roce/roce_gbn_lossy.toml", 0),
-            ("configs/dcqcn/dcqcn_simple_zero_xoff.toml", 0),
+            ("configs/leanguard/testgen/dcqcn_single_flow.toml", 0),
             ("configs/roce/hpcc_incast64_dragonfly.toml", 0),
         ] {
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture);

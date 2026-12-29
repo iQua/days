@@ -92,7 +92,8 @@ theorem stamped_near {a b : Packet} (h : Near a b) : Near (stamped now a) (stamp
 
 theorem stamped_sprays {net : image.SimulationImage} {d : Packet} : HostArm.sprays net (stamped now d) = HostArm.sprays net d := by
   unfold HostArm.sprays
-  rw [HostArm.forward_kind, HostArm.forward_kind, (HostArm.stamped_alike now d).kind, (HostArm.stamped_alike now d).flow]
+  have h := HostArm.stamped_alike now d
+  rw [h.choice, h.flow]
 
 /-- **Both engines write the time into the header of a packet that they start to send.** -/
 theorem Twin.stamp {node e f} (T : Twin n A o g l) (st : A.stamped p.val) (own : ¬A p.val) (hereG : packets g p.val = some e) (hereL : packets l p.val = some f)

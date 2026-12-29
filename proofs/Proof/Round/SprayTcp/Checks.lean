@@ -2,7 +2,7 @@ import Proof.Round.SprayTcp.Premises
 
 /-! # What the validator leaves for the image of the sprayed run
 
-The notes of the validator, and the few returns of `Checks`. A packet of data can take each of the two paths of the fabric, so the notes have the hops of both. -/
+The notes of the validator, and the few returns of `Checks`. Data can take either path of the fabric, and its ACK can take the reverse of either one. -/
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
 open DispatchProof Model Completion SwitchArm Assembly Start
@@ -14,20 +14,24 @@ namespace DispatchProof.Accept.SprayTcp.Whole
 attribute [local congr] lazy
 set_option maxHeartbeats 4000000
 
-/-- The notes of the validator. -/
+/-- The validator prepends each hop. It visits the initial packet first,
+    the receiver's 40-byte replies next and the sender's least frame last. -/
 def written : Notes where
-  possible := [((5#u64, 1#u64), 101#u64), ((11#u64, 5#u64), 101#u64), ((4#u64, 11#u64), 101#u64), ((0#u64, 4#u64), 101#u64), ((9#u64, 5#u64), 101#u64), ((3#u64, 9#u64), 101#u64), ((0#u64, 3#u64), 101#u64), ((2#u64, 0#u64), 140#u64), ((8#u64, 2#u64), 140#u64), ((6#u64, 8#u64), 140#u64), ((1#u64, 6#u64), 140#u64), ((5#u64, 1#u64), 1100#u64), ((11#u64, 5#u64), 1100#u64), ((4#u64, 11#u64), 1100#u64), ((0#u64, 4#u64), 1100#u64), ((9#u64, 5#u64), 1100#u64), ((3#u64, 9#u64), 1100#u64), ((0#u64, 3#u64), 1100#u64)]
-  required := [(5#u64, 1#u64), (11#u64, 5#u64), (4#u64, 11#u64), (0#u64, 4#u64), (9#u64, 5#u64), (3#u64, 9#u64), (0#u64, 3#u64), (2#u64, 0#u64), (8#u64, 2#u64), (6#u64, 8#u64), (1#u64, 6#u64), (5#u64, 1#u64), (11#u64, 5#u64), (4#u64, 11#u64), (0#u64, 4#u64), (9#u64, 5#u64), (3#u64, 9#u64), (0#u64, 3#u64)]
+  possible := (railHops false).reverse.map (·, 101#u64) ++
+    (railHops true).reverse.map (·, 140#u64) ++ (railHops false).reverse.map (·, 1100#u64)
+  required := (railHops false).reverse ++ (railHops true).reverse ++ (railHops false).reverse
 
 theorem noted_at : Noted compiled written := by
-  refine ⟨Unit, Unit, Unit, answers _ _ (.Ok ()), reads fun _ => ⟨lit [(0#u64, 3#u64), (3#u64, 9#u64), (9#u64, 5#u64), (0#u64, 4#u64), (4#u64, 11#u64), (11#u64, 5#u64), (5#u64, 1#u64)]⟩, (), (), ?first, fun _ f mem all is => by
-    cases Completion.same is; rw [forward f mem]; exact congrArg some (lit_val _ (by decide)).symm, ?one, ?two⟩
+  refine ⟨Unit, Unit, Unit, answers _ _ (.Ok ()), reads fun pair => ⟨lit (railHops pair.2)⟩, (), (), ?first, fun _ f mem back all is => by
+    cases Completion.same is
+    rw [route_hops f mem]
+    cases back <;> exact congrArg some (lit_val _ (by decide)).symm, ?one, ?two⟩
   case one =>
-    compute [answers, reads, token, ownToken, HostArm.sprays, HostArm.forward, image.PacketKind.is_data, reader, wayOf, senderOf, staged, computes, HostArm.receiversOf, no_links, noting, Notes.put, note, leastAt,
-      imagePath, choices, StoreSpec.Map.empty]
+    compute [railHops, answers, reads, token, ownToken, HostArm.sprays, HostArm.needsChoice, HostArm.forward, image.PacketKind.is_data,
+      reader, wayOf, senderOf, staged, computes, HostArm.receiversOf, no_links, noting, Notes.put, note, leastAt, imagePath, choices, StoreSpec.Map.empty]
     rfl
   case two =>
-    compute [reads, answers, replyBytes, hasData, HostArm.receiversOf, HostArm.recorded, HostArm.forward, image.PacketKind.is_data, noting,
+    compute [railHops, reads, answers, replyBytes, hasData, HostArm.receiversOf, HostArm.recorded, HostArm.forward, image.PacketKind.is_data, noting,
       Notes.put, note, leastAt, lit_max, lit_sum]
     rfl
 
@@ -39,11 +43,11 @@ theorem route_back : validate.route.check compiled.links.deref compiled.nodes.de
   compute [no_places, validate.PhysicalLocation.read_discriminant]
 
 /-- Each hop of the notes is a link of the image that ends at a switch or at the LP of the hop. -/
-theorem spray_hops : ∀ hop ∈ ([(5#u64, 1#u64), (11#u64, 5#u64), (4#u64, 11#u64), (0#u64, 4#u64), (9#u64, 5#u64), (3#u64, 9#u64), (0#u64, 3#u64), (2#u64, 0#u64), (8#u64, 2#u64), (6#u64, 8#u64), (1#u64, 6#u64)] : List (event.LinkId × event.NodeId)),
+theorem spray_hops : ∀ hop ∈ railHops false ++ railHops true,
     Hop compiled.links.deref compiled.nodes.deref compiled.switch_states.deref hop.1 hop.2 := by
-  have at' : ∀ hop ∈ ([(5#u64, 1#u64), (11#u64, 5#u64), (4#u64, 11#u64), (0#u64, 4#u64), (9#u64, 5#u64), (3#u64, 9#u64), (0#u64, 3#u64), (2#u64, 0#u64), (8#u64, 2#u64), (6#u64, 8#u64), (1#u64, 6#u64)] : List (event.LinkId × event.NodeId)),
+  have at' : ∀ hop ∈ railHops false ++ railHops true,
       ∃ d, links[hop.1.val]? = some d ∧ (d.target = hop.2 ∨ ∃ n ∈ nodes, n.id = d.target ∧ n.kind = .Switch) := by
-    unfold links nodes
+    unfold links nodes railHops
     decide +kernel
   intro hop mem
   obtain ⟨d, found, enters⟩ := at' hop mem
@@ -61,11 +65,18 @@ theorem checks : Checks compiled written where
   hops hop least is := spray_hops hop (by
     simp only [leastAt, Option.map_eq_some_iff] at is
     obtain ⟨e, found, _⟩ := is
-    have : ∀ e ∈ written.possible, e.1 ∈ ([(5#u64, 1#u64), (11#u64, 5#u64), (4#u64, 11#u64), (0#u64, 4#u64), (9#u64, 5#u64), (3#u64, 9#u64), (0#u64, 3#u64), (2#u64, 0#u64), (8#u64, 2#u64), (6#u64, 8#u64), (1#u64, 6#u64)] : List (event.LinkId × event.NodeId)) := by look [written]
+    have : ∀ e ∈ written.possible, e.1 ∈ railHops false ++ railHops true := by
+      simp [written]
+      rintro _ _ _ (⟨m, _⟩ | ⟨m, _⟩ | ⟨m, _⟩)
+      · exact .inl m
+      · exact .inr m
+      · exact .inl m
     have at' : e.1 = hop := by simpa using List.find?_some found
     exact at' ▸ this e (List.mem_of_find?_eq_some found))
-  channels := ⟨[(11#u64, 5#u64), (9#u64, 5#u64), (8#u64, 2#u64), (6#u64, 8#u64), (5#u64, 1#u64), (4#u64, 11#u64), (3#u64, 9#u64), (2#u64, 0#u64), (1#u64, 6#u64), (0#u64, 4#u64), (0#u64, 3#u64)],
-    by compute [answers, claiming, bounds, written, leastAt], by simp [written]⟩
+  channels := ⟨[(11#u64, 5#u64), (10#u64, 2#u64), (9#u64, 5#u64), (8#u64, 2#u64),
+    (7#u64, 10#u64), (6#u64, 8#u64), (5#u64, 1#u64), (4#u64, 11#u64), (3#u64, 9#u64), (2#u64, 0#u64),
+    (1#u64, 7#u64), (1#u64, 6#u64), (0#u64, 4#u64), (0#u64, 3#u64)],
+    by compute [answers, claiming, bounds, written, railHops, List.reverse_cons, leastAt], by decide +kernel⟩
   nodes := by look [descriptor]
   creditless := by unfold Creditless; look [Completion.creditOf]
   pauses := by look [pauseClaims, pauses]

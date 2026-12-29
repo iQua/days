@@ -81,11 +81,6 @@ variable {F : Moving} {W : Way} {g k : State} {l : Option image.HostPfcState}
   obtain ⟨_, _, rfl, _⟩ := A.shape
   exact fun a x _ => ⟨a, x, rfl⟩
 
-@[agree] theorem set_source_time_follow {payload : event.PayloadId} {time_ns : Std.U64} {net} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
-    Follow (Steps fun a b x y => a = b ∧ Beside W net x y) (scalar.TransitionState.set_source_time g payload time_ns) (scalar.TransitionState.set_source_time k payload time_ns) := by
-  unfold scalar.TransitionState.set_source_time
-  walk
-
 @[agree] theorem source_packet_follow {payload : event.PayloadId} {time_ns : Std.U64} {net} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
     Follow (Steps fun a b x y => a = b ∧ Beside W net x y) (scalar.TransitionState.source_packet g payload time_ns) (scalar.TransitionState.source_packet k payload time_ns) := by
   unfold scalar.TransitionState.source_packet
@@ -99,11 +94,6 @@ variable {F : Moving} {W : Way} {g k : State} {l : Option image.HostPfcState}
 @[agree] theorem start_transmission_follow {node : event.NodeId} {payload : event.PayloadId} {net} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
     Follow (Steps fun a b x y => a = b ∧ Beside W net x y) (scalar.TransitionState.start_transmission g node payload) (scalar.TransitionState.start_transmission k node payload) := by
   unfold scalar.TransitionState.start_transmission
-  walk
-
-@[agree] theorem tick_owner_follow {node : image.NodeDescriptor} {flow : event.FlowId} {net} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
-    Follow (Steps fun a b x y => a = b ∧ Beside W net x y) (scalar.TransitionState.tick_owner g node flow) (scalar.TransitionState.tick_owner k node flow) := by
-  unfold scalar.TransitionState.tick_owner
   walk
 
 @[agree] theorem host_plan_tcp_attempts_follow {node : image.NodeDescriptor} {flow : event.FlowId} {now_ns : Std.U64} {request : scalar.tcp.Request} {retry : Option (Std.U64 × Std.U64)} {net} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
@@ -129,11 +119,6 @@ variable {F : Moving} {W : Way} {g k : State} {l : Option image.HostPfcState}
 @[agree] theorem host_activate_wrapped_stage_follow {node : image.NodeDescriptor} {parent : event.Event} {flow : event.FlowId} {net} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
     Follow (Steps fun a b x y => a = b ∧ Beside W net x y) (scalar.host.TransitionState.activate_wrapped_stage g node parent flow) (scalar.host.TransitionState.activate_wrapped_stage k node parent flow) := by
   unfold scalar.host.TransitionState.activate_wrapped_stage
-  walk
-
-@[agree] theorem host_dcqcn_receiver_follow {node : image.NodeDescriptor} {flow : event.FlowId} {net} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
-    Follow (Tries Eq) (scalar.host.TransitionState.dcqcn_receiver g node flow) (scalar.host.TransitionState.dcqcn_receiver k node flow) := by
-  unfold scalar.host.TransitionState.dcqcn_receiver
   walk
 
 @[agree] theorem host_deliver_follow {node : event.NodeId} {parent : event.Event} {packet : image.PacketDescriptor} {disposition : scalar.ArrivalDisposition} {net} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
@@ -184,11 +169,6 @@ variable {F : Moving} {W : Way} {g k : State} {l : Option image.HostPfcState}
 @[agree] theorem host_push_stage_progress_follow {node : image.NodeDescriptor} {parent : event.Event} {cause : scalar.PendingCollectiveProgress} {ordinal : Std.U64} {activated : Bool} {net} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
     Follow (Steps fun a b x y => a = b ∧ Beside W net x y) (scalar.host.TransitionState.push_stage_progress g node parent cause ordinal activated) (scalar.host.TransitionState.push_stage_progress k node parent cause ordinal activated) := by
   unfold scalar.host.TransitionState.push_stage_progress
-  walk
-
-@[agree] theorem host_store_tick_follow {node : event.NodeId} {parent : event.Event} {packet : image.PacketDescriptor} {emitted : Bool} {terminal : Bool} {fresh : Option image.PacketDescriptor} {net} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
-    Follow (Steps fun a b x y => a = b ∧ Beside W net x y) (scalar.host.TransitionState.store_tick false g node parent packet emitted terminal fresh) (scalar.host.TransitionState.store_tick false k node parent packet emitted terminal fresh) := by
-  unfold scalar.host.TransitionState.store_tick
   walk
 
 @[agree] theorem host_supersede_follow {node : event.NodeId} {token : event.PayloadId} {deadline_ns : Option Std.U64} {net} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :

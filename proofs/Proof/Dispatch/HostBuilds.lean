@@ -46,7 +46,7 @@ structure Departs (sentBits : SentBits) (SPRAY : Bool) (x y : Rust) (node : imag
 /-- The path that the run decodes depends on the image and the choices alone. -/
 private theorem decodes_same {SPRAY : Bool} {x y : Rust} (net : y.image = x.image) (choices : y.spray = x.spray)
     (d : image.PacketDescriptor) : decodes SPRAY y d = decodes SPRAY x d := by
-  unfold decodes scalar.TransitionState.spray_decoded_data_path
+  unfold decodes scalar.TransitionState.spray_decoded_path
   rw [net, choices]
 
 /-- Data has no INT record of its own at a host. -/

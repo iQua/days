@@ -1,4 +1,5 @@
-# Mark full segments at K, leave the short tail unmarked.
+# The threshold is one full packet (1,000 bytes), so every full segment is marked.
+# The short tail alone stays below the threshold.
 seed = 41
 edges = [[0, 1]]
 hosts = [0, 1]

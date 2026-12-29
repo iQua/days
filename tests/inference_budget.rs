@@ -70,8 +70,8 @@ fn compile_measured(text: &str) -> (Result<SimulationImage, String>, u64, u64, u
 
 #[test]
 fn hot_executor_struct_sizes_stay_within_bounds() {
-    assert!(size_of::<FlowGeneratorState>() <= 352);
-    assert!(size_of::<HostState>() <= 224);
+    assert!(size_of::<FlowGeneratorState>() <= 344);
+    assert!(size_of::<HostState>() <= 208);
     assert!(size_of::<FlowDescriptor>() <= 80);
 }
 

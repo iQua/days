@@ -16,7 +16,6 @@ open Aeneas Aeneas.Std Result RustTime RustTime.event RustTime.image RustTime.dc
 
 def controllerKind : DcqcnTransitionKind → LeanGuard.Days.DcqcnEventLog.Kind
   | .Feedback => .feedback
-  | .Tick => .tick
   | .Advance => .advance
 
 /-- A row of a controller, as the checker reads it. -/

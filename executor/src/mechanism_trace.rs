@@ -10,37 +10,6 @@ use crate::{
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RateReplayConfig {
-    pub pacing_interval_ns: u64,
-    pub packet_size_bytes: u64,
-    pub total_bytes: u64,
-    pub rate_numerator_bits_per_second: u64,
-    pub rate_denominator: u64,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RateReplayState {
-    pub packets_emitted: u64,
-    pub bytes_emitted: u64,
-    pub credit_quanta: u128,
-    pub status: GeneratorStatus,
-    pub next_time_ns: u64,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RateTransitionRecord {
-    pub key: EventKey,
-    pub node: NodeId,
-    pub flow: FlowId,
-    pub payload: PayloadId,
-    pub stop_time_ns: u64,
-    pub current_packet_size_bytes: u64,
-    pub config: RateReplayConfig,
-    pub before: RateReplayState,
-    pub after: RateReplayState,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PfcOccupancyAction {
     Admit,
     Drain,
@@ -339,7 +308,6 @@ pub struct CollectiveProgressRecord {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MechanismTransitionRecord {
-    Rate(RateTransitionRecord),
     PfcThreshold(PfcThresholdTransitionRecord),
     PfcControl(PfcControlTransitionRecord),
     Drr(DrrTransitionRecord),
@@ -363,7 +331,6 @@ pub enum MechanismTransitionRecord {
 impl MechanismTransitionRecord {
     pub const fn key(&self) -> EventKey {
         match self {
-            Self::Rate(record) => record.key,
             Self::PfcThreshold(record) => record.key,
             Self::PfcControl(record) => record.key,
             Self::Drr(record) => record.key,
@@ -381,7 +348,6 @@ impl MechanismTransitionRecord {
 
     pub const fn canonical_order_key(&self) -> (EventKey, (u8, u64)) {
         let (tag, ordinal) = match self {
-            Self::Rate(_) => (0, 0),
             Self::PfcThreshold(_) => (1, 0),
             Self::PfcControl(_) => (2, 0),
             Self::Drr(_) => (3, 0),
@@ -762,36 +728,6 @@ pub const fn collective_phase(phase: CollectivePhase) -> &'static str {
     }
 }
 
-/// CNP arrivals for the unreliable-flow join in LeanGuard's `days_dcqcn_check trace`.
-/// The full-observation arrival and packet planes supply one row per `DcqcnCnp` arrival
-/// with disposition `Feedback`, including arrivals after the controller freezes. The source
-/// host consumes each one. Rows are sorted by the three columns `time_ns,flow_id,payload`.
-pub fn dcqcn_cnp_arrivals_csv(
-    arrivals: &[crate::PacketArrivalObservation],
-    packets: &[crate::PacketDescriptor],
-) -> String {
-    let cnp_flows = packets
-        .iter()
-        .filter(|packet| matches!(packet.kind, crate::PacketKind::DcqcnCnp(_)))
-        .map(|packet| (packet.id, packet.flow))
-        .collect::<std::collections::BTreeMap<_, _>>();
-    let mut rows = arrivals
-        .iter()
-        .filter(|arrival| arrival.disposition == crate::ArrivalDisposition::Feedback)
-        .filter_map(|arrival| {
-            cnp_flows
-                .get(&arrival.payload)
-                .map(|flow| (arrival.time_ns, flow.0, arrival.payload.0))
-        })
-        .collect::<Vec<_>>();
-    rows.sort_unstable();
-    let mut csv = String::from("time_ns,flow_id,payload\n");
-    for (time_ns, flow, payload) in rows {
-        writeln!(csv, "{time_ns},{flow},{payload}").expect("writing to String cannot fail");
-    }
-    csv
-}
-
 /// Mellanox-form DCQCN transitions in `EventKey` order, at most one row per event and flow.
 /// A host RESUME or credit return can yield an `advance` row for each queue pair it restarts.
 pub fn dcqcn_transitions_csv(
@@ -968,8 +904,8 @@ pub fn roce_sender_transitions_csv(
     Ok(csv)
 }
 
-/// RoCE receiver transitions, one row per data arrival in `EventKey` order. The receiver
-/// has no notification point. Each ACK or NACK echoes the triggering packet's CE mark.
+/// RoCE receiver transitions, one row per data arrival in `EventKey` order. Each
+/// ACK or NACK echoes the triggering packet's CE mark.
 pub fn roce_receiver_transitions_csv(
     records: &[MechanismTransitionRecord],
 ) -> Result<String, MechanismTraceError> {
@@ -1269,56 +1205,6 @@ fn canonical<T: Clone>(
         });
     }
     Ok(records.into_iter().map(|(_, record)| record).collect())
-}
-
-pub fn rate_transitions_csv(
-    records: &[MechanismTransitionRecord],
-) -> Result<String, MechanismTraceError> {
-    let records = canonical(
-        "rate",
-        records
-            .iter()
-            .filter_map(|record| match record {
-                MechanismTransitionRecord::Rate(record) => Some((record.key, *record)),
-                _ => None,
-            })
-            .collect(),
-    )?;
-    let mut csv = String::from(
-        "time_ns,event_phase,event_origin_node,event_origin_sequence,node_id,flow_id,payload_id,stop_time_ns,current_packet_size_bytes,pacing_interval_ns,packet_size_bytes,total_bytes,rate_numerator_bits_per_second,rate_denominator,before_packets_emitted,before_bytes_emitted,before_credit_quanta,before_status,before_next_time_ns,after_packets_emitted,after_bytes_emitted,after_credit_quanta,after_status,after_next_time_ns\n",
-    );
-    for record in records {
-        writeln!(
-            csv,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
-            record.key.time_ns,
-            record.key.phase,
-            record.key.origin_node.0,
-            record.key.origin_seq,
-            record.node.0,
-            record.flow.0,
-            record.payload.0,
-            record.stop_time_ns,
-            record.current_packet_size_bytes,
-            record.config.pacing_interval_ns,
-            record.config.packet_size_bytes,
-            record.config.total_bytes,
-            record.config.rate_numerator_bits_per_second,
-            record.config.rate_denominator,
-            record.before.packets_emitted,
-            record.before.bytes_emitted,
-            record.before.credit_quanta,
-            status(record.before.status),
-            record.before.next_time_ns,
-            record.after.packets_emitted,
-            record.after.bytes_emitted,
-            record.after.credit_quanta,
-            status(record.after.status),
-            record.after.next_time_ns,
-        )
-        .expect("writing to String cannot fail");
-    }
-    Ok(csv)
 }
 
 pub fn pfc_transitions_csv(
@@ -2323,7 +2209,14 @@ pub fn sp_transitions_csv(
         .expect("writing to String cannot fail");
         if let Some(link) = monitored.get(&(node, queue_id)) {
             let flow = &image.flows[packet.flow.0 as usize];
-            let pfc = sp_physical(flow, link.id);
+            let pfc = if image.spray.is_some()
+                && flow.priority != flow.feedback_priority
+                && image.link_union(flow, true).contains(&link.id)
+            {
+                flow.feedback_priority
+            } else {
+                sp_physical(flow, link.id)
+            };
             write!(csv, ",{pfc},{}", link.rate_bps).expect("writing to String cannot fail");
         } else if !monitored.is_empty() {
             csv.push_str(",,");

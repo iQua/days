@@ -40,14 +40,17 @@ full trace. A tick sends no packet: the sender then waits at the card.
   in `Stands` says that the search of the code starts at or before it.
 - **ACK** (`applyAck_adds`, `ack_applied`): an ACK only adds packets to
   the acknowledged ones. A clear bit says nothing (UE §3.5.11.14). Only
-  an ACK of the first missing packet starts the timeout again.
-- **NACK** (`applyNack_one`, `nack_applied`): only the packet that it
-  names is sent again.
-- **Timeout** (`applyTimeout_repairs`, `applyTimeout_exhausts`,
-  `timeout_applied`): all packets without an ACK are sent again, in
-  order. After the last allowed timeout the sender stops for good. A
-  timer that the sender has replaced since changes nothing
-  (`onTimeout_stale`, and the case `none` of `timeout_spec`).
+  an ACK that advances the first missing packet restores the initial interval.
+- **NACK** (`applyNack_one`, `applyNack_no_retry`, `nack_applied`). A new
+  request queues just the named packet and restarts the current interval.
+  Even a request for the first gap uses no retry.
+- **Timeout** (`applyTimeout_repairs`, `applyTimeout_doubles`,
+  `applyTimeout_exhausts`, `timeout_applied`). An expiry queues every
+  unacknowledged packet in order and doubles the interval. After the
+  configured number of retries, the next expiry ends the sender.
+  A superseded timer changes nothing (`onTimeout_stale`, and the case
+  `none` of `timeout_spec`). Days treats `retry_limit = 15` as finite,
+  while UE uses 15 for unlimited retries.
 
 ## Receiver and bit maps
 
@@ -99,7 +102,11 @@ logs in time, and the last state of a log are not covered.
 
 ## Limits
 
-A step that returns `Ok` had room for its counters, times and timer
-generations. No theorem promises progress under loss. The [threat
+A step that returns `Ok` had room for its counters and timer generations.
+The specification counts time in natural numbers. The code and trace store
+a later deadline at the last tick of the 64-bit clock and keep its generation
+so that the next ACK can cancel it (`selective_deadline_refines`, `onClock`).
+Validation requires a stop before that tick. At every time through the stop,
+the same timers are live (`live_onClock`). No theorem promises progress under loss. The [threat
 model](../../THREAT_MODEL.md) lists the trusted base. The Metal and CUDA
 kernels are compared by tests (`tests/roce_selective.rs`), not proved.

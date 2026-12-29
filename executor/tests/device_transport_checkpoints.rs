@@ -88,7 +88,7 @@ fn roce_timeout_at_max_ns_remains_pending_on_metal() {
 }
 
 #[test]
-fn marked_data_does_not_turn_a_roce_receiver_into_a_dcqcn_notification_point() {
+fn a_queue_pair_accepts_roce_data_and_rejects_generic_data() {
     let mut image = roce_image(1000, 0);
     let source = &mut image.host_states[0];
     source.next_payload_seq += 1;

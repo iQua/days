@@ -1,5 +1,4 @@
-# Days testgen seed (DCQCN, minimal 1-flow).
-# Copied from configs/dcqcn/dcqcn_single_flow.toml with all parameters unchanged.
+# One DCQCN queue pair. Even the largest packet-size mutation fits the byte cap.
 
 seed = 26
 duration = 0.0005
@@ -11,14 +10,14 @@ port_rate = 100_000_000_000
 capacity = 1
 discipline = "FIFO"
 drop = "TailDrop"
-ecn_capacity_bytes = 1_000
+ecn_capacity_bytes = 2_000
 ecn = { kmin_bytes = 1_000, kmax_bytes = 1_000, pmax = 1 }
 
 [link]
 propagation_ns = 100
 
 [[flow]]
-flow_type = "DCQCN"
+flow_type = "RoCE"
 priority = 0
 graph = [[0, 1]]
 
@@ -36,6 +35,6 @@ g = 0.5
 ai_rate_gbps = 0.5
 hai_rate_gbps = 1.0
 rp_timer_ns = 100000
-cnp_interval_ns = 10000
-pacing_interval_ns = 1000
-cnp_priority = 0
+
+[flow.traffic.roce]
+retransmit_timeout_ns = 1000000

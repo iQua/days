@@ -1,6 +1,6 @@
-# Days testgen seed (DRR, multi-wrap quantum grant).
+# Days testgen seed (DRR, multiple pointer wraps).
 # Provenance: derived from configs/leanguard/sched_drr.toml. Increased flow 0 pkt_size_dist
-# from 1000 to 2000 B (exceeding the 1500 B base quantum) to exercise multi_wrap_grant.
+# from 1000 to 2000 B (exceeding the 1500 B base quantum) to exercise scan_wraps_multiple_times.
 
 seed = 16
 edges = [[0, 3], [1, 3], [2, 3]]

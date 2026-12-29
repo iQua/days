@@ -1,7 +1,7 @@
 import Proof.Spray.Spec
 
 /-!
-# Independent specification laws for `SpraySpec` (R26, UE 1.0.2 §§3.5.10.1, 3.6.16.1–4)
+# Independent specification laws for `SpraySpec` (R26, UE 1.0.2 §§3.5.12.2, 3.5.12.7, 3.6.16.1–4)
 
 Establishes the core mathematical laws directly on the independently committed
 specification `SpraySpec`:
@@ -12,7 +12,7 @@ specification `SpraySpec`:
    `selectFeedback_saturated_fallback`, `findEligibleAux_terminates`).
 3. Time-ordered FIFO equivalence to the abstract `blockedUntil` map and `blockedCount`.
 4. Path legality (`ecmpRank_lt_candidateCount`, `choiceToRank_lt_candidateCount`) and
-   union-channel completeness (`packetLinks_covered_by_flowUnionChannels`).
+   channel coverage for both the data and its reply.
 -/
 
 namespace SprayProof
@@ -750,9 +750,60 @@ theorem packetLinks_covered_by_flowUnionChannels {f : Fabric} {mode : SprayMode}
     have hfwd := routeLinks_mem_forwardUnionChannels hlt hpl hch
     unfold Fabric.flowUnionChannels
     split
-    · cases f.unsprayedFeedbackLinks srcHost dstHost srcSw dstSw with
-      | none => exact hfwd
-      | some rev => exact List.mem_append_left _ hfwd
+    · exact List.mem_append_left _ hfwd
     · exact hfwd
+
+/-- Reversing the endpoints after choosing a rank reverses precisely that trip. -/
+theorem switchPath_reverse (f : Fabric) (src dst rank : Nat) :
+    f.switchPath dst src rank = (f.switchPath src dst rank).map List.reverse := by
+  cases f with
+  | fatTree t =>
+    by_cases valid : src < t.leaves ∧ dst < t.leaves
+    · by_cases same : src = dst
+      · subst dst
+        by_cases zero : rank = 0 <;> simp [Fabric.switchPath, valid.1, zero]
+      by_cases pod : t.pod src = t.pod dst
+      · by_cases small : rank < t.width <;>
+          simp [Fabric.switchPath, valid.1, valid.2, same, Ne.symm same, pod, small]
+      · by_cases small : rank < t.width * t.width <;>
+          simp [Fabric.switchPath, valid.1, valid.2, same, Ne.symm same, pod, Ne.symm pod, small]
+    · simp [Fabric.switchPath, valid, mt And.symm valid]
+  | rail leaves spines =>
+    by_cases valid : src < leaves ∧ dst < leaves
+    · by_cases same : src = dst
+      · subst dst
+        by_cases zero : rank = 0 <;> simp [Fabric.switchPath, valid.1, zero]
+      · by_cases small : rank < spines <;>
+          simp [Fabric.switchPath, valid.1, valid.2, same, Ne.symm same, small]
+    · simp [Fabric.switchPath, valid, mt And.symm valid]
+
+/-- The rank still comes from the original hosts, even with a directional hash. -/
+theorem feedbackLinks_of_rank {f : Fabric} {mode : SprayMode}
+    {seed key srcSw dstSw choice rank : Nat} (srcHost dstHost : Nat)
+    (hr : f.choiceToRank mode seed key srcSw dstSw choice = some rank) :
+    f.feedbackLinks mode seed key srcHost dstHost srcSw dstSw choice =
+      f.routeLinks dstHost srcHost dstSw srcSw rank := by
+  unfold Fabric.feedbackLinks Fabric.feedbackSwitchPath Fabric.routeLinks
+  rw [hr, Option.bind_some, switchPath_reverse f srcSw dstSw rank]
+
+/-- Every possible ACK or NACK hop belongs to the channels of a flow with replies. -/
+theorem feedbackLinks_covered_by_flowUnionChannels {f : Fabric} {mode : SprayMode}
+    {seed key srcHost dstHost srcSw dstSw choice : Nat}
+    {ls : List (RailSpec.Node × RailSpec.Node)} {ch : (RailSpec.Node × RailSpec.Node) × TargetLp}
+    (hl : f.feedbackLinks mode seed key srcHost dstHost srcSw dstSw choice = some ls)
+    (hch : ch ∈ routeChannels srcHost ls) :
+    ch ∈ f.flowUnionChannels srcHost dstHost srcSw dstSw true := by
+  apply List.mem_append_right
+  unfold Fabric.feedbackLinks Fabric.feedbackSwitchPath at hl
+  cases hr : f.choiceToRank mode seed key srcSw dstSw choice with
+  | none => simp [hr] at hl
+  | some rank =>
+    cases hp : f.switchPath srcSw dstSw rank with
+    | none => simp [hr, hp] at hl
+    | some path =>
+      simp only [hr, Option.bind_some, hp, Option.map_some, Option.some.injEq] at hl
+      subst hl
+      exact List.mem_flatMap.mpr
+        ⟨path, switchPath_mem_allSwitchPaths (choiceToRank_lt_candidateCount hr) hp, hch⟩
 
 end SprayProof

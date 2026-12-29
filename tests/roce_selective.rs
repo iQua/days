@@ -2,6 +2,9 @@
 //! mixed GBN+selective, and zero-cost budget tests for RoCE selective recovery
 //! (R25, Ultra Ethernet 1.0.2 RUD).
 
+#[path = "roce_selective/timeouts.rs"]
+mod timeouts;
+
 use std::fs;
 use std::path::Path;
 
@@ -83,7 +86,7 @@ congestion_control = "none"
 fn selective_recovery_preserves_all_hot_struct_size_budgets() {
     #[cfg(target_pointer_width = "64")]
     {
-        assert_eq!(std::mem::size_of::<HostState>(), 224);
+        assert_eq!(std::mem::size_of::<HostState>(), 208);
         assert_eq!(std::mem::size_of::<RoceGenerator>(), 224);
         assert_eq!(std::mem::size_of::<RoceReceiverState>(), 88);
         assert_eq!(std::mem::size_of::<RoceAckHeader>(), 24);
@@ -337,7 +340,7 @@ fn selective_sender_or_only_targeted_nack_retry_order_cancellation_and_exhaustio
     assert!(n3.scheduled_repair);
     assert_eq!(sel.pending_repair_count, 1);
     assert_eq!(next_ordinal(&sender, &sel), Some(3));
-    assert_eq!(sel.retry_count, 0); // target != una_ord (0)
+    assert_eq!(sel.retry_count, 0); // A targeted NACK spends no retry.
 
     // Intervening SACK for ordinal 3 cancels the queued repair!
     let ack3 = RoceSelectiveAckHeader {
@@ -366,12 +369,14 @@ fn selective_sender_or_only_targeted_nack_retry_order_cancellation_and_exhaustio
     assert!(!ring_test(&sel.pending_repairs, 4));
 
     // Timeout 2 (retry_count 1 -> 2 == retry_limit): still queues repairs.
-    let t2 = apply_selective_timeout(&mut sender, &mut sel, 216_000).unwrap();
+    assert_eq!(t1.armed_deadline_ns, Some(316_000));
+    let t2 = apply_selective_timeout(&mut sender, &mut sel, 316_000).unwrap();
     assert!(!t2.exhausted_now);
     assert_eq!(sel.retry_count, 2);
 
     // Timeout 3 (retry_count 2 >= retry_limit 2): clean terminal exhaustion!
-    let t3 = apply_selective_timeout(&mut sender, &mut sel, 316_000).unwrap();
+    assert_eq!(t2.armed_deadline_ns, Some(716_000));
+    let t3 = apply_selective_timeout(&mut sender, &mut sel, 716_000).unwrap();
     assert!(t3.exhausted_now);
     assert!(sel.exhausted);
     assert_eq!(sel.pending_repair_count, 0);
@@ -892,6 +897,38 @@ fn selective_targeted_nack_and_retry_exhaustion_match_backends() {
     });
     nack_cut.initial_events.sort_by_key(|e| e.key);
     validate(&nack_cut, Backend::Scalar).expect("targeted NACK cut validates");
+    // Even at the retry limit, a NACK of the first gap repairs it and
+    // restarts the timer at the current interval.
+    let mut at_limit = nack_cut.clone();
+    let sender = &mut at_limit.host_states[0]
+        .roce_selective
+        .as_mut()
+        .unwrap()
+        .senders[0];
+    sender.retry_count = sender.retry_limit;
+    let packet = at_limit
+        .initial_packets
+        .iter_mut()
+        .find(|p| p.id == nack_id)
+        .unwrap();
+    let PacketKind::RoceSelectiveNack(ref mut header) = packet.kind else {
+        unreachable!()
+    };
+    header.acknowledgment = 0;
+    let after = timeouts::check_cut(&at_limit, Some(10_201));
+    let sender = after.host_states[0]
+        .selective_sender(image.flows[0].id)
+        .unwrap();
+    assert!(!sender.exhausted);
+    assert_eq!(sender.retry_count, 2);
+    let timers: Vec<_> = after
+        .pending_events
+        .iter()
+        .filter(|e| e.kind == EventKind::RetransmissionTimeout)
+        .map(|e| e.key.time_ns)
+        .collect();
+    assert_eq!(timers, [410_200]);
+
     // Only packet trimming gives a NACK a reason or answers a retransmission with one.
     for (reason, retransmission) in [
         (RoceNackReason::Trimmed, false),

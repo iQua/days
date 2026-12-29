@@ -42,7 +42,7 @@ theorem injected_paths (on : r.SPRAY = true) {plan : spray.SprayImage} (woven : 
     {i : Nat} {d : image.PacketDescriptor} (at' : ps[i]? = some d) (sprayed : sprays r.net d = true) :
     ∃ f f' value way, entryNow x d.flow = some f ∧ entryOf plan d.flow = some f' ∧
       Selects r.net plan f' (f.send_ordinal.val + (ofFlow d.flow (ps.take i)).length) value.val ∧
-      pathsOf r.values.chosen d.id = some way ∧ Routes r.net plan f' value way := by
+      pathsOf r.values.chosen d.id = some way ∧ Routes r.net plan f' value (HostArm.forward d.kind) way := by
   have there := during before
   obtain ⟨f, here, f', value, way, entry, selects, run, routes⟩ := injections_selected woven has mode distinct there.still injects
     (fun d mem noted => by

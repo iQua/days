@@ -46,52 +46,6 @@ fn constant_witnesses_distinguish_byte_overshoot_and_half_open_duration() {
 }
 
 #[test]
-fn unreliable_ticks_capture_credit_even_when_no_packet_is_emitted() {
-    let image = lower(
-        &include_str!("../configs/dcqcn/dcqcn_single_flow.toml")
-            .replace("rate_gbps = 10.0", "rate_gbps = 1.0"),
-    );
-    let (_, trace) = run_scalar_with_witnesses(&image, Some(2000)).unwrap();
-    let sources = rows(&trace.transport.sources);
-    assert_eq!(sources[0]["interval_ns"], "1000");
-    assert_eq!(sources[0]["rate_numerator_bps"], "1000000000");
-    let senders = rows(&trace.transport.senders);
-    assert_eq!(senders.len(), 4);
-    for (i, row) in senders.iter().enumerate() {
-        let ticks = i.min(2);
-        assert_eq!(
-            row["credit_quanta"],
-            (ticks * 1_000_000_000_000).to_string()
-        );
-        assert_eq!(row["next_time_ns"], (ticks * 1000).to_string());
-        assert_eq!(row["status"], "blocked");
-        assert_eq!(row["bytes_emitted"], "0");
-    }
-}
-
-#[test]
-fn cnp_receiver_records_all_suppressed_arrivals_and_the_interval_boundary() {
-    let image = compile_config("configs/dcqcn/dcqcn_single_flow.toml").unwrap();
-    let (_, trace) = run_scalar_with_witnesses(&image, None).unwrap();
-    let receivers = rows(&trace.transport.dcqcn_receivers);
-    assert_eq!(receivers.len(), 22);
-    assert_eq!(receivers[0]["cnp_interval_ns"], "10000");
-    assert_eq!(receivers[0]["last_cnp_time_ns"], "");
-    for row in &receivers[1..11] {
-        assert_eq!(row["last_cnp_time_ns"], "540");
-    }
-    for row in &receivers[11..] {
-        assert_eq!(row["last_cnp_time_ns"], "10540");
-    }
-    let senders = rows(&trace.transport.senders);
-    let end = senders.last().unwrap();
-    assert_eq!(end["feedback_arrivals"], "2");
-    assert_eq!(end["status"], "finished");
-    assert_eq!(end["bytes_emitted"], "20000");
-    assert_eq!(rows(&trace.transport.controllers).len(), 2);
-}
-
-#[test]
 fn tcp_ledger_timers_and_receivers_join_across_a_real_cut() {
     for (config, algorithm) in [("tcp_reno", "Reno"), ("tcp_cubic", "CUBIC")] {
         let mut image = compile_config(format!("configs/leanguard/{config}.toml")).unwrap();
@@ -195,45 +149,6 @@ fn mixed_collectives_bind_each_transport_to_its_own_endpoints() {
                 && s[ack] == row["limit"]));
         }
     }
-}
-
-#[test]
-fn standalone_rational_rate_charges_the_short_packet_on_the_last_grid_point() {
-    // Standalone Rate is an image API. Use the lowerer's real links and short-packet
-    // channel bounds, as in the Metal Rate control.
-    let mut image = lower(
-        &include_str!("../configs/dcqcn/dcqcn_single_flow.toml")
-            .replace("size = 20_000", "size = 1250"),
-    );
-    let g = &mut image.host_states[0].generators[0];
-    let days_executor::FlowGeneratorKind::Dcqcn(d) = g.kind else {
-        unreachable!()
-    };
-    g.kind = days_executor::FlowGeneratorKind::Rate(days_executor::RateGenerator {
-        rate_denominator: 3,
-        ..d.rate
-    });
-    g.next_emission.status = days_executor::GeneratorStatus::Blocked;
-    image.host_states[1].dcqcn_receivers = None;
-    image
-        .channels
-        .retain(|c| image.flows[0].route.contains(&c.link));
-    image.stop_time_ns = 3000;
-    let (_, before) = run_scalar_with_witnesses(&image, Some(3000)).unwrap();
-    assert_eq!(rows(&before.transport.sources)[0]["rate_denominator"], "3");
-    let senders = rows(&before.transport.senders);
-    let end = senders.last().unwrap();
-    assert_eq!(end["credit_quanta"], "6000000000000");
-    assert_eq!(end["status"], "scheduled");
-    assert_eq!(end["next_time_ns"], "3000");
-    assert_eq!(end["bytes_emitted"], "1000");
-
-    let (result, through) = run_scalar_with_witnesses(&image, None).unwrap();
-    let senders = rows(&through.transport.senders);
-    assert_eq!(senders.len(), 6);
-    assert_eq!(result.summary.sourced_bytes, 1250);
-    assert_eq!(senders.last().unwrap()["credit_quanta"], "10000000000000");
-    assert_eq!(senders.last().unwrap()["status"], "finished");
 }
 
 #[test]

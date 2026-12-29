@@ -448,7 +448,7 @@ constexpr ulong FEEDBACK_PACKET = 1;
 constexpr ulong TCP_DATA_PACKET = 2;
 constexpr ulong TCP_ACK_PACKET = 3;
 constexpr ulong PFC_PACKET = 4;
-constexpr ulong DCQCN_CNP_PACKET = 5;
+// Packet kinds 5 and 6 are reserved.
 constexpr ulong ROCE_DATA_PACKET = 7;
 constexpr ulong ROCE_ACK_PACKET = 8;
 constexpr ulong ROCE_NACK_PACKET = 9;
@@ -512,15 +512,8 @@ constexpr uint G_RATE_FIRST = 12;
 constexpr uint G_RATE_INTERVAL = 13;
 constexpr uint G_RATE_PACKET_SIZE = 14;
 constexpr uint G_RATE_TOTAL = 15;
-constexpr uint G_RATE_NUMERATOR = 16;
-constexpr uint G_RATE_DENOMINATOR = 17;
-constexpr uint G_RATE_CREDIT_LOW = 18;
-constexpr uint G_RATE_CREDIT_HIGH = 19;
-// DCQCN generator row (kind 3): words 12..19 keep the Rate layout above; the reaction-point
-// controller (`executor/src/dcqcn.rs`) follows. Configuration words are immutable image data the
-// transitions read; the initial rate and CNP size are not needed on device and stay host-side.
-constexpr ulong GENERATOR_KIND_DCQCN = 3;
-// The Mellanox-form DCQCN controller occupies words 20..=35 of a DCQCN or RoCE generator row, as
+// Generator kinds 2 and 3 are reserved.
+// The Mellanox-form DCQCN controller occupies words 20..=35 of a RoCE generator row, as
 // `device_mechanism.rs` encodes them: configuration in 20..=28 (the fast-recovery count in the low
 // 32 bits of 28, the target clamp in bit 32), state in 29..=35 (the stage in the low 32 bits of 35,
 // then `armed`, `alpha_pending`, `decrease_pending` and `increase_armed` from bit 32).
@@ -547,21 +540,10 @@ constexpr ulong DCQCN_DECREASE_PENDING_BIT = 1ul << 34;
 constexpr ulong DCQCN_INCREASE_ARMED_BIT = 1ul << 35;
 constexpr ulong DCQCN_STAGE_MASK = 0xfffffffful;
 constexpr ulong DCQCN_ALPHA_ONE = 1ul << 63;
-// The pacing credit scale (quanta per bit and second), shared with the RoCE pacer.
-constexpr ulong DCQCN_SCALE = 1000000000ul;
-// A DCQCN flow's notification-point state lives in that flow's per-flow receiver row of
-// `tcp_state` (the row TCP uses for its cumulative-ACK receiver). Validation makes a flow's
-// receiver either TCP or DCQCN, so the row is free, and DCQCN adds no words to any plane. Words
-// 4..6 stay zero: they are the TCP receive-range metadata the readback compaction reads.
-//   +0 marker: 2 = no CNP sent yet, 3 = +1 holds the last CNP time
-//   +1 last CNP time  +2 CNP interval  +3 CNP size
-constexpr ulong DCQCN_RECEIVER_NO_CNP = 2;
-constexpr ulong DCQCN_RECEIVER_LAST_CNP = 3;
-constexpr uint DR_LAST_CNP = 1;
-constexpr uint DR_CNP_INTERVAL = 2;
-constexpr uint DR_CNP_SIZE = 3;
-// A RoCE queue-pair generator (kind 4) shares DCQCN's pacer words 12..15 and 18..19 and its
-// controller words 20..35. Word 6 (`G_PAYLOAD`) is the stable pacing token.
+// Nanoseconds per second for link serialization and RoCE pacing.
+constexpr ulong PACING_SCALE = 1000000000ul;
+// A RoCE queue pair (kind 4) stores the stable pacing token in word 6 and the
+// start or last frame time, interval, MTU and total bytes in words 12..15.
 //   16 next PSN  17 cumulative acknowledgment  36 window bytes  37 variable window
 //   40 pacer armed  41 timeout deadline  42 timeout
 // The flow's receiver row holds marker 4 and, at +1, the absolute `tcp_state` offset of its
@@ -1893,11 +1875,10 @@ __device__ __forceinline__ bool queue_push(
     return true;
 }
 
-// Match Scalar's `PacketKind::is_roce_control` after masking the ECN bit. RoCE ACKs, RoCE NACKs
-// and DCQCN CNPs use the feedback class.
+// Match Scalar's `PacketKind::is_roce_control` after masking the ECN bit.
 __device__ __forceinline__ bool roce_control_kind(ulong kind_word) {
     ulong kind = kind_word & PK_KIND_MASK;
-    return kind == DCQCN_CNP_PACKET || kind == ROCE_ACK_PACKET || kind == ROCE_NACK_PACKET
+    return kind == ROCE_ACK_PACKET || kind == ROCE_NACK_PACKET
 #if DAYS_SELECTIVE
         || kind == ROCE_SELECTIVE_ACK_PACKET || kind == ROCE_SELECTIVE_NACK_PACKET
 #endif
@@ -2617,46 +2598,6 @@ __device__ __forceinline__ bool u128_add(
     return true;
 }
 
-__device__ __forceinline__ bool u128_mul_u64(
-    ulong left_low, ulong left_high, ulong right,
-    ulong &result_low, ulong &result_high
-) {
-    if (left_high != 0 && __umul64hi(left_high, right) != 0) {
-        return false;
-    }
-    result_low = left_low * right;
-    ulong low_high = __umul64hi(left_low, right);
-    ulong high_low = left_high * right;
-    if (low_high > NONE - high_low) {
-        return false;
-    }
-    result_high = low_high + high_low;
-    return true;
-}
-
-__device__ __forceinline__ bool u128_mul(
-    ulong left_low, ulong left_high, ulong right_low, ulong right_high,
-    ulong &result_low, ulong &result_high
-) {
-    if ((left_high != 0 && right_high != 0) ||
-        __umul64hi(left_low, right_high) != 0 || __umul64hi(left_high, right_low) != 0) {
-        return false;
-    }
-    result_low = left_low * right_low;
-    ulong high = __umul64hi(left_low, right_low);
-    ulong cross = left_low * right_high;
-    if (high > NONE - cross) {
-        return false;
-    }
-    high += cross;
-    cross = left_high * right_low;
-    if (high > NONE - cross) {
-        return false;
-    }
-    result_high = high + cross;
-    return true;
-}
-
 __device__ __forceinline__ bool u128_from_mul_u64(
     ulong left, ulong right, ulong &result_low, ulong &result_high
 ) {
@@ -2834,25 +2775,18 @@ __device__ __forceinline__ void cubic_avoidance(ulong *control, ulong acked, ulo
     }
 }
 
-__device__ __forceinline__ void cubic_reduce(ulong *control, ulong flight) {
-    ulong scaled = min(mul_div_u64(flight, CUBIC_SCALE, control[CTL_MSS]), CUBIC_MAX_WINDOW);
-    control[CTL_SSTHRESH] = max(mul_div_u64(scaled, 7, 10), 2 * CUBIC_SCALE);
-    control[CTL_W_LAST_MAX] = control[CTL_CWND];
-    control[CTL_EPOCH] = NONE;
-    control[CTL_K] = 0;
-    control[CTL_KIND] = 1;
+__device__ __forceinline__ void controller_reduce(ulong *control, ulong flight, ulong window) {
+#include "kernels/tcp_loss.inc"
 }
 
 __device__ __forceinline__ void controller_fast_retransmit(ulong *control, ulong flight) {
+    controller_reduce(control, flight, control[CTL_CWND]);
     if (control[CTL_KIND] == 0) {
-        ulong minimum = saturating_mul_u64(control[CTL_MSS], 2);
-        control[CTL_SSTHRESH] = max(flight / 2, minimum);
         control[CTL_CWND] = saturating_add_u64(
             control[CTL_SSTHRESH], saturating_mul_u64(control[CTL_MSS], 3)
         );
         control[CTL_EXTRA_0] = 0;
     } else {
-        cubic_reduce(control, flight);
         ulong current = control[CTL_CWND];
         control[CTL_EXTRA_0] = current < control[CTL_EXTRA_0]
             ? mul_div_u64(current, 17, 20)
@@ -2988,15 +2922,9 @@ __device__ __forceinline__ void controller_new_ack(
 }
 
 __device__ __forceinline__ void controller_timeout(ulong *control, ulong flight, ulong recovery_high) {
-    if (control[CTL_KIND] == 0) {
-        control[CTL_SSTHRESH] = max(flight / 2, saturating_mul_u64(control[CTL_MSS], 2));
-        control[CTL_CWND] = control[CTL_MSS];
-        control[CTL_EXTRA_0] = 0;
-    } else {
-        cubic_reduce(control, flight);
-        control[CTL_CWND] = CUBIC_SCALE;
-        control[CTL_EXTRA_0] = 0;
-    }
+#include "kernels/tcp_timeout.inc"
+    control[CTL_CWND] = one;
+    control[CTL_EXTRA_0] = 0;
     control[CTL_PHASE] = TCP_SLOW_START;
     control[CTL_DUP_ACKS] = 0;
     control[CTL_RECOVERY_HIGH] = recovery_high;
@@ -3028,7 +2956,7 @@ __device__ __forceinline__ bool serialization_ns(
     if (rate == 0) {
         return false;
     }
-    ulong scale = 8000000000ul;
+    ulong scale = 8ul * PACING_SCALE;
     ulong high = __umul64hi(bytes, scale);
     ulong low = bytes * scale;
     ulong quotient = 0;
@@ -3062,8 +2990,8 @@ __device__ __forceinline__ bool serialization_ns(
 }
 
 // DRR and WRR skip packets whose priority is paused, preserving Scalar's eligible order.
-// The low byte holds the data class. XOR it with the next byte for CNP, RoCE ACK and
-// RoCE NACK feedback. Higher bits can hold the host's queue-pair slot.
+// The low byte holds the data class. XOR it with the next byte for queue-pair
+// feedback. Higher bits can hold the host's queue-pair slot.
 __device__ __forceinline__ ulong pfc_packet_priority(
     const ulong *packet,
     const ulong *params,
@@ -3071,7 +2999,7 @@ __device__ __forceinline__ ulong pfc_packet_priority(
 ) {
     ulong word = scheduler_state[params[P_PFC_OFFSET] + params[P_NODE_COUNT] + packet[PK_FLOW]];
     ulong kind = packet[PK_KIND] & PK_KIND_MASK;
-    if (kind == DCQCN_CNP_PACKET || kind == ROCE_ACK_PACKET || kind == ROCE_NACK_PACKET
+    if (kind == ROCE_ACK_PACKET || kind == ROCE_NACK_PACKET
 #if DAYS_SELECTIVE
         || kind == ROCE_SELECTIVE_ACK_PACKET || kind == ROCE_SELECTIVE_NACK_PACKET
 #endif
@@ -3123,6 +3051,8 @@ __device__ __forceinline__ bool scheduler_first_packet_for_class(
     return false;
 }
 
+#include "kernels/drr.inc"
+
 template <bool MECHANISMS>
 __device__ __forceinline__ bool drr_select_position(
     ulong node,
@@ -3143,18 +3073,17 @@ __device__ __forceinline__ bool drr_select_position(
         return false;
     }
 
-    // First finish the scalar cursor's current, possibly partial, scan. No deficit is added
-    // until that scan wraps from the last class back to class zero.
-    for (ulong class_index = current; class_index < class_count; ++class_index) {
+    // Only the class at the cursor can continue without a move.
+    {
         ulong size = 0;
         ulong candidate = 0;
-        ulong class_base = class_offset + class_index * SCHEDULER_CLASS_WORDS;
+        ulong class_base = class_offset + current * SCHEDULER_CLASS_WORDS;
         ulong deficit = scheduler_state[class_base + SC_ACTIVE];
-        if (
+        if (deficit > 0 &&
             scheduler_first_packet_for_class<MECHANISMS>(
                 node,
                 class_count,
-                class_index,
+                current,
                 queue_meta,
                 queue_records,
                 params,
@@ -3163,23 +3092,21 @@ __device__ __forceinline__ bool drr_select_position(
                 candidate,
                 size
             ) &&
-            deficit > 0 &&
             size <= deficit
         ) {
             scheduler_state[class_base + SC_ACTIVE] = deficit - size;
-            scheduler_state[node_base + S_CURRENT_CLASS] = class_index;
             position = candidate;
             return true;
         }
     }
 
-    // A class with enough saved credit resumes on the first wrap without a new grant.
-    // Compute the first selectable round directly; this is exact even when it is u64::MAX.
-    ulong selected_class = NONE;
+    // Ties go to the first arrival after the cursor.
+    ulong selected_step = NONE;
     ulong selected_position = 0;
     ulong selected_size = 0;
     ulong minimum_rounds = NONE;
-    for (ulong class_index = 0; class_index < class_count; ++class_index) {
+    for (ulong step = 0; step < class_count; ++step) {
+        ulong class_index = drr_visit_class(current, step, class_count);
         ulong candidate = 0;
         ulong size = 0;
         if (!scheduler_first_packet_for_class<MECHANISMS>(
@@ -3203,27 +3130,26 @@ __device__ __forceinline__ bool drr_select_position(
             set_semantic_error(error, 33, node);
             return false;
         }
-        ulong rounds = 1;
-        if (size > deficit) {
-            ulong needed = size - deficit;
-            rounds = needed / quantum;
-            if (needed % quantum != 0) {
-                rounds += 1;
-            }
-        }
-        if (selected_class == NONE || rounds < minimum_rounds) {
-            selected_class = class_index;
+        ulong rounds = drr_visits(size, deficit, quantum);
+        if (selected_step == NONE || rounds < minimum_rounds) {
+            selected_step = step;
             selected_position = candidate;
             selected_size = size;
             minimum_rounds = rounds;
         }
     }
-    if (selected_class == NONE) {
+    if (selected_step == NONE) {
         set_semantic_error(error, 33, node);
         return false;
     }
 
-    for (ulong class_index = 0; class_index < class_count; ++class_index) {
+    for (ulong step = 0; step < class_count; ++step) {
+        ulong class_index = drr_visit_class(current, step, class_count);
+        // Classes after the winner miss the final visit.
+        ulong visits = minimum_rounds - ulong(step > selected_step);
+        if (visits == 0) {
+            break;
+        }
         ulong ignored_position = 0;
         ulong head_size = 0;
         ulong class_base = class_offset + class_index * SCHEDULER_CLASS_WORDS;
@@ -3247,12 +3173,13 @@ __device__ __forceinline__ bool drr_select_position(
         if (deficit >= head_size) {
             continue;
         }
-        if (quantum == 0 || minimum_rounds > (NONE - deficit) / quantum) {
+        if (quantum == 0 || visits > (NONE - deficit) / quantum) {
             set_semantic_error(error, 33, node);
             return false;
         }
-        scheduler_state[class_base + SC_ACTIVE] = deficit + minimum_rounds * quantum;
+        scheduler_state[class_base + SC_ACTIVE] = deficit + visits * quantum;
     }
+    ulong selected_class = drr_visit_class(current, selected_step, class_count);
     ulong selected_base = class_offset + selected_class * SCHEDULER_CLASS_WORDS;
     ulong selected_deficit = scheduler_state[selected_base + SC_ACTIVE];
     if (selected_size > selected_deficit) {
@@ -3830,9 +3757,6 @@ __device__ __noinline__ ulong spray_query_hop(
         return SPRAY_NOT_SPRAYED;
     }
     ulong pk = kind_word & PK_KIND_MASK;
-    if (pk != DATA_PACKET && pk != TCP_DATA_PACKET && pk != ROCE_DATA_PACKET) {
-        return SPRAY_NOT_SPRAYED;
-    }
     const ulong *row =
         tcp_state + tcp_state[base + SP_FLOW_TABLE_OFF] + flow * SPRAY_FLOW_WORDS;
     if (row[SF_ROUTED] == 0ull) {
@@ -3881,6 +3805,7 @@ __device__ __noinline__ ulong spray_query_hop(
                 seed, SPRAY_TAG_HOP, key, (ulong)choice, (ulong)src_sw, 0ull) % (ulong)param_b);
         }
     }
+#include "kernels/spray_reply.inc"
     ulong l0 = tcp_state[tcp_state[base + SP_HOST_UPLINK_OFF] + src_slot];
     ulong down = tcp_state[tcp_state[base + SP_HOST_DOWNLINK_OFF] + dst_slot];
     ulong l1 = down;
@@ -3928,7 +3853,7 @@ __device__ __noinline__ ulong spray_query_hop(
             sp_len = 4u;
         }
     }
-    ulong terminal = flows[flow * FLOW_WORDS + 1];
+    ulong terminal = flows[flow * FLOW_WORDS + (reply ? 0 : 1)];
     if (query_kind == 0u) {
         if (links[l0 * LINK_WORDS] == arg) return l0;
         if (links[l1 * LINK_WORDS] == arg) return l1;
@@ -4575,7 +4500,7 @@ __device__ __forceinline__ bool prepare_tcp_attempts(
     return true;
 }
 
-// DCQCN reaction and notification points follow `DcqcnController` and the Scalar handlers.
+// The queue-pair controller follows `DcqcnController` and the Scalar handlers.
 // The controller schedules no timer events. Apply rate changes strictly before the supplied
 // bound and advance alpha when it is read. A deadline of NONE never fires. Q63 alpha updates
 // use the high half of a 64-by-64-bit product.
@@ -4689,7 +4614,7 @@ __device__ __forceinline__ ulong dcqcn_first_decrease_at_or_after(const ulong *r
     return __umul64hi(steps, interval) != 0 || offset > NONE - anchor ? NONE : anchor + offset;
 }
 
-// `DcqcnController::on_feedback`: a CNP, or an ACK or NACK carrying the ECN echo, at `now`.
+// `DcqcnController::on_feedback`: an ACK or NACK carrying the ECN echo at `now`.
 __device__ __noinline__ void dcqcn_on_feedback(ulong *row, ulong now) {
     ulong state = row[G_DCQCN_STATE];
     if ((state & DCQCN_ARMED_BIT) == 0) {
@@ -4730,275 +4655,6 @@ __device__ __forceinline__ void dcqcn_materialize_if_due(ulong *row, bool frozen
     if (!frozen && dcqcn_due(row) < bound) {
         dcqcn_materialize(row, bound);
     }
-}
-
-// Predict the pending tick without accruing credit. DCQCN uses a unit denominator.
-__device__ __forceinline__ ulong dcqcn_tick_status(const ulong *row, ulong size) {
-    ulong tick_low, tick_high, cost_low, cost_high, credit_low, credit_high;
-    u128_from_mul_u64(row[G_RATE_NUMERATOR], row[G_RATE_INTERVAL], tick_low, tick_high);
-    u128_from_mul_u64(size, 8ul * DCQCN_SCALE, cost_low, cost_high);
-    bool scheduled = u128_add(
-            row[G_RATE_CREDIT_LOW], row[G_RATE_CREDIT_HIGH], tick_low, tick_high,
-            credit_low, credit_high) &&
-        u128_at_least(credit_low, credit_high, cost_low, cost_high);
-    return scheduled ? 0 : 1;
-}
-
-// Pace at the controller's current rate. Apply changes due through the tick before
-// reading the rate, then freeze the controller if the flow finishes or stops.
-__device__ __forceinline__ bool dcqcn_pacing_timer(
-    ulong node,
-    const ulong *event,
-    ulong *error,
-    const ulong *params,
-    ulong *node_state,
-    ulong *generators,
-    ulong *fel_meta,
-    ulong *fel_records,
-    ulong *queue_meta,
-    ulong *queue_records,
-    ulong *remote_meta,
-    ulong *remote_staging,
-    ulong *stream_state,
-    ulong *stream_records,
-    ulong *summary,
-    ulong *observation_meta,
-    ulong *observed,
-    ulong *tcp_state
-) {
-    ulong node_base = node * NODE_WORDS;
-    ulong flow = event[PK_FLOW];
-    ulong *row = generators + SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
-    ulong status = row[G_STATUS];
-    if ((status != 0 && status != 1) || row[G_PAYLOAD] != event[E_PAYLOAD] ||
-        row[G_DEPARTURE] != event[E_TIME]) {
-        return true;
-    }
-    ulong bound = saturating_add_u64(event[E_TIME], 1);
-    dcqcn_materialize_if_due(row, false, bound);
-    ulong scale_low;
-    ulong scale_high;
-    ulong tick_low;
-    ulong tick_high;
-    ulong cost_low;
-    ulong cost_high;
-    u128_from_mul_u64(row[G_RATE_DENOMINATOR], 1000000000ul, scale_low, scale_high);
-    u128_from_mul_u64(row[G_DCQCN_CURRENT_RATE], row[G_RATE_INTERVAL], tick_low, tick_high);
-    if (!u128_mul(event[PK_SIZE] << 3, event[PK_SIZE] >> 61, scale_low, scale_high,
-            cost_low, cost_high)) {
-        set_semantic_error(error, 62, node);
-        return false;
-    }
-    ulong credit_low;
-    ulong credit_high;
-    if (!u128_add(row[G_RATE_CREDIT_LOW], row[G_RATE_CREDIT_HIGH], tick_low, tick_high,
-            credit_low, credit_high)) {
-        set_semantic_error(error, 62, node);
-        return false;
-    }
-    bool emitted = u128_at_least(credit_low, credit_high, cost_low, cost_high);
-    if (emitted) {
-        u128_sub(credit_low, credit_high, cost_low, cost_high, credit_low, credit_high);
-        if (row[G_PACKETS] == NONE || row[G_BYTES] > NONE - event[PK_SIZE] ||
-            node_state[node_base + N_COUNTER_0] == NONE) {
-            set_semantic_error(error, 62, node);
-            return false;
-        }
-        row[G_PACKETS] += 1;
-        row[G_BYTES] += event[PK_SIZE];
-        node_state[node_base + N_COUNTER_0] += 1;
-    }
-    row[G_RATE_CREDIT_LOW] = credit_low;
-    row[G_RATE_CREDIT_HIGH] = credit_high;
-    row[G_RATE_NUMERATOR] = row[G_DCQCN_CURRENT_RATE];
-
-    bool finished = row[G_BYTES] >= row[G_RATE_TOTAL];
-    ulong candidate = 0;
-    if (!finished && !checked_add(event[E_TIME], row[G_RATE_INTERVAL], candidate)) {
-        set_semantic_error(error, 62, node);
-        return false;
-    }
-    if (!finished && candidate <= params[P_STOP_TIME]) {
-        ulong payload = event[PK_ID];
-        ulong size = event[PK_SIZE];
-        if (emitted) {
-            if (!allocate_tcp_payload(node, node_state, params, payload)) {
-                set_semantic_error(error, 62, node);
-                return false;
-            }
-            size = min(row[G_RATE_PACKET_SIZE], row[G_RATE_TOTAL] - row[G_BYTES]);
-        }
-        row[G_STATUS] = dcqcn_tick_status(row, size);
-        row[G_DEPARTURE] = candidate;
-        row[G_PAYLOAD] = payload;
-        ulong next_packet[EVENT_WORDS];
-        packet_clear(next_packet);
-        next_packet[PK_ID] = payload;
-        next_packet[PK_FLOW] = flow;
-        next_packet[PK_SIZE] = size;
-        next_packet[PK_KIND] = DATA_PACKET;
-        if (!emit_child(
-                node, event, node, PACING_TIMER, candidate, next_packet, error, params,
-                node_state, fel_meta, fel_records, remote_meta, remote_staging,
-                stream_state, stream_records, tcp_state)) {
-            return false;
-        }
-    } else {
-        row[G_STATUS] = finished ? 2 : 3;
-        if (!finished) {
-            row[G_DEPARTURE] = candidate;
-        }
-        dcqcn_settle(row, bound);
-    }
-    if (!emitted) {
-        return true;
-    }
-    ulong sourced_packet[EVENT_WORDS];
-    for (uint word = 0; word < EVENT_WORDS; ++word) {
-        sourced_packet[word] = event[word];
-    }
-    sourced_packet[E_PHASE] = 1;
-#if DAYS_SPRAY
-    {
-        ulong sk = spray_commit_kind(sourced_packet[PK_FLOW], sourced_packet[PK_KIND], event[E_TIME], params, tcp_state);
-        if (sk == NONE) {
-            set_semantic_error(error, 62, node);
-            return false;
-        }
-        sourced_packet[PK_KIND] = sk;
-    }
-#endif
-    if (!source_queue_insert<true>(node, sourced_packet, error, queue_meta, queue_records) ||
-        !record_sourced(node, event, error, params, summary, observation_meta, observed)) {
-        return false;
-    }
-    if (node_state[node_base + N_SERVICE_VALID] == 0 &&
-        node_state[node_base + N_READY_PENDING] == 0) {
-        node_state[node_base + N_READY_PENDING] = 1;
-        return emit_child(
-            node, event, node, TX_READY, event[E_TIME], event, error, params,
-            node_state, fel_meta, fel_records, remote_meta, remote_staging,
-            stream_state, stream_records, tcp_state);
-    }
-    return true;
-}
-
-// A finished or stopped flow has a frozen controller and ignores CNPs.
-__device__ __forceinline__ bool dcqcn_cnp_arrival(
-    ulong node,
-    const ulong *event,
-    ulong *error,
-    const ulong *params,
-    ulong *generators,
-    const ulong *flows,
-    ulong *summary,
-    ulong *observation_meta,
-    ulong *observed,
-    ulong *arrivals
-) {
-    ulong flow = event[PK_FLOW];
-    ulong *row = generators + SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
-    if (flow >= params[P_FLOW_COUNT] || flows[flow * FLOW_WORDS] != node ||
-        row[G_VALID] == 0 || row[G_OWNER] != node || row[G_FEEDBACK] == NONE) {
-        set_semantic_error(error, 66, node);
-        return false;
-    }
-    row[G_FEEDBACK] += 1;
-    if (row[G_KIND] != GENERATOR_KIND_DCQCN) {
-        set_semantic_error(error, 67, node);
-        return false;
-    }
-    if (row[G_STATUS] == 0 || row[G_STATUS] == 1) {
-        dcqcn_on_feedback(row, event[E_TIME]);
-        if (row[G_RATE_NUMERATOR] != row[G_DCQCN_CURRENT_RATE]) {
-            row[G_RATE_NUMERATOR] = row[G_DCQCN_CURRENT_RATE];
-            ulong size = min(row[G_RATE_PACKET_SIZE], row[G_RATE_TOTAL] - row[G_BYTES]);
-            row[G_STATUS] = dcqcn_tick_status(row, size);
-        }
-    }
-    return record_arrival(
-        node, event, 3, error, params, summary, observation_meta, observed, arrivals);
-}
-
-// `host_dcqcn_data_arrival`: delivery at the notification point, which sources one CNP for a CE
-// packet once the per-flow CNP interval has elapsed. The CNP is ordinary reverse-route feedback.
-__device__ __forceinline__ bool dcqcn_data_arrival(
-    ulong node,
-    const ulong *event,
-    ulong *error,
-    const ulong *params,
-    ulong *node_state,
-    ulong *fel_meta,
-    ulong *fel_records,
-    ulong *queue_meta,
-    ulong *queue_records,
-    ulong *remote_meta,
-    ulong *remote_staging,
-    ulong *stream_state,
-    ulong *stream_records,
-    ulong *summary,
-    ulong *observation_meta,
-    ulong *observed,
-    ulong *arrivals,
-    ulong *tcp_state
-) {
-    ulong node_base = node * NODE_WORDS;
-    ulong *receiver = tcp_state + params[P_TCP_RECEIVER_OFFSET] +
-        TARGET_FLOW_ROW(event[PK_FLOW], params) * TCP_RECEIVER_WORDS;
-    if (node_state[node_base + N_COUNTER_2] == NONE) {
-        set_semantic_error(error, 68, node);
-        return false;
-    }
-    node_state[node_base + N_COUNTER_2] += 1;
-    ulong earliest;
-    bool interval_open = receiver[0] == DCQCN_RECEIVER_NO_CNP ||
-        (checked_add(receiver[DR_LAST_CNP], receiver[DR_CNP_INTERVAL], earliest) &&
-            event[E_TIME] >= earliest);
-    if ((event[PK_KIND] & PK_ECN_FLAG) == 0 || !interval_open) {
-        return record_arrival(
-            node, event, 2, error, params, summary, observation_meta, observed, arrivals);
-    }
-    ulong payload;
-    if (!allocate_tcp_payload(node, node_state, params, payload) ||
-        node_state[node_base + N_COUNTER_0] == NONE) {
-        set_semantic_error(error, 69, node);
-        return false;
-    }
-    node_state[node_base + N_COUNTER_0] += 1;
-    receiver[0] = DCQCN_RECEIVER_LAST_CNP;
-    receiver[DR_LAST_CNP] = event[E_TIME];
-    bool schedule_ready = node_state[node_base + N_SERVICE_VALID] == 0 &&
-        node_state[node_base + N_READY_PENDING] == 0;
-    if (schedule_ready) {
-        node_state[node_base + N_READY_PENDING] = 1;
-    }
-    if (!record_arrival(
-            node, event, 2, error, params, summary, observation_meta, observed, arrivals)) {
-        return false;
-    }
-    ulong cnp[EVENT_WORDS];
-    packet_clear(cnp);
-    cnp[E_TIME] = event[E_TIME];
-    cnp[E_PHASE] = 1;
-    cnp[PK_ID] = payload;
-    cnp[PK_FLOW] = event[PK_FLOW];
-    cnp[PK_SIZE] = receiver[DR_CNP_SIZE];
-    cnp[PK_KIND] = DCQCN_CNP_PACKET;
-#if DAYS_SPRAY
-    cnp[PK_KIND] |= event[PK_KIND] & (PK_SPRAY_VALID | PK_SPRAY_MASK);
-#endif
-    cnp[PK_META_0] = event[PK_ID];
-    if (!source_queue_insert<true>(node, cnp, error, queue_meta, queue_records) ||
-        !record_sourced(node, cnp, error, params, summary, observation_meta, observed)) {
-        return false;
-    }
-    if (!schedule_ready) {
-        return true;
-    }
-    return emit_child(
-        node, event, node, TX_READY, event[E_TIME], cnp, error, params, node_state,
-        fel_meta, fel_records, remote_meta, remote_staging, stream_state, stream_records,
-        tcp_state);
 }
 
 // PFC uses threshold crossings for XOFF and XON. The upstream LP updates its pause
@@ -5106,7 +4762,8 @@ __device__ __noinline__ ulong credit_next_eligible_position(
     ulong fallback_size = 0;
     ulong minimum_rounds = NONE;
     for (ulong step = 0; step < class_count; ++step) {
-        ulong class_index = is_drr ? step : (current + step) % class_count;
+        ulong class_index = is_drr ? drr_visit_class(current, step, class_count)
+                                   : (current + step) % class_count;
         ulong class_base = class_offset + class_index * SCHEDULER_CLASS_WORDS;
         ulong value = scheduler_state[class_base + SC_VALUE];
         ulong active = scheduler_state[class_base + SC_ACTIVE];
@@ -5127,19 +4784,14 @@ __device__ __noinline__ ulong credit_next_eligible_position(
             continue;
         }
         if (is_drr) {
-            if (class_index >= current && primary_pos == NONE &&
-                active > 0 && size <= active) {
+            if (class_index == current && active > 0 && size <= active) {
                 primary_pos = candidate;
                 primary_size = size;
             }
             if (value == 0) {
                 return CREDIT_ERR_DRR;
             }
-            ulong rounds = 1;
-            if (size > active) {
-                ulong needed = size - active;
-                rounds = (needed - 1) / value + 1;
-            }
+            ulong rounds = drr_visits(size, active, value);
             if (fallback_pos == NONE || rounds < minimum_rounds) {
                 fallback_pos = candidate;
                 fallback_size = size;
@@ -6038,6 +5690,7 @@ __device__ __noinline__ bool roce_window_bound(const ulong *row) {
 }
 
 #if DAYS_SELECTIVE
+#include "kernels/selective.inc"
 // Selective-recovery RoCE helpers and transitions (R25, UE 1.0.2 RUD).
 __device__ __forceinline__ ulong sel_total_packets(ulong mtu, ulong total) {
     return (total - 1ull) / mtu + 1ull;
@@ -6434,7 +6087,6 @@ __device__ __forceinline__ bool roce_feedback_arrival(
 #if DAYS_SELECTIVE
     ulong *sel_tx = is_sel_pkt ? (tcp_state + sel_tx_off) : tcp_state;
     bool exhausted = is_sel_pkt && (sel_tx[STX_FLAGS] & STX_FLAG_EXHAUSTED) != 0ull;
-    bool exhausted_now = false;
     bool ce_echo = packet_kind == ROCE_SELECTIVE_ACK_PACKET
         ? (((event[PK_META_2] >> 48) & 1ull) != 0ull)
         : ((event[PK_META_2] >> 32) != 0ull);
@@ -6603,37 +6255,15 @@ __device__ __forceinline__ bool roce_feedback_arrival(
                     return false;
                 }
                 sel_tx[STX_TIMER_GEN] = next_gen;
-                if (target_ord == sel_tx[STX_UNA_ORD] &&
-                    sel_tx[STX_RETRY_COUNT] >= sel_tx[STX_RETRY_LIMIT]) {
-                    for (ulong i = 0ull; i < words; ++i) {
-                        repairs[i] = 0ull;
-                    }
-                    sel_tx[STX_REPAIR_COUNT] = 0ull;
-                    sel_tx[STX_REPAIR_CURSOR] = sel_tx[STX_UNA_ORD];
-                    sel_tx[STX_ACTIVE_GEN] = 0ull;
-                    row[G_ROCE_RTO_DEADLINE] = 0ull;
-                    sel_tx[STX_FLAGS] |= STX_FLAG_EXHAUSTED;
-                    exhausted = true;
-                    exhausted_now = true;
-                } else {
-                    if (target_ord == sel_tx[STX_UNA_ORD]) {
-                        sel_tx[STX_RETRY_COUNT] += 1ull;
-                    }
-                    sel_ring_set(repairs, words, target_ord);
-                    sel_tx[STX_REPAIR_COUNT] += 1ull;
-                    if (sel_tx[STX_REPAIR_COUNT] == 1ull ||
-                        target_ord < sel_tx[STX_REPAIR_CURSOR]) {
-                        sel_tx[STX_REPAIR_CURSOR] = target_ord;
-                    }
-                    ulong timeout;
-                    if (!checked_add(now, row[G_ROCE_RTO], timeout)) {
-                        set_semantic_error(error, 84, node);
-                        return false;
-                    }
-                    sel_tx[STX_ACTIVE_GEN] = next_gen;
-                    row[G_ROCE_RTO_DEADLINE] = timeout;
-                    emit_timeout = true;
+                sel_ring_set(repairs, words, target_ord);
+                sel_tx[STX_REPAIR_COUNT] += 1ull;
+                if (sel_tx[STX_REPAIR_COUNT] == 1ull ||
+                    target_ord < sel_tx[STX_REPAIR_CURSOR]) {
+                    sel_tx[STX_REPAIR_CURSOR] = target_ord;
                 }
+                sel_tx[STX_ACTIVE_GEN] = next_gen;
+                row[G_ROCE_RTO_DEADLINE] = selective_deadline(now, row[G_ROCE_RTO], sel_tx[STX_RETRY_COUNT]);
+                emit_timeout = true;
             }
         }
     }
@@ -6642,9 +6272,8 @@ __device__ __forceinline__ bool roce_feedback_arrival(
             fel_meta, fel_records, stream_state, tcp_state)) {
         return false;
     }
-    if ((snd_una_before < total && row[G_ROCE_SND_UNA] >= total &&
-            (!is_sel_pkt || row[G_ROCE_CONGESTION_CONTROL] == 0ull)) ||
-        (exhausted_now && row[G_ROCE_CONGESTION_CONTROL] == 0ull)) {
+    if (snd_una_before < total && row[G_ROCE_SND_UNA] >= total &&
+        (!is_sel_pkt || row[G_ROCE_CONGESTION_CONTROL] == 0ull)) {
         dcqcn_settle(row, now);
     }
     if (ce_echo && row[G_ROCE_SND_UNA] < total && !exhausted &&
@@ -6814,15 +6443,13 @@ __device__ __forceinline__ bool roce_timeout(
                 acked, repairs, words, sel_tx[STX_UNA_ORD], sel_tx[STX_HIGH_ORD]);
             sel_tx[STX_REPAIR_CURSOR] = sel_tx[STX_UNA_ORD];
             ulong next_gen;
-            ulong timeout;
-            if (!checked_add(sel_tx[STX_TIMER_GEN], 1ull, next_gen) ||
-                !checked_add(now, row[G_ROCE_RTO], timeout)) {
+            if (!checked_add(sel_tx[STX_TIMER_GEN], 1ull, next_gen)) {
                 set_semantic_error(error, 85, node);
                 return false;
             }
             sel_tx[STX_TIMER_GEN] = next_gen;
             sel_tx[STX_ACTIVE_GEN] = next_gen;
-            row[G_ROCE_RTO_DEADLINE] = timeout;
+            row[G_ROCE_RTO_DEADLINE] = selective_deadline(now, row[G_ROCE_RTO], sel_tx[STX_RETRY_COUNT]);
             emit_timeout = true;
         }
     } else
@@ -6842,8 +6469,7 @@ __device__ __forceinline__ bool roce_timeout(
     return true;
 }
 
-// Apply the Go-back-N receive rule to one packet. The receiver echoes ECN in
-// feedback and needs no separate notification point.
+// Apply the Go-back-N receive rule to one packet. The receiver echoes ECN in feedback.
 __device__ __noinline__ ulong roce_receive(
     ulong *record,
     ulong psn,
@@ -9001,168 +8627,12 @@ __device__ __forceinline__ bool event_transition(
                 node, event, error, params, node_state, generators, flows, fel_meta, fel_records,
                 remote_meta, remote_staging, stream_state, stream_records, tcp_state);
         }
-        if (MECHANISMS && flow < params[P_FLOW_COUNT] &&
-            generators[generator + G_VALID] != 0 && generators[generator + G_OWNER] == node &&
-            generators[generator + G_KIND] == GENERATOR_KIND_DCQCN) {
-            return dcqcn_pacing_timer(
-                node, event, error, params, node_state, generators, fel_meta, fel_records,
-                queue_meta, queue_records, remote_meta, remote_staging, stream_state,
-                stream_records, summary, observation_meta, observed, tcp_state);
-        }
         // Handle the compute stage's local timer.
         if (MECHANISMS && params[P_STAGE_OFFSET] != NONE && flow < params[P_FLOW_COUNT] &&
             generators[generator + G_VALID] != 0 && generators[generator + G_OWNER] == node &&
             generators[generator + G_KIND] == GENERATOR_KIND_CONSTANT &&
             generators[generator + G_NOTIFY_BYTES] == 0) {
             return compute_timer(node, event, error, params, generators, tcp_state);
-        }
-        if (flow >= params[P_FLOW_COUNT] || generators[generator + G_VALID] == 0 ||
-            generators[generator + G_OWNER] != node || generators[generator + G_KIND] != 2) {
-            return true;
-        }
-        ulong status = generators[generator + G_STATUS];
-        if ((status != 0 && status != 1) ||
-            generators[generator + G_PAYLOAD] != event[E_PAYLOAD] ||
-            generators[generator + G_DEPARTURE] != event[E_TIME]) {
-            return true;
-        }
-
-        ulong scale_low;
-        ulong scale_high;
-        ulong tick_low;
-        ulong tick_high;
-        ulong bits_low = event[PK_SIZE] << 3;
-        ulong bits_high = event[PK_SIZE] >> 61;
-        ulong cost_low;
-        ulong cost_high;
-        if (!u128_from_mul_u64(
-                generators[generator + G_RATE_DENOMINATOR], 1000000000ul,
-                scale_low, scale_high) ||
-            !u128_from_mul_u64(
-                generators[generator + G_RATE_NUMERATOR],
-                generators[generator + G_RATE_INTERVAL], tick_low, tick_high) ||
-            !u128_mul(bits_low, bits_high, scale_low, scale_high, cost_low, cost_high)) {
-            set_semantic_error(error, 59, node);
-            return false;
-        }
-        ulong credit_low;
-        ulong credit_high;
-        if (!u128_add(
-                generators[generator + G_RATE_CREDIT_LOW],
-                generators[generator + G_RATE_CREDIT_HIGH], tick_low, tick_high,
-                credit_low, credit_high)) {
-            set_semantic_error(error, 59, node);
-            return false;
-        }
-        bool emitted = u128_at_least(credit_low, credit_high, cost_low, cost_high);
-        if (emitted) {
-            u128_sub(credit_low, credit_high, cost_low, cost_high, credit_low, credit_high);
-            if (generators[generator + G_PACKETS] == NONE ||
-                generators[generator + G_BYTES] > NONE - event[PK_SIZE] ||
-                node_state[node_base + N_COUNTER_0] == NONE) {
-                set_semantic_error(error, 59, node);
-                return false;
-            }
-            generators[generator + G_PACKETS] += 1;
-            generators[generator + G_BYTES] += event[PK_SIZE];
-            node_state[node_base + N_COUNTER_0] += 1;
-        }
-        generators[generator + G_RATE_CREDIT_LOW] = credit_low;
-        generators[generator + G_RATE_CREDIT_HIGH] = credit_high;
-
-        bool finished = generators[generator + G_BYTES] >= generators[generator + G_RATE_TOTAL];
-        ulong candidate = 0;
-        if (!finished && !checked_add(
-                event[E_TIME], generators[generator + G_RATE_INTERVAL], candidate)) {
-            set_semantic_error(error, 59, node);
-            return false;
-        }
-        if (!finished && candidate <= params[P_STOP_TIME]) {
-            ulong payload = event[PK_ID];
-            ulong size = event[PK_SIZE];
-            if (emitted) {
-                ulong sequence = node_state[node_base + N_NEXT_PAYLOAD];
-                if (sequence == NONE || sequence > (NONE - node) / params[P_NODE_COUNT]) {
-                    set_semantic_error(error, 59, node);
-                    return false;
-                }
-                payload = sequence * params[P_NODE_COUNT] + node;
-                node_state[node_base + N_NEXT_PAYLOAD] = sequence + 1;
-                ulong remaining = generators[generator + G_RATE_TOTAL] -
-                    generators[generator + G_BYTES];
-                size = min(generators[generator + G_RATE_PACKET_SIZE], remaining);
-            }
-            ulong next_bits_low = size << 3;
-            ulong next_bits_high = size >> 61;
-            ulong next_cost_low;
-            ulong next_cost_high;
-            if (!u128_mul(
-                    next_bits_low, next_bits_high, scale_low, scale_high,
-                    next_cost_low, next_cost_high)) {
-                set_semantic_error(error, 59, node);
-                return false;
-            }
-            ulong next_credit_low;
-            ulong next_credit_high;
-            bool next_scheduled = u128_add(
-                    credit_low, credit_high, tick_low, tick_high,
-                    next_credit_low, next_credit_high) &&
-                u128_at_least(next_credit_low, next_credit_high, next_cost_low, next_cost_high);
-            generators[generator + G_STATUS] = next_scheduled ? 0 : 1;
-            generators[generator + G_DEPARTURE] = candidate;
-            generators[generator + G_PAYLOAD] = payload;
-            ulong next_packet[EVENT_WORDS];
-            packet_clear(next_packet);
-            next_packet[PK_ID] = payload;
-            next_packet[PK_FLOW] = flow;
-            next_packet[PK_SIZE] = size;
-            next_packet[PK_KIND] = DATA_PACKET;
-            if (!emit_child(
-                    node, event, node, PACING_TIMER, candidate, next_packet, error, params,
-                    node_state, fel_meta, fel_records, remote_meta, remote_staging,
-                    stream_state, stream_records,
-                    tcp_state)) {
-                return false;
-            }
-        } else {
-            generators[generator + G_STATUS] = finished ? 2 : 3;
-            if (!finished) {
-                generators[generator + G_DEPARTURE] = candidate;
-            }
-        }
-
-        if (!emitted) {
-            return true;
-        }
-        ulong sourced_packet[EVENT_WORDS];
-        for (uint word = 0; word < EVENT_WORDS; ++word) {
-            sourced_packet[word] = event[word];
-        }
-        sourced_packet[E_PHASE] = 1;
-#if DAYS_SPRAY
-        if (MECHANISMS) {
-            ulong sk = spray_commit_kind(sourced_packet[PK_FLOW], sourced_packet[PK_KIND], event[E_TIME], params, tcp_state);
-            if (sk == NONE) {
-                set_semantic_error(error, 59, node);
-                return false;
-            }
-            sourced_packet[PK_KIND] = sk;
-        }
-#endif
-        if (!source_queue_insert<MECHANISMS>(
-                node, sourced_packet, error, queue_meta, queue_records) ||
-            !record_sourced(
-                node, event, error, params, summary, observation_meta, observed)) {
-            return false;
-        }
-        if (node_state[node_base + N_SERVICE_VALID] == 0 &&
-            node_state[node_base + N_READY_PENDING] == 0) {
-            node_state[node_base + N_READY_PENDING] = 1;
-            return emit_child(
-                node, event, node, TX_READY, event[E_TIME], event, error, params,
-                node_state, fel_meta, fel_records, remote_meta, remote_staging,
-                stream_state, stream_records,
-                tcp_state);
         }
         return true;
     }
@@ -10508,35 +9978,6 @@ __device__ __forceinline__ bool event_transition(
                 scheduler_state, fel_meta, fel_records, remote_meta, remote_staging, stream_state,
                 stream_records, tcp_state, step);
         }
-        if (MECHANISMS && packet_kind == DCQCN_CNP_PACKET) {
-#if DAYS_SPRAY
-            if (event[PK_FLOW] < params[P_FLOW_COUNT] &&
-                flows[flow_base] == node &&
-                pk_has_spray(event[PK_KIND])) {
-                if (!spray_record_marked_feedback(
-                        event[PK_FLOW], event[E_TIME], pk_spray_val(event[PK_KIND]),
-                        params, tcp_state)) {
-                    set_semantic_error(error, 66, node);
-                    return false;
-                }
-            }
-#endif
-            return dcqcn_cnp_arrival(
-                node, event, error, params, generators, flows, summary, observation_meta,
-                observed, arrivals);
-        }
-        if (MECHANISMS && packet_kind == DATA_PACKET &&
-            event[PK_FLOW] < params[P_FLOW_COUNT] &&
-            flows[flow_base + 1] == node) {
-            ulong receiver = tcp_state[params[P_TCP_RECEIVER_OFFSET] +
-                                       TARGET_FLOW_ROW(event[PK_FLOW], params) * TCP_RECEIVER_WORDS];
-            if (receiver == DCQCN_RECEIVER_NO_CNP || receiver == DCQCN_RECEIVER_LAST_CNP) {
-                return dcqcn_data_arrival(
-                    node, event, error, params, node_state, fel_meta, fel_records, queue_meta,
-                    queue_records, remote_meta, remote_staging, stream_state, stream_records,
-                    summary, observation_meta, observed, arrivals, tcp_state);
-            }
-        }
         ulong disposition = 2;
         if (
             (event[PK_KIND] & PK_KIND_MASK) == FEEDBACK_PACKET &&
@@ -11028,7 +10469,7 @@ constexpr ulong ROUND_WARPS = 512;
 // control use a separate build from PFC. The partitioned build excludes credit returns.
 
 #if DAYS_ROUND_MODULE == 0
-// The plain build: images without DCQCN or PFC state.
+// The plain build runs images without optional mechanisms.
 extern "C" __global__ __launch_bounds__(256) void days_round(DAYS_BUFFERS) {
     constexpr bool MECHANISMS = false;
 #include "cuda_round_body.inc"

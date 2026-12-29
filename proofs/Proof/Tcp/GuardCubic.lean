@@ -102,12 +102,15 @@ theorem no_epoch : encodedEpoch word = none := by
 
 theorem timeout_view (r : Row) (flight high : ℕ) :
     checkCubic (row r (.expiry flight high)) =
+      let windows := expiryWindows r.before.phase r.before.recoveryHigh flight high
+        r.before.cwndScaled r.before.ssthreshScaled scale r.before.wLastMaxScaled
+        (fun w => scaledToBytes w r.mssBytes) (cubicThreshold r.mssBytes)
       require r.srcLine (r.after = setCubicWindow
         { r.before with
           phase := .slowStart, duplicateAcks := 0, recoveryHigh := high,
-          wMaxScaled := 0, wLastMaxScaled := r.before.cwndScaled,
+          wMaxScaled := 0, wLastMaxScaled := windows.2,
           caCredit := 0, epochStartNs := none, kNs := 0 }
-        r.mssBytes scale (cubicThreshold (row r (.expiry flight high))))
+        r.mssBytes scale windows.1)
         "CUBIC timeout transition mismatch" := by
   rfl
 
@@ -115,18 +118,18 @@ theorem conversion (n m : ℕ) : bytesToScaled n m = toSeg n m := by
   unfold bytesToScaled toSeg saturatingU64 sat
   rw [show scale = seg by rfl, show maxU64 = word by rfl]
 
-theorem threshold_eq (r : Row) (s : Cubic) (m : r.mssBytes = s.smss) :
-    cubicThreshold r = s.threshold r.flightBytes := by
+theorem threshold_eq (s : Cubic) : cubicThreshold s.smss = s.threshold := by
+  funext f
   unfold cubicThreshold Cubic.threshold
-  rw [m, conversion, show maxCubicWindow = maxWindow by rfl, show scale = seg by rfl]
+  rw [conversion, show maxCubicWindow = maxWindow by rfl, show scale = seg by rfl]
 
-theorem timeout_image (s : Cubic) (t high : ℕ) :
+theorem timeout_image (s : Cubic) (t prior high : ℕ) :
     cubic {s with
-      ssthresh := t, prior := s.cwnd, epoch := word, k := 0, west := 0,
+      ssthresh := t, prior := prior, epoch := word, k := 0, west := 0,
       cwnd := seg, wmax := 0, phase := .slowStart, dupacks := 0, recover := high } =
     setCubicWindow { cubic s with
       phase := .slowStart, duplicateAcks := 0, recoveryHigh := high,
-      wMaxScaled := 0, wLastMaxScaled := s.cwnd, caCredit := 0, epochStartNs := none, kNs := 0 }
+      wMaxScaled := 0, wLastMaxScaled := prior, caCredit := 0, epochStartNs := none, kNs := 0 }
       s.smss seg t := by
   simp only [cubic, phase, no_epoch, setCubicWindow]
 
@@ -135,13 +138,13 @@ theorem cubic_loss (s : Cubic) (r : Row) (flight high : ℕ)
     (a : r.after = cubic (s.timeout flight high)) :
     checkCubic (row r (.expiry flight high)) = .ok () := by
   rewrite [timeout_view]
+  dsimp only
   apply confirm
-  rewrite [threshold_eq (row r (.expiry flight high)) s m, a, b, m, show scale = seg by rfl]
-  rewrite [show (row r (.expiry flight high)).flightBytes = flight by rfl]
+  rw [a, b, m, threshold_eq s]
   unfold Cubic.timeout
-  rewrite [Cubic.reduce]
-  generalize s.threshold flight = t
-  exact timeout_image s t high
+  rw [timeout_image]
+  simp only [expiry_windows, show scale = seg by rfl]
+  rfl
 
 theorem cubic_dup (s : Cubic) (r : Row) (flight high : ℕ)
     (b : r.before = cubic s) (m : r.mssBytes = s.smss)
@@ -157,15 +160,12 @@ theorem cubic_dup (s : Cubic) (r : Row) (flight high : ℕ)
   split
   · rename_i h
     apply confirm
-    have thr := threshold_eq (row r (.duplicate flight high)) s m
-    simp only [row] at thr
-    rewrite [thr]
-    simp only [a, b, m]
+    simp only [a, b, m, threshold_eq s]
     simp only [Cubic.dupAck, Cubic.reduce, h.1, h.2, and_self, ↓reduceIte]
-    generalize s.threshold flight = t
-    simp only [h.2.1, cubic, setCubicWindow, phase, no_epoch,
+    simp only [h.2.1, cubic, setCubicWindow, phase, no_epoch, lossFlight, Cubic.windowBytes,
       show scale = seg by rfl, show maxCubicWindow = maxWindow by rfl,
       show saturatingSucc = fun n => sat (n + 1) by rfl]
+    rfl
   · rename_i h
     split
     · rename_i e

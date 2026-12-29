@@ -59,6 +59,10 @@ not from the Rust handlers.
 * The ramp reads the **instantaneous** byte depth after admission,
   `d = waiting bytes + packet bytes`, not RED's moving average, and it has
   no RED `count` correction. The bytes in service are not waiting.
+* A markable packet at exactly `Kmax` is always marked. This includes the
+  one-threshold case `Kmin = Kmax`. Days follows RED (1993, Figure 17)
+  and ns-3 RED here. The DCQCN paper (equation 5) and the example in
+  RFC 8257 §3.1 make marking certain only above the threshold.
 * The random variate is a fixed function of the scenario seed, the switch
   egress, its queue slot and the packet's payload identity, SplitMix64's
   output function applied as in `switches.mdx`. It is read as `u / 2^64`.

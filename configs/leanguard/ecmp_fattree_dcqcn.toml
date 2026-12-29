@@ -1,4 +1,4 @@
-# FatTreeEcmp routes both DCQCN and RoCE-DCQCN flows. Their initial rate
+# FatTreeEcmp routes six DCQCN queue pairs in two classes. Their initial rate
 # of 2 Gbit/s differs from the 100 Gbit/s maximum so the Lean checker can
 # distinguish the two fields and verify the controller update order.
 seed = 51001
@@ -24,9 +24,9 @@ propagation_ns = 500
 [routing]
 policy = "FatTreeEcmp"
 
-# Cross-pod unreliable DCQCN flows with distinct initial (2 Gbps) and max (100 Gbps) rates.
+# Four cross-pod pairs use data class 1 and feedback class 6.
 [[flow]]
-flow_type = "DCQCN"
+flow_type = "RoCE"
 priority = 1
 graph = [[0, 4]]
 
@@ -48,12 +48,13 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 900000
 fast_recovery_times = 1
 clamp_target_rate = false
-cnp_interval_ns = 50000
-pacing_interval_ns = 1000
-cnp_priority = 6
+
+[flow.traffic.roce]
+retransmit_timeout_ns = 1000000
+feedback_priority = 6
 
 [[flow]]
-flow_type = "DCQCN"
+flow_type = "RoCE"
 priority = 1
 graph = [[1, 5]]
 
@@ -75,12 +76,13 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 900000
 fast_recovery_times = 1
 clamp_target_rate = false
-cnp_interval_ns = 50000
-pacing_interval_ns = 1000
-cnp_priority = 6
+
+[flow.traffic.roce]
+retransmit_timeout_ns = 1000000
+feedback_priority = 6
 
 [[flow]]
-flow_type = "DCQCN"
+flow_type = "RoCE"
 priority = 1
 graph = [[2, 6]]
 
@@ -102,12 +104,13 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 900000
 fast_recovery_times = 1
 clamp_target_rate = false
-cnp_interval_ns = 50000
-pacing_interval_ns = 1000
-cnp_priority = 6
+
+[flow.traffic.roce]
+retransmit_timeout_ns = 1000000
+feedback_priority = 6
 
 [[flow]]
-flow_type = "DCQCN"
+flow_type = "RoCE"
 priority = 1
 graph = [[3, 7]]
 
@@ -129,11 +132,12 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 900000
 fast_recovery_times = 1
 clamp_target_rate = false
-cnp_interval_ns = 50000
-pacing_interval_ns = 1000
-cnp_priority = 6
 
-# Cross-pod RoCE-DCQCN flows with distinct initial (2 Gbps) and max (100 Gbps) rates.
+[flow.traffic.roce]
+retransmit_timeout_ns = 1000000
+feedback_priority = 6
+
+# Two more use data class 3, feedback class 5 and target clamping.
 [[flow]]
 flow_type = "RoCE"
 priority = 3

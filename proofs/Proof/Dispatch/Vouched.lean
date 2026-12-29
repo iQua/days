@@ -28,12 +28,6 @@ structure ConstantsAll (im : image.SimulationImage) : Prop where
     Ungated s.stages.val i → ∀ c, g.kind = .Constant c → g.flow = q.flow →
       validate.source.full_packet q c.packet_size_bytes = ok true
 
-/-- **The checks of the validator for the rate sources of the image**, which `validate_generators` makes (`source::rate`). -/
-def RatesAll (im : image.SimulationImage) : Prop := ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ r, g.kind = .Rate r →
-  ∃ (P T : Type) (read : core.ops.function.Fn P event.PayloadId (Option image.PacketDescriptor))
-    (count : core.ops.function.Fn T (event.PayloadId × U64) Usize) (packets : P) (ticks : T) (active : Bool),
-    validate.source.rate read count g r im.stop_time_ns packets ticks = ok (.Ok active)
-
 /-- **What the validator checks for a run with HPCC.** -/
 structure HpccChecked (im : image.SimulationImage) : Prop where
   /-- `validate_hpcc_state` calls the check for each host with Go-back-N receivers, also for those of RoCE. -/

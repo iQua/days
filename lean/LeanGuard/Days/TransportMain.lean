@@ -14,7 +14,6 @@ def readAndCheck (dir : String) : IO (Except String Trace) := do
   let progress ← read "progress"
   let controllers ← read "controllers"
   let dcqcn ← read "dcqcn"
-  let np ← read "dcqcn_receivers"
   let sender ← read "roce_sender"
   let receiver ← read "roce_receiver"
   let roce ← read "roce"
@@ -26,7 +25,7 @@ def readAndCheck (dir : String) : IO (Except String Trace) := do
   return do
     let t ← checkStages (← trace) stages progress
     let rows ← DcqcnEventLog.readCompanion dcqcn
-    let rates ← DcqcnWitness.check t controllers np rows
+    let rates ← DcqcnWitness.check t controllers rows
     RoceWitness.check t sender receiver roce rx rows rates
     TcpWitness.check t control tcp tcpRx ledger
     return t

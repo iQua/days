@@ -5,7 +5,7 @@ import Proof.Card.Spec
 
 * `serves_somebody`: the card serves somebody exactly if a packet in the queue may leave or somebody waits
   in a class that is not paused.
-* `control_first`: an ACK, a NACK or a CNP goes before all others.
+* `control_first`: an ACK or a NACK goes before all others.
 * `served_between`: between two services of one place, every other place that waits all the time is
   served.
 * `in_turn`: it is served exactly once if the first place waits all the time as well.

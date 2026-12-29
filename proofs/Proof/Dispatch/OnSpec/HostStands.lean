@@ -1,6 +1,6 @@
 import Proof.Dispatch.Occurs
 import Proof.Dispatch.PauseSound
-import Proof.Dispatch.OnSpec.DcqcnSound
+import Proof.Dispatch.OnSpec.Path
 import Proof.Dispatch.OnSpec.PairStart
 import Proof.Dispatch.OnSpec.PairSteps
 import Proof.Dispatch.OnSpec.SourceStands
@@ -10,8 +10,7 @@ import Proof.Dispatch.OnSpec.StageCounts
 
 Each step of a sender needs that the sender is in a state that its specification allows. `SendersStand` says this for all senders of
 a host. A queue pair whose stage has not started is fresh (`PairFresh`): it has sent nothing. Each other queue pair stands (`PairStands`),
-each DCQCN source is admitted (`Fed`), each rate source has a consistent credit (`RateStands`), and each constant source without a stage has
-consistent counters (`Emits`). This file proves that the steps of one
+and each constant source without a stage has consistent counters (`Emits`). This file proves that the steps of one
 pair, the steps of the other sources and the counters of the stages keep it. [HostSteps.lean](HostSteps.lean) puts them together for
 each call of a host. -/
 
@@ -29,8 +28,6 @@ structure SendersStand (stop : U64) (sel : Option roce_selective.HostSelectiveRo
     (stages : Records) : Prop where
   fresh : ∀ {i : Nat} {g}, gens[i]? = some g → QueuePair g → Dormant stages i → PairFresh sel g
   stands : ∀ {i : Nat} {g}, gens[i]? = some g → QueuePair g → ¬Dormant stages i → PairStands sel g
-  sources : ∀ {i : Nat} {g d}, gens[i]? = some g → g.kind = .Dcqcn d → Fed stop g d
-  rates : ∀ {i : Nat} {g r}, gens[i]? = some g → g.kind = .Rate r → RateStands stop g r
   /-- The host also stores a compute interval and a message inside a server as a constant source. Those have a stage. -/
   constants : ∀ {i : Nat} {g c}, gens[i]? = some g → g.kind = .Constant c → Ungated stages i → Emits stop g c
 
@@ -82,7 +79,7 @@ theorem pair (old : SendersStand stop sel gens stages) {p : Nat} (at' : gens[p]?
     SendersStand stop new.selective (gens.set p new.generator) stages := by
   have away : ∀ {i : Nat} {h}, i ≠ p → gens[i]? = some h → recordFor new.selective h.flow = recordFor sel h.flow :=
     fun other there => left.others _ fun eq => other (single there eq)
-  refine ⟨fun there pair d => ?_, fun there pair d => ?_, fun there kind => ?_, fun there kind => ?_, fun there kind free => ?_⟩
+  refine ⟨fun there pair d => ?_, fun there pair d => ?_, fun there kind free => ?_⟩
   · rcases at_place at' there with ⟨rfl, _⟩ | ⟨other, there⟩
     · exact absurd d awake
     · exact (old.fresh there pair d).beside (away other there)
@@ -91,17 +88,11 @@ theorem pair (old : SendersStand stop sel gens stages) {p : Nat} (at' : gens[p]?
     · exact (old.stands there pair d).beside (away other there)
   · rcases at_place at' there with ⟨_, rfl⟩ | ⟨_, there⟩
     · rcases left.stands.pair with ⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩ <;> cases kind.symm.trans is
-    · exact old.sources there kind
-  · rcases at_place at' there with ⟨_, rfl⟩ | ⟨_, there⟩
-    · rcases left.stands.pair with ⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩ <;> cases kind.symm.trans is
-    · exact old.rates there kind
-  · rcases at_place at' there with ⟨_, rfl⟩ | ⟨_, there⟩
-    · rcases left.stands.pair with ⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩ <;> cases kind.symm.trans is
     · exact old.constants there kind free
 
 /-- The records of the receivers are no part of it. -/
 theorem recorded (old : SendersStand stop sel gens stages) (same : ∀ f, recordFor sel' f = recordFor sel f) : SendersStand stop sel' gens stages :=
-  ⟨fun at' pair d => (old.fresh at' pair d).beside (same _), fun at' pair d => (old.stands at' pair d).beside (same _), old.sources, old.rates, old.constants⟩
+  ⟨fun at' pair d => (old.fresh at' pair d).beside (same _), fun at' pair d => (old.stands at' pair d).beside (same _), old.constants⟩
 
 /-- Counters of stages change nothing, because they start no stage. -/
 theorem counted {joins side count flow step} (old : SendersStand stop sel gens stages) (one : CountedAt joins side count flow step stages stages') :
@@ -117,22 +108,19 @@ theorem counted {joins side count flow step} (old : SendersStand stop sel gens s
       obtain ⟨s', there, live, _⟩ := one.counts i s was
       exact ⟨s', there, live.trans off⟩
   exact ⟨⟨fun at' pair d => old.fresh at' pair ((same' _).mp d), fun at' pair d => old.stands at' pair fun h => d ((same' _).mpr h),
-    old.sources, old.rates, fun at' kind free => old.constants at' kind fun s was => free _ (one.counts _ s was).choose_spec.1⟩, same'⟩
+    fun at' kind free => old.constants at' kind fun s was => free _ (one.counts _ s was).choose_spec.1⟩, same'⟩
 
 end SendersStand
 
 /-! ## The other senders -/
 
-/-- **A step of a TCP sender or of a source without a stage.** A DCQCN source stays admitted, and a rate source stays
-    consistent. A constant source has a step of its own (`SendersStand.constant`). -/
-structure Sourced (stop : U64) (g g' : image.FlowGeneratorState) : Prop where
+/-- **A step of a TCP sender.** A constant source has a step of its own (`SendersStand.constant`). -/
+structure Sourced (_g g' : image.FlowGeneratorState) : Prop where
   other : ¬QueuePair g'
-  fed : (∀ d, g.kind = .Dcqcn d → Fed stop g d) → ∀ d, g'.kind = .Dcqcn d → Fed stop g' d
-  metered : (∀ r, g.kind = .Rate r → RateStands stop g r) → ∀ r, g'.kind = .Rate r → RateStands stop g' r
   varies : ∀ c, g'.kind ≠ .Constant c
 
-/-- No step of these leaves a constant source, so each constant source after them was there before. -/
-theorem Path.constant (path : Path (Sourced stop) gens gens') {i : Nat} {c} (at' : gens'[i]? = some g) (kind : g.kind = .Constant c) :
+/-- Each constant source keeps its position and state through a sequence of TCP steps. -/
+theorem Path.constant (path : Path Sourced gens gens') {i : Nat} {c} (at' : gens'[i]? = some g) (kind : g.kind = .Constant c) :
     gens[i]? = some g := by
   obtain ⟨inside, rfl⟩ := List.getElem?_eq_some_iff.mp at'
   have there : i < gens.length := List.Forall₂.length_eq path ▸ inside
@@ -142,9 +130,9 @@ theorem Path.constant (path : Path (Sourced stop) gens gens') {i : Nat} {c} (at'
   · rw [eq]; exact List.getElem?_eq_getElem there
   · exact absurd kind (last.varies c)
 
-theorem SendersStand.others (old : SendersStand stop sel gens stages) (path : Path (Sourced stop) gens gens') : SendersStand stop sel gens' stages := by
+theorem SendersStand.others (old : SendersStand stop sel gens stages) (path : Path Sourced gens gens') : SendersStand stop sel gens' stages := by
   have sizes : gens.length = gens'.length := List.Forall₂.length_eq path
-  have each : ∀ {i : Nat} {g'}, gens'[i]? = some g' → ∃ g, gens[i]? = some g ∧ Relation.ReflTransGen (Sourced stop) g g' := fun {i g'} at' => by
+  have each : ∀ {i : Nat} {g'}, gens'[i]? = some g' → ∃ g, gens[i]? = some g ∧ Relation.ReflTransGen Sourced g g' := fun {i g'} at' => by
     obtain ⟨inside, rfl⟩ := List.getElem?_eq_some_iff.mp at'
     refine ⟨gens[i]'(sizes ▸ inside), List.getElem?_eq_getElem _, ?_⟩
     have := (List.forall₂_iff_get.mp path).2 i (sizes ▸ inside) inside
@@ -154,42 +142,26 @@ theorem SendersStand.others (old : SendersStand stop sel gens stages) (path : Pa
     rcases Relation.ReflTransGen.cases_tail steps with eq | ⟨_, _, last⟩
     · rw [eq]; exact was
     · exact absurd pair last.other
-  have all : ∀ {g g' : image.FlowGeneratorState}, Relation.ReflTransGen (Sourced stop) g g' →
-      ((∀ d, g.kind = .Dcqcn d → Fed stop g d) → ∀ d, g'.kind = .Dcqcn d → Fed stop g' d) ∧
-      ((∀ r, g.kind = .Rate r → RateStands stop g r) → ∀ r, g'.kind = .Rate r → RateStands stop g' r) := fun steps => by
-    induction steps with
-    | refl => exact ⟨id, id⟩
-    | tail _ last ih => exact ⟨last.fed ∘ ih.1, last.metered ∘ ih.2⟩
-  refine ⟨fun at' pair => old.fresh (same' at' pair) pair, fun at' pair => old.stands (same' at' pair) pair, fun at' => ?_, fun at' => ?_,
-    fun at' kind free => ?_⟩
-  · obtain ⟨g, was, steps⟩ := each at'
-    exact (all steps).1 (fun d is => old.sources was is) _
-  · obtain ⟨g, was, steps⟩ := each at'
-    exact (all steps).2 (fun r is => old.rates was is) _
-  · exact old.constants (path.constant at' kind) kind free
+  exact ⟨fun at' pair => old.fresh (same' at' pair) pair, fun at' pair => old.stands (same' at' pair) pair,
+    fun at' kind free => old.constants (path.constant at' kind) kind free⟩
 
 /-- **A step of a constant source.** `good` is about a source without a stage. The host also stores a compute interval and a message inside
     a server in this form, and such a sender has a stage. -/
 theorem SendersStand.constant (old : SendersStand stop sel gens stages) {p : Nat} (at' : gens[p]? = some g) {c} (is : g'.kind = .Constant c)
     (good : Ungated stages p → Emits stop g' c) : SendersStand stop sel (gens.set p g') stages := by
   have none' : ¬QueuePair g' := by rintro (⟨_, is'⟩ | ⟨_, is'⟩ | ⟨_, is'⟩) <;> cases is.symm.trans is'
-  refine ⟨fun there pair => ?_, fun there pair => ?_, fun there kind => ?_, fun there kind => ?_, fun there kind free => ?_⟩ <;>
+  refine ⟨fun there pair => ?_, fun there pair => ?_, fun there kind free => ?_⟩ <;>
     rcases at_place at' there with ⟨rfl, rfl⟩ | ⟨_, there⟩
   · exact absurd pair none'
   · exact old.fresh there pair
   · exact absurd pair none'
   · exact old.stands there pair
-  · cases is.symm.trans kind
-  · exact old.sources there kind
-  · cases is.symm.trans kind
-  · exact old.rates there kind
   · cases is.symm.trans kind; exact good free
   · exact old.constants there kind free
 
 /-- The other facts say nothing of a TCP sender. -/
-theorem Sourced.tcp {t} (kind : g'.kind = .Tcp t) : Sourced stop g g' :=
-  ⟨(by rintro (⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩) <;> cases kind.symm.trans is), fun _ _ is => (by cases kind.symm.trans is),
-    fun _ _ is => (by cases kind.symm.trans is), fun _ is => (by cases kind.symm.trans is)⟩
+theorem Sourced.tcp {t} (kind : g'.kind = .Tcp t) : Sourced g g' :=
+  ⟨(by rintro (⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩) <;> cases kind.symm.trans is), fun _ is => (by cases kind.symm.trans is)⟩
 
 /-- A call that keeps the fixed part of a sender keeps its transport. -/
 theorem tcp_fixed {t} (same' : fixedOf g' = fixedOf g) (kind : g.kind = .Tcp t) : ∃ t', g'.kind = .Tcp t' := by
@@ -211,20 +183,13 @@ theorem PairStands.tallied (stands : PairStands sel g) (count : U64) :
 theorem SendersStand.tallied (old : SendersStand stop sel gens stages) {p : Nat} (at' : gens[p]? = some g)
     (awake : QueuePair g → ¬Dormant stages p) (count : U64) :
     SendersStand stop sel (gens.set p { g with feedback := { g.feedback with arrivals := count } }) stages := by
-  refine ⟨fun there pair d => ?_, fun there pair d => ?_, fun there kind => ?_, fun there kind => ?_, fun there kind free => ?_⟩
+  refine ⟨fun there pair d => ?_, fun there pair d => ?_, fun there kind free => ?_⟩
   · rcases at_place at' there with ⟨rfl, rfl⟩ | ⟨_, there⟩
     · exact absurd d (awake pair)
     · exact old.fresh there pair d
   · rcases at_place at' there with ⟨rfl, rfl⟩ | ⟨_, there⟩
     · exact (old.stands at' pair d).tallied count
     · exact old.stands there pair d
-  · rcases at_place at' there with ⟨rfl, rfl⟩ | ⟨_, there⟩
-    · obtain ⟨limit, le, h⟩ := old.sources at' kind
-      exact ⟨limit, le, kind, h.config, h.valid, h.den, h.mirror, h.bytes, h.predicted, h.interval, h.window, h.room⟩
-    · exact old.sources there kind
-  · rcases at_place at' there with ⟨rfl, rfl⟩ | ⟨_, there⟩
-    · have := old.rates at' kind; exact ⟨this.pays, this.good⟩
-    · exact old.rates there kind
   · rcases at_place at' there with ⟨rfl, rfl⟩ | ⟨_, there⟩
     · have := old.constants at' kind free; exact this
     · exact old.constants there kind free

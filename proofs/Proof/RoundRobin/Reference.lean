@@ -45,16 +45,16 @@ def account (line : Nat) (s : State) (amount : Nat → Nat) (i : Nat) (after : B
   | _ => pure (.yield after)
 
 def flat (s : State) (v i : Nat) : Nat :=
-  s.credit[i]! + (v / s.count) * s.quanta[i]!
+  s.credit[i]! + arrivals s v i * s.quanta[i]!
 
 def nonempty (n selected : Nat) (p : Packet) (waiting : List Packet) : Bool :=
   waiting.any fun x => x.id != p.id && packetClass x n == selected
 
 def finish (s : State) (waiting : List Packet) (v : Nat) (p : Packet) (after : Balances) :
     Outcome :=
-  let i := v % s.count
+  let i := position s v
   let balance := if nonempty s.count i p waiting then after[i]! - p.sizeBytes else 0
-  (p, i, (after.set! i balance).toList, v - s.cursor)
+  (p, i, (after.set! i balance).toList, v)
 
 def reference (line : Nat) (s : State) (waiting : List Packet) : Except String Outcome := do
   let some (v, p) := select s | throw s!"line {line}: DRR schedule with no eligible packet"

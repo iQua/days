@@ -35,7 +35,8 @@ theorem dcqcn_cmp (a b : DcqcnTrafficKey) :
     Compares (DcqcnTrafficKey.Insts.CoreCmpOrd.cmp a b) (dcqcn a).seedWords (dcqcn b).seedWords := by
   simp only [Compares, DcqcnTrafficKey.Insts.CoreCmpOrd.cmp, flag_cmp, lift, bind_ok,
     core.cmp.impls.OrdU64.cmp, core.cmp.impls.OrdU32.cmp, core.cmp.impls.OrdU8.cmp,
-    dcqcn, DcqcnInputs.seedWords, List.cons_append, List.nil_append, List.compare_cons_cons,
+    dcqcn, DcqcnInputs.seedWords, show compare (0 : Nat) 0 = .eq from rfl, Ordering.eq_then,
+    List.cons_append, List.nil_append, List.compare_cons_cons,
     List.compare_nil_nil, Ordering.then_eq, Ordering.then_assoc]
   refine ⟨?_, fun _ _ => trivial⟩
   repeat' split <;> simp_all only [Ordering.lt_then, Ordering.eq_then, Ordering.gt_then]

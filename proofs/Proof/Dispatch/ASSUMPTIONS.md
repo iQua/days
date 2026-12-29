@@ -13,9 +13,9 @@ of the loop. Both theorems say that it is an execution of the model with lawful 
 hold for it, and that the engine has recorded what the model has (`Ledger.Sees`): the summary counters
 in every mode and, in Full observation, the recorded packets, the departures and the arrivals.
 
-- *`first_run`* ([Complete.lean](Complete.lean)) covers runs without Swift: rate sources, RoCE
-  (Go-back-N and selective repeat), DCQCN, HPCC and TCP, collectives over any of them, the five
-  disciplines, PFC and credits, and per-packet spraying without HPCC.
+- *`first_run`* ([Complete.lean](Complete.lean)) covers runs without Swift, including constant sources, TCP,
+  RoCE (Go-back-N and selective repeat), DCQCN and HPCC on queue pairs, collectives, the five disciplines,
+  PFC and credits, and per-packet spraying without HPCC.
 - *`first_swift_run`* ([SwiftComplete.lean](SwiftComplete.lean)) covers runs with Swift, also together with
   the others, without HPCC and spraying. The validator refuses both with Swift.
 - *`whole_run`* ([WholeRun.lean](WholeRun.lean)) joins the two in one statement, for the three flags of the
@@ -30,19 +30,16 @@ in every mode and, in Full observation, the recorded packets, the departures and
   - The packet references, the departures, the arrivals and the records of a step: `whole_run`.
   - The look-up table of the stages (`index`) in the rows for data at a receiver and in the rows with stages. It is not a part of a protocol.
     In each state of a run it agrees with the stages of the host (`Still.indexed` in [Facts.lean](Facts.lean)).
-  - Bookkeeping that the specification of the protocol does not read, and for which we state no invariant: for a DCQCN source after a
-    notification, the two counters of open bytes.
   - The deadline of a queue pair that has no timer running. The specification does not read it then. `SendersStand`
     ([HostStands.lean](OnSpec/HostStands.lean)) fixes the status, the tick and the counters of open bytes of each queue pair in each state of
     a run.
   - The words of the bitmaps of a sender or a receiver with selective repeat, of which a row reads the bits inside the window.
 - *The general rows* hold only if no protocol has a step due. `hostIdle` takes a timer only if it is not one of a queue pair and no TCP
-  sender waits for it, data only if no notification point of DCQCN has its flow, and a wake-up only if the card takes nobody. In a run
+  sender waits for it, and a wake-up only if the card takes nobody. In a run
   without HPCC each row of a switch that sends or takes a packet names the kind of the port. With HPCC, `SwitchStep` fixes the step.
-  [WrongSteps.lean](OnSpec/WrongSteps.lean) proves this for seventeen wrong steps, such as a due timeout that the host ignores, a packet that
-  never joins the queue, or a credit return after which the telemetry of HPCC is lost. Thirteen of the theorems say that no row at all
-  holds. The other four (`released_not_lost`, `dcqcn_not_reheaded`, `recorded_not_go_back_n`, `reply_not_renamed`) say only that the row of the
-  protocol does not hold.
+  [WrongSteps.lean](OnSpec/WrongSteps.lean) rules out steps such as a due timeout that the host ignores,
+  a packet that never joins the queue, or a credit return after which the telemetry of HPCC is lost.
+  Some theorems rule out every row. Others rule out the row of a particular protocol.
 - *What no protocol specifies.* For the wake-ups, times and events of a switch (`SwitchStep`), and for the records and references of a
   step (`whole_run`), the theorems say that the step is as the model of the shipped handlers has it. That is no statement about a specification.
 - *At least one row, not exactly one.* The theorems say that each step has a row. The kind of the event, the kind of its packet and the state
@@ -51,7 +48,6 @@ in every mode and, in Full observation, the recorded packets, the departures and
   for an image with and without stages, because these steps may count for a stage. The others need no such condition:
   - `tcpFirst`, `pairTick` and the timeouts: a stage counts the end of a flow at its source, which comes with an
     acknowledgment and not with a send. These rows fix the whole state, so a step that counted for a stage would not have one.
-  - `dcqcnTick`, `dcqcnCnp`, `dcqcnData`: the validator accepts a stage only with TCP, RoCE, HPCC or notification flows.
   - `hostIdle` for data that arrives: the inbound flows of a stage are flows of other stages, so none of them sends plain data.
   - `pairReply` and `hpccData` cover both cases in one row.
 - *A sender that can go is called again.* `OccursAt.called` ([Called.lean](OnSpec/Called.lean)) says for each state of a run: a queue pair
@@ -83,6 +79,9 @@ in every mode and, in Full observation, the recorded packets, the departures and
   a copy for a reply of the choice of its data packet (`ChoiceOf`). A path that the engine decodes for a stored packet is the one of the choice on record. This
   last part is about states that belong to the run (`Synced`), and `new` made the first state in all four modes. Its parts: `spray_paths`
   says that each path of a sprayed run is the path of the choice on record for its packet.
+  The rank uses the original pair of hosts. Decoding uses that rank with the hosts in the packet's
+  direction. `chosen_active` excludes a choice found only in the departure log. `Copied.return_path`
+  proves that the receiver's read and the reply writer's store give the answer its return path.
   The draws of a call are exactly those for the data packets that the call sends for the first time, one for each and in the order in which the call makes
   them (`SprayCall.order`, [SprayOrder.lean](OnSpec/SprayOrder.lean)). These packets are the data packets that the model records for the event
   (`observedPackets`), without the packet that the event brings from a link or takes to one. For a flow that is not sprayed the call draws nothing. The
@@ -94,8 +93,8 @@ in every mode and, in Full observation, the recorded packets, the departures and
   replies of Go-back-N and HPCC get no choice, because the validator refuses both with spraying. A choice goes away only when its packet
   is no longer stored, but the statement does not say that this is the packet of the event. It ties copies and notes to the packet of the
   event, but not to the kind of the event.
-- *Sources and choices.* A packet that arrives at a constant source has one step only (`other_constant_refused`), and so has the timer of a rate
-  source at a host with only such sources and no stages (`other_rate_refused`, [SourceWrongSteps.lean](OnSpec/SourceWrongSteps.lean)).
+- *Sources and choices.* A packet that arrives at a constant source has one step only
+  (`other_constant_refused`, [SourceWrongSteps.lean](OnSpec/SourceWrongSteps.lean)).
   [SprayWrongSteps.lean](OnSpec/SprayWrongSteps.lean) has thirteen wrong uses of a choice. Ten theorems refuse the whole call:
   `data_not_copied`, `other_choice_refused`, `other_reply_refused`, `idle_entry_refused`, `ignored_note_refused`, `uncopied_reply_refused`,
   `extra_draw_refused`, `second_draw_refused`, `free_choice_refused` and `other_place_refused`. The second and the third speak of calls that send no data packet for the first time, and the last one does
@@ -116,14 +115,15 @@ we know. *Contract* is an assumption about a library container or the memory.
 | `Passed`: `routed`, `homed` (two valid classes and only switches as relays for each flow; the link of each switch port) | Validator, extracted | A, the facts that follow |
 | `Passed`: `carried` (no bytes in a timer token, some in a TCP segment; each packet has a flow) | Validator, extracted, except for the flow of a compute token | A, the facts that follow |
 | `Passed`: `few` (at most 2^30 stored path choices) | Validator, extracted (`plan_fits`) | - |
-| `Passed`, the rest: tables, ids, senders, receivers, tokens | Validator, except for `asked` in the next row | A, not `tables`; `claims` in a weaker form |
-| `asked`, for a rate or DCQCN source: `rate_remaining` accepts its counters | Validator, extracted: a return of `source::rate` or `dcqcn::sender` includes it | A |
-| `bound`, `separate`: TCP segments, receivers and DCTCP; the state of RoCE pairs and DCQCN sources; the pairs with selective records | Validator | A, only the TCP segments and DCTCP, and `separate` |
+| `Passed`, the rest: tables, ids, senders, receivers, tokens | Validator | A, not `tables`; `claims` in a weaker form |
+| `bound`, `separate`: TCP segments, receivers and DCTCP; the state of RoCE pairs; the pairs with selective records | Validator | A, only the TCP segments and DCTCP, and `separate` |
 | `ranked`: the order of static-priority queues | Validator, extracted | A |
 | `flag`: `HPCC` is the result of `image_has_hpcc` (so without HPCC no port has telemetry) | The extracted `scalar::handlers` calls it; for Swift the validator, which refuses HPCC with it | - |
 | `paced`: WFQ clocks and tags | Validator, extracted (`wfq::classes`, `defined`, `tagged`, `count`, `follows`, `overtaken`) | A |
 | `apart`: HPCC without selective records | Validator, extracted (`hpcc::alone`) | A |
-| `spraying`: the spray plan, its fabric, hosts and stored choices | Validator, extracted (`switch_link`, `host_links`, `validate_flow_spray_state`, `seated`, `choice`). `Accepted.spraying` proves it from these results | B |
+| `spraying` except `Seated.back`, the spray plan, fabric, hosts and stored choices | Extracted validator checks (`switch_link`, `host_links`, `validate_flow_spray_state`, `seated`, `choice`) | B |
+| `Seated.back`, the rank-zero return route for each routed flow | Lowering in `build_spray_image`. The extracted `seated` checks the forward route only. The concrete images prove `ReturnRoute` by evaluation | B |
+| `finite`, the stop time is below the largest 64-bit time | The outer validator in `validate.rs`. A deadline stored at the largest time cannot fire during the run | A, B |
 | `alone`: no HPCC state in a sprayed image | Validator, extracted (`spray::plan`) | A |
 | `Walks`: the validator notes each hop that a packet of the image can take | Validator | A, B |
 | `Fanned.room`, in `Walks`: the hops of all paths fit into memory | Contract | - |
@@ -141,7 +141,7 @@ we know. *Contract* is an assumption about a library container or the memory.
 | *Only `first_run`*: `ticks` (each timer token is one of RoCE, or of HPCC in a run with HPCC) | Limit of the theorem for Swift; validator for HPCC | A |
 | *Only `first_swift_run`*: `unpaced` (no timer token of HPCC) | Validator, which refuses HPCC with Swift | - |
 | *Only `first_swift_run`*: `sided`, `drained` (no host sends the flow of its own Swift receiver; each drain timer has its packet) | Validator | A, C |
-| *Only `run_on_spec` and `swift_run_on_spec`*: `Checked` ([Checked.lean](OnSpec/Checked.lean)), the next ten rows. `Accepted.checked` ([Checked.lean](../Accept/Checked.lean)) proves it from what the validator returned | | The 21 images of [Accept](../Accept/ASSUMPTIONS.md), in Lean |
+| *Only `run_on_spec` and `swift_run_on_spec`*: `Checked` ([Checked.lean](OnSpec/Checked.lean)), the next nine rows. `Accepted.checked` ([Checked.lean](../Accept/Checked.lean)) proves it from what the validator returned | | The 20 images of [Accept](../Accept/ASSUMPTIONS.md), in Lean |
 | `Checked.senders` (`SendersStand`): each sender of the image is in a state that its specification allows. A pair whose stage has not started has sent nothing | Validator, extracted: the checks of each kind of sender. `senders_of` proves it from their results | [SenderStates.lean](../Accept/SenderStates.lean) |
 | `Checked.receivers` (`ReceiversFit`): each receiver with selective records passed the check against the sender of its flow | Validator, extracted (`selective::receiver`) | [Selective.lean](../Accept/Selective.lean) |
 | `Checked.hpcc` (`HpccChecked`), only in a run with HPCC: no Go-back-N receiver has a state outside of its specification | Validator: `validate_hpcc_state` calls the extracted `wrong_receiver` for the receivers of each host | [Hpcc.lean](../Accept/Hpcc.lean) |
@@ -149,9 +149,8 @@ we know. *Contract* is an assumption about a library container or the memory.
 | `Checked.constants` (`ConstantsAll`): each constant source without a stage passed its checks | Validator, extracted (`constant_shape`, `constant_remaining`, `constant_emission`); only review joins these calls to the validation of the image | [SourceWitness.lean](OnSpec/SourceWitness.lean), the compiled image of `Constant.toml`; [StageSourceWitness.lean](OnSpec/StageSourceWitness.lean), a compiled image with a constant source and a compute stage at one host |
 | `Checked.constants.whole`: each data packet of the image has the size of its constant source. The run gives the same for the later packets (`ConstantsAll.size`) | Validator, extracted (`full_packet`); joined by review | The same |
 | `Checked.numbered` (`PacketsApart`): at the start, a packet that arrives at its source has a number of its host below the counter, the host does not give the number of a timer packet of a stage again, and no packet is both | It follows from the checks of the validator (`Accepted.apart`) | The same |
-| `SendersStand.rates`, a part of `Checked.senders`: each token bucket source passed its checks | Validator, extracted (`rate`) | An image written by hand, in Lean. The compiler makes no such source |
-| `Checked.stages` (`Startable`): a stage lists each predecessor once, and its local predecessors are stages of the same host; a compute stage has a timer as its sender; no stage has counted more ends than it waits for; a pair whose stage has not started has sent nothing, and no packet of it is in the image | It follows from the checks of the validator (`Accepted.startable`) | The same 21 images. Two of them have pairs that wait for a stage |
-| `Checked.silent`: a stage notice of the image belongs to a flow of its stages. It follows from `Staging` | Validator | [SourceWitness.lean](OnSpec/SourceWitness.lean), both images |
+| `Checked.stages` (`Startable`): a stage lists each predecessor once, and its local predecessors are stages of the same host; a compute stage has a timer as its sender; no stage has counted more ends than it waits for; a pair whose stage has not started has sent nothing, and no packet of it is in the image | It follows from the checks of the validator (`Accepted.startable`) | The same 20 images. Two of them have pairs that wait for a stage |
+| `Checked.silent`: a stage notice of the image belongs to a flow of its stages. It follows from `Staging` | Validator | [SourceWitness.lean](OnSpec/SourceWitness.lean), the image of `Constant.toml` |
 | *Only `injections_selected` and `injected_paths`*: `DrawsAll x y ps`, the call injects the packets `ps` in this order; each has no choice before, and no two have the same number | The proofs of the handlers (`Left.draws` in [HostInjected.lean](HostInjected.lean), `injects` in [TcpRows.lean](TcpRows.lean), [TcpAckStep.lean](TcpAckStep.lean) and [StageArrival.lean](StageArrival.lean)). `spraying_on_spec` does not need it: it gets the packets of each call from the run (`run_in_order`) | - |
 | *Only `injections_selected` and `injected_paths`*: the mode is not `feedback` | The configuration | [SprayWitness.lean](OnSpec/SprayWitness.lean), the compiled image of `Spray.toml`, mode `permute` |
 | *Only `spraying_on_spec`, in the mode `feedback`*: `spray.config_valid plan.config` returned `true` | Validator: `validate/spray.rs` calls the extracted `config_valid` and refuses the image on `false`. Only review joins this call to the validation of the image | The compiled image in [SprayFeedback.lean](../Accept/Images/SprayFeedback.lean), in Lean (`feedback_applies`) |
@@ -160,8 +159,7 @@ we know. *Contract* is an assumption about a library container or the memory.
 
 *A* is 122 compiled configurations and 854 checkpoints of their runs. *B* is nine sprayed
 configurations and 460 checkpoints. *C* is three configurations with Swift. The check
-evaluated the premise on each image, and none broke it. For `claims` it asked for less than the premise of that time,
-which no image with a plain DCQCN source met. The premise is now the fact that was checked. "-" means that this check did not cover the premise.
+evaluated the premise on each image, and none broke it. A dash marks a premise outside the check.
 
 ## What the proof constructs
 
@@ -570,13 +568,9 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      (`validate_events`; [Lanes.lean](Lanes.lean)). `Accepted.arrivals` has the
      returns of the extracted checks, and `Arrivals.lanes` proves the field
      ([ArrivalRows.lean](../Accept/ArrivalRows.lean)).
-   - `claims`: a pending pacing timer carries a token, or an unmarked packet
-     that is plain data or a stage notice (`validate_events`,
-     `validate_generators`; `Accepted` has the return of `validate.senders.tick`). The packet is the token of a compute stage
-     (`validate.senders.compute_token`), a stage notice
-     (`validate.senders.stage_notice`), or the next packet of a paced source, for
-     DCQCN by `validate.dcqcn.sender`. Before December 22, 2026, the field left out the last
-     case, so `first_run` said nothing about an image with a plain DCQCN source.
+   - `claims` restricts a pending pacing timer to a queue-pair token, a compute packet or a stage notice.
+     The checks are in `validate_events` and `validate_generators`, including
+     `validate.senders.tick`, `validate.senders.compute_token` and `validate.senders.stage_notice`.
    - `issued`: the host issued the ids that its TCP senders hold
      (`HostArm.IdsIssued`). A scheduled TCP sender has a packet id below the
      counter of its host (`validate.senders.scheduled`). An active timer
@@ -641,12 +635,11 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    proves `Walks` from the returns of `packets::check` and
    `packets::senders`, which `validate_packets_and_derive_delays` calls one
    after the other with one table of delays. For an image with a spray plan it
-   also takes `Spreading`: what `for_each_forward_hop` lists for a flow, and the checks of
+   also takes `Spreading`, which gives the hops of `route_hops` for a flow and direction and the checks of
    the plan. `Noting` lists what the
    callbacks of the two loops read, and is a premise: the kind of a packet decides
    whether the image has data of its flow, a sprayed packet takes its stored path or any
-   path of its flow, an open-loop sender has sent whole packets, and each receiver has
-   the reply size that the walk of its sender used. The two run theorems keep `Walks` as
+   path of its flow, and each receiver has the reply size that the walk of its sender used. The two run theorems keep `Walks` as
    their premise. For an accepted image `Accepted.walks`
    ([Accepted.lean](../Accept/Accepted.lean)) proves it. `Passed.nonempty` and `Bound.controlled` use
    `Bound`: the data packets of a TCP flow are TCP segments, and both ends of
@@ -656,9 +649,9 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    give the timer tokens of the queue pairs. `Launch.rooted` gives the link
    of each switch port from `Linking`.
 
-   **The start of a sprayed run.** A sprayed packet gets its path when its
-   source host sends it. So the image has the paths of the packets that are at
-   an LP or on a link, and the run chooses the others. `imagePath`
+   **The start of a sprayed run.** The source draws the data packet's path at
+   injection. The receiver copies its choice when queuing an answer. The image
+   has the paths of packets already at an LP or on a link. `imagePath`
    ([SprayPaths.lean](SprayPaths.lean)) is the path that the image stores, and
    `Approved` states `Passed` for these paths. [StartSpray.lean](StartSpray.lean)
    goes to the paths of the run: each is a path of the fabric between the two
@@ -671,16 +664,20 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      for the pairs of `GoBackN`, and it refuses each of them (`Woven.selective`). `GoBackN` is the
      text of `validate_spray_image` that sets the flag.
    - `seated`: the slots in the entry of a sprayed flow are those of its two hosts,
-     and the fixed route is the first path of the fabric.
+     and both fixed routes have rank zero. The return equality (`Seated.back`)
+     comes from lowering. It covers an id for which the run has no observed
+     choice and the path lookup falls back to `reverse_route`.
    - `lively`: each sprayed packet at an LP or on a link has a stored path, and each
      stored choice belongs to such a packet.
 
-   [SprayRows.lean](../Accept/SprayRows.lean) proves the three from the results of the
-   extracted checks (`Sprayed.sprayable`).
+   [SprayRows.lean](../Accept/SprayRows.lean) proves the three from the extracted
+   checks and the return equality (`Sprayed.sprayable`).
 
    `Walks` says of a sprayed flow that the validator noted the hops of all paths that
-   the shipped `collect_pair_forward_hops` lists (`fans`). These are the hops of
-   every rank (`collect_pair_forward_hops_covers_all_ranks`). `early` says the
+   the shipped `collect_pair_forward_hops` lists. The proof uses it on the ordered
+   pair for data (`fans`) and on the reversed pair with the receiver's reply size
+   (`answers`). These are the hops of every rank
+   (`collect_pair_forward_hops_covers_all_ranks`). `early` says the
    same for a sprayed packet that has not left its source and so has no path yet:
    `packets::packet` notes all paths of its flow (`Way::Any`).
    Without a spray plan `Sprayable` holds, and `fans` and `early` have no case
@@ -827,9 +824,8 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    bound under the premises below: `switch_tx_complete`,
    `host_tx_complete`, `host_tx_ready` and `switch_tx_ready`. The other five call the extracted row functions from
    unextracted `TransitionState` methods. One arm
-   serves several rows; the pacing-timer arm, for example, selects RoCE,
-   stage notification, compute, DCQCN or rate sources by packet and
-   generator kind.
+   serves several rows. The pacing-timer arm selects a queue pair, a stage
+   notification or a compute stage by the kind of the packet.
    `Protocol` requires M3 batch correctness and the protocol's
    `Effects` and `Laws`. These include inventory changes, next
    owners, timers, wire copies, channels, target roles and descriptor
@@ -942,11 +938,7 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      is proved (`Drive.recover`, `Calls.remark`). A value per packet and
      LP is well defined because a packet is served at an LP, and arrives
      there, at most once. [Once.lean](Once.lean) proves this once for all
-     arms from `Moves` (`Ahead.step`). A rate or DCQCN tick makes the data
-     packet of the next tick, and a `PacingTimer` carries its id. Until
-     that tick the packet is in no queue, in no service and on no link
-     (`Booked`), and `Booked.step` proves that every arm keeps this.
-     `Reuses` is a premise of
+     arms from `Moves` (`Ahead.step`). `Reuses` is a premise of
      `Stage.inRun` about the driver: `dispatch_into` clears its children
      buffer and `take_timers_into` empties the timer buffer.
      [Into.lean](Into.lean) proves it (`Into.reuses`) from `Enters` and
@@ -1122,7 +1114,7 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      (`Noted`). For an initial packet `noted` gives this from the
      validator's walk of its route with its size. For a packet that the
      run creates, [Sizes.lean](Sizes.lean) proves the size from the
-     function that builds it: constant, rate, DCQCN, TCP, RoCE, selective,
+     function that builds it: constant, TCP, RoCE, selective,
      HPCC and Swift data, and their replies.
      [Edges.lean](Edges.lean) connects this to the run. It defines the
      condition on a new packet (`Fits`): data comes from a sender that was
@@ -1149,7 +1141,7 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      refuses a second one (`validate_generators`), but this is not proved
      yet. The validator asks for the reply channel of a sender that was
      done at the start only if the image has data of the flow. For TCP
-     and DCQCN it now counts only live data, which is less than `Fits`
+     it counts only live data, which is less than `Fits`
      says. The course of a payload (`courseOf`) follows its kind: data
      and feedback take the route or the sprayed path (`origin` says where
      they start), a stage notice goes from the source of its flow to the
@@ -1190,8 +1182,7 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      `PairStands.answers` ([PairSteps.lean](OnSpec/PairSteps.lean)) that the reaction is the one of the specification of the
      protocol (`PairAnswers`). A host without selective records only counts selective feedback, as it counts plain feedback (`tallied_feedback`).
    - *Plain data* (`plain_data`, [PlainArrival.lean](PlainArrival.lean)):
-     data of a source without a transport, at a host that keeps no DCQCN
-     receiver for its flow. The host counts the packet.
+     The host counts a packet of a source without a transport.
      The case also covers data that has no branch in the run: Swift data, and
      HPCC data in a run without HPCC.
    - *Plain feedback* (`plain_feedback`,
@@ -1200,22 +1191,13 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      The case also covers feedback that has no branch in the run (`Tallied`):
      Swift feedback, HPCC feedback in a run without HPCC, and selective
      feedback at a host without selective records.
-   - *CNPs* (`cnp_arrival`, same file): the DCQCN source of the flow reacts with
-     `dcqcn::feedback`. `cnp_spec` in `ArrivalLaws.lean` says that this is
-     the reaction of the DCQCN specification, for an admitted source.
-
-   - *Data at a host with a DCQCN receiver* (`dcqcn_data`,
-     [DcqcnData.lean](DcqcnData.lean)): the receiver runs the shipped
-     `notify` and sends a CNP if it returns one.
    - *RoCE data* (`roce_data`, [RoceData.lean](RoceData.lean)): the
      Go-back-N receiver runs the shipped `arrive` and `respond`, and sends the
      ACK or NACK, if there is one. The host keeps no selective receiver for
-     the flow. The last two kinds share what an answer does to the host
-     ([AnswerCase.lean](AnswerCase.lean)): its id is new, it joins the
-     queue, and it wakes the transmitter if the port is free.
-     [ReceiverLaws.lean](ReceiverLaws.lean) shows that the state and the
-     event fix both steps, and that they are those of the DCQCN and of the
-     RoCE specification (`dcqcn_data_spec`, `roce_data_spec`).
+     the flow. [AnswerCase.lean](AnswerCase.lean) describes how an answer
+     gets a new id, joins the queue and wakes the transmitter if the port is free.
+     [ReceiverLaws.lean](ReceiverLaws.lean) shows that the state and event fix
+     the step of the RoCE specification (`roce_data_spec`).
    - *HPCC data* (`hpcc_data`, [HpccData.lean](HpccData.lean)): the receiver
      runs the shipped `receive_data`. An answer takes the hops of the data
      packet with it.
@@ -1452,15 +1434,6 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      here. Go-back-N, selective repeat, HPCC and Swift have one function for it, `host_pair_tick`, and one proof
      (`pair_tick_rung`, [PairTick.lean](PairTick.lean)). `SendersStand.ticks` ([PairTimers.lean](OnSpec/PairTimers.lean)) says that the step is the one of the
      specification (`PairTicks`).
-   - *A data packet* is the tick of the rate or DCQCN source that owns the
-     flow (`tick_owned`, [TickOwner.lean](TickOwner.lean)). The packet joins the queue of
-     the host, and the source makes its next packet if it has one
-     (`source_turn`, [SourceTurn.lean](SourceTurn.lean)).
-   - *A timer always has a sender that waits for it.* A data packet of a flow without
-     a sender at this host is an error (`UnknownGenerator`), and so is a timer that is not
-     the next tick of its source (`UnexpectedGeneratorEmission`). The validator refuses an image
-     with such a timer. That no run reaches the error is read from the Rust and not
-     proved: only the tick of a source writes its next tick.
    - *A data packet of a compute stage* is the end of the compute interval.
      The packet ends, the stages of the host that wait for this flow count it,
      and each stage that is then ready starts (`compute_ended`,
@@ -1472,19 +1445,17 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
      `stage_turn` the proof. The stages start by the loop that an arriving
      stage message uses (`Openings`).
 
-   *With spraying* a packet gets its path when its source sends it: here the packet of
-   the timer of a rate or DCQCN source (`stored_tick`, [SprayTick.lean](SprayTick.lean)), and at its turn the packet of a queue pair. A timer
-   that ends drops the choice of its packet. *More premises for
+   *With spraying* a packet gets its path when its source sends it.
+   A timer that ends drops the choice of its packet. *More premises for
    a run with spraying:* the image has a sprayer, and its choices lead to paths
    (`Charted`). No run has both HPCC and spraying, because the validator refuses an image with both.
 
-   `turn_arm` ([Turn.lean](Turn.lean)) is the part that the ticks of sources and stages share: it takes the
-   effect of a tick on one host (`Turn`) to `Arm`. Each new packet meets
-   `Edges.Fits`, the size condition of the validator's channel check: that of a source
-   (`SourceSteps.new`), and those of the stages that start (`start_fits`,
+   `turn_arm` ([Turn.lean](Turn.lean)) takes the effect of a stage tick on one host
+   (`Turn`) to `Arm`. Each new packet of a stage that starts meets
+   `Edges.Fits`, the size condition of the validator's channel check (`start_fits`,
    [StageFits.lean](StageFits.lean)). Its sender has more to send, so it was not done when the
    run began. Besides `Routes`, `InRun`, `Listed` and the premises that the
-   arrival has (`tabled`, `filled`, `nodes`, `small`), the arm takes:
+   arrival has (`filled`, `nodes`, `small`), the arm takes:
 
    - `sized`: `fits` holds where `Edges.Fits` does.
    - `lone` (`OneSender`): no two senders of the image have the same flow.
@@ -1506,9 +1477,6 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
    - `alone`: a host has one sender for a flow. The validator checks it.
    - `starts`: the course of a data packet contains the host that has the
      sender of its flow.
-
-   No configuration in the repository has a rate source. The tick of a rate source is
-   covered by this proof and by unit tests.
 
    **The arm `switch_tx_ready`.** `ported_arm`
    ([SwitchSelect.lean](SwitchSelect.lean)) proves `Arm` in every run: the five
@@ -1733,7 +1701,7 @@ which no image with a plain DCQCN source met. The premise is now the fact that w
 
    [ImageWitness.lean](ImageWitness.lean) proves the premises about the image
    together for one image, and [SwiftImageWitness.lean](SwiftImageWitness.lean) does
-   it for `first_swift_run`. [DcqcnImageWitness.lean](DcqcnImageWitness.lean) has a plain DCQCN source. [RenoRun.lean](../Accept/RenoRun.lean) has a run of two steps
+   it for `first_swift_run`. [RenoRun.lean](../Accept/RenoRun.lean) has a run of two steps
    that meets all premises, without monitors and without stages.
 
    **The nine arms of one run**, in [Assembly.lean](Assembly.lean). `assembled`
@@ -1820,9 +1788,6 @@ configuration and compares the result with the term in
 [SmallImage.lean](SmallImage.lean), field for field. The image has no
 stage, so `Staging` holds there without a case. The witness does not cover
 `Used`, `Driven`, `Startup`, the calls of the loop and `StorageOK`.
-[DcqcnImageWitness.lean](DcqcnImageWitness.lean) proves the same for an image with
-one plain DCQCN source ([SmallDcqcnImage.lean](SmallDcqcnImage.lean), the same test), without PFC
-and weighted fair queues.
 [SwiftImageWitness.lean](SwiftImageWitness.lean) proves the same for
 `first_swift_run`, with `SwiftApproved`, for an image with one Swift pair
 ([SmallSwiftImage.lean](SmallSwiftImage.lean), the same test). Its ports are FIFO without

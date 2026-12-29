@@ -224,11 +224,10 @@ theorem read_host (hs : scalar.HostStore) (i : Usize) : scalar.HostStore.state h
   | none => exact .none
   | some s =>
   have full := H.full _ _ here
-  cases s with
-  | mk f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 pfc f12 f13 f14 f15 f16 =>
+  obtain ⟨base, pfc, rfl⟩ := host_link s
   cases pfc with
-  | none => exact .bare (s := ⟨f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, none, f12, f13, f14, f15, f16⟩) full
-  | some l => exact .link (s := ⟨f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, none, f12, f13, f14, f15, f16⟩) (l := l) full
+  | none => exact .bare (s := base) full
+  | some l => exact .link (s := base) (l := l) full
 
 /-- What a call without telemetry leaves: the two states again, with the same records on their way. -/
 @[reducible] def Beside (W : Way) (net : image.SimulationImage) (g k : State) : Prop := Ahead W g k ∧ g.local_node = none ∧ g.image = net

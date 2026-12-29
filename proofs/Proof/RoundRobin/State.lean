@@ -37,9 +37,15 @@ private theorem zeros (q : Vec U64) :
 theorem drr_fresh (q : Vec U64) :
     ∃ s, DrrSchedulerState.new q = ok s ∧ drrState s = RoundSpec.fresh .drr (values q) := by
   obtain ⟨d, run, eq⟩ := zeros q
-  refine ⟨⟨q, d, 0#u64⟩, ?_, ?_⟩
-  · simp only [DrrSchedulerState.new, run, bind_ok]
-  · simp only [drrState, profile, eq, RoundSpec.fresh]; rfl
+  let n := UScalar.cast .U64 q.len
+  have last : (core.num.U64.saturating_sub n 1#u64).val = n.val - 1 := by
+    have bound := U64.le_max n
+    simp only [core.num.U64.saturating_sub, UScalar.saturating_sub, UScalar.val,
+      Nat.zero_max, BitVec.toNat_ofNat, UScalarTy.U64_numBits_eq]
+    exact Nat.mod_eq_of_lt (by omega)
+  refine ⟨⟨q, d, core.num.U64.saturating_sub n 1#u64⟩, ?_, ?_⟩
+  · simp only [DrrSchedulerState.new, run, bind_ok, lift, n]
+  · simp only [drrState, profile, eq, RoundSpec.fresh, last, length_eq, n, widen]
 
 theorem wrr_fresh (q : Vec U64) :
     ∃ s, WrrSchedulerState.new q = ok s ∧ wrrState s = RoundSpec.fresh .wrr (values q) := by

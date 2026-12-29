@@ -23,7 +23,8 @@ structure Expires (node : NodeId) (parent : Event) (flow : FlowId) (priority : U
     (g : FlowGeneratorState) (r : RoceGenerator) (s : RoceSelectiveSenderState) (out : scalar.selective.SelectiveTimeoutResult)
     (g' : FlowGeneratorState) (r' : RoceGenerator) (s' : RoceSelectiveSenderState) (bound : U64) (k : DcqcnAdvance) : Prop where
   upto : bound.val = later parent.key.time_ns.val 1
-  step : onTimeout (conf r s) (rate r') parent.key.time_ns.val stop.val s.timer_generation.val (selectiveSenderState g r s) =
+  step : onClock (onTimeout (conf r s) (rate r') parent.key.time_ns.val stop.val s.timer_generation.val
+    (selectiveSenderState g r s)) =
     (selectiveSenderState g' r' s', ⟨none, out.timer_ns.map (·.val)⟩)
   reacts : Reacts g r s false bound out.tick_ns g' r' s' k
   line : out.dcqcn = controlRow parent.key node flow full false (finishes r s s') bound r.controller r'.controller k
@@ -121,7 +122,7 @@ theorem timeout_spec {node : NodeId} {parent : Event} {flow : FlowId} {priority 
       simp
     · cases done : finishes r s s₂ <;>
         by_cases some_ : 0 < (counts x₂).increaseFires + (counts x₂).decreaseCuts <;>
-        simp only [done, some_, ite_true, Bool.false_eq_true, ite_false, bind_ok, decide_true, decide_false] at step <;>
+        simp only [done, some_, ite_true, Bool.false_eq_true, ite_false, decide_true, decide_false] at step <;>
         cases CardProof.same step <;> simp [some_]
   obtain ⟨rfl, rfl⟩ := step
   simp only [uncurry_apply_pair] at run
@@ -150,8 +151,9 @@ theorem timeout_spec {node : NodeId} {parent : Event} {flow : FlowId} {priority 
   refine ⟨live, stands', bound, x₂, ⟨next, ?_, by rw [tick]; exact reacts, by rw [here]; exact line, row⟩⟩
   have same : conf r s = conf { r with controller := c' } s := by
     simp [conf, selectiveConfig, senderConfig, prior₀.config]
-  have state := state.trans (congrArg (fun q => applyTimeout q parent.key.time_ns.val (selectiveSenderState g r s)) same.symm)
-  rw [onTimeout, ite_eq_left live.1, ← state, after, timer]
+  have state := state.trans (congrArg (fun q =>
+    onClock (applyTimeout q parent.key.time_ns.val (selectiveSenderState g r s))) same.symm)
+  rw [onTimeout, ite_eq_left live.1, clock_settle, ← state, after, timer]
   rfl
 
 end SelectiveProof

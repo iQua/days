@@ -1,4 +1,5 @@
 imports = [
+  "Proof.Spray.Examples",
   "Proof.Spray.Guard",
   "Proof.Spray.SpecLaws",
   "Proof.Spray.Hash",
@@ -13,7 +14,7 @@ imports = [
 checks = [
   { test = "spray_witness", expect = [
     "PASS spray witness: non-power-of-two fanout, all-paths-penalized saturation bypass, and retry across cut",
-    "PASS spray negative corruption checks: 4 of 4 rejected",
+    "PASS spray negative corruption checks: 5 of 5 rejected",
   ] },
 ]
 results = [
@@ -29,6 +30,7 @@ results = [
   "SprayProof.Guard.switchPath_agrees",
   "SprayProof.Guard.ecmpRank_agrees",
   "SprayProof.Guard.choiceToRank_agrees",
+  "SprayProof.Guard.feedbackSwitchPath_agrees",
   "SprayProof.Guard.selectRandom_agrees",
   "SprayProof.Guard.selectPermute_agrees",
   "SprayProof.Guard.selectEcmp_agrees",
@@ -56,6 +58,9 @@ results = [
   "SprayProof.choiceToRank_lt_candidateCount",
   "SprayProof.routeLinks_mem_forwardUnionChannels",
   "SprayProof.packetLinks_covered_by_flowUnionChannels",
+  "SprayProof.switchPath_reverse",
+  "SprayProof.feedbackLinks_of_rank",
+  "SprayProof.feedbackLinks_covered_by_flowUnionChannels",
   "SprayProof.mix_refines",
   "SprayProof.hash_words_refines",
   "SprayProof.hash2_refines",
@@ -74,7 +79,10 @@ results = [
   "SprayProof.ecmp_rank_refines",
   "SprayProof.choice_to_rank_refines",
   "SprayProof.decode_path_links_refines",
+  "SprayProof.slots_refines",
+  "SprayProof.decode_reply_refines",
   "SprayProof.collect_pair_forward_hops_covers_all_ranks",
+  "SprayProof.collect_reply_hops",
   "SprayProof.is_saturated_refines",
   "SprayProof.feedback_expire_refines",
   "SprayProof.feedback_penalize_refines",

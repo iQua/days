@@ -47,11 +47,7 @@ fn populate_days_seed_dir(dest: &Path) {
     let seeds = [
         (
             "dcqcn_single_flow.toml",
-            "configs/dcqcn/dcqcn_single_flow.toml",
-        ),
-        (
-            "dcqcn_simple_zero_xoff.toml",
-            "configs/dcqcn/dcqcn_simple_zero_xoff.toml",
+            "configs/leanguard/testgen/dcqcn_single_flow.toml",
         ),
         ("aqm_roce_acks.toml", "configs/leanguard/aqm_roce_acks.toml"),
         (
@@ -79,7 +75,7 @@ fn days_protocol_registry_and_coverpoint_catalogs_are_complete() {
         BTreeMap::from([
             (
                 "dcqcn",
-                (TargetProtocol::Dcqcn, "days_dcqcn_check", Some("trace"), 20),
+                (TargetProtocol::Dcqcn, "days_dcqcn_check", None, 18),
             ),
             ("aqm", (TargetProtocol::Aqm, "days_aqm_check", None, 13)),
             (
@@ -391,7 +387,7 @@ fn days_campaigns_all_protocols_accept_and_report_coverpoints() {
 fn days_trace_analyzers_extract_dcqcn_and_aqm_features_from_fresh_runs() {
     let tmp = tempfile::tempdir().expect("tempdir");
 
-    // 1. Fresh unreliable DCQCN trace (`tick` + `feedback` rows, 45 columns).
+    // 1. One DCQCN queue pair gets ECN echoes and freezes on the completing ACK.
     let dcqcn_log = tmp.path().join("dcqcn_logs");
     let dcqcn_cfg = repo_root().join("configs/leanguard/testgen/dcqcn_single_flow.toml");
     cargo_bin_cmd!("leanguard-run")
@@ -413,10 +409,10 @@ fn days_trace_analyzers_extract_dcqcn_and_aqm_features_from_fresh_runs() {
 
     let dcqcn_summary =
         analyze_dcqcn_trace(&dcqcn_log.join("dcqcn_events.csv")).expect("analyze dcqcn_events.csv");
-    assert!(dcqcn_summary.total_rows > 0);
-    assert!(dcqcn_summary.feedback_rows > 0);
-    assert!(dcqcn_summary.tick_rows > 0);
-    assert_eq!(dcqcn_summary.advance_rows, 0);
+    assert_eq!(dcqcn_summary.total_rows, 32);
+    assert_eq!(dcqcn_summary.feedback_rows, 19);
+    assert_eq!(dcqcn_summary.advance_rows, 13);
+    assert_eq!(dcqcn_summary.frozen_rows, 1);
     assert!(dcqcn_summary.min_after_alpha_q63.is_some());
     assert!(dcqcn_summary.min_after_rate_bps.is_some());
     assert!(dcqcn_summary.stages_short_of_hyper >= 2);
@@ -523,10 +519,7 @@ fn days_goal_directed_calibration_reaches_rare_targets_faster_than_random() {
     let budget = 8;
     let max_cal_iters = 5;
 
-    // Five rare Days coverpoints justified by 100-case random campaigns from one basic seed:
-    // - DCQCN (`dcqcn_single_flow.toml`): `target_clamped_max` (0/100), `hyper_increase` (0/100),
-    //   `coincident_increase_decrease` (6/100 on seed 42, 2/100 on seed 100 with first hit at 63).
-    // - AQM (`aqm_ecn_step.toml`): `at_capacity_admit` (1/100), `inside_ramp_mark` (14/100).
+    // The random baseline must miss each goal within the same eight-case budget.
     let targets = [
         (
             TargetProtocol::Dcqcn,
@@ -728,10 +721,11 @@ fn days_cross_checker_coverage_identity_and_setcover_replay() {
     let fuzz_summary = fuzz(&full_opts, 4, Some(10)).expect("fuzz");
     assert_eq!(fuzz_summary.accepted, 4);
     assert_eq!(fuzz_summary.lowering_failures, 0);
+    let expected_pairs = 15;
     assert_eq!(
         fuzz_summary.coverage_union.len(),
-        16,
-        "expected 16 distinct (checker, coverpoint) pairs: {:?}",
+        expected_pairs,
+        "expected {expected_pairs} distinct (checker, coverpoint) pairs: {:?}",
         fuzz_summary.coverage_union
     );
     assert!(
@@ -762,7 +756,7 @@ fn days_cross_checker_coverage_identity_and_setcover_replay() {
         String::from_utf8_lossy(&setcover.stderr)
     );
     let sc_json: Value = serde_json::from_slice(&setcover.stdout).unwrap();
-    assert_eq!(sc_json["coverpoints_union"], 16, "{sc_json}");
+    assert_eq!(sc_json["coverpoints_union"], expected_pairs, "{sc_json}");
 
     // Count distinct (checker, coverpoint) pairs from per_checker in both corpora.
     let count_pairs = |corpus: &Path| -> BTreeSet<(String, String)> {
@@ -782,7 +776,7 @@ fn days_cross_checker_coverage_identity_and_setcover_replay() {
         }
         pairs
     };
-    assert_eq!(count_pairs(&full_corpus).len(), 16);
+    assert_eq!(count_pairs(&full_corpus).len(), expected_pairs);
     assert_eq!(count_pairs(&small_corpus), count_pairs(&full_corpus));
 
     // Replaying every reduced case against the reduced corpus must succeed,

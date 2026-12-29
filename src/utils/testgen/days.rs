@@ -202,8 +202,6 @@ pub(super) fn apply_days_targeted_mutations(
             mutate_days_dcqcn_rp_timer,
             mutate_days_dcqcn_fast_recovery_times,
             mutate_days_dcqcn_clamp_target_rate,
-            mutate_days_dcqcn_cnp_interval,
-            mutate_days_dcqcn_pacing_interval,
             mutate_switch_ecn_ramp,
         ],
         TargetProtocol::Aqm => vec![
@@ -775,7 +773,7 @@ fn mutate_days_pkt_size_dist(config: &mut toml::Value, rng: &mut StdRng) -> Opti
 }
 
 fn mutate_drr_pkt_size(config: &mut toml::Value, rng: &mut StdRng) -> Option<Mutation> {
-    // Includes sizes above the 1500 B base quantum to exercise `multi_wrap_grant`.
+    // Includes sizes above the 1500 B base quantum to exercise `scan_wraps_multiple_times`.
     mutate_days_pkt_size_with_candidates(config, rng, &[500, 750, 1000, 1500, 2000, 2500, 3000])
 }
 
@@ -1001,15 +999,13 @@ fn mutate_switch_ecn_ramp(config: &mut toml::Value, rng: &mut StdRng) -> Option<
     Some(Mutation::TweakSwitchEcnRamp { from, to })
 }
 
-fn collect_days_dcqcn_paths(config: &toml::Value) -> Vec<(TrafficPath, bool)> {
+fn collect_days_dcqcn_paths(config: &toml::Value) -> Vec<TrafficPath> {
     let mut out = Vec::new();
     for path in collect_flow_paths(config) {
         let Some(flow_type) = flow_entry_type(config, &path) else {
             continue;
         };
-        let is_unreliable_dcqcn = flow_type.eq_ignore_ascii_case("dcqcn");
-        let is_roce = flow_type.eq_ignore_ascii_case("roce");
-        if !is_unreliable_dcqcn && !is_roce {
+        if !flow_type.eq_ignore_ascii_case("roce") {
             continue;
         }
         let (key, idx) = path.key_and_index();
@@ -1026,7 +1022,7 @@ fn collect_days_dcqcn_paths(config: &toml::Value) -> Vec<(TrafficPath, bool)> {
             .and_then(toml::Value::as_str)
             .is_some_and(|cc| cc.eq_ignore_ascii_case("none"));
         if has_dcqcn && !roce_nocc {
-            out.push((path, is_unreliable_dcqcn));
+            out.push(path);
         }
     }
     out
@@ -1046,8 +1042,7 @@ fn mutate_days_dcqcn_rate_and_bounds(
     rng: &mut StdRng,
 ) -> Option<Mutation> {
     let paths = collect_days_dcqcn_paths(config);
-    let (path, _) = paths.choose(rng)?.clone();
-    let table = get_dcqcn_mut(config, &path)?;
+    let table = get_dcqcn_mut(config, paths.choose(rng)?)?;
     let max_rate = table.get("max_rate_gbps").and_then(value_to_f64)?;
     let cur_rate = table
         .get("rate_gbps")
@@ -1112,8 +1107,7 @@ fn mutate_days_dcqcn_rate_and_bounds(
 
 fn mutate_days_dcqcn_g(config: &mut toml::Value, rng: &mut StdRng) -> Option<Mutation> {
     let paths = collect_days_dcqcn_paths(config);
-    let (path, _) = paths.choose(rng)?.clone();
-    let table = get_dcqcn_mut(config, &path)?;
+    let table = get_dcqcn_mut(config, paths.choose(rng)?)?;
     let current = table.get("g").and_then(value_to_f64).unwrap_or(0.00390625);
     let candidates = [0.00390625, 0.015625, 0.0625, 0.125, 0.25, 0.5, 0.75];
     let choices: Vec<f64> = candidates
@@ -1131,8 +1125,7 @@ fn mutate_days_dcqcn_g(config: &mut toml::Value, rng: &mut StdRng) -> Option<Mut
 
 fn mutate_days_dcqcn_ai_hai(config: &mut toml::Value, rng: &mut StdRng) -> Option<Mutation> {
     let paths = collect_days_dcqcn_paths(config);
-    let (path, _) = paths.choose(rng)?.clone();
-    let table = get_dcqcn_mut(config, &path)?;
+    let table = get_dcqcn_mut(config, paths.choose(rng)?)?;
     if rng.random_bool(0.5) {
         let current = table
             .get("ai_rate_gbps")
@@ -1176,15 +1169,9 @@ fn mutate_days_dcqcn_u64(
     key: &str,
     default: u64,
     candidates: &[u64],
-    only_unreliable: bool,
 ) -> Option<(u64, u64)> {
-    let paths: Vec<TrafficPath> = collect_days_dcqcn_paths(config)
-        .into_iter()
-        .filter(|(_, unreliable)| !only_unreliable || *unreliable)
-        .map(|(path, _)| path)
-        .collect();
-    let path = paths.choose(rng)?.clone();
-    let table = get_dcqcn_mut(config, &path)?;
+    let paths = collect_days_dcqcn_paths(config);
+    let table = get_dcqcn_mut(config, paths.choose(rng)?)?;
     let current = table
         .get(key)
         .and_then(value_to_i64)
@@ -1210,7 +1197,6 @@ fn mutate_days_dcqcn_alpha_interval(
         "alpha_resume_interval_ns",
         1_000,
         &[500, 1_000, 2_000, 5_000, 10_000, 50_000],
-        false,
     )?;
     Some(Mutation::TweakDcqcnAlphaIntervalNs { from, to })
 }
@@ -1225,7 +1211,6 @@ fn mutate_days_dcqcn_decrease_interval(
         "rate_decrease_interval_ns",
         4_000,
         &[1_000, 2_000, 4_000, 10_000, 25_000, 50_000],
-        false,
     )?;
     Some(Mutation::TweakDcqcnDecreaseIntervalNs { from, to })
 }
@@ -1237,7 +1222,6 @@ fn mutate_days_dcqcn_rp_timer(config: &mut toml::Value, rng: &mut StdRng) -> Opt
         "rp_timer_ns",
         900_000,
         &[4_000, 8_000, 10_000, 25_000, 50_000, 100_000, 250_000],
-        false,
     )?;
     Some(Mutation::TweakDcqcnRpTimerNs { from, to })
 }
@@ -1246,14 +1230,8 @@ fn mutate_days_dcqcn_fast_recovery_times(
     config: &mut toml::Value,
     rng: &mut StdRng,
 ) -> Option<Mutation> {
-    let (from, to) = mutate_days_dcqcn_u64(
-        config,
-        rng,
-        "fast_recovery_times",
-        1,
-        &[0, 1, 2, 3, 5],
-        false,
-    )?;
+    let (from, to) =
+        mutate_days_dcqcn_u64(config, rng, "fast_recovery_times", 1, &[0, 1, 2, 3, 5])?;
     Some(Mutation::TweakDcqcnFastRecoveryTimes {
         from: from as u32,
         to: to as u32,
@@ -1265,8 +1243,7 @@ fn mutate_days_dcqcn_clamp_target_rate(
     rng: &mut StdRng,
 ) -> Option<Mutation> {
     let paths = collect_days_dcqcn_paths(config);
-    let (path, _) = paths.choose(rng)?.clone();
-    let table = get_dcqcn_mut(config, &path)?;
+    let table = get_dcqcn_mut(config, paths.choose(rng)?)?;
     let current = table
         .get("clamp_target_rate")
         .and_then(toml::Value::as_bool)
@@ -1280,38 +1257,6 @@ fn mutate_days_dcqcn_clamp_target_rate(
         from: current,
         to: new_value,
     })
-}
-
-fn mutate_days_dcqcn_cnp_interval(config: &mut toml::Value, rng: &mut StdRng) -> Option<Mutation> {
-    // RoCE queue pairs forbid `cnp_interval_ns` (compile.rs); only mutate unreliable DCQCN flows.
-    let (from, to) = mutate_days_dcqcn_u64(
-        config,
-        rng,
-        "cnp_interval_ns",
-        0,
-        &[0, 1_000, 4_000, 10_000, 50_000],
-        true,
-    )?;
-    Some(Mutation::TweakDcqcnCnpIntervalNs {
-        from: from as f64,
-        to: to as f64,
-    })
-}
-
-fn mutate_days_dcqcn_pacing_interval(
-    config: &mut toml::Value,
-    rng: &mut StdRng,
-) -> Option<Mutation> {
-    // The rate of a RoCE queue pair paces it, and `pacing_interval_ns` is refused.
-    let (from, to) = mutate_days_dcqcn_u64(
-        config,
-        rng,
-        "pacing_interval_ns",
-        1_000,
-        &[500, 1_000, 2_000, 5_000],
-        true,
-    )?;
-    Some(Mutation::TweakDcqcnPacingIntervalNs { from, to })
 }
 
 fn mutate_pfc_thresholds(config: &mut toml::Value, rng: &mut StdRng) -> Option<Mutation> {
@@ -1712,14 +1657,9 @@ pub(super) fn set_days_dcqcn_u64(
     key: &str,
     default: u64,
     new_value: u64,
-    only_unreliable: bool,
     build_mutation: impl Fn(u64, u64) -> Mutation,
 ) -> Option<(Vec<Mutation>, String, String)> {
-    let paths: Vec<TrafficPath> = collect_days_dcqcn_paths(config)
-        .into_iter()
-        .filter(|(_, unreliable)| !only_unreliable || *unreliable)
-        .map(|(path, _)| path)
-        .collect();
+    let paths = collect_days_dcqcn_paths(config);
     let mut mutations = Vec::new();
     let mut first_change: Option<(u64, u64)> = None;
     for path in paths {
@@ -1748,7 +1688,7 @@ pub(super) fn set_days_dcqcn_clamp_target_rate(
 ) -> Option<(Vec<Mutation>, String, String)> {
     let mut mutations = Vec::new();
     let mut first_change: Option<(bool, bool)> = None;
-    for (path, _) in collect_days_dcqcn_paths(config) {
+    for path in collect_days_dcqcn_paths(config) {
         let Some(table) = get_dcqcn_mut(config, &path) else {
             continue;
         };
@@ -1778,7 +1718,7 @@ pub(super) fn set_days_dcqcn_ai_hai_to_cover_max(
 ) -> Option<(Vec<Mutation>, String, String)> {
     let mut mutations = Vec::new();
     let mut first_change: Option<(f64, f64)> = None;
-    for (path, _) in collect_days_dcqcn_paths(config) {
+    for path in collect_days_dcqcn_paths(config) {
         let Some(table) = get_dcqcn_mut(config, &path) else {
             continue;
         };
@@ -1816,7 +1756,7 @@ pub(super) fn set_days_dcqcn_min_rate_ratio(
 ) -> Option<(Vec<Mutation>, String, String)> {
     let mut mutations = Vec::new();
     let mut first_change: Option<(f64, f64)> = None;
-    for (path, _) in collect_days_dcqcn_paths(config) {
+    for path in collect_days_dcqcn_paths(config) {
         let Some(table) = get_dcqcn_mut(config, &path) else {
             continue;
         };
@@ -1853,7 +1793,7 @@ pub(super) fn scale_days_dcqcn_rate(
 ) -> Option<(Vec<Mutation>, String, String)> {
     let mut mutations = Vec::new();
     let mut first_change: Option<(f64, f64)> = None;
-    for (path, _) in collect_days_dcqcn_paths(config) {
+    for path in collect_days_dcqcn_paths(config) {
         let Some(table) = get_dcqcn_mut(config, &path) else {
             continue;
         };
@@ -1905,7 +1845,7 @@ pub(super) fn set_days_dcqcn_g(
     let target = quantize_nonneg_decimal(target_g.clamp(0.00390625, 0.75), 8);
     let mut mutations = Vec::new();
     let mut first_change: Option<(f64, f64)> = None;
-    for (path, _) in collect_days_dcqcn_paths(config) {
+    for path in collect_days_dcqcn_paths(config) {
         let Some(table) = get_dcqcn_mut(config, &path) else {
             continue;
         };
@@ -1941,7 +1881,6 @@ mod tests {
         // sort within each directory so a path move cannot reshuffle the seeds.
         for dir in [
             "configs/leanguard",
-            "configs/dcqcn",
             "configs/pfc",
             "configs/dcqcn_controller",
             "configs/rail",
@@ -2035,7 +1974,6 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let seeds = [
             "configs/leanguard/testgen/dcqcn_single_flow.toml",
-            "configs/leanguard/testgen/dcqcn_mlx_blocked.toml",
             "configs/leanguard/testgen/aqm_ecn_step.toml",
             "configs/leanguard/testgen/aqm_ecn_ramp.toml",
         ];
@@ -2046,13 +1984,13 @@ mod tests {
                     .expect("parse seed");
             let mut cfg = base.clone();
             let _ = set_days_ecn_ramp(&mut cfg, 12_345, 4_000, 12_345, 0.75);
-            let _ = set_days_dcqcn_u64(&mut cfg, "fast_recovery_times", 1, 0, false, |f, t| {
+            let _ = set_days_dcqcn_u64(&mut cfg, "fast_recovery_times", 1, 0, |f, t| {
                 Mutation::TweakDcqcnFastRecoveryTimes {
                     from: f as u32,
                     to: t as u32,
                 }
             });
-            let _ = set_days_dcqcn_u64(&mut cfg, "rp_timer_ns", 900_000, 1_000, false, |f, t| {
+            let _ = set_days_dcqcn_u64(&mut cfg, "rp_timer_ns", 900_000, 1_000, |f, t| {
                 Mutation::TweakDcqcnRpTimerNs { from: f, to: t }
             });
             let _ = set_days_dcqcn_u64(
@@ -2060,15 +1998,8 @@ mod tests {
                 "rate_decrease_interval_ns",
                 4_000,
                 4_000,
-                false,
                 |f, t| Mutation::TweakDcqcnDecreaseIntervalNs { from: f, to: t },
             );
-            let _ = set_days_dcqcn_u64(&mut cfg, "cnp_interval_ns", 0, 1_000, true, |f, t| {
-                Mutation::TweakDcqcnCnpIntervalNs {
-                    from: f as f64,
-                    to: t as f64,
-                }
-            });
             let _ = set_days_dcqcn_clamp_target_rate(&mut cfg, true);
             let _ = set_days_dcqcn_ai_hai_to_cover_max(&mut cfg);
             let _ = set_days_dcqcn_min_rate_ratio(&mut cfg, None, 0.9);

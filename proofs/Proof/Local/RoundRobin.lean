@@ -53,14 +53,12 @@ open scalar.round_robin
   rw [head_loop, near_len h]
   walk
 
-@[agree] theorem refill_agree {v d node count k} (h : Nears K s.val s'.val) : Agree Eq (refill_loop v d s node count k) (refill_loop v d s' node count k) := by
-  refine refill_loop.fixpoint_induct v s node count (fun f => ∀ d k, Agree Eq (f d k) (refill_loop v d s' node count k)) Agree.loop₂ (fun f ih d k => ?_) d k
-  rw [refill_loop]
-  walk
-
-@[agree] theorem drr_agree {current state node count steps} (h : Nears K s.val s'.val) :
-    Agree Eq (drr_loop current state s node count steps) (drr_loop current state s' node count steps) := by
-  refine drr_loop.fixpoint_induct s node count (fun f => ∀ c t k, Agree Eq (f c t k) (drr_loop c t s' node count k)) Agree.loop₃ (fun f ih c t k => ?_) current state steps
+@[agree] theorem drr_agree {current quanta deficits cursor node count steps} (h : Nears K s.val s'.val) :
+    Agree Eq (drr_loop current quanta deficits cursor s node count steps)
+      (drr_loop current quanta deficits cursor s' node count steps) := by
+  refine drr_loop.fixpoint_induct quanta cursor s node count
+    (fun f => ∀ c d k, Agree Eq (f c d k) (drr_loop c quanta d cursor s' node count k))
+    Agree.loop₃ (fun f ih c d k => ?_) current deficits steps
   rw [drr_loop]
   walk
 

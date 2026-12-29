@@ -169,7 +169,7 @@ pub(crate) fn receive(
             RoceReceiverAction::None
         }
     } else {
-        // A repeat's earliest time beyond `u64::MAX` is never reached, as for the CNP interval.
+        // A repeat's earliest time beyond `u64::MAX` is never reached.
         let admitted = receiver.last_nack.is_none_or(|mark| {
             mark.expected_psn != receiver.expected_psn
                 || mark
@@ -191,24 +191,6 @@ pub(crate) fn receive(
         receiver.packets_since_ack = 0;
     }
     action
-}
-
-/// The DCQCN notification point of an unreliable DCQCN flow's data arrival: a CE-marked packet
-/// admitted by the CNP interval sends a CNP. (A queue pair echoes ECN on its ACKs instead.)
-pub(crate) fn notification_point_sends_cnp(
-    np: &mut crate::DcqcnReceiverState,
-    now_ns: u64,
-    congestion_experienced: bool,
-) -> bool {
-    let interval_open = np.last_cnp_time_ns.is_none_or(|last| {
-        last.checked_add(np.cnp_interval_ns)
-            .is_some_and(|earliest| now_ns >= earliest)
-    });
-    if !congestion_experienced || !interval_open {
-        return false;
-    }
-    np.last_cnp_time_ns = Some(now_ns);
-    true
 }
 
 /// A queue pair's pacer as the sender CSV names it.
@@ -571,7 +553,7 @@ mod tests {
     }
 
     /// If the earliest repeat NACK would fall beyond `u64::MAX`, the receiver suppresses it
-    /// for the rest of the run, just as a notification point suppresses a CNP on overflow.
+    /// for the rest of the run.
     #[test]
     fn a_nack_interval_beyond_u64_never_expires() {
         let mut state = receiver(1, true);

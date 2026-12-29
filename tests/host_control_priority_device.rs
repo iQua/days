@@ -1,8 +1,8 @@
-//! Host NICs prioritize RoCE ACKs, RoCE NACKs and DCQCN CNPs. A new control packet goes
+//! Host NICs prioritize RoCE ACKs and NACKs. A new control packet goes
 //! immediately after the leading run of these packets with keys less than or equal to its own.
 //! The senders of RoCE data wait for the card outside the queue, and control packets go first.
 //!
-//! Checkpoints from the `configs/host_priority/` fixtures exercise queue restoration and senders
+//! Checkpoints from a bidirectional pair and an incast exercise queue restoration and senders
 //! that wait. Validation also accepts a queue with data ahead of control packets.
 //! In that case the leading run is empty, so a new ACK goes to the head.
 //!
@@ -11,21 +11,32 @@
 
 #![cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 
-use std::path::PathBuf;
-
 use days::scenario::compile_config;
 use days_executor::{
     Backend, ObservationMode, PacketKind, RunResult, SimulationImage, run_scalar_with_observations,
     validate,
 };
 
-const FIXTURES: &[&str] = &["roce_ack_first.toml", "dcqcn_cnp_first.toml"];
+/// Host 0 acknowledges two DCQCN pairs while its own 4,000-byte packets queue.
+fn incast() -> SimulationImage {
+    let text = concat!(
+        include_str!("../configs/leanguard/testgen/aqm_ecn_step.toml"),
+        r#"
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[0, 1]]
 
-fn lower(name: &str) -> SimulationImage {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("configs/host_priority")
-        .join(name);
-    compile_config(&path).unwrap_or_else(|error| panic!("{} must lower: {error}", path.display()))
+[flow.traffic]
+initial_delay = 0.0
+size = 20_000
+arr_dist = { type = "Uniform", low = 0.000016, high = 0.000016 }
+pkt_size_dist = { type = "DiscreteUniform", low = 4000, high = 4000 }
+"#
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("incast.toml");
+    std::fs::write(&path, text).unwrap();
+    compile_config(path).unwrap()
 }
 
 fn checkpoint_image(original: &SimulationImage, checkpoint: &RunResult) -> SimulationImage {
@@ -66,100 +77,49 @@ fn control_ahead_of_data(checkpoint: &RunResult) -> bool {
     })
 }
 
-/// Move the first data packet ahead of the leading control packets in one host queue.
-/// Return the validated image and the moved packet's payload ID.
-fn data_ahead_of_control(image: &SimulationImage) -> (SimulationImage, days_executor::PayloadId) {
-    let mut moved = image.clone();
-    let control = |payload| {
-        image
-            .initial_packets
+/// At 105 us host 0 has two ACKs ahead of queued data. Move data to the head so
+/// the leading run of ACKs is empty. A tail scan would put the next ACK behind it.
+fn data_first_image(image: &SimulationImage) -> SimulationImage {
+    let cut = scalar(image, Some(105_000), ObservationMode::Summary);
+    let mut moved = checkpoint_image(image, &cut);
+    let queue = &mut moved.host_states[0].queue;
+    let kind = |id| {
+        cut.resident_packets
             .iter()
-            .find(|packet| packet.id == payload)
-            .is_some_and(|packet| packet.kind.is_roce_control())
+            .find(|p| p.id == id)
+            .unwrap()
+            .kind
     };
-    let state = moved
-        .host_states
-        .iter_mut()
-        .find(|state| {
-            state.queue.front().is_some_and(|payload| control(*payload))
-                && state.queue.iter().any(|payload| !control(*payload))
-        })
-        .expect("a queue with control packets ahead of data");
-    let data = state
-        .queue
-        .iter()
-        .position(|payload| !control(*payload))
-        .unwrap();
-    let payload = state.queue.remove(data).unwrap();
-    state.queue.push_front(payload);
+    assert!(matches!(kind(queue[0]), PacketKind::RoceAck(_)));
+    assert!(matches!(kind(queue[1]), PacketKind::RoceAck(_)));
+    let data = queue.remove(2).unwrap();
+    assert_eq!(kind(data), PacketKind::Data);
+    queue.push_front(data);
     validate(&moved, Backend::Scalar).expect("validation accepts the reordered queue");
-    (moved, payload)
-}
 
-/// `dcqcn_cnp_first` with 100 B packets to host 0, so CNPs arrive while a data packet of its own
-/// waits in its queue. The first checkpoint, on a 500 ns grid, whose queue, with one data packet
-/// moved to its head, then takes a new CNP ahead of that data packet: the placement counts the
-/// leading run of control packets from the head, which is empty there; a tail scan would have put
-/// the CNP after the restored ones. RoCE data never wait in the queue, so this needs a plain DCQCN
-/// source.
-fn data_first_image() -> (String, SimulationImage) {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("configs/host_priority/dcqcn_cnp_first.toml");
-    let text = std::fs::read_to_string(&path).unwrap();
-    let packet = "low = 1000, high = 1000";
-    assert_eq!(
-        text.matches(packet).count(),
-        3,
-        "two flows to host 0, then its own"
+    let later = scalar(&moved, Some(113_000), ObservationMode::Summary);
+    let queue = &later.host_states[0].queue;
+    assert_eq!(queue[1], data, "the new ACK precedes the restored data");
+    assert!(!moved.host_states[0].queue.contains(&queue[0]));
+    assert!(
+        later
+            .resident_packets
+            .iter()
+            .any(|packet| packet.id == queue[0] && matches!(packet.kind, PacketKind::RoceAck(_)))
     );
-    let directory = tempfile::TempDir::new().unwrap();
-    let small_path = directory.path().join("dcqcn_cnp_first_small.toml");
-    std::fs::write(
-        &small_path,
-        text.replacen(packet, "low = 100, high = 100", 2),
-    )
-    .unwrap();
-    let image = compile_config(&small_path).expect("the variant lowers");
-    let mut horizon = 500;
-    while horizon < 2_000_000 {
-        let prefix = run_scalar_with_observations(&image, Some(horizon), ObservationMode::Summary)
-            .expect("checkpoint prefix must run");
-        if control_ahead_of_data(&prefix) {
-            let (moved, data) = data_ahead_of_control(&checkpoint_image(&image, &prefix));
-            let later = run_scalar_with_observations(
-                &moved,
-                Some(horizon + 3_000),
-                ObservationMode::Summary,
-            )
-            .expect("the reordered checkpoint runs");
-            let ahead = later.host_states.iter().any(|state| {
-                let position = state.queue.iter().position(|payload| *payload == data);
-                position.is_some_and(|position| {
-                    position > 0
-                        && later
-                            .resident_packets
-                            .iter()
-                            .find(|packet| packet.id == state.queue[0])
-                            .is_some_and(|packet| packet.kind.is_roce_control())
-                })
-            });
-            if ahead {
-                return (format!("dcqcn_cnp_first_small@{horizon}-data-first"), moved);
-            }
-        }
-        horizon += 500;
-    }
-    panic!("no reordered checkpoint takes a CNP ahead of its moved data packet");
+    moved
 }
 
 /// For each fixture, include the original and the first two checkpoints on a 500 ns grid
 /// with control ahead of data. Add one reordered checkpoint.
 fn images() -> Vec<(String, SimulationImage)> {
-    let mut images = Vec::new();
-    for name in FIXTURES {
-        let image = lower(name);
-        let stem = name.trim_end_matches(".toml");
-        images.push((stem.to_owned(), image.clone()));
+    let pairs = compile_config("configs/host_priority/roce_ack_first.toml").unwrap();
+    let mixed = incast();
+    let mut images = vec![(
+        "incast@105000-data-first".to_owned(),
+        data_first_image(&mixed),
+    )];
+    for (name, image) in [("roce_ack_first", pairs), ("incast", mixed)] {
         let mut found = 0;
         let mut horizon = 500;
         while found < 2 && horizon < image.stop_time_ns {
@@ -168,7 +128,7 @@ fn images() -> Vec<(String, SimulationImage)> {
                     .expect("checkpoint prefix must run");
             if control_ahead_of_data(&prefix) {
                 images.push((
-                    format!("{stem}@{horizon}"),
+                    format!("{name}@{horizon}"),
                     checkpoint_image(&image, &prefix),
                 ));
                 found += 1;
@@ -179,20 +139,20 @@ fn images() -> Vec<(String, SimulationImage)> {
             found, 2,
             "{name}: a checkpoint holds a control packet ahead of data"
         );
+        images.push((name.to_owned(), image));
     }
-    images.push(data_first_image());
     images
 }
 
 #[test]
 fn checkpoints_hold_control_packets_ahead_of_data() {
     let images = images();
-    assert_eq!(images.len(), 3 * FIXTURES.len() + 1);
+    assert_eq!(images.len(), 7);
     assert!(images.iter().any(|(_, image)| {
         image
             .initial_packets
             .iter()
-            .any(|packet| matches!(packet.kind, PacketKind::DcqcnCnp(_)))
+            .any(|packet| matches!(packet.kind, PacketKind::RoceAck(header) if header.ce_echo))
     }));
 }
 

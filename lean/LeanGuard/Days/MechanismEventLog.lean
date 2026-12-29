@@ -15,13 +15,6 @@ def parseBit (value : String) : Except String Bool :=
   | "1" => pure true
   | other => throw s!"invalid bit: '{other}'"
 
-def parseStatus : String → Except String Rate.Status
-  | "scheduled" => pure .scheduled
-  | "blocked" => pure .blocked
-  | "finished" => pure .finished
-  | "stopped" => pure .stopped
-  | other => throw s!"invalid rate status: '{other}'"
-
 def parseNatList (value : String) : Except String (List Nat) := do
   if value = "" then
     pure []
@@ -41,163 +34,6 @@ def parsePackets (value : String) : Except String (List Packet) := do
     pure []
   else
     value.splitOn ";" |>.mapM parsePacket
-
-namespace RateLog
-
-structure Row where
-  key : DaysExecutor.EventKey
-  nodeId : Nat
-  flowId : Nat
-  payloadId : Nat
-  stopTimeNs : Nat
-  currentPacketSizeBytes : Nat
-  pacingIntervalNs : Nat
-  packetSizeBytes : Nat
-  totalBytes : Nat
-  rateNumeratorBitsPerSecond : Nat
-  rateDenominator : Nat
-  beforePacketsEmitted : Nat
-  beforeBytesEmitted : Nat
-  beforeCreditQuanta : Nat
-  beforeStatus : Rate.Status
-  beforeNextTimeNs : Nat
-  afterPacketsEmitted : Nat
-  afterBytesEmitted : Nat
-  afterCreditQuanta : Nat
-  afterStatus : Rate.Status
-  afterNextTimeNs : Nat
-  srcLine : Nat
-deriving DecidableEq, Repr
-
-def parseRow (lineNo : Nat) (idx : Std.HashMap String Nat) (fields : Array String) :
-    Except String Row := do
-  let result : Except String Row := do
-    pure
-      { key :=
-          { timeNs := ← parseNat (← getField idx fields "time_ns")
-            phase := ← parseNat (← getField idx fields "event_phase")
-            originNode := ← parseNat (← getField idx fields "event_origin_node")
-            originSeq := ← parseNat (← getField idx fields "event_origin_sequence") }
-        nodeId := ← parseNat (← getField idx fields "node_id")
-        flowId := ← parseNat (← getField idx fields "flow_id")
-        payloadId := ← parseNat (← getField idx fields "payload_id")
-        stopTimeNs := ← parseNat (← getField idx fields "stop_time_ns")
-        currentPacketSizeBytes := ← parseNat (← getField idx fields "current_packet_size_bytes")
-        pacingIntervalNs := ← parseNat (← getField idx fields "pacing_interval_ns")
-        packetSizeBytes := ← parseNat (← getField idx fields "packet_size_bytes")
-        totalBytes := ← parseNat (← getField idx fields "total_bytes")
-        rateNumeratorBitsPerSecond :=
-          ← parseNat (← getField idx fields "rate_numerator_bits_per_second")
-        rateDenominator := ← parseNat (← getField idx fields "rate_denominator")
-        beforePacketsEmitted := ← parseNat (← getField idx fields "before_packets_emitted")
-        beforeBytesEmitted := ← parseNat (← getField idx fields "before_bytes_emitted")
-        beforeCreditQuanta := ← parseNat (← getField idx fields "before_credit_quanta")
-        beforeStatus := ← parseStatus (← getField idx fields "before_status")
-        beforeNextTimeNs := ← parseNat (← getField idx fields "before_next_time_ns")
-        afterPacketsEmitted := ← parseNat (← getField idx fields "after_packets_emitted")
-        afterBytesEmitted := ← parseNat (← getField idx fields "after_bytes_emitted")
-        afterCreditQuanta := ← parseNat (← getField idx fields "after_credit_quanta")
-        afterStatus := ← parseStatus (← getField idx fields "after_status")
-        afterNextTimeNs := ← parseNat (← getField idx fields "after_next_time_ns")
-        srcLine := lineNo }
-  match result with
-  | .ok row => pure row
-  | .error error => throw s!"line {lineNo}: {error}"
-
-def sameSource (first second : Row) : Bool :=
-  first.nodeId = second.nodeId && first.flowId = second.flowId
-
-def sameConfig (first second : Row) : Bool :=
-  first.stopTimeNs = second.stopTimeNs &&
-    first.pacingIntervalNs = second.pacingIntervalNs &&
-    first.packetSizeBytes = second.packetSizeBytes &&
-    first.totalBytes = second.totalBytes &&
-    first.rateNumeratorBitsPerSecond = second.rateNumeratorBitsPerSecond &&
-    first.rateDenominator = second.rateDenominator
-
-def continuous (first second : Row) : Bool :=
-  first.afterPacketsEmitted = second.beforePacketsEmitted &&
-    first.afterBytesEmitted = second.beforeBytesEmitted &&
-    first.afterCreditQuanta = second.beforeCreditQuanta &&
-    first.afterStatus = second.beforeStatus &&
-    first.afterNextTimeNs = second.beforeNextTimeNs
-
-def checkRow (row : Row) : Except String Unit := do
-  require row.srcLine (row.key.phase = 1) "rate pacing certificate must have phase 1"
-  require row.srcLine (row.pacingIntervalNs > 0) "pacing interval must be positive"
-  require row.srcLine (row.packetSizeBytes > 0) "packet size must be positive"
-  require row.srcLine (row.key.timeNs ≤ row.stopTimeNs) "rate tick after stop"
-  require row.srcLine (row.rateNumeratorBitsPerSecond > 0 && row.rateDenominator > 0 &&
-    Nat.gcd row.rateNumeratorBitsPerSecond row.rateDenominator == 1) "invalid rational rate"
-  require row.srcLine (row.totalBytes > row.beforeBytesEmitted) "rate tick is already finished"
-  require row.srcLine
-    (row.beforeStatus = .scheduled || row.beforeStatus = .blocked)
-    "rate tick must begin scheduled or blocked"
-  require row.srcLine (row.beforeNextTimeNs = row.key.timeNs)
-    "rate event time does not match before-state deadline"
-  let expectedPacket := min row.packetSizeBytes (row.totalBytes - row.beforeBytesEmitted)
-  require row.srcLine (row.currentPacketSizeBytes = expectedPacket)
-    "rate current packet size mismatch"
-  let before : Rate.State :=
-    { rateNumeratorBitsPerSecond := row.rateNumeratorBitsPerSecond
-      rateDenominator := row.rateDenominator
-      pacingIntervalNs := row.pacingIntervalNs
-      packetSizeBytes := row.packetSizeBytes
-      totalBytes := row.totalBytes
-      emittedBytes := row.beforeBytesEmitted
-      creditQuanta := row.beforeCreditQuanta }
-  let expected := Rate.tick before row.currentPacketSizeBytes row.key.timeNs row.stopTimeNs
-  require row.srcLine ((row.beforeStatus == .scheduled) == (expected.emittedBytes > 0))
-    "rate status disagrees with available credit"
-  let emittedPacket := if expected.emittedBytes = 0 then 0 else 1
-  require row.srcLine
-    (row.afterPacketsEmitted = row.beforePacketsEmitted + emittedPacket)
-    "rate packet counter mismatch"
-  require row.srcLine
-    (row.afterBytesEmitted = expected.state.emittedBytes &&
-      row.afterCreditQuanta = expected.state.creditQuanta && row.afterStatus = expected.nextStatus)
-    "rate after-state mismatch"
-  let expectedTime := expected.nextTimeNs.getD row.beforeNextTimeNs
-  require row.srcLine (row.afterNextTimeNs = expectedTime) "rate next deadline mismatch"
-
-def canonicalize (rows : List Row) : Except String (List Row) := do
-  let sorted := rows.toArray.qsort (fun a b => decide (a.key < b.key)) |>.toList
-  let rec check : List Row → Except String Unit
-    | [] | [_] => pure ()
-    | first :: second :: rest => do
-        require second.srcLine (first.key < second.key) "duplicate canonical event key"
-        check (second :: rest)
-  check sorted
-  pure sorted
-
-def checkRows (rows : List Row) : Except String Unit := do
-  let rows ← canonicalize rows
-  let rec continuity (previous : List Row) : List Row → Except String Unit
-    | [] => pure ()
-    | row :: rest => do
-        match previous.find? (sameSource · row) with
-        | none => pure ()
-        | some prior =>
-            require row.srcLine (sameConfig prior row)
-              s!"rate config discontinuity for source (node_id={row.nodeId}, flow_id={row.flowId})"
-            require row.srcLine (continuous prior row)
-              s!"rate state discontinuity for source (node_id={row.nodeId}, flow_id={row.flowId})"
-        continuity (row :: previous.filter (fun prior => !sameSource prior row)) rest
-  continuity [] rows
-  for row in rows do checkRow row
-
-def parseCsv (content : String) : Except String (List Row) :=
-  parseCsvRows content
-    ["time_ns", "event_phase", "event_origin_node", "event_origin_sequence", "node_id",
-     "flow_id", "payload_id", "stop_time_ns", "current_packet_size_bytes",
-     "pacing_interval_ns", "packet_size_bytes", "total_bytes",
-     "rate_numerator_bits_per_second", "rate_denominator", "before_packets_emitted",
-     "before_bytes_emitted", "before_credit_quanta", "before_status", "before_next_time_ns",
-     "after_packets_emitted", "after_bytes_emitted", "after_credit_quanta", "after_status",
-     "after_next_time_ns"]
-    parseRow
-
-end RateLog
 
 namespace PfcLog
 
@@ -701,9 +537,9 @@ def recordCover (coverage : CoverageState) (row : Row) : CoverageState :=
     let wraps := (row.beforeCurrentClass + row.scanSteps) / row.classCount
     let coverage :=
       if row.scanSteps = 0 then covHit coverage "scan_steps_zero"
-      else if wraps = 0 then covHit coverage "scan_advance_no_wrap"
-      else if wraps = 1 then covHit coverage "single_wrap_grant"
-      else covHit coverage "multi_wrap_grant"
+      else if wraps = 0 then covHit coverage "scan_moves_without_wrap"
+      else if wraps = 1 then covHit coverage "scan_wraps_once"
+      else covHit coverage "scan_wraps_multiple_times"
     let selected := row.afterCurrentClass
     let nonempty := row.eligiblePackets.any fun q =>
       q.id != row.selectedPayload && packetClass q row.classCount == selected

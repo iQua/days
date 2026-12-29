@@ -267,20 +267,6 @@ impl PlannerCapacityContext {
                             1
                         }
                     },
-                    FlowGeneratorKind::Rate(rate) => {
-                        crate::device_sizing::finite_generator_minimum_packet_size(
-                            rate.total_bytes,
-                            generator.bytes_emitted,
-                            rate.packet_size_bytes,
-                        )
-                    }
-                    FlowGeneratorKind::Dcqcn(dcqcn) => {
-                        crate::device_sizing::finite_generator_minimum_packet_size(
-                            dcqcn.rate.total_bytes,
-                            generator.bytes_emitted,
-                            dcqcn.rate.packet_size_bytes,
-                        )
-                    }
                     FlowGeneratorKind::Roce(_)
                     | FlowGeneratorKind::Swift(_)
                     | FlowGeneratorKind::Hpcc(_) => crate::device_sizing::ROCE_MIN_PACKET_BYTES,
@@ -535,25 +521,6 @@ impl PlannerCapacityContext {
         self.minimum_packet_sizes[flow][usize::from(!packet_kind.is_data())]
     }
 
-    /// Whether the flow's source generator is a DCQCN reaction point.
-    pub(crate) fn dcqcn_generator(&self, image: &SimulationImage, flow: usize) -> bool {
-        #[cfg(any(test, feature = "planner-test-hooks"))]
-        if self.mode == PlannerCapacityMode::Legacy {
-            return image
-                .host_states
-                .iter()
-                .flat_map(|state| &state.generators)
-                .find(|generator| generator.flow.0 as usize == flow)
-                .is_some_and(|generator| matches!(generator.kind, FlowGeneratorKind::Dcqcn(_)));
-        }
-        self.flow_to_generator[flow].is_some_and(|location| {
-            matches!(
-                image.host_states[location.host].generators[location.generator].kind,
-                FlowGeneratorKind::Dcqcn(_)
-            )
-        })
-    }
-
     /// Whether the flow's source generator is a RoCE or HPCC queue pair.
     pub(crate) fn roce_generator(&self, image: &SimulationImage, flow: usize) -> bool {
         #[cfg(any(test, feature = "planner-test-hooks"))]
@@ -610,8 +577,6 @@ impl PlannerCapacityContext {
         match image.host_states[location.host].generators[location.generator].kind {
             FlowGeneratorKind::Tcp(tcp) => Some(tcp),
             FlowGeneratorKind::Constant(_)
-            | FlowGeneratorKind::Rate(_)
-            | FlowGeneratorKind::Dcqcn(_)
             | FlowGeneratorKind::Roce(_)
             | FlowGeneratorKind::Swift(_)
             | FlowGeneratorKind::Hpcc(_) => None,
@@ -1088,20 +1053,6 @@ fn precompute_minimum_packet_sizes(
                     1
                 }
             },
-            FlowGeneratorKind::Rate(rate) => {
-                crate::device_sizing::finite_generator_minimum_packet_size(
-                    rate.total_bytes,
-                    generator.bytes_emitted,
-                    rate.packet_size_bytes,
-                )
-            }
-            FlowGeneratorKind::Dcqcn(dcqcn) => {
-                crate::device_sizing::finite_generator_minimum_packet_size(
-                    dcqcn.rate.total_bytes,
-                    generator.bytes_emitted,
-                    dcqcn.rate.packet_size_bytes,
-                )
-            }
             FlowGeneratorKind::Roce(_)
             | FlowGeneratorKind::Swift(_)
             | FlowGeneratorKind::Hpcc(_) => crate::device_sizing::ROCE_MIN_PACKET_BYTES,
@@ -1117,16 +1068,14 @@ fn precompute_minimum_packet_sizes(
     minimums
 }
 
-/// The size of the feedback packet a generator's flow creates at runtime: the TCP ACK or the DCQCN
-/// CNP. Open-loop generators create none.
+/// Minimum feedback size for TCP and queue pairs. A constant source generates no feedback.
 fn generated_feedback_size(kind: FlowGeneratorKind) -> Option<u64> {
     match kind {
         FlowGeneratorKind::Tcp(tcp) => Some(tcp.ack_size_bytes),
-        FlowGeneratorKind::Dcqcn(dcqcn) => Some(dcqcn.cnp_size_bytes),
         FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Swift(_) | FlowGeneratorKind::Hpcc(_) => {
             Some(crate::device_sizing::ROCE_MIN_PACKET_BYTES)
         }
-        FlowGeneratorKind::Constant(_) | FlowGeneratorKind::Rate(_) => None,
+        FlowGeneratorKind::Constant(_) => None,
     }
 }
 
@@ -1218,20 +1167,6 @@ fn legacy_minimum_packet_size(
                                     1
                                 }
                             },
-                            FlowGeneratorKind::Rate(rate) => {
-                                crate::device_sizing::finite_generator_minimum_packet_size(
-                                    rate.total_bytes,
-                                    generator.bytes_emitted,
-                                    rate.packet_size_bytes,
-                                )
-                            }
-                            FlowGeneratorKind::Dcqcn(dcqcn) => {
-                                crate::device_sizing::finite_generator_minimum_packet_size(
-                                    dcqcn.rate.total_bytes,
-                                    generator.bytes_emitted,
-                                    dcqcn.rate.packet_size_bytes,
-                                )
-                            }
                             FlowGeneratorKind::Roce(_)
                             | FlowGeneratorKind::Swift(_)
                             | FlowGeneratorKind::Hpcc(_) => {
@@ -1256,8 +1191,6 @@ fn legacy_tcp_generator(image: &SimulationImage, flow: usize) -> Option<TcpGener
         .and_then(|generator| match generator.kind {
             FlowGeneratorKind::Tcp(tcp) => Some(tcp),
             FlowGeneratorKind::Constant(_)
-            | FlowGeneratorKind::Rate(_)
-            | FlowGeneratorKind::Dcqcn(_)
             | FlowGeneratorKind::Roce(_)
             | FlowGeneratorKind::Swift(_)
             | FlowGeneratorKind::Hpcc(_) => None,
@@ -1374,6 +1307,83 @@ fn legacy_source_queue_packet_bound(
     }
 }
 
+/// The observation bound and extra TCP execution transitions for both device planners.
+pub(crate) fn derived_transition_bound(
+    image: &SimulationImage,
+    counts: &[usize],
+    has_pfc: bool,
+    has_credit: bool,
+    exclusive_horizon_ns: Option<u64>,
+    first_event_ns: Option<u64>,
+) -> (usize, usize) {
+    let pfc_frames = if has_pfc {
+        crate::device_pfc::pfc_frame_transition_bound(image, counts)
+    } else if has_credit {
+        crate::device_credit::credit_frame_transition_bound(image, counts)
+    } else {
+        0
+    };
+    let network = image
+        .flows
+        .iter()
+        .enumerate()
+        .map(|(index, flow)| {
+            counts[index].saturating_mul(1_usize.saturating_add(
+                3_usize.saturating_mul(flow.route.len().max(flow.reverse_route.len())),
+            ))
+        })
+        .fold(
+            image
+                .initial_events
+                .len()
+                .saturating_add(1)
+                .saturating_add(pfc_frames),
+            usize::saturating_add,
+        );
+    let mut tcp_execution = 0_usize;
+    let event_bound = image
+        .host_states
+        .iter()
+        .flat_map(|state| &state.generators)
+        .fold(network, |bound, generator| match generator.kind {
+            FlowGeneratorKind::Roce(roce) => bound
+                .saturating_add(crate::device_mechanism::roce_transition_bound(
+                    image, generator, roce,
+                ))
+                .saturating_add(1),
+            FlowGeneratorKind::Swift(swift) => bound
+                .saturating_add(crate::device_mechanism::swift_transition_bound(
+                    image, generator, swift,
+                ))
+                .saturating_add(1),
+            FlowGeneratorKind::Hpcc(hpcc) => bound
+                .saturating_add(crate::device_mechanism::sender_transition_bound(
+                    image,
+                    generator,
+                    &hpcc.pacer,
+                    hpcc.pacer_armed,
+                    hpcc.rto_ns,
+                ))
+                .saturating_add(1),
+            FlowGeneratorKind::Tcp(tcp) => {
+                tcp_execution = tcp_execution.saturating_add(
+                    crate::device_sizing::tcp_execution_transition_bound(
+                        image,
+                        generator,
+                        tcp,
+                        counts[generator.flow.0 as usize],
+                        first_event_ns,
+                        exclusive_horizon_ns,
+                        has_pfc || has_credit,
+                    ),
+                );
+                bound
+            }
+            FlowGeneratorKind::Constant(_) => bound,
+        });
+    (event_bound, tcp_execution)
+}
+
 /// Per-flow packet counts that bound the Full-observation records of the run actually
 /// requested, in `flow_packet_counts`'s form (`totals` with feedback included, and `feedback`).
 ///
@@ -1386,7 +1396,7 @@ fn legacy_source_queue_packet_bound(
 /// The bound, per flow:
 /// - **Initial packets** (routed and live, counted exactly as `flow_packet_counts` counts them)
 ///   are kept whole.
-/// - **Paced emissions:** two packets of a constant, rate or DCQCN source are at least one pacing
+/// - **Paced emissions:** two packets of a constant source are at least one pacing
 ///   interval apart, and two packets of a queue pair at least the time of a full packet at its
 ///   highest rate. None precedes the image's earliest pending event, since a sender without a tick
 ///   moves only at an event. Between `lo = max(next tick, earliest event)` and the planning end
@@ -1394,7 +1404,7 @@ fn legacy_source_queue_packet_bound(
 ///   `(end - lo) / interval + 1` packets; one more covers a packet that the card held back. A
 ///   generator past its sending states sends none.
 /// - **TCP** senders have no pacing grid: their whole-run count stands.
-/// - **Feedback** is at most one packet per data packet for TCP, DCQCN and queue pairs (the
+/// - **Feedback** is at most one packet per data packet for TCP and queue pairs (the
 ///   whole-run counts use the same rule), plus the feedback already in flight.
 ///
 /// Each count is the minimum of this bound and the whole-run count, so an image whose run ends at
@@ -1450,10 +1460,6 @@ pub(crate) fn observation_packet_counts(
             FlowGeneratorKind::Constant(constant) => {
                 (status == GeneratorStatus::Scheduled).then_some((next, constant.interval_ns))
             }
-            FlowGeneratorKind::Rate(rate) => sending.then_some((next, rate.pacing_interval_ns)),
-            FlowGeneratorKind::Dcqcn(dcqcn) => {
-                sending.then_some((next, dcqcn.rate.pacing_interval_ns))
-            }
             FlowGeneratorKind::Roce(RoceGenerator {
                 pacer, pacer_armed, ..
             })
@@ -1475,7 +1481,6 @@ pub(crate) fn observation_packet_counts(
         if matches!(
             generator.kind,
             FlowGeneratorKind::Tcp(_)
-                | FlowGeneratorKind::Dcqcn(_)
                 | FlowGeneratorKind::Roce(_)
                 | FlowGeneratorKind::Swift(_)
                 | FlowGeneratorKind::Hpcc(_)
@@ -1542,62 +1547,16 @@ pub(crate) fn derived_observation_capacities(
             capacities[flow.source.0 as usize].saturating_add(data_count);
         capacities[flow.target.0 as usize] =
             capacities[flow.target.0 as usize].saturating_add(feedback_count);
-        if let Some(spray) = image.spray.as_deref() {
-            let sf = &spray.flows[index];
-            if sf.routed && data_count != 0 {
-                let mut hops = Vec::new();
-                crate::spray::collect_pair_forward_hops(
-                    &spray.fabric,
-                    sf.src_slot as usize,
-                    sf.dst_slot as usize,
-                    &mut hops,
-                );
-                for &(link_id, next_link) in &hops {
-                    let producer = image.links[link_id.0 as usize].source.0 as usize;
-                    capacities[producer] =
-                        capacities[producer].saturating_add(data_count.saturating_mul(2));
-                    let target = next_link
-                        .map_or(flow.target, |next| image.links[next.0 as usize].source)
-                        .0 as usize;
-                    capacities[target] = capacities[target].saturating_add(data_count);
-                }
+        for (reply, count) in [(false, data_count), (true, feedback_count)] {
+            for (link, target) in image.route_hops(flow, reply) {
+                let producer = image.links[link.0 as usize].source.0 as usize;
+                capacities[producer] = capacities[producer].saturating_add(count.saturating_mul(2));
+                let arrival = &mut capacities[target.0 as usize];
+                *arrival = arrival.saturating_add(count);
             }
-        } else {
-            add_route_observation_capacities(
-                image,
-                &flow.route,
-                flow.target,
-                data_count,
-                &mut capacities,
-            );
         }
-        add_route_observation_capacities(
-            image,
-            &flow.reverse_route,
-            flow.source,
-            feedback_count,
-            &mut capacities,
-        );
     }
     capacities
-}
-
-fn add_route_observation_capacities(
-    image: &SimulationImage,
-    route: &[crate::LinkId],
-    terminal: crate::NodeId,
-    packet_count: usize,
-    capacities: &mut [usize],
-) {
-    for (step, link_id) in route.iter().enumerate() {
-        let producer = image.links[link_id.0 as usize].source.0 as usize;
-        capacities[producer] = capacities[producer].saturating_add(packet_count.saturating_mul(2));
-        let target = route
-            .get(step + 1)
-            .map_or(terminal, |next| image.links[next.0 as usize].source)
-            .0 as usize;
-        capacities[target] = capacities[target].saturating_add(packet_count);
-    }
 }
 
 #[cfg(test)]
@@ -1647,7 +1606,6 @@ mod tests {
             generators: vec![],
             stages: vec![],
             tcp_receivers: crate::TcpReceivers::new(),
-            dcqcn_receivers: None,
             roce_receivers: None,
             roce_selective: None,
             swift_receivers: None,

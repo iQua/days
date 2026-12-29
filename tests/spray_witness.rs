@@ -9,7 +9,7 @@
 //!    `send_ordinal` past the segment count and matching the uninterrupted run byte-for-byte.
 //!
 //! Validates every cut through `days_executor::validate`, checks the capture against the Lean
-//! kernel witness (`tests/CheckSpray.lean`), and verifies 3 negative corruptions are rejected.
+//! kernel witness (`tests/CheckSpray.lean`), and verifies 5 negative corruptions are rejected.
 //! LeanGuard CSV replay (`days_mechanisms_check spray`) is tested in `tests/leanguard_run_days.rs`.
 
 use std::collections::BTreeMap;
@@ -21,7 +21,7 @@ use days::scenario::compile_config_with_route_workers;
 use days::topos::route::RouteWorkers;
 use days_executor::{
     Backend, FifoTransitionKind, FlowGeneratorKind, MechanismTransitionRecord, ObservationMode,
-    RunResult, SimulationImage, SprayImage, run_scalar_with_observations, validate,
+    PacketKind, RunResult, SimulationImage, SprayImage, run_scalar_with_observations, validate,
 };
 use serde_json::{Value, json};
 
@@ -118,9 +118,65 @@ fn run_checker(capture: &Value) -> std::process::Output {
         .unwrap()
 }
 
-#[test]
-#[ignore = "run by proofs/check.sh with the Lean proof package"]
-fn spray_witness() {
+/// A single lossless pair sends each segment once. Read paths from the queues,
+/// then match replies to sends by the trigger in the selective ACK header.
+fn reply_capture() -> Value {
+    let image = lower_temp("replies", include_str!("sprayed_pair.toml"));
+    let run = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
+    let spray = run.spray.as_ref().unwrap();
+    let mut paths = BTreeMap::new();
+    for record in &run.diagnostics.as_ref().unwrap().mechanism_transitions {
+        let MechanismTransitionRecord::Fifo(row) = record else {
+            continue;
+        };
+        if row.kind == FifoTransitionKind::Enqueue {
+            let slot = image.nodes[row.node.0 as usize].state_slot;
+            let switch = image.switch_states[slot as usize].physical_switch;
+            paths
+                .entry(row.packet.payload)
+                .or_insert_with(Vec::new)
+                .push(switch);
+        }
+    }
+    let mut sends = BTreeMap::new();
+    let mut replies = BTreeMap::new();
+    for packet in &run.observed_packets {
+        let choice = spray
+            .observed_choices
+            .iter()
+            .find(|p| p.payload == packet.id)
+            .unwrap();
+        let path = &paths[&packet.id];
+        let (rows, ordinal) = match packet.kind {
+            PacketKind::RoceData(data) => (&mut sends, data.psn / 1000),
+            PacketKind::RoceSelectiveAck(ack) => (
+                &mut replies,
+                (ack.acknowledgment / 1000)
+                    .checked_add_signed(i64::from(ack.trigger_offset))
+                    .unwrap(),
+            ),
+            other => panic!("unexpected packet {other:?}"),
+        };
+        assert!(rows.insert(ordinal, (choice.value, path)).is_none());
+    }
+    assert_eq!((sends.len(), replies.len()), (8, 8));
+    for (ordinal, (choice, path)) in &sends {
+        let (echo, back) = replies[ordinal];
+        assert_eq!(*choice, echo);
+        assert_eq!(path.len(), 5);
+        assert!(path.iter().rev().eq(back.iter()));
+    }
+    json!({
+        "seed": image.seed,
+        "flowKey": spray.flows[0].flow_key,
+        "choices": sends.values().map(|(v,_)| v).collect::<Vec<_>>(),
+        "echoes": replies.values().map(|(v,_)| v).collect::<Vec<_>>(),
+        "sendPaths": sends.values().map(|(_,p)| p).collect::<Vec<_>>(),
+        "replyPaths": replies.values().map(|(_,p)| p).collect::<Vec<_>>()
+    })
+}
+
+fn capture() -> Value {
     // 1) Non-power-of-two fanout: k=6 FatTree (width=3, m=9) over 2 full epochs (18 packets)
     //    and SpectrumX Rail (asws=4, psws=3, m=3) over 2 full epochs (6 packets).
     let k6_toml = r#"
@@ -295,86 +351,26 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
 
     // 2) Feedback mode with all paths penalized (fifo_count == 3 of E=3) triggering saturation
     //    bypass and still completing all sends across an unedited cut.
-    let fb_toml = r#"
-seed = 101
-duration = 0.001
-
-[topology]
-category = "SpectrumX"
-
-[topology.spectrum_x]
-gpus = 8
-gpus_per_server = 4
-nics_per_asw = 1
-psws = 3
-gpu_type = "H100"
-nic_rate_bps = 10000000000
-uplink_rate_bps = 10000000000
-nvlink_rate_bps = 400000000000
-link_delay_ns = 100
-nvlink_delay_ns = 25
-
-[switch]
-capacity = 64
-discipline = "FIFO"
-drop = "TailDrop"
-ecn_capacity_bytes = 64000
-ecn = { kmin_bytes = 1000, kmax_bytes = 1000, pmax = 1 }
-
-[routing]
-policy = "Spray"
-spray = "feedback"
-entropy_count = 3
-hold_ns = 100000
-saturated_pct = 100
-
-[[flow]]
-flow_type = "DCQCN"
-graph = [[0, 4]]
-[flow.traffic]
-initial_delay = 0.0
-size = 40000
-arr_dist = { type = "Uniform", low = 1, high = 1 }
-pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
-[flow.traffic.dcqcn]
-rate_gbps = 10.0
-min_rate_gbps = 2.0
-max_rate_gbps = 10.0
-cnp_interval_ns = 100
-g = 0.0625
-ai_rate_gbps = 0.5
-hai_rate_gbps = 1.0
-
-[[flow]]
-flow_type = "DCQCN"
-graph = [[1, 4]]
-[flow.traffic]
-initial_delay = 0.0
-size = 40000
-arr_dist = { type = "Uniform", low = 1, high = 1 }
-pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
-[flow.traffic.dcqcn]
-rate_gbps = 10.0
-min_rate_gbps = 2.0
-max_rate_gbps = 10.0
-cnp_interval_ns = 100
-g = 0.0625
-ai_rate_gbps = 0.5
-hai_rate_gbps = 1.0
-"#;
+    let fb_toml = include_str!("fixtures/spray_feedback.toml");
     let img_fb = lower_temp("feedback_sat", fb_toml);
     let full_fb = run_scalar_with_observations(&img_fb, None, ObservationMode::Summary).unwrap();
     assert_eq!(full_fb.summary.received_packets, 80);
 
-    // Cut at t = 25_000 ns where all 3 EVs are penalized on flow 0 (saturated bypass active).
-    let fb_cut_time = 25_000_u64;
+    // All three choices are penalized with another ECN echo in flight.
+    let fb_cut_time = 15_000_u64;
     let cut_fb =
         run_scalar_with_observations(&img_fb, Some(fb_cut_time), ObservationMode::Summary).unwrap();
+    assert!(
+        cut_fb.resident_packets.iter().any(|packet| {
+            matches!(packet.kind, PacketKind::RoceSelectiveAck(ack) if ack.ce_echo)
+        })
+    );
     let cut_fb_img = checkpoint_from(&img_fb, &cut_fb);
     validate(&cut_fb_img, Backend::Scalar).expect("feedback cut validates");
     let resumed_fb =
         run_scalar_with_observations(&cut_fb_img, None, ObservationMode::Summary).unwrap();
     assert_eq!(resumed_fb.host_states, full_fb.host_states);
+    assert_eq!(resumed_fb.switch_states, full_fb.switch_states);
     assert_eq!(resumed_fb.spray, full_fb.spray);
 
     let cut_fb_spray = cut_fb.spray.as_deref().unwrap();
@@ -516,7 +512,8 @@ ack_size_bytes = 64
         })
         .collect();
 
-    let capture = json!({
+    json!({
+        "replyRun": reply_capture(),
         "fatTree": fabric_capture(&img_k6),
         "rail": fabric_capture(&img_rail),
         "permuteRun": {
@@ -539,7 +536,7 @@ ack_size_bytes = 64
         "feedbackCut": {
             "cutTimeNs": fb_cut_time,
             "entropyCount": 3,
-            "holdNs": 100000,
+            "holdNs": 10000,
             "saturatedPct": 100,
             "flowId": sat_flow_idx as u64,
             "cutOrdinal": sat_sf.send_ordinal,
@@ -563,7 +560,22 @@ ack_size_bytes = 64
             "finalOrdinals": final_ordinals,
             "finalAckedBytes": final_acked,
         },
-    });
+    })
+}
+
+#[test]
+fn replies_and_retries_across_cuts() {
+    let capture = capture();
+    println!(
+        "replies={} retry={}",
+        capture["replyRun"], capture["retryCut"]
+    );
+}
+
+#[test]
+#[ignore = "run by proofs/check.sh with the Lean proof package"]
+fn spray_witness() {
+    let capture = capture();
     println!("capture={capture}");
 
     let expected = "PASS spray witness: non-power-of-two fanout, all-paths-penalized saturation bypass, and retry across cut";
@@ -578,7 +590,8 @@ ack_size_bytes = 64
 
     // 5) Negative corruption checks: every corrupted capture must be rejected by CheckSpray.lean!
     let mut bad_rank = capture.clone();
-    bad_rank["permuteRun"]["observedRanks"][0] = json!((observed_ranks[0] + 1) % 9);
+    bad_rank["permuteRun"]["observedRanks"][0] =
+        json!((capture["permuteRun"]["observedRanks"][0].as_u64().unwrap() + 1) % 9);
     let r1 = run_checker(&bad_rank);
     assert!(
         !r1.status.success(),
@@ -610,5 +623,11 @@ ack_size_bytes = 64
         !r4.status.success(),
         "a corrupted link table entry must be rejected"
     );
-    println!("PASS spray negative corruption checks: 4 of 4 rejected");
+    let mut bad_reply = capture.clone();
+    bad_reply["replyRun"]["replyPaths"][0][2] = json!(999);
+    assert!(
+        !run_checker(&bad_reply).status.success(),
+        "a different core on the reply must be rejected"
+    );
+    println!("PASS spray negative corruption checks: 5 of 5 rejected");
 }

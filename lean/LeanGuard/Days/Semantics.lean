@@ -77,73 +77,6 @@ def rampDecision
 
 end Aqm
 
-namespace Rate
-
-inductive Status
-  | scheduled
-  | blocked
-  | finished
-  | stopped
-  deriving DecidableEq, Repr
-
-structure State where
-  rateNumeratorBitsPerSecond : Nat
-  rateDenominator : Nat
-  pacingIntervalNs : Nat
-  packetSizeBytes : Nat
-  totalBytes : Nat
-  emittedBytes : Nat
-  creditQuanta : Nat
-  deriving DecidableEq, Repr
-
-structure TickResult where
-  state : State
-  emittedBytes : Nat
-  nextPacketBytes : Nat
-  nextStatus : Status
-  nextTimeNs : Option Nat
-  deriving DecidableEq, Repr
-
-def packetCost (state : State) (sizeBytes : Nat) : Nat :=
-  sizeBytes * 8 * state.rateDenominator * 1_000_000_000
-
-def tickCredit (state : State) : Nat :=
-  state.rateNumeratorBitsPerSecond * state.pacingIntervalNs
-
-def tick
-    (state : State)
-    (currentPacketBytes timeNs stopTimeNs : Nat) : TickResult :=
-  let credit := state.creditQuanta + tickCredit state
-  let emitted := if packetCost state currentPacketBytes ≤ credit then currentPacketBytes else 0
-  let credit := if emitted = 0 then credit else credit - packetCost state emitted
-  let emittedTotal := state.emittedBytes + emitted
-  let state := { state with emittedBytes := emittedTotal, creditQuanta := credit }
-  if state.totalBytes ≤ emittedTotal then
-    { state
-      emittedBytes := emitted
-      nextPacketBytes := 0
-      nextStatus := .finished
-      nextTimeNs := none }
-  else
-    let nextBytes := min state.packetSizeBytes (state.totalBytes - emittedTotal)
-    let nextTime := timeNs + state.pacingIntervalNs
-    if stopTimeNs < nextTime then
-      { state
-        emittedBytes := emitted
-        nextPacketBytes := nextBytes
-        nextStatus := .stopped
-        nextTimeNs := some nextTime }
-    else
-      let nextCredit := credit + tickCredit state
-      { state
-        emittedBytes := emitted
-        nextPacketBytes := nextBytes
-        nextStatus :=
-          if packetCost state nextBytes ≤ nextCredit then .scheduled else .blocked
-        nextTimeNs := some nextTime }
-
-end Rate
-
 namespace Pfc
 
 structure ThresholdState where
@@ -194,10 +127,13 @@ private def classHeads (count : Nat) (eligible : List Packet) : Array (Option Pa
   eligible.foldr (fun p heads => heads.setIfInBounds (packetClass p count) (some p))
     (Array.replicate count none)
 
-/-- Shreedhar–Varghese DRR. The first visit able to pay a head is determined
-by its shortfall in quanta and the cursor. Across a wrap a paused class keeps
-its credit and a class that can already pay its head gets no further grant.
-The selected class loses any residual credit only on physical drain. -/
+/-- Shreedhar–Varghese DRR, with the classes visited in index order. `cursor` is
+the class whose visit is under way. It keeps the turn while its credit pays for
+its next packet. Otherwise the pointer moves on, one class at a time, and each
+class with an eligible packet gets its quantum when the pointer arrives. If its
+credit already pays for that packet, which only a pause can cause, it spends the
+credit first and gets no quantum at this arrival. `move` counts the moves of the pointer up to the
+service. The selected class loses any residual credit only on physical drain. -/
 def Drr.schedule (line : Nat) (quanta deficits : List Nat) (cursor : Nat)
     (waiting eligible : List Packet) : Except String (Packet × Nat × List Nat × Nat) := do
   let n := quanta.length
@@ -205,26 +141,27 @@ def Drr.schedule (line : Nat) (quanta deficits : List Nat) (cursor : Nat)
   let heads := classHeads n eligible
   let quanta := quanta.toArray
   let credit := deficits.toArray
+  -- The first arrival at class i: 1 for the class after the cursor, n for the cursor itself.
+  let arrival := fun i => (i + n - cursor - 1) % n + 1
   let mut first : Option (Nat × Packet) := none
   for i in [:n] do
     let some p := heads[i]! | continue
     let grants := (p.sizeBytes - credit[i]! + quanta[i]! - 1) / quanta[i]!
-    let wraps := max grants (if i < cursor then 1 else 0)
-    let visit := wraps * n + i
-    if first.all (fun (best, _) => visit < best) then first := some (visit, p)
-  let some (visit, p) := first | throw s!"line {line}: DRR schedule with no eligible packet"
-  let wraps := visit / n
-  let selected := visit % n
+    let move := if i = cursor && grants = 0 then 0 else arrival i + (grants - 1) * n
+    if first.all (fun (best, _) => move < best) then first := some (move, p)
+  let some (move, p) := first | throw s!"line {line}: DRR schedule with no eligible packet"
+  let selected := (cursor + move) % n
   let mut after := credit
   for i in [:n] do
     let some head := heads[i]! | continue
     if credit[i]! < head.sizeBytes then
-      let available := credit[i]! + wraps * quanta[i]!
+      let arrivals := (move + n - arrival i) / n
+      let available := credit[i]! + arrivals * quanta[i]!
       require line (available < 2^64) "DRR deficit overflow before service"
       after := after.set! i available
   let nonempty := waiting.any (fun q => q.id != p.id && packetClass q n == selected)
   after := after.set! selected (if nonempty then after[selected]! - p.sizeBytes else 0)
-  return (p, selected, after.toList, visit - cursor)
+  return (p, selected, after.toList, move)
 
 /-- WRR visits classes cyclically, resetting the packet quota on leaving a
 class. Even if every quota has been spent, one more cycle suffices. -/

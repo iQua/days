@@ -60,7 +60,8 @@ def parse (get : String → Except String String) : Except String State := do
   | _, _ => throw s!"unknown scheduler or invalid cursor: {kind}"
 
 def State.fresh : State → Bool
-  | .drr _ i counts | .wrr _ i counts => i == 0 && counts.all (· == 0)
+  | .drr _ i counts => i + 1 == counts.length && counts.all (· == 0)
+  | .wrr _ i counts => i == 0 && counts.all (· == 0)
   | .wfq w clock tags => clock == Wfq.initial w.length && tags.isEmpty
   | _ => true
 

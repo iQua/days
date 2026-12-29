@@ -26,7 +26,7 @@ worker when the record arrives. In between other calls run, and they keep the li
 /-- Without spraying, the route of a packet is that of its flow. -/
 theorem route_same {x g : State} {packet : Packet} {t : event.NodeId} (net : x.image = g.image) (plain : g.image.spray = none) :
     scalar.TransitionState.packet_egress_link x packet t = scalar.TransitionState.packet_egress_link g packet t := by
-  unfold scalar.TransitionState.packet_egress_link scalar.TransitionState.flow scalar.TransitionState.spray_decoded_data_path
+  unfold scalar.TransitionState.packet_egress_link scalar.TransitionState.flow scalar.TransitionState.spray_decoded_path
   simp only [net, plain]
 
 theorem egress_links {v v' : alloc.vec.Vec image.SwitchQueueState} (alike : v'.val.map (·.egress_link) = v.val.map (·.egress_link)) (link : event.LinkId) (i : Usize) :
@@ -156,8 +156,7 @@ theorem install_ahead {t : Node} {packet : Packet} {rec : hpcc.HpccPacketInt} (A
     have full := A.hosts.full _ _ E.state
     obtain ⟨⟨o, put⟩, lend, run⟩ := bound run
     unfold image.HostState.hpcc_state_mut at lend
-    cases s with
-    | mk f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 pfc f12 f13 f14 f15 f16 =>
+    obtain ⟨base, pfc, rfl⟩ := host_link s
     cases pfc with
     | none => cases same lend; simp at run
     | some l =>
@@ -166,14 +165,14 @@ theorem install_ahead {t : Node} {packet : Packet} {rec : hpcc.HpccPacketInt} (A
     obtain ⟨_, _, P⟩ := purse_follow (F := W.host (home t).val) full z lend' trivial
     have done : ∀ {l' : image.HostPfcState} {u v : Telemetry}, hpcc.live_int_insert u rec = ok (true, v) → Full (W.host (home t).val) u.val →
         (∀ F', thin F' v = thin (W.host (home t).val) u → thinPfc F' l' = thinPfc (W.host (home t).val) l) → records l'.extra = v.val →
-        g' = { g with hosts := back (some (⟨f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, some l', f12, f13, f14, f15, f16⟩, i)) } →
+        g' = { g with hosts := back (some ({ base with pfc := some l' }, i)) } →
         ∃ W', Posts g.image W t packet rec W' ∧ Beside W' g.image g' k := fun {l' u v} insert f thins has eq => by
       subst eq
       obtain ⟨gone, S⟩ := insert_away (F' := more (W.host (home t).val) rec) f insert fun _ => rfl
       refine ⟨_, .host kind (none_due f insert), ⟨?_, A.switches, A.rest⟩, whole, rfl⟩
       refine A.hosts.away E (fun m ne => ite_eq_right ne) ?_ ?_
       · dsimp only; rw [ite_eq_left rfl]
-        exact congrArg (fun l => image.HostState.mk f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 l f12 f13 f14 f15 f16) (congrArg some (thins _ gone))
+        exact congrArg (fun l => { base with pfc := l }) (congrArg some (thins _ gone))
       · dsimp only [linkRecords]; rw [ite_eq_left rfl, has]; exact S
     cases P with
     | bare => cases same lend; simp at run

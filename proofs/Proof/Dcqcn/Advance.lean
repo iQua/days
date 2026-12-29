@@ -1,8 +1,7 @@
 import Proof.Dcqcn.Freeze
 
-/-! The controller side of a DCQCN pacing tick at the Rust level: the advance through
-`scalar::dcqcn_materialize` and the freeze through `settle` at the same bound, with the counts
-added in `u64`. -/
+/-! The queue pair advances its controller through `scalar::dcqcn_materialize`.
+A freeze settles the controller at the same bound. The combined counts fit in `u64`. -/
 
 namespace DcqcnProof
 
@@ -10,7 +9,7 @@ open Aeneas Aeneas.Std Result RustTime RustTime.dcqcn LeanGuard.Days.Dcqcn
 
 theorem counts_zero : counts zeroAdvance = {} := rfl
 
-/-- The tick's advance: the controller and counts of `materialize` at the bound, whether or not
+/-- The controller and counts of `materialize` at the bound, whether or not
 an instant was due, with room to add the freeze's alpha ticks. -/
 theorem advance_spec (c : DcqcnController) (b : U64)
     (hv : validConfig (cfg c.config) = true) (ha : c.alpha_q63.val ≤ alphaOne) :

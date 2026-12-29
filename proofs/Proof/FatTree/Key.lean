@@ -12,7 +12,7 @@ def dcqcnOf (d : DcqcnTrafficKey) : Dcqcn :=
   ⟨d.initial_rate_bps.val, d.minimum_rate_bps.val, d.maximum_rate_bps.val,
     d.additive_rate_bps.val, d.hyper_rate_bps.val, d.g_q63.val, d.alpha_interval_ns.val,
     d.decrease_interval_ns.val, d.increase_interval_ns.val, d.fast_recovery_steps.val,
-    d.clamp_target_rate, d.cnp_interval_ns.val, d.pacing_interval_ns.val, d.cnp_priority.val⟩
+    d.clamp_target_rate, d.pacing_interval_ns.val, d.feedback_priority.val⟩
 
 def swiftOf (s : SwiftTrafficKey) : Swift :=
   ⟨s.base_target_ns.val, s.hop_ns.val, s.flow_scale_ns.val, s.min_cwnd_q16.val,
@@ -48,7 +48,6 @@ def kindOf (rs : List RoceTrafficKey) : TrafficKind → Option Kind
   | .Tcp .Reno => some .reno
   | .Tcp .Cubic => some .cubic
   | .Tcp .Dctcp => some .dctcp
-  | .Dcqcn d => some (.dcqcn (dcqcnOf d))
   | .Roce i => rs[i.val]?.map (.roce ∘ roceOf)
 
 def trafficOf (rs : List RoceTrafficKey) (t : TrafficKey) : Option Traffic :=

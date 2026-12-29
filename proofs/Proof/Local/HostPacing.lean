@@ -1,11 +1,9 @@
 import Proof.Local.HostTimeout
-import Proof.Local.HostTick
-import Proof.Dispatch.TickOwner
+import Proof.Local.HostFrame
 
 /-! # A pacing timer expires at a host
 
-The packet of the timer tells what it is for: the next packet of a queue pair, of a DCQCN sender or of a sender with a
-rate, the end of a stage that computes, or the end of a stage that sends a notice. -/
+The packet identifies a queue pair, the end of a compute stage, or the end of a stage that sends a notice. -/
 
 namespace LocalProof
 
@@ -13,9 +11,14 @@ open Aeneas Aeneas.Std Result RustTime DispatchProof
 open DispatchProof.SwitchArm (packets)
 open DispatchProof.Completion (bound same)
 
-variable {n : Node} {A : Owned} {o : State × State} {g l g' x y : State} {S : Bool} {parent : event.Event} {children c : alloc.vec.Vec event.Event}
+variable {n : Node} {A : Owned} {o : State × State} {g l g' : State} {S : Bool} {parent : event.Event} {children c : alloc.vec.Vec event.Event}
 
-/-! ## The other timers -/
+/-- The pacing timer of a queue pair: the sender may join the card, and the host asks its card. -/
+@[agree] theorem pair_tick_agree {flow} (T : Twin n A o g l) (_host : n.kind = .Host) :
+    Agree (Step fun _ _ x y => Alongside n A o x y)
+      (scalar.host.pair.TransitionState.host_pair_tick g n parent flow children) (scalar.host.pair.TransitionState.host_pair_tick l n parent flow children) := by
+  unfold scalar.host.pair.TransitionState.host_pair_tick
+  walk
 
 @[agree] theorem finish_notify_agree {flow causes} (T : Twin n A o g l) :
     Agree (Step fun a b x y => a = b ∧ Twin n A o x.1 y.1 ∧ x.2 = y.2)
@@ -47,37 +50,6 @@ variable {n : Node} {A : Owned} {o : State × State} {g l g' x y : State} {S : B
   have := fun (g l : State) p s (T : Twin n A o g l) mine out => host_terminal_bare (p := p) (s := s) T mine out host
   walk
 
-/-- The same packets wait after a host with the same queue is stored. -/
-theorem waiting_stored {s v : image.HostState} {i j b} (F : HostArm.Entered l.hosts 0#usize s i b) (put : y.hosts = b (some (v, j))) (kept : v.queue = s.queue) :
-    waiting y = waiting l := by
-  rw [waiting_entered F]
-  unfold waiting
-  rw [put, (seat_stored F v j 0).trans (ite_eq_left rfl)]
-  exact congrArg (fun q : Library.Ids => q.contents.map (·.val)) kept
-
-/-- A flow with a sender at this host starts here. -/
-theorem owner_owned {s i b j flow} {owners : Slice (event.FlowId × Usize)} (T : Twin n A o g l) (F : HostArm.Entered l.hosts 0#usize s i b)
-    (run : stage_index.HostStageIndex.generators_of i.index flow = ok (owners, j)) (some' : ¬decide (owners.length = 0) = true) : owns o.1.image n flow = true := by
-  obtain rfl : j = i.index := by
-    unfold stage_index.HostStageIndex.generators_of at run
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨_, _, run⟩ := bound run
-    simp only [stage_index.StageScanProbe.note, bind_ok] at run
-    cases same run; rfl
-  cases list : owners.val with
-  | nil => exact absurd (by simp [Slice.length, list]) some'
-  | cons e _ => exact owned T F (HostArm.owner_first (f := e.1) (position := e.2) run (by rw [list]; rfl))
-
-@[agree] theorem tick_owner_agree {flow s} (T : Twin n A o g l) (now : g.spray = s) :
-    Agree (Step fun a b x y => a = b ∧ owns o.1.image n flow = true ∧ Twin n A o x y ∧ x.spray = s ∧ waiting y = waiting l)
-      (scalar.TransitionState.tick_owner g n flow) (scalar.TransitionState.tick_owner l n flow) := by
-  unfold scalar.TransitionState.tick_owner
-  walk
-  · exact owner_owned T ‹_› ‹_› ‹_›
-  · listed
-  · exact waiting_stored ‹_› rfl rfl
-
 /-! ## The handler -/
 
 /-- A token of a queue pair. -/
@@ -89,14 +61,7 @@ def notice (k : image.PacketKind) : Bool := match k with | .StageNotify => true 
 def tick (SPRAY : Bool) (x : State) (n : Node) (parent : event.Event) (p : Packet) (children : alloc.vec.Vec event.Event) : Result Out :=
   if token p.kind then scalar.host.pair.TransitionState.host_pair_tick x n parent p.flow children
   else if notice p.kind then scalar.host.TransitionState.host_notify_timer SPRAY x n parent p.flow children
-  else do
-    let (r, y) ← scalar.TransitionState.tick_owner x n p.flow
-    match r with
-    | .Err e => ok (.Err e, y, children)
-    | .Ok (kind, position) => match kind with
-      | .Compute => scalar.host.TransitionState.host_compute_timer SPRAY y n parent p.flow children
-      | .Dcqcn => scalar.host.TransitionState.host_dcqcn_pacing_timer SPRAY y n parent p position children
-      | .Rate => scalar.host.TransitionState.host_rate_pacing_timer SPRAY y n parent p position children
+  else scalar.host.TransitionState.host_compute_timer SPRAY x n parent p.flow children
 
 theorem pacing_eq (x : State) :
     scalar.host.TransitionState.dispatch_host_pacing_timer S x n parent children = (do
@@ -108,26 +73,24 @@ theorem pacing_eq (x : State) :
   refine congrArg (Std.bind _) (funext fun r => ?_)
   obtain ⟨id, flow, size, ecn, kind⟩ | e := r
   · forms
-    cases kind <;> simp only [tick, token, notice] <;> forms <;> peel
+    cases kind <;> simp only [tick, token, notice] <;> forms
   · forms
 
 @[agree] theorem tick_agree {p p' : Packet} (T : Twin n A o g l) (host : n.kind = .Host) (near : Near p p')
-    (alike : token p.kind = false → p = p' ∧ p.id = parent.payload ∧ A parent.payload.val ∧ A.first parent.payload.val ∧ picked g.spray parent.payload.val = none)
-    (out : parent.payload.val ∉ waiting l) (on : S = o.1.spray.isSome) :
+    (mine : token p.kind = false → A parent.payload.val ∧ picked g.spray parent.payload.val = none)
+    (out : parent.payload.val ∉ waiting l) :
     Agree (Step fun _ _ x y => Alongside n A o x y) (tick S g n parent p children) (tick S l n parent p' children) := by
-  have kind : p'.kind = p.kind := by obtain ⟨_, rfl, _⟩ := near; rfl
-  unfold tick
-  cases h : token p.kind <;> simp only [kind, h, Bool.false_eq_true, ite_false, ite_true]
-  · obtain ⟨rfl, key, mine, first, bare⟩ := alike h
-    have mine' : A p.id.val := key ▸ mine
-    have first' : A.first p.id.val := key ▸ first
-    have out' : p.id.val ∉ waiting l := key ▸ out
-    walk <;> exact ‹waiting _ = waiting _› ▸ ‹_›
-  · obtain ⟨e, rfl, _⟩ := near
-    exact pair_tick_agree T host
+  obtain ⟨_, rfl, _⟩ := near
+  simp only [tick]
+  cases h : token p.kind
+  · obtain ⟨own, bare⟩ := mine h
+    cases notice p.kind
+    · exact compute_timer_agree T host own out bare rfl
+    · exact notify_timer_agree T host
+  · exact pair_tick_agree T host
 
 /-- **A pacing timer expires at a host.** The call owns the packet of the timer, unless it is the token of a queue pair. -/
-@[agree] theorem pacing_agree (T : Twin n A o g l) (host : n.kind = .Host) (out : parent.payload.val ∉ waiting l) (on : S = o.1.spray.isSome)
+@[agree] theorem pacing_agree (T : Twin n A o g l) (host : n.kind = .Host) (out : parent.payload.val ∉ waiting l) (_on : S = o.1.spray.isSome)
     (mine : ∀ x, packets g parent.payload.val = some x → token x.descriptor.kind = false → A parent.payload.val ∧ A.first parent.payload.val ∧ picked g.spray parent.payload.val = none) :
     Agree (Step fun _ _ x y => Alongside n A o x y)
       (scalar.host.TransitionState.dispatch_host_pacing_timer S g n parent children) (scalar.host.TransitionState.dispatch_host_pacing_timer S l n parent children) := by
@@ -139,11 +102,10 @@ theorem pacing_eq (x : State) :
   obtain ⟨p' | _, readL, two⟩ := bound two
   swap
   · cases same two; exact .right
-  refine tick_agree T host (token_agree T _ _ readG readL _ _ rfl rfl) (fun plain => ?_) out on _ _ one two
+  refine tick_agree T host (token_agree T _ _ readG readL _ _ rfl rfl) (fun plain => ?_) out _ _ one two
   obtain ⟨_, here, rfl⟩ := read T.store readG
-  have ⟨own, first, bare⟩ := mine _ here plain
-  have ⟨eq, key⟩ := arrived_agree T own _ _ readG readL _ _ rfl rfl
-  exact ⟨eq, key, own, first, bare⟩
+  obtain ⟨own, _, bare⟩ := mine _ here plain
+  exact ⟨own, bare⟩
 
 /-- The packet of a pacing timer, if it is not the token of a queue pair. The token stays with its sender. -/
 def Carried (g : State) (id : event.PayloadId) (p : Nat) : Prop := p = id.val ∧ ∃ x, packets g p = some x ∧ token x.descriptor.kind = false

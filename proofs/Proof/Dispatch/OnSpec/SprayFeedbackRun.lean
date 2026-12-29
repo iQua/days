@@ -7,7 +7,7 @@ import Proof.Dispatch.OnSpec.SprayRun
 
 `new` makes the sprayer of an accepted image. In the mode `Feedback` its table is good at the time of the earliest pending event (`feedback_start`), and
 in each mode it holds only the choices of the image (`first_held`). The events of a run come in the order of time, which the mode `Feedback`
-needs. `path_of_choice` says that the path of a packet is `packetLinks` of the choice that the sprayer holds for it. -/
+needs. `path_of_choice` says that the path of a packet is the path in its direction for the choice that the sprayer holds for it. -/
 
 namespace DispatchProof.OnSpec
 
@@ -270,13 +270,13 @@ theorem first_held {mode : scalar.ObservationMode} {x : Rust} (has : im.spray = 
 
 variable {r : Setting HeapT M A Y}
 
-/-- **The path of the run for a stored packet is `packetLinks` of the choice that the sprayer holds for it**, in each mode. -/
+/-- **The path of the run for a stored packet is the path in its direction for the choice that the sprayer holds for it**, in each mode. -/
 theorem path_of_choice (on : r.SPRAY = true) (woven : Woven r.net plan) (has : r.net.spray = some plan) {y : Rust} {t : MachineState Rows}
     (after : Synced r.image r.shape y t) {packet : image.PacketDescriptor} {e : StoreSpec.Entry image.PacketDescriptor}
     (stored : SwitchArm.packets y packet.id.val = some e) (alike : Alike e.descriptor packet) (sprayed : sprays r.net packet = true)
     {value : U32} (drawn : drawnFor y packet.id = some value) (low : ∀ g m, entryOf plan packet.flow = some g → ways plan g = ok m →
       plan.config.mode = .Random ∨ plan.config.mode = .Permute → value.val < m.val) :
-    ∃ g way, entryOf plan packet.flow = some g ∧ pathsOf r.values.chosen packet.id = some way ∧ Routes r.net plan g value way := by
+    ∃ g way, entryOf plan packet.flow = some g ∧ pathsOf r.values.chosen packet.id = some way ∧ Routes r.net plan g value (HostArm.forward packet.kind) way := by
   obtain ⟨data, plan', g, has', entry, routed⟩ := sprays_iff.mp sprayed
   cases has.symm.trans has'
   have still := (show r.During y t from by obtain ⟨_, _, _, _, inv⟩ := after; exact inv.2.2.2.2.2.2.2).still

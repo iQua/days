@@ -89,24 +89,11 @@ fn pfc_admission_cannot_emit_resume() {
 }
 
 #[test]
-fn rate_tick_must_not_emit_after_the_stop_time() {
-    // With a stop at 4 ns, the fifth tick is out of bounds.
-    let csv = fixture("rate_executor_accept.csv").replace(",20,1,1,1,2,", ",4,1,1,1,2,");
-    // Isolate the last (emitting) tick, with a before-state that is otherwise consistent.
-    let tick = format!(
-        "{}\n{}\n",
-        csv.lines().next().unwrap(),
-        csv.lines().last().unwrap()
-    );
-    reject(MECH, &["rate", "/dev/stdin"], tick);
-}
-
-#[test]
 fn drr_cannot_overflow_the_deficit_before_subtracting_service() {
-    // The wrap computes 1 + u64::MAX. Subtracting 500 would hide that overflow.
+    // The visit computes 1 + u64::MAX. Subtracting 500 would hide that overflow.
     let header = fixture("drr_compiled_executor_accept.csv");
     let csv = format!(
-        "{}\n500,2,6,0,6,0,2,1;18446744073709551615,0;1,0,3,1:1:500,1,0;18446744073709551116,1\n",
+        "{}\n500,2,6,0,6,0,2,1;18446744073709551615,0;1,0,1,1:1:500,1,0;0,1\n",
         header.lines().next().unwrap()
     );
     reject(MECH, &["drr", "/dev/stdin"], csv);
@@ -163,56 +150,16 @@ fn tcp_new_ack_cannot_run_in_the_service_selection_phase() {
 
 #[test]
 fn dcqcn_flow_cannot_restart_after_freeze_on_another_node() {
-    let mut csv = fixture("dcqcn_cnp_join_single_flow_accept.dcqcn.csv");
-    let restart = csv
-        .lines()
-        .nth(1)
-        .unwrap()
-        .replace("0,1,0,0,0,0,tick,1,", "20000,1,1,0,1,0,tick,20001,");
+    let mut csv = fixture("dcqcn_qp_timeout_accept.csv");
+    let first = csv.lines().nth(1).unwrap();
+    let restart = first.replacen(
+        "647548,0,9,23,2,1,feedback,647548,",
+        "3680549,0,9,108,3,1,feedback,3680549,",
+        1,
+    );
+    assert_ne!(first, restart);
     csv.push_str(&restart);
-    reject(
-        "days_dcqcn_check",
-        &[
-            "trace",
-            "/dev/stdin",
-            "dcqcn_cnp_join_single_flow_accept.cnp.csv",
-        ],
-        csv,
-    );
-}
-
-#[test]
-fn one_cnp_payload_must_not_arrive_twice() {
-    let csv =
-        fixture("dcqcn_cnp_join_single_flow_accept.cnp.csv").replace("10858,0,7", "10858,0,1");
-    reject(
-        "days_dcqcn_check",
-        &[
-            "trace",
-            "dcqcn_cnp_join_single_flow_accept.dcqcn.csv",
-            "/dev/stdin",
-        ],
-        csv,
-    );
-}
-
-#[test]
-fn unreliable_dcqcn_must_account_for_the_tick_between_two_grid_points() {
-    // The pacer must tick every 1000 ns, even when the controller is idle at 2000 ns.
-    let csv = fixture("dcqcn_cnp_join_single_flow_accept.dcqcn.csv")
-        .lines()
-        .filter(|row| !row.starts_with("2000,1,0,5,0,0,tick,"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    reject(
-        "days_dcqcn_check",
-        &[
-            "trace",
-            "/dev/stdin",
-            "dcqcn_cnp_join_single_flow_accept.cnp.csv",
-        ],
-        csv,
-    );
+    reject("days_dcqcn_check", &["/dev/stdin"], csv);
 }
 
 fn reject_receiver(csv: String) {

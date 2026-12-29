@@ -22,7 +22,7 @@ def kindOf : image.PacketKind → PacketKind
   | .CreditReturn h => .pfc ⟨h.controlled_link.val, 0, false⟩
   | .RocePacingTimer | .SwiftPacingTimer | .SwiftDrainTimer | .HpccPacingTimer => .rocePacingTimer
   | .StageNotify => .stageNotify
-  | .Feedback | .TcpAck _ | .DcqcnCnp _ | .RoceAck _ | .RoceNack _ | .RoceSelectiveAck _
+  | .Feedback | .TcpAck _ | .RoceAck _ | .RoceNack _ | .RoceSelectiveAck _
   | .RoceSelectiveNack _ | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ | .HpccAck _
   | .HpccNack _ | .RoceNsccAck _ | .TcpSackAck _ => .feedback
 

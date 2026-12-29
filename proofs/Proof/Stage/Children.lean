@@ -70,9 +70,9 @@ theorem timer_sender (s : DerivedStage) (t : StageSpec.Timer) (now stop host wid
        expectedTimerSender s (TimerPhase.armed (now + t.waitNs) (StageSpec.token host width cursor))
      else expectedTimerSender s (TimerPhase.stopped (now + t.waitNs))) =
       ⟨0, 0, if r.status = .scheduled then "scheduled" else "stopped",
-        r.deadline, r.payload, 0, 0, 0, 0, 0⟩ ∧
+        r.deadline, r.payload, 0, 0, 0, 0⟩ ∧
     (now + t.waitNs ≤ stop → expectedTimerSender s (TimerPhase.done r.deadline r.payload) =
-      ⟨f.packets, f.bytes, "finished", r.deadline, r.payload, 0, 0, 0, 0, 0⟩) := by
+      ⟨f.packets, f.bytes, "finished", r.deadline, r.payload, 0, 0, 0, 0⟩) := by
   cases t <;> simp [StageSpec.release, StageSpec.expire, expectedTimerSender, kind,
     StageSpec.Timer.bytes, StageSpec.Timer.isNotify] at * <;> split <;> simp_all
 

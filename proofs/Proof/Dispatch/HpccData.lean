@@ -134,7 +134,7 @@ theorem hpcc_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pac
         tx_ready_pending := wake, next_payload_seq := next, sourced_packets := sourced, received_packets := total
         pfc := pfc, roce_receivers := some (rs.set position r'), stages := keptStages stages } (some { i with index := index }) ∧
       Completion.Wrote [.arrived packet a.key .Delivered] x w ∧
-      AnswerSent false w x1 node a blank mid (step.feedback.map (·, step.ready)) ∧
+      AnswerSent false x w x1 packet node a blank mid (step.feedback.map (·, step.ready)) ∧
       scalar.host.TransitionState.activate_causes false x1 node a causes mid = ok (.Ok (), y, children) := by
   unfold scalar.host.TransitionState.host_hpcc_data_arrival at run
   obtain ⟨r, convert, run⟩ := bound run
@@ -233,7 +233,7 @@ theorem hpcc_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {pac
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
     refine ⟨s, i, rs, position, receiver, r', count, step, total, next, sourced, wake, record.hops, link', st, index', causes', w, _, _,
       slot,       receivers ▸ has, facts.1, facts.2.1, facts.2.2.1, facts.2.2.2, mine, ⟨?_, fun q other differs => ?_⟩,
-      ⟨plain'.1.trans plain.1, plain'.2.1.trans plain.2.1, fun n => (plain'.2.2 n).trans (plain.2.2 n)⟩, progress, (ended ends).1, (ended ends).2, by rw [answer]; exact ⟨_, send⟩, run⟩
+      ⟨plain'.1.trans plain.1, plain'.2.1.trans plain.2.1, fun n => (plain'.2.2 n).trans (plain.2.2 n)⟩, progress, (ended ends).1, (ended ends).2, by rw [answer]; exact ⟨_, nofun, send⟩, run⟩
     · intro q is
       obtain rfl : reply.id.val = q := by simpa [answer] using is
       exact new
@@ -366,7 +366,7 @@ theorem hpcc_data
   have pfc' : Moves t.pfc pfc a.payload.val ((step.feedback.map (·, step.ready)).map (·.1.id.val)) (some hops) := by
     cases answer : step.feedback <;> (rw [answer] at moves; exact moves)
   refine received (SPRAY := false) (ends := some .Delivered) (t₀ := s₁) (hops := some hops) (echoes := false) owned ids distinct listed returns begin'
-    (fun t => (sized t).2) run given buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T sent act empty other target here named
+    (fun t => (sized t).2) run given buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T nofun sent act empty other target here named
     ?_ ?_ ⟨rfl, rfl, rfl, rfl⟩ hears pfc' ?_
     (logged := by exact ⟨e, stored, booked⟩)
   · cases answer : step.feedback with

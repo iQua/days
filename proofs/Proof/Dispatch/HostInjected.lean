@@ -190,7 +190,7 @@ theorem quiet_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
     unfold sourceWake
     cases next <;> cases idle st <;> simp [arriving, laterOf]
   have events : ∀ {h : image.HostState} {next : Option (image.PacketDescriptor × U64)} {port : scalar.HostPort},
-      Departs (fun p => StoreProof.storeView ps p.val) a e.descriptor true (arriving a.target next) (Arrival.portOf h ps) port before out →
+      Departs (fun p => StoreProof.storeView ps p.val) a e.descriptor (arriving a.target next) (Arrival.portOf h ps) port before out →
       ∃ rows last, Batch a h.next_origin_seq before rows last out ∧
         rows.map Recorded.wire = emits a h.next_origin_seq.val ((arriving a.target next).toList ++
           sourceWake (hostOf (fun _ _ _ => false) x node.state_slot.val h) a) ∧
@@ -204,11 +204,11 @@ theorem quiet_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
     obtain ⟨mid, some', first, second⟩ := went.events
     obtain ⟨rows, batch, wires, kinds, count, all⟩ := offered first
     obtain ⟨rows', batch', wires', kinds', count', all'⟩ := offered second
-    have wake : (if true && SourceTick.idle (Arrival.portOf h ps) then some (ready a.target a e.descriptor) else none).toList =
+    have wake : (if SourceTick.idle (Arrival.portOf h ps) then some (ready a.target a e.descriptor) else none).toList =
         sourceWake (hostOf (fun _ _ _ => false) x node.state_slot.val h) a := by
       unfold sourceWake
       rw [idle_host]
-      simp only [Bool.true_and, SourceTick.idle, Arrival.portOf, ready, named]
+      simp only [SourceTick.idle, Arrival.portOf, ready, named]
       cases h.in_service.isNone && !h.tx_ready_pending <;> rfl
     rw [wake] at wires' kinds' count'
     have starts : (Arrival.portOf h ps).next_origin_seq = h.next_origin_seq := rfl
@@ -280,7 +280,7 @@ theorem quiet_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
     obtain ⟨⟨generators, eq⟩, set'⟩ := stored'
     obtain ⟨i, indexAt, looked⟩ := found
     obtain ⟨issue, flow, _⟩ := minted step
-    have went : Departs (fun p => StoreProof.storeView ps p.val) a e.descriptor true (arriving a.target next)
+    have went : Departs (fun p => StoreProof.storeView ps p.val) a e.descriptor (arriving a.target next)
         (Arrival.portOf h ps) port before out := owner ▸ went
     have ev := events went
     have flows : h'.generators.val.map (·.flow) = h.generators.val.map (·.flow) := by

@@ -267,7 +267,7 @@ theorem host_table {s : image.HostState} {state : hpcc.HostHpccState}
       back (some { state with live_int := v }) = { s with pfc := port } ∧
         recordsOf port = v.val ∧ unrecorded port = unrecorded s.pfc := by
   cases s with
-  | mk link waiting serving wake f1 f2 f3 f4 f5 f6 f7 pfc f8 f9 f10 f11 f12 =>
+  | mk link waiting serving wake f1 f2 f3 f4 f5 f6 pfc f7 f8 f9 f10 f11 =>
   rcases pfc with _ | ⟨a, b, _ | (_ | _ | _)⟩
   all_goals simp only [image.HostState.hpcc_state_mut, image.HostPfcState.hpcc_state_mut, bind_ok] at run
   all_goals first

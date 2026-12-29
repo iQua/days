@@ -184,40 +184,6 @@ fn capture_refuses_resumed_and_checkpoint_images_with_named_error() {
         ),
         "pre-traffic checkpoint: expected ResumedImageUnsupported, got {pre_err:?}"
     );
-
-    // At 1 ns the 5 Gbps pacers in `dcqcn_active_100k` have ticked once, earning 625 B
-    // toward a 1,000 B packet. Even with no packets sent, capture must reject this valid
-    // checkpoint.
-    let dcqcn_img = compile_config(scenario_path("configs/leanguard/dcqcn_active_100k.toml"))
-        .expect("compile dcqcn_active_100k");
-    let pacer_prefix =
-        run_scalar_with_observations(&dcqcn_img, Some(1), ObservationMode::Full).unwrap();
-    assert_eq!(pacer_prefix.summary.sourced_packets, 0);
-    let mut pacer_checkpoint = dcqcn_img.clone();
-    pacer_checkpoint
-        .host_states
-        .clone_from(&pacer_prefix.host_states);
-    pacer_checkpoint
-        .switch_states
-        .clone_from(&pacer_prefix.switch_states);
-    pacer_checkpoint
-        .initial_packets
-        .clone_from(&pacer_prefix.resident_packets);
-    pacer_checkpoint
-        .initial_events
-        .clone_from(&pacer_prefix.pending_events);
-    validate(&pacer_checkpoint, Backend::Scalar)
-        .expect("progressed pacer checkpoint must remain a validated image");
-    let pacer_err =
-        run_scalar_with_certificate_capture(&pacer_checkpoint, None, CaptureRequest::both())
-            .expect_err("validated progressed pacer checkpoint must be refused");
-    assert!(
-        matches!(
-            pacer_err,
-            CertificateCaptureError::ResumedImageUnsupported { .. }
-        ),
-        "progressed pacer checkpoint: expected ResumedImageUnsupported, got {pacer_err:?}"
-    );
 }
 
 /// Builds a from-zero image where a monitored PFC ingress class fills its byte pool exactly
@@ -416,7 +382,6 @@ fn pfc_ingress_overflow_image() -> SimulationImage {
                 generators: vec![],
                 stages: vec![],
                 tcp_receivers: days_executor::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -435,7 +400,6 @@ fn pfc_ingress_overflow_image() -> SimulationImage {
                 generators: vec![],
                 stages: vec![],
                 tcp_receivers: days_executor::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -454,7 +418,6 @@ fn pfc_ingress_overflow_image() -> SimulationImage {
                 generators: vec![],
                 stages: vec![],
                 tcp_receivers: days_executor::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -600,7 +563,6 @@ fn u64_byte_overflow_from_zero_image() -> SimulationImage {
         generators: vec![],
         stages: vec![],
         tcp_receivers: days_executor::TcpReceivers::new(),
-        dcqcn_receivers: None,
         roce_receivers: None,
         roce_selective: None,
         swift_receivers: None,
@@ -854,7 +816,6 @@ fn unlimited_capacity_image() -> SimulationImage {
                 generators: vec![],
                 stages: vec![],
                 tcp_receivers: days_executor::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -873,7 +834,6 @@ fn unlimited_capacity_image() -> SimulationImage {
                 generators: vec![],
                 stages: vec![],
                 tcp_receivers: days_executor::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -1322,21 +1282,22 @@ fn ecmp_capture_exercises_multi_path_spread_and_matches_ordinary_runs() {
         "protocols/ecmp_fattree_short_1ns_prefix_executor_accept.manifest.csv",
     );
 
-    // Both DCQCN and RoCE-DCQCN use a 2 Gbps initial rate and a 100 Gbps maximum.
+    // All six DCQCN queue pairs use a 2 Gbps initial rate and a 100 Gbps maximum.
     // The FatTreeEcmp manifest must preserve both rates and the distinct feedback priorities.
     let (ft_dcqcn_img, ft_dcqcn_manifest) = compile_config_with_ecmp_manifest(scenario_path(
         "configs/leanguard/ecmp_fattree_dcqcn.toml",
     ))
     .unwrap();
     let ft_dcqcn_manifest_csv = ft_dcqcn_manifest.to_csv();
+    assert_eq!(ft_dcqcn_manifest_csv.matches(";roce_dcqcn;").count(), 6);
     for needle in [
         "initial_rate_bps=2000000000",
         "minimum_rate_bps=100000000",
         "maximum_rate_bps=100000000000",
         "additive_rate_bps=50000000",
         "hyper_rate_bps=100000000",
-        "cnp_priority=6",
-        "cnp_priority=5",
+        "feedback_priority=6",
+        "feedback_priority=5",
     ] {
         assert!(
             ft_dcqcn_manifest_csv.contains(needle),
@@ -1369,13 +1330,26 @@ fn ecmp_capture_exercises_multi_path_spread_and_matches_ordinary_runs() {
         ft_dcqcn_cores.len() > 1,
         "ecmp_fattree_dcqcn must traverse >1 core switch, saw {ft_dcqcn_cores:?}"
     );
+    let ft_dcqcn_csv = ecmp_transitions_csv(&ft_dcqcn_cap, &ft_dcqcn_res).unwrap();
     assert_fixture(
-        &ecmp_transitions_csv(&ft_dcqcn_cap, &ft_dcqcn_res).unwrap(),
+        &ft_dcqcn_csv,
         "protocols/ecmp_fattree_dcqcn_compiled_executor_accept.csv",
     );
     assert_fixture(
         &ft_dcqcn_manifest_csv,
         "protocols/ecmp_fattree_dcqcn_compiled_executor_accept.manifest.csv",
+    );
+    // Keep the observed paths fixed and substitute the initial rate for the maximum.
+    assert_fixture(
+        &ft_dcqcn_csv,
+        "protocols/ecmp_fattree_dcqcn_swapped_rates_manifest_reject.csv",
+    );
+    assert_fixture(
+        &ft_dcqcn_manifest_csv.replace(
+            "maximum_rate_bps=100000000000",
+            "maximum_rate_bps=2000000000",
+        ),
+        "protocols/ecmp_fattree_dcqcn_swapped_rates_manifest_reject.manifest.csv",
     );
 
     // 3. SimAiEcmp: rail_mini_roce.toml (8-GPU Spectrum-X, RingAllReduce RoCE).

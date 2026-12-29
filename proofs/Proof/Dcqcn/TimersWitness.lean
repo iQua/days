@@ -33,7 +33,7 @@ def controller : DcqcnController where
   decrease_pending := false
   increase_armed := false
 
-/-- Three feedbacks, the last one long after the first cut, and two pacing ticks. -/
+/-- Three feedbacks, the last one long after the first cut, and two advances. -/
 def calls : List (Call U64) :=
   [.feedback 100#u64, .advance 2001#u64, .feedback 3000#u64, .feedback 15000#u64,
     .advance 25001#u64]

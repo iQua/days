@@ -369,24 +369,24 @@ theorem dup_ack_refines (c : tcp.TcpCongestionControl) (flight now high : U64)
 timeout, then the sender's write of the recovery point `high`. -/
 theorem timeout_refines (c : tcp.TcpCongestionControl) (flight now high : U64)
     (h : (controlOf c).Admitted) :
-    ∃ r r', c.on_timeout flight now = ok r ∧ r.set_recovery_high_sequence high = ok r' ∧
+    ∃ r r', c.on_timeout flight now high = ok r ∧ r.set_recovery_high_sequence high = ok r' ∧
       controlOf r' = (controlOf c).timeout flight.val high.val := by
   cases c with
   | Reno s | Dctcp s _ =>
-    obtain ⟨r, hr, rv⟩ := reno_timeout s flight
-    refine ⟨_, _, by simp only [tcp.TcpCongestionControl.on_timeout, hr, bind_ok]; rfl,
+    obtain ⟨r, hr, rv⟩ := reno_timeout s flight high
+    refine ⟨_, _, by simp only [tcp.TcpCongestionControl.on_timeout, lift, hr, bind_ok]; rfl,
       by simp only [tcp.TcpCongestionControl.set_recovery_high_sequence]; rfl, ?_⟩
-    simp only [renoOf, Reno.mk.injEq] at rv
+    simp only [renoOf, Reno.timeout, Reno.mk.injEq] at rv
     obtain ⟨e1, e2, e3, e4, e5, -, e7⟩ := rv
     simp only [controlOf, Control.timeout, Dctcp.expiry, Reno.timeout, renoOf, Control.reno.injEq, Control.dctcp.injEq, Dctcp.State.mk.injEq, Reno.mk.injEq, and_true]
     exact ⟨e1, e2, e3, e4, e5, trivial, e7⟩
   | Cubic s =>
-    obtain ⟨r, hr, rv⟩ := timeout_eq s flight h
-    refine ⟨_, _, by simp only [tcp.TcpCongestionControl.on_timeout, hr, bind_ok]; rfl,
+    obtain ⟨r, hr, rv⟩ := timeout_eq s flight high h
+    refine ⟨_, _, by simp only [tcp.TcpCongestionControl.on_timeout, lift, hr, bind_ok]; rfl,
       by simp only [tcp.TcpCongestionControl.set_recovery_high_sequence]; rfl, ?_⟩
-    simp only [cubicOf, Cubic.reduce, Cubic.mk.injEq] at rv
+    simp only [cubicOf, Cubic.timeout, Cubic.mk.injEq] at rv
     obtain ⟨e1, e2, e3, e4, e5, -, e7, e8, e9, e10, e11, e12⟩ := rv
-    simp only [controlOf, Control.timeout, Cubic.timeout, Cubic.reduce, cubicOf, Control.cubic.injEq,
+    simp only [controlOf, Control.timeout, Cubic.timeout, cubicOf, Control.cubic.injEq,
       Cubic.mk.injEq]
     exact ⟨e1, e2, e3, e4, e5, trivial, e7, e8, e9, e10, e11, e12⟩
 

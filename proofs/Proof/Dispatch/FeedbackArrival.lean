@@ -2,12 +2,10 @@ import Proof.Dispatch.PlainArrival
 import Proof.Dispatch.HostBorrow
 import Proof.Dispatch.TimerEffect
 
-/-! # Plain feedback and CNPs, as cases of `host_remote_arrival`
+/-! # Plain feedback in `host_remote_arrival`
 
-Feedback for a source without a transport is counted: at the source, if this host has it,
-and else as a received packet. A CNP cuts the rate of its DCQCN source. A sprayed run also
-notes which path was congested. That changes only the sprayer's own table, which no host
-row shows. -/
+The host counts feedback at the sender if present and as a received packet
+otherwise. With spraying it also records which path was congested. -/
 
 namespace DispatchProof.HostArm
 
@@ -121,19 +119,6 @@ def feedbackReplies (HPCC : Bool) (sent : Sent) : Replies (Role Kept)
             state := { input.privateState.rest.state with received_packets := count } } ∧ how = .Delivered)) ∧
       plan = quietly input rest how ∧ timer = none
 
-/-- **What a CNP does to its host**: the flow's DCQCN source reacts (`dcqcn::feedback`). -/
-def cnpReplies (sent : Sent) : Replies (Role Kept)
-  | .switch, _, _, _, _ => False
-  | .host, input, a, plan, timer =>
-    ∃ (header : RustTime.image.DcqcnCnpHeader) (packet : RustTime.image.PacketDescriptor) (i : stage_index.HostStageSlot) (position : Usize)
-      (g g' : RustTime.image.FlowGeneratorState) (trace : Option dcqcn.DcqcnTransitionRecord),
-      Brings sent a packet ∧ packet.kind = .DcqcnCnp header ∧
-      input.privateState.rest.index = some i ∧
-      stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index) ∧
-      input.privateState.rest.state.generators.val[position.val]? = some g ∧
-      scalar.dcqcn.feedback a a.target packet.flow g = ok (.Ok trace, g') ∧
-      plan = quietly input (resend input.privateState.rest position g') ∧ timer = none
-
 /-! ## The shipped handlers -/
 
 /-- `flow_source_mut` finds no source of the flow. Its write-back changes nothing. -/
@@ -225,43 +210,6 @@ theorem quiet_wrote {SPRAY : Bool} {x w y : Rust} {node : event.NodeId} {a : Raw
     Completion.Wrote [.arrived packet a.key how] x y := by
   obtain ⟨hs, sp, trace, rfl⟩ := middle
   exact (HostReply.delivered_wrote (by exact store) ends run).frame rfl rfl
-
-/-- Both branches of `host_remote_arrival` take a CNP to its handler. -/
-theorem cnp_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
-    {blank out : Children} {e : StoreSpec.Entry image.PacketDescriptor} {header : image.DcqcnCnpHeader}
-    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (stored : packets x a.payload.val = some e)
-    (cnp : e.descriptor.kind = .DcqcnCnp header)
-    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
-    out = blank ∧ scalar.host.TransitionState.host_dcqcn_cnp_arrival SPRAY x node a e.descriptor = ok (.Ok (), y) := by
-  unfold scalar.host.TransitionState.host_remote_arrival at run
-  obtain ⟨r, read, run⟩ := bound run
-  cases r with
-  | Err e => simp at run
-  | Ok packet =>
-  obtain ⟨e', stored', rfl⟩ := packet_read store read
-  obtain rfl : e' = e := Option.some.inj (stored'.symm.trans stored)
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  split at run
-  case' isTrue =>
-    obtain ⟨⟨r1, x1, out1⟩, selective, run⟩ := bound run
-    unfold scalar.host.TransitionState.host_remote_arrival_maybe_selective at selective
-    rw [cnp] at selective
-    cases same selective
-    simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok, Bool.false_eq_true, ite_false] at run
-  all_goals
-    obtain ⟨r2, _, run⟩ := bound run
-    cases r2 with
-    | Err e => simp at run
-    | Ok flow =>
-    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, cnp] at run
-    obtain ⟨r3, _, run⟩ := bound run
-    cases r3 with
-    | Err e => simp at run
-    | Ok _ =>
-    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-    obtain ⟨⟨r4, z⟩, handle, run⟩ := bound run
-    cases same run
-    exact ⟨rfl, handle⟩
 
 /-- `host_remote_arrival` counts plain feedback, notes a congested path, and delivers. -/
 theorem feedback_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
@@ -401,178 +349,9 @@ theorem feedback_does {HPCC selective : Bool} {x w : Rust} {node : image.NodeDes
     rw [show U64.checked_add g.feedback.arrivals 1#u64 = some count from sum] at this
     exact this.2.1
 
-/-- A new rate keeps the packet size and the bytes in all. -/
-private theorem rated_sizes {b : Bool} {r rg : image.RateGenerator} {emitted v : U64} {st gs : image.GeneratorStatus}
-    (run : (if b then (do
-        let i ← r.total_bytes - emitted
-        let size ← lift (core.cmp.impls.OrdU64.min r.packet_size_bytes i)
-        let gs1 ← scalar.dcqcn_tick_status { r with rate_numerator_bits_per_second := v } size
-        ok (gs1, { r with rate_numerator_bits_per_second := v }))
-      else ok (st, r)) = ok (gs, rg)) :
-    rg.packet_size_bytes = r.packet_size_bytes ∧ rg.total_bytes = r.total_bytes := by
-  split at run
-  · obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨_, _, run⟩ := bound run
-    cases same run; exact ⟨rfl, rfl⟩
-  · cases same run; exact ⟨rfl, rfl⟩
-
-/-- A TCP sender takes no congestion notification. -/
-theorem feedback_waits {a : Raw} {node : event.NodeId} {flow : event.FlowId} {g g' : image.FlowGeneratorState}
-    {trace : Option dcqcn.DcqcnTransitionRecord}
-    (run : scalar.dcqcn.feedback a node flow g = ok (.Ok trace, g')) : ∀ {nodes next next'} t, g.kind = .Tcp t → TcpKept nodes next next' g g' := by
-  intro _ _ _ t kind
-  unfold scalar.dcqcn.feedback at run
-  obtain ⟨o, _, run⟩ := bound run
-  obtain ⟨r, _, run⟩ := bound run
-  cases r with
-  | Err e => simp at run
-  | Ok count => simp [core.result.Result.Insts.CoreOpsTry.branch, kind] at run
-
-/-- A cut changes the controller and the rate only, and a finished source stays finished. -/
-theorem feedback_cut {a : Raw} {node : event.NodeId} {flow : event.FlowId} {g g' : image.FlowGeneratorState}
-    {trace : Option dcqcn.DcqcnTransitionRecord}
-    (run : scalar.dcqcn.feedback a node flow g = ok (.Ok trace, g')) :
-    (fixedOf g' = fixedOf g ∧ ∀ sel, Counted sel g → Counted sel g') ∧ (Idle g → Idle g') := by
-  unfold scalar.dcqcn.feedback at run
-  obtain ⟨o, _, run⟩ := bound run
-  obtain ⟨r, _, run⟩ := bound run
-  cases r with
-  | Err e => simp at run
-  | Ok count =>
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  cases kind : g.kind with
-  | Dcqcn sender =>
-    rw [kind] at run
-    simp only at run
-    refine ⟨?_, fun idle => ?_⟩
-    · have cut : ∀ {rg : image.RateGenerator} {c st count}, rg.packet_size_bytes = sender.rate.packet_size_bytes ∧
-          rg.total_bytes = sender.rate.total_bytes → g' = { g with
-            next_emission := { g.next_emission with status := st }, feedback := { g.feedback with arrivals := count }
-            kind := .Dcqcn { sender with rate := rg, controller := c } } →
-          fixedOf g' = fixedOf g ∧ ∀ sel, Counted sel g → Counted sel g' := by
-        rintro rg c st count ⟨one, two⟩ rfl
-        exact ⟨by simp only [fixedOf, kind, one, two], fun sel => by simp only [Counted, kind, one, two]; exact id⟩
-      obtain ⟨b, _, run⟩ := bound run
-      split at run
-      · obtain ⟨b1, _, run⟩ := bound run
-        split at run
-        · simp only [ok.injEq, Prod.mk.injEq] at run
-          obtain ⟨_, rfl⟩ := run
-          exact ⟨by simp only [fixedOf, kind], fun sel => by simp only [Counted, kind]; exact id⟩
-        · obtain ⟨⟨_, _⟩, _, run⟩ := bound run
-          obtain ⟨⟨_, _⟩, rated, run⟩ := bound run
-          obtain ⟨_, _, run⟩ := bound run
-          simp only [ok.injEq, Prod.mk.injEq] at run
-          exact cut (rated_sizes rated) run.2.symm
-      · obtain ⟨⟨_, _⟩, _, run⟩ := bound run
-        obtain ⟨⟨_, _⟩, rated, run⟩ := bound run
-        obtain ⟨_, _, run⟩ := bound run
-        simp only [ok.injEq, Prod.mk.injEq] at run
-        exact cut (rated_sizes rated) run.2.symm
-    · have done : g.next_emission.status = .Finished := idle
-      have differs : ∀ {status : image.GeneratorStatus} {b}, status ≠ .Finished →
-          core.cmp.PartialEq.ne.trait_default image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus
-            g.next_emission.status status = ok b → b = true := by
-        clear run
-        intro status b other eq
-        rw [done] at eq
-        cases status <;> simp_all [image.GeneratorStatus.read_discriminant, core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default,
-          image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus,
-          image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq]
-      obtain ⟨b, one, run⟩ := bound run
-      obtain rfl := differs (by simp) one
-      simp only [ite_true] at run
-      obtain ⟨b, two, run⟩ := bound run
-      obtain rfl := differs (by simp) two
-      simp only [ite_true, ok.injEq, Prod.mk.injEq] at run
-      obtain ⟨_, rfl⟩ := run
-      exact done
-  | _ => rw [kind] at run; simp at run
-
-/-- **What a CNP leaves.** -/
-theorem cnp_does {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : image.PacketDescriptor}
-    (whole : x.local_node = none) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
-    (run : scalar.host.TransitionState.host_dcqcn_cnp_arrival SPRAY x node a packet = ok (.Ok (), y)) :
-    ∃ s i position g g' trace, Taken x y node.state_slot.val packet s
-        { s with generators := s.generators.set position g' } ∧
-      (indices x.hosts)[node.state_slot.val]? = some i ∧
-      stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index) ∧
-      s.generators.val[position.val]? = some g ∧
-      scalar.dcqcn.feedback a node.id packet.flow g = ok (.Ok trace, g') ∧
-      Completion.Wrote [.arrived packet a.key .Feedback] x y := by
-  unfold scalar.host.TransitionState.host_dcqcn_cnp_arrival at run
-  obtain ⟨⟨r, x1⟩, note, run⟩ := bound run
-  cases r with
-  | Err e => simp at run
-  | Ok _ =>
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
-  obtain ⟨⟨sp, rfl⟩, keeps⟩ := path_noted note
-  obtain ⟨⟨r1, back⟩, lend, run⟩ := bound run
-  cases r1 with
-  | Err e => simp at run
-  | Ok o =>
-  cases o with
-  | none => simp at run
-  | some p =>
-  obtain ⟨position, v⟩ := p
-  obtain ⟨s, i, g, L, rfl⟩ := lent (x := { x with spray := sp }) whole lend
-  simp only [uncurry] at run
-  obtain ⟨⟨r2, g'⟩, react, run⟩ := bound run
-  cases r2 with
-  | Err e => simp at run
-  | Ok trace =>
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
-  obtain ⟨b, _, run⟩ := bound run
-  obtain ⟨rows, _, run⟩ := bound run
-  obtain ⟨hs, eq, kept, state⟩ := L.back { SourceTick.view s g x.packets with generator := g' }
-  rw [show back (.Ok (some (position, { SourceTick.view s g x.packets with generator := g' }))) = _ from eq] at run
-  exact ⟨s, i, position, g, g', trace, quiet store (.inr rfl) L.state ⟨hs, sp, rows, rfl⟩ kept state
-    (keeps.around rfl rfl rfl rfl rfl) run, L.index, L.first, L.generator, react,
-    quiet_wrote store (.inr rfl) ⟨hs, sp, rows, rfl⟩ run⟩
-
-/-- A source with a rate has no place at the card. -/
-theorem cut_stands {a : Raw} {node : event.NodeId} {flow : event.FlowId} {g g' : image.FlowGeneratorState}
-    {trace : Option dcqcn.DcqcnTransitionRecord} (run : scalar.dcqcn.feedback a node flow g = ok (.Ok trace, g')) :
-    standing g' = standing g := by
-  refine standing_plain (feedback_cut run).1.1 ?_
-  unfold scalar.dcqcn.feedback at run
-  obtain ⟨o, _, run⟩ := bound run
-  obtain ⟨r, _, run⟩ := bound run
-  cases r with
-  | Err e => simp at run
-  | Ok count =>
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  unfold grid
-  cases kind : g.kind <;> rw [kind] at run <;> first | rfl | (simp at run; done)
-
-/-- A DCQCN source has no retransmission timer, before the cut and after it. -/
-theorem cut_unarmed {a : Raw} {node : event.NodeId} {flow : event.FlowId} {g g' : image.FlowGeneratorState}
-    {trace : Option dcqcn.DcqcnTransitionRecord} (sel : Option roce_selective.HostSelectiveRoceState)
-    (run : scalar.dcqcn.feedback a node flow g = ok (.Ok trace, g')) : armedOf sel g = none ∧ armedOf sel g' = none := by
-  have same := congrArg Prod.snd (feedback_cut run).1.1
-  unfold scalar.dcqcn.feedback at run
-  obtain ⟨o, _, run⟩ := bound run
-  obtain ⟨r, _, run⟩ := bound run
-  cases r with
-  | Err e => simp at run
-  | Ok count =>
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  simp only [fixedOf] at same
-  unfold armedOf
-  cases kind : g.kind <;> rw [kind] at run same <;> first
-    | (simp at run; done)
-    | (cases kind' : g'.kind <;> rw [kind'] at same <;> first | exact ⟨rfl, rfl⟩ | (cases same; done))
-
-/-! ## The two cases -/
-
 /-- The packet is feedback that no handler of this run takes. -/
 def PlainFeedback (HPCC : Bool) (x : Rust) (_ : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
   ∃ e, packets x a.payload.val = some e ∧ Tallied HPCC x.has_selective_roce e.descriptor.kind
-
-/-- The packet is a CNP. -/
-def Cnp (x : Rust) (_ : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
-  ∃ e header, packets x a.payload.val = some e ∧ e.descriptor.kind = .DcqcnCnp header
 
 /-- The host's row after a quiet arrival, for `alone`. -/
 theorem Taken.alone {x y : Rust} {slot : Nat} {packet : image.PacketDescriptor} {s s' : image.HostState} {a : Raw}
@@ -669,63 +448,6 @@ theorem plain_feedback
         fun seq => .keep) ?_ (ends := some .Delivered) (logged := ⟨e, stored, wrote⟩)
     intro R
     rw [rest_of (s := s) (s' := { s with received_packets := total }) rfl rfl (fun _ => rfl)]
-    exact does
-
-/-- **A CNP at its source** is the step `cnpReplies`, on the shipped
-    `host_remote_arrival`, in every run. -/
-theorem cnp_arrival
-    (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
-    (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
-    (includes : ∀ {input a plan timer}, cnpReplies fix.content .host input a plan timer →
-      replies .host input a plan timer)
-    (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival
-      (Answers image replies) reached)
-    (given : Fits image net reached)
-    (once : ∀ {k input a plan plan' timer timer'}, replies k input a plan timer → replies k input a plan' timer' →
-      plan = plan' ∧ timer = timer')
-    (listed : Listed image fix.identity) (armed : image.armedTimers = armedTimers)
-    (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
-    (held : buf.held = (hostStorage sentBits).timers)
-    (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
-    HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival Cnp := by
-  intro x shown before n h a old children slot this case sync wf live mem owner role _ _ ran
-  subst this
-  have call := arrives role
-  have there := sync.valid.2.2.2.2.2.2.2.2.2
-  have real := sync.valid.2.2.1
-  have own : n.id = a.target := UScalar.eq_of_val_eq owner
-  have ran' := ran
-  obtain ⟨blank, empty, ran⟩ := routes ran
-  obtain ⟨e, header, stored, kind'⟩ := case
-  obtain ⟨rfl, handle⟩ := cnp_routed real.store stored kind' ran
-  obtain ⟨s, i, position, g, g', trace, Q, index, first, generator, react, wrote⟩ := cnp_does real.whole real.store handle
-  obtain ⟨⟨fixed, counted⟩, over⟩ := feedback_cut react
-  have flow : g'.flow = g.flow := congrArg Prod.fst fixed
-  have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
-  have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
-    run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
-  have does : replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
-      (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s)) a _ _ :=
-    includes ⟨header, e.descriptor, i, position, g, g', trace,
-      (brought run there live.1 call stored).1, kind', index, first, generator, own ▸ react, rfl, rfl⟩
-  obtain ⟨others, old, new⟩ := one_timer (sel := s.roce_selective)
-    (given.distinct (run.still there) (List.mem_of_getElem? Q.host)) generator flow
-  obtain ⟨before', after'⟩ := cut_unarmed s.roce_selective react
-  refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
-    owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran'
-    (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
-    (renewed_one generator rfl rfl fixed over (counted _) rfl (feedback_waits react) (carded_one generator rfl (cut_stands react))) trivial (by rw [Q.timers]; simp)
-    (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call (flow := g.flow.val)
-      (by rw [listed.packet identity]; simp [factsOf, kind', kindOf])
-      (by rw [listed.packet identity, found_flow (run.still there) Q.host index first generator]; rfl)
-      (host_state mem (Prod.mk.inj role).1.symm sync Q.host) does others fun seq => ?_) ?_
-    (ends := some .Feedback) (logged := ⟨e, stored, wrote⟩)
-  · rw [armed_row]
-    refine Eq.mpr (congrArg₂ (Swap _ _ · · _ _) (old.trans before') (new.trans after')) ?_
-    exact .keep
-  · intro R
-    rw [rest_of (s := s) (s' := { s with generators := s.generators.set position g' }) rfl rfl
-      (flows_of generator rfl flow)]
     exact does
 
 end

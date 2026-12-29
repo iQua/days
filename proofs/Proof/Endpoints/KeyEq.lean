@@ -23,7 +23,7 @@ private theorem tcp_eq (a b : TcpAlgorithm) :
 private theorem kind_eq (a b : TrafficKind) :
     TrafficKind.Insts.CoreCmpPartialEqTrafficKind.eq a b = ok (decide (a = b)) := by
   cases a <;> cases b <;> simp [TrafficKind.Insts.CoreCmpPartialEqTrafficKind.eq,
-    TrafficKind.read_discriminant, dcqcn_eq, tcp_eq, lift, core.cmp.impls.PartialEqU64.eq]
+    TrafficKind.read_discriminant, tcp_eq, lift, core.cmp.impls.PartialEqU64.eq]
 
 private theorem traffic_eq (a b : TrafficKey) :
     TrafficKey.Insts.CoreCmpPartialEqTrafficKey.eq a b = ok (decide (a = b)) := by

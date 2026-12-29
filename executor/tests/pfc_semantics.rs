@@ -13,7 +13,7 @@ use days_executor::{
     Backend, CpuConfig, Event, EventKey, EventKind, FlowDescriptor, FlowGeneratorKind,
     FlowGeneratorState, FlowId, GeneratorFeedbackState, GeneratorStatus, HostState, LinkDescriptor,
     LinkId, NodeDescriptor, NodeId, NodeKind, ObservationMode, PacketDescriptor, PacketKind,
-    PayloadId, PfcHeader, PfcIngressState, PfcQueueState, RateGenerator, RemoteChannel, RunResult,
+    PayloadId, PfcHeader, PfcIngressState, PfcQueueState, RemoteChannel, RunResult,
     ScheduledEmission, SchedulerKind, SimulationImage, SwitchQueueState, SwitchState,
     TcpCongestionControl, TcpDataHeader, TcpGenerator, TcpReceiverState, event_phase,
     pfc_transitions_csv, run_cpu_with_observations, run_scalar_with_observations, validate,
@@ -61,7 +61,6 @@ fn host_state(egress_link: LinkId) -> HostState {
         generators: vec![],
         stages: vec![],
         tcp_receivers: days_executor::TcpReceivers::new(),
-        dcqcn_receivers: None,
         roce_receivers: None,
         roce_selective: None,
         swift_receivers: None,
@@ -1690,67 +1689,6 @@ fn validator_rejects_a_configured_frame_bound_below_reachable_traffic() {
     );
 }
 
-fn final_partial_rate_pfc_image(max_frame_bytes: u64) -> SimulationImage {
-    let mut image = path_image();
-    image.stop_time_ns = 0;
-    image.switch_states[1].queues[0]
-        .pfc_state_mut()
-        .and_then(|pfc| pfc.ingresses.first_mut())
-        .expect("fixture has a PFC monitor")
-        .max_frame_bytes[usize::from(PRIORITY)] = max_frame_bytes;
-    image.host_states[0].generators.push(FlowGeneratorState {
-        flow: FLOW,
-        packets_emitted: 0,
-        bytes_emitted: 0,
-        next_emission: ScheduledEmission {
-            status: GeneratorStatus::Scheduled,
-            departure_time_ns: 0,
-            payload: DATA_0,
-        },
-        rng_state: 25,
-        feedback: GeneratorFeedbackState {
-            arrivals: 0,
-            outstanding_bytes: 0,
-            unacknowledged_bytes: 0,
-        },
-        kind: FlowGeneratorKind::Rate(RateGenerator {
-            first_pacing_time_ns: 0,
-            pacing_interval_ns: 1,
-            packet_size_bytes: 1_000,
-            total_bytes: 1,
-            rate_numerator_bits_per_second: 8_000_000_000,
-            rate_denominator: 1,
-            credit_quanta: 0,
-        }),
-    });
-    image.host_states[0].next_origin_seq = 1;
-    image.host_states[0].next_payload_seq = 1;
-    image.initial_events.push(Event {
-        key: EventKey {
-            time_ns: 0,
-            phase: event_phase(EventKind::PacingTimer),
-            origin_node: SOURCE,
-            origin_seq: 0,
-        },
-        target: SOURCE,
-        kind: EventKind::PacingTimer,
-        payload: DATA_0,
-    });
-    image.initial_events.sort_unstable_by_key(|event| event.key);
-    image
-}
-
-#[test]
-fn pfc_max_frame_uses_exact_final_partial_rate_packet() {
-    let image = final_partial_rate_pfc_image(1);
-    validate(&image, Backend::Scalar)
-        .expect("the one-byte final partial packet fits the exact PFC frame bound");
-    let result = run_scalar_with_observations(&image, None, ObservationMode::Full)
-        .expect("the one-byte final packet executes");
-    assert_eq!(result.summary.sourced_packets, 1);
-    assert_eq!(result.summary.sourced_bytes, 1);
-}
-
 #[test]
 fn validator_rejects_unasserted_pfc_state_at_or_above_xoff() {
     let mut image = path_image();
@@ -2317,12 +2255,11 @@ fn validator_rejects_a_pfc_cycle_carried_only_by_tcp_ack_routes() {
         .expect_err("AB -> BC -> CA -> AB on executable ACK routes must be rejected");
 }
 
-/// A DCQCN CNP or RoCE ACK or NACK uses the flow's feedback priority. A CNP can pass a
-/// paused data class when its own class is running. It waits with the data when both
-/// priorities name the same class.
-fn cnp_behind_paused_data(feedback_priority: u8) -> RunResult {
+/// A RoCE ACK uses the flow's feedback priority. It can pass a paused data class
+/// when its own class is running. It waits with data when both share a class.
+fn ack_behind_paused_data(feedback_priority: u8) -> RunResult {
     const FLOW_B: FlowId = FlowId(1);
-    const CNP: PayloadId = PayloadId(8);
+    const ACK: PayloadId = PayloadId(8);
     let mut image = pause_behind_service_image();
     // Flow B runs from the sink back to the source; its receiver feedback crosses the upstream
     // queue on the controlled link, the path flow A's data takes.
@@ -2337,15 +2274,18 @@ fn cnp_behind_paused_data(feedback_priority: u8) -> RunResult {
         reverse_route: vec![SOURCE_LINK, CONTROLLED_LINK, EGRESS_LINK],
     });
     image.initial_packets.push(PacketDescriptor {
-        id: CNP,
+        id: ACK,
         flow: FLOW_B,
         size_bytes: 64,
         ecn_marked: false,
-        kind: PacketKind::DcqcnCnp(days_executor::DcqcnCnpHeader {
-            trigger_payload: PayloadId(12),
+        kind: PacketKind::RoceAck(days_executor::RoceAckHeader {
+            acknowledgment: 1_000,
+            echoed_sent_time_ns: 0,
+            acknowledged_bytes: 1_000,
+            ce_echo: true,
         }),
     });
-    image.switch_states[0].queues[0].queue = VecDeque::from([CNP]);
+    image.switch_states[0].queues[0].queue = VecDeque::from([ACK]);
     run_scalar_cpu_with_external_controls(&image)
 }
 
@@ -2373,30 +2313,30 @@ fn pause_behind_service_image() -> SimulationImage {
 }
 
 #[test]
-fn a_cnp_rides_its_flows_feedback_priority_past_a_paused_data_class() {
-    let shared = cnp_behind_paused_data(PRIORITY);
+fn an_ack_rides_its_flows_feedback_priority_past_a_paused_data_class() {
+    let shared = ack_behind_paused_data(PRIORITY);
     let queue = &shared.switch_states[0].queues[0];
     assert!(upstream_pfc(&shared).is_paused(usize::from(PRIORITY)));
     assert_eq!(
         queue.queue,
         VecDeque::from([PayloadId(8)]),
-        "same class: the CNP waits"
+        "same class: the ACK waits"
     );
     assert_eq!(queue.in_service, None);
 
-    let separate = cnp_behind_paused_data(1);
+    let separate = ack_behind_paused_data(1);
     let queue = &separate.switch_states[0].queues[0];
     assert!(
         queue.queue.is_empty(),
-        "feedback class 1 is not paused: the CNP is served"
+        "feedback class 1 is not paused: the ACK is served"
     );
     assert_eq!(queue.in_service, Some(PayloadId(8)));
 }
 
-/// Feedback priority must be an IEEE 802.1Q class. Only DCQCN and RoCE flows send receiver
-/// feedback and may select a different class for it.
+/// Feedback priority must be an IEEE 802.1Q class. Only a RoCE flow may
+/// select a separate class for receiver feedback.
 #[test]
-fn validator_confines_a_separate_feedback_priority_to_dcqcn_and_roce_flows() {
+fn validator_confines_a_separate_feedback_priority_to_roce_flows() {
     let mut image = packet_already_past_controller(true);
     validate(&image, Backend::Scalar).expect("the base image validates");
 
@@ -2406,7 +2346,7 @@ fn validator_confines_a_separate_feedback_priority_to_dcqcn_and_roce_flows() {
 
     image.flows[0].feedback_priority = 1;
     let error = validate(&image, Backend::Scalar).unwrap_err().to_string();
-    assert!(error.contains("DCQCN or RoCE"), "{error}");
+    assert!(error.contains("which only a RoCE flow may do"), "{error}");
 }
 
 #[test]

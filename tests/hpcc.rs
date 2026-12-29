@@ -19,6 +19,22 @@ fn compile_toml(name: &str, text: &str) -> Result<SimulationImage, days::scenari
     result
 }
 
+#[test]
+fn omitted_ai_bytes_means_eighty_bytes() {
+    let input = include_str!("accept/Hpcc.toml");
+    let implicit = compile_toml("implicit_ai", &input.replace("ai_bytes = 500\n", "")).unwrap();
+    let explicit = compile_toml(
+        "explicit_ai",
+        &input.replace("ai_bytes = 500", "ai_bytes = 80"),
+    )
+    .unwrap();
+    let FlowGeneratorKind::Hpcc(sender) = implicit.host_states[0].generators[0].kind else {
+        panic!("expected an HPCC sender");
+    };
+    assert_eq!(sender.config.ai_bytes, 80);
+    assert_eq!(implicit, explicit);
+}
+
 fn assert_scalar_cpu_identical(image: &SimulationImage, horizon: Option<u64>) -> RunResult {
     validate(image, Backend::Scalar).expect("scalar validation passes");
     validate(image, Backend::Cpu { workers: 1 }).expect("cpu-1 validation passes");

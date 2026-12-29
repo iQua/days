@@ -269,9 +269,9 @@ theorem Enters.changes {now : U64} {asks : Asks} (h : Enters im plan now asks pa
 
 /-- **A call that leaves the sprayer as it is, although a sprayed packet without a choice enters at its source, is no call of a run.** -/
 theorem idle_entry_refused (there : z.packet visit.parent.payload = ok (.Ok packet))
-    (sprayed : sprays im packet = true) (none' : choiceNow z packet.id = none) (idle : visit.shown.spray = z.spray) :
+    (data : HostArm.forward packet.kind = true) (sprayed : sprays im packet = true) (none' : choiceNow z packet.id = none) (idle : visit.shown.spray = z.spray) :
     ¬ SprayCall d im plan z visit node .HostPacketArrival frame :=
-  fun call => (call.enters rfl packet there sprayed none').changes idle
+  fun call => (call.enters rfl packet there data sprayed none').changes idle
 
 /-! ## S4. A congestion note that is missing -/
 
@@ -373,7 +373,7 @@ theorem ignored_note_refused (feedback : plan.config.mode = .Feedback)
 
 /-- **A reply that does not have the choice of the data packet after the call is no reply of a run.** `p` is the number of the reply, the next one of the host. -/
 theorem uncopied_reply_refused {p : event.PayloadId}
-    (there : z.packet visit.parent.payload = ok (.Ok packet)) (replies : Replies z node visit.parent packet) (had : choiceNow z packet.id = some value)
+    (there : z.packet visit.parent.payload = ok (.Ok packet)) (replies : Replies z node packet) (had : choiceNow z packet.id = some value)
     (next : NextNumber z node p) (uncopied : choiceNow visit.shown p ≠ some value) : ¬ SprayCall d im plan z visit node .HostRemoteArrival frame := by
   intro call
   obtain ⟨reply, _, _, _, number, _, _, _, has⟩ := call.answers rfl packet value there replies had

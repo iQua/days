@@ -43,21 +43,17 @@ def Attended (im : Image) : Prop :=
     ∃ h' ∈ im.host_states.val, ∃ g ∈ h'.generators.val, ∃ r s, g.flow = p.flow ∧ g.kind = .Roce r ∧ recordFor h'.roce_selective g.flow = some s ∧
       validate.selective.receiver r s p = ok (.Ok ())
 
-/-- **The size of a reply is that of the sender's flow** (`tcp::acked_by`, `dcqcn::cnp`), and each Swift sender passed the check of the receiver of its
-    flow (`swift::validate_receiver_state`). -/
+/-- **Each TCP receiver agrees with its sender on the size of an ACK** (`tcp::acked_by`), and each Swift sender passed the check of the
+    receiver of its flow (`swift::validate_receiver_state`). -/
 structure Answered (im : Image) : Prop where
   tcp : ∀ s ∈ im.host_states.val, ∀ r ∈ (receiversOf s).tcp, ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = r.flow ∧ Serves g .Tcp ∧
     ∀ q, g.kind = .Tcp q → validate.tcp.acked_by q r.ack_size_bytes = ok true
-  dcqcn : ∀ s ∈ im.host_states.val, ∀ r ∈ (receiversOf s).dcqcn, validate.dcqcn.cnp r.cnp_size_bytes = ok true ∧
-    ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = r.flow ∧ Serves g .Dcqcn ∧
-      ∀ q, g.kind = .Dcqcn q → validate.dcqcn.cnp q.cnp_size_bytes = ok true
   swift : ∀ t ∈ im.host_states.val, ∀ g ∈ t.generators.val, ∀ q, g.kind = .Swift q → ∃ s ∈ im.host_states.val, ∃ r ∈ (receiversOf s).swift, r.flow = g.flow ∧
     ∃ (token : Option Packet) (ticks head : Usize), RustSwift.validate.swift.validate_receiver_state q g.bytes_emitted r im.stop_time_ns token ticks head = ok (.Ok ())
 
 /-- The senders of a transport. HPCC has the receivers of RoCE. -/
 def Speaks (g : image.FlowGeneratorState) : validate.senders.GeneratorTransport → Prop
   | .Tcp => ∃ q, g.kind = .Tcp q
-  | .Dcqcn => ∃ q, g.kind = .Dcqcn q
   | .Roce => (∃ q, g.kind = .Roce q) ∨ ∃ q, g.kind = .Hpcc q
   | .Swift => ∃ q, g.kind = .Swift q
   | _ => False
@@ -281,7 +277,7 @@ theorem answered_of (lone : Start.Lone im) (hosts : Slots.Exact .Host im.nodes.v
     rcases kinds with ⟨q, kind⟩ | ⟨q, kind⟩ | ⟨q, kind⟩ <;> simp [kind, reads, bytes, lift]
   intro s ms row mr
   simp only [Edges.replies, HostArm.Receivers.fixed, List.flatten_cons, List.flatten_nil, List.append_nil, List.mem_append] at mr
-  rcases mr with (mr | mr | mr | mr) | mr
+  rcases mr with (mr | mr | mr) | mr
   · obtain ⟨r, mem, rfl⟩ := List.mem_map.mp mr
     obtain ⟨t, mt, g, mg, flow, serves, run⟩ := answered.tcp s ms r mem
     obtain ⟨q, kind⟩ := serves.kind
@@ -289,14 +285,6 @@ theorem answered_of (lone : Start.Lone im) (hosts : Slots.Exact .Host im.nodes.v
     refine ⟨t, mt, g, mg, flow, fun f _ => ⟨q.ack_size_bytes, false, by simp [validate.packets.reply, kind], ?_⟩⟩
     have : q.ack_size_bytes = r.ack_size_bytes := by simpa [validate.tcp.acked_by] using run
     exact this ▸ Nat.le_refl _
-  · obtain ⟨r, mem, rfl⟩ := List.mem_map.mp mr
-    obtain ⟨own, t, mt, g, mg, flow, serves, run⟩ := answered.dcqcn s ms r mem
-    obtain ⟨q, kind⟩ := serves.kind
-    have run := run q kind
-    refine ⟨t, mt, g, mg, flow, fun f _ => ⟨q.cnp_size_bytes, false, by simp [validate.packets.reply, kind], ?_⟩⟩
-    have one : r.cnp_size_bytes = 64#u64 := by simpa [validate.dcqcn.cnp] using own
-    have two : q.cnp_size_bytes = 64#u64 := by simpa [validate.dcqcn.cnp] using run
-    exact (two.trans one.symm) ▸ Nat.le_refl _
   · exact table s ms 0 _ rfl row mr
   · exact table s ms 2 _ rfl row mr
   · exact table s ms 1 _ rfl row mr

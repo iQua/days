@@ -814,7 +814,7 @@ theorem served {HPCC SPRAY : Bool} {x x0 y : Rust} {node : image.NodeDescriptor}
   -- The decoded path reads the image and the run's path choices only.
   have decoded : ∀ d, decodes SPRAY { x1 with packets := ps } d = decodes SPRAY x d := by
     intro d
-    unfold decodes scalar.TransitionState.spray_decoded_data_path
+    unfold decodes scalar.TransitionState.spray_decoded_path
     rw [show ({ x1 with packets := ps } : Rust).image = x.image from F.net,
       show ({ x1 with packets := ps } : Rust).spray = x.spray from F.choices]
   obtain ⟨via, choice⟩ : ∃ via, decodes SPRAY { x1 with packets := ps } e.descriptor = ok via := by

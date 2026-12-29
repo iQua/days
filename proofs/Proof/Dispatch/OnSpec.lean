@@ -1,10 +1,7 @@
 import Proof.Dispatch.OnSpec.Checked
-import Proof.Dispatch.OnSpec.DcqcnReceiver
-import Proof.Dispatch.OnSpec.DcqcnSender
 import Proof.Dispatch.OnSpec.HpccReceiver
 import Proof.Dispatch.OnSpec.MeteredTakes
 import Proof.Dispatch.OnSpec.RoceReceiver
-import Proof.Dispatch.OnSpec.SourceRate
 import Proof.Dispatch.OnSpec.SourceStep
 import Proof.Dispatch.OnSpec.SwitchSound
 import Proof.Dispatch.OnSpec.SwitchStep
@@ -50,15 +47,6 @@ inductive OnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
   /-- The timer of a TCP sender is due. -/
   | tcpTimeout {id slot a mark input res} (on : a.kind = .RetransmissionTimeout) (unpaired : ¬HostArm.Ticks r.image a) (row : TcpTimeout a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
-  /-- Data arrives at the notification point of DCQCN. -/
-  | dcqcnData {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : DcqcnData r.values.content a mark seq input res) :
-      OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
-  /-- A congestion notification arrives at a DCQCN source. -/
-  | dcqcnCnp {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : DcqcnCnp r.values.content a mark seq input res) :
-      OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
-  /-- The pacing timer of a DCQCN source is due. -/
-  | dcqcnTick {id slot a mark input res} (on : a.kind = .PacingTimer) (unpaired : ¬HostArm.Ticks r.image a) (row : DcqcnTick r.net r.values.timed a mark seq input res) :
-      OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- RoCE data arrives at a Go-back-N receiver. -/
   | roceData {id slot a mark input res} (on : a.kind = .RemoteArrival) (flat : Unstaged r.net) (row : RoceData r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
@@ -67,9 +55,6 @@ inductive OnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A source with a constant rate sends a packet. -/
   | constantSends {id slot a mark input res} (on : a.kind = .PacketArrival) (row : ConstantSends r.net r.brings r.values.marks r.values.carried a mark seq input res) :
-      OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
-  /-- The pacing timer of a token bucket source is due. -/
-  | rateTick {id slot a mark input res} (on : a.kind = .PacingTimer) (unpaired : ¬HostArm.Ticks r.image a) (row : RateTick r.net r.values.timed (tokenFlow r.image a) a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- A segment arrives at a TCP receiver of a host with stages. Its bytes may count for a stage. -/
   | stagedSegment {id slot a mark input res} (on : a.kind = .RemoteArrival) (staged : ¬Unstaged r.net) (row : StagedSegment r.net r.values.content a mark seq input res) :
@@ -193,8 +178,6 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
     (old : HostStands r.net input.privateState.rest) (heeds : Heeds r a input.privateState.rest)
     (hears : Listens r.net input.privateState.rest.state.tcp_receivers) (telemetry : r.HPCC = true → Receiving input.privateState.rest.state)
     (data : a.kind = .PacketArrival → ∀ t d, r.brings a = some (t, d) → kindOf d.kind = .data)
-    (flows : a.kind = .PacingTimer → Deferred (r.image.packetIdentity a.payload.val).kind → ∀ u, r.values.timed a.payload.val = some u →
-      u.2.flow.val = tokenFlow r.image a)
     (branch : handler h = (NodeKind.host, EventProof.kind a.kind)) (call : bodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := by
   have kind := congrArg Prod.snd branch
@@ -236,10 +219,9 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
     obtain ⟨kind, does⟩ : hostReplies r.HPCC r.values.content r.values.carried .host input a plan timer := call.does
     cases kind with
     | plain =>
-      obtain ⟨packet, count, brings, plain, unwatched, counts, rfl, rfl⟩ := does
-      exact .hostIdle (.delivered call.remote packet count brings plain unwatched counts ⟨follows.state, follows.sends, follows.cancels⟩)
+      obtain ⟨packet, count, brings, plain, counts, rfl, rfl⟩ := does
+      exact .hostIdle (.delivered call.remote packet count brings plain counts ⟨follows.state, follows.sends, follows.cancels⟩)
     | plainFeedback => exact .tally call.remote (tally now does follows)
-    | dcqcn => exact .dcqcnData call.remote (dcqcn_data does follows)
     | tcpAck =>
       rcases staged_ack now one joined all old does follows with row | row
       exacts [.tcpAck call.remote row, .stagedAck call.remote row]
@@ -252,7 +234,6 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
       · exact .roceData call.remote flat (roce_data flat now does follows)
       · exact .stagedRoce call.remote flat (staged_roce now one joined old does follows)
     | roceFeedback => exact pairs .inl does
-    | cnp => exact .dcqcnCnp call.remote (dcqcn_cnp now old does follows)
     | selectiveData =>
       by_cases flat : Unstaged r.net
       · exact .selectiveData call.remote flat (selective_segment flat now old.receivers does follows)
@@ -270,13 +251,7 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
     have follows := queued_follows call
     obtain ⟨own, b, mark, does, rfl⟩ := call.does
     cases does with
-    | source later known data' does =>
-      obtain ⟨source, position, g, o, g', next, sourced, mine, at', steps, rfl, rfl⟩ := does
-      cases source with
-      | Compute => exact steps.elim
-      | Rate => exact .rateTick kind unpaired (rate_tick now old known data' (flows kind later _ known) mine at' steps follows)
-      | Dcqcn => exact .dcqcnTick kind unpaired (dcqcn_tick known now old heeds.time at' steps follows)
-    | compute carries known data' mine does =>
+    | compute carries known data' does =>
       exact .stageTimer kind unpaired (stage_timer now one joined staffed old known (fun no => by cases no) does follows)
     | message carries known notice does =>
       exact .stageTimer kind unpaired (stage_timer now one joined staffed old known (fun _ => now.gated one (heeds.noticed kind carries _ known notice)) does follows)
@@ -356,7 +331,7 @@ theorem steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} {mode 
     obtain ⟨old, heeds⟩ := stands mem
     subst eq
     exact host_step p.single checks.stages.joined checked.controlled checks.stages.staffed (occurs sync member) old heeds hears telemetry
-      (fun kind _ _ came => (brought_sized listed fits sync pending kind came).1) (fun kind later _ known => timed_flow listed sync pending kind later known)
+      (fun kind _ _ came => (brought_sized listed fits sync pending kind came).1)
       branch called
   | switch => subst eq; exact switch_step (port sync member pending) (phased sync pending) p.routed.classed good called
 

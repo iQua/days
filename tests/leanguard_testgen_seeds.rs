@@ -143,7 +143,7 @@ fn every_curated_days_testgen_seed_lowers_is_fast_and_accepts() {
     }
 
     for required in [
-        "days_dcqcn_check:trace",
+        "days_dcqcn_check",
         "days_aqm_check",
         "days_mechanisms_check:pfc",
         "days_mechanisms_check:drr",

@@ -1,7 +1,7 @@
 use std::cell::Cell;
 
 use super::*;
-use crate::{DcqcnCnpHeader, FlowId, LinkId, NodeId, PacketKind, RoceAckHeader, TcpAckHeader};
+use crate::{FlowId, LinkId, NodeId, PacketKind, RoceAckHeader, TcpAckHeader};
 
 fn monitor() -> PfcIngressState {
     let mut m = PfcIngressState {
@@ -61,11 +61,14 @@ fn split_queue_counts_only_enabled_waiters_on_this_link() {
     let second = [PayloadId(3), PayloadId(4)];
     let flow = flow();
     let data = packet(1, 250, PacketKind::Data);
-    let cnp = packet(
+    let reply = packet(
         3,
         400,
-        PacketKind::DcqcnCnp(DcqcnCnpHeader {
-            trigger_payload: data.id,
+        PacketKind::RoceAck(crate::RoceAckHeader {
+            acknowledgment: 0,
+            echoed_sent_time_ns: 0,
+            acknowledged_bytes: 0,
+            ce_echo: true,
         }),
     );
     let ack = packet(
@@ -86,9 +89,9 @@ fn split_queue_counts_only_enabled_waiters_on_this_link() {
             assert_eq!(payload.0, reads.get());
             match payload.0 {
                 1 => Some((&flow, &data)),
-                2 => None,                // another link
-                3 => Some((&flow, &cnp)), // disabled feedback class
-                4 => Some((&flow, &ack)), // TCP ACKs stay in the data class
+                2 => None,                  // another link
+                3 => Some((&flow, &reply)), // disabled feedback class
+                4 => Some((&flow, &ack)),   // TCP ACKs stay in the data class
                 _ => unreachable!(),
             }
         });
@@ -128,13 +131,7 @@ fn receiver_feedback_counts_in_its_own_class() {
         acknowledged_bytes: 0,
         ce_echo: false,
     };
-    for kind in [
-        PacketKind::RoceAck(reply),
-        PacketKind::RoceNack(reply),
-        PacketKind::DcqcnCnp(DcqcnCnpHeader {
-            trigger_payload: PayloadId(1),
-        }),
-    ] {
+    for kind in [PacketKind::RoceAck(reply), PacketKind::RoceNack(reply)] {
         let p = packet(2, 64, kind);
         let result = validate_ingress(&m, &link(), 6, &[0; 8], (&[p.id], &[]), |_| {
             Some((&flow, &p))

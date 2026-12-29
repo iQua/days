@@ -859,4 +859,32 @@ theorem collect_pair_forward_hops_covers_all_ranks (fabric : SprayFabric)
           simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem
           rcases hmem with rfl | rfl | rfl | rfl <;> simp [hc1, hc2, hc3]
 
+/-- The collector runs once for the ordered host pair of the replies. Its
+union covers the physical hops of every reply to a valid data choice. -/
+theorem collect_reply_hops (fabric : SprayFabric)
+    (ep : event.LinkId → RailSpec.Node × RailSpec.Node) (hw : FabricWired fabric ep)
+    (src dst : Usize) (hs : src.val < fabric.host_switch.length)
+    (hd : dst.val < fabric.host_switch.length)
+    (out : alloc.vec.Vec (event.LinkId × Option event.LinkId))
+    (room : out.length + 3 * fabric.param_b.val * fabric.param_b.val + 2 * fabric.param_b.val + 3 ≤ Usize.max) :
+    ∃ edges, spray.collect_pair_forward_hops fabric dst src out = ok (true, edges) ∧
+      ∀ rank : U32, ∀ mode seed key choice,
+        (fabricOf fabric.kind fabric.param_a.val fabric.param_b.val).choiceToRank mode seed key
+          (fabric.host_switch.val[src.val]'hs).val (fabric.host_switch.val[dst.val]'hd).val choice =
+            some rank.val →
+        ∃ res, spray.decode_path_links fabric dst src rank = ok res ∧
+          res.map (fun dp => (decodedLinks dp).map ep) =
+            (fabricOf fabric.kind fabric.param_a.val fabric.param_b.val).feedbackLinks
+              mode seed key src.val dst.val (fabric.host_switch.val[src.val]'hs).val
+              (fabric.host_switch.val[dst.val]'hd).val choice ∧
+          ∀ dp ∈ res, ∀ hop ∈ pathHops (decodedLinks dp), hop ∈ edges.val := by
+  obtain ⟨edges, run, -, covers⟩ :=
+    collect_pair_forward_hops_covers_all_ranks fabric ep hw dst src hd hs out room
+  refine ⟨edges, run, ?_⟩
+  intro rank mode seed key choice hr
+  obtain ⟨res, path, links⟩ := decode_reply_refines fabric ep hw src dst rank hs hd hr
+  refine ⟨res, path, links, ?_⟩
+  intro dp mem
+  exact covers rank dp (path.trans (congrArg ok mem))
+
 end SprayProof

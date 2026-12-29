@@ -154,10 +154,18 @@ theorem reno_dup (s : Reno) (r : Row) (flight high : ℕ) :
       show saturatingSucc s.dupacks = sat (s.dupacks + 1) by rfl] <;>
     (first | rfl | (split_ifs <;> rfl))
 
+theorem expiry_windows (p : TcpSpec.Phase) (recover flight high cwnd threshold one prior : ℕ)
+    (bytes cut : ℕ → ℕ) :
+    expiryWindows (phase p) recover flight high cwnd threshold one prior bytes cut =
+      timeoutWindows p recover flight high cwnd threshold one prior bytes cut := by
+  cases p <;> simp [expiryWindows, timeoutWindows, phase, lossFlight] <;>
+    split_ifs <;> simp_all
+
 theorem reno_loss (s : Reno) (r : Row) (flight high : ℕ) (hm : 0 < s.smss) :
     renoExpected (row { r with mssBytes := s.smss, before := reno s }
       (.expiry flight high)) = .ok (reno (s.timeout flight high)) := by
-  simp only [row, renoExpected, requireSome, pure_bind, reno, Reno.timeout, convert_self hm]
+  simp only [row, renoExpected, requireSome, pure_bind, reno, Reno.timeout, convert_self hm,
+    expiry_windows]
   rfl
 
 end TcpProof.Guard

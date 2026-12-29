@@ -32,7 +32,7 @@ in-flight traffic for which the receiver needs space.
 * `docs/content/docs/configuration/l2.mdx`, “Days PFC”, and
   `docs/content/docs/components/packet.mdx`, “Time and order”, define
   priorities and service. The traffic classifier is LeanGuard's
-  `TailDropLog.derivePfcPriority`. The class of an ACK, NACK or CNP
+  `TailDropLog.derivePfcPriority`. The class of an ACK or NACK
   can differ from that of the data on its flow.
 * `DaysExecutor.Transition`, `PfcTrigger`, `OutOfBandChildValid` and
   `resumeServicePair`, ties each edge to a physical packet. Control

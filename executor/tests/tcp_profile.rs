@@ -10,7 +10,7 @@ const MSS: u64 = 512;
 fn tcp_state_fits_the_existing_generator_budget() {
     assert!(size_of::<Control>() <= 104);
     assert!(size_of::<TcpGenerator>() <= 256);
-    assert!(size_of::<FlowGeneratorState>() <= 352);
+    assert!(size_of::<FlowGeneratorState>() <= 344);
 }
 
 #[test]
@@ -119,7 +119,7 @@ fn cubic_floor_and_post_timeout_epoch_have_zero_k() {
     assert_eq!(c.ssthresh_scaled(), 2 * S);
     c.on_recovery_exit();
     assert_eq!(c.cwnd_scaled(), 2 * S);
-    c.on_timeout(MSS, 2);
+    c.on_timeout(MSS, 2, MSS);
     assert_eq!(c.epoch_start_ns(), None);
     assert_eq!(c.cwnd_scaled(), S);
     c.on_new_ack(MSS, 3, 1, MSS, MSS);
@@ -132,7 +132,7 @@ fn cubic_floor_and_post_timeout_epoch_have_zero_k() {
 #[test]
 fn timeout_guards_the_old_flight_until_progress_beyond_it() {
     for mut c in [Control::reno(MSS), Control::cubic(MSS)] {
-        c.on_timeout(4 * MSS, 1);
+        c.on_timeout(4 * MSS, 1, 4 * MSS);
         c.set_recovery_high_sequence(4 * MSS);
         let threshold = c.ssthresh_scaled();
         for i in 1..=4 {

@@ -90,18 +90,12 @@ fn imported_timeout_with_foreign_scheduled_emission_is_rejected() {
     for fixture in [
         "configs/ci/executor_smoke.toml",
         "configs/leanguard/tcp_reno.toml",
-        "configs/dcqcn/dcqcn_single_flow.toml",
     ] {
         let mut image = days::scenario::compile_config(Path::new(fixture)).expect("fixture lowers");
         let event = image
             .initial_events
             .iter()
-            .find(|event| {
-                matches!(
-                    event.kind,
-                    EventKind::PacketArrival | EventKind::PacingTimer
-                )
-            })
+            .find(|event| event.kind == EventKind::PacketArrival)
             .unwrap();
         let payload = event.payload;
         let packet = image

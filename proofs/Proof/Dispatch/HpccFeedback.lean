@@ -470,7 +470,7 @@ theorem hpcc_feedback {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
     HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival HpccFeedback := by
   subst plain
   refine pair_feedback (hears := hpccHears) owned ids distinct includes once listed armed run given begin' sized ?_
-    hpcc_spared buf held rest'
+    (fun heard _ => hpcc_spared heard) buf held rest'
   intro x y before n a old children _ real case own _ ran
   obtain ⟨blank, empty, ran⟩ := routes ran
   obtain ⟨e, header, nack, stored, said⟩ := case

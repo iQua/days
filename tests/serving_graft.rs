@@ -369,12 +369,14 @@ retransmit_timeout_ns = 0
 base_rtt_ns = 10000
 max_rate_bps = 400000000000
 "#;
-    let w = kv_over("RoCE", tables, 0, 1);
-    for error in [
-        run.lower_fragment(&w).unwrap_err(),
-        run.graft(1000, &w).unwrap_err(),
-    ] {
-        assert!(error.to_string().contains("HPCC"), "{error}");
+    for ai in ["", "ai_bytes = 80"] {
+        let w = kv_over("RoCE", &format!("{tables}{ai}\n"), 0, 1);
+        for error in [
+            run.lower_fragment(&w).unwrap_err(),
+            run.graft(1000, &w).unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("HPCC"), "{error}");
+        }
     }
     assert_eq!(run.image(), &before);
 }

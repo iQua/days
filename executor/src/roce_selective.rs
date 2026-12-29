@@ -577,9 +577,9 @@ pub struct RoceSelectiveSenderState {
     pub timer_generation: u64,
     /// Generation tag of the currently armed QP timer (`0` when disarmed).
     pub active_timer_generation: u64,
-    /// Consecutive retries against `una_ord` (reset to `0` on cumulative advance).
+    /// Timeouts since the last cumulative advance. A NACK leaves this count alone.
     pub retry_count: u32,
-    /// Terminal retry exhaustion flag (`true` once `retry_limit` is exceeded).
+    /// Terminal retry exhaustion flag, set when the timer expires at the limit.
     pub exhausted: bool,
     /// Send timestamp of the first data emission (used by collective stage completion).
     pub first_send_time_ns: Option<u64>,
@@ -587,7 +587,7 @@ pub struct RoceSelectiveSenderState {
 
 /// Owner-local selective RoCE state attached to a host that owns at least one
 /// selective sender or selective receiver. Kept behind one `Option<Box<_>>` on `HostState`,
-/// so non-selective hosts make zero allocations and keep `HostState` at 224 B.
+/// so non-selective hosts make zero allocations and keep `HostState` at 208 B.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HostSelectiveRoceState {
     /// Selective senders in ascending `FlowId` order.
@@ -1052,9 +1052,21 @@ pub fn exhaust_selective_sender(
     Ok(superseded)
 }
 
+/// A deadline beyond the clock stays pending past every admitted stop time.
+/// Check both the power of two and the product before adding the interval.
+fn selective_deadline(now: u64, base: u64, retries: u32) -> u64 {
+    if retries >= 64 {
+        return u64::MAX;
+    }
+    match base.checked_mul(1_u64 << retries) {
+        Some(interval) => now.saturating_add(interval),
+        None => u64::MAX,
+    }
+}
+
 /// Applies one targeted selective NACK for `target_psn`.
 /// Returns `Ok(None)` if `target_psn` is misaligned or beyond `bytes_emitted`,
-/// or `Err(())` on timestamp/generation overflow.
+/// or `Err(())` on generation overflow.
 pub fn apply_selective_nack(
     sender: &mut RoceGenerator,
     selective: &mut RoceSelectiveSenderState,
@@ -1092,20 +1104,6 @@ pub fn apply_selective_nack(
             armed_deadline_ns: None,
         }));
     }
-    // Targeted NACK on `una_ord` checks retry limit.
-    if target_ord == selective.una_ord && selective.retry_count >= selective.retry_limit {
-        let superseded = exhaust_selective_sender(sender, selective, true)?;
-        return Ok(Some(SelectiveNackUpdate {
-            target_ord,
-            scheduled_repair: false,
-            exhausted_now: true,
-            superseded_deadline_ns: superseded,
-            armed_deadline_ns: None,
-        }));
-    }
-    if target_ord == selective.una_ord {
-        selective.retry_count += 1;
-    }
     let _ = ring_set(&mut selective.pending_repairs, target_ord);
     selective.pending_repair_count += 1;
     if selective.pending_repair_count == 1 || target_ord < selective.repair_cursor {
@@ -1117,7 +1115,7 @@ pub fn apply_selective_nack(
         None
     };
     selective.timer_generation = selective.timer_generation.checked_add(1).ok_or(())?;
-    let deadline = now_ns.checked_add(sender.rto_ns).ok_or(())?;
+    let deadline = selective_deadline(now_ns, sender.rto_ns, selective.retry_count);
     sender.rto_deadline_ns = deadline;
     selective.active_timer_generation = selective.timer_generation;
     Ok(Some(SelectiveNackUpdate {
@@ -1177,7 +1175,7 @@ pub fn apply_selective_timeout(
     selective.pending_repair_count = count;
     selective.repair_cursor = selective.una_ord;
     selective.timer_generation = selective.timer_generation.checked_add(1).ok_or(())?;
-    let deadline = now_ns.checked_add(sender.rto_ns).ok_or(())?;
+    let deadline = selective_deadline(now_ns, sender.rto_ns, selective.retry_count);
     sender.rto_deadline_ns = deadline;
     selective.active_timer_generation = selective.timer_generation;
     Ok(SelectiveTimeoutUpdate {

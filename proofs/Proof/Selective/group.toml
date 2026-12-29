@@ -1,4 +1,5 @@
 imports = [
+  "Proof.Selective.Examples",
   "Proof.Selective.Admission",
   "Proof.Selective.Rows",
 ]
@@ -67,7 +68,14 @@ results = [
   "SelectiveProof.exhaust_applied",
   "SelectiveProof.timeout_applied",
   "SelectiveProof.applyNack_still",
-  "SelectiveProof.applyNack_last",
+  "SelectiveProof.applyNack_no_retry",
+  "SelectiveProof.applyTimeout_doubles",
+  "SelectiveProof.selective_deadline_refines",
+  "SelectiveProof.deadline_visible",
+  "SelectiveProof.stored_clock",
+  "SelectiveProof.live_onClock",
+  "SelectiveProof.clock_settle",
+  "SelectiveProof.clock_nack",
   "SelectiveProof.applyNack_repair",
   "SelectiveProof.nack_applied",
   "SelectiveProof.ring_zero_outside_sound",

@@ -48,7 +48,7 @@ theorem Reception.answer_fits {image : SimulationImage (family (Role Kept))} {SP
     unfold Receivers.fixed at rows
     simp only [Prod.mk.injEq, List.cons.injEq, and_true] at rows
     have row : (r.flow, r.ack_size_bytes) ∈ (receiversOf s).roce.map fun r => (r.flow, r.ack_size_bytes) :=
-      rows.1.2.2.1 ▸ List.mem_map_of_mem mem
+      rows.1.2.1 ▸ List.mem_map_of_mem mem
     obtain ⟨r0, mem0, eq⟩ := List.mem_map.mp row
     rw [← own, ← (Prod.mk.inj eq).1]
     exact separate.receiver still others' mem0
@@ -56,6 +56,6 @@ theorem Reception.answer_fits {image : SimulationImage (family (Role Kept))} {SP
 /-- The row of a Go-back-N or HPCC receiver in the table of the answers. -/
 theorem roce_row {s : image.HostState} {r : image.RoceReceiverState} (mem : r ∈ (receiversOf s).roce) :
     (r.flow, r.ack_size_bytes) ∈ Edges.replies (receiversOf s) s.roce_selective :=
-  List.mem_append_left _ (List.mem_flatten.mpr ⟨_, .tail _ (.tail _ (.head _)), List.mem_map_of_mem mem⟩)
+  List.mem_append_left _ (List.mem_flatten.mpr ⟨_, .tail _ (.head _), List.mem_map_of_mem mem⟩)
 
 end DispatchProof.HostArm

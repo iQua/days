@@ -123,11 +123,6 @@ fn cuda_retains_the_continuation_fast_path() {
 
 #[test]
 fn metal_forces_the_timer_heap_removal_inline_as_cuda_does() {
-    // The queue-pair ACK/NACK handler shares `heap_remove_timer` with two other
-    // callers. Inlining decisions can affect DCQCN runs even when they never
-    // reach that handler. Interleaved runs of `dcqcn_1s_zero_xoff` measured
-    // 811M host instructions with plain `inline`, 780M with forced inlining
-    // and 777M without the queue-pair call site.
     assert!(
         CUDA.contains("__device__ __forceinline__ bool heap_remove_timer("),
         "CUDA's timer-heap removal must stay force-inlined",

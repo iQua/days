@@ -167,7 +167,7 @@ struct Cli {
     plan_only: bool,
 
     /// Test hook: run this `days_round` build instead of the one the image selects. The plain
-    /// build fails closed on an image with DCQCN or PFC state; the mechanisms build runs every
+    /// build fails closed on an image with RoCE or PFC state; the mechanisms build runs every
     /// image.
     #[cfg(any(feature = "metal-test-hooks", feature = "cuda-test-hooks"))]
     #[arg(long, value_enum, hide = true)]
@@ -1908,9 +1908,9 @@ mod tests {
 mod producer_checkpoints {
     use days::scenario::compile_config;
     use days_executor::{
-        Backend, CpuConfig, GeneratorStatus, ObservationMode::Full, RunImage, RunResult,
-        SchedulerKind, SimulationImage, ValidatedImage, run_cpu_with_observations,
-        run_scalar_with_observations, validate,
+        Backend, CpuConfig, ObservationMode::Full, RunImage, RunResult, SchedulerKind,
+        SimulationImage, ValidatedImage, run_cpu_with_observations, run_scalar_with_observations,
+        validate,
     };
     use std::collections::BTreeMap;
 
@@ -1918,32 +1918,6 @@ mod producer_checkpoints {
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), text).unwrap();
         compile_config(file.path()).unwrap()
-    }
-
-    fn marked_flow(kind: &str, size: u64, packet: u64, options: &str) -> SimulationImage {
-        compile(&format!(
-            r#"
-seed = 7
-duration = 0.01
-edges = [[0, 1]]
-hosts = [0, 1]
-[switch]
-port_rate = 8000000000
-capacity = 100
-discipline = "FIFO"
-drop = "TailDrop"
-ecn_capacity_bytes = 100000
-ecn = {{ kmin_bytes = 1, kmax_bytes = 1, pmax = 1 }}
-[[flow]]
-flow_type = "{kind}"
-graph = [[0, 1]]
-[flow.traffic]
-size = {size}
-arr_dist = {{ type = "Uniform", low = 1, high = 1 }}
-pkt_size_dist = {{ type = "DiscreteUniform", low = {packet}, high = {packet} }}
-{options}
-"#
-        ))
     }
 
     const BACKENDS: [Backend; 5] = [
@@ -2099,11 +2073,29 @@ pkt_size_dist = {{ type = "DiscreteUniform", low = {packet}, high = {packet} }}
 
     #[test]
     fn marked_tcp_in_flight_matches_continuous_execution_through_ack() {
-        let image = marked_flow(
-            "TCP",
-            512,
-            512,
-            "[flow.traffic.tcp]\ncc_algorithm = \"Reno\"",
+        let image = compile(
+            r#"
+seed = 7
+duration = 0.01
+edges = [[0, 1]]
+hosts = [0, 1]
+[switch]
+port_rate = 8000000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+ecn_capacity_bytes = 100000
+ecn = { kmin_bytes = 1, kmax_bytes = 1, pmax = 1 }
+[[flow]]
+flow_type = "TCP"
+graph = [[0, 1]]
+[flow.traffic]
+size = 512
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 512, high = 512 }
+[flow.traffic.tcp]
+cc_algorithm = "Reno"
+"#,
         );
         let next = split(
             &image,
@@ -2131,44 +2123,6 @@ pkt_size_dist = {{ type = "DiscreteUniform", low = {packet}, high = {packet} }}
             validate(&marked, backend).unwrap();
         }
         split(&marked, 1025, &[Some(1550)]);
-    }
-
-    #[test]
-    fn cnp_refreshes_the_pending_tick_without_moving_it() {
-        for (size, status) in [
-            (10_000, GeneratorStatus::Blocked),
-            (5500, GeneratorStatus::Scheduled),
-            (5501, GeneratorStatus::Blocked),
-        ] {
-            let image = marked_flow(
-                "DCQCN",
-                size,
-                1000,
-                "[flow.traffic.dcqcn]\nmax_rate_gbps = 8\npacing_interval_ns = 1000\nrate_decrease_interval_ns = 900\ng = 0",
-            );
-            let before = full(&image, Some(4192));
-            checkpoint(&image, &before);
-            let mut tick = before.host_states[0].generators[0].next_emission;
-            assert_eq!(tick.status, GeneratorStatus::Scheduled);
-            let pending = before
-                .pending_events
-                .iter()
-                .find(|event| {
-                    event.payload == tick.payload && event.key.time_ns == tick.departure_time_ns
-                })
-                .unwrap();
-            tick.status = status;
-            let mut next = split(&image, 4200, &[Some(5000), Some(5001), None]);
-            assert!(next.initial_events.contains(pending));
-            let actual = &mut next.host_states[0].generators[0].next_emission;
-            assert_eq!(*actual, tick);
-            actual.status = if status == GeneratorStatus::Blocked {
-                GeneratorStatus::Scheduled
-            } else {
-                GeneratorStatus::Blocked
-            };
-            reject(&next, "next-tick credit");
-        }
     }
 
     #[test]

@@ -61,7 +61,7 @@ fn tcp_replay_needs_the_segment_ack_ledger_and_live_timer() {
         ("flows", "0,0,4,", "0,1,4,"),
         ("events", ",feedback,0,", ",feedback,1,"),
         ("packets", ",tcp_data,1000,", ",tcp_data,999,"),
-        ("packets", ",1000,1000,0,,,,,", ",1000,1000,1,,,,,"),
+        ("packets", ",1000,1000,0,,,,", ",1000,1000,1,,,,"),
         ("tcp_receivers", ",40,1000,", ",40,999,"),
         ("tcp", ",33280,16640,", ",33280,16641,"),
         ("ledger", "final,0,", "final,1,"),

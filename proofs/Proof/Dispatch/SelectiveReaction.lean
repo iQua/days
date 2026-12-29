@@ -1,3 +1,4 @@
+import Proof.Selective.Repairs
 import Proof.Dispatch.Recorded
 import Proof.Dispatch.SelectiveTurn
 import Proof.Dispatch.RoceFeedback
@@ -27,7 +28,8 @@ def Turns (now : U64) (r r' : image.RoceGenerator) (s s' : roce_selective.RoceSe
   (released = none ∧ fresh = none ∧ s'.active_timer_generation = s.active_timer_generation ∧
       r'.rto_deadline_ns = r.rto_deadline_ns) ∨
     (s.active_timer_generation.val ≠ 0 ∧ released = some r.rto_deadline_ns ∧ s'.active_timer_generation.val ≠ 0 ∧
-      fresh = some r'.rto_deadline_ns ∧ r'.rto_deadline_ns.val = now.val + r.rto_ns.val) ∨
+      fresh = some r'.rto_deadline_ns ∧
+      r'.rto_deadline_ns.val = min (now.val + r.rto_ns.val * 2 ^ s'.retry_count.val) U64.max) ∨
     (released = (if s.active_timer_generation.val ≠ 0 then some r.rto_deadline_ns else none) ∧
       s'.active_timer_generation.val = 0 ∧ fresh = none)
 
@@ -169,7 +171,10 @@ private theorem acknowledged {r : image.RoceGenerator} {s : roce_selective.RoceS
                 .inr (.inl ⟨runs.mpr flew, old.trans (ite_eq_left flew), ?_, rfl, ?_⟩)⟩
               · exact renumbered b1 k1 g1
               · exact renumbered b1 k1 g1
-              · exact sum b2 k2 g2)
+              · have due := sum b2 k2 g2
+                have fits : v2.val ≤ U64.max := by scalar_tac
+                change v2.val = min (now.val + r.rto_ns.val * 2 ^ (0 : Nat)) U64.max
+                rw [pow_zero, Nat.mul_one, ← due, min_eq_left fits])
            | (have rests := ‹¬_ < s.high_ord›
               refine ⟨⟨timed.1, fun _ => ⟨fun on => absurd rfl on, fun flies => absurd flies rests⟩⟩, .inr (.inr ⟨old.trans ?_, rfl, rfl⟩)⟩
               by_cases flew : s.una_ord < s.high_ord
@@ -240,13 +245,15 @@ private theorem refused {r : image.RoceGenerator} {s : roce_selective.RoceSelect
        have low := ‹¬_ ≥ s.high_ord›
        have above := ‹¬_ < s.una_ord›
        have flew : s.una_ord.val < s.high_ord.val := Nat.lt_of_le_of_lt (Nat.le_of_not_lt above) (Nat.lt_of_not_le low)
-       rename_i o1 g1 r1 k1 c1 v1 b1 o2 g2 r2 k2 c2 v2 b2
+       rename_i o1 g1 r1 k1 c1 v1 b1 v2 b2
        refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, le_refl _, id, fun timed => ⟨⟨timed.1, fun _ => ⟨fun _ => flew, fun _ => ?_⟩⟩,
          .inr (.inl ⟨(timed.2 more).mpr flew, old.trans (ite_eq_left ?_), ?_, rfl, ?_⟩)⟩⟩
        · exact renumbered b1 k1 g1
        · exact bne_iff_ne.mpr fun eq => (timed.2 more).mpr flew (by rw [eq]; rfl)
        · exact renumbered b1 k1 g1
-       · exact sum b2 k2 g2)
+       · obtain ⟨_, due, exactTime⟩ := SelectiveProof.selective_deadline_refines now r.rto_ns s.retry_count timed.1
+         cases Completion.same (due.symm.trans b2)
+         exact exactTime)
 
 /-! ## The end of the pair -/
 

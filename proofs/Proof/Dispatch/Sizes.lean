@@ -163,7 +163,7 @@ theorem least_le {bytes size left : Nat} (more : 0 < left) (whole : bytes % size
     omega
   · exact le_min (Nat.mod_lt _ (by omega)).le (Nat.mod_le _ _)
 
-/-! ## Open-loop sources -/
+/-! ## Constant sources -/
 
 /-- The senders whose route needs channels: the validator asks the same. -/
 def Able (g : image.FlowGeneratorState) : Prop := g.next_emission.status ≠ .Finished
@@ -193,126 +193,7 @@ theorem constant {node : event.NodeId} {nodes stop seq seq' at' : U64} {parent :
       | (cases eq; exact ⟨status ‹_› ‹_› (by intro h; cases h), _, ‹_›, rfl, rfl⟩)
   exact all _ run _ _ rfl
 
-/-- What a rate source creates once it has sent `g.bytes_emitted` bytes: a full
-    packet, or the rest. -/
-def Next (r : image.RateGenerator) (sent : Nat) (made : image.PacketDescriptor) : Prop :=
-  sent < r.total_bytes.val ∧
-    made.size_bytes.val = min r.packet_size_bytes.val (r.total_bytes.val - sent) ∧ made.kind = .Data
-
-private theorem successor {node : event.NodeId} {nodes stop seq : U64} {parent : event.Event}
-    {packet : image.PacketDescriptor} {g : image.FlowGeneratorState} {r : image.RateGenerator}
-    {scale tick : U128} {emitted : Bool} :
-    Holds (scalar.source.successor node nodes stop parent packet g r scale tick emitted seq)
-      fun res => ∀ out made, res.1 = .Ok out → out.fresh = some made →
-        emitted = true ∧ Next r g.bytes_emitted.val made := by
-  unfold scalar.source.successor
-  unwind
-  all_goals intro out made eq has
-  all_goals first
-    | (simp at eq; done)
-    | (cases eq; simp at has; done)
-    | (cases eq; cases has
-       have rest := minus ‹r.total_bytes - g.bytes_emitted = ok _›
-       have size := Completion.same ‹lift (core.cmp.impls.OrdU64.min _ _) = ok _›
-       have more := ‹¬g.bytes_emitted ≥ r.total_bytes›
-       simp only [Next, ← size, core.cmp.impls.OrdU64.min_val, rest.2, ge_iff_le,
-         UScalar.le_equiv] at more ⊢
-       exact ⟨‹_›, by omega, trivial, trivial⟩)
-
-attribute [local irreducible] U64.checked_add in
-private theorem count {node : event.NodeId} {g : image.FlowGeneratorState} {size sourced : U64} :
-    Holds (scalar.source.count node g size sourced) fun res =>
-      ∀ u, res.1 = .Ok u → res.2.1.bytes_emitted.val = g.bytes_emitted.val + size.val := by
-  unfold scalar.source.count
-  unwind
-  all_goals intro u eq
-  all_goals first
-    | (simp at eq; done)
-    | exact plus ((Completion.same ‹lift (U64.checked_add g.bytes_emitted size) = ok _›).trans
-        (present ‹_› ‹_›))
-
-/-- Only the trace copies the state of the sender. -/
-private theorem untraced {S T : Type} {full : Bool} {s : S} {some' none' : T} {x : S × T}
-    (run : (if full then ok (s, some') else ok (s, none')) = ok x) : x.1 = s := by
-  split at run <;> (cases Completion.same run; rfl)
-
-/-- Both paced sources count the packet that left and then look for the next. -/
-local macro "ticked" : tactic => `(tactic| (
-  unwind
-  all_goals intro out made eq has
-  all_goals try (simp at eq; done)
-  all_goals
-    cases eq
-    obtain ⟨left, next⟩ := successor _ ‹scalar.source.successor _ _ _ _ _ _ _ _ _ _ _ = ok _› _ _
-      (went ‹_›) has
-    first
-      | exact absurd left ‹_›
-      | (have sent := count _ ‹scalar.source.count _ _ _ _ = ok _› _ (went ‹_›)
-         rw [sent] at next
-         refine ⟨?_, _, ‹_›, ?_⟩
-         rotate_left
-         · first
-             | exact next
-             | (have same := untraced ‹(if _ then ok (_, _) else ok (_, _)) = ok _›
-                rw [← same]
-                exact next)
-         exact status ‹_› ‹_› (by intro h; cases h))))
-
-/-- **A packet of a rate source** follows the one that just left. -/
-theorem rate {node : event.NodeId} {nodes stop seq seq' sourced sourced' : U64} {parent : event.Event}
-    {packet made : image.PacketDescriptor} {g g' : image.FlowGeneratorState} {out : scalar.source.Tick}
-    (run : scalar.source.rate node nodes stop parent packet g seq sourced =
-      ok (.Ok out, g', seq', sourced')) (fresh : out.fresh = some made) :
-    Able g ∧ ∃ r, g.kind = .Rate r ∧ Next r (g.bytes_emitted.val + packet.size_bytes.val) made := by
-  have all : Holds (scalar.source.rate node nodes stop parent packet g seq sourced) fun res =>
-      ∀ out made, res.1 = .Ok out → out.fresh = some made →
-        Able g ∧ ∃ r, g.kind = .Rate r ∧
-          Next r (g.bytes_emitted.val + packet.size_bytes.val) made := by
-    unfold scalar.source.rate
-    ticked
-  exact all _ run _ _ rfl fresh
-
-/-- **A packet of a DCQCN source** follows the one that just left. -/
-theorem dcqcn {node : event.NodeId} {nodes stop seq seq' sourced sourced' : U64} {full : Bool}
-    {parent : event.Event} {packet made : image.PacketDescriptor} {g g' : image.FlowGeneratorState}
-    {out : scalar.dcqcn.Tick} {record record' : Option dcqcn.DcqcnTransitionRecord}
-    (run : scalar.dcqcn.tick node nodes stop full parent packet g seq sourced record =
-      ok (.Ok out, g', seq', sourced', record')) (fresh : out.fresh = some made) :
-    Able g ∧ ∃ d, g.kind = .Dcqcn d ∧
-      Next d.rate (g.bytes_emitted.val + packet.size_bytes.val) made := by
-  have all : Holds (scalar.dcqcn.tick node nodes stop full parent packet g seq sourced record) fun res =>
-      ∀ out made, res.1 = .Ok out → out.fresh = some made →
-        Able g ∧ ∃ d, g.kind = .Dcqcn d ∧
-          Next d.rate (g.bytes_emitted.val + packet.size_bytes.val) made := by
-    unfold scalar.dcqcn.tick
-    ticked
-  exact all _ run _ _ rfl fresh
-
 /-! ## Replies -/
-
-private theorem point {r : image.DcqcnReceiverState} {now : U64} {mark : Bool} :
-    Holds (roce.notification_point_sends_cnp r now mark) fun out =>
-      out.2.cnp_size_bytes = r.cnp_size_bytes := by
-  unfold roce.notification_point_sends_cnp
-  unwind
-  all_goals rfl
-
-theorem cnp {node : event.NodeId} {nodes received next sourced received' next' sourced' : U64}
-    {parent : event.Event} {packet made : image.PacketDescriptor} {r r' : image.DcqcnReceiverState}
-    {busy : Option event.PayloadId} {pending pending' ready : Bool}
-    (run : scalar.dcqcn.notify node nodes parent packet r received next sourced busy pending =
-      ok (.Ok (some (made, ready)), r', received', next', sourced', pending')) :
-    made.size_bytes = r.cnp_size_bytes := by
-  have all : Holds (scalar.dcqcn.notify node nodes parent packet r received next sourced busy pending)
-      fun res => ∀ made ready, res.1 = .Ok (some (made, ready)) →
-        made.size_bytes = r.cnp_size_bytes := by
-    unfold scalar.dcqcn.notify
-    unwind
-    all_goals intro made ready eq
-    all_goals first
-      | (simp at eq; done)
-      | (cases eq; exact point _ ‹roce.notification_point_sends_cnp _ _ _ = _›)
-  exact all _ run _ _ rfl
 
 theorem tcp_ack {node : event.NodeId} {nodes sent cursor received sourced cursor' received' sourced' : U64}
     {packet made : image.PacketDescriptor} {dctcp : Bool} {r : image.TcpReceiverState}
@@ -766,19 +647,11 @@ theorem swift_answer {node : event.NodeId} {nodes stop received received' seq se
 
 `least` of the transfer is what the validator uses for the forward route. -/
 
-/-- A rate or DCQCN source that has sent whole packets since the image was
-    admitted, at which point it had sent `start` bytes. -/
-theorem rate_least {total size start sent bytes : Nat} (more : sent < total) (later : start ≤ sent)
-    (whole : (sent - start) % size = 0) (value : bytes = min size (total - sent)) :
-    least (total - start) size ≤ bytes := by
-  refine value ▸ least_le (by omega) ?_
-  rw [show total - start = (sent - start) + (total - sent) by omega, Nat.add_mod, whole, Nat.zero_add,
-    Nat.mod_mod]
-
 /-- A RoCE or HPCC packet that starts at a packet boundary. -/
 theorem roce_least {total mtu psn bytes : Nat} (inside : psn < total) (boundary : psn % mtu = 0)
-    (value : bytes = min mtu (total - psn)) : least total mtu ≤ bytes :=
-  rate_least inside (Nat.zero_le _) boundary value
+    (value : bytes = min mtu (total - psn)) : least total mtu ≤ bytes := by
+  refine value ▸ least_le (by omega) ?_
+  conv_lhs => rw [show total = psn + (total - psn) by omega, Nat.add_mod, boundary, Nat.zero_add, Nat.mod_mod]
 
 /-- A packet of selective retransmission always starts at one. -/
 theorem ordinal_least {mtu total ord n : U64} (inside : ord.val * mtu.val < total.val)

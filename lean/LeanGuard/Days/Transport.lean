@@ -35,7 +35,6 @@ structure Sender where
   arrivals : Nat
   outstanding : Nat
   unacked : Nat
-  credit : Nat
   rate : Nat
 deriving BEq, Repr
 
@@ -102,9 +101,11 @@ private def readSources (flows links sources : String) : Except String (Std.Hash
       let some (node, target, pri, fb, path, back) := owners.get? flow | throw s!"unknown flow {flow}"
       require line (node == (← u64 (← get "node_id"))) "generator at wrong endpoint"
       let kind ← get "kind"
+      require line (["constant", "notify", "compute", "tcp", "roce", "swift", "hpcc"].contains kind)
+        "unknown source kind"
       let size ← u64 (← get "packet_size_bytes")
       let total ← u64 (← get "limit")
-      if ["tcp", "dcqcn", "roce"].contains kind then
+      if ["tcp", "roce"].contains kind then
         require line (!path.isEmpty && !back.isEmpty && size > 0 && total > 0 && (← get "termination") == "bytes") "invalid transfer"
       let opt := fun name => do return (← parseOpt u64 (← get name)).getD 0
       let first ← if kind == "tcp" then u64 (← get "first_ns") else opt "first_ns"
@@ -117,12 +118,12 @@ private def readSources (flows links sources : String) : Except String (Std.Hash
   return result
 
 def readSenders (t : Trace) (csv : String) : Except String (Table Sender) :=
-  readTable t "" false csv "at,node_id,flow_id,packets_emitted,bytes_emitted,status,next_time_ns,next_payload,feedback_arrivals,outstanding_bytes,unacknowledged_bytes,credit_quanta,rate_numerator_bps"
+  readTable t "" false csv "at,node_id,flow_id,packets_emitted,bytes_emitted,status,next_time_ns,next_payload,feedback_arrivals,outstanding_bytes,unacknowledged_bytes,rate_numerator_bps"
     fun get => do
       let n := fun name => do u64 (← get name)
       return ⟨← n "packets_emitted", ← n "bytes_emitted", ← get "status", ← n "next_time_ns",
         ← n "next_payload", ← n "feedback_arrivals", ← n "outstanding_bytes",
-        ← n "unacknowledged_bytes", (← parseOpt parseNat (← get "credit_quanta")).getD 0,
+        ← n "unacknowledged_bytes",
         (← parseOpt u64 (← get "rate_numerator_bps")).getD 0⟩
 
 private def phase : String → Except String Nat
@@ -133,7 +134,7 @@ private def phase : String → Except String Nat
 
 private def feedback (p : Packet) : Bool :=
   ["tcp_ack", "roce_ack", "roce_nack", "roce_selective_ack", "roce_selective_nack", "hpcc_ack",
-    "hpcc_nack", "dcqcn_cnp", "feedback"].contains p.kind
+    "hpcc_nack", "feedback"].contains p.kind
 
 private def transportPacket (s : Source) (p : Packet) : Bool :=
   match s.kind with
@@ -142,7 +143,6 @@ private def transportPacket (s : Source) (p : Packet) : Bool :=
       ["roce_data", "roce_ack", "roce_nack", "roce_selective_ack", "roce_selective_nack",
         "roce_pacing_timer"].contains p.kind
   | "hpcc" => ["hpcc_data", "hpcc_ack", "hpcc_nack", "hpcc_pacing_timer"].contains p.kind
-  | "dcqcn" => p.kind == "data" || p.kind == "dcqcn_cnp"
   | _ => ["data", "feedback", "stage_notify"].contains p.kind
 
 private def keyLt (a b : Key) : Bool :=

@@ -154,4 +154,28 @@ theorem to_seg_eq (b m : U64) (hm : 0 < m.val) :
     rw [UScalar.cast_val_mod_pow_of_inBounds_eq _ _ (by simp; omega), toSeg, sat, word_eq, ← qv]
     omega
 
+theorem scaled_to_bytes_eq (w m : U64) (hm : 0 < m.val) :
+    ∃ n, tcp.scaled_to_bytes_const w m = ok n ∧ n.val = sat (w.val * m.val / seg) := by
+  have hw := u64_le w
+  have cap := u64_le m
+  obtain ⟨p, hp, pv⟩ := Protocols.success (U128.mul_spec (x := UScalar.cast .U128 w)
+    (y := UScalar.cast .U128 m) (by
+      rw [cast128, cast128, U128.max_eq]
+      exact le_trans (Nat.mul_le_mul hw cap) (by unfold word; norm_num)))
+  obtain ⟨q, hq, qv⟩ := Protocols.success
+    (U128.div_spec p (y := UScalar.cast .U128 tcp.CUBIC_WINDOW_SCALE) (by
+      rw [cast128, scale_val]; unfold seg; norm_num))
+  rw [pv, cast128, cast128, cast128, scale_val] at qv
+  have maxVal : (UScalar.cast .U128 core.num.U64.MAX).val = word := by rw [cast128, u64_max_val]
+  have out : sat (w.val * m.val / seg) = min q.val word := by rw [qv]; rfl
+  simp only [tcp.scaled_to_bytes_const, lift, bind_ok, nonzero_eq m hm, hp, hq, out,
+    gt_iff_lt, UScalar.lt_equiv, maxVal]
+  split
+  · exact ⟨_, rfl, by rw [u64_max_val, min_eq_right (by omega)]⟩
+  · exact ⟨_, rfl, by
+      rw [UScalar.cast_val_mod_pow_of_inBounds_eq _ _ (by
+        simp only [UScalarTy.U64_numBits_eq]
+        unfold word at *
+        omega), min_eq_left (by omega)]⟩
+
 end TcpProof

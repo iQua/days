@@ -28,7 +28,7 @@ theorem host_again (h : image.HostState) : image.HostState.Insts.CoreCloneClone.
   rw [run]
   unfold image.HostState.Insts.CoreCloneClone.clone at run
   simp only [alloc.collections.vec_deque.VecDeque.Insts.CoreCloneClone.clone, Cloned.mapped Cloned.ids, bind_ok] at run
-  iterate 16 (obtain ⟨_, _, run⟩ := Completion.bound run)
+  iterate 15 (obtain ⟨_, _, run⟩ := Completion.bound run)
   rw [show q = again h.queue from (congrArg image.HostState.queue (Completion.same run)).symm]
 theorem list_again {T : Type} (c : T → Result T) (f : T → T) (l : List T) (all : ∀ x ∈ l, c x = ok (f x)) :
     ∃ h, List.clone c l = ok ⟨l.map f, h⟩ := by

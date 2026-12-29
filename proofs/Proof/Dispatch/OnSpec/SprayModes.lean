@@ -706,12 +706,11 @@ theorem Copied.replied {now : U64} {asks : Asks} {node : image.NodeDescriptor} {
       | drops may => exact may.elim
       | copies _ _ _ asked => exact asked.elim
 
-theorem Replies.data {node : image.NodeDescriptor} {a : event.Event} {packet : image.PacketDescriptor} (h : Replies x node a packet) :
+theorem Replies.data {node : image.NodeDescriptor} {packet : image.PacketDescriptor} (h : Replies x node packet) :
     HostArm.forward packet.kind = true := by
   cases h with
   | tcp kind => rw [kind]; rfl
   | selective kind => rw [kind]; rfl
-  | dcqcn kind => rw [kind]; rfl
 
 /-! ## The run -/
 
@@ -746,8 +745,9 @@ structure SprayCall (d : Driver A Rust Y) (im : image.SimulationImage) (plan : s
   /-- **The call draws for the packets that it sends for the first time, for each once and in the order of the record**, and it draws for no other packet
       (`InOrder`). These are the data packets of the record without the packet that the event brings from a link or takes to one. -/
   order : InOrder im plan z visit.shown frame.parent frame.result.observedPackets
-  /-- If a packet of a sprayed flow enters at its source and has no choice yet, the call injects this packet, and the specification draws its choice. -/
-  enters : handler = .HostPacketArrival → ∀ packet, z.packet visit.parent.payload = ok (.Ok packet) → sprays im packet = true → choiceNow z packet.id = none →
+  /-- If a data packet of a sprayed flow enters at its source and has no choice yet, the call injects this packet, and the specification draws its choice. -/
+  enters : handler = .HostPacketArrival → ∀ packet, z.packet visit.parent.payload = ok (.Ok packet) →
+    HostArm.forward packet.kind = true → sprays im packet = true → choiceNow z packet.id = none →
     Enters im plan visit.parent.key.time_ns (Permits z node visit.parent.payload) packet z visit.shown
   /-- If a packet with a choice arrives at a host, the host acts on the congestion that the packet tells of (`ActsOn`), and the flow is sprayed, then the
       call notes this congestion for this flow on the path of this choice. -/
@@ -756,7 +756,7 @@ structure SprayCall (d : Driver A Rust Y) (im : image.SimulationImage) (plan : s
     Hears im plan visit.parent.key.time_ns (Permits z node visit.parent.payload) packet value z visit.shown
   /-- If a data packet with a choice arrives at a host and its receiver replies (`Replies`), then the call stores the reply, and after the call the reply has
       the choice of the data packet. -/
-  answers : handler = .HostRemoteArrival → ∀ packet value, z.packet visit.parent.payload = ok (.Ok packet) → Replies z node visit.parent packet →
+  answers : handler = .HostRemoteArrival → ∀ packet value, z.packet visit.parent.payload = ok (.Ok packet) → Replies z node packet →
     choiceNow z packet.id = some value → Replied im plan visit.parent.key.time_ns (Permits z node visit.parent.payload) node packet value z visit.shown
   /-- Each other choice stays: a choice changes only if its packet is no longer stored, or if a reply with the same number gets one. -/
   stays : ∀ p value, choiceNow z p = some value → choiceNow visit.shown p = some value ∨
@@ -793,8 +793,8 @@ theorem calls_stepped {HPCC : Bool} (ops : d.ops = scalar.ScalarRun.Insts.Days_e
     | zero =>
       obtain rfl := Option.some.inj at'
       refine ⟨x, node, h, rfl, fun frame event order => ⟨event, target, ⟨old, dispatch⟩, here, steps, order, ?_, ?_, ?_, fun p value => moved.choice_stays here woven has⟩, fun p value held => (made p value held).imp_right fun o => o.imp_right ?_⟩
-      · rintro rfl packet there sprayed none'
-        exact (dispatch_injects there (sprays_iff.mp sprayed).1 dispatch').draws here woven has sprayed none'
+      · rintro rfl packet there data sprayed none'
+        exact (dispatch_injects there data dispatch').draws here woven has sprayed none'
       · rintro rfl packet value there heeds had sprayed
         exact (dispatch_hears (asks := Permits x node a.payload) trivial there heeds (here.reads_iff.mpr had) dispatch').hears here woven has sprayed
           ⟨packet, there, heeds.congested, had, rfl⟩
@@ -859,13 +859,13 @@ theorem choices_traced {HPCC SPRAY SWIFT : Bool} (ops : d.ops = scalar.ScalarRun
 
 variable {r : Setting HeapT M A Y}
 
-/-- **The path that the engine decodes for a stored packet is the path of the run, and it is `packetLinks` of the choice that the sprayer
+/-- **The path that the engine decodes for a stored packet is the path of the run, and it is the path in its direction for the choice that the sprayer
     holds for the packet.** -/
 theorem held_path (on : r.SPRAY = true) (woven : Woven r.net plan) (has : r.net.spray = some plan) {z : Rust} {t : MachineState Rows}
     (sync : Synced r.image r.shape z t) {packet : image.PacketDescriptor} {e : StoreSpec.Entry image.PacketDescriptor}
     (stored : SwitchArm.packets z packet.id.val = some e) (alike : Alike e.descriptor packet) {way : spray.DecodedPath}
     (run : decodes true z packet = ok (some way)) {value : U32} (drawn : drawnFor z packet.id = some value) :
-    ∃ g, entryOf plan packet.flow = some g ∧ pathsOf r.values.chosen packet.id = some way ∧ Routes r.net plan g value way := by
+    ∃ g, entryOf plan packet.flow = some g ∧ pathsOf r.values.chosen packet.id = some way ∧ Routes r.net plan g value (HostArm.forward packet.kind) way := by
   have still := (show r.During z t from by obtain ⟨_, _, _, _, inv⟩ := sync; exact inv.2.2.2.2.2.2.2).still
   have sprayed := HostArm.decoded_sprays run
   rw [Bool.and_eq_true, still.image] at sprayed
@@ -916,7 +916,7 @@ theorem drawn_path (on : r.SPRAY = true) (woven : Woven r.net plan) (has : r.net
     (draw : Draw r.net plan now z w packet.flow packet.id f f' value) {y : Rust} {t : MachineState Rows}
     (sync : Synced r.image r.shape y t) {e : StoreSpec.Entry image.PacketDescriptor} (stored : SwitchArm.packets y packet.id.val = some e)
     (alike : Alike e.descriptor packet) (sprayed : sprays r.net packet = true) (kept : drawnFor y packet.id = some value) :
-    ∃ way, pathsOf r.values.chosen packet.id = some way ∧ Routes r.net plan f value way := by
+    ∃ way, pathsOf r.values.chosen packet.id = some way ∧ Routes r.net plan f value (HostArm.forward packet.kind) way := by
   have eq : ∀ g, entryOf plan packet.flow = some g → aim f = aim g := fun g entry => by
     obtain ⟨f₀, here, eq⟩ := table.entry has entry
     cases here.symm.trans draw.was
@@ -995,9 +995,9 @@ theorem spraying_on_spec (on : r.SPRAY = true) {HPCC : Bool} (ops : d.ops = scal
           Synced r.image r.shape z t → z.spray = visit.shown.spray → packet.id = p → SwitchArm.packets z p.val = some e →
           Alike e.descriptor packet →
           (∀ way, decodes true z packet = ok (some way) →
-            ∃ g, entryOf plan packet.flow = some g ∧ pathsOf r.values.chosen p = some way ∧ Routes r.net plan g value way) ∧
+            ∃ g, entryOf plan packet.flow = some g ∧ pathsOf r.values.chosen p = some way ∧ Routes r.net plan g value (HostArm.forward packet.kind) way) ∧
           (plan.config.mode = .Ecmp ∨ plan.config.mode = .Feedback → sprays r.net packet = true →
-            ∃ g way, entryOf plan packet.flow = some g ∧ pathsOf r.values.chosen p = some way ∧ Routes r.net plan g value way) := by
+            ∃ g way, entryOf plan packet.flow = some g ∧ pathsOf r.values.chosen p = some way ∧ Routes r.net plan g value (HostArm.forward packet.kind) way) := by
   obtain ⟨first, least, _⟩ := woven.flows
   have early : ∀ b ∈ before.pending, cutTime first ≤ b.key.timeNs := fun b mem => by
     obtain ⟨e, inE, is⟩ := starts b mem

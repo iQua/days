@@ -39,9 +39,9 @@ theorem select_reject (Fair : Type) (kind : RoundSpec.Kind) (q d : Vec U64) (u n
 
 private theorem reconcile (s : Drr.State) (v : Nat) (p : Packet) (waiting : List Packet) :
     Drr.finish s waiting v p (Drr.paid s v) =
-      (p, v % s.count,
-        if Drr.nonempty s.count (v % s.count) p waiting then Drr.debited s v p
-        else (Drr.debited s v p).set (v % s.count) 0, v - s.cursor) := by
+      (p, Drr.position s v,
+        if Drr.nonempty s.count (Drr.position s v) p waiting then Drr.debited s v p
+        else (Drr.debited s v p).set (Drr.position s v) 0, v) := by
   unfold Drr.finish Drr.debited
   split <;> rename_i h <;> simp [h, List.set_set]
 
@@ -87,12 +87,12 @@ private theorem either
         shares, winner, debit⟩ | ⟨overflow, run⟩
     · change w = q at shares
       subst w
-      change cursor.val = v % s.count at winner
+      change cursor.val = Drr.position s v at winner
       change values credit = Drr.debited s v (packet x) at debit
       refine ⟨rank, steps, x, credit, cursor, ?_, pos, ?_, ?_⟩
       · simp [scheduler_select_position, core.slice.Slice.is_empty, Slice.length, live, wrap, run]
       · intro _
-        refine ⟨by rw [winner, fixed]; exact Nat.mod_lt _ (Nat.zero_lt_of_lt valid.1), ?_⟩
+        refine ⟨by rw [winner, fixed]; exact Drr.position_lt valid v, ?_⟩
         rw [← length_eq, debit, Drr.debited, _root_.Array.length_toList, _root_.Array.size_set!,
           Drr.paid_size, width, fixed]
       intro waiting
@@ -101,7 +101,6 @@ private theorem either
       simp only [RoundSpec.choose, empty, Bool.false_eq_true, ↓reduceIte, profile, model,
         Bind.bind, Except.bind, Pure.pure, Except.pure, afterDrain, retained, fixed, winner,
         debit, skipped]
-      rfl
     · rcases possible with room | ⟨out, after, ran⟩
       · exact (overflow (Drr.fits_of_room (room rfl) small v)).elim
       · obtain ⟨kept, run⟩ := run

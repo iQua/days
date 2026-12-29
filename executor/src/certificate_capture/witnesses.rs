@@ -34,7 +34,7 @@ pub struct ProducerWitnesses {
 
 impl ProducerWitnesses {
     /// File stems for the shared witness bundle, including header-only companions.
-    pub fn tables(&self) -> [(&'static str, &str); 21] {
+    pub fn tables(&self) -> [(&'static str, &str); 20] {
         let t = &self.transport;
         [
             ("run", &self.run),
@@ -54,7 +54,6 @@ impl ProducerWitnesses {
             ("tcp", &t.tcp),
             ("ledger", &t.ledger),
             ("tcp_receivers", &t.tcp_receivers),
-            ("dcqcn_receivers", &t.dcqcn_receivers),
             ("roce_receivers", &t.roce_receivers),
             ("controllers", &t.controllers),
             ("roce", &t.roce),
@@ -78,35 +77,35 @@ impl ProducerWitnesses {
         match packet.kind {
             TcpData(h) => writeln!(
                 csv,
-                "{},{},{},,,,,,,,",
+                "{},{},{},,,,,,,",
                 h.sequence,
                 h.sent_time_ns,
                 bit(h.retransmission)
             ),
             RoceData(h) => writeln!(
                 csv,
-                "{},{},{},,,,,,,,",
+                "{},{},{},,,,,,,",
                 h.psn,
                 h.sent_time_ns,
                 bit(h.retransmission)
             ),
             SwiftData(h) => writeln!(
                 csv,
-                "{},{},{},,,,,,,,",
+                "{},{},{},,,,,,,",
                 h.psn,
                 h.t1_ns,
                 bit(h.retransmission)
             ),
             HpccData(h) => writeln!(
                 csv,
-                "{},{},{},,,,,,,,",
+                "{},{},{},,,,,,,",
                 h.psn,
                 h.sent_time_ns,
                 bit(h.retransmission)
             ),
             TcpAck(h) => writeln!(
                 csv,
-                ",,,{},{},{},{},,,,",
+                ",,,{},{},{},{},,,",
                 h.acknowledgment,
                 h.acknowledged_bytes,
                 h.echoed_sent_time_ns,
@@ -114,7 +113,7 @@ impl ProducerWitnesses {
             ),
             RoceAck(h) | RoceNack(h) | HpccAck(h) | HpccNack(h) => writeln!(
                 csv,
-                ",,,{},{},{},{},,,,",
+                ",,,{},{},{},{},,,",
                 h.acknowledgment,
                 h.acknowledged_bytes,
                 h.echoed_sent_time_ns,
@@ -122,7 +121,7 @@ impl ProducerWitnesses {
             ),
             RoceSelectiveNack(h) => writeln!(
                 csv,
-                ",,,{},{},{},{},,,,",
+                ",,,{},{},{},{},,,",
                 h.acknowledgment,
                 h.acknowledged_bytes,
                 h.echoed_sent_time_ns,
@@ -130,7 +129,7 @@ impl ProducerWitnesses {
             ),
             RoceSelectiveAck(h) => writeln!(
                 csv,
-                ",,,{},{},{},{},,,,",
+                ",,,{},{},{},{},,,",
                 h.acknowledgment,
                 h.sack_bitmap,
                 u64::from(h.trigger_offset as u32) | (u64::from(h.sack_offset) << 32),
@@ -138,24 +137,23 @@ impl ProducerWitnesses {
             ),
             SwiftAck(h) | SwiftNack(h) | SwiftResourceNack(h) => writeln!(
                 csv,
-                ",,,{},,{},{},,,,",
+                ",,,{},,{},{},,,",
                 h.acknowledgment,
                 h.t1_ns,
                 crate::swift::ack_meta_level(h.meta)
             ),
-            DcqcnCnp(h) => writeln!(csv, ",,,,,,,{},,,", h.trigger_payload.0),
             Pfc(h) => writeln!(
                 csv,
-                ",,,,,,,,{},{},{}",
+                ",,,,,,,{},{},{}",
                 h.controlled_link.0,
                 h.priority,
                 bit(h.pause)
             ),
-            CreditReturn(h) => writeln!(csv, ",,,,,,,,{},{},", h.controlled_link.0, h.credits),
+            CreditReturn(h) => writeln!(csv, ",,,,,,,{},{},", h.controlled_link.0, h.credits),
             Data | Feedback | RocePacingTimer | StageNotify | SwiftPacingTimer
-            | SwiftDrainTimer | HpccPacingTimer => writeln!(csv, ",,,,,,,,,,"),
+            | SwiftDrainTimer | HpccPacingTimer => writeln!(csv, ",,,,,,,,,"),
             // No engine makes these yet, so their fields have no columns.
-            RoceTrimmed(_) | RoceNsccAck(_) | TcpSackAck(_) => writeln!(csv, ",,,,,,,,,,"),
+            RoceTrimmed(_) | RoceNsccAck(_) | TcpSackAck(_) => writeln!(csv, ",,,,,,,,,"),
         }
         .unwrap();
     }

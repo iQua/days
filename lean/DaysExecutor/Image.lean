@@ -320,8 +320,8 @@ of two things, and the packet kind says which:
   DCTCP.CE state, which only delayed ACKs need.
 
 No other feedback has the bit. RoCE ACKs and NACKs (Go-back-N and selective),
-Swift and HPCC feedback echo CE, if at all, in a header field. DCQCN CNPs, PFC
-and credit frames, stage notifications and timer tokens are created unmarked,
+Swift and HPCC feedback echo CE, if at all, in a header field. PFC and
+credit frames, stage notifications and timer tokens are created unmarked,
 and no switch marks them. The model does not tell a DCTCP ACK from other
 feedback, so it admits a mark on any. -/
 def PacketKind.carriesMark : PacketKind → Bool

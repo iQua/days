@@ -24,7 +24,7 @@ impl ProducerWitnesses {
             pauses: "at,node_id,queue_id,priority,controllers,waiting_flows\n".into(),
             stages: "at,node_id,flow_id,group_kind,group_id,rank,phase,channel,step,offset_bytes,chunk_bytes,local,inbound,inbound_required,local_completed,inbound_bytes,activated\n".into(),
             events: "at,action,time_ns,event_phase,event_origin_node,event_origin_sequence,kind,target,payload,hop,disposition,ce,enqueued\n".into(),
-            packets: "at,payload,flow_id,kind,size_bytes,ce,sequence,sent_time_ns,retransmission,ack,acked_bytes,echo_ns,ce_echo,trigger_payload,controlled_link,priority,pause\n".into(),
+            packets: "at,payload,flow_id,kind,size_bytes,ce,sequence,sent_time_ns,retransmission,ack,acked_bytes,echo_ns,ce_echo,controlled_link,priority,pause\n".into(),
             progress: "at,ordinal,node_id,flow_id,cause,cause_flow_id,cause_kind,segment_sequence,segment_bytes,arrival_bytes,ack_number,cause_origin_ns,cause_delay_ns,before_local_completed,after_local_completed,before_inbound_bytes,after_inbound_bytes,activated,after_packets_emitted,after_bytes_emitted,after_status,after_next_time_ns,after_local_complete,after_inbound_complete\n".into(),
             transport: TransportWitnesses::new(),
         };

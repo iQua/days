@@ -62,11 +62,11 @@ def ownToken (im : Image) (x : Packet × image.FlowDescriptor) : Bool :=
 
 /-- `way` in `validate_packets_and_derive_delays`: a sprayed packet takes the path of its choice, and any path of its flow
     before it has one. `hops` is the closure for the hops of a flow. -/
-def wayOf {P : Type} (im : Image) (hops : core.ops.function.Fn P image.FlowDescriptor (alloc.vec.Vec (event.LinkId × event.NodeId))) (p : P) :
+def wayOf {P : Type} (im : Image) (hops : core.ops.function.Fn P (image.FlowDescriptor × Bool) (alloc.vec.Vec (event.LinkId × event.NodeId))) (p : P) :
     core.ops.function.Fn Unit (Packet × image.FlowDescriptor) validate.packets.Way :=
   reader fun x => match imagePath im x.1.id with
     | some path => ok (.Chosen path)
-    | none => if HostArm.sprays im x.1 then do let all ← hops.call p x.2; ok (.Any all) else ok .Fixed
+    | none => if HostArm.sprays im x.1 then do let all ← hops.call p (x.2, !HostArm.forward x.1.kind); ok (.Any all) else ok .Fixed
 
 /-- `roce_feedback_max_bytes`: the size of the replies of the receiver of a flow. -/
 def replyBytes (im : Image) (f : image.FlowDescriptor) : U64 :=

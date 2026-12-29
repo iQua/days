@@ -15,11 +15,11 @@ The source host LP owns a `FlowGeneratorState`. The compiler lowers supported tr
 
 - constant open-loop traffic for `PacketDistribution`
 - source-owned TCP Reno, CUBIC or [DCTCP](/docs/configuration/flows#dctcp) state
-- the Mellanox-form DCQCN controller and credit pacer for unreliable DCQCN flows, and the same controller with Go-back-N sender state and the window for RoCE queue pairs
+- Go-back-N sender state, the window and the optional Mellanox-form DCQCN controller for RoCE queue pairs
 - the [Swift](/docs/configuration/flows#swift) and [HPCC](/docs/configuration/flows#hpcc) senders of RoCE queue pairs, and the state of pairs with [selective recovery](/docs/configuration/flows#selective-recovery)
 - resolved stages for the collectives (`RingAllReduce`, `TreeAllReduce`, `HierarchicalAllReduce`, `RecursiveAllReduce`, `RecursiveReduceScatter`, `RecursiveAllGather`, `AllGather`, `ReduceScatter`, `AllToAll`, `Broadcast`, `NvlsAllReduce`, and `SendRecv`), the timers of compute stages, and, on the Spectrum-X fabric, the stage notifies that carry same-server messages
 
-Target hosts own TCP cumulative-ACK state, the DCQCN notification point of unreliable flows, and the Go-back-N receiver of queue pairs, which echoes ECN on its ACKs and NACKs. They also own the receivers of Swift, HPCC and selective recovery. Generator status records whether the next emission is scheduled, blocked, finished, or stopped beyond the scenario endpoint.
+Target hosts own TCP cumulative-ACK state and the Go-back-N receiver of queue pairs, which echoes ECN on its ACKs and NACKs. They also own the receivers of Swift, HPCC and selective recovery. Generator status records whether the next emission is scheduled, blocked, finished, or stopped beyond the scenario endpoint.
 
 ## What lowering accepts
 
@@ -27,4 +27,4 @@ Lowering derives flow IDs and routes from canonical semantic keys. It rejects ex
 
 ## Backend limits
 
-Scalar and CPU execute every generator family. Metal and CUDA execute constant, TCP, DCQCN and RoCE queue-pair generators, including the DCQCN controller, the notification point, the queue-pair window, Swift, HPCC and selective recovery, plus the standalone `Rate` generator that image builders can construct through the executor API (TOML lowering produces rate state only inside DCQCN). They also execute collective and compute stages over TCP and RoCE.
+Scalar, CPU, Metal and CUDA all run constant, TCP and RoCE queue-pair generators. They support DCQCN, Swift, HPCC and selective recovery, as well as collective and compute stages over TCP and RoCE. See the [backend capability matrix](/docs/architecture/executor-scope#backend-capability-matrix) for limits.

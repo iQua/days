@@ -1,8 +1,7 @@
-import Mathlib.Algebra.Order.Field.Rat
 import Mathlib.Data.Nat.Find
 
 /-!
-# Constant and rational rate sources at one Days host
+# Constant sources and injection order at one Days host
 
 This file specifies the open-loop sources of a Days host independently of
 the Rust code: what each source emits, when, and in which order a sourced
@@ -19,15 +18,10 @@ how one emission changes them.
   duration after the first departure (`docs/content/docs/configuration/flows.mdx`,
   “Traffic”: `size` is a byte bound, `duration` is simulated time after the
   flow starts).
-* **Rational rate source.** RFC 2697 §3 (“Metering”): a token bucket whose
-  count rises at the committed rate; a packet of `B` bytes conforms when
-  `Tc(t) - B >= 0`, and then `B` tokens are removed. Days uses bits as
-  tokens and an exact rational rate (`executor/src/image.rs`,
-  `RateGenerator`).
 * **Host injection order.** The Days design note on the host queue
   (`executor/src/scalar/host.rs`, enqueue of a sourced packet): the queue
   is ordered by `(rank, has source time, source time, flow, payload)`, where
-  RoCE ACK/NACK and CNP frames have rank 0 and every other packet rank 1,
+  RoCE, Swift and HPCC ACKs and NACKs have rank 0 and every other packet rank 1,
   so control frames lead without preempting the packet in service.
 * **Status vocabulary.** `GeneratorStatus` in `executor/src/image.rs`:
   `Stopped` means emission remains under the traffic termination but lies
@@ -41,11 +35,6 @@ how one emission changes them.
 * A constant source's bound is in bytes (`k · size < B` for packet `k`)
   or a duration `D` whose end `first + D` is **exclusive**: a packet due
   exactly at `first + D` is not sent. ns-3 bounds a packet count.
-* The rate source has no bucket depth (no CBS) and starts empty (RFC 2697
-  starts full). Tokens are bits, the rate is an exact rational number of
-  bits per second, and the bucket grows only at pacing ticks, by one
-  interval's worth of bits per tick. At most one packet leaves per tick.
-  Every packet has the configured size except a short last one.
 * A finished generator keeps the time of its last emission in its
   `ScheduledEmission` (0 before any emission); the field carries no
   meaning then.
@@ -148,80 +137,6 @@ def start : Next := if c.sends 0 then ⟨.scheduled, c.first⟩ else ⟨.finishe
 
 end Constant
 
-/-! ## Rational rate source -/
-
-/-- A rate source sends `total` bytes in packets of `size` bytes (a short
-last one) at `rate` bits per second, ticking every `interval` ns from
-`first`. -/
-structure Rate where
-  first : ℕ
-  interval : ℕ
-  size : ℕ
-  total : ℕ
-  rate : ℚ
-
-namespace Rate
-
-variable (r : Rate)
-
-/-- Bits one tick adds to the bucket. -/
-def gain : ℚ := r.rate * r.interval / 1000000000
-
-/-- The size of the next packet after `sent` bytes. -/
-def head (sent : ℕ) : ℕ := min r.size (r.total - sent)
-
-/-- A sender between ticks: bytes sent, packets sent, and the bucket in bits. -/
-structure Sender where
-  sent : ℕ
-  packets : ℕ
-  bucket : ℚ
-
-/-- One tick: the bucket gains one interval's bits; if it then holds the
-head packet's bits, that packet leaves and its bits are removed. -/
-def tick (s : Sender) : Sender × Bool :=
-  let bucket := s.bucket + r.gain
-  let bits : ℚ := 8 * r.head s.sent
-  if bits ≤ bucket then (⟨s.sent + r.head s.sent, s.packets + 1, bucket - bits⟩, true)
-  else (⟨s.sent, s.packets, bucket⟩, false)
-
-/-- Whether the next tick, from this sender, sends. -/
-def ready (s : Sender) : Bool := decide ((8 : ℚ) * r.head s.sent ≤ s.bucket + r.gain)
-
-/-- The next emission after a tick at `now`. -/
-def after (stop now : ℕ) (s : Sender) : Next :=
-  if r.total ≤ s.sent then ⟨.finished, now⟩
-  else if stop < now + r.interval then ⟨.stopped, now + r.interval⟩
-  else ⟨if r.ready s then .scheduled else .blocked, now + r.interval⟩
-
-/-- A consistent active or stopped sender: every packet so far was full
-except possibly the one that completed the flow, its next tick lies on the
-grid, a pending tick's status is the next tick's credit decision, and a
-stopped one lies beyond the stop time. -/
-def Consistent (stop : ℕ) (s : Sender) (next : Next) : Prop :=
-  s.sent = min (s.packets * r.size) r.total ∧ 0 ≤ s.bucket ∧
-  match next.status with
-  | .scheduled | .blocked =>
-      s.sent < r.total ∧ (∃ j, next.time = r.first + j * r.interval) ∧
-      (next.status = .scheduled ↔ r.ready s = true)
-  | .stopped => stop < next.time
-  | .finished => r.total ≤ s.sent
-
-/-- `n` ticks from `s`. -/
-def run : ℕ → Sender → Sender
-  | 0, s => s
-  | n + 1, s => run n (r.tick s).1
-
-/-- The packets still to send after `sent` bytes: the least count of full
-packets that covers the rest. -/
-def RemainingPackets (sent remaining : ℕ) : Prop :=
-  r.total ≤ sent + remaining * r.size ∧ ∀ n < remaining, sent + n * r.size < r.total
-
-/-- The ticks still needed to send everything from `s`. -/
-def RemainingTicks (s : Sender) (ticks : ℕ) : Prop :=
-  r.total ≤ (r.run ticks s).sent ∧ ∀ n < ticks, (r.run n s).sent < r.total
-
-end Rate
-
 /-! ## Host injection order -/
 
 /-- The order key of a packet in a host queue. -/
@@ -248,8 +163,5 @@ def Sorted (q : List Key) : Prop := q.Pairwise Key.le
 /-- A sourced packet joins after every queued packet ordered at or before it. -/
 def inject (q : List Key) (k : Key) : List Key :=
   q.takeWhile (fun a => decide (a.le k)) ++ k :: q.dropWhile (fun a => decide (a.le k))
-
-/-- Whether a sourced packet claims the idle transmitter. -/
-def claims (inService : Bool) (pending : Bool) : Bool := !inService && !pending
 
 end SourceSpec

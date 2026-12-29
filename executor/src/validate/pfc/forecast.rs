@@ -17,7 +17,6 @@ use crate::{
 pub(in crate::validate) trait Transport {
     fn tcp_limit(&self, generator: &FlowGeneratorState, tcp: TcpGenerator) -> u64;
     fn live_tcp(&self, id: FlowId) -> bool;
-    fn can_mark(&self, id: FlowId) -> bool;
     fn resident_roce(&self, id: FlowId) -> bool;
     fn reply_size(&self, flow: &FlowDescriptor) -> u64;
 }
@@ -32,7 +31,7 @@ impl Limits for BTreeMap<LinkId, [u64; 8]> {
     }
 }
 
-fn include(
+pub(in crate::validate) fn include(
     limits: &mut impl Limits,
     route: &[LinkId],
     position: PacketPosition,
@@ -52,7 +51,7 @@ fn include(
     }
 }
 
-fn sizes(
+pub(in crate::validate) fn sizes(
     transport: &impl Transport,
     flow: &FlowDescriptor,
     generator: &FlowGeneratorState,
@@ -72,13 +71,6 @@ fn sizes(
         }
         _ if !executable => 0,
         FlowGeneratorKind::Constant(constant) => constant.packet_size_bytes,
-        FlowGeneratorKind::Rate(rate) => rate
-            .packet_size_bytes
-            .min(rate.total_bytes - generator.bytes_emitted),
-        FlowGeneratorKind::Dcqcn(dcqcn) => dcqcn
-            .rate
-            .packet_size_bytes
-            .min(dcqcn.rate.total_bytes - generator.bytes_emitted),
         FlowGeneratorKind::Roce(roce) => roce_future_data_max_bytes(roce),
         FlowGeneratorKind::Swift(swift) => swift
             .mtu_bytes
@@ -90,9 +82,6 @@ fn sizes(
             if executable || tcp.bytes_in_flight != 0 || transport.live_tcp(flow.id) =>
         {
             tcp.ack_size_bytes
-        }
-        FlowGeneratorKind::Dcqcn(dcqcn) if executable || transport.can_mark(flow.id) => {
-            dcqcn.cnp_size_bytes
         }
         FlowGeneratorKind::Roce(roce)
             if executable

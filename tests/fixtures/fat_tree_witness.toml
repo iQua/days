@@ -1,7 +1,7 @@
 # The fat-tree ECMP proof witness (proofs/check.sh). A k = 4 FatTree, two hosts per edge switch
 # (host o * 8 + e on edge switch e), every flow routed by FatTreeEcmp.
 # - Explicit flows: same edge (0 -> 8), same pod (0 -> 1) and across pods, with zero and nonzero
-#   priority, constant, TCP Reno, CUBIC, unreliable DCQCN, RoCE-DCQCN without a window and line-rate
+#   priority, constant, TCP Reno, CUBIC, RoCE-DCQCN with and without a window and line-rate
 #   RoCE with a window, byte and duration termination, and a duplicate.
 # - Flow sets with random, SwitchOffsetHalf and SameSwitchNext pairing.
 # - A two-channel ring AllGather over four hosts in different pods after a compute stage, and a
@@ -81,7 +81,7 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
 cc_algorithm = "Cubic"
 
 [[flow]]
-flow_type = "DCQCN"
+flow_type = "RoCE"
 priority = 1
 graph = [[2, 13]]
 
@@ -103,9 +103,11 @@ rate_decrease_interval_ns = 4000
 rp_timer_ns = 900000
 fast_recovery_times = 1
 clamp_target_rate = false
-cnp_interval_ns = 50000
-pacing_interval_ns = 1000
-cnp_priority = 6
+
+[flow.traffic.roce]
+congestion_control = "dcqcn"
+retransmit_timeout_ns = 0
+feedback_priority = 6
 
 [[flow]]
 flow_type = "RoCE"

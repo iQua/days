@@ -69,7 +69,7 @@ theorem other {p : Nat} (at' : gens[p]? = some g) (none' : ¬QueuePair g') : Non
   set at' fun waits => absurd (waits_pair waits) none'
 
 /-- The steps of senders that are no queue pairs. -/
-theorem path {stop : U64} (path : Path (Sourced stop) gens gens') : NoneNew sel sel gens gens' := by
+theorem path (path : Path Sourced gens gens') : NoneNew sel sel gens gens' := by
   refine ⟨(List.Forall₂.length_eq path).symm, fun p h there waits => ?_⟩
   obtain ⟨inside, rfl⟩ := List.getElem?_eq_some_iff.mp there
   have sizes : gens.length = gens'.length := List.Forall₂.length_eq path
@@ -403,20 +403,6 @@ theorem swift_readies {node : event.NodeId} {count stop received next sourced re
     all_goals cases idle <;> cases pending <;> simp_all [Readies]
   exact all _ run _ rfl
 
-theorem dcqcn_readies {node : event.NodeId} {count received next sourced received' next' sourced' : U64} {a : Raw}
-    {r r' : image.DcqcnReceiverState} {p : image.PacketDescriptor} {busy : Option event.PayloadId} {pending wake : Bool} {out : Option (image.PacketDescriptor × Bool)}
-    (data : p.kind = .Data)
-    (run : scalar.dcqcn.notify node count a p r received next sourced busy pending = ok (.Ok out, r', received', next', sourced', wake)) :
-    Readies busy.isNone pending wake out := by
-  obtain ⟨_, _, _, _, _, _, run', spec⟩ := DcqcnProof.notify_refines node count a p r received next sourced busy pending data
-  cases same (run'.symm.trans run)
-  obtain ⟨_, _, _, _, spec⟩ := spec
-  split at spec
-  · obtain ⟨_, _, rfl, rfl⟩ := spec
-    cases busy <;> cases pending <;> simp [Readies, SourceSpec.claims]
-  · obtain ⟨rfl, rfl⟩ := spec
-    simp [Readies]
-
 theorem roce_readies {node : event.NodeId} {count received next sourced received' next' sourced' : U64} {a : Raw}
     {r r' : image.RoceReceiverState} {p : image.PacketDescriptor} {h : image.RoceDataHeader} {arr : scalar.qp.Arrival} {free pending wake ready : Bool}
     {answer : Option scalar.qp.Feedback} {record : mechanism_trace.MechanismTransitionRecord} {out : Option (image.PacketDescriptor × Bool)}
@@ -452,7 +438,7 @@ theorem selective_readies {node : event.NodeId} {count received next sourced rec
 /-! ## The arms of a host -/
 
 section
-variable {net : image.SimulationImage} {g g' : image.FlowGeneratorState}
+variable {net : image.SimulationImage} {g : image.FlowGeneratorState}
 variable {a : Raw} {input : RoleState Rows .host} {plan first : Plan HostArm.Kept}
 
 /-! ## The plans of a host -/
@@ -519,8 +505,6 @@ theorem issues_token {t : Option image.TcpTimerState} {p : event.PayloadId} (is 
 
 theorem not_tcp {t} (kind : g.kind = .Tcp t) : ¬QueuePair g := by rintro (⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩) <;> cases kind.symm.trans is
 theorem not_constant {t} (kind : g.kind = .Constant t) : ¬QueuePair g := by rintro (⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩) <;> cases kind.symm.trans is
-theorem not_rate {t} (kind : g.kind = .Rate t) : ¬QueuePair g := by rintro (⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩) <;> cases kind.symm.trans is
-theorem not_dcqcn {t} (kind : g.kind = .Dcqcn t) : ¬QueuePair g := by rintro (⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩) <;> cases kind.symm.trans is
 
 /-- **A packet at its source.** -/
 theorem injects_attends {brings : Raw → Seen} {marks : Mark} (even : input.privateState.waiting.length = input.serviceQueue.length)
@@ -553,14 +537,6 @@ theorem expiry_attends (does : TcpTimeout.Timeouts input a plan) : Attends a inp
   | @due _ _ _ _ _ _ _ _ _ o ready R wakes =>
     exact .claims (fun idle even => joined_claims (ps := [o.packet]) idle even (by simp) wakes)
       fun on => (woken on).imp_right fun ⟨p, is⟩ => issues_token is
-
-/-- The tick of a source leaves no queue pair. -/
-theorem ticked_other {next sourced seq total : U64} {d : image.PacketDescriptor} {o : SourceTick.Decision} {source : scalar.TickSource}
-    (step : SourceSteps net a d g next sourced o g' seq total source) : ¬QueuePair g' := by
-  cases source with
-  | Compute => exact step.elim
-  | Rate => obtain ⟨_, _, _, run, _⟩ := step; exact not_rate (rate_ticked run).choose_spec
-  | Dcqcn => obtain ⟨_, _, _, run, _⟩ := step; exact not_dcqcn (dcqcn_ticked run).choose_spec
 
 /-- A child that wakes the port is the event `TxReady`. -/
 theorem waking_sent {ops : List scalar.ChildEmission} (on : ops.any waking = true) : ∃ o ∈ ops, o.kind = .TxReady := by
@@ -628,32 +604,12 @@ theorem stage_attends {slot : Nat} (now : OccursAt net slot input.privateState.r
       rwa [show (input.privateState.rest.state.generators.set position g').val = _ from alloc.vec.Vec.set_val_eq ..] at this
     exact (takes_same (s := input.privateState.rest.state) link (moved.trans alike) seats).trans before
 
-/-- **A pacing timer of a source or of a stage.** -/
+/-- **A pacing timer of a stage.** -/
 theorem paces_attends {image : SimulationImage Rows} {timed : Nat → Option Content} {slot : Nat} (now : OccursAt net slot input.privateState.rest)
     (staffed : Staffed net) (does : Paces image timed .host input a plan) : Attends a input plan := by
   obtain ⟨own, b, mark, does, rfl⟩ := does
   cases does with
-  | source _ _ _ does =>
-    obtain ⟨_, position, g, o, g', _, _, _, at', step, _, rfl⟩ := does
-    have alike : NoneNew input.privateState.rest.state.roce_selective input.privateState.rest.state.roce_selective input.privateState.rest.state.generators.val
-        (input.privateState.rest.state.generators.set position g').val := by
-      rw [alloc.vec.Vec.set_val_eq]; exact .other at' (ticked_other step)
-    have rings : ((SourceTick.next a.target o.2.1).toList ++ readyOps a (HostArm.idle input) own).any waking = (HostArm.idle input && own.isSome) := by
-      rw [List.any_append, waking_next, waking_ready, Bool.false_or]
-    cases own with
-    | none =>
-      have quiet : (input.privateState.wake || List.any ((SourceTick.next a.target o.2.1).toList ++ readyOps a (HostArm.idle input) none) waking) = input.privateState.wake := by
-        rw [rings]; simp
-      refine .calm (fun off => ?_) (fun on => ?_) rfl rfl rfl rfl alike
-      · exact quiet.symm.trans off
-      · exact quiet.symm.trans on
-    | some d =>
-      refine .claims (fun idle _ => ?_) fun on => (Bool.or_eq_true_iff.mp on).imp_right waking_sent
-      change (input.privateState.wake || List.any ((SourceTick.next a.target o.2.1).toList ++ readyOps a (HostArm.idle input) (some d)) waking) = true
-      rw [rings]
-      unfold HostArm.idle
-      rw [idle]; cases input.privateState.wake <;> rfl
-  | compute _ _ _ _ does => exact stage_attends now staffed does
+  | compute _ _ _ does => exact stage_attends now staffed does
   | message _ _ _ does => exact stage_attends now staffed does
 
 /-- **Feedback at a queue pair.** -/
@@ -795,10 +751,7 @@ theorem replies_attend {HPCC : Bool} (gates : Gates input.privateState.rest.stat
     (does : hostReplies HPCC content carried .host input a plan timer) : Attends a input plan := by
   obtain ⟨kind, does⟩ := does
   cases kind with
-  | plain => obtain ⟨_, _, _, _, _, _, rfl, _⟩ := does; exact .calm id id rfl rfl rfl rfl .refl
-  | dcqcn =>
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, data, _, _, _, _, busy, step, rfl, _⟩ := does
-    exact .settles (free_empty busy ▸ dcqcn_readies data step) rfl .refl
+  | plain => obtain ⟨_, _, _, _, _, rfl, _⟩ := does; exact .calm id id rfl rfl rfl rfl .refl
   | tcpData =>
     obtain ⟨_, _, _, _, _, _, _, takes, ⟨_, _, _, _, all⟩, rfl⟩ := does
     refine .starts ?_ all.rouses.board rfl rfl
@@ -811,7 +764,7 @@ theorem replies_attend {HPCC : Bool} (gates : Gates input.privateState.rest.stat
     | rests hears _ =>
       refine .calm (fun off => (asleep (token := none) off).1) (fun on => by simpa [HostArm.advances] using on) rfl rfl rfl rfl ?_
       change NoneNew _ _ _ (input.privateState.rest.state.generators.set _ _).val
-      rw [alloc.vec.Vec.set_val_eq]; exact .other hears.sender (not_tcp (tcp_heard hears.step).choose_spec)
+      exact .path (Path.at hears.sender (.tcp (tcp_heard hears.step).choose_spec))
     | sends hears _ _ _ prepares _ wakes =>
       refine .advances wakes rfl ?_
       change NoneNew _ _ _ ((input.privateState.rest.state.generators.set _ _).set _ _).val
@@ -827,11 +780,6 @@ theorem replies_attend {HPCC : Bool} (gates : Gates input.privateState.rest.stat
       change NoneNew _ _ _ (input.privateState.rest.state.generators.set _ _).val
       rw [alloc.vec.Vec.set_val_eq]; exact .set at' fun waits => ⟨waits, fun _ => rfl⟩
     · exact .calm id id rfl rfl rfl rfl .refl
-  | cnp =>
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, at', step, rfl, _⟩ := does
-    refine .calm id id rfl rfl rfl rfl ?_
-    change NoneNew _ _ _ (input.privateState.rest.state.generators.set _ _).val
-    rw [alloc.vec.Vec.set_val_eq]; exact .other at' (Sourced.noted (stop := 0#u64) step).other
   | roceFeedback => exact pairs_attend does
   | selectiveData =>
     obtain ⟨_, _, sel, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, some', _, _, busy, _, respond, carries, _, rfl, ⟨_, _, _, _, all⟩, rfl, _⟩ := does

@@ -27,7 +27,7 @@ host-table scan audit (scalar/switch.rs, cpu.rs, cpu/start.rs, cpu/rounds.rs, cp
 
 - **Legacy boundary:** only `days-validation` may depend on `days-legacy`, the retired engine in `legacy/`, as a test-only dev-dependency.
 - **Semantic feature gates:** every backend feature gate in `executor/src` must match a registered predicate and occurrence count.
-- **Scalar table access** covers `scalar.rs` and `scalar/host.rs`. Stage functions reach host tables only through the counted stage view. Three handlers outside the stage path may scan a host's generator or TCP-receiver table. The reasons for allowing `host_remote_arrival`, `host_retransmission_timeout` and `host_dcqcn_pacing_timer` are in `xtask/src/main.rs`.
+- **Scalar table access** covers host transitions and the card scheduler. Stage handlers use the counted stage view. The card and source accessors read one generator at a known position. Only `host_tcp_timeout` may scan the generator table to match a timer identity. The audit lists these exceptions in `xtask/src/main.rs`.
 - **Host-table scans** are forbidden in `scalar/switch.rs` and checked against the allowed scanners in `cpu.rs` and `stage_index.rs`.
 
 The two table audits are syntactic. They also read the operands and messages of the standard assertion macros (`assert!`, `assert_eq!`, `debug_assert!` and their relatives), so a table scan inside an assertion is reported, and a recognized macro whose arguments they cannot parse is reported as a violation. Other macros are not expanded.
@@ -63,7 +63,7 @@ leanguard               days:leanguard_invalid_certificates days:leanguard_pipel
                         days:leanguard_testgen_seeds days:leanguard_capture_manifest+ignored
                         days:leanguard_capture_transport+ignored
                         days:leanguard_capture_witnesses+ignored
-                        days:leanguard_switch_replay+ignored days:leanguard_dcqcn_replay+ignored
+                        days:leanguard_switch_replay+ignored
                         days:leanguard_roce_replay+ignored days:leanguard_transport_replay+ignored
                         days:leanguard_collective_replay+ignored
                         days:leanguard_witness_derivation+ignored days:leanguard_testgen_days

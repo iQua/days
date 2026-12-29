@@ -94,7 +94,8 @@ theorem selectiveHears_has {net : image.SimulationImage} {packet : image.PacketD
 
 /-- The three cases of a timer are those of the model. -/
 private theorem Turns.swap {a : Raw} {seq : Nat} {token : event.PayloadId} {r r' : image.RoceGenerator} {s s' : Record}
-    {released fresh tick : Option U64} (turns : Turns a.key.time_ns r r' s s' released fresh) (rto : 0 < r.rto_ns.val) :
+    {released fresh tick : Option U64} (turns : Turns a.key.time_ns r r' s s' released fresh) (rto : 0 < r.rto_ns.val)
+    (before : a.key.time_ns.val < U64.max) :
     Swap a.target.val a.key.time_ns.val (pinned token r.rto_deadline_ns (decide (s.active_timer_generation.val ≠ 0)))
       (pinned token r'.rto_deadline_ns (decide (s'.active_timer_generation.val ≠ 0)))
       (released.map fun t => ⟨.roce token.val, t.val⟩)
@@ -108,7 +109,9 @@ private theorem Turns.swap {a : Raw} {seq : Nat} {token : event.PayloadId} {r r'
   · rw [on was, on now']
     refine .renew (child := ⟨⟨r'.rto_deadline_ns.val, eventPhase .retransmissionTimeout, a.target.val, seq + tick.toList.length⟩,
       a.target.val, .retransmissionTimeout, token.val, false⟩) rfl ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ ?_
-    change a.key.time_ns.val < r'.rto_deadline_ns.val; omega
+    change a.key.time_ns.val < r'.rto_deadline_ns.val
+    rw [due]
+    exact lt_min (Nat.lt_add_of_pos_right (Nat.mul_pos rto (by positivity))) before
   · rw [off none']
     by_cases was : s.active_timer_generation.val = 0
     · rw [off was, ite_eq_right (not_not.mpr was)]; exact .keep
@@ -118,7 +121,7 @@ private theorem Turns.swap {a : Raw} {seq : Nat} {token : event.PayloadId} {r r'
 theorem selective_spared {net : image.SimulationImage} {packet : image.PacketDescriptor} {hops : Option Hops}
     {sel : Option roce_selective.HostSelectiveRoceState} {link : Option image.HostPfcState} {position : Usize}
     {g : image.FlowGeneratorState} {a : Raw} {out : Reaction} (reacts : selectiveHears net packet hops sel link position g a out)
-    (own : g.flow = packet.flow) (counted : Counted sel g)
+    (before : a.key.time_ns.val < U64.max) (own : g.flow = packet.flow) (counted : Counted sel g)
     (_ : ∀ n size total, (factsOf packet).edge = some n → grid g = some (size, total) → Edge size total n) : Spared sel g a out := by
   obtain ⟨said, flow, r, s, back, res, g1, r1, s1, _, _, kind, found, react, rfl⟩ := reacts
   obtain ⟨kind1, S, steps, ends⟩ := said.parts react |>.2
@@ -141,7 +144,7 @@ theorem selective_spared {net : image.SimulationImage} {packet : image.PacketDes
       others := K.others
       counted := K.counted
       swap := fun seq => by
-        have rule := turns.swap (seq := seq) (token := r1.pacing_timer_payload) (tick := res.timers.tick_ns) timed.1
+        have rule := turns.swap (seq := seq) (token := r1.pacing_timer_payload) (tick := res.timers.tick_ns) timed.1 before
         unfold armedOf
         dsimp only
         rw [kind, kind1, S.flow]
@@ -368,6 +371,7 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
     {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
+    (finite : image.stopTimeNs < U64.max)
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
     (includes : ∀ {input a plan timer}, pairReplies fix.content fix.carried selectiveHears .host input a plan timer →
       replies .host input a plan timer)
@@ -384,7 +388,7 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival SelectiveFeedback := by
   refine pair_feedback (hears := selectiveHears) owned ids distinct includes once listed armed run given begin' sized ?_
-    selective_spared buf held rest'
+    (fun heard within => selective_spared heard (Nat.lt_of_le_of_lt within finite)) buf held rest'
   intro x y before n a old children there real case own _ ran
   obtain ⟨blank, empty, ran⟩ := routes ran
   obtain ⟨e, said, s, stored, spoken, host, has⟩ := case

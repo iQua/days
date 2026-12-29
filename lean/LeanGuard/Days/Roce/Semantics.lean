@@ -6,7 +6,7 @@ namespace LeanGuard.Days.Roce
 Go-back-N reliability for a RoCE queue pair.
 
 The sender paces at a fixed rate or uses the Mellanox-form DCQCN controller in
-`LeanGuard.Days.Dcqcn`. The receiver sends no CNP. Each ACK or NACK echoes the CE mark of
+`LeanGuard.Days.Dcqcn`. Each ACK or NACK echoes the CE mark of
 the packet that triggered it. `LeanGuard.Days.Turn` says when the sender waits at the network card
 of its host. The card then chooses it, and it builds one frame (`onFrame`).
 

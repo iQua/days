@@ -245,11 +245,11 @@ private theorem cursor_forIn (source count : Nat)
 theorem injection_payload_refines (node count seq id : U64)
     (line i : Nat) (e : LeanGuard.Shared.Witness.Event) (packet : Option LeanGuard.Shared.Witness.Packet)
     (n : Node) (created : List LeanGuard.Shared.Witness.Packet)
-    (children : List LeanGuard.Shared.Witness.Event) (observed result : List Nat)
+    (children : List LeanGuard.Shared.Witness.Event) (result : List Nat)
     (source : e.target = node.val) (cursor : n.payload + i = seq.val)
     (within : i < created.length)
     (run : PayloadId.from_node_sequence node count seq = ok (some id))
-    (replay : LeanGuard.Days.LinkReplay.injection line e packet n count.val created children observed =
+    (replay : LeanGuard.Days.LinkReplay.injection line e packet n count.val created children =
       .ok result) :
     created[i].payload = id.val := by
   rw [payload_val run, ← source, ← cursor]

@@ -12,9 +12,9 @@ Witnesses `FatTreeGuard.verifyFabric_fatTree_sound`, `FatTreeGuard.verifyFabric_
    `lean/fixtures/days/protocols/ecmp_fattree_short_compiled_executor_accept.{manifest.csv,csv}`
    (`seed = 19`, `k = 4`, 16 hosts, 96 links, 7 explicit flows covering same-edge, same-pod,
    and cross-pod paths across distinct aggregation/core switches),
-2. Multi-transport flow-hash vectors including the exact DCQCN and RoCE-DCQCN flows from
+2. Multi-transport flow-hash vectors including the exact RoCE-DCQCN queue pairs from
    `lean/fixtures/days/protocols/ecmp_fattree_dcqcn_compiled_executor_accept.manifest.csv`
-   plus all remaining transports, set-member pairings, and collective stages,
+   plus a selective line-rate RoCE collective and a TCP Reno set member,
 3. A negative perturbed-core check and the recorded C3 LOW unrouted off-edge remainder.
 -/
 
@@ -287,21 +287,22 @@ theorem fatTree_short_bridge_instantiated :
   simp only [short_routed i hi, ↓reduceIte] at hF
   exact hF
 
-/-- Concrete DCQCN and RoCE-DCQCN flows from
+/-- Concrete RoCE queue pairs from
 `lean/fixtures/days/protocols/ecmp_fattree_dcqcn_compiled_executor_accept.manifest.csv` (`seed = 51001`)
 plus multi-transport / key-variant coverage of `fatTreeFlowHash_iff`. -/
 def dcqcnFixtureCtrl : DcqcnInputs :=
   ⟨2000000000, 100000000, 100000000000, 50000000, 100000000, 36028797018963968,
-    1000, 4000, 900000, 1, 0, 50000, 1000, 6⟩
+    1000, 4000, 900000, 1, 0, 80, 6⟩
 
 def roceDcqcnFixtureCtrl : DcqcnInputs :=
   ⟨2000000000, 100000000, 100000000000, 50000000, 100000000, 36028797018963968,
-    1000, 4000, 900000, 2, 1, 0, 1000, 5⟩
+    1000, 4000, 900000, 2, 1, 80, 5⟩
 
 theorem fatTree_dcqcn_roce_hash_witness :
-    let dcqcnTr : TrafficInputs := ⟨0, 1000, 1000, .bytes 4000, .dcqcn dcqcnFixtureCtrl⟩
+    let dcqcnTr : TrafficInputs :=
+      ⟨0, 80, 1000, .bytes 4000, .roceDcqcn dcqcnFixtureCtrl 1000000 1 500000 1 64 0 0 .goBackN⟩
     let roceTr : TrafficInputs :=
-      ⟨0, 1000, 1000, .bytes 4000, .roceDcqcn roceDcqcnFixtureCtrl 1000000 1 50000 1 64 0 0 .goBackN⟩
+      ⟨0, 80, 1000, .bytes 4000, .roceDcqcn roceDcqcnFixtureCtrl 1000000 1 50000 1 64 0 0 .goBackN⟩
     let roceSelTr : TrafficInputs :=
       ⟨5, 10, 512, .durationNs 9000, .roceLineRate 4 500 2 100 0 64 4096 1 (.selective 8 3)⟩
     let fDcqcn : FlowDecl := ⟨0, true, 0, 4, .explicit 1 0, some dcqcnTr, 114⟩
@@ -313,7 +314,7 @@ theorem fatTree_dcqcn_roce_hash_witness :
     (∃ k, specKeyOf fColl roceSelTr = some k ∧ fatTreeFlowHash 51001 fColl roceSelTr = .ok (k.hash 51001)) ∧
     (∃ k, specKeyOf fSet tcpReno3k = some k ∧ fatTreeFlowHash 51001 fSet tcpReno3k = .ok (k.hash 51001)) := by
   intro dcqcnTr roceTr roceSelTr fDcqcn fRoce fColl fSet
-  have h1 : ValidTrafficBits dcqcnTr := Or.inl rfl
+  have h1 : ValidTrafficBits dcqcnTr := ⟨Or.inl rfl, Or.inr rfl, fun h => absurd rfl h⟩
   have h2 : ValidTrafficBits roceTr := ⟨Or.inr rfl, Or.inr rfl, fun h => absurd rfl h⟩
   have h3 : ValidTrafficBits roceSelTr := ⟨Or.inl rfl, fun _ => Or.inr rfl⟩
   exact ⟨⟨_, rfl, (fatTreeFlowHash_iff 51001 fDcqcn dcqcnTr h1 _).mpr ⟨_, rfl, rfl⟩⟩,

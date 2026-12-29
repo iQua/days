@@ -92,11 +92,8 @@ impl DcqcnAdvance {
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DcqcnTransitionKind {
-    /// A feedback: a CNP arrival, or an ACK or NACK carrying the ECN echo (bound `now`).
+    /// An ACK or NACK carrying the ECN echo (bound `now`).
     Feedback = 0,
-    /// Every pacing tick of an unreliable DCQCN flow, including ticks that emit no packet.
-    /// The bound is `now + 1`, and `after.current_rate_bps` records the rate the tick used.
-    Tick = 1,
     /// Any other transition of the flow whose materialization applied a rate-increase or
     /// rate-decrease instant, or that froze the controller.
     Advance = 2,
@@ -106,7 +103,6 @@ impl DcqcnTransitionKind {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Feedback => "feedback",
-            Self::Tick => "tick",
             Self::Advance => "advance",
         }
     }
@@ -293,7 +289,7 @@ impl DcqcnController {
         }
     }
 
-    /// One feedback (an echoing ACK or NACK, or a CNP) at `now_ns`, a phase-0 transition: every
+    /// One ECN echo (ACK or NACK) at `now_ns`, a phase-0 transition: every
     /// controller instant before `now_ns` applies first.
     pub fn on_feedback(&mut self, now_ns: u64) -> DcqcnAdvance {
         if !self.armed {

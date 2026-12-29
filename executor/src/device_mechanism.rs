@@ -4,29 +4,16 @@
 //! row in the transport plane, so the host packing and readback of transport state live here once.
 //! The word layout is mirrored by `cuda_kernels.cu` and `metal_kernels.metal`.
 //!
-//! **Generator row (kind [`GENERATOR_KIND_DCQCN`]).** Words `12..=19` hold the pacer parameters,
-//! rate and credit. The Mellanox-form controller occupies [`G_DCQCN_MIN_RATE`]..=[`G_DCQCN_STATE`].
-//! The generator's initial rate and CNP size stay in the host image used for readback.
-//!
-//! **Receiver row.** Each flow has room for one TCP cumulative-ACK receiver, DCQCN notification
-//! point or RoCE receiver pointer. DCQCN uses words `0..=3` in this shared row, so it requires no
-//! additional receiver storage. Words `4..=6` stay zero for the TCP receive-range compaction pass.
+//! A RoCE generator uses words `12..=15` for pacing, `16..=17` for sequence numbers and
+//! `20..=35` for the Mellanox-form DCQCN controller. The receiver row points to the queue
+//! pair's receiver state. Words `4..=6` stay zero for the TCP receive-range compaction pass.
 
 pub(crate) use crate::kernel_modules::{
     MECHANISM_CREDIT, MECHANISM_HPCC, MECHANISM_ROCE_SELECTIVE, MECHANISM_SPRAY, MECHANISM_SWIFT,
 };
 use crate::tcp::{TcpCubic, TcpReno};
-use crate::{
-    DcqcnGenerator, DcqcnReceiverState, FlowGeneratorKind, PacketKind, SimulationImage,
-    TcpCongestionControl, TcpPhase,
-};
+use crate::{FlowGeneratorKind, PacketKind, SimulationImage, TcpCongestionControl, TcpPhase};
 
-/// A host has a DCQCN notification point. Its receiver row uses marker 2 before the first CNP
-/// and marker 3 once the row holds a CNP timestamp.
-pub(crate) const MECHANISM_DCQCN_RECEIVERS: u64 = 1;
-/// The image contains a DCQCN generator, a notification point or a resident CNP.
-/// RoCE generators set [`MECHANISM_ROCE`] even when they use the same controller.
-pub(crate) const MECHANISM_DCQCN: u64 = 2;
 /// A host or switch has PFC state, or the image contains a resident PFC frame.
 pub(crate) const MECHANISM_PFC: u64 = 4;
 /// The image contains a RoCE queue-pair generator, receiver, packet or pacing token.
@@ -102,9 +89,6 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
         if !state.stages.is_empty() {
             flags |= MECHANISM_STAGES;
         }
-        if !state.dcqcn_receivers_slice().is_empty() {
-            flags |= MECHANISM_DCQCN_RECEIVERS | MECHANISM_DCQCN;
-        }
         if state.roce_receivers.is_some() {
             flags |= MECHANISM_ROCE;
         }
@@ -116,7 +100,6 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
         }
         for generator in &state.generators {
             match generator.kind {
-                FlowGeneratorKind::Dcqcn(_) => flags |= MECHANISM_DCQCN,
                 FlowGeneratorKind::Roce(_) => flags |= MECHANISM_ROCE,
                 FlowGeneratorKind::Swift(_) => flags |= MECHANISM_SWIFT,
                 FlowGeneratorKind::Hpcc(_) => flags |= MECHANISM_ROCE | MECHANISM_HPCC,
@@ -124,15 +107,12 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
                     control: TcpCongestionControl::Dctcp(..),
                     ..
                 }) => flags |= MECHANISM_DCTCP,
-                FlowGeneratorKind::Constant(_)
-                | FlowGeneratorKind::Tcp(_)
-                | FlowGeneratorKind::Rate(_) => {}
+                FlowGeneratorKind::Constant(_) | FlowGeneratorKind::Tcp(_) => {}
             }
         }
     }
     for packet in &image.initial_packets {
         flags |= match packet.kind {
-            PacketKind::DcqcnCnp(_) => MECHANISM_DCQCN,
             PacketKind::Pfc(_) => MECHANISM_PFC,
             PacketKind::CreditReturn(_) => MECHANISM_CREDIT,
             PacketKind::RoceData(_)
@@ -186,7 +166,7 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
     flags
 }
 
-pub(crate) const GENERATOR_KIND_DCQCN: u64 = 3;
+// Generator kinds 2 and 3 are reserved.
 /// Generator kind of a RoCE queue pair.
 pub(crate) const GENERATOR_KIND_ROCE: u64 = 4;
 /// Generator kind of a Swift delay-based RoCE queue pair.
@@ -211,7 +191,7 @@ const PLAN_TCP_RECEIVER_WORDS: usize = 7;
 const PK_KIND: usize = 10;
 const PK_KIND_MASK: u64 = !(1_u64 << 63);
 const PFC_PACKET: u64 = 4;
-const DCQCN_CNP_PACKET: u64 = 5;
+// Packet kinds 5 and 6 are reserved.
 const ROCE_DATA_PACKET: u64 = 7;
 const ROCE_ACK_PACKET: u64 = 8;
 const ROCE_NACK_PACKET: u64 = 9;
@@ -289,10 +269,6 @@ pub(crate) enum PlainKernelRefusal {
     DctcpGenerator { flow: u64, owner: u64 },
     /// A TCP receiver must echo CE on its ACKs.
     DctcpReceiver { flow: u64, target: u64 },
-    /// A valid generator row is a DCQCN reaction point.
-    DcqcnGenerator { flow: u64, owner: u64 },
-    /// A flow's receiver row carries a DCQCN notification-point marker.
-    DcqcnReceiver { flow: u64, target: u64 },
     /// A valid generator row is a RoCE queue pair.
     RoceGenerator { flow: u64, owner: u64 },
     /// A valid generator row is an HPCC queue pair.
@@ -303,7 +279,7 @@ pub(crate) enum PlainKernelRefusal {
     SwiftGenerator { flow: u64, owner: u64 },
     /// A flow's receiver row carries the Swift receiver marker.
     SwiftReceiver { flow: u64, target: u64 },
-    /// A meta or row index points outside its plane, so the plan cannot be checked.
+    /// A live row carries an invalid tag or a metadata index points outside its plane.
     MalformedPlan,
     /// A live packet requires a transition omitted from the plain kernel.
     MechanismPacket {
@@ -334,12 +310,10 @@ impl PlainKernelRefusal {
             | Self::HpccRegion
             | Self::MalformedPlan => None,
             Self::DctcpGenerator { owner, .. }
-            | Self::DcqcnGenerator { owner, .. }
             | Self::RoceGenerator { owner, .. }
             | Self::SwiftGenerator { owner, .. }
             | Self::HpccGenerator { owner, .. } => Some(crate::NodeId(owner)),
             Self::DctcpReceiver { target, .. }
-            | Self::DcqcnReceiver { target, .. }
             | Self::RoceReceiver { target, .. }
             | Self::SwiftReceiver { target, .. } => Some(crate::NodeId(target)),
             Self::MechanismPacket { lp, .. } => lp.map(crate::NodeId),
@@ -357,9 +331,9 @@ impl PlainKernelRefusal {
 /// 2. Any `P_PFC_OFFSET` other than `NONE` denotes a link-control region, including a tagged
 ///    credit offset. Both forms require the mechanisms kernel.
 /// 3. A RoCE region would need queue-pair receiver handling.
-/// 4. A valid DCTCP, DCQCN or RoCE generator or a receiver marker of at least 2 needs mechanism
-///    transitions. Generator rows are checked first, then receiver rows, each in flow order.
-/// 5. A live PFC frame, CNP, RoCE packet or pacing token, stage notification or credit return
+/// 4. A DCTCP or queue-pair generator or receiver needs mechanism transitions.
+///    Generator rows are checked first, then receiver rows, each in flow order.
+/// 5. A live PFC frame, RoCE packet or pacing token, stage notification or credit return
 ///    requires mechanism dispatch. The scan masks the ECN bit and checks the fallback heaps,
 ///    channel and generator streams, queues and valid in-service records in that order.
 ///
@@ -410,11 +384,8 @@ fn scan_uploaded_plan(plan: &UploadedPlan<'_>) -> Result<Option<PlainKernelRefus
                 owner: row[G_OWNER],
             }));
         }
-        if row[G_VALID] != 0 && row[G_KIND] == GENERATOR_KIND_DCQCN {
-            return Ok(Some(PlainKernelRefusal::DcqcnGenerator {
-                flow: flow as u64,
-                owner: row[G_OWNER],
-            }));
+        if row[G_VALID] != 0 && matches!(row[G_KIND], 2 | 3) {
+            return Ok(Some(PlainKernelRefusal::MalformedPlan));
         }
         if row[G_VALID] != 0 && row[G_KIND] == GENERATOR_KIND_ROCE {
             return Ok(Some(PlainKernelRefusal::RoceGenerator {
@@ -442,8 +413,6 @@ fn scan_uploaded_plan(plan: &UploadedPlan<'_>) -> Result<Option<PlainKernelRefus
                 (flow * PLAN_TCP_RECEIVER_WORDS) as u64,
             )?;
             let marker = words(plan.tcp_state, row as usize, 1)?[0];
-            // Distinguish known markers before conservatively refusing any other marker >= 2.
-            // RoCE (4), DCTCP (5) and Swift (6) lie inside `marker >= 2` and are named apart.
             if marker == DCTCP_RECEIVER_MARKER {
                 return Ok(Some(PlainKernelRefusal::DctcpReceiver {
                     flow: flow as u64,
@@ -462,21 +431,21 @@ fn scan_uploaded_plan(plan: &UploadedPlan<'_>) -> Result<Option<PlainKernelRefus
                     target: flow_word(plan, flow, 1)?,
                 }));
             }
-            if marker >= DCQCN_RECEIVER_NO_CNP {
-                return Ok(Some(PlainKernelRefusal::DcqcnReceiver {
-                    flow: flow as u64,
-                    target: flow_word(plan, flow, 1)?,
-                }));
+            // Only an empty row or a TCP receiver is valid in a plain plan.
+            if marker > 1 {
+                return Ok(Some(PlainKernelRefusal::MalformedPlan));
             }
         }
     }
 
     let refuse = |arena, lp, packet_kind: u64| {
         let kind = packet_kind & PK_KIND_MASK;
+        if matches!(kind, 5 | 6) {
+            return Some(PlainKernelRefusal::MalformedPlan);
+        }
         matches!(
             kind,
             PFC_PACKET
-                | DCQCN_CNP_PACKET
                 | ROCE_DATA_PACKET
                 | ROCE_ACK_PACKET
                 | ROCE_NACK_PACKET
@@ -703,11 +672,7 @@ const G_RATE_FIRST: usize = 12;
 const G_RATE_INTERVAL: usize = 13;
 const G_RATE_PACKET_SIZE: usize = 14;
 const G_RATE_TOTAL: usize = 15;
-const G_RATE_NUMERATOR: usize = 16;
-const G_RATE_DENOMINATOR: usize = 17;
-const G_RATE_CREDIT_LOW: usize = 18;
-const G_RATE_CREDIT_HIGH: usize = 19;
-// The Mellanox-form DCQCN controller occupies words 20 through 35 of DCQCN and RoCE rows.
+// The Mellanox-form DCQCN controller occupies words 20 through 35 of a RoCE row.
 // Words 20 through 28 hold configuration. Word 28 packs the fast-recovery count in its low
 // 32 bits and the target clamp in bit 32. Words 29 through 35 hold mutable state. Word 35
 // packs the stage in its low 32 bits, then one bit each for `armed`, `alpha_pending`,
@@ -734,15 +699,6 @@ const DCQCN_ALPHA_PENDING_BIT: u64 = 1 << 33;
 const DCQCN_DECREASE_PENDING_BIT: u64 = 1 << 34;
 const DCQCN_INCREASE_ARMED_BIT: u64 = 1 << 35;
 
-/// Receiver-row marker: no CNP sent yet.
-pub(crate) const DCQCN_RECEIVER_NO_CNP: u64 = 2;
-/// Receiver-row marker: word 1 holds the last CNP time.
-pub(crate) const DCQCN_RECEIVER_LAST_CNP: u64 = 3;
-const DR_LAST_CNP: usize = 1;
-const DR_CNP_INTERVAL: usize = 2;
-const DR_CNP_SIZE: usize = 3;
-
-/// Writes the controller and clears words `36..=39` before any RoCE fields are added.
 fn encode_dcqcn_controller(controller: &crate::DcqcnController, row: &mut [u64]) {
     let config = controller.config;
     row[G_DCQCN_MIN_RATE] = config.minimum_rate_bps;
@@ -787,18 +743,14 @@ const CONTROLLER_IMMUTABLE: [usize; 9] = [
     G_DCQCN_STEPS_CLAMP,
 ];
 
-/// A DCQCN row leaves these words zero. RoCE uses them for the window and congestion mode.
-const DCQCN_ZERO_TAIL: [usize; 4] = [36, 37, 38, 39];
-
-/// Restores the mutable controller words of a DCQCN or RoCE row; the caller checks the
-/// immutable ones.
+/// Restore the controller state. The caller checks the immutable configuration.
 fn decode_dcqcn_controller(
     row: &[u64],
     controller: &mut crate::DcqcnController,
 ) -> Result<(), &'static str> {
     let state = row[G_DCQCN_STATE];
     if state >> 36 != 0 {
-        return Err("DCQCN generator row carries unknown controller state bits");
+        return Err("RoCE generator row carries unknown controller state bits");
     }
     controller.alpha_q63 = row[G_DCQCN_ALPHA];
     controller.current_rate_bps = row[G_DCQCN_CURRENT_RATE];
@@ -822,59 +774,9 @@ fn flag_word(word: u64) -> Result<bool, &'static str> {
     }
 }
 
-/// Writes one DCQCN generator's kind word and kind-specific words into its 43-word row.
-pub(crate) fn encode_dcqcn_generator(dcqcn: &DcqcnGenerator, row: &mut [u64]) {
-    let rate = dcqcn.rate;
-    row[11] = GENERATOR_KIND_DCQCN;
-    row[G_RATE_FIRST] = rate.first_pacing_time_ns;
-    row[G_RATE_INTERVAL] = rate.pacing_interval_ns;
-    row[G_RATE_PACKET_SIZE] = rate.packet_size_bytes;
-    row[G_RATE_TOTAL] = rate.total_bytes;
-    row[G_RATE_NUMERATOR] = rate.rate_numerator_bits_per_second;
-    row[G_RATE_DENOMINATOR] = rate.rate_denominator;
-    row[G_RATE_CREDIT_LOW] = rate.credit_quanta as u64;
-    row[G_RATE_CREDIT_HIGH] = (rate.credit_quanta >> 64) as u64;
-    encode_dcqcn_controller(&dcqcn.controller, row);
-}
-
-/// Restores the mutable DCQCN words of one generator row onto the image's generator.
-///
-/// Readback checks the kind, immutable pacer and controller settings and zero tail
-/// against the image before restoring the rate, credit and controller state.
-pub(crate) fn decode_dcqcn_generator(
-    row: &[u64],
-    dcqcn: &mut DcqcnGenerator,
-) -> Result<(), &'static str> {
-    let mut expected = [0_u64; 43];
-    encode_dcqcn_generator(dcqcn, &mut expected);
-    let immutable = [
-        G_RATE_FIRST,
-        G_RATE_INTERVAL,
-        G_RATE_PACKET_SIZE,
-        G_RATE_TOTAL,
-        G_RATE_DENOMINATOR,
-    ];
-    if row[11] != GENERATOR_KIND_DCQCN
-        || immutable
-            .iter()
-            .chain(&CONTROLLER_IMMUTABLE)
-            .chain(&DCQCN_ZERO_TAIL)
-            .any(|&word| row[word] != expected[word])
-    {
-        return Err("DCQCN generator row changed immutable configuration");
-    }
-    let mut controller = dcqcn.controller;
-    decode_dcqcn_controller(row, &mut controller)?;
-    dcqcn.rate.rate_numerator_bits_per_second = row[G_RATE_NUMERATOR];
-    dcqcn.rate.credit_quanta =
-        u128::from(row[G_RATE_CREDIT_LOW]) | (u128::from(row[G_RATE_CREDIT_HIGH]) << 64);
-    dcqcn.controller = controller;
-    Ok(())
-}
-
 // A RoCE generator stores its pacing token in word 6 (`G_PAYLOAD`). Words 12 through 15 hold
 // the time of the last frame (or of the start), the interval, MTU and total bytes. Words 16 and 17 hold the sender's PSNs.
-// Words 20 through 35 share the DCQCN layout for the controller state.
+// Words 20 through 35 store the DCQCN controller.
 // Words 36 and 37 hold the window size and the variable-window flag. Both are immutable.
 pub(crate) const G_ROCE_NEXT_PSN: usize = 16;
 pub(crate) const G_ROCE_SND_UNA: usize = 17;
@@ -1036,7 +938,6 @@ const STX_FIRST_SEND_NS: usize = 11;
 const STX_FLAG_EXHAUSTED: u64 = 1;
 const STX_FLAG_FIRST_SEND: u64 = 2;
 /// Words per RoCE receiver record in `tcp_state`, shared with the sizing projection.
-/// The receiver echoes ECN in feedback and needs no CNP notification state.
 pub(crate) const ROCE_RECEIVER_WORDS: usize = crate::device_sizing::ROCE_RECEIVER_WORDS;
 const RR_TOTAL: usize = 0;
 const RR_ACK_EVERY: usize = 1;
@@ -1964,83 +1865,18 @@ pub(crate) fn sender_transition_bound(
     usize::try_from(ticks + timeouts + u128::from(packet_transitions)).unwrap_or(usize::MAX)
 }
 
-/// Writes one DCQCN notification point into its flow's 7-word receiver row.
-pub(crate) fn encode_dcqcn_receiver(receiver: &DcqcnReceiverState, row: &mut [u64]) {
-    row.fill(0);
-    match receiver.last_cnp_time_ns {
-        None => row[0] = DCQCN_RECEIVER_NO_CNP,
-        Some(last) => {
-            row[0] = DCQCN_RECEIVER_LAST_CNP;
-            row[DR_LAST_CNP] = last;
-        }
-    }
-    row[DR_CNP_INTERVAL] = receiver.cnp_interval_ns;
-    row[DR_CNP_SIZE] = receiver.cnp_size_bytes;
-}
-
-/// Restores one DCQCN notification point from its flow's receiver row.
-pub(crate) fn decode_dcqcn_receiver(
-    row: &[u64],
-    receiver: &mut DcqcnReceiverState,
-) -> Result<(), &'static str> {
-    if row[DR_CNP_INTERVAL] != receiver.cnp_interval_ns
-        || row[DR_CNP_SIZE] != receiver.cnp_size_bytes
-        || row[4..7].iter().any(|word| *word != 0)
-    {
-        return Err("DCQCN receiver row changed immutable configuration");
-    }
-    receiver.last_cnp_time_ns = match row[0] {
-        DCQCN_RECEIVER_NO_CNP => None,
-        DCQCN_RECEIVER_LAST_CNP => Some(row[DR_LAST_CNP]),
-        _ => return Err("DCQCN receiver row carries an unknown marker"),
-    };
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DcqcnController, DcqcnControllerConfig, FlowId, PayloadId, RateGenerator};
+    use crate::{DcqcnController, DcqcnControllerConfig, FlowId, PayloadId};
 
-    fn generator() -> DcqcnGenerator {
-        let mut controller = DcqcnController::new(DcqcnControllerConfig {
-            initial_rate_bps: 10,
-            minimum_rate_bps: 3,
-            maximum_rate_bps: 20,
-            additive_rate_bps: 2,
-            hyper_rate_bps: 3,
-            g_q63: 4,
-            alpha_interval_ns: 5,
-            decrease_interval_ns: 6,
-            increase_interval_ns: 7,
-            fast_recovery_steps: 8,
-            clamp_target_rate: true,
-        })
-        .expect("valid controller");
-        controller.alpha_q63 = 11;
-        controller.current_rate_bps = 12;
-        controller.target_rate_bps = 13;
-        controller.next_alpha_ns = u64::MAX;
-        controller.next_decrease_ns = 24;
-        controller.next_increase_ns = 25;
-        controller.stage = 9;
-        controller.armed = true;
-        controller.alpha_pending = false;
-        controller.decrease_pending = true;
-        controller.increase_armed = true;
-        DcqcnGenerator {
-            rate: RateGenerator {
-                first_pacing_time_ns: 15,
-                pacing_interval_ns: 16,
-                packet_size_bytes: 17,
-                total_bytes: 18,
-                rate_numerator_bits_per_second: 12,
-                rate_denominator: 19,
-                credit_quanta: (u128::from(u64::MAX) << 64) | 20,
-            },
-            controller,
-            cnp_size_bytes: 22,
-        }
+    fn constant_source(packet_size_bytes: u64) -> crate::FlowGeneratorState {
+        generator_state(FlowGeneratorKind::Constant(crate::ConstantGenerator {
+            first_departure_ns: 0,
+            interval_ns: 1,
+            packet_size_bytes,
+            termination: crate::GeneratorTermination::Bytes(packet_size_bytes),
+        }))
     }
 
     fn host(generators: Vec<crate::FlowGeneratorState>) -> crate::HostState {
@@ -2052,7 +1888,6 @@ mod tests {
             generators,
             stages: Vec::new(),
             tcp_receivers: crate::TcpReceivers::new(),
-            dcqcn_receivers: None,
             roce_receivers: None,
             roce_selective: None,
             swift_receivers: None,
@@ -2114,58 +1949,10 @@ mod tests {
         }
     }
 
-    /// Each source of DCQCN state sets exactly its bits; an image without any plans zero.
-    #[test]
-    fn mechanism_flags_follow_the_image_dcqcn_state() {
-        let rate = generator().rate;
-        assert_eq!(
-            mechanism_flags(&image(vec![host(Vec::new())], Vec::new())),
-            0
-        );
-        assert_eq!(
-            mechanism_flags(&image(
-                vec![host(vec![generator_state(FlowGeneratorKind::Rate(rate))])],
-                vec![PacketKind::Data, PacketKind::Feedback],
-            )),
-            0
-        );
-
-        let mut receiver_host = host(Vec::new());
-        receiver_host.dcqcn_receivers = Some(Box::new([DcqcnReceiverState {
-            flow: FlowId(0),
-            cnp_interval_ns: 1,
-            cnp_size_bytes: 64,
-            last_cnp_time_ns: None,
-        }]));
-        assert_eq!(
-            mechanism_flags(&image(vec![host(Vec::new()), receiver_host], Vec::new())),
-            MECHANISM_DCQCN_RECEIVERS | MECHANISM_DCQCN
-        );
-
-        assert_eq!(
-            mechanism_flags(&image(
-                vec![host(vec![generator_state(FlowGeneratorKind::Dcqcn(
-                    generator()
-                ))])],
-                Vec::new(),
-            )),
-            MECHANISM_DCQCN
-        );
-        let resident = PacketKind::DcqcnCnp(crate::DcqcnCnpHeader {
-            trigger_payload: PayloadId(0),
-        });
-        assert_eq!(
-            mechanism_flags(&image(vec![host(Vec::new())], vec![resident])),
-            MECHANISM_DCQCN
-        );
-    }
-
     /// A nonempty stage table sets the stage bit regardless of the host's generators.
     #[test]
     fn mechanism_flags_follow_stage_presence() {
-        let mut staged = host(vec![generator_state(FlowGeneratorKind::Rate(
-            generator().rate,
-        ))]);
+        let mut staged = host(vec![constant_source(0)]);
         staged.stages = vec![Some(crate::CollectiveStage {
             role: crate::StageRole::Compute(crate::ComputeStage {
                 compute_id: 0,
@@ -2339,11 +2126,7 @@ mod tests {
         pair.flow = FlowId(5);
         let mut second = pair;
         second.flow = FlowId(7);
-        let mut paused_host = host(vec![
-            generator_state(FlowGeneratorKind::Rate(generator().rate)),
-            pair,
-            second,
-        ]);
+        let mut paused_host = host(vec![constant_source(17), pair, second]);
         let mut pfc = crate::HostPfcState::default();
         pfc.paused_by_controller[3].insert(crate::NodeId(0));
         // The place 2 is that of the second sender, whose slot is 1. The first one was served last.
@@ -2431,14 +2214,13 @@ mod tests {
         assert_eq!((word ^ (word >> 8)) & 0xff, 0, "feedback class");
     }
 
-    /// Each DCQCN or PFC source alone suffices to select the mechanisms kernel.
+    /// PFC state in the queue or a packet selects the mechanisms kernel.
     #[test]
-    fn every_mechanism_source_selects_the_mechanisms_round_kernel() {
-        let rate = generator().rate;
+    fn pfc_selects_the_mechanisms_round_kernel() {
         let plain = [
             image(vec![host(Vec::new())], Vec::new()),
             image(
-                vec![host(vec![generator_state(FlowGeneratorKind::Rate(rate))])],
+                vec![host(vec![constant_source(17)])],
                 vec![PacketKind::Data, PacketKind::Feedback],
             ),
             switch_image(crate::SwitchQueueState {
@@ -2450,36 +2232,7 @@ mod tests {
             assert_eq!(RoundKernel::for_image(image), RoundKernel::Plain);
         }
 
-        let mut receiver_host = host(Vec::new());
-        receiver_host.dcqcn_receivers = Some(Box::new([DcqcnReceiverState {
-            flow: FlowId(0),
-            cnp_interval_ns: 1,
-            cnp_size_bytes: 64,
-            last_cnp_time_ns: Some(5),
-        }]));
         let sources = [
-            (
-                "DCQCN generator",
-                image(
-                    vec![host(vec![generator_state(FlowGeneratorKind::Dcqcn(
-                        generator(),
-                    ))])],
-                    Vec::new(),
-                ),
-            ),
-            (
-                "DCQCN receiver only",
-                image(vec![host(Vec::new()), receiver_host], Vec::new()),
-            ),
-            (
-                "resident CNP",
-                image(
-                    vec![host(Vec::new())],
-                    vec![PacketKind::DcqcnCnp(crate::DcqcnCnpHeader {
-                        trigger_payload: PayloadId(0),
-                    })],
-                ),
-            ),
             ("PFC queue state", switch_image(pfc_queue())),
             (
                 "resident PFC frame",
@@ -2557,20 +2310,21 @@ mod tests {
             use crate::EventKind::{PacketArrival, RemoteArrival, TxReady};
             use crate::device_event_record::StoredEventClass::{Channel, Generator};
             let mut generators = vec![0_u64; 2 * 43];
-            // Flow 0: a valid TCP generator at LP 0. Flow 1: an invalid row tagged DCQCN.
+            // Flow 0: a valid TCP generator at LP 0. Flow 1: an invalid row tagged RoCE.
             generators[0] = 1;
             generators[1] = 0;
             generators[11] = 1;
-            generators[43 + 11] = GENERATOR_KIND_DCQCN;
+            generators[43 + 11] = GENERATOR_KIND_ROCE;
             let mut flows = vec![0_u64; 2 * 6];
             flows[1] = 1;
             flows[6] = 1;
             flows[6 + 1] = 0;
-            // LP 0's heap: one live record, then a dead CNP past its count.
+            // LP 0's heap: one live record, then a stale ACK past its count.
             let fel_meta = vec![0, 4, 0, 1, 4, 4, 0, 0];
             let mut fel_records = vec![0_u64; 8 * T_EVENT];
             fel_records[..T_EVENT].copy_from_slice(&record(TxReady, 0));
-            fel_records[T_EVENT..2 * T_EVENT].copy_from_slice(&record(RemoteArrival, 5));
+            fel_records[T_EVENT..2 * T_EVENT]
+                .copy_from_slice(&record(RemoteArrival, ROCE_ACK_PACKET));
             // LP 1's queue: a 3-slot ring with head 2 and count 2, so slots 2 and 0 are live and
             // slot 1 is free and holds a stale PFC frame.
             let queue_meta = vec![0, 0, 0, 0, 0, 0, 3, 2, 2, 0];
@@ -2578,8 +2332,8 @@ mod tests {
             queue_records[T_EVENT + 10] = 4;
             // LP 0 has no valid service, so the scan must skip its in-service row.
             let mut in_service = vec![0_u64; 2 * T_EVENT];
-            in_service[10] = 6;
-            // Channel stream 0: 2 slots, head 1, count 1: slot 1 live (data), slot 0 free (CNP).
+            in_service[10] = ROCE_DATA_PACKET;
+            // Channel stream 0: 2 slots, head 1, count 1: slot 1 live (data), slot 0 free (ACK).
             // Generator stream 3 (flow 0): 2 slots, head 0, count 1: slot 0 live, slot 1 free.
             let mut stream_state = vec![0_u64; T_STREAMS * 4];
             stream_state[..4].copy_from_slice(&[0, 2, 1, 1]);
@@ -2590,10 +2344,10 @@ mod tests {
                 1,
             ]);
             let mut stream_records = Vec::new();
-            stream_records.extend(stored(RemoteArrival, 5, Channel));
+            stream_records.extend(stored(RemoteArrival, ROCE_ACK_PACKET, Channel));
             stream_records.extend(stored(RemoteArrival, 0, Channel));
             stream_records.extend(stored(PacketArrival, 0, Generator));
-            stream_records.extend(stored(PacketArrival, 6, Generator));
+            stream_records.extend(stored(PacketArrival, ROCE_DATA_PACKET, Generator));
             assert_eq!(
                 stream_records.len(),
                 T_GENERATOR_STREAM_OFFSET + 2 * T_GENERATOR_EVENT_WORDS
@@ -2649,7 +2403,7 @@ mod tests {
         }
     }
 
-    /// Dead heap slots, free ring slots, an invalid in-service row, an invalid DCQCN-tagged
+    /// Dead heap slots, free ring slots, an invalid in-service row, an invalid RoCE-tagged
     /// generator row and a TCP receiver marker are not mechanism state.
     #[test]
     fn a_plain_plan_with_stale_mechanism_words_in_free_slots_is_accepted() {
@@ -2729,30 +2483,22 @@ mod tests {
     }
 
     #[test]
-    fn a_valid_dcqcn_generator_row_refuses_the_plain_kernel() {
-        let mut plan = PlanFixture::clean();
-        plan.generators[43] = 1;
-        plan.generators[43 + 1] = 1;
-        let refusal = plan.refusal();
-        assert_eq!(
-            refusal,
-            Some(PlainKernelRefusal::DcqcnGenerator { flow: 1, owner: 1 })
-        );
-        assert_eq!(refusal.unwrap().node(), Some(crate::NodeId(1)));
-    }
-
-    #[test]
-    fn a_dcqcn_receiver_marker_refuses_the_plain_kernel_only_with_a_receiver_region() {
-        for marker in [DCQCN_RECEIVER_NO_CNP, DCQCN_RECEIVER_LAST_CNP, 8] {
+    fn reserved_tags_refuse_the_plain_kernel_in_live_rows() {
+        for kind in [2, 3] {
             let mut plan = PlanFixture::clean();
-            plan.tcp_state[7] = marker;
-            let refusal = plan.refusal();
-            assert_eq!(
-                refusal,
-                Some(PlainKernelRefusal::DcqcnReceiver { flow: 1, target: 0 }),
-                "marker {marker}"
-            );
-            assert_eq!(refusal.unwrap().node(), Some(crate::NodeId(0)));
+            plan.generators[PLAN_GENERATOR_WORDS + G_VALID] = 1;
+            plan.generators[PLAN_GENERATOR_WORDS + G_KIND] = kind;
+            assert_eq!(plan.refusal(), Some(PlainKernelRefusal::MalformedPlan));
+        }
+        for kind in [5, 6] {
+            let mut plan = PlanFixture::clean();
+            plan.fel_records[PK_KIND] = kind;
+            assert_eq!(plan.refusal(), Some(PlainKernelRefusal::MalformedPlan));
+        }
+        for marker in [2, 3, 8] {
+            let mut plan = PlanFixture::clean();
+            plan.tcp_state[PLAN_TCP_RECEIVER_WORDS] = marker;
+            assert_eq!(plan.refusal(), Some(PlainKernelRefusal::MalformedPlan));
             plan.receiver_offset = T_NONE;
             assert_eq!(plan.refusal(), None, "no receiver region, marker {marker}");
         }
@@ -2763,8 +2509,8 @@ mod tests {
     fn a_live_mechanism_packet_in_any_arena_refuses_the_plain_kernel() {
         use crate::EventKind::{PacketArrival, RemoteArrival};
         use crate::device_event_record::StoredEventClass::{Channel, Generator};
-        // Packet kinds for PFC, CNP, RoCE data and feedback, RoCE pacing and credit return.
-        for kind in [4_u64, 5, 7, 8, 9, 10, 12] {
+        // Packet kinds for PFC, RoCE data and feedback, RoCE pacing and credit return.
+        for kind in [4_u64, 7, 8, 9, 10, 12] {
             for flag in [0, T_ECN] {
                 let packet_kind = kind | flag;
                 let expect =
@@ -2823,7 +2569,7 @@ mod tests {
     #[test]
     fn a_streamless_plan_is_checked_without_streams() {
         let mut plan = PlanFixture::clean();
-        plan.fel_records[10] = 5;
+        plan.fel_records[PK_KIND] = ROCE_ACK_PACKET;
         let refusal = plain_round_kernel_refusal(&UploadedPlan {
             pfc_offset: plan.pfc_offset,
             roce_offset: plan.roce_offset,
@@ -2853,7 +2599,7 @@ mod tests {
             Some(PlainKernelRefusal::MechanismPacket {
                 arena: PlanArena::FallbackHeap,
                 lp: Some(0),
-                kind: 5,
+                kind: ROCE_ACK_PACKET,
             })
         );
     }
@@ -2916,7 +2662,6 @@ mod tests {
                 ("uint TCP_RECEIVER_WORDS", PLAN_TCP_RECEIVER_WORDS),
                 ("uint PK_KIND", PK_KIND),
                 ("ulong PFC_PACKET", PFC_PACKET as usize),
-                ("ulong DCQCN_CNP_PACKET", DCQCN_CNP_PACKET as usize),
                 // DCQCN controller words and state bits in the generator row.
                 ("uint G_DCQCN_MIN_RATE", G_DCQCN_MIN_RATE),
                 ("uint G_DCQCN_MAX_RATE", G_DCQCN_MAX_RATE),
@@ -3202,58 +2947,32 @@ mod tests {
         }
     }
 
-    #[test]
-    fn dcqcn_generator_rows_round_trip_every_mutable_word() {
-        let original = generator();
-        let mut row = [0_u64; 43];
-        encode_dcqcn_generator(&original, &mut row);
-        let mut decoded = original;
-        decoded.controller = DcqcnController::pristine(original.controller.config);
-        decoded.rate.credit_quanta = 0;
-        decode_dcqcn_generator(&row, &mut decoded).expect("row must decode");
-        assert_eq!(decoded, original);
-        assert_eq!(
-            &row[36..40],
-            &[0, 0, 0, 0],
-            "the controller's unused tail is zero"
-        );
-
-        row[G_DCQCN_G] += 1;
-        assert!(decode_dcqcn_generator(&row, &mut decoded).is_err());
-        row[G_DCQCN_G] -= 1;
-        // An unknown state bit, and a stage above fast_recovery_times + 1, are corrupt rows.
-        row[G_DCQCN_STATE] |= 1 << 36;
-        assert!(decode_dcqcn_generator(&row, &mut decoded).is_err());
-        row[G_DCQCN_STATE] &= !(1 << 36);
-        row[G_DCQCN_STATE] = (row[G_DCQCN_STATE] & !u64::from(u32::MAX)) | 10;
-        assert!(decode_dcqcn_generator(&row, &mut decoded).is_err());
-        row[39] = 1;
-        assert!(decode_dcqcn_generator(&row, &mut decoded).is_err());
-    }
-
-    #[test]
-    fn dcqcn_receiver_rows_round_trip_and_keep_range_metadata_zero() {
-        for last in [None, Some(0), Some(u64::MAX)] {
-            let original = DcqcnReceiverState {
-                flow: FlowId(3),
-                cnp_interval_ns: 5,
-                cnp_size_bytes: 64,
-                last_cnp_time_ns: last,
-            };
-            let mut row = [7_u64; 7];
-            encode_dcqcn_receiver(&original, &mut row);
-            assert_eq!(&row[4..7], &[0, 0, 0]);
-            let mut decoded = DcqcnReceiverState {
-                last_cnp_time_ns: Some(1),
-                ..original
-            };
-            decode_dcqcn_receiver(&row, &mut decoded).expect("row must decode");
-            assert_eq!(decoded, original);
-        }
-    }
-
     fn roce_generator() -> crate::RoceGenerator {
-        let dcqcn = generator();
+        let mut controller = DcqcnController::new(DcqcnControllerConfig {
+            initial_rate_bps: 10,
+            minimum_rate_bps: 3,
+            maximum_rate_bps: 20,
+            additive_rate_bps: 2,
+            hyper_rate_bps: 3,
+            g_q63: 4,
+            alpha_interval_ns: 5,
+            decrease_interval_ns: 6,
+            increase_interval_ns: 7,
+            fast_recovery_steps: 8,
+            clamp_target_rate: true,
+        })
+        .expect("valid controller");
+        controller.alpha_q63 = 11;
+        controller.current_rate_bps = 12;
+        controller.target_rate_bps = 13;
+        controller.next_alpha_ns = u64::MAX;
+        controller.next_decrease_ns = 24;
+        controller.next_increase_ns = 25;
+        controller.stage = 9;
+        controller.armed = true;
+        controller.alpha_pending = false;
+        controller.decrease_pending = true;
+        controller.increase_armed = true;
         crate::RoceGenerator {
             pacer: crate::RocePacer {
                 first_pacing_time_ns: 15,
@@ -3261,7 +2980,7 @@ mod tests {
                 mtu_bytes: 17,
                 total_bytes: 180,
             },
-            controller: dcqcn.controller,
+            controller,
             pacing_timer_payload: PayloadId(23),
             next_psn: 34,
             snd_una: 17,
@@ -3362,6 +3081,13 @@ mod tests {
         }
         let mut changed = row;
         changed[G_PACER_ARMED] = 2;
+        assert!(decode_roce_generator(&changed, &mut decoded).is_err());
+
+        // Unknown controller bits and stages beyond fast recovery are corrupt.
+        let mut changed = row;
+        changed[G_DCQCN_STATE] |= 1 << 36;
+        assert!(decode_roce_generator(&changed, &mut decoded).is_err());
+        changed[G_DCQCN_STATE] = (row[G_DCQCN_STATE] & !u64::from(u32::MAX)) | 10;
         assert!(decode_roce_generator(&changed, &mut decoded).is_err());
     }
 

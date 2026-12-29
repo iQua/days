@@ -9,7 +9,7 @@ A RoCE sender builds a packet only when the network card of its host is free and
 turn. Until then the sender waits at the card. This file defines who waits and who is next.
 
 **Places.** Each sender of a host has a place, its position in the list of senders of the host. The
-host also has a queue of finished packets. ACKs, NACKs and CNPs stand first in it, and the card sends
+host also has a queue of finished packets. ACKs and NACKs stand first in it, and the card sends
 them before all others. If the queue starts with a TCP packet or a packet of a plain source, it takes
 part like one more sender, whose place is after all others.
 
@@ -24,6 +24,9 @@ send and whose class is not paused, and it wraps around at the end.
 * **Who waits.** The simulator asks every queue pair whether its turn has come and its window is open. In
   Days, a sender joins the card when both hold. Only its own reply or timeout takes it out again before
   it is served. So a rate that falls while the sender waits counts after its next packet.
+* **Order of senders.** The simulator appends a queue pair when its flow starts
+  (`AddQp` in `rdma-queue-pair.cc`). Days assigns places in
+  the scenario's canonical flow order, independent of start time.
 * **The first round.** It starts at place 0. In the simulator it starts at place 1.
 * **Completed queue pairs.** The simulator removes them, and the later ones move up by one place. In Days
   a place never changes.
@@ -39,7 +42,7 @@ abbrev Class := Fin 8
 
 /-- The first packet in the queue of the host whose class is not paused. -/
 inductive Packet where
-  /-- An ACK, a NACK or a CNP. -/
+  /-- An ACK or a NACK. -/
   | control
   /-- A TCP packet or a packet of a plain source. -/
   | plain

@@ -4,7 +4,7 @@ import Proof.Dispatch.SwiftOpen
 /-! # A run of the shipped Scalar engine with Swift
 
 `first_swift_run` is `first_run` for an image with Swift. The driver uses the dispatcher of Swift
-(`image_has_swift`). The image may also have RoCE, DCQCN, TCP, rate sources and collectives, all
+(`image_has_swift`). The image may also have RoCE, TCP, constant sources and collectives, all
 five disciplines, PFC and credits. It has no HPCC and no spraying. The bodies of the nine arms are
 `swiftBodies`, and F1 to F5 hold for the run as for a run without Swift. -/
 

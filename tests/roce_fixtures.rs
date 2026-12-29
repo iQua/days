@@ -52,9 +52,8 @@ struct Contract {
     retransmissions: usize,
     acks: usize,
     nacks: usize,
-    /// ACKs and NACKs echo congestion marks. A queue-pair receiver sends no CNP.
+    /// ACKs and NACKs echo congestion marks.
     echoes: usize,
-    cnps: usize,
     /// PFC pause and resume transitions (the frames are switch-sourced control, not observed).
     pfc_controls: usize,
     /// PFC pauses applied at a host's egress (host-link PFC).
@@ -103,7 +102,6 @@ fn contract(result: &RunResult) -> Contract {
                 contract.nacks += 1;
                 contract.echoes += usize::from(header.ce_echo);
             }
-            PacketKind::DcqcnCnp(_) => contract.cnps += 1,
             _ => {}
         }
     }
@@ -415,13 +413,13 @@ fn nack_only_profile_has_no_timeout_and_can_stall() {
     assert!(stalled.1.snd_una < stalled.1.pacer.total_bytes);
 }
 
-/// Under PFC, queue pairs still echo ECN marks on ACKs and NACKs. No separate CNP is sent.
+/// Under PFC, queue pairs still echo ECN marks on ACKs and NACKs.
 #[test]
 fn echoes_under_pfc_complete_every_queue_pair() {
     let result = run_identical("roce/roce_cnp_under_pfc.toml");
     let contract = contract(&result);
     assert_eq!(contract.finished_pairs, 4, "{contract:?}");
-    assert!(contract.echoes > 0 && contract.cnps == 0, "{contract:?}");
+    assert!(contract.echoes > 0, "{contract:?}");
     assert!(contract.pfc_controls > 0, "{contract:?}");
     assert_eq!(contract.dropped, 0, "{contract:?}");
 }
@@ -432,7 +430,7 @@ fn a_separate_feedback_class_changes_the_run() {
     let separate = run_identical("roce/roce_feedback_priority.toml");
     let contract = contract(&separate);
     assert_eq!(contract.finished_pairs, 4, "{contract:?}");
-    assert!(contract.echoes > 0 && contract.cnps == 0, "{contract:?}");
+    assert!(contract.echoes > 0, "{contract:?}");
     assert_ne!(
         shared.departures, separate.departures,
         "feedback on an unpaused class must change the schedule"

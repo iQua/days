@@ -139,11 +139,13 @@ private theorem fresh_shape {kind : RoundSpec.Kind} {q d : Vec U64} {u : U64}
     {ys : List Nat} (state : profile kind q d u = RoundSpec.fresh kind ys)
     (live : ys ≠ []) (pos : ∀ x ∈ ys, 0 < x) : Shape q d u := by
   have shares : values q = ys := congrArg RoundSpec.State.shares state
-  have cursor : u.val = 0 := congrArg RoundSpec.State.cursor state
+  have cursor : u.val = (RoundSpec.fresh kind ys).cursor := congrArg RoundSpec.State.cursor state
   have counters : values d = List.replicate ys.length 0 :=
     congrArg RoundSpec.State.counters state
   rw [Shape, Drr.WellFormed, shares, cursor, counters, List.length_replicate]
-  exact ⟨List.length_pos_iff.mpr live, rfl, pos⟩
+  refine ⟨?_, rfl, pos⟩
+  have positive := List.length_pos_iff.mpr live
+  cases kind <;> simp only [RoundSpec.fresh] <;> omega
 
 /-- Successful conversion of admitted weights establishes the service
 guard. Even the smallest class receives at least one 1500-byte unit. -/

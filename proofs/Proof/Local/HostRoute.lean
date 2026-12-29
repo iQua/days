@@ -54,22 +54,12 @@ def arrive (SPRAY : Bool) (x : State) (n : Node) (parent : event.Event) (p : Pac
       match r with
       | .Err e => ok (.Err e, x, children)
       | .Ok dctcp => scalar.host.TransitionState.host_tcp_ack_arrival SPRAY dctcp x n parent p header children
-    | .DcqcnCnp _ => ending flow.source flow n x children do
-        let (r, y) ← scalar.host.TransitionState.host_dcqcn_cnp_arrival SPRAY x n parent p; ok (r, y, children)
     | .RoceData header => ending flow.target flow n x children (scalar.host.TransitionState.host_roce_data_arrival x n parent p header children)
     | .RoceAck header => scalar.host.TransitionState.host_roce_feedback_arrival x n parent p header false children
     | .RoceNack header => scalar.host.TransitionState.host_roce_feedback_arrival x n parent p header true children
     | .Pfc header => scalar.host.TransitionState.host_pfc_remote_arrival x n parent header children
     | .CreditReturn header => scalar.host.TransitionState.host_credit_return_arrival x n parent header children
     | .StageNotify => scalar.host.TransitionState.host_notify_arrival SPRAY x n parent p children
-    | .Data => do
-        let r ← scalar.host.TransitionState.dcqcn_receiver x n p.flow
-        match r with
-        | .Err e => ok (.Err e, x, children)
-        | .Ok receiver =>
-          match receiver with
-          | none => plainly SPRAY x n parent flow p children
-          | some position => ending flow.target flow n x children (scalar.host.TransitionState.host_dcqcn_data_arrival SPRAY x n parent p position children)
     | _ => plainly SPRAY x n parent flow p children
 
 /-- An error passes `?` as it is. -/
@@ -289,7 +279,10 @@ theorem arrive_agree (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id
   clear flows look starts
   cases kind
   all_goals simp only [control, returned, forall_const, reduceCtorEq, false_implies, Bool.false_eq_true] at bare bare' data back
-  all_goals (walk; all_goals first | exact out | exact ‹_ → S = false ∨ _› rfl | exact ‹_ → S = false ∨ _› ‹_› | exact ‹_ → S = false ∨ _› (profile_eq ‹_›) | exact ‹_ → S = false ∨ _› (endpoint_eq ‹_›))
+  all_goals walk
+  all_goals first
+    | exact ‹_ → S = false ∨ _› ‹_›
+    | exact ‹_ → S = false ∨ _› (profile_eq ‹_›)
 
 @[agree] theorem maybe_agree (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (here : packets l p.id.val ≠ none) (out : p.id.val ∉ waiting l)
     (on : S = o.1.spray.isSome) (dense : S = true → Dense g.image) :

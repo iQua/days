@@ -24,7 +24,7 @@ theorem Selecting.unheard {net : image.SimulationImage} {x : Rust} (selecting : 
   obtain ⟨h0, first, same⟩ := Option.map_eq_some_iff.mp same.symm
   have none' := (selecting h0 (List.mem_of_getElem? first)).1
   simp only [Receivers.fixed, Prod.mk.injEq, List.cons.injEq] at same
-  have same := same.1.2.2.1
+  have same := same.1.2.1
   rw [none', List.map_nil] at same
   exact List.map_eq_nil_iff.mp same.symm
 

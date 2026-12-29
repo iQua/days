@@ -2,7 +2,6 @@ import Proof.Dispatch.Opening
 import Proof.Card.Decide
 import Proof.Dispatch.Settles
 import Proof.Roce.State
-import Proof.Source.RateToken
 
 /-! # The senders' counters at the start
 
@@ -40,8 +39,6 @@ def Asked (selective : Option roce_selective.HostSelectiveRoceState) (g : image.
   | .Hpcc q => (∃ hops history, validate.hpcc.validate_generator_state g q hops history = ok none) ∧
       StatusFits g (scalar.hpcc.need q) q.pacer_armed
   | .Swift q => validate.swift.validate_sender_state g q = ok (.Ok ()) ∧ StatusFits g (swift.need q) q.pacer_armed
-  | .Rate r => ∃ left, validate.source.rate_remaining g r = ok (.Ok left)
-  | .Dcqcn d => ∃ left, validate.source.rate_remaining g d.rate = ok (.Ok left)
   | .Constant _ => True
 
 /-- **The calls of the validator for a RoCE receiver and the sender of its flow
@@ -111,44 +108,6 @@ theorem swift_edge {psn mtu total : U64} (run : swift.aligned mtu total psn = ok
         exact .inr ((remainder rem).symm.trans zero)
     · exact nomatch same run
   · exact nomatch same run
-
-theorem rate_within {g : image.FlowGeneratorState} {r : image.RateGenerator} {left : U64}
-    (run : validate.source.rate_remaining g r = ok (.Ok left)) : g.bytes_emitted.val ≤ r.total_bytes.val := by
-  unfold validate.source.rate_remaining at run
-  exact Nat.le_of_not_lt (passed run).1
-
-theorem rate_edge {g : image.FlowGeneratorState} {r : image.RateGenerator} {left : U64}
-    (run : validate.source.rate_remaining g r = ok (.Ok left)) :
-    Edge r.packet_size_bytes.val r.total_bytes.val g.bytes_emitted.val := by
-  by_cases zero : r.packet_size_bytes.val = 0
-  · -- No sender of this size exists: the count of the packets left divides by it.
-    exfalso
-    unfold validate.source.rate_remaining at run
-    obtain ⟨_, run⟩ := passed run
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨c, _, run⟩ := bound run
-    cases c with
-    | Break e =>
-      cases e with
-      | Ok none => cases none
-      | Err e => simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-    | Continue v =>
-      dsimp only at run
-      obtain ⟨_, _, run⟩ := bound run
-      obtain ⟨_, run⟩ := passed run
-      obtain ⟨_, _, run⟩ := bound run
-      obtain ⟨_, divides, _⟩ := bound run
-      simp [core.num.U64.div_ceil, UScalar.div_ceil, zero] at divides
-  · have := (SourceProof.rate_remaining_ok g r left (Nat.pos_of_ne_zero zero) run).1
-    rcases le_total (g.packets_emitted.val * r.packet_size_bytes.val) r.total_bytes.val with le | le
-    · rw [min_eq_left le] at this
-      exact .inr (by rw [this]; exact Nat.mul_mod_left ..)
-    · rw [min_eq_right le] at this
-      exact .inl this
 
 /-- A receiver expects a packet boundary. -/
 theorem roce_expects {q : image.RoceGenerator} {high : U64} {r : image.RoceReceiverState}
@@ -501,14 +460,6 @@ theorem Asked.counted {selective : Option roce_selective.HostSelectiveRoceState}
   unfold Counted
   cases kind : g.kind with
   | Constant _ => trivial
-  | Rate r =>
-    simp only [kind] at asked ⊢
-    obtain ⟨left, run⟩ := asked
-    exact rate_edge run
-  | Dcqcn d =>
-    simp only [kind] at asked ⊢
-    obtain ⟨left, run⟩ := asked
-    exact rate_edge run
   | Tcp t =>
     simp only [kind] at asked ⊢
     obtain ⟨left, timeouts, emitted, consistent, status, armed, mss, control⟩ := asked

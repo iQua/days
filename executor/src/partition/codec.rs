@@ -18,8 +18,8 @@ use crate::device_event_record::CHANNEL_EVENT_WORDS;
 use crate::packet_words;
 use crate::scalar::ExecutionError;
 use crate::{
-    CreditReturnHeader, DcqcnCnpHeader, Event, EventKey, EventKind, FlowId, HpccDataHeader, LinkId,
-    NodeId, PacketDescriptor, PacketKind, PayloadId, PfcHeader, RoceAckHeader, RoceDataHeader,
+    CreditReturnHeader, Event, EventKey, EventKind, FlowId, HpccDataHeader, LinkId, NodeId,
+    PacketDescriptor, PacketKind, PayloadId, PfcHeader, RoceAckHeader, RoceDataHeader,
     RoceSelectiveAckHeader, SwiftAckHeader, SwiftDataHeader, TcpAckHeader, TcpDataHeader,
 };
 
@@ -137,7 +137,6 @@ fn packet_metadata(kind: PacketKind) -> [u64; 3] {
             u64::from(header.pause),
         ],
         PacketKind::CreditReturn(header) => [header.controlled_link.0, header.credits, 0],
-        PacketKind::DcqcnCnp(header) => [header.trigger_payload.0, 0, 0],
         PacketKind::RoceData(header) => [
             header.psn,
             header.sent_time_ns,
@@ -226,9 +225,6 @@ fn decode_packet_kind(code: u64, metadata: &[u64]) -> Result<PacketKind, Executi
             priority: metadata[1] as u8,
             pause: metadata[2] != 0,
         })),
-        5 if metadata[1..] == [0, 0] => Ok(PacketKind::DcqcnCnp(DcqcnCnpHeader {
-            trigger_payload: PayloadId(metadata[0]),
-        })),
         7 if metadata[2] <= 1 => Ok(PacketKind::RoceData(RoceDataHeader {
             psn: metadata[0],
             sent_time_ns: metadata[1],
@@ -307,7 +303,7 @@ pub(crate) mod tests {
         TcpSackAckHeader,
     };
 
-    /// One packet of every kind code (0 to 27, code 6 retired), with non-zero metadata where the
+    /// One packet of every kind code (0 to 27, codes 5 and 6 reserved), with non-zero metadata where the
     /// kind has any, and the synthetic descriptor the device readback builds for a TCP timeout
     /// (`cuda.rs` `timer_packet_for`: no flow, zero bytes, a retransmitted `TcpData`).
     pub(crate) fn every_packet_kind() -> Vec<PacketDescriptor> {
@@ -328,9 +324,6 @@ pub(crate) mod tests {
                 controlled_link: LinkId(17),
                 priority: 3,
                 pause: true,
-            }),
-            PacketKind::DcqcnCnp(DcqcnCnpHeader {
-                trigger_payload: PayloadId(4_242),
             }),
             PacketKind::RoceData(RoceDataHeader {
                 psn: 72_000,
@@ -487,7 +480,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_record_layout_is_the_device_channel_record() {
-        let packet = every_packet_kind()[7];
+        let packet = every_packet_kind()[6];
         let event = arrival(packet, 9, 4);
         let words = encode_channel_record(event, packet).expect("encodes");
         assert_eq!(
@@ -500,7 +493,7 @@ pub(crate) mod tests {
                 packet.id.0,
                 packet.flow.0,
                 packet.size_bytes,
-                8,
+                8 | (1 << 63),
                 81_000,
                 3_333,
                 9_000 | 1 << 32,
@@ -556,11 +549,16 @@ pub(crate) mod tests {
             ));
         };
         reject(&|bad| bad[1] = u64::from(u16::MAX) + 1);
-        reject(&|bad| bad[7] = 6);
+        for code in [5, 6] {
+            reject(&|bad| {
+                bad[7] = code;
+                bad[8..].fill(0);
+            });
+        }
         reject(&|bad| bad[7] = 28);
         reject(&|bad| bad[9] = 8);
         reject(&|bad| bad[10] = 2);
-        let selective_ack = every_packet_kind()[12];
+        let selective_ack = every_packet_kind()[11];
         assert!(matches!(
             selective_ack.kind,
             PacketKind::RoceSelectiveAck(_)
@@ -573,7 +571,7 @@ pub(crate) mod tests {
             decode_channel_record(&bad_sack, NodeId(9)),
             Err(ExecutionError::InvalidFrame(_))
         ));
-        let selective_nack = every_packet_kind()[13];
+        let selective_nack = every_packet_kind()[12];
         assert!(matches!(
             selective_nack.kind,
             PacketKind::RoceSelectiveNack(_)
@@ -586,7 +584,7 @@ pub(crate) mod tests {
             decode_channel_record(&bad_snack, NodeId(9)),
             Err(ExecutionError::InvalidFrame(_))
         ));
-        let credit = every_packet_kind()[11];
+        let credit = every_packet_kind()[10];
         assert!(matches!(credit.kind, PacketKind::CreditReturn(_)));
         let credit_words =
             encode_channel_record(arrival(credit, 9, 0), credit).expect("credit encodes");

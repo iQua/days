@@ -12,7 +12,6 @@ def kindName : image.PacketKind → String
   | .TcpData _ => "tcp_data"
   | .TcpAck _ => "tcp_ack"
   | .Pfc _ => "pfc"
-  | .DcqcnCnp _ => "dcqcn_cnp"
   | .RoceData _ => "roce_data"
   | .RoceAck _ => "roce_ack"
   | .RoceNack _ => "roce_nack"

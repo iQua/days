@@ -1,4 +1,5 @@
 import Proof.Selective.Sender
+import Proof.Card.Time
 
 /-!
 # What a NACK and a timeout do to the repairs of a sender
@@ -146,20 +147,49 @@ theorem exhaust_selective_sender_full {g r s} (h : SenderInv g r s) (cancelActiv
     h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
     h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2⟩
 
-/-- Shared scheduling path in `apply_selective_nack` after confirming `target_ord` is unacked
-and not already queued (and not exhausting at `retry_limit`). -/
+/-- A checked shift and product, then a saturating sum. Even if the exponent
+does not fit a shift, the deadline is the mathematical one projected onto the clock. -/
+theorem selective_deadline_refines (now base : U64) (n : U32) (positive : 0 < base.val) :
+    ∃ d, selective_deadline now base n = ok d ∧ d.val = min (now.val + base.val * 2 ^ n.val) U64.max := by
+  unfold selective_deadline
+  simp only [ge_iff_le, UScalar.le_equiv, show (64#u32).val = 64 from rfl]
+  split
+  · rename_i hn
+    have big : U64.max ≤ now.val + base.val * 2 ^ n.val := by
+      have p := Nat.pow_le_pow_right (by decide : 0 < 2) hn
+      have m := Nat.mul_le_mul_right (2 ^ n.val) positive
+      rw [Nat.one_mul] at m
+      rw [U64.max_eq]
+      omega
+    exact ⟨_, rfl, by rw [Nat.min_eq_right big, U64.max_eq]; rfl⟩
+  · rename_i hn
+    obtain ⟨m, shift, val, -⟩ := bit_mask_spec n (by omega)
+    simp only [shift, bind_ok, lift]
+    have prod := U64.checked_mul_bv_spec base m
+    rw [← val]
+    revert prod
+    cases U64.checked_mul base m with
+    | none =>
+      intro overflow
+      exact ⟨_, rfl, by rw [Nat.min_eq_right (by omega), U64.max_eq]; rfl⟩
+    | some i =>
+      intro fits
+      exact ⟨_, rfl, by rw [CardProof.saturating_add_spec, fits.2.1, Nat.min_comm, U64.max_eq]; rfl⟩
+
+/-- No expiry is lost or introduced at any observable time. -/
+theorem deadline_visible (atNs deadline stop : Nat) (within : atNs ≤ stop) (room : stop < U64.max) :
+    min deadline U64.max = atNs ↔ deadline = atNs := by omega
+
+/-- A fresh NACK schedules one packet at the current backoff. -/
 theorem apply_selective_nack_schedule {g r s} (h : SenderInv g r s) (hcm : CursorLeMin s)
     (targetU nowNs : U64)
     (hexh : s.exhausted = false)
     (huna_le : s.una_ord.val ≤ targetU.val) (hlt_hi : targetU.val < s.high_ord.val)
     (hnot_ack : mem targetU.val (sliceSet s.acked s.una_ord.val s.high_ord.val) = false)
     (hnot_rep : mem targetU.val (sliceSet s.pending_repairs s.una_ord.val s.high_ord.val) = false)
-    (hretry_ok : targetU = s.una_ord → s.retry_count.val < s.retry_limit.val)
-    (hgenFit : s.timer_generation.val + 1 ≤ U64.max)
-    (hnowFit : nowNs.val + r.rto_ns.val ≤ U64.max) :
+    (hgenFit : s.timer_generation.val + 1 ≤ U64.max) :
     ∃ (upd : SelectiveNackUpdate) (r' : RoceGenerator) (s' : RoceSelectiveSenderState),
       (do
-        let i1 ← if targetU = s.una_ord then s.retry_count + 1#u32 else ok s.retry_count
         let (_, s0) ← ring_set s.pending_repairs targetU
         let i2 ← s.pending_repair_count + 1#u32
         let (s1, i3) ←
@@ -173,32 +203,20 @@ theorem apply_selective_nack_schedule {g r s} (h : SenderInv g r s) (hcm : Curso
         let cf ← core.result.Result.Insts.CoreOpsTry.branch r0
         match cf with
         | .Continue val =>
-          let o1 ← lift (U64.checked_add nowNs r.rto_ns)
-          let r1 ← core.option.Option.ok_or o1 ()
-          let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
-          match cf1 with
-          | .Continue val1 =>
-            ok (core.result.Result.Ok (E := Unit) (some
-              ({ target_ord := targetU, scheduled_repair := true, exhausted_now := false,
-                 superseded_deadline_ns := superseded, armed_deadline_ns := some val1 } : SelectiveNackUpdate)),
-              { r with rto_deadline_ns := val1 },
-              { s with
-                pending_repairs := s1, pending_repair_count := i2, repair_cursor := i3,
-                timer_generation := val, active_timer_generation := val, retry_count := i1 })
-          | .Break residual =>
-            let r2 ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-              (Option SelectiveNackUpdate) (core.convert.FromSame Unit) residual
-            ok (r2, r,
-              { s with
-                pending_repairs := s1, pending_repair_count := i2, repair_cursor := i3,
-                timer_generation := val, retry_count := i1 })
+          let d ← selective_deadline nowNs r.rto_ns s.retry_count
+          ok (core.result.Result.Ok (E := Unit) (some
+            ({ target_ord := targetU, scheduled_repair := true, exhausted_now := false,
+               superseded_deadline_ns := superseded, armed_deadline_ns := some d } : SelectiveNackUpdate)),
+            { r with rto_deadline_ns := d },
+            { s with
+              pending_repairs := s1, pending_repair_count := i2, repair_cursor := i3,
+              timer_generation := val, active_timer_generation := val })
         | .Break residual =>
           let r1 ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
             (Option SelectiveNackUpdate) (core.convert.FromSame Unit) residual
           ok (r1, r,
             { s with
-              pending_repairs := s1, pending_repair_count := i2, repair_cursor := i3,
-              retry_count := i1 })) = ok (.Ok (some upd), r', s') ∧
+              pending_repairs := s1, pending_repair_count := i2, repair_cursor := i3 })) = ok (.Ok (some upd), r', s') ∧
       SenderInv g r' s' ∧ CursorLeMin s' ∧
       s'.una_ord = s.una_ord ∧ s'.high_ord = s.high_ord ∧ s'.acked = s.acked ∧
       sliceSet s'.pending_repairs s'.una_ord.val s'.high_ord.val =
@@ -206,28 +224,17 @@ theorem apply_selective_nack_schedule {g r s} (h : SenderInv g r s) (hcm : Curso
       (upd.target_ord = targetU ∧ upd.scheduled_repair = true ∧ upd.exhausted_now = false) ∧
       upd.superseded_deadline_ns =
         (if s.active_timer_generation != 0#u64 then some r.rto_deadline_ns else none) ∧
-      ∃ d m n c i k, upd.armed_deadline_ns = some d ∧ d.val = nowNs.val + r.rto_ns.val ∧
+      ∃ d m n c i, upd.armed_deadline_ns = some d ∧
+        d.val = min (nowNs.val + r.rto_ns.val * 2 ^ s.retry_count.val) U64.max ∧
         r' = {r with rto_deadline_ns := d} ∧
         s' = {s with
           pending_repairs := m, pending_repair_count := n, repair_cursor := c, timer_generation := i
-          active_timer_generation := i, retry_count := k} ∧
-        i.val = s.timer_generation.val + 1 ∧
-        k.val = if targetU = s.una_ord then s.retry_count.val + 1 else s.retry_count.val := by
+          active_timer_generation := i} ∧
+        i.val = s.timer_generation.val + 1 := by
   have hrep_ring := h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
   have hdisj0 := h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
   have hrc0 := h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
-  have hret_res : ∃ ret1 : U32,
-      (if targetU = s.una_ord then s.retry_count + 1#u32 else ok s.retry_count) = ok ret1 ∧
-      ret1.val ≤ s.retry_limit.val ∧
-      ret1.val = if targetU = s.una_ord then s.retry_count.val + 1 else s.retry_count.val := by
-    by_cases heq : targetU = s.una_ord
-    · have hlt := hretry_ok heq
-      obtain ⟨ret1, hret1, vret1⟩ := success (U32.add_spec (x := s.retry_count) (y := 1#u32) (by
-        rw [show (1#u32).val = 1 from rfl, U32.max_eq]; have := U32.le_max s.retry_limit; omega))
-      exact ⟨ret1, by simp [heq, hret1], by rw [vret1]; change s.retry_count.val + 1 ≤ _; omega,
-        by rw [ite_eq_left heq, vret1]; rfl⟩
-    · exact ⟨s.retry_count, by simp [heq], h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, by rw [ite_eq_right heq]⟩
-  obtain ⟨ret1, hret_run, hret_le, hret_val⟩ := hret_res
+  have hret_le := h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
   obtain ⟨_, sR1, hsetRun, _, hringr1, hsetr1⟩ := ring_set_refines s.pending_repairs targetU hrep_ring huna_le hlt_hi
   have hlenr1 : sR1.length = s.pending_repairs.length := by
     obtain ⟨_, w1, h1, h1l, _⟩ := ring_set_spec s.pending_repairs targetU hrep_ring.1 hrep_ring.2.1
@@ -313,12 +320,11 @@ theorem apply_selective_nack_schedule {g r s} (h : SenderInv g r s) (hcm : Curso
   obtain ⟨gen1, hgen1, vgen1⟩ := success (U64.add_spec (x := s.timer_generation) (y := 1#u64) hgenFit)
   rw [show (1#u64).val = 1 from rfl] at vgen1
   have hchk_g : U64.checked_add s.timer_generation 1#u64 = some gen1 := u64_checked_add_of_add hgen1
-  obtain ⟨dl1, hdl1, vdl1⟩ := success (U64.add_spec (x := nowNs) (y := r.rto_ns) hnowFit)
-  have hchk_d : U64.checked_add nowNs r.rto_ns = some dl1 := u64_checked_add_of_add hdl1
+  obtain ⟨dl1, hchk_d, vdl1⟩ := selective_deadline_refines nowNs r.rto_ns s.retry_count h.2.2.1
   set sup := if s.active_timer_generation != 0#u64 then some r.rto_deadline_ns else none
   have hsup_ite : (if s.active_timer_generation != 0#u64 then ok (some r.rto_deadline_ns) else ok none) = ok sup := by
     dsimp only [sup]; split <;> rfl
-  simp only [hret_run, hsetRun, bind_ok, uncurry_apply_pair, hrc1, hcur_ite, hsup_ite, lift,
+  simp only [hsetRun, bind_ok, uncurry_apply_pair, hrc1, hcur_ite, hsup_ite, lift,
     hchk_g, hchk_d, core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch]
   let s1 : RoceSelectiveSenderState :=
     { s with
@@ -326,13 +332,12 @@ theorem apply_selective_nack_schedule {g r s} (h : SenderInv g r s) (hcm : Curso
       pending_repair_count := rc1
       repair_cursor := cur1
       timer_generation := gen1
-      active_timer_generation := gen1
-      retry_count := ret1 }
+      active_timer_generation := gen1 }
   refine ⟨{ target_ord := targetU, scheduled_repair := true, exhausted_now := false,
             superseded_deadline_ns := sup, armed_deadline_ns := some dl1 },
     { r with rto_deadline_ns := dl1 }, s1, rfl, ?_,
     fun x hx => hcm1 x hx, rfl, rfl, rfl, hsetr1, ⟨rfl, rfl, rfl⟩, rfl,
-    _, _, _, _, _, _, rfl, vdl1, rfl, rfl, vgen1, hret_val⟩
+    _, _, _, _, _, rfl, vdl1, rfl, rfl, vgen1⟩
   refine ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1,
     h.2.2.2.2.2.2.1, by dsimp only [s1]; rw [hlenr1]; exact h.2.2.2.2.2.2.2.1,
     h.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.2.1,
@@ -373,12 +378,11 @@ theorem live_selective_timeout_refines {g r s} (token : event.PayloadId) (nowNs 
 - exhausts cleanly when `retry_count ≥ retry_limit`,
 - otherwise schedules exactly `[una_ord, high_ord) \ acked` in strictly increasing order
   (`repair_cursor = una_ord`, restoring `CursorLeMin`), increments `retry_count`, and re-arms
-  the generation-tagged timer at `now_ns + rto_ns`. -/
+  the generation-tagged timer with twice the previous interval. -/
 theorem apply_selective_timeout_full {g r s} (h : SenderInv g r s)
     (hexh : s.exhausted = false) (huna_lt : s.una_ord.val < s.high_ord.val)
     (nowNs : U64)
-    (hgenFit : s.timer_generation.val + 1 ≤ U64.max)
-    (hnowFit : nowNs.val + r.rto_ns.val ≤ U64.max) :
+    (hgenFit : s.timer_generation.val + 1 ≤ U64.max) :
     ∃ upd r' s', apply_selective_timeout r s nowNs = ok (.Ok upd, r', s') ∧
       SenderInv g r' s' ∧ CursorLeMin s' ∧
       s'.una_ord = s.una_ord ∧ s'.high_ord = s.high_ord ∧ s'.acked = s.acked ∧
@@ -393,7 +397,7 @@ theorem apply_selective_timeout_full {g r s} (h : SenderInv g r s)
         s'.repair_cursor = s.una_ord ∧
         s'.timer_generation.val = s.timer_generation.val + 1 ∧
         s'.active_timer_generation = s'.timer_generation ∧
-        r'.rto_deadline_ns.val = nowNs.val + r.rto_ns.val ∧
+        r'.rto_deadline_ns.val = min (nowNs.val + r.rto_ns.val * 2 ^ (s.retry_count.val + 1)) U64.max ∧
         upd.armed_deadline_ns = some r'.rto_deadline_ns ∧
         sliceSet s'.pending_repairs s'.una_ord.val s'.high_ord.val =
           diffOrd (rangeOrd s.una_ord.val s.high_ord.val) (sliceSet s.acked s.una_ord.val s.high_ord.val)) ∧
@@ -423,8 +427,8 @@ theorem apply_selective_timeout_full {g r s} (h : SenderInv g r s)
     obtain ⟨gen1, hgen1, vgen1⟩ := success (U64.add_spec (x := s.timer_generation) (y := 1#u64) hgenFit)
     rw [show (1#u64).val = 1 from rfl] at vgen1
     have hchk_g : U64.checked_add s.timer_generation 1#u64 = some gen1 := u64_checked_add_of_add hgen1
-    obtain ⟨dl1, hdl1, vdl1⟩ := success (U64.add_spec (x := nowNs) (y := r.rto_ns) hnowFit)
-    have hchk_d : U64.checked_add nowNs r.rto_ns = some dl1 := u64_checked_add_of_add hdl1
+    obtain ⟨dl1, hchk_d, vdl1⟩ := selective_deadline_refines nowNs r.rto_ns ret1 h.2.2.1
+    rw [vret1] at vdl1
     simp only [hret1, hfill, bind_ok, uncurry_apply_pair, lift, hchk_g, hchk_d,
       core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch]
     let s1 : RoceSelectiveSenderState :=

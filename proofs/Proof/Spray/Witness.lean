@@ -12,7 +12,9 @@ import Proof.Spray.Premises
    packets across an unedited checkpoint cut,
 3. Lossy Selective RoCE (`R25`) retry across an unedited checkpoint cut carrying live in-flight
    `packet_choices`, advancing `send_ordinal` past the segment count and matching the uninterrupted
-   run byte-for-byte.
+   run byte-for-byte,
+4. Eight data packets and the eight replies paired by the trigger in the ACK.
+   The capture lists the switch queues actually visited in both directions.
 
 The capture also holds the lowered link tables of both permute runs, with the endpoints of every
 image link, and the penalty queue at the feedback cut. `premises` derives from them `FabricWired`
@@ -74,12 +76,22 @@ structure RetryCutCapture where
   finalAckedBytes : List Nat
   deriving DecidableEq, Repr, Inhabited
 
+structure ReplyRunCapture where
+  seed : Nat
+  flowKey : Nat
+  choices : List Nat
+  echoes : List Nat
+  sendPaths : List (List Nat)
+  replyPaths : List (List Nat)
+  deriving DecidableEq, Repr
+
 structure Capture where
   fatTree : FabricCapture
   rail : FabricCapture
   permuteRun : PermuteRunCapture
   feedbackCut : FeedbackCutCapture
   retryCut : RetryCutCapture
+  replyRun : ReplyRunCapture
   deriving DecidableEq, Repr
 
 /-- Executable check for the non-power-of-two `permute` runs against `SpraySpec.permute`. -/
@@ -98,7 +110,7 @@ def PermuteRunCapture.check (p : PermuteRunCapture) : Bool :=
 /-- Executable check for all-paths-penalized saturation bypass across a checkpoint cut. -/
 def FeedbackCutCapture.check (f : FeedbackCutCapture) : Bool :=
   f.entropyCount == 3 &&
-  f.holdNs == 100000 &&
+  f.holdNs == 10000 &&
   f.saturatedPct == 100 &&
   f.cutBlockedUntil.length == f.entropyCount &&
   f.cutFifoCount == f.entropyCount &&
@@ -108,9 +120,7 @@ def FeedbackCutCapture.check (f : FeedbackCutCapture) : Bool :=
   decide (0 < f.finalReceivedPackets)
 
 /-- Executable check for lossy Selective RoCE retry across an unedited checkpoint cut. All data of the three senders is
-acknowledged, and each frame is either dropped or received. The number of received packets counts a repeated packet
-twice: here 37 for the 36 different ones, because a sender repeats a packet before its acknowledgment arrives. No rule
-of the protocol makes this number 36. -/
+acknowledged, and each frame is either dropped or received. A repeated packet would count twice. -/
 def RetryCutCapture.check (r : RetryCutCapture) : Bool :=
   decide (0 < r.cutTimeNs) &&
   decide (0 < r.finalDroppedPackets) &&
@@ -148,10 +158,20 @@ theorem premises_sound (c : Capture) (h : c.premisesCheck = true) : Premises c :
   simp only [Capture.premisesCheck, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
   exact ⟨FabricCapture.wired h.1.1.1, FabricCapture.wired h.1.1.2, fifo_linked h.1.2, h.2⟩
 
+/-- Eight sends on a four-way path from edge 0 to edge 3. Each reply echoes
+the triggering choice, and both paths are read from enqueue events. -/
+def ReplyRunCapture.check (r : ReplyRunCapture) : Bool :=
+  let f := Fabric.fatTree ⟨4⟩
+  r.choices == (List.range 8).map (permute r.seed r.flowKey 4) &&
+  r.echoes == r.choices &&
+  r.choices.map (f.switchPath 0 3) == r.sendPaths.map some &&
+  r.echoes.map (f.feedbackSwitchPath .permute r.seed r.flowKey 0 3) == r.replyPaths.map some
+
 def Capture.check (c : Capture) : Bool :=
   c.permuteRun.check &&
   c.feedbackCut.check &&
-  c.retryCut.check
+  c.retryCut.check &&
+  c.replyRun.check
 
 /-- Semantic witness proposition discharged by `Capture.check`. -/
 def Realized (c : Capture) : Prop :=
@@ -172,18 +192,24 @@ def Realized (c : Capture) : Prop :=
   0 < c.retryCut.cutLiveChoices ∧
   (∃ ord ∈ c.retryCut.finalOrdinals, ord > 12) ∧
   c.retryCut.finalAckedBytes = [12000, 12000, 12000] ∧
-  c.retryCut.finalOrdinals.sum = c.retryCut.finalDroppedPackets + c.retryCut.finalReceivedPackets
+  c.retryCut.finalOrdinals.sum = c.retryCut.finalDroppedPackets + c.retryCut.finalReceivedPackets ∧
+  c.replyRun.choices = (List.range 8).map (permute c.replyRun.seed c.replyRun.flowKey 4) ∧
+  c.replyRun.echoes = c.replyRun.choices ∧
+  c.replyRun.choices.map ((Fabric.fatTree ⟨4⟩).switchPath 0 3) = c.replyRun.sendPaths.map some ∧
+  c.replyRun.echoes.map ((Fabric.fatTree ⟨4⟩).feedbackSwitchPath .permute
+    c.replyRun.seed c.replyRun.flowKey 0 3) = c.replyRun.replyPaths.map some
 
 theorem sound (c : Capture) (h : c.check = true) : Realized c := by
   simp only [Capture.check, PermuteRunCapture.check, FeedbackCutCapture.check, RetryCutCapture.check,
-    Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, List.any_eq_true] at h
-  rcases h with ⟨⟨hp, hf⟩, hr⟩
+    ReplyRunCapture.check, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, List.any_eq_true] at h
+  rcases h with ⟨⟨⟨hp, hf⟩, hr⟩, ⟨⟨⟨choices, echoes⟩, sends⟩, replies⟩⟩
   rcases hp with ⟨⟨⟨⟨⟨⟨⟨⟨⟨hk, hcm⟩, hc9⟩, _⟩, hobs⟩, hhits⟩, hp3⟩, hrcm⟩, _⟩, hrobs⟩
   rcases hf with ⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hfc⟩, _⟩, hsat⟩, hord⟩, _⟩
   rcases hr with ⟨⟨⟨⟨⟨⟨⟨⟨_, hdrop⟩, hlive⟩, _⟩, _⟩, _⟩, hgt12⟩, hacked⟩, hsent⟩
   rw [hc9] at hcm hobs
   rw [hp3] at hrobs
-  exact ⟨hk, hcm, hobs, hhits, hp3, hrcm, hrobs, hfc, hsat, hord, hdrop, hlive, hgt12, hacked, hsent⟩
+  exact ⟨hk, hcm, hobs, hhits, hp3, hrcm, hrobs, hfc, hsat, hord, hdrop, hlive, hgt12, hacked, hsent,
+    choices, echoes, sends, replies⟩
 
 /-- Lowered link table of the `k=6` FatTree run. -/
 def capturedFatTree : FabricCapture where
@@ -298,19 +324,19 @@ def captured : Capture :=
         railDstSw := 4
         railObservedRanks := [0, 1, 2, 0, 1, 2] }
     feedbackCut :=
-      { cutTimeNs := 25000
+      { cutTimeNs := 15000
         entropyCount := 3
-        holdNs := 100000
+        holdNs := 10000
         saturatedPct := 100
         flowId := 0
-        cutOrdinal := 17
-        cutCursor := 23
+        cutOrdinal := 15
+        cutCursor := 19
         cutFifoCount := 3
-        cutBlockedUntil := [123408, 118608, 121008]
-        cutPrev := [2, 4294967295, 1]
-        cutNext := [4294967295, 2, 0]
-        cutHead := 1
-        cutTail := 0
+        cutBlockedUntil := [22208, 23008, 19008]
+        cutPrev := [2, 0, 4294967295]
+        cutNext := [1, 4294967295, 0]
+        cutHead := 2
+        cutTail := 1
         finalOrdinal := 40
         finalReceivedPackets := 80 }
     retryCut :=
@@ -318,10 +344,31 @@ def captured : Capture :=
         cutDroppedPackets := 18
         cutLiveChoices := 12
         cutOrdinals := [12, 13, 13]
-        finalDroppedPackets := 37
-        finalReceivedPackets := 37
-        finalOrdinals := [15, 28, 31]
-        finalAckedBytes := [12000, 12000, 12000] } }
+        finalDroppedPackets := 33
+        finalReceivedPackets := 36
+        finalOrdinals := [15, 24, 30]
+        finalAckedBytes := [12000, 12000, 12000] }
+    replyRun :=
+      { seed := 26
+        flowKey := 14268184967481459833
+        choices := [2, 3, 0, 1, 1, 0, 3, 2]
+        echoes := [2, 3, 0, 1, 1, 0, 3, 2]
+        sendPaths := [[0, 9, 18, 11, 3],
+          [0, 9, 19, 11, 3],
+          [0, 8, 16, 10, 3],
+          [0, 8, 17, 10, 3],
+          [0, 8, 17, 10, 3],
+          [0, 8, 16, 10, 3],
+          [0, 9, 19, 11, 3],
+          [0, 9, 18, 11, 3]]
+        replyPaths := [[3, 11, 18, 9, 0],
+          [3, 11, 19, 9, 0],
+          [3, 10, 16, 8, 0],
+          [3, 10, 17, 8, 0],
+          [3, 10, 17, 8, 0],
+          [3, 10, 16, 8, 0],
+          [3, 11, 19, 9, 0],
+          [3, 11, 18, 9, 0]] } }
 
 theorem applies : Realized captured := sound captured (by decide +kernel)
 

@@ -6,7 +6,7 @@
 //! floor K in ns. Both senders use Reno startup, switching at equality. This
 //! closed-loop model has data ready until the last send and no application pauses.
 //! It uses the RFC 6582 full-ACK option 2, rearms on every advancing ACK and
-//! leaves optional Limited Transmit off. The first two duplicates grant no credit.
+//! leaves Limited Transmit off. The first two duplicates grant no credit.
 //!
 //! Sequence numbers are byte offsets. A nonzero recovery high is the *exclusive*
 //! end of the flight at fast retransmit or timeout. Equality ends recovery but
@@ -477,12 +477,12 @@ impl TcpCongestionControl {
         }
     }
 
-    /// Apply the loss window. As on fast retransmit, the sender also records
-    /// its exclusive next_sequence via set_recovery_high_sequence.
-    pub fn on_timeout(&mut self, flight_size_bytes: u64, _now_ns: u64) {
+    /// Use the old recovery point before the sender records `next_sequence`.
+    pub fn on_timeout(&mut self, flight_size_bytes: u64, _now_ns: u64, next_sequence: u64) {
+        let una = next_sequence.saturating_sub(flight_size_bytes);
         match self {
-            Self::Reno(state) | Self::Dctcp(state, _) => state.on_timeout(flight_size_bytes),
-            Self::Cubic(state) => state.on_timeout(flight_size_bytes),
+            Self::Reno(state) | Self::Dctcp(state, _) => state.on_timeout(flight_size_bytes, una),
+            Self::Cubic(state) => state.on_timeout(flight_size_bytes, una),
         }
     }
 
@@ -506,6 +506,32 @@ impl TcpCongestionControl {
             .saturating_sub(state.epoch_start_ns)
             .saturating_add(rtt_ns);
         cubic_window_scaled(state.w_max_scaled, state.k_ns, elapsed_ns)
+    }
+}
+
+// Duplicate ACKs can leave more bytes outstanding than the deflated
+// window covers, even after recovery ends (RFC 5681 §§3.2, 4.3).
+fn loss_window(phase: TcpPhase, cwnd: u64, threshold: u64) -> u64 {
+    if phase == TcpPhase::FastRecovery {
+        threshold
+    } else {
+        cwnd
+    }
+}
+
+// (ssthresh, prior window) in the controller's own units.
+type Windows = (u64, u64);
+
+// Only an advancing ACK can grow the loss window below the recovery point.
+fn timeout_loss(phase: TcpPhase, below: bool, one: u64, old: Windows, cut: Windows) -> Windows {
+    if (phase == TcpPhase::FastRecovery) | below {
+        if (phase == TcpPhase::SlowStart) & (cut.1 == one) {
+            old
+        } else {
+            (old.0.min(cut.0), cut.1)
+        }
+    } else {
+        cut
     }
 }
 
@@ -542,9 +568,12 @@ impl TcpReno {
         }
     }
 
-    fn on_fast_retransmit(&mut self, flight_size_bytes: u64) {
-        let minimum = saturating_product(self.mss_bytes, 2);
-        self.ssthresh_bytes = (flight_size_bytes / 2).max(minimum);
+    fn loss_threshold(&self, flight: u64, window: u64) -> u64 {
+        (flight.min(window) / 2).max(saturating_product(self.mss_bytes, 2))
+    }
+
+    fn on_fast_retransmit(&mut self, flight: u64) {
+        self.ssthresh_bytes = self.loss_threshold(flight, self.cwnd_bytes);
         self.cwnd_bytes = self
             .ssthresh_bytes
             .saturating_add(saturating_product(self.mss_bytes, 3));
@@ -565,9 +594,12 @@ impl TcpReno {
         self.ca_credit = 0;
     }
 
-    fn on_timeout(&mut self, flight_size_bytes: u64) {
-        let minimum = saturating_product(self.mss_bytes, 2);
-        self.ssthresh_bytes = (flight_size_bytes / 2).max(minimum);
+    fn on_timeout(&mut self, flight: u64, una: u64) {
+        let old = self.ssthresh_bytes;
+        let window = loss_window(self.phase, self.cwnd_bytes, old);
+        let below = una < self.recovery_high_sequence;
+        let cut = (self.loss_threshold(flight, window), window);
+        self.ssthresh_bytes = timeout_loss(self.phase, below, self.mss_bytes, (old, 0), cut).0;
         self.cwnd_bytes = self.mss_bytes;
         self.phase = TcpPhase::SlowStart;
         self.duplicate_acks = 0;
@@ -668,17 +700,18 @@ impl TcpCubic {
         }
     }
 
-    fn reduce(&mut self, flight_size_bytes: u64) {
-        let flight = bytes_to_scaled(flight_size_bytes, self.mss_bytes);
+    fn reduce(&mut self, flight: u64, window: u64) {
+        let covered = flight.min(scaled_to_bytes_const(window, self.mss_bytes));
+        let flight = bytes_to_scaled(covered, self.mss_bytes);
         self.ssthresh_scaled = mul_ratio(flight, 7, 10).max(2 * CUBIC_WINDOW_SCALE);
-        self.w_last_max_scaled = self.cwnd_scaled;
+        self.w_last_max_scaled = window;
         self.epoch_start_ns = u64::MAX;
         self.k_ns = 0;
         self.w_est_scaled = 0;
     }
 
     fn on_fast_retransmit(&mut self, flight_size_bytes: u64) {
-        self.reduce(flight_size_bytes);
+        self.reduce(flight_size_bytes, self.cwnd_scaled);
         self.w_max_scaled = if self.cwnd_scaled < self.w_max_scaled {
             mul_ratio(self.cwnd_scaled, 17, 20)
         } else {
@@ -705,8 +738,14 @@ impl TcpCubic {
         self.duplicate_acks = 0;
     }
 
-    fn on_timeout(&mut self, flight_size_bytes: u64) {
-        self.reduce(flight_size_bytes);
+    fn on_timeout(&mut self, flight: u64, una: u64) {
+        let old = (self.ssthresh_scaled, self.w_last_max_scaled);
+        let window = loss_window(self.phase, self.cwnd_scaled, old.0);
+        self.reduce(flight, window);
+        let below = una < self.recovery_high_sequence;
+        let cut = (self.ssthresh_scaled, window);
+        (self.ssthresh_scaled, self.w_last_max_scaled) =
+            timeout_loss(self.phase, below, CUBIC_WINDOW_SCALE, old, cut);
         self.cwnd_scaled = CUBIC_WINDOW_SCALE;
         self.w_max_scaled = 0;
         self.phase = TcpPhase::SlowStart;
@@ -869,8 +908,10 @@ mod tests {
         assert!(!control.on_duplicate_ack(8 * MSS, 2));
         assert!(control.on_duplicate_ack(8 * MSS, 3));
         assert_eq!(control.phase(), TcpPhase::FastRecovery);
-        assert_eq!(control.cwnd_bytes(MSS), 7 * MSS);
-        control.on_timeout(8 * MSS, 4);
+        // The flight exceeds the initial window. The two-segment floor applies.
+        assert_eq!(control.ssthresh_bytes(), 2 * MSS);
+        assert_eq!(control.cwnd_bytes(MSS), 5 * MSS);
+        control.on_timeout(8 * MSS, 4, 8 * MSS);
         assert_eq!(control.phase(), TcpPhase::SlowStart);
         assert_eq!(control.cwnd_bytes(MSS), MSS);
     }

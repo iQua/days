@@ -1,6 +1,5 @@
 import Proof.Dispatch.StageDone
 import Proof.Dispatch.StageStarts
-import Proof.Dispatch.SourceTurn
 
 /-! # The tick of a stage, as a turn
 
@@ -21,8 +20,31 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 
 variable {sentBits : SentBits}
 
-/-! ## The plan -/
+/-- What a drop leaves of the packet itself. -/
+theorem drop_leaves {m m' : StoreSpec.Map (StoreSpec.Entry image.PacketDescriptor)} {p : Nat} {wait : Bool}
+    (run : StoreSpec.drop m p wait = .ok m') : ∃ e, m p = some e ∧ (∀ q, q ≠ p → m' q = m q) ∧
+      ∀ e', m' p = some e' → e'.descriptor = e.descriptor ∧ e'.resident.transmitters = e.resident.transmitters ∧
+        0 < e'.resident.transmitters ∧ e'.resident.terminal = true := by
+  unfold StoreSpec.drop at run
+  split at run
+  · cases run
+  · rename_i e found
+    have eq := Except.ok.inj run
+    subst eq
+    refine ⟨e, found, fun q other => ?_, fun e' now => ?_⟩
+    · unfold StoreSpec.settle
+      split <;> simp [StoreSpec.Map.erase, StoreSpec.Map.put, other]
+    · unfold StoreSpec.settle at now
+      split at now
+      · simp [StoreSpec.Map.erase] at now
+      · rename_i kept
+        simp only [StoreSpec.Map.put, ite_true, Option.some.injEq] at now
+        subst now
+        refine ⟨rfl, rfl, Nat.pos_of_ne_zero fun free => kept ?_, rfl⟩
+        have free : e.resident.transmitters = 0 := free
+        simp [QueueSpec.Resident.released, QueueSpec.Resident.drop, free]
 
+/-! ## The plan -/
 /-- The event that takes a `message` to the target of its flow, at the end of its way. -/
 def MessageLeaves (message : Bool) (net : image.SimulationImage) (a : Raw) (flow : event.FlowId) (way : U64)
     (op : Option scalar.ChildEmission) : Prop :=
@@ -641,7 +663,7 @@ theorem stage_turn (T : StageTicked SPRAY message x y z node a flow s i op c ms 
       fresh := fun d is => ⟨_, (entered.fresh d (List.mem_append_left _ is)).2⟩ }
   case chosen =>
     obtain ⟨q, inside, rfl⟩ := List.mem_map.mp mem
-    exact drawn.chosen o2 inside (by simp) (entered.fresh q (List.mem_append_left _ inside)).2
+    exact drawn.chosen o2 inside (entered.fresh q (List.mem_append_left _ inside)).2
 
 /-- The turn keeps what the run says of the senders and the stages. -/
 theorem StageTicked.renewed (T : StageTicked SPRAY message x y z node a flow s i op c ms q last before out) {b : Born}

@@ -3,8 +3,7 @@ import Proof.Dispatch.HostRecords
 
 /-! # The arrival of plain data, as a case of `host_remote_arrival`
 
-Data of a source without a transport ends at its host. The host counts it, and nothing
-else happens. A host that keeps a DCQCN receiver for the flow is another case. -/
+The destination counts and delivers each plain data packet. -/
 
 namespace DispatchProof.HostArm
 
@@ -15,11 +14,6 @@ variable {sentBits : SentBits}
 
 attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-
-/-- The host keeps no DCQCN receiver for the flow. -/
-def Unwatched (receivers : Option (Slice image.DcqcnReceiverState)) (flow : event.FlowId) : Prop :=
-  ∀ rs, receivers = some rs →
-    scalar.flow_position image.DcqcnReceiverState.Insts.Days_executorScalarOfFlow rs flow = ok none
 
 /-- **Data without a branch of its own** in `host_remote_arrival`. A run without HPCC, or
     without Swift, sends data of these transports to the plain handler too. -/
@@ -41,7 +35,6 @@ def plainReplies (HPCC : Bool) (sent : Sent) : Replies (Role Kept)
   | .switch, _, _, _, _ => False
   | .host, input, a, plan, timer =>
     ∃ (packet : RustTime.image.PacketDescriptor) (count : U64), Brings sent a packet ∧ PlainKind HPCC packet.kind ∧
-      (packet.kind = .Data → Unwatched input.privateState.rest.state.dcqcn_receivers packet.flow) ∧
       count.val = input.privateState.rest.state.received_packets.val + 1 ∧
       plan = { rest := { input.privateState.rest with
                  state := { input.privateState.rest.state with received_packets := count } }
@@ -52,7 +45,7 @@ def plainReplies (HPCC : Bool) (sent : Sent) : Replies (Role Kept)
 /-- The packet is data of a source without a transport. -/
 def PlainData (HPCC : Bool) (x : Rust) (n : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
   ∃ e s, packets x a.payload.val = some e ∧ PlainKind HPCC e.descriptor.kind ∧
-    (states x.hosts)[n.state_slot.val]? = some s ∧ (e.descriptor.kind = .Data → Unwatched s.dcqcn_receivers e.descriptor.flow)
+    (states x.hosts)[n.state_slot.val]? = some s
 
 private theorem slice_read {v : alloc.vec.Vec image.HostState} {slot : Usize} {s : image.HostState}
     (run : core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice image.HostState)
@@ -173,28 +166,12 @@ private theorem counted {x y : Rust} {node : image.NodeDescriptor} {flow : image
 
 /-- **`host_remote_arrival` counts plain data and delivers it.** -/
 private theorem plain_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
-    {blank out : Children} {e : StoreSpec.Entry image.PacketDescriptor} {s : image.HostState}
-    (whole : x.local_node = none) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
+    {blank out : Children} {e : StoreSpec.Entry image.PacketDescriptor}
+    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (stored : packets x a.payload.val = some e) (data : PlainKind HPCC e.descriptor.kind)
-    (host : (states x.hosts)[node.state_slot.val]? = some s) 
-    (free : e.descriptor.kind = .Data → Unwatched s.dcqcn_receivers e.descriptor.flow)
     (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
     out = blank ∧ ∃ flow how w, scalar.host.TransitionState.note_plain_packet x node flow e.descriptor = ok (.Ok how, w) ∧
       scalar.host.TransitionState.deliver SPRAY w node.id a e.descriptor how = ok (.Ok (), y) := by
-  have unwatched : e.descriptor.kind = .Data → ∀ {r}, scalar.host.TransitionState.dcqcn_receiver x node e.descriptor.flow = ok (.Ok r) → r = none := by
-    intro data r read
-    unfold scalar.host.TransitionState.dcqcn_receiver at read
-    obtain ⟨t, read', read⟩ := bound read
-    cases t with
-    | Err e => simp at read
-    | Ok t =>
-    obtain rfl := Option.some.inj (host.symm.trans (state_read whole read'))
-    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at read
-    split at read
-    · simpa using read.symm
-    · rename_i rs some
-      rw [free data rs some] at read
-      simpa using read.symm
   unfold scalar.host.TransitionState.host_remote_arrival at run
   obtain ⟨r, read, run⟩ := bound run
   cases r with
@@ -210,19 +187,7 @@ private theorem plain_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.Node
     rw [found] at selective
     cases same selective
     simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok, Bool.false_eq_true, ite_false] at run
-  case' inl.isTrue | inl.isFalse =>
-    obtain ⟨r2, flowed, run⟩ := bound run
-    rcases r2 with flow | e
-    swap
-    · simp at run
-    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, found] at run
-    obtain ⟨r3, watch, run⟩ := bound run
-    rcases r3 with r3 | e
-    swap
-    · simp at run
-    obtain rfl := unwatched found watch
-    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  case' inr.inl.isTrue | inr.inl.isFalse | inr.inr.inl.isTrue | inr.inr.inl.isFalse | inr.inr.inr.isTrue | inr.inr.inr.isFalse =>
+  all_goals
     obtain ⟨r2, flowed, run⟩ := bound run
     rcases r2 with flow | e
     swap
@@ -264,8 +229,8 @@ theorem plain_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : 
   have real := sync.valid.2.2.1
   have ran' := ran
   obtain ⟨blank, empty, ran⟩ := routes ran
-  obtain ⟨e, s, stored, data, host, free⟩ := case
-  obtain ⟨rfl, flow, how, w, count, ends⟩ := plain_routed real.whole real.store stored data host free ran
+  obtain ⟨e, s, stored, data, host⟩ := case
+  obtain ⟨rfl, flow, how, w, count, ends⟩ := plain_routed real.store stored data ran
   obtain ⟨rfl, s0, total, hs, host', more, rfl, kept, state⟩ := tallied real.whole (counted data.data count)
   obtain rfl := Option.some.inj (host.symm.trans host')
   obtain ⟨settled, store, drop, paths⟩ := HostReply.delivered (x := { x with hosts := hs }) (.inl rfl) real.store ends
@@ -293,6 +258,6 @@ theorem plain_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : 
     rw [if_neg (fun both => other both.2.2)]
     exact silent
   intro R
-  exact includes ⟨e.descriptor, total, (brought run there live.1 call stored).1, data, free, more, rfl, rfl⟩
+  exact includes ⟨e.descriptor, total, (brought run there live.1 call stored).1, data, more, rfl, rfl⟩
 
 end DispatchProof.HostArm

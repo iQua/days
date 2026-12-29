@@ -136,16 +136,6 @@ pub(crate) fn first_entry(entries: &[(FlowId, usize)], flow: FlowId) -> usize {
     low
 }
 
-/// The contiguous entries of `flow` in a `(flow, position)` list sorted by flow then position.
-fn entries_of(entries: &[(FlowId, usize)], flow: FlowId) -> &[(FlowId, usize)] {
-    let start = first_entry(entries, flow);
-    let mut end = start;
-    while end < entries.len() && entries[end].0 == flow {
-        end += 1;
-    }
-    &entries[start..end]
-}
-
 /// A `(flow, position)` list sorted by flow and then position, held inline when it has at most one
 /// entry.
 ///
@@ -290,13 +280,6 @@ impl HostStageIndex {
             },
             probe: StageScanProbe::default(),
         }
-    }
-
-    /// Every generator position owning `flow`, in table order.
-    pub(crate) fn generators_of(&mut self, flow: FlowId) -> &[(FlowId, usize)] {
-        let entries = entries_of(&self.generators_by_flow, flow);
-        self.probe.note(entries.len().max(1));
-        entries
     }
 
     /// The position `generators.iter().position(|generator| generator.flow == flow)` returns.
@@ -727,12 +710,6 @@ pub(crate) mod legacy_scans {
             .position(|generator| generator.flow == flow)
     }
 
-    /// The generators owning `flow`, in table order: the candidates of `host_pacing_timer`'s
-    /// `any(|generator| generator.flow == flow && <compute stage>)`.
-    pub(crate) fn generators_of(state: &HostState, flow: FlowId) -> Vec<usize> {
-        positions_where(state, |_, generator| generator.flow == flow)
-    }
-
     /// `host_tcp_data_arrival`.
     pub(crate) fn first_receiver(state: &HostState, flow: FlowId) -> Option<usize> {
         state
@@ -846,15 +823,6 @@ pub(crate) fn check_host_index(
         );
         if indexed != scanned {
             return mismatch("first generator", &indexed, &scanned);
-        }
-        let indexed = index
-            .generators_of(flow)
-            .iter()
-            .map(|(_, position)| *position)
-            .collect::<Vec<_>>();
-        let scanned = legacy_scans::generators_of(state, flow);
-        if indexed != scanned {
-            return mismatch("generators", &indexed, &scanned);
         }
         let (indexed, scanned) = (
             index.first_receiver(flow),

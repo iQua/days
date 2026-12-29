@@ -12,7 +12,7 @@ fixture_dir="$lean_dir/fixtures/days/protocols"
 failures=0
 checked=0
 
-for mechanism in rate pfc drr wrr wfq fifo; do
+for mechanism in pfc drr wrr wfq fifo; do
   for csv in "$fixture_dir"/"${mechanism}"_*.csv; do
     [[ -e "$csv" ]] || continue
     # The scheduler checker reads each .pfc.csv companion with its primary fixture.

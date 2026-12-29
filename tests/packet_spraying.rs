@@ -1,6 +1,9 @@
 //! Semantic, refusal, checkpoint, backend-parity, and layout-budget tests for R26
 //! per-packet spraying (`[routing] policy = "Spray"`).
 
+#[path = "packet_spraying/feedback.rs"]
+mod feedback;
+
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -139,7 +142,7 @@ fn run_all_backends(image: &SimulationImage, label: &str) -> RunResult {
     scalar
 }
 
-/// A Full run records the choice of every data packet that moved. Every backend agrees, the
+/// A Full run records the choice of every data packet or reply that moved. Every backend agrees, the
 /// recorded path contains each switch queue the packet entered, and the packet and FIFO exports
 /// follow that path instead of `FlowDescriptor::route`.
 fn check_full_observation(image: &SimulationImage, label: &str) {
@@ -279,8 +282,8 @@ drop = "TailDrop"
 fn spray_preserves_hot_struct_size_budgets() {
     #[cfg(target_pointer_width = "64")]
     {
-        assert_eq!(std::mem::size_of::<HostState>(), 224);
-        assert_eq!(std::mem::size_of::<FlowGeneratorState>(), 352);
+        assert_eq!(std::mem::size_of::<HostState>(), 208);
+        assert_eq!(std::mem::size_of::<FlowGeneratorState>(), 344);
         assert_eq!(std::mem::size_of::<FlowDescriptor>(), 80);
         assert_eq!(std::mem::size_of::<PacketDescriptor>(), 64);
         assert_eq!(std::mem::size_of::<PacketKind>(), 32);
@@ -418,77 +421,7 @@ fn checkpoint_from(original: &SimulationImage, cut: &RunResult) -> SimulationIma
 /// Rail fabric with psws=3 (non-power-of-two), ECN marking at tiny threshold so packets get marked
 /// when two flows converge on the receiver ASW downlink, driving feedback penalization, cursor skips,
 /// saturation bypass (all 3 EVs blocked), and expiry.
-const RAIL_FEEDBACK_DCQCN: &str = r#"
-seed = 101
-duration = 0.001
-
-[topology]
-category = "SpectrumX"
-
-[topology.spectrum_x]
-gpus = 8
-gpus_per_server = 4
-nics_per_asw = 1
-psws = 3
-gpu_type = "H100"
-nic_rate_bps = 10000000000
-uplink_rate_bps = 10000000000
-nvlink_rate_bps = 400000000000
-link_delay_ns = 100
-nvlink_delay_ns = 25
-
-[switch]
-capacity = 64
-discipline = "FIFO"
-drop = "TailDrop"
-ecn_capacity_bytes = 64000
-ecn = { kmin_bytes = 1000, kmax_bytes = 1000, pmax = 1 }
-
-[routing]
-policy = "Spray"
-spray = "feedback"
-entropy_count = 3
-hold_ns = 50000
-saturated_pct = 100
-
-[[flow]]
-flow_type = "DCQCN"
-graph = [[0, 4]]
-
-[flow.traffic]
-initial_delay = 0.0
-size = 40000
-arr_dist = { type = "Uniform", low = 1, high = 1 }
-pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
-
-[flow.traffic.dcqcn]
-rate_gbps = 10.0
-min_rate_gbps = 2.0
-max_rate_gbps = 10.0
-cnp_interval_ns = 100
-g = 0.0625
-ai_rate_gbps = 0.5
-hai_rate_gbps = 1.0
-
-[[flow]]
-flow_type = "DCQCN"
-graph = [[1, 4]]
-
-[flow.traffic]
-initial_delay = 0.0
-size = 40000
-arr_dist = { type = "Uniform", low = 1, high = 1 }
-pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
-
-[flow.traffic.dcqcn]
-rate_gbps = 10.0
-min_rate_gbps = 2.0
-max_rate_gbps = 10.0
-cnp_interval_ns = 100
-g = 0.0625
-ai_rate_gbps = 0.5
-hai_rate_gbps = 1.0
-"#;
+const RAIL_FEEDBACK_DCQCN: &str = include_str!("fixtures/spray_feedback.toml");
 
 #[test]
 fn feedback_mode_penalizes_expires_and_bypasses_when_all_paths_saturated() {
@@ -496,20 +429,48 @@ fn feedback_mode_penalizes_expires_and_bypasses_when_all_paths_saturated() {
     let full = run_all_backends(&image, "rail_feedback_dcqcn");
     assert_eq!(full.summary.received_packets, 80);
 
-    // Cut mid-run while penalties are live, verify feedback state is populated, then resume.
-    let cut = run_scalar_with_observations(&image, Some(15_000), ObservationMode::Summary)
-        .expect("mid-run feedback cut");
+    // Cut with all three values blocked and another congestion echo in flight.
+    let prefix = |end| {
+        run_scalar_with_observations(&image, Some(end), ObservationMode::Summary)
+            .expect("mid-run feedback cut")
+    };
+    let cut = prefix(15_000);
     let cut_spray = cut.spray.as_deref().expect("cut carries SprayRunState");
     assert!(
-        cut_spray
+        cut.resident_packets
+            .iter()
+            .any(|p| matches!(p.kind, PacketKind::RoceSelectiveAck(ack) if ack.ce_echo))
+    );
+    // Both pairs send again before the earliest expiry, despite saturation.
+    let next = prefix(19_000).spray.unwrap();
+    for (flow, after) in cut_spray.flows.iter().zip(&next.flows) {
+        let feedback = flow.feedback.as_ref().unwrap();
+        assert_eq!(feedback.fifo_count, 3, "all paths must be penalized");
+        assert!(feedback.blocked_until.iter().all(|&t| t > 19_000));
+        assert!(
+            feedback.cursor > flow.send_ordinal,
+            "no blocked path skipped"
+        );
+        assert!(
+            after.send_ordinal > flow.send_ordinal,
+            "saturation blocked a send"
+        );
+    }
+    // A hold interval later at least one penalty has expired without renewal.
+    let later = prefix(25_000).spray.unwrap();
+    assert!(
+        later
             .flows
             .iter()
-            .filter_map(|f| f.feedback.as_ref())
-            .any(|fb| fb.fifo_count > 0),
-        "expected live penalized EVs at mid-run cut"
+            .any(|flow| flow.feedback.as_ref().unwrap().fifo_count < 3)
     );
     let resumed_img = checkpoint_from(&image, &cut);
     validate(&resumed_img, Backend::Scalar).expect("feedback checkpoint validates");
+    // Check the first echo before a later ACK can refresh the same penalty.
+    let early = run_scalar_with_observations(&resumed_img, Some(16_000), ObservationMode::Summary)
+        .expect("resume through the next echo");
+    assert_eq!(early.spray, prefix(16_000).spray, "lost the in-flight echo");
+
     let resumed = run_all_backends(&resumed_img, "rail_feedback_dcqcn_resumed");
     assert_eq!(resumed.host_states, full.host_states);
     assert_eq!(resumed.switch_states, full.switch_states);
@@ -659,8 +620,8 @@ ack_size_bytes = 64
         full.summary.dropped_packets > 0,
         "expected drops forcing retransmissions"
     );
-    // Every one of the 36 segments arrives, and one of them twice.
-    assert_eq!(full.summary.received_packets, 37);
+    // The longer second interval lets all 36 segments arrive once.
+    assert_eq!(full.summary.received_packets, 36);
     let full_spray = full.spray.as_deref().expect("spray state");
     let total_ordinals: u64 = full_spray.flows.iter().map(|f| f.send_ordinal).sum();
     assert!(

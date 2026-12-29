@@ -1,4 +1,5 @@
 imports = [
+  "Proof.RoundRobin.Examples",
   "Proof.RoundRobin.Startup",
   "Proof.RoundRobin.Credit",
   "Proof.RoundRobin.Publish",

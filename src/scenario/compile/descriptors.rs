@@ -1,7 +1,7 @@
 //! The flow descriptors' shared fields.
 //!
 //! Flow `i` of the canonical table is `FlowId(i)`. It runs between its hosts' image nodes at its
-//! priority, and its receiver feedback (a DCQCN CNP, a RoCE ACK or NACK) rides the class its
+//! priority, and its receiver feedback (a RoCE ACK or NACK) rides the class its
 //! traffic names when it crosses the fabric. The routing policy then sets each routed flow's
 //! route and feedback route through [`set_route`], which changes nothing else.
 

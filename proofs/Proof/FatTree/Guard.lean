@@ -66,7 +66,6 @@ def ValidDcqcnBits (d : DcqcnInputs) : Prop :=
 
 def ValidTrafficBits (t : TrafficInputs) : Prop :=
   match t.kind with
-  | .dcqcn d => ValidDcqcnBits d
   | .roceDcqcn d _ _ _ dupAck _ winBytes varWin _ =>
     ValidDcqcnBits d ∧ (dupAck = 0 ∨ dupAck = 1) ∧ (winBytes ≠ 0 → varWin = 0 ∨ varWin = 1)
   | .roceLineRate _ _ _ _ dupAck _ winBytes varWin _
@@ -88,9 +87,8 @@ def specDcqcnOf (d : DcqcnInputs) : FatTreeSpec.Dcqcn :=
     increaseInterval := d.increaseIntervalNs
     fastRecoverySteps := d.fastRecoverySteps
     clampTargetRate := d.clampTargetRate != 0
-    cnpInterval := d.cnpIntervalNs
     pacingInterval := d.pacingIntervalNs
-    cnpPriority := d.cnpPriority }
+    feedbackPriority := d.feedbackPriority }
 
 def specSwiftOf (s : SwiftInputs) : FatTreeSpec.Swift :=
   { baseTarget := s.baseTargetNs
@@ -135,7 +133,6 @@ def specTrafficOf (t : TrafficInputs) : FatTreeSpec.Traffic :=
       | .tcpReno => .reno
       | .tcpCubic => .cubic
       | .tcpDctcp => .dctcp
-      | .dcqcn d => .dcqcn (specDcqcnOf d)
       | .roceDcqcn d rto ackEvery nackInt dupAck ackSize winBytes varWin rec =>
         .roce { control := .dcqcn (specDcqcnOf d), retransmitTimeout := rto, ackEvery,
                 nackInterval := nackInt, duplicateAck := dupAck != 0, ackSize, window := winBytes,
@@ -197,7 +194,6 @@ private def kindWords (k : TrafficKindInputs) : List Nat :=
   | .tcpReno => [FatTreeSpec.tag "TPC_RENO"]
   | .tcpCubic => [FatTreeSpec.tag "TPC_CUBI"]
   | .tcpDctcp => [FatTreeSpec.tag "TPC_DCTC"]
-  | .dcqcn d => FatTreeSpec.tag "DCQCN" :: (specDcqcnOf d).words
   | .roceDcqcn d rto ackEvery nackInt dupAck ackSize winBytes varWin rec =>
     ({ control := .dcqcn (specDcqcnOf d), retransmitTimeout := rto, ackEvery,
        nackInterval := nackInt, duplicateAck := dupAck != 0, ackSize, window := winBytes,
@@ -217,7 +213,6 @@ private def kindWords (k : TrafficKindInputs) : List Nat :=
 
 private theorem mixTrafficKind_eq (s1 : Nat) (k : TrafficKindInputs)
     (hBits : match k with
-      | .dcqcn d => ValidDcqcnBits d
       | .roceDcqcn d _ _ _ dup _ win varWin _ =>
         ValidDcqcnBits d ∧ (dup = 0 ∨ dup = 1) ∧ (win ≠ 0 → varWin = 0 ∨ varWin = 1)
       | .roceLineRate _ _ _ _ dup _ win varWin _
@@ -231,7 +226,6 @@ private theorem mixTrafficKind_eq (s1 : Nat) (k : TrafficKindInputs)
       | .tcpReno => mixWord s1 0x5450435f52454e4f
       | .tcpCubic => mixWord s1 0x5450435f43554249
       | .tcpDctcp => mixWord s1 0x5450435f44435443
-      | .dcqcn dcqcn => foldWords (mixWord s1 0x444351434e000000) dcqcn.seedWords
       | .roceDcqcn dcqcn rto ackEvery nackInt dupAck ackSize winBytes varWin recovery =>
         let s := foldWords (mixWord s1 0x524f43455f515000) dcqcn.seedWords
         let s := foldWords s [rto, ackEvery, nackInt, dupAck, ackSize]
@@ -270,7 +264,6 @@ private theorem mixTrafficKind_eq (s1 : Nat) (k : TrafficKindInputs)
   have hReno : FatTreeSpec.tag "TPC_RENO" = 0x5450435f52454e4f := by decide
   have hCubic : FatTreeSpec.tag "TPC_CUBI" = 0x5450435f43554249 := by decide
   have hDctcp : FatTreeSpec.tag "TPC_DCTC" = 0x5450435f44435443 := by decide
-  have hDcqcn : FatTreeSpec.tag "DCQCN" = 0x444351434e000000 := by decide
   have hRoce : FatTreeSpec.tag "ROCE_QP" = 0x524f43455f515000 := by decide
   have hNoCC : FatTreeSpec.tag "NOCCLINE" = 0x4e4f43434c494e45 := by decide
   have hSwift : FatTreeSpec.tag "SWIFT_CC" = 0x53574946545f4343 := by decide
@@ -281,9 +274,6 @@ private theorem mixTrafficKind_eq (s1 : Nat) (k : TrafficKindInputs)
   | tcpReno => simp only [kindWords, mixWord_eq_absorb, hReno]
   | tcpCubic => simp only [kindWords, mixWord_eq_absorb, hCubic]
   | tcpDctcp => simp only [kindWords, mixWord_eq_absorb, hDctcp]
-  | dcqcn d =>
-    simp only [kindWords, foldWords_eq, mixWord_eq_absorb, ← absorb_append, hDcqcn,
-      dcqcn_seedWords_eq d hBits, List.cons_append, List.nil_append]
   | roceDcqcn d rto ackEvery nackInt dupAck ackSize winBytes varWin rec =>
     obtain ⟨hD, hDup, hVar⟩ := hBits
     have hB := bit_bne_zero dupAck hDup

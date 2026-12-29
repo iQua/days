@@ -48,7 +48,7 @@ theorem snapshot_row (src : Source) (stands : Stands g r) (quiet : Quiet g r) :
           r.rto_ns.val, r.window_bytes.val, r.pacer_armed, r.variable_window⟩,
         ⟨g.packets_emitted.val, g.bytes_emitted.val, statusName g.next_emission.status,
           g.next_emission.departure_time_ns.val, r.pacing_timer_payload.val, g.feedback.arrivals.val,
-          g.feedback.outstanding_bytes.val, g.feedback.unacknowledged_bytes.val, 0, r.controller.current_rate_bps.val⟩) := by
+          g.feedback.outstanding_bytes.val, g.feedback.unacknowledged_bytes.val, r.controller.current_rate_bps.val⟩) := by
   have deadline : (senderState g r).rtoDeadlineNs.getD 0 = r.rto_deadline_ns.val := by
     by_cases on : r.rto_ns.val ≠ 0 ∧ r.snd_una.val < g.bytes_emitted.val
     · simp [senderState, on]

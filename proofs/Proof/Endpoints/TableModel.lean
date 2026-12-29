@@ -20,15 +20,11 @@ private def kind : TrafficKind → List Nat
   | .Tcp .Reno => [1]
   | .Tcp .Cubic => [2]
   | .Tcp .Dctcp => [3]
-  | .Dcqcn d => 4 :: (dcqcn d).seedWords
   | .Roce i => [5, i.val]
 
 private theorem compare_kind (a b : TrafficKind) :
     Compares (TrafficKind.Insts.CoreCmpOrd.cmp a b) (kind a) (kind b) := by
   cases a <;> cases b
-  case Dcqcn.Dcqcn x y =>
-    simpa [Compares, TrafficKind.Insts.CoreCmpOrd.cmp, kind, List.compare_cons_cons]
-      using dcqcn_cmp x y
   all_goals repeat' cases_type TcpAlgorithm
   all_goals
     simp [Compares, TrafficKind.Insts.CoreCmpOrd.cmp, TcpAlgorithm.Insts.CoreCmpOrd.cmp,

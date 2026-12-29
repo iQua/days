@@ -120,13 +120,7 @@ pub(super) fn packets(
             ))?;
         }
         writer.flush()
-    })?;
-
-    rendered(
-        output,
-        "dcqcn_cnp_arrivals.csv",
-        engine::dcqcn_cnp_arrivals_csv(&result.arrivals, packets),
-    )
+    })
 }
 
 // Existing renderers include a header and exactly one line per record.
@@ -168,7 +162,6 @@ fn transitions(
         "roce_receiver.csv",
         engine::roce_receiver_transitions_csv(records)?,
     )?;
-    rendered(output, "rate.csv", engine::rate_transitions_csv(records)?)?;
     rendered(output, "drr.csv", engine::drr_transitions_csv(records)?)?;
     rendered(output, "wrr.csv", engine::wrr_transitions_csv(records)?)?;
     rendered(

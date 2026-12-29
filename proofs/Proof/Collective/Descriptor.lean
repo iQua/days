@@ -36,7 +36,7 @@ def dctcpOf (f : scenario.compile.FlowInput) : Bool :=
 /-- The class a queue pair's ACKs and NACKs ride, as its RoCE key records it. -/
 def ackClass (k : scenario.compile.RoceTrafficKey) : Nat :=
   match k.control with
-  | .Dcqcn d => d.cnp_priority.val
+  | .Dcqcn d => d.feedback_priority.val
   | .LineRate p => p.val
   | .Swift s => s.feedback_priority.val
   | .Hpcc h => h.feedback_priority.val
@@ -46,7 +46,6 @@ def feedbackOf (roce : List scenario.compile.RoceTrafficKey) (t : scenario.compi
     Feedback :=
   match t.kind with
   | .Constant | .Tcp _ => .data
-  | .Dcqcn d => .cnp d.cnp_priority.val
   | .Roce o => match roce[o.val]? with
     | some k => .ack (ackClass k)
     | none => .data
@@ -76,7 +75,6 @@ theorem feedback_spec (roce : Slice scenario.compile.RoceTrafficKey) (f : scenar
   cases hk : f.traffic.kind with
   | Constant => exact ⟨f.priority, by simp, fun h => by simp [feedbackClass, flowOf, feedbackOf, hk, h]⟩
   | Tcp _ => exact ⟨f.priority, by simp, fun h => by simp [feedbackClass, flowOf, feedbackOf, hk, h]⟩
-  | Dcqcn d => exact ⟨d.cnp_priority, by simp, fun h => by simp [feedbackClass, flowOf, feedbackOf, hk, h]⟩
   | Roce o =>
     have hlt : o.val < roce.val.length := hR o hk
     have lt : o < UScalar.cast .U64 (Slice.len roce) := by
@@ -92,7 +90,7 @@ theorem feedback_spec (roce : Slice scenario.compile.RoceTrafficKey) (f : scenar
       rw [kv]; simp [ocast, List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem hlt]
     cases hc : k.control with
     | Dcqcn d =>
-      refine ⟨d.cnp_priority, ?_, fun h => by
+      refine ⟨d.feedback_priority, ?_, fun h => by
         simp [feedbackClass, flowOf, feedbackOf, hk, h, kget, ackClass, hc]⟩
       simp [scenario.compile.roce_key, scenario.compile.entry, lift, massert, hkx,
         scenario.compile.RoceControlKey.feedback_priority, hc, hlt]

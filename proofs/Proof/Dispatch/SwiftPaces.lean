@@ -5,7 +5,7 @@ import Proof.Dispatch.Paces
 /-! # The drain timer of Swift, in the plan of the pacing timers
 
 A Swift pair ticks like the other queue pairs (`queue_pair_ticks`). A Swift receiver has a timer of its own, the drain
-timer. `SwiftPaces` is the plan of the sources and the stages with this timer. `drain_step` shows that the shipped handler is
+timer. `SwiftPaces` is the plan of the stages with this timer. `drain_step` shows that the shipped handler is
 a turn with this plan. -/
 
 namespace DispatchProof.HostArm
@@ -15,7 +15,7 @@ open Model Completion SwitchArm
 
 variable {sentBits : SentBits}
 
-/-- **One tick of a source, a stage or a Swift receiver.** The packet of the drain timer is a token; the others carry a data
+/-- **One tick of a stage or a Swift receiver.** The packet of the drain timer is a token; the others carry a data
     packet or a stage message. -/
 inductive SwiftPaced (image : SimulationImage (family (Role Kept))) (timed : Nat → Option Content) (st : Source) (a : Raw) :
     Option RustTime.image.PacketDescriptor → Born → Option stage_index.HostStageSlot → Prop
@@ -24,7 +24,7 @@ inductive SwiftPaced (image : SimulationImage (family (Role Kept))) (timed : Nat
       (named : flow.val = (image.packetIdentity a.payload.val).flow)
       (does : DrainTicks flow st.privateState.rest a b) : SwiftPaced image timed st a none b none
 
-/-- The packet of a source or of a stage is not a token. -/
+/-- The packet of a stage is not a token. -/
 private theorem carried {image : SimulationImage (family (Role Kept))} {timed : Nat → Option Content} {st : Source}
     {a : Raw} {own : Option RustTime.image.PacketDescriptor} {b : Born} {mark : Option stage_index.HostStageSlot}
     (does : Paced image timed st a own b mark) : Deferred (image.packetIdentity a.payload.val).kind := by
@@ -106,7 +106,7 @@ theorem OneSided.here {net : RustTime.image.SimulationImage} {x : Rust} (apart :
     Receivers.fixed, Prod.mk.injEq, List.cons.injEq, and_true] at replies
   obtain ⟨g0, there, eq⟩ := List.mem_map.mp (gens ▸ List.mem_map_of_mem sender : fixedOf g ∈ h0.generators.val.map fixedOf)
   obtain ⟨r0, there', eq'⟩ := List.mem_map.mp
-    (replies.1.2.2.2 ▸ List.mem_map_of_mem receiver : (r.flow, r.ack_size_bytes) ∈ (receiversOf h0).swift.map fun r => (r.flow, r.ack_size_bytes))
+    (replies.1.2.2 ▸ List.mem_map_of_mem receiver : (r.flow, r.ack_size_bytes) ∈ (receiversOf h0).swift.map fun r => (r.flow, r.ack_size_bytes))
   have one : g0.flow = g.flow := congrArg Prod.fst eq
   have two : r0.flow = r.flow := congrArg Prod.fst eq'
   exact one ▸ two ▸ apart h0 (List.mem_of_getElem? first) r0 there' g0 there

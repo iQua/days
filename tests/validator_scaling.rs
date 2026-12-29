@@ -258,7 +258,7 @@ fn validation_scales_with_checkpoint_state() {
         fourfold_budget("DRR classes and residents", drr::images()),
         fourfold_budget("PFC monitors and events", pfc::images()),
         fourfold_budget("TCP flows and receivers", receivers::images()),
-        fourfold_budget("DCQCN flows and receivers", receivers::dcqcn_images()),
+        fourfold_budget("DCQCN queue pairs and receivers", receivers::dcqcn_images()),
     ];
     assert!(
         budgets.into_iter().all(|passed| passed),

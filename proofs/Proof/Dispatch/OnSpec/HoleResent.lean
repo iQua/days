@@ -146,7 +146,7 @@ theorem row_resends {HeapT M A Y : Type} {r : Setting HeapT M A Y} {seq : U64} {
     exact absurd (ends spec).1 last
   | reply told _ => rw [kind] at told; exact told.elim
   | tally told _ => rw [kind] at told; simp [Tallied] at told
-  | delivered told _ _ => rw [kind] at told; exact told.elim
+  | delivered told _ => rw [kind] at told; exact told.elim
   | _ => simp_all
 
 /-- The same for a run with Swift. The rows of Swift take no TCP acknowledgment. -/

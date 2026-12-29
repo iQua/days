@@ -10,10 +10,8 @@ token, or an unmarked packet for later: plain data or a notice.
 
 `Lanes` and `Claims` are facts of an image that the validator accepted. For the inputs and the
 notices they are the returns of `validate::senders::input` and `notice`. The packet of a pending timer
-passes `compute_token` or `stage_notice` (`Check.token` and `Check.stageNotice` give `Claims` from these),
-or it is the next packet of a paced source, which `validate::dcqcn::sender` requires to be
-unmarked plain data. That `validate_events` and `validate_generators` make these checks for each packet
-is not extracted. -/
+passes `compute_token` or `stage_notice`. `Check.token` and `Check.stageNotice` give `Claims` from these.
+We assume that `validate_events` and `validate_generators` run these checks for each packet. -/
 
 namespace DispatchProof.Start
 
@@ -100,9 +98,7 @@ theorem Lanes.begins (lanes : Lanes im) {A X Y : Type} {d : Driver A X Y} {t : T
 
 /-! ## The packets of pending timers -/
 
-/-- **What a pending timer carries**: a packet of the image. It is a token of a queue pair, or it is unmarked and plain
-    data or a notice. The plain data are the token of a compute stage, which has no bytes, or the next packet of a paced
-    source. -/
+/-- A pending timer carries a queue-pair token, an unmarked compute packet or a stage notice. -/
 def Claims (im : Image) : Prop :=
   ∀ e ∈ im.initial_events.val, e.kind = .PacingTimer → ∃ q ∈ im.initial_packets.val, q.id = e.payload ∧
     (kindOf q.kind = .rocePacingTimer ∨ q.ecn_marked = false ∧ (q.kind = .Data ∨ q.kind = .StageNotify))

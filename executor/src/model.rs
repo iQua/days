@@ -42,7 +42,8 @@ pub struct WfqSchedulerState<Tags = BTreeMap<PayloadId, ExactRational>, Fraction
 
 /// Mutable exact state of one Deficit Round Robin scheduler.
 ///
-/// Quanta and deficits are bytes. `current_class` is the next class inspected at service start.
+/// Quanta and deficits are bytes. The cursor stays on the last class served.
+/// Starting on the last index makes class zero the first to receive a quantum.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DrrSchedulerState {
     pub quanta_bytes: Vec<u64>,
@@ -83,8 +84,8 @@ impl DrrSchedulerState {
     pub fn new(quanta_bytes: Vec<u64>) -> Self {
         Self {
             deficits_bytes: vec![0; quanta_bytes.len()],
+            current_class: (quanta_bytes.len() as u64).saturating_sub(1),
             quanta_bytes,
-            current_class: 0,
         }
     }
 }

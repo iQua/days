@@ -48,7 +48,7 @@ def TrafficAt (f : FlowDescriptor) (slots : Slots) (starts : List Nat) (d : Pack
     (link : LinkId) : Prop :=
   match d.kind with
   | .Data | .RoceData _ | .SwiftData _ | .TcpData _ | .HpccData _ | .RoceTrimmed _ => link ∈ f.route.val
-  | .DcqcnCnp _ | .RoceAck _ | .RoceNack _ | .RoceSelectiveAck _ | .RoceSelectiveNack _
+  | .RoceAck _ | .RoceNack _ | .RoceSelectiveAck _ | .RoceSelectiveNack _
   | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _
   | .HpccAck _ | .HpccNack _ =>
     link ∈ f.reverse_route.val

@@ -15,12 +15,12 @@ use days::utils::trace_manifest::{self, TraceManifestV1};
 use days_executor::{
     CaptureRequest, CollectiveTraceError, MechanismTransitionRecord, NodeKind, ObservationMode,
     ProducerWitnesses, RunResult, ScalarCertificateCapture, SchedulerKind, SimulationImage,
-    TailDropEventRecord, aqm_transitions_csv, collective_transitions_csv, dcqcn_cnp_arrivals_csv,
-    dcqcn_transitions_csv, drr_transitions_csv, ecmp_transitions_csv, fifo_transitions_csv,
-    pfc_transitions_csv, rate_transitions_csv, roce_receiver_transitions_csv,
-    roce_sender_transitions_csv, run_scalar_with_certificate_capture, run_scalar_with_observations,
-    run_scalar_with_witnesses, sp_transitions_csv, taildrop_transitions_csv, tcp_transitions_csv,
-    wfq_transitions_csv, wrr_transitions_csv,
+    TailDropEventRecord, aqm_transitions_csv, collective_transitions_csv, dcqcn_transitions_csv,
+    drr_transitions_csv, ecmp_transitions_csv, fifo_transitions_csv, pfc_transitions_csv,
+    roce_receiver_transitions_csv, roce_sender_transitions_csv,
+    run_scalar_with_certificate_capture, run_scalar_with_observations, run_scalar_with_witnesses,
+    sp_transitions_csv, taildrop_transitions_csv, tcp_transitions_csv, wfq_transitions_csv,
+    wrr_transitions_csv,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -597,10 +597,7 @@ fn emit_days_outputs(
     let roce_receiver_csv = fmt_cert("RoCE receiver", roce_receiver_transitions_csv(records))?;
 
     let dcqcn_csv = fmt_cert("DCQCN", dcqcn_transitions_csv(records))?;
-    if emit_primary(log_path, &mut primary, "dcqcn_events.csv", &dcqcn_csv)? {
-        let cnp_csv = dcqcn_cnp_arrivals_csv(&result.arrivals, &result.observed_packets);
-        write_csv(log_path.join("dcqcn_cnp_arrivals.csv"), &cnp_csv)?;
-    } else if has_roce_sender {
+    if !emit_primary(log_path, &mut primary, "dcqcn_events.csv", &dcqcn_csv)? && has_roce_sender {
         write_csv(log_path.join("dcqcn_companion.csv"), &dcqcn_csv)?;
     }
 
@@ -615,10 +612,6 @@ fn emit_days_outputs(
     }
 
     for (name, csv) in [
-        (
-            "rate_events.csv",
-            fmt_cert("rate", rate_transitions_csv(records))?,
-        ),
         (
             "drr_events.csv",
             fmt_cert("DRR", drr_transitions_csv(records))?,
@@ -789,11 +782,10 @@ const LEGACY_TRACES: [(&str, &str); 7] = [
     ("tcp_events.csv", "days_tcp_check"),
 ];
 
-const DAYS_TRACES: [&str; 15] = [
+const DAYS_TRACES: [&str; 14] = [
     "tcp_events.csv",
     "aqm_events.csv",
     "dcqcn_events.csv",
-    "rate_events.csv",
     "pfc_events.csv",
     "drr_events.csv",
     "wrr_events.csv",
@@ -980,7 +972,6 @@ fn discover_days_traces(
     let pfc = companion("pfc_events.csv", "pfc_companion.csv");
     let dcqcn = companion("dcqcn_events.csv", "dcqcn_companion.csv");
     let fifo = companion("fifo_events.csv", "taildrop_fifo.csv");
-    let cnp = existing_file(log_path.join("dcqcn_cnp_arrivals.csv"));
     let ecmp_manifest = existing_file(log_path.join("ecmp_manifest.csv"));
 
     let mut invocations = Vec::new();
@@ -992,35 +983,13 @@ fn discover_days_traces(
     for (file, exe) in [
         ("tcp_events.csv", "days_tcp_check"),
         ("aqm_events.csv", "days_aqm_check"),
+        ("dcqcn_events.csv", "days_dcqcn_check"),
     ] {
         if present.contains(file) {
             invocations.push(CheckerInvocation::new(exe, exe, vec![arg(file)]).with_coverage());
         }
     }
-    if present.contains("dcqcn_events.csv") {
-        let inv = if let Some(cnp) = &cnp {
-            CheckerInvocation::new(
-                "days_dcqcn_check:trace",
-                "days_dcqcn_check",
-                vec!["trace".into(), arg("dcqcn_events.csv"), cnp.clone().into()],
-            )
-        } else {
-            CheckerInvocation::new(
-                "days_dcqcn_check",
-                "days_dcqcn_check",
-                vec![arg("dcqcn_events.csv")],
-            )
-        };
-        invocations.push(inv.with_coverage());
-    }
     for (file, mode, name, with_pfc, supports_coverage) in [
-        (
-            "rate_events.csv",
-            "rate",
-            "days_mechanisms_check:rate",
-            false,
-            false,
-        ),
         (
             "pfc_events.csv",
             "pfc",

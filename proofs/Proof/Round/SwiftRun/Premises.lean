@@ -28,8 +28,6 @@ theorem vetted : OnSpec.Vetted compiled := by
 
 theorem received : DispatchProof.Accept.Attended compiled := by unfold DispatchProof.Accept.Attended; look []
 carded_premise
-theorem rates : OnSpec.RatesAll compiled := rates_of (by look [])
-
 theorem constants : OnSpec.ConstantsAll compiled := by
   apply constants_of
   each [List.zipIdx_cons, List.zipIdx_nil]
@@ -46,7 +44,7 @@ theorem sequenced : Sequenced compiled := by
       simp
   · look []
 theorem bound : Bound compiled := by
-  refine ⟨⟨?echoes, ?heard, ?pairs, ?rated, ?windows⟩, ?segments, ?paused, ?ascending⟩
+  refine ⟨⟨?echoes, ?heard, ?pairs, ?windows⟩, ?segments, ?paused, ?ascending⟩
   case segments => look [kindOf]
   case echoes =>
     apply echoes_of
@@ -56,7 +54,6 @@ theorem bound : Bound compiled := by
   case pairs =>
     each []
     intro r kind; simp at kind
-  case rated => look []
   case paused =>
     each [pfcOf]
     all_goals

@@ -11,7 +11,7 @@ same state, all at 13,000 ns:
 - at host 0, the link starts packet 9;
 - at switch 2, packet 8 arrives, and its choice sends it to switch 5;
 - at host 1, packet 10 arrives, and its choice is dropped;
-- at host 1, the pacing timer sends packet 11, which gets its choice.
+- at host 1, packet 11 of flow 2 gets its choice and wakes the idle link.
 
 All calls return, in `Full`. -/
 
@@ -52,7 +52,7 @@ def hub (id a b c : U64) : image.SwitchState :=
 def u₀ : image.HostState := { host 0#u64 [9#u64] none 3#u64 with
   generators := vec [source' 0#u64 7#u64 (.Constant ⟨13000#u64, 8000#u64, 1000#u64, .Bytes 3000#u64⟩) 0#u64 0#u64], tx_ready_pending := true }
 def u₁ : image.HostState := { host 1#u64 [] none 3#u64 with
-  generators := vec [source' 2#u64 11#u64 (.Rate ⟨13000#u64, 8000#u64, 1000#u64, 3000#u64, 1000000000#u64, 1#u64, 0#u128⟩) 0#u64 0#u64] }
+  generators := vec [source' 2#u64 11#u64 (.Constant ⟨13000#u64, 8000#u64, 1000#u64, .Bytes 3000#u64⟩) 0#u64 0#u64] }
 
 /-- A data packet. -/
 def data (id flow : U64) (time : Option U64) : scalar.ResidentPacket := ⟨⟨id, flow, 1000#u64, false, .Data⟩, time, 0#u64, false⟩
@@ -80,7 +80,7 @@ def begins : event.Event := ⟨⟨13000#u64, 1#u16, 0#u64, 0#u64⟩, 0#u64, .Pac
 def serves : event.Event := ⟨⟨13000#u64, 2#u16, 0#u64, 0#u64⟩, 0#u64, .TxReady, 0#u64⟩
 def crosses : event.Event := ⟨⟨13000#u64, 0#u16, 0#u64, 1#u64⟩, 2#u64, .RemoteArrival, 8#u64⟩
 def lands : event.Event := ⟨⟨13000#u64, 0#u16, 3#u64, 6#u64⟩, 1#u64, .RemoteArrival, 10#u64⟩
-def ticks : event.Event := ⟨⟨13000#u64, 1#u16, 1#u64, 0#u64⟩, 1#u64, .PacingTimer, 11#u64⟩
+def wakes : event.Event := ⟨⟨13000#u64, 1#u16, 1#u64, 0#u64⟩, 1#u64, .PacketArrival, 11#u64⟩
 
 /-! ## The runs -/
 
@@ -101,7 +101,6 @@ scoped notation "starting'" => scalar.host.TransitionState.host_packet_arrival t
 scoped notation "service'" => scalar.host.TransitionState.host_tx_ready false true
 scoped notation "crossing'" => scalar.switch.TransitionState.switch_remote_arrival false true
 scoped notation "landing'" => scalar.host.TransitionState.host_remote_arrival false true
-scoped notation "pacing'" => scalar.host.TransitionState.dispatch_host_pacing_timer true
 
 macro "looks" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic|
   simp [picked, v, v₀, v₁, v₂, chosen, StoreProof.storeMap, StoreProof.lookup, DispatchProof.Completion.choiceOf, vec_val, $ls,*])
@@ -112,8 +111,8 @@ theorem serve_local : ∃ s c, service' v₀ n₀ serves (vec []) none = ok (.Ok
 theorem serve_serial : ∃ s c, service' v n₀ serves (vec []) none = ok (.Ok (), s, c, none) ∧ told c = [(.TxComplete, 14000, 9), (.RemoteArrival, 14500, 9)] := ⟨_, _, by runs [mixed, crossed], by simp [told, vlit]⟩
 theorem land_local : ∃ s c, landing' v₁ n₁ lands (vec []) = ok (.Ok (), s, c) ∧ told c = [] ∧ choice s 10 = none := ⟨_, _, by runs [mixed, crossed], by simp [told, vlit], by looks [choice, vlit]⟩
 theorem land_serial : ∃ s c, landing' v n₁ lands (vec []) = ok (.Ok (), s, c) ∧ told c = [] ∧ choice s 10 = none := ⟨_, _, by runs [mixed, crossed], by simp [told, vlit], by looks [choice, vlit]⟩
-theorem tick_local : ∃ s c, pacing' v₁ n₁ ticks (vec []) = ok (.Ok (), s, c) ∧ told c = [(.PacingTimer, 21000, 19), (.TxReady, 13000, 11)] ∧ choice s 11 = some 0 := ⟨_, _, by runs [mixed, crossed], by simp [told, vlit], by looks [choice, vlit]⟩
-theorem tick_serial : ∃ s c, pacing' v n₁ ticks (vec []) = ok (.Ok (), s, c) ∧ told c = [(.PacingTimer, 21000, 19), (.TxReady, 13000, 11)] ∧ choice s 11 = some 0 := ⟨_, _, by runs [mixed, crossed], by simp [told, vlit], by looks [choice, vlit]⟩
+theorem wake_local : ∃ s c, starting' v₁ n₁ wakes (vec []) = ok (.Ok (), s, c) ∧ told c = [(.PacketArrival, 21000, 19), (.TxReady, 13000, 11)] ∧ choice s 11 = some 0 := ⟨_, _, by runs [mixed, crossed], by simp [told, vlit], by looks [choice, vlit]⟩
+theorem wake_serial : ∃ s c, starting' v n₁ wakes (vec []) = ok (.Ok (), s, c) ∧ told c = [(.PacketArrival, 21000, 19), (.TxReady, 13000, 11)] ∧ choice s 11 = some 0 := ⟨_, _, by runs [mixed, crossed], by simp [told, vlit], by looks [choice, vlit]⟩
 theorem begin_local : ∃ s c, starting' v₀ n₀ begins (vec []) = ok (.Ok (), s, c) ∧ told c = [(.PacketArrival, 21000, 18)] ∧ choice s 7 = some 0 := ⟨_, _, by runs [mixed, crossed], by simp [told, vlit], by looks [choice, vlit]⟩
 theorem begin_serial : ∃ s c, starting' v n₀ begins (vec []) = ok (.Ok (), s, c) ∧ told c = [(.PacketArrival, 21000, 18)] ∧ choice s 7 = some 0 := ⟨_, _, by runs [mixed, crossed], by simp [told, vlit], by looks [choice, vlit]⟩
 
@@ -307,7 +306,7 @@ theorem ready₂ : Ready n₂ (arrival crosses.payload) (v, v₂) := fun p y h _
 theorem needed : HostArm.sprays web (data 9#u64 1#u64 none).descriptor = true ∧ HostArm.sprays web (data 8#u64 0#u64 none).descriptor = true := by
   have zero := small 0 rfl
   have one := small 1 rfl
-  constructor <;> simp [HostArm.sprays, HostArm.forward_kind, show HostArm.kindOf .Data = .data from rfl, data, web, plan, path, zero, one, vec_val]
+  constructor <;> simp [HostArm.sprays, HostArm.needsChoice, HostArm.forward_kind, show HostArm.kindOf .Data = .data from rfl, data, web, plan, path, zero, one, vec_val]
 
 /-- The flows of the image are dense, and host 1 has no receiver of go-back-N. -/
 theorem hears : Hears n₁ v .Data where
@@ -369,17 +368,18 @@ theorem land_case : ∃ g' l' c, landing' v n₁ lands (vec []) = ok (.Ok (), g'
   exact ⟨g', l', c, serial, local', ⟨rfl, after, after'⟩, T.part,
     remote_arrival_elsewhere part₀ part₁ rfl rfl usual (apart (by decide) fun _ => by decide) (fun p => by rw [(idle p).1.2, (idle p).2.1]; exact Nat.zero_le _) (fun _ h => by cases h) fresh (by decide) plain hears' serial local'⟩
 
-/-- Packet 11 leaves its pacing timer at host 1 and gets its choice. -/
-theorem tick_case : ∃ g' l' c, pacing' v n₁ ticks (vec []) = ok (.Ok (), g', c) ∧ pacing' v₁ n₁ ticks (vec []) = ok (.Ok (), l', c) ∧ told c ≠ [] ∧
+/-- Packet 11 starts at host 1. It gets a path choice, schedules the next packet and wakes the idle link. -/
+theorem wake_case : ∃ g' l' c, starting' v n₁ wakes (vec []) = ok (.Ok (), g', c) ∧ starting' v₁ n₁ wakes (vec []) = ok (.Ok (), l', c) ∧
+    told c = [(.PacketArrival, 21000, 19), (.TxReady, 13000, 11)] ∧
     (choice v 11 = none ∧ choice g' 11 = some 0 ∧ choice l' 11 = some 0) ∧ Part n₁ g' l' ∧ Part n₀ g' v₀ := by
-  obtain ⟨g', c, serial, told, after⟩ := tick_serial
-  obtain ⟨l', c', local', _, after'⟩ := tick_local
-  have fresh : ∀ y, packets v₁ ticks.payload.val = some y → y.resident.transmitters = 0 := fun _ h => still (idle _).2.1 h
-  obtain ⟨rfl, T⟩ := host_pacing_same part₁ rfl rfl fresh (by decide) (fun _ => rfl) serial local'
-  exact ⟨g', l', c, serial, local', by rw [told]; simp, ⟨rfl, after, after'⟩, T.part,
-    host_pacing_elsewhere part₀ part₁ rfl rfl (apart (by decide) fun _ => by decide) (fun p => by rw [(idle p).1.2, (idle p).2.1]; exact Nat.zero_le _) (fun _ => rfl) fresh (by decide) (fun _ => rfl) serial local'⟩
-
-/-- Packet 11 is in the table and no token, so the premise about its choice says something. -/
-theorem carried : Carried v ticks.payload ticks.payload.val := ⟨rfl, _, rfl, rfl⟩
+  obtain ⟨g', c, serial, told, after⟩ := wake_serial
+  obtain ⟨l', c', local', _, after'⟩ := wake_local
+  have fresh : ∀ y, packets v₁ wakes.payload.val = some y → y.resident.transmitters = 0 := fun _ h => still (idle _).2.1 h
+  have starts : true = true → ∀ y, packets v₁ wakes.payload.val = some y → Starts n₁ v.image y.descriptor := fun _ y h => by
+    cases (show packets v₁ 11 = some _ from rfl).symm.trans h; exact fun _ => owned.2.2
+  obtain ⟨rfl, T⟩ := host_packet_arrival_same (S := true) part₁ rfl fresh starts serial local'
+  exact ⟨g', l', c, serial, local', told, ⟨rfl, after, after'⟩, T.part,
+    host_packet_arrival_elsewhere (S := true) part₀ part₁ rfl (apart (by decide) fun _ => by decide)
+      (fun p => by rw [(idle p).1.2, (idle p).2.1]; exact Nat.zero_le _) rfl fresh starts serial local'⟩
 
 end LocalCase.Spray

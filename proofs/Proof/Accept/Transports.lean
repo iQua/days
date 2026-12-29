@@ -1,7 +1,6 @@
 import Proof.Accept.CardRows
 import Proof.Accept.Receivers
 import Proof.Accept.Paths
-import Proof.Dispatch.DcqcnImageWitness
 
 /-! # The premises about the senders and receivers of one compiled image
 
@@ -83,10 +82,6 @@ theorem received_of {im : Image} (receivers : ∀ h ∈ im.host_states.val, ∀ 
   intro h mh state has p mp
   obtain ⟨h', mh', g, mg, r, s, flow, kind, ⟨_, look⟩, run⟩ := receivers h mh state has p mp
   exact ⟨h', mh', g, mg, r, s, flow, kind, HostArm.recordFor_some look, run⟩
-
-/-- `RatesAll` for an image without a token bucket source. No configuration makes one. -/
-theorem rates_of {im : Image} (none' : ∀ h ∈ im.host_states.val, ∀ g ∈ h.generators.val, ∀ r, g.kind ≠ .Rate r) : OnSpec.RatesAll im :=
-  fun h mh g mg r is => absurd is (none' h mh g mg r)
 
 /-- `ConstantsAll` from the checks of each sender. A sender has another kind, or it has a stage, or its three checks return. -/
 theorem constants_of {im : Image} (each : ∀ h ∈ im.host_states.val, ∀ x ∈ h.generators.val.zipIdx,
@@ -232,13 +227,10 @@ macro "swift_check" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tact
 set_option hygiene false in
 /-- The checks of the state of each sender. -/
 macro "questioned_premise" : command => `(
-theorem questioned : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val, openLoop g = none →
-    Questioned compiled.stop_time_ns s.roce_selective g := by
+theorem questioned : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val, Questioned compiled.stop_time_ns s.roce_selective g := by
   each []
   all_goals
-    intro closed
     first
-      | (simp [openLoop] at closed; done)
       | trivial
       | (refine roce_questioned rfl (by compute; rfl) ?_
          first
@@ -292,7 +284,7 @@ theorem carded : Carded compiled := by
            all_goals first | trivial | (compute [gated, stageAt]; done)))
 
 set_option hygiene false in
-/-- The checks of the receivers of Go-back-N, HPCC, TCP and DCQCN pairs, each with the sender of its flow. -/
+/-- The checks of the Go-back-N, HPCC, TCP and Swift receivers, each with the sender of its flow. -/
 macro "replies_premise" : command => `(
 theorem listened : Listened compiled := by
   unfold Listened
@@ -309,10 +301,6 @@ theorem answered : Answered compiled := by
   constructor
   · each [HostArm.receiversOf]
     all_goals sender_found (⟨rfl, ⟨false, _, rfl, rfl⟩, fun q kind => by cases kind; compute⟩)
-  · each [HostArm.receiversOf]
-    all_goals first
-      | sender_found (⟨rfl, ⟨false, _, rfl, rfl⟩, fun q kind => by cases kind; compute⟩)
-      | (compute; done)
   · exact swift_answered vetted (by look []) (by look [HostArm.receiversOf]))
 
 set_option hygiene false in
@@ -342,7 +330,6 @@ theorem vetted : OnSpec.Vetted compiled := by
          | (refine ⟨hosts[1], List.mem_of_getElem? (i := 1) rfl, _, List.mem_of_getElem? (i := 0) rfl, _, rfl, rfl, some packets[2], 0#usize, 0#usize, ?_, ?_⟩
             · rintro _ ⟨⟩; look []; done
             · swift_check [compiled, packets]; done))
-theorem rates : OnSpec.RatesAll compiled := rates_of (by look [])
 theorem constants : OnSpec.ConstantsAll compiled := by
   apply constants_of
   each [List.zipIdx_cons, List.zipIdx_nil]
@@ -370,7 +357,7 @@ theorem sequenced : Sequenced compiled := by
            · compute [segmentsOf, TcpProof.Bank.Model.iterator])
   · look []
 theorem bound : Bound compiled := by
-  refine ⟨⟨?echoes, ?heard, ?pairs, ?rated, ?windows⟩, ?segments, ?paused, ?ascending⟩
+  refine ⟨⟨?echoes, ?heard, ?pairs, ?windows⟩, ?segments, ?paused, ?ascending⟩
   case segments =>
     look [kindOf]
   case echoes =>
@@ -394,13 +381,10 @@ theorem bound : Bound compiled := by
            refine ⟨?_, ?_, ?_⟩
            · first
                | (simp [validate.qp.mode, not_none]; done)
-               | (compute [none_none, Dcqcn.one, lit_sat, last_u64]; done)
-           · compute [Dcqcn.times, Dcqcn.one, lit_sat]
+               | (compute [none_none, half, lit_sat, last_u64]; done)
+           · compute [half, lit_sat]
            · unfold validate.dcqcn.controller_state
-             simp only [Dcqcn.scale]
-             compute [Dcqcn.one, lit_sat])
-  case rated =>
-    look []
+             compute [half, lit_sat])
   case paused =>
     each [pfcOf]
     all_goals

@@ -7,16 +7,16 @@ mod admission;
 use std::collections::{BTreeMap, VecDeque};
 
 use days_executor::{
-    Backend, CUBIC_WINDOW_SCALE, ConstantGenerator, CpuConfig, DcqcnCnpHeader, DcqcnReceiverState,
-    DiagnosticPlanes, EcnCodepoint, Event, EventFelClass, EventKey, EventKind, FlowDescriptor,
-    FlowGeneratorKind, FlowGeneratorState, FlowId, GeneratorFeedbackState, GeneratorStatus,
-    GeneratorTermination, HostState, LinkDescriptor, LinkId, NodeDescriptor, NodeId, NodeKind,
-    ObservationMode, PacketDescriptor, PacketKind, PayloadId, PfcHeader, RemoteChannel,
-    ScheduledEmission, SchedulerKind, SimulationImage, StaticPartitionPolicy, SwitchQueueState,
-    SwitchState, TcpAckHeader, TcpCongestionControl, TcpDataHeader, TcpGenerator, TcpPhase,
-    TcpReceiverState, TcpTimerState, TcpTransitionInput, event_fel_class, event_phase,
-    run_cpu_with_observations, run_scalar_rounds_with_observations, run_scalar_with_observations,
-    size_default_device_plan, validate,
+    Backend, CUBIC_WINDOW_SCALE, ConstantGenerator, CpuConfig, DiagnosticPlanes, EcnCodepoint,
+    Event, EventFelClass, EventKey, EventKind, FlowDescriptor, FlowGeneratorKind,
+    FlowGeneratorState, FlowId, GeneratorFeedbackState, GeneratorStatus, GeneratorTermination,
+    HostState, LinkDescriptor, LinkId, NodeDescriptor, NodeId, NodeKind, ObservationMode,
+    PacketDescriptor, PacketKind, PayloadId, PfcHeader, RemoteChannel, ScheduledEmission,
+    SchedulerKind, SimulationImage, StaticPartitionPolicy, SwitchQueueState, SwitchState,
+    TcpAckHeader, TcpCongestionControl, TcpDataHeader, TcpGenerator, TcpPhase, TcpReceiverState,
+    TcpTimerState, TcpTransitionInput, event_fel_class, event_phase, run_cpu_with_observations,
+    run_scalar_rounds_with_observations, run_scalar_with_observations, size_default_device_plan,
+    validate,
 };
 #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 use days_executor::{
@@ -170,7 +170,6 @@ fn tcp_image(control: TcpCongestionControl, total_bytes: u64) -> SimulationImage
                 }],
                 stages: Vec::new(),
                 tcp_receivers: days_executor::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -191,7 +190,6 @@ fn tcp_image(control: TcpCongestionControl, total_bytes: u64) -> SimulationImage
                 tcp_receivers: days_executor::TcpReceivers::from_vec(vec![TcpReceiverState::new(
                     FLOW, ACK_BYTES,
                 )]),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -343,7 +341,6 @@ fn switched_tcp_image(
                 }],
                 stages: Vec::new(),
                 tcp_receivers: days_executor::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -364,7 +361,6 @@ fn switched_tcp_image(
                 tcp_receivers: days_executor::TcpReceivers::from_vec(vec![TcpReceiverState::new(
                     FLOW, ACK_BYTES,
                 )]),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -2481,7 +2477,7 @@ fn tcp_images_validate_for_device_backends() {
 }
 
 #[test]
-fn dcqcn_cnp_and_non_data_ecn_state_cannot_hide_in_a_tcp_checkpoint() {
+fn non_data_ecn_state_cannot_hide_in_a_tcp_checkpoint() {
     let image = tcp_ack_burst_image(TcpCongestionControl::reno(MSS), MSS, &[MSS]);
     let ack_index = image
         .initial_packets
@@ -2501,9 +2497,6 @@ fn dcqcn_cnp_and_non_data_ecn_state_cannot_hide_in_a_tcp_checkpoint() {
             priority: 0,
             pause: true,
         }),
-        PacketKind::DcqcnCnp(DcqcnCnpHeader {
-            trigger_payload: FIRST,
-        }),
         PacketKind::RocePacingTimer,
     ] {
         let packet = PacketDescriptor {
@@ -2514,22 +2507,6 @@ fn dcqcn_cnp_and_non_data_ecn_state_cannot_hide_in_a_tcp_checkpoint() {
             kind,
         };
         assert_eq!(packet.ecn_codepoint(), EcnCodepoint::NotEct, "{kind:?}");
-    }
-
-    let mut retyped = image.clone();
-    let trigger_payload = retyped.initial_packets[0].id;
-    retyped.initial_packets[ack_index].kind =
-        PacketKind::DcqcnCnp(DcqcnCnpHeader { trigger_payload });
-    for backend in [
-        Backend::Scalar,
-        Backend::Cpu { workers: 2 },
-        Backend::Metal,
-        Backend::Cuda,
-    ] {
-        let error = validate(&retyped, backend)
-            .expect_err("a DCQCN CNP requires a DCQCN generator and the 64-byte contract")
-            .to_string();
-        assert!(error.contains("DCQCN"), "{backend}: {error}");
     }
 
     let mut retyped_control = image.clone();
@@ -2545,25 +2522,6 @@ fn dcqcn_cnp_and_non_data_ecn_state_cannot_hide_in_a_tcp_checkpoint() {
             .expect_err("a timer token requires the queue pair that owns it")
             .to_string();
         assert!(error.contains("queue pair"), "{backend}: {error}");
-    }
-
-    let mut orphan_receiver = image.clone();
-    orphan_receiver.host_states[1].dcqcn_receivers = Some(Box::new([DcqcnReceiverState {
-        flow: FLOW,
-        cnp_interval_ns: 1,
-        cnp_size_bytes: 64,
-        last_cnp_time_ns: None,
-    }]));
-    for backend in [
-        Backend::Scalar,
-        Backend::Cpu { workers: 2 },
-        Backend::Metal,
-        Backend::Cuda,
-    ] {
-        let error = validate(&orphan_receiver, backend)
-            .expect_err("DCQCN receiver state requires its DCQCN generator")
-            .to_string();
-        assert!(error.contains("DCQCN"), "{backend}: {error}");
     }
 
     let mut marked_ack = image;

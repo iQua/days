@@ -94,22 +94,23 @@ theorem Traced.ack {a t} (h : Traced c stop x) (step : onAck c rate_ now stop a 
     · split <;> intro h <;> simp only [Option.some.injEq, Prod.mk.injEq] at h <;> rw [← h.1]
   rw [this]; exact h.within
 
-theorem Traced.nack {a t} (h : Traced c stop x) (step : onNack c rate_ now stop a x = some (y, t)) : Traced c stop y := by
-  simp only [onNack, Option.map_eq_some_iff, Prod.mk.injEq, Prod.exists] at step
-  obtain ⟨z, _, applied_, rfl, -⟩ := step
+theorem Traced.nack {a t} (h : Traced c stop x) (step : (onNack c rate_ now stop a x).map onClock = some (y, t)) : Traced c stop y := by
+  rw [clock_nack] at step
+  simp only [Option.map_eq_some_iff, Prod.mk.injEq, Prod.exists] at step
+  obtain ⟨_, _, ⟨z, t, applied_, rfl, rfl⟩, rfl, -⟩ := step
   refine h.settled ?_
+  change z.pacer.Within stop
   have : z.pacer = x.pacer := by
     revert applied_
     unfold applyNack
     dsimp only
     split
     · intro h; cases h
-    · split
-      · intro h; simp only [Option.some.injEq, Prod.mk.injEq] at h; rw [← h.1]
-      · split <;> intro h <;> simp only [Option.some.injEq, Prod.mk.injEq, exhaust] at h <;> rw [← h.1]
+    · split <;> intro h <;> simp only [Option.some.injEq, Prod.mk.injEq] at h <;> rw [← h.1]
   rw [this]; exact h.within
 
-theorem Traced.timeout (h : Traced c stop x) : Traced c stop (onTimeout c rate_ now stop token x).1 := by
+theorem Traced.timeout (h : Traced c stop x) : Traced c stop (onClock (onTimeout c rate_ now stop token x)).1 := by
+  suffices plain : Traced c stop (onTimeout c rate_ now stop token x).1 from ⟨plain.config, plain.within⟩
   unfold onTimeout
   split
   · refine h.settled ?_
@@ -287,8 +288,9 @@ theorem nack_passes {parent : Event} {h : RoceSelectiveNackHeader} {full : Bool}
     simp [at_last, kind, rowKind, key, phase, EventProof.key]
   · intro q fits
     have step := nacks.step
-    simp only [onNack, Option.map_eq_some_iff, Prod.mk.injEq, Prod.exists] at step
-    obtain ⟨z, t, applied_, state, -⟩ := step
+    rw [clock_nack] at step
+    simp only [Option.map_eq_some_iff, Prod.mk.injEq, Prod.exists] at step
+    obtain ⟨_, _, ⟨z, t, applied_, rfl, rfl⟩, state, -⟩ := step
     rw [after, ← state] at fits
     have mtu : (conf r s).sender.mtuBytes ≠ 0 := stands.inv.facts.mtu.ne'
     have whole : h.acknowledgment.val % (conf r s).sender.mtuBytes = 0 := by
@@ -307,7 +309,7 @@ theorem nack_passes {parent : Event} {h : RoceSelectiveNackHeader} {full : Bool}
     simp only [replaySenderStep, kind, rowKind, config, key, EventProof.key, emitted, nack, echo, Option.map_some, Option.bind_some,
       mtu, whole, decide_false, Bool.false_or, bne_self_eq_false, Bool.false_eq_true, ite_false, Option.getD_some, read, onNack,
       applied_, Option.map_none]
-    rw [settle_free fits, state]
+    exact congrArg (fun w => some (w, none)) ((settle_free fits).trans state)
 
 /-- **The row of a timeout passes.** -/
 theorem timeout_passes {parent : Event} {full : Bool} {stop bound : U64} {out : scalar.selective.SelectiveTimeoutResult}
@@ -326,7 +328,8 @@ theorem timeout_passes {parent : Event} {full : Bool} {stop bound : U64} {out : 
     have step := congrArg Prod.fst expires.step
     rw [onTimeout, ite_eq_left live] at step
     have state : settle (conf r s) (rate r') parent.key.time_ns.val stop.val
-        (applyTimeout (conf r s) parent.key.time_ns.val (selectiveSenderState g r s)).1 = selectiveSenderState g' r' s' := step
+        (onClock (applyTimeout (conf r s) parent.key.time_ns.val (selectiveSenderState g r s))).1 =
+          selectiveSenderState g' r' s' := step
     rw [after, ← state] at fits
     simp only [replaySenderStep, kind, rowKind, config, key, EventProof.key, emitted, Option.map_none]
     rw [onTimeout, ite_eq_left (show liveTimeout (selectiveSenderState g r s) parent.key.time_ns.val

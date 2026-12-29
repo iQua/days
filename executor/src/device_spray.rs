@@ -163,12 +163,12 @@ pub(crate) fn decode_spray_bits(kind_word: u64) -> Option<u32> {
         .then_some(((kind_word >> PK_SPRAY_SHIFT) & 0xFFFF_FFFF) as u32)
 }
 
-/// The choice in a departure or arrival row of a data packet, from its `PK_KIND` word.
+/// The choice in a departure or arrival row of a data packet or reply, from its `PK_KIND` word.
 pub(crate) fn observed_choice(
     packet: &crate::PacketDescriptor,
     kind_word: u64,
 ) -> Option<(PayloadId, u32)> {
-    let value = decode_spray_bits(kind_word).filter(|_| packet.kind.is_data())?;
+    let value = decode_spray_bits(kind_word)?;
     Some((packet.id, value))
 }
 

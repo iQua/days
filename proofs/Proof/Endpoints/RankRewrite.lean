@@ -30,7 +30,6 @@ private theorem remap_one
   cases k with
   | Constant => exact ⟨rfl, rfl, rfl⟩
   | Tcp t => cases t <;> exact ⟨rfl, rfl, rfl⟩
-  | Dcqcn _ => exact ⟨rfl, rfl, rfl⟩
   | Roce i =>
     simp only [trafficKind, Option.isSome_map] at valid
     obtain ⟨key, found⟩ := Option.isSome_iff_exists.mp valid

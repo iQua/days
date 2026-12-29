@@ -13,7 +13,7 @@ import Proof.Queue.Spec
 * [RFC 3168](https://www.rfc-editor.org/rfc/rfc3168) (September 2001),
   §§5, 6.1.1–6.1.5 define CE, ECN negotiation, ECE, CWR and pure ACKs.
   DCTCP replaces the persistent ECE of §6.1.3 with Figure 1.
-* RFC 5681 §§3.1–3.2 and RFC 6582 §3.2 supply the Reno and NewReno
+* RFC 5681 §§3.1–3.2, 4.3 and RFC 6582 §3.2 supply the Reno and NewReno
   transitions in `Spec.lean`. `Host.lean` supplies ACK classification,
   segment selection, timers, ordering and errors. `Stream.lean` supplies the
   received set and the outstanding byte interval.
@@ -40,11 +40,29 @@ import Proof.Queue.Spec
   zero credit. A nonzero NewReno recovery point or active recovery gives loss
   precedence for that observation. A timeout always uses the loss window.
   Loss leaves the estimate and observation intact.
-* The window is cut once, at the end of an observation with marks (RFC 8257
-  §3.3 steps 4–9). Before that end, an ACK with ECE leaves the window as it is
-  (RFC 3168 §6.1.2) and an ACK without ECE grows it. Linux and ns-3 cut at the
-  first ACK with ECE instead, and do not grow the window again until the data
-  sent before that cut is acknowledged.
+* Outside loss recovery, with no recovery point pending, the sender cuts
+  once when a marked observation closes (RFC 8257 §3.3 steps 4–9).
+  Before the close an advancing ACK with ECE leaves the window unchanged
+  and one without ECE grows it. After a timeout, until the recovery point
+  is passed, an advancing ACK with ECE can grow the window by one MSS.
+  Linux and ns-3 cut at the first ACK with ECE and resume growth after the
+  data sent before that cut is acknowledged.
+* With a one-segment window, RFC 3168 §6.1.2 calls for a wait until the
+  retransmission timer expires after an ACK with ECE. Days uses the
+  DCTCP response in RFC 8257 §3.3. The sender can send the next segment
+  immediately, as in Linux and ns-3.
+* A loss after a cut for marks can cause a second cut in the same window
+  of data. RFC 8257 §3.5 calls for one reduction across all signals and
+  RFC 3168 §6.1.2 says the sender should reduce once. Days TCP v1 keeps
+  Reno's loss response because it does not track SND.NXT at the last cut
+  for marks. Linux, INET and GeDES also cut twice in this case. The Days
+  TCP specification with SACK tracks that boundary and cuts once.
+  RFC 8257 §3.5 also requires conventional TCP's response to loss. As
+  in Reno, the loss cut uses the smaller of the flight and the window
+  without inflation. With SMSS 1000 and alpha 1, a marked ACK of 1000
+  bytes cuts cwnd from 20000 to 10000 with 19000 still outstanding.
+  A third duplicate or a timeout then sets ssthresh to 5000 (half of
+  10000). Halving the outstanding bytes alone would have given 9500.
 * The host and stream profiles, including checked capacity, timer errors and
   stale-event rules, apply unchanged. An imported observation must satisfy
   `Window.Valid`. On a valid advance, no word saturates and
@@ -108,7 +126,7 @@ deriving DecidableEq, Repr
 
 def initial (smss : ℕ) : State := ⟨Reno.initial smss, Window.initial⟩
 
-/-- §3.3 step 9 and §§3.4–3.5. Loss recovery and ECN share one response.
+/-- §3.3 step 9 and §§3.4–3.5. A pending recovery point suppresses a cut for marks.
 
 An ACK with ECE never grows the window outside loss recovery. RFC 3168 §6.1.2: "The sending TCP SHOULD NOT increase the
 congestion window in response to the receipt of an ECN-Echo ACK packet." RFC 8257 replaces the size of the cut, not this

@@ -36,8 +36,8 @@ impl std::error::Error for AqmTraceError {}
 /// Serializes full-observation Scalar/CPU ECN-ramp transitions in canonical event-key order.
 ///
 /// `packets` are the run's observed packets (`RunResult::observed_packets`), which name each
-/// transition's `packet_kind`: Days marks only data packets (`PacketKind::is_data`), so an ACK,
-/// NACK or CNP admitted where a data packet could be marked is enqueued unmarked, and the checker
+/// transition's `packet_kind`: Days marks only data packets (`PacketKind::is_data`), so an ACK or
+/// NACK admitted where a data packet could be marked is enqueued unmarked, and the checker
 /// needs the kind to tell the two apart. `seed` is the image seed (`SimulationImage::seed`), the
 /// root of every draw.
 pub fn aqm_transitions_csv(
@@ -102,7 +102,6 @@ pub const fn packet_kind(kind: PacketKind) -> &'static str {
         PacketKind::TcpData(_) => "tcp_data",
         PacketKind::TcpAck(_) => "tcp_ack",
         PacketKind::Pfc(_) => "pfc",
-        PacketKind::DcqcnCnp(_) => "dcqcn_cnp",
         PacketKind::RoceData(_) => "roce_data",
         PacketKind::RoceAck(_) => "roce_ack",
         PacketKind::RoceNack(_) => "roce_nack",
@@ -142,10 +141,7 @@ const fn action(action: AqmTransitionAction) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        DcqcnCnpHeader, LinkId, PfcHeader, RoceAckHeader, RoceDataHeader, TcpAckHeader,
-        TcpDataHeader,
-    };
+    use crate::{LinkId, PfcHeader, RoceAckHeader, RoceDataHeader, TcpAckHeader, TcpDataHeader};
 
     /// `days_aqm_check` treats exactly `data`, `tcp_data` and `roce_data` as data packets
     /// (`dataKind` in `lean/LeanGuard/Days/AqmEventLog.lean`); the names must follow
@@ -167,9 +163,6 @@ mod tests {
             priority: 0,
             pause: true,
         };
-        let cnp = DcqcnCnpHeader {
-            trigger_payload: PayloadId(0),
-        };
         let roce_data = RoceDataHeader {
             psn: 0,
             sent_time_ns: 0,
@@ -187,7 +180,6 @@ mod tests {
             PacketKind::TcpData(tcp_data),
             PacketKind::TcpAck(tcp_ack),
             PacketKind::Pfc(pfc),
-            PacketKind::DcqcnCnp(cnp),
             PacketKind::RoceData(roce_data),
             PacketKind::RoceAck(roce_ack),
             PacketKind::RoceNack(roce_ack),

@@ -60,6 +60,8 @@ independently of the Rust implementation.
      instantaneous sample. Falcon §10.3.4 `GetSmoothed` swaps `α` and `1 - α`.
      Days follows §10.1 and §10.2 (`ema_q16 = 65536` is instantaneous), and seeds
      `smoothed_rtt` and `smoothed_delay` from the first arriving feedback sample.
+     The Swift paper uses the latest delay sample. Falcon smooths the delay
+     separately. Days uses the same gain for RTT and delay, by default 0.25.
    * Falcon §10.3.4 `ComputeInterPacketGap` prints `else: return inter_packet_gap / fcwnd`
      when `inter_packet_gap != 0`, which diverges geometrically on consecutive ACKs
      while `fcwnd < 1`. Days follows Swift Algorithm 1 (lines 29–32) and Falcon §10.3.5:
@@ -91,8 +93,11 @@ independently of the Rust implementation.
 5. **Single-path Days reliable Go-Back-N transport underneath.**
    Days runs Swift on a single-path unidirectional RoCE queue pair with byte-offset
    PSNs, Go-Back-N retransmission, optional fixed-floor RTO (`retransmit_timeout_ns = 0`
-   disables timeouts), configurable `ack_every_packets`, `nack_interval_ns`,
-   `duplicate_ack` and `ack_size_bytes`. There is no Falcon transaction sublayer,
+   disables timeouts), configurable `nack_interval_ns`, `duplicate_ack` and
+   `ack_size_bytes`. Swift requires `ack_every_packets = 1`. With a one-packet
+   window a sender could otherwise wait for an ACK that the receiver withholds
+   until the next packet. Days has no ACK coalescing timer (Falcon §9.1.6).
+   There is no Falcon transaction sublayer,
    multipathing, PLB (deferred to R29), SACK/EACK bitmap (R25), RNR/Resync, hardware
    PSP/IPSEC encryption, or 24-bit timestamp wraparound.
    Timestamps `T1` and `T3` are taken at host egress wire-entry (`TxReady`); `T2` and
@@ -108,7 +113,10 @@ independently of the Rust implementation.
      matching Falcon §10.3.1 pseudocode), `max_nic_multiplicative_decrease_factor = max_cut_q16`,
      `min_ncwnd = min_cwnd_q16`, `max_ncwnd = max_cwnd_packets * Q16`.
    * Both `fcwnd` and `ncwnd` are Q16.16 fixed-point windows in `[min_cwnd_q16, max_cwnd_q16]`,
-     initialized symmetrically to `max(min_cwnd_q16, Q16)` with `ncwnd_direction = increase`.
+     with `ncwnd_direction = increase` at the start. The compiler initializes both
+     from `initial_cwnd_packets` (default 1) and checks the bounds. The helper
+     `initialSender` below describes the default start with a floor at the minimum.
+     The run proofs read the sender state from the image.
      The flow-scaling domain is `[min_cwnd_q16, max_cwnd_packets * Q16]`.
    * `max_cwnd_packets ≤ 65536` (`max_cwnd_q16 ≤ 2^32`) and `rx_packets ≤ 4096`.
 7. **Event ordering and timer policy.**
@@ -137,6 +145,16 @@ independently of the Rust implementation.
    `HasRttElapsed` and `UpdateTimeMarker` use the same one. Falcon uses the smoothed RTT for a retransmission only
    because that event has no measurement (Table 24, `rtt_state`); `onTimeout` does so.
    The retransmission count becomes 0, as in the paper. Falcon sets it to 1, so its next timeout counts as the second.
+   Days takes the cut for a loss NACK but keeps the current timeout interval.
+   Falcon's `ProcessRetransmit` also recomputes the interval. In Days only
+   a timeout does that. Choose the configured floor above the largest round
+   trip under load to avoid a needless timeout on the resend.
+   A resource NACK uses the ordinary fabric delay update and the NIC rule of
+   §10.3.3. It adds no loss cut to the fabric window. Reading Table 15 and
+   §10.6.2.1 as a second event for that resend would add such a cut. When
+   the NIC rule cuts, Days sets the direction to decrease, as in §10.3.1.
+   Section 10.3.3 omits this assignment. Without it a second resource NACK
+   could cut the NIC window again within the same RTT.
 9. **One retransmission timer for each sender.**
    Falcon has one timer for each packet (§9). It starts when the packet is sent, and again when it is sent again, after the
    packet has passed the limits of the window (§9.1.5). An ACK of the packet clears it. Days has one timer for each sender,
@@ -145,6 +163,22 @@ independently of the Rust implementation.
    timeout nothing is on its way, so the timer starts again with the next packet, however long the sender waits for its
    turn. For the oldest packet on its way, the timeout therefore comes never earlier than in Falcon, and later by at most the
    time from its departure to the last new ACK. The other packets on their way are sent again with it (Go-back-N).
+   Days counts successive sender timeouts. A burst of resends after a single loss
+   counts once. Falcon Table 22 counts successive retransmission events on the
+   connection, which can include several packets of the same burst.
+10. **The delay target and the cut marker.** Days counts forward links, as in
+    htsim. Falcon Table 24 and the Swift paper §3.5 use the change in TTL, which
+    counts switches. On a host-to-host path the link count adds one `hop_ns`
+    to the target. At equality Days increases the window as Falcon does. The
+    paper tests for a delay strictly below target. Days and Falcon set the cut
+    marker to the current time on a decrease or at the minimum. The paper also
+    does so when the window stays unchanged above the minimum.
+11. **Repeated timeouts.** Days follows Falcon §10.3.2. The first timeout may
+    cut the fabric window once per RTT, the second through fourth keep it, and
+    the fifth sets the minimum. The paper would cut again on each of the
+    intermediate timeouts if an RTT has passed. As in the paper, Days clamps
+    the window after a cut and recomputes the packet gap on retransmission.
+    Falcon omits these steps from the retransmission pseudocode.
 -/
 
 namespace SwiftSpec

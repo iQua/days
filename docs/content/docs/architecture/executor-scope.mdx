@@ -15,7 +15,7 @@ The current image supports:
 - FIFO, strict priority, WFQ, DRR, and WRR scheduling
 - TailDrop admission and the ECN ramp (Kmin/Kmax/Pmax in bytes, stateless draw), one ramp or one per link rate
 - constant-rate, non-preemptive links with uniform, tiered, or per-link-class propagation and rate
-- deterministic packet-distribution traffic, TCP Reno/CUBIC/[DCTCP](/docs/configuration/flows#dctcp), DCQCN, and RoCE queue pairs with DCQCN, [Swift](/docs/configuration/flows#swift), [HPCC](/docs/configuration/flows#hpcc) or no congestion control, and with Go-back-N or [selective recovery](/docs/configuration/flows#selective-recovery)
+- deterministic packet-distribution traffic, TCP Reno/CUBIC/[DCTCP](/docs/configuration/flows#dctcp), and RoCE queue pairs. Go-back-N supports DCQCN, [Swift](/docs/configuration/flows#swift), [HPCC](/docs/configuration/flows#hpcc) or no congestion control. [Selective recovery](/docs/configuration/flows#selective-recovery) supports DCQCN or no congestion control
 - exact PFC per-priority pause state on switch links and host links, or [link credits](/docs/configuration/l2#link-credits)
 - `RingAllReduce`, `TreeAllReduce`, `HierarchicalAllReduce`, `RecursiveAllReduce`, `RecursiveReduceScatter`, `RecursiveAllGather`, `AllGather`, `ReduceScatter`, `AllToAll`, `Broadcast`, `NvlsAllReduce`, and `SendRecv` collectives over TCP or RoCE queue pairs, delay-only compute stages, counted joins between stage groups, and delay-only stage notifies for same-server messages on the rail fabric
 - shortest-path, semantic `FatTreeEcmp`, and SimAI Murmur3 `SimAiEcmp` routing, and per-packet [`Spray`](/docs/configuration/topology#per-packet-spraying)
@@ -45,9 +45,8 @@ At each round, the executor finds the global frontier, adds the minimum channel 
 | PFC, on switch links and host links | Yes | Yes | Yes | Yes |
 | Link credits | Yes | Yes | Yes | Yes |
 | Per-packet spraying | Yes | Yes | Yes | Yes |
-| DCQCN | Yes | Yes | Yes | Yes |
 | RoCE queue pairs (Go-back-N or selective recovery) | Yes | Yes | Yes | Yes |
-| Swift, HPCC | Yes | Yes | Yes | Yes |
+| DCQCN, Swift, HPCC | Yes | Yes | Yes | Yes |
 | Collective and compute stages, counted joins, stage notifies | Yes | Yes | Yes | Yes |
 | Zero-delay channels | Yes | Rejected | Rejected | Rejected |
 

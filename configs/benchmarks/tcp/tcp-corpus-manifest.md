@@ -33,7 +33,7 @@ Both backends use the same workload classification, including the CUDA worker sw
 | --- | --- | --- |
 | TCP or RoCE only | `tcp` | `lookahead` |
 | TCP or RoCE with open-loop generators | `mixed_tcp` | `lookahead` |
-| Constant, rate or DCQCN only | `open_loop` | `legacy` |
+| Constant only | `open_loop` | `legacy` |
 | None | `empty` | `na` |
 
 Metal reports `scalar_provenance=measured` by default. For the audited sustained-load

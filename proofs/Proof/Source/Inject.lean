@@ -7,9 +7,9 @@ namespace SourceProof
 
 open Aeneas Aeneas.Std Result RustTime RustTime.event RustTime.image RustTime.scalar
 
-/-- RoCE, Swift and HPCC ACKs and NACKs (selective and resource NACKs included) and DCQCN CNPs rank first. -/
+/-- RoCE, Swift and HPCC ACKs and NACKs (including selective and resource NACKs) rank first. -/
 def control : PacketKind → Bool
-  | .DcqcnCnp _ | .RoceAck _ | .RoceNack _ | .RoceSelectiveAck _ | .RoceSelectiveNack _
+  | .RoceAck _ | .RoceNack _ | .RoceSelectiveAck _ | .RoceSelectiveNack _
   | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _
   | .HpccAck _ | .HpccNack _ => true
   | _ => false

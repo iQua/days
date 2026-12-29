@@ -5,13 +5,14 @@ import LeanGuard.Shared.Csv
 /-!
 # Event-log checker for per-packet spraying (R26)
 
-Replays per-flow spray configuration, feedback marks, and committed data-packet
-injections against `LeanGuard.Days.Spray`, verifying:
+Replays per-flow spray configuration, feedback marks, data injections and replies against `LeanGuard.Days.Spray`, verifying:
 1. Valid spraying config (`validConfig`), structured fabric (`Fabric.validBool`),
    and transport admission (`transportAllowedForSpray`, refusing Go-Back-N RoCE).
 2. Monotone timestamps per flow, exact committed ordinal progression `j`,
    feedback cursor progression, marked-feedback penalty/expiration/saturation
    rules, and exact `choice` / `path_rank` / switch-path agreement.
+3. Each `reply` names its triggering send by flow and ordinal. Its choice and
+   rank match that send and its switches appear in the reverse order.
 -/
 
 namespace LeanGuard.Days.MechanismEventLog.SprayLog
@@ -35,9 +36,7 @@ private def parseMode : String → Except String SprayMode
 
 private def parseTransport : String → Except String FlowTransport
   | "constant" => pure .constant
-  | "rate" => pure .rate
   | "tcp" => pure .tcp
-  | "dcqcn" => pure .dcqcn
   | "roce_gbn" => pure .roceGoBackN
   | "roce_selective" => pure .roceSelective
   | other => throw s!"invalid flow transport: '{other}'"
@@ -76,11 +75,21 @@ structure SendRow where
   switchPath : List Nat
   line : Nat
 
+structure ReplyRow where
+  timeNs : Nat
+  flowId : Nat
+  ordinal : Nat
+  choice : Nat
+  rank : Nat
+  switchPath : List Nat
+  line : Nat
+
 inductive TraceRow
   | config (row : ConfigRow)
   | flow (row : FlowRow)
   | feedback (row : FeedbackRow)
   | send (row : SendRow)
+  | reply (row : ReplyRow)
 
 private def parseRow (line : Nat) (idx : Std.HashMap String Nat) (fields : Array String) :
     Except String TraceRow := do
@@ -133,6 +142,16 @@ private def parseRow (line : Nat) (idx : Std.HashMap String Nat) (fields : Array
           switchPath := ← parseSwitchPath (← read "switch_path")
           line
         })
+    | "reply" =>
+        pure (.reply {
+          timeNs := ← parseU64 (← read "time_ns")
+          flowId := ← parseU64 (← read "flow_id")
+          ordinal := ← parseU64 (← read "ordinal")
+          choice := ← parseU64 (← read "choice")
+          rank := ← parseU64 (← read "rank")
+          switchPath := ← parseSwitchPath (← read "switch_path")
+          line
+        })
     | other => throw s!"invalid spray trace row kind: '{other}'"
   parse.mapError fun err => s!"line {line}: {err}"
 
@@ -157,6 +176,7 @@ private structure FlowTracker where
 def checkRows (rows : List TraceRow) : Except String Unit := do
   let mut cfgOpt : Option ConfigRow := none
   let mut flows : Std.HashMap Nat FlowTracker := {}
+  let mut sent : Std.HashMap (Nat × Nat) (Nat × Nat) := {}
   let mut sawSend := false
   for row in rows do
     match row with
@@ -239,7 +259,24 @@ def checkRows (rows : List TraceRow) : Except String Unit := do
           ordinal := nextOrdinal
           feedback := nextFeedback
         }
+        sent := sent.insert (s.flowId, s.ordinal) (s.choice, s.rank)
         sawSend := true
+    | .reply r =>
+        let some cfg := cfgOpt | throw s!"line {r.line}: reply before config row"
+        let some tr := flows.get? r.flowId
+          | throw s!"line {r.line}: unknown spray flow {r.flowId}"
+        require r.line (r.timeNs ≥ tr.lastTimeNs) s!"non-monotone timestamp on flow {r.flowId}"
+        let some (choice, rank) := sent.get? (r.flowId, r.ordinal)
+          | throw s!"line {r.line}: no matching send on flow {r.flowId} ord {r.ordinal}"
+        require r.line (r.choice == choice && r.rank == rank)
+          s!"reply differs from send on flow {r.flowId} ord {r.ordinal}"
+        let some path :=
+            cfg.fabric.feedbackSwitchPath cfg.config.mode cfg.seed tr.flowKey tr.srcSw tr.dstSw choice
+          | throw s!"line {r.line}: invalid reply path"
+        require r.line (r.switchPath == path)
+          s!"reply switch path mismatch on flow {r.flowId} ord {r.ordinal}"
+        sent := sent.erase (r.flowId, r.ordinal)
+        flows := flows.insert r.flowId { tr with lastTimeNs := r.timeNs }
   if cfgOpt.isNone then throw "spray trace missing config row"
   if !sawSend then throw "spray trace missing send rows"
   pure ()

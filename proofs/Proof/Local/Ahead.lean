@@ -156,11 +156,10 @@ inductive Lends (F : Nat → Moving) (hs hs' : scalar.HostStore) (i : Usize) : L
     rw [H.indices, E.index] at c
     cases a; cases c
     have full := H.full _ _ E.state
-    cases s with
-    | mk f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 pfc f12 f13 f14 f15 f16 =>
+    obtain ⟨base, pfc, rfl⟩ := host_link s
     cases pfc with
-    | none => exact .bare (s := ⟨f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, none, f12, f13, f14, f15, f16⟩) ⟨E, _, E'⟩ H full
-    | some l => exact .link (s := ⟨f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, none, f12, f13, f14, f15, f16⟩) (l := l) ⟨E, _, E'⟩ H full
+    | none => exact .bare (s := base) ⟨E, _, E'⟩ H full
+    | some l => exact .link (s := base) (l := l) ⟨E, _, E'⟩ H full
 
 /-- Both stores take back a host. `F'` may name more records of this host. -/
 theorem HostRows.give {F' : Nat → Moving} {s j b b'} {v v' : image.HostState} {j'} (H : HostRows F hs hs') (G : Given F hs hs' i s j b b') (other : ∀ m, m ≠ i.val → F' m = F m)

@@ -73,6 +73,22 @@ mutate_first "$reno_recovery" Reno duplicate_ack before_dupacks 2 \
 mutate_first "$cubic_compiled" CUBIC duplicate_ack before_dupacks 2 \
   after_w_max_scaled 1 "$results_dir/semantic_bad_cubic_w_max.csv"
 
+# An expiry in recovery saves 4.2 segments, excluding the inflation to 14.2.
+mutate_first "$trace_dir/cubic-expiry-tcp-events.csv" CUBIC timeout before_phase fast_recovery \
+  after_w_last_max_scaled 14200000000 "$results_dir/inflated_prior.csv"
+# Expiring again on the same byte keeps the saved window and threshold.
+mutate_first "$trace_dir/cubic-flight-tcp-events.csv" CUBIC timeout before_phase slow_start \
+  after_w_last_max_scaled 1000000000 "$results_dir/replaced_prior.csv"
+mutate_first "$trace_dir/reno-repeat-tcp-events.csv" Reno timeout before_cwnd_bytes 1460 \
+  after_ssthresh_bytes 2920 "$results_dir/repeat_bytes.csv"
+mutate_first "$results_dir/repeat_bytes.csv" Reno timeout before_cwnd_bytes 1460 \
+  after_ssthresh_scaled 2000000000 "$results_dir/repeated_cut.csv"
+# The ordinary timeout had seven segments in flight but a window of 5.6.
+mutate_first "$trace_dir/cubic-flight-tcp-events.csv" CUBIC timeout before_phase congestion_avoidance \
+  after_ssthresh_bytes 7154 "$results_dir/flight_bytes.csv"
+mutate_first "$results_dir/flight_bytes.csv" CUBIC timeout before_phase congestion_avoidance \
+  after_ssthresh_scaled 4900000000 "$results_dir/unbounded_flight.csv"
+
 mutate_first "$reno_recovery" Reno new_ack "" "" \
   time_ns 18446744073709551616 "$results_dir/time_u64_overflow.csv"
 mutate_first "$cubic_recovery" CUBIC new_ack "" "" \
@@ -131,6 +147,10 @@ for trace in "${traces[@]}"; do
 done
 run_case semantic_bad_recovery_high 1 "$results_dir/semantic_bad_recovery_high.csv"
 run_case semantic_bad_cubic_w_max 1 "$results_dir/semantic_bad_cubic_w_max.csv"
+run_case inflated_prior 1 "$results_dir/inflated_prior.csv"
+run_case replaced_prior 1 "$results_dir/replaced_prior.csv"
+run_case repeated_cut 1 "$results_dir/repeated_cut.csv"
+run_case unbounded_flight 1 "$results_dir/unbounded_flight.csv"
 run_case time_u64_overflow 2 "$results_dir/time_u64_overflow.csv"
 run_case rtt_u64_overflow 2 "$results_dir/rtt_u64_overflow.csv"
 run_case epoch_u64_overflow 2 "$results_dir/epoch_u64_overflow.csv"

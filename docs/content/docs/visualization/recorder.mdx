@@ -85,7 +85,7 @@ target/release/days-viz record configs/viz/abilene.toml --backend scalar --out a
 ```
 
 ```text
-record=days_viz run_id=5209137731035686571 endpoint=Scalar windows=scalar bytes=721656 out=abilene.dvz
+record=days_viz run_id=5930224799663059684 endpoint=Scalar windows=scalar bytes=699712 out=abilene.dvz
 ```
 
 Each offline recording draws a fresh random `run_id`, so two recordings of the same run differ only in that header field.
@@ -122,7 +122,7 @@ The Full capture records scheduler decisions, so the recorder checks the image b
 - A switch queue with a WFQ, WRR or DRR scheduler must use TailDrop with a positive packet capacity. WFQ is limited to four classes (`WFQ Full diagnostics exceed four classes`).
 - The recorder estimates the largest variable payload one event can add, from the scheduler state, the PFC controllers per controlled link and the stage dependencies. It subtracts one record per local stage dependency from 128 MiB and divides the rest by that estimate. The run's event count must not exceed the result (`Full diagnostics exceed the variable storage budget`).
 
-A refusal starts with `unsupported offline export` and names the limit. For example, `configs/viz/globe.toml` has 7,783 rounds:
+A refusal starts with `unsupported offline export` and names the limit. For example, `configs/viz/globe.toml` takes 4,216 rounds on four CPU workers and exceeds the round limit.
 
 ```text
 days-viz: unsupported offline export: exceeds 4096 rounds or 1048576 link samples

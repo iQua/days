@@ -58,7 +58,6 @@ fn valid_image() -> SimulationImage {
                 generators: vec![],
                 stages: Vec::new(),
                 tcp_receivers: days_executor::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -77,7 +76,6 @@ fn valid_image() -> SimulationImage {
                 generators: vec![],
                 stages: Vec::new(),
                 tcp_receivers: days_executor::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -310,7 +308,6 @@ fn empty_host_state(egress_link: LinkId) -> HostState {
         generators: vec![],
         stages: vec![],
         tcp_receivers: days_executor::TcpReceivers::new(),
-        dcqcn_receivers: None,
         roce_receivers: None,
         roce_selective: None,
         swift_receivers: None,
@@ -926,8 +923,8 @@ fn drr_frame_bound_includes_waiters_until_they_enter_service() {
 #[test]
 fn drr_class_order_precedes_a_later_frame_and_follows_the_sources() {
     use days_executor::{
-        FlowGeneratorKind, FlowGeneratorState, GeneratorFeedbackState, GeneratorStatus,
-        RateGenerator, ScheduledEmission,
+        ConstantGenerator, FlowGeneratorKind, FlowGeneratorState, GeneratorFeedbackState,
+        GeneratorStatus, GeneratorTermination, ScheduledEmission,
     };
 
     let mut image = valid_image();
@@ -960,54 +957,41 @@ fn drr_class_order_precedes_a_later_frame_and_follows_the_sources() {
         "switch node NodeId(1) queue 0 DRR class 1 cannot accumulate enough deficit for a 3-byte packet without overflowing"
     );
 
-    // The rate source has emitted one three-byte packet but records only one byte. Each source is
-    // checked before the switch ports, whose frame bounds read its counts.
+    // The constant source has emitted one three-byte packet but records only one byte.
+    // Its counts are checked before the switch ports read them to bound frame sizes.
     image.initial_events[0].kind = EventKind::RemoteArrival;
     image.initial_events[0].key.phase = event_phase(EventKind::RemoteArrival);
     image.initial_events[0].target = SWITCH;
-    let token = PayloadId(6);
-    image.initial_packets.push(PacketDescriptor {
-        id: token,
-        ..image.initial_packets[0]
-    });
-    event.kind = EventKind::PacingTimer;
-    event.key.phase = event_phase(event.kind);
-    event.key.origin_seq = 2;
-    event.payload = token;
-    image.initial_events.push(event);
     let host = &mut image.host_states[0];
-    host.next_payload_seq = 3;
-    host.next_origin_seq = 3;
+    host.next_payload_seq = 2;
+    host.next_origin_seq = 2;
     host.generators.push(FlowGeneratorState {
         flow: second_flow,
         packets_emitted: 1,
         bytes_emitted: 1,
         rng_state: 7,
         next_emission: ScheduledEmission {
-            status: GeneratorStatus::Blocked,
+            status: GeneratorStatus::Finished,
             departure_time_ns: 0,
-            payload: token,
+            payload: PayloadId(0),
         },
         feedback: GeneratorFeedbackState {
             arrivals: 0,
             outstanding_bytes: 0,
             unacknowledged_bytes: 0,
         },
-        kind: FlowGeneratorKind::Rate(RateGenerator {
-            first_pacing_time_ns: 0,
-            pacing_interval_ns: 1,
+        kind: FlowGeneratorKind::Constant(ConstantGenerator {
+            first_departure_ns: 0,
+            interval_ns: 1,
             packet_size_bytes: 3,
-            total_bytes: 30,
-            rate_numerator_bits_per_second: 1,
-            rate_denominator: 1,
-            credit_quanta: 0,
+            termination: GeneratorTermination::Bytes(3),
         }),
     });
     for first in [1, u64::MAX] {
         set_quanta(&mut image, first);
         assert_eq!(
             rejection(&image, Backend::Scalar),
-            "flow FlowId(1) rate source records 1 emitted bytes, expected 3"
+            "flow FlowId(1) generator records 1 emitted bytes, expected 3"
         );
     }
 }
@@ -1902,7 +1886,7 @@ fn flow_table_refusals_keep_their_messages_and_precedence() {
     image.flows[0].feedback_priority = 3;
     refuses(
         &image,
-        "flow FlowId(0) feedback priority 3 differs from its priority 0, which only a DCQCN or RoCE flow may do",
+        "flow FlowId(0) feedback priority 3 differs from its priority 0, which only a RoCE flow may do",
     );
     image.flows[0].feedback_priority = 8;
     refuses(

@@ -1,5 +1,5 @@
-# Two queue pairs converge on host 0 over the four-switch line in
-# configs/dcqcn/dcqcn_multi_zero_xoff.toml. The 1 Gbps ports use PFC on class 0.
+# Two queue pairs converge on host 0 over a four-switch line.
+# The 1 Gbps ports use PFC on class 0.
 # The ECN threshold equals queue capacity, leaving PFC to control the bottleneck.
 # tests/roce_fixtures.rs checks for pauses and completion without drops, NACKs or timeouts.
 seed = 42

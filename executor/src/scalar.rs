@@ -2,7 +2,6 @@
 
 pub(crate) mod card;
 pub(crate) mod credit;
-mod dcqcn;
 mod host;
 pub(crate) mod hpcc;
 mod pfc;
@@ -31,7 +30,7 @@ use crate::fel::{
 };
 use crate::packet_store::{PacketStore, Resident, sort_by_payload};
 use crate::result::{RunParts, SprayParts, run_result};
-use crate::stage_index::{HostStageIndex, HostStageSlot, ProbedTable, StageScanProbe, stage_at};
+use crate::stage_index::{HostStageIndex, HostStageSlot, ProbedTable, StageScanProbe};
 use crate::{
     Event, EventKey, EventKind, FlowGeneratorKind, FlowId, GeneratorStatus, GeneratorTermination,
     HostState, LinkId, NodeDescriptor, NodeId, NodeKind, PacketDescriptor, PacketKind, PayloadId,
@@ -164,7 +163,7 @@ pub struct DiagnosticPlanes {
     pub tcp_transitions: Vec<TcpTransitionRecord>,
     /// Exact RED/ECN enqueue transitions retained in full observation mode.
     pub aqm_transitions: Vec<AqmTransitionRecord>,
-    /// Exact rate/PFC/DRR/WRR/collective transitions retained in full observation mode.
+    /// Queue-pair, DCQCN, switch, PFC and collective records retained in full observation mode.
     pub mechanism_transitions: Vec<crate::MechanismTransitionRecord>,
 }
 
@@ -565,14 +564,6 @@ struct HostPort<'a> {
     in_service: Option<PayloadId>,
     tx_ready_pending: &'a mut bool,
     next_origin_seq: &'a mut u64,
-}
-
-/// The source a pacing token belongs to when the token does not name its own transition.
-#[derive(Clone, Copy)]
-enum TickSource {
-    Compute,
-    Dcqcn,
-    Rate,
 }
 
 /// The collective progress one event produced, taken by flow in push order.
@@ -1254,7 +1245,9 @@ fn retire_timers<H, M: TimerSearch>(
     Ok(())
 }
 
-#[inline]
+// Called for every transition, even when no child was produced. Inlining lets the
+// event loop skip the call and the slice setup for an empty batch.
+#[inline(always)]
 fn insert_children<H: PendingHeap, M: TimerMap>(
     events: &mut ScalarFutureEvents<H, M>,
     children: &[Event],
@@ -2686,8 +2679,8 @@ impl<'image> TransitionState<'image> {
     #[allow(clippy::question_mark)]
     #[cold]
     #[inline(never)]
-    fn spray_decoded_data_path(&self, packet: PacketDescriptor) -> Option<crate::DecodedPath> {
-        if !packet.kind.is_data() {
+    fn spray_decoded_path(&self, packet: PacketDescriptor) -> Option<crate::DecodedPath> {
+        if !crate::validate::spray::packet_needs_spray_choice(packet.kind) {
             return None;
         }
         let (Some(plan), Some(runtime)) = (&self.image.spray, &self.spray) else {
@@ -2722,7 +2715,8 @@ impl<'image> TransitionState<'image> {
         ) else {
             return None;
         };
-        crate::spray::decode_path_links(fabric, sf.src_slot as usize, sf.dst_slot as usize, rank)
+        let (src, dst) = sf.slots(!packet.kind.is_data());
+        crate::spray::decode_path_links(fabric, src, dst, rank)
     }
 
     pub(crate) fn packet_egress_link(
@@ -2731,8 +2725,12 @@ impl<'image> TransitionState<'image> {
         node: NodeId,
     ) -> Result<Option<LinkId>, ExecutionError> {
         let flow = self.flow(packet.flow)?;
-        let sprayed = self.spray_decoded_data_path(packet);
+        let sprayed = match &self.image.spray {
+            Some(_) => self.spray_decoded_path(packet),
+            None => None,
+        };
         let (route, terminal) = match &sprayed {
+            Some(path) if !packet.kind.is_data() => (&path.links[..path.len as usize], flow.source),
             Some(path) => (&path.links[..path.len as usize], flow.target),
             None if packet.kind.is_data() => (&flow.route[..], flow.target),
             None => (&flow.reverse_route[..], flow.source),
@@ -3121,33 +3119,6 @@ impl<'image> TransitionState<'image> {
             next_origin_seq: &mut state.next_origin_seq,
         };
         Ok((port, &mut state.sourced_packets))
-    }
-
-    /// The source that ticks for `flow` at this host and the position of the flow's first owner,
-    /// which every handler uses. An error if the host has no sender for `flow`.
-    #[inline(always)]
-    fn tick_owner(
-        &mut self,
-        node: NodeDescriptor,
-        flow: FlowId,
-    ) -> Result<(TickSource, usize), ExecutionError> {
-        let state_slot = self.local_state_slot(node)?;
-        let Some((state, slot)) = self.hosts.entry_mut(state_slot) else {
-            return Err(ExecutionError::InvalidStateSlot {
-                node: node.id,
-                kind: node.kind,
-                state_slot: node.state_slot,
-            });
-        };
-        let owners = slot.parts_mut().0.generators_of(flow);
-        if owners.is_empty() {
-            return Err(ExecutionError::UnknownGenerator {
-                node: node.id,
-                flow,
-            });
-        }
-        let source = tick_source(owners, &state.generators, &state.stages);
-        Ok((source, owners[0].1))
     }
 
     /// The stage view of a host, and the host's stage index, borrowed disjointly.
@@ -3632,7 +3603,7 @@ impl<'image> TransitionState<'image> {
         }
     }
 
-    /// A packet's PFC class: its flow's priority, or the flow's feedback class for a CNP, ACK or
+    /// A packet's PFC class: its flow's priority, or the flow's feedback class for an ACK or
     /// NACK (`FlowDescriptor::packet_priority`).
     #[cfg(debug_assertions)]
     fn packet_pfc_class(&self, packet: PacketDescriptor) -> Result<usize, ExecutionError> {
@@ -3759,7 +3730,7 @@ impl<'image> TransitionState<'image> {
     ) -> Result<PacketStep, ExecutionError> {
         let flow = self.flow(packet.flow)?;
         let sprayed = if SPRAY {
-            self.spray_decoded_data_path(packet)
+            self.spray_decoded_path(packet)
         } else {
             None
         };
@@ -3817,11 +3788,12 @@ impl<'image> TransitionState<'image> {
         egress: Option<LinkId>,
     ) -> Result<Option<LinkId>, ExecutionError> {
         let sprayed = if SPRAY {
-            self.spray_decoded_data_path(packet)
+            self.spray_decoded_path(packet)
         } else {
             None
         };
         let (route, terminal) = match &sprayed {
+            Some(path) if !packet.kind.is_data() => (&path.links[..path.len as usize], flow.source),
             Some(path) => (&path.links[..path.len as usize], flow.target),
             None if packet.kind.is_data() => (&flow.route[..], flow.target),
             None => (&flow.reverse_route[..], flow.source),
@@ -3847,7 +3819,7 @@ impl<'image> TransitionState<'image> {
         egress: LinkId,
     ) -> Result<NodeId, ExecutionError> {
         if SPRAY {
-            if let Some(decoded) = self.spray_decoded_data_path(packet) {
+            if let Some(decoded) = self.spray_decoded_path(packet) {
                 let flow = self.flow(packet.flow)?;
                 let route = &decoded.links[..decoded.len as usize];
                 return self.next_lp(flow, packet.kind, route, egress);
@@ -3920,14 +3892,6 @@ impl<'image> TransitionState<'image> {
         };
         packet.source_time_ns = Some(time_ns);
         Ok(packet.descriptor)
-    }
-
-    fn set_source_time(&mut self, payload: PayloadId, time_ns: u64) -> Result<(), ExecutionError> {
-        let Some(packet) = self.packets.get_mut(&payload) else {
-            return Err(ExecutionError::UnknownPacket(payload));
-        };
-        packet.source_time_ns = Some(time_ns);
-        Ok(())
     }
 
     fn start_transmission(
@@ -4051,47 +4015,6 @@ fn descriptors(packets: &[ResidentPacket]) -> Vec<PacketDescriptor> {
         i += 1;
     }
     descriptors
-}
-
-/// Predict one tick without accruing its credit. DCQCN validation requires denominator one,
-/// so both products fit in u128, including for a short final packet.
-fn dcqcn_tick_status(rate: &crate::RateGenerator, size_bytes: u64) -> GeneratorStatus {
-    let tick =
-        u128::from(rate.rate_numerator_bits_per_second) * u128::from(rate.pacing_interval_ns);
-    let cost = u128::from(size_bytes) * 8 * 1_000_000_000;
-    if rate
-        .credit_quanta
-        .checked_add(tick)
-        .is_some_and(|credit| credit >= cost)
-    {
-        GeneratorStatus::Scheduled
-    } else {
-        GeneratorStatus::Blocked
-    }
-}
-
-/// Credit quanta per bit of a paced packet: `rate_denominator * 10^9`.
-///
-/// The rate and DCQCN pacers, and the RoCE queue-pair pacer, share this arithmetic: one tick adds
-/// [`pacing_tick_credit`] quanta, and a packet is emitted when the credit covers
-/// [`paced_packet_cost`]. Every expression is exact in `u128`; `None` is an overflow.
-#[inline(always)]
-pub(crate) fn pacing_credit_scale(rate_denominator: u64) -> Option<u128> {
-    u128::from(rate_denominator).checked_mul(1_000_000_000)
-}
-
-/// Credit quanta one pacing tick adds: `rate_bps * pacing_interval_ns`.
-#[inline(always)]
-pub(crate) fn pacing_tick_credit(rate_bps: u64, pacing_interval_ns: u64) -> Option<u128> {
-    u128::from(rate_bps).checked_mul(u128::from(pacing_interval_ns))
-}
-
-/// Credit quanta a packet of `size_bytes` costs at `scale` quanta per bit.
-#[inline(always)]
-pub(crate) fn paced_packet_cost(size_bytes: u64, scale: u128) -> Option<u128> {
-    u128::from(size_bytes)
-        .checked_mul(8)
-        .and_then(|bits| bits.checked_mul(scale))
 }
 
 pub(crate) fn scheduler_class(flow: FlowId, class_count: usize) -> Option<usize> {
@@ -4395,7 +4318,7 @@ fn allocate_payload_id(source: NodeId, node_count: u64, sequence: u64) -> Option
     PayloadId::from_node_sequence(source, node_count, sequence)
 }
 
-/// A transition of a DCQCN flow or queue pair at exclusive bound `bound` first
+/// A transition of a queue pair with DCQCN at exclusive bound `bound` first
 /// applies its controller's due rate-increase and rate-decrease instants. Returns the controller
 /// before and what was applied, or `None` when nothing was due (the common case: one comparison)
 /// or the flow is complete and its controller frozen.
@@ -4446,7 +4369,7 @@ std::thread_local! {
         const { std::cell::Cell::new(ControlInsertScans { inserts: 0, inspected: 0, deepest_queue: 0 }) };
 }
 
-/// Work to enqueue RoCE ACKs, RoCE NACKs and DCQCN CNPs on this thread.
+/// Work to enqueue RoCE ACKs and NACKs on this thread.
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -4664,45 +4587,6 @@ fn source_view<'a>(
     }
 }
 
-/// The source that ticks among the owners of a flow. Even on unchecked duplicate flows, any compute
-/// stage takes precedence, then any DCQCN sender.
-#[inline(always)]
-fn tick_source(
-    owners: &[(FlowId, usize)],
-    generators: &[crate::FlowGeneratorState],
-    stages: &[Option<crate::CollectiveStage>],
-) -> TickSource {
-    let mut compute = false;
-    let mut dcqcn = false;
-    let mut i = 0;
-    while i < owners.len() {
-        let position = owners[i].1;
-        compute = compute || is_compute(stage_at(stages, position));
-        dcqcn = dcqcn || is_dcqcn(&generators[position].kind);
-        i += 1;
-    }
-    if compute {
-        TickSource::Compute
-    } else if dcqcn {
-        TickSource::Dcqcn
-    } else {
-        TickSource::Rate
-    }
-}
-
-#[inline(always)]
-fn is_compute(stage: Option<crate::CollectiveStage>) -> bool {
-    match stage {
-        Some(stage) => matches!(stage.role, crate::StageRole::Compute(_)),
-        None => false,
-    }
-}
-
-#[inline(always)]
-fn is_dcqcn(kind: &FlowGeneratorKind) -> bool {
-    matches!(kind, FlowGeneratorKind::Dcqcn(_))
-}
-
 /// The slot of the queue that feeds `link`, or the number of queues.
 fn egress_slot(queues: &[crate::SwitchQueueState], link: LinkId) -> usize {
     let mut slot = 0;
@@ -4804,13 +4688,6 @@ trait OfFlow {
 }
 
 impl OfFlow for crate::RoceReceiverState {
-    #[inline(always)]
-    fn flow(&self) -> FlowId {
-        self.flow
-    }
-}
-
-impl OfFlow for crate::DcqcnReceiverState {
     #[inline(always)]
     fn flow(&self) -> FlowId {
         self.flow
@@ -4954,7 +4831,7 @@ mod tests {
     }
 
     #[test]
-    fn scalar_run_and_dispatch_count_use_the_inlined_pop() {
+    fn scalar_run_and_dispatch_count_inline_event_removal_and_insertion() {
         let source = include_str!("scalar.rs")
             .split("#[cfg(test)]\nmod tests")
             .next()
@@ -4964,6 +4841,7 @@ mod tests {
         // The unobserved counting loop must have no progress poll per event.
         assert!(source.contains("|_, _, _| count += 1,"));
         assert!(source.contains("if HOT_POP {\n            events.pop_hot()"));
+        assert!(source.contains("#[inline(always)]\nfn insert_children<"));
     }
 
     /// TCP and RoCE both call `record_inbound_progress`. Force it inline so a TCP data arrival at a

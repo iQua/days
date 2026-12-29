@@ -175,7 +175,7 @@ fn standalone_schemas() {
             "days_collective_check",
             "collective_compute_chain_executor_accept.csv",
         ),
-        ("days_dcqcn_check", "dcqcn_single_flow_ticks_accept.csv"),
+        ("days_dcqcn_check", "dcqcn_qp_timeout_accept.csv"),
     ] {
         check(binary, &[path], &[]);
     }
@@ -207,7 +207,6 @@ fn legacy_control_and_cross_layer_schemas() {
 #[test]
 fn mechanism_schemas() {
     for (mode, path) in [
-        ("rate", "rate_executor_accept.csv"),
         ("pfc", "pfc_executor_accept.csv"),
         ("drr", "drr_executor_accept.csv"),
         ("wrr", "wrr_executor_accept.csv"),
@@ -252,14 +251,6 @@ fn transport_and_companion_schemas() {
     .unwrap();
     fs::write(&collective, header.lines().next().unwrap()).unwrap();
     let collective = collective.to_str().unwrap();
-    let cnp = dir.path().join("cnp.csv");
-    fs::write(&cnp, "time_ns,flow_id,payload\n").unwrap();
-    let cnp = cnp.to_str().unwrap();
-    check(
-        "days_dcqcn_check",
-        &["trace", "dcqcn_qp_timeout_accept.csv", cnp],
-        &[cnp],
-    );
     check(
         ROCE,
         &[

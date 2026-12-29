@@ -45,7 +45,6 @@ fn host(generator: FlowGeneratorState, stage: Option<CollectiveStage>) -> HostSt
         generators: vec![generator],
         stages: stage.map_or_else(Vec::new, |stage| vec![Some(stage)]),
         tcp_receivers: days_executor::TcpReceivers::new(),
-        dcqcn_receivers: None,
         roce_receivers: None,
         roce_selective: None,
         swift_receivers: None,

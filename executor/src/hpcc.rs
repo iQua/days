@@ -312,13 +312,19 @@ pub const fn feedback_wire_bytes(
     }
 }
 
+/// Frame cost in bits scaled by the nanoseconds per second. The product fits in u128
+/// for every u64 packet length. RoCE and HPCC divide it by the sender rate.
+const fn paced_packet_cost(size_bytes: u64) -> u128 {
+    (size_bytes as u128) * (BITS_PER_BYTE_NS as u128)
+}
+
 /// Line-rate pacing interval `ceil(wire_mtu * 8 * 10^9 / max_rate_bps)`.
 #[allow(clippy::manual_div_ceil)]
 pub const fn pacing_interval_ns(wire_mtu: u64, max_rate_bps: u64) -> Option<u64> {
     if wire_mtu == 0 || max_rate_bps == 0 {
         return None;
     }
-    let num = (wire_mtu as u128) * (BITS_PER_BYTE_NS as u128);
+    let num = paced_packet_cost(wire_mtu);
     let denom = max_rate_bps as u128;
     let period = (num + denom - 1) / denom;
     if period > (u64::MAX as u128) {

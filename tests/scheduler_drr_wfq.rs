@@ -120,6 +120,10 @@ pkt_size_dist = {{ type = "Uniform", low = {size}, high = {size} }}"#
     };
     assert_eq!(run.summary.received_packets, packets.len() as u128);
 
+    departure_order(run)
+}
+
+fn departure_order(run: RunResult) -> Vec<u64> {
     // Each packet departs first from its source and then from the shared switch.
     let mut packets = run.observed_packets;
     packets.sort_by_key(|packet| {
@@ -135,6 +139,26 @@ pkt_size_dist = {{ type = "Uniform", low = {size}, high = {size} }}"#
 fn drr_star_refill_starts_with_a_fresh_quantum() {
     let packets = [(100, 0), (1500, 0), (800, 500), (1500, 600), (800, 501)];
     assert_eq!(star_departures("DRR", 2, &packets), [0, 1, 2, 3, 4]);
+}
+
+#[test]
+fn drr_eight_to_one_serves_the_late_class_after_one_visit() {
+    let image = compile_config("tests/fixtures/drr_eight_to_one.toml").unwrap();
+    let order = departure_order(check_drr(&image, None));
+    // 12,000 bytes buy eight large packets, 1,500 buy three small ones.
+    assert_eq!(
+        order.iter().map(|id| id % 2).collect::<Vec<_>>(),
+        [
+            0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0
+        ]
+    );
+}
+
+#[test]
+fn drr_credit_peek_matches_service_at_a_cut_and_at_drain() {
+    let image = compile_config("tests/fixtures/drr_credit.toml").unwrap();
+    assert!(!check_drr(&image, Some(12_000)).pending_events.is_empty());
+    assert_eq!(check_drr(&image, None).summary.received_packets, 30);
 }
 
 #[test]

@@ -163,11 +163,10 @@ pub use hpcc::{
 pub use image::{
     CREDIT_RETURN_FRAME_BYTES, CollectiveAlgorithm, CollectiveChannelPolicy, CollectiveChunkPolicy,
     CollectivePhase, CollectiveStage, CollectiveStageIdentity, ComputeStage, ConstantGenerator,
-    CreditEgressState, CreditIngressState, CreditQueueState, CreditReturnHeader, DcqcnCnpHeader,
-    DcqcnGenerator, DcqcnReceiverState, EcnCodepoint, FlowDescriptor, FlowGeneratorKind,
-    FlowGeneratorState, GeneratorFeedbackState, GeneratorStatus, GeneratorTermination,
-    HostLinkExtra, HostPfcState, HostState, LinkDescriptor, NodeDescriptor, PacketDescriptor,
-    PacketKind, PfcHeader, PfcIngressState, PfcQueueState, RateGenerator, RemoteChannel,
+    CreditEgressState, CreditIngressState, CreditQueueState, CreditReturnHeader, EcnCodepoint,
+    FlowDescriptor, FlowGeneratorKind, FlowGeneratorState, GeneratorFeedbackState, GeneratorStatus,
+    GeneratorTermination, HostLinkExtra, HostPfcState, HostState, LinkDescriptor, NodeDescriptor,
+    PacketDescriptor, PacketKind, PfcHeader, PfcIngressState, PfcQueueState, RemoteChannel,
     RoceAckHeader, RoceCongestionControl, RoceDataHeader, RoceGenerator, RoceNackMark,
     RoceNackReason, RoceNsccAckHeader, RocePacer, RoceReceiverState, RoceSelectiveNackHeader,
     RoceTrimmedHeader, ScheduledEmission, SeededCollective, SimulationImage, StageDependencies,
@@ -180,11 +179,10 @@ pub use mechanism_trace::{
     CollectiveActivationCause, CollectiveProgressRecord, CollectiveStageKind, CollectiveTraceError,
     DrrTransitionRecord, FifoTransitionKind, FifoTransitionRecord, MechanismTraceError,
     MechanismTransitionRecord, PfcControlAction, PfcControlTransitionRecord, PfcOccupancyAction,
-    PfcThresholdTransitionRecord, RateReplayConfig, RateReplayState, RateTransitionRecord,
-    SchedulerPacket, SchedulerTraceError, SpTransitionKind, SpTransitionRecord, WfqQueuedPacket,
-    WfqReplayState, WfqTransitionKind, WfqTransitionRecord, WrrTransitionRecord,
-    collective_transitions_csv, dcqcn_cnp_arrivals_csv, dcqcn_transitions_csv, drr_transitions_csv,
-    fifo_transitions_csv, pfc_transitions_csv, rate_transitions_csv, roce_receiver_transitions_csv,
+    PfcThresholdTransitionRecord, SchedulerPacket, SchedulerTraceError, SpTransitionKind,
+    SpTransitionRecord, WfqQueuedPacket, WfqReplayState, WfqTransitionKind, WfqTransitionRecord,
+    WrrTransitionRecord, collective_transitions_csv, dcqcn_transitions_csv, drr_transitions_csv,
+    fifo_transitions_csv, pfc_transitions_csv, roce_receiver_transitions_csv,
     roce_selective_receiver_transitions_csv, roce_selective_sender_transitions_csv,
     roce_sender_transitions_csv, sp_transitions_csv, wfq_transitions_csv, wrr_transitions_csv,
 };
@@ -266,8 +264,8 @@ pub use tcp_trace::{TcpTraceError, tcp_transitions_csv};
 pub use time::{TimeError, link_arrival_time_ns, serialization_time_ns};
 pub use validate::spray::observed_route;
 pub use validate::{
-    Backend, RateSourceLookahead, RunImage, ValidatedImage, ValidationError, pfc_line_rate_bytes,
-    pfc_required_headroom_bytes, rate_source_lookahead, validate,
+    Backend, RunImage, ValidatedImage, ValidationError, pfc_line_rate_bytes,
+    pfc_required_headroom_bytes, validate,
 };
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]

@@ -1,5 +1,7 @@
 # Eight TCP flows of 32 KiB, 10 ns apart, send to host 0 through one switch port with 12 packets of
 # buffer. After a retransmission timeout one window has several holes, with Reno and with CUBIC.
+# tests/tcp_witness/loss.rs varies the queue, delay and flow length to lose a retransmission,
+# expire the timer twice on one segment and leave data from a previous recovery in flight.
 seed = 51001
 duration = 20.0
 threading = "single"

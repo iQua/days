@@ -125,7 +125,6 @@ fn join_two_windows(prefix: &Path, suffix: &Path, out: &Path) {
         "ledger",
         "tcp",
         "tcp_receivers",
-        "dcqcn_receivers",
         "roce_receivers",
         "controllers",
         "roce",

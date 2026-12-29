@@ -221,7 +221,6 @@ fn generator_image(termination: GeneratorTermination) -> SimulationImage {
                 }],
                 stages: Vec::new(),
                 tcp_receivers: days_executor::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -240,7 +239,6 @@ fn generator_image(termination: GeneratorTermination) -> SimulationImage {
                 generators: vec![],
                 stages: Vec::new(),
                 tcp_receivers: days_executor::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -543,7 +541,6 @@ fn reverse_switch_feedback_image() -> SimulationImage {
                 }],
                 stages: Vec::new(),
                 tcp_receivers: days_executor::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -562,7 +559,6 @@ fn reverse_switch_feedback_image() -> SimulationImage {
                 generators: vec![],
                 stages: Vec::new(),
                 tcp_receivers: days_executor::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -708,7 +704,6 @@ fn fifo_taildrop_image() -> SimulationImage {
                 generators: vec![],
                 stages: Vec::new(),
                 tcp_receivers: days_executor::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -727,7 +722,6 @@ fn fifo_taildrop_image() -> SimulationImage {
                 generators: vec![],
                 stages: Vec::new(),
                 tcp_receivers: days_executor::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -904,7 +898,6 @@ fn backlog_drain_image() -> SimulationImage {
                 }],
                 stages: Vec::new(),
                 tcp_receivers: days_executor::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -923,7 +916,6 @@ fn backlog_drain_image() -> SimulationImage {
                 generators: vec![],
                 stages: Vec::new(),
                 tcp_receivers: days_executor::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -1052,7 +1044,6 @@ fn uneven_multi_lp_backlog_image() -> SimulationImage {
                 }],
                 stages: Vec::new(),
                 tcp_receivers: days_executor::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -1071,7 +1062,6 @@ fn uneven_multi_lp_backlog_image() -> SimulationImage {
                 generators: vec![],
                 stages: Vec::new(),
                 tcp_receivers: days_executor::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -1195,7 +1185,6 @@ fn long_flight_backlog_image() -> SimulationImage {
                 generators: vec![],
                 stages: Vec::new(),
                 tcp_receivers: days_executor::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -1214,7 +1203,6 @@ fn long_flight_backlog_image() -> SimulationImage {
                 generators: vec![],
                 stages: Vec::new(),
                 tcp_receivers: days_executor::TcpReceivers::new(),
-                dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
                 swift_receivers: None,
@@ -2479,35 +2467,13 @@ fn metal_final_bytes_emission_does_not_compute_an_unused_overflowing_successor()
 }
 
 #[test]
-fn insufficient_pacing_credit_rearms_the_same_packet() {
+fn a_pacing_timer_without_an_owner_is_rejected() {
     let mut image = generator_image(GeneratorTermination::Bytes(2));
     image.host_states[0].generators.clear();
     let event = &mut image.initial_events[0];
     event.kind = EventKind::PacingTimer;
     event.key.phase = event_phase(event.kind);
     admission::reject(&image, "PacingTimer has no matching generator");
-
-    // A real insufficient-credit tick rearms the same packet with an owner.
-    let mut fresh = generator_image(GeneratorTermination::Bytes(2));
-    let generator = &mut fresh.host_states[0].generators[0];
-    generator.kind = FlowGeneratorKind::Rate(days_executor::RateGenerator {
-        first_pacing_time_ns: 0,
-        pacing_interval_ns: 1,
-        packet_size_bytes: 2,
-        total_bytes: 2,
-        rate_numerator_bits_per_second: 8_000_000_000,
-        rate_denominator: 1,
-        credit_quanta: 0,
-    });
-    generator.next_emission.status = GeneratorStatus::Blocked;
-    fresh.initial_events[0].kind = EventKind::PacingTimer;
-    fresh.initial_events[0].key.phase = event_phase(EventKind::PacingTimer);
-    let prefix = admission::checkpoint(fresh, 1);
-    assert_eq!(prefix.initial_events[0].kind, EventKind::PacingTimer);
-    assert_eq!(prefix.initial_packets, image.initial_packets);
-    let drained = admission::resume(&prefix, None);
-    assert_eq!(drained.summary.received_packets, 1);
-    assert!(drained.pending_events.is_empty());
 }
 
 #[cfg(feature = "viz")]

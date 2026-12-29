@@ -10,7 +10,10 @@ use days_executor::{Backend, CpuConfig, CpuRoundRecords, run_cpu, run_scalar_rou
 const LEGACY: [(&str, &str); 6] = [
     ("leanguard_aqm.toml", "unsupported explicit flow IDs"),
     ("leanguard_cubic.toml", "unsupported source routing"),
-    ("leanguard_dcqcn.toml", "unknown field `ecn_threshold`"),
+    (
+        "leanguard_dcqcn.toml",
+        r#"Use flow_type = "RoCE" with congestion_control = "dcqcn""#,
+    ),
     ("leanguard_drr.toml", "unsupported explicit flow IDs"),
     ("leanguard_pfc.toml", "PFC refresh/drain timers"),
     ("leanguard_wfq.toml", "unsupported explicit flow IDs"),
@@ -37,11 +40,10 @@ fn validation_corpus_requires_every_current_scenario_on_both_devices() {
     };
     for (dir, count, required) in [
         ("ci", 1, "executor_smoke.toml"),
-        ("dcqcn", 8, "dcqcn_single_flow_pfc.toml"),
         ("pfc", 1, "leanguard_pfc_executable.toml"),
         ("roce", 17, "roce_allgather_lossless.toml"),
         ("host_pfc", 4, "host_pfc_incast_lossless.toml"),
-        ("dcqcn_controller", 6, "dcqcn_mlx_coincident.toml"),
+        ("dcqcn_controller", 4, "dcqcn_mlx_coincident_qp.toml"),
         ("rail", 2, "rail_mini_roce.toml"),
         ("roce_windows", 1, "roce_long_flow_cutoff.toml"),
         ("roce_fixed_rate", 7, "roce_fixed_rate_mixed.toml"),

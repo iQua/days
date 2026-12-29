@@ -160,8 +160,6 @@ theorem host (h : image.HostState) :
   have generators := vec (c := image.FlowGeneratorState.Insts.CoreCloneClone) (fun _ => rfl) h.generators
   have stages := vec (c := core.option.Option.Insts.CoreCloneClone
     image.CollectiveStage.Insts.CoreCloneClone) (option fun _ => rfl) h.stages
-  have dcqcn : Copies (BoxSlice.Insts.CoreCloneClone image.DcqcnReceiverState.Insts.CoreCloneClone
-    core.clone.CloneGlobal) := boxed (a := core.clone.CloneGlobal) fun _ => rfl
   have roce : Copies (BoxSlice.Insts.CoreCloneClone image.RoceReceiverState.Insts.CoreCloneClone
     core.clone.CloneGlobal) := boxed (a := core.clone.CloneGlobal) fun _ => rfl
   have select : Copies (core.clone.CloneBox
@@ -170,7 +168,7 @@ theorem host (h : image.HostState) :
   have swift : Copies (core.clone.CloneBox image.SwiftHostReceivers.Insts.CoreCloneClone) := swiftHost
   refine ⟨q, ?_, same⟩
   simp [image.HostState.Insts.CoreCloneClone.clone, queue, generators, stages, receivers,
-    option dcqcn, option roce, option select, option swift, option pfc, option ids, lift,
+    option roce, option select, option swift, option pfc, option ids, lift,
     event.LinkId.Insts.CoreCloneClone.clone, core.clone.impls.CloneU64.clone,
     core.clone.impls.CloneBool.clone]
 

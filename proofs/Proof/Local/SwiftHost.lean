@@ -62,6 +62,7 @@ theorem table_read {h : scalar.HostStore} {k q : Usize} {r} (run : scalar.HostSt
 
 /-! ## The handlers -/
 
+set_option maxHeartbeats 1000000 in
 theorem swift_data_agree {header s} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (out : p.id.val ∉ waiting l)
     (bare : picked s p.id.val = none) (now : g.spray = s) :
     Agree (Step fun _ _ x y => Alongside n A o x y) (scalar.host.TransitionState.host_swift_data_arrival g n parent p header children) (scalar.host.TransitionState.host_swift_data_arrival l n parent p header children) := by

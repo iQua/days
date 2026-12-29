@@ -13,7 +13,6 @@ mod inventory;
 mod monitors;
 mod nvls;
 mod ownership;
-mod pacing;
 mod packets;
 mod partitions;
 mod pfc;
@@ -56,38 +55,6 @@ pub enum Backend {
     Cpu { workers: usize },
     Metal,
     Cuda,
-}
-
-/// Validator-derived lower bound between timer-clocked source emission opportunities.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RateSourceLookahead {
-    pub source: NodeId,
-    pub flow: crate::FlowId,
-    pub lower_bound_ns: u64,
-}
-
-/// Reports the per-source pacing bounds consumed by validation.
-pub fn rate_source_lookahead(image: &SimulationImage) -> Vec<RateSourceLookahead> {
-    image
-        .nodes
-        .iter()
-        .filter(|node| node.kind == NodeKind::Host)
-        .flat_map(|owner| {
-            image.host_states[owner.state_slot as usize]
-                .generators
-                .iter()
-                .filter_map(|generator| {
-                    let FlowGeneratorKind::Rate(rate) = generator.kind else {
-                        return None;
-                    };
-                    Some(RateSourceLookahead {
-                        source: owner.id,
-                        flow: generator.flow,
-                        lower_bound_ns: rate.pacing_interval_ns,
-                    })
-                })
-        })
-        .collect()
 }
 
 impl Backend {
@@ -907,7 +874,6 @@ fn validate_passes(
     drop(resident_packets);
     validate_service_event_consistency(image)?;
     control::validate_order(image, &pfc_ingresses, &actions, &future_work)?;
-    validate_counters(image, &future_work)?;
     validate_origin_sequences(image, &flow_index, &future_work, &actions, &credit_inflight)?;
     validate_payload_sequences(image, &flow_index, &future_work)?;
     if has_preloaded_arrivals {
@@ -929,7 +895,7 @@ fn validate_backend_capabilities(
     if !matches!(backend, Backend::Metal | Backend::Cuda) {
         return Ok(());
     }
-    // Metal and CUDA support DCQCN, RoCE, link and host PFC, separate feedback classes, TCP and
+    // Metal and CUDA support RoCE, link and host PFC, separate feedback classes, TCP and
     // RoCE collectives, compute stages and same-server notifications. Their join counters can
     // represent up to 65,535 local predecessors per stage. Skip the scan for images without joins.
     for stage in image
@@ -1028,9 +994,8 @@ fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(),
     // at its first lookup.
     let mut ascending = BTreeMap::<u32, bool>::new();
     let mut sender = |flow: &FlowDescriptor| {
-        // Only a DCQCN or RoCE receiver sends feedback that may ride its own class (a CNP, a RoCE
-        // ACK or NACK). A TCP ACK rides the data class. DCTCP also needs a TCP source,
-        // including for imported images that contain a descriptor without a generator.
+        // A queue pair can assign its ACKs and NACKs a separate class. TCP ACKs ride
+        // the data class. DCTCP needs a TCP source even in an imported image.
         if (flow.feedback_priority != flow.priority || flow.dctcp)
             && !node(image, flow.source)
                 .filter(|source| source.kind == NodeKind::Host)
@@ -1048,8 +1013,7 @@ fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(),
                         }
                         matches!(
                             generator.kind,
-                            FlowGeneratorKind::Dcqcn(_)
-                                | FlowGeneratorKind::Roce(_)
+                            FlowGeneratorKind::Roce(_)
                                 | FlowGeneratorKind::Swift(_)
                                 | FlowGeneratorKind::Hpcc(_)
                         )
@@ -1073,7 +1037,7 @@ fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(),
                 )));
             }
             return Err(ValidationError::new(format!(
-                "flow {:?} feedback priority {} differs from its priority {}, which only a DCQCN or RoCE flow may do",
+                "flow {:?} feedback priority {} differs from its priority {}, which only a RoCE flow may do",
                 flow.id, flow.feedback_priority, flow.priority
             )));
         }
@@ -1102,7 +1066,6 @@ enum PhysicalLocation {
 struct TransportFrames<'a> {
     image: &'a SimulationImage,
     index: &'a FlowIndex,
-    cnp: BTreeSet<crate::FlowId>,
 }
 
 impl pfc::forecast::Transport for TransportFrames<'_> {
@@ -1111,9 +1074,6 @@ impl pfc::forecast::Transport for TransportFrames<'_> {
     }
     fn live_tcp(&self, id: crate::FlowId) -> bool {
         live_tcp_data(self.image, self.index, id)
-    }
-    fn can_mark(&self, id: crate::FlowId) -> bool {
-        self.cnp.contains(&id)
     }
     fn resident_roce(&self, id: crate::FlowId) -> bool {
         resident_data(self.image, self.index, id)
@@ -1140,11 +1100,9 @@ fn derived_pfc_max_frame_bytes(
         .iter()
         .map(|&link| (link, [0_u64; 8]))
         .collect::<BTreeMap<_, _>>();
-    let live_dcqcn_cnp_flows = live_cnp_flows(image, flow_index, resident_packets);
     let transport = TransportFrames {
         image,
         index: flow_index,
-        cnp: live_dcqcn_cnp_flows,
     };
     let mut residents = resident_packets.iter().map(|&packet| {
         let flow = flow(image, packet.flow).expect("packet validation established the flow");
@@ -1160,31 +1118,33 @@ fn derived_pfc_max_frame_bytes(
                 flow(image, generator.flow).expect("generator validation established the flow");
             Ok::<_, ValidationError>((flow, generator.generator, attempts))
         });
+    if image.spray.is_some() {
+        for (flow, packet, position) in residents {
+            let path = spray::live_sprayed_path(image, packet);
+            let route = match &path {
+                Some(p) => &p.links[..p.len as usize],
+                None => packet_route(flow, packet.kind),
+            };
+            let class = flow.packet_priority(packet.kind);
+            pfc::forecast::include(&mut maxima, route, position, class, packet.size_bytes);
+        }
+        for source in sources {
+            let (flow, generator, attempts) = source?;
+            let (data, ack) = pfc::forecast::sizes(&transport, flow, generator, attempts);
+            let all = PacketPosition::default();
+            let path = image.link_union(flow, false);
+            pfc::forecast::include(&mut maxima, &path, all, flow.priority, data);
+            let path = image.link_union(flow, true);
+            pfc::forecast::include(&mut maxima, &path, all, flow.feedback_priority, ack);
+        }
+        return Ok(maxima);
+    }
     pfc::forecast::frames(
         &mut maxima,
         &transport,
         || residents.next(),
         || sources.next(),
     )?;
-    if image.spray.is_some() {
-        for flow in &image.flows {
-            let mut max_data = 0_u64;
-            for &link_id in &flow.route {
-                if let Some(entry) = maxima.get(&link_id) {
-                    max_data = max_data.max(entry[usize::from(flow.priority)]);
-                }
-            }
-            if max_data == 0 {
-                continue;
-            }
-            let prio = usize::from(flow.priority);
-            spray::for_each_forward_link(image, flow, |link_id| {
-                if let Some(entry) = maxima.get_mut(&link_id) {
-                    entry[prio] = entry[prio].max(max_data);
-                }
-            });
-        }
-    }
     Ok(maxima)
 }
 
@@ -1381,17 +1341,14 @@ fn validate_pfc<'image>(
         // A departed packet has no descriptor. Check all historical gaps in one route
         // pass, requiring another priority of the same WFQ class on this egress.
         for flow in &image.flows {
-            // Generic feedback uses the data priority on the reverse path. CNPs
-            // and RoCE replies can use a separate feedback priority there.
+            // Generic feedback uses the data priority on the reverse path.
+            // RoCE replies can use a separate feedback priority there.
             let data = 1u8 << flow.priority;
-            spray::for_each_forward_link(image, flow, |link| {
-                if let Some(masks) = missing_tags.get_mut(&link) {
-                    wfq::route(masks, flow.id, data);
-                }
-            });
-            for link in &flow.reverse_route {
-                if let Some(masks) = missing_tags.get_mut(link) {
-                    wfq::route(masks, flow.id, data | (1 << flow.feedback_priority));
+            for (back, mask) in [(false, data), (true, data | (1 << flow.feedback_priority))] {
+                for link in image.link_union(flow, back).iter() {
+                    if let Some(masks) = missing_tags.get_mut(link) {
+                        wfq::route(masks, flow.id, mask);
+                    }
                 }
             }
         }
@@ -1624,7 +1581,6 @@ fn validate_credit<'image>(
             packet.kind,
             PacketKind::Feedback
                 | PacketKind::TcpAck(_)
-                | PacketKind::DcqcnCnp(_)
                 | PacketKind::RoceAck(_)
                 | PacketKind::RoceNack(_)
                 | PacketKind::RoceSelectiveAck(_)
@@ -1645,7 +1601,6 @@ fn validate_credit<'image>(
             if matches!(
                 generator.kind,
                 FlowGeneratorKind::Tcp(_)
-                    | FlowGeneratorKind::Dcqcn(_)
                     | FlowGeneratorKind::Roce(_)
                     | FlowGeneratorKind::Swift(_)
                     | FlowGeneratorKind::Hpcc(_)
@@ -1654,9 +1609,6 @@ fn validate_credit<'image>(
             }
         }
         for receiver in &host.tcp_receivers {
-            reverse_route_flows.insert(receiver.flow);
-        }
-        for receiver in host.dcqcn_receivers_slice() {
             reverse_route_flows.insert(receiver.flow);
         }
         for receiver in host.roce_receivers.iter().flat_map(|rows| rows.iter()) {
@@ -1693,27 +1645,20 @@ fn validate_credit<'image>(
             }
             Ok(())
         };
-        check_route(&flow.route)?;
         if image.spray.is_some() {
-            let mut missing_hop = None;
-            spray::for_each_forward_hop(image, flow, |link_id, target| {
-                if missing_hop.is_some() {
-                    return;
+            for reply in [false, true] {
+                if reply && !reverse_route_flows.contains(&flow.id) {
+                    continue;
                 }
-                if (egresses.contains_key(&link_id) || credited_downstream_nodes.contains(&target))
-                    && node(image, target).is_some_and(|n| n.kind == NodeKind::Switch)
-                    && !controller_monitors.contains(&(link_id, target))
-                {
-                    missing_hop = Some((link_id, target));
+                for (link, next) in image.route_edges(flow, reply) {
+                    if let Some(to) = next {
+                        check_route(&[link, to])?;
+                    }
                 }
-            });
-            if let Some((link, downstream)) = missing_hop {
-                return Err(ValidationError::new(format!(
-                    "flow {:?} crosses link {link:?} into switch LP {downstream:?} without a matching credit ingress tracker",
-                    flow.id
-                )));
             }
+            continue;
         }
+        check_route(&flow.route)?;
         if reverse_route_flows.contains(&flow.id) {
             check_route(&flow.reverse_route)?;
         }
@@ -2192,13 +2137,8 @@ fn validate_sp_pfc_priorities(
         }
         // One byte per link, reused across flows. Do not rescan a route per hop.
         forward.resize(image.links.len(), false);
-        if image.spray.is_some() {
-            spray::for_each_forward_link(image, flow, |link| {
-                forward[link.0 as usize] = true;
-            });
-        } else {
-            sp::mark(&mut forward, &flow.route, true);
-        }
+        let data_links = image.link_union(flow, false);
+        sp::mark(&mut forward, &data_links, true);
         let generic_from = first_generic_selection(image, flow_index, flow.id);
         if let Some(link) = sp::ambiguous(flow, &forward, generic_from, |link| {
             let source = image.links[link.0 as usize].source;
@@ -2217,13 +2157,7 @@ fn validate_sp_pfc_priorities(
                 flow.id, flow.priority, flow.feedback_priority
             )));
         }
-        if image.spray.is_some() {
-            spray::for_each_forward_link(image, flow, |link| {
-                forward[link.0 as usize] = false;
-            });
-        } else {
-            sp::mark(&mut forward, &flow.route, false);
-        }
+        sp::mark(&mut forward, &data_links, false);
     }
     Ok(())
 }
@@ -2246,26 +2180,11 @@ fn validate_pfc_deadlock_scope(
         pfc::scope::declare(&mut edges, &mut indegree, flow, || {
             first_generic_selection(image, flow_index, flow.id)
         });
-        if let Some(spray) = image.spray.as_deref() {
-            if let Some(sf) = spray.flows.get(flow.id.0 as usize).filter(|sf| sf.routed) {
-                let mut hops = Vec::new();
-                if crate::spray::collect_pair_forward_hops(
-                    &spray.fabric,
-                    sf.src_slot as usize,
-                    sf.dst_slot as usize,
-                    &mut hops,
-                ) {
-                    for (prev, next_opt) in hops {
-                        if let Some(next) = next_opt {
-                            let a = (prev, flow.priority);
-                            let b = (next, flow.priority);
-                            if edges.contains_key(&a)
-                                && edges.contains_key(&b)
-                                && edges.get_mut(&a).expect("controlled source").insert(b)
-                            {
-                                *indegree.get_mut(&b).expect("controlled target") += 1;
-                            }
-                        }
+        if image.spray.is_some() {
+            for (reply, priority) in [(false, flow.priority), (true, flow.feedback_priority)] {
+                for (from, next) in image.route_edges(flow, reply) {
+                    if let Some(to) = next {
+                        pfc::scope::path(&mut edges, &mut indegree, &[from, to], priority, 0);
                     }
                 }
             }
@@ -2487,13 +2406,11 @@ fn validate_generators(
         (NodeId, GeneratorStatus, PayloadId, u64, GeneratorTransport),
     >::new();
     let mut receiver_owners = BTreeMap::<crate::FlowId, NodeId>::new();
-    let mut dcqcn_receiver_owners = BTreeMap::<crate::FlowId, NodeId>::new();
     let mut roce_receiver_owners = BTreeMap::<crate::FlowId, NodeId>::new();
     let mut roce_selective_sender_owners = BTreeMap::<crate::FlowId, NodeId>::new();
     let mut roce_selective_receiver_owners = BTreeMap::<crate::FlowId, NodeId>::new();
     let mut swift_receiver_owners = BTreeMap::<crate::FlowId, NodeId>::new();
     let mut tcp_receivers = BTreeMap::new();
-    let mut dcqcn_receivers = BTreeMap::new();
     let mut collective_positions = BTreeMap::<CollectivePosition, crate::FlowId>::new();
     let mut tcp_attempt_owners = BTreeMap::new();
     let mut compute_positions = BTreeMap::<(u64, u32), crate::FlowId>::new();
@@ -2534,46 +2451,6 @@ fn validate_generators(
                 return Err(ValidationError::new(format!(
                     "flow {:?} has duplicate receiver state",
                     receiver.flow
-                )));
-            }
-        }
-        if let Some(receivers) = &state.dcqcn_receivers {
-            if receivers.is_empty() {
-                return Err(ValidationError::new(format!(
-                    "host node {:?} holds an empty DCQCN receiver table; a host without DCQCN receivers holds none",
-                    owner.id
-                )));
-            }
-        }
-        let mut previous_dcqcn_receiver = None;
-        for receiver in state.dcqcn_receivers_slice() {
-            if !senders::ascends(previous_dcqcn_receiver, receiver.flow) {
-                return Err(ValidationError::new(format!(
-                    "host node {:?} has duplicate or non-increasing DCQCN receiver flow {:?}",
-                    owner.id, receiver.flow
-                )));
-            }
-            previous_dcqcn_receiver = Some(receiver.flow);
-            let receiver_flow = flow(image, receiver.flow).ok_or_else(|| {
-                ValidationError::new(format!(
-                    "host node {:?} DCQCN receiver references unknown flow {:?}",
-                    owner.id, receiver.flow
-                ))
-            })?;
-            if !dcqcn::cnp(receiver.cnp_size_bytes) {
-                return Err(ValidationError::new(format!(
-                    "flow {:?} DCQCN receiver requires a 64-byte CNP",
-                    receiver.flow
-                )));
-            }
-            if receiver_flow.target != owner.id
-                || dcqcn_receiver_owners
-                    .insert(receiver.flow, owner.id)
-                    .is_some()
-            {
-                return Err(ValidationError::new(format!(
-                    "host node {:?} owns inconsistent DCQCN receiver state for flow {:?}",
-                    owner.id, receiver.flow
                 )));
             }
         }
@@ -2956,80 +2833,6 @@ fn validate_generators(
                 continue;
             }
 
-            if let FlowGeneratorKind::Rate(rate) = generator.kind {
-                let active = source::rate(
-                    generator.generator,
-                    rate,
-                    image.stop_time_ns,
-                    |payload| packet(image, payload).copied(),
-                    |payload, deadline| {
-                        pacing_counts
-                            .get(&(owner.id, payload, deadline))
-                            .copied()
-                            .unwrap_or(0)
-                    },
-                )
-                .map_err(|refusal| ValidationError::new(refusal.message(flow.id)))?;
-                if active {
-                    claimed_ticks += 1;
-                    validate_scheduled_payload_sequence(
-                        image,
-                        owner,
-                        state,
-                        generator.next_emission.payload,
-                        flow.id,
-                        generator.packets_emitted,
-                    )?;
-                }
-                continue;
-            }
-
-            if let FlowGeneratorKind::Dcqcn(dcqcn) = generator.kind {
-                let active = dcqcn::sender(
-                    generator.generator,
-                    dcqcn,
-                    image.stop_time_ns,
-                    |payload| packet(image, payload).copied(),
-                    |payload, deadline| {
-                        pacing_counts
-                            .get(&(owner.id, payload, deadline))
-                            .copied()
-                            .unwrap_or(0)
-                    },
-                )
-                .map_err(|refusal| ValidationError::new(refusal.message(flow.id)))?;
-                if active {
-                    claimed_ticks += 1;
-                }
-                if flow.reverse_route.is_empty() {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} DCQCN requires a reverse CNP route",
-                        flow.id
-                    )));
-                }
-                let target = node(image, flow.target).expect("flow validation established target");
-                first_receiver(
-                    &mut dcqcn_receivers,
-                    target.state_slot,
-                    image.host_states[target.state_slot as usize].dcqcn_receivers_slice(),
-                    flow.id,
-                    |receiver| receiver.flow,
-                )
-                .ok_or_else(|| {
-                    ValidationError::new(format!(
-                        "flow {:?} DCQCN has no receiver state at target {:?}",
-                        flow.id, flow.target
-                    ))
-                })?;
-                if !dcqcn::cnp(dcqcn.cnp_size_bytes) {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} DCQCN sender requires a 64-byte CNP",
-                        flow.id
-                    )));
-                }
-                continue;
-            }
-
             if let FlowGeneratorKind::Roce(roce) = generator.kind {
                 validate_roce_generator(
                     image,
@@ -3132,16 +2935,6 @@ fn validate_generators(
                 )));
             }
             Some(_) => {}
-        }
-    }
-    for (receiver_flow, receiver_owner) in dcqcn_receiver_owners {
-        let is_dcqcn = owners
-            .get(&receiver_flow)
-            .is_some_and(|(.., sender)| sender.serves(GeneratorTransport::Dcqcn));
-        if !is_dcqcn {
-            return Err(ValidationError::new(format!(
-                "host node {receiver_owner:?} owns DCQCN receiver state for flow {receiver_flow:?}, but the flow generator is not DCQCN"
-            )));
         }
     }
     for (receiver_flow, receiver_owner) in roce_receiver_owners {
@@ -4216,7 +4009,7 @@ fn flow_source(image: &SimulationImage, id: crate::FlowId) -> Option<NodeId> {
 }
 
 /// The in-order frontier this host's receiver holds for the inbound predecessor `predecessor`:
-/// TCP's next expected sequence, or a RoCE queue pair's Go-back-N expected PSN.
+/// TCP's next expected sequence, or the expected PSN for either RoCE recovery mode.
 fn host_inbound_frontier(
     state: &crate::HostState,
     predecessor: &crate::FlowGeneratorState,
@@ -4748,17 +4541,6 @@ fn validate_packets_and_derive_delays(
         token == Some(packet.id)
     };
     let frame = |packet: &crate::PacketDescriptor, flow: &FlowDescriptor| {
-        if matches!(packet.kind, PacketKind::DcqcnCnp(_)) {
-            let is_dcqcn = sender(flow)
-                .is_some_and(|generator| matches!(generator.kind, FlowGeneratorKind::Dcqcn(_)));
-            // A queue pair echoes ECN on its ACKs and never sends a CNP.
-            if packet.size_bytes != 64 || !is_dcqcn {
-                return Err(ValidationError::new(format!(
-                    "DCQCN CNP packet {:?} must be an exact 64-byte NotECT frame bound to an unreliable DCQCN generator",
-                    packet.id
-                )));
-            }
-        }
         if control::frame(packet).map_err(|error| match error {
             control::FrameError::Size => ValidationError::new(format!(
                 "PFC packet {:?} has size {}, expected exactly 64 bytes",
@@ -4789,7 +4571,7 @@ fn validate_packets_and_derive_delays(
             return Ok(());
         }
         // validate_generators already bound TCP and RoCE replies to their
-        // senders. CNPs were checked above. Generic feedback still needs an owner.
+        // senders. Generic feedback still needs an owner.
         if packet.kind == PacketKind::Feedback && sender(flow).is_none() {
             return Err(ValidationError::new(format!(
                 "feedback packet {:?} for flow {:?} has no generator at source node {:?}",
@@ -4807,15 +4589,14 @@ fn validate_packets_and_derive_delays(
         }
         Ok(())
     };
-    let hops = |flow: &FlowDescriptor| {
-        let mut hops = Vec::new();
-        spray::for_each_forward_hop(image, flow, |link, target| hops.push((link, target)));
-        hops
-    };
+    let hops = |flow: &FlowDescriptor, reply| image.route_hops(flow, reply).collect();
     let way = |packet: &crate::PacketDescriptor, flow: &FlowDescriptor| {
-        match spray::live_sprayed_data_path(image, packet) {
+        let path = spray::live_sprayed_path(image, packet);
+        match path {
             Some(path) => packets::Way::Chosen(path),
-            None if spray::is_sprayed_data(image, packet) => packets::Way::Any(hops(flow)),
+            None if spray::is_sprayed_packet(image, packet) => {
+                packets::Way::Any(hops(flow, !packet.kind.is_data()))
+            }
             None => packets::Way::Fixed,
         }
     };
@@ -5132,16 +4913,10 @@ fn route_outgoing_index(
     })
 }
 
-/// The packet reserved for a scheduled emission, including a tick waiting on pacing credit.
+/// The packet reserved for a scheduled emission.
 fn pending_emission_payload(generator: &crate::FlowGeneratorState) -> Option<PayloadId> {
-    let status = generator.next_emission.status;
-    (status == GeneratorStatus::Scheduled
-        || status == GeneratorStatus::Blocked
-            && matches!(
-                generator.kind,
-                FlowGeneratorKind::Rate(_) | FlowGeneratorKind::Dcqcn(_)
-            ))
-    .then_some(generator.next_emission.payload)
+    (generator.next_emission.status == GeneratorStatus::Scheduled)
+        .then_some(generator.next_emission.payload)
 }
 
 fn executable_resident_packets<'a>(
@@ -5162,57 +4937,6 @@ fn executable_resident_packets<'a>(
         &mut |i| residents.push(&image.initial_packets[i]),
     );
     residents
-}
-
-struct ResidentImage<'a> {
-    image: &'a SimulationImage,
-    index: &'a FlowIndex,
-}
-
-impl inventory::Image for ResidentImage<'_> {
-    type Queue = crate::SwitchQueueState;
-
-    fn flow(&self, id: crate::FlowId) -> Option<&FlowDescriptor> {
-        flow(self.image, id)
-    }
-
-    fn generator(&self, source: NodeId, id: crate::FlowId) -> Option<&crate::FlowGeneratorState> {
-        let host = node(self.image, source)?;
-        ascending_generator(&self.image.host_states[host.state_slot as usize], id)
-    }
-
-    fn queues(&self, id: LinkId) -> Option<&[Self::Queue]> {
-        let owner = node(self.image, link(self.image, id)?.source)?;
-        if owner.kind != NodeKind::Switch {
-            return None;
-        }
-        Some(&self.image.switch_states[owner.state_slot as usize].queues)
-    }
-
-    fn policy(queue: &Self::Queue) -> (Option<LinkId>, crate::DropMarkPolicy) {
-        (queue.egress_link, queue.drop_mark)
-    }
-
-    fn first_selection(&self, id: PayloadId) -> usize {
-        self.index.position(self.image, id).first_selection
-    }
-}
-
-fn live_cnp_flows(
-    image: &SimulationImage,
-    index: &FlowIndex,
-    packets: &[&crate::PacketDescriptor],
-) -> BTreeSet<crate::FlowId> {
-    let mut live = BTreeSet::new();
-    inventory::live_dcqcn_cnp_flows(
-        &ResidentImage { image, index },
-        packets.len(),
-        |i| packets[i],
-        &mut |id| {
-            live.insert(id);
-        },
-    );
-    live
 }
 
 /// The earliest route hop allowed by any placement of this payload. Before ownership and
@@ -5263,7 +4987,7 @@ fn packet_positions(image: &SimulationImage) -> HashMap<PayloadId, PacketPositio
         let Some(flow) = flow(image, packet.flow) else {
             return;
         };
-        let decoded = spray::live_sprayed_data_path(image, packet);
+        let decoded = spray::live_sprayed_path(image, packet);
         let route = match &decoded {
             Some(path) => &path.links[..path.len as usize],
             None => packet_route(flow, packet.kind),
@@ -5445,18 +5169,6 @@ fn drr_generator_frames(
     let active = executable_generator_packets(image, flow_index, generator)? != 0;
     let (data, feedback) = match generator.kind {
         FlowGeneratorKind::Constant(constant) => (constant.packet_size_bytes, 0),
-        FlowGeneratorKind::Rate(rate) => (
-            rate.packet_size_bytes
-                .min(rate.total_bytes - generator.bytes_emitted),
-            0,
-        ),
-        FlowGeneratorKind::Dcqcn(dcqcn) => (
-            dcqcn
-                .rate
-                .packet_size_bytes
-                .min(dcqcn.rate.total_bytes - generator.bytes_emitted),
-            if active { dcqcn.cnp_size_bytes } else { 0 },
-        ),
         FlowGeneratorKind::Roce(roce) => (
             roce_future_data_max_bytes(roce),
             if active
@@ -5515,7 +5227,7 @@ fn index_drr_residents(image: &SimulationImage, bounds: &mut DrrFrameBounds) {
             return;
         }
         let flow = flow(image, packet.flow).expect("validated packet flow");
-        if let Some(decoded) = spray::live_sprayed_data_path(image, packet) {
+        if let Some(decoded) = spray::live_sprayed_path(image, packet) {
             let links = &decoded.links[..decoded.len as usize];
             if let Some(hop) = links
                 .iter()
@@ -5605,13 +5317,13 @@ fn drr_frame_bounds(image: &SimulationImage) -> DrrFrameBounds {
     for (host_slot, state) in image.host_states.iter().enumerate() {
         for (position, generator) in staged_generators(state).enumerate() {
             let flow = flow(image, generator.flow).expect("validated generator flow");
-            let reverse: &[LinkId] = match generator.kind {
-                FlowGeneratorKind::Constant(_) | FlowGeneratorKind::Rate(_) => &[],
-                _ => &flow.reverse_route,
+            let reverse = match generator.kind {
+                FlowGeneratorKind::Constant(_) => std::borrow::Cow::Borrowed(&[][..]),
+                _ => image.link_union(flow, true),
             };
             let generator_index = bounds.generators.len();
             let mut contributes = false;
-            spray::for_each_forward_link(image, flow, |egress| {
+            for &egress in image.link_union(flow, false).iter() {
                 if let Some(class) = bounds.class_mut(egress, flow.id) {
                     class.generators.push(DrrContribution {
                         generator_index,
@@ -5619,8 +5331,8 @@ fn drr_frame_bounds(image: &SimulationImage) -> DrrFrameBounds {
                     });
                     contributes = true;
                 }
-            });
-            for &egress in reverse {
+            }
+            for &egress in reverse.iter() {
                 if let Some(class) = bounds.class_mut(egress, flow.id) {
                     class.generators.push(DrrContribution {
                         generator_index,
@@ -5875,8 +5587,8 @@ fn validate_scheduler_state(
                 .enumerate()
             {
                 let maximum_frame = bounds.maximum_frame(image, flow_index, frame)?;
-                // Immediately before every refill D < head size, including
-                // the last refill of a run of analytically skipped rounds.
+                // A visit grants one quantum only if the eligible head costs
+                // more than the current credit, even after a pause.
                 if maximum_frame != 0 && quantum.checked_add(maximum_frame - 1).is_none() {
                     return Err(ValidationError::new(format!(
                         "switch node {owner:?} queue {queue_index} DRR class {class} cannot accumulate enough deficit for a {maximum_frame}-byte packet without overflowing"
@@ -6025,13 +5737,8 @@ fn validate_payload_egress(
 fn declared_channel_routes(image: &SimulationImage) -> BTreeSet<(LinkId, NodeId)> {
     let mut routes = BTreeSet::new();
     for flow in &image.flows {
-        spray::for_each_forward_hop(image, flow, |link, target| {
-            routes.insert((link, target));
-        });
-        for (index, &link) in flow.reverse_route.iter().enumerate() {
-            let target = route_target(image, &flow.reverse_route, index, flow.source)
-                .expect("validated route has a direct target");
-            routes.insert((link, target));
+        for reply in [false, true] {
+            routes.extend(image.route_hops(flow, reply));
         }
     }
     routes
@@ -6278,7 +5985,7 @@ fn validate_events(
                             )));
                         }
                     } else {
-                        let decoded = spray::live_sprayed_data_path(image, packet);
+                        let decoded = spray::live_sprayed_path(image, packet);
                         let route = match &decoded {
                             Some(path) => &path.links[..path.len as usize],
                             None => packet_route(flow, packet.kind),
@@ -6358,7 +6065,7 @@ fn validate_remaining_route_time(
     event_index: usize,
 ) -> Result<(), ValidationError> {
     let terminal = packet_terminal(flow, packet.kind);
-    let decoded = spray::live_sprayed_data_path(image, packet);
+    let decoded = spray::live_sprayed_path(image, packet);
     let route = match &decoded {
         Some(path) => &path.links[..path.len as usize],
         None => packet_route(flow, packet.kind),
@@ -6388,36 +6095,6 @@ fn validate_remaining_route_time(
             ))
         })?;
     Ok(())
-}
-
-// The two pacers use identical byte bookkeeping but report distinct refusals.
-fn pacing_error(generator: StagedGenerator<'_>, error: source::SourceRefusal) -> ValidationError {
-    ValidationError::new(match generator.kind {
-        FlowGeneratorKind::Dcqcn(_) => dcqcn::DcqcnRefusal::Counts(error).message(generator.flow),
-        _ => error.message(generator.flow),
-    })
-}
-
-fn pacing_count(
-    generator: StagedGenerator<'_>,
-    result: Result<Option<u64>, source::SourceRefusal>,
-) -> Result<u64, ValidationError> {
-    result
-        .map_err(|error| pacing_error(generator, error))?
-        .ok_or_else(|| {
-            ValidationError::new(format!(
-                "flow {:?} executable rate packet count exceeds u64",
-                generator.flow
-            ))
-        })
-}
-
-fn fastest_rate(generator: StagedGenerator<'_>) -> crate::RateGenerator {
-    match generator.kind {
-        FlowGeneratorKind::Rate(rate) => rate,
-        FlowGeneratorKind::Dcqcn(ref dcqcn) => pacing::fastest(dcqcn),
-        _ => unreachable!("only rate-paced generators have pacing state"),
-    }
 }
 
 /// Upper bound on the frames that a sender can still send. The device planner has no event index, so
@@ -6563,7 +6240,7 @@ fn resident_data(image: &SimulationImage, index: &FlowIndex, flow: crate::FlowId
         .any(|packet| packet.kind.is_data())
 }
 
-/// The largest feedback packet of a RoCE or Swift flow: an ACK or NACK (no CNP).
+/// The largest feedback packet of a RoCE or Swift flow: an ACK or NACK.
 fn roce_feedback_max_bytes(image: &SimulationImage, flow: &FlowDescriptor) -> u64 {
     roce_receiver(image, flow)
         .map(|receiver| receiver.ack_size_bytes)
@@ -7173,7 +6850,7 @@ fn validate_global_time_capacity(
         if position.first_crossing != usize::MAX && position.first_selection == usize::MAX {
             continue;
         }
-        let decoded = spray::live_sprayed_data_path(image, packet);
+        let decoded = spray::live_sprayed_path(image, packet);
         let route = match &decoded {
             Some(path) => &path.links[..path.len as usize],
             None => packet_route(flow, packet.kind),
@@ -7211,8 +6888,6 @@ fn validate_global_time_capacity(
                 FlowGeneratorKind::Hpcc(hpcc_gen) => {
                     hpcc_gen.rto_ns.max(hpcc_gen.pacer.pacing_interval_ns)
                 }
-                FlowGeneratorKind::Rate(rate) => rate.pacing_interval_ns,
-                FlowGeneratorKind::Dcqcn(dcqcn) => dcqcn.rate.pacing_interval_ns,
                 // A staged timer waits for compute or notification service.
                 // Notifications store the lane delay in first_departure_ns.
                 FlowGeneratorKind::Constant(c) if generator.stage.is_some() => {
@@ -7231,51 +6906,34 @@ fn validate_global_time_capacity(
             FlowGeneratorKind::Tcp(tcp) => {
                 tcp_future_data_max_frame(image, flow_index, generator.generator, tcp)
             }
-            FlowGeneratorKind::Rate(rate) => rate
-                .packet_size_bytes
-                .min(rate.total_bytes - generator.bytes_emitted),
-            FlowGeneratorKind::Dcqcn(dcqcn) => dcqcn
-                .rate
-                .packet_size_bytes
-                .min(dcqcn.rate.total_bytes - generator.bytes_emitted),
             FlowGeneratorKind::Roce(roce) => roce_future_data_max_bytes(roce),
             FlowGeneratorKind::Swift(swift) => swift_future_data_max_bytes(swift),
             FlowGeneratorKind::Hpcc(hpcc_gen) => hpcc_future_data_max_bytes(hpcc_gen),
         };
-        let mut link_err = None;
-        spray::for_each_forward_link(image, flow, |link_id| {
-            if link_err.is_some() {
-                return;
-            }
+        for &link_id in image.link_union(flow, false).iter() {
             let link = link(image, link_id).expect("flow validation established the route link");
             let delay = match link.delay_ns(maximum_packet_size_bytes) {
                 Ok(delay) => delay,
                 Err(error) => {
-                    link_err = Some(ValidationError::new(format!(
+                    return Err(ValidationError::new(format!(
                         "link {:?} delay overflows for flow {:?} generator packet size {maximum_packet_size_bytes}: {error}",
                         link.id, flow.id
                     )));
-                    return;
                 }
             };
             let Some(flow_delay) = delay.checked_mul(remaining) else {
-                link_err = Some(ValidationError::new(format!(
+                return Err(ValidationError::new(format!(
                     "conservative service-time bound overflows for flow {:?} generator on link {:?}",
                     flow.id, link.id
                 )));
-                return;
             };
             let Some(next_bound) = service_bound.checked_add(flow_delay) else {
-                link_err = Some(ValidationError::new(format!(
+                return Err(ValidationError::new(format!(
                     "conservative service-time bound overflows for flow {:?} generator on link {:?}",
                     flow.id, link.id
                 )));
-                return;
             };
             service_bound = next_bound;
-        });
-        if let Some(error) = link_err {
-            return Err(error);
         }
     }
     let work = future_work(image, flow_index, resident_packets)?;
@@ -7284,14 +6942,13 @@ fn validate_global_time_capacity(
         // Resident replies were charged above. Each resident or future data packet
         // can generate at most one new reply, including on a marked queue pair.
         let feedback_size_bytes = match generator.kind {
-            FlowGeneratorKind::Dcqcn(dcqcn) => dcqcn.cnp_size_bytes,
             FlowGeneratorKind::Roce(_)
             | FlowGeneratorKind::Swift(_)
             | FlowGeneratorKind::Hpcc(_) => roce_feedback_max_bytes(image, flow),
             _ => continue,
         };
         let replies = work.data_by_flow[flow.id.0 as usize];
-        for link_id in &flow.reverse_route {
+        for link_id in image.link_union(flow, true).iter() {
             let link = link(image, *link_id).expect("flow validation established the route link");
             let delay = link
                 .delay_ns(feedback_size_bytes)
@@ -7310,10 +6967,25 @@ fn validate_global_time_capacity(
             })?;
         }
     }
+    // A backed-off timer can be parked at u64::MAX. It cannot start any
+    // service beyond the stop, but the saved event must remain cancellable.
+    let mut events = image.initial_events.as_slice();
+    while let Some((last, rest)) = events.split_last() {
+        if last.key.time_ns <= image.stop_time_ns
+            || last.kind != EventKind::RetransmissionTimeout
+            || packet(image, last.payload)
+                .and_then(|p| flow(image, p.flow))
+                .and_then(|f| roce_selective_receiver(image, f))
+                .is_none()
+        {
+            break;
+        }
+        events = rest;
+    }
     reserve::time(
         &image.channels,
         &work.pfc_by_channel,
-        &image.initial_events,
+        events,
         image.stop_time_ns,
         service_bound,
         timer_bound,
@@ -7407,7 +7079,7 @@ fn same_transmission_siblings(
     let Some(flow) = flow(image, packet.flow) else {
         return false;
     };
-    let sprayed = spray::live_sprayed_data_path(image, packet);
+    let sprayed = spray::live_sprayed_path(image, packet);
     let route = match &sprayed {
         Some(decoded) => &decoded.links[..decoded.len as usize],
         None => packet_route(flow, packet.kind),
@@ -7469,7 +7141,7 @@ fn routed_arrival_link(
     packet: &crate::PacketDescriptor,
 ) -> Option<LinkId> {
     let flow = flow(image, packet.flow)?;
-    let decoded = spray::live_sprayed_data_path(image, packet);
+    let decoded = spray::live_sprayed_path(image, packet);
     let route = match &decoded {
         Some(path) => &path.links[..path.len as usize],
         None => packet_route(flow, packet.kind),
@@ -7530,21 +7202,14 @@ fn pfc_entering_flows(
         }
     }
     for (index, flow) in image.flows.iter().enumerate() {
-        spray::for_each_forward_hop(image, flow, |link_id, target| {
-            if let Some(lists) = entering.get_mut(&(link_id, target)) {
-                if lists.0.last() != Some(&index) {
-                    lists.0.push(index);
+        for reply in [false, true] {
+            for hop in image.route_hops(flow, reply) {
+                if let Some((data, feedback)) = entering.get_mut(&hop) {
+                    let list = if reply { feedback } else { data };
+                    if list.last() != Some(&index) {
+                        list.push(index);
+                    }
                 }
-            }
-        });
-        for pair in flow.reverse_route.windows(2) {
-            let Some(lists) =
-                link(image, pair[1]).and_then(|next| entering.get_mut(&(pair[0], next.source)))
-            else {
-                continue;
-            };
-            if lists.1.last() != Some(&index) {
-                lists.1.push(index);
             }
         }
     }
@@ -7580,16 +7245,10 @@ fn future_work(
                 )?;
                 add_packet_count(&mut feedback_by_flow[generator.flow.0 as usize], attempts)?;
             }
-            FlowGeneratorKind::Rate(_) => add_packet_count(
-                &mut data_by_flow[generator.flow.0 as usize],
-                executable_generator_packets(image, flow_index, generator)?,
-            )?,
-            FlowGeneratorKind::Dcqcn(_)
-            | FlowGeneratorKind::Roce(_)
+            FlowGeneratorKind::Roce(_)
             | FlowGeneratorKind::Swift(_)
             | FlowGeneratorKind::Hpcc(_) => {
-                // Unreliable DCQCN may send a CNP. RoCE, Swift and HPCC may send an ACK or NACK.
-                // Each has at most one reply per data arrival.
+                // At most one ACK or NACK per data arrival.
                 let count = executable_generator_packets(image, flow_index, generator)?;
                 inventory::replies(
                     generator.flow,
@@ -7629,7 +7288,7 @@ fn future_work(
                     ingress,
                     &mut pfc_by_node[owner.id.0 as usize],
                     lane,
-                    (&[], feedback_flows),
+                    (&[], &[]),
                     |index| {
                         (
                             &image.flows[index],
@@ -7643,13 +7302,17 @@ fn future_work(
                     },
                     |id| flow_index.position(image, id),
                 )?;
-                for &index in data_flows {
-                    let class = usize::from(image.flows[index].priority);
-                    if ingress.xoff_threshold_bytes[class] != 0 && data_by_flow[index] != 0 {
+                let data = data_flows
+                    .iter()
+                    .map(|&i| (image.flows[i].priority, data_by_flow[i]));
+                let replies = feedback_flows
+                    .iter()
+                    .map(|&i| (image.flows[i].feedback_priority, feedback_by_flow[i]));
+                for (priority, count) in data.chain(replies) {
+                    let class = usize::from(priority);
+                    if ingress.xoff_threshold_bytes[class] != 0 && count != 0 {
                         lane.active[class] = true;
-                        let extra = data_by_flow[index]
-                            .checked_mul(2)
-                            .ok_or(CountError::Frames)?;
+                        let extra = count.checked_mul(2).ok_or(CountError::Frames)?;
                         add_packet_count(&mut pfc_by_node[owner.id.0 as usize], extra)?;
                         add_packet_count(&mut lane.frames, extra)?;
                     }
@@ -7692,22 +7355,10 @@ fn future_work(
                     (data.as_slice(), feedback.as_slice())
                 });
             let mut controller_frames = if image.spray.is_some() {
-                let mut frames = credit::work(
-                    ingress,
-                    (&[], feedback_flows),
-                    |index| {
-                        (
-                            &image.flows[index],
-                            data_by_flow[index],
-                            feedback_by_flow[index],
-                        )
-                    },
-                    |id| {
-                        let mut group = resident_groups.group(image, resident_packets, id);
-                        move || group.next()
-                    },
-                    |id| flow_index.position(image, id),
-                )?;
+                let mut frames = u64::from(ingress.pending_return_units != 0);
+                for &index in feedback_flows {
+                    add_packet_count(&mut frames, feedback_by_flow[index])?;
+                }
                 for &index in data_flows {
                     add_packet_count(&mut frames, data_by_flow[index])?;
                 }
@@ -7746,11 +7397,13 @@ fn future_work(
     })
 }
 
-fn validate_counters(image: &SimulationImage, work: &FutureWork) -> Result<(), ValidationError> {
+fn validate_counters(
+    image: &SimulationImage,
+    work: &FutureWork,
+) -> Result<Vec<u64>, ValidationError> {
     let mut sourced_by_node = vec![0_u64; image.nodes.len()];
     let mut departed_by_node = vec![0_u64; image.nodes.len()];
     let mut received_by_node = vec![0_u64; image.nodes.len()];
-    let mut traversing_by_node = vec![0_u64; image.nodes.len()];
     for (flow, (data_count, feedback_count)) in image
         .flows
         .iter()
@@ -7766,39 +7419,11 @@ fn validate_counters(image: &SimulationImage, work: &FutureWork) -> Result<(), V
             &mut received_by_node[flow.source.0 as usize],
             *feedback_count,
         )?;
-        let mut charge_data_err = None;
-        spray::for_each_forward_link(image, flow, |link_id| {
-            if charge_data_err.is_some() {
-                return;
+        for (reply, count) in [(false, *data_count), (true, *feedback_count)] {
+            for &id in image.link_union(flow, reply).iter() {
+                let source = image.links[id.0 as usize].source.0 as usize;
+                add_packet_count(&mut departed_by_node[source], count)?;
             }
-            let route_link = link(image, link_id).expect("flow validation established the link");
-            if let Err(err) = add_packet_count(
-                &mut departed_by_node[route_link.source.0 as usize],
-                *data_count,
-            ) {
-                charge_data_err = Some(err);
-                return;
-            }
-            if let Err(err) = add_packet_count(
-                &mut traversing_by_node[route_link.source.0 as usize],
-                *data_count,
-            ) {
-                charge_data_err = Some(err);
-            }
-        });
-        if let Some(err) = charge_data_err {
-            return Err(err.into());
-        }
-        for link_id in packet_route(flow, PacketKind::Feedback) {
-            let route_link = link(image, *link_id).expect("flow validation established the link");
-            add_packet_count(
-                &mut departed_by_node[route_link.source.0 as usize],
-                *feedback_count,
-            )?;
-            add_packet_count(
-                &mut traversing_by_node[route_link.source.0 as usize],
-                *feedback_count,
-            )?;
         }
     }
 
@@ -7833,7 +7458,7 @@ fn validate_counters(image: &SimulationImage, work: &FutureWork) -> Result<(), V
             }
             NodeKind::Switch => {
                 let state = &image.switch_states[owner.state_slot as usize];
-                let traversing = traversing_by_node[owner.id.0 as usize];
+                let traversing = departed_by_node[owner.id.0 as usize];
                 check_counter(
                     owner.id,
                     "arrived_packets",
@@ -7855,7 +7480,7 @@ fn validate_counters(image: &SimulationImage, work: &FutureWork) -> Result<(), V
             }
         }
     }
-    Ok(())
+    Ok(departed_by_node)
 }
 
 /// Future timer events (and token payloads) of a compute stage: one while it waits for release,
@@ -7869,12 +7494,6 @@ fn remaining_generator_packets(generator: StagedGenerator<'_>) -> Result<u64, Va
     if is_compute_generator(generator) {
         // A compute stage sends no data packets.
         return Ok(0);
-    }
-    if let FlowGeneratorKind::Rate(rate)
-    | FlowGeneratorKind::Dcqcn(crate::DcqcnGenerator { rate, .. }) = generator.kind
-    {
-        return source::rate_remaining(generator.generator, rate)
-            .map_err(|error| pacing_error(generator, error));
     }
     if let FlowGeneratorKind::Roce(roce) = generator.kind {
         return qp::remaining(generator.generator, &roce)
@@ -7895,7 +7514,7 @@ fn remaining_generator_packets(generator: StagedGenerator<'_>) -> Result<u64, Va
     }
     let FlowGeneratorKind::Constant(constant) = generator.kind else {
         let FlowGeneratorKind::Tcp(tcp) = generator.kind else {
-            unreachable!("rate, DCQCN, RoCE and collective generators return above")
+            unreachable!("queue pairs and compute generators return above")
         };
         return tcp::emitted(generator.bytes_emitted, &tcp).map_err(|error| {
             ValidationError::new(match error {
@@ -7919,23 +7538,6 @@ fn executable_generator_packets(
     flow_index: &FlowIndex,
     generator: StagedGenerator<'_>,
 ) -> Result<u64, ValidationError> {
-    if matches!(
-        generator.kind,
-        FlowGeneratorKind::Rate(_) | FlowGeneratorKind::Dcqcn(_)
-    ) && matches!(
-        generator.next_emission.status,
-        GeneratorStatus::Scheduled | GeneratorStatus::Blocked
-    ) {
-        return pacing_count(
-            generator,
-            pacing::executable_rate_packets::<BigUint>(
-                generator.generator,
-                fastest_rate(generator),
-                image.stop_time_ns,
-                is_compute_generator(generator),
-            ),
-        );
-    }
     if let FlowGeneratorKind::Roce(roce) = generator.kind {
         remaining_generator_packets(generator)?;
         return remaining_roce_frames(image, flow_index, generator, roce);
@@ -8107,24 +7709,11 @@ fn validate_origin_sequences(
     actions: &PfcActions,
     credit_inflight: &CreditInFlight,
 ) -> Result<(), ValidationError> {
+    let departures = validate_counters(image, work)?;
     let latest = reserve::latest(&image.initial_events, image.nodes.len());
-    let mut transmissions_by_node = vec![0_u128; image.nodes.len()];
+    let mut transmissions_by_node: Vec<_> = departures.into_iter().map(u128::from).collect();
     let mut emissions_by_node = vec![0_u128; image.nodes.len()];
     let mut pfc_controls = None;
-    for (flow, (data_count, feedback_count)) in image
-        .flows
-        .iter()
-        .zip(work.data_by_flow.iter().zip(work.feedback_by_flow.iter()))
-    {
-        spray::for_each_forward_link(image, flow, |link_id| {
-            let route_link = link(image, link_id).expect("flow validation established the link");
-            transmissions_by_node[route_link.source.0 as usize] += u128::from(*data_count);
-        });
-        for link_id in packet_route(flow, PacketKind::Feedback) {
-            let route_link = link(image, *link_id).expect("flow validation established the link");
-            transmissions_by_node[route_link.source.0 as usize] += u128::from(*feedback_count);
-        }
-    }
     for owner in image
         .nodes
         .iter()
@@ -8144,49 +7733,6 @@ fn validate_origin_sequences(
                     remaining.saturating_sub(scheduled)
                 }
                 FlowGeneratorKind::Tcp(_) => tcp_attempt_upper_bound(image, flow_index, generator)?,
-                FlowGeneratorKind::Rate(rate) => {
-                    let ticks = pacing::executable_rate_pacing_ticks::<BigUint>(
-                        generator.generator,
-                        rate,
-                        image.stop_time_ns,
-                        is_compute_generator(generator),
-                    )
-                    .map_err(|error| pacing_error(generator, error))?;
-                    if ticks == BigUint::from(0_u8) {
-                        0
-                    } else {
-                        u64::try_from(ticks - 1_u8).map_err(|_| {
-                            ValidationError::new(format!(
-                                "flow {:?} successor pacing-timer count exceeds u64",
-                                generator.flow
-                            ))
-                        })?
-                    }
-                }
-                FlowGeneratorKind::Dcqcn(sender) => {
-                    let slowest = crate::RateGenerator {
-                        rate_numerator_bits_per_second: sender.controller.config.minimum_rate_bps,
-                        ..sender.rate
-                    };
-                    let pacing_ticks = pacing::executable_rate_pacing_ticks::<BigUint>(
-                        generator.generator,
-                        slowest,
-                        image.stop_time_ns,
-                        is_compute_generator(generator),
-                    )
-                    .map_err(|error| pacing_error(generator, error))?;
-                    let pacing_successors = if pacing_ticks == BigUint::from(0_u8) {
-                        0
-                    } else {
-                        u64::try_from(pacing_ticks - 1_u8).map_err(|_| {
-                            ValidationError::new(format!(
-                                "flow {:?} DCQCN successor pacing-timer count exceeds u64",
-                                generator.flow
-                            ))
-                        })?
-                    };
-                    pacing_successors
-                }
                 FlowGeneratorKind::Roce(roce) => {
                     let frames = remaining_roce_frames(image, flow_index, generator, roce)?;
                     let slot = generator.flow.0 as usize;
@@ -8496,15 +8042,6 @@ fn validate_payload_sequences(
                     executable_generator_packets(image, flow_index, generator)?
                 }
                 FlowGeneratorKind::Tcp(_) => tcp_attempt_upper_bound(image, flow_index, generator)?,
-                FlowGeneratorKind::Rate(_) | FlowGeneratorKind::Dcqcn(_) => pacing_count(
-                    generator,
-                    pacing::rate_payload_allocations::<BigUint>(
-                        generator.generator,
-                        fastest_rate(generator),
-                        image.stop_time_ns,
-                        is_compute_generator(generator),
-                    ),
-                )?,
                 FlowGeneratorKind::Roce(_)
                 | FlowGeneratorKind::Swift(_)
                 | FlowGeneratorKind::Hpcc(_) => {
@@ -8530,13 +8067,8 @@ fn validate_payload_sequences(
                     continue;
                 }
             };
-            let already_scheduled = u64::from(
-                generator.next_emission.status == GeneratorStatus::Scheduled
-                    || matches!(
-                        generator.kind,
-                        FlowGeneratorKind::Rate(_) | FlowGeneratorKind::Dcqcn(_)
-                    ) && generator.next_emission.status == GeneratorStatus::Blocked,
-            );
+            let already_scheduled =
+                u64::from(generator.next_emission.status == GeneratorStatus::Scheduled);
             consumed_sequences = consumed_sequences
                 .checked_add(generator.packets_emitted)
                 .and_then(|total| total.checked_add(already_scheduled))
@@ -8546,19 +8078,12 @@ fn validate_payload_sequences(
                         owner.id
                     ))
                 })?;
-            let required = if matches!(
-                generator.kind,
-                FlowGeneratorKind::Rate(_) | FlowGeneratorKind::Dcqcn(_)
-            ) {
-                remaining
-            } else {
-                remaining.checked_sub(already_scheduled).ok_or_else(|| {
-                    ValidationError::new(format!(
-                        "flow {:?} has a scheduled emission after its constant generator finished",
-                        generator.flow
-                    ))
-                })?
-            };
+            let required = remaining.checked_sub(already_scheduled).ok_or_else(|| {
+                ValidationError::new(format!(
+                    "flow {:?} has a scheduled emission after its constant generator finished",
+                    generator.flow
+                ))
+            })?;
             allocations = allocations.checked_add(required).ok_or_else(|| {
                 ValidationError::new(format!(
                     "node {:?} generated-packet count exceeds u64",
@@ -8576,19 +8101,8 @@ fn validate_payload_sequences(
                     ))
                 })?;
         }
-        allocations = inventory::cnp_allocations(
-            allocations,
-            state.dcqcn_receivers_slice(),
-            &work.data_by_flow,
-        )
-        .ok_or_else(|| {
-            ValidationError::new(format!(
-                "node {:?} generated DCQCN CNP count exceeds u64",
-                owner.id
-            ))
-        })?;
         for receiver in state.roce_receivers.iter().flatten() {
-            // At most one ACK or NACK per data arrival (no CNP).
+            // At most one ACK or NACK per data arrival.
             let arrivals = work.data_by_flow[receiver.flow.0 as usize];
             allocations = allocations.checked_add(arrivals).ok_or_else(|| {
                 ValidationError::new(format!(
@@ -8667,12 +8181,11 @@ fn possible_emission_links(image: &SimulationImage) -> BTreeSet<LinkId> {
         .filter(|packet| !packet.kind.is_control_frame())
     {
         if let Some(flow) = flow(image, packet.flow) {
-            if let Some(decoded) = spray::live_sprayed_data_path(image, packet) {
+            if let Some(decoded) = spray::live_sprayed_path(image, packet) {
                 links.extend(decoded.links[..decoded.len as usize].iter().copied());
-            } else if image.spray.is_some() && packet.kind.is_data() {
-                spray::for_each_forward_link(image, flow, |link_id| {
-                    links.insert(link_id);
-                });
+            } else if spray::is_sprayed_packet(image, packet) {
+                let reply = !packet.kind.is_data();
+                links.extend(image.link_union(flow, reply).iter().copied());
             } else {
                 links.extend(packet_route(flow, packet.kind).iter().copied());
             }
@@ -8681,9 +8194,7 @@ fn possible_emission_links(image: &SimulationImage) -> BTreeSet<LinkId> {
     for generator in image.host_states.iter().flat_map(staged_generators) {
         if remaining_generator_packets(generator).is_ok_and(|count| count > 0) {
             if let Some(flow) = flow(image, generator.flow) {
-                spray::for_each_forward_link(image, flow, |link_id| {
-                    links.insert(link_id);
-                });
+                links.extend(image.link_union(flow, false).iter().copied());
             }
         }
     }
@@ -8706,7 +8217,7 @@ fn packet_egress_at(
     packet: &crate::PacketDescriptor,
     source: NodeId,
 ) -> Option<LinkId> {
-    if let Some(decoded) = spray::live_sprayed_data_path(image, packet) {
+    if let Some(decoded) = spray::live_sprayed_path(image, packet) {
         let path = &decoded.links[..decoded.len as usize];
         return placement::leaving(&image.links, path, source).map(|step| path[step]);
     }
@@ -8737,7 +8248,7 @@ pub(crate) fn packet_incoming_link_at(
     target: NodeId,
 ) -> Option<LinkId> {
     let flow = flow(image, packet.flow)?;
-    let sprayed = spray::live_sprayed_data_path(image, packet);
+    let sprayed = spray::live_sprayed_path(image, packet);
     let route: &[LinkId] = match &sprayed {
         Some(decoded) => &decoded.links[..decoded.len as usize],
         None => packet_route(flow, packet.kind),
@@ -8774,7 +8285,6 @@ pub(crate) fn packet_route(flow: &FlowDescriptor, packet_kind: PacketKind) -> &[
         | PacketKind::TcpAck(_)
         | PacketKind::Pfc(_)
         | PacketKind::CreditReturn(_)
-        | PacketKind::DcqcnCnp(_)
         | PacketKind::RoceAck(_)
         | PacketKind::RoceNack(_)
         | PacketKind::RoceSelectiveAck(_)
@@ -8808,7 +8318,6 @@ fn packet_terminal(flow: &FlowDescriptor, packet_kind: PacketKind) -> NodeId {
         | PacketKind::TcpAck(_)
         | PacketKind::Pfc(_)
         | PacketKind::CreditReturn(_)
-        | PacketKind::DcqcnCnp(_)
         | PacketKind::RoceAck(_)
         | PacketKind::RoceNack(_)
         | PacketKind::RoceSelectiveAck(_)
@@ -9435,8 +8944,7 @@ pub fn assert_validate_flow_index_equivalent_for_testing(
 mod tests {
     use super::StagedGenerator;
 
-    // Data and feedback per flow, PFC per node and per channel. A separate CNP
-    // vector would duplicate the data count and cost eight bytes per flow.
+    // Data and feedback per flow, PFC per node and per channel.
     #[test]
     fn future_work_fits_four_tables() {
         assert!(size_of::<super::FutureWork>() <= 4 * size_of::<Vec<u64>>());

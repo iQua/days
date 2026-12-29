@@ -37,7 +37,7 @@ def replay (r : List Nat) : Except String Unit := do
         let (fast, x) ← c.on_duplicate_ack (word r[5]!) (word r[2]!)
         if fast then x.set_recovery_high_sequence (word r[7]!) else Result.ok x
     | _ => do
-        let x ← c.on_timeout (word r[5]!) (word r[2]!)
+        let x ← c.on_timeout (word r[5]!) (word r[2]!) (word r[7]!)
         x.set_recovery_high_sequence (word r[7]!)
   match step.match with
   | .ok x =>

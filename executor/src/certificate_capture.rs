@@ -432,51 +432,6 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
                         });
                     }
                 }
-                FlowGeneratorKind::Rate(rate) => {
-                    if rate.credit_quanta != 0 {
-                        return Err(CertificateCaptureError::ResumedImageUnsupported {
-                            reason: "rate generator pacer credit is nonzero",
-                        });
-                    }
-                    if generator.next_emission.status == GeneratorStatus::Scheduled
-                        && generator.next_emission.departure_time_ns != rate.first_pacing_time_ns
-                    {
-                        return Err(CertificateCaptureError::ResumedImageUnsupported {
-                            reason: "rate generator pacer progressed past first tick",
-                        });
-                    }
-                    if rate.total_bytes != 0
-                        && generator.next_emission.status == GeneratorStatus::Finished
-                    {
-                        return Err(CertificateCaptureError::ResumedImageUnsupported {
-                            reason: "rate generator is already finished",
-                        });
-                    }
-                }
-                FlowGeneratorKind::Dcqcn(dcqcn) => {
-                    if dcqcn.rate.credit_quanta != 0
-                        || dcqcn.controller != DcqcnController::pristine(dcqcn.controller.config)
-                    {
-                        return Err(CertificateCaptureError::ResumedImageUnsupported {
-                            reason: "DCQCN generator pacer or controller is not pristine",
-                        });
-                    }
-                    if generator.next_emission.status == GeneratorStatus::Scheduled
-                        && generator.next_emission.departure_time_ns
-                            != dcqcn.rate.first_pacing_time_ns
-                    {
-                        return Err(CertificateCaptureError::ResumedImageUnsupported {
-                            reason: "DCQCN generator pacer progressed past first tick",
-                        });
-                    }
-                    if dcqcn.rate.total_bytes != 0
-                        && generator.next_emission.status == GeneratorStatus::Finished
-                    {
-                        return Err(CertificateCaptureError::ResumedImageUnsupported {
-                            reason: "DCQCN generator is already finished",
-                        });
-                    }
-                }
                 FlowGeneratorKind::Roce(roce) => {
                     if roce.next_psn != 0
                         || roce.snd_una != 0
@@ -565,15 +520,6 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
         {
             return Err(CertificateCaptureError::ResumedImageUnsupported {
                 reason: "TCP receiver state is non-zero",
-            });
-        }
-        if host
-            .dcqcn_receivers_slice()
-            .iter()
-            .any(|rx| rx.last_cnp_time_ns.is_some())
-        {
-            return Err(CertificateCaptureError::ResumedImageUnsupported {
-                reason: "DCQCN receiver state is non-zero",
             });
         }
         if let Some(receivers) = &host.roce_receivers {
@@ -1309,7 +1255,6 @@ const fn packet_kind_name(kind: PacketKind) -> &'static str {
         PacketKind::TcpData(_) => "tcp_data",
         PacketKind::TcpAck(_) => "tcp_ack",
         PacketKind::Pfc(_) => "pfc",
-        PacketKind::DcqcnCnp(_) => "dcqcn_cnp",
         PacketKind::RoceData(_) => "roce_data",
         PacketKind::RoceAck(_) => "roce_ack",
         PacketKind::RoceNack(_) => "roce_nack",

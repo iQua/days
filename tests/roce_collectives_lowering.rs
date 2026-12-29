@@ -178,11 +178,11 @@ fn collective_transports_other_than_tcp_and_roce_stay_refused() {
     for (flow_type, expected) in [
         (
             "flow_type = \"DCQCN\"",
-            "unsupported collective flow type `DCQCN`; collectives require a reliable transport, flow_type = \"TCP\" or \"RoCE\" (a RoCE queue pair is DCQCN with Go-back-N)",
+            r#"Use flow_type = "RoCE" with congestion_control = "dcqcn" instead of flow_type = "DCQCN"."#,
         ),
         (
             "flow_type = \"PacketDistribution\"",
-            "unsupported collective flow type `PacketDistribution`; collectives require a reliable transport, flow_type = \"TCP\" or \"RoCE\" (a RoCE queue pair is DCQCN with Go-back-N)",
+            "unsupported collective flow type `PacketDistribution`; collectives require a reliable transport, flow_type = \"TCP\" or \"RoCE\"",
         ),
         (
             "",

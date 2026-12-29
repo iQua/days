@@ -235,6 +235,20 @@ def partialWindow (window acked smss : Nat) : Nat :=
   let debit := if acked >= smss then acked - smss else acked
   max smss (window - debit)
 
+-- The third duplicate and every expiry cut from at most the uninflated
+-- window. Only expiry can hold a previous threshold and CUBIC prior.
+def expiryWindows (phase : Phase) (recover flight high cwnd threshold one prior : Nat)
+    (bytes cut : Nat → Nat) : Nat × Nat :=
+  let below := high - flight < recover
+  if below ∧ phase = .slowStart ∧ cwnd = one then (threshold, prior)
+  else
+    let window := if phase = .fastRecovery then threshold else cwnd
+    let reduced := cut (min flight (bytes window))
+    (if phase = .fastRecovery ∨ below then min threshold reduced else reduced, window)
+
+def renoThreshold (mss flight : Nat) : Nat :=
+  max (flight / 2) (saturatingMul 2 mss)
+
 def renoExpected (r : Row) : Except String Snapshot := do
   let b := r.before
   match r.kind with
@@ -262,7 +276,7 @@ def renoExpected (r : Row) : Except String Snapshot := do
       let recoveryHigh ← requireSome r.srcLine "recovery_high_input" r.recoveryHighInput
       let dup := saturatingSucc b.duplicateAcks
       if enterRecovery b dup then
-        let threshold := max (r.flightBytes / 2) (saturatingMul 2 r.mssBytes)
+        let threshold := renoThreshold r.mssBytes (min r.flightBytes b.cwndBytes)
         let cwnd := saturatingAdd threshold (saturatingMul 3 r.mssBytes)
         pure { b with
           phase := Phase.fastRecovery
@@ -282,7 +296,8 @@ def renoExpected (r : Row) : Except String Snapshot := do
       else pure { b with duplicateAcks := dup }
   | .timeout =>
       let recoveryHigh ← requireSome r.srcLine "recovery_high_input" r.recoveryHighInput
-      let threshold := max (r.flightBytes / 2) (saturatingMul 2 r.mssBytes)
+      let threshold := (expiryWindows b.phase b.recoveryHigh r.flightBytes recoveryHigh
+        b.cwndBytes b.ssthreshBytes r.mssBytes 0 id (renoThreshold r.mssBytes)).1
       pure { b with
         phase := Phase.slowStart
         cwndBytes := r.mssBytes
@@ -328,8 +343,8 @@ def cubicAckStep (cwnd rawTarget : Nat) : Nat :=
   let target := min (cwnd + cwnd / 2) (max cwnd rawTarget)
   min maxCubicWindow (cwnd + (target - cwnd) * scale / max cwnd scale)
 
-def cubicThreshold (r : Row) : Nat :=
-  let flight := min (bytesToScaled r.flightBytes r.mssBytes) maxCubicWindow
+def cubicThreshold (mss bytes : Nat) : Nat :=
+  let flight := min (bytesToScaled bytes mss) maxCubicWindow
   max (flight * 7 / 10) (2 * scale)
 
 def setCubicWindow (s : Snapshot) (mss window threshold : Nat) : Snapshot :=
@@ -376,7 +391,7 @@ def checkCubic (r : Row) : Except String Unit := do
       let recoveryHigh ← requireSome r.srcLine "recovery_high_input" r.recoveryHighInput
       let dup := saturatingSucc b.duplicateAcks
       if enterRecovery b dup then
-        let threshold := cubicThreshold r
+        let threshold := cubicThreshold r.mssBytes (min r.flightBytes b.cwndBytes)
         let window := min (threshold + 3 * scale) maxCubicWindow
         let wMax := if b.cwndScaled < b.wMaxScaled then b.cwndScaled * 17 / 20 else b.cwndScaled
         let expected := setCubicWindow
@@ -401,17 +416,20 @@ def checkCubic (r : Row) : Except String Unit := do
           "CUBIC duplicate ACK transition mismatch"
   | .timeout =>
       let recoveryHigh ← requireSome r.srcLine "recovery_high_input" r.recoveryHighInput
+      let windows := expiryWindows b.phase b.recoveryHigh r.flightBytes recoveryHigh
+        b.cwndScaled b.ssthreshScaled scale b.wLastMaxScaled
+        (fun w => scaledToBytes w r.mssBytes) (cubicThreshold r.mssBytes)
       let expected := setCubicWindow
         { b with
           phase := .slowStart
           duplicateAcks := 0
           recoveryHigh := recoveryHigh
           wMaxScaled := 0
-          wLastMaxScaled := b.cwndScaled
+          wLastMaxScaled := windows.2
           caCredit := 0
           epochStartNs := none
           kNs := 0 }
-        r.mssBytes scale (cubicThreshold r)
+        r.mssBytes scale windows.1
       require r.srcLine (a = expected) "CUBIC timeout transition mismatch"
 
 structure FlowState where

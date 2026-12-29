@@ -1,22 +1,24 @@
 //! Bind the Lean TCP controller proofs to transitions from real runs.
 //!
-//! Three Scalar runs with full observation: the Reno loss fixture (timeouts and the end of slow
+//! Three Scalar runs cover the phase changes: the Reno loss fixture (timeouts and the end of slow
 //! start), the k = 16 Reno benchmark (fast retransmit, recovery inflation, partial and full ACKs,
 //! congestion avoidance) and a CUBIC variant of the loss fixture with 100 kB flows (every CUBIC
-//! branch). The first transition of each (algorithm, event, phase before, phase after) class
-//! is checked by `CheckTcp.lean`: every state lies in the proofs' admitted domain, and the
-//! extracted Rust controller reproduces each recorded transition.
+//! branch). Small incasts also exercise losses that share a phase change but differ in the
+//! window used for the cut. `CheckTcp.lean` checks that every state lies in the admitted
+//! domain and the extracted Rust controller reproduces each recorded transition.
 
 #[path = "tcp_witness/host.rs"]
 mod host;
+#[path = "tcp_witness/loss.rs"]
+mod loss;
 
 use std::collections::BTreeSet;
 use std::process::Command;
 
 use days::scenario::compile_config;
 use days_executor::{
-    ObservationMode, TcpCongestionControl, TcpPhase, TcpTransitionInput, TcpTransitionRecord,
-    run_scalar_with_observations,
+    CUBIC_WINDOW_SCALE, ObservationMode, TcpCongestionControl, TcpPhase, TcpTransitionInput,
+    TcpTransitionRecord, run_scalar_with_observations,
 };
 use serde_json::json;
 
@@ -109,6 +111,43 @@ fn row(record: &TcpTransitionRecord) -> Vec<u64> {
     row
 }
 
+/// Distinguish losses that a classification by phase alone would miss.
+fn loss_case(r: &TcpTransitionRecord) -> Option<&'static str> {
+    let before = r.before;
+    let window = before.cwnd_bytes(r.mss_bytes);
+    match r.input {
+        TcpTransitionInput::DuplicateAck {
+            flight_size_bytes, ..
+        } if before.phase() != TcpPhase::FastRecovery
+            && r.after.phase() == TcpPhase::FastRecovery
+            && flight_size_bytes > window =>
+        {
+            Some("fast retransmit above window")
+        }
+        TcpTransitionInput::Timeout {
+            flight_size_bytes,
+            recovery_high_sequence,
+        } => {
+            if before.phase() == TcpPhase::FastRecovery {
+                return Some("timeout in recovery");
+            }
+            if recovery_high_sequence - flight_size_bytes < before.recovery_high_sequence() {
+                let one = match before {
+                    TcpCongestionControl::Cubic(c) => c.cwnd_scaled == CUBIC_WINDOW_SCALE,
+                    _ => window == r.mss_bytes,
+                };
+                return Some(if one && before.phase() == TcpPhase::SlowStart {
+                    "repeated timeout"
+                } else {
+                    "timeout below recovery point"
+                });
+            }
+            (flight_size_bytes > window).then_some("ordinary timeout above window")
+        }
+        _ => None,
+    }
+}
+
 #[test]
 #[ignore = "run by proofs/check.sh with the Lean proof package"]
 fn tcp_controller_transitions() {
@@ -132,7 +171,19 @@ fn tcp_controller_transitions() {
             }
         }
     }
-    assert!(rows.len() >= 12, "too few transition classes: {rows:?}");
+    assert_eq!(seen.len(), 20, "unexpected phase transitions: {seen:?}");
+    let mut losses = BTreeSet::new();
+    for (_, records) in loss::histories() {
+        for record in records {
+            if let Some(case) = loss_case(&record) {
+                let row = row(&record);
+                if losses.insert((row[0], case)) {
+                    rows.push(row);
+                }
+            }
+        }
+    }
+    assert_eq!(losses.len(), 10, "missing loss cases: {losses:?}");
 
     let input = tempfile::NamedTempFile::new().unwrap();
     serde_json::to_writer(input.as_file(), &json!({ "rows": rows })).unwrap();

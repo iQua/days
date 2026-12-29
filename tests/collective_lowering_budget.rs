@@ -577,8 +577,7 @@ fn sizing_skips_unused_indexes_for_pending_notifications() {
     let without_tokens = project(&image);
     assert_eq!(with_tokens.0, without_tokens.0);
     assert_eq!(with_tokens.1, without_tokens.1);
-    // These timers occupy slots. With no TCP data, Rate or DCQCN sources,
-    // sizing needs neither the live-payload nor the pacing-token index.
+    // These timers occupy slots. Without TCP data, sizing needs no live-payload index.
     let events = image.initial_events.len();
     assert!(
         events > 0

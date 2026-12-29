@@ -435,7 +435,7 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival Feedback := by
   refine pair_feedback (hears := roceHears) owned ids distinct includes once listed armed run given begin' sized ?_
-    roce_spared buf held rest'
+    (fun heard _ => roce_spared heard) buf held rest'
   intro x y before n a old children there real case own _ ran
   obtain ⟨blank, empty, ran⟩ := routes ran
   obtain ⟨e, header, nack, stored, said⟩ := case

@@ -7,7 +7,7 @@ import Proof.Dispatch.Sizes
 
 /-! # A receiver that answers a packet
 
-The data packet ends, and the host may queue one answer: a CNP, an ACK or a NACK.
+The data packet ends, and the host may queue an ACK or a NACK.
 `replied` says what `send_reply` does, for every shape of the host store. `answers`
 joins it with the end of the data packet. `replying` takes both to the run. -/
 
@@ -30,23 +30,28 @@ def Aside (x y : Rust) : Prop :=
 theorem install_apart {x y : Rust} {payload : event.PayloadId} {choice : U32}
     (absent : StoreProof.storeMap StoreProof.payloadOf x.packets payload.val = none)
     (run : scalar.TransitionState.install_spray_choice x payload choice = ok y) :
-    KeepsPaths x y (· = payload) ∧ ∃ choices, y = { x with spray := choices } := by
+    KeepsPaths x y (· = payload) ∧
+      (Choosing x → x.spray.isSome = true → drawnFor y payload = some choice) ∧ ∃ choices, y = { x with spray := choices } := by
   unfold scalar.TransitionState.install_spray_choice at run
   cases has : x.spray with
-  | none => simp only [has] at run; cases same run; exact ⟨(KeepsPaths.of rfl rfl).weaken fun _ => False.elim, _, rfl⟩
+  | none => simp only [has] at run; cases same run; exact ⟨(KeepsPaths.of rfl rfl).weaken fun _ => False.elim, by simp, _, rfl⟩
   | some rt =>
   simp only [has] at run
   obtain ⟨⟨o, ps⟩, insert, run⟩ := bound run
   cases same run
-  refine ⟨?_, _, rfl⟩
   by_cases before : Choosing x
   swap
-  · exact ⟨fun b => absurd b before, fun b => absurd b before, by simp [has], fun b => absurd b before, fun b => absurd b before, fun b => absurd b before⟩
+  · exact ⟨⟨fun b => absurd b before, fun b => absurd b before, by simp [has], fun b => absurd b before,
+      fun b => absurd b before, fun b => absurd b before⟩, fun b => absurd b before, _, rfl⟩
   obtain ⟨t, step, inv, view, _⟩ := StoreProof.store_insert choiceInst choiceCopy choiceOf choice_reads rt.packets
     (before.table rt has) ⟨payload, choice⟩
     (StoreProof.store_insert_room choiceInst choiceCopy choiceOf choice_reads rt.packets (before.table rt has)
       ⟨payload, choice⟩ insert)
   obtain ⟨-, rfl⟩ := Prod.mk.inj (same (insert.symm.trans step))
+  refine ⟨?_, ?_, _, rfl⟩
+  swap
+  · intro _ _
+    simp [drawnFor, choiceAt, view, StoreSpec.Map.put, choiceOf]
   have after : Choosing { x with spray := some { rt with packets := ps } } :=
     ⟨fun _ eq => by cases eq; exact inv, .kept (x := x) rfl (by rw [has]; rfl) before.steered⟩
   refine ⟨fun _ => after, fun _ d _ was => path_congr (x := x)
@@ -78,11 +83,15 @@ structure Replied (x y : Rust) (slot : Nat) (parent : event.Event) (reply : imag
   paths : KeepsPaths x y (· = reply.id)
   row : s' = { s with queue := s'.queue, next_origin_seq := s'.next_origin_seq }
 
+/-- The reply writer stores the echoed value under the reply's id. -/
+def Copied (SPRAY : Bool) (x y : Rust) (reply : image.PacketDescriptor) (echoed : Option U32) : Prop :=
+  SPRAY = true → Choosing x → x.spray.isSome = true → ∀ value, echoed = some value → drawnFor y reply.id = some value
+
 theorem replied {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {reply : image.PacketDescriptor} {echoed : Option U32} {ready : Bool} {before out : Children}
     (whole : x.local_node = none) (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (run : scalar.host.TransitionState.send_reply SPRAY x node parent reply echoed ready before = ok (.Ok (), y, out)) :
-    ∃ s s', Replied x y node.state_slot.val parent reply s s' ∧
+    ∃ s s', Replied x y node.state_slot.val parent reply s s' ∧ Copied SPRAY x y reply echoed ∧
       (if ready then scalar.switch.ChildEmission.emit ⟨node.id, .TxReady, reply.id, parent.key.time_ns⟩ node.id
           s.next_origin_seq parent before = ok (.Ok (), s'.next_origin_seq, out)
         else s'.next_origin_seq = s.next_origin_seq ∧ out = before) := by
@@ -96,12 +105,12 @@ theorem replied {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
   have none' : StoreProof.storeMap StoreProof.payloadOf x.packets reply.id.val = none := by
     rw [← StoreProof.storeView_eq]; exact Option.map_eq_none_iff.mp absent
   obtain ⟨⟨w, reply'⟩, choose, run⟩ := bound run
-  have chosen : reply = reply' ∧ KeepsPaths x w (· = reply.id) ∧ ∃ sp, w = { x with packets := ps, spray := sp } := by
+  have chosen : reply = reply' ∧ KeepsPaths x w (· = reply.id) ∧ Copied SPRAY x w reply echoed ∧ ∃ sp, w = { x with packets := ps, spray := sp } := by
     have plain : KeepsPaths x { x with packets := ps } (· = reply.id) :=
       (KeepsPaths.of (x := x) (y := { x with packets := ps }) rfl rfl).weaken fun _ => False.elim
     split at choose
     · cases echoed with
-      | none => cases same choose; exact ⟨rfl, plain, _, rfl⟩
+      | none => cases same choose; exact ⟨rfl, plain, fun _ _ _ _ => nofun, _, rfl⟩
       | some choice =>
         obtain ⟨w', install, choose⟩ := bound choose
         cases same choose
@@ -116,7 +125,7 @@ theorem replied {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
             simp only [has] at install ⊢
             obtain ⟨⟨o, t⟩, insert, install⟩ := bound install
             rw [insert, bind_ok]; cases same install; rfl
-        obtain ⟨keeps, sp, eq⟩ := install_apart none' apart
+        obtain ⟨keeps, copied, sp, eq⟩ := install_apart none' apart
         have shape : w = { x with packets := w.packets, spray := sp } := by
           have := congrArg (fun z : Rust => { z with packets := w.packets }) eq
           exact this
@@ -129,13 +138,15 @@ theorem replied {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
             simp only [has] at install
             obtain ⟨⟨_, _⟩, _, install⟩ := bound install
             cases same install; rfl
-        rw [eq] at keeps
+        rw [eq] at keeps copied
         have shape : w = { x with packets := ps, spray := sp } := packets ▸ shape
         subst shape
         exact ⟨rfl, ⟨fun b => ⟨(keeps.choosing b).table, (keeps.choosing b).steered⟩, fun b d _ was => keeps.path b d was was, keeps.sprays, keeps.noted, keeps.counts,
-          fun b p d => (keeps.drops b p d).imp_right fun h => ⟨h.1, fun _ => by_contra fun old => old (h.2 old)⟩⟩, sp, rfl⟩
-    · cases same choose; exact ⟨rfl, plain, _, rfl⟩
-  obtain ⟨rfl, keeps, sp, rfl⟩ := chosen
+          fun b p d => (keeps.drops b p d).imp_right fun h => ⟨h.1, fun _ => by_contra fun old => old (h.2 old)⟩⟩,
+          fun _ before on _ h => by cases h; exact copied before on, sp, rfl⟩
+    · rename_i off
+      cases same choose; exact ⟨rfl, plain, fun h => absurd h off, _, rfl⟩
+  obtain ⟨rfl, keeps, copied, sp, rfl⟩ := chosen
   obtain ⟨⟨r1, l⟩, log, run⟩ := bound run
   have kept := SourceTick.recorded log
   cases r1 with
@@ -152,22 +163,23 @@ theorem replied {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
   have order := SourceTick.enqueued (packets := ps) (TcpSend.reads_of inv') wait
   have finish : ∀ {seq}, y = back (.Ok ({ Arrival.portOf s ps with queue := q, next_origin_seq := seq },
       s.sourced_packets)) →
-      Replied x y node.state_slot.val parent reply s { s with queue := q, next_origin_seq := seq } := by
+      Replied x y node.state_slot.val parent reply s { s with queue := q, next_origin_seq := seq } ∧ Copied SPRAY x y reply echoed := by
     rintro seq rfl
     obtain ⟨hs, eq, slots, state⟩ := put { Arrival.portOf s ps with queue := q, next_origin_seq := seq } s.sourced_packets
     rw [eq]
-    exact ⟨host, state, slots, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, absent, inv', stock, order,
-      keeps.around rfl rfl rfl rfl rfl, rfl⟩
+    exact ⟨⟨host, state, slots, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, absent, inv', stock, order,
+      keeps.around rfl rfl rfl rfl rfl, rfl⟩, copied⟩
   cases ready with
   | true =>
     simp only [ite_true] at run ⊢
     obtain ⟨⟨r3, seq, all⟩, send, run⟩ := bound run
     cases same run
-    exact ⟨s, _, finish rfl, send⟩
+    exact ⟨s, _, (finish rfl).1, (finish rfl).2, send⟩
   | false =>
     simp only [Bool.false_eq_true, ite_false] at run ⊢
     cases same run
-    exact ⟨s, _, finish (seq := s.next_origin_seq) rfl, rfl, rfl⟩
+    obtain ⟨step, copy⟩ := finish (seq := s.next_origin_seq) rfl
+    exact ⟨s, _, step, copy, rfl, rfl⟩
 
 /-! ## What the arrival reads -/
 
@@ -734,6 +746,7 @@ theorem replying
     (target : flowOf x.image packet.flow = some f) (here : a.target = f.target)
     (hears : Reception net s s') (pfc : Moves s.pfc s'.pfc a.payload.val (out.map (·.1.id.val)) hops)
     (timers : shown.superseded_timers = x.superseded_timers) (made : ∀ r ∈ out, Made x a packet s s' r.1 echoes)
+    (paths : ∀ r ∈ out.map (·.1), HasPath SPRAY x shown r)
     (sized : ∀ r ∈ out, fits (factsOf r.1))
     (does :
       let input := decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
@@ -752,7 +765,7 @@ theorem replying
   exact answering (SPRAY := SPRAY) (later := []) (reply := out.map (·.1)) (ops := wakes a out) (echoes := echoes) (rows := rows)
     (req := none) (timer := none) owned ids distinct listed run given buf held rest' sync wf live mem owner shape role ran F empty
     batch wires (fun row inside => ⟨(rings row inside).1, (rings row inside).2.1, .inl (rings row inside).2.2⟩)
-    renewed trivial (by rw [timers]; simp) (fun silent _ => data_effect other silent) minted sound echo' records
+    renewed trivial (by rw [timers]; simp) (fun silent _ => data_effect other silent) minted paths sound echo' records
     (by intro R N l new; exact Eq.mpr (congrArg (fun plan => replies .host _ a plan none) plan) does) (logged := logged)
     (now := wakes_due)
 
@@ -775,7 +788,7 @@ theorem sent_answer {S : Bool} (returns : Returns image net fix.identity course)
       Answering x y n.state_slot.val a s s' (some reply) (wakes a (some (reply, ready))) mark ∧
       Sends a s.next_origin_seq s'.next_origin_seq blank mid (some (reply, ready)) ∧
       y.superseded_timers = x.superseded_timers := by
-  obtain ⟨s2, s', R, sends⟩ := replied (T.whole.trans whole) T.store sent
+  obtain ⟨s2, s', R, _, sends⟩ := replied (T.whole.trans whole) T.store sent
   have start : s2.next_origin_seq = s.next_origin_seq := by
     have at' : (states w.hosts)[n.state_slot.val]? = some s₁ := by
       rw [T.hosts, List.getElem?_set_self (List.getElem?_eq_some_iff.mp T.host).1]
@@ -829,6 +842,7 @@ theorem answered {S : Bool}
     (port : s₁.queue = s.queue ∧ s₁.in_service = s.in_service ∧ s₁.departed_packets = s.departed_packets ∧
       s₁.next_origin_seq = s.next_origin_seq)
     (hears : Reception net s s₁) (pfc : Moves s.pfc s₁.pfc a.payload.val (some reply.id.val) hops)
+    (path : HasPath SPRAY x shown reply)
     (sized : fits (factsOf reply))
     (does : ∀ s', s' = { s₁ with queue := s'.queue, next_origin_seq := s'.next_origin_seq } →
       let input := decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
@@ -848,7 +862,7 @@ theorem answered {S : Bool}
   exact replying (SPRAY := SPRAY) (out := some (reply, ready)) (s' := s') owned ids distinct listed returns run given buf
     held rest' sync wf live mem owner shape role ran F empty sends other target (own ▸ here)
     (by rw [row]; exact ⟨hears.1, hears.2, hears.3, hears.4, hears.5, hears.6⟩) (by rw [row]; exact pfc) timers
-    (fun r is => by cases is; exact ⟨M.id, by rw [row]; exact M.counter, M.mark, M.kind, M.flow⟩) (fun r is => by cases is; exact sized) (does s' row) echo finds
+    (fun r is => by cases is; exact ⟨M.id, by rw [row]; exact M.counter, M.mark, M.kind, M.flow⟩) (by simpa using path) (fun r is => by cases is; exact sized) (does s' row) echo finds
     (by rw [row]; exact views) logged
 
 end

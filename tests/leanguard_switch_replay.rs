@@ -120,32 +120,6 @@ fn replay_charges_whole_packets_and_observes_half_open_duration() {
 }
 
 #[test]
-fn replay_checks_rational_pacing_through_a_silent_tick_and_short_tail() {
-    let (mut image, routing) = lower(
-        &include_str!("../configs/dcqcn/dcqcn_single_flow.toml")
-            .replace("size = 20_000", "size = 1250"),
-    );
-    // Configure standalone Rate through the image API on links from the lowerer.
-    let g = &mut image.host_states[0].generators[0];
-    let days_executor::FlowGeneratorKind::Dcqcn(d) = g.kind else {
-        unreachable!()
-    };
-    g.kind = days_executor::FlowGeneratorKind::Rate(days_executor::RateGenerator {
-        rate_denominator: 3,
-        ..d.rate
-    });
-    g.next_emission.status = days_executor::GeneratorStatus::Blocked;
-    image.host_states[1].dcqcn_receivers = None;
-    image
-        .channels
-        .retain(|c| image.flows[0].route.contains(&c.link));
-    image.stop_time_ns = 3000;
-    let c = Capture::run(image, routing, &[Some(3000), None]);
-    c.corrupt(0, "senders", "blocked,1000", "scheduled,1000", "source");
-    c.corrupt(1, "senders", "1250,finished", "2000,finished", "source");
-}
-
-#[test]
 fn replay_requires_serialization_hop_identity_and_a_real_arrival() {
     let c = Capture::new("configs/leanguard/sched_fifo.toml", &[None]);
     c.corrupt(0, "links", "8000000000,0", "4000000000,0", "service");
@@ -209,14 +183,14 @@ fn replay_requires_the_data_and_control_channels_and_all_monitor_priorities() {
 fn replay_matches_pause_and_resume_and_recomputes_marking() {
     let c = Capture::new("configs/leanguard/fifo_pfc.toml", &[Some(6021), None]);
     c.corrupt(0, "packets", ",5,3,1\n", ",5,3,0\n", "PFC");
-    let c = Capture::new("configs/dcqcn/dcqcn_single_flow.toml", &[None]);
+    let c = Capture::new("configs/leanguard/testgen/dcqcn_single_flow.toml", &[None]);
     c.corrupt(0, "events", ",admitted,1,", ",admitted,0,", "admission");
-    c.corrupt(0, "packets", ",data,1000,", ",roce_data,1000,", "kind");
+    c.corrupt(0, "packets", ",roce_data,1000,", ",data,1000,", "kind");
 }
 
 #[test]
 fn replay_selects_fresh_eligible_heads_and_prioritizes_feedback() {
-    for name in ["sched_fifo", "sched_wrr", "sched_sp"] {
+    for name in ["sched_fifo", "sched_drr", "sched_wrr", "sched_sp"] {
         Capture::new(
             &format!("configs/leanguard/{name}.toml"),
             &[Some(2111), None],
@@ -236,7 +210,7 @@ fn replay_selects_fresh_eligible_heads_and_prioritizes_feedback() {
         Capture::run(image, routing, &[Some(2111), None]);
     }
     let c = Capture::new("configs/roce/roce_feedback_priority.toml", &[Some(80000)]);
-    c.corrupt(0, "packets", ",roce_ack,", ",dcqcn_cnp,", "kind");
+    c.corrupt(0, "packets", ",roce_ack,", ",tcp_ack,", "kind");
     Capture::new(
         "tests/fixtures/leanguard_mixed_transport.toml",
         &[Some(13000), None],

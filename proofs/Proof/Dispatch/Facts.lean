@@ -32,11 +32,29 @@ theorem forward_kind (k : image.PacketKind) : forward k = decide (kindOf k = .da
 
 /-- The path that the run decodes for a packet. Without spraying there is none. -/
 def decodes (SPRAY : Bool) (x : Rust) (packet : image.PacketDescriptor) : Result (Option spray.DecodedPath) :=
-  if SPRAY then scalar.TransitionState.spray_decoded_data_path x packet else ok none
+  if SPRAY then scalar.TransitionState.spray_decoded_path x packet else ok none
+
+/-- Data and the replies that can carry a choice. Other kinds of feedback
+never use a sprayed path. -/
+def needsChoice (k : image.PacketKind) : Bool :=
+  match k with
+  | .Feedback | .TcpAck _ | .TcpSackAck _ | .RoceSelectiveAck _ | .RoceSelectiveNack _ | .RoceNsccAck _ => true
+  | _ => forward k
+
+theorem needs_choice (k : image.PacketKind) :
+    validate.spray.packet_needs_spray_choice k = ok (needsChoice k) := by
+  cases k <;> simp [validate.spray.packet_needs_spray_choice, image.PacketKind.is_data, bind_ok, needsChoice, forward]
+
+theorem choice_forward {k : image.PacketKind} (data : forward k = true) : needsChoice k = true := by
+  cases k <;> first | rfl | exact data
+
+theorem choice_lane {k : image.PacketKind} (on : needsChoice k = true) :
+    (kindOf k).deliveryLane = some .service := by
+  cases k <;> first | rfl | simp [needsChoice, forward, image.PacketKind.is_data] at on
 
 /-- Whether a sprayed run chooses a path for this packet. -/
 def sprays (net : image.SimulationImage) (packet : image.PacketDescriptor) : Bool :=
-  forward packet.kind && net.spray.any fun plan =>
+  needsChoice packet.kind && net.spray.any fun plan =>
     (plan.flows.val[(UScalar.cast .Usize packet.flow).val]?).any (·.routed)
 
 /-- **The engine decodes a path only for a packet that `sprays` names.** So a packet
@@ -48,12 +66,11 @@ theorem decoded_sprays {SPRAY : Bool} {x : scalar.TransitionState} {packet : ima
   | false => simp [decodes] at run
   | true =>
   simp only [decodes, ite_true] at run
-  unfold scalar.TransitionState.spray_decoded_data_path at run
-  obtain ⟨b, data, run⟩ := bound run
-  cases b with
-  | false => simp at run
-  | true =>
-  simp only [ite_true] at run
+  unfold scalar.TransitionState.spray_decoded_path at run
+  rw [needs_choice, bind_ok] at run
+  split at run
+  case isFalse => simp at run
+  rename_i data
   cases plan : x.image.spray with
   | none => simp [plan] at run
   | some plan' =>
@@ -68,9 +85,7 @@ theorem decoded_sprays {SPRAY : Bool} {x : scalar.TransitionState} {packet : ima
   have at' := looked look
   have routed : flow.routed = true := by
     by_contra off; simp [off] at run
-  unfold sprays forward
-  rw [data, plan]
-  simp only [Result.match.ok, Bool.true_and, Option.any_some, at', routed]
+  simp only [sprays, data, plan, Bool.true_and, Option.any_some, at', routed]
 
 /-- **For any other packet the engine decodes that it has no path.** -/
 theorem decoded_plain {SPRAY : Bool} {x : scalar.TransitionState} {packet : image.PacketDescriptor}
@@ -80,13 +95,11 @@ theorem decoded_plain {SPRAY : Bool} {x : scalar.TransitionState} {packet : imag
   | true =>
   simp only [Bool.true_and] at plain
   simp only [decodes, ite_true]
-  unfold scalar.TransitionState.spray_decoded_data_path
-  obtain ⟨b, data⟩ : ∃ b, image.PacketKind.is_data packet.kind = ok b := by cases packet.kind <;> exact ⟨_, rfl⟩
-  rw [data, bind_ok]
-  cases b with
+  unfold scalar.TransitionState.spray_decoded_path
+  rw [needs_choice, bind_ok]
+  cases onward : needsChoice packet.kind with
   | false => rfl
   | true =>
-  have onward : forward packet.kind = true := by unfold forward; rw [data]; rfl
   rw [sprays, onward, Bool.true_and] at plain
   simp only [ite_true]
   cases plan : x.image.spray with
@@ -158,8 +171,6 @@ theorem senders_rows (bits : SentBits) (x : Rust) :
     numbers from which the delay table of a Swift pair is computed. -/
 inductive Transport where
   | constant (size lead : U64)
-  | rate (size total : U64)
-  | dcqcn (size total : U64)
   | tcp (dctcp : Bool) (mss total : U64)
   | roce (token : event.PayloadId) (mtu total : U64)
   | hpcc (token : event.PayloadId) (mtu wire total : U64)
@@ -169,8 +180,6 @@ inductive Transport where
 def fixedOf (g : image.FlowGeneratorState) : event.FlowId × Transport :=
   (g.flow, match g.kind with
     | .Constant c => .constant c.packet_size_bytes c.first_departure_ns
-    | .Rate r => .rate r.packet_size_bytes r.total_bytes
-    | .Dcqcn d => .dcqcn d.rate.packet_size_bytes d.rate.total_bytes
     | .Tcp t => .tcp (TcpProof.mode t.control) t.mss_bytes t.total_bytes
     | .Roce r => .roce r.pacing_timer_payload r.pacer.mtu_bytes r.pacer.total_bytes
     | .Hpcc q => .hpcc q.pacing_timer_payload q.pacer.mtu_bytes q.int_wire_bytes q.pacer.total_bytes
@@ -186,20 +195,18 @@ def recorded (selective : Option roce_selective.HostSelectiveRoceState) :
 /-- The receivers of a host. HPCC has those of RoCE. -/
 structure Receivers where
   tcp : List image.TcpReceiverState
-  dcqcn : List image.DcqcnReceiverState
   roce : List image.RoceReceiverState
   swift : List image.SwiftReceiverState
 
 def receiversOf (s : image.HostState) : Receivers where
   tcp := s.tcp_receivers.val
-  dcqcn := (s.dcqcn_receivers.map (·.val)).getD []
   roce := (s.roce_receivers.map (·.val)).getD []
   swift := (s.swift_receivers.map (·.receivers.val)).getD []
 
 /-- **What no call changes of the receivers**: their flows, the sizes of their replies, and the
     packets of the drain timers. -/
 def Receivers.fixed (r : Receivers) : List (List (event.FlowId × U64)) × List event.PayloadId :=
-  ([r.tcp.map fun r => (r.flow, r.ack_size_bytes), r.dcqcn.map fun r => (r.flow, r.cnp_size_bytes),
+  ([r.tcp.map fun r => (r.flow, r.ack_size_bytes),
     r.roce.map fun r => (r.flow, r.ack_size_bytes), r.swift.map fun r => (r.flow, r.ack_size_bytes)],
     r.swift.map (·.drain_timer_payload))
 
@@ -354,8 +361,6 @@ def Timed (r : image.RoceGenerator) (s : roce_selective.RoceSelectiveSenderState
 def Counted (selective : Option roce_selective.HostSelectiveRoceState) (g : image.FlowGeneratorState) : Prop :=
   match g.kind with
   | .Constant _ => True
-  | .Rate r => Edge r.packet_size_bytes.val r.total_bytes.val g.bytes_emitted.val
-  | .Dcqcn d => Edge d.rate.packet_size_bytes.val d.rate.total_bytes.val g.bytes_emitted.val
   | .Tcp t => Counts (Idle g) t.next_sequence.val t.highest_ack.val t.total_bytes.val ∧
       g.bytes_emitted = t.next_sequence ∧ t.highest_ack.val + t.bytes_in_flight.val = t.next_sequence.val ∧
       0 < t.rto_ns.val ∧
@@ -1110,8 +1115,9 @@ structure Alike (d d' : RustTime.image.PacketDescriptor) : Prop where
   kind : kindOf d.kind = kindOf d'.kind
   edge : edgeOf d = edgeOf d'
   dated : dated d.kind = dated d'.kind
+  choice : needsChoice d.kind = needsChoice d'.kind
 
-theorem Alike.refl (d : RustTime.image.PacketDescriptor) : Alike d d := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+theorem Alike.refl (d : RustTime.image.PacketDescriptor) : Alike d d := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem Alike.data {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d') :
     RustTime.image.PacketKind.is_data d.kind = RustTime.image.PacketKind.is_data d'.kind := by
@@ -1125,9 +1131,9 @@ theorem Alike.facts {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d'
   unfold factsOf; rw [alike.size, alike.flow, alike.kind, alike.edge, alike.dated]
 
 theorem Alike.path {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d') (z : Rust) :
-    scalar.TransitionState.spray_decoded_data_path z d = scalar.TransitionState.spray_decoded_data_path z d' := by
-  unfold scalar.TransitionState.spray_decoded_data_path
-  rw [alike.data, alike.flow, alike.id]
+    scalar.TransitionState.spray_decoded_path z d = scalar.TransitionState.spray_decoded_path z d' := by
+  unfold scalar.TransitionState.spray_decoded_path
+  rw [needs_choice, needs_choice, alike.choice, alike.data, alike.flow, alike.id]
 
 /-- A stored packet has its own id. -/
 theorem stored_id {z : Rust} (inv : StoreProof.StoreInv StoreProof.payloadOf z.packets) {p : Nat}
@@ -1153,7 +1159,7 @@ theorem chosen_kept {SPRAY : Bool} (net : y.image = x.image) (choosing : Choosin
   have same : decodes SPRAY y e'.descriptor = decodes SPRAY x e.descriptor := by
     unfold decodes; rw [paths.path choosing _ there was, alike.path x]
   have static : sprays y.image e'.descriptor = sprays x.image e.descriptor := by
-    unfold sprays; rw [net, alike.forward, alike.flow]
+    unfold sprays; rw [net, alike.choice, alike.flow]
   unfold chosenPath; rw [now, old, Option.bind_some, Option.bind_some, same, static]
 
 /-- **A stored packet that has its path keeps it**, also if the call gives other packets theirs. -/
@@ -1170,7 +1176,7 @@ theorem chosen_stays {SPRAY : Bool} (net : y.image = x.image) (choosing : Choosi
     obtain ⟨r, look, _⟩ := Option.map_eq_some_iff.mp old
     rw [here, ← StoreProof.storeView_eq, look]; simp
   have static : sprays y.image e'.descriptor = sprays x.image e.descriptor := by
-    unfold sprays; rw [net, alike.forward, alike.flow]
+    unfold sprays; rw [net, alike.choice, alike.flow]
   cases plain : SPRAY && sprays x.image e.descriptor with
   | false =>
     have plainY : (SPRAY && sprays y.image e'.descriptor) = false := by rw [static]; exact plain
@@ -1181,7 +1187,7 @@ theorem chosen_stays {SPRAY : Bool} (net : y.image = x.image) (choosing : Choosi
     have on : SPRAY = true := (Bool.and_eq_true_iff.mp plain).1
     subst on
     simp only [decodes, ite_true] at chose ⊢
-    cases run : scalar.TransitionState.spray_decoded_data_path x e.descriptor with
+    cases run : scalar.TransitionState.spray_decoded_path x e.descriptor with
     | vis e k => rw [run] at chose; simp at chose
     | div => rw [run] at chose; simp at chose
     | ret v =>

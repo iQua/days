@@ -2,8 +2,8 @@
 # Change one shipped TCP expression at a time. Only the named TCP proof may reject it.
 set -euo pipefail
 case "$#:${1-}" in
-  0:|1:reno|1:cubic|1:control|1:receive|1:ledger|1:admit|1:host) ;;
-  *) echo "usage: $0 [reno|cubic|control|receive|ledger|admit|host]" >&2; exit 2 ;;
+  0:|1:reno|1:cubic|1:control|1:timeout|1:receive|1:ledger|1:admit|1:host) ;;
+  *) echo "usage: $0 [reno|cubic|control|timeout|receive|ledger|admit|host]" >&2; exit 2 ;;
 esac
 selected=${1-all}
 
@@ -31,6 +31,35 @@ if [[ $selected == all || $selected == cubic ]]; then
   mutate rto-variation "$tcp" Rto.rto_core \
     '(u128::from(*rtt_var_ns) * 3 + u128::from(deviation)) / 4' \
     '(u128::from(*rtt_var_ns) * 3 + u128::from(deviation)) / 8' "Tactic \`rfl\` failed"
+fi
+
+if [[ $selected == all || $selected == timeout ]]; then
+  mutate timeout-no-cut "$tcp" Reno.timeout_loss_eq \
+    'if (phase == TcpPhase::SlowStart) & (cut.1 == one) {' \
+    'if (phase == TcpPhase::FastRecovery) | ((phase == TcpPhase::SlowStart) & (cut.1 == one)) {' \
+    'unsolved goals'
+  mutate timeout-rise "$tcp" Reno.timeout_loss_eq \
+    '(old.0.min(cut.0), cut.1)' '(cut.0, cut.1)' 'unsolved goals'
+  mutate timeout-equality "$tcp" Reno.reno_timeout \
+    'let window = loss_window(self.phase, self.cwnd_bytes, old);
+        let below = una < self.recovery_high_sequence;' \
+    'let window = loss_window(self.phase, self.cwnd_bytes, old);
+        let below = una <= self.recovery_high_sequence;' "Tactic \`rfl\` failed"
+  mutate timeout-held "$tcp" Reno.timeout_loss_eq \
+    '(cut.1 == one) {
+            old' '(cut.1 == one) {
+            (cut.0, old.1)' 'unsolved goals'
+  mutate timeout-prior "$tcp" Loss.timeout_eq \
+    'let cut = (self.ssthresh_scaled, window);' \
+    'let cut = (self.ssthresh_scaled, self.cwnd_scaled);' "Tactic \`rfl\` failed"
+  mutate timeout-prior-held "$tcp" Reno.timeout_loss_eq \
+    '(cut.1 == one) {
+            old' '(cut.1 == one) {
+            (old.0, cut.1)' 'unsolved goals'
+  mutate reno-flight "$tcp" Reno.reno_threshold \
+    'flight.min(window) / 2' 'flight / 2' "Tactic \`rfl\` failed"
+  mutate cubic-flight "$tcp" Loss.reduce_eq \
+    'flight.min(scaled_to_bytes_const(window, self.mss_bytes))' 'flight' "Tactic \`rfl\` failed"
 fi
 
 if [[ $selected == all || $selected == control ]]; then

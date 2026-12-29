@@ -61,13 +61,11 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
     (old : HostStands r.net input.privateState.rest) (heeds : Heeds r a input.privateState.rest)
     (good : Healthy r.net ⟨id, .host, slot⟩ input)
     (data : a.kind = .PacketArrival → ∀ t d, r.brings a = some (t, d) → kindOf d.kind = .data)
-    (flows : a.kind = .PacingTimer → Deferred (r.image.packetIdentity a.payload.val).kind → ∀ u, r.values.timed a.payload.val = some u →
-      u.2.flow.val = tokenFlow r.image a)
     (branch : handler h = (NodeKind.host, EventProof.kind a.kind)) (call : swiftBodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := by
   cases swift_call hpcc branch call with
   | common call foreign =>
-    exact .common foreign (host_step one joined all staffed now old heeds good.2 (fun on => absurd (hpcc.symm.trans on) (by simp)) data flows branch call)
+    exact .common foreign (host_step one joined all staffed now old heeds good.2 (fun on => absurd (hpcc.symm.trans on) (by simp)) data branch call)
   | wakes call =>
     obtain ⟨ready, row | row | why⟩ := wake_step stamped_writes now old call
     exacts [.turns ready ⟨_, stamps, row⟩, .sends ready ⟨_, stamps, row⟩, .rests ready why]
@@ -105,8 +103,7 @@ theorem swift_steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} 
     obtain ⟨old, heeds⟩ := stands mem
     subst eq
     exact swift_host_step p.single checks.stages.joined checked.controlled checks.stages.staffed hpcc (occurs sync member) old heeds good
-      (fun kind _ _ came => (brought_sized listed fits sync pending kind came).1) (fun kind later _ known => timed_flow listed sync pending kind later known)
-      branch called
+      (fun kind _ _ came => (brought_sized listed fits sync pending kind came).1) branch called
   | switch =>
     subst eq
     exact .switch (switch_step (port sync member pending) (phased sync pending) p.routed.classed queues (swift_at_switch called))

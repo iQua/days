@@ -28,46 +28,47 @@ def Walked {T : Type} (n : Notebook T) (last : T) (net : RustTime.image.Simulati
       (path.val, terminal) = trip via f data ∧ least.val ≤ bytes ∧ n.Notes put ∧
       validate.route.delays put net.links.deref path terminal least true bounded a = ok (.Ok (), b) ∧ n.Later b last
 
-/-- The flow is sprayed: its data packets choose their paths. -/
+/-- The flow is sprayed: its data packets choose paths and their answers return along them. -/
 def fanned (net : RustTime.image.SimulationImage) (flow : event.FlowId) : Bool :=
   net.spray.any fun plan => (entryOf plan flow).any (·.routed)
 
 theorem sprays_fanned {net : RustTime.image.SimulationImage} {q : RustTime.image.PacketDescriptor} :
-    sprays net q = (forward q.kind && fanned net q.flow) := rfl
+    sprays net q = (needsChoice q.kind && fanned net q.flow) := rfl
 
 /-- **The validator noted each hop of all paths of a sprayed flow** for `bytes` bytes. `out'` are the hops that the
     shipped `collect_pair_forward_hops` lists, and `room` says that the list fits into memory. -/
-def Fanned {T : Type} (n : Notebook T) (last : T) (net : RustTime.image.SimulationImage) (flow : event.FlowId) (bytes : Nat) : Prop :=
+def Fanned {T : Type} (n : Notebook T) (last : T) (net : RustTime.image.SimulationImage) (flow : event.FlowId) (data : Bool) (bytes : Nat) : Prop :=
   ∀ f, flowOf net flow = some f → ∀ plan s, net.spray = some plan → entryOf plan flow = some s →
     ∃ out out' : alloc.vec.Vec (event.LinkId × Option event.LinkId),
       out.length + 3 * plan.fabric.param_b.val * plan.fabric.param_b.val + 2 * plan.fabric.param_b.val + 3 ≤ Usize.max ∧
-      spray.collect_pair_forward_hops plan.fabric (UScalar.cast .Usize s.src_slot) (UScalar.cast .Usize s.dst_slot) out = ok (true, out') ∧
+      spray.collect_pair_forward_hops plan.fabric (fromSlot s data) (toSlot s data) out = ok (true, out') ∧
       ∀ hop ∈ out'.val, ∃ (l : RustTime.image.LinkDescriptor) (u : event.NodeId) (m : U64),
         hop.1 = l.id ∧ net.links.deref.val[l.id.val]? = some l ∧
         (match hop.2 with
-          | none => u = f.target
+          | none => u = (if data then f.target else f.source)
           | some next => ∃ k, net.links.deref.val[next.val]? = some k ∧ k.id = next ∧ u = k.source) ∧
         n.needed last (l.id, u) ∧ n.limit last (l.id, u) = some m ∧ m.val ≤ linkDelayNs (TimeProof.link l) bytes
 
 /-- **The walks of `validate_packets_and_derive_delays`.** It walks the path of each data
     and feedback packet of the image. For each sender that is not done it walks both
-    routes, with the least size of a packet and of an answer; for the data of a sprayed flow it notes the
-    hops of all paths. A flow with data in the image can also be answered.
+    routes, with the least size of a packet and of an answer. For a sprayed flow it notes the
+    hops of every path in both directions. A flow with data in the image can also be answered.
 
     `early` is about a sprayed packet that has not left its source: it has no choice yet, so all paths of its flow are noted. -/
 structure Walks {T : Type} (n : Notebook T) (last : T) (net : RustTime.image.SimulationImage) : Prop where
   given : ∀ q ∈ net.initial_packets.val, (factsOf q).travels → (sprays net q = true → imagePath net q.id ≠ none) →
     Walked n last net (imagePath net q.id) q.flow (decide (kindOf q.kind = .data)) q.size_bytes.val
   early : ∀ q ∈ net.initial_packets.val, sprays net q = true → imagePath net q.id = none →
-    Fanned n last net q.flow q.size_bytes.val
+    Fanned n last net q.flow (forward q.kind) q.size_bytes.val
   data : ∀ s ∈ net.host_states.val, ∀ g ∈ s.generators.val, ¬Idle g → fanned net g.flow = false →
     Walked n last net none g.flow true (fixedOf g).2.least
   fans : ∀ s ∈ net.host_states.val, ∀ g ∈ s.generators.val, ¬Idle g → fanned net g.flow = true →
-    Fanned n last net g.flow (fixedOf g).2.least
+    Fanned n last net g.flow true (fixedOf g).2.least
   answers : ∀ s ∈ net.host_states.val, ∀ row ∈ Edges.replies (receiversOf s) s.roce_selective,
     ((∃ h ∈ net.host_states.val, ∃ g ∈ h.generators.val, g.flow = row.1 ∧ ¬Idle g) ∨
       ∃ q ∈ net.initial_packets.val, q.flow = row.1 ∧ kindOf q.kind = .data) →
-    Walked n last net none row.1 false row.2.val
+    if fanned net row.1 then Fanned n last net row.1 false row.2.val
+    else Walked n last net none row.1 false row.2.val
 
 theorem Walked.more {T : Type} {n : Notebook T} {last : T} {net : RustTime.image.SimulationImage} {via : Option spray.DecodedPath}
     {flow : event.FlowId} {data : Bool} {a b : Nat} (walked : Walked n last net via flow data a) (le : a ≤ b) :
@@ -109,10 +110,10 @@ theorem hop_at {path : List event.LinkId} : ∀ {i : Nat} {id : event.LinkId}, p
 
 /-- **Each path of a noted flow is noted.** -/
 theorem Fanned.noted {T : Type} {n : Notebook T} {last : T} {net : RustTime.image.SimulationImage} {via : Choices} {bytes : Nat}
-    {d : RustTime.image.PacketDescriptor} (fan : Fanned n last net d.flow bytes) (le : bytes ≤ d.size_bytes.val)
-    (rates : ∀ l ∈ net.links.deref.val, 0 < l.rate_bps.val) (data : forward d.kind = true)
+    {d : RustTime.image.PacketDescriptor} (fan : Fanned n last net d.flow (forward d.kind) bytes) (le : bytes ≤ d.size_bytes.val)
+    (rates : ∀ l ∈ net.links.deref.val, 0 < l.rate_bps.val)
     (woven : ∀ plan, net.spray = some plan → Woven net plan)
-    (path : ∀ f, flowOf net d.flow = some f → ∃ way, Offered net f way ∧ (trip (via d.id) f true).1 = decodedLinks way) :
+    (path : ∀ f, flowOf net d.flow = some f → ∃ way, Offered net f (forward d.kind) way ∧ (trip (via d.id) f (forward d.kind)).1 = decodedLinks way) :
     Noted net via (n.limit last) (n.needed last) d := by
   intro f found
   obtain ⟨way, ⟨plan, s, rank, is, at', routed, run⟩, links⟩ := path f found
@@ -120,16 +121,16 @@ theorem Fanned.noted {T : Type} {n : Notebook T} {last : T} {net : RustTime.imag
   rw [flow] at at'
   obtain ⟨out, out', room, collect, each⟩ := fan f found plan s is at'
   obtain ⟨here, there⟩ := (woven plan is).charted.slots s (List.mem_of_getElem? at') routed
-  obtain ⟨out2, collect2, _, all⟩ := SprayProof.collect_pair_forward_hops_covers_all_ranks plan.fabric _ (woven plan is).joined.wired
-    (UScalar.cast .Usize s.src_slot) (UScalar.cast .Usize s.dst_slot) (by rw [SprayProof.u32_to_usize_val]; exact here)
-    (by rw [SprayProof.u32_to_usize_val]; exact there) out room
+  obtain ⟨a, b⟩ := slot_bounds (forward d.kind) here there
+  obtain ⟨out2, collect2, _, all⟩ := SprayProof.collect_pair_forward_hops_covers_all_ranks
+    plan.fabric _ (woven plan is).joined.wired _ _ a b out room
   cases Completion.same (collect.symm.trans collect2)
   have small : (decodedLinks way).length ≤ Usize.max := by
     unfold SprayProof.decodedLinks
     have := way.links.property
     simp only [List.length_take]; scalar_tac
-  refine ⟨Slice.from (decodedLinks way) small, f.target, ?_, fun step inside => ?_⟩
-  · rw [data, Slice.from_val, ← links]; rfl
+  refine ⟨Slice.from (decodedLinks way) small, if forward d.kind then f.target else f.source, ?_, fun step inside => ?_⟩
+  · rw [Slice.from_val, ← links]; rfl
   · rw [Slice.from_val] at inside
     obtain ⟨l, u, m, first, look, next, need, limit, delay⟩ := each _ (all rank way run _ (hop_at (List.getElem?_eq_getElem inside)))
     dsimp only at first next
@@ -168,12 +169,13 @@ theorem covered_run {A Y : Type} {d : Driver A Rust Y} {image : SimulationImage 
     (tabled : Tabled d image net tables) (ledger : Used tables.channels (n.limit last) (n.needed last))
     (walks : Walks n last net) (listed : Listed image identity)
     (woven : ∀ plan, net.spray = some plan → Woven net plan)
-    (first : ∀ f, fanned net f.id = true → f ∈ net.flows.deref.val → ∃ way, Offered net f way ∧ f.route.val = decodedLinks way)
+    (first : ∀ f, fanned net f.id = true → f ∈ net.flows.deref.val → ∀ data,
+      ∃ way, Offered net f data way ∧ (trip none f data).1 = decodedLinks way)
     (stored : ∀ p, used p → ∃ t, identity p = some t ∧
       ((∃ q ∈ net.initial_packets.val, q.id.val = p ∧ factsOf q = t ∧
         ((sprays net q = true → imagePath net q.id ≠ none) → via q.id = imagePath net q.id)) ∨ Edges.Fits net t))
     (offered : ∀ p : RustTime.image.PacketDescriptor, used p.id.val → Tells image p → ∀ way, via p.id = some way →
-      forward p.kind = true ∧ fanned net p.flow = true ∧ ∀ f : RustTime.image.FlowDescriptor, f.id = p.flow → Offered net f way) :
+      fanned net p.flow = true ∧ ∀ f : RustTime.image.FlowDescriptor, f.id = p.flow → Offered net f (forward p.kind) way) :
     Covered image net via used := by
   refine covered tabled ledger fun p known tells lane => ?_
   obtain ⟨t, is, given⟩ := stored _ known
@@ -184,23 +186,20 @@ theorem covered_run {A Y : Type} {d : Driver A Rust Y} {image : SimulationImage 
     rw [Bool.eq_iff_iff, decide_eq_true_iff, ← tells.data, packet]
   have travels : t.travels := by unfold Facts.travels; rw [packet] at lane; exact lane
   -- A flow with all its paths noted.
-  have fan {bytes : Nat} (all : Fanned n last net p.flow bytes)
-      (least : bytes ≤ p.size_bytes.val) (on : fanned net p.flow = true) (data : forward p.kind = true) :
+  have fan {bytes : Nat} (all : Fanned n last net p.flow (forward p.kind) bytes)
+      (least : bytes ≤ p.size_bytes.val) (on : fanned net p.flow = true) :
       Noted net via (n.limit last) (n.needed last) p := by
-    refine all.noted least tabled.rates data woven fun f found => ?_
+    refine all.noted least tabled.rates woven fun f found => ?_
     obtain ⟨mem, id⟩ := flow_known found
     cases way : via p.id with
-    | some way' => exact ⟨way', (offered p known tells way' way).2.2 f id, rfl⟩
+    | some way' => exact ⟨way', (offered p known tells way' way).2 f id, rfl⟩
     | none =>
-      obtain ⟨way', one, route⟩ := first f (id ▸ on) mem
+      obtain ⟨way', one, route⟩ := first f (id ▸ on) mem (forward p.kind)
       exact ⟨way', one, route⟩
-  -- A flow that is not sprayed, or feedback, takes the fixed route.
-  have plain (off : (forward p.kind && fanned net p.flow) = false) : via p.id = none := by
+  have plain (off : fanned net p.flow = false) : via p.id = none := by
     cases way : via p.id with
     | none => rfl
-    | some way' =>
-      obtain ⟨data, on, _⟩ := offered p known tells way' way
-      simp [data, on] at off
+    | some way' => exact absurd (offered p known tells way' way).1 (by simp [off])
   have walk {v} (own : via p.id = v) (walked : Walked n last net v p.flow (forward p.kind) p.size_bytes.val) :
       Noted net via (n.limit last) (n.needed last) p := by
     refine noted (last := last) tabled.rates fun f found => ?_
@@ -216,9 +215,9 @@ theorem covered_run {A Y : Type} {d : Driver A Rust Y} {image : SimulationImage 
       exact walk (id ▸ agree has) walked
     · obtain ⟨on, none'⟩ := Classical.not_imp.mp has
       have all := walks.early q mem on (not_not.mp none')
-      rw [flow] at all
-      rw [sprays_fanned, Bool.and_eq_true, forward_kind, data, flow] at on
-      exact fan all size.le on.2 on.1
+      rw [flow, forward_kind, data] at all
+      rw [sprays_fanned, Bool.and_eq_true, flow] at on
+      exact fan all size.le on.2
   · have fits := fits.2.2
     dsimp only at fits
     split at fits
@@ -229,11 +228,11 @@ theorem covered_run {A Y : Type} {d : Driver A Rust Y} {image : SimulationImage 
       | true =>
         have all := walks.fans s inS g inG busy (by rw [own, flow]; exact on)
         rw [own, flow] at all
-        exact fan all (size ▸ least) on onward
+        exact fan (by rw [onward]; exact all) (size ▸ least) on
       | false =>
         have walked := (walks.data s inS g inG busy (by rw [own, flow]; exact on)).more least
         rw [own, flow, size, ← onward] at walked
-        exact walk (plain (by simp [on])) walked
+        exact walk (plain on) walked
     · rename_i kind
       obtain ⟨cause, ⟨s, inS, row⟩, _⟩ := fits
       have back : forward p.kind = false := by rw [← data]; simp [kind]
@@ -241,7 +240,9 @@ theorem covered_run {A Y : Type} {d : Driver A Rust Y} {image : SimulationImage 
         ⟨h, inH, g, inG, own, busy⟩)
       dsimp only at walked
       rw [flow, size, ← back] at walked
-      exact walk (plain (by simp [back])) walked
+      cases on : fanned net p.flow with
+      | true => exact fan (by simpa only [on, ite_true] using walked) le_rfl on
+      | false => exact walk (plain on) (by simpa only [on, Bool.false_eq_true, ite_false] using walked)
     · rename_i kind
       simp [SwitchArm.Facts.travels, kind, PacketKind.deliveryLane] at travels
     · exact fits.elim

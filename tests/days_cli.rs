@@ -1018,8 +1018,8 @@ fn full_keeps_queue_transport_and_congestion_records() {
             &["aqm.csv", "roce_sender.csv", "roce_receiver.csv"][..],
         ),
         (
-            "dcqcn_controller/dcqcn_mlx_coincident",
-            &["dcqcn.csv", "dcqcn_cnp_arrivals.csv"][..],
+            "leanguard/testgen/dcqcn_single_flow",
+            &["dcqcn.csv", "roce_sender.csv", "roce_receiver.csv"][..],
         ),
         ("rail/rail_mini_tcp_allgather", &["collective.csv"][..]),
     ] {

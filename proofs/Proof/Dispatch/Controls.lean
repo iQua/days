@@ -1,4 +1,4 @@
-import Proof.Dispatch.DcqcnData
+import Proof.Dispatch.AnswerFits
 import Proof.Dispatch.HostAlarm
 import Proof.Dispatch.StageLanding
 
@@ -184,7 +184,7 @@ theorem control_arrival {image : SimulationImage (family (Role Kept))} {SPRAY : 
         simp only [askedAt, ops, List.length_map]; exact count⟩ empty batch wires ?_
     (Reception.renewed (.same rfl rfl rfl (card := ⟨by rw [C.port]; exact waiting, fun n => by rw [C.port]; exact turns n⟩)))
     trivial (by rw [F.timers]; simp)
-    (fun silent _ => data_effect other silent) (by simp) (by simp) (by simp)
+    (fun silent _ => data_effect other silent) (by simp) (by simp) (by simp) (by simp)
     (fun m _ p => .inl (held_host host hosts' F.switches fun _ _ => by rw [records'])) ?_
     (ends := none) (logged := ⟨e, stored, .silent F.silent⟩) (now := fun o mem is => by
       obtain ⟨_, _, rfl⟩ := List.mem_map.mp mem; rfl)

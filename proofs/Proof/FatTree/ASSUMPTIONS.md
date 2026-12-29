@@ -39,7 +39,7 @@ produced.
   `generator_seed` under the ECMP-tagged seed returns the specification's
   hash of the key with its collective and RoCE ordinals resolved
   (`hash_val`, `seed_val`). It panics exactly when an ordinal is outside
-  its table (`seed_fail`). This covers all six traffic variants, the
+  its table (`seed_fail`). This covers all five traffic variants, the
   conditional priority, pairing, channel and window words, and the
   duplicate, member, endpoint, phase, rank and step numbers. A compute
   stage's generator seed absorbs its name's bytes, duration and rank
@@ -108,7 +108,7 @@ proofs assume the calls return and memory is available.
 
 [CI](../../check.sh) lowers [a fresh k = 4 workload](../../../tests/fixtures/fat_tree_witness.toml)
 through the [witness test](../../../tests/fat_tree_witness.rs): explicit
-flows of each transport on one edge switch, within a pod and across pods,
+flows on one edge switch, within a pod and across pods,
 three flow sets with each pairing, a two-channel ring AllGather and a RoCE
 SendRecv, 72 flows in all. The test reads the builder's cables and hosts,
 every flow's key fields from the routing manifest and every descriptor's

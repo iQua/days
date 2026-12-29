@@ -308,7 +308,6 @@ mod tests {
             stages: Vec::new(),
             tcp_receivers: Vec::new().into(),
             swift_receivers: None,
-            dcqcn_receivers: None,
             roce_receivers: None,
             roce_selective: None,
             pfc: None,

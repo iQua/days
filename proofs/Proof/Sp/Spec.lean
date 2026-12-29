@@ -29,7 +29,7 @@ For the generic feedback suffix see `Proof.Pfc.Scope`.
 * Checkpoint rows, integer nanoseconds, and the scheduler identifier
   belong to Days. The SP row lacks a packet kind. A monitored reverse
   egress on a split flow must be reserved for the feedback class.
-  CNP and RoCE ACK/NACK use that class. Generic feedback and TCP ACK
+  RoCE ACK/NACK use that class. Generic feedback and TCP ACK
   use the data class. An unmonitored row has no physical class or rate.
 
 Queue policy decides whether a packet enters. Credit flow control can

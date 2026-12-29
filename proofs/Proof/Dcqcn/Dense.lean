@@ -1,4 +1,5 @@
 import Proof.Dcqcn.ImageScan
+import Proof.Pfc.ForecastContribution
 
 /-! Per-flow multiplicity in the validator's dense arrays. Every update
 uses the actual word cast, checked addition and slice writeback. -/

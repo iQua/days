@@ -535,7 +535,7 @@ theorem swift_feedback {image : SimulationImage (family (Role Kept))} {A Y : Typ
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival SwiftFeedback := by
   refine pair_feedback (hears := swiftHears) owned ids distinct includes once listed armed run given begin' sized ?_
-    swift_spared buf held rest'
+    (fun heard _ => swift_spared heard) buf held rest'
   intro x y before n a old children there real case own role ran
   obtain ⟨e, said, header, stored, word⟩ := case
   exact ⟨_, rfl, swift_heard (sentBits := sentBits) real (run.still there).scaled own stored word

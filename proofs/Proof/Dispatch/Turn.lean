@@ -2,14 +2,13 @@ import Proof.Dispatch.HostInjected
 import Proof.Dispatch.TimeoutRoute
 import Proof.Dispatch.Edges
 import Proof.Dispatch.Landing
-import Proof.Dispatch.Posted
+import Proof.Dispatch.PairTick
 
-/-! # A timer event of a source, in rows
+/-! # A host timer event in rows
 
-A pacing timer lets a sender take its next step: it may queue the packet that the timer
-carries, make new packets, and set timers. `Turn` collects what the shipped code leaves,
-for every shape of the host store, and `tickPlan` is the plan. `turn_arm` turns them into
-the arm of the body `Queues`; a sender adds only its own step. -/
+A timer can finish a stage, enqueue new packets and set further timers.
+`Turn` records the effect on the host store. `turn_arm` shows that the
+effect follows `tickPlan` in the `Queues` body. -/
 
 namespace DispatchProof.HostArm
 
@@ -27,13 +26,6 @@ def joining (own : Option image.PacketDescriptor) (b : Born) : List image.Packet
 def waking (o : scalar.ChildEmission) : Bool := match o.kind with
   | .TxReady => true
   | _ => false
-
-theorem waking_next (node : event.NodeId) (n : Option (event.PayloadId × U64)) : (next node n).toList.any waking = false := by
-  cases n <;> rfl
-
-theorem waking_ready (a : Raw) (free : Bool) (data : Option image.PacketDescriptor) :
-    (readyOps a free data).any waking = (free && data.isSome) := by
-  cases free <;> cases data <;> rfl
 
 /-- **The plan of a timer event.** `own` is the packet of the timer, if it joins the
     queue. The records of HPCC stay, because no packet that joins has one. The transmitter wakes if the tick sends

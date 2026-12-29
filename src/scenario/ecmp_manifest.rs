@@ -119,11 +119,9 @@ pub struct EcmpDcqcnInputs {
     pub increase_interval_ns: u64,
     pub fast_recovery_steps: u32,
     pub clamp_target_rate: bool,
-    pub cnp_interval_ns: u64,
-    /// The tick of an unreliable flow, or the time of a full packet of a queue pair at the maximum
-    /// rate.
+    /// Time of a full packet at the pair's maximum rate.
     pub pacing_interval_ns: u64,
-    pub cnp_priority: u8,
+    pub feedback_priority: u8,
 }
 
 /// Pre-hash Swift delay-based congestion-control parameters.
@@ -153,9 +151,6 @@ pub enum EcmpTrafficKindInputs {
     TcpReno,
     TcpCubic,
     TcpDctcp,
-    Dcqcn {
-        dcqcn: EcmpDcqcnInputs,
-    },
     RoceDcqcn {
         dcqcn: EcmpDcqcnInputs,
         retransmit_timeout_ns: u64,
@@ -367,10 +362,6 @@ fn format_traffic_inputs(traffic: EcmpTrafficInputs) -> String {
         EcmpTrafficKindInputs::TcpReno => out.push_str("tcp_reno"),
         EcmpTrafficKindInputs::TcpCubic => out.push_str("tcp_cubic"),
         EcmpTrafficKindInputs::TcpDctcp => out.push_str("tcp_dctcp"),
-        EcmpTrafficKindInputs::Dcqcn { dcqcn } => {
-            out.push_str("dcqcn");
-            write_dcqcn_named_fields(dcqcn, &mut out);
-        }
         EcmpTrafficKindInputs::RoceDcqcn {
             dcqcn,
             retransmit_timeout_ns,
@@ -470,7 +461,7 @@ fn format_traffic_inputs(traffic: EcmpTrafficInputs) -> String {
 fn write_dcqcn_named_fields(dcqcn: EcmpDcqcnInputs, out: &mut String) {
     write!(
         out,
-        ";initial_rate_bps={};minimum_rate_bps={};maximum_rate_bps={};additive_rate_bps={};hyper_rate_bps={};g_q63={};alpha_interval_ns={};decrease_interval_ns={};increase_interval_ns={};fast_recovery_steps={};clamp_target_rate={};cnp_interval_ns={};pacing_interval_ns={};cnp_priority={}",
+        ";initial_rate_bps={};minimum_rate_bps={};maximum_rate_bps={};additive_rate_bps={};hyper_rate_bps={};g_q63={};alpha_interval_ns={};decrease_interval_ns={};increase_interval_ns={};fast_recovery_steps={};clamp_target_rate={};pacing_interval_ns={};feedback_priority={}",
         dcqcn.initial_rate_bps,
         dcqcn.minimum_rate_bps,
         dcqcn.maximum_rate_bps,
@@ -482,9 +473,8 @@ fn write_dcqcn_named_fields(dcqcn: EcmpDcqcnInputs, out: &mut String) {
         dcqcn.increase_interval_ns,
         dcqcn.fast_recovery_steps,
         u8::from(dcqcn.clamp_target_rate),
-        dcqcn.cnp_interval_ns,
         dcqcn.pacing_interval_ns,
-        dcqcn.cnp_priority,
+        dcqcn.feedback_priority,
     )
     .expect("writing to String cannot fail");
 }

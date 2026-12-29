@@ -137,6 +137,14 @@ theorem choiceToRank_agrees (f : SpraySpec.Fabric) (mode : SpraySpec.SprayMode)
     simp [LeanGuard.Days.Spray.Fabric.choiceToRank, SpraySpec.Fabric.choiceToRank,
       modeToGuard, candidateCount_agrees, ecmpRank_agrees]
 
+theorem feedbackSwitchPath_agrees (f : SpraySpec.Fabric) (mode : SpraySpec.SprayMode)
+    (seed key srcSw dstSw choice : Nat) :
+    (fabricToGuard f).feedbackSwitchPath (modeToGuard mode) seed key srcSw dstSw choice =
+      f.feedbackSwitchPath mode seed key srcSw dstSw choice := by
+  unfold LeanGuard.Days.Spray.Fabric.feedbackSwitchPath SpraySpec.Fabric.feedbackSwitchPath
+  rw [choiceToRank_agrees, show (fabricToGuard f).switchPath srcSw dstSw =
+    f.switchPath srcSw dstSw from funext (switchPath_agrees f srcSw dstSw)]
+
 theorem selectRandom_agrees (seed key m j : Nat) :
     LeanGuard.Days.Spray.selectRandom seed key m j = SpraySpec.selectRandom seed key m j := by
   unfold LeanGuard.Days.Spray.selectRandom SpraySpec.selectRandom
@@ -245,9 +253,7 @@ theorem choiceDomain_agrees (c : SpraySpec.Config) (m : Nat) :
 
 def transportToGuard : SpraySpec.FlowTransport → LeanGuard.Days.Spray.FlowTransport
   | .constant => .constant
-  | .rate => .rate
   | .tcp => .tcp
-  | .dcqcn => .dcqcn
   | .roceGoBackN => .roceGoBackN
   | .roceSelective => .roceSelective
 
