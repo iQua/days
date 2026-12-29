@@ -17,7 +17,7 @@ There are 48 comparisons with 10 other simulators. “The fastest” on the star
 - **Same work.** For general traffic, all simulators send the same flows over the same routes and links. They do not always drop the same packets when a queue is full, so the counts at single receivers can differ. For AI workloads, the table shows how far the finish times differ.
 - **Fastest setting.** We tried several numbers of threads or processes for ns-3, Unison and SimAI, and we show the fastest. In all comparisons on the Threadripper, our multicore engine is fastest with 48 threads. The HPCC simulator, htsim, OMNeT++ and sequential ns-3 use one thread.
 - **Number of runs.** Times are medians. The last column has the number of runs of the other simulator. Some long runs were made only once. Days ran 3 to 6 times in each comparison, and once in the longest one.
-- **Dates.** Days ran on December 27 and 28, 2026, at revision `7c02cdcbe`, except the run on three GPUs, which is of revision `4dba3187d`. Revision `c2ea0aa7f` corrects some protocol rules. The other simulators ran between November 28 and December 26, 2026.
+- **Dates.** Days ran on December 27 and 28, 2026, at revision `7c02cdcbe`, except the run on three GPUs, which is of revision `4dba3187d`. Revision `c2ea0aa7f` corrects some protocol rules. We compared the times of these two revisions 47 times on four machines, with 3 to 9 alternating pairs of runs each. Where the difference is larger than the spread of the runs, the corrected code is at most 1.1% slower (UDP at 10% load on the GPU of an M5 Max). The other simulators ran between November 28 and December 26, 2026.
 
 A time of Days in bold is slower than the other simulator.
 
@@ -189,7 +189,7 @@ Days returns one result for a scenario, at every number of threads and on every 
 
 ### One scenario on every engine
 
-This is TCP Reno with 8,192 flows on 8,192 hosts, at revision `c2ea0aa7f`. Every recorded run returned 50,571,867 bytes with the fingerprint `7ff968b42bac20f8`: the serial engine, the multicore engine with 1, 4, 7, 18 and 20 threads, the CUDA engine on an RTX 4090 and a GB10, and the Metal engine on an M5 Max. To repeat it:
+This is TCP Reno with 8,192 flows on 8,192 hosts, at revision `c2ea0aa7f`. Every recorded run returned 50,571,867 bytes with the fingerprint `7ff968b42bac20f8`: the serial engine, the multicore engine with 1, 4, 7, 18, 20 and 48 threads, the CUDA engine on an RTX 4090, an RTX 4000 Ada and a GB10, and the Metal engine on an M5 Max. To repeat it:
 
 ```sh
 cargo run --release --bin days -- \
