@@ -191,6 +191,8 @@ structure FrameLeft (SPRAY : Bool) (x y : Rust) (slot : Usize) (s t : image.Host
   absent : packets x packet.id.val = none
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
   enters : packets y = (packets x).put packet.id.val ⟨packet, some now.val, ⟨0, false⟩⟩
+  /-- The packet has its full length, and no other packet gets another length to remember. -/
+  lengths : SwitchArm.saved y.packets = SwitchArm.saved x.packets
   draws : DrawsAll x y (drawing SPRAY [packet])
   wrote : Completion.Wrote [.sourced packet] x y
 
@@ -217,6 +219,7 @@ theorem frame_left {SPRAY : Bool} (whole : x.local_node = none) (store : StorePr
   cases r with
   | Err e => simp at run
   | Ok _ =>
+  have lengths := SourceTick.entered_saved (by change StoreProof.StoreInv _ x1.packets; rw [kept]; exact store) enter
   obtain ⟨absent, ⟨ps, rfl⟩, store', enters⟩ := SourceTick.entered (by change StoreProof.StoreInv _ x1.packets; rw [kept]; exact store) enter
   dsimp only [uncurry] at run
   simp only [bind_ok] at run
@@ -229,7 +232,7 @@ theorem frame_left {SPRAY : Bool} (whole : x.local_node = none) (store : StorePr
   refine ⟨s, link, g, count, token, o, port, cursor, queue, P, line, {
     read := F.read, states := F.states, indices := F.indices, segments := F.segments, switches := F.switches, bytes := F.bytes
     orders := F.orders, timers := F.timers, whole := F.whole, net := F.net, calm := ⟨F.calm.1, F.calm.2, F.calm.3⟩
-    absent := before ▸ absent, store := store', enters := ?_, draws := ?_, wrote := ?_ }⟩
+    absent := before ▸ absent, store := store', enters := ?_, lengths := by rw [kept] at lengths; exact lengths, draws := ?_, wrote := ?_ }⟩
   · rw [← before]; exact enters
   · exact (draws.before (x := x) F.net F.choices).after rfl rfl
   · exact wrote.frame F.silent rfl

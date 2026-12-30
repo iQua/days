@@ -19,13 +19,6 @@ namespace DispatchProof.Wiring
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof
 open Model Completion SwitchArm Route HostArm
 
-/-- The image's packet table describes the size, flow and direction of `d`. -/
-structure Tells {S : StateFamily} (image : SimulationImage S) (d : RustTime.image.PacketDescriptor) :
-    Prop where
-  size : image.payloadBytes d.id.val = d.size_bytes.val
-  flow : (image.packetIdentity d.id.val).flow = d.flow.val
-  data : (image.packetIdentity d.id.val).kind = .data ↔ forward d.kind = true
-
 /-- The path that a sprayed run chose for each packet, if any. -/
 abbrev Choices := event.PayloadId → Option spray.DecodedPath
 
@@ -98,7 +91,7 @@ def Covered {S : StateFamily} (image : SimulationImage S) (net : RustTime.image.
   ∀ {d : RustTime.image.PacketDescriptor} {egress : event.LinkId}
     {l : RustTime.image.LinkDescriptor} {t : U64}, used d.id.val → Tells image d →
     pathVia net (via d.id) egress d = some (l, t) →
-    (image.packetIdentity d.id.val).kind.deliveryLane = some .service →
+    (image.packetIdentity d.id.val).kind.deliveryLane = some .service → Crosses image net d l →
     Covers image l t.val d.size_bytes.val
 
 /-! ## Lookups -/

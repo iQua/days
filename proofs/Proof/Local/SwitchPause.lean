@@ -127,8 +127,18 @@ abbrev store := scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwit
   rw [locate_loop]
   walk
 
+/-- A header has the priority of its packet. -/
+theorem priority_kin {f : image.FlowDescriptor} {a b : Packet} (kin : Kin a b) : Agree Eq (f.packet_priority a.kind) (f.packet_priority b.kind) := by
+  obtain ⟨_, _, same | ⟨_, _, was, now⟩⟩ := kin
+  · rw [same]; exact fun _ _ x y => DispatchProof.Completion.same (x.symm.trans y)
+  · rw [was, now]; exact fun _ _ x y => (DispatchProof.Completion.same x).symm.trans (DispatchProof.Completion.same y)
+
 @[agree] theorem class_agree {p} (T : Twin n A o g l) : Agree (Both Eq) (packet_class store g p) (packet_class store l p) := by
   unfold packet_class
+  refine Agree.attempt (read_kin T) ?_ (by intros; walk) (by intros; walk)
+  rintro a b ⟨kin, _, _⟩
+  have order := fun f => @priority_kin f a b kin
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, show a.flow = b.flow from kin.2.1.symm]
   walk
 
 /-- The rows about services are outside the relation. -/
@@ -146,7 +156,12 @@ abbrev store := scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwit
     (scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global.write g (home n) q)
     (scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global.write l 0#usize q) := by
   unfold scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global.write
-  walk <;> (rw [← still]; refine queued_same (by assumption) rfl (by assumption) rfl ?_; rfl)
+  subst still
+  walk <;> first
+    | (refine Lined.put (u := ?_) (c := ?_) (i := ?_) (u' := ?_) ?_ ?_ ?_
+       pick_goal 6; assumption; pick_goal 2; rfl; exact still_waits rfl (pfc_back (by assumption) _))
+    | (refine queued_same (v := ?_) (u := ?_) (c₁ := ?_) (i := ?_) (u' := ?_) (by assumption) ?_ ?_ ?_ ?_
+       pick_goal 7; assumption; pick_goal 3; rfl; pick_goal 2; rfl; exact still_waits rfl (pfc_back (by assumption) _))
 
 /-! ## The next packet -/
 
@@ -192,11 +207,12 @@ variable {S : Type} {F : core.ops.function.Fn S event.PayloadId (core.result.Res
 
 /-! ## The handler -/
 
-@[agree] theorem switch_remote_arrival_agree {H S : Bool} {parent : event.Event} {children} (T : Twin n A o g l) (at' : n.kind = .Switch) (mine : A parent.payload.val) (out : parent.payload.val ∉ queued l)
+@[agree] theorem switch_remote_arrival_agree {H S C : Bool} {parent : event.Event} {children} (T : Twin n A o g l) (at' : n.kind = .Switch) (free : ∀ p, ¬A.busy p) (sole : Sole l)
+    (small : ∀ y, packets l parent.payload.val = some y → Small g.image y.descriptor) (mine : A parent.payload.val) (out : parent.payload.val ∉ queued l)
     (ready : Ready n A o) (plain : Plain g l parent.payload) (on : S = o.1.spray.isSome) :
     Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
-      (scalar.switch.TransitionState.switch_remote_arrival H S g n parent children)
-      (scalar.switch.TransitionState.switch_remote_arrival H S l n parent children) := by
+      (scalar.switch.TransitionState.switch_remote_arrival H S C g n parent children)
+      (scalar.switch.TransitionState.switch_remote_arrival H S C l n parent children) := by
   unfold scalar.switch.TransitionState.switch_remote_arrival scalar.TransitionState.packet
   refine Agree.attempt (read_arrived T rfl rfl mine) ?_ (by intros; walk) (by intros; walk)
   rintro p _ ⟨rfl, mine', ⟨y, here, rfl⟩, _, asked⟩
@@ -205,37 +221,40 @@ variable {S : Type} {F : core.ops.function.Fn S event.PayloadId (core.result.Res
   have idle : Idle l y.descriptor.id.val := key ▸ ⟨y, here, (T.moved _).idle mine y here⟩
   cases kind : y.descriptor.kind <;> rw [kind] at bare <;>
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, kind] <;> first
-      | exact queued_agree T at' mine mine' ready asked key idle (key ▸ out) on
+      | exact queued_agree T at' free sole mine mine' ⟨y, key ▸ here, rfl⟩ (small y here) ready asked key idle (key ▸ out) on
       | exact pause_agree T at' mine (bare rfl) rfl rfl out
-      | exact return_agree T mine at' out (bare rfl) rfl
+      | exact return_agree T mine free at' out (bare rfl) rfl
 
 section
-variable {S : Bool} {parent : event.Event} {children c c' : alloc.vec.Vec event.Event} {m : Node} {g' l' k k' : State}
+variable {S C : Bool} {parent : event.Event} {children c c' : alloc.vec.Vec event.Event} {m : Node} {g' l' k k' : State}
 
 /-- **An arrival at switch `n` does the same on the state of its worker**: the same events, the same
     records, and the worker's state is still the part of the serial state. `fresh`: the switch does not
     transmit the packet that arrives. `out`: that packet does not wait at the switch. `ready`: each packet of a sprayed flow at the switch has its path choice.
-    `plain`: a pause or credit return has none. -/
-theorem switch_remote_arrival_same (P : Part n g l) (on : S = g.spray.isSome) (at' : n.kind = .Switch)
+    `plain`: a pause or credit return has none. `sole`: no port trims and also pauses its neighbours. `small`: a data packet that a port
+    may cut has a size between 0 and 2^32. -/
+theorem switch_remote_arrival_same (P : Part n g l) (on : S = g.spray.isSome) (at' : n.kind = .Switch) (sole : Sole l)
+    (small : ∀ y, packets l parent.payload.val = some y → Small g.image y.descriptor)
     (fresh : ∀ y, packets l parent.payload.val = some y → y.resident.transmitters = 0) (out : parent.payload.val ∉ queued l)
     (ready : Ready n (arrival parent.payload) (g, l)) (plain : Plain g l parent.payload)
-    (serial : scalar.switch.TransitionState.switch_remote_arrival false S g n parent children = ok (.Ok (), g', c))
-    (local' : scalar.switch.TransitionState.switch_remote_arrival false S l n parent children = ok (.Ok (), l', c')) :
+    (serial : scalar.switch.TransitionState.switch_remote_arrival false S C g n parent children = ok (.Ok (), g', c))
+    (local' : scalar.switch.TransitionState.switch_remote_arrival false S C l n parent children = ok (.Ok (), l', c')) :
     c = c' ∧ Twin n (arrival parent.payload) (g, l) g' l' :=
-  (switch_remote_arrival_agree (P.twin (arrival parent.payload) fun _ h => h ▸ fresh) at' rfl out ready plain on _ _ serial local' _ _ rfl rfl).symm
+  (switch_remote_arrival_agree (P.twin (arrival parent.payload) fun _ h => h ▸ fresh) at' (fun _ h => h) sole small rfl out ready plain on _ _ serial local' _ _ rfl rfl).symm
 
 /-- **An arrival at another switch keeps the part of `n`**, also when `n` still transmits the packet that
     arrives. `share`: the serial count of the transmissions of a packet covers those of both LPs.
     `away`: `n` has the packet only while it transmits it. -/
-theorem switch_remote_arrival_elsewhere (P : Part n g l) (Q : Part m g k) (on : S = g.spray.isSome) (apart : Apart m n) (at' : m.kind = .Switch)
+theorem switch_remote_arrival_elsewhere (P : Part n g l) (Q : Part m g k) (on : S = g.spray.isSome) (apart : Apart m n) (at' : m.kind = .Switch) (sole : Sole k)
+    (small : ∀ y, packets k parent.payload.val = some y → Small g.image y.descriptor)
     (fresh : ∀ y, packets k parent.payload.val = some y → y.resident.transmitters = 0) (out : parent.payload.val ∉ queued k)
     (ready : Ready m (arrival parent.payload) (g, k)) (plain : Plain g k parent.payload)
-    (share : ∀ p, sent (packets l p) + sent (packets k p) ≤ sent (packets g p))
+    (single : ∀ p, SwitchArm.saved g.packets p ≠ 0#u32 → sent (packets g p) = 1) (share : ∀ p, sent (packets l p) + sent (packets k p) ≤ sent (packets g p))
     (away : ∀ y, packets l parent.payload.val = some y → y.resident.transmitters ≠ 0)
-    (serial : scalar.switch.TransitionState.switch_remote_arrival false S g m parent children = ok (.Ok (), g', c))
-    (local' : scalar.switch.TransitionState.switch_remote_arrival false S k m parent children = ok (.Ok (), k', c')) :
+    (serial : scalar.switch.TransitionState.switch_remote_arrival false S C g m parent children = ok (.Ok (), g', c))
+    (local' : scalar.switch.TransitionState.switch_remote_arrival false S C k m parent children = ok (.Ok (), k', c')) :
     Part n g' l :=
-  (switch_remote_arrival_same Q on at' fresh out ready plain serial local').2.keeps P apart share (fun _ h => h ▸ away) fun _ h => h.elim
+  (switch_remote_arrival_same Q on at' sole small fresh out ready plain serial local').2.keeps P apart share (fun _ h => h ▸ away) (fun _ h => h.elim) single
 
 end
 

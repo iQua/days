@@ -2,8 +2,8 @@
 //! checked stage positions, endpoints, transport bytes and progress counters.
 
 use super::{
-    BTreeMap, CollectivePartitionState, CollectivePosition, FlowIndex, SimulationImage,
-    ValidationError, collective_identity, flow, is_notify_generator,
+    BTreeMap, CollectivePartitionState, CollectivePosition, SimulationImage, ValidationError,
+    collective_identity, flow, is_notify_generator,
 };
 use crate::{
     CollectiveChannelPolicy as Policy, CollectiveChunkPolicy as Chunk, CollectivePhase as Phase,
@@ -154,7 +154,7 @@ fn same_fabric(hosts: u64, last: u64, previous: u32, width: u32) -> bool {
 
 pub(super) fn check(
     image: &SimulationImage,
-    index: &FlowIndex,
+    index: &super::rendezvous::Messages,
     positions: &BTreeMap<CollectivePosition, FlowId>,
     id: u64,
     state: &CollectivePartitionState,

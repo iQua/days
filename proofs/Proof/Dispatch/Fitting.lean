@@ -8,7 +8,7 @@ import Proof.Tcp.Admission
 
 The validator checks each RoCE and HPCC packet of the image against the sender of
 its flow: data starts at a packet boundary and has the size of the packet there, and
-a reply names a boundary. -/
+a reply names a boundary. The header of a cut packet starts at a boundary too. -/
 
 namespace DispatchProof.Start
 
@@ -23,7 +23,8 @@ def Fit (im : Image) : Prop :=
     | .RoceData _ | .RoceAck _ | .RoceNack _ =>
         (∃ (T : Type) (f : core.ops.function.FnOnce T Unit (Option (U64 × U64))) (arg : T) (peer : Option (U64 × U64)),
           f.call_once arg () = ok peer ∧ validate.qp.packet f q g arg = ok (.Ok ())) ∨
-        ∃ record receiver, validate.selective.packet q g record receiver = ok (.Ok ())
+        ∃ record receiver trim, validate.selective.packet q g record receiver trim = ok (.Ok ())
+    | .RoceTrimmed _ => ∃ record receiver trim, validate.selective.packet q g record receiver trim = ok (.Ok ())
     | .HpccData _ | .HpccAck _ | .HpccNack _ => ∃ h, g.kind = .Hpcc h ∧
         ∃ (T : Type) (f : core.ops.function.FnOnce T Unit (Option (U64 × U64))) (arg : T),
           validate.hpcc.packet f q h arg = ok (.Ok ())
@@ -87,11 +88,11 @@ theorem hpcc_fits {T : Type} {f : core.ops.function.FnOnce T Unit (Option (U64 �
       simp only [core.option.Option.ok_or, bind_ok, core.result.Result.Insts.CoreOpsTry.branch] at run
       exact reply run
 
-/-- Data of a selective sender. Its sender takes no other reply that names a boundary. -/
+/-- Data of a selective sender, or the header of such data. Its sender takes no other reply that names a boundary. -/
 theorem selective_fits {q : Packet} {g : image.FlowGeneratorState} {record : roce_selective.RoceSelectiveSenderState}
-    {receiver : roce_selective.RoceSelectiveReceiverState}
-    (mine : match q.kind with | .RoceData _ | .RoceAck _ | .RoceNack _ => True | _ => False)
-    (run : validate.selective.packet q g record receiver = ok (.Ok ())) {n : Nat} (ends : SwitchArm.edgeOf q = some n) :
+    {receiver : roce_selective.RoceSelectiveReceiverState} {trim : Option trim.TrimConfig}
+    (mine : match q.kind with | .RoceData _ | .RoceAck _ | .RoceNack _ | .RoceTrimmed _ => True | _ => False)
+    (run : validate.selective.packet q g record receiver trim = ok (.Ok ())) {n : Nat} (ends : SwitchArm.edgeOf q = some n) :
     ∃ r, g.kind = .Roce r ∧ Edge r.pacer.mtu_bytes.val r.pacer.total_bytes.val n := by
   unfold validate.selective.packet at run
   unfold SwitchArm.edgeOf at ends
@@ -100,6 +101,23 @@ theorem selective_fits {q : Packet} {g : image.FlowGeneratorState} {record : roc
   refine ⟨r, rfl, ?_⟩
   cases kind : q.kind <;> simp only [kind, reduceCtorEq, Option.some.injEq] at ends run mine <;>
     try exact nomatch same run
+  case RoceTrimmed d =>
+    subst ends
+    cases config : trim with
+    | none => rw [config] at run; exact nomatch same run
+    | some config' =>
+      rw [config] at run
+      dsimp only at run
+      split at run
+      · exact nomatch same run
+      obtain ⟨rest, cut, run⟩ := bound run
+      split at run
+      · exact nomatch same run
+      next zero =>
+      refine .inr ?_
+      have value := remainder cut
+      have zero : rest.val = 0 := by simpa using zero
+      rw [← value, zero]
   rename_i d
   subst ends
   rw [SelectiveProof.valid_data_packet_refines, bind_ok] at run
@@ -158,7 +176,7 @@ theorem Fit.edged {im : Image} (fit : Fit im) (sequenced : Sequenced im) {q : Pa
     unfold grid at grid'
     cases sender : g.kind <;> simp only [sender, reduceCtorEq] at tcp grid' <;> exact absurd kind (tcp h)
   case RoceData h =>
-    rcases check with check | ⟨record, receiver, check⟩
+    rcases check with check | ⟨record, receiver, trim, check⟩
     swap
     · obtain ⟨r, sender, edge⟩ := selective_fits (by rw [kind]; trivial) check
         (show SwitchArm.edgeOf q = some n by simp only [SwitchArm.edgeOf, kind, ends])
@@ -173,7 +191,7 @@ theorem Fit.edged {im : Image} (fit : Fit im) (sequenced : Sequenced im) {q : Pa
     obtain ⟨start, within⟩ := aligned_edge good.1.1
     exact next_edge start (by have := good.2; exact of_decide_eq_true this) within
   case RoceAck h =>
-    rcases check with check | ⟨record, receiver, check⟩
+    rcases check with check | ⟨record, receiver, trim, check⟩
     swap
     · obtain ⟨r, sender, edge⟩ := selective_fits (by rw [kind]; trivial) check
         (show SwitchArm.edgeOf q = some n by simp only [SwitchArm.edgeOf, kind, ends])
@@ -187,7 +205,7 @@ theorem Fit.edged {im : Image} (fit : Fit im) (sequenced : Sequenced im) {q : Pa
     obtain ⟨_, _, _, _, good⟩ := good
     exact (aligned_edge good.1).1
   case RoceNack h =>
-    rcases check with check | ⟨record, receiver, check⟩
+    rcases check with check | ⟨record, receiver, trim, check⟩
     swap
     · obtain ⟨r, sender, edge⟩ := selective_fits (by rw [kind]; trivial) check
         (show SwitchArm.edgeOf q = some n by simp only [SwitchArm.edgeOf, kind, ends])
@@ -200,6 +218,14 @@ theorem Fit.edged {im : Image} (fit : Fit im) (sequenced : Sequenced im) {q : Pa
     simp only [RoceProof.packetOk, kind, RoceSpec.replyAllowed, RoceProof.senderConfig, Bool.and_eq_true] at good
     obtain ⟨_, _, _, _, good⟩ := good
     exact (aligned_edge good.1).1
+  case RoceTrimmed h =>
+    obtain ⟨record, receiver, trim, check⟩ := check
+    obtain ⟨r, sender, edge⟩ := selective_fits (by rw [kind]; trivial) check
+      (show SwitchArm.edgeOf q = some n by simp only [SwitchArm.edgeOf, kind, ends])
+    unfold grid at grid'
+    simp only [sender, Option.some.injEq, Prod.mk.injEq] at grid'
+    rw [← grid'.1, ← grid'.2]
+    exact edge
   case HpccData h | HpccAck h | HpccNack h =>
     obtain ⟨r, sender, T, f, arg, run⟩ := check
     unfold grid at grid'

@@ -41,6 +41,7 @@ fn ecn_decisions() {
         let depth = record.queued_bytes_before + record.packet_size_bytes;
         let branch = match record.action {
             AqmTransitionAction::Drop => 0,
+            AqmTransitionAction::Trim => panic!("fixture has no trimming"),
             _ if !data => 1,
             _ if depth < policy.kmin_bytes => 2,
             _ if depth >= policy.kmax_bytes => 3,
@@ -70,6 +71,7 @@ fn ecn_decisions() {
                     AqmTransitionAction::Enqueue => 0,
                     AqmTransitionAction::Mark => 1,
                     AqmTransitionAction::Drop => 2,
+                    AqmTransitionAction::Trim => panic!("fixture has no trimming"),
                 },
             ]
         })

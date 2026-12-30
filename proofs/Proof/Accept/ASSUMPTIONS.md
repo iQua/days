@@ -4,18 +4,23 @@
 ([validate.rs](../../../executor/src/validate.rs)) checked of an image. `Accepted.premises`, `Accepted.watching` and `Accepted.walks`
 prove from it the premises of `whole_run` about the image. `accepted_run` ([Run.lean](Run.lean)), `accepted_on_spec`
 and `accepted_swift_on_spec` ([RunOnSpec.lean](RunOnSpec.lean)) and `accepted_spraying_on_spec` ([SprayOnSpec.lean](SprayOnSpec.lean)) state the theorems about a run for an accepted image.
-`accepted_hole_resent` and `accepted_swift_hole_resent` add one property of TCP in a run: below the recovery point each hole that an
-acknowledgment uncovers is in the queue of the host after the step of this acknowledgment, as a segment sent again
-([HoleResent.lean](../Dispatch/OnSpec/HoleResent.lean)). They say nothing about its delivery: the network may drop it again. `accepted_rounds_exist` says that a run of an accepted image can be
+`accepted_hole_resent` and `accepted_swift_hole_resent` add one property of TCP in a run, about an acknowledgment that uncovers a hole
+below the recovery point. A sender without SACK has this hole in the queue of its host after the step, as a segment sent again (RFC 6582). A sender with
+SACK may have sent it again before. It has in the queue the segments that its scoreboard selects for this acknowledgment (RFC 6675), which need
+not contain the hole ([HoleResent.lean](../Dispatch/OnSpec/HoleResent.lean)). The theorems say nothing about delivery: the network may drop a segment again. `accepted_rounds_exist` says that a run of an accepted image can be
 executed in rounds ([Dispatch](../Dispatch/ASSUMPTIONS.md)). The [threat model](../../THREAT_MODEL.md) applies.
 
 ## Witnesses
 
-`image_accepted` in each of the 20 image files says that the validator's checks return `Ok` for one compiled image. The configurations
-of 18 of them are in [tests/accept](../../../tests/accept): `Constant`, `Reno`, `Cubic`, `Dctcp`, `GoBackN`, `Selective`, `Hpcc`,
-`Credits`, `PfcClasses`, `Spray`, `SprayTcp`, `SprayFeedback`, `Stages`, `StagesSelective`, `StagesSwift`, `StageSource`, `Notice`, `Compute`. [accept_images.rs](../../../tests/accept_images.rs) compiles them and
+`image_accepted` in each of the 25 image files says that the validator's checks return `Ok` for one compiled image. The configurations
+of 21 of them are in [tests/accept](../../../tests/accept): `Constant`, `Reno`, `Cubic`, `Dctcp`, `GoBackN`, `Selective`, `Hpcc`,
+`Credits`, `PfcClasses`, `Spray`, `SprayTcp`, `SprayFeedback`, `Stages`, `StagesSelective`, `StagesSwift`, `StageSource`, `Notice`, `Compute`,
+`Departure`, `PlbRail`, `CtsSend`. `Trim` is `configs/roce/trim.toml` and `Sack` is `configs/tcp_sack.toml`. [accept_images.rs](../../../tests/accept_images.rs) compiles them and
 compares the result with `Images/<name>.lean`. `Main` and `Swift` are the images of [Dispatch](../Dispatch/ASSUMPTIONS.md).
-All images are in their first state.
+All images are in their first state. Five of them are about a newer mechanism: ports that trim (`Trim`), ports that mark at departure (`Departure`), TCP with
+SACK (`Sack`), a Swift flow with PLB (`PlbRail`), and stages that wait for a clear-to-send message (`CtsSend`). A test in `accept_images.rs` runs these
+five and finds a cut packet, a mark, an acknowledgment with SACK blocks, a round of PLB, and a grant that leaves only after
+the chunk before it has arrived.
 
 `reno_run` ([RenoRun.lean](RenoRun.lean)) is a run that meets all premises of `accepted_run` and `accepted_on_spec`: the extracted driver
 takes the two steps of the image `Reno` before 500 ns, a TCP timer that admits two segments and the start of the first transmission. Its event
@@ -29,6 +34,10 @@ transmission. No step of it starts or ends a stage.
 of their image, and that theorem needs a run to the stop. Its image is `Reno` with the stop at 499 ns ([RenoShort.lean](Images/RenoShort.lean)), written by hand, and
 its two steps are those of `reno_run`. Both steps are at one LP, so no event goes to another LP in its rounds.
 
+`TrimChecks`, `DepartureChecks`, `SackChecks`, `PlbChecks` and `CtsChecks` run the checks of trimming, marking at departure, SACK, PLB and
+clear-to-send on five compiled images: `configs/roce/trim.toml`, [Departure.toml](../../../tests/accept/Departure.toml), `configs/tcp_sack.toml`,
+`configs/roce/plb.toml` and `configs/collective_rendezvous.toml`. The last two are larger than `PlbRail` and `CtsSend`, and they do not have `image_accepted`.
+
 ## Outside of `Accepted`
 
 One line for each fact that a theorem here takes and that no extracted function returned.
@@ -36,6 +45,24 @@ One line for each fact that a theorem here takes and that no extracted function 
 - **The calls.** That `validate_passes` makes the calls of `Accepted`, for this image, and stops at the first error. `validate.rs` is not extracted.
 - **The closures.** [Readers.lean](Readers.lean) and [Notes.lean](Notes.lean) say what a closure of `validate.rs` reads and writes, and
   `routeHops` ([PacketWalks.lean](../Dispatch/PacketWalks.lean)) what `route_hops` lists for either direction. They are reviewed against the Rust.
+- **`trimmed`.** That `validate_owned_service_state` calls `trim_config` and `departure` once, `trim::allow` once through `trim::check`, and `trim::alike` for each port, that
+  `validate_payload_egress` calls `trim::held` for each packet at an LP, that `validate_events` calls `trim::arrives` for each arrival over a link, and that
+  `validate_roce_packets` calls `selective::packet` for each cut packet of a selective pair, with the trim size. No image here has a cut packet at the start,
+  so these images say nothing about the last three.
+- **`arrivals.queued`.** That `trim::check_port` calls `trim::high` for each port that trims, with a closure that finds a packet by its id.
+- **`sacked`.** That `sack::validate` calls `gather` and `settle` once, `sack::sender` for each scoreboard with its sender, and `sack::receiver` for each row
+  of a receiver with the size of its flow, and that it refuses SACK beside credits. That `gather` starts
+  with no switch to expect if no host has SACK (`scan`): `sack::validate` inserts one only for the reply route of a host with SACK. So a run without the
+  fourth flag has no port with a SACK table (`Accepted.untuned_sacks`). That `validate_generators` calls `senders::ascends` for each TCP
+  receiver (`ordered`). That a table of scoreboards or of ranges has each flow once is a property of a `BTreeMap`.
+  The closures `ack` and `data` of `sack::settle` stay open, because no theorem uses what they check.
+- **`labelled`.** That `validate_spray_image` calls `spray::labelled_row` for each row of PLB, with the Swift sender of its flow.
+- **Clear-to-send.** `Accepted` has no premise of its own for it. A grant, its data and the copy of a chunk are stages with predecessors, and `shaped`,
+  `depending` and `unstarted` are about them. The check of the slots, `rendezvous::window`, runs on the image of `CtsChecks` only.
+- **`packets`.** That `validate_packets_and_derive_delays` runs three loops over one set of notes: `packets::check`, then `packets::senders`, and, if a port trims,
+  `packets::shortened` once with the trim size.
+- **The sizes of a queue pair.** That `qp::state` or `selective::state`, which `validate_generators` calls for each RoCE sender, calls `qp::pacing`, and that `validate_roce_packets` calls `qp::packet` or
+  `selective::packet` for each packet of a RoCE pair ([AttemptRows.lean](AttemptRows.lean)).
 - **The stop time.** The outer validator rejects a stop at the largest 64-bit time. Each compiled image proves `finite` directly.
 - **The return route.** `build_spray_image` sets both fixed routes to rank zero. The validator's `seated` checks the forward one.
   The return equality is a separate lowering premise (`SprayRows.back`). The concrete images discharge it by running
@@ -43,17 +70,22 @@ One line for each fact that a theorem here takes and that no extracted function 
 - **The rows.** A field under "Rows" says that the check of one row returned `Ok` for each row. The loop and the lookup around it are not extracted.
 - **`unstarted` and `attempted`.** That `validate_generators` calls `tcp::unreleased` for each TCP sender whose stage has not started, `senders::scheduled`
   for each one that has its next packet, and `tcp::attempts` for each other one that waits, with the number of LPs and the counter of the host.
-  No image here has a TCP sender with a stage, or one that waits at the start, so these images say nothing about `tcp::unreleased` and `tcp::attempts`.
+  The image `CtsSend` has TCP senders whose stage has not started. No image here has another TCP sender that waits at the start, so these images say
+  nothing about `tcp::attempts`.
+- **`kept`.** That `validate_generators` calls `GeneratorTransport::serves` with the sender of the flow of each selective sender record, and refuses a record without a sender.
 - **`recorded`, `plain` and `replied`.** That `validate_generators` calls `selective::records` for each host with selective state and refuses a
   Go-back-N receiver for which `selective::recorded` returns `true`, and that `validate_roce_packets` checks each Go-back-N reply with `qp::packet` or
   `selective::packet`. The closure of `qp::packet` reads a receiver of the flow. No image here has such a reply at the start, so these images
   say nothing about `replied`.
 - **`alone`, `planned` and `paused`.** That `validate_hpcc_state` calls `hpcc::alone`, `validate_spray_image` calls `spray::plan` for the plan of
   the image, and `validate_credit` calls `image_has_credit` and then `credit::pausing` for each switch.
-- **`driven`.** That `run_scalar_event_loop` calls `scalar::handlers` for its image and takes the flags of `flagsOf`. This is the driver of the
+- **`driven`.** That `run_scalar_event_loop` calls `scalar::handlers` and `scalar::port_options` for its image and takes the four flags of `flagsOf`. The fourth
+  is on for an image with trimming, marks at departure, SACK or PLB. This is the driver of the
   Scalar engine. The drivers of the other engines choose their handlers in their own text.
 - **`metered`.** That `validate_pfc` calls `pfc::monitor` for each monitor of a port, with the packets that wait there and the link that the
   monitor controls.
+- **`bound.aimed`.** That `validate_generators` compares the target of the flow with the host for each TCP receiver of a host. The loop goes over
+  `&TcpReceivers`, which gives the rows with SACK as well.
 - **`bound.windows`.** That `validate_hpcc_generator` makes its two calls for each HPCC sender. The second one also refuses a sender with a
   closed window that is not `Blocked`.
 - **`carded`.** That `validate_card` calls `card::waiting` for the senders of each host, with their stages and the host's selective records,
@@ -73,7 +105,7 @@ One line for each fact that a theorem here takes and that no extracted function 
   one. No image here has a stage with two or more predecessors on one
   side, so these images say nothing about `stages::join`.
 - **`rested` and `awake`.** That the check of each queue pair whose stage has not started calls `unreleased`, with the selective record of its flow
-  if the host has one, and that `validate_packets` calls `senders::awake` for each data or feedback packet with the sender of its flow and its stage.
+  if the host has one, and that `validate_packets_and_derive_delays` calls `senders::awake` for each data packet, also a cut one, and each feedback packet with the sender of its flow and its stage.
 - **`timed`.** That `validate_compute_stage` and `validate_notify_timer` check the packet of each scheduled timer, and give `senders::ticks_once` the
   number of its events at the host and time of the timer.
 - **`ticked`.** That `validate_events` calls `senders::tick` for the packet of each pending pacing timer, and `senders::ticks_at` with the flow of
@@ -88,6 +120,9 @@ One line for each fact that a theorem here takes and that no extracted function 
 - **`arrivals`.** That `validate_payload_egress` calls `placement::leaving` for each packet at an LP, and that `validate_events` calls `senders::input` for
   each `PacketArrival`, `senders::notice` for each stage notice, `placement::onward` for each other arrival over a link, and `senders::served` for each
   completion. The path in these calls is the route or the stored path of the packet (`Way`).
+- **`arrivals.local'` and `arrivals.crossed`.** That `validate_events` compares the origin and the target of each event other than an arrival over a link, and that it
+  calls `routed_arrival_link` for each other arrival of a packet with a route. That function calls `placement::leaving` with the origin and `route::direct_target` with the
+  hop that it found. No image here has an arrival over a link at the start, so these images say nothing about `arrivals.crossed`.
 - **`arrivals.framing` and `arrivals.lone`.** That `validate_events` calls `control::record` or `credit::returned` for each arrival of a control frame, with a
   table in which each monitor has the source of its controlled link as the target of its lane (`validate_pfc`, `validate_credit`), and that both
   functions refuse a frame whose arrivals `Origin::unique` does not count as one. No image here has a control frame at the start, so these images say
@@ -96,7 +131,7 @@ One line for each fact that a theorem here takes and that no extracted function 
   `senders::notice_timer` for each stage notify, and that `validate_generators` accepts a stage notice only if `senders::notified` returned `true` for the
   sender of its flow. The latency in the second call comes from `FlowIndex::notify_lane`. That map holds the latencies of channels for which
   `channel::direct` returned `true`, under the two hosts that each joins.
-- **`paced`.** That `validate_scheduler_state` makes its calls for each WFQ port: `wfq::classes`, `wfq::defined` for the clock and for each tag,
+- **`clocked`.** That `validate_scheduler_state` makes its calls for each WFQ port: `wfq::classes`, `wfq::defined` for the clock and for each tag,
   `wfq::tagged` and `wfq::count` for the packets that wait and the one in service, `wfq::agrees` for the counts, `wfq::follows` for each two
   neighbours of the queue, and `wfq::overtaken` with the result of `spray::earliest` for the events of the image.
 - **`sprayed`.** That `validate_fabric_links` calls `switch_link` for each entry of the link tables with the two switches that its index names, and

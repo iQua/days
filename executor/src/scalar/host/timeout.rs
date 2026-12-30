@@ -69,7 +69,14 @@ impl TransitionState<'_> {
         // The library model of `?` drops the borrow that `host_state_mut` returns.
         #[allow(clippy::question_mark)]
         let timed_out = match self.host_state_mut(node) {
-            Ok(state) => tcp::expire(&mut state.generators, node.id, parent),
+            Ok(state) => {
+                if let Some(flow) = sack::expired(state, parent) {
+                    let step =
+                        self.sack_step(node, flow, parent.key.time_ns, sack::Input::Expiry)?;
+                    return self.install_tcp_attempts::<SPRAY>(node, parent, step.plan, children);
+                }
+                tcp::expire(&mut state.generators, node.id, parent)
+            }
             Err(error) => return Err(error),
         };
         let Some((flow, sequence, transition)) = timed_out else {

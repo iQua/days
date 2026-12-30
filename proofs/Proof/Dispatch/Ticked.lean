@@ -19,11 +19,12 @@ variable {im : Image} {via : Wiring.Choices} {bits : SentBits} {c : Caches}
   {net : SimulationImage (family (Role HostArm.Kept))}
   {fallback : (n : NodeDescriptor) → RoleState (family (Role HostArm.Kept)) n.kind}
 
-/-- The packets of a switch queue: those that wait, then the one in service. -/
-def portPackets (q : image.SwitchQueueState) : List event.PayloadId := q.queue.contents ++ q.in_service.toList
+/-- The packets of a switch queue: those that wait, the high FIFO first, then the one in service. -/
+def portPackets (q : image.SwitchQueueState) : List event.PayloadId := Completion.waitingPackets q ++ q.in_service.toList
 
 /-- **What the validator checks of the WFQ ports.** Each satisfies `Stamped`, where `flow` reads the
-    flow of a packet of the image, and `overtaken` found no clock ahead of the first pending event. -/
+    flow of a packet of the image, and `overtaken` found no clock ahead of the first pending event.
+    An image that trims has no WFQ port (`validate::trim::check`), so no packet waits in a high FIFO there. -/
 structure Paced (im : Image) : Prop where
   stamped : ∃ flow : event.PayloadId → event.FlowId, (∀ d ∈ im.initial_packets.val, flow d.id = d.flow) ∧
     ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w →
@@ -31,6 +32,11 @@ structure Paced (im : Image) : Prop where
   first : ∃ first, validate.spray.earliest im.initial_events.deref = ok first ∧
     ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w →
       validate.wfq.overtaken w first = ok none
+  plain : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w → Completion.high q.pfc = []
+
+theorem Paced.packets (paced : Paced im) {s} (ms : s ∈ im.switch_states.val) {q} (mq : q ∈ s.queues.val) {w}
+    (is : q.scheduler = .WeightedFairQueue w) : portPackets q = q.queue.contents ++ q.in_service.toList := by
+  rw [portPackets, Completion.waitingPackets, paced.plain s ms q mq w is, List.nil_append]
 
 /-- No clock is ahead of a pending event. -/
 theorem Paced.behind (paced : Paced im) : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w →
@@ -53,7 +59,7 @@ theorem Paced.valid (paced : Paced im) : ∀ s ∈ im.switch_states.val, ∀ q �
 theorem Paced.tagged (paced : Paced im) : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w →
     ∀ p ∈ portPackets q, WfqProof.Bound Library.tag w.packet_finish_times p.val := fun s ms q mq w is _ mem => by
   obtain ⟨_, _, stamped⟩ := paced.stamped
-  exact (stamped s ms q mq w is).bound mem
+  exact (stamped s ms q mq w is).bound (paced.packets ms mq is ▸ mem)
 
 /-- The clock counts each packet of the port once, in the class of its flow. -/
 theorem Paced.counted (paced : Paced im) : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w →
@@ -61,7 +67,7 @@ theorem Paced.counted (paced : Paced im) : ∀ s ∈ im.switch_states.val, ∀ q
       ∀ k < w.weights.val.length, (WfqProof.clock w).activePackets.getD k 0 = ds.countP fun d => WfqProof.classId w d = k :=
   fun s ms q mq w is _ ids known k inside => by
     obtain ⟨_, flows, stamped⟩ := paced.stamped
-    exact (stamped s ms q mq w is).counted ids (fun d mem => flows d (known d mem)) k inside
+    exact (stamped s ms q mq w is).counted (ids.trans (paced.packets ms mq is)) (fun d mem => flows d (known d mem)) k inside
 
 /-- The packets wait in the order of their finish tags. -/
 theorem Paced.ordered (paced : Paced im) : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w →
@@ -117,7 +123,7 @@ theorem Imports.ticking : Ticking net (prepared net fallback) := by
       obtain ⟨s, found, rfl⟩ := indexed (f := row bits c.bytes c.orders im) at'
       obtain ⟨q, lone⟩ := List.length_eq_one_iff.mp (one s (List.mem_of_getElem? found))
       refine .inl ⟨_, own, s, List.mem_of_getElem? found, q, lone, rfl, fun p holds => ?_, _, rfl⟩
-      have waiting {i : Nat} : (row bits c.bytes c.orders im i s).queue = q.queue.contents.map (·.val) := by simp [row, lone]
+      have waiting {i : Nat} : (row bits c.bytes c.orders im i s).queue = (Completion.waitingPackets q).map (·.val) := by simp [row, lone]
       have serving {i : Nat} : (row bits c.bytes c.orders im i s).busy = q.in_service.map (·.val) := by simp [row, lone]
       rw [wires, waiting, serving]
       rcases List.mem_append.mp holds with waits | serves
@@ -141,7 +147,7 @@ theorem Imports.ticking : Ticking net (prepared net fallback) := by
         obtain ⟨w, held⟩ := holds p mp
         obtain ⟨r, mr, id, _⟩ := stands.held d own _ held
         have id : r.id = p := UScalar.eq_of_val_eq id
-        exact ⟨r, placed_import mr (held_placed (id ▸ held)), id⟩
+        exact ⟨r, held_import stands.raised mr (id ▸ held), id⟩
       obtain ⟨ds, ids, known, sees⟩ := seen_packets stored
       have queue : (row bits c.bytes c.orders im i s).queue ++ (row bits c.bytes c.orders im i s).busy.toList =
           (portPackets q).map (·.val) := by

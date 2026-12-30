@@ -1,15 +1,16 @@
 import Proof.Round.Setup.Events
-import Proof.Dispatch.Start
+import Proof.Dispatch.SackSender
 
 /-! # Which packets the loader pins, and where
 
-`share_packet` looks at one packet of the image. A timer packet of a queue pair stays at its host. A TCP segment goes to the ledger of the host that sent it. A packet that nothing brings and that waits
+`share_packet` looks at one packet of the image. A timer packet of a queue pair stays at its host. A TCP segment goes to the ledger of the host that sent it,
+unless this sender has a SACK row. A packet that nothing brings and that waits
 nowhere stays at the LP that uses it, or else at the source of its flow. -/
 
 namespace SetupProof
 
 open Aeneas Aeneas.Std Result RustTime
-open DispatchProof.Start (bound same next slice_at vec_at carried isTcpData)
+open DispatchProof.Start (bound same next slice_at vec_at carried isTcpData sacked sacked_read seeding)
 
 abbrev Tokens := PacketMap Usize
 
@@ -151,6 +152,13 @@ def segment (im : image.SimulationImage) (f : cpu.start.Found) (shares : Slice (
     let r1 ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual Unit (core.convert.FromSame scalar.ExecutionError) residual
     ok (r1, shares)
 
+/-- Only a sender without a SACK row has its segment in the ledger. -/
+def ledger (im : image.SimulationImage) (f : cpu.start.Found) (shares : Slice (cpu.start.Share H M)) (p : Packet) :
+    Result (core.result.Result Unit scalar.ExecutionError × Slice (cpu.start.Share H M)) := do
+  let row ← im.sack_sender p.flow
+  if core.option.Option.is_none row then segment im f shares p else
+  if f.waits || f.in_service then tail (cpu.start.source_slot im p.flow) f shares p else ok (.Ok (), shares)
+
 private theorem after {α β : Type} {m : Result α} {f g : α → Result β} (all : ∀ a, f a = g a) : (do let a ← m; f a) = (do let a ← m; g a) := by
   cases (funext all : f = g); rfl
 
@@ -161,11 +169,15 @@ theorem share_packet_eq (im : image.SimulationImage) (f : cpu.start.Found) (toks
         event.PayloadId.Insts.CoreCmpOrd event.PayloadId.Insts.CoreCmpOrd toks p.id else ok none)
       match o with
       | some slot => keepAt a slot p
-      | none => if isTcpData p then segment im f a p else tail (cpu.start.source_slot im p.flow) f a p) := by
+      | none => if isTcpData p then ledger im f a p else tail (cpu.start.source_slot im p.flow) f a p) := by
   unfold cpu.start.share_packet
   cases kind : p.kind
   case TcpData =>
-    simp only [isTimer, isTcpData, kind, image.PacketKind.is_timer_token, bind_ok, Bool.false_eq_true, ite_false, ite_true, segment, tail, keepAt]
+    simp only [isTimer, isTcpData, kind, image.PacketKind.is_timer_token, bind_ok, Bool.false_eq_true, ite_false, ite_true, ledger, segment, tail, keepAt]
+    refine after fun row => ?_
+    split
+    swap
+    · cases f.waits <;> cases f.in_service <;> cases f.completes <;> cases f.holder <;> first | (simp; done) | (simp; rfl)
     refine after fun r => after fun c => ?_
     cases c with
     | Break x => rfl
@@ -188,7 +200,7 @@ structure Looked (im : image.SimulationImage) (U : Uses) (toks : Tokens) (ps qs 
   still : ∀ q ∈ s.pinned.entries, q ∈ s'.pinned.entries
   pins : ∀ q ∈ s'.pinned.entries, q ∈ s.pinned.entries ∨ Has s' q ∧ ∃ p ∈ qs, p.id = q ∧ Pins im U toks p k
   timers : ∀ p ∈ qs, isTimer p = true → ∀ j : Usize, (p.id, j) ∈ toks.entries → j.val = k → p.id ∈ s'.pinned.entries
-  segments : s'.tcp_segments.val = s.tcp_segments.val ++ qs.filter fun p => isTcpData p && sourceAt im p.flow k
+  segments : s'.tcp_segments.val = s.tcp_segments.val ++ qs.filter fun p => seeding im p && sourceAt im p.flow k
 
 theorem Looked.nil {k : Nat} {s : cpu.start.Share H M} (S : Sound ps s) (once : s.pinned.entries.Nodup) : Looked im U toks ps [] k s s :=
   ⟨S, once, rfl, fun _ => id, fun _ => .inl, fun _ => id, fun _ => .inl, by simp, by simp⟩
@@ -225,11 +237,11 @@ private theorem timer_no_segment (is : isTimer p = true) : isTcpData p = false :
 private theorem share_packet_parts (ids : (im.nodes.val.map (·.id)).Nodup) {a b : Slice (cpu.start.Share H M)} (K : Marked U p.id f) (keyed : Keyed toks.entries)
     (run : cpu.start.share_packet im f toks a p = ok (.Ok (), b)) :
     ∃ mid : List (cpu.start.Share H M), (mid.length = a.val.length ∧ ∀ (k : Nat) s m, a.val[k]? = some s → mid[k]? = some m → m = { s with tcp_segments := m.tcp_segments } ∧
-        m.tcp_segments.val = s.tcp_segments.val ++ [p].filter fun p => isTcpData p && sourceAt im p.flow k) ∧
+        m.tcp_segments.val = s.tcp_segments.val ++ [p].filter fun p => seeding im p && sourceAt im p.flow k) ∧
       ((b.val = mid ∧ (isTimer p = true → ∀ j, (p.id, j) ∉ toks.entries) ∧ Skips U p) ∨
         ∃ k, KeptAt k p mid b.val ∧ Pins im U toks p k ∧ (isTimer p = true → ∀ j : Usize, (p.id, j) ∈ toks.entries → j.val = k)) := by
-  have stay : isTcpData p = false → a.val.length = a.val.length ∧ ∀ (k : Nat) s m, a.val[k]? = some s → a.val[k]? = some m → m = { s with tcp_segments := m.tcp_segments } ∧
-      m.tcp_segments.val = s.tcp_segments.val ++ [p].filter fun p => isTcpData p && sourceAt im p.flow k := fun no =>
+  have stay : seeding im p = false → a.val.length = a.val.length ∧ ∀ (k : Nat) s m, a.val[k]? = some s → a.val[k]? = some m → m = { s with tcp_segments := m.tcp_segments } ∧
+      m.tcp_segments.val = s.tcp_segments.val ++ [p].filter fun p => seeding im p && sourceAt im p.flow k := fun no =>
     ⟨rfl, fun k s m one two => by cases one.symm.trans two; simp [no]⟩
   rw [share_packet_eq] at run
   obtain ⟨o, look, run⟩ := bound run
@@ -240,7 +252,7 @@ private theorem share_packet_parts (ids : (im.nodes.val.map (·.id)).Nodup) {a b
       cases is : isTimer p with
       | true => rfl
       | false => rw [is] at look; cases same look
-    refine ⟨a.val, stay (timer_no_segment is), .inr ⟨slot.val, keepAt_run run, .timer is slot ((named is _).mp rfl) rfl, fun _ j mem => ?_⟩⟩
+    refine ⟨a.val, stay (by simp [seeding, timer_no_segment is]), .inr ⟨slot.val, keepAt_run run, .timer is slot ((named is _).mp rfl) rfl, fun _ j mem => ?_⟩⟩
     cases (named is j).mpr mem; rfl
   | none =>
     have no : isTimer p = true → ∀ j, (p.id, j) ∉ toks.entries := fun is j mem => by cases (named is j).mpr mem
@@ -248,13 +260,34 @@ private theorem share_packet_parts (ids : (im.nodes.val.map (·.id)).Nodup) {a b
     cases data : isTcpData p with
     | false =>
       rw [data] at run
-      refine ⟨a.val, stay data, ?_⟩
+      refine ⟨a.val, stay (by simp [seeding, data]), ?_⟩
       rcases tail_run K (fun k find => by rw [(source_run ids find).2]; simp) run with ⟨rfl, skips⟩ | ⟨k, rests, kept⟩
       · exact .inl ⟨rfl, no, skips⟩
       · exact .inr ⟨k, kept, .rest no rests (by simp [data]), fun is j mem => absurd mem (no is j)⟩
     | true =>
       rw [data] at run
-      simp only [ite_true, segment] at run
+      simp only [ite_true, ledger] at run
+      obtain ⟨row, asked, run⟩ := bound run
+      have row' := sacked_read asked
+      split at run
+      swap
+      · rename_i some'
+        have off : seeding im p = false := by rw [seeding, row']; cases row <;> simp_all [core.option.Option.is_none]
+        refine ⟨a.val, stay off, ?_⟩
+        split at run
+        · rename_i held
+          rcases tail_run K (fun k find => by rw [(source_run ids find).2]; simp) run with ⟨rfl, skips⟩ | ⟨k, rests, kept⟩
+          · exact .inl ⟨rfl, no, skips⟩
+          · refine .inr ⟨k, kept, .rest no rests fun _ => ?_, fun is j mem => absurd mem (no is j)⟩
+            rcases Bool.or_eq_true_iff.mp held with waits | serves
+            · obtain ⟨j, u⟩ := K.waits.mp waits; exact absurd u (rests.waits j)
+            · exact K.serves.mp serves
+        · rename_i held
+          cases same run
+          exact .inl ⟨rfl, no, .inr (.inr ⟨data, fun u => held (by rw [K.serves.mpr u]; simp)⟩)⟩
+      rename_i none'
+      have on : seeding im p = true := by rw [seeding, row', data]; cases row <;> simp_all [core.option.Option.is_none]
+      simp only [segment] at run
       obtain ⟨r, find, run⟩ := bound run
       obtain ⟨c, branch, run⟩ := bound run
       rcases carried branch with ⟨src, rfl, rfl⟩ | ⟨x, rfl, rfl⟩
@@ -278,7 +311,7 @@ private theorem share_packet_parts (ids : (im.nodes.val.map (·.id)).Nodup) {a b
         · subst eq
           rw [List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1] at there
           cases there; cases at'.symm.trans here
-          exact ⟨rfl, by simp [pushed, data, source]⟩
+          exact ⟨rfl, by simp [pushed, on, source]⟩
         · rw [List.getElem?_set_ne (Ne.symm eq)] at there
           cases here.symm.trans there
           exact ⟨rfl, by simp [source, eq]⟩
@@ -302,7 +335,7 @@ theorem share_packet_run (ids : (im.nodes.val.map (·.id)).Nodup) {a b : Slice (
   obtain ⟨mid, ⟨long, first⟩, second⟩ := share_packet_parts ids K keyed run
   -- the share after the segment
   have before : ∀ (k : Nat) s m, a.val[k]? = some s → mid[k]? = some m → Sound ps m ∧ m.pinned.entries.Nodup ∧ m.futures = s.futures ∧ m.packets = s.packets ∧ m.pinned = s.pinned ∧
-      m.tcp_segments.val = s.tcp_segments.val ++ [p].filter fun p => isTcpData p && sourceAt im p.flow k := fun k s m here there => by
+      m.tcp_segments.val = s.tcp_segments.val ++ [p].filter fun p => seeding im p && sourceAt im p.flow k := fun k s m here there => by
     obtain ⟨eq, seg⟩ := first k s m here there
     obtain ⟨⟨k1, k2⟩, once⟩ := S s (List.mem_of_getElem? here)
     refine ⟨?_, ?_, ?_, ?_, ?_, seg⟩ <;> rw [eq]

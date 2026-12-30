@@ -53,6 +53,7 @@ fn disposition(d: ArrivalDisposition) -> u64 {
         ArrivalDisposition::Dropped => 1,
         ArrivalDisposition::Delivered => 2,
         ArrivalDisposition::Feedback => 3,
+        days_executor::ArrivalDisposition::Trimmed => 4,
     }
 }
 

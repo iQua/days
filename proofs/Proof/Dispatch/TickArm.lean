@@ -17,10 +17,10 @@ variable {sentBits : SentBits}
     has the image's flow. -/
 theorem queue_pair_ticks {image : SimulationImage (family (Role Kept))} {A Y : Type} {d : Driver A Rust Y}
     {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
-    (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)
+    (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup) (validTokens : Tokens image net)
     (routed : ∀ {x y s node a old out}, reached x s →
       IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project fix.marks a) s.pending →
       a.kind = .PacingTimer → Real (hostStorage sentBits) x → (descriptor node).kind = .host →
@@ -34,14 +34,17 @@ theorem queue_pair_ticks {image : SimulationImage (family (Role Kept))} {A Y : T
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (Alarms image (Renews (tokenFlow image) tickQp)) fix.marks .HostPacingTimer := by
-  refine timer_arm (.inl ⟨rfl, rfl⟩) owned ids oracle distinct (fun {x _ _ _ a _ _} there live due real host owner ran => ?_)
+  refine timer_arm (.inl ⟨rfl, rfl⟩) owned ids oracle distinct validTokens (fun {x _ _ _ a _ _} there live due real host owner ran => ?_)
     (fun still => renewed_of still tick_spares tick_pair) run buf held rest'
   obtain ⟨blank, e, empty, stored, token, ran⟩ := routed there live due real host ran
   have named : image.packetIdentity a.payload.val =
       ⟨a.payload.val, e.descriptor.flow.val, e.descriptor.size_bytes.val, kindOf e.descriptor.kind⟩ :=
     listed.packet (run.known there _ (factsOf e.descriptor) (by
-      change (packets x _).map (fun e => factsOf e.descriptor) = _
-      rw [stored]; rfl))
+      have plain : (factsOf e.descriptor).kind ≠ .roceTrimmed := by
+        change kindOf e.descriptor.kind ≠ _
+        rw [token]; decide
+      change (packets x _).map (fun e => (factsOf e.descriptor).original net) = _
+      rw [stored, Option.map_some, SwitchArm.Facts.intact plain]))
   have still := run.still there
   exact ⟨blank, empty, by rw [named]; exact token,
     pair_tick_rung real (still.image.symm ▸ still) owner (by unfold tokenFlow; rw [named]) ran⟩

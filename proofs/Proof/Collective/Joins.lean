@@ -277,13 +277,15 @@ local, then its inbound predecessors (`resolve_spec`), threading the join table.
 theorem record_spec {T : Type} (II : scenario.compile.identities.Ids T) (ids : T)
     {known : scenario.compile.StageKey → Prop} {idf : scenario.compile.StageKey → Nat}
     (hI : IdsOk II ids known idf) (stage : scenario.compile.CollectiveStageInput)
+    (task : Option days_executor.image.RendezvousStage)
     (hk : ∀ k ∈ predKeys stage.local ++ predKeys stage.inbound, known k)
     (hmany : ∀ ks, stage.local = .Many ks ∨ stage.inbound = .Many ks → ks.val ≠ [])
     (joins : alloc.vec.Vec days_executor.event.FlowId)
     (room : joins.val.length + (predKeys stage.local).length + (predKeys stage.inbound).length ≤
       Usize.max) :
-    ∃ r joins', scenario.compile.identities.record II ids stage joins = ok (r, joins') ∧
+    ∃ r joins', scenario.compile.identities.record II ids stage task joins = ok (r, joins') ∧
       ∀ ident deps, r = .Ok (ident, deps) →
+        ident.rendezvous = task ∧
         ident.collective_id = stage.collective_id ∧ ident.algorithm = stage.algorithm ∧
         ident.channel = stage.position.channel ∧ ident.group_size = stage.group_size ∧
         ident.declared_total_bytes = stage.declared_total_bytes ∧
@@ -326,7 +328,7 @@ theorem record_spec {T : Type} (II : scenario.compile.identities.Ids T) (ids : T
       intro ident deps h
       simp only [core.result.Result.Ok.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl⟩ := h
-      exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+      exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
         fvals j1.val, v1 p1 rfl, v2 p2 rfl⟩
 
 end CollectiveProof

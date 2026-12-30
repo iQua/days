@@ -5,7 +5,7 @@ use std::fmt::Write;
 use super::bit;
 use super::transport::TransportWitnesses;
 use super::witnesses::{ProducerWitnesses, event_kind, hop, list};
-use crate::mechanism_trace::{collective_phase, naturals, optional_u64, rational, rationals};
+use crate::mechanism_trace::{flow_phase, naturals, optional_u64, rational, rationals};
 use crate::{
     DropMarkPolicy, HostState, NodeKind, PacketDescriptor, PayloadId, SchedulerKind,
     SimulationImage, StageRole, SwitchState,
@@ -125,17 +125,20 @@ impl ProducerWitnesses {
                         let Some(stage) = stage else { continue };
                         write!(self.stages, "{at},{id},{},", generator.flow.0).unwrap();
                         match stage.role {
-                            StageRole::Collective(c) => write!(
-                                self.stages,
-                                "collective,{},{},{},{},{},{},{},",
-                                c.collective_id,
-                                c.rank,
-                                collective_phase(c.phase),
-                                c.channel,
-                                c.step,
-                                c.chunk_offset_bytes,
-                                c.chunk_bytes
-                            ),
+                            StageRole::Collective(c) => {
+                                let (phase, channel, rank, step) = c.flow_position();
+                                write!(
+                                    self.stages,
+                                    "collective,{},{},{},{},{},{},{},",
+                                    c.collective_id,
+                                    rank,
+                                    flow_phase(phase),
+                                    channel,
+                                    step,
+                                    c.chunk_offset_bytes,
+                                    c.chunk_bytes
+                                )
+                            }
                             StageRole::Compute(c) => {
                                 write!(self.stages, "compute,{},{},,0,0,0,0,", c.compute_id, c.rank)
                             }
@@ -168,6 +171,11 @@ impl ProducerWitnesses {
                     )
                     .unwrap();
                     for (i, q) in s.queues.iter().enumerate() {
+                        if let Some(crate::SwitchLinkControl::Sack(port)) = &q.pfc {
+                            for (&payload, row) in &port.live {
+                                self.transport.sack_ack(at, id, payload, row);
+                            }
+                        }
                         write!(
                             self.queues,
                             "{at},{id},{i},{},{},{},{},{},{},",
@@ -181,16 +189,18 @@ impl ProducerWitnesses {
                         .unwrap();
                         match q.drop_mark {
                             DropMarkPolicy::TailDrop => self.queues.push_str("taildrop,,,,,,"),
-                            DropMarkPolicy::EcnRamp(p) => write!(
-                                self.queues,
-                                "ecn_ramp,{},{},{},{},{},",
-                                p.capacity_bytes,
-                                p.kmin_bytes,
-                                p.kmax_bytes,
-                                p.pmax_numerator,
-                                p.pmax_denominator
-                            )
-                            .unwrap(),
+                            DropMarkPolicy::EcnRamp(p) | DropMarkPolicy::EcnRampAtDeparture(p) => {
+                                write!(
+                                    self.queues,
+                                    "ecn_ramp,{},{},{},{},{},",
+                                    p.capacity_bytes,
+                                    p.kmin_bytes,
+                                    p.kmax_bytes,
+                                    p.pmax_numerator,
+                                    p.pmax_denominator
+                                )
+                                .unwrap()
+                            }
                         }
                         scheduler(&mut self.queues, &q.scheduler);
                         if let Some(pfc) = q.pfc_state() {

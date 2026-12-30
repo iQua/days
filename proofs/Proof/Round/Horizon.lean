@@ -1,6 +1,7 @@
 import Proof.Round.Leaving
 import Proof.Round.Sprayed
 import Proof.Round.Round
+import Proof.Round.Marks
 
 /-! # The serial run up to the horizon of a round
 
@@ -48,7 +49,7 @@ theorem fewer (ts : List scalar.SupersededTimer) (es : List Event) : ∀ e ∈ t
   | cons u ts ih => exact fun e mem => ih e (List.eraseP_subset mem)
 
 /-- No event of a run is before the first one, if no child is before its cause. -/
-theorem ascends {m : Mark} {HPCC S F : Bool} {horizon first : Nat} {g g' : State} {es es' : List Event} {log : List Step} (run : Serial m HPCC S F horizon g es log g' es')
+theorem ascends {m : Mark} {HPCC S F T : Bool} {horizon first : Nat} {g g' : State} {es es' : List Event} {log : List Step} (run : Serial m HPCC S F T horizon g es log g' es')
     (kids : ∀ s ∈ log, ∀ c ∈ s.children, s.parent.key.time_ns.val ≤ c.key.time_ns.val) (least : ∀ e ∈ es, first ≤ e.key.timeNs) :
     ∀ s ∈ log, first ≤ s.parent.key.time_ns.val := by
   induction run with
@@ -63,7 +64,7 @@ theorem ascends {m : Mark} {HPCC S F : Bool} {horizon first : Nat} {g g' : State
       · exact least e (at'.2 ▸ List.mem_of_mem_erase (fewer _ _ e mem))
     exact fun s' mem => (List.mem_cons.mp mem).elim (fun eq => eq ▸ here) (more s')
 
-theorem Serial.nonempty {m : Mark} {HPCC S F : Bool} {horizon : Nat} {g g' : State} {es es' : List Event} {log : List Step} (run : Serial m HPCC S F horizon g es log g' es')
+theorem Serial.nonempty {m : Mark} {HPCC S F T : Bool} {horizon : Nat} {g g' : State} {es es' : List Event} {log : List Step} (run : Serial m HPCC S F T horizon g es log g' es')
     (mem : s ∈ log) : ∃ e, e ∈ es := by
   cases run with
   | over => cases mem
@@ -74,7 +75,7 @@ theorem Serial.nonempty {m : Mark} {HPCC S F : Bool} {horizon : Nat} {g g' : Sta
 theorem Shipped.course (E : Shipped r t SWIFT)
     {last : Queue HeapT M} {final x : State} {before : MachineState Rows} {log : List (Visit HeapT M State)} (P : Point r last final x before log)
     {horizon : Nat} (within : ∀ t ∈ r.d.cut, horizon ≤ t) (bound : horizon ≤ globalHorizon r.image before) :
-    ∃ done rest steps x' after, log = done ++ rest ∧ Serial r.c.marks r.HPCC r.SPRAY SWIFT horizon x before.pending steps x' after.pending ∧
+    ∃ done rest steps x' after, log = done ++ rest ∧ Serial r.c.marks r.HPCC r.SPRAY SWIFT r.TRIM horizon x before.pending steps x' after.pending ∧
       Course r.c.marks SWIFT (Left r) (Stands r SWIFT) horizon steps x' after.pending ∧ Point r last final x' after rest := by
   have stops : horizon ≤ r.image.stopTimeNs + 1 := bound.trans (by
     simp only [globalHorizon, stopExclusive]; split
@@ -82,14 +83,20 @@ theorem Shipped.course (E : Shipped r t SWIFT)
     · exact Nat.min_le_left _ _)
   obtain ⟨done, rest, steps, x', after, split, run, taken, P'⟩ := E.steps within stops P
   refine ⟨done, rest, steps, x', after, split, run, ?_, P'⟩
-  obtain ⟨⟨_, _, _, _, _, start⟩, _, _⟩ := P
+  obtain ⟨⟨_, _, _, _, _, start⟩, _⟩ := P
   refine { settled := fun s mem => ?_, passes := fun s mem n member owner => ?_, later := fun s mem c inside => ?_, final := ?_ }
   · obtain ⟨m, _, _, T⟩ := taken s mem
     obtain ⟨q, R⟩ := T.queue
     exact T.pending ▸ E.settled T.sync R.machine
   · obtain ⟨m, b, f, T⟩ := taken s mem
     obtain ⟨q, R⟩ := T.queue
-    exact ⟨E.passes T member owner (fun on host due _ waits leaves => E.alone T member owner (E.ends on).2 host due (T.pending ▸ E.settled T.sync R.machine) waits leaves) (fun _ => E.unrouted T member owner), _, _, _, T⟩
+    exact ⟨E.passes T member owner (fun on host due _ waits leaves => E.alone T member owner (E.ends on) host due (T.pending ▸ E.settled T.sync R.machine) waits leaves) (fun _ => E.unrouted T member owner)
+      (fun switch due q x₀ x was now => by
+        obtain ⟨n', call⟩ := run.called mem
+        obtain ⟨_, _, target, _⟩ := id call
+        obtain ⟨mem', id', _⟩ := dispatch_target target
+        have same : n' = n := descriptor_injective (List.inj_on_of_nodup_map E.machine.ids (E.declared T.sync (by simpa using mem')) (E.declared T.sync member) (id'.trans (congrArg UScalar.val owner).symm))
+        exact starts_marks (same ▸ call) switch due T.sync.valid.2.2.1.store was now), _, _, _, T⟩
   · obtain ⟨m, b, f, T⟩ := taken s mem
     obtain ⟨channel, declared, delay⟩ := Backed.delayed T inside
     obtain ⟨l, is, le⟩ := minimumChannelDelay_le_of_mem r.image declared
@@ -102,7 +109,7 @@ theorem Shipped.course (E : Shipped r t SWIFT)
     simp only [globalHorizon, frontier, is, frontierPlusLookahead] at bound
     have := bound.trans (Nat.min_le_right _ _)
     omega
-  · obtain ⟨⟨_, _, _, _, _, R⟩, _, sync⟩ := P'
+  · obtain ⟨⟨_, _, _, _, _, R⟩, _, sync, _⟩ := P'
     exact E.settled sync R.machine
 
 end RoundProof

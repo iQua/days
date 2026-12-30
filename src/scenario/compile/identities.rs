@@ -263,12 +263,14 @@ pub(super) fn resolve(
 pub(super) fn record(
     ids: &impl Ids,
     stage: &CollectiveStageInput,
+    rendezvous: Option<days_executor::RendezvousStage>,
     joins: &mut Vec<FlowId>,
 ) -> Result<(CollectiveStageIdentity, StageDependencies), Unstored> {
     let local = resolve(ids, &stage.local, joins)?;
     let inbound = resolve(ids, &stage.inbound, joins)?;
     Ok((
         CollectiveStageIdentity {
+            rendezvous,
             collective_id: stage.collective_id,
             algorithm: stage.algorithm,
             channel: stage.position.channel,

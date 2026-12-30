@@ -252,6 +252,7 @@ ack_size_bytes = 60
                 uniform_floor: algorithm == Algorithm::AllToAll,
                 seeded: None,
                 issue_ordinal: Some(ordinal),
+                rendezvous: None,
             })
         };
         let operation = |after: Vec<usize>, kind| Operation {

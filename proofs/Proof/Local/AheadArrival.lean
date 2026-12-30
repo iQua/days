@@ -1,4 +1,5 @@
 import Proof.Local.AheadRoce
+import Proof.Local.AheadServe
 import Proof.Local.Chosen
 
 /-! # The arrival of a packet at a host, with and without the telemetry records that are on their way
@@ -41,6 +42,60 @@ variable {W : Way} {g k : State} {n : Node} {net : image.SimulationImage} {F : M
   unfold scalar.host.TransitionState.host_hpcc_feedback_arrival
   walk
 
+/-! ## A trimmed header, and TCP with SACK -/
+
+set_option maxHeartbeats 800000 in
+@[agree] theorem trimmed_follow {packet : Packet} {header} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
+    Follow (Steps fun _ _ x y => ∃ g' k' r, x = (g', r) ∧ y = (k', r) ∧ Beside W net g' k') (scalar.host.TransitionState.host_trimmed false g n parent packet header children)
+      (scalar.host.TransitionState.host_trimmed false k n parent packet header children) := by
+  unfold scalar.host.TransitionState.host_trimmed
+  walk
+
+@[agree] theorem sack_host_follow (A : Ahead W g k) (whole : g.local_node = none) :
+    Follow (Tries Eq) (scalar.sack.TransitionState.sack_host g n) (scalar.sack.TransitionState.sack_host k n) := by
+  unfold scalar.sack.TransitionState.sack_host
+  walk
+
+@[agree] theorem sack_endpoint_follow {flow sender} (A : Ahead W g k) (whole : g.local_node = none) :
+    Follow (Tries Eq) (scalar.sack.TransitionState.sack_endpoint g n flow sender) (scalar.sack.TransitionState.sack_endpoint k n flow sender) := by
+  unfold scalar.sack.TransitionState.sack_endpoint
+  walk
+
+@[agree] theorem sack_step_follow {flow now input} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
+    Follow (Steps fun a b x y => a = b ∧ Beside W net x y) (scalar.sack.TransitionState.sack_step g n flow now input) (scalar.sack.TransitionState.sack_step k n flow now input) := by
+  unfold scalar.sack.TransitionState.sack_step
+  walk
+
+@[agree] theorem sack_ack_follow {packet : Packet} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
+    Follow (Steps fun _ _ x y => ∃ g' k' r, x = (g', r) ∧ y = (k', r) ∧ Beside W net g' k') (scalar.host.TransitionState.host_sack_ack false g n parent packet children)
+      (scalar.host.TransitionState.host_sack_ack false k n parent packet children) := by
+  unfold scalar.host.TransitionState.host_sack_ack
+  walk
+
+@[agree] theorem attach_sack_follow {ack : Packet} {blocks} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
+    Follow (Steps fun a b x y => a = b ∧ ∃ g' k' r, x = (g', r) ∧ y = (k', r) ∧ Beside W net g' k') (scalar.sack.TransitionState.attach_sack g n ack blocks) (scalar.sack.TransitionState.attach_sack k n ack blocks) := by
+  unfold scalar.sack.TransitionState.attach_sack
+  walk
+
+@[agree] theorem sack_receive_follow {p : Packet} {h} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
+    Follow (Steps fun a b x y => a = b ∧ Beside W net x y) (scalar.sack.TransitionState.sack_receive g n p h) (scalar.sack.TransitionState.sack_receive k n p h) := by
+  unfold scalar.sack.TransitionState.sack_receive
+  walk
+
+@[agree] theorem tcp_data_follow {DCTCP SACK : Bool} {packet : Packet} {header} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
+    Follow (Steps fun a b x y => a = b ∧ ∃ g' k' r, x = (g', r) ∧ y = (k', r) ∧ Beside W net g' k') (scalar.host.TransitionState.tcp_data_with false DCTCP SACK g n parent packet header children)
+      (scalar.host.TransitionState.tcp_data_with false DCTCP SACK k n parent packet header children) := by
+  unfold scalar.host.TransitionState.tcp_data_with
+  walk
+
+set_option maxHeartbeats 800000 in
+@[agree] theorem try_sack_follow {packet : Packet} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
+    Follow (Steps fun a b x y => a = b ∧ ∃ g' k' r, x = (g', r) ∧ y = (k', r) ∧ Beside W net g' k') (scalar.host.TransitionState.try_sack_arrival false g n parent packet children)
+      (scalar.host.TransitionState.try_sack_arrival false k n parent packet children) := by
+  unfold scalar.host.TransitionState.try_sack_arrival
+  walk
+
+set_option maxHeartbeats 1600000 in
 @[agree] theorem host_arrival_follow (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) (store : StoreProof.StoreInv StoreProof.payloadOf g.packets)
     (own : W.host (home n).val parent.payload.val = none) :
     Follow (Steps fun _ _ x y => ∃ g' k' r, x = (g', r) ∧ y = (k', r) ∧ Beside W net g' k') (scalar.host.TransitionState.host_remote_arrival true false g n parent children)

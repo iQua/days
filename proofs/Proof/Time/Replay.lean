@@ -6,7 +6,7 @@ open Aeneas.Std (U64)
 open EventProof LeanGuard.Days.LinkReplay LeanGuard.Days.MechanismEventLog.EcmpLog
 open LeanGuard.Shared.Witness (Packet)
 open private LeanGuard.Days.LinkReplay.transmit LeanGuard.Days.LinkReplay.route
-  LeanGuard.Days.LinkReplay.isData LeanGuard.Days.LinkReplay.physical
+  LeanGuard.Days.LinkReplay.forward LeanGuard.Days.LinkReplay.physical
   LeanGuard.Days.LinkReplay.checkOrigin from LeanGuard.Days.LinkReplay
 
 private theorem bind_ok {α β : Type} (m : Except String α) (f : α → Except String β) (y : β) :
@@ -25,7 +25,7 @@ def Route (net : Network) (q : Queue) (p : Packet) (hop target : Nat) : Prop :=
     (LeanGuard.Days.LinkReplay.route p f)[hop]? = some q.link ∧
     (match (LeanGuard.Days.LinkReplay.route p f)[hop + 1]? with
       | some id => ∃ l, lookup net.links id "next hop" = .ok l ∧ l.source = target
-      | none => (if LeanGuard.Days.LinkReplay.isData p then f.target else f.source) = target)
+      | none => (if LeanGuard.Days.LinkReplay.forward p then f.target else f.source) = target)
 
 def Allows (net : Network) (cs : Channels) (q : Queue) (p : Packet)
     (hop target start arrival : Nat) : Prop :=

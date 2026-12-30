@@ -61,6 +61,9 @@ structure Landed (x y : Rust) (slot : Nat) (a : Raw) (s s' : image.HostState) (p
     ((∀ o ∈ s.queue.contents, ∀ p ∈ ps, o.val ≠ p.id.val) →
       (s'.queue.contents.map (·.val), (s'.queue.contents.map (·.val)).map (seesIn (packets y))) =
         line a.key.time_ns (s.queue.contents.map (·.val), (s.queue.contents.map (·.val)).map (seesIn m)) ps)
+  /-- The call saves no length. A new packet has none. -/
+  lengths : ∀ p, packets y p ≠ none → saved y.packets p = saved x.packets p ∨
+    saved y.packets p = 0#u32 ∧ ∃ q ∈ ps ++ qs, q.id.val = p
   distinct : ((ps ++ qs).map (·.id.val)).Nodup
   answers : ∀ r ∈ rs, r ∈ ps
   own : ∀ p ∈ ps ++ qs, p ∈ rs ∨ p.ecn_marked = false ∧ sends s p.flow = true ∧ Deferred (kindOf p.kind)
@@ -125,11 +128,11 @@ theorem hosts_own {x y : Rust} {slot : Nat} {s h' : image.HostState} {mark : Opt
 
 /-- **The run-level half of an arrival that answers its packet, sends segments and starts stages.** `does` is the
     protocol, on the host's row before the call. If the PFC state stays, the HPCC records of the queue stay too, because
-    a new packet has none. `echoes` says that an answer carries the CE bit of the event. `lone` says that no other host sends a flow of this host, and `starts` that the
+    a new packet has none. The SACK blocks of the replies follow the same rule. `echoes` says that an answer carries the CE bit of the event. `lone` says that no other host sends a flow of this host, and `starts` that the
     packets of a flow start at the host with its sender. -/
 theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.TransitionHandler} {SPRAY : Bool}
     {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup) (listed : Listed image fix.identity)
     (starts : ∀ {x s h} {m : NodeDescriptor} {p f}, reached x s → m ∈ image.nodes → m.kind = .host →
@@ -151,7 +154,7 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     (shape : handler arm = (.host, .remoteArrival))
     (role : handler arm = ((descriptor n).kind, kind a.kind))
     (ran : d.ops.dispatch_into x n arm a old = ok (.Ok (), shown, children))
-    (F : Landed x shown n.state_slot.val a s s' ps qs mark rs) (drawn : DrawnAll SPRAY x shown ps rs) (empty : blank.val = [])
+    (F : Landed x shown n.state_slot.val a s s' ps qs mark rs) (drawn : DrawnAll SPRAY x shown ps rs (Echoes x a.payload)) (empty : blank.val = [])
     (writes : Writes a s.next_origin_seq last blank children ops) (cursor : s'.next_origin_seq = last)
     (rings : ∀ o ∈ ops, OpAt image n.id (qs.map (·.id.val)) o) (brought : landedRung (qs.map (·.id.val)) ops = qs.map (·.id.val))
     (lone : ∀ j h, j ≠ n.state_slot.val → (states x.hosts)[j]? = some h →
@@ -171,24 +174,30 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     (echo : echoes = true → ∀ r ∈ rs, (image.packetIdentity a.payload.val).kind = .data ∧
       (image.packetIdentity r.id.val).kind = .feedback ∧
       (image.packetIdentity r.id.val).flow = (image.packetIdentity a.payload.val).flow)
-    (records : s'.pfc = s.pfc ∨ ∀ m ∈ image.nodes, ∀ p, HostArm.held shown m p = HostArm.held x m p ∨
+    (records : s'.pfc = s.pfc ∧ optionsOf s'.tcp_receivers = optionsOf s.tcp_receivers ∨ ∀ m ∈ image.nodes, ∀ p, HostArm.held shown m p = HostArm.held x m p ∨
       m = descriptor n ∧ (p ∈ s'.queue.contents.map (·.val) ++
         (s.in_service.map (·.val)).toList ∨ Arrives (wire a (fix.marks a)) ∧ a.payload.val = p))
     (does : let R := row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s
       let N := row sentBits (reindexed x.hosts n.state_slot.val mark) shown.tcp_sent_segments x.image n.state_slot.val s'
       let l := landedLine (sentBits := sentBits) x n.state_slot.val a s ps
-      (s'.pfc = s.pfc → N.rest.records = R.rest.records) → replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a
+      (s'.pfc = s.pfc → N.rest.records = R.rest.records) →
+        (optionsOf s'.tcp_receivers = optionsOf s.tcp_receivers → N.rest.options = R.rest.options) → replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a
         { rest := N.rest, wake := N.wake, waiting := l.2
           join := ⟨false, ps.map (·.id.val), qs.map (·.id.val), if echoes then rs.map (·.id.val) else [], l.1⟩, ops := ops, ends := ends } timer)
     (logged : Logged x shown a ends ps)
     (now : ∀ o ∈ ops, o.kind = .TxReady → o.time_ns = a.key.time_ns)
-    (adds : TcpLedger.Adds x.tcp_sent_segments shown.tcp_sent_segments ps) :
+    (adds : TcpLedger.Adds x.tcp_sent_segments shown.tcp_sent_segments ps)
+    (names : ∀ o ∈ ops, o.kind = .TxReady →
+      o.payload.val ∈ s'.queue.contents.map (·.val) ∨ (image.packetIdentity o.payload.val).kind ≠ .data)
+    (trimmed : ∀ e, packets x a.payload.val = some e → (ends = some .Trimmed ↔ kindOf e.descriptor.kind = .roceTrimmed))
+    (silent : ends = some .Trimmed → echoes = false) :
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x shown (descriptor n) arm a
       children seq rows req r := by
   obtain ⟨_, range, real, fine, sound', on, ticking, issued, lining, there⟩ := sync.valid
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
   have called : Call d image fix.marks (reads (H := Kept) SPRAY net fits payloads).timers x shown before n
       arm a old children := ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩
+  have cuts := run.cuts there called
   have next := fun {seq rows req r} => run.next (seq := seq) (rows := rows) (req := req) (r := r) there called
   have pending := fun {r : TransitionResult (family (Role Kept)) (descriptor n).kind}
       (same : r.supersededTimer = timer) => run.released (r := r) there called
@@ -219,6 +228,10 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     change (hosts sentBits x)[n.state_slot.val]?.map _ = _ at this
     rw [old] at this
     exact (Option.some.inj this).symm
+  -- The copy that arrives is the stored packet.
+  have wired : ∀ e, packets x a.payload.val = some e → image.wirePacket (project fix.marks a) = copyOf a.payload.val e.descriptor :=
+    fun e stored => lining.2.physical stored (cuts.state.flying _ cuts.pending (.inl (by change kind a.kind = _; rw [kindA]; rfl)))
+      (listed.packet (run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)))
   obtain ⟨m, drops, enters, others, lined⟩ := F.stock
   have came : Arrives (project fix.marks a) := .inl (by change kind a.kind = _; rw [kindA]; rfl)
   have gone := PacketEnd.ended (e := project fix.marks a) real state on live.1 came drops
@@ -238,6 +251,12 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     (drop_other drops (foreign p inside)).symm.trans (enters p inside).1
   have entry : ∀ p ∈ both, packets shown p.id.val = some ⟨p, some a.key.time_ns.val, ⟨0, false⟩⟩ :=
     fun p inside => (enters p inside).2
+  -- A host makes whole packets.
+  have plain : ∀ q ∈ both, kindOf q.kind ≠ .roceTrimmed := by
+    intro q inside cut
+    rcases F.own q inside with answer | ⟨_, _, deferred⟩
+    · rw [(sound q answer).2.1] at cut; cases cut
+    · rw [cut] at deferred; rcases deferred with k | k <;> cases k
   -- An older packet has the entry that the end of the arriving packet left.
   have stay : ∀ p, p ∉ new → packets shown p = m p := fun p other =>
     others p fun q inside eq => other (mine.mpr ⟨q, inside, eq⟩)
@@ -315,6 +334,13 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
       single := F.switches.1 ▸ real.single
       store := F.store
       net := F.net
+      intact := fun p inside => by
+        obtain ⟨q, is, rfl⟩ := mine.mp ((onlyNew p).mp inside)
+        rintro ⟨e, stored, cut⟩
+        obtain rfl := Option.some.inj ((entry q is).symm.trans stored)
+        exact plain q is cut
+      lengths := fun p stored => (F.lengths p stored).elim (fun same' => same') fun ⟨none', q, is, eq⟩ => by
+        rw [none', saved_absent (eq ▸ fresh q is)]
       absent := fun p inside => by
         obtain ⟨q, is, rfl⟩ := mine.mp ((onlyNew p).mp inside)
         exact fresh q is
@@ -377,31 +403,40 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
   have waiting : plan.waiting = plan.join.queue.map fun p => ((hostStorage sentBits).table shown p).map Resident.seen := by
     change l.2 = l.1.map _
     rw [← queue.1]; exact queue.2.symm
-  have same_records : s'.pfc = s.pfc → N.rest.records = R.rest.records := by
-    intro pfc
-    have perm : (s'.queue.contents.map (·.val)).Perm (s.queue.contents.map (·.val) ++ ps.map (·.id.val)) := by
-      rw [show s'.queue.contents.map (·.val) = _ from queue.1]; exact order
+  -- What the side tables hold for the queue changes only when the tables change. A new packet has no entry there.
+  have perm : (s'.queue.contents.map (·.val)).Perm (s.queue.contents.map (·.val) ++ ps.map (·.id.val)) := by
+    rw [show s'.queue.contents.map (·.val) = _ from queue.1]; exact order
+  have quiet_side {α : Type} (f : Nat → Option α) (blank : ∀ r ∈ ps, f r.id.val = none) :
+      (fun p => if p ∈ s'.queue.contents.map (·.val) then f p else none) = fun p => if p ∈ s.queue.contents.map (·.val) then f p else none := by
     funext p
-    change SwitchArm.shown _ (recordsOf s'.pfc) p = SwitchArm.shown _ (recordsOf s.pfc) p
-    unfold SwitchArm.shown
-    rw [pfc]
     by_cases was : p ∈ s.queue.contents.map (·.val)
     · rw [ite_eq_left was, ite_eq_left (perm.mem_iff.mpr (List.mem_append_left _ was))]
     · rw [ite_eq_right was]
       split
       · rename_i now
         obtain ⟨r, is, rfl⟩ := List.mem_map.mp ((List.mem_append.mp (perm.mem_iff.mp now)).resolve_left was)
-        have none' := run.blank there _ (unissued r (List.mem_append_left _ is)) _ mem
-        change HostArm.held x mid r.id.val = none at none'
-        unfold HostArm.held at none'
-        dsimp only [mid] at none'
-        rw [show (states x.hosts)[n.state_slot.val]? = some s from F.host] at none'
-        exact none'
+        exact blank r is
       · rfl
-  have does : replies .host (before.localState mid) a plan timer := by rw [here]; exact does same_records
+  have blank' : ∀ r ∈ ps, recordIn (recordsOf s.pfc) r.id.val = none ∧ replyIn (optionsOf s.tcp_receivers) r.id.val = none := fun r is => by
+    have none' := run.blank there _ (unissued r (List.mem_append_left _ is)) _ mem
+    change HostArm.held x mid r.id.val = (none, none) at none'
+    unfold HostArm.held at none'
+    dsimp only [mid] at none'
+    rw [show (states x.hosts)[n.state_slot.val]? = some s from F.host] at none'
+    exact Prod.mk.inj none'
+  have same_records : s'.pfc = s.pfc → N.rest.records = R.rest.records := fun pfc => by
+    change SwitchArm.shown _ (recordsOf s'.pfc) = SwitchArm.shown _ (recordsOf s.pfc)
+    rw [pfc]
+    exact quiet_side (recordIn (recordsOf s.pfc)) fun r is => (blank' r is).1
+  have same_options : optionsOf s'.tcp_receivers = optionsOf s.tcp_receivers → N.rest.options = R.rest.options := fun live => by
+    change SwitchArm.visible _ (optionsOf s'.tcp_receivers) = SwitchArm.visible _ (optionsOf s.tcp_receivers)
+    rw [live]
+    exact quiet_side (replyIn (optionsOf s.tcp_receivers)) fun r is => (blank' r is).2
+  have does : replies .host (before.localState mid) a plan timer := by rw [here]; exact does same_records same_options
   -- The identity that the run fixed for a new packet.
   have identity : ∀ p ∈ both, fix.identity p.id.val = some (factsOf p) := fun p inside =>
-    run.made there called _ _ (by change (packets shown p.id.val).map _ = _; rw [entry p inside]; rfl) (unissued p inside) (sized p inside)
+    run.made there called _ _
+      (by change (packets shown p.id.val).map _ = _; rw [entry p inside]; exact congrArg some (Facts.intact (plain p inside))) (unissued p inside) (sized p inside)
   refine E.answers (SPRAY := SPRAY) (net := net) (fits := fits) (rows := rows) (blank := blank) (req := req)
     apart (filled there) owned ids distinct run.quiet buf held rest' sync wf live mem owner
     (by rw [shape, kindA]; rfl) (run.valid there _ live.1) kindA rfl ?soon ?order F.grows
@@ -409,11 +444,24 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     wires does request (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there)
     drawn.adds (fun p now => (drawn.noted p now).imp_right fun is => order.mem_iff.mpr (List.mem_append_right _ is)) renewed F.flag (congrArg Prod.snd F.slots) segments ?shows ?fit ?laters ?queued ?records now finished
     (E.logs (fun p inside => by obtain ⟨q, is, rfl⟩ := mine.mp ((onlyNew p).mp inside); exact unissued q is) adds
-      fun p is => ⟨⟨_, entry p (List.mem_append_left _ is), rfl⟩, order.mem_iff.mpr (List.mem_append_right _ (List.mem_map_of_mem is))⟩) next run.mode ?books
+      fun p is => ⟨⟨_, entry p (List.mem_append_left _ is), rfl⟩, order.mem_iff.mpr (List.mem_append_right _ (List.mem_map_of_mem is))⟩) next cuts ?names ?trimmed ?silent run.mode ?books
+  case names =>
+    intro o inside wake
+    refine (names o inside wake).imp_left fun waits' => ?_
+    change _ ∈ l.1
+    rw [← queue.1]; exact waits'
+  case trimmed =>
+    obtain ⟨e, stored, _⟩ := logged
+    change ends = _ ↔ _
+    rw [trimmed e stored, show image.wirePacket (wire a (fix.marks a)) = _ from wired e stored]; rfl
+  case silent =>
+    intro is
+    change (if echoes then rs.map (·.id.val) else []) = []
+    rw [silent is]; rfl
   case books =>
     refine Logged.books run listed there live.1 kindA E rfl rfl rfl (fun p isNew old => ?_)
-      (fun q is => identity q (List.mem_append_left _ is)) (fun q is => ⟨_, _, entry q (List.mem_append_left _ is)⟩) sync.valid.2.2.1.store logged
-      (drawn.drives (List.nodup_append.mp (by simpa using F.distinct)).1 F.data fun r is => (sound r is).2.1)
+      (fun q is => identity q (List.mem_append_left _ is)) (fun q is => ⟨_, _, entry q (List.mem_append_left _ is)⟩) sync.valid.2.2.1.store logged wired
+      (drawn.drives (List.nodup_append.mp (by simpa using F.distinct)).1 F.data fun r is => ⟨(sound r is).2.1, fun held => held⟩)
     obtain ⟨q, is, rfl⟩ := List.mem_map.mp isNew
     exact unissued q (List.mem_append_left _ is) (issued.held mid mem _ ((sync.valid.2.2.2.2.1.marks _ mem).2 _ old).1)
   case soon =>
@@ -510,8 +558,8 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     · simp [Facts.travels, factsOf, data, PacketKind.deliveryLane]
   case records =>
     intro m declared p
-    rcases records with pfc | records
-    · exact .inl (held_host F.host F.hosts F.switches.1 fun _ _ => by rw [pfc])
+    rcases records with ⟨pfc, live⟩ | records
+    · exact .inl (held_host F.host F.hosts F.switches.1 (fun _ _ => by rw [pfc]) fun _ _ => by rw [live])
     rcases records m declared p with same' | ⟨eq, waits' | came'⟩
     · exact .inl same'
     · refine .inr ⟨eq, .inl ?_⟩

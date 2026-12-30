@@ -30,11 +30,11 @@ def PairTimer (h : model.TransitionHandler) (k : event.EventKind) : Prop :=
 theorem timer_arm {h : model.TransitionHandler} {timer : event.EventKind} (timed : PairTimer h timer) {image : SimulationImage (family (Role Kept))} {A Y : Type} {d : Driver A Rust Y}
     {flowOf : Raw → Nat} {qp : Qp}
     {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
-    {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)}
+    {fix : Fixed Facts SideRecords (Option spray.DecodedPath)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image)
-    (distinct : ∀ p, (course p).Nodup)
+    (distinct : ∀ p, (course p).Nodup) (tokens : Tokens image net)
     (does : ∀ {x y s node a old out}, reached x s →
       IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project fix.marks a) s.pending →
       a.kind = timer → Real (hostStorage sentBits) x → (descriptor node).kind = .host →
@@ -57,6 +57,7 @@ theorem timer_arm {h : model.TransitionHandler} {timer : event.EventKind} (timed
   have there := sync.valid.2.2.2.2.2.2.2.2.2
   have stays := fun {seq rows req r} => run.next (seq := seq) (rows := rows) (req := req) (r := r) there
     ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩
+  have point := run.cuts there ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩
   have quiet : ∀ e : Raw, e.kind = .PacingTimer ∨ e.kind = .RetransmissionTimeout ∨ e.kind = .TxReady → fix.marks e = false := by
     rintro e (kind | kind | kind) <;> exact run.quiet e (by simp [kind]) (by simp [kind]) (by simp [kind])
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
@@ -78,9 +79,11 @@ theorem timer_arm {h : model.TransitionHandler} {timer : event.EventKind} (timed
   subst kindN place
   rw [slotted] at read
   have here := input read E.old
+  have again := renewed (run.still there) E.old step
+  have names := Renews.wakes step tokens (run.still there) E.old again
   exact E.shown owned ids distinct quiet buf held rest' sync wf live mem owner (by rw [kindA]; exact shape)
     (by rcases timed with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> simp [kindA])
-    carries here empty (here ▸ step) (renewed (run.still there) E.old step) (run.still there) stays
+    carries here empty (here ▸ step) again (run.still there) point.map point.state (by rw [here]; exact names) stays
 
 /-! ## The four transports together -/
 
@@ -205,6 +208,7 @@ theorem renewed_step {flow : event.FlowId} {position : Usize} {g : image.FlowGen
   obtain ⟨class', waited, pfc, prio, was, run, rfl⟩ := placed
   refine .sends (fun j g0 there idle => ?_) (fun all g0 mem => ?_) ?_ records rfl rfl
     (fun j g0 g1 there now ⟨t, kind⟩ => ?_) card
+    (fun old => by simpa only [alloc.vec.Vec.set_val_eq] using Boarded.write old here fixed fun t kind => absurd kind (pair t))
   · by_cases same' : position.val = j
     · subst same'
       obtain rfl := Option.some.inj (here.symm.trans there)
@@ -243,7 +247,7 @@ theorem renewed_of {qp : Qp} {net : image.SimulationImage} {x : Rust} (still : S
   cases out with
   | none =>
     rw [result.1]
-    exact .receives rfl rfl rfl id rfl (.still rfl rfl fun _ round => round)
+    exact .receives rfl rfl rfl id rfl (.still rfl rfl fun _ round => round) rfl
   | some new =>
     have own : g.flow = flow :=
       still.finds.row at' (by unfold othersOf; rw [index]; rfl) (first_position_of first) here
@@ -367,11 +371,11 @@ def Tokened (x : Rust) (a : Raw) : Prop :=
 theorem queue_pair_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
     {d : Driver A Rust Y}
     {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
-    {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)}
+    {fix : Fixed Facts SideRecords (Option spray.DecodedPath)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image)
-    (distinct : ∀ p, (course p).Nodup)
+    (distinct : ∀ p, (course p).Nodup) (tokens : Tokens image net)
     (routed : ∀ {x y s node a old out}, reached x s →
       IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project fix.marks a) s.pending →
       a.kind = .RetransmissionTimeout → Real (hostStorage sentBits) x → (descriptor node).kind = .host →
@@ -386,15 +390,20 @@ theorem queue_pair_timeouts {image : SimulationImage (family (Role Kept))} {A Y 
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (Alarms image (Renews (tokenFlow image) anyQp)) fix.marks .HostRetransmissionTimeout := by
-  refine timer_arm (.inr ⟨rfl, rfl⟩) owned ids oracle distinct (fun {x _ _ _ a _ _} there live due real host owner ran => ?_)
+  refine timer_arm (.inr ⟨rfl, rfl⟩) owned ids oracle distinct tokens (fun {x _ _ _ a _ _} there live due real host owner ran => ?_)
     (fun still => renewed_of still spares anyQp_pair) run buf held rest'
   obtain ⟨blank, z, empty, ⟨e, token, data⟩, same, ran⟩ := routed there live due real host ran
   have store : packets z = packets x := by obtain ⟨_, _, _, rfl, _⟩ := same; rfl
   have named : ∀ e, packets x a.payload.val = some e → image.packetIdentity a.payload.val =
       ⟨a.payload.val, e.descriptor.flow.val, e.descriptor.size_bytes.val, kindOf e.descriptor.kind⟩ :=
-    fun e stored => listed.packet (run.known there _ (factsOf e.descriptor) (by
-      change (packets x _).map (fun e => factsOf e.descriptor) = _
-      rw [stored]; rfl))
+    fun v stored => by
+      obtain rfl := Option.some.inj (stored.symm.trans token)
+      have plain : (factsOf v.descriptor).kind ≠ .roceTrimmed := by
+        change kindOf v.descriptor.kind ≠ _
+        rw [data]; decide
+      exact listed.packet (run.known there _ (factsOf v.descriptor) (by
+        change (packets x _).map (fun e => (factsOf e.descriptor).original net) = _
+        rw [stored, Option.map_some, Facts.intact plain]))
   have still' : SameRun sentBits _ z → Still z.image z := fun same => by
     have on := same.still (run.still there)
     exact on.image.symm ▸ on

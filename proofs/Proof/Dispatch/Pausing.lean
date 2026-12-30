@@ -47,14 +47,12 @@ def firstClear (net : image.SimulationImage) (bits : Array Bool 8#usize) (queue 
     Option Nat :=
   ((queue.zip seen).find? fun q => clear net bits q.2).map (·.1)
 
-/-- **The report of the frame**: the trace, if there is one, and then the end of its packet. -/
-theorem finished {x y : Rust} {receipt : scalar.pfc.reception.Receipt}
-    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
+/-- The report traces the frame and ends its packet. -/
+theorem ended_in {x y : Rust} {receipt : scalar.pfc.reception.Receipt}
     (run : scalar.pfc.reception.Receipt.finish scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSink
       receipt x = ok (.Ok (), y)) :
-    receipt.result = .Ok () ∧ ∃ trace ps, y = { x with packets := ps, mechanism_transitions := trace } ∧
-      StoreProof.StoreInv StoreProof.payloadOf ps ∧
-      StoreSpec.drop (packets x) receipt.terminal.val false = .ok (packets y) := by
+    receipt.result = .Ok () ∧ ∃ trace, scalar.TransitionState.mark_terminal_mode false
+      { x with mechanism_transitions := trace } receipt.terminal = ok (.Ok (), y) := by
   unfold scalar.pfc.reception.Receipt.finish at run
   obtain ⟨mode, _, rest⟩ := bound run
   clear run
@@ -82,7 +80,18 @@ theorem finished {x y : Rust} {receipt : scalar.pfc.reception.Receipt}
       = ok (.Ok (), x3) := by
     change scalar.TransitionState.mark_terminal _ _ = _ at mark
     simp [scalar.TransitionState.mark_terminal_mode, mark, uncurry]
-  obtain ⟨⟨ps, rfl⟩, store1, ends⟩ := SourceTick.retired (x := { x with mechanism_transitions := trace }) store mark'
+  exact ⟨good, trace, mark'⟩
+
+/-- **The report of the frame**: the trace, if there is one, and then the end of its packet. -/
+theorem finished {x y : Rust} {receipt : scalar.pfc.reception.Receipt}
+    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
+    (run : scalar.pfc.reception.Receipt.finish scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSink
+      receipt x = ok (.Ok (), y)) :
+    receipt.result = .Ok () ∧ ∃ trace ps, y = { x with packets := ps, mechanism_transitions := trace } ∧
+      StoreProof.StoreInv StoreProof.payloadOf ps ∧
+      StoreSpec.drop (packets x) receipt.terminal.val false = .ok (packets y) := by
+  obtain ⟨good, trace, ran⟩ := ended_in run
+  obtain ⟨⟨ps, rfl⟩, store1, ends⟩ := SourceTick.retired (x := { x with mechanism_transitions := trace }) store ran
   exact ⟨good, trace, ps, rfl, store1, ends⟩
 
 end DispatchProof.HostArm

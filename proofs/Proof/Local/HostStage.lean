@@ -1,4 +1,4 @@
-import Proof.Local.HostLedger
+import Proof.Local.HostSack
 
 /-! # A host starts the stages that are ready
 
@@ -22,9 +22,6 @@ theorem planned {x g cursor sourced retry fill reserved plan g' cursor' sourced'
   obtain ⟨i, long, here⟩ := List.getElem_of_mem mem
   exact ((TcpMade.prepared run).1.each i p (List.getElem?_eq_some_iff.mpr ⟨by simpa using long, by simpa using here⟩)).2.1
 
-/-- Each packet belongs to a flow that starts at `n`. -/
-def Planned (n : Node) (o : State × State) (ps : List Packet) : Prop := ∀ p ∈ ps, owns o.1.image n p.flow = true
-
 @[agree] theorem plan_agree {flow now request retry} (T : Twin n A o g l) :
     Agree (Step fun a b x y => a = b ∧ Flowed flow (alloc.vec.Vec.deref a.packets).val ∧ Planned n o (alloc.vec.Vec.deref a.packets).val ∧ owns o.1.image n flow = true ∧ Twin n A o x y)
       (scalar.host.TransitionState.plan_tcp_attempts g n flow now request retry) (scalar.host.TransitionState.plan_tcp_attempts l n flow now request retry) := by
@@ -38,6 +35,13 @@ def Planned (n : Node) (o : State × State) (ps : List Packet) : Prop := ∀ p �
       (scalar.host.TransitionState.prepare_tcp_attempts g n flow now request) (scalar.host.TransitionState.prepare_tcp_attempts l n flow now request) := by
   unfold scalar.host.TransitionState.prepare_tcp_attempts
   rw [select_retry_agree T own]
+  walk
+
+@[agree] theorem start_tcp_agree {flow now} (T : Twin n A o g l) :
+    Agree (Step fun a b x y => a = b ∧ Planned n o (alloc.vec.Vec.deref a.packets).val ∧ Twin n A o x y)
+      (scalar.host.TransitionState.start_tcp g n flow now) (scalar.host.TransitionState.start_tcp l n flow now) := by
+  unfold scalar.host.TransitionState.start_tcp
+  have start : scalar.tcp.Request.START.retry = none := by unfold scalar.tcp.Request.START; rfl
   walk
 
 /-- If a stage starts with TCP segments, their flow starts at `n`. -/

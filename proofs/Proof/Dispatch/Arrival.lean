@@ -311,6 +311,7 @@ theorem stamped {x y : Rust} {payload : event.PayloadId} {time : U64} {packet : 
     (run : scalar.TransitionState.source_packet x payload time = ok (.Ok packet, y)) :
     ∃ e, entries x payload.val = some e ∧ e.descriptor = packet ∧ Restored x y ∧ Inv y.packets ∧
       StoreProof.storeSize y.packets = StoreProof.storeSize x.packets ∧
+      SwitchArm.saved y.packets = SwitchArm.saved x.packets ∧
       entries y = (entries x).put payload.val { e with sourceTime := some time.val } := by
   unfold scalar.TransitionState.source_packet at run
   obtain ⟨⟨o, back⟩, read, run⟩ := bound run
@@ -326,7 +327,8 @@ theorem stamped {x y : Rust} {payload : event.PayloadId} {time : U64} {packet : 
     have named : r.descriptor.id = payload :=
       UScalar.eq_of_val_eq (StoreProof.packet_store_ops.keys _ inv _ _ here)
     obtain ⟨kept, view⟩ := write { r with source_time_ns := some time } named (by rw [here]; simp)
-    refine ⟨StoreProof.entryOf r, by simp [entries, StoreProof.specOf, here], rfl, ⟨_, rfl⟩, kept, ?_, ?_⟩
+    refine ⟨StoreProof.entryOf r, by simp [entries, StoreProof.specOf, here], rfl, ⟨_, rfl⟩, kept, ?_,
+      SwitchArm.saved_put view (by simp [SwitchArm.saved, here]), ?_⟩
     · exact StoreProof.shipped_sized.get_mut _ _ inv _ _ read _ named (by rw [here]; simp)
     · funext k
       simp only [entries, StoreProof.specOf, view, StoreSpec.Map.put]
@@ -416,6 +418,7 @@ theorem constant_stored {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor
     ∃ w v next, scalar.host.TransitionState.constant_departure x node parent packet position before =
         ok (.Ok next, w, out) ∧ Injection SPRAY w v packet parent.key.time_ns ∧ (v.packets = w.packets → Inv w.packets →
         (∃ ps, Recorded { v with packets := ps } y) ∧ Completion.Wrote [.sourced packet] v y ∧ Inv y.packets ∧
+        SwitchArm.saved y.packets = SwitchArm.saved w.packets ∧
         match next with
         | none => entries y = entries w
         | some (d, time) => entries w d.id.val = none ∧
@@ -465,7 +468,7 @@ theorem constant_stored {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor
     cases same run
     refine ⟨w, v, none, leave, inject, fun packets inv => ?_⟩
     have still : y.packets = w.packets := kept.packets.trans packets
-    refine ⟨⟨v.packets, kept⟩, Completion.sourced_wrote log, still ▸ inv, ?_⟩
+    refine ⟨⟨v.packets, kept⟩, Completion.sourced_wrote log, still ▸ inv, by rw [still], ?_⟩
     simp only [entries, still]
   | some p =>
     obtain ⟨d, time⟩ := p
@@ -474,11 +477,13 @@ theorem constant_stored {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor
     cases same run
     refine ⟨w, v, some (d, time), leave, inject, fun packets inv => ?_⟩
     have still : z.packets = w.packets := kept.packets.trans packets
+    have lengths := entered_saved (still ▸ inv) enter
+    rw [still] at lengths
     obtain ⟨absent, ⟨ps, rfl⟩, inv', after⟩ :=
       entered (still ▸ inv) enter
     have same' : entries z = entries w := by simp only [entries, still]
     rw [same'] at absent after
-    refine ⟨⟨ps, ?_⟩, (Completion.sourced_wrote log).frame rfl rfl, inv', absent, after⟩
+    refine ⟨⟨ps, ?_⟩, (Completion.sourced_wrote log).frame rfl rfl, inv', lengths, absent, after⟩
     obtain ⟨a, b, c, e, rfl⟩ := kept
     exact ⟨a, b, c, e, rfl⟩
 
@@ -536,6 +541,7 @@ theorem arrived {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
       ok (.Ok (), y, out)) :
     ∃ e w, entries x parent.payload.val = some e ∧ Restored x w ∧ Inv w.packets ∧
       StoreProof.storeSize w.packets = StoreProof.storeSize x.packets ∧
+      SwitchArm.saved w.packets = SwitchArm.saved x.packets ∧
       entries w = (entries x).put parent.payload.val
         { e with sourceTime := some parent.key.time_ns.val } ∧
       Case SPRAY w t node parent e.descriptor before y out := by
@@ -547,7 +553,7 @@ theorem arrived {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
       core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
   | Ok packet =>
   simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  obtain ⟨e, at', rfl, moved, inv', count, after⟩ := stamped inv stamp
+  obtain ⟨e, at', rfl, moved, inv', count, lengths, after⟩ := stamped inv stamp
   obtain ⟨⟨r1, w'⟩, lookup, run⟩ := bound run
   cases r1 with
   | Err e =>
@@ -556,7 +562,7 @@ theorem arrived {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
   simp only [uncurry, bind_ok] at run
   obtain ⟨ps, rfl⟩ := moved
   obtain ⟨rfl, finds⟩ := positioned (t := t) (by exact whole) (by exact table) lookup
-  refine ⟨e, _, at', ⟨ps, rfl⟩, inv', count, after, ?_⟩
+  refine ⟨e, _, at', ⟨ps, rfl⟩, inv', count, lengths, after, ?_⟩
   cases found with
   | none => exact .preloaded finds run
   | some position =>

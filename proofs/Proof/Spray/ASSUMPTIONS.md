@@ -16,24 +16,28 @@ without duplicating enum discriminants.
   `[routing] policy = "Spray"` only on canonical k-ary FatTree (`k ≥ 2`, even)
   and SpectrumX Rail (`asws ≥ 1, psws ≥ 1`) topologies, rejecting stray
   `spray` / `entropy_count` / `hold_ns` / `saturated_pct` options on static
-  policies, and rejecting Go-Back-N RoCE queue pairs under spraying (requiring
-  R25 selective recovery, UE §3.6.16.1). Static routing remains the default
-  and allocates no `SprayImage` (`SimulationImage::spray = None`).
+  policies, and rejecting Go-Back-N RoCE queue pairs that request spraying
+  (requiring R25 selective recovery, UE §3.6.16.1). Static routing is the
+  default. It allocates a `SprayImage` only when a flow requests
+  [PLB](../Plb/ASSUMPTIONS.md). That image can also contain static neighbors.
 - **Structured fabric link tables.** `SprayFabric` indexes physical links by
   structured fabric coordinates (`host_switch`, `host_uplink`, `host_downlink`,
   `link_a`..`link_d`). Validation (`validate_fabric_links`) checks that every
   table entry points to the exact directed physical link between the named
-  switches or host/leaf endpoints, and that `FlowDescriptor::route` equals the
-  canonical rank-0 path. Lowering also sets `reverse_route` to rank zero.
+  switches or host/leaf endpoints. For a routed pair the canonical forward
+  and reverse routes use rank zero. Static neighbors keep their ordinary
+  routes. Every host in the image must attach to a leaf.
 - **Host / switch dispatch and union channels.** At image entry, Scalar, CPU,
   Metal, and CUDA select the static or sprayed path once (`<const SPRAY: bool>`
   on Scalar/CPU; dedicated `DAYS_SPRAY` modules on Metal/CUDA), keeping static
   hot paths, struct sizes, and existing CUDA fatbins `0..=5` unchanged.
   Feedback, TCP ACKs with or without SACK, selective ACKs and NACKs and NSCC
   ACKs carry the choice of the data packet that triggered the reply. The
-  decoder finds the rank with the original endpoints, then exchanges them
-  to retrace the path. PFC and link credits cover both sets of links.
-  Link control frames and stage notifications never spray.
+  spray decoder finds the rank with the original endpoints, then exchanges
+  them to retrace the path. A PLB reply uses the triggering label with a
+  separate feedback key. PFC covers all candidate links in both directions.
+  Link credits are refused when PLB is present. Link control frames and
+  stage notifications never spray.
 
 ## State invariants and proved properties
 
@@ -72,9 +76,16 @@ without duplicating enum discriminants.
 - **Admission and checkpoint cuts (`Admit.lean`).** Extracted `config_valid`,
   `fabric_shape_valid`, `validate_flow_spray_state`, `packet_choices_sorted`,
   `valid_packet_choice`, and `lookup_packet_choice` enforce `SpraySpec`
-  config validity, Go-Back-N RoCE refusal, FIFO cut consistency
+  config validity, Go-Back-N RoCE refusal on sprayed rows, FIFO cut consistency
   (`untilNs ≤ minPending + holdNs`), strictly sorted live packet choices,
   exact binary-search lookup, and legal choice domain bounds across cuts.
+  `routed_iff` identifies paths by unequal host slots. `validate_static_neighbor`
+  characterizes an empty static row independently of its ordinary route
+  and Go-back-N flag. `CheckedPolicy` keeps a labelled row free of a FIFO
+  and spray ordinal and checks its PLB state and configuration. The projection
+  to `SpraySpec` uses the zero fields of Random to check a Static config.
+  Choice refinement requires an active spray mode. `static_no_spray` proves
+  a zero choice domain and no decoded spray rank for Static.
 
 ## LeanGuard bridge (decision 1110)
 
@@ -108,7 +119,8 @@ matching the repository's LeanGuard replay boundary.
 - **Mutation suite (`proofs/mutate-spray.sh`).** Mutating the permutation
   epoch, omitting one candidate channel hop, bypassing penalized EV checks,
   altering the saturation boundary, swapping the directions of the two paths
-  and admitting Go-Back-N RoCE are each checked against a named proof.
+  and admitting Go-Back-N RoCE under spraying each target a named proof.
+  The static-neighbor case targets rejection of ordinary Go-back-N beside PLB.
 - **Multi-backend parity and off-path gate.** Scalar, CPU-1, CPU-16, Metal,
   and CUDA complete-state identity is verified across both existing and
   sprayed corpora; partitioned execution explicitly rejects sprayed images,

@@ -41,7 +41,33 @@ def roce (r : RoceTrafficKey) : TrafficKindInputs :=
       r.nack_interval_ns.val r.duplicate_ack.toNat r.ack_size_bytes.val r.window_bytes.val
       r.variable_window.toNat (recovery r.recovery)
 
-def roceWords (r : RoceTrafficKey) : List Nat := FlowSpec.kindWords (roce r)
+/-- Declaration order compares presence, then the fields inside the box.
+The discriminator keeps the following queue-pair fields out of this comparison. -/
+def plbWords : Option PlbKey → List Nat
+  | none => [0]
+  | some p => [1, p.target_multiplier_q16.val, p.congestion_threshold_q16.val, p.attempt_threshold.val]
+
+def swiftWords (s : SwiftTrafficKey) : List Nat := (swift s).seedWords ++ plbWords s.plb
+
+def recoveryWords (r : RoceRecoveryKey) : List Nat := (recovery r).ordWords
+
+def controlWords : RoceControlKey → List Nat
+  | .Dcqcn d => 5 :: (dcqcn d).seedWords
+  | .LineRate p => [6, p.val]
+  | .Swift s => 7 :: swiftWords s
+  | .Hpcc h => 8 :: (hpcc h).ordWords
+
+def qpWords (r : RoceTrafficKey) : List Nat :=
+  [r.retransmit_timeout_ns.val, r.ack_every_packets.val, r.nack_interval_ns.val,
+    r.duplicate_ack.toNat, r.ack_size_bytes.val, r.window_bytes.val, r.variable_window.toNat] ++
+    recoveryWords r.recovery
+
+def roceWords (r : RoceTrafficKey) : List Nat := controlWords r.control ++ qpWords r
+
+def fixedRoute (r : RoceTrafficKey) : Bool :=
+  match r.control with
+  | .Swift s => s.plb.isNone
+  | _ => true
 
 def Canonical (rs : List RoceTrafficKey) : Prop :=
   rs.Pairwise (fun a b => roceWords a < roceWords b)
@@ -55,13 +81,15 @@ def termination : Termination → TerminationInputs
   | .Bytes b => .bytes b.val
   | .DurationNs d => .durationNs d.val
 
-/-- Resolve the table index before comparing declarations. -/
+/-- Resolve the table index for a fixed-route manifest. The manifest has
+no SACK key or per-packet PLB label. The compiler orders both features. -/
 def trafficKind (rs : List RoceTrafficKey) : TrafficKind → Option TrafficKindInputs
   | .Constant => some .constant
-  | .Tcp .Reno => some .tcpReno
-  | .Tcp .Cubic => some .tcpCubic
-  | .Tcp .Dctcp => some .tcpDctcp
-  | .Roce i => rs[i.val]?.map roce
+  | .Tcp _ true => none
+  | .Tcp .Reno false => some .tcpReno
+  | .Tcp .Cubic false => some .tcpCubic
+  | .Tcp .Dctcp false => some .tcpDctcp
+  | .Roce i => (rs[i.val]?.filter fixedRoute).map roce
 
 def traffic (rs : List RoceTrafficKey) (t : TrafficKey) : Option TrafficInputs :=
   (trafficKind rs t.kind).map fun k =>

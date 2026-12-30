@@ -47,146 +47,119 @@ theorem freshEventKeys_dispatchResidue {event : Event} {request : Option ArmedTi
     FreshEventKeys children (dispatchResidue event request pending) :=
   fun child hc other ho => h child hc other (mem_erase_of_mem_dispatchResidue ho)
 
-private theorem mem_installDescriptor
-    (candidate inserted : PacketDescriptor)
-    (store : List PacketDescriptor)
-    (compatible : ∀ d ∈ store, inserted.id = d.id → inserted.identity = d.identity) :
-    candidate ∈ installDescriptor inserted store →
-      candidate = inserted ∨ candidate ∈ store := by
+/-- A joined descriptor takes all immutable fields from one contributor. -/
+theorem install_all (p : PacketIdentity → Prop) (d : PacketDescriptor)
+    (store : List PacketDescriptor) (hd : p d.identity) (hs : ∀ x ∈ store, p x.identity) :
+    ∀ x ∈ installDescriptor d store, p x.identity := by
   induction store with
-  | nil =>
-      simp [installDescriptor]
-  | cons head tail ih =>
-      simp only [installDescriptor]
+  | nil => simpa [installDescriptor] using hd
+  | cons a as ih =>
+    rw [List.forall_mem_cons] at hs
+    rw [installDescriptor]
+    split
+    · refine List.forall_mem_cons.mpr ⟨?_, hs.2⟩
+      unfold joinedObservation
       split
-      · rename_i hid
-        intro hmem
-        rcases List.mem_cons.mp hmem with rfl | htail
-        · cases ce : head.ecnMarked with
-          | false =>
-            left
-            change head.identity.toDescriptor inserted.ecnMarked = inserted
-            rw [← compatible head List.mem_cons_self hid, PacketDescriptor.toDescriptor_identity]
-          | true =>
-            right
-            change head.identity.toDescriptor true ∈ head :: tail
-            rw [← ce]
-            exact List.mem_cons_self
-        · exact Or.inr (List.mem_cons_of_mem head htail)
-      · split
-        · intro hmem
-          rcases List.mem_cons.mp hmem with rfl | hmem
-          · exact Or.inl rfl
-          · exact Or.inr hmem
-        · intro hmem
-          rcases List.mem_cons.mp hmem with rfl | hmem
-          · exact Or.inr List.mem_cons_self
-          · rcases ih (fun d hd => compatible d (List.mem_cons_of_mem head hd)) hmem with heq | htail
-            · exact Or.inl heq
-            · exact Or.inr (List.mem_cons_of_mem head htail)
+      · exact hd
+      · exact hs.1
+    · split
+      · exact List.forall_mem_cons.mpr ⟨hd, List.forall_mem_cons.mpr hs⟩
+      · exact List.forall_mem_cons.mpr ⟨hs.1, ih hs.2⟩
 
-private theorem descriptorListCoherent_install
-    (image : SimulationImage State)
-    (descriptor : PacketDescriptor)
-    (store : List PacketDescriptor)
-    (hstore : DescriptorListCoherent image store)
-    (hdescriptor :
-      descriptor.identity = image.packetIdentity descriptor.id) :
-    DescriptorListCoherent image (installDescriptor descriptor store) := by
-  induction store generalizing descriptor with
+private theorem install_sorted (d : PacketDescriptor) (store : List PacketDescriptor)
+    (hs : store.Pairwise fun l r => l.id < r.id) :
+    (installDescriptor d store).Pairwise fun l r => l.id < r.id := by
+  induction store with
+  | nil => simp [installDescriptor]
+  | cons a as ih =>
+    obtain ⟨ha, ht⟩ := List.pairwise_cons.mp hs
+    rw [installDescriptor]
+    split
+    · rename_i eq
+      exact List.pairwise_cons.mpr ⟨by rw [joinedObservation_id a d eq]; exact ha, ht⟩
+    · rename_i ne
+      split
+      · rename_i le
+        have lt := Nat.lt_of_le_of_ne le ne
+        exact List.pairwise_cons.mpr ⟨List.forall_mem_cons.mpr
+          ⟨lt, fun x hx => Nat.lt_trans lt (ha x hx)⟩, hs⟩
+      · rename_i gt
+        exact List.pairwise_cons.mpr ⟨install_all (fun x => a.id < x.id) d as
+          (Nat.lt_of_not_le gt) ha, ih ht⟩
+
+private theorem installed_coherent (p : PacketIdentity → Prop)
+    (ds store : List PacketDescriptor)
+    (hs : store.Pairwise fun l r => l.id < r.id)
+    (hp : ∀ x ∈ store, p x.identity)
+    (hd : ∀ x ∈ ds, p x.identity) :
+    let result := ds.foldl (fun acc d => installDescriptor d acc) store
+    (result.Pairwise fun l r => l.id < r.id) ∧ (result.map PacketDescriptor.id).Nodup ∧
+      ∀ x ∈ result, p x.identity := by
+  induction ds generalizing store with
   | nil =>
-      refine ⟨?_, ?_, ?_⟩
-      · simp [installDescriptor]
-      · simp [installDescriptor]
-      · intro candidate hcandidate
-        simp [installDescriptor] at hcandidate
-        subst candidate
-        exact hdescriptor
-  | cons head tail ih =>
-      rcases hstore with ⟨hsorted, hnodup, horacle⟩
-      have hhead := (List.pairwise_cons.mp hsorted).1
-      have htail := (List.pairwise_cons.mp hsorted).2
-      have hheadOracle := horacle head List.mem_cons_self
-      have htailOracle :
-          ∀ candidate ∈ tail,
-            candidate.identity = image.packetIdentity candidate.id := by
-        intro candidate hcandidate
-        exact horacle candidate (List.mem_cons_of_mem head hcandidate)
-      simp only [installDescriptor]
-      by_cases hid : descriptor.id = head.id
-      · simp only [hid, ↓reduceIte]
-        refine ⟨List.pairwise_cons.mpr ⟨hhead, htail⟩, hnodup, ?_⟩
-        intro candidate hcandidate
-        rcases List.mem_cons.mp hcandidate with rfl | hcandidate
-        · exact hheadOracle
-        · exact htailOracle candidate hcandidate
-      · simp only [hid, ↓reduceIte]
-        by_cases hle : descriptorLE descriptor head
-        · simp only [hle, ↓reduceIte]
-          have hdescriptorHead :
-              descriptor.id < head.id :=
-            Std.lt_of_le_of_ne hle hid
-          apply And.intro
-          · apply List.pairwise_cons.mpr
-            constructor
-            · intro candidate hcandidate
-              rcases List.mem_cons.mp hcandidate with rfl | hcandidate
-              · exact hdescriptorHead
-              · have hheadLt := hhead candidate hcandidate
-                exact Nat.lt_trans hdescriptorHead hheadLt
-            · exact hsorted
-          apply And.intro
-          · apply List.nodup_cons.mpr
-            constructor
-            · intro hmemId
-              rcases List.mem_cons.mp hmemId with heq | htailMemId
-              · exact hid heq
-              · rcases List.mem_map.mp htailMemId with
-                  ⟨candidate, hcandidate, hcandidateId⟩
-                have hheadLtCandidate := hhead candidate hcandidate
-                have hheadLtDescriptor : head.id < descriptor.id := by
-                  simpa [hcandidateId] using hheadLtCandidate
-                exact (Nat.not_lt_of_ge hle) hheadLtDescriptor
-            · exact hnodup
-          · intro candidate hcandidate
-            rcases List.mem_cons.mp hcandidate with rfl | hcandidate
-            · exact hdescriptor
-            · exact horacle candidate hcandidate
-        · simp only [hle, ↓reduceIte]
-          have hheadDescriptor : head.id < descriptor.id :=
-            Nat.lt_of_not_le hle
-          have htailCoherent : DescriptorListCoherent image tail :=
-            ⟨htail, (List.nodup_cons.mp hnodup).2, htailOracle⟩
-          have hi := ih descriptor htailCoherent hdescriptor
-          have compatible : ∀ d ∈ tail, descriptor.id = d.id → descriptor.identity = d.identity := by
-            intro d hd heq
-            rw [hdescriptor, htailOracle d hd, heq]
-          apply And.intro
-          · apply List.pairwise_cons.mpr
-            constructor
-            · intro candidate hcandidate
-              rcases mem_installDescriptor candidate descriptor tail compatible hcandidate with
-                rfl | hcandidate
-              · exact hheadDescriptor
-              · exact hhead candidate hcandidate
-            · exact hi.1
-          apply And.intro
-          · apply List.nodup_cons.mpr
-            constructor
-            · intro hmem
-              rcases List.mem_map.mp hmem with
-                ⟨candidate, hcandidate, hcandidateId⟩
-              rcases mem_installDescriptor candidate descriptor tail compatible hcandidate with
-                heq | hcandidate
-              · subst candidate
-                exact hid hcandidateId
-              · exact (List.nodup_cons.mp hnodup).1
-                  (List.mem_map.mpr ⟨candidate, hcandidate, hcandidateId⟩)
-            · exact hi.2.1
-          · intro candidate hcandidate
-            rcases List.mem_cons.mp hcandidate with rfl | hcandidate
-            · exact hheadOracle
-            · exact hi.2.2 candidate hcandidate
+    exact ⟨hs, List.pairwise_map.mpr (hs.imp fun h => Nat.ne_of_lt h), hp⟩
+  | cons d ds ih =>
+    rw [List.forall_mem_cons] at hd
+    exact ih _ (install_sorted d store hs) (install_all p d store hd.1 hp) hd.2
+
+theorem observedListCoherent_iff (image : SimulationImage State) (ds : List PacketDescriptor) :
+    ObservedListCoherent image ds ↔
+      (ds.Pairwise fun l r => l.id < r.id) ∧ (ds.map PacketDescriptor.id).Nodup ∧
+        ∀ d ∈ ds, ObservationOf image d := by
+  cases h : image.trimming <;> simp only [ObservedListCoherent, DescriptorListCoherent, ObservationOf, h]
+
+theorem ObservationAt.observationOf {image : SimulationImage State}
+    {event : Event} {d : PacketDescriptor} (h : ObservationAt image event d) :
+    ObservationOf image d := by
+  cases ht : image.trimming with
+  | none => simpa [ObservationOf, ObservationAt, SimulationImage.cut, ht] using h
+  | some t =>
+    cases hc : t.cut d.id with
+    | none => simpa [ObservationOf, ObservationAt, SimulationImage.cut, ht, hc] using h
+    | some cut =>
+      simp only [ObservationAt, SimulationImage.cut, ht, Option.bind_some, hc] at h
+      simp only [ObservationOf, ht, hc]
+      split at h
+      · rename_i he
+        rw [h]
+        cases cut with
+        | imported =>
+          simp [SimulationImage.wirePacket, SimulationImage.copyAt, SimulationImage.headerAt,
+            SimulationImage.cut, ht, ← he.1, hc]
+        | arrival =>
+          simp only [SimulationImage.wirePacket, SimulationImage.copyAt, ht, ← he.1]
+          split <;> simp
+      · cases cut with
+        | imported => exact False.elim h.2
+        | arrival => exact Or.inl h.1
+
+/-- Two batches may report opposite sides of a cut. Their order is immaterial
+even if the store already contains a third observation of the attempt. -/
+theorem foldl_installObserved_batches_commute {image : SimulationImage State}
+    (horacle : DescriptorOracleWellFormed image) (left right : List PacketDescriptor)
+    (hl : ∀ d ∈ left, ObservationOf image d) (hr : ∀ d ∈ right, ObservationOf image d)
+    (initial : List PacketDescriptor) :
+    right.foldl (fun acc d => installDescriptor d acc)
+        (left.foldl (fun acc d => installDescriptor d acc) initial) =
+      left.foldl (fun acc d => installDescriptor d acc)
+        (right.foldl (fun acc d => installDescriptor d acc) initial) := by
+  have hall : ∀ d ∈ left ++ right, ObservationOf image d :=
+    fun d h => (List.mem_append.mp h).elim (hl d) (hr d)
+  rw [← List.foldl_append, ← List.foldl_append]
+  apply List.perm_append_comm.foldl_eq'
+  intro a ha b hb acc
+  exact (installDescriptor_commutes_of_join a b
+    (joinedObservation_comm horacle (hall a ha) (hall b hb)) acc).symm
+
+theorem observedListCoherent_install_many (image : SimulationImage State)
+    (descriptors store : List PacketDescriptor)
+    (hstore : ObservedListCoherent image store)
+    (hdescriptors : ∀ d ∈ descriptors, ObservationOf image d) :
+    ObservedListCoherent image
+      (descriptors.foldl (fun acc d => installDescriptor d acc) store) := by
+  rw [observedListCoherent_iff] at hstore ⊢
+  exact installed_coherent (fun x => ObservationOf image (x.toDescriptor false))
+    descriptors store hstore.1 hstore.2.2 hdescriptors
 
 theorem descriptorListCoherent_install_many
     (image : SimulationImage State)
@@ -200,16 +173,8 @@ theorem descriptorListCoherent_install_many
       (descriptors.foldl
         (fun current descriptor => installDescriptor descriptor current)
         store) := by
-  induction descriptors generalizing store with
-  | nil =>
-      exact hstore
-  | cons head tail ih =>
-      simp only [List.foldl_cons]
-      apply ih
-      · exact descriptorListCoherent_install image head store hstore
-          (hdescriptors head List.mem_cons_self)
-      · intro descriptor hdescriptor
-        exact hdescriptors descriptor (List.mem_cons_of_mem head hdescriptor)
+  exact installed_coherent (fun x => x = image.packetIdentity x.id)
+    descriptors store hstore.1 hstore.2.2 hdescriptors
 
 /-- Every normalized observation has its attempt's original identity. -/
 theorem descriptorListCoherent_canonicalize (image : SimulationImage State)

@@ -1,6 +1,7 @@
 import Proof.Dispatch.OnSpec.HostStands
 import Proof.Dispatch.StageIndexed
 import Proof.Dispatch.StageStarts
+import Proof.Dispatch.SackBoards
 import Proof.Dispatch.TcpPrepared
 import Proof.Dispatch.TcpAckSpec
 import Proof.Dispatch.Occurs
@@ -60,9 +61,26 @@ inductive Launches (net : image.SimulationImage) (node : event.NodeId) (now : U6
       (queue : port'.queue = line now port.queue ps.val) (busy : port'.busy = port.busy)
       (wakes : ready.map (·.val) = TcpTimeout.wakes port.busy port.wake port'.queue.1) (wake : port'.wake = (port.wake || ready.isSome))
       (sourced : port'.sourced.val = port.sourced.val + TcpProof.Host.attempts q none true)
-      (records : scalar.tcp.record_attempts TcpSend.ledger port.sent ps.deref = ok (.Ok (), port'.sent)) :
+      (records : scalar.tcp.record_attempts TcpSend.ledger port.sent ps.deref = ok (.Ok (), port'.sent))
+      (off : sacked (scored port.boards) g.flow true = false) (keeps : port'.boards = port.boards) :
       Launches net node now sel g s next port
         (windowOf node g.flow now (TcpProof.Host.planned g (TcpProof.Host.armed u timer) emitted false) next' ps.val timer ready) port'
+  /-- A sender with a scoreboard fills its first window without writing the plain ledger. The step gives
+      every segment and the clock. Agreement and the idle clock at an unreleased stage give the full SACK rule. -/
+  | sack {nodes next' : U64} {g' : image.FlowGeneratorState} {q mid u : image.TcpGenerator} {zs : List RustTime.sack.Segment}
+      {step : scalar.sack.Step} {ready : Option event.PayloadId} {port' : TcpBurst.Port}
+      (on : sacked (scored port.boards) g.flow true = true) (count : nodes.val = net.nodes.val.length)
+      (began : TcpTimeout.Begun ⟨node, nodes, g.flow, now⟩ (TcpTimeout.lone g next port.sourced port.boards)
+        (TcpTimeout.lone g' next' port'.sourced port'.boards) 0#usize step g g' q mid u zs)
+      (queue : port'.queue = line now port.queue step.plan.packets.val) (busy : port'.busy = port.busy)
+      (wakes : ready.map (·.val) = TcpTimeout.wakes port.busy port.wake port'.queue.1) (wake : port'.wake = (port.wake || ready.isSome))
+      (keeps : port'.sent = port.sent)
+      (spec : Boarded [g] port.boards → q.active_timer = none →
+        ∃ rows o kept, rows.gen = g ∧ rows.tcp = q ∧
+          Sack.StepInputs ⟨node, nodes, g.flow, now⟩ (TcpTimeout.lone g next port.sourced port.boards) 0#usize .Start rows none ∧
+          Sack.Written ⟨node, nodes, g.flow, now⟩ (TcpTimeout.lone g next port.sourced port.boards) 0#usize .Start rows none step
+            (TcpTimeout.lone g' next' port'.sourced port'.boards) o kept) :
+      Launches net node now sel g s next port (windowOf node g.flow now g' next' step.plan.packets.val step.plan.timer ready) port'
 
 /-- A start leaves the senders of the host in order. -/
 theorem Launches.stands {net : image.SimulationImage} {node : event.NodeId} {now next : U64} {sel : Option roce_selective.HostSelectiveRoceState}
@@ -88,6 +106,7 @@ theorem Launches.stands {net : image.SimulationImage} {node : event.NodeId} {now
       | _ => rw [kind] at is; simp [StageProof.classify] at is
     | pair _ stands => exact fun _ => stands
     | window => exact fun pair => absurd pair (Sourced.tcp (g := g) rfl).other
+    | sack _ _ began => exact fun pair => absurd pair (Sourced.tcp (g := g) began.kind').other
   refine ⟨fun there pair d => ?_, fun there pair d => ?_, fun there kind free => ?_⟩
   · rcases at_place at' there with ⟨rfl, _⟩ | ⟨_, there⟩
     · exact absurd rfl (dormant.mp d).1
@@ -206,11 +225,25 @@ theorem _root_.DispatchProof.HostArm.Starts.launches {net : image.SimulationImag
         cases Option.some.inj is
         exact .pair starts stands flow owned
   | @window q timer ready kind B made =>
-    obtain ⟨nodes, plan, count, prepares, packets, rfl, records⟩ := B.plans
     have T := ((TcpCounts.counted_tcp kind).mp (counted _ kind)).1
-    obtain ⟨u, emitted, batch, clocks, sender, _, sourced⟩ := TcpPrepared.planned_spec kind T.sent T.valid (by simp) prepares
-    rw [made, sender, ← packets]
-    exact .window kind count batch clocks (by rw [packets]; exact B.queue) B.busy B.wakes B.wake sourced records
+    cases B.plans with
+    | plain off count prepares packets armed records keeps =>
+      obtain ⟨u, emitted, batch, clocks, sender, _, sourced⟩ := TcpPrepared.planned_spec kind T.sent T.valid (by simp) prepares
+      rw [made, sender, ← packets, ← armed]
+      exact .window kind count batch clocks (by rw [packets]; exact B.queue) B.busy B.wakes B.wake sourced records off keeps
+    | @sack nodes step on count steps packets armed keeps =>
+      obtain ⟨t, mid, u, zs, began⟩ := TcpBurst.first_begun (counted _ kind) steps
+      obtain rfl := image.FlowGeneratorKind.Tcp.inj (kind.symm.trans began.kind)
+      rw [made, ← packets, ← armed]
+      refine .sack on count began (by rw [packets]; exact B.queue) B.busy B.wakes B.wake keeps fun boards quiet => ?_
+      have alone : TcpTimeout.Boards (TcpTimeout.lone g b.next b.port.sourced b.port.boards) :=
+        TcpTimeout.Boards.boarded.mpr (by simpa [TcpTimeout.lone] using boards)
+      have idle : Sack.deadline q = none := by rw [Sack.deadline, quiet]; rfl
+      obtain ⟨rows, gen, tcp, pre⟩ := alone.takes (input := .Start) (position := 0#usize)
+        (src := ⟨node, nodes, g.flow, now⟩) on rfl rfl kind T.valid idle
+      rw [idle] at pre
+      obtain ⟨o, kept, spec⟩ := Sack.start_spec pre steps
+      exact ⟨rows, o, kept, gen, tcp, pre, spec⟩
 
 /-- A sender of the table that is blocked, as the search reads it. -/
 theorem blocked_iff {b : Board} {p : Nat} : StageProof.blocked b.senders.slice p = true ↔

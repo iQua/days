@@ -1,3 +1,4 @@
+import Proof.Dispatch.ArrivalRoute
 import Proof.Dispatch.Controls
 import Proof.Dispatch.Pausing
 
@@ -49,6 +50,9 @@ theorem pause_fair : pauseControls.Fair where
   plain := by
     rintro packet a egress link link' asks ⟨header, change, sets, kind, _⟩
     rw [kind]; simp [kindOf]
+  whole := by
+    rintro packet a egress link link' asks ⟨header, change, sets, kind, _⟩
+    rw [kind]; simp [kindOf]
 
 /-! ## The shipped dispatch -/
 
@@ -59,32 +63,8 @@ theorem pause_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescript
     (stored : packets x a.payload.val = some e) (frame : e.descriptor.kind = .Pfc header)
     (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
     scalar.host.TransitionState.host_pfc_remote_arrival x node a header blank = ok (.Ok (), y, out) := by
-  unfold scalar.host.TransitionState.host_remote_arrival at run
-  obtain ⟨r, read, run⟩ := bound run
-  cases r with
-  | Err e => simp at run
-  | Ok packet =>
-  obtain ⟨e', stored', rfl⟩ := packet_read store read
-  obtain rfl : e' = e := Option.some.inj (stored'.symm.trans stored)
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  split at run
-  · obtain ⟨⟨r1, x1, out1⟩, selective, run⟩ := bound run
-    unfold scalar.host.TransitionState.host_remote_arrival_maybe_selective at selective
-    rw [frame] at selective
-    cases same selective
-    simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok, Bool.false_eq_true, ite_false] at run
-    obtain ⟨r2, _, run⟩ := bound run
-    cases r2 with
-    | Err e => simp at run
-    | Ok flow =>
-    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, frame] at run
-    exact run
-  · obtain ⟨r2, _, run⟩ := bound run
-    cases r2 with
-    | Err e => simp at run
-    | Ok flow =>
-    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, frame] at run
-    exact run
+  kind_lookup store stored (fun _ => unselected (by rw [frame]; rfl)) frame at run with flow look last
+  exact last
 
 /-! ## The handler -/
 
@@ -154,7 +134,8 @@ theorem pause_heard {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet
   have slotted : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
   refine ⟨({ x with hosts := hs, mechanism_transitions := trace, packets := ps } : Rust), s, link, _, change.released, port, ⟨header, change, sets, kind, pfc, commands, rfl, rfl⟩,
     ⟨by rw [slotted]; exact host, by rw [slotted]; exact own, slots, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-      ⟨rfl, rfl, congrArg Prod.snd slots⟩, rfl⟩, store', ends, ?_⟩
+      ⟨rfl, rfl, congrArg Prod.snd slots⟩, rfl⟩, store', ends,
+      SourceTick.retired_saved (x := { x with hosts := hs, mechanism_transitions := trace }) store mark', ?_⟩
   cases yes : change.released with
   | false =>
     simp only [yes, Bool.false_eq_true, ite_false] at run ⊢
@@ -178,19 +159,19 @@ def Pauses (x : Rust) (_ : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
     step of the whole arm. -/
 theorem pause_frame {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type}
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
     (listed : Listed image fix.identity)
     (includes : ∀ {input a plan timer}, pauseReplies fix.content .host input a plan timer → replies .host input a plan timer)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival (Answers image replies) reached)
-    (given : Fits image net reached)
+    (given : Fits image net reached) (tokens : Tokens image net)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival Pauses := by
-  refine control_arrival owned ids distinct listed includes run given pause_fair (fun real is own ran => ?_) buf held rest'
+  refine control_arrival owned ids distinct listed includes run given tokens pause_fair (fun real is own ran => ?_) buf held rest'
   obtain ⟨blank, empty, ran⟩ := routes ran
   obtain ⟨e, header, stored, kind⟩ := is
   obtain ⟨z, s, link, link', asks, C⟩ := pause_heard real.whole real.store own kind (pause_routed real.store stored kind ran)

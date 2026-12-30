@@ -2,6 +2,7 @@ import Proof.Round.End.Loops
 import Proof.Round.End.Equal
 import Proof.Dispatch.Resumed
 import Proof.Dispatch.Recording
+import Proof.Dispatch.Owners
 import Proof.Local.Part
 
 /-! # What `gather` does
@@ -63,18 +64,31 @@ theorem refer_port_adds {queue : alloc.collections.vec_deque.VecDeque event.Payl
     cases same run
     exact both.trans (inserted put)
 
-/-- The packets at the ports of an LP. -/
+/-- The packets at the ports of an LP, also those in the high FIFO of a port that trims. -/
 def ports : scalar.LocalNodeState → List event.PayloadId
   | .Host h => port h.queue h.in_service
-  | .Switch w => w.queues.val.flatMap fun u => port u.queue u.in_service
+  | .Switch w => w.queues.val.flatMap fun u => port u.queue u.in_service ++ Completion.high u.pfc
+
+theorem refer_high_adds {u : image.SwitchQueueState} {r r' : PacketSet} (run : cpu.end.refer_high u r = ok r') : Refers (Completion.high u.pfc) r r' := by
+  unfold cpu.end.refer_high at run
+  obtain ⟨o, control, run⟩ := bound run
+  rw [Owners.high_read control]
+  cases o with
+  | none => cases same run; exact fun q => by simp
+  | some trim =>
+    obtain ⟨⟨s, s'⟩, cut, run⟩ := bound run
+    have run : cpu.end.refer_port (s, s') none r = ok r' := run
+    simpa [port] using refer_port_adds cut run
 
 theorem refer_ports_adds {s : Slice image.SwitchQueueState} {r r' : PacketSet} (run : cpu.end.refer_ports s r = ok r') :
-    Refers (s.val.flatMap fun u => port u.queue u.in_service) r r' := by
-  have := over_slice (s := s) (loop := cpu.end.refer_ports_loop s) (f := fun (u : image.SwitchQueueState) r => do let s ← alloc.collections.vec_deque.VecDeque.as_slices u.queue; cpu.end.refer_port s u.in_service r)
+    Refers (s.val.flatMap fun u => port u.queue u.in_service ++ Completion.high u.pfc) r r' := by
+  have := over_slice (s := s) (loop := cpu.end.refer_ports_loop s) (f := fun (u : image.SwitchQueueState) r => do
+      let s ← alloc.collections.vec_deque.VecDeque.as_slices u.queue; let r ← cpu.end.refer_port s u.in_service r; cpu.end.refer_high u r)
     (fun x i => by rw [cpu.end.refer_ports_loop.eq_1]; simp only [Aeneas.Std.bind_assoc]; rfl) _ (i := 0#usize) rfl run
-  have := this.refers (ids := fun u => port u.queue u.in_service) fun u r r' one => by
+  have := this.refers (ids := fun u => port u.queue u.in_service ++ Completion.high u.pfc) fun u r r' one => by
     obtain ⟨s, cut, one⟩ := bound one
-    exact refer_port_adds cut one
+    obtain ⟨r₁, first, one⟩ := bound one
+    exact (refer_port_adds cut first).trans (refer_high_adds one)
   simpa using this
 
 /-! ## The packets -/
@@ -198,9 +212,10 @@ theorem retained_put {m m' : alloc.collections.btree.map.BTreeMap event.PayloadI
     · next eq => subst eq; rw [List.find?_append, List.find?_eq_none.mpr gone]; simp
     · next ne => rw [List.find?_append, List.find?_append, List.find?_cons_of_neg (by simpa using other ne), List.find?_cons_of_neg (by simpa using other ne)]
 
-/-- A process has recorded the packet `p`. The packet is marked if one process has recorded it marked. -/
+/-- A process has recorded the packet `p`. The packet is marked if one process has recorded it marked, and the record is the original data if one
+    process has seen it before a port cut it. -/
 def noted (kept : event.PayloadId → Option image.PacketDescriptor) (p : image.PacketDescriptor) (i : event.PayloadId) : Option image.PacketDescriptor :=
-  if i = p.id then some { p with ecn_marked := p.ecn_marked || (kept i).elim false (·.ecn_marked) } else kept i
+  if i = p.id then some ((kept i).elim p (QueueRecord.join · p)) else kept i
 
 theorem observed_adds (n : Nat) : ∀ {m t t' : alloc.collections.btree.map.BTreeMap event.PayloadId image.PacketDescriptor alloc.alloc.Global}, m.entries.length = n →
     cpu.end.install_observed_loop m t = ok (.Ok (), t') → retainedIn t' = (m.entries.reverse.map (·.2)).foldl noted (retainedIn t) := by
@@ -215,56 +230,34 @@ theorem observed_adds (n : Nat) : ∀ {m t t' : alloc.collections.btree.map.BTre
   | succ n ih =>
     intro m t t' size run
     obtain ⟨front, last, is⟩ : ∃ front last, m.entries = front ++ [last] := ⟨_, _, (List.dropLast_append_getLast (List.ne_nil_of_length_eq_add_one size)).symm⟩
+    obtain ⟨_, p⟩ := last
     rw [cpu.end.install_observed_loop.eq_1] at run
     simp only [alloc.collections.btree.map.BTreeMap.pop_last, is, List.getLast?_append, List.getLast?_singleton, Option.some_or, List.dropLast_concat, bind_ok] at run
     have size : front.length = n := by rw [is] at size; simpa using size
-    obtain ⟨⟨o, t₁⟩, put, run⟩ := bound run
-    obtain ⟨old, new⟩ := retained_put put
+    obtain ⟨⟨o, back⟩, read, run⟩ := bound run
+    obtain ⟨old, gone, new⟩ := Completion.retained_mut read
     rw [is, List.reverse_append, List.reverse_singleton, List.singleton_append, List.map_cons, List.foldl_cons]
     -- the next step starts from the table `t₂`
-    have go {t₂} (table : retainedIn t₂ = noted (retainedIn t) last.2) (run : cpu.end.install_observed_loop ⟨front⟩ t₂ = ok (.Ok (), t')) :
-        retainedIn t' = (front.reverse.map (·.2)).foldl noted (noted (retainedIn t) last.2) := by rw [← table]; exact ih size run
+    have go {t₂} (table : retainedIn t₂ = noted (retainedIn t) p) (run : cpu.end.install_observed_loop ⟨front⟩ t₂ = ok (.Ok (), t')) :
+        retainedIn t' = (front.reverse.map (·.2)).foldl noted (noted (retainedIn t) p) := by rw [← table]; exact ih size run
     cases o with
     | none =>
+      obtain ⟨⟨_, t₁⟩, put, run⟩ := bound run
       refine go (funext fun i => ?_) run
-      rw [new i, noted]
+      rw [(retained_put put).2 i, gone rfl, noted]
       split
-      · next eq => rw [eq, ← old]; simp
+      · next eq => rw [eq, ← old]; rfl
       · rfl
     | some e =>
-      obtain ⟨b, differ, run⟩ := bound run
-      cases b with
-      | true => simp at run
-      | false =>
-      -- the two differ in the congestion bit at most
-      have alike : { e with ecn_marked := last.2.ecn_marked } = last.2 := not_differ differ
-      simp only [Bool.false_eq_true, ite_false] at run
-      split at run
-      · next marked =>
-        split at run
-        · next too =>
-          refine go (funext fun i => ?_) run
-          rw [new i, noted]
-          split
-          · rw [too, Bool.true_or, ← too]
-          · rfl
-        · next off =>
-          obtain ⟨⟨o₂, t₂⟩, put₂, run⟩ := bound run
-          have new₂ := (retained_put put₂).2
-          refine go (funext fun i => ?_) run
-          rw [new₂ i, noted, new i]
-          split
-          · next eq =>
-            rw [eq, ← old, Option.elim_some, marked, Bool.or_true]
-            exact congrArg some ((congrArg (fun b => { e with ecn_marked := b }) marked).trans
-              (congrArg (fun p : image.PacketDescriptor => { p with ecn_marked := true }) alike))
-          · rfl
-      · next unmarked =>
-        refine go (funext fun i => ?_) run
-        rw [new i, noted]
-        split
-        · next eq => rw [eq, ← old]; simp [unmarked]
-        · rfl
+      by_cases copies : QueueRecord.Copies e p
+      case neg =>
+        simp [QueueRecord.merge_conflict copies, core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+      simp only [uncurry, QueueRecord.merge_observed copies, bind_ok, core.result.Result.Insts.CoreOpsTry.branch] at run
+      refine go (t₂ := back (some (QueueRecord.join e p))) (funext fun i => ?_) run
+      rw [new _ (by simp) i, noted]
+      by_cases eq : i = p.id
+      · rw [ite_eq_left (congrArg _ eq), ite_eq_left eq, eq, ← old]; rfl
+      · rw [ite_eq_right fun h => eq (UScalar.eq_of_val_eq h), ite_eq_right eq]
 
 /-! ## One LP -/
 

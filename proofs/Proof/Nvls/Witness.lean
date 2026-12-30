@@ -80,7 +80,7 @@ structure Applied (x : Capture) (words : List Nat) : Prop where
   plan : PlanOk P depth
   groups : GroupsOk NvlsGroups.table P P ordOf
   setup : Setup p a key stamp (w64 p.total)
-  starts : scenario.compile.plan.entry_hosts key = ok key.sources.slice ∧
+  starts : scenario.compile.plan.entry_hosts key none = ok key.sources.slice ∧
     ulist key.sources.val = hosts ∧ group.starts = hosts
   order : canonical.map idFn = List.range x.rows.length
   unique : canonical.Nodup

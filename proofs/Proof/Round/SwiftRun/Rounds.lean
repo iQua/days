@@ -19,6 +19,10 @@ namespace DispatchProof.Accept.Swift.Whole
 
 /-! ## The workers at the start -/
 
+/-- Neither host nor any switch queue starts with SACK replies. -/
+theorem ordered_is : SackOrdered compiled := by
+  look [SackOrdered, LocalProof.hostRows, LocalProof.portRows, HostArm.optionsOf, SwitchArm.optionsOf]
+
 /-- The packets of an LP: the host with the sender has the one of its pacing timer, and the host with the receiver the one of its drain timer. -/
 def given (n : image.NodeDescriptor) : List image.PacketDescriptor := if n.id.val = 0 then [packets[0]] else if n.id.val = 1 then [packets[1]] else []
 
@@ -28,14 +32,6 @@ noncomputable def locals (n : image.NodeDescriptor) : Start.State := match n.id.
 
 /-- Each host pins its timer packet. -/
 abbrev pins : image.NodeDescriptor → Nat → Prop := fun n q => n.id.val = 0 ∧ q = 0 ∨ n.id.val = 1 ∧ q = 1
-
-theorem opened_ok {n : image.NodeDescriptor} {ps : List image.PacketDescriptor} {x : Start.State} (run : opened n ps = ok x) :
-    scalar.TransitionState.new_local (TcpProof.Bank.Model.iterator image.PacketDescriptor) compiled n ps (lit []) .Summary = ok (.Ok x) := by
-  unfold opened at run
-  obtain ⟨r, new, same⟩ := Start.bound run
-  cases r with
-  | Err => simp at same
-  | Ok => cases Start.same same; exact new
 
 theorem starts : ∀ n ∈ compiled.nodes.val, TcpProof.Bank.Reads (TcpProof.Bank.Model.iterator image.PacketDescriptor) (given n) (given n) ∧
     scalar.TransitionState.new_local (TcpProof.Bank.Model.iterator image.PacketDescriptor) compiled n (given n) (lit []) .Summary = ok (.Ok (locals n)) := by
@@ -56,7 +52,8 @@ theorem loose : ∀ q ∈ packets, q ∈ imported compiled ∧ Loose compiled q 
   intro q mem
   simp only [packets, List.mem_cons, List.not_mem_nil, or_false] at mem
   rcases mem with rfl | rfl <;> refine ⟨?_, ?_, ?_⟩
-  all_goals look [imported, isTcpData, heldAt, Owners.nodeHeld, Owners.hostHeld, Owners.switchHeld, Owners.held, HostArm.kindOf, Deferred]
+  all_goals look [imported, isTcpData, heldAt, Owners.nodeHeld, Owners.hostHeld, Owners.switchHeld, Owners.held,
+    Completion.waitingPackets, Completion.high, HostArm.kindOf, Deferred]
 
 theorem handed {left : Nat → Prop} (stays : ∀ p ∈ imported compiled, (left p.id.val ↔ Loose compiled p)) : Handed compiled left given pins fun _ => lit [] where
   known n _ p here := by
@@ -67,7 +64,7 @@ theorem handed {left : Nat → Prop} (stays : ∀ p ∈ imported compiled, (left
     · rw [List.mem_singleton.mp here]; exact List.getElem_mem _
     · cases here
   waits := by
-    have : ∀ n ∈ compiled.nodes.val, waitsAt compiled n = [] := by look [waitsAt, lined, home]
+    have : ∀ n ∈ compiled.nodes.val, waitsAt compiled n = [] := by look [waitsAt, lined, Completion.waitingPackets, Completion.high, home]
     intro n mem q here
     rw [this n mem] at here; cases here
   reason n _ p here := by
@@ -93,7 +90,7 @@ theorem handed {left : Nat → Prop} (stays : ∀ p ∈ imported compiled, (left
   hosts on := by rw [spray_is] at on; cases on
   segments := by
     have : ∀ n ∈ compiled.nodes.val, n.kind = .Host → [] = seeds compiled n := by
-      look [seeds, isTcpData, owns, LocalProof.hosts, fits]
+      look [seeds, seeding, isTcpData, owns, LocalProof.hosts, fits]
     intro n mem kind
     rw [lit_val _ rfl]
     exact this n mem kind
@@ -117,7 +114,14 @@ theorem order : EventProof.key ending.key ≤ EventProof.key timer.key := by dec
 noncomputable def sender : Seat := ⟨{ second.state with packets := second.handed.2 }, [FelProof.Live.project m ending, FelProof.Live.project m timer]⟩
 
 /-- The message to the switch port. The host has marked the packet as departed. -/
-def message : Mail := ⟨arrival, ⟨6#u64, 0#u64, 1000#u64, false, .SwiftData { psn := 0#u64, t1_ns := 0#u64, retransmission := false, departed := true }⟩, none, none⟩
+def message : Mail where
+  event := arrival
+  packet := {
+    id := 6#u64, flow := 0#u64, size_bytes := 1000#u64, ecn_marked := false,
+    kind := .SwiftData { psn := 0#u64, t1_ns := 0#u64, retransmission := false, departed := true } }
+  choice := none
+  record := none
+  option := none
 
 theorem before_round (n : image.NodeDescriptor) : (seated m (canonicalizeEvents (compiled.initial_events.val.map (FelProof.Live.project m))) locals n).events =
     if n.id.val = 0 then [FelProof.Live.project m one.event] else [] := by
@@ -130,7 +134,8 @@ theorem before_round (n : image.NodeDescriptor) : (seated m (canonicalizeEvents 
 
 /-- A worker that has a packet keeps its copy when the packet enters again. -/
 theorem puts_back {l : Start.State} {d : image.PacketDescriptor} (there : SwitchArm.packets l d.id.val ≠ none) : Puts l l d :=
-  ⟨l.packets, rfl, fun inv => ⟨inv, fun q => by rw [ite_eq_right (fun h : q = d.id.val ∧ _ => there (h.1 ▸ h.2))]⟩⟩
+  ⟨l.packets, rfl, fun inv => ⟨inv,
+    fun q => by rw [ite_eq_right (fun h : q = d.id.val ∧ _ => there (h.1 ▸ h.2))], fun _ => rfl⟩⟩
 
 /-- The packet of the pacing timer is in the table of the host before both handlers run and after them. -/
 theorem timer_kept : ((∃ y, SwitchArm.packets local0 0 = some y ∧ y.descriptor = packets[0]) ∧ SwitchArm.packets first.after 0 ≠ none) ∧
@@ -141,14 +146,14 @@ theorem timer_kept : ((∃ y, SwitchArm.packets local0 0 = some y ∧ y.descript
 /-- **The host with the Swift sender handles its two events before the horizon** with the handlers for Swift, and sends one message. -/
 theorem host_turns : Turns m false false true 64 (pins one.node) one.node ⟨local0, [FelProof.Live.project m one.event]⟩ ([] ++ ([message] ++ [])) (sender m) := by
   refine .turn (a := one.event) (y := ⟨first.state, [FelProof.Live.project m two.event]⟩) (by decide)
-    ⟨first.after, first.after, some 0#u64, one.node, one.children.val, rfl,
+    ⟨first.after, first.after, first.state, some 0#u64, one.node, one.children.val, rfl,
       ⟨⟨one.handler, first.children, one.target_eq, first.shown_eq, rfl⟩, fun _ h => absurd h List.not_mem_nil⟩,
-      .inl ⟨.inl ⟨rfl, rfl⟩, packets[0], rfl, fun _ => timer_kept.1.1, puts_back timer_kept.1.2⟩, ?_, ?_⟩
+      .inl ⟨.inl ⟨rfl, rfl⟩, packets[0], rfl, fun _ => timer_kept.1.1, puts_back timer_kept.1.2⟩, ?_, .nil _, ?_⟩
     (.turn (a := two.event) (y := sender m) (by decide)
       -- the event names packet 0 as well: a start has no packet, and its number is 0
-      ⟨second.after, second.after, some 0#u64, two.node, two.children.val, rfl,
+      ⟨second.after, second.after, (sender m).state, some 0#u64, two.node, two.children.val, rfl,
         ⟨⟨two.handler, second.children, two.target_eq, second.shown_eq, rfl⟩, fun f h => by rw [List.mem_singleton.mp h]; rfl⟩,
-        .inl ⟨.inl ⟨rfl, rfl⟩, packets[0], rfl, fun _ => timer_kept.2.1, puts_back timer_kept.2.2⟩, ?_, ?_⟩
+        .inl ⟨.inl ⟨rfl, rfl⟩, packets[0], rfl, fun _ => timer_kept.2.1, puts_back timer_kept.2.2⟩, ?_, .keep rfl rfl (.nil _), ?_⟩
       (.over ?_))
   · have : (one.children.val.filter fun b => b.target ≠ one.node.id) = [] := by rw [first_children]; rfl
     rw [this]; exact .nil _
@@ -240,7 +245,8 @@ theorem one_round : ∃ w, Rounds m false false compiled.nodes.val pins (some 64
       generalize x port3 = s at a b
       cases s; simp only at a b; subst a; subst b; rfl
     rw [at3]
-    exact ⟨[], local3, .refl _, .nil _, [], local3, .refl _, .nil _, .cons puts (.nil _)⟩
+    exact ⟨[], local3, [], local3, .refl _, .nil _, .refl _, .nil _,
+      [], local3, .refl _, .nil _, .cons puts (.nil _)⟩
   · intro t mem
     rw [lit_val _ rfl] at mem
     cases Option.some.inj (List.mem_singleton.mp mem)
@@ -265,20 +271,14 @@ theorem swift_multicore :
         (seated r.c.marks (canonicalizeEvents (compiled.initial_events.val.map (FelProof.Live.project r.c.marks))) locals) w ∧
       RoundProof.Point r two.out two.state two.state after [] ∧ Whole r.c.marks (Left r) pins (start.state, locals) two.state after.pending [] w := by
   intro r
-  have new : scalar.TransitionState.new compiled .Summary = ok (.Ok start.state) := by
-    have run := start.state_eq
-    unfold Accept.started at run
-    obtain ⟨r, new, same⟩ := Start.bound run
-    cases r with
-    | Err => simp at same
-    | Ok => cases Start.same same; exact new
-  have started : Start.Starts compiled .Summary start.state := new_starts new
+  have started : Start.Starts compiled .Summary start.state := new_starts start.new_eq
   obtain ⟨w, rounds⟩ := one_round r.c.marks
   obtain ⟨calls, memory⟩ := ran (marking compiled start.state log)
   let _ : Ord FelProof.Live.Lists.L := ⟨fun _ _ => .eq⟩
   obtain ⟨_, V⟩ := accepts.passed
-  have stays : ∀ p ∈ imported compiled, (Left r p.id.val ↔ Loose compiled p) := fun p mem => V.spare_iff (l := launch true compiled 500#u64 start.state log) started mem
-  obtain ⟨after, point, whole⟩ := accepted_multicore accepts new (checks.driven accepts) (checks.agree accepts) rfl
+  have stays : ∀ p ∈ imported compiled, (Left r p.id.val ↔ Loose compiled p) := fun p mem =>
+    V.spare_iff (l := launch true compiled 500#u64 start.state log) started Start.first_whole mem
+  obtain ⟨after, point, whole⟩ := accepted_multicore accepts ordered_is start.new_eq (checks.driven accepts) (checks.agree accepts) rfl
     (started_up (HPCC := false) (SPRAY := false) (SWIFT := true) (horizon := 500#u64) (log := log) started start.out_eq)
     calls memory starts (handed stays) (fun t cut => by cases cut; decide) (delay := some 64#u64) (stop := 500#u128) (by rw [channels_is]; rfl) rfl rounds
   exact ⟨w, after, rounds, point, whole⟩

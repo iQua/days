@@ -70,12 +70,14 @@ structure Keeps (image : SimulationImage S) (s : MachineState S) (n : NodeDescri
 variable {image : SimulationImage S} {s : MachineState S} {n : NodeDescriptor} {e : Event}
   {r : TransitionResult S n.kind}
 
-/-- A packet held before and after the call keeps its mark, unless the event
+variable {snapshot : RoleState S n.kind}
+
+/-- A packet held in the service snapshot and after the call keeps its mark, unless the event
     itself carries that packet. -/
-private theorem same_mark (wire : WireEffectsValid image n e (s.localState n) r) {p : Nat}
-    (held : p ∈ (s.localState n).wireCopies) (here : p ∈ r.nextState.wireCopies)
+private theorem same_mark (wire : WireEffectsValid image n e snapshot r) {p : Nat}
+    (held : p ∈ snapshot.wireCopies) (here : p ∈ r.nextState.wireCopies)
     (other : ¬(e.payload = p ∧ (Arrives e ∨ e.kind = .txComplete))) :
-    r.nextState.marked.contains p = (s.localState n).marked.contains p := by
+    r.nextState.marked.contains p = snapshot.marked.contains p := by
   obtain ⟨valid, _, _, _, keep, new, _, _⟩ := wire
   rw [Bool.eq_iff_iff, List.contains_iff_mem, List.contains_iff_mem]
   constructor
@@ -96,12 +98,12 @@ private theorem same_mark (wire : WireEffectsValid image n e (s.localState n) r)
     exact keep p here (by simp [incomingMark, mem])
 
 /-- A new packet in service has no mark, unless the event itself carries that packet. -/
-private theorem new_mark (wire : WireEffectsValid image n e (s.localState n) r) (copies : r.nextState.wireCopies.Nodup)
-    {p : Nat} (absent : p ∉ (s.localState n).wireCopies) (serves : p ∈ r.nextState.committedService)
+private theorem new_mark (wire : WireEffectsValid image n e snapshot r) (copies : r.nextState.wireCopies.Nodup)
+    {p : Nat} (absent : p ∉ snapshot.wireCopies) (serves : p ∈ r.nextState.committedService)
     (other : ¬(e.payload = p ∧ (Arrives e ∨ e.kind = .txComplete))) :
-    r.nextState.marked.contains p = (s.localState n).marked.contains p := by
+    r.nextState.marked.contains p = snapshot.marked.contains p := by
   obtain ⟨valid, _, before, _, _, new, _, _⟩ := wire
-  have clean : p ∉ (s.localState n).marked := fun mem => absent (before.2 p mem).1
+  have clean : p ∉ snapshot.marked := fun mem => absent (before.2 p mem).1
   rw [Bool.eq_iff_iff, List.contains_iff_mem, List.contains_iff_mem]
   refine ⟨fun mem => ?_, fun mem => absurd mem clean⟩
   rcases new p mem with old | ⟨_, kind, eq, _⟩ | echo
@@ -129,8 +131,17 @@ theorem pending_after (canonical : CanonicalPending s.pending) :
 /-- **Every arm keeps `Sound`** once it has its `Effects` and its `Keeps`. -/
 theorem Sound.step (sound : Sound image s) (canonical : CanonicalPending s.pending)
     (ids : UniqueNodeIds image) (member : n ∈ image.nodes) (live : e ∈ s.pending)
-    (target : n.id = e.target) (wire : WireEffectsValid image n e (s.localState n) r)
+    (target : n.id = e.target) (step : WireStepValid image n e (s.localState n) r)
     (keeps : Keeps image s n e r) : Sound image (materializeScalarResult image n e r s) := by
+  have wire := step.1
+  have heldKeys : (serviceSnapshot image n e (s.localState n) r).wireCopies =
+      (s.localState n).wireCopies := by
+    unfold serviceSnapshot
+    split
+    · split
+      · split <;> rfl
+      · rfl
+    · rfl
   have here : (materializeScalarResult image n e r s).localState n = r.nextState := by
     simp [materializeScalarResult]
   have away : ∀ m, m ≠ n → (materializeScalarResult image n e r s).localState m = s.localState m :=
@@ -175,10 +186,13 @@ theorem Sound.step (sound : Sound image s) (canonical : CanonicalPending s.pendi
       obtain rfl := unique m declared (aim.trans home)
       rw [here]
       refine ⟨held, ?_⟩
-      have same : r.nextState.marked.contains b.payload = (s.localState m).marked.contains b.payload := by
+      have same : r.nextState.marked.contains b.payload =
+          (serviceSnapshot image m e (s.localState m) r).marked.contains b.payload := by
         rcases from' with queued | unused
-        · exact same_mark wire (List.mem_append_left _ queued) (List.mem_append_right _ held) (started b child kind)
-        · exact new_mark wire keeps.copies (unused.1 m declared) held (started b child kind)
+        · exact same_mark wire (by rw [heldKeys]; exact List.mem_append_left _ queued)
+            (List.mem_append_right _ held) (started b child kind)
+        · exact new_mark wire keeps.copies (by rw [heldKeys]; exact unused.1 m declared)
+            held (started b child kind)
       rw [same, wire.2.2.2.2.2.2.1 b child]
       simp [emittedMark, kind]
     · obtain ⟨held, mark⟩ := sound.serving b old kind m declared aim
@@ -188,8 +202,13 @@ theorem Sound.step (sound : Sound image s) (canonical : CanonicalPending s.pendi
           ne (sound.alone b old e live (.inl ⟨kind, done⟩) (aim.symm.trans target) same.symm)
         have held' := keeps.stays _ held mine
         rw [here]
-        refine ⟨held', mark.trans (same_mark wire
-          (List.mem_append_right _ held) (List.mem_append_right _ held') ?_).symm⟩
+        have kept : (serviceSnapshot image m e (s.localState m) r).marked.contains b.payload =
+            (s.localState m).marked.contains b.payload := by
+          rw [Bool.eq_iff_iff, List.contains_iff_mem, List.contains_iff_mem, serviceSnapshot_marked_iff]
+          exact or_iff_left (fun h => h.1.2.2.2.2.2.2.2.1 held)
+        refine ⟨held', mark.trans ((same_mark wire
+          (by rw [heldKeys]; exact List.mem_append_right _ held)
+          (List.mem_append_right _ held') ?_).trans kept).symm⟩
         rintro ⟨same, came | done⟩
         · exact sound.coming e live came m member target (same ▸ List.mem_append_right _ held)
         · exact mine ⟨done, same⟩

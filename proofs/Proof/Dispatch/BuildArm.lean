@@ -34,6 +34,9 @@ structure Launch (sentBits : SentBits) (x y : Rust) (place : Nat) (R N : Row Kep
   enter : ∃ e, packets y d.packet.id.val = some e ∧ e.descriptor = d.packet ∧ e.sourceTime = some now.val ∧
     e.resident.terminal = false ∧ e.resident.transmitters = 1
   plain : d.packet.ecn_marked = false
+  /-- It has its full length, and no stored packet has another length to remember. -/
+  intact : kindOf d.packet.kind ≠ .roceTrimmed
+  lengths : saved y.packets = saved x.packets
   kept : ∀ p, p ≠ d.packet.id.val → packets y p = packets x p
 
 variable {x y : Rust} {R N : Row Kept} {D : Draft Kept} {seq now : U64}
@@ -80,9 +83,12 @@ theorem Launch.reports (L : Launch sentBits x y place R N D seq now) {n : NodeDe
 theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role Kept)}
     {good : SwitchArm.Kept → Prop} {marks : Mark} {course : Course} {reached : Reached Kept}
     {a : Raw} {children blank between : Children} {timers : List Recorded} {front due dest next last : U64}
-    {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
+    {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop} {source : Nat → Option CutSource}
     (L : Launch sentBits x y place R N D seq a.key.time_ns) (filled : Filled sentBits image x)
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
+    (call : CutCall image course source before ⟨id, .host, place⟩ (project marks a) (children.val.map (project marks))
+      (IsHeader x) (IsHeader y) fun p => (reads (H := Kept) SPRAY net fits payloads).identity x p ≠ none ∨
+        ¬Below image (counters payloads) before p)
     (quiet : ∀ e : Raw, e.kind ≠ .TxComplete → e.kind ≠ .RemoteArrival → e.kind ≠ .PacketArrival → marks e = false)
     (told : (∀ e ∈ children.val, e.key.origin_node.val = id ∧ before.nextOriginSeq id ≤ e.key.origin_seq.val) →
       ∀ e ∈ children.val, marks e = (reads (H := Kept) SPRAY net fits payloads).bit y e)
@@ -122,7 +128,9 @@ theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role K
       Stores image (reads SPRAY net fits payloads) x y before ⟨id, .host, place⟩ (project marks a) r →
       Moves image (counters payloads) course before ⟨id, .host, place⟩ (project marks a) r →
       reached y (materializeScalarResult image ⟨id, .host, place⟩ (project marks a) r before))
-    (mode : (reads (H := Kept) SPRAY net fits payloads).mode) (drives : SwitchArm.Drives SPRAY x y [D.packet])
+    (mode : (reads (H := Kept) SPRAY net fits payloads).mode) (drives : SwitchArm.Drives SPRAY x y a.payload [D.packet])
+    (hosted : ∀ n ∈ net.nodes.val, n.id.val = id → n.kind = .Host)
+    (identity : image.packetIdentity D.packet.id.val = copyOf D.packet.id.val D.packet)
     (identified : Trace.descriptor kindOf D.packet = recordOf image D.packet.id.val false)
     (reports : ∀ {t : TransitionResult (family (Role Kept)) .host},
       t.notes = Ledger.notes kindOf [.sourced D.packet] → (∀ q ∈ t.observedPackets, q.id = D.packet.id.val) →
@@ -148,6 +156,7 @@ theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role K
   have silent : marks a = false := quiet a (by simp [ready]) (by simp [ready]) (by simp [ready])
   have phase : a.key.phase.val = 2 :=
     (sound.phases _ live.1).trans (by change eventPhase (kind a.kind) = 2; rw [ready]; rfl)
+  have clean := lining.2.ready sound live (show (project marks a).kind = .txReady by change kind a.kind = _; rw [ready]; rfl)
   have start' : R.rest.payloads = counters payloads (before.localState mid) := by rw [here]; rfl
   have fresh : ¬Below image (counters payloads) before D.packet.id.val := fun below =>
     Nat.not_lt.mpr (le_of_eq_of_le start'.symm counted.2.1) (below mid mem counted.1.symm)
@@ -164,26 +173,20 @@ theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role K
   let result := built image (n := mid) a seq.val p R.queue bits D pair
   have readEq : before.localState mid = ⟨p, R.queue, [], bits⟩ := by
     simp only [p, bits, here, decode, L.free, Option.toList_none]
-  have body : Built image drafts .HostTxReady mid a (marks a) (before.localState mid) seq (timers ++ pair) none result
-      p R.queue bits R.rest.payloads D.rest.payloads D timers front due dest next :=
-    { member := mem, owner := owner, host := rfl, ready := ready, branch := rfl, phase := phase, plain := silent, timer := rfl
-      read := readEq
-      once := by
-        have := sound.copies mid mem
-        rw [readEq] at this; exact (List.nodup_append.mp this).1
-      valid := sound.marks mid mem, does := does, flow := (congrArg PacketDescriptor.flow identified).symm, new := waits, counted := counted, grows := grows, local' := local'
-      wires := wires, sent := ⟨between, last, children, batch, sent⟩, routed := routed, rows' := rfl, result := rfl }
-  have whole : Builds image drafts .HostTxReady mid a (marks a) (before.localState mid) seq (timers ++ pair) none result :=
-    ⟨p, R.queue, bits, _, _, D, timers, front, due, dest, next, body⟩
   obtain ⟨e0, stored, eq, time, alive, one⟩ := L.enter
-  have stop : D.rest.payloads = counters payloads result.nextState := rfl
-  have moves := body.moves issued on distinct wf.1 ids live.1 start' stop onward
-  have keeps := body.keeps on distinct unused moves.travels
+  have notHeader : ¬IsHeader y D.packet.id.val := by
+    rintro ⟨e', now, marked⟩
+    obtain rfl := Option.some.inj (stored.symm.trans now)
+    rw [eq] at marked; exact L.intact marked
   obtain ⟨before0, after0, grown0⟩ := batch_result batch
   obtain ⟨_, _, step, count, grown1⟩ := sent_result sent
   have grown : children.val = (timers ++ pair).map Recorded.event := by
     rw [List.map_append, show children.val = _ from grown1, grown0]; rfl
-  have length : timers.length = D.ops.length := body.count.1
+  have counts : timers.length = D.ops.length ∧ front.val = seq.val + D.ops.length := by
+    have same := congrArg List.length wires
+    simp only [List.length_map, emits, List.length_mapIdx] at same
+    exact ⟨same, same ▸ after0⟩
+  have length := counts.1
   have start : seq.val = cursorAt (hostStorage sentBits) image x id := by
     refine Eq.trans ?_ (cursorAt_declared (S := hostStorage sentBits) ids range mem).symm
     have at3 := L.old
@@ -200,7 +203,7 @@ theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role K
     · obtain ⟨row, there, rfl⟩ := List.mem_map.mp inside
       obtain ⟨node, low, _⟩ := keyed timers seq.val before0 row there
       exact ⟨node.trans owner.symm, first ▸ low⟩
-    · have low := body.count.2
+    · have low := counts.2
       simp only [pair, servicePair, List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at inside
       rcases inside with rfl | rfl
       · refine ⟨owner.symm, ?_⟩
@@ -218,6 +221,28 @@ theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role K
     · refine (told keys row.event (grown ▸ List.mem_map_of_mem inside)).trans ?_
       simp only [pair, servicePair, List.mem_cons, List.not_mem_nil, or_false] at there
       rcases there with rfl | rfl <;> exact markY
+  have position : BuildOrder image mid a D.packet.id.val (children.val.map (project marks)) := by
+    have now : project marks a = wire a false := by rw [project, silent]
+    exact .of_call (now ▸ call) ids mem rfl ready (.inr fresh)
+      (fun ⟨_, now, _⟩ => by rw [L.absent] at now; cases now) notHeader
+  have batch' : children.val.map (project marks) = result.children := by
+    rw [grown, List.map_map, List.map_congr_left (g := Recorded.wire) fun row inside => by
+      change wire row.event (marks row.event) = _
+      rw [marked' row inside]; rfl, List.map_append, wires]; rfl
+  have body : Built image drafts .HostTxReady mid a (marks a) (before.localState mid) seq (timers ++ pair) none result
+      p R.queue bits R.rest.payloads D.rest.payloads D timers front due dest next :=
+    { member := mem, owner := owner, host := rfl, ready := ready, branch := rfl, phase := phase, plain := silent, timer := rfl
+      read := readEq
+      once := by
+        have := sound.copies mid mem
+        rw [readEq] at this; exact (List.nodup_append.mp this).1
+      valid := sound.marks mid mem, does := does, flow := (congrArg PacketDescriptor.flow identified).symm, new := waits, counted := counted, grows := grows, local' := local'
+      wires := wires, sent := ⟨between, last, children, batch, sent⟩, routed := routed, rows' := rfl, position := batch' ▸ position, result := rfl }
+  have whole : Builds image drafts .HostTxReady mid a (marks a) (before.localState mid) seq (timers ++ pair) none result :=
+    ⟨p, R.queue, bits, _, _, D, timers, front, due, dest, next, body⟩
+  have stop : D.rest.payloads = counters payloads result.nextState := rfl
+  have moves := body.moves issued on distinct wf.1 ids live.1 start' stop onward
+  have keeps := body.keeps on distinct unused moves.travels
   have sentN : sentBits .host place D.packet.id.val = false := by
     rw [← markY]
     exact sends ({ (D.service a front).done due with marked := false } : Recorded).event
@@ -229,7 +254,8 @@ theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role K
         cases k with
         | host => exact absurd rfl ne
         | switch => exact L.switches
-      others := fun k i r at' _ => .of fun q inside => L.table fun is => nowhere k i r at' (is ▸ inside) }
+      others := fun k i r at' _ => .of (fun q inside => L.table fun is => nowhere k i r at' (is ▸ inside))
+        fun q busy => serving_kept (congrFun L.lengths q) (L.table fun is => nowhere k i r at' (is ▸ List.mem_append_right _ busy)) }
   have queueN : N.queue = R.queue := by rw [L.same]
   have busyN : N.busy = some D.packet.id.val := by rw [L.same]
   have leftover : ∀ q ∈ R.queue, (hostStorage sentBits).table y q = (hostStorage sentBits).table x q :=
@@ -243,7 +269,9 @@ theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role K
       simp only [p, here, decode]
     have left' : R.departed = p.departed := by simp only [p, here, decode]
     rw [L.same]
-    simp only [decode, Option.toList_some, List.map_cons, List.map_nil, L.shows, front', shown', left', sentN,
+    have active : ((hostStorage sentBits).table y).serving D.packet.id.val = some (some a.key.time_ns.val, D.packet) :=
+      (serving_clear _ _ _ ((congrFun L.lengths _).trans (clean _))).trans L.shows
+    simp only [decode, Option.toList_some, List.map_cons, List.map_nil, active, front', shown', left', sentN,
       List.filter_cons, List.filter_nil, Bool.false_eq_true, ite_false, List.append_nil]
     rfl
   have real' : Real (hostStorage sentBits) y := by
@@ -296,7 +324,7 @@ theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role K
     unfold content; rw [L.kept q other]
   have ident : (reads (H := Kept) SPRAY net fits payloads).identity y D.packet.id.val = some (factsOf D.packet) := by
     change (packets y _).map _ = _
-    rw [stored, Option.map_some, eq]
+    rw [stored, Option.map_some, eq, Facts.intact (show (factsOf D.packet).kind ≠ .roceTrimmed from L.intact)]
   have direct : Direct image (reads SPRAY net fits payloads) y before result D.packet.id.val :=
     ⟨by rw [body.goes.2.2.1]; exact List.mem_singleton.mpr rfl, unused, ⟨_, ident, known.1⟩, known.2⟩
   have low : (reads (H := Kept) SPRAY net fits payloads).counter (before.localState mid) = R.rest.payloads := start'.symm
@@ -313,6 +341,18 @@ theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role K
       change (packets x q).map _ = (packets y q).map _
       rw [L.kept q new]
   have arrives := fun {c} => body.arrives (c := c)
+  have copies : SavedCopies image y (materializeScalarResult image mid (project marks a) result before) := by
+    refine lining.2.launched (q := D.packet.id.val) wf.1 sound live (by change kind a.kind = _; rw [ready]; rfl) L.lengths L.kept ?_
+      position.host (unissued_free wf sound issued fresh) fun c inside done => ?_
+    · intro e' now
+      obtain rfl := Option.some.inj (stored.symm.trans now)
+      rw [eq]
+      exact ⟨L.intact, identity⟩
+    · rcases body.child inside with ⟨_, _, _, _, _, ⟨k, _⟩ | k⟩ | rfl | rfl
+      · rw [done] at k; cases k
+      · rw [done] at k; cases k
+      · exact ⟨owner.symm, rfl⟩
+      · cases done
   have stores : Stores image (reads SPRAY net fits payloads) x y before mid (project marks a) result :=
     { grows := by rw [low]; exact grows
       kept := kept
@@ -344,6 +384,15 @@ theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role K
         · cases books.1
         · cases books.1
       flies := fun c inside is => .inr (by rw [arrives inside (.inl is)]; exact direct)
+      unchanged := fun q ⟨v, was, kind⟩ _ => by
+        by_cases new : q = D.packet.id.val
+        · rw [new, L.absent] at was; cases was
+        · exact ⟨v, (L.kept q new).trans was, kind⟩
+      shortened := fun q ⟨v, now, kind⟩ => by
+        by_cases new : q = D.packet.id.val
+        · exact absurd ⟨v, new ▸ now, kind⟩ notHeader
+        · exact .inl ⟨v, (L.kept q new).symm.trans now, kind⟩
+      portUse := fun sw => by cases sw
       resides := body.resides same (logs_kept (r := result) (SPRAY := SPRAY) (net := net) (fits := fits) mem ledger kept) }
   refine ⟨seq, timers ++ pair, none, result, ⟨whole, start, grown, marked', ?_, ?_, ?_, ?_, fun sees => ?_, ?_⟩⟩
   · rw [held]
@@ -354,7 +403,7 @@ theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role K
   · refine wrote.cursor owned ids range mem ?_
     rw [L.same, List.length_append, length]; rfl
   · rw [rest']
-    refine ⟨wrote.range range, real', ?_, ?_, moves.course, ?_, moves.issued, lining.step trivial,
+    refine ⟨wrote.range range, real', ?_, ?_, moves.course, ?_, moves.issued, ⟨lining.1.step trivial, copies⟩,
       next' whole first grown marked' ((congrArg (fun t => t.val) superseded).trans sync.valid.1) stores moves⟩
     · intro r inside; exact fine r (L.switches ▸ inside)
     · exact sound.step wf.1 ids mem live.1 owner (whole.effects before).wire keeps
@@ -371,7 +420,8 @@ theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role K
       · cases is
   · change SwitchArm.Drew x y _ [recordOf image D.packet.id.val false]
     rw [← identified]
-    refine drives.drew (front := []) (fun live' => mode (still.sprays ▸ live')) nofun fun is => ?_
+    refine drives.drew (front := []) rfl (fun live' => mode (still.sprays ▸ live')) nofun (fun is => ?_)
+      fun _ => by rw [still.image]; exact atSwitch_host fun n inside eq => hosted n inside (eq.trans owner.symm)
     have k : (project marks a).kind = .txReady := by change kind a.kind = _; rw [ready]; rfl
     rcases is with is | is <;> rw [k] at is <;> cases is
 

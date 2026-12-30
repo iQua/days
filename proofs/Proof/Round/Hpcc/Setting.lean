@@ -37,7 +37,7 @@ def record : scalar.hpcc.OutboundHpccInt := ⟨4#u64, first', ⟨6#u64, v [⟨0#
 def own₀ : cpu.rounds.Batch := ⟨0#u64, v [⟨⟨⟨1016#u64, 0#u16, 0#u64, 4#u64⟩, 3#u64, .RemoteArrival, 6#u64⟩, first'⟩], none⟩
 def own₁ : cpu.rounds.Batch := ⟨1#u64, v [⟨⟨⟨2032#u64, 0#u16, 0#u64, 7#u64⟩, 3#u64, .RemoteArrival, 12#u64⟩, second'⟩], none⟩
 /-- The batch of the second round for worker 1: the first packet on its way from port 3 to port 4, and its telemetry record. -/
-def across : cpu.rounds.Batch := ⟨1#u64, v [⟨⟨⟨2032#u64, 0#u16, 3#u64, 2#u64⟩, 4#u64, .RemoteArrival, 6#u64⟩, first'⟩], some ⟨v [], v [record]⟩⟩
+def across : cpu.rounds.Batch := ⟨1#u64, v [⟨⟨⟨2032#u64, 0#u16, 3#u64, 2#u64⟩, 4#u64, .RemoteArrival, 6#u64⟩, first'⟩], some ⟨v [], .Int (v [record])⟩⟩
 
 /-- What comes to each worker: its commands, and the batches that it waits for before the next command. -/
 def comes₀ : List cpu.rounds.Inbound := [.Command (.Run 80#u64 0#u64), .Batch own₀, .Command (.Run 1096#u64 1#u64), .Batch own₁, .Command (.Finish 1#u64)]
@@ -106,11 +106,11 @@ scoped macro "serial_step " b:ident " ← " a:ident : command => do
     evaluation $target := scalar.dispatch_target ($compiled).nodes.deref $event using [$event:ident]
     literal $node := (targetOf $target).1
     literal $handler := (targetOf $target).2
-    value $shown := scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.dispatch_into (HPCC := true) (SPRAY := false) (SWIFT := false)
+    value $shown := scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.dispatch_into (HPCC := true) (SPRAY := false) (SWIFT := false) (TRIM_OR_DEPARTURE := false)
       $x $node $handler $event $l by acts [$x:ident, $l:ident, $event:ident, $node:ident, $handler:ident]
     literal $(new `after) := $(shown).2.1
     literal $(new `children) := $(shown).2.2
-    value $taken := scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.take_timers_into (HPCC := true) (SPRAY := false) (SWIFT := false)
+    value $taken := scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.take_timers_into (HPCC := true) (SPRAY := false) (SWIFT := false) (TRIM_OR_DEPARTURE := false)
       $(new `after) $ts by acts [$(new `after):ident, $ts:ident]
     literal $(new `state) := $(taken).1
     literal $(new `requests) := $(taken).2

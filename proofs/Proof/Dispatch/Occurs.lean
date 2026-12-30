@@ -54,7 +54,7 @@ theorem occurs {HeapT M A Y : Type} {r : Setting HeapT M A Y} {x : Rust} {s : Ma
 
 /-- **What the run says of a packet that arrives**: it is one of the image, or its maker kept its size and its edge. -/
 def Told (net : image.SimulationImage) (content : Sent) (a : Raw) : Prop :=
-  ∀ packet, Brings content a packet → Given net (factsOf packet) ∨ Edges.Fits net (factsOf packet)
+  ∀ packet, Brings content a packet → Given net ((factsOf packet).original net) ∨ Edges.Fits net ((factsOf packet).original net)
 
 theorem told {HeapT M A Y : Type} {r : Setting HeapT M A Y} (fits : r.fits = Edges.Fits r.net) {x : Rust} {s : MachineState Rows}
     (sync : Synced r.image r.shape x s) {a : Raw} {mark : Bool} (pending : wire a mark ∈ s.pending) (arrives : Arrives (wire a mark)) :
@@ -68,7 +68,7 @@ theorem told {HeapT M A Y : Type} {r : Setting HeapT M A Y} (fits : r.fits = Edg
   split at is
   · cases is
   · obtain rfl : e.descriptor = packet := congrArg Prod.snd (Option.some.inj is)
-    have := during.fits _ (factsOf e.descriptor) (by change (packets x _).map _ = _; rw [stored]; rfl)
+    have := during.fits _ ((factsOf e.descriptor).original r.net) (identity_of stored)
     have this : Given r.net _ ∨ r.fits _ := this.imp (·.2) id
     rwa [fits] at this
 
@@ -76,7 +76,9 @@ theorem told {HeapT M A Y : Type} {r : Setting HeapT M A Y} (fits : r.fits = Edg
 theorem Told.cumulative {net : image.SimulationImage} {content : Sent} {a : Raw} (told : Told net content a) (separate : Edges.Separate net)
     {packet : image.PacketDescriptor} (brought : Brings content a packet) (kind : kindOf packet.kind = .feedback) {n : Nat}
     (ends : edgeOf packet = some n) : Edges.Cumulative net packet.flow :=
-  Edges.cumulative_feedback separate _ (told _ brought) kind n ends
+  by
+  have plain : (factsOf packet).original net = factsOf packet := Facts.intact (by change kindOf packet.kind ≠ _; rw [kind]; decide)
+  exact Edges.cumulative_feedback separate (factsOf packet) (plain ▸ told _ brought) kind n ends
 
 /-- **What the run says of a switch LP** at an event of time `t`: it has one queue, its WFQ clock is valid and not ahead
     of `t`, and its queue is in the order of its discipline. -/
@@ -116,7 +118,7 @@ theorem port {HeapT M A Y : Type} {r : Setting HeapT M A Y} {x : Rust} {s : Mach
     Port e.key.timeNs (s.localState ⟨id, .switch, slot⟩) := by
   obtain ⟨arena, _, _, _, inv⟩ := sync
   obtain ⟨real, _, _, _, ticking, _, lining, _⟩ := inv
-  refine ⟨?_, ticking.clocks _ mem, ticking.past _ mem _ pending, lining _ mem, ?words⟩
+  refine ⟨?_, ticking.clocks _ mem, ticking.past _ mem _ pending, lining.1 _ mem, ?words⟩
   case words =>
     have at' := arena _ mem
     change (((hostStorage r.values.sent).rows x .switch).map _)[slot]? = _ at at'
@@ -127,7 +129,7 @@ theorem port {HeapT M A Y : Type} {r : Setting HeapT M A Y} {x : Rust} {s : Mach
     obtain ⟨w, here, rfl⟩ := Option.map_eq_some_iff.mp row
     rw [← eq]
     intro n mem
-    replace mem : n ∈ (w.queues.val.head?.map fun q => q.queue.contents.map UScalar.val).getD [] := mem
+    replace mem : n ∈ (w.queues.val.head?.map fun q => (waitingPackets q).map UScalar.val).getD [] := mem
     cases head : w.queues.val.head? with
     | none => rw [head] at mem; cases mem
     | some q =>
@@ -242,10 +244,11 @@ theorem recorded {s₀ : image.HostState} (first : net.host_states.val[slot]? = 
 /-- The bytes that feedback acknowledges are whole packets of its sender. -/
 theorem edge {content : Sent} {a : Raw} (told : Told net content a) {packet : image.PacketDescriptor} (brought : Brings content a packet)
     {i : Nat} {g : image.FlowGeneratorState} (at' : k.state.generators.val[i]? = some g) (own : g.flow = packet.flow) {n : Nat}
-    (ends : edgeOf packet = some n) {size total : Nat} (fixed : grid g = some (size, total)) : Edge size total n := by
+    (plain : kindOf packet.kind ≠ .roceTrimmed) (ends : edgeOf packet = some n) {size total : Nat} (fixed : grid g = some (size, total)) : Edge size total n := by
   obtain ⟨s₀, first⟩ := now.host
   obtain ⟨g₀, at₀, same⟩ := now.fixed_at first at'
-  refine (Edges.edged (told _ brought) ends s₀ (List.mem_of_getElem? first) g₀ (List.mem_of_getElem? at₀) ((congrArg Prod.fst same).trans own)).1 _ _ ?_
+  have same' : (factsOf packet).original net = factsOf packet := Facts.intact plain
+  refine (Edges.edged (t := factsOf packet) (same' ▸ told _ brought) ends s₀ (List.mem_of_getElem? first) g₀ (List.mem_of_getElem? at₀) ((congrArg Prod.fst same).trans own)).1 _ _ ?_
   have eq := congrArg Prod.snd same
   unfold fixedOf at eq
   unfold grid at fixed ⊢

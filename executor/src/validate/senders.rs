@@ -51,9 +51,10 @@ impl GeneratorTransport {
 /// transports cover their own packets.
 pub(super) const fn carries(kind: PacketKind, transport: Option<GeneratorTransport>) -> bool {
     match kind {
-        PacketKind::TcpData(_) | PacketKind::TcpAck(_) => {
+        PacketKind::TcpData(_) | PacketKind::TcpAck(_) | PacketKind::TcpSackAck(_) => {
             matches!(transport, Some(GeneratorTransport::Tcp))
         }
+        PacketKind::RoceTrimmed(_) => matches!(transport, Some(GeneratorTransport::Roce)),
         PacketKind::Data => !matches!(
             transport,
             Some(GeneratorTransport::Tcp | GeneratorTransport::Roce | GeneratorTransport::Swift)
@@ -199,7 +200,7 @@ pub(super) fn awake(
     sender: &FlowGeneratorKind,
     stage: Option<&CollectiveStage>,
 ) -> bool {
-    !(packet.kind.is_data() || packet.kind.is_feedback())
+    !(packet.kind.travels_forward() || packet.kind.is_feedback())
         || !matches!(
             sender,
             FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_)

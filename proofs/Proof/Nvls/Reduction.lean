@@ -79,7 +79,7 @@ theorem reduction_refines (h : Setup p a key stamp S) (hs : At p a j.val s)
       obtain ⟨group,m,run⟩ := bind_eq_ok run
       obtain ⟨base,baseEq,run⟩ := bind_eq_ok run
       simp only [lift,bind_ok] at run
-      simp only [add,read,tagEq,strideEq,m,baseEq,run,call,bind_ok]
+      simp only [add,read,tagEq,strideEq,m,baseEq,run,call,bind_ok,scenario.compile.entries.timer,uncurry_apply_pair]
       refine ⟨some _,rfl,(l,inb,t),?_,?_⟩
       · exact ⟨(l,i,b),entry,rfl,keys,added⟩
       · exact ⟨pos,id,s.duration,props,iv,service,rfl⟩

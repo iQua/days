@@ -317,6 +317,55 @@ theorem RunSummary.add_left_comm (first second third : RunSummary) :
   rw [RunSummary.add_assoc, RunSummary.add_comm second third,
     ← RunSummary.add_assoc]
 
+theorem joinedObservation_id (a b : PacketDescriptor) (h : b.id = a.id) :
+    (joinedObservation a b).id = a.id := by
+  unfold joinedObservation
+  split <;> simp [h]
+
+/-- An intact observation wins over any header. Among copies of one form
+the first wins, independently of the parenthesization of the CE union. -/
+theorem joinedObservation_assoc (a b c : PacketDescriptor) :
+    joinedObservation (joinedObservation a b) c = joinedObservation a (joinedObservation b c) := by
+  by_cases ha : a.kind = .roceTrimmed <;> by_cases hb : b.kind = .roceTrimmed <;>
+    by_cases hc : c.kind = .roceTrimmed <;> simp [joinedObservation, ha, hb, hc, Bool.or_assoc]
+
+theorem joinedObservation_of_same_identity {a b : PacketDescriptor}
+    (heq : a.identity = b.identity) : joinedObservation a b = joinedObservation b a := by
+  have hk : a.kind = b.kind := congrArg PacketIdentity.kind heq
+  have he : a.identity.toDescriptor (a.ecnMarked || b.ecnMarked) =
+      b.identity.toDescriptor (b.ecnMarked || a.ecnMarked) := by rw [heq, Bool.or_comm]
+  simpa only [joinedObservation, PacketIdentity.toDescriptor, PacketDescriptor.identity, hk,
+    and_not_self, ↓reduceIte] using he
+
+theorem joinedObservation_comm {image : SimulationImage State}
+    (horacle : DescriptorOracleWellFormed image) {a b : PacketDescriptor}
+    (ha : ObservationOf image a) (hb : ObservationOf image b) (hid : a.id = b.id) :
+    joinedObservation a b = joinedObservation b a := by
+  have mixed (x y : PacketDescriptor) (hx : x.kind = .roceTrimmed) (hy : y.kind ≠ .roceTrimmed) :
+      joinedObservation x y = joinedObservation y x := by
+    simp [joinedObservation, hx, hy, Bool.or_comm]
+  unfold ObservationOf at ha hb
+  rw [hid] at ha
+  cases ht : image.trimming with
+  | none => simp only [ht] at ha hb; exact joinedObservation_of_same_identity (ha.trans hb.symm)
+  | some t =>
+    cases hc : t.cut b.id with
+    | none => simp only [ht, hc] at ha hb; exact joinedObservation_of_same_identity (ha.trans hb.symm)
+    | some cut =>
+      cases cut with
+      | imported =>
+        simp only [ht, hc] at ha hb
+        exact joinedObservation_of_same_identity (ha.trans hb.symm)
+      | arrival =>
+        simp only [ht, hc] at ha hb
+        rcases ha with ha | ha <;> rcases hb with hb | hb
+        · exact joinedObservation_of_same_identity (ha.trans hb.symm)
+        · exact (mixed b a (congrArg PacketIdentity.kind hb)
+            (fun h => (horacle b.id).2.2 ((congrArg PacketIdentity.kind ha).symm.trans h))).symm
+        · exact mixed a b (congrArg PacketIdentity.kind ha)
+            (fun h => (horacle b.id).2.2 ((congrArg PacketIdentity.kind hb).symm.trans h))
+        · exact joinedObservation_of_same_identity (ha.trans hb.symm)
+
 set_option linter.unusedSimpArgs false in
 private theorem installDescriptor_commutes_of_distinct_id
     (left right : PacketDescriptor)
@@ -342,17 +391,17 @@ private theorem installDescriptor_commutes_of_distinct_id
         by_cases hlLe : left.id ≤ head.id
         · have hnot : ¬ head.id ≤ left.id :=
             fun h => hlEq (Nat.le_antisymm hlLe h)
-          simp only [installDescriptor, hrEq, hlEq, Ne.symm hlEq, hne,
+          simp only [installDescriptor, joinedObservation_id head right hrEq, hrEq, hlEq, Ne.symm hlEq, hne,
             Ne.symm hne, descriptorLE, hlLe, hnot, ↓reduceIte]
-        · simp only [installDescriptor, hrEq, hlEq, Ne.symm hlEq, hne,
+        · simp only [installDescriptor, joinedObservation_id head right hrEq, hrEq, hlEq, Ne.symm hlEq, hne,
             Ne.symm hne, descriptorLE, hlLe, ↓reduceIte]
       · by_cases hlEq : left.id = head.id
         · by_cases hrLe : right.id ≤ head.id
           · have hnot : ¬ head.id ≤ right.id :=
               fun h => hrEq (Nat.le_antisymm hrLe h)
-            simp only [installDescriptor, hrEq, hlEq, Ne.symm hrEq, hne,
+            simp only [installDescriptor, joinedObservation_id head left hlEq, hrEq, hlEq, Ne.symm hrEq, hne,
               Ne.symm hne, descriptorLE, hrLe, hnot, ↓reduceIte]
-          · simp only [installDescriptor, hrEq, hlEq, Ne.symm hrEq, hne,
+          · simp only [installDescriptor, joinedObservation_id head left hlEq, hrEq, hlEq, Ne.symm hrEq, hne,
               Ne.symm hne, descriptorLE, hrLe, ↓reduceIte]
         · by_cases hrLe : right.id ≤ head.id
           · by_cases hlLe : left.id ≤ head.id
@@ -381,28 +430,34 @@ private theorem installDescriptor_commutes_of_distinct_id
             · simp only [installDescriptor, hrEq, hlEq, descriptorLE, hrLe,
                 hlLe, ↓reduceIte, ih]
 
+theorem installDescriptor_commutes_of_join
+    (left right : PacketDescriptor)
+    (hcompatible : left.id = right.id → joinedObservation left right = joinedObservation right left)
+    (store : List PacketDescriptor) :
+    installDescriptor left (installDescriptor right store) =
+      installDescriptor right (installDescriptor left store) := by
+  by_cases hid : left.id = right.id
+  · have hmerge := hcompatible hid
+    induction store with
+    | nil => simp [installDescriptor, hid, hmerge]
+    | cons head tail ih =>
+      by_cases h : right.id = head.id
+      · simp only [installDescriptor, joinedObservation_id head right h,
+          joinedObservation_id head left (hid.trans h), hid, h, ↓reduceIte,
+          joinedObservation_assoc, hmerge]
+      · by_cases hle : right.id ≤ head.id
+        · simp [installDescriptor, hid, h, descriptorLE, hle, hmerge]
+        · simp [installDescriptor, hid, h, descriptorLE, hle, ih]
+  · exact installDescriptor_commutes_of_distinct_id left right hid store
+
 theorem installDescriptor_commutes
     (left right : PacketDescriptor)
     (hcompatible : left.id = right.id → left.identity = right.identity)
     (store : List PacketDescriptor) :
     installDescriptor left (installDescriptor right store) =
       installDescriptor right (installDescriptor left store) := by
-  by_cases hid : left.id = right.id
-  · have hmerge :
-        { right with ecnMarked := right.ecnMarked || left.ecnMarked } =
-        { left with ecnMarked := left.ecnMarked || right.ecnMarked } := by
-      change right.identity.toDescriptor (right.ecnMarked || left.ecnMarked) =
-        left.identity.toDescriptor (left.ecnMarked || right.ecnMarked)
-      rw [hcompatible hid, Bool.or_comm]
-    induction store with
-    | nil => simp [installDescriptor, hid, hmerge]
-    | cons head tail ih =>
-      by_cases h : right.id = head.id
-      · simp [installDescriptor, hid, h, Bool.or_comm, Bool.or_left_comm]
-      · by_cases hle : right.id ≤ head.id
-        · simp [installDescriptor, hid, h, descriptorLE, hle, hmerge]
-        · simp [installDescriptor, hid, h, descriptorLE, hle, ih]
-  · exact installDescriptor_commutes_of_distinct_id left right hid store
+  exact installDescriptor_commutes_of_join left right
+    (fun h => joinedObservation_of_same_identity (hcompatible h)) store
 
 theorem foldl_installDescriptor_eq_of_perm
     {left right : List PacketDescriptor}

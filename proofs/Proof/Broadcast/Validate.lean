@@ -176,9 +176,12 @@ theorem word64_val {x : Nat} (h : x < 2^64) : (word64 x).val = x := by
   rw [word64,UScalar.ofNatCore_val_eq,UScalarTy.U64_numBits_eq,Nat.mod_eq_of_lt h]
 
 def stageOf (p : Profile) (id : U64) (e : Edge) : Stage :=
-  ⟨id,.Broadcast,word32 e.channel,word32 p.ranks,word64 p.total,
-    word32 e.rank,.Broadcast,word32 e.step,.EqualRemainderLast,.Broadcast,
-    word64 (e.chunk p).1,word64 (e.chunk p).2⟩
+  { collective_id := id, algorithm := .Broadcast, channel := word32 e.channel
+    group_size := word32 p.ranks, declared_total_bytes := word64 p.total
+    rank := word32 e.rank, phase := .Broadcast, step := word32 e.step
+    chunk_policy := .EqualRemainderLast, channel_policy := .Broadcast
+    chunk_offset_bytes := word64 (e.chunk p).1, chunk_bytes := word64 (e.chunk p).2
+    rendezvous := none }
 
 theorem stageOf_matches (h : p.valid = true) (he : e ∈ edges p) (id : U64) :
     RowMatches p id e (stageOf p id e) := by

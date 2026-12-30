@@ -42,7 +42,7 @@ theorem key_iff (other : (algOf algorithm).standard = false)
     (t : scenario.compile.TrafficKey) (k : Key) :
     scenario.compile.admission.key (algorithm,n) (xs,ys) pr t = ok (.Ok k) ↔
     ∃ S, t.termination = .Bytes S ∧
-      k = ⟨0#u32,algorithm,n,xs,ys,pr,t,none,none,none,.EqualRemainderLast⟩ := by
+      k = initialKey algorithm n xs ys pr t := by
   constructor
   · intro h
     obtain ⟨s,hs,_,eq⟩ := key_inv _ _ _ _ _ _ _ h

@@ -1,4 +1,8 @@
 import Proof.Accept.Readers
+import Proof.Collective.Admission
+import Proof.Dispatch.Completion
+import Proof.Dispatch.Loops
+import Proof.Dispatch.Started
 
 /-! # What the scans of the validator say about an image
 
@@ -188,8 +192,14 @@ theorem pausing_none {l : Slice image.SwitchQueueState} (run : validate.credit.p
     obtain ⟨j, add, run⟩ := bound run
     refine .inr ⟨p, j, read, ?_, add, run⟩
     unfold image.SwitchQueueState.pfc_state image.SwitchLinkControl.pfc_in at state
-    rcases h : p.pfc with _ | (_ | _ | _ | _ | _) <;> simp only [h] at state <;> cases same state <;>
-      simp_all [core.option.Option.is_some, pfcOf]
+    rcases h : p.pfc with _ | (_ | _ | _ | _ | _ | _ | port) <;> simp only [h] at state
+    case some.Sack =>
+      cases both : port.pfc <;> simp only [both, core.option.Option.as_deref] at state
+      · exact both
+      · obtain ⟨_, _, state⟩ := bound state
+        cases same state
+        simp_all [core.option.Option.is_some]
+    all_goals cases same state; simp_all [core.option.Option.is_some, pfcOf]
   · exact .inl ‹_›
 
 end

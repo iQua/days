@@ -220,7 +220,7 @@ private theorem foldI_append (d : Bool) (l a b : List (DKey × Nat)) :
 private def loop (key : CollectiveProof.Key) (o : U64) (n c : U32)
     (bs : alloc.vec.Vec Branch) (r : U32) (d : Bool) (k : U32) (w : Waits) : Run :=
   scenario.compile.trees.completion_loop key.issue_order key.algorithm key.flow_count key.sources
-    key.sinks key.priority key.traffic key.name key.after key.shape key.chunk r d w.1 w.2.1 w.2.2 c
+    key.sinks key.priority key.traffic key.name key.after key.shape key.chunk key.rendezvous r d w.1 w.2.1 w.2.2 c
     (alloc.vec.Vec.deref bs) n o o n k
 
 private theorem loop_spec {key : CollectiveProof.Key} {S : U64}

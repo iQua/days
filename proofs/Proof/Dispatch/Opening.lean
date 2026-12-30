@@ -1,6 +1,7 @@
 import Proof.Dispatch.Facts
 import Proof.Dispatch.Imported
 import Proof.Dispatch.TcpLedger
+import Proof.Dispatch.SackSender
 
 /-! # The facts of a run hold at its start
 
@@ -109,6 +110,15 @@ theorem normalized (acks : Acks P) {hosts : Slice image.HostState} (n : Nat) :
         exact ih _ (by omega) rfl sorted run
     · cases same run; exact sorted
 
+/-- The last step of a seeding: the acknowledged segments go. -/
+theorem normalized_image (acks : Acks P) {hosts : Slice image.HostState} {l m : TcpLedger.Table} {r} (sorted : P l)
+    (one : tcp_ledger.normalize_image TcpSend.ledger l hosts = ok (r, m)) : P m := by
+  unfold tcp_ledger.normalize_image at one
+  obtain ⟨b, _, one⟩ := bound one
+  cases b with
+  | true => cases same one; exact sorted
+  | false => exact normalized acks _ rfl sorted one
+
 /-- **What each packet and each acknowledgment keeps holds of the whole table.** -/
 theorem seeded_loop (acks : Acks P) {seeds : Slice Packet} {hosts : Slice image.HostState}
     (seed : ∀ p ∈ seeds.val, ∀ {l l' : TcpLedger.Table} {r}, P l →
@@ -137,12 +147,54 @@ theorem seeded_loop (acks : Acks P) {seeds : Slice Packet} {hosts : Slice image.
         exact ih _ (by omega) rfl sorted run
     · obtain ⟨⟨r', m⟩, one, run⟩ := bound run
       simp only [uncurry] at run
-      unfold tcp_ledger.normalize_image at one
-      obtain ⟨b, _, one⟩ := bound one
-      have sorted : P m := by
-        cases b with
-        | true => cases same one; exact sorted
-        | false => exact normalized acks _ rfl sorted one
+      have sorted := normalized_image acks sorted one
+      obtain ⟨c, _, run⟩ := bound run
+      cases c with
+      | Break e =>
+        cases e with
+        | Ok none => cases none
+        | Err e => simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+      | Continue u => cases same run; exact sorted
+
+/-- **The same for an image with SACK rows.** The segments of a sender with such a row stay out of the table. -/
+theorem seeded_beside (acks : Acks P)
+    (seed : ∀ p ∈ im.initial_packets.val, ∀ {l l' : TcpLedger.Table} {r}, P l →
+      tcp_ledger.seed_segment TcpSend.ledger l p = ok (r, l') → P l') (n : Nat) :
+    ∀ {i : Usize} {l l' : TcpLedger.Table}, im.initial_packets.val.length - i.val = n → P l →
+      tcp_ledger.seed_image_loop im l i = ok (.Ok l') → P l' := by
+  induction n using Nat.strongRecOn with
+  | _ n ih =>
+    intro i l l' left sorted run
+    rw [tcp_ledger.seed_image_loop] at run
+    split at run
+    · obtain ⟨p, read, run⟩ := bound run
+      have inside := (List.getElem?_eq_some_iff.mp (vec_at read)).1
+      obtain ⟨⟨k, tcp⟩, kind, run⟩ := bound run
+      obtain rfl : k = p.kind := by cases is : p.kind <;> rw [is] at kind <;> cases same kind <;> rfl
+      dsimp only at run
+      have on : ∀ {m : TcpLedger.Table}, P m → (do let j ← i + 1#usize; tcp_ledger.seed_image_loop im m j) = ok (.Ok l') → P l' := by
+        intro m sorted run
+        obtain ⟨j, step, run⟩ := bound run
+        have step := next step
+        exact ih _ (by omega) rfl sorted run
+      cases tcp with
+      | false => exact on sorted run
+      | true =>
+      obtain ⟨o, _, run⟩ := bound run
+      split at run
+      swap
+      · exact on sorted run
+      obtain ⟨⟨r', m⟩, one, run⟩ := bound run
+      have sorted := seed p (List.mem_of_getElem? (vec_at read)) sorted one
+      obtain ⟨c, _, run⟩ := bound run
+      cases c with
+      | Break e =>
+        cases e with
+        | Ok none => cases none
+        | Err e => simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+      | Continue u => exact on sorted run
+    · obtain ⟨⟨r', m⟩, one, run⟩ := bound run
+      have sorted := normalized_image acks sorted one
       obtain ⟨c, _, run⟩ := bound run
       cases c with
       | Break e =>
@@ -157,7 +209,18 @@ theorem Starts.segmented (h : Starts im mode x) (acks : Acks P) (empty : ∀ l :
     (seed : ∀ p ∈ im.initial_packets.val, ∀ {l l' : TcpLedger.Table} {r}, P l →
       tcp_ledger.seed_segment TcpSend.ledger l p = ok (r, l') → P l') : P x.tcp_sent_segments := by
   have run := h.ledger
-  unfold tcp_ledger.seed_image tcp_ledger.seed_packets tcp_ledger.seed at run
+  unfold tcp_ledger.seed_image at run
+  obtain ⟨sack, _, run⟩ := bound run
+  cases sack with
+  | true =>
+    obtain ⟨l, init, run⟩ := bound run
+    have none' : l.entries = [] := by
+      change ok _ = ok l at init
+      rw [← same init]
+    exact seeded_beside acks seed _ rfl (empty l none') run
+  | false =>
+  simp only [Bool.false_eq_true, ite_false] at run
+  unfold tcp_ledger.seed_packets tcp_ledger.seed at run
   obtain ⟨l, init, run⟩ := bound run
   have none' : l.entries = [] := by
     change ok _ = ok l at init
@@ -322,7 +385,7 @@ theorem Starts.hears (h : Starts im mode x) {slot : Nat} {i : stage_index.HostSt
     (index : (HostArm.indices x.hosts)[slot]? = some i) (host : (HostArm.states x.hosts)[slot]? = some s)
     {flow : event.FlowId} {position : Usize} {r : image.TcpReceiverState}
     (found : stage_index.KeyedList.first_position i.index.receivers_by_flow flow = ok (some position))
-    (here : s.tcp_receivers.val[position.val]? = some r) : r.flow = flow := by
+    (here : (HostArm.tcpRows s.tcp_receivers).val[position.val]? = some r) : r.flow = flow := by
   have build := h.built slot i s index host
   unfold stage_index.HostStageSlot.build stage_index.HostStageIndex.build at build
   obtain ⟨index', build', build⟩ := bound build
@@ -340,7 +403,9 @@ theorem Starts.hears (h : Starts im mode x) {slot : Nat} {i : stage_index.HostSt
   unfold stage_index.HostStageIndex.build.closure_1.Insts.CoreOpsFunctionFnTupleUsizeFlowId.call
     image.TcpReceivers.Insts.CoreOpsDerefDerefSliceTcpReceiverState.deref at call
   obtain ⟨l, view, call⟩ := bound call
-  cases same view
+  have view : l = HostArm.tcpRows s.tcp_receivers := by
+    unfold HostArm.tcpRows; cases table' : s.tcp_receivers <;> rw [table'] at view <;> exact (same view).symm
+  subst view
   obtain ⟨r', read, call⟩ := bound call
   cases Option.some.inj ((slice_at read).symm.trans here)
   exact same call
@@ -366,6 +431,11 @@ theorem recorded_states (x : State) : (HostArm.others x).map (HostArm.recorded �
   simp only [List.getElem?_map, List.getElem?_mapIdx, Option.map_map]
   rfl
 
+/-- A copy of a port has the same policies. -/
+theorem tuningOf_copied (q : image.SwitchQueueState) (r : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.alloc.Global) :
+    tuningOf { q with queue := r, pfc := q.pfc.map Cloned.copiedControl } = tuningOf q := by
+  rcases q with ⟨_, _, _, _, _ | (_ | _ | _ | _ | _ | _ | ⟨_, _, _, _ | _⟩), _, _, _⟩ <;> rfl
+
 /-- **The facts of the run hold at the start**, for an image whose senders the
     validator has counted. -/
 theorem Starts.still (h : Starts im mode x)
@@ -377,6 +447,7 @@ theorem Starts.still (h : Starts im mode x)
     (attended : ∀ s ∈ im.host_states.val, HostArm.Attended im s.generators.val (HostArm.waitingOf s.pfc) ∧
       HostArm.turnsOf s.generators.val.length s.pfc = true)
     (issued : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, HostArm.IdsIssued im.nodes.val.length s.next_payload_seq.val g)
+    (boarded : ∀ s ∈ im.host_states.val, HostArm.Boarded s.generators.val (HostArm.scores s.tcp_receivers))
     (sent : HostArm.Segments im x.tcp_sent_segments) :
     HostArm.Still im x where
   image := h.image
@@ -422,6 +493,18 @@ theorem Starts.still (h : Starts im mode x)
     dsimp only
     rw [show s.pfc = H.pfc from congrArg (·.pfc) copy.1, show s.generators = H.generators from congrArg (·.generators) copy.1]
     exact attended H (List.mem_of_getElem? here)
+  boarded := by
+    refine ⟨fun {slot l o} at' other => ?_⟩
+    rw [h.senders, List.getElem?_map] at at'
+    obtain ⟨H, here, rfl⟩ := Option.map_eq_some_iff.mp at'
+    unfold HostArm.others at other
+    rw [List.getElem?_mapIdx] at other
+    obtain ⟨s, there, rfl⟩ := Option.map_eq_some_iff.mp other
+    obtain ⟨H', here', copy⟩ := h.host there
+    cases here.symm.trans here'
+    dsimp only
+    rw [show s.tcp_receivers = H.tcp_receivers from congrArg (·.tcp_receivers) copy.1]
+    exact boarded H (List.mem_of_getElem? here)
   form := h.form
   lists := h.lists
   issued := by
@@ -520,7 +603,8 @@ theorem Starts.still (h : Starts im mode x)
         generalize b.queues.val = k at queues ⊢
         induction queues with
         | nil => rfl
-        | cons one _ ih => exact congrArg₂ List.cons (by rw [one.1]) ih
+        | cons one _ ih => exact congrArg₂ List.cons (by
+        rw [one.1]; exact Prod.ext rfl (Prod.ext (by simp) (tuningOf_copied _ _))) ih
       exact congrArg₂ List.cons same ih
   sent := sent
 

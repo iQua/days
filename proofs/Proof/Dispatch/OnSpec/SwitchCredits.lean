@@ -55,17 +55,18 @@ def CreditTakes (via : Paths) (content : Nat → Nat → Option Content) (a : Ra
   ∃ q c time packet f v bytes arrived act, kept.queues = [q] ∧ creditOf q.pfc = some c ∧
     content a.payload.val a.target.val = some (time, packet) ∧ flowOf kept.net packet.flow = some f ∧
     kept.bytes = some v ∧ v.val[0]? = some bytes ∧ arrived.val = kept.arrived.val + 1 ∧
-    (QueueRole.policyOf q.drop_mark q.queue_capacity_packets).decide waiting.length bytes.val (QueueRole.packetOf packet)
+    (QueueRole.policyOf q.drop_mark q.queue_capacity_packets).decide waiting.length bytes.val (QueueRole.onEntry q.drop_mark packet)
       (QueueSpec.variate kept.net.seed.val a.target.val 0 a.payload.val) = some act ∧
     (∀ e ∈ res.children, e.kind = .txReady) ∧
-    if QueueSpec.kept act = true then ∃ place after charged monitors record,
+    if QueueSpec.kept act = true then ∃ place after charged monitors, ∃ record : SideRecords,
       Placed kept.net q after waiting packet a.key.time_ns place ∧ charged.val = bytes.val + packet.size_bytes.val ∧
       Tracked c.ingresses monitors (enteredOver kept.net (via packet.id) a.target q.egress_link f packet.kind) (Reserves packet.size_bytes) ∧
       res.nextState.serviceQueue = input.serviceQueue.insertIdx place a.payload.val ∧
       (a.payload.val ∈ res.nextState.marked ↔ mark = true ∨ act = .mark) ∧
       res.nextState.privateState.rest =
         { kept with queues := [{ after with pfc := withCredit q.pfc { c with ingresses := monitors } }], arrived := arrived
-                    bytes := some (v.set 0#usize charged), records := brought kept.records a.payload.val record }
+                    bytes := some (v.set 0#usize charged), records := brought kept.records a.payload.val record.1
+                    options := brought kept.options a.payload.val record.2 }
     else ∃ dropped, dropped.val = kept.dropped.val + 1 ∧ res.nextState.serviceQueue = input.serviceQueue ∧
       res.nextState.privateState.rest = { kept with arrived := arrived, dropped := dropped }
 
@@ -170,7 +171,8 @@ theorem releases_of {node : event.NodeId} {packet : image.PacketDescriptor} {w w
     all_goals simp only [CreditProof.routes, Option.mem_def, Option.some.injEq, forall_eq', and_self, reduceCtorEq, IsEmpty.forall_iff,
       implies_true, CreditSpec.Pool.release, CreditProof.pool, CreditProof.amount, Option.map_some, Option.map_none,
       show (0#u64).val = 0 from rfl, ← value, ← rest, ← sum]
-    all_goals split_ifs <;> simp_all <;> omega
+    all_goals split_ifs <;> simp_all
+    omega
 
 /-- The release at a monitor is the one of the credit specification. -/
 theorem returned_spec {monitors after : alloc.vec.Vec image.CreditIngressState} {node : event.NodeId} {incoming : Option event.LinkId}
@@ -218,8 +220,8 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {a : Raw} {seq : U64} {m
   {h : model.TransitionHandler}
 
 /-- A port has credits or pause frames, not both. -/
-theorem uncontrolled {q : image.SwitchQueueState} {c : image.CreditQueueState} (which : creditOf q.pfc = some c) : pfcOf q.pfc = none := by
-  rcases h : q.pfc with _ | (_ | _ | _ | _ | _) <;> simp_all [creditOf, pfcOf]
+theorem uncontrolled {q : image.SwitchQueueState} {c : image.CreditQueueState} (which : creditOf q.pfc = some c) : pfcOf q.pfc = none :=
+  credit_alone which
 
 /-- **Each packet at a credited switch port is a step of the queue policy, of the discipline and of the credits.** -/
 theorem credit_takes (port : OnSpec.Port a.key.time_ns.val input) (plain : Funded r.HPCC input.privateState.rest)
@@ -339,7 +341,8 @@ theorem chosen_paid {via : Paths} {kept : Kept} {queue : List Nat} {waiting : Li
   have open' : unpaused kept = fun _ => true := by
     funext d
     simp only [unpaused, one, uncontrolled which]; rfl
-  simp only [disciplined, one] at picks
+  have low : SwitchArm.headers kept = 0 := by simp only [SwitchArm.headers, one, high_paid which, List.length_nil]
+  simp only [disciplined, low, ne_eq, not_true_eq_false, ite_false, one] at picks
   rw [switched, (Policy.by_yes credit).2.1]
   cases head : servesHead q with
   | true =>
@@ -394,7 +397,7 @@ theorem credit_sends (port : OnSpec.Port a.key.time_ns.val input) (plain : Funde
   obtain ⟨s, d, arr, next, leaves, _, _, rfl⟩ := pick
   have one : p.rest.queues = [q0] := one
   have credit : onCredit p.rest = true := credit
-  have settled := leaves.handed.2
+  have settled := leaves.handed.2.2
   rw [leaves.parent] at settled
   have settled : (credits (HostArm.pathsOf r.values.chosen) p.rest p.waiting i a).isSome = true := by
     change (switched _).owes _ _ _ _ at settled

@@ -21,18 +21,27 @@ def update (rank : Vec U64) : TrafficKind → TrafficKind
 
 variable {recorded sorted : List RoceTrafficKey} {rank : Vec U64}
 
+private theorem addressed {k : TrafficKind} (present : (trafficKind recorded k).isSome) :
+    ∀ i, slot k = some i → i < recorded.length := by
+  intro i eq
+  cases k <;> simp only [slot, Option.some.injEq] at eq
+  all_goals try contradiction
+  subst i
+  simp only [trafficKind, Option.isSome_map] at present
+  obtain ⟨_, selected⟩ := Option.isSome_iff_exists.mp present
+  exact (List.getElem?_eq_some_iff.mp (Option.filter_eq_some_iff.mp selected).1).choose
+
 private theorem remap_one
     (ranking : RankSpec.Ranking roceWords recorded sorted (rank.val.map (·.val)))
-    (k : TrafficKind) (valid : (trafficKind recorded k).isSome) :
+    (k : TrafficKind) (valid : ∀ i, slot k = some i → i < recorded.length) :
     remap k rank.deref = ok (update rank k) ∧
     slot (update rank k) = (slot k).bind (fun i => (rank.val.map (·.val))[i]?) ∧
     trafficKind sorted (update rank k) = trafficKind recorded k := by
   cases k with
   | Constant => exact ⟨rfl, rfl, rfl⟩
-  | Tcp t => cases t <;> exact ⟨rfl, rfl, rfl⟩
+  | Tcp t sack => cases t <;> cases sack <;> exact ⟨rfl, rfl, rfl⟩
   | Roce i =>
-    simp only [trafficKind, Option.isSome_map] at valid
-    obtain ⟨key, found⟩ := Option.isSome_iff_exists.mp valid
+    have found := List.getElem?_eq_getElem (valid i.val rfl)
     obtain ⟨_, at_i, at_j, _⟩ := ranking.lookup _ _ found
     rw [List.getElem?_map] at at_i
     obtain ⟨j, value, rfl⟩ := Option.map_eq_some_iff.mp at_i
@@ -54,7 +63,7 @@ theorem traffic_update
     (t : TrafficKey) (valid : (traffic recorded t).isSome) :
     traffic sorted { t with kind := update rank t.kind } = traffic recorded t := by
   simp only [traffic, Option.isSome_map] at valid
-  simp only [traffic, (remap_one ranking t.kind valid).2.2]
+  simp only [traffic, (remap_one ranking t.kind (addressed valid)).2.2]
 
 variable {D : Type}
 
@@ -78,7 +87,7 @@ private theorem rewrite_from (get : D → TrafficKey) (put : D → TrafficKind �
     (ranking : RankSpec.Ranking roceWords recorded sorted (rank.val.map (·.val)))
     (s : Slice D) (i : Usize) (done todo : List D)
     (state : s.val = done ++ todo) (index : i.val = done.length)
-    (valid : ∀ d ∈ todo, (traffic recorded (get d)).isSome) :
+    (valid : ∀ d ∈ todo, ∀ j, slot (get d).kind = some j → j < recorded.length) :
     ∃ out, loop s rank i = ok out ∧
       out.val = done ++ todo.map (rewrite get put rank) := by
   induction todo generalizing done s i with
@@ -101,9 +110,7 @@ private theorem rewrite_from (get : D → TrafficKey) (put : D → TrafficKind �
       rw [← List.getElem?_eq_getElem idx, state, index,
         List.getElem?_append_right (Nat.le_refl _), Nat.sub_self]
       rfl
-    have present := valid d List.mem_cons_self
-    simp only [traffic, Option.isSome_map] at present
-    have mapped := (remap_one ranking _ present).1
+    have mapped := (remap_one ranking (get d).kind (valid d List.mem_cons_self)).1
     obtain ⟨next, add, val⟩ := Protocols.success
       (Usize.add_spec (x := i) (y := 1#usize) (by scalar_tac))
     change next.val = i.val + 1 at val
@@ -125,13 +132,14 @@ def getSlot (get : D → TrafficKey) (d : D) : Option Nat := slot (get d).kind
 def fields (get : D → TrafficKey) (put : D → TrafficKind → D) (d : D) : D :=
   put d (erase (get d).kind)
 
-/-- Preserve all fields other than the slot, including declaration order. -/
-theorem rewrite_loop (get : D → TrafficKey) (put : D → TrafficKind → D)
+/-- Every declaration with an in-bounds RoCE slot can be rewritten. This
+includes SACK and PLB keys without a fixed-route manifest. -/
+theorem rewrite_slots (get : D → TrafficKey) (put : D → TrafficKind → D)
     (getPut : ∀ d k, (get (put d k)).kind = k)
     (putPut : ∀ d k j, put (put d k) j = put d j)
     (loop : Slice D → Vec U64 → Usize → Result (Slice D)) (step : Step get put loop)
     (ranking : RankSpec.Ranking roceWords recorded sorted (rank.val.map (·.val)))
-    (s : Slice D) (valid : ∀ d ∈ s.val, (traffic recorded (get d)).isSome) :
+    (s : Slice D) (valid : RankSpec.Valid (getSlot get) recorded s.val) :
     ∃ out, loop s rank 0#usize = ok out ∧ out.val = s.val.map (rewrite get put rank) ∧
       RankSpec.Rewritten (getSlot get) (fields get put) (rank.val.map (·.val)) s.val out.val := by
   obtain ⟨out, run, result⟩ := rewrite_from get put loop step ranking s 0#usize [] s.val
@@ -146,24 +154,27 @@ theorem rewrite_loop (get : D → TrafficKey) (put : D → TrafficKind → D)
   · rw [result, List.map_map]
     apply List.map_congr_left
     intro d mem
-    have present := valid d mem
-    simp only [traffic, Option.isSome_map] at present
     simp only [Function.comp_apply, getSlot, rewrite, getPut]
-    exact (remap_one ranking _ present).2.1
+    exact (remap_one ranking (get d).kind (valid d mem)).2.1
 
 theorem valid_slots (get : D → TrafficKey) (ds : List D)
     (valid : ∀ d ∈ ds, (traffic recorded (get d)).isSome) :
     RankSpec.Valid (getSlot get) recorded ds := by
-  intro d mem i eq
+  intro d mem
   have present := valid d mem
   simp only [traffic, Option.isSome_map] at present
-  unfold getSlot at eq
-  cases h : (get d).kind <;> rw [h] at eq present <;> simp only [slot, Option.some.injEq] at eq
-  all_goals try contradiction
-  subst i
-  simp only [trafficKind, Option.isSome_map] at present
-  obtain ⟨_, found⟩ := Option.isSome_iff_exists.mp present
-  exact (List.getElem?_eq_some_iff.mp found).choose
+  exact addressed present
+
+/-- The manifest's decoding condition supplies the required slot bounds. -/
+theorem rewrite_loop (get : D → TrafficKey) (put : D → TrafficKind → D)
+    (getPut : ∀ d k, (get (put d k)).kind = k)
+    (putPut : ∀ d k j, put (put d k) j = put d j)
+    (loop : Slice D → Vec U64 → Usize → Result (Slice D)) (step : Step get put loop)
+    (ranking : RankSpec.Ranking roceWords recorded sorted (rank.val.map (·.val)))
+    (s : Slice D) (valid : ∀ d ∈ s.val, (traffic recorded (get d)).isSome) :
+    ∃ out, loop s rank 0#usize = ok out ∧ out.val = s.val.map (rewrite get put rank) ∧
+      RankSpec.Rewritten (getSlot get) (fields get put) (rank.val.map (·.val)) s.val out.val := by
+  exact rewrite_slots get put getPut putPut loop step ranking s (valid_slots get _ valid)
 
 /-- When there is no table and all references resolve, no slot is present. -/
 theorem no_slots (get : D → TrafficKey) (put : D → TrafficKind → D) (ds : List D)

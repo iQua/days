@@ -46,8 +46,8 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {a : Raw} {mark : Bool} 
     and waits for bytes, and its record after the step has the old counters. -/
 theorem segment_not_counted (on : a.kind = .RemoteArrival) {packet : image.PacketDescriptor} {header : image.TcpDataHeader}
     (brought : Brings r.values.content a packet) (data : packet.kind = .TcpData header) {position : Nat} {t t' : image.TcpReceiverState}
-    (before : input.privateState.rest.state.tcp_receivers.val[position]? = some t)
-    (after : res.nextState.privateState.rest.state.tcp_receivers.val[position]? = some t')
+    (before : (tcpRows input.privateState.rest.state.tcp_receivers).val[position]? = some t)
+    (after : (tcpRows res.nextState.privateState.rest.state.tcp_receivers).val[position]? = some t')
     (moves : t.next_expected_sequence.val < t'.next_expected_sequence.val) {p : Nat} {s s' : image.CollectiveStage}
     (stage : input.privateState.rest.state.stages.val[p]? = some (some s)) (inside : p < input.privateState.rest.state.generators.val.length)
     (staged : ¬Unstaged r.net) (lists : packet.flow ∈ parents r.net.stage_joins.deref s.dependencies.inbound)
@@ -58,12 +58,21 @@ theorem segment_not_counted (on : a.kind = .RemoteArrival) {packet : image.Packe
   cases arrival_rows on brought row with
   | tcpSegment _ flat => exact staged flat
   | stagedSegment _ _ row =>
-    obtain ⟨q, _, flow, place, u, u', number, n, advance, total, next, sourced, i, c, ms, came, _, _, there, _, _, reception, _, _, _, _, _, _, feeds, follows⟩ := row
+    obtain ⟨q, _, flow, place, u, u', number, n, advance, table', answer, blocks, total, next, sourced, i, c, ms,
+      came, _, _, there, _, _, takes, _, _, _, _, _, feeds, follows⟩ := row
     cases came.once brought
-    have grown : u'.next_expected_sequence.val = u.next_expected_sequence.val + advance := reception.2.2.2.2
+    have changeRow : tcpRows table' = (tcpRows input.privateState.rest.state.tcp_receivers).set place u' ∧
+        u'.next_expected_sequence.val - u.next_expected_sequence.val = advance := by
+      cases takes with
+      | plain _ reception _ =>
+        exact ⟨by cases input.privateState.rest.state.tcp_receivers <;> rfl, by rw [reception.2.2.2.2]; omega⟩
+      | sack _ merged _ _ =>
+        obtain ⟨_, _, _, _, _, old, _, before', after', _, rfl⟩ := merged
+        exact ⟨by rw [old]; rfl, by rw [before'.edge, after'.edge]⟩
+    obtain ⟨rows, grown⟩ := changeRow
     rw [follows.rest] at after stage'
-    have after : (input.privateState.rest.state.tcp_receivers.set place u').val[position]? = some t' := after
-    rw [Slice.set_val_eq] at after
+    change (tcpRows (rescored c.port.boards table')).val[position]? = some t' at after
+    rw [tcpRows_rescored, rows, Slice.set_val_eq] at after
     have eq : place.val = position := by
       by_contra ne
       rw [List.getElem?_set_ne ne, before] at after

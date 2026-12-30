@@ -13,7 +13,7 @@ open Aeneas Aeneas.Std Result RustTime
 open StoreProof (StoreInv storeMap payloadOf Orders residentInst copyInst)
 
 /-- The packet that a sent segment becomes in the store. -/
-def extra (d : image.PacketDescriptor) : scalar.ResidentPacket := ⟨d, none, 0#u64, false⟩
+def extra (d : image.PacketDescriptor) : scalar.ResidentPacket := ⟨d, none, 0#u64, 0#u32, false⟩
 
 /-- The first segment of the list with the id `k`. -/
 def named (l : List image.PacketDescriptor) (k : Nat) : Option image.PacketDescriptor := l.find? fun d => d.id.val = k

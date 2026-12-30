@@ -8,7 +8,7 @@ import Proof.Dispatch.Library
 namespace LocalProof
 
 open Aeneas Aeneas.Std Result RustTime DispatchProof
-open DispatchProof.SwitchArm (packets)
+open DispatchProof.SwitchArm (packets saved)
 open DispatchProof.Completion (bound same sink)
 
 variable {n : Node} {A : Owned} {o : State × State} {g l : State}
@@ -137,31 +137,35 @@ end card
 
 /-! ## The handler -/
 
-@[agree] theorem host_tx_complete_agree {S : Bool} {parent children} (T : Twin n A o g l) (over : A.ends parent.payload.val) (first : l.packets = o.2.packets) (on : S = o.1.spray.isSome) :
+@[agree] theorem host_tx_complete_agree {S : Bool} {parent children} (T : Twin n A o g l) (over : A.ends parent.payload.val) (first : l.packets = o.2.packets) (on : S = o.1.spray.isSome)
+    (single : saved g.packets parent.payload.val ≠ 0#u32 → sent (packets g parent.payload.val) = 1) :
     Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2)
       (scalar.host.TransitionState.host_tx_complete S g n parent children)
       (scalar.host.TransitionState.host_tx_complete S l n parent children) := by
   unfold scalar.host.TransitionState.host_tx_complete
   walk
+  exact single ‹_›
 
 section
 variable {S : Bool} {parent : event.Event} {children c c' : alloc.vec.Vec event.Event} {m : Node} {g' l' k k' : State}
 
 /-- **A completion at host `n` does the same on the state of its worker**: the same events, the same
-    records, and the worker's state is still the part of the serial state. -/
+    records, and the worker's state is still the part of the serial state. `single`: a packet with a saved length has one transmission. -/
 theorem host_tx_complete_same (P : Part n g l) (on : S = g.spray.isSome)
+    (single : saved g.packets parent.payload.val ≠ 0#u32 → sent (packets g parent.payload.val) = 1)
     (serial : scalar.host.TransitionState.host_tx_complete S g n parent children = ok (.Ok (), g', c))
     (local' : scalar.host.TransitionState.host_tx_complete S l n parent children = ok (.Ok (), l', c')) :
     c = c' ∧ Twin n (.finishes parent.payload) (g, l) g' l' :=
-  (host_tx_complete_agree (P.twin (.finishes _) fun _ h => h.elim) rfl rfl on _ _ serial local' _ _ rfl rfl).symm
+  (host_tx_complete_agree (P.twin (.finishes _) fun _ h => h.elim) rfl rfl on single _ _ serial local' _ _ rfl rfl).symm
 
 /-- **A completion at another host keeps the part of `n`.** -/
 theorem host_tx_complete_elsewhere (P : Part n g l) (Q : Part m g k) (on : S = g.spray.isSome) (apart : Apart m n)
     (share : ∀ p, sent (packets l p) + sent (packets k p) ≤ sent (packets g p))
+    (single : ∀ p, saved g.packets p ≠ 0#u32 → sent (packets g p) = 1)
     (serial : scalar.host.TransitionState.host_tx_complete S g m parent children = ok (.Ok (), g', c))
     (local' : scalar.host.TransitionState.host_tx_complete S k m parent children = ok (.Ok (), k', c')) :
     Part n g' l :=
-  (host_tx_complete_same Q on serial local').2.keeps P apart share (fun _ h => h.elim) fun _ h => h.elim
+  (host_tx_complete_same Q on (single _) serial local').2.keeps P apart share (fun _ h => h.elim) (fun _ h => h.elim) single
 
 end
 

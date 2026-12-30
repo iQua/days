@@ -13,14 +13,31 @@ namespace NvlsWitness
 
 open Aeneas Aeneas.Std NvlsProof NvlsSpec
 
+private def tagOf (t : RustNvls.image.RendezvousStage) : RustRecursive.image.RendezvousStage :=
+  { task := t.task, slots := t.slots, consumes := t.consumes
+    connection := t.connection, chunk := t.chunk }
+
+private def record (s : Stage) : RecursiveProof.Stage :=
+  { collective_id := s.collective_id, algorithm := s.algorithm, channel := s.channel
+    group_size := s.group_size, declared_total_bytes := s.declared_total_bytes
+    rank := s.rank, phase := s.phase, step := s.step
+    chunk_policy := s.chunk_policy, channel_policy := s.channel_policy
+    chunk_offset_bytes := s.chunk_offset_bytes, chunk_bytes := s.chunk_bytes
+    rendezvous := s.rendezvous.map tagOf }
+
+private theorem record_injective : Function.Injective record := by
+  intro x y same
+  have tags : x.rendezvous = y.rendezvous := by
+    have eq : x.rendezvous.map tagOf = y.rendezvous.map tagOf :=
+      congrArg RustRecursive.image.CollectiveStageIdentity.rendezvous same
+    apply Option.map_injective _ eq
+    intro a b h
+    cases a; cases b; cases h; rfl
+  cases x; cases y; cases tags; cases same; rfl
+
 def roleOf : Kind → List Nat
   | .timer id rank size duration => [1,id.val,size.val,rank.val,duration.val]
-  | .wire s => RecursiveWitness.roleOf
-      { collective_id := s.collective_id, algorithm := s.algorithm, channel := s.channel
-        group_size := s.group_size, declared_total_bytes := s.declared_total_bytes
-        rank := s.rank, phase := s.phase, step := s.step
-        chunk_policy := s.chunk_policy, channel_policy := s.channel_policy
-        chunk_offset_bytes := s.chunk_offset_bytes, chunk_bytes := s.chunk_bytes }
+  | .wire s => RecursiveWitness.roleOf (record s)
 
 theorem roleOf_injective : Function.Injective roleOf := by
   intro lhs rhs eq
@@ -29,11 +46,7 @@ theorem roleOf_injective : Function.Injective roleOf := by
     cases rhs with
     | timer => simp [roleOf,RecursiveWitness.roleOf] at eq
     | wire y =>
-      have same := RecursiveWitness.roleOf_injective eq
-      cases x
-      cases y
-      cases same
-      rfl
+      exact congrArg Kind.wire (record_injective (RecursiveWitness.roleOf_injective eq))
   | timer id rank size duration =>
     cases rhs with
     | wire => simp [roleOf,RecursiveWitness.roleOf] at eq
@@ -127,7 +140,7 @@ theorem observed_role {p : Profile} {a : Rail} {hosts : List Nat} {e : Action} {
     cases e <;> first | rfl | contradiction
   · have ok := stageOf_matches v he (Bool.eq_false_iff.mpr timer) 0#u64 width (by rwa [hw])
     rw [ite_eq_right timer]
-    simp only [roleOf,RecursiveWitness.roleOf,ok.size,ok.total,ok.rank,ok.channel,
+    simp only [roleOf,record,RecursiveWitness.roleOf,ok.size,ok.total,ok.rank,ok.channel,
       ok.step,ok.offset,ok.bytes,hw]
     cases e <;> first | rfl | contradiction
 

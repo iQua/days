@@ -28,6 +28,12 @@ checkpoints.
 
 ## Enqueue and service
 
+The admission results below use the ordinary queue decision. With
+trimming, the [queue proof](../Queue/High.lean) handles a precomputed
+decision and the [trim proof](../Trim/Switch.lean) covers high service.
+A high packet consumes no turn of the data discipline. The SP checker
+describes one queue, so the runner omits its certificate under trimming.
+
 - `rank_refines` accepts any split of the physical payload deque into
   two slices in order, with a combined length fitting usize. The
   read-only indexed or general store lookup must resolve the flow for

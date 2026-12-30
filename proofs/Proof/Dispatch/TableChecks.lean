@@ -128,7 +128,9 @@ private theorem queues_quiet {queues : Slice image.SwitchQueueState} (n : Nat) :
     obtain ⟨o, state, run⟩ := bound run
     have view : o = intOf p.pfc := by
       unfold image.SwitchQueueState.int_state at state
-      rcases h : p.pfc with _ | (_ | _ | _ | _ | _) <;> simp only [h] at state <;> cases same state <;> rfl
+      rcases h : p.pfc with _ | (_ | _ | _ | _ | _ | _ | port) <;> simp only [h] at state
+      case some.Sack => rcases port with ⟨_, _, _ | _, _⟩ <;> simp only [core.option.Option.as_deref, core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref, lift, bind_ok] at state <;> cases same state <;> rfl
+      all_goals cases same state; rfl
     split at run
     · simp at run
     rename_i quiet

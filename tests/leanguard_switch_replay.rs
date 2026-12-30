@@ -292,3 +292,93 @@ fn replay_keeps_wire_ce_separate_from_tcp_sender_ledger() {
         "resident packet 463",
     );
 }
+
+#[test]
+#[ignore = "requires days_mechanisms_check with grant and chunk phases"]
+fn replay_grants_and_chunks_across_a_cut() {
+    let c = Capture::new("configs/collective_rendezvous.toml", &[Some(4001), None]);
+    let path = c.root.path().join("routing.csv");
+    let routing = fs::read_to_string(&path).unwrap();
+    for bad in ["3;0;8;0;0;0", "3;0;6;1;0;0"] {
+        fs::write(&path, routing.replacen("3;0;6;0;0;0", bad, 1)).unwrap();
+        c.check(&c.windows, Some("collective_stage"));
+    }
+}
+
+#[test]
+#[ignore = "needs days_mechanisms_check with PLB support"]
+fn replay_checks_the_plb_label_even_when_the_route_is_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("pair.toml");
+    let pair = include_str!("../configs/roce/plb.toml");
+    // The two hosts share a leaf. All 20-bit labels select the same path.
+    fs::write(
+        &config,
+        pair.replace("hosts_per_edge = 1", "hosts_per_edge = 2")
+            .replace("[[0, 5]]", "[[0, 1]]"),
+    )
+    .unwrap();
+    for (i, scenario) in [config, PathBuf::from("configs/roce/plb.toml")]
+        .iter()
+        .enumerate()
+    {
+        let log = dir.path().join(i.to_string());
+        let run = Command::new(env!("CARGO_BIN_EXE_leanguard-run"))
+            .args(["--config"])
+            .arg(scenario)
+            .arg("--log-path")
+            .arg(&log)
+            .args(["--checker-dir", "lean/.lake/build/bin"])
+            .output()
+            .unwrap();
+        let output = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            run.status.success(),
+            "{output} {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        for name in ["fifo", "taildrop", "plb"] {
+            assert!(
+                output.contains(&format!("days_mechanisms_check:{name}")),
+                "{output}"
+            );
+        }
+        let file = log.join("plb_events.csv");
+        let csv = fs::read_to_string(&file).unwrap();
+        let mut rdr = csv::Reader::from_reader(csv.as_bytes());
+        let header = rdr.headers().unwrap().clone();
+        let col = |s: &str| header.iter().position(|h| h == s).unwrap();
+        let records: Vec<_> = rdr.records().map(Result::unwrap).collect();
+        for (kind, field, error) in [
+            ("send", "label", "label"),
+            ("reply", "label", "label"),
+            ("reply", "switch_path", "path"),
+            ("end", "moves", "counters"),
+        ] {
+            let mut rows = records.clone();
+            let row = rows.iter_mut().find(|r| &r[col("kind")] == kind).unwrap();
+            let mut cells: Vec<_> = row.iter().map(str::to_owned).collect();
+            let pos = col(field);
+            cells[pos] = if field == "switch_path" {
+                "999".into()
+            } else {
+                (cells[pos].parse::<u64>().unwrap() ^ 1).to_string()
+            };
+            *row = csv::StringRecord::from(cells);
+            let mut writer = csv::Writer::from_path(&file).unwrap();
+            writer.write_record(&header).unwrap();
+            for row in rows {
+                writer.write_record(&row).unwrap();
+            }
+            writer.flush().unwrap();
+            let bad = Command::new("lean/.lake/build/bin/days_mechanisms_check")
+                .arg("plb")
+                .arg(&file)
+                .output()
+                .unwrap();
+            assert_eq!(bad.status.code(), Some(1));
+            let reason = String::from_utf8_lossy(&bad.stderr);
+            assert!(reason.contains(error), "{reason}");
+        }
+    }
+}

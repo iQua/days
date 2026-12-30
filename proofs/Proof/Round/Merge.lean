@@ -8,7 +8,7 @@ are still the same serial state. Fewer messages are on the way. -/
 namespace RoundProof
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor EventProof FelProof FelProof.Live DispatchProof LocalProof
-open DispatchProof.SwitchArm (packets)
+open DispatchProof.SwitchArm (packets saved)
 open DispatchProof.Completion (choiceOf)
 
 variable {m : Mark} {left : Nat → Prop} {pin : Node → Nat → Prop} {o : State × (Node → State)} {g : State} {es : List Event}
@@ -64,22 +64,22 @@ theorem Chosen.view {cs : List scalar.SprayPacketEntry} {l l' : State} (C : Chos
 
 /-- What the packets and events leave, if the worker has none of the packets. -/
 theorem Enters.view {x y : Seat} (E : Enters m fs x y) (once : (fs.map (·.packet.id.val)).Nodup) (new : ∀ f ∈ fs, packets x.state f.packet.id.val = none)
-    (stored : Stored x.state) : y.state = { x.state with packets := y.state.packets } ∧ Stored y.state ∧
+    (stored : Stored x.state) : y.state = { x.state with packets := y.state.packets } ∧ Stored y.state ∧ (∀ q, saved y.state.packets q = saved x.state.packets q) ∧
       (∀ f ∈ fs, packets y.state f.packet.id.val = some ⟨f.packet, none, ⟨0, false⟩⟩) ∧
       (∀ q, q ∉ fs.map (·.packet.id.val) → packets y.state q = packets x.state q) ∧
       (∀ e, e ∈ y.events ↔ e ∈ fs.map (Mail.shown m) ∨ e ∈ x.events) ∧
       (CanonicalPending x.events → ((fs.map (Mail.shown m)).map Event.key).Nodup → (∀ e ∈ fs.map (Mail.shown m), ∀ e' ∈ x.events, e.key ≠ e'.key) → CanonicalPending y.events) := by
   induction E with
-  | nil x => exact ⟨rfl, stored, fun _ h => absurd h List.not_mem_nil, fun _ _ => rfl, fun e => by simp, fun h _ _ => h⟩
+  | nil x => exact ⟨rfl, stored, fun _ => rfl, fun _ h => absurd h List.not_mem_nil, fun _ _ => rfl, fun e => by simp, fun h _ _ => h⟩
   | @cons f fs x l y one more ih =>
     obtain ⟨ps, rfl, does⟩ := one
-    obtain ⟨inv, now⟩ := does stored
+    obtain ⟨inv, now, lengths⟩ := does stored
     have now : ∀ q, packets { x.state with packets := ps } q = _ := now
     rw [List.map_cons, List.nodup_cons] at once
-    obtain ⟨frame, inv₂, new₂, old, events, order⟩ := ih once.2 (fun h mem => (now _).trans (by
+    obtain ⟨frame, inv₂, lengths₂, new₂, old, events, order⟩ := ih once.2 (fun h mem => (now _).trans (by
       rw [ite_eq_right]; · exact new h (List.mem_cons_of_mem _ mem)
       exact fun eq => once.1 (List.mem_map.mpr ⟨h, mem, eq.1⟩))) inv
-    refine ⟨by rw [frame], inv₂, fun h mem => ?_, fun q out => ?_, fun e => ?_, fun canon keys apart => ?_⟩
+    refine ⟨by rw [frame], inv₂, fun q => (lengths₂ q).trans (lengths q), fun h mem => ?_, fun q out => ?_, fun e => ?_, fun canon keys apart => ?_⟩
     · rcases List.mem_cons.mp mem with rfl | mem
       · rw [old _ once.1]; exact (now _).trans (ite_eq_left ⟨rfl, new h List.mem_cons_self⟩)
       · exact new₂ h mem
@@ -138,7 +138,7 @@ theorem Whole.merge {y : Seat} (W : Whole m left pin o g es (fs ++ rest) x) (S :
     obtain ⟨f, mem, eq⟩ := (listed c).mp mem
     rw [P.sprays.both]; exact (choice f mem c eq).2) P.sprays.lstore
   have packs : packets l = packets (x n).state := by rw [frame]
-  obtain ⟨frame₂, inv₂, enter, stay, events, order⟩ := enters.view (names ▸ single) (fun f mem => by
+  obtain ⟨frame₂, inv₂, lengths, enter, stay, events, order⟩ := enters.view (names ▸ single) (fun f mem => by
     change packets l _ = none; rw [packs, named f mem]; exact lacks f mem) (by unfold Stored; rw [frame]; exact P.lstore)
   rw [names] at stay
   change ∀ q, _ → packets y.state q = packets l q at stay
@@ -168,6 +168,7 @@ theorem Whole.merge {y : Seat} (W : Whole m left pin o g es (fs ++ rest) x) (S :
       refine { P with
         sprays := ⟨some'.trans P.sprays.both, P.sprays.store, inv, P.sprays.lack, fun q => ?_, fun f h => (flows f).trans (P.sprays.flows f h)⟩
         lstore := inv₂
+        bare := fun q => (lengths q).trans ((congrArg (saved · q) (show l.packets = (x k).state.packets by rw [frame])).trans (P.bare q))
         held := fun q => ⟨fun z h => ?_, fun w => ?_⟩
         rests := fun q mem => (P.rests q mem).imp fun z h => ⟨keep q z h.1, h.2⟩ }
       · change picked l.spray q = if packets y.state q = none then none else _
@@ -191,7 +192,7 @@ theorem Whole.merge {y : Seat} (W : Whole m left pin o g es (fs ++ rest) x) (S :
         rcases cases' q with ⟨f, mem', rfl, at'⟩ | ⟨_, same⟩
         · cases at'.symm.trans h
           obtain ⟨_, _, z, there, eq, alive, _⟩ := W.flies.2 f (inside mem')
-          exact ⟨z, there, ⟨⟨f.packet.ecn_marked, by rw [eq], fun h => by rw [eq]; exact h⟩, Nat.zero_le _, fun _ => ⟨eq, alive⟩⟩⟩
+          exact ⟨z, there, ⟨fun no => absurd rfl no, Nat.zero_le _, fun _ => ⟨eq, alive⟩⟩⟩
         · exact (P.held q).copy z (same.symm.trans h)
       · obtain ⟨a, b, one, two, more⟩ := (P.held q).waits w
         exact ⟨a, b, one, keep q b two, more⟩

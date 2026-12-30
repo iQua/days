@@ -62,7 +62,7 @@ theorem swiftReplies.feedback {sent : Sent} {carried : Carried} {k input a plan 
 
 variable {image : SimulationImage (family (Role Kept))} {A Y : Type} {d : Driver A Rust Y}
   {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop} {SPRAY : Bool}
-  {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
+  {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)}
   {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept} {body : Body (family (Role Kept))}
 
 /-- The packet of an arrival is stored, and it is the one that was sent. -/

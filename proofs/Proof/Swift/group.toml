@@ -3,6 +3,7 @@ types = "Types"
 imports = [
   "Proof.Swift.Frame",
   "Proof.Swift.Reply",
+  "Proof.Swift.Plb",
   "Proof.Swift.State",
   "Proof.Swift.Witness",
 ]
@@ -10,6 +11,9 @@ checks = [
   { test = "swift_witness", expect = ["PASS 10 Swift witness checks"] },
 ]
 results = [
+  "SwiftProof.reply_frontier",
+  "SwiftProof.plb_window_bound",
+  "SwiftProof.plb_event_refines",
   "SwiftSpec.flowScaleDelay_zero",
   "SwiftSpec.flowScaleDelay_at_min",
   "SwiftSpec.flowScaleDelay_at_max",
@@ -89,6 +93,7 @@ results = [
   "SwiftProof.validate_sender_config_sound",
   "SwiftProof.validate_sender_timers_sound",
   "SwiftProof.validate_sender_state_sound",
+  "SwiftProof.receiver_ack_cadence",
   "SwiftProof.validate_receiver_state_sound",
   "SwiftProof.validate_packet_sound",
   "SwiftProof.state_spec",

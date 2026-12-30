@@ -1,4 +1,4 @@
-import Proof.Accept.Flags
+import Proof.Accept.Handlers
 import Proof.Dispatch.WholeRun
 import Proof.Dispatch.Vouched
 
@@ -31,66 +31,22 @@ def Paused (im : Image) : Prop :=
 theorem Paused.either (p : Paused im) : Creditless im ∨ Pauseless im :=
   p.imp credit_none fun none' s mem q inQ => pausing_none (none' s mem) q (by simpa using inQ)
 
-/-- `spray::plan` accepted the spray plan, if the image has one. -/
-def Planned (im : Image) : Prop := ∀ plan, im.spray = some plan → validate.spray.plan im plan = ok (.Ok ())
-
-/-- **An accepted spray plan** is in an image without Swift and without HPCC, with a valid configuration, a size that the tables hold, a valid shape,
-    and an entry for each host and each flow. -/
-theorem plan_checked {plan : spray.SprayImage} (run : validate.spray.plan im plan = ok (.Ok ())) :
-    scalar.image_has_swift im = ok false ∧ scalar.image_has_hpcc im = ok false ∧ spray.config_valid plan.config = ok true ∧
-      validate.spray.plan_fits plan.fabric.param_b plan.packet_choices.len = ok true ∧ spray.fabric_shape_valid plan.fabric = ok true ∧
-      plan.fabric.host_switch.val.length = im.host_states.val.length ∧ plan.flows.val.length = im.flows.val.length := by
-  unfold validate.spray.plan at run
-  obtain ⟨swift, one, run⟩ := bound run
-  cases swift with
-  | true => simp at run
-  | false =>
-  obtain ⟨hpcc, two, run⟩ := bound run
-  cases hpcc with
-  | true => simp at run
-  | false =>
-  obtain ⟨valid, three, run⟩ := bound run
-  cases valid with
-  | false => simp at run
-  | true =>
-  obtain ⟨fits, four, run⟩ := bound run
-  cases fits with
-  | false => simp_all
-  | true =>
-  obtain ⟨shape, five, run⟩ := bound run
-  cases shape with
-  | false => simp at run
-  | true =>
-  refine ⟨one, two, three, four, five, ?_⟩
-  by_cases hosts : plan.fabric.host_switch.val.length = im.host_states.val.length <;>
-    by_cases flows : plan.flows.val.length = im.flows.val.length <;>
-      simp_all [UScalar.neq_to_neq_val]
-
 /-- For the images of this folder, whose fabrics have up to four links in a row. -/
 theorem four_fit : ¬Usize.max < 4 := by
   have : 2 ^ 32 ≤ 2 ^ System.Platform.numBits := by cases System.Platform.numBits_eq <;> simp_all
   simp only [Usize.max, Usize.numBits, UScalarTy.numBits]
   omega
 
-theorem plan_accepted_of {plan : spray.SprayImage} (swift : scalar.image_has_swift im = ok false) (hpcc : scalar.image_has_hpcc im = ok false)
+theorem plan_accepted_of {plan : spray.SprayImage} {labels : Bool} (has : image.SimulationImage.has_plb im = ok labels)
+    (without : labels = false → scalar.image_has_swift im = ok false ∧ plan.config.mode ≠ .Static)
+    (credit : labels = true → device_pfc.image_has_credit im = ok false) (hpcc : scalar.image_has_hpcc im = ok false)
     (valid : spray.config_valid plan.config = ok true) (fits : validate.spray.plan_fits plan.fabric.param_b plan.packet_choices.len = ok true)
     (shape : spray.fabric_shape_valid plan.fabric = ok true) (size : plan.fabric.host_switch.len = im.host_states.len)
     (listed : plan.flows.len = im.flows.len) : validate.spray.plan im plan = ok (.Ok ()) := by
-  simp [validate.spray.plan, swift, hpcc, valid, fits, shape, size, listed]
-
-/-- **An image that `hpcc::alone` accepted** has no selective recovery and no Swift, if it has HPCC. -/
-theorem alone_checked {used : Bool} (run : validate.hpcc.alone im = ok (.Ok used)) (on : scalar.image_has_hpcc im = ok true) :
-    im.host_states.val.any (·.roce_selective.isSome) = false ∧ scalar.image_has_swift im = ok false := by
-  unfold validate.hpcc.alone at run
-  simp only [on, bind_ok, ↓reduceIte] at run
-  obtain ⟨selective, one, run⟩ := bound run
-  cases selective with
-  | true => simp at run
-  | false =>
-  obtain ⟨swift, two, run⟩ := bound run
-  cases swift with
-  | true => simp at run
-  | false => exact ⟨selective_none one, two⟩
+  obtain ⟨⟨mode, _, _, _⟩, _, _, _⟩ := plan
+  cases labels with
+  | true => simp_all [validate.spray.plan]
+  | false => cases mode <;> simp_all [validate.spray.plan]
 
 /-! ## Packets -/
 

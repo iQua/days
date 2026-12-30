@@ -1,3 +1,4 @@
+import Proof.Dispatch.ArrivalRoute
 import Proof.Dispatch.StageStarts
 import Proof.Dispatch.HostAnswer
 import Proof.Dispatch.TcpTimeoutArm
@@ -81,6 +82,8 @@ structure Told (SPRAY : Bool) (x y : Rust) (node : image.NodeDescriptor) (a : Ra
   port : c.port = TcpBurst.portOf (TcpTimeout.sends s) y (c.host s q last)
   notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments (ms.flatMap Begun.burst)
   issued : (boardOf x s i noCauses).Ids x.image.nodes.val.length → c.Ids x.image.nodes.val.length
+  /-- The senders still agree with their scoreboards. -/
+  agreed : Boarded s.generators.val (scores s.tcp_receivers) → Boarded c.senders.val (scores (c.host s q last).tcp_receivers)
   injects : DrawsAll x y (drawing SPRAY (ms.flatMap Begun.burst))
   writes : Writes a s.next_origin_seq last blank out (ms.flatMap Begun.ops)
   timers : y.superseded_timers = x.superseded_timers
@@ -150,7 +153,7 @@ theorem told {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
       obtain ⟨o, waits, rfl⟩ := List.mem_map.mp mem
       exact seen host ends o waits
     unfold TcpBurst.portOf
-    change (⟨(_, (s.queue.contents.map (·.val)).map (seesIn (packets z))), _, _, _, _⟩ : TcpBurst.Port) = _
+    change (⟨(_, (s.queue.contents.map (·.val)).map (seesIn (packets z))), _, _, _, _, _⟩ : TcpBurst.Port) = _
     rw [look]
   -- The counters keep what the run says of the host.
   have K : Keeps' s.roce_selective (boardOf x s i noCauses) (boardOf z s1 i1 causes) :=
@@ -161,11 +164,11 @@ theorem told {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
   obtain ⟨host1, slot1⟩ := R1.here host slot
   obtain ⟨c, ms, q, last, S⟩ := stages_started supplied1 owner host1 slot1 (stage_releases run5)
   have L := landed (m := packets z) (ps := []) host whole R1.moved ⟨rfl, rfl⟩ (Nat.le_refl _) rfl ends (.refl _ a)
-    (fun _ => rfl) (rs := []) (by simp) (by simp) (fun _ _ => rfl) rfl rfl S.follows.queued.1 S.begins S.row S.port S.holds S.notes
+    (fun _ => rfl) (SourceTick.retired_saved (x := { x with hosts := hs }) store mark') (rs := []) (by simp) (by simp) (fun _ _ => rfl) rfl rfl S.follows.queued.1 S.begins S.row S.port S.holds S.notes
   refine ⟨s, i, stages, index, causes, c, ms, q, last,
     { host, slot, counts := counts', keeps := K.trans S.keeps, begins := S.begins
       begets := fun p inside => (S.begets p inside).earlier K.rests K.fixed K.planned, landed := by simp only [List.nil_append] at L; exact L, port := S.port
-      notes := S.notes, writes := S.writes, issued := S.issued, timers := (R1.trans S.row).others.2.2.2.2.2.1, follows := ?_
+      notes := S.notes, writes := S.writes, issued := S.issued, agreed := S.agreed, timers := (R1.trans S.row).others.2.2.2.2.2.1, follows := ?_
       injects := (R1.trans S.row).injects, books := (R1.trans S.row).books }⟩
   have := S.follows
   unfold boardOf at this
@@ -178,32 +181,8 @@ theorem notify_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescrip
     (stored : packets x a.payload.val = some e) (notice : e.descriptor.kind = .StageNotify)
     (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
     scalar.host.TransitionState.host_notify_arrival SPRAY x node a e.descriptor blank = ok (.Ok (), y, out) := by
-  unfold scalar.host.TransitionState.host_remote_arrival at run
-  obtain ⟨r, read, run⟩ := bound run
-  cases r with
-  | Err e => simp at run
-  | Ok packet =>
-  obtain ⟨e', stored', rfl⟩ := packet_read store read
-  obtain rfl : e' = e := Option.some.inj (stored'.symm.trans stored)
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  split at run
-  · obtain ⟨⟨r1, x1, out1⟩, selective, run⟩ := bound run
-    unfold scalar.host.TransitionState.host_remote_arrival_maybe_selective at selective
-    rw [notice] at selective
-    cases same selective
-    simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok, Bool.false_eq_true, ite_false] at run
-    obtain ⟨r2, _, run⟩ := bound run
-    cases r2 with
-    | Err e => simp at run
-    | Ok flow =>
-    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, notice] at run
-    exact run
-  · obtain ⟨r2, _, run⟩ := bound run
-    cases r2 with
-    | Err e => simp at run
-    | Ok flow =>
-    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, notice] at run
-    exact run
+  kind_lookup store stored (fun _ => unselected (by rw [notice]; rfl)) notice at run with flow look last
+  exact last
 
 /-! ## The case -/
 
@@ -216,7 +195,7 @@ def Notifies (x : Rust) (n : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
     protocol. `starts` says that the packets of a flow start at the host with its sender. -/
 theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} {A Y : Type}
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (nodes : net.nodes.val.length = image.nodes.length) (small : ∀ m ∈ image.nodes, m.id < image.nodes.length)
@@ -242,7 +221,7 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
     (ran : d.ops.dispatch_into x n .HostRemoteArrival a old = ok (.Ok (), y, children))
     (T : Told SPRAY x y n a packet s i stages index causes c ms q last blank children) (empty : blank.val = [])
     {e : StoreSpec.Entry RustTime.image.PacketDescriptor} (here : packets x a.payload.val = some e)
-    (silent : (image.packetIdentity a.payload.val).kind ≠ .feedback)
+    (silent : (image.packetIdentity a.payload.val).kind ≠ .feedback) (intact : kindOf e.descriptor.kind ≠ .roceTrimmed)
     (does : let R := row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s
       replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a (startsPlan R.rest i [] [] ms c) none) :
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x y (descriptor n) .HostRemoteArrival a
@@ -276,7 +255,10 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
     (List.mem_append.mp inside).elim (T.begins.windows_fit still (OneSender.single lone) T.host (fun _ g at' idle => ⟨g, at', rfl, idle⟩) rfl p) fun inside => start_fits timers still T.host (T.begets p inside)
   have stored : ∀ p ∈ ms.flatMap Begun.burst ++ ms.filterMap Begun.packet,
       (reads (H := Kept) SPRAY net fits payloads).identity y p.id.val = some (factsOf p) := fun p inside => by
-    change (packets y p.id.val).map _ = _; rw [(enters p inside).2]; rfl
+    refine identity_whole (enters p inside).2 fun cut => ?_
+    have deferred := ((T.landed.own p inside).resolve_left (by simp)).2.2
+    change kindOf p.kind = _ at cut
+    rw [cut] at deferred; rcases deferred with k | k <;> cases k
   have timed : ∀ p ∈ ms.filterMap Begun.packet, Deferred (image.packetIdentity p.id.val).kind := fun p inside => by
     have inside := List.mem_append_right (ms.flatMap Begun.burst) inside
     rw [listed.packet (run.made there called _ _ (stored p inside) (unissued p inside)
@@ -286,7 +268,7 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
     (fun t ⟨g, inside, is⟩ => tokens.here still (List.mem_of_getElem? T.host) inside is) timed
   have mark : (reindexed x.hosts n.state_slot.val (some { i with index := c.index }))[n.state_slot.val]? = some { i with index := c.index } := by
     rw [reindexed_at, T.slot]; rfl
-  have drawn : DrawnAll SPRAY x y (ms.flatMap Begun.burst) :=
+  have drawn : DrawnAll SPRAY x y (ms.flatMap Begun.burst) [] (Echoes x a.payload) :=
     (sprayer.steers still).injected T.injects (fun d is => run.unnoted there _ (.inl (unissued d (List.mem_append_left _ is)))) (by
       have := T.landed.distinct
       rw [List.map_append, List.nodup_append] at this
@@ -294,16 +276,23 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
   refine landing (SPRAY := SPRAY) (sentBits := sentBits) owned ids distinct listed starts
     (fun p inside => sized _ (fitting p inside)) run filled buf held rest' sync wf live mem owner rfl role ran
     (req := none) (timer := none) T.landed drawn empty T.writes rfl rings brought ?_ ?_ ?_ trivial (by simp [T.timers]) (fun same' _ => data_effect silent same')
-    minted (echoes := false) (by simp) (by simp) (.inl rfl) ?_ (ends := none) (logged := ⟨e, here, T.books⟩)
+    minted (echoes := false) (by simp) (by simp) (.inl ⟨rfl, optionsOf_rescored _ _⟩) ?_ (ends := none) (logged := ⟨e, here, T.books⟩)
     (now := T.begins.due) (adds := T.notes.adds)
+    (names := fun o inside wake => .inl (by
+      have := T.follows.woken (by simp [TcpBurst.portOf]) T.begins o inside wake
+      rw [T.port] at this; exact this))
+    (trimmed := fun e' stored' => by
+      obtain rfl := Option.some.inj (stored'.symm.trans here)
+      exact ⟨nofun, fun cut => absurd cut intact⟩)
+    (silent := nofun)
   · intro j h other host g inside g' inside' flow
     obtain ⟨p, atP⟩ := List.mem_iff_getElem?.mp inside
     obtain ⟨q, atQ⟩ := List.mem_iff_getElem?.mp inside'
     exact other (lone.still still host T.host atP atQ flow).1
-  · exact T.keeps.renewed (sentBits := sentBits) (port := (boardOf x s i noCauses).port) T.slot mark rfl rfl rfl rfl (ids := T.issued)
+  · exact T.keeps.renewed (sentBits := sentBits) (port := (boardOf x s i noCauses).port) T.slot mark rfl rfl rfl (by simp only [receiversOf, Board.host, tcpRows_rescored]) (ids := T.issued) (agreed := T.agreed)
   · exact T.notes.segments still lone.single T.host
-  · intro R N l records
-    have rests : N.rest = R.rest.after i c := after_starts mark T.keeps.fixed T.port (records rfl)
+  · intro R N l records options
+    have rests : N.rest = R.rest.after i c := after_starts mark T.keeps.fixed T.port (records rfl) (options (optionsOf_rescored _ _))
     have line : l = c.port.queue := by
       have start : l = HostArm.line a.key.time_ns (portIn (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R)).queue
           (ms.flatMap Begun.burst) := rfl
@@ -322,7 +311,7 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
     run. `replies` is the step of the whole arm. -/
 theorem stage_notice {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type}
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
@@ -353,10 +342,10 @@ theorem stage_notice {image : SimulationImage (family (Role Kept))} {HPCC SPRAY 
   obtain ⟨s, i, stages, index, causes, c, ms, q, last, T⟩ := told own (fun {s i} host index =>
     supplied_start mem hostKind nodes small lone sync still host index) real.whole real.store
     (fun host ends => waits_seen mem hostKind sync host live.1 kindA ends) (notify_routed real.store stored notice ran')
-  have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
-    run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
+  have intact : kindOf e.descriptor.kind ≠ .roceTrimmed := by rw [notice]; nofun
+  have identity : fix.identity a.payload.val = some (factsOf e.descriptor) := run.known there _ _ (identity_whole stored intact)
   refine launching owned ids distinct nodes small listed tokens lone sprayer starts timers sized run filled buf held rest' sync wf live mem owner
-    role ran T empty stored (by rw [listed.packet identity]; simp [factsOf, notice, kindOf]) (includes ?_)
+    role ran T empty stored (by rw [listed.packet identity]; simp [factsOf, notice, kindOf]) intact (includes ?_)
   exact ⟨e.descriptor, i, stages, index, causes, c, ms, (brought run there live.1 kindA stored).1, notice, T.slot,
     own ▸ T.counts, by rw [port_in]; have := T.follows; rw [own] at this; exact this, rfl, rfl⟩
 

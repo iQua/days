@@ -17,13 +17,16 @@ It says nothing about a whole multicore run. [Round](../Round/ASSUMPTIONS.md) us
 - *At another LP `m`* (the ending `_elsewhere`): the serial call keeps `Part n`, also while `n` still transmits
   the packet that arrives at `m`, and when `n` has received the packet that `m` completes. This follows from the first
   statement by `Twin.keeps`, for any handler that has it.
+- *A start that sends an acknowledgment with SACK blocks* is different in one point. The serial engine moves the blocks to the next LP in the call, and a worker sends them in
+  the message. So the theorems about starts give a state `z`: the serial state after the call, with the blocks still at their old LP. The state of the worker is the part of `z`, and
+  `z` and the new serial state differ only in the tables of the blocks (`Handing` for a host, `Switched` for a switch). See "SACK blocks on their way" below.
 
 The handlers of a switch cover FIFO, static priority, WFQ, DRR and WRR, tail drop, the ECN ramp, PFC with
 its pause and resume frames, and credits with their returns. The records are the totals, the observed
 packets, the departures and the arrivals, in `Summary` and in `Full`. [Witness.lean](Witness.lean) has a
 network and states that meet all premises. The arrival and the completions in it take the path of a FIFO port with an
 ECN ramp, and [ReadyCase.lean](ReadyCase.lean) starts a packet at a DRR port. Both are in `Full`, without PFC and credits.
-No call with WFQ, PFC or credits is evaluated.
+No call with WFQ, PFC or credits is evaluated, no switch cuts a packet or marks one at its departure, and no packet carries SACK blocks. [Round](../Round/ASSUMPTIONS.md) has whole runs.
 
 An arrival at a host covers TCP and DCTCP, RoCE with go-back-N and with selective repeat, pauses, credits, the end of a stage,
 and packets without a transport. The proof covers the sender transition, new and repeated segments, the reply,
@@ -136,21 +139,21 @@ a whole run with HPCC.
   - `plain`: a pause, a credit return or a stage notice has no choice. The handlers release these packets as in a run
     without spraying, so a choice would stay behind. Only data packets and the
     acknowledgments that answer them get one. This is a fact about the serial state alone.
-  - `hears`, for an arrival at a host: the flows of the image are listed by their numbers, the host has no receiver of go-back-N, and the packet is
-    no acknowledgment of go-back-N. The handlers of go-back-N also release a packet as in a run without spraying. The
-    validator refuses go-back-N together with spraying, and it checks the list of flows. The first two hold for the whole run if they hold in the image.
-    That no such acknowledgment is on the way needs an invariant of the serial run.
+  - `hears`, for an arrival at a host: the flows of the image are listed by their numbers, and a packet of a queue pair with go-back-N has no choice (`Hears.bare`). The
+    handlers of go-back-N release a packet as in a run without spraying, so a choice would stay behind. A run can have such pairs beside flows that choose paths with PLB, but the
+    validator accepts PLB only for flows with a Swift sender. A queue pair with selective repeat may have choices. It answers with kinds of its own, and `Hears` says nothing about them.
+    The validator checks the list of flows.
   - `starts`, for the first packet of a source: a data packet that starts at a host belongs to a flow of this host. The
     validator checks it for the packets of the image, and a source makes only packets of its own flow.
-  - `bare` says that the packet of a stage timer has no path choice. The timer packet has never been sent.
+  - `bare`, for a pacing timer, says that the packet of a stage timer has no path choice. The timer packet has never been sent.
     This follows from `unnoted` in [InRun.lean](../Dispatch/InRun.lean).
 - **`absent` gives the host exclusive access to a packet starting at its source or carried by a stage timer.**
   The host may choose a path for the packet. Another worker with a copy would lack that choice.
   The packet reaches another worker only by a message after its start.
 - **What the worker does with the sprayer outside the handlers is not covered**: how a worker's tables are taken from the image,
   the choice that a message to another worker carries, and the list of departed choices (`departed`), which `Part` leaves free.
-- **What a run with Swift adds.** There are seven more premises. The last one is for the theorem about another LP.
-  - `off`: the run has no sprayer. The serial engine uses the dispatcher of Swift only then, and no call makes one.
+- **What a run with Swift adds.** There are six more premises. The last one is for the theorem about another LP. A run with Swift may choose paths with PLB, so the premises for
+  spraying stand in these theorems too.
   - `form`: the worker takes its dispatcher from its store (`swifted`). It does so at the start, and no call changes the form of the store (`Twin.same_form`).
   - `idle`: a host whose worker has a store without Swift has no sender and no receiver of Swift. The worker is built this way
     (`host_has_swift`), and no call adds one.
@@ -162,8 +165,16 @@ a whole run with HPCC.
     a token (`Shipped.typed` in [Swifts.lean](../Round/Swifts.lean)).
   - `alone`, for a start at another host: only the worker of that host has the packet that leaves, because the serial call changes its header. Either it waited there when the call
     began, so this is the same fact as `absent`, or the call built it, and then no table had it before. The serial half of the first case, that nobody transmits it, is `Shipped.alone` in the same file.
+- **What a switch that cuts packets adds.** A switch with trimming cuts a data packet of a queue pair with selective repeat to its header. If the switch upstream still transmits the
+  packet, then the serial engine has one entry for both, and saves the old length in it (`saved`). A worker never does: the packet came to it in a message.
+  - `sole`, for an arrival at a switch: a port that cuts packets has no PFC and no telemetry. The validator refuses this (`Accepted.compatible`), and no call changes it (`Shipped.sole` in [Ports.lean](../Round/Ports.lean)).
+  - `small`, for the same arrival: a packet that may be cut has a size between 0 and 2^32, so the saved length is exact. This holds for each packet of such a pair (`Shipped.small`).
+  - `single`, for a completion and in the theorems about another LP: a packet with a saved length has one transmission. So its end clears the length.
+  - `dry`, for a start: no packet has a saved length. A length is saved only when a packet arrives while the switch upstream still transmits it. This transmission ends in the same nanosecond, and the starts come after the completions (`Backed.dry`).
+  - A switch may also set the congestion bit of a packet when it leaves (`leaving` in [SwitchReady.lean](SwitchReady.lean)). The packet waited there, so the worker and the serial engine set the same bit.
 - **What a run with HPCC adds.** `call_hpcc` has the premises of the theorems above (`Fits`), and these:
   - `off`, `plain`: the run has no sprayer, and the image no spraying. The validator refuses HPCC together with spraying.
+  - `Hands`, in the result: a start gives a state `z` as above. For all other handlers `z` is the new state `k'`.
   - `alone`: the serial engine has no selective repeat. The validator refuses HPCC together with selective repeat and with Swift.
   - `Ahead W g k` contains that each table of telemetry is in the order of the packets, with one record for a packet. Each call keeps this, so it is needed only at the start of a run (`Ahead.start`).
     There the validator has checked each table with `live_int_is_sorted`. `Accepted.sorted` says so for the image, and `accepted_ahead` ([Ahead.lean](../Round/Ahead.lean)) for the state at the start.
@@ -187,25 +198,35 @@ The image never changes, so these clauses hold from the start of a run if they h
 
 ## What `Part` says about waiting packets
 
-A worker has each packet that waits at its host (`held`) or in a queue of its switch (`rests`), and does not transmit it. Its copy is then exactly
+A worker has each packet that waits at its host (`held`) or in a queue of its switch (`rests`), and does not transmit it. The queue of the headers of cut packets counts as well. Its copy is then exactly
 the serial packet. This also holds for a queue with ECN: a switch sets the congestion bit in the entry when the packet comes into the queue, so both
-engines have it from then on. Every handler keeps this, so no later handler has it as a premise. But it must hold at the start of a run: an image may have
+engines have it from then on. A switch that marks at the departure sets the bit in the same call in both engines. Every handler keeps this, so no later handler has it as a premise. But it must hold at the start of a run: an image may have
 packets in its queues, and a worker takes them into its table with the count 0. This is not proved yet.
 
 ## What a call does to the packets of others
 
 `Twin` in [Part.lean](Part.lean) relates both states before and after a call. It says for each call which packets it may touch (`Owned`): those that it
-owns (they arrived with the event or start here), the packet whose transmission ends in the call (`ends`), and the packet into which a start writes the departure
-time (`stamped`, only with Swift). No other transmission ends, and no other header changes. `Books` says that both engines
+owns (they arrived with the event or start here), the packet whose transmission ends in the call (`ends`), and the packet whose header a start changes
+(`stamped`: a host with Swift writes the departure time, and a switch may set the congestion bit). No other transmission ends, and no other header changes. `Books` says that both engines
 make the same changes to their records, in the same order, and that each change of the worker is about a packet that it owns or had in its table before or after the call.
 
 `Moved` compares the tables of both engines before and after a call. A statement about a round uses these parts of it for a packet `p` that the call does not own:
 
 - `stays`: a copy that the worker had and did not transmit is still there, with the same descriptor. If the call wrote the departure time into it, then
   the new header is that of the serial table (last clause of `swift_ready_same`).
+- `both`: if the worker had a copy and did not transmit it, then the copies of the two engines have the same descriptor after the call, also if a start changed it.
 - `comes`: if `p` was new, then the worker has it as well, with the same descriptor as in the serial table.
 - `was`: if `p` was in the serial table before and had not ended, then the worker got no new copy of it, and its own copy has the same descriptor as before.
   If the worker does not transmit its copy now, it did not transmit it before either: a sender removes its copy when it ends its last transmission.
+
+## SACK blocks on their way
+
+The serial engine moves a SACK reply to its next owner when the ACK starts transmission. The worker takes it into a message and the receiving worker installs it at the merge. `Owing R g k` in [Rows.lean](Rows.lean) removes precisely these entries from the whole serial state `g` to obtain `k`. Each entry is keyed by the destination's kind and home slot and by payload id. A host uses the live table of its TCP receivers. A switch uses the live table on queue zero even when another port is serving or dropping a packet. Other fields and the order of surviving entries are preserved. Several replies to the same owner may be in flight. The SACK filter and the HPCC telemetry filter commute by `Owing.first` and `Owing.last`.
+
+* **Dispatch.** [RowsDispatch.lean](RowsDispatch.lean) and [RowsSwift.lean](RowsSwift.lean) take `O whole store own run`. The relation `O` comes from `During` and `Behind`. `whole` is `O.whole`, also obtained from `Part.whole` across the two filters. `Part.store` supplies `StoreInv payloadOf` because neither filter changes packets. `run` is the successful serial call from `Calls`. `Undue` follows from `Settled`, `Carried`, `Flying`, the pending parent before the horizon and handler selection. An arrival, a waiting packet (including a high trim header), and a payload absent from the packet store cannot be the packet of a row in flight. All other handlers have trivial `Undue`. Children and the ordinary dispatcher's returned telemetry are identical. The new states satisfy the same filter. No flag restriction or limit on the number of workers or replies is added.
+* **Sending and merging.** `Passed` supplies the source take, target membership and destination put for `Owing.leaves` and `Owing.fresh`. The image is unchanged by the row operations. A successful insertion in the filtered view shows its key was free of earlier mail. `Owing.unput` needs just the final put. `Part.takes` identifies the worker's reply and state from the acting part and the successful takes in `Passed` and `Takes.take`. `Part.take_aside` uses the other LP's part and `Apart` from distinct node ids and slots within each kind. `Carried.due`, the receiver's part and `Blocks.cons` give `Part.puts_row`. It restores this exact row, clears just its debt and preserves all other LPs' parts. `Owing.receive` is its whole-state operation. `Owing.join` and `Owing.add` compose existing filters. `Carried.over` and `Owing.over` recover the serial state when the messages have been merged.
+* **One start.** `Handing.passed` ([Handing.lean](Handing.lean)) and `Switched.passed` ([SwitchTxReady.lean](SwitchTxReady.lean)) say which packet took its blocks along: the only packet with blocks for another LP among the new events, or none. Their premise `away` says that no such packet comes back to its LP (`Shipped.away` in [Ports.lean](../Round/Ports.lean)). A switch moves no blocks if the engine runs without the flag for SACK, or if the port works with credits. The code refuses SACK with credits (`enable_sack` in `executor/src/image.rs`), and `Shipped.lacks` and `lacks_credited` prove that such a switch has no table for blocks.
+* **Starting.** `Owing.start sorted whole` uses a serial state with `local_node = none` and strict payload order of the live host and first-queue tables (`RowsSorted`). Newly enabled tables in `executor/src/image.rs` start empty. A preloaded Rust `SackReplies` is a `BTreeMap<PayloadId, SackReply>`, represented by its entries in increasing key order. The Lean external type stores a list, so the order of a preloaded image must be supplied at the representation boundary. The ownership checks in `validate/sack.rs` permit preloaded live ACKs. They do not force every table to be empty. `Owing.sorted` preserves the order for subsequent rounds. `Owing.unique` follows from equal filters on the same serial state. No additional axiom or validator exclusion is used.
 
 ## What `Part` leaves free
 

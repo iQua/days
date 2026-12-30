@@ -1,5 +1,4 @@
 import Proof.Local.HostStage
-import Proof.Dispatch.HostReplies
 
 /-! # TCP packets arrive at a host -/
 

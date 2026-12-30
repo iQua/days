@@ -8,7 +8,7 @@ opens an LP from each share with `new_local`. `Share` says what a share has, and
 namespace SetupProof
 
 open Aeneas Aeneas.Std Result RustTime
-open DispatchProof.Start (bound same next slice_at vec_at carried isTcpData)
+open DispatchProof.Start (bound same next slice_at vec_at carried isTcpData seeding)
 
 variable {H M T : Type} {P : fel.PendingHeap H} {F : fel.TimerMap M} {im : image.SimulationImage} {toks : Tokens} {OP : core.ops.function.Fn T Usize Bool} {owned : T}
 
@@ -25,7 +25,7 @@ structure Share (P : fel.PendingHeap H) (F : fel.TimerMap M) (im : image.Simulat
   has : ∀ q, Has s q ↔ (∃ u, uses im k q u) ∨ q ∈ s.pinned.entries
   pins : ∀ q ∈ s.pinned.entries, ∃ p ∈ im.initial_packets.val, p.id = q ∧ Pins im (uses im) toks p k
   timers : ∀ p ∈ im.initial_packets.val, isTimer p = true → ∀ j : Usize, (p.id, j) ∈ toks.entries → j.val = k → p.id ∈ s.pinned.entries
-  segments : s.tcp_segments.val = im.initial_packets.val.filter fun p => isTcpData p && sourceAt im p.flow k
+  segments : s.tcp_segments.val = im.initial_packets.val.filter fun p => seeding im p && sourceAt im p.flow k
 
 private theorem mut_val {α : Type} (v : alloc.vec.Vec α) : (alloc.vec.Vec.deref_mut v).1.val = v.val ∧ ∀ s : Slice α, ((alloc.vec.Vec.deref_mut v).2 s).val = s.val := by
   refine ⟨?_, fun s => ?_⟩ <;> simp [alloc.vec.Vec.deref_mut, alloc.vec.Vec.val]

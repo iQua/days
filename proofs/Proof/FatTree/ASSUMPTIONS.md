@@ -41,8 +41,15 @@ produced.
   (`hash_val`, `seed_val`). It panics exactly when an ordinal is outside
   its table (`seed_fail`). This covers all five traffic variants, the
   conditional priority, pairing, channel and window words, and the
-  duplicate, member, endpoint, phase, rank and step numbers. A compute
-  stage's generator seed absorbs its name's bytes, duration and rank
+  duplicate, member, endpoint, phase, rank and step numbers.
+  The TCP SACK tag and optional Swift PLB tag and settings are included
+  for enabled flows. Without them the original sequence of words is
+  unchanged. These hash results apply independently of the fixed-route
+  manifest, which excludes both options.
+  [Position](../Collective/Position.lean) supplies the phase and three
+  coordinate words. Grants and data use phase 6 or 7, channel zero, the
+  connection number and the chunk index. Copies use phase 8 and stay local.
+  A compute stage's generator seed absorbs its name's bytes, duration and rank
   (`compute_seed_val`).
 
 ## Boundary contracts

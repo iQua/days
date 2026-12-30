@@ -29,10 +29,10 @@ def answered (image : SimulationImage (family R)) {n : NodeDescriptor} (a : Raw)
   { queued image a mark seq p busy marks plan with
     supersededTimer := timer
     summaryDelta := match plan.ends with
-      | some d => (Trace.received d (image.packetIdentity a.payload.val).sizeBytes).add
+      | some d => (Trace.received d (image.wirePacket (wire a mark)).sizeBytes).add
           (injected (plan.join.sourced image a mark marks))
       | none => injected (plan.join.sourced image a mark marks)
-    observedPackets := (plan.ends.toList.map fun _ => recordOf image a.payload.val mark) ++
+    observedPackets := (plan.ends.toList.map fun _ => arrivalRecord image a mark) ++
       plan.join.sourced image a mark marks
     arrivals := plan.ends.toList.map fun d =>
       ⟨(wire a mark).key, a.payload.val, a.key.time_ns.val, Trace.disposition d⟩ }
@@ -57,6 +57,9 @@ structure Answered (image : SimulationImage (family R)) (replies : Replies R) (h
   does : replies n.kind input a plan timer
   request : Request req (wire a mark) timer
   joins : Joins image n a mark from' to' q busy marks plan.join rows
+  copies : JoinOrder image n a mark plan.join rows
+  trimmed : plan.ends = some .Trimmed ↔ (image.wirePacket (wire a mark)).kind = .roceTrimmed
+  silent : plan.ends = some .Trimmed → plan.join.echo = []
   sent : ∃ last out, Batch a seq noChildren rows last out
   wires : rows.map Recorded.wire = emits a seq.val plan.ops
   result : r = answered image a mark seq.val p busy marks plan timer
@@ -93,15 +96,41 @@ theorem Answered.around {s : MachineState (family R)} {p q busy marks from' to' 
                cursor := seq.val + plan.ops.length } r :=
   ⟨call.read, by rw [call.result]; rfl, by rw [call.result, call.wires]; rfl⟩
 
+/-- The header is consumed here. No arrival at a host creates a cut. -/
+theorem Answered.arrival {p q busy marks from' to' plan timer}
+    (call : Answered image replies h n a mark input seq rows req r p q busy marks from' to' plan timer) :
+    TrimArrivalValid image n (wire a mark) input r := by
+  have remote : (wire a mark).kind = .remoteArrival := congrArg kind call.remote
+  rw [call.result]
+  refine ⟨?_, ?_, ?_⟩
+  · intro row mem trimmed
+    obtain ⟨d, old, rfl⟩ := List.mem_map.mp mem
+    change Trace.disposition d = .trimmed at trimmed
+    cases d <;> cases trimmed
+    exact ⟨rfl, rfl, rfl, .inr ⟨call.host, remote, call.owner.symm, call.trimmed.mp
+      (Option.mem_toList.mp old)⟩⟩
+  · intro _ header
+    refine ⟨?_, ?_⟩
+    · intro mem
+      rcases List.mem_append.mp mem with waiting | serving
+      · exact absurd waiting (call.copies.consumed remote)
+      · exact absurd (List.mem_append_right _ serving) call.absent
+    · simp [call.host, answered, call.trimmed.mpr header, Trace.disposition]
+  · intro cut
+    have sw := cut.1
+    rw [call.host] at sw; cases sw
+
 /-- **The machine effects of an arrival.** -/
 theorem Answers.effects (call : Answers image replies h n a mark input seq rows req r)
     (machine : MachineState (family R))
     (timers : TimerUpdateValid image n (wire a mark) input r machine.pending) :
     Effects image machine ⟨n, wire a mark, input, r⟩ := by
   obtain ⟨⟨p, q, busy, marks, from', to', plan, timer, call⟩, _⟩ := call
-  obtain ⟨_, owner, host, _, remote, event, rfl, once, valid, absent, _, _, joins, _, wires, rfl⟩ := call
+  have arrives := call.arrival
+  obtain ⟨_, owner, host, _, remote, event, rfl, once, valid, absent, _, _, joins, copies, trimmed,
+    silent, _, wires, rfl⟩ := call
   refine joins.effects owner host (by simp [remote]) once event valid rfl wires.symm rfl rfl machine timers
-    fun packet inside => ?_
+    copies arrives (fun _ header => silent (trimmed.mpr header)) fun packet inside => ?_
   rcases List.mem_append.mp inside with parent | new
   case inr => exact joins.sourced valid packet new
   obtain ⟨_, _, rfl⟩ := List.mem_map.mp parent
@@ -169,8 +198,9 @@ theorem Answers.laws (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellF
     · rintro _ ⟨p, _, rfl⟩; exact congrArg image.packetIdentity (oracle p).1.symm
     · rw [eq_ownedEventReference_of_mem inside]; exact congrArg image.packetIdentity (oracle _).1.symm
     · rcases List.mem_append.mp inside with parent | new
-      · obtain ⟨_, _, rfl⟩ := List.mem_map.mp parent; exact recordOf_identity oracle _ _
-      · obtain ⟨_, _, rfl⟩ := List.mem_map.mp new; exact recordOf_identity oracle _ _
+      · obtain ⟨_, _, rfl⟩ := List.mem_map.mp parent
+        exact arrivalRecord_observed oracle call.remote mark mark
+      · exact call.copies.observation call.joins oracle (by simp [call.remote]) new
 
 /-- **The protocol half of `Arm`**, for data and for feedback. -/
 theorem Answers.protocol (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image) :

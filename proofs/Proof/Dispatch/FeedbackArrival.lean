@@ -1,6 +1,7 @@
 import Proof.Dispatch.PlainArrival
 import Proof.Dispatch.HostBorrow
 import Proof.Dispatch.TimerEffect
+import Proof.Dispatch.TcpRoute
 
 /-! # Plain feedback in `host_remote_arrival`
 
@@ -59,7 +60,7 @@ theorem path_noted {SPRAY : Bool} {x y : Rust} {packet : image.PacketDescriptor}
   | none => cases same run; exact ⟨⟨_, rfl⟩, table has steers fun before => (Undrawing.borrowed before is has lent).1 rfl⟩
   | some p =>
   obtain ⟨sf, sec⟩ := p
-  dsimp only [uncurry] at run
+  simp only [uncurry, spray.SprayFlowState.routed, bind_ok] at run
   split at run
   case isFalse => cases same run; exact ⟨⟨_, rfl⟩, table has steers fun before => (Undrawing.borrowed before is has lent).2 _ _ rfl _ rfl _⟩
   obtain ⟨⟨o1, back1⟩, _, run⟩ := bound run
@@ -86,15 +87,16 @@ def quietly (input : RoleState (family (Role Kept)) .host) (rest : Kept)
     join := ⟨false, [], [], [], input.serviceQueue⟩, ops := [], ends := some how }
 
 /-- **The feedback that a host only counts**, because no call handles it: feedback without a
-    transport, Swift feedback, HPCC feedback in a run without HPCC, and selective feedback at a
-    host without selective records. -/
-def Tallied (HPCC selective : Bool) : RustTime.image.PacketKind → Prop
-  | .Feedback | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ | .RoceNsccAck _ | .TcpSackAck _ => True
+    transport, Swift feedback, HPCC feedback in a run without HPCC, selective feedback at a
+    host without selective records, and an ACK with SACK blocks at a host where its sender has no SACK row (`row`). -/
+def Tallied (HPCC selective row : Bool) : RustTime.image.PacketKind → Prop
+  | .Feedback | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ | .RoceNsccAck _ => True
+  | .TcpSackAck _ => row = false
   | .HpccAck _ | .HpccNack _ => HPCC = false
   | .RoceSelectiveAck _ | .RoceSelectiveNack _ => selective = false
   | _ => False
 
-theorem Tallied.feedback {HPCC selective : Bool} {kind : RustTime.image.PacketKind} (plain : Tallied HPCC selective kind) :
+theorem Tallied.feedback {HPCC selective row : Bool} {kind : RustTime.image.PacketKind} (plain : Tallied HPCC selective row kind) :
     kindOf kind = .feedback ∧ image.PacketKind.is_feedback kind = ok true ∧ image.PacketKind.is_data kind = ok false := by
   cases kind <;> first | exact False.elim plain | exact ⟨rfl, rfl, rfl⟩
 
@@ -106,7 +108,8 @@ def feedbackReplies (HPCC : Bool) (sent : Sent) : Replies (Role Kept)
   | .host, input, a, plan, timer =>
     ∃ (packet : RustTime.image.PacketDescriptor) (i : stage_index.HostStageSlot) (count : U64) (rest : Kept)
       (how : scalar.ArrivalDisposition),
-      Brings sent a packet ∧ Tallied HPCC input.privateState.rest.state.roce_selective.isSome packet.kind ∧
+      Brings sent a packet ∧ Tallied HPCC input.privateState.rest.state.roce_selective.isSome
+        (sacked input.privateState.rest.state.tcp_receivers packet.flow true) packet.kind ∧
       input.privateState.rest.index = some i ∧
       ((∃ position g, stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index) ∧
           input.privateState.rest.state.generators.val[position.val]? = some g ∧
@@ -179,6 +182,7 @@ structure Taken (x y : Rust) (slot : Nat) (packet : image.PacketDescriptor) (s s
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
   ends : StoreSpec.drop (packets x) packet.id.val false = .ok (packets y)
   paths : KeepsPaths x y
+  lengths : ∀ p, packets y p ≠ none → saved y.packets p = saved x.packets p
 
 /-- The delivery after a call that changed the hosts, the sprayer's table and the trace only. -/
 theorem quiet {SPRAY : Bool} {x w y : Rust} {node : event.NodeId} {a : Raw} {packet : image.PacketDescriptor}
@@ -198,8 +202,9 @@ theorem quiet {SPRAY : Bool} {x w y : Rust} {node : event.NodeId} {a : Raw} {pac
         y.switch_queue_bytes = x.switch_queue_bytes ∧ y.switch_pfc_orders = x.switch_pfc_orders) := by
     obtain ⟨_, ⟨_, _, _, _, _, rfl⟩, _, _, rfl⟩ := settled
     exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  have lengths := HostReply.delivered_saved (x := { x with hosts := hs, spray := sp, mechanism_transitions := trace }) ends store run
   exact ⟨host, hosts1 ▸ state, hosts1 ▸ kept, switches1, node1, image1, ledger1, flag1, timers1, store', drop,
-    (keeps.trans paths fun _ _ was => was).weaken fun _ who => who.elim id id⟩
+    (keeps.trans paths fun _ _ was => was).weaken fun _ who => who.elim id id, lengths⟩
 
 /-- The delivery records the arrival, whatever the call before it wrote elsewhere. -/
 theorem quiet_wrote {SPRAY : Bool} {x w y : Rust} {node : event.NodeId} {a : Raw} {packet : image.PacketDescriptor}
@@ -211,11 +216,13 @@ theorem quiet_wrote {SPRAY : Bool} {x w y : Rust} {node : event.NodeId} {a : Raw
   obtain ⟨hs, sp, trace, rfl⟩ := middle
   exact (HostReply.delivered_wrote (by exact store) ends run).frame rfl rfl
 
+set_option maxHeartbeats 1000000 in
 /-- `host_remote_arrival` counts plain feedback, notes a congested path, and delivers. -/
-theorem feedback_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
+theorem feedback_routed {HPCC SPRAY row : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
     {blank out : Children} {e : StoreSpec.Entry image.PacketDescriptor}
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (stored : packets x a.payload.val = some e)
-    (plain : Tallied HPCC x.has_selective_roce e.descriptor.kind)
+    (plain : Tallied HPCC x.has_selective_roce row e.descriptor.kind)
+    (probe' : ∀ hit, scalar.sack.TransitionState.sack_endpoint x node e.descriptor.flow true = ok (.Ok hit) → row = hit)
     (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
     out = blank ∧ ∃ flow how w z,
       scalar.host.TransitionState.note_plain_packet x node flow e.descriptor = ok (.Ok how, w) ∧
@@ -231,57 +238,44 @@ theorem feedback_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescr
       | exact False.elim plain
       | rfl
       | exact Bool.noConfusion (show true = false from plain)
-  unfold scalar.host.TransitionState.host_remote_arrival at run
-  obtain ⟨r, read, run⟩ := bound run
-  cases r with
-  | Err e => simp at run
-  | Ok packet =>
-  obtain ⟨e', stored', rfl⟩ := packet_read store read
-  obtain rfl : e = e' := Option.some.inj (stored.symm.trans stored')
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  split at run
-  case' isTrue flag =>
-    rw [passes flag] at run
-    simp only [bind_ok, uncurry, Bool.false_eq_true, ite_false] at run
+  cases found : e.descriptor.kind <;> rw [found] at plain <;> first | exact False.elim plain | skip
+  case TcpSackAck header =>
+    obtain ⟨flow, _, ⟨hit, _⟩ | ⟨_, rfl, how, w, count, ends⟩⟩ := tcp_sack_ack_routed store stored found run
+    · exact absurd (probe' _ hit) (by rw [show row = false from plain]; simp)
+    · exact ⟨rfl, flow, how, w, w, count, ⟨w.spray, rfl⟩, .of rfl rfl, ends⟩
   all_goals
-    obtain ⟨r2, _, run⟩ := bound run
-    cases r2 with
-    | Err e => simp at run
-    | Ok flow =>
-    simp only [bind_ok] at run
-    cases found : e.descriptor.kind <;> rw [found] at plain <;> first | exact False.elim plain | skip
-    all_goals
-      try obtain rfl : HPCC = false := plain
-      simp only [found, Bool.false_eq_true, ite_false] at run
-      obtain ⟨⟨r3, w⟩, count, run⟩ := bound run
-      cases r3 with
-      | Err e => simp at run
-      | Ok how =>
-      simp only [bind_ok, uncurry, image.PacketKind.Insts.CoreCmpPartialEqPacketKind.eq, Bool.false_eq_true, ite_false,
-        ite_true] at run
-      first
-        | (obtain ⟨⟨r5, last⟩, ends, run⟩ := bound run
-           cases same run
+    kind_lookup store stored passes found at run with flow look last
+    try obtain rfl : HPCC = false := plain
+    try simp only [Bool.false_eq_true, ite_false] at last
+    obtain ⟨⟨r3, w⟩, count, last⟩ := bound last
+    cases r3 with
+    | Err e => simp at last
+    | Ok how =>
+    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry, image.PacketKind.Insts.CoreCmpPartialEqPacketKind.eq,
+      Bool.false_eq_true, ite_false, ite_true] at last
+    first
+      | (obtain ⟨⟨r5, last'⟩, ends, last⟩ := bound last
+         cases same last
+         exact ⟨rfl, flow, how, w, w, count, ⟨w.spray, rfl⟩, .of rfl rfl, ends⟩)
+      | (split at last
+         · obtain ⟨⟨r4, z⟩, note, last⟩ := bound last
+           cases r4 with
+           | Err e => simp at last
+           | Ok _ =>
+           obtain ⟨cf, again, last⟩ := bound last
+           cases same again
+           dsimp only at last
+           obtain ⟨⟨r5, last'⟩, ends, last⟩ := bound last
+           cases same last
+           exact ⟨rfl, flow, how, w, z, count, (path_noted note).1, (path_noted note).2, ends⟩
+         · obtain ⟨⟨r5, last'⟩, ends, last⟩ := bound last
+           cases same last
            exact ⟨rfl, flow, how, w, w, count, ⟨w.spray, rfl⟩, .of rfl rfl, ends⟩)
-        | (split at run
-           · obtain ⟨⟨r4, z⟩, note, run⟩ := bound run
-             cases r4 with
-             | Err e => simp at run
-             | Ok _ =>
-             obtain ⟨cf, again, run⟩ := bound run
-             cases same again
-             dsimp only at run
-             obtain ⟨⟨r5, last⟩, ends, run⟩ := bound run
-             cases same run
-             exact ⟨rfl, flow, how, w, z, count, (path_noted note).1, (path_noted note).2, ends⟩
-           · obtain ⟨⟨r5, last⟩, ends, run⟩ := bound run
-             cases same run
-             exact ⟨rfl, flow, how, w, w, count, ⟨w.spray, rfl⟩, .of rfl rfl, ends⟩)
 
 /-- **What plain feedback leaves.** -/
-theorem feedback_does {HPCC selective : Bool} {x w : Rust} {node : image.NodeDescriptor} {flow : image.FlowDescriptor}
+theorem feedback_does {HPCC selective row : Bool} {x w : Rust} {node : image.NodeDescriptor} {flow : image.FlowDescriptor}
     {packet : image.PacketDescriptor} {how : scalar.ArrivalDisposition} (whole : x.local_node = none)
-    (plain : Tallied HPCC selective packet.kind)
+    (plain : Tallied HPCC selective row packet.kind)
     (run : scalar.host.TransitionState.note_plain_packet x node flow packet = ok (.Ok how, w)) :
     ∃ (s : image.HostState) (i : stage_index.HostStageSlot) (count : U64) (hs : scalar.HostStore)
       (s' : image.HostState), (how = .Delivered ∨ how = .Feedback) ∧
@@ -350,25 +344,27 @@ theorem feedback_does {HPCC selective : Bool} {x w : Rust} {node : image.NodeDes
     exact this.2.1
 
 /-- The packet is feedback that no handler of this run takes. -/
-def PlainFeedback (HPCC : Bool) (x : Rust) (_ : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
-  ∃ e, packets x a.payload.val = some e ∧ Tallied HPCC x.has_selective_roce e.descriptor.kind
+def PlainFeedback (HPCC : Bool) (x : Rust) (n : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
+  ∃ e s, packets x a.payload.val = some e ∧ (states x.hosts)[n.state_slot.val]? = some s ∧
+    Tallied HPCC x.has_selective_roce (sacked s.tcp_receivers e.descriptor.flow true) e.descriptor.kind
 
 /-- The host's row after a quiet arrival, for `alone`. -/
 theorem Taken.alone {x y : Rust} {slot : Nat} {packet : image.PacketDescriptor} {s s' : image.HostState} {a : Raw}
     {mark : Option stage_index.HostStageSlot} (Q : Taken x y slot packet s s' mark) (whole : x.local_node = none) (named : packet.id = a.payload)
-    (records : recordsOf s'.pfc = recordsOf s.pfc) (grows : s.next_payload_seq.val ≤ s'.next_payload_seq.val)
+    (records : recordsOf s'.pfc = recordsOf s.pfc)
+    (options : optionsOf s'.tcp_receivers = optionsOf s.tcp_receivers) (grows : s.next_payload_seq.val ≤ s'.next_payload_seq.val)
     (port : s'.queue = s.queue ∧ s'.in_service = s.in_service ∧ s'.tx_ready_pending = s.tx_ready_pending ∧
       s'.departed_packets = s.departed_packets ∧ s'.next_origin_seq = s.next_origin_seq) :
     Alone sentBits x y slot a s s' [] mark :=
   ⟨Q.host, Q.hosts, Q.indices, Q.switches, Q.whole.trans whole, Q.net, Q.ledger, Q.flag, Q.store, named ▸ Q.ends, Q.paths,
-    records, grows, congrArg _ port.1, port.2.1, port.2.2.2.1, fun tcp net => ⟨(row sentBits (reindexed x.hosts slot mark) tcp net slot s').rest, by
+    Q.lengths, records, fun _ _ => by rw [options], grows, congrArg _ port.1, port.2.1, port.2.2.2.1, fun tcp net => ⟨(row sentBits (reindexed x.hosts slot mark) tcp net slot s').rest, by
       obtain ⟨queue, busy, wake, departed, cursor⟩ := port
       simp only [row, queue, busy, wake, departed, cursor, List.length_nil, Nat.add_zero]⟩⟩
 
 section
 variable {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type}
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
 
 /-- **Plain feedback at a host** is the step `feedbackReplies`, on the shipped
@@ -395,11 +391,14 @@ theorem plain_feedback
   have real := sync.valid.2.2.1
   have ran' := ran
   obtain ⟨blank, empty, ran⟩ := routes ran
-  obtain ⟨e, stored, plain⟩ := case
-  obtain ⟨rfl, flow, how, w, z, count, ⟨sp, rfl⟩, keeps, ends⟩ := feedback_routed real.store stored plain ran
+  obtain ⟨e, s0, stored, host0, plain⟩ := case
+  obtain ⟨rfl, flow, how, w, z, count, ⟨sp, rfl⟩, keeps, ends⟩ := feedback_routed real.store stored plain
+    (fun _ probe => sacked_probe real.whole host0 probe) ran
   obtain ⟨s, i, total, hs, s', which, host, index, rfl, kept, state, does⟩ := feedback_does real.whole plain count
+  obtain rfl := Option.some.inj (host.symm.trans host0)
   have back := plain.feedback.1
-  have plain : Tallied HPCC s.roce_selective.isSome e.descriptor.kind := by
+  have plain : Tallied HPCC s.roce_selective.isSome (sacked (erase s).tcp_receivers e.descriptor.flow true) e.descriptor.kind := by
+    rw [show (erase s).tcp_receivers = withoutOptions s.tcp_receivers from rfl, sacked_withoutOptions]
     cases kind : e.descriptor.kind <;> rw [kind] at plain <;> first
       | exact plain
       | (change s.roce_selective.isSome = false
@@ -410,7 +409,7 @@ theorem plain_feedback
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
   have sent := (brought run there live.1 call stored).1
   have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
-    run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
+    run.known there _ _ (identity_whole stored fun is => absurd (is.symm.trans back) (by decide))
   have back : (image.packetIdentity a.payload.val).kind = .feedback := by
     rw [listed.packet identity]; exact back
   rcases does with ⟨position, g, first, generator, more, rfl, rfl⟩ | ⟨first, more, rfl, rfl⟩
@@ -425,11 +424,13 @@ theorem plain_feedback
       (given.distinct (run.still there) (List.mem_of_getElem? host)) generator rfl
     refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
       owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran'
-      (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
-      (renewed_one generator rfl rfl rfl id id rfl (fun _ _ => .alike rfl rfl) (carded_one generator rfl rfl)) trivial (by rw [Q.timers]; simp)
+      (Q.alone real.whole named rfl rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
+      (renewed_one generator rfl rfl rfl id id rfl (fun _ _ => .alike rfl rfl) (carded_one generator rfl rfl)
+        (fun old => by rw [alloc.vec.Vec.set_val_eq]; exact Boarded.write old generator rfl fun _ _ => .inl rfl)) trivial (by rw [Q.timers]; simp)
       (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call (flow := g.flow.val) back named'
         (host_state mem (Prod.mk.inj role).1.symm sync host) does others fun seq => ?_) ?_
       (ends := some .Feedback) (logged := ⟨e, stored, wrote⟩)
+      (untrimmed stored (by rw [plain.feedback.1]; decide) nofun)
     · rw [armed_row]
       refine Eq.mpr (congrArg₂ (Swap _ _ · · _ _) old new) ?_
       exact .keep
@@ -442,10 +443,11 @@ theorem plain_feedback
       includes ⟨e.descriptor, i, total, _, _, sent, plain, index, .inr ⟨first, more, rfl, rfl⟩, rfl, rfl⟩
     refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
       owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran'
-      (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
+      (Q.alone real.whole named rfl rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
       (Reception.renewed (net := x.image) (.same rfl rfl rfl)) trivial (by rw [Q.timers]; simp)
       (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call back rfl (host_state mem (Prod.mk.inj role).1.symm sync host) does rfl
         fun seq => .keep) ?_ (ends := some .Delivered) (logged := ⟨e, stored, wrote⟩)
+      (untrimmed stored (by rw [plain.feedback.1]; decide) nofun)
     intro R
     rw [rest_of (s := s) (s' := { s with received_packets := total }) rfl rfl (fun _ => rfl)]
     exact does

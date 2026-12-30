@@ -76,6 +76,7 @@ structure Queued (image : SimulationImage (family R)) (plans : Plans R) (h : mod
   valid : LocalMarksValid image input
   does : plans n.kind input a plan
   joins : Joins image n a mark from' to' q busy marks plan.join rows
+  copies : JoinOrder image n a mark plan.join rows
   sent : ∃ last out, Batch a seq noChildren rows last out
   wires : rows.map Recorded.wire = emits a seq.val plan.ops
   result : r = queued image a mark seq.val p busy marks plan
@@ -106,13 +107,14 @@ theorem Queued.around {s : MachineState (family R)} {p q busy marks from' to' pl
 theorem Queues.effects (call : Queues image plans h n a mark input seq rows req r)
     (machine : MachineState (family R)) : Effects image machine ⟨n, wire a mark, input, r⟩ := by
   obtain ⟨p, q, busy, marks, from', to', plan, call⟩ := call
-  obtain ⟨_, owner, host, _, _, completes, remote, _, event, rfl, once, valid, _, joins, _, wires, rfl⟩ := call
+  obtain ⟨_, owner, host, _, _, completes, remote, _, event, rfl, once, valid, _, joins, copies, _, wires, rfl⟩ := call
   have other : (wire a mark).kind ≠ .remoteArrival := by
     change kind a.kind ≠ _
     revert remote
     cases a.kind <;> simp [kind]
   exact joins.effects owner host completes once event valid rfl wires.symm rfl rfl machine
     (by simp [TimerUpdateValid, FeedbackTimerEffect, other, queued, cancelledTimer])
+    copies (no_arrival other rfl) (fun eq => absurd eq other)
     (fun packet mem => joins.sourced valid packet mem)
 
 theorem Queues.returned (call : Queues image plans h n a mark input seq rows req r) :
@@ -169,8 +171,7 @@ theorem Queues.laws (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFo
     refine ⟨?_, fun reference inside => ?_, ?_⟩
     · rintro _ ⟨p, _, rfl⟩; exact congrArg image.packetIdentity (oracle p).1.symm
     · rw [eq_ownedEventReference_of_mem inside]; exact congrArg image.packetIdentity (oracle _).1.symm
-    · simp only [Join.sourced, List.mem_map]
-      rintro _ ⟨p, _, rfl⟩; exact recordOf_identity oracle p _
+    · exact fun _ mem => call.copies.observation call.joins oracle call.completes mem
 
 /-- **The protocol half of `Arm`.** -/
 theorem Queues.protocol (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image) :

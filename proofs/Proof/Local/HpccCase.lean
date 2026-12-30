@@ -28,7 +28,7 @@ def meter (link : U64) (queue : List U64) (records : List hpcc.HpccPacketInt) (h
       pfc := some (.Int ⟨1000#u64, true, vec records h⟩), queue := ⟨queue, queue.length⟩, in_service := none, tx_ready_pending := true }] (by simp) }
 
 def piece (id seq : U64) : image.PacketDescriptor := ⟨id, 0#u64, 1000#u64, false, .HpccData ⟨seq, 0#u64, 1000#u32, false⟩⟩
-def lies (id seq : U64) : scalar.ResidentPacket := ⟨piece id seq, some 0#u64, 0#u64, false⟩
+def lies (id seq : U64) : scalar.ResidentPacket := ⟨piece id seq, some 0#u64, 0#u64, 0#u32, false⟩
 
 def m₂ := meter 1#u64 [7#u64] [record₇]
 /-- Switch 3 in the serial engine, and without the record that is on its way. -/
@@ -45,7 +45,7 @@ def W : Way := ⟨fun _ _ => none, fun i => ⟨fun c p => if i = 1 ∧ c = 0 ∧
 
 def ready : event.Event := ⟨⟨5#u64, 2#u16, 2#u64, 4#u64⟩, 2#u64, .TxReady, 1#u64⟩
 
-scoped notation "start" => scalar.TransitionState.dispatch_selected true false
+scoped notation "start" => scalar.TransitionState.dispatch_selected true false false
 
 theorem start_local : ∃ l' c o, start l n₂ .SwitchTxReady ready (vec []) (some fresh) = ok (.Ok (), l', c, o) ∧ (o.map fun v => v.val.map fun m => (m.target.val, m.record.payload.val)) = some [(3, 7)] :=
   ⟨_, _, _, by runs [fresh], by simp [vlit]⟩
@@ -59,8 +59,8 @@ theorem copied : ∀ l : List hpcc.HpccIntHop, List.mapM_with_length (m := Resul
     simp only [bind_tc_ok, hpcc.HpccIntHop.Insts.CoreCloneClone.clone]
     rfl
 
-theorem start_serial : ∃ g' c, start g n₂ .SwitchTxReady ready (vec []) none = ok (.Ok (), g', c, none) :=
-  ⟨_, _, by runs [fresh, copied]⟩
+theorem start_serial : ∃ g' c, start g n₂ .SwitchTxReady ready (vec []) none = ok (.Ok (), g', c, none) ∧ ¬Tabled g' :=
+  ⟨_, _, by runs [fresh, copied], by simp [Tabled, HostArm.states, vlit]⟩
 
 theorem kept {F : Moving} {t : Telemetry} (no : ∀ r ∈ t.val, F r.payload.val = none) : thin F t = t := alloc.vec.Vec.ext _ _ (by
   rw [thin_val]; exact List.filter_eq_self.mpr fun r mem => by rw [no r mem]; rfl)
@@ -118,9 +118,10 @@ theorem lanes : Part n₂ k l where
   orders := fun _ _ => rfl
   store := by stores [k, lies, piece]
   lstore := by stores [l, lies, piece]
+  bare := uncut
   rests := fun p h => by
     cases List.mem_singleton.mp (show p ∈ [7] from h); unfold Idle; simp only [l, entries]; exact ⟨_, rfl, rfl⟩
-  held := each (by simp only [k, l, entries]; exact both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun _ => ⟨rfl, rfl⟩)
+  held := each (by simp only [k, l, entries]; exact both ⟨fun _ => ⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun _ => ⟨rfl, rfl⟩)
     (by simp only [k, l, entries]; exact gone (quiet _)) (by simp only [k, l, entries]; exact gone (quiet _)) fun p a b c => by
     simp only [k, l, entries]; simp [lies, piece, Ne.symm a, Ne.symm c]; exact gone (quiet _)
 
@@ -129,14 +130,39 @@ theorem unsent : Unsent W n₂ g ready.payload .SwitchTxReady := by
   intro c s u _ _ p _
   simp [W, home, n₂]
 
+/-- A state has as many tables of SACK blocks as the state with the records on their way. -/
+theorem untabled {W : Way} {g k : State} (X : Ahead W g k) (none : ¬Tabled g) : ¬Tabled k := by
+  rintro (⟨s, mem, t, has⟩ | ⟨s, mem, q, mem', p, has⟩)
+  · rw [X.hosts.rows] at mem
+    obtain ⟨i, inside, rfl⟩ := List.mem_mapIdx.mp mem
+    exact none (.inl ⟨_, List.getElem_mem inside, t, has⟩)
+  · obtain ⟨i, here⟩ := List.getElem?_of_mem mem
+    obtain ⟨s₀, at'⟩ : ∃ s₀, g.switch_states.val[i]? = some s₀ := by
+      have := (List.getElem?_eq_some_iff.mp here).1
+      rw [X.switches.size] at this
+      exact ⟨_, List.getElem?_eq_getElem this⟩
+    obtain ⟨v, rfl, Q⟩ := X.switches.rows i s₀ s at' here
+    dsimp only at mem'
+    rw [Q.rows] at mem'
+    obtain ⟨c, inside, rfl⟩ := List.mem_mapIdx.mp mem'
+    refine none (.inr ⟨s₀, List.mem_of_getElem? at', _, List.getElem_mem inside, ?_⟩)
+    revert has
+    generalize (s₀.queues.val[c]).pfc = control
+    intro has
+    cases control with
+    | none => cases has
+    | some l => cases l <;> cases has; exact ⟨_, rfl⟩
+
 /-- **The start at switch 2**: both calls return and schedule the same events. After it the records of packets 7 and 9 are on their way to
     switch 3, the worker has that of packet 7 in its outbox, and its state is the part of the state without the two records. -/
 theorem start_case : ∃ g' l' c o W' k', start g n₂ .SwitchTxReady ready (vec []) none = ok (.Ok (), g', c, none) ∧
     start l n₂ .SwitchTxReady ready (vec []) (some fresh) = ok (.Ok (), l', c, some o) ∧
     Ahead W' g' k' ∧ Part n₂ k' l' ∧ o.val.length = 1 ∧ (W'.port 1 0 7).isSome ∧ (W'.port 1 0 9).isSome := by
-  obtain ⟨g', c, serial⟩ := start_serial
+  obtain ⟨g', c, serial, plain⟩ := start_serial
   obtain ⟨l', c', o', local', shown⟩ := start_local
-  obtain ⟨rfl, W', k', ms, X, T, sent, ⟨v, ms', rfl, eq, all⟩, _⟩ := call_hpcc ahead lanes rfl rfl rfl unsent (.switchReady rfl (by decide)) serial local'
+  obtain ⟨rfl, W', k', z, ms, X, moved, T, sent, ⟨v, ms', rfl, eq, all⟩, _⟩ := call_hpcc ahead lanes rfl rfl rfl unsent (.switchReady rfl (by decide) uncut) serial local'
+  have moved : Switched true false n₂ ready k (vec []) c z k' := moved
+  cases (moved.handed T.whole).bare (untabled X plain)
   have eq : v.val = ms' := eq
   simp only [Option.map_some, Option.some.injEq, eq] at shown
   cases sent with
@@ -186,9 +212,10 @@ theorem lanes₃ : Part n₃ k l₃ where
   orders := fun _ _ => rfl
   store := by stores [k, lies, piece]
   lstore := by stores [l₃, lies, piece]
+  bare := uncut
   rests := fun p h => by cases (show p ∈ [] from h)
   held := each (by simp only [k, l₃, entries]; exact gone (quiet _)) (by simp only [k, l₃, entries]; exact gone (quiet _))
-    (by simp only [k, l₃, entries]; exact both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun _ => ⟨rfl, rfl⟩) fun p a b c => by
+    (by simp only [k, l₃, entries]; exact both ⟨fun _ => ⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun _ => ⟨rfl, rfl⟩) fun p a b c => by
     simp only [k, l₃, entries]; simp [lies, piece, Ne.symm c]; exact gone (quiet _)
 
 theorem install_local : ∃ l', scalar.TransitionState.install_hpcc_int_at l₃ n₃ (piece 9#u64 1#u64) record₉ = ok (.Ok (), l') := ⟨_, by runs []⟩

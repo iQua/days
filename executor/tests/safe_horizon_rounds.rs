@@ -2145,6 +2145,7 @@ fn normalized_physical_result(
                 days_executor::ArrivalDisposition::Dropped => 1,
                 days_executor::ArrivalDisposition::Delivered => 2,
                 days_executor::ArrivalDisposition::Feedback => 3,
+                days_executor::ArrivalDisposition::Trimmed => 4,
             };
             SemanticArrival {
                 packet: semantic_packet(arrival.payload),

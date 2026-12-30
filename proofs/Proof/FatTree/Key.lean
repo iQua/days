@@ -1,4 +1,4 @@
-import Proof.Endpoints.Funs
+import Proof.Collective.Position
 import Proof.FatTree.Spec
 
 /-! The specification key of a lowered flow key, with its RoCE and collective ordinals resolved
@@ -18,7 +18,8 @@ def swiftOf (s : SwiftTrafficKey) : Swift :=
   ⟨s.base_target_ns.val, s.hop_ns.val, s.flow_scale_ns.val, s.min_cwnd_q16.val,
     s.max_cwnd_packets.val, s.initial_cwnd_q16.val, s.rx_packets.val, s.rx_bytes.val,
     s.rx_service_bps.val, s.ai_q16.val, s.beta_q16.val, s.max_cut_q16.val, s.ema_q16.val,
-    s.rx_target.val, s.feedback_priority.val⟩
+    s.rx_target.val, s.feedback_priority.val, s.plb.map fun p =>
+      (p.target_multiplier_q16.val, p.congestion_threshold_q16.val, p.attempt_threshold.val)⟩
 
 def hpccOf (h : HpccTrafficKey) : Hpcc :=
   ⟨h.base_rtt_ns.val, h.target_ppm.val, h.ai_bytes.val, h.max_stage.val,
@@ -45,9 +46,9 @@ def terminationOf : RustEndpoints.scenario.compile.Termination → FatTreeSpec.T
 
 def kindOf (rs : List RoceTrafficKey) : TrafficKind → Option Kind
   | .Constant => some .constant
-  | .Tcp .Reno => some .reno
-  | .Tcp .Cubic => some .cubic
-  | .Tcp .Dctcp => some .dctcp
+  | .Tcp .Reno sack => some (.reno sack)
+  | .Tcp .Cubic sack => some (.cubic sack)
+  | .Tcp .Dctcp sack => some (.dctcp sack)
   | .Roce i => rs[i.val]?.map (.roce ∘ roceOf)
 
 def trafficOf (rs : List RoceTrafficKey) (t : TrafficKey) : Option Traffic :=
@@ -60,15 +61,6 @@ def pairingOf : PairingPolicy → Pairing
   | .SwitchOffsetHalf => .switchOffsetHalf
   | .SameSwitchNext => .sameSwitchNext
 
-/-- The phase codes of `executor/src/image.rs`'s `CollectivePhase`. -/
-def phaseOf : RustEndpoints.days_executor.image.CollectivePhase → Nat
-  | .ReduceScatter => 0
-  | .AllGather => 1
-  | .AllToAll => 2
-  | .SendRecv => 3
-  | .Reduce => 4
-  | .Broadcast => 5
-
 /-- The key of a flow that crosses the fabric (every key but a compute stage), with the
 collective table `cs` and the RoCE table `rs`. -/
 def keyOf (cs : List CollectiveKey) (rs : List RoceTrafficKey) : FlowKey → Option Key
@@ -77,8 +69,8 @@ def keyOf (cs : List CollectiveKey) (rs : List RoceTrafficKey) : FlowKey → Opt
   | .SetMember s dup m src dst => (trafficOf rs s.traffic).map fun t =>
       .member s.flow_count.val s.priority.val (pairingOf s.pairing) t dup.val m.val src.val dst.val
   | .CollectiveStage c dup stage => cs[c.val]?.bind fun k => (trafficOf rs k.traffic).map fun t =>
-      .stage k.flow_count.val t dup.val (phaseOf stage.phase) stage.channel.val stage.rank.val
-        stage.step.val
+      let (phase, channel, rank, step) := CollectiveProof.positionWords stage
+      .stage k.flow_count.val t dup.val phase.val channel.val rank.val step.val
   | .ComputeStage _ _ => none
 
 end FatTreeProof

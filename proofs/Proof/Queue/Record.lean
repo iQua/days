@@ -1,4 +1,5 @@
 import Proof.Queue.Arrival
+import Proof.Queue.Observation
 
 /-! # The records of one packet event
 
@@ -87,11 +88,11 @@ def totalsOf (s : RunSummary) : QueueSpec.Totals :=
     pair s.admitted_packets s.admitted_bytes, pair s.dropped_packets s.dropped_bytes,
     pair s.received_packets s.received_bytes, pair s.feedback_packets s.feedback_bytes⟩
 
-def dispOf : ArrivalDisposition → QueueSpec.Disposition
-  | .Admitted => .admitted
-  | .Dropped => .dropped
-  | .Delivered => .delivered
-  | .Feedback => .feedback
+def toDisposition : QueueSpec.Disposition → ArrivalDisposition
+  | .admitted => .Admitted
+  | .dropped => .Dropped
+  | .delivered => .Delivered
+  | .feedback => .Feedback
 
 theorem max_eq : U128.max = QueueSpec.counterMax := by
   simp [U128.max, QueueSpec.counterMax, U128.numBits]
@@ -152,11 +153,12 @@ theorem count_spec (p b : U128) (size : U64) (node : NodeId) :
 
 /-! ## The retained descriptor -/
 
-/-- Retention: the first copy of a payload, with later marks added. -/
+/-- For a well-formed sequence of observations, including an upstream
+data packet seen after a downstream cut, prefer the untrimmed descriptor. -/
 def merge (m : PayloadId → Option PacketDescriptor) (p : PacketDescriptor) :
     PayloadId → Option PacketDescriptor :=
   put m p.id (match m p.id with
-    | some o => { o with ecn_marked := o.ecn_marked || p.ecn_marked }
+    | some o => join o p
     | none => p)
 
 def Records.observe {B : Type} (r : Records B) (p : PacketDescriptor) : Records B :=
@@ -165,8 +167,12 @@ def Records.observe {B : Type} (r : Records B) (p : PacketDescriptor) : Records 
 variable {T B : Type} {ops : scalar.record.Sink T} {view : T → Records B}
   {sched : Moment → Records B → Status}
 
-theorem observe_spec (lib : SinkOps ops view sched) (t : T) (p : PacketDescriptor) :
-    ∃ u, scalar.record.observe ops t p = ok u ∧ view u = (view t).observe p := by
+def Compatible {B : Type} (r : Records B) (p : PacketDescriptor) : Prop :=
+  ∀ o, r.retained p.id = some o → Copies o p
+
+theorem observe_spec (lib : SinkOps ops view sched) (t : T) (p : PacketDescriptor)
+    (valid : Compatible (view t) p) :
+    ∃ u, scalar.record.observe ops t p = ok (.Ok (), u) ∧ view u = (view t).observe p := by
   obtain ⟨back, call, written, absent⟩ := lib.retained t p.id
   cases h : (view t).retained p.id with
   | none =>
@@ -175,31 +181,55 @@ theorem observe_spec (lib : SinkOps ops view sched) (t : T) (p : PacketDescripto
     rw [eq, absent h]
     simp [Records.observe, merge, h]
   | some o =>
-    refine ⟨back (some { o with ecn_marked := o.ecn_marked || p.ecn_marked }),
-      by simp [scalar.record.observe, call, h], ?_⟩
+    refine ⟨back (some (join o p)),
+      by simp [scalar.record.observe, call, h, merge_observed (valid o h)], ?_⟩
     rw [written]
     simp [Records.observe, merge, h]
 
+/-- A rejected duplicate leaves the sink unchanged. -/
+theorem observe_conflict (lib : SinkOps ops view sched) (t : T) (p : PacketDescriptor)
+    (invalid : ¬ Compatible (view t) p) :
+    ∃ u, scalar.record.observe ops t p = ok (.Err (.DuplicatePayload p.id), u) ∧
+      view u = view t := by
+  obtain ⟨back, call, written, _⟩ := lib.retained t p.id
+  cases h : (view t).retained p.id with
+  | none => exact (invalid fun _ present => by simp [h] at present).elim
+  | some o =>
+    have conflict : ¬ Copies o p := fun same => invalid (by simpa [Compatible, h] using same)
+    refine ⟨back (some o), by simp [scalar.record.observe, call, h, merge_conflict conflict], ?_⟩
+    have kept : put (view t).retained p.id o = (view t).retained := by
+      funext id
+      unfold put
+      split
+      · rename_i eq
+        rw [UScalar.eq_of_val_eq eq, h]
+      · rfl
+    rw [written, kept]
+
 /-- In the specification's terms, retention is `QueueSpec.retain`: the
-first copy, with the CE bit of every later copy added. -/
+original packet (when available), with the CE bit of every copy added. -/
 theorem merge_spec (m : PayloadId → Option PacketDescriptor) (p : PacketDescriptor)
     (q : PayloadId) :
     (merge m p q).map QueueRole.packetOf =
       if q.val = p.id.val then
-        some (QueueSpec.retain ((m p.id).map QueueRole.packetOf) (QueueRole.packetOf p))
+        some (QueueSpec.retain ((m p.id).map fun o => QueueRole.packetOf (original o p)) (QueueRole.packetOf p))
       else (m q).map QueueRole.packetOf := by
   unfold merge put
   split
-  · cases m p.id <;> simp [QueueSpec.retain, QueueRole.packetOf]
+  · have mark (o) : (original o p).ecn_marked = o.ecn_marked := by
+      unfold original; split <;> rfl
+    cases m p.id <;> simp [QueueSpec.retain, QueueRole.packetOf, join, mark]
   · rfl
 
-private theorem retain_step (lib : SinkOps ops view sched) (t : T) (p : PacketDescriptor) :
-    ∃ t1, (if (view t).full then scalar.record.observe ops t p else ok t) = ok t1 ∧
-      view t1 = if (view t).full then (view t).observe p else view t := by
+private theorem retain_step (lib : SinkOps ops view sched) (t : T) (p : PacketDescriptor)
+    (valid : (view t).full → Compatible (view t) p) :
+    ∃ u, ((view t).full → scalar.record.observe ops t p = ok (.Ok (), u)) ∧
+      ((view t).full = false → t = u) ∧
+      view u = if (view t).full then (view t).observe p else view t := by
   cases h : (view t).full
-  · exact ⟨t, rfl, by simp⟩
-  · obtain ⟨u, call, eq⟩ := observe_spec lib t p
-    exact ⟨u, by simp [call], by simp [eq]⟩
+  · exact ⟨t, by simp, by simp, by simp⟩
+  · obtain ⟨u, call, eq⟩ := observe_spec lib t p (valid h)
+    exact ⟨u, by simp [call], by simp, by simp [eq]⟩
 
 /-! ## Counted events -/
 
@@ -220,14 +250,16 @@ def Records.departed {B : Type} (r : Records B) (p : PacketDescriptor) (k : Even
 /-- A host injection: the specification's sourced totals, with the
 descriptor retained under full observation. -/
 theorem sourced_refines (lib : SinkOps ops view sched) (t : T) (n : NodeId)
-    (p : PacketDescriptor) :
+    (p : PacketDescriptor) (valid : (view t).full → Compatible (view t) p) :
     match (totalsOf (view t).totals).source (QueueRole.packetOf p) with
     | none => ∃ out, scalar.record.sourced ops t n p = ok (.Err (.CounterOverflow n), out)
     | some c => ∃ s out, totalsOf s = c ∧
         scalar.record.sourced ops t n p = ok (.Ok (), out) ∧ view out = (view t).counted p s := by
-  obtain ⟨t1, obs, v1⟩ := retain_step lib t p
+  obtain ⟨t1, obs, bare, v1⟩ := retain_step lib t p valid
   obtain ⟨back, tot, wb⟩ := lib.totals t1
   have same : (view t1).totals = (view t).totals := by rw [v1]; split <;> rfl
+  have initial (hf : (view t).full = false) : ops.totals t = ok ((view t).totals, back) := by
+    rw [bare hf, tot]
   have hc := count_spec (view t).totals.sourced_packets (view t).totals.sourced_bytes
     p.size_bytes n
   simp only [QueueSpec.Totals.source, totalsOf, pair, QueueRole.packetOf]
@@ -236,12 +268,16 @@ theorem sourced_refines (lib : SinkOps ops view sched) (t : T) (n : NodeId)
   · rw [hcount] at hc
     obtain ⟨p', b', call⟩ := hc
     exact ⟨back { (view t1).totals with sourced_packets := p', sourced_bytes := b' }, by
-      simp [scalar.record.sourced, lib.full, obs, tot, same, call]⟩
+      cases hf : (view t).full <;>
+        simp [scalar.record.sourced, lib.full, hf, obs, initial, tot, same, call,
+          core.result.Result.Insts.CoreOpsTry.branch]⟩
   · rw [hcount] at hc
     obtain ⟨p', b', rfl, call⟩ := hc
     refine ⟨{ (view t).totals with sourced_packets := p', sourced_bytes := b' },
       back { (view t1).totals with sourced_packets := p', sourced_bytes := b' }, ?_,
-      by simp [scalar.record.sourced, lib.full, obs, tot, same, call], ?_⟩
+      by cases hf : (view t).full <;>
+        simp [scalar.record.sourced, lib.full, hf, obs, initial, tot, same, call,
+          core.result.Result.Insts.CoreOpsTry.branch], ?_⟩
     · simp [pair]
     · rw [wb, same, v1]
       rfl
@@ -250,7 +286,7 @@ theorem sourced_refines (lib : SinkOps ops view sched) (t : T) (n : NodeId)
 observation the departure row and the queue's completion row, whose
 status is the run's. -/
 theorem departure_refines (lib : SinkOps ops view sched) (t : T) (n : NodeId)
-    (p : PacketDescriptor) (k : EventKey) :
+    (p : PacketDescriptor) (k : EventKey) (valid : (view t).full → Compatible (view t) p) :
     match (totalsOf (view t).totals).depart (QueueRole.packetOf p) with
     | none => ∃ out, scalar.record.departure ops t n p k = ok (.Err (.CounterOverflow n), out)
     | some c => ∃ s out st, totalsOf s = c ∧
@@ -259,9 +295,11 @@ theorem departure_refines (lib : SinkOps ops view sched) (t : T) (n : NodeId)
           st = sched (.complete n k p) (((view t).counted p s).departed p k) ∧
             view out = (((view t).counted p s).departed p k).schedule st (.complete n k p)
         else st = .Ok () ∧ view out = (view t).counted p s := by
-  obtain ⟨t1, obs, v1⟩ := retain_step lib t p
+  obtain ⟨t1, obs, bare, v1⟩ := retain_step lib t p valid
   obtain ⟨back, tot, wb⟩ := lib.totals t1
   have same : (view t1).totals = (view t).totals := by rw [v1]; split <;> rfl
+  have initial (hf : (view t).full = false) : ops.totals t = ok ((view t).totals, back) := by
+    rw [bare hf, tot]
   have hc := count_spec (view t).totals.departed_packets (view t).totals.departed_bytes
     p.size_bytes n
   simp only [QueueSpec.Totals.depart, totalsOf, pair, QueueRole.packetOf]
@@ -270,7 +308,7 @@ theorem departure_refines (lib : SinkOps ops view sched) (t : T) (n : NodeId)
   · rw [hcount] at hc
     obtain ⟨p', b', call⟩ := hc
     exact ⟨back { (view t1).totals with departed_packets := p', departed_bytes := b' }, by
-      simp [scalar.record.departure, lib.full, obs, tot, same, call,
+      cases hf : (view t).full <;> simp [scalar.record.departure, lib.full, hf, obs, initial, tot, same, call,
         core.result.Result.Insts.CoreOpsTry.branch,
         core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]⟩
   · rw [hcount] at hc
@@ -283,8 +321,7 @@ theorem departure_refines (lib : SinkOps ops view sched) (t : T) (n : NodeId)
     cases hf : (view t).full
     · refine ⟨s, back { (view t1).totals with departed_packets := p', departed_bytes := b' },
         .Ok (), by simp [pair, s], ?_, ?_⟩
-      · simp [scalar.record.departure, lib.full, obs, tot, same, call]
-        simp [hf, core.result.Result.Insts.CoreOpsTry.branch]
+      · simp [scalar.record.departure, lib.full, initial hf, same, call, hf, core.result.Result.Insts.CoreOpsTry.branch]
       · simp only [Bool.false_eq_true, ite_false, true_and]
         exact vs
     · obtain ⟨u, push, vu⟩ := lib.departed
@@ -299,8 +336,8 @@ theorem departure_refines (lib : SinkOps ops view sched) (t : T) (n : NodeId)
       simp only [same] at push
       refine ⟨s, w, sched (.complete n k p) (((view t).counted p s).departed p k),
         by simp [pair, s], ?_, ?_⟩
-      · simp [scalar.record.departure, lib.full, obs, tot, same, call]
-        simp only [hf, core.result.Result.Insts.CoreOpsTry.branch, ite_true, bind_ok,
+      · simp only [scalar.record.departure, lib.full, hf, obs hf, uncurry, tot, same, call,
+          core.result.Result.Insts.CoreOpsTry.branch, ite_true, bind_ok,
           scalar.record.departed, push, row]
         cases sched (.complete n k p) _ <;>
           simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
@@ -310,27 +347,27 @@ theorem departure_refines (lib : SinkOps ops view sched) (t : T) (n : NodeId)
 /-! ## Arrivals -/
 
 /-- The pair of totals an arrival counts under, and its update. -/
-def sel (s : RunSummary) : ArrivalDisposition → U128 × U128
-  | .Admitted => (s.admitted_packets, s.admitted_bytes)
-  | .Dropped => (s.dropped_packets, s.dropped_bytes)
-  | .Delivered => (s.received_packets, s.received_bytes)
-  | .Feedback => (s.feedback_packets, s.feedback_bytes)
+def sel (s : RunSummary) : QueueSpec.Disposition → U128 × U128
+  | .admitted => (s.admitted_packets, s.admitted_bytes)
+  | .dropped => (s.dropped_packets, s.dropped_bytes)
+  | .delivered => (s.received_packets, s.received_bytes)
+  | .feedback => (s.feedback_packets, s.feedback_bytes)
 
-def upd (s : RunSummary) (a b : U128) : ArrivalDisposition → RunSummary
-  | .Admitted => { s with admitted_packets := a, admitted_bytes := b }
-  | .Dropped => { s with dropped_packets := a, dropped_bytes := b }
-  | .Delivered => { s with received_packets := a, received_bytes := b }
-  | .Feedback => { s with feedback_packets := a, feedback_bytes := b }
+def upd (s : RunSummary) (a b : U128) : QueueSpec.Disposition → RunSummary
+  | .admitted => { s with admitted_packets := a, admitted_bytes := b }
+  | .dropped => { s with dropped_packets := a, dropped_bytes := b }
+  | .delivered => { s with received_packets := a, received_bytes := b }
+  | .feedback => { s with feedback_packets := a, feedback_bytes := b }
 
-theorem receive_none (s : RunSummary) (d : ArrivalDisposition) (bytes : Nat)
+theorem receive_none (s : RunSummary) (d : QueueSpec.Disposition) (bytes : Nat)
     (h : QueueSpec.count ((sel s d).1.val, (sel s d).2.val) bytes = none) :
-    (totalsOf s).receive (dispOf d) bytes = none := by
-  cases d <;> simp_all [QueueSpec.Totals.receive, totalsOf, pair, sel, dispOf]
+    (totalsOf s).receive d bytes = none := by
+  cases d <;> simp_all [QueueSpec.Totals.receive, totalsOf, pair, sel]
 
-theorem receive_some (s : RunSummary) (d : ArrivalDisposition) (bytes : Nat) (a b : U128)
+theorem receive_some (s : RunSummary) (d : QueueSpec.Disposition) (bytes : Nat) (a b : U128)
     (h : QueueSpec.count ((sel s d).1.val, (sel s d).2.val) bytes = some (pair a b)) :
-    (totalsOf s).receive (dispOf d) bytes = some (totalsOf (upd s a b d)) := by
-  cases d <;> simp_all [QueueSpec.Totals.receive, totalsOf, pair, sel, upd, dispOf]
+    (totalsOf s).receive d bytes = some (totalsOf (upd s a b d)) := by
+  cases d <;> simp_all [QueueSpec.Totals.receive, totalsOf, pair, sel, upd]
 
 /-- The full-observation rows of an arrival: its row, then an admitted
 packet's scheduler row. -/
@@ -357,21 +394,22 @@ theorem arrived_spec (lib : SinkOps ops view sched) (t : T) (n : NodeId) (p : Pa
         core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
   | Dropped => exact ⟨u, by simp [scalar.record.arrived, push], vu⟩
   | Delivered => exact ⟨u, by simp [scalar.record.arrived, push], vu⟩
-  | Feedback => exact ⟨u, by simp [scalar.record.arrived, push], vu⟩
+  | Feedback | Trimmed => exact ⟨u, by simp [scalar.record.arrived, push], vu⟩
 
 /-- The shipped arrival on its four dispositions, in one form. -/
 theorem arrival_eq (t : T) (n : NodeId) (p : PacketDescriptor) (k : EventKey)
-    (d : ArrivalDisposition) :
-    scalar.record.arrival ops t n p k d = (do
-      let full ← ops.full t
-      let sink1 ← if full then scalar.record.observe ops t p else ok t
-      let (totals, back) ← ops.totals sink1
+    (d : QueueSpec.Disposition) (full : Bool) (u : T)
+    (mode : ops.full t = ok full)
+    (obs : full → scalar.record.observe ops t p = ok (.Ok (), u))
+    (bare : full = false → t = u) :
+    scalar.record.arrival ops t n p k (toDisposition d) = (do
+      let (totals, back) ← ops.totals u
       let (r, i, i1) ← scalar.record.count (sel totals d).1 (sel totals d).2 p.size_bytes n
       let cf ← core.result.Result.Insts.CoreOpsTry.branch r
       match cf with
       | core.ops.control_flow.ControlFlow.Continue _ =>
         if full then
-          let (r1, sink3) ← scalar.record.arrived ops (back (upd totals i i1 d)) n p k d
+          let (r1, sink3) ← scalar.record.arrived ops (back (upd totals i i1 d)) n p k (toDisposition d)
           let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
           match cf1 with
           | core.ops.control_flow.ControlFlow.Continue _ => ok (core.result.Result.Ok (), sink3)
@@ -384,37 +422,47 @@ theorem arrival_eq (t : T) (n : NodeId) (p : PacketDescriptor) (k : EventKey)
         let r1 ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
           Unit (core.convert.FromSame ExecutionError) residual
         ok (r1, back (upd totals i i1 d))) := by
-  cases d <;> rfl
+  cases full with
+  | false =>
+    have eq := bare rfl
+    subst u
+    cases d <;> simp only [scalar.record.arrival, mode, bind_ok, Bool.false_eq_true, ite_false, toDisposition] <;> rfl
+  | true =>
+    have good : core.result.Result.Insts.CoreOpsTry.branch (core.result.Result.Ok () : Status) =
+        ok (.Continue ()) := rfl
+    cases d <;> simp only [scalar.record.arrival, mode, bind_ok, ite_true, obs rfl,
+      good, uncurry, toDisposition] <;> rfl
 
 /-- A processed arrival: the specification's totals under its
 disposition, then under full observation its row and, for an admitted
 packet, the queue's scheduler row, whose status is the run's. -/
 theorem arrival_refines (lib : SinkOps ops view sched) (t : T) (n : NodeId)
-    (p : PacketDescriptor) (k : EventKey) (d : ArrivalDisposition) :
-    match (totalsOf (view t).totals).receive (dispOf d) p.size_bytes.val with
+    (p : PacketDescriptor) (k : EventKey) (d : QueueSpec.Disposition)
+    (valid : (view t).full → Compatible (view t) p) :
+    match (totalsOf (view t).totals).receive d p.size_bytes.val with
     | none => ∃ out,
-        scalar.record.arrival ops t n p k d = ok (.Err (.CounterOverflow n), out)
+        scalar.record.arrival ops t n p k (toDisposition d) = ok (.Err (.CounterOverflow n), out)
     | some c => ∃ s out st, totalsOf s = c ∧
-        scalar.record.arrival ops t n p k d = ok (st, out) ∧
+        scalar.record.arrival ops t n p k (toDisposition d) = ok (st, out) ∧
         if (view t).full then
           match d with
-          | .Admitted =>
-            st = sched (.enqueue n k p) (((view t).counted p s).arrived p k d) ∧
-              view out = (((view t).counted p s).arrived p k d).schedule st (.enqueue n k p)
-          | _ => st = .Ok () ∧ view out = ((view t).counted p s).arrived p k d
+          | .admitted =>
+            st = sched (.enqueue n k p) (((view t).counted p s).arrived p k (toDisposition d)) ∧
+              view out = (((view t).counted p s).arrived p k (toDisposition d)).schedule st (.enqueue n k p)
+          | _ => st = .Ok () ∧ view out = ((view t).counted p s).arrived p k (toDisposition d)
         else st = .Ok () ∧ view out = (view t).counted p s := by
-  obtain ⟨t1, obs, v1⟩ := retain_step lib t p
+  obtain ⟨t1, obs, bare, v1⟩ := retain_step lib t p valid
   obtain ⟨back, tot, wb⟩ := lib.totals t1
   have same : (view t1).totals = (view t).totals := by rw [v1]; split <;> rfl
   have hc := count_spec (sel (view t).totals d).1 (sel (view t).totals d).2 p.size_bytes n
-  rw [arrival_eq]
+  rw [arrival_eq t n p k d _ t1 (lib.full t) obs bare]
   rcases hcount : QueueSpec.count ((sel (view t).totals d).1.val,
     (sel (view t).totals d).2.val) p.size_bytes.val with _ | c
   · rw [hcount] at hc
     obtain ⟨a, b, call⟩ := hc
     rw [receive_none _ _ _ hcount]
     exact ⟨back (upd (view t1).totals a b d), by
-      simp [lib.full, obs, tot, same, call,
+      simp [tot, same, call,
         core.result.Result.Insts.CoreOpsTry.branch,
         core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]⟩
   · rw [hcount] at hc
@@ -426,24 +474,22 @@ theorem arrival_refines (lib : SinkOps ops view sched) (t : T) (n : NodeId)
       rfl
     cases hf : (view t).full
     · refine ⟨upd (view t).totals a b d, back (upd (view t1).totals a b d), .Ok (), rfl, ?_, ?_⟩
-      · simp [lib.full, obs, tot, same, call]
-        simp [hf, core.result.Result.Insts.CoreOpsTry.branch]
+      · simp [tot, same, call]
+        simp [core.result.Result.Insts.CoreOpsTry.branch]
       · simp only [Bool.false_eq_true, ite_false, true_and]
         exact vs
-    · obtain ⟨w, row, vw⟩ := arrived_spec lib (back (upd (view t1).totals a b d)) n p k d
+    · obtain ⟨w, row, vw⟩ := arrived_spec lib (back (upd (view t1).totals a b d)) n p k (toDisposition d)
       rw [vs] at row vw
       rw [same] at row
-      have run : ∀ st : Status, scalar.record.arrived ops (back (upd (view t).totals a b d)) n p k d =
+      have run : ∀ st : Status, scalar.record.arrived ops (back (upd (view t).totals a b d)) n p k (toDisposition d) =
           ok (st, w) → (do
-            let full ← ops.full t
-            let sink1 ← if full then scalar.record.observe ops t p else ok t
-            let (totals, back) ← ops.totals sink1
+            let (totals, back) ← ops.totals t1
             let (r, i, i1) ← scalar.record.count (sel totals d).1 (sel totals d).2 p.size_bytes n
             let cf ← core.result.Result.Insts.CoreOpsTry.branch r
             match cf with
             | core.ops.control_flow.ControlFlow.Continue _ =>
-              if full then
-                let (r1, sink3) ← scalar.record.arrived ops (back (upd totals i i1 d)) n p k d
+              if (view t).full then
+                let (r1, sink3) ← scalar.record.arrived ops (back (upd totals i i1 d)) n p k (toDisposition d)
                 let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
                 match cf1 with
                 | core.ops.control_flow.ControlFlow.Continue _ =>
@@ -458,15 +504,11 @@ theorem arrival_refines (lib : SinkOps ops view sched) (t : T) (n : NodeId)
                 Unit (core.convert.FromSame ExecutionError) residual
               ok (r1, back (upd totals i i1 d))) = ok (st, w) := by
         intro st h
-        simp [lib.full, obs, tot, same, call]
+        simp [tot, same, call]
         simp only [hf, ite_true, core.result.Result.Insts.CoreOpsTry.branch, bind_ok, h]
         cases st <;> simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
-      cases d with
-      | Admitted =>
-        exact ⟨_, w, _, rfl, run _ row, by simp only [ite_true, true_and]; exact vw⟩
-      | Dropped => exact ⟨_, w, _, rfl, run _ row, by simp only [ite_true, true_and]; exact vw⟩
-      | Delivered => exact ⟨_, w, _, rfl, run _ row, by simp only [ite_true, true_and]; exact vw⟩
-      | Feedback => exact ⟨_, w, _, rfl, run _ row, by simp only [ite_true, true_and]; exact vw⟩
+      rw [hf] at run
+      cases d <;> exact ⟨_, w, _, rfl, run _ row, by simp only [ite_true]; exact ⟨rfl, vw⟩⟩
 
 /-! ## A switch arrival after its decision -/
 
@@ -535,18 +577,18 @@ counts as `Totals.arrive`. A CE write leaves the totals alone. -/
 theorem decided_spec (a : QueueSpec.Action) (p : PacketDescriptor) (s : RunSummary) :
     let p' := if decide (a = .mark) then { p with ecn_marked := true } else p
     QueueRole.packetOf p' = QueueSpec.recorded (QueueRole.packetOf p) a ∧
-      dispOf (dispOfKept (QueueSpec.kept a)) = QueueSpec.Disposition.ofAction a ∧
-      (totalsOf s).receive (dispOf (dispOfKept (QueueSpec.kept a))) p'.size_bytes.val =
+      dispOfKept (QueueSpec.kept a) = toDisposition (QueueSpec.Disposition.ofAction a) ∧
+      (totalsOf s).receive (QueueSpec.Disposition.ofAction a) p'.size_bytes.val =
         (totalsOf s).arrive (QueueRole.packetOf p) a := by
   cases a <;>
-    simp [QueueRole.packetOf, QueueSpec.recorded, QueueSpec.Packet.after, dispOf, dispOfKept,
+    simp [QueueRole.packetOf, QueueSpec.recorded, QueueSpec.Packet.after, toDisposition, dispOfKept,
       QueueSpec.kept, QueueSpec.Disposition.ofAction, QueueSpec.Totals.arrive]
 
 /-- The scheduler row `arrived_spec` writes is the specification's
 `Disposition.fifo`: an admitted packet enqueues, the others write none. -/
-theorem fifo_moment (d : ArrivalDisposition) :
-    (dispOf d).fifo = some .enqueue ↔ d = .Admitted := by
-  cases d <;> simp [dispOf, QueueSpec.Disposition.fifo]
+theorem fifo_moment (d : QueueSpec.Disposition) :
+    d.fifo = some .enqueue ↔ toDisposition d = .Admitted := by
+  cases d <;> simp [toDisposition, QueueSpec.Disposition.fifo]
 
 theorem mark_totals {B : Type} (r : Records B) (id : PayloadId) (x : ResidentPacket) :
     (r.mark id x).totals = r.totals ∧ (r.mark id x).full = r.full := ⟨rfl, rfl⟩
@@ -554,7 +596,7 @@ theorem mark_totals {B : Type} (r : Records B) (id : PayloadId) (x : ResidentPac
 /-! ## FIFO rows -/
 
 def kindOf : mechanism_trace.FifoTransitionKind → QueueSpec.FifoKind
-  | .Enqueue => .enqueue
+  | .Enqueue | .EnqueueHigh _ => .enqueue
   | .Schedule d => .schedule d.val
   | .Depart => .depart
 

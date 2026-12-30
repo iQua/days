@@ -1,13 +1,11 @@
 import Proof.Dispatch.OnSpec.SwiftRun
 import Proof.Dispatch.OnSpec.WrongSteps
 
-/-! # Below the recovery point, a hole is sent again at once
+/-! # Recovery below the recovery point
 
-A TCP sender that finds a loss, by three duplicates or by its timer, notes the end of the data that it has sent: the recovery point.
-An acknowledgment of new data that ends below this point uncovers the next hole. RFC 6582 section 3.2, step 3, asks the sender to send the
-segment at that hole again, and `TcpHost.again` ([Host.lean](../../Tcp/Host.lean)) is this rule, also after a timeout. `HoleResent` says
-it of one step of a run: the segment is in the queue of the host after the step of the acknowledgment. `accepted_hole_resent` and
-`accepted_swift_hole_resent` ([Run.lean](../../Accept/Run.lean)) prove it for each step of a run of an accepted image. -/
+Ordinary TCP resends the first missing segment on a partial acknowledgment (RFC 6582 section 3.2, step 3).
+With SACK the sender may already have resent that segment. Its scoreboard determines the batch for this
+acknowledgment (RFC 6675 section 5). `HoleResent` checks the host queue in both cases. -/
 
 namespace DispatchProof.OnSpec
 
@@ -19,10 +17,26 @@ open TcpSpec TcpHost
 def SentAgain (flow : event.FlowId) (now : U64) (k : Nat) (p : image.PacketDescriptor) : Prop :=
   ∃ h, p.kind = .TcpData h ∧ p.flow = flow ∧ h.sequence.val = k ∧ h.sent_time_ns = now ∧ h.retransmission = true
 
-/-- **Below the recovery point, the hole that an acknowledgment uncovers is sent again in the step of that acknowledgment.**
-    The event brings an acknowledgment to the host of the TCP sender `s`. It covers new data (`new`) and ends below the recovery point
-    (`below`): the end of the data that was sent when the sender last found a loss, by three duplicates or by its timer. Then the
-    segment that begins at the first missing byte is in the queue of the host after the step. -/
+/-- At a SACK sender the scoreboard determines which holes are due. The whole batch selected by
+    the specification joins the queue in order, with its sequence numbers, sizes and retry bits. -/
+def SackRecovery (input : RoleState Rows .host) (a : Raw) (packet : image.PacketDescriptor)
+    (h : image.TcpAckHeader) (s : image.TcpGenerator) (waiting : List Seen) : Prop :=
+  ∃ boards board, ∃ (nodes : U64) (ps : List image.PacketDescriptor),
+    scores input.privateState.rest.state.tcp_receivers = some boards ∧
+    (∃ before after, boards.entries = before ++ (packet.flow, board) :: after ∧ ∀ row ∈ before, row.1 ≠ packet.flow) ∧
+    SackProof.Rep s board (Sack.deadline s) ∧
+    let src : scalar.tcp.Source := ⟨a.target, nodes, packet.flow, a.key.time_ns⟩
+    let ack := SackProof.ackOf ⟨h.acknowledgment, h.echoed_sent_time_ns, packet.ecn_marked, Sack.emptyBlocks⟩
+    let ss := ((SackProof.senderOf s board (Sack.deadline s)).onAck ack a.key.time_ns.val).2
+    waiting = (line a.key.time_ns (input.serviceQueue, input.privateState.waiting) ps).2 ∧
+    ps.length = ss.length ∧
+    ∀ i seg, ss[i]? = some seg → ∃ p, ps[i]? = some p ∧
+      Sack.Carries src (a.target.val + nodes.val * (input.privateState.rest.state.next_payload_seq.val + i)) seg p ∧
+      some (some a.key.time_ns.val, p) ∈ waiting
+
+/-- **A partial acknowledgment below the recovery point triggers the sender's recovery rule.**
+    Ordinary TCP resends the first missing byte. With SACK this byte may already have been
+    retransmitted. The host queues the batch chosen by the scoreboard in this case. -/
 def HoleResent (content : Nat → Nat → Option Content) (f : Frame Rows) : Prop :=
   ∀ {id slot : Nat} {a : Raw} {mark : Bool} {input : RoleState Rows .host} {res : TransitionResult Rows .host}
     {packet : image.PacketDescriptor} {header : image.TcpAckHeader} {g : image.FlowGeneratorState} {s : image.TcpGenerator},
@@ -30,8 +44,25 @@ def HoleResent (content : Nat → Nat → Option Content) (f : Frame Rows) : Pro
     g ∈ input.privateState.rest.state.generators.val → g.flow = packet.flow → g.kind = .Tcp s →
     ∀ (_new : s.highest_ack.val < header.acknowledgment.val)
       (_below : header.acknowledgment.val < (TcpProof.controlOf s.control).recover),
+    (∃ p, SentAgain packet.flow a.key.time_ns header.acknowledgment.val p ∧
+      some (some a.key.time_ns.val, p) ∈ res.nextState.privateState.waiting) ∨
+    SackRecovery input a packet header s res.nextState.privateState.waiting
+
+/-- **Without a scoreboard the next hole is always resent** on a partial acknowledgment. -/
+theorem HoleResent.plain {content : Nat → Nat → Option Content} {f : Frame Rows} (holds : HoleResent content f)
+    {id slot : Nat} {a : Raw} {mark : Bool} {input : RoleState Rows .host} {res : TransitionResult Rows .host}
+    {packet : image.PacketDescriptor} {header : image.TcpAckHeader} {g : image.FlowGeneratorState} {s : image.TcpGenerator}
+    (eq : f = ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩) (on : a.kind = .RemoteArrival)
+    (came : Brings content a packet) (kind : packet.kind = .TcpAck header)
+    (mem : g ∈ input.privateState.rest.state.generators.val) (flow : g.flow = packet.flow) (tcp : g.kind = .Tcp s)
+    (new : s.highest_ack.val < header.acknowledgment.val) (below : header.acknowledgment.val < (TcpProof.controlOf s.control).recover)
+    (off : sacked input.privateState.rest.state.tcp_receivers packet.flow true = false) :
     ∃ p, SentAgain packet.flow a.key.time_ns header.acknowledgment.val p ∧
-      some (some a.key.time_ns.val, p) ∈ res.nextState.privateState.waiting
+      some (some a.key.time_ns.val, p) ∈ res.nextState.privateState.waiting := by
+  rcases holds eq on came kind mem flow tcp new below with asked | ⟨_, _, _, _, table, ⟨_, _, entry, _⟩, _⟩
+  · exact asked
+  · exact absurd (sacked_sender.mpr ⟨_, _, table, by rw [entry]; exact List.mem_append_right _ List.mem_cons_self⟩)
+      (by rw [off]; decide)
 
 /-- All packets of a line are in it, with what the queue shows of them. -/
 theorem line_shows {time : U64} : ∀ {ps : List image.PacketDescriptor} {l : List Nat × List Seen} {v : Seen},
@@ -122,14 +153,71 @@ theorem hole_queued (now : OccursAt net slot input.privateState.rest) (one : One
   refine ⟨p, number ▸ again, line_shows (.inr ⟨p, inside, ?_⟩)⟩
   rw [← unmarked]
 
-/-- **A step of the specification sends the hole again.** `one` comes from the validator, and `now` from the run (`occurs_in`). -/
+private theorem onAck_edge {s : SackSpec.Sender} (sound : s.Sound) (ack : SackSpec.Ack) (now : Nat) :
+    (s.onAck ack now).1.una = max s.una (min ack.edge s.nxt) := by
+  rw [SackSpec.Sender.onAck_eq sound]
+  simp only [SackSpec.Sender.setTimer, SackSpec.Sender.answer_una, (SackSpec.Sender.noted_sound sound ack now).2.1]
+
+/-- **A partial ACK at a SACK sender queues exactly the segments selected by the scoreboard.**
+    It cannot complete a stage, since the new cumulative edge is below the end of the flow. -/
+theorem sack_queued {carried : Carried} {mark : Bool} {seq : Nat} {res : TransitionResult Rows .host}
+    (now : OccursAt net slot input.privateState.rest) (one : OneSender net)
+    (row : SackAcked net content carried a mark seq input res)
+    (brought : Brings content a packet) (kind : packet.kind = .TcpAck header) {g : image.FlowGeneratorState} {s : image.TcpGenerator}
+    (mem : g ∈ input.privateState.rest.state.generators.val) (flow : g.flow = packet.flow) (tcp : g.kind = .Tcp s)
+    (new : s.highest_ack.val < header.acknowledgment.val) (below : header.acknowledgment.val < (TcpProof.controlOf s.control).recover) :
+    SackRecovery input a packet header s res.nextState.privateState.waiting := by
+  obtain ⟨p, step, first, timer, hears, result⟩ := row
+  obtain ⟨position, nodes, rows, next, o, kept, ready, came, _, _, pre, written, _, rfl, _⟩ := hears
+  obtain rfl := brought.once came
+  have at' : input.privateState.rest.state.generators.val[position.val]? = some rows.gen := pre.position
+  obtain ⟨i, there⟩ := List.getElem?_of_mem mem
+  obtain rfl := now.single one there at' (flow.trans pre.flow.symm)
+  obtain rfl := Option.some.inj (there.symm.trans at')
+  obtain rfl : s = rows.tcp := by have := tcp.symm.trans pre.kind; injection this
+  have valid := ((TcpCounts.counted_tcp tcp).mp (now.occurs.counted _ mem)).1.valid
+  obtain ⟨h, ack, decoded, did, _, _, completed⟩ := written.rule
+  rcases decoded with ⟨tag, _, rfl⟩ | ⟨_, _, tag, _⟩
+  · have same : h = header := by have := tag.symm.trans kind; injection this
+    subst h
+    have edge := onAck_edge pre.valid.sound (SackProof.ackOf
+      ⟨header.acknowledgment, header.echoed_sent_time_ns, packet.ecn_marked, Sack.emptyBlocks⟩) a.key.time_ns.val
+    rw [did] at edge
+    change o.tcp.highest_ack.val = max rows.tcp.highest_ack.val (min header.acknowledgment.val rows.tcp.next_sequence.val) at edge
+    have ongoing : o.tcp.highest_ack ≠ o.tcp.total_bytes := by
+      rw [written.total]
+      intro eq
+      have high := congrArg UScalar.val eq
+      have sent := below.trans_le valid.control.2.2
+      have total := valid.sent
+      omega
+    have open' : step.completed = none := by rw [completed]; simp [Sack.completion, ongoing]
+    rcases result with ⟨_, follows⟩ | ⟨ended, _⟩
+    · have table : scores input.privateState.rest.state.tcp_receivers = some rows.table.senders := by
+        have mode := pre.mode
+        rw [← show scores (withReply input.privateState.rest.state packet.id (carried a.payload.val a.target.val).2).tcp_receivers =
+            scores input.privateState.rest.state.tcp_receivers by
+              unfold withReply; cases input.privateState.rest.state.tcp_receivers <;> rfl, mode]
+        rfl
+      refine ⟨_, rows.board, nodes, step.plan.packets.val, table, ⟨_, _, pre.entries, pre.first⟩, pre.valid, ?_⟩
+      dsimp only
+      rw [did]
+      refine ⟨follows.waiting, written.length, ?_⟩
+      intro i seg present
+      obtain ⟨p, at', data⟩ := written.packet i seg present
+      refine ⟨p, at', data, ?_⟩
+      rw [follows.waiting]
+      exact line_shows (.inr ⟨p, List.mem_of_getElem? at', by rw [← data.2.2.1]⟩)
+    · exact absurd open' ended
+  · cases kind.symm.trans tag
+
+/-- **A step of the specification follows the recovery rule of its sender.** `one` comes from the validator, and `now` from the run (`occurs_in`). -/
 theorem row_resends {HeapT M A Y : Type} {r : Setting HeapT M A Y} {seq : U64} {f : Frame Rows} (row : OnSpec r seq f)
     (one : OneSender r.net) (now : ∀ {id slot : Nat} {e : DaysExecutor.Event} {input : RoleState Rows .host} {res : TransitionResult Rows .host},
       f = ⟨⟨id, .host, slot⟩, e, input, res⟩ → OccursAt r.net slot input.privateState.rest) :
     HoleResent r.values.content f := by
   rintro id slot a mark input res packet header g s rfl on brought kind mem flow tcp new below
   have now := now rfl
-  have valid := (((TcpCounts.counted_tcp tcp).mp (now.occurs.counted g mem)).1).valid
   have ends {packet' header' note plan timer} (spec : AckSpec (Brings r.values.content) input a packet' header' note plan timer) :
       lastAck note header' = none ∧
       ∃ p, SentAgain packet.flow a.key.time_ns header.acknowledgment.val p ∧ some (some a.key.time_ns.val, p) ∈ plan.waiting := by
@@ -140,14 +228,15 @@ theorem row_resends {HeapT M A Y : Type} {r : Setting HeapT M A Y} {seq : U64} {
   | tcpAck _ row =>
     obtain ⟨_, _, _, _, _, _, spec, follows⟩ := row
     obtain ⟨_, p, again, there⟩ := ends spec
-    exact ⟨p, again, follows.waiting ▸ there⟩
+    exact .inl ⟨p, again, follows.waiting ▸ there⟩
+  | sackAck _ row => exact .inr (sack_queued now one row brought kind mem flow tcp new below)
   | stagedAck _ row =>
     obtain ⟨_, _, _, _, _, _, _, _, last, spec, _⟩ := row
     exact absurd (ends spec).1 last
   | reply told _ => rw [kind] at told; exact told.elim
   | tally told _ => rw [kind] at told; simp [Tallied] at told
   | delivered told _ => rw [kind] at told; exact told.elim
-  | _ => simp_all
+  | _ is => cases kind.symm.trans is
 
 /-- The same for a run with Swift. The rows of Swift take no TCP acknowledgment. -/
 theorem swift_row_resends {HeapT M A Y : Type} {r : Setting HeapT M A Y} {seq : U64} {f : Frame Rows} (row : SwiftOnSpec r seq f)

@@ -38,7 +38,7 @@ theorem leaves {SPRAY : Bool} {node : image.NodeDescriptor} {now : U64} : ∀ (p
     Inv x.packets → Leave SPRAY node now x ps y →
     ∃ q, Left' x y node.state_slot.val { h with queue := q } ∧ Inv y.packets ∧
       (ps.map (·.id.val)).Nodup ∧ (∀ p ∈ ps, packets x p.id.val = none) ∧
-      packets y = Enter now (packets x) ps ∧ DrawsAll x y (drawing SPRAY ps) ∧ Completion.Wrote (ps.map .sourced) x y ∧
+      packets y = Enter now (packets x) ps ∧ saved y.packets = saved x.packets ∧ DrawsAll x y (drawing SPRAY ps) ∧ Completion.Wrote (ps.map .sourced) x y ∧
       ((∀ o ∈ h.queue.contents, ∀ p ∈ ps, o.val ≠ p.id.val) →
         (q.contents.map (·.val), (q.contents.map (·.val)).map (seesIn (packets y))) =
           line now (h.queue.contents.map (·.val), (h.queue.contents.map (·.val)).map (seesIn (packets x))) ps) := by
@@ -48,11 +48,12 @@ theorem leaves {SPRAY : Bool} {node : image.NodeDescriptor} {now : U64} : ∀ (p
     intro x y h whole hostAt inv run
     subst run
     exact ⟨h.queue, ⟨y.packets, y.hosts, y.spray, ⟨y.summary, y.observed_packets, y.departures, y.mechanism_transitions, rfl⟩,
-      (set_here hostAt).symm, rfl⟩, inv, by simp, by simp, rfl, by rw [drawing_nil]; exact ⟨rfl, rfl⟩, .refl _, fun _ => rfl⟩
+      (set_here hostAt).symm, rfl⟩, inv, by simp, by simp, rfl, rfl, by rw [drawing_nil]; exact ⟨rfl, rfl⟩, .refl _, fun _ => rfl⟩
   | cons p ps more =>
     intro x y h whole hostAt inv run
     obtain ⟨z, send, rest⟩ := run
     obtain ⟨v, sprayer, w, enter, injects, wait, kept, log⟩ := TcpSend.segment send
+    have lengths := SourceTick.entered_saved inv enter
     obtain ⟨absent, ⟨table, rfl⟩, inv', after⟩ := SourceTick.entered inv enter
     have after : StoreProof.specOf StoreProof.storeView table =
         (packets x).put p.id.val ⟨p, some now.val, ⟨0, false⟩⟩ := after
@@ -71,7 +72,7 @@ theorem leaves {SPRAY : Bool} {node : image.NodeDescriptor} {now : U64} : ∀ (p
     obtain ⟨summary, observed, departures, mechanism, rfl⟩ := kept
     have stateZ : (states hs)[node.state_slot.val]? = some { h0 with queue := q } := by
       rw [state, List.getElem?_set_self (List.getElem?_eq_some_iff.mp hostAt).1]; rfl
-    obtain ⟨q', ⟨packets', hs', _, ⟨_, _, _, _, rfl⟩, state', slots'⟩, inv2, distinct, gone, after', injects', logs, lined⟩ :=
+    obtain ⟨q', ⟨packets', hs', _, ⟨_, _, _, _, rfl⟩, state', slots'⟩, inv2, distinct, gone, after', lengths', injects', logs, lined⟩ :=
       more (h := { h0 with queue := q }) (by exact whole) (by exact stateZ) (by exact inv') rest
     have here : StoreProof.specOf StoreProof.storeView table p.id.val = some ⟨p, some now.val, ⟨0, false⟩⟩ := by
       rw [after]; simp [StoreSpec.Map.put]
@@ -79,7 +80,7 @@ theorem leaves {SPRAY : Bool} {node : image.NodeDescriptor} {now : U64} : ∀ (p
       have := gone p' mem
       rw [← eq] at this
       cases here.symm.trans this
-    refine ⟨q', ⟨packets', hs', _, ⟨_, _, _, _, rfl⟩, ?_, slots'.trans slots⟩, inv2, ?_, ?_, ?_, ?_, .trans (es := [.sourced p]) (log.frame rfl rfl) logs, fun away => ?_⟩
+    refine ⟨q', ⟨packets', hs', _, ⟨_, _, _, _, rfl⟩, ?_, slots'.trans slots⟩, inv2, ?_, ?_, ?_, lengths'.trans lengths, ?_, .trans (es := [.sourced p]) (log.frame rfl rfl) logs, fun away => ?_⟩
     · rw [state']; change (states hs).set _ _ = _; rw [state, List.set_set]
     · rw [List.map_cons, List.nodup_cons]
       refine ⟨fun mem => ?_, distinct⟩
@@ -113,23 +114,12 @@ theorem leaves {SPRAY : Bool} {node : image.NodeDescriptor} {now : U64} : ∀ (p
       · exact apart p' inside eq
       · exact away o mem p' (List.mem_cons_of_mem _ inside) eq
 
-/-- **A plan and its installation.** `ps` are the packets of the plan. -/
-structure Attempted (SPRAY : Bool) (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (flow : event.FlowId)
-    (request : scalar.tcp.Request) (h h' : image.HostState) (i : stage_index.HostStageSlot) (position : Usize)
-    (g g' : image.FlowGeneratorState) (choice : Option (U64 × U64)) (nodes cursor sourced : U64)
-    (plan : scalar.TcpSendPlan) (sent : TcpLedger.Table) (ready : Option event.PayloadId)
-    (blank out : Children) : Prop where
-  index : (indices x.hosts)[node.state_slot.val]? = some i
-  first : stage_index.HostStageIndex.first_generator i.index flow = ok (some position, i.index)
-  generator : h.generators.val[position.val]? = some g
-  chooses : scalar.tcp.select ledger x.tcp_sent_segments flow request.retry = ok (.Ok choice)
-  size : nodes.val = x.image.nodes.val.length
-  prepares : scalar.tcp.prepare { node := node.id, nodes := nodes, flow := flow, now := a.key.time_ns } g
-    h.next_payload_seq h.sourced_packets choice request.fill request.reserved = ok (.Ok plan, g', cursor, sourced)
-  records : scalar.tcp.record_attempts ledger x.tcp_sent_segments plan.packets.deref = ok (.Ok (), sent)
-  row : ∃ q pending seq, h' = { h with
-    generators := h.generators.set position g', next_payload_seq := cursor, sourced_packets := sourced
-    queue := q, tx_ready_pending := pending, next_origin_seq := seq }
+/-- **A plan has left the host.** `h` is the host before the plan and `h1` after it. The plan charges the sender and reads neither the
+    queue nor the wake. Then the segments of `plan` join the queue, its timer is armed, and an idle transmitter wakes. `sent` is the table
+    of segments after the plan. -/
+structure Installed (SPRAY : Bool) (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (h h1 h' : image.HostState)
+    (plan : scalar.TcpSendPlan) (sent : TcpLedger.Table) (ready : Option event.PayloadId) (blank out : Children) : Prop where
+  port : ∃ q pending seq, h' = { h1 with queue := q, tx_ready_pending := pending, next_origin_seq := seq }
   hosts : states y.hosts = (states x.hosts).set node.state_slot.val h'
   slots : layout y.hosts = layout x.hosts
   other : y.local_node = x.local_node ∧ y.image = x.image ∧ y.switch_states = x.switch_states ∧
@@ -144,6 +134,8 @@ structure Attempted (SPRAY : Bool) (x y : Rust) (node : image.NodeDescriptor) (a
   distinct : (plan.packets.val.map (·.id.val)).Nodup
   absent : ∀ p ∈ plan.packets.val, packets x p.id.val = none
   enters : packets y = Enter a.key.time_ns (packets x) plan.packets.val
+  /-- The new segments have no saved length, and the other packets keep theirs. -/
+  lengths : saved y.packets = saved x.packets
   line : (∀ o ∈ h.queue.contents, ∀ p ∈ plan.packets.val, o.val ≠ p.id.val) →
     (h'.queue.contents.map (·.val), (h'.queue.contents.map (·.val)).map (seesIn (packets y))) =
       line a.key.time_ns (h.queue.contents.map (·.val), (h.queue.contents.map (·.val)).map (seesIn (packets x)))
@@ -154,6 +146,99 @@ structure Attempted (SPRAY : Bool) (x y : Rust) (node : image.NodeDescriptor) (a
     rows.map Recorded.wire = emits a h.next_origin_seq.val (issues a plan.timer ready) ∧
     ∀ row ∈ rows, row.event.target = a.target ∧ row.marked = false ∧
       (row.event.kind = .TxReady ∨ row.event.kind = .RetransmissionTimeout)
+
+/-- **`install_tcp_attempts` on the shipped code.** `z` is `x` after the plan, with other trace rows and the hosts in whatever form they
+    are stored. -/
+theorem installed_on {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {plan : scalar.TcpSendPlan} {blank out : Children}
+    {h h1 : image.HostState} {hsm trace} {sent : TcpLedger.Table} (whole : x.local_node = none)
+    (hostAt : (states x.hosts)[node.state_slot.val]? = some h) (inv : Inv x.packets) (owner : node.id = a.target)
+    (state : states hsm = (states x.hosts).set node.state_slot.val h1) (slots : layout hsm = layout x.hosts)
+    (quiet : h1.queue = h.queue ∧ h1.in_service = h.in_service ∧ h1.tx_ready_pending = h.tx_ready_pending ∧
+      h1.next_origin_seq = h.next_origin_seq)
+    (install : scalar.host.TransitionState.install_tcp_attempts SPRAY
+      { x with hosts := hsm, tcp_sent_segments := sent, mechanism_transitions := trace } node a plan blank = ok (.Ok (), y, out)) :
+    ∃ h' ready, Installed SPRAY x y node a h h1 h' plan sent ready blank out := by
+  obtain ⟨queued, serving, waking, origin⟩ := quiet
+  have there := (List.getElem?_eq_some_iff.mp hostAt).1
+  let z : Rust := { x with hosts := hsm, tcp_sent_segments := sent, mechanism_transitions := trace }
+  have stateZ : (states z.hosts)[node.state_slot.val]? = some h1 := by
+    change (states hsm)[_]? = _
+    rw [state, List.getElem?_set_self there]
+  obtain ⟨w, leave, last⟩ := TcpSend.installed install
+  obtain ⟨q, ⟨packets', hs', sprayer, ⟨summary, observed, departures, mechanism, rfl⟩, state', slots'⟩, inv', distinct, absent,
+    enters, lengths, injects, books, joined⟩ := leaves _ (x := z) whole stateZ inv leave
+  unfold scalar.host.TransitionState.issue_tcp at last
+  obtain ⟨⟨r3, back'⟩, port, last⟩ := bound last
+  dsimp only at last
+  cases r3 with
+  | Err e => cases same last
+  | Ok p =>
+  obtain ⟨h2, host2, rfl, put⟩ := port_lent (by exact whole) port
+  have host2 : (states hs')[node.state_slot.val]? = some h2 := host2
+  rw [state', List.getElem?_set_self (List.getElem?_eq_some_iff.mp stateZ).1] at host2
+  obtain rfl := Option.some.inj host2
+  obtain ⟨⟨ready, pending⟩, wake, last⟩ := bound last
+  obtain ⟨⟨r4, seq, all⟩, send, last⟩ := bound last
+  cases same last
+  obtain ⟨hs2, eq2, slots2, state2⟩ := put { Arrival.portOf { h1 with queue := q } packets' with
+    tx_ready_pending := pending, next_origin_seq := seq } h1.sourced_packets
+  obtain ⟨rows, batch, wires, rings⟩ := TcpSend.issued_rows owner send
+  have woke := same (wake.symm.trans (TcpProof.Host.wake fifo q h1.in_service h1.tx_ready_pending _ (head_read q)))
+  obtain ⟨readyIs, pendingIs⟩ := Prod.mk.inj woke
+  refine ⟨{ h1 with queue := q, tx_ready_pending := pending, next_origin_seq := seq }, ready, ?_⟩
+  exact
+    { port := ⟨q, pending, seq, rfl⟩
+      hosts := by
+        refine (congrArg (fun z : Rust => states z.hosts) eq2).trans (state2.trans ?_)
+        change (states hs').set _ _ = _
+        rw [state']; change ((states hsm).set _ _).set _ _ = _
+        rw [state, List.set_set, List.set_set]; rfl
+      slots := (congrArg (fun z : Rust => layout z.hosts) eq2).trans (slots2.trans (slots'.trans slots))
+      other := by rw [eq2]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      injects := (injects.before (x := x) rfl rfl).after (by rw [eq2]) (by rw [eq2])
+      books := books.frame rfl (by rw [eq2]; rfl)
+      segments := by rw [eq2]
+      store := by rw [eq2]; exact inv'
+      distinct := distinct
+      absent := absent
+      enters := by rw [eq2]; exact enters
+      lengths := by rw [eq2]; exact lengths
+      line := fun away => by rw [eq2, ← queued]; exact joined (by rw [queued]; exact away)
+      wake := by
+        rw [← serving, ← waking]
+        refine ⟨?_, by rw [pendingIs, readyIs]⟩
+        rw [readyIs]
+        unfold TcpTimeout.wakes TcpProof.Host.ready
+        cases h1.in_service <;> cases h1.tx_ready_pending <;> simp [List.head?_map]
+      sends := by rw [← origin]; exact ⟨rows, batch, wires, rings⟩ }
+
+/-- **What `prepare_tcp_attempts` and `install_tcp_attempts` do.** The host `h` becomes `h'`. The sender at `position` planned `plan`, and
+    the plan left the host. -/
+structure Attempted (SPRAY : Bool) (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (flow : event.FlowId)
+    (request : scalar.tcp.Request) (h h' : image.HostState) (i : stage_index.HostStageSlot) (position : Usize)
+    (g g' : image.FlowGeneratorState) (choice : Option (U64 × U64)) (nodes cursor sourced : U64)
+    (plan : scalar.TcpSendPlan) (sent : TcpLedger.Table) (ready : Option event.PayloadId)
+    (blank out : Children) : Prop extends
+    Installed SPRAY x y node a h { h with
+      generators := h.generators.set position g', next_payload_seq := cursor, sourced_packets := sourced } h' plan sent ready blank out where
+  index : (indices x.hosts)[node.state_slot.val]? = some i
+  first : stage_index.HostStageIndex.first_generator i.index flow = ok (some position, i.index)
+  generator : h.generators.val[position.val]? = some g
+  chooses : scalar.tcp.select ledger x.tcp_sent_segments flow request.retry = ok (.Ok choice)
+  size : nodes.val = x.image.nodes.val.length
+  prepares : scalar.tcp.prepare { node := node.id, nodes := nodes, flow := flow, now := a.key.time_ns } g
+    h.next_payload_seq h.sourced_packets choice request.fill request.reserved = ok (.Ok plan, g', cursor, sourced)
+  records : scalar.tcp.record_attempts ledger x.tcp_sent_segments plan.packets.deref = ok (.Ok (), sent)
+
+/-- The host after the plan and its departure. -/
+theorem Attempted.row {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {flow : event.FlowId}
+    {request : scalar.tcp.Request} {h h' : image.HostState} {i : stage_index.HostStageSlot} {position : Usize}
+    {g g' : image.FlowGeneratorState} {choice : Option (U64 × U64)} {nodes cursor sourced : U64}
+    {plan : scalar.TcpSendPlan} {sent : TcpLedger.Table} {ready : Option event.PayloadId} {blank out : Children}
+    (A : Attempted SPRAY x y node a flow request h h' i position g g' choice nodes cursor sourced plan sent ready blank out) :
+    ∃ q pending seq, h' = { h with
+      generators := h.generators.set position g', next_payload_seq := cursor, sourced_packets := sourced
+      queue := q, tx_ready_pending := pending, next_origin_seq := seq } := A.port
 
 /-- **`prepare_tcp_attempts` and `install_tcp_attempts` on the shipped code**, with a trace row
     between them: the release of a stage writes one. `v1` is `v` with other trace rows and the same
@@ -189,68 +274,18 @@ theorem attempted_traced {SPRAY : Bool} {x v v1 y : Rust} {node : image.NodeDesc
     generator := g', next_payload_seq := cursor, sourced_packets := sourced }
   obtain ⟨hsm, trace, rfl, sameS, sameI⟩ := gap
   rw [eq] at records install sameS sameI
-  have state := sameS.trans state
-  have slots := sameI.trans slots
-  have there := (List.getElem?_eq_some_iff.mp hostAt).1
-  let h1 : image.HostState := { h0 with
-    generators := h0.generators.set position g', next_payload_seq := cursor, sourced_packets := sourced }
-  let z : Rust := { x with hosts := hsm, tcp_sent_segments := sent, mechanism_transitions := trace }
-  have stateZ : (states z.hosts)[node.state_slot.val]? = some h1 := by
-    change (states hsm)[_]? = _
-    rw [state, List.getElem?_set_self there]; rfl
-  obtain ⟨w, leave, last⟩ := TcpSend.installed install
-  obtain ⟨q, ⟨packets', hs', sprayer, ⟨summary, observed, departures, mechanism, rfl⟩, state', slots'⟩, inv', distinct, absent,
-    enters, injects, books, joined⟩ := leaves _ (x := z) whole stateZ inv leave
-  unfold scalar.host.TransitionState.issue_tcp at last
-  obtain ⟨⟨r3, back'⟩, port, last⟩ := bound last
-  dsimp only at last
-  cases r3 with
-  | Err e => cases same last
-  | Ok p =>
-  obtain ⟨h2, host2, rfl, put⟩ := port_lent (by exact whole) port
-  have host2 : (states hs')[node.state_slot.val]? = some h2 := host2
-  rw [state', List.getElem?_set_self (List.getElem?_eq_some_iff.mp stateZ).1] at host2
-  obtain rfl := Option.some.inj host2
-  obtain ⟨⟨ready, pending⟩, wake, last⟩ := bound last
-  obtain ⟨⟨r4, seq, all⟩, send, last⟩ := bound last
-  cases same last
-  obtain ⟨hs2, eq2, slots2, state2⟩ := put { Arrival.portOf { h1 with queue := q } packets' with
-    tx_ready_pending := pending, next_origin_seq := seq } sourced
-  obtain ⟨rows, batch, wires, rings⟩ := TcpSend.issued_rows owner send
-  have woke := same (wake.symm.trans (TcpProof.Host.wake fifo q h0.in_service h0.tx_ready_pending _ (head_read q)))
-  obtain ⟨readyIs, pendingIs⟩ := Prod.mk.inj woke
-  refine ⟨{ h1 with queue := q, tx_ready_pending := pending, next_origin_seq := seq }, i, position, g, g', choice, nodes,
-    cursor, sourced, sent, ready, ?_⟩
-  exact
-    { index := L.index
+  obtain ⟨h', ready, left⟩ := installed_on (h1 := { h0 with
+      generators := h0.generators.set position g', next_payload_seq := cursor, sourced_packets := sourced })
+    whole hostAt inv owner (sameS.trans state) (sameI.trans slots) ⟨rfl, rfl, rfl, rfl⟩ install
+  exact ⟨h', i, position, g, g', choice, nodes, cursor, sourced, sent, ready,
+    { left with
+      index := L.index
       first := L.first
       generator := L.generator
       chooses := chooses
       size := Arrival.node_count conv get
       prepares := step
-      records := records
-      row := ⟨q, pending, seq, rfl⟩
-      hosts := by
-        refine (congrArg (fun z : Rust => states z.hosts) eq2).trans (state2.trans ?_)
-        change (states hs').set _ _ = _
-        rw [state']; change ((states hsm).set _ _).set _ _ = _
-        rw [state, List.set_set, List.set_set]; rfl
-      slots := (congrArg (fun z : Rust => layout z.hosts) eq2).trans (slots2.trans (slots'.trans slots))
-      other := by rw [eq2]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-      injects := (injects.before (x := x) rfl rfl).after (by rw [eq2]) (by rw [eq2])
-      books := books.frame rfl (by rw [eq2]; rfl)
-      segments := by rw [eq2]
-      store := by rw [eq2]; exact inv'
-      distinct := distinct
-      absent := absent
-      enters := by rw [eq2]; exact enters
-      line := fun away => by rw [eq2]; exact joined away
-      wake := by
-        refine ⟨?_, by rw [pendingIs, readyIs]⟩
-        rw [readyIs]
-        unfold TcpTimeout.wakes TcpProof.Host.ready
-        cases h0.in_service <;> cases h0.tx_ready_pending <;> simp [List.head?_map]
-      sends := ⟨rows, batch, wires, rings⟩ }
+      records := records }⟩
 
 /-- **`prepare_tcp_attempts` and `install_tcp_attempts` on the shipped code.** -/
 theorem attempted {SPRAY : Bool} {x v y : Rust} {node : image.NodeDescriptor} {a : Raw} {flow : event.FlowId}

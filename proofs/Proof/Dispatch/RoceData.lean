@@ -64,6 +64,46 @@ def RoceData (x : Rust) (n : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
   ∃ e header s, packets x a.payload.val = some e ∧ e.descriptor.kind = .RoceData header ∧
     (states x.hosts)[n.state_slot.val]? = some s ∧ Unselective s.roce_selective e.descriptor.flow
 
+/-- The check of selective RoCE passes the data of a flow without a selective receiver. -/
+private theorem unselective_data {SPRAY hit : Bool} {x w : Rust} {node : image.NodeDescriptor} {a : Raw}
+    {blank mid : Children} {e : StoreSpec.Entry image.PacketDescriptor} {header : image.RoceDataHeader} {s : image.HostState}
+    (whole : x.local_node = none) (data : e.descriptor.kind = .RoceData header)
+    (host : (states x.hosts)[node.state_slot.val]? = some s) (free : Unselective s.roce_selective e.descriptor.flow)
+    (run : scalar.host.TransitionState.host_remote_arrival_maybe_selective SPRAY x node a e.descriptor blank = ok (.Ok hit, w, mid)) :
+    hit = false ∧ w = x ∧ mid = blank := by
+  unfold scalar.host.TransitionState.host_remote_arrival_maybe_selective at run
+  rw [data] at run
+  dsimp only at run
+  obtain ⟨r0, _, run⟩ := bound run
+  cases r0 with
+  | Err e => simp at run
+  | Ok f0 =>
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  obtain ⟨b, _, run⟩ := bound run
+  split at run
+  · simp at run
+  obtain ⟨r0, test, run⟩ := bound run
+  cases r0 with
+  | Err e => simp at run
+  | Ok chosen =>
+  have not' : chosen = false := by
+    unfold scalar.host.TransitionState.has_selective_receiver at test
+    obtain ⟨t, read', test⟩ := bound test
+    cases t with
+    | Err e => simp at test
+    | Ok t =>
+    obtain rfl := Option.some.inj (host.symm.trans (state_read whole read'))
+    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at test
+    split at test
+    · simpa using test.symm
+    · rename_i sel some'
+      rw [free sel some', bind_ok] at test
+      simpa using test.symm
+  subst not'
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, Bool.false_eq_true, ite_false] at run
+  cases same run
+  exact ⟨rfl, rfl, rfl⟩
+
 /-- **`host_remote_arrival` gives RoCE data to its handler**, at the flow's target. -/
 theorem roce_data_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
     {blank out : Children} {e : StoreSpec.Entry image.PacketDescriptor} {header : image.RoceDataHeader}
@@ -74,70 +114,28 @@ theorem roce_data_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDesc
     (∃ f, flowOf x.image e.descriptor.flow = some f ∧ node.id = f.target) ∧
       scalar.host.TransitionState.host_roce_data_arrival x node a e.descriptor header blank = ok (.Ok (), y, out) := by
   unfold scalar.host.TransitionState.host_remote_arrival at run
-  obtain ⟨r, read, run⟩ := bound run
-  cases r with
-  | Err e => simp at run
-  | Ok packet =>
-  obtain ⟨e', stored', rfl⟩ := packet_read store read
-  obtain rfl : e' = e := Option.some.inj (stored'.symm.trans stored)
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  split at run
-  · obtain ⟨⟨r1, x1, out1⟩, selective, run⟩ := bound run
-    unfold scalar.host.TransitionState.host_remote_arrival_maybe_selective at selective
-    rw [data] at selective
-    dsimp only at selective
-    obtain ⟨r0, _, selective⟩ := bound selective
-    cases r0 with
-    | Err e => simp at selective; obtain ⟨rfl, rfl, rfl⟩ := selective; simp at run
-    | Ok f0 =>
-    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at selective
-    obtain ⟨b, _, selective⟩ := bound selective
-    split at selective
-    · obtain ⟨rfl, rfl, rfl⟩ : _ ∧ _ ∧ _ := by simpa using selective
-      simp at run
-    obtain ⟨r0, test, selective⟩ := bound selective
-    cases r0 with
-    | Err e => simp at selective; obtain ⟨rfl, rfl, rfl⟩ := selective; simp at run
-    | Ok chosen =>
-    have not' : chosen = false := by
-      unfold scalar.host.TransitionState.has_selective_receiver at test
-      obtain ⟨t, read', test⟩ := bound test
-      cases t with
-      | Err e => simp at test
-      | Ok t =>
-      obtain rfl := Option.some.inj (host.symm.trans (state_read whole read'))
-      simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at test
-      split at test
-      · simpa using test.symm
-      · rename_i sel some'
-        rw [free sel some', bind_ok] at test
-        simpa using test.symm
-    subst not'
-    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, Bool.false_eq_true, ite_false] at selective
-    cases same selective
-    simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok, Bool.false_eq_true, ite_false] at run
-    obtain ⟨r2, look, run⟩ := bound run
-    cases r2 with
-    | Err e => simp at run
-    | Ok flow =>
-    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, data] at run
-    obtain ⟨r3, ends, run⟩ := bound run
-    cases r3 with
-    | Err e => simp at run
-    | Ok _ =>
-    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-    exact ⟨⟨flow, at_end look ends⟩, run⟩
-  · obtain ⟨r2, look, run⟩ := bound run
-    cases r2 with
-    | Err e => simp at run
-    | Ok flow =>
-    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, data] at run
-    obtain ⟨r3, ends, run⟩ := bound run
-    cases r3 with
-    | Err e => simp at run
-    | Ok _ =>
-    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-    exact ⟨⟨flow, at_end look ends⟩, run⟩
+  arrival_read packet read at run
+  obtain ⟨entry, stored', got⟩ := packet_read store read
+  subst packet
+  have eq := Option.some.inj (stored'.symm.trans stored)
+  subst entry
+  obtain hit | ⟨w, mid, tested, more⟩ := probe run
+  · exact nomatch (unselective_data whole data host free hit.2).1
+  obtain ⟨back, sameOut⟩ : w = x ∧ mid = blank := by
+    rcases tested with ⟨_, eq⟩ | ⟨_, tested⟩
+    · exact eq
+    · exact (unselective_data whole data host free tested).2
+  subst w mid
+  arrival_read flow look at more
+  arrival_read enabled host' at more
+  unfold scalar.TransitionState.flow at look
+  obtain ⟨_, sack⟩ | ⟨w, mid, tried, last⟩ := probe more
+  · exact absurd (sack.symm.trans (unsacked (by rw [data]; rfl))) (by simp)
+  obtain ⟨back, sameOut⟩ := bypass tried fun _ => (unsacked (by rw [data]; rfl))
+  subst w mid
+  simp only [data] at last
+  arrival_read ended ends at last
+  exact ⟨⟨flow, at_end look ends⟩, last⟩
 
 /-- **What the receiver leaves.** The packet ended in `w`. -/
 theorem roce_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : image.PacketDescriptor}
@@ -353,7 +351,7 @@ theorem reply_made {packet reply : image.PacketDescriptor} {header : image.RoceD
 section
 variable {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type}
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
 
 /-- **RoCE data at a host** is the step `roceDataReplies`, on the shipped
@@ -390,7 +388,7 @@ theorem roce_data
   obtain rfl : t = t0 := Option.some.inj (T.host.symm.trans host)
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
   have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
-    run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
+    run.known there _ _ (identity_whole stored (by rw [data]; simp [kindOf]))
   have other : (image.packetIdentity a.payload.val).kind ≠ .feedback := by
     rw [listed.packet identity]; simp [factsOf, data, kindOf]
   have shape := answer_made respond
@@ -400,7 +398,7 @@ theorem roce_data
     roce_receivers := some (rs.set position r') }
   have hears : Reception net t s₁ := by
     obtain ⟨⟨flow, size⟩, edges⟩ := arrive_edges arrive
-    refine ⟨rfl, rfl, fun all r mem => ?_, ?_, rfl, ⟨rfl, fun _ => rfl⟩⟩
+    refine ⟨rfl, rfl, fun all r mem => ?_, ?_, rfl, rfl, ⟨rfl, fun _ => rfl⟩⟩
     · simp only [receiversOf, s₁, Option.map_some, Option.getD_some, Slice.set_val_eq] at mem
       simp only [receiversOf, has, Option.map_some, Option.getD_some] at all
       rcases List.mem_or_eq_of_mem_set mem with old | rfl
@@ -410,24 +408,26 @@ theorem roce_data
         have called : r0.flow = e.descriptor.flow := Result.ok_injective called
         have before := all r0 (List.mem_of_getElem? at')
         have packet : Edged net e.descriptor.flow (header.psn.val + e.descriptor.size_bytes.val) :=
-          edged_here run (fun t is => Edges.bounded t ((sized t).1 is)) there stored (by simp [factsOf, edgeOf, data])
+          edged_here run (fun t is => Edges.bounded t ((sized t).1 is)) there stored (by rw [data]; simp [kindOf]) (by simp [factsOf, edgeOf, data])
         rw [flow, called]
         exact edges _ (called ▸ before) packet
     · simp only [Receivers.fixed, receiversOf, s₁, has, Option.map_some, Option.getD_some, Slice.set_val_eq]
       rw [set_view at' (fun r => (r.flow, r.ack_size_bytes)) (by simp only [flow, size])]
-  -- A sprayed image has no such receiver.
-  obtain rfl : SPRAY = false := by
+  -- The shipped handler releases the stages without spraying. Beside such a receiver no TCP flow has a choice of paths.
+  have static : false = SPRAY ∨ Unsteered net e.descriptor.flow ∧ Straight net := by
     cases on : SPRAY with
-    | false => rfl
+    | false => exact .inl rfl
     | true =>
-      have none' := (selecting on).unheard (run.still there) T.host
-      simp only [receiversOf, has, Option.map_some, Option.getD_some] at none'
-      rw [none'] at at'; cases at'
-  refine received (SPRAY := false) (ends := some .Delivered) (t₀ := s₁) (hops := none) (echoes := false) owned ids distinct listed returns begin'
+      obtain ⟨r0, there', called⟩ := position_flow found
+      have called : r0.flow = e.descriptor.flow := Result.ok_injective called
+      have mem : r0 ∈ (receiversOf t).roce := by
+        simp only [receiversOf, has, Option.map_some, Option.getD_some]; exact List.mem_of_getElem? there'
+      exact .inr (called ▸ selecting on _ (heard_pair (run.still there) T.host mem))
+  refine received (S := false) (how := static.imp_right fun s => ⟨rfl, s.2⟩) (straight := static.imp_right (·.1)) (ends := some .Delivered) (t₀ := s₁) (hops := none) (echoes := false) owned ids distinct listed returns begin'
     (fun t => (sized t).2) run given
     buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T nofun sent act empty other target here named ?_ ?_
-    ⟨rfl, rfl, rfl, rfl⟩ hears rfl ?_
-    (logged := by exact ⟨e, stored, booked⟩)
+    ⟨rfl, rfl, rfl, rfl⟩ hears rfl (blocks := none) rfl ?_
+    (logged := by exact ⟨e, stored, booked⟩) (trimmed := delivered_whole stored (by rw [data]; simp [kindOf]))
   · cases answer with
     | none => obtain rfl : out = none := carries; exact shape
     | some answer =>

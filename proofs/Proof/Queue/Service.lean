@@ -93,7 +93,7 @@ the waiting bytes before, the size and the CE bit before and after. -/
 theorem aqm_record_spec (e : Event) (slot bytes : U64) (pkt : PacketDescriptor)
     (p : model.EcnRampPolicy) (a : QueueSpec.Action) :
     ∃ r, queue.aqm_record e slot bytes pkt p (answer a) = ok r ∧
-      r.key = e.key ∧ r.node = e.target ∧ r.queue_id = slot ∧ r.payload = e.payload ∧
+      r.key = e.key ∧ r.node = e.target ∧ r.queue_id = slot ∧ r.payload = pkt.id ∧
       r.policy = p ∧ r.action = traceAction a ∧
       aqmRow (.ramp (ramp (cfg p))) bytes.val (packetOf pkt) a =
         some ⟨r.queued_bytes_before.val, r.packet_size_bytes.val, r.ecn_before, r.ecn_after, a⟩ := by

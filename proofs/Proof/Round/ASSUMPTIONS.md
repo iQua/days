@@ -9,8 +9,8 @@ proves that such a run ends in the state of the serial engine. The [threat model
 `Shipped.multicore` ([Rounds.lean](Rounds.lean)) is the main theorem. It takes the run of the shipped serial driver on an accepted image, at any
 point where all workers together have its state and no message is on the way. Then it takes the rounds of the workers. When `next_horizon`, the
 shipped function, returns no further horizon, the serial run is at its end too, and all workers together have its last state: the packets, the
-queues, the ports, the path choices, the pending events and the records. The theorem covers runs with Swift, runs with HPCC, runs with per-packet spraying, and runs
-with none of them.
+queues, the ports, the path choices, the pending events and the records. The theorem covers runs with Swift, runs with HPCC, runs with per-packet spraying or PLB, and runs
+with none of them. Each of them may have TCP with SACK, ports that trim, and ports that mark at departure.
 
 `accepted_multicore` ([Multicore.lean](Multicore.lean)) begins at the start of a run. `scalar::TransitionState::new` returns the state of the serial engine, and
 `new_local` returns the state of the worker of each LP. If the loader gave each LP the right packets, then the workers together have the state of the serial engine
@@ -38,8 +38,8 @@ the coordinator has these processes. Its premises about the code between the loa
 - It has each packet that one of its pending events brings.
 - Each pinned packet is there, equals the packet of the serial engine, and has no path choice.
 - Each message carries a pending arrival and an exact copy of its packet with its path choice. No event is in two messages.
-- In a run with HPCC, "the serial state" in this list is the serial state without the telemetry records that are still in a message (`Behind`, [Behind.lean](Behind.lean)). When no
-  message is on the way, it is the serial state itself.
+- "The serial state" in this list is the serial state without what is still in a message: the SACK blocks of a reply, and in a run with HPCC the telemetry records
+  (`Behind`, [Behind.lean](Behind.lean)). When no message is on the way, it is the serial state itself.
 - The records of all workers together are those of the serial engine: the totals, the observed packets, the departures and the arrivals. Each
   worker made the entries of its LPs, in the same order.
 
@@ -53,6 +53,7 @@ The main theorem joins these parts:
 | With Swift, a packet that waits at a host is not in transmission anywhere, and one that a start builds is new. So the time stamp that the host writes changes no other copy ([Leaving.lean](Leaving.lean)) | `Shipped.alone`, `Shipped.plain` |
 | Each of the nine event handlers does on the worker's state what it does on the serial state | `Shipped.agree` |
 | With HPCC, the messages of a round carry exactly the telemetry records that the serial engine has already installed at another LP, and no call of the round reads one of them | `Behind`, `Ferried.mails`, `Settled.unsent` |
+| The messages of a round carry exactly the SACK blocks that the serial engine has already moved to another LP, and no call of the round reads one of them | `Behind`, `Behind.takes`, `Behind.notes`, `Settled.undue` |
 | One event, one round and one merge keep `Whole` | `Once.turn`, `Whole.round`, `Whole.merge`, `Merged.whole` |
 
 ## Cases
@@ -88,8 +89,9 @@ The main theorem joins these parts:
 
 1. **The serial run is one of the shipped driver on an accepted image** (`Shipped`, `Point`). `accepted_shipped` ([Accepted.lean](Accepted.lean)) proves both from the
    premises of `accepted_run`, the theorem about the serial engine ([Accept](../Accept/ASSUMPTIONS.md)). They include that the serial run returns without an error.
-2. **Only for a run with HPCC: each table of telemetry records is in the order of the packets, with one record for a packet** (`clear`). The binary search of the code needs this. `accepted_ahead`
-   ([Ahead.lean](Ahead.lean)) proves it for the start of a run on an accepted image, so `accepted_multicore` does not have this premise. Each round keeps it.
+2. **Each table that messages add to is in the order of the packets, with one record for a packet** (`clear`, `Clear` in [Behind.lean](Behind.lean)). The searches of the code need this. The
+   tables are those of SACK blocks and, in a run with HPCC, those of telemetry records. `accepted_ahead` ([Ahead.lean](Ahead.lean)) proves it for the telemetry records at the start of a run
+   on an accepted image. For the SACK blocks it is a fact about a type, see the next section. Each round keeps it.
 3. **The run goes to the stop time of the image** (`full`). A caller that stops it earlier is not covered.
 4. **The workers start with the state of the image** (`P`, `W`, `form`). Each worker has the states, packets and events of its LPs and nothing else.
    `Opening.opens` proves this from what the loader gives to each LP, see the next section.
@@ -119,6 +121,10 @@ The main theorem joins these parts:
 
    `loaded_multicore` has the calls of the loader in the place of this premise and of the next one.
 2. **`new_local` returned the states of the workers**, for an iterator that returns the packets of the LP one after the other (`locals`).
+3. **Each table of SACK blocks in the image lists its replies in ascending order of the packet** (`ordered`, `SackOrdered` in [Multicore.lean](Multicore.lean)). In Rust the table is a
+   `BTreeMap`, which has no other order. The extracted code has a list there, so a theorem about a run has to say it. [Accept](../Accept/ASSUMPTIONS.md) has the same premise for a `BTreeSet`.
+   The theorems that begin at the loader, at the threads and at the results have it too. The image of
+   `configs/tcp_sack.toml` has such tables and meets this premise and the acceptance (`sack_covered`, [SackImage.lean](SackImage.lean)).
 
 There is no premise on the number of packets. A packet store takes at most 2^30 packets, and one more insertion panics. So if `new` or `new_local` returned, each insertion had room
 (`StoreProof.store_insert_room`).
@@ -182,17 +188,28 @@ These premises are left. They are read from `place_static_ownership` ([cpu.rs](.
 | | each waiting data packet or reply of a sprayed flow has its choice | at a switch `Formed.routed`, at a host `Shipped.lined` |
 | start of a transmission, at a host | the flow of each sender of the host starts there | `Shipped.roots` |
 | | the sprayer knows the flows of the image, only with spraying | `Still.choosing` ([Dispatch](../Dispatch/Choices.lean)), a fact about the serial state |
-| end of a transmission, at a host and at a switch | none besides the first two | |
+| start of a transmission, at a host and at a switch | no packet has a saved length (a switch that cuts a packet saves the length while the switch before it still sends) | `Backed.dry` |
+| | a packet with SACK blocks goes to another LP | `Shipped.away` |
+| end of a transmission, at a host and at a switch | a packet with a saved length has one sender | `Settled.single` |
 | first packet of a source | nobody transmits the packet | `Whole.reason`, `Settled.quiet` |
 | | the flow belongs to the host, only with spraying | `Shipped.sources` |
 | arrival at a host and at a switch | the worker does not transmit the packet, and the packet does not wait there | `Whole.counts`, `Settled.quiet`, `Shipped.settled` |
 | | a pause frame, a credit return or a stage message has no path choice | `Shipped.plainly` |
 | arrival at a host | what the serial engine knows of selective repeat | `Backed.chosen` |
-| | nothing of go-back-N, only with spraying | `Shipped.unreturned`, `Shipped.deaf` |
+| | a packet of a pair with go-back-N has no path choice, only with spraying | `Shipped.unchosen` |
 | arrival at a switch | the packet of a sprayed flow has its path choice | `Formed.routed` |
+| | no port that trims has pause frames or telemetry as well, at a port with SACK | `Shipped.sole` |
+| | the size of a packet that a switch cuts fits in 32 bits | `Shipped.small` |
 | pacing timer | nobody transmits the packet, and it does not wait | `Whole.reason`, `Shipped.settled` |
 | | the packet has no path choice yet | `Shipped.unsent` |
 | timeout | the worker has the packet of the queue pair's timers | premise 5 and `Whole.pins` |
+
+`k`, the serial state in these premises, is the state of all workers together. During a round it has no SACK blocks of a reply that is in a message (`During`). The serial call gives the same from `k` as from the serial
+state, because it reads none of these blocks (`Settled.undue`, `Shipped.agree_off`). After a start, `Passed` says which event takes the blocks of a reply along. If it says that none does, then no packet that leaves has blocks, or
+the switch has no table for them (`Lacks`).
+
+A worker always runs the variant for ports that trim, mark at departure or carry SACK, and the serial engine runs it only if the image has such a port (`TRIM`). Without such a port both variants give the same (`Calls.lower`). That the
+image has none then is `Shipped.untuned`, and `Shipped.unsacked` for SACK, from the validator.
 
 A worker calls the handlers of Swift only if the store of its LP has a table of Swift, while the serial engine calls them for each event of a run with Swift. These are the additional premises of
 [Local/SwiftCall.lean](../Local/SwiftCall.lean), for the four handlers of a host that Swift changes:
@@ -202,6 +219,7 @@ A worker calls the handlers of Swift only if the store of its LP has a table of 
 | all four | a host whose worker has no table of Swift has no sender and no receiver of Swift | `Formed.idle` and `Backed.without` |
 | start of a transmission | such a host sends no packet of Swift | `Shipped.plain`, premise 8 |
 | | nobody transmits a packet that waits at a host | `Shipped.alone` |
+| pacing timer | the packet has no path choice yet, with PLB | `Shipped.unsent_swift` |
 | pacing timer | such a host has no queue pair with a timer packet of Swift | `Shipped.typed`, premise 8 |
 | timeout | the host has the sender of the packet's flow | `swift_timeout_sends`, from the serial call |
 

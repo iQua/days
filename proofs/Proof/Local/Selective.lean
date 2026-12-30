@@ -2,6 +2,7 @@ import Proof.Local.HostSeat
 import Proof.Dispatch.HostReply
 import Proof.Dispatch.PlainArrival
 import Proof.Dispatch.FeedbackArrival
+import Proof.Dispatch.Inbound
 
 /-! # A host without selective RoCE
 
@@ -96,6 +97,40 @@ theorem bare_feedback {a} (whole : z.local_node = none) (bare : Bare n z) : scal
     simp [scalar.selective.find_sender_mut] at run
   · cases same run
 
+/-- A host without selective repeat has no rule for the NACK of a cut packet. -/
+theorem bare_blame {flow header b} (whole : z.local_node = none) (bare : Bare n z) : scalar.host.TransitionState.trim_blame z n flow header ≠ ok (.Ok b, y) := by
+  intro run
+  unfold scalar.host.TransitionState.trim_blame at run
+  obtain ⟨⟨r, back⟩, lent, run⟩ := bound run
+  rcases r with (_ | ⟨at', v⟩) | e
+  · cases same run
+  · obtain ⟨-, s, here, has⟩ := sender_same whole lent
+    simp only [uncurry, has, bare s here] at run
+    split at run <;> try cases same run
+    simp [scalar.selective.find_sender, core.option.Option.ok_or] at run
+  · cases same run
+
+/-- A host without selective repeat has no answer to a cut packet. -/
+theorem bare_trimmed {SPRAY : Bool} {header} (whole : z.local_node = none) (bare : Bare n z) :
+    scalar.host.TransitionState.host_trimmed SPRAY z n parent p header children ≠ ok (.Ok (), y, c) := by
+  intro run
+  unfold scalar.host.TransitionState.host_trimmed at run
+  obtain ⟨_ | _, _, run⟩ := bound run
+  swap
+  · simp at run
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  obtain ⟨_ | _, _, run⟩ := bound run
+  swap
+  · simp at run
+  simp only [bind_ok] at run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨⟨_ | _, back⟩, lent, run⟩ := bound run
+  swap
+  · cases same run
+  obtain ⟨here, -⟩ := HostArm.state_lent whole lent
+  simp [scalar.selective.trimmed_reply, scalar.selective.find_receiver_mut, bare _ here] at run
+
 /-- A host without selective repeat gives each packet to its usual handler. -/
 theorem bare_arrival {SPRAY : Bool} {b} (inv : StoreInv payloadOf g.packets) (whole : g.local_node = none) (bare : Bare n g)
     (run : scalar.host.TransitionState.host_remote_arrival_maybe_selective SPRAY g n parent p children = ok (.Ok b, y, c)) : b = false ∧ y = g ∧ c = children := by
@@ -149,9 +184,28 @@ theorem bare_arrival {SPRAY : Bool} {b} (inv : StoreInv payloadOf g.packets) (wh
     simp at run
     obtain ⟨rfl, rfl, rfl⟩ := run
     exact ⟨rfl, rfl, rfl⟩
-  case RoceSelectiveAck | RoceSelectiveNack =>
+  case RoceSelectiveAck =>
     obtain ⟨⟨_ | _, _, _⟩, dead, run⟩ := bound run
     · exact absurd dead none'
+    · simp at run
+  case RoceSelectiveNack =>
+    replace run := show (if SPRAY = true then _ else _) = _ from run
+    split at run
+    · obtain ⟨_, _, run⟩ := bound run
+      dsimp only at run
+      split at run
+      · obtain ⟨⟨_ | _, _⟩, dead, run⟩ := bound run
+        · exact absurd dead (bare_blame whole bare)
+        · simp at run
+      · obtain ⟨⟨_ | _, _, _⟩, dead, run⟩ := bound run
+        · exact absurd dead none'
+        · simp at run
+    · obtain ⟨⟨_ | _, _, _⟩, dead, run⟩ := bound run
+      · exact absurd dead none'
+      · simp at run
+  case RoceTrimmed =>
+    obtain ⟨⟨_ | _, _, _⟩, dead, run⟩ := bound run
+    · exact absurd dead (bare_trimmed whole bare)
     · simp at run
   all_goals cases same run; exact ⟨rfl, rfl, rfl⟩
 

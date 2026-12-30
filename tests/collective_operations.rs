@@ -874,7 +874,7 @@ fn a_workload_lowers_as_its_toml_rendering() {
     };
     let roce_traffic = "initial_delay = 0.0\narr_dist = { type = \"Uniform\", low = 1, high = 1 }\npkt_size_dist = { type = \"DiscreteUniform\", low = 500, high = 500 }\n\n[dcqcn]\nmax_rate_gbps = 8.0\n\n[roce]\nretransmit_timeout_ns = 1000000\n";
     let tcp_traffic = "initial_delay = 0.0\narr_dist = { type = \"Uniform\", low = 1, high = 1 }\npkt_size_dist = { type = \"DiscreteUniform\", low = 500, high = 500 }\n\n[tcp]\ncc_algorithm = \"TCPReno\"\n";
-    let workload = Workload {
+    let mut workload = Workload {
         groups: vec![vec![0, 1, 2, 3]],
         transports: vec![
             Transport {
@@ -907,6 +907,7 @@ fn a_workload_lowers_as_its_toml_rendering() {
                     uniform_floor: true,
                     seeded: None,
                     issue_ordinal: None,
+                    rendezvous: None,
                 }),
             },
             Operation {
@@ -927,6 +928,7 @@ fn a_workload_lowers_as_its_toml_rendering() {
                     uniform_floor: false,
                     seeded: None,
                     issue_ordinal: None,
+                    rendezvous: None,
                 }),
             },
         ],
@@ -942,7 +944,6 @@ fn a_workload_lowers_as_its_toml_rendering() {
         &workload,
         days::topos::route::RouteWorkers::serial(),
     );
-    std::fs::remove_file(&path).unwrap();
     let lowered = lowered.unwrap_or_else(|error| panic!("the workload lowers: {error}"));
     let rendering = star(
         4,
@@ -959,6 +960,29 @@ fn a_workload_lowers_as_its_toml_rendering() {
             )),
     );
     assert_eq!(lowered, lower("workload-rendering", &rendering));
+
+    for op in &mut workload.operations {
+        if let OperationKind::Collective(c) = &mut op.kind {
+            c.rendezvous = Some(Box::new(days::scenario::workload::Rendezvous {
+                chunk_bytes: Some(1000),
+                consume_ns: Some(10),
+                ..Default::default()
+            }));
+        }
+    }
+    let cts = days::scenario::compile_config_with_workload(
+        &path,
+        &workload,
+        days::topos::route::RouteWorkers::serial(),
+    )
+    .unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let rendering = rendering.replace(
+        "[collective.traffic]",
+        "[collective.rendezvous]\nchunk_bytes = 1000\nconsume_ns = 10\n[collective.traffic]",
+    );
+    assert_ne!(cts, lowered);
+    assert_eq!(cts, lower("workload-rendezvous", &rendering));
 }
 
 /// The Scalar progress certificate of every fixture is pinned under `lean/fixtures/days/protocols/`

@@ -9,7 +9,7 @@ variable {rs : List RoceTrafficKey}
 
 /-- Strict order in the shared table makes a comparison of two ranks equivalent
 to comparing the two resolved queue pairs, even when the same slot is reused. -/
-private theorem rank_cmp (canon : Canonical rs) {i j : U64} {a b : RoceTrafficKey}
+theorem rank_cmp (canon : Canonical rs) {i j : U64} {a b : RoceTrafficKey}
     (left : rs[i.val]? = some a) (right : rs[j.val]? = some b) :
     Compares (ok (compare i.val j.val)) (roceWords a) (roceWords b) := by
   refine ⟨?_, (roce_compares a b).2⟩
@@ -23,6 +23,19 @@ private theorem rank_cmp (canon : Canonical rs) {i j : U64} {a b : RoceTrafficKe
       (list_before _ _).mpr (ordered _ _ hj hi gt)]
     rfl
 
+/-- In a fixed-route manifest both Swift settings have PLB disabled.
+Dropping the two equal presence words preserves comparison, also when
+additional fields follow the controller. -/
+private theorem fixed_cmp (a b : RoceTrafficKey) (ha : fixedRoute a) (hb : fixedRoute b)
+    (xs ys : List Nat) :
+    compare (kindWords (roce a) ++ xs) (kindWords (roce b) ++ ys) =
+      compare (roceWords a ++ xs) (roceWords b ++ ys) := by
+  cases ca : a.control <;> cases cb : b.control <;>
+    simp [fixedRoute, ca, cb] at ha hb <;>
+    simp [roceWords, controlWords, swiftWords, qpWords, recoveryWords, kindWords, roce,
+      TrafficInputs.ordKey, ca, cb, ha, hb, plbWords, SwiftInputs.seedWords, List.compare_cons_cons,
+      Nat.compare_eq_ite_lt, List.append_assoc]
+
 theorem kind_cmp (canon : Canonical rs) {a b : TrafficKind} {ka kb : TrafficKindInputs}
     (left : trafficKind rs a = some ka) (right : trafficKind rs b = some kb) :
     Compares (TrafficKind.Insts.CoreCmpOrd.cmp a b) (kindWords ka) (kindWords kb) := by
@@ -30,17 +43,24 @@ theorem kind_cmp (canon : Canonical rs) {a b : TrafficKind} {ka kb : TrafficKind
   case Roce.Roce i j =>
     obtain ⟨a, ha, rfl⟩ := Option.map_eq_some_iff.mp left
     obtain ⟨b, hb, rfl⟩ := Option.map_eq_some_iff.mp right
-    exact rank_cmp canon (i := i) (j := j) ha hb
-  all_goals repeat' cases_type TcpAlgorithm
+    obtain ⟨ha, fa⟩ := Option.filter_eq_some_iff.mp ha
+    obtain ⟨hb, fb⟩ := Option.filter_eq_some_iff.mp hb
+    have ord := rank_cmp canon (i := i) (j := j) ha hb
+    have same := fixed_cmp a b fa fb [] []
+    simp only [List.append_nil] at same
+    exact ⟨ord.1.trans (congrArg ok same.symm), fun xs ys => by
+      rw [fixed_cmp a b fa fb, same, ord.2]⟩
+  all_goals repeat' first | cases_type TcpAlgorithm | cases_type KeyFlag
   all_goals
-    simp only [trafficKind, Option.some.injEq, Option.map_eq_some_iff] at left right
+    simp only [trafficKind, Option.some.injEq, Option.map_eq_some_iff, reduceCtorEq] at left right
+  all_goals
     first | subst ka | obtain ⟨ra, _, rfl⟩ := left
     first | subst kb | obtain ⟨rb, _, rfl⟩ := right
     try (cases control : ra.control <;> simp only [roce, control])
     try (cases control : rb.control <;> simp only [roce, control])
   all_goals
     simp [Compares, TrafficKind.Insts.CoreCmpOrd.cmp, TcpAlgorithm.Insts.CoreCmpOrd.cmp,
-      TrafficKind.read_discriminant, TcpAlgorithm.read_discriminant,
+      TrafficKind.read_discriminant, TcpAlgorithm.read_discriminant, flag_cmp, bind_ok,
       kindWords, TrafficInputs.ordKey, List.compare_cons_cons, Nat.compare_eq_ite_lt]
   all_goals rfl
 
@@ -84,10 +104,14 @@ private theorem term_words (a b : Termination) : termWords a = termWords b ↔ a
 private theorem kind_cmp_eq (a b : TrafficKind) :
     TrafficKind.Insts.CoreCmpOrd.cmp a b = ok .eq ↔ a = b := by
   cases a <;> cases b
-  all_goals repeat' cases_type TcpAlgorithm
+  all_goals repeat' first | cases_type TcpAlgorithm | cases_type KeyFlag
   all_goals
     simp [TrafficKind.Insts.CoreCmpOrd.cmp, TcpAlgorithm.Insts.CoreCmpOrd.cmp,
-      TrafficKind.read_discriminant, TcpAlgorithm.read_discriminant, UScalar.eq_equiv]
+      TrafficKind.read_discriminant, TcpAlgorithm.read_discriminant, flag_cmp, bind_ok, UScalar.eq_equiv]
+  all_goals
+    first
+    | change (ok .lt : Result Ordering) ≠ ok .eq; simp
+    | change (ok .gt : Result Ordering) ≠ ok .eq; simp
 
 theorem traffic_eq_iff (canon : Canonical rs) {a b : TrafficKey} {ta tb : TrafficInputs}
     (left : traffic rs a = some ta) (right : traffic rs b = some tb) :

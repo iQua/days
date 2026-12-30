@@ -230,7 +230,14 @@ pub(crate) fn refer_ports(ports: &[crate::SwitchQueueState], referenced: &mut BT
             ports[port].in_service,
             referenced,
         );
+        refer_high(&ports[port], referenced);
         port += 1;
+    }
+}
+
+fn refer_high(port: &crate::SwitchQueueState, referenced: &mut BTreeSet<PayloadId>) {
+    if let Some(trim) = port.trim_state() {
+        refer_port(trim.high.as_slices(), None, referenced);
     }
 }
 
@@ -356,16 +363,10 @@ fn install_observed(
     table: &mut BTreeMap<PayloadId, PacketDescriptor>,
 ) -> Result<(), ExecutionError> {
     while let Some((_, packet)) = packets.pop_last() {
-        if let Some(mut existing) = table.insert(packet.id, packet) {
-            let marked = existing.ecn_marked;
-            existing.ecn_marked = packet.ecn_marked;
-            if existing != packet {
-                return Err(ExecutionError::DuplicatePayload(packet.id));
-            }
-            if marked && !packet.ecn_marked {
-                existing.ecn_marked = true;
-                table.insert(packet.id, existing);
-            }
+        if let Some(existing) = table.get_mut(&packet.id) {
+            crate::result::merge_observed(existing, packet)?;
+        } else {
+            table.insert(packet.id, packet);
         }
     }
     Ok(())

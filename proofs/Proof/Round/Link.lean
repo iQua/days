@@ -50,7 +50,7 @@ theorem rowed (sync : Synced r.image r.shape g s) {n : Node} (mem : descriptor n
     rw [← eq]
     refine ⟨?_, fun q => ?_⟩
     · simp only [lines, home', LocalProof.vec, there, Option.elim_some, one, List.flatMap_cons, List.flatMap_nil, List.append_nil]
-      change _ = ((w.queues.val.head?.map fun q => q.queue.contents.map (·.val)).getD [])
+      change _ = ((w.queues.val.head?.map fun q => (Completion.waitingPackets q).map (·.val)).getD [])
       rw [one]; rfl
     · simp only [serves, home', LocalProof.vec, there, Option.elim_some, one, List.countP_cons, List.countP_nil]
       change _ = if q ∈ (w.queues.val.head?.bind fun q => q.in_service.map (·.val)).toList then 1 else 0
@@ -209,7 +209,8 @@ theorem Shipped.settled (wf : MachineWellFormed r.image s) : Settled (Left r) g 
     obtain ⟨pending, brings, eq⟩ := way a
     exact (rests.idle _ no).2.2.2.1 _ pending brings eq
   refine { order := wf.1, known := fun e mem => ?_, clean := sync.valid.1, every := fun q x there alive => ?_, one := fun q a b ha hb => ?_,
-           stored := fun q a ha => ?_, counted := fun q x there => ?_, rests := fun n mem q inside => ?_, quiet := fun e mem kind n member away => ?_ }
+           stored := fun q a ha => ?_, counted := fun q x there => ?_, rests := fun n mem q inside => ?_, quiet := fun e mem kind n member away => ?_,
+           single := fun q cut => ?_ }
   · obtain ⟨_, m, mem, eq, _⟩ := wf.2.2.2.1 e mem
     obtain ⟨n, inside, rfl⟩ := E.named sync mem
     exact ⟨n, inside, eq.symm⟩
@@ -280,5 +281,8 @@ theorem Shipped.settled (wf : MachineWellFormed r.image s) : Settled (Left r) g 
       · have := course.held _ declared _ held
         rw [(E.tokens _ token).2.1] at this; cases this
       · exact (booked.unused e mem ⟨kind, later⟩).1 _ declared held
+  · cases there : packets g q with
+    | none => exact absurd (HostArm.saved_absent there) cut
+    | some x => exact (sync.valid.2.2.2.2.2.2.2.2.1.2.single q x there cut).1
 
 end RoundProof

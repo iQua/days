@@ -171,7 +171,7 @@ theorem receive_data_in_order_refines
       have hec : image.PacketDescriptor.ecn_codepoint packet =
           ok (if packet.ecn_marked then image.EcnCodepoint.Ce else image.EcnCodepoint.Ect0) := by
         cases hmk : packet.ecn_marked <;>
-          simp [image.PacketDescriptor.ecn_codepoint, hkind, image.PacketKind.is_data, hmk]
+          simp [image.PacketDescriptor.ecn_codepoint, hkind, image.PacketKind.travels_forward, image.PacketKind.is_data, hmk]
       have hce_eq : image.EcnCodepoint.Insts.CoreCmpPartialEqEcnCodepoint.eq
           (if packet.ecn_marked then image.EcnCodepoint.Ce else image.EcnCodepoint.Ect0)
           image.EcnCodepoint.Ce = ok packet.ecn_marked := by

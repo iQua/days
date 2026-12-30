@@ -92,11 +92,27 @@ theorem tcp : Copies image.TcpReceiverState.Insts.CoreCloneClone := by
   simp [image.TcpReceiverState.Insts.CoreCloneClone.clone, out, lift,
     event.FlowId.Insts.CoreCloneClone.clone, core.clone.impls.CloneU64.clone]
 
+abbrev global := alloc.alloc.Global.Insts.CoreAllocAllocatorClone
+
+theorem sackRows : Copies image.SackReply.Insts.CoreCloneClone := fun _ => rfl
+
+theorem sackRing (r : sack.ring.RangeRing) :
+    sack.ring.RangeRing.Insts.CoreCloneClone.clone r = ok r := by
+  simp [sack.ring.RangeRing.Insts.CoreCloneClone.clone,
+    vec (c := sack.Range.Insts.CoreCloneClone) (fun _ => rfl), lift, core.clone.impls.CloneUsize.clone]
+
 theorem receivers (s : image.TcpReceivers) :
     image.TcpReceivers.Insts.CoreCloneClone.clone s = ok s := by
-  have all : BoxSlice.Insts.CoreCloneClone.clone image.TcpReceiverState.Insts.CoreCloneClone
-    core.clone.CloneGlobal s = ok s := boxed tcp s
-  simp [image.TcpReceivers.Insts.CoreCloneClone.clone, all]
+  have flows : Copies event.FlowId.Insts.CoreCloneClone := fun _ => rfl
+  have send : Copies sack.SackSender.Insts.CoreCloneClone := by
+    intro b
+    simp [sack.SackSender.Insts.CoreCloneClone.clone, sackRing, lift, core.clone.impls.CloneU64.clone]
+  have receive : Copies sack.SackReceiver.Insts.CoreCloneClone := by
+    intro r
+    simp [sack.SackReceiver.Insts.CoreCloneClone.clone, sackRing]
+  cases s <;> simp [image.TcpReceivers.Insts.CoreCloneClone.clone,
+    image.SackHost.Insts.CoreCloneClone.clone, boxed tcp, map (a := global) flows send,
+    map (a := global) flows receive, map (a := global) ids sackRows]
 
 /-! The INT records of HPCC and the receivers of Swift. -/
 
@@ -132,8 +148,6 @@ theorem swift : Copies image.SwiftReceiverState.Insts.CoreCloneClone := by
 theorem swiftHost : Copies image.SwiftHostReceivers.Insts.CoreCloneClone := by
   intro s
   simp [image.SwiftHostReceivers.Insts.CoreCloneClone.clone, boxed swift]
-
-abbrev global := alloc.alloc.Global.Insts.CoreAllocAllocatorClone
 
 theorem controllers : Copies (alloc.collections.btree.set.BTreeSet.Insts.CoreCloneClone
     event.NodeId.Insts.CoreCloneClone global) := set (a := global) nodes
@@ -213,34 +227,74 @@ theorem creditQueue (s : image.CreditQueueState) :
     vec (c := image.CreditIngressState.Insts.CoreCloneClone) (fun _ => rfl),
     option (c := image.CreditEgressState.Insts.CoreCloneClone) (fun _ => rfl)]
 
-theorem control : Copies image.SwitchLinkControl.Insts.CoreCloneClone := by
-  intro s
-  cases s <;> simp [image.SwitchLinkControl.Insts.CoreCloneClone.clone,
+/-- The high FIFO can acquire a new wrap point independently of the data FIFO. -/
+def copiedTrim (t : trim.TrimQueueState) : trim.TrimQueueState :=
+  { t with high := ⟨t.high.contents,
+      alloc.collections.vec_deque.VecDeque.moved 2 t.high.ring t.high.contents.length⟩ }
+
+def copiedControl : image.SwitchLinkControl → image.SwitchLinkControl
+  | .Trim t => .Trim (copiedTrim t)
+  | .Sack p => .Sack { p with trim := p.trim.map copiedTrim }
+  | s => s
+
+theorem trimmed (t : trim.TrimQueueState) :
+    trim.TrimQueueState.Insts.CoreCloneClone.clone t = ok (copiedTrim t) := by
+  simp [copiedTrim, trim.TrimQueueState.Insts.CoreCloneClone.clone,
+    trim.TrimConfig.Insts.CoreCloneClone.clone,
+    alloc.collections.vec_deque.VecDeque.Insts.CoreCloneClone.clone, mapped ids, lift,
+    core.clone.impls.CloneU64.clone]
+
+theorem sackPort (s : image.SackPort) :
+    image.SackPort.Insts.CoreCloneClone.clone s = ok { s with trim := s.trim.map copiedTrim } := by
+  have pfc : Copies (core.clone.CloneBox image.PfcQueueState.Insts.CoreCloneClone) := pfcQueue
+  have telemetry : Copies (core.clone.CloneBox hpcc.SwitchIntState.Insts.CoreCloneClone) := switchInt
+  have port : core.option.Option.Insts.CoreCloneClone.clone (core.clone.CloneBox
+      trim.TrimQueueState.Insts.CoreCloneClone) s.trim = ok (s.trim.map copiedTrim) := by
+    have clone : ∀ t, alloc.boxed.CloneBox.clone trim.TrimQueueState.Insts.CoreCloneClone t =
+        ok (copiedTrim t) := trimmed
+    cases s.trim <;> simp [core.option.Option.Insts.CoreCloneClone.clone, clone]
+  simp [image.SackPort.Insts.CoreCloneClone.clone, map (a := global) ids sackRows, option pfc,
+    option telemetry, port]
+
+theorem control (s : image.SwitchLinkControl) :
+    image.SwitchLinkControl.Insts.CoreCloneClone.clone s = ok (copiedControl s) := by
+  cases s <;> simp [image.SwitchLinkControl.Insts.CoreCloneClone.clone, copiedControl,
     hpcc.PfcIntQueueState.Insts.CoreCloneClone.clone,
-    hpcc.CreditIntQueueState.Insts.CoreCloneClone.clone, pfcQueue, creditQueue, switchInt]
+    hpcc.CreditIntQueueState.Insts.CoreCloneClone.clone, pfcQueue, creditQueue, switchInt,
+    trimmed, sackPort]
+
+theorem controls (s : Option image.SwitchLinkControl) :
+    core.option.Option.Insts.CoreCloneClone.clone image.SwitchLinkControl.Insts.CoreCloneClone s =
+      ok (s.map copiedControl) := by
+  cases s <;> simp [core.option.Option.Insts.CoreCloneClone.clone, control]
 
 /-- A cloned switch queue is the queue, up to the wrap point. -/
 theorem queue (q : image.SwitchQueueState) :
-    ∃ r, image.SwitchQueueState.Insts.CoreCloneClone.clone q = ok { q with queue := r } ∧
+    ∃ r, image.SwitchQueueState.Insts.CoreCloneClone.clone q = ok { q with queue := r, pfc := q.pfc.map copiedControl } ∧
       r.contents = q.queue.contents := by
   obtain ⟨r, run, same⟩ := deque (a := core.clone.CloneGlobal) ids q.queue
   have fair := scheduler (wfq (t := alloc.collections.btree.map.BTreeMap.Insts.CoreCloneClone _ _
     global) (map (a := global) ids (ratio big)) (ratio big)) q.scheduler
   refine ⟨r, ?_, same⟩
-  simp [image.SwitchQueueState.Insts.CoreCloneClone.clone, run, fair, option control, option ids,
+  simp [image.SwitchQueueState.Insts.CoreCloneClone.clone, run, fair, controls, option ids,
     option (c := event.LinkId.Insts.CoreCloneClone) (fun _ => rfl), lift,
     model.DropMarkPolicy.Insts.CoreCloneClone.clone, core.clone.impls.CloneU64.clone,
     core.clone.impls.CloneBool.clone]
 
 /-- A cloned flow of the sprayer is the flow. -/
 theorem flows_copied : Copies spray.SprayFlowState.Insts.CoreCloneClone := by
+  have label : Copies (core.clone.CloneBox plb.PlbFlow.Insts.CoreCloneClone) := by
+    intro s
+    change plb.PlbFlow.Insts.CoreCloneClone.clone s = ok s
+    simp [plb.PlbFlow.Insts.CoreCloneClone.clone, plb.PlbConfig.Insts.CoreCloneClone.clone,
+      plb.PlbState.Insts.CoreCloneClone.clone, lift, core.clone.impls.CloneU64.clone]
   have words32 : Copies core.clone.CloneU32 := fun _ => rfl
   have back : Copies spray.SprayFeedbackState.Insts.CoreCloneClone := by
     intro s
     simp [spray.SprayFeedbackState.Insts.CoreCloneClone.clone, vec words, vec words32, lift,
       core.clone.impls.CloneU64.clone, core.clone.impls.CloneU32.clone]
   intro s
-  simp [spray.SprayFlowState.Insts.CoreCloneClone.clone, option back, lift, core.clone.impls.CloneU64.clone,
-    core.clone.impls.CloneU32.clone, core.clone.impls.CloneBool.clone]
+  simp [spray.SprayFlowState.Insts.CoreCloneClone.clone, option back, option label, lift,
+    core.clone.impls.CloneU64.clone, core.clone.impls.CloneU32.clone]
 
 end DispatchProof.Cloned

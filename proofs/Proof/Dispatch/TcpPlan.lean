@@ -178,7 +178,9 @@ theorem Repeats.rest {sentBits : Model.SentBits} {x w y : Rust} {node : image.No
     (R : Repeats x w node a t h position g s plan h') (sender : h.generators.val[position.val]? = some g)
     (last : ∃ q pending seq, h2 = { h' with queue := q, tx_ready_pending := pending, next_origin_seq := seq })
     (records : SwitchArm.shown (h2.queue.contents.map (·.val)) (HostArm.recordsOf h2.pfc) =
-      SwitchArm.shown (h.queue.contents.map (·.val)) (HostArm.recordsOf h.pfc)) :
+      SwitchArm.shown (h.queue.contents.map (·.val)) (HostArm.recordsOf h.pfc))
+    (options : SwitchArm.visible (h2.queue.contents.map (·.val)) (HostArm.optionsOf h2.tcp_receivers) =
+      SwitchArm.visible (h.queue.contents.map (·.val)) (HostArm.optionsOf h.tcp_receivers)) :
     restOf sentBits x w.tcp_sent_segments t node.state_slot.val h2 =
       Resent.rest ⟨h'.generators, h'.next_payload_seq, h'.sourced_packets,
         TcpLedger.slice (sends h) w.tcp_sent_segments, p, plan.timer⟩
@@ -214,9 +216,11 @@ theorem Repeats.rest {sentBits : Model.SentBits} {x w y : Rust} {node : image.No
       w.tcp_sent_segments.entries.filter fun e => sends h e.1 := by rw [flows]
   unfold restOf HostArm.row Resent.rest
   dsimp only
-  rw [show SwitchArm.shown (q.contents.map (·.val)) (HostArm.recordsOf h.pfc) = _ from records]
+  rw [show SwitchArm.shown (q.contents.map (·.val)) (HostArm.recordsOf h.pfc) = _ from records,
+    show SwitchArm.visible (q.contents.map (·.val)) (HostArm.optionsOf h.tcp_receivers) = _ from options]
   exact congrArg (fun l => (⟨HostArm.erase { h with
     generators := G, next_payload_seq := N, sourced_packets := S }, t.indices.val[node.state_slot.val]?, l, x.image,
-    SwitchArm.shown (h.queue.contents.map (·.val)) (HostArm.recordsOf h.pfc)⟩ : Kept)) kept
+    SwitchArm.shown (h.queue.contents.map (·.val)) (HostArm.recordsOf h.pfc),
+    SwitchArm.visible (h.queue.contents.map (·.val)) (HostArm.optionsOf h.tcp_receivers)⟩ : Kept)) kept
 
 end DispatchProof.TcpTimeout

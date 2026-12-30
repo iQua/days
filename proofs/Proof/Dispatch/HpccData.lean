@@ -1,3 +1,4 @@
+import Proof.Dispatch.ArrivalRoute
 import Proof.Dispatch.RoceData
 import Proof.Dispatch.HpccFeedback
 
@@ -55,7 +56,7 @@ def hpccDataReplies (sent : Sent) (carried : Carried) : Replies (Role Kept)
       (busy.map (·.val)).toList = input.committedService ∧
       scalar.hpcc.receive_data a.target count receiver packet header a.key.time_ns st.received_packets st.next_payload_seq
         st.sourced_packets busy.isNone input.privateState.wake = ok (.Ok step, r', total, next, sourced, wake) ∧
-      carried a.payload.val a.target.val = some hops ∧ input.privateState.rest.index = some i ∧
+      (carried a.payload.val a.target.val).1 = some hops ∧ input.privateState.rest.index = some i ∧
       first = settles input a { st with
         roce_receivers := some (rs.set position r'), received_packets := total, next_payload_seq := next
         sourced_packets := sourced } wake (step.feedback.map (·, step.ready)) false (some hops) (ends := some .Delivered) ∧
@@ -75,42 +76,10 @@ theorem hpcc_data_routed {SPRAY : Bool} {x y : Rust} {node : image.NodeDescripto
     (run : scalar.host.TransitionState.host_remote_arrival true SPRAY x node a blank = ok (.Ok (), y, out)) :
     (∃ f, flowOf x.image e.descriptor.flow = some f ∧ node.id = f.target) ∧
       scalar.host.TransitionState.host_hpcc_data_arrival x node a e.descriptor header blank = ok (.Ok (), y, out) := by
-  unfold scalar.host.TransitionState.host_remote_arrival at run
-  obtain ⟨r, read, run⟩ := bound run
-  cases r with
-  | Err e => simp at run
-  | Ok packet =>
-  obtain ⟨e', stored', rfl⟩ := packet_read store read
-  obtain rfl : e' = e := Option.some.inj (stored'.symm.trans stored)
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  split at run
-  · obtain ⟨⟨r1, x1, out1⟩, selective, run⟩ := bound run
-    unfold scalar.host.TransitionState.host_remote_arrival_maybe_selective at selective
-    rw [data] at selective
-    cases same selective
-    simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok, Bool.false_eq_true, ite_false] at run
-    obtain ⟨r2, look, run⟩ := bound run
-    cases r2 with
-    | Err e => simp at run
-    | Ok flow =>
-    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, data, ite_true] at run
-    obtain ⟨r3, ends, run⟩ := bound run
-    cases r3 with
-    | Err e => simp at run
-    | Ok _ =>
-    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-    exact ⟨⟨flow, at_end look ends⟩, run⟩
-  · obtain ⟨r2, look, run⟩ := bound run
-    cases r2 with
-    | Err e => simp at run
-    | Ok flow =>
-    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, data, ite_true] at run
-    obtain ⟨r3, ends, run⟩ := bound run
-    cases r3 with
-    | Err e => simp at run
-    | Ok _ =>
-    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-    exact ⟨⟨flow, at_end look ends⟩, run⟩
+  kind_lookup store stored (fun _ => unselected (by rw [data]; rfl)) data at run with flow look last
+  simp only [ite_true] at last
+  arrival_read ended ends at last
+  exact ⟨⟨flow, at_end look ends⟩, last⟩
 
 /-- **What the receiver leaves.** The packet ended in `w`. -/
 theorem hpcc_data_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : image.PacketDescriptor}
@@ -301,7 +270,7 @@ theorem hpcc_received {node : event.NodeId} {count now received next sourced rec
 section
 variable {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} {A Y : Type}
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
 
 /-- **HPCC data at a host** is the step `hpccDataReplies`, on the shipped
@@ -337,10 +306,10 @@ theorem hpcc_data
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
   rw [named] at brings moves
   have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
-    run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
+    run.known there _ _ (identity_whole stored (by rw [data]; simp [kindOf]))
   have other : (image.packetIdentity a.payload.val).kind ≠ .feedback := by
     rw [listed.packet identity]; simp [factsOf, data, kindOf]
-  have carried := brought_record run there live.1 call mem owner (Prod.mk.inj role).1.symm T.host brings
+  have carried := congrArg Prod.fst (brought_record run there live.1 call mem owner (Prod.mk.inj role).1.symm T.host brings)
   rw [own] at receive
   obtain ⟨⟨action, gone⟩, shape⟩ := hpcc_received receive
   let s₁ : RustTime.image.HostState := { t with
@@ -348,7 +317,7 @@ theorem hpcc_data
     pfc := pfc, roce_receivers := some (rs.set position r') }
   have hears : Reception net t s₁ := by
     obtain ⟨⟨flow, size⟩, edges⟩ := Edges.roce_receive gone
-    refine ⟨rfl, rfl, fun all r mem => ?_, ?_, rfl, plain.2⟩
+    refine ⟨rfl, rfl, fun all r mem => ?_, ?_, rfl, rfl, plain.2⟩
     · simp only [receiversOf, s₁, Option.map_some, Option.getD_some, Slice.set_val_eq] at mem
       simp only [receiversOf, has, Option.map_some, Option.getD_some] at all
       rcases List.mem_or_eq_of_mem_set mem with old | rfl
@@ -358,17 +327,17 @@ theorem hpcc_data
         have called : r0.flow = e.descriptor.flow := Result.ok_injective called
         have before := all r0 (List.mem_of_getElem? at')
         have packet : Edged net e.descriptor.flow (header.psn.val + header.payload_bytes.val) :=
-          edged_here run (fun t is => Edges.bounded t ((sized t).1 is)) there stored (by simp [factsOf, edgeOf, data])
+          edged_here run (fun t is => Edges.bounded t ((sized t).1 is)) there stored (by rw [data]; simp [kindOf]) (by simp [factsOf, edgeOf, data])
         rw [flow, called]
         exact edges _ (called ▸ before) (by rw [core.convert.num.FromU64U32.from_val_eq]; exact packet)
     · simp only [Receivers.fixed, receiversOf, s₁, has, Option.map_some, Option.getD_some, Slice.set_val_eq]
       rw [set_view at' (fun r => (r.flow, r.ack_size_bytes)) (by simp only [flow, size])]
   have pfc' : Moves t.pfc pfc a.payload.val ((step.feedback.map (·, step.ready)).map (·.1.id.val)) (some hops) := by
     cases answer : step.feedback <;> (rw [answer] at moves; exact moves)
-  refine received (SPRAY := false) (ends := some .Delivered) (t₀ := s₁) (hops := some hops) (echoes := false) owned ids distinct listed returns begin'
+  refine received (S := false) (SPRAY := false) (ends := some .Delivered) (t₀ := s₁) (hops := some hops) (echoes := false) owned ids distinct listed returns begin'
     (fun t => (sized t).2) run given buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T nofun sent act empty other target here named
-    ?_ ?_ ⟨rfl, rfl, rfl, rfl⟩ hears pfc' ?_
-    (logged := by exact ⟨e, stored, booked⟩)
+    ?_ ?_ ⟨rfl, rfl, rfl, rfl⟩ hears pfc' (blocks := none) rfl ?_
+    (logged := by exact ⟨e, stored, booked⟩) (trimmed := delivered_whole stored (by rw [data]; simp [kindOf]))
   · cases answer : step.feedback with
     | none => rw [answer] at shape; exact shape
     | some reply =>

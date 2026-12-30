@@ -270,6 +270,56 @@ theorem nobody_joined {busy : List Nat} {wake : Bool} {time : U64} {l : List Nat
 private theorem ran_some {α : Type} {m : Result α} {a : α} (h : ControlFrame.result m = some a) : m = ok a := by
   cases m <;> simp_all [ControlFrame.result]
 
+/-- A sender that starts with SACK stays a TCP sender. -/
+private theorem sack_started {src : scalar.tcp.Source} {g g' : image.FlowGeneratorState} {next next' sourced sourced' : U64} {o o' : Scores}
+    {step : scalar.sack.Step}
+    (run : scalar.sack.step src (TcpTimeout.lone g next sourced o) 0#usize .Start = ok (.Ok step, TcpTimeout.lone g' next' sourced' o')) :
+    ∃ t, g'.kind = .Tcp t := by
+  obtain ⟨k, s, at', kind⟩ := TcpTimeout.fed_sender run
+  obtain rfl : g = k := Option.some.inj at'
+  unfold scalar.sack.step at run
+  rw [StoreProof.vindex_mut _ 0#usize (by simp [TcpTimeout.lone]), bind_ok] at run
+  have here : (TcpTimeout.lone g next sourced o).generators.val[(0#usize).val]'(by simp [TcpTimeout.lone]) = g := rfl
+  simp only [uncurry, here, kind] at run
+  obtain ⟨⟨o1, _⟩, _, run⟩ := bound run
+  cases o1 with
+  | none => simp at run
+  | some table =>
+  obtain ⟨⟨o1, _⟩, _, run⟩ := bound run
+  cases o1 with
+  | none => simp at run
+  | some board =>
+  obtain ⟨⟨m, out⟩, _, run⟩ := bound run
+  obtain ⟨⟨r, g1, t1, n1⟩, _, run⟩ := bound run
+  simp only [uncurry] at run
+  cases r with
+  | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, core.convert.FromSame.from] at run
+  | Ok ps =>
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨⟨r, t2⟩, _, run⟩ := bound run
+  simp only [uncurry] at run
+  cases r with
+  | Err e => simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, core.convert.FromSame.from] at run
+  | Ok timer =>
+  simp only [bind_ok] at run
+  obtain ⟨⟨n2, gs, t3⟩, _, run⟩ := bound run
+  simp only [uncurry] at run
+  obtain ⟨g2, store, run⟩ := bound run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨r, _, run⟩ := bound run
+  cases r with
+  | Err e => simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, core.convert.FromSame.from] at run
+  | Ok total =>
+  simp only [bind_ok] at run
+  have one := congrArg (fun r => r.2.generators.val) (same run)
+  unfold scalar.tcp.store at store
+  obtain rfl := same store
+  refine ⟨t3, ?_⟩
+  have set := congrArg (·[0]?) one
+  simp only [alloc.vec.Vec.set_val_eq] at set
+  exact (congrArg image.FlowGeneratorState.kind (Option.some.inj set)).symm
+
 /-- A sender that starts does not wait: its first turn is a tick, or it is no queue pair. -/
 theorem started_other {flow : event.FlowId} {stage : Option image.CollectiveStage} {b : Board} {m : Begun} {port : TcpBurst.Port}
     (S : HostArm.Starts net node flow now g stage b m port) : scalar.card.waits m.sender ≠ ok true := by
@@ -298,8 +348,10 @@ theorem started_other {flow : event.FlowId} {stage : Option image.CollectiveStag
       · cases run
     · cases run
   | window kind sends _ =>
-    obtain ⟨_, _, _, prepares, _⟩ := sends.plans
-    obtain ⟨_, is⟩ := tcp_prepared prepares
+    obtain ⟨_, is⟩ : ∃ t, _ := by
+      cases sends.plans with
+      | plain _ _ prepares => exact tcp_prepared prepares
+      | sack _ _ steps => exact sack_started steps
     rcases waits_pair waits with ⟨_, is'⟩ | ⟨_, is'⟩ | ⟨_, is'⟩ <;> cases is.symm.trans is'
 
 theorem _root_.DispatchProof.HostArm.Opens.rouses {m : Begun} (one : Opens net node now b c m) : PortStarts b [m] c := by
@@ -474,10 +526,10 @@ theorem free_empty {busy : Option event.PayloadId} (is : (busy.map (·.val)).toL
 
 /-- **An answer joins the queue**, and takes the token of an idle port. -/
 theorem Attends.settles {state' : image.HostState} {wake echoes : Bool} {out : Option (image.PacketDescriptor × Bool)} {hops : Option Hops}
-    {mark : Option stage_index.HostStageSlot} {ends : Option scalar.ArrivalDisposition}
+    {mark : Option stage_index.HostStageSlot} {ends : Option scalar.ArrivalDisposition} {blocks : Option image.SackReply}
     (bit : Readies input.committedService.isEmpty input.privateState.wake wake out) (link : state'.pfc = input.privateState.rest.state.pfc)
     (alike : NoneNew input.privateState.rest.state.roce_selective state'.roce_selective input.privateState.rest.state.generators.val state'.generators.val) :
-    Attends a input (HostArm.settles input a state' wake out echoes hops mark ends) := by
+    Attends a input (HostArm.settles input a state' wake out echoes hops mark ends blocks) := by
   obtain ⟨claims, woke⟩ := bit
   have rings : wake = true → input.privateState.wake = true ∨ ∃ o ∈ HostArm.wakes a out, o.kind = .TxReady := fun on => by
     refine (Bool.or_eq_true_iff.mp (woke.symm.trans on)).imp_right fun some' => ?_
@@ -516,26 +568,34 @@ theorem injects_attends {brings : Raw → Seen} {marks : Mark} (even : input.pri
     rw [idle]; cases input.privateState.wake <;> rfl
   · refine (Bool.or_eq_true_iff.mp on).imp_right fun free => ?_
     have wake : ∃ o ∈ sourceWake input a, o.kind = .TxReady := ⟨_, by unfold sourceWake; rw [ite_eq_left free]; exact List.mem_singleton.mpr rfl, rfl⟩
-    cases does with
-    | preloaded => exact wake
-    | constant => obtain ⟨o, mem, is⟩ := wake; exact ⟨o, List.mem_append_right _ mem, is⟩
-    | @tcp header _ _ _ _ _ _ _ _ _ _ plan _ ready _ _ _ _ _ _ _ _ _ head =>
-      change ∃ o ∈ TcpSend.issues a _ _, _
+    -- The first packet of the line takes the token.
+    have rung : ∀ {ps : List image.PacketDescriptor} {t : Option image.TcpTimerState} {ready : Option event.PayloadId},
+        ready.map (·.val) = (if HostArm.idle input then
+          (line a.key.time_ns (input.serviceQueue, input.privateState.waiting) ({ d with ecn_marked := marks a } :: ps)).1.head? else none) →
+        ∃ o ∈ TcpSend.issues a t ready, o.kind = .TxReady := by
+      intro ps t ready head
       cases is : ready with
       | some p => exact issues_token rfl
       | none =>
         rw [ite_eq_left free, is] at head
         have empty := List.head?_eq_none_iff.mp head.symm
-        have := (line_longer (time := a.key.time_ns) (ps := { d with ecn_marked := marks a } :: plan.packets.val) (l := (input.serviceQueue, input.privateState.waiting)) even).1
+        have := (line_longer (time := a.key.time_ns) (ps := { d with ecn_marked := marks a } :: ps) (l := (input.serviceQueue, input.privateState.waiting)) even).1
         rw [empty] at this
         simp at this
+    cases does with
+    | preloaded => exact wake
+    | constant => obtain ⟨o, mem, is⟩ := wake; exact ⟨o, List.mem_append_right _ mem, is⟩
+    | tcp _ _ _ _ _ _ _ _ _ _ head | sack _ _ _ _ _ _ _ _ head => exact rung head
 
 /-- **The timeout of the TCP senders of a host.** -/
 theorem expiry_attends (does : TcpTimeout.Timeouts input a plan) : Attends a input plan := by
   cases does with
   | stale => exact .calm id id rfl rfl rfl rfl .refl
-  | @due _ _ _ _ _ _ _ _ _ o ready R wakes =>
+  | @due _ _ _ _ _ _ _ _ _ o ready _ R wakes =>
     exact .claims (fun idle even => joined_claims (ps := [o.packet]) idle even (by simp) wakes)
+      fun on => (woken on).imp_right fun ⟨p, is⟩ => issues_token is
+  | @repairs _ _ _ _ _ _ packet ready R wakes =>
+    exact .claims (fun idle even => joined_claims (ps := [packet]) idle even (by simp) wakes)
       fun on => (woken on).imp_right fun ⟨p, is⟩ => issues_token is
 
 /-- A child that wakes the port is the event `TxReady`. -/
@@ -747,7 +807,7 @@ theorem Attends.advances {state' : image.HostState} {table : TcpLedger.Table} {p
   exact ⟨was, even, fun s' link' alike' seats before => (takes_same (s := input.privateState.rest.state) (link'.trans link) (alike.trans alike') seats).trans before⟩
 
 /-- **A packet from a link.** -/
-theorem replies_attend {HPCC : Bool} (gates : Gates input.privateState.rest.state.pfc) (remote : a.kind = .RemoteArrival) (phase : a.key.phase.val = 0)
+theorem replies_attend {HPCC : Bool} {slot : Nat} (now : OccursAt net slot input.privateState.rest) (gates : Gates input.privateState.rest.state.pfc) (remote : a.kind = .RemoteArrival) (phase : a.key.phase.val = 0)
     (does : hostReplies HPCC content carried .host input a plan timer) : Attends a input plan := by
   obtain ⟨kind, does⟩ := does
   cases kind with
@@ -758,7 +818,7 @@ theorem replies_attend {HPCC : Bool} (gates : Gates input.privateState.rest.stat
     cases takes with
     | takes => refine .settles ?_ rfl .refl; cases input.committedService.isEmpty <;> cases input.privateState.wake <;> simp [Readies]
   | tcpAck =>
-    obtain ⟨_, _, i, _, _, _, _, _, _, credits, _, all, rfl⟩ := does
+    obtain ⟨_, _, i, _, _, _, _, _, _, _, credits, _, all, rfl⟩ := does
     refine .starts ?_ (all.rouses.board (b := boardAfter input _ i)) rfl rfl
     cases credits with
     | rests hears _ =>
@@ -770,6 +830,24 @@ theorem replies_attend {HPCC : Bool} (gates : Gates input.privateState.rest.stat
       change NoneNew _ _ _ ((input.privateState.rest.state.generators.set _ _).set _ _).val
       rw [alloc.vec.Vec.set_val_eq, alloc.vec.Vec.set_val_eq, List.set_set]
       exact .other hears.sender (not_tcp (tcp_prepared prepares).choose_spec)
+  | sackAck =>
+    obtain ⟨_, i, position, _, _, next, ready, _, _, _, _, _, role, on, index, finds, _, run, wakes, rfl, _, all, rfl, _⟩ := does
+    obtain ⟨_, o, _, pre, W, gens⟩ := sack_fed now role on index finds run
+    refine .starts (.advances wakes rfl ?_) (all.rouses.board (b := boardAfter input _ i)) rfl rfl
+    change NoneNew _ _ _ next.generators.val
+    rw [gens, alloc.vec.Vec.set_val_eq]
+    exact .other pre.position (not_tcp (t := o.tcp) (by rw [W.generator]; rfl))
+  | header =>
+    obtain ⟨_, _, _, _, out, next, _, _, _, busy, run, rfl, _⟩ := does
+    obtain ⟨_, _, _, _, _, step⟩ := trimmed_reply run
+    obtain ⟨reply, _, made⟩ := step default
+    refine .settles ?_ rfl .refl
+    cases reply <;> cases out <;> try exact made.elim
+    · obtain ⟨_, _, is⟩ := made
+      exact ⟨fun _ no => absurd rfl no, by rw [is]; simp⟩
+    · obtain ⟨_, _, _, _, wake, is⟩ := made
+      rw [← free_empty busy]
+      exact ⟨fun idle _ => by rw [is, wake, idle]; cases input.privateState.wake <;> rfl, by rw [is]; rfl⟩
   | roceData =>
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, data, _, _, _, _, _, busy, arrive, respond, carries, _, rfl, ⟨_, _, _, _, all⟩, rfl, _⟩ := does
     exact .starts (.settles (free_empty busy ▸ roce_readies data arrive respond carries) rfl .refl) all.rouses.board rfl rfl
@@ -799,7 +877,7 @@ theorem replies_attend {HPCC : Bool} (gates : Gates input.privateState.rest.stat
     exact Attends.starts (first := first) (b := boardAfter input first i) (.calm id id rfl rfl rfl rfl .refl) all.rouses.board rfl rfl
 
 /-- **A packet from a link**, in a run with Swift. -/
-theorem swift_replies_attend (gates : Gates input.privateState.rest.state.pfc) (remote : a.kind = .RemoteArrival) (phase : a.key.phase.val = 0)
+theorem swift_replies_attend {slot : Nat} (now : OccursAt net slot input.privateState.rest) (gates : Gates input.privateState.rest.state.pfc) (remote : a.kind = .RemoteArrival) (phase : a.key.phase.val = 0)
     (does : swiftReplies content carried .host input a plan timer) : Attends a input plan := by
   obtain ⟨packet, _, does⟩ := does
   have data : swiftDataReplies content .host input a plan timer → Attends a input plan := fun does => by
@@ -808,7 +886,7 @@ theorem swift_replies_attend (gates : Gates input.privateState.rest.state.pfc) (
     · exact free_empty busy ▸ swift_readies run
     · rfl
     · exact .refl
-  have rest : hostReplies false content carried .host input a plan timer → Attends a input plan := replies_attend gates remote phase
+  have rest : hostReplies false content carried .host input a plan timer → Attends a input plan := replies_attend now gates remote phase
   cases kind : packet.kind <;> rw [kind] at does <;> first | exact data does | exact pairs_attend does | exact rest does
 
 /-- **A pacing timer that is not one of a queue pair**, in a run with Swift. -/
@@ -947,7 +1025,7 @@ theorem host_attends (now : OccursAt r.net slot input.privateState.rest) (staffe
   | HostRemoteArrival =>
     obtain ⟨⟨p, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
     have does := answered_follows call
-    exact (replies_attend old.gates call.remote (heeds.phase' call.remote) call.does).call does (by rw [call.remote]; simp) (does.sends ▸ ready_home call.joins call.wires)
+    exact (replies_attend now old.gates call.remote (heeds.phase' call.remote) call.does).call does (by rw [call.remote]; simp) (does.sends ▸ ready_home call.joins call.wires)
   | HostPacingTimer =>
     rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · exact alarms_attend call
@@ -971,7 +1049,7 @@ theorem swift_attends (now : OccursAt r.net slot input.privateState.rest) (staff
   | HostRemoteArrival =>
     obtain ⟨⟨p, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
     have does := answered_follows call
-    exact (swift_replies_attend old.gates call.remote (heeds.phase' call.remote) call.does).call does (by rw [call.remote]; simp) (does.sends ▸ ready_home call.joins call.wires)
+    exact (swift_replies_attend now old.gates call.remote (heeds.phase' call.remote) call.does).call does (by rw [call.remote]; simp) (does.sends ▸ ready_home call.joins call.wires)
   | HostPacingTimer =>
     rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · exact alarms_attend call
@@ -1169,7 +1247,7 @@ theorem idle_port {B : model.TransitionHandler → Body Rows} (W : Walks r B) (i
 
 end
 
-variable {HeapT M A Y : Type} [Ord M] {HPCC SPRAY : Bool} {c : Containers HeapT M A} {d : Driver A Rust Y} {sides : Start.Sides}
+variable {HeapT M A Y : Type} [Ord M] {HPCC SPRAY TRIM : Bool} {c : Containers HeapT M A} {d : Driver A Rust Y} {sides : Start.Sides}
   {im : image.SimulationImage} {x final : Rust} {log : List (Visit HeapT M Rust)} {mode : scalar.ObservationMode} {q last : Queue HeapT M}
   {before after : MachineState Rows} {y : Y} {frames : List (Frame Rows)}
 
@@ -1236,43 +1314,43 @@ theorem served_start {r : Setting HeapT M A Y} {s : MachineState Rows} (first : 
 
 /-- **A port that is idle has nobody to serve**, in a run without Swift. -/
 theorem shipped_idle (p : Approved HPCC SPRAY im) (first : HostsStart im) (start : Start.Starts im mode x)
-    {t : DispatchProof.Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
-    (init : InitialMachine (Start.first HPCC SPRAY c d sides im x log).setting.image before)
-    (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t)
-    (run : let r := (Start.first HPCC SPRAY c d sides im x log).setting
+    {t : DispatchProof.Tables d (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image}
+    (init : InitialMachine (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image before)
+    (o : Driven (Start.first HPCC SPRAY TRIM c d sides im x log).setting t)
+    (run : let r := (Start.first HPCC SPRAY TRIM c d sides im x log).setting
       Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after)
-    (served : let image := (Start.first HPCC SPRAY c d sides im x log).setting.image
+    (served : let image := (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image
       ∀ id slot, (⟨id, .host, slot⟩ : NodeDescriptor) ∈ image.nodes → Served image before id slot) (k : Nat) :
-    let image := (Start.first HPCC SPRAY c d sides im x log).setting.image
+    let image := (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image
     ∀ id slot, (⟨id, .host, slot⟩ : NodeDescriptor) ∈ image.nodes →
       let s := stateAfter image before frames k
       let h := s.localState ⟨id, .host, slot⟩
       h.committedService = [] → takes h.privateState.rest.net h.privateState.rest.state h.privateState.waiting = none ∨
         ∃ b ∈ s.pending, b.kind = .txReady ∧ b.target = id := by
   have inner := p.toScreened.decoding start o
-  have machine := Start.Passed.machine (l := (Start.first HPCC SPRAY c d sides im x log)) (p.toScreened.passed start o) start inner
-  refine idle_port (r := (Start.first HPCC SPRAY c d sides im x log).setting) (walks _) machine.ids run (fun mem now even call => ?_) served k
+  have machine := Start.Passed.machine (l := (Start.first HPCC SPRAY TRIM c d sides im x log)) (p.toScreened.passed start o) start inner Start.first_whole
+  refine idle_port (r := (Start.first HPCC SPRAY TRIM c d sides im x log).setting) (walks _) machine.ids run (fun mem now even call => ?_) served k
   obtain ⟨stands, heeds⟩ := shipped_stands p first start init o run mem
   exact host_attends now first.stages.staffed heeds stands even call
 
 /-- **A port that is idle has nobody to serve**, in a run with Swift. -/
-theorem swift_idle (p : SwiftApproved im) (first : HostsStart im) (start : Start.Starts im mode x)
-    {t : DispatchProof.Tables d (Start.first false false c d sides im x log).setting.image}
-    (init : InitialMachine (Start.first false false c d sides im x log).setting.image before)
-    (o : Driven (Start.first false false c d sides im x log).setting t)
-    (run : let r := (Start.first false false c d sides im x log).setting
+theorem swift_idle (p : SwiftApproved SPRAY im) (first : HostsStart im) (start : Start.Starts im mode x)
+    {t : DispatchProof.Tables d (Start.first false SPRAY TRIM c d sides im x log).setting.image}
+    (init : InitialMachine (Start.first false SPRAY TRIM c d sides im x log).setting.image before)
+    (o : Driven (Start.first false SPRAY TRIM c d sides im x log).setting t)
+    (run : let r := (Start.first false SPRAY TRIM c d sides im x log).setting
       Execution c d r.image (pinned (Dispatched (swiftBodies r)) origin) r.shape q before x y last final log frames after)
-    (served : let image := (Start.first false false c d sides im x log).setting.image
+    (served : let image := (Start.first false SPRAY TRIM c d sides im x log).setting.image
       ∀ id slot, (⟨id, .host, slot⟩ : NodeDescriptor) ∈ image.nodes → Served image before id slot) (k : Nat) :
-    let image := (Start.first false false c d sides im x log).setting.image
+    let image := (Start.first false SPRAY TRIM c d sides im x log).setting.image
     ∀ id slot, (⟨id, .host, slot⟩ : NodeDescriptor) ∈ image.nodes →
       let s := stateAfter image before frames k
       let h := s.localState ⟨id, .host, slot⟩
       h.committedService = [] → takes h.privateState.rest.net h.privateState.rest.state h.privateState.waiting = none ∨
         ∃ b ∈ s.pending, b.kind = .txReady ∧ b.target = id := by
   have inner := p.toScreened.decoding start o
-  have machine := Start.Passed.machine (l := (Start.first false false c d sides im x log)) (p.toScreened.passed start o) start inner
-  refine idle_port (r := (Start.first false false c d sides im x log).setting) (swift_walks _) machine.ids run (fun mem now even call => ?_) served k
+  have machine := Start.Passed.machine (l := (Start.first false SPRAY TRIM c d sides im x log)) (p.toScreened.passed start o) start inner Start.first_whole
+  refine idle_port (r := (Start.first false SPRAY TRIM c d sides im x log).setting) (swift_walks _) machine.ids run (fun mem now even call => ?_) served k
   obtain ⟨stands, heeds⟩ := swift_stands p first start init o run mem
   exact swift_attends now first.stages.staffed heeds stands even call
 
@@ -1280,7 +1358,6 @@ end OnSpec
 
 namespace Accept
 
-open Start (Driven)
 open Aeneas Aeneas.Std Result EventProof
 open Model Completion SwitchArm HostArm Assembly
 
@@ -1290,14 +1367,14 @@ variable {HeapT M A Y : Type} [Ord M] {c : Containers HeapT M A} {d : Driver A R
 
 /-- **A port that is idle has nobody to serve**, after each step of a run without Swift from an accepted image: if no packet is in service at a
     host, then its card takes nobody, or a token of the host waits in the queue of events. -/
-theorem accepted_idle {HPCC SPRAY : Bool} {last'} (accepted : Accepted HPCC SPRAY false im last')
+theorem accepted_idle {HPCC SPRAY TRIM : Bool} {last'} (accepted : Accepted HPCC SPRAY false TRIM im last')
     (unhindered : OnSpec.Unhindered im) (start : Start.Starts im mode x)
-    {t : DispatchProof.Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
-    (init : InitialMachine (Start.first HPCC SPRAY c d sides im x log).setting.image before)
-    (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t)
-    (run : let r := (Start.first HPCC SPRAY c d sides im x log).setting
+    {t : DispatchProof.Tables d (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image}
+    (init : InitialMachine (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image before)
+    (o : Start.Driven (Start.first HPCC SPRAY TRIM c d sides im x log).setting t)
+    (run : let r := (Start.first HPCC SPRAY TRIM c d sides im x log).setting
       Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) (k : Nat) :
-    let image := (Start.first HPCC SPRAY c d sides im x log).setting.image
+    let image := (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image
     ∀ id slot, (⟨id, .host, slot⟩ : NodeDescriptor) ∈ image.nodes →
       let s := stateAfter image before frames k
       let h := s.localState ⟨id, .host, slot⟩
@@ -1306,20 +1383,20 @@ theorem accepted_idle {HPCC SPRAY : Bool} {last'} (accepted : Accepted HPCC SPRA
   exact OnSpec.shipped_idle accepted.premises.1 accepted.checked.toHostsStart start init o run (OnSpec.served_start unhindered start run.began) k
 
 /-- **A port that is idle has nobody to serve**, after each step of a run with Swift from an accepted image. -/
-theorem accepted_swift_idle {last'} (accepted : Accepted false false true im last')
+theorem accepted_swift_idle {SPRAY TRIM : Bool} {last'} (accepted : Accepted false SPRAY true TRIM im last')
     (unhindered : OnSpec.Unhindered im) (start : Start.Starts im mode x)
-    {t : DispatchProof.Tables d (Start.first false false c d sides im x log).setting.image}
-    (init : InitialMachine (Start.first false false c d sides im x log).setting.image before)
-    (o : Driven (Start.first false false c d sides im x log).setting t)
-    (run : let r := (Start.first false false c d sides im x log).setting
+    {t : DispatchProof.Tables d (Start.first false SPRAY TRIM c d sides im x log).setting.image}
+    (init : InitialMachine (Start.first false SPRAY TRIM c d sides im x log).setting.image before)
+    (o : Start.Driven (Start.first false SPRAY TRIM c d sides im x log).setting t)
+    (run : let r := (Start.first false SPRAY TRIM c d sides im x log).setting
       Execution c d r.image (pinned (Dispatched (swiftBodies r)) origin) r.shape q before x y last final log frames after) (k : Nat) :
-    let image := (Start.first false false c d sides im x log).setting.image
+    let image := (Start.first false SPRAY TRIM c d sides im x log).setting.image
     ∀ id slot, (⟨id, .host, slot⟩ : NodeDescriptor) ∈ image.nodes →
       let s := stateAfter image before frames k
       let h := s.localState ⟨id, .host, slot⟩
       h.committedService = [] → takes h.privateState.rest.net h.privateState.rest.state h.privateState.waiting = none ∨
         ∃ b ∈ s.pending, b.kind = .txReady ∧ b.target = id := by
-  obtain ⟨_, _, p⟩ := accepted.premises.1
+  obtain ⟨_, p⟩ := accepted.premises.1
   exact OnSpec.swift_idle p accepted.checked.toHostsStart start init o run (OnSpec.served_start unhindered start run.began) k
 
 end Accept

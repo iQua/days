@@ -121,7 +121,7 @@ def PosIs (pos : scenario.compile.CollectiveStagePosition) (q : Position) : Prop
 
 /-- A Rust stage key names position `q` of the stamped collective. -/
 def KeyIs (stamp : Stamp) (key : scenario.compile.StageKey) (q : Position) : Prop :=
-  ∃ pos, key = .Collective stamp.collective stamp.duplicate_ordinal pos ∧ PosIs pos q
+  ∃ pos, key = .Collective stamp.collective stamp.duplicate_ordinal (.Message pos) ∧ PosIs pos q
 
 /-- The waits `w` that spec stage `st` resolves to: its rank's entry, a send and receipt, or just a receipt. -/
 def WaitsAre {E : Type} (stamp : Stamp) (ent : Nat → core.result.Result Waits E) (st : Stage)
@@ -149,7 +149,7 @@ def policyOf : Pattern → days_executor.image.CollectiveChannelPolicy
 def Encodes (semantic : Key) (S : U64) (C : Collective) (stamp : Stamp) (st : Stage) (w : Waits)
     (f : Flow) : Prop :=
   ∃ pos off b, PosIs pos st.pos ∧ off.val = st.offset ∧ b.val = st.bytes ∧
-    f = { key := .CollectiveStage stamp.collective stamp.duplicate_ordinal pos,
+    f = { key := .CollectiveStage stamp.collective stamp.duplicate_ordinal (.Message pos),
           source := semantic.sources.val[st.pos.rank]!,
           target := semantic.sources.val[st.target]!,
           priority := semantic.priority,

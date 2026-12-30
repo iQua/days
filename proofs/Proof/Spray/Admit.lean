@@ -20,7 +20,7 @@ theorem config_valid_iff (cfg : spray.SprayConfig) :
     unfold spray.MAX_ENTROPY_COUNT maxEntropyCount; simp
   unfold spray.config_valid SpraySpec.Config.valid cfgToSpec
   cases hm : cfg.mode with
-  | Random =>
+  | Random | Static =>
     dsimp only [modeToSpec]
     by_cases h1 : cfg.entropy_count = 0#u32
     · by_cases h2 : cfg.hold_ns = 0#u64
@@ -287,20 +287,63 @@ theorem fabric_shape_valid_sound (fabric : spray.SprayFabric)
                   · simp at hok
                 · simp at hok
 
-/-- `validate::spray::validate_flow_spray_state` refuses every Go-Back-N RoCE queue pair
-(`is_roce_gbn = true`), with or without a route, enforcing the R25/R26 selective-recovery
-transport boundary (`SpraySpec.transportAllowedForSpray .roceGoBackN = false`). -/
+/-- A static neighbor keeps its ordinary route, including a Go-back-N pair.
+It has no key, no path coordinates, no draw and no feedback FIFO. -/
+def StaticRow (sf : spray.SprayFlowState) : Prop :=
+  sf.src_slot = 0#u32 ∧ sf.dst_slot = 0#u32 ∧ sf.flow_key = 0#u64 ∧
+    sf.send_ordinal = 0#u64 ∧ sf.feedback = none
+
+private theorem require_true (p : Prop) [Decidable p] (x : Result Bool) :
+    (if p then x else ok false) = ok true ↔ p ∧ x = ok true := by
+  by_cases h : p <;> simp [h]
+
+theorem validate_static_neighbor (config : spray.SprayConfig) (fabric : spray.SprayFabric)
+    (sf : spray.SprayFlowState) (empty gbn : Bool) (first : Option U64)
+    (mode : config.mode = .Static) (plain : sf.plb = none) :
+    validate.spray.validate_flow_spray_state config fabric sf empty gbn first = ok true ↔ StaticRow sf := by
+  simp only [validate.spray.validate_flow_spray_state, mode, plain, bind_ok, core.option.Option.is_none,
+    StaticRow]
+  cases sf.feedback <;> simp [require_true, UScalar.eq_equiv]
+
+/-- The Go-back-N exclusion applies to flows using a path table. A static
+neighbor with an empty choice row is covered by `validate_static_neighbor`. -/
 theorem validate_flow_spray_state_refuses_gbn
     (config : spray.SprayConfig) (fabric : spray.SprayFabric)
-    (sf : spray.SprayFlowState) (route_is_empty : Bool) (min_pending_time_ns : Option U64) :
+    (sf : spray.SprayFlowState) (route_is_empty : Bool) (min_pending_time_ns : Option U64)
+    (active : config.mode ≠ .Static ∨ sf.plb ≠ none) :
     validate.spray.validate_flow_spray_state config fabric sf route_is_empty true min_pending_time_ns =
       ok false := by
-  unfold validate.spray.validate_flow_spray_state
-  simp only [↓reduceIte]
+  cases h : config.mode <;> simp [validate.spray.validate_flow_spray_state, h] at active ⊢
+  cases p : sf.plb <;> simp [p] at active ⊢
 
-/-- Soundness of `validate::spray::validate_flow_spray_state`: accepted flows satisfy the
-transport boundary, host leaf bounds, non-zero candidate path count, and mode-matched
-feedback state validation. -/
+/-- Only feedback spraying has a FIFO. A PLB row never consumes a spray
+ordinal and its counters and configuration must pass the PLB checks. -/
+def CheckedPolicy (config : spray.SprayConfig) (sf : spray.SprayFlowState) (first : Option U64) : Prop :=
+  match sf.plb with
+  | some row =>
+      sf.feedback = none ∧ sf.send_ordinal = 0#u64 ∧
+      plb.config_valid row.config = ok true ∧ plb.state_valid row.config row.state = ok true ∧
+      row.state.moves < core.num.U64.MAX
+  | none =>
+      match config.mode with
+      | .Static => False
+      | .Feedback => ∃ fb, sf.feedback = some fb ∧
+          spray.feedback_fifo_valid fb config.entropy_count config.hold_ns first = ok true
+      | _ => sf.feedback = none
+
+private theorem dynamic_check {b d : Bool} {x y : Result Bool} (active : ¬(b = true ∧ d = true))
+    (h : (if b then (if d then x else y) else y) = ok true) : y = ok true := by
+  cases b <;> cases d <;> first | exact h | exact False.elim (active ⟨rfl, rfl⟩)
+
+private theorem bound_true {α : Type} {m : Result α} {f : α → Result Bool} (h : (m >>= f) = ok true) :
+    ∃ b, m = ok b ∧ f b = ok true := by
+  cases m with
+  | ret b => exact ⟨b, rfl, by simpa using h⟩
+  | vis => simp at h
+  | div => simp at h
+
+/-- Soundness of the per-flow validator, including the ordinary neighbors of
+a labelled flow. The host and candidate checks cover both kinds of path. -/
 theorem validate_flow_spray_state_sound
     (config : spray.SprayConfig) (fabric : spray.SprayFabric)
     (sf : spray.SprayFlowState) (route_is_empty is_roce_gbn : Bool)
@@ -308,41 +351,57 @@ theorem validate_flow_spray_state_sound
     (hp : ParamsMatch fabric.kind fabric.param_a fabric.param_b)
     (hok : validate.spray.validate_flow_spray_state config fabric sf route_is_empty is_roce_gbn
       min_pending_time_ns = ok true) :
-    is_roce_gbn = false ∧ match route_is_empty with
-    | true => sf.routed = false ∧ sf.send_ordinal = 0#u64 ∧ sf.feedback = none
-    | false =>
-        sf.routed = true ∧
+    (config.mode = .Static ∧ sf.plb = none ∧ StaticRow sf) ∨
+    (is_roce_gbn = false ∧
+      if route_is_empty then sf.routed = ok false ∧ sf.send_ordinal = 0#u64 ∧ sf.feedback = none ∧ sf.plb = none
+      else
+        sf.routed = ok true ∧
         ∃ (hs : sf.src_slot.val < fabric.host_switch.length)
           (hd : sf.dst_slot.val < fabric.host_switch.length),
           1 ≤ (fabricOf fabric.kind fabric.param_a.val fabric.param_b.val).candidateCount
             (fabric.host_switch.val[sf.src_slot.val]'hs).val
             (fabric.host_switch.val[sf.dst_slot.val]'hd).val ∧
-          match config.mode with
-          | .Feedback =>
-              ∃ fb, sf.feedback = some fb ∧
-                spray.feedback_fifo_valid fb config.entropy_count config.hold_ns min_pending_time_ns = ok true
-          | _ => sf.feedback = none := by
+          CheckedPolicy config sf min_pending_time_ns) := by
+  by_cases neighbor : config.mode = .Static ∧ sf.plb = none
+  · obtain ⟨hm, hp⟩ := neighbor
+    exact .inl ⟨hm, hp, (validate_static_neighbor _ _ _ _ _ _ hm hp).mp hok⟩
+  right
   unfold validate.spray.validate_flow_spray_state at hok
+  obtain ⟨⟨sm, b⟩, flag, rest⟩ := bound_true hok
+  clear hok
+  have mode : sm = config.mode ∧ (b = true ↔ config.mode = .Static) := by
+    cases hm : config.mode <;> simp only [hm, ok.injEq, Prod.mk.injEq] at flag <;>
+      obtain ⟨rfl, rfl⟩ := flag <;> simp
+  obtain ⟨rfl, isStatic⟩ := mode
+  have other : ¬(b = true ∧ core.option.Option.is_none sf.plb = true) := by
+    rintro ⟨hb, hn⟩
+    apply neighbor
+    refine ⟨isStatic.mp hb, ?_⟩
+    cases h : sf.plb <;> simp [h, core.option.Option.is_none] at hn ⊢
+  have hok := dynamic_check other rest
+  clear rest flag
   cases is_roce_gbn with
   | true => simp at hok
   | false =>
-  simp only [Bool.false_eq_true, ↓reduceIte] at hok
+  simp only [Bool.false_eq_true, ↓reduceIte, spray.SprayFlowState.routed, bind_ok] at hok
   refine ⟨rfl, ?_⟩
   cases route_is_empty with
   | true =>
     simp only [↓reduceIte] at hok
-    cases hr : sf.routed <;> simp [hr] at hok
     split at hok
-    · rename_i hord
-      simp only [ok.injEq] at hok
-      cases hfb : sf.feedback <;> simp [hfb] at hok
-      exact ⟨rfl, hord, rfl⟩
     · simp at hok
+    · rename_i hn
+      split at hok
+      · rename_i hord
+        refine ⟨by simp [spray.SprayFlowState.routed, hn], hord, ?_⟩
+        cases hf : sf.feedback <;> cases hl : sf.plb <;> simp [hf, hl, core.option.Option.is_none] at hok ⊢
+      · simp at hok
   | false =>
     simp only [Bool.false_eq_true, ↓reduceIte] at hok
-    cases hr : sf.routed <;> simp only [hr, Bool.false_eq_true, ↓reduceIte] at hok
-    · simp at hok
-    · simp only [lift, bind_ok] at hok
+    split at hok
+    case isFalse => simp at hok
+    case isTrue hr =>
+      simp only [lift, bind_ok] at hok
       split at hok
       · simp at hok
       · rename_i hns
@@ -377,20 +436,38 @@ theorem validate_flow_spray_state_sound
                 (fabric.host_switch.val[sf.src_slot.val]'hs).val
                 (fabric.host_switch.val[sf.dst_slot.val]'hd).val := by
               rw [← hsrc_v, ← hdst_v, ← vm]; exact hm_pos
-            refine ⟨rfl, hs, hd, hcnt_pos, ?_⟩
-            cases hmode : config.mode <;> simp only [hmode] at hok ⊢
-            · cases hfb : sf.feedback <;> simp [core.option.Option.is_none, hfb] at hok ⊢
-            · cases hfb : sf.feedback <;> simp [core.option.Option.is_none, hfb] at hok ⊢
-            · cases hfb : sf.feedback <;> simp [core.option.Option.is_none, hfb] at hok ⊢
-            · cases hfb : sf.feedback with
-              | none => simp [hfb] at hok
-              | some fb => simp only [hfb] at hok; exact ⟨fb, rfl, hok⟩
+            refine ⟨by simp only [spray.SprayFlowState.routed, hr], hs, hd, hcnt_pos, ?_⟩
+            unfold CheckedPolicy
+            cases p : sf.plb with
+            | none =>
+              cases hm : config.mode <;> cases hf : sf.feedback <;>
+                simp [p, hm, hf, core.option.Option.is_none] at hok ⊢
+              exact hok
+            | some row =>
+              simp only [p] at hok
+              cases hf : sf.feedback with
+              | some fb => simp [hf, core.option.Option.is_none] at hok
+              | none =>
+                have absent : core.option.Option.is_none sf.feedback = true := by rw [hf]; rfl
+                simp only [absent, ↓reduceIte] at hok
+                split at hok
+                · rename_i zero
+                  obtain ⟨c, hc, hok⟩ := bound_true hok
+                  cases c with
+                  | false => simp at hok
+                  | true =>
+                    simp only [↓reduceIte] at hok
+                    obtain ⟨s, hs, hok⟩ := bound_true hok
+                    cases s with
+                    | false => simp at hok
+                    | true => exact ⟨rfl, zero, hc, hs, by simpa using hok⟩
+                · simp at hok
 
 /-- `validate::spray::valid_packet_choice` agrees exactly with `SpraySpec.choiceDomain`. -/
-theorem valid_packet_choice_iff (cfg : spray.SprayConfig) (m value : U32) :
+theorem valid_packet_choice_iff (cfg : spray.SprayConfig) (m value : U32) (active : cfg.mode ≠ .Static) :
     ∃ b, validate.spray.valid_packet_choice cfg m value = ok b ∧
       (b = true ↔ value.val < SpraySpec.choiceDomain (cfgToSpec cfg) m.val) := by
-  obtain ⟨dom, hdom, vdom⟩ := choice_domain_refines cfg m
+  obtain ⟨dom, hdom, vdom⟩ := choice_domain_refines cfg m active
   refine ⟨decide (value < dom), ?_, ?_⟩
   · unfold validate.spray.valid_packet_choice; simp only [hdom, bind_ok]
   · simp only [decide_eq_true_eq, ← vdom]; rfl

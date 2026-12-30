@@ -44,7 +44,7 @@ def Arrived : Prop :=
     ok (.Ok 3#usize) ∧
   (∃ raw b, scalar.queue.arrive Storage.bounded OrderedSet.ops listOps tieIn 0#u64
     (long 24#u64).2 tieFlowA none .TailDrop 100#u64 16#u64 buffer
-    ⟨none, some 11#u64, some 37#u64⟩ false 0#u64 (ids tiedQueue) (.At 3#usize) =
+    ⟨none, some 11#u64, some 37#u64⟩ false 0#u64 (ids tiedQueue) (.At 3#usize) none =
       ok (.Ok raw, b, false, 0#u64, ids backlog) ∧ Kept raw ∧ b.bytes.val = 3000 ∧ Recorded) ∧
   SpSpec.Represents (level levels) backlog backlog
 

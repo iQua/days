@@ -22,11 +22,13 @@ def portIn (input : RoleState (family (Role Kept)) .host) : TcpBurst.Port where
   wake := input.privateState.wake
   sourced := input.privateState.rest.state.sourced_packets
   sent := ⟨input.privateState.rest.segments⟩
+  boards := scores input.privateState.rest.state.tcp_receivers
 
 /-- **The host after the starts**: its senders, stages and index, and its sending side. -/
 def Kept.after (rest : Kept) (slot : stage_index.HostStageSlot) (c : Board) : Kept :=
   { rest with
-    state := { rest.state with generators := c.senders, stages := c.stages, next_payload_seq := c.next, sourced_packets := c.port.sourced }
+    state := { rest.state with generators := c.senders, stages := c.stages, next_payload_seq := c.next, sourced_packets := c.port.sourced,
+                                 tcp_receivers := rescored c.port.boards rest.state.tcp_receivers }
     index := some { slot with index := c.index }, segments := c.port.sent.entries }
 
 /-- **The plan of the starts `ms`** that lead to the host `c`. `ps` are the segments that the arrival queued before
@@ -116,6 +118,7 @@ theorem landed {x x1 y : Rust} {m : StoreSpec.Map (StoreSpec.Entry image.PacketD
     (line1 : (∀ o ∈ s.queue.contents, ∀ p ∈ ps, o.val ≠ p.id.val) →
       (TcpBurst.portOf (sends s1) x1 s1).queue = 
         line a.key.time_ns (s.queue.contents.map (·.val), (s.queue.contents.map (·.val)).map (seesIn m)) ps)
+    (lengths1 : ∀ p, packets x1 p ≠ none → saved x1.packets p = saved x.packets p)
     (answers : ∀ r ∈ rs, r ∈ ps) (own1 : ∀ p ∈ ps, p ∈ rs ∨ p.ecn_marked = false ∧ sends s p.flow = true ∧ kindOf p.kind = .data)
     (aside1 : ∀ keep : event.FlowId → Bool, (∀ g ∈ s.generators.val, keep g.flow = false) →
       x1.tcp_sent_segments.entries.filter (keep ·.1) = x.tcp_sent_segments.entries.filter (keep ·.1))
@@ -135,7 +138,7 @@ theorem landed {x x1 y : Rust} {m : StoreSpec.Map (StoreSpec.Entry image.PacketD
     exact List.any_eq_true.mpr ⟨g, by rw [← senders]; exact inside, by simp [eq]⟩
   have windows := begins.windows
   refine ⟨host, R.hosts, Prod.ext R.slots R.form, ⟨o3, o4, o5⟩, o1.trans whole, o2, ?_, o7, H2.store,
-    ⟨m, ends, H.fresh, H.kept, fun apart => ?_⟩, H.distinct, fun r is => List.mem_append_left _ (answers r is), ?_, ?_, fun p mem => (begins.minted.2 p mem).elim fun _ ⟨_, _, _, _, _, which, _⟩ => which, ?_, calm.1, calm.2⟩
+    ⟨m, ends, H.fresh, H.kept, fun apart => ?_⟩, fun p stored => ?_, H.distinct, fun r is => List.mem_append_left _ (answers r is), ?_, ?_, fun p mem => (begins.minted.2 p mem).elim fun _ ⟨_, _, _, _, _, which, _⟩ => which, ?_, calm.1, calm.2⟩
   · intro keep off
     refine (N.aside keep fun g mem _ _ => ?_).trans (aside1 keep off)
     have : sends s g.flow = true := by rw [← flows]; exact List.any_eq_true.mpr ⟨g, mem, by simp⟩
@@ -147,6 +150,16 @@ theorem landed {x x1 y : Rust} {m : StoreSpec.Map (StoreSpec.Entry image.PacketD
     refine Eq.trans two ?_
     unfold line
     rw [List.foldl_append]
+  · rw [H2.lengths]
+    by_cases was : packets x1 p = none
+    · have new : ∃ q ∈ ms.flatMap Begun.made, q.id.val = p := by
+        by_contra other
+        exact stored ((H2.kept p fun q mem eq => other ⟨q, mem, eq⟩).trans was)
+      obtain ⟨q, mem, eq⟩ := new
+      refine .inr ⟨saved_absent was, q, ?_, eq⟩
+      rw [List.append_assoc]
+      exact List.mem_append_right _ ((made_perm ms).mem_iff.mp mem)
+    · exact .inl (lengths1 p was)
   · intro p mem
     rcases List.mem_append.mp mem with mem | mem
     · rcases List.mem_append.mp mem with mem | mem
@@ -264,8 +277,9 @@ theorem port_in {x : Rust} {slot : Nat} {s : image.HostState} {marks : List stag
   unfold portIn TcpBurst.portOf
   have seen : (s.queue.contents.map (·.val)).map (fun p => ((hostStorage sentBits).table x p).map Resident.seen) =
       (s.queue.contents.map (·.val)).map (seesIn (packets x)) := List.map_congr_left fun p _ => seesIn_table sentBits x p
+  have boards : scores (erase s).tcp_receivers = scores s.tcp_receivers := scores_withoutOptions _
   simp only [decode, row]
-  rw [seen]
+  rw [seen, boards]
   rfl
 
 /-- **The new row of the host is the one of the plan.** `s1` is the host before the starts, `marks1` and `segs1` are the
@@ -277,15 +291,19 @@ theorem after_starts {y : Rust} {slot : Nat} {s1 : image.HostState} {i1 : stage_
     (port : c.port = TcpBurst.portOf (sends s1) y (c.host s1 q last)) :
     let N := row sentBits marks y.tcp_sent_segments net slot (c.host s1 q last)
     let R1 := row sentBits marks1 segs1 net slot s1
-    N.rest.records = R1.rest.records → N.rest = R1.rest.after i1 c := by
-  intro N R1 records
+    N.rest.records = R1.rest.records → N.rest.options = R1.rest.options → N.rest = R1.rest.after i1 c := by
+  intro N R1 records options
   have flows : TcpTimeout.sends (c.host s1 q last) = TcpTimeout.sends s1 := sends_same fixed
   have segments : N.rest.segments = c.port.sent.entries := by
     rw [port]
     change y.tcp_sent_segments.entries.filter (fun e => TcpTimeout.sends (c.host s1 q last) e.1) = _
     rw [flows]; rfl
-  have all : N.rest = ⟨erase (c.host s1 q last), marks[slot]?, N.rest.segments, net, N.rest.records⟩ := rfl
-  rw [all, mark, segments, records]
+  have all : N.rest = ⟨erase (c.host s1 q last), marks[slot]?, N.rest.segments, net, N.rest.records, N.rest.options⟩ := rfl
+  have table : withoutOptions (rescored c.port.boards s1.tcp_receivers) = rescored c.port.boards (withoutOptions s1.tcp_receivers) :=
+    withoutOptions_rescored _ _
+  rw [all, mark, segments, records, options]
+  unfold erase Board.host
+  rw [table]
   rfl
 
 end DispatchProof.HostArm

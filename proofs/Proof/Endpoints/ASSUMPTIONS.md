@@ -52,15 +52,26 @@ position under any appended stage suffix.
   [prepare](../../../src/scenario/compile.rs) checks uniqueness.
   [Decoding](Key.lean) requires every RoCE reference in the explicit,
   set and collective declarations to address the recorded table.
-  The table may have duplicates and the declarations may be unordered.
+  A fixed-route manifest can represent neither TCP SACK nor Swift PLB.
+  Decoding into that manifest therefore requires both features off for
+  each referenced declaration. The table may have duplicates and the declarations may be unordered.
   The separate [intern theorem](RankTable.lean) needs room for one more
   element only when adding a new key.
 - **Types.** Rust slices, vectors, enum tags, booleans and unsigned
   machine words use Aeneas models. Positions and host IDs use `usize`,
   declaration counts and published ordinals use `u64`, priorities use
   `u8`. The [order](OrderSpec.lean) compares exact unsigned field values
-  using LeanGuard’s traffic words. TCP modes sort in Reno, CUBIC, DCTCP
-  order. Transport dynamics are outside this comparison.
+  using LeanGuard’s traffic words on its domain. TCP modes sort in Reno,
+  CUBIC, DCTCP order, with SACK off before on for each algorithm.
+  Transport dynamics are outside this comparison.
+- **Keys beyond the manifest.** [Table sorting](TableModel.lean) covers
+  every TCP flag. [RoCE order and equality](KeyRoce.lean) compare all 15
+  Swift fields, then PLB presence, then the three values inside a present
+  box in declaration order. The optional value uses the logical
+  discriminant in [Types](Types.lean) and Aeneas's box erasure.
+  [Table construction](RankTable.lean) clones these values. Rank order
+  compares the full keys. [Rewriting](RankRewrite.lean) requires only
+  in-bounds slots, including in declarations with SACK or PLB enabled.
 - **Library contracts.** [Tables](FlowTables.lean) sorts permutations
   using the extracted comparators and sorts host IDs numerically. Its
   membership search is exact on strictly increasing IDs. A reservation

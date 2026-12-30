@@ -40,6 +40,7 @@ image_enums = (
     ("image", "CollectivePhase", "u8"),
     ("image", "CollectiveChunkPolicy", "u8"),
     ("image", "CollectiveChannelPolicy", "u8"),
+    ("image", "RendezvousTask", "u8 [0,6,7]"),
 )
 
 

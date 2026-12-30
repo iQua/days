@@ -224,7 +224,7 @@ theorem ownedRoleStateReferences_nodup_of_round
   have hfull :=
     references_nodup_of_match_coherent image
       (machineOwnedReferencesFor image state.machine node ++
-        (state.outboxes node.id).map ownedEnvelopeReference)
+        (ledgerEnvelopes image (state.outboxes node.id)).map ownedEnvelopeReference)
       (state.machine.packetStore node) hcoherent (hheld node hnode)
   unfold machineOwnedReferencesFor at hfull
   exact
@@ -236,7 +236,7 @@ theorem ownedRoleStateReferences_nodup_of_round
         (pendingOwnedReferencesFor image node.id state.machine.pending ++
           ownedRoleStateReferences image node
             (state.machine.localState node))
-        ((state.outboxes node.id).map ownedEnvelopeReference))).nodup hfull
+        ((ledgerEnvelopes image (state.outboxes node.id)).map ownedEnvelopeReference))).nodup hfull
 
 /-- Concrete scalar machine produced alongside one CPU-local transition. -/
 def materializeLocalScalarStep
@@ -588,13 +588,13 @@ theorem availableEventStepCore_preserves_machineWellFormed
         exact List.mem_append_left _ hkey
       · exact ⟨target, htargetMember, htargetCandidate, hrole⟩
   have hobserved :
-      DescriptorListCoherent image after.observedPackets := by
+      ObservedListCoherent image after.observedPackets := by
     rw [houtput.2.1]
-    exact descriptorListCoherent_install_many image
+    exact observedListCoherent_install_many image
       result.observedPackets before.observedPackets
       hbefore.2.2.2.2.2.2
-      ((hdescriptors node event (before.localState node)
-        result htransition).2.2)
+      (fun d hd => ((hdescriptors node event (before.localState node)
+        result htransition).2.2 d hd).observationOf)
   exact ⟨hcanonical, hallocatedNodup, hallocatedCursor,
     hpendingValid, hstores.1, hstores.2, hobserved⟩
 

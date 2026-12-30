@@ -115,14 +115,14 @@ theorem hpcc_charged {node : event.NodeId} {count next sourced next' sourced' : 
 /-- **HPCC data at its receiver**, whose bytes may count for a stage. `out` is the step of the specification: data in order moves the receiver, a gap
     makes a NACK or a suppressed one, and a duplicate gets an ACK if the flow asks for one. The answer has a new number of the host and names the next
     byte that the receiver expects. It takes the record `hops`, which the data packet brought. -/
-def HpccSegment (net : image.SimulationImage) (content : Nat → Nat → Option Content) (carried : Nat → Nat → Option Hops) (a : Raw) (mark : Bool) (seq : Nat)
+def HpccSegment (net : image.SimulationImage) (content : Nat → Nat → Option Content) (carried : Carried) (a : Raw) (mark : Bool) (seq : Nat)
     (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   let st := input.privateState.rest.state
   ∃ (packet : image.PacketDescriptor) (header : hpcc.HpccDataHeader) (rs : Slice image.RoceReceiverState) (position : Usize)
     (r r' : image.RoceReceiverState) (count total next sourced advance : U64) (idle ready wake : Bool) (reply : Option image.PacketDescriptor)
     (hops : Hops) (first : Plan HostArm.Kept) (i : stage_index.HostStageSlot) (c : Board) (ms : List Begun),
     let out := onData (receiverConfig r) (receiverState r) a.key.time_ns.val ⟨header.psn.val, header.payload_bytes.val, packet.ecn_marked⟩
-    Brings content a packet ∧ packet.kind = .HpccData header ∧ carried a.payload.val a.target.val = some hops ∧ st.roce_receivers = some rs ∧
+    Brings content a packet ∧ packet.kind = .HpccData header ∧ (carried a.payload.val a.target.val).1 = some hops ∧ st.roce_receivers = some rs ∧
     rs.val[position.val]? = some r ∧ r.flow = packet.flow ∧ count.val = net.nodes.val.length ∧
     (idle = true ↔ input.committedService = []) ∧
     receiverState r' = out.state ∧ receiverConfig r' = receiverConfig r ∧ r'.flow = r.flow ∧
@@ -141,7 +141,7 @@ def HpccSegment (net : image.SimulationImage) (content : Nat → Nat → Option 
     Follows input a mark seq (withStarts first i c ms) res
 
 /-- **Each HPCC data packet at its receiver is a step of the specification**, with or without stages. -/
-theorem hpcc_segment {net : image.SimulationImage} {content : Nat → Nat → Option Content} {carried : Nat → Nat → Option Hops} {seq : Nat}
+theorem hpcc_segment {net : image.SimulationImage} {content : Nat → Nat → Option Content} {carried : Carried} {seq : Nat}
     {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} (now : OccursAt net slot input.privateState.rest) (one : OneSender net)
     (joined : Joined net) (old : HostStands net input.privateState.rest) (good : Receiving input.privateState.rest.state) (does : hpccDataReplies content carried .host input a plan timer)
     (follows : Follows input a mark seq plan res timer) : HpccSegment net content carried a mark seq input res := by

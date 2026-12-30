@@ -164,7 +164,7 @@ theorem constant_injects {position : Usize} (run : scalar.host.TransitionState.h
   have eq : parent.key.time_ns = parent.key.time_ns := rfl
   walk w (parent.key.time_ns) asks
 
-theorem preloaded_injects (data : HostArm.forward packet.kind = true)
+theorem preloaded_injects (data : HostArm.kindOf packet.kind = .data)
     (run : scalar.host.TransitionState.host_preloaded_packet_arrival true x node parent packet old = ok (.Ok (), y, children)) :
     Injected parent.key.time_ns asks packet x y := by
   unfold scalar.host.TransitionState.host_preloaded_packet_arrival at run
@@ -175,7 +175,7 @@ theorem preloaded_injects (data : HostArm.forward packet.kind = true)
   | Break => obtain ⟨_, err, run⟩ := Completion.bound run; cases Completion.same run; exact absurd rfl (Moved.failed err)
   | Continue v =>
   dsimp only at run
-  rw [ite_eq_left rfl, HostArm.data_kind, bind_ok, ← HostArm.forward_kind, data, ite_eq_left rfl] at run
+  rw [ite_eq_left rfl, HostArm.data_kind, bind_ok, data, ite_eq_left (by simp)] at run
   obtain ⟨⟨r', w⟩, inject, run⟩ := Completion.bound run
   obtain ⟨cf, went', run⟩ := Completion.bound run
   cases cf with
@@ -186,6 +186,17 @@ theorem preloaded_injects (data : HostArm.forward packet.kind = true)
   have before : SprayMoves parent.key.time_ns asks w w := .refl
   have eq : parent.key.time_ns = parent.key.time_ns := rfl
   walk w (parent.key.time_ns) asks
+
+/-- A call that has not touched the sprayer and goes on with the injection of its packet. -/
+theorem inject_first {now : U64} {z : scalar.TransitionState} {K : core.result.Result Unit scalar.ExecutionError × scalar.TransitionState →
+      Result (core.result.Result Unit scalar.ExecutionError × scalar.TransitionState × alloc.vec.Vec event.Event)}
+    (still : SprayRests x z) (rest : ∀ w, Yields (K (.Ok (), w)) fun a => SprayMoves now asks w a.2.1)
+    (run : Std.bind (z.spray_commit_injection packet.flow packet.id now) K = ok (.Ok (), y, children))
+    (stops : ∀ e w, K (.Err e, w) ≠ ok (.Ok (), y, children)) : Injected now asks packet x y := by
+  obtain ⟨⟨r', w⟩, inject, run⟩ := Completion.bound run
+  cases r' with
+  | Err e => exact (stops e w run).elim
+  | Ok _ => exact ⟨z, w, still, inject, rest w _ run⟩
 
 theorem segment_injects {header : image.TcpDataHeader} {position : Usize}
     (run : scalar.host.TransitionState.host_tcp_initial_send true x node parent packet header position old = ok (.Ok (), y, children)) :
@@ -198,29 +209,55 @@ theorem segment_injects {header : image.TcpDataHeader} {position : Usize}
   | Break => obtain ⟨_, err, run⟩ := Completion.bound run; cases Completion.same run; exact absurd rfl (Moved.failed err)
   | Continue v =>
   dsimp only at run
-  obtain ⟨⟨r', ledger⟩, _, run⟩ := Completion.bound run
-  cases r' with
-  | Err => obtain ⟨_, _, run⟩ := Completion.bound run; cases Completion.same run
-  | Ok _ =>
-  dsimp only [uncurry] at run
-  rw [ite_eq_left rfl] at run
-  obtain ⟨⟨r', w⟩, inject, run⟩ := Completion.bound run
-  obtain ⟨cf, went', run⟩ := Completion.bound run
+  obtain ⟨r', _, run⟩ := Completion.bound run
+  obtain ⟨cf, _, run⟩ := Completion.bound run
   cases cf with
   | Break => obtain ⟨_, err, run⟩ := Completion.bound run; cases Completion.same run; exact absurd rfl (Moved.failed err)
-  | Continue u =>
-  refine ⟨{ z with tcp_sent_segments := ledger }, w, (Resting.tcp_initial x node _ packet header position _ first).trans ⟨rfl, rfl⟩, Moved.passed went' ▸ inject, ?_⟩
-  refine (?_ : Yields _ fun a => SprayMoves parent.key.time_ns asks w a.2.1) _ run
-  have before : SprayMoves parent.key.time_ns asks w w := .refl
-  have eq : parent.key.time_ns = parent.key.time_ns := rfl
-  walk w (parent.key.time_ns) asks
+  | Continue sack =>
+  dsimp only at run
+  -- Both senders inject here. Only the one without a SACK row seeds its segment ledger before.
+  have still := Resting.tcp_initial x node _ packet header position _ first
+  cases sack with
+  | true =>
+    simp only [↓reduceIte] at run
+    exact inject_first still (fun w => by
+      have before : SprayMoves parent.key.time_ns asks w w := .refl
+      have eq : parent.key.time_ns = parent.key.time_ns := rfl
+      dsimp only [uncurry]
+      rw [show core.result.Result.Insts.CoreOpsTry.branch (core.result.Result.Ok () : core.result.Result Unit scalar.ExecutionError) = ok (.Continue ()) from rfl, bind_ok]
+      walk w (parent.key.time_ns) asks) run fun e w stop => by
+        dsimp only [uncurry] at stop
+        obtain ⟨_, went, stop⟩ := Completion.bound stop
+        cases Completion.same went
+        obtain ⟨_, err, stop⟩ := Completion.bound stop
+        cases Completion.same stop
+        exact Moved.failed err rfl
+  | false =>
+    simp only [↓reduceIte, Bool.false_eq_true] at run
+    obtain ⟨⟨r', ledger⟩, _, run⟩ := Completion.bound run
+    dsimp only [uncurry] at run
+    cases r' with
+    | Err => obtain ⟨_, _, run⟩ := Completion.bound run; cases Completion.same run
+    | Ok _ =>
+    exact inject_first (z := { z with tcp_sent_segments := ledger }) (still.trans ⟨rfl, rfl⟩) (fun w => by
+      have before : SprayMoves parent.key.time_ns asks w w := .refl
+      have eq : parent.key.time_ns = parent.key.time_ns := rfl
+      dsimp only [uncurry]
+      rw [show core.result.Result.Insts.CoreOpsTry.branch (core.result.Result.Ok () : core.result.Result Unit scalar.ExecutionError) = ok (.Continue ()) from rfl, bind_ok]
+      walk w (parent.key.time_ns) asks) run fun e w stop => by
+        dsimp only [uncurry] at stop
+        obtain ⟨_, went, stop⟩ := Completion.bound stop
+        cases Completion.same went
+        obtain ⟨_, err, stop⟩ := Completion.bound stop
+        cases Completion.same stop
+        exact Moved.failed err rfl
 
 theorem SprayRests.injected {now : U64} {z : scalar.TransitionState} (still : SprayRests x z) (h : Injected now asks packet z y) : Injected now asks packet x y := by
   obtain ⟨z', w, rests, rest⟩ := h
   exact ⟨z', w, still.trans rests, rest⟩
 
 /-- **The arrival of a data packet at its source injects this packet**, in a run with spraying. -/
-theorem arrival_injects (there : x.packet parent.payload = ok (.Ok packet)) (data : HostArm.forward packet.kind = true)
+theorem arrival_injects (there : x.packet parent.payload = ok (.Ok packet)) (data : HostArm.kindOf packet.kind = .data)
     (run : scalar.host.TransitionState.host_packet_arrival true x node parent old = ok (.Ok (), y, children)) :
     Injected parent.key.time_ns asks packet x y := by
   unfold scalar.host.TransitionState.host_packet_arrival at run
@@ -250,15 +287,37 @@ theorem arrival_injects (there : x.packet parent.payload = ok (.Ok packet)) (dat
       | exact constant_injects run
       | exact segment_injects run
 
-/-- The same of the call of the dispatcher. -/
-theorem dispatch_injects {HPCC : Bool} (there : x.packet parent.payload = ok (.Ok packet)) (data : HostArm.forward packet.kind = true)
-    (run : (scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC true false).dispatch_into x node .HostPacketArrival parent old =
-      ok (.Ok (), y, children)) : Injected parent.key.time_ns asks packet x y := by
+/-- The arrival of a packet at its source goes to the common dispatcher, in a Swift run too. -/
+theorem enters_common {HPCC SPRAY SWIFT TRIM_OR_DEPARTURE : Bool} {handler : model.TransitionHandler} (enters : parent.kind = .PacketArrival) {r}
+    (run : (scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT TRIM_OR_DEPARTURE).dispatch_into x node handler parent old =
+      ok (r, y, children)) : ∃ H old' out, scalar.TransitionState.dispatch_selected H SPRAY TRIM_OR_DEPARTURE x node handler parent old' none =
+        ok (r, y, children, out) := by
   change Std.bind _ _ = _ at run
-  obtain ⟨_, _, run⟩ := Completion.bound run
-  rw [ite_eq_right (by decide)] at run
-  obtain ⟨⟨r, z, c, _⟩, run, eq⟩ := Completion.bound run
-  cases Completion.same eq
+  obtain ⟨empty, _, run⟩ := Completion.bound run
+  cases SWIFT with
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte] at run
+    obtain ⟨⟨r', z, c, out⟩, run, eq⟩ := Completion.bound run
+    cases Completion.same eq
+    exact ⟨_, _, _, run⟩
+  | true =>
+    simp only [↓reduceIte] at run
+    obtain ⟨⟨r', z, c⟩, run, eq⟩ := Completion.bound run
+    cases Completion.same eq
+    unfold scalar.TransitionState.dispatch_swift_selected at run
+    obtain ⟨b, _, run⟩ := Completion.bound run
+    rw [enters] at run
+    split at run <;>
+    · obtain ⟨⟨r', z, c, out⟩, run, eq⟩ := Completion.bound run
+      cases Completion.same eq
+      exact ⟨_, _, _, run⟩
+
+/-- The same of the call of the dispatcher. -/
+theorem dispatch_injects {HPCC SWIFT TRIM_OR_DEPARTURE : Bool} (enters : parent.kind = .PacketArrival) (there : x.packet parent.payload = ok (.Ok packet))
+    (data : HostArm.kindOf packet.kind = .data)
+    (run : (scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC true SWIFT TRIM_OR_DEPARTURE).dispatch_into x node .HostPacketArrival parent old =
+      ok (.Ok (), y, children)) : Injected parent.key.time_ns asks packet x y := by
+  obtain ⟨_, _, _, run⟩ := enters_common enters run
   unfold scalar.TransitionState.dispatch_selected at run
   obtain ⟨probe, _, run⟩ := Completion.bound run
   dsimp only at run

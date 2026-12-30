@@ -52,7 +52,7 @@ def Accounts (carried : Carried) (a : Raw) (input : RoleState Rows .switch) (bas
         base.nextState.privateState.rest.bytes.bind (·.val[0]?) = some waiting ∧
         child.kind = .remoteArrival ∧ base.nextState.committedService = [child.payload] ∧
         Stamped input.privateState.rest.net egress int packet waiting a.key.time_ns
-          (input.privateState.rest.records packet.id.val) (carried child.payload child.target) after ∧
+          (input.privateState.rest.records packet.id.val) (carried child.payload child.target).1 after ∧
         rest = metering base.nextState.privateState.rest { bared int with tx_bytes := after }
 
 /-- **What a switch port sends in a run with HPCC**: the send of a port of the same discipline without telemetry, and the
@@ -62,12 +62,13 @@ def StampedSends (via : Paths) (carried : Carried) (a : Raw) (input : RoleState 
   ∃ base, (SwitchSends input base ∨ MeteredSends via a input base ∨ CreditSends via a input base) ∧ Accounts carried a input base res
 
 /-- **What a switch does with an arriving packet in a run with HPCC**: the step of a port without telemetry. A packet that
-    joins the queue has the record that the LP before this one handed over. -/
+    joins the queue has the record of HPCC and the blocks of SACK that the LP before this one handed over. -/
 def RecordedTakes (via : Paths) (content : Nat → Nat → Option Content) (carried : Carried) (a : Raw) (mark : Bool)
     (input : RoleState Rows .switch) (res : TransitionResult Rows .switch) : Prop :=
   (SwitchTakes content a mark input res ∨ MeteredTakes via content a mark input res ∨ CreditTakes via content a mark input res ∨
     Commanded content a input res ∨ Refunded content a input res) ∧
-  (a.payload.val ∈ res.nextState.serviceQueue → res.nextState.privateState.rest.records a.payload.val = carried a.payload.val a.target.val)
+  (a.payload.val ∈ res.nextState.serviceQueue →
+    (res.nextState.privateState.rest.records a.payload.val, res.nextState.privateState.rest.options a.payload.val) = carried a.payload.val a.target.val)
 
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {a : Raw} {seq : U64} {mark : Bool} {rows : List Recorded}
   {req : Option scalar.SupersededTimer} {id slot : Nat} {input : RoleState Rows .switch} {res : TransitionResult Rows .switch}
@@ -180,8 +181,8 @@ theorem stamp_spec {net : image.SimulationImage} {egress : event.LinkId} {int : 
 
 /-! ## The ports -/
 
-/-- What a start leaves of the byte counter of its queue. -/
-theorem start_bytes {via : Paths} {kept : Kept} {seen : List Seen} {i : Nat} :
+/-- What a start leaves of the byte counter of its queue, if no packet waits in the high queue. -/
+theorem start_bytes {via : Paths} {kept : Kept} {seen : List Seen} {i : Nat} (low : SwitchArm.headers kept = 0) :
     ((disciplined via).start kept seen i a).bytes = charged kept.bytes seen i := by
   have base : (bare.start kept seen i a).bytes = charged kept.bytes seen i := by
     simp only [bare]
@@ -202,13 +203,13 @@ theorem start_bytes {via : Paths} {kept : Kept} {seen : List Seen} {i : Nat} :
     · simp only [openRounds]; split
       · exact open'
       · exact open'
-  · exact base
+  · simp only [SwitchReady.trimmed, low, ite_true]; exact base
 
 /-- **A port that picks a packet does not rest**: the packet is the choice of its discipline, and the credits pay for it. -/
 theorem picks_awake {via : Paths} {kept : Kept} {queue : List Nat} {waiting : List Seen} {i id : Nat} {q : image.SwitchQueueState}
-    (one : kept.queues = [q]) (at' : queue[i]? = some id) (picks : (disciplined via).pick kept queue waiting = some i) :
+    (low : SwitchArm.headers kept = 0) (one : kept.queues = [q]) (at' : queue[i]? = some id) (picks : (disciplined via).pick kept queue waiting = some i) :
     ∃ after, Chosen q (unpaused kept) waiting id after ∧ (onCredit kept = true → affords kept waiting (queue.idxOf id) = true) := by
-  simp only [disciplined, one] at picks
+  simp only [disciplined, low, ne_eq, not_true_eq_false, ite_false, one] at picks
   cases head : servesHead q with
   | true =>
     simp only [head, ite_true] at picks
@@ -244,7 +245,9 @@ theorem picks_awake {via : Paths} {kept : Kept} {queue : List Nat} {waiting : Li
     cases credit : onCredit kept with
     | true =>
       have control : pfcOf q.pfc = none := by
-        rcases h : q.pfc with _ | (_ | _ | _ | _ | _) <;> simp_all [onCredit, creditOf, pfcOf]
+        obtain ⟨c, paid⟩ : ∃ c, creditOf q.pfc = some c := by
+          simpa only [onCredit, one, Option.isSome_iff_exists] using credit
+        exact credit_alone paid
       rw [switched, (Policy.by_yes credit).1] at picks
       obtain ⟨found, pays⟩ := Option.filter_eq_some_iff.mp (show (bare.pick kept queue waiting).filter _ = some i from picks)
       obtain ⟨after, chosen, eq⟩ := free control found
@@ -255,6 +258,7 @@ theorem picks_awake {via : Paths} {kept : Kept} {queue : List Nat} {waiting : Li
       | false =>
         have control : pfcOf q.pfc = none := by simpa [SwitchReady.paused, one] using pfc
         rw [(Policy.by_no pfc).1] at picks
+        simp only [SwitchReady.trimmed, low, ite_true] at picks
         obtain ⟨after, chosen, _⟩ := free control picks
         exact ⟨after, chosen, fun no => (by cases no)⟩
       | true =>
@@ -277,12 +281,38 @@ theorem picks_awake {via : Paths} {kept : Kept} {queue : List Nat} {waiting : Li
             exact ⟨_, by rw [open']; exact chosen_round head round spec, fun no => (by cases no)⟩
           · cases turns
 
+/-- A service of the high queue changes the port. -/
+theorem high_moves {via : Paths} {kept : Kept} {waiting : List Seen} {q : image.SwitchQueueState} {seen : Option Nat × image.PacketDescriptor}
+    (one : kept.queues = [q]) (mix : Compatible q.pfc) (high : SwitchArm.headers kept ≠ 0) (wait : waiting[0]? = some (some seen)) :
+    (disciplined via).start kept waiting 0 a ≠ kept := by
+  obtain ⟨time, packet⟩ := seen
+  have full : Completion.high q.pfc ≠ [] := by
+    intro none'; exact high (by simp only [SwitchArm.headers, one, none', List.length_nil])
+  have credit : onCredit kept = false := by
+    cases paid : creditOf q.pfc with
+    | none => simp only [onCredit, one, paid]; rfl
+    | some c => exact absurd (high_paid paid) full
+  have pfc : SwitchReady.paused kept = false := by
+    cases which : pfcOf q.pfc with
+    | none => simp only [SwitchReady.paused, one, which]; rfl
+    | some p => exact absurd (high_pause mix which) full
+  intro same
+  have queues := congrArg SwitchArm.Kept.queues same
+  change ((switched via).start kept waiting 0 a).queues = _ at queues
+  rw [switched, (Policy.by_no credit).2.1, controlled, (Policy.by_no pfc).2.1] at queues
+  simp only [SwitchReady.trimmed, high, ite_false, headersFirst, one, List.map_cons, List.map_nil, wait, Option.join_some, List.cons.injEq,
+    and_true] at queues
+  have shorter := congrArg (fun q : image.SwitchQueueState => (Completion.high q.pfc).length) queues
+  simp only [high_shortened, List.length_tail] at shorter
+  have := List.length_pos_iff.mpr full
+  omega
+
 /-- **A port with telemetry sends what the same port without it sends**, with the stamp. -/
 theorem without_telemetry (port : OnSpec.Port a.key.time_ns.val input)
     (call : Serves r.image r.port h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) (on : r.HPCC = true) :
     ∃ base, Serves r.image (quiet r).port h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req base ∧
       (SwitchRests a input ∧ res.nextState.privateState.rest = input.privateState.rest ∨
-        ¬SwitchRests a input ∧ Accounts r.values.carried a input base res) := by
+        ¬(SwitchRests a input ∧ base.nextState.privateState.rest = input.privateState.rest) ∧ Accounts r.values.carried a input base res) := by
   obtain ⟨q0, one⟩ := port.single
   obtain ⟨p, q, marks, member, owner, ready, branch, phase, plain, rfl, unique, valid, none', pick⟩ := call
   split at pick
@@ -298,11 +328,19 @@ theorem without_telemetry (port : OnSpec.Port a.key.time_ns.val input)
   refine ⟨(serveFrame r.image ⟨id, .switch, slot⟩ p
       { started p ((quiet r).port.start .switch p.rest p.waiting i a) i s.seq.val with
         serving := (quiet r).port.sends .switch p.waiting[i]?.toList a } q marks i s d arr next
-      ((quiet r).port.ahead .switch p.rest p.waiting i a seq)).result,
+      ((quiet r).port.ahead .switch p.rest p.waiting i a seq) (recordedAt r.image r.port p i s)).result,
     ⟨p, q, marks, member, owner, ready, branch, phase, plain, rfl, unique, valid, none', ?_⟩, .inr ⟨fun rests => ?_, ?_⟩⟩
   · simp only [picks]
     exact ⟨s, d, arr, next, { leaves with handed := ⟨fun no => (by cases no), leaves.handed.2⟩ }, ahead, sent, rfl⟩
-  · obtain ⟨after, chosen, pays⟩ := picks_awake (via := HostArm.pathsOf r.values.chosen) one leaves.at' picks
+  · obtain ⟨rests, same⟩ := rests
+    by_cases low : SwitchArm.headers p.rest = 0
+    case neg =>
+      obtain rfl : i = 0 := by
+        have picks : (disciplined (HostArm.pathsOf r.values.chosen)).pick p.rest q p.waiting = some i := picks
+        simpa only [disciplined, ite_eq_left low, Option.some.injEq, eq_comm] using picks
+      obtain ⟨time, packet, wait, _⟩ := leaves.packet
+      exact high_moves one (port.lined.controls _ one) low wait same
+    obtain ⟨after, chosen, pays⟩ := picks_awake (via := HostArm.pathsOf r.values.chosen) low one leaves.at' picks
     cases rests with
     | wake _ none' =>
       obtain ⟨credit, poor⟩ := none' q0 _ after one chosen
@@ -321,6 +359,14 @@ theorem without_telemetry (port : OnSpec.Port a.key.time_ns.val input)
     simp only [counting, on, ite_true, none']
     rfl
   | some int =>
+    have low : SwitchArm.headers p.rest = 0 := by
+      have empty : Completion.high q0.pfc = [] := by
+        by_contra full
+        have trims : (trimOf q0.pfc).isSome = true := by
+          revert full
+          rcases q0.pfc with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _, _, _ | _⟩) <;> simp [Completion.high, trimOf]
+        rw [trimmed_plain (port.lined.controls _ one) trims] at has; cases has
+      simp only [SwitchArm.headers, one, empty, List.length_nil]
     obtain ⟨counts, hands⟩ := leaves.handed.1 on
     rw [leaves.parent] at counts hands
     obtain ⟨⟨int', left⟩, gave⟩ := Option.ne_none_iff_exists'.mp (counts q0 int one has)
@@ -339,7 +385,7 @@ theorem without_telemetry (port : OnSpec.Port a.key.time_ns.val input)
     · change p.waiting[i]?.toList = _
       rw [waits]; rfl
     · change (((disciplined _).start p.rest p.waiting i a).bytes).bind _ = _
-      have same : ((disciplined (HostArm.pathsOf r.values.chosen)).start p.rest p.waiting i a).bytes = charged p.rest.bytes p.waiting i := start_bytes
+      have same : ((disciplined (HostArm.pathsOf r.values.chosen)).start p.rest p.waiting i a).bytes = charged p.rest.bytes p.waiting i := start_bytes low
       exact (congrArg (fun b : Option (alloc.vec.Vec U64) => b.bind (·.val[0]?)) same).trans holds
     · exact stamp_spec starts stamps fun hops is => hands _ hops (gave.trans (by rw [is]))
     · simp only [counting, on, ite_true, gave]
@@ -362,6 +408,6 @@ theorem stamped_sends (on : r.HPCC = true) (port : OnSpec.Port a.key.time_ns.val
     · exact (credit_sends port plain call).imp_left fun row => .inr (.inr row)
   rcases adds with rests | ⟨awake, adds⟩
   · exact .inr rests
-  · exact .inl ⟨base, sends.resolve_right fun rests => awake rests.1, adds⟩
+  · exact .inl ⟨base, sends.resolve_right fun rests => awake rests, adds⟩
 
 end DispatchProof.OnSpec

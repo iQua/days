@@ -1,7 +1,11 @@
 import Proof.Dispatch.Fabric
-import Proof.Dispatch.RunStart
+import Proof.Dispatch.Imported
+import Proof.Dispatch.Opening
+import Proof.Dispatch.Slots
+import Proof.Dispatch.Ways
 import Proof.Dispatch.Channel
 import Proof.Dispatch.Wired
+import Proof.Dispatch.SprayEntry
 
 /-! # The paths of a sprayed run
 
@@ -22,50 +26,34 @@ variable {im : Image} {x : State} {mode : scalar.ObservationMode}
 
 /-! ## From a choice to its path -/
 
-/-- The path that the choice `value` of a flow leads to. -/
-def leads (plan : spray.SprayImage) (seed : U64) (f : spray.SprayFlowState) (value : U32) (data : Bool) : Result (Option spray.DecodedPath) := do
-  let i ← lift (UScalar.cast .Usize f.src_slot)
-  let src ← alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice U32) plan.fabric.host_switch i
-  let j ← lift (UScalar.cast .Usize f.dst_slot)
-  let dst ← alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice U32) plan.fabric.host_switch j
-  let rank ← spray.choice_to_rank plan.fabric.kind plan.fabric.param_a plan.fabric.param_b plan.config.mode seed f.flow_key src dst value
-  match rank with
-  | none => ok none
-  | some rank => spray.decode_path_links plan.fabric (fromSlot f data) (toSlot f data) rank
-
-/-- The sprayer's entry of a flow. -/
-def entryOf (plan : spray.SprayImage) (flow : event.FlowId) : Option spray.SprayFlowState :=
-  plan.flows.val[(UScalar.cast .Usize flow).val]?
-
-theorem sprays_iff {q : Packet} : sprays im q = true ↔ needsChoice q.kind = true ∧ ∃ plan f, im.spray = some plan ∧
-    entryOf plan q.flow = some f ∧ f.routed = true := by
-  unfold sprays entryOf
-  simp only [Bool.and_eq_true, Option.any_eq_true]
-  constructor
-  · rintro ⟨data, plan, is, f, at', routed⟩; exact ⟨data, plan, f, is, at', routed⟩
-  · rintro ⟨data, plan, f, is, at', routed⟩; exact ⟨data, plan, is, f, at', routed⟩
+/-- The path that the choice `value` of a flow leads to: the shipped decoding, for a path number, an entropy value or a label. -/
+def leads (plan : spray.SprayImage) (seed : U64) (f : spray.SprayFlowState) (value : U32) (data : Bool) : Result (Option spray.DecodedPath) :=
+  f.path plan.fabric plan.config.mode seed (!data) value
 
 /-- **What the engine decodes for a packet of a sprayed flow**: the path of the choice that the state holds. -/
 theorem decodes_choice {z : State} (choosing : Choosing z) {plan : spray.SprayImage} {runtime : scalar.SprayRuntime}
     {q : Packet} {f : spray.SprayFlowState} (is : z.image.spray = some plan) (has : z.spray = some runtime)
-    (data : needsChoice q.kind = true) (at' : entryOf plan q.flow = some f) (routed : f.routed = true) :
+    (data : needsChoice q.kind = true) (at' : entryOf plan q.flow = some f) (routed : usesPaths f = true) :
     decodes true z q = match choiceAt runtime q.id with
       | none => ok none
       | some value => leads plan z.image.seed f value (forward q.kind) := by
   have selected := (needs_choice q.kind).trans (congrArg ok data)
   unfold entryOf at at'
   obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp at'
-  have less : ¬UScalar.cast .Usize q.flow >= alloc.vec.Vec.len plan.flows := by simpa [UScalar.le_equiv] using inside
+  have found : core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice spray.SprayFlowState) (alloc.vec.Vec.deref plan.flows)
+      (UScalar.cast .Usize q.flow) = ok (some f) := by
+    rw [HostArm.flow_read]; exact congrArg ok at'
   have gets : scalar.departed_choice (alloc.vec.Vec.deref runtime.departed) q.id = ok (newest runtime.departed.val q.id) := by
     rw [departed_read, slice_val]
+  have turn : (decide ¬forward q.kind = true) = !forward q.kind := by cases forward q.kind <;> rfl
   simp only [decodes, ite_true]
   unfold scalar.TransitionState.spray_decoded_path
-  simp only [selected, bind_ok, ite_true, is, has, lift, ite_eq_right less, StoreProof.vindex _ _ inside, eq, routed,
+  simp only [selected, bind_ok, ite_true, is, has, lift, found, HostArm.routed_read, routed,
     StoreProof.store_get choiceInst choiceCopy choiceOf choice_reads _ (choosing.table runtime has), gets]
-  unfold choiceAt
+  unfold choiceAt leads
   cases StoreProof.storeMap choiceOf runtime.packets q.id.val with
-  | some entry => simp only [leads, lift, bind_ok, HostArm.data_kind, ← forward_kind, slots_for, uncurry_apply_pair]; rfl
-  | none => cases newest runtime.departed.val q.id <;> [rfl; (simp only [leads, lift, bind_ok, HostArm.data_kind, ← forward_kind, slots_for, uncurry_apply_pair]; rfl)]
+  | some entry => simp only [HostArm.travels_forward, bind_ok, turn]
+  | none => cases newest runtime.departed.val q.id <;> simp only [HostArm.travels_forward, bind_ok, turn]
 
 /-- A path of a choice is one of the paths between the two hosts of the flow. -/
 theorem leads_rank {plan : spray.SprayImage} {seed : U64} {f : spray.SprayFlowState} {value : U32} {path : spray.DecodedPath}
@@ -73,25 +61,41 @@ theorem leads_rank {plan : spray.SprayImage} {seed : U64} {f : spray.SprayFlowSt
     ∃ rank, spray.decode_path_links plan.fabric (fromSlot f data) (toSlot f data) rank =
       ok (some path) := by
   unfold leads at run
-  simp only [lift, bind_ok] at run
+  cases row : f.plb with
+  | some label =>
+    rw [PlbProof.labelled_path _ _ label row] at run
+    obtain ⟨rank, run⟩ := PlbProof.path_is_decoded run
+    exact ⟨rank, by cases data <;> exact run⟩
+  | none =>
+  simp only [spray.SprayFlowState.path, row, lift, bind_ok] at run
   obtain ⟨_, _, run⟩ := bound run
   obtain ⟨_, _, run⟩ := bound run
   obtain ⟨rank, _, run⟩ := bound run
   cases rank with
   | none => simp at run
-  | some rank => exact ⟨rank, run⟩
+  | some rank =>
+    refine ⟨rank, ?_⟩
+    have order := slots_for f data
+    simp only [Bool.not_eq_true, Bool.decide_eq_false] at order
+    dsimp only at run
+    rw [order, bind_ok] at run
+    exact run
 
-/-- A rank that decodes for the data also decodes in the return direction.
-    Both lookups rank the original pair of hosts. Only the link lookup changes. -/
+/-- A choice that decodes for the data also decodes in the return direction. For a path number or an entropy value
+    both lookups rank the original pair of hosts, and only the link lookup changes. A label has a rank in each direction. -/
 theorem leads_reply {plan : spray.SprayImage} (charted : Charted plan) {f : spray.SprayFlowState}
-    (mem : f ∈ plan.flows.val) (routed : f.routed = true) {seed : U64} {value : U32} {path : spray.DecodedPath}
+    (mem : f ∈ plan.flows.val) (routed : usesPaths f = true) {seed : U64} {value : U32} {path : spray.DecodedPath}
     (out : leads plan seed f value true = ok (some path)) :
     ∃ back, leads plan seed f value false = ok (some back) := by
+  cases row : f.plb with
+  | some label => exact charted.labelled mem routed seed value row true
+  | none =>
   obtain ⟨ep, wired⟩ := charted.wired
   obtain ⟨a, b⟩ := charted.slots f mem routed
   obtain ⟨src, dst⟩ := slot_bounds true a b
   unfold leads at out ⊢
-  simp only [lift, bind_ok] at out ⊢
+  simp only [spray.SprayFlowState.path, row, lift, bind_ok, spray.SprayFlowState.slots, Bool.not_true, Bool.not_false, Bool.false_eq_true, ite_false,
+    ite_true, uncurry_apply_pair] at out ⊢
   obtain ⟨_, one, out⟩ := bound out
   obtain ⟨_, two, out⟩ := bound out
   obtain ⟨rank, ranked, out⟩ := bound out
@@ -115,7 +119,7 @@ theorem chosen_active {e : StoreSpec.Entry Packet} {plan : spray.SprayImage} {f 
     (stored : SwitchArm.packets x e.descriptor.id.val = some e)
     (current : ¬Spent x e.descriptor.id.val) (chosen : chosenPath true x e.descriptor.id.val ≠ none)
     (kind : needsChoice e.descriptor.kind = true) (is : x.image.spray = some plan)
-    (at' : entryOf plan e.descriptor.flow = some f) (routed : f.routed = true) :
+    (at' : entryOf plan e.descriptor.flow = some f) (routed : usesPaths f = true) :
     ∃ runtime entry path, x.spray = some runtime ∧
       StoreProof.storeMap choiceOf runtime.packets e.descriptor.id.val = some entry ∧
       leads plan x.image.seed f entry.value (forward e.descriptor.kind) = ok (some path) := by
@@ -144,7 +148,7 @@ def imagePath (im : Image) : Wiring.Choices := fun id => do
   let q ← im.initial_packets.val.find? fun q => decide (q.id = id)
   if needsChoice q.kind = true then
     let f ← entryOf plan q.flow
-    if f.routed = true then
+    if usesPaths f = true then
       let entry ← choices plan.packet_choices.val id.val
       match (leads plan im.seed f entry.value (forward q.kind)).match with
       | .ok path => path
@@ -157,7 +161,7 @@ theorem imagePath_off (off : im.spray = none) : imagePath im = fun _ => none := 
   funext id; simp [imagePath, off]
 
 /-- **What `validate_live_packet_choices` checks.** Each packet of a sprayed flow that waits, is in service or
-    is on a link has a choice with a path, and each choice belongs to such a packet, which is data or an answer
+    is on a link has a choice with a path, and each choice belongs to such a packet of a sprayed flow, which is data or an answer
     (`packet_needs_spray_choice`). -/
 structure Lively (im : Image) : Prop where
   paths : ∀ q ∈ im.initial_packets.val, ((∃ d ∈ im.nodes.val, ∃ w, (q.id.val, w) ∈ heldAt im d) ∨
@@ -166,7 +170,7 @@ structure Lively (im : Image) : Prop where
   listed : ∀ plan, im.spray = some plan → ∀ c ∈ plan.packet_choices.val, ∃ q ∈ im.initial_packets.val, q.id = c.payload ∧
     ((∃ d ∈ im.nodes.val, ∃ w, (q.id.val, w) ∈ heldAt im d) ∨
       ∃ e ∈ im.initial_events.val, e.kind = .RemoteArrival ∧ e.payload = q.id) ∧
-      (kindOf q.kind).deliveryLane = some .service
+      (kindOf q.kind).deliveryLane = some .service ∧ sprays im q = true
 
 theorem Lively.off (off : im.spray = none) : Lively im where
   paths q _ _ on := by obtain ⟨_, _, _, is, _⟩ := sprays_iff.mp on; simp [off] at is
@@ -223,18 +227,18 @@ theorem Lively.decodes {SPRAY : Bool} (lively : Lively im) (start : Starts im mo
 /-- Lowering installs the rank-zero return route for a packet without a recorded choice.
     This is checked directly on the compiled image, independently of `seated`. -/
 def ReturnRoute (im : Image) (plan : spray.SprayImage) : Prop :=
-  ∀ f ∈ im.flows.val, ∀ s, entryOf plan f.id = some s → s.routed = true → ∃ path,
+  ∀ f ∈ im.flows.val, ∀ s, entryOf plan f.id = some s → usesPaths s = true → ∃ path,
     spray.decode_path_links plan.fabric (UScalar.cast .Usize s.dst_slot) (UScalar.cast .Usize s.src_slot) 0#u32 = ok (some path) ∧
       f.reverse_route.val = decodedLinks path
 
 /-- The validator checks both host slots and the forward route. Lowering supplies the return route. -/
 structure Seated (im : Image) (plan : spray.SprayImage) : Prop where
   back : ReturnRoute im plan
-  source : ∀ f ∈ im.flows.val, ∀ s, entryOf plan f.id = some s → s.routed = true →
+  source : ∀ f ∈ im.flows.val, ∀ s, entryOf plan f.id = some s → usesPaths s = true →
     ∃ n ∈ im.nodes.val, n.id = f.source ∧ n.state_slot = s.src_slot
-  target : ∀ f ∈ im.flows.val, ∀ s, entryOf plan f.id = some s → s.routed = true →
+  target : ∀ f ∈ im.flows.val, ∀ s, entryOf plan f.id = some s → usesPaths s = true →
     ∃ n ∈ im.nodes.val, n.id = f.target ∧ n.state_slot = s.dst_slot
-  first : ∀ f ∈ im.flows.val, ∀ s, entryOf plan f.id = some s → s.routed = true → ∃ path,
+  first : ∀ f ∈ im.flows.val, ∀ s, entryOf plan f.id = some s → usesPaths s = true → ∃ path,
     spray.decode_path_links plan.fabric (UScalar.cast .Usize s.src_slot) (UScalar.cast .Usize s.dst_slot) 0#u32 = ok (some path) ∧
       f.route.val = decodedLinks path
 
@@ -370,8 +374,38 @@ structure Joining (im : Image) : Prop where
 
 /-- **The path `path` is one of the fabric's paths of flow `f`.** -/
 def Offered (im : Image) (f : image.FlowDescriptor) (data : Bool) (path : spray.DecodedPath) : Prop :=
-  ∃ plan s rank, im.spray = some plan ∧ entryOf plan f.id = some s ∧ s.routed = true ∧
+  ∃ plan s rank, im.spray = some plan ∧ entryOf plan f.id = some s ∧ usesPaths s = true ∧
     spray.decode_path_links plan.fabric (fromSlot s data) (toSlot s data) rank = ok (some path)
+
+/-- **An offered path has a link**: the first one leaves its source host. -/
+theorem Offered.nonempty (woven : ∀ plan, im.spray = some plan → Woven im plan) {f : image.FlowDescriptor} {data : Bool}
+    {path : spray.DecodedPath} (offered : Offered im f data path) : decodedLinks path ≠ [] := by
+  obtain ⟨plan, s, rank, is, at', routed, run⟩ := offered
+  obtain ⟨here, there⟩ := (woven plan is).charted.slots s (List.mem_of_getElem? at') routed
+  obtain ⟨one, two⟩ := slot_bounds data here there
+  obtain ⟨id, rest, eq, _⟩ := decoded_head (woven plan is).joined one two run
+  simp [eq]
+
+/-- **Each link after the first of an offered path starts at a switch.** -/
+theorem Offered.relays (woven : ∀ plan, im.spray = some plan → Woven im plan) {f : image.FlowDescriptor} {data : Bool}
+    {path : spray.DecodedPath} (offered : Offered im f data path) {id : event.LinkId} (later : id ∈ (decodedLinks path).tail) :
+    ∃ k, im.links.val[id.val]? = some k ∧ ∃ a, Completion.placeOf im k.source = some (.switch a) := by
+  obtain ⟨plan, s, rank, is, at', routed, run⟩ := offered
+  obtain ⟨here, there⟩ := (woven plan is).charted.slots s (List.mem_of_getElem? at') routed
+  obtain ⟨one, two⟩ := slot_bounds data here there
+  have joined := (woven plan is).joined
+  obtain ⟨k, look, _, place⟩ := decoded_source joined one two run (List.mem_of_mem_tail later)
+  obtain ⟨switches, _, eq⟩ := decoded_links joined one two run
+  have behind : endsOf im id ∈ (RailSpec.links (fromSlot s data).val (toSlot s data).val switches).tail := by
+    rw [← eq, ← List.map_tail]; exact List.mem_map_of_mem later
+  have switched : ∃ a, (endsOf im id).1 = .switch a := by
+    unfold RailSpec.links at behind
+    split at behind
+    · rcases List.mem_append.mp behind with mem | mem
+      · exact hops_switches mem
+      · exact ⟨_, congrArg Prod.fst (List.mem_singleton.mp mem)⟩
+    · cases behind
+  exact switched.elim fun a is => ⟨k, look, a, is ▸ place⟩
 
 section Offered
 
@@ -382,7 +416,7 @@ include placing joining woven seated
 
 /-- The hosts of a sprayed flow, by the slots of its entry. -/
 theorem seats {plan : spray.SprayImage} (is : im.spray = some plan) {f : image.FlowDescriptor} (mem : f ∈ im.flows.val)
-    {s : spray.SprayFlowState} (at' : entryOf plan f.id = some s) (routed : s.routed = true) :
+    {s : spray.SprayFlowState} (at' : entryOf plan f.id = some s) (routed : usesPaths s = true) :
     s.src_slot.val < plan.fabric.host_switch.length ∧ s.dst_slot.val < plan.fabric.host_switch.length ∧
       placeAt im f.source.val = .host s.src_slot.val ∧
       (∀ id, Completion.placeOf im id = some (.host s.src_slot.val) → id = f.source) ∧
@@ -406,7 +440,7 @@ theorem seats {plan : spray.SprayImage} (is : im.spray = some plan) {f : image.F
 /-- Host identities and slots in transmission order. -/
 theorem ordered_seats {plan : spray.SprayImage} (is : im.spray = some plan) {f : image.FlowDescriptor}
     (mem : f ∈ im.flows.val) {s : spray.SprayFlowState} (at' : entryOf plan f.id = some s)
-    (routed : s.routed = true) (data : Bool) :
+    (routed : usesPaths s = true) (data : Bool) :
     (fromSlot s data).val < plan.fabric.host_switch.length ∧ (toSlot s data).val < plan.fabric.host_switch.length ∧
     (∀ id, Completion.placeOf im id = some (.host (fromSlot s data).val) → id = if data then f.source else f.target) ∧
     placeAt im (if data then f.target else f.source).val = .host (toSlot s data).val := by

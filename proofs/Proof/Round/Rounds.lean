@@ -1,12 +1,10 @@
-import Proof.Horizon.Rounds
+import Proof.Round.Relation
 import Proof.Round.Merge
 import Proof.Round.Hpccs
 
 /-! # The rounds of the multicore engine give the state of the serial engine
 
-In a round, `next_horizon` returns a horizon from the least times that the workers report. The worker of each LP handles its events before the
-horizon, and then the workers merge all messages of the round. `Rounds` says this with the shipped rule for the horizon, and with `Turns` and
-`Merge` for the code of a worker. `Shipped.multicore`: at the end of the rounds, all workers together are the last state of the serial engine. -/
+[Relation.lean](Relation.lean) has the rounds as a relation. `Shipped.multicore`: at the end of the rounds, all workers together are the last state of the serial engine. -/
 
 namespace RoundProof
 
@@ -16,33 +14,9 @@ open HorizonProof (Reports)
 open DispatchProof.SwitchArm (packets)
 open Model
 
-/-! ## The loop -/
-
-section
-variable (m : Mark) (HPCC S : Bool) (nodes : List Node)
-
-open Classical in
-/-- **The workers merge these messages**: some messages for one LP, then more, until none is left. -/
-inductive Merged : List Mail → (Node → Seat) → (Node → Seat) → Prop
-  | done {x} : Merged [] x x
-  | more {flight fs rest n x y z} (split : flight.Perm (fs ++ rest)) (member : n ∈ nodes) (own : ∀ f ∈ fs, f.event.target = n.id) (merge : Merge m fs (x n) y)
-      (tail : Merged rest (Function.update x n y) z) : Merged flight x z
-
-/-- **The rounds of the multicore engine**, from the workers `x` to the workers at the end. `delay` is the least delay of a channel, and `stop` is one
-    after the stop time. Each round starts with the reports of the workers and with the horizon that `next_horizon` returns for them. -/
-inductive Rounds (pin : Node → Nat → Prop) (delay : Option U64) (stop : U128) : (Node → Seat) → (Node → Seat) → Prop
-  | over {x} {minima : Slice (Option U64)} (reports : Reports minima.val (nodes.flatMap fun n => (x n).events)) (told : cpu.next_horizon minima delay stop = ok none) :
-      Rounds pin delay stop x x
-  | round {x y z w} {minima : Slice (Option U64)} {first : U64} {horizon : U128} {fs : Node → List Mail}
-      (reports : Reports minima.val (nodes.flatMap fun n => (x n).events)) (told : cpu.next_horizon minima delay stop = ok (some (first, horizon)))
-      (turns : ∀ n ∈ nodes, Turns m HPCC S (flag S (x n).state) horizon.val (pin n) n (x n) (fs n) (y n)) (merged : Merged m nodes (nodes.flatMap fs) y z)
-      (rest : Rounds pin delay stop z w) : Rounds pin delay stop x w
-
-end
-
 /-! ## A merge keeps what the workers together are -/
 
-variable {m : Mark} {HPCC S F : Bool} {nodes : List Node} {left : Nat → Prop} {pin : Node → Nat → Prop} {o : State × (Node → State)} {g k : State} {V : Way} {es : List Event}
+variable {m : Mark} {HPCC S F : Bool} {nodes : List Node} {left : Nat → Prop} {pin : Node → Nat → Prop} {o : State × (Node → State)} {g k : State} {V : Way} {R : Owed} {es : List Event}
   {flight fs : List Mail} {x y z w : Node → Seat} {n : Node}
 
 /-- A merge puts the packets of the messages into the table, and nothing else. -/
@@ -73,7 +47,7 @@ theorem Joins.brings {a b : Seat} (merge : Joins m fs a b) (stored : Stored a.st
     obtain ⟨two, image, all⟩ := ih inv
     refine ⟨two, image, fun q z h => ?_⟩
     rcases all q z h with old | ⟨f', mem, is⟩
-    · have old := (view q).symm.trans old
+    · have old := (view.1 q).symm.trans old
       split at old
       · next new => cases old; exact .inr ⟨f, List.mem_cons_self, new.1.symm, rfl⟩
       · exact .inl old
@@ -88,15 +62,15 @@ theorem Whole.packet (W : Whole m left pin o g es flight x) (member : n ∈ g.im
 
 /-- **The merge of all messages.** Each message has the path choice that its packet needs (`steers`). With the messages the worker of an LP gets their telemetry
     records. At the end none is on its way, and all workers together are the serial engine. -/
-theorem Merged.whole (merged : Merged m nodes flight x z) (B : Behind HPCC V g flight k) (W : Whole m left pin o k es flight x) (settled : Settled left g es) (image : g.image.nodes.val = nodes)
+theorem Merged.whole (merged : Merged m nodes flight x z) (B : Behind HPCC V R g flight flight k) (W : Whole m left pin o k es flight x) (settled : Settled left g es) (image : g.image.nodes.val = nodes)
     (apart : ∀ n ∈ g.image.nodes.val, ∀ t ∈ g.image.nodes.val, t ≠ n → Apart n t) (plain : HPCC = true → g.image.spray = none) (steers : ∀ f ∈ flight, Decided g.image g.spray f.event.payload.val f.packet)
     (form : ∀ n ∈ g.image.nodes.val, Formed F n (x n).state) : Whole m left pin o g es [] z ∧ (∀ n ∈ g.image.nodes.val, Formed F n (z n).state) ∧ Clear HPCC g := by
   classical
-  induction merged generalizing k V with
+  induction merged generalizing k V R with
   | done => exact ⟨B.over W, form, B.clear⟩
   | @more flight fs rest n x y z split member own merge _ ih =>
     have member := image ▸ member
-    obtain ⟨V', j, a, B', rested, W, joins⟩ := (B.perm split).notes (W.of split fun _ _ => rfl) plain member (apart n member) own merge
+    obtain ⟨V', R', j, a, B', rested, W, joins⟩ := (B.perm split split).notes (W.of split fun _ _ => rfl) plain member (apart n member) own merge
     have A := B'.alike
     have inside : ∀ {t}, t ∈ g.image.nodes.val → t ∈ j.image.nodes.val := fun mem => A.image ▸ mem
     have next := W.merge (A.settled settled) (inside member) (fun t mem ne eq => (apart n member t (A.image ▸ mem) ne).1 eq.symm) own (by rw [Function.update_self]; exact joins)
@@ -128,7 +102,7 @@ theorem nodup_nodes (E : Shipped r t SWIFT) (sync : Synced r.image r.shape a bef
 
 /-- If each pending event is after the stop time, the driver is at its end. -/
 theorem Point.over (E : Shipped r t SWIFT) (P : Point r last final a before log) (late : ∀ e ∈ before.pending, r.image.stopTimeNs < e.key.timeNs) : log = [] ∧ a = final := by
-  obtain ⟨⟨q, _, _, _, calls, start⟩, _, _⟩ := P
+  obtain ⟨⟨q, _, _, _, calls, start⟩, _⟩ := P
   cases calls with
   | done => exact ⟨rfl, rfl⟩
   | step guard pop =>
@@ -157,7 +131,7 @@ theorem Shipped.multicore (E : Shipped r t SWIFT) (clear : Clear r.HPCC a) (full
     (pairs : SWIFT = true → SwiftPairs r := by nofun) : ∃ after, Point r last final final after [] ∧ Whole r.c.marks (Left r) pin o final after.pending [] w := by
   induction rounds generalizing a before log with
   | @over x minima reports told =>
-    obtain ⟨⟨_, _, _, _, _, start⟩, _, sync⟩ := id P
+    obtain ⟨⟨_, _, _, _, _, start⟩, _, sync, _⟩ := id P
     have same := W.pending (E.settled sync start.machine)
     rw [(still_of sync).image] at same
     obtain ⟨_, run, over, _⟩ := HorizonProof.next_horizon_refines minima delay stop
@@ -168,7 +142,7 @@ theorem Shipped.multicore (E : Shipped r t SWIFT) (clear : Clear r.HPCC a) (full
       omega
     exact ⟨before, P, W⟩
   | @round x y z w minima first horizon fs reports told turns merged rest ih =>
-    obtain ⟨⟨_, _, _, _, _, start⟩, _, sync⟩ := id P
+    obtain ⟨⟨_, _, _, _, _, start⟩, _, sync, _⟩ := id P
     have image := (still_of sync).image
     have settled := E.settled sync start.machine
     have same := W.pending settled
@@ -185,11 +159,11 @@ theorem Shipped.multicore (E : Shipped r t SWIFT) (clear : Clear r.HPCC a) (full
       | some d => simp only [Option.map_some, frontierPlusLookahead]; change _ ≤ min _ _; omega
     have stops : horizon.val ≤ r.image.stopTimeNs + 1 := by rw [is]; simp only [HorizonProof.horizonFrom]; cases delay <;> simp only <;> omega
     obtain ⟨_, _, steps, a', after, _, serial, course, P'⟩ := E.course P (horizon := horizon.val) (fun t cut => stops.trans (full t cut)) bound
-    obtain ⟨⟨_, _, _, _, _, start'⟩, _, sync'⟩ := id P'
+    obtain ⟨⟨_, _, _, _, _, start'⟩, _, sync', _⟩ := id P'
     have image' := (still_of sync').image
     have apart := E.apart sync
     obtain ⟨V, B, F⟩ := clear.behind
-    obtain ⟨⟨k', ⟨V', B', _⟩, W'⟩, form'⟩ := W.round (E.agree pinned pairs) apart (List.Nodup.of_map _ (nodup_nodes E sync)) ⟨V, B, F _ _⟩ (by simp) (E.unsprayed sync) form (fun n mem q pins switch => E.unplanned sync (Bool.eq_false_iff.mpr fun on => by rw [pinned.hosts on n (image ▸ mem) q pins] at switch; cases switch)) serial course (image ▸ turns)
+    obtain ⟨⟨k', ⟨V', R', B', _⟩, W'⟩, form'⟩ := W.round (E.agree pinned pairs) apart (List.Nodup.of_map _ (nodup_nodes E sync)) ⟨V, _, B, F _ _⟩ (by simp) (E.unsprayed sync) form (fun n mem q pins switch => E.unplanned sync (Bool.eq_false_iff.mpr fun on => by rw [pinned.hosts on n (image ▸ mem) q pins] at switch; cases switch)) serial course (image ▸ turns)
     rw [List.nil_append, image] at W' B'
     have A := B'.alike
     have steers : ∀ f ∈ r.net.nodes.val.flatMap fs, Decided a'.image a'.spray f.event.payload.val f.packet := fun f mem => by

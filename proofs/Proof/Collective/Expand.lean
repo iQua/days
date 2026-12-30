@@ -89,7 +89,8 @@ theorem stage_spec (semantic : Key) (S : U64) (hS : semantic.traffic.termination
   obtain ⟨l, i, w2⟩ := w
   refine ⟨_, ?_, pos, off, b, hpos, hoff, hb, rfl⟩
   cases ha : semantic.algorithm <;>
-    simp [scenario.compile.stages.stage, ha, hsl, hempty, hidx, htot, htarget, specOf,
+    simp [scenario.compile.stages.stage, scenario.compile.stages.Stamp.message,
+      scenario.compile.stages.Stamp.key, scenario.compile.StageKey.flow_key, ha, hsl, hempty, hidx, htot, htarget, specOf,
       Collective.pattern, algOf, policyOf, lift] <;>
     by_cases hc : channelsOf semantic = [] <;> simp [hc]
 
@@ -123,8 +124,10 @@ theorem key_spec (stamp : Stamp) (ph : days_executor.image.CollectivePhase) (k :
     (hk : k.val < 2 ^ 32) :
     ∃ key, scenario.compile.stages.key stamp ph k r s = ok key ∧
       key = .Collective stamp.collective stamp.duplicate_ordinal
-        ⟨ph, UScalar.cast .U32 k, r, s⟩ ∧ (UScalar.cast .U32 k).val = k.val := by
-  refine ⟨_, by simp [scenario.compile.stages.key, lift], rfl, ?_⟩
+        (.Message { phase := ph, channel := UScalar.cast .U32 k, rank := r, step := s }) ∧
+      (UScalar.cast .U32 k).val = k.val := by
+  refine ⟨_, by simp [scenario.compile.stages.key, scenario.compile.stages.Stamp.message,
+    scenario.compile.stages.Stamp.key, lift], rfl, ?_⟩
   rw [UScalar.cast_val_mod_pow_of_inBounds_eq]; simpa using hk
 
 end CollectiveProof

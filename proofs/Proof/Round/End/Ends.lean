@@ -38,7 +38,7 @@ theorem no_choice (E : Shipped r t SWIFT) (P₀ : Point r last final r.x₀ befo
   · obtain ⟨n, mem⟩ := any
     obtain ⟨l, part⟩ := whole n mem
     exact some' (part.sprays.lack _ gone)
-  · obtain ⟨⟨_, _, _, _, _, rep⟩, _, sync⟩ := id P₀
+  · obtain ⟨⟨_, _, _, _, _, rep⟩, _, sync, _⟩ := id P₀
     have S := E.settled sync rep.machine
     obtain ⟨empty, same⟩ := P₀.over E fun b mem => by
       obtain ⟨n, inside, _⟩ := S.known b mem
@@ -54,16 +54,16 @@ theorem no_choice (E : Shipped r t SWIFT) (P₀ : Point r last final r.x₀ befo
 
 end
 
-variable [Ord M] {HPCC SPRAY SWIFT : Bool} {d : Driver A Start.State Y} {sides : Sides} {x : Start.State} {log : List (Visit HeapT M Start.State)} {mode : scalar.ObservationMode} {last' : Notes}
+variable [Ord M] {HPCC SPRAY SWIFT TRIM : Bool} {d : Driver A Start.State Y} {sides : Sides} {x : Start.State} {log : List (Visit HeapT M Start.State)} {mode : scalar.ObservationMode} {last' : Notes}
 
 /-- `accepted_last`, with the list of the calls of the serial engine. -/
-theorem last_of_calls (a : Accepted HPCC SPRAY SWIFT im last')
+theorem last_of_calls (a : Accepted HPCC SPRAY SWIFT TRIM im last') (ordered : SackOrdered im)
     -- the serial engine
-    (new : scalar.TransitionState.new im mode = ok (.Ok x)) {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
-    (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) (tables : Tables' last' t)
-    (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT)
+    (new : scalar.TransitionState.new im mode = ok (.Ok x)) {t : Tables d (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image}
+    (o : Driven (Start.first HPCC SPRAY TRIM c d sides im x log).setting t) (tables : Tables' last' t)
+    (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT TRIM)
     {q last : Queue HeapT M} {y₀ : Y} {final : Start.State}
-    (startup : Startup c (Start.first HPCC SPRAY c d sides im x log).setting.image q)
+    (startup : Startup c (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image q)
     (calls : DispatchProof.Calls c d q x y₀ (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final)
     (memory : ∀ visit ∈ log, StorageOK c visit)
     -- the start of the workers
@@ -78,20 +78,20 @@ theorem last_of_calls (a : Accepted HPCC SPRAY SWIFT im last')
     (pushes : Pushes c) (hears : Hears L out said heard) (leads : Leads C told took)
     (runs : ∀ w, Worker.Thread c p HPCC SPRAY L out said heard n (number w) (parts w) (h w) (workers w))
     (leading : Coordinator.Thread C told took n delay stop k coordinator) (delivered : Delivered n h k) :
-    let r := (Start.first HPCC SPRAY c d sides im x log).setting
+    let r := (Start.first HPCC SPRAY TRIM c d sides im x log).setting
     final.image = im ∧ final.observation_mode = mode ∧
       ∃ o after z, Point r last final final after [] ∧ Last c (RoundProof.Left r) (pinOf (together parts)) o final after.pending z coordinator.lps.val := by
   intro r
   obtain ⟨_, V⟩ := a.passed
   have start : Start.Starts im mode x := new_starts new
-  have stays : ∀ p ∈ imported im, (RoundProof.Left r p.id.val ↔ Loose im p) := fun p mem => V.spare_iff (l := Start.first HPCC SPRAY c d sides im x log) start mem
-  obtain ⟨y, reads, after, z, P, W, holds, dealt', nodes⟩ := threads_of_calls a new o tables ops startup calls memory made owner full least ends fits pushes hears leads
+  have stays : ∀ p ∈ imported im, (RoundProof.Left r p.id.val ↔ Loose im p) := fun p mem => V.spare_iff (l := Start.first HPCC SPRAY TRIM c d sides im x log) start Start.first_whole mem
+  obtain ⟨y, reads, after, z, P, W, holds, dealt', nodes⟩ := threads_of_calls a ordered new o tables ops startup calls memory made owner full least ends fits pushes hears leads
     runs leading delivered
   obtain ⟨before, init, P₀, E⟩ := accepted_shipped a start o tables ops startup calls memory
   obtain ⟨⟨it, resident, segments, locals, _⟩, _⟩ := SetupProof.started a stays made reads
   have still := still_of P.sync
   have net : final.image = im := still.image
-  obtain ⟨⟨q, _, _, _, stop', rep⟩, _, sync⟩ := id P
+  obtain ⟨⟨q, _, _, _, stop', rep⟩, _, sync, _⟩ := id P
   have ended : Ended r final after := by
     cases stop' with
     | done guard => exact ⟨rep.machine, sync.arena, sync.valid.2.2, stopped r.c rep.model rep.size (by rw [← E.machine.stop]; exact guard)⟩
@@ -127,7 +127,7 @@ theorem last_of_calls (a : Accepted HPCC SPRAY SWIFT im last')
       | Host => simp only [kind] at role; obtain ⟨_, _, _, _, loaded⟩ := role; exact unrecorded loaded.unused
       | Switch => simp only [kind] at role; obtain ⟨_, _, _, _, loaded⟩ := role; exact unrecorded loaded.unused⟩
     live := fun q x here => by
-      obtain ⟨x', here', alive⟩ := live_iff.mp (by rw [Ended.live (l := Start.first HPCC SPRAY c d sides im _ log) ended V start here]; nofun)
+      obtain ⟨x', here', alive⟩ := live_iff.mp (by rw [Ended.live (l := Start.first HPCC SPRAY TRIM c d sides im _ log) ended V start Start.first_whole here]; nofun)
       cases here.symm.trans here'
       exact alive
     spare := fun q left _ => by
@@ -142,6 +142,7 @@ theorem last_of_calls (a : Accepted HPCC SPRAY SWIFT im last')
       have mem := List.mem_of_find?_eq_some found
       have id : d.id.val = q := by simpa using List.find?_some found
       exact id ▸ SetupProof.spare_pinned a made mem ((stays d mem).mp (id ▸ left))
+    lengths := ended_lengths ended
     lack := fun q gone => no_choice E P₀ P (fun n mem => ⟨_, W.part n mem⟩) gone
     sources := fun e mem some' => by
       obtain ⟨h, mh, g, mg, flow⟩ := still.sent.sender e mem some'
@@ -163,17 +164,17 @@ theorem last_of_calls (a : Accepted HPCC SPRAY SWIFT im last')
         simp [source]
       · cases is }
 
-/-- **At the end of the threads the coordinator has the last state of the serial engine** (`Last`), under the premises of `accepted_threads`. -/
-theorem accepted_last (a : Accepted HPCC SPRAY SWIFT im last')
+/-- **At the end of the threads the coordinator has the last state of the serial engine** (`Last`), under the premises of `accepted_threads`. `ordered` is a fact about the type of a table of SACK blocks (`SackOrdered`). -/
+theorem accepted_last (a : Accepted HPCC SPRAY SWIFT TRIM im last') (ordered : SackOrdered im)
     -- the serial engine
     {hot : Bool} {copy : core.marker.Copy A} {callback : core.ops.function.FnMut Y (ObservationArgs Start.State) Unit} {horizon : Option U64} {q last : Queue HeapT M} {y₀ : Y} {final : Start.State}
     (new : scalar.TransitionState.new im mode = ok (.Ok x))
     (load : fel.ScalarFutureEvents.load c.store.heap c.store.map copy c.alloc im.initial_events.deref c.env = ok (.Ok q))
-    (loop : scalar.drive hot c.store.heap c.store.map c.search.ops (scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT) c.storage callback copy c.alloc q im.nodes.deref
+    (loop : scalar.drive hot c.store.heap c.store.map c.search.ops (scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT TRIM) c.storage callback copy c.alloc q im.nodes.deref
       im.stop_time_ns horizon x y₀ c.env = ok (.Ok (), last, final))
-    (memory : LiveStorage c (scalarDriver HPCC SPRAY SWIFT hot copy callback im horizon) q x y₀ last final)
+    (memory : LiveStorage c (scalarDriver HPCC SPRAY SWIFT TRIM hot copy callback im horizon) q x y₀ last final)
     -- the tables of links and channels that the validator made; they do not depend on the log, so `[]` stands for any log (`same_tables`)
-    {t : Tables (scalarDriver HPCC SPRAY SWIFT hot copy callback im horizon) (Start.first HPCC SPRAY c (scalarDriver HPCC SPRAY SWIFT hot copy callback im horizon) sides im x []).setting.image}
+    {t : Tables (scalarDriver HPCC SPRAY SWIFT TRIM hot copy callback im horizon) (Start.first HPCC SPRAY TRIM c (scalarDriver HPCC SPRAY SWIFT TRIM hot copy callback im horizon) sides im x []).setting.image}
     (tables : Tables' last' t) (tabled : Wiring.Tabled _ _ im t)
     -- the coordinator collects the shares and deals the slots of all LPs
     {B : Type} {OP : core.ops.function.Fn B Usize Bool} {owned : B} (every : ∀ k, OP.call owned k = ok true) {shares : alloc.vec.Vec (cpu.start.Share HeapT M)} {count : U64}
@@ -194,12 +195,12 @@ theorem accepted_last (a : Accepted HPCC SPRAY SWIFT im last')
     (runs : ∀ w, Worker.Thread c p HPCC SPRAY L out said heard n (number w) (parts w) (h w) (workers w))
     (leading : Coordinator.Thread C told took n delay stop k coordinator) (delivered : Delivered n h k) :
     final.image = im ∧ final.observation_mode = mode ∧ ∃ log, let c' := c.marked (marksOf SPRAY im x log)
-      let r := (Start.first HPCC SPRAY c' (scalarDriver HPCC SPRAY SWIFT hot copy callback im horizon) sides im x log).setting
-      DispatchProof.Calls c' (scalarDriver HPCC SPRAY SWIFT hot copy callback im horizon) q x y₀ (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final ∧
+      let r := (Start.first HPCC SPRAY TRIM c' (scalarDriver HPCC SPRAY SWIFT TRIM hot copy callback im horizon) sides im x log).setting
+      DispatchProof.Calls c' (scalarDriver HPCC SPRAY SWIFT TRIM hot copy callback im horizon) q x y₀ (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final ∧
       ∃ o after z, Point r last final final after [] ∧ Last c' (RoundProof.Left r) (pinOf (together parts)) o final after.pending z coordinator.lps.val := by
   obtain ⟨log, t', o, tables', ⟨startup⟩, calls, memory'⟩ := looped (sides := sides) a (new_starts new) load loop memory tables tabled
   obtain ⟨⟨_, made⟩, owner⟩ := begun a every share all deals locates starts gives opens
-  obtain ⟨net, mode', rest⟩ := last_of_calls a new o tables' rfl startup calls memory' made owner full least ends fits pushes hears leads runs leading delivered
+  obtain ⟨net, mode', rest⟩ := last_of_calls a ordered new o tables' rfl startup calls memory' made owner full least ends fits pushes hears leads runs leading delivered
   exact ⟨net, mode', log, calls, rest⟩
 
 end EndCode

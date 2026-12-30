@@ -692,7 +692,7 @@ fn charge_sprayed_flow(
     pairs: &mut BTreeMap<(u32, u32), SprayedPair>,
     offered_load: &mut [u128],
 ) {
-    let Some(sf) = spray.flows.get(flow_slot).filter(|sf| sf.routed) else {
+    let Some(sf) = spray.flows.get(flow_slot).filter(|sf| sf.routed()) else {
         return;
     };
     let hosts = (sf.src_slot as usize, sf.dst_slot as usize);
@@ -800,8 +800,21 @@ pub(crate) fn route_offered_load(image: &SimulationImage) -> Vec<u128> {
         // adding one so that the 1 ns rate is representable.
         let rate = u128::from(u64::MAX / interval_ns) + 1;
         if let Some((spray, pairs)) = &mut sprayed {
-            charge_sprayed_flow(image, spray, flow_slot, rate, pairs, &mut offered_load);
-            continue;
+            if let Some(sf) = spray.flows.get(flow_slot).filter(|row| row.routed()) {
+                if let Some(plb) = &sf.plb {
+                    let label = crate::plb::label_of(image.seed, sf.flow_key, plb.state.moves);
+                    if let Some(path) =
+                        sf.path(&spray.fabric, spray.config.mode, image.seed, false, label)
+                    {
+                        for &link in &path.links[..path.len as usize] {
+                            charge_link(image, link, rate, &mut offered_load);
+                        }
+                    }
+                } else {
+                    charge_sprayed_flow(image, spray, flow_slot, rate, pairs, &mut offered_load);
+                }
+                continue;
+            }
         }
         for &link in &flow.route {
             charge_link(image, link, rate, &mut offered_load);
@@ -1199,7 +1212,7 @@ fn sprayed_flows_of_one_switch_pair_keep_their_own_host_links() {
     };
     let flow = |src_slot, dst_slot| crate::SprayFlowState {
         flow_key: 0,
-        routed: true,
+        plb: None,
         src_slot,
         dst_slot,
         send_ordinal: 0,

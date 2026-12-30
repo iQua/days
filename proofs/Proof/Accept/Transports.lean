@@ -24,6 +24,15 @@ theorem admitted_iff (s : TcpSpec.Cubic) : TcpProof.Admitted s ↔ 0 < s.smss �
     s.ssthresh ≤ TcpSpec.maxWindow ∧ s.west ≤ TcpSpec.maxWindow ∧ s.wmax ≤ TcpSpec.maxWindow ∧ s.prior ≤ TcpSpec.maxWindow :=
   ⟨fun ⟨a, b, c, d, e, f, g⟩ => ⟨a, b, c, d, e, f, g⟩, fun ⟨a, b, c, d, e, f, g⟩ => ⟨a, b, c, d, e, f, g⟩⟩
 
+/-- `Bounded.aimed` as a test: the flow that the validator finds for a TCP receiver has the host as its target. -/
+theorem aimed_of {im : Start.Image} (each : ∀ d ∈ im.nodes.val, d.kind = .Host → ∀ s, im.host_states.val[d.state_slot.val]? = some s →
+    ∀ r ∈ (HostArm.tcpRows s.tcp_receivers).val, (HostArm.flowOf im r.flow).all (fun f => decide (f.target = d.id)) = true) :
+    ∀ d ∈ im.nodes.val, d.kind = .Host → ∀ s, im.host_states.val[d.state_slot.val]? = some s →
+      ∀ r ∈ (HostArm.tcpRows s.tcp_receivers).val, ∀ f, HostArm.flowOf im r.flow = some f → f.target = d.id := by
+  intro d md kind s here r mr f found
+  have := each d md kind s here r mr
+  simpa [found] using this
+
 /-- `echoes` of `Bound`, from the check of each flow of the image. -/
 theorem echoes_of {im : Image} (each : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ t, g.kind = .Tcp t →
       ∀ f ∈ im.flows.val, f.id = g.flow → validate.tcp.dctcp t f.dctcp = ok true) :
@@ -288,7 +297,7 @@ set_option hygiene false in
 macro "replies_premise" : command => `(
 theorem listened : Listened compiled := by
   unfold Listened
-  each [HostArm.receiversOf]
+  each [HostArm.receiversOf, HostArm.tcpRows]
   all_goals
     try intro same'
     first
@@ -299,9 +308,9 @@ theorem listened : Listened compiled := by
           | (cases kind; compute; done))
 theorem answered : Answered compiled := by
   constructor
-  · each [HostArm.receiversOf]
+  · each [HostArm.receiversOf, HostArm.tcpRows]
     all_goals sender_found (⟨rfl, ⟨false, _, rfl, rfl⟩, fun q kind => by cases kind; compute⟩)
-  · exact swift_answered vetted (by look []) (by look [HostArm.receiversOf]))
+  · exact swift_answered vetted (by look []) (by look [HostArm.receiversOf, HostArm.tcpRows]))
 
 set_option hygiene false in
 /-- The sender of each receiver, and the checks of selective recovery. -/
@@ -320,9 +329,9 @@ theorem received : Attended compiled := by
            sender_found (⟨_, _, rfl, rfl, ⟨_, by compute; exact ⟨rfl, rfl⟩⟩, by compute [no_bits, first_word, first_bit]⟩))
 theorem vetted : OnSpec.Vetted compiled := by
   first
-    | (apply vetted_of; each [HostArm.receiversOf]; done)
+    | (apply vetted_of; each [HostArm.receiversOf, HostArm.tcpRows]; done)
     | (constructor
-       each [HostArm.receiversOf]
+       each [HostArm.receiversOf, HostArm.tcpRows]
        all_goals first
          | (refine ⟨hosts[0], List.mem_of_getElem? (i := 0) rfl, _, List.mem_of_getElem? (i := 0) rfl, _, rfl, rfl, some packets[1], 0#usize, 0#usize, ?_, ?_⟩
             · rintro _ ⟨⟩; look []; done
@@ -357,7 +366,10 @@ theorem sequenced : Sequenced compiled := by
            · compute [segmentsOf, TcpProof.Bank.Model.iterator])
   · look []
 theorem bound : Bound compiled := by
-  refine ⟨⟨?echoes, ?heard, ?pairs, ?windows⟩, ?segments, ?paused, ?ascending⟩
+  refine ⟨⟨?echoes, ?heard, ?aimed, ?pairs, ?windows⟩, ?segments, ?paused, ?ascending, ?positive, ?ranged⟩
+  case ranged => exact sacked.ranged
+  case positive =>
+    look [HostArm.Positive]
   case segments =>
     look [kindOf]
   case echoes =>
@@ -369,7 +381,11 @@ theorem bound : Bound compiled := by
         | (simp at kind; done)
         | (cases kind; look []; try compute)
   case heard =>
-    look []
+    look [HostArm.receiversOf, HostArm.tcpRows]
+    try compute
+  case aimed =>
+    apply aimed_of
+    look [HostArm.tcpRows, HostArm.flowOf]
     try compute
   case pairs =>
     each []

@@ -20,12 +20,16 @@ if [[ $selected == all || $selected == taildrop ]]; then
   mutate taildrop-bytes "$scalar" TailDrop.taildrop_action_refines \
     'if queued_bytes.checked_add(packet_size_bytes).is_none()' \
     'if queued_bytes.checked_add(packet_size_bytes).is_some()' "Tactic \`rfl\` failed"
-  mutate mark-swap "$scalar" Scalar.scalar_refines \
-    'EcnRampAction::Mark => QueueAdmissionAction::Mark,' \
-    'EcnRampAction::Mark => QueueAdmissionAction::Enqueue,' "Tactic \`rfl\` failed"
 fi
 
 if [[ $selected == all || $selected == ramp ]]; then
+  mutate key-order "$ramp" Mix.key_refines \
+    'mix(mix(mix(seed ^ ECN_RAMP_DOMAIN) ^ node) ^ queue)' \
+    'mix(mix(mix(seed ^ ECN_RAMP_DOMAIN) ^ queue) ^ node)' 'unsolved goals'
+  mutate step-pmax "$ramp" Policy.policy_check_refines \
+    'if policy.kmin_bytes == policy.kmax_bytes && numerator != denominator {' \
+    'if policy.kmin_bytes == policy.kmax_bytes && numerator == denominator {' \
+    'unsolved goals'
   mutate ramp-capacity "$ramp" Decision.decision_exact \
     'if depth > policy.capacity_bytes {' 'if depth >= policy.capacity_bytes {' \
     "Tactic \`rewrite\` failed"
@@ -35,13 +39,12 @@ if [[ $selected == all || $selected == ramp ]]; then
   mutate ramp-shift "$ramp" Decision.decision_exact \
     '(u128::from(draw()) * span) >> 64 < bound' '(u128::from(draw()) * span) >> 63 < bound' \
     "Tactic \`rewrite\` failed"
-  mutate key-order "$ramp" Mix.key_refines \
-    'mix(mix(mix(seed ^ ECN_RAMP_DOMAIN) ^ node) ^ queue)' \
-    'mix(mix(mix(seed ^ ECN_RAMP_DOMAIN) ^ queue) ^ node)' 'unsolved goals'
-  mutate step-pmax "$ramp" Policy.policy_check_refines \
-    'if policy.kmin_bytes == policy.kmax_bytes && numerator != denominator {' \
-    'if policy.kmin_bytes == policy.kmax_bytes && numerator == denominator {' \
-    'unsolved goals'
+fi
+
+if [[ $selected == all || $selected == taildrop ]]; then
+  mutate mark-swap "$scalar" Scalar.scalar_refines \
+    'EcnRampAction::Mark => QueueAdmissionAction::Mark,' \
+    'EcnRampAction::Mark => QueueAdmissionAction::Enqueue,' "Tactic \`rfl\` failed"
 fi
 
 if [[ $selected == all || $selected == step ]]; then
@@ -55,6 +58,20 @@ if [[ $selected == all || $selected == step ]]; then
   mutate head-debit "$queue" Service.head_refines \
     '.checked_sub(size)' '.checked_sub(0)' 'unsolved goals'
   mutate aqm-ce "$queue" Service.aqm_record_spec \
-    'QueueAdmissionAction::Enqueue => (packet.ecn_marked, AqmTransitionAction::Enqueue),' \
-    'QueueAdmissionAction::Enqueue => (true, AqmTransitionAction::Enqueue),' 'Application type mismatch'
+    '(packet.ecn_marked, AqmTransitionAction::Enqueue)' \
+    '(true, AqmTransitionAction::Enqueue)' 'Application type mismatch'
+  mutate trim-double-place "$queue" High.high_admission \
+    'choice: Some(QueueAdmissionAction::Enqueue | QueueAdmissionAction::Mark),' \
+    'choice: Some(QueueAdmissionAction::Enqueue | QueueAdmissionAction::Mark | QueueAdmissionAction::Trim),' 'unsolved goals'
+  # An already cut packet leaves the data charge unchanged on admission.
+  # SwitchCharge unfolds the same match first. High.high_admission fails too (checked by hand on Dec 30).
+  proof_dir=Pfc mutate raw-high-charge executor/src/scalar/pfc/egress.rs SwitchCharge.charge_refines \
+    'Some(QueueAdmissionAction::High | QueueAdmissionAction::Trim)' \
+    'Some(QueueAdmissionAction::Trim)' 'Type mismatch'
+  mutate precomputed-mark "$queue" High.precomputed \
+    'return Ok(action);' \
+    'return Ok(match action {
+                    QueueAdmissionAction::Mark => QueueAdmissionAction::Enqueue,
+                    _ => action,
+                });' 'unsolved goals'
 fi

@@ -17,4 +17,11 @@ set_option maxRecDepth 20000
 
 driver_step one false false spraying ← start
 
+/-- The initial packet and the next packet from host 0 use different paths. -/
+theorem one.choices :
+    drawnFor one.state 0#u64 = some 0#u32 ∧ drawnFor one.state 12#u64 = some 1#u32 := by
+  simp only [one.state, drawnFor, Option.bind_some, choiceAt, StoreProof.storeMap]
+  rw [vec_lit _ rfl]
+  exact ⟨rfl, rfl⟩
+
 end DispatchProof.Accept.SprayTcp.Whole

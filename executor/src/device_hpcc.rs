@@ -6,7 +6,7 @@
 //!   resume and collective stage logic remain unified.
 //! - The per-flow receiver row (reusing `ROCE_RECEIVER_MARKER = 4` and the RoCE receiver region).
 //! - The flat `hpcc_region` appended to `tcp_state` only for images containing HPCC state
-//!   (zero words and zero parameter slots on non-HPCC plans).
+//!   or serving as a packet side table for SACK (see `device_sack`).
 //!
 //! All word indices and constants below are mirrored by `metal_kernels.metal` and
 //! `cuda_kernels.cu` and pinned by `device_mechanism::tests::plan_check_word_indices_match_both_kernels`.
@@ -276,7 +276,7 @@ fn flow_hpcc_hops(image: &SimulationImage) -> Vec<Option<usize>> {
     hops
 }
 
-/// Compute exact word sizes for the `hpcc_region`, or `None` when the image uses no HPCC.
+/// Compute exact word sizes for the `hpcc_region`, or `None` without HPCC or SACK.
 ///
 /// Each participating LP's `live_int` table capacity is a power of two strictly exceeding twice
 /// the upper bound on simultaneously resident packets at that LP (`queue + in_service + fel +
@@ -291,7 +291,8 @@ pub(crate) fn plan_hpcc_region(
     remote_caps: &[usize],
     streams_enabled: bool,
 ) -> Result<Option<HpccRegionPlan>, &'static str> {
-    if !image_has_hpcc(image) {
+    let sack = image.has_sack();
+    if !sack && !image_has_hpcc(image) {
         return Ok(None);
     }
     let node_count = image.nodes.len();
@@ -324,6 +325,11 @@ pub(crate) fn plan_hpcc_region(
         .checked_mul(3)
         .and_then(|w| w.checked_add(2))
         .ok_or("HPCC live_int entry words overflow usize")?;
+    let (max_hops, entry_words) = if sack {
+        (0, crate::device_sack::ENTRY)
+    } else {
+        (max_hops, entry_words)
+    };
     let outbound_entry_words = entry_words
         .checked_add(1)
         .ok_or("HPCC outbound_int entry words overflow usize")?;
@@ -363,22 +369,27 @@ pub(crate) fn plan_hpcc_region(
     let mut out_caps = vec![0_usize; node_count];
     for node in &image.nodes {
         let lp = node.id.0 as usize;
-        let (has_state, can_send_int, initial_live) = match node.kind {
-            NodeKind::Host => {
-                let host = &image.host_states[node.state_slot as usize];
-                match host.hpcc_state() {
-                    Some(hpcc) => {
-                        let sends = host.roce_receivers.is_some() || !hpcc.live_int.is_empty();
-                        (true, sends, hpcc.live_int.len())
+        let (has_state, can_send_int, initial_live) = if sack {
+            crate::device_sack::live(image, node)
+                .map_or((false, false, 0), |t| (true, true, t.len()))
+        } else {
+            match node.kind {
+                NodeKind::Host => {
+                    let host = &image.host_states[node.state_slot as usize];
+                    match host.hpcc_state() {
+                        Some(hpcc) => {
+                            let sends = host.roce_receivers.is_some() || !hpcc.live_int.is_empty();
+                            (true, sends, hpcc.live_int.len())
+                        }
+                        None => (false, false, 0),
                     }
-                    None => (false, false, 0),
                 }
-            }
-            NodeKind::Switch => {
-                let sw = &image.switch_states[node.state_slot as usize];
-                match sw.queues.first().and_then(|q| q.int_state()) {
-                    Some(int) => (true, true, int.live_int.len()),
-                    None => (false, false, 0),
+                NodeKind::Switch => {
+                    let sw = &image.switch_states[node.state_slot as usize];
+                    match sw.queues.first().and_then(|q| q.int_state()) {
+                        Some(int) => (true, true, int.live_int.len()),
+                        None => (false, false, 0),
+                    }
                 }
             }
         };
@@ -402,7 +413,10 @@ pub(crate) fn plan_hpcc_region(
             .ok_or("HPCC live_int power-of-two capacity overflows usize")?
             .max(8);
         if can_send_int {
-            out_caps[lp] = outbound_channel_sum[lp].max(1);
+            // Allow a pending handoff before the channel reports a full arena.
+            out_caps[lp] = outbound_channel_sum[lp]
+                .saturating_add(usize::from(sack))
+                .max(1);
         }
     }
 
@@ -625,6 +639,9 @@ pub(crate) fn decode_hpcc_region(
         .map_err(|_| "HPCC entry_words exceeds usize")?;
     let hist_dir_abs = usize::try_from(region[HPCC_HDR_HIST_DIR])
         .map_err(|_| "HPCC hist_dir offset exceeds usize")?;
+    if max_hops == 0 && entry_words == crate::device_sack::ENTRY {
+        return crate::device_sack::decode(region, region_start, image, host_states, switch_states);
+    }
     if max_hops == 0 || entry_words != 2 + max_hops * 3 {
         return Err("HPCC region header is corrupt");
     }

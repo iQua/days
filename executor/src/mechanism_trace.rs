@@ -173,6 +173,7 @@ pub struct WfqTransitionRecord<Fraction = ExactRational> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FifoTransitionKind {
     Enqueue,
+    EnqueueHigh { trimmed: bool },
     Schedule { departure_time_ns: u64 },
     Depart,
 }
@@ -512,6 +513,15 @@ pub fn collective_transitions_csv(
             crate::StageRole::Collective(identity) => Some(identity),
             crate::StageRole::Compute(_) => None,
         });
+        let original = (
+            record.phase.map_or(u8::MAX, |p| p as u8),
+            identity.map_or(0, |s| s.channel),
+            record.rank,
+            record.step,
+        );
+        let (phase, channel, rank, step) = identity
+            .filter(|s| s.rendezvous.is_some())
+            .map_or(original, crate::CollectiveStageIdentity::flow_position);
         let carrier = totals_of(record.cause_flow).1;
         // Recover a notification's release time from its delivery time and delay.
         let (cause_origin_ns, cause_delay_ns) = match (record.cause, carrier) {
@@ -548,9 +558,9 @@ pub fn collective_transitions_csv(
             record.algorithm.map_or("", collective_algorithm),
             record.group_size,
             record.declared_total_bytes,
-            record.rank,
-            record.phase.map_or("", collective_phase),
-            record.step,
+            rank,
+            flow_phase(phase),
+            step,
             record.chunk_offset_bytes,
             record.chunk_bytes,
             packet_size_bytes,
@@ -575,7 +585,7 @@ pub fn collective_transitions_csv(
             record.ack_number,
             cause_origin_ns,
             cause_delay_ns,
-            identity.map_or(0, |identity| identity.channel),
+            channel,
             identity.map_or("", |identity| chunk_policy(identity.chunk_policy)),
             identity.map_or("", |identity| channel_policy(identity.channel_policy)),
             dependencies.map_or_else(String::new, |dependencies| list(dependencies.local)),
@@ -718,13 +728,20 @@ pub const fn collective_algorithm(algorithm: CollectiveAlgorithm) -> &'static st
 }
 
 pub const fn collective_phase(phase: CollectivePhase) -> &'static str {
+    flow_phase(phase as u8)
+}
+
+pub const fn flow_phase(phase: u8) -> &'static str {
     match phase {
-        CollectivePhase::ReduceScatter => "reduce_scatter",
-        CollectivePhase::AllGather => "allgather",
-        CollectivePhase::AllToAll => "all_to_all",
-        CollectivePhase::SendRecv => "send_recv",
-        CollectivePhase::Reduce => "reduce",
-        CollectivePhase::Broadcast => "broadcast",
+        0 => "reduce_scatter",
+        1 => "allgather",
+        2 => "all_to_all",
+        3 => "send_recv",
+        4 => "reduce",
+        5 => "broadcast",
+        6 => "cts",
+        7 => "chunk",
+        _ => "",
     }
 }
 
@@ -1743,10 +1760,15 @@ pub fn fifo_transitions_csv(
         configs.insert((node, queue_id), (egress, rate, monitor));
         egress_to_queue.insert(egress, (node, queue_id));
         fifo_links.insert(egress);
+        let (initial_kind, trim_size) = match queue.trim_state() {
+            Some(high) => ("initial_trim", Some(high.config.size_bytes)),
+            None => ("initial", None),
+        };
         writeln!(
             csv,
-            ",,,,initial,{},{queue_id},{rate},{monitor},,,,,{},,{},{},,,{},",
+            ",,,,{initial_kind},{},{queue_id},{rate},{monitor},,,{},,{},,{},{},,,{},",
             node.0,
+            optional_u64(trim_size),
             priorities_list(&paused_priorities(queue)),
             egress.0,
             optional_u64(ready_time),
@@ -1766,7 +1788,7 @@ pub fn fifo_transitions_csv(
             } else {
                 None
             };
-            let ingress = if kind == "initial_queued" {
+            let ingress = if kind == "initial_queued" || kind == "initial_high" {
                 Some(
                     crate::validate::packet_incoming_link_at(image, &packet, node)
                         .ok_or(invalid)?
@@ -1803,6 +1825,11 @@ pub fn fifo_transitions_csv(
         }
         for &payload in &queue.queue {
             initial("initial_queued", payload, None)?;
+        }
+        if let Some(high) = queue.trim_state() {
+            for &payload in &high.high {
+                initial("initial_high", payload, None)?;
+            }
         }
     }
     // The compiler uses one discipline throughout the fabric. Keep the standalone
@@ -1889,7 +1916,7 @@ pub fn fifo_transitions_csv(
         let mut ingress = None;
         let mut next = None;
         let (kind, departure) = match record.kind {
-            FifoTransitionKind::Enqueue => {
+            FifoTransitionKind::Enqueue | FifoTransitionKind::EnqueueHigh { .. } => {
                 let packet = descriptor()?;
                 let route = route_of(packet);
                 let link_id = crate::validate::incoming_link_on(image, &route, packet, record.node)
@@ -1935,7 +1962,12 @@ pub fn fifo_transitions_csv(
                     )
                     .expect("writing to String cannot fail");
                 }
-                ("enqueue", None)
+                let name = match record.kind {
+                    FifoTransitionKind::EnqueueHigh { trimmed: true } => "trim",
+                    FifoTransitionKind::EnqueueHigh { trimmed: false } => "enqueue_high",
+                    _ => "enqueue",
+                };
+                (name, None)
             }
             FifoTransitionKind::Schedule { departure_time_ns } => {
                 ("schedule", Some(departure_time_ns))
@@ -1979,7 +2011,7 @@ pub fn fifo_transitions_csv(
             if let Some(payload) = queue.in_service {
                 initial_switch_egress.insert(payload, egress);
             }
-            for &payload in &queue.queue {
+            for payload in queue.waiting() {
                 initial_switch_egress.insert(payload, egress);
             }
         }
@@ -2233,21 +2265,24 @@ pub fn sp_transitions_csv(
         let invalid = SchedulerTraceError::InitialState { node, queue_id };
         if let Some(payload) = queue.in_service {
             let (packet, _) = initial_packet(image, queue, payload).ok_or(invalid)?;
-            let departure = sp_departure(&image.initial_events, node, payload).ok_or(invalid)?;
-            let (packet, class, priority) =
-                crate::scalar::sp_packet(node, priorities, packet).map_err(|_| invalid)?;
-            row(
-                &mut csv,
-                None,
-                "initial_in_service",
-                node,
-                queue_id,
-                priorities.len(),
-                packet,
-                class,
-                priority,
-                Some(departure),
-            );
+            if queue.trim_state().is_none() || packet.kind.is_data() {
+                let departure =
+                    sp_departure(&image.initial_events, node, payload).ok_or(invalid)?;
+                let (packet, class, priority) =
+                    crate::scalar::sp_packet(node, priorities, packet).map_err(|_| invalid)?;
+                row(
+                    &mut csv,
+                    None,
+                    "initial_in_service",
+                    node,
+                    queue_id,
+                    priorities.len(),
+                    packet,
+                    class,
+                    priority,
+                    Some(departure),
+                );
+            }
         }
         for payload in &queue.queue {
             let (packet, _) = initial_packet(image, queue, *payload).ok_or(invalid)?;

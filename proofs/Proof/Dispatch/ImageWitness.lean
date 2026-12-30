@@ -102,6 +102,12 @@ theorem tables : Tabled compiled := by
     look [] at ms
     exact ⟨_, empty_table, by
       rcases ms with rfl | rfl | rfl | rfl <;> look [] at mq <;> subst mq <;> simp [lit_val, SwitchArm.recordsOf]⟩
+  · intro s ms p some'
+    look [] at ms
+    rcases ms with rfl | rfl <;> simp [replyIn, HostArm.optionsOf] at some'
+  · intro s ms q mq p some'
+    look [] at ms
+    rcases ms with rfl | rfl | rfl | rfl <;> look [] at mq <;> subst mq <;> simp [replyIn, SwitchArm.optionsOf] at some'
 
 /-! ## The transports -/
 
@@ -201,6 +207,11 @@ theorem made : ∀ q ∈ compiled.initial_packets.val, ∀ d ∈ compiled.nodes.
 theorem unreleased : ∀ s ∈ compiled.host_states.val, HostArm.Unreleased s.generators.val s.stages.val := by
   look [HostArm.Unreleased]
 
+theorem boarded : ∀ s ∈ compiled.host_states.val, HostArm.Boarded s.generators.val (HostArm.scores s.tcp_receivers) := by
+  intro s ms rows is
+  look [] at ms
+  rcases ms with rfl | rfl <;> cases is
+
 /-- One host has a TCP sender with a scheduled packet. -/
 theorem issued : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val,
     HostArm.IdsIssued compiled.nodes.val.length s.next_payload_seq.val g := by
@@ -229,7 +240,7 @@ theorem stands : Stands compiled fun _ => none := by
     exfalso
     look [] at md
     rcases md with rfl | rfl | rfl | rfl | rfl | rfl <;>
-      look [heldAt, Owners.nodeHeld, Owners.hostHeld, Owners.switchHeld, Owners.held] at mx
+      look [heldAt, Owners.nodeHeld, Owners.hostHeld, Owners.switchHeld, Owners.held, waitingPackets, high] at mx
   · intro e me brings
     look [] at me
     rcases me with rfl | rfl
@@ -241,6 +252,7 @@ theorem stands : Stands compiled fun _ => none := by
     · simp [Brings] at brings
   · look [kindOf]
   · look [kindOf]
+  · look [Raised, high]
 
 theorem flows_of {id : event.FlowId} {f : image.FlowDescriptor} (found : HostArm.flowOf compiled id = some f) :
     f ∈ flows ∧ f.id = id := by
@@ -249,7 +261,23 @@ theorem flows_of {id : event.FlowId} {f : image.FlowDescriptor} (found : HostArm
   exact this
 
 theorem bound : Bound compiled := by
-  refine ⟨⟨?echoes, ?heard, ?pairs, ?windows⟩, ?segments, ?paused, ?ascending⟩
+  refine ⟨⟨?echoes, ?heard, ?aimed, ?pairs, ?windows⟩, ?segments, ?paused, ?ascending, ?positive, ?ranged⟩
+  case ranged =>
+    intro s ms rows is
+    look [] at ms
+    rcases ms with rfl | rfl <;> cases is
+  case positive =>
+    look [HostArm.Positive]
+  case aimed =>
+    intro d md _ s here r mr f found
+    look [] at md
+    rcases md with rfl | rfl | rfl | rfl | rfl | rfl <;> look [] at here <;> try contradiction
+    all_goals subst here; look [HostArm.tcpRows] at mr
+    all_goals
+      subst mr
+      obtain ⟨mf, same⟩ := flows_of found
+      look [] at mf
+      rcases mf with rfl | rfl <;> simp at same ⊢
   case segments =>
     look [kindOf]
   case echoes =>
@@ -265,7 +293,7 @@ theorem bound : Bound compiled := by
   case heard =>
     intro s ms r mr
     look [] at ms
-    rcases ms with rfl | rfl <;> look [] at mr
+    rcases ms with rfl | rfl <;> look [HostArm.tcpRows] at mr
     subst mr
     refine ⟨hosts[0], by look [], (hosts[0].generators.val[0]'(by look [])), List.getElem_mem _, by look [], ?_⟩
     refine ⟨_, by simp only [hosts, List.getElem_cons_zero, vec_val]; rfl, ?_⟩
@@ -416,17 +444,17 @@ def walkedHops : Hops := [((4#u64, 1#u64), 1#u64), ((3#u64, 4#u64), 1#u64), ((0#
 def forwardHops (n : U64) : Hops := [((4#u64, 1#u64), n), ((3#u64, 4#u64), n), ((0#u64, 3#u64), n)]
 def reverseHops (n : U64) : Hops := [((2#u64, 0#u64), n), ((5#u64, 2#u64), n), ((1#u64, 5#u64), n)]
 
-theorem forward_walk : validate.route.delays noting compiled.links.deref (lit [0#u64, 3#u64, 4#u64]) 1#u64 1#u64 true false [] =
+theorem forward_walk : validate.route.delays noting compiled.links.deref (lit [0#u64, 3#u64, 4#u64]) 1#u64 1#u64 true false none [] =
     ok (.Ok (), forwardHops 1#u64) := by
   evaluate [noting, note, leastAt, forwardHops]
 
 theorem reverse_walk (n : U64) (is : n = 40#u64 ∨ n = 64#u64) :
-    validate.route.delays noting compiled.links.deref (lit [1#u64, 5#u64, 2#u64]) 0#u64 n true false [] = ok (.Ok (), reverseHops n) := by
+    validate.route.delays noting compiled.links.deref (lit [1#u64, 5#u64, 2#u64]) 0#u64 n true false none [] = ok (.Ok (), reverseHops n) := by
   rcases is with rfl | rfl
   · evaluate [noting, note, leastAt, reverseHops]
   · evaluate [noting, note, leastAt, reverseHops]
 
-theorem forward_walked (flow : event.FlowId) : Wiring.Walked notebook walkedHops compiled none flow true 1 := by
+theorem forward_walked (flow : event.FlowId) : Wiring.Walked notebook walkedHops compiled none flow true false 1 := by
   intro f found
   refine ⟨lit [0#u64, 3#u64, 4#u64], 1#u64, 1#u64, false, noting, [], forwardHops 1#u64, ?_,
     le_refl _, notes, forward_walk, later ?_⟩
@@ -436,7 +464,7 @@ theorem forward_walked (flow : event.FlowId) : Wiring.Walked notebook walkedHops
   · simp [forwardHops, walkedHops, leastAt]
 
 theorem reverse_walked (flow : event.FlowId) (n : U64) (is : n = 40#u64 ∨ n = 64#u64) :
-    Wiring.Walked notebook walkedHops compiled none flow false n.val := by
+    Wiring.Walked notebook walkedHops compiled none flow false false n.val := by
   intro f found
   refine ⟨lit [1#u64, 5#u64, 2#u64], 0#u64, n, false, noting, [], reverseHops n, ?_,
     le_refl _, notes, reverse_walk n is, later ?_⟩
@@ -462,7 +490,7 @@ theorem walks : Wiring.Walks notebook walkedHops compiled := by
   · intro s _ g _ _ on; cases on
   · intro s ms row mr _
     look [] at ms
-    rcases ms with rfl | rfl <;> look [Edges.replies, HostArm.receiversOf, HostArm.Receivers.fixed, HostArm.recorded] at mr
+    rcases ms with rfl | rfl <;> look [Edges.replies, HostArm.receiversOf, HostArm.tcpRows, HostArm.Receivers.fixed, HostArm.recorded] at mr
     rcases mr with rfl | rfl
     · exact reverse_walked _ _ (.inl rfl)
     · exact reverse_walked _ _ (.inr rfl)
@@ -503,6 +531,29 @@ theorem paced : Paced compiled := by
   · refine ⟨_, by evaluate; rfl, fun s ms q mq w is => ?_⟩
     look [] at ms
     rcases ms with rfl | rfl | rfl | rfl <;> look [] at mq <;> subst mq <;> cases is <;> evaluate [idle]
+  · look [high]
+
+/-! ## Options of the ports -/
+
+/-- No port trims, marks at departure or carries SACK, so the flag of the driver is off. -/
+theorem optioned : Optioned false compiled where
+  choosing := by
+    constructor
+    · look [atDeparture, trimOf]
+    · exact ⟨none, by look [trimOf]⟩
+    · look [trimOf]
+    · look [trimOf]
+    · intro on; cases on
+    · look [Compatible]
+  cutting := by constructor <;> look [heldAt, kindOf]
+  selecting := by look [headerSize, HostArm.wires]
+  pairs := by
+    look [Edges.Cumulative, Edges.Unrecorded, HostArm.recorded, HostArm.fixedOf]
+  given := by
+    look [HostArm.forward, factsOf, Facts.original, kindOf, edgeOf, HostArm.fixedOf, HostArm.Transport.Attempt]
+
+/-- No port cuts a packet. -/
+theorem untrimmed : headerSize compiled = 0 := by look [headerSize, HostArm.wires]
 
 /-! ## Together -/
 
@@ -552,6 +603,7 @@ theorem approved : Approved false false compiled where
   heard := heard
   unreleased := unreleased
   issued := issued
+  boarded := boarded
   marks := marking
   few := few
   slots := slots
@@ -572,7 +624,9 @@ theorem approved : Approved false false compiled where
     is the choice of the notified flows; this image has none. HPCC and spraying are off, because the image has no HPCC state and
     no spray plan. -/
 theorem image_premises (marked : image.FlowDescriptor → Bool) : Approved false false compiled ∧
-    Watching compiled monitors ∧ Staging compiled marked ∧ ∃ (T : Type) (n : Wiring.Notebook T) (notes : T), Wiring.Walks n notes compiled :=
-  ⟨approved, watching, staging marked, _, notebook, walkedHops, walks⟩
+    Watching compiled monitors ∧ Staging compiled marked ∧ Optioned false compiled ∧
+      ∃ (T : Type) (n : Wiring.Notebook T) (notes : T), Wiring.Walks n notes compiled ∧
+        (0 < headerSize compiled → Wiring.Shortened n notes compiled (headerSize compiled)) :=
+  ⟨approved, watching, staging marked, optioned, _, notebook, walkedHops, walks, fun cuts => by rw [untrimmed] at cuts; cases cuts⟩
 
 end DispatchProof.Small

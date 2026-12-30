@@ -162,13 +162,16 @@ def summaryOf (l : List Nat) : RunSummary :=
 /-- The captured mark's totals before the step and its unmarked packet. -/
 def before : List Nat := [67, 46408, 192, 131160, 159, 108456, 22, 22000, 0, 0, 11, 704]
 
-def packet : PacketDescriptor := ⟨u64 169, u64 0, u64 1000, false, .Data⟩
+def packet : PacketDescriptor :=
+  { id := u64 169, flow := u64 0, size_bytes := u64 1000, ecn_marked := false, kind := .Data }
 
 theorem mark_captured :
     (captured.steps[1]?).map (fun s => (s.action, s.full, s.packet, s.before)) =
       some (1, true, [169, 1000, 0], before) := rfl
 
-def resident : ResidentPacket := ⟨packet, none, u64 0, false⟩
+def resident : ResidentPacket :=
+  { descriptor := packet, source_time_ns := none, transmitters := u64 0,
+    before_trim := 0#u32, terminal := false }
 
 /-- The model before the mark: the captured totals and the resident,
 retained, unmarked packet. -/
@@ -184,6 +187,7 @@ def start : Model where
 
 theorem start_totals : totalsOf start.totals = totalsOfList before := by decide
 
+set_option maxRecDepth 4096 in
 /-- `decided_marked` and `arrival_refines` on the captured mark: the shipped
 `decided` sets the resident packet's CE bit, counts the arrival as the
 specification's `Totals.arrive`, retains `Packet.after`, writes the admitted
@@ -199,11 +203,18 @@ theorem marked_step (n : NodeId) (e : Event) (he : e.payload = packet.id) :
       out.scheduled = [.enqueue n e.key { packet with ecn_marked := true }] := by
   obtain ⟨t', vt', run⟩ := decided_marked model_ops start n e packet true resident
     (by simp [he, start, put]) (by simp [resident, he])
-  have h := arrival_refines model_ops t' n { packet with ecn_marked := true } e.key .Admitted
   simp only [id] at vt'
   subst vt'
+  have valid : Compatible (start.mark e.payload resident) { packet with ecn_marked := true } := by
+    intro o old
+    change some packet = some o at old
+    cases old
+    exact Copies.same packet true
+  have h := arrival_refines model_ops (start.mark e.payload resident) n
+    { packet with ecn_marked := true } e.key .admitted
+  specialize h (fun _ => valid)
   have receive : (totalsOf (start.mark e.payload resident).totals).receive
-      (dispOf .Admitted) packet.size_bytes.val =
+      .admitted packet.size_bytes.val =
       (totalsOfList before).arrive (QueueRole.packetOf packet) .mark := by
     rw [show (start.mark e.payload resident).totals = start.totals from rfl, start_totals]
     decide
@@ -213,19 +224,19 @@ theorem marked_step (n : NodeId) (e : Event) (he : e.payload = packet.id) :
   simp only [Records.mark, start, ite_true] at rest
   obtain ⟨rfl, view⟩ := rest
   refine ⟨out, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · rw [run]; simpa [dispOfKept] using call
+  · rw [run]; simpa [dispOfKept, toDisposition] using call
   · rw [view]
     simp only [Records.schedule, Records.arrived, Records.counted]
     rw [hs]
     decide
   · rw [view]
-    simp [Records.schedule, Records.arrived, Records.counted, Records.observe, merge, put, he,
+    simp [Records.schedule, Records.arrived, Records.counted, Records.observe, merge, join, original, put, he,
       marked, resident, packet]
   · rw [view]
-    simp [Records.schedule, Records.arrived, Records.counted, Records.observe, merge, put, he,
+    simp [Records.schedule, Records.arrived, Records.counted, Records.observe, merge, join, original, put, he,
       QueueRole.packetOf, QueueSpec.recorded, QueueSpec.Packet.after, packet]
   · rw [view]
-    simp [Records.schedule, Records.arrived, Records.counted, Records.observe]
+    simp [Records.schedule, Records.arrived, Records.counted, Records.observe, toDisposition]
   · rw [view]
     simp [Records.schedule, Records.arrived, Records.counted, Records.observe]
 

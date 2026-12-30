@@ -67,8 +67,8 @@ def Declared (p : Profile) (key : Key) (k : U32) (v : RecursiveProof.Slots) (S :
   scenario.compile.admission.endpoints key.algorithm key.flow_count
     (some key.sources.slice) none false = ok (.Ok ()) ∧
   scenario.compile.admission.key (key.algorithm, key.flow_count) (key.sources, key.sinks)
-    key.priority key.traffic = ok (.Ok ⟨0#u32,key.algorithm,key.flow_count,key.sources,
-      key.sinks,key.priority,key.traffic,none,none,none,.EqualRemainderLast⟩) ∧
+    key.priority key.traffic = ok (.Ok
+      (initialKey key.algorithm key.flow_count key.sources key.sinks key.priority key.traffic)) ∧
   RustRecursive.recursive.depth key.flow_count S (p.op == .allReduce) = ok (some k) ∧
   scenario.compile.admission.participants tools raw () = ok (.Ok (),raw) ∧
   RustRecursive.recursive.slots (UScalar.cast .U32 key.flow_count) = ok v

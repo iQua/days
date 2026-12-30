@@ -44,6 +44,11 @@ theorem image_packet {d : Packet} (mem : d ∈ imported im) : d ∈ im.initial_p
 theorem placed_import {d : Packet} (mem : d ∈ im.initial_packets.val) (on : d.id ∈ placed im) : d ∈ imported im :=
   List.mem_filter.mpr ⟨mem, by simp [on]⟩
 
+/-- **No TCP segment waits in the high FIFO of a port.** The validator (`validate::trim::high`) finds there only headers of cut packets
+    and replies. The loader looks for the segments that it stores in the data FIFO only. -/
+def Raised (im : Image) : Prop :=
+  ∀ s ∈ im.switch_states.val, ∀ u ∈ s.queues.val, ∀ q ∈ im.initial_packets.val, q.id ∈ Completion.high u.pfc → isTcpData q = false
+
 theorem brought_placed {e : Raw} (mem : e ∈ im.initial_events.val) (comes : Brings e) : e.payload ∈ placed im := by
   refine List.mem_append_left _ (List.mem_append_left _ (List.mem_filterMap.mpr ⟨e, mem, ?_⟩))
   rcases comes with kind | kind <;> simp [kind]

@@ -1,6 +1,6 @@
 //! Immutable, backend-neutral simulation image records.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
 use crate::{
@@ -24,29 +24,92 @@ pub struct NodeDescriptor {
     pub state_slot: u32,
 }
 
-/// Target-owned TCP cumulative-ACK table stored as a boxed slice (16 B) so `HostState`
-/// keeps its 208-byte budget while carrying both `roce_selective` (R25) and `swift_receivers`
-/// (R28). Empty tables make zero allocations and render identically to `Vec<TcpReceiverState>`.
-#[derive(Clone, Default, Eq, PartialEq)]
-pub struct TcpReceivers(Box<[TcpReceiverState]>);
+/// The larger table uses the spare representation of a non-null slice. A host without
+/// SACK still holds just a boxed slice, with the original allocation and Debug output.
+#[derive(Clone, Eq, PartialEq)]
+pub enum TcpReceivers {
+    Plain(Box<[TcpReceiverState]>),
+    WithSack(Box<SackHost>),
+}
+
+#[derive(Clone, Default, Debug, Eq, PartialEq)]
+pub struct SackHost {
+    pub rows: Box<[TcpReceiverState]>,
+    pub senders: BTreeMap<FlowId, crate::sack::SackSender>,
+    pub receivers: BTreeMap<FlowId, crate::sack::SackReceiver>,
+    pub live: SackReplies,
+}
+
+/// The count travels in the packet header. The triggering length stays here at full width
+/// because a stage can finish on either kind of ACK.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SackReply {
+    pub acknowledged_bytes: u64,
+    pub ranges: [crate::sack::Range; 4],
+}
+
+pub type SackReplies = BTreeMap<PayloadId, SackReply>;
+/// Only reverse-path ports of a SACK flow own a block table. Keep independent
+/// queue mechanisms in the same box so the ordinary port keeps its size.
+#[derive(Clone, Default, Debug, Eq, PartialEq)]
+pub struct SackPort {
+    pub live: SackReplies,
+    pub pfc: Option<Box<PfcQueueState>>,
+    pub int: Option<Box<SwitchIntState>>,
+    pub trim: Option<Box<crate::trim::TrimQueueState>>,
+}
+
+impl Default for TcpReceivers {
+    fn default() -> Self {
+        Self::Plain(Box::default())
+    }
+}
 
 impl TcpReceivers {
     pub fn new() -> Self {
-        Self(Box::default())
+        Self::default()
     }
 
     pub fn from_vec(values: Vec<TcpReceiverState>) -> Self {
-        Self(values.into_boxed_slice())
+        Self::Plain(values.into_boxed_slice())
+    }
+
+    pub fn sack(&self) -> Option<&SackHost> {
+        match self {
+            Self::Plain(_) => None,
+            Self::WithSack(host) => Some(host),
+        }
+    }
+
+    pub fn sack_mut(&mut self) -> Option<&mut SackHost> {
+        match self {
+            Self::Plain(_) => None,
+            Self::WithSack(host) => Some(host),
+        }
+    }
+
+    fn enable_sack(&mut self) -> &mut SackHost {
+        if let Self::Plain(rows) = self {
+            *self = Self::WithSack(Box::new(SackHost {
+                rows: std::mem::take(rows),
+                ..Default::default()
+            }));
+        }
+        self.sack_mut().expect("SACK table installed")
     }
 
     pub fn clear(&mut self) {
-        self.0 = Box::default();
+        *self = Self::default();
     }
 
     pub fn push(&mut self, value: TcpReceiverState) {
-        let mut values = std::mem::take(&mut self.0).into_vec();
+        let rows = match self {
+            Self::Plain(rows) => rows,
+            Self::WithSack(host) => &mut host.rows,
+        };
+        let mut values = std::mem::take(rows).into_vec();
         values.push(value);
-        self.0 = values.into_boxed_slice();
+        *rows = values.into_boxed_slice();
     }
 }
 
@@ -55,14 +118,20 @@ impl std::ops::Deref for TcpReceivers {
 
     #[inline(always)]
     fn deref(&self) -> &Self::Target {
-        &self.0
+        match self {
+            Self::Plain(rows) => rows,
+            Self::WithSack(host) => &host.rows,
+        }
     }
 }
 
 impl std::ops::DerefMut for TcpReceivers {
     #[inline(always)]
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
+        match self {
+            Self::Plain(rows) => rows,
+            Self::WithSack(host) => &mut host.rows,
+        }
     }
 }
 
@@ -77,7 +146,7 @@ impl<'a> IntoIterator for &'a TcpReceivers {
     type IntoIter = std::slice::Iter<'a, TcpReceiverState>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
+        self.iter()
     }
 }
 
@@ -86,19 +155,22 @@ impl<'a> IntoIterator for &'a mut TcpReceivers {
     type IntoIter = std::slice::IterMut<'a, TcpReceiverState>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.iter_mut()
+        self.iter_mut()
     }
 }
 
 impl<const N: usize> PartialEq<[TcpReceiverState; N]> for TcpReceivers {
     fn eq(&self, other: &[TcpReceiverState; N]) -> bool {
-        &*self.0 == other.as_slice()
+        &**self == other.as_slice()
     }
 }
 
 impl fmt::Debug for TcpReceivers {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
+        match self {
+            Self::Plain(rows) => rows.fmt(formatter),
+            Self::WithSack(host) => host.fmt(formatter),
+        }
     }
 }
 
@@ -391,6 +463,22 @@ pub struct SwitchQueueState {
 }
 
 impl SwitchQueueState {
+    pub fn trim_state(&self) -> Option<&crate::trim::TrimQueueState> {
+        match &self.pfc {
+            Some(SwitchLinkControl::Trim(port)) => Some(port),
+            Some(SwitchLinkControl::Sack(port)) => port.trim.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Both waiting classes, excluding the single packet in service.
+    pub(crate) fn waiting(&self) -> impl Iterator<Item = PayloadId> + '_ {
+        self.queue
+            .iter()
+            .chain(self.trim_state().into_iter().flat_map(|port| &port.high))
+            .copied()
+    }
+
     #[inline(always)]
     pub fn pfc_state(&self) -> Option<&PfcQueueState> {
         SwitchLinkControl::pfc_in::<true>(&self.pfc)
@@ -415,6 +503,7 @@ impl SwitchQueueState {
     pub fn int_state(&self) -> Option<&SwitchIntState> {
         match &self.pfc {
             Some(SwitchLinkControl::Int(int)) => Some(int),
+            Some(SwitchLinkControl::Sack(port)) => port.int.as_deref(),
             Some(SwitchLinkControl::PfcInt(both)) => Some(&both.int),
             Some(SwitchLinkControl::CreditInt(both)) => Some(&both.int),
             _ => None,
@@ -425,6 +514,10 @@ impl SwitchQueueState {
     pub fn int_state_mut(&mut self) -> Option<&mut SwitchIntState> {
         match &mut self.pfc {
             Some(SwitchLinkControl::Int(int)) => Some(int),
+            Some(SwitchLinkControl::Sack(port)) => match &mut port.int {
+                Some(state) => Some(state),
+                None => None,
+            },
             Some(SwitchLinkControl::PfcInt(both)) => Some(&mut both.int),
             Some(SwitchLinkControl::CreditInt(both)) => Some(&mut both.int),
             _ => None,
@@ -444,6 +537,12 @@ impl fmt::Debug for SwitchQueueState {
         }
         match &self.pfc {
             None => {}
+            Some(SwitchLinkControl::Sack(port)) => {
+                debug.field("sack", port);
+            }
+            Some(SwitchLinkControl::Trim(port)) => {
+                debug.field("trim", port);
+            }
             Some(SwitchLinkControl::Pfc(pfc)) => {
                 debug.field("pfc", &Some(pfc));
             }
@@ -482,9 +581,22 @@ pub enum SwitchLinkControl {
     Int(Box<SwitchIntState>),
     PfcInt(Box<PfcIntQueueState>),
     CreditInt(Box<CreditIntQueueState>),
+    Trim(Box<crate::trim::TrimQueueState>),
+    Sack(Box<SackPort>),
 }
 
 impl SwitchLinkControl {
+    pub(crate) fn trim_mut(control: &mut Option<Self>) -> Option<&mut crate::trim::TrimQueueState> {
+        match control {
+            Some(Self::Trim(port)) => Some(port),
+            Some(Self::Sack(port)) => match &mut port.trim {
+                Some(state) => Some(state),
+                None => None,
+            },
+            _ => None,
+        }
+    }
+
     /// A queue's PFC state as a run's handlers read it. A run without HPCC has no INT variant, so
     /// with `HPCC` false the test for one compiles away.
     #[inline(always)]
@@ -492,6 +604,7 @@ impl SwitchLinkControl {
         match control {
             Some(Self::Pfc(pfc)) => Some(pfc),
             Some(Self::PfcInt(both)) if HPCC => Some(&both.pfc),
+            Some(Self::Sack(port)) => port.pfc.as_deref(),
             _ => None,
         }
     }
@@ -504,6 +617,10 @@ impl SwitchLinkControl {
         match control {
             Some(Self::Pfc(pfc)) => Some(pfc),
             Some(Self::PfcInt(both)) if HPCC => Some(&mut both.pfc),
+            Some(Self::Sack(port)) => match &mut port.pfc {
+                Some(state) => Some(state),
+                None => None,
+            },
             _ => None,
         }
     }
@@ -1152,29 +1269,80 @@ impl StageDependencies {
     }
 }
 
-/// Resolved position and chunk of one collective stage carried by a transport generator.
-///
-/// The transport owns the sending discipline; the stage fixes which chunk
-/// `[chunk_offset_bytes, chunk_offset_bytes + chunk_bytes)` of the `declared_total_bytes` buffer
-/// rank `rank` sends to its ring successor at one-based `step` of `phase`.
+/// A network message becomes one reverse grant and one data flow per chunk.
+/// Local messages keep their original position and may wait on network chunks.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum RendezvousTask {
+    Local,
+    Cts = 6,
+    Data = 7,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RendezvousStage {
+    pub task: RendezvousTask,
+    pub slots: u8,
+    pub consumes: bool,
+    pub connection: u32,
+    pub chunk: u32,
+}
+
+/// Original message position and the byte interval carried by this flow.
+/// Grouping the fixed-width fields keeps the optional task in the old padding.
+#[repr(C)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub struct CollectiveStageIdentity {
     pub collective_id: u64,
-    pub algorithm: CollectiveAlgorithm,
-    /// The channel this stage runs on. A single ring uses zero. A hierarchy
-    /// carries the physical server width and selected lane count here.
-    pub channel: u32,
-    pub group_size: u32,
     pub declared_total_bytes: u64,
-    pub rank: u32,
-    pub phase: CollectivePhase,
-    /// One-based phase step.
-    pub step: u32,
-    pub chunk_policy: CollectiveChunkPolicy,
-    pub channel_policy: CollectiveChannelPolicy,
     pub chunk_offset_bytes: u64,
     pub chunk_bytes: u64,
+    /// A hierarchy carries the physical server width and selected lane count here.
+    pub channel: u32,
+    pub group_size: u32,
+    pub rank: u32,
+    /// One-based phase step of the message.
+    pub step: u32,
+    pub algorithm: CollectiveAlgorithm,
+    pub phase: CollectivePhase,
+    pub chunk_policy: CollectiveChunkPolicy,
+    pub channel_policy: CollectiveChannelPolicy,
+    pub rendezvous: Option<RendezvousStage>,
+}
+
+impl CollectiveStageIdentity {
+    /// Physical phase, channel, rank and step, as used in routing and traces.
+    pub fn flow_position(self) -> (u8, u32, u32, u32) {
+        match self.rendezvous {
+            Some(p) if p.task != RendezvousTask::Local => (p.task as u8, 0, p.connection, p.chunk),
+            _ => (self.phase as u8, self.channel, self.rank, self.step),
+        }
+    }
+}
+
+// Complete-state fingerprints include this text in its original field order.
+impl fmt::Debug for CollectiveStageIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut record = f.debug_struct("CollectiveStageIdentity");
+        record
+            .field("collective_id", &self.collective_id)
+            .field("algorithm", &self.algorithm)
+            .field("channel", &self.channel)
+            .field("group_size", &self.group_size)
+            .field("declared_total_bytes", &self.declared_total_bytes)
+            .field("rank", &self.rank)
+            .field("phase", &self.phase)
+            .field("step", &self.step)
+            .field("chunk_policy", &self.chunk_policy)
+            .field("channel_policy", &self.channel_policy)
+            .field("chunk_offset_bytes", &self.chunk_offset_bytes)
+            .field("chunk_bytes", &self.chunk_bytes);
+        if let Some(task) = self.rendezvous {
+            record.field("rendezvous", &task);
+        }
+        record.finish()
+    }
 }
 
 /// A delay-only stage: a compute interval of `duration_ns` that sends no bytes.
@@ -1186,6 +1354,16 @@ pub struct ComputeStage {
     pub group_size: u32,
     pub rank: u32,
     pub duration_ns: u64,
+}
+
+impl ComputeStage {
+    /// Receiver consumption timers have their own band below the NVLS timers.
+    pub const CONSUMPTION: u64 = 1 << 61;
+
+    pub fn consumption_of(self) -> Option<u64> {
+        let id = self.compute_id.checked_sub(Self::CONSUMPTION)?;
+        (id < Self::CONSUMPTION).then_some(id)
+    }
 }
 
 /// What a dependency-gated generator does once its prerequisites complete.
@@ -1851,6 +2029,12 @@ impl PartialEq for PacketKind {
 
 impl PacketKind {
     #[inline(always)]
+    pub const fn travels_forward(self) -> bool {
+        self.is_data() || matches!(self, Self::RoceTrimmed(_))
+    }
+
+    /// Only intact data can take a new CE mark or join the low class.
+    #[inline(always)]
     pub const fn is_data(self) -> bool {
         matches!(
             self,
@@ -1859,7 +2043,6 @@ impl PacketKind {
                 | Self::RoceData(_)
                 | Self::SwiftData(_)
                 | Self::HpccData(_)
-                | Self::RoceTrimmed(_)
         )
     }
 
@@ -1958,7 +2141,7 @@ impl PacketKind {
 
 impl PacketDescriptor {
     pub const fn ecn_codepoint(self) -> EcnCodepoint {
-        if !self.kind.is_data() {
+        if !self.kind.travels_forward() {
             EcnCodepoint::NotEct
         } else if self.ecn_marked {
             EcnCodepoint::Ce
@@ -2127,13 +2310,149 @@ impl fmt::Debug for SimulationImage {
     }
 }
 
+fn marks_at_departure(queues: &[SwitchQueueState]) -> bool {
+    let mut i = 0;
+    while i < queues.len() {
+        if matches!(
+            queues[i].drop_mark,
+            crate::DropMarkPolicy::EcnRampAtDeparture(_)
+        ) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 impl SimulationImage {
-    /// Whether any host in this image owns selective-recovery RoCE state.
-    pub fn has_selective_roce(&self) -> bool {
-        self.host_states.iter().any(HostState::has_selective_roce)
+    /// Validation requires one setting on every switch egress.
+    pub fn trim_config(&self) -> Option<crate::trim::TrimConfig> {
+        Some(
+            self.switch_states
+                .first()?
+                .queues
+                .first()?
+                .trim_state()?
+                .config,
+        )
     }
 
-    /// Whether per-packet spraying (`[routing] policy = "Spray"`) is enabled on this image.
+    pub(crate) fn marks_at_departure(&self) -> bool {
+        let mut i = 0;
+        while i < self.switch_states.len() {
+            if marks_at_departure(&self.switch_states[i].queues) {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// Whether any host in this image owns selective-recovery RoCE state.
+    pub fn has_selective_roce(&self) -> bool {
+        let mut i = 0;
+        while i < self.host_states.len() {
+            if self.host_states[i].has_selective_roce() {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// Set up one canonical flow after its host tables and reverse routes are known.
+    pub fn enable_sack(&mut self, id: FlowId) -> Result<(), &'static str> {
+        let flow = self.flows.get(id.0 as usize).ok_or("unknown SACK flow")?;
+        for (node, source) in [(flow.source, true), (flow.target, false)] {
+            let host = self
+                .nodes
+                .get(node.0 as usize)
+                .filter(|n| n.kind == NodeKind::Host)
+                .and_then(|n| self.host_states.get_mut(n.state_slot as usize))
+                .ok_or("missing SACK endpoint")?;
+            let table = host.tcp_receivers.enable_sack();
+            if source {
+                table.senders.entry(id).or_default();
+            } else {
+                table.receivers.entry(id).or_default();
+            }
+        }
+        for &link in self.link_union(flow, true).as_ref() {
+            let node = self
+                .links
+                .get(link.0 as usize)
+                .and_then(|l| self.nodes.get(l.source.0 as usize))
+                .ok_or("missing SACK reverse link")?;
+            if node.kind != NodeKind::Switch {
+                continue;
+            }
+            let port = self
+                .switch_states
+                .get_mut(node.state_slot as usize)
+                .and_then(|s| s.queues.first_mut())
+                .ok_or("missing SACK port")?;
+            use SwitchLinkControl as Link;
+            if matches!(port.pfc, Some(Link::Sack(_))) {
+                continue;
+            }
+            let mut state = SackPort::default();
+            match port.pfc.take() {
+                None => {}
+                Some(Link::Pfc(pfc)) => state.pfc = Some(Box::new(pfc)),
+                Some(Link::Int(int)) => state.int = Some(int),
+                Some(Link::PfcInt(both)) => {
+                    state.pfc = Some(Box::new(both.pfc));
+                    state.int = Some(Box::new(both.int));
+                }
+                Some(Link::Trim(trim)) => state.trim = Some(trim),
+                other => {
+                    port.pfc = other;
+                    return Err("SACK does not support link credits");
+                }
+            }
+            port.pfc = Some(Link::Sack(Box::new(state)));
+        }
+        Ok(())
+    }
+
+    pub fn has_sack(&self) -> bool {
+        let mut i = 0;
+        while i < self.host_states.len() {
+            if self.host_states[i].tcp_receivers.sack().is_some() {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+
+    pub fn sack_sender(&self, flow: FlowId) -> Option<&crate::sack::SackSender> {
+        let descriptor = self.flows.get(flow.0 as usize)?;
+        let node = self.nodes.get(descriptor.source.0 as usize)?;
+        self.host_states
+            .get(node.state_slot as usize)?
+            .tcp_receivers
+            .sack()?
+            .senders
+            .get(&flow)
+    }
+
+    /// Whether a flow has a PLB sender.
+    pub fn has_plb(&self) -> bool {
+        let Some(plan) = &self.spray else {
+            return false;
+        };
+        let mut i = 0;
+        while i < plan.flows.len() {
+            if plan.flows[i].plb.is_some() {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// Whether any packet paths are chosen at transmission (spraying or PLB).
     #[inline(always)]
     pub fn has_spray(&self) -> bool {
         self.spray.is_some()

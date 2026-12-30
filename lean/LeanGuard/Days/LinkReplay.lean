@@ -14,18 +14,22 @@ private def isControl (p : Packet) : Bool :=
 
 private def isData (p : Packet) : Bool := ["data", "tcp_data", "roce_data", "swift_data", "hpcc_data"].contains p.kind
 
-private def physical (p : Packet) : Bool :=
-  p.bytes > 0 && (isData p || isControl p || p.kind == "tcp_ack")
+private def forward (p : Packet) : Bool := isData p || p.kind == "roce_trimmed"
 
-private def route (p : Packet) (f : RunFlow) := if isData p then f.route else f.reverse
+private def tcpAck (p : Packet) : Bool := p.kind == "tcp_ack" || p.kind == "tcp_sack_ack"
+
+private def physical (p : Packet) : Bool :=
+  p.bytes > 0 && (forward p || isControl p || tcpAck p)
+
+private def route (p : Packet) (f : RunFlow) := if forward p then f.route else f.reverse
 private def priority (p : Packet) (f : RunFlow) := if isControl p then f.feedback else f.priority
 private def candidate (p : Packet) : Semantics.Packet := ⟨p.payload, p.flow, p.bytes⟩
 
 private def legalKind (source : String) (p : Packet) : Bool :=
   match p.kind with
   | "data" => if p.bytes == 0 then source == "compute" else source == "constant"
-  | "tcp_data" | "tcp_ack" => source == "tcp"
-  | "roce_data" | "roce_ack" | "roce_nack" | "roce_selective_ack" | "roce_selective_nack"
+  | "tcp_data" | "tcp_ack" | "tcp_sack_ack" => source == "tcp"
+  | "roce_data" | "roce_trimmed" | "roce_ack" | "roce_nack" | "roce_selective_ack" | "roce_selective_nack"
   | "roce_pacing_timer" => source == "roce"
   | "swift_data" | "swift_ack" | "swift_nack" | "swift_resource_nack"
   | "swift_pacing_timer" | "swift_drain_timer" => source == "swift"
@@ -121,7 +125,7 @@ private def transmit (net : Network) (cs : Channels) (q : Queue) (l : RunLink) (
   require line (path[hop]? == some q.link && physical p) "wrong transmitting hop"
   let target ← match path[hop + 1]? with
     | some next => do pure (← lookup net.links next "next hop").source
-    | none => pure (if isData p then f.target else f.source)
+    | none => pure (if forward p then f.target else f.source)
   let due := time + DaysExecutor.serializationTimeNs p.bytes l.rate
   let bound ← lookup cs.delays (q.link, target) "physical channel"
   require line (time + bound ≤ due + l.delay) "physical channel delay exceeds transmission"
@@ -387,9 +391,9 @@ def replay (net : Network) (cs : Channels) (run : Run) (fresh : Bool)
         let some ingress := path[hop]? | throw "missing incoming link"
         let prio := priority p f
         if n.host then
-          require line (hop + 1 == path.length && id == if isData p then f.target else f.source)
+          require line (hop + 1 == path.length && id == if forward p then f.target else f.source)
             "wrong terminal delivery"
-          disposition := if isData p then "delivered" else "feedback"
+          disposition := if p.kind == "roce_trimmed" then "trimmed" else if isData p then "delivered" else "feedback"
           if isData p then n := {n with received := n.received + 1}
         else
           require line (path[hop + 1]? == some q.link) "arrival at wrong egress"
@@ -449,7 +453,7 @@ def replay (net : Network) (cs : Channels) (run : Run) (fresh : Bool)
     -- TCP can request a wakeup on feedback even when all host packets
     -- are paused. The ensuing TxReady still cannot select a paused packet.
     let probe := n.host && q.pfc && q.busy.isNone && !q.ready && !q.waiting.isEmpty &&
-      (packets.get? e.payload).any (·.kind == "tcp_ack") && !ready.isEmpty
+      (packets.get? e.payload).any tcpAck && !ready.isEmpty
     wake := wake || probe
     require line (ready.length == (if wake then 1 else 0) && ready.all (·.key.time == now))
       "missing or unexpected service wakeup"

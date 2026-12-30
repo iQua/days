@@ -1,5 +1,6 @@
 import Proof.Round.Whole
 import Proof.PacketStore.Shipped2
+import Proof.Local.RowsLive
 
 /-! # What the round loop does to the packet table and to the path choices
 
@@ -9,7 +10,7 @@ namespace RoundCode
 
 open Aeneas Aeneas.Std Result RustTime DispatchProof LocalProof RoundProof StoreProof
 open DispatchProof.Completion (bound same choiceOf choiceInst choiceCopy choice_reads)
-open DispatchProof.SwitchArm (packets)
+open DispatchProof.SwitchArm (packets saved)
 
 abbrev State := scalar.TransitionState
 
@@ -27,7 +28,7 @@ theorem installed {d : image.PacketDescriptor} (run : scalar.TransitionState.ins
     swap
     · cases same run
     cases same run
-    refine ⟨l.packets, rfl, fun inv => ⟨inv, fun q => (ite_eq_right fun ⟨is, none'⟩ => ?_).symm⟩⟩
+    refine ⟨l.packets, rfl, fun inv => ⟨inv, fun q => (ite_eq_right fun ⟨is, none'⟩ => ?_).symm, fun _ => rfl⟩⟩
     subst is
     simp only [packets, specOf, ← found inv, Option.map_some] at none'
     cases none'
@@ -35,11 +36,16 @@ theorem installed {d : image.PacketDescriptor} (run : scalar.TransitionState.ins
     obtain ⟨⟨before, ps⟩, insert, run⟩ := bound run
     cases same run
     refine ⟨ps, rfl, fun inv => ?_⟩
-    obtain ⟨t, step, inv', view, _⟩ := store_insert residentInst copyInst payloadOf reads l.packets inv ⟨d, none, 0#u64, false⟩
+    obtain ⟨t, step, inv', view, _⟩ := store_insert residentInst copyInst payloadOf reads l.packets inv ⟨d, none, 0#u64, 0#u32, false⟩
       (store_insert_room residentInst copyInst payloadOf reads l.packets inv _ insert)
     obtain ⟨-, rfl⟩ := Prod.mk.inj (same (insert.symm.trans step))
-    refine ⟨inv', fun q => ?_⟩
-    have at' : storeView ps q = ((storeMap payloadOf l.packets).put d.id.val ⟨d, none, 0#u64, false⟩) q := by rw [storeView_eq, view]; rfl
+    have at' (q : Nat) : storeView ps q = ((storeMap payloadOf l.packets).put d.id.val ⟨d, none, 0#u64, 0#u32, false⟩) q := by rw [storeView_eq, view]; rfl
+    refine ⟨inv', fun q => ?_, fun q => ?_⟩
+    swap
+    · simp only [saved, at', StoreSpec.Map.put]
+      by_cases is : q = d.id.val
+      · subst is; simp only [← found inv, ite_true, Option.map_none]; rfl
+      · simp only [is, ite_false, storeView_eq]
     simp only [packets, specOf, at', StoreSpec.Map.put]
     by_cases is : q = d.id.val
     · subst is; simp only [← found inv, ite_true, Option.map_none, and_self]; rfl
@@ -107,5 +113,82 @@ theorem picks {e : scalar.SprayPacketEntry} (run : scalar.TransitionState.instal
     refine ⟨by rintro _ ⟨⟩; exact inv', fun q => ?_⟩
     simp only [picked, has, Option.bind_some, Option.isSome_some, and_true, view, StoreSpec.Map.put]
     rfl
+
+/-! ## SACK blocks travel independently of the packet store and the path choices -/
+
+open scalar.sack.TransitionState (live_sack take_sack put_sack)
+
+variable {n : Node} {q : event.PayloadId} {row : image.SackReply}
+
+/-- The live table is borrowed from the host or from the first switch port. Changing the
+    packets or the sprayer before the borrow is the same as changing them after the write. -/
+private theorem live_tables {t back} (read : live_sack l n = ok (.Ok t, back)) (ps : Packets) (sp : Option scalar.SprayRuntime) :
+    ∃ write, live_sack { l with packets := ps, spray := sp } n = ok (.Ok t, write) ∧
+      ∀ u, write (.Ok u) = { back (.Ok u) with packets := ps, spray := sp } := by
+  unfold live_sack at read ⊢
+  obtain ⟨r, slot, read⟩ := bound read
+  rw [show scalar.TransitionState.local_state_slot { l with packets := ps, spray := sp } n = ok r from slot, bind_ok]
+  cases r with
+  | Err => cases same read
+  | Ok i =>
+  cases kind : n.kind with
+  | Host =>
+    rw [kind] at read
+    opens at read
+    obtain ⟨⟨o, b⟩, loan, read⟩ := bound read
+    rw [loan, bind_ok]
+    cases o with
+    | none => obtain ⟨_, _, read⟩ := bound read; cases same read
+    | some a =>
+    obtain ⟨s, j⟩ := a
+    opens at read
+    obtain ⟨⟨o, b'⟩, get, read⟩ := bound read
+    rw [get, bind_ok]
+    cases o with
+    | none => obtain ⟨_, _, read⟩ := bound read; cases same read
+    | some p => cases same read; exact ⟨_, rfl, fun _ => rfl⟩
+  | Switch =>
+    rw [kind] at read
+    opens at read
+    obtain ⟨⟨s, b⟩, loan, read⟩ := bound read
+    rw [loan, bind_ok]
+    opens at read
+    obtain ⟨⟨a, b'⟩, first, read⟩ := bound read
+    rw [first, bind_ok]
+    opens at read
+    cases h : a.pfc with
+    | none => rw [h] at read; obtain ⟨_, _, read⟩ := bound read; cases same read
+    | some control =>
+    rw [h] at read
+    cases control with
+    | Sack p => cases same read; exact ⟨_, rfl, fun _ => rfl⟩
+    | _ => obtain ⟨_, _, read⟩ := bound read; cases same read
+
+theorem take_tables (run : take_sack l n q = ok (.Ok row, l')) :
+    l'.packets = l.packets ∧ l'.spray = l.spray ∧
+    ∀ ps, take_sack { l with packets := ps } n q = ok (.Ok row, { l' with packets := ps }) := by
+  obtain ⟨_, _, u, read, removed, rfl⟩ := take_parts run
+  have rest := (Rowed.live read u).rest
+  refine ⟨by rw [rest], by rw [rest], fun ps => ?_⟩
+  obtain ⟨write, live, eq⟩ := live_tables read ps l.spray
+  unfold take_sack
+  rw [live, bind_ok]
+  dsimp only [uncurry]
+  rw [show alloc.collections.btree.map.BTreeMap.remove _ _ _ _ _ _ = _ from removed, bind_ok]
+  simp only [uncurry, core.option.Option.ok_or, bind_ok, eq]
+  rw [rest]
+
+theorem put_tables (run : put_sack l n q row = ok (.Ok (), l')) :
+    l'.spray = l.spray ∧ ∀ sp, put_sack { l with spray := sp } n q row = ok (.Ok (), { l' with spray := sp }) := by
+  obtain ⟨_, _, u, read, insert, rfl⟩ := put_parts run
+  have rest := (Rowed.live read u).rest
+  refine ⟨by rw [rest], fun sp => ?_⟩
+  obtain ⟨write, live, eq⟩ := live_tables read l.packets sp
+  unfold put_sack
+  rw [live, bind_ok]
+  dsimp only [uncurry]
+  rw [show alloc.collections.btree.map.BTreeMap.insert _ _ _ _ _ = _ from insert, bind_ok]
+  simp only [uncurry, eq]
+  rw [rest]
 
 end RoundCode

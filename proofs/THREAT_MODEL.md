@@ -11,13 +11,20 @@ cannot establish that it came from a particular simulation.
 - Lean's kernel with `propext`, `Classical.choice` and `Quot.sound`.
 - Charon and Aeneas, including their models of Rust core and std.
 - The [shared-type check](share-types.py) identifies the compiler's
-  four collective enums, `RoutingSkew`, `RoceCongestionControl`,
+  four collective enums, `RendezvousTask`, `RoutingSkew`, `RoceCongestionControl`,
   `GeneratorStatus` and `EventKind` with the executor's after
   comparing both extractions. The independent validator extraction
-  also uses the four executor enums. Sharing `StagePredecessors` requires
+  also uses the four collective enums and the same `RendezvousTask` with
+  discriminants 0, 6 and 7. Sharing `StagePredecessors` requires
   matching both same-crate declarations and the `FlowId` payload type.
   The Swift extraction similarly shares its byte-identical executor
   structs and enums with `Proof.Time.RawTypes`.
+- The [Time](Proof/Time/Types.lean) and [Endpoints](Proof/Endpoints/Types.lean)
+  wrappers name the single `IntErrorKind` field of `TryFromIntError`
+  returned by Aeneas. [Source hashes](rust-library.sha256) pin the Rust
+  error type and conversion. For Swift's optional PLB keys, Endpoints
+  uses the logical discriminants `None` = 0 and `Some` = 1 in declaration
+  order in the pinned `core/src/option.rs`.
 - rustc for translation from Rust source to the executed binary.
 - Where used, `num-bigint` implementing exact natural arithmetic (ℕ).
   `num-rational` is not trusted for WFQ: `DispatchProof.Rational.exact`
@@ -129,7 +136,23 @@ CPU-1 and CPU-16 exercise the same backend.
   results need a validated policy, and the queue trait must behave as a
   sequence. The record sink's tables must behave as finite maps and
   sequences, and the scheduler rows of other disciplines belong to their
-  rows. The handler wiring is reviewed.
+  rows. In Full, a repeated observation must describe a compatible copy.
+  The merge keeps any intact data and joins CE in either order. It rejects
+  other copies without changing the retained descriptor.
+- [ECN at departure](Proof/Departure/ASSUMPTIONS.md) covers capacity on
+  arrival, the choice of sampling point, the selected payload's draw,
+  the outgoing mark and the service record on a successful call. The
+  caller must select the packet and supply the remaining data charge
+  within an admitted ramp's capacity. The resident update assumes a
+  valid packet store containing the selected descriptor.
+- [Packet trimming](Proof/Trim/ASSUMPTIONS.md) covers refusal given
+  scenario facts, high admission and service, the shortened descriptor,
+  accounting, the receiver response, targeted repair and path penalty.
+  It assumes consistent image and store lookups, a correct waiting charge,
+  a representable trim count, and the selective and spray invariants.
+  The image scan is tested on a live witness. The surrounding handlers,
+  complete runs, device code and a two-queue certificate are outside
+  these step proofs.
 - [Scalar future-event list](Proof/Fel/ASSUMPTIONS.md) has zero known
   counterexamples to the extracted loader, insertion, promotion, bucket
   updates, peek, minimum pop and cancellation refinements. The proofs
@@ -302,6 +325,31 @@ CPU-1 and CPU-16 exercise the same backend.
   slots, spend one cause per release and concatenate children in order.
   Dispatch and physical delivery are separate. The notification validator
   rejects an edited lead and lane whose sum would overflow a Full record.
+- [Receiver clear-to-send](Proof/Rendezvous/ASSUMPTIONS.md) proves
+  `options`, the per-row message builder, lowering, entry selection,
+  both wait expansions and checked addition. `Stamp::flow` emits the
+  specified transfer (including CTS direction, class, key and cursor)
+  or the receiver's zero-byte timer using the extracted consumption
+  constant and configured duration. The exit builder and folds of
+  `send` and `receive` preserve misses and replace completions and
+  receipts. `narrow` checks the final total and returns `Bytes` on overflow.
+  These results assume ordered rows, faithful rank, locality, group,
+  connection and exit lookups, valid indices, cursor and timer bounds,
+  space for keys and an inbound sum covering every replaced receipt.
+  Equivalent start constraints require earlier same-connection send
+  dependencies. The equivalence of NCCL's counter machines
+  (`Receiver.step`, `Sender.step`) with the predecessor lists remains
+  unproved, though examples test it.
+
+  We check `messages`, `expand` and `rewrite` by reading and tests.
+  They select and sort rows, count copies, build and query the named
+  exit map, reserve and replace flows, clear lists, pass the intermediate
+  results between steps and store the final sum. The proof preserves
+  the initial delay field. Scheduling it is outside this result.
+  [Task identity](Proof/Stage/TaskIdentity.lean) uses a field-by-field
+  copy between extractions. [Slot validation](Proof/Stage/Slots.lean)
+  covers bounded join slices. Physical connection assembly and folding
+  flows back into algorithm messages remain outside.
 - [Collective stages](Proof/Collective/ASSUMPTIONS.md) have zero known
   counterexamples for one collective's layout, stage count and expansion:
   every stage's position, endpoints, chunk and in-collective predecessors;
@@ -311,8 +359,9 @@ CPU-1 and CPU-16 exercise the same backend.
   identity, nodes, priority and feedback class; and for the dependency
   rules, the cycle check and every root's and compute stage's entry waits
   against an admissible named plan, including unnamed collectives and set
-  members. Group resolution accepts exactly when the named plan is
-  admissible and every unnamed group follows it. Collective and compute
+  members. For ordinary plans group resolution accepts exactly when the
+  named plan is admissible and every unnamed group follows it. A separate
+  per-group rule covers receiver-only dependencies with CTS. Collective and compute
   identities, duplicate ordinals, the seeded and stream tables, the
   canonical flow order, stage joins, the single-server fold's names and the
   AICB and set declarations are covered too.

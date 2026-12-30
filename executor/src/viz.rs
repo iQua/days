@@ -36,6 +36,15 @@ pub fn run_cpu(
     observer: Option<&mut VizObserver>,
 ) -> Result<CpuRun, ExecutionError> {
     match observer {
+        Some(_) if image.has_sack() => Err(ExecutionError::InvalidCpuConfig(
+            "the viewer does not support TCP SACK",
+        )),
+        Some(_) if image.has_plb() => Err(ExecutionError::InvalidCpuConfig(
+            "the viewer does not support PLB",
+        )),
+        Some(_) if image.trim_config().is_some() => Err(ExecutionError::InvalidCpuConfig(
+            "the viewer does not support switch.trim",
+        )),
         Some(tap) if tap.windows => window::run(image, cut, config, tap),
         Some(tap) => observed(image, cut, config, tap, 0),
         None => crate::run_cpu(image, cut, config),
@@ -528,7 +537,8 @@ impl<'a> Session<'a> {
                         continue;
                     };
                     let limit = match queue.drop_mark {
-                        DropMarkPolicy::EcnRamp(policy) => policy.capacity_bytes,
+                        DropMarkPolicy::EcnRamp(policy)
+                        | DropMarkPolicy::EcnRampAtDeparture(policy) => policy.capacity_bytes,
                         _ => u64::MAX,
                     };
                     (
@@ -880,6 +890,15 @@ pub fn run_metal(
     observer: Option<&mut VizObserver>,
 ) -> Result<crate::MetalRun, crate::MetalError> {
     match observer {
+        Some(_) if image.has_sack() => Err(crate::MetalError::Validation(
+            "the viewer does not support TCP SACK".into(),
+        )),
+        Some(_) if image.has_plb() => Err(crate::MetalError::Validation(
+            "the viewer does not support PLB".into(),
+        )),
+        Some(_) if image.trim_config().is_some() => Err(crate::MetalError::Validation(
+            "the viewer does not support switch.trim".into(),
+        )),
         Some(tap) => crate::metal::viz::run(image, cut, config, tap),
         None => crate::run_metal(image, cut, config),
     }

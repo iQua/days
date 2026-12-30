@@ -77,7 +77,7 @@ theorem selective_data_spec {node : event.NodeId} {count received next sourced r
   obtain ⟨ce, test, arrive⟩ := bound arrive
   obtain rfl : packet.ecn_marked = ce := by
     unfold image.PacketDescriptor.ecn_codepoint at mark
-    cases marked : packet.ecn_marked <;> simp [marked, data, image.PacketKind.is_data] at mark <;> subst mark <;>
+    cases marked : packet.ecn_marked <;> simp [marked, data, travels_forward, forward, kindOf] at mark <;> subst mark <;>
       simpa [image.EcnCodepoint.Insts.CoreCmpPartialEqEcnCodepoint.eq, image.EcnCodepoint.read_discriminant] using test
   obtain ⟨⟨o, r1⟩, receive, arrive⟩ := bound arrive
   obtain ⟨o', r2, receive', spec⟩ := SelectiveProof.receive_selective_refines mtu total window valid header.psn

@@ -90,6 +90,8 @@ pub(super) enum HopError {
 /// Passes each hop of `path` to `note`: its link, the logical process behind it, the delay of
 /// `bytes` on the link, and `live`. A channel for that hop needs a delay no greater than this one,
 /// and a `live` hop needs a channel. With `bounded` the sum of the delays must be representable.
+/// For a shortened frame, skip the report on the host link, which carried the original data.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn delays(
     links: &[LinkDescriptor],
     path: &[LinkId],
@@ -97,6 +99,7 @@ pub(super) fn delays(
     bytes: u64,
     live: bool,
     bounded: bool,
+    skip: Option<NodeId>,
     note: &mut impl FnMut(LinkId, NodeId, u64, bool),
 ) -> Result<(), (LinkId, HopError)> {
     let mut step = 0;
@@ -113,12 +116,14 @@ pub(super) fn delays(
             };
             total = sum;
         }
-        note(
-            link.id,
-            direct_target(links, path, step, terminal),
-            delay,
-            live,
-        );
+        if skip != Some(link.source) {
+            note(
+                link.id,
+                direct_target(links, path, step, terminal),
+                delay,
+                live,
+            );
+        }
         step += 1;
     }
     Ok(())

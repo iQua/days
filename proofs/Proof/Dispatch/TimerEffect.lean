@@ -248,17 +248,18 @@ theorem not_waiting {image : SimulationImage (family (Role Kept))} {good : Switc
   rw [eq_of_heq here] at on
   exact (on waits).2 _ pending (.inl came) rfl
 
-/-- **The record of an arriving packet** is the one that it brought. -/
+/-- **The HPCC record of an arriving packet** is the one that it brought, and so are its SACK blocks. -/
 theorem brought_record {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {body : Body (family (Role Kept))}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {body : Body (family (Role Kept))}
     {arm : model.TransitionHandler} {course : Course} {reached : Reached Kept}
     (run : InRun d image (reads SPRAY net fits payloads) course fix arm body reached)
     {x : Rust} {before : MachineState (family (Role Kept))} {n : RustTime.image.NodeDescriptor} {a : Raw}
     {s : RustTime.image.HostState} {hops : Hops} (there : reached x before) (pending : project fix.marks a ∈ before.pending)
     (call : a.kind = .RemoteArrival) (mem : descriptor n ∈ image.nodes) (owner : (descriptor n).id = a.target.val)
     (kindN : (descriptor n).kind = .host) (host : (states x.hosts)[n.state_slot.val]? = some s)
-    (brings : recordIn (recordsOf s.pfc) a.payload.val = some hops) : fix.carried a.payload.val a.target.val = some hops := by
+    (brings : recordIn (recordsOf s.pfc) a.payload.val = some hops) :
+    fix.carried a.payload.val a.target.val = (some hops, replyIn (optionsOf s.tcp_receivers) a.payload.val) := by
   have flying := run.flying there _ pending (.inl (by change kind a.kind = _; rw [call]; rfl)) _ mem owner
   change HostArm.held x (descriptor n) a.payload.val = fix.carried a.payload.val (descriptor n).id at flying
   rw [← owner, ← flying]
@@ -266,7 +267,7 @@ theorem brought_record {image : SimulationImage (family (Role Kept))} {SPRAY : B
   rw [kindN]
   dsimp only
   rw [show (states x.hosts)[(descriptor n).stateSlot]? = some s from host]
-  exact brings
+  exact congrArg (·, _) brings
 
 /-- **The effect of feedback on the timers of its host**, from the step of the protocol. The
     state and the event fix the step (`once`), so the result of the call is the one of `plan`. -/

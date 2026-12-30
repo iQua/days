@@ -125,6 +125,9 @@ fn claim_switch(
             queue.queue.as_slices(),
             queue.in_service,
         )?;
+        if let Some(trim) = queue.trim_state() {
+            claim_queue(owners, node, Some(slot), trim.high.as_slices(), None)?;
+        }
         slot += 1;
     }
     Ok(())

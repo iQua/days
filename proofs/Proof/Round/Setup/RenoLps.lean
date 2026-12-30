@@ -60,6 +60,6 @@ theorem slots_are : SetupProof.Numbered compiled six.val := by
   rw [six, vec_lit _ rfl, nodes_is, vec_val]; rfl
 
 /-- The worker gets the shares that the coordinator collected. -/
-theorem gives : Given shares.1.val six.val (hand shares.1.val).val := hands ((congrArg List.length (vec_lit _ rfl)).trans rfl)
+theorem gives : Given shares.1.val six.val (hand shares.1.val).val := hands six_shares
 
 end DispatchProof.Accept.Reno.Whole

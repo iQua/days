@@ -225,12 +225,31 @@ impl Compiler {
         let Emission {
             ordinals, controls, ..
         } = plan;
+        // Workload fragments bring no SACK senders. Their validation sees
+        // only the underlying link controls, before grafting onto the live run.
+        let mut switches = image.switch_states.clone();
+        for q in switches.iter_mut().flat_map(|s| &mut s.queues) {
+            if let Some(SwitchLinkControl::Sack(port)) = &mut q.pfc {
+                use SwitchLinkControl as Link;
+                q.pfc = match (port.pfc.take(), port.int.take()) {
+                    (Some(pfc), Some(int)) => {
+                        Some(Link::PfcInt(Box::new(days_executor::PfcIntQueueState {
+                            pfc: *pfc,
+                            int: *int,
+                        })))
+                    }
+                    (Some(pfc), None) => Some(Link::Pfc(*pfc)),
+                    (None, Some(int)) => Some(Link::Int(int)),
+                    (None, None) => port.trim.take().map(Link::Trim),
+                };
+            }
+        }
         model.streams.clear();
         Ok((
             Self {
                 tables: Tables {
                     nodes: image.nodes.clone(),
-                    switches: image.switch_states.clone(),
+                    switches,
                     links: image.links.clone(),
                     controls: image.channels[..controls].to_vec(),
                     pfc_hosts: image.channels[..controls]
@@ -257,7 +276,9 @@ impl Compiler {
 
     pub fn preview(&self, workload: &Workload) -> Result<SimulationImage, CompileError> {
         let mut image = self.emit_fragment(workload)?.image;
-        image.switch_states = self.tables.switches.clone();
+        if image.switch_states.is_empty() {
+            image.switch_states = self.tables.switches.clone();
+        }
         validated(image)
     }
 
@@ -266,9 +287,14 @@ impl Compiler {
         // A fragment needs the pristine PFC tables for validation alone. Lend them
         // for that pass, then put them back even when validation refuses the graft.
         let image = &mut fragment.image;
-        std::mem::swap(&mut image.switch_states, &mut self.tables.switches);
+        let borrowed = image.switch_states.is_empty();
+        if borrowed {
+            std::mem::swap(&mut image.switch_states, &mut self.tables.switches);
+        }
         let result = days_executor::validate(image, Backend::Scalar);
-        std::mem::swap(&mut image.switch_states, &mut self.tables.switches);
+        if borrowed {
+            std::mem::swap(&mut image.switch_states, &mut self.tables.switches);
+        }
         result.map_err(|e| {
             CompileError::Invalid(format!("serving fragment failed validation: {e}"))
         })?;

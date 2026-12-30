@@ -11,7 +11,8 @@ whereas the live set consists of payloads represented in the execution. -/
 structure Inventory where
   packets : FlowId → List PacketDescriptor
   live : PayloadId → Bool
-  roceAck : FlowDescriptor → U64
+  maxReply : FlowDescriptor → U64
+  sack : FlowId → Bool
 
 def Inventory.liveTcp (v : Inventory) (id : FlowId) : Bool :=
   (v.packets id).any fun d => match d.kind with
@@ -28,30 +29,49 @@ and the packet cursor consumed by the extracted TCP ledger scan. -/
 structure Supply {P T : Type} (next : Packets P) (ops : Transport T) (ctx : T)
     (v : Inventory) : Prop where
   tcp : ∀ g t cap, ops.tcp_limit ctx g t = ok cap →
-    ∃ it, Enumerates next it (v.packets g.flow) ∧
+    if v.sack g.flow then cap.val = min t.mss_bytes.val (t.total_bytes.val - t.highest_ack.val)
+    else ∃ it, Enumerates next it (v.packets g.flow) ∧
       tcp_ledger_limit next g.next_emission.status t it = ok cap
   live : ∀ id, ops.live_tcp ctx id = ok (v.liveTcp id)
   roce : ∀ id, ops.resident_roce ctx id = ok (v.residentRoce id)
-  reply : ∀ f, ops.reply_size ctx f = ok (v.roceAck f)
+  reply : ∀ f, ops.reply_size ctx f = ok (v.maxReply f)
 
 def source (v : Inventory) (f : FlowDescriptor) (g : FlowGeneratorState)
     (suffix : Nat) : Source :=
   match g.kind with
   | .Constant c => .constant c.packet_size_bytes.val
-  | .Tcp t => .tcp t.mss_bytes.val suffix t.ack_size_bytes.val
+  | .Tcp t => .tcp t.mss_bytes.val suffix (v.maxReply f).val
       (decide (t.bytes_in_flight.val ≠ 0)) (v.liveTcp f.id)
   | .Roce r => .roce r.pacer.mtu_bytes.val (r.pacer.total_bytes.val - r.snd_una.val)
-      (v.roceAck f).val (decide (r.snd_una.val < g.bytes_emitted.val)) (v.residentRoce f.id)
+      (v.maxReply f).val (decide (r.snd_una.val < g.bytes_emitted.val)) (v.residentRoce f.id)
   | .Swift s => .roce s.mtu_bytes.val (s.total_bytes.val - s.snd_una.val)
-      (v.roceAck f).val (decide (s.snd_una.val < g.bytes_emitted.val)) (v.residentRoce f.id)
+      (v.maxReply f).val (decide (s.snd_una.val < g.bytes_emitted.val)) (v.residentRoce f.id)
   | .Hpcc h => .hpcc h.pacer.mtu_bytes.val (h.pacer.total_bytes.val - h.snd_una.val)
-      h.int_wire_bytes.val (v.roceAck f).val (decide (h.snd_una.val < g.bytes_emitted.val))
+      h.int_wire_bytes.val (v.maxReply f).val (decide (h.snd_una.val < g.bytes_emitted.val))
       (v.residentRoce f.id)
 
 def Trimmed (v : Inventory) (g : FlowGeneratorState) (suffix : Nat) : Prop :=
-  ∀ t, g.kind = .Tcp t → Suffix (v.packets g.flow) g.next_emission.status t suffix
+  ∀ t, g.kind = .Tcp t →
+    if v.sack g.flow then suffix ≤ t.mss_bytes.val ∧ suffix ≤ t.total_bytes.val - t.highest_ack.val
+    else Suffix (v.packets g.flow) g.next_emission.status t suffix
 
 variable {P T : Type} {next : Packets P} {ops : Transport T} {ctx : T} {v : Inventory}
+
+/-- SACK can resend across an old segment boundary. Its bound uses the
+remaining bytes from SND.UNA, independently of the cumulative ledger. -/
+theorem tcp_covers {g : FlowGeneratorState} {t : TcpGenerator} {cap : U64} {suffix : Nat}
+    (supply : Supply next ops ctx v) (kind : g.kind = .Tcp t)
+    (limit : ops.tcp_limit ctx g t = ok cap) (possible : Trimmed v g suffix) :
+    suffix ≤ cap.val := by
+  have h := supply.tcp g t cap limit
+  have s := possible t kind
+  by_cases enabled : v.sack g.flow
+  · simp only [enabled, ↓reduceIte] at s h
+    rw [h]
+    exact le_min s.1 s.2
+  · simp only [enabled] at s h
+    obtain ⟨_, enum, ledger⟩ := h
+    exact ledger_covers enum ledger s
 
 private theorem u64_saturating_add_val (x y : U64) :
     (core.num.U64.saturating_add x y).val = min (2 ^ 64 - 1) (x.val + y.val) := by
@@ -84,8 +104,7 @@ theorem sizes_cover {f : FlowDescriptor} {g : FlowGeneratorState} {attempts data
     by_cases enabled : attempts.val = 0 <;>
       simp [enabled, issued] at run <;>
       obtain ⟨cap, limit, run⟩ := bound run <;>
-      obtain ⟨_, enum, ledger⟩ := supply.tcp g t cap limit <;>
-      have covers := ledger_covers enum ledger (possible t kind) <;>
+      have covers := tcp_covers supply kind limit possible <;>
       simp at run <;> rw [← run.1, ← run.2, core.cmp.impls.OrdU64.max_val] <;>
       cases answer <;> simp [source, kind, offers, enabled, issued] at offered ⊢ <;> omega
   case Roce r =>

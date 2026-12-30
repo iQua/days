@@ -3,6 +3,7 @@ import Proof.Dispatch.Facts
 import Proof.Dispatch.CompletionArm
 import Proof.Dispatch.HostState
 import Proof.Dispatch.HostToken
+import Proof.Dispatch.TokenKind
 
 /-! # A sender's timer on the shipped state
 
@@ -167,9 +168,11 @@ variable {x y : Rust} {slot : Nat} {a : Raw} {R N : Row Kept} {ops : List (event
 
 theorem Rung.table (E : Rung sentBits x y slot a R N ops token seq before out) :
     (hostStorage sentBits).table y = (hostStorage sentBits).table x := by
-  funext p
-  change (packets y p).map _ = (packets x p).map _
-  simp only [packets, E.stored]
+  apply congrArg₂ Model.Table.mk
+  · funext p
+    simp only [packets, E.stored]
+  · funext p
+    exact active_same (by rw [E.stored])
 
 /-- **`Real` survives the timer.** -/
 theorem Rung.real (E : Rung sentBits x y slot a R N ops token seq before out) (real : Real (hostStorage sentBits) x) :
@@ -204,6 +207,46 @@ abbrev lender (sentBits : SentBits) (x : Rust) (slot : Nat) (s : RustTime.image.
 def tokenAt (input : RoleState (family (Role Kept)) .host) (rest : Kept) : Option Nat :=
   tokenOf input.committedService.head? input.privateState.wake rest.net rest.state input.privateState.waiting
     input.serviceQueue
+
+/-- The card names a waiting packet or the timer of a sender. -/
+theorem tokenOf_from {busy : Option Nat} {wake : Bool} {net : RustTime.image.SimulationImage} {s : RustTime.image.HostState}
+    {seen : List Seen} {queue : List Nat} {p : Nat} (named : tokenOf busy wake net s seen queue = some p) :
+    p ∈ queue ∨ ∃ g ∈ s.generators.val, ∃ t, timerOf g = some t ∧ t.val = p := by
+  unfold tokenOf at named
+  split at named
+  · obtain ⟨take, _, found⟩ := Option.bind_eq_some_iff.mp named
+    cases take with
+    | queue =>
+      obtain ⟨i, _, there⟩ := Option.bind_eq_some_iff.mp found
+      exact .inl (List.mem_of_getElem? there)
+    | sender i =>
+      obtain ⟨g, atG, found⟩ := Option.bind_eq_some_iff.mp found
+      obtain ⟨t, timer, same⟩ := Option.map_eq_some_iff.mp found
+      exact .inr ⟨g, List.mem_of_getElem? atG, t, timer, same⟩
+  · cases named
+
+/-- The timer of a sender is in the part that no call changes. -/
+theorem timer_fixed (g : RustTime.image.FlowGeneratorState) : tokenIn (fixedOf g) = timerOf g := by
+  cases kind : g.kind <;> simp [fixedOf, tokenIn, timerOf, kind]
+
+/-- The card names either a packet still waiting at this host or a sender's
+fixed pacing token. This also applies when a timer updates the sender first. -/
+theorem Tokens.wake {image : SimulationImage (family (Role Kept))} {net : RustTime.image.SimulationImage}
+    {input : RoleState (family (Role Kept)) .host} {after : Kept}
+    (tokens : Tokens image net) (still : Still net x) (old : (hosts sentBits x)[slot]? = some R)
+    (fixed : after.state.generators.val.map fixedOf = R.rest.state.generators.val.map fixedOf)
+    (p : Nat) (named : tokenAt input after = some p) :
+    p ∈ input.serviceQueue ∨ (image.packetIdentity p).kind = .rocePacingTimer := by
+  rcases tokenOf_from named with waits | ⟨g, atG, t, timer, rfl⟩
+  · exact .inl waits
+  have inG := List.mem_map_of_mem (f := fixedOf) atG
+  rw [fixed] at inG
+  rw [hosts, List.getElem?_mapIdx] at old
+  obtain ⟨h, here, rfl⟩ := Option.map_eq_some_iff.mp old
+  obtain ⟨g', member, eq⟩ := List.mem_map.mp inG
+  refine .inr (tokens.here still (List.mem_of_getElem? here) member ?_)
+  rw [eq]
+  exact (timer_fixed g).trans timer
 
 /-- **The question to the card is the last step of a call.** Before it, the call rewrote its sender and sent timers. -/
 theorem Rung.ask {z : Rust} {mid : Children} {node : RustTime.image.NodeDescriptor} {input : RoleState (family (Role Kept)) .host}
@@ -302,7 +345,7 @@ theorem Rung.ask {z : Rust} {mid : Children} {node : RustTime.image.NodeDescript
         net := F.net.trans E.net
         choices := F.choices.trans E.choices
         calm := ⟨F.calm.1.trans E.calm.1, F.calm.2.trans E.calm.2, F.calm.3.trans E.calm.3⟩
-        records := fun n p => (held_host at' states' F.switches fun _ _ => rfl).trans (E.records n p)
+        records := fun n p => (held_host at' states' F.switches (fun _ _ => rfl) (fun _ _ => rfl)).trans (E.records n p)
         silent := F.silent.trans E.silent }
   · rw [after]; rfl
 
@@ -332,6 +375,10 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
     (E : Rung sentBits x y place a R N ops token seq blank children)
     (does : step .host (before.localState ⟨id, .host, place⟩) a N.rest ops token) (renewed : Renewed R.rest N.rest)
     (still : (reads (H := Kept) SPRAY net fits payloads).still x)
+    {source : Nat → Option CutSource} (map : CutMap image course source)
+    (state : CutState image before (IsHeader x))
+    (names : ∀ p ∈ token.toList, p ∈ (before.localState ⟨id, .host, place⟩).serviceQueue ∨
+      (image.packetIdentity p).kind = .rocePacingTimer)
     (stays : ∀ {seq rows req r}, Alarms image step h ⟨id, .host, place⟩ a (marks a)
       (before.localState ⟨id, .host, place⟩) seq rows req r →
       seq.val = before.nextOriginSeq id → children.val = rows.map Recorded.event →
@@ -341,7 +388,7 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
       reached y (materializeScalarResult image ⟨id, .host, place⟩ (project marks a) r before)) :
     ∃ seq rows req r, Shown buf image (Alarms image step) marks before x y ⟨id, .host, place⟩ h a children
       seq rows req r := by
-  obtain ⟨_, range, real, fine, sound, on, ticking, issued, lining, _⟩ := sync.valid
+  obtain ⟨_, range, real, fine, sound, on, ticking, issued, ⟨lining, copies⟩, _⟩ := sync.valid
   let mid : NodeDescriptor := ⟨id, .host, place⟩
   obtain rfl : blank = noChildren := alloc.vec.Vec.ext _ _ empty
   obtain ⟨rows, last, batch, wires, plain, kinds⟩ := E.sent
@@ -358,9 +405,24 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
     simp only [result, rung]
     rw [read, E.same]
     rfl
+  have pinned : ∀ p, (image.packetIdentity p).kind = .rocePacingTimer → image.cut p = none := by
+    intro p timer
+    by_contra cut
+    exact absurd (timer.symm.trans (map.data cut)) (by decide)
+  have posted : TimerRows image a rows (before.localState mid).serviceQueue (seq.val + ops.length) token := by
+    refine ⟨plain, pinned _ carries, ?_⟩
+    intro c inside
+    have later : (project marks a).key < c.key :=
+      sent_later batch c (by rw [wires]; exact List.mem_append_right _ inside)
+    obtain ⟨p, named, rfl⟩ := List.mem_map.mp inside
+    rcases names p named with waits | timer
+    · exact queued_wake state mem live.1 later rfl owner.symm waits
+    · apply WakeOrder.intact rfl
+      change image.headerAt a.target.val p = false
+      simp [SimulationImage.headerAt, pinned p timer]
   have body : Alarms image step h mid a (marks a) (before.localState mid) seq rows none result := by
     refine ⟨mem, owner, due, role, rfl, silent, rfl, sound.marks _ mem, sound.copies _ mem, N.rest, ops,
-      token, last, children, does, kinds, batch, wires, plain, rfl⟩
+      token, last, children, does, kinds, batch, wires, posted, rfl⟩
   have stateN : Model.Wrote (hostStorage sentBits) x y mid N :=
     { own := E.own
       kinds := by
@@ -368,7 +430,7 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
         cases k with
         | host => exact absurd rfl ne
         | switch => exact E.switches
-      others := fun _ _ _ _ _ => .of fun p _ => congrFun E.table p }
+      others := fun _ _ _ _ _ => by rw [E.table]; exact ⟨fun _ _ => rfl, fun _ _ => rfl⟩ }
   have declared := cursorAt_declared (S := hostStorage sentBits) ids range mem
   have start : seq.val = cursorAt (hostStorage sentBits) image x id := by
     refine Eq.trans ?_ declared.symm
@@ -389,7 +451,7 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
   refine ⟨seq, rows, none, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_, fun sees => ?_, .none (.of E.net E.choices) rfl⟩⟩
   rotate_right
   · refine Reports.step sees wf (.of (es := []) rfl) (.silent E.silent) (fun p e' now => ?_) fun c inside is => ?_
-    · have same := congrFun E.table p
+    · have same := congrFun (congrArg Model.Table.current E.table) p
       change (packets y p).map resident = (packets x p).map resident at same
       rw [now] at same
       obtain ⟨e, was, eq⟩ := Option.map_eq_some_iff.mp same.symm
@@ -443,6 +505,13 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
         sends := fun c inside came => absurd came (packetless c inside).1
         carries := fun c inside books => absurd books (unbooked c inside)
         flies := fun c inside kind => absurd (.inl kind) (packetless c inside).1
+        unchanged := fun p was _ => by
+          change IsHeader y p
+          simpa only [IsHeader, same] using (show IsHeader x p from was)
+        shortened := fun p now => .inl (by
+          change IsHeader x p
+          simpa only [IsHeader, same] using (show IsHeader y p from now))
+        portUse := fun sw => by cases sw
         resides :=
           { waits := fun all p waits => by
               change SwitchArm.content y p ≠ none
@@ -466,8 +535,11 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
             logs := logs_kept (r := result) (SPRAY := SPRAY) (net := net) (fits := fits) mem E.calm.ledger fun p t there => .inl (by
               change (packets y p).map _ = _ at there
               rw [same] at there; exact there) } }
+    have idle : (project marks a).kind ≠ .txComplete := by
+      rcases parent with k | k <;> rw [k] <;> decide
     rw [rest']
-    refine ⟨stateN.range range, E.real real, ?_, ?_, on', ?_, issued', lining.step trivial,
+    refine ⟨stateN.range range, E.real real, ?_, ?_, on', ?_, issued',
+      ⟨lining.step trivial, copies.idle wf.1 live.1 idle body.later (fun c mem => (packetless c mem).2) E.stored⟩,
       stays body (start.trans (congrFun sync.cursor id)) grown marked'
         ((congrArg (fun t => t.val) E.timers).trans sync.valid.1)
         stored moves⟩

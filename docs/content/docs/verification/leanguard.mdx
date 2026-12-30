@@ -95,6 +95,7 @@ After the build above, run these commands from `lean/`:
 ./.lake/build/bin/days_mechanisms_check taildrop <path/to/taildrop_events.csv> [--pfc <path/to/pfc_events.csv>] --fifo <path/to/fifo_events.csv>
 ./.lake/build/bin/days_mechanisms_check ecmp <path/to/ecmp_events.csv> <path/to/ecmp_manifest.csv>
 ./.lake/build/bin/days_mechanisms_check spray <path/to/spray_events.csv>
+./.lake/build/bin/days_mechanisms_check plb <path/to/plb_events.csv>
 ./.lake/build/bin/days_aqm_check <path/to/aqm_events.csv>
 ./.lake/build/bin/days_dcqcn_check <path/to/dcqcn_events.csv>
 ./.lake/build/bin/days_collective_check <path/to/collective_events.csv>
@@ -275,15 +276,20 @@ example `tcp_data` or `roce_ack`), which the writer takes from the run's observe
 byte depth before admission and its size, the run's `seed`, and the queue's ramp
 (`capacity_bytes`, `kmin_bytes`, `kmax_bytes`, `pmax_numerator`, `pmax_denominator`).
 
+The event phase identifies the mark point. Arrival (phase 0) adds the packet size to the waiting
+bytes. Service (phase 2) uses the bytes left behind, and the checker verifies that the packet and
+those bytes fit the capacity before removal. Drops and trims always have phase 0. They do not
+determine the mark point for packets that fit. A trim certifies refusal of the original RoCE data at
+the low queue. This trace alone cannot establish room in the separate high FIFO.
+
 - The checker recomputes every decision. It derives the draw from the seed, the queue
   (`node_id`, `queue_id`) and the payload, exactly as the executor does
   ([the switch configuration](/docs/configuration/switches#days-the-ecn-ramp)), and applies the
   ramp in integer arithmetic. It also checks that the policy is well formed, that each queue's
-  policy and the run's seed stay constant, and that the ECN bit changes exactly on a mark.
-- Days marks only data packets (`data`, `tcp_data`, `roce_data`, `swift_data`, `hpcc_data` and
-  `roce_trimmed`). Any other packet is admitted
-  unmarked at any depth below the byte capacity, so an ACK inside or above the ramp must show
-  `enqueue` and an unchanged ECN bit.
+  policy, mark point and the run's seed stay constant, and that only a mark can set the ECN bit.
+- Days marks only data packets (`data`, `tcp_data`, `roce_data`, `swift_data`, `hpcc_data`).
+  An ACK that fits in the data queue must show `enqueue` and an unchanged ECN bit.
+  With trimming, ACKs and headers bypass the ramp in the high FIFO and have no AQM row.
 - A packet's kind is the same on every row of its payload (one row per queue it crosses); a kind
   that changes between rows is rejected.
 - What remains trusted is the kind itself: a packet relabelled consistently on all of its rows
@@ -400,7 +406,20 @@ The next row must keep the same node and configuration and start from the preced
 row's final state. Rows must arrive in strictly increasing `(EventKey, flow_id)` order.
 Distinct flows may share an event key in increasing `flow_id` order.
 
+## Days PLB certificates
+
+Run `leanguard-run` with `--config configs/roce/plb.toml` and a fresh log directory. It emits `plb_events.csv` alongside the FIFO and TailDrop certificates. The PLB checker takes the old windows, the old fabric target and the updated smoothed delay from Swift. It replays the acknowledgment frontier, round counts and label changes, then compares all four final counters. This check covers the PLB decision. It relies on Swift for the delay measurements and window updates.
+
+For every data send the checker derives the exact label, even if other labels would give the same path. It pairs a reply to its triggering data packet by flow and transmit timestamp and checks the label again at the sender. It hashes in the direction of travel and compares the physical switches reached, allowing a path to stop at a drop or an exclusive cut. A PLB run cannot export the fixed-route ECMP manifest or its replay witnesses. With `FatTreeEcmp` or `SimAiEcmp` the runner reports that limitation and checks the PLB flows separately.
+
 ## Days TailDrop and ECMP certificates
+
+With `[switch.trim]`, each port has two queues. The single-queue TailDrop certificate
+and the ECMP manifest are unavailable. `leanguard-run` skips the SP certificate
+because an SP queue with waiting data can be idle while the high FIFO uses the port.
+For FIFO, `days_mechanisms_check fifo` checks that
+headers have the configured length or the shorter original size and that the high FIFO
+goes first at each service start.
 
 Both TailDrop and ECMP certificates are produced from **from-zero** Scalar runs via the opt-in
 capture entry point `run_scalar_with_certificate_capture`; resumed or checkpoint images are

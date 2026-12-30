@@ -35,6 +35,9 @@ inductive PacketKind where
   `executor/src/image.rs`). -/
   | rocePacingTimer
   | stageNotify
+  /-- Rust kind 25, on a copy only. Even a short final frame whose length
+  did not change is a header. Its original attempt still has kind data. -/
+  | roceTrimmed
   deriving DecidableEq, Repr, Ord
 
 /--
@@ -53,7 +56,7 @@ inductive DeliveryLane where
 
 /-- The descriptor determines the lane independently of the decision trace. -/
 def PacketKind.deliveryLane : PacketKind → Option DeliveryLane
-  | .data | .feedback => some .service
+  | .data | .feedback | .roceTrimmed => some .service
   | .pfc header => some (.pfc header.controlledLink)
   | .stageNotify => some .stageNotify
   | .rocePacingTimer => none
@@ -101,6 +104,11 @@ def PacketDescriptor.markEcn (packet : PacketDescriptor) : PacketDescriptor :=
 
 @[simp] theorem PacketDescriptor.identity_markEcn (packet : PacketDescriptor) :
     packet.markEcn.identity = packet.identity := rfl
+
+/-- The only change of form. The caller supplies the size of the cutting
+switch. Keeping the tag even at equal lengths matters for both CE and retries. -/
+def PacketIdentity.header (p : PacketIdentity) (bytes : Nat) : PacketIdentity :=
+  { p with kind := .roceTrimmed, sizeBytes := min bytes p.sizeBytes }
 
 /-- A partial ACK can move a ledger entry's sequence and size without
 changing the packet on the wire (`acknowledge` in `executor/src/tcp_ledger.rs`). -/
@@ -250,6 +258,22 @@ structure NotifyFlow where
   chunkBytes : Nat
   deriving DecidableEq, Repr
 
+/-- The form of one attempt along its actual route. A route visits an LP
+at most once (validate/route.rs). The suffix lists the forwarding LPs after
+the one that cut. The transition checks the boundary at the exact arrival
+and checks the form at *every* handoff. An imported header has no new cut. -/
+inductive PacketCut where
+  | imported
+  | arrival (port : NodeId) (key : EventKey) (downstream : List NodeId)
+  deriving DecidableEq, Repr
+
+/-- Switch ports have a common trim size (validate.rs, check of
+switch.trim on every port). Like packetIdentity, cut is an immutable
+per-attempt witness of the run. No LP reads another LP's mutable state. -/
+structure Trimming where
+  sizeBytes : Nat := 0
+  cut : PayloadId → Option PacketCut := fun _ => none
+
 /--
 One heterogeneous accepted-image candidate mirroring `SimulationImage` in
 `executor/src/image.rs`.
@@ -303,6 +327,38 @@ structure SimulationImage (State : StateFamily) where
     List TcpSegment := fun _ _ => []
   /-- The original sequence of a TCP wire attempt, absent for other payloads. -/
   tcpAttempt : PayloadId → Option Nat := fun _ => none
+  trimming : Option Trimming := none
+  /-- The actual queue policy, independently of the dispatch specialization. -/
+  markAtDeparture : NodeId → Bool := fun _ => false
+
+def SimulationImage.cut (image : SimulationImage State) (p : PayloadId) : Option PacketCut :=
+  image.trimming.bind fun t => t.cut p
+
+def SimulationImage.headerAt (image : SimulationImage State) (node : NodeId) (p : PayloadId) : Bool :=
+  match image.cut p with
+  | none => false
+  | some .imported => true
+  | some (.arrival port _ rest) => node == port || rest.contains node
+
+/-- The original stays the key in the ownership algebra. The following
+projections give the actual contents of the holds, including simultaneous
+holds on opposite sides of a cut. -/
+def SimulationImage.copyAt (image : SimulationImage State) (node : NodeId)
+    (p : PayloadId) : PacketIdentity :=
+  match image.trimming with
+  | none => image.packetIdentity p
+  | some t => if image.headerAt node p then (image.packetIdentity p).header t.sizeBytes
+              else image.packetIdentity p
+
+/-- The copy in flight, including a simultaneous upstream completion,
+belongs to the sending LP until the receiver processes the arrival. -/
+def SimulationImage.wirePacket (image : SimulationImage State) (e : Event) : PacketIdentity :=
+  image.copyAt e.key.originNode e.payload
+
+/-- Keep the old timing function on every uncut link. -/
+def SimulationImage.wireBytes (image : SimulationImage State) (e : Event) : Nat :=
+  if image.headerAt e.key.originNode e.payload then (image.wirePacket e).sizeBytes
+  else image.payloadBytes e.payload
 
 def SimulationImage.armedTimer (image : SimulationImage State) (node : NodeDescriptor)
     (state : RoleState State node.kind) (flow : FlowId) : Option ArmedTimer :=
@@ -325,7 +381,7 @@ credit frames, stage notifications and timer tokens are created unmarked,
 and no switch marks them. The model does not tell a DCTCP ACK from other
 feedback, so it admits a mark on any. -/
 def PacketKind.carriesMark : PacketKind → Bool
-  | .data | .feedback => true
+  | .data | .feedback | .roceTrimmed => true
   | .pfc _ | .rocePacingTimer | .stageNotify => false
 
 /-- A wakeup, timer or control token never carries the bit. Imported packets may
@@ -350,6 +406,22 @@ def LocalMarksValid (image : SimulationImage State) (state : RoleState State kin
 packet. Subsequent copies are LP-local and may have different marks. -/
 def Event.carriesWire (event : Event) : Bool :=
   event.kind == .packetArrival || event.kind == .remoteArrival || event.kind == .txComplete
+
+/-- A wake token can name the just-completed original after a simultaneous
+cut. It transports no copy. A real intact arrival is strictly earlier than
+the cut or is the cut itself. Only the sibling completion may follow it
+at the same time (validate/placement.rs, service_events). -/
+def EventCopyValid (image : SimulationImage State) (e : Event) : Prop :=
+  match image.cut e.payload with
+  | none => True
+  | some .imported => e.kind = .txReady ∨ e.kind = .txComplete ∨ e.kind = .remoteArrival
+  | some (.arrival port key _) =>
+    if image.headerAt e.key.originNode e.payload then
+      key < e.key ∧ (e.kind = .txReady ∨ e.kind = .txComplete ∨ e.kind = .remoteArrival)
+    else
+      e.kind = .txReady ∨ e.key < key ∨
+      (e.kind = .remoteArrival ∧ e.key = key ∧ e.target = port) ∨
+      (e.kind = .txComplete ∧ e.key.timeNs = key.timeNs ∧ e.key.originNode = key.originNode)
 
 def InitialMarksValid (image : SimulationImage State) : Prop :=
   (∀ e ∈ image.initialEvents, EventMarkValid image e ∧
@@ -490,15 +562,14 @@ def InitialKeysCanonical (image : SimulationImage State) : Prop :=
     ∃ origin ∈ image.nodes, origin.id = event.key.originNode
 
 /--
-The immutable descriptor oracle is keyed by payload and agrees with the byte-size function used by
-link timing. This represents the descriptors that enter the packet store (`enter` in
-`executor/src/scalar/residency.rs`) and travel in envelopes (`RemoteEnvelope` in
-`executor/src/cpu.rs`).
+The oracle describes the original attempt. A header on import is already
+a copy, with the original length determined by the pair and the PSN.
 -/
 def DescriptorOracleWellFormed (image : SimulationImage State) : Prop :=
   ∀ payload,
     (image.packetIdentity payload).id = payload ∧
-      (image.packetIdentity payload).sizeBytes = image.payloadBytes payload
+      (image.packetIdentity payload).sizeBytes = image.payloadBytes payload ∧
+      (image.packetIdentity payload).kind ≠ .roceTrimmed
 
 /--
 An owned descriptor store is in the strict payload-key order in which Rust reads out its
@@ -729,6 +800,32 @@ def DeclaredChannelEndpoints (image : SimulationImage State) : Prop :=
 def HasRole (image : SimulationImage State) (id : NodeId) (kind : NodeKind) : Prop :=
   ∃ node ∈ image.nodes, node.id = id ∧ node.kind = kind
 
+/-- The source of a header is unique for its entire attempt. A future
+cut cannot put a header in a starting queue or an initial event. A
+checkpoint can supply one for an existing data attempt. The protocol
+proof establishes which senders use selective recovery. -/
+def InitialCopiesValid (image : SimulationImage State) : Prop :=
+  match image.trimming with
+  | none => True
+  | some t =>
+    0 < t.sizeBytes ∧
+    (∀ p c, t.cut p = some c →
+      (image.packetIdentity p).kind = .data ∧
+      match c with
+      | .imported => p ∈ initialPayloadIds image
+      | .arrival port k rest =>
+        HasRole image port .switch ∧ k.phase = eventPhase .remoteArrival ∧
+        k.originNode ∉ port :: rest ∧ (port :: rest).Nodup ∧
+        ∀ n ∈ rest, HasRole image n .switch) ∧
+    (∀ e ∈ image.initialEvents, e.kind ≠ .retransmissionTimeout →
+      EventCopyValid image e ∧
+      image.headerAt e.key.originNode e.payload = (t.cut e.payload == some .imported) ∧
+      (t.cut e.payload = some .imported →
+        HasRole image e.key.originNode .switch ∧ (e.kind = .remoteArrival ∨ e.kind = .txComplete))) ∧
+    (∀ n ∈ image.nodes, ∀ s, stateAt? image n = some s → ∀ p ∈ s.wireCopies,
+      image.headerAt n.id p = (t.cut p == some .imported) ∧
+      (t.cut p = some .imported → n.kind = .switch))
+
 /--
 Host identity is the LP itself. Only switch ports can have distinct LP IDs at one physical
 location (`NodeId` in `executor/src/event.rs`, `location` in
@@ -806,6 +903,7 @@ def StaticImageWellFormed (image : SimulationImage State) : Prop :=
     PositiveChannelBounds image ∧
     DeclaredChannelEndpoints image ∧
     ChannelsReferenceDirectedLinks image ∧
-    InitialMarksValid image
+    InitialMarksValid image ∧
+    InitialCopiesValid image
 
 end DaysExecutor

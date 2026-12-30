@@ -236,7 +236,29 @@ def boardOf (x : Rust) (s : image.HostState) (i : stage_index.HostStageSlot) (ca
 /-- The host with the tables of `b`, the queue `q`, and its next event number. -/
 def Board.host (b : Board) (s : image.HostState) (q : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.alloc.Global) (cursor : U64) : image.HostState :=
   { s with generators := b.senders, stages := b.stages, next_payload_seq := b.next, next_origin_seq := cursor
-           queue := q, tx_ready_pending := b.port.wake, sourced_packets := b.port.sourced }
+           queue := q, tx_ready_pending := b.port.wake, sourced_packets := b.port.sourced
+           tcp_receivers := rescored b.port.boards s.tcp_receivers }
+
+/-- If the scoreboards stay, so do the side tables of the host. -/
+theorem Board.host_same {b : Board} {s : image.HostState} {q cursor} (stays : b.port.boards = scores s.tcp_receivers) :
+    b.host s q cursor = { s with generators := b.senders, stages := b.stages, next_payload_seq := b.next, next_origin_seq := cursor
+                                 queue := q, tx_ready_pending := b.port.wake, sourced_packets := b.port.sourced } := by
+  unfold Board.host
+  rw [stays, rescored_self]
+
+/-- Of two boards the later one counts. -/
+theorem Board.host_host {b c : Board} {s : image.HostState} {q q' cursor cursor'}
+    (boards : c.port.boards = scores (c.host (b.host s q cursor) q' cursor').tcp_receivers) :
+    c.host (b.host s q cursor) q' cursor' = c.host s q' cursor' := by
+  unfold Board.host at boards ⊢
+  dsimp only at boards ⊢
+  congr 1
+  cases table : s.tcp_receivers with
+  | Plain rows => rfl
+  | WithSack rows =>
+    cases o : c.port.boards with
+    | none => rw [table, o] at boards; cases boards
+    | some senders => rfl
 
 /-- `y` is `x` with one host changed. The store, the segments of the TCP flows and the observations may change as
     well. With spraying the call gives the packets `lot` a path. It records the packets `joins`, and no others. -/
@@ -282,12 +304,13 @@ def Restocked (x y : Rust) : Prop := y.packets = x.packets ∧ y.tcp_sent_segmen
 theorem Restocked.trans {x y z : Rust} (one : Restocked x y) (two : Restocked y z) : Restocked x z :=
   ⟨two.1.trans one.1, two.2.trans one.2⟩
 
-/-- The sending side reads the packets, the segments and four parts of the host. -/
+/-- The sending side reads the packets, the segments and five parts of the host. -/
 theorem Restocked.port {x y : Rust} (S : Restocked x y) {keep : event.FlowId → Bool} {s s' : image.HostState}
     (queue : s'.queue = s.queue) (busy : s'.in_service = s.in_service) (wake : s'.tx_ready_pending = s.tx_ready_pending)
-    (sourced : s'.sourced_packets = s.sourced_packets) : TcpBurst.portOf keep y s' = TcpBurst.portOf keep x s := by
+    (sourced : s'.sourced_packets = s.sourced_packets) (boards : s'.tcp_receivers = s.tcp_receivers) :
+    TcpBurst.portOf keep y s' = TcpBurst.portOf keep x s := by
   unfold TcpBurst.portOf packets
-  rw [S.1, S.2, queue, busy, wake, sourced]
+  rw [S.1, S.2, queue, busy, wake, sourced, boards]
 
 /-- `ready` found a stage, made it active and took its cause. -/
 theorem ready_took {x x1 : Rust} {work work1 : scalar.stage.Work} {cause : scalar.PendingCollectiveProgress}
@@ -602,6 +625,8 @@ structure Holds' (x y : Rust) (a : Raw) (made : List image.PacketDescriptor) : P
   fresh : ∀ p ∈ made, packets x p.id.val = none ∧ packets y p.id.val = some ⟨p, some a.key.time_ns.val, ⟨0, false⟩⟩
   kept : ∀ id, (∀ p ∈ made, p.id.val ≠ id) → packets y id = packets x id
   distinct : (made.map (·.id.val)).Nodup
+  /-- A new packet has no saved length, and the other packets keep theirs. -/
+  lengths : saved y.packets = saved x.packets
 
 /-- The parts of an event that its proposal fixes. -/
 def proposed (r : Recorded) : event.NodeId × event.EventKind × event.PayloadId × U64 × Bool :=
@@ -660,7 +685,7 @@ theorem publish_took {SPRAY : Bool} {x y : Rust} {work work1 : scalar.stage.Work
       have packet : m.packet = none := by simp [Begun.packet, child]
       have op : m.op = none := by simp [Begun.op, child]
       rw [packet, op]
-      exact ⟨s.next_origin_seq, work.children, rfl, .refl host index, ⟨store, by simp, fun _ _ => rfl, by simp⟩,
+      exact ⟨s.next_origin_seq, work.children, rfl, .refl host index, ⟨store, by simp, fun _ _ => rfl, by simp, rfl⟩,
         ⟨[], .nil _ _, by simp [emits], rfl⟩, rfl⟩
     | some p =>
       obtain ⟨p, c⟩ := p
@@ -676,6 +701,7 @@ theorem publish_took {SPRAY : Bool} {x y : Rust} {work work1 : scalar.stage.Work
       obtain ⟨⟨r1, x2, out⟩, emit, run2⟩ := bound run1
       clear run1
       cases same run2
+      have lengths := SourceTick.entered_saved store insert
       obtain ⟨absent, ⟨ps, rfl⟩, store1, put⟩ := SourceTick.entered store insert
       obtain ⟨s', last, host', same', R, W⟩ := emit_took (x := { x with packets := ps }) whole owner emit
       obtain rfl : s' = s := Option.some.inj (host'.symm.trans host)
@@ -683,7 +709,7 @@ theorem publish_took {SPRAY : Bool} {x y : Rust} {work work1 : scalar.stage.Work
       have table : packets y = (packets x).put p.id.val ⟨p, some work.parent.key.time_ns.val, ⟨0, false⟩⟩ := by
         rw [packets, same'.1]; exact put
       rw [packet, op]
-      refine ⟨last, out, rfl, ⟨R.hosts, R.slots, R.form, R.injects.before rfl rfl, R.books.frame rfl rfl, R.others⟩, ⟨by rw [same'.1]; exact store1, ?_, ?_, by simp⟩, by simpa using W, same'.2⟩
+      refine ⟨last, out, rfl, ⟨R.hosts, R.slots, R.form, R.injects.before rfl rfl, R.books.frame rfl rfl, R.others⟩, ⟨by rw [same'.1]; exact store1, ?_, ?_, by simp, by rw [same'.1]; exact lengths⟩, by simpa using W, same'.2⟩
       · intro p' mem
         obtain rfl := List.mem_singleton.mp mem
         exact ⟨absent, by rw [table]; simp [StoreSpec.Map.put]⟩
@@ -698,7 +724,7 @@ theorem publish_took {SPRAY : Bool} {x y : Rust} {work work1 : scalar.stage.Work
     obtain ⟨s', last, host', same', R, W⟩ := emit_took whole owner emit
     obtain rfl : s' = s := Option.some.inj (host'.symm.trans host)
     rw [packet, op]
-    refine ⟨last, out, rfl, R i index, ⟨by rw [same'.1]; exact store, by simp, fun _ _ => ?_, by simp⟩, W, same'.2⟩
+    refine ⟨last, out, rfl, R i index, ⟨by rw [same'.1]; exact store, by simp, fun _ _ => ?_, by simp, by rw [same'.1]⟩, W, same'.2⟩
     rw [packets, same'.1]
 
 end DispatchProof.HostArm

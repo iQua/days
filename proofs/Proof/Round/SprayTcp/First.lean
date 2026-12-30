@@ -20,4 +20,7 @@ evaluation start.out := loaded compiled using [loaded, heap, timers, Lists.stora
 literal start.children := (alloc.vec.Vec.new _ : Children)
 literal start.requests := (alloc.vec.Vec.new _ : Timers)
 
+/-- The initial packet is resident, but no packet has a path before the first call. -/
+theorem start.undrawn (p : event.PayloadId) : drawnFor start.state p = none := rfl
+
 end DispatchProof.Accept.SprayTcp.Whole

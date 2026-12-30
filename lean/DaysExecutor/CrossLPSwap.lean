@@ -382,27 +382,12 @@ theorem cross_lp_co_pending_steps_commute
         afterRightLeft.observedPackets := by
     rw [hrightOutput.2.1, hleftOutput.2.1,
       hswappedLeftOutput.2.1, hswappedRightOutput.2.1]
-    exact foldl_installDescriptor_batches_commute
+    exact foldl_installObserved_batches_commute horacle
       leftResult.observedPackets rightResult.observedPackets
-      (by
-        have hleftDescriptors :=
-          (hdescriptors leftNode left (before.localState leftNode)
-            leftResult hleftTransition).2.2
-        have hrightDescriptors :=
-          (hdescriptors rightNode right
-            (afterLeft.localState rightNode)
-            rightResult hrightTransition).2.2
-        intro first hfirst second hsecond hid
-        rcases List.mem_append.mp hfirst with hfirst | hfirst <;>
-          rcases List.mem_append.mp hsecond with hsecond | hsecond
-        · rw [hleftDescriptors first hfirst,
-            hleftDescriptors second hsecond, hid]
-        · rw [hleftDescriptors first hfirst,
-            hrightDescriptors second hsecond, hid]
-        · rw [hrightDescriptors first hfirst,
-            hleftDescriptors second hsecond, hid]
-        · rw [hrightDescriptors first hfirst,
-            hrightDescriptors second hsecond, hid])
+      (fun d hd => ((hdescriptors leftNode left (before.localState leftNode)
+        leftResult hleftTransition).2.2 d hd).observationOf)
+      (fun d hd => ((hdescriptors rightNode right (afterLeft.localState rightNode)
+        rightResult hrightTransition).2.2 d hd).observationOf)
       before.observedPackets
   have hleftObservation :=
     hobservations leftNode left (before.localState leftNode)

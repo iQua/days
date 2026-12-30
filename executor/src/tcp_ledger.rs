@@ -30,7 +30,7 @@ pub(crate) fn initial_live_payloads(image: &SimulationImage) -> BTreeSet<Payload
             state
                 .queues
                 .iter()
-                .flat_map(|queue| queue.queue.iter().copied().chain(queue.in_service))
+                .flat_map(|queue| queue.waiting().chain(queue.in_service))
         }))
         .collect()
 }
@@ -61,12 +61,12 @@ pub(crate) fn initial_non_tcp_orphan_packets(image: &SimulationImage) -> Vec<Pac
         .host_states
         .iter()
         .flat_map(|state| state.queue.iter().copied())
-        .chain(image.switch_states.iter().flat_map(|state| {
-            state
-                .queues
+        .chain(
+            image
+                .switch_states
                 .iter()
-                .flat_map(|queue| queue.queue.iter().copied())
-        }))
+                .flat_map(|state| state.queues.iter().flat_map(|queue| queue.waiting())),
+        )
         .collect::<BTreeSet<_>>();
     let in_service_payloads = image
         .host_states
@@ -96,7 +96,20 @@ pub(crate) fn initial_non_tcp_orphan_packets(image: &SimulationImage) -> Vec<Pac
 pub(crate) fn seed_image(
     network: &SimulationImage,
 ) -> Result<TcpSegmentLedger, TcpSegmentConflict> {
-    seed_packets(&network.host_states, &network.initial_packets)
+    if !network.has_sack() {
+        return seed_packets(&network.host_states, &network.initial_packets);
+    }
+    let mut segments = TcpSegmentLedger::new();
+    let mut i = 0;
+    while i < network.initial_packets.len() {
+        let p = network.initial_packets[i];
+        if matches!(p.kind, PacketKind::TcpData(_)) && network.sack_sender(p.flow).is_none() {
+            seed_segment(&mut segments, p)?;
+        }
+        i += 1;
+    }
+    normalize_image(&mut segments, &network.host_states)?;
+    Ok(segments)
 }
 
 /// The ledger of `packets`. `hosts` must hold their flows' generators, which validation puts on

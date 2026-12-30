@@ -23,7 +23,7 @@ theorem barrier_ready (wf : MachineWellFormed image before) :
   refine ⟨fun _ _ => rfl, wf, ?_⟩
   intro n mem
   obtain ⟨_, _, _, _, _, owners, _⟩ := wf
-  simpa only [barrier, List.map_nil, List.append_nil] using owners n mem
+  cases ht : image.trimming <;> simpa only [barrier, ledgerEnvelopes, ht, List.map_nil, List.append_nil] using owners n mem
 
 variable (ex : Execution c d image body v q before x y last final log frames after)
     {finish : RoundState S}

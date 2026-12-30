@@ -19,6 +19,7 @@ pub struct TransportWitnesses {
     pub sources: String,
     pub senders: String,
     pub tcp: String,
+    pub sack: String,
     pub ledger: String,
     pub tcp_receivers: String,
     pub roce_receivers: String,
@@ -43,11 +44,22 @@ pub(super) fn source_kind(
     }
 }
 
+fn ranges(out: &mut String, items: impl Iterator<Item = crate::sack::Range>) {
+    for (i, r) in items.enumerate() {
+        if i != 0 {
+            out.push(';');
+        }
+        write!(out, "{}:{}", r.start, r.end).unwrap();
+    }
+    out.push('\n');
+}
+
 impl TransportWitnesses {
     pub(super) fn new() -> Self {
         Self {
             sources: "node_id,flow_id,kind,first_ns,interval_ns,packet_size_bytes,termination,limit,rate_numerator_bps,rate_denominator,feedback_size_bytes,algorithm\n".into(),
             senders: "at,node_id,flow_id,packets_emitted,bytes_emitted,status,next_time_ns,next_payload,feedback_arrivals,outstanding_bytes,unacknowledged_bytes,rate_numerator_bps\n".into(),
+            sack: String::new(),
             tcp: "at,node_id,flow_id,next_sequence,highest_ack,bytes_in_flight,duplicate_acks,recovery_high_sequence,last_attempt,timer_generation,srtt_ns,rtt_var_ns,rto_ns,timer_attempt,timer_sequence,timer_deadline_ns,active_generation,timer_rto_ns,phase,cwnd_bytes,ssthresh_bytes,dupacks,recovery_high,ca_credit,cwnd_scaled,ssthresh_scaled,w_max_scaled,w_last_max_scaled,epoch_ns,control_srtt_ns,k_ns\n".into(),
             ledger: "at,flow_id,sequence,payload,size_bytes,sent_time_ns,retransmission\n".into(),
             tcp_receivers: "at,node_id,flow_id,ack_size_bytes,next_expected_sequence,range_count,ranges\n".into(),
@@ -67,6 +79,17 @@ impl TransportWitnesses {
         for node in nodes.iter().filter(|node| node.kind == NodeKind::Host) {
             let host = &hosts[node.state_slot as usize];
             let id = node.id.0;
+            if let Some(table) = host.tcp_receivers.sack() {
+                if self.sack.is_empty() {
+                    self.sack.push_str("at,node_id,kind,flow_or_payload,acked_bytes,again,high_rxt,rescue,limited,by_timer,marked,ranges\n");
+                }
+                for &flow in table.senders.keys().chain(table.receivers.keys()) {
+                    self.sack_flow(label, id, table, flow);
+                }
+                for (&payload, row) in &table.live {
+                    self.sack_ack(label, id, payload, row);
+                }
+            }
             for (generator, stage) in host.generators_with_stages() {
                 if label == "initial" {
                     self.source(id, generator, stage);
@@ -107,6 +130,9 @@ impl TransportWitnesses {
     }
 
     pub(super) fn step(&mut self, step: u64, host: &HostState, node: NodeId, flow: FlowId) {
+        if let Some(table) = host.tcp_receivers.sack() {
+            self.sack_flow(step, node.0, table, flow);
+        }
         if let Ok(i) = host.generators.binary_search_by_key(&flow, |g| g.flow) {
             self.sender(step, node.0, &host.generators[i]);
         }
@@ -116,6 +142,42 @@ impl TransportWitnesses {
         } else if let Ok(i) = roce.binary_search_by_key(&flow, |r| r.flow) {
             self.roce_receiver(step, node.0, &roce[i]);
         }
+    }
+
+    fn sack_flow(&mut self, at: impl Display, node: u64, table: &crate::SackHost, flow: FlowId) {
+        let out = &mut self.sack;
+        if let Some(s) = table.senders.get(&flow) {
+            write!(
+                out,
+                "{at},{node},sender,{},,{},{},{},{},{},{},",
+                flow.0, s.again, s.high_rxt, s.rescue, s.limited, s.by_timer, s.marked
+            )
+            .unwrap();
+            ranges(out, (0..s.ranges.len()).map(|i| s.ranges.get(i)));
+        }
+        if let Some(r) = table.receivers.get(&flow) {
+            write!(out, "{at},{node},receiver,{},,,,,,,,", flow.0).unwrap();
+            ranges(out, (0..r.held().len()).map(|i| r.held().get(i)));
+        }
+    }
+
+    pub(super) fn sack_ack(
+        &mut self,
+        at: &str,
+        node: u64,
+        id: crate::PayloadId,
+        row: &crate::SackReply,
+    ) {
+        write!(
+            self.sack,
+            "{at},{node},ack,{},{},,,,,,,",
+            id.0, row.acknowledged_bytes
+        )
+        .unwrap();
+        ranges(
+            &mut self.sack,
+            row.ranges.into_iter().take_while(|r| r.end != 0),
+        );
     }
 
     // first_ns and interval_ns project the input generator. For a notify these hold lane

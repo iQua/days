@@ -40,6 +40,39 @@ resolves the following inputs in [validate.rs](../../../executor/src/validate.rs
   between those keys and the physical reads, and each receiver frontier
   bounded by its transfer size. The sums alone give no such individual bound.
 
+## CTS slot validation
+
+[Position](Position.lean) relates the executor position to the compiler's
+four routing words. [Task identity](TaskIdentity.lean) follows the lookup
+in the collective table and the record construction through to the
+executor's `flow_position`. The two extractions share the task enum.
+`readRecord` copies the other fields by name. The caller supplies the
+index in the table and the stage's original message position or a grant
+or data key of an enabled collective. Local notifications retain the
+algorithm position. A consumption uses a compute record.
+[Window](Window.lean) treats an inline key and a bounded stored run as
+ordered lists. The extracted scan recognizes exactly an ordered
+subsequence, including when keys from other connections intervene.
+
+[Slots](Slots.lean) expresses the suffix as the specification's `through`
+on consecutive indices. `window_spec` gives both directions of
+`validate::rendezvous::window`. Each data flow needs its grant window.
+On reuse, the sender must also wait for the prior send in that slot.
+Without consumption the receiver's grant has exactly the previous
+delivery window. With consumption the grant waits locally on the last
+copy. `required_edges` picks out the old occupant at index `i - slots`.
+For IDs in connection order, `validated_slots` takes a successful call
+to `window` and gives the grant window and exact receiver release lists
+from `RendezvousSpec.needs`. On the sender side it requires the old
+occupant. It does not establish the entire acknowledgement list.
+[The witness](SlotWitness.lean) checks both modes and five refusals.
+
+The caller supplies a positive slot count, bounded join slices, a nonempty
+grant prefix ending at this chunk, a data vector covering that prefix
+and either zero or one copy per data chunk. The map walk that groups
+these IDs, compares headers, checks first grants and copy chains and
+folds the physical flows back to messages is tested in Rust.
+
 ## Progress and timers
 
 - [Progress](Progress.lean) uses the local list length and the total inbound

@@ -87,7 +87,7 @@ def Rechecked {T : Type} (II : scenario.compile.identities.Ids T) (ids : T)
   ∀ j, room j →
     ∃ s w ident deps out mid row, f.collective = some s ∧
       WaitsFor stamp p ent () e (.Ok w) ∧
-      scenario.compile.identities.record II ids s j = ok (.Ok (ident,deps),out) ∧
+      scenario.compile.identities.record II ids s none j = ok (.Ok (ident,deps),out) ∧
       Stored idf p stamp e w j out ident deps ∧
       Scanned deps.local j.val.length mid ∧ Scanned deps.inbound mid out.val.length ∧
       validate.trees.row (forImport ident) channels pair.slice hosts mask

@@ -843,6 +843,7 @@ fn decode_disposition(value: u64) -> Result<ArrivalDisposition, CudaError> {
         1 => Ok(ArrivalDisposition::Dropped),
         2 => Ok(ArrivalDisposition::Delivered),
         3 => Ok(ArrivalDisposition::Feedback),
+        4 => Ok(ArrivalDisposition::Trimmed),
         _ => Err(CudaError::DeviceExecution {
             code: 95,
             node: None,
@@ -1698,7 +1699,10 @@ impl CudaExecutor {
                     .is_some()
                     != (flags & crate::device_mechanism::MECHANISM_CREDIT != 0)
                     || plan.hpcc_offset.is_some()
-                        != (flags & crate::device_mechanism::MECHANISM_HPCC != 0)
+                        != (flags
+                            & (crate::kernel_modules::MECHANISM_HPCC
+                                | crate::kernel_modules::MECHANISM_TCP_SACK)
+                            != 0)
                 {
                     return Err(CudaError::Validation(
                         "CUDA round module and planned mechanism regions disagree".into(),
@@ -2506,9 +2510,9 @@ struct FlowRows<'a> {
 
 impl<'a> FlowRows<'a> {
     fn from_params(params: &'a [u64]) -> Self {
-        // A sprayed plan is not partitioned and ends at `PARAM_SPRAY_OFFSET`, which is the same
-        // word as `PARAM_FLOW_COUNTS`. Only a partition also has the second count.
-        let partitioned = params.len() >= PARAM_FLOW_BLOCKS;
+        // A partition appends two counts and four words per block of flows. The
+        // non-partitioned spray and trim suffixes have one and four words respectively.
+        let partitioned = params.len() == PARAM_FLOW_BLOCKS + (params[1] as usize).div_ceil(64) * 4;
         Self {
             flow_count: params[1] as usize,
             directory: if partitioned {
@@ -2651,7 +2655,11 @@ fn prepare_tcp_state(
             let Some(local) = flow_rows.target(flow) else {
                 continue;
             };
-            let capacity = tcp_capacity_floors.planned_receiver(receiver.flow);
+            let capacity = if image.sack_sender(receiver.flow).is_some() {
+                0
+            } else {
+                tcp_capacity_floors.planned_receiver(receiver.flow)
+            };
             let row = receiver_offset + local * TCP_RECEIVER_WORDS;
             let range_offset = next;
             next += capacity * TCP_RANGE_WORDS;
@@ -2785,6 +2793,10 @@ fn prepare_tcp_state(
         ),
         None => None,
     };
+    if let Some(start) = hpcc_offset.filter(|_| image.has_sack()) {
+        crate::device_sack::append(image, start, &mut state, tcp_capacity_floors);
+    }
+    debug_assert_eq!(state.len(), storage.total_words);
     Ok((
         state,
         TcpLayout {
@@ -3130,7 +3142,8 @@ impl CudaPlan {
                                         .unwrap_or(usize::MAX),
                                 );
                             }
-                            crate::DropMarkPolicy::EcnRamp(policy) => {
+                            crate::DropMarkPolicy::EcnRamp(policy)
+                            | crate::DropMarkPolicy::EcnRampAtDeparture(policy) => {
                                 queue_caps[slot] = crate::device_sizing::ecn_queue_packet_bound(
                                     aggregate_queue_packets[slot],
                                     policy,
@@ -3377,6 +3390,15 @@ impl CudaPlan {
             }
         }
         let observation_slots = checked_sum_usize(&observation_capacities, "observation slots")?;
+        crate::device_sizing::append_high_queues(
+            image,
+            &mut queue_caps,
+            &aggregate_queue_packets,
+            &minimum_queue_packet_bytes,
+            config.max_queue_packets_per_lp,
+            config.capacity_caps.queue_packets_per_lp,
+            config.capacity_floors.queue_packets_per_lp,
+        );
         let queue_slots = checked_sum_usize(&queue_caps, "queue slots")?;
         let (inbound, max_controllers) =
             crate::device_sizing::inbound_producers(image, notify.as_ref(), has_pfc, has_credit);
@@ -3430,7 +3452,11 @@ impl CudaPlan {
         let dimensions = crate::device_sizing::PlanDimensions {
             control: CONTROL_WORDS,
             params: partition.map_or(
-                if image.has_spray() || hpcc_region_plan.is_some() {
+                if image.trim_config().is_some() || image.marks_at_departure() {
+                    PARAM_SPRAY_OFFSET + 4
+                } else if image.has_sack() {
+                    PARAM_SPRAY_OFFSET + 2
+                } else if image.has_spray() || hpcc_region_plan.is_some() {
                     PARAM_SPRAY_OFFSET + 1
                 } else {
                     PARAM_STAGE_OFFSET + 1
@@ -3486,7 +3512,7 @@ impl CudaPlan {
         debug_assert_eq!(flow_rows.source_count(), sources);
         debug_assert_eq!(flow_rows.target_count(), targets);
         let mut fel_meta = vec![0_u64; node_count * ARENA_META_WORDS];
-        let mut queue_meta = vec![0_u64; node_count * QUEUE_META_WORDS];
+        let mut queue_meta = vec![0_u64; queue_caps.len() * QUEUE_META_WORDS];
         let fel_slots = assign_arena_offsets(&mut fel_meta, &fel_caps)?;
         assign_queue_offsets(&mut queue_meta, &queue_caps)?;
         let mut fel_records = zero_words(fel_slots, EVENT_WORDS)?;
@@ -3657,8 +3683,17 @@ impl CudaPlan {
                     node_state[base + 9] = state.departed_packets;
                     node_state[base + 10] = state.physical_switch;
                     if let Some(queue) = queue.filter(|_| plan_owns(ownership, slot)) {
-                        for payload in &queue.queue {
-                            let packet = packet_for(&initial_by_payload, *payload)?;
+                        if let Some(port) = queue.trim_state() {
+                            // Switches in this module never use the folded service clock.
+                            node_state[base + 6] = port.trimmed_packets;
+                        }
+                        for payload in queue.waiting() {
+                            let packet = packet_for(&initial_by_payload, payload)?;
+                            let ring = if queue.trim_state().is_some() && !packet.kind.is_data() {
+                                node_count + slot
+                            } else {
+                                slot
+                            };
                             let mut record = packet_record(packet);
                             record[4] = crate::device_pfc::packet_monitor(
                                 image,
@@ -3668,7 +3703,7 @@ impl CudaPlan {
                                 node.id,
                             );
                             record[10] |= crate::device_spray::encode_spray_bits(image, packet.id);
-                            push_queue(slot, record, true)?;
+                            push_queue(ring, record, true)?;
                         }
                         if let Some(payload) = queue.in_service {
                             let packet = packet_for(&initial_by_payload, payload)?;
@@ -3851,6 +3886,17 @@ impl CudaPlan {
             }
             params[PARAM_SPRAY_OFFSET] = spray_offset as u64;
         }
+        if let Some(trim) = image.trim_config() {
+            params.resize(PARAM_SPRAY_OFFSET + 1, NONE);
+            params.extend([
+                trim.size_bytes,
+                trim.trimmed_capacity_bytes,
+                trim.control_capacity_bytes,
+            ]);
+        } else if image.marks_at_departure() {
+            params.resize(PARAM_SPRAY_OFFSET + 1, NONE);
+            params.extend([0; 3]);
+        }
 
         let plan = Self {
             control,
@@ -3920,7 +3966,7 @@ fn add_flow_route_capacities(
         return;
     }
     let flow = &image.flows[flow_index];
-    for (link_id, target) in image.route_hops(flow, !packet_kind.is_data()) {
+    for (link_id, target) in image.route_hops(flow, !packet_kind.travels_forward()) {
         let target_slot = target.0 as usize;
         let burst = flow_link_fel_bound(
             image,
@@ -3948,9 +3994,13 @@ fn add_flow_route_capacities(
             let queue = image.switch_states[image.nodes[target_slot].state_slot as usize]
                 .queues
                 .first();
-            let contribution = if queue
-                .is_some_and(|queue| matches!(queue.drop_mark, crate::DropMarkPolicy::EcnRamp(_)))
-            {
+            let contribution = if queue.is_some_and(|queue| {
+                matches!(
+                    queue.drop_mark,
+                    crate::DropMarkPolicy::EcnRamp(_)
+                        | crate::DropMarkPolicy::EcnRampAtDeparture(_)
+                )
+            }) {
                 capacity_context.horizon_queue_packet_bound(
                     image,
                     flow_index,
@@ -4095,7 +4145,10 @@ fn derived_remote_capacities(
         // per-link charge for both data and feedback.
         let window = concurrency.and_then(|concurrency| concurrency.window_packets(index));
         for (packet_count, packet_kind) in route_counts(data_count, feedback_count) {
-            for link_id in image.link_union(flow, !packet_kind.is_data()).iter() {
+            for link_id in image
+                .link_union(flow, !packet_kind.travels_forward())
+                .iter()
+            {
                 let producer = image.links[link_id.0 as usize].source.0 as usize;
                 let bound = flow_link_round_bound(
                     image,
@@ -4426,7 +4479,7 @@ fn derived_channel_stream_capacities(
             if packet_count == 0 {
                 continue;
             }
-            for (link_id, target) in image.route_hops(flow, !packet_kind.is_data()) {
+            for (link_id, target) in image.route_hops(flow, !packet_kind.travels_forward()) {
                 let channel = channels.get(&(link_id, target)).copied().ok_or_else(|| {
                     CudaError::Validation(format!(
                         "no stream classification for link {link_id:?} to node {target:?}"
@@ -5144,7 +5197,9 @@ impl CudaBuffers {
         }
         let hpcc_offset = plan.hpcc_offset;
         if let Some(offset) = hpcc_offset {
-            plan.params.resize(PARAM_HPCC_OFFSET, NONE);
+            let sack = plan.tcp_state[offset] == 0;
+            plan.params
+                .resize(PARAM_HPCC_OFFSET + usize::from(sack), NONE);
             plan.params.push(offset as u64);
         }
         let round_capacity = plan.round_capacity;
@@ -5647,12 +5702,13 @@ impl CudaBuffers {
                 )
             },
         )?;
+        let queue_rows = crate::device_sizing::queue_rows(image);
         let queue_plan = arena_compaction_plan(
             "queue record",
             CompactionShape::Ring,
             EVENT_WORDS,
             live_plane(&planes, QUEUE_RECORDS_PLANE).len(),
-            node_count,
+            queue_rows,
             |lp| {
                 let base = lp * QUEUE_META_WORDS;
                 (
@@ -5834,11 +5890,15 @@ impl CudaBuffers {
             let base = lp * NODE_WORDS;
             let queue = read_queue(&queue_plan, lp, &queue_records);
             if has_spray {
-                let qbase = queue_plan.destination(lp);
-                for index in 0..queue_plan.count(lp) {
-                    let rec = read_record(&queue_records, qbase + index);
-                    if let Some(val) = crate::device_spray::decode_spray_bits(rec[10]) {
-                        live_spray_choices.insert(PayloadId(rec[7]), val);
+                let high = (node.kind == NodeKind::Switch && queue_rows > node_count)
+                    .then_some(node_count + lp);
+                for row in std::iter::once(lp).chain(high) {
+                    let qbase = queue_plan.destination(row);
+                    for index in 0..queue_plan.count(row) {
+                        let rec = read_record(&queue_records, qbase + index);
+                        if let Some(val) = crate::device_spray::decode_spray_bits(rec[10]) {
+                            live_spray_choices.insert(PayloadId(rec[7]), val);
+                        }
                     }
                 }
             }
@@ -6006,6 +6066,16 @@ impl CudaBuffers {
                     let state = &mut switch_states[node.state_slot as usize];
                     if let Some(switch_queue) = state.queues.first_mut() {
                         switch_queue.queue = queue.iter().map(|packet| packet.id).collect();
+                        if let Some(crate::SwitchLinkControl::Trim(port)) = &mut switch_queue.pfc {
+                            let row = node_count + lp;
+                            port.high.clear();
+                            for packet in read_queue(&queue_plan, row, &queue_records) {
+                                port.high.push_back(packet.id);
+                                resident.insert(packet.id, packet);
+                            }
+                            port.high_bytes = queue_meta[row * QUEUE_META_WORDS + 4];
+                            port.trimmed_packets = node_state[base + 6];
+                        }
                         switch_queue.in_service = service.map(|packet| packet.id);
                         switch_queue.tx_ready_pending = node_state[base + 3] != 0;
                         restore_device_scheduler(lp, image.seed, &scheduler_state, switch_queue)
@@ -6209,12 +6279,11 @@ impl CudaBuffers {
             // per-LP live prefixes, concatenated in LP order.
             for words in observed_words.as_chunks::<OBSERVED_WORDS>().0 {
                 let packet = decode_packet_words(words)?;
-                observed_packets
-                    .entry(packet.id)
-                    .and_modify(|existing: &mut PacketDescriptor| {
-                        crate::device_mechanism::merge_observed_packet(existing, packet);
-                    })
-                    .or_insert(packet);
+                crate::device_mechanism::merge_observed_packet(
+                    observed_packets.entry(packet.id).or_insert(packet),
+                    packet,
+                )
+                .map_err(|error| CudaError::Validation(error.to_string()))?;
             }
             let mut keyed_departures = Vec::with_capacity(departure_words.len() / DEPARTURE_WORDS);
             let mut keyed_arrivals = Vec::with_capacity(arrival_words.len() / ARRIVAL_WORDS);
@@ -6230,12 +6299,11 @@ impl CudaBuffers {
                 if has_spray {
                     spray_choices.extend(crate::device_spray::observed_choice(&packet, words[8]));
                 }
-                observed_packets
-                    .entry(packet.id)
-                    .and_modify(|existing| {
-                        crate::device_mechanism::merge_observed_packet(existing, packet);
-                    })
-                    .or_insert(packet);
+                crate::device_mechanism::merge_observed_packet(
+                    observed_packets.entry(packet.id).or_insert(packet),
+                    packet,
+                )
+                .map_err(|error| CudaError::Validation(error.to_string()))?;
                 keyed_departures.push((
                     key,
                     PacketDeparture {
@@ -6256,12 +6324,11 @@ impl CudaBuffers {
                 if has_spray {
                     spray_choices.extend(crate::device_spray::observed_choice(&packet, words[9]));
                 }
-                observed_packets
-                    .entry(packet.id)
-                    .and_modify(|existing| {
-                        crate::device_mechanism::merge_observed_packet(existing, packet);
-                    })
-                    .or_insert(packet);
+                crate::device_mechanism::merge_observed_packet(
+                    observed_packets.entry(packet.id).or_insert(packet),
+                    packet,
+                )
+                .map_err(|error| CudaError::Validation(error.to_string()))?;
                 keyed_arrivals.push((
                     key,
                     PacketArrivalObservation {

@@ -71,7 +71,7 @@ def CheckedRecord {T : Type} (II : scenario.compile.identities.Ids T) (ids : T)
     (p : Profile) (stamp : Stamp) (e : Edge)
     (s : Input) (w : Waits) (j : JoinTable) : Prop :=
   ∃ i d out mid,
-    scenario.compile.identities.record II ids s j = ok (.Ok (i,d),out) ∧
+    scenario.compile.identities.record II ids s none j = ok (.Ok (i,d),out) ∧
     forImport i = stageOf p stamp.collective_id e ∧ Stored idf w j out d ∧
     Scanned d.local j.val.length mid ∧ Scanned d.inbound mid out.val.length ∧
     (Imports p stamp.collective_id e i ∧ Indexed p q.hosts stamp.collective_id e i) ∧

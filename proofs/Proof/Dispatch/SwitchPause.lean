@@ -216,7 +216,7 @@ theorem step_lane {SPRAY : Bool} {x : Rust} {packet : image.PacketDescriptor} {e
     simp [alloc.vec.Vec.index] at read
     rw [← read]; rfl
   have plain : ∀ {b : Bool} {route : Slice event.LinkId} {i : U8} {c : Usize},
-      image.PacketKind.is_data packet.kind = ok b →
+      image.PacketKind.travels_forward packet.kind = ok b →
       route.val = (if b then f.route.val else f.reverse_route.val) →
       image.FlowDescriptor.packet_priority f packet.kind = ok i →
       lift (core.convert.num.FromUsizeU8.from i) = ok c →
@@ -438,6 +438,37 @@ theorem step_way {SPRAY : Bool} {x : Rust} {packet : image.PacketDescriptor} {eg
     obtain ⟨way, look', run⟩ := bound run
     exact ⟨way, by simpa only [decodes, ite_true] using look'⟩
 
+/-! A new PFC state changes no other part of the link control. -/
+
+theorem high_withPfc {control : Option image.SwitchLinkControl} {p : image.PfcQueueState} (which : pfcOf control = some p)
+    (p' : image.PfcQueueState) : high (withPfc control p') = high control := by
+  rcases control with _ | (_ | _ | _ | _ | _ | _ | _) <;> first | rfl | cases which
+
+theorem optionsOf_withPfc {control : Option image.SwitchLinkControl} {p : image.PfcQueueState} (which : pfcOf control = some p)
+    (p' : image.PfcQueueState) : optionsOf (withPfc control p') = optionsOf control := by
+  rcases control with _ | (_ | _ | _ | _ | _ | _ | _) <;> first | rfl | cases which
+
+theorem tuningOf_withPfc {q q' : image.SwitchQueueState} {p : image.PfcQueueState} (which : pfcOf q.pfc = some p)
+    (p' : image.PfcQueueState) (mark : q'.drop_mark = q.drop_mark := by rfl) (pfc : q'.pfc = withPfc q.pfc p' := by rfl) :
+    tuningOf q' = tuningOf q := by
+  unfold tuningOf
+  rw [mark, pfc]
+  revert which
+  rcases q.pfc with _ | (_ | _ | _ | _ | _ | _ | _) <;> intro which <;> first | rfl | cases which
+
+theorem compatible_withPfc {control : Option image.SwitchLinkControl} {p : image.PfcQueueState} (mix : SwitchArm.Compatible control)
+    (which : pfcOf control = some p) (p' : image.PfcQueueState) : SwitchArm.Compatible (withPfc control p') := by
+  rcases control with _ | (_ | _ | _ | _ | _ | _ | port) <;> try exact trivial
+  intro some'
+  exact absurd ((mix some').1.symm.trans which) nofun
+
+/-- PFC excludes a high FIFO. -/
+theorem high_pause {control : Option image.SwitchLinkControl} {p : image.PfcQueueState} (mix : SwitchArm.Compatible control)
+    (which : pfcOf control = some p) : high control = [] := by
+  rcases control with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _, _, _ | _⟩) <;> try rfl
+  · cases which
+  · exact absurd ((mix nofun).1.symm.trans which) nofun
+
 variable {H : Type} {sentBits : SentBits}
 
 /-- **What `serve_first` does**: the call of `serve` at a PFC port that serves its head. -/
@@ -447,7 +478,7 @@ theorem served_first {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : imag
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (read : x.switch_states.val[port.state_slot.val]? = some s) (lone : s.queues.val = [q])
     (zero : port.queue_slot.val = 0) (egress : q.egress_link = some port.egress_link)
-    (which : pfcOf q.pfc = some p) (known : Telemetric HPCC q.pfc) (unique : q.queue.contents.Nodup)
+    (low : high q.pfc = []) (which : pfcOf q.pfc = some p) (known : Telemetric HPCC q.pfc) (unique : q.queue.contents.Nodup)
     (named : (seenOf x q.queue.contents).map (fun x => x.map fun y => y.2.id.val) =
       (q.queue.contents.map (·.val)).map some)
     (lined : Lined x.image (orderAt x.switch_pfc_orders port.state_slot.val) cursor (seenOf x q.queue.contents))
@@ -463,7 +494,7 @@ theorem served_first {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : imag
         (openHeads via).owes R.rest (seenIn x R.queue) i parent)
       served := by
   intro R
-  have queueR : R.queue = q.queue.contents.map (·.val) := by simp [R, row, lone]
+  have queueR : R.queue = q.queue.contents.map (·.val) := by simp [R, row, lone, waits_low low]
   have queues : R.rest.queues = [erase q] := by simp [R, row, lone]
   have control : pfcOf (erase q).pfc = some p := (pfcOf_unrecorded q.pfc).trans which
   have seen : seenIn x R.queue = seenOf x q.queue.contents := by
@@ -526,6 +557,7 @@ theorem served_first {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : imag
       ok (.Ok packet, { x with packets := ps }) := by
     unfold scalar.TransitionState.start_transmission; rw [start, bind_ok]; rfl
   obtain ⟨e, stored, rfl, named', _, inv, table⟩ := begun store start'
+  have lengths := HostArm.begun_saved store start'
   kept run
   obtain ⟨r, step, run⟩ := bound run
   cases r with
@@ -606,16 +638,21 @@ theorem served_first {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : imag
     simp only [erase, unrecorded_withPfc]
   · change (drained via R.rest _ _ _).bind _ = _
     rw [out]; rfl
-  · exact { at' := at'
+  · have stays : waitingPackets { q with
+        pfc := withPfc q.pfc { p with ingresses := putPorts b1.ingresses }, queue := left
+        in_service := some payload, tx_ready_pending := false } = left.contents :=
+      waits_low ((high_withPfc which _).trans low)
+    exact { at' := by rw [waits_low low]; exact at'
             fits := by scalar_tac
-            left := rest
+            left := by rw [stays, waits_low low]; exact rest
+            options := optionsOf_withPfc which _, mark := rfl, tuned := tuningOf_withPfc which _, lengths := lengths
             busy := rfl, wake := rfl
             records := (withPfc_int which _).2, gauge := (withPfc_int which _).1
             states := by
               refine ⟨_, ?_, ?_, by rw [writeState2, writeState, List.set_set]⟩
               · rw [fresh2, putPfc']
               · rfl
-            bytes := ⟨v, b, b1.bytes, putByte b1.bytes, atBytes, by rw [zero] at atByte; exact atByte, less,
+            bytes := .inl ⟨low, v, b, b1.bytes, putByte b1.bytes, atBytes, by rw [zero] at atByte; exact atByte, less,
               by rw [writeByte, zero], writeBytes _⟩
             frame := ⟨_, _, _, _, _, rfl⟩
             orders := others

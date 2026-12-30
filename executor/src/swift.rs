@@ -723,6 +723,29 @@ pub const fn effective_cwnd_q16(sender: &SwiftGenerator) -> u64 {
     }
 }
 
+/// PLB uses the old windows and target but includes this ACK in the delay sample.
+/// Call only after Swift has accepted the feedback.
+pub(crate) fn plb_event(
+    before: &SwiftGenerator,
+    after: &SwiftGenerator,
+    table: &SwiftScaleTable,
+    kind: SwiftFeedbackKind,
+    header: SwiftAckHeader,
+) -> Option<crate::plb::AckEvent> {
+    if matches!(kind, SwiftFeedbackKind::ResourceNack)
+        || header.acknowledgment < before.snd_una
+        || header.acknowledgment >= before.total_bytes
+    {
+        return None;
+    }
+    Some(crate::plb::AckEvent {
+        packets_acked: div_ceil_u64(after.snd_una - before.snd_una, before.mtu_bytes),
+        smoothed_delay_ns: after.smoothed_delay_ns,
+        delay_target_ns: fabric_delay_target(before, table),
+        old_window_q16: effective_cwnd_q16(before),
+    })
+}
+
 /// Allowed packets in flight (`max(1, floor(effective_cwnd))`, Falcon §10.3.5).
 #[inline(always)]
 pub const fn allowed_packets(cwnd_q16: u64) -> u64 {

@@ -84,7 +84,8 @@ theorem prepare (static : StaticImageWellFormed image) (roles : InitialEventsRol
     (fallback : (n : NodeDescriptor) → RoleState S n.kind) :
     InitialMachine image (prepared image fallback) ∧
     Agrees image image.stateArena (prepared image fallback) := by
-  obtain ⟨_, ownership, _, unique, ordered, _, _, _, keys, _, stores, reserve, _⟩ := static
+  obtain ⟨_, ownership, _, unique, ordered, _, _, _, keys, _, stores, reserve,
+    _, _, _, _, _, _, copies⟩ := static
   have read (n : NodeDescriptor) (mem : n ∈ image.nodes) :
       stateAt? image n = some ((prepared image fallback).localState n) := by
     have bound := ownership.1 n mem
@@ -95,7 +96,7 @@ theorem prepare (static : StaticImageWellFormed image) (roles : InitialEventsRol
     · exact canonicalPending_insertEvents _ [] (by simp [CanonicalPending]) unique
         (by simp [FreshEventKeys])
   refine ⟨⟨canonical.symm, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-    fun n h => ⟨read n h, rfl⟩, ordered, unique, ?_, ?_, stores.1, ?_, ?_⟩, ?_⟩
+    fun n h => ⟨read n h, rfl⟩, ⟨ordered, unique, ?_, ?_, stores.1, ?_, ?_⟩, copies⟩, ?_⟩
   · intro key member
     obtain ⟨e, mem, rfl⟩ := List.mem_map.mp member
     obtain ⟨n, declared, origin⟩ := (keys e mem).2
@@ -104,7 +105,7 @@ theorem prepare (static : StaticImageWellFormed image) (roles : InitialEventsRol
       n, declared, origin.symm⟩
   · exact fun e h => ⟨List.mem_map.mpr ⟨e, h, rfl⟩, roles e h⟩
   · exact fun n h => stores.2 n h _ (read n h)
-  · simp [DescriptorListCoherent, prepared]
+  · simp [observedListCoherent_iff, prepared]
   · intro n h
     simpa only [stateAt?, list_get] using read n h
 

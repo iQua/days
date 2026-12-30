@@ -1,3 +1,4 @@
+import Proof.Dispatch.SackBoards
 import Proof.Dispatch.TcpAckStep
 import Proof.Dispatch.Armed
 import Proof.Dispatch.StagePair
@@ -57,9 +58,10 @@ theorem acked_swap {a : Raw} {seq : Nat} {timer old mid next sup : Option image.
 
 /-! ## The case -/
 
-/-- The packet is a TCP acknowledgment. -/
-def TcpAck (x : Rust) (_ : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
-  ∃ e header, packets x a.payload.val = some e ∧ e.descriptor.kind = .TcpAck header
+/-- The packet is a TCP acknowledgment, and its flow has no SACK row at this host. -/
+def TcpAck (x : Rust) (n : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
+  ∃ e header, packets x a.payload.val = some e ∧ e.descriptor.kind = .TcpAck header ∧
+    ∀ s, (states x.hosts)[n.state_slot.val]? = some s → sacked s.tcp_receivers e.descriptor.flow true = false
 
 /-- **What a TCP acknowledgment does to its host.** The sender takes it and may send, which is the plan `first`. If the last
     byte of a stage is acknowledged, the stages that wait for it count this (`PairStep`), before the sender sends. The
@@ -67,7 +69,8 @@ def TcpAck (x : Rust) (_ : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
 def tcpAckReplies (sent : Sent) : Replies (Role Kept)
   | .switch, _, _, _, _ => False
   | .host, input, a, plan, timer =>
-    ∃ packet header i gs note first b ms c, Credits (Brings sent) input a packet header i gs note first timer ∧
+    ∃ packet header i gs note first b ms c, sacked input.privateState.rest.state.tcp_receivers packet.flow true = false ∧
+      Credits (Brings sent) input a packet header i gs note first timer ∧
       PairStep input.privateState.rest.net packet (lastAck note header)
         ⟨gs, input.privateState.rest.state.stages, input.privateState.rest.state.next_payload_seq, i.index, noCauses, portIn input⟩ b ∧
       Ensues input.privateState.rest.net a.target a.key.time_ns
@@ -80,8 +83,8 @@ theorem tcp_ack_once {sent : Sent} {k input a plan plan' timer timer'} (one : tc
   cases k with
   | switch => exact one.elim
   | host =>
-    obtain ⟨packet, header, i, gs, note, first, b, ms, c, credits, ends, starts, rfl⟩ := one
-    obtain ⟨packet', header', i', gs', note', first', b', ms', c', credits', ends', starts', rfl⟩ := two
+    obtain ⟨packet, header, i, gs, note, first, b, ms, c, _, credits, ends, starts, rfl⟩ := one
+    obtain ⟨packet', header', i', gs', note', first', b', ms', c', _, credits', ends', starts', rfl⟩ := two
     obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ := Credits.once (fun _ _ _ a b => a.once b) credits credits'
     obtain rfl := ends.once ends'
     obtain ⟨rfl, rfl⟩ := starts.once starts'
@@ -96,16 +99,32 @@ theorem tcp_sender {DCTCP : Bool} {node : event.NodeId} {key : event.EventKey} {
   | Tcp t => exact ⟨t, rfl⟩
   | _ => simp [kind] at run
 
+/-- New packets without a record change nothing of what the queue shows. -/
+theorem shown_joined {α : Type} {old new : List Nat} {ps : List RustTime.image.PacketDescriptor} (f : Nat → Option α)
+    (perm : new.Perm (old ++ ps.map (·.id.val))) (blank : ∀ p ∈ ps, f p.id.val = none) :
+    (fun p => if p ∈ new then f p else none) = fun p => if p ∈ old then f p else none := by
+  funext p
+  by_cases was : p ∈ old
+  · rw [ite_eq_left was, ite_eq_left (perm.mem_iff.mpr (List.mem_append_left _ was))]
+  · rw [ite_eq_right was]
+    split
+    · rename_i now
+      obtain ⟨r, is, rfl⟩ := List.mem_map.mp ((List.mem_append.mp (perm.mem_iff.mp now)).resolve_left was)
+      exact blank r is
+    · rfl
+
 /-- The private state of a host after a call that rewrote one sender and the ledger of its flow. -/
 theorem rest_after {indices : List stage_index.HostStageSlot} {ledger ledger' : Ledger} {net : RustTime.image.SimulationImage}
     {slot : Nat} {s s' : RustTime.image.HostState} (queue : SwitchArm.shown (s'.queue.contents.map (·.val)) (recordsOf s'.pfc) =
       SwitchArm.shown (s.queue.contents.map (·.val)) (recordsOf s.pfc))
+    (options : SwitchArm.visible (s'.queue.contents.map (·.val)) (optionsOf s'.tcp_receivers) =
+      SwitchArm.visible (s.queue.contents.map (·.val)) (optionsOf s.tcp_receivers))
     (flows : ∀ id, (s'.generators.val.any fun g => decide (g.flow = id)) =
       s.generators.val.any fun g => decide (g.flow = id)) :
     (row sentBits indices ledger' net slot s').rest =
       { (row sentBits indices ledger net slot s).rest with
         state := erase s', segments := (TcpLedger.slice (sends s) ledger').entries } := by
-  simp only [row, queue, flows]
+  simp only [row, queue, options, flows]
   rfl
 
 /-- **The congestion control of each TCP sender is the one of its flow.** The validator checks
@@ -142,7 +161,7 @@ theorem Controlled.still {net : RustTime.image.SimulationImage} {x : Rust} (all 
 /-- **The arm for a TCP acknowledgment.** -/
 theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type}
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
@@ -166,14 +185,16 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
   have still := run.still there
   have ran' := ran
   obtain ⟨blank, empty, ran⟩ := routes ran
-  obtain ⟨e, header, stored, kind'⟩ := case
-  obtain ⟨flow, route, here, ran⟩ := tcp_ack_routed real.store stored kind' ran
+  obtain ⟨e, header, stored, kind', unlisted⟩ := case
+  obtain ⟨flow, route, ⟨hit, ran⟩ | ⟨_, here, ran⟩⟩ := tcp_ack_routed real.store stored kind' ran
+  · obtain ⟨h, there', yes⟩ := sacked_host real.whole hit
+    rw [unlisted h there'] at yes; cases yes
   obtain ⟨w, z, s, i, b, position, g, g', note, C, y1, out1, fills, act⟩ := credited real.whole real.store ran
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
   have brought' := (brought run there live.1 call stored).1
-  have packet := listed.packet (run.known there _ (factsOf e.descriptor)
-    (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl))
+  have whole : kindOf e.descriptor.kind ≠ .roceTrimmed := by rw [kind']; simp [kindOf]
+  have packet := listed.packet (run.known there _ _ (identity_whole stored whole))
   have feedback : (image.packetIdentity a.payload.val).kind = .feedback := by rw [packet]; simp [factsOf, kind', kindOf]
   have flowOf : (image.packetIdentity a.payload.val).flow = e.descriptor.flow.val := by rw [packet]; rfl
   have hostX := C.taken.host
@@ -242,32 +263,28 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
       p.id.val / image.nodes.length < s'.next_payload_seq.val := by rw [← nodes]; exact O.minted
   have pfc : s'.pfc = s.pfc := by rw [shape]
   -- A new id has no HPCC record, so the records of the queue stay.
-  have records : SwitchArm.shown (s'.queue.contents.map (·.val)) (recordsOf s'.pfc) =
-      SwitchArm.shown (s.queue.contents.map (·.val)) (recordsOf s.pfc) := by
+  have perm : (s'.queue.contents.map (·.val)).Perm (s.queue.contents.map (·.val) ++ ps.map (·.id.val)) := by
     have lined := O.joined fun o waits p is eq => by
       obtain ⟨home, low', _⟩ := O.minted p is
       exact absurd (older o waits (eq ▸ home)) (Nat.not_lt.mpr (eq ▸ low'))
-    have perm : (s'.queue.contents.map (·.val)).Perm (s.queue.contents.map (·.val) ++ ps.map (·.id.val)) := by
-      rw [show s'.queue.contents.map (·.val) = _ from congrArg Prod.fst lined]
-      exact line_perm (by simp)
-    funext p
-    unfold SwitchArm.shown
-    rw [pfc]
-    by_cases was : p ∈ s.queue.contents.map (·.val)
-    · rw [ite_eq_left was, ite_eq_left (perm.mem_iff.mpr (List.mem_append_left _ was))]
-    · rw [ite_eq_right was]
-      split
-      · rename_i now
-        obtain ⟨r, is, rfl⟩ := List.mem_map.mp ((List.mem_append.mp (perm.mem_iff.mp now)).resolve_left was)
-        have none' := run.blank there _ (new_id mem hostKind sync hostX ((minted r is).1.trans owner.symm)
-          (minted r is).2.1) _ mem
-        change HostArm.held x (descriptor n) r.id.val = none at none'
-        unfold HostArm.held at none'
-        rw [show (descriptor n).kind = .host from hostKind] at none'
-        dsimp only at none'
-        rw [show (states x.hosts)[(descriptor n).stateSlot]? = some s from hostX] at none'
-        exact none'
-      · rfl
+    rw [show s'.queue.contents.map (·.val) = _ from congrArg Prod.fst lined]
+    exact line_perm (by simp)
+  have unmarked : ∀ r ∈ ps, recordIn (recordsOf s.pfc) r.id.val = none ∧ replyIn (optionsOf s.tcp_receivers) r.id.val = none := by
+    intro r is
+    have none' : HostArm.held x (descriptor n) r.id.val = (none, none) :=
+      run.blank there _ (new_id mem hostKind sync hostX ((minted r is).1.trans owner.symm) (minted r is).2.1) _ mem
+    unfold HostArm.held at none'
+    rw [show (descriptor n).kind = .host from hostKind] at none'
+    dsimp only at none'
+    rw [show (states x.hosts)[(descriptor n).stateSlot]? = some s from hostX] at none'
+    exact Prod.mk.inj none'
+  have records : SwitchArm.shown (s'.queue.contents.map (·.val)) (recordsOf s'.pfc) =
+      SwitchArm.shown (s.queue.contents.map (·.val)) (recordsOf s.pfc) := by
+    rw [pfc]; exact shown_joined (recordIn (recordsOf s.pfc)) perm fun r is => (unmarked r is).1
+  have tables : s'.tcp_receivers = s.tcp_receivers := by rw [shape]
+  have options : SwitchArm.visible (s'.queue.contents.map (·.val)) (optionsOf s'.tcp_receivers) =
+      SwitchArm.visible (s.queue.contents.map (·.val)) (optionsOf s.tcp_receivers) := by
+    rw [tables]; exact shown_joined (replyIn (optionsOf s.tcp_receivers)) perm fun r is => (unmarked r is).2
   have writes : s'.generators.val = s.generators.val.set position.val g2 := by rw [O.sender]; simp
   have sel : s'.roce_selective = s.roce_selective := by rw [shape]
   have flow3 : g2.flow = g.flow := flow2.trans kept
@@ -309,12 +326,6 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
     rw [O.moved.hosts, List.getElem?_set_self (List.getElem?_eq_some_iff.mp hostX).1]
   have index1 : (indices y1.hosts)[n.state_slot.val]? = some i' := by
     rw [O.moved.slots, List.getElem?_set_self (List.getElem?_eq_some_iff.mp C.slot).1]
-  have perm : (s'.queue.contents.map (·.val)).Perm (s.queue.contents.map (·.val) ++ ps.map (·.id.val)) := by
-    have lined := O.joined fun o waits p is eq => by
-      obtain ⟨home, low', _⟩ := O.minted p is
-      exact absurd (older o waits (eq ▸ home)) (Nat.not_lt.mpr (eq ▸ low'))
-    rw [show s'.queue.contents.map (·.val) = _ from congrArg Prod.fst lined]
-    exact line_perm (by simp)
   have supplied := (supplied_start mem hostKind begin'.nodes begin'.small begin'.lone sync still hostX C.slot).moved O.moved O.holds.store sel K
     C.keyed O.sorted fun o waits home => by
       rcases List.mem_append.mp (perm.mem_iff.mp (List.mem_map_of_mem (f := fun o : event.PayloadId => o.val) waits)) with was | new
@@ -326,7 +337,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
   obtain ⟨c, ms, q, last, S⟩ := stages_started supplied own host1 index1 (stage_releases act)
   have T := S.ends host1 index1
   have rests := rest_after (sentBits := sentBits) (indices := indices y1.hosts) (ledger := x.tcp_sent_segments)
-    (ledger' := y1.tcp_sent_segments) (net := x.image) (slot := n.state_slot.val) (s := s) (s' := s') records
+    (ledger' := y1.tcp_sent_segments) (net := x.image) (slot := n.state_slot.val) (s := s) (s' := s') records options
     (flows_of C.generator O.sender flow3)
   have single := OneSender.single begin'.lone
   have distinct0 := given.distinct still inside
@@ -341,8 +352,17 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
   have F : FirstPart SPRAY x y1 n.state_slot.val a s s' i' ps [] :=
     { host := hostX, moved := O.moved, slot := index1, calm := by rw [shape]; exact ⟨rfl, rfl⟩, grows := O.grows
       stock := ⟨_, O.ends, O.holds.entered, O.joined⟩, answers := by simp
+      lengths := fun p stored => by
+        rw [O.holds.lengths]
+        by_cases new : p ∈ ps.map (·.id.val)
+        · obtain ⟨r, is, rfl⟩ := List.mem_map.mp new
+          have none' := (O.holds.fresh r is).1
+          have other : packets w r.id.val = packets x r.id.val :=
+            drop_other O.ends (differs _ (O.minted r is).1 (O.minted r is).2.1)
+          rw [saved_absent none', saved_absent (other ▸ none')]
+        · exact C.taken.lengths p (O.holds.kept p (fun r is eq => new (eq ▸ List.mem_map_of_mem (f := fun r : RustTime.image.PacketDescriptor => r.id.val) is)) ▸ stored)
       own := fun p is => .inr ((O.own p is).imp_right id), notes := notes
-      paths := (DrawnAll.kept O.paths still.choosing (fun _ => False.elim) (by simp) : DrawnAll SPRAY x w [] []).more (begin'.sprayer.steers still) C.taken.net O.injects
+      paths := (DrawnAll.kept O.paths still.choosing (fun _ => False.elim) (by simp) : DrawnAll SPRAY x w [] [] _).more (begin'.sprayer.steers still) C.taken.net O.injects
         (fun p now was => (stored_at _ p).mpr (O.stays p ((stored_at _ p).mp now) ((stored_at _ p).mp was)))
         (fun p is => run.unnoted there _ (.inl (new_id mem hostKind sync hostX ((minted p is).1.trans owner.symm) (minted p is).2.1))) O.holds.distinct }
   -- The protocol.
@@ -358,6 +378,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
         show first.wake = s'.tx_ready_pending from O.wake.symm]
       unfold TcpBurst.portOf
       rw [sends_same fixed, show s'.in_service = s.in_service by rw [shape]]
+      simp only [first, advances, erase, scores_withoutOptions]
       rfl
     unfold boardAfter boardOf
     rw [port, stages2]
@@ -368,7 +389,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
   have follows := S.follows
   rw [O.moved.others.2.1, own, ← board] at follows
   have does : replies .host input a (withStarts first i c ms) (freed note) :=
-    includes ⟨e.descriptor, header, i, _, note, first, b, ms, c, O.step, ends, follows, rfl⟩
+    includes ⟨e.descriptor, header, i, _, note, first, b, ms, c, (sacked_withoutOptions ..).trans (unlisted s hostX), O.step, ends, follows, rfl⟩
   -- Stages start only if the last byte is acknowledged. Then the sender has begun, and has no timer.
   have over : ms ≠ [] → t2.next_sequence.val ≠ 0 ∧ t2.active_timer = none := by
     intro some'
@@ -422,6 +443,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
       (fun entry inside => flow3 ▸ T.begun distinct1 own2 kind2 over entry inside) ?_ (fun seq => ?_) fun some' => now.trans (by rw [(over some').2]; rfl))
     minted (fun p is => sized _ (Segments.fits still single hostX logs p is)) (by simp) (by simp) (fun m _ p => .inl ?_) ?_
     (ends := some .Feedback) (logged := ⟨e, stored, O.books⟩) (now := issues_due)
+    (names := fun o inside wake => .inl (show _ ∈ (TcpBurst.portOf (sends s') y1 s').queue.1 by rw [line]; exact O.step.names o inside wake)) (trimmed := untrimmed stored whole (by simp)) (silenced := by simp)
   · unfold issues at is
     rcases List.mem_append.mp is with is | is
     · obtain ⟨t, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp is)
@@ -429,6 +451,9 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
     · obtain ⟨t, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp is)
       exact ⟨own.symm, .inl rfl⟩
   · refine Keeps'.renewed (x := x) (port := (boardOf x s i noCauses).port) K C.slot index1 rfl rfl sel (by rw [shape]; rfl) ⟨by rw [shape], fun _ => by rw [shape]⟩ (ids := fun old k inside => ?_)
+      (agreed := fun old => by
+        rw [tables, writes]
+        exact Boarded.write old C.generator (fixed2.trans fixed1) fun _ _ => .inr (mine ▸ unsacked_sender (unlisted s hostX)))
     rw [show s'.generators.val = _ from writes] at inside
     rcases List.mem_or_eq_of_mem_set inside with there | rfl
     · exact (old k there).later O.grows
@@ -441,7 +466,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
   · rw [now, armed_row]
     refine Eq.mpr (congrArg (Swap _ _ · _ _ _) ((armed_lookup distinct0 C.generator).trans before')) ?_
     exact acked_swap takes times
-  · exact held_host hostX O.moved.hosts O.moved.others.2.2.1 fun _ _ => by rw [pfc]
+  · exact held_host hostX O.moved.hosts O.moved.others.2.2.1 (fun _ _ => by rw [pfc]) fun _ _ => by rw [tables]
   · intro R N l
     have rest : N.rest.after i' c = first.rest.after i c := by
       rw [show N.rest = _ from rests]; rfl

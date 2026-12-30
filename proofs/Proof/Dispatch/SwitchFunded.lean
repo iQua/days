@@ -131,12 +131,13 @@ theorem credit_wakes {x y : Rust} {node : RustTime.image.NodeDescriptor} {a : ev
       scalar.pfc.egress.Suffix.emit (.Wake next) a s.next_origin_seq before = ok (.Ok (), last, out) ∧
       y = { x with switch_states := states } ∧ states.val = x.switch_states.val.set slot.val s' ∧
       s' = { s with queues := s'.queues, next_origin_seq := last } ∧
-      s'.queues.val = [{ q with tx_ready_pending := q.tx_ready_pending || next.isSome }] := by
+      s'.queues.val = [{ q with tx_ready_pending := q.tx_ready_pending || next.isSome }] ∧
+      ∀ id, next = some id → id = a.payload ∨ id ∈ q.queue.contents := by
   cases wake with
   | None =>
     cases same run
     obtain ⟨long, eq⟩ := List.getElem?_eq_some_iff.mp read
-    exact ⟨s.next_origin_seq, x.switch_states, s, rfl, rfl, by rw [← eq, List.set_getElem_self], rfl, by simp [rings, lone]⟩
+    exact ⟨s.next_origin_seq, x.switch_states, s, rfl, rfl, by rw [← eq, List.set_getElem_self], rfl, by simp [rings, lone], nofun⟩
   | Direct =>
     dsimp only at run
     obtain ⟨⟨s1, put⟩, readState, run⟩ := bound run
@@ -152,7 +153,7 @@ theorem credit_wakes {x y : Rust} {node : RustTime.image.NodeDescriptor} {a : ev
       have t := asks rfl
       rw [lone, show { q with tx_ready_pending := q.tx_ready_pending || _ } = q from by
         rw [show (q.tx_ready_pending || (rings .Direct a c q.scheduler (seenOf x q.queue.contents)).isSome) =
-          q.tx_ready_pending from by rw [t]; rfl]]⟩
+          q.tx_ready_pending from by rw [t]; rfl]], fun _ is => .inl (Option.some.inj is).symm⟩
   | Select =>
     dsimp only at run
     obtain ⟨⟨r, z, sent⟩, claim, run⟩ := bound run
@@ -162,13 +163,13 @@ theorem credit_wakes {x y : Rust} {node : RustTime.image.NodeDescriptor} {a : ev
     · failed run
     cases same run
     obtain ⟨free, open'⟩ := idle rfl
-    obtain ⟨next, last, states, s', chosen, emit, yEq, wrote, shape, queues⟩ :=
+    obtain ⟨next, last, states, s', chosen, emit, yEq, wrote, shape, queues, waits⟩ :=
       claimed read lone first which free open' store named claim
     have token : rings .Select a c q.scheduler (seenOf x q.queue.contents) = next := by
       have := congrArg (Option.map tokenOf) chosen
       rw [Option.map_map, show tokenOf ∘ UScalar.val = id from funext token_val, Option.map_id, id_eq] at this
       exact this.symm
-    refine ⟨last, states, s', ?_, yEq, wrote, shape, ?_⟩
+    refine ⟨last, states, s', ?_, yEq, wrote, shape, ?_, fun id is => .inr (waits id (by rwa [token] at is))⟩
     · rw [token]; exact emit
     · rw [token, queues, open', Bool.false_or]
 

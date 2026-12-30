@@ -12,7 +12,7 @@ open Aeneas Aeneas.Std Result RustTime DispatchProof
 open DispatchProof.Start (bound same slice_at slice_val isTcpData tokenOf)
 open DispatchProof.HostArm (kindOf)
 
-variable {HPCC SPRAY SWIFT : Bool} {im : image.SimulationImage} {last : DispatchProof.Accept.Notes} {p : Packet}
+variable {HPCC SPRAY SWIFT TRIM : Bool} {im : image.SimulationImage} {last : DispatchProof.Accept.Notes} {p : Packet}
 
 /-- The LP where the timer packet `p` of flow `f` fires: the target for the drain timer of Swift, and otherwise the source. -/
 def ownerOf (p : Packet) (f : image.FlowDescriptor) : event.NodeId := match p.kind with
@@ -24,12 +24,12 @@ theorem timer_kind : isTimer p = true ↔ kindOf p.kind = .rocePacingTimer := by
   cases p.kind <;> simp [kindOf]
 
 /-- The number of a flow is its place. -/
-theorem flows_dense (a : Accept.Accepted HPCC SPRAY SWIFT im last) (i : Nat) (w : image.FlowDescriptor) (at' : im.flows.val[i]? = some w) : w.id.val = i := by
+theorem flows_dense (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) (i : Nat) (w : image.FlowDescriptor) (at' : im.flows.val[i]? = some w) : w.id.val = i := by
   obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp at'
   simpa [slice_val, eq] using flow_ids_dense a.flowIds i (by simpa [slice_val] using inside)
 
 /-- Two flows with one number are one flow. -/
-theorem flow_once (a : Accept.Accepted HPCC SPRAY SWIFT im last) {f g : image.FlowDescriptor} (one : f ∈ im.flows.val) (two : g ∈ im.flows.val) (eq : f.id = g.id) : f = g := by
+theorem flow_once (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) {f g : image.FlowDescriptor} (one : f ∈ im.flows.val) (two : g ∈ im.flows.val) (eq : f.id = g.id) : f = g := by
   obtain ⟨i, hi⟩ := List.getElem?_of_mem one
   obtain ⟨j, hj⟩ := List.getElem?_of_mem two
   have : i = j := by rw [← flows_dense a i f hi, ← flows_dense a j g hj, eq]
@@ -37,7 +37,7 @@ theorem flow_once (a : Accept.Accepted HPCC SPRAY SWIFT im last) {f g : image.Fl
   exact Option.some.inj (hi.symm.trans hj)
 
 /-- Each host state of the image belongs to an LP. -/
-theorem host_node (a : Accept.Accepted HPCC SPRAY SWIFT im last) {i : Nat} {h : image.HostState} (at' : im.host_states.val[i]? = some h) :
+theorem host_node (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) {i : Nat} {h : image.HostState} (at' : im.host_states.val[i]? = some h) :
     ∃ n ∈ im.nodes.val, n.kind = .Host ∧ n.state_slot.val = i := by
   obtain ⟨_, P⟩ := a.passed
   have inside := (P.exact.1.2 i).mpr (List.getElem?_eq_some_iff.mp at').1
@@ -82,7 +82,7 @@ theorem drain_of (vetted : OnSpec.Vetted im) {s : image.HostState} (mem : s ∈ 
   | true => exact ⟨d, md, id, (by cases k : d.kind <;> rw [k] at kind <;> exact nomatch same kind), flow⟩
 
 /-- **Each timer packet of the image is named by a host.** -/
-theorem named (a : Accept.Accepted HPCC SPRAY SWIFT im last) (mem : p ∈ im.initial_packets.val) (is : isTimer p = true) : ∃ k, TokenAt im k p.id := by
+theorem named (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) (mem : p ∈ im.initial_packets.val) (is : isTimer p = true) : ∃ k, TokenAt im k p.id := by
   obtain ⟨f, id, owns⟩ := a.packets.owned p mem (timer_kind.mp is)
   have host : ∀ h ∈ im.host_states.val, hostTokens h p.id → ∃ k, TokenAt im k p.id := by
     intro h mh names
@@ -113,7 +113,7 @@ theorem named (a : Accept.Accepted HPCC SPRAY SWIFT im last) (mem : p ∈ im.ini
       exact sender found fun g is => by simp [tokenOf, is, owns]
 
 /-- **The host that names a timer packet** is the one where the packet fires. -/
-theorem home_of (a : Accept.Accepted HPCC SPRAY SWIFT im last) (mem : p ∈ im.initial_packets.val) {k : Nat} (at' : TokenAt im k p.id) :
+theorem home_of (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) (mem : p ∈ im.initial_packets.val) {k : Nat} (at' : TokenAt im k p.id) :
     ∃ n f, im.nodes.val[k]? = some n ∧ f ∈ im.flows.val ∧ f.id = p.flow ∧ n.id = ownerOf p f := by
   obtain ⟨_, P⟩ := a.passed
   obtain ⟨n, h, here, host, slot, names⟩ := at'
@@ -146,7 +146,7 @@ theorem home_of (a : Accept.Accepted HPCC SPRAY SWIFT im last) (mem : p ∈ im.i
     exact ⟨f, here, by simpa [slice_val] using List.mem_of_getElem? read, label.trans flow.symm, by simp only [ownerOf, kind]; exact target.symm⟩
 
 /-- **One host names a timer packet.** -/
-theorem named_once (a : Accept.Accepted HPCC SPRAY SWIFT im last) (mem : p ∈ im.initial_packets.val) {j k : Nat} (one : TokenAt im j p.id) (two : TokenAt im k p.id) : j = k := by
+theorem named_once (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) (mem : p ∈ im.initial_packets.val) {j k : Nat} (one : TokenAt im j p.id) (two : TokenAt im k p.id) : j = k := by
   obtain ⟨_, P⟩ := a.passed
   obtain ⟨m, f, hm, mf, idf, ownf⟩ := home_of a mem one
   obtain ⟨n, g, hn, mg, idg, owng⟩ := home_of a mem two

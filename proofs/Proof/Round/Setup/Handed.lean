@@ -10,11 +10,11 @@ packet be in one place only, so a packet that no event brings and that waits now
 namespace SetupProof
 
 open Aeneas Aeneas.Std Result RustTime DispatchProof RoundProof RoundProof.Opening
-open DispatchProof.Start (bound same slice_at slice_val isTcpData imported placed Loose)
+open DispatchProof.Start (bound same slice_at slice_val isTcpData seeding imported placed Loose)
 open DispatchProof.HostArm (kindOf)
 open LocalProof (home)
 
-variable {H M : Type} {P : fel.PendingHeap H} {F : fel.TimerMap M} {HPCC SPRAY SWIFT : Bool} {im : image.SimulationImage} {last : DispatchProof.Accept.Notes} {toks : Tokens} {p : Packet} {n : Node}
+variable {H M : Type} {P : fel.PendingHeap H} {F : fel.TimerMap M} {HPCC SPRAY SWIFT TRIM : Bool} {im : image.SimulationImage} {last : DispatchProof.Accept.Notes} {toks : Tokens} {p : Packet} {n : Node}
   {k : Nat} {q : PacketId}
 
 private theorem mem_vals {l : List PacketId} : q.val ∈ l.map (·.val) ↔ q ∈ l :=
@@ -50,7 +50,7 @@ theorem targets_iff {e : Raw} (here : im.nodes.val[k]? = some n) : targets im k 
   simp [targets, here, eq_comm]
 
 /-- **How an LP uses a packet** of an accepted image: an event brings it, it waits at the LP, or the LP transmits it. A pending end of a transmission is one of a packet in transmission there. -/
-theorem uses_cases (a : Accept.Accepted HPCC SPRAY SWIFT im last) (here : im.nodes.val[k]? = some n) {u : Use} (use : uses im k q u) :
+theorem uses_cases (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) (here : im.nodes.val[k]? = some n) {u : Use} (use : uses im k q u) :
     (∃ e ∈ im.initial_events.val, e.target = n.id ∧ (e.kind = .RemoteArrival ∨ e.kind = .PacketArrival ∨ e.kind = .PacingTimer) ∧ e.payload = q) ∨ q.val ∈ waitsAt im n ∨ q ∈ sendsAt im n := by
   obtain ⟨_, V⟩ := a.passed
   rcases use with ⟨e, listed, target, kept, id, rfl⟩ | ⟨_, m, at', names⟩
@@ -85,18 +85,12 @@ theorem uses_sending (here : im.nodes.val[k]? = some n) (sends : q ∈ sendsAt i
 
 /-! ## The packets on a wire -/
 
-theorem waits_placed (waits : q.val ∈ waitsAt im n) : q ∈ placed im := by
-  unfold waitsAt at waits
-  unfold placed
-  simp only [List.mem_append, List.mem_flatMap]
-  cases kind : n.kind <;> rw [kind] at waits <;> dsimp only at waits
-  · cases at' : im.host_states.val[(home n).val]? <;> rw [at'] at waits
-    · cases waits
-    · exact .inl (.inr ⟨_, List.mem_of_getElem? at', List.mem_append_left _ (mem_vals.mp waits)⟩)
-  · cases at' : im.switch_states.val[(home n).val]? <;> rw [at'] at waits
-    · cases waits
-    · obtain ⟨u, port, inside⟩ := List.mem_flatMap.mp waits
-      exact .inr ⟨_, List.mem_of_getElem? at', List.mem_flatMap.mpr ⟨u, port, List.mem_append_left _ (mem_vals.mp inside)⟩⟩
+/-- The placement scan skips the high FIFO. The validator excludes TCP data there. -/
+theorem waits_placed (raised : Start.Raised im) (mem : p ∈ im.initial_packets.val) (tcp : isTcpData p = true)
+    (waits : p.id.val ∈ waitsAt im n) : p.id ∈ placed im := by
+  rcases Start.held_placed (q := p) (d := n) (held_at.mpr (.inl ⟨rfl, waits⟩)) with on | ⟨s, ms, u, mu, high⟩
+  · exact on
+  · cases tcp.symm.trans (raised s ms u mu p mem high)
 
 theorem sends_placed (sends : q ∈ sendsAt im n) : q ∈ placed im := by
   unfold sendsAt at sends
@@ -114,7 +108,7 @@ theorem sends_placed (sends : q ∈ sendsAt im n) : q ∈ placed im := by
       exact .inr ⟨_, List.mem_of_getElem? at', List.mem_flatMap.mpr ⟨u, port, List.mem_append_right _ (by simp [busy])⟩⟩
 
 /-- A TCP segment that an LP uses is on a wire. A pacing timer never names one (`senders::tick`). -/
-theorem used_placed (a : Accept.Accepted HPCC SPRAY SWIFT im last) (here : im.nodes.val[k]? = some n) (mem : p ∈ im.initial_packets.val) (tcp : isTcpData p = true) {u : Use}
+theorem used_placed (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) (here : im.nodes.val[k]? = some n) (mem : p ∈ im.initial_packets.val) (tcp : isTcpData p = true) {u : Use}
     (use : uses im k p.id u) : p.id ∈ placed im := by
   obtain ⟨_, V⟩ := a.passed
   rcases uses_cases a here use with ⟨e, listed, _, kind, id⟩ | waits | sends
@@ -128,13 +122,13 @@ theorem used_placed (a : Accept.Accepted HPCC SPRAY SWIFT im last) (here : im.no
       cases List.inj_on_of_nodup_map V.packets md mem (congrArg UScalar.val (id'.trans id))
       unfold validate.senders.tick at run
       cases is : p.kind <;> simp [isTcpData, is, image.PacketKind.is_timer_token] at tcp run
-  · exact waits_placed waits
+  · exact waits_placed V.stands.raised mem tcp waits
   · exact sends_placed sends
 
 /-! ## What the loader keeps for the whole run -/
 
 /-- **A pinned packet goes nowhere**: it waits in no queue, and no event brings it. -/
-theorem pins_loose (a : Accept.Accepted HPCC SPRAY SWIFT im last) (mem : p ∈ im.initial_packets.val) (pins : Pins im (uses im) toks p k) : Loose im p := by
+theorem pins_loose (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) (mem : p ∈ im.initial_packets.val) (pins : Pins im (uses im) toks p k) : Loose im p := by
   obtain ⟨_, V⟩ := a.passed
   cases pins with
   | timer is j named at' => exact V.token_loose mem (timer_kind.mp is)
@@ -159,7 +153,7 @@ theorem pins_placed (tcp : isTcpData p = true) (pins : Pins im (uses im) toks p 
     · exact sends_placed (names_serves.mp names)
 
 /-- **In a run with spraying only hosts pin packets.** A switch would pin a packet in transmission whose arrival is not among the events. -/
-theorem pins_host (a : Accept.Accepted HPCC SPRAY SWIFT im last) (names : ∀ q (j : Usize), (q, j) ∈ toks.entries → TokenAt im j.val q)
+theorem pins_host (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) (names : ∀ q (j : Usize), (q, j) ∈ toks.entries → TokenAt im j.val q)
     (here : im.nodes.val[k]? = some n) (pins : Pins im (uses im) toks p k) : n.kind = .Host := by
   obtain ⟨_, V⟩ := a.passed
   have sent : ∀ {j : Nat} {m : Node}, im.nodes.val[j]? = some m → p.id ∈ sendsAt im m → ∃ i, uses im i p.id .Waits := fun at' sends => by
@@ -188,9 +182,9 @@ theorem pins_host (a : Accept.Accepted HPCC SPRAY SWIFT im last) (names : ∀ q 
       cases List.inj_on_of_nodup_map V.ids mm (List.mem_of_getElem? here) (congrArg UScalar.val (id.trans source.2.symm))
       exact kind
 
-/-- The segments of a share are those of the flows that start at the host. -/
-theorem seeds_of (a : Accept.Accepted HPCC SPRAY SWIFT im last) (here : im.nodes.val[k]? = some n) (host : n.kind = .Host) :
-    (im.initial_packets.val.filter fun p => isTcpData p && sourceAt im p.flow k) = seeds im n := by
+/-- The segments of a share are those of the flows that start at the host and whose sender has no SACK row. -/
+theorem seeds_of (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) (here : im.nodes.val[k]? = some n) (host : n.kind = .Host) :
+    (im.initial_packets.val.filter fun p => seeding im p && sourceAt im p.flow k) = seeds im n := by
   unfold seeds
   refine List.filter_congr fun p _ => ?_
   congr 1
@@ -208,7 +202,7 @@ theorem seeds_of (a : Accept.Accepted HPCC SPRAY SWIFT im last) (here : im.nodes
 
 /-- **The loader gives each worker what `Handed` lists.** `shares` are the shares of the LPs in the order of the image. `resident`, `pin` and `segments` read them for a node. `left` are the packets that
     go nowhere in the serial engine. -/
-theorem handed_of (a : Accept.Accepted HPCC SPRAY SWIFT im last) {left : Nat → Prop}
+theorem handed_of (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) {left : Nat → Prop}
     (stays : ∀ d ∈ imported im, (left d.id.val ↔ Loose im d)) (names : ∀ q (j : Usize), (q, j) ∈ toks.entries → TokenAt im j.val q) (all : ∀ k q, TokenAt im k q → ∃ j : Usize, (q, j) ∈ toks.entries)
     {resident : Node → List Packet} {pin : Node → Nat → Prop} {segments : Node → Slice Packet}
     (given : ∀ n ∈ im.nodes.val, ∃ (k : Nat) (s : cpu.start.Share H M), im.nodes.val[k]? = some n ∧ Share P F im toks k s ∧ resident n = s.packets.entries.map (·.2) ∧

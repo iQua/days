@@ -30,7 +30,7 @@ image_tables
 
 /-! ## The start and the two steps -/
 
-evaluation start.state := started compiled using [started]
+evaluation start.state := started compiled using [started, Cloned.copiedControl]
 evaluation start.out := loaded compiled using [loaded, heap, timers, Lists.storage, drain_lit, place_cons, place_nil, Lists.same, Lists.copy]
 literal start.children := (alloc.vec.Vec.new _ : Children)
 literal start.requests := (alloc.vec.Vec.new _ : Timers)
@@ -48,7 +48,7 @@ theorem ran (marks : Mark) : Ran (HPCC := true) false compiled 500#u64 marks sta
     (.step two.time_eq (by decide) two.popped_eq two.target_eq two.shown_eq two.taken_eq rfl two.out_eq (by simp [records, two.rest, two.children, vec_lit])
       (.stop rest_eq (by decide)))
 
-theorem accepts : Accepted true false false compiled written := accepted_with noted_at (imagePath_off rfl) (.off rfl)
+theorem accepts : Accepted true false false false compiled written := accepted_with noted_at (imagePath_off rfl) (.off rfl)
 
 /-- **A run that meets every premise of `accepted_run` and of `accepted_on_spec`.** It has two steps, one for each event, and both theorems
     hold for it. -/

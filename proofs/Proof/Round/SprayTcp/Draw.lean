@@ -36,15 +36,10 @@ theorem drawn_eq : spray.select_permute compiled.seed 8877935141253032688#u64 2#
 
 /-- The second packet takes path 1. The parameters of the epoch are in the cache now. -/
 theorem drawn_next : spray.select_permute compiled.seed 8877935141253032688#u64 2#u32 1#u64 ⟨0#u64, 0#u32, true, true⟩ = ok (some (1#u32, 2#u64), ⟨0#u64, 0#u32, true, true⟩) := by
-  have some' : ¬(2#u32 = 0#u32) := by decide
-  have next : U64.checked_add 1#u64 1#u64 = some 2#u64 := by decide
-  have none' : ¬(2#u32 ≤ 1#u32) := by decide
-  have d : UScalar.cast .U64 2#u32 = 2#u64 := by decide
-  have quotient : (1#u64 / 2#u64 : Result U64) = ok 0#u64 := by evaluate
-  have rest : (1#u64 % 2#u64 : Result U64) = ok 1#u64 := by evaluate
-  have word : UScalar.cast .U32 1#u64 = 1#u32 := by decide
-  have at' : spray.permute_in_epoch 2#u32 0#u32 true 1#u32 = ok 1#u32 := by evaluate
-  simp only [spray.select_permute, spray.cached_permute, spray.cached_epoch_params, none', some', ite_false, ite_true, lift, bind_ok, next, d, quotient, rest, word, at', Std.uncurry_apply_pair]
+  have cached (seed key : U64) :
+      spray.cached_epoch_params seed key 2#u32 0#u64 ⟨0#u64, 0#u32, true, true⟩ =
+        ok ((0#u32, true), ⟨0#u64, 0#u32, true, true⟩) := rfl
+  compute [cached]
 
 open Lean Meta Simp in
 /-- Where a step draws one of these choices, its arguments are evaluated first. A call whose arguments are not known yet stays as it is. -/

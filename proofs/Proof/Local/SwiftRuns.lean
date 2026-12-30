@@ -48,12 +48,12 @@ def swift : image.SimulationImage := { net with stop_time_ns := 1000000#u64, hos
 /-- The table of the sender. Its scale is zero. -/
 def scales : swift.SwiftScaleTable := ⟨Array.repeat 130#usize 0#u64⟩
 
-def token' : scalar.ResidentPacket := ⟨⟨7#u64, 0#u64, 0#u64, false, .SwiftPacingTimer⟩, none, 0#u64, false⟩
-def data (time : Option U64) : scalar.ResidentPacket := ⟨⟨8#u64, 1#u64, 1000#u64, false, .SwiftData ⟨0#u64, 5000#u64, false, true⟩⟩, time, 0#u64, false⟩
-def waits : scalar.ResidentPacket := ⟨⟨9#u64, 0#u64, 1000#u64, false, .SwiftData ⟨1000#u64, 0#u64, false, false⟩⟩, some 5000#u64, 0#u64, false⟩
+def token' : scalar.ResidentPacket := ⟨⟨7#u64, 0#u64, 0#u64, false, .SwiftPacingTimer⟩, none, 0#u64, 0#u32, false⟩
+def data (time : Option U64) : scalar.ResidentPacket := ⟨⟨8#u64, 1#u64, 1000#u64, false, .SwiftData ⟨0#u64, 5000#u64, false, true⟩⟩, time, 0#u64, 0#u32, false⟩
+def waits : scalar.ResidentPacket := ⟨⟨9#u64, 0#u64, 1000#u64, false, .SwiftData ⟨1000#u64, 0#u64, false, false⟩⟩, some 5000#u64, 0#u64, 0#u32, false⟩
 /-- It acknowledges 1,000 bytes. The receiver kept the packet for 1,000 ns. -/
-def answer (time : Option U64) : scalar.ResidentPacket := ⟨⟨10#u64, 0#u64, 64#u64, false, .SwiftAck ⟨1000#u64, 5000#u64, 2305843009213694952#u64⟩⟩, time, 0#u64, false⟩
-def comes (time : Option U64) : scalar.ResidentPacket := ⟨⟨11#u64, 0#u64, 1000#u64, false, .Data⟩, time, 0#u64, false⟩
+def answer (time : Option U64) : scalar.ResidentPacket := ⟨⟨10#u64, 0#u64, 64#u64, false, .SwiftAck ⟨1000#u64, 5000#u64, 2305843009213694952#u64⟩⟩, time, 0#u64, 0#u32, false⟩
+def comes (time : Option U64) : scalar.ResidentPacket := ⟨⟨11#u64, 0#u64, 1000#u64, false, .Data⟩, time, 0#u64, 0#u32, false⟩
 
 def z (h : image.HostState) : scalar.TransitionState := { state .Full none (.TableSwift ⟨⟨vec [h, w₁] (by simp), vec [listed 0#u64, listed 1#u64]⟩, vec [vec [some scales], vec [none]]⟩)
   [switch 1#u64 none, switch 2#u64 none] [vec [0#u64], vec [0#u64]] [token', data (some 4000#u64), waits, answer (some 4000#u64), comes (some 4000#u64)]
@@ -92,8 +92,8 @@ theorem reserved : ~~~4611686018427387903#u64 = 13835058055282163712#u64 := by a
 
 scoped macro "swift_runs" : tactic => `(tactic| runs [alloc.vec.Vec.new, low1, low2, low4, low8, low16, low56, low61, low62, reserved])
 
-scoped notation "swiftly" => scalar.TransitionState.dispatch_swift_selected
-scoped notation "commonly" => scalar.TransitionState.dispatch_selected false false
+scoped notation "swiftly" => scalar.TransitionState.dispatch_swift_selected false false
+scoped notation "commonly" => scalar.TransitionState.dispatch_selected false false false
 
 /-- What host 0 has in service. -/
 def sending (l : scalar.TransitionState) : Option ℕ := (seats l.hosts 0).bind fun s => s.1.in_service.map (·.val)

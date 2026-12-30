@@ -31,9 +31,9 @@ def Rested (im : Image) : Prop :=
       | some x => validate.selective.unreleased g r x = ok (.Ok ())) ∧
     ∀ q, g.kind = .Hpcc q → validate.hpcc.unreleased g q = ok true
 
-/-- **`senders::awake` accepted each data and each feedback packet**, with the sender of its flow and the stage of that sender. -/
+/-- **`senders::awake` accepted each data packet, also one that a port has cut, and each feedback packet**, with the sender of its flow and the stage of that sender. -/
 def Awake (im : Image) : Prop :=
-  ∀ q ∈ im.initial_packets.val, (image.PacketKind.is_data q.kind = ok true ∨ image.PacketKind.is_feedback q.kind = ok true) →
+  ∀ q ∈ im.initial_packets.val, (image.PacketKind.travels_forward q.kind = ok true ∨ image.PacketKind.is_feedback q.kind = ok true) →
     ∀ s ∈ im.host_states.val, ∀ (i : Nat) g stage, s.generators.val[i]? = some g → s.stages.val[i]? = some stage → g.flow = q.flow →
       validate.senders.awake q g.kind stage = ok true
 

@@ -22,6 +22,6 @@ def written : Notes where
 notes_are written
 table_checks
 
-theorem accepts : Accepted false false true compiled written := accepted_with noted_at (imagePath_off rfl) (.off rfl)
+theorem accepts : Accepted false false true false compiled written := accepted_with noted_at (imagePath_off rfl) (.off rfl)
 
 end DispatchProof.Accept.Swift.Whole

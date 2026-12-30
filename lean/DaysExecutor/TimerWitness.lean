@@ -57,7 +57,7 @@ private theorem replayAssumptions : ReplayAssumptions image transition := by
   · unfold UniqueNodeIds
     decide
   · intro p
-    exact ⟨by simp [image, packet]; split <;> simp_all, rfl⟩
+    refine ⟨?_, rfl, ?_⟩ <;> simp [image, packet] <;> split <;> simp_all
   · rintro n e s left right ⟨_, _, _, rfl⟩ ⟨_, _, _, rfl⟩
     rfl
   · rintro n e s result ⟨_, _, _, rfl⟩ child hm
@@ -66,7 +66,7 @@ private theorem replayAssumptions : ReplayAssumptions image transition := by
   · rintro n e s result ⟨_, rfl, _, rfl⟩ child hm
     obtain rfl := List.mem_singleton.mp hm
     decide
-  · rintro n e s result ⟨rfl, _, _, rfl⟩
+  · rintro n e s result ⟨rfl, rfl, _, rfl⟩
     decide
   · rintro n e s result ⟨rfl, rfl, _, rfl⟩
     decide
@@ -91,7 +91,6 @@ private local instance (k : NodeKind) (e : EventKind) : Decidable (roleSupports 
 private theorem start_valid : PostExchangeStart image start := by
   refine ⟨fun _ _ => rfl, ?_, ?_⟩
   · unfold MachineWellFormed CanonicalPending DescriptorStoreCoherent DescriptorStoreSorted
-      DescriptorListCoherent
     decide
   · unfold RoundReferencesHeld
     decide
@@ -99,7 +98,6 @@ private theorem start_valid : PostExchangeStart image start := by
 private theorem finish_valid : PostExchangeStart image finish := by
   refine ⟨fun _ _ => rfl, ?_, ?_⟩
   · unfold MachineWellFormed CanonicalPending DescriptorStoreCoherent DescriptorStoreSorted
-      DescriptorListCoherent
     decide
   · unfold RoundReferencesHeld
     decide
@@ -228,7 +226,7 @@ theorem roce_ack_replay :
       (projectRunResult image scalar).observedPackets = [(packet 1).toDescriptor false] ∧
       (projectRunResult image scalar).arrivals = [⟨1, 544048, .feedback⟩]) := by
   have hinit : InitialMachine image initial := by
-    refine ⟨by decide, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_, start_valid.2.1⟩
+    refine ⟨by decide, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_, start_valid.2.1, trivial⟩
     intro n hn
     rcases List.mem_cons.mp hn with rfl | ht
     · exact ⟨rfl, rfl⟩

@@ -44,6 +44,8 @@ pub enum SprayMode {
     Permute = 1,
     Ecmp = 2,
     Feedback = 3,
+    /// Only flows with PLB use the fabric. Other flows keep their declared routes.
+    Static = 4,
 }
 
 /// Immutable per-scenario spraying configuration.
@@ -57,6 +59,15 @@ pub struct SprayConfig {
     pub saturated_pct: u8,
     /// Positive penalty hold duration in nanoseconds for `Feedback`; `0` otherwise.
     pub hold_ns: u64,
+}
+
+impl SprayConfig {
+    pub const STATIC: Self = Self {
+        mode: SprayMode::Static,
+        entropy_count: 0,
+        saturated_pct: 0,
+        hold_ns: 0,
+    };
 }
 
 /// Structured fabric geometry supported by per-packet spraying.
@@ -150,22 +161,83 @@ impl SprayFeedbackState {
 }
 
 /// Per-flow spraying metadata and checkpointed ordinal / feedback state.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct SprayFlowState {
     pub flow_key: u64,
-    pub routed: bool,
     /// Host state slot (`0..host_states.len()`) of the flow's source host.
     pub src_slot: u32,
     /// Host state slot (`0..host_states.len()`) of the flow's target host.
     pub dst_slot: u32,
     /// Zero-based committed physical send ordinal `j`.
     pub send_ordinal: u64,
-    /// Present iff `routed && config.mode == SprayMode::Feedback`.
+    /// Only sprayed flows with feedback keep a FIFO.
     pub feedback: Option<SprayFeedbackState>,
+    /// Only labelled flows keep round counters and a directional reply key.
+    pub plb: Option<Box<crate::plb::PlbFlow>>,
+}
+
+// The representation of a flow without PLB is part of its fingerprint.
+impl std::fmt::Debug for SprayFlowState {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut row = fmt.debug_struct("SprayFlowState");
+        row.field("flow_key", &self.flow_key)
+            .field("routed", &self.routed())
+            .field("src_slot", &self.src_slot)
+            .field("dst_slot", &self.dst_slot)
+            .field("send_ordinal", &self.send_ordinal)
+            .field("feedback", &self.feedback);
+        if let Some(plb) = &self.plb {
+            row.field("plb", plb);
+        }
+        row.finish()
+    }
 }
 
 impl SprayFlowState {
-    /// Hash the original endpoints first. The same rank visits the switches in reverse.
+    /// A fabric path connects distinct hosts. Static rows carry two zero slots.
+    pub const fn routed(&self) -> bool {
+        self.src_slot != self.dst_slot
+    }
+
+    /// The actual links, in transmission order, for an immutable packet choice.
+    #[allow(clippy::question_mark)]
+    #[inline(always)]
+    pub(crate) fn path(
+        &self,
+        fabric: &SprayFabric,
+        mode: SprayMode,
+        seed: u64,
+        reply: bool,
+        value: u32,
+    ) -> Option<DecodedPath> {
+        if let Some(labelled) = &self.plb {
+            let pair = crate::plb::PlbPair {
+                seed,
+                data_key: self.flow_key,
+                feedback_key: labelled.feedback_key,
+                src_slot: self.src_slot,
+                dst_slot: self.dst_slot,
+            };
+            return crate::plb::path_of_label(fabric, pair, reply, value);
+        }
+        let Some(rank) = choice_to_rank(
+            fabric.kind,
+            fabric.param_a,
+            fabric.param_b,
+            mode,
+            seed,
+            self.flow_key,
+            fabric.host_switch[self.src_slot as usize],
+            fabric.host_switch[self.dst_slot as usize],
+            value,
+        ) else {
+            return None;
+        };
+        let (src, dst) = self.slots(reply);
+        decode_path_links(fabric, src, dst, rank)
+    }
+
+    /// Reverse the endpoints for replies.
     pub fn slots(&self, reply: bool) -> (usize, usize) {
         let (src, dst) = (self.src_slot as usize, self.dst_slot as usize);
         if reply { (dst, src) } else { (src, dst) }
@@ -181,7 +253,7 @@ pub struct SprayPacketChoice {
 }
 
 /// Complete immutable + initial mutable spraying state attached to `SimulationImage`
-/// only when `[routing] policy = "Spray"` is enabled (`None` on static images).
+/// when a flow uses a label or spraying.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SprayImage {
     pub config: SprayConfig,
@@ -265,7 +337,7 @@ pub const fn flow_key(
 #[inline(always)]
 pub const fn config_valid(cfg: SprayConfig) -> bool {
     match cfg.mode {
-        SprayMode::Random | SprayMode::Permute => {
+        SprayMode::Static | SprayMode::Random | SprayMode::Permute => {
             cfg.entropy_count == 0 && cfg.hold_ns == 0 && cfg.saturated_pct == 0
         }
         SprayMode::Ecmp => {
@@ -378,6 +450,7 @@ pub const fn candidate_count(
 #[inline(always)]
 pub const fn choice_domain(cfg: SprayConfig, m: u32) -> u32 {
     match cfg.mode {
+        SprayMode::Static => 0,
         SprayMode::Random | SprayMode::Permute => m,
         SprayMode::Ecmp | SprayMode::Feedback => cfg.entropy_count,
     }
@@ -599,6 +672,7 @@ pub const fn choice_to_rank(
     choice: u32,
 ) -> Option<u32> {
     match mode {
+        SprayMode::Static => None,
         SprayMode::Random | SprayMode::Permute => {
             let m = candidate_count(kind, param_a, param_b, src_sw, dst_sw);
             if choice < m { Some(choice) } else { None }

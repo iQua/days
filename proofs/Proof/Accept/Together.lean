@@ -29,26 +29,29 @@ theorem durations : Durations compiled := by
 
 /-- **An image for which `whole_run` has its premises about the image is accepted**, if the calls of `Accepted` that the
     premises do not list returned too. The main lane proved the premises of two such images. -/
-theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off : im.spray = none) (p : Admissible HPCC SPRAY SWIFT im) {claimed : List (Nat × Nat × Nat)}
+theorem accepted_of {HPCC SPRAY SWIFT TRIM : Bool} {im : Image} {last : Notes} (off : im.spray = none) (p : Admissible HPCC SPRAY SWIFT im) {claimed : List (Nat × Nat × Nat)}
     (watching : Watching im claimed) (listened : Listened im) (received : Attended im) (carded : Carded im) (vetted : OnSpec.Vetted im) (constants : OnSpec.ConstantsAll im)
     (shaped : Shaped im) (depending : Depending im) (rested : Rested im) (awake : Awake im) (timed : Timed im) (numbered : Numbered im)
     (durations : Durations im) (flows : RoutedBy im) (packets : Noted im last)
-    (answered : Answered im)
+    (answered : Answered im) (links : validate.structure.links im.nodes.deref im.links.deref = ok (.Ok ()))
+    (trimmed : ∃ config, Trimmed im config) (queued : Queued im) (sacked : Sacked im) (labelled : Labelled im)
     (alone : ∃ used, validate.hpcc.alone im = ok (.Ok used)) (tokened : Start.Tokened im) (hears : Hears im) (ticked : Ticked im) (paused : Paused im)
-    (unstarted : Unstarted im) (attempted : Attempted im) (recorded : Recorded im) (plain : Plain im) (replied : Replied im) (driven : ∃ h, scalar.handlers im = ok h ∧ flagsOf h = (HPCC, SPRAY, SWIFT))
+    (unstarted : Unstarted im) (attempted : Attempted im) (recorded : Recorded im) (kept : Kept im) (own_origins : Local im) (crossed : Crossed im (imagePath im)) (plain : Plain im) (replied : Replied im) 
+    (driven : ∃ h options, scalar.handlers im = ok h ∧ scalar.port_options im = ok options ∧ flagsOf options h = (HPCC, SPRAY, SWIFT, TRIM))
     (questioned : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, Questioned im.stop_time_ns s.roce_selective g)
     (typed : Typed im) (streamed : Streamed im) (swifts : Swifts im) (metered : Metered im) (calm : ∀ q ∈ im.initial_packets.val, ∀ h, HostArm.kindOf q.kind ≠ .pfc h)
-    (hpcc : HPCC = true → OnSpec.HpccChecked im := by exact nofun) : Accepted HPCC SPRAY SWIFT im last := by
+    (hpcc : HPCC = true → OnSpec.HpccChecked im := by exact nofun) : Accepted HPCC SPRAY SWIFT TRIM im last := by
   have screened : Screened HPCC SPRAY im := by
     cases SWIFT with
     | false => exact p.toScreened
-    | true => obtain ⟨rfl, rfl, p⟩ := p; exact p.toScreened
+    | true => obtain ⟨rfl, p⟩ := p; exact p.toScreened
   exact { screened, watching with
-    flows, packets, received, carded, vetted, constants, shaped, depending, rested, awake, timed, numbered, durations, answered, alone, tokened, hears, ticked, paused, unstarted, attempted, recorded, plain, replied, driven, typed, streamed, swifts, metered
-    arrivals := arrivals_of screened.lanes screened.stands calm
+    flows, packets, received, carded, vetted, constants, shaped, depending, rested, awake, timed, numbered, durations, answered, alone, tokened, hears, ticked, paused, unstarted, attempted, recorded, kept, plain, replied, driven, typed, streamed, swifts, metered, links, trimmed, sacked, labelled
+    arrivals := arrivals_of screened.lanes screened.stands calm queued own_origins crossed
     heard := listened
     asked := questioned
     bound := screened.bound.toBounded
+    clocked := ⟨screened.paced.stamped, screened.paced.first⟩
     sets := fun s ms q mq p is => (screened.bound.paused s ms q mq p is).sets
     ports := screened.homed
     hpcc := fun on => hpcc (by simpa using screened.flag.symm.trans on)
@@ -60,8 +63,12 @@ theorem accepted_of {HPCC SPRAY SWIFT : Bool} {im : Image} {last : Notes} (off :
 set_option hygiene false in
 /-- `scalar::handlers` returns for the image, with the flags of the run. -/
 macro "handlers_chosen" : tactic => `(tactic| (
-  refine ⟨?chosen, ?run, ?flags⟩
+  refine ⟨?chosen, ?options, ?run, ?ports, ?flags⟩
   case run => compute [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]; rfl
+  case ports =>
+    compute [core.slice.Slice.first, core.option.Option.Insts.CoreOpsTry_traitTry.branch,
+      core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual]
+    rfl
   case flags => rfl))
 
 set_option hygiene false in
@@ -70,6 +77,7 @@ macro "accepted_with" packets:term:max paths:term:max spraying:term:max : term =
     finite := by rw [U64.max_eq]; decide
     nodeIds := node_ids
     linkIds := link_ids
+    links := links_ok
     flowIds := flow_ids
     packetIds := packet_ids
     slots := slots
@@ -109,22 +117,26 @@ macro "accepted_with" packets:term:max paths:term:max spraying:term:max : term =
     tokened := tokened
     hears := hears
     recorded := recorded
+    kept := kept
     plain := plain
     replied := replied
     durations := durations
     answered := answered
     ticked := ticked
-    arrivals := by rw [show imagePath compiled = fun _ => none from $paths]; exact arrivals_of lanes stands calm
+    arrivals := by rw [show imagePath compiled = fun _ => none from $paths]; exact arrivals_of lanes stands calm queued own_origins crossed
     tables := tables
     reserved := reserved
-    paced := paced
+    clocked := clocked
     ranked := ranked
     policy := policy
     paused := paused
-    sprayed := $spraying })
+    sprayed := $spraying
+    trimmed := trimmed
+    sacked := sacked
+    labelled := labelled })
 
 set_option hygiene false in
-/-- `∃ last, Accepted _ false false compiled last`, from the facts of the open namespace. -/
+/-- `∃ last, Accepted _ false false false compiled last`, from the facts of the open namespace. -/
 macro "accepted" : tactic => `(tactic| (
   obtain ⟨last, packets⟩ := noted
   exact ⟨last, accepted_with packets (imagePath_off rfl) (.off rfl)⟩))

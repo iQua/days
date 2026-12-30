@@ -117,6 +117,8 @@ theorem admitted_credits {e : event.Event} {packet : image.PacketDescriptor} {ac
     refine ⟨rfl, ?_, rfl, rfl, rfl⟩
     cases same open'
     exact alloc.vec.Vec.ext _ _ rfl
+  | High => cases same run
+  | Trim => cases same run
   | Enqueue | Mark =>
     obtain ⟨⟨watch, write⟩, look, run⟩ := bound run
     dsimp only at run
@@ -197,7 +199,7 @@ theorem billed_keeps {monitors after : alloc.vec.Vec image.CreditIngressState} {
 
 theorem credit_shown (q : image.SwitchQueueState) : image.SwitchQueueState.credit_state q = ok (creditOf q.pfc) := by
   unfold image.SwitchQueueState.credit_state image.SwitchLinkControl.credit_in
-  rcases q.pfc with _ | (_ | _ | _ | _ | _) <;> rfl
+  rcases q.pfc with _ | (_ | _ | _ | _ | _ | _ | _) <;> rfl
 
 /-- **An idle port wakes for the packet that its discipline picks**, if the credits pay for it. -/
 theorem claimed {x y : Rust} {node : image.NodeDescriptor} {a : event.Event} {slot zero : Usize}
@@ -212,7 +214,7 @@ theorem claimed {x y : Rust} {node : image.NodeDescriptor} {a : event.Event} {sl
       scalar.pfc.egress.Suffix.emit (.Wake next) a s.next_origin_seq before = ok (.Ok (), last, out) ∧
       y = { x with switch_states := states } ∧ states.val = x.switch_states.val.set slot.val s' ∧
       s' = { s with queues := s'.queues, next_origin_seq := last } ∧
-      s'.queues.val = [{ q with tx_ready_pending := next.isSome }] := by
+      s'.queues.val = [{ q with tx_ready_pending := next.isSome }] ∧ ∀ id, next = some id → id ∈ q.queue.contents := by
   unfold scalar.switch.TransitionState.switch_credit_claim_and_emit at run
   obtain ⟨s1, look, run⟩ := bound run
   obtain rfl : s = s1 := Option.some.inj (read.symm.trans (looked look))
@@ -232,7 +234,7 @@ theorem claimed {x y : Rust} {node : image.NodeDescriptor} {a : event.Event} {sl
   rcases run with ⟨next, rfl, run⟩ | ⟨_, rfl, run⟩
   swap
   · failed run
-  have chosen := paid choose store named
+  obtain ⟨chosen, waits⟩ := paid_queued choose store named
   obtain ⟨⟨s2, putState⟩, readState, run⟩ := bound run
   obtain ⟨atState, writeState⟩ := taken readState
   obtain rfl : s = s2 := Option.some.inj (read.symm.trans atState)
@@ -249,7 +251,7 @@ theorem claimed {x y : Rust} {node : image.NodeDescriptor} {a : event.Event} {sl
   have run := same run
   simp only [Prod.mk.injEq] at run
   obtain ⟨rfl, rfl, rfl⟩ := run
-  exact ⟨_, last, _, _, chosen, sends, rfl, writeState _, rfl, by simp [writeQueue, lone, first]⟩
+  exact ⟨_, last, _, _, chosen, sends, rfl, writeState _, rfl, by simp [writeQueue, lone, first], waits⟩
 
 /-! ## The decision -/
 

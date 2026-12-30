@@ -123,7 +123,7 @@ pub struct EcnRampPolicy {
     pub pmax_denominator: u64,
 }
 
-/// Admission and marking, evaluated exactly once on switch enqueue.
+/// Queue capacity is tested on arrival. The ramp runs at the selected mark point.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum DropMarkPolicy {
     /// Tail drop at the queue's packet capacity (`SwitchQueueState::queue_capacity_packets`).
@@ -131,6 +131,8 @@ pub enum DropMarkPolicy {
     TailDrop,
     /// ECN marking on the ramp, with tail drop at its byte capacity (`crate::ecn_ramp`).
     EcnRamp(EcnRampPolicy),
+    /// Same capacity and draw, using the bytes behind the packet at service start.
+    EcnRampAtDeparture(EcnRampPolicy),
 }
 
 impl WfqSchedulerState {

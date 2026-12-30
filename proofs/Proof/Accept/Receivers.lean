@@ -64,6 +64,13 @@ theorem Serves.kind {g : image.FlowGeneratorState} {table : validate.senders.Gen
   unfold validate.senders.GeneratorTransport.serves at run
   cases table <;> cases kind : g.kind <;> cases staged <;> cases transport <;> simp_all [Speaks]
 
+/-! ## The sender of a selective pair -/
+
+/-- **`GeneratorTransport::serves` accepted the sender of each selective record** as one of RoCE. -/
+def Kept (im : Image) : Prop :=
+  ∀ s ∈ im.host_states.val, ∀ state, s.roce_selective = some state → ∀ r ∈ state.senders.val,
+    ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = r.flow ∧ Serves g .Roce
+
 /-! ## One receiver of a flow -/
 
 theorem hears_target {flows : Slice image.FlowDescriptor} {owner : event.NodeId} {id : event.FlowId}
@@ -87,6 +94,14 @@ theorem hears_target {flows : Slice image.FlowDescriptor} {owner : event.NodeId}
 theorem ascends_less {last id : event.FlowId} (run : validate.senders.ascends (some last) id = ok true) : last.val < id.val := by
   unfold validate.senders.ascends at run
   simpa [UScalar.lt_equiv] using run
+
+/-- **The flows of a table of receivers ascend**, if `senders::ascends` accepted each of them after the one before it. -/
+theorem ascends_all {flows : List event.FlowId} (each : ∀ (i : Nat) flow, flows[i]? = some flow →
+    validate.senders.ascends (if i = 0 then none else flows[i - 1]?) flow = ok true) : flows.Pairwise fun a b => a.val < b.val := by
+  refine List.IsChain.pairwise (List.isChain_iff_getElem.mpr fun i low => ?_)
+  have := each (i + 1) _ (List.getElem?_eq_getElem low)
+  simp only [Nat.add_one_ne_zero, ↓reduceIte, Nat.add_sub_cancel, List.getElem?_eq_getElem (show i < flows.length by omega)] at this
+  exact ascends_less this
 
 /-- **No host sends a flow that it receives.** -/
 theorem Hears.sided (h : Hears im) (hosts : Slots.Exact .Host im.nodes.val im.host_states.val.length) (sends : Sends im) :

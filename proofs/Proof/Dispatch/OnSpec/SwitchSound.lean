@@ -24,23 +24,6 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {a : Raw} {seq : U64} {m
   {req : Option scalar.SupersededTimer} {id slot : Nat} {input : RoleState Rows .switch} {res : TransitionResult Rows .switch}
   {h : model.TransitionHandler}
 
-/-- A service changes the scheduler and no link control. -/
-theorem Chosen.pfc {q after : image.SwitchQueueState} {allowed : image.PacketDescriptor → Bool} {waiting : List Seen} {id : Nat}
-    (chosen : Chosen q allowed waiting id after) : after.pfc = q.pfc := by
-  unfold Chosen at chosen
-  split at chosen <;> first
-    | rw [chosen.2]
-    | (obtain ⟨_, _, _, _, _, rfl⟩ := chosen; rfl)
-
-/-- An arrival changes the scheduler and no link control. -/
-theorem Placed.pfc {net : image.SimulationImage} {q after : image.SwitchQueueState} {waiting : List Seen}
-    {packet : image.PacketDescriptor} {now : U64} {place : Nat} (placed : Placed net q after waiting packet now place) :
-    after.pfc = q.pfc := by
-  unfold Placed at placed
-  split at placed <;> first
-    | rw [placed.2]
-    | (obtain ⟨_, _, _, rfl, _⟩ := placed; rfl)
-
 /-- The kinds of a port. -/
 theorem kinds (off : r.HPCC = false) (kept : Kept) : Plain r.HPCC kept ∨ Metered r.HPCC kept ∨ Funded r.HPCC kept := by
   unfold Plain Metered Funded
@@ -128,15 +111,10 @@ theorem Monitored.step {net : image.SimulationImage} (off : r.HPCC = false) (por
       rw [uncontrolled which] at this
       cases this
     rcases kinds off input.privateState.rest with plain | plain | plain
-    · obtain ⟨q, _, _, _, _, _, _, one, _, _, _, _, _, does⟩ := switch_takes port plain call
-      split at does
-      · obtain ⟨_, after, _, _, placed, _, _, _, eq⟩ := does
-        refine old.same (by rw [eq]) fun q' one' => ⟨q, one, fun p' is => ⟨p', ?_, fun good => good⟩⟩
-        rw [eq] at one'
-        obtain rfl := List.singleton_inj.mp one'
-        rwa [placed.pfc] at is
-      · obtain ⟨_, _, _, eq⟩ := does
-        exact old.same (by rw [eq]) fun q' one' => ⟨q', by rwa [eq] at one', fun p' is => ⟨p', is, fun good => good⟩⟩
+    · obtain ⟨net', moves⟩ := (switch_takes port plain call).pfc
+      refine old.same net' fun q' one' => ?_
+      obtain ⟨q, one, kept⟩ := moves q' one'
+      exact ⟨q, one, fun p' is => ⟨p', kept ▸ is, fun good => good⟩⟩
     · obtain ⟨q, p, _, _, _, _, _, _, _, small, _, _, _, p', one, which, _, _, _, _, _, _, _, moved, _, does⟩ :=
         metered_takes port plain classes old.2 (fun time packet came header kind => frame ⟨time, packet, header, came, kind⟩) call
       have done : ∀ {after : image.SwitchQueueState}, res.nextState.privateState.rest.net = input.privateState.rest.net →
@@ -192,7 +170,11 @@ theorem monitored_of {B : model.TransitionHandler → Body Rows} {im : image.Sim
       cases none'
       refine checked.paused _ (List.getElem_mem inside') q0 (by rw [first]; exact List.mem_singleton_self _) p ?_
       rw [← which, same.1]
-      exact (pfcOf_unrecorded _).symm
+      change _ = pfcOf (unrecorded (q0.pfc.map Cloned.copiedControl))
+      rw [pfcOf_unrecorded]
+      cases q0.pfc with
+      | none => rfl
+      | some c => cases c <;> rfl
   · intro f mem old
     obtain ⟨member, h, a, mark, seq, rows, req, parent, _, called, _⟩ := run.loop.called f mem
     obtain ⟨x, s, sync, pending, eq⟩ := run.shown f mem

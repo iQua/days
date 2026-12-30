@@ -37,7 +37,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::scenario::workload::{Transport, Workload};
+use crate::scenario::workload::{OperationKind, Rendezvous, Transport, Workload};
 use crate::topos::config::SpectrumXConfig;
 use crate::topos::rail::{RailTopology, ServerLocality};
 use crate::utils::sha256::sha256_hex;
@@ -74,6 +74,7 @@ struct AicbTable {
     fidelity: String,
     expert_routing: String,
     imbalanced: Option<ImbalancedTable>,
+    rendezvous: Option<Box<Rendezvous>>,
     simai: SimaiTable,
 }
 
@@ -446,7 +447,7 @@ pub fn prepare(path: &Path, text: &str) -> Result<PreparedScenario, AicbError> {
     let plan = plan_schedule(&trace, &groups, &options, &bounds)
         .map_err(|error| prefixed(error, "the AICB trace"))?;
     let transport = simai_transport(&fabric);
-    let workload = lower_plan(
+    let mut workload = lower_plan(
         &plan,
         &groups,
         expert_routing,
@@ -455,6 +456,22 @@ pub fn prepare(path: &Path, text: &str) -> Result<PreparedScenario, AicbError> {
         transport,
     )?;
 
+    if let Some(table) = &aicb.rendezvous {
+        let mut applied = false;
+        for op in &mut workload.operations {
+            if let OperationKind::Collective(c) = &mut op.kind {
+                let hosts = &workload.groups[op.group];
+                if hosts.windows(2).all(|p| locality.same_server(p[0], p[1])) {
+                    continue;
+                }
+                c.rendezvous = Some(table.clone());
+                applied = true;
+            }
+        }
+        if !applied {
+            return Err(invalid("rendezvous needs a network collective"));
+        }
+    }
     let text =
         render_scenario(&table, duration, &fabric).map_err(|error| invalid(error.to_string()))?;
     let stage = &plan.stages[0];
@@ -508,7 +525,7 @@ pub fn prepare(path: &Path, text: &str) -> Result<PreparedScenario, AicbError> {
             .iter()
             .map(|&op| trace.records[plan.ops[op].record].name.clone())
             .collect(),
-        ecmp_ordinals_exact: plan.ecmp_ordinals_exact,
+        ecmp_ordinals_exact: aicb.rendezvous.is_none() && plan.ecmp_ordinals_exact,
     };
     Ok(PreparedScenario {
         text,

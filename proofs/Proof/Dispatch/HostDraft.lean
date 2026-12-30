@@ -153,7 +153,7 @@ theorem Sending.renewed {kept : Kept} {a : Raw} {place : Usize} {class' : U8} {l
     unfold scalar.card.waits at waits
     simp [kind] at waits
   refine .sends (fun j g0 there idle => ?_) (fun all g0 mem => ?_) ?_ records rfl rfl (fun j g0 g1 there now tcp => ?_)
-    (fun old turns => ?_)
+    (fun old turns => ?_) (fun old => by rw [list]; exact Boarded.write old here fixed fun t kind => absurd kind (pair t))
   · rw [list]
     by_cases same' : place.val = j
     · subst same'

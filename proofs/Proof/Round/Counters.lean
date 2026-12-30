@@ -464,7 +464,7 @@ theorem Derives.agrees {x y : State} (d : Derives x) (e : Derives y) (hx : inv x
   obtain ⟨row, node, at', size, each, built, past⟩ := d.queues own
   obtain ⟨row', node', at'', size', each', built', past'⟩ := e.queues mine
   have near : ∀ {j : Nat} {q : image.SwitchQueueState}, s.queues.val[j]? = some q → ∀ p ∈ q.queue.contents, SameAt x.packets y.packets p.val := fun here p mem =>
-    reads _ (List.mem_flatMap.mpr ⟨_, List.mem_of_getElem? here, List.mem_map_of_mem mem⟩)
+    reads _ (List.mem_flatMap.mpr ⟨_, List.mem_of_getElem? here, List.mem_map_of_mem (List.mem_append_right _ mem)⟩)
   refine ⟨⟨row, at', ?_⟩, fun j => ?_⟩
   · rw [at'']
     refine congrArg some (alloc.vec.Vec.ext _ _ (List.ext_getElem? fun j => ?_))

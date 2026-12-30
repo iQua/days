@@ -44,10 +44,9 @@ theorem wired {image : SimulationImage Rows} {net : RustTime.image.SimulationIma
     (covered : Wiring.Covered image net via used) : HostArm.Wired image net via course used where
   nodes := nodes
   link := wiring.link
-  onward {d egress l t} agrees path here lane := by
-    have tells : Wiring.Tells image d := ⟨agrees.size, agrees.flow, agrees.data⟩
-    obtain ⟨peer, next⟩ := wiring.onward tells path lane
-    obtain ⟨c, declared, service, link', source, target, delay⟩ := covered here tells path lane
+  onward {d egress l t} agrees path here lane crosses := by
+    obtain ⟨peer, next⟩ := wiring.onward agrees path lane
+    obtain ⟨c, declared, service, link', source, target, delay⟩ := covered here agrees path lane crosses
     obtain ⟨_, _, _, _, event⟩ := directed c declared
     exact ⟨peer, next, c, declared, event, service, link', source, target, delay⟩
 
@@ -63,7 +62,8 @@ structure Arriving (r : Setting HeapT M A Y) : Prop where
 /-- A pending arrival of a packet at its source finds the packet as it was sent. -/
 theorem comes (listed : Listed r.image r.values.identity) {arm : model.TransitionHandler} {body : Body Rows}
     {d : Driver A Rust Y} (run : InRun d r.image r.facts r.course r.values arm body r.During) {x : Rust} {s : MachineState Rows} {a : Raw}
-    (there : r.During x s) (pending : project r.values.marks a ∈ s.pending) (kindA : a.kind = .PacketArrival) :
+    (there : r.During x s) (pending : project r.values.marks a ∈ s.pending) (kindA : a.kind = .PacketArrival)
+    (whole : ¬IsHeader x a.payload.val) :
     ∃ e, Comes x r.brings r.values.marks r.course a e := by
   obtain ⟨c, now, fixed, bit⟩ := run.comes there _ pending (.inr (congrArg kind kindA))
   have now : SwitchArm.content x a.payload.val = some c := now
@@ -74,7 +74,7 @@ theorem comes (listed : Listed r.image r.values.identity) {arm : model.Transitio
     cases is
     obtain ⟨data, first⟩ := (run.begins there _ pending).source (congrArg kind kindA)
     replace data : (r.image.packetIdentity a.payload.val).kind = .data := data
-    rw [listed.packet (run.known there a.payload.val _ (by change (packets x _).map _ = _; rw [stored]; rfl))] at data
+    rw [listed.packet (run.known there a.payload.val _ (identity_whole stored fun cut => whole ⟨e, stored, cut⟩))] at data
     refine ⟨e, stored, ?_, by simpa using alive, data, bit.symm, first⟩
     change (r.values.content a.payload.val a.target.val).map _ = _
     rw [show r.values.content a.payload.val a.target.val = _ from fixed]
@@ -90,7 +90,8 @@ theorem packet_arrival (m : Machine r) {choice : Choice Rows} (s : MachineState 
   have calls : Routes w.d .HostPacketArrival (scalar.host.TransitionState.host_packet_arrival r.SPRAY) := w.routed Into.packet_arrival
   exact spray_arrival_arm m.owned m.ids m.oracle m.distinct listed (OneSender.single given.one) o.full given.count given.small
     (mapped.together listed) calls o.sprayer.on o.sprayer.charted (fun there => has_table (still there).form)
-    (fun there => given.lone (still there)) (fun there => given.filled (still there)) comes o.sized run w.buffer w.held w.rest
+    (fun there => given.lone (still there)) (fun there at' one two flow => (OneSender.still given.one (still there) at' at' one two flow).2)
+    (fun there => given.filled (still there)) comes o.sized run w.buffer w.held w.rest
 
 /-- The run knows each packet that it stores. -/
 theorem stored {arm : model.TransitionHandler} {body : Body Rows}
@@ -98,9 +99,7 @@ theorem stored {arm : model.TransitionHandler} {body : Body Rows}
     Identified r.net r.fits r.values.identity p := by
   obtain ⟨x, s, there, held⟩ := known
   obtain ⟨e, is⟩ := Option.ne_none_iff_exists'.mp held
-  have now : r.facts.identity x p = some (SwitchArm.factsOf e.descriptor) := by
-    change (packets x p).map _ = _
-    rw [is]; rfl
+  have now : r.facts.identity x p = some ((SwitchArm.factsOf e.descriptor).original r.net) := identity_of is
   exact ⟨_, run.known there _ _ now, run.fits there _ _ now⟩
 
 /-- **What the arms of every run need**, with and without Swift. `declared`, `mapped` and
@@ -134,7 +133,7 @@ theorem Shared.arms {m : Machine r} {t : Tables r.d r.image} (o : Shared m t) (s
       change InRun w.d r.image r.facts r.course r.values .HostTxReady (Wakes r.image (fun _ d => d) (pathsOf r.values.chosen) r.port) r.During at run
       change HandlesAt w.buffer r.image (Wakes r.image (fun _ d => d) (pathsOf r.values.chosen) r.port) r.values.marks .HostTxReady
       rw [← port] at run ⊢
-      exact wake_handles m.owned m.ids m.oracle m.distinct unwritten (fun _ _ _ => rfl) (fun ⟨_, _, ne⟩ => absurd rfl ne)
+      exact wake_handles m.owned m.ids m.oracle m.distinct unwritten (fun ⟨_, _, ne⟩ => absurd rfl ne)
         (ready_plain (w.routed Into.host_ready)) (o.wired m) o.listed o.accepted.count o.accepted.small o.accepted.steady o.accepted.one
         o.packetArrival.sprayer o.packetArrival.sized (fun there => o.accepted.filled (run.still there)) run w.buffer w.held w.rest⟩
   | .HostTxComplete, _, _ => .of_arm (Completes.protocol m.ids m.oracle) (Completes.lawful m.oracle s) fun w run =>
@@ -152,7 +151,7 @@ theorem Shared.arms {m : Machine r} {t : Tables r.d r.image} (o : Shared m t) (s
 
 /-- **What the final theorem needs of the arms** in a run without Swift. -/
 structure Open (m : Machine r) (t : Tables r.d r.image) : Prop extends Shared m t where
-  enters : Into.Enters r.d (Into.shipped r.HPCC r.SPRAY)
+  enters : Into.Enters r.d (Into.shipped r.HPCC r.SPRAY r.TRIM)
   tokens : Loaded r
 
 theorem Open.proves {m : Machine r} {t : Tables r.d r.image} (o : Open m t) (s : MachineState Rows) (h : model.TransitionHandler) :

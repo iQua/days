@@ -19,12 +19,29 @@ checker and handled separately by the capture and release proofs.
 variable {p : Profile} {e : Edge} {id : U64} {hosts : List Nat} {fabric : Bool}
   {rows : List Row} {base : Nat} {entry : Nat → Waits}
 
+/-- The captured schedules use ordinary messages. A tagged row has extra
+fields so it cannot compare equal to one of those messages. -/
+private def taskFields : Option RustRecursive.image.RendezvousStage → List Nat
+  | none => []
+  | some t => [(read_discriminant t.task).val, t.slots.val, t.consumes.toNat,
+      t.connection.val, t.chunk.val]
+
+private theorem taskFields_eq (x y : Option RustRecursive.image.RendezvousStage) :
+    taskFields x = taskFields y ↔ x = y := by
+  have task (a b : RustTime.image.RendezvousTask) :
+      (read_discriminant a).val = (read_discriminant b).val ↔ a = b := by
+    cases a <;> cases b <;> simp only [reduceCtorEq, iff_false] <;> decide
+  have flag (a b : Bool) : a.toNat = b.toNat ↔ a = b := by cases a <;> cases b <;> decide
+  rcases x with _ | ⟨⟨_, _, _, _, _⟩⟩ <;> rcases y with _ | ⟨⟨_, _, _, _, _⟩⟩ <;>
+    simp only [taskFields, reduceCtorEq, List.cons.injEq, Option.some.injEq, task, flag,
+      RustRecursive.image.RendezvousStage.mk.injEq, UScalar.eq_equiv, and_true]
+
 /-- All fields of a typed collective identity in the observation's order. -/
 def roleOf (s : Stage) : List Nat :=
   [0,s.collective_id.val,s.group_size.val,s.rank.val,(read_discriminant s.algorithm).val,
     s.declared_total_bytes.val,(read_discriminant s.phase).val,s.channel.val,s.step.val,
     (read_discriminant s.chunk_policy).val,(read_discriminant s.channel_policy).val,
-    s.chunk_offset_bytes.val,s.chunk_bytes.val]
+    s.chunk_offset_bytes.val,s.chunk_bytes.val] ++ taskFields s.rendezvous
 
 def indexed (p : Profile) (hosts : List Nat) (id : U64) (fabric : Bool) (e : Edge) : IndexedRow :=
   ⟨stageOf p id e,word64 (hosts.getD e.rank 0),word64 (hosts.getD (e.target p) 0),
@@ -146,7 +163,7 @@ theorem roleOf_injective : Function.Injective roleOf := by
   intro x y eq
   cases x
   cases y
-  simp only [roleOf,List.cons.injEq,alg,ph,ch,cp] at eq
+  simp only [roleOf,List.cons_append,List.nil_append,List.cons.injEq,alg,ph,ch,cp,taskFields_eq] at eq
   simp only [RustRecursive.image.CollectiveStageIdentity.mk.injEq,UScalar.eq_equiv]
   tauto
 

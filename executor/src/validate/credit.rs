@@ -186,6 +186,7 @@ impl Reservation {
                 (capacity == 0 || self.packets <= u128::from(capacity))
                     && self.bytes <= u128::from(u64::MAX)
             }
+            DropMarkPolicy::EcnRampAtDeparture(_) => false,
             DropMarkPolicy::EcnRamp(ramp) => self.bytes <= u128::from(ramp.capacity_bytes),
         }
     }
@@ -206,6 +207,9 @@ impl Reservation {
                 "switch node {owner:?} queue {index} capacity {} packets is below sum of credited input pools ({} units); credited switch queues must be lossless",
                 queue.queue_capacity_packets, self.packets
             ),
+            DropMarkPolicy::EcnRampAtDeparture(_) => {
+                "ecn_mark = departure does not support link credits".into()
+            }
             DropMarkPolicy::EcnRamp(policy) => format!(
                 "switch node {owner:?} queue {index} ECN byte capacity {} is below sum of credited input pools ({} bytes); credited switch queues must be lossless",
                 policy.capacity_bytes, self.bytes

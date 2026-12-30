@@ -18,7 +18,8 @@ def data : PacketKind → Bool
   | .Data | .TcpData _ | .RoceData _ | .SwiftData _ | .HpccData _ | .RoceTrimmed _ => true
   | _ => false
 
-theorem data_eq (k : PacketKind) : k.is_data = ok (data k) := by cases k <;> rfl
+theorem data_eq (k : PacketKind) : k.travels_forward = ok (data k) := by
+  cases k <;> simp [PacketKind.travels_forward, PacketKind.is_data, data]
 
 def ids (ps : List PacketDescriptor) (key : ℕ) (forward : Bool) :=
   (ps.filter fun p => p.flow.val == key && data p.kind == forward).map (·.id)

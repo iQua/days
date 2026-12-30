@@ -95,7 +95,7 @@ private theorem at_slot {P} {x : Rust} (each : Each P x) {slot : Nat} {s : RustT
       ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow, receiversOf s, s.stages.val,
         (indices x.hosts)[slot]?.map fun i => i.index.stage_views,
         (indices x.hosts)[slot]?.map fun i => i.index.receivers_by_flow, s.next_payload_seq.val, waitingOf s.pfc,
-        turnsOf s.generators.val.length s.pfc⟩ :=
+        turnsOf s.generators.val.length s.pfc, scores s.tcp_receivers⟩ :=
   each.at' (slot := slot) (by unfold senders; rw [List.getElem?_map, host]; rfl)
     (by unfold others; rw [List.getElem?_mapIdx, host]; rfl)
 
@@ -172,7 +172,7 @@ theorem Ways.here {image : SimulationImage (family (Role Kept))} {course : Cours
     flow's sender (`starts`). -/
 theorem source_pacing {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)
@@ -217,7 +217,8 @@ theorem source_pacing {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
     rw [still.image, nodes, ← owner]; exact small _ called.node
   have named : image.packetIdentity a.payload.val =
       ⟨a.payload.val, e.descriptor.flow.val, e.descriptor.size_bytes.val, kindOf e.descriptor.kind⟩ :=
-    listed.packet (t := factsOf e.descriptor) (run.known there a.payload.val _ (by simp [reads, stored]))
+    listed.packet (t := factsOf e.descriptor) (run.known there a.payload.val _
+      (identity_whole stored (by rcases which with k | k <;> rw [k] <;> decide)))
   have counted := at_slot still.counted stateAt
   have steers : Steers SPRAY x := ⟨still.choosing, fun on => still.sprays.trans (moded on), fun on plan is => charted on plan (still.image ▸ is)⟩
   obtain ⟨_, data, notice⟩ := paced real stored ran
@@ -349,7 +350,7 @@ abbrev Pacing (image : SimulationImage (family (Role Kept))) (timed : Nat → Op
     premises are those of `source_pacing`. `tokens` says that a pending token is stored. -/
 theorem pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)
@@ -377,7 +378,7 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : 
     (rest' : buf.rest = Rest (hostStorage sentBits) image (SwitchArm.Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (Pacing image fix.timed) fix.marks .HostPacingTimer := by
   refine Arm.split (on := fun _ _ a => Ticks image a) (fun _ _ _ _ => .rfl) ?_ ?_
-  · refine queue_pair_ticks owned ids oracle distinct (fun {x _ _ _ a _ _} there live due real _ ran => ?_) listed
+  · refine queue_pair_ticks owned ids oracle distinct steady (fun {x _ _ _ a _ _} there live due real _ ran => ?_) listed
       (run.only fun _ _ on call => .inl ⟨on, call⟩) (buf.only _) held rest'
     obtain ⟨on, ran⟩ := Driver.only_ran ran
     obtain ⟨blank, empty, ran⟩ := routes ran

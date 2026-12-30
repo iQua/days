@@ -1,4 +1,5 @@
 import Proof.Dispatch.Queues
+import Proof.Dispatch.CutCall
 
 /-! # A host builds a packet and sends it in one call
 
@@ -49,6 +50,27 @@ def built (image : SimulationImage (family R)) {n : NodeDescriptor} (a : Raw) (s
     departures := []
     decisions := [⟨n.id, e.key, id, true⟩] }
 
+/-- A host can create and serve a frame in the same event. Its transmission
+and both link events precede any cut, except for the sibling completion. -/
+structure BuildOrder (image : SimulationImage (family R)) (n : NodeDescriptor) (a : Raw)
+    (p : Nat) (children : List Event) : Prop where
+  parent : EventCopyValid image (wire a false)
+  first : BeforeCut image (wire a false) children p
+  host : image.headerAt n.id p = false
+  timer : ∀ i, (image.packetIdentity i).kind = .rocePacingTimer → image.cut i = none
+
+theorem BuildOrder.of_call {image : SimulationImage (family R)} {course : Course}
+    {source : Nat → Option CutSource} {s : MachineState (family R)} {n : NodeDescriptor}
+    {a : Raw} {out : List Event} {x y known : Nat → Prop} {p : Nat}
+    (call : CutCall image course source s n (wire a false) out x y known)
+    (ids : UniqueNodeIds image) (mem : n ∈ image.nodes) (host : n.kind = .host) (ready : a.kind = .TxReady)
+    (new : known p) (old : ¬x p) (now : ¬y p) :
+    BuildOrder image n a p out := by
+  have first := call.before p new old now
+  refine ⟨call.valid (by simp [wire, ready, kind]), first, first.host call.map ids mem host, fun i pace => ?_⟩
+  by_contra cut
+  rw [call.map.data cut] at pace; cases pace
+
 /-- **The body of a call that builds a packet and sends it.** `from'` and `to'` are the LP's counter of
     packet ids before and after the call. -/
 structure Built (image : SimulationImage (family R)) (drafts : Drafts R) (h : model.TransitionHandler)
@@ -83,6 +105,7 @@ structure Built (image : SimulationImage (family R)) (drafts : Drafts R) (h : mo
   sent : ∃ before last out, Batch a seq noChildren timers mid before ∧ Sent (d.service a mid) before due dest next last out
   routed : Routed image (d.service a mid)
   rows' : rows = timers ++ servicePair (d.service a mid) due dest next
+  position : BuildOrder image n a d.packet.id.val r.children
   result : r = built image a seq.val p q marks d (servicePair (d.service a mid) due dest next)
 
 def Builds (image : SimulationImage (family R)) (drafts : Drafts R) : Body (family R) :=
@@ -154,7 +177,7 @@ theorem Builds.effects (call : Builds image drafts h n a mark input seq rows req
   have children := call.children
   have child := @call.child
   obtain ⟨before, last, out, prior, sent⟩ := call.sent
-  obtain ⟨_, owner, host, ready, _, _, rfl, _, rfl, once, valid, _, _, new, _, _, _, _, _, routed, _, rfl⟩ := call
+  obtain ⟨_, owner, host, ready, _, _, rfl, _, rfl, once, valid, _, _, new, _, _, local', _, _, routed, _, position, rfl⟩ := call
   have parent : (wire a false).kind = .txReady := congrArg kind ready
   let after := (built image a seq.val p q marks d (servicePair (d.service a mid) due dest next)).nextState
   have owned : ownedRoleStateReferences image n after =
@@ -188,22 +211,46 @@ theorem Builds.effects (call : Builds image drafts h n a mark input seq rows req
       obtain rfl := List.mem_singleton.mp right
       cases congrArg OwnedPacketReference.owner eq
   · have held : ∀ m ∈ marks, m ∈ q := fun m mem => by simpa [RoleState.wireCopies] using (valid.2 m mem).1
-    refine ⟨by intro h; contradiction, fun done => absurd (parent.symm.trans done) (by decide), valid, ?_, ?_, ?_, ?_, ?_⟩
-    · exact ⟨valid.1, fun m mem => ⟨List.mem_append_left _ (held m mem), (valid.2 m mem).2⟩⟩
-    · intro m _ h
-      simpa [built, incomingMark, wire] using h
-    · intro m mem
-      have mem : m ∈ marks := mem
-      exact .inl (by simp [incomingMark, wire, mem])
-    · intro c mem
-      rcases child mem with ⟨_, _, _, _, plain, ⟨k, _⟩ | k⟩ | rfl | rfl
-      · rw [plain]; simp [emittedMark, k]
-      · rw [plain]; simp [emittedMark, k]
-      · simp [emittedMark, Recorded.wire, wire, kind, Service.done, Draft.service, clean]
-      · simp [emittedMark, Recorded.wire, wire, kind, Service.arrival, Draft.service, clean]
-    · intro packet mem
-      obtain rfl := List.mem_singleton.mp (show packet ∈ [recordOf image d.packet.id.val false] from mem)
-      simp [recordOf, PacketIdentity.toDescriptor, observedMark, incomingMark, wire, built, clean]
+    refine ⟨?_, no_arrival (by simp [parent]) rfl, by simp [parent], ?_, fun _ => position.parent, ?_⟩
+    · rw [snapshot_unchanged (before := (⟨p, q, [], marks⟩ : RoleState (family R) n.kind))
+        (r := built image a seq.val p q marks d (servicePair (d.service a mid) due dest next))
+        (fun _ h => h)]
+      refine ⟨by intro h; contradiction, fun done => absurd (parent.symm.trans done) (by decide), valid, ?_, ?_, ?_, ?_, ?_⟩
+      · exact ⟨valid.1, fun m mem => ⟨List.mem_append_left _ (held m mem), (valid.2 m mem).2⟩⟩
+      · intro m _ h
+        simpa [built, incomingMark, wire] using h
+      · intro m mem
+        have mem : m ∈ marks := mem
+        exact .inl (by simp [incomingMark, wire, mem])
+      · intro c mem
+        rcases child mem with ⟨_, _, _, _, plain, ⟨k, _⟩ | k⟩ | rfl | rfl
+        · rw [plain]; simp [emittedMark, k]
+        · rw [plain]; simp [emittedMark, k]
+        · simp [emittedMark, Recorded.wire, wire, kind, Service.done, Draft.service, clean]
+        · simp [emittedMark, Recorded.wire, wire, kind, Service.arrival, Draft.service, clean]
+      · intro packet mem
+        obtain rfl := List.mem_singleton.mp (show packet ∈ [recordOf image d.packet.id.val false] from mem)
+        simp [recordOf, PacketIdentity.toDescriptor, observedMark, incomingMark, wire, built, clean]
+    · refine ⟨by simp [parent], fun _ h fresh => absurd h fresh, fun p hp _ => ?_⟩
+      obtain rfl := List.mem_singleton.mp hp
+      exact (position.first.service position.host).committed (fun _ sw => absurd (host.symm.trans sw) (by decide))
+    · intro c mem real
+      rw [children] at mem
+      rcases List.mem_append.mp mem with timer | service
+      · obtain ⟨t, inside, rfl⟩ := List.mem_map.mp timer
+        rcases (local' t inside).2.2 with ⟨kindT, pace⟩ | timeout
+        · have tick : t.wire.kind = .pacingTimer := congrArg kind kindT
+          have uncut : image.cut t.wire.payload = none := position.timer _ pace
+          simp [ChildCopyValid, EventCopyValid, uncut, tick, Event.carriesWire]
+        · exact absurd (congrArg kind timeout) real
+      · refine service_copies (position.first.service position.host) owner
+          (fun _ sw => absurd (host.symm.trans sw) (by decide)) ?_ c service
+        intro b hb
+        have inside := (show b ∈ _ from children.symm ▸ List.mem_append_right _ hb)
+        rcases List.mem_cons.mp hb with rfl | tail
+        · exact (position.first.sent _ inside rfl (by intro bad; cases bad)).1
+        · obtain rfl := List.mem_singleton.mp tail
+          exact (position.first.sent _ inside rfl (by intro bad; cases bad)).1
   · intro c mem remote
     rcases child mem with ⟨_, _, _, aim, _⟩ | is
     · exact absurd aim remote
@@ -272,7 +319,16 @@ theorem Builds.laws (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFo
     rw [call.result]
     simp only [built, List.mem_singleton, forall_eq]
     refine ⟨by simp [ownedInServiceReference, keyId], by simp [ownedEventReference, keyId], ?_⟩
-    exact recordOf_identity oracle _ _
+    have ready : (wire a mark).kind = .txReady := congrArg kind call.ready
+    unfold ObservationAt
+    simp only [recordOf_identity oracle, show (recordOf image d.packet.id.val false).id = d.packet.id.val from rfl]
+    cases cut : image.cut d.packet.id.val with
+    | none => trivial
+    | some c =>
+      simp only [ready, reduceCtorEq, or_self, and_false, ite_false, true_and]
+      cases c with
+      | imported => exact absurd cut call.position.first.original
+      | arrival i key rest => rw [call.plain]; exact call.position.first.earlier i key rest cut
 
 /-- **The protocol half of `Arm`.** -/
 theorem Builds.protocol (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image) :

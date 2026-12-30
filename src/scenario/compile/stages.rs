@@ -11,8 +11,8 @@ use days_executor::{
 };
 
 use super::{
-    CollectiveKey, CollectiveStageInput, CollectiveStagePosition, FlowInput, FlowKey,
-    PredecessorKeys, SeededAllToAll, Termination, all_to_all,
+    CollectiveKey, CollectiveStageInput, CollectiveStagePosition, FlowInput, PredecessorKeys,
+    SeededAllToAll, Termination, all_to_all,
 };
 
 /// What a stage waits for: its local and inbound predecessors and the inbound bytes.
@@ -306,6 +306,20 @@ pub(super) struct Stamp {
     pub(super) group_size: u32,
 }
 
+impl Stamp {
+    pub(super) fn key(self, stage: super::rendezvous::StagePlace) -> super::StageKey {
+        super::StageKey::Collective {
+            collective: self.collective,
+            duplicate_ordinal: self.duplicate_ordinal,
+            stage,
+        }
+    }
+
+    pub(super) fn message(self, position: CollectiveStagePosition) -> super::StageKey {
+        self.key(super::rendezvous::StagePlace::Message(position))
+    }
+}
+
 /// The key of the stage at `(phase, channel, rank, step)`.
 fn key(
     stamp: Stamp,
@@ -314,16 +328,12 @@ fn key(
     rank: u32,
     step: u32,
 ) -> super::StageKey {
-    super::StageKey::Collective {
-        collective: stamp.collective,
-        duplicate_ordinal: stamp.duplicate_ordinal,
-        stage: CollectiveStagePosition {
-            phase,
-            channel: channel as u32,
-            rank,
-            step,
-        },
-    }
+    stamp.message(CollectiveStagePosition {
+        phase,
+        channel: channel as u32,
+        rank,
+        step,
+    })
 }
 
 /// The stage at `position` sending `chunk` to the host `target` once `waits` are done.
@@ -351,11 +361,7 @@ pub(super) fn stage(
     let mut traffic = semantic.traffic;
     traffic.termination = Termination::Bytes(chunk_bytes);
     FlowInput {
-        key: FlowKey::CollectiveStage {
-            collective: stamp.collective,
-            duplicate_ordinal: stamp.duplicate_ordinal,
-            stage: position,
-        },
+        key: stamp.message(position).flow_key(),
         source: semantic.sources[position.rank as usize],
         target,
         priority: semantic.priority,

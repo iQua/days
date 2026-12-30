@@ -202,7 +202,7 @@ fn pair_target(stage: &CollectiveStageIdentity) -> Option<u32> {
 
 /// Tree entries are checked in `check` after removing their own receipts.
 /// All other groups use the same complete entry at every start on a host.
-fn ordinary_entry(stage: &CollectiveStageIdentity) -> bool {
+pub(super) fn ordinary_entry(stage: &CollectiveStageIdentity) -> bool {
     match stage.algorithm {
         Algorithm::RecursiveAllReduce
         | Algorithm::RecursiveReduceScatter
@@ -234,7 +234,7 @@ fn advance(first: u32, count: u32, cursor: u64) -> Option<u64> {
 
 pub(super) fn check(
     image: &SimulationImage,
-    index: &FlowIndex,
+    index: &super::rendezvous::Messages,
     positions: &BTreeMap<CollectivePosition, FlowId>,
     id: u64,
     state: &CollectivePartitionState,
@@ -292,14 +292,14 @@ pub(super) fn check(
         .ok_or_else(error)?;
         let mut external = (Vec::new(), Vec::new());
         let mut inputs = 0;
-        for prev in stage.dependencies.local.iter(&image.stage_joins) {
+        for prev in stage.dependencies.local.iter(&index.joins) {
             let pred = index.generator_for_flow(image, prev).ok_or_else(error)?;
             match receipt(id, s.channel, row.relay, false, collective_identity(pred)) {
                 Receipt::External => external.0.push(prev),
                 _ => return Err(error()),
             }
         }
-        for prev in stage.dependencies.inbound.iter(&image.stage_joins) {
+        for prev in stage.dependencies.inbound.iter(&index.joins) {
             let pred = index.generator_for_flow(image, prev).ok_or_else(error)?;
             match receipt(id, s.channel, row.relay, true, collective_identity(pred)) {
                 Receipt::External => external.1.push(prev),
@@ -375,11 +375,11 @@ fn may_inherit(sparse: usize, sending: usize, passive_source: bool) -> bool {
 /// For all-to-all and send/recv, count each endpoint at the host that owns it.
 pub(super) fn exits(
     image: &SimulationImage,
-    index: &FlowIndex,
+    index: &super::rendezvous::Messages,
     partitions: &BTreeMap<u64, CollectivePartitionState>,
 ) -> Result<(), ValidationError> {
     use crate::{StageOperation, StageRole};
-    check_runs(image, index)?;
+    check_runs(image, index.index)?;
     // A private reduction is inside the operation it serves. Treating
     // it as an independent operation would introduce a false cycle.
     let group_of = |role| {
@@ -397,15 +397,28 @@ pub(super) fn exits(
     };
     let mut groups = BTreeMap::<StageOperation, (usize, BTreeSet<StageOperation>)>::new();
     let mut starts = BTreeMap::<StageOperation, BTreeSet<usize>>::new();
+    let mut senders = BTreeMap::<StageOperation, BTreeSet<usize>>::new();
     let mut receivers = BTreeMap::<StageOperation, BTreeSet<usize>>::new();
     let mut covered = BTreeMap::<_, BTreeSet<usize>>::new();
     let mut exits = vec![BTreeMap::<u64, (u32, u64)>::new(); image.host_states.len()];
     for (host_index, host) in image.host_states.iter().enumerate() {
         for (generator, stage) in host.generators_with_stages() {
-            let Some(stage) = stage else { continue };
+            let Some(stage) = index.project(generator.flow, stage.as_ref()) else {
+                continue;
+            };
             let StageRole::Collective(c) = stage.role else {
                 continue;
             };
+            if super::rendezvous::grant(&c) {
+                continue;
+            }
+            // A grant starts the group here but does not send any matrix data.
+            if !index.rows.is_empty() && c.chunk_policy == crate::CollectiveChunkPolicy::Seeded {
+                senders
+                    .entry(operation(stage.role))
+                    .or_default()
+                    .insert(host_index);
+            }
             let mut add = |slot: usize, rank, weight| {
                 let sizes = exits
                     .get_mut(slot)
@@ -445,16 +458,19 @@ pub(super) fn exits(
             }
         }
     }
-    let joins = &image.stage_joins;
+    let joins = &index.joins;
     for (host_index, host) in image.host_states.iter().enumerate() {
         let sizes = &exits[host_index];
         let mut entries = BTreeMap::new();
         let mut seen = BTreeMap::<u64, u64>::new();
-        for stage in host.stages.iter().flatten() {
+        for (generator, stage) in host.generators_with_stages() {
+            let Some(stage) = index.project(generator.flow, stage.as_ref()) else {
+                continue;
+            };
             let to = group_of(stage.role);
             // The root alone imports group dependencies. Relays wait
             // exclusively for the preceding delivery on their channel.
-            let relay = matches!(stage.role, StageRole::Collective(c) if c.algorithm == Algorithm::Broadcast && c.step != 1);
+            let relay = matches!(stage.role, StageRole::Collective(c) if c.algorithm == Algorithm::Broadcast && c.step != 1 && !super::rendezvous::grant(&c));
             if !relay
                 && !starts.entry(to).or_default().insert(host_index)
                 && matches!(to, StageOperation::Compute(_))
@@ -462,7 +478,7 @@ pub(super) fn exits(
                 return Err(ValidationError::new("compute ranks share a host"));
             }
             let d = stage.dependencies;
-            let entry = matches!(stage.role, StageRole::Collective(c) if ordinary_entry(&c));
+            let entry = matches!(stage.role, StageRole::Collective(c) if ordinary_entry(&c) || super::rendezvous::grant(&c));
             if entry {
                 if let Some(prev) = entries.insert(to, d) {
                     if !prev.local.iter(joins).eq(d.local.iter(joins))
@@ -474,9 +490,9 @@ pub(super) fn exits(
             }
             for (id, inbound) in d
                 .local
-                .iter(&image.stage_joins)
+                .iter(&index.joins)
                 .map(|id| (id, false))
-                .chain(d.inbound.iter(&image.stage_joins).map(|id| (id, true)))
+                .chain(d.inbound.iter(&index.joins).map(|id| (id, true)))
             {
                 let role = index
                     .generator_for_flow(image, id)
@@ -527,11 +543,16 @@ pub(super) fn exits(
     }
     // Every rank of a dense group sends. A sparse or silent group
     // can pass waits through only at a host where it did not send.
+    let senders = if index.rows.is_empty() {
+        &starts
+    } else {
+        &senders
+    };
     let mut sparse = BTreeSet::new();
     let mut sending = Vec::new();
     for seed in &image.seeded_all_to_alls {
         let op = StageOperation::Collective(seed.collective_id);
-        if let Some(hosts) = starts.get(&op) {
+        if let Some(hosts) = senders.get(&op) {
             if hosts.len() == partitions[&seed.collective_id].shape.group_size as usize {
                 continue;
             }
@@ -551,7 +572,7 @@ pub(super) fn exits(
                 may_inherit(
                     sparse.len(),
                     sending.get(*h).copied().unwrap_or(0),
-                    sparse.contains(&from) && !source.contains(h),
+                    sparse.contains(&from) && senders.get(&from).is_none_or(|s| !s.contains(h)),
                 )
             })
         {

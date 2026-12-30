@@ -24,24 +24,24 @@ variable {HeapT M A Y : Type} [Ord M] {c : Containers HeapT M A} {d : Driver A R
   {y : Y} {frames : List (Frame Rows)} {id slot : Nat} {a : Raw} {mark : Bool} {input : RoleState Rows .host} {res : TransitionResult Rows .host}
 
 /-- **Each host of a run without Swift from an accepted image is in a valid state** at each of its steps. -/
-theorem accepted_stands {HPCC SPRAY : Bool} {last'} (accepted : Accepted HPCC SPRAY false im last') (start : Start.Starts im mode x)
-    {t : DispatchProof.Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
-    (init : InitialMachine (Start.first HPCC SPRAY c d sides im x log).setting.image before)
-    (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t)
-    (run : let r := (Start.first HPCC SPRAY c d sides im x log).setting
+theorem accepted_stands {HPCC SPRAY TRIM : Bool} {last'} (accepted : Accepted HPCC SPRAY false TRIM im last') (start : Start.Starts im mode x)
+    {t : DispatchProof.Tables d (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image}
+    (init : InitialMachine (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image before)
+    (o : Start.Driven (Start.first HPCC SPRAY TRIM c d sides im x log).setting t)
+    (run : let r := (Start.first HPCC SPRAY TRIM c d sides im x log).setting
       Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after)
     (mem : (⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ : Frame Rows) ∈ frames) : OnSpec.HostStands im input.privateState.rest :=
   (OnSpec.shipped_stands accepted.premises.1 accepted.checked.toHostsStart start init o run mem).1
 
 /-- **Each host of a run with Swift from an accepted image is in a valid state** at each of its steps. -/
-theorem accepted_swift_stands {last'} (accepted : Accepted false false true im last') (start : Start.Starts im mode x)
-    {t : DispatchProof.Tables d (Start.first false false c d sides im x log).setting.image}
-    (init : InitialMachine (Start.first false false c d sides im x log).setting.image before)
-    (o : Driven (Start.first false false c d sides im x log).setting t)
-    (run : let r := (Start.first false false c d sides im x log).setting
+theorem accepted_swift_stands {SPRAY TRIM : Bool} {last'} (accepted : Accepted false SPRAY true TRIM im last') (start : Start.Starts im mode x)
+    {t : DispatchProof.Tables d (Start.first false SPRAY TRIM c d sides im x log).setting.image}
+    (init : InitialMachine (Start.first false SPRAY TRIM c d sides im x log).setting.image before)
+    (o : Start.Driven (Start.first false SPRAY TRIM c d sides im x log).setting t)
+    (run : let r := (Start.first false SPRAY TRIM c d sides im x log).setting
       Execution c d r.image (pinned (Dispatched (swiftBodies r)) origin) r.shape q before x y last final log frames after)
     (mem : (⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ : Frame Rows) ∈ frames) : OnSpec.HostStands im input.privateState.rest := by
-  obtain ⟨_, _, p⟩ := accepted.premises.1
+  obtain ⟨_, p⟩ := accepted.premises.1
   exact (OnSpec.swift_stands p accepted.checked.toHostsStart start init o run mem).1
 
 end DispatchProof.Accept
@@ -53,6 +53,7 @@ set_option maxHeartbeats 4000000
 
 list_premises
 extra_premises
+options_premise
 answered_premise
 table_premises 6#u64
 notes_premise
@@ -61,7 +62,7 @@ transport_premises false
 sender_premises
 durations_premise
 /-- **The validator accepted the image.** -/
-theorem image_accepted : ∃ last, Accepted false false false compiled last := by accepted
+theorem image_accepted : ∃ last, Accepted false false false false compiled last := by accepted
 
 /-- **A pair whose stage has not started does not stand.** The second pair of the first host has data left, but it neither waits at the
     card nor has a tick. So `HostStands` says of such a pair that it is fresh (`PairFresh`). -/

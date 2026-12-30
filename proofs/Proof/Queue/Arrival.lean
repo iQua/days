@@ -1,4 +1,4 @@
-import Proof.Queue.Bridge
+import Proof.Departure.Step
 -- Downstream of the M10 admission proofs, so an M10 mutant of the shared
 -- egress step fails a single target.
 import Proof.Pfc.SwitchCharge
@@ -19,15 +19,24 @@ open QueueSpec QueueProof EcnProof
 /-- The queue's policy in the specification. -/
 def policyOf : model.DropMarkPolicy → U64 → QueueSpec.Policy
   | .TailDrop, cap => .tailDrop cap.val
-  | .EcnRamp p, _ => .ramp (ramp (cfg p))
+  | .EcnRamp p, _ | .EcnRampAtDeparture p, _ => .ramp (ramp (cfg p))
 
 /-- Validation accepts every ECN policy before the run. -/
 def Admitted : model.DropMarkPolicy → Prop
   | .TailDrop => True
-  | .EcnRamp p => ecn_ramp.ecn_ramp_policy_check p = ok (.Ok ())
+  | .EcnRamp p | .EcnRampAtDeparture p => ecn_ramp.ecn_ramp_policy_check p = ok (.Ok ())
 
 def packetOf (pkt : PacketDescriptor) : QueueSpec.Packet :=
   ⟨pkt.id.val, pkt.size_bytes.val, data pkt.kind, pkt.ecn_marked⟩
+
+def markPoint : model.DropMarkPolicy → QueueSpec.MarkPoint
+  | .EcnRampAtDeparture _ => .departure
+  | _ => .arrival
+
+def onEntry (pol : model.DropMarkPolicy) (pkt : PacketDescriptor) : QueueSpec.Packet :=
+  match markPoint pol with
+  | .arrival => packetOf pkt
+  | .departure => { packetOf pkt with capable := false }
 
 def isMark : QueueAdmissionAction → Bool
   | .Mark => true
@@ -42,7 +51,7 @@ def verdict (node : NodeId) :
 count and bytes, with the variate of the event's switch and payload. -/
 def decision (pol : model.DropMarkPolicy) (cap waiting bytes : U64) (pkt : PacketDescriptor)
     (seed : U64) (e : Event) (slot : U64) : Option QueueSpec.Action :=
-  (policyOf pol cap).decide waiting.val bytes.val (packetOf pkt)
+  (policyOf pol cap).decide waiting.val bytes.val (onEntry pol pkt)
     (variate seed.val e.target.val slot.val e.payload.val)
 
 theorem decide_spec (pol : model.DropMarkPolicy) (adm : Admitted pol)
@@ -52,12 +61,28 @@ theorem decide_spec (pol : model.DropMarkPolicy) (adm : Admitted pol)
   cases pol with
   | TailDrop =>
     rw [scalar.queue.decide, taildrop_spec]
-    simp only [decision, policyOf, QueueSpec.Policy.decide, packetOf]
+    simp only [decision, policyOf, QueueSpec.Policy.decide, onEntry, markPoint, packetOf]
     cases QueueSpec.tailDrop cap.val waiting.val bytes.val pkt.size_bytes.val <;> rfl
   | EcnRamp p =>
     rw [scalar.queue.decide, ecn_action_spec p adm]
     simp only [bind_ok]
     rfl
+
+  | EcnRampAtDeparture p =>
+    let u := variate seed.val e.target.val slot.val e.payload.val
+    have nomark := arrival_unmarked (ramp (cfg p)) bytes.val pkt.size_bytes.val u
+    rw [scalar.queue.decide, DepartureProof.arriving_decision p ((policy_spec p).mp adm) _ _ u]
+    change (do
+      let a ← ok (action (toAqm ((ramp (cfg p)).decide false bytes.val pkt.size_bytes.val u)))
+      match a with
+      | .Enqueue => ok (.Ok .Enqueue)
+      | .Mark => ok (.Ok .Enqueue)
+      | .Drop => ok (.Ok .Drop)) =
+        ok (verdict e.target (some ((ramp (cfg p)).decide false bytes.val pkt.size_bytes.val u)))
+    cases h : (ramp (cfg p)).decide false bytes.val pkt.size_bytes.val u
+    · rw [bind_ok]; rfl
+    · exact (nomark h).elim
+    · rw [bind_ok]; rfl
 
 /-- Every admitted arrival fits the byte counter: both policies drop an
 arrival whose total would exceed a word. -/
@@ -69,14 +94,14 @@ theorem kept_fits {pol : model.DropMarkPolicy} {cap waiting bytes : U64} {pkt : 
   have over : maxWord < bytes.val + pkt.size_bytes.val := by omega
   cases pol with
   | TailDrop =>
-    simp only [decision, policyOf, QueueSpec.Policy.decide, QueueSpec.tailDrop, packetOf, over,
+    simp only [decision, policyOf, QueueSpec.Policy.decide, QueueSpec.tailDrop, onEntry, markPoint, packetOf, over,
       ite_true] at h
     split at h
     · cases h
     · cases h
       simp [kept] at k
-  | EcnRamp p =>
-    simp only [decision, policyOf, QueueSpec.Policy.decide, Ramp.decide, packetOf, over,
+  | EcnRamp p | EcnRampAtDeparture p =>
+    simp only [decision, policyOf, QueueSpec.Policy.decide, Ramp.decide, onEntry, markPoint, packetOf, over,
       true_or, ite_true, Option.some.injEq] at h
     subst h
     simp [kept] at k
@@ -138,7 +163,7 @@ theorem arrive_plain (line : Line ops values) (q : Q) (e : Event) (queue_id : U6
     (short : (values q).length ≤ U64.max) :
     ∃ count : U64, count.val = (values q).length ∧
     ∃ out b' pending' drops' q', scalar.queue.arrive lanes ctrl ops e queue_id pkt flow none pol cap seed
-        b ⟨none, link, busy⟩ pending drops q place = ok (out, b', pending', drops', q') ∧
+        b ⟨none, link, busy⟩ pending drops q place none = ok (out, b', pending', drops', q') ∧
       b'.order = none ∧
       Arrived e pending drops b.bytes pkt.size_bytes.val link.isSome busy (values q) place
         (decision pol cap count b.bytes pkt seed e queue_id)
@@ -154,7 +179,6 @@ theorem arrive_plain (line : Line ops values) (q : Q) (e : Event) (queue_id : U6
         pfc.egress.trigger,
         core.option.Option.is_some, Option.isSome_none, Bool.false_eq_true, ite_false,
         pfc.threshold.arrive, uncurry,
-        scalar.queue.arrive.closure.Insts.CoreOpsFunctionFnOnceTupleResultQueueAdmissionActionExecutionError,
         scalar.queue.arrive.closure.Insts.CoreOpsFunctionFnOnceTupleResultQueueAdmissionActionExecutionError.call_once,
         run, verdict, core.result.Result.Insts.CoreOpsTry.branch,
         core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
@@ -176,7 +200,7 @@ theorem arrive_plain (line : Line ops values) (q : Q) (e : Event) (queue_id : U6
         let wake := link.isSome && busy.isNone && !pending
         have hmark : decide (a = .mark) = isMark (answer a) := by cases a <;> rfl
         cases hans : answer a with
-        | Drop => exfalso; cases a <;> simp_all [answer, kept]
+        | Drop | High | Trim => exfalso; cases a <;> simp_all [answer, kept]
         | Enqueue | Mark =>
           cases place with
           | Tail =>
@@ -186,7 +210,6 @@ theorem arrive_plain (line : Line ops values) (q : Q) (e : Event) (queue_id : U6
             · simp only [scalar.queue.arrive, hcount, bind_ok, pfc.egress.arrive, pfc.egress.monitor,
               pfc.egress.trigger, core.option.Option.is_some, Option.isSome_none,
               Bool.false_eq_true, ite_false, pfc.threshold.arrive, uncurry,
-              scalar.queue.arrive.closure.Insts.CoreOpsFunctionFnOnceTupleResultQueueAdmissionActionExecutionError,
               scalar.queue.arrive.closure.Insts.CoreOpsFunctionFnOnceTupleResultQueueAdmissionActionExecutionError.call_once,
               run, verdict, core.result.Result.Insts.CoreOpsTry.branch, hans, hmark, isMark, lift,
               core.option.Option.ok_or, unordered, core.option.Option.is_none, pfc.order.open, hadd, happ]
@@ -200,7 +223,6 @@ theorem arrive_plain (line : Line ops values) (q : Q) (e : Event) (queue_id : U6
             · simp only [scalar.queue.arrive, hcount, bind_ok, pfc.egress.arrive, pfc.egress.monitor,
               pfc.egress.trigger, core.option.Option.is_some, Option.isSome_none,
               Bool.false_eq_true, ite_false, pfc.threshold.arrive, uncurry,
-              scalar.queue.arrive.closure.Insts.CoreOpsFunctionFnOnceTupleResultQueueAdmissionActionExecutionError,
               scalar.queue.arrive.closure.Insts.CoreOpsFunctionFnOnceTupleResultQueueAdmissionActionExecutionError.call_once,
               run, verdict, core.result.Result.Insts.CoreOpsTry.branch, hans, hmark, isMark, lift,
               core.option.Option.ok_or, unordered, core.option.Option.is_none, pfc.order.open, hadd, hput]
@@ -213,7 +235,6 @@ theorem arrive_plain (line : Line ops values) (q : Q) (e : Event) (queue_id : U6
             · simp only [scalar.queue.arrive, hcount, bind_ok, pfc.egress.arrive, pfc.egress.monitor,
               pfc.egress.trigger, core.option.Option.is_some, Option.isSome_none,
               Bool.false_eq_true, ite_false, pfc.threshold.arrive, uncurry,
-              scalar.queue.arrive.closure.Insts.CoreOpsFunctionFnOnceTupleResultQueueAdmissionActionExecutionError,
               scalar.queue.arrive.closure.Insts.CoreOpsFunctionFnOnceTupleResultQueueAdmissionActionExecutionError.call_once,
               run, verdict, core.result.Result.Insts.CoreOpsTry.branch, hans, hmark, isMark, lift,
               core.option.Option.ok_or, unordered, core.option.Option.is_none, pfc.order.open, hadd]
@@ -231,7 +252,6 @@ theorem arrive_plain (line : Line ops values) (q : Q) (e : Event) (queue_id : U6
         · simp only [scalar.queue.arrive, hcount, bind_ok, pfc.egress.arrive, pfc.egress.monitor,
             pfc.egress.trigger, core.option.Option.is_some, Option.isSome_none,
             Bool.false_eq_true, ite_false, pfc.threshold.arrive, uncurry,
-            scalar.queue.arrive.closure.Insts.CoreOpsFunctionFnOnceTupleResultQueueAdmissionActionExecutionError,
             scalar.queue.arrive.closure.Insts.CoreOpsFunctionFnOnceTupleResultQueueAdmissionActionExecutionError.call_once,
             run, verdict, core.result.Result.Insts.CoreOpsTry.branch, hans, lift,
             core.option.Option.ok_or, hadd,
@@ -247,7 +267,6 @@ theorem arrive_plain (line : Line ops values) (q : Q) (e : Event) (queue_id : U6
         · simp only [scalar.queue.arrive, hcount, bind_ok, pfc.egress.arrive, pfc.egress.monitor,
             pfc.egress.trigger, core.option.Option.is_some, Option.isSome_none,
             Bool.false_eq_true, ite_false, pfc.threshold.arrive, uncurry,
-            scalar.queue.arrive.closure.Insts.CoreOpsFunctionFnOnceTupleResultQueueAdmissionActionExecutionError,
             scalar.queue.arrive.closure.Insts.CoreOpsFunctionFnOnceTupleResultQueueAdmissionActionExecutionError.call_once,
             run, verdict, core.result.Result.Insts.CoreOpsTry.branch, hans, lift,
             core.option.Option.ok_or, hadd]

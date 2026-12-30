@@ -79,7 +79,8 @@ function dictionary(d) {
           (stage.algorithm === 6 || stage.algorithm === 9) ? stage.phase <= 1 :
             (stage.algorithm === 7 && stage.phase === 0) || (stage.algorithm === 8 && stage.phase === 1) ||
               (stage.algorithm === 10 && stage.phase === 5)
-      check(valid && stage.step > 0, 'BadCollective')
+      const chunk = stage.algorithm <= 10 && (stage.phase === 6 || stage.phase === 7) && !stage.channel
+      check(chunk || (valid && stage.step > 0), 'BadCollective')
     } else {
       check(
         !route.nf && !route.nr && !stage.algorithm && !stage.phase && !stage.channel && !stage.step,

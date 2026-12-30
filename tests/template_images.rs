@@ -198,6 +198,7 @@ impl Reference {
                     uniform_floor: seeded.is_none(),
                     seeded,
                     issue_ordinal: Some(self.ordinal),
+                    rendezvous: None,
                 }),
                 if compute.len() == 1 {
                     compute.clone()

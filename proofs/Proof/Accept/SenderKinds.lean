@@ -17,7 +17,7 @@ variable {im : Image} {last : Notes}
 /-- **Each timer packet of the image has an owner**, or it is of the kind of a compute stage. -/
 theorem Noted.owned (noted : Noted im last) : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer →
     ∃ f : image.FlowDescriptor, f.id = d.flow ∧ ownToken im (d, f) = true := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, run, _⟩ := noted
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, run, _⟩ := noted
   intro d mem timer
   obtain ⟨x, y, _, _, _, here, _⟩ := (packets_run run).each d mem
   have token : image.PacketKind.is_timer_token d.kind = ok true := by cases k : d.kind <;> rw [k] at timer <;> first | rfl | cases timer
@@ -66,14 +66,14 @@ theorem Noted.owned (noted : Noted im last) : ∀ d ∈ im.initial_packets.val, 
     · simp_all
 
 /-- The premises that all runs need of the image. -/
-theorem Accepted.passed {HPCC SPRAY SWIFT : Bool} (a : Accepted HPCC SPRAY SWIFT im last) : ∃ via, Start.Passed im via := by
+theorem Accepted.passed {HPCC SPRAY SWIFT TRIM : Bool} (a : Accepted HPCC SPRAY SWIFT TRIM im last) : ∃ via, Start.Passed im via := by
   have p := a.premises.1
   cases SWIFT with
   | false => exact ⟨_, p.toPassed⟩
-  | true => obtain ⟨rfl, rfl, p⟩ := p; exact ⟨_, p.toPassed⟩
+  | true => obtain ⟨rfl, p⟩ := p; exact ⟨_, p.toPassed⟩
 
 /-- **The timer packet of a queue pair is of the kind of its transport.** -/
-theorem Accepted.kinds {HPCC SPRAY SWIFT : Bool} (a : Accepted HPCC SPRAY SWIFT im last) {via : Wiring.Choices} (p : Start.Passed im via)
+theorem Accepted.kinds {HPCC SPRAY SWIFT TRIM : Bool} (a : Accepted HPCC SPRAY SWIFT TRIM im last) {via : Wiring.Choices} (p : Start.Passed im via)
     {s : image.HostState} (hs : s ∈ im.host_states.val) {g : image.FlowGeneratorState} (mg : g ∈ s.generators.val) {token : event.PayloadId}
     (is : Start.tokenOf g = some token) : ∃ d ∈ im.initial_packets.val, d.id = token ∧ kindOf d.kind = .rocePacingTimer ∧
       ((∃ r, d.kind = .RocePacingTimer ∧ g.kind = .Roce r) ∨ (∃ q, d.kind = .HpccPacingTimer ∧ g.kind = .Hpcc q) ∨
@@ -107,7 +107,7 @@ theorem Accepted.kinds {HPCC SPRAY SWIFT : Bool} (a : Accepted HPCC SPRAY SWIFT 
     | some k => cases k <;> simp [found] at owns; simp [sent found]
 
 /-- **A queue pair whose timer packet is of the kind of Swift is a Swift sender**, in the state that `new` returns. -/
-theorem Accepted.swift_typed {HPCC SPRAY SWIFT : Bool} (a : Accepted HPCC SPRAY SWIFT im last) {mode : scalar.ObservationMode} {x : Start.State} (start : Start.Starts im mode x) {s : image.HostState} (hs : s ∈ im.host_states.val) {g : image.FlowGeneratorState} (mg : g ∈ s.generators.val)
+theorem Accepted.swift_typed {HPCC SPRAY SWIFT TRIM : Bool} (a : Accepted HPCC SPRAY SWIFT TRIM im last) {mode : scalar.ObservationMode} {x : Start.State} (start : Start.Starts im mode x) {s : image.HostState} (hs : s ∈ im.host_states.val) {g : image.FlowGeneratorState} (mg : g ∈ s.generators.val)
     {token : event.PayloadId} (is : Start.tokenOf g = some token) {u : Option Nat × Packet} (held : SwitchArm.content x token.val = some u)
     (swift : u.2.kind = .SwiftPacingTimer) : ∃ q, g.kind = .Swift q := by
   obtain ⟨_, p⟩ := a.passed

@@ -1,4 +1,5 @@
 import Proof.Accept.Rows
+import Proof.Bisect
 import Proof.Selective.Admit
 
 /-! # Which flows have a selective record
@@ -32,7 +33,7 @@ def Replied (im : Image) : Prop :=
     (∃ (T : Type) (f : core.ops.function.FnOnce T Unit (Option (U64 × U64))) (arg : T) (peer : Option (U64 × U64)),
       f.call_once arg () = ok peer ∧ (peer.isSome → ∃ s ∈ im.host_states.val, ∃ r ∈ (receiversOf s).roce, r.flow = q.flow) ∧
         validate.qp.packet f q g arg = ok (.Ok ())) ∨
-    ∃ record receiver, validate.selective.packet q g record receiver = ok (.Ok ())
+    ∃ record receiver trim, validate.selective.packet q g record receiver trim = ok (.Ok ())
 
 /-- The records are in the order of their flows. -/
 abbrev Ordered (l : List roce_selective.RoceSelectiveSenderState) : Prop := l.Pairwise fun a b => a.flow.val < b.flow.val
@@ -232,7 +233,7 @@ theorem separate_of (recorded : Recorded im) (plain : Plain im) (replied : Repli
     exact cumulative_of recorded hosts dense (plain s mem r mr)
   sent q mq kind n ends := by
     have reply (is : (∃ h, q.kind = .RoceAck h) ∨ ∃ h, q.kind = .RoceNack h) : Edges.Cumulative im q.flow := by
-      obtain ⟨g, ⟨T, f, arg, peer, call, found, run⟩ | ⟨record, receiver, run⟩⟩ := replied q mq is
+      obtain ⟨g, ⟨T, f, arg, peer, call, found, run⟩ | ⟨record, receiver, trim, run⟩⟩ := replied q mq is
       · cases peer with
         | some =>
           obtain ⟨s, ms, r, mr, flow⟩ := found rfl

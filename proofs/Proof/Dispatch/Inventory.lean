@@ -47,7 +47,8 @@ theorem finish {t u : Packets} (inv : StoreInv payloadOf t) {node : event.NodeId
     {id : event.PayloadId} {p : image.PacketDescriptor}
     (call : residency.finish shippedStore t node id false = ok (.Ok p, u)) :
     StoreInv payloadOf u ∧
-      StoreSpec.finish (specOf storeView t) id.val false = .ok (p, specOf storeView u) := by
+      ∃ resident, StoreSpec.finish (specOf storeView t) id.val false =
+        .ok (resident, specOf storeView u) ∧ p = sent (storeView t id.val) resident := by
   have step := shipped_finish t inv node id false
   unfold Refines at step
   cases eq : StoreSpec.finish (specOf storeView t) id.val false with
@@ -59,6 +60,6 @@ theorem finish {t u : Packets} (inv : StoreInv payloadOf t) {node : event.NodeId
     rw [eq] at step
     obtain ⟨v, run, iv, same⟩ := step
     cases ok_injective (call.symm.trans run)
-    exact ⟨iv, by rw [same]; rfl⟩
+    exact ⟨iv, m.1, by rw [same], rfl⟩
 
 end DispatchProof.Host

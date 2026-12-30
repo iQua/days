@@ -28,8 +28,13 @@ applies. The remaining obligations are listed last.
   specification's on any row with an admissible policy. The ported replay
   results (`EcnProof.check_csv_iff` and its parts) characterize acceptance
   of a whole certificate: canonical order, one seed, a constant policy per
-  queue, per-payload continuity, and an extracted Scalar decision that
-  matches every row. The writer's labels round-trip
+  queue, per-payload continuity and an extracted Scalar decision for
+  every row. [Row](Row.lean) checks a cut as a refusal on arriving RoCE
+  data. A header has no further decision. A phase-two service row gives
+  the actual size but adds zero bytes to the remaining depth. It must be
+  local, fit before removal and cannot drop or trim. [Step](Step.lean)
+  keeps the previous sampling phase of each queue through drops and cuts.
+  The writer's labels round-trip
   (`action_round_trip`, `bit_round_trip`, `packet_kind_refines`).
 
 ## Proved at the switch and host steps
@@ -37,7 +42,8 @@ applies. The remaining obligations are listed last.
 - **The shipped decision step.** `QueueRole.decide_spec` gives
   `scalar::queue::decide`, which both switch arrival paths call, as the
   specification's policy on the waiting count and bytes, the arrival and
-  the variate of the event's switch, queue slot and payload.
+  the variate of the event's switch, queue slot and payload. For a
+  departure ramp, arriving data can only be accepted or dropped.
 - **Arrival at an egress.** `scalar::queue::arrive` reads the waiting
   count and the counter the buffer charges, passes a decision-only closure
   to the M10 egress step and places an admitted packet through the
@@ -50,6 +56,13 @@ applies. The remaining obligations are listed last.
   the M10 admission result (`Switch.AdmissionView`) with this decision as
   its answer and adds the placement. WFQ (`Place::Ranked`) inserts the
   packet itself after the step; that insertion belongs to its row.
+- **Trimming.** [High](High.lean) shows that a precomputed ordinary
+  decision has exactly the effects of the unmonitored closure. A
+  `High` or `Trim` answer on a port with no monitor or ordering index
+  can reserve an idle wake. It leaves the waiting data, their charge and
+  the drop counter unchanged. A high refusal increments just the drop
+  counter or returns the overflow error. [Trim](../Trim/ASSUMPTIONS.md) covers
+  placement in the high FIFO and its separate charge.
 - **Head service.** `QueueRole.head_refines` gives `scalar::queue::head`:
   remove the head, run the discipline's check, commit it to service and
   debit its bytes, with each failure prefix. `head_is_first` is the
@@ -59,7 +72,7 @@ applies. The remaining obligations are listed last.
   waiting bytes before, the size, the CE bit before and after a mark, the
   policy and the action.
 - **Agreement with the specification's port.** `arrival_decision` ties
-  the step's decision to `QueueSpec.arrival` without a veto,
+  the step's decision to `MarkPoint.onArrival` without a veto,
   `arrived_agrees` the resulting queue, bytes, drops and request to
   `Port.accept` and `Port.wake`, `served_agrees` head service to
   `Port.serve`, and `service_times` the
@@ -77,16 +90,28 @@ and the FIFO row kinds in its own commit. [Record.lean](Record.lean) proves:
   specification's `count` in 128-bit counters, packets before bytes, and
   either overflow is the node's `CounterOverflow`. `sourced_refines`,
   `departure_refines` and `arrival_refines` give every result of
-  `record::{sourced,departure,arrival}` on every sink state:
-  `Totals.source`, `Totals.depart` and `Totals.receive` under the
-  disposition, in both observation modes.
-- **Full rows.** Under full observation the descriptor is retained first
-  (`observe_spec`; `merge_spec` is `QueueSpec.retain`: the first copy, with
-  later CE bits added), then the arrival or departure row, then the queue's
-  scheduler row of an admitted arrival or a completion, whose status is the
-  step's. Summary observation writes no descriptor and no row. A dropped,
-  delivered or feedback arrival writes no scheduler row (`fifo_moment`:
-  the specification's `Disposition.fifo`).
+  `record::{sourced,departure,arrival}` for the four ordinary dispositions
+  under `Totals.source`, `Totals.depart` and `Totals.receive`. Full
+  observation requires compatible copies of a given payload. Summary
+  observation needs no such premise.
+- **Full rows.** The sink retains the descriptor before the arrival or
+  departure row, then calls the scheduler on admission or completion.
+  Summary writes no descriptor and no row. A drop, delivery or feedback
+  arrival produces no scheduler row (`fifo_moment`).
+- **Copies.** [Observation](Observation.lean) checks the extracted
+  equality of all packet kinds. `Copies` permits CE differences or a
+  matching data/header pair with the same identity, flow, PSN, send time
+  and retransmission bit, and a header no larger than the data.
+  `merge_observed` and `merge_both` retain the whole copy when present
+  and OR both marks in either order. `merge_spec` gives `QueueSpec.retain`
+  on that original descriptor. A lone header stays a header.
+  `merge_conflict` and `observe_conflict` reject every other pair with
+  `DuplicatePayload` and leave the sink unchanged at observation.
+- **The fifth disposition.** [TrimRecord](TrimRecord.lean) proves the
+  receiver's `Trimmed` row changes no totals. On a switch cut,
+  `record_cut` reads the shortened resident length. `trimmed_refines`
+  charges one admission of that length, keeps the original descriptor
+  for observation and gives the enqueue status under Full.
 - **The CE write.** `decided_marked`: a marked switch arrival first sets
   the CE bit of the resident packet, then records the arrival with the
   marked descriptor. `decided_missing` is the unknown-packet error with
@@ -124,16 +149,12 @@ The `Sink` contract (`SinkOps`) and the callers:
   queue's. The SP and WFQ rows they write belong to Q2 and Q4. The
   schedule row is written at service start (`observe_service_start`) with
   the same constructor.
-- Every switch arrival calls `decided` once with the egress step's `kept`
-  and `mark`, after the AQM row. The mark cannot fail there: the handler
-  read the packet at the start of the event. Switch and host completions
-  call `departure`, every host injection calls `sourced`, and host
-  arrivals call `arrival` with `Delivered` or `Feedback`; which one each
-  host handler passes belongs to H1–H4, and the credit path's arguments to
-  Q5. The theorems about [whole runs](../Dispatch/ASSUMPTIONS.md) of the
-  Scalar engine cover the handlers: in Full observation the recorded
-  packets, departures and arrivals of a run are those of the model. The
-  AQM and scheduler rows are not part of them.
+- The caller selects `decided` for an ordinary admission or refusal,
+  `trimmed` for a cut and `arrival` with `Trimmed` at the receiver.
+  It must present compatible observations. [Trim](../Trim/Adapter.lean)
+  proves this for the cut itself. Switch and host completions call
+  `departure` and host injection calls `sourced`. Handler sequencing
+  and the full trace across events belong to Dispatch.
 
 ## Inputs and models
 
@@ -142,8 +163,9 @@ The `Sink` contract (`SinkOps`) and the callers:
   (`draw_product_fits`). No arithmetic model beyond Aeneas' machine words
   is used.
 - The variate is Days' documented function of the image seed, the switch
-  egress, its queue slot and the arrival's payload identity. The
-  specification reads it as `u / 2^64`; it does not claim uniformity.
+  egress, its queue slot and the packet's payload identity. At service
+  the selected packet supplies that identity. The
+  specification reads it as `u / 2^64` without a uniformity assumption.
 - `ecn_ramp_policy_check` is the premise of the ramp results. The validator
   calls it for every queue in `validate_drop_mark_policy` and lowering
   calls it for every compiled ramp. That every queue reaches this check is
@@ -207,10 +229,11 @@ The `Sink` contract (`SinkOps`) and the callers:
   bit, counts `Totals.arrive`, retains `Packet.after`, and writes the
   admitted row and the enqueue moment. The [manifest](group.toml) pins
   `PASS 5 record steps`.
-- `proofs/mutate-queue.sh` changes the shipped decisions and the queue
-  step, and `proofs/mutate-record.sh` the totals, the CE write, the rows
-  and the FIFO row; each requires the fresh check to fail in the named
-  theorem.
+- [The trim witness](../Trim/Witness.lean) and
+  [the departure witness](../Departure/Witness.lean) exercise the two
+  new decision paths.
+- See the planted errors for [queue decisions](../../mutate-queue.sh)
+  and [records and totals](../../mutate-record.sh).
 
 ## Outside the row's proofs
 
@@ -224,7 +247,8 @@ scan exemption.
 
 These parts are outside the row's proofs. The theorems about
 [whole runs](../Dispatch/ASSUMPTIONS.md) of the Scalar engine cover the
-handlers, for a run that returns without an error. Residency (`mark_terminal`,
+ordinary handlers for a successful run. The new handler branches for
+trimming and marking at departure require separate integration. Residency (`mark_terminal`,
 `start_transmission`, `finish_transmission` and the record sink's
 `resident` lookup) is proved in row PS.
 

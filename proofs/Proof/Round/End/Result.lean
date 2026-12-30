@@ -152,8 +152,7 @@ theorem finish_parts {x : scalar.TransitionState} {pending : alloc.vec.Vec event
   simp only [bind_ok] at run
   obtain ⟨o, spray, run⟩ := bound run
   refine ⟨hs, rs, o, ?_, resume, ?_, run⟩
-  · cases store : x.hosts <;> rw [store] at hosts <;> simp only [scalar.HostStore.into_states, lift, bind_ok] at hosts <;> cases same hosts <;>
-      first | rfl | exact Slice.from_val _ _
+  · cases store : x.hosts <;> rw [store] at hosts <;> simp only [scalar.HostStore.into_states, lift, bind_ok] at hosts <;> cases same hosts <;> rfl
   · cases is : x.spray with
     | none => rw [is] at spray; exact (same spray).symm
     | some y =>

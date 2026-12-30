@@ -80,6 +80,7 @@ fn collective_stage() -> CollectiveStage {
 
 fn identity() -> CollectiveStageIdentity {
     CollectiveStageIdentity {
+        rendezvous: None,
         collective_id: 0,
         algorithm: CollectiveAlgorithm::RingAllReduce,
         channel: 0,

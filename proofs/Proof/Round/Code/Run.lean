@@ -18,15 +18,18 @@ theorem to_iff {i : Usize} {f : Mail} : To p i.val f ↔ Belongs p f.event.targe
   · rintro ⟨t, run⟩; exact ⟨i, t, run, rfl⟩
 
 /-- A batch without envelopes carries nothing. -/
-theorem carries_nil {b : cpu.rounds.Batch} {fs : List Mail} (h : Carries b fs) (nil : b.envelopes.val = []) : fs = [] ∧ sprayed b = [] ∧ telemetry b = [] := by
-  obtain ⟨one, two, three⟩ := h
+theorem carries_nil {b : cpu.rounds.Batch} {fs : List Mail} (h : Carries b fs) (nil : b.envelopes.val = []) :
+    fs = [] ∧ sprayed b = [] ∧ telemetry b = [] ∧ RoundProof.options b = [] := by
+  obtain ⟨one, two, three, four⟩ := h
   rw [nil] at one
   cases List.map_eq_nil_iff.mp one.symm
-  exact ⟨rfl, three.eq_nil, two.1.eq_nil⟩
+  exact ⟨rfl, three.eq_nil, two.1.eq_nil, four.eq_nil⟩
 
 /-- Empty batches hold no message. -/
 theorem Filled.nil {o : cpu.rounds.Outgoing} (clear : Clear o) (least : o.least_ns = none) : Filled p o [] where
-  carries i b at' := have ⟨one, two, three⟩ := clear b (List.mem_append_left _ (List.mem_of_getElem? at')); ⟨one, ⟨by rw [three]; exact .nil, by simp⟩, by rw [two]; exact .nil⟩
+  carries i b at' := by
+    obtain ⟨env, choices, records, blocks⟩ := clear b (List.mem_append_left _ (List.mem_of_getElem? at'))
+    simp [Carries, env, choices, records, blocks]
   inside f mem := by cases mem
   least := by rw [least]; rintro t ⟨f, mem, _⟩; cases mem
   spare b mem := clear b (List.mem_append_right _ mem)
@@ -53,7 +56,7 @@ theorem run_round : RunRound (T := T) c p HPCC S := by
   obtain ⟨o₁, op, run⟩ := bound run
   obtain ⟨out₁, said₁⟩ := links.started start
   obtain ⟨out₂, said₂⟩ := links.now now
-  obtain ⟨len₁, zero, clear₁⟩ := opened op fun b => b.envelopes.val = [] ∧ sprayed b = [] ∧ telemetry b = []
+  obtain ⟨len₁, zero, clear₁⟩ := opened op fun b => b.envelopes.val = [] ∧ sprayed b = [] ∧ telemetry b = [] ∧ RoundProof.options b = []
   obtain ⟨⟨r, w₁, t₃⟩, all, run⟩ := bound run
   obtain ⟨cf, branch, run⟩ := bound run
   cases r with
@@ -87,11 +90,6 @@ theorem run_round : RunRound (T := T) c p HPCC S := by
   obtain ⟨own₀, fresh, send⟩ := bound send
   obtain ⟨⟨r, v, k, t₅⟩, loop, send⟩ := bound send
   cases same send
-  have calm : ∀ b ∈ w₂.outgoing.batches.val, b.envelopes.val = [] → sprayed b = [] ∧ telemetry b = [] := by
-    intro b mem nil
-    rw [w₂is] at mem
-    obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp mem
-    exact (carries_nil (F.carries i b at') nil).2
   obtain ⟨bs, out₄, said₄, len₂, order, each, every, has, _, clean⟩ := sent_batches links loop
   obtain ⟨⟨ended, t₆⟩, now', run⟩ := bound run
   obtain ⟨out₅, said₅⟩ := links.now now'
@@ -125,7 +123,7 @@ theorem run_round : RunRound (T := T) c p HPCC S := by
   have buffers₂ : w₂.buffers = w₁.buffers := by rw [w₂is]
   have worker₁ : w₁.worker = w₂.worker := by rw [w₂is]
   have nodes₁ : nodes w₁ = nodes w := nodes₁
-  rw [batches] at each every len₂
+  rw [batches] at each every len₂ clean
   have more : next.val = w₂.round.val + 1 := by
     have := UScalar.add_equiv w₂.round 1#u64
     rw [inc] at this; simpa using this.2.1
@@ -157,7 +155,9 @@ theorem run_round : RunRound (T := T) c p HPCC S := by
   · intro b mem
     rcases List.mem_append.mp mem with mem | mem
     · obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp mem
-      exact clean calm i b (Nat.zero_le _) at'
+      obtain ⟨nil, fresh | kept⟩ := clean i b (Nat.zero_le _) at'
+      · simp [nil, RoundProof.sprayed, telemetry, RoundProof.options, fresh]
+      · exact ⟨nil, (carries_nil (F.carries i b kept) nil).2⟩
     · change b ∈ w₂.outgoing.spare.val at mem
       rw [batches] at mem; exact F.spare b mem
   · rw [out₆, out₅, out₄, out₃, out₂, out₁]

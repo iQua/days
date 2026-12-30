@@ -15,6 +15,7 @@ set_option maxHeartbeats 4000000
 
 list_premises
 extra_premises
+options_premise
 answered_premise
 table_premises 6#u64
 notes_premise
@@ -22,6 +23,9 @@ path_premises
 transport_premises true
 sender_premises
 durations_premise
+
+theorem paced : Start.Paced compiled := trimmed.choose_spec.paced clocked
+
 theorem hpcc_checked : OnSpec.HpccChecked compiled where
   receivers := by
     look []

@@ -221,7 +221,13 @@ theorem all_rounds (push : Pushes c) (links : Links L out said) {n : Usize} {end
       subst off
       obtain ⟨lp, mem', rfl⟩ := List.mem_map.mp mem
       rw [isF v _ mem]
-      exact Turns.bare (turns v lp mem')
+      have withoutRecords {W h q n a gs b} (steps : Turns c.marks false S W h q n a gs b) : ∀ f ∈ gs, f.record = none := by
+        induction steps with
+        | over => simp
+        | turn _ step _ ih =>
+          obtain ⟨_, _, _, _, _, _, _, ⟨_, empty⟩, _⟩ := step
+          exact fun f inside => (List.mem_append.mp inside).elim (empty f) (ih f)
+      exact withoutRecords (turns v lp mem')
     have cast : (UScalar.cast .U64 horizon : U64).val = horizon.val := by
       obtain ⟨o, run, _, is⟩ := HorizonProof.next_horizon_refines s.least_ns.deref delay stop
       cases same (next.symm.trans run)
@@ -232,7 +238,7 @@ theorem all_rounds (push : Pushes c) (links : Links L out said) {n : Usize} {end
       have : horizon.val ≤ stop.val := by rw [this]; exact Nat.min_le_left _ _
       have : (U64.max : Nat) < 2 ^ UScalarTy.U64.numBits := by rw [U64.max_eq]; norm_num [UScalarTy.numBits]
       omega
-    have allTurns : ∀ k ∈ all, Turns c.marks HPCC S (flag S (z k).state) horizon.val (pin k) k (z k) (fs k) (y' k) := fun k mem => by
+    have allTurns : ∀ k ∈ all, Turns c.marks HPCC S (flag HPCC (z k).state) horizon.val (pin k) k (z k) (fs k) (y' k) := fun k mem => by
       obtain ⟨v, _, mem⟩ := List.mem_flatMap.mp (nodes₁.mem_iff.mp mem)
       obtain ⟨lp, mem', rfl⟩ := List.mem_map.mp mem
       rw [isF v _ mem, isY v _ mem, ← cast]

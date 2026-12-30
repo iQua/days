@@ -7,7 +7,7 @@ The scenario compiler lowers supported TOML into backend-neutral flow descriptor
 
 ## Flow descriptors
 
-Lowering creates a `FlowDescriptor` with a stable `FlowId`, source and target `NodeId` values, priority, a directed data route, and a reverse feedback route. Routes contain `LinkId` values, not actor IDs. With [`Spray`](/docs/configuration/topology#per-packet-spraying), each data packet gets its own path.
+Lowering creates a `FlowDescriptor` with a stable `FlowId`, source and target `NodeId` values, priority, a directed data route, and a reverse feedback route. Routes contain `LinkId` values, not actor IDs. With [`Spray`](/docs/configuration/topology#per-packet-spraying), each data packet gets its own path. With [PLB](/docs/configuration/flows#protective-load-balancing), the source keeps a label until it moves. The data packet and its reply carry that label and use separate directional hashes.
 
 ## Generators
 

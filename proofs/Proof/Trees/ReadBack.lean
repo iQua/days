@@ -36,10 +36,10 @@ def idFn (k : SKey) := (idOf k).val
 
 /-- The byte count of a stage in the two captured groups. -/
 def keyBytes : SKey → Nat
-  | .Collective id _ pos =>
+  | .Collective id _ (.Message pos) =>
     let p := if id.val = 0 then odd else even
     (CollectiveSpec.block p.total p.channels pos.channel.val).2
-  | .Compute _ _ => 0
+  | .Collective _ _ (.Chunk _) | .Compute _ _ => 0
 
 def flowBytes (i : Nat) : Nat := (canonical[i]?.map keyBytes).getD 0
 

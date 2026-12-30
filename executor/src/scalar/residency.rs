@@ -32,6 +32,7 @@ pub(in crate::scalar) fn enter(
         descriptor: packet,
         source_time_ns,
         transmitters: 0,
+        before_trim: 0,
         terminal: false,
     });
     Ok(())
@@ -76,11 +77,31 @@ pub(in crate::scalar) fn finish(
                 expected: None,
                 actual: payload,
             })?;
-    let descriptor = packet.descriptor;
+    let descriptor = if packet.before_trim != 0 {
+        full_descriptor(packet)
+    } else {
+        packet.descriptor
+    };
     if packet.transmitters == 0 && (packet.terminal || partitioned) {
         packets.remove(payload);
     }
     Ok(descriptor)
+}
+
+#[cold]
+#[inline(never)]
+fn full_descriptor(packet: &mut ResidentPacket) -> PacketDescriptor {
+    let mut descriptor = packet.descriptor;
+    if let PacketKind::RoceTrimmed(header) = descriptor.kind {
+        descriptor.kind = PacketKind::RoceData(crate::RoceDataHeader {
+            psn: header.psn,
+            sent_time_ns: header.sent_time_ns,
+            retransmission: header.retransmission,
+        });
+        descriptor.size_bytes = packet.before_trim as u64;
+        packet.before_trim = 0;
+    }
+    descriptor
 }
 
 /// An event for another CPU LP takes `payload` along: the descriptor for the copy of that LP. The

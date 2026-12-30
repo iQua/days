@@ -72,16 +72,16 @@ end
 
 section
 open Start
-variable {HeapT M A Y : Type} {c : Containers HeapT M A} {d : Driver A Rust Y} {sides : Sides} {im : image.SimulationImage} {x final : Rust}
+variable {SPRAY TRIM : Bool} {HeapT M A Y : Type} {c : Containers HeapT M A} {d : Driver A Rust Y} {sides : Sides} {im : image.SimulationImage} {x final : Rust}
   {log : List (Visit HeapT M Rust)}
 
 /-- **Each pacing timer of a Swift sender is a tick of the Swift specification**, in every run of an image that the validator accepts. The
     premises say that the packet `token` of the image is the timer of the event, and that the sender of its flow is a Swift sender of this host. -/
-theorem swift_ticks [Ord M] (p : SwiftApproved im) (checks : Checked im) {mode : scalar.ObservationMode} (start : Start.Starts im mode x)
-    {t : DispatchProof.Tables d (Start.first false false c d sides im x log).setting.image}
-    (o : Driven (Start.first false false c d sides im x log).setting t) {q last : Queue HeapT M} {before after : MachineState Rows} {y : Y} {frames : List (Frame Rows)}
-    (init : InitialMachine (Start.first false false c d sides im x log).setting.image before)
-    (run : let r := (Start.first false false c d sides im x log).setting
+theorem swift_ticks [Ord M] (p : SwiftApproved SPRAY im) (checks : Checked im) {mode : scalar.ObservationMode} (start : Start.Starts im mode x)
+    {t : DispatchProof.Tables d (Start.first false SPRAY TRIM c d sides im x log).setting.image}
+    (o : Driven (Start.first false SPRAY TRIM c d sides im x log).setting t) {q last : Queue HeapT M} {before after : MachineState Rows} {y : Y} {frames : List (Frame Rows)}
+    (init : InitialMachine (Start.first false SPRAY TRIM c d sides im x log).setting.image before)
+    (run : let r := (Start.first false SPRAY TRIM c d sides im x log).setting
       Execution c d r.image (pinned (Dispatched (swiftBodies r)) origin) r.shape q before x y last final log frames after)
     {id slot : Nat} {a : Raw} {mark : Bool} {input : RoleState Rows .host} {res : TransitionResult Rows .host}
     (mem : ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ ∈ frames) (kind : a.kind = .PacingTimer) {token : image.PacketDescriptor}
@@ -89,14 +89,16 @@ theorem swift_ticks [Ord M] (p : SwiftApproved im) (checks : Checked im) {mode :
     {s₀ : image.HostState} (first : im.host_states.val[slot]? = some s₀) {i : Nat} {g₀ : image.FlowGeneratorState} (at₀ : s₀.generators.val[i]? = some g₀)
     (flow : g₀.flow = token.flow) {q₀ : image.SwiftGenerator} (swift : g₀.kind = .Swift q₀) :
     SwiftSender input.privateState.rest token.flow.val ∧
-      ∃ seq : U64, seq.val = input.privateState.cursor ∧ PairTick (Start.first false false c d sides im x log).setting.image im a seq input res := by
+      ∃ seq : U64, seq.val = input.privateState.cursor ∧ PairTick (Start.first false SPRAY TRIM c d sides im x log).setting.image im a seq input res := by
   obtain ⟨member, _⟩ := run.loop.called _ mem
   obtain ⟨x', s, sync, _, eq⟩ := run.shown _ mem
   simp only at eq
   have now := occurs sync member
   rw [← eq] at now
-  have named : (Start.first false false c d sides im x log).setting.image.packetIdentity a.payload.val = ⟨a.payload.val, token.flow.val, token.size_bytes.val, kindOf token.kind⟩ := by
-    have := (runImage_listed (sides := sides) (values := valuesAt false (Edges.Fits im) im x log) (im := im) (x₀ := x)).packet (start.names carried)
+  have named : (Start.first false SPRAY TRIM c d sides im x log).setting.image.packetIdentity a.payload.val = ⟨a.payload.val, token.flow.val, token.size_bytes.val, kindOf token.kind⟩ := by
+    have := (runImage_listed (sides := sides) (values := valuesAt SPRAY (Edges.Fits im) im x log) (im := im) (x₀ := x)).packet (start.names carried)
+    have whole : (factsOf token).kind ≠ .roceTrimmed := by change kindOf token.kind ≠ _; rw [ticks]; decide
+    rw [SwitchArm.Facts.intact whole] at this
     rw [← payload]; exact this
   /- The sender of the image is a Swift sender in each state. -/
   obtain ⟨g₁, at₁, fixed⟩ : ∃ g₁, input.privateState.rest.state.generators.val[i]? = some g₁ ∧ fixedOf g₁ = fixedOf g₀ := by
@@ -109,8 +111,8 @@ theorem swift_ticks [Ord M] (p : SwiftApproved im) (checks : Checked im) {mode :
     revert this
     cases g₁.kind <;> simp
   obtain ⟨seq, number, row⟩ := swift_run_on_spec p checks start o init run _ mem
-  have own : tokenFlow (Start.first false false c d sides im x log).setting.image a = token.flow.val := congrArg (·.flow) named
-  have queue : HostArm.Ticks (Start.first false false c d sides im x log).setting.image a := by unfold HostArm.Ticks; rw [named]; exact ticks
+  have own : tokenFlow (Start.first false SPRAY TRIM c d sides im x log).setting.image a = token.flow.val := congrArg (·.flow) named
+  have queue : HostArm.Ticks (Start.first false SPRAY TRIM c d sides im x log).setting.image a := by unfold HostArm.Ticks; rw [named]; exact ticks
   have sender : SwiftSender input.privateState.rest token.flow.val :=
     ⟨g₁, List.mem_of_getElem? at₁, congrArg (·.val) ((congrArg Prod.fst fixed : g₁.flow = g₀.flow).trans flow), kind₁⟩
   exact ⟨sender, seq, number, row.ticked p.sided now kind queue (own.symm ▸ sender)⟩

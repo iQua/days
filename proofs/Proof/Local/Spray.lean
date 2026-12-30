@@ -403,6 +403,21 @@ theorem Twin.unsprayed (T : Twin n A o g l) : Sprayed n A o g l g l := ⟨g.spra
     unfold Sprayed
     cases lent <;> walk
 
+/-- **Feedback moves the label of a flow with PLB** in the same way. The flow starts here. -/
+@[agree] theorem relabel_agree {flow : event.FlowId} {ev} (T : Twin n A o g l) (own : owns o.1.image n flow = true) :
+    Agree (Step fun _ _ x y => Sprayed n A o g l x y) (scalar.TransitionState.plb_ack g flow ev) (scalar.TransitionState.plb_ack l flow ev) := by
+  have both := T.sprays.both
+  have stay := T.unsprayed
+  unfold scalar.TransitionState.plb_ack
+  cases x : g.spray <;> cases y : l.spray <;> rw [x, y] at both <;> cases both
+  · walk
+  · have inv := T.sprays.store _ x
+    have inv' := T.sprays.lstore _ y
+    have F := T.flowing x y
+    refine Agree.call (lend_flow_agree F own) fun _ _ lent => ?_
+    unfold Sprayed
+    cases lent <;> walk
+
 @[agree] theorem noted_agree {S : Bool} {p : Packet} {parent : event.Event} (T : Twin n A o g l) (own : S = false ∨ owns o.1.image n p.flow = true)
     (here : packets l p.id.val ≠ none) : Agree (Step fun _ _ x y => Sprayed n A o g l x y)
       (scalar.host.TransitionState.note_marked_choice S g p parent) (scalar.host.TransitionState.note_marked_choice S l p parent) := by

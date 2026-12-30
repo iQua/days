@@ -263,6 +263,13 @@ theorem install_ahead {t : Node} {packet : Packet} {rec : hpcc.HpccPacketInt} (A
       | true =>
       cases same run
       exact done insert f (fun F' eq => by simp only [thinControl, thinInt, eq]) rfl rfl
+    | sack f =>
+      obtain ⟨⟨b, v⟩, insert, run⟩ := bound run
+      cases b with
+      | false => simp at run
+      | true =>
+      cases same run
+      exact done insert f (fun F' eq => by simp only [thinControl, Option.map_some, thinInt, eq]) rfl rfl
 
 /-! ## The outbox -/
 

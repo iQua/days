@@ -1056,7 +1056,7 @@ retransmit_timeout_ns = 20000
         "Go-Back-N RoCE QP must be refused under policy = Spray"
     );
 
-    // Swift runs over Go-Back-N, so no image holds both sprayed and Swift flows.
+    // Swift uses Go-back-N. Only a labelled pair can share a sprayed image.
     let swift_flow = gbn_flow.replace("\"none\"", "\"swift\"")
         + r#"
 [flow.traffic.swift]
@@ -1081,7 +1081,9 @@ rx_target = 16
     );
     let refusal = lower(&swift_toml).expect_err("a sprayed Swift flow must be refused");
     assert!(
-        refusal.to_string().contains("requires selective recovery"),
+        refusal
+            .to_string()
+            .contains("Swift under Spray requires PLB"),
         "unexpected refusal: {refusal}"
     );
     let mut swift = lower(&fat_tree_k6_spray_toml(
@@ -1101,8 +1103,13 @@ size = 4000
 arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
 pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
 "#;
-    // The validator refuses the pair too: the drivers pick one of the two handlers. Routes, channels
-    // and spray tables come from the same queue pair with selective recovery.
+    let mixed = format!("{swift_toml}\n[flow.traffic.swift.plb]\n{udp_flow}");
+    let labelled = lower(&mixed).expect("labelled Swift alongside sprayed UDP");
+    let run = run_all_backends(&labelled, "Swift with PLB beside sprayed UDP");
+    assert_eq!(run.summary.received_bytes, 12_000);
+
+    // A checkpoint without PLB on the Swift flow must also be refused.
+    // Borrow the paths and channels of a sprayed selective pair.
     let selective_flow = gbn_flow.replace(
         "\"none\"",
         "\"none\"\nrecovery = \"selective\"\nreorder_packets = 64\nretry_limit = 5",
@@ -1115,9 +1122,9 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
     (swift.flows, swift.channels, swift.spray) = (sprayed.flows, sprayed.channels, sprayed.spray);
     assert_eq!(
         validate(&swift, Backend::Scalar)
-            .expect_err("an image with Swift and spraying must be refused")
+            .expect_err("an unlabelled Swift pair under Spray must be refused")
             .to_string(),
-        "an image cannot combine Swift with per-packet spraying"
+        "Swift under Spray requires PLB"
     );
 
     // HPCC state has its own handlers too, also at a port or host that no HPCC flow uses.

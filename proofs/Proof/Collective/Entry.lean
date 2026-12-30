@@ -11,10 +11,14 @@ open Aeneas Aeneas.Std Result Protocols RustEndpoints DependencySpec
 
 /-- **The entry of a stage at host `host` (rank `rank` of its group `g`).** The shipped waits are
 the model's (or the refusal when its inbound bytes exceed `u64`). The parent list determines
-the local keys, inbound keys and bytes, including when `g` has no name. -/
+the local keys, inbound keys and bytes, including when `g` has no name.
+The entry call needs only uniqueness and lookup, so it applies to a grant
+at a receiver even when other ranks have no parent there. -/
 theorem entry_spec {G : Type} {GI : scenario.compile.entries.Groups G} {groups : G}
     {P : Plan} {ordOf : String → U64} {depth : String → Nat} (hG : GroupsOk GI groups P ordOf)
-    (hP : PlanOk P depth) (hinj : Inj ordOf (KeyOk P)) (g : Group) (hg : Follows P g)
+    (hP : PlanOk P depth) (hinj : Inj ordOf (KeyOk P)) (g : Group)
+    (once : g.after.Nodup)
+    (known : ∀ nm ∈ g.after, ∃ q, find P nm = some q ∧ ∀ n, q.ranks = some n → 2 ≤ n)
     (hnd : g.hosts.Nodup) (a : Option scenario.compile.AfterGroups) (ha : afterNamesOf a = g.after)
     (R : scenario.compile.entries.AfterRanks) (hR : RanksIs GI groups (hostsOf P) g.after g.hosts R)
     (rank : U32) (host : U64) (hr : rank.val < g.hosts.length) (hh : g.hosts[rank.val]! = host.val)
@@ -33,13 +37,13 @@ theorem entry_spec {G : Type} {GI : scenario.compile.entries.Groups G} {groups :
     simp [Array.to_slice, Std.Array.empty]
   let f := entryDepth depth g.after
   have hF := follow_spec hG hP hinj f (follow_all hG hP hinj f) g
-    ⟨hnd, hg.known, entryDepth_le.mp (Nat.le_refl _)⟩ a ha R hR rank host hr hh
+    ⟨hnd, known, entryDepth_le.mp (Nat.le_refl _)⟩ a ha R hR rank host hr hh
     (Array.to_slice (Std.Array.empty String)) sl false ([], [])
     (.None, .None, 0#u64) ⟨by simp [keysOf], by simp [keysOf], by simp [isum]⟩
     ⟨by simp, by simp⟩ (by rw [empty, slv]; exact roomL) (by rw [empty, slv]; exact roomI)
   rw [empty, slv] at hF
   obtain ⟨res, hres, hout⟩ := hF
-  exact ⟨res, hres, hout, model_waits hG hP g hg.once host.val⟩
+  exact ⟨res, hres, hout, model_waits hG hP g once host.val⟩
 
 /-- The entries of a collective `q`'s root stages, as `expand_collective` builds them: its
 `after` list, its rank tables, its hosts. -/
@@ -126,7 +130,7 @@ theorem roots_entries {G : Type} {GI : scenario.compile.entries.Groups G} {group
       rw [← hqh, hsv]
       simp [ulist, List.getElem!_eq_getElem?_getD, castr, List.getElem?_eq_getElem (by rw [hsrc]; exact hr)]
     have rr : r.val < q.hosts.length := by rw [hlen, hCn]; exact hr
-    obtain ⟨res, hres, hout, hw⟩ := entry_spec hG hP hinj q hq hnd key.after hco.after R hRv r hst rr
+    obtain ⟨res, hres, hout, hw⟩ := entry_spec hG hP hinj q hq.once hq.known hnd key.after hco.after R hRv r hst rr
       hv.symm (by rw [hv]; exact (room r.val (by rw [hCn]; exact hr)).1)
       (by rw [hv]; exact (room r.val (by rw [hCn]; exact hr)).2)
     rw [hv] at hout hw
@@ -259,7 +263,7 @@ theorem compute_loop_spec {G : Type} (GI : scenario.compile.entries.Groups G) (g
       obtain ⟨r1, hr1, r1v⟩ := success (U32.add_spec (x := rank) (y := 1#u32) (by scalar_tac))
       have hf1' := hf1
       simp only [computeFlow] at hf1'
-      simp only [hf1', bind_ok, hr1]
+      simp only [scenario.compile.entries.timer, uncurry_apply_pair, hf1', bind_ok, hr1]
       have r1v' : r1.val = rank.val + 1 := by simp at r1v; omega
       obtain ⟨res, hres, hrun⟩ := compute_loop_spec GI groups ck id gs R ent hlen hent r1 f1 (by omega)
         (by rw [f1v]; simp; omega)
@@ -320,7 +324,7 @@ theorem compute_spec {G : Type} {GI : scenario.compile.entries.Groups G} {groups
         (isum (entryModel P depth q q.hosts[n]!).2) := by
     intro n hn
     have hv : (u32 n).val = n := u32_val n (by omega)
-    have := entry_spec hG hP hinj q hq hnd ck.after ha R hRv (u32 n) (ck.hosts.val[n]!)
+    have := entry_spec hG hP hinj q hq.once hq.known hnd ck.after ha R hRv (u32 n) (ck.hosts.val[n]!)
       (by rw [hv]; exact hn) (by rw [hv, hostAt n hn])
       (by rw [hostAt n hn]; exact (room n hn).1) (by rw [hostAt n hn]; exact (room n hn).2)
     rw [hostAt n hn] at this
@@ -393,6 +397,6 @@ theorem entry_admissible {G : Type} {GI : scenario.compile.entries.Groups G} {gr
     ∃ depth, PlanOk P depth ∧
       ∀ g : Group, Follows P g → g.hosts.Nodup → EntriesFor GI groups P ordOf depth g := by
   obtain ⟨depth, hP⟩ := planOk_of_admissible hA hnd hs
-  exact ⟨depth, hP, fun g hg hh => entry_spec hG hP (keyOk_inj hG.ordInj hP.unique) g hg hh⟩
+  exact ⟨depth, hP, fun g hg hh => entry_spec hG hP (keyOk_inj hG.ordInj hP.unique) g hg.once hg.known hh⟩
 
 end CollectiveProof

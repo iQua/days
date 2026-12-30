@@ -53,6 +53,10 @@ private theorem decodes_same {SPRAY : Bool} {x y : Rust} (net : y.image = x.imag
 private theorem data_plain {k : image.PacketKind} (data : kindOf k = .data) : reply k = false := by
   cases k <;> simp_all [kindOf, reply]
 
+/-- Data brings no SACK reply, and it has its full length. -/
+private theorem data_whole {k : image.PacketKind} (data : kindOf k = .data) : SackTable.carries k = false ∧ kindOf k ≠ .roceTrimmed := by
+  cases k <;> simp_all [kindOf, SackTable.carries]
+
 /-- **The call on the shipped state.** The premises after `run` say that the queue names no packet twice, and that no packet
     of the queue has an id from the host's counter on. -/
 theorem departs {HPCC SPRAY : Bool} {x x1 x2 y : Rust} {node : image.NodeDescriptor} {a : Raw} {blank mid out : Children}
@@ -90,6 +94,7 @@ theorem departs {HPCC SPRAY : Bool} {x x1 x2 y : Rust} {node : image.NodeDescrip
   rw [F.net] at P
   obtain ⟨S, ships, records0⟩ := P.sending own waits priority counted
   have data : reply o.packet.kind = false := data_plain ships.made.kind
+  obtain ⟨bare, intact⟩ := data_whole ships.made.kind
   have number : o.packet.id.val = idOf x.image.nodes.val.length a.target.val s.next_payload_seq.val := by
     rw [made S.names, nodes_total S.counted]; rfl
   have new : o.packet.id.val ∉ s.queue.contents.map (·.val) :=
@@ -122,7 +127,7 @@ theorem departs {HPCC SPRAY : Bool} {x x1 x2 y : Rust} {node : image.NodeDescrip
       (fun {p e _ _ _} is stored _ _ _ _ feedback => by
         obtain rfl := first is
         obtain rfl := Option.some.inj (entry.symm.trans stored)
-        exact absurd feedback (by simp [data])) run
+        exact absurd feedback (by simp [data, bare])) run
   obtain rfl := first at2
   obtain rfl := Option.some.inj (entry.symm.trans sent.stored)
   have net2 : x2.image = x.image := L.net.trans F.net
@@ -165,13 +170,14 @@ theorem departs {HPCC SPRAY : Bool} {x x1 x2 y : Rust} {node : image.NodeDescrip
       shifted.calm.3.trans (L.calm.3.trans F.calm.3)⟩
     draws := (L.draws.before (x := x) F.net F.choices).after shifted.net shifted.choices
     wrote := L.wrote.frame F.silent sent.silent
-    records := (sent.calm data).trans (funext fun m => funext fun p =>
+    records := (sent.calm data bare).trans (funext fun m => funext fun p =>
       held_host (slot := node.state_slot.val) (t := s) (t' := s2) read (by rw [L.states, F.states, List.set_set, slotted])
-        (L.switches.trans F.switches) fun _ _ => by rw [show recordsOf s2.pfc = recordsOf s.pfc from records0]) }⟩
+        (L.switches.trans F.switches) (fun _ _ => by rw [show recordsOf s2.pfc = recordsOf s.pfc from records0]) fun _ _ => rfl) }⟩
   refine {
     old := rows0, own := ?own, switches := shifted.switches.trans switches2, free := by simp only [row, idle]; rfl
     same := ?same, start := rfl, whole := shifted.whole.trans (L.whole.trans F.whole), single := shifted.single
-    store := sent.store, net := shifted.net.trans net2, absent := ?absent, enter := ?enter, plain := ships.plain, kept := ?kept }
+    store := sent.store, net := shifted.net.trans net2, absent := ?absent, enter := ?enter, plain := ships.plain, intact := intact
+    lengths := sent.lengths.trans (L.lengths.trans (by rw [kept1])), kept := ?kept }
   case own =>
     change hosts sentBits y = _
     rw [shifted.own, rows2, List.set_set]; rfl
@@ -206,6 +212,12 @@ theorem departs {HPCC SPRAY : Bool} {x x1 x2 y : Rust} {node : image.NodeDescrip
       exact (shown_erase (packet := (some a.key.time_ns.val, o.packet)) here (by
         change (queue.contents.map (·.val)).Nodup
         rw [line, List.map_cons, List.nodup_cons]; exact ⟨new, once⟩) fun _ _ => rfl).symm
+    have options : without (visible (s2.queue.contents.map (·.val)) (optionsOf s.tcp_receivers)) (some (some a.key.time_ns.val, o.packet)) =
+        visible (s.queue.contents.map (·.val)) (optionsOf s.tcp_receivers) := by
+      rw [← tail]
+      exact (visible_erase (packet := (some a.key.time_ns.val, o.packet)) here (by
+        change (queue.contents.map (·.val)).Nodup
+        rw [line, List.map_cons, List.nodup_cons]; exact ⟨new, once⟩) fun _ _ => rfl).symm
     have seen : (resident ⟨o.packet, some a.key.time_ns.val, ⟨0, false⟩⟩).seen = (some a.key.time_ns.val, o.packet) := by
       simp only [resident, Resident.seen, ← ships.plain]
     rw [seen]
@@ -215,9 +227,11 @@ theorem departs {HPCC SPRAY : Bool} {x x1 x2 y : Rust} {node : image.NodeDescrip
         (unrecorded (billed (some (some a.key.time_ns.val, o.packet)) port)) (some (some a.key.time_ns.val, o.packet)) =
         (row sentBits (indices x.hosts) x.tcp_sent_segments x.image node.state_slot.val s).rest.sends a.key.time_ns place o
           (unrecorded port) := by
-      change (⟨_, _, _, _, _⟩ : Kept) = ⟨_, _, _, _, _⟩
+      change (⟨_, _, _, _, _, _⟩ : Kept) = ⟨_, _, _, _, _, _⟩
       rw [show (row sentBits (indices x.hosts) x.tcp_sent_segments x.image node.state_slot.val s2).rest.records =
         shown (s2.queue.contents.map (·.val)) (recordsOf s2.pfc) from rfl, records, ← billed_unrecorded]
+      rw [show (row sentBits (indices x.hosts) x.tcp_sent_segments x.image node.state_slot.val s2).rest.options =
+        visible (s2.queue.contents.map (·.val)) (optionsOf s.tcp_receivers) from rfl, options]
       simp only [row, ledger]
       rfl
     exact congrArg₂ (fun (q : List Nat) (rest : Nat × Kept) => (⟨q, some o.packet.id.val,

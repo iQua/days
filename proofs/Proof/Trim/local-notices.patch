@@ -1,0 +1,12 @@
+diff --git a/executor/src/validate/trim.rs b/executor/src/validate/trim.rs
+--- a/executor/src/validate/trim.rs
++++ b/executor/src/validate/trim.rs
+@@ -41,7 +41,7 @@ pub fn facts(image: &SimulationImage) -> TrimScenario {
+         facts.lossless |= host.credit_state().is_some();
+         for generator in &host.generators {
+             // A local stage notice carries the whole chunk without crossing a switch.
+-            if super::flow(image, generator.flow).is_some_and(|flow| flow.route.is_empty()) {
++            if super::flow(image, generator.flow).is_some_and(|flow| flow.source == flow.target) {
+                 continue;
+             }
+             let (data, control) = match generator.kind {

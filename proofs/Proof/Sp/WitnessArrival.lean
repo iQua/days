@@ -62,7 +62,7 @@ def Inserted : Prop :=
     ok (.Ok 0#usize) ∧
   (∃ out, scalar.queue.arrive Storage.bounded OrderedSet.ops listOps firstIn 0#u64
     high.2 high.1 (some 5#u64) .TailDrop 100#u64 16#u64 initialBuffer
-    ⟨some (sets held), some 14#u64, some 72#u64⟩ false 0#u64 (ids initialQueue) (.At 0#usize) =
+    ⟨some (sets held), some 14#u64, some 72#u64⟩ false 0#u64 (ids initialQueue) (.At 0#usize) none =
       ok (.Ok out, afterHigh, false, 0#u64, ids (high :: initialQueue)) ∧ Kept out ∧
       BufferView Slice.val afterHigh (trafficOf (high :: initialQueue)) 15#u64) ∧
   (sp.rank lookupFlow secondIn.target priorities low.2.flow front left (high :: initialQueue) =
@@ -70,7 +70,7 @@ def Inserted : Prop :=
     ∃ out, scalar.queue.arrive Storage.bounded OrderedSet.ops listOps secondIn 0#u64
       low.2 low.1 (some 7#u64) .TailDrop 100#u64 16#u64 afterHigh
       ⟨some (sets held), some 14#u64, some 72#u64⟩ false 0#u64 (ids (high :: initialQueue))
-      (.At 6#usize) = ok (.Ok out, blocked none, false, 0#u64, ids physical) ∧ Kept out ∧
+      (.At 6#usize) none = ok (.Ok out, blocked none, false, 0#u64, ids physical) ∧ Kept out ∧
       BufferView Slice.val (blocked none) (trafficOf physical) 15#u64) ∧
   SpSpec.Represents (level priorities) physical history
 

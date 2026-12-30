@@ -1,5 +1,6 @@
 import Proof.Round.Passing
 import Proof.Dispatch.SwiftImage
+import Proof.Dispatch.Original
 import Proof.Local.SwiftCall
 
 /-! # The packet that leaves a host has no other copy
@@ -98,13 +99,21 @@ theorem Shipped.plain (first : First r) (ended : HostArm.SwiftEnds r.net) (host 
   have swift : dated e.descriptor.kind = true := by simpa using swift
   have during := during_of T.after
   have still := still_of T.sync
-  have now : r.facts.identity s.called q.val = some (SwitchArm.factsOf e.descriptor) := by change (SwitchArm.packets s.called _).map _ = _; rw [stored]; rfl
+  have now : r.facts.identity s.called q.val = some (SwitchArm.factsOf e.descriptor) := by 
+    change (SwitchArm.packets s.called _).map _ = _
+    rw [stored, Option.map_some, SwitchArm.Facts.intact]
+    change HostArm.kindOf e.descriptor.kind ≠ _
+    cases kind : e.descriptor.kind <;> rw [kind] at swift <;> first | (cases swift; done) | nofun
   have known : r.values.identity q.val = some (SwitchArm.factsOf e.descriptor) :=
     identified_iff.mpr ⟨during.known _ _ now, (during.fits _ _ now).imp And.left _root_.id⟩
   -- Its flow has a state of Swift at both ends.
   have swifted : Edges.Swifted r.net e.descriptor.flow := by
     rcases during.fits _ _ now with ⟨_, ⟨q, mem, same⟩, _⟩ | fits
-    · exact .inr ⟨q, mem, congrArg SwitchArm.Facts.flow same, (congrArg SwitchArm.Facts.dated same).trans swift⟩
+    · have flow := congrArg SwitchArm.Facts.flow same
+      have date := congrArg SwitchArm.Facts.dated same
+      rw [SwitchArm.Facts.original_flow] at flow
+      rw [SwitchArm.Facts.original_dated] at date
+      exact .inr ⟨q, mem, flow, date.trans swift⟩
     · exact ((E.shared.remoteArrival.sized _).1 fits).2.1 swift
   obtain ⟨f, mem, flow, source, target⟩ := ended _ swifted
   -- The host is one of the two.

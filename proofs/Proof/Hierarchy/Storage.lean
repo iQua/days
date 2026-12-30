@@ -11,9 +11,12 @@ open TreeProof (BoundEntry JoinTable Accounted progress toRun)
 open StageRelease (members)
 
 def assembled (s : Input) : Identity :=
-  ⟨s.collective_id, s.algorithm, s.position.channel, s.group_size, s.declared_total_bytes,
-    s.position.rank, s.position.phase, s.position.step, s.chunk_policy, s.channel_policy,
-    s.chunk_offset_bytes, s.chunk_bytes⟩
+  { collective_id := s.collective_id, algorithm := s.algorithm, channel := s.position.channel
+    group_size := s.group_size, declared_total_bytes := s.declared_total_bytes
+    rank := s.position.rank, phase := s.position.phase, step := s.position.step
+    chunk_policy := s.chunk_policy, channel_policy := s.channel_policy
+    chunk_offset_bytes := s.chunk_offset_bytes, chunk_bytes := s.chunk_bytes
+    rendezvous := none }
 
 private theorem pred_eq (ks : PKeys) : predKeys ks = keysOf ks := by cases ks <;> rfl
 
@@ -24,7 +27,7 @@ variable {T : Type} {II : scenario.compile.identities.Ids T} {ids : T}
 theorem resolve (hi : IdsOk II ids known idf) (bound : BoundEntry known limit w)
     (loc : s.local = w.1) (ins : s.inbound = w.2.1) (bytes : s.inbound_predecessor_bytes = w.2.2)
     (j : JoinTable) (room : j.val.length + limit ≤ Usize.max) :
-    (∃ i d out, scenario.compile.identities.record II ids s j = ok (.Ok (i,d),out) ∧
+    (∃ i d out, scenario.compile.identities.record II ids s none j = ok (.Ok (i,d),out) ∧
       i = assembled s ∧ Stored idf w j out d) ∨
     (Rejected II ids idf s w j ∧ U32.max < j.val.length + limit) := by
   obtain ⟨⟨a,b⟩,len,known0⟩ := bound
@@ -39,15 +42,15 @@ theorem resolve (hi : IdsOk II ids known idf) (bound : BoundEntry known limit w)
       rw [eq] at he; cases he
   have space : j.val.length + (predKeys s.local).length + (predKeys s.inbound).length ≤
       j.val.length + limit := by rw [loc, ins, pred_eq, pred_eq]; omega
-  obtain ⟨res, out, run, post⟩ := record_spec II ids hi s known' many j (space.trans room)
+  obtain ⟨res, out, run, post⟩ := record_spec II ids hi s none known' many j (space.trans room)
   cases res with
   | Ok data =>
     obtain ⟨ident,deps⟩ := data
-    obtain ⟨h1,h2,h3,h4,h5,h6,h7,h8,h9,h10,h11,h12,h13,h14,h15,h16⟩ := post ident deps rfl
+    obtain ⟨plain,h1,h2,h3,h4,h5,h6,h7,h8,h9,h10,h11,h12,h13,h14,h15,h16⟩ := post ident deps rfl
     rw [loc, ins, pred_eq, pred_eq] at h16
     refine .inl ⟨ident,deps,out,run,?_,h13.trans bytes,h14,h15,h16⟩
     unfold assembled
-    rw [← h1,← h2,← h3,← h4,← h5,← h6,← h7,← h8,← h9,← h10,← h11,← h12]
+    rw [← plain,← h1,← h2,← h3,← h4,← h5,← h6,← h7,← h8,← h9,← h10,← h11,← h12]
   | Err err =>
     refine .inr ⟨⟨err,out,run,?_⟩,?_⟩
     · rw [← loc, ← ins]

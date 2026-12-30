@@ -16,10 +16,19 @@ variable {n : Node} {A : Owned} {o : State × State} {g l : State} {p : Packet} 
 macro "stays" : tactic => `(tactic| (
   apply Borrow.out (out := ‹_›) <;> first | assumption | rfl | exact ⟨_, rfl⟩ | exact ⟨_, rfl, by listed⟩ | exact ⟨rfl, by listed⟩))
 
+/-- A host gives up a packet that has no choice of a path. The code then need not know whether the run sprays. -/
+theorem delivered_bare {at' : event.NodeId} {d : scalar.ArrivalDisposition} {s} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val)
+    (ends : Ends d) (out : p.id.val ∉ waiting l) (bare : picked s p.id.val = none) (now : g.spray = s) :
+    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.host.TransitionState.deliver false g at' parent p d) (scalar.host.TransitionState.deliver false l at' parent p d) := by
+  unfold scalar.host.TransitionState.deliver scalar.TransitionState.mark_terminal_mode
+  have := fun (g l : State) p s (T : Twin n A o g l) mine out => host_terminal_bare (p := p) (s := s) T mine out host
+  walk; exact out
+
 theorem roce_arrival_agree {header} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (out : p.id.val ∉ waiting l)
-    (on : false = o.1.spray.isSome) :
+    (bare : picked g.spray p.id.val = none) :
     Agree (Step fun _ _ x y => Alongside n A o x y) (scalar.host.TransitionState.host_roce_data_arrival g n parent p header children) (scalar.host.TransitionState.host_roce_data_arrival l n parent p header children) := by
   unfold scalar.host.TransitionState.host_roce_data_arrival
+  have := fun (g l : State) at' p d s (T : Twin n A o g l) => delivered_bare (parent := parent) (at' := at') (p := p) (d := d) (s := s) T host
   walk <;> first | listed | stays
 
 /-- Both engines cancel the same timer. -/
@@ -31,9 +40,10 @@ theorem roce_arrival_agree {header} (T : Twin n A o g l) (host : n.kind = .Host)
     exact Agree.call grew fun _ _ more => .ret (T.commit (Logged.refl T) more)
 
 theorem roce_feedback_agree {header nack} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (out : p.id.val ∉ waiting l)
-    (on : false = o.1.spray.isSome) :
+    (bare : picked g.spray p.id.val = none) :
     Agree (Step fun _ _ x y => Alongside n A o x y) (scalar.host.TransitionState.host_roce_feedback_arrival g n parent p header nack children) (scalar.host.TransitionState.host_roce_feedback_arrival l n parent p header nack children) := by
   unfold scalar.host.TransitionState.host_roce_feedback_arrival
+  have := fun (g l : State) at' p d s (T : Twin n A o g l) => delivered_bare (parent := parent) (at' := at') (p := p) (d := d) (s := s) T host
   walk
 
 @[agree] theorem pause_arrival_agree {header s} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A parent.payload.val) (out : parent.payload.val ∉ waiting l)
@@ -98,7 +108,7 @@ theorem endpoint_eq {a b : event.NodeId} {f} (run : scalar.host.endpoint a b f =
   unfold scalar.host.TransitionState.selective_feedback
   walk
 
-@[agree] theorem selective_arrival_agree {echo} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (here : packets l p.id.val ≠ none) (out : p.id.val ∉ waiting l)
+theorem selective_arrival_agree {echo} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (here : packets l p.id.val ≠ none) (out : p.id.val ∉ waiting l)
     (on : S = o.1.spray.isSome) (own : S = false ∨ owns o.1.image n p.flow = true) :
     Agree (Step fun _ _ x y => Alongside n A o x y) (scalar.host.TransitionState.host_roce_selective_feedback_arrival S g n parent p echo children) (scalar.host.TransitionState.host_roce_selective_feedback_arrival S l n parent p echo children) := by
   unfold scalar.host.TransitionState.host_roce_selective_feedback_arrival

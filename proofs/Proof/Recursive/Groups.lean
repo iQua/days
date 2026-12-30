@@ -50,6 +50,7 @@ private def key (p : Profile) (g : Group) (issue : Nat)
   after := afterOf g.after
   shape := some (.Recursive (w32 3) slots)
   chunk := .EqualRemainderLast
+  rendezvous := none
 
 def globalKey := key globalProfile globalGroup 0
   { plainTraffic 8000 with interval_ns := w64 0 }

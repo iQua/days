@@ -16,6 +16,17 @@ open TcpTimeout (sends)
 
 variable {sentBits : SentBits}
 
+/-- The search for a SACK row reads the host. -/
+theorem sacked_host {x : Rust} {node : image.NodeDescriptor} {flow : event.FlowId} {sender hit : Bool} (whole : x.local_node = none)
+    (run : scalar.sack.TransitionState.sack_endpoint x node flow sender = ok (.Ok hit)) :
+    ∃ s, (states x.hosts)[node.state_slot.val]? = some s ∧ sacked s.tcp_receivers flow sender = hit := by
+  have look := run
+  unfold scalar.sack.TransitionState.sack_endpoint at look
+  obtain ⟨r, read, look⟩ := bound look
+  cases r with
+  | Err _ => cases same look
+  | Ok h => exact ⟨h, state_read whole read, sacked_probe whole (state_read whole read) run⟩
+
 /-- The plan of a sender. `state'` and `segments` are its new private state and ledger, `ps` the
     segments that join the queue, `timer` the timer that it arms, and `ready` the packet that
     wakes the transmitter. -/
@@ -74,6 +85,14 @@ inductive Credits (brings : Raw → image.PacketDescriptor → Prop) (input : Ro
       Credits brings input a packet header i (input.privateState.rest.state.generators.set position g') note (advances input a { input.privateState.rest.state with
         generators := (input.privateState.rest.state.generators.set position g').set position g''
         next_payload_seq := cursor, sourced_packets := sourced } sent plan.packets.val plan.timer ready) (freed note)
+
+/-- The wake after an acknowledgment names a packet of the queue. -/
+theorem Credits.names {brings : Raw → image.PacketDescriptor → Prop} {input : RoleState (family (Role Kept)) .host} {a : Raw}
+    {packet header i gs note} {plan : Plan Kept} {timer : Option ArmedTimer} (one : Credits brings input a packet header i gs note plan timer) :
+    ∀ o ∈ plan.ops, o.kind = .TxReady → o.payload.val ∈ plan.join.queue := by
+  cases one with
+  | rests => intro o inside; simp [advances, issues] at inside
+  | sends _ _ _ _ _ _ wakes => exact TcpTimeout.names_queue wakes
 
 theorem Cleared.once {l l1 l2 : TcpLedger.Table} {flow : event.FlowId} {k : Option U64} (one : Cleared l l1 flow k)
     (two : Cleared l l2 flow k) : l1 = l2 := by
@@ -246,7 +265,7 @@ theorem advanced {SPRAY : Bool} {brings : Raw → image.PacketDescriptor → Pro
     refine ⟨{ s with generators := s.generators.set position g', stages := b.stages }, g', [], none, none, ?_⟩
     exact
       { moved := ⟨state, slots, form, T.whole, T.net, T.switches.1, T.switches.2.1, T.switches.2.2, T.flag⟩
-        ends := named ▸ T.ends, holds := ⟨T.store, by simp, fun _ _ => rfl, by simp⟩, joined := fun _ => rfl, own := by simp
+        ends := named ▸ T.ends, holds := ⟨T.store, by simp, fun _ _ => rfl, by simp, rfl⟩, joined := fun _ => rfl, own := by simp
         aside := aside, sorted := sorted', paths := T.paths, injects := by rw [drawing_nil]; exact ⟨rfl, rfl⟩, books := logged.frame rfl rfl, stays := fun _ now _ => now, grows := Nat.le_refl _
         shape := ⟨_, _, _, _, _, _, rfl⟩, sender := rfl, wake := by simp
         writes := ⟨[], .nil .., rfl, rfl⟩
@@ -316,7 +335,7 @@ theorem advanced {SPRAY : Bool} {brings : Raw → image.PacketDescriptor → Pro
       { moved := ⟨?_, (congrArg Prod.fst A.slots).trans slots, (congrArg Prod.snd A.slots).trans form,
           A.other.1.trans T.whole, net.trans T.net, switches.trans T.switches.1, bytes.trans T.switches.2.1,
           orders.trans T.switches.2.2, flag.trans T.flag⟩
-        ends := named ▸ T.ends, holds := ⟨A.holds.store, A.holds.fresh, A.holds.kept, A.holds.distinct⟩, joined := waits
+        ends := named ▸ T.ends, holds := ⟨A.holds.store, A.holds.fresh, A.holds.kept, A.holds.distinct, A.holds.lengths⟩, joined := waits
         own := fun p mem => ?_
         aside := segments ▸ aside.trans aside2, sorted := segments ▸ sorted2
         paths := T.paths, injects := A.injects.before rfl rfl, books := .trans (es := [.arrived packet a.key .Feedback]) logged (A.books.frame rfl rfl), stays := fun p stored was => ?_, grows := grows

@@ -84,7 +84,7 @@ theorem Adds.swift_step (now : OccursAt r.net slot input.privateState.rest) (one
   | HostRetransmissionTimeout =>
     rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · exact .alarms tame call
-    · rw [call.result]; exact .expires awake.tcps tame call.does
+    · rw [call.result]; exact .expires now awake.tcps tame call.does
   | HostPacingTimer =>
     rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · exact .alarms tame call

@@ -18,9 +18,10 @@ structure Supplied (sentBits : SentBits) (hosts : Rust → List (Row H)) (disc :
     Answer x node q c → s.queues.val = [q] → c.queue_slot.val = 0 →
     StoreProof.StoreInv StoreProof.payloadOf x.packets →
     let r := row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image c.state_slot.val s
-    let seen := seenOf x q.queue.contents
+    let seen := seenOf x (waitingPackets q)
     good r.rest → seen.map (fun x => x.map fun y => y.2.id.val) = r.queue.map some →
-    Lines r.rest r.cursor seen → c.next.map (·.val) = disc.token .switch r.rest parent r.queue seen
+    Lines r.rest r.cursor seen → c.next.map (·.val) = disc.token .switch r.rest parent r.queue seen ∧
+      ∀ token, c.next = some token → token.val ∈ r.queue
   advances : ∀ {q q' : image.SwitchQueueState} {e : StoreSpec.Entry image.PacketDescriptor}
     {parent : event.Event} {rate : U64} {node : event.NodeId} {kept : Kept},
     kept.queues = [erase q] → good kept → node = parent.target →
@@ -48,13 +49,13 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
     {disc : Discipline (Role H)} {good : Kept → Prop}
     {course : Course} {payloads : RoleState (family (Role H)) .host → Nat} {reached : Reached H}
     {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
-    {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)}
+    {fix : Fixed Facts SideRecords (Option spray.DecodedPath)}
     (agree : ∀ x y : Rust, x.hosts = y.hosts → x.tcp_sent_segments = y.tcp_sent_segments →
       x.image = y.image → hosts x = hosts y)
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
-    (packet : ∀ {p t}, fix.identity p = some t → image.packetIdentity p = ⟨p, t.flow.val, t.size.val, t.kind⟩)
+    (_packet : ∀ {p t}, fix.identity p = some t → image.packetIdentity p = ⟨p, t.flow.val, t.size.val, t.kind⟩)
     (routes : Routes d .SwitchTxComplete (scalar.switch.TransitionState.switch_tx_complete SPRAY))
     (run : InRun d image (reads SPRAY net fits payloads) course fix .SwitchTxComplete (Completes image disc) reached)
     (supplied : Supplied sentBits hosts disc good)
@@ -68,10 +69,11 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
   have call' : Call d image fix.marks (storage sentBits hosts).timers x shown before n .SwitchTxComplete a old
       children :=
     ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩
+  have cut := run.cuts here call'
   have told := run.marked here call'
   have stays := fun {seq rows req r} => run.next (seq := seq) (rows := rows) (req := req) (r := r) here call'
   obtain ⟨blank, empty, ran⟩ := routes ran
-  obtain ⟨_, range, real, fine, sound, on, ticking, issued, lining, _⟩ := sync.valid
+  obtain ⟨_, range, real, fine, sound, on, ticking, issued, ⟨lining, _⟩, _⟩ := sync.valid
   obtain ⟨c, x', decide, ⟨choices, rfl⟩, s, s', q, q', e, E⟩ := effect (hosts := hosts) real ran
   have shape : handler .SwitchTxComplete = (.switch, .txComplete) := rfl
   rw [shape] at role
@@ -124,9 +126,9 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
     rw [E.table]; simp [show i ≠ a.payload.val from fun eq => absent (eq ▸ mem)]
   have same' : (R.queue.map fun i => ((storage sentBits hosts).table shown i).map Resident.seen) = p.waiting :=
     List.map_congr_left fun i mem => by rw [tableAt i mem]
-  have seen : seenOf { x with packets := shown.packets, spray := choices } q.queue.contents =
+  have seen : seenOf { x with packets := shown.packets, spray := choices } (waitingPackets q) =
       p.waiting := by
-    have queueR : R.queue = q.queue.contents.map (·.val) := by simp [R, row, E.lone]
+    have queueR : R.queue = (waitingPackets q).map (·.val) := by simp [R, row, E.lone]
     rw [← same', queueR, List.map_map]; rfl
   have names : p.waiting.map (fun x => x.map fun y => y.2.id.val) = R.queue.map some := by
     have both := clock.named
@@ -135,21 +137,21 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
   have chosen := supplied.chooses (x := { x with packets := shown.packets, spray := choices })
     (s := s) (parent := a) answer E.lone slot0 E.store
   simp only [at'', seen] at chosen
-  replace chosen := chosen suits names lined
+  obtain ⟨chosen, queued⟩ := chosen suits names lined
   have home : n.id = a.target := UScalar.eq_of_val_eq owner'
-  have sending : p.serving = [some (resident e).seen] := by
-    have entry : (storage sentBits hosts).table x a.payload.val = some (resident e) :=
-      congrArg (Option.map resident) E.stored
-    change (R.busy.toList.map fun i => ((storage sentBits hosts).table x i).map Resident.seen) = _
-    rw [E.busy']; simp [entry]
-  have restN : N.rest = disc.finish .switch R.rest [some (resident e).seen] a := by
+  have sending : p.serving = [some (active x a.payload.val e)] := by
+    change R.busy.toList.map (fun i => (packets x i).map (active x i)) = _
+    rw [E.busy']; simp [E.stored]
+  have restN : N.rest = disc.finish .switch R.rest [some (active x a.payload.val e)] a := by
     have queues : R.rest.queues = [erase q] := by simp [R, row, E.lone]
-    have records : N.rest.records = R.rest.records := by
-      obtain ⟨queue, _, _, control⟩ := advanced_keeps E.step
-      simp only [N, R, row, E.queues, E.lone, List.head?_cons, Option.map_some, Option.bind_some, freed,
-        queue, control]
-    refine Eq.trans (b := { N.rest with records := R.rest.records }) (by rw [← records]) ?_
-    refine Eq.trans ?_ (supplied.advances queues suits home rated E.step)
+    obtain ⟨queue, _, _, control⟩ := advanced_keeps E.step
+    have records : N.rest.records = R.rest.records ∧ N.rest.options = R.rest.options := by
+      simp only [N, R, row, E.queues, E.lone, List.head?_cons, Option.map_some, Option.bind_some,
+        freed, waitingPackets, queue, control, and_self]
+    refine Eq.trans (b := { N.rest with records := R.rest.records, options := R.rest.options })
+      (by rw [← records.1, ← records.2]) ?_
+    refine Eq.trans ?_ (supplied.advances (e := { e with descriptor := transmitted x a.payload.val e.descriptor })
+      queues suits home rated E.step)
     simp only [N, R, row, E.physical, E.arrived, E.dropped, E.queues, List.map_cons, List.map_nil]
     rfl
   have after : N.cursor = s.next_origin_seq.val + if reserved R c.next then 1 else 0 := by
@@ -164,6 +166,7 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
     simp only [decode, N, E.queue]; rfl
   have servingN : (decode (R := Role H) (k := .switch) ((storage sentBits hosts).table shown) N).privateState.serving =
       [] := by simp only [decode, N, E.free]; rfl
+  have control := advanced_control E.step
   have released : Released (k := .switch) (storage sentBits hosts) x shown n.state_slot.val a R N c.next e
       s.next_origin_seq
       children :=
@@ -180,17 +183,18 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
         rw [sent, empty, wakes]
         simp only [List.nil_append, reserved, stored]
         cases q'.tx_ready_pending <;> cases c.next <;> simp
-      stored := E.stored, table := E.table, store := E.store, whole := E.whole, net := E.net
+      raw := E.raw, stored := E.stored, table := E.table, store := E.store, whole := E.whole, net := E.net
       quiet := .of_hosts E.hosts (by
         rw [HostArm.wires, E.states]
         refine HostArm.set_view E.read _ ?_
         rw [E.queues, E.lone]
-        simp only [HostArm.wiresOf, List.map_cons, List.map_nil, freed, advanced_link E.step, (advanced_keeps E.step).2.2.2]) ⟨E.flag, E.segments, congrArg _ E.hosts⟩
+        simp only [HostArm.wiresOf, List.map_cons, List.map_nil]
+        rw [show tuningOf (freed q' c.next) = tuningOf q from (show tuningOf (freed q' c.next) = tuningOf q' from rfl).trans (advanced_tuning E.step)]
+        simp only [freed, advanced_link E.step, (advanced_keeps E.step).2.2.2]) ⟨E.flag, E.segments, congrArg _ E.hosts⟩
       paths := E.paths
-      records := funext fun m => funext fun p => HostArm.held_switch E.read E.states E.hosts fun _ _ => by
-        have same := advanced_control E.step
-        have same := congrArg (fun c => recordIn (recordsOf c) p) same
-        rw [E.queues, E.lone]; exact same
+      records := funext fun m => funext fun p => HostArm.held_switch E.read E.states E.hosts
+        (fun _ _ => by rw [E.queues, E.lone]; exact congrArg (fun c => recordIn (recordsOf c) p) control)
+        (fun _ _ => by rw [E.queues, E.lone]; exact congrArg (fun c => replyIn (optionsOf c) p) control)
       single := by
         intro t mem
         rw [E.states] at mem
@@ -205,7 +209,7 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
   rw [show disc.finish .switch p.rest _ a = N.rest from restN.symm] at ticks
   refine released.shown (disc := disc) owned ids oracle distinct buf held rest' sync wf live mem owner rfl
     kindA input chosen restN ?_ ?_ ?_ ticks.2 ?_ (run.still here) told
-    (packet (run.known here _ _ (by change (packets x _).map _ = _; rw [E.stored]; rfl))) stays
+    cut ?_ stays
   · intro r inside
     rw [rows'] at inside
     rcases List.mem_or_eq_of_mem_set inside with old | rfl
@@ -221,6 +225,10 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
     rw [privateN, restN]
     exact supplied.lines lined (later := s'.next_origin_seq)
       (by change _ ≤ N.cursor; rw [after]; exact Nat.le_add_right _ _) clock absent behind
+  · intro reserve
+    cases is : c.next with
+    | none => simp [reserved, is] at reserve
+    | some v => exact .inl (queued v is)
 
 /-! ## Every switch queue -/
 
@@ -260,33 +268,69 @@ theorem stepped_keeps (kept : Kept) (seen : List Seen) (parent : event.Event) :
     · exact ⟨fun q' one => ⟨q', one, rfl⟩, rfl, rfl⟩
   · exact ⟨fun q' one => ⟨q', one, rfl⟩, rfl, rfl⟩
 
+theorem stepped_headers (kept : Kept) (seen : List Seen) (parent : event.Event) :
+    headers (stepped kept seen parent) = headers kept := by
+  unfold stepped
+  split
+  · rename_i q _ packet queues
+    split
+    · split
+      · simp only [headers, queues]
+      · rfl
+    · rfl
+  · rfl
+
 theorem ports_supplied (hosts : Rust → List (Row H)) (host : Discipline (Role H)) {good : Kept → Prop}
     (remains : ∀ {kept seen parent}, good kept → good (stepped kept seen parent)) :
     Supplied sentBits hosts (ports host) good where
   chooses := by
     intro x node parent c s q answer lone zero inv r seen _ named lines
     have queues : r.rest.queues = [erase q] := by simp [r, row, lone]
-    have queueR : r.queue = q.queue.contents.map (·.val) := by simp [r, row, lone]
+    have queueR : r.queue = (waitingPackets q).map (·.val) := by simp [r, row, lone]
     rw [queueR] at named
-    change _ = wakes r.rest r.queue seen
+    change _ = wakes r.rest r.queue seen ∧ _
     simp only [wakes, queues, erase, pfcOf_unrecorded, creditOf_unrecorded]
-    change _ = match pfcOf q.pfc, creditOf q.pfc with
+    change _ = (match pfcOf q.pfc, creditOf q.pfc with
       | some control, _ => firstOpen r.rest.net control.paused_by_controller seen
       | none, some control => afforded control q.scheduler seen
-      | none, none => r.queue.head?
+      | none, none => r.queue.head?) ∧ _
+    have queued : ∀ id ∈ waitingPackets q, id.val ∈ r.queue :=
+      fun id waits => by rw [queueR]; exact List.mem_map.mpr ⟨id, waits, rfl⟩
     cases which : pfcOf q.pfc with
     | some control =>
+      have mix : Compatible q.pfc := (compatible_unrecorded _).mp (lines.controls (erase q) queues)
+      have plain := no_high_pause (q := q) mix which
+      have lined := lines.classes (erase q) control queues ((pfcOf_unrecorded _).trans which)
+      dsimp only [seen] at lined named ⊢
+      rw [plain] at lined named queued ⊢
       obtain ⟨first, reads, run, next⟩ := answer.pfc control which
+      obtain ⟨chosen, at'⟩ := first_open run zero inv named lined
       rw [next, Option.map_map]
-      exact chosen run zero inv named (lines.classes (erase q) control queues ((pfcOf_unrecorded _).trans which))
+      refine ⟨chosen, fun id is => ?_⟩
+      obtain ⟨hit, first, rfl⟩ := Option.map_eq_some_iff.mp is
+      exact queued hit.2 (List.mem_of_getElem? (at' hit first))
     | none =>
       cases credit : creditOf q.pfc with
-      | none => rw [answer.open_ which credit, queueR, List.head?_map]
-      | some control => exact paid (answer.credit control credit) inv named
+      | none =>
+        rw [answer.open_ which credit, queueR, List.head?_map]
+        exact ⟨rfl, fun id hit => List.mem_map.mpr ⟨id, List.mem_of_mem_head? hit, rfl⟩⟩
+      | some control =>
+        have plain := no_high_credit (q := q) credit
+        dsimp only [seen] at named ⊢
+        rw [plain] at named queued ⊢
+        obtain ⟨chosen, inside⟩ := paid_queued (answer.credit control credit) inv named
+        exact ⟨chosen, fun id is => queued id (inside id is)⟩
   lines := by
     intro kept cursor later ids payload waiting last parent lines le clock absent behind
     obtain ⟨queues, net, order⟩ := stepped_keeps kept [last] parent
-    exact ⟨lines.classes.later le queues net order, lines.order.completed clock absent behind⟩
+    have headed : headers (stepped kept [last] parent) = headers kept := stepped_headers kept [last] parent
+    refine ⟨lines.classes.later le queues net order, by
+      change InOrder (stepped kept [last] parent) (SwitchArm.behind (stepped kept [last] parent) waiting)
+      rw [behind_same headed]
+      exact lines.order.completed (List.drop_sublist _ _) clock absent behind, ?_⟩
+    intro q' one'
+    obtain ⟨q, one, same⟩ := queues q' one'
+    rw [same]; exact lines.controls q one
   advances := by
     intro q q' e parent rate node kept queues good home rated step
     subst home
@@ -317,7 +361,7 @@ theorem ports_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rus
     (host : Discipline (Role H)) {good : Kept → Prop} {course : Course}
     {payloads : RoleState (family (Role H)) .host → Nat} {reached : Reached H}
     {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
-    {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)}
+    {fix : Fixed Facts SideRecords (Option spray.DecodedPath)}
     (agree : ∀ x y : Rust, x.hosts = y.hosts → x.tcp_sent_segments = y.tcp_sent_segments →
       x.image = y.image → hosts x = hosts y)
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)

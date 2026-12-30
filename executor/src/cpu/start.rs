@@ -258,6 +258,9 @@ fn hold_ports<H, M>(
     while port < ports.len() {
         let (waiting, in_service) = (ports[port].queue.as_slices(), ports[port].in_service);
         hold_port(packets, listed, share, slot, waiting, in_service)?;
+        if let Some(trim) = ports[port].trim_state() {
+            hold_port(packets, listed, share, slot, trim.high.as_slices(), None)?;
+        }
         port += 1;
     }
     Ok(())
@@ -325,8 +328,10 @@ fn share_packet<H, M>(
         }
     }
     if let crate::PacketKind::TcpData(_) = packet.kind {
-        let source = source_slot(input, packet.flow)?;
-        shares[source].tcp_segments.push(packet);
+        if input.sack_sender(packet.flow).is_none() {
+            let source = source_slot(input, packet.flow)?;
+            shares[source].tcp_segments.push(packet);
+        }
         if !found.waits && !found.in_service {
             return Ok(());
         }

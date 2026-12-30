@@ -1,4 +1,5 @@
 import Proof.Dispatch.TcpSend
+import Proof.Dispatch.ArrivalRecord
 
 /-! # The two shared steps of an arrival at a host, on the shipped code
 
@@ -42,38 +43,10 @@ theorem noted {x y : Rust} {node : event.NodeId} {packet : image.PacketDescripto
     {status : core.result.Result Unit scalar.ExecutionError}
     (ends : disposition = .Delivered ∨ disposition = .Feedback)
     (run : scalar.record.arrival sink x node packet key disposition = ok (status, y)) : Noted x y := by
-  unfold scalar.record.arrival at run
-  obtain ⟨full, _, run⟩ := bound run
-  obtain ⟨z, first, run⟩ := bound run
-  have head : Recorded x z := by
-    split at first
-    · exact observed first
-    · cases same first; exact .refl x
-  obtain ⟨⟨totals, back⟩, read, run⟩ := bound run
-  have lens : ∀ v, Recorded x (back v) := by
-    intro v; cases same read; exact head.trans ⟨_, _, _, _, rfl⟩
-  have after : ∀ {v w}, Noted (back v) w → Noted x w := by
-    rintro v w ⟨rows, last⟩
-    obtain ⟨_, _, _, _, eq⟩ := lens v
-    rw [eq] at last
-    obtain ⟨_, _, _, _, rfl⟩ := last
+  obtain ⟨w, ⟨_, _, _, _, rfl⟩, rfl | ⟨_, last⟩⟩ := arrival_recorded run
+  · exact .of ⟨_, _, _, _, rfl⟩
+  · obtain ⟨rows, _, _, _, _, rfl⟩ := arrived ends last
     exact ⟨rows, _, _, _, _, rfl⟩
-  rcases ends with rfl | rfl
-  all_goals
-    obtain ⟨⟨r, i, j⟩, _, run⟩ := bound run
-    obtain ⟨cf, _, run⟩ := bound run
-    cases cf with
-    | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .of (lens _)
-    | Continue _ =>
-      dsimp only at run
-      split at run
-      · obtain ⟨⟨r', w⟩, last, run⟩ := bound run
-        have tail := after (arrived (by simp) last)
-        obtain ⟨cf, _, run⟩ := bound run
-        cases cf with
-        | Continue _ => cases same run; exact tail
-        | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact tail
-      · cases same run; exact .of (lens _)
 
 /-- `y` is `x` after records, with other packets and path choices. Its hosts are those of `x`. -/
 def Settled (x y : Rust) : Prop :=
@@ -128,6 +101,45 @@ theorem delivered {SPRAY : Bool} {x y : Rust} {node : event.NodeId} {parent : ev
   refine ⟨⟨z, log, ps, choices, rfl⟩, inv', ?_,
     (keeps inv').around sprayed.2 sprayed.1 rfl rfl rfl⟩
   simpa only [entries, log.packets] using step
+
+/-- **The end of a packet saves no length**: what stays in the store keeps its saved length. -/
+theorem delivered_saved {SPRAY : Bool} {x y : Rust} {node : event.NodeId} {parent : event.Event}
+    {packet : image.PacketDescriptor} {disposition : scalar.ArrivalDisposition}
+    (ends : disposition = .Delivered ∨ disposition = .Feedback) (inv : Inv x.packets)
+    (run : scalar.host.TransitionState.deliver SPRAY x node parent packet disposition = ok (.Ok (), y)) :
+    ∀ p, entries y p ≠ none → SwitchArm.saved y.packets p = SwitchArm.saved x.packets p := by
+  unfold scalar.host.TransitionState.deliver at run
+  obtain ⟨⟨r, z⟩, log, run⟩ := bound run
+  cases r with
+  | Err e => simp at run
+  | Ok u =>
+  simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  have log := noted ends log
+  have split : ∃ w, scalar.TransitionState.mark_terminal_mode false z packet.id = ok (.Ok (), w) ∧ w.packets = y.packets := by
+    unfold scalar.TransitionState.mark_terminal_mode at run ⊢
+    obtain ⟨⟨r, w⟩, mark, run⟩ := bound run
+    cases r with
+    | Err e => simp at run
+    | Ok u =>
+    simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+    refine ⟨w, by simp [mark], ?_⟩
+    cases SPRAY with
+    | false => cases same run; rfl
+    | true =>
+    simp only [ite_true] at run
+    obtain ⟨o, look, run⟩ := bound (m := packet_store.PacketStore.get _ _ _ _) run
+    cases gone : core.option.Option.is_none o with
+    | false => simp only [gone] at run; cases same run; rfl
+    | true =>
+    simp only [gone, ite_true] at run
+    obtain ⟨v, drop, run⟩ := bound run
+    cases same run
+    obtain ⟨_, eq⟩ := (dropped look gone drop).2
+    rw [eq]
+  obtain ⟨w, mark, same'⟩ := split
+  intro p held
+  have := SourceTick.retired_saved (log.packets ▸ inv) mark p (by simpa only [entries, same'] using held)
+  rwa [same', log.packets] at this
 
 /-- **An answer joins the queue** (`send_reply`). The packet enters the store with
     this instant as its source time and waits at its place in the source order. If

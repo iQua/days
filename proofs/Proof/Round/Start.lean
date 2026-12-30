@@ -9,7 +9,7 @@ namespace RoundProof.Opening
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor EventProof FelProof FelProof.Live DispatchProof LocalProof
 open DispatchProof.Start hiding State Packet Table packets
-open DispatchProof.SwitchArm (packets)
+open DispatchProof.SwitchArm (packets saved)
 
 variable {im : image.SimulationImage} {mode : scalar.ObservationMode} {left : Nat → Prop} {n : Node} {x y : State}
 
@@ -111,13 +111,23 @@ private theorem busy_count (q : Nat) : ∀ us : List image.SwitchQueueState,
     | none => simp
     | some p => simp [List.count_cons]
 
+theorem high_copied (c : Option image.SwitchLinkControl) : Completion.high (c.map Cloned.copiedControl) = Completion.high c := by
+  rcases c with _ | c
+  · rfl
+  · cases c <;> simp [Cloned.copiedControl, Completion.high, Cloned.copiedTrim]
+    rename_i a; cases a.trim <;> rfl
+
 theorem busy_copies {a b : List image.SwitchQueueState} (all : List.Forall₂ QueueCopy a b) : b.map (·.in_service) = a.map (·.in_service) ∧
-    b.map (·.queue.contents) = a.map (·.queue.contents) := by
+    b.map Completion.waitingPackets = a.map Completion.waitingPackets := by
   induction all with
   | nil => exact ⟨rfl, rfl⟩
-  | cons one _ ih => exact ⟨by rw [List.map_cons, List.map_cons, ih.1, one.1], by rw [List.map_cons, List.map_cons, ih.2, one.2]⟩
+  | @cons a b _ _ one _ ih =>
+    have here : Completion.waitingPackets b = Completion.waitingPackets a := by
+      rw [Completion.waitingPackets, Completion.waitingPackets, one.2, one.1]
+      exact congrArg (· ++ _) (high_copied a.pfc)
+    exact ⟨by rw [List.map_cons, List.map_cons, ih.1, one.1], by rw [List.map_cons, List.map_cons, ih.2, here]⟩
 
-theorem lined_contents (s : image.SwitchState) : lined s = (s.queues.val.map (·.queue.contents)).flatMap fun l => l.map (·.val) := by
+theorem lined_contents (s : image.SwitchState) : lined s = (s.queues.val.map Completion.waitingPackets).flatMap fun l => l.map (·.val) := by
   simp [lined, List.flatMap_map]
 
 /-- A copy of a switch has the same packets waiting, and the same in transmission. -/
@@ -226,9 +236,9 @@ theorem part_start (start : Starts im mode x) (X : Loads im x) {resident : Node 
     have := A.counts p.id.val
     rw [is, rests _ (lined' ▸ inside)] at this
     exact ⟨a, b, is', is, same', this, time'.trans time.symm⟩
-  have copy : ∀ q b, packets y q = some b → ∃ a, packets x q = some a ∧ Copy a b := fun q b is => by
+  have copy : ∀ q b, packets y q = some b → ∃ a, packets x q = some a ∧ Copy (saved x.packets q) a b := fun q b is => by
     obtain ⟨_, _, _, a, is', same', _, live, few⟩ := A.copy q b is
-    exact ⟨a, is', ⟨⟨b.descriptor.ecn_marked, by rw [same'], fun h => by rw [same']; exact h⟩, few, fun _ => ⟨same', live⟩⟩⟩
+    exact ⟨a, is', ⟨fun _ => by rw [start.clean, uncut_zero, same']; exact .refl _, few, fun _ => ⟨same', live⟩⟩⟩
   have sprays := sprays_agree X Y loaded.store C.dense C.noted
   have image : y.image = x.image := loaded.image.trans start.image.symm
   have role := Z.role
@@ -253,7 +263,7 @@ theorem part_start (start : Starts im mode x) (X : Loads im x) {resident : Node 
         switches := fun a is => by rw [none'] at is; cases is
         bytes := fun a is => by simp [slice, List.length_eq_zero_iff.mp (Y.queues.long.trans (by rw [noSwitch]; rfl))] at is
         orders := fun no => by rw [kind] at no; cases no
-        store := start.store, lstore := loaded.store
+        store := start.store, lstore := loaded.store, bare := loaded.clean
         held := fun q => ⟨copy q, fun inside => by
           obtain ⟨a, b, is, is', _, zero, time⟩ := waits q (line ▸ inside)
           exact ⟨a, b, is, is', zero, time⟩⟩
@@ -299,7 +309,7 @@ theorem part_start (start : Starts im mode x) (X : Loads im x) {resident : Node 
         switches := fun a is => by rw [mine] at is; cases is; exact serial
         bytes := fun a is => by rw [show slice y.switch_queue_bytes 0 = some row from bytes'] at is; cases is; exact bytes
         orders := fun _ => orders
-        store := start.store, lstore := loaded.store
+        store := start.store, lstore := loaded.store, bare := loaded.clean
         held := fun q => ⟨copy q, fun inside => by simp [waiting, none'] at inside⟩
         segments := by
           rw [start.image]

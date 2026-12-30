@@ -15,7 +15,7 @@ abbrev Entries := Nat → core.result.Result Waits Unit
 def stageKey (p : Profile) (a : Rail) (stamp : Stamp) (e : Action) : SKey :=
   let pos := nvlsPosition p a.width e
   .Collective stamp.collective stamp.duplicate_ordinal
-    { phase := phaseOf pos.phase, channel := u32 pos.channel, rank := u32 pos.rank, step := u32 pos.step }
+    (.Message { phase := phaseOf pos.phase, channel := u32 pos.channel, rank := u32 pos.rank, step := u32 pos.step })
 
 def WaitsFor (p : Profile) (a : Rail) (stamp : Stamp) (ent : Entries) (e : Action)
     (w : Waits) : Prop :=
@@ -33,7 +33,7 @@ def TimerFlow (p : Profile) (a : Rail) (key : Key) (stamp : Stamp)
     (j : Nat) (w : Waits) (f : Flow) : Prop :=
   ∃ pos, ∃ id dur : U64, PosIs pos (nvlsPosition p a.width (.reduce j)) ∧
     id.val = NvlsSpec.timerId stamp.collective_id.val j ∧ dur.val = p.duration a j ∧
-    f = { key := .CollectiveStage stamp.collective stamp.duplicate_ordinal pos,
+    f = { key := .CollectiveStage stamp.collective stamp.duplicate_ordinal (.Message pos),
           source := key.sources.val[p.head j]!, target := key.sources.val[p.head j]!,
           priority := 0#u8,
           traffic := {
@@ -88,7 +88,7 @@ theorem local_key (hs : At p a j s) (stamp : Stamp) :
   obtain ⟨pos,get,shape⟩ := gather_refines hs s.head
   simp only [Profile.gather,hs.head,↓reduceIte] at shape
   exact ⟨pos,get,shape,congrArg Result.ok (key_eq (stamp := stamp)
-    (actual := .Collective stamp.collective stamp.duplicate_ordinal pos) ⟨pos,rfl,shape⟩)⟩
+    (actual := .Collective stamp.collective stamp.duplicate_ordinal (.Message pos)) ⟨pos,rfl,shape⟩)⟩
 
 private def peersFrom (p : Profile) (j r k : Nat) :=
   ((List.range' r k).filter (· != p.head j)).map (Action.send j)
@@ -120,7 +120,7 @@ private theorem inputs_loop (h : p.valid = true) (hs : At p a j s)
       rw [Profile.gather,ite_eq_right same] at props
       have row : scenario.compile.nvls.key stamp pos = ok (stageKey p a stamp (.send j r.val)) :=
         congrArg Result.ok (key_eq (stamp := stamp)
-          (actual := .Collective stamp.collective stamp.duplicate_ordinal pos) ⟨pos,rfl,props⟩)
+          (actual := .Collective stamp.collective stamp.duplicate_ordinal (.Message pos)) ⟨pos,rfl,props⟩)
       obtain ⟨ks',push,keys⟩ := keys_push_spec ks (stageKey p a stamp (.send j r.val)) (by omega)
       obtain ⟨out,run,ok⟩ := ih r' (by omega) ks' (by rw [keys,List.length_append]; simp; omega)
       refine ⟨out,by simp only [ne,↓reduceIte,read,row,bind_ok,push,inc,run],?_⟩

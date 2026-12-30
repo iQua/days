@@ -21,7 +21,7 @@ theorem Emitted.key_eq_flow (h : Emitted p key S stamp ent e f) :
     f.key = flowKey (stageKey stamp e) := by
   obtain ⟨_,_,pos,_,_,hp,_,_,rfl⟩ := h
   have eq := key_eq (stamp := stamp) (e := e)
-    (actual := .Collective stamp.collective stamp.duplicate_ordinal pos) ⟨pos,rfl,hp⟩
+    (actual := .Collective stamp.collective stamp.duplicate_ordinal (.Message pos)) ⟨pos,rfl,hp⟩
   rw [← eq]; rfl
 
 theorem compiled_keys {es : List Edge} {fs : List Flow}

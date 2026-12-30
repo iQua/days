@@ -2,12 +2,14 @@ import Proof.Dispatch.HostTable
 import Proof.Dispatch.SwiftStore
 import Proof.Dispatch.InRun
 import Proof.Dispatch.HostCard
+import Proof.Dispatch.SackRow
+import Proof.Dispatch.OnSpec.SackStep
 import Proof.Tcp.HostBase
 
 /-! # What the arms read from a Rust state for the facts of the run
 
 `reads` gives `InRun` its values: what the run fixes of a stored packet
-(`Facts`), the path that a sprayed run chose for it, and the HPCC record that an
+(`Facts`), the path that a sprayed run chose for it and the feedback records that an
 LP holds for it. `stores` proves `Stores` for a call that creates no packet and
 queues none. -/
 
@@ -19,16 +21,18 @@ open Model Completion SwitchArm
 /-! ## A packet -/
 
 /-- Whether the packet takes the flow's forward route. -/
-def forward (kind : image.PacketKind) : Bool :=
-  match (image.PacketKind.is_data kind).match with
-  | .ok b => b
-  | _ => false
+def forward (k : image.PacketKind) : Bool :=
+  decide (kindOf k = .data ∨ kindOf k = .roceTrimmed)
 
 theorem data_kind (k : image.PacketKind) : image.PacketKind.is_data k = ok (decide (kindOf k = .data)) := by
   cases k <;> simp [kindOf, image.PacketKind.is_data]
 
-theorem forward_kind (k : image.PacketKind) : forward k = decide (kindOf k = .data) := by
-  unfold forward; rw [data_kind]; rfl
+theorem forward_kind (k : image.PacketKind) :
+    forward k = decide (kindOf k = .data ∨ kindOf k = .roceTrimmed) := rfl
+
+theorem travels_forward (k : image.PacketKind) :
+    image.PacketKind.travels_forward k = ok (forward k) := by
+  cases k <;> simp [image.PacketKind.travels_forward, data_kind, bind_ok, forward, kindOf]
 
 /-- The path that the run decodes for a packet. Without spraying there is none. -/
 def decodes (SPRAY : Bool) (x : Rust) (packet : image.PacketDescriptor) : Result (Option spray.DecodedPath) :=
@@ -39,23 +43,33 @@ never use a sprayed path. -/
 def needsChoice (k : image.PacketKind) : Bool :=
   match k with
   | .Feedback | .TcpAck _ | .TcpSackAck _ | .RoceSelectiveAck _ | .RoceSelectiveNack _ | .RoceNsccAck _ => true
+  | .RoceTrimmed _ | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ => true
   | _ => forward k
 
 theorem needs_choice (k : image.PacketKind) :
     validate.spray.packet_needs_spray_choice k = ok (needsChoice k) := by
-  cases k <;> simp [validate.spray.packet_needs_spray_choice, image.PacketKind.is_data, bind_ok, needsChoice, forward]
+  cases k <;> simp [validate.spray.packet_needs_spray_choice, travels_forward, bind_ok, needsChoice, forward, kindOf]
 
 theorem choice_forward {k : image.PacketKind} (data : forward k = true) : needsChoice k = true := by
   cases k <;> first | rfl | exact data
 
 theorem choice_lane {k : image.PacketKind} (on : needsChoice k = true) :
     (kindOf k).deliveryLane = some .service := by
-  cases k <;> first | rfl | simp [needsChoice, forward, image.PacketKind.is_data] at on
+  cases k <;> first | rfl | simp [needsChoice, forward, kindOf] at on
+
+theorem flow_read (rows : alloc.vec.Vec spray.SprayFlowState) (slot : Usize) :
+    core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice spray.SprayFlowState)
+      (alloc.vec.Vec.deref rows) slot = ok rows.val[slot.val]? := by
+  simp [core.slice.Slice.get, core.slice.index.Usize.get,
+    alloc.vec.Vec.deref]
+
+theorem routed_read (f : spray.SprayFlowState) :
+    spray.SprayFlowState.routed f = ok (usesPaths f) := rfl
 
 /-- Whether a sprayed run chooses a path for this packet. -/
 def sprays (net : image.SimulationImage) (packet : image.PacketDescriptor) : Bool :=
   needsChoice packet.kind && net.spray.any fun plan =>
-    (plan.flows.val[(UScalar.cast .Usize packet.flow).val]?).any (·.routed)
+    (plan.flows.val[(UScalar.cast .Usize packet.flow).val]?).any usesPaths
 
 /-- **The engine decodes a path only for a packet that `sprays` names.** So a packet
     that needs no path never gets one later. -/
@@ -78,14 +92,14 @@ theorem decoded_sprays {SPRAY : Bool} {x : scalar.TransitionState} {packet : ima
   cases runtime : x.spray with
   | none => simp [runtime] at run
   | some _ =>
-  simp only [runtime, lift, bind_ok] at run
-  split at run
-  · simp at run
-  obtain ⟨flow, look, run⟩ := bound run
-  have at' := looked look
-  have routed : flow.routed = true := by
-    by_contra off; simp [off] at run
-  simp only [sprays, data, plan, Bool.true_and, Option.any_some, at', routed]
+  simp only [runtime, lift, flow_read, bind_ok] at run
+  cases found : plan'.flows.val[(UScalar.cast .Usize packet.flow).val]? with
+  | none => rw [found] at run; simp at run
+  | some f =>
+    simp only [found, routed_read, bind_ok] at run
+    have routed : usesPaths f = true := by
+      by_contra off; simp [off] at run
+    simp only [sprays, data, plan, Bool.true_and, Option.any_some, found, routed]
 
 /-- **For any other packet the engine decodes that it has no path.** -/
 theorem decoded_plain {SPRAY : Bool} {x : scalar.TransitionState} {packet : image.PacketDescriptor}
@@ -109,14 +123,12 @@ theorem decoded_plain {SPRAY : Bool} {x : scalar.TransitionState} {packet : imag
   | none => rfl
   | some _ =>
   rw [plan, Option.any_some] at plain
-  simp only [lift, bind_ok]
-  by_cases inside : (UScalar.cast .Usize packet.flow).val < plan'.flows.val.length
-  · have less : ¬UScalar.cast .Usize packet.flow >= alloc.vec.Vec.len plan'.flows := by simpa [UScalar.le_equiv] using inside
-    rw [List.getElem?_eq_getElem inside, Option.any_some] at plain
-    rw [ite_eq_right less, StoreProof.vindex _ _ inside, bind_ok, plain]
-    rfl
-  · have more : UScalar.cast .Usize packet.flow >= alloc.vec.Vec.len plan'.flows := by simpa [UScalar.le_equiv] using inside
-    rw [ite_eq_left more]
+  simp only [lift, flow_read, bind_ok]
+  cases found : plan'.flows.val[(UScalar.cast .Usize packet.flow).val]? with
+  | none => rfl
+  | some f =>
+    rw [found, Option.any_some] at plain
+    simp only [routed_read, bind_ok, plain, Bool.false_eq_true, ite_false]
 
 /-! ## The senders -/
 
@@ -199,7 +211,7 @@ structure Receivers where
   swift : List image.SwiftReceiverState
 
 def receiversOf (s : image.HostState) : Receivers where
-  tcp := s.tcp_receivers.val
+  tcp := (tcpRows s.tcp_receivers).val
   roce := (s.roce_receivers.map (·.val)).getD []
   swift := (s.swift_receivers.map (·.receivers.val)).getD []
 
@@ -226,6 +238,8 @@ structure Others where
   waiting : Option Waiting
   /-- The round of the card goes on at one of the senders, or behind the last one. -/
   turns : Bool
+  /-- The scoreboards of the senders with a SACK row. -/
+  boards : Scores
 
 /-- The two fields of the card. -/
 def waitingOf (port : Option image.HostPfcState) : Option Waiting := port.map (·.waiting)
@@ -242,14 +256,14 @@ theorem turns_unrecorded (senders : Nat) (port : Option image.HostPfcState) :
 def othersOf (k : Kept) : Others :=
   ⟨k.state.roce_selective, k.index.map fun i => i.index.generators_by_flow, receiversOf k.state, k.state.stages.val,
     k.index.map fun i => i.index.stage_views, k.index.map fun i => i.index.receivers_by_flow, k.state.next_payload_seq.val,
-    waitingOf k.state.pfc, turnsOf k.state.generators.val.length k.state.pfc⟩
+    waitingOf k.state.pfc, turnsOf k.state.generators.val.length k.state.pfc, scores k.state.tcp_receivers⟩
 
 def others (x : Rust) : List Others :=
   (states x.hosts).mapIdx fun slot s =>
     ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow, receiversOf s, s.stages.val,
       (indices x.hosts)[slot]?.map fun i => i.index.stage_views,
       (indices x.hosts)[slot]?.map fun i => i.index.receivers_by_flow, s.next_payload_seq.val,
-      waitingOf s.pfc, turnsOf s.generators.val.length s.pfc⟩
+      waitingOf s.pfc, turnsOf s.generators.val.length s.pfc, scores s.tcp_receivers⟩
 
 /-! ### Stages -/
 
@@ -398,10 +412,10 @@ structure Segments (net : image.SimulationImage) (table : alloc.collections.btre
 /-- The table of sent segments has the packet `p`. -/
 def SentHas (x : Rust) (p : Nat) : Prop := ∃ e ∈ x.tcp_sent_segments.entries, ∃ s ∈ e.2.entries, s.2.id.val = p
 
-/-- **Each packet of the table is among the segments of one flow, its own**, and has no CE bit. The
+/-- **Each packet of the table is among the segments of one flow, its own**. It is data and has no CE bit. The
     store agrees on the flow. A flow may have a packet twice. -/
 structure SentOnce (x : Rust) : Prop where
-  own : ∀ e ∈ x.tcp_sent_segments.entries, ∀ s ∈ e.2.entries, s.2.flow = e.1 ∧ s.2.ecn_marked = false
+  own : ∀ e ∈ x.tcp_sent_segments.entries, ∀ s ∈ e.2.entries, s.2.flow = e.1 ∧ s.2.ecn_marked = false ∧ kindOf s.2.kind = .data
   one : ∀ e ∈ x.tcp_sent_segments.entries, ∀ f ∈ x.tcp_sent_segments.entries, ∀ s ∈ e.2.entries, ∀ t ∈ f.2.entries,
     s.2.id = t.2.id → e.1 = f.1
   stored : ∀ e ∈ x.tcp_sent_segments.entries, ∀ s ∈ e.2.entries, ∀ r, packets x s.2.id.val = some r → r.descriptor.flow = e.1
@@ -424,12 +438,43 @@ theorem HeardAt.kept {l m : List image.TcpReceiverState} {table : Option stage_i
 def Viewing (joins : Slice event.FlowId) (senders : List image.FlowGeneratorState) (o : Others) : Prop :=
   ∀ v, o.views = some v → Viewed joins senders.length o.stages v
 
-/-- The links out of a switch, and which of its ports have link control. -/
-def wiresOf (queues : List image.SwitchQueueState) : List (Option event.LinkId × Bool) :=
-  queues.map fun q => (q.egress_link, q.pfc.isSome)
+/-- The links out of a switch, which of its ports have link control, and what each port can do. -/
+def wiresOf (queues : List image.SwitchQueueState) : List (Option event.LinkId × Bool × SwitchArm.Tuning) :=
+  queues.map fun q => (q.egress_link, q.pfc.isSome, SwitchArm.tuningOf q)
 
-def wires (states : List image.SwitchState) : List (List (Option event.LinkId × Bool)) :=
+def wires (states : List image.SwitchState) : List (List (Option event.LinkId × Bool × SwitchArm.Tuning)) :=
   states.map fun s => wiresOf s.queues.val
+
+/-- **Each sender with a SACK row agrees with its scoreboard.** The specification of a step asks for this (`Sack.StepInputs`). A flow has one
+    row, and the validator bounds the bytes of the flow. -/
+def Boarded (senders : List image.FlowGeneratorState) (o : Scores) : Prop := ∀ rows, o = some rows →
+  (rows.entries.map Prod.fst).Nodup ∧ ∀ g ∈ senders, ∀ s b, g.kind = .Tcp s → (g.flow, b) ∈ rows.entries →
+    SackProof.Rep s b (OnSpec.Sack.deadline s) ∧ 2 * s.total_bytes.val + 3 ≤ Usize.max
+
+/-- No row of the scoreboards is for the flow. -/
+def Unboarded (o : Scores) (flow : event.FlowId) : Prop := ∀ rows b, o = some rows → (flow, b) ∉ rows.entries
+
+/-- A call keeps the agreement if it writes no scoreboard, and no TCP sender with one. -/
+theorem Boarded.kept {l l' : List image.FlowGeneratorState} {o o' : Scores} (old : Boarded l o) (same : o' = o)
+    (fixed : l'.map fixedOf = l.map fixedOf)
+    (each : ∀ (i : Nat) (g g' : image.FlowGeneratorState), l[i]? = some g → l'[i]? = some g' → ∀ t, g.kind = .Tcp t →
+      g'.kind = g.kind ∨ Unboarded o g.flow) : Boarded l' o' := by
+  subst same
+  intro rows is
+  obtain ⟨alone, agree⟩ := old rows is
+  refine ⟨alone, fun g' inside s b kind row => ?_⟩
+  obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp inside
+  have there := congrArg (·[i]?) fixed
+  simp only [List.getElem?_map, at', Option.map_some] at there
+  obtain ⟨g, before, eq⟩ := Option.map_eq_some_iff.mp there.symm
+  have flow : g.flow = g'.flow := congrArg Prod.fst eq
+  have kinds := congrArg Prod.snd eq
+  simp only [fixedOf, kind] at kinds
+  cases was : g.kind <;> rw [was] at kinds <;> try cases kinds
+  rename_i t
+  rcases each i g g' before at' t was with keeps | none'
+  · exact agree g (List.mem_of_getElem? before) s b (keeps ▸ kind) (flow ▸ row)
+  · exact absurd (flow ▸ row) (none' rows b is)
 
 /-- **What a state of the run says besides its rows.** `net` is the run's image. The
     fields `fixed` to `switches` are parts that no call changes. A call that writes a
@@ -463,6 +508,8 @@ structure Still (net : image.SimulationImage) (x : Rust) : Prop where
   issued : Each (fun l o => ∀ g ∈ l, IdsIssued net.nodes.val.length o.next g) x
   /-- No sender is lost at the card of a host. -/
   attended : Each (fun l o => Attended net l o.waiting ∧ o.turns = true) x
+  /-- The scoreboards of each host agree with its TCP senders. -/
+  boarded : Each (fun l o => Boarded l o.boards) x
 
 /-- In a run the card of each host is in order. -/
 theorem Still.orderly {net : image.SimulationImage} {x : Rust} (still : Still net x) {slot : Nat} {s : image.HostState}
@@ -498,8 +545,8 @@ theorem wires_rows (bits : SentBits) (hosts : Rust → List (Row H)) (x : Rust) 
   refine congrFun (congrArg Option.map (funext fun s => ?_)) _
   simp only [Function.comp, SwitchArm.row, wiresOf, List.map_map]
   refine List.map_congr_left fun q _ => ?_
-  simp only [Function.comp, SwitchArm.erase]
-  rcases q.pfc with _ | (_ | _ | _ | _ | _) <;> rfl
+  simp only [Function.comp, SwitchArm.tuningOf_erase]
+  simp only [SwitchArm.erase, SwitchArm.unrecorded_isSome]
 
 /-- Every switch keeps its row, or one row changes and keeps its links. -/
 theorem switches_kept {bits : SentBits} {hosts : Rust → List (Row H)} {x y : Rust}
@@ -525,8 +572,8 @@ theorem others_rows (bits : SentBits) (x : Rust) : others x = (hosts bits x).map
   refine List.ext_getElem? fun j => ?_
   simp only [List.getElem?_map, List.getElem?_mapIdx, Option.map_map]
   refine congrFun (congrArg Option.map (funext fun s => ?_)) _
-  simp only [Function.comp, othersOf, row, erase, waiting_unrecorded, turns_unrecorded]
-  rfl
+  simp only [Function.comp, othersOf, row, erase, waiting_unrecorded, turns_unrecorded, scores_withoutOptions,
+    receiversOf, tcpRows_withoutOptions]
 
 /-- The fact for one host row. -/
 theorem Each.row {P} {bits : SentBits} {x : Rust} (each : Each P x) {slot : Nat} {R : Row Kept}
@@ -564,6 +611,22 @@ theorem set_view {A B : Type} {l : List A} {slot : Nat} {a b : A} (old : l[slot]
     · rw [List.getElem?_map, old]; rfl
     · next out => exact absurd (List.getElem?_eq_some_iff.mp old).1 (by simpa using out)
   · rfl
+
+/-- A call that writes one sender keeps the agreement, if this is no TCP sender with a scoreboard. -/
+theorem Boarded.write {l : List image.FlowGeneratorState} {o : Scores} (old : Boarded l o) {i : Nat} {g g' : image.FlowGeneratorState}
+    (at' : l[i]? = some g) (fixed : fixedOf g' = fixedOf g)
+    (free : ∀ t, g.kind = .Tcp t → g'.kind = g.kind ∨ Unboarded o g.flow) : Boarded (l.set i g') o := by
+  obtain ⟨inside, here⟩ := List.getElem?_eq_some_iff.mp at'
+  refine old.kept rfl (set_view at' _ fixed) fun j k k' was now t kind => ?_
+  by_cases eq : i = j
+  · subst eq
+    obtain rfl := Option.some.inj (at'.symm.trans was)
+    rw [List.getElem?_set_self inside] at now
+    obtain rfl := Option.some.inj now
+    exact free t kind
+  · rw [List.getElem?_set_ne eq] at now
+    obtain rfl := Option.some.inj (was.symm.trans now)
+    exact .inl rfl
 
 /-- A sender of the host that is done stays at its place, with its flow, and is done. -/
 def Rests (before after : Kept) : Prop :=
@@ -713,6 +776,9 @@ structure Renewed (before after : Kept) : Prop where
     ∀ g ∈ after.state.generators.val, IdsIssued before.net.nodes.val.length after.payloads g
   /-- The card loses no sender. -/
   attended : Carded before after
+  /-- The scoreboards still agree with the TCP senders. -/
+  boarded : Boarded before.state.generators.val (scores before.state.tcp_receivers) →
+    Boarded after.state.generators.val (scores after.state.tcp_receivers)
 
 /-- A call that writes no receiver owes the first four parts, and `TcpKept` for each TCP
     sender. It may count progress in the stage records. -/
@@ -724,10 +790,12 @@ theorem Renewed.sends {before after : Kept} (rests : Rests before after)
     (index : (othersOf after).table = (othersOf before).table) (same : receiversOf after.state = receiversOf before.state)
     (keeps : TcpKeeps before.net.nodes.val.length before.payloads after.payloads before.state.generators.val after.state.generators.val)
     (card : Carded before after)
+    (boarded : Boarded before.state.generators.val (scores before.state.tcp_receivers) →
+      Boarded after.state.generators.val (scores after.state.tcp_receivers))
     (stages : Progress before.state.stages.val after.state.stages.val := by rfl)
     (indexed : Agreeing before after := by exact .still rfl rfl) : Renewed before after :=
   ⟨rests, counted, fixed, records, stages.planned, fun old => (old.waits fixed keeps.waits).progress stages, index, indexed, by rw [same]; exact id, by rw [same],
-    keeps.issued fixed, card⟩
+    keeps.issued fixed, card, boarded⟩
 
 /-- A call that writes no sender owes the last two. -/
 theorem Renewed.receives {before after : Kept} (senders : after.state.generators = before.state.generators)
@@ -736,7 +804,7 @@ theorem Renewed.receives {before after : Kept} (senders : after.state.generators
     (received : (∀ r ∈ (receiversOf before.state).roce, Edged before.net r.flow r.expected_psn.val) →
       ∀ r ∈ (receiversOf after.state).roce, Edged before.net r.flow r.expected_psn.val)
     (replies : (receiversOf after.state).fixed = (receiversOf before.state).fixed)
-    (card : Carded before after)
+    (card : Carded before after) (boards : scores after.state.tcp_receivers = scores before.state.tcp_receivers)
     (stages : Progress before.state.stages.val after.state.stages.val := by rfl)
     (indexed : Agreeing before after := by exact .still rfl rfl) : Renewed before after where
   rests _ g there idle := ⟨g, senders ▸ there, rfl, idle⟩
@@ -751,6 +819,7 @@ theorem Renewed.receives {before after : Kept} (senders : after.state.generators
   replies := replies
   issued grows := by rw [senders]; exact fun old g inside => (old g inside).later grows
   attended := card
+  boarded := by rw [senders, boards]; exact id
 
 /-- The table still finds the flows, because no flow changes its place. -/
 theorem Finds.kept {l m : List image.FlowGeneratorState} {table : Option stage_index.KeyedList} (finds : Finds l table)
@@ -823,6 +892,7 @@ theorem Still.set {net : image.SimulationImage} {bits : SentBits} {x y : Rust} {
     unfold Carded at this
     rw [onNet] at this
     exact this (still.attended.row old).1 (still.attended.row old).2)
+  boarded := still.boarded.set own (renewed.boarded (still.boarded.row old))
 
 /-- **A call that changes no sender keeps `Still`.** -/
 theorem Still.quiet {net : image.SimulationImage} {x y : Rust} (still : Still net x) (same : y.image = x.image)
@@ -848,6 +918,7 @@ theorem Still.quiet {net : image.SimulationImage} {x y : Rust} (still : Still ne
   lists := still.lists.same quiet.calm.form
   issued := ⟨fun at' other => still.issued.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
   attended := ⟨fun at' other => still.attended.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
+  boarded := ⟨fun at' other => still.boarded.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
 
 /-- Without the flag no host has a selective record. -/
 theorem Still.plain {net : image.SimulationImage} {x : Rust} (still : Still net x)
@@ -892,24 +963,31 @@ theorem senders_kept {bits : SentBits} {x y : Rust} {slot : Nat} {R N : Row Kept
   switches := switches
   calm := calm
 
-/-! ## The HPCC record of a packet -/
+/-! ## The HPCC and SACK records of a packet -/
 
 /-- The record that each packet brings to each LP: `carried packet lp`. -/
-abbrev Carried := Nat → Nat → Option Hops
+abbrev Carried := Nat → Nat → SideRecords
 
 /-- The record of packet `p` in the table of LP `n`, queued there or not. -/
-def held (x : Rust) (n : NodeDescriptor) (p : Nat) : Option Hops :=
+def held (x : Rust) (n : NodeDescriptor) (p : Nat) : SideRecords :=
   match n.kind with
-  | .host => (states x.hosts)[n.stateSlot]?.bind fun s => recordIn (HostArm.recordsOf s.pfc) p
-  | .switch => x.switch_states.val[n.stateSlot]?.bind fun s =>
-      recordIn (SwitchArm.recordsOf (s.queues.val.head?.bind (·.pfc))) p
+  | .host =>
+    let state := (states x.hosts)[n.stateSlot]?
+    (state.bind fun s => recordIn (HostArm.recordsOf s.pfc) p,
+     state.bind fun s => replyIn (HostArm.optionsOf s.tcp_receivers) p)
+  | .switch =>
+    let port := x.switch_states.val[n.stateSlot]?.bind fun s => s.queues.val.head?.bind (·.pfc)
+    (recordIn (SwitchArm.recordsOf port) p, replyIn (SwitchArm.optionsOf port) p)
 
 /-- A call that writes one host changes the records there only. -/
 theorem held_host {x y : Rust} {slot : Nat} {t t' : image.HostState} {n : NodeDescriptor} {p : Nat}
     (old : (states x.hosts)[slot]? = some t) (own : states y.hosts = (states x.hosts).set slot t')
     (switches : y.switch_states = x.switch_states)
     (same : n.kind = .host → n.stateSlot = slot →
-      recordIn (recordsOf t'.pfc) p = recordIn (recordsOf t.pfc) p) : held y n p = held x n p := by
+      recordIn (recordsOf t'.pfc) p = recordIn (recordsOf t.pfc) p)
+    (options : n.kind = .host → n.stateSlot = slot →
+      replyIn (optionsOf t'.tcp_receivers) p = replyIn (optionsOf t.tcp_receivers) p) :
+    held y n p = held x n p := by
   unfold held
   split
   · rename_i kind
@@ -917,7 +995,7 @@ theorem held_host {x y : Rust} {slot : Nat} {t t' : image.HostState} {n : NodeDe
     split
     · rename_i eq
       subst eq
-      simp only [(List.getElem?_eq_some_iff.mp old).1, ite_true, Option.bind_some, old, same kind rfl]
+      simp only [(List.getElem?_eq_some_iff.mp old).1, ite_true, Option.bind_some, old, same kind rfl, options kind rfl]
     · rfl
   · rw [switches]
 
@@ -927,7 +1005,11 @@ theorem held_switch {x y : Rust} {slot : Nat} {t t' : image.SwitchState} {n : No
     (hosts : y.hosts = x.hosts)
     (same : n.kind = .switch → n.stateSlot = slot →
       recordIn (SwitchArm.recordsOf (t'.queues.val.head?.bind (·.pfc))) p =
-        recordIn (SwitchArm.recordsOf (t.queues.val.head?.bind (·.pfc))) p) : held y n p = held x n p := by
+        recordIn (SwitchArm.recordsOf (t.queues.val.head?.bind (·.pfc))) p)
+    (options : n.kind = .switch → n.stateSlot = slot →
+      replyIn (SwitchArm.optionsOf (t'.queues.val.head?.bind (·.pfc))) p =
+        replyIn (SwitchArm.optionsOf (t.queues.val.head?.bind (·.pfc))) p) :
+    held y n p = held x n p := by
   unfold held
   split
   · rw [hosts]
@@ -936,7 +1018,7 @@ theorem held_switch {x y : Rust} {slot : Nat} {t t' : image.SwitchState} {n : No
     split
     · rename_i eq
       subst eq
-      simp only [(List.getElem?_eq_some_iff.mp old).1, ite_true, Option.bind_some, old, same kind rfl]
+      simp only [(List.getElem?_eq_some_iff.mp old).1, ite_true, Option.bind_some, old, same kind rfl, options kind rfl]
     · rfl
 
 end DispatchProof.HostArm
@@ -961,7 +1043,8 @@ structure Facts where
   size : U64
   flow : event.FlowId
   kind : PacketKind
-  /-- The number of bytes to which this packet moves its receiver or its sender. -/
+  /-- The byte boundary. A raw trimmed header names the gap at its start.
+  The fixed identity below always names the end of the original packet. -/
   edge : Option Nat
   /-- Whether it is a packet of Swift. -/
   dated : Bool
@@ -977,6 +1060,7 @@ def edgeOf (packet : RustTime.image.PacketDescriptor) : Option Nat :=
   match packet.kind with
   | .TcpData h => some (h.sequence.val + packet.size_bytes.val)
   | .RoceData h => some (h.psn.val + packet.size_bytes.val)
+  | .RoceTrimmed h => some h.psn.val
   | .HpccData h => some (h.psn.val + h.payload_bytes.val)
   | .RoceAck h | .RoceNack h | .HpccAck h | .HpccNack h => some h.acknowledgment.val
   | _ => none
@@ -993,6 +1077,63 @@ def Facts.travels (t : Facts) : Prop := t.kind.deliveryLane = some .service
 
 def factsOf (packet : RustTime.image.PacketDescriptor) : Facts :=
   ⟨packet.size_bytes, packet.flow, kindOf packet.kind, edgeOf packet, dated packet.kind⟩
+
+/-- A selective RoCE sender sends the data of the flow. -/
+def Paired (net : image.SimulationImage) (flow : event.FlowId) : Prop :=
+  ∃ s ∈ net.host_states.val, ∃ r, recorded s.roce_selective = some r ∧ flow ∈ r.1
+
+/-- `Paired` as a test. -/
+def paired (net : image.SimulationImage) (flow : event.FlowId) : Bool :=
+  net.host_states.val.any fun s => (recorded s.roce_selective).any fun r => decide (flow ∈ r.1)
+
+theorem paired_iff {net : image.SimulationImage} {flow : event.FlowId} : paired net flow = true ↔ Paired net flow := by
+  simp [paired, Paired, Option.any_eq_true]
+
+/-- The sender's constant MTU and total determine even the short final attempt.
+The validator checks the same equation for an initial header. A flow without a selective sender has no header, so its
+value is 0. -/
+def originalBytes (net : image.SimulationImage) (flow : event.FlowId) (psn : Nat) : U64 :=
+  if !paired net flow then 0#u64 else
+  let rows : List (event.FlowId × Transport) := net.host_states.val.flatMap fun h => h.generators.val.map fixedOf
+  match rows.find? (fun row => row.1 = flow) with
+  | some (_, Transport.roce _ mtu total) =>
+    UScalar.ofNatCore (min mtu.val (total.val - psn)) (lt_of_le_of_lt (Nat.min_le_left ..) mtu.hBounds)
+  | _ => 0#u64
+
+/-- The ownership key before any cut. Observations still use `factsOf` on the wire. -/
+def Facts.original (net : image.SimulationImage) (t : Facts) : Facts :=
+  if t.kind = .roceTrimmed then
+    let psn := t.edge.getD 0
+    let bytes := originalBytes net t.flow psn
+    { t with size := bytes, kind := .data, edge := some (psn + bytes.val) }
+  else t
+
+@[simp] theorem Facts.original_flow (net : image.SimulationImage) (t : Facts) :
+    (t.original net).flow = t.flow := by
+  unfold Facts.original
+  split <;> rfl
+
+theorem Facts.intact {net : image.SimulationImage} {t : Facts} (h : t.kind ≠ .roceTrimmed) :
+    t.original net = t := ite_eq_right h
+
+theorem original_header (net : image.SimulationImage) (p : image.PacketDescriptor)
+    (h : image.RoceTrimmedHeader) :
+    (factsOf { p with kind := .RoceTrimmed h }).original net =
+      ⟨originalBytes net p.flow h.psn.val, p.flow, .data,
+        some (h.psn.val + (originalBytes net p.flow h.psn.val).val), false⟩ := by
+  simp [Facts.original, factsOf, kindOf, edgeOf, dated]
+
+theorem original_cut {net : image.SimulationImage} {p : image.PacketDescriptor}
+    {h : image.RoceDataHeader} (data : p.kind = .RoceData h)
+    (bytes : originalBytes net p.flow h.psn.val = p.size_bytes)
+    (size : U64) (last : Bool) :
+    (factsOf { p with
+      kind := .RoceTrimmed ⟨h.psn, h.sent_time_ns, h.retransmission, last⟩
+      size_bytes := size }).original net = factsOf p := by
+  simp [Facts.original, factsOf, data, kindOf, edgeOf, dated, bytes]
+
+def IsHeader (x : Rust) (p : Nat) : Prop :=
+  ∃ e, packets x p = some e ∧ kindOf e.descriptor.kind = .roceTrimmed
 
 /-- The path of a stored packet, `some none` if it needs none. A packet of a
     sprayed flow has no choice until it is injected. -/
@@ -1039,7 +1180,7 @@ theorem content_waits {S : Storage Rust (Role H)} (real : Real S x) {k : NodeKin
 
 /-- A packet of the image. It ends at a packet boundary (`Edged`). -/
 def Given (net : RustTime.image.SimulationImage) (t : Facts) : Prop :=
-  (∃ q ∈ net.initial_packets.val, factsOf q = t) ∧ ∀ n, t.edge = some n → Edged net t.flow n
+  (∃ q ∈ net.initial_packets.val, (factsOf q).original net = t) ∧ ∀ n, t.edge = some n → Edged net t.flow n
 
 /-- What a pacing timer carries for later: data or a stage message, with a clear CE bit. -/
 def ForLater (u : Content) : Prop :=
@@ -1052,8 +1193,9 @@ def Noted (x : Rust) (p : Nat) : Prop := ∃ id : U64, id.val = p ∧ drawnFor x
 def Spent (x : Rust) (p : Nat) : Prop := ∃ id : U64, id.val = p ∧ Dropped x id
 
 /-- **`Stores.spent`**: a call drops the choice of a packet only when the packet leaves the store. -/
-theorem spent_kept (paths : AddsPaths x y) (choosing : Choosing x) (p : Nat) (now : Spent y p) :
-    Spent x p ∨ Noted x p ∧ ((packets y p).map (factsOf ·.descriptor) ≠ none → (packets x p).map (factsOf ·.descriptor) = none) := by
+theorem spent_kept {net : RustTime.image.SimulationImage} (paths : AddsPaths x y) (choosing : Choosing x) (p : Nat) (now : Spent y p) :
+    Spent x p ∨ Noted x p ∧ ((packets y p).map (fun e => (factsOf e.descriptor).original net) ≠ none →
+      (packets x p).map (fun e => (factsOf e.descriptor).original net) = none) := by
   obtain ⟨id, rfl, was⟩ := now
   exact (paths.drops choosing id was).imp (fun old => ⟨id, rfl, old⟩) fun ⟨drawn, gone⟩ =>
     ⟨⟨id, rfl, drawn⟩, fun here => by
@@ -1075,12 +1217,16 @@ theorem noted_same (paths : KeepsPaths x y) (choosing : Choosing x) {p : Nat} (n
     packets of the image with the sizes that they have. `mode`: a run whose image has a sprayer runs with `SPRAY`. -/
 def reads (SPRAY : Bool) (net : RustTime.image.SimulationImage) (fits : Facts → Prop)
     (payloads : RoleState (family (Role H)) .host → Nat) :
-    Reads (family (Role H)) Rust Facts (Option Hops) (Option spray.DecodedPath) where
+    Reads (family (Role H)) Rust Facts SideRecords (Option spray.DecodedPath) where
   mode := net.spray.isSome = true → SPRAY = true
   timers x := x.superseded_timers.val
   still := Still net
   mark y p := (packets y p).any fun e => e.descriptor.ecn_marked
-  identity y p := (packets y p).map fun e => factsOf e.descriptor
+  identity y p := (packets y p).map fun e => (factsOf e.descriptor).original net
+  header := IsHeader
+  recorded {x p} h := by
+    obtain ⟨e, stored, _⟩ := h
+    simp [stored]
   queued t := t.travels
   given := Given net
   fits := fits
@@ -1092,7 +1238,7 @@ def reads (SPRAY : Bool) (net : RustTime.image.SimulationImage) (fits : Facts �
   noted := Noted
   spent := Spent
   record := held
-  blank := none
+  blank := (none, none)
   content := content
   bare := ForLater
   present {x p c} at' := by
@@ -1125,7 +1271,7 @@ theorem Alike.data {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d')
 
 theorem Alike.forward {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d') :
     forward d.kind = HostArm.forward d'.kind := by
-  unfold HostArm.forward; rw [alike.data]
+  simp only [forward_kind, alike.kind]
 
 theorem Alike.facts {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d') : factsOf d = factsOf d' := by
   unfold factsOf; rw [alike.size, alike.flow, alike.kind, alike.edge, alike.dated]
@@ -1133,7 +1279,7 @@ theorem Alike.facts {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d'
 theorem Alike.path {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d') (z : Rust) :
     scalar.TransitionState.spray_decoded_path z d = scalar.TransitionState.spray_decoded_path z d' := by
   unfold scalar.TransitionState.spray_decoded_path
-  rw [needs_choice, needs_choice, alike.choice, alike.data, alike.flow, alike.id]
+  rw [needs_choice, needs_choice, alike.choice, travels_forward, travels_forward, alike.forward, alike.flow, alike.id]
 
 /-- A stored packet has its own id. -/
 theorem stored_id {z : Rust} (inv : StoreProof.StoreInv StoreProof.payloadOf z.packets) {p : Nat}
@@ -1142,12 +1288,14 @@ theorem stored_id {z : Rust} (inv : StoreProof.StoreInv StoreProof.payloadOf z.p
   obtain ⟨r, look, rfl⟩ := Option.map_eq_some_iff.mp stored
   exact StoreProof.packet_store_ops.keys _ inv p r look
 
-/-- **A stored packet keeps its chosen path**, if the call keeps the paths and
-    the descriptors. -/
-theorem chosen_kept {SPRAY : Bool} (net : y.image = x.image) (choosing : Choosing x) (paths : KeepsPaths x y)
+/-- **A stored packet keeps its chosen path**, if the call keeps the paths, and the flow and the direction of the
+    packet. A cut packet keeps both. -/
+theorem chosen_same {SPRAY : Bool} (net : y.image = x.image) (choosing : Choosing x) (paths : KeepsPaths x y)
     (inv : StoreProof.StoreInv StoreProof.payloadOf y.packets)
     {p : Nat} {e e' : StoreSpec.Entry RustTime.image.PacketDescriptor} (old : packets x p = some e)
-    (now : packets y p = some e') (alike : Alike e'.descriptor e.descriptor) :
+    (now : packets y p = some e') (id : e'.descriptor.id = e.descriptor.id) (flow : e'.descriptor.flow = e.descriptor.flow)
+    (choice : needsChoice e'.descriptor.kind = needsChoice e.descriptor.kind)
+    (way : HostArm.forward e'.descriptor.kind = HostArm.forward e.descriptor.kind) :
     chosenPath SPRAY y p = chosenPath SPRAY x p := by
   have here := stored_id inv now
   have there : StoreProof.storeMap StoreProof.payloadOf y.packets e'.descriptor.id.val ≠ none := by
@@ -1156,11 +1304,23 @@ theorem chosen_kept {SPRAY : Bool} (net : y.image = x.image) (choosing : Choosin
   have was : StoreProof.storeMap StoreProof.payloadOf x.packets e'.descriptor.id.val ≠ none := by
     obtain ⟨r, look, _⟩ := Option.map_eq_some_iff.mp old
     rw [here, ← StoreProof.storeView_eq, look]; simp
+  have path : scalar.TransitionState.spray_decoded_path x e'.descriptor = scalar.TransitionState.spray_decoded_path x e.descriptor := by
+    unfold scalar.TransitionState.spray_decoded_path
+    rw [needs_choice, needs_choice, choice, travels_forward, travels_forward, way, flow, id]
   have same : decodes SPRAY y e'.descriptor = decodes SPRAY x e.descriptor := by
-    unfold decodes; rw [paths.path choosing _ there was, alike.path x]
+    unfold decodes; rw [paths.path choosing _ there was, path]
   have static : sprays y.image e'.descriptor = sprays x.image e.descriptor := by
-    unfold sprays; rw [net, alike.choice, alike.flow]
+    unfold sprays; rw [net, choice, flow]
   unfold chosenPath; rw [now, old, Option.bind_some, Option.bind_some, same, static]
+
+/-- **A stored packet keeps its chosen path**, if the call keeps the paths and
+    the descriptors. -/
+theorem chosen_kept {SPRAY : Bool} (net : y.image = x.image) (choosing : Choosing x) (paths : KeepsPaths x y)
+    (inv : StoreProof.StoreInv StoreProof.payloadOf y.packets)
+    {p : Nat} {e e' : StoreSpec.Entry RustTime.image.PacketDescriptor} (old : packets x p = some e)
+    (now : packets y p = some e') (alike : Alike e'.descriptor e.descriptor) :
+    chosenPath SPRAY y p = chosenPath SPRAY x p :=
+  chosen_same net choosing paths inv old now alike.id alike.flow alike.choice alike.forward
 
 /-- **A stored packet that has its path keeps it**, also if the call gives other packets theirs. -/
 theorem chosen_stays {SPRAY : Bool} (net : y.image = x.image) (choosing : Choosing x) (paths : AddsPaths x y)
@@ -1204,21 +1364,23 @@ variable {image : SimulationImage (family (Role H))} {s : MachineState (family (
 /-- **`Resides.logs` for a call that leaves the table of sent segments alone.** `kept` is the field of `Stores`. -/
 theorem logs_kept {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
     {payloads : RoleState (family (Role H)) .host → Nat} (mem : n ∈ image.nodes)
-    (ledger : y.tcp_sent_segments = x.tcp_sent_segments) {queue : List Nat}
+    (ledger : y.tcp_sent_segments = x.tcp_sent_segments) {queued : Nat → Prop}
     (kept : ∀ p t, (reads (H := H) SPRAY net fits payloads).identity y p = some t →
       (reads (H := H) SPRAY net fits payloads).identity x p = some t ∨
       p % image.nodes.length = n.id ∧ counters payloads (s.localState n) ≤ p / image.nodes.length ∧
         p / image.nodes.length < counters payloads r.nextState ∧ fits t)
     (once : HostArm.SentOnce x) (issued : ∀ p, HostArm.SentHas x p → Below image (counters payloads) s p) :
-    HostArm.SentOnce y ∧ ∀ p, HostArm.SentHas y p → HostArm.SentHas x p ∨ p ∈ queue := by
+    HostArm.SentOnce y ∧ ∀ p, HostArm.SentHas y p → HostArm.SentHas x p ∨ queued p := by
   refine ⟨⟨?_, ?_, ?_⟩, ?_⟩
   · rw [ledger]; exact once.own
   · rw [ledger]; exact once.one
   · rw [ledger]
     intro e there q inside r now
-    rcases kept q.2.id.val (factsOf r.descriptor) (by change (packets y _).map _ = _; rw [now]; rfl) with old | ⟨home, low, _⟩
+    rcases kept q.2.id.val ((factsOf r.descriptor).original net) (by change (packets y _).map _ = _; rw [now]; rfl) with old | ⟨home, low, _⟩
     · obtain ⟨r0, was, eq⟩ := Option.map_eq_some_iff.mp old
-      exact (congrArg Facts.flow eq).symm.trans (once.stored e there q inside r0 was)
+      have flow := congrArg Facts.flow eq
+      simp only [Facts.original_flow] at flow
+      exact flow.symm.trans (once.stored e there q inside r0 was)
     · exact absurd (issued _ ⟨e, there, q, inside, rfl⟩ n mem home.symm) (Nat.not_lt.mpr low)
   · intro p has
     unfold HostArm.SentHas at has ⊢
@@ -1244,16 +1406,16 @@ theorem stores {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Fac
     (sends : ∀ c ∈ r.children, Arrives c → content y c.payload ≠ none)
     (untimed : ∀ c ∈ r.children, ¬Books image c)
     (flies : ∀ c ∈ r.children, c.kind = .remoteArrival → c.payload ∈ (s.localState n).serviceQueue)
-    (mem : n ∈ image.nodes)
+    (mem : n ∈ image.nodes) (use : CutHistory.PortUse image n e (s.localState n) r)
     (resides : ((HostArm.SentOnce x → (∀ p, HostArm.SentHas x p → Below image (counters payloads) s p) →
-      HostArm.SentOnce y ∧ ∀ p, HostArm.SentHas y p → HostArm.SentHas x p ∨ p ∈ r.nextState.serviceQueue)) →
+      HostArm.SentOnce y ∧ ∀ p, HostArm.SentHas y p → HostArm.SentHas x p ∨ p ∈ r.nextState.serviceQueue ∧ n.kind = .host)) →
       Resides image (reads SPRAY net fits payloads) x y s n e r) :
     Stores image (reads SPRAY net fits payloads) x y s n e r where
   grows := grows
   kept p t now := by
     obtain ⟨e', stored, rfl⟩ := Option.map_eq_some_iff.mp now
     obtain ⟨e, before, alike⟩ := old p e' stored
-    exact .inl (Option.map_eq_some_iff.mpr ⟨e, before, alike.facts.symm⟩)
+    exact .inl (Option.map_eq_some_iff.mpr ⟨e, before, congrArg (Facts.original net) alike.facts.symm⟩)
   still := still.quiet same paths quiet
   chosen p w chose stored := by
     obtain ⟨t, now⟩ := Option.ne_none_iff_exists'.mp stored
@@ -1261,16 +1423,27 @@ theorem stores {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Fac
     obtain ⟨e, before, alike⟩ := old p e' now
     exact (chosen_kept same still.choosing paths inv before now alike).trans chose
   noted p now := .inl (noted_same paths still.choosing now)
-  spent := spent_kept paths still.choosing
+  spent := spent_kept (net := net) paths.adds still.choosing
   queued p waiting := .inl (waits p waiting)
   records := records
   content := shows
   sends := sends
   carries c inside books := absurd books (untimed c inside)
   flies c inside kind := .inl (.inl (flies c inside kind))
+  unchanged p h kept := by
+    obtain ⟨v, was, kind⟩ := h
+    obtain ⟨w, at', _⟩ := Option.map_eq_some_iff.mp (Option.ne_none_iff_exists'.mp kept).choose_spec
+    obtain ⟨t, before, alike⟩ := old p _ at'
+    obtain rfl := Option.some.inj (before.symm.trans was)
+    exact ⟨w, at', alike.kind.trans kind⟩
+  shortened p h := by
+    obtain ⟨v, at', kind⟩ := h
+    obtain ⟨t, before, alike⟩ := old p _ at'
+    exact .inl ⟨t, before, alike.kind.symm.trans kind⟩
+  portUse := use
   resides := resides (logs_kept (r := r) (SPRAY := SPRAY) (net := net) (fits := fits) mem quiet.calm.ledger fun p t now => by
     obtain ⟨e', stored, rfl⟩ := Option.map_eq_some_iff.mp now
     obtain ⟨e, before, alike⟩ := old p e' stored
-    exact .inl (Option.map_eq_some_iff.mpr ⟨e, before, alike.facts.symm⟩))
+    exact .inl (Option.map_eq_some_iff.mpr ⟨e, before, congrArg (Facts.original net) alike.facts.symm⟩))
 
 end DispatchProof.SwitchArm

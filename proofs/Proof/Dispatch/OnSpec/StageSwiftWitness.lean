@@ -20,6 +20,7 @@ set_option maxHeartbeats 4000000
 
 list_premises
 extra_premises
+options_premise
 answered_premise
 table_premises 10#u64
 notes_premise
@@ -28,6 +29,6 @@ transport_premises false
 sender_premises
 durations_premise
 /-- **The validator accepted the image.** -/
-theorem image_accepted : ∃ last, Accepted false false true compiled last := by accepted
+theorem image_accepted : ∃ last, Accepted false false true false compiled last := by accepted
 
 end DispatchProof.Accept.StagesSwift

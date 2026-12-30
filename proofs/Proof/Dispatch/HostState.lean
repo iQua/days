@@ -28,11 +28,32 @@ def unrecorded : Option image.HostPfcState → Option image.HostPfcState
     some ⟨a, b, some (.CreditHpcc credit { hpcc with live_int := alloc.vec.Vec.new _ }), next⟩
   | control => control
 
+/-- The receive slice is present in both host layouts. -/
+def tcpRows : image.TcpReceivers → Slice image.TcpReceiverState
+  | .Plain rows => rows
+  | .WithSack table => table.rows
+
+def optionsOf : image.TcpReceivers → ReplyTable
+  | .Plain _ => ⟨[]⟩
+  | .WithSack table => table.live
+
+/-- The SACK endpoint tables belong to the host. Live replies are in transit or queued. -/
+def withoutOptions : image.TcpReceivers → image.TcpReceivers
+  | .Plain rows => .Plain rows
+  | .WithSack table => .WithSack { table with live := ⟨[]⟩ }
+
+@[simp] theorem tcpRows_withoutOptions (table : image.TcpReceivers) :
+    tcpRows (withoutOptions table) = tcpRows table := by cases table <;> rfl
+
+@[simp] theorem withoutOptions_twice (table : image.TcpReceivers) :
+    withoutOptions (withoutOptions table) = withoutOptions table := by cases table <;> rfl
+
 /-- A host without its packets, their records, its counted departures and its
     event cursor. -/
 def erase (s : image.HostState) : image.HostState :=
   { s with queue := ⟨[], 0⟩, in_service := none, tx_ready_pending := false
-           departed_packets := 0#u64, next_origin_seq := 0#u64, pfc := unrecorded s.pfc }
+           departed_packets := 0#u64, next_origin_seq := 0#u64, pfc := unrecorded s.pfc
+           tcp_receivers := withoutOptions s.tcp_receivers }
 
 /-- Everything of a host that no `Row` field names. -/
 structure Kept where
@@ -46,6 +67,8 @@ structure Kept where
   net : image.SimulationImage
   /-- The HPCC records of the queued packets. -/
   records : Nat → Option Hops
+  /-- SACK blocks of queued acknowledgments. -/
+  options : Nat → Option image.SackReply
 
 /-- The next sequence that this host uses for a packet id. -/
 def Kept.payloads (k : Kept) : Nat := k.state.next_payload_seq.val
@@ -64,7 +87,8 @@ def row (sentBits : SentBits) (indices : List stage_index.HostStageSlot) (ledger
   cursor := s.next_origin_seq.val
   rest := ⟨erase s, indices[slot]?,
     ledger.entries.filter fun e => s.generators.val.any fun g => g.flow = e.1, net,
-    shown (s.queue.contents.map (·.val)) (recordsOf s.pfc)⟩
+    shown (s.queue.contents.map (·.val)) (recordsOf s.pfc),
+    visible (s.queue.contents.map (·.val)) (optionsOf s.tcp_receivers)⟩
 
 /-- The host states of either shape of the store, by state slot. -/
 def states : scalar.HostStore → List image.HostState

@@ -135,6 +135,7 @@ const fn action(action: AqmTransitionAction) -> &'static str {
         AqmTransitionAction::Enqueue => "enqueue",
         AqmTransitionAction::Mark => "mark",
         AqmTransitionAction::Drop => "drop",
+        AqmTransitionAction::Trim => "trim",
     }
 }
 
@@ -245,7 +246,7 @@ mod tests {
             assert_eq!(
                 matches!(
                     name,
-                    "data" | "tcp_data" | "roce_data" | "swift_data" | "hpcc_data" | "roce_trimmed"
+                    "data" | "tcp_data" | "roce_data" | "swift_data" | "hpcc_data"
                 ),
                 kind.is_data(),
                 "{name}"

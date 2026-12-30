@@ -64,7 +64,7 @@ abbrev none₃ : cpu.rounds.Buffers := ⟨v [], v [], v []⟩
 /-- The call of a handler for an LP that pins no packet. `target` and `shown` are the calls of the serial engine. -/
 theorem event_runs {lp : cpu.CpuLp L L} {n : image.NodeDescriptor} {h : model.TransitionHandler} {a : event.Event} {x : Start.State} {cs : alloc.vec.Vec event.Event} {o} {out : cpu.rounds.Outgoing} {result}
     (free : lp.pinned_packets = ⟨[]⟩) (target : scalar.dispatch_target lp.transitions.image.nodes.deref a = ok (.Ok (n, h)))
-    (shown : scalar.TransitionState.dispatch_selected false false lp.transitions n h a (alloc.vec.Vec.new _) none = ok (.Ok (), x, cs, o))
+    (shown : scalar.TransitionState.dispatch_selected false false true lp.transitions n h a (alloc.vec.Vec.new _) none = ok (.Ok (), x, cs, o))
     (settled : cpu.rounds.settle false heap timers ops { lp with transitions := x } a none ⟨cs, v [], v []⟩ solo out = ok result) :
     cpu.rounds.run_event false false false heap timers ops lp a none₃ solo out = ok result := by
   have new : (v [] : alloc.vec.Vec event.Event) = alloc.vec.Vec.new _ := (alloc.vec.Vec.eq_iff _ _).mpr ((lit_val [] rfl).trans (by simp))

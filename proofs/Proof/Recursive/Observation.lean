@@ -77,7 +77,7 @@ theorem Observed.prerequisites (a : Observed q p stamp fabric base entry)
     simp [RecursiveWitness.pair, FlowSpec.Ascending,a.numbers _ hs,a.numbers _ ht]
 
 def transport : scenario.compile.TrafficKind → Nat
-  | .Tcp _ => 0
+  | .Tcp _ _ => 0
   | .Roce _ => 1
   | _ => 2
 
@@ -96,7 +96,7 @@ def rowOf (n : Nat) (f : Flow) (i : Identity) (d : Dependencies) (t : List Nat) 
 
 structure Star (q : Group) (key : Key) (fabric : Bool) : Prop where
   sources : ulist key.sources.val = q.hosts
-  carrier : key.traffic.kind = if fabric then .Roce (CollectiveWitness.w64 0) else .Tcp .Reno
+  carrier : key.traffic.kind = if fabric then .Roce (CollectiveWitness.w64 0) else .Tcp .Reno false
   priority : key.priority.val = 0
   bytes : key.traffic.packet_size_bytes.val = 500
   delay : key.traffic.initial_delay_ns.val = 0

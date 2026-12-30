@@ -9,7 +9,8 @@
 //! pair's receiver state. Words `4..=6` stay zero for the TCP receive-range compaction pass.
 
 pub(crate) use crate::kernel_modules::{
-    MECHANISM_CREDIT, MECHANISM_HPCC, MECHANISM_ROCE_SELECTIVE, MECHANISM_SPRAY, MECHANISM_SWIFT,
+    MECHANISM_CREDIT, MECHANISM_HPCC, MECHANISM_MARK_AT_DEPARTURE, MECHANISM_PLB,
+    MECHANISM_ROCE_SELECTIVE, MECHANISM_SPRAY, MECHANISM_SWIFT, MECHANISM_TCP_SACK, MECHANISM_TRIM,
 };
 use crate::tcp::{TcpCubic, TcpReno};
 use crate::{FlowGeneratorKind, PacketKind, SimulationImage, TcpCongestionControl, TcpPhase};
@@ -27,22 +28,8 @@ pub(crate) const MECHANISM_STAGES: u64 = 16;
 pub(crate) const MECHANISM_ECN: u64 = 32;
 /// DCTCP observes every advancing ACK, including on a path with no marking queue.
 pub(crate) const MECHANISM_DCTCP: u64 = 128;
-// The flags 64 and 256 to 2048 select a build of the kernels and are in `kernel_modules`.
-/// The image trims packets. No build holds this mechanism or one of the next four yet, and
-/// validation refuses the images that would set them.
-pub(crate) const MECHANISM_TRIM: u64 = 4096;
 /// A queue pair has the controller NSCC.
 pub(crate) const MECHANISM_NSCC: u64 = 8192;
-/// A connection moves to another path under congestion (Protective Load Balancing).
-#[allow(dead_code)]
-pub(crate) const MECHANISM_PLB: u64 = 16384;
-/// A TCP flow has selective acknowledgments.
-pub(crate) const MECHANISM_TCP_SACK: u64 = 32768;
-/// A switch queue marks when a packet leaves it. Unlike marking on arrival, this changes the
-/// service of a port, so it is a flag of its own besides [`MECHANISM_ECN`].
-#[allow(dead_code)]
-pub(crate) const MECHANISM_MARK_AT_DEPARTURE: u64 = 65536;
-
 /// The round kernel reported by both device backends. The mechanisms kernel has
 /// separate builds for PFC and credit, which cannot occur in the same image.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -75,6 +62,9 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
     // Separate presence checks would scan the whole image again on plain runs.
     let mut flags = 0;
     for state in &image.host_states {
+        if state.tcp_receivers.sack().is_some() {
+            flags |= MECHANISM_TCP_SACK;
+        }
         if let Some(control) = state.pfc.as_deref() {
             if control.has_credit() {
                 flags |= MECHANISM_CREDIT;
@@ -149,6 +139,21 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
     }
     for queue in image.switch_states.iter().flat_map(|state| &state.queues) {
         flags |= match &queue.pfc {
+            Some(crate::SwitchLinkControl::Sack(port)) => {
+                MECHANISM_TCP_SACK
+                    | if port.pfc.is_some() { MECHANISM_PFC } else { 0 }
+                    | if port.int.is_some() {
+                        MECHANISM_HPCC
+                    } else {
+                        0
+                    }
+                    | if port.trim.is_some() {
+                        MECHANISM_TRIM
+                    } else {
+                        0
+                    }
+            }
+            Some(crate::SwitchLinkControl::Trim(_)) => MECHANISM_TRIM,
             Some(crate::SwitchLinkControl::Pfc(_)) => MECHANISM_PFC,
             Some(crate::SwitchLinkControl::Credit(_)) => MECHANISM_CREDIT,
             Some(crate::SwitchLinkControl::Int(_)) => MECHANISM_HPCC,
@@ -156,12 +161,19 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
             Some(crate::SwitchLinkControl::CreditInt(_)) => MECHANISM_CREDIT | MECHANISM_HPCC,
             None => 0,
         };
-        if matches!(queue.drop_mark, crate::DropMarkPolicy::EcnRamp(_)) {
-            flags |= MECHANISM_ECN;
-        }
+        flags |= match queue.drop_mark {
+            crate::DropMarkPolicy::EcnRampAtDeparture(_) => {
+                MECHANISM_ECN | MECHANISM_MARK_AT_DEPARTURE
+            }
+            crate::DropMarkPolicy::EcnRamp(_) => MECHANISM_ECN,
+            crate::DropMarkPolicy::TailDrop => 0,
+        };
     }
     if image.spray.is_some() {
         flags |= MECHANISM_SPRAY;
+        if image.has_plb() {
+            flags |= MECHANISM_PLB;
+        }
     }
     flags
 }
@@ -1443,15 +1455,21 @@ const fn swift_packet_is_stamped(kind: &PacketKind) -> bool {
 #[inline(always)]
 pub(crate) fn merge_observed_packet(
     existing: &mut crate::PacketDescriptor,
-    incoming: crate::PacketDescriptor,
-) {
-    existing.ecn_marked |= incoming.ecn_marked;
-    if swift_packet_is_stamped(&incoming.kind) && !swift_packet_is_stamped(&existing.kind) {
-        existing.kind = incoming.kind;
+    mut incoming: crate::PacketDescriptor,
+) -> Result<(), crate::ExecutionError> {
+    if existing.kind.code() == incoming.kind.code() {
+        if swift_packet_is_stamped(&incoming.kind) && !swift_packet_is_stamped(&existing.kind) {
+            existing.kind = incoming.kind;
+        } else if swift_packet_is_stamped(&existing.kind)
+            && !swift_packet_is_stamped(&incoming.kind)
+        {
+            incoming.kind = existing.kind;
+        }
     }
+    crate::result::merge_observed(existing, incoming)
 }
 
-/// Writes one Swift generator's kind word and kind-specific words into its 43-word row.
+/// Writes one Swift generator/// Writes one Swift generator's kind word and kind-specific words into its 43-word row.
 pub(crate) fn encode_swift_generator(
     swift: &crate::SwiftGenerator,
     scale_table_offset: u64,
@@ -3643,7 +3661,7 @@ mod tests {
             kind: PacketKind::SwiftData(data_hdr),
             ..observed
         };
-        merge_observed_packet(&mut observed, stamped);
+        merge_observed_packet(&mut observed, stamped).unwrap();
         assert!(observed.ecn_marked);
         assert_eq!(observed.kind, PacketKind::SwiftData(data_hdr));
 

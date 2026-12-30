@@ -59,6 +59,13 @@ inductive OnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
   /-- A segment arrives at a TCP receiver of a host with stages. Its bytes may count for a stage. -/
   | stagedSegment {id slot a mark input res} (on : a.kind = .RemoteArrival) (staged : ¬Unstaged r.net) (row : StagedSegment r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  /-- An acknowledgment arrives at a TCP sender with SACK, with or without blocks. If it ends the flow, the end counts at the stages that
+      list the flow. -/
+  | sackAcked {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : SackAcked r.net r.values.content r.values.carried a mark seq input res) :
+      OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  /-- The header of a cut packet arrives at a receiver with selective recovery, which answers it with a NACK. -/
+  | trimmedSegment {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : TrimmedSegment r.net r.values.content a mark seq input res) :
+      OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The last acknowledgment of a TCP flow arrives at a host with stages, and counts at the stages that list the flow. -/
   | stagedAck {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : StagedAck r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
@@ -135,9 +142,11 @@ inductive OnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
   | switchRefund {id slot a mark input res} (on : a.kind = .RemoteArrival) (off : r.HPCC = false)
       (step : SwitchStep r a mark seq input res) (row : Refunded r.values.content a input res) :
       OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
-  /-- A switch serves a packet in a run with HPCC. A port with telemetry on a forward HPCC route counts and stamps it (`Counts`). -/
+  /-- A switch serves a packet in a run with HPCC. A port with telemetry on a forward HPCC route counts and stamps it (`Counts`). `controls`: the
+      port has no trimming beside PFC or telemetry (`sack::validate` refuses it), so no cut packet waits behind a pause frame. -/
   | stampedSends {id slot a mark input res} (on : a.kind = .TxReady) (telemetry : r.HPCC = true)
-      (step : SwitchStep r a mark seq input res) (row : StampedSends (pathsOf r.values.chosen) r.values.carried a input res) :
+      (step : SwitchStep r a mark seq input res) (row : StampedSends (pathsOf r.values.chosen) r.values.carried a input res)
+      (controls : ∀ q, input.privateState.rest.queues = [q] → SwitchArm.Compatible q.pfc) :
       OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
   /-- A packet arrives at a switch in a run with HPCC, with its record. -/
   | recordedTakes {id slot a mark input res} (on : a.kind = .RemoteArrival) (telemetry : r.HPCC = true)
@@ -149,9 +158,10 @@ inductive OnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
   /-- A step of a host without protocol work. -/
   | hostIdle {id slot a mark input res} (why : Rests r a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
-  /-- A step of a switch without protocol work. -/
+  /-- A step of a switch without protocol work. For `controls` see `stampedSends`. -/
   | switchIdle {id slot a mark input res} (step : SwitchStep r a mark seq input res) (why : SwitchRests a input)
-      (same : res.nextState.privateState.rest = input.privateState.rest) :
+      (same : res.nextState.privateState.rest = input.privateState.rest)
+      (controls : ∀ q, input.privateState.rest.queues = [q] → SwitchArm.Compatible q.pfc) :
       OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
 
 /-- **The step is the one that a row fixes**, with the number `seq` that the event counter of the LP has. The keys of the events that the step sends
@@ -199,7 +209,7 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
     | constant found plain =>
       exact .constantSends kind (constant_sends now old (heeds.fresh kind) came (data kind t d came) (heeds.sized kind t d came) does found plain
         planned follows)
-    | tcp found is => exact .tcpFirst kind (tcp_first now.occurs came does is found planned follows)
+    | tcp found is | sack found is => exact .tcpFirst kind (tcp_first now.occurs came does is found planned follows)
   | HostRetransmissionTimeout =>
     have due : a.kind = .RetransmissionTimeout := kind_injective kind.symm
     rcases call with ⟨_, call⟩ | ⟨unpaired, p, q, busy, marks, _, _, plan, call⟩
@@ -225,6 +235,8 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
     | tcpAck =>
       rcases staged_ack now one joined all old does follows with row | row
       exacts [.tcpAck call.remote row, .stagedAck call.remote row]
+    | sackAck => exact .sackAcked call.remote (sack_acked now one joined old does follows)
+    | header => exact .trimmedSegment call.remote (trimmed_segment now does follows)
     | tcpData =>
       by_cases flat : Unstaged r.net
       · exact .tcpSegment call.remote flat (tcp_segment now told hears does follows (now.unstaged flat))
@@ -267,22 +279,22 @@ theorem switch_step {input : RoleState Rows .switch} {res : TransitionResult Row
   cases telemetry : r.HPCC with
   | true =>
     rcases metered_step telemetry port phase classes good call with ⟨ready, row⟩ | ⟨remote, row⟩ | ⟨sent, row⟩ | ⟨why, same⟩
-    exacts [.stampedSends ready telemetry step row, .recordedTakes remote telemetry step row, .switchEnds sent step row, .switchIdle step why same]
+    exacts [.stampedSends ready telemetry step row port.lined.controls, .recordedTakes remote telemetry step row, .switchEnds sent step row, .switchIdle step why same port.lined.controls]
   | false =>
   have serve : Serves r.image r.port h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res →
       OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ := fun call => by
     have ready := serves_ready call
     rcases kinds telemetry input.privateState.rest with plain | plain | plain
     · rcases switch_sends port plain call with row | ⟨why, same⟩
-      exacts [.switchSends ready plain step row, .switchIdle step why same]
+      exacts [.switchSends ready plain step row, .switchIdle step why same port.lined.controls]
     · rcases metered_sends port plain (good.1 ▸ classes) good.2 call with row | ⟨why, same⟩
-      exacts [.meteredSends ready plain step row, .switchIdle step why same]
+      exacts [.meteredSends ready plain step row, .switchIdle step why same port.lined.controls]
     · rcases credit_sends port plain call with row | ⟨why, same⟩
-      exacts [.creditSends ready plain step row, .switchIdle step why same]
+      exacts [.creditSends ready plain step row, .switchIdle step why same port.lined.controls]
   have complete : Completes r.image (ports finishing) h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res →
       OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ := fun call => by
     rcases switch_ends port call with row | ⟨why, same⟩
-    exacts [.switchEnds (by obtain ⟨_, _, _, _, _, _, _, kind, _⟩ := call; exact kind) step row, .switchIdle step why same]
+    exacts [.switchEnds (by obtain ⟨_, _, _, _, _, _, _, kind, _⟩ := call; exact kind) step row, .switchIdle step why same port.lined.controls]
   rcases at_switch rfl call with call | call | call
   · exact serve call
   · exact complete call

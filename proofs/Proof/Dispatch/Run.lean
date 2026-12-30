@@ -208,7 +208,7 @@ theorem load (copy : Aeneas.Std.core.marker.Copy A) (events : Aeneas.Std.Slice R
     (initial : InitialMachine image before) :
     ∃ out, fel.ScalarFutureEvents.load c.store.heap c.store.map copy c.alloc events c.env =
         ok (.Ok out) ∧ Represents c image out before := by
-  apply reload copy events _ initial.2.2.2.2.2.2.2.2.2
+  apply reload copy events _ initial.2.2.2.2.2.2.2.2.2.1
   rw [input, initial.1]
   simpa [canonicalizeEvents] using (insertEvents_perm_append image.initialEvents []).symm
 

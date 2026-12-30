@@ -44,7 +44,8 @@ def journal : Projection Unit := ⟨(), true, [], fun _ => none⟩
 def vacant : Threshold.Inventory := fun _ => none
 
 private def saved (r : Threshold.Resident) : ResidentPacket :=
-  ⟨r.descriptor, r.created, r.transmitters, r.terminal⟩
+  { descriptor := r.descriptor, source_time_ns := r.created, transmitters := r.transmitters,
+    before_trim := 0#u32, terminal := r.terminal }
 
 private def entry (r : ResidentPacket) : Threshold.Resident :=
   ⟨r.descriptor, r.source_time_ns, r.transmitters, r.terminal⟩

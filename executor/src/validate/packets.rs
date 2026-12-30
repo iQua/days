@@ -1,13 +1,13 @@
 //! The packets of the image and those its senders can still make: their sizes, their flows and the
 //! hops they take.
 //!
-//! The Dispatch proofs extract [`check`] and [`senders`] (`proofs/Proof/Time/roots.d/D1j`): each
-//! packet has a flow, only a timer token is empty, and each hop that a packet can take is noted
-//! with a delay that is no greater than the packet's.
+//! The Dispatch proofs extract [`check`], [`senders`] and [`shortened`] (`D1j` and `W1` in
+//! `proofs/Proof/Time/roots.d`): each packet has a flow, only a timer token is empty, and each hop
+//! that a packet can take is noted with a delay that is no greater than the packet's.
 
 use crate::{
     FlowDescriptor, FlowGeneratorKind, FlowGeneratorState, FlowId, GeneratorStatus, HostState,
-    LinkDescriptor, LinkId, NodeId, PacketDescriptor, PacketKind, RoceNackReason,
+    LinkDescriptor, LinkId, NodeId, PacketDescriptor, PacketKind, RoceSelectiveSenderState,
     spray::DecodedPath,
 };
 
@@ -48,7 +48,7 @@ pub(super) struct Refusal<E> {
     rule: Rule<E>,
 }
 
-fn flow_at(flows: &[FlowDescriptor], id: FlowId) -> Option<&FlowDescriptor> {
+pub(super) fn flow_at(flows: &[FlowDescriptor], id: FlowId) -> Option<&FlowDescriptor> {
     let index = id.0 as usize;
     if index as u64 == id.0 && index < flows.len() && flows[index].id == id {
         Some(&flows[index])
@@ -57,16 +57,9 @@ fn flow_at(flows: &[FlowDescriptor], id: FlowId) -> Option<&FlowDescriptor> {
     }
 }
 
-/// Whether the packet belongs to packet trimming, NSCC or TCP with selective acknowledgments, whose
-/// kinds are reserved and which no engine executes.
+/// Packet kinds reserved for future mechanisms.
 fn unsupported(kind: PacketKind) -> bool {
-    match kind {
-        PacketKind::RoceTrimmed(_) | PacketKind::RoceNsccAck(_) | PacketKind::TcpSackAck(_) => true,
-        PacketKind::RoceSelectiveNack(header) => {
-            header.retransmission || !matches!(header.reason, RoceNackReason::Missing)
-        }
-        _ => false,
-    }
+    matches!(kind, PacketKind::RoceNsccAck(_))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -113,16 +106,21 @@ fn packet<E>(
     }
     let terminal = packet_terminal(flow, packet.kind);
     let bytes = packet.size_bytes;
+    // A header's size says nothing about the host link it crossed as intact data.
+    let skip = match packet.kind {
+        PacketKind::RoceTrimmed(_) => Some(flow.source),
+        _ => None,
+    };
     let walked = match way(packet, flow) {
         Way::Fixed => {
             let path = packet_route(flow, packet.kind);
-            route::delays(links, path, terminal, bytes, true, true, note)
+            route::delays(links, path, terminal, bytes, true, true, skip, note)
         }
         Way::Chosen(path) => {
             let path = &path.links[..path.len as usize];
-            route::delays(links, path, terminal, bytes, true, true, note)
+            route::delays(links, path, terminal, bytes, true, true, skip, note)
         }
-        Way::Any(hops) => spread(links, &hops, bytes, true, note),
+        Way::Any(hops) => spread(links, &hops, bytes, true, skip, note),
     };
     match walked {
         Ok(()) => Ok(()),
@@ -165,13 +163,8 @@ impl Refusal<ValidationError> {
                 format!("compute timer token {id:?} must be a zero-byte NotECT data token")
             }
             Rule::Unsupported => {
-                let mechanism = match kind {
-                    PacketKind::RoceNsccAck(_) => "NSCC",
-                    PacketKind::TcpSackAck(_) => "TCP selective acknowledgments",
-                    _ => "packet trimming",
-                };
                 format!(
-                    "packet {id:?} of kind {} needs {mechanism}, which no engine supports yet",
+                    "packet {id:?} of kind {} needs NSCC, which no engine supports yet",
                     crate::packet_kind_name(kind)
                 )
             }
@@ -242,6 +235,7 @@ fn spread(
     hops: &[(LinkId, NodeId)],
     bytes: u64,
     live: bool,
+    skip: Option<NodeId>,
     note: &mut impl FnMut(LinkId, NodeId, u64, bool),
 ) -> Result<(), (LinkId, HopError)> {
     let mut index = 0;
@@ -249,7 +243,11 @@ fn spread(
         let (id, target) = hops[index];
         let link = route::link_at(links, id).expect("validated spray route names an existing link");
         match link.delay_ns(bytes) {
-            Ok(delay) => note(link.id, target, delay, live),
+            Ok(delay) => {
+                if skip != Some(link.source) {
+                    note(link.id, target, delay, live);
+                }
+            }
             Err(error) => return Err((link.id, HopError::Delay(error))),
         }
         index += 1;
@@ -277,9 +275,9 @@ fn sender<'a>(
         let live = live || caused || data(flow.id);
         let (path, end) = (&flow.reverse_route, flow.source);
         let walked = if sprayed {
-            spread(links, &hops(flow, true), bytes, live, note)
+            spread(links, &hops(flow, true), bytes, live, None, note)
         } else {
-            route::delays(links, path, end, bytes, live, false, note)
+            route::delays(links, path, end, bytes, live, false, None, note)
         };
         if let Err((link, error)) = walked {
             return Err(SenderRefusal {
@@ -292,9 +290,18 @@ fn sender<'a>(
     }
     let bytes = least(sender);
     let walked = if sprayed {
-        spread(links, &hops(flow, false), bytes, live, note)
+        spread(links, &hops(flow, false), bytes, live, None, note)
     } else {
-        route::delays(links, &flow.route, flow.target, bytes, live, false, note)
+        route::delays(
+            links,
+            &flow.route,
+            flow.target,
+            bytes,
+            live,
+            false,
+            None,
+            note,
+        )
     };
     match walked {
         Ok(()) => Ok(()),
@@ -350,6 +357,102 @@ pub(super) fn senders<'a>(
         host += 1;
     }
     Ok(())
+}
+
+/// Notes one hop of a trimmed packet from `source`. The first link carries whole packets only. A
+/// delay that is not representable bounds nothing.
+fn cut_hop(
+    links: &[LinkDescriptor],
+    source: NodeId,
+    id: LinkId,
+    target: NodeId,
+    bytes: u64,
+    note: &mut impl FnMut(LinkId, NodeId, u64, bool),
+) {
+    let link = route::link_at(links, id).expect("route links were resolved before validation");
+    if link.source != source {
+        if let Ok(delay) = link.delay_ns(bytes) {
+            note(id, target, delay, false);
+        }
+    }
+}
+
+/// [`shortened`] for all paths of a flow.
+fn cut_spread(
+    links: &[LinkDescriptor],
+    source: NodeId,
+    hops: &[(LinkId, NodeId)],
+    bytes: u64,
+    note: &mut impl FnMut(LinkId, NodeId, u64, bool),
+) {
+    let mut index = 0;
+    while index < hops.len() {
+        let (id, target) = hops[index];
+        cut_hop(links, source, id, target, bytes, note);
+        index += 1;
+    }
+}
+
+/// [`shortened`] for one path.
+fn cut_path(
+    links: &[LinkDescriptor],
+    source: NodeId,
+    path: &[LinkId],
+    terminal: NodeId,
+    bytes: u64,
+    note: &mut impl FnMut(LinkId, NodeId, u64, bool),
+) {
+    let mut step = 0;
+    while step < path.len() {
+        let target = route::direct_target(links, path, step, terminal);
+        cut_hop(links, source, path[step], target, bytes, note);
+        step += 1;
+    }
+}
+
+/// Passes each hop that a trimmed packet of `bytes` can take to `note`. All future data and all
+/// resident data of a queue pair have a sender. Its possible forward hops cover the fixed path and
+/// every choice of the sprayer.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn shortened(
+    links: &[LinkDescriptor],
+    flows: &[FlowDescriptor],
+    hosts: &[HostState],
+    sprayed: bool,
+    bytes: u64,
+    hops: &impl Fn(&FlowDescriptor, bool) -> Vec<(LinkId, NodeId)>,
+    note: &mut impl FnMut(LinkId, NodeId, u64, bool),
+) {
+    let mut host = 0;
+    while host < hosts.len() {
+        if let Some(selective) = &hosts[host].roce_selective {
+            cut_senders(links, flows, &selective.senders, sprayed, bytes, hops, note);
+        }
+        host += 1;
+    }
+}
+
+/// [`shortened`] for the senders of one host.
+#[allow(clippy::too_many_arguments)]
+fn cut_senders(
+    links: &[LinkDescriptor],
+    flows: &[FlowDescriptor],
+    senders: &[RoceSelectiveSenderState],
+    sprayed: bool,
+    bytes: u64,
+    hops: &impl Fn(&FlowDescriptor, bool) -> Vec<(LinkId, NodeId)>,
+    note: &mut impl FnMut(LinkId, NodeId, u64, bool),
+) {
+    let mut index = 0;
+    while index < senders.len() {
+        let flow = &flows[senders[index].flow.0 as usize];
+        if sprayed {
+            cut_spread(links, flow.source, &hops(flow, false), bytes, note);
+        } else {
+            cut_path(links, flow.source, &flow.route, flow.target, bytes, note);
+        }
+        index += 1;
+    }
 }
 
 impl SenderRefusal<'_> {

@@ -13,13 +13,14 @@ open Aeneas Aeneas.Std Result Protocols RustEndpoints DependencySpec
 collective), hosts, algorithm (`none` for a compute group) and `after` list. -/
 structure PlanAnswers {T : Type} (PI : scenario.compile.plan.Plan T) (plan : T) (count : Nat)
     (nm : Nat → Option String) (hs : Nat → Slice U64)
-    (al : Nat → Option days_executor.image.CollectiveAlgorithm) (af : Nat → Slice String) :
-    Prop where
+    (al : Nat → Option days_executor.image.CollectiveAlgorithm) (af : Nat → Slice String)
+    (cts : Nat → Bool) : Prop where
   size : ∃ c : Usize, PI.count plan = ok c ∧ c.val = count
   named : ∀ g : Usize, g.val < count → PI.«name» plan g = ok (nm g.val)
   hosts : ∀ g : Usize, g.val < count → PI.hosts plan g = ok (hs g.val)
   algorithm : ∀ g : Usize, g.val < count → PI.algorithm plan g = ok (al g.val)
   after : ∀ g : Usize, g.val < count → PI.after plan g = ok (af g.val)
+  rendezvous : ∀ g : Usize, g.val < count → PI.rendezvous plan g = ok (cts g.val)
 
 /-- The names of the named groups among the first `k`. -/
 def namedUpTo (nm : Nat → Option String) (k : Nat) : List String := (List.range k).filterMap nm
@@ -46,7 +47,7 @@ def NamesOk {T : Type} (NI : scenario.compile.plan.Names T) (nm : Nat → Option
 theorem index_loop_spec {T0 T1 : Type} (PI : scenario.compile.plan.Plan T0)
     (NI : scenario.compile.plan.Names T1) (plan : T0) {count : Nat} {nm : Nat → Option String}
     {hs : Nat → Slice U64} {al : Nat → Option days_executor.image.CollectiveAlgorithm}
-    {af : Nat → Slice String} (hP : PlanAnswers PI plan count nm hs al af)
+    {af : Nat → Slice String} {cts : Nat → Bool} (hP : PlanAnswers PI plan count nm hs al af cts)
     {R : T1 → List String → Prop} (hN : NamesOk NI nm R) :
     ∀ (g : Usize) (t : T1), g.val ≤ count → R t (namedUpTo nm g.val) →
       (namedUpTo nm g.val).Nodup →
@@ -111,7 +112,7 @@ named groups' names are distinct. -/
 theorem index_spec {T0 T1 : Type} (PI : scenario.compile.plan.Plan T0)
     (NI : scenario.compile.plan.Names T1) (plan : T0) {count : Nat} {nm : Nat → Option String}
     {hs : Nat → Slice U64} {al : Nat → Option days_executor.image.CollectiveAlgorithm}
-    {af : Nat → Slice String} (hP : PlanAnswers PI plan count nm hs al af)
+    {af : Nat → Slice String} {cts : Nat → Bool} (hP : PlanAnswers PI plan count nm hs al af cts)
     {R : T1 → List String → Prop} (hN : NamesOk NI nm R) (t : T1) (hR : R t []) :
     ∃ r t', scenario.compile.plan.index PI NI plan t = ok (r, t') ∧
       (r = .Ok () ↔ (namedUpTo nm count).Nodup) := by
@@ -122,9 +123,9 @@ theorem index_spec {T0 T1 : Type} (PI : scenario.compile.plan.Plan T0)
 /-- The rules group `g` meets: its `after` list, its hosts and where it starts. -/
 def RulesAt (F : String → Option scenario.compile.groups.Found) (hs : Nat → Slice U64)
     (al : Nat → Option days_executor.image.CollectiveAlgorithm) (af : Nat → Slice String)
-    (g : Nat) : Prop :=
-  Rules F (af g).val (ulist (hs g).val)
-    ((ulist (hs g).val).take (startCount (al g) (hs g).val.length)) (al g).isSome
+    (cts : Nat → Bool) (g : Nat) : Prop :=
+  GroupRules (cts g) F (af g).val (ulist (hs g).val)
+    ((ulist (hs g).val).take (if cts g then (hs g).val.length else startCount (al g) (hs g).val.length)) (al g).isSome
 
 /-- Some named group among the first `k` lists another. -/
 def EdgesUpTo (nm : Nat → Option String) (af : Nat → Slice String) (k : Nat) : Prop :=
@@ -134,13 +135,13 @@ theorem check_all_loop_spec {T0 T1 : Type} (PI : scenario.compile.plan.Plan T0)
     (LI : scenario.compile.groups.Lookup T1) (plan : T0) (lookup : T1) {count : Nat}
     {nm : Nat → Option String} {hs : Nat → Slice U64}
     {al : Nat → Option days_executor.image.CollectiveAlgorithm} {af : Nat → Slice String}
-    (hP : PlanAnswers PI plan count nm hs al af)
+    {cts : Nat → Bool} (hP : PlanAnswers PI plan count nm hs al af cts)
     (F : String → Option scenario.compile.groups.Found) (hL : LookupOk LI lookup F)
     (hne : ∀ g < count, 0 < (hs g).val.length) :
-    ∀ (g : Usize) (edges : Bool), g.val ≤ count → (∀ g' < g.val, RulesAt F hs al af g') →
+    ∀ (g : Usize) (edges : Bool), g.val ≤ count → (∀ g' < g.val, RulesAt F hs al af cts g') →
       (edges = true ↔ EdgesUpTo nm af g.val) →
       ∃ r, scenario.compile.plan.check_all_loop PI LI plan lookup edges g = ok r ∧
-        ((∃ e, r = .Ok e) ↔ ∀ g' < count, RulesAt F hs al af g') ∧
+        ((∃ e, r = .Ok e) ↔ ∀ g' < count, RulesAt F hs al af cts g') ∧
         ∀ e, r = .Ok e → (e = true ↔ EdgesUpTo nm af count) := by
   intro g edges hg hrules hedges
   rw [scenario.compile.plan.check_all_loop.eq_def]
@@ -148,8 +149,8 @@ theorem check_all_loop_spec {T0 T1 : Type} (PI : scenario.compile.plan.Plan T0)
   simp only [hc, bind_ok]
   by_cases hl : g < c
   · have hl' : g.val < count := by rw [← cv]; scalar_tac
-    simp only [hl, ite_true, hP.after g hl', hP.hosts g hl', hP.algorithm g hl', bind_ok]
-    obtain ⟨r, hr, rv⟩ := check_spec LI lookup F hL (hs g.val) (al g.val) (af g.val) (hne _ hl')
+    simp only [hl, ite_true, hP.after g hl', hP.hosts g hl', hP.algorithm g hl', hP.rendezvous g hl', bind_ok]
+    obtain ⟨r, hr, rv⟩ := check_spec LI lookup F hL (hs g.val) (al g.val) (af g.val) (cts g.val) (hne _ hl')
     simp only [hr, bind_ok]
     cases r with
     | Err u =>
@@ -160,19 +161,19 @@ theorem check_all_loop_spec {T0 T1 : Type} (PI : scenario.compile.plan.Plan T0)
         have := rv.mpr (hall g.val hl')
         cases this
     | Ok u =>
-      have hg' : RulesAt F hs al af g.val := rv.mp (by cases u; rfl)
+      have hg' : RulesAt F hs al af cts g.val := rv.mp (by cases u; rfl)
       simp only [hP.named g hl', bind_ok]
       obtain ⟨g1, hg1, g1v⟩ := success (Usize.add_spec (x := g) (y := 1#usize) (by
         have := c.hmax; scalar_tac))
       have g1e : g1.val = g.val + 1 := by simpa using g1v
-      have hrules' : ∀ g' < g1.val, RulesAt F hs al af g' := by
+      have hrules' : ∀ g' < g1.val, RulesAt F hs al af cts g' := by
         intro g' h'
         rcases Nat.lt_succ_iff_lt_or_eq.mp (g1e ▸ h') with h | h
         · exact hrules g' h
         · subst h; exact hg'
       have step : ∀ e1 : Bool, (e1 = true ↔ EdgesUpTo nm af (g.val + 1)) →
           ∃ r, scenario.compile.plan.check_all_loop PI LI plan lookup e1 g1 = ok r ∧
-            ((∃ e, r = .Ok e) ↔ ∀ g' < count, RulesAt F hs al af g') ∧
+            ((∃ e, r = .Ok e) ↔ ∀ g' < count, RulesAt F hs al af cts g') ∧
             ∀ e, r = .Ok e → (e = true ↔ EdgesUpTo nm af count) := by
         intro e1 he1
         exact check_all_loop_spec PI LI plan lookup hP F hL hne g1 e1 (by omega) hrules'
@@ -225,11 +226,11 @@ theorem check_all_spec {T0 T1 : Type} (PI : scenario.compile.plan.Plan T0)
     (LI : scenario.compile.groups.Lookup T1) (plan : T0) (lookup : T1) {count : Nat}
     {nm : Nat → Option String} {hs : Nat → Slice U64}
     {al : Nat → Option days_executor.image.CollectiveAlgorithm} {af : Nat → Slice String}
-    (hP : PlanAnswers PI plan count nm hs al af)
+    {cts : Nat → Bool} (hP : PlanAnswers PI plan count nm hs al af cts)
     (F : String → Option scenario.compile.groups.Found) (hL : LookupOk LI lookup F)
     (hne : ∀ g < count, 0 < (hs g).val.length) :
     ∃ r, scenario.compile.plan.check_all PI LI plan lookup = ok r ∧
-      ((∃ e, r = .Ok e) ↔ ∀ g < count, RulesAt F hs al af g) ∧
+      ((∃ e, r = .Ok e) ↔ ∀ g < count, RulesAt F hs al af cts g) ∧
       ∀ e, r = .Ok e → (e = true ↔ EdgesUpTo nm af count) := by
   unfold scenario.compile.plan.check_all
   exact check_all_loop_spec PI LI plan lookup hP F hL hne 0#usize false (by simp)
@@ -315,7 +316,7 @@ theorem resolution_admissible {T0 T1 T2 T3 : Type} (PI : scenario.compile.plan.P
     {Q : List Group} {named : Nat → Bool} {count : Nat} {nm : Nat → Option String}
     {hs : Nat → Slice U64} {al : Nat → Option days_executor.image.CollectiveAlgorithm}
     {af : Nat → Slice String}
-    (hP : PlanAnswers PI plan count nm hs al af) (hD : Describes Q named count nm hs al af)
+    (hP : PlanAnswers PI plan count nm hs al af (fun _ => false)) (hD : Describes Q named count nm hs al af)
     {R : T1 → List String → Prop} (hN : NamesOk NI nm R) (hR : R names [])
     {F : String → Option scenario.compile.groups.Found} (hL : LookupOk LI lookup F)
     (hM : FMatches F (namedOf Q named)) (hne : ∀ g < count, 0 < (hs g).val.length)
@@ -339,11 +340,11 @@ theorem resolution_admissible {T0 T1 T2 T3 : Type} (PI : scenario.compile.plan.P
       obtain ⟨q, a, b, -⟩ := hq g hg; exact ⟨q, a, b⟩)
   rw [hnames] at v1
   -- Per group, named or not: the shipped rules are the documented ones against `P`.
-  have rules : ∀ g < count, ∀ q, Q[g]? = some q → (RulesAt F hs al af g ↔ Follows P q) := by
+  have rules : ∀ g < count, ∀ q, Q[g]? = some q → (RulesAt F hs al af (fun _ => false) g ↔ Follows P q) := by
     intro g hg q hpq
     obtain ⟨q', hq', -, hh, ha, hc, hst⟩ := hq g hg
     rw [hpq] at hq'; cases hq'
-    unfold RulesAt
+    simp only [RulesAt, Bool.false_eq_true, ↓reduceIte]
     rw [hh, ha]
     have hk : 1 ≤ startCount (al g) (hs g).val.length := by
       have := hne g hg
@@ -353,7 +354,7 @@ theorem resolution_admissible {T0 T1 T2 T3 : Type} (PI : scenario.compile.plan.P
     exact rules_iff_follows hM q _ hk (by
       rw [← hh]; simp only [ulist, ne_eq, List.map_eq_nil_iff]
       exact List.ne_nil_of_length_pos (hne g hg)) hst _ (by rw [hc])
-  have follows : (∀ g < count, RulesAt F hs al af g) ↔ (∀ q ∈ P, Follows P q) ∧
+  have follows : (∀ g < count, RulesAt F hs al af (fun _ => false) g) ↔ (∀ q ∈ P, Follows P q) ∧
       ∀ g < count, named g = false → ∀ q, Q[g]? = some q → Follows P q := by
     constructor
     · intro h

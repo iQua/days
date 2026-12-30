@@ -13,12 +13,13 @@ of the loop. Both theorems say that it is an execution of the model with lawful 
 hold for it, and that the engine has recorded what the model has (`Ledger.Sees`): the summary counters
 in every mode and, in Full observation, the recorded packets, the departures and the arrivals.
 
-- *`first_run`* ([Complete.lean](Complete.lean)) covers runs without Swift, including constant sources, TCP,
+- *`first_run`* ([Complete.lean](Complete.lean)) covers runs without Swift, including constant sources, TCP with and without SACK,
   RoCE (Go-back-N and selective repeat), DCQCN and HPCC on queue pairs, collectives, the five disciplines,
-  PFC and credits, and per-packet spraying without HPCC.
+  PFC and credits, packet trimming with the mark at departure, and per-packet spraying without HPCC.
 - *`first_swift_run`* ([SwiftComplete.lean](SwiftComplete.lean)) covers runs with Swift, also together with
-  the others, without HPCC and spraying. The validator refuses both with Swift.
-- *`whole_run`* ([WholeRun.lean](WholeRun.lean)) joins the two in one statement, for the three flags of the
+  the others and with a path table (`SPRAY`), without HPCC. The validator refuses HPCC with Swift, and it lets a Swift flow have paths only
+  through the labels of PLB.
+- *`whole_run`* ([WholeRun.lean](WholeRun.lean)) joins the two in one statement, for the four flags of the
   driver. It covers what they cover, and no more.
 - *`Screened.residents`* ([Residents.lean](Residents.lean)) is about the end of such a run: the packets
   that a successful call of `resumable_packets` returns, which a later run needs, are those that the model lists.
@@ -74,13 +75,13 @@ in every mode and, in Full observation, the recorded packets, the departures and
   order, and `Ringed` fixes the length of the ring in each state of a run.
   If an event moves no counter of a stage, a stage that was ready before may start or wait (`Feeds`).
   The look-up table of the stages is free, and `Still.indexed` says that it agrees with the stages in each state of a run.
-- *Spraying*: `spraying_on_spec` ([SprayModes.lean](OnSpec/SprayModes.lean)) covers a whole run in all four modes. Each call changes
+- *Spraying*: `spraying_on_spec` ([SprayModes.lean](OnSpec/SprayModes.lean)) covers a whole run in all four modes, and with PLB. Each call changes
   the sprayer by steps of the specification. Each choice on record is one that the image has, one that the specification drew for the packet, or
   a copy for a reply of the choice of its data packet (`ChoiceOf`). A path that the engine decodes for a stored packet is the one of the choice on record. This
-  last part is about states that belong to the run (`Synced`), and `new` made the first state in all four modes. Its parts: `spray_paths`
+  last part is about states that belong to the run (`Synced`), and `new` made the first state in each mode. Its parts: `spray_paths`
   says that each path of a sprayed run is the path of the choice on record for its packet.
-  The rank uses the original pair of hosts. Decoding uses that rank with the hosts in the packet's
-  direction. `chosen_active` excludes a choice found only in the departure log. `Copied.return_path`
+  A path number or an entropy value has one rank, for the original pair of hosts. Decoding uses that rank with the hosts in the packet's
+  direction. A label of PLB has a rank for each direction, with the key of that direction (`Routes`, [SprayRoutes.lean](OnSpec/SprayRoutes.lean)). `chosen_active` excludes a choice found only in the departure log. `Copied.return_path`
   proves that the receiver's read and the reply writer's store give the answer its return path.
   The draws of a call are exactly those for the data packets that the call sends for the first time, one for each and in the order in which the call makes
   them (`SprayCall.order`, [SprayOrder.lean](OnSpec/SprayOrder.lean)). These packets are the data packets that the model records for the event
@@ -88,17 +89,22 @@ in every mode and, in Full observation, the recorded packets, the departures and
   proof of each handler gives this to the run (`Execution.told`). In the modes `random`, `permute` and `ecmp` each packet has the choice of its own place: the
   one for the ordinal of its flow before the call, plus the number of earlier packets of this flow. In the mode `feedback` each value drawn is one of the
   specification at the time of the event, and the number and the order of the draws are fixed, but not that each packet gets the value of its own place.
+  A flow with PLB counts no ordinal. Each packet that it sends gets its label at that time (`PlbSpec.labelOf`), and an acknowledgment event of a Swift reply is one
+  step of `PlbSpec.computePlb` (`SprayStep.follows`). The mode `static` sprays only such flows.
   `injections_selected` and `injected_paths` say the same of one call from the premise `DrawsAll`. If a packet that tells of congestion arrives and the host acts on it, the
   call notes the congestion. If a receiver replies to a sprayed data packet, the reply has the choice of this packet after the call. The
-  replies of Go-back-N and HPCC get no choice, because the validator refuses both with spraying. A choice goes away only when its packet
+  replies of Go-back-N and HPCC get no choice: the validator refuses HPCC with spraying, and gives a Go-back-N flow beside sprayed flows a
+  fixed path, so its data packets have no choice to copy. `Drew` says of each call that a reply gets a choice only if the packet of the event
+  has one, and that this packet and the reply belong to the same flow. A choice goes away only when its packet
   is no longer stored, but the statement does not say that this is the packet of the event. It ties copies and notes to the packet of the
   event, but not to the kind of the event.
 - *Sources and choices.* A packet that arrives at a constant source has one step only
   (`other_constant_refused`, [SourceWrongSteps.lean](OnSpec/SourceWrongSteps.lean)).
-  [SprayWrongSteps.lean](OnSpec/SprayWrongSteps.lean) has thirteen wrong uses of a choice. Ten theorems refuse the whole call:
-  `data_not_copied`, `other_choice_refused`, `other_reply_refused`, `idle_entry_refused`, `ignored_note_refused`, `uncopied_reply_refused`,
-  `extra_draw_refused`, `second_draw_refused`, `free_choice_refused` and `other_place_refused`. The second and the third speak of calls that send no data packet for the first time, and the last one does
-  not speak of the mode `feedback`. The other three theorems refuse one step, a note, or a choice before the first call.
+  [SprayWrongSteps.lean](OnSpec/SprayWrongSteps.lean) has fourteen wrong uses of a choice. Eleven theorems refuse the whole call:
+  `data_not_copied`, `undrawn_packet_refused`, `other_choice_refused`, `other_reply_refused`, `idle_entry_refused`, `ignored_note_refused`, `uncopied_reply_refused`,
+  `extra_draw_refused`, `second_draw_refused`, `free_choice_refused` and `other_place_refused`. `other_choice_refused` and `other_reply_refused` speak of calls that send no data packet for the first time, and the last one does
+  not speak of the mode `feedback`. Those that read the count of the draws (`data_not_copied`, `other_choice_refused`, `other_reply_refused`, `idle_entry_refused`,
+  `second_draw_refused` and `other_place_refused`) speak only of flows without PLB. `undrawn_packet_refused` speaks of every sprayed flow. The other three theorems refuse one step, a note, or a choice before the first call.
 - *Not covered:* a driver that returns an error, whether it returns, the step from the final
   state to the `RunResult`, the rows of the schedulers, the ECN queues and the transports, and the
   CPU, Metal and CUDA backends.
@@ -127,6 +133,14 @@ we know. *Contract* is an assumption about a library container or the memory.
 | `alone`: no HPCC state in a sprayed image | Validator, extracted (`spray::plan`) | A |
 | `Walks`: the validator notes each hop that a packet of the image can take | Validator | A, B |
 | `Fanned.room`, in `Walks`: the hops of all paths fit into memory | Contract | - |
+| `Optioned.choosing`: all ports trim to one positive size or none trims, a port that trims has neither WFQ nor credits, and without the flag of the driver no port trims, marks at departure or has a SACK table (`Choosing.plain`; the last part is `Accepted.untuned_sacks`) | Validator (`validate::trim`, `validate::sack`); the flag is the one that the driver takes from the image | D |
+| `Optioned.cutting`: each packet that the image has already cut stands at a place that a cut packet can reach, and has the size of its cut attempt | Validator (`trim::held`, `trim::arrives`, `selective::packet`, `validate_events`) | D |
+| `Optioned.selecting`: an image whose ports trim has a pair with selective recovery | Validator (`TrimRefusal::NoSelectivePair`) | D |
+| `Optioned.pairs`, `given`: a selective flow has a RoCE sender with an MTU below 2^32, and each data packet of the image is a whole attempt of its sender | Validator | D |
+| `bound.ranged`: each receiver with SACK holds a state of `SackSpec` inside the bytes of its flow, and each flow has one row | Validator, extracted (`senders::ascends`, `sack::receiver`). `Sacked.ranged` proves it | The image of `configs/tcp_sack.toml`, in Lean |
+| `Passed.boarded`: the scoreboard of each SACK sender agrees with the sender, and twice its bytes fit into a machine word | Validator (`validate::sack`) | D |
+| `Shortened` (`short` of `covered_run`), only in an image with trimming: a hop behind the first link of a selective RoCE sender has at most the delay of a cut packet | Validator (last loop of `validate_packets_and_derive_delays`) | - |
+| `headed` of `covered_run`: a packet that the image has already cut is at most as long as a cut packet and as its whole packet | Validator | - |
 | `Used`: each noted hop has a channel, with the right delay | Validator | - |
 | `Watching`: `watched` (the lane check met each monitor) | Validator | - |
 | `Watching`: `policy` (drop and mark policy of a switch port) | Validator | A |
@@ -141,18 +155,19 @@ we know. *Contract* is an assumption about a library container or the memory.
 | *Only `first_run`*: `ticks` (each timer token is one of RoCE, or of HPCC in a run with HPCC) | Limit of the theorem for Swift; validator for HPCC | A |
 | *Only `first_swift_run`*: `unpaced` (no timer token of HPCC) | Validator, which refuses HPCC with Swift | - |
 | *Only `first_swift_run`*: `sided`, `drained` (no host sends the flow of its own Swift receiver; each drain timer has its packet) | Validator | A, C |
-| *Only `run_on_spec` and `swift_run_on_spec`*: `Checked` ([Checked.lean](OnSpec/Checked.lean)), the next nine rows. `Accepted.checked` ([Checked.lean](../Accept/Checked.lean)) proves it from what the validator returned | | The 20 images of [Accept](../Accept/ASSUMPTIONS.md), in Lean |
+| *Only `run_on_spec` and `swift_run_on_spec`*: `Checked` ([Checked.lean](OnSpec/Checked.lean)), the next ten rows. `Accepted.checked` ([Checked.lean](../Accept/Checked.lean)) proves it from what the validator returned | | The 20 images of [Accept](../Accept/ASSUMPTIONS.md), in Lean |
 | `Checked.senders` (`SendersStand`): each sender of the image is in a state that its specification allows. A pair whose stage has not started has sent nothing | Validator, extracted: the checks of each kind of sender. `senders_of` proves it from their results | [SenderStates.lean](../Accept/SenderStates.lean) |
 | `Checked.receivers` (`ReceiversFit`): each receiver with selective records passed the check against the sender of its flow | Validator, extracted (`selective::receiver`) | [Selective.lean](../Accept/Selective.lean) |
 | `Checked.hpcc` (`HpccChecked`), only in a run with HPCC: no Go-back-N receiver has a state outside of its specification | Validator: `validate_hpcc_state` calls the extracted `wrong_receiver` for the receivers of each host | [Hpcc.lean](../Accept/Hpcc.lean) |
 | `Checked.rings`: each Swift receiver of the image starts in a state that its specification allows | Validator, extracted (`validate_receiver_state`). `Vetted.rings` proves it from the results | [Swift.lean](../Accept/Swift.lean) |
 | `Checked.constants` (`ConstantsAll`): each constant source without a stage passed its checks | Validator, extracted (`constant_shape`, `constant_remaining`, `constant_emission`); only review joins these calls to the validation of the image | [SourceWitness.lean](OnSpec/SourceWitness.lean), the compiled image of `Constant.toml`; [StageSourceWitness.lean](OnSpec/StageSourceWitness.lean), a compiled image with a constant source and a compute stage at one host |
 | `Checked.constants.whole`: each data packet of the image has the size of its constant source. The run gives the same for the later packets (`ConstantsAll.size`) | Validator, extracted (`full_packet`); joined by review | The same |
+| `Checked.uncut` (`Uncut`): no packet that a switch has already cut belongs to the flow of a constant source | Validator, extracted: `selective::packet` checks a cut packet against the sender of its flow and refuses any other than a queue pair. `Accepted.uncut` proves it | The same images as `Checked.senders`. None of them has a cut packet at the start |
 | `Checked.numbered` (`PacketsApart`): at the start, a packet that arrives at its source has a number of its host below the counter, the host does not give the number of a timer packet of a stage again, and no packet is both | It follows from the checks of the validator (`Accepted.apart`) | The same |
 | `Checked.stages` (`Startable`): a stage lists each predecessor once, and its local predecessors are stages of the same host; a compute stage has a timer as its sender; no stage has counted more ends than it waits for; a pair whose stage has not started has sent nothing, and no packet of it is in the image | It follows from the checks of the validator (`Accepted.startable`) | The same 20 images. Two of them have pairs that wait for a stage |
 | `Checked.silent`: a stage notice of the image belongs to a flow of its stages. It follows from `Staging` | Validator | [SourceWitness.lean](OnSpec/SourceWitness.lean), the image of `Constant.toml` |
 | *Only `injections_selected` and `injected_paths`*: `DrawsAll x y ps`, the call injects the packets `ps` in this order; each has no choice before, and no two have the same number | The proofs of the handlers (`Left.draws` in [HostInjected.lean](HostInjected.lean), `injects` in [TcpRows.lean](TcpRows.lean), [TcpAckStep.lean](TcpAckStep.lean) and [StageArrival.lean](StageArrival.lean)). `spraying_on_spec` does not need it: it gets the packets of each call from the run (`run_in_order`) | - |
-| *Only `injections_selected` and `injected_paths`*: the mode is not `feedback` | The configuration | [SprayWitness.lean](OnSpec/SprayWitness.lean), the compiled image of `Spray.toml`, mode `permute` |
+| *Only the choice in `injections_selected` and `injected_paths`* (`Fixes`): the mode is not `feedback`, or the flow has PLB | The configuration | [SprayWitness.lean](OnSpec/SprayWitness.lean), the compiled image of `Spray.toml`, mode `permute`, and [PlbWitness.lean](OnSpec/PlbWitness.lean), an image with PLB |
 | *Only `spraying_on_spec`, in the mode `feedback`*: `spray.config_valid plan.config` returned `true` | Validator: `validate/spray.rs` calls the extracted `config_valid` and refuses the image on `false`. Only review joins this call to the validation of the image | The compiled image in [SprayFeedback.lean](../Accept/Images/SprayFeedback.lean), in Lean (`feedback_applies`) |
 | *Only `spraying_on_spec`, in the mode `feedback`*: `starts`, each pending event of the start is one of the image, so no event comes before the time that the check of the blocked values took | `InitialMachine`, which `accepted_run` gives | The same image |
 | *Only `spraying_on_spec`*: `TransitionState.new` returned the first state. `Starts` does not compare the penalties of a flow | The driver, by review | - |
@@ -160,6 +175,8 @@ we know. *Contract* is an assumption about a library container or the memory.
 *A* is 122 compiled configurations and 854 checkpoints of their runs. *B* is nine sprayed
 configurations and 460 checkpoints. *C* is three configurations with Swift. The check
 evaluated the premise on each image, and none broke it. A dash marks a premise outside the check.
+*D* is the two images of [ImageWitness.lean](ImageWitness.lean) and [SwiftImageWitness.lean](SwiftImageWitness.lean), in Lean.
+Neither has a port that trims or a flow with SACK, so they show only that these premises do not refuse other images.
 
 ## What the proof constructs
 
@@ -639,7 +656,8 @@ evaluated the premise on each image, and none broke it. A dash marks a premise o
    the plan. `Noting` lists what the
    callbacks of the two loops read, and is a premise: the kind of a packet decides
    whether the image has data of its flow, a sprayed packet takes its stored path or any
-   path of its flow, and each receiver has the reply size that the walk of its sender used. The two run theorems keep `Walks` as
+   path of its flow, each receiver has the reply size that the walk of its sender used, and the
+   validator counts a cut packet as data of its flow (`Noting.resident`). The two run theorems keep `Walks` as
    their premise. For an accepted image `Accepted.walks`
    ([Accepted.lean](../Accept/Accepted.lean)) proves it. `Passed.nonempty` and `Bound.controlled` use
    `Bound`: the data packets of a TCP flow are TCP segments, and both ends of
@@ -668,7 +686,7 @@ evaluated the premise on each image, and none broke it. A dash marks a premise o
      comes from lowering. It covers an id for which the run has no observed
      choice and the path lookup falls back to `reverse_route`.
    - `lively`: each sprayed packet at an LP or on a link has a stored path, and each
-     stored choice belongs to such a packet.
+     stored choice belongs to such a packet of a sprayed flow.
 
    [SprayRows.lean](../Accept/SprayRows.lean) proves the three from the extracted
    checks and the return equality (`Sprayed.sprayable`).
@@ -683,7 +701,7 @@ evaluated the premise on each image, and none broke it. A dash marks a premise o
    Without a spray plan `Sprayable` holds, and `fans` and `early` have no case
    (`Sprayable.off`). All predicates hold for the nine sprayed configurations of the
    probe and for 460 checkpoints of their runs. The validator refuses their changed
-   images. The same holds for `Selecting`, which follows from `woven`.
+   images. `Selecting` follows from `woven`.
 
    **The start of a run with Swift.** [StartSwift.lean](StartSwift.lean) proves
    what the Swift arms of a host ask of the first state.
@@ -701,8 +719,9 @@ evaluated the premise on each image, and none broke it. A dash marks a premise o
      refuses an image with HPCC and Swift.
 
    **The run with Swift.** `first_swift_run` ([SwiftComplete.lean](SwiftComplete.lean)) is
-   `first_run` for a driver with Swift on, and HPCC and spraying off. The image may
-   have Swift together with every other transport except HPCC.
+   `first_run` for a driver with Swift on and HPCC off. The image may
+   have Swift together with every other transport except HPCC. A Swift flow with a PLB label has a path for each packet, and
+   its answer goes back over the same path.
    - *The common calls.* The dispatcher of Swift sends most calls to the common one
      (`Into.Common`). On these calls the driver is a `Worker`
      ([Assembly.lean](Assembly.lean)), and each arm of a run without Swift holds for them
@@ -798,7 +817,8 @@ evaluated the premise on each image, and none broke it. A dash marks a premise o
    - `Decodes`: `validate_live_packet_choices` decoded the choice of each
      packet of a sprayed flow that waits or arrives over a link at the start.
      It refuses a choice of any other packet, so the packet of an initial
-     arrival or pacing timer has none (`Starts.noted`).
+     arrival or pacing timer has none (`Starts.noted`), and neither has a
+     packet of a flow with a fixed path.
    - `Tabled`: `live_int_is_sorted`, `live_int_matches` and the length check of
      each table of HPCC telemetry records.
    - `Asked` finds the selective record of a flow with the engine's
@@ -1111,7 +1131,12 @@ evaluated the premise on each image, and none broke it. A dash marks a premise o
      arm also needs that every LP of the Rust image is declared.
      [Covered.lean](Covered.lean) proves the part on channels
      (`Wiring.covered`) for each packet whose hops the validator noted
-     (`Noted`). For an initial packet `noted` gives this from the
+     (`Noted`). A run with trimming can cut a packet, and a cut packet has a
+     shorter delay. `Crosses` says which copies are meant: a cut copy leaves
+     a switch and belongs to the flow of a selective RoCE sender, and a copy that is
+     not cut has no packet of the image that is already cut. Without `Crosses` the statement is false,
+     because the validator bounds the delay of a cut packet only there. The arms
+     prove `Crosses` for the packet that they launch. Without trimming both parts hold at once. For an initial packet `noted` gives this from the
      validator's walk of its route with its size. For a packet that the
      run creates, [Sizes.lean](Sizes.lean) proves the size from the
      function that builds it: constant, TCP, RoCE, selective,
@@ -1131,8 +1156,10 @@ evaluated the premise on each image, and none broke it. A dash marks a premise o
      run has stored (`covered_run`), from `Given` or `Fits` and the walks
      of the validator (`Walks`). `walks_of` proves `Walks` from the two
      loops of the validator, also for an image with a spray plan
-     (`Spreading`). It asks
-     that each data or feedback packet of the image is live (`Noting.live`). A sprayed
+     (`Spreading`). For a packet that the run cuts, `covered_run` also takes the last loop
+     of `validate_packets_and_derive_delays` (`Shortened`), which is not extracted. A packet that is
+     cut in the image is walked with its own size, and the walk leaves out the link of its
+     source (`passedOver`). A sprayed
      packet may take any path of its flow, so for its flow the hops of
      all paths are noted (`Fanned`). Still
      owed: a packet of selective
@@ -1216,7 +1243,19 @@ evaluated the premise on each image, and none broke it. A dash marks a premise o
      TCP specification, with its CE echo. It asks that the segment lies in
      the bytes of the flow and that the receiver is in the validator's
      domain. The step keeps that domain. `tcp_data_once`: the state and the
-     event fix the step.
+     event fix the step. If the flow has a SACK row, the receiver also keeps the blocks that arrived out of order, and
+     its answer carries them in a table beside the packet (`sack_received`, `sack_attached`).
+   - *Acknowledgments at a SACK sender* (`sack_ack_arrival`, [SackAckArrival.lean](SackAckArrival.lean)): an ACK
+     with or without blocks at a sender with a SACK row. `sackAckReplies` ([SackReplies.lean](SackReplies.lean)) is one call of the
+     shipped `sack::step`, then the stages that count the end of the flow and those that start. `sack_called`
+     ([SackCalled.lean](SackCalled.lean)) reads the shipped call for every form of the host store. The step reads only the reply of its own
+     packet (`fed_framed`, [SackAcked.lean](SackAcked.lean)), so the row of the model does not hold the replies in flight, which lie in the table of the
+     receiving host. The run supplies the blocks of the packet
+     (`InRun.flying`). `Written.rule` ([SackStep.lean](OnSpec/SackStep.lean)) says that the step is one of the SACK specification.
+     Without a row for the flow the packet is an ordinary acknowledgment, or counts as plain feedback.
+     *Premise* `Positive`: each TCP flow of the image has bytes to send. The validator checks it (`tcp::positive_sizes`).
+   - *The header of a cut packet* (`header_arrival`, [HeaderArrival.lean](HeaderArrival.lean)): the selective receiver answers with a NACK if it still waits
+     for the packet (`trimmed_reply`). The header is no delivery: no counter of received packets changes and no stage starts.
    - *TCP acknowledgments* (`tcp_ack`, [TcpAckArrival.lean](TcpAckArrival.lean)):
      new and duplicate acknowledgments, fast retransmission, and the release
      and the start of the sender's timer, with and without DCTCP and
@@ -1309,8 +1348,9 @@ evaluated the premise on each image, and none broke it. A dash marks a premise o
    of HPCC data and feedback release the stages with spraying switched off
    (`activate_causes::<false>`). A TCP sender among these stages would send its first
    window without paths. So `roce_data` and `roce_feedback` take `Selecting`
-   ([Selecting.lean](Selecting.lean)): a sprayed image has no Go-back-N pair. The compiler
-   and the validator refuse each such flow (`Woven.selective`).
+   ([Selecting.lean](Selecting.lean)): a Go-back-N pair stands in an image with a path table only if that table is there for the labels of PLB, and
+   then the pair and every TCP flow keep their static route. For a packet on a static route the release with spraying does nothing more than
+   the release without it (`unsteered_draws`). The compiler and the validator refuse every other mixture (`Woven.neighbour`).
    `hpcc_data` and `hpcc_feedback` are for runs without spraying.
 
    The premises are
@@ -1620,7 +1660,8 @@ evaluated the premise on each image, and none broke it. A dash marks a premise o
      ([Residents.lean](Residents.lean)) proves that the two lists are equal: the same ids in the
      same order, and for each packet the same flow, size, kind (as far as the model has kinds)
      and CE bit. It uses that no pending event is due when the loop returns, and
-     the facts of the run about where each stored packet is (`Residing`, [InRun.lean](InRun.lean)).
+     the facts of the run about where each stored packet is (`Residing`, [InRun.lean](InRun.lean)). A switch may
+     have cut a packet, so it also uses that no sent TCP segment is a cut packet (`Stage.unlisted`).
      It is a theorem of its own, about the `Execution` that the run theorems conclude, and about a
      call of `resumable_packets` that returns. Its one new premise about the environment is
      the contract of the sort (`Orders`). That the call returns is not proved.
@@ -1696,8 +1737,8 @@ evaluated the premise on each image, and none broke it. A dash marks a premise o
    **The run theorems.** The first section of this file says what `first_run` and
    `first_swift_run` cover and lists their premises. Each gives the initial state of the
    model, the `Execution` with the bodies of the nine arms, and `Lawful` for them. That
-   a sprayed image has no Go-back-N pair is no premise (`Selecting`):
-   `Woven.selective` proves it from the shipped check.
+   a TCP flow beside a Go-back-N pair keeps its static route is no premise (`Selecting`):
+   `Sprayable.selecting` proves it from the shipped check.
 
    [ImageWitness.lean](ImageWitness.lean) proves the premises about the image
    together for one image, and [SwiftImageWitness.lean](SwiftImageWitness.lean) does

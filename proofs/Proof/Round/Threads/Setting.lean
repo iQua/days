@@ -37,7 +37,7 @@ def wires : cpu.rounds.WorkerLinks Wire where
 def owners : cpu.StaticPlacement := ⟨v [0#usize, 0#usize, 0#usize, 1#usize], v [2#usize, 1#usize, 0#usize, 0#usize]⟩
 
 /-- Packet 13 waits behind packet 11 at switch 2. -/
-def follows : scalar.ResidentPacket := ⟨⟨13#u64, 0#u64, 1000#u64, false, .Data⟩, none, 0#u64, false⟩
+def follows : scalar.ResidentPacket := ⟨⟨13#u64, 0#u64, 1000#u64, false, .Data⟩, none, 0#u64, 0#u32, false⟩
 def switch₂ : scalar.TransitionState := { state .Full (some n₂) .Empty [port 1#u64 11#u64 [13#u64]] [vec [1000#u64]] [crossing 1#u64 none, follows] (by decide) (by decide) (by decide) with image := pairs }
 
 /-- Switch 2 has transmitted packet 11. -/

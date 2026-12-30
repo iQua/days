@@ -96,7 +96,7 @@ variable {c : Option image.SwitchLinkControl} {q : image.SwitchQueueState}
 @[agree] theorem port_credit_follow (f : Full F (portRecords c)) : Follow (Calls fun x y => ∃ o b, x = (o, b) ∧ y = (o, fun c => thinControl F (b c)) ∧ ∀ c, Full F (portRecords (b c)))
     (image.SwitchLinkControl.credit_in_mut H c) (image.SwitchLinkControl.credit_in_mut H (thinControl F c)) := by
   rintro x one -
-  rcases c with _ | _ | _ | _ | _ | _ <;> simp only [image.SwitchLinkControl.credit_in_mut] at one ⊢ <;> (try split at one) <;> cases same one
+  rcases c with _ | (_ | _ | _ | _ | _ | _ | _) <;> simp only [image.SwitchLinkControl.credit_in_mut] at one ⊢ <;> (try split at one) <;> cases same one
   all_goals first
     | exact ⟨_, rfl, _, _, rfl, rfl, fun _ => f⟩
     | (simp only [*, ite_true, ite_false, Bool.false_eq_true]; exact ⟨_, rfl, _, _, rfl, rfl, fun _ => f⟩)
@@ -104,22 +104,35 @@ variable {c : Option image.SwitchLinkControl} {q : image.SwitchQueueState}
 @[agree] theorem port_pfc_follow (f : Full F (portRecords c)) : Follow (Calls fun x y => ∃ o b, x = (o, b) ∧ y = (o, fun c => thinControl F (b c)) ∧ ∀ c, Full F (portRecords (b c)))
     (image.SwitchLinkControl.pfc_in_mut H c) (image.SwitchLinkControl.pfc_in_mut H (thinControl F c)) := by
   rintro x one -
-  rcases c with _ | _ | _ | _ | _ | _ <;> simp only [image.SwitchLinkControl.pfc_in_mut] at one ⊢ <;> (try split at one) <;> cases same one
+  rcases c with _ | (_ | _ | _ | _ | _ | _ | _) <;> simp only [image.SwitchLinkControl.pfc_in_mut] at one ⊢ <;> (try split at one) <;> cases same one
   all_goals first
     | exact ⟨_, rfl, _, _, rfl, rfl, fun _ => f⟩
     | (simp only [*, ite_true, ite_false, Bool.false_eq_true]; exact ⟨_, rfl, _, _, rfl, rfl, fun _ => f⟩)
 
 @[agree] theorem credit_in_follow : Follow (Calls Eq) (image.SwitchLinkControl.credit_in H c) (image.SwitchLinkControl.credit_in H (thinControl F c)) := by
   rintro x one -
-  rcases c with _ | _ | _ | _ | _ | _ <;> exact ⟨_, one, rfl⟩
+  rcases c with _ | (_ | _ | _ | _ | _ | _ | _) <;> exact ⟨_, one, rfl⟩
 
 @[agree] theorem pfc_in_follow : Follow (Calls Eq) (image.SwitchLinkControl.pfc_in H c) (image.SwitchLinkControl.pfc_in H (thinControl F c)) := by
   rintro x one -
-  rcases c with _ | _ | _ | _ | _ | _ <;> exact ⟨_, one, rfl⟩
+  rcases c with _ | (_ | _ | _ | _ | _ | _ | _) <;> exact ⟨_, one, rfl⟩
+
+@[agree] theorem pfc_state_follow : Follow (Calls Eq) (image.SwitchQueueState.pfc_state q) (image.SwitchQueueState.pfc_state { q with pfc := thinControl F q.pfc }) := pfc_in_follow
+
+@[agree] theorem trim_state_follow : Follow (Calls Eq) (image.SwitchQueueState.trim_state q) (image.SwitchQueueState.trim_state { q with pfc := thinControl F q.pfc }) := by
+  rintro x one -
+  rcases q with ⟨_, _, _, _, _ | (_ | _ | _ | _ | _ | _ | ⟨_, _, _, _ | _⟩), _, _, _⟩ <;> exact ⟨_, one, rfl⟩
+
+@[agree] theorem port_trim_follow (f : Full F (portRecords c)) : Follow (Calls fun x y => ∃ o b, x = (o, b) ∧ y = (o, fun c => thinControl F (b c)) ∧ ∀ c, Full F (portRecords (b c)))
+    (image.SwitchLinkControl.trim_mut c) (image.SwitchLinkControl.trim_mut (thinControl F c)) := by
+  rintro x one -
+  rcases c with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _, _, _ | _⟩) <;> simp only [image.SwitchLinkControl.trim_mut] at one ⊢ <;> cases same one <;>
+    exact ⟨_, rfl, _, _, rfl, rfl, fun _ => f⟩
 
 @[agree] theorem int_state_follow : Follow (Calls fun x y => y = x.map (thinInt F)) (image.SwitchQueueState.int_state q) (image.SwitchQueueState.int_state { q with pfc := thinControl F q.pfc }) := by
   rintro x one -
-  rcases q with ⟨_, _, _, _, _ | _ | _ | _ | _ | _, _, _, _⟩ <;> cases same one <;> exact ⟨_, rfl, rfl⟩
+  rcases q with ⟨_, _, _, _, _ | (_ | _ | _ | _ | _ | _ | ⟨_, _, _ | _, _⟩), _, _, _⟩ <;>
+    simp [image.SwitchQueueState.int_state, core.option.Option.as_deref, core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref] at one ⊢ <;> cases one <;> rfl
 
 abbrev IntLent := Option hpcc.SwitchIntState × (Option hpcc.SwitchIntState → image.SwitchQueueState)
 
@@ -135,11 +148,14 @@ inductive Till (F : Moving) : image.SwitchQueueState → IntLent → IntLent →
   | credit {a b c d e f g p} {u : hpcc.SwitchIntState} : Full F u.live_int.val → Till F ⟨a, b, c, d, some (.CreditInt ⟨p, u⟩), e, f, g⟩
       (some u, fun o => ⟨a, b, c, d, some (.CreditInt ⟨p, match o with | some v => v | _ => u⟩), e, f, g⟩)
       (some (thinInt F u), fun o => ⟨a, b, c, d, some (.CreditInt ⟨p, match o with | some v => v | _ => thinInt F u⟩), e, f, g⟩)
+  | sack {a b c d e f g l p t} {u : hpcc.SwitchIntState} : Full F u.live_int.val → Till F ⟨a, b, c, d, some (.Sack ⟨l, p, some u, t⟩), e, f, g⟩
+      (some u, fun o => ⟨a, b, c, d, some (.Sack ⟨l, p, some (match o with | some v => v | _ => u), t⟩), e, f, g⟩)
+      (some (thinInt F u), fun o => ⟨a, b, c, d, some (.Sack ⟨l, p, some (match o with | some v => v | _ => thinInt F u), t⟩), e, f, g⟩)
 
 @[agree] theorem till_follow (f : Full F (portRecords q.pfc)) : Follow (Calls (Till F q)) (image.SwitchQueueState.int_state_mut q) (image.SwitchQueueState.int_state_mut { q with pfc := thinControl F q.pfc }) := by
   rintro x one -
-  rcases q with ⟨_, _, _, _, _ | _ | _ | _ | _ | _, _, _, _⟩ <;> simp only [image.SwitchQueueState.int_state_mut] at one ⊢ <;> cases same one
-  exacts [⟨_, rfl, .bare f⟩, ⟨_, rfl, .bare f⟩, ⟨_, rfl, .bare f⟩, ⟨_, rfl, .alone f⟩, ⟨_, rfl, .pause f⟩, ⟨_, rfl, .credit f⟩]
+  rcases q with ⟨_, _, _, _, _ | (_ | _ | _ | _ | _ | _ | ⟨_, _, _ | _, _⟩), _, _, _⟩ <;> simp only [image.SwitchQueueState.int_state_mut] at one ⊢ <;> cases same one
+  exacts [⟨_, rfl, .bare f⟩, ⟨_, rfl, .bare f⟩, ⟨_, rfl, .bare f⟩, ⟨_, rfl, .alone f⟩, ⟨_, rfl, .pause f⟩, ⟨_, rfl, .credit f⟩, ⟨_, rfl, .bare f⟩, ⟨_, rfl, .bare f⟩, ⟨_, rfl, .sack f⟩]
 
 end queue
 

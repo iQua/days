@@ -26,7 +26,7 @@ use crate::{
 };
 
 #[inline(always)]
-fn allocate(
+pub(super) fn allocate(
     node: NodeId,
     count: u64,
     next: &mut u64,
@@ -81,6 +81,50 @@ pub(super) fn find_receiver_mut(
         Some(position) => Some(&mut state.receivers[position]),
         None => None,
     }
+}
+
+/// A header leaves the receiver window unchanged. Allocate an answer only for a live PSN.
+pub(super) fn trimmed_reply(
+    state: &mut HostState,
+    node: NodeId,
+    count: u64,
+    packet: &PacketDescriptor,
+    header: crate::RoceTrimmedHeader,
+) -> Result<Option<(PacketDescriptor, bool)>, ExecutionError> {
+    use crate::trim::{TrimmedAnswer, answer_trimmed};
+    let invalid = ExecutionError::InconsistentRocePacket {
+        flow: packet.flow,
+        payload: packet.id,
+    };
+    let Some(receiver) = find_receiver_mut(&mut state.roce_selective, packet.flow) else {
+        return Err(invalid);
+    };
+    Ok(match answer_trimmed(receiver, header, packet.ecn_marked) {
+        TrimmedAnswer::Invalid => return Err(invalid),
+        TrimmedAnswer::Silent => None,
+        TrimmedAnswer::Nack(nack) => {
+            let id = allocate(
+                node,
+                count,
+                &mut state.next_payload_seq,
+                &mut state.sourced_packets,
+            )?;
+            let ready = state.in_service.is_none() && !state.tx_ready_pending;
+            if ready {
+                state.tx_ready_pending = true;
+            }
+            Some((
+                PacketDescriptor {
+                    id,
+                    flow: packet.flow,
+                    size_bytes: receiver.ack_size_bytes,
+                    kind: PacketKind::RoceSelectiveNack(nack),
+                    ecn_marked: false,
+                },
+                ready,
+            ))
+        }
+    })
 }
 
 /// Decides what the sender does next, see [`card::decide`], and installs it. Returns its tick.

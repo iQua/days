@@ -482,12 +482,29 @@ theorem participants_inv {T : Type} (TI : scenario.compile.admission.Tools T) (t
 
 /-! ## The key and its shape -/
 
+/-- The key before issue order, names, placement and CTS settings are applied. -/
+abbrev initialKey (a : days_executor.image.CollectiveAlgorithm) (n : U64)
+    (src snk : alloc.vec.Vec U64) (p : U8) (t : scenario.compile.TrafficKey) :
+    scenario.compile.CollectiveKey where
+  issue_order := 0#u32
+  algorithm := a
+  flow_count := n
+  sources := src
+  sinks := snk
+  priority := p
+  traffic := t
+  «name» := none
+  after := none
+  shape := none
+  chunk := .EqualRemainderLast
+  rendezvous := none
+
 theorem key_inv (a : days_executor.image.CollectiveAlgorithm) (fc : U64)
     (src snk : alloc.vec.Vec U64) (p : U8) (t : scenario.compile.TrafficKey)
     (k0 : scenario.compile.CollectiveKey)
     (h : scenario.compile.admission.key (a, fc) (src, snk) p t = ok (.Ok k0)) :
     ∃ S, t.termination = .Bytes S ∧ (algOf a = .allReduce → fc.val ≤ S.val) ∧
-      k0 = ⟨0#u32, a, fc, src, snk, p, t, none, none, none, .EqualRemainderLast⟩ := by
+      k0 = initialKey a fc src snk p t := by
   unfold scenario.compile.admission.key at h
   cases ht : t.termination with
   | DurationNs d => simp [ht] at h

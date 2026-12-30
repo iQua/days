@@ -133,14 +133,14 @@ private def phase : String → Except String Nat
   | other => throw s!"unknown event kind {other}"
 
 private def feedback (p : Packet) : Bool :=
-  ["tcp_ack", "roce_ack", "roce_nack", "roce_selective_ack", "roce_selective_nack", "hpcc_ack",
+  ["tcp_ack", "tcp_sack_ack", "roce_ack", "roce_nack", "roce_selective_ack", "roce_selective_nack", "hpcc_ack",
     "hpcc_nack", "feedback"].contains p.kind
 
 private def transportPacket (s : Source) (p : Packet) : Bool :=
   match s.kind with
-  | "tcp" => p.kind == "tcp_data" || p.kind == "tcp_ack"
+  | "tcp" => p.kind == "tcp_data" || p.kind == "tcp_ack" || p.kind == "tcp_sack_ack"
   | "roce" =>
-      ["roce_data", "roce_ack", "roce_nack", "roce_selective_ack", "roce_selective_nack",
+      ["roce_data", "roce_trimmed", "roce_ack", "roce_nack", "roce_selective_ack", "roce_selective_nack",
         "roce_pacing_timer"].contains p.kind
   | "hpcc" => ["hpcc_data", "hpcc_ack", "hpcc_nack", "hpcc_pacing_timer"].contains p.kind
   | _ => ["data", "feedback", "stage_notify"].contains p.kind

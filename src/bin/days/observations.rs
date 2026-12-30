@@ -86,6 +86,7 @@ pub(super) fn packets(
                 ArrivalDisposition::Dropped => "dropped",
                 ArrivalDisposition::Delivered => "delivered",
                 ArrivalDisposition::Feedback => "feedback",
+                ArrivalDisposition::Trimmed => "trimmed",
             };
             writer.serialize((a.payload.0, a.time_ns, action, target.0, link.id.0))?;
         }

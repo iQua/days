@@ -32,11 +32,6 @@ def kind : SelectiveSaid → image.PacketKind
   | .ack header => .RoceSelectiveAck header
   | .nack header => .RoceSelectiveNack header
 
-/-- The CE echo. -/
-def echo : SelectiveSaid → Bool
-  | .ack header => header.ce_echo
-  | .nack header => header.ce_echo
-
 /-- The shipped reaction of the pair. -/
 def feedback (said : SelectiveSaid) (g : image.FlowGeneratorState) (r : image.RoceGenerator)
     (s : roce_selective.RoceSelectiveSenderState) (node : event.NodeId) (a : Raw) (packet : image.PacketDescriptor)
@@ -168,43 +163,127 @@ theorem selective_spared {net : image.SimulationImage} {packet : image.PacketDes
 
 /-! ## The shipped handler -/
 
-/-- **`host_remote_arrival` gives selective feedback to its handler**, in a run with selective repeat. -/
+/-- A store of hosts is its host states and its layout. -/
+private theorem store_same {a b : scalar.HostStore} (lay : layout a = layout b) (held : states a = states b) : a = b := by
+  have one := congrArg Prod.fst lay
+  have form := congrArg Prod.snd lay
+  clear lay
+  dsimp only [layout, tabled] at one form
+  cases a <;> cases b <;> simp only [states, indices, swiftTables, Prod.mk.injEq, reduceCtorEq, and_true, and_false, false_and, List.cons.injEq,
+    Option.some.injEq, List.nil_eq, List.cons_ne_nil, List.ne_cons_self, true_and] at one form held <;> try trivial
+  · rename_i e e'; cases e; cases e'; simp_all
+  · rename_i t t'; cases t; cases t'
+    simp only [scalar.HostStore.Table.injEq, scalar.HostTables.mk.injEq]
+    exact ⟨alloc.vec.Vec.ext _ _ held, alloc.vec.Vec.ext _ _ one⟩
+  · rename_i e e'; obtain ⟨⟨_, _⟩, _⟩ := e; obtain ⟨⟨_, _⟩, _⟩ := e'; simp_all
+  · rename_i t t'; obtain ⟨⟨_, _⟩, _⟩ := t; obtain ⟨⟨_, _⟩, _⟩ := t'
+    simp only [scalar.HostStore.TableSwift.injEq, scalar.SwiftHostTables.mk.injEq, scalar.HostTables.mk.injEq]
+    exact ⟨⟨alloc.vec.Vec.ext _ _ held, alloc.vec.Vec.ext _ _ one⟩, alloc.vec.Vec.ext _ _ form⟩
+
+/-- **The rule for the NACK of a cut packet** (`trim_blame`) reads the pair of the flow and changes nothing. -/
+theorem blame_still {x y : Rust} {node : image.NodeDescriptor} {flow : event.FlowId} {header : image.RoceSelectiveNackHeader} {b : Bool}
+    (whole : x.local_node = none) (run : scalar.host.TransitionState.trim_blame x node flow header = ok (.Ok b, y)) : y = x := by
+  unfold scalar.host.TransitionState.trim_blame at run
+  obtain ⟨⟨r, back⟩, borrow, run⟩ := bound run
+  dsimp only [uncurry] at run
+  rcases r with (_ | ⟨position, v⟩) | err
+  · cases same run
+  · obtain ⟨s, i, g, L, rfl⟩ := lent whole borrow
+    have still : back (.Ok (some (position, SourceTick.view s g x.packets))) = x := by
+      obtain ⟨hs, eq, lay, held⟩ := L.back (SourceTick.view s g x.packets)
+      have back' : written s position (SourceTick.view s g x.packets) = s := by
+        have : s.generators.set position g = s.generators := alloc.vec.Vec.ext _ _ (by
+          obtain ⟨fits, at'⟩ := List.getElem?_eq_some_iff.mp L.generator
+          rw [alloc.vec.Vec.set_val_eq]
+          exact (congrArg _ at'.symm).trans (List.set_getElem_self fits))
+        unfold written SourceTick.view
+        dsimp only
+        rw [this]
+      have : hs = x.hosts := store_same lay (by
+        rw [held, back']
+        obtain ⟨fits, at'⟩ := List.getElem?_eq_some_iff.mp L.state
+        exact (congrArg _ at'.symm).trans (List.set_getElem_self fits))
+      rw [eq, this]
+    dsimp only at run
+    split at run
+    case h_3 =>
+      obtain ⟨o1, _, run⟩ := bound run
+      obtain ⟨r1, _, run⟩ := bound run
+      cases r1 with
+      | Err e => simp at run
+      | Ok w =>
+      simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+      obtain ⟨_, _, run⟩ := bound run
+      cases same run
+      exact still
+    all_goals cases same run
+  · cases same run
+
+/-- **`host_remote_arrival` gives selective feedback to its handler**, in a run with selective repeat. `echo` says whether the feedback
+    blames its path: the echo in its header, or for a NACK in a run with trimming the rule of the trimmed packets. -/
 theorem selective_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
-    {blank out : Children} {e : StoreSpec.Entry image.PacketDescriptor} {said : SelectiveSaid}
+    {blank out : Children} {e : StoreSpec.Entry image.PacketDescriptor} {said : SelectiveSaid} (whole : x.local_node = none)
     (flag : x.has_selective_roce = true) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (stored : packets x a.payload.val = some e) (spoken : e.descriptor.kind = said.kind)
     (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
-    scalar.host.TransitionState.host_roce_selective_feedback_arrival SPRAY x node a e.descriptor said.echo blank =
+    ∃ echo, scalar.host.TransitionState.host_roce_selective_feedback_arrival SPRAY x node a e.descriptor echo blank =
       ok (.Ok (), y, out) := by
   unfold scalar.host.TransitionState.host_remote_arrival at run
-  obtain ⟨r1, read, run⟩ := bound run
-  cases r1 with
-  | Err e => simp at run
-  | Ok packet =>
-  obtain ⟨e', stored', rfl⟩ := packet_read store read
-  obtain rfl : e' = e := Option.some.inj (stored'.symm.trans stored)
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, flag, ite_true] at run
-  obtain ⟨⟨r2, x1, out1⟩, selective, run⟩ := bound run
-  unfold scalar.host.TransitionState.host_remote_arrival_maybe_selective at selective
-  rw [spoken] at selective
-  cases said <;>
-  · dsimp only [SelectiveSaid.kind] at selective
-    obtain ⟨⟨r3, x2, out2⟩, call, selective⟩ := bound selective
-    simp only [uncurry] at selective
-    cases r3 with
-    | Err e => simp at selective; obtain ⟨rfl, rfl, rfl⟩ := selective; simp at run
-    | Ok _ =>
-    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at selective
-    cases same selective
-    simp only [uncurry, bind_ok, ite_true] at run
-    cases same run
-    exact call
+  arrival_read packet read at run
+  obtain ⟨entry, stored', got⟩ := packet_read store read
+  subst packet
+  have eq := Option.some.inj (stored'.symm.trans stored)
+  subst entry
+  -- The check of selective RoCE handles the packet.
+  have handled : ∀ {hit w mid}, scalar.host.TransitionState.host_remote_arrival_maybe_selective SPRAY x node a e.descriptor blank =
+      ok (.Ok hit, w, mid) → hit = true ∧
+        ∃ echo, scalar.host.TransitionState.host_roce_selective_feedback_arrival SPRAY x node a e.descriptor echo blank = ok (.Ok (), w, mid) := by
+    intro hit w mid selective
+    have last : ∀ {z : Rust} {echo : Bool}, z = x → (do
+        let (r1, self2, children1) ← scalar.host.TransitionState.host_roce_selective_feedback_arrival SPRAY z node a e.descriptor echo blank
+        let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+        match cf1 with
+        | .Continue _ => ok (core.result.Result.Ok true, self2, children1)
+        | .Break residual =>
+          let r2 ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            Bool (core.convert.FromSame scalar.ExecutionError) residual
+          ok (r2, self2, children1)) = ok (.Ok hit, w, mid) → hit = true ∧
+        ∃ echo, scalar.host.TransitionState.host_roce_selective_feedback_arrival SPRAY x node a e.descriptor echo blank = ok (.Ok (), w, mid) := by
+      rintro z echo rfl run
+      obtain ⟨⟨r, x2, out2⟩, call, run⟩ := bound run
+      cases r with
+      | Err e => simp [uncurry] at run
+      | Ok _ =>
+        simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+        cases same run; exact ⟨rfl, echo, call⟩
+    unfold scalar.host.TransitionState.host_remote_arrival_maybe_selective at selective
+    rw [spoken] at selective
+    cases said with
+    | ack header => exact last rfl selective
+    | nack header =>
+      dsimp only [SelectiveSaid.kind] at selective
+      split at selective
+      · obtain ⟨o, _, selective⟩ := bound selective
+        split at selective
+        · obtain ⟨⟨r, z⟩, blames, selective⟩ := bound selective
+          cases r with
+          | Err e => simp [uncurry] at selective
+          | Ok b =>
+            simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at selective
+            exact last (blame_still whole blames) selective
+        · exact last rfl selective
+      · exact last rfl selective
+  obtain hit | ⟨w, mid, tested, more⟩ := probe run
+  · exact (handled hit.2).2
+  · rcases tested with ⟨off, _⟩ | ⟨_, tested⟩
+    · rw [flag] at off; cases off
+    · exact nomatch (handled tested).1
 
 /-- The end of a packet after its congested path was noted. -/
 private theorem Consumed.noted {x y : Rust} {sp : Option scalar.SprayRuntime} {a : Raw} {packet : image.PacketDescriptor}
     (C : Consumed { x with spray := sp } y a packet) (keeps : KeepsPaths x { x with spray := sp }) : Consumed x y a packet :=
   ⟨C.hosts, C.net, C.whole, C.segments, C.timers, C.flag, C.switches, C.store, C.ends,
-    (keeps.trans C.paths fun _ _ was => was).weaken fun _ who => who.elim id id, C.wrote.frame rfl rfl⟩
+    (keeps.trans C.paths fun _ _ was => was).weaken fun _ who => who.elim id id, C.lengths, C.wrote.frame rfl rfl⟩
 
 /-- The handler after the note of a congested path. It is the handler for feedback without an echo. -/
 private theorem heard_settled {SPRAY : Bool} {x y : Rust} {sp : Option scalar.SprayRuntime} {node : image.NodeDescriptor} {a : Raw}
@@ -337,14 +416,12 @@ private theorem heard_settled {SPRAY : Bool} {x y : Rust} {sp : Option scalar.Sp
 theorem selective_heard {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {blank out : Children}
     {e : StoreSpec.Entry image.PacketDescriptor} {said : SelectiveSaid} (real : Real (hostStorage sentBits) x)
     (owner : node.id = a.target) (stored : packets x a.payload.val = some e) (spoken : e.descriptor.kind = said.kind)
-    (run : scalar.host.TransitionState.host_roce_selective_feedback_arrival SPRAY x node a e.descriptor said.echo blank =
+    {echo : Bool} (run : scalar.host.TransitionState.host_roce_selective_feedback_arrival SPRAY x node a e.descriptor echo blank =
       ok (.Ok (), y, out)) : Heard SPRAY selectiveHears x y node a blank out := by
-  cases echo : said.echo with
+  cases echo with
   | false =>
-    rw [echo] at run
     exact heard_settled (sp := x.spray) real owner stored spoken (.of rfl rfl) run
   | true =>
-    rw [echo] at run
     unfold scalar.host.TransitionState.host_roce_selective_feedback_arrival at run
     simp only [ite_true] at run
     obtain ⟨⟨r, x0⟩, note, run⟩ := bound run
@@ -368,7 +445,7 @@ def SelectiveFeedback (x : Rust) (n : RustTime.image.NodeDescriptor) (a : Raw) :
 /-- **Selective feedback at its sender** is the shared step with the reaction `selectiveHears`. -/
 theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type}
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (finite : image.stopTimeNs < U64.max)
@@ -395,18 +472,19 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
   have flag : x.has_selective_roce = true := by
     by_contra off
     exact has ((run.still there).plain (by simpa using off) s (List.mem_of_getElem? host))
-  exact ⟨blank, empty, selective_heard (sentBits := sentBits) real own stored spoken (selective_routed flag real.store stored spoken ran)⟩
+  obtain ⟨_, ran⟩ := selective_routed real.whole flag real.store stored spoken ran
+  exact ⟨_, blank, .inl rfl, empty, selective_heard (sentBits := sentBits) real own stored spoken ran⟩
 
 /-- The packet of the event is feedback that this host only counts. -/
 def TalliedFeedback (HPCC : Bool) (x : Rust) (n : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
   ∃ e s, packets x a.payload.val = some e ∧ (states x.hosts)[n.state_slot.val]? = some s ∧
-    Tallied HPCC s.roce_selective.isSome e.descriptor.kind
+    Tallied HPCC s.roce_selective.isSome (sacked s.tcp_receivers e.descriptor.flow true) e.descriptor.kind
 
 /-- **Feedback that a host only counts** is the step `feedbackReplies`. If another host of the run
     has selective records, the handler refuses a selective ACK or NACK at a host without them. -/
 theorem tallied_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type}
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
@@ -430,18 +508,19 @@ theorem tallied_feedback {image : SimulationImage (family (Role Kept))} {HPCC SP
   · obtain ⟨said, spoken⟩ := selective
     have none' : s.roce_selective.isSome = false := by rw [spoken] at feedback; cases said <;> exact feedback
     cases flag : x.has_selective_roce with
-    | false => exact plain ⟨e, stored, by rw [spoken]; cases said <;> exact flag⟩
+    | false => exact plain ⟨e, s, stored, host, by rw [spoken]; cases said <;> exact flag⟩
     | true =>
       exfalso
       have there := sync.valid.2.2.2.2.2.2.2.2.2
       have real := sync.valid.2.2.1
       subst this
       obtain ⟨blank, _, ran⟩ := routes ran
+      obtain ⟨_, ran⟩ := selective_routed real.whole flag real.store stored spoken ran
       obtain ⟨_, _, _, _, _, s1, _, _, _, _, _, _, _, _, R, _, _⟩ := selective_heard (sentBits := sentBits) real
-        (UScalar.eq_of_val_eq owner) stored spoken (selective_routed flag real.store stored spoken ran)
+        (UScalar.eq_of_val_eq owner) stored spoken ran
       obtain rfl := Option.some.inj (host.symm.trans R.host)
       exact selectiveHears_has R.step (Option.isSome_eq_false_iff.mp none' |> Option.isNone_iff_eq_none.mp)
-  · refine plain ⟨e, stored, ?_⟩
+  · refine plain ⟨e, s, stored, host, ?_⟩
     cases kind : e.descriptor.kind with
     | RoceSelectiveAck header => exact absurd ⟨.ack header, kind⟩ selective
     | RoceSelectiveNack header => exact absurd ⟨.nack header, kind⟩ selective

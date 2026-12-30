@@ -13,6 +13,9 @@ open CollectiveWitness (w64)
 
 deriving instance DecidableEq for RustTime.image.CollectivePhase
 deriving instance DecidableEq for scenario.compile.CollectiveStagePosition
+deriving instance DecidableEq for scenario.compile.rendezvous.Task
+deriving instance DecidableEq for scenario.compile.rendezvous.Position
+deriving instance DecidableEq for scenario.compile.rendezvous.StagePlace
 deriving instance DecidableEq for scenario.compile.StageKey
 
 def oddStamp : Stamp := stampOf oddKey (w64 0) (w64 0) (w64 0)

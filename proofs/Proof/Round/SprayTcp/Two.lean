@@ -18,4 +18,12 @@ set_option maxRecDepth 20000
 
 driver_step two false false spraying ← one
 
+/-- The port finishes payload 0 at 1000 ns. Its first hop reaches switch LP 3 at 1100 ns. -/
+theorem two.transmission :
+    (two.children.val.map fun e => (e.kind, e.payload, e.target, e.key.time_ns)) =
+      [(.TxComplete, 0#u64, 0#u64, 1000#u64), (.RemoteArrival, 0#u64, 3#u64, 1100#u64)] := by
+  simp only [two.children]
+  rw [vec_lit _ rfl]
+  rfl
+
 end DispatchProof.Accept.SprayTcp.Whole

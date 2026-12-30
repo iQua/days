@@ -33,4 +33,7 @@ theorem okay_is {A E : Type} {call : Result (core.result.Result A E)} {x : A} (r
 
 evaluation shares := okay (cpu.start.share_all heap timers accept compiled ()) using [okay, accept, reads, heap, timers, Lists.storage, drain_lit, place_cons, place_nil, Lists.same, Lists.copy]
 
+/-- The loader returns one share for each of the six slots. -/
+theorem six_shares : shares.1.val.length = 6 := (congrArg List.length (vec_lit _ rfl)).trans rfl
+
 end DispatchProof.Accept.Reno.Whole

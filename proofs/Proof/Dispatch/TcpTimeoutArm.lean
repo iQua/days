@@ -39,7 +39,8 @@ theorem _root_.DispatchProof.TcpTimeout.Moved.seats {SPRAY : Bool} {x y : Rust} 
   refine
     { old := ?_, own := M.hosts, switches := ?_, same := ?_, start := rfl, whole := whole
       single := fun s mem => real.single s (switches ▸ mem), store := M.store, net := net
-      absent := fun p mem => ?_, enter := fun p mem => ?_, kept := fun p old e' now => ?_ }
+      absent := fun p mem => ?_, enter := fun p mem => ?_, kept := fun p old e' now => ?_
+      intact := fun p mem => ?_, lengths := fun p _ => congrFun M.lengths p }
   · have here : (hosts sentBits x)[node.state_slot.val]? =
         some (row sentBits t.indices.val x.tcp_sent_segments x.image node.state_slot.val h) := by
       simp only [hosts, List.getElem?_mapIdx, table_states table, table_indices table, hostAt, Option.map_some]
@@ -57,6 +58,11 @@ theorem _root_.DispatchProof.TcpTimeout.Moved.seats {SPRAY : Bool} {x y : Rust} 
   · rw [news] at old
     have now := (M.kept p old).symm.trans now
     exact ⟨e', now, .refl _, rfl, rfl⟩
+  · rw [news] at mem
+    obtain ⟨d, inside, rfl⟩ := List.mem_map.mp mem
+    rintro ⟨e, now, cut⟩
+    obtain rfl := Option.some.inj ((M.enters d inside).symm.trans now)
+    rw [(M.data d inside).2.1] at cut; cases cut
 
 /-! ## One sender for each flow -/
 
@@ -102,7 +108,7 @@ theorem ready_of {net : RustTime.image.SimulationImage} {x : Rust} {node : RustT
     (table : tableOf x.hosts = some t) (hostAt : t.states.val[node.state_slot.val]? = some h)
     (declared : node.id.val < x.image.nodes.val.length)
     (unused : ∀ id, id % x.image.nodes.val.length = node.id.val → h.next_payload_seq.val ≤ id / x.image.nodes.val.length →
-      recordIn (HostArm.recordsOf h.pfc) id = none) : Ready x node a t h := by
+      recordIn (HostArm.recordsOf h.pfc) id = none ∧ replyIn (HostArm.optionsOf h.tcp_receivers) id = none) : Ready x node a t h := by
   have eq : HostArm.states x.hosts = t.states.val := table_states table
   have here : (HostArm.states x.hosts)[node.state_slot.val]? = some h := eq ▸ hostAt
   refine ⟨fun g mem s kind => ((TcpCounts.counted_tcp kind).mp (at_host still.counted here g mem)).1.valid, declared,
@@ -122,7 +128,7 @@ theorem ready_of {net : RustTime.image.SimulationImage} {x : Rust} {node : RustT
     starts at the host with the flow's sender. -/
 theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup) (listed : Listed image fix.identity)
@@ -156,6 +162,7 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {SPRAY : Boo
       .HostRetransmissionTimeout a old children := ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩
   have stays := fun {seq rows req r} => run.next (seq := seq) (rows := rows) (req := req) (r := r) there called
   have told := run.marked there called
+  have cuts := run.cuts there called
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
   have shape : handler .HostRetransmissionTimeout = (.host, .retransmissionTimeout) := rfl
   rw [shape] at role
@@ -200,7 +207,7 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {SPRAY : Boo
   have sorted : TcpLedger.Ordered x.tcp_sent_segments.entries := still.sent.order
   have rowHere : (hosts sentBits x)[n.state_slot.val]? = _ := rowAt
   have unused : ∀ id, id % x.image.nodes.val.length = n.id.val → h.next_payload_seq.val ≤ id / x.image.nodes.val.length →
-      recordIn (HostArm.recordsOf h.pfc) id = none := by
+      recordIn (HostArm.recordsOf h.pfc) id = none ∧ replyIn (HostArm.optionsOf h.tcp_receivers) id = none := by
     intro p home low
     rw [lengths] at home low
     have fresh : ¬Below image (reads (H := Kept) SPRAY net fits payloads).counter before p := by
@@ -208,11 +215,11 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {SPRAY : Boo
       have := below _ mem ((owner.trans (congrArg (·.val) own).symm).trans home.symm)
       rw [here] at this
       exact absurd this (Nat.not_lt.mpr low)
-    have none' : HostArm.held x _ p = none := run.blank there p fresh _ mem
+    have none' : HostArm.held x _ p = (none, none) := run.blank there p fresh _ mem
     unfold HostArm.held at none'
     dsimp only at none'
     rw [stateAt] at none'
-    exact none'
+    exact ⟨congrArg Prod.fst none', congrArg Prod.snd none'⟩
   obtain ⟨h2, ps, plan, M⟩ := moved (sentBits := sentBits) real.whole table real.store hostAt own
     (ready_of one still table hostAt
       (by rw [lengths, congrArg (·.val) own, ← owner]; exact small _ mem) unused) (still.counted.row rowHere) sorted older ran
@@ -229,19 +236,17 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {SPRAY : Boo
     have this : q.id.val / image.nodes.length < h.next_payload_seq.val := this
     omega
   -- A new id has no choice yet, so each new packet gets its path here.
-  have drawn := (sprayer.steers still).injected M.injects (fun q inside => run.unnoted there _ (.inl (unissued q inside))) M.distinct
+  have drawn := (sprayer.steers still).injected (back := fun _ => True) M.injects (fun q inside => run.unnoted there _ (.inl (unissued q inside))) M.distinct
   have stored : ∀ q ∈ ps, (reads (H := Kept) SPRAY net fits payloads).identity shown q.id.val = some (factsOf q) :=
-    fun q inside => by
-      change (packets shown q.id.val).map _ = _
-      rw [show packets shown q.id.val = _ from M.enters q inside]; rfl
+    fun q inside => identity_whole (M.enters q inside) (by rw [show kindOf q.kind = _ from (M.data q inside).2.1]; decide)
   have silent : fix.marks a = false := run.quiet a (by simp [kindA]) (by simp [kindA]) (by simp [kindA])
   have grows : (row sentBits t.indices.val x.tcp_sent_segments x.image n.state_slot.val h).rest.payloads ≤
       (row sentBits t.indices.val shown.tcp_sent_segments shown.image n.state_slot.val h2).rest.payloads := M.grows
   refine Seats.shown (plan := plan) seats ?apart (filled there) owned ids distinct run.quiet told buf held rest' sync wf live
     mem owner (by rw [shape, kindA]; rfl) ?event (by simp [kindA]) (by simp [kindA]) (by simp [kindA]) ?stays ?arrives ?order
     grows (by rw [news]; exact M.distinct) ?counted (by rw [M.join]) ?brought ?own ?again ?starts ?heads ?home ?onward (run.booked there) (run.carried there)
-    empty batch wires (by rw [here]; exact M.does) M.wake M.rest M.waiting timers still drawn.adds (fun p now => (drawn.noted p now).imp_right fun inside => ?noted) M.renewed M.flag M.form (.logs still one.single stateAt M.logs) ?shows ?fit ?laters
-    ?queued ?records M.does.due_now ?holds ?logs stays run.mode
+    empty batch wires (by rw [here]; exact M.does.seen rfl rfl rfl rfl rfl) M.wake M.rest M.waiting timers still drawn.adds (fun p now => (drawn.noted p now).imp_right fun inside => ?noted) M.renewed M.flag M.form (.logs still one.single stateAt M.logs) ?shows ?fit ?laters
+    ?queued ?records M.does.due_now ?holds ?logs stays cuts (fun o inside wake => .inl (M.does.names o inside wake)) run.mode
     ⟨ps, M.books, ?books, drawn.drives M.distinct (fun q is => .inr (M.data q is).2.1) nofun⟩
   case holds =>
     rintro _ ((is | is) | books)
@@ -346,8 +351,8 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {SPRAY : Boo
   case records =>
     intro m _ p
     left
-    refine held_host (slot := n.state_slot.val) (t := h) (t' := h2) stateAt M.states switches fun _ _ => ?_
-    rw [M.port.2.2]
+    exact held_host (slot := n.state_slot.val) (t := h) (t' := h2) stateAt M.states switches (fun _ _ => by rw [M.port.2.2.1])
+      fun _ _ => by rw [M.port.2.2.2]
 
 /-- What the scheduling results need of this arm. -/
 theorem tcp_timeouts_lawful {image : SimulationImage (family (Role Kept))} {choice : Choice (family (Role Kept))}
@@ -420,7 +425,7 @@ abbrev Timeout (image : SimulationImage (family (Role Kept))) : Body (family (Ro
     a new path. Runs with Swift are in `swift_host_timeouts`. -/
 theorem host_timeouts {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)
@@ -430,7 +435,7 @@ theorem host_timeouts {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     (tokens : ∀ {x s} {a : Raw}, reached x s → project fix.marks a ∈ s.pending → a.kind = .RetransmissionTimeout →
       Ticks image a → ∃ e, packets x a.payload.val = some e ∧ Token HPCC e.descriptor.kind)
     (apart : HPCC = true → net.host_states.val.any (·.roce_selective.isSome) = false)
-    (listed : Listed image fix.identity)
+    (listed : Listed image fix.identity) (validTokens : Tokens image net)
     (spares : ∀ {net flow sel position g a new}, anyQp net flow sel position g a (some new) →
       g.flow = flow → Counted sel g → Spares sel g new)
     (sprayer : Sprayer SPRAY net)
@@ -447,7 +452,7 @@ theorem host_timeouts {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (Timeout image) fix.marks .HostRetransmissionTimeout := by
   refine Arm.split (on := fun _ _ a => Ticks image a) (fun _ _ _ _ => .rfl) ?_ ?_
-  · refine queue_pair_timeouts owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real _ ran => ?_) listed spares
+  · refine queue_pair_timeouts owned ids oracle distinct validTokens (fun {x _ _ _ _ _ _} there live due real _ ran => ?_) listed spares
       (run.only fun _ _ on call => .inl ⟨on, call⟩) (buf.only _) held rest'
     obtain ⟨on, ran⟩ := Driver.only_ran ran
     obtain ⟨blank, empty, ran⟩ := routes ran
@@ -460,7 +465,7 @@ theorem host_timeouts {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     obtain ⟨blank, empty, ran⟩ := routes ran
     refine ⟨blank, empty, dispatched_tcp real (HPCC := HPCC) (fun e stored token => off ?_) ran⟩
     unfold Ticks
-    rw [listed.packet (run.known there _ _ (by simp only [reads, stored, Option.map_some]; rfl))]
+    rw [listed.packet (run.known there _ _ (identity_whole stored (by rcases token with kind | ⟨_, kind⟩ <;> simp [kind, kindOf])))]
     rcases token with kind | ⟨_, kind⟩ <;> simp [factsOf, kind, kindOf]
 
 /-- What the scheduling results need of a host timeout. -/

@@ -20,7 +20,8 @@ private def label (nm : String) (e : Edge) : DKey := .stage nm (broadcastPositio
 private theorem label_eq (ord : String → U64) (nm : String) (n k r j : U32) :
     scenario.compile.broadcast.key (mark (ord nm) n) k r j =
       ok (toR ord (label nm ⟨k.val,r.val,j.val⟩)) := by
-  simp [scenario.compile.broadcast.key,scenario.compile.broadcast.position,
+  simp [scenario.compile.broadcast.key, scenario.compile.stages.Stamp.message,
+      scenario.compile.stages.Stamp.key,scenario.compile.broadcast.position,
     toR,label,broadcastPosition,phaseOf,mark,u32_of_val]
 
 private def outgoing (p : Profile) (nm : String) (k r : Nat) :=
@@ -175,7 +176,7 @@ private theorem foldI_append (d : Bool) (l a b : List (DKey × Nat)) :
 private def loop (key : Key) (o : U64) (n root c : U32)
     (lanes : Slice Channel) (r : U32) (d : Bool) (k : U32) (w : Waits) : Run :=
   scenario.compile.broadcast.completion_loop key.issue_order key.algorithm key.flow_count key.sources
-    key.sinks key.priority key.traffic key.name key.after key.shape key.chunk r d w.1 w.2.1 w.2.2
+    key.sinks key.priority key.traffic key.name key.after key.shape key.chunk key.rendezvous r d w.1 w.2.1 w.2.2
     root lanes c o o n k
 
 private theorem loop_spec {key : Key} {S : U64} {lanes : Slice Channel} {root c : U32}

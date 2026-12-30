@@ -48,7 +48,7 @@ theorem data_ce (p : PacketDescriptor) (d : RoceDataHeader) (kind : p.kind = .Ro
     ∃ ec, p.ecn_codepoint = ok ec ∧
       EcnCodepoint.Insts.CoreCmpPartialEqEcnCodepoint.eq ec .Ce = ok p.ecn_marked := by
   cases marked : p.ecn_marked <;>
-    simp only [PacketDescriptor.ecn_codepoint, kind, PacketKind.is_data, bind_ok,
+    simp only [PacketDescriptor.ecn_codepoint, kind, PacketKind.travels_forward, PacketKind.is_data, bind_ok,
       marked, Bool.false_eq_true, ite_false, ite_true] <;> exact ⟨_, rfl, rfl⟩
 
 theorem is_nack (a : RoceReceiverAction) :

@@ -18,10 +18,7 @@ set_option maxRecDepth 20000
 /-- The route of path 0. -/
 theorem first_route (h) : core.slice.index.SliceIndexRangeToUsizeSlice.index ⟨4#usize⟩ (Array.make 6#usize [0#u64, 3#u64, 9#u64, 5#u64, 0#u64, 0#u64] h).to_slice =
     ok (lit [0#u64, 3#u64, 9#u64, 5#u64]) := by
-  have long : (Array.make 6#usize [0#u64, 3#u64, 9#u64, 5#u64, 0#u64, 0#u64] h).to_slice.val = [0#u64, 3#u64, 9#u64, 5#u64, 0#u64, 0#u64] := rfl
-  unfold core.slice.index.SliceIndexRangeToUsizeSlice.index
-  simp only [Slice.length, long]
-  simp
+  simp [core.slice.index.SliceIndexRangeToUsizeSlice.index, Slice.length, Array.to_slice, Array.make]
   exact Slice.ext _ _ (by rw [lit_val _ rfl]; simp [Slice.from_val])
 
 open Lean Meta Simp in

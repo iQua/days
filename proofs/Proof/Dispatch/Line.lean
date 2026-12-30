@@ -38,6 +38,15 @@ theorem enter_length {time : U64} {l : List Nat × List Seen} {p : image.PacketD
   have fits := spot_le p time l.2
   exact ⟨List.length_insertIdx_of_le_length (even ▸ fits) _, List.length_insertIdx_of_le_length fits _⟩
 
+/-- The ids and what they show keep one length. -/
+theorem line_even {time : U64} : ∀ {ps : List image.PacketDescriptor} {l : List Nat × List Seen}, l.1.length = l.2.length →
+    (line time l ps).1.length = (line time l ps).2.length
+  | [], _, even => even
+  | p :: ps, l, even => by
+    obtain ⟨one, two⟩ := enter_length (time := time) (p := p) even
+    exact line_even (ps := ps) (l := enter time l p) (by omega)
+
+
 /-- The old packets stay and the new ones are there. -/
 theorem line_perm {time : U64} : ∀ {ps : List image.PacketDescriptor} {l : List Nat × List Seen},
     l.1.length = l.2.length → (line time l ps).1.Perm (l.1 ++ ps.map (·.id.val))
@@ -85,7 +94,7 @@ theorem lined {SPRAY : Bool} {node : image.NodeDescriptor} {now : U64} : ∀ (ps
     exact ⟨t, h, table, hostAt, rfl⟩
   | cons p ps more =>
     intro x y t h whole table hostAt inv run apart
-    obtain ⟨_, _, _, _, distinct, _, _, _⟩ := TcpSend.left (p :: ps) whole table hostAt inv run
+    obtain ⟨_, _, _, _, _, distinct, _, _, _⟩ := TcpSend.left (p :: ps) whole table hostAt inv run
     obtain ⟨z, send, rest⟩ := run
     obtain ⟨v, sprayer, w, enter, _, wait, kept, _⟩ := TcpSend.segment send
     obtain ⟨absent, ⟨packets, rfl⟩, inv', after⟩ := SourceTick.entered inv enter

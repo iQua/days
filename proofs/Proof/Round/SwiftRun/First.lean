@@ -44,4 +44,13 @@ evaluation start.out := loaded compiled using [loaded, heap, timers, Lists.stora
 literal start.children := (alloc.vec.Vec.new _ : Children)
 literal start.requests := (alloc.vec.Vec.new _ : Timers)
 
+/-- The serial engine starts in the state returned by the extracted constructor. -/
+theorem start.new_eq : scalar.TransitionState.new compiled .Summary = ok (.Ok start.state) := by
+  have run := start.state_eq
+  unfold Accept.started at run
+  obtain ⟨r, new, same⟩ := Start.bound run
+  cases r with
+  | Err => simp at same
+  | Ok => cases Start.same same; exact new
+
 end DispatchProof.Accept.Swift.Whole

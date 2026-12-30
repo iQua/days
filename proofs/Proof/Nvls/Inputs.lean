@@ -21,9 +21,7 @@ def Declared : Prop :=
     (some key.sources.slice) none false = ok (.Ok ()) ∧
   scenario.compile.admission.key (key.algorithm, key.flow_count) (key.sources, key.sinks)
     key.priority key.traffic = ok (.Ok
-      { issue_order := 0#u32, algorithm := key.algorithm, flow_count := key.flow_count
-        sources := key.sources, sinks := key.sinks, priority := key.priority, traffic := key.traffic
-        «name» := none, after := none, shape := none, chunk := .EqualRemainderLast }) ∧
+      (initialKey key.algorithm key.flow_count key.sources key.sinks key.priority key.traffic)) ∧
   scenario.compile.admission.participants tools raw () = ok (.Ok (),raw) ∧
   Produced p a key (w64 p.total) plan (w32 a.width) (w64 a.rate) ∧
   NvlsSpec.placed (ulist key.sources.val) a.width = true ∧ 0 < a.rate

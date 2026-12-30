@@ -52,8 +52,6 @@ variable {n : Node} {A : Owned} {o : State × State} {g l g' : State} {S : Bool}
 
 /-! ## The handler -/
 
-/-- A token of a queue pair. -/
-def token (k : image.PacketKind) : Bool := match k with | .RocePacingTimer => true | .HpccPacingTimer => true | _ => false
 /-- A notice of a stage. -/
 def notice (k : image.PacketKind) : Bool := match k with | .StageNotify => true | _ => false
 
@@ -102,10 +100,16 @@ theorem pacing_eq (x : State) :
   obtain ⟨p' | _, readL, two⟩ := bound two
   swap
   · cases same two; exact .right
-  refine tick_agree T host (token_agree T _ _ readG readL _ _ rfl rfl) (fun plain => ?_) out _ _ one two
-  obtain ⟨_, here, rfl⟩ := read T.store readG
-  obtain ⟨own, _, bare⟩ := mine _ here plain
-  exact ⟨own, bare⟩
+  obtain ⟨a, here, rfl⟩ := read T.store readG
+  obtain ⟨b, there, rfl⟩ := read T.lstore readL
+  obtain ⟨_, h, C⟩ := (T.held parent.payload.val).copy b there
+  cases here.symm.trans h
+  refine tick_agree T host ?_ (fun plain => have m := mine _ here plain; ⟨m.1, m.2.2⟩) out _ _ one two
+  by_cases idle : b.resident.transmitters = 0
+  · exact C.idle idle
+  cases kind : token a.descriptor.kind
+  · exact absurd ((T.moved _).idle (mine _ here kind).1 b there) idle
+  · exact uncut_plain (token_plain kind) ▸ C.sends idle
 
 /-- The packet of a pacing timer, if it is not the token of a queue pair. The token stays with its sender. -/
 def Carried (g : State) (id : event.PayloadId) (p : Nat) : Prop := p = id.val ∧ ∃ x, packets g p = some x ∧ token x.descriptor.kind = false
@@ -128,10 +132,11 @@ theorem host_pacing_elsewhere {m : Node} {k k' : State} {c' : alloc.vec.Vec even
     (absent : Carried g parent.payload parent.payload.val → packets l parent.payload.val = none)
     (fresh : ∀ y, packets k parent.payload.val = some y → y.resident.transmitters = 0) (out : parent.payload.val ∉ waiting k)
     (bare : Carried g parent.payload parent.payload.val → picked g.spray parent.payload.val = none)
+    (single : ∀ p, SwitchArm.saved g.packets p ≠ 0#u32 → sent (packets g p) = 1)
     (serial : scalar.host.TransitionState.dispatch_host_pacing_timer S g m parent children = ok (.Ok (), g', c))
     (local' : scalar.host.TransitionState.dispatch_host_pacing_timer S k m parent children = ok (.Ok (), k', c')) :
     Part n g' l := by
   have gone : ∀ p, Carried g parent.payload p → packets l p = none := fun p h => by have eq := h.1; subst eq; exact absent h
-  exact (host_pacing_same Q host on fresh out bare serial local').2.keeps P apart share (fun p h y at' => nomatch (gone p h).symm.trans at') gone
+  exact (host_pacing_same Q host on fresh out bare serial local').2.keeps P apart share (fun p h y at' => nomatch (gone p h).symm.trans at') gone single
 
 end LocalProof

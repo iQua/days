@@ -1,3 +1,4 @@
+import Proof.Dispatch.SavedWrites
 import Proof.Dispatch.SwiftRoutes
 
 /-! # The time stamp of a Swift packet that leaves a host
@@ -55,6 +56,7 @@ theorem stamp_header {d d' : image.PacketDescriptor} {node : event.NodeId} {now 
 structure StampLeft (x y : Rust) (p : Nat) (now : U64) : Prop where
   alone : ∃ ps observed, y = { x with packets := ps, observed_packets := observed }
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
+  lengths : SwitchArm.saved y.packets = SwitchArm.saved x.packets
   entry : ∃ e, packets x p = some e ∧
     packets y = (fun q => if q = p then some { e with descriptor := stamped now e.descriptor } else packets x q) ∧
     Restamped x.observed_packets y.observed_packets p (stamped now e.descriptor)
@@ -80,7 +82,7 @@ theorem stamp_left {x y : Rust} {node : event.NodeId} {payload : event.PayloadId
     intro observed kept'
     obtain ⟨kept, view⟩ := write { r with descriptor := stamped now r.descriptor }
       (UScalar.eq_of_val_eq key) (by rw [here]; simp)
-    refine ⟨⟨_, _, rfl⟩, kept, StoreProof.entryOf r, by simp [packets, StoreProof.specOf, here], ?_, kept'⟩
+    refine ⟨⟨_, _, rfl⟩, kept, SwitchArm.saved_put view (by simp [SwitchArm.saved, here]), StoreProof.entryOf r, by simp [packets, StoreProof.specOf, here], ?_, kept'⟩
     funext k
     simp only [packets, StoreProof.specOf, view, StoreSpec.Map.put]
     split <;> rfl

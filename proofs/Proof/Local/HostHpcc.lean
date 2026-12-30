@@ -34,14 +34,14 @@ variable {n : Node} {A : Owned} {o : State × State} {g l : State} {p : Packet} 
   unfold scalar.host.TransitionState.host_hpcc_feedback_arrival
   walk
 
-@[agree] theorem hpcc_expire_agree (T : Twin n A o g l) :
+@[agree] theorem hpcc_expire_agree (T : Twin n A o g l) (token : Uncut g parent.payload) :
     Agree (Step fun a b x y => a = b ∧ Alongside n A o x y)
       (scalar.host.timeout.TransitionState.hpcc_expire g n parent children) (scalar.host.timeout.TransitionState.hpcc_expire l n parent children) := by
   unfold scalar.host.timeout.TransitionState.hpcc_expire
   have := @token_agree n A o
   walk
 
-@[agree] theorem hpcc_timeout_agree (T : Twin n A o g l) :
+@[agree] theorem hpcc_timeout_agree (T : Twin n A o g l) (token : Uncut g parent.payload) :
     Agree (Step fun _ _ x y => Alongside n A o x y)
       (scalar.host.timeout.TransitionState.host_hpcc_timeout g n parent children) (scalar.host.timeout.TransitionState.host_hpcc_timeout l n parent children) := by
   unfold scalar.host.timeout.TransitionState.host_hpcc_timeout
@@ -57,31 +57,29 @@ theorem paces_token {k : image.PacketKind} (h : paces k = true) : token k = true
 /-- A packet with a telemetry record. -/
 def carries (k : image.PacketKind) : Bool := match k with | .HpccData _ | .HpccAck _ | .HpccNack _ => true | _ => false
 
-/-- The handler for a packet of an HPCC pair. -/
-def hears (x : State) (n : Node) (parent : event.Event) (p : Packet) (children : alloc.vec.Vec event.Event) : Result Out := do
-  let r ← scalar.TransitionState.flow x p.flow
-  match r with
-  | .Err e => ok (.Err e, x, children)
-  | .Ok flow => match p.kind with
+/-- The handler for a packet of an HPCC pair, or for any other packet. -/
+def hears (SPRAY : Bool) (n : Node) (parent : event.Event) (p : Packet) (x : State) (flow : image.FlowDescriptor) (children : alloc.vec.Vec event.Event) : Result Out :=
+  match p.kind with
     | .HpccData header => ending flow.target flow n x children (scalar.host.TransitionState.host_hpcc_data_arrival x n parent p header children)
     | .HpccAck header => ending flow.source flow n x children (scalar.host.TransitionState.host_hpcc_feedback_arrival x n parent p header false children)
     | .HpccNack header => ending flow.source flow n x children (scalar.host.TransitionState.host_hpcc_feedback_arrival x n parent p header true children)
-    | _ => ok (.Ok (), x, children)
+    | _ => sorted SPRAY x n parent flow p children
 
 theorem arrival_hpcc {x : State} (plain : x.has_selective_roce = false) : scalar.host.TransitionState.host_remote_arrival true S x n parent children = (do
     let r ← scalar.TransitionState.packet x parent.payload
     match r with
     | .Err e => ok (.Err e, x, children)
-    | .Ok p => if carries p.kind then hears x n parent p children else arrive S x n parent p children) := by
+    | .Ok p => sacked (hears S n parent p) S x n parent p children) := by
   unfold scalar.host.TransitionState.host_remote_arrival
   refine congrArg (Std.bind _) (funext fun r => ?_)
   obtain ⟨⟨id, flow, size, ecn, kind⟩⟩ | e := r
   swap
   · forms
-  forms
-  rw [plain]
-  forms
-  cases kind <;> simp only [carries, Bool.false_eq_true, ite_false, ite_true] <;> first | (unfold arrive plainly ending; peel) | (unfold hears ending; peel)
+  change Std.bind (ok (core.ops.control_flow.ControlFlow.Continue _)) _ = _
+  rw [bind_ok]
+  change (if x.has_selective_roce = true then _ else _) = _
+  rw [ite_eq_right (plain ▸ Bool.false_ne_true)]
+  peels hears sorted plainly ending
 
 theorem timeout_hpcc (x : State) :
     scalar.host.timeout.TransitionState.host_retransmission_timeout true S false x n parent children = (do
@@ -102,11 +100,14 @@ theorem Twin.alone (T : Twin n A o g l) (which : Chosen n g) (alone : g.has_sele
   | false => rfl
   | true => exact nomatch alone.symm.trans (which.flag here)
 
-theorem hears_agree (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (out : p.id.val ∉ waiting l) (on : false = o.1.spray.isSome) :
-    Agree (Step fun _ _ x y => Alongside n A o x y) (hears g n parent p children) (hears l n parent p children) := by
+theorem hears_agree {w : image.FlowDescriptor} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (here : packets l p.id.val ≠ none) (out : p.id.val ∉ waiting l) (key : p.id = parent.payload)
+    (on : false = o.1.spray.isSome) (bare : control p.kind = true → picked g.spray p.id.val = none) (look : scalar.TransitionState.flow g p.flow = ok (.Ok w)) :
+    Agree (Step fun _ _ x y => Alongside n A o x y) (hears false n parent p g w children) (hears false n parent p l w children) := by
+  have usual := sorted_agree (children := children) T host mine here out key on nofun bare look
   obtain ⟨id, flow, size, ecn, kind⟩ := p
   unfold hears ending
-  cases kind <;> walk
+  cases kind
+  all_goals first | exact usual | (clear usual look bare; walk)
 
 /-- **A packet arrives at a host in a run with HPCC.** -/
 theorem remote_arrival_hpcc (T : Twin n A o g l) (host : n.kind = .Host) (mine : A parent.payload.val) (out : parent.payload.val ∉ waiting l) (which : Chosen n g)
@@ -127,14 +128,12 @@ theorem remote_arrival_hpcc (T : Twin n A o g l) (host : n.kind = .Host) (mine :
   have mine' : A y.descriptor.id.val := key ▸ mine
   have out' : y.descriptor.id.val ∉ waiting l := key ▸ out
   have here' : packets l y.descriptor.id.val ≠ none := by rw [key]; exact fun gone => nomatch here.symm.trans gone
-  dsimp only
-  split
-  · exact hears_agree T host mine' out' on
-  · exact arrive_agree T host mine' here' out' key on nofun (key ▸ plain y here)
+  exact sacked_agree T host mine' here' out' on fun _ look => hears_agree T host mine' here' out' key on (key ▸ plain y here) look
 
 /-- If the serial engine has a packet of the kind `f` for the payload, the worker has a packet for it. Then both engines answer in the same way whether the packet is of this kind. -/
-theorem kinds_agree {f : image.PacketKind → Bool} (T : Twin n A o g l) (known : ∀ x, packets g parent.payload.val = some x → f x.descriptor.kind = true → packets l parent.payload.val ≠ none) :
-    Agree (fun a b => a.any (f ·.descriptor.kind) = b.any (f ·.descriptor.kind))
+theorem kinds_agree {f : image.PacketKind → Bool} (T : Twin n A o g l) (blind : ∀ h h', f (.RoceTrimmed h) = f (.RoceData h')) (known : ∀ x, packets g parent.payload.val = some x → f x.descriptor.kind = true → packets l parent.payload.val ≠ none) :
+    Agree (fun a b => a.any (f ·.descriptor.kind) = b.any (f ·.descriptor.kind) ∧
+        (b.any (f ·.descriptor.kind) = true → ∀ x, packets g parent.payload.val = some x → f x.descriptor.kind = true))
       (packet_store.PacketStore.get scalar.ResidentPacket.Insts.Days_executorPacket_storeResident scalar.ResidentPacket.Insts.CoreMarkerCopy g.packets parent.payload)
       (packet_store.PacketStore.get scalar.ResidentPacket.Insts.Days_executorPacket_storeResident scalar.ResidentPacket.Insts.CoreMarkerCopy l.packets parent.payload) := by
   intro a b one two
@@ -142,20 +141,17 @@ theorem kinds_agree {f : image.PacketKind → Bool} (T : Twin n A o g l) (known 
   cases same ((StoreProof.store_get _ _ StoreProof.payloadOf StoreProof.reads _ T.lstore _).symm.trans two)
   clear one two
   have copy := (T.held parent.payload.val).copy
-  simp only [packets, StoreProof.specOf, StoreProof.storeView_eq] at copy known
+  simp only [packets, StoreProof.specOf, StoreProof.storeView_eq] at copy known ⊢
   generalize StoreProof.storeMap _ g.packets _ = a at *
   generalize StoreProof.storeMap _ l.packets _ = b at *
   rcases b with _ | b
   · rcases a with _ | a
-    · rfl
+    · exact ⟨rfl, nofun⟩
     · have no : f a.descriptor.kind ≠ true := fun h => known _ rfl h rfl
-      simpa using no
+      exact ⟨by simpa using no, nofun⟩
   · obtain ⟨_, h, C⟩ := copy _ rfl
     obtain ⟨a, rfl, rfl⟩ := Option.map_eq_some_iff.mp h
-    obtain ⟨_, eq, _⟩ := C.near
-    have kind := congrArg image.PacketDescriptor.kind eq
-    simp only [StoreProof.entryOf] at kind
-    simp only [Option.any_some, kind]
+    exact ⟨(C.kind blind).symm, fun is x here => by cases here; exact (C.kind blind).symm.trans is⟩
 
 /-- **A retransmission timer expires at a host in a run with HPCC.** `known`: the worker has the timer token of a pair if the serial engine has it. -/
 theorem timeout_hpcc_agree (T : Twin n A o g l) (host : n.kind = .Host) (which : Chosen n g) (alone : g.has_selective_roce = false)
@@ -167,9 +163,15 @@ theorem timeout_hpcc_agree (T : Twin n A o g l) (host : n.kind = .Host) (which :
   rw [alone, T.alone which alone]
   simp only [Bool.false_eq_true, ite_false]
   rw [timeout_hpcc, timeout_hpcc]
-  refine Agree.call (fun a b x y => And.intro (kinds_agree T (fun x h is => known x h (paces_token is)) a b x y) (kinds_agree T (fun x h is => known x h is) a b x y)) ?_
-  intro a b ⟨pace, tok⟩
+  refine Agree.call (fun a b x y => And.intro (kinds_agree T (fun _ _ => rfl) (fun x h is => known x h (paces_token is)) a b x y) (kinds_agree T (fun _ _ => rfl) (fun x h is => known x h is) a b x y)) ?_
+  intro a b ⟨⟨pace, paced⟩, tok, tokened⟩
   rw [pace, tok]
-  walk
+  split
+  · have token : Uncut g parent.payload := fun x here => token_plain (paces_token (paced ‹_› x here))
+    walk
+  split
+  · have token : Uncut g parent.payload := fun x here => token_plain (tokened ‹_› x here)
+    walk
+  · walk
 
 end LocalProof

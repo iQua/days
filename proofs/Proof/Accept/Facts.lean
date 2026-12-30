@@ -1,5 +1,6 @@
 import Proof.Accept.Evaluate
 import Proof.Accept.Accepted
+import Proof.Dispatch.ImageWitness
 
 /-! # The premises that need the same proof for every image
 
@@ -37,8 +38,8 @@ theorem allocated_of {im : Start.Image} (made : ∀ q ∈ im.initial_packets.val
 
 /-- `Unstarted`, for an image where no TCP sender has a stage that has not started. -/
 theorem unstarted_of {im : Start.Image} (each : ∀ s ∈ im.host_states.val, ∀ p ∈ s.generators.val.zip s.stages.val, ∀ stage, p.2 = some stage →
-    stage.activated = false → ∀ t, p.1.kind ≠ .Tcp t) : Unstarted im :=
-  fun s ms _ _ t stage one two off kind => absurd kind (each s ms _ (paired one two) stage rfl off t)
+    stage.activated = false → ∀ t, p.1.kind = .Tcp t → ∃ acks, validate.tcp.unreleased p.1 t acks = ok (.Ok ())) : Unstarted im :=
+  fun s ms _ _ t stage one two off kind => each s ms _ (paired one two) stage rfl off t kind
 
 theorem scheduled_of {p : event.PayloadId} {owner : event.NodeId} {nodes next emitted : U64} (above : owner.val ≤ p.val) (some' : nodes.val ≠ 0)
     (grid : (p.val - owner.val) % nodes.val = 0) (below : (p.val - owner.val) / nodes.val < next.val) (new : emitted.val ≤ (p.val - owner.val) / nodes.val) :
@@ -52,14 +53,19 @@ theorem scheduled_of {p : event.PayloadId} {owner : event.NodeId} {nodes next em
   simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, div, bind_ok]
   rw [ite_eq_right (by rw [ge_iff_le, UScalar.le_equiv, quotient, offset]; omega), ite_eq_right (by rw [UScalar.lt_equiv, quotient, offset]; omega)]
 
-/-- `Attempted`, for an image where no TCP sender waits. -/
+/-- `Attempted`, for an image where each TCP sender that waits has a stage that has not started. -/
 theorem attempted_of {im : Start.Image} (some' : im.nodes.val.length ≠ 0) (each : ∀ d ∈ im.nodes.val, d.kind = .Host → ∀ s,
-    im.host_states.val[d.state_slot.val]? = some s → ∀ g ∈ s.generators.val, (∃ t, g.kind = .Tcp t) → g.next_emission.status ≠ .Blocked ∧
+    im.host_states.val[d.state_slot.val]? = some s → ∀ g ∈ s.generators.val, (∃ t, g.kind = .Tcp t) →
       (g.next_emission.status = .Scheduled → let p := g.next_emission.payload.val; d.id.val ≤ p ∧ (p - d.id.val) % im.nodes.val.length = 0 ∧
-        (p - d.id.val) / im.nodes.val.length < s.next_payload_seq.val ∧ g.packets_emitted.val ≤ (p - d.id.val) / im.nodes.val.length)) : Attempted im := by
+        (p - d.id.val) / im.nodes.val.length < s.next_payload_seq.val ∧ g.packets_emitted.val ≤ (p - d.id.val) / im.nodes.val.length))
+    (waits : ∀ s ∈ im.host_states.val, s.generators.val.zipIdx.Forall fun p => (∃ t, p.1.kind = .Tcp t) → p.1.next_emission.status = .Blocked →
+      ∃ stage, s.stages.val[p.2]? = some (some stage) ∧ stage.activated = false) : Attempted im := by
   intro d md host s at' i g t there kind nodes eq
-  obtain ⟨awake, first⟩ := each d md host s at' g (List.mem_of_getElem? there) ⟨t, kind⟩
-  refine ⟨fun is => ?_, fun is => absurd is awake⟩
+  have first := each d md host s at' g (List.mem_of_getElem? there) ⟨t, kind⟩
+  refine ⟨fun is => ?_, fun is started => ?_⟩
+  rotate_left
+  · obtain ⟨stage, own, off⟩ := List.forall_iff_forall_mem.mp (waits s (List.mem_of_getElem? at')) (g, i) (List.mem_zipIdx_iff_getElem?.mpr there) ⟨t, kind⟩ is
+    exact absurd (started stage own) (by simp [off])
   obtain ⟨above, grid, below, new⟩ := first is
   exact scheduled_of above (eq ▸ some') (eq ▸ grid) (eq ▸ below) (eq ▸ new)
 
@@ -84,13 +90,13 @@ theorem rested_of {im : Start.Image} (each : ∀ s ∈ im.host_states.val, ∀ p
 
 theorem awake_of {im : Start.Image} (each : ∀ s ∈ im.host_states.val, ∀ p ∈ s.generators.val.zip s.stages.val, ∀ stage, p.2 = some stage →
     stage.activated = false → ((∃ r, p.1.kind = .Roce r) ∨ ∃ q, p.1.kind = .Hpcc q) → ∀ q ∈ im.initial_packets.val,
-      (image.PacketKind.is_data q.kind = ok true ∨ image.PacketKind.is_feedback q.kind = ok true) → p.1.flow ≠ q.flow) : Awake im := by
+      (image.PacketKind.travels_forward q.kind = ok true ∨ image.PacketKind.is_feedback q.kind = ok true) → p.1.flow ≠ q.flow) : Awake im := by
   intro q mq moves s ms i g stage at' there flow
   unfold validate.senders.awake
   have free (pair : (∃ r, g.kind = .Roce r) ∨ ∃ x, g.kind = .Hpcc x) : ∀ t, stage = some t → t.activated = true := fun t is => by
     by_contra off
     exact each s ms _ (paired at' there) t is (by simpa using off) pair q mq moves flow
-  obtain ⟨data, one⟩ : ∃ b, image.PacketKind.is_data q.kind = ok b := by cases q.kind <;> exact ⟨_, rfl⟩
+  obtain ⟨data, one⟩ : ∃ b, image.PacketKind.travels_forward q.kind = ok b := ⟨_, HostArm.travels_forward _⟩
   obtain ⟨feedback, two⟩ : ∃ b, image.PacketKind.is_feedback q.kind = ok b := by cases q.kind <;> exact ⟨_, rfl⟩
   simp only [one, two, bind_ok]
   cases stage with
@@ -199,17 +205,38 @@ theorem ticked : Ticked compiled := by
     event.NodeId.Insts.CoreCmpPartialEqNodeId.eq, core.cmp.impls.PartialEqU64.eq]
 theorem unstarted : Unstarted compiled := by
   refine unstarted_of ?_
-  pairs; look []
+  pairs
+  look [] <;> (repeat' with_reducible apply And.intro) <;> first
+    | (exact ⟨⟨0#u64, 0#u64, 0#u64, 0#u64⟩, by compute⟩)
+    | skip
 theorem attempted : Attempted compiled := by
-  refine attempted_of ?_ ?_ <;> look []
+  refine attempted_of ?_ ?_ ?_ <;> look [List.zipIdx_cons, List.zipIdx_nil, List.Forall]
 theorem recorded : Recorded compiled := by
   unfold Recorded
   look []
   try compute
 theorem plain : Plain compiled := by
   unfold Plain
-  look [HostArm.receiversOf]
+  look [HostArm.receiversOf, HostArm.tcpRows]
   try compute [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]
+theorem kept : Kept compiled := by
+  first
+    | (unfold Kept; look []; done)
+    | (unfold Kept
+       each []
+       all_goals
+         intro state has
+         first
+           | (cases has; done)
+           | (obtain rfl := Option.some.inj has
+              each []
+              all_goals sender_found (⟨rfl, false, _, rfl, rfl⟩)))
+theorem own_origins : Local compiled := by
+  unfold Local
+  look [event.NodeId.Insts.CoreCmpPartialEqNodeId.eq]
+theorem crossed {via : Wiring.Choices} : Crossed compiled via := by
+  intro e me far
+  exact absurd far (by revert e; look [])
 theorem replied : Replied compiled := by unfold Replied; look []
 theorem shaped : Shaped compiled := by
   intro s ms
@@ -226,7 +253,7 @@ theorem rested : Rested compiled := by
 theorem awake : Awake compiled := by
   refine awake_of ?_
   pairs
-  look [image.PacketKind.is_data, image.PacketKind.is_feedback]
+  look [HostArm.travels_forward, HostArm.forward, HostArm.kindOf, image.PacketKind.is_feedback]
 theorem depending : Depending compiled := by
   refine depending_of ?_
   look [List.Forall, parents_none, parents_one, localRead, sourceOf, senderOf, staged, feeder]
@@ -245,9 +272,9 @@ theorem tokened : Start.Tokened compiled := by
   try compute
 theorem hears : Hears compiled := by
   refine hears_of ?_ ?_
-  · look [List.Forall, answering, HostArm.receiversOf, HostArm.recorded]
+  · look [List.Forall, answering, HostArm.receiversOf, HostArm.tcpRows, HostArm.recorded]
     try compute
-  · each [answering, HostArm.receiversOf, HostArm.recorded, List.map_cons, List.map_nil]
+  · each [answering, HostArm.receiversOf, HostArm.tcpRows, HostArm.recorded, List.map_cons, List.map_nil]
     all_goals sender_found (⟨rfl, false, _, rfl, rfl⟩)
 theorem alone : ∃ used, validate.hpcc.alone compiled = ok (.Ok used) := by
   refine ⟨?used, ?run⟩
@@ -311,6 +338,14 @@ theorem two_indices {P : Usize → Prop} (a : P 0#usize) (b : P 1#usize) (i : Us
   · exact (UScalar.eq_of_val_eq (by simpa using h) : i = 0#usize) ▸ a
   · exact (UScalar.eq_of_val_eq (by simpa using h) : i = 1#usize) ▸ b
 
+theorem four_indices {P : Usize → Prop} (a : P 0#usize) (b : P 1#usize) (c : P 2#usize) (d : P 3#usize) (i : Usize) (inside : i.val < 4) : P i := by
+  have : i.val = 0 ∨ i.val = 1 ∨ i.val = 2 ∨ i.val = 3 := by omega
+  rcases this with h | h | h | h
+  · exact (UScalar.eq_of_val_eq (by simpa using h) : i = 0#usize) ▸ a
+  · exact (UScalar.eq_of_val_eq (by simpa using h) : i = 1#usize) ▸ b
+  · exact (UScalar.eq_of_val_eq (by simpa using h) : i = 2#usize) ▸ c
+  · exact (UScalar.eq_of_val_eq (by simpa using h) : i = 3#usize) ▸ d
+
 set_option hygiene false in
 /-- The returns of the checks that read the whole image. The argument is the number of the LPs. -/
 macro "table_premises" count:term : command => `(
@@ -352,20 +387,61 @@ theorem sends : Sends compiled := by
       | done
       | refine one_index ?_
         exact ⟨_, by compute <;> rfl⟩
-      | refine two_indices ?_ ?_ <;> exact ⟨_, by compute <;> rfl⟩)
+      | refine two_indices ?_ ?_ <;> exact ⟨_, by compute <;> rfl⟩
+      | refine four_indices ?_ ?_ ?_ ?_ <;> exact ⟨_, by compute <;> rfl⟩)
 
 set_option hygiene false in
-/-- The notes of `packets::check` and `packets::senders`, for an image without a spray plan. -/
-macro "notes_premise" : command => `(
-theorem noted : ∃ last, Noted compiled last := by
-  refine ⟨?last, Unit, Unit, Unit, answers _ _ (.Ok ()), answers _ _ (alloc.vec.Vec.new _), (), (), ?first, by simp [compiled], ?one, ?two⟩
+/-- The return of the check of the links. -/
+macro "links_premise" : command => `(
+theorem links_ok : validate.structure.links compiled.nodes.deref compiled.links.deref = ok (.Ok ()) := by compute)
+
+set_option hygiene false in
+/-- The returns of the checks of trimming and of marking at departure, for an image in which no port trims. -/
+macro "untrimmed_premise" : command => `(
+theorem untrimmed : image.SimulationImage.trim_config compiled = ok none := by
+  compute [core.slice.Slice.first, core.option.Option.Insts.CoreOpsTry_traitTry.branch,
+    core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual]
+theorem trimmed : ∃ config, Trimmed compiled config :=
+  ⟨none, .off untrimmed (by look [] <;> compute) (by compute [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]) (by look [])⟩
+theorem queued : Queued compiled := .none (by look [Trims.settings]))
+
+set_option hygiene false in
+/-- The returns of `sack::validate`, for an image without SACK. -/
+macro "unsacked_premise" : command => `(
+theorem sacked : Sacked compiled :=
+  .off (by look [PortRows.Sacks]) ⟨Unit, Unit, answers _ _ (.Ok ()), answers _ _ (.Ok ()), (), (), ⟨⟨[]⟩, ⟨[]⟩, ⟨[]⟩, ⟨[]⟩, by compute, by compute [answers, alloc.collections.btree.map.BTreeMap.is_empty]⟩⟩ (by compute)
+    ⟨⟨[]⟩, ⟨[]⟩, ⟨[]⟩, by compute⟩)
+
+set_option hygiene false in
+/-- The rows of PLB, for an image without PLB. -/
+macro "unlabelled_premise" : command => `(
+theorem labelled : Labelled compiled := .off (by intro plan is; look [] at is <;> (subst is; look [])))
+
+set_option hygiene false in
+/-- All of these, for an image that neither trims nor has SACK or PLB. -/
+macro "options_premise" : command => `(
+links_premise
+untrimmed_premise
+unsacked_premise
+unlabelled_premise)
+
+set_option hygiene false in
+/-- The first two loops of the notes, for an image without a spray plan: the cases `one` and `two`. -/
+macro "note_loops" : tactic => `(tactic| (
   case one =>
-    compute [answers, reads, token, ownToken, HostArm.sprays, HostArm.needsChoice, HostArm.forward, image.PacketKind.is_data, reader, wayOf, senderOf, staged, computes, HostArm.receiversOf, no_links, noting, Notes.put, note, leastAt,
+    compute [answers, reads, token, ownToken, HostArm.sprays, HostArm.needsChoice, HostArm.forward, image.PacketKind.is_data, reader, wayOf, senderOf, staged, computes, HostArm.receiversOf, HostArm.tcpRows, no_links, noting, Notes.put, note, leastAt,
       imagePath]
     rfl
   case two =>
-    compute [answers, reads, replyBytes, hasData, HostArm.receiversOf, HostArm.recorded, HostArm.forward, image.PacketKind.is_data, noting,
+    compute [answers, reads, replyBytes, hasData, HostArm.receiversOf, HostArm.tcpRows, HostArm.recorded, HostArm.forward, image.PacketKind.is_data, noting,
       Notes.put, note, leastAt, lit_sat, lit_max, lit_sum]
-    rfl)
+    rfl))
+
+set_option hygiene false in
+/-- The notes of the three loops, for an image without a spray plan. The third runs only in an image that trims. -/
+macro "notes_premise" : command => `(
+theorem noted : ∃ last, Noted compiled last := by
+  refine ⟨?last, Unit, Unit, Unit, answers _ _ (.Ok ()), answers _ _ (alloc.vec.Vec.new _), (), (), ?first, ?last, none, by simp [compiled], ?one, ?two, untrimmed, rfl⟩
+  note_loops)
 
 end DispatchProof.Accept

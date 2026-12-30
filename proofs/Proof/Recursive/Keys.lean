@@ -25,7 +25,8 @@ theorem stageKey_injective {a b : Edge} (h : p.fits = true)
   obtain ⟨_,ar,_,aj⟩ := mem_edges.mp ha
   obtain ⟨_,br,_,bj⟩ := mem_edges.mp hb
   simp only [stageKey, DependencySpec.recursivePosition] at eq
-  injection eq with _ _ pos
+  injection eq with _ _ place
+  injection place with pos
   injection pos with ph _ r j
   have rank := congrArg (fun x : U32 => x.val) r
   have step := congrArg (fun x : U32 => x.val) j

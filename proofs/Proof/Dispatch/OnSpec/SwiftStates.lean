@@ -24,11 +24,12 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {h : model.TransitionHan
 theorem Healthy.start {im : image.SimulationImage} (bound : Start.Bound im)
     (valid : ∀ s ∈ im.host_states.val, ∀ r ∈ (receiversOf s).swift, RingInv r) {s₀ : image.HostState} {st : RoleState Rows .host} (inS : s₀ ∈ im.host_states.val)
     (rings : st.privateState.rest.state.swift_receivers = s₀.swift_receivers)
-    (tcp : st.privateState.rest.state.tcp_receivers = s₀.tcp_receivers) : Healthy im ⟨id, .host, slot⟩ st := by
+    (tcp : receiverSide st.privateState.rest.state.tcp_receivers = receiverSide s₀.tcp_receivers) :
+    Healthy im ⟨id, .host, slot⟩ st := by
   refine ⟨?_, ?_⟩
   · unfold Rings receiversOf
     rw [rings]; exact fun r mem => ⟨valid s₀ inS r mem, s₀, inS, r, mem, rfl⟩
-  · rw [tcp]; exact heard bound s₀ inS
+  · exact (heard bound s₀ inS).congr tcp
 
 /-- **In every state of a run with Swift, each host is in a good state.** -/
 theorem healthy {im : image.SimulationImage} {mode : scalar.ObservationMode} {c : Containers HeapT M A}
@@ -52,8 +53,8 @@ theorem healthy {im : image.SimulationImage} {mode : scalar.ObservationMode} {c 
         simp only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp host).2] at this
         exact ⟨_, List.getElem?_eq_getElem inside', this⟩
       have same : (before.localState ⟨id, .host, slot⟩).privateState.rest.state.swift_receivers = s₀.swift_receivers ∧
-          (before.localState ⟨id, .host, slot⟩).privateState.rest.state.tcp_receivers = s₀.tcp_receivers := by
-        rw [state, copy.1]; exact ⟨rfl, rfl⟩
+          receiverSide (before.localState ⟨id, .host, slot⟩).privateState.rest.state.tcp_receivers = receiverSide s₀.tcp_receivers := by
+        rw [state, copy.1]; exact ⟨rfl, receiverSide_withoutOptions _⟩
       exact Healthy.start bound valid (List.mem_of_getElem? first) same.1 same.2
   · intro f mem old
     obtain ⟨member, h, a, mark, seq, rows, req, parent, branch, called, _⟩ := run.loop.called f mem

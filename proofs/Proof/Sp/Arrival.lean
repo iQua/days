@@ -103,7 +103,7 @@ theorem arrive_plain (lanes : pfc.order.Lane K) (ctrl : pfc.reception.Controller
     ∃ count : U64, count.val = (values w).length ∧
     ∃ out b' pending' drops' w',
       scalar.queue.arrive lanes ctrl ops e slot p.2 p.1 none pol cap seed
-        b ⟨none, link, busy⟩ pending drops w (.At i) = ok (out, b', pending', drops', w') ∧
+        b ⟨none, link, busy⟩ pending drops w (.At i) none = ok (out, b', pending', drops', w') ∧
       b'.order = none ∧
       Arrived e pending drops b.bytes p.2.size_bytes.val link.isSome busy (values w) (.At i)
         (decision pol cap count b.bytes p.2 seed e slot)
@@ -135,7 +135,7 @@ theorem arrive_monitored (line : Line ops values) (w : Q) (valid : t.val ≠ [])
     ∃ count : U64, count.val = (values w).length ∧
     ∃ priority h out b' pending' drops' w', priority.val = (traffic hop p).priority ∧
       scalar.queue.arrive lanes ctrl ops e 0#u64 p.2 p.1 l pol cap seed b
-        ⟨some sets, link, busy⟩ pending drops w (.At i) = ok (out, b', pending', drops', w') ∧
+        ⟨some sets, link, busy⟩ pending drops w (.At i) none = ok (out, b', pending', drops', w') ∧
       AdmissionView contents b cursor (xs.map (traffic hop)) m link busy pending drops e l
         priority h (traffic hop p) (verdict e.target (decision pol cap count b.bytes p.2 seed e 0#u64))
         (out, b', pending', drops') ∧

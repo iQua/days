@@ -38,12 +38,18 @@ structure Lanes (im : Image) : Prop where
   tokens : ∀ e ∈ im.initial_events.val, Brings e → ∀ q ∈ im.initial_packets.val, q.id = e.payload →
     kindOf q.kind ≠ .rocePacingTimer
 
+variable (h : Imports bits im c net)
+
+include h in
+/-- The model sees an uncut packet with the kind that it has in the image. -/
+theorem Imports.kind {q : Packet} (mem : q ∈ imported im) (uncut : kindOf q.kind ≠ .roceTrimmed) :
+    (net.packetIdentity q.id.val).kind = kindOf q.kind := by
+  rw [h.packets q mem, originalOf_intact uncut]; rfl
+
 /-- The packet of an arrival is stored. -/
 theorem arrival_stored {e : FelProof.Live.Raw} {q : Packet} (me : e ∈ im.initial_events.val) (comes : Brings e)
     (mem : q ∈ im.initial_packets.val) (id : q.id = e.payload) : q ∈ imported im :=
   placed_import mem (id ▸ brought_placed me comes)
-
-variable (h : Imports bits im c net)
 
 include h in
 /-- **An arrival outside the network is on its course.** -/
@@ -53,8 +59,10 @@ theorem Lanes.course (lanes : Lanes im) (ids : (im.flows.val.map (·.id.val)).No
       (kindOf q.kind).deliveryLane ≠ some .service → e.target.val ∈ Wiring.courseOf net im via q.id.val := by
   intro e me comes q mem id lane
   have inside := arrival_stored me comes mem id
-  have kind : (net.packetIdentity q.id.val).kind = kindOf q.kind := by rw [h.packets q inside]; rfl
+  have uncut : kindOf q.kind ≠ .roceTrimmed := fun cut => lane (by rw [cut]; rfl)
+  have kind := h.kind inside uncut
   cases k : kindOf q.kind with
+  | roceTrimmed => simp [k, PacketKind.deliveryLane] at lane
   | data => simp [k, PacketKind.deliveryLane] at lane
   | feedback => simp [k, PacketKind.deliveryLane] at lane
   | rocePacingTimer => exact absurd k (lanes.tokens e me comes q mem id)
@@ -67,7 +75,7 @@ theorem Lanes.course (lanes : Lanes im) (ids : (im.flows.val.map (·.id.val)).No
       cases raw : q.kind <;> simp_all [kindOf])
     have ends := (Check.notice check).2
     have next := Wiring.notice (via := via) (by simpa [slice_val] using ids) (by simpa [slice_val] using mf)
-      (by rw [h.packets q inside]; exact (congrArg UScalar.val flow).symm) (kind.trans k) (flow_apart apart)
+      (by rw [h.packets q inside, originalOf_intact uncut]; exact (congrArg UScalar.val flow).symm) (kind.trans k) (flow_apart apart)
     rw [ends]
     obtain ⟨before, after, eq⟩ := next
     rw [← show _ = Wiring.courseOf net im via q.id.val from eq.symm]; simp
@@ -90,10 +98,11 @@ theorem Lanes.begins (lanes : Lanes im) {A X Y : Type} {d : Driver A X Y} {t : T
     (Wiring.courseOf net im via e.payload.val).head? = some e.target.val
   rw [← id]
   have inside := arrival_stored me (.inr raw) mq id
-  have kind : (net.packetIdentity q.id.val).kind = .data := by rw [h.packets q inside]; exact data
+  have uncut : kindOf q.kind ≠ .roceTrimmed := by rw [data]; decide
+  have kind := (h.kind inside uncut).trans data
   refine ⟨kind, ?_⟩
   rw [Wiring.origin tabled decoded (by simpa [slice_val] using mf)
-    (by rw [h.packets q inside]; exact (congrArg UScalar.val flow).symm) (by rw [kind]; rfl), source]
+    (by rw [h.packets q inside, originalOf_intact uncut]; exact (congrArg UScalar.val flow).symm) (by rw [kind]; rfl), source]
   simp [kind]
 
 /-! ## The packets of pending timers -/
@@ -123,9 +132,7 @@ theorem booked_packet {b : Event} (mem : b ∈ net.initialEvents) (books : Books
   have raw := timer.mp kind
   obtain ⟨q, mq, id, token | ⟨clean, plain⟩⟩ := claims e me raw
   · change Deferred (net.packetIdentity e.payload.val).kind at deferred
-    rw [← id, h.packets q (carried_stored mq (.inl token))] at deferred
-    change Deferred (kindOf q.kind) at deferred
-    rw [token] at deferred; rcases deferred with d | d <;> cases d
+    rw [← id, h.kind (carried_stored mq (.inl token)) (by rw [token]; decide), token] at deferred; rcases deferred with d | d <;> cases d
   · exact ⟨q, mq, congrArg UScalar.val id, clean, plain⟩
 
 include h claims in
@@ -137,9 +144,8 @@ theorem Imports.paces : ∀ b ∈ net.initialEvents, b.kind = .pacingTimer →
   obtain ⟨e, me, rfl⟩ := List.mem_map.mp mem
   obtain ⟨q, mq, id, is⟩ := claims e me (timer.mp kind)
   change (net.packetIdentity e.payload.val).kind = _ ∨ Deferred (net.packetIdentity e.payload.val).kind
-  rw [← id, h.packets q (carried_stored mq (is.imp_right (·.2)))]
+  rw [← id, h.kind (carried_stored mq (is.imp_right (·.2))) (by rcases is with k | ⟨_, k | k⟩ <;> rw [k] <;> decide)]
   exact is.imp (fun token => token) fun ⟨_, plain⟩ => by
-    change Deferred (kindOf q.kind)
     rcases plain with kind | kind <;> rw [kind] <;> simp [kindOf, Deferred]
 
 variable {mode : scalar.ObservationMode} {x : State}
@@ -162,12 +168,12 @@ include h claims in
 /-- **The second half of `Stage.start`'s `blank`**: no LP has a record of a booked packet. -/
 theorem Starts.unrecorded (start : Starts im mode x) (tabled : Tabled im)
     (ids : (im.initial_packets.val.map (·.id.val)).Nodup) {m : NodeDescriptor} {p : Nat}
-    (has : HostArm.held x m p ≠ none) : ∀ b ∈ net.initialEvents, Books net b → b.payload ≠ p := by
+    (has : HostArm.held x m p ≠ (none, none)) : ∀ b ∈ net.initialEvents, Books net b → b.payload ≠ p := by
   intro b mem books same'
   obtain ⟨q, mq, id, _, plain⟩ := booked_packet h claims mem books
   obtain ⟨r, mr, id', tele⟩ := start.recorded tabled has
   obtain rfl := List.inj_on_of_nodup_map ids mq mr (id.trans (same'.trans id'.symm))
-  rcases plain with kind | kind <;> simp [telemetry, kind] at tele
+  rcases plain with kind | kind <;> simp [telemetry, optioned, kind] at tele
 
 end Timers
 

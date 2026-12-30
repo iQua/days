@@ -82,11 +82,13 @@ theorem valued_ok {α : Type} {r : Result α} {a d : α} (run : r = ok a) : valu
 
 private theorem pfc_shown (q : image.SwitchQueueState) : image.SwitchQueueState.pfc_state q = ok (pfcOf q.pfc) := by
   unfold image.SwitchQueueState.pfc_state image.SwitchLinkControl.pfc_in
-  rcases q.pfc with _ | (_ | _ | _ | _ | _) <;> rfl
+  rcases q.pfc with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _ | _, _, _⟩) <;>
+    first | rfl | simp [core.option.Option.as_deref, core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref, pfcOf, creditOf]
 
 private theorem grants_shown (q : image.SwitchQueueState) : image.SwitchQueueState.credit_state q = ok (creditOf q.pfc) := by
   unfold image.SwitchQueueState.credit_state image.SwitchLinkControl.credit_in
-  rcases q.pfc with _ | (_ | _ | _ | _ | _) <;> rfl
+  rcases q.pfc with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _ | _, _, _⟩) <;>
+    first | rfl | simp [core.option.Option.as_deref, core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref, pfcOf, creditOf]
 
 /-! ## PFC -/
 

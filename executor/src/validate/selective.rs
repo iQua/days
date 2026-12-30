@@ -350,12 +350,25 @@ pub(super) fn packet(
     generator: &FlowGeneratorState,
     selective: &RoceSelectiveSenderState,
     peer: &RoceSelectiveReceiverState,
+    trim: Option<crate::trim::TrimConfig>,
 ) -> Result<(), qp::PacketRefusal> {
     let FlowGeneratorKind::Roce(sender) = &generator.kind else {
         return Err(qp::PacketRefusal::Inconsistent);
     };
     let pacer = &sender.pacer;
     match packet.kind {
+        PacketKind::RoceTrimmed(header) => {
+            let Some(config) = trim else {
+                return Err(qp::PacketRefusal::Inconsistent);
+            };
+            if header.psn >= pacer.total_bytes
+                || header.psn % pacer.mtu_bytes != 0
+                || header.psn / pacer.mtu_bytes >= selective.high_ord
+                || packet.size_bytes != config.size_bytes.min(pacer.total_bytes - header.psn)
+            {
+                return Err(qp::PacketRefusal::Inconsistent);
+            }
+        }
         PacketKind::RoceData(header) => {
             if !valid_data_packet(
                 pacer.mtu_bytes,
@@ -400,7 +413,15 @@ pub(super) fn packet(
             if packet.size_bytes != peer.ack_size_bytes {
                 return Err(qp::PacketRefusal::ReplySize(peer.ack_size_bytes));
             }
+            let from_trim = header.reason != crate::RoceNackReason::Missing;
             if header.acknowledgment >= pacer.total_bytes
+                || (header.retransmission && !from_trim)
+                || (from_trim
+                    && (trim.is_none()
+                        || u64::from(header.acknowledged_bytes)
+                            != pacer
+                                .mtu_bytes
+                                .min(pacer.total_bytes - header.acknowledgment)))
                 || header.acknowledgment % pacer.mtu_bytes != 0
                 || header.acknowledgment / pacer.mtu_bytes >= selective.high_ord
             {

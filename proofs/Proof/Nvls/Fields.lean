@@ -18,7 +18,10 @@ def forImport (s : Identity) : NvlsProof.Stage :=
     group_size := s.group_size, declared_total_bytes := s.declared_total_bytes
     rank := s.rank, phase := s.phase, step := s.step
     chunk_policy := s.chunk_policy, channel_policy := s.channel_policy
-    chunk_offset_bytes := s.chunk_offset_bytes, chunk_bytes := s.chunk_bytes }
+    chunk_offset_bytes := s.chunk_offset_bytes, chunk_bytes := s.chunk_bytes
+    rendezvous := s.rendezvous.map fun tag =>
+      { task := tag.task, slots := tag.slots, consumes := tag.consumes
+        connection := tag.connection, chunk := tag.chunk } }
 
 def Written {T : Type} (II : scenario.compile.identities.Ids T) (ids : T)
     (p : Profile) (a : Rail) (stamp : Stamp) (e : Action) (f : Flow) (w : Waits)
@@ -29,7 +32,7 @@ def Written {T : Type} (II : scenario.compile.identities.Ids T) (ids : T)
         (word64 (p.duration a e.index)) ∧
     c.local = w.1 ∧ c.inbound = w.2.1 ∧ c.inbound_predecessor_bytes = w.2.2
   else ∃ s i, f.collective = some s ∧
-    scenario.compile.identities.record II ids s j = ok (.Ok (i,d),out) ∧
+    scenario.compile.identities.record II ids s none j = ok (.Ok (i,d),out) ∧
     forImport i = stageOf p stamp.collective_id (word32 a.width) e ∧
     s.local = w.1 ∧ s.inbound = w.2.1 ∧ s.inbound_predecessor_bytes = w.2.2
 

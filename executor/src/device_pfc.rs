@@ -290,7 +290,7 @@ pub(crate) fn image_has_credit(image: &SimulationImage) -> bool {
         || packets_return_credit(&image.initial_packets)
 }
 
-fn hosts_have_credit(hosts: &[crate::HostState]) -> bool {
+pub(crate) fn hosts_have_credit(hosts: &[crate::HostState]) -> bool {
     let mut host = 0;
     while host < hosts.len() {
         if hosts[host].credit_state().is_some() {
@@ -301,7 +301,7 @@ fn hosts_have_credit(hosts: &[crate::HostState]) -> bool {
     false
 }
 
-fn switches_have_credit(switches: &[crate::SwitchState]) -> bool {
+pub(crate) fn switches_have_credit(switches: &[crate::SwitchState]) -> bool {
     let mut switch = 0;
     while switch < switches.len() {
         if queues_have_credit(&switches[switch].queues) {

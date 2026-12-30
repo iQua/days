@@ -54,6 +54,7 @@ fn exchange(ranks: &[u64], root_ns: u64) -> Workload {
                 uniform_floor: false,
                 seeded: Some(seeded),
                 issue_ordinal: Some(i as u64),
+                rendezvous: None,
             })
         };
         w.operations.push(Operation {

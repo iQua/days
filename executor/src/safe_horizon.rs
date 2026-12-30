@@ -65,6 +65,7 @@ pub fn run_scalar_rounds(
 }
 
 /// Runs the single-threaded safe-horizon executor with explicit observation retention.
+/// For Full observation with trimming, use [`crate::run_scalar_with_observations`] or the CPU engine.
 pub fn run_scalar_rounds_with_observations(
     image: &SimulationImage,
     exclusive_horizon_ns: Option<u64>,
@@ -180,6 +181,14 @@ impl<'image> RoundExecutor<'image> {
         image: &'image SimulationImage,
         observation_mode: ObservationMode,
     ) -> Result<Self, ExecutionError> {
+        // Draining a downstream LP first can give the original packet size
+        // to the trimmed header's completion in the shared packet table.
+        if observation_mode == ObservationMode::Full && image.trim_config().is_some() {
+            return Err(ExecutionError::InvalidCpuConfig(
+                "Scalar rounds do not support trimming with Full observation. \
+                 Use run_scalar_with_observations or the CPU engine instead.",
+            ));
+        }
         let hpcc_enabled = crate::scalar::image_has_hpcc(image);
         let transitions = TransitionState::new(image, observation_mode)?;
         let mut futures = (0..image.nodes.len())
@@ -379,7 +388,9 @@ impl<'image> RoundExecutor<'image> {
         exclusive_horizon_ns: u128,
         children: &mut Vec<Event>,
     ) -> Result<DrainedLp, ExecutionError> {
-        if self.transitions.has_swift() {
+        if self.transitions.has_swift() && self.transitions.has_spray() {
+            self.drain_lp_inner::<false, true, true>(lp_slot, exclusive_horizon_ns, children)
+        } else if self.transitions.has_swift() {
             self.drain_lp_inner::<false, false, true>(lp_slot, exclusive_horizon_ns, children)
         } else if self.hpcc_enabled {
             self.drain_lp_inner::<true, false, false>(lp_slot, exclusive_horizon_ns, children)

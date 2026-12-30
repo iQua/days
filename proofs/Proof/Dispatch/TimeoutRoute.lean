@@ -131,11 +131,11 @@ theorem dispatched {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor
 theorem token_timeouts {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type}
     {d : Driver A Rust Y}
     {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
-    {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)}
+    {fix : Fixed Facts SideRecords (Option spray.DecodedPath)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image)
-    (distinct : ∀ p, (course p).Nodup)
+    (distinct : ∀ p, (course p).Nodup) (validTokens : Tokens image net)
     (routes : Routes d .HostRetransmissionTimeout
       (scalar.host.timeout.TransitionState.dispatch_host_retransmission_timeout HPCC SPRAY))
     (tokens : ∀ {x s} {a : Raw}, reached x s → project fix.marks a ∈ s.pending →
@@ -151,7 +151,7 @@ theorem token_timeouts {image : SimulationImage (family (Role Kept))} {HPCC SPRA
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (Alarms image (Renews (tokenFlow image) anyQp)) fix.marks .HostRetransmissionTimeout := by
-  refine queue_pair_timeouts owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real _ ran => ?_) listed spares run
+  refine queue_pair_timeouts owned ids oracle distinct validTokens (fun {x _ _ _ _ _ _} there live due real _ ran => ?_) listed spares run
     buf held rest'
   obtain ⟨blank, empty, ran⟩ := routes ran
   obtain ⟨e, stored, token⟩ := tokens there live.1 due

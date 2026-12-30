@@ -162,7 +162,7 @@ theorem ack_result :
   rw [← graph_eq] at safety rounds
   obtain ⟨ids, oracle, det, targets, _, desc, obs⟩ := safety
   have init : InitialMachine probeImage source := by
-    refine ⟨by decide, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_, validStart.2.1⟩
+    refine ⟨by decide, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_, validStart.2.1, trivial⟩
     intro n hn
     rcases List.mem_cons.mp hn with rfl | ht
     · exact ⟨rfl, rfl⟩

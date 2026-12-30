@@ -55,9 +55,14 @@ theorem stored_cursors {idf : SKey → Nat} {p : TreeSpec.Profile} {stamp : Stam
 shared by the checked type linker, and the integer fields are copied exactly. -/
 def forImport (s : days_executor.image.CollectiveStageIdentity) :
     RustTrees.image.CollectiveStageIdentity :=
-  ⟨s.collective_id, s.algorithm, s.channel, s.group_size, s.declared_total_bytes,
-    s.rank, s.phase, s.step, s.chunk_policy, s.channel_policy,
-    s.chunk_offset_bytes, s.chunk_bytes⟩
+  { collective_id := s.collective_id, algorithm := s.algorithm, channel := s.channel
+    group_size := s.group_size, declared_total_bytes := s.declared_total_bytes
+    rank := s.rank, phase := s.phase, step := s.step
+    chunk_policy := s.chunk_policy, channel_policy := s.channel_policy
+    chunk_offset_bytes := s.chunk_offset_bytes, chunk_bytes := s.chunk_bytes
+    rendezvous := s.rendezvous.map fun tag =>
+      { task := tag.task, slots := tag.slots, consumes := tag.consumes
+        connection := tag.connection, chunk := tag.chunk } }
 
 open TreeSpec RustTrees
 variable {idf : SKey → Nat} {p : Profile} {stamp : Stamp} {e : Edge} {w : Waits}

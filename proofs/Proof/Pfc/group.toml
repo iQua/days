@@ -39,6 +39,7 @@ checks = [
 ]
 
 results = [
+  "PfcControl.Validated.Forecast.tcp_covers",
   "PfcControl.step_other_priority",
   "PfcControl.step_controller_mem",
   "PfcControl.step_strict",

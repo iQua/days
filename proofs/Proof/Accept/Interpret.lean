@@ -51,8 +51,8 @@ theorem whole_vec {T : Type} (v : alloc.vec.Vec T) : (⟨lit v.val⟩ : alloc.ve
   rw [this]
 theorem switch_again (h : image.SwitchState) (small : Nat.ble h.queues.val.length 4294967295 = true) :
     image.SwitchState.Insts.CoreCloneClone.clone h =
-    ok { h with queues := ⟨lit (h.queues.val.map fun q => { q with queue := again q.queue })⟩ } := by
-  have all : ∀ q, image.SwitchQueueState.Insts.CoreCloneClone.clone q = ok { q with queue := again q.queue } := by
+    ok { h with queues := ⟨lit (h.queues.val.map fun q => { q with queue := again q.queue, pfc := q.pfc.map Cloned.copiedControl })⟩ } := by
+  have all : ∀ q, image.SwitchQueueState.Insts.CoreCloneClone.clone q = ok { q with queue := again q.queue, pfc := q.pfc.map Cloned.copiedControl } := by
     intro q
     obtain ⟨r, run, _⟩ := Cloned.queue q
     rw [run]
@@ -71,7 +71,7 @@ theorem hosts_again (l : List image.HostState) (small : Nat.ble l.length 4294967
 theorem switches_again (l : List image.SwitchState) (small : Nat.ble l.length 4294967295 = true)
     (each : (l.all fun h => Nat.ble h.queues.val.length 4294967295) = true) :
     alloc.vec.CloneVec.clone image.SwitchState.Insts.CoreCloneClone ⟨lit l⟩ =
-      ok ⟨lit (l.map fun h => { h with queues := ⟨lit (h.queues.val.map fun q => { q with queue := again q.queue })⟩ })⟩ :=
+      ok ⟨lit (l.map fun h => { h with queues := ⟨lit (h.queues.val.map fun q => { q with queue := again q.queue, pfc := q.pfc.map Cloned.copiedControl })⟩ })⟩ :=
   vec_again _ _ l (fun h mem => switch_again h (List.all_eq_true.mp each h mem)) small
 
 theorem fits_max (n : ℕ) (small : Nat.ble n 4294967295 = true) : (n ≤ Usize.max) = True := by

@@ -27,7 +27,7 @@ theorem key_iff (n : U64) (xs ys : alloc.vec.Vec U64) (pr : U8)
     (t : scenario.compile.TrafficKey) (k : Key) :
     scenario.compile.admission.key (.TreeAllReduce,n) (xs,ys) pr t = ok (.Ok k) ↔
     ∃ S, t.termination = .Bytes S ∧
-      k = ⟨0#u32,.TreeAllReduce,n,xs,ys,pr,t,none,none,none,.EqualRemainderLast⟩ := by
+      k = initialKey .TreeAllReduce n xs ys pr t := by
   exact Sources.key_iff rfl n xs ys pr t k
 
 theorem participants_iff (sound : ToolsOk TI t H) (complete : ToolsAnswer TI t H)

@@ -30,7 +30,8 @@ theorem key_refines (stamp : Stamp) (e : Edge) (hr : r.val = e.rank) (hj : j.val
     ∃ key, scenario.compile.recursive.key stamp e.gather r j = ok key ∧
       KeyIs stamp key (recursivePosition e) := by
   obtain ⟨pos, eq, spec⟩ := position_refines e hr hj
-  exact ⟨_, by simp only [scenario.compile.recursive.key, eq, bind_ok], pos, rfl, spec⟩
+  exact ⟨_, by simp only [scenario.compile.recursive.key, scenario.compile.stages.Stamp.message,
+      scenario.compile.stages.Stamp.key, eq, bind_ok], pos, rfl, spec⟩
 
 /-- Reverse the stride order only in the gather. Both subtractions and
 the increment preceding the length shift are in range. -/

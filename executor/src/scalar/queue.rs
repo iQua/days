@@ -58,6 +58,12 @@ pub(in crate::scalar) fn decide(
         crate::DropMarkPolicy::TailDrop => {
             taildrop_action(capacity, waiting, bytes, packet.size_bytes, parent.target)
         }
+        crate::DropMarkPolicy::EcnRampAtDeparture(ramp) => Ok(
+            match crate::mark_point::arriving(ramp, bytes, packet.size_bytes) {
+                crate::ecn_ramp::EcnRampAction::Drop => QueueAdmissionAction::Drop,
+                _ => QueueAdmissionAction::Enqueue,
+            },
+        ),
         crate::DropMarkPolicy::EcnRamp(ramp) => Ok(ecn_ramp_action(
             ramp,
             bytes,
@@ -90,6 +96,7 @@ pub(in crate::scalar) fn arrive<K: order::Lane, C: reception::Controllers>(
     dropped: &mut u64,
     waiting: &mut impl Waiting,
     place: Place,
+    decided: Option<QueueAdmissionAction>,
 ) -> Result<egress::Admission, ExecutionError> {
     let count = waiting.count();
     let bytes = *buffer.bytes;
@@ -105,13 +112,20 @@ pub(in crate::scalar) fn arrive<K: order::Lane, C: reception::Controllers>(
         dropped,
         #[inline(always)]
         move || {
+            if let Some(action) = decided {
+                return Ok(action);
+            }
             decide(
                 policy, capacity, count, bytes, packet, seed, parent, queue_id,
             )
         },
     );
     // Pass the result through unchanged: rebuilding it copies the threshold record.
-    if let Ok(egress::Admission { kept: true, .. }) = &admission {
+    if let Ok(egress::Admission {
+        choice: Some(QueueAdmissionAction::Enqueue | QueueAdmissionAction::Mark),
+        ..
+    }) = &admission
+    {
         match place {
             Place::Tail => waiting.append(parent.payload),
             Place::At(position) => waiting.put(position, parent.payload),
@@ -154,7 +168,10 @@ pub(in crate::scalar) fn aqm_record(
     action: QueueAdmissionAction,
 ) -> AqmTransitionRecord {
     let (ecn_after, action) = match action {
-        QueueAdmissionAction::Enqueue => (packet.ecn_marked, AqmTransitionAction::Enqueue),
+        QueueAdmissionAction::Enqueue | QueueAdmissionAction::High => {
+            (packet.ecn_marked, AqmTransitionAction::Enqueue)
+        }
+        QueueAdmissionAction::Trim => (packet.ecn_marked, AqmTransitionAction::Trim),
         QueueAdmissionAction::Mark => (true, AqmTransitionAction::Mark),
         QueueAdmissionAction::Drop => (packet.ecn_marked, AqmTransitionAction::Drop),
     };
@@ -162,7 +179,7 @@ pub(in crate::scalar) fn aqm_record(
         key: parent.key,
         node: parent.target,
         queue_id,
-        payload: parent.payload,
+        payload: packet.id,
         queued_bytes_before: bytes,
         packet_size_bytes: packet.size_bytes,
         ecn_before: packet.ecn_marked,
@@ -170,4 +187,77 @@ pub(in crate::scalar) fn aqm_record(
         policy,
         action,
     }
+}
+
+/// Decide once on intact data. Only an overflow needs the static sender profile.
+#[inline(never)]
+pub(super) fn trim(
+    img: &SimulationImage,
+    queue: &mut crate::SwitchQueueState,
+    parent: Event,
+    packet: PacketDescriptor,
+    bytes: u64,
+    queue_id: u64,
+    packets: &mut PacketStore<ResidentPacket>,
+) -> Result<QueueAdmissionAction, ExecutionError> {
+    use crate::ecn_ramp::EcnRampAction;
+    use crate::trim::{TrimArrival, TrimOutcome, arrive, trimmed_header};
+    let Some(port) = crate::SwitchLinkControl::trim_mut(&mut queue.pfc) else {
+        return Err(ExecutionError::InvalidSchedulerState(parent.target));
+    };
+    let flow = image_flow(img, packet.flow)?;
+    let arrival = if packet.kind.is_data() {
+        let decision = match decide(
+            &queue.drop_mark,
+            queue.queue_capacity_packets,
+            queue.queue.len() as u64,
+            bytes,
+            packet,
+            img.seed,
+            parent,
+            queue_id,
+        )? {
+            QueueAdmissionAction::Enqueue => EcnRampAction::Enqueue,
+            QueueAdmissionAction::Mark => EcnRampAction::Mark,
+            QueueAdmissionAction::Drop => EcnRampAction::Drop,
+            _ => return Err(ExecutionError::InvalidSchedulerState(parent.target)),
+        };
+        let trimmable = matches!(decision, EcnRampAction::Drop)
+            && matches!(packet.kind, PacketKind::RoceData(_))
+            && super::selective::find_sender(
+                &img.host_states[img.nodes[flow.source.0 as usize].state_slot as usize]
+                    .roce_selective,
+                flow.id,
+            )
+            .is_some();
+        TrimArrival::Data {
+            decision,
+            trimmable,
+        }
+    } else if matches!(packet.kind, PacketKind::RoceTrimmed(_)) {
+        TrimArrival::Trimmed
+    } else {
+        TrimArrival::Control
+    };
+    Ok(match arrive(port, packet.id, packet.size_bytes, arrival) {
+        TrimOutcome::Queued => QueueAdmissionAction::Enqueue,
+        TrimOutcome::Marked => QueueAdmissionAction::Mark,
+        TrimOutcome::Dropped => QueueAdmissionAction::Drop,
+        TrimOutcome::High => QueueAdmissionAction::High,
+        TrimOutcome::Trimmed { size_bytes } => {
+            let (PacketKind::RoceData(data), Some(link)) = (packet.kind, queue.egress_link) else {
+                return Err(ExecutionError::InvalidSchedulerState(parent.target));
+            };
+            let last_hop = img.links[link.0 as usize].target == flow.target;
+            let Some(resident) = packets.get_mut(&packet.id) else {
+                return Err(ExecutionError::UnknownPacket(packet.id));
+            };
+            if resident.transmitters != 0 {
+                resident.before_trim = packet.size_bytes as u32;
+            }
+            resident.descriptor.kind = PacketKind::RoceTrimmed(trimmed_header(data, last_hop));
+            resident.descriptor.size_bytes = size_bytes;
+            QueueAdmissionAction::Trim
+        }
+    })
 }

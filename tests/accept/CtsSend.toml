@@ -1,0 +1,38 @@
+# One message of two chunks of 1,000 bytes. The receiver grants each chunk, and it has room for one chunk,
+# so it grants the second one after it has copied the first one.
+seed = 7
+edges = [[0, 1]]
+hosts = [0, 1]
+duration = 0.0001
+
+[switch]
+port_rate = 8000000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 500
+
+[[collective]]
+collective_type = "SendRecv"
+flow_type = "TCP"
+priority = 0
+flow_count = 2
+sources = [0, 1]
+
+[collective.rendezvous]
+slots = 1
+chunk_bytes = 1000
+cts_bytes = 64
+cts_priority = 0
+consume_ns = 50
+
+[collective.traffic]
+initial_delay = 0.0
+size = 2000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"

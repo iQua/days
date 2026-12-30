@@ -110,19 +110,19 @@ theorem swift_steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} 
 
 section
 open Start
-variable {c : Containers HeapT M A} {d : Driver A Rust Y} {sides : Sides} {im : image.SimulationImage} {x final : Rust}
+variable {SPRAY TRIM : Bool} {c : Containers HeapT M A} {d : Driver A Rust Y} {sides : Sides} {im : image.SimulationImage} {x final : Rust}
   {log : List (Visit HeapT M Rust)}
 
 /-- **Every step of the shipped run with Swift is the step of its specification.** The
-    run is the one of `first_swift_run`. -/
-theorem swift_run_on_spec [Ord M] (p : SwiftApproved im) (checks : Checked im) {mode : scalar.ObservationMode} (start : Start.Starts im mode x)
-    {t : DispatchProof.Tables d (Start.first false false c d sides im x log).setting.image}
-    (o : Driven (Start.first false false c d sides im x log).setting t) {q last : Queue HeapT M} {before after : MachineState Rows} {y : Y} {frames : List (Frame Rows)}
-    (init : InitialMachine (Start.first false false c d sides im x log).setting.image before)
-    (run : let r := (Start.first false false c d sides im x log).setting
+    run is the one of `first_swift_run`, including labelled routes and packet trimming. -/
+theorem swift_run_on_spec [Ord M] (p : SwiftApproved SPRAY im) (checks : Checked im) {mode : scalar.ObservationMode} (start : Start.Starts im mode x)
+    {t : DispatchProof.Tables d (Start.first false SPRAY TRIM c d sides im x log).setting.image}
+    (o : Driven (Start.first false SPRAY TRIM c d sides im x log).setting t) {q last : Queue HeapT M} {before after : MachineState Rows} {y : Y} {frames : List (Frame Rows)}
+    (init : InitialMachine (Start.first false SPRAY TRIM c d sides im x log).setting.image before)
+    (run : let r := (Start.first false SPRAY TRIM c d sides im x log).setting
       Execution c d r.image (pinned (Dispatched (swiftBodies r)) origin) r.shape q before x y last final log frames after) :
-    ∀ f ∈ frames, Numbered (SwiftOnSpec (Start.first false false c d sides im x log).setting) f :=
-  swift_steps_on_spec (r := (Start.first false false c d sides im x log).setting) p.toPassed p.bound checks runImage_listed rfl rfl rfl start run
+    ∀ f ∈ frames, Numbered (SwiftOnSpec (Start.first false SPRAY TRIM c d sides im x log).setting) f :=
+  swift_steps_on_spec (r := (Start.first false SPRAY TRIM c d sides im x log).setting) p.toPassed p.bound checks runImage_listed rfl rfl rfl start run
     (swift_stands p checks.toHostsStart start init o run)
 
 end

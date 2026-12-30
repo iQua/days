@@ -15,7 +15,7 @@ open Model Completion SwitchArm HostArm Assembly
 
 variable {net : image.SimulationImage} {id slot : Nat} {input : RoleState Rows .host} {a : Raw} {mark : Bool} {seq : Nat}
 
-/-- **What feedback does at a queue pair**: `o` is what the pair at `place` does, `carried` the telemetry that the packet has collected,
+/-- **What feedback does at a queue pair**: `o` is what the pair at `place` does, `carried` holds its telemetry and options,
     and `after` the host after the step of the pair. The reply can cancel a timeout, and the host can wake its transmitter. -/
 def PairPlans (net : image.SimulationImage) (content : Sent) (carried : Carried) (a : Raw) (input : RoleState Rows .host)
     (plan : Plan HostArm.Kept) (timer : Option ArmedTimer) : Prop :=
@@ -23,7 +23,7 @@ def PairPlans (net : image.SimulationImage) (content : Sent) (carried : Carried)
   ∃ (packet : image.PacketDescriptor) (place : Usize) (g : image.FlowGeneratorState) (o : Reaction) (port : Option image.HostPfcState)
     (after : HostArm.Kept) (token : Option event.PayloadId) (first : Plan HostArm.Kept),
     Brings content a packet ∧ k.state.generators.val[place.val]? = some g ∧ g.flow = packet.flow ∧
-    PairAnswers net packet (carried a.payload.val a.target.val) k.state.roce_selective k.state.pfc g a o ∧
+    PairAnswers net packet (carried a.payload.val a.target.val).1 k.state.roce_selective k.state.pfc g a o ∧
     Left g.flow k.state.roce_selective o.toRenewal ∧ LinkStep net (k.state.generators.val.set place.val o.generator) none none o.link port ∧
     after = { k with state := { k.state with
       generators := k.state.generators.set place o.generator, pfc := port, roce_selective := o.selective } } ∧
@@ -152,7 +152,9 @@ theorem pair_plans {content : Sent} {carried : Carried} {hears : Hears} {plan : 
   have pair := QueuePair.of_reply step
   have table := follows_table starts
   have up := quiet _ brings feedback _ _ at' own pair
-  obtain ⟨does, left⟩ := (old.senders.stands at' pair up).answers own (fun n ends size total fixed => now.edge told brings at' own ends fixed) step
+  have intact : kindOf packet.kind ≠ .roceTrimmed := by rw [feedback]; simp
+  obtain ⟨does, left⟩ := (old.senders.stands at' pair up).answers own
+    (fun n ends size total fixed => now.edge told brings at' own intact ends fixed) step
   obtain ⟨class', waited, port, prio, waits, seated, rfl⟩ := placed
   rw [show input.privateState.rest.net = net from now.occurs.image, ← own] at prio
   have linked : LinkStep net (input.privateState.rest.state.generators.val.set place.val o.generator) none none o.link port :=

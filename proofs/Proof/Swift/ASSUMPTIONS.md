@@ -8,7 +8,8 @@ inverted-denominator discrepancy). The unit is the shipped Swift protocol
 module ([swift.rs](../../../executor/src/swift.rs)) and its validator
 ([validate/swift.rs](../../../executor/src/validate/swift.rs)), extracted
 directly from `days-executor` through Charon and Aeneas with no external
-stubs. [Registration](group.toml) lists all audited results.
+stubs. [Registration](group.toml) lists all audited results. The optional
+[PLB](../Plb/ASSUMPTIONS.md) sender uses the Swift step and adds a path label.
 
 ## What the caller supplies
 
@@ -22,7 +23,9 @@ stubs. [Registration](group.toml) lists all audited results.
   `SwiftSpec.validSenderState`, `SwiftSpec.validReceiverConfig`,
   `SwiftSpec.validReceiverState`, `SenderInv`, `RingInv`, zeroed inactive
   ring slots, and exact pending timer counts (`ticks`, `rto_total`,
-  `rto_at_deadline`, `drain_total`, `drain_at_head`). `state_spec` and
+  `rto_at_deadline`, `drain_total`, `drain_at_head`). `receiver_ack_cadence`
+  derives one ACK per packet and a zero count since the last ACK for every
+  accepted Swift receiver, including imported state. `state_spec` and
   `first_stands` ([State.lean](State.lean)) conclude that every Swift sender
   in the first state of a run stands (`Stands`). No Swift sender waits for
   a stage of a collective, because `scalar::stage::opening` has no way to
@@ -126,6 +129,14 @@ stubs. [Registration](group.toml) lists all audited results.
   of the sender. `feedback_spec` needs the scale table of the sender. It
   gives the row of the trace, except for the two measured values in it, the
   RTT and the fabric delay. The two are the ones of `on_feedback`.
+- **Feedback for PLB ([Plb](Plb.lean)).** `reply_frontier` gives a
+  nondecreasing byte frontier after a successful feedback step.
+  `plb_event_refines` needs that ordering, the sender invariant and its
+  matching scale table. It proves the exact condition for an event, the
+  newly acknowledged packet count, the updated smoothed delay, and the
+  pre-update target and effective window. `plb_window_bound` discharges
+  the arithmetic bound. [Feedback](../Plb/Feedback.lean) composes the
+  result with the Swift reply and PLB counter step.
 - **The retransmission timer (`Spec.lean`, `Sender.lean`, `Send.lean`).**
   The timer of a sender runs exactly while something is on its way
   (`onItsWay`: `snd_una < next_psn`). It starts with the first packet that
@@ -191,12 +202,12 @@ LeanGuard's existing checkers interact with Swift traffic:
   with the frame that follows in the same nanosecond, a drain, a window
   below one packet with the frame at the turn after the gap, and the table
   of 130 entries. The test also changes one value, and the check then fails.
-  No LeanGuard checker reads the rows of Swift, so this is the only check of
-  the specification against real runs.
-- **Planted errors (`proofs/mutate-swift.sh`).** Six changes of the Rust,
-  one at a time, must each break the named theorem: a delay at the target,
-  the two RTT guards, the cut after a loss, the gap of a window of exactly
-  one packet, and the test whether something is on its way.
+  The PLB witness uses the same Swift reply capture. The PLB replay
+  consumes a Swift sample to check the round decision and packet paths.
+- **Planted errors (`proofs/mutate-swift.sh`).** The named theorems cover
+  the delay tie, two RTT guards, the cut after a loss, the gap of a window
+  of exactly one packet and the test for outstanding data. The PLB cases
+  remove the stale guard and read the previous smoothed delay.
 - **Backends and boundaries.** CPU-1, CPU-16, Metal, and CUDA
   implementations are verified by complete-state byte-identity tests
   against Scalar across ordinary runs, Full mode, intermediate cuts, and

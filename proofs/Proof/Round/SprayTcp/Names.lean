@@ -38,7 +38,7 @@ theorem links_is : compiled.links = vec links := rfl
 theorem channels_is : compiled.channels = vec channels := rfl
 theorem events_is : compiled.initial_events = vec events := rfl
 theorem spray_is : compiled.spray = some
-  { config := { mode := .Permute , entropy_count := #0, saturated_pct := #0, hold_ns := #0 }, fabric := { kind := .Rail , param_a := #2, param_b := #2, host_switch := list![#0, #1], host_uplink := list![#0, #1], host_downlink := list![#2, #5], link_a := list![#3, #4, #6, #7], link_b := list![#8, #9, #10, #11], link_c := list![], link_d := list![] }, flows := list![{ flow_key := #8877935141253032688, routed := true, src_slot := #0, dst_slot := #1, send_ordinal := #0, feedback := #none }], packet_choices := list![] } := rfl
+  { config := { mode := .Permute , entropy_count := #0, saturated_pct := #0, hold_ns := #0 }, fabric := { kind := .Rail , param_a := #2, param_b := #2, host_switch := list![#0, #1], host_uplink := list![#0, #1], host_downlink := list![#2, #5], link_a := list![#3, #4, #6, #7], link_b := list![#8, #9, #10, #11], link_c := list![], link_d := list![] }, flows := list![{ flow_key := #8877935141253032688, src_slot := #0, dst_slot := #1, send_ordinal := #0, feedback := #none, plb := #none }], packet_choices := list![] } := rfl
 theorem joins_is : compiled.stage_joins = vec [] := rfl
 theorem streams_is : compiled.stage_streams = slice [] := rfl
 

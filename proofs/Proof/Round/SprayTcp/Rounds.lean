@@ -24,6 +24,10 @@ namespace DispatchProof.Accept.SprayTcp.Whole
 
 /-! ## The workers at the start -/
 
+/-- The hosts and switch ports start with empty SACK reply tables. -/
+theorem ordered_is : SackOrdered compiled := by
+  look [SackOrdered, LocalProof.hostRows, LocalProof.portRows, HostArm.optionsOf, SwitchArm.optionsOf]
+
 /-- The packets of an LP: the first packet is at its source. -/
 def given (n : image.NodeDescriptor) : List image.PacketDescriptor := if n.id.val = 0 then packets else []
 
@@ -67,7 +71,8 @@ theorem handed {left : Nat → Prop} : Handed compiled left given none' fun n =>
     have : imported compiled = packets := by look [imported, Start.placed, arriving, hostWire, switchWire, isTcpData, port]
     rw [this]; unfold given at here; split at here <;> [exact here; cases here]
   waits := by
-    have : ∀ n ∈ compiled.nodes.val, waitsAt compiled n = [] := by look [waitsAt, lined, home]
+    have : ∀ n ∈ compiled.nodes.val, waitsAt compiled n = [] := by
+      look [waitsAt, lined, Completion.waitingPackets, Completion.high, home]
     intro n mem q here
     rw [this n mem] at here; cases here
   reason n _ p here := by
@@ -89,8 +94,10 @@ theorem handed {left : Nat → Prop} : Handed compiled left given none' fun n =>
     rw [mem] at kind; rcases kind with kind | kind | kind <;> cases kind
   hosts _ _ _ _ no := no.elim
   segments := by
+    have plain : ∀ f, sacked compiled f = false := RoundProof.Opening.unsacked (by look [image.TcpReceivers.sack])
     have : ∀ n ∈ compiled.nodes.val, n.kind = .Host → given n = seeds compiled n := by
-      look [given, seeds, isTcpData, owns, LocalProof.hosts, fits]
+      simp only [seeds, seeding, plain, Bool.not_false, Bool.and_true]
+      look [given, isTcpData, owns, LocalProof.hosts, fits]
     intro n mem kind
     rw [lit_val _ (by unfold given; split <;> rfl)]
     exact this n mem kind
@@ -117,7 +124,14 @@ noncomputable def sender : Seat := ⟨{ second.state with packets := second.hand
 def choice : scalar.SprayPacketEntry := ⟨0#u64, 0#u32⟩
 
 /-- The message to the switch port. It has the packet and its path choice. -/
-def message : Mail := ⟨arrival, ⟨0#u64, 0#u64, 1000#u64, false, .TcpData ⟨0#u64, 0#u64, false⟩⟩, some choice, none⟩
+def message : Mail where
+  event := arrival
+  packet := {
+    id := 0#u64, flow := 0#u64, size_bytes := 1000#u64, ecn_marked := false,
+    kind := .TcpData { sequence := 0#u64, sent_time_ns := 0#u64, retransmission := false } }
+  choice := some choice
+  record := none
+  option := none
 
 /-- The worker of the host has this choice when it hands the packet over. -/
 theorem host_choice : some choice = LocalProof.picked second.state.spray 0 := by
@@ -137,11 +151,13 @@ theorem before_round (n : image.NodeDescriptor) : (Opening.seated m (canonicaliz
 /-- **The host with the sender handles its two events before the horizon**, and sends one message. -/
 theorem host_turns : Turns m false true false 101 (fun _ => False) one.node ⟨local0, [FelProof.Live.project m one.event]⟩ ([] ++ ([message] ++ [])) (sender m) := by
   refine .turn (a := one.event) (y := ⟨first.state, [FelProof.Live.project m two.event, FelProof.Live.project m timer]⟩) (by decide)
-    ⟨first.after, first.after, none, one.node, one.children.val, rfl,
-      ⟨⟨one.handler, first.children, one.target_eq, ⟨_, first.shown_eq⟩, rfl⟩, fun _ h => absurd h List.not_mem_nil⟩, .inr ⟨id, rfl, rfl⟩, ?_, ?_⟩
+    ⟨first.after, first.after, first.state, none, one.node, one.children.val, rfl,
+      ⟨⟨one.handler, first.children, one.target_eq, ⟨_, first.shown_eq⟩, rfl⟩, fun _ h => absurd h List.not_mem_nil⟩,
+      .inr ⟨id, rfl, rfl⟩, ?_, .nil _, ?_⟩
     (.turn (a := two.event) (y := sender m) (by decide)
-      ⟨second.after, second.after, none, two.node, two.children.val, rfl,
-        ⟨⟨two.handler, second.children, two.target_eq, ⟨_, second.shown_eq⟩, rfl⟩, fun f h => by rw [List.mem_singleton.mp h]; rfl⟩, .inr ⟨id, rfl, rfl⟩, ?_, ?_⟩
+      ⟨second.after, second.after, (sender m).state, none, two.node, two.children.val, rfl,
+        ⟨⟨two.handler, second.children, two.target_eq, ⟨_, second.shown_eq⟩, rfl⟩, fun f h => by rw [List.mem_singleton.mp h]; rfl⟩,
+        .inr ⟨id, rfl, rfl⟩, ?_, .keep rfl rfl (.nil _), ?_⟩
       (.over ?_))
   · have : (one.children.val.filter fun b => b.target ≠ one.node.id) = [] := by rw [first_children]; rfl
     rw [this]; exact .nil _
@@ -227,7 +243,7 @@ theorem one_round : ∃ w, Rounds m false true compiled.nodes.val none' (some 10
     · have quiet := quiet_turns m zero
       rw [start'] at quiet
       simp only [y, fs, ite_eq_right zero]
-      have flag' : RoundProof.flag true (x n).state = false := by
+      have flag' : RoundProof.flag false (x n).state = false := by
         rw [states]
         rw [all_nodes] at mem
         simp only [List.mem_cons, List.not_mem_nil, or_false] at mem
@@ -240,7 +256,8 @@ theorem one_round : ∃ w, Rounds m false true compiled.nodes.val none' (some 10
       generalize x port3 = s at a b
       cases s; simp only at a b; subst a; subst b; rfl
     rw [at3]
-    exact ⟨[], local3, .refl _, .nil _, [choice], chosen3, .refl _, .cons (RoundCode.picks chosen3_eq) (.nil _), .cons puts (.nil _)⟩
+    exact ⟨[], local3, [], local3, .refl _, .nil _, .refl _, .nil _,
+      [choice], chosen3, .refl _, .cons (RoundCode.picks chosen3_eq) (.nil _), .cons puts (.nil _)⟩
   · intro t mem
     rw [lit_val _ rfl] at mem
     cases Option.some.inj (List.mem_singleton.mp mem)
@@ -280,7 +297,7 @@ theorem spray_multicore :
   obtain ⟨w, rounds⟩ := one_round r.c.marks
   obtain ⟨calls, memory⟩ := ran (marking compiled start.state log)
   let _ : Ord FelProof.Live.Lists.L := ⟨fun _ _ => .eq⟩
-  obtain ⟨after, point, whole⟩ := accepted_multicore accepts new (checks.driven accepts) (checks.agree accepts) rfl
+  obtain ⟨after, point, whole⟩ := accepted_multicore accepts ordered_is new (checks.driven accepts) (checks.agree accepts) rfl
     (started_up (HPCC := false) (SPRAY := true) (SWIFT := false) (horizon := 500#u64) (log := log) started start.out_eq)
     calls memory starts handed (fun t cut => by cases cut; decide) (delay := some 101#u64) (stop := 500#u128) (by rw [channels_is]; rfl) rfl rounds
   exact ⟨w, after, rounds, point, whole⟩

@@ -19,7 +19,7 @@ structure Effects (image : SimulationImage S) (before : MachineState S) (f : Fra
   acquire : ReferenceIncrementsValid image f.node f.input f.result
   owners : (ownedRoleStateReferences image f.node f.result.nextState).Nodup
   timers : TimerUpdateValid image f.node f.parent f.input f.result before.pending
-  wire : WireEffectsValid image f.node f.parent f.input f.result
+  wire : WireStepValid image f.node f.parent f.input f.result
   channels : RemoteChildrenCertified image f.node f.parent f.result
 
 /-- Only feedback releases a timer. So the event is not the timer itself. -/

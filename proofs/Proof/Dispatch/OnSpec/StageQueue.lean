@@ -15,10 +15,10 @@ open Model Completion SwitchArm HostArm Assembly
 attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
 
-/-- Data or feedback of a flow. The other kinds are frames of the link, messages of stages and tokens. -/
-def Carrying (k : PacketKind) : Prop := k = .data ∨ k = .feedback
+/-- Data or feedback of a flow, or the header of a cut packet. The other kinds are frames of the link, messages of stages and tokens. -/
+def Carrying (k : PacketKind) : Prop := k = .data ∨ k = .feedback ∨ k = .roceTrimmed
 
-/-- **No data and no feedback of a flow in `W` waits.** -/
+/-- **No data and no feedback of a flow in `W` waits**, and no header of a cut packet. -/
 def Tame (W : event.FlowId → Prop) (w : List Seen) : Prop :=
   ∀ t d, some (t, d) ∈ w → Carrying (kindOf d.kind) → ¬W d.flow
 
@@ -59,6 +59,7 @@ theorem Launches.queued {g : image.FlowGeneratorState} {s : image.CollectiveStag
   | timer => exact ⟨⟨rfl, by simp⟩, fun t is => ⟨rfl, t, is⟩⟩
   | pair _ stands =>
     exact ⟨⟨rfl, by simp⟩, fun t is => by rcases stands.pair with ⟨_, is'⟩ | ⟨_, is'⟩ | ⟨_, is'⟩ <;> cases is.symm.trans is'⟩
+  | sack _ _ began queue => exact ⟨⟨queue, fun d mem => ⟨(began.each mem).1, _, began.kind⟩⟩, fun _ _ => ⟨began.flow, _, began.kind⟩⟩
   | window kind _ batch _ queue =>
     refine ⟨⟨queue, fun d mem => ⟨?_, _, kind⟩⟩, fun _ _ => ⟨rfl, _, kind⟩⟩
     have all : ∀ {l : List image.PacketDescriptor} {m}, List.Forall₂ TcpProof.Host.wire l m → ∀ d ∈ l, ∃ x ∈ m, TcpProof.Host.wire d x := by
@@ -276,9 +277,21 @@ theorem Adds.pairs (awake : Awake W input.privateState.rest) (tame : Tame W inpu
     exact awake.tcps.set _ fun t is => by rcases left.stands.pair with ⟨_, is'⟩ | ⟨_, is'⟩ | ⟨_, is'⟩ <;> cases is.symm.trans is'
 
 /-- A packet that joins the queue at the end. -/
-theorem Tame.answered (tame : Tame W input.privateState.waiting) {state wake out echoes hops mark ends}
-    (new : ∀ r, out.map (·.1) = some r → ¬W r.flow) : Tame W (settles input a state wake out echoes hops mark ends).waiting :=
+theorem Tame.answered (tame : Tame W input.privateState.waiting) {state wake out echoes hops mark ends blocks}
+    (new : ∀ r, out.map (·.1) = some r → ¬W r.flow) : Tame W (settles input a state wake out echoes hops mark ends blocks).waiting :=
   Tame.line tame fun d mem _ => new d (Option.mem_toList.mp mem)
+
+/-- An acknowledgment at a sender with SACK leaves the table of senders. -/
+theorem sack_table (does : sackAckReplies content carried .host input a plan timer) : finder plan.rest = finder input.privateState.rest := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, has, _, _, _, _, rfl, counts, starts, rfl, _⟩ := does
+  unfold finder
+  rw [has]
+  exact congrArg some ((ensues_table starts).trans (step_table counts))
+
+/-- The answer of a TCP receiver is for the flow of its segment. -/
+theorem attached_flow {ack answer : image.PacketDescriptor} {found : Option sack.SackBlocks} {blocks : Option image.SackReply}
+    (does : Attached ack found answer blocks) : answer.flow = ack.flow := by
+  cases does <;> rfl
 
 /-- **The queue after a packet that arrives.** Answers are for the flow of the packet, and new segments for the flow of a TCP sender. -/
 theorem Adds.replies (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net) (all : Controlled net)
@@ -296,15 +309,16 @@ theorem Adds.replies (now : OccursAt net slot input.privateState.rest) (one : On
     have table := arrived_table arrived
     rw [own'] at arrived
     cases takes with
-    | takes brings data _ index =>
+    | takes brings data _ index _ _ _ _ _ _ attached =>
       refine .fed index (tame.answered fun r is => ?_) tcps (arrived.feeds (hosted_after now one joined index rfl rfl) old.senders rfl) table
       cases is
+      rw [attached_flow attached]
       exact came packet brings (.inl (by rw [data]; rfl))
   | tcpAck =>
-    obtain ⟨packet, header, i, gs, note, first, b, ms, c, credits, counts, starts, rfl⟩ := does
+    obtain ⟨packet, header, i, gs, note, first, b, ms, c, _, credits, counts, starts, rfl⟩ := does
     have off : ∀ {flow i position g g' note l}, TcpHears (Brings content) input.privateState.rest a packet header flow i position g g' note l →
         ¬W packet.flow ∧ g'.flow = packet.flow ∧ input.privateState.rest.index = some i := fun H =>
-      ⟨came packet H.brought (.inr (by rw [H.kind]; rfl)), (heard_flow H.step).trans (now.occurs.named H.index H.first H.sender), H.index⟩
+      ⟨came packet H.brought (.inr (.inl (by rw [H.kind]; rfl))), (heard_flow H.step).trans (now.occurs.named H.index H.first H.sender), H.index⟩
     obtain ⟨index, waits, senders, stages, index', later⟩ : input.privateState.rest.index = some i ∧ Tame W first.waiting ∧
         Tcps W first.rest.state.generators.val ∧ first.rest.state.stages = input.privateState.rest.state.stages ∧ first.rest.index = some i ∧
         first.join.later = [] := by
@@ -334,6 +348,42 @@ theorem Adds.replies (now : OccursAt net slot input.privateState.rest) (one : On
       exact ⟨waits, by unfold finder; rw [index, index']⟩
     · exact .fed index waits senders (ack_feeds now one joined all old credits counts starts last)
         ((ensues_table starts).trans (step_table counts))
+  | sackAck =>
+    have table := sack_table does
+    obtain ⟨packet, step, first, ⟨position, nodes, rows, next, o, kept, ready, brings, role, _, pre, W', _, made, _⟩, how⟩ := sack_heard now one joined old does
+    have free : ¬W packet.flow := came packet brings (.inr (.inl (by
+      cases k : packet.kind <;> rw [k] at role <;> first | rfl | cases role)))
+    have flow : o.gen.flow = packet.flow := by rw [W'.generator]; exact pre.flow
+    have waits : Tame W first.waiting := by
+      rw [made]
+      refine Tame.line tame fun d mem _ => ?_
+      obtain ⟨j, inside, rfl⟩ := List.getElem_of_mem mem
+      obtain ⟨s, at'⟩ : ∃ s, o.ss[j]? = some s := ⟨_, List.getElem?_eq_getElem (W'.length ▸ inside)⟩
+      obtain ⟨d, here, carries⟩ := W'.packet j s at'
+      obtain rfl := Option.some.inj ((List.getElem?_eq_getElem inside).symm.trans here)
+      rw [carries.2.1]; exact free
+    have senders : Tcps W first.rest.state.generators.val := by
+      rw [made]
+      change Tcps W next.generators.val
+      rw [W'.frame]
+      change Tcps W (input.privateState.rest.state.generators.set _ _).val
+      rw [alloc.vec.Vec.set_val_eq]
+      exact tcps.set _ fun _ _ => flow ▸ free
+    rcases how with ⟨_, rfl⟩ | ⟨_, i, c, ms, index, feeds, rfl⟩
+    · exact ⟨waits, table⟩
+    · exact ⟨feeds.tame senders waits, table⟩
+  | header =>
+    obtain ⟨packet, header, _, _, out, next, brings, kind, _, _, run, rfl, _⟩ := does
+    obtain ⟨_, _, _, _, _, step⟩ := trimmed_reply run
+    refine ⟨tame.answered fun r is => ?_, rfl⟩
+    obtain ⟨⟨_, _⟩, rfl, rfl⟩ := Option.map_eq_some_iff.mp is
+    obtain ⟨reply, _, made⟩ := step default
+    cases reply with
+    | none => exact made.elim
+    | some n =>
+      obtain ⟨_, _, own, _⟩ := made
+      rw [own]
+      exact came packet brings (.inr (.inr (by rw [kind]; rfl)))
   | roceData =>
     obtain ⟨packet, header, _, _, _, _, _, _, _, reply, _, _, _, _, _, _, out, i, ms, c, _, brings, data, _, _, _, _, _, _, _, _, carries, index, rfl, starts, rfl, _⟩ := does
     have table := arrived_table starts
@@ -404,11 +454,28 @@ theorem Adds.paces {image : SimulationImage Rows} {timed : Nat → Option Conten
   | message carries known notice does => exact ticks (fun _ => now.gated one (noticed carries _ known notice)) does
 
 /-- The timeout of the TCP senders of a host. -/
-theorem Adds.expires {plan : Plan HostArm.Kept} (tcps : Tcps W input.privateState.rest.state.generators.val) (tame : Tame W input.privateState.waiting)
+theorem Adds.expires {plan : Plan HostArm.Kept} (now : OccursAt net slot input.privateState.rest) (tcps : Tcps W input.privateState.rest.state.generators.val) (tame : Tame W input.privateState.waiting)
     (does : TcpTimeout.Timeouts input a plan) : Adds W input.privateState.rest plan.rest plan.waiting := by
   cases does with
   | stale => exact ⟨tame, rfl⟩
-  | due R =>
+  | repairs R =>
+    refine ⟨fun t d mem _ => ?_, rfl⟩
+    rcases List.eq_or_mem_of_mem_insertIdx mem with eq | mem
+    · cases eq
+      obtain ⟨g, g', s, m, s', z, p, L⟩ := TcpTimeout.lapsed
+        (fun g s at' kind => ((TcpCounts.counted_tcp kind).mp (now.occurs.counted g (List.mem_of_getElem? at'))).1.valid.control) R.steps
+      obtain ⟨_, g0, inside, _, _, own, due, _⟩ := TcpTimeout.found R.expires
+      obtain ⟨t0, kind0⟩ : ∃ t, g0.kind = .Tcp t := by
+        unfold TcpProof.Host.fires at due
+        split at due
+        · exact ⟨_, by assumption⟩
+        · cases due
+      obtain rfl := List.cons.inj (L.one.symm.trans R.one) |>.1
+      obtain ⟨j, at0⟩ := List.mem_iff_getElem?.mp inside
+      rw [L.carries.2.1]
+      rw [← own]; exact tcps j g0 t0 at0 kind0
+    · exact tame t d mem ‹_›
+  | due _ R =>
     refine ⟨fun t d mem _ => ?_, rfl⟩
     rcases List.eq_or_mem_of_mem_insertIdx mem with eq | mem
     · cases eq
@@ -450,13 +517,25 @@ theorem Adds.injects {brings : Raw → Seen} {marks : Mark} (now : OccursAt net 
     intro p mem _
     obtain rfl : p = _ := by simpa using mem
     exact quiet found at' (constant_plain step)
-  | tcp found _ at' one' _ _ prepares _ stored =>
+  | tcp found _ _ at' one' _ _ prepares _ stored =>
     have free := quiet found at' (initial_source one')
     intro p mem _
     rcases List.mem_cons.mp mem with rfl | mem
     · exact free
     · obtain ⟨j, inside, rfl⟩ := List.getElem_of_mem mem
       rw [((TcpMade.prepared prepares).1.each j _ (List.getElem?_eq_getElem inside)).2.1]; exact free
+  | @sack _ position g g1 _ _ charged _ _ _ found _ _ at' first _ charges steps =>
+    have free := quiet found at' (initial_source first)
+    have here : charged.val[position.val]? = some g1 := by rw [charges, List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1]
+    obtain ⟨one', _⟩ := TcpCounts.initial (now.occurs.counted _ (List.mem_of_getElem? at')) first
+    obtain ⟨_, _, _, _, _, _, B⟩ := TcpTimeout.first_window (fun k s at2 kind => by
+      obtain rfl := Option.some.inj (at2.symm.trans here)
+      have := (TcpCounts.counted_tcp kind).mp one'
+      exact ⟨this.1.within, this.1.valid.mss⟩) steps
+    intro p mem _
+    rcases List.mem_cons.mp mem with rfl | mem
+    · exact free
+    · rw [(B.each mem).1]; exact free
 
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {id : Nat} {h : model.TransitionHandler} {mark : Bool} {seq : U64}
   {rows : List Recorded} {req : Option scalar.SupersededTimer} {res : TransitionResult Rows .host}
@@ -510,7 +589,7 @@ theorem Adds.step (now : OccursAt r.net slot input.privateState.rest) (one : One
   | HostRetransmissionTimeout =>
     rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · exact .alarms tame call
-    · rw [call.result]; exact .expires awake.tcps tame call.does
+    · rw [call.result]; exact .expires now awake.tcps tame call.does
   | HostRemoteArrival =>
     obtain ⟨⟨p, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
     rw [call.result]

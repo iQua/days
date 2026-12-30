@@ -108,7 +108,7 @@ end Placement
 theorem may_mark {k : image.PacketKind} {dctcp : Bool} (run : validate.placement.may_mark k dctcp = ok true) :
     (kindOf k).carriesMark = true := by
   cases k <;>
-    simp_all [validate.placement.may_mark, image.PacketKind.is_data, kindOf, PacketKind.carriesMark]
+    simp_all [validate.placement.may_mark, image.PacketKind.travels_forward, image.PacketKind.is_data, kindOf, PacketKind.carriesMark]
 
 variable {bits : SentBits} {im : Image} {c : Caches} {net : SimulationImage (family (Role HostArm.Kept))}
   {course : Course} {fallback : (n : NodeDescriptor) → RoleState (family (Role HostArm.Kept)) n.kind}

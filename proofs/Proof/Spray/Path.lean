@@ -23,13 +23,20 @@ theorem slots_refines (flow : spray.SprayFlowState) (reply : Bool) :
     else (UScalar.cast .Usize flow.src_slot, UScalar.cast .Usize flow.dst_slot)) := by
   cases reply <;> simp [spray.SprayFlowState.slots, lift, bind_ok]
 
+/-- A path row connects distinct host slots. In particular the empty row has no path. -/
+theorem routed_iff (flow : spray.SprayFlowState) :
+    flow.routed = ok true ↔ flow.src_slot ≠ flow.dst_slot := by
+  simp [spray.SprayFlowState.routed]
+
 theorem vec_not_ge_len {α : Type} (v : alloc.vec.Vec α) (i : Usize) (h : i.val < v.length) :
     ¬ i >= alloc.vec.Vec.len v := by
   intro hge
   scalar_tac
 
+/-- Static tables have the same zero configuration fields as Random. The choice
+theorems require a spray mode. A static table never supplies a spray choice. -/
 def modeToSpec : spray.SprayMode → SpraySpec.SprayMode
-  | .Random => .random
+  | .Random | .Static => .random
   | .Permute => .permute
   | .Ecmp => .ecmp
   | .Feedback => .feedback
@@ -55,7 +62,7 @@ def ParamsMatch (kind : spray.SprayFabricKind) (param_a param_b : U32) : Prop :=
   | .Rail =>
       1 ≤ param_a.val ∧ 1 ≤ param_b.val
 
-theorem choice_domain_refines (cfg : spray.SprayConfig) (m : U32) :
+theorem choice_domain_refines (cfg : spray.SprayConfig) (m : U32) (active : cfg.mode ≠ .Static) :
     ∃ r, spray.choice_domain cfg m = ok r ∧
       r.val = SpraySpec.choiceDomain (cfgToSpec cfg) m.val := by
   cases hm : cfg.mode
@@ -65,6 +72,7 @@ theorem choice_domain_refines (cfg : spray.SprayConfig) (m : U32) :
       by simp [SpraySpec.choiceDomain, cfgToSpec, modeToSpec, hm]⟩
   · exact ⟨cfg.entropy_count, by simp [spray.choice_domain, hm],
       by simp [SpraySpec.choiceDomain, cfgToSpec, modeToSpec, hm]⟩
+  · exact False.elim (active hm)
 
 theorem ft_tree_width (w : Nat) : ({ k := 2 * w } : FatTreeSpec.Tree).width = w := by
   unfold FatTreeSpec.Tree.width; dsimp only; omega
@@ -325,7 +333,7 @@ theorem ecmp_rank_refines (kind : spray.SprayFabricKind) (param_a param_b : U32)
 /-- `spray::choice_to_rank` refines `SpraySpec.Fabric.choiceToRank`. -/
 theorem choice_to_rank_refines (kind : spray.SprayFabricKind) (param_a param_b : U32)
     (mode : spray.SprayMode) (seed key : U64) (src_sw dst_sw choice : U32)
-    (hp : ParamsMatch kind param_a param_b) :
+    (hp : ParamsMatch kind param_a param_b) (active : mode ≠ .Static) :
     ∃ r, spray.choice_to_rank kind param_a param_b mode seed key src_sw dst_sw choice = ok r ∧
       r.map (·.val) = (fabricOf kind param_a.val param_b.val).choiceToRank
         (modeToSpec mode) seed.val key.val src_sw.val dst_sw.val choice.val := by
@@ -348,6 +356,13 @@ theorem choice_to_rank_refines (kind : spray.SprayFabricKind) (param_a param_b :
       simp only [hge', vm ▸ hlt, ↓reduceIte]; exact ⟨none, rfl, rfl⟩
   · exact ecmp_rank_refines kind param_a param_b seed key src_sw dst_sw choice hp
   · exact ecmp_rank_refines kind param_a param_b seed key src_sw dst_sw choice hp
+  · exact False.elim (active rfl)
+
+theorem static_no_spray (cfg : spray.SprayConfig) (static : cfg.mode = .Static)
+    (kind : spray.SprayFabricKind) (a b m : U32) (seed key : U64) (src dst choice : U32) :
+    spray.choice_domain cfg m = ok 0#u32 ∧
+    spray.choice_to_rank kind a b cfg.mode seed key src dst choice = ok none := by
+  simp [spray.choice_domain, spray.choice_to_rank, static]
 
 /-- Physical link-table wiring predicate verified by `validate_fabric_links` for a `SprayFabric`:
 maps every stored `LinkId` back to its directed `(Node × Node)` physical endpoint pair. -/

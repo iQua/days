@@ -68,18 +68,43 @@ structure Due (x w : Rust) (node : image.NodeDescriptor) (a : event.Event) (t : 
   found : scalar.tcp.expire h.generators.deref_mut.1 node.id a =
     ok (some hit, h.generators.deref_mut.1.set position g')
 
+/-- **A due timer of a sender with a SACK row.** `sack_step` takes the expiry and gives the plan. `w` is the state between
+    the plan and its installation. -/
+structure SackDue (x w : Rust) (node : image.NodeDescriptor) (a : event.Event) (h : image.HostState)
+    (flow : event.FlowId) (plan : scalar.TcpSendPlan) : Prop where
+  found : scalar.sack.expired h a = ok (some flow)
+  steps : ∃ step, scalar.sack.TransitionState.sack_step x node flow a.key.time_ns .Expiry = ok (.Ok step, w) ∧
+    step.plan = plan
+
+/-- The write-back of the host that was read changes nothing. -/
+theorem back_same {x : Rust} {node : image.NodeDescriptor} {h : image.HostState} {t : scalar.HostTables} {y : Rust}
+    (table : tableOf x.hosts = some t) (hostAt : t.states.val[node.state_slot.val]? = some h)
+    (put : Rehosted x y t node.state_slot.val h) : y = x := by
+  obtain ⟨states, eq, set⟩ := put
+  rw [eq]
+  have : states = t.states := by
+    apply alloc.vec.Vec.ext
+    obtain ⟨fits, at'⟩ := List.getElem?_eq_some_iff.mp hostAt
+    rw [set, ← at', List.set_getElem_self]
+  rw [this, retable_self table]
+
 /-- **`host_tcp_timeout` on the shipped code.** Either no timer is due and nothing
-    changes, or one sender shrinks, plans and installs. -/
+    changes, or one sender shrinks, plans and installs. If a sender with a SACK row has
+    the due timer, then its scoreboard makes the plan. Without SACK rows in the host
+    `scalar.sack.expired` finds none, and the first part is all. -/
 theorem split {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : event.Event} {blank out : Children}
     {t : scalar.HostTables} (whole : x.local_node = none) (table : tableOf x.hosts = some t)
     (good : ∀ h, t.states.val[node.state_slot.val]? = some h → ∀ g ∈ h.generators.val, Good g)
     (run : scalar.host.timeout.TransitionState.host_tcp_timeout SPRAY x node a blank =
       ok (.Ok (), y, out)) :
     ∃ h, t.states.val[node.state_slot.val]? = some h ∧
-      ((∀ g ∈ h.generators.val, fires a g = false) ∧ y = x ∧ out = blank ∨
+      (scalar.sack.expired h a = ok none ∧
+        ((∀ g ∈ h.generators.val, fires a g = false) ∧ y = x ∧ out = blank ∨
         ∃ w position g g' hit plan, Due x w node a t h position g g' hit plan ∧
           scalar.host.TransitionState.install_tcp_attempts SPRAY w node a plan blank =
-            ok (.Ok (), y, out)) := by
+            ok (.Ok (), y, out)) ∨
+      ∃ w flow plan, SackDue x w node a h flow plan ∧
+        scalar.host.TransitionState.install_tcp_attempts SPRAY w node a plan blank = ok (.Ok (), y, out)) := by
   unfold scalar.host.timeout.TransitionState.host_tcp_timeout at run
   obtain ⟨⟨r, back⟩, borrow, run⟩ := bound run
   cases r with
@@ -87,6 +112,20 @@ theorem split {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : eve
   | Ok h =>
   obtain ⟨hostAt, put⟩ := host_viewed whole table borrow
   refine ⟨h, hostAt, ?_⟩
+  obtain ⟨o, asked, run⟩ := bound run
+  cases o with
+  | some flow =>
+    right
+    dsimp only at run
+    rw [back_same table hostAt (put h)] at run
+    obtain ⟨⟨r, w⟩, steps, run⟩ := bound run
+    cases r with
+    | Err e => simp at run
+    | Ok step =>
+    simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+    exact ⟨w, flow, step.plan, ⟨asked, step, steps, rfl⟩, run⟩
+  | none =>
+  refine .inl ⟨asked, ?_⟩
   simp only [lift, bind_ok, uncurry] at run
   obtain ⟨⟨found, gs⟩, search, run⟩ := bound run
   obtain ⟨r, gs', expire, first⟩ := TcpProof.Host.expire h.generators.deref_mut.1 node.id a
@@ -102,17 +141,7 @@ theorem split {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : eve
     refine .inl ⟨fun g mem => ?_, ?_, rfl⟩
     · obtain ⟨j, fits, rfl⟩ := List.getElem_of_mem mem
       exact skipped j fits _ (List.getElem?_eq_getElem fits)
-    · obtain ⟨states, eq, set⟩ := put { h with
-        generators := h.generators.deref_mut.2 h.generators.deref_mut.1 }
-      rw [eq]
-      have self : ({ h with generators := h.generators.deref_mut.2 h.generators.deref_mut.1 } :
-          image.HostState) = h := rfl
-      rw [self] at set
-      have : states = t.states := by
-        apply alloc.vec.Vec.ext
-        obtain ⟨fits, at'⟩ := List.getElem?_eq_some_iff.mp hostAt
-        rw [set, ← at', List.set_getElem_self]
-      rw [this, retable_self table]
+    · exact back_same table hostAt (put _)
   | some hit =>
     obtain ⟨position, g, g', skipped, sender, due, shrinks, rfl⟩ := first
     obtain ⟨flow, sequence, transition⟩ := hit

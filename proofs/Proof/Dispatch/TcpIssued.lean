@@ -356,7 +356,7 @@ theorem lapsed {nodes next : Nat} {g g' : TcpProof.Host.Gen} {node : event.NodeI
   have same' : g'.next_emission.status = g.next_emission.status := by rw [eq]
   exact ⟨(expired L kind kind' (drawn old kind over)).issued kind' (same' ▸ over), same' ▸ over⟩
 
-private theorem status_same {s t : image.GeneratorStatus} {c : Bool}
+theorem status_same {s t : image.GeneratorStatus} {c : Bool}
     (run : core.cmp.PartialEq.ne.trait_default image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus s t = ok c) (off : ¬c = true) : s = t := by
   rw [CardProof.status_ne] at run
   have := Completion.same run

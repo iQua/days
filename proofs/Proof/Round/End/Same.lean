@@ -137,16 +137,16 @@ theorem same_sprays {g : Start.State} {plan : spray.SprayImage} {y : scalar.Spra
 
 /-! ## The whole result -/
 
-variable [Ord M] {HPCC SPRAY SWIFT : Bool} {d : Driver A Start.State Y} {sides : Sides} {x : Start.State} {log : List (Visit HeapT M Start.State)} {last' : Notes}
+variable [Ord M] {HPCC SPRAY SWIFT TRIM : Bool} {d : Driver A Start.State Y} {sides : Sides} {x : Start.State} {log : List (Visit HeapT M Start.State)} {last' : Notes}
 
 /-- `same_result`, with the list of the calls of the serial engine. -/
-theorem same_of_calls (a : Accepted HPCC SPRAY SWIFT im last')
+theorem same_of_calls (a : Accepted HPCC SPRAY SWIFT TRIM im last') (ordered : SackOrdered im)
     -- the serial engine
-    (new : scalar.TransitionState.new im .Summary = ok (.Ok x)) {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
-    (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) (tables : Tables' last' t)
-    (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT)
+    (new : scalar.TransitionState.new im .Summary = ok (.Ok x)) {t : Tables d (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image}
+    (o : Driven (Start.first HPCC SPRAY TRIM c d sides im x log).setting t) (tables : Tables' last' t)
+    (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT TRIM)
     {q last : Queue HeapT M} {y₀ : Y} {final : Start.State}
-    (startup : Startup c (Start.first HPCC SPRAY c d sides im x log).setting.image q)
+    (startup : Startup c (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image q)
     (calls : DispatchProof.Calls c d q x y₀ (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final)
     (memory : ∀ visit ∈ log, StorageOK c visit)
     -- the start of the workers
@@ -168,7 +168,7 @@ theorem same_of_calls (a : Accepted HPCC SPRAY SWIFT im last')
     -- the multicore engine builds its result
     (multicore : cpu.end.assemble_result c.store.heap c.store.map im coordinator.lps .Summary = ok (.Ok r')) :
     r = r' := by
-  obtain ⟨net, mode, _, after, z, P, L⟩ := last_of_calls a new o tables ops startup calls memory made owner full least ends fits pushes hears leads runs leading
+  obtain ⟨net, mode, _, after, z, P, L⟩ := last_of_calls a ordered new o tables ops startup calls memory made owner full least ends fits pushes hears leads runs leading
     delivered
   obtain ⟨hs, rs, sp, hosts, resume, sprays, serial⟩ := finish_parts mode serial
   obtain ⟨g, hs', ws', rs', gathered, hosts', switches', merge, multicore⟩ := assemble_is multicore
@@ -176,7 +176,7 @@ theorem same_of_calls (a : Accepted HPCC SPRAY SWIFT im last')
   have G := gathers L (net ▸ B) gather
   have still := still_of P.sync
   -- the pending events
-  obtain ⟨⟨_, _, _, _, stop', rep⟩, _, sync⟩ := id P
+  obtain ⟨⟨_, _, _, _, stop', rep⟩, _, sync, _⟩ := id P
   cases stop' with | done guard =>
   have events : pending = g.pending_events := by
     obtain ⟨out, sorted, G'⟩ := into_sorted sorts rep.model rep.size
@@ -221,7 +221,7 @@ theorem same_of_calls (a : Accepted HPCC SPRAY SWIFT im last')
       rw [is] at sprays'
       obtain ⟨t', eq, join⟩ := sprays'
       cases on : final.spray with
-      | none => rw [on, show (Start.first HPCC SPRAY c d sides im x log).setting.net.spray = some plan from is] at both; cases both
+      | none => rw [on, show (Start.first HPCC SPRAY TRIM c d sides im x log).setting.net.spray = some plan from is] at both; cases both
       | some y =>
         rw [on] at sprays
         obtain ⟨ids, s, eq', finish⟩ := sprays
@@ -234,17 +234,17 @@ theorem same_of_calls (a : Accepted HPCC SPRAY SWIFT im last')
 
 /-- **The two engines return the same result**: all fields of `RunResult`, for an image that the validator accepts, in `Summary` mode. The premises up to
     `delivered` are those of `accepted_threads`. `last` and `final` are what the serial engine has at the end of its loop, and `coordinator` is the coordinator of the
-    multicore engine at the end of its loop. -/
-theorem same_result (a : Accepted HPCC SPRAY SWIFT im last')
+    multicore engine at the end of its loop. `ordered` is a fact about the type of a table of SACK blocks (`SackOrdered`). -/
+theorem same_result (a : Accepted HPCC SPRAY SWIFT TRIM im last') (ordered : SackOrdered im)
     -- the serial engine
     {hot : Bool} {copy : core.marker.Copy A} {callback : core.ops.function.FnMut Y (ObservationArgs Start.State) Unit} {horizon : Option U64} {q last : Queue HeapT M} {y₀ : Y} {final : Start.State}
     (new : scalar.TransitionState.new im .Summary = ok (.Ok x))
     (load : fel.ScalarFutureEvents.load c.store.heap c.store.map copy c.alloc im.initial_events.deref c.env = ok (.Ok q))
-    (loop : scalar.drive hot c.store.heap c.store.map c.search.ops (scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT) c.storage callback copy c.alloc q im.nodes.deref
+    (loop : scalar.drive hot c.store.heap c.store.map c.search.ops (scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT TRIM) c.storage callback copy c.alloc q im.nodes.deref
       im.stop_time_ns horizon x y₀ c.env = ok (.Ok (), last, final))
-    (memory : LiveStorage c (scalarDriver HPCC SPRAY SWIFT hot copy callback im horizon) q x y₀ last final)
+    (memory : LiveStorage c (scalarDriver HPCC SPRAY SWIFT TRIM hot copy callback im horizon) q x y₀ last final)
     -- the tables of links and channels that the validator made; they do not depend on the log, so `[]` stands for any log (`same_tables`)
-    {t : Tables (scalarDriver HPCC SPRAY SWIFT hot copy callback im horizon) (Start.first HPCC SPRAY c (scalarDriver HPCC SPRAY SWIFT hot copy callback im horizon) sides im x []).setting.image}
+    {t : Tables (scalarDriver HPCC SPRAY SWIFT TRIM hot copy callback im horizon) (Start.first HPCC SPRAY TRIM c (scalarDriver HPCC SPRAY SWIFT TRIM hot copy callback im horizon) sides im x []).setting.image}
     (tables : Tables' last' t) (tabled : Wiring.Tabled _ _ im t)
     -- the coordinator collects the shares and deals the slots of all LPs
     {B : Type} {OP : core.ops.function.Fn B Usize Bool} {owned : B} (every : ∀ k, OP.call owned k = ok true) {shares : alloc.vec.Vec (cpu.start.Share HeapT M)} {count : U64}
@@ -273,6 +273,6 @@ theorem same_result (a : Accepted HPCC SPRAY SWIFT im last')
     r = r' := by
   obtain ⟨log, t', o, tables', ⟨startup⟩, calls, memory'⟩ := looped (sides := sides) a (new_starts new) load loop memory tables tabled
   obtain ⟨⟨_, made⟩, owner⟩ := RoundProof.begun a every share all deals locates starts gives opens
-  exact same_of_calls a new o tables' rfl startup calls memory' made owner full least ends fits pushes hears leads runs leading delivered sorts drained serial multicore
+  exact same_of_calls a ordered new o tables' rfl startup calls memory' made owner full least ends fits pushes hears leads runs leading delivered sorts drained serial multicore
 
 end EndCode

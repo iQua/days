@@ -16,7 +16,7 @@ variable {HeapT M A Y : Type}
 
 /-- **What a host sends from its queue**, for every kind of link: the card has taken the queue, and the packet that leaves is
     the first one whose class is not paused. `LinkStep` says what becomes of the round and of the credits. No sender changes. An
-    acknowledgment or a NACK of HPCC arrives at the next LP with the telemetry that it had here. -/
+    acknowledgment or a NACK of HPCC carries its telemetry to the next LP. A SACK acknowledgment carries its blocks. -/
 def HostSends (r : Setting HeapT M A Y) (port : Model.Port (Role HostArm.Kept)) (a : Raw) (seq : U64) (input : RoleState Rows .host)
     (res : TransitionResult Rows .host) : Prop :=
   let k := input.privateState.rest
@@ -24,10 +24,10 @@ def HostSends (r : Setting HeapT M A Y) (port : Model.Port (Role HostArm.Kept)) 
   ∃ i stamp packet link, takes k.net k.state waiting = some .queue ∧ firstOf k.net k.state.pfc waiting = some i ∧
     waiting[i]? = some (some (stamp, packet)) ∧
     LinkStep k.net k.state.generators.val (if control packet.kind then none else some 0) (some packet.size_bytes.val) k.state.pfc link ∧
-    Departs r.image port a seq input i
-      { k with state := { k.state with pfc := link }, records := without k.records (some (stamp, packet)) } res ∧
-    (r.HPCC = true → reply packet.kind = true → ∃ child ∈ res.children, child.kind = .remoteArrival ∧
-      res.nextState.committedService = [child.payload] ∧ r.values.carried child.payload child.target = k.records child.payload)
+    Departs r.image port a seq input i (k.leave link (some (stamp, packet))) res ∧
+    ∃ child ∈ res.children, child.kind = .remoteArrival ∧ res.nextState.committedService = [child.payload] ∧
+      (r.HPCC = true → reply packet.kind = true → (r.values.carried child.payload child.target).1 = k.records child.payload) ∧
+      (SackTable.carries packet.kind = true → (r.values.carried child.payload child.target).2 = k.options child.payload)
 
 /-- **The steps of a host that do no protocol work.** -/
 inductive Rests (r : Setting HeapT M A Y) (a : Raw) (mark : Bool) (seq : U64) (input : RoleState Rows .host)
@@ -123,12 +123,9 @@ theorem sends_of {write} {net : image.SimulationImage} (now : OccursAt net slot 
     unfold covers at afford
     rw [credit, picks] at afford
     simpa [waits, affords] using afford
-  refine .inl ⟨i, stamp, packet, _, takes', picks, waits, .leaves seats fits, departs, fun on brings => ?_⟩
-  have hands : r.HPCC = true → ∀ x, input.privateState.waiting[i]?.join = some x → reply x.2.kind = true →
-      r.values.carried s.payload.val s.target.val = input.privateState.rest.records s.payload.val := leaves.handed
-  refine ⟨(s.arrival arr next).wire, ?_, rfl, by rw [state]; rfl, hands on (stamp, packet) (by rw [waits]; rfl) brings⟩
+  refine .inl ⟨i, stamp, packet, _, takes', picks, waits, .leaves seats fits, departs,
+    (s.arrival arr next).wire, ?_, rfl, by rw [state]; rfl, leaves.handed (stamp, packet) (by rw [waits]; rfl)⟩
   rw [sent]
-  change _ ∈ (_ ++ servicePair s d arr next).map Recorded.wire
   simp [servicePair]
 
 end DispatchProof.OnSpec

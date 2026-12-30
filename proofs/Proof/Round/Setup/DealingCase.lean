@@ -1,5 +1,5 @@
 import Proof.Round.Setup.Dealing
-import Proof.Accept.Interpret
+import Proof.Dispatch.Evaluate
 
 /-! # Three processes for two workers
 
@@ -9,7 +9,7 @@ to the worker with the least load. So the first worker gets slot 1, and the seco
 namespace SetupProof
 
 open Aeneas Aeneas.Std Result RustTime
-open DispatchProof.Small DispatchProof.Accept
+open DispatchProof.Small
 
 variable {α : Type}
 
@@ -72,7 +72,7 @@ theorem three_dealt : cpu.start.deal dealing three (some loads) 2#usize = ok lis
   simp only [three, alloc.vec.Vec.deref_mut, lift, bind_ok, Std.uncurry_apply_pair]
   rw [three_sorted, bind_ok, bind_ok]
   have sums : core.num.U128.saturating_add 0#u128 5#u128 = 5#u128 ∧ core.num.U128.saturating_add 0#u128 3#u128 = 3#u128 ∧ core.num.U128.saturating_add 3#u128 1#u128 = 4#u128 := by
-    have most : UScalar.max .U128 = 2 ^ 128 - 1 := by simp
+    have most : UScalar.max .U128 = 2 ^ 128 - 1 := by simp [U128.max_eq]
     refine ⟨?_, ?_, ?_⟩ <;>
       (apply UScalar.eq_of_val_eq; simp only [core.num.U128.saturating_add, UScalar.saturating_add, UScalar.val, BitVec.toNat_ofNat, UScalarTy.U128_numBits_eq, most]; rfl)
   evaluate [dealing, PairUsizeNodeId.Insts.Days_executorCpuStartPlaced.node, loads, lists, sums.1, sums.2.1, sums.2.2, Pair.Insts.CoreCmpPartialOrdPair.lt, Pair.Insts.CoreCmpPartialOrdPair.partial_cmp, core.cmp.PartialOrdU128, core.cmp.PartialOrdUsize,

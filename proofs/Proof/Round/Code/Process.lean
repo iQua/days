@@ -13,8 +13,8 @@ import Proof.Dispatch.Library
 and `place_children` puts the children into the event list or into the batches. A child that continues its parent does not enter the list. It is
 less than every key there, so it is the first event of the seat, and the next pass takes it.
 
-In a run with HPCC the records of all passes stay in the outbox until the end. Then `place_telemetry` puts them into the batches, where their messages
-are already. -/
+The SACK blocks of a child go straight into its batch. In a run with HPCC the records of all passes stay in the outbox until the end. Then
+`place_telemetry` puts them into the batches, where their messages are already. -/
 
 namespace RoundCode
 
@@ -80,17 +80,18 @@ structure Filled (p : cpu.StaticPlacement) (o : cpu.rounds.Outgoing) (fs : List 
   carries : ∀ i b, o.batches.val[i]? = some b → Carries b (fs.filter fun f => To p i f)
   inside : ∀ f ∈ fs, ∃ i, i < o.batches.val.length ∧ To p i f
   least : Soonest o.least_ns fun t => ∃ f ∈ fs, f.event.key.time_ns.val = t
-  spare : ∀ b ∈ o.spare.val, b.envelopes.val = [] ∧ sprayed b = [] ∧ telemetry b = []
+  spare : ∀ b ∈ o.spare.val, b.envelopes.val = [] ∧ sprayed b = [] ∧ telemetry b = [] ∧ RoundProof.options b = []
 
 theorem To.one {i j : Nat} {f : Mail} (a : To p i f) (b : To p j f) : i = j := by
   obtain ⟨o, t, run, rfl⟩ := a
   obtain ⟨o', t', run', rfl⟩ := b
   cases same (run.symm.trans run'); rfl
 
-/-- The envelope of the message `f` and its choice enter the batch of the owner. -/
+/-- The envelope of the message `f`, its choice and its SACK blocks enter the batch of the owner. -/
 theorem Filled.send {o o₁ o' : cpu.rounds.Outgoing} {fs : List Mail} {f : Mail} {i : Usize} {b b₁ : cpu.rounds.Batch} (F : Filled p o fs)
     (own : To p i.val f) (none' : f.record = none) (here : o.batches.val[i.val]? = some b) (envelopes : b₁.envelopes = b.envelopes) (calm : telemetry b₁ = telemetry b)
     (choices : sprayed b₁ = sprayed b ++ (f.choice.map fun e => (f.event.target, (⟨e.payload, e.value⟩ : spray.SprayPacketChoice))).toList)
+    (blocks : RoundProof.options b₁ = RoundProof.options b ++ (f.option.map fun r => (f.event.target, f.event.payload, r)).toList)
     (batches : o₁.batches.val = o.batches.val.set i.val b₁) (spare : o₁.spare = o.spare) (least : o₁.least_ns = o.least_ns)
     (put : cpu.rounds.Outgoing.put o₁ i ⟨f.event, f.packet⟩ = ok o') : Filled p o' (fs ++ [f]) ∧ o'.batches.val.length = o.batches.val.length := by
   obtain ⟨b₂, v, at', isV, now, spare', early⟩ := put_is put
@@ -104,16 +105,19 @@ theorem Filled.send {o o₁ o' : cpu.rounds.Outgoing} {fs : List Mail} {f : Mail
     · subst mine
       rw [List.getElem?_set_self inside] at at'
       cases at'
-      obtain ⟨one, ⟨two, fit⟩, three⟩ := F.carries _ b here
+      obtain ⟨one, ⟨two, fit⟩, three, four⟩ := F.carries _ b here
       have new : ((fs ++ [f]).filter fun f => To p i.val f) = (fs.filter fun f => To p i.val f) ++ [f] := by simp [List.filter_append, own]
       rw [new]
-      refine ⟨by rw [isV, envelopes, one]; simp, ⟨by rw [List.filterMap_append]; exact (List.Perm.of_eq calm).trans (by simpa [none'] using two), fun g mem => ?_⟩, ?_⟩
+      refine ⟨by rw [isV, envelopes, one]; simp, ⟨by rw [List.filterMap_append]; exact (List.Perm.of_eq calm).trans (by simpa [none'] using two), fun g mem => ?_⟩, ?_, ?_⟩
       · rcases List.mem_append.mp mem with mem | mem
         · exact fit g mem
         · cases List.mem_singleton.mp mem; intro r is; rw [none'] at is; cases is
-      rw [List.filterMap_append]
-      refine (List.Perm.of_eq (choices : sprayed b₁ = _)).trans (three.append (List.Perm.of_eq ?_))
-      cases h : f.choice <;> simp [h]
+      · rw [List.filterMap_append]
+        refine (List.Perm.of_eq choices).trans (three.append (List.Perm.of_eq ?_))
+        cases h : f.choice <;> simp [h]
+      · rw [List.filterMap_append]
+        refine (List.Perm.of_eq blocks).trans (four.append (List.Perm.of_eq ?_))
+        cases h : f.option <;> simp [h]
     · rw [List.getElem?_set_ne mine] at at'
       have new : ((fs ++ [f]).filter fun f => To p j f) = fs.filter fun f => To p j f := by
         rw [List.filter_append, List.filter_cons_of_neg (by simpa using fun other => mine (own.one other)), List.filter_nil, List.append_nil]
@@ -134,13 +138,55 @@ theorem Filled.send {o o₁ o' : cpu.rounds.Outgoing} {fs : List Mail} {f : Mail
 theorem node_is {a b : event.NodeId} {k : Bool} (run : event.NodeId.Insts.CoreCmpPartialEqNodeId.eq a b = ok k) : k = decide (a = b) := (same run).symm
 theorem packet_is {a b : event.PayloadId} {k : Bool} (run : event.PayloadId.Insts.CoreCmpPartialEqPayloadId.eq a b = ok k) : k = decide (a = b) := (same run).symm
 
-/-- `send_child` hands the packet over and puts the message into the batch of the owner. -/
+-- Between the optional SACK write and the optional path choice, only the row was added.
+private def WithBlocks (o o₁ : cpu.rounds.Outgoing) (i : Usize) (b : Raw) (row : Option image.SackReply) : Prop :=
+  ∀ a, o₁.batches.val[i.val]? = some a → ∃ old, o.batches.val[i.val]? = some old ∧
+    a.envelopes = old.envelopes ∧ telemetry a = telemetry old ∧ sprayed a = sprayed old ∧
+    RoundProof.options a = RoundProof.options old ++ (row.map fun r => (b.target, b.payload, r)).toList ∧
+    o₁.batches.val = o.batches.val.set i.val a ∧ o₁.spare = o.spare ∧ o₁.least_ns = o.least_ns
+
+private def addPath (o : cpu.rounds.Outgoing) (i : Usize) (b : Raw) (v : Option U32) : Result cpu.rounds.Outgoing := do
+  match v with
+  | none => ok o
+  | some value =>
+    let (sd, back) ← cpu.rounds.Outgoing.side o i
+    let choices ← alloc.vec.Vec.push sd.spray (b.target, ⟨b.payload, value⟩)
+    ok (back { sd with spray := choices })
+
+/-- After the SACK write, a choice goes into the very same batch as the envelope. -/
+private theorem send_path {o o₁ o₂ o' : cpu.rounds.Outgoing} {i slot : Usize} {b : Raw} {d : Packet}
+    {row : Option image.SackReply} {v : Option U32} {fs : List Mail} (F : Filled p o fs)
+    (own : cpu.rounds.owner_of p b.target = ok (.Ok (i, slot))) (added : WithBlocks o o₁ i b row)
+    (side : addPath o₁ i b v = ok o₂) (put : cpu.rounds.Outgoing.put o₂ i ⟨b, d⟩ = ok o') :
+    Filled p o' (fs ++ [⟨b, d, v.map (fun u => ⟨b.payload, u⟩), none, row⟩]) ∧ o'.batches.val.length = o.batches.val.length := by
+  cases v with
+  | none =>
+    cases same side
+    obtain ⟨a, _, here, _⟩ := put_is put
+    obtain ⟨old, here, env, calm, choices, blocks, batches, spare, least⟩ := added a here
+    exact F.send (f := ⟨b, d, none, none, row⟩) ⟨i, slot, own, rfl⟩ rfl here env calm (by simpa using choices) blocks batches spare least put
+  | some v =>
+    obtain ⟨⟨sd, back⟩, make, run⟩ := bound side
+    obtain ⟨cs, push, run⟩ := bound run
+    cases same run
+    obtain ⟨a, here, spray, get, back⟩ := side_is make
+    obtain ⟨old, here, env, calm, choices, blocks, batches, spare, least⟩ := added a here
+    obtain ⟨now, spare', least'⟩ := back { sd with spray := cs }
+    obtain ⟨records, rows⟩ := feedback_is get cs
+    refine F.send (f := ⟨b, d, some ⟨b.payload, v⟩, none, row⟩) (b₁ := { a with side := some { sd with spray := cs } })
+      ⟨i, slot, own, rfl⟩ rfl here env (records.trans calm) ?_ (rows.trans blocks) ?_ (spare'.trans spare) (least'.trans least) put
+    · change cs.val = _
+      rw [push_is push, spray, ← choices]; rfl
+    · rw [now, batches, List.set_set]
+
+/-- `send_child` hands over the packet and takes precisely the row of an ACK with blocks. -/
 theorem sent {lp lp' : cpu.CpuLp H M} {b : event.Event} {kept : Option event.PayloadId} {o o' : cpu.rounds.Outgoing} {fs : List Mail} (F : Filled p o fs)
     (run : cpu.rounds.send_child S c.store.heap c.store.map c.search.ops lp b kept p o = ok (.Ok (), lp', o')) :
-    ∃ d ps e, scalar.residency.hand_over StoreProof.shippedStore lp.transitions.packets b.payload (kept = some b.payload) = ok (.Ok d, ps) ∧
-      lp' = { lp with transitions := { lp.transitions with packets := ps } } ∧
+    ∃ d ps e row l, scalar.residency.hand_over StoreProof.shippedStore lp.transitions.packets b.payload (kept = some b.payload) = ok (.Ok d, ps) ∧
+      lp' = { lp with transitions := l } ∧
       (if S then Listed lp.transitions → e = picked lp.transitions.spray b.payload.val else e = none) ∧
-      Filled p o' (fs ++ [⟨b, d, e, none⟩]) ∧ o'.batches.val.length = o.batches.val.length := by
+      Takes lp.node { lp.transitions with packets := ps } [⟨b, d, e, none, row⟩] l ∧
+      Filled p o' (fs ++ [⟨b, d, e, none, row⟩]) ∧ o'.batches.val.length = o.batches.val.length := by
   obtain ⟨⟨b', keep'⟩, keep, run⟩ := bound run
   have is : b' = b ∧ keep' = decide (kept = some b.payload) := by
     cases kept with
@@ -167,43 +213,110 @@ theorem sent {lp lp' : cpu.CpuLp H M} {b : event.Event} {kept : Option event.Pay
   obtain ⟨i, slot⟩ := v
   cases same branch
   dsimp only at run
-  obtain ⟨⟨ts, o₁⟩, choice, run⟩ := bound run
-  obtain ⟨o₂, put, run⟩ := bound run
-  cases same run
-  have plain (e) (none' : e = none) (eq : o₁ = o) : Filled p o' (fs ++ [⟨b', d, e, none⟩]) ∧ o'.batches.val.length = o.batches.val.length := by
-    subst eq none'
-    obtain ⟨b₁, _, here, _⟩ := put_is put
-    exact F.send (f := ⟨b', d, none, none⟩) ⟨i, slot, own, rfl⟩ rfl here rfl rfl (by simp) (set_same here).symm rfl rfl put
-  cases S with
-  | false =>
-    cases same choice
-    exact ⟨d, ps, none, give, rfl, rfl, plain _ rfl rfl⟩
-  | true =>
-    simp only [ite_true] at choice
-    obtain ⟨v, get, choice⟩ := bound choice
-    obtain ⟨o₃, side, choice⟩ := bound choice
-    cases same choice
-    have is (inv : Listed lp.transitions) := chosen (l := { lp.transitions with packets := ps }) get inv
-    cases v with
-    | none => cases same side; exact ⟨d, ps, none, give, rfl, fun inv => (is inv).symm, plain _ rfl rfl⟩
-    | some v =>
-      obtain ⟨⟨sd, back⟩, make, run⟩ := bound side
-      obtain ⟨v₁, push, run⟩ := bound run
+  obtain ⟨⟨kind, yes⟩, test, run⟩ := bound run
+  have check : kind = d.kind ∧ yes = HostArm.SackTable.carries d.kind := by
+    cases h : d.kind <;> rw [h] at test <;> cases same test <;> exact ⟨rfl, rfl⟩
+  obtain ⟨kindEq, testKind⟩ := check
+  subst kind
+  -- Both branches end by adding the optional choice and then the envelope.
+  obtain ⟨l, row, o₁, o₂, v, rfl, take, added, get, side, put⟩ :
+      ∃ l row o₁ o₂ v, lp' = { lp with transitions := l } ∧
+        (∀ e, Takes lp.node { lp.transitions with packets := ps } [⟨b', d, e, none, row⟩] l) ∧
+        WithBlocks o o₁ i b' row ∧
+        (if S then scalar.TransitionState.spray_packet_choice lp.transitions b'.payload = ok v else v = none) ∧
+        addPath o₁ i b' v = ok o₂ ∧ cpu.rounds.Outgoing.put o₂ i ⟨b', d⟩ = ok o' := by
+    cases yes with
+    | false =>
+      obtain ⟨o₂, choice, run⟩ := bound run
+      obtain ⟨_, put, run⟩ := bound run
       cases same run
-      obtain ⟨b₁, here, spray, hpcc, back⟩ := side_is make
-      obtain ⟨batches, spare, least⟩ := back { sd with spray := v₁ }
-      refine ⟨d, ps, some ⟨b'.payload, v⟩, give, rfl, fun inv => (is inv).symm, ?_⟩
-      exact F.send (f := ⟨b', d, some ⟨b'.payload, v⟩, none⟩) (b₁ := { b₁ with side := some { sd with spray := v₁ } }) ⟨i, slot, own, rfl⟩ rfl here rfl hpcc (by change v₁.val = _; rw [push_is push, spray]; rfl) batches spare least put
+      have added : WithBlocks o o i b' none := fun a h => ⟨a, h, rfl, rfl, rfl, (List.append_nil _).symm, (set_same h).symm, rfl, rfl⟩
+      have take (e) : Takes lp.node { lp.transitions with packets := ps } [⟨b', d, e, none, none⟩] { lp.transitions with packets := ps } :=
+        .keep testKind.symm rfl (.nil _)
+      cases S with
+      | false => exact ⟨_, none, o, o₂, none, rfl, take, added, rfl, choice, put⟩
+      | true =>
+        simp only [ite_true] at choice
+        obtain ⟨v, get, side⟩ := bound choice
+        exact ⟨_, none, o, o₂, v, rfl, take, added, get, side, put⟩
+    | true =>
+      obtain ⟨⟨r, l⟩, take, run⟩ := bound run
+      obtain ⟨cf, branch, run⟩ := bound run
+      cases r with
+      | Err => cases same branch; obtain ⟨_, back, run⟩ := bound run; obtain ⟨_, rfl⟩ := broke back; cases same run
+      | Ok row =>
+      cases same branch
+      obtain ⟨⟨sd, back⟩, make, run⟩ := bound run
+      obtain ⟨f, push, run⟩ := bound run
+      obtain ⟨⟨ts, o₂⟩, choice, run⟩ := bound run
+      obtain ⟨_, put, run⟩ := bound run
+      cases same run
+      let o₁ := back { sd with feedback := f }
+      have added : WithBlocks o o₁ i b' (some row) := by
+        obtain ⟨a, here, spray, get, write⟩ := side_is make
+        obtain ⟨batches, spare, least⟩ := write { sd with feedback := f }
+        obtain ⟨calm, blocks⟩ := pushed_sack get push sd.spray
+        intro a' now
+        rw [show o₁.batches.val = _ from batches, List.getElem?_set_self (List.getElem?_eq_some_iff.mp here).1] at now
+        cases now
+        exact ⟨a, here, rfl, calm, spray, blocks, batches, spare, least⟩
+      have own (e) : Takes lp.node { lp.transitions with packets := ps } [⟨b', d, e, none, some row⟩] l :=
+        .take testKind.symm rfl take (.nil _)
+      cases S with
+      | false =>
+        cases same choice
+        exact ⟨l, some row, o₁, o₁, none, rfl, own, added, rfl, rfl, put⟩
+      | true =>
+        simp only [ite_true] at choice
+        obtain ⟨v, get, choice⟩ := bound choice
+        obtain ⟨_, side, choice⟩ := bound choice
+        cases same choice
+        have eq : l.spray = lp.transitions.spray := (take_tables take).2.1
+        unfold scalar.TransitionState.spray_packet_choice at get
+        rw [eq] at get
+        exact ⟨l, some row, o₁, _, v, rfl, own, added, get, side, put⟩
+  refine ⟨d, ps, v.map (fun u => ⟨b'.payload, u⟩), row, l, give, rfl, ?_, take _, send_path F own added side put⟩
+  cases S with
+  | true => exact fun inv => (chosen (l := lp.transitions) get inv).symm
+  | false => have h : v = none := get; rw [h]; rfl
 
 /-- The LP keeps its node and its pinned packets. -/
 def Stay (lp lp' : cpu.CpuLp H M) : Prop := lp'.node = lp.node ∧ lp'.pinned_packets = lp.pinned_packets
+
+/-- The next handovers read only the packets and path choices. A preceding take can wait
+    until after these handovers, still before the takes of their own SACK rows. -/
+theorem hands_before_take {kept : Option event.PayloadId} {n : Node} {q row} {l₀ l l' : State} {bs fs}
+    (take : scalar.sack.TransitionState.take_sack l₀ n q = ok (.Ok row, l')) (hands : Hands S kept l' bs fs l) :
+    ∃ z, Hands S kept l₀ bs fs z ∧ scalar.sack.TransitionState.take_sack z n q = ok (.Ok row, l) := by
+  induction hands generalizing l₀ with
+  | nil => exact ⟨_, .nil _, take⟩
+  | @cons a b _ _ ps _ _ _ _ _ hand choice _ ih =>
+    obtain ⟨packets, spray, again⟩ := take_tables take
+    obtain ⟨z, rest, last⟩ := ih (again ps)
+    rw [packets] at hand
+    unfold Listed at choice
+    rw [spray] at choice
+    exact ⟨z, .cons hand choice rest, last⟩
+
+private theorem place_first {kept : Option event.PayloadId} {n : Node} {l₀ l₁ l₂ l : State} {bs f fs}
+    (first : Takes n l₀ [f] l₁) (hands : Hands S kept l₁ bs fs l₂) (takes : Takes n l₂ fs l) :
+    ∃ z, Hands S kept l₀ bs fs z ∧ Takes n z (f :: fs) l := by
+  cases first with
+  | keep other empty rest =>
+    cases rest
+    exact ⟨_, hands, .keep other empty takes⟩
+  | take is own run rest =>
+    cases rest
+    obtain ⟨z, before, last⟩ := hands_before_take run hands
+    exact ⟨z, before, .take is own last takes⟩
 
 /-- **`place_children` puts the children into the event list or into messages.** The messages have no records yet. -/
 theorem placed (push : Pushes c) {children v' : alloc.vec.Vec event.Event} {kept : Option event.PayloadId} :
     ∀ {lp lp' : cpu.CpuLp H M} {es o o' gs read}, Lists c lp.futures es → Filled p o gs →
     cpu.rounds.place_children_loop (cpu.CpuLp.Insts.Days_executorCpuRoundsChildren S c.store.heap c.store.map c.search.ops) lp children kept p o read =
       ok (.Ok (), lp', v', o') →
-    ∃ fs, Hands S kept lp.transitions ((children.val.drop read.val).filter fun b => b.target ≠ lp.node.id) fs lp'.transitions ∧
+    ∃ fs l, Hands S kept lp.transitions ((children.val.drop read.val).filter fun b => b.target ≠ lp.node.id) fs l ∧
+      Takes lp.node l fs lp'.transitions ∧
       Lists c lp'.futures (insertEvents (((children.val.drop read.val).filter fun b => b.target = lp.node.id).map (project c.marks)) es) ∧
       Filled p o' (gs ++ fs) ∧ o'.batches.val.length = o.batches.val.length ∧ v'.val = [] ∧ (∀ f ∈ fs, f.record = none) ∧ Stay lp lp' := by
   intro lp lp' es o o' gs read
@@ -217,7 +330,7 @@ theorem placed (push : Pushes c) {children v' : alloc.vec.Vec event.Event} {kept
     obtain ⟨v, clear, run⟩ := bound run
     cases same run; cases same clear
     rw [List.drop_eq_nil_of_le (by omega)]
-    exact ⟨[], .nil _, K, by rw [List.append_nil]; exact F, rfl, rfl, by simp, rfl, rfl⟩
+    exact ⟨[], _, .nil _, .nil _, K, by rw [List.append_nil]; exact F, rfl, rfl, by simp, rfl, rfl⟩
   | succ k ih =>
     intro K F run
     rw [cpu.rounds.place_children_loop.eq_def] at run
@@ -244,16 +357,17 @@ theorem placed (push : Pushes c) {children v' : alloc.vec.Vec event.Event} {kept
       obtain ⟨⟨r, fe⟩, put, place⟩ := bound place
       cases same place
       have K' := lists_iff.mpr (inserts push (lists_iff.mp K) put)
-      obtain ⟨fs, hands, lists, rest⟩ := ih (by omega) (lp := { lp with futures := fe }) K' F run
+      obtain ⟨fs, l, hands, takes, lists, rest⟩ := ih (by omega) (lp := { lp with futures := fe }) K' F run
       rw [inc] at hands lists
-      refine ⟨fs, ?_, ?_, rest⟩
+      refine ⟨fs, l, ?_, takes, ?_, rest⟩
       · rw [List.filter_cons_of_neg (by simp [mine])]; exact hands
       · rw [List.filter_cons_of_pos (by simp [mine])]; exact lists
     · rw [eq, ite_eq_right (by simpa using mine)] at place
-      obtain ⟨d, ps, e, hand, rfl, choice, F', len⟩ := sent F place
-      obtain ⟨fs, hands, lists, F', len', clear, none', stay⟩ := ih (by omega) (lp := { lp with transitions := { lp.transitions with packets := ps } }) K F' run
+      obtain ⟨d, ps, e, row, l, hand, rfl, choice, first, F', len⟩ := sent F place
+      obtain ⟨fs, _, hands, takes, lists, F', len', clear, none', stay⟩ := ih (by omega) (lp := { lp with transitions := l }) K F' run
       rw [inc] at hands lists
-      refine ⟨⟨b, d, e, none⟩ :: fs, ?_, ?_, by rw [List.append_assoc] at F'; exact F', len'.trans len, clear, List.forall_mem_cons.mpr ⟨rfl, none'⟩, stay⟩
+      obtain ⟨z, hands, takes⟩ := place_first first hands takes
+      refine ⟨⟨b, d, e, none, row⟩ :: fs, z, ?_, takes, ?_, by rw [List.append_assoc] at F'; exact F', len'.trans len, clear, List.forall_mem_cons.mpr ⟨rfl, none'⟩, stay⟩
       · rw [List.filter_cons_of_pos (by simp [mine])]; exact .cons hand choice hands
       · rw [List.filter_cons_of_neg (by simp [mine])]; exact lists
 
@@ -264,13 +378,21 @@ def bare (f : Mail) : Mail := { f with record := none }
 
 theorem bare_same {fs : List Mail} (none' : ∀ f ∈ fs, f.record = none) : fs.map bare = fs := by
   refine (List.map_congr_left fun f mem => ?_).trans (List.map_id fs)
-  obtain ⟨_, _, _, _⟩ := f
+  obtain ⟨_, _, _, _, _⟩ := f
   cases none' _ mem; rfl
 
 /-- `Hands` says nothing about records. -/
 theorem hands_bare {kept : Option event.PayloadId} : ∀ {fs : List Mail} {l l' : State} {bs : List Raw}, Hands S kept l bs (fs.map bare) l' → Hands S kept l bs fs l'
   | [], _, _, _, H => by cases H; exact .nil _
-  | ⟨_, _, _, _⟩ :: _, _, _, _, H => by cases H with | cons run choice rest => exact .cons run choice (hands_bare rest)
+  | ⟨_, _, _, _, _⟩ :: _, _, _, _, H => by cases H with | cons run choice rest => exact .cons run choice (hands_bare rest)
+
+/-- Attaching the HPCC records keeps all SACK blocks with their events. -/
+theorem takes_bare {n : Node} : ∀ {fs : List Mail} {l l' : State}, Takes n l (fs.map bare) l' → Takes n l fs l'
+  | [], _, _, T => by cases T; exact .nil _
+  | _ :: _, _, _, T => by
+    cases T with
+    | keep other empty rest => exact .keep other empty (takes_bare rest)
+    | take is own run rest => exact .take is own run (takes_bare rest)
 
 theorem hands_events {kept : Option event.PayloadId} {l l' : State} {bs : List Raw} {fs : List Mail} (H : Hands S kept l bs fs l') : fs.map Mail.event = bs := by
   induction H with
@@ -286,7 +408,7 @@ theorem attached {r : scalar.hpcc.OutboundHpccInt} : ∀ {fs : List Mail}, (∀ 
     by_cases is : f.event.target = r.target
     · refine ⟨{ f with record := some r } :: fs, ?_, ?_, List.forall_mem_cons.mpr ⟨?_, fun g mem q some' => ?_⟩⟩
       · rw [List.map_cons, bare_same others]
-        obtain ⟨_, _, _, _⟩ := f; cases own; rfl
+        obtain ⟨_, _, _, _, _⟩ := f; cases own; rfl
       · rw [List.filterMap_cons]; simp [no_records others]
       · intro q some'; cases some'; exact is.symm
       · rw [others g mem] at some'; cases some'
@@ -323,12 +445,12 @@ theorem goes_for (i : Nat) : ∀ {fs : List Mail}, (∀ f ∈ fs, f.Addressed) �
 theorem Filled.loaded {o o' : cpu.rounds.Outgoing} {gs hs : List Mail} {ms : List scalar.hpcc.OutboundHpccInt} (F : Filled p o (gs ++ hs.map bare)) (L : Loaded p ms o o')
     (perm : ms.Perm (hs.filterMap Mail.record)) (fit : ∀ f ∈ hs, f.Addressed) : Filled p o' (gs ++ hs) := by
   refine ⟨fun i b' at' => ?_, fun f mem => ?_, ?_, by rw [L.spare]; exact F.spare⟩
-  · obtain ⟨b, here, env, choices, records⟩ := L.batch i b' at'
-    obtain ⟨one, ⟨two, fit'⟩, three⟩ := F.carries i b here
+  · obtain ⟨b, here, env, choices, blocks, records⟩ := L.batch i b' at'
+    obtain ⟨one, ⟨two, fit'⟩, three, four⟩ := F.carries i b here
     have part : (hs.map bare).filter (fun f => To p i f) = (hs.filter fun f => To p i f).map bare := List.filter_map ..
-    rw [List.filter_append, part] at one two fit' three
+    rw [List.filter_append, part] at one two fit' three four
     rw [List.filter_append]
-    refine ⟨?_, ⟨?_, fun f mem => ?_⟩, ?_⟩
+    refine ⟨?_, ⟨?_, fun f mem => ?_⟩, ?_, ?_⟩
     · rw [env, one]; simp [bare, Function.comp_def]
     · refine records.trans ((two.append (perm.filter _)).trans (List.Perm.of_eq ?_))
       rw [goes_for i fit, List.filterMap_append, List.filterMap_append, no_records (fs := (hs.filter fun f => To p i f).map bare) (by rintro _ mem; obtain ⟨g, _, rfl⟩ := List.mem_map.mp mem; rfl), List.append_nil]
@@ -337,6 +459,9 @@ theorem Filled.loaded {o o' : cpu.rounds.Outgoing} {gs hs : List Mail} {ms : Lis
       · exact fit f (List.mem_filter.mp mem).1
     · rw [choices]
       refine three.trans (List.Perm.of_eq ?_)
+      rw [List.filterMap_append, List.filterMap_append, List.filterMap_map]; rfl
+    · rw [blocks]
+      refine four.trans (List.Perm.of_eq ?_)
       rw [List.filterMap_append, List.filterMap_append, List.filterMap_map]; rfl
   · rw [L.len]
     rcases List.mem_append.mp mem with mem | mem
@@ -355,7 +480,7 @@ def Empty (b : cpu.rounds.Buffers) : Prop := b.children.val = [] ∧ b.supersede
 /-- The call of a worker, with the records `rs` that it adds to the outbox. With HPCC the call puts at most one record there, and an arrival at the LP of
     this record is among the events. -/
 def Runs (HPCC S W : Bool) (k : Node) (a : Raw) (l l' : State) (cs : alloc.vec.Vec event.Event) (rs : List scalar.hpcc.OutboundHpccInt) : Prop :=
-  if HPCC then Posting S k a l l' cs.val rs ∧ (rs = [] ∨ ∃ r, rs = [r] ∧ Escorted k cs r) else Calls false S W k a l l' cs.val ∧ rs = []
+  if HPCC then Posting S k a l l' cs.val rs ∧ (rs = [] ∨ ∃ r, rs = [r] ∧ Escorted k cs r) else Calls false S W true k a l l' cs.val ∧ rs = []
 
 /-- What `Suited` says about one LP. The flag for Swift is not set in a run with HPCC. -/
 def Fine (HPCC S W : Bool) (l : State) : Prop := HPCC = true → S = false ∧ W = false ∧ Straight l.image
@@ -581,13 +706,15 @@ theorem turned (push : Pushes c) {W : Bool} {pin : Nat → Prop} {lp lp' : cpu.C
   have put' : pin a.payload.val ∧ (∃ d, kept = some d.id ∧
         (Stored lp.transitions → ∃ y, DispatchProof.SwitchArm.packets lp.transitions a.payload.val = some y ∧ y.descriptor = d) ∧ Puts l₁ lp₁.transitions d) ∨
       ¬pin a.payload.val ∧ kept = none ∧ lp₁.transitions = l₁ := by rw [pins]; exact put
-  have turn {l es'} {fs : List Mail} (none' : ∀ f ∈ fs, f.record = none) (hands : Hands S kept (untimed lp₁.transitions) (b₁.children.val.filter fun b => b.target ≠ lp.node.id) fs l)
+  have turn {l₃ l es'} {fs : List Mail} (none' : ∀ f ∈ fs, f.record = none) (hands : Hands S kept (untimed lp₁.transitions) (b₁.children.val.filter fun b => b.target ≠ lp.node.id) fs l₃)
+      (takes : Takes lp.node l₃ fs l)
       (is : es' = insertEvents ((b₁.children.val.filter fun b => b.target = lp.node.id).map (project c.marks))
         (lp₁.transitions.superseded_timers.val.foldr withdraw es)) :
       ∃ hs, hs.map bare = fs ∧ Turn c.marks HPCC S W pin lp.node a ⟨lp.transitions, project c.marks a :: es⟩ ⟨l, es'⟩ hs ∧ rs.Perm (hs.filterMap Mail.record) ∧
         ∀ f ∈ hs, f.Addressed := by
     obtain ⟨hs, same', works, perm, fit⟩ := works_of runs own (hands_events hands) none'
-    exact ⟨hs, same', ⟨l₁, lp₁.transitions, kept, n, b₁.children.val, rfl, works, put', hands_bare (same' ▸ hands), by rw [List.erase_cons_head]; exact is⟩, perm, fit⟩
+    exact ⟨hs, same', ⟨l₁, lp₁.transitions, l₃, kept, n, b₁.children.val, rfl, works, put',
+      hands_bare (same' ▸ hands), takes_bare (same' ▸ takes), by rw [List.erase_cons_head]; exact is⟩, perm, fit⟩
   obtain ⟨k', cont, run⟩ := bound run
   dsimp only at run
   rcases continued K₁ cont with rfl | ⟨b₃, rfl, one, mine, time, first⟩
@@ -599,9 +726,9 @@ theorem turned (push : Pushes c) {W : Bool} {pin : Nat → Prop} {lp lp' : cpu.C
     | Ok u =>
     cases same branch
     cases same run
-    obtain ⟨fs, hands, lists, F', len, clear, none', stay⟩ := placed push K₁ F place
-    simp only [same'.1] at hands lists
-    obtain ⟨hs, rfl, turn, perm, fit⟩ := turn none' hands rfl
+    obtain ⟨fs, _, hands, takes, lists, F', len, clear, none', stay⟩ := placed push K₁ F place
+    simp only [same'.1] at hands takes lists
+    obtain ⟨hs, rfl, turn, perm, fit⟩ := turn none' hands takes rfl
     exact ⟨_, hs, rs, turn, lists, by simp, F', len, ⟨clear, nil⟩, ⟨stay.1.trans same'.1, stay.2.trans same'.2⟩, ⟨hpcc, quiet⟩, perm, fit⟩
   · simp only [core.option.Option.is_some] at run
     obtain ⟨v₃, clear, run⟩ := bound run
@@ -609,7 +736,7 @@ theorem turned (push : Pushes c) {W : Bool} {pin : Nat → Prop} {lp lp' : cpu.C
     cases same run
     have mine : b₃.target = lp.node.id := by rw [← same'.1]; exact mine
     obtain ⟨hs, eq, turn, perm, fit⟩ := turn (l := untimed lp₁.transitions) (es' := project c.marks b₃ :: lp₁.transitions.superseded_timers.val.foldr withdraw es) (fs := []) (by simp)
-      (by rw [one, List.filter_cons_of_neg (by simp [mine])]; exact .nil _) (by rw [one, List.filter_cons_of_pos (by simp [mine])]; exact first.symm)
+      (by rw [one, List.filter_cons_of_neg (by simp [mine])]; exact .nil _) (.nil _) (by rw [one, List.filter_cons_of_pos (by simp [mine])]; exact first.symm)
     cases List.map_eq_nil_iff.mp eq
     exact ⟨_, [], rs, turn, K₁, fun a' is => by cases is; exact time, by rw [List.map_nil, List.append_nil]; exact F, rfl, ⟨rfl, nil⟩, same', ⟨hpcc, quiet⟩, perm, fit⟩
 

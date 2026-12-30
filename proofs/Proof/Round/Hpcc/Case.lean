@@ -7,7 +7,7 @@ import Proof.Round.Hpcc.Serial
 
 /-! # The rounds of a concrete run with HPCC
 
-`hpcc_multicore` is a case for `accepted_multicore` with `HPCC = true`, and for `ThreadCode.threads`: an accepted image, the serial run of seven events, the six LPs that `new_local` starts, two workers and
+`hpcc_multicore` is a case for `accepted_multicore` with `HPCC = true`, and for `ThreadCode.threads`: an accepted image, the serial run of six events, the six LPs that `new_local` starts, two workers and
 the coordinator. The shipped loops of the three threads run, and what they send and receive agrees. In the second round port 3 starts to send a packet and makes a telemetry record for port 4. The record
 goes through a batch to the other worker, and this worker installs it at the barrier (`record_travels`). -/
 
@@ -23,6 +23,10 @@ open ThreadCase (desk leads each both)
 namespace DispatchProof.Accept.Hpcc.Whole
 
 /-! ## The workers at the start -/
+
+/-- No table of SACK blocks has a reply at the start. -/
+theorem ordered_is : SackOrdered compiled := by
+  look [SackOrdered, LocalProof.hostRows, LocalProof.portRows, HostArm.optionsOf, SwitchArm.optionsOf]
 
 /-- The packets of an LP: the timer packet of the queue pair is at its sender. -/
 def given (n : image.NodeDescriptor) : List image.PacketDescriptor := if n.id.val = 0 then packets else []
@@ -98,7 +102,7 @@ theorem handed {left : Nat → Prop} (stays : left 0) : Handed compiled left giv
     rw [this n mem host other h at'] at inside; cases inside
   hosts on := by cases on
   segments := by
-    have : ∀ n ∈ compiled.nodes.val, n.kind = .Host → [] = seeds compiled n := by look [seeds, isTcpData, owns, LocalProof.hosts, LocalProof.fits]
+    have : ∀ n ∈ compiled.nodes.val, n.kind = .Host → [] = seeds compiled n := by look [seeds, seeding, isTcpData, owns, LocalProof.hosts, LocalProof.fits]
     intro n mem kind
     rw [lit_val _ rfl]; exact this n mem kind
 
@@ -235,10 +239,10 @@ theorem hpcc_multicore :
   have started : Start.Starts compiled .Summary start.state := new_starts new
   let _ : Ord FelProof.Live.Lists.L := ⟨fun _ _ => .eq⟩
   obtain ⟨_, V⟩ := accepts.passed
-  have stays : Left r 0 := (V.spare_iff (l := Start.first true false r.c r.d (sides compiled) compiled start.state log) started (d := timer) (by change timer ∈ imported compiled; rw [stored]; exact List.mem_singleton.mpr rfl)).mpr timer_loose
+  have stays : Left r 0 := (V.spare_iff (l := Start.first true false false r.c r.d (sides compiled) compiled start.state log) started Start.first_whole (d := timer) (by change timer ∈ imported compiled; rw [stored]; exact List.mem_singleton.mpr rfl)).mpr timer_loose
   obtain ⟨w, rounds, one', two'⟩ := threads_run r.c.marks
   obtain ⟨calls, memory⟩ := ran (marking compiled start.state log (HPCC := true))
-  obtain ⟨after, point, whole⟩ := accepted_multicore accepts new (checks.driven accepts) (checks.agree accepts) rfl
+  obtain ⟨after, point, whole⟩ := accepted_multicore accepts ordered_is new (checks.driven accepts) (checks.agree accepts) rfl
     (started_up (HPCC := true) (SPRAY := false) (SWIFT := false) (horizon := 1500#u64) (log := log) started start.out_eq)
     calls memory starts (handed stays) (fun t cut => by cases cut; decide) (delay := some 80#u64) (stop := 1500#u128) (by rw [channels_is]; rfl) rfl rounds
   exact ⟨w, after, rounds, one', two', point, whole⟩

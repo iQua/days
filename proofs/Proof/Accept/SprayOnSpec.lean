@@ -13,42 +13,43 @@ namespace DispatchProof.Accept
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
 open DispatchProof.Start Model Completion SwitchArm Assembly OnSpec
 
-variable {HeapT M A Y : Type} {HPCC : Bool} {c : Containers HeapT M A} {d : Driver A State Y} {sides : Sides} {im : Image} {x : State}
+variable {HeapT M A Y : Type} {HPCC SWIFT TRIM : Bool} {c : Containers HeapT M A} {d : Driver A State Y} {sides : Sides} {im : Image} {x : State}
   {log : List (Visit HeapT M State)} {mode : scalar.ObservationMode} {last' : Notes}
 
-/-- **Spraying in the run of an accepted image is on its specification, in each of the four modes.** The plan is the one of the image.
+/-- **Spraying in the run of an accepted image is on its specification, in each mode.** The plan is the one of the image. With PLB the run
+    has Swift (`SWIFT`), and in the mode `Static` only the flows with PLB are sprayed.
     `spraying_on_spec` explains the conclusion. -/
-theorem accepted_spraying_on_spec (a : Accepted HPCC true false im last')
+theorem accepted_spraying_on_spec (a : Accepted HPCC true SWIFT TRIM im last')
     (made : scalar.TransitionState.new im mode = ok (.Ok x))
-    (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC true false)
+    (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC true SWIFT TRIM)
     {q last : Queue HeapT M} {before after : MachineState Rows} {y : Y} {final : State} {frames : List (Frame Rows)}
-    (init : InitialMachine (Start.first HPCC true c d sides im x log).setting.image before)
-    (run : let r := (Start.first HPCC true c d sides im x log).setting
-      Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
-    let r := (Start.first HPCC true c d sides im x log).setting
+    (init : InitialMachine (Start.first HPCC true TRIM c d sides im x log).setting.image before)
+    (run : let r := (Start.first HPCC true TRIM c d sides im x log).setting
+      Execution c d r.image (pinned (Dispatched (ranBodies SWIFT r)) origin) r.shape q before x y last final log frames after) :
+    let r := (Start.first HPCC true TRIM c d sides im x log).setting
     ∃ plan, im.spray = some plan ∧ ∀ i visit, log[i]? = some visit →
-      (∃ z node handler frame, frames[i]? = some frame ∧ StartsAt d x log i z ∧ SprayCall d im plan z visit node handler frame) ∧
+      (∃ z node handler frame, frames[i]? = some frame ∧ StartsAt d x log i z ∧ SprayCall SWIFT d im plan z visit node handler frame) ∧
       ∀ p value, drawnFor visit.shown p = some value → ChoiceOf d im plan x log (i + 1) p value ∧
         ∀ (z : State) (t : MachineState Rows) (packet : image.PacketDescriptor) (e : StoreSpec.Entry image.PacketDescriptor),
           Synced r.image r.shape z t → z.spray = visit.shown.spray → packet.id = p → SwitchArm.packets z p.val = some e →
           Alike e.descriptor packet →
           (∀ way, HostArm.decodes true z packet = ok (some way) →
             ∃ g, entryOf plan packet.flow = some g ∧ HostArm.pathsOf r.values.chosen p = some way ∧ Routes im plan g value (HostArm.forward packet.kind) way) ∧
-          (plan.config.mode = .Ecmp ∨ plan.config.mode = .Feedback → HostArm.sprays im packet = true →
+          (plan.config.mode = .Ecmp ∨ plan.config.mode = .Feedback ∨ plan.config.mode = .Static → HostArm.sprays im packet = true →
             ∃ g way, entryOf plan packet.flow = some g ∧ HostArm.pathsOf r.values.chosen p = some way ∧ Routes im plan g value (HostArm.forward packet.kind) way) := by
-  obtain ⟨plan, has⟩ := Option.isSome_iff_exists.mp (flags_of a.driven a.unmixed).2.1.symm
-  refine ⟨plan, has, spraying_on_spec (r := (Start.first HPCC true c d sides im x log).setting) rfl ops (a.spraying.woven plan has) has (by simpa using ((plan_fits_iff _ _).mp (a.fits has)).2)
+  obtain ⟨plan, has⟩ := Option.isSome_iff_exists.mp (flags_of a.driven a.unmixed).spray.symm
+  refine ⟨plan, has, spraying_on_spec (r := (Start.first HPCC true TRIM c d sides im x log).setting) rfl ops (a.spraying.woven plan has) has (by simpa using ((plan_fits_iff _ _).mp (a.fits has)).2)
     (fun _ => (plan_checked (a.planned plan has)).2.2.1) (fun b mem => ?_) made run⟩
   rw [init.1, canonicalizeEvents] at mem
-  have mem : b ∈ (Start.first HPCC true c d sides im x log).setting.image.initialEvents := by simpa using (mem_insertEvents_iff ..).mp mem
+  have mem : b ∈ (Start.first HPCC true TRIM c d sides im x log).setting.image.initialEvents := by simpa using (mem_insertEvents_iff ..).mp mem
   obtain ⟨e, inE, rfl⟩ := List.mem_map.mp mem
   exact ⟨e, inE, rfl⟩
 
 /-! ## Compiled images -/
 
 /-- **The premise about the image holds for the compiled images `Spray` and `SprayFeedback`**, in the modes `Permute` and `Feedback`. -/
-theorem spraying_applies : (∃ last, Accepted false true false Spray.compiled last) ∧ Spray.plan.config.mode = .Permute ∧
-    (∃ last, Accepted false true false SprayFeedback.compiled last) ∧ SprayFeedback.plan.config.mode = .Feedback :=
+theorem spraying_applies : (∃ last, Accepted false true false false Spray.compiled last) ∧ Spray.plan.config.mode = .Permute ∧
+    (∃ last, Accepted false true false false SprayFeedback.compiled last) ∧ SprayFeedback.plan.config.mode = .Feedback :=
   ⟨Spray.image_accepted, rfl, SprayFeedback.image_accepted, rfl⟩
 
 /-- The checker of the queue of penalties starts with one mark for each value. -/

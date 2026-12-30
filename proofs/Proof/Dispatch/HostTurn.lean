@@ -31,9 +31,11 @@ theorem Launch.written {x y z : Rust} {place : Nat} {R N : Row Kept} {D : Draft 
   have kept : ∀ p, p ≠ D.packet.id.val → packets z p = packets x p := fun p other =>
     (W.elsewhere (fun is => other (Option.some.inj is).symm)).trans (L.kept p other)
   have store := W.store
+  have lengths' := W.lengths
   obtain ⟨⟨_, _, rfl⟩, _, _⟩ := W
   exact { old := L.old, own := L.own, switches := L.switches, free := L.free, same := by rw [L.same]; simp [id]
           start := L.start, whole := L.whole, single := L.single, store := store, net := L.net, absent := by simp only [id]; exact L.absent
+          intact := by rw [(writes.alike _ _).kind]; exact L.intact, lengths := lengths'.trans L.lengths
           enter := by simp only [id]; exact enter, plain := (writes.bit _ _).trans L.plain
           kept := by simp only [id]; exact kept }
 
@@ -53,14 +55,14 @@ theorem token_fixed {g : RustTime.image.FlowGeneratorState} {token : event.Paylo
     | (obtain rfl := Option.some.inj (same owned)
        simp only [tokenIn, fixedOf, kind])
 
-/-- **The arm `host_tx_ready` when the card takes a sender.** `clean` says that no run writes a header and sprays. -/
+/-- **The arm `host_tx_ready` when the card takes a sender.** -/
 theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     {net : RustTime.image.SimulationImage} {good : SwitchArm.Kept → Prop} {course : Course}
     {reached : Reached Kept} {fits : SwitchArm.Facts → Prop} {body : Body (family (Role Kept))}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
-    (writes : HeaderWrites write) (clean : SPRAY = true → ∀ t d, write t d = d)
+    (writes : HeaderWrites write)
     (routes : ReadyRoutes d (step HPCC SPRAY) write)
     (wired : Wired image net (pathsOf fix.chosen) course (Identified net fits fix.identity))
     (listed : Listed image fix.identity)
@@ -99,6 +101,7 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
   have next := fun {seq rows req r} => run.next (seq := seq) (rows := rows) (req := req) (r := r) here' call'
   have drew := run.drew here' call'
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
+  have point := run.cuts here' call'
   have rowAt : ∀ m ∈ image.nodes, ∀ r, ((hostStorage fix.sent).rows x m.kind)[m.stateSlot]? = some r →
       before.localState m = decode (R := Role Kept) ((hostStorage fix.sent).table x) r :=
     fun m mem r at3 => SwitchArm.input (sync.arena m mem) at3
@@ -116,7 +119,7 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     exact (List.nodup_append.mp this).1
   obtain ⟨R1, at1, p, picks⟩ := sender
   obtain ⟨s, oldRow, free, ⟨_, _, _, _, T⟩ | ⟨place, class', card', x0, x2, between, outbound, taken, port, waits, kept0, F, frame, serve⟩⟩ :=
-    took real.whole real.single real.store (fun _ link here port => still.orderly here link port) single
+    took real.whole isHost real.single real.store (fun _ link here port => still.orderly here link port) single
       (fun {_ _ _ _ _ _ _} at3 asks => by
         obtain rfl := Option.some.inj (at1.symm.trans at3)
         rw [picks] at asks; cases asks) arm
@@ -180,11 +183,18 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
   replace eqE : e.descriptor = write a.key.time_ns o.packet := eqE
   have ident : (reads (H := Kept) SPRAY net fits payloads).identity shown o.packet.id.val =
       some (factsOf (write a.key.time_ns o.packet)) := by
-    change (packets shown _).map _ = _
-    rw [stored, Option.map_some, eqE]
+    rw [← eqE]
+    exact identity_whole stored (by rw [eqE]; exact L.intact)
   have known : fix.identity o.packet.id.val = some (factsOf (write a.key.time_ns o.packet)) := made' _ _ ident fresh fit
   have knownW : fix.identity (write a.key.time_ns o.packet).id.val = some (factsOf (write a.key.time_ns o.packet)) := by
     rw [idW]; exact known
+  -- A host does not cut, and the packet is new, so it leaves whole.
+  have upstream : BeforeCut image (project fix.marks a) (children.val.map (project fix.marks)) o.packet.id.val := by
+    refine point.before _ (.inr fresh) (fun ⟨_, was, _⟩ => ?_) fun ⟨_, now, cut⟩ => ?_
+    · rw [← idW] at was; exact absurd was (by rw [show packets x (write a.key.time_ns o.packet).id.val = none from L.absent]; simp)
+    · obtain rfl := Option.some.inj (stored.symm.trans now)
+      rw [eqE] at cut; exact L.intact cut
+  have uncutNew : image.headerAt a.target.val o.packet.id.val = false := upstream.host (n := mid) point.map ids mem rfl
   have identified : Identified net fits fix.identity (write a.key.time_ns o.packet).id.val := ⟨_, knownW, .inr fit⟩
   -- Its path.
   have steers := sprayer.steers still
@@ -240,16 +250,24 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     rw [idW, fixed, ← D.path]
     change _ = pathVia x.image via s.egress_link o.packet
     simp only [pathVia, pathOf, onward, alike.flow, alike.forward, onNet]
-  have agrees := listed.agrees knownW
   have data : kindOf (write a.key.time_ns o.packet).kind = .data := alike.kind.trans D.shipped.made.kind
+  have plain : kindOf (write a.key.time_ns o.packet).kind ≠ .roceTrimmed := by rw [data]; decide
+  have agrees := listed.agrees knownW plain
   have lane : (image.packetIdentity (write a.key.time_ns o.packet).id.val).kind.deliveryLane = some .service := by
     rw [listed.packet knownW]
     change (kindOf (write a.key.time_ns o.packet).kind).deliveryLane = _
     rw [data]; rfl
   obtain ⟨peer, onward, channel⟩ := wired.onward agrees pathW identified lane
+    ⟨fun marked => absurd marked plain, fun _ => by rw [idW, D.source, own]; exact uncutNew⟩
   have source : link.source = a.target := D.source.trans own
+  have bytes : ∀ a' next, image.wireBytes (((o.draft write R.rest a place link token port' target).service a front).arrival a' next).wire =
+      ((o.draft write R.rest a place link token port' target).service a front).bytes.val := fun a' next => by
+    refine Eq.trans ?_ (agrees.size plain)
+    unfold SimulationImage.wireBytes
+    refine ite_eq_right (show ¬image.headerAt a.target.val (write a.key.time_ns o.packet).id.val = true from ?_)
+    rw [idW, uncutNew]; decide
   have routed : Routed image ((o.draft write R.rest a place link token port' target).service a front) :=
-    { source := source, declared := wired.link _ _ (via_link pathW), peer := peer, bytes := agrees.size, lane := lane, path := channel }
+    { source := source, declared := wired.link _ _ (via_link pathW), peer := peer, bytes := bytes, lane := lane, path := channel }
   have record : Trace.descriptor kindOf (write a.key.time_ns o.packet) =
       recordOf image (write a.key.time_ns o.packet).id.val false := by
     rw [listed.record knownW, show (write a.key.time_ns o.packet).ecn_marked = false from L.plain]
@@ -269,13 +287,13 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     obtain ⟨seq, rows, req, r, S⟩ := S
     exact ⟨seq, rows, req, r, { S with op := into takes' S.op }⟩
   refine L.shown (marks := fix.marks) (course := course) (drafts := senderDrafts write (pathsOf fix.chosen)) (blank := blank)
-    (timers := timers) (front := front) (fits := fits) (filled trace) owned ids distinct run.quiet told sends buf held rest'
+    (timers := timers) (front := front) (fits := fits) (filled trace) owned ids distinct point run.quiet told sends buf held rest'
     sync wf live mem rfl kindA empty D.batch D.wires sent (fun t inside => ?_)
     ⟨place, _, link, g, count', token, o, port', target, by rw [input]; exact taken, by rw [input]; exact D.sending,
       by rw [input, fixed]; exact D.path, by rw [input]; rfl⟩
     ?counts grows routed ?way (timersW.trans D.superseded) still adds
     ?noted renewed calm.1 calm.3 calm.2 segments fit ⟨travels, ?path⟩
-    (fun m p => by rw [W.held, D.records]) (fun op => next (into takes' op)) run.mode ?drives record ?reports
+    (fun m p => by rw [W.held, D.records]) (fun op => next (into takes' op)) run.mode ?drives ?hosted ?same record ?reports
   · obtain ⟨aim, plain, which, own'⟩ := D.rings t inside
     refine ⟨aim, plain, which.imp_left fun k => ⟨k, ?_⟩⟩
     rw [own']
@@ -299,19 +317,30 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     change chosenPath SPRAY shown (write a.key.time_ns o.packet).id.val ≠ none
     rw [idW]
     rw [show chosenPath SPRAY shown o.packet.id.val = some via from chosen]; nofun
+  case hosted =>
+    intro m declared eq
+    have inside := wired.nodes m declared
+    have same : descriptor m = mid := List.inj_on_of_nodup_map ids inside mem eq
+    have := congrArg NodeDescriptor.kind same
+    cases k : m.kind with
+    | Host => rfl
+    | Switch => simp only [descriptor, k] at this; cases this
+  case same => exact listed.packet knownW
   case drives =>
-    intro before'
-    change ∃ rs qs w, [write a.key.time_ns o.packet] = _ ∧ _
-    have drives : SwitchArm.Drives SPRAY x shown [o.packet] := drawn.drives (by simp)
-      (fun q inside => .inr (by rw [List.mem_singleton.mp inside]; exact D.shipped.made.kind)) nofun
-    cases on' : SPRAY with
-    | true => rw [on'] at drives; rw [show write a.key.time_ns o.packet = o.packet from clean on' _ _]; exact drives before'
-    | false =>
-      refine ⟨[], [write a.key.time_ns o.packet], x, rfl, nofun, fun q inside => ?_, .of rfl rfl, before', fun _ now => .inl now, fun q inside => ?_, by simp, ?_⟩
-      · rw [List.mem_singleton.mp inside]; exact data
-      · rw [List.mem_singleton.mp inside, idW]
-        exact unnoted (run.unnoted trace _ (.inl fresh))
-      · subst on'; exact (show DrawsAll x shown (drawing false [o.packet]) from D.draws.after netW sprayW).each
+    -- The draw reads the id and the flow, which the write keeps.
+    have draws : DrawsAll x shown (drawing SPRAY [write a.key.time_ns o.packet]) := by
+      have old : DrawsAll x shown (drawing SPRAY [o.packet]) := D.draws.after netW sprayW
+      cases SPRAY with
+      | false => exact old
+      | true =>
+        obtain ⟨z, one, rest⟩ := old
+        exact ⟨z, by unfold Draws at one ⊢; rw [idW, alike.flow]; exact one, rest⟩
+    refine .all draws (fun q inside => ?_) (fun q inside => ?_) (by simp)
+    · rw [List.mem_singleton.mp inside]; exact data
+    · rw [List.mem_singleton.mp inside]
+      change drawnFor x (write a.key.time_ns o.packet).id = none
+      rw [idW]
+      exact unnoted (run.unnoted trace _ (.inl fresh))
   case reports =>
     intro t notes alone starts unused sees
     have notes0 : t.notes = Ledger.notes kindOf [.sourced o.packet] := by
@@ -323,23 +352,19 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
       D.launch.reports sees wf (.of notes0.symm) D.wrote (fun b inside done => (unused b inside done).trans_eq (congrArg UScalar.val idW))
         (fun q inside => (alone q inside).trans (congrArg UScalar.val idW))
         fun c inside is => ⟨(starts c inside is).1.trans (congrArg UScalar.val idW), (starts c inside is).2⟩
-    refine W.reports (image := image) writes ?_ (fun {q e1} now => ?_) first
-    · change DescriptorListCoherent image (t.observedPackets.foldl _ _)
-      refine descriptorListCoherent_install_many image _ _ wf.2.2.2.2.2.2 fun q inside => ?_
-      have packets' : t.observedPackets = [Trace.descriptor kindOf (write a.key.time_ns o.packet)] := by
-        have := congrArg Ledger.Notes.packets (notes.trans (notes_sourced (classify := kindOf) [write a.key.time_ns o.packet]))
-        exact this
+    refine W.reports writes (fun {q e1} sent now => ?_) first
+    obtain rfl : o.packet.id.val = q := Option.some.inj sent
+    obtain ⟨e', now', eq, _⟩ := D.launch.enter
+    obtain rfl := Option.some.inj (now.symm.trans now')
+    have packets' : t.observedPackets = [Trace.descriptor kindOf (write a.key.time_ns o.packet)] :=
+      congrArg Ledger.Notes.packets (notes.trans (notes_sourced (classify := kindOf) [write a.key.time_ns o.packet]))
+    have old := (point.state.retained _ point.pending _ upstream.original upstream.earlier).install (ds := t.observedPackets) fun d inside id => by
       rw [packets', record] at inside
       obtain rfl := List.mem_singleton.mp inside
+      rw [idW]
       exact recordOf_identity oracle _ _
-    · by_cases new : q = o.packet.id.val
-      · subst new
-        obtain ⟨e', now', eq, _⟩ := D.launch.enter
-        obtain rfl := Option.some.inj (now.symm.trans now')
-        rw [show e1.descriptor = o.packet from eq, ← alike.facts]
-        exact listed.packet known
-      · have was : packets x q = some e1 := (D.launch.kept q new).symm.trans now
-        exact listed.packet (run.known trace _ _ (by change (packets x q).map _ = _; rw [was]; rfl))
+    intro d inside id
+    rw [old d inside id, listed.packet known, copyOf, alike.facts, show e1.descriptor = o.packet from eq]
 
 /-! ## Both cases -/
 
@@ -385,10 +410,10 @@ theorem Wakes.lawful {via : Paths} {port : Port (Role Kept)} (writes : HeaderWri
 theorem wake_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {other : Port (Role Kept)}
     {net : RustTime.image.SimulationImage} {good : SwitchArm.Kept → Prop} {course : Course}
     {reached : Reached Kept} {fits : SwitchArm.Facts → Prop}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
-    (writes : HeaderWrites write) (clean : SPRAY = true → ∀ t d, write t d = d)
+    (writes : HeaderWrites write)
     (first : (∃ t d, write t d ≠ d) → Lone image course fix.sent reached)
     (routes : ReadyRoutes d (step HPCC SPRAY) write)
     (wired : Wired image net (pathsOf fix.chosen) course (Identified net fits fix.identity))
@@ -408,13 +433,11 @@ theorem wake_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {oth
   have known : ∀ p, Known reached p → Identified net fits fix.identity p := by
     rintro p ⟨x, s, there, held⟩
     obtain ⟨e, is⟩ := Option.ne_none_iff_exists'.mp held
-    have now : (reads (H := Kept) SPRAY net fits payloads).identity x p = some (factsOf e.descriptor) := by
-      change (packets x p).map _ = _
-      rw [is]; rfl
+    have now := identity_of (SPRAY := SPRAY) (net := net) (fits := fits) (payloads := payloads) is
     exact ⟨_, run.known there _ _ now, run.fits there _ _ now⟩
   intro x shown before n h a old children slot
   refine HandlesCase.all (HandlesCase.or
-    (sender_handles owned ids oracle distinct writes clean routes wired listed nodes small tokens lone sprayer sized filled run
+    (sender_handles owned ids oracle distinct writes routes wired listed nodes small tokens lone sprayer sized filled run
       (fun on op => .inl ⟨on, op⟩) buf held rest')
     (ready_writes owned ids distinct writes first routes (wired.mono known) listed run (fun off op => .inr ⟨off, op⟩) buf held rest'))
     fun _ _ _ _ => Classical.em _

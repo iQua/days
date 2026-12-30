@@ -25,7 +25,7 @@ def SwiftLoaded (image : SimulationImage (family (Role Kept))) (loaded : Nat →
 /-- **A timer packet stays as it was loaded.** `away` says that it has no course. -/
 theorem SwiftLoaded.token {image : SimulationImage (family (Role Kept))} {A Y : Type} {d : Driver A Rust Y}
     {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop} {SPRAY : Bool}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {arm : model.TransitionHandler}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {arm : model.TransitionHandler}
     {body : Body (family (Role Kept))} {course : Course} {reached : Reached Kept} (start : SwiftLoaded image fix.loaded)
     (away : ∀ p, (image.packetIdentity p).kind = .rocePacingTimer → course p = [])
     (run : InRun d image (reads SPRAY net fits payloads) course fix arm body reached) {x : Rust}

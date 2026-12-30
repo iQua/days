@@ -26,10 +26,10 @@ theorem Emitted.key_eq_flow (hf : Emitted p a key S stamp ent e f) :
   obtain ⟨_,_,row⟩ := hf
   have step (pos : scenario.compile.CollectiveStagePosition)
       (ok : PosIs pos (nvlsPosition p a.width e)) :
-      scenario.compile.FlowKey.CollectiveStage stamp.collective stamp.duplicate_ordinal pos =
+      scenario.compile.FlowKey.CollectiveStage stamp.collective stamp.duplicate_ordinal (.Message pos) =
         flowKey (stageKey p a stamp e) := by
     have eq := key_eq (stamp := stamp) (e := e) (a := a) (p := p)
-      (actual := .Collective stamp.collective stamp.duplicate_ordinal pos) ⟨pos,rfl,ok⟩
+      (actual := .Collective stamp.collective stamp.duplicate_ordinal (.Message pos)) ⟨pos,rfl,ok⟩
     rw [← eq]
     rfl
   cases e with

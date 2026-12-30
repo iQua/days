@@ -17,11 +17,21 @@ pub(crate) const SCHEDULER_KIND: usize = 0;
 pub(crate) const SCHEDULER_CLASS_COUNT: usize = 1;
 pub(crate) const SCHEDULER_CLASS_OFFSET: usize = 2;
 pub(crate) const SCHEDULER_CURRENT_CLASS: usize = 3;
-/// The ECN ramp of a switch LP (`crate::ecn_ramp`): kind 0 is TailDrop, kind 1 the ramp, whose
-/// byte capacity and `kmin` sit in the node block and whose `AQM_RECORD_WORDS`-word record
+/// The ECN ramp of a switch LP (`crate::ecn_ramp`): kind 0 is TailDrop, 1 marks on arrival,
+/// 2 on departure. Capacity and `kmin` sit in the node block. The `AQM_RECORD_WORDS`-word record
 /// (`kmax`, `pmax` numerator, the span `pmax_den * (kmax - kmin)`, the draw's queue key) is
 /// appended to the plane, only for ECN nodes, at the offset in `SCHEDULER_AQM_RECORD`.
 pub(crate) const SCHEDULER_AQM_KIND: usize = 4;
+const AQM_ECN: u64 = 1;
+const AQM_ECN_DEPARTURE: u64 = 2;
+
+fn aqm_kind(policy: DropMarkPolicy) -> u64 {
+    match policy {
+        DropMarkPolicy::TailDrop => 0,
+        DropMarkPolicy::EcnRamp(_) => AQM_ECN,
+        DropMarkPolicy::EcnRampAtDeparture(_) => AQM_ECN_DEPARTURE,
+    }
+}
 pub(crate) const SCHEDULER_AQM_RECORD: usize = 5;
 pub(crate) const SCHEDULER_AQM_CAPACITY: usize = 6;
 pub(crate) const SCHEDULER_AQM_KMIN: usize = 7;
@@ -62,7 +72,7 @@ pub(crate) fn device_scheduler_word_count(image: &SimulationImage) -> Result<usi
         let Some(queue) = image.switch_states[node.state_slot as usize].queues.first() else {
             continue;
         };
-        if matches!(queue.drop_mark, DropMarkPolicy::EcnRamp(_)) {
+        if queue.drop_mark != DropMarkPolicy::TailDrop {
             words = words
                 .checked_add(AQM_RECORD_WORDS)
                 .ok_or_else(|| "device ECN record arena size overflows usize".to_owned())?;
@@ -108,8 +118,8 @@ pub(crate) fn prepare_device_schedulers(image: &SimulationImage) -> Result<Vec<u
         };
         match queue.drop_mark {
             DropMarkPolicy::TailDrop => {}
-            DropMarkPolicy::EcnRamp(policy) => {
-                words[node_base + SCHEDULER_AQM_KIND] = 1;
+            DropMarkPolicy::EcnRamp(policy) | DropMarkPolicy::EcnRampAtDeparture(policy) => {
+                words[node_base + SCHEDULER_AQM_KIND] = aqm_kind(queue.drop_mark);
                 words[node_base + SCHEDULER_AQM_RECORD] = words.len() as u64;
                 words[node_base + SCHEDULER_AQM_CAPACITY] = policy.capacity_bytes;
                 words[node_base + SCHEDULER_AQM_KMIN] = policy.kmin_bytes;
@@ -188,11 +198,11 @@ pub(crate) fn restore_device_scheduler(
                 return Err("device queue admission policy changed from TailDrop".to_owned());
             }
         }
-        DropMarkPolicy::EcnRamp(policy) => {
+        DropMarkPolicy::EcnRamp(policy) | DropMarkPolicy::EcnRampAtDeparture(policy) => {
             let record = usize::try_from(words[node_base + SCHEDULER_AQM_RECORD])
                 .map_err(|_| "device ECN record offset overflows usize".to_owned())?;
             let expected = ecn_record(&policy, seed, node as u64)?;
-            if words[node_base + SCHEDULER_AQM_KIND] != 1
+            if words[node_base + SCHEDULER_AQM_KIND] != aqm_kind(queue.drop_mark)
                 || words[node_base + SCHEDULER_AQM_CAPACITY] != policy.capacity_bytes
                 || words[node_base + SCHEDULER_AQM_KMIN] != policy.kmin_bytes
                 || words.get(record..record + AQM_RECORD_WORDS) != Some(&expected[..])

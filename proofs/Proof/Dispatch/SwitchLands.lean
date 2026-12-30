@@ -1,5 +1,6 @@
 import Proof.Dispatch.Joins
 import Proof.Dispatch.Lawful
+import Proof.Dispatch.ArrivalCopy
 
 /-! # A packet from a link reaches a switch
 
@@ -28,6 +29,8 @@ structure Landing (T : Type) where
   mark : Bool
   /-- The events to send, in order. -/
   rows : List Recorded
+  /-- A newly shortened packet charges the admitted header length. -/
+  shortened : Option U64 := none
 
 /-- The landing of the event `a` at an LP in the state `input`, from the sequence number `seq` on. -/
 abbrev Landings (R : NodeKind → Type) :=
@@ -80,10 +83,12 @@ def landed (image : SimulationImage (family R)) {n : NodeDescriptor} (a : Raw) (
   packetReferenceIncrements := (l.own a).map (ownedQueueReference image n.id)
   packetReferenceConsumptions := eventPacketReferences image (wire a mark)
   summaryDelta := if isPfcPayload image a.payload.val then RunSummary.zero else
-    (Trace.received l.ends (image.packetIdentity a.payload.val).sizeBytes).add RunSummary.zero
-  observedPackets := if isPfcPayload image a.payload.val then [] else [recordOf image a.payload.val (mark || l.mark)]
+    (Trace.received l.ends ((l.shortened.map (·.val)).getD
+      (image.wirePacket (wire a mark)).sizeBytes)).add RunSummary.zero
+  observedPackets := if isPfcPayload image a.payload.val then [] else [arrivalRecord image a (mark || l.mark)]
   arrivals := if isPfcPayload image a.payload.val then [] else
-    [⟨(wire a mark).key, a.payload.val, a.key.time_ns.val, Trace.disposition l.ends⟩]
+    [⟨(wire a mark).key, a.payload.val, a.key.time_ns.val,
+      if l.shortened.isSome then .trimmed else Trace.disposition l.ends⟩]
   departures := []
   decisions := []
 
@@ -116,6 +121,11 @@ structure Lands.Call (image : SimulationImage (family R)) (landing : Landings R)
   within : ∀ i, l.place = some i → i ≤ q.length
   /-- Only a data packet that joins the queue gets a new mark. -/
   marking : l.mark = true → l.place.isSome ∧ (image.packetIdentity a.payload.val).kind = .data
+  copy : ArrivalCopy image n (wire a mark) input r l.shortened.isSome
+  gate : l.mark = true → l.shortened = none ∧ (image.wirePacket (wire a mark)).kind = .data ∧
+    image.markAtDeparture n.id = false
+  wakes : ∀ c ∈ l.rows, Woken a c →
+    c.wire.key.originNode = n.id ∧ WakeOrder image r.nextState.serviceQueue c.wire
   /-- The call wakes this LP, and it may send one control frame. -/
   sends : ∀ c ∈ l.rows, Woken a c ∨ SentFirst image n a marks c
   single : ∀ c ∈ l.rows, ∀ d ∈ l.rows, Arrives c.wire → Arrives d.wire → c.wire.payload = d.wire.payload → c = d
@@ -172,6 +182,30 @@ theorem _root_.DispatchProof.Model.Woken.wire {c : Recorded} (w : Woken a c) :
     c.wire.kind = .txReady ∧ c.wire.target = a.target.val ∧ c.wire.ecnMarked = false :=
   ⟨by change EventProof.kind c.event.kind = _; rw [w.kind]; rfl, by change c.event.target.val = _; rw [w.target], w.plain⟩
 
+theorem trim (call : Call image landing h n a mark input seq rows req r p q busy marks l) :
+    TrimArrivalValid image n (wire a mark) input r := by
+  have row : ∀ entry ∈ r.arrivals, entry =
+      ⟨(wire a mark).key, a.payload.val, a.key.time_ns.val,
+        if l.shortened.isSome then .trimmed else Trace.disposition l.ends⟩ := by
+    rw [call.result]; simp only [landed]; split <;> simp
+  have ordinary : Trace.disposition l.ends = .admitted ∨ Trace.disposition l.ends = .dropped := by
+    unfold Landing.ends
+    split <;> simp [Trace.disposition]
+  refine ⟨fun entry mem is => ?_, fun _ header => ?_, fun here entry mem => ?_⟩
+  · obtain rfl := row entry mem
+    refine ⟨rfl, rfl, rfl, .inl (call.copy.here.mp ?_)⟩
+    by_contra h
+    rcases ordinary with k | k <;> simp [k, h] at is
+  · refine ⟨fun _ => ⟨call.switch, call.copy.atPort.mpr (.inl header)⟩, fun entry mem => ?_⟩
+    have no : l.shortened.isSome ≠ true := by
+      intro shortened
+      have data := (call.copy.here.mp shortened).2.2.2.2.2.2.1
+      rw [header] at data; cases data
+    obtain rfl := row entry mem
+    simpa only [call.switch, reduceCtorEq, ite_false, no] using ordinary
+  · obtain rfl := row entry mem
+    simp [call.copy.here.mpr here]
+
 theorem effects (call : Call image landing h n a mark input seq rows req r p q busy marks l)
     (machine : MachineState (family R)) : Effects image machine ⟨n, wire a mark, input, r⟩ := by
   have unique := call.unique
@@ -221,70 +255,96 @@ theorem effects (call : Call image landing h n a mark input seq rows req r p q b
       cases congrArg OwnedPacketReference.owner eq
   · have host : ¬n.kind = .host := by rw [call.switch]; simp
     simp [TimerUpdateValid, FeedbackTimerEffect, landed, cancelledTimer, host]
-  · refine ⟨call.event, fun done => ?_, call.valid, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [kindA] at done; cases done
-    · refine ⟨?_, fun u inside => ?_⟩
-      · obtain ⟨waits, serves, two⟩ := List.nodup_append.mp unique
-        exact List.nodup_append.mpr ⟨waits.filter _, serves.filter _, fun u left v right =>
-          two u (List.mem_filter.mp left).1 v (List.mem_filter.mp right).1⟩
-      · rcases mem_marks.mp inside with ⟨held, bit⟩ | ⟨held, was⟩
-        · refine ⟨List.mem_append_left _ held, ?_⟩
-          rcases Landing.bit_iff.mp bit with was | ⟨rfl, brought | new⟩
-          · exact (call.valid.2 u was).2
-          · exact (call.event brought).1
-          · rw [(call.marking new).2]; trivial
-        · exact ⟨List.mem_append_right _ held, (call.valid.2 u was).2⟩
-    · intro u held bit
-      have bit : u ∈ marks ∨ a.payload.val = u ∧ mark = true := by simpa [incomingMark, wire] using bit
-      refine mem_marks.mpr ?_
-      rcases List.mem_append.mp held with held | held
-      · exact .inl ⟨held, Landing.bit_iff.mpr (bit.imp_right fun x => ⟨x.1.symm, .inl x.2⟩)⟩
-      · rcases bit with was | ⟨rfl, _⟩
-        · exact .inr ⟨held, was⟩
-        · exact absurd (List.mem_append_right _ held) call.absent
-    · intro u inside
-      have incoming : u ∈ marks ∨ a.payload.val = u ∧ mark = true →
-          incomingMark (wire a mark) (⟨p, q, busy.toList, marks⟩ : RoleState (family R) n.kind) u = true :=
-        fun h => by simpa [incomingMark, wire] using h
-      rcases mem_marks.mp inside with ⟨held, bit⟩ | ⟨_, was⟩
-      · rcases Landing.bit_iff.mp bit with was | ⟨rfl, brought | new⟩
+  · refine ⟨?_, call.trim, ?_, ?_, fun _ => call.copy.parent, ?_⟩
+    · rw [snapshot_quiet (by simp [kindA])]
+      refine ⟨call.event, fun done => ?_, call.valid, ?_, ?_, ?_, ?_, ?_⟩
+      · rw [kindA] at done; cases done
+      · refine ⟨?_, fun u inside => ?_⟩
+        · obtain ⟨waits, serves, two⟩ := List.nodup_append.mp unique
+          exact List.nodup_append.mpr ⟨waits.filter _, serves.filter _, fun u left v right =>
+            two u (List.mem_filter.mp left).1 v (List.mem_filter.mp right).1⟩
+        · rcases mem_marks.mp inside with ⟨held, bit⟩ | ⟨held, was⟩
+          · refine ⟨List.mem_append_left _ held, ?_⟩
+            rcases Landing.bit_iff.mp bit with was | ⟨rfl, brought | new⟩
+            · exact (call.valid.2 u was).2
+            · exact (call.event brought).1
+            · rw [(call.marking new).2]; trivial
+          · exact ⟨List.mem_append_right _ held, (call.valid.2 u was).2⟩
+      · intro u held bit
+        have bit : u ∈ marks ∨ a.payload.val = u ∧ mark = true := by simpa [incomingMark, wire] using bit
+        refine mem_marks.mpr ?_
+        rcases List.mem_append.mp held with held | held
+        · exact .inl ⟨held, Landing.bit_iff.mpr (bit.imp_right fun x => ⟨x.1.symm, .inl x.2⟩)⟩
+        · rcases bit with was | ⟨rfl, _⟩
+          · exact .inr ⟨held, was⟩
+          · exact absurd (List.mem_append_right _ held) call.absent
+      · intro u inside
+        have incoming : u ∈ marks ∨ a.payload.val = u ∧ mark = true →
+            incomingMark (wire a mark) (⟨p, q, busy.toList, marks⟩ : RoleState (family R) n.kind) u = true :=
+          fun h => by simpa [incomingMark, wire] using h
+        rcases mem_marks.mp inside with ⟨held, bit⟩ | ⟨_, was⟩
+        · rcases Landing.bit_iff.mp bit with was | ⟨rfl, brought | new⟩
+          · exact .inl (incoming (.inl was))
+          · exact .inl (incoming (.inr ⟨rfl, brought⟩))
+          · exact .inr (.inl ⟨call.switch, kindA, rfl, (call.marking new).2, held, fun row inside => by
+              simp only [landed] at inside
+              split at inside
+              · cases inside
+              · obtain rfl := List.mem_singleton.mp inside
+                simp [Landing.ends, (call.marking new).1, (call.gate new).1, Trace.disposition]⟩)
         · exact .inl (incoming (.inl was))
-        · exact .inl (incoming (.inr ⟨rfl, brought⟩))
-        · exact .inr (.inl ⟨call.switch, kindA, rfl, (call.marking new).2, held, fun row inside => by
-            simp only [landed] at inside
-            split at inside
-            · cases inside
-            · obtain rfl := List.mem_singleton.mp inside
-              simp [Landing.ends, (call.marking new).1, Trace.disposition]⟩)
-      · exact .inl (incoming (.inl was))
-    · intro c inside
-      obtain ⟨x, _, rfl, woken | first⟩ := kinds inside
-      · obtain ⟨k, _, plain⟩ := woken.wire
-        simp [emittedMark, k, plain]
-      · simp [emittedMark, first.plain, first.fresh]
-    · intro packet inside
-      simp only [landed] at inside
-      split at inside
-      · cases inside
-      obtain rfl := List.mem_singleton.mp inside
-      have old : a.payload.val ∉ marks := fun there => call.absent (call.valid.2 _ there).1
-      change (mark || l.mark) = observedMark _ _ _ a.payload.val
-      rw [Bool.eq_iff_iff]
-      simp only [observedMark, incomingMark, wire, landed, Bool.or_eq_true, List.contains_iff_mem, beq_iff_eq,
-        Bool.and_eq_true]
-      constructor
-      · rintro (on | new)
-        · exact .inl (.inr ⟨trivial, on⟩)
-        · exact .inr (mem_marks.mpr (.inl ⟨mem.mpr (.inl ⟨(call.marking new).1, rfl⟩),
-            Landing.bit_iff.mpr (.inr ⟨rfl, .inr new⟩)⟩))
-      · rintro ((there | ⟨_, on⟩) | there)
-        · exact absurd there old
-        · exact .inl on
-        · rcases mem_marks.mp there with ⟨_, bit⟩ | ⟨_, was⟩
-          · rcases Landing.bit_iff.mp bit with was | ⟨_, on⟩
+      · intro c inside
+        obtain ⟨x, _, rfl, woken | first⟩ := kinds inside
+        · obtain ⟨k, _, plain⟩ := woken.wire
+          simp [emittedMark, k, plain]
+        · simp [emittedMark, first.plain, first.fresh]
+      · intro packet inside
+        simp only [landed] at inside
+        split at inside
+        · cases inside
+        obtain rfl := List.mem_singleton.mp inside
+        have old : a.payload.val ∉ marks := fun there => call.absent (call.valid.2 _ there).1
+        change (mark || l.mark) = observedMark _ _ _ a.payload.val
+        rw [Bool.eq_iff_iff]
+        simp only [observedMark, incomingMark, wire, landed, Bool.or_eq_true, List.contains_iff_mem, beq_iff_eq,
+          Bool.and_eq_true]
+        constructor
+        · rintro (on | new)
+          · exact .inl (.inr ⟨trivial, on⟩)
+          · exact .inr (mem_marks.mpr (.inl ⟨mem.mpr (.inl ⟨(call.marking new).1, rfl⟩),
+              Landing.bit_iff.mpr (.inr ⟨rfl, .inr new⟩)⟩))
+        · rintro ((there | ⟨_, on⟩) | there)
+          · exact absurd there old
+          · exact .inl on
+          · rcases mem_marks.mp there with ⟨_, bit⟩ | ⟨_, was⟩
+            · rcases Landing.bit_iff.mp bit with was | ⟨_, on⟩
+              · exact absurd was old
+              · exact on
             · exact absurd was old
-            · exact on
-          · exact absurd was old
+    · intro _ guarded u inside
+      have off : l.mark ≠ true := by
+        intro marked
+        have ⟨whole, data, onArrival⟩ := call.gate marked
+        rcases guarded with header | ⟨_, late | short⟩
+        · have wrong : (image.wirePacket (wire a mark)).kind = .roceTrimmed := header_copy header
+          rw [data] at wrong; cases wrong
+        · rw [onArrival] at late; cases late
+        · have impossible := call.copy.atPort.mp short
+          simp [data, whole] at impossible
+      rcases mem_marks.mp inside with ⟨_, bit⟩ | ⟨_, was⟩
+      · rcases Landing.bit_iff.mp bit with was | ⟨rfl, brought | new⟩
+        · simp [incomingMark, was]
+        · simp [incomingMark, wire, brought]
+        · exact absurd new off
+      · simp [incomingMark, wire, was]
+    · refine ⟨by simp [kindA], fun u held fresh => ?_, fun _ held fresh => absurd held fresh⟩
+      obtain ⟨_, rfl⟩ := (mem.mp held).resolve_right fresh
+      exact call.copy.slot held
+    · intro c inside _
+      obtain ⟨x, sent, rfl, woken | first⟩ := kinds inside
+      · obtain ⟨source, order⟩ := call.wakes x sent woken
+        exact order.child woken.wire.1 source (woken.wire.2.1.trans call.owner.symm)
+      · simp [ChildCopyValid, EventCopyValid, SentCopyValid, first.uncut, first.kind]
   · intro c inside away
     obtain ⟨x, _, rfl, woken | first⟩ := kinds inside
     · exact absurd (woken.wire.2.1.trans call.owner.symm) away
@@ -334,7 +394,7 @@ theorem Lands.laws (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFor
     · rw [eq_ownedEventReference_of_mem inside]; exact congrArg image.packetIdentity (oracle _).1.symm
     · split at inside
       · cases inside
-      · obtain rfl := List.mem_singleton.mp inside; exact recordOf_identity oracle _ _
+      · obtain rfl := List.mem_singleton.mp inside; exact arrivalRecord_observed oracle call.remote mark _
 
 /-- **The protocol half of `Arm`.** -/
 theorem Lands.protocol (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image) :

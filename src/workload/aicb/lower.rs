@@ -441,6 +441,7 @@ impl Builder<'_> {
                     uniform_floor: false,
                     seeded: None,
                     issue_ordinal: Some(ordinal),
+                    rendezvous: None,
                 }),
             ));
         }
@@ -544,6 +545,7 @@ impl WireCollective {
             uniform_floor: self.seeded.is_none(),
             seeded: self.seeded,
             issue_ordinal: Some(ordinal),
+            rendezvous: None,
         }))
     }
 }

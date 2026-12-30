@@ -23,7 +23,7 @@ theorem shipped_start (t : packet_store.PacketStore scalar.ResidentPacket)
 theorem shipped_finish (t : packet_store.PacketStore scalar.ResidentPacket)
     (it : StoreInv payloadOf t) (node : event.NodeId) (payload : event.PayloadId)
     (partitioned : Bool) :
-    Refines storeView (StoreInv payloadOf) node payload t id
+    Refines storeView (StoreInv payloadOf) node payload t (sent (storeView t payload.val))
       (StoreSpec.finish (specOf storeView t) payload.val partitioned)
       (scalar.residency.finish shippedStore t node payload partitioned) :=
   finish_refines packet_store_ops t it node payload partitioned
@@ -116,7 +116,11 @@ def word (n : Nat) : U64 := ⟨BitVec.ofNat _ n⟩
 
 /-- A data packet of payload `id`, as `residency::enter` makes it. -/
 def packet (id : Nat) : scalar.ResidentPacket :=
-  ⟨⟨word id, 7#u64, 1000#u64, false, .Data⟩, none, 0#u64, false⟩
+  { descriptor := { id := word id, flow := 7#u64, size_bytes := 1000#u64, ecn_marked := false, kind := .Data }
+    source_time_ns := none
+    transmitters := 0#u64
+    before_trim := 0#u32
+    terminal := false }
 
 /-- Payload `sequence` of host 5 in a 1,280-node image. -/
 def payload (sequence : Nat) : event.PayloadId := word (sequence * 1280 + 5)

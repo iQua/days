@@ -1,5 +1,6 @@
 import Proof.Dispatch.Serve
 import Proof.Dispatch.Once
+import Proof.Dispatch.BeforeCut
 
 /-! # Packets join a host's queue
 
@@ -40,16 +41,25 @@ def Join.bit (j : Join) (a : Raw) (mark : Bool) (marks : List Nat) (p : Nat) : B
 def Join.marks (j : Join) (a : Raw) (mark : Bool) (busy : Option Nat) (marks : List Nat) : List Nat :=
   j.queue.filter (j.bit a mark marks) ++ busy.toList.filter marks.contains
 
-/-- The record of the packet `p` with the CE bit `bit`. -/
-def recordOf (image : SimulationImage (family R)) (p : Nat) (bit : Bool) : PacketDescriptor :=
-  { (image.packetIdentity p).toDescriptor bit with id := p }
-
 theorem recordOf_identity {image : SimulationImage (family R)} (oracle : DescriptorOracleWellFormed image)
     (p : Nat) (bit : Bool) : (recordOf image p bit).identity = image.packetIdentity p := by
   have := (oracle p).1
   cases k : image.packetIdentity p
   rw [k] at this; subst this
   simp [recordOf, k, PacketDescriptor.identity, PacketIdentity.toDescriptor]
+
+/-- A switch and the receiving host both record the incoming copy, with the
+event's id. A possible cut already changes the size of the queued frame. -/
+def arrivalRecord (image : SimulationImage (family R)) (a : Raw) (mark : Bool) : PacketDescriptor :=
+  { (image.wirePacket (wire a mark)).toDescriptor mark with id := a.payload.val }
+
+theorem arrivalRecord_observed {image : SimulationImage (family R)} {a : Raw}
+    (oracle : DescriptorOracleWellFormed image) (remote : a.kind = .RemoteArrival) (mark bit : Bool) :
+    ObservationAt image (wire a mark) (arrivalRecord image a bit) := by
+  have named : (image.packetIdentity (wire a mark).payload).id = (wire a mark).payload := (oracle _).1
+  unfold arrivalRecord
+  rw [show a.payload.val = (image.wirePacket (wire a mark)).id from (wire_id named).symm]
+  exact observed_wire named (.inl (congrArg kind remote)) bit
 
 /-- **What the call records**: each packet that joins the queue is injected here, with its CE bit. -/
 def Join.sourced (j : Join) (image : SimulationImage (family R)) (a : Raw) (mark : Bool) (marks : List Nat) :
@@ -237,6 +247,105 @@ theorem Joins.incomplete (joins : Joins image n a mark from' to' q busy marks j 
   rcases joins.children r mem with ⟨_, _, k | ⟨k, _⟩ | k | ⟨k, _⟩⟩ | leaves
   all_goals first | (rw [k]; simp [kind]; done) | (rw [leaves.kind]; simp [kind])
 
+/-- Positions in the run of the packets that a host queues or emits. A remote
+arrival is consumed. Any reply joins the queue under its own packet id. -/
+structure JoinOrder (image : SimulationImage (family R)) (n : NodeDescriptor) (a : Raw)
+    (mark : Bool) (j : Join) (rows : List Recorded) : Prop where
+  parent : (wire a mark).kind ≠ .retransmissionTimeout → EventCopyValid image (wire a mark)
+  queue : ∀ p ∈ j.own a ++ j.fresh,
+    BeforeCut image (wire a mark) (rows.map Recorded.wire) p ∧ image.headerAt n.id p = false
+  consumed : (wire a mark).kind = .remoteArrival → a.payload.val ∉ j.queue
+  sent : ∀ row ∈ rows, row.wire.kind ≠ .retransmissionTimeout →
+    row.wire.key.originNode = n.id ∧ BeforeCut image (wire a mark) (rows.map Recorded.wire) row.wire.payload
+
+/-- Children of a host join start before a cut of the packet they name.
+In particular a later packet's arrival at its own source uses its original form. -/
+theorem JoinOrder.children (order : JoinOrder image n a mark j rows)
+    {before : RoleState (family R) n.kind} {r : TransitionResult (family R) n.kind}
+    (sent : r.children = rows.map Recorded.wire) :
+    ∀ c ∈ r.children, c.kind ≠ .retransmissionTimeout →
+      ChildCopyValid image n (wire a mark) before r c := by
+  rw [sent]
+  intro c mem real
+  obtain ⟨row, inside, rfl⟩ := List.mem_map.mp mem
+  obtain ⟨origin, first⟩ := order.sent row inside real
+  obtain ⟨valid, plain⟩ := first.sent _ mem rfl real
+  refine ⟨valid, fun _ => ?_, fun _ h => by rw [plain] at h; cases h⟩
+  rw [origin] at plain
+  unfold SentCopyValid
+  cases cut : image.cut row.wire.payload with
+  | none => trivial
+  | some how =>
+    refine ⟨origin, ?_⟩
+    rw [plain, ite_eq_right (by decide)]
+    cases how with
+    | imported => exact absurd cut first.original
+    | arrival i k ds => exact first.earlier i k ds cut
+
+theorem JoinOrder.slots (order : JoinOrder image n a mark j rows)
+    (joins : Joins image n a mark from' to' q busy marks j rows)
+    (notDone : (wire a mark).kind ≠ .txComplete)
+    {old new : Private (R n.kind)} {r : TransitionResult (family R) n.kind}
+    (state : r.nextState = ⟨new, j.queue, busy.toList, j.marks a mark busy marks⟩) :
+    CopySlotsValid image n (wire a mark) ⟨old, q, busy.toList, marks⟩ r := by
+  refine ⟨fun eq => absurd eq notDone, ?_, ?_⟩
+  · rw [state]
+    intro p mem fresh
+    have here : p ∈ j.queue := mem
+    have added := (joins.mem.mp here).resolve_left fresh
+    obtain ⟨first, plain⟩ := order.queue p (List.mem_append.mpr added)
+    apply first.enqueued plain
+    intro eq remote
+    change a.payload.val = p at eq
+    exact absurd (eq.symm ▸ here) (order.consumed remote)
+  · rw [state]
+    exact fun _ mem fresh => absurd mem fresh
+
+/-- A source observation uses the original descriptor before any cut. A
+remote arrival that causes the injection cannot itself be the new packet. -/
+theorem JoinOrder.observation (order : JoinOrder image n a mark j rows)
+    (joins : Joins image n a mark from' to' q busy marks j rows)
+    (oracle : DescriptorOracleWellFormed image) (notDone : a.kind ≠ .TxComplete)
+    {d : PacketDescriptor} (mem : d ∈ j.sourced image a mark marks) : ObservationAt image (wire a mark) d := by
+  obtain ⟨p, added, rfl⟩ := List.mem_map.mp mem
+  obtain ⟨first, _⟩ := order.queue p added
+  have own : p ∈ j.queue := joins.mem.mpr (.inr (List.mem_append.mp added))
+  have done : (wire a mark).kind ≠ .txComplete := by
+    change kind a.kind ≠ _
+    revert notDone
+    cases a.kind <;> simp [kind]
+  have other : ¬ (p = (wire a mark).payload ∧ ((wire a mark).kind = .remoteArrival ∨
+      (wire a mark).kind = .txComplete)) := by
+    rintro ⟨rfl, remote | complete⟩
+    · exact order.consumed remote own
+    · exact done complete
+  unfold ObservationAt
+  simp only [recordOf_identity oracle, show ∀ bit, (recordOf image p bit).id = p from fun _ => rfl]
+  cases eq : image.cut p with
+  | none => trivial
+  | some cut =>
+    simp only [ite_eq_right other, true_and]
+    cases cut with
+    | imported => exact first.original eq
+    | arrival i k ds => exact first.earlier i k ds eq
+
+/-- No mark can be echoed from a header. -/
+private theorem marks_incoming {old new : Private (R n.kind)} {r : TransitionResult (family R) n.kind}
+    (state : r.nextState = ⟨new, j.queue, busy.toList, j.marks a mark busy marks⟩)
+    (silent : j.echo = []) :
+    ∀ p ∈ r.nextState.marked, incomingMark (wire a mark)
+      (⟨old, q, busy.toList, marks⟩ : RoleState (family R) n.kind) p = true := by
+  rw [state]
+  intro p mem
+  suffices p ∈ marks ∨ a.payload.val = p ∧ mark = true by
+    simpa [incomingMark, wire] using this
+  rcases Join.mem_marks.mp mem with ⟨_, bit⟩ | ⟨_, was⟩
+  · rcases Join.bit_iff.mp bit with was | ⟨on, own | echo⟩
+    · exact .inl was
+    · exact .inr ⟨(Join.of_own own).2.symm, on⟩
+    · rw [silent] at echo; cases echo
+  · exact .inl was
+
 /-- **The machine effects of a call that puts packets into its queue.** `r` may
     carry any observations of the arm. `timers` is trivial except for the
     arrival of feedback, which may release a sender's timer. -/
@@ -252,6 +361,10 @@ theorem Joins.effects (joins : Joins image n a mark from' to' q busy marks j row
     (released : r.packetReferenceConsumptions = eventPacketReferences image (wire a mark))
     (machine : MachineState (family R))
     (timers : TimerUpdateValid image n (wire a mark) ⟨old, q, busy.toList, marks⟩ r machine.pending)
+    (copies : JoinOrder image n a mark j rows)
+    (arrivals : TrimArrivalValid image n (wire a mark) ⟨old, q, busy.toList, marks⟩ r)
+    (silent : (wire a mark).kind = .remoteArrival → (image.wirePacket (wire a mark)).kind = .roceTrimmed →
+      j.echo = [])
     (observed : ∀ packet ∈ r.observedPackets, packet.ecnMarked =
       observedMark (wire a mark) (⟨old, q, busy.toList, marks⟩ : RoleState (family R) n.kind) r.nextState packet.id) :
     Effects image machine ⟨n, wire a mark, ⟨old, q, busy.toList, marks⟩, r⟩ := by
@@ -293,7 +406,29 @@ theorem Joins.effects (joins : Joins image n a mark from' to' q busy marks j row
     obtain ⟨p, _, rfl⟩ := List.mem_map.mp left
     obtain ⟨v, _, rfl⟩ := List.mem_map.mp right
     cases congrArg OwnedPacketReference.owner eq
-  · have carries : ∀ p ∈ j.marks a mark busy marks, (image.packetIdentity p).kind.carriesMark := by
+  · have done : (wire a mark).kind ≠ .txComplete := by
+      change kind a.kind ≠ _
+      revert kind'
+      cases a.kind <;> simp [kind]
+    refine ⟨?_, arrivals, ?_, copies.slots joins done state, copies.parent, copies.children sent⟩
+    case refine_2 =>
+      intro remote header
+      rcases header with header | ⟨sw, _⟩
+      · exact marks_incoming state (silent remote (header_copy header))
+      · rw [host] at sw; cases sw
+    have unchanged : serviceSnapshot image n (wire a mark)
+        (⟨old, q, busy.toList, marks⟩ : RoleState (family R) n.kind) r =
+          ⟨old, q, busy.toList, marks⟩ := by
+      unfold serviceSnapshot
+      split
+      · split
+        · split
+          · rename_i h; have sw := h.1.1; rw [host] at sw; cases sw
+          · rfl
+        · rfl
+      · rfl
+    rw [unchanged]
+    have carries : ∀ p ∈ j.marks a mark busy marks, (image.packetIdentity p).kind.carriesMark := by
       intro p mem
       rcases Join.mem_marks.mp mem with ⟨_, bit⟩ | ⟨_, old'⟩
       · rcases Join.bit_iff.mp bit with old' | ⟨on, own | echo⟩
@@ -301,9 +436,7 @@ theorem Joins.effects (joins : Joins image n a mark from' to' q busy marks j row
         · obtain ⟨_, rfl⟩ := Join.of_own own; exact (event on).1
         · rw [(joins.echo p echo).2.2.2.1]; trivial
       · exact (valid.2 p old').2
-    refine ⟨event, fun done => absurd done ?_, valid, ?_, ?_, ?_, ?_, observed⟩
-    · change kind a.kind ≠ _
-      cases k : a.kind <;> simp_all [kind]
+    refine ⟨event, fun eq => absurd eq done, valid, ?_, ?_, ?_, ?_, observed⟩
     · rw [state]
       refine ⟨?_, fun p mem => ⟨?_, carries p mem⟩⟩
       · refine List.nodup_append.mpr

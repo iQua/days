@@ -78,10 +78,24 @@ variable {X : Type} {R : NodeKind → Type}
 /-- The production state family. -/
 abbrev family (R : NodeKind → Type) : StateFamily := fun k => Private (R k)
 
+/-- The live queue entry and the frame of an outstanding transmission can
+differ at a downstream cut. The packet id is the key for both lookups. -/
+structure Table where
+  current : Nat → Option Resident
+  serving : Nat → Seen
+
+instance : CoeFun Table (fun _ => Nat → Option Resident) := ⟨Table.current⟩
+
+/-- An initial image carries no saved pre-cut length. -/
+def Table.initial (t : Nat → Option Resident) : Table :=
+  ⟨t, fun p => (t p).map Resident.seen⟩
+
+instance : Coe (Nat → Option Resident) Table := ⟨Table.initial⟩
+
 /-- Named projections of the Rust transition state. -/
 structure Storage (X : Type) (R : NodeKind → Type) where
   rows : X → (k : NodeKind) → List (Row (R k))
-  table : X → Nat → Option Resident
+  table : X → Table
   timers : X → List scalar.SupersededTimer
   /-- The state has recorded what the model has. -/
   sees : X → MachineState (fun k => Private (R k)) → Prop := fun _ _ => True
@@ -90,34 +104,33 @@ structure Storage (X : Type) (R : NodeKind → Type) where
 
 def Row.wire {T : Type} (r : Row T) : List Nat := r.queue ++ r.busy.toList
 
-def decode {k : NodeKind} (t : Nat → Option Resident) (r : Row (R k)) :
+def decode {k : NodeKind} (t : Table) (r : Row (R k)) :
     RoleState (family R) k where
   privateState :=
     { wake := r.wake, departed := r.departed, cursor := r.cursor
       waiting := r.queue.map fun p => (t p).map Resident.seen
-      serving := r.busy.toList.map fun p => (t p).map Resident.seen, rest := r.rest }
+      serving := r.busy.toList.map t.serving, rest := r.rest }
   serviceQueue := r.queue
   committedService := r.busy.toList
   marked := (r.queue.filter fun p => (t p).any Resident.marked) ++ r.busy.toList.filter fun _ => r.sent
 
-/-- What the decoding of a row reads of the table: the whole entry of a packet that
-    waits, and all but the CE bit of the packet in service. -/
-structure Same {T : Type} (t u : Nat → Option Resident) (r : Row T) : Prop where
+/-- While the current entry matters to a waiting queue, the transmitter
+keeps the frame selected at service even if the receiver has cut it. -/
+structure Same {T : Type} (t u : Table) (r : Row T) : Prop where
   waits : ∀ p ∈ r.queue, t p = u p
-  serves : ∀ p ∈ r.busy.toList, (t p).map Resident.seen = (u p).map Resident.seen
+  serves : ∀ p ∈ r.busy.toList, t.serving p = u.serving p
 
-theorem Same.of {T : Type} {t u : Nat → Option Resident} {r : Row T} (same : ∀ p ∈ r.wire, t p = u p) :
+theorem Same.of {T : Type} {t u : Table} {r : Row T} (same : ∀ p ∈ r.wire, t p = u p)
+    (served : ∀ p ∈ r.busy.toList, t.serving p = u.serving p) :
     Same t u r :=
-  ⟨fun p mem => same p (List.mem_append_left _ mem),
-    fun p mem => by rw [same p (List.mem_append_right _ mem)]⟩
+  ⟨fun p mem => same p (List.mem_append_left _ mem), served⟩
 
-theorem decode_congr {k : NodeKind} {t u : Nat → Option Resident} (r : Row (R k))
+theorem decode_congr {k : NodeKind} {t u : Table} (r : Row (R k))
     (same : Same t u r) : decode t r = decode u r := by
   have waiting : (r.queue.map fun p => (t p).map Resident.seen) =
       r.queue.map fun p => (u p).map Resident.seen :=
     List.map_congr_left fun p mem => by rw [same.waits p mem]
-  have serving : (r.busy.toList.map fun p => (t p).map Resident.seen) =
-      r.busy.toList.map fun p => (u p).map Resident.seen :=
+  have serving : r.busy.toList.map t.serving = r.busy.toList.map u.serving :=
     List.map_congr_left same.serves
   have marks : (r.queue.filter fun p => (t p).any Resident.marked) =
       r.queue.filter fun p => (u p).any Resident.marked :=
@@ -288,7 +301,8 @@ def Completes (image : SimulationImage (family R)) (disc : Discipline R) : Body 
     ∃ (p : Private (R n.kind)) (q marks : List Nat) (next : Option U64) (reserve : Bool),
       n ∈ image.nodes ∧ n.id = a.target.val ∧ a.kind = .TxComplete ∧
       handler h = (n.kind, .txComplete) ∧ a.key.phase.val = 1 ∧
-      (reserve = true → seq.val < U64.max) ∧
+      ((reserve = true → seq.val < U64.max) ∧
+        Egress.CompletionOrder image n a mark q seq reserve (next.getD a.payload)) ∧
       input = ⟨p, q, [a.payload.val], marks⟩ ∧ marks.contains a.payload.val = mark ∧
       Holds image input a.payload.val ∧
       next.map (·.val) = disc.token n.kind p.rest a q p.waiting ∧ reserve = (!p.wake && next.isSome) ∧
@@ -338,9 +352,9 @@ theorem Completes.effects {h : model.TransitionHandler} {n : NodeDescriptor} {a 
     (call : Completes image disc h n a mark input seq rows req r)
     (machine : MachineState (family R)) :
     Effects image machine ⟨n, wire a mark, input, r⟩ := by
-  obtain ⟨p, q, marks, next, reserve, _, owner, done, _, _, _, rfl, snapshot, holds, _, _, _, _, rfl⟩ := call
+  obtain ⟨p, q, marks, next, reserve, _, owner, done, _, _, ⟨_, order⟩, rfl, snapshot, holds, _, _, _, _, rfl⟩ := call
   exact Egress.finished image n p _ q marks a seq reserve mark done owner holds.unique
-    holds.absent holds.marks snapshot (oracle _).1 machine _
+    holds.absent holds.marks snapshot (oracle _).1 machine _ order
 
 /-- The departure carries the key of the completion, for F2, F3 and F5. -/
 theorem Completes.keys {h : model.TransitionHandler} {n : NodeDescriptor} {a : Raw} {mark : Bool}
@@ -364,7 +378,7 @@ theorem Completes.returned {h : model.TransitionHandler} {n : NodeDescriptor} {a
   have keep := call
   obtain ⟨p, q, marks, next, reserve, _, owner, done, branch, phase, room, _, _, _, _, _, rfl, rfl, rfl⟩ :=
     call
-  obtain ⟨last, out, batch⟩ := Host.woken a (next.getD a.payload) seq noChildren reserve phase room
+  obtain ⟨last, out, batch⟩ := Host.woken a (next.getD a.payload) seq noChildren reserve phase room.1
     (by change 0 < Usize.max; scalar_tac)
   refine ⟨noChildren, last, out, owner, ?_, keep, rfl, batch, ?_, trivial⟩
   · refine (handler_iff ..).mpr ?_
@@ -384,9 +398,10 @@ theorem Completes.laws (ids : UniqueNodeIds image) (oracle : DescriptorOracleWel
       exact ⟨n, member, owner.symm, by cases n.kind <;> trivial⟩
     · contradiction
   · rintro n e input r ⟨a, mark, ⟨h, seq, buf, rows, last, out, req⟩, rfl, returned⟩
-    obtain ⟨p, q, marks, _, reserve, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := returned.called
+    obtain ⟨p, q, marks, _, reserve, _, _, done, _, _, _, _, _, _, _, _, _, _, rfl⟩ := returned.called
     have keyId := fun i => (oracle i).1
     simp [Egress.finishFrame, ownedEventReference, ownedInServiceReference, keyId]
+    exact observed_wire (keyId _) (.inr (congrArg kind done)) mark
 
 /-- **The protocol half of `Arm` for both completion arms.** What remains of
     each `Arm` is `HandlesAt`: that the shipped Rust arm realizes this body. -/

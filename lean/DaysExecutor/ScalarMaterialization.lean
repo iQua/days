@@ -100,7 +100,7 @@ theorem materializeScalarResult_available
     (hnewStateNodup :
       (ownedRoleStateReferences image node result.nextState).Nodup)
     (htimers : TimerUpdateValid image node event (before.localState node) result before.pending)
-    (hwire : WireEffectsValid image node event (before.localState node) result) :
+    (hwire : WireStepValid image node event (before.localState node) result) :
     let after :=
       materializeScalarResult image node event result before
     AvailableEventStep image transition event before after ∧
@@ -187,5 +187,62 @@ theorem materializeScalarResult_available
       hfreshPending, hallocates, happlies, hsourceCoherent,
       hchildrenAvailable, rfl, rfl⟩,
     hafterWellFormed⟩
+
+/-- The original materialization rule on the original domain. Every
+result of the old arrival type meets the third condition automatically
+because that type had only the first four dispositions. -/
+def OrdinaryMaterialization (State : StateFamily) : Prop :=
+  ∀
+    (image : SimulationImage State)
+    (transition : TransitionRelation State)
+    (_hunique : UniqueNodeIds image)
+    (_horacle : DescriptorOracleWellFormed image)
+    (_hgenerated : GeneratedEventsRoleCorrect image transition)
+    (_hdescriptors : TransitionDescriptorEffectsCoherent image transition)
+    (node : NodeDescriptor)
+    (_hnode : node ∈ image.nodes)
+    (event : Event)
+    (result : TransitionResult State node.kind)
+    (before : MachineState State)
+    (_hbefore : MachineWellFormed image before)
+    (_hevent : event ∈ before.pending)
+    (_htarget : event.target = node.id)
+    (_htransition :
+      transition node event (before.localState node) result)
+    (_horigin :
+      ChildrenUseOriginSequence node.id
+        (before.nextOriginSeq node.id) result.children)
+    (_hchildKeys : (result.children.map Event.key).Nodup)
+    (_hchildrenFresh :
+      ∀ child ∈ result.children,
+        child.key ∉ before.allocatedKeys)
+    (_hconsumptions :
+      result.packetReferenceConsumptions.Perm
+        (eventPacketReferences image event ++
+          stateReferenceConsumptions image node
+            (before.localState node) result.nextState))
+    (_hincrements :
+      ReferenceIncrementsValid image node
+        (before.localState node) result)
+    (_hnewStateNodup :
+      (ownedRoleStateReferences image node result.nextState).Nodup)
+    (_htimers : TimerUpdateValid image node event (before.localState node) result before.pending)
+    (_htrim : image.trimming = none)
+    (_hdeparture : image.markAtDeparture node.id = false)
+    (_hrows : ∀ row ∈ result.arrivals, row.arrival.disposition ≠ .trimmed)
+    (_hwire : WireEffectsValid image node event (before.localState node) result),
+    let after :=
+      materializeScalarResult image node event result before
+    AvailableEventStep image transition event before after ∧
+      MachineWellFormed image after
+
+/-- Recover the original CE premise for images and rows of the old domain. -/
+theorem materializeScalarResult_available_ordinary {State : StateFamily} :
+    OrdinaryMaterialization State := by
+  intro image transition hu ho hg hd node hn event result before hb he ht htrans
+    horigin hkeys hfresh hconsume hinc hnodup htimers htrim hdeparture hrows hwire
+  exact materializeScalarResult_available image transition hu ho hg hd node hn event result
+    before hb he ht htrans horigin hkeys hfresh hconsume hinc hnodup htimers
+    ((ordinaryWireSteps_proved image htrim ho node event _ result hdeparture hrows).2 hwire)
 
 end DaysExecutor

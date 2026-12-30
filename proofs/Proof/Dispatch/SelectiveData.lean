@@ -336,7 +336,7 @@ theorem selective_fixed {receiver r' : roce_selective.RoceSelectiveReceiverState
 section
 variable {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type}
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
 
 /-- **RoCE data for a selective receiver** is the step `selectiveDataReplies`, on the
@@ -376,7 +376,7 @@ theorem selective_data
   obtain rfl : t = t0 := Option.some.inj (T.host.symm.trans host)
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
   have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
-    run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
+    run.known there _ _ (identity_whole stored (by rw [data]; simp [kindOf]))
   have other : (image.packetIdentity a.payload.val).kind ≠ .feedback := by
     rw [listed.packet identity]; simp [factsOf, data, kindOf]
   obtain ⟨respond, shape⟩ := answer_quiet respond
@@ -386,7 +386,7 @@ theorem selective_data
     roce_selective := some { sel with receivers := sel.receivers.set position r' } }
   have hears : Reception net t s₁ := by
     obtain ⟨flow, size⟩ := selective_fixed arrive
-    refine ⟨rfl, ?_, fun all => all, rfl, rfl, ⟨rfl, fun _ => rfl⟩⟩
+    refine ⟨rfl, ?_, fun all => all, rfl, rfl, rfl, ⟨rfl, fun _ => rfl⟩⟩
     change senderSide (some _) = senderSide t.roce_selective
     rw [has]
     simp only [senderSide, recorded, Option.map_some, Slice.set_val_eq]
@@ -395,8 +395,8 @@ theorem selective_data
     (fun t => (sized t).2) run given
     buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T
     (fun _ => ⟨e, stored, rfl, by rw [data]; rfl⟩) sent act empty other target here named ?_ ?_
-    ⟨rfl, rfl, rfl, rfl⟩ hears rfl ?_
-    (logged := by exact ⟨e, stored, booked⟩)
+    ⟨rfl, rfl, rfl, rfl⟩ hears rfl (blocks := none) rfl ?_
+    (logged := by exact ⟨e, stored, booked⟩) (trimmed := delivered_whole stored (by rw [data]; simp [kindOf]))
   · cases answer with
     | none => obtain rfl : out = none := carries; exact shape
     | some answer =>

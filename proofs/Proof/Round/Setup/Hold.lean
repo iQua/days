@@ -1,4 +1,5 @@
 import Proof.Round.Setup.Maps
+import Proof.Dispatch.Owners
 
 /-! # How the loader marks and shares the packets that ports hold
 
@@ -242,7 +243,8 @@ theorem hold_port_run {packets : Slice Packet} {slot : Usize} {a b : Slice Packe
     refine ⟨K3.congr fun k q u => ?_, ((G1.trans G2).trans G3).congr fun q => ?_⟩ <;> simp only [Uses.join, Uses.add, portNames, List.mem_append, Option.some.injEq] <;> grind
 
 /-- What an LP names with its ports. -/
-def portsNames (ports : List image.SwitchQueueState) (q : PacketId) (u : Use) : Prop := ∃ port ∈ ports, portNames port.queue.contents port.in_service q u
+def portsNames (ports : List image.SwitchQueueState) (q : PacketId) (u : Use) : Prop :=
+  ∃ port ∈ ports, portNames (DispatchProof.Completion.waitingPackets port) port.in_service q u
 
 private theorem sliced {q : alloc.collections.vec_deque.VecDeque PacketId alloc.alloc.Global} {a b : Slice PacketId} (run : alloc.collections.vec_deque.VecDeque.as_slices q = ok (a, b)) :
     a.val ++ b.val = q.contents := by
@@ -276,18 +278,45 @@ theorem hold_ports_loop {packets : Slice Packet} {slot : Usize} {ports : Slice i
     · obtain ⟨r1, res, run⟩ := bound run
       cases same run
       exact absurd rfl (no_break res)
-    simp only at run
-    obtain ⟨j, step, run⟩ := bound run
-    have step := next step
+    obtain ⟨t, trimAt, run⟩ := bound run
     obtain ⟨low, at'⟩ := List.getElem?_eq_some_iff.mp (slice_at read)
-    have rest : ports.val.drop i.val = p :: ports.val.drop j.val := by rw [step, List.drop_eq_getElem_cons low, at']
     obtain ⟨K1, G1⟩ := hold_port_run K S one
     rw [sliced cut] at K1 G1
-    obtain ⟨K2, G2⟩ := ih _ (by omega) rfl K1 G1.sound run
-    rw [rest]
-    refine ⟨K2.congr fun k q u => ?_, (G1.trans G2).congr fun q => ?_⟩
-    · simp only [Uses.join, portsNames, List.mem_cons, exists_eq_or_imp]; grind
-    · simp only [portsNames, List.mem_cons, exists_eq_or_imp, exists_or]
+    have high := DispatchProof.Owners.high_read trimAt
+    have finish : ∀ {l2 s2} {j : Usize}, j.val = i.val + 1 →
+        Marks packets.val (U.join slot.val (portNames (DispatchProof.Completion.waitingPackets p) p.in_service)) l2 →
+        Grown packets.val (fun q => ∃ u, portNames (DispatchProof.Completion.waitingPackets p) p.in_service q u) s s2 →
+        cpu.start.hold_ports_loop packets l2 s2 slot ports j = ok (.Ok (), l', s') →
+        Marks packets.val (U.join slot.val (portsNames (ports.val.drop i.val))) l' ∧
+        Grown packets.val (fun q => ∃ u, portsNames (ports.val.drop i.val) q u) s s' := by
+      intro l2 s2 j step K2 G2 tail
+      have rest : ports.val.drop i.val = p :: ports.val.drop j.val := by
+        rw [step, List.drop_eq_getElem_cons low, at']
+      obtain ⟨K3, G3⟩ := ih _ (by omega) rfl K2 G2.sound tail
+      rw [rest]
+      refine ⟨K3.congr fun k q u => ?_, (G2.trans G3).congr fun q => ?_⟩
+      · simp only [Uses.join, portsNames, List.mem_cons, exists_eq_or_imp]; grind
+      · simp only [portsNames, List.mem_cons, exists_eq_or_imp, exists_or]
+    cases t with
+    | none =>
+      obtain ⟨j, step, run⟩ := bound run
+      refine finish (next step) ?_ ?_ run <;> rw [DispatchProof.Completion.waitingPackets, high]
+      · exact K1
+      · exact G1
+    | some t =>
+      obtain ⟨⟨a', b'⟩, cut', run⟩ := bound run
+      obtain ⟨⟨r, l2, s2⟩, two, run⟩ := bound run
+      obtain ⟨c, branch, run⟩ := bound run
+      rcases carried branch with ⟨⟨⟩, rfl, rfl⟩ | ⟨e, rfl, rfl⟩
+      · obtain ⟨j, step, run⟩ := bound run
+        obtain ⟨K2, G2⟩ := hold_port_run K1 G1.sound two
+        rw [sliced cut'] at K2 G2
+        refine finish (next step) (K2.congr fun k q u => ?_) ((G1.trans G2).congr fun q => ?_) run <;>
+          simp only [DispatchProof.Completion.waitingPackets, high, Option.map_some, Option.getD_some,
+            Uses.join, portNames, List.mem_append] <;> grind
+      · obtain ⟨r1, res, run⟩ := bound run
+        cases same run
+        exact absurd rfl (no_break res)
 
 theorem hold_ports_run {packets : Slice Packet} {slot : Usize} {ports : Slice image.SwitchQueueState} {l l' : cpu.start.Listed} {s s' : cpu.start.Share H M} (K : Marks packets.val U l)
     (S : Sound packets.val s) (run : cpu.start.hold_ports packets l s slot ports = ok (.Ok (), l', s')) :

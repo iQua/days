@@ -209,3 +209,25 @@ fn adapted_workloads_export_their_lowered_operation_order() {
     assert_eq!(inputs.groups_csv.matches(",0x4030,0;").count(), 1);
     assert_eq!(inputs.groups_csv.matches(",roce,0,1,").count(), 8);
 }
+
+#[test]
+fn rendezvous_exports_the_table_and_the_physical_tasks() {
+    let text = include_str!("../configs/collective_rendezvous.toml");
+    let inputs = capture(text);
+    let routing = inputs.routing.to_csv();
+    assert!(routing.contains("3;0;6;0;0;0"));
+    assert!(routing.contains("3;0;7;0;2;11"));
+    assert!(
+        inputs
+            .groups_csv
+            .lines()
+            .nth(1)
+            .unwrap()
+            .ends_with(",4,1000,64,6,50")
+    );
+    let rows: Vec<_> = inputs.stages_csv.lines().skip(1).collect();
+    assert_eq!(rows.len(), 111);
+    assert!(rows[0].starts_with("0,collective,0,0,cts,0,0,1,0,tcp,0,64,"));
+    assert!(rows[71].starts_with("71,collective,0,2,chunk,0,11,2,0,tcp,8000,1000,"));
+    assert!(rows[72].starts_with("72,compute,2305843009213693952,0,"));
+}

@@ -369,3 +369,16 @@ clamp_target_rate = false
         refused(log, format!("{rest},{}\n", number + 1));
     }
 }
+
+#[test]
+#[ignore = "requires days_roce_check"]
+fn selective_rendezvous_replays_grants_chunks_and_a_cut() {
+    let mut text = include_str!("fixtures/tree-selective-8.toml").to_owned();
+    text.push_str("\n[collective.rendezvous]\nchunk_bytes = 1000\nconsume_ns = 50\n");
+    let file = tempfile::NamedTempFile::new().unwrap();
+    fs::write(file.path(), text).unwrap();
+    for end in [Some(10_000), None] {
+        let (senders, receivers, _) = selective_run(file.path().to_str().unwrap(), end);
+        assert!(!senders.is_empty() && !receivers.is_empty());
+    }
+}

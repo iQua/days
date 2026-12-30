@@ -15,6 +15,34 @@ use crate::{
     SprayPacketChoice, SprayRunState, SwitchState,
 };
 
+/// Observations may arrive in LP order. A trim preserves the attempt's
+/// identity and marks. Prefer its original descriptor in either order.
+pub(crate) fn merge_observed(
+    existing: &mut PacketDescriptor,
+    mut incoming: PacketDescriptor,
+) -> Result<(), crate::ExecutionError> {
+    use crate::PacketKind::{RoceData, RoceTrimmed};
+    let conflict = crate::ExecutionError::DuplicatePayload(incoming.id);
+    if existing.id != incoming.id || existing.flow != incoming.flow {
+        return Err(conflict);
+    }
+    let marked = existing.ecn_marked || incoming.ecn_marked;
+    incoming.ecn_marked = existing.ecn_marked;
+    if *existing != incoming {
+        let (data, header, whole, cut) = match (existing.kind, incoming.kind) {
+            (RoceData(data), RoceTrimmed(header)) => (data, header, *existing, incoming.size_bytes),
+            (RoceTrimmed(header), RoceData(data)) => (data, header, incoming, existing.size_bytes),
+            _ => return Err(conflict),
+        };
+        if cut > whole.size_bytes || crate::trim::trimmed_header(data, header.last_hop) != header {
+            return Err(conflict);
+        }
+        *existing = whole;
+    }
+    existing.ecn_marked = marked;
+    Ok(())
+}
+
 /// What a run holds at its end. Departures and arrivals come in any order.
 pub(crate) struct RunParts {
     pub host_states: Vec<HostState>,
@@ -198,5 +226,77 @@ fn keep_choice(
 ) {
     if wanted.contains(&choice.payload) {
         kept.insert(choice.payload, choice);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{PacketKind, RoceDataHeader, trim::trimmed_header};
+
+    #[test]
+    fn observed_header_and_data_must_describe_the_same_attempt() {
+        let data = RoceDataHeader {
+            psn: 4000,
+            sent_time_ns: 500,
+            retransmission: true,
+        };
+        let whole = PacketDescriptor {
+            id: PayloadId(7),
+            flow: crate::FlowId(3),
+            size_bytes: 4000,
+            kind: PacketKind::RoceData(data),
+            ecn_marked: false,
+        };
+        let header = PacketDescriptor {
+            kind: PacketKind::RoceTrimmed(trimmed_header(data, true)),
+            size_bytes: 64,
+            ecn_marked: true,
+            ..whole
+        };
+        for (mut left, right) in [(header, whole), (whole, header)] {
+            merge_observed(&mut left, right).unwrap();
+            assert_eq!(
+                left,
+                PacketDescriptor {
+                    ecn_marked: true,
+                    ..whole
+                }
+            );
+        }
+        for other in [
+            PacketDescriptor {
+                flow: crate::FlowId(2),
+                ..whole
+            },
+            PacketDescriptor {
+                size_bytes: 63,
+                ..whole
+            },
+            PacketDescriptor {
+                kind: PacketKind::RoceData(RoceDataHeader {
+                    sent_time_ns: 501,
+                    ..data
+                }),
+                ..whole
+            },
+            PacketDescriptor {
+                kind: PacketKind::RoceData(RoceDataHeader { psn: 0, ..data }),
+                ..whole
+            },
+            PacketDescriptor {
+                kind: PacketKind::RoceData(RoceDataHeader {
+                    retransmission: false,
+                    ..data
+                }),
+                ..whole
+            },
+        ] {
+            let mut existing = header;
+            assert!(matches!(
+                merge_observed(&mut existing, other),
+                Err(crate::ExecutionError::DuplicatePayload(_))
+            ));
+        }
     }
 }

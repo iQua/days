@@ -1,6 +1,8 @@
 import Proof.Dispatch.Loaded
+import Proof.Dispatch.HeaderArrival
 import Proof.Dispatch.HostReplies
 import Proof.Dispatch.Paces
+import Proof.Dispatch.SackAckArrival
 import Proof.Dispatch.StageCourse
 
 /-! # The remote arrival at a host in the assembly
@@ -30,6 +32,12 @@ structure Remote (r : Setting HeapT M A Y) : Prop where
   armed : r.image.armedTimers = armedTimers
   /-- A TCP sender runs the congestion control that its flow asks for. -/
   controlled : Controlled r.net
+  /-- A TCP receiver is at the target of its flow. -/
+  aimed : Aimed r.image r.net
+  /-- A TCP flow has bytes to send. -/
+  positive : Positive r.net
+  /-- An image whose ports trim has a pair with selective recovery. -/
+  pairs : r.image.trimming ≠ none → r.net.host_states.val.any (·.roce_selective.isSome) = true
   /-- No new packet has the id of a timer token. -/
   pinned : Pinned r.image r.net
   /-- A selective pair has no Go-back-N feedback and no Go-back-N receiver in the image. -/
@@ -81,10 +89,14 @@ theorem remote_arrival (m : Machine r) {choice : Choice Rows}
     intro i x shown before n h a old children slot
     cases i with
     | plain => exact plain_data m.owned m.ids m.distinct routed listed (includes .plain) run fits w.buffer w.held w.rest
-    | tcpData => exact tcp_data m.owned m.ids m.distinct routed listed returns begin' o.sized (includes .tcpData) run fits w.buffer w.held w.rest
+    | tcpData => exact tcp_data m.owned m.ids m.distinct routed listed returns begin' o.aimed o.sized (includes .tcpData) run fits w.buffer w.held w.rest
     | tcpAck =>
       exact tcp_ack m.owned m.ids m.distinct routed listed o.armed o.controlled (fun t => (o.sized t).2)
         (includes .tcpAck) once run fits begin' w.buffer w.held w.rest
+    | sackAck =>
+      exact sack_ack_arrival m.owned m.ids m.distinct routed listed o.armed o.positive (fun t => (o.sized t).2)
+        (includes .sackAck) once run fits begin' w.buffer w.held w.rest
+    | header => exact header_arrival m.owned m.ids m.distinct routed listed returns begin' o.pairs o.sized (includes .header) run fits w.buffer w.held w.rest
     | roceData =>
       exact roce_data m.owned m.ids m.distinct routed o.separate o.selecting listed returns begin' o.sized (includes .roceData) run fits
         w.buffer w.held w.rest
@@ -110,8 +122,8 @@ theorem remote_arrival (m : Machine r) {choice : Choice Rows}
       rw [on] at calls
       exact hpcc_feedback m.owned m.ids m.distinct calls (o.alone on) (fun does => includes .hpccFeedback ⟨on, does⟩) once listed o.armed
         run fits begin' o.sized w.buffer w.held w.rest this case
-    | pause => exact pause_frame m.owned m.ids m.distinct routed listed (includes .pause) run fits w.buffer w.held w.rest
-    | credit => exact credit_return m.owned m.ids m.distinct routed listed (includes .credit) run fits w.buffer w.held w.rest
+    | pause => exact pause_frame m.owned m.ids m.distinct routed listed (includes .pause) run fits given.steady w.buffer w.held w.rest
+    | credit => exact credit_return m.owned m.ids m.distinct routed listed (includes .credit) run fits given.steady w.buffer w.held w.rest
     | notice =>
       exact stage_notice m.owned m.ids m.distinct routed given.count given.small listed given.steady given.one
         o.sprayer (fun there => mapped.opener listed (still there)) o.timers (fun t => (o.sized t).2)

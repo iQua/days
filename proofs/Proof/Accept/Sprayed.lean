@@ -20,7 +20,8 @@ def railHops (reply : Bool) : List (event.LinkId × event.NodeId) :=
     [(0#u64, 3#u64), (3#u64, 9#u64), (9#u64, 5#u64), (0#u64, 4#u64), (4#u64, 11#u64), (11#u64, 5#u64), (5#u64, 1#u64)]
 
 set_option hygiene false in
-macro "spray_premises" : command => `(
+/-- The plan of the image, and the returns of the checks of its rows and tables. -/
+macro "sprayed_rows" : command => `(
 def plan : spray.SprayImage := (compiled.spray.toList.head (by simp [compiled]))
 theorem planned : compiled.spray = some plan := rfl
 theorem image_paths : imagePath compiled = fun _ => none := by
@@ -75,7 +76,7 @@ theorem rows : SprayRows compiled plan where
     rintro flow ⟨h, mh, pair⟩
     exfalso
     revert h
-    look [HostArm.receiversOf]
+    look [HostArm.receiversOf, HostArm.tcpRows]
     all_goals
       intro same
       subst same
@@ -92,15 +93,22 @@ theorem rows : SprayRows compiled plan where
     intro q mq on
     exfalso
     revert q
-    look [Underway, heldAt, Owners.nodeHeld, Owners.hostHeld, Owners.switchHeld, Owners.held]
+    look [Underway, heldAt, Owners.nodeHeld, Owners.hostHeld, Owners.switchHeld, Owners.held, Completion.waitingPackets, Completion.high]
   listed := by look [plan]
-theorem sprayed : Sprayed compiled := fun p is => by rw [planned] at is; cases is; exact rows
+theorem sprayed : Sprayed compiled := fun p is => by rw [planned] at is; cases is; exact rows)
+
+set_option hygiene false in
+/-- `spray::plan` returned `Ok`, for a plan that sprays the packets. -/
+macro "sprayed_plan" : command => `(
 theorem plan_accepted : ∀ p, compiled.spray = some p → validate.spray.plan compiled p = ok (.Ok ()) := by
   intro p is
   rw [planned] at is
   cases is
-  refine plan_accepted_of ?_ flag ?_ ((plan_fits_iff _ _).mpr ⟨?_, ?_⟩) ?_ ?_ ?_
+  refine plan_accepted_of (labels := false) ?_ (fun _ => ⟨?_, ?_⟩) nofun flag ?_ ((plan_fits_iff _ _).mpr ⟨?_, ?_⟩) ?_ ?_ ?_
+  · compute
   · compute [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]
+  · unfold plan
+    simp [compiled]
   · unfold plan
     compute
   · look [plan]
@@ -108,7 +116,11 @@ theorem plan_accepted : ∀ p, compiled.spray = some p → validate.spray.plan c
   · unfold plan
     compute [four_fit]
   · exact UScalar.eq_of_val_eq rfl
-  · exact UScalar.eq_of_val_eq rfl
+  · exact UScalar.eq_of_val_eq rfl)
+
+set_option hygiene false in
+/-- The hops of the flow, and the notes of the three loops with them. -/
+macro "sprayed_notes" : command => `(
 theorem route_hops : ∀ f ∈ compiled.flows.val, ∀ reply,
     Start.routeHops compiled f reply = some (railHops reply) := by
   intro f mem reply
@@ -128,17 +140,24 @@ theorem route_hops : ∀ f ∈ compiled.flows.val, ∀ reply,
     rw [show ∀ (l : Slice (event.LinkId × Option event.LinkId)), (⟨l⟩ : alloc.vec.Vec _).val = l.val from fun _ => rfl, lit_val _ (by decide)]
     look [railHops]
 theorem noted : ∃ last, Noted compiled last := by
-  refine ⟨?last, Unit, Unit, Unit, answers _ _ (.Ok ()), reads fun pair => ⟨lit (railHops pair.2)⟩, (), (), ?first, fun _ f mem back all is => by
+  refine ⟨?last, Unit, Unit, Unit, answers _ _ (.Ok ()), reads fun pair => ⟨lit (railHops pair.2)⟩, (), (), ?first, ?last, none, fun _ f mem back all is => by
     cases Completion.same is
     rw [route_hops f mem]
-    cases back <;> exact congrArg some (lit_val _ (by decide)).symm, ?one, ?two⟩
+    cases back <;> exact congrArg some (lit_val _ (by decide)).symm, ?one, ?two, untrimmed, rfl⟩
   case one =>
-    compute [railHops, answers, reads, token, ownToken, HostArm.sprays, HostArm.needsChoice, HostArm.forward, image.PacketKind.is_data, reader, wayOf, senderOf, staged, computes, HostArm.receiversOf, no_links, noting, Notes.put, note, leastAt,
+    compute [usesPaths, railHops, answers, reads, token, ownToken, HostArm.sprays, HostArm.needsChoice, HostArm.forward, HostArm.kindOf, image.PacketKind.is_data, reader, wayOf, senderOf, staged, computes, HostArm.receiversOf, HostArm.tcpRows, no_links, noting, Notes.put, note, leastAt,
       imagePath, choices, StoreSpec.Map.empty]
     rfl
   case two =>
-    compute [railHops, reads, answers, replyBytes, hasData, HostArm.receiversOf, HostArm.recorded, HostArm.forward, image.PacketKind.is_data, noting,
+    compute [usesPaths, railHops, reads, answers, replyBytes, hasData, HostArm.receiversOf, HostArm.tcpRows, HostArm.recorded, HostArm.forward, image.PacketKind.is_data, noting,
       Notes.put, note, leastAt, lit_max, lit_sum]
     rfl)
+
+set_option hygiene false in
+/-- All of these, for an image that sprays the packets of its flow. -/
+macro "spray_premises" : command => `(
+sprayed_rows
+sprayed_plan
+sprayed_notes)
 
 end DispatchProof.Accept

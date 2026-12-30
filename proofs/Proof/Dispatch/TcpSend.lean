@@ -1,5 +1,6 @@
 import Proof.Dispatch.Arrival
 import Proof.Dispatch.Injection
+import Proof.Dispatch.SackEndpoint
 import Proof.PacketStore.Sequence
 
 /-! # A TCP sender's segments leave, on the shipped code
@@ -261,9 +262,39 @@ theorem installed {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {par
   simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
   exact ⟨w, by simpa [alloc.vec.Vec.deref] using leaving _ w _ x 0#usize rfl (by simp) all, run⟩
 
+/-- **Which rule fills the window.** `start_tcp` asks the side tables of the host once more. A flow with a
+    SACK row there takes the SACK step, and every other flow is planned as before. -/
+theorem begun {x y : Rust} {node : image.NodeDescriptor} {flow : event.FlowId} {now : U64} {plan : scalar.TcpSendPlan}
+    (run : scalar.host.TransitionState.start_tcp x node flow now = ok (.Ok plan, y)) :
+    (scalar.sack.TransitionState.sack_endpoint x node flow true = ok (.Ok false) ∧
+      scalar.host.TransitionState.prepare_tcp_attempts x node flow now scalar.tcp.Request.START = ok (.Ok plan, y)) ∨
+    (scalar.sack.TransitionState.sack_endpoint x node flow true = ok (.Ok true) ∧
+      ∃ step, scalar.sack.TransitionState.sack_step x node flow now .Start = ok (.Ok step, y) ∧ step.plan = plan) := by
+  unfold scalar.host.TransitionState.start_tcp at run
+  obtain ⟨r, probe, run⟩ := bound run
+  cases r with
+  | Err e =>
+    simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok hit =>
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  cases hit with
+  | false => exact .inl ⟨probe, run⟩
+  | true =>
+  simp only [ite_true] at run
+  obtain ⟨⟨r1, z⟩, took, run⟩ := bound run
+  cases r1 with
+  | Err e =>
+    simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok step =>
+  simp only [uncurry, bind_ok] at run
+  cases same run
+  exact .inr ⟨probe, step, took, rfl⟩
+
 /-- **A TCP sender's first segment, in the order of the shipped code.** The host
-    charges the segment, the ledger records it, it waits in the queue and is
-    recorded, and the sender fills its window. -/
+    charges the segment, it waits in the queue and is recorded, and the sender fills its window.
+    An ordinary sender's ledger records the segment. A SACK sender keeps its own record of what it
+    sent, so the ledger stays as it is and the SACK step chooses the window. -/
 theorem started {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {packet : image.PacketDescriptor} {header : image.TcpDataHeader} {position : Usize}
     {before out : Children}
@@ -272,13 +303,18 @@ theorem started {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
     ∃ a sent sprayer b c d plan,
       scalar.host.TransitionState.tcp_initial x node parent.key.time_ns packet header position =
         ok (.Ok (), a) ∧
-      tcp_ledger.seed_segment ledger a.tcp_sent_segments packet = ok (.Ok (), sent) ∧
       DrawsAll a { a with spray := sprayer } (drawing SPRAY [packet]) ∧
       scalar.host.TransitionState.enqueue_source_packet { a with tcp_sent_segments := sent, spray := sprayer } node
         packet parent.key.time_ns = ok (.Ok (), b) ∧
       Recorded b c ∧ Completion.Wrote [.sourced packet] b c ∧
-      scalar.host.TransitionState.prepare_tcp_attempts c node packet.flow parent.key.time_ns
-        scalar.tcp.Request.START = ok (.Ok plan, d) ∧
+      ((scalar.sack.TransitionState.sack_endpoint a node packet.flow true = ok (.Ok false) ∧
+        tcp_ledger.seed_segment ledger a.tcp_sent_segments packet = ok (.Ok (), sent) ∧
+        scalar.host.TransitionState.prepare_tcp_attempts c node packet.flow parent.key.time_ns
+          scalar.tcp.Request.START = ok (.Ok plan, d)) ∨
+       (scalar.sack.TransitionState.sack_endpoint a node packet.flow true = ok (.Ok true) ∧
+        sent = a.tcp_sent_segments ∧
+        ∃ step, scalar.sack.TransitionState.sack_step c node packet.flow parent.key.time_ns .Start =
+          ok (.Ok step, d) ∧ step.plan = plan)) ∧
       scalar.host.TransitionState.install_tcp_attempts SPRAY d node parent plan before =
         ok (.Ok (), y, out) := by
   unfold scalar.host.TransitionState.host_tcp_initial_send at run
@@ -289,34 +325,84 @@ theorem started {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
       core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
   | Ok u =>
   simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  obtain ⟨⟨r1, sent⟩, seed, run⟩ := bound run
-  cases r1 with
-  | Err e =>
-    obtain ⟨_, _, run⟩ := bound run
-    cases same run
-  | Ok u =>
-  obtain ⟨sprayer, injects, run⟩ := injecting run fun _ _ => by
-    simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
-  obtain ⟨⟨r2, b⟩, wait, run⟩ := bound run
-  cases r2 with
+  obtain ⟨p, probe, run⟩ := bound run
+  -- Both ways queue, record and start alike.
+  have tail : ∀ {sent : _}, (∃ sprayer b c d plan,
+      DrawsAll { a with tcp_sent_segments := sent } { a with tcp_sent_segments := sent, spray := sprayer }
+        (drawing SPRAY [packet]) ∧
+      scalar.host.TransitionState.enqueue_source_packet { a with tcp_sent_segments := sent, spray := sprayer } node
+        packet parent.key.time_ns = ok (.Ok (), b) ∧
+      scalar.record.sourced scalar.TransitionState.Insts.Days_executorScalarRecordSink b node.id packet =
+        ok (.Ok (), c) ∧
+      scalar.host.TransitionState.start_tcp c node packet.flow parent.key.time_ns = ok (.Ok plan, d) ∧
+      scalar.host.TransitionState.install_tcp_attempts SPRAY d node parent plan before = ok (.Ok (), y, out)) →
+      ∃ sprayer b c d plan,
+        DrawsAll a { a with spray := sprayer } (drawing SPRAY [packet]) ∧
+        scalar.host.TransitionState.enqueue_source_packet { a with tcp_sent_segments := sent, spray := sprayer } node
+          packet parent.key.time_ns = ok (.Ok (), b) ∧
+        Recorded b c ∧ Completion.Wrote [.sourced packet] b c ∧
+        scalar.sack.TransitionState.sack_endpoint c node packet.flow true = ok p ∧
+        scalar.host.TransitionState.start_tcp c node packet.flow parent.key.time_ns = ok (.Ok plan, d) ∧
+        scalar.host.TransitionState.install_tcp_attempts SPRAY d node parent plan before = ok (.Ok (), y, out) := by
+    rintro sent ⟨sprayer, b, c, d, plan, injects, wait, log, start, install⟩
+    obtain ⟨_, _, _, _, rfl⟩ := recorded log
+    exact ⟨sprayer, b, _, d, plan,
+      (injects.before (x := a) rfl rfl).after (y := { a with spray := sprayer }) rfl rfl, wait, recorded log,
+      sourced_wrote log, ((endpoint_queued wait packet.flow true).trans probe : _), start, install⟩
+  cases p with
   | Err e =>
     simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-  | Ok u =>
-  simp only [uncurry, bind_ok] at run
-  obtain ⟨⟨r3, c⟩, log, run⟩ := bound run
-  have kept := recorded log
-  cases r3 with
-  | Err e =>
-    simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-  | Ok u =>
-  simp only [uncurry, bind_ok] at run
-  obtain ⟨⟨r4, d⟩, prepare, run⟩ := bound run
-  cases r4 with
-  | Err e =>
-    simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-  | Ok plan =>
-  simp only [uncurry, bind_ok] at run
-  exact ⟨a, sent, sprayer, b, c, d, plan, first, seed, (injects.before (x := a) rfl rfl).after (y := { a with spray := sprayer }) rfl rfl, wait, kept, sourced_wrote log, prepare, run⟩
+  | Ok hit =>
+  simp only [bind_ok] at run
+  have rest : ∃ sent, (hit = false ∧ tcp_ledger.seed_segment ledger a.tcp_sent_segments packet = ok (.Ok (), sent) ∨
+      hit = true ∧ sent = a.tcp_sent_segments) ∧ ∃ sprayer b c d plan,
+        DrawsAll { a with tcp_sent_segments := sent } { a with tcp_sent_segments := sent, spray := sprayer }
+          (drawing SPRAY [packet]) ∧
+        scalar.host.TransitionState.enqueue_source_packet { a with tcp_sent_segments := sent, spray := sprayer } node
+          packet parent.key.time_ns = ok (.Ok (), b) ∧
+        scalar.record.sourced scalar.TransitionState.Insts.Days_executorScalarRecordSink b node.id packet =
+          ok (.Ok (), c) ∧
+        scalar.host.TransitionState.start_tcp c node packet.flow parent.key.time_ns = ok (.Ok plan, d) ∧
+        scalar.host.TransitionState.install_tcp_attempts SPRAY d node parent plan before = ok (.Ok (), y, out) := by
+    cases hit
+    case' false =>
+      simp only [Bool.false_eq_true, ite_false] at run
+      obtain ⟨⟨r1, sent⟩, seed, run⟩ := bound run
+      cases r1
+      case Err =>
+        obtain ⟨_, _, run⟩ := bound run
+        cases same run
+      refine ⟨sent, .inl ⟨rfl, seed⟩, ?_⟩
+    case' true =>
+      simp only [ite_true] at run
+      refine ⟨a.tcp_sent_segments, .inr ⟨rfl, rfl⟩, ?_⟩
+    all_goals
+      obtain ⟨sprayer, injects, run⟩ := injecting run fun _ _ => by
+        simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
+      obtain ⟨⟨r2, b⟩, wait, run⟩ := bound run
+      cases r2
+      case Err =>
+        simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+      simp only [uncurry, bind_ok] at run
+      obtain ⟨⟨r3, c⟩, log, run⟩ := bound run
+      cases r3
+      case Err =>
+        simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+      simp only [uncurry, bind_ok] at run
+      obtain ⟨⟨r4, d⟩, start, run⟩ := bound run
+      cases r4
+      case Err =>
+        simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+      simp only [uncurry, bind_ok] at run
+      exact ⟨sprayer, b, c, d, _, injects, wait, log, start, run⟩
+  obtain ⟨sent, way, more⟩ := rest
+  obtain ⟨sprayer, b, c, d, plan, injects, wait, kept, wrote, again, start, install⟩ := tail more
+  refine ⟨a, sent, sprayer, b, c, d, plan, first, injects, wait, kept, wrote, ?_, install⟩
+  rcases begun start with ⟨miss, prepare⟩ | ⟨found, step⟩ <;> rcases way with ⟨rfl, seed⟩ | ⟨rfl, still⟩
+  · exact .inl ⟨probe, seed, prepare⟩
+  · cases same (again.symm.trans miss)
+  · cases same (again.symm.trans found)
+  · exact .inr ⟨probe, still, step⟩
 
 /-! ## All segments of a plan -/
 
@@ -375,7 +461,7 @@ theorem left {SPRAY : Bool} {node : image.NodeDescriptor} {now : U64} :
     ∀ (ps : List image.PacketDescriptor) {x y : Rust} {t : scalar.HostTables} {h : image.HostState},
       x.local_node = none → tableOf x.hosts = some t → t.states.val[node.state_slot.val]? = some h →
       Inv x.packets → Leave SPRAY node now x ps y →
-      ∃ q, Sent x y t node.state_slot.val { h with queue := q } ∧ Inv y.packets ∧
+      ∃ q, Sent x y t node.state_slot.val { h with queue := q } ∧ Inv y.packets ∧ SwitchArm.saved y.packets = SwitchArm.saved x.packets ∧
         q.contents.Perm (h.queue.contents ++ ps.map (·.id)) ∧
         (ps.map (·.id.val)).Nodup ∧ (∀ p ∈ ps, entries x p.id.val = none) ∧
         entries y = Enter now (entries x) ps ∧ DrawsAll x y (drawing SPRAY ps) ∧ Completion.Wrote (ps.map .sourced) x y := by
@@ -384,7 +470,7 @@ theorem left {SPRAY : Bool} {node : image.NodeDescriptor} {now : U64} :
   | nil =>
     intro x y t h whole table hostAt inv run
     subst run
-    refine ⟨h.queue, ⟨y.packets, t.states, y.spray, ?_, ?_⟩, inv, by simp, by simp, by simp, rfl, by rw [drawing_nil]; exact ⟨rfl, rfl⟩, .refl y⟩
+    refine ⟨h.queue, ⟨y.packets, t.states, y.spray, ?_, ?_⟩, inv, rfl, by simp, by simp, by simp, rfl, by rw [drawing_nil]; exact ⟨rfl, rfl⟩, .refl y⟩
     · refine ⟨y.summary, y.observed_packets, y.departures, y.mechanism_transitions, ?_⟩
       rw [show retable y.hosts { t with states := t.states } = y.hosts from retable_self table]
     · obtain ⟨lt, eq⟩ := List.getElem?_eq_some_iff.mp hostAt
@@ -393,6 +479,7 @@ theorem left {SPRAY : Bool} {node : image.NodeDescriptor} {now : U64} :
     intro x y t h whole table hostAt inv run
     obtain ⟨z, send, rest⟩ := run
     obtain ⟨v, sprayer, w, enter, injects, wait, kept, books⟩ := segment send
+    have lengths := entered_saved inv enter
     obtain ⟨absent, ⟨packets, rfl⟩, inv', after⟩ := entered inv enter
     obtain ⟨h0, q, at0, order, states, moved, set⟩ :=
       enqueued (x := { x with packets := packets, spray := sprayer }) whole table (reads_of inv') wait
@@ -401,7 +488,7 @@ theorem left {SPRAY : Bool} {node : image.NodeDescriptor} {now : U64} :
     obtain ⟨summary, observed, departures, mechanism, rfl⟩ := kept
     have hostAt' : states.val[node.state_slot.val]? = some { h0 with queue := q } := by
       rw [set, List.getElem?_set_self (List.getElem?_eq_some_iff.mp at0).1]
-    obtain ⟨q', ⟨packets', states', _, ⟨_, _, _, _, rfl⟩, set'⟩, inv2, order', distinct, absent', after', injects', books'⟩ :=
+    obtain ⟨q', ⟨packets', states', _, ⟨_, _, _, _, rfl⟩, set'⟩, inv2, lengths', order', distinct, absent', after', injects', books'⟩ :=
       more (x := { x with
           packets := packets, spray := sprayer, hosts := retable x.hosts { t with states := states }, summary := summary
           observed_packets := observed, departures := departures, mechanism_transitions := mechanism })
@@ -417,7 +504,7 @@ theorem left {SPRAY : Bool} {node : image.NodeDescriptor} {now : U64} :
       split at gone
       · cases gone
       · rename_i ne; exact ⟨ne, gone⟩
-    refine ⟨q', ⟨packets', states', _, ⟨_, _, _, _, by rw [retable_retable]⟩, ?_⟩, inv2, ?_, ?_, ?_, ?_, ?_,
+    refine ⟨q', ⟨packets', states', _, ⟨_, _, _, _, by rw [retable_retable]⟩, ?_⟩, inv2, lengths'.trans lengths, ?_, ?_, ?_, ?_, ?_,
       .trans (es := [.sourced p]) (books.frame rfl rfl) books'⟩
     · rw [set', set, List.set_set]
     · refine order'.trans ?_

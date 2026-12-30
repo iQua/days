@@ -41,16 +41,17 @@ def MeteredTakes (via : Paths) (content : Nat → Nat → Option Content) (a : R
     lane.val = Admission.packetClass f packet.kind ∧
     let incoming := enteredOver kept.net (via packet.id) a.target q.egress_link f packet.kind
     Threshold.arrive (counts a packet incoming lane) (meter p incoming lane small) (Threshold.decision (QueueRole.verdict a.target
-      ((QueueRole.policyOf q.drop_mark q.queue_capacity_packets).decide waiting.length bytes.val (QueueRole.packetOf packet)
+      ((QueueRole.policyOf q.drop_mark q.queue_capacity_packets).decide waiting.length bytes.val (QueueRole.onEntry q.drop_mark packet)
         (QueueSpec.variate kept.net.seed.val a.target.val 0 a.payload.val)))) = .ok ⟨policy, u⟩ ∧
     Gauged p p' incoming lane small signals u ∧ Answers kept.net a signals res.children (·.kind = .txReady) ∧
-    if Stays policy then ∃ place after charged record, Placed kept.net q after waiting packet a.key.time_ns place ∧
+    if Stays policy then ∃ place after charged, ∃ record : SideRecords, Placed kept.net q after waiting packet a.key.time_ns place ∧
       charged.val = bytes.val + packet.size_bytes.val ∧
       res.nextState.serviceQueue = input.serviceQueue.insertIdx place a.payload.val ∧
       (a.payload.val ∈ res.nextState.marked ↔ mark = true ∨ policy = some .mark) ∧
       res.nextState.privateState.rest =
         { kept with queues := [{ after with pfc := withPfc q.pfc p' }], arrived := arrived, bytes := some (v.set 0#usize charged)
-                    order := queued kept.order lane, records := brought kept.records a.payload.val record }
+                    order := queued kept.order lane, records := brought kept.records a.payload.val record.1
+                    options := brought kept.options a.payload.val record.2 }
     else ∃ dropped, dropped.val = kept.dropped.val + 1 ∧ res.nextState.serviceQueue = input.serviceQueue ∧
       res.nextState.privateState.rest =
         { kept with queues := [{ q with pfc := withPfc q.pfc p' }], arrived := arrived, dropped := dropped }
@@ -108,12 +109,24 @@ theorem class_small {net : image.SimulationImage} (classes : Classed net) {packe
   rcases which with rfl | rfl
   exacts [one, two]
 
-theorem stays_iff (choice : Option scalar.QueueAdmissionAction) : stays choice = true ↔ Stays (choice.map Threshold.policyAction) := by
-  rcases choice with _ | (_ | _ | _) <;> simp [stays, Stays, Threshold.policyAction]
+/-- High and cut admissions belong to the trimming gate. Only an ordinary enqueue or mark stays here. -/
+theorem stays_iff (choice : Option scalar.QueueAdmissionAction) :
+    stays choice = true ↔ choice = some .Enqueue ∨ choice = some .Mark := by
+  rcases choice with _ | (_ | _ | _ | _ | _) <;> simp [stays]
 
 theorem marks_iff (choice : Option scalar.QueueAdmissionAction) :
     SwitchArrive.marks choice = true ↔ choice.map Threshold.policyAction = some .mark := by
-  rcases choice with _ | (_ | _ | _) <;> simp [SwitchArrive.marks, Threshold.policyAction]
+  rcases choice with _ | (_ | _ | _ | _ | _) <;> simp [SwitchArrive.marks, Threshold.policyAction]
+
+private theorem stays_raw (policy : Option LeanGuard.Days.Semantics.Aqm.Action) :
+    stays (policy.map Threshold.raw) = true ↔ Stays policy := by
+  rw [stays_iff]
+  rcases policy with _ | (_ | _ | _) <;> simp [Stays, Threshold.raw]
+
+private theorem marks_raw (policy : Option LeanGuard.Days.Semantics.Aqm.Action) :
+    SwitchArrive.marks (policy.map Threshold.raw) = true ↔ policy = some .mark := by
+  rw [marks_iff]
+  rcases policy with _ | (_ | _ | _) <;> rfl
 
 /-- A packet that does not stay causes no frame. -/
 theorem quiet_drop {ε : Type} {t : Threshold.Trigger} {m : Option LeanGuard.Days.LinkReplay.Monitor}
@@ -172,12 +185,12 @@ theorem metered_takes (port : OnSpec.Port a.key.time_ns.val input) (plain : Mete
   rename_i choice signals ps' gauged
   have value := lane_value classed
   have small : lane.val < 8 := value ▸ class_small classes known
-  obtain ⟨u, spec, moved⟩ := gauge_spec (good _ _ one which) small gauged
-  refine ⟨q0, ps, time, packet, f, v, held, arrived, lane, small, signals, u, choice.map Threshold.policyAction, ps', one, which, came,
+  obtain ⟨policy, u, rfl, spec, moved⟩ := gauge_spec (good _ _ one which) small gauged
+  refine ⟨q0, ps, time, packet, f, v, held, arrived, lane, small, signals, u, policy, ps', one, which, came,
     known, bytes, first, sum_of count, value, spec, moved, ?_⟩
   split at arrive
   · rename_i kept
-    rw [ite_eq_left ((stays_iff _).mp kept)]
+    rw [ite_eq_left ((stays_raw _).mp kept)]
     dsimp only at arrive
     split at arrive
     rotate_left
@@ -199,9 +212,9 @@ theorem metered_takes (port : OnSpec.Port a.key.time_ns.val input) (plain : Mete
       split at mem
       · rw [List.mem_singleton.mp mem]; rfl
       · cases mem
-    exact (marks_of (marked := SwitchArrive.marks choice) absent valid rfl rfl call.mem).trans (by rw [marks_iff])
+    exact (marks_of (marked := SwitchArrive.marks (policy.map Threshold.raw)) absent valid rfl rfl call.mem).trans (by rw [marks_raw])
   · rename_i dropped
-    have dropped : ¬Stays (choice.map Threshold.policyAction) := fun s => dropped ((stays_iff _).mpr s)
+    have dropped : ¬Stays policy := fun s => dropped ((stays_raw _).mpr s)
     rw [ite_eq_right dropped]
     obtain ⟨lost, count, rfl⟩ := Option.map_eq_some_iff.mp arrive
     have still : signals.1 = none := by
@@ -231,7 +244,7 @@ theorem sends_open {via : Paths} {kept : Kept} {waiting : List Seen} {i : Nat} (
 /-- The packet that such a port picks is the choice of its discipline among the open classes. -/
 theorem chosen_open {via : Paths} {kept : Kept} {queue : List Nat} {waiting : List Seen} {i payload : Nat} {lane : Usize}
     {q : image.SwitchQueueState} {p p' : image.PfcQueueState} (one : kept.queues = [q]) (credit : onCredit kept = false)
-    (pfc : SwitchReady.paused kept = true) (which : pfcOf q.pfc = some p)
+    (pfc : SwitchReady.paused kept = true) (which : pfcOf q.pfc = some p) (mixed : Compatible q.pfc)
     (picks : (disciplined via).pick kept queue waiting = some i) (at' : queue[i]? = some payload)
     (eq : draining via kept waiting i a = { leaving kept waiting i with
       queues := [{ q with pfc := withPfc q.pfc p' }], order := dequeued kept.order lane }) :
@@ -239,7 +252,8 @@ theorem chosen_open {via : Paths} {kept : Kept} {queue : List Nat} {waiting : Li
       (disciplined via).start kept waiting i a = { leaving kept waiting i with
         queues := [{ after with pfc := withPfc q.pfc p' }], order := dequeued kept.order lane } := by
   change ∃ after, _ ∧ (switched _).start kept waiting i a = _
-  simp only [disciplined, one] at picks
+  have low : SwitchArm.headers kept = 0 := by simp only [SwitchArm.headers, one, high_pause mixed which, List.length_nil]
+  simp only [disciplined, low, ne_eq, not_true_eq_false, ite_false, one] at picks
   rw [switched, (Policy.by_no credit).2.1, controlled, (Policy.by_yes pfc).2.1]
   cases head : servesHead q with
   | true =>
@@ -297,7 +311,7 @@ theorem metered_sends (port : OnSpec.Port a.key.time_ns.val input) (plain : Mete
   have one : p.rest.queues = [q0] := one
   have credit : onCredit p.rest = false := credit
   have pfc : SwitchReady.paused p.rest = true := pfc
-  have settled := leaves.handed.2
+  have settled := leaves.handed.2.2
   rw [leaves.parent] at settled
   have drains : (SwitchReady.drained (HostArm.pathsOf r.values.chosen) p.rest p.waiting i a).isSome = true := owes_open credit pfc settled
   rcases draining_eq (HostArm.pathsOf r.values.chosen) p.rest p.waiting i a with ⟨none', _⟩ |
@@ -308,7 +322,7 @@ theorem metered_sends (port : OnSpec.Port a.key.time_ns.val input) (plain : Mete
   have small : lane.val < 8 := value ▸ class_small classes known
   obtain ⟨u, spec, moved⟩ := settle_spec (good _ _ one which) small settles
   have picks : (disciplined (HostArm.pathsOf r.values.chosen)).pick p.rest q p.waiting = some i := picks
-  obtain ⟨after, chosen, start⟩ := chosen_open one credit pfc which picks leaves.at' eq
+  obtain ⟨after, chosen, start⟩ := chosen_open one credit pfc which (port.lined.controls _ one) picks leaves.at' eq
   refine .inl ⟨q0, ps, after, i, s.payload.val, time, packet, egress, lane, incoming, small, signals, u, ps', one, which, chosen,
     leaves.at', here, link, lanes, spec, moved, ⟨seq, (servicePair s d arr next).map Recorded.wire, ?_, ?_⟩, rfl, rfl, ?_⟩
   · change List.map _ ((Option.map _ ((switched _).sends p.rest p.waiting i a seq)).toList ++ _) = _

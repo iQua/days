@@ -124,6 +124,25 @@ fn hop(lanes: &[Channel], n: u32, root: u32, k: u32, rank: u32) -> (u32, u32, u3
     }
 }
 
+/// The root starts every stripe. A receiver posts a grant if at least
+/// one stripe reaches it from another server.
+pub(super) fn entry_hosts(key: &CollectiveKey, locality: super::ServerLocality) -> Vec<u64> {
+    let (root, lanes) = plan(key);
+    let mut hosts = Vec::new();
+    for (i, &host) in key.sources.iter().enumerate() {
+        let rank = i as u32;
+        if rank == root
+            || (0..channels(lanes)).any(|k| {
+                let (_, prev, _) = hop(lanes, key.flow_count as u32, root, k, rank);
+                !locality.same_server(key.sources[prev as usize], host)
+            })
+        {
+            hosts.push(host);
+        }
+    }
+    hosts
+}
+
 /// The last receiver contributes a receipt and never returns the stripe.
 fn forwards(peer: u32, root: u32) -> bool {
     peer != root
@@ -139,11 +158,7 @@ fn position(channel: u32, rank: u32, step: u32) -> CollectiveStagePosition {
 }
 
 fn key(stamp: Stamp, channel: u32, rank: u32, step: u32) -> StageKey {
-    StageKey::Collective {
-        collective: stamp.collective,
-        duplicate_ordinal: stamp.duplicate_ordinal,
-        stage: position(channel, rank, step),
-    }
+    stamp.message(position(channel, rank, step))
 }
 
 fn path<E>(

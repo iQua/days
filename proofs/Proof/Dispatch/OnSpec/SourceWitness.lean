@@ -15,12 +15,12 @@ namespace DispatchProof.Small.Source
 /-- A host with one sender, which the compiler made from the first host of `Swift.compiled`. -/
 def sending (g : image.FlowGeneratorState) : image.HostState :=
   { egress_link := 0#u64, queue := ⟨[], 0⟩, in_service := none, tx_ready_pending := false, generators := vec [g] (by simp), stages := vec [],
-    tcp_receivers := slice [], roce_receivers := none, roce_selective := none, swift_receivers := none, pfc := none,
+    tcp_receivers := .Plain (slice []), roce_receivers := none, roce_selective := none, swift_receivers := none, pfc := none,
     next_origin_seq := 1#u64, next_payload_seq := 1#u64, sourced_packets := 0#u64, departed_packets := 0#u64, received_packets := 0#u64 }
 
 def idle : image.HostState :=
   { egress_link := 1#u64, queue := ⟨[], 0⟩, in_service := none, tx_ready_pending := false, generators := vec [], stages := vec [],
-    tcp_receivers := slice [], roce_receivers := none, roce_selective := none, swift_receivers := none, pfc := none,
+    tcp_receivers := .Plain (slice []), roce_receivers := none, roce_selective := none, swift_receivers := none, pfc := none,
     next_origin_seq := 0#u64, next_payload_seq := 0#u64, sourced_packets := 0#u64, departed_packets := 0#u64, received_packets := 0#u64 }
 
 def shape : image.ConstantGenerator :=
@@ -96,7 +96,8 @@ theorem constant_returns : ∃ d g seq, scalar.source.constant 0#u64 6#u64 10000
   evaluate [source, shape, packet]
 
 /-- **What the theorems on a run assume of the sources of the image holds together.** -/
-theorem constant_premises : OnSpec.ConstantsAll constant ∧ OnSpec.PacketsApart constant ∧ OnSpec.Silent constant ∧ HostArm.OneSender constant :=
-  ⟨constants, .of (by decide +kernel), fun q mq notice => (by look [] at mq; subst mq; cases notice), alone (g := source) (by look [])⟩
+theorem constant_premises : OnSpec.ConstantsAll constant ∧ OnSpec.PacketsApart constant ∧ OnSpec.Silent constant ∧ OnSpec.Uncut constant ∧ HostArm.OneSender constant :=
+  ⟨constants, .of (by decide +kernel), fun q mq notice => (by look [] at mq; subst mq; cases notice),
+    fun q mq cut => (by look [] at mq; subst mq; cases cut), alone (g := source) (by look [])⟩
 
 end DispatchProof.Small.Source

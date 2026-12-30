@@ -106,6 +106,26 @@ fast_convergence = true
 
 Days supports byte-bounded Reno, CUBIC and DCTCP, including warm-start checkpoints. It rejects BBR, duration-bounded TCP, ECN on Reno or CUBIC, disabling ECN on DCTCP, and non-default CUBIC parameters. A switch with an ECN ramp marks Reno and CUBIC data all the same, and they ignore the mark; see [Which senders react to a mark](/docs/configuration/switches#which-senders-react-to-a-mark).
 
+### Selective acknowledgements
+
+Set `sack = true` under `[flow.traffic.tcp]`, `[flow_set.traffic.tcp]` or `[collective.traffic.tcp]` for Reno, CUBIC or DCTCP. The default is `false`. Flows can use different settings in one run.
+
+```toml
+[flow.traffic.tcp]
+cc_algorithm = "TCPReno"
+sack = true
+```
+
+A cumulative ACK names the first byte still missing. A selective ACK (SACK) also reports ranges received beyond that gap. This lets the sender repair several losses in one window. In `configs/tcp_sack.toml`, three senders share an eight-slot queue. Set `switch.capacity` to 12 and the last flow finishes at 679,368 ns with SACK and 1,000,471,600 ns with all three keys off. Completion here means the first time every sender has a cumulative ACK through its last byte. The outcome depends on which packets the queue drops. With eight slots, SACK incurs a timeout and the corresponding times are 1,000,814,152 and 913,200 ns.
+
+Days follows [RFC 2018](https://www.rfc-editor.org/rfc/rfc2018) and [RFC 6675](https://www.rfc-editor.org/rfc/rfc6675) with these choices.
+
+- **Receiver.** Both endpoints use the configured setting without a handshake. Byte offsets start at zero and never wrap. The receiver has no advertised limit, keeps all reported data and sends one immediate ACK per arrival. It omits D-SACK. It reports the block containing the most recent arrival first, even when the arrival duplicates bytes already held in that block. Other held blocks keep their relative order. A gap can keep more than four blocks in memory. An ACK carries up to four. Zero through four blocks take 40, 52, 60, 68 or 76 bytes. The RTT echo costs no timestamp bytes.
+- **Loss detection.** A new report counts as a duplicate even if it also advances the cumulative ACK. An ACK that ends recovery does not count. Three duplicates, three disjoint ranges above a hole, or more than two MSS of reported bytes above it can trigger recovery. A retransmission stops at the next reported byte, the end of sent data or one MSS, whichever comes first. It may cross old segment boundaries. The rescue retransmission covers up to the last MSS of the highest hole.
+- **Window.** Normal sends count all outstanding bytes. Limited Transmit and recovery use the estimate of bytes still in the network (`pipe`) and require room for a full MSS. Duplicate ACKs do not inflate the window. The loss calculation excludes Limited Transmit bytes sent since the last cumulative advance and uses at most the current window. Reno and DCTCP take half and CUBIC takes seven tenths, with a two-MSS floor. DCTCP keeps the window and threshold if marks already caused a cut covering this loss. A loss first suppresses cuts for marks until an ACK goes beyond the recovery point.
+- **Timer.** Only cumulative advances supply RTT samples. A cumulative advance or a resend of the first missing byte restarts the timer. Each expiry sets a recovery point, clears the sender's reports and sends the first hole again. Slow start repairs outstanding holes below that point in order, then sends new data as space in `pipe` permits, even past the ordinary window edge. A repeated loss waits for another timeout. The threshold cannot increase during recovery or below a prior timeout's recovery point. Repeated expiry of the same segment preserves it. Recovery can start again as soon as the cumulative ACK reaches the recovery point.
+- **Scope.** The model omits RACK, FACK, proportional rate reduction, adaptive duplicate thresholds and idle restarts. It supports ECN, PFC and packet spraying. Partitioned execution, the viewer, ECMP manifest export and link credits reject SACK. Metal and CUDA also reject combinations with selective RoCE, Swift, HPCC or PLB. LeanGuard rejects a TCP certificate that would include SACK recovery. Other queue and link certificates can still describe these packets.
+
 ### DCTCP
 
 Set `cc_algorithm = "DCTCP"` for a flow, flow set or TCP collective. This selects ECN at both endpoints. There is no SYN negotiation. Configure a step at the switch to mark data at or above a waiting depth of K bytes. The depth includes the arriving packet and excludes the packet in service. For example, `configs/dctcp.toml` uses K = 1,000 and a 128,000-byte buffer.
@@ -133,11 +153,11 @@ cwnd = max(MSS, old_cwnd * (131072 - alpha) / 131072)
 
 Apply the last line only at a close with marked bytes, outside loss recovery and its recovery-point guard. The reduced window also becomes the slow-start threshold. Congestion avoidance restarts with zero credit. Ordinary growth and loss recovery use the Reno rules below. Loss and timeout retain the estimate and open observation.
 
-Days cuts once for marks when an observation closes. A loss in that same window of data can cause a second cut, even though [RFC 8257 §3.5](https://www.rfc-editor.org/rfc/rfc8257#section-3.5) calls for one reduction. The loss calculation uses the smaller window left by the marks. Linux and ns-3 cut at the first ACK with ECE and then do not grow the window until that window of data has been acknowledged.
+With the default cumulative ACKs, Days cuts once for marks when an observation closes. A loss in that same window of data can cause a second cut, even though [RFC 8257 §3.5](https://www.rfc-editor.org/rfc/rfc8257#section-3.5) calls for one reduction. The loss calculation uses the smaller window left by the marks. Linux and ns-3 cut at the first ACK with ECE and then do not grow the window until that window of data has been acknowledged.
 
 ### Days TCP v1
 
-Days implements one TCP profile, named Days TCP v1 in its source (`executor/src/tcp.rs`). It follows RFC 5681 for slow start and congestion avoidance, RFC 6582 (NewReno) for fast recovery, RFC 6298 for the retransmission timer, and RFC 9438 for loss-based CUBIC and RFC 8257 for DCTCP. Arithmetic uses integer windows in bytes for Reno and DCTCP and fixed-point units of 10^9 per MSS for CUBIC, and each division truncates.
+The default profile is Days TCP v1 (`executor/src/tcp.rs`). It follows RFC 5681 for slow start and congestion avoidance, RFC 6582 (NewReno) for fast recovery, RFC 6298 for the retransmission timer, and RFC 9438 for loss-based CUBIC and RFC 8257 for DCTCP. Arithmetic uses integer windows in bytes for Reno and DCTCP and fixed-point units of 10^9 per MSS for CUBIC, and each division truncates.
 
 - **Start.** Reno and DCTCP start with a window of two MSS and CUBIC with one. The initial threshold is 65,535 bytes. Each slow-start ACK adds at most `min(acknowledged bytes, MSS)`. Equality with the threshold selects congestion avoidance. RFC 5681 §3.1 allows either choice. CUBIC uses this same rule even though RFC 9438 §4.10 calls for slow start at equality. This keeps the rule consistent with RFC 5681 §4.3 after recovery.
 - **Fast retransmit.** The third duplicate ACK outside recovery retransmits the first unacknowledged segment if no recovery point is pending. The sender records the exclusive end of the flight as the recovery point and enters fast recovery with the new threshold plus three MSS. The first two duplicates grant no send credit. Limited Transmit (RFC 3042) is off despite the SHOULD in RFC 5681 §3.2 step 1. A loss with fewer than three later segments in flight waits for the timer, at least 1 s.
@@ -304,11 +324,11 @@ With `[link.pfc] host_links = true`, a switch can pause a queue pair's host. The
 
 ### Selective recovery
 
-`recovery = "selective"` follows Ultra Ethernet (UE) 1.0.2 reliable unordered delivery (§3.5). The receiver keeps out-of-order packets and answers each packet in the reorder window with an ACK. The ACK carries the first missing byte and a bitmap for 64 packets near the triggering packet. A gap in the bitmap alone does not request a repair. The receiver in this model sends no NACKs.
+`recovery = "selective"` follows Ultra Ethernet (UE) 1.0.2 reliable unordered delivery (§3.5). The receiver keeps out-of-order packets and answers each packet in the reorder window with an ACK. The ACK carries the first missing byte and a bitmap for 64 packets near the triggering packet. A gap in the bitmap alone does not request a repair. The receiver sends a NACK only when it receives a trimmed header.
 
 The pair has one timer. Each expiry queues all packets still missing and doubles the interval for the next expiry. With a first interval of 30 µs and no replies, the first three expiries come at 30, 90 and 210 µs. A deadline beyond the simulation clock stays pending through the end of the run. Choose the first interval just above the longest round trip you expect, including queueing.
 
-An ACK that advances the first missing byte resets the count to zero and restores the first interval. If nothing remains outstanding, it stops the timer. An ACK that reports only later packets leaves the timer alone. A targeted NACK for a missing packet, for example in a saved state, queues that packet and restarts the current interval without spending a retry.
+An ACK that advances the first missing byte resets the count to zero and restores the first interval. If nothing remains outstanding, it stops the timer. An ACK that reports only later packets leaves the timer alone. A targeted NACK for a missing packet, for example after [packet trimming](/docs/configuration/switches#packet-trimming), queues that packet and restarts the current interval without spending a retry.
 
 After `retry_limit` consecutive expiries have requested repairs, the next expiry stops the pair without completing it. The other flows continue. With `retry_limit = 8` and no replies, the pair gives up after 511 times the first interval. In Days `retry_limit = 15` is finite, while in UE 15 means “no limit”.
 
@@ -369,7 +389,41 @@ The `[flow.traffic.swift]` table (`[flow_set.traffic.swift]` in a flow set) is r
 
 A data packet that finds the receive buffer full is dropped, and the receiver answers with a NACK that names this cause. The retransmission timeout starts at `retransmit_timeout_ns`. Each timeout sets it to the larger of `retransmit_timeout_ns` and twice the smoothed round-trip time. `0` turns it off. The timer starts when a packet leaves and runs only while something is on its way. A sender has one timer, which each new ACK starts again, while Falcon has one per packet. A NACK that reports a missing packet, and the first timeout, also cut the network window by `max_cut`, at most once per round-trip time. The second through fourth consecutive timeouts leave the network window unchanged. The fifth takes it to the minimum. A loss NACK leaves the timeout interval unchanged, so choose `retransmit_timeout_ns` above the largest round trip under load.
 
-Swift runs over Go-back-N and requires `ack_every_packets = 1`. A window of one packet could otherwise leave the sender waiting for an ACK while the receiver waits for another packet. A Swift pair refuses `recovery = "selective"`, a nonzero `window_bytes`, `variable_window = true` and the tables of the other controllers. Collective stages cannot use it. A scenario with a Swift pair cannot have an HPCC pair or `[routing] policy = "Spray"`. Swift can run alongside TCP and pairs using DCQCN, fixed-rate service or selective recovery. Times must fit in 56 bits, so a stop time above `2^56 - 1` ns is refused. Swift works with PFC and with link credits, on Scalar, CPU, Metal and CUDA. Partitioned CUDA runs refuse it.
+Swift runs over Go-back-N and requires `ack_every_packets = 1`. A window of one packet could otherwise leave the sender waiting for an ACK while the receiver waits for another packet. A Swift pair refuses `recovery = "selective"`, a nonzero `window_bytes`, `variable_window = true` and the tables of the other controllers. Collective stages cannot use it. Swift cannot share an image with HPCC. Under `[routing] policy = "Spray"`, every Swift pair must enable [PLB](#protective-load-balancing). Swift can run alongside TCP and pairs using DCQCN, fixed-rate service or selective recovery. Times must fit in 56 bits, so a stop time above `2^56 - 1` ns is refused. Swift works with PFC and with link credits, on Scalar, CPU, Metal and CUDA. Partitioned CUDA runs refuse it.
+
+### Protective Load Balancing
+
+A Swift sender with PLB keeps one 20-bit flow label across packets until it sees several congested rounds in a row. Add an empty `[flow.traffic.swift.plb]` table for the defaults, or set any of the three keys below. The same keys work in `[flow_set.traffic.swift.plb]`. Omitting the table disables PLB.
+
+```toml
+[flow.traffic.roce]
+congestion_control = "swift"
+retransmit_timeout_ns = 200000
+ack_every_packets = 1
+
+[flow.traffic.swift.plb]
+target_delay_multiplier = 1.01
+congestion_threshold = 0.5
+attempt_threshold = 5
+```
+
+| Key | Default | Meaning and range |
+| --- | --- | --- |
+| `target_delay_multiplier` | `1.01` | Unitless multiple of the fabric delay target, greater than zero and below 65536. |
+| `congestion_threshold` | `0.5` | Fraction of acknowledged packets needed for a congested round, greater than zero and at most one. |
+| `attempt_threshold` | `5` | Consecutive congested rounds per move, an integer from 1 through 4294967295. |
+
+The two decimal values round to the nearest Q16.16 value, with ties to even. The rounded values must be in range. For example, `1.01` becomes 66191 units of 1/65536. A value that rounds to zero is refused.
+
+On an ACK or Go-back-N NACK, Swift first updates its smoothed fabric delay in nanoseconds. PLB counts all newly acknowledged packets as congested if that delay **exceeds** the multiplier times the target for the old fabric window. Equality counts as clean. The sender closes the round when the count of newly acknowledged packets accumulated so far reaches the smaller of the two pre-update windows, including any fractional part. A congested share **at least** the threshold adds one to the streak. A clean round clears it. At the attempt threshold the sender draws a label and starts a new streak.
+
+A stale reply, the ACK that finishes the flow and a receiver-resource NACK leave PLB alone. Bytes acknowledged by a resource NACK count in no round. A reply in flight at a move can still contribute to the next round. Every ACK and NACK echoes the triggering data label. The switches hash it with the reverse flow key, so the returning path can differ from the outgoing one. A retransmission uses the label current when it leaves. Reordering after a move can cause a Go-back-N NACK and a window cut.
+
+Days follows Falcon 1.2.0 §10.4. The PLB paper uses thresholds of three rounds when idle and twelve in any case. Days uses one threshold and makes no early move when idle. A timeout neither changes the label nor resets the counters or pauses PLB. The label is a deterministic hash of the scenario seed, the flow key and the move count, starting at zero. A draw counts as a move even if it repeats the label or the path. The IPv6 label adds no wire bytes.
+
+PLB runs on Scalar, CPU, Metal and CUDA with a FatTree, a custom graph matching a canonical fat tree, or a Spectrum-X rail. Every host in the scenario must be attached to a leaf. The labelled pair uses its own paths in both directions. Other flows follow [scenario routing](/docs/configuration/topology#scenario-wide-routing). With static routing this includes ordinary Swift, TCP and Go-back-N or selective DCQCN pairs. PFC is supported. Link credits, `Adaptive`, partitioned runs, the viewer, fixed-route ECMP manifests and serving grafts reject PLB. The usual Swift restrictions still apply, including one ACK per packet.
+
+Run `cargo run --release --bin days -- configs/roce/plb.toml --engine scalar --observe full --output logs/plb` to see a flow cross pods with a low target and a two-round threshold. [LeanGuard](/docs/verification/leanguard#days-plb-certificates) checks the labels and paths.
 
 ### Without congestion control
 

@@ -101,20 +101,20 @@ mutate stageless "$groups" Groups.dependent_loop_spec \
   '                if flow_count <= 1 {' \
   '                if flow_count < 1 {' "\`simp\` made no progress"
 mutate uncovered "$groups" Groups.dependent_final \
-  '    if !others.is_empty() && others.len() == names.len() {' \
-  '    if !others.is_empty() && others.len() < names.len() {' 'Application type mismatch'
+  '    if !rendezvous && !others.is_empty() && others.len() == names.len() {' \
+  '    if !rendezvous && !others.is_empty() && others.len() < names.len() {' 'Application type mismatch'
 mutate collective-compute "$groups" Groups.dependent_final \
   '    if collective && !names.is_empty() && !follows_compute {' \
   '    if collective && names.len() > 1 && !follows_compute {' 'Application type mismatch'
 mutate send-recv-starts "$groups" Resolution.check_spec \
-  '        Some(CollectiveAlgorithm::SendRecv) => (1, true),' \
-  '        Some(CollectiveAlgorithm::SendRecv) => (hosts.len(), true),' 'unsolved goals'
+  '        Some(CollectiveAlgorithm::SendRecv) if !rendezvous => (1, true),' \
+  '        Some(CollectiveAlgorithm::SendRecv) if !rendezvous => (hosts.len(), true),' 'unsolved goals'
 mutate cycle-gray "$groups" Acyclic.walk_loop_spec \
   '            if state[next] == 1 {' \
   '            if state[next] == 2 {' "Tactic \`rfl\` failed"
 mutate key-step "$entries" Entries.same_spec \
-  '                && stage.step == other_stage.step' \
-  '                && stage.step <= other_stage.step' 'unsolved goals'
+  '                && a.3 == b.3' \
+  '                && a.3 <= b.3' 'unsolved goals'
 mutate dedup-flag "$entries" Entries.insert_spec \
   '    if dedup && listed(keys, key) {' \
   '    if listed(keys, key) {' 'Application type mismatch'
@@ -146,8 +146,8 @@ mutate entry-initial-bytes "$entries" Entry.entry_spec \
   '        (PredecessorKeys::None, PredecessorKeys::None, 0),' \
   '        (PredecessorKeys::None, PredecessorKeys::None, 1),' 'Application type mismatch'
 mutate compute-interval "$entries" Entry.compute_loop_spec \
-  '                interval_ns: compute.duration_ns,' \
-  '                interval_ns: 0,' 'Application type mismatch'
+  '            interval_ns: duration_ns,' \
+  '            interval_ns: 0,' 'Application type mismatch'
 plan=src/scenario/compile/plan.rs
 identities=src/scenario/compile/identities.rs
 declare=src/scenario/compile/declare.rs
@@ -190,3 +190,11 @@ mutate stream-zero "$declare" Declare.record_stream_spec \
 mutate chunk-uniform "$declare" Declare.collective_spec \
   '        _ => Some(collective.uniform_floor),' \
   '        _ => Some(true),' "unsolved goals"
+mutate cts-task-key src/scenario/compile/rendezvous.rs Position.seed_fields_spec \
+  '(6 + self.task as u8, 0, self.connection, self.chunk)' \
+  '(6 + self.task as u8, 0, self.chunk, self.connection)' 'unsolved goals'
+mutate cts-broadcast-hosts "$plan" Rendezvous.rendezvous_hosts \
+  '    if key.rendezvous.is_some() {' '    if !key.rendezvous.is_some() {' 'unsolved goals'
+mutate cts-data-identity src/scenario/compile/rendezvous_join.rs TaskIdentity.identity_spec \
+  'Chunk(p) => (Data, p.connection, p.chunk),' \
+  'Chunk(p) => (Data, p.chunk, p.connection),' 'unsolved goals'

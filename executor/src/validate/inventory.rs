@@ -34,7 +34,7 @@ pub(super) fn resident_counts<'a>(
     while i < count {
         let packet = get(i);
         let slot = packet.flow.0 as usize;
-        if packet.kind.is_data() {
+        if packet.kind.travels_forward() {
             add_packet_count(&mut data[slot], 1)?;
         } else {
             add_packet_count(&mut feedback[slot], 1)?;
