@@ -3,6 +3,15 @@
 set -euo pipefail
 # shellcheck source=compiler-mutation.sh
 source "$(dirname "$0")/compiler-mutation.sh" Time Accept
+# The sender's history must fit the arithmetic budget.
+mutate nscc-unbounded-budget executor/src/validate/selective.rs NsccInitial.controlled \
+  'if budget >= 1 << 62
+        || ' \
+  'if ' 'Application type mismatch'
+# A sender with no emitted packet starts at its configured state.
+# Self-comparison keeps the derived equality used by state_same in the extraction.
+mutate nscc-wrong-start executor/src/validate/selective.rs NsccInitial.controlled \
+  '*s != NsccState::new(c, p.first_pacing_time_ns)' '*s != *s' 'Application type mismatch'
 # An unfinished PLB round must fit below the maximum window.
 mutate plb-window executor/src/validate/spray.rs PlbRows.labelled \
   '        && (row.state.acked as u64) < sender.max_cwnd_packets

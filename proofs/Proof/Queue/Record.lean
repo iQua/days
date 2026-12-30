@@ -217,7 +217,7 @@ theorem merge_spec (m : PayloadId → Option PacketDescriptor) (p : PacketDescri
   unfold merge put
   split
   · have mark (o) : (original o p).ecn_marked = o.ecn_marked := by
-      unfold original; split <;> rfl
+      unfold original; split <;> first | rfl | (split <;> rfl)
     cases m p.id <;> simp [QueueSpec.retain, QueueRole.packetOf, join, mark]
   · rfl
 

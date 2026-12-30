@@ -97,7 +97,7 @@ theorem ready_rows {input : RoleState Rows .host} {res : TransitionResult Rows .
 
 /-- The packets that a queue pair can take as a reply. -/
 def Replying : image.PacketKind → Prop
-  | .RoceAck _ | .RoceNack _ | .RoceSelectiveAck _ | .RoceSelectiveNack _ | .HpccAck _ | .HpccNack _
+  | .RoceAck _ | .RoceNack _ | .RoceNsccAck _ | .RoceSelectiveAck _ | .RoceSelectiveNack _ | .HpccAck _ | .HpccNack _
   | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ => True
   | _ => False
 
@@ -108,6 +108,7 @@ theorem PairAnswers.replying {net : image.SimulationImage} {packet : image.Packe
   cases does with
   | @goBackN _ nack _ _ _ _ _ said => unfold Says at said; rw [said]; cases nack <;> trivial
   | ack said | nack said => rw [said]; trivial
+  | @nscc said _ _ _ _ _ _ _ _ spoken => rw [spoken]; cases said <;> trivial
   | @hpcc _ nack _ _ _ _ _ _ _ _ _ _ said => unfold HpccSays at said; rw [said]; cases nack <;> trivial
   | swift word =>
     unfold Into.SwiftSays at word
@@ -160,8 +161,8 @@ theorem arrival_rows {input : RoleState Rows .host} {res : TransitionResult Rows
   case' stagedAck _ row => have ⟨p, _, _, _, _, _, _, _, _, ⟨came, kind, _⟩, _⟩ := row
   case' roceData _ _ row => have ⟨p, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, _⟩ := row
   case' stagedRoce _ _ row => have ⟨p, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, _⟩ := row
-  case' selectiveData _ _ row => have ⟨p, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, _⟩ := row
-  case' stagedSelectiveData _ _ row => have ⟨p, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, _⟩ := row
+  case' selectiveData _ _ row => have ⟨p, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, _⟩ := row
+  case' stagedSelectiveData _ _ row => have ⟨p, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, _⟩ := row
   case' pairReply _ row => have ⟨_, _, ⟨p, _, _, _, _, _, _, _, came, _, _, does, _⟩, _⟩ := row; have kind := does.replying
   case' hpccData _ _ row => have ⟨p, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, _⟩ := row
   case' stageNotice _ row => have ⟨p, _, _, _, came, kind, _⟩ := row
@@ -243,6 +244,23 @@ theorem due_timeout_not_ignored {input : RoleState Rows .host} {res : Transition
     cases does with
     | goBackN _ _ _ timer => cases none'.symm.trans timer
     | hpcc _ _ timer => cases none'.symm.trans timer
+    | @nscc sent rows _ _ _ _ _ _ kind record _ call write _ timer =>
+      have record' := write.record
+      rw [records, record] at record'
+      cases Option.some.inj record'
+      cases due with
+      | goBackN _ no => cases record.symm.trans no
+      | hpcc kind' => cases kind.symm.trans kind'
+      | swift kind' => cases kind.symm.trans kind'
+      | selective kind' record' live =>
+        cases kind.symm.trans kind'; cases record.symm.trans record'
+        have on' : roce_selective.live_selective_timeout sent rows a.payload a.key.time_ns = ok true := by
+          rw [SelectiveProof.live_selective_timeout_refines (g := g')]
+          simp [live.1, live.2]
+        obtain ⟨_, _, _, _, _, spent | armed⟩ := selective_timeout_rows on' call
+        · have open' := live.1
+          simp [LeanGuard.Days.RoceSelective.liveTimeout, SelectiveProof.selectiveSenderState, spent] at open'
+        · exact armed (timer.symm.trans none')
     | @selective sent rows _ _ _ _ _ _ kind record record' _ timer step =>
       rw [records, record] at record'
       obtain rfl := Option.some.inj record'
@@ -506,14 +524,18 @@ theorem PairFrames.flow {sel : Option roce_selective.HostSelectiveRoceState} {g 
   cases does with
   | goBackN _ _ _ step => exact congrArg (·.flow) step.data
   | selective _ _ _ step => exact congrArg (·.flow) step.data
+  | nscc _ _ _ _ call =>
+    obtain ⟨_, _, made, _⟩ := Sizes.selective_frame call
+    exact congrArg image.PacketDescriptor.flow (same made).symm
   | hpcc _ _ step => obtain ⟨_, _, _, _, step⟩ := step []; obtain ⟨_, _, data⟩ := step.data; exact congrArg (·.flow) data
   | swift _ _ step => exact congrArg (·.flow) step.data
 
-/-- **P3. A host sends a packet of its queue, or the next one of a sender.** If a wake-up starts a packet that did not wait in the queue, and
+/-- **P3. A host sends a packet of its queue, or the next one of a sender.** If a wake-up starts a packet that did not wait in the queue (allowing for the departure stamp), and
     no sender of the host has its flow, the step has no row. -/
 theorem strange_packet_not_sent {input : RoleState Rows .host} {res : TransitionResult Rows .host} {time : Option Nat} {p : image.PacketDescriptor}
     (on : a.kind = .TxReady) (idle : input.committedService = []) (busy : res.nextState.committedService ≠ [])
-    (starts : res.nextState.privateState.serving = [some (time, p)]) (new : some (time, p) ∉ input.privateState.waiting)
+    (starts : res.nextState.privateState.serving = [some (time, p)])
+    (new : ∀ d, nsccWrite (selectiveOn r.net) a.key.time_ns d = p → some (time, d) ∉ input.privateState.waiting)
     (other : ∀ g ∈ input.privateState.rest.state.generators.val, p.flow ≠ g.flow) :
     ¬OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := by
   intro row
@@ -523,43 +545,97 @@ theorem strange_packet_not_sent {input : RoleState Rows .host} {res : Transition
     simp only [List.cons.injEq, Option.some.injEq, Prod.mk.injEq, and_true] at starts
     obtain ⟨_, rfl⟩ := starts
     exact other g (List.mem_of_getElem? turn.sender) turn.frame.flow
-  · rw [← writing_none (port := r.port) rfl] at row
+  · rw [← writing_none (port := r.port)] at row
     obtain ⟨i, stamp, packet, _, _, _, at', _, ⟨_, _, _, _, _, state, _⟩, _⟩ := row
     rw [state, at'] at starts
-    simp only [writing, Option.toList_some, List.map_cons, Option.map_some, List.map_nil, List.cons.injEq, Option.some.injEq, and_true] at starts
-    exact new (starts ▸ List.mem_of_getElem? at')
+    change [some (stamp, nsccWrite (selectiveOn r.net) a.key.time_ns packet)] = [some (time, p)] at starts
+    simp only [List.cons.injEq, Option.some.injEq, and_true] at starts
+    cases Prod.mk.inj starts with
+    | intro time' sent => subst time; exact new packet sent (List.mem_of_getElem? at')
   · rw [dozes.1] at busy; exact busy idle
+
+/-- For every other packet kind, the test for a new packet is exactly
+    non-membership in the input queue, even in a mixed run. -/
+theorem strange_packet_not_sent_plain {input : RoleState Rows .host} {res : TransitionResult Rows .host}
+    {time : Option Nat} {p : image.PacketDescriptor}
+    (plain : nsccAck (selectiveOn r.net) p.kind = false)
+    (on : a.kind = .TxReady) (idle : input.committedService = []) (busy : res.nextState.committedService ≠ [])
+    (starts : res.nextState.privateState.serving = [some (time, p)]) (new : some (time, p) ∉ input.privateState.waiting)
+    (other : ∀ g ∈ input.privateState.rest.state.generators.val, p.flow ≠ g.flow) :
+    ¬OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := by
+  refine strange_packet_not_sent on idle busy starts ?_ other
+  rintro d rfl
+  have off : nsccAck (selectiveOn r.net) d.kind = false := by
+    cases k : d.kind <;> try rfl
+    simp only [nsccWrite, k, nsccKind] at plain
+    split at plain
+    · split at plain <;> exact plain
+    · exact plain
+  rwa [nscc_untouched off] at new
 
 /-- **P11. A RoCE pair with a record of selective recovery never takes a step of Go-back-N**, at its turn, at a tick and at a timeout. -/
 theorem recorded_not_go_back_n {sel : Option roce_selective.HostSelectiveRoceState} {g : image.FlowGeneratorState} {pair : image.RoceGenerator}
     {s : roce_selective.RoceSelectiveSenderState} (kind : g.kind = .Roce pair) (recorded : recordFor sel g.flow = some s) :
-    (∀ {c link next sourced} {o : Shipment}, PairFrames c link sel next sourced g o →
-      ∃ g' r' s' rows ends packet, SelectiveProof.Frames c link g pair s next sourced o.frame g' r' s' o.next o.sourced rows ends packet) ∧
-    (∀ {c} {new : Renewal}, PairTicks c sel g new → ∃ r' rows, SelectiveProof.Ticks c g pair s new.tick new.generator r' rows) ∧
-    ∀ {stop} {new : Renewal}, PairExpires stop sel g a new →
-      ∃ out r' s' priority bound k, SelectiveProof.Expires a.target a g.flow priority false stop g pair s out new.generator r' s' bound k := by
-  refine ⟨fun does => ?_, fun does => ?_, fun does => ?_⟩
+    match controlFor sel g.flow with
+    | none =>
+      (∀ {c link next sourced} {o : Shipment}, PairFrames c link sel next sourced g o →
+        ∃ g' r' s' rows ends packet, SelectiveProof.Frames c link g pair s next sourced o.frame g' r' s' o.next o.sourced rows ends packet) ∧
+      (∀ {c} {new : Renewal}, PairTicks c sel g new → ∃ r' rows, SelectiveProof.Ticks c g pair s new.tick new.generator r' rows) ∧
+      ∀ {stop} {new : Renewal}, PairExpires stop sel g a new →
+        ∃ out r' s' priority bound k, SelectiveProof.Expires a.target a g.flow priority false stop g pair s out new.generator r' s' bound k
+    | some n =>
+      (∀ {c link next sourced} {o : Shipment}, PairFrames c link sel next sourced g o →
+        ∃ r' s' n' rows, scalar.host.pair.selective_frame c g pair s (some n) next sourced link ⟨none, none⟩ =
+          ok (.Ok o.frame, o.new.generator, r', s', some n', o.next, o.sourced, rows)) ∧
+      (∀ {c} {new : Renewal}, PairTicks c sel g new →
+        ∃ r' rows, scalar.host.pair.selective_tick c g pair s (some n) ⟨none, none⟩ =
+          ok (.Ok new.tick, new.generator, r', some n, rows)) ∧
+      ∀ {stop} {new : Renewal}, PairExpires stop sel g a new →
+        ∃ out r' s' n' priority, scalar.selective.timeout g pair s (some n) a.target a g.flow priority stop false =
+          ok (.Ok (some out), new.generator, r', s', some n') := by
+  split <;> rename_i table <;> refine ⟨fun does => ?_, fun does => ?_, fun does => ?_⟩
   · cases does with
-    | goBackN _ none' => cases recorded.symm.trans none'
-    | hpcc kind' => cases kind.symm.trans kind'
-    | swift kind' => cases kind.symm.trans kind'
+    | goBackN _ no => cases recorded.symm.trans no
+    | hpcc other | swift other => cases kind.symm.trans other
+    | nscc _ _ control => cases table.symm.trans control
     | selective kind' record _ step =>
       cases kind.symm.trans kind'; cases recorded.symm.trans record
       exact ⟨_, _, _, _, _, _, step⟩
   · cases does with
-    | goBackN _ none' => cases recorded.symm.trans none'
-    | hpcc kind' => cases kind.symm.trans kind'
-    | swift kind' => cases kind.symm.trans kind'
+    | goBackN _ no => cases recorded.symm.trans no
+    | hpcc other | swift other => cases kind.symm.trans other
+    | nscc _ _ control => cases table.symm.trans control
     | selective kind' record _ _ step =>
       cases kind.symm.trans kind'; cases recorded.symm.trans record
       exact ⟨_, _, step⟩
   · cases does with
-    | goBackN _ none' => cases recorded.symm.trans none'
-    | hpcc kind' => cases kind.symm.trans kind'
-    | swift kind' => cases kind.symm.trans kind'
+    | goBackN _ no => cases recorded.symm.trans no
+    | hpcc other | swift other => cases kind.symm.trans other
+    | nscc _ _ control => cases table.symm.trans control
     | selective kind' record _ _ _ step =>
       cases kind.symm.trans kind'; cases recorded.symm.trans record
       exact ⟨_, _, _, _, _, _, step⟩
+  · cases does with
+    | goBackN _ no => cases recorded.symm.trans no
+    | hpcc other | swift other => cases kind.symm.trans other
+    | selective _ _ _ _ plain => cases table.symm.trans plain
+    | nscc kind' record control _ call =>
+      cases kind.symm.trans kind'; cases recorded.symm.trans record; cases table.symm.trans control
+      exact ⟨_, _, _, _, call⟩
+  · cases does with
+    | goBackN _ no => cases recorded.symm.trans no
+    | hpcc other | swift other => cases kind.symm.trans other
+    | selective _ _ _ _ _ plain => cases table.symm.trans plain
+    | nscc kind' record control _ call =>
+      cases kind.symm.trans kind'; cases recorded.symm.trans record; cases table.symm.trans control
+      exact ⟨_, _, call⟩
+  · cases does with
+    | goBackN _ no => cases recorded.symm.trans no
+    | hpcc other | swift other => cases kind.symm.trans other
+    | selective _ _ _ _ _ _ plain => cases table.symm.trans plain
+    | nscc kind' record control call =>
+      cases kind.symm.trans kind'; cases recorded.symm.trans record; cases table.symm.trans control
+      exact ⟨_, _, _, _, _, call⟩
 
 /-! ## Service, pauses and credits -/
 
@@ -600,9 +676,9 @@ theorem credits_not_kept {input : RoleState Rows .host} {res : TransitionResult 
   · obtain ⟨_, _, _, _, _, _, o, _, _, _, turn, _⟩ := row
     refine pays turn.link' ?_ (sized (some a.key.time_ns.val) o.packet (by rw [turn.state.2]))
     rw [turn.state.2] at kept; exact kept
-  · rw [← writing_none (port := r.port) rfl] at row
+  · rw [← writing_none (port := r.port)] at row
     obtain ⟨i, stamp, packet, _, _, _, at', step, departs, _⟩ := row
-    refine pays step (by rw [departs.rest] at kept; exact kept) (sized stamp packet ?_)
+    refine pays step (by rw [departs.rest] at kept; exact kept) (sized stamp (nsccWrite (selectiveOn r.net) a.key.time_ns packet) ?_)
     obtain ⟨_, _, _, _, _, state, _⟩ := departs
     rw [state, at']; rfl
   · rw [dozes.1] at served; exact served idle
@@ -808,15 +884,16 @@ theorem receiver_not_reconfigured {input : RoleState Rows .host} {res : Transiti
       (q.flow, q.total_bytes, q.mtu_bytes, q.reorder_packets, q.ack_size_bytes)) :
     ¬OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := by
   intro row
-  have still (same : res.nextState.privateState.rest.state.roce_selective = input.privateState.rest.state.roce_selective) : False := by
+  have still (same : res.nextState.privateState.rest.state.roce_selective.map (·.receivers) =
+      input.privateState.rest.state.roce_selective.map (·.receivers)) : False := by
     rw [table', table] at same
-    cases same; cases before.symm.trans after; exact other rfl
+    rw [show sel'.receivers = sel.receivers from Option.some.inj same] at after
+    cases before.symm.trans after; exact other rfl
   have moved {t t' : roce_selective.RoceSelectiveReceiverState} {position : Usize} {arrival} (at' : sel.receivers.val[position.val]? = some t)
       (received : Received t packet header arrival t')
-      (same : res.nextState.privateState.rest.state.roce_selective = some { sel with receivers := sel.receivers.set position t' }) : False := by
+      (same : res.nextState.privateState.rest.state.roce_selective.map (·.receivers) = some (sel.receivers.set position t')) : False := by
     rw [table'] at same
-    cases same
-    rw [Slice.set_val_eq] at after
+    rw [show sel'.receivers = sel.receivers.set position t' from Option.some.inj same, Slice.set_val_eq] at after
     by_cases here : position.val = i
     · subst here
       rw [List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1] at after
@@ -828,16 +905,20 @@ theorem receiver_not_reconfigured {input : RoleState Rows .host} {res : Transiti
     rcases row with row | row | row | row
     · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, rfl, follows⟩ := row
       exact still (by rw [follows.rest]; rfl)
-    · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, _, _, follows⟩ := row
-      exact still (by rw [follows.rest]; rfl)
-    · obtain ⟨p, h, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, is, has, at', _, _, _, received, _, _, rfl, rfl, follows⟩ := row
+    · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, _, feeds, follows⟩ := row
+      exact still (by rw [follows.rest]; exact feeds.recovery.1.receivers)
+    · obtain ⟨p, h, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, is, has, at', _, _, _, received, updated, _, _, rfl, rfl, follows⟩ := row
       obtain rfl := brought.once came
       cases kind.symm.trans is; cases table.symm.trans has
-      exact moved at' received (by rw [follows.rest]; rfl)
-    · obtain ⟨p, h, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, is, has, at', _, _, _, received, _, _, rfl, _, _, follows⟩ := row
+      exact moved at' received (by
+        rw [follows.rest]
+        exact congrArg (fun h : roce_selective.SelectiveRows => some h.receivers) updated.rows)
+    · obtain ⟨p, h, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, is, has, at', _, _, _, received, updated, _, _, rfl, _, feeds, follows⟩ := row
       obtain rfl := brought.once came
       cases kind.symm.trans is; cases table.symm.trans has
-      exact moved at' received (by rw [follows.rest]; rfl)
+      exact moved at' received (by
+        rw [follows.rest]
+        exact feeds.recovery.1.receivers.trans (congrArg (fun h : roce_selective.SelectiveRows => some h.receivers) updated.rows))
   | delivered plain => rw [kind] at plain; exact plain
   | tally tallied => rw [kind] at tallied; simp_all [Tallied]
   | reply said => rw [kind] at said; exact said
@@ -942,6 +1023,9 @@ theorem PairAnswers.fixed {net : image.SimulationImage} {packet : image.PacketDe
   | @ack _ _ _ _ _ _ n _ _ _ _ kind _ _ step => exact fixed_selective (g := RoceProof.note g n) kind step.reacts.moved
   | @nack _ _ _ _ _ _ n _ _ _ _ kind _ _ step => exact fixed_selective (g := RoceProof.note g n) kind step.reacts.moved
   | @hpcc _ _ _ _ _ _ _ n _ _ _ _ _ _ _ _ kind _ step => exact fixed_hpcc (g := RoceProof.note g n) kind step.moved
+  | nscc spoken _ kind _ _ call =>
+    obtain ⟨_, _, fed⟩ := SelectiveSaid.parts spoken call
+    simp only [fixedOf, kind, fed.kind, fed.settles.flow, fed.steps.token, fed.steps.mtu, fed.steps.total]
   | swift _ kind step => exact fixed_swift kind step.moved
 
 /-- At a host without stages an event starts none. -/

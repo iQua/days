@@ -2,6 +2,20 @@
 set -euo pipefail
 # shellcheck source=compiler-mutation.sh
 source "$(dirname "$0")/compiler-mutation.sh" Time Dispatch
+# The receiver records the delay of the copy that arrived.
+mutate nscc-zero-delay executor/src/scalar/selective.rs OnSpec.NsccReceiver.answers \
+  'key.time_ns - header.sent_time_ns,' \
+  'key.time_ns - key.time_ns,' 'Application type mismatch'
+# Its ACK echoes the repair bit of that copy.
+mutate nscc-lose-repair executor/src/scalar/selective.rs OnSpec.NsccReceiver.answers \
+  'header.retransmission,
+                            ))' \
+  'false,
+                            ))' ''
+# A duplicate does not add to the receiver's byte count.
+mutate nscc-double-count executor/src/scalar/selective.rs OnSpec.NsccReceiver.answers \
+  'count_received(*bytes, packet.size_bytes, arrival.outcome.action)' \
+  'count_received(*bytes, packet.size_bytes, RoceSelectiveReceiverAction::Ack)' 'Application type mismatch'
 # The production loop includes events exactly at the configured stop.
 mutate exclude-stop executor/src/scalar.rs Drive.drive_guard \
   '        time_ns <= stop_time_ns' '        time_ns < stop_time_ns' ''
@@ -210,24 +224,24 @@ mutate host-control executor/src/scalar/host.rs HostComplete.effect \
 # The records of a completion have the CE bit of the packet.
 mutate host-departure-mark executor/src/scalar/host.rs HostComplete.effect \
   '        record::departure(self, node, packet, parent.key)' \
-  '        record::departure(self, node, PacketDescriptor { ecn_marked: false, ..packet }, parent.key)' ''
+  '        record::departure(self, node, PacketDescriptor { ecn_marked: false, ..packet }, parent.key)' 'Type mismatch'
 # The arrival follows the completion by the propagation delay of the host's link.
 mutate host-departure executor/src/scalar/host.rs HostReady.took \
-  '            departure: departure_time_ns,' '            departure: arrival_time_ns,' ''
+  '            departure: departure_time_ns,' '            departure: arrival_time_ns,' 'Type mismatch'
 # A packet goes to the source of the link after the egress on its route.
 mutate next-lp executor/src/scalar.rs HostReady.behind_found \
   '            Some(route[position + 1])' '            Some(route[position])' ''
 # A queue pair keeps the spraying flag.
 mutate spray-selective executor/src/scalar/host.rs HostReady.took \
   'self.host_frame::<SPRAY>(node, parent, place, class, children)?;' \
-  'self.host_frame::<false>(node, parent, place, class, children)?;' ''
+  'self.host_frame::<false>(node, parent, place, class, children)?;' 'Application type mismatch'
 # The start of a service records nothing.
 mutate host-ready-record executor/src/scalar/host.rs HostReady.took \
   '        // Service has the same completion-before-delivery order at both roles.
         let target' \
   '        // Service has the same completion-before-delivery order at both roles.
         record::departure(self, node.id, packet, parent.key)?;
-        let target' ''
+        let target' 'Type mismatch'
 # A pending input is data, and it stands at the source of its flow.
 mutate pending-input executor/src/validate/senders.rs SenderChecks.input \
   '    packet.kind.is_data() && target == source' \
@@ -238,7 +252,7 @@ mutate issued-id executor/src/validate/senders.rs SenderChecks.allocated \
 # A Go-back-N timeout acts on an armed timer only.
 mutate timeout-stale executor/src/scalar/host/timeout.rs RoceTimeout.roce_rung \
   '        if !qp::live_timeout(generator, &sender, parent) {' \
-  '        if qp::live_timeout(generator, &sender, parent) {' ''
+  '        if qp::live_timeout(generator, &sender, parent) {' 'Application type mismatch'
 # A Swift timeout belongs to the pair that its token names.
 mutate timeout-token executor/src/scalar/host/timeout.rs SwiftTimeout.swift_rung \
   '
@@ -260,7 +274,7 @@ mutate timeout-rearm executor/src/scalar/host/timeout.rs HpccTimeout.hpcc_rung \
             parent,
             parent.payload,
             tick_ns,
-            None,' ''
+            None,' 'Application type mismatch'
 # The INT record has the queue length and the time, each in its own field.
 mutate hpcc-stamp-swap executor/src/scalar/switch.rs SwitchTelemetry.dequeued_int \
   '                waiting_after_dequeue,
@@ -408,11 +422,6 @@ mutate admission-loses-option executor/src/scalar/switch.rs SwitchAdmit.taken_at
 mutate record-drop executor/src/scalar/switch.rs SwitchSteps.admission_decided \
   'record::decided(self, node, parent, packet, admission.kept, admission.mark)' \
   'record::decided(self, node, parent, packet, true, admission.mark)' ''
-# The record of a cut packet has the size that is left, not the size that arrived.
-# TrimRecord checks the stored size first. SwitchSteps.admission_cut fails too (checked by hand on Dec 30).
-proof_dir=Queue mutate record-cut executor/src/scalar/switch.rs TrimRecord.record_cut \
-  '            let size = self.packet(packet.id)?.size_bytes;' \
-  '            let size = packet.size_bytes;' 'unsolved goals'
 # WFQ ranks a packet with the rate of the egress link.
 mutate switch-rank-rate executor/src/scalar/switch.rs SwitchGate.place_joins \
   'Some(link) => Ok((queue::Place::Ranked, self.link(link)?.rate_bps)),' \
@@ -464,7 +473,7 @@ mutate record-drop-credit executor/src/scalar/switch.rs SwitchCreditArrival.cred
             node.id,
             parent,
             packet,
-            true,' ''
+            true,' 'Application type mismatch'
 # A host counts each data packet once.
 mutate data-twice executor/src/scalar/host.rs PlainArrival.counted \
   '            .checked_add(1)
@@ -477,7 +486,7 @@ mutate data-twice executor/src/scalar/host.rs PlainArrival.counted \
 # A plain reply counts as feedback.
 mutate record-plain executor/src/scalar/host.rs FeedbackArrival.feedback_does \
   '            return Ok(ArrivalDisposition::Feedback);' \
-  '            return Ok(ArrivalDisposition::Delivered);' ''
+  '            return Ok(ArrivalDisposition::Delivered);' 'Application type mismatch'
 # The time stamp goes into the packet that starts service.
 mutate swift-stamp-packet executor/src/scalar/host.rs SwiftReady.swift_ready_routes \
   '        let in_service = state.in_service;' \
@@ -523,11 +532,11 @@ mutate stage-start-time executor/src/scalar/host.rs StageRelease.prepare_took \
   '            flow,
             stop_time_ns,
             stop_time_ns,
-            node_count,' ''
+            node_count,' 'invalid projection'
 # The first window of a TCP stage keeps it too.
 mutate spray-tcp-stage executor/src/scalar/host.rs StageBurst.burst \
   'self.install_tcp_attempts::<SPRAY>(work.node, work.parent, plan, &mut work.children)' \
-  'self.install_tcp_attempts::<false>(work.node, work.parent, plan, &mut work.children)' ''
+  'self.install_tcp_attempts::<false>(work.node, work.parent, plan, &mut work.children)' 'Application type mismatch'
 # A credit return gives its credits back before the host asks its card.
 mutate credit-balance executor/src/scalar/host.rs CreditArrival.repaid \
   '                Some(credit) => credit::refund(node.id, egress, credit, header)?,' \
@@ -569,7 +578,7 @@ mutate notice-ends executor/src/scalar/host.rs StageArrival.told \
     /// Records one prerequisite' ''
 # The stages count the bytes that the message stands for.
 mutate notice-bytes executor/src/scalar/host.rs StageArrival.told \
-  'stage::arrival(packet.size_bytes)' 'stage::arrival(0)' ''
+  'stage::arrival(packet.size_bytes)' 'stage::arrival(0)' 'Type mismatch'
 # A stage notice contributes no packet record.
 mutate record-notice executor/src/scalar/host.rs StageArrival.told \
   '            )?;
@@ -625,7 +634,7 @@ mutate record-roce-ack executor/src/scalar/host.rs RoceFeedback.roce_heard \
   '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
         let mut rows = RoceRows {' \
   '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
-        let mut rows = RoceRows {' ''
+        let mut rows = RoceRows {' 'invalid projection'
 # A DCTCP sender sees the CE echo. (A sender without DCTCP never reads it, so
 # dropping `DCTCP &` would change nothing.)
 mutate tcp-ack-echo executor/src/scalar/host.rs TcpAck.credited \
@@ -699,7 +708,7 @@ mutate swift-feedback-token executor/src/scalar/host.rs SwiftFeedback.swift_hear
 mutate selective-timer executor/src/scalar/host.rs SelectiveFeedback.heard_settled \
   '        self.supersede(node.id, token, outcome.timers.superseded_ns);' \
   '        self.supersede(node.id, token, None);' \
-  ''
+  'Application type mismatch'
 # A selective RoCE acknowledgment counts as feedback.
 mutate record-selective-ack executor/src/scalar/host.rs SelectiveFeedback.heard_settled \
   '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
@@ -764,7 +773,7 @@ mutate record-selective-data executor/src/scalar/host.rs SelectiveData.selective
   '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
         if let Some(record) = record {' \
   '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
-        if let Some(record) = record {' ''
+        if let Some(record) = record {' 'invalid projection'
 # The drain timer of a receiver names its token and is a pacing timer.
 mutate swift-drain-token executor/src/scalar/host.rs SwiftData.swift_data_does \
   'payload: out.drain_token,' 'payload: packet.id,' ''

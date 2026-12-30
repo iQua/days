@@ -11,6 +11,7 @@ mod hierarchy;
 mod identities;
 mod mark_point;
 mod notify;
+mod nscc;
 mod nvls;
 mod plan;
 mod plb;
@@ -530,6 +531,7 @@ enum SourceCcTable {
     None,
     Dcqcn(SourceDcqcn),
     Hpcc(SourceHpcc),
+    Nscc(nscc::SourceNscc),
     Both,
 }
 
@@ -585,15 +587,22 @@ impl<'de> Deserialize<'de> for SourceTraffic {
             tcp: Option<SourceTcp>,
             dcqcn: Option<SourceDcqcn>,
             hpcc: Option<SourceHpcc>,
+            nscc: Option<nscc::SourceNscc>,
             roce: Option<Box<SourceRoce>>,
             swift: Option<Box<SourceSwift>>,
         }
         let raw = Raw::deserialize(deserializer)?;
-        let cc = match (raw.dcqcn, raw.hpcc) {
-            (None, None) => SourceCcTable::None,
-            (Some(d), None) => SourceCcTable::Dcqcn(d),
-            (None, Some(h)) => SourceCcTable::Hpcc(h),
-            (Some(_), Some(_)) => SourceCcTable::Both,
+        let cc = match (raw.dcqcn, raw.hpcc, raw.nscc) {
+            (None, None, None) => SourceCcTable::None,
+            (Some(d), None, None) => SourceCcTable::Dcqcn(d),
+            (None, Some(h), None) => SourceCcTable::Hpcc(h),
+            (Some(_), Some(_), None) => SourceCcTable::Both,
+            (None, None, Some(n)) => SourceCcTable::Nscc(n),
+            (_, _, Some(_)) => {
+                return Err(serde::de::Error::custom(
+                    "the nscc table cannot be combined with dcqcn or hpcc",
+                ));
+            }
         };
         Ok(Self {
             initial_delay: raw.initial_delay,
@@ -617,7 +626,7 @@ impl<'de> Deserialize<'de> for SourceTraffic {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceRoce {
-    /// Accept `"dcqcn"` (default), `"none"`, `"swift"` and `"hpcc"`. The one-byte enum fits in the
+    /// Accept `"dcqcn"` (default), `"none"`, `"swift"`, `"hpcc"` and `"nscc"`. The enum fits in the
     /// table's padding and needs no string allocation.
     congestion_control: Option<SourceCongestionControl>,
     /// Recovery mode: `"go_back_n"` (default, unchanged) or `"selective"` (R25).
@@ -656,6 +665,7 @@ enum SourceCongestionControl {
     None,
     Swift,
     Hpcc,
+    Nscc,
 }
 
 #[derive(Clone, Debug)]
@@ -808,11 +818,14 @@ enum RoceControlKey {
     Dcqcn(DcqcnTrafficKey),
     /// No congestion control: the pacer runs at the source host's line rate, one MTU per
     /// `ceil(MTU * 8e9 / rate)` ns, resolved at lowering ([`roce_pacer`]).
-    LineRate { feedback_priority: u8 },
+    LineRate {
+        feedback_priority: u8,
+    },
     /// Swift delay-based congestion control.
     Swift(SwiftTrafficKey),
     /// INT-based HPCC (Li et al., ACM SIGCOMM 2019).
     Hpcc(HpccTrafficKey),
+    Nscc(nscc::NsccTrafficKey),
 }
 
 impl RoceControlKey {
@@ -830,6 +843,7 @@ impl RoceControlKey {
             Self::LineRate { feedback_priority } => *feedback_priority,
             Self::Swift(swift) => swift.feedback_priority,
             Self::Hpcc(hpcc) => hpcc.feedback_priority,
+            Self::Nscc(key) => key.feedback_priority,
         }
     }
 
@@ -2203,17 +2217,18 @@ impl SupportedModel {
         // RoCE keys are recorded in parse order and then replaced by their rank among the sorted
         // distinct keys, so lowered flow identity depends only on the scenario's content.
         let mut roce_keys = Vec::new();
+        let trimming = source.switch.trim.is_some();
         let mut explicit_flows = source
             .flow
             .unwrap_or_default()
             .into_iter()
-            .map(|flow| validate_explicit_flow(flow, scenario_text, &mut roce_keys))
+            .map(|flow| validate_explicit_flow(flow, scenario_text, &mut roce_keys, trimming))
             .collect::<Result<Vec<_>, _>>()?;
         let mut flow_sets = source
             .flow_set
             .unwrap_or_default()
             .into_iter()
-            .map(|flow_set| validate_flow_set(flow_set, scenario_text, &mut roce_keys))
+            .map(|flow_set| validate_flow_set(flow_set, scenario_text, &mut roce_keys, trimming))
             .collect::<Result<Vec<_>, _>>()?;
         // The streams are read first, so the groups still collect in place (no new table).
         let mut streams = BTreeMap::new();
@@ -2236,7 +2251,9 @@ impl SupportedModel {
             .collective
             .unwrap_or_default()
             .into_iter()
-            .map(|collective| validate_collective(collective, scenario_text, &mut roce_keys))
+            .map(|collective| {
+                validate_collective(collective, scenario_text, &mut roce_keys, trimming)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         for collective_set in source.collective_set.unwrap_or_default() {
             expand_collective_set(
@@ -2244,6 +2261,7 @@ impl SupportedModel {
                 scenario_text,
                 &mut roce_keys,
                 &mut collectives,
+                trimming,
             )?;
         }
         let mut computes = source
@@ -2254,7 +2272,7 @@ impl SupportedModel {
             .collect::<Result<Vec<_>, _>>()?;
         if let Some(workload) = workload {
             let (more_collectives, more_computes) =
-                workload_keys(workload, &mut roce_keys, &mut streams)?;
+                workload_keys(workload, &mut roce_keys, &mut streams, trimming)?;
             collectives.extend(more_collectives);
             computes.extend(more_computes);
         }
@@ -2619,6 +2637,7 @@ fn validate_explicit_flow(
     flow: SourceFlow,
     scenario_text: &str,
     roce_keys: &mut Vec<RoceTrafficKey>,
+    trimming: bool,
 ) -> Result<ExplicitFlowKey, CompileError> {
     let flow_kind = validate_flow_type(&flow.flow_type)?;
     reject_flow_options(
@@ -2648,7 +2667,8 @@ fn validate_explicit_flow(
         priority,
         scenario_text,
         roce_keys,
-        "flow.traffic.swift",
+        "flow.traffic",
+        trimming,
     )?;
     Ok(ExplicitFlowKey {
         source,
@@ -2662,6 +2682,7 @@ fn validate_flow_set(
     flow_set: SourceFlowSet,
     scenario_text: &str,
     roce_keys: &mut Vec<RoceTrafficKey>,
+    trimming: bool,
 ) -> Result<FlowSetKey, CompileError> {
     let flow_kind = validate_flow_type(&flow_set.flow_type)?;
     reject_flow_options(
@@ -2679,7 +2700,8 @@ fn validate_flow_set(
         priority,
         scenario_text,
         roce_keys,
-        "flow_set.traffic.swift",
+        "flow_set.traffic",
+        trimming,
     )?;
     Ok(FlowSetKey {
         flow_count: flow_set.flow_count,
@@ -2760,6 +2782,8 @@ fn collective_key(
     has_channels: bool,
     scenario_text: &str,
     roce_keys: &mut Vec<RoceTrafficKey>,
+    source_table: &str,
+    trimming: bool,
 ) -> Result<CollectiveKey, CompileError> {
     let flow_kind = validate_collective_transport(flow_type)?;
     if has_flow_id {
@@ -2807,7 +2831,8 @@ fn collective_key(
         priority.unwrap_or(0),
         scenario_text,
         roce_keys,
-        "collective.traffic.swift",
+        source_table,
+        trimming,
     )?;
     if let TrafficKind::Roce(ordinal) = traffic.kind {
         if matches!(
@@ -3042,6 +3067,7 @@ fn validate_collective(
     source: SourceCollective,
     scenario_text: &str,
     roce_keys: &mut Vec<RoceTrafficKey>,
+    trimming: bool,
 ) -> Result<CollectiveKey, CompileError> {
     let (name, after) = (source.name, source.after);
     let (channels, chunk, alltoall) = (source.channels, source.chunk, source.alltoall);
@@ -3064,6 +3090,8 @@ fn validate_collective(
         channels.is_some(),
         scenario_text,
         roce_keys,
+        "collective.traffic",
+        trimming,
     )?;
     key.name = name;
     key.after = after;
@@ -3210,6 +3238,7 @@ fn workload_keys(
     workload: &super::workload::Workload,
     roce_keys: &mut Vec<RoceTrafficKey>,
     streams: &mut BTreeMap<String, u32>,
+    trimming: bool,
 ) -> Result<(Vec<CollectiveKey>, Vec<ComputeKey>), CompileError> {
     let transports = workload
         .transports
@@ -3224,6 +3253,7 @@ fn workload_keys(
     declare::workload(
         workload,
         &mut Operations {
+            trimming,
             transports: &transports,
             roce_keys,
             streams,
@@ -3243,6 +3273,7 @@ fn workload_keys(
 /// A typed workload's declarations, validated as their TOML rendering would be
 /// ([`declare::Declare`]).
 struct Operations<'a, 'b> {
+    trimming: bool,
     transports: &'b [(&'b super::workload::Transport, SourceTraffic)],
     roce_keys: &'a mut Vec<RoceTrafficKey>,
     streams: &'a mut BTreeMap<String, u32>,
@@ -3308,6 +3339,8 @@ impl declare::Declare<CompileError> for Operations<'_, '_> {
             collective.channels.is_some(),
             &transport.traffic,
             self.roce_keys,
+            "workload.traffic",
+            self.trimming,
         )?;
         key.name = Some(name);
         key.after = after;
@@ -3340,6 +3373,7 @@ fn expand_collective_set(
     scenario_text: &str,
     roce_keys: &mut Vec<RoceTrafficKey>,
     collectives: &mut Vec<CollectiveKey>,
+    trimming: bool,
 ) -> Result<(), CompileError> {
     let algorithm = source.collective_type;
     let rendezvous =
@@ -3404,7 +3438,8 @@ fn expand_collective_set(
             source.priority.unwrap_or(0),
             scenario_text,
             &mut Vec::new(),
-            "collective_set.traffic.swift",
+            "collective_set.traffic",
+            trimming,
         )?;
         return Ok(());
     }
@@ -3415,6 +3450,7 @@ fn expand_collective_set(
     let mut sources = source.sources.take().into_iter().flatten();
     let mut sinks = source.sinks.take().into_iter().flatten();
     let mut members = SetMembers {
+        trimming,
         rendezvous,
         source: &source,
         scenario_text,
@@ -3426,6 +3462,7 @@ fn expand_collective_set(
 /// A collective set's members, validated as the same `[[collective]]` table would be
 /// ([`declare::Members`]).
 struct SetMembers<'a, 'b> {
+    trimming: bool,
     rendezvous: Option<rendezvous::Config>,
     source: &'b SourceCollectiveSet,
     scenario_text: &'b str,
@@ -3454,6 +3491,8 @@ impl declare::Members<CompileError> for SetMembers<'_, '_> {
             false,
             self.scenario_text,
             self.roce_keys,
+            "collective_set.traffic",
+            self.trimming,
         )?;
         key.rendezvous = self.rendezvous.map(Box::new);
         // Each member is shaped as the same `[[collective]]` block without `channels`, `chunk`
@@ -3723,7 +3762,7 @@ fn swift_traffic_key(
     total_bytes: u64,
     feedback_priority: u8,
     scenario_text: &str,
-    swift_table: &str,
+    parent: &str,
 ) -> Result<SwiftTrafficKey, CompileError> {
     let ns = |value: Option<&ExactDecimal>, default: &str, label: &str| {
         optional_scaled_decimal(scenario_text, value, default, 1, label)
@@ -3865,7 +3904,7 @@ fn swift_traffic_key(
         plb: swift
             .plb
             .as_deref()
-            .map(|options| plb::parse_plb_config(options, swift_table, scenario_text))
+            .map(|options| plb::parse_plb_config(options, parent, scenario_text))
             .transpose()?
             .map(|config| PlbKey(Box::new(config))),
         base_target_ns,
@@ -3894,8 +3933,16 @@ fn validate_traffic(
     priority: u8,
     scenario_text: &str,
     roce_keys: &mut Vec<RoceTrafficKey>,
-    swift_table: &str,
+    parent: &str,
+    trimming: bool,
 ) -> Result<TrafficKey, CompileError> {
+    if matches!(traffic.cc, SourceCcTable::Nscc(_))
+        && (!matches!(flow_kind, SourceFlowKind::Roce)
+            || traffic.roce.as_ref().and_then(|r| r.congestion_control)
+                != Some(SourceCongestionControl::Nscc))
+    {
+        return Err(nscc::table_without_controller(parent));
+    }
     if !matches!(flow_kind, SourceFlowKind::Tcp)
         && traffic.tcp.as_ref().is_some_and(|tcp| tcp.sack.is_some())
     {
@@ -4085,6 +4132,33 @@ fn validate_traffic(
                 ));
             }
             let control = match cc {
+                SourceCongestionControl::Nscc => {
+                    let (table, other) = match &traffic.cc {
+                        SourceCcTable::Nscc(table) => (Some(table), None),
+                        SourceCcTable::None => (None, None),
+                        SourceCcTable::Hpcc(_) => (None, Some("hpcc")),
+                        SourceCcTable::Dcqcn(_) | SourceCcTable::Both => (None, Some("dcqcn")),
+                    };
+                    nscc::check_neighbours(
+                        parent,
+                        nscc::NsccNeighbours {
+                            selective: roce.recovery == Some(SourceRoceRecovery::Selective),
+                            window_bytes: roce.window_bytes,
+                            variable_window: roce.variable_window,
+                            other_table: if traffic.swift.is_some() {
+                                Some("swift")
+                            } else {
+                                other
+                            },
+                        },
+                    )?;
+                    RoceControlKey::Nscc(nscc::parse_nscc_key(
+                        table,
+                        parent,
+                        trimming,
+                        feedback_priority,
+                    )?)
+                }
                 SourceCongestionControl::None => {
                     if !matches!(traffic.cc, SourceCcTable::None) {
                         return Err(CompileError::Unsupported(
@@ -4121,9 +4195,12 @@ fn validate_traffic(
                                     .to_owned(),
                             ));
                         }
+                        SourceCcTable::Nscc(_) => {
+                            return Err(nscc::table_without_controller(parent));
+                        }
                         SourceCcTable::None => {
                             return Err(CompileError::Invalid(
-                                "RoCE traffic must provide `[flow.traffic.dcqcn]` or `[flow_set.traffic.dcqcn]` for its controller, or set `congestion_control = \"none\"`, `\"swift\"` or `\"hpcc\"` in `[flow.traffic.roce]`"
+                                "RoCE traffic must provide `[flow.traffic.dcqcn]` or `[flow_set.traffic.dcqcn]` for its controller, or set `congestion_control = \"none\"`, `\"swift\"`, `\"hpcc\"` or `\"nscc\"` in `[flow.traffic.roce]`"
                                     .to_owned(),
                             ));
                         }
@@ -4172,7 +4249,7 @@ fn validate_traffic(
                         size,
                         feedback_priority,
                         scenario_text,
-                        swift_table,
+                        parent,
                     )?;
                     RoceControlKey::Swift(key)
                 }
@@ -4196,6 +4273,9 @@ fn validate_traffic(
                                 "`congestion_control = \"hpcc\"` cannot be combined with `[flow.traffic.dcqcn]`"
                                     .to_owned(),
                             ));
+                        }
+                        SourceCcTable::Nscc(_) => {
+                            return Err(nscc::table_without_controller(parent));
                         }
                         SourceCcTable::None => {
                             return Err(CompileError::Invalid(
@@ -4372,6 +4452,7 @@ fn validate_traffic(
                 RoceControlKey::Dcqcn(controller) => controller.pacing_interval_ns,
                 RoceControlKey::LineRate { .. }
                 | RoceControlKey::Swift(_)
+                | RoceControlKey::Nscc(_)
                 | RoceControlKey::Hpcc(_) => 0,
             };
             let key = RoceTrafficKey {
@@ -4668,7 +4749,8 @@ pub(crate) fn workload_transport_mtu(
         priority,
         text,
         &mut Vec::new(),
-        "workload.traffic.swift",
+        "workload.traffic",
+        false,
     )?
     .packet_size_bytes)
 }
@@ -5534,6 +5616,20 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         ));
     }
     if (ROUTES || model.credit.is_some())
+        && roce_keys
+            .iter()
+            .any(|key| matches!(key.control, RoceControlKey::Nscc(_)))
+    {
+        return Err(CompileError::Unsupported(
+            if ROUTES {
+                "ECMP manifest checker cannot replay NSCC ACKs"
+            } else {
+                "NSCC does not support link credits"
+            }
+            .into(),
+        ));
+    }
+    if (ROUTES || model.credit.is_some())
         && flows
             .iter()
             .any(|flow| matches!(flow.traffic.kind, TrafficKind::Tcp(_, KeyFlag(true))))
@@ -5766,6 +5862,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         .filter(|(_, counts)| counts.generators != 0)
         .map(|(&host, counts)| (host, HostTables::with_capacity(counts.generators)))
         .collect::<BTreeMap<_, _>>();
+    let mut nscc_hosts = BTreeMap::<LpKey, days_executor::roce_selective::NsccHost>::new();
     let mut swift_receivers_by_target = BTreeMap::<LpKey, Vec<SwiftReceiverState>>::new();
     for (&host, counts) in &table_counts {
         if counts.swift_receivers != 0 {
@@ -6302,7 +6399,58 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                         emission
                     }
                     RoceControlKey::Swift(_) => unreachable!("a Swift sender is lowered above"),
-                    RoceControlKey::Dcqcn(_) | RoceControlKey::LineRate { .. } => {
+                    RoceControlKey::Dcqcn(_)
+                    | RoceControlKey::LineRate { .. }
+                    | RoceControlKey::Nscc(_) => {
+                        let mut rate = rate;
+                        if let RoceControlKey::Nscc(key) = roce.control {
+                            if flow.traffic.initial_delay_ns > days_executor::nscc::MAX_TIME_NS {
+                                return Err(CompileError::Invalid(
+                                    "NSCC initial delay exceeds 41 bits".into(),
+                                ));
+                            }
+                            let peer = LinkKey {
+                                source: PhysicalNodeKey::Host(flow.target),
+                                target: PhysicalNodeKey::Switch(
+                                    host_attachment_switches[&flow.target],
+                                ),
+                            };
+                            rate = rate.min(link_rate.of(peer));
+                            let config = nscc::nscc_config(
+                                key,
+                                rate,
+                                flow.traffic.packet_size_bytes,
+                                total,
+                                model.stop_time_ns,
+                            )?;
+                            let RoceRecoveryKey::Selective {
+                                reorder_packets, ..
+                            } = roce.recovery
+                            else {
+                                return Err(CompileError::Invalid(
+                                    "NSCC requires selective recovery".into(),
+                                ));
+                            };
+                            let start = if collective_ready {
+                                flow.traffic.initial_delay_ns
+                            } else {
+                                0
+                            };
+                            nscc_hosts.entry(source).or_default().senders.insert(
+                                descriptor.id,
+                                days_executor::nscc::NsccSender::new(
+                                    descriptor.id,
+                                    config,
+                                    start,
+                                    u32::from(reorder_packets),
+                                ),
+                            );
+                            nscc_hosts
+                                .entry(LpKey::Host(flow.target))
+                                .or_default()
+                                .received
+                                .insert(descriptor.id, 0);
+                        }
                         let pacer = roce_pacer(roce, &flow.traffic, rate)
                             .map_err(|error| error.message(rate))?;
                         let opening = initial_roce(
@@ -6644,10 +6792,14 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                     let senders = roce_selective_senders_by_source.remove(&node_key);
                     let receivers = roce_selective_receivers_by_target.remove(&node_key);
                     if senders.is_some() || receivers.is_some() {
-                        Some(Box::new(HostSelectiveRoceState {
+                        let rows = days_executor::roce_selective::SelectiveRows {
                             senders: senders.unwrap_or_default().into_boxed_slice(),
                             receivers: receivers.unwrap_or_default().into_boxed_slice(),
-                        }))
+                        };
+                        Some(Box::new(HostSelectiveRoceState::new(
+                            rows,
+                            nscc_hosts.remove(&node_key),
+                        )))
                     } else {
                         None
                     }
@@ -7565,6 +7717,9 @@ fn build_routing_inputs(
                         duplicate_ack: roce.duplicate_ack.0,
                         ack_size_bytes: roce.ack_size_bytes,
                     },
+                    RoceControlKey::Nscc(_) => {
+                        unreachable!("NSCC manifests are rejected before routing")
+                    }
                     RoceControlKey::Hpcc(hpcc_key) => EcmpTrafficKindInputs::RoceHpcc {
                         base_rtt_ns: hpcc_key.base_rtt_ns,
                         target_ppm: hpcc_key.target_ppm,
@@ -8616,12 +8771,16 @@ fn roce_pacer(
             lowered_dcqcn_controller(dcqcn),
             RoceCongestionControl::Dcqcn,
         ),
-        RoceControlKey::LineRate { .. } | RoceControlKey::Swift(_) => {
+        RoceControlKey::LineRate { .. } | RoceControlKey::Swift(_) | RoceControlKey::Nscc(_) => {
             let controller = DcqcnController::fixed_rate(line_rate_bps);
             let Ok(()) = controller.config.validate() else {
                 return Err(PacerError::Rate);
             };
-            (controller, RoceCongestionControl::None)
+            let mode = match roce.control {
+                RoceControlKey::Nscc(_) => RoceCongestionControl::Nscc,
+                _ => RoceCongestionControl::None,
+            };
+            (controller, mode)
         }
         RoceControlKey::Hpcc(_) => {
             unreachable!("HPCC pacers are lowered directly in the HPCC branch")
@@ -8889,6 +9048,16 @@ fn mix_traffic_seed(mut state: u64, traffic: &TrafficKey, roce_keys: &[RoceTraff
                     }
                     state
                 }
+                RoceControlKey::Nscc(key) => mix_words(
+                    state,
+                    &[
+                        0x4e53_4343_5f43_4300,
+                        key.base_rtt_ns,
+                        key.target_ns,
+                        key.qa_threshold_ns,
+                        u64::from(key.feedback_priority),
+                    ],
+                ),
                 RoceControlKey::Hpcc(h) => mix_words(
                     state,
                     &[
@@ -9171,9 +9340,13 @@ retransmit_timeout_ns = {timeout}
                 }],
                 ..Workload::default()
             };
-            let error =
-                super::super::workload_keys(&workload, &mut Vec::new(), &mut Default::default())
-                    .unwrap_err();
+            let error = super::super::workload_keys(
+                &workload,
+                &mut Vec::new(),
+                &mut Default::default(),
+                false,
+            )
+            .unwrap_err();
             assert_eq!(
                 error.to_string(),
                 super::super::dcqcn_flow_error().to_string()

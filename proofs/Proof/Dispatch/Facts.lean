@@ -1,3 +1,4 @@
+import Proof.Dispatch.PairLookup
 import Proof.Dispatch.HostTable
 import Proof.Dispatch.SwiftStore
 import Proof.Dispatch.InRun
@@ -385,7 +386,8 @@ def Counted (selective : Option roce_selective.HostSelectiveRoceState) (g : imag
           Edge r.pacer.mtu_bytes.val r.pacer.total_bytes.val r.snd_una.val ∧
           Edge r.pacer.mtu_bytes.val r.pacer.total_bytes.val r.next_psn.val ∧ r.snd_una.val ≤ r.next_psn.val ∧
             (scalar.card.waits g = ok true → r.next_psn.val < r.pacer.total_bytes.val)) ∧
-      ∀ s back, scalar.selective.find_sender_mut selective g.flow = ok (some s, back) →
+      ∀ pair back, scalar.selective.find_sender_mut selective g.flow = ok (some pair, back) →
+        let s := pair.1
         ∃ total, roce_selective.total_packets r.pacer.mtu_bytes r.pacer.total_bytes = ok total ∧
           Counts (Idle g) s.high_ord.val s.una_ord.val total.val ∧ s.una_ord.val ≤ s.high_ord.val ∧ Timed r s
   | .Hpcc q => Counts (Idle g) g.bytes_emitted.val q.snd_una.val q.pacer.total_bytes.val ∧
@@ -1021,6 +1023,11 @@ theorem held_switch {x y : Rust} {slot : Nat} {t t' : image.SwitchState} {n : No
       simp only [(List.getElem?_eq_some_iff.mp old).1, ite_true, Option.bind_some, old, same kind rfl, options kind rfl]
     · rfl
 
+/-- An NSCC ACK is the only feedback stamped by the common host handler. -/
+def nsccAck (on : Bool) : image.PacketKind → Bool
+  | .RoceNsccAck _ => on
+  | _ => false
+
 end DispatchProof.HostArm
 
 namespace DispatchProof.SwitchArm
@@ -1048,6 +1055,8 @@ structure Facts where
   edge : Option Nat
   /-- Whether it is a packet of Swift. -/
   dated : Bool
+  /-- An NSCC reply needs the selective table at the origin of its return path. -/
+  nscc : Bool
 
 /-- A packet of Swift. It carries the time of its departure. -/
 def dated : RustTime.image.PacketKind → Bool
@@ -1076,7 +1085,7 @@ theorem undated {packet : RustTime.image.PacketDescriptor} {n : Nat} (ends : edg
 def Facts.travels (t : Facts) : Prop := t.kind.deliveryLane = some .service
 
 def factsOf (packet : RustTime.image.PacketDescriptor) : Facts :=
-  ⟨packet.size_bytes, packet.flow, kindOf packet.kind, edgeOf packet, dated packet.kind⟩
+  ⟨packet.size_bytes, packet.flow, kindOf packet.kind, edgeOf packet, dated packet.kind, nsccAck true packet.kind⟩
 
 /-- A selective RoCE sender sends the data of the flow. -/
 def Paired (net : image.SimulationImage) (flow : event.FlowId) : Prop :=
@@ -1120,8 +1129,8 @@ theorem original_header (net : image.SimulationImage) (p : image.PacketDescripto
     (h : image.RoceTrimmedHeader) :
     (factsOf { p with kind := .RoceTrimmed h }).original net =
       ⟨originalBytes net p.flow h.psn.val, p.flow, .data,
-        some (h.psn.val + (originalBytes net p.flow h.psn.val).val), false⟩ := by
-  simp [Facts.original, factsOf, kindOf, edgeOf, dated]
+        some (h.psn.val + (originalBytes net p.flow h.psn.val).val), false, false⟩ := by
+  simp [Facts.original, factsOf, kindOf, edgeOf, dated, nsccAck]
 
 theorem original_cut {net : image.SimulationImage} {p : image.PacketDescriptor}
     {h : image.RoceDataHeader} (data : p.kind = .RoceData h)
@@ -1130,7 +1139,7 @@ theorem original_cut {net : image.SimulationImage} {p : image.PacketDescriptor}
     (factsOf { p with
       kind := .RoceTrimmed ⟨h.psn, h.sent_time_ns, h.retransmission, last⟩
       size_bytes := size }).original net = factsOf p := by
-  simp [Facts.original, factsOf, data, kindOf, edgeOf, dated, bytes]
+  simp [Facts.original, factsOf, data, kindOf, edgeOf, dated, nsccAck, bytes]
 
 def IsHeader (x : Rust) (p : Nat) : Prop :=
   ∃ e, packets x p = some e ∧ kindOf e.descriptor.kind = .roceTrimmed
@@ -1262,8 +1271,9 @@ structure Alike (d d' : RustTime.image.PacketDescriptor) : Prop where
   edge : edgeOf d = edgeOf d'
   dated : dated d.kind = dated d'.kind
   choice : needsChoice d.kind = needsChoice d'.kind
+  nscc : nsccAck true d.kind = nsccAck true d'.kind
 
-theorem Alike.refl (d : RustTime.image.PacketDescriptor) : Alike d d := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+theorem Alike.refl (d : RustTime.image.PacketDescriptor) : Alike d d := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem Alike.data {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d') :
     RustTime.image.PacketKind.is_data d.kind = RustTime.image.PacketKind.is_data d'.kind := by
@@ -1274,7 +1284,7 @@ theorem Alike.forward {d d' : RustTime.image.PacketDescriptor} (alike : Alike d 
   simp only [forward_kind, alike.kind]
 
 theorem Alike.facts {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d') : factsOf d = factsOf d' := by
-  unfold factsOf; rw [alike.size, alike.flow, alike.kind, alike.edge, alike.dated]
+  unfold factsOf; rw [alike.size, alike.flow, alike.kind, alike.edge, alike.dated, alike.nscc]
 
 theorem Alike.path {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d') (z : Rust) :
     scalar.TransitionState.spray_decoded_path z d = scalar.TransitionState.spray_decoded_path z d' := by

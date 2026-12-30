@@ -124,21 +124,21 @@ theorem send_live {c : Config} {rate_ : Nat} {x : SelectiveSenderState} (h : nee
   exact ⟨Bool.eq_false_iff.mpr more, Bool.eq_false_iff.mpr up, free.2⟩
 
 /-- The end of each step: `selective::settle` on a generator and a sender that the step has changed. `was`: the sender had given up
-before the step. -/
+before the step. The pair has no NSCC. -/
 theorem Stands.settled {g₁ : FlowGeneratorState} {r₁ : RoceGenerator} {was : Bool} (inv : SenderInv g₁ r₁ s) (cursor : CursorLeMin s)
-    (ready : Ready r₁) {by_ stop : U64} {tick : Option U64} (sticks : was = true → s.exhausted = true)
+    (ready : Ready r₁) {by_ stop : U64} {tick : Option U64} {control : Option nscc.NsccSender} (sticks : was = true → s.exhausted = true)
     (live : s.una_ord.val < totalPackets r₁.pacer.mtu_bytes.val r₁.pacer.total_bytes.val → s.exhausted = false →
       g₁.next_emission.status ≠ .Finished ∧ (r₁.pacer_armed = true → g₁.next_emission.status = .Scheduled))
-    (run : scalar.selective.settle g₁ r₁ s by_ stop = ok (.Ok tick, g', r')) :
+    (run : scalar.selective.settle g₁ r₁ s none by_ stop = ok (.Ok tick, g', r', control)) :
     let before := { selectiveSenderState g₁ r₁ s with pacer := pacerOf was g₁.next_emission r₁.pacer_armed }
-    Stands g' r' s ∧ selectiveSenderState g' r' s = settle (conf r₁ s) (rate r₁) by_.val stop.val before ∧
+    control = none ∧ Stands g' r' s ∧ selectiveSenderState g' r' s = settle (conf r₁ s) (rate r₁) by_.val stop.val before ∧
       tick.map (·.val) = before.pacer.scheduled (selectiveSenderState g' r' s).pacer ∧ Settled g₁ r₁ s g' r' := by
   intro before
-  obtain ⟨state, kept, timer, settled⟩ := settle_spec minAckSizeBytes inv sticks live run
+  obtain ⟨rfl, state, kept, timer, settled⟩ := settle_spec minAckSizeBytes inv sticks live run
   have cfg : conf r' s = conf r₁ s := by rw [settled.sender]; rfl
   have ctrl : r'.controller = r₁.controller := by rw [settled.sender]
   have una : r'.snd_una = r₁.snd_una := by rw [settled.sender]
-  refine ⟨⟨by rw [settled.generator], ?_, cursor, ?_, ?_, ?_, by rw [settled.generator]⟩, state, timer, settled⟩
+  refine ⟨rfl, ⟨by rw [settled.generator], ?_, cursor, ?_, ?_, ?_, by rw [settled.generator]⟩, state, timer, settled⟩
   · rw [settled.sender, settled.generator]
     exact facts_iff.mpr {inv.facts with}
   · exact ready.follows (by rw [settled.sender]; rfl) ctrl rfl ready.alpha ready.dormant ready.fixed

@@ -68,9 +68,9 @@ open RoceProof LeanGuard.Days.Roce in
 /-- **The release of a stage starts its sender.** The validator has accepted the sender while its stage waited (`entry`). It has sent
 nothing, and its first tick is at the release. From then on it stands like every other sender. -/
 theorem roce_release (s : CollectiveStage) {g g' : FlowGeneratorState} {r : RoceGenerator} {i : Inventory RoceReceiverState}
-    {host now : U64} {child : Option ChildEmission} (entry : Admitted g r i) (ready : Ready r) (gated : i.gated = true)
+    {host now : U64} {pairs pairs' : Option roce_selective.HostSelectiveRoceState} {child : Option ChildEmission} (entry : Admitted g r i) (ready : Ready r) (gated : i.gated = true)
     (gate : stage_index.releasable (some s) = ok true) (kind : g.kind = .Roce r)
-    (run : stage.start_roce g host now = ok (child, g')) :
+    (run : stage.start_roce g pairs host now = ok (child, g', pairs')) :
     s.activated = false ∧ StageSpec.ready (required s.dependencies) (current s.dependencies) ∧
     stage.opening g.kind (some s) = ok (some .Roce) ∧
     child = some ⟨host, .PacingTimer, r.pacing_timer_payload, now⟩ ∧

@@ -50,7 +50,7 @@ The main theorem joins these parts:
 | Between any two events, the serial state is in order: each packet has one place, and its entry counts its transmissions | `Shipped.settled` |
 | The serial driver takes the steps before the horizon, and no step sends an event to another LP that is due before the horizon | `Shipped.steps`, `Shipped.course` |
 | With spraying, each packet that waits or arrives has the path choice that it needs, and no other kind of packet has one ([Sprayed.lean](Sprayed.lean)) | `Shipped.lined`, `Shipped.comes`, `Shipped.plainly`, `Shipped.unrouted` |
-| With Swift, a packet that waits at a host is not in transmission anywhere, and one that a start builds is new. So the time stamp that the host writes changes no other copy ([Leaving.lean](Leaving.lean)) | `Shipped.alone`, `Shipped.plain` |
+| For Swift and NSCC, no other LP transmits a packet that waits at a host and starts service there. The departure stamp changes no other copy ([Leaving.lean](Leaving.lean)) | `Shipped.alone`, `Shipped.plain`, `Shipped.selective` |
 | Each of the nine event handlers does on the worker's state what it does on the serial state | `Shipped.agree` |
 | With HPCC, the messages of a round carry exactly the telemetry records that the serial engine has already installed at another LP, and no call of the round reads one of them | `Behind`, `Ferried.mails`, `Settled.unsent` |
 | The messages of a round carry exactly the SACK blocks that the serial engine has already moved to another LP, and no call of the round reads one of them | `Behind`, `Behind.takes`, `Behind.notes`, `Settled.undue` |
@@ -187,6 +187,7 @@ These premises are left. They are read from `place_static_ownership` ([cpu.rs](.
 | start of a transmission, at a host and at a switch | no packet waits twice | `Shipped.settled` |
 | | each waiting data packet or reply of a sprayed flow has its choice | at a switch `Formed.routed`, at a host `Shipped.lined` |
 | start of a transmission, at a host | the flow of each sender of the host starts there | `Shipped.roots` |
+| | a departing NSCC ACK enables the selective flag on both engines | `Shipped.flags`, `Shipped.selective`, `ack_ends` |
 | | the sprayer knows the flows of the image, only with spraying | `Still.choosing` ([Dispatch](../Dispatch/Choices.lean)), a fact about the serial state |
 | start of a transmission, at a host and at a switch | no packet has a saved length (a switch that cuts a packet saves the length while the switch before it still sends) | `Backed.dry` |
 | | a packet with SACK blocks goes to another LP | `Shipped.away` |
@@ -207,6 +208,11 @@ These premises are left. They are read from `place_static_ownership` ([cpu.rs](.
 `k`, the serial state in these premises, is the state of all workers together. During a round it has no SACK blocks of a reply that is in a message (`During`). The serial call gives the same from `k` as from the serial
 state, because it reads none of these blocks (`Settled.undue`, `Shipped.agree_off`). After a start, `Passed` says which event takes the blocks of a reply along. If it says that none does, then no packet that leaves has blocks, or
 the switch has no table for them (`Lacks`).
+
+The serial engine sets the selective flag when any host has a table. Each worker tests only its host. The flags agree on an NSCC ACK
+leaving a host. `AckEnds` in [Shipping.lean](Shipping.lean) uses the receiver of that flow, either from the packet check on a saved
+image or from the receiver row that produced the ACK. The validator checks the row's location with `senders::hears` (`ack_ends`).
+The first LP on the return route is that host. HPCC excludes selective tables at every host.
 
 A worker always runs the variant for ports that trim, mark at departure or carry SACK, and the serial engine runs it only if the image has such a port (`TRIM`). Without such a port both variants give the same (`Calls.lower`). That the
 image has none then is `Shipped.untuned`, and `Shipped.unsacked` for SACK, from the validator.

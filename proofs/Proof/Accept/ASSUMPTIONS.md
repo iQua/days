@@ -10,17 +10,55 @@ SACK may have sent it again before. It has in the queue the segments that its sc
 not contain the hole ([HoleResent.lean](../Dispatch/OnSpec/HoleResent.lean)). The theorems say nothing about delivery: the network may drop a segment again. `accepted_rounds_exist` says that a run of an accepted image can be
 executed in rounds ([Dispatch](../Dispatch/ASSUMPTIONS.md)). The [threat model](../../THREAT_MODEL.md) applies.
 
+## NSCC over a whole run
+
+[`accepted_nscc_on_spec`](RunNscc.lean) uses the same `Execution` as `accepted_on_spec` and `accepted_swift_on_spec`, with
+the tables and choice of handlers of `accepted_run`. Pick any NSCC generator in the table of a host (`NsccSource`). If
+`packets_emitted` is zero, the checks imply an empty history. The pair can be active or waiting for a stage. The theorem
+gives the two rows of that generator and one history through every frame, with its last cut. An ACK in a host queue keeps
+the receiver's arrival time. At service the host writes the departure stamp. A trim keeps the words identifying the copy.
+
+For an already active pair that has sent packets before a checkpoint, `accepted_nscc_with_history` takes
+`(history run pair).At before h` at the cut (decision 3002). This includes `Known` and hence `Holds` for the active
+sender, the time of its last step or end of service, the receiver count and the origins of all pending or queued copies.
+The saved image lacks the sequence of earlier transmissions. The validator checks the rows and the time bound, but
+cannot recover the history of which copies were sent.
+
 ## Witnesses
 
-`image_accepted` in each of the 25 image files says that the validator's checks return `Ok` for one compiled image. The configurations
-of 21 of them are in [tests/accept](../../../tests/accept): `Constant`, `Reno`, `Cubic`, `Dctcp`, `GoBackN`, `Selective`, `Hpcc`,
+`image_accepted` in each of the 26 image files says that the validator's checks return `Ok` for one compiled image. The configurations
+of 22 of them are in [tests/accept](../../../tests/accept): `Constant`, `Reno`, `Cubic`, `Dctcp`, `GoBackN`, `Selective`, `Nscc`, `Hpcc`,
 `Credits`, `PfcClasses`, `Spray`, `SprayTcp`, `SprayFeedback`, `Stages`, `StagesSelective`, `StagesSwift`, `StageSource`, `Notice`, `Compute`,
 `Departure`, `PlbRail`, `CtsSend`. `Trim` is `configs/roce/trim.toml` and `Sack` is `configs/tcp_sack.toml`. [accept_images.rs](../../../tests/accept_images.rs) compiles them and
 compares the result with `Images/<name>.lean`. `Main` and `Swift` are the images of [Dispatch](../Dispatch/ASSUMPTIONS.md).
-All images are in their first state. Five of them are about a newer mechanism: ports that trim (`Trim`), ports that mark at departure (`Departure`), TCP with
-SACK (`Sack`), a Swift flow with PLB (`PlbRail`), and stages that wait for a clear-to-send message (`CtsSend`). A test in `accept_images.rs` runs these
-five and finds a cut packet, a mark, an acknowledgment with SACK blocks, a round of PLB, and a grant that leaves only after
-the chunk before it has arrived.
+All images are in their first state. In runs of `Trim`, `Departure`, `Sack`, `PlbRail` and `CtsSend`, a test in `accept_images.rs` finds
+a cut packet, a mark at departure, an acknowledgment with SACK blocks, a round of PLB, and a clear-to-send grant that
+leaves only after the chunk before it has arrived.
+
+In [Nscc.toml](../../../tests/accept/Nscc.toml) a plain selective sender and an NSCC sender compete for a port with room for
+one full packet. Both send to host 2. [NsccChecks](NsccChecks.lean) runs the extracted sender validator with the controller
+and byte count for flow 1. [NsccDelays](NsccDelays.lean) includes the shorter delays of a trimmed packet. The Scalar test
+`nscc_repairs_a_trim_and_hears_both_replies` follows the PSN in a trim NACK through the retransmission, its delivery and the
+return of the corresponding stamped NSCC ACK. The sender gets both ACKs before the stop at 10,000 ns.
+
+In Lean, [`Nscc.on_spec`](NsccRun.lean) applies `accepted_nscc_on_spec` to this image at any horizon. The short
+`nscc_run` checks both pacing timers and both starts of service before 1 ns. [`nscc_trace`](NsccTrace.lean) checks
+**all 98 events through the image stop at 10,000 ns**. The horizon is exclusive, so it is set to 10,001 ns.
+The driver uses the two-list queue of the other run witnesses and the extracted loop to retire superseded timers.
+
+| Time (ns) | Event checked in Lean |
+| ---: | --- |
+| 0 | [Host 1 starts its first 4,000-byte packet](NsccRun.lean). |
+| 1,640 | [The bottleneck trims it and puts it in the high queue](NsccTrim.lean). |
+| 2,652 | [Host 2 gets the short packet and queues a NACK for PSN zero](NsccNack.lean). |
+| 3,606 | [The ACK for the second packet leaves with expected ordinal 0 and bitmap 2](NsccAck.lean). |
+| 4,676 | [The NACK reaches host 1. It retires the old timeout and sends PSN zero again](NsccResend.lean). |
+| 5,630 | [Host 1 receives the first NSCC ACK](NsccHeard.lean). |
+| 7,956 | [Host 2 gets the repair and sends its stamped cumulative ACK](NsccRepair.lean). |
+| 9,980 | [The final ACK reaches host 1. Its recovery frontier is 2 and the peer has counted 8,000 bytes](NsccFinish.lean). |
+
+`Nscc.empty` checks that the final queue has no next event. The delivery and timing claims here are for this image.
+The general theorem covers every step of an execution, including executions with loss.
 
 `reno_run` ([RenoRun.lean](RenoRun.lean)) is a run that meets all premises of `accepted_run` and `accepted_on_spec`: the extracted driver
 takes the two steps of the image `Reno` before 500 ns, a TCP timer that admits two segments and the start of the first transmission. Its event
@@ -88,11 +126,19 @@ One line for each fact that a theorem here takes and that no extracted function 
   `&TcpReceivers`, which gives the rows with SACK as well.
 - **`bound.windows`.** That `validate_hpcc_generator` makes its two calls for each HPCC sender. The second one also refuses a sender with a
   closed window that is not `Blocked`.
+- **`controllers` and `acknowledgments`.** [NsccRows.lean](NsccRows.lean) spells out the lookups in `validate_roce_generator`
+  and `validate_roce_packets`. The former uses the source's recovery row and controller, the target's receiver and byte count,
+  the smaller of the two host link rates, the gate of the selected stage, and the image stop. `Inventory` names the token,
+  first time, reverse-route test and results of the tick and timeout lookups. The extracted `selective::validate_sender`
+  checks these together. The packet loop uses the same recovery and receiver rows. For a saved NSCC ACK it also supplies
+  the byte count and the test of whether the header is still queued at its source. The proof of `no_copy` needs only
+  the shared sender high ordinal and the tag. `Hears.location` identifies the checked receiver's host and index.
 - **`carded`.** That `validate_card` calls `card::waiting` for the senders of each host, with their stages and the host's selective records,
   gives the result to `card::agrees` with the sets of the card, and calls `card::round` for the card. That it refuses a host without a card if one of its
   senders takes part in the round (`card::takes_part`). That `validate_generators` calls for each queue pair the check of its tick and its status:
   `qp::schedule`, `card::status` or `swift::validate_sender_timers`, with what the shipped `need` returns for the pair. That the sets hold exactly
-  the pairs that wait for the card is proved from these results (`Carded.attended`).
+  the pairs that wait for the card is proved from these results (`Carded.attended`). `selective_need` shows that
+  the card asks `nscc::need` exactly when the flow has a controller. Other selective flows use `roce_selective::need`.
 - **`vetted`.** That the check reaches each Swift receiver, with the sender of its flow, and that the packet given to it is the packet of the
   image with the number of its drain timer.
 - **`constants`.** That the calls reach each constant source without a stage. `constants.whole`
@@ -112,8 +158,9 @@ One line for each fact that a theorem here takes and that no extracted function 
   that packet and the host of the event.
 - **`asked`.** That `validate_generators` makes the calls of `Questioned` for each sender: for a TCP sender from `tcp::positive_sizes` to `tcp::armed`,
   for a RoCE sender `qp::state`, or `selective::state` and `selective::timeout` with the record of its flow, for an HPCC sender
-  `validate_generator_state`, and for a Swift sender `validate_sender_config` and `validate_sender_state`. That each queue pair starts in a state of its
-  specification is proved from these calls, `bound`, `carded` and `rested` (`senders_of`).
+  `validate_generator_state`, and for a Swift sender `validate_sender_config` and `validate_sender_state`. For ordinary pairs `senders_of` proves
+  the initial specification state using these calls, `bound`, `carded` and `rested`. For NSCC it identifies the two rows.
+  `Accepted.nscc_rows` proves the initial specification state for unsent pairs using `controllers` too.
 - **`typed`, `streamed` and `swifts`.** That `validate_generators` calls `senders::carries` for each packet other than a timer token, with the
   transport that `GeneratorTransport::of` gives to the sender of its flow, `tcp::sequences` for each TCP sender, with an iterator over the packets
   of its flow, and that `validate_roce_packets` calls `swift::validate_packet` for each packet of Swift and refuses one whose flow has no sender.

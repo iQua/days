@@ -1,6 +1,5 @@
 import Proof.Dispatch.OnSpec.HpccHistory
-import Proof.Dispatch.OnSpec.PairStands
-import Proof.Dispatch.PairFrame
+import Proof.Dispatch.OnSpec.PairRows
 import Proof.Dispatch.TimeoutArm
 import Proof.Dispatch.PairTick
 import Proof.Dispatch.RoceFeedback
@@ -37,58 +36,6 @@ open Model Completion SwitchArm HostArm
 
 variable {sel sel' : Option roce_selective.HostSelectiveRoceState} {g g' : image.FlowGeneratorState}
 
-/-- **After the step of the pair of `flow`**: the pair stands, and the records of the other flows are as before. -/
-structure Left (flow : event.FlowId) (sel : Option roce_selective.HostSelectiveRoceState) (new : Renewal) : Prop where
-  stands : PairStands new.selective new.generator
-  own : new.generator.flow = flow
-  others : ∀ f, f ≠ flow → recordFor new.selective f = recordFor sel f
-  receivers : new.selective.map (·.receivers) = sel.map (·.receivers)
-
-/-- Go-back-N, HPCC and Swift write no record. -/
-theorem Left.plain {flow : event.FlowId} {new : Renewal} (stands : PairStands new.selective new.generator) (own : new.generator.flow = flow)
-    (same : new.selective = sel) : Left flow sel new := ⟨stands, own, fun _ _ => by rw [same], by rw [same]⟩
-
-theorem record_none {flow : event.FlowId} {o back} (found : scalar.selective.find_sender_mut sel flow = ok (o, back))
-    (record : recordFor sel flow = none) : o = none := by
-  cases o with
-  | none => rfl
-  | some s => cases (recordFor_some found).symm.trans record
-
-theorem record_some {flow : event.FlowId} {s o back} (found : scalar.selective.find_sender_mut sel flow = ok (o, back))
-    (record : recordFor sel flow = some s) : o = some s := by
-  cases o with
-  | none => cases (recordFor_none found).symm.trans record
-  | some s' => exact (recordFor_some found).symm.trans record
-
-/-- What the engine writes back for a pair without a record. -/
-theorem written_none {flow : event.FlowId} {back} (found : scalar.selective.find_sender_mut sel flow = ok (none, back)) : back none = sel := by
-  unfold scalar.selective.find_sender_mut at found
-  cases sel with
-  | none => cases same found; rfl
-  | some state =>
-    dsimp only at found
-    obtain ⟨o, _, found⟩ := bound found
-    cases o with
-    | none => cases same found; rfl
-    | some position => obtain ⟨_, _, found⟩ := bound found; cases same found
-
-/-- The new record is the record of the flow. -/
-theorem written_some {flow : event.FlowId} {s s' : roce_selective.RoceSelectiveSenderState} {back}
-    (found : scalar.selective.find_sender_mut sel flow = ok (some s, back)) (same : s'.flow = s.flow) :
-    recordFor (back (some s')) flow = some s' ∧ (∀ f, f ≠ flow → recordFor (back (some s')) f = recordFor sel f) ∧
-      (back (some s')).map (·.receivers) = sel.map (·.receivers) := by
-  obtain ⟨_, _, _, again⟩ := found_before found same
-  refine ⟨recordFor_some again, fun f away => records_kept found same away, ?_⟩
-  unfold scalar.selective.find_sender_mut at found
-  cases sel with
-  | none => cases Completion.same found
-  | some state =>
-    dsimp only at found
-    obtain ⟨o, _, found⟩ := bound found
-    cases o with
-    | none => cases Completion.same found
-    | some position => obtain ⟨⟨_, _⟩, _, found⟩ := bound found; cases Completion.same found; rfl
-
 /-! ## The turn of a pair at the card -/
 
 /-- **The frame that the pair `g` builds at its turn.** Its transport chooses the packet, moves its counters, starts its
@@ -100,6 +47,12 @@ inductive PairFrames (c : scalar.host.pair.Context) (link : image.LinkDescriptor
   | selective {r s r' s' rows ends packet} (kind : g.kind = .Roce r) (record : recordFor sel g.flow = some s)
       (record' : recordFor o.new.selective g.flow = some s')
       (step : SelectiveProof.Frames c link g r s next sourced o.frame o.new.generator r' s' o.next o.sourced rows ends packet)
+      (plain : controlFor sel g.flow = none)
+  | nscc {r s n r' s' n' rows} (kind : g.kind = .Roce r) (record : recordFor sel g.flow = some s)
+      (control : controlFor sel g.flow = some n) (waits : scalar.card.waits g = ok true)
+      (call : scalar.host.pair.selective_frame c g r s (some n) next sourced link ⟨none, none⟩ =
+        ok (.Ok o.frame, o.new.generator, r', s', some n', o.next, o.sourced, rows))
+      (write : WrotePair sel o.new.selective g.flow s' (some n'))
   | hpcc {q} (kind : g.kind = .Hpcc q) (same : o.new.selective = sel) (step : ∀ history, ∃ q' ends packet wire,
       HpccProof.Frames c link g q history next sourced o.frame o.new.generator q' o.next o.sourced ends packet wire)
   | swift {q q' ends packet} (kind : g.kind = .Swift q) (same : o.new.selective = sel)
@@ -129,7 +82,7 @@ theorem PairStands.frames {c : scalar.host.pair.Context} {link : image.LinkDescr
     have kept : o.new.selective = sel := kept.symm.trans (written_none look)
     have flow : o.new.generator.flow = g.flow := step.moved.flow
     exact ⟨.goBackN s.kind record kept step, .plain (.goBackN (by rw [kept, flow]; exact record) stands') flow kept⟩
-  | selective record s =>
+  | selective record plain s =>
     rename_i r state
     have chosen : (SelectiveProof.selectiveSenderState g r state).pacer = .waiting := by simpa [s.waits] using waits
     unfold scalar.host.pair.frame at run
@@ -137,16 +90,30 @@ theorem PairStands.frames {c : scalar.host.pair.Context} {link : image.LinkDescr
     dsimp only at run
     obtain ⟨⟨found, back⟩, look, run⟩ := bound run
     rw [show (untraced c).flow = g.flow from own] at look
-    obtain rfl := record_some look record
-    obtain ⟨⟨res, g1, r1, s1, next1, sourced1, rows1⟩, call, run⟩ := bound run
+    obtain rfl := record_some look record plain
+    obtain ⟨⟨res, g1, r1, s1, ctrl, next1, sourced1, rows1⟩, call, run⟩ := bound run
     have e := same run
     simp only [Prod.mk.injEq] at e
     obtain ⟨rfl, rfl, kept, rfl, rfl, rfl⟩ := e
-    obtain ⟨stands', ends, packet, step⟩ := SelectiveProof.frame_spec s chosen rfl call
+    obtain ⟨rfl, stands', ends, packet, step⟩ := SelectiveProof.frame_spec s chosen rfl call
     have flow : o.new.generator.flow = g.flow := step.moved.flow
-    obtain ⟨mine, others, others'⟩ := written_some look step.moved.selective.1
-    rw [kept] at mine others others'
-    exact ⟨.selective s.kind record mine step, .selective (by rw [flow]; exact mine) stands', flow, others, others'⟩
+    have wrote := written_some look step.moved.selective.1 rfl kept
+    exact ⟨.selective s.kind record wrote.record step plain, .recovery wrote flow stands'⟩
+  | nscc kind record control =>
+    unfold scalar.host.pair.frame at run
+    rw [kind] at run
+    dsimp only at run
+    obtain ⟨⟨found, back⟩, look, run⟩ := bound run
+    rw [show (untraced c).flow = g.flow from own] at look
+    obtain rfl := record_some look record control
+    obtain ⟨⟨res, g1, r1, s1, ctrl, next1, sourced1, rows1⟩, call, run⟩ := bound run
+    have e := same run
+    simp only [Prod.mk.injEq] at e
+    obtain ⟨rfl, rfl, kept, rfl, rfl, rfl⟩ := e
+    obtain ⟨flow, kind', named, shape⟩ := frame_rows call
+    obtain ⟨n1, rfl⟩ := Option.isSome_iff_exists.mp shape
+    have wrote := written_some (c' := some n1) look named rfl kept
+    exact ⟨.nscc kind record control waits call wrote, .nscc wrote flow kind'⟩
   | hpcc s =>
     rename_i q
     have chosen : ∀ history, (HpccProof.senderOf g q history).pacer = .waiting := fun history => by
@@ -171,6 +138,12 @@ inductive PairTicks (c : scalar.host.pair.Context) (sel : Option roce_selective.
       (due : CardProof.Due c g r.pacer_armed r.pacing_timer_payload) (step : RoceProof.Ticks c g r new.tick new.generator r' rows)
   | selective {r s r' rows} (kind : g.kind = .Roce r) (record : recordFor sel g.flow = some s) (record' : recordFor new.selective g.flow = some s)
       (due : CardProof.Due c g r.pacer_armed r.pacing_timer_payload) (step : SelectiveProof.Ticks c g r s new.tick new.generator r' rows)
+      (plain : controlFor sel g.flow = none)
+  | nscc {r s n r' rows} (kind : g.kind = .Roce r) (record : recordFor sel g.flow = some s)
+      (control : controlFor sel g.flow = some n) (due : CardProof.Due c g r.pacer_armed r.pacing_timer_payload)
+      (call : scalar.host.pair.selective_tick c g r s (some n) ⟨none, none⟩ =
+        ok (.Ok new.tick, new.generator, r', some n, rows))
+      (write : WrotePair sel new.selective g.flow s (some n))
   | hpcc {q} (kind : g.kind = .Hpcc q) (same : new.selective = sel)
       (step : ∀ history, ∃ q', HpccProof.Ticks c g q history new.tick new.generator q')
   | swift {q q'} (kind : g.kind = .Swift q) (same : new.selective = sel) (step : SwiftProof.Ticks c g q new.tick new.generator q')
@@ -204,7 +177,7 @@ theorem PairStands.ticks {net : image.SimulationImage} {position : Usize} {a : R
     have flow : new.generator.flow = g.flow := step.moved.flow
     exact ⟨.goBackN s.kind record kept (CardProof.expected_spec expected) step,
       .plain (.goBackN (by rw [kept, flow]; exact record) stands') flow kept⟩
-  | selective record s =>
+  | selective record plain s =>
     unfold scalar.host.pair.tick at run
     rw [s.kind] at run
     dsimp only at run
@@ -214,16 +187,33 @@ theorem PairStands.ticks {net : image.SimulationImage} {position : Usize} {a : R
     | Ok =>
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
     obtain ⟨⟨found, back⟩, look, run⟩ := bound run
-    obtain rfl := record_some look record
-    obtain ⟨⟨res, g1, r1, rows1⟩, call, run⟩ := bound run
+    obtain rfl := record_some look record plain
+    obtain ⟨⟨res, g1, r1, ctrl, rows1⟩, call, run⟩ := bound run
     have e := same run
     simp only [Prod.mk.injEq] at e
     obtain ⟨rfl, rfl, kept, rfl⟩ := e
-    obtain ⟨stands', step⟩ := SelectiveProof.tick_spec s rfl call
-    have flow : new.generator.flow = g.flow := step.moved.flow
-    obtain ⟨mine, others, others'⟩ := written_some look (rfl : _ = _)
-    rw [kept] at mine others others'
-    exact ⟨.selective s.kind record mine (CardProof.expected_spec expected) step, .selective (by rw [flow]; exact mine) stands', flow, others, others'⟩
+    obtain ⟨rfl, stands', step⟩ := SelectiveProof.tick_spec s rfl call
+    have wrote := written_some look rfl rfl kept
+    exact ⟨.selective s.kind record wrote.record (CardProof.expected_spec expected) step plain,
+      .recovery wrote step.moved.flow stands'⟩
+  | nscc kind record control =>
+    unfold scalar.host.pair.tick at run
+    rw [kind] at run
+    dsimp only at run
+    obtain ⟨res, expected, run⟩ := bound run
+    cases res with
+    | Err => simp [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+    | Ok =>
+    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+    obtain ⟨⟨found, back⟩, look, run⟩ := bound run
+    obtain rfl := record_some look record control
+    obtain ⟨⟨res, g1, r1, ctrl, rows1⟩, call, run⟩ := bound run
+    have e := same run
+    simp only [Prod.mk.injEq] at e
+    obtain ⟨rfl, rfl, kept, rfl⟩ := e
+    obtain ⟨rfl, _, kind', S⟩ := selective_tick_rows call
+    have wrote := written_some look rfl rfl kept
+    exact ⟨.nscc kind record control (CardProof.expected_spec expected) call wrote, .nscc wrote S.flow kind'⟩
   | hpcc s =>
     obtain ⟨kept, _, q', stands', step⟩ := HpccProof.tick_spec s run
     refine ⟨.hpcc s.kind kept fun history => ?_, .plain (.hpcc stands') step.moved.flow kept⟩
@@ -253,6 +243,12 @@ inductive PairExpires (stop : U64) (sel : Option roce_selective.HostSelectiveRoc
   | selective {r s r' s' out priority bound k} (kind : g.kind = .Roce r) (record : recordFor sel g.flow = some s)
       (record' : recordFor new.selective g.flow = some s') (tick : new.tick = out.tick_ns) (timer : new.deadline = out.timer_ns)
       (step : SelectiveProof.Expires a.target a g.flow priority false stop g r s out new.generator r' s' bound k)
+      (plain : controlFor sel g.flow = none)
+  | nscc {r s n r' s' n' out priority} (kind : g.kind = .Roce r) (record : recordFor sel g.flow = some s)
+      (control : controlFor sel g.flow = some n)
+      (call : scalar.selective.timeout g r s (some n) a.target a g.flow priority stop false =
+        ok (.Ok (some out), new.generator, r', s', some n'))
+      (write : WrotePair sel new.selective g.flow s' (some n')) (tick : new.tick = out.tick_ns) (timer : new.deadline = out.timer_ns)
   | hpcc {q deadline} (kind : g.kind = .Hpcc q) (same : new.selective = sel) (timer : new.deadline = some deadline)
       (step : ∀ history, ∃ q', HpccProof.Expires a.key.time_ns stop g q history deadline new.tick new.generator q')
   | swift {q q'} (kind : g.kind = .Swift q) (same : new.selective = sel) (timer : new.deadline = none)
@@ -277,12 +273,8 @@ theorem swift_table {q : image.SwiftGenerator} {table : swift.SwiftScaleTable} (
   exact right
 
 theorem plain_none {flow : event.FlowId} (none' : plain sel flow) : recordFor sel flow = none := by
-  cases sel with
-  | none => exact recordFor_none (back := fun _ => none) (by unfold scalar.selective.find_sender_mut; rfl)
-  | some state => exact recordFor_none (back := fun _ => some state) (by
-      unfold scalar.selective.find_sender_mut
-      dsimp only
-      rw [none' state rfl, bind_ok])
+  obtain ⟨_, look⟩ := none'.absent
+  exact recordFor_none look
 
 /-- **A timer event of a pair is its timeout, or it changes nothing.** -/
 theorem PairStands.expires {net : image.SimulationImage} {position : Usize} {a : Raw} {out : Option Renewal} (stands : PairStands sel g)
@@ -290,7 +282,7 @@ theorem PairStands.expires {net : image.SimulationImage} {position : Usize} {a :
     match out with
     | none => ¬PairLive sel g a
     | some new => PairLive sel g a ∧ PairExpires net.stop_time_ns sel g a new ∧ Left g.flow sel new := by
-  rcases step with ⟨none', r, kind, step⟩ | ⟨r, s, back, kind, found, step⟩ | ⟨q, kind, step⟩ | ⟨q, kind, step⟩
+  rcases step with ⟨none', r, kind, step⟩ | ⟨r, ⟨s, ctrl⟩, back, kind, found, step⟩ | ⟨q, kind, step⟩ | ⟨q, kind, step⟩
   · have record := plain_none none'
     cases stands with
     | goBackN _ s =>
@@ -313,45 +305,52 @@ theorem PairStands.expires {net : image.SimulationImage} {position : Usize} {a :
         obtain ⟨stands', step⟩ := RoceProof.timeout_spec s on phase run
         exact ⟨.goBackN kind record (same (test.symm.trans on)), .goBackN kind record kept timer step,
           .plain (.goBackN (by rw [kept, step.moved.flow]; exact record) stands') step.moved.flow kept⟩
-    | selective record' => cases record.symm.trans record'
+    | selective record' | nscc _ record' => cases record.symm.trans record'
     | hpcc s => cases kind.symm.trans s.kind
     | swift s => cases kind.symm.trans s.kind
   · have record := recordFor_some found
+    have control := controlFor_some found
+    cases out with
+    | none =>
+      intro live
+      cases live with
+      | goBackN _ record' => cases record.symm.trans record'
+      | selective kind' record' live =>
+        cases kind.symm.trans kind'
+        cases record.symm.trans record'
+        change roce_selective.live_selective_timeout r s a.payload a.key.time_ns = ok false at step
+        rw [SelectiveProof.live_selective_timeout_refines (g := g)] at step
+        simp [live.1, live.2] at step
+      | hpcc kind' => cases kind.symm.trans kind'
+      | swift kind' => cases kind.symm.trans kind'
+    | some new =>
+    obtain ⟨on, cls, res, r1, s1, c1, _, run, kept, tick, timer⟩ := step
+    dsimp only at run on
+    have live : SelectiveProof.Live g r s a := by
+      rw [SelectiveProof.live_selective_timeout_refines (g := g)] at on
+      simpa [SelectiveProof.Live] using on
+    refine ⟨.selective kind record live, ?_⟩
     cases stands with
     | goBackN record' => cases record.symm.trans record'
-    | selective record' st =>
-      rename_i r0 s0
-      obtain rfl : r = r0 := by simpa using kind.symm.trans st.kind
+    | selective record' plain st =>
+      cases kind.symm.trans st.kind
       cases record.symm.trans record'
-      cases out with
-      | none =>
-        intro live
-        have quiet : ¬SelectiveProof.Live g r s a := by
-          have run : scalar.selective.timeout g r s a.target a g.flow 0#u8 net.stop_time_ns false = ok (.Ok none, g, r, s) := by
-            unfold scalar.selective.timeout
-            rw [step, bind_ok]
-            rfl
-          exact (SelectiveProof.timeout_spec st run).1
-        cases live with
-        | goBackN _ record' => cases record.symm.trans record'
-        | selective kind' record' live =>
-          cases kind.symm.trans kind'
-          cases record.symm.trans record'
-          exact quiet live
-        | hpcc kind' => cases kind.symm.trans kind'
-        | swift kind' => cases kind.symm.trans kind'
-      | some new =>
-        obtain ⟨on, cls, res, r1, s1, _, run, kept, tick, timer⟩ := step
-        obtain ⟨live, stands', bound, k, step⟩ := SelectiveProof.timeout_spec st run
-        have flow : new.generator.flow = g.flow := step.reacts.moved.flow
-        obtain ⟨mine, others, others'⟩ := written_some found step.reacts.moved.selective.1
-        rw [← kept] at mine others others'
-        exact ⟨.selective kind record live, .selective kind record mine tick timer step, .selective (by rw [flow]; exact mine) stands', flow, others, others'⟩
+      cases control.symm.trans plain
+      obtain ⟨rfl, _, stands', bound, k, step⟩ := SelectiveProof.timeout_spec st run
+      have wrote := written_some found step.reacts.moved.selective.1 rfl kept.symm
+      exact ⟨.selective kind record wrote.record tick timer step plain, .recovery wrote step.reacts.moved.flow stands'⟩
+    | nscc kind' record' control' =>
+      cases control.symm.trans control'
+      obtain ⟨shape, kin, _, kind1, S, _⟩ := selective_timeout_rows on run
+      obtain ⟨n1, rfl⟩ := Option.isSome_iff_exists.mp shape
+      have wrote := written_some (c' := some n1) found kin.flow rfl kept.symm
+      exact ⟨.nscc kind record control run wrote tick timer, .nscc wrote S.flow kind1⟩
     | hpcc s => cases kind.symm.trans s.kind
     | swift s => cases kind.symm.trans s.kind
   · cases stands with
     | goBackN _ s => cases kind.symm.trans s.kind
-    | selective _ s => cases kind.symm.trans s.kind
+    | selective _ _ s => cases kind.symm.trans s.kind
+    | nscc kind' => cases kind.symm.trans kind'
     | hpcc s =>
       rename_i q0
       obtain rfl : q = q0 := by simpa using kind.symm.trans s.kind
@@ -375,7 +374,8 @@ theorem PairStands.expires {net : image.SimulationImage} {position : Usize} {a :
     | swift s => cases kind.symm.trans s.kind
   · cases stands with
     | goBackN _ s => cases kind.symm.trans s.kind
-    | selective _ s => cases kind.symm.trans s.kind
+    | selective _ _ s => cases kind.symm.trans s.kind
+    | nscc kind' => cases kind.symm.trans kind'
     | hpcc s => cases kind.symm.trans s.kind
     | swift s =>
       rename_i q0
@@ -425,6 +425,7 @@ inductive PairAnswers (net : image.SimulationImage) (packet : image.PacketDescri
       (record' : recordFor o.selective g.flow = some s') (kept : o.link = link) (tick : o.tick = out.timers.tick_ns)
       (deadline : o.deadline = out.timers.timer_ns) (superseded : o.superseded = out.timers.superseded_ns)
       (token : o.token = r.pacing_timer_payload) (ended : o.ended = out.completed_stage)
+      (plain : controlFor sel g.flow = none)
   | nack {header flow r s r' s' n k} {out : scalar.selective.SelectiveFeedbackResult} (said : packet.kind = .RoceSelectiveNack header)
       (route : scalar.image_flow net packet.flow = ok (.Ok flow)) (kind : g.kind = .Roce r) (record : recordFor sel g.flow = some s)
       (count : n.val = g.feedback.arrivals.val + 1)
@@ -433,6 +434,15 @@ inductive PairAnswers (net : image.SimulationImage) (packet : image.PacketDescri
       (record' : recordFor o.selective g.flow = some s') (kept : o.link = link) (tick : o.tick = out.timers.tick_ns)
       (deadline : o.deadline = out.timers.timer_ns) (superseded : o.superseded = out.timers.superseded_ns)
       (token : o.token = r.pacing_timer_payload) (ended : o.ended = none)
+      (plain : controlFor sel g.flow = none)
+  | nscc {said : SelectiveSaid} {flow r s n r' s' n'} {out : scalar.selective.SelectiveFeedbackResult}
+      (spoken : packet.kind = said.kind) (route : scalar.image_flow net packet.flow = ok (.Ok flow))
+      (kind : g.kind = .Roce r) (record : recordFor sel g.flow = some s) (control : controlFor sel g.flow = some n)
+      (call : said.feedback g r s (some n) a.target a packet flow.priority net.stop_time_ns false =
+        ok (.Ok out, o.generator, r', s', some n'))
+      (write : WrotePair sel o.selective g.flow s' (some n')) (kept : o.link = link) (tick : o.tick = out.timers.tick_ns)
+      (deadline : o.deadline = out.timers.timer_ns) (superseded : o.superseded = out.timers.superseded_ns)
+      (token : o.token = r.pacing_timer_payload) (ended : o.ended = out.completed_stage)
   | hpcc {header nack flow record links q q' n old new samples} {timers : scalar.hpcc.FeedbackTimers}
       (said : HpccSays packet.kind header nack) (brought : hops = some record)
       (route : scalar.image_flow net packet.flow = ok (.Ok flow))
@@ -473,38 +483,60 @@ theorem PairStands.answers {net : image.SimulationImage} {packet : image.PacketD
       have flow : g1.flow = g.flow := step.moved.flow
       refine ⟨.goBackN said kind record count step rfl rfl rfl rfl rfl step.moved.token (by rw [before]), .plain ?_ flow rfl⟩
       exact .goBackN (by dsimp only; rw [flow]; exact record) stands'
-    | selective record' => cases record.symm.trans record'
+    | selective record' | nscc _ record' => cases record.symm.trans record'
     | hpcc s => cases kind.symm.trans s.kind
     | swift s => cases kind.symm.trans s.kind
-  · obtain ⟨said, flow, r, s, back, res, g1, r1, s1, spoken, route, kind, find, run, rfl⟩ := step
+  · obtain ⟨said, flow, r, ⟨s, ctrl⟩, back, res, g1, r1, s1, c1, spoken, route, kind, find, run, rfl⟩ := step
     rw [← own] at find
+    dsimp only at run
     have record := recordFor_some find
+    have control := controlFor_some find
     cases stands with
     | goBackN record' => cases record.symm.trans record'
-    | selective record' st =>
-      rename_i r0 s0
-      obtain rfl : r = r0 := by simpa using kind.symm.trans st.kind
+    | selective record' plain st =>
+      cases kind.symm.trans st.kind
       cases record.symm.trans record'
+      cases control.symm.trans plain
       cases said with
       | ack header =>
-        obtain ⟨n, count, stands', k, step⟩ := SelectiveProof.ack_spec st run
-        have named : g1.flow = g.flow := step.reacts.moved.flow
-        obtain ⟨mine, others, others'⟩ := written_some find step.reacts.moved.selective.1
-        exact ⟨.ack spoken route kind record count step mine rfl rfl rfl rfl step.reacts.moved.token rfl,
-          .selective (by dsimp only; rw [named]; exact mine) stands', named, others, others'⟩
+        obtain ⟨rfl, n, count, stands', k, step⟩ := SelectiveProof.ack_spec st spoken run
+        have wrote := found_before find step.reacts.moved.selective.1 (c' := none) rfl
+        exact ⟨.ack spoken route kind record count step wrote.record rfl rfl rfl rfl step.reacts.moved.token rfl plain,
+          .recovery wrote step.reacts.moved.flow stands'⟩
       | nack header =>
-        obtain ⟨n, count, stands', k, step⟩ := SelectiveProof.nack_spec st run
-        have named : g1.flow = g.flow := step.reacts.moved.flow
-        obtain ⟨mine, others, others'⟩ := written_some find step.reacts.moved.selective.1
-        exact ⟨.nack spoken route kind record count step mine rfl rfl rfl rfl step.reacts.moved.token step.stage,
-          .selective (by dsimp only; rw [named]; exact mine) stands', named, others, others'⟩
+        obtain ⟨rfl, n, count, stands', k, step⟩ := SelectiveProof.nack_spec st run
+        have wrote := found_before find step.reacts.moved.selective.1 (c' := none) rfl
+        exact ⟨.nack spoken route kind record count step wrote.record rfl rfl rfl rfl step.reacts.moved.token step.stage plain,
+          .recovery wrote step.reacts.moved.flow stands'⟩
+      | nsccAck header =>
+        simp only [SelectiveSaid.kind] at spoken
+        simp only [SelectiveSaid.feedback, scalar.selective.feedback_ack, spoken] at run
+        obtain ⟨⟨status, _⟩, _, run⟩ := bound run
+        cases status with
+        | Err => simp [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+        | Ok =>
+        simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
+        obtain ⟨_, _, run⟩ := bound run
+        obtain ⟨_, _, run⟩ := bound run
+        obtain ⟨_, _, run⟩ := bound run
+        obtain ⟨_, _, run⟩ := bound run
+        obtain ⟨_, _, run⟩ := bound run
+        cases same run
+    | nscc _ _ control' =>
+      cases control.symm.trans control'
+      obtain ⟨_, shape, fed⟩ := SelectiveSaid.parts spoken run
+      obtain ⟨n1, rfl⟩ := Option.isSome_iff_exists.mp shape
+      have wrote := found_before find fed.steps.flow (c' := some n1) rfl
+      exact ⟨.nscc spoken route kind record control run wrote rfl rfl rfl rfl fed.steps.token rfl,
+        .nscc wrote fed.settles.flow fed.kind⟩
     | hpcc s => cases kind.symm.trans s.kind
     | swift s => cases kind.symm.trans s.kind
   · obtain ⟨header, nack, record, flow, links, q, g0, old, back, timers, g1, q1, new, said, brought, route, wires, kind, note, find, run,
       room, rfl⟩ := step
     cases stands with
     | goBackN _ s => cases kind.symm.trans s.kind
-    | selective _ s => cases kind.symm.trans s.kind
+    | selective _ _ s => cases kind.symm.trans s.kind
+    | nscc kind' => cases kind.symm.trans kind'
     | hpcc s =>
       rename_i q0
       obtain rfl : q = q0 := by simpa using kind.symm.trans s.kind
@@ -520,7 +552,8 @@ theorem PairStands.answers {net : image.SimulationImage} {packet : image.PacketD
   · obtain ⟨said, header, q, table, res, g1, q1, word, kind, scale, run, rfl⟩ := step
     cases stands with
     | goBackN _ s => cases kind.symm.trans s.kind
-    | selective _ s => cases kind.symm.trans s.kind
+    | selective _ _ s => cases kind.symm.trans s.kind
+    | nscc kind' => cases kind.symm.trans kind'
     | hpcc s => cases kind.symm.trans s.kind
     | swift s =>
       rename_i q0

@@ -43,11 +43,7 @@ theorem Noted.owned (noted : Noted im last) : ∀ d ∈ im.initial_packets.val, 
     · simp at is
   | false =>
   simp only [Bool.false_eq_true, ↓reduceIte] at here
-  obtain ⟨odd, _, here⟩ := Completion.bound here
-  cases odd with
-  | true => simp at here
-  | false =>
-  simp only [Bool.false_eq_true, ↓reduceIte, token, bind_ok, reads] at here
+  simp only [token, bind_ok, reads, ↓reduceIte] at here
   split at here
   all_goals
     obtain ⟨o, look, here⟩ := Completion.bound here

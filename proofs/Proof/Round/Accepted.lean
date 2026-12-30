@@ -18,6 +18,26 @@ variable {HeapT M A Y : Type} [Ord M]
 variable {HPCC SPRAY SWIFT TRIM : Bool} {c : Containers HeapT M A} {d : Driver A Start.State Y} {sides : Sides} {im : Image} {x : Start.State}
   {log : List (Visit HeapT M Start.State)} {mode : scalar.ObservationMode} {last' : Notes}
 
+/-- Saved NSCC ACKs passed the packet check with a receiver. For a new
+    reply, `Edges.Fits` names the receiver. In both cases the call of
+    `senders::hears` places the row at the target of the flow. -/
+theorem ack_ends (a : Accepted HPCC SPRAY SWIFT TRIM im last') :
+    AckEnds im := by
+  intro flow known
+  have receiver : Edges.SelectiveReply im flow := by
+    rcases known with receiver | ⟨q, mem, rfl, ack⟩
+    · exact receiver
+    · exact a.ack_receiver mem ack
+  obtain ⟨s, ms, base, row⟩ := receiver
+  obtain ⟨d, md, host, here⟩ := host_of a.hosts ms
+  obtain ⟨i, at'⟩ := List.getElem?_of_mem row
+  obtain ⟨f, read, id, target, _⟩ := hears_target
+    (a.hears d md host s here _ (List.mem_of_getElem? (l := answering s) (i := 1) rfl) i _ at').1
+  refine ⟨f, by simpa [slice_val] using List.mem_of_getElem? read, id, d, md, target.symm, ?_⟩
+  cases has : s.roce_selective with
+  | none => simp [Edges.selectiveRow, has, HostArm.recorded] at row
+  | some _ => simp [LocalProof.selects, LocalProof.hosts, LocalProof.home, host, here, has]
+
 /-- **The run of the shipped driver on an accepted image**, with what the theorems about rounds need of it. The premises are those of `accepted_run`. -/
 theorem accepted_shipped (a : Accepted HPCC SPRAY SWIFT TRIM im last')
     (start : Start.Starts im mode x) {t : Tables d (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image}
@@ -33,7 +53,7 @@ theorem accepted_shipped (a : Accepted HPCC SPRAY SWIFT TRIM im last')
     rcases tables.owners with ⟨plain, eq⟩ | ⟨plain, eq⟩ <;> rw [eq]
     · exact a.watching.1 plain
     · exact a.watching.2 plain
-  exact shipped_run a.premises.1 start o ops tables.used a.walks a.optioned a.shortened watching tables.channels (tables.marked ▸ a.premises.2) startup calls memory
+  exact shipped_run a.premises.1 start o ops tables.used a.walks a.optioned a.shortened watching tables.channels (tables.marked ▸ a.premises.2) (ack_ends a) startup calls memory
 
 omit [Ord M] in
 /-- The least delay that the code computes from the channels of the image is the one of the model. -/

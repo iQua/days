@@ -273,7 +273,7 @@ theorem source_pacing {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
     have meets : ∀ q ∈ ms.filterMap Begun.packet, Edges.Fits net (factsOf q) := fun q new =>
       start_fits timers still stateAt (T.begets q new)
     refine ⟨_, _, _, fun p inside f now => ?_, stage_turn (SPRAY := SPRAY) (sentBits := sentBits) T owner low older apart' booked stored deferred ?_ drawn ?_,
-      by rw [show portIn (hostOf sentBits x n.state_slot.val h) = _ from port_in]; exact T.does index rfl rfl rfl rfl, T.renewed rfl⟩
+      by rw [show portIn (hostOf sentBits x n.state_slot.val h) = _ from port_in]; exact T.does index rfl rfl rfl rfl rfl, T.renewed rfl⟩
     · obtain ⟨q, new, rfl⟩ := List.mem_map.mp (show p ∈ (ms.flatMap Begun.burst ++ ms.filterMap Begun.packet).map (·.id.val) by
         rw [List.map_append]; exact inside)
       obtain rfl := Option.some.inj ((entered.fresh q new).2.symm.trans now)

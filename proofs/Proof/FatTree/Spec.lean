@@ -65,7 +65,8 @@ switch hop, down to the target host.
   Selective acknowledgement inserts `TCP_SACK` immediately before the controller tag.
   Swift contributes its 15 settings. Only when PLB is enabled, append the tag
   `PLB_CFG`, the target multiplier and congestion threshold in Q16, then the
-  consecutive-round threshold.
+  consecutive-round threshold. An NSCC pair adds the tag `NSCC_CC`, its base round trip,
+  target queueing delay and quick-adapt threshold in nanoseconds, then its feedback class.
 * The feedback (ACKs and NACKs) follows the reversed forward path. A real
   fabric would hash the reverse header independently.
 * A routed flow whose source or target host attaches to a switch other than an
@@ -275,12 +276,23 @@ def Hpcc.words (h : Hpcc) : List Nat :=
   [h.baseRttNs, h.targetPpm, h.aiBytes, h.maxStage, h.minRateBps, h.maxRateBps,
     h.intBytesPerHop, h.feedbackPriority]
 
+structure Nscc where
+  baseRttNs : Nat
+  targetNs : Nat
+  qaThresholdNs : Nat
+  feedbackPriority : Nat
+  deriving DecidableEq
+
+def Nscc.words (n : Nscc) : List Nat :=
+  [n.baseRttNs, n.targetNs, n.qaThresholdNs, n.feedbackPriority]
+
 inductive Control where
   | dcqcn (d : Dcqcn)
   /-- No congestion control; the feedback priority of the pair's ACKs and NACKs. -/
   | lineRate (feedback : Nat)
   | swift (s : Swift)
   | hpcc (h : Hpcc)
+  | nscc (n : Nscc)
 
 /-- Queue-pair recovery mode: Go-Back-N adds no hash words so existing seeds are unchanged. -/
 inductive Recovery where
@@ -305,7 +317,8 @@ def Roce.words (r : Roce) : List Nat :=
     | .dcqcn d => d.words
     | .lineRate fb => [tag "NOCCLINE", fb]
     | .swift s => tag "SWIFT_CC" :: s.words
-    | .hpcc h => tag "HPCCINT" :: h.words) ++
+    | .hpcc h => tag "HPCCINT" :: h.words
+    | .nscc n => tag "NSCC_CC" :: n.words) ++
   [r.retransmitTimeout, r.ackEvery, r.nackInterval, bit r.duplicateAck, r.ackSize] ++
   (if r.window ≠ 0 then [r.window, bit r.variableWindow] else []) ++
   (match r.recovery with

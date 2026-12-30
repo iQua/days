@@ -23,6 +23,8 @@ def senderConfig (r : RoceGenerator) : SenderConfig where
   congestionControl := match r.congestion_control with
     | .Dcqcn => .dcqcn
     | .None => .none
+    -- NSCC does not change the rate. Its window is not part of this specification.
+    | .Nscc => .none
 
 def senderState (g : FlowGeneratorState) (r : RoceGenerator) : SenderState where
   nextPsn := r.next_psn.val

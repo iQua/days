@@ -50,7 +50,7 @@ theorem dispatch_follow {net : image.SimulationImage} (X : Ahead W g k) (whole :
 /-- What a call needs to know, and the packets that it owns. These are the premises of the theorems about the same events in a run without HPCC. -/
 inductive Fits (n : Node) (g l : State) (parent : event.Event) : model.TransitionHandler → Owned → Prop
   | source : n.kind = .Host → (∀ y, packets l parent.payload.val = some y → y.resident.transmitters = 0) → Fits n g l parent .HostPacketArrival (starting (· = parent.payload.val))
-  | hostReady : n.kind = .Host → (waiting l).Nodup → Roots g.image n l.hosts → (∀ p, SwitchArm.saved g.packets p = 0#u32) → Fits n g l parent .HostTxReady nothing
+  | hostReady : n.kind = .Host → (waiting l).Nodup → Roots g.image n l.hosts → (∀ p, SwitchArm.saved g.packets p = 0#u32) → l.has_selective_roce = false → Fits n g l parent .HostTxReady nothing
   | hostComplete : (SwitchArm.saved g.packets parent.payload.val ≠ 0#u32 → sent (packets g parent.payload.val) = 1) → Fits n g l parent .HostTxComplete (.finishes parent.payload)
   | hostArrival : n.kind = .Host → Chosen n g → (∀ y, packets l parent.payload.val = some y → y.resident.transmitters = 0) → parent.payload.val ∉ waiting l →
       Fits n g l parent .HostRemoteArrival (arrival parent.payload)
@@ -105,9 +105,10 @@ theorem dispatch_hpcc_same {out out' : Outgoing} {o o' : Option Outgoing} (P : P
     cases same one; cases same two
     have ⟨e, T⟩ := host_packet_arrival_same P host fresh (fun h => by cases h) run run'
     exact ⟨e, ⟨_, rfl, T.scans⟩, .none⟩
-  | hostReady host once roots dry =>
-    have ⟨z, over, T, e, box, _⟩ := host_start_same (P.twin nothing fun _ h => h.elim) host (fun _ => id) dry once roots ⟨rfl, rfl⟩ ready (S := false) (fun h => (Bool.false_ne_true h).elim) .on serial local'
-    exact ⟨e, ⟨z, over, T.scans⟩, box⟩
+  | hostReady host once roots dry worker =>
+    obtain ⟨e, box, z, over, T, _⟩ := host_starts P host once dry roots ready (S := false)
+      (fun h => (Bool.false_ne_true h).elim) .on (fun _ => ⟨alone, worker⟩) serial local'
+    exact ⟨e, ⟨z, over, (T rfl).scans⟩, box⟩
   | hostComplete single =>
     dsimp only at serial local'
     obtain ⟨⟨r, x, a⟩, run, one⟩ := bound serial

@@ -231,9 +231,8 @@ mod tests {
             PacketKind::RoceNsccAck(crate::RoceNsccAckHeader {
                 sack_bitmap: 0,
                 expected_ord: 0,
-                trigger_ord: 0,
-                sent_plus_service_ns: 0,
-                meta: 0,
+                rcvd_units: 0,
+                stamp: 0,
             }),
             PacketKind::TcpSackAck(crate::TcpSackAckHeader {
                 acknowledgment: 0,

@@ -313,7 +313,12 @@ impl Compiler {
         }
         let mut streams = BTreeMap::new();
         let mut roce_keys = Vec::new();
-        let (mut collectives, computes) = workload_keys(workload, &mut roce_keys, &mut streams)?;
+        let (mut collectives, computes) = workload_keys(
+            workload,
+            &mut roce_keys,
+            &mut streams,
+            self.model.trim.is_some(),
+        )?;
         let next_issue = self
             .next_issue
             .checked_add(issue_limit(&collectives))

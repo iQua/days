@@ -35,14 +35,18 @@ structure Frames (context : scalar.host.pair.Context) (link : LinkDescriptor) (g
   row : Rowed context.full rows.sender fun x => Shows x context.parent.key context.node context.flow .Frame context.class
     g r s g' r' s' none none none (some packet) (some end_)
 
+/-- A pair without NSCC has no controller to tell. -/
+theorem framed_none (mtu : U64) (packet : RoceEmission) :
+    scalar.selective.framed none mtu packet = ok (none, fun _ => none) := rfl
+
 /-- **`selective_frame` is `onFrame`**, and the sender stands. `chosen`: the card chooses only a sender that waits
-(`CardProof.choose_spec`). `none_`: the step gets no row of a sender (`host::pair::frame` starts with none). -/
+(`CardProof.choose_spec`). `none_`: the step gets no row of a sender (`host::pair::frame` starts with none). The pair has no NSCC. -/
 theorem frame_spec {context : scalar.host.pair.Context} {link : LinkDescriptor} {next sourced next' sourced' : U64}
-    {rows rows' : scalar.host.RoceRows} {frame : scalar.host.pair.Frame} (stands : Stands g r s)
+    {rows rows' : scalar.host.RoceRows} {frame : scalar.host.pair.Frame} {control : Option nscc.NsccSender} (stands : Stands g r s)
     (chosen : (selectiveSenderState g r s).pacer = .waiting) (none_ : rows.sender = none)
-    (run : scalar.host.pair.selective_frame context g r s next sourced link rows =
-      ok (.Ok frame, g', r', s', next', sourced', rows')) :
-    Stands g' r' s' ∧ ∃ end_ packet, Frames context link g r s next sourced frame g' r' s' next' sourced' rows' end_ packet := by
+    (run : scalar.host.pair.selective_frame context g r s none next sourced link rows =
+      ok (.Ok frame, g', r', s', control, next', sourced', rows')) :
+    control = none ∧ Stands g' r' s' ∧ ∃ end_ packet, Frames context link g r s next sourced frame g' r' s' next' sourced' rows' end_ packet := by
   unfold scalar.host.pair.selective_frame scalar.card.release at run
   obtain ⟨before, seen, run⟩ := ran run
   have seen := seen_spec stands seen
@@ -55,7 +59,9 @@ theorem frame_spec {context : scalar.host.pair.Context} {link : LinkDescriptor} 
   simp only [uncurry_apply_pair] at run
   obtain ⟨res, ends, run⟩ := ran run
   pass run as end_
-  obtain ⟨⟨res, g₂, r₂⟩, decided, run⟩ := ran run
+  rw [framed_none] at run
+  simp only [bind_ok, uncurry_apply_pair] at run
+  obtain ⟨⟨res, g₂, r₂, k₂⟩, decided, run⟩ := ran run
   simp only [uncurry_apply_pair] at run
   pass run as found
   obtain ⟨-, up, window⟩ := send_live (stands.can_send chosen)
@@ -69,9 +75,9 @@ theorem frame_spec {context : scalar.host.pair.Context} {link : LinkDescriptor} 
   obtain ⟨inv, state, cfg, pace, live⟩ := released inv₁ advanced.config
   have ready : Ready { r₁ with controller := d, pacer_armed := false } :=
     ready₁.advance advanced (congrArg (fun c : Config => c.sender) (cfg 0)) rfl
-  obtain ⟨stands', after, tick, settled⟩ := Stands.settled (was := false) inv cursor₁ ready (by simp) (fun _ _ => live) decided
+  obtain ⟨-, stands', after, tick, settled⟩ := Stands.settled (was := false) inv cursor₁ ready (by simp) (fun _ _ => live) decided
   have same : r₂.controller = d := by rw [settled.sender]
-  have ends' : frame.timer_ns = timer ∧ frame.tick_ns = found ∧ frame.data = ⟨packet.payload, context.flow, packet.bytes, false,
+  have ends' : control = none ∧ frame.timer_ns = timer ∧ frame.tick_ns = found ∧ frame.data = ⟨packet.payload, context.flow, packet.bytes, false,
         .RoceData ⟨packet.psn, context.parent.key.time_ns, packet.retransmission⟩⟩ ∧
       g' = g₂ ∧ r' = r₂ ∧ s' = s₁ ∧ next' = n₁ ∧ sourced' = o₁ ∧ rows'.controller = row ∧
       Rowed context.full rows'.sender fun x => Shows x context.parent.key context.node context.flow .Frame context.class
@@ -80,7 +86,7 @@ theorem frame_spec {context : scalar.host.pair.Context} {link : LinkDescriptor} 
     · subst seen
       simp only [bind_ok, scalar.qp.data] at run
       cases CardProof.same run
-      exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, none_⟩
+      exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, none_⟩
     · obtain ⟨v, rfl, view⟩ := seen
       simp only [scalar.qp.data] at run
       obtain ⟨o, line, run⟩ := ran run
@@ -89,11 +95,11 @@ theorem frame_spec {context : scalar.host.pair.Context} {link : LinkDescriptor} 
       obtain ⟨w, made, line⟩ := ran line
       obtain ⟨m, wrote, line⟩ := ran line
       cases CardProof.same line
-      refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+      refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
       obtain ⟨x, rfl, shows⟩ := written_spec (row := m) stands' view (by rw [made, bind_ok]; exact wrote)
       exact ⟨x, rfl, shows⟩
-  obtain ⟨time, tick', data, rfl, rfl, rfl, rfl, rfl, line, shown⟩ := ends'
-  refine ⟨stands', end_, packet, ⟨?_, filled, end_ns_spec ends, ?_, data, fresh, ?_, ⟨?_, ?_, ?_, ?_, ?_⟩, shown⟩⟩
+  obtain ⟨away, time, tick', data, rfl, rfl, rfl, rfl, rfl, line, shown⟩ := ends'
+  refine ⟨away, stands', end_, packet, ⟨?_, filled, end_ns_spec ends, ?_, data, fresh, ?_, ⟨?_, ?_, ?_, ?_, ?_⟩, shown⟩⟩
   · rw [same, line, ← ctrl₁]; exact advanced
   · rw [onFrame, sent, Option.map_some, time, after, state, show conf _ s' = conf r₁ s' from cfg _, cfg₁, pace, rate, same]
   · rw [tick', tick, state]; rfl

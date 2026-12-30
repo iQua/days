@@ -133,18 +133,10 @@ theorem heard_pair {net : image.SimulationImage} {x : Rust} (still : Still net x
 /-- Without a record the search finds none. -/
 theorem unfound {sel : Option roce_selective.HostSelectiveRoceState} {flow : event.FlowId} (none' : Edges.Unrecorded sel flow) :
     scalar.selective.find_sender sel flow = ok none := by
-  cases sel with
-  | none => rfl
-  | some state =>
-    unfold scalar.selective.find_sender
-    dsimp only
-    obtain ⟨o, search⟩ := search_ends state flow
-    rw [search, bind_ok]
-    cases o with
-    | none => rfl
-    | some position =>
-      obtain ⟨t, at', named⟩ := position_flow search
-      exact absurd (Result.ok_injective named ▸ List.mem_map_of_mem (List.mem_of_getElem? at')) (none' _ rfl)
+  obtain ⟨o, search⟩ := record_search_ends sel flow
+  cases o with
+  | none => exact search
+  | some s => exact absurd none' (record_found search)
 
 /-- A RoCE sender of a reached state with cumulative feedback belongs to a Go-back-N pair of the image. -/
 theorem cumulative_pair {net : image.SimulationImage} {x : Rust} (still : Still net x) {slot : Nat} {h : image.HostState}

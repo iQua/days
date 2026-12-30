@@ -121,11 +121,11 @@ structure Reacts (g : FlowGeneratorState) (r : RoceGenerator) (s : RoceSelective
 
 /-- **The end of a reply and of a timeout.** The call has changed `r` to `r₁` and `s` to `s'`, and the controller of `r₁` to `d`. -/
 theorem reacted_spec {c d : DcqcnController} {a k : DcqcnAdvance} {bound by_ stop : U64} {tick : Option U64}
-    (stands : Stands g r s) (inv : SenderInv g r₁ s') (cursor : CursorLeMin s') (same : Applied { r with controller := c } r₁ s s')
+    {control : Option nscc.NsccSender} (stands : Stands g r s) (inv : SenderInv g r₁ s') (cursor : CursorLeMin s') (same : Applied { r with controller := c } r₁ s s')
     (rise : s.una_ord.val ≤ s'.una_ord.val)
     (acted : Acted r (ended r s) (finishes r s s') (cuts r s s' echo) bound a c d k)
-    (run : scalar.selective.settle g { r₁ with controller := d } s' by_ stop = ok (.Ok tick, g', r')) :
-    Stands g' r' s' ∧ r'.controller = d ∧
+    (run : scalar.selective.settle g { r₁ with controller := d } s' none by_ stop = ok (.Ok tick, g', r', control)) :
+    control = none ∧ Stands g' r' s' ∧ r'.controller = d ∧
       selectiveSenderState g' r' s' = settle (conf r s) (rate r') by_.val stop.val (applied g r s r₁ s') ∧
       Reacts g r s echo bound tick g' r' s' k := by
   obtain ⟨⟨u, w, sender⟩, ⟨_, _, _, _, _, _, _, _, _, sel⟩, sticks⟩ := same
@@ -145,13 +145,13 @@ theorem reacted_spec {c d : DcqcnController} {a k : DcqcnAdvance} {bound by_ sto
     rw [flat.2]
     rw [flat.1] at more
     exact stands.live (by omega) (Bool.eq_false_iff.mpr fun yes => by rw [sticks yes] at up; cases up)
-  obtain ⟨stands', after, timer, settled⟩ := Stands.settled inv' cursor
+  obtain ⟨rfl, stands', after, timer, settled⟩ := Stands.settled inv' cursor
     (acted.ready stands.ready cuts_mode pair rfl) sticks live run
   have here : r'.controller = d := by rw [settled.sender]
   have before : { selectiveSenderState g { r₁ with controller := d } s' with
       pacer := pacerOf s.exhausted g.next_emission r₁.pacer_armed } = applied g r s r₁ s' := by
     rw [show r₁.pacer_armed = r.pacer_armed by rw [sender]]; rfl
-  refine ⟨stands', here, ?_, ?_, ?_, ⟨?_, by rw [here]; exact fixed, ?_, by rw [sel]; exact ⟨rfl, rfl, rfl⟩, settled.departure⟩⟩
+  refine ⟨rfl, stands', here, ?_, ?_, ?_, ⟨?_, by rw [here]; exact fixed, ?_, by rw [sel]; exact ⟨rfl, rfl, rfl⟩, settled.departure⟩⟩
   · rw [after, cfg', before]
     simp only [rate, here]
   · rw [here, control_split g g' r r' s s' echo bound stands.ready]

@@ -9,7 +9,7 @@ import Proof.Fel.LiveWitness
 one: the shipped driver with an event queue of two sorted lists ([Instances.lean](../Fel/Instances.lean)), on an image
 without monitors and without notices to the stages of other ranks. Its lists `stage_joins` and `stage_streams` are empty (`image_tables`). A file about one image evaluates `started`, `loaded` and the calls of each step of the driver
 (`driver_step`), and states the few returns of `Checks`. `realized` then meets every premise of the theorems.
-[RenoRun.lean](RenoRun.lean), [RenoWhole.lean](RenoWhole.lean), [HpccRun.lean](HpccRun.lean) and [StagesSwiftRun.lean](StagesSwiftRun.lean) are such runs. -/
+[RenoRun.lean](RenoRun.lean), [RenoWhole.lean](RenoWhole.lean), [HpccRun.lean](HpccRun.lean), [StagesSwiftRun.lean](StagesSwiftRun.lean) and [NsccRun.lean](NsccRun.lean) are such runs. -/
 
 namespace DispatchProof.Accept
 
@@ -92,6 +92,30 @@ theorem Ran.stop {q : Pending} {x : State} {old : Children} {ts : Timers} {t : O
     (over : t.any (fun n => within im.stop_time_ns.val (some horizon.val) n.val) = false) : Ran (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon marks q x old ts [] q x :=
   ⟨.done ⟨t, peek, over⟩, by simp⟩
 
+/-- **One step of the driver**, from the returns of its calls. The driver retires the requested timers before inserting children. -/
+theorem Ran.advance {q popped mid out last : Pending} {x shown next final : State} {old children : Children} {ts requests : Timers} {t : Option U64}
+    {a : Raw} {node handler} {log : List (Visit L L State)}
+    (peek : fel.ScalarFutureEvents.peek_min_time_ns heap timers storage q = ok t)
+    (guard : t.any (fun n => within im.stop_time_ns.val (some horizon.val) n.val) = true)
+    (pop : fel.ScalarFutureEvents.pop_hot heap timers storage q = ok (.Ok (some a), popped))
+    (target : scalar.dispatch_target im.nodes.deref a = ok (.Ok (node, handler)))
+    (dispatch : scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.dispatch_into (HPCC := HPCC) (SPRAY := SPRAY) (SWIFT := SWIFT) (TRIM_OR_DEPARTURE := TRIM) x node handler a old =
+      ok (.Ok (), shown, children))
+    (take : scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.take_timers_into (HPCC := HPCC) (SPRAY := SPRAY) (SWIFT := SWIFT) (TRIM_OR_DEPARTURE := TRIM) shown ts = ok (next, requests))
+    (remove : Retirements (containers marks) popped requests.val mid)
+    (insert : drained mid children.val = ok out) (small : records mid + children.val.length ≤ 100)
+    (rest : Ran (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon marks out next children requests log last final) :
+    Ran (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon marks q x old ts (⟨q, mid, shown, a, children⟩ :: log) last final := by
+  refine ⟨.step ⟨t, peek, guard⟩ pop target dispatch rfl take remove (drains insert) rest.1,
+    List.forall_mem_cons.mpr ⟨⟨fun layout view => ?_⟩, rest.2⟩⟩
+  cases mid with
+  | Radix => simp only [records] at small; omega
+  | Small s =>
+    cases view
+    have : s.heap.length + s.timers.length + children.val.length ≤ 100 := small
+    simp only [Layout.contents, Store.small, containers, Lists.store, id, List.length_append, List.length_map]
+    scalar_tac
+
 /-- **One step of the driver**, from the returns of its calls. The step retires no timer. -/
 theorem Ran.step {q popped out last : Pending} {x shown next final : State} {old children : Children} {ts requests : Timers} {t : Option U64}
     {a : Raw} {node handler} {log : List (Visit L L State)}
@@ -104,16 +128,8 @@ theorem Ran.step {q popped out last : Pending} {x shown next final : State} {old
     (take : scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.take_timers_into (HPCC := HPCC) (SPRAY := SPRAY) (SWIFT := SWIFT) (TRIM_OR_DEPARTURE := TRIM) shown ts = ok (next, requests))
     (none' : requests.val = []) (insert : drained popped children.val = ok out) (small : records popped + children.val.length ≤ 100)
     (rest : Ran (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon marks out next children requests log last final) :
-    Ran (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon marks q x old ts (⟨q, popped, shown, a, children⟩ :: log) last final := by
-  refine ⟨.step ⟨t, peek, guard⟩ pop target dispatch rfl take (by rw [none']; exact .nil _) (drains insert) rest.1,
-    List.forall_mem_cons.mpr ⟨⟨fun layout view => ?_⟩, rest.2⟩⟩
-  cases popped with
-  | Radix => simp only [records] at small; omega
-  | Small s =>
-    cases view
-    have : s.heap.length + s.timers.length + children.val.length ≤ 100 := small
-    simp only [Layout.contents, Store.small, containers, Lists.store, id, List.length_append, List.length_map]
-    scalar_tac
+    Ran (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon marks q x old ts (⟨q, popped, shown, a, children⟩ :: log) last final :=
+  .advance peek guard pop target dispatch take (by rw [none']; exact .nil _) insert small rest
 
 /-! ## The tables of the driver -/
 
@@ -350,30 +366,38 @@ abbrev targetOf : core.result.Result (image.NodeDescriptor × model.TransitionHa
 
 open Lean in
 /-- `driver_step b SWIFT HPCC ← a` evaluates the calls of the step of the driver that follows the step `a`, on the image `compiled` of the
-    open namespace. For a run with spraying, write `spraying` before the arrow. A step has the results `out` (the queue), `state`, `children` and `requests`. -/
-macro "driver_step " b:ident SWIFT:term:max HPCC:term:max sprays:(&" spraying")? " ← " a:ident : command => do
+    open namespace. Use `spraying` or `trimming` before the arrow for the corresponding driver flags. Use `retiring` when the step
+    supersedes a timeout. A step has the results `out` (the queue), `state`, `children` and `requests`. -/
+macro "driver_step " b:ident SWIFT:term:max HPCC:term:max sprays:(&" spraying")? trims:(&" trimming")? retires:(&" retiring")? " ← " a:ident : command => do
   let SPRAY ← if sprays.isSome then `(true) else `(false)
+  let TRIM ← if trims.isSome then `(true) else `(false)
   let old (s : Name) := mkIdent (a.getId ++ s)
   let new (s : Name) := mkIdent (b.getId ++ s)
   let (q, x, l, ts) := (old `out, old `state, old `children, old `requests)
   let (time, popped, event, target, node, handler, shown, taken) :=
     (new `time, new `popped, new `event, new `target, new `node, new `handler, new `shown, new `taken)
   let compiled := mkIdent `compiled
+  let retire ← if retires.isSome then
+      `(evaluation $(new `cleared) := scalar.retire_timers search.ops $(popped).2 $(new `requests).deref using
+          [$popped:ident, $(new `requests):ident, search, inBounds, List.findM?, Lists.same, EventProof.key, DaysExecutor.EventKey.mk.injEq]
+        literal $(new `rest) := $(new `cleared).2)
+    else
+      `(literal $(new `rest) := $(popped).2)
   `(evaluation $time := fel.ScalarFutureEvents.peek_min_time_ns heap timers Lists.storage $q using [$q:ident, heap, timers, Lists.storage, drain_lit]
     evaluation $popped := fel.ScalarFutureEvents.pop_hot heap timers Lists.storage $q using [$q:ident, heap, timers, Lists.storage, drain_lit]
     literal $event := eventOf $popped
     evaluation $target := scalar.dispatch_target ($compiled).nodes.deref $event using [$event:ident]
     literal $node := (targetOf $target).1
     literal $handler := (targetOf $target).2
-    evaluation $shown := scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.dispatch_into (HPCC := $HPCC) (SPRAY := $SPRAY) (SWIFT := $SWIFT) (TRIM_OR_DEPARTURE := false)
+    evaluation $shown := scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.dispatch_into (HPCC := $HPCC) (SPRAY := $SPRAY) (SWIFT := $SWIFT) (TRIM_OR_DEPARTURE := $TRIM)
       $x $node $handler $event $l using [$x:ident, $l:ident, $event:ident, $node:ident, $handler:ident]
     literal $(new `after) := $(shown).2.1
     literal $(new `children) := $(shown).2.2
-    evaluation $taken := scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.take_timers_into (HPCC := $HPCC) (SPRAY := $SPRAY) (SWIFT := $SWIFT) (TRIM_OR_DEPARTURE := false)
+    evaluation $taken := scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.take_timers_into (HPCC := $HPCC) (SPRAY := $SPRAY) (SWIFT := $SWIFT) (TRIM_OR_DEPARTURE := $TRIM)
       $(new `after) $ts using [$(new `after):ident, $ts:ident]
     literal $(new `state) := $(taken).1
     literal $(new `requests) := $(taken).2
-    literal $(new `rest) := $(popped).2
+    $retire:command
     evaluation $(new `out) := drained $(new `rest) $(new `children).val using
       [drained, added, $(new `rest):ident, $(new `children):ident, heap, timers, Lists.storage, drain_lit, place_cons, place_nil, Lists.same, Lists.copy])
 

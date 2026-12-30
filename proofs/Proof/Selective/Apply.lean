@@ -507,14 +507,18 @@ theorem applyNack_repair (sent : a.targetOrd < x.highOrd) (psn : a.targetPsn = p
 
 end
 
-/-- **`apply_selective_nack` is `applyNack`.** -/
+/-- **`apply_selective_nack` is `applyNack`.** The update names the packet, and says whether it now waits for a repair and did not
+before. -/
 theorem nack_applied {g r s} {hdr : RoceSelectiveNackHeader} {now : U64} {u : SelectiveNackUpdate} {r1 s1} (ack : Nat)
     (h : SenderInv g r s) (cursor : CursorLeMin s)
     (run : apply_selective_nack r s hdr.acknowledgment now = ok (.Ok (some u), r1, s1)) :
     (applyNack (selectiveConfig r s ack) now.val (nackOf r hdr) (selectiveSenderState g r s)).map onClock =
       some (applied g r s r1 s1, ⟨u.superseded_deadline_ns.map UScalar.val, u.armed_deadline_ns.map UScalar.val⟩) ∧
     SenderInv g r1 s1 ∧ CursorLeMin s1 ∧ Applied r r1 s s1 ∧ s1.una_ord = s.una_ord ∧
-      u.exhausted_now = (!SelectiveProof.ended r s && SelectiveProof.ended r s1) := by
+      u.exhausted_now = (!SelectiveProof.ended r s && SelectiveProof.ended r s1) ∧
+        u.target_ord.val = (nackOf r hdr).targetOrd ∧ (u.scheduled_repair = true ↔
+          mem (nackOf r hdr).targetOrd (selectiveSenderState g r1 s1).pendingRepairs = true ∧
+            mem (nackOf r hdr).targetOrd (selectiveSenderState g r s).pendingRepairs = false) := by
   have mtu : 0 < r.pacer.mtu_bytes.val := h.1
   unfold apply_selective_nack at run
   by_cases far : hdr.acknowledgment ≥ r.pacer.total_bytes
@@ -538,21 +542,24 @@ theorem nack_applied {g r s} {hdr : RoceSelectiveNackHeader} {now : U64} {u : Se
   have a : nackOf r hdr = ⟨target.val, target.val * r.pacer.mtu_bytes.val, hdr.ce_echo⟩ := by
     rw [vrem] at whole
     simp only [nackOf, vdiv, Nat.div_mul_cancel (Nat.dvd_of_mod_eq_zero whole)]
-  rw [a]
+  simp only [a]
   -- The calls that change nothing.
-  have still : ∀ {t : U64}, known (selectiveConfig r s ack) ⟨target.val, target.val * r.pacer.mtu_bytes.val, hdr.ce_echo⟩
+  have still : known (selectiveConfig r s ack) ⟨target.val, target.val * r.pacer.mtu_bytes.val, hdr.ce_echo⟩
         (selectiveSenderState g r s) = true →
-      ok (core.result.Result.Ok (E := Unit) (some (SelectiveNackUpdate.mk t false false none none)), r, s) =
+      ok (core.result.Result.Ok (E := Unit) (some (SelectiveNackUpdate.mk target false false none none)), r, s) =
         ok (.Ok (some u), r1, s1) →
       (applyNack (selectiveConfig r s ack) now.val ⟨target.val, target.val * r.pacer.mtu_bytes.val, hdr.ce_echo⟩
           (selectiveSenderState g r s)).map onClock =
         some (applied g r s r1 s1, ⟨u.superseded_deadline_ns.map UScalar.val, u.armed_deadline_ns.map UScalar.val⟩) ∧
       SenderInv g r1 s1 ∧ CursorLeMin s1 ∧ Applied r r1 s s1 ∧ s1.una_ord = s.una_ord ∧
-        u.exhausted_now = (!SelectiveProof.ended r s && SelectiveProof.ended r s1) := by
-    intro t why run
+        u.exhausted_now = (!SelectiveProof.ended r s && SelectiveProof.ended r s1) ∧ u.target_ord.val = target.val ∧
+        (u.scheduled_repair = true ↔ mem target.val (selectiveSenderState g r1 s1).pendingRepairs = true ∧
+          mem target.val (selectiveSenderState g r s).pendingRepairs = false) := by
+    intro why run
     simp only [ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq, Option.some.injEq] at run
     obtain ⟨rfl, rfl, rfl⟩ := run
-    exact ⟨by rw [applyNack_still sent rfl why, Option.map_some, stored_clock]; rfl, h, cursor, .refl _ _, rfl, by simp⟩
+    exact ⟨by rw [applyNack_still sent rfl why, Option.map_some, stored_clock]; rfl, h, cursor, .refl _ _, rfl, by simp, rfl, by
+      cases mem target.val (selectiveSenderState g r s).pendingRepairs <;> simp⟩
   by_cases ended : s.exhausted = true
   · rw [ite_eq_left ended] at run
     exact still (by simp [known, selectiveSenderState, ended]) run
@@ -598,7 +605,7 @@ theorem nack_applied {g r s} {hdr : RoceSelectiveNackHeader} {now : U64} {u : Se
         core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at peeled
     | some i =>
     exact fits sum (by simp)
-  obtain ⟨u', r', s', run', inv, cur, una, high, acked, repairs, ⟨-, sched, live⟩, sup, d, m, n, e, i, arm, dead,
+  obtain ⟨u', r', s', run', inv, cur, una, high, acked, repairs, ⟨named'', sched, live⟩, sup, d, m, n, e, i, arm, dead,
       rfl, rfl, gen⟩ :=
     apply_selective_nack_schedule h cursor target now (Bool.eq_false_iff.mpr ended) above sent
       (Bool.eq_false_iff.mpr known') (Bool.eq_false_iff.mpr queued) genFit
@@ -607,7 +614,14 @@ theorem nack_applied {g r s} {hdr : RoceSelectiveNackHeader} {now : U64} {u : Se
   obtain ⟨rfl, rfl, rfl⟩ := same
   have ends : s.exhausted = false := Bool.eq_false_iff.mpr ended
   refine ⟨?_, inv, cur, ⟨⟨_, _, rfl⟩, ⟨_, _, _, _, _, _, _, _, _, rfl⟩, fun yes => absurd yes ended⟩, una, by
-    simp [SelectiveProof.ended, live, ends]⟩
+    simp [SelectiveProof.ended, live, ends], by rw [named''], ?_⟩
+  rotate_left
+  · have now_ : mem target.val (sliceSet m s.una_ord.val s.high_ord.val) = true := by
+      dsimp only at repairs
+      rw [repairs, mem_insertOrd]
+      simp
+    simp only [sched, true_iff]
+    exact ⟨now_, Bool.eq_false_iff.mpr queued⟩
   rw [applyNack_repair sent rfl fresh]
   have clock : u'.superseded_deadline_ns.map UScalar.val = (selectiveSenderState g r s).activeTimer.map (·.deadlineNs) := by
     rw [sup]; exact clock_of

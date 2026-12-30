@@ -9,7 +9,7 @@
 //! pair's receiver state. Words `4..=6` stay zero for the TCP receive-range compaction pass.
 
 pub(crate) use crate::kernel_modules::{
-    MECHANISM_CREDIT, MECHANISM_HPCC, MECHANISM_MARK_AT_DEPARTURE, MECHANISM_PLB,
+    MECHANISM_CREDIT, MECHANISM_HPCC, MECHANISM_MARK_AT_DEPARTURE, MECHANISM_NSCC, MECHANISM_PLB,
     MECHANISM_ROCE_SELECTIVE, MECHANISM_SPRAY, MECHANISM_SWIFT, MECHANISM_TCP_SACK, MECHANISM_TRIM,
 };
 use crate::tcp::{TcpCubic, TcpReno};
@@ -28,8 +28,6 @@ pub(crate) const MECHANISM_STAGES: u64 = 16;
 pub(crate) const MECHANISM_ECN: u64 = 32;
 /// DCTCP observes every advancing ACK, including on a path with no marking queue.
 pub(crate) const MECHANISM_DCTCP: u64 = 128;
-/// A queue pair has the controller NSCC.
-pub(crate) const MECHANISM_NSCC: u64 = 8192;
 /// The round kernel reported by both device backends. The mechanisms kernel has
 /// separate builds for PFC and credit, which cannot occur in the same image.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -84,6 +82,9 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
         }
         if state.roce_selective.is_some() {
             flags |= MECHANISM_ROCE | MECHANISM_ROCE_SELECTIVE;
+            if state.nscc().is_some() {
+                flags |= MECHANISM_NSCC;
+            }
         }
         if state.swift_receivers.is_some() {
             flags |= MECHANISM_SWIFT;
@@ -214,6 +215,7 @@ const STAGE_NOTIFY_PACKET: u64 = 11;
 const CREDIT_RETURN_PACKET: u64 = 12;
 const ROCE_SELECTIVE_ACK_PACKET: u64 = 13;
 const ROCE_SELECTIVE_NACK_PACKET: u64 = 14;
+const ROCE_NSCC_ACK_PACKET: u64 = 26;
 const SWIFT_DATA_PACKET: u64 = 15;
 const SWIFT_ACK_PACKET: u64 = 16;
 const SWIFT_NACK_PACKET: u64 = 17;
@@ -466,6 +468,7 @@ fn scan_uploaded_plan(plan: &UploadedPlan<'_>) -> Result<Option<PlainKernelRefus
                 | CREDIT_RETURN_PACKET
                 | ROCE_SELECTIVE_ACK_PACKET
                 | ROCE_SELECTIVE_NACK_PACKET
+                | ROCE_NSCC_ACK_PACKET
                 | SWIFT_DATA_PACKET
                 | SWIFT_ACK_PACKET
                 | SWIFT_NACK_PACKET
@@ -848,11 +851,11 @@ pub(crate) fn decode_roce_generator(
     }
     let mut controller = roce.controller;
     decode_dcqcn_controller(row, &mut controller)?;
-    // A fixed-rate pair must retain its initial controller state.
-    if roce.congestion_control == crate::RoceCongestionControl::None
+    // Fixed-rate and NSCC pairs must retain their initial DCQCN state.
+    if roce.congestion_control != crate::RoceCongestionControl::Dcqcn
         && controller != roce.controller
     {
-        return Err("RoCE row without congestion control changed its controller");
+        return Err("RoCE row without DCQCN changed its DCQCN controller");
     }
     roce.controller = controller;
     roce.next_psn = row[G_ROCE_NEXT_PSN];
@@ -1017,35 +1020,16 @@ pub(crate) fn decode_roce_receiver(
 
 /// Words of the RoCE region: one record per GBN receiver plus selective receiver/sender records.
 pub(crate) fn roce_region_words(image: &SimulationImage) -> usize {
-    let gbn: usize = image
-        .host_states
-        .iter()
-        .filter_map(|state| state.roce_receivers.as_deref())
-        .map(|receivers| receivers.len() * ROCE_RECEIVER_WORDS)
-        .sum();
-    let selective: usize = image
-        .host_states
-        .iter()
-        .filter_map(|state| state.roce_selective.as_deref())
-        .map(|sel| {
-            let rx: usize = sel
-                .receivers
-                .iter()
-                .map(|r| ROCE_SELECTIVE_RX_HEADER_WORDS + r.received.len())
-                .sum();
-            let tx: usize = sel
-                .senders
-                .iter()
-                .map(|s| ROCE_SELECTIVE_TX_HEADER_WORDS + s.acked.len() + s.pending_repairs.len())
-                .sum();
-            rx + tx
-        })
-        .sum();
-    gbn + selective
+    crate::device_sizing::roce_region_words(image).expect("RoCE region sized before packing")
 }
+
+// SRX_WORDS holds the ring length in the low half. A tagged receiver has one
+// additional word after its ring. TCP compaction still sees zeros in row[3..7].
+const SRX_NSCC: u64 = 1 << 32;
 
 fn encode_roce_selective_receiver(
     receiver: &crate::RoceSelectiveReceiverState,
+    nscc: bool,
     record: &mut [u64],
 ) {
     let w = receiver.received.len();
@@ -1053,7 +1037,7 @@ fn encode_roce_selective_receiver(
     record[SRX_MTU] = receiver.mtu_bytes;
     record[SRX_ACK_SIZE] = receiver.ack_size_bytes;
     record[SRX_REORDER] = u64::from(receiver.reorder_packets);
-    record[SRX_WORDS] = w as u64;
+    record[SRX_WORDS] = w as u64 | if nscc { SRX_NSCC } else { 0 };
     record[SRX_EXPECTED_PSN] = receiver.expected_psn;
     record[SRX_EXPECTED_ORD] = receiver.expected_ord;
     record[SRX_HIGH_ORD] = receiver.high_ord;
@@ -1064,6 +1048,7 @@ fn encode_roce_selective_receiver(
 fn decode_roce_selective_receiver(
     record: &[u64],
     receiver: &mut crate::RoceSelectiveReceiverState,
+    nscc: bool,
 ) -> Result<(), &'static str> {
     let w = receiver.received.len();
     if record.len() < ROCE_SELECTIVE_RX_HEADER_WORDS + w {
@@ -1073,7 +1058,7 @@ fn decode_roce_selective_receiver(
         || record[SRX_MTU] != receiver.mtu_bytes
         || record[SRX_ACK_SIZE] != receiver.ack_size_bytes
         || record[SRX_REORDER] != u64::from(receiver.reorder_packets)
-        || record[SRX_WORDS] != w as u64
+        || record[SRX_WORDS] != (w as u64 | if nscc { SRX_NSCC } else { 0 })
     {
         return Err("selective RoCE receiver changed immutable configuration");
     }
@@ -1154,6 +1139,81 @@ fn decode_roce_selective_sender(
     Ok(())
 }
 
+// An NSCC sender follows the two selective rings. Keep this layout in sync
+// with kernels/nscc_state.inc, including the two's-complement inflight word.
+fn nscc_config_words(c: crate::nscc::NsccConfig) -> [u64; 9] {
+    [
+        c.link_bps,
+        c.mtu_bytes,
+        c.base_rtt_ns,
+        c.target_ns,
+        c.qa_threshold_ns,
+        c.bdp_bytes,
+        c.fair_increase,
+        c.proportional_q16,
+        c.eta_bytes,
+    ]
+}
+
+fn encode_nscc(tx: &crate::nscc::NsccSender, row: &mut [u64]) {
+    row[..9].copy_from_slice(&nscc_config_words(tx.config));
+    let s = tx.state;
+    row[9..25].copy_from_slice(&[
+        s.cwnd,
+        s.inflight as u64,
+        s.base_rtt_ns,
+        s.max_wnd,
+        s.achieved_bytes,
+        s.received_bytes,
+        s.fi_count,
+        s.qa_end_ns,
+        s.bytes_to_ignore,
+        s.bytes_ignored,
+        s.inc_bytes,
+        s.last_adjust_ns,
+        s.last_dec_ns,
+        s.avg_delay_q16,
+        s.prev_rcvd_units,
+        u64::from(s.trigger_qa) | (u64::from(s.increase_mode) << 1),
+    ]);
+    let (once, often) = row[25..].split_at_mut(tx.resent.len());
+    once.copy_from_slice(&tx.resent);
+    often.copy_from_slice(&tx.resent_often);
+}
+
+fn decode_nscc(tx: &mut crate::nscc::NsccSender, row: &[u64]) -> Result<(), &'static str> {
+    if row[..9] != nscc_config_words(tx.config) || row[24] > 3 {
+        return Err("NSCC configuration or flags changed unexpectedly");
+    }
+    let s = &row[9..25];
+    tx.state = crate::nscc::NsccState {
+        cwnd: s[0],
+        inflight: s[1] as i64,
+        base_rtt_ns: s[2],
+        max_wnd: s[3],
+        achieved_bytes: s[4],
+        received_bytes: s[5],
+        fi_count: s[6],
+        qa_end_ns: s[7],
+        bytes_to_ignore: s[8],
+        bytes_ignored: s[9],
+        inc_bytes: s[10],
+        last_adjust_ns: s[11],
+        last_dec_ns: s[12],
+        avg_delay_q16: s[13],
+        prev_rcvd_units: s[14],
+        trigger_qa: s[15] & 1 != 0,
+        increase_mode: s[15] & 2 != 0,
+    };
+    let (once, often) = row[25..].split_at(tx.resent.len());
+    if often.iter().zip(once).any(|(&more, &any)| more & !any != 0) {
+        return Err("NSCC resend rings disagree");
+    }
+    tx.resent.copy_from_slice(once);
+    tx.resent_often.copy_from_slice(often);
+    Ok(())
+}
+
 /// Appends the RoCE region (GBN receivers, then selective receivers, then selective senders) to
 /// `tcp_state` and installs each flow's pointers in the receiver plane at `receiver_offset`.
 pub(crate) fn append_roce_region(
@@ -1182,25 +1242,36 @@ pub(crate) fn append_roce_region(
         roce_receiver_row(record, &mut tcp_state[row..row + PLAN_TCP_RECEIVER_WORDS]);
         record += ROCE_RECEIVER_WORDS;
     }
-    for receiver in image
+    for (sel, receiver) in image
         .host_states
         .iter()
         .filter_map(|state| state.roce_selective.as_deref())
-        .flat_map(|sel| sel.receivers.iter())
+        .flat_map(|sel| sel.receivers.iter().map(move |row| (sel, row)))
     {
         let len = ROCE_SELECTIVE_RX_HEADER_WORDS + receiver.received.len();
-        encode_roce_selective_receiver(receiver, &mut tcp_state[record..record + len]);
+        let received = sel
+            .nscc()
+            .and_then(|table| table.received.get(&receiver.flow));
+        encode_roce_selective_receiver(
+            receiver,
+            received.is_some(),
+            &mut tcp_state[record..record + len],
+        );
         let row = receiver_offset + (receiver.flow.0 as usize) * PLAN_TCP_RECEIVER_WORDS;
         tcp_state[row..row + PLAN_TCP_RECEIVER_WORDS].fill(0);
         tcp_state[row] = ROCE_SELECTIVE_RECEIVER_MARKER;
         tcp_state[row + 1] = record as u64;
         record += len;
+        if let Some(bytes) = received {
+            tcp_state[record] = *bytes;
+            record += 1;
+        }
     }
-    for sender in image
+    for (sel, sender) in image
         .host_states
         .iter()
         .filter_map(|state| state.roce_selective.as_deref())
-        .flat_map(|sel| sel.senders.iter())
+        .flat_map(|sel| sel.senders.iter().map(move |row| (sel, row)))
     {
         let len =
             ROCE_SELECTIVE_TX_HEADER_WORDS + sender.acked.len() + sender.pending_repairs.len();
@@ -1209,6 +1280,11 @@ pub(crate) fn append_roce_region(
         debug_assert_eq!(tcp_state[row], ROCE_SELECTIVE_RECEIVER_MARKER);
         tcp_state[row + 2] = record as u64;
         record += len;
+        if let Some(tx) = sel.nscc().and_then(|table| table.senders.get(&sender.flow)) {
+            let len = crate::device_sizing::nscc_sender_words(tx);
+            encode_nscc(tx, &mut tcp_state[record..record + len]);
+            record += len;
+        }
     }
     debug_assert_eq!(record, region + words);
     Some(region)
@@ -1258,30 +1334,59 @@ pub(crate) fn decode_roce_receivers(
         decode_roce_receiver(words, receiver)?;
         record += ROCE_RECEIVER_WORDS;
     }
-    for receiver in host_states
+    for sel in host_states
         .iter_mut()
         .filter_map(|state| state.roce_selective.as_deref_mut())
-        .flat_map(|sel| sel.receivers.iter_mut())
     {
-        let len = ROCE_SELECTIVE_RX_HEADER_WORDS + receiver.received.len();
-        let words = region
-            .get(record..record + len)
-            .ok_or("RoCE region is shorter than its selective receivers")?;
-        decode_roce_selective_receiver(words, receiver)?;
-        record += len;
+        let (rows, mut nscc) = sel.parts_mut();
+        for receiver in rows.receivers.iter_mut() {
+            let len = ROCE_SELECTIVE_RX_HEADER_WORDS + receiver.received.len();
+            let words = region
+                .get(record..record + len)
+                .ok_or("RoCE region is shorter than its selective receivers")?;
+            decode_roce_selective_receiver(
+                words,
+                receiver,
+                nscc.as_ref()
+                    .is_some_and(|n| n.received.contains_key(&receiver.flow)),
+            )?;
+            record += len;
+            if let Some(bytes) = nscc
+                .as_mut()
+                .and_then(|table| table.received.get_mut(&receiver.flow))
+            {
+                *bytes = *region
+                    .get(record)
+                    .ok_or("missing NSCC received byte count")?;
+                record += 1;
+            }
+        }
     }
-    for sender in host_states
+    for sel in host_states
         .iter_mut()
         .filter_map(|state| state.roce_selective.as_deref_mut())
-        .flat_map(|sel| sel.senders.iter_mut())
     {
-        let len =
-            ROCE_SELECTIVE_TX_HEADER_WORDS + sender.acked.len() + sender.pending_repairs.len();
-        let words = region
-            .get(record..record + len)
-            .ok_or("RoCE region is shorter than its selective senders")?;
-        decode_roce_selective_sender(words, sender)?;
-        record += len;
+        let (rows, mut nscc) = sel.parts_mut();
+        for sender in rows.senders.iter_mut() {
+            let len =
+                ROCE_SELECTIVE_TX_HEADER_WORDS + sender.acked.len() + sender.pending_repairs.len();
+            let words = region
+                .get(record..record + len)
+                .ok_or("RoCE region is shorter than its selective senders")?;
+            decode_roce_selective_sender(words, sender)?;
+            record += len;
+            if let Some(tx) = nscc
+                .as_mut()
+                .and_then(|table| table.senders.get_mut(&sender.flow))
+            {
+                let len = crate::device_sizing::nscc_sender_words(tx);
+                let words = region
+                    .get(record..record + len)
+                    .ok_or("truncated NSCC sender")?;
+                decode_nscc(tx, words)?;
+                record += len;
+            }
+        }
     }
     Ok(())
 }
@@ -2528,7 +2633,7 @@ mod tests {
         use crate::EventKind::{PacketArrival, RemoteArrival};
         use crate::device_event_record::StoredEventClass::{Channel, Generator};
         // Packet kinds for PFC, RoCE data and feedback, RoCE pacing and credit return.
-        for kind in [4_u64, 7, 8, 9, 10, 12] {
+        for kind in [4_u64, 7, 8, 9, 10, 12, 26] {
             for flag in [0, T_ECN] {
                 let packet_kind = kind | flag;
                 let expect =
@@ -3059,8 +3164,101 @@ mod tests {
         let mut decoded = nocc;
         assert_eq!(
             decode_roce_generator(&moved, &mut decoded),
-            Err("RoCE row without congestion control changed its controller")
+            Err("RoCE row without DCQCN changed its DCQCN controller")
         );
+    }
+
+    #[test]
+    fn nscc_pacing_and_state_round_trip() {
+        use crate::roce_selective::{HostSelectiveRoceState, NsccHost, SelectiveRows};
+        let mut pair = crate::RoceGenerator {
+            controller: crate::DcqcnController::fixed_rate(100_000_000_000),
+            window_bytes: 0,
+            variable_window: false,
+            congestion_control: crate::RoceCongestionControl::Nscc,
+            ..roce_generator()
+        };
+        let mut row = [0; 43];
+        row[6] = pair.pacing_timer_payload.0;
+        encode_roce_generator(&pair, &mut row);
+        assert_eq!(row[G_ROCE_CONGESTION_CONTROL], 2);
+        decode_roce_generator(&row, &mut pair).unwrap();
+        let mut changed = pair;
+        changed.controller.on_feedback(1);
+        encode_roce_generator(&changed, &mut row);
+        assert!(decode_roce_generator(&row, &mut pair).is_err());
+        let id = FlowId(0);
+        let mut tx = host(Vec::new());
+        let mut rx = host(Vec::new());
+        let cfg =
+            crate::nscc::NsccConfig::new(100_000_000_000, 4000, 12000, 9000, u64::MAX).unwrap();
+        let mut c = crate::nscc::NsccSender::new(id, cfg, 1000, 128);
+        c.state.inflight = -96;
+        c.state.increase_mode = true;
+        c.state.trigger_qa = true;
+        c.resent[1] = 1;
+        c.resent_often[1] = 1;
+        let mut table = NsccHost::default();
+        table.senders.insert(id, c);
+        let rows = SelectiveRows {
+            senders: Box::new([crate::RoceSelectiveSenderState::new(id, 128, 7)]),
+            ..Default::default()
+        };
+        tx.roce_selective = Some(Box::new(HostSelectiveRoceState::new(rows, Some(table))));
+        let mut table = NsccHost::default();
+        table.received.insert(id, 4000);
+        let rows = SelectiveRows {
+            receivers: Box::new([crate::RoceSelectiveReceiverState::new(
+                id, 9000, 4000, 128, 64,
+            )]),
+            ..Default::default()
+        };
+        rx.roce_selective = Some(Box::new(HostSelectiveRoceState::new(rows, Some(table))));
+        for endpoint in [&tx, &rx] {
+            assert_eq!(
+                mechanism_flags(&image(vec![endpoint.clone()], vec![])),
+                MECHANISM_ROCE | MECHANISM_ROCE_SELECTIVE | MECHANISM_NSCC
+            );
+        }
+        let im = image(vec![tx, rx], vec![]);
+        let mut words = vec![0; PLAN_TCP_RECEIVER_WORDS];
+        let start = append_roce_region(&im, 0, &mut words).unwrap();
+        let region = &mut words[start..];
+        assert_eq!(region.len(), 8 + 2 + 1 + 12 + 4 + 9 + 16 + 4);
+        assert_eq!(
+            region.len(),
+            crate::device_sizing::roce_region_words(&im).unwrap()
+        );
+        let mut hosts = im.host_states.clone();
+        let table = hosts[0]
+            .roce_selective
+            .as_mut()
+            .unwrap()
+            .parts_mut()
+            .1
+            .unwrap();
+        table
+            .senders
+            .insert(id, crate::nscc::NsccSender::new(id, cfg, 0, 128));
+        hosts[1]
+            .roce_selective
+            .as_mut()
+            .unwrap()
+            .parts_mut()
+            .1
+            .unwrap()
+            .received
+            .insert(id, 0);
+        decode_roce_receivers(region, &mut hosts).unwrap();
+        assert_eq!(hosts, im.host_states);
+        let control = 8 + 2 + 1 + 12 + 4;
+        for word in [4, control, control + 9 + 15] {
+            region[word] ^= 8;
+            assert!(decode_roce_receivers(region, &mut hosts).is_err());
+            region[word] ^= 8;
+        }
+        assert!(decode_roce_receivers(&region[..region.len() - 1], &mut hosts).is_err());
+        assert_eq!(&words[3..7], &[0; 4]);
     }
 
     #[test]

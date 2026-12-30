@@ -233,12 +233,17 @@ theorem Hands.gives {kept : Option event.PayloadId} {bs : List Raw} {fs : List M
 
 /-! ## The step -/
 
+/-- A host may stamp the serving packet in the Swift dispatcher. In the
+    common dispatcher only an NSCC ACK can change. -/
+def MayStamp (swift : Bool) (x : State) (q : Nat) : Prop :=
+  swift = true ∨ ∃ e, packets x q = some e ∧ HostArm.nsccAck true e.descriptor.kind = true
+
 /-- **What step 3 says about one call**: `Twin`, for the packet that the event brings. Only the end of a transmission takes another packet out of the serial
-    table. A start may change the header of a packet that waited at the LP: a host in a run with Swift writes the time into it, also if the host has built the packet in
+    table. A start may change the header of a packet that waited at the LP: a host writes the time of a Swift packet or an NSCC ACK, also if the host has built the packet in
     this call, and a switch may set its congestion bit. Then both engines have the same header. -/
 def Handled (F : Bool) (left : Nat → Prop) (n : Node) (a : Event) (g l g' l' : State) : Prop := ∃ A : Owned, Twin n A (g, l) g' l' ∧ (∀ q, ¬A.busy q) ∧
   (∀ q, A q ↔ Brings left a ∧ q = a.payload) ∧ (∀ q, A.first q → A q ∧ a.kind ≠ .remoteArrival) ∧ (∀ q, A.ends q → a.kind = .txComplete ∧ q = a.payload) ∧
-  ∀ q, A.stamped q → a.kind = .txReady ∧ ((q ∈ waiting l ∨ q ∈ queued l) ∨ packets g q = none) ∧ (n.kind = .Host → F = true ∧ serves g' n q ≠ 0) ∧
+  ∀ q, A.stamped q → a.kind = .txReady ∧ ((q ∈ waiting l ∨ q ∈ queued l) ∨ packets g q = none) ∧ (n.kind = .Host → MayStamp F g' q ∧ serves g' n q ≠ 0) ∧
     ∀ x y, packets g' q = some x → packets l' q = some y → y.descriptor = x.descriptor
 
 /-- **What a serial step says about its event**, for LP `n`. -/
@@ -251,8 +256,8 @@ structure Passes (F : Bool) (left : Nat → Prop) (n : Node) (s : Step) : Prop w
   ends : s.parent.kind = .TxComplete → serves s.called n s.parent.payload.val = 0
   /-- A packet whose transmission starts is stored. -/
   starts : ∀ q, serves s.before n q = 0 → serves s.called n q ≠ 0 → packets s.called q ≠ none
-  /-- In a run with Swift nobody transmits a packet that waits at a host and leaves it in this call. -/
-  alone : F = true → n.kind = .Host → s.parent.kind = .TxReady → ∀ q ∈ lines s.before n, serves s.called n q ≠ 0 → ∀ k ∈ s.before.image.nodes.val, serves s.before k q = 0
+  /-- Nobody transmits a packet that waits at a host and may get a time in this call. -/
+  alone : n.kind = .Host → s.parent.kind = .TxReady → ∀ q ∈ lines s.before n, MayStamp F s.called q → serves s.called n q ≠ 0 → ∀ k ∈ s.before.image.nodes.val, serves s.before k q = 0
   /-- A start at a switch changes the header of a waiting packet at most in the congestion bit. -/
   marks : n.kind = .Switch → s.parent.kind = .TxReady → ∀ q ∈ lines s.before n, ∀ x₀ x, packets s.before q = some x₀ → packets s.called q = some x → Near x.descriptor x₀.descriptor
   /-- The LP replaces its own timers. -/
@@ -583,7 +588,7 @@ theorem others {k : Node} (mem : k ∈ s.before.image.nodes.val) (ne : k ≠ n) 
     rw [none', ← eq, here] at count
     exact busy q own y here count
   · intro y here
-    obtain ⟨due, from', swift, _⟩ := stamped q new
+    obtain ⟨due, from', writes, _⟩ := stamped q new
     -- The packet is at `n`. So another worker has it only while it transmits it.
     have busy' : y.resident.transmitters ≠ 0 := fun zero => by
       obtain ⟨t, is', at'⟩ := O.whole.reason k mem q ⟨y, here, zero⟩
@@ -597,7 +602,7 @@ theorem others {k : Node} (mem : k ∈ s.before.image.nodes.val) (ne : k ≠ n) 
     | Switch => exact O.passes.marks host (kind_injective due) q waits x₀ x₁ was now
     | Host =>
       have zero := O.whole.counts k mem q
-      rw [O.passes.alone (swift host).1 host (kind_injective due) q waits (swift host).2 k mem, here] at zero
+      rw [O.passes.alone host (kind_injective due) q waits (writes host).1 (writes host).2 k mem, here] at zero
       exact absurd zero busy'
 
 /-- A pinned packet stays the same in the serial engine. -/

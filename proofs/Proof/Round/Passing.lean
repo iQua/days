@@ -67,7 +67,7 @@ omit member owner in
 theorem Shipped.started : Starts r.image (HostArm.wakeChoice r.port) f.node s.parent f.input f.result := E.lawful.starts T.called.returned.called.1
 
 /-- **What the step says about its event.** `alone` comes from `Shipped.alone`. `control` comes from `Shipped.unrouted`, and `marks` from `starts_marks`. -/
-theorem Shipped.passes (alone : SWIFT = true → n.kind = .Host → s.parent.kind = .TxReady → ∀ q ∈ lines s.before n, serves s.called n q ≠ 0 → ∀ k ∈ s.before.image.nodes.val, serves s.before k q = 0)
+theorem Shipped.passes (alone : n.kind = .Host → s.parent.kind = .TxReady → ∀ q ∈ lines s.before n, MayStamp SWIFT s.called q → serves s.called n q ≠ 0 → ∀ k ∈ s.before.image.nodes.val, serves s.before k q = 0)
     (control : r.SPRAY = true → ∀ c ∈ s.sent, serves s.called n c.payload.val = 0 → picked s.called.spray c.payload.val = none)
     (marks : n.kind = .Switch → s.parent.kind = .TxReady → ∀ q x₀ x, packets s.before q = some x₀ → packets s.called q = some x → Near x.descriptor x₀.descriptor) : Passes SWIFT (Left r) n s := by
   have starts := E.started T

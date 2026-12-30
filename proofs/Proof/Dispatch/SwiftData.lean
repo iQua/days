@@ -124,7 +124,7 @@ theorem swift_received {node : event.NodeId} {count stop received next sourced r
       match out.reply with
       | none => next' = next
       | some f => f.id.val = idOf count.val node.val next.val ∧ next'.val = next.val + 1 ∧ f.ecn_marked = false ∧
-          kindOf f.kind = .feedback ∧ f.flow = packet.flow ∧ f.size_bytes = r.ack_size_bytes ∧ edgeOf f = none := by
+          kindOf f.kind = .feedback ∧ f.flow = packet.flow ∧ f.size_bytes = r.ack_size_bytes ∧ edgeOf f = none ∧ nsccAck true f.kind = false := by
   have run := swift_received_plain run
   obtain ⟨reply, ready, drain, token, record⟩ := out
   unfold scalar.swift.receive_data at run
@@ -165,7 +165,7 @@ theorem swift_received {node : event.NodeId} {count stop received next sourced r
     cases same run
     refine ⟨fixed, drains, ?_⟩
     unfold scalar.swift.feedback_packet at made
-    split at made <;> (cases same made; exact ⟨named, counter, rfl, rfl, rfl, size, rfl⟩)
+    split at made <;> (cases same made; exact ⟨named, counter, rfl, rfl, rfl, size, rfl, rfl⟩)
 
 /-- `on_data` is the receiver step of the Swift specification. -/
 theorem on_data_shared : RustSwift.swift.on_data = swift.on_data := by
@@ -618,8 +618,8 @@ theorem swift_data_arrival
     intro q is
     obtain ⟨reply, answer, rfl⟩ := Option.map_eq_some_iff.mp is
     rw [answer] at shape
-    obtain ⟨-, -, -, kind', flow', bytes, edge⟩ := shape
-    refine hears.answer_fits sized run there T.host stored (by rw [data]; rfl) kind' flow' (fun _ => by rw [data]; rfl) ?_ fun k is => nomatch edge.symm.trans is
+    obtain ⟨-, -, -, kind', flow', bytes, edge, plain⟩ := shape
+    refine hears.answer_fits sized run there T.host stored (by rw [data]; rfl) kind' flow' (fun _ => by rw [data]; rfl) ?_ (by rw [plain]; nofun) fun k is => nomatch edge.symm.trans is
     have mem : r' ∈ (receiversOf s₁).swift := by
       simp only [receiversOf, s₁, Option.map_some, Option.getD_some, Slice.set_val_eq]
       exact List.mem_of_getElem? (List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1)

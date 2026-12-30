@@ -233,7 +233,7 @@ def reached (start : Array Name) : MetaM (Array Name × Array Name) := do
     if n.isInternal || isMatcherCore env n || d.type.isSort then continue
     let some i := env.getModuleIdxFor? n | todo := d.value.getUsedConstants.toList ++ todo; continue
     let m := env.header.moduleNames[i.toNat]!
-    unless m == `Proof.Time.Funs || (`Proof.Time).isPrefixOf m && n.getString! == "read_discriminant" || m == `Proof.Time.FunsExternal do continue
+    unless timeFunctions m || (`Proof.Time).isPrefixOf m && n.getString! == "read_discriminant" || m == `Proof.Time.FunsExternal do continue
     if (n.toString.splitOn "CoreCloneClone").length != 1 || n == ``scalar.card.first_packet then continue
     let used := d.value.getUsedConstants
     if used.any fun m => m == ``Lean.Order.fix || (m matches .str _ "mutual") then
@@ -323,21 +323,27 @@ def stepwise (ls : Array (TSyntax `Lean.Parser.Tactic.simpLemma)) : TacticM Unit
   let (loops, others) ← reached start
   let env ← getEnv
   let models := (loops ++ others).filter fun n => (env.getModuleIdxFor? n).any fun i =>
-    env.header.moduleNames[i.toNat]! != `Proof.Time.Funs || (env.find? n).any (!·.type.isForall)
+    !timeFunctions env.header.moduleNames[i.toNat]! || (env.find? n).any (!·.type.isForall)
   let all := ls ++ (← models.mapM fun n => `(Lean.Parser.Tactic.simpLemma| $(mkIdent n):term))
   let some short ← liftMacroM (expandMacro? (← `(tactic| engine_ev [$all,*]))) | throwError "no macro"
   let some simp ← liftMacroM (expandMacro? short) | throwError "no macro"
   let { ctx, simprocs, .. } ← mkSimpContext simp (eraseLocal := false)
+  -- Each call sees the same literal tables. Keep their simplifications
+  -- for this evaluation only, under the same context and rules.
+  let cache ← IO.mkRef ({} : Simp.Cache)
   let (a, h) ← LocalCase.valueOf (known := [``scalar.card.first_packet]) (m := lhs) fun e => do
-    let (r, _) ← tryCatchRuntimeEx (do Meta.simp (← instantiateMVars e) ctx simprocs) fun f => throwError "{f.toMessageData}"
+    let (r, s) ← tryCatchRuntimeEx (do
+      Meta.simpCore (← instantiateMVars e) ctx simprocs (s := { cache := ← cache.get }))
+      fun f => throwError "{f.toMessageData}"
+    cache.set s.cache
     return (r.expr, ← r.getProof)
   unless ← isDefEq rhs (← mkAppM ``Result.ok #[a]) do throwError "another value: {a}"
   closeMainGoal `stepwise h
 
 set_option hygiene false in
 /-- What each table of the image `compiled` of the open namespace is. The image itself stays folded: the state has it. -/
-macro "image_tables" : command => `(
-theorem stop_is : compiled.stop_time_ns = 100000#u64 := rfl
+macro "image_tables_at " stop:term:max : command => `(
+theorem stop_is : compiled.stop_time_ns = $stop := rfl
 theorem nodes_is : compiled.nodes = vec nodes := rfl
 theorem hosts_is : compiled.host_states = vec hosts := rfl
 theorem switches_is : compiled.switch_states = vec switches := rfl
@@ -349,6 +355,8 @@ theorem events_is : compiled.initial_events = vec events := rfl
 theorem spray_is : compiled.spray = none := rfl
 theorem joins_is : compiled.stage_joins = vec [] := rfl
 theorem streams_is : compiled.stage_streams = slice [] := rfl)
+
+macro "image_tables" : command => `(image_tables_at 100000#u64)
 
 /-- The names of `image_tables`, and of the lists. -/
 def tables : Array Lean.Name := #[`stop_is, `nodes_is, `hosts_is, `switches_is, `flows_is, `packets_is, `links_is, `channels_is,

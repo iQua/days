@@ -16,7 +16,11 @@ pub(super) fn compile(
     if !observed {
         return compile_library(device, LibraryKind::Ordinary, flags);
     }
-    let source = include_str!(concat!(env!("OUT_DIR"), "/observed_metal_kernels.metal"));
+    let source = if flags & crate::kernel_modules::MECHANISM_NSCC != 0 {
+        include_str!(concat!(env!("OUT_DIR"), "/observed_metal_nscc.metal"))
+    } else {
+        include_str!(concat!(env!("OUT_DIR"), "/observed_metal_kernels.metal"))
+    };
     let prefix = mechanism_defines(flags);
     let active_source;
     let source = if prefix.is_empty() {

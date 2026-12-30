@@ -326,14 +326,15 @@ impl TransitionState<'_> {
         let FlowGeneratorKind::Roce(mut roce) = generator.kind else {
             return Err(unknown);
         };
-        let Some(selective) = selective::find_sender_mut(state.selective, flow) else {
+        let Some((pair, control)) = selective::find_sender_mut(state.selective, flow) else {
             return Err(unknown);
         };
         let waited = card::waits(generator);
         let Some(outcome) = selective::timeout(
             generator,
             &mut roce,
-            selective,
+            pair,
+            control,
             node.id,
             parent,
             flow,

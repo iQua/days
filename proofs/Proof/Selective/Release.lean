@@ -50,13 +50,25 @@ theorem empty_set {words : Slice U64} (inv : RingInv words 0 0) : sliceSet words
   rw [mem_sliceSet _ _ _ _ inv.1]
   simp [mem]
 
-/-- **A stage that starts makes its sender the sender of the specification that starts now.** -/
-theorem release_refines {host : event.NodeId} {now count due : U64} {child : Option scalar.ChildEmission} (kind : g.kind = .Roce r)
+/-- **A stage that starts makes its sender the sender of the specification that starts now.** The tables of selective recovery
+(`pairs`) are those of the host. The row of the pair keeps its recovery state; a pair with NSCC gets a new controller. -/
+theorem release_refines {host : event.NodeId} {now count due : U64} {pairs pairs' : Option HostSelectiveRoceState}
+    {child : Option scalar.ChildEmission} (kind : g.kind = .Roce r)
     (checked : StateOk g r s) (timer : TimerOk r s count due) (ready : Ready r) (fresh : Fresh g r s)
-    (run : scalar.stage.start_roce g host now = ok (child, g')) :
+    (run : scalar.stage.start_roce g pairs host now = ok (child, g', pairs')) :
     ∃ r', g'.kind = .Roce r' ∧ Stands g' r' s ∧ selectiveSenderState g' r' s = initialSender now.val false ∧
       conf r' s = conf r s ∧ rate r' = rate r ∧ child = some ⟨host, .PacingTimer, r.pacing_timer_payload, now⟩ := by
-  simp only [scalar.stage.start_roce, kind, ok.injEq, Prod.mk.injEq] at run
+  simp only [scalar.stage.start_roce, kind] at run
+  obtain ⟨⟨found, back⟩, -, run⟩ := CardProof.ran run
+  have run : child = some ⟨host, .PacingTimer, r.pacing_timer_payload, now⟩ ∧ g' = { g with
+      next_emission := ⟨.Scheduled, now, r.pacing_timer_payload⟩
+      kind := .Roce { r with pacer := { r.pacer with first_pacing_time_ns := now }, pacer_armed := true } } := by
+    simp only [uncurry_apply_pair] at run
+    rcases found with _ | ⟨_, _ | _⟩ <;> simp only [uncurry_apply_pair] at run
+    · cases CardProof.same run; exact ⟨rfl, rfl⟩
+    · cases CardProof.same run; exact ⟨rfl, rfl⟩
+    · obtain ⟨_, -, run⟩ := CardProof.ran run
+      cases CardProof.same run; exact ⟨rfl, rfl⟩
   obtain ⟨rfl, rfl⟩ := run
   obtain ⟨inv, cursor⟩ := checked.inv timer
   have acked : sliceSet s.acked 0 0 = [] := empty_set (by

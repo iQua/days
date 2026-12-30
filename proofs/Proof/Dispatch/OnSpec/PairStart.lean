@@ -1,4 +1,5 @@
 import Proof.Dispatch.OnSpec.PairStands
+import Proof.Dispatch.PairRelease
 import Proof.Roce.Release
 import Proof.Selective.Release
 
@@ -28,24 +29,29 @@ inductive PairStarts (sel : Option roce_selective.HostSelectiveRoceState) (now :
 
 /-- **A pair that starts takes the start of its specification**, and from then on it stands. Its first tick is due at once. -/
 theorem PairFresh.starts {host : event.NodeId} {now : U64} {child : Option scalar.ChildEmission} (fresh : PairFresh sel g)
-    (run : scalar.stage.start_roce g host now = ok (child, g')) (some' : child ≠ none) :
+    (run : startTick g host now = ok (child, g')) (some' : child ≠ none) :
     PairStarts sel now g g' ∧ PairStands sel g' ∧ g'.flow = g.flow ∧
       ∃ token, scalar.card.token g = ok (some token) ∧ child = some ⟨host, .PacingTimer, token, now⟩ := by
   have own : g'.flow = g.flow := by
-    unfold scalar.stage.start_roce at run
-    cases kind : g.kind <;> rw [kind] at run <;> cases same run <;> rfl
+    unfold startTick scalar.stage.start_roce at run
+    cases kind : g.kind <;> simp only [kind, scalar.selective.find_sender_mut, bind_ok, uncurry] at run <;>
+      cases same run <;> rfl
+  have run := startTick_none run
   cases fresh with
   | goBackN kind record state ready fresh =>
     obtain ⟨r', kind', stands, view, same1, same2, is⟩ := RoceProof.release_refines kind state ready fresh run
     exact ⟨.goBackN kind kind' record view ⟨same1, same2⟩, .goBackN (own ▸ record) stands, own, _, by simp [scalar.card.token, kind], is⟩
   | selective kind record state timer ready fresh =>
     obtain ⟨r', kind', stands, view, same1, same2, is⟩ := SelectiveProof.release_refines kind state timer ready fresh run
-    exact ⟨.selective kind kind' record view ⟨same1, same2⟩, .selective (own ▸ record) stands, own, _, by simp [scalar.card.token, kind], is⟩
+    refine ⟨.selective kind kind' record view ⟨same1, same2⟩, ?_, own, _, by simp [scalar.card.token, kind], is⟩
+    cases control : controlFor sel g'.flow with
+    | none => exact .selective (own ▸ record) control stands
+    | some _ => exact .nscc kind' (own ▸ record) control
   | hpcc kind state fresh =>
     obtain ⟨q', kind', stands, view, same1, is⟩ := HpccProof.release_refines kind state fresh run
     refine ⟨.hpcc kind kind' (fun history => ?_) same1, .hpcc stands, own, _, by simp [scalar.card.token, kind], is⟩
     simp only [scalar.stage.start_roce, kind, ok.injEq, Prod.mk.injEq] at run
-    obtain ⟨_, rfl⟩ := run
+    obtain ⟨_, rfl, _⟩ := run
     cases kind'
     rfl
   | swift kind =>

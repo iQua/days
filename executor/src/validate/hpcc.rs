@@ -9,16 +9,19 @@ use crate::{
     RoceReceiverState, SimulationImage, scalar,
 };
 
-/// Whether `image` has HPCC. A run has one set of handlers, so such an image has no selective RoCE
+/// Whether `network` has HPCC. A run has one set of handlers, so such an image has no selective RoCE
 /// and no Swift.
-pub(super) fn alone(image: &SimulationImage) -> Result<bool, &'static str> {
-    if !scalar::image_has_hpcc(image) {
+pub(super) fn alone(network: &SimulationImage) -> Result<bool, &'static str> {
+    if !scalar::image_has_hpcc(network) {
         return Ok(false);
     }
-    if scalar::owns_selective_roce(&image.host_states) {
+    if network.has_nscc() {
+        return Err("an image cannot combine HPCC with selective RoCE recovery (NSCC)");
+    }
+    if scalar::owns_selective_roce(&network.host_states) {
         return Err("an image cannot combine HPCC with selective RoCE recovery");
     }
-    if scalar::image_has_swift(image) {
+    if scalar::image_has_swift(network) {
         return Err("an image cannot combine HPCC with Swift");
     }
     Ok(true)

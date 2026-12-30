@@ -68,6 +68,9 @@ steps extracted with Time. [Registration](group.toml) lists the checked results.
 - The size removed from the high FIFO equals the size placed there.
   The saved data size of an outstanding transmission is positive and
   fits 32 bits. Dispatch must order its completion before a later one.
+- `targeted_repair` is about a sender without NSCC. The trim NACK of a
+  sender with NSCC is `NsccProof.nack_spec`, whose premise `meant` is that
+  the NACK has the send time of the copy that was cut.
 - The sender has a positive MTU and 1 to 510 acknowledgment words.
   The receiver MTU fits 32 bits. The sender satisfies `Stands`. For
   spraying, the caller supplies the saved choice, the feedback FIFO

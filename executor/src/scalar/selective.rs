@@ -12,18 +12,83 @@
 )]
 
 use super::*;
+use crate::nscc::{NsccSender, count_received, waiting_bytes};
 use crate::roce_selective::{
     RoceSelectiveAckHeader, RoceSelectiveReceiverAction, RoceSelectiveReceiverRecord,
     RoceSelectiveReceiverState, RoceSelectiveReceiverView, RoceSelectiveSenderKind,
     RoceSelectiveSenderRecord, RoceSelectiveSenderState, RoceSelectiveSenderView,
-    RoceSelectiveTransitionRecord, SelectiveReceiveOutcome, apply_selective_ack,
-    apply_selective_nack, apply_selective_timeout, frontier_bytes, is_complete,
-    live_selective_timeout, next_ordinal, psn_of_ord, receive_selective, ring_clear, size_of_ord,
+    RoceSelectiveTransitionRecord, SelectiveNackUpdate, SelectiveReceiveOutcome,
+    apply_selective_ack, apply_selective_nack, apply_selective_timeout, frontier_bytes,
+    is_complete, live_selective_timeout, next_ordinal, psn_of_ord, receive_selective, ring_clear,
+    size_of_ord,
 };
 use crate::{
     DcqcnAdvance, DcqcnTransitionKind, DcqcnTransitionRecord, FlowGeneratorState,
     RoceCongestionControl, RoceDataHeader, RoceEmission, RoceGenerator, RoceSelectiveNackHeader,
 };
+
+// The next three functions hand the controller back. Aeneas needs a type for a borrow that
+// leaves a match, and the type of a function gives it.
+
+/// The controller of the pair after a frame. A pair without NSCC has none.
+#[inline(always)]
+pub(super) fn framed<'a>(
+    control: Option<&'a mut NsccSender>,
+    mtu_bytes: u64,
+    emission: &RoceEmission,
+) -> Option<&'a mut NsccSender> {
+    match control {
+        Some(c) => {
+            let ord = emission.psn / mtu_bytes;
+            c.frame(ord, emission.bytes, emission.retransmission);
+            Some(c)
+        }
+        None => None,
+    }
+}
+
+/// The controller of the pair after a NACK. Only a NACK that schedules a repair is a loss.
+#[inline(always)]
+fn nacked<'a>(
+    control: Option<&'a mut NsccSender>,
+    total_bytes: u64,
+    update: &SelectiveNackUpdate,
+    header: RoceSelectiveNackHeader,
+    now: u64,
+) -> Option<&'a mut NsccSender> {
+    match control {
+        Some(c) => {
+            if update.scheduled_repair {
+                c.nack(
+                    total_bytes,
+                    update.target_ord,
+                    header.echoed_sent_time_ns,
+                    header.retransmission,
+                    now,
+                );
+            }
+            Some(c)
+        }
+        None => None,
+    }
+}
+
+/// The controller of the pair after a live timeout.
+#[inline(always)]
+fn timed_out<'a>(
+    control: Option<&'a mut NsccSender>,
+    total_bytes: u64,
+    selective: &RoceSelectiveSenderState,
+    waiting_before: u64,
+) -> Option<&'a mut NsccSender> {
+    match control {
+        Some(c) => {
+            c.timeout(total_bytes, selective, waiting_before);
+            Some(c)
+        }
+        None => None,
+    }
+}
 
 #[inline(always)]
 pub(super) fn allocate(
@@ -45,12 +110,13 @@ pub(super) fn allocate(
 pub(super) fn find_sender_mut(
     selective: &mut Option<Box<crate::HostSelectiveRoceState>>,
     flow: FlowId,
-) -> Option<&mut RoceSelectiveSenderState> {
+) -> Option<(&mut RoceSelectiveSenderState, Option<&mut NsccSender>)> {
     let Some(state) = selective else {
         return None;
     };
-    match flow_position(&state.senders, flow) {
-        Some(position) => Some(&mut state.senders[position]),
+    let (rows, control) = state.sender_parts(flow);
+    match flow_position(&rows.senders, flow) {
+        Some(position) => Some((&mut rows.senders[position], control)),
         None => None,
     }
 }
@@ -73,12 +139,13 @@ pub(crate) fn find_sender(
 pub(super) fn find_receiver_mut(
     selective: &mut Option<Box<crate::HostSelectiveRoceState>>,
     flow: FlowId,
-) -> Option<&mut RoceSelectiveReceiverState> {
+) -> Option<(&mut RoceSelectiveReceiverState, Option<&mut u64>)> {
     let Some(state) = selective else {
         return None;
     };
-    match flow_position(&state.receivers, flow) {
-        Some(position) => Some(&mut state.receivers[position]),
+    let (rows, received) = state.receiver_parts(flow);
+    match flow_position(&rows.receivers, flow) {
+        Some(position) => Some((&mut rows.receivers[position], received)),
         None => None,
     }
 }
@@ -96,9 +163,14 @@ pub(super) fn trimmed_reply(
         flow: packet.flow,
         payload: packet.id,
     };
-    let Some(receiver) = find_receiver_mut(&mut state.roce_selective, packet.flow) else {
+    let Some(rows) = &state.roce_selective else {
         return Err(invalid);
     };
+    let Some(position) = flow_position(&rows.receivers, packet.flow) else {
+        return Err(invalid);
+    };
+    let receiver = &rows.receivers[position];
+    let size_bytes = receiver.ack_size_bytes;
     Ok(match answer_trimmed(receiver, header, packet.ecn_marked) {
         TrimmedAnswer::Invalid => return Err(invalid),
         TrimmedAnswer::Silent => None,
@@ -117,7 +189,7 @@ pub(super) fn trimmed_reply(
                 PacketDescriptor {
                     id,
                     flow: packet.flow,
-                    size_bytes: receiver.ack_size_bytes,
+                    size_bytes,
                     kind: PacketKind::RoceSelectiveNack(nack),
                     ecn_marked: false,
                 },
@@ -133,10 +205,14 @@ pub(super) fn settle(
     generator: &mut FlowGeneratorState,
     sender: &mut RoceGenerator,
     selective: &RoceSelectiveSenderState,
+    control: Option<&mut NsccSender>,
     by_ns: u64,
     stop_ns: u64,
 ) -> Result<Option<u64>, ExecutionError> {
-    let need = crate::roce_selective::need(sender, selective);
+    let need = match control {
+        Some(c) => crate::nscc::need(sender, selective, c),
+        None => crate::roce_selective::need(sender, selective),
+    };
     let tick = qp::decide(generator, sender, need, by_ns, stop_ns)?;
     qp::install(generator, sender);
     Ok(tick)
@@ -232,7 +308,7 @@ pub(super) fn arrive(
 pub(super) struct SelectiveFeedback {
     pub payload: PayloadId,
     pub bytes: u64,
-    pub header: RoceSelectiveAckHeader,
+    pub kind: PacketKind,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -245,6 +321,7 @@ pub(super) fn answer(
     header: RoceDataHeader,
     receiver: &RoceSelectiveReceiverState,
     arrival: SelectiveArrival,
+    counted: Option<&mut u64>,
     received: &mut u64,
     next: &mut u64,
     sourced: &mut u64,
@@ -274,7 +351,20 @@ pub(super) fn answer(
                 Some(SelectiveFeedback {
                     payload: id,
                     bytes: receiver.ack_size_bytes,
-                    header: ack_header,
+                    kind: match counted {
+                        None => PacketKind::RoceSelectiveAck(ack_header),
+                        Some(bytes) => {
+                            *bytes =
+                                count_received(*bytes, packet.size_bytes, arrival.outcome.action);
+                            PacketKind::RoceNsccAck(crate::RoceNsccAckHeader::new(
+                                &ack_header,
+                                receiver.expected_ord,
+                                *bytes,
+                                key.time_ns - header.sent_time_ns,
+                                header.retransmission,
+                            ))
+                        }
+                    },
                 }),
                 Some(id),
                 ready,
@@ -318,7 +408,7 @@ pub(super) fn reply(packet: PacketDescriptor, feedback: SelectiveFeedback) -> Pa
         flow: packet.flow,
         size_bytes: feedback.bytes,
         ecn_marked: false,
-        kind: PacketKind::RoceSelectiveAck(feedback.header),
+        kind: feedback.kind,
     }
 }
 
@@ -413,10 +503,10 @@ pub(super) fn feedback_ack(
     generator: &mut FlowGeneratorState,
     sender: &mut RoceGenerator,
     selective: &mut RoceSelectiveSenderState,
+    mut control: Option<&mut NsccSender>,
     node: NodeId,
     parent: Event,
     packet: PacketDescriptor,
-    header: RoceSelectiveAckHeader,
     data_class: u8,
     stop_time_ns: u64,
     is_stage: bool,
@@ -432,6 +522,19 @@ pub(super) fn feedback_ack(
         None => DcqcnAdvance::default(),
         Some((_, applied)) => applied,
     };
+    let (header, saved) = match (packet.kind, &control) {
+        (PacketKind::RoceSelectiveAck(h), None) => (h, None),
+        (PacketKind::RoceNsccAck(h), Some(c)) => (
+            h.selective(sender.pacer.mtu_bytes, total),
+            Some((h, c.before_ack(total, selective, h))),
+        ),
+        _ => {
+            return Err(ExecutionError::InconsistentRocePacket {
+                flow: packet.flow,
+                payload: packet.id,
+            });
+        }
+    };
     let update = match apply_selective_ack(sender, selective, header, now) {
         Ok(Some(u)) => u,
         Ok(None) => {
@@ -442,6 +545,9 @@ pub(super) fn feedback_ack(
         }
         Err(()) => return Err(ExecutionError::GeneratorTimeOverflow(packet.flow)),
     };
+    if let (Some(c), Some((h, prior))) = (&mut control, saved) {
+        c.ack(total, selective, prior, h, now);
+    }
     let froze = update.old_snd_una < total
         && sender.snd_una >= total
         && sender.congestion_control == RoceCongestionControl::Dcqcn;
@@ -480,7 +586,7 @@ pub(super) fn feedback_ack(
     } else {
         None
     };
-    let tick_ns = settle(generator, sender, selective, now, stop_time_ns)?;
+    let tick_ns = settle(generator, sender, selective, control, now, stop_time_ns)?;
     let completed_stage = if update.old_snd_una < total && sender.snd_una >= total && is_stage {
         let trigger_bytes = size_of_ord(
             sender.pacer.mtu_bytes,
@@ -532,6 +638,7 @@ pub(super) fn feedback_nack(
     generator: &mut FlowGeneratorState,
     sender: &mut RoceGenerator,
     selective: &mut RoceSelectiveSenderState,
+    control: Option<&mut NsccSender>,
     node: NodeId,
     parent: Event,
     packet: PacketDescriptor,
@@ -559,6 +666,7 @@ pub(super) fn feedback_nack(
         }
         Err(()) => return Err(ExecutionError::GeneratorTimeOverflow(packet.flow)),
     };
+    let control = nacked(control, sender.pacer.total_bytes, &update, header, now);
     let mut froze = false;
     if update.exhausted_now && sender.congestion_control == RoceCongestionControl::Dcqcn {
         froze = true;
@@ -596,7 +704,7 @@ pub(super) fn feedback_nack(
     } else {
         None
     };
-    let tick_ns = settle(generator, sender, selective, now, stop_time_ns)?;
+    let tick_ns = settle(generator, sender, selective, control, now, stop_time_ns)?;
     let record = match before {
         Some(before) => Some(sender_record(
             parent.key,
@@ -641,6 +749,7 @@ pub(super) fn timeout(
     generator: &mut FlowGeneratorState,
     sender: &mut RoceGenerator,
     selective: &mut RoceSelectiveSenderState,
+    control: Option<&mut NsccSender>,
     node: NodeId,
     parent: Event,
     flow: FlowId,
@@ -659,10 +768,16 @@ pub(super) fn timeout(
         None => DcqcnAdvance::default(),
         Some((_, applied)) => applied,
     };
+    let waiting = if control.is_some() {
+        waiting_bytes(sender.pacer.mtu_bytes, sender.pacer.total_bytes, selective)
+    } else {
+        0
+    };
     let update = match apply_selective_timeout(sender, selective, now) {
         Ok(u) => u,
         Err(()) => return Err(ExecutionError::GeneratorTimeOverflow(flow)),
     };
+    let control = timed_out(control, sender.pacer.total_bytes, selective, waiting);
     let mut froze = false;
     if update.exhausted_now && sender.congestion_control == RoceCongestionControl::Dcqcn {
         froze = true;
@@ -686,7 +801,7 @@ pub(super) fn timeout(
     } else {
         None
     };
-    let tick_ns = settle(generator, sender, selective, now, stop_time_ns)?;
+    let tick_ns = settle(generator, sender, selective, control, now, stop_time_ns)?;
     let record = match before {
         Some(before) => Some(sender_record(
             parent.key,

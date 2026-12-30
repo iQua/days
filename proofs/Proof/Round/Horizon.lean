@@ -90,7 +90,7 @@ theorem Shipped.course (E : Shipped r t SWIFT)
     exact T.pending ▸ E.settled T.sync R.machine
   · obtain ⟨m, b, f, T⟩ := taken s mem
     obtain ⟨q, R⟩ := T.queue
-    exact ⟨E.passes T member owner (fun on host due _ waits leaves => E.alone T member owner (E.ends on) host due (T.pending ▸ E.settled T.sync R.machine) waits leaves) (fun _ => E.unrouted T member owner)
+    exact ⟨E.passes T member owner (fun host due _ waits _ leaves => E.alone T member owner E.shared.first host due (T.pending ▸ E.settled T.sync R.machine) waits leaves) (fun _ => E.unrouted T member owner)
       (fun switch due q x₀ x was now => by
         obtain ⟨n', call⟩ := run.called mem
         obtain ⟨_, _, target, _⟩ := id call

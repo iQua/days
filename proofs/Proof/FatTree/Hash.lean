@@ -22,6 +22,7 @@ open Aeneas Aeneas.Std Result Protocols RustEndpoints RustEndpoints.scenario.com
 @[simp] theorem tag_plb : tag "PLB_CFG" = 5786072598182250240 := by decide
 @[simp] theorem tag_swift : tag "SWIFT_CC" = 6005349194533913411 := by decide
 @[simp] theorem tag_hpcc : tag "HPCCINT" = 5210738725139403776 := by decide
+@[simp] theorem tag_nscc : tag "NSCC_CC" = 5643928714665476864 := by decide
 @[simp] theorem tag_offset : tag "PAIR_OFF" = 5782984014655604294 := by decide
 @[simp] theorem tag_next : tag "PAIR_RAC" = 5782984014655799619 := by decide
 @[simp] theorem tag_ecmp : tag "ECMP_HAS" = 4990917819647934803 := by decide
@@ -81,7 +82,7 @@ theorem traffic_val (state : U64) (t : TrafficKey) (rs : Slice RoceTrafficKey) (
         simp only [Traffic.words, terminationOf, Roce.words, roceOf, controlOf, recoveryOf,
           mixW_val, wordsW_val, UScalar.val_xor, List.cons_append, List.nil_append, absorb_cons,
           List.append_nil, absorb_nil, lit64, tag_bytes, tag_duration, tag_roce, tag_selectiv,
-          tag_line, tag_swift, tag_plb, Option.map, *, tag_hpcc, Dcqcn.words, dcqcnOf, Swift.words, swiftOf, Hpcc.words, hpccOf, Array.to_slice, Array.make, List.map_cons, List.map_nil,
+          tag_line, tag_swift, tag_plb, Option.map, *, tag_hpcc, tag_nscc, Nscc.words, nsccOf, Dcqcn.words, dcqcnOf, Swift.words, swiftOf, Hpcc.words, hpccOf, Array.to_slice, Array.make, List.map_cons, List.map_nil,
           bit_eq, UScalar.cast_fromBool_val_eq, cast32, cast8, Slice.from_val, Array.from_val,
           ne_eq, not_true_eq_false, ↓reduceIte, core.convert.num.FromU64U8.from_val_eq,
           core.convert.num.FromU64U16.from_val_eq, core.convert.num.FromU64U32.from_val_eq,
@@ -96,7 +97,7 @@ theorem traffic_val (state : U64) (t : TrafficKey) (rs : Slice RoceTrafficKey) (
         simp only [Traffic.words, terminationOf, Roce.words, roceOf, controlOf, recoveryOf,
           mixW_val, wordsW_val, UScalar.val_xor, List.cons_append, List.nil_append, absorb_cons,
           List.append_nil, absorb_nil, lit64, tag_bytes, tag_duration, tag_roce, tag_selectiv,
-          tag_line, tag_swift, tag_plb, Option.map, *, tag_hpcc, Dcqcn.words, dcqcnOf, Swift.words, swiftOf, Hpcc.words, hpccOf, Array.to_slice, Array.make, List.map_cons, List.map_nil,
+          tag_line, tag_swift, tag_plb, Option.map, *, tag_hpcc, tag_nscc, Nscc.words, nsccOf, Dcqcn.words, dcqcnOf, Swift.words, swiftOf, Hpcc.words, hpccOf, Array.to_slice, Array.make, List.map_cons, List.map_nil,
           bit_eq, UScalar.cast_fromBool_val_eq, cast32, cast8, Slice.from_val, Array.from_val,
           ne_eq, not_false_eq_true, ↓reduceIte, core.convert.num.FromU64U8.from_val_eq,
           core.convert.num.FromU64U16.from_val_eq, core.convert.num.FromU64U32.from_val_eq,

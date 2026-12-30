@@ -22,7 +22,7 @@ theorem same_kind {a b : image.PacketKind} (run : image.PacketKind.Insts.CoreCmp
       roce_selective.RoceSelectiveAckHeader.Insts.CoreCmpPartialEqRoceSelectiveAckHeader.eq, image.SwiftDataHeader.Insts.CoreCmpPartialEqSwiftDataHeader.eq,
       image.SwiftAckHeader.Insts.CoreCmpPartialEqSwiftAckHeader.eq, hpcc.HpccDataHeader.Insts.CoreCmpPartialEqHpccDataHeader.eq,
       image.RoceSelectiveNackHeader.Insts.CoreCmpPartialEqRoceSelectiveNackHeader.eq, image.RoceTrimmedHeader.Insts.CoreCmpPartialEqRoceTrimmedHeader.eq,
-      image.RoceNsccAckHeader.Insts.CoreCmpPartialEqRoceNsccAckHeader.eq, image.TcpSackAckHeader.Insts.CoreCmpPartialEqTcpSackAckHeader.eq,
+      nscc.RoceNsccAckHeader.Insts.CoreCmpPartialEqRoceNsccAckHeader.eq, image.TcpSackAckHeader.Insts.CoreCmpPartialEqTcpSackAckHeader.eq,
       event.LinkId.Insts.CoreCmpPartialEqLinkId.eq, event.PayloadId.Insts.CoreCmpPartialEqPayloadId.eq] at run
     repeat' split at run
     all_goals first

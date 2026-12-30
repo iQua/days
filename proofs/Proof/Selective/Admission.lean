@@ -59,14 +59,13 @@ structure Admitted (g : FlowGeneratorState) (r : RoceGenerator) (s : RoceSelecti
   reverse : i.reverse = true
   receiver : ∃ p, i.peer = some p ∧ PeerOk r s p
 
-/-- **The call `validate::selective::validate_sender`.** The premises say what the look-ups return. -/
-theorem admission_refines {T R P : Type}
+/-- **The call `validate::selective::validate_sender`** for a pair without the controller of NSCC. The premises say what the
+look-ups return. -/
+theorem admission_refines {T R : Type}
     (ft : core.ops.function.Fn T (Option U64) Usize) (fr : core.ops.function.Fn R (Option U64) U64)
-    (fp : core.ops.function.FnOnce P Unit (Option RoceSelectiveReceiverState))
-    (i : Inventory RoceSelectiveReceiverState) (ticks : T) (timers : R) (peer : P)
+    (i : Inventory RoceSelectiveReceiverState) (ticks : T) (timers : R)
     (clock : ∀ t, ft.call ticks t = ok (i.ticks t)) (rt : ∀ t, fr.call timers t = ok (i.timers t))
-    (other : fp.call_once peer () = ok i.peer)
-    (run : selective.validate_sender ft fr fp g r s i.gated i.stop i.first i.resident ticks timers i.reverse peer = ok (.Ok ())) :
+    (run : selective.validate_sender ft fr g r s i.gated i.stop i.first i.resident ticks timers i.reverse i.peer none = ok (.Ok ())) :
     Admitted g r s i := by
   unfold selective.validate_sender at run
   obtain ⟨_, state, run⟩ := ran run
@@ -74,6 +73,10 @@ theorem admission_refines {T R P : Type}
   obtain ⟨_, token, run⟩ := ran run
   pass run as u₂
   obtain ⟨n, pending, run⟩ := ran run
+  obtain ⟨_, present, run⟩ := ran run
+  pass run as p
+  obtain ⟨_, paired, run⟩ := ran run
+  pass run as u₆
   obtain ⟨wants, asked, run⟩ := ran run
   obtain ⟨_, schedule, run⟩ := ran run
   pass run as u₃
@@ -82,9 +85,12 @@ theorem admission_refines {T R P : Type}
   simp only [rt, bind_ok] at run
   obtain ⟨_, timeout, run⟩ := ran run
   pass run as u₄
+  have peer : i.peer = some p := by
+    cases at_ : i.peer <;> simp [at_, core.option.Option.ok_or] at present
+    rw [present]
   have checked := state_spec state
   have readAt :
-      (selective.validate_sender.closure.Insts.CoreOpsFunctionFnOnceTupleU64 ft fr fp).call_once
+      (selective.validate_sender.closure.Insts.CoreOpsFunctionFnOnceTupleU64 ft fr).call_once
         (timers, r) () = ok (i.timers (some r.rto_deadline_ns)) := rt _
   have timer := timer_spec readAt timeout
   obtain ⟨inv, cursor⟩ := checked.inv timer
@@ -92,36 +98,22 @@ theorem admission_refines {T R P : Type}
   obtain ⟨m, again, alike⟩ := need_refines (g := g) minAckSizeBytes inv
   obtain rfl : wants = m := by simpa [asked] using again
   have ends : (i.gated = true → Fresh g r s) ∧ i.reverse = true ∧ ∃ p, i.peer = some p ∧ PeerOk r s p := by
-    have last : ∀ {out}, (if i.reverse = true then do
-          let o ← fp.call_once peer ()
-          let q ← core.option.Option.ok_or o (qp.SenderRefusal.Invalid out)
-          let cf ← core.result.Result.Insts.CoreOpsTry.branch q
-          match cf with
-          | core.ops.control_flow.ControlFlow.Continue val => selective.receiver r s val
-          | core.ops.control_flow.ControlFlow.Break residual =>
-            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual Unit
-              (core.convert.FromSame qp.SenderRefusal) residual
-        else ok (core.result.Result.Err (qp.SenderRefusal.Invalid (toStr "requires a reverse feedback route")))) =
-          ok (.Ok ()) → i.reverse = true ∧ ∃ p, i.peer = some p ∧ PeerOk r s p := by
+    have pair : ∃ p, i.peer = some p ∧ PeerOk r s p := by
+      have f := inv.facts
+      obtain ⟨a, b, c, d, e, f, g, h⟩ := validate_selective_receiver_admits f.mtu f.total f.reorder f.reorderMax paired
+      exact ⟨p, peer, a, b, c, d, e, f, g, h⟩
+    have last : ∀ {out}, (if i.reverse = true then ok (core.result.Result.Ok ()) else
+        ok (core.result.Result.Err (qp.SenderRefusal.Invalid out))) = ok (.Ok ()) → i.reverse = true := by
       intro out h
-      simp only [rejectR, other, bind_ok] at h
-      refine ⟨h.1, ?_⟩
-      cases present : i.peer with
-      | none =>
-        simp [present, core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch,
-          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at h
-      | some p =>
-        simp only [present, core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at h
-        have f := inv.facts
-        obtain ⟨a, b, c, d, e, f, g, h⟩ := validate_selective_receiver_admits f.mtu f.total f.reorder f.reorderMax h.2
-        exact ⟨p, rfl, a, b, c, d, e, f, g, h⟩
+      by_contra no
+      simp [no] at h
     cases gated : i.gated
     · simp only [gated, Bool.false_eq_true, ite_false] at run
-      exact ⟨by simp, last run⟩
+      exact ⟨by simp, last run, pair⟩
     · simp only [gated, ite_true] at run
       obtain ⟨_, new, run⟩ := ran run
       pass run as u₅
-      exact ⟨fun _ => unreleased_spec new, last run⟩
+      exact ⟨fun _ => unreleased_spec new, last run, pair⟩
   refine ⟨checked, (token_refines i.resident).mp token, one_tick clock pending one, ?_, ?_, ?_, timer, ends.1, ends.2.1, ends.2.2⟩
   · intro off
     rw [← alike]

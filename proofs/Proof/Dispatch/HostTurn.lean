@@ -118,7 +118,7 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     rw [rowAt mid mem R at3] at this
     exact (List.nodup_append.mp this).1
   obtain ⟨R1, at1, p, picks⟩ := sender
-  obtain ⟨s, oldRow, free, ⟨_, _, _, _, T⟩ | ⟨place, class', card', x0, x2, between, outbound, taken, port, waits, kept0, F, frame, serve⟩⟩ :=
+  obtain ⟨s, oldRow, free, ⟨_, _, _, _, _, T, _⟩ | ⟨place, class', card', x0, x2, between, outbound, taken, port, waits, kept0, F, frame, serve⟩⟩ :=
     took real.whole isHost real.single real.store (fun _ link here port => still.orderly here link port) single
       (fun {_ _ _ _ _ _ _} at3 asks => by
         obtain rfl := Option.some.inj (at1.symm.trans at3)
@@ -414,7 +414,7 @@ theorem wake_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {oth
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
     (writes : HeaderWrites write)
-    (first : (∃ t d, write t d ≠ d) → Lone image course fix.sent reached)
+    (first : Lone image course fix.sent reached)
     (routes : ReadyRoutes d (step HPCC SPRAY) write)
     (wired : Wired image net (pathsOf fix.chosen) course (Identified net fits fix.identity))
     (listed : Listed image fix.identity)
@@ -423,13 +423,13 @@ theorem wake_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {oth
     (sized : ∀ t, Edges.Fits net t → fits t)
     (filled : ∀ {x s}, reached x s → Filled fix.sent image x)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostTxReady
-      (Wakes image write (pathsOf fix.chosen) (writing write (portOf HPCC fix other))) reached)
+      (Wakes image write (pathsOf fix.chosen) (writing write (portOf net HPCC fix other))) reached)
     (buf : TimerBuffer d (view (hostStorage fix.sent) image
       (Inv fix.sent image (hosts fix.sent) good course payloads reached)))
     (held : buf.held = (hostStorage fix.sent).timers)
     (rest' : buf.rest = Rest (hostStorage fix.sent) image
       (Inv fix.sent image (hosts fix.sent) good course payloads reached)) :
-    HandlesAt buf image (Wakes image write (pathsOf fix.chosen) (writing write (portOf HPCC fix other))) fix.marks .HostTxReady := by
+    HandlesAt buf image (Wakes image write (pathsOf fix.chosen) (writing write (portOf net HPCC fix other))) fix.marks .HostTxReady := by
   have known : ∀ p, Known reached p → Identified net fits fix.identity p := by
     rintro p ⟨x, s, there, held⟩
     obtain ⟨e, is⟩ := Option.ne_none_iff_exists'.mp held

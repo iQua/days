@@ -30,6 +30,7 @@ if [[ $selected == all || $selected == totals ]]; then
                 ecn_marked: true,
                 ..packet
             })' 'Ok(packet)' 'unsolved goals'
+  # Also covers the former Dispatch record-cut edit. TrimRecord fails before SwitchSteps.admission_cut.
   mutate trim-original-size "$switch" TrimRecord.record_cut \
     'let size = self.packet(packet.id)?.size_bytes;' 'let size = packet.size_bytes;' 'unsolved goals'
   mutate trim-delivered "$record" TrimRecord.header_refines \
@@ -38,9 +39,10 @@ if [[ $selected == all || $selected == totals ]]; then
 fi
 
 if [[ $selected == all || $selected == rows ]]; then
-  mutate merge-overwrite "$result" Observation.merge_observed \
+  # The NSCC ACK proof fails first. merge_observed also rejects the lost ECN mark.
+  mutate merge-overwrite "$result" Observation.merge_acks \
     'let marked = existing.ecn_marked || incoming.ecn_marked;' \
-    'let marked = incoming.ecn_marked;' ''
+    'let marked = incoming.ecn_marked;' 'unsolved goals'
   mutate merge-last-copy "$result" Observation.merge_observed \
     '*existing = whole;' '*existing = incoming;' 'unsolved goals'
   # A matching PSN and send time still require the same retransmission bit.

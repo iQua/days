@@ -63,7 +63,7 @@ theorem pair_stands (bounded : ∀ r, g.kind = .Roce r → validate.qp.mode r = 
     (windows : ∀ q, g.kind = .Hpcc q → ∃ path every, validate.hpcc.validate_config q.config path q.pacer.mtu_bytes q.pacer.total_bytes
       q.rto_ns every q.pacer.pacing_interval_ns q.int_wire_bytes = ok none)
     (asked : Questioned stop sel g)
-    (scheduled : ∀ record, scalar.selective.find_sender sel g.flow = ok record → Scheduled stop g record false) (pair : QueuePair g) :
+    (scheduled : ∀ record, scalar.selective.find_sender sel g.flow = ok record → Scheduled stop sel g record false) (pair : QueuePair g) :
     PairStands sel g := by
   obtain ⟨record, look⟩ := HostArm.record_search_ends sel g.flow
   have turn := scheduled record look
@@ -83,7 +83,10 @@ theorem pair_stands (bounded : ∀ r, g.kind = .Roce r → validate.qp.mode r = 
       rw [alike] at kept
       exact .goBackN (HostArm.recordFor_of look) ⟨kind, state.order, ready, kept, state.outstanding, state.unacknowledged⟩
     | some s =>
-      simp only [Scheduled, kind] at turn
+      cases ctrl : HostArm.controlFor sel g.flow with
+      | some n => exact .nscc kind (HostArm.recordFor_of look) ctrl
+      | none =>
+      simp only [Scheduled, kind, ctrl, selectiveNeed] at turn
       obtain ⟨need, ticks, is, turn⟩ := turn
       obtain ⟨state, F, at_deadline, count, f, timer⟩ := asked
       obtain ⟨due, timer⟩ := timed_pair timer
@@ -93,7 +96,7 @@ theorem pair_stands (bounded : ∀ r, g.kind = .Roce r → validate.qp.mode r = 
       cases same (is.symm.trans again)
       have kept := ((RoceProof.schedule_spec turn).2 rfl).1
       rw [alike] at kept
-      exact .selective (HostArm.recordFor_of look) ⟨kind, inv, cursor, ready, kept, state.outstanding, state.unacknowledged⟩
+      exact .selective (HostArm.recordFor_of look) ctrl ⟨kind, inv, cursor, ready, kept, state.outstanding, state.unacknowledged⟩
   · obtain ⟨path, every, config⟩ := windows q kind
     simp only [Questioned, kind] at asked
     obtain ⟨hops, history, state⟩ := asked
@@ -112,7 +115,7 @@ theorem pair_fresh (bounded : ∀ r, g.kind = .Roce r → validate.qp.mode r = o
     (windows : ∀ q, g.kind = .Hpcc q → ∃ path every, validate.hpcc.validate_config q.config path q.pacer.mtu_bytes q.pacer.total_bytes
       q.rto_ns every q.pacer.pacing_interval_ns q.int_wire_bytes = ok none)
     (asked : Questioned stop sel g)
-    (scheduled : ∀ record, scalar.selective.find_sender sel g.flow = ok record → Scheduled stop g record true)
+    (scheduled : ∀ record, scalar.selective.find_sender sel g.flow = ok record → Scheduled stop sel g record true)
     (roce : ∀ r, g.kind = .Roce r → ∀ record, scalar.selective.find_sender sel g.flow = ok record → match record with
       | none => validate.qp.unreleased g r = ok (.Ok ())
       | some x => validate.selective.unreleased g r x = ok (.Ok ()))

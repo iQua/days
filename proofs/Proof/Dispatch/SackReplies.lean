@@ -41,7 +41,7 @@ def sackAckReplies (sent : Sent) (carried : Carried) : Replies (Role Kept)
         generators := next.generators, next_payload_seq := next.next_payload_seq, sourced_packets := next.sourced_packets
         tcp_receivers := withoutOptions next.tcp_receivers } ⟨input.privateState.rest.segments⟩ step.plan.packets.val step.plan.timer ready ∧
       PairStep input.privateState.rest.net packet (endedBy step)
-        ⟨next.generators, st.stages, next.next_payload_seq, i.index, noCauses, portIn input⟩ b ∧
+        ⟨next.generators, st.stages, next.next_payload_seq, i.index, noCauses, portIn input, st.roce_selective⟩ b ∧
       Ensues input.privateState.rest.net a.target a.key.time_ns
         { boardAfter input first i b.causes with stages := b.stages, index := b.index } ms c ∧
       plan = withStarts first i c ms ∧ timer = step.superseded.map fun t => ⟨.tcp t.payload.val, t.deadline_ns.val⟩

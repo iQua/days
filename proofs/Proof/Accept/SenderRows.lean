@@ -93,7 +93,7 @@ theorem fits_of {g : image.FlowGeneratorState} {off armed : Bool} {need : Result
     controller of a TCP sender is in its domain. -/
 theorem Questioned.asked {stop : U64} {selective : Option roce_selective.HostSelectiveRoceState} {g : image.FlowGeneratorState} {off : Bool}
     (q : Questioned stop selective g)
-    (turn : ∀ record, scalar.selective.find_sender selective g.flow = ok record → Scheduled stop g record off)
+    (turn : ∀ record, scalar.selective.find_sender selective g.flow = ok record → Scheduled stop selective g record off)
     (asleep : off = true → ((∃ r, g.kind = .Roce r) ∨ ∃ q, g.kind = .Hpcc q) → g.next_emission.status = .Blocked)
     (echo : ∀ t, g.kind = .Tcp t → ∃ e, validate.tcp.dctcp t e = ok true) : Asked selective g := by
   unfold Questioned at q
@@ -151,12 +151,12 @@ def Streamed (im : Image) : Prop :=
 theorem no_pair {q : Packet} {g : image.FlowGeneratorState} {t : image.TcpGenerator} (tcp : g.kind = .Tcp t) :
     (∀ {T : Type} (f : core.ops.function.FnOnce T Unit (Option (U64 × U64))) (arg : T) (peer : Option (U64 × U64)),
       f.call_once arg () = ok peer → validate.qp.packet f q g arg ≠ ok (.Ok ())) ∧
-    ∀ record receiver trim, validate.selective.packet q g record receiver trim ≠ ok (.Ok ()) := by
+    ∀ record receiver trim first ack, validate.selective.packet q g record receiver trim first ack ≠ ok (.Ok ()) := by
   constructor
   · intro T f arg peer read run
     obtain ⟨r, kind, _⟩ := (RoceProof.packet_refines f q g arg peer read).mp run
     cases tcp.symm.trans kind
-  · intro record receiver trim run
+  · intro record receiver trim first ack run
     unfold validate.selective.packet at run
     rw [tcp] at run
     cases same run
@@ -202,11 +202,11 @@ theorem Typed.sequenced (c : Typed im) (streamed : Streamed im) (fit : Fit im) :
     cases is : q.kind <;> simp only [is, reduceCtorEq, not_true_eq_false, not_false_eq_true] at ends check
     case TcpData h => exact .inr ⟨⟨h, rfl⟩, P, next, all, packets, reads, inside q mq flow.symm, run⟩
     case HpccData | HpccAck | HpccNack => obtain ⟨_, other, _⟩ := check; cases kind.symm.trans other
-    case RoceTrimmed => obtain ⟨record, receiver, trim, run⟩ := check; exact absurd run ((no_pair kind).2 record receiver trim)
+    case RoceTrimmed => obtain ⟨record, receiver, trim, first, ack, run⟩ := check; exact absurd run ((no_pair kind).2 record receiver trim first ack)
     all_goals
-      rcases check with ⟨_, f, arg, peer, read, run⟩ | ⟨record, receiver, trim, run⟩
+      rcases check with ⟨_, f, arg, peer, read, run⟩ | ⟨record, receiver, trim, first, ack, run⟩
       · exact absurd run ((no_pair kind).1 f arg peer read)
-      · exact absurd run ((no_pair kind).2 record receiver trim)
+      · exact absurd run ((no_pair kind).2 record receiver trim first ack)
   | _ =>
     intro h is
     obtain ⟨t, tcp⟩ := (c.segment mq is).2 s ms g mg flow
@@ -237,9 +237,9 @@ theorem Typed.segments (c : Typed im) (fit : Fit im) (swifts : Swifts im) (lone 
   case Data => exact absurd is (c.plain mq ms mg flow tcp)
   case TcpData d => exact ⟨d, rfl⟩
   case RoceData =>
-    rcases check with ⟨_, f, arg, peer, read, run⟩ | ⟨record, receiver, trim, run⟩
+    rcases check with ⟨_, f, arg, peer, read, run⟩ | ⟨record, receiver, trim, first, ack, run⟩
     · exact absurd run ((no_pair tcp).1 f arg peer read)
-    · exact absurd run ((no_pair tcp).2 record receiver trim)
+    · exact absurd run ((no_pair tcp).2 record receiver trim first ack)
   case SwiftData h =>
     obtain ⟨s', ms', g', mg', flow', _, _, _, run⟩ := swifts q mq (by rw [is]; rfl)
     obtain ⟨_, rfl⟩ := sender_once lone ms ms' mg mg' (flow.trans flow'.symm)

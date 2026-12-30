@@ -54,18 +54,21 @@ theorem fixed_refines (rate : U64) :
   simp only [DcqcnController.fixed_rate, DcqcnController.pristine, alpha_one_eq, bind_ok]
   exact ⟨_, rfl, rfl, rfl⟩
 
-/-- A sender without congestion control has the inert controller of its rate, and a fixed window. -/
+/-- A sender without DCQCN has the inert controller of its rate, and no variable window. With NSCC it has no other window at all. -/
 theorem mode_refines (r : RoceGenerator) :
     qp.mode r = ok (.Ok ()) ↔
-      (r.congestion_control = .None →
+      (r.congestion_control ≠ .Dcqcn →
         state r.controller = pristine (RoceSpec.inert r.controller.config.initial_rate_bps.val) ∧
         cfg r.controller.config = RoceSpec.inert r.controller.config.initial_rate_bps.val ∧
-        r.variable_window = false) := by
+        r.variable_window = false) ∧
+      (r.congestion_control = .Nscc → r.window_bytes = 0#u64) := by
   obtain ⟨d, hd, config, value⟩ := fixed_refines r.controller.config.initial_rate_bps
   obtain ⟨b, hb, vb⟩ := controller_diff r.controller d
   cases control : r.congestion_control <;>
     simp [qp.mode, control, RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq,
       RoceCongestionControl.read_discriminant, hd, hb, rejectL, vb, config, value, and_assoc]
+  intros
+  rw [UScalar.eq_equiv, show (0#u64).val = 0 by simp]
 
 private theorem u64_le (x : U64) : x.val ≤ Dcqcn.maxU64 := U64.le_max x
 
@@ -101,8 +104,8 @@ theorem controller_ready {r : RoceGenerator} (mode : qp.mode r = ok (.Ok ()))
     Ready r := by
   obtain ⟨alpha, _, dormant⟩ := checked_state r.controller config check
   refine ⟨(checked_config _).mp config, alpha, dormant, fun off => ?_⟩
-  have fixed : r.congestion_control = .None := by
+  have fixed : r.congestion_control ≠ .Dcqcn := by
     cases hr : r.congestion_control <;> simp [enabled, senderConfig, hr] at off ⊢
-  exact congrArg State.armed ((mode_refines r).mp mode fixed).1
+  exact congrArg State.armed (((mode_refines r).mp mode).1 fixed).1
 
 end RoceProof

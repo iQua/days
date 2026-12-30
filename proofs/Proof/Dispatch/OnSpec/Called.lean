@@ -53,6 +53,7 @@ theorem CanSend.called {sel : Option roce_selective.HostSelectiveRoceState} {g :
     · exact .inl (.inl ⟨_, s.kind, armed⟩)
     · exact .inr (.inl (by simp [scalar.card.waits, s.kind, off, status, CardProof.status_eq]))
     · exact .inr (.inr stop)
+  | nscc _ _ _ waits => exact .inr (.inl waits)
   | hpcc s sends =>
     rcases kept_called (sends ▸ s.kept) with armed | ⟨off, status⟩ | stop
     · exact .inl (.inr (.inl ⟨_, s.kind, armed⟩))
@@ -101,7 +102,8 @@ theorem OccursAt.swift_called {q : image.SwiftGenerator} (now : OccursAt net slo
     (left : q.snd_una.val < q.total_bytes.val) (idle : q.next_psn = q.snd_una) : Recalled net k i g := by
   refine now.called flowed classed at' ?_
   cases stands.senders.stands at' (.inr (.inr ⟨q, kind⟩)) awake with
-  | goBackN _ s | selective _ s | hpcc s => cases kind.symm.trans s.kind
+  | goBackN _ s | selective _ _ s | hpcc s => cases kind.symm.trans s.kind
+  | nscc kind' => cases kind.symm.trans kind'
   | swift s =>
     cases kind.symm.trans s.kind
     exact swift_can_send s left idle

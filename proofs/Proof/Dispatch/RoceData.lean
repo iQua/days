@@ -97,7 +97,10 @@ private theorem unselective_data {SPRAY hit : Bool} {x w : Rust} {node : image.N
     split at test
     · simpa using test.symm
     · rename_i sel some'
-      rw [free sel some', bind_ok] at test
+      simp only [SelectiveProof.deref_refines, bind_ok] at test
+      have absent := free sel some'
+      unfold roce_selective.HostSelectiveRoceState.receivers at absent
+      rw [absent, bind_ok] at test
       simpa using test.symm
   subst not'
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, Bool.false_eq_true, ite_false] at run
@@ -450,7 +453,8 @@ theorem roce_data
       have mem : r' ∈ (receiversOf s₁).roce := by
         simp only [receiversOf, s₁, Option.map_some, Option.getD_some, Slice.set_val_eq]
         exact List.mem_of_getElem? (List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1)
-      refine hears.answer_fits sized run there T.host stored (by rw [data]; rfl) kind' flow (fun is => nomatch (undated ends).symm.trans is) ?_ fun k is =>
+      refine hears.answer_fits sized run there T.host stored (by rw [data]; rfl) kind' flow (fun is => nomatch (undated ends).symm.trans is) ?_
+        (fun is => nomatch (not_nscc ends).symm.trans is) fun k is =>
         ⟨separate, r', mem, flow'.trans (called.trans flow.symm), ?_⟩
       · rw [show (reply.flow, reply.size_bytes) = (r'.flow, r'.ack_size_bytes) from Prod.ext
           (flow.trans (called.symm.trans flow'.symm)) ((Sizes.roce_reply made).trans (Sizes.roce_answer respond))]

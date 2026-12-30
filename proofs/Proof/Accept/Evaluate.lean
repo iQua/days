@@ -1,5 +1,6 @@
 import Proof.Accept.Literal
 import Proof.Dispatch.Evaluate
+import Proof.Dispatch.PairLookup
 
 /-! # Tactics for the premises about one compiled image
 
@@ -16,14 +17,15 @@ set_option hygiene false in
 /-- Decide a fact about the lists of the image. -/
 macro "look" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" loc:(Lean.Parser.Tactic.location)? : tactic => `(tactic|
   simp (config := {maxSteps := 1000000, decide := true, failIfUnchanged := false}) [compiled, vec_val, slice_val', nodes,
-    hosts, switches, flows, packets, links, channels, events, $ls,*] $[$loc]?)
+    hosts, switches, flows, packets, links, channels, events, roce_selective.HostSelectiveRoceState.receivers,
+    roce_selective.HostSelectiveRoceState.senders, SelectiveProof.rowsOf, $ls,*] $[$loc]?)
 
 open Lean Meta in
 /-- The extracted functions that `e` calls, directly or not: first those with a loop, then the others.
     The lists of an image count as functions. This is `Small.callees` for the images of this folder. -/
 def callees (e : Expr) : MetaM (Array Name × Array Name) := do
   let env ← getEnv
-  let from' (n : Name) (m : Name) := (env.getModuleIdxFor? n).any fun i => m.isSuffixOf env.header.moduleNames[i.toNat]!
+  let fromTime (n : Name) := (env.getModuleIdxFor? n).any fun i => timeFunctions env.header.moduleNames[i.toNat]!
   let image (n : Name) := (env.getModuleIdxFor? n).any fun i =>
     [`Proof.Accept.Images, `Proof.Dispatch.SmallImage, `Proof.Dispatch.SmallSwiftImage].any
       (·.isPrefixOf env.header.moduleNames[i.toNat]!)
@@ -41,7 +43,7 @@ def callees (e : Expr) : MetaM (Array Name × Array Name) := do
     if image n && !d.type.isForall then
       others := others.push n
       todo := d.value.getUsedConstants.toList ++ todo
-    if from' n `Proof.Time.Funs then
+    if fromTime n then
       unless (n.toString.splitOn "CoreCloneClone").length == 1 && !(`RustTime.alloc).isPrefixOf n do continue
       let used := d.value.getUsedConstants
       let loop := used.any fun m => m == ``Lean.Order.fix || (m matches .str _ "mutual")
@@ -66,7 +68,10 @@ open Lean Elab Tactic in
 elab "compute" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => withMainContext do
   let (loops, others) ← callees (← instantiateMVars (← getMainTarget))
   let given ← ls.getElems.filterMapM fun e => (subject e : TacticM _)
-  let names ← (others.filter (!given.contains ·)).mapM fun n => `(Lean.Parser.Tactic.simpLemma| $(mkIdent n):term)
+  -- Readers can project either branch of the selective table.
+  let base := #[``roce_selective.HostSelectiveRoceState.receivers,
+    ``roce_selective.HostSelectiveRoceState.senders, ``SelectiveProof.rowsOf, ``image.RoceCongestionControl.read_discriminant]
+  let names ← ((base ++ others).filter (!given.contains ·)).mapM fun n => `(Lean.Parser.Tactic.simpLemma| $(mkIdent n):term)
   let all := ls.getElems ++ names
   let turns := loops.map mkIdent
   if turns.isEmpty then evalTactic (← `(tactic| ev [$all,*]))
@@ -89,7 +94,8 @@ set_option hygiene false in
 /-- One goal for each member of a list of the image. -/
 macro "each" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic| (
   simp only [compiled, vec_val, slice_val', nodes, hosts, switches, flows, packets, events, List.forall_mem_cons, List.not_mem_nil, false_implies,
-    implies_true, and_true, true_and, Option.map_some, Option.map_none, Option.getD_some, Option.getD_none, $ls,*]
+    implies_true, and_true, true_and, Option.map_some, Option.map_none, Option.getD_some, Option.getD_none, roce_selective.HostSelectiveRoceState.receivers,
+    roce_selective.HostSelectiveRoceState.senders, SelectiveProof.rowsOf, $ls,*]
   repeat' with_reducible apply And.intro))
 
 end DispatchProof.Accept

@@ -9,7 +9,7 @@ open LeanGuard.Days.MechanismEventLog.EcmpLog
 abbrev Packets := Std.HashMap Nat Packet
 
 private def isControl (p : Packet) : Bool :=
-  ["roce_ack", "roce_nack", "roce_selective_ack", "roce_selective_nack",
+  ["roce_ack", "roce_nack", "roce_selective_ack", "roce_nscc_ack", "roce_selective_nack",
    "swift_ack", "swift_nack", "swift_resource_nack", "hpcc_ack", "hpcc_nack"].contains p.kind
 
 private def isData (p : Packet) : Bool := ["data", "tcp_data", "roce_data", "swift_data", "hpcc_data"].contains p.kind
@@ -29,7 +29,7 @@ private def legalKind (source : String) (p : Packet) : Bool :=
   match p.kind with
   | "data" => if p.bytes == 0 then source == "compute" else source == "constant"
   | "tcp_data" | "tcp_ack" | "tcp_sack_ack" => source == "tcp"
-  | "roce_data" | "roce_trimmed" | "roce_ack" | "roce_nack" | "roce_selective_ack" | "roce_selective_nack"
+  | "roce_data" | "roce_trimmed" | "roce_ack" | "roce_nack" | "roce_selective_ack" | "roce_nscc_ack" | "roce_selective_nack"
   | "roce_pacing_timer" => source == "roce"
   | "swift_data" | "swift_ack" | "swift_nack" | "swift_resource_nack"
   | "swift_pacing_timer" | "swift_drain_timer" => source == "swift"

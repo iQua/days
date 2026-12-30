@@ -32,6 +32,20 @@ theorem Ensues.once {net : image.SimulationImage} {node : event.NodeId} {now : U
   · exact absurd none' some'
   · exact one.once two
 
+theorem Ensues.recovery {net : image.SimulationImage} {node : event.NodeId} {now : U64} {b c : Board} {ms : List Begun}
+    (one : Ensues net node now b ms c) : SameRecovery b.pairs c.pairs := by
+  rcases one with ⟨_, _, rfl⟩ | ⟨_, opens⟩
+  · exact .refl _
+  · exact opens.recovery
+
+theorem SameRecovery.armed {sel sel'} (h : SameRecovery sel sel') (gs : List image.FlowGeneratorState) :
+    armedIn sel' gs = armedIn sel gs := by
+  unfold armedIn
+  have same : ∀ g, armedOf sel' g = armedOf sel g := by
+    intro g
+    unfold armedOf; rw [h.record]
+  simp only [same]
+
 theorem Ensues.queued {net : image.SimulationImage} {node : event.NodeId} {now : U64} {b c : Board} {ms : List Begun}
     (one : Ensues net node now b ms c) : c.port.queue = line now b.port.queue (ms.flatMap Begun.burst) ∧ c.port.busy = b.port.busy := by
   rcases one with ⟨_, rfl, rfl⟩ | ⟨_, opens⟩
@@ -206,7 +220,7 @@ def portAfter (input : RoleState (family (Role Kept)) .host) (first : Plan Kept)
 /-- **The tables of the host after the plan `first`**, with the causes `causes`. `slot` is the place of the host. -/
 def boardAfter (input : RoleState (family (Role Kept)) .host) (first : Plan Kept) (slot : stage_index.HostStageSlot)
     (causes : scalar.PendingCauses := noCauses) : Board :=
-  ⟨first.rest.state.generators, first.rest.state.stages, first.rest.state.next_payload_seq, slot.index, causes, portAfter input first⟩
+  ⟨first.rest.state.generators, first.rest.state.stages, first.rest.state.next_payload_seq, slot.index, causes, portAfter input first, first.rest.state.roce_selective⟩
 
 /-- **The plan `first` with the starts `ms` after it**, which lead to the host `c`. The first windows of the TCP senders
     join the queue at once. The other new packets come later, with their timers. -/
@@ -287,7 +301,7 @@ theorem Keeps'.renewed {x : Rust} {ledger ledger' : Ledger} {slot : Nat} {s s' :
     {marks : List stage_index.HostStageSlot} {port : TcpBurst.Port}
     (K : Keeps' s.roce_selective { boardOf x s i noCauses with port := port } c)
     (index : (indices x.hosts)[slot]? = some i) (mark : marks[slot]? = some { i with index := c.index })
-    (senders : s'.generators = c.senders) (stages : s'.stages = c.stages) (sel : s'.roce_selective = s.roce_selective)
+    (senders : s'.generators = c.senders) (stages : s'.stages = c.stages) (sel : SameRecovery s.roce_selective s'.roce_selective)
     (receivers : receiversOf s' = receiversOf s)
     (port : waitingOf s'.pfc = waitingOf s.pfc ∧ ∀ n, turnsOf n s'.pfc = turnsOf n s.pfc := by exact ⟨rfl, fun _ => rfl⟩)
     (ids : (boardOf x s i noCauses).Ids x.image.nodes.val.length → ∀ g ∈ s'.generators.val, IdsIssued x.image.nodes.val.length s'.next_payload_seq.val g)
@@ -299,9 +313,9 @@ theorem Keeps'.renewed {x : Rust} {ledger ledger' : Ledger} {slot : Nat} {s s' :
     exact ⟨g', (congrArg (·.val[j]?) senders).trans at', facts⟩
   counted all := by
     change ∀ g ∈ s'.generators.val, Counted s'.roce_selective g
-    rw [senders, sel]; exact K.counted all
+    rw [senders]; exact fun g mem => (K.counted all g mem).of_record (sel.record _)
   fixed := (congrArg (·.val.map fixedOf) senders).trans K.fixed
-  records := congrArg recorded sel
+  records := sel.records
   planned := (congrArg (HostArm.planned ·.val) stages).trans K.planned
   unreleased old := by
     change Unreleased s'.generators.val s'.stages.val

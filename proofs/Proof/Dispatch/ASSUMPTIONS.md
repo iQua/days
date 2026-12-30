@@ -14,7 +14,7 @@ hold for it, and that the engine has recorded what the model has (`Ledger.Sees`)
 in every mode and, in Full observation, the recorded packets, the departures and the arrivals.
 
 - *`first_run`* ([Complete.lean](Complete.lean)) covers runs without Swift, including constant sources, TCP with and without SACK,
-  RoCE (Go-back-N and selective repeat), DCQCN and HPCC on queue pairs, collectives, the five disciplines,
+  RoCE (Go-back-N and selective repeat), NSCC, DCQCN and HPCC on queue pairs, collectives, the five disciplines,
   PFC and credits, packet trimming with the mark at departure, and per-packet spraying without HPCC.
 - *`first_swift_run`* ([SwiftComplete.lean](SwiftComplete.lean)) covers runs with Swift, also together with
   the others and with a path table (`SPRAY`), without HPCC. The validator refuses HPCC with Swift, and it lets a Swift flow have paths only
@@ -35,6 +35,28 @@ in every mode and, in Full observation, the recorded packets, the departures and
     ([HostStands.lean](OnSpec/HostStands.lean)) fixes the status, the tick and the counters of open bytes of each queue pair in each state of
     a run.
   - The words of the bitmaps of a sender or a receiver with selective repeat, of which a row reads the bits inside the window.
+- *`Nscc.whole_on_spec`* ([NsccWhole.lean](OnSpec/NsccWhole.lean)) follows one selective pair with an NSCC controller.
+  It combines the ordinary or Swift row at each frame with the precise controller and receiver laws. The same history
+  appears at both sides of each cut. [History.lean](OnSpec/History.lean) carries packets in flight and the states of
+  all other hosts. [Through.lean](OnSpec/Through.lean) reconstructs the synchronized cuts using the driver tables,
+  operations and other premises of `whole_run`. The machine and execution definitions are unchanged.
+  - `PlacedPair` fixes the source LP, slot and flow of the generator. The driver has unique state ownership and the
+    validator checks one sender per flow. A selected sender has a selective table, so `selectiveOn` holds.
+  - For a fresh pair (`high_ord = 0`), the validator's sender, receiver, packet and time checks supply the initial
+    history and the bound `stop_time_ns ≤ NsccProof.maxTimeNs`. A blocked pair waits for its stage. The real start
+    writes the NSCC controller at the time of the release. `HostsStart.nsccRows` uses the validator's recovery
+    invariant only where a control entry exists.
+  - At a saved cut after a send, the caller supplies the history at that cut. This includes `Known` with its
+    `Holds`, `Story` and `Limits`, the sender clock, `Hears` for the receiver, and the origins of packets in queues
+    and on links. The validator alone cannot reconstruct which transmitted copy a packet names.
+  - [NsccOutputs.lean](OnSpec/NsccOutputs.lean) fixes the sender update, packet and timers. Only a frame adds
+    a copy. An ACK waits in the receiver's queue until service stamps it. A switch may mark a packet or replace
+    data with a trimmed header. The header and its NACK still name the same copy. No proof requires FIFO delivery
+    or eventual delivery.
+  - `SwitchArm.Facts.nscc` remembers whether a packet is an NSCC ACK. The packet keeps this bit
+    through both header writes. The model image still gives it the feedback lane. For a new NSCC ACK,
+    `Edges.Fits` names a selective receiver in the original image. The receiver arm proves this from
+    the table that it updates, using `Still.records`. The other reply arms rule out the NSCC tag.
 - *The general rows* hold only if no protocol has a step due. `hostIdle` takes a timer only if it is not one of a queue pair and no TCP
   sender waits for it, and a wake-up only if the card takes nobody. In a run
   without HPCC each row of a switch that sends or takes a packet names the kind of the port. With HPCC, `SwitchStep` fixes the step.
@@ -821,10 +843,10 @@ Neither has a port that trims or a flow with SACK, so they show only that these 
      packet of a flow with a fixed path.
    - `Tabled`: `live_int_is_sorted`, `live_int_matches` and the length check of
      each table of HPCC telemetry records.
-   - `Asked` finds the selective record of a flow with the engine's
-     `find_sender_mut`, a scan. The validator uses `HostState::selective_sender`,
-     a binary search. Both find the same record because the validator requires
-     strictly ascending flows.
+   - `Asked` finds the recovery row together with its optional controller using
+     `find_sender_mut`. [PairLookup.lean](PairLookup.lean) relates it to the
+     read-only search. [Recorded.lean](Recorded.lean) proves that a write
+     preserves every other sender and its controller, and all receiver counts.
 3. `Implements` is a local contract for an eligible minimum, its
    actual role, selected node and readable slot. `implements_of_handles`
    reduces it to `Handles` and the reviewed `TimerBuffer` contract for

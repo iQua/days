@@ -118,7 +118,7 @@ theorem departs {HPCC SPRAY : Bool} {x x1 x2 y : Rust} {node : image.NodeDescrip
     exact (Option.some.inj is).symm
   have entry : packets x2 o.packet.id.val = some ⟨o.packet, some a.key.time_ns.val, ⟨0, false⟩⟩ := by
     rw [L.enters]; simp [StoreSpec.Map.put]
-  obtain ⟨front, N, payload, e, link', target, dest, due, last, via, old2, start2, at2, shifted, sent⟩ :=
+  obtain ⟨front, N, payload, e, link', target, dest, due, last, via, old2, start2, at2, z, shifted, sent, stamp⟩ :=
     served (sentBits := sentBits) slotted (L.whole.trans (F.whole.trans real.whole))
       (by rw [L.switches, F.switches]; exact real.single) L.store (show s2.in_service = none from idle) F2 rfl rfl
       (by
@@ -130,6 +130,14 @@ theorem departs {HPCC SPRAY : Bool} {x x1 x2 y : Rust} {node : image.NodeDescrip
         exact absurd feedback (by simp [data, bare])) run
   obtain rfl := first at2
   obtain rfl := Option.some.inj (entry.symm.trans sent.stored)
+  have here2 := sent.table
+  have active : packets z o.packet.id.val =
+      some ⟨o.packet, some a.key.time_ns.val, ⟨1, false⟩⟩ := by
+    rw [here2]; exact ite_eq_left rfl
+  have plain : nsccAck x2.has_selective_roce o.packet.kind = false := by
+    have made := ships.made.kind
+    cases k : o.packet.kind <;> rw [k] at made <;> first | rfl | cases made
+  obtain rfl := (stamp.action rfl active).1 plain
   have net2 : x2.image = x.image := L.net.trans F.net
   obtain rfl : link = link' := by
     have one := via_link sent.path

@@ -1,5 +1,6 @@
 //! Admission of selective-recovery RoCE queue pairs (R25), including imported checkpoints.
 
+use crate::nscc::{self, MAX_TIME_NS, NsccConfig, NsccSender, NsccState};
 use crate::roce_selective::{
     MAX_REORDER_PACKETS, MIN_SELECTIVE_ACK_SIZE_BYTES, RoceSelectiveReceiverState,
     RoceSelectiveSenderState, bitmap_popcount, bitmap_words, bitmaps_disjoint, decode_trigger_ord,
@@ -271,8 +272,133 @@ fn receiver(
     Ok(())
 }
 
+/// Each packet the sender considers acknowledged was counted by the peer.
+fn acknowledged(
+    sender: &RoceGenerator,
+    selective: &RoceSelectiveSenderState,
+    peer: &RoceSelectiveReceiverState,
+    units: u64,
+) -> bool {
+    use crate::roce_selective::{ring_find_first_set, ring_test, size_of_ord};
+    let mut bytes = sender.snd_una;
+    let mut start = selective.una_ord;
+    while let Some(ord) = ring_find_first_set(&selective.acked, start, selective.high_ord) {
+        if ord >= peer.high_ord || (ord >= peer.expected_ord && !ring_test(&peer.received, ord)) {
+            return false;
+        }
+        bytes += size_of_ord(peer.mtu_bytes, peer.total_bytes, ord);
+        start = ord + 1;
+    }
+    nscc::rcvd_units(bytes) <= units
+}
+
+/// The windows of a controller and its times are within their bounds.
+fn windows(c: &NsccConfig, s: &NsccState, rate: u64, mtu_bytes: u64, total_bytes: u64) -> bool {
+    s.bytes_to_ignore <= total_bytes
+        && s.cwnd >= mtu_bytes
+        && s.cwnd <= nscc::max_window(rate, mtu_bytes, c.base_rtt_ns)
+        && s.base_rtt_ns <= c.base_rtt_ns
+        && s.max_wnd == nscc::max_window(rate, mtu_bytes, s.base_rtt_ns)
+        && s.avg_delay_q16 <= 65536 * MAX_TIME_NS
+        && s.qa_end_ns <= MAX_TIME_NS + c.base_rtt_ns + c.target_ns
+        && s.last_adjust_ns <= MAX_TIME_NS
+        && s.last_dec_ns <= MAX_TIME_NS
+}
+
+/// The byte counts of a controller are at most what the receiver has `reported`.
+fn counted(c: &NsccConfig, s: &NsccState, reported: u64) -> bool {
+    let most = c
+        .fair_increase
+        .max(c.proportional_q16 * c.target_ns / 65536 + 1);
+    s.achieved_bytes <= reported
+        && s.received_bytes <= reported
+        && s.fi_count <= reported
+        && s.inc_bytes <= most * s.received_bytes
+}
+
+// Aeneas has no model of is_err. The budget is below 2^62 where it is cast.
+/// Check the NSCC part of a checkpoint after verifying the selective rows on both ends.
+#[allow(clippy::redundant_pattern_matching)]
+fn controller(
+    sender: &RoceGenerator,
+    selective: &RoceSelectiveSenderState,
+    peer: &RoceSelectiveReceiverState,
+    control: &NsccSender,
+    received: u64,
+    rate: u64,
+    stop: u64,
+) -> Result<(), SenderRefusal> {
+    let p = &sender.pacer;
+    let c = &control.config;
+    let s = &control.state;
+    if stop > MAX_TIME_NS
+        || p.first_pacing_time_ns > MAX_TIME_NS
+        || rate != sender.controller.config.initial_rate_bps
+        || NsccConfig::new(
+            rate,
+            p.mtu_bytes,
+            c.base_rtt_ns,
+            c.target_ns,
+            c.qa_threshold_ns,
+        ) != Some(*c)
+        || matches!(nscc::admits(c, p.total_bytes), Err(_))
+    {
+        return Err(Invalid(
+            "violates NSCC admission, host link rate or time bounds",
+        ));
+    }
+    // Only a received packet strictly beyond the gap can be a short final packet.
+    let mut bytes = peer.expected_psn + u64::from(bitmap_popcount(&peer.received)) * p.mtu_bytes;
+    if peer.expected_ord < peer.high_ord
+        && peer.high_ord == total_packets(p.mtu_bytes, p.total_bytes)
+    {
+        bytes -= peer.high_ord * p.mtu_bytes - p.total_bytes;
+    }
+    if bytes != received
+        || s.prev_rcvd_units > nscc::rcvd_units(bytes)
+        || !acknowledged(sender, selective, peer, s.prev_rcvd_units)
+    {
+        return Err(Invalid("has inconsistent NSCC received bytes or units"));
+    }
+    let words = selective.acked.len();
+    if control.resent.len() != words
+        || control.resent_often.len() != words
+        || (selective.high_ord < words as u64 * 64
+            && !ring_zero_outside(&control.resent, 0, selective.high_ord))
+    {
+        return Err(Invalid("has invalid NSCC resend rings"));
+    }
+    let mut i = 0;
+    while i < words && control.resent_often[i] & !control.resent[i] == 0 {
+        i += 1;
+    }
+    if i != words {
+        return Err(Invalid("NSCC resent_often must be a subset of resent"));
+    }
+    // Each emission, including a repair, costs a pacing interval. Four charges
+    // per byte plus one rounding error cover the entire prefix (Nscc.Sender).
+    let sent =
+        u128::from(1 + stop / p.pacing_interval_ns) * u128::from(p.mtu_bytes.min(p.total_bytes));
+    let budget = 4 * sent + 255;
+    let reported = 256 * s.prev_rcvd_units;
+    let waiting = nscc::waiting_bytes(p.mtu_bytes, p.total_bytes, selective);
+    if budget >= 1 << 62
+        || u128::from(s.bytes_ignored) > budget
+        || !counted(c, s, reported)
+        || !windows(c, s, rate, p.mtu_bytes, p.total_bytes)
+        || s.inflight > budget as i64
+        || s.inflight < -(budget as i64)
+        || (!selective.exhausted
+            && s.inflight != sender.next_psn as i64 - waiting as i64 - reported as i64)
+        || (selective.high_ord == 0 && *s != NsccState::new(c, p.first_pacing_time_ns))
+    {
+        return Err(Invalid("violates NSCC sender bounds or byte accounting"));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
-pub(super) fn validate_sender<'a>(
+pub(super) fn validate_sender(
     generator: &FlowGeneratorState,
     sender: &RoceGenerator,
     selective: &RoceSelectiveSenderState,
@@ -283,12 +409,21 @@ pub(super) fn validate_sender<'a>(
     ticks: impl Fn(Option<u64>) -> usize,
     timers: impl Fn(Option<u64>) -> u64,
     reverse: bool,
-    peer: impl FnOnce() -> Option<&'a RoceSelectiveReceiverState>,
+    peer: Option<&RoceSelectiveReceiverState>,
+    control: Option<(&NsccSender, u64, u64)>,
 ) -> Result<(), SenderRefusal> {
     state(generator, sender, selective)?;
     token(generator, sender, resident)?;
     let pending = qp::pending(generator, sender.pacer_armed, ticks);
-    let need = crate::roce_selective::need(sender, selective);
+    let other = peer.ok_or(Invalid("has no selective receiver at its target"))?;
+    receiver(sender, selective, other)?;
+    let need = match control {
+        None => crate::roce_selective::need(sender, selective),
+        Some((c, received, rate)) => {
+            controller(sender, selective, other, c, received, rate, stop)?;
+            nscc::need(sender, selective, c)
+        }
+    };
     qp::schedule(generator, sender.pacer_armed, need, gated, pending, stop)?;
     qp::opportunities(generator, sender, stop, first)?;
     timeout(sender, selective, timers(None), || {
@@ -300,8 +435,7 @@ pub(super) fn validate_sender<'a>(
     if !reverse {
         return Err(Invalid("requires a reverse feedback route"));
     }
-    let other = peer().ok_or(Invalid("has no selective receiver at its target"))?;
-    receiver(sender, selective, other)
+    Ok(())
 }
 
 /// A sender record out of place in the table of its host.
@@ -344,6 +478,41 @@ pub(super) fn recorded(
     crate::scalar::selective::find_sender(&host.roce_selective, id).is_some()
 }
 
+/// A past ACK can omit packets that arrived later. Each bit that it *does* set must
+/// still be present or have joined the contiguous prefix, and count towards its report.
+fn report(h: crate::RoceNsccAckHeader, peer: &RoceSelectiveReceiverState) -> bool {
+    use crate::roce_selective::{ring_test, sack_anchor, size_of_ord};
+    let expected = u64::from(h.expected_ord);
+    let Some(trigger) = decode_trigger_ord(expected, h.trigger_offset(), peer.reorder_packets)
+    else {
+        return false;
+    };
+    let base = sack_anchor(expected, trigger);
+    if trigger >= expected && h.sack_bitmap & (1 << (trigger - base)) == 0 {
+        return false;
+    }
+    let mut least = frontier_bytes(peer.mtu_bytes, peer.total_bytes, expected);
+    let mut bits = h.sack_bitmap;
+    let mut ord = base;
+    let mut valid = true;
+    while bits != 0 && valid {
+        if bits & 1 != 0 {
+            if ord == expected
+                || ord >= peer.high_ord
+                || ord - expected >= u64::from(peer.reorder_packets)
+                || (ord >= peer.expected_ord && !ring_test(&peer.received, ord))
+            {
+                valid = false;
+            } else {
+                least += size_of_ord(peer.mtu_bytes, peer.total_bytes, ord);
+            }
+        }
+        ord += 1;
+        bits >>= 1;
+    }
+    valid && nscc::rcvd_units(least) <= u64::from(h.rcvd_units)
+}
+
 /// Validates resident RoCE data and selective feedback packets against selective QP endpoints.
 pub(super) fn packet(
     packet: &PacketDescriptor,
@@ -351,17 +520,43 @@ pub(super) fn packet(
     selective: &RoceSelectiveSenderState,
     peer: &RoceSelectiveReceiverState,
     trim: Option<crate::trim::TrimConfig>,
+    first: u64,
+    ack: Option<(u64, bool)>,
 ) -> Result<(), qp::PacketRefusal> {
     let FlowGeneratorKind::Roce(sender) = &generator.kind else {
         return Err(qp::PacketRefusal::Inconsistent);
     };
     let pacer = &sender.pacer;
-    match packet.kind {
+    let controlled = sender.congestion_control == crate::RoceCongestionControl::Nscc;
+    let kind = match packet.kind {
+        PacketKind::RoceNsccAck(h) => {
+            let Some((received, queued)) = ack else {
+                return Err(qp::PacketRefusal::Inconsistent);
+            };
+            if !controlled
+                || !h.valid()
+                || h.time_ns() > first
+                || h.departed() == queued
+                || u64::from(h.expected_ord) > peer.expected_ord
+                || u64::from(h.rcvd_units) > nscc::rcvd_units(received)
+                || !report(h, peer)
+            {
+                return Err(qp::PacketRefusal::Inconsistent);
+            }
+            PacketKind::RoceSelectiveAck(h.selective(pacer.mtu_bytes, pacer.total_bytes))
+        }
+        PacketKind::RoceSelectiveAck(_) if controlled => {
+            return Err(qp::PacketRefusal::Inconsistent);
+        }
+        kind => kind,
+    };
+    match kind {
         PacketKind::RoceTrimmed(header) => {
             let Some(config) = trim else {
                 return Err(qp::PacketRefusal::Inconsistent);
             };
-            if header.psn >= pacer.total_bytes
+            if (controlled && header.sent_time_ns > first)
+                || header.psn >= pacer.total_bytes
                 || header.psn % pacer.mtu_bytes != 0
                 || header.psn / pacer.mtu_bytes >= selective.high_ord
                 || packet.size_bytes != config.size_bytes.min(pacer.total_bytes - header.psn)
@@ -370,12 +565,14 @@ pub(super) fn packet(
             }
         }
         PacketKind::RoceData(header) => {
-            if !valid_data_packet(
-                pacer.mtu_bytes,
-                pacer.total_bytes,
-                header.psn,
-                packet.size_bytes,
-            ) || header.psn / pacer.mtu_bytes >= selective.high_ord
+            if (controlled && header.sent_time_ns > first)
+                || !valid_data_packet(
+                    pacer.mtu_bytes,
+                    pacer.total_bytes,
+                    header.psn,
+                    packet.size_bytes,
+                )
+                || header.psn / pacer.mtu_bytes >= selective.high_ord
             {
                 return Err(qp::PacketRefusal::Inconsistent);
             }
@@ -414,7 +611,8 @@ pub(super) fn packet(
                 return Err(qp::PacketRefusal::ReplySize(peer.ack_size_bytes));
             }
             let from_trim = header.reason != crate::RoceNackReason::Missing;
-            if header.acknowledgment >= pacer.total_bytes
+            if (controlled && (!from_trim || header.echoed_sent_time_ns > first))
+                || header.acknowledgment >= pacer.total_bytes
                 || (header.retransmission && !from_trim)
                 || (from_trim
                     && (trim.is_none()

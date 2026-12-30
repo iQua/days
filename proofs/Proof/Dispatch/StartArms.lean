@@ -198,7 +198,7 @@ theorem Launch.rooted {HPCC : Bool} {claimed : List (Nat × Nat × Nat)} (linkin
   | Switch => exact linking.homed _ own rfl s found q inside
 
 /-- `Switching.frames`: a control frame meets the validator's channel check. -/
-theorem frame_fits (im : Image) (flow : event.FlowId) (h : DaysExecutor.PfcHeader) : Edges.Fits im ⟨64#u64, flow, .pfc h, none, false⟩ :=
+theorem frame_fits (im : Image) (flow : event.FlowId) (h : DaysExecutor.PfcHeader) : Edges.Fits im ⟨64#u64, flow, .pfc h, none, false, false⟩ :=
   ⟨fun _ is => by simp at is, nofun, trivial⟩
 
 /-- No arm makes a timer token. -/

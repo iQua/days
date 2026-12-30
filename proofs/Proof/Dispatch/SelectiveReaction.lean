@@ -327,26 +327,28 @@ local macro "echoes" run:ident : tactic => `(tactic| (
 
 variable {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator} {s s' : roce_selective.RoceSelectiveSenderState}
   {node : event.NodeId} {a : Raw} {packet : image.PacketDescriptor} {cls : U8} {stop : U64} {stage full : Bool}
-  {res : scalar.selective.SelectiveFeedbackResult}
+  {res : scalar.selective.SelectiveFeedbackResult} {ctrl ctrl' : Option nscc.NsccSender}
 
 /-- The first step, the rate controller `d` after it, and `settle` make the whole reaction. -/
 private theorem fed {g1 : image.FlowGeneratorState} {r1 : image.RoceGenerator} {s1 : roce_selective.RoceSelectiveSenderState}
-    {c d : dcqcn.DcqcnController} {now : U64} {tick : Option U64}
+    {c d : dcqcn.DcqcnController} {ctrl ctrl' : Option nscc.NsccSender} {now : U64} {tick : Option U64}
     (noted : g1.flow = g.flow ∧ g1.bytes_emitted = g.bytes_emitted ∧ g1.next_emission = g.next_emission)
     (steps : Steps now { r with controller := c } r1 s s1 res.timers.superseded_ns res.timers.timer_ns)
-    (settle : scalar.selective.settle g1 { r1 with controller := d } s1 now stop = ok (.Ok tick, g', r'))
+    (settle : scalar.selective.settle g1 { r1 with controller := d } s1 ctrl now stop = ok (.Ok tick, g', r', ctrl'))
     (ends : res.completed_stage ≠ none → Received r1 s1 ∧ s1.exhausted = false) : Fed now g r s res g' r' s1 := by
-  obtain ⟨armed, rfl, kind, S⟩ := selective_settles settle
+  obtain ⟨_, armed, rfl, kind, S⟩ := selective_settles settle
   have more : ∀ d' p, Received { r1 with controller := d', pacer_armed := p } s1 ↔ Received r1 s1 := fun _ _ => Iff.rfl
   exact ⟨kind, ⟨S.flow.trans noted.1, S.bytes.trans noted.2.1, fun over => S.done over, fun idle => (S.just idle).imp_right fun old => by
       unfold Idle at old ⊢; rw [noted.2.2] at old; exact old, fun _ => trivial⟩,
     ⟨steps.token, steps.mtu, steps.total, steps.rto, steps.flow, steps.high, steps.una, steps.order, steps.timer⟩, ends⟩
 
+set_option maxHeartbeats 1800000 in
 /-- **An ACK**, on the shipped `feedback_ack`. -/
-theorem ack_parts {header : roce_selective.RoceSelectiveAckHeader}
-    (run : scalar.selective.feedback_ack g r s node a packet header cls stop stage full = ok (.Ok res, g', r', s')) :
-    scalar.selective.feedback_ack g r s node a packet header cls stop stage false =
-        ok (.Ok { res with dcqcn := none, record := none }, g', r', s') ∧ Fed a.key.time_ns g r s res g' r' s' := by
+theorem ack_parts (kind : (∃ h, packet.kind = .RoceSelectiveAck h) ∨ ∃ h, packet.kind = .RoceNsccAck h)
+    (run : scalar.selective.feedback_ack g r s ctrl node a packet cls stop stage full = ok (.Ok res, g', r', s', ctrl')) :
+    scalar.selective.feedback_ack g r s ctrl node a packet cls stop stage false =
+        ok (.Ok { res with dcqcn := none, record := none }, g', r', s', ctrl') ∧
+      ctrl'.isSome = ctrl.isSome ∧ Fed a.key.time_ns g r s res g' r' s' := by
   unfold scalar.selective.feedback_ack at run ⊢
   obtain ⟨⟨r0, g1⟩, note, run⟩ := bound run
   rw [note, bind_ok]
@@ -370,83 +372,124 @@ theorem ack_parts {header : roce_selective.RoceSelectiveAckHeader}
   dsimp only [uncurry] at run ⊢
   obtain ⟨gained, sum, run⟩ := bound run
   rw [sum, bind_ok]
-  obtain ⟨⟨r1, q1, s1⟩, took, run⟩ := bound run
-  rw [took, bind_ok]
-  dsimp only [uncurry] at run ⊢
-  cases r1 with
-  | Err e => cases same run
-  | Ok o1 =>
-  cases o1 with
-  | none => cases same run
-  | some u =>
-  dsimp only [uncurry] at run ⊢
-  have steps := acknowledged _ took u rfl
-  have over := ends_over _ took u rfl
-  dsimp only at steps over
-  obtain ⟨⟨q2, s2, froze⟩, p1, run⟩ := bound run
-  rw [p1, bind_ok]
-  obtain ⟨rfl, rfl⟩ : q1 = q2 ∧ s1 = s2 := seen (P := fun v => q1 = v.1 ∧ s1 = v.2.1) p1 (by follow <;> exact ⟨rfl, rfl⟩)
-  dsimp only [uncurry] at run ⊢
-  obtain ⟨⟨q3, advance1⟩, p2, run⟩ := bound run
-  rw [p2, bind_ok]
-  obtain ⟨d1, rfl⟩ : ∃ d, q3 = { q1 with controller := d } :=
-    seen (P := fun v => ∃ d, v.1 = { q1 with controller := d }) p2 (by follow <;> exact ⟨_, rfl⟩)
-  dsimp only [uncurry] at run ⊢
-  obtain ⟨⟨q4, s4, cut⟩, p3, run⟩ := bound run
-  rw [p3, bind_ok]
-  obtain ⟨rfl, rfl⟩ : q4 = { q1 with controller := d1 } ∧ s1 = s4 := by
-    echoes p3
-  dsimp only [uncurry] at run ⊢
-  obtain ⟨⟨q5, advance2⟩, p4, run⟩ := bound run
-  rw [p4, bind_ok]
-  obtain ⟨d2, rfl⟩ : ∃ d, q5 = { q1 with controller := d } :=
-    seen (P := fun v => ∃ d, v.1 = { q1 with controller := d }) p4 (by follow <;> exact ⟨_, rfl⟩)
-  dsimp only [uncurry] at run ⊢
-  obtain ⟨⟨q6, packet1, row⟩, p5, run⟩ := bound run
-  obtain rfl : q6 = { q1 with controller := d2 } :=
-    seen (P := fun v => v.1 = { q1 with controller := d2 }) p5 (by follow <;> rfl)
-  simp only [Bool.false_eq_true, ite_false, bind_ok]
-  dsimp only [uncurry] at run ⊢
-  obtain ⟨⟨r2, g2, q7⟩, settle, run⟩ := bound run
-  rw [settle, bind_ok]
-  cases r2 with
-  | Err e => simp at run
-  | Ok tick =>
-  simp only [bind_ok, uncurry] at run ⊢
-  obtain ⟨⟨g3, q8, s5, ended⟩, p6, run⟩ := bound run
-  rw [p6, bind_ok]
-  dsimp only [uncurry] at run ⊢
-  have pacer : q7.snd_una = q1.snd_una := by obtain ⟨_, rfl, _⟩ := selective_settles settle; rfl
-  obtain ⟨rfl, rfl, rfl, last⟩ : g2 = g3 ∧ q7 = q8 ∧ s1 = s5 ∧
-      (ended ≠ none → u.old_snd_una < r.pacer.total_bytes ∧ q7.snd_una ≥ r.pacer.total_bytes) := by
-    split at p6
-    · obtain ⟨⟨g4, pacer, s6, o⟩, inner, p6⟩ := bound p6
-      split at inner
-      · split at inner
-        · obtain ⟨_, _, inner⟩ := bound inner
-          obtain ⟨⟨first, _⟩, sent, inner⟩ := bound inner
-          obtain rfl : s1.first_send_time_ns = first := by split at sent <;> cases same sent <;> first | rfl | assumption
-          cases same inner; cases same p6
-          exact ⟨rfl, rfl, rfl, fun _ => ⟨by assumption, by assumption⟩⟩
-        · cases same inner; cases same p6; exact ⟨rfl, rfl, rfl, fun no => absurd rfl no⟩
-      · cases same inner; cases same p6; exact ⟨rfl, rfl, rfl, fun no => absurd rfl no⟩
-    · cases same p6; exact ⟨rfl, rfl, rfl, fun no => absurd rfl no⟩
-  have done : ∃ record, res = ⟨⟨u.superseded_deadline_ns, u.armed_deadline_ns, tick⟩, row, record, ended⟩ ∧
-      g' = g2 ∧ r' = q7 ∧ s' = s1 := by
-    cases before with
-    | none => cases same run; exact ⟨_, rfl, rfl, rfl, rfl⟩
-    | some b =>
+  rcases kind with ⟨h, k⟩ | ⟨h, k⟩ <;> rw [k] at run ⊢
+  case' inl =>
+    cases ctrl
+    case some => cases same run
+    dsimp only at run ⊢
+  case' inr =>
+    cases ctrl
+    case none => cases same run
+    dsimp only at run ⊢
+    obtain ⟨header, read, run⟩ := bound run
+    rw [read, bind_ok]
+    obtain ⟨prior, lookup, run⟩ := bound run
+    rw [lookup, bind_ok]
+  all_goals
+    obtain ⟨⟨r1, q1, s1⟩, took, run⟩ := bound run
+    rw [took, bind_ok]
+    dsimp only [uncurry] at run ⊢
+    cases r1 with
+    | Err e => cases same run
+    | Ok o1 =>
+    cases o1 with
+    | none => cases same run
+    | some u =>
+    dsimp only [uncurry] at run ⊢
+    have steps := acknowledged _ took u rfl
+    have over := ends_over _ took u rfl
+    dsimp only at steps over
+    first
+      | (obtain ⟨⟨q2, s2, froze⟩, p1, run⟩ := bound run
+         rw [p1, bind_ok]
+         obtain ⟨rfl, rfl⟩ : q1 = q2 ∧ s1 = s2 :=
+           seen (P := fun v => q1 = v.1 ∧ s1 = v.2.1) p1 (by follow <;> exact ⟨rfl, rfl⟩))
+      | (obtain ⟨next, ack, run⟩ := bound run
+         rw [ack, bind_ok]
+         obtain ⟨⟨q2, froze⟩, p1, run⟩ := bound run
+         rw [p1, bind_ok]
+         obtain rfl : q1 = q2 := seen (P := fun v => q1 = v.1) p1 (by follow <;> rfl))
+    dsimp only [uncurry] at run ⊢
+    obtain ⟨⟨q3, advance1⟩, p2, run⟩ := bound run
+    rw [p2, bind_ok]
+    obtain ⟨d1, rfl⟩ : ∃ d, q3 = { q1 with controller := d } :=
+      seen (P := fun v => ∃ d, v.1 = { q1 with controller := d }) p2 (by follow <;> exact ⟨_, rfl⟩)
+    dsimp only [uncurry] at run ⊢
+    obtain ⟨⟨q4, s4, cut⟩, p3, run⟩ := bound run
+    rw [p3, bind_ok]
+    obtain ⟨rfl, rfl⟩ : q4 = { q1 with controller := d1 } ∧ s1 = s4 := by
+      echoes p3
+    dsimp only [uncurry] at run ⊢
+    obtain ⟨⟨q5, advance2⟩, p4, run⟩ := bound run
+    rw [p4, bind_ok]
+    obtain ⟨d2, rfl⟩ : ∃ d, q5 = { q1 with controller := d } :=
+      seen (P := fun v => ∃ d, v.1 = { q1 with controller := d }) p4 (by follow <;> exact ⟨_, rfl⟩)
+    dsimp only [uncurry] at run ⊢
+    obtain ⟨⟨q6, row⟩, p5, run⟩ := bound run
+    obtain rfl : q6 = { q1 with controller := d2 } :=
+      seen (P := fun v => v.1 = { q1 with controller := d2 }) p5 (by follow <;> rfl)
+    simp only [Bool.false_eq_true, ite_false, bind_ok]
+    dsimp only [uncurry] at run ⊢
+    obtain ⟨⟨r2, g2, q7, c2⟩, settle, run⟩ := bound run
+    rw [settle, bind_ok]
+    cases r2 with
+    | Err e => simp at run
+    | Ok tick =>
+    simp only [bind_ok, uncurry] at run ⊢
+    first
+      | (obtain ⟨⟨g3, q8, s5, ended⟩, p6, run⟩ := bound run
+         guard_hyp ended : Option (U64 × U64 × U64)
+         rw [p6, bind_ok]
+         dsimp only [uncurry] at run ⊢
+         have pacer : q7.snd_una = q1.snd_una := by obtain ⟨_, _, rfl, _⟩ := selective_settles settle; rfl
+         obtain ⟨rfl, rfl, rfl, last⟩ : g2 = g3 ∧ q7 = q8 ∧ s1 = s5 ∧
+             (ended ≠ none → u.old_snd_una < r.pacer.total_bytes ∧ q7.snd_una ≥ r.pacer.total_bytes) := by
+           split at p6
+           · obtain ⟨⟨g4, pacer, s6, o⟩, inner, p6⟩ := bound p6
+             split at inner
+             · split at inner
+               · obtain ⟨_, _, inner⟩ := bound inner
+                 obtain ⟨⟨first, _⟩, sent, inner⟩ := bound inner
+                 obtain rfl : s1.first_send_time_ns = first := by split at sent <;> cases same sent <;> first | rfl | assumption
+                 cases same inner; cases same p6
+                 exact ⟨rfl, rfl, rfl, fun _ => ⟨by assumption, by assumption⟩⟩
+               · cases same inner; cases same p6; exact ⟨rfl, rfl, rfl, fun no => absurd rfl no⟩
+             · cases same inner; cases same p6; exact ⟨rfl, rfl, rfl, fun no => absurd rfl no⟩
+           · cases same p6; exact ⟨rfl, rfl, rfl, fun no => absurd rfl no⟩
+         have shape : (none : Option nscc.NsccSender).isSome = false := rfl)
+      | (obtain ⟨⟨g3, q8, s5, ended, back⟩, p6, run⟩ := bound run
+         rw [p6, bind_ok]
+         dsimp only [uncurry] at run ⊢
+         have pacer : q7.snd_una = q1.snd_una := by obtain ⟨_, _, rfl, _⟩ := selective_settles settle; rfl
+         obtain ⟨rfl, rfl, rfl, shape, last⟩ : g2 = g3 ∧ q7 = q8 ∧ s1 = s5 ∧ back.isSome = true ∧
+             (ended ≠ none → u.old_snd_una < r.pacer.total_bytes ∧ q7.snd_una ≥ r.pacer.total_bytes) := by
+           split at p6
+           · obtain ⟨⟨g4, pacer, s6, o, c4⟩, inner, p6⟩ := bound p6
+             split at inner
+             · split at inner
+               · obtain ⟨_, _, inner⟩ := bound inner
+                 obtain ⟨⟨first, _, c5⟩, sent, inner⟩ := bound inner
+                 obtain ⟨rfl, some'⟩ : s1.first_send_time_ns = first ∧ c5.isSome = true := by
+                   split at sent <;> cases same sent <;> exact ⟨by first | rfl | assumption, rfl⟩
+                 cases same inner; cases same p6
+                 exact ⟨rfl, rfl, rfl, some', fun _ => ⟨by assumption, by assumption⟩⟩
+               · cases same inner; cases same p6; exact ⟨rfl, rfl, rfl, rfl, fun no => absurd rfl no⟩
+             · cases same inner; cases same p6; exact ⟨rfl, rfl, rfl, rfl, fun no => absurd rfl no⟩
+           · cases same p6; exact ⟨rfl, rfl, rfl, rfl, fun no => absurd rfl no⟩)
+    cases before
+    case' some =>
       obtain ⟨_, _, run⟩ := bound run
       obtain ⟨_, _, run⟩ := bound run
-      cases same run; exact ⟨_, rfl, rfl, rfl, rfl⟩
-  obtain ⟨record, rfl, rfl, rfl, rfl⟩ := done
-  exact ⟨rfl, fed noted steps settle fun some' => over (last some').1 (by rw [← pacer]; exact (last some').2)⟩
+    all_goals
+      cases same run
+      exact ⟨rfl, shape, fed noted steps settle fun some' => over (last some').1 (by rw [← pacer]; exact (last some').2)⟩
 
 /-- **A NACK**, on the shipped `feedback_nack`. It ends no pair. -/
 theorem nack_parts {header : image.RoceSelectiveNackHeader}
-    (run : scalar.selective.feedback_nack g r s node a packet header cls stop full = ok (.Ok res, g', r', s')) :
-    scalar.selective.feedback_nack g r s node a packet header cls stop false =
-        ok (.Ok { res with dcqcn := none, record := none }, g', r', s') ∧ Fed a.key.time_ns g r s res g' r' s' := by
+    (run : scalar.selective.feedback_nack g r s ctrl node a packet header cls stop full = ok (.Ok res, g', r', s', ctrl')) :
+    scalar.selective.feedback_nack g r s ctrl node a packet header cls stop false =
+        ok (.Ok { res with dcqcn := none, record := none }, g', r', s', ctrl') ∧
+      ctrl'.isSome = ctrl.isSome ∧ Fed a.key.time_ns g r s res g' r' s' := by
   unfold scalar.selective.feedback_nack at run ⊢
   obtain ⟨⟨r0, g1⟩, note, run⟩ := bound run
   rw [note, bind_ok]
@@ -482,41 +525,45 @@ theorem nack_parts {header : image.RoceSelectiveNackHeader}
   dsimp only [uncurry] at run ⊢
   have steps := refused _ took u rfl
   dsimp only at steps
-  obtain ⟨⟨q2, s2, advance1, froze⟩, p1, run⟩ := bound run
+  obtain ⟨⟨c1, put⟩, nacked, run⟩ := bound run
+  rw [nacked, bind_ok]
+  dsimp only [uncurry] at run ⊢
+  have shape : ∀ c', (put c').isSome = ctrl.isSome := by
+    cases ctrl with
+    | none => cases same nacked; exact fun _ => rfl
+    | some _ =>
+      unfold scalar.selective.nacked at nacked
+      dsimp only at nacked
+      split at nacked
+      · obtain ⟨_, _, nacked⟩ := bound nacked
+        cases same nacked; exact fun _ => rfl
+      · cases same nacked; exact fun _ => rfl
+  obtain ⟨⟨dc1, s2, advance1, froze⟩, p1, run⟩ := bound run
   rw [p1, bind_ok]
-  obtain ⟨⟨d1, rfl⟩, rfl⟩ : (∃ d, q2 = { q1 with controller := d }) ∧ s1 = s2 :=
-    seen (P := fun v => (∃ d, v.1 = { q1 with controller := d }) ∧ s1 = v.2.1) p1 (by follow <;> exact ⟨⟨_, rfl⟩, rfl⟩)
+  obtain rfl : s1 = s2 := seen (P := fun v => s1 = v.2.1) p1 (by follow <;> rfl)
   dsimp only [uncurry] at run ⊢
-  obtain ⟨⟨q3, s3, cut⟩, p2, run⟩ := bound run
+  obtain ⟨⟨s3, cut⟩, p2, run⟩ := bound run
   rw [p2, bind_ok]
-  obtain ⟨rfl, rfl⟩ : q3 = { q1 with controller := d1 } ∧ s1 = s3 := by
-    echoes p2
+  obtain rfl : s1 = s3 := seen (P := fun v => s1 = v.1) p2 (by follow <;> rfl)
   dsimp only [uncurry] at run ⊢
-  obtain ⟨⟨q4, advance2⟩, p3, run⟩ := bound run
+  obtain ⟨⟨dc2, advance2⟩, p3, run⟩ := bound run
   rw [p3, bind_ok]
-  obtain ⟨d2, rfl⟩ : ∃ d, q4 = { q1 with controller := d } :=
-    seen (P := fun v => ∃ d, v.1 = { q1 with controller := d }) p3 (by follow <;> exact ⟨_, rfl⟩)
   dsimp only [uncurry] at run ⊢
-  obtain ⟨⟨q5, packet1, row⟩, p4, run⟩ := bound run
-  obtain rfl : q5 = { q1 with controller := d2 } :=
-    seen (P := fun v => v.1 = { q1 with controller := d2 }) p4 (by follow <;> rfl)
+  obtain ⟨⟨packet1, row⟩, p4, run⟩ := bound run
   simp only [Bool.false_eq_true, ite_false, bind_ok]
   dsimp only [uncurry] at run ⊢
-  obtain ⟨⟨r2, g2, q6⟩, settle, run⟩ := bound run
+  obtain ⟨⟨r2, g2, q6, c2⟩, settle, run⟩ := bound run
   rw [settle, bind_ok]
   cases r2 with
   | Err e => simp at run
   | Ok tick =>
   simp only [bind_ok, uncurry] at run ⊢
-  have done : ∃ record, res = ⟨⟨u.superseded_deadline_ns, u.armed_deadline_ns, tick⟩, row, record, none⟩ ∧
-      g' = g2 ∧ r' = q6 ∧ s' = s1 := by
-    cases before with
-    | none => cases same run; exact ⟨_, rfl, rfl, rfl, rfl⟩
-    | some b =>
-      obtain ⟨_, _, run⟩ := bound run
-      obtain ⟨_, _, run⟩ := bound run
-      cases same run; exact ⟨_, rfl, rfl, rfl, rfl⟩
-  obtain ⟨record, rfl, rfl, rfl, rfl⟩ := done
-  exact ⟨rfl, fed noted steps settle fun some' => absurd rfl some'⟩
+  cases before
+  case' some =>
+    obtain ⟨_, _, run⟩ := bound run
+    obtain ⟨_, _, run⟩ := bound run
+  all_goals
+    cases same run
+    exact ⟨rfl, shape _, fed noted steps settle fun some' => absurd rfl some'⟩
 
 end DispatchProof.HostArm

@@ -186,7 +186,8 @@ private theorem clone_key (r : RoceTrafficKey) :
       PlbKey.Insts.CoreCloneClone.clone, RustEndpoints.days_executor.plb.PlbConfig.Insts.CoreCloneClone.clone]
   have controller : RoceControlKey.Insts.CoreCloneClone.clone r.control = ok r.control := by
     cases r.control <;> simp [RoceControlKey.Insts.CoreCloneClone.clone, SwiftTrafficKey.Insts.CoreCloneClone.clone,
-      DcqcnTrafficKey.Insts.CoreCloneClone.clone, HpccTrafficKey.Insts.CoreCloneClone.clone, option,
+      DcqcnTrafficKey.Insts.CoreCloneClone.clone, HpccTrafficKey.Insts.CoreCloneClone.clone,
+      nscc.NsccTrafficKey.Insts.CoreCloneClone.clone, option,
       core.clone.impls.CloneU64.clone, core.clone.impls.CloneU32.clone, core.clone.impls.CloneU8.clone, lift]
   simp [RoceTrafficKey.Insts.CoreCloneClone.clone, controller, RoceRecoveryKey.Insts.CoreCloneClone.clone,
     KeyFlag.Insts.CoreCloneClone.clone, core.clone.impls.CloneU64.clone, lift]

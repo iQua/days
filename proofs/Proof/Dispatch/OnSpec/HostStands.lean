@@ -86,13 +86,23 @@ theorem pair (old : SendersStand stop sel gens stages) {p : Nat} (at' : gens[p]?
   · rcases at_place at' there with ⟨_, rfl⟩ | ⟨other, there⟩
     · exact left.stands
     · exact (old.stands there pair d).beside (away other there)
+        (congrArg Option.isSome (left.controls _ fun eq => other (single there eq)))
   · rcases at_place at' there with ⟨_, rfl⟩ | ⟨_, there⟩
     · rcases left.stands.pair with ⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩ <;> cases kind.symm.trans is
     · exact old.constants there kind free
 
 /-- The records of the receivers are no part of it. -/
-theorem recorded (old : SendersStand stop sel gens stages) (same : ∀ f, recordFor sel' f = recordFor sel f) : SendersStand stop sel' gens stages :=
-  ⟨fun at' pair d => (old.fresh at' pair d).beside (same _), fun at' pair d => (old.stands at' pair d).beside (same _), old.constants⟩
+theorem recorded (old : SendersStand stop sel gens stages) (same : ∀ f, recordFor sel' f = recordFor sel f)
+    (shape : ∀ f, (controlFor sel' f).isSome = (controlFor sel f).isSome) : SendersStand stop sel' gens stages :=
+  ⟨fun at' pair d => (old.fresh at' pair d).beside (same _), fun at' pair d =>
+    (old.stands at' pair d).beside (same _) (shape _), old.constants⟩
+
+/-- A receiver writes neither a recovery sender nor a controller. -/
+theorem received {h h' : roce_selective.HostSelectiveRoceState} {flow rows counted}
+    (old : SendersStand stop (some h) gens stages) (changed : SelectiveProof.ReceiverPut h flow rows counted h') :
+    SendersStand stop (some h') gens stages :=
+  old.recorded (fun _ => recordFor_rows (by unfold roce_selective.HostSelectiveRoceState.senders; rw [changed.rows]))
+    fun f => congrArg Option.isSome (changed.control f)
 
 /-- Counters of stages change nothing, because they start no stage. -/
 theorem counted {joins side count flow step} (old : SendersStand stop sel gens stages) (one : CountedAt joins side count flow step stages stages') :
@@ -176,7 +186,8 @@ theorem PairStands.tallied (stands : PairStands sel g) (count : U64) :
     PairStands sel { g with feedback := { g.feedback with arrivals := count } } := by
   cases stands with
   | goBackN record s => exact .goBackN record { s with order := { s.order with } }
-  | selective record s => exact .selective record { s with inv := { s.inv with } }
+  | nscc kind record control => exact .nscc kind record control
+  | selective record plain s => exact .selective record plain { s with inv := { s.inv with } }
   | hpcc s => exact .hpcc { s with valid := { s.valid with } }
   | swift s => exact .swift { s with }
 

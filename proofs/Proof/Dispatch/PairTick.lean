@@ -87,8 +87,9 @@ private theorem go_back_n_quiet (run : scalar.host.pair.go_back_n_tick c g r row
   exact ⟨(settled_flow settle).trans rfl, by rw [no_record, bind_ok]⟩
 
 private theorem selective_quiet {s : roce_selective.RoceSelectiveSenderState}
-    (run : scalar.host.pair.selective_tick c g r s rows = ok (.Ok tick, g', r', rows')) :
-    g'.flow = g.flow ∧ scalar.host.pair.selective_tick (muted c) g r s ⟨none, none⟩ = ok (.Ok tick, g', r', ⟨none, none⟩) := by
+    {control control' : Option nscc.NsccSender}
+    (run : scalar.host.pair.selective_tick c g r s control rows = ok (.Ok tick, g', r', control', rows')) :
+    g'.flow = g.flow ∧ scalar.host.pair.selective_tick (muted c) g r s control ⟨none, none⟩ = ok (.Ok tick, g', r', control', ⟨none, none⟩) := by
   unfold scalar.host.pair.selective_tick at run ⊢
   obtain ⟨before, _, run⟩ := bound run
   obtain ⟨⟨se, b⟩, freed, run⟩ := bound run
@@ -98,7 +99,7 @@ private theorem selective_quiet {s : roce_selective.RoceSelectiveSenderState}
   dsimp only [uncurry] at run
   obtain ⟨⟨o, ctrl⟩, phase, run⟩ := bound run
   dsimp only [uncurry] at run
-  obtain ⟨⟨r1, g1, r1'⟩, settle, run⟩ := bound run
+  obtain ⟨⟨r1, g1, r1', control1⟩, settle, run⟩ := bound run
   have silent : scalar.selective.snapshot (muted c).full g r s = ok none := by simp [scalar.selective.snapshot, muted]
   rw [silent, bind_ok, freed, bind_ok]
   dsimp only [uncurry]
@@ -106,19 +107,19 @@ private theorem selective_quiet {s : roce_selective.RoceSelectiveSenderState}
   dsimp only [uncurry]
   rw [show scalar.pfc.host.phase_one (muted c).parent (muted c).flow (muted c).full _ _ = _ from phase_quiet phase, bind_ok]
   dsimp only [uncurry]
-  rw [show scalar.selective.settle _ _ _ (muted c).parent.key.time_ns (muted c).stop_time_ns = _ from settle, bind_ok]
+  rw [show scalar.selective.settle _ _ _ _ (muted c).parent.key.time_ns (muted c).stop_time_ns = _ from settle, bind_ok]
   cases r1 with
   | Err e => simp at run
   | Ok t =>
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run ⊢
-  have ends : tick = t ∧ g' = g1 ∧ r' = r1' := by
+  have ends : tick = t ∧ g' = g1 ∧ r' = r1' ∧ control' = control1 := by
     cases before with
-    | none => cases same run; exact ⟨rfl, rfl, rfl⟩
+    | none => cases same run; exact ⟨rfl, rfl, rfl, rfl⟩
     | some _ =>
       obtain ⟨_, _, run⟩ := bound run
       obtain ⟨_, _, run⟩ := bound run
-      cases same run; exact ⟨rfl, rfl, rfl⟩
-  obtain ⟨rfl, rfl, rfl⟩ := ends
+      cases same run; exact ⟨rfl, rfl, rfl, rfl⟩
+  obtain ⟨rfl, rfl, rfl, rfl⟩ := ends
   exact ⟨(selective_settled_flow settle).trans rfl, rfl⟩
 
 /-- `expected` reads neither the flag nor the number of nodes. -/
@@ -175,7 +176,8 @@ theorem tick_quiet {sel sel' : Option roce_selective.HostSelectiveRoceState}
       obtain ⟨kept, ran⟩ := go_back_n_quiet ran
       exact ⟨kept, by simp [armed], _, by dsimp only; rw [ran, bind_ok]; rfl⟩
     | some s =>
-      obtain ⟨⟨r1, g1, q1, rows1⟩, ran, run⟩ := bound run
+      obtain ⟨s, control⟩ := s
+      obtain ⟨⟨r1, g1, q1, control1, rows1⟩, ran, run⟩ := bound run
       dsimp only [uncurry] at run
       cases same run
       obtain ⟨kept, ran⟩ := selective_quiet ran

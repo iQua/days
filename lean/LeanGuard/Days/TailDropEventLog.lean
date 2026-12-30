@@ -56,7 +56,7 @@ def parseDisposition : String → Except String Disposition
 
 def isValidTrafficPacketKind : String → Bool
   | "data" | "feedback" | "tcp_data" | "tcp_ack" | "tcp_sack_ack" | "roce_data" | "roce_trimmed" | "roce_ack"
-  | "roce_nack" | "roce_selective_ack" | "roce_selective_nack"
+  | "roce_nack" | "roce_selective_ack" | "roce_nscc_ack" | "roce_selective_nack"
   | "swift_data" | "swift_ack" | "swift_nack" | "swift_resource_nack" | "hpcc_data" | "hpcc_ack"
   | "hpcc_nack" => true
   | _ => false
@@ -71,7 +71,7 @@ def derivePfcPriority (monitor : Bool) (dataPriority feedbackPriority : Nat) (pa
     pure 0
   else
     match packetKind with
-    | "roce_ack" | "roce_nack" | "roce_selective_ack" | "roce_selective_nack"
+    | "roce_ack" | "roce_nack" | "roce_selective_ack" | "roce_nscc_ack" | "roce_selective_nack"
     | "swift_ack" | "swift_nack" | "swift_resource_nack"
     | "hpcc_ack" | "hpcc_nack" =>
         pure feedbackPriority

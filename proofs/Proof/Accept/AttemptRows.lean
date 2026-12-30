@@ -82,10 +82,10 @@ def Whole (r : image.RoceGenerator) (psn size : ℕ) : Prop :=
   psn < r.pacer.total_bytes.val ∧ size = min r.pacer.mtu_bytes.val (r.pacer.total_bytes.val - psn)
 
 /-- **A data packet of a selective pair is one attempt.** -/
-theorem placed {q : image.PacketDescriptor} {g : image.FlowGeneratorState} {r : image.RoceGenerator} {s peer trim} {h : image.RoceDataHeader}
+theorem placed {q : image.PacketDescriptor} {g : image.FlowGeneratorState} {r : image.RoceGenerator} {s peer trim first ack} {h : image.RoceDataHeader}
     (kind : g.kind = .Roce r) (data : q.kind = .RoceData h) (positive : 0 < r.pacer.mtu_bytes.val)
-    (run : validate.selective.packet q g s peer trim = ok (.Ok ())) : Whole r h.psn.val q.size_bytes.val := by
-  have valid := (SelectiveProof.validate_selective_packet_admits_data trim kind data positive run).1
+    (run : validate.selective.packet q g s peer trim first ack = ok (.Ok ())) : Whole r h.psn.val q.size_bytes.val := by
+  have valid := (SelectiveProof.validate_selective_packet_admits_data trim first ack kind data positive run).1
   simp only [LeanGuard.Days.RoceSelective.validDataPacket, LeanGuard.Days.RoceSelective.sizeOfOrd, Bool.and_eq_true, decide_eq_true_eq] at valid
   obtain ⟨⟨⟨_, inside⟩, multiple⟩, size⟩ := valid
   have size := of_decide_eq_true size
@@ -117,9 +117,9 @@ theorem placed_go_back_n {T : Type} {f : core.ops.function.FnOnce T Unit (Option
         rw [show q.size_bytes.val = n.val by simpa using same', size]
 
 /-- **A cut packet names an attempt of the sender, and has the trim size or the rest of the flow.** -/
-theorem cut {q : image.PacketDescriptor} {g : image.FlowGeneratorState} {r : image.RoceGenerator} {s peer trim} {h : image.RoceTrimmedHeader}
+theorem cut {q : image.PacketDescriptor} {g : image.FlowGeneratorState} {r : image.RoceGenerator} {s peer trim first ack} {h : image.RoceTrimmedHeader}
     (kind : g.kind = .Roce r) (header : q.kind = .RoceTrimmed h) (positive : 0 < r.pacer.mtu_bytes.val)
-    (run : validate.selective.packet q g s peer trim = ok (.Ok ())) :
+    (run : validate.selective.packet q g s peer trim first ack = ok (.Ok ())) :
     ∃ c, trim = some c ∧ h.psn.val < r.pacer.total_bytes.val ∧ h.psn.val % r.pacer.mtu_bytes.val = 0 ∧ q.size_bytes.val ≤ c.size_bytes.val ∧
       q.size_bytes.val = min c.size_bytes.val (r.pacer.total_bytes.val - h.psn.val) := by
   obtain ⟨c, is, inside, multiple, _, size⟩ := SelectiveProof.validate_selective_packet_admits_header kind header positive run

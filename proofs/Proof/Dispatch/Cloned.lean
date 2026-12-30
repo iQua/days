@@ -79,10 +79,27 @@ theorem receiver : Copies roce_selective.RoceSelectiveReceiverState.Insts.CoreCl
     event.FlowId.Insts.CoreCloneClone.clone, core.clone.impls.CloneU64.clone,
     core.clone.impls.CloneU32.clone]
 
+theorem selectiveRows : Copies roce_selective.SelectiveRows.Insts.CoreCloneClone := by
+  intro s
+  simp [roce_selective.SelectiveRows.Insts.CoreCloneClone.clone, boxed sender, boxed receiver]
+
+theorem nsccSender : Copies nscc.NsccSender.Insts.CoreCloneClone := by
+  intro s
+  simp [nscc.NsccSender.Insts.CoreCloneClone.clone, boxed words, event.FlowId.Insts.CoreCloneClone.clone,
+    nscc.NsccConfig.Insts.CoreCloneClone.clone, nscc.NsccState.Insts.CoreCloneClone.clone]
+
+theorem nsccTable : Copies roce_selective.NsccHost.Insts.CoreCloneClone := by
+  intro s
+  have flows : Copies event.FlowId.Insts.CoreCloneClone := fun _ => rfl
+  simp [roce_selective.NsccHost.Insts.CoreCloneClone.clone,
+    map (a := alloc.alloc.Global.Insts.CoreAllocAllocatorClone) flows nsccSender,
+    map (a := alloc.alloc.Global.Insts.CoreAllocAllocatorClone) flows words]
+
 theorem selective : Copies roce_selective.HostSelectiveRoceState.Insts.CoreCloneClone := by
   intro s
-  simp [roce_selective.HostSelectiveRoceState.Insts.CoreCloneClone.clone, boxed sender,
-    boxed receiver]
+  cases s <;> simp [roce_selective.HostSelectiveRoceState.Insts.CoreCloneClone.clone,
+    core.clone.CloneTuple2.clone, show ∀ x, roce_selective.SelectiveRows.Insts.CoreCloneClone.clone x = ok x from selectiveRows,
+    show ∀ x, roce_selective.NsccHost.Insts.CoreCloneClone.clone x = ok x from nsccTable]
 
 theorem ranges : Copies image.TcpReceiveRange.Insts.CoreCloneClone := fun _ => rfl
 

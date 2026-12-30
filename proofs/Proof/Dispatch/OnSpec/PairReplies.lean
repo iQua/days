@@ -53,7 +53,7 @@ theorem QueuePair.of_reply {packet : image.PacketDescriptor} {hops : Option Hops
       hpccHears net packet hops sel link position g a o ∨ swiftHears net packet hops sel link position g a o) : QueuePair g := by
   rcases step with step | step | step | step
   · obtain ⟨_, _, r, _, _, _, _, _, _, _, kind, _⟩ := step; exact .inl ⟨r, kind⟩
-  · obtain ⟨_, _, r, _, _, _, _, _, _, _, _, kind, _⟩ := step; exact .inl ⟨r, kind⟩
+  · obtain ⟨_, _, r, _, _, _, _, _, _, _, _, _, kind, _⟩ := step; exact .inl ⟨r, kind⟩
   · obtain ⟨_, _, _, _, _, q, _, _, _, _, _, _, _, _, _, _, _, kind, _⟩ := step; exact .inr (.inl ⟨q, kind⟩)
   · obtain ⟨_, _, q, _, _, _, _, _, kind, _⟩ := step; exact .inr (.inr ⟨q, kind⟩)
 
@@ -69,7 +69,7 @@ theorem hears_feedback {packet : image.PacketDescriptor} {hops : Option Hops} {s
     kindOf packet.kind = .feedback := by
   rcases step with step | step | step | step
   · obtain ⟨_, nack, _, _, _, _, _, _, said, _⟩ := step; unfold Says at said; rw [said]; cases nack <;> rfl
-  · obtain ⟨said, _, _, _, _, _, _, _, _, is, _⟩ := step; rw [is]; cases said <;> rfl
+  · obtain ⟨said, _, _, _, _, _, _, _, _, _, is, _⟩ := step; rw [is]; cases said <;> rfl
   · obtain ⟨_, nack, _, _, _, _, _, _, _, _, _, _, _, said, _⟩ := step; unfold HpccSays at said; rw [said]; cases nack <;> rfl
   · obtain ⟨_, _, _, _, _, _, _, word, _⟩ := step; exact swift_feedback word
 
@@ -79,7 +79,7 @@ theorem PairAnswers.waiting {packet : image.PacketDescriptor} {hops : Option Hop
     waitingOf o.link = waitingOf link ∧ o.link.map (·.paused_by_controller) = link.map (·.paused_by_controller) := by
   cases does with
   | goBackN _ _ _ _ _ _ kept | swift _ _ _ _ kept => rw [kept]; exact ⟨rfl, rfl⟩
-  | ack _ _ _ _ _ _ _ kept | nack _ _ _ _ _ _ _ kept => rw [kept]; exact ⟨rfl, rfl⟩
+  | ack _ _ _ _ _ _ _ kept | nack _ _ _ _ _ _ _ kept | nscc _ _ _ _ _ _ _ kept => rw [kept]; exact ⟨rfl, rfl⟩
   | hpcc _ _ _ _ _ _ _ _ kept => obtain ⟨_, _, _, _, _, rfl, is, _⟩ := kept; rw [is]; exact ⟨rfl, rfl⟩
 
 /-- A reply comes from feedback at a queue pair. -/
@@ -89,6 +89,7 @@ theorem answers_feedback {packet : image.PacketDescriptor} {hops : Option Hops} 
   cases does with
   | @goBackN _ nack _ _ _ _ _ said => unfold Says at said; rw [said]; cases nack <;> rfl
   | ack said | nack said => rw [said]; rfl
+  | @nscc said _ _ _ _ _ _ _ _ spoken => rw [spoken]; cases said <;> rfl
   | @hpcc _ nack _ _ _ _ _ _ _ _ _ _ said => unfold HpccSays at said; rw [said]; cases nack <;> rfl
   | swift word => exact swift_feedback word
 
@@ -96,7 +97,7 @@ theorem answers_pair {packet : image.PacketDescriptor} {hops : Option Hops} {sel
     {link : Option image.HostPfcState} {g : image.FlowGeneratorState} {o : Reaction} (does : PairAnswers net packet hops sel link g a o) :
     QueuePair g := by
   cases does with
-  | goBackN _ kind | ack _ _ kind | nack _ _ kind => exact .inl ⟨_, kind⟩
+  | goBackN _ kind | ack _ _ kind | nack _ _ kind | nscc _ _ kind => exact .inl ⟨_, kind⟩
   | hpcc _ _ _ _ kind => exact .inr (.inl ⟨_, kind⟩)
   | swift _ kind => exact .inr (.inr ⟨_, kind⟩)
 

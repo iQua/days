@@ -24,6 +24,7 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 inductive SelectiveSaid where
   | ack (header : roce_selective.RoceSelectiveAckHeader)
   | nack (header : image.RoceSelectiveNackHeader)
+  | nsccAck (header : nscc.RoceNsccAckHeader)
 
 namespace SelectiveSaid
 
@@ -31,42 +32,45 @@ namespace SelectiveSaid
 def kind : SelectiveSaid → image.PacketKind
   | .ack header => .RoceSelectiveAck header
   | .nack header => .RoceSelectiveNack header
+  | .nsccAck header => .RoceNsccAck header
 
 /-- The shipped reaction of the pair. -/
 def feedback (said : SelectiveSaid) (g : image.FlowGeneratorState) (r : image.RoceGenerator)
-    (s : roce_selective.RoceSelectiveSenderState) (node : event.NodeId) (a : Raw) (packet : image.PacketDescriptor)
+    (s : roce_selective.RoceSelectiveSenderState) (ctrl : Option nscc.NsccSender) (node : event.NodeId) (a : Raw) (packet : image.PacketDescriptor)
     (cls : U8) (stop : U64) (full : Bool) :=
   match said with
-  | .ack header => scalar.selective.feedback_ack g r s node a packet header cls stop true full
-  | .nack header => scalar.selective.feedback_nack g r s node a packet header cls stop full
+  | .ack _ | .nsccAck _ => scalar.selective.feedback_ack g r s ctrl node a packet cls stop true full
+  | .nack header => scalar.selective.feedback_nack g r s ctrl node a packet header cls stop full
 
 /-- **What it does to the pair.** The request for a trace changes only the records of the trace. -/
 theorem parts {said : SelectiveSaid} {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator}
     {s s' : roce_selective.RoceSelectiveSenderState} {node : event.NodeId} {a : Raw} {packet : image.PacketDescriptor}
     {cls : U8} {stop : U64} {full : Bool} {res : scalar.selective.SelectiveFeedbackResult}
-    (run : said.feedback g r s node a packet cls stop full = ok (.Ok res, g', r', s')) :
-    said.feedback g r s node a packet cls stop false = ok (.Ok { res with dcqcn := none, record := none }, g', r', s') ∧
-      Fed a.key.time_ns g r s res g' r' s' := by
+    {ctrl ctrl' : Option nscc.NsccSender} (spoken : packet.kind = said.kind)
+    (run : said.feedback g r s ctrl node a packet cls stop full = ok (.Ok res, g', r', s', ctrl')) :
+    said.feedback g r s ctrl node a packet cls stop false = ok (.Ok { res with dcqcn := none, record := none }, g', r', s', ctrl') ∧
+      ctrl'.isSome = ctrl.isSome ∧ Fed a.key.time_ns g r s res g' r' s' := by
   cases said
-  · exact ack_parts run
+  · exact ack_parts (.inl ⟨_, spoken⟩) run
   · exact nack_parts run
+  · exact ack_parts (.inr ⟨_, spoken⟩) run
 
 end SelectiveSaid
 
 /-- **The reaction of one selective pair to its feedback.** The records of the trace are no part of it. -/
 def selectiveHears : Hears := fun net packet _ sel link _ g a out =>
-  ∃ said flow r s back res g1 r1 s1, packet.kind = SelectiveSaid.kind said ∧ scalar.image_flow net packet.flow = ok (.Ok flow) ∧
-    g.kind = .Roce r ∧ scalar.selective.find_sender_mut sel packet.flow = ok (some s, back) ∧
-    said.feedback g r s a.target a packet flow.priority net.stop_time_ns false = ok (.Ok res, g1, r1, s1) ∧
-    out = ⟨⟨g1, back (some s1), res.timers.tick_ns, res.timers.timer_ns⟩, link, r1.pacing_timer_payload, res.timers.superseded_ns,
+  ∃ said flow r pair back res g1 r1 s1 c1, packet.kind = SelectiveSaid.kind said ∧ scalar.image_flow net packet.flow = ok (.Ok flow) ∧
+    g.kind = .Roce r ∧ scalar.selective.find_sender_mut sel packet.flow = ok (some pair, back) ∧
+    said.feedback g r pair.1 pair.2 a.target a packet flow.priority net.stop_time_ns false = ok (.Ok res, g1, r1, s1, c1) ∧
+    out = ⟨⟨g1, back (some (s1, c1)), res.timers.tick_ns, res.timers.timer_ns⟩, link, r1.pacing_timer_payload, res.timers.superseded_ns,
       res.completed_stage⟩
 
 theorem selectiveHears_once {net : image.SimulationImage} {packet : image.PacketDescriptor} {hops : Option Hops}
     {sel : Option roce_selective.HostSelectiveRoceState} {link : Option image.HostPfcState} {position : Usize}
     {g : image.FlowGeneratorState} {a : Raw} {out out' : Reaction} (one : selectiveHears net packet hops sel link position g a out)
     (two : selectiveHears net packet hops sel link position g a out') : out = out' := by
-  obtain ⟨said, flow, r, s, back, res, g1, r1, s1, spoken, route, kind, find, step, rfl⟩ := one
-  obtain ⟨said', flow', r', s', back', res', g1', r1', s1', spoken', route', kind', find', step', rfl⟩ := two
+  obtain ⟨said, flow, r, s, back, res, g1, r1, s1, c1, spoken, route, kind, find, step, rfl⟩ := one
+  obtain ⟨said', flow', r', s', back', res', g1', r1', s1', c1', spoken', route', kind', find', step', rfl⟩ := two
   obtain rfl : said = said' := by
     have := spoken.symm.trans spoken'
     cases said <;> cases said' <;> simp [SelectiveSaid.kind] at this <;> rw [this]
@@ -82,7 +86,7 @@ theorem selectiveHears_has {net : image.SimulationImage} {packet : image.PacketD
     {g : image.FlowGeneratorState} {a : Raw} {out : Reaction} (run : selectiveHears net packet hops sel link position g a out) :
     sel ≠ none := by
   rintro rfl
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, find, _⟩ := run
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, find, _⟩ := run
   simp [scalar.selective.find_sender_mut] at find
 
 /-! ## What the reaction keeps -/
@@ -118,16 +122,16 @@ theorem selective_spared {net : image.SimulationImage} {packet : image.PacketDes
     {g : image.FlowGeneratorState} {a : Raw} {out : Reaction} (reacts : selectiveHears net packet hops sel link position g a out)
     (before : a.key.time_ns.val < U64.max) (own : g.flow = packet.flow) (counted : Counted sel g)
     (_ : ∀ n size total, (factsOf packet).edge = some n → grid g = some (size, total) → Edge size total n) : Spared sel g a out := by
-  obtain ⟨said, flow, r, s, back, res, g1, r1, s1, _, _, kind, found, react, rfl⟩ := reacts
-  obtain ⟨kind1, S, steps, ends⟩ := said.parts react |>.2
+  obtain ⟨said, flow, r, ⟨s, c⟩, back, res, g1, r1, s1, c1, spoken, _, kind, found, react, rfl⟩ := reacts
+  obtain ⟨shape, kind1, S, steps, ends⟩ := said.parts spoken react |>.2
   rw [← own] at found
-  obtain ⟨_, _, back1, now⟩ := found_before found (s' := s1) steps.flow
+  have wrote := found_before found (s' := s1) steps.flow shape
   have counted0 := counted
   unfold Counted at counted0
   rw [kind] at counted0
   obtain ⟨total, count, C, _, timed⟩ := counted0.2 _ _ found
   obtain ⟨timed1, turns⟩ := steps.timer timed
-  have K : Spares sel g ⟨g1, back (some s1), res.timers.tick_ns, none⟩ := selective_kept counted kind found
+  have K : Spares sel g ⟨g1, back (some (s1, c1)), res.timers.tick_ns, none⟩ := selective_kept counted kind found shape
     ⟨steps.token, steps.mtu, steps.total, steps.flow, steps.una, steps.order, fun old => (steps.timer old).1⟩ steps.high kind1 S rfl id
   exact
     { fixed := K.fixed
@@ -135,7 +139,7 @@ theorem selective_spared {net : image.SimulationImage} {packet : image.PacketDes
       pair := fun t tcp => by rw [kind] at tcp; cases tcp
       token := by unfold fixedOf; rw [kind]; exact congrArg some steps.token.symm
       records := K.records
-      kept := fun f other => records_kept found steps.flow other
+      kept := wrote.others
       others := K.others
       counted := K.counted
       swap := fun seq => by
@@ -144,7 +148,7 @@ theorem selective_spared {net : image.SimulationImage} {packet : image.PacketDes
         dsimp only
         rw [kind, kind1, S.flow]
         dsimp only
-        rw [recordFor_some found, recordFor_some now, ← steps.token]
+        rw [recordFor_some found, wrote.record, ← steps.token]
         exact rule
       quits := fun ended => by
         obtain ⟨all, left⟩ := ends ended
@@ -158,7 +162,7 @@ theorem selective_spared {net : image.SimulationImage} {packet : image.PacketDes
         dsimp only
         rw [kind1, S.flow]
         dsimp only
-        rw [recordFor_some now]
+        rw [wrote.record]
         exact ite_eq_right (by rw [decide_eq_true_eq, rests]; omega) }
 
 /-! ## The shipped handler -/
@@ -260,6 +264,10 @@ theorem selective_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDesc
     rw [spoken] at selective
     cases said with
     | ack header => exact last rfl selective
+    | nsccAck header =>
+      dsimp only [SelectiveSaid.kind] at selective
+      obtain ⟨_, _, selective⟩ := bound selective
+      exact last rfl selective
     | nack header =>
       dsimp only [SelectiveSaid.kind] at selective
       split at selective
@@ -366,25 +374,31 @@ private theorem heard_settled {SPRAY : Bool} {x y : Rust} {sp : Option scalar.Sp
     cases o with
     | none => cases same react
     | some w0 =>
+    obtain ⟨w0, ctrl⟩ := w0
     dsimp only at react
     obtain ⟨waited, was, react⟩ := bound react
     rw [spoken] at react
     cases said
     case' ack header =>
       simp only [SelectiveSaid.kind] at react
-      obtain ⟨⟨r2, g1, q1, w1⟩, step, react⟩ := bound react
-      have step : (SelectiveSaid.ack header).feedback g q w0 node.id a e.descriptor flow.priority z.image.stop_time_ns full =
-        ok (r2, g1, q1, w1) := step
+      obtain ⟨⟨r2, g1, q1, w1, ctrl1⟩, step, react⟩ := bound react
+      have step : (SelectiveSaid.ack header).feedback g q w0 ctrl node.id a e.descriptor flow.priority z.image.stop_time_ns full =
+        ok (r2, g1, q1, w1, ctrl1) := step
+    case' nsccAck header =>
+      simp only [SelectiveSaid.kind] at react
+      obtain ⟨⟨r2, g1, q1, w1, ctrl1⟩, step, react⟩ := bound react
+      have step : (SelectiveSaid.nsccAck header).feedback g q w0 ctrl node.id a e.descriptor flow.priority z.image.stop_time_ns full =
+        ok (r2, g1, q1, w1, ctrl1) := step
     case' nack header =>
       simp only [SelectiveSaid.kind] at react
-      obtain ⟨⟨r2, g1, q1, w1⟩, step, react⟩ := bound react
-      have step : (SelectiveSaid.nack header).feedback g q w0 node.id a e.descriptor flow.priority z.image.stop_time_ns full =
-        ok (r2, g1, q1, w1) := step
+      obtain ⟨⟨r2, g1, q1, w1, ctrl1⟩, step, react⟩ := bound react
+      have step : (SelectiveSaid.nack header).feedback g q w0 ctrl node.id a e.descriptor flow.priority z.image.stop_time_ns full =
+        ok (r2, g1, q1, w1, ctrl1) := step
     all_goals
       cases r2 with
       | Err e => simp at react
       | Ok res =>
-      have quiet := (SelectiveSaid.parts step).1
+      have quiet := (SelectiveSaid.parts spoken step).1
       rw [owner] at quiet
       simp only [bind_ok, uncurry] at react
       obtain ⟨⟨r3, pfc⟩, seat, react⟩ := bound react
@@ -399,14 +413,14 @@ private theorem heard_settled {SPRAY : Bool} {x y : Rust} {sp : Option scalar.Sp
       simp only [bind_ok, uncurry] at react
       obtain ⟨rfl, rfl, rfl, rfl⟩ : outcome = res ∧ wire = q1.pacing_timer_payload ∧
           z1 = back (.Ok (some (position, { SourceTick.view s g z.packets with
-            generator := g1, pfc := pfc, selective := put (some w1)
+            generator := g1, pfc := pfc, selective := put (some (w1, ctrl1))
             port := { (SourceTick.view s g z.packets).port with next_origin_seq := cursor } }))) ∧ out1 = out2 := by
         cases same react; exact ⟨rfl, rfl, rfl, rfl⟩
-      let new : Reaction := ⟨⟨g1, put (some w1), outcome.timers.tick_ns, outcome.timers.timer_ns⟩, s.pfc, q1.pacing_timer_payload,
+      let new : Reaction := ⟨⟨g1, put (some (w1, ctrl1)), outcome.timers.tick_ns, outcome.timers.timer_ns⟩, s.pfc, q1.pacing_timer_payload,
         outcome.timers.superseded_ns, outcome.completed_stage⟩
       have R : Reacted selectiveHears x _ node a e.descriptor blank out1 s i g position new pfc cursor :=
         L.reacted (transitions := rows) C (out := new)
-          ⟨_, flow, q, w0, put, _, g1, q1, w1, spoken, routed, kind, found, quiet, rfl⟩
+          ⟨_, flow, q, (w0, ctrl), put, _, g1, q1, w1, ctrl1, spoken, routed, kind, found, quiet, rfl⟩
           (Linked.refl _ _) (priority_of routed) was seat sent replaced
       exact ⟨e, _, w, out1, mid, s, i, g, position, new, pfc, cursor, stored, by rw [spoken]; rfl, R, ask, follow⟩
   all_goals cases same react
@@ -523,6 +537,7 @@ theorem tallied_feedback {image : SimulationImage (family (Role Kept))} {HPCC SP
   · refine plain ⟨e, s, stored, host, ?_⟩
     cases kind : e.descriptor.kind with
     | RoceSelectiveAck header => exact absurd ⟨.ack header, kind⟩ selective
+    | RoceNsccAck header => exact absurd ⟨.nsccAck header, kind⟩ selective
     | RoceSelectiveNack header => exact absurd ⟨.nack header, kind⟩ selective
     | _ => rw [kind] at feedback; exact feedback
 

@@ -314,7 +314,9 @@ theorem bound : Bound compiled := by
       simp only [lift, bind_tc_ok]
       evaluate
     refine ⟨?_, ?_, ?_⟩
-    · simp [validate.qp.mode, active]
+    · have other : image.RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq .Dcqcn .Nscc = ok false := by
+        unfold image.RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq; rfl
+      simp [validate.qp.mode, active, other]
     · evaluate
       simp [one]
     · unfold validate.dcqcn.controller_state

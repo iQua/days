@@ -473,3 +473,26 @@ fn graft_keeps_live_sack_tables_and_installs_new_flow_ids() {
         advance(&mut run);
     }
 }
+
+#[test]
+fn nscc_counts_and_controllers_keep_their_flow_ids_across_a_graft() {
+    let tables = r#"
+[roce]
+congestion_control = "nscc"
+recovery = "selective"
+reorder_packets = 32
+retry_limit = 16
+retransmit_timeout_ns = 100000
+ack_size_bytes = 64
+[nscc]
+base_rtt_ns = 8000
+"#;
+    receivers_survive_a_graft("RoCE", tables, |image| {
+        let table = image.host_states[4].nscc().unwrap();
+        table
+            .received
+            .iter()
+            .map(|(id, bytes)| (id.0, bytes.to_string()))
+            .collect()
+    });
+}

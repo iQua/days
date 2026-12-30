@@ -782,6 +782,7 @@ fn every_image_finds_the_module_of_its_mechanisms() {
                 spray,
                 swift,
                 "DAYS_TRIM",
+                "DAYS_NSCC",
                 "DAYS_MARK_AT_DEPARTURE",
             ],
         ),
@@ -814,6 +815,26 @@ fn every_image_finds_the_module_of_its_mechanisms() {
         assert_eq!(kernel_module(flags | MECHANISM_CREDIT), None);
     }
 
+    let nscc = 8192;
+    assert_eq!(kernel_module(nscc), None);
+    for opt in [
+        0,
+        MECHANISM_SPRAY,
+        MECHANISM_TRIM,
+        MECHANISM_MARK_AT_DEPARTURE,
+    ] {
+        let flags = nscc | MECHANISM_ROCE_SELECTIVE | opt;
+        assert_eq!(kernel_module(flags), Some(14));
+        for neighbor in [
+            MECHANISM_CREDIT,
+            MECHANISM_HPCC,
+            MECHANISM_SWIFT,
+            MECHANISM_PLB,
+            MECHANISM_TCP_SACK,
+        ] {
+            assert_eq!(kernel_module(flags | neighbor), None);
+        }
+    }
     assert_eq!(MECHANISM_TCP_SACK, 32768);
     for flags in [MECHANISM_TCP_SACK, MECHANISM_TCP_SACK | MECHANISM_SPRAY] {
         assert_eq!(kernel_module(flags), Some(16));
@@ -948,6 +969,34 @@ fn only_module_16_contains_sack() {
                     index == 16,
                     "{backend} module {index} and {symbol}"
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn only_module_14_contains_nscc() {
+    for (backend, source) in [("CUDA", cuda_source()), ("Metal", metal_source())] {
+        for (index, &(flags, _)) in KERNEL_MODULES.iter().enumerate() {
+            let text = preprocess(&source, flags);
+            for symbol in [
+                "nscc_on_ack(",
+                "nscc_can_send(",
+                "nscc_depart(",
+                "nscc_on_nack(",
+                "nscc_on_inferred_loss(",
+                "nscc_stamp(",
+                "ROCE_NSCC_ACK_PACKET",
+            ] {
+                let count = text.matches(symbol).count();
+                if index == 14 {
+                    assert!(
+                        count >= 2,
+                        "{backend} module 14 must define and use {symbol}"
+                    );
+                } else {
+                    assert_eq!(count, 0, "{backend} module {index} and {symbol}");
+                }
             }
         }
     }

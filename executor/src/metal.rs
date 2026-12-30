@@ -1023,7 +1023,10 @@ impl MetalExecutor {
     pub fn for_image(image: &SimulationImage) -> Result<Self, MetalError> {
         let flags = mechanism_flags(image);
         // Report the conflicting mechanisms before selecting a library.
-        if flags & crate::kernel_modules::MECHANISM_TCP_SACK != 0 && kernel_module(flags).is_none()
+        if flags
+            & (crate::kernel_modules::MECHANISM_TCP_SACK | crate::kernel_modules::MECHANISM_NSCC)
+            != 0
+            && kernel_module(flags).is_none()
         {
             crate::validate(image, Backend::Metal)
                 .map_err(|error| MetalError::Validation(error.to_string()))?;
@@ -1604,9 +1607,12 @@ pub fn mechanism_plane_words_metal_for_testing(
         roce_region_words: if plan.params[PARAM_ROCE_OFFSET] == NONE {
             0
         } else {
-            plan.swift_region
-                .map_or(plan.tcp_state.len(), |region| region.offset)
-                - plan.params[PARAM_ROCE_OFFSET] as usize
+            // Spray can follow RoCE directly when there are no Swift rows.
+            let spray = plan.params.get(PARAM_SPRAY_OFFSET).copied().unwrap_or(NONE);
+            let end = plan
+                .swift_region
+                .map_or(plan.tcp_state.len(), |region| region.offset);
+            end.min(spray as usize) - plan.params[PARAM_ROCE_OFFSET] as usize
         },
         roce_receiver_rows: (0..image.flows.len())
             .filter(|flow| {
@@ -2384,7 +2390,10 @@ impl MetalPlan {
         // Admit the entire upload before allocating any capacity-sized plane.
         let dimensions = crate::device_sizing::PlanDimensions {
             control: CONTROL_STORAGE_WORDS,
-            params: if image.trim_config().is_some() || image.marks_at_departure() {
+            params: if image.trim_config().is_some()
+                || image.marks_at_departure()
+                || image.has_nscc()
+            {
                 PARAM_SPRAY_OFFSET + 4
             } else if image.has_sack() {
                 PARAM_SPRAY_OFFSET + 2
@@ -2772,7 +2781,7 @@ impl MetalPlan {
                 trim.trimmed_capacity_bytes,
                 trim.control_capacity_bytes,
             ]);
-        } else if image.marks_at_departure() {
+        } else if image.marks_at_departure() || image.has_nscc() {
             params.resize(PARAM_SPRAY_OFFSET + 1, NONE);
             params.extend([0; 3]);
         }
@@ -6248,7 +6257,9 @@ fn compile_library(
     kind: LibraryKind,
     flags: u64,
 ) -> Result<Retained<ProtocolObject<dyn MTLLibrary>>, MetalError> {
-    let kernel_source = if flags & crate::kernel_modules::MECHANISM_TCP_SACK != 0 {
+    let kernel_source = if flags & crate::kernel_modules::MECHANISM_NSCC != 0 {
+        include_str!(concat!(env!("OUT_DIR"), "/metal_nscc.metal"))
+    } else if flags & crate::kernel_modules::MECHANISM_TCP_SACK != 0 {
         include_str!(concat!(env!("OUT_DIR"), "/metal_sack.metal"))
     } else if flags & crate::kernel_modules::MECHANISM_PLB != 0 {
         include_str!(concat!(env!("OUT_DIR"), "/metal_plb.metal"))

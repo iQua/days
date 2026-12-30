@@ -89,7 +89,19 @@ fn need(
     match &generator.kind {
         FlowGeneratorKind::Roce(sender) => {
             let need = match crate::scalar::selective::find_sender(records, generator.flow) {
-                Some(record) => crate::roce_selective::need(sender, record),
+                Some(record) => {
+                    if let Some(rows) = records {
+                        if let Some(table) = rows.nscc() {
+                            if let Some(c) = table.senders.get(&generator.flow) {
+                                return Some((
+                                    crate::nscc::need(sender, record, c),
+                                    sender.pacer_armed,
+                                ));
+                            }
+                        }
+                    }
+                    crate::roce_selective::need(sender, record)
+                }
                 None => crate::roce::need(sender),
             };
             Some((need, sender.pacer_armed))

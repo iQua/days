@@ -99,7 +99,7 @@ structure Shows (x : RoceSelectiveSenderRecord) (key : EventKey) (node : NodeId)
   kind : x.kind = kind
   priority : x.data_class = priority
   config : (⟨⟨x.mtu_bytes.val, x.total_bytes.val, x.rto_ns.val, x.window_bytes.val, x.variable_window, x.maximum_rate_bps.val,
-    x.initial_rate_bps.val, match x.congestion_control with | .Dcqcn => .dcqcn | .None => .none⟩, minAckSizeBytes,
+    x.initial_rate_bps.val, match x.congestion_control with | .Dcqcn => .dcqcn | .None | .Nscc => .none⟩, minAckSizeBytes,
     x.reorder_packets.val, x.retry_limit.val⟩ : Config) = conf r' s'
   rate : x.rate_bps.val = rate r'
   ack : x.input_ack = ack

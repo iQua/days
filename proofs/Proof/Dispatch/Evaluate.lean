@@ -228,6 +228,11 @@ macro_rules
     let turns := loops.getElems
     `(tactic| (ev [$ls,*]; repeat ((first $[| rewrite [$turns:ident]]*); ev [$ls,*])))
 
+/-- Aeneas functions, whether the file is built whole or in successive parts.
+    The external models in `FunsExternal` have separate evaluation rules. -/
+def timeFunctions (m : Lean.Name) : Bool :=
+  m == `Proof.Time.Funs || (m.getPrefix == `Proof.Time && m.getString!.startsWith "FunsPart")
+
 open Lean Meta in
 /-- The extracted functions that `e` calls, directly or not: first those with a loop, then the others.
     The lists of `SmallImage.lean` and `SmallSwiftImage.lean` count as functions. -/
@@ -248,7 +253,7 @@ def callees (e : Expr) : MetaM (Array Name × Array Name) := do
     if (from' n `SmallImage || from' n `SmallSwiftImage) && !d.type.isForall then
       others := others.push n
       todo := d.value.getUsedConstants.toList ++ todo
-    if from' n `Proof.Time.Funs then
+    if (env.getModuleIdxFor? n).any fun i => timeFunctions env.header.moduleNames[i.toNat]! then
       unless (n.toString.splitOn "CoreCloneClone").length == 1 && !(`RustTime.alloc).isPrefixOf n do continue
       let used := d.value.getUsedConstants
       let loop := used.any fun m => m == ``Lean.Order.fix || (m matches .str _ "mutual")

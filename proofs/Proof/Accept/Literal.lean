@@ -33,6 +33,8 @@ elab_rules : term <= ty
         | ``UScalarTy.Usize => `($n#usize)
         | width => throwError "no literal of {width}"
       elabTerm stx ty
+    else if is.isAppOfArity ``IScalar 1 && is.appArg!.isConstOf ``IScalarTy.I64 then
+      elabTerm (← `($n#i64)) ty
     else elabTerm n ty
 
 private theorem lengthParts {α : Type} (xs ys : List α) :

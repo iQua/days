@@ -2,9 +2,9 @@
 //! `ACCEPT_IMAGES=write` writes the Lean terms again.
 use days::scenario::compile_config;
 use days_executor::{
-    Backend, CollectiveStage, FlowId, HostPfcState, HostState, ObservationMode, PacketKind,
-    RendezvousTask, RunResult, SimulationImage, SprayImage, StageRole, SwitchQueueState,
-    SwitchState, TcpReceivers, run_scalar_with_observations,
+    ArrivalDisposition, Backend, CollectiveStage, FlowId, HostPfcState, HostState, ObservationMode,
+    PacketKind, RendezvousTask, RoceNackReason, RunResult, SimulationImage, SprayImage, StageRole,
+    SwitchQueueState, SwitchState, TcpReceivers, run_scalar_with_observations,
     sack::{SackReceiver, SackSender},
     validate,
 };
@@ -141,6 +141,28 @@ fn receivers(table: &TcpReceivers) -> String {
     }
 }
 
+fn table<T: std::fmt::Debug>(rows: &BTreeMap<FlowId, T>) -> String {
+    let entries: Vec<_> = rows
+        .iter()
+        .map(|(flow, value)| format!("(#{}, {})", flow.0, lean(value)))
+        .collect();
+    format!("list![{}]", entries.join(", "))
+}
+
+fn selective(h: &HostState) -> String {
+    let Some(rows) = &h.roce_selective else {
+        return "#none".into();
+    };
+    let state = fields!(rows; senders, receivers);
+    match rows.nscc() {
+        None => format!("some (.Plain {state})"),
+        Some(control) => {
+            let host = fields!(control; senders = table(&control.senders), received = table(&control.received));
+            format!("some (.WithNscc ({state}, {host}))")
+        }
+    }
+}
+
 fn host(h: &HostState) -> String {
     let pfc = h
         .pfc
@@ -148,7 +170,7 @@ fn host(h: &HostState) -> String {
         .map_or("none".into(), |p| format!("some {}", link_extra(p)));
     fields!(h; egress_link, queue, in_service, tx_ready_pending, generators, stages,
         tcp_receivers = receivers(&h.tcp_receivers),
-        roce_receivers, roce_selective, swift_receivers, pfc = pfc, next_origin_seq,
+        roce_receivers, roce_selective = selective(h), swift_receivers, pfc = pfc, next_origin_seq,
         next_payload_seq, sourced_packets, departed_packets, received_packets)
 }
 
@@ -252,6 +274,102 @@ fn spray_rows_keep_the_plb_option_and_derive_routing() {
             assert!(rendered.contains(&format!("plb := {}", lean(&row.plb))));
         }
     }
+}
+
+#[test]
+fn selective_images_keep_the_controller_only_on_its_own_flow() {
+    let image = compile_config("tests/accept/Nscc.toml").unwrap();
+    validate(&image, Backend::Scalar).unwrap();
+    let mut controllers = 0;
+    let mut counts = 0;
+    for state in &image.host_states {
+        let rows = state.roce_selective.as_ref().unwrap();
+        let rendered = host(state);
+        assert!(rendered.contains(&format!("senders := {}", lean(&rows.senders))));
+        assert!(rendered.contains(&format!("receivers := {}", lean(&rows.receivers))));
+        if let Some(table) = rows.nscc() {
+            assert!(rendered.contains("roce_selective := some (.WithNscc"));
+            for (flow, sender) in &table.senders {
+                assert_eq!(*flow, FlowId(1));
+                assert!(rendered.contains(&format!("senders := list![(#1, {})]", lean(sender))));
+                controllers += 1;
+            }
+            for (flow, bytes) in &table.received {
+                assert_eq!((*flow, *bytes), (FlowId(1), 0));
+                assert!(rendered.contains("received := list![(#1, #0)]"));
+                counts += 1;
+            }
+        } else {
+            assert!(rendered.contains("roce_selective := some (.Plain"));
+        }
+    }
+    assert_eq!((controllers, counts), (1, 1));
+}
+
+#[test]
+fn nscc_repairs_a_trim_and_hears_both_replies() {
+    let image = compile_config("tests/accept/Nscc.toml").unwrap();
+    validate(&image, Backend::Scalar).unwrap();
+    let result = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
+    assert!(
+        result
+            .switch_states
+            .iter()
+            .flat_map(|s| &s.queues)
+            .any(|q| q.trim_state().is_some_and(|port| port.trimmed_packets > 0))
+    );
+    let mut nack = None;
+    let mut repair = None;
+    let mut repair_ack = None;
+    let mut acks = 0;
+    for packet in result
+        .observed_packets
+        .iter()
+        .filter(|p| p.flow == FlowId(1))
+    {
+        let arrival = |disposition| {
+            result
+                .arrivals
+                .iter()
+                .find(|a| a.payload == packet.id && a.disposition == disposition)
+                .map(|a| a.time_ns)
+                .expect("packet arrived at its endpoint")
+        };
+        match packet.kind {
+            PacketKind::RoceNsccAck(ack) => {
+                let at = arrival(ArrivalDisposition::Feedback);
+                assert!(ack.valid() && ack.departed());
+                if ack.retransmission() {
+                    repair_ack = Some((ack.trigger_ord(), at));
+                }
+                acks += 1;
+            }
+            PacketKind::RoceSelectiveNack(h) => {
+                assert_ne!(h.reason, RoceNackReason::Missing);
+                assert!(!h.retransmission);
+                nack = Some((h.acknowledgment, arrival(ArrivalDisposition::Feedback)));
+            }
+            PacketKind::RoceData(h) if h.retransmission => {
+                repair = Some((
+                    h.psn,
+                    h.sent_time_ns,
+                    arrival(ArrivalDisposition::Delivered),
+                ));
+            }
+            _ => {}
+        }
+    }
+    let (missing, heard) = nack.expect("NACK for a trimmed packet");
+    let (psn, sent, delivered) = repair.expect("delivered repair");
+    let (ordinal, confirmed) = repair_ack.expect("NSCC ACK for the repair");
+    assert_eq!(acks, 2);
+    assert_eq!(missing, psn);
+    assert_eq!(ordinal * 4000, psn);
+    assert!(heard <= sent && sent < delivered && delivered < confirmed);
+    println!(
+        "NSCC ACKs {acks}, PSN {psn}, NACK {heard}, sent {sent}, delivered {delivered}, confirmed {confirmed} ns"
+    );
+    assert_eq!(result.summary.received_bytes, 12_000);
 }
 
 #[test]

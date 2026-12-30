@@ -33,7 +33,7 @@ def Replied (im : Image) : Prop :=
     (∃ (T : Type) (f : core.ops.function.FnOnce T Unit (Option (U64 × U64))) (arg : T) (peer : Option (U64 × U64)),
       f.call_once arg () = ok peer ∧ (peer.isSome → ∃ s ∈ im.host_states.val, ∃ r ∈ (receiversOf s).roce, r.flow = q.flow) ∧
         validate.qp.packet f q g arg = ok (.Ok ())) ∨
-    ∃ record receiver trim, validate.selective.packet q g record receiver trim = ok (.Ok ())
+    ∃ record receiver trim first ack, validate.selective.packet q g record receiver trim first ack = ok (.Ok ())
 
 /-- The records are in the order of their flows. -/
 abbrev Ordered (l : List roce_selective.RoceSelectiveSenderState) : Prop := l.Pairwise fun a b => a.flow.val < b.flow.val
@@ -149,7 +149,7 @@ theorem not_recorded {sel : Option roce_selective.HostSelectiveRoceState} {flow 
   obtain rfl := Option.some.inj is
   obtain ⟨x, inside, own⟩ := List.mem_map.mp mem
   obtain ⟨j, at'⟩ := List.getElem?_of_mem inside
-  unfold scalar.selective.find_sender at run
+  simp only [scalar.selective.find_sender, SelectiveProof.deref_refines, bind_ok] at run
   obtain ⟨o, search, run⟩ := bound run
   cases o with
   | some position => obtain ⟨_, _, run⟩ := bound run; exact nomatch same run
@@ -233,7 +233,7 @@ theorem separate_of (recorded : Recorded im) (plain : Plain im) (replied : Repli
     exact cumulative_of recorded hosts dense (plain s mem r mr)
   sent q mq kind n ends := by
     have reply (is : (∃ h, q.kind = .RoceAck h) ∨ ∃ h, q.kind = .RoceNack h) : Edges.Cumulative im q.flow := by
-      obtain ⟨g, ⟨T, f, arg, peer, call, found, run⟩ | ⟨record, receiver, trim, run⟩⟩ := replied q mq is
+      obtain ⟨g, ⟨T, f, arg, peer, call, found, run⟩ | ⟨record, receiver, trim, first, ack, run⟩⟩ := replied q mq is
       · cases peer with
         | some =>
           obtain ⟨s, ms, r, mr, flow⟩ := found rfl
@@ -245,8 +245,11 @@ theorem separate_of (recorded : Recorded im) (plain : Plain im) (replied : Repli
             simp [sender, is, call, core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch,
               core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
       · exfalso
-        unfold validate.selective.packet at run
-        rcases is with ⟨h, is⟩ | ⟨h, is⟩ <;> cases sender : g.kind <;> simp [sender, is] at run
+        cases sender : g.kind with
+        | Roce r =>
+          rw [SelectiveProof.validate_selective_packet_rejects_legacy_feedback q g r record receiver trim first ack sender is] at run
+          cases same run
+        | _ => simp [validate.selective.packet, sender] at run
     have plainly (is : (∃ h, q.kind = .HpccAck h) ∨ ∃ h, q.kind = .HpccNack h) : Edges.Cumulative im q.flow := by
       intro s ms r is'
       have none' := List.any_eq_false.mp (alone_checked alone (used q mq is)).1 s ms

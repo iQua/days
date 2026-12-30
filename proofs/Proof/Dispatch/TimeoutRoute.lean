@@ -21,8 +21,7 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 private theorem unfound {sel : Option roce_selective.HostSelectiveRoceState} {flow : event.FlowId}
     (run : scalar.selective.find_sender sel flow = ok none) : plain sel flow := by
   rintro state rfl
-  unfold scalar.selective.find_sender at run
-  dsimp only at run
+  simp only [scalar.selective.find_sender, SelectiveProof.deref_refines, bind_ok] at run
   obtain ⟨o, found, run⟩ := bound run
   cases o with
   | none => exact found

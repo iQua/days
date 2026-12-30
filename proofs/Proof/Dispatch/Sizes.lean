@@ -398,11 +398,11 @@ theorem selective_answer {node : event.NodeId} {count received next sourced rece
     {key : event.EventKey} {packet : image.PacketDescriptor} {header : image.RoceDataHeader}
     {r : roce_selective.RoceSelectiveReceiverState} {arrival : scalar.selective.SelectiveArrival}
     {idle pending pending' full ready : Bool} {f : scalar.selective.SelectiveFeedback}
-    {record : Option mechanism_trace.MechanismTransitionRecord}
-    (run : scalar.selective.answer node count key packet header r arrival received next sourced idle
-      pending full = ok (.Ok (some f, ready, record), received', next', sourced', pending')) :
+    {counted counted' : Option U64} {record : Option mechanism_trace.MechanismTransitionRecord}
+    (run : scalar.selective.answer node count key packet header r arrival counted received next sourced idle
+      pending full = ok (.Ok (some f, ready, record), counted', received', next', sourced', pending')) :
     f.bytes = r.ack_size_bytes := by
-  have all : Holds (scalar.selective.answer node count key packet header r arrival received next
+  have all : Holds (scalar.selective.answer node count key packet header r arrival counted received next
       sourced idle pending full) fun res => ∀ f ready record, res.1 = .Ok (some f, ready, record) →
         f.bytes = r.ack_size_bytes := by
     unfold scalar.selective.answer
@@ -439,13 +439,13 @@ attribute [local irreducible] scalar.selective.emit scalar.selective.settle scal
 /-- **The frame of selective retransmission.** -/
 theorem selective_frame {c : scalar.host.pair.Context} {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator}
     {s s' : roce_selective.RoceSelectiveSenderState} {next sourced next' sourced' : U64} {link : image.LinkDescriptor}
-    {rows rows' : scalar.host.RoceRows} {f : scalar.host.pair.Frame}
-    (run : scalar.host.pair.selective_frame c g r s next sourced link rows =
-      ok (.Ok f, g', r', s', next', sourced', rows')) :
+    {control control' : Option nscc.NsccSender} {rows rows' : scalar.host.RoceRows} {f : scalar.host.pair.Frame}
+    (run : scalar.host.pair.selective_frame c g r s control next sourced link rows =
+      ok (.Ok f, g', r', s', control', next', sourced', rows')) :
     ∃ e ord, scalar.qp.data c.flow c.parent.key.time_ns e = ok f.data ∧ roce_selective.next_ordinal r s = ok (some ord) ∧
       roce_selective.psn_of_ord r.pacer.mtu_bytes ord = ok e.psn ∧
       roce_selective.size_of_ord r.pacer.mtu_bytes r.pacer.total_bytes ord = ok e.bytes := by
-  have all : Holds (scalar.host.pair.selective_frame c g r s next sourced link rows) fun res =>
+  have all : Holds (scalar.host.pair.selective_frame c g r s control next sourced link rows) fun res =>
       ∀ f, res.1 = .Ok f → ∃ e ord, scalar.qp.data c.flow c.parent.key.time_ns e = ok f.data ∧
         roce_selective.next_ordinal r s = ok (some ord) ∧ roce_selective.psn_of_ord r.pacer.mtu_bytes ord = ok e.psn ∧
         roce_selective.size_of_ord r.pacer.mtu_bytes r.pacer.total_bytes ord = ok e.bytes := by

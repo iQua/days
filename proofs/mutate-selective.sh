@@ -36,12 +36,15 @@ case "$1" in
     mutate nack_retry "$core" Apply.nack_applied \
       '    selective.pending_repair_count += 1;' \
       '    selective.pending_repair_count += 1;
-    selective.retry_count += 1;' '' ;;
+    selective.retry_count += 1;' '`simp` made no progress' ;;
   header_received)
     mutate header_received "$selective" Trim.trimmed_reply_refines \
       'TrimmedAnswer::Nack(nack) => {' \
       'TrimmedAnswer::Nack(nack) => {
-            let _ = crate::roce_selective::ring_set(&mut receiver.received, header.psn / receiver.mtu_bytes);' 'Unknown identifier `status`' ;;
+            if let Some((receiver, _)) = find_receiver_mut(&mut state.roce_selective, packet.flow) {
+                let ord = header.psn / receiver.mtu_bytes;
+                let _ = crate::roce_selective::ring_set(&mut receiver.received, ord);
+            }' 'Tactic `rcases` failed' ;;
   stale_blame)
     mutate stale_blame "$host" Trim.trim_blame_refines \
       'Ok(crate::trim::blames_path(' \

@@ -99,7 +99,7 @@ private theorem paired_of {s : image.HostState} (ms : s ∈ im.host_states.val) 
   cases is : s.roce_selective with
   | none => rw [is] at look; cases Start.same look
   | some state =>
-    rw [is] at look
+    simp only [is, SelectiveProof.deref_refines, bind_ok] at look
     obtain ⟨o, search, look⟩ := Completion.bound look
     cases o with
     | none => cases Start.same look
@@ -175,7 +175,7 @@ theorem Accepted.optioned (a : Accepted HPCC SPRAY SWIFT TRIM im last) : Optione
         exact fun none' => none' t mt records own listed
       have bytes := Edges.attempt_bytes (token := r.pacing_timer_payload) (mtu := r.pacer.mtu_bytes) (total := r.pacer.total_bytes) a.single ms mg
         (by simp only [fixedOf, kind]) selective h.psn.val
-      have shape : (factsOf q).original im = ⟨originalBytes im q.flow h.psn.val, q.flow, .data, some (h.psn.val + (originalBytes im q.flow h.psn.val).val), false⟩ := by
+      have shape : (factsOf q).original im = ⟨originalBytes im q.flow h.psn.val, q.flow, .data, some (h.psn.val + (originalBytes im q.flow h.psn.val).val), false, false⟩ := by
         have := original_header im q h
         rwa [show ({ q with kind := .RoceTrimmed h } : Packet) = q by have own := is; clear * - own; cases q; cases own; rfl] at this
       rw [shape] at ends ⊢

@@ -232,7 +232,15 @@ theorem Shipped.fits (E : Shipped r t false) (alone : s.before.has_selective_roc
     ⟨fun _ h => h, fun q => ⟨fun h => ⟨.inl (by rcases is with rfl | rfl <;> exact event), h⟩, fun h => h.2⟩, fun _ h => h.elim, fun _ h => h.elim, fun _ h => h.elim⟩
   cases h <;> simp only [handler] at role event
   case HostTxReady =>
-    refine ⟨_, .hostReady (role.1 trivial) ?_ (roots (role.1 trivial)) (dry (kind_injective event)), nobody (by simp)⟩
+    have off : l.has_selective_roce = false := by
+      rw [P.selective, A.image, (still_of T.sync).image]
+      apply Bool.eq_false_iff.mpr
+      intro enabled
+      have none := (still_of T.sync).flag.symm.trans alone
+      simp only [selects, Bool.and_eq_true, Option.any_eq_true] at enabled
+      obtain ⟨_, s, at', is⟩ := enabled
+      exact Bool.false_ne_true (none.symm.trans (List.any_eq_true.mpr ⟨s, List.mem_of_getElem? at', is⟩))
+    refine ⟨_, .hostReady (role.1 trivial) ?_ (roots (role.1 trivial)) (dry (kind_injective event)) off, nobody (by simp)⟩
     rcases Part.lines_host P (role.1 trivial) with eq | eq <;> rw [eq]
     · exact .nil
     · exact once

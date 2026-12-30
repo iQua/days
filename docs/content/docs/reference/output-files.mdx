@@ -78,17 +78,23 @@ Full writes three UTF-8 CSV files with a header even if there are no observation
 | Column | Meaning |
 | --- | --- |
 | `payload`, `flow` | Packet ID and owning flow ID. |
-| `kind` | Data (`data`, `tcp_data`, `roce_data`) or feedback (`feedback`, `tcp_ack`, `roce_ack`, `roce_nack`). |
+| `kind` | Data (`data`, `tcp_data`, `roce_data`) or feedback (`feedback`, `tcp_ack`, `roce_ack`, `roce_nack`, `roce_selective_ack`, `roce_nscc_ack`, `roce_selective_nack`). |
 | `size_bytes` | Size of this packet in bytes. |
 | `route` | Ordered directed link IDs separated by semicolons. Feedback uses the reverse route. |
 | `hop` | Number of processed link arrivals by the cutoff, including the arrival at a drop. A packet still on its first link has zero. |
 | `ecn_marked` | The CE bit on data and the echoed ECE bit on a DCTCP ACK. All other feedback carries zero. Use `aqm.csv` to locate each marking decision. |
 
+For [NSCC](/docs/configuration/flows#nscc), `roce_nscc_ack` carries the receive count, a timestamp and the echoed CE bit. The echo is in the ACK header, so `ecn_marked` stays zero on these rows. The receiver answers an in-window trimmed header with `roce_selective_nack`.
+
+Look for `NsccState` in `state.txt` to see each sender's final window and delay estimate. The CLI writes `roce_sender.csv` and `roce_receiver.csv` only for Go-back-N pairs.
+
 The CLI derives link and node IDs by following each payload's route in observation order. Local timers, delay-only notifications and out-of-band flow control do not create wire packet rows.
 
 ## Switch port statistics
 
-`examples/port_stats.py DIR` reads a Scalar or CPU Full export using the Python 3 standard library and prints one CSV row per switch egress queue, including idle ports. Each switch port in a lowered TOML scenario owns one queue. Waiting occupancy excludes the packet in service. It increases at admission and decreases at service selection. Simultaneous arrivals precede service starts.
+`examples/port_stats.py DIR` reads a Scalar or CPU Full export using the Python 3 standard library and prints one CSV row per switch egress queue, including idle ports. The script does not support `[switch.trim]`. For a trimmed run, inspect the two queues in [`fifo.csv`](#fifo-and-switch-delivery) and the trim events in `arrivals.csv`.
+
+Without trimming, each switch port in a lowered TOML scenario owns one queue. Waiting occupancy excludes the packet in service. It increases at admission and decreases at service selection. Simultaneous arrivals precede service starts.
 
 | Column | Meaning |
 | --- | --- |

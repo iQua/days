@@ -142,14 +142,13 @@ theorem Listened.heard (l : Listened im) (h : Hears im) (hosts : Slots.Exact .Ho
   · exact hpcc q kind
 
 /-- The host of a receiver is the target of its flow, and its table has no other receiver of the flow. -/
-theorem Hears.once (h : Hears im) (hosts : Slots.Exact .Host im.nodes.val im.host_states.val.length) (ids : (im.nodes.val.map (·.id.val)).Nodup)
+theorem Hears.location (h : Hears im) (hosts : Slots.Exact .Host im.nodes.val im.host_states.val.length) (ids : (im.nodes.val.map (·.id.val)).Nodup)
     {s t : image.HostState} (ms : s ∈ im.host_states.val) (mt : t ∈ im.host_states.val) {j : Nat} {rows rows' : _ × List (event.FlowId × U64)}
-    (one : (answering s)[j]? = some rows) (two : (answering t)[j]? = some rows') {a b : event.FlowId × U64} (ma : a ∈ rows.2) (mb : b ∈ rows'.2)
-    (flow : a.1 = b.1) : a = b := by
+    (one : (answering s)[j]? = some rows) (two : (answering t)[j]? = some rows') {a b : event.FlowId × U64}
+    {m n : Nat} (at' : rows.2[m]? = some a) (at'' : rows'.2[n]? = some b)
+    (flow : a.1 = b.1) : s = t ∧ m = n := by
   obtain ⟨d, md, kind, here⟩ := host_of hosts ms
   obtain ⟨e, me, kind', there⟩ := host_of hosts mt
-  obtain ⟨m, at'⟩ := List.getElem?_of_mem ma
-  obtain ⟨n, at''⟩ := List.getElem?_of_mem mb
   have each := h d md kind s here rows (List.mem_of_getElem? one)
   obtain ⟨f, read, _, target, _⟩ := hears_target (each m a at').1
   obtain ⟨f', read', _, target', _⟩ := hears_target (h e me kind' t there rows' (List.mem_of_getElem? two) n b at'').1
@@ -165,10 +164,22 @@ theorem Hears.once (h : Hears im) (hosts : Slots.Exact .Host im.nodes.val im.hos
     exact ascends_less this
   obtain ⟨low, rfl⟩ := List.getElem?_eq_some_iff.mp at'
   obtain ⟨low', rfl⟩ := List.getElem?_eq_some_iff.mp at''
+  refine ⟨rfl, ?_⟩
   rcases Nat.lt_trichotomy m n with less | rfl | less
   · exact absurd (congrArg UScalar.val flow) (List.pairwise_iff_getElem.mp order m n low low' less).ne
   · rfl
   · exact absurd (congrArg UScalar.val flow) (List.pairwise_iff_getElem.mp order n m low' low less).ne'
+
+/-- The host of a receiver is the target of its flow, and its table has no other receiver of the flow. -/
+theorem Hears.once (h : Hears im) (hosts : Slots.Exact .Host im.nodes.val im.host_states.val.length) (ids : (im.nodes.val.map (·.id.val)).Nodup)
+    {s t : image.HostState} (ms : s ∈ im.host_states.val) (mt : t ∈ im.host_states.val) {j : Nat} {rows rows' : _ × List (event.FlowId × U64)}
+    (one : (answering s)[j]? = some rows) (two : (answering t)[j]? = some rows') {a b : event.FlowId × U64} (ma : a ∈ rows.2) (mb : b ∈ rows'.2)
+    (flow : a.1 = b.1) : a = b := by
+  obtain ⟨m, at'⟩ := List.getElem?_of_mem ma
+  obtain ⟨n, at''⟩ := List.getElem?_of_mem mb
+  obtain ⟨rfl, rfl⟩ := h.location hosts ids ms mt one two at' at'' flow
+  cases Option.some.inj (one.symm.trans two)
+  exact Option.some.inj (at'.symm.trans at'')
 
 /-- **The flow of a Swift sender has a Swift receiver at its target.** -/
 theorem Answered.at_target (answered : Answered im) (h : Hears im) (hosts : Slots.Exact .Host im.nodes.val im.host_states.val.length)

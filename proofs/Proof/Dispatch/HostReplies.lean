@@ -134,12 +134,13 @@ theorem Kind.brings {sent : Sent} {carried : Carried} {i : Kind} {input : RoleSt
     obtain ⟨p, _, _, _, _, _, _, _, _, _, came, _, _, _, ⟨header, nack, _, _, _, _, _, _, kind, _⟩, _⟩ := does
     exact ⟨p, came, header, nack, kind⟩
   | selectiveData =>
-    obtain ⟨p, header, sel, position, r, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, has, chosen, _⟩ := does
+    obtain ⟨p, header, _, _, _, r, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, look, _⟩ := does
+    obtain ⟨sel, position, has, chosen, _⟩ := selective_lent look
     exact ⟨p, came, ⟨header, kind⟩, sel, position, r, has, chosen⟩
   | selectiveFeedback =>
     obtain ⟨p, _, _, _, _, _, _, _, _, _, came, _, _, _, hears, _⟩ := does
     have has := selectiveHears_has hears
-    obtain ⟨said, _, _, _, _, _, _, _, _, kind, _⟩ := hears
+    obtain ⟨said, _, _, _, _, _, _, _, _, _, kind, _⟩ := hears
     exact ⟨p, came, ⟨said, kind⟩, has⟩
   | hpccData => obtain ⟨on, p, header, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, on, header, kind⟩
   | hpccFeedback =>
@@ -280,8 +281,12 @@ theorem Kind.every (HPCC : Bool) (p : RustTime.image.PacketDescriptor) (s : Rust
   | RoceNack header => exact .inl ⟨.roceFeedback, header, true, kind⟩
   | Data | SwiftData header =>
     exact .inl ⟨.plain, by change PlainKind HPCC p.kind; rw [kind]; trivial⟩
-  | Feedback | SwiftAck header | SwiftNack header | SwiftResourceNack header | RoceNsccAck header =>
+  | Feedback | SwiftAck header | SwiftNack header | SwiftResourceNack header =>
     exact .inl ⟨.plainFeedback, by change Tallied HPCC _ _ p.kind; rw [kind]; trivial⟩
+  | RoceNsccAck header =>
+    cases has : s.roce_selective with
+    | none => exact .inl ⟨.plainFeedback, by change Tallied HPCC _ _ p.kind; rw [kind, has]; rfl⟩
+    | some sel => exact .inl ⟨.selectiveFeedback, ⟨.nsccAck header, kind⟩, by simp [has]⟩
   | RoceSelectiveAck header =>
     cases has : s.roce_selective with
     | none => exact .inl ⟨.plainFeedback, by change Tallied HPCC _ _ p.kind; rw [kind, has]; rfl⟩

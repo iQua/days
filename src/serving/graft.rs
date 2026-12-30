@@ -6,8 +6,8 @@ use std::ops::Range;
 use std::path::Path;
 
 use days_executor::{
-    Backend, FlowGeneratorKind, GeneratorStatus, HostState, LinkId, NodeId, PayloadId, RunResult,
-    RunSummary, SimulationImage, StageOperation, StagePredecessors, StageRole, validate,
+    Backend, FlowGeneratorKind, FlowId, GeneratorStatus, HostState, LinkId, NodeId, PayloadId,
+    RunResult, RunSummary, SimulationImage, StageOperation, StagePredecessors, StageRole, validate,
 };
 
 use crate::scenario::{CompileError, fragment::Compiler, workload::Workload};
@@ -284,6 +284,19 @@ fn rewrite(
             for rx in sel.receivers.iter_mut() {
                 rx.flow.0 += flow_offset;
             }
+            if let Some(t) = sel.parts_mut().1 {
+                t.senders = std::mem::take(&mut t.senders)
+                    .into_values()
+                    .map(|mut sender| {
+                        sender.flow.0 += flow_offset;
+                        (sender.flow, sender)
+                    })
+                    .collect();
+                t.received = std::mem::take(&mut t.received)
+                    .into_iter()
+                    .map(|(id, bytes)| (FlowId(id.0 + flow_offset), bytes))
+                    .collect();
+            }
         }
     }
     // Local events are already sorted by time and host origin sequence. Surviving
@@ -364,24 +377,30 @@ fn append_host(host: &mut HostState, mut new: HostState) {
         host.roce_receivers = Some(all.into_boxed_slice());
     }
     if let Some(new_sel) = new.roce_selective {
-        let mut senders = host
+        let (rows, mut table) = host
             .roce_selective
-            .as_mut()
-            .map(|s| std::mem::take(&mut s.senders).into_vec())
+            .take()
+            .map(|s| s.into_parts())
             .unwrap_or_default();
-        senders.reserve_exact(new_sel.senders.len());
-        senders.extend(new_sel.senders.into_vec());
-        let mut receivers = host
-            .roce_selective
-            .as_mut()
-            .map(|s| std::mem::take(&mut s.receivers).into_vec())
-            .unwrap_or_default();
-        receivers.reserve_exact(new_sel.receivers.len());
-        receivers.extend(new_sel.receivers.into_vec());
-        host.roce_selective = Some(Box::new(days_executor::HostSelectiveRoceState {
+        let (added, controls) = new_sel.into_parts();
+        let mut senders = rows.senders.into_vec();
+        senders.reserve_exact(added.senders.len());
+        senders.extend(added.senders.into_vec());
+        let mut receivers = rows.receivers.into_vec();
+        receivers.reserve_exact(added.receivers.len());
+        receivers.extend(added.receivers.into_vec());
+        if let Some(mut added) = controls {
+            let live = table.get_or_insert_default();
+            live.senders.append(&mut added.senders);
+            live.received.append(&mut added.received);
+        }
+        let rows = days_executor::roce_selective::SelectiveRows {
             senders: senders.into_boxed_slice(),
             receivers: receivers.into_boxed_slice(),
-        }));
+        };
+        host.roce_selective = Some(Box::new(days_executor::HostSelectiveRoceState::new(
+            rows, table,
+        )));
     }
 }
 

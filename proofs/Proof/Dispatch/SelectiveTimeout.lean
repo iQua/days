@@ -20,14 +20,14 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 
 /-- **The selective timeout of one pair.** -/
 def selectiveQp : Qp := fun net flow sel _ g a out =>
-  ∃ r s back, g.kind = .Roce r ∧ scalar.selective.find_sender_mut sel flow = ok (some s, back) ∧
+  ∃ r pair back, g.kind = .Roce r ∧ scalar.selective.find_sender_mut sel flow = ok (some pair, back) ∧
     match out with
-    | none => roce_selective.live_selective_timeout r s a.payload a.key.time_ns = ok false
-    | some new => roce_selective.live_selective_timeout r s a.payload a.key.time_ns = ok true ∧
-      ∃ cls res r1 s1, scalar.image_flow_priority net flow = ok (.Ok cls) ∧
-        scalar.selective.timeout g r s a.target a flow cls net.stop_time_ns false =
-          ok (.Ok (some res), new.generator, r1, s1) ∧
-        new.selective = back (some s1) ∧ new.tick = res.tick_ns ∧ new.deadline = res.timer_ns
+    | none => roce_selective.live_selective_timeout r pair.1 a.payload a.key.time_ns = ok false
+    | some new => roce_selective.live_selective_timeout r pair.1 a.payload a.key.time_ns = ok true ∧
+      ∃ cls res r1 s1 c1, scalar.image_flow_priority net flow = ok (.Ok cls) ∧
+        scalar.selective.timeout g r pair.1 pair.2 a.target a flow cls net.stop_time_ns false =
+          ok (.Ok (some res), new.generator, r1, s1, c1) ∧
+        new.selective = back (some (s1, c1)) ∧ new.tick = res.tick_ns ∧ new.deadline = res.timer_ns
 
 theorem selectiveQp_unique {net : image.SimulationImage} {flow : event.FlowId} {sel : Option roce_selective.HostSelectiveRoceState}
     {position : Usize} {g : image.FlowGeneratorState} {a : Raw}
@@ -48,54 +48,21 @@ theorem selectiveQp_unique {net : image.SimulationImage} {flow : event.FlowId} {
   cases out' with
   | none => exact absurd (same (left.1.symm.trans right)) (by simp)
   | some new' =>
-  obtain ⟨_, cls, res, r1, s1, prio, late, sl, tk, dl⟩ := left
-  obtain ⟨_, cls', res', r1', s1', prio', late', sl', tk', dl'⟩ := right
+  obtain ⟨_, cls, res, r1, s1, c1, prio, late, sl, tk, dl⟩ := left
+  obtain ⟨_, cls', res', r1', s1', c1', prio', late', sl', tk', dl'⟩ := right
   cases same (prio.symm.trans prio')
   have e3 := same (late.symm.trans late')
   simp only [Prod.mk.injEq, core.result.Result.Ok.injEq, Option.some.injEq] at e3
-  obtain ⟨rfl, generator, rfl, rfl⟩ := e3
+  obtain ⟨rfl, generator, rfl, rfl, rfl⟩ := e3
   cases new; cases new'
   simp_all
-
-/-! ## The pair's selective record -/
-
-/-- To write the record back unchanged changes nothing. -/
-private theorem put_back {sel : Option roce_selective.HostSelectiveRoceState} {flow : event.FlowId}
-    {s : roce_selective.RoceSelectiveSenderState}
-    {back : Option roce_selective.RoceSelectiveSenderState → Option roce_selective.HostSelectiveRoceState}
-    (run : scalar.selective.find_sender_mut sel flow = ok (some s, back)) : back (some s) = sel := by
-  unfold scalar.selective.find_sender_mut at run
-  cases sel with
-  | none => simp at run
-  | some state =>
-  obtain ⟨o, _, run⟩ := bound run
-  cases o with
-  | none => simp at run
-  | some position =>
-    obtain ⟨⟨s', put⟩, index, run⟩ := bound run
-    have e := same run
-    simp only [Prod.mk.injEq, Option.some.injEq] at e
-    obtain ⟨rfl, rfl⟩ := e
-    unfold Slice.index_mut_usize at index
-    obtain ⟨s0, read, index⟩ := bound index
-    have e := same index
-    simp only [Prod.mk.injEq] at e
-    obtain ⟨rfl, rfl⟩ := e
-    have at' : state.senders.val[position.val]? = some s0 := by
-      unfold Slice.index_usize at read
-      split at read <;> simp_all
-    have self : state.senders.set position s0 = state.senders := by
-      rw [Slice.eq_iff]
-      obtain ⟨fits, rfl⟩ := List.getElem?_eq_some_iff.mp at'
-      simp
-    simp only [self]
 
 /-! ## The step -/
 
 /-- `settle` starts the pacer or lets the pair wait. It keeps the flow. -/
 theorem selective_settled_flow {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator}
-    {s : roce_selective.RoceSelectiveSenderState} {now stop : U64} {tick : Option U64}
-    (run : scalar.selective.settle g r s now stop = ok (.Ok tick, g', r')) : g'.flow = g.flow := by
+    {s : roce_selective.RoceSelectiveSenderState} {c c' : Option nscc.NsccSender} {now stop : U64} {tick : Option U64}
+    (run : scalar.selective.settle g r s c now stop = ok (.Ok tick, g', r', c')) : g'.flow = g.flow := by
   unfold scalar.selective.settle at run
   obtain ⟨need, _, run⟩ := bound run
   obtain ⟨⟨r1, g1, s1⟩, decide', run⟩ := bound run
@@ -109,15 +76,15 @@ theorem selective_settled_flow {g g' : image.FlowGeneratorState} {r r' : image.R
 
 variable {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator}
   {s s' : roce_selective.RoceSelectiveSenderState} {node : event.NodeId} {a : Raw} {flow : event.FlowId}
-  {cls : U8} {stop : U64} {full : Bool}
+  {c c' : Option nscc.NsccSender} {cls : U8} {stop : U64} {full : Bool}
 
 /-- **A timeout with a trace is one without**, apart from the records. A stale one returns the pair as it was. -/
 private theorem quieted {o : Option scalar.selective.SelectiveTimeoutResult}
-    (run : scalar.selective.timeout g r s node a flow cls stop full = ok (.Ok o, g', r', s')) :
+    (run : scalar.selective.timeout g r s c node a flow cls stop full = ok (.Ok o, g', r', s', c')) :
     roce_selective.live_selective_timeout r s a.payload a.key.time_ns = ok o.isSome ∧
-      (o = none → g' = g ∧ s' = s) ∧ ∀ res, o = some res →
-        scalar.selective.timeout g r s node a flow cls stop false =
-          ok (.Ok (some ⟨res.timer_ns, res.tick_ns, none, none⟩), g', r', s') ∧ g'.flow = g.flow := by
+      (o = none → g' = g ∧ s' = s ∧ c' = c) ∧ ∀ res, o = some res →
+        scalar.selective.timeout g r s c node a flow cls stop false =
+          ok (.Ok (some ⟨res.timer_ns, res.tick_ns, none, none⟩), g', r', s', c') ∧ g'.flow = g.flow := by
   unfold scalar.selective.timeout at run ⊢
   obtain ⟨live, due, run⟩ := bound run
   rw [due]
@@ -125,7 +92,7 @@ private theorem quieted {o : Option scalar.selective.SelectiveTimeoutResult}
   | false =>
     simp only [Bool.false_eq_true, ite_false] at run
     cases same run
-    refine ⟨rfl, fun _ => ⟨rfl, rfl⟩, fun _ eq => ?_⟩
+    refine ⟨rfl, fun _ => ⟨rfl, rfl, rfl⟩, fun _ eq => ?_⟩
     cases eq
   | true =>
   simp only [ite_true, bind_ok] at run ⊢
@@ -134,58 +101,43 @@ private theorem quieted {o : Option scalar.selective.SelectiveTimeoutResult}
   obtain ⟨⟨o1, ctrl⟩, applied, run⟩ := bound run
   dsimp only [uncurry] at run
   obtain ⟨advance, gained, run⟩ := bound run
+  obtain ⟨⟨pacer, waiting⟩, queued, run⟩ := bound run
   obtain ⟨⟨r1, sender, s1⟩, armed, run⟩ := bound run
   have silent : scalar.selective.snapshot false g r s = ok none := by
     simp [scalar.selective.snapshot]
   rw [silent, bind_ok, lifted, bind_ok, applied, bind_ok]
   dsimp only [uncurry] at run ⊢
-  rw [gained, bind_ok, armed, bind_ok]
+  rw [gained, bind_ok, queued, bind_ok]
+  dsimp only [uncurry] at run ⊢
+  rw [armed, bind_ok]
   dsimp only [uncurry] at run ⊢
   cases r1 with
   | Err e => cases same run
   | Ok u =>
   dsimp only at run ⊢
-  obtain ⟨⟨r2, s2, advance1, froze⟩, frozen, run⟩ := bound run
+  obtain ⟨⟨control, done⟩, timed, run⟩ := bound run
+  rw [timed, bind_ok]
+  dsimp only [uncurry] at run ⊢
+  obtain ⟨⟨r2, advance1, froze⟩, frozen, run⟩ := bound run
   rw [frozen, bind_ok]
   dsimp only [uncurry] at run ⊢
-  obtain ⟨⟨r3, row⟩, traced, run⟩ := bound run
-  have still : r3 = r2 := by
-    cases full with
-    | false => simp only [Bool.false_eq_true, ite_false] at traced; cases same traced; rfl
-    | true =>
-      simp only [ite_true] at traced
-      cases froze with
-      | true =>
-        simp only [ite_true] at traced
-        obtain ⟨_, _, traced⟩ := bound traced
-        cases same traced; rfl
-      | false =>
-        simp only [Bool.false_eq_true, ite_false] at traced
-        obtain ⟨changed, _, traced⟩ := bound traced
-        cases changed with
-        | true =>
-          simp only [ite_true] at traced
-          obtain ⟨_, _, traced⟩ := bound traced
-          cases same traced; rfl
-        | false => simp only [Bool.false_eq_true, ite_false] at traced; cases same traced; rfl
-  rw [still] at run
+  obtain ⟨row, _, run⟩ := bound run
   simp only [Bool.false_eq_true, ite_false, bind_ok]
-  dsimp only [uncurry] at run ⊢
-  obtain ⟨⟨r4, g1, sender4⟩, settle, run⟩ := bound run
+  obtain ⟨⟨r4, g1, sender4, control4⟩, settle, run⟩ := bound run
   rw [settle, bind_ok]
   dsimp only [uncurry] at run ⊢
   cases r4 with
   | Err e => simp at run
   | Ok tick =>
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run ⊢
-  have ends : ∃ record, o = some ⟨u.armed_deadline_ns, tick, row, record⟩ ∧ g' = g1 ∧ r' = sender4 ∧ s' = s2 := by
+  have ends : ∃ record, o = some ⟨u.armed_deadline_ns, tick, row, record⟩ ∧ g' = g1 ∧ r' = sender4 ∧ s' = s1 ∧ c' = done control4 := by
     cases before with
-    | none => cases same run; exact ⟨_, rfl, rfl, rfl, rfl⟩
+    | none => cases same run; exact ⟨_, rfl, rfl, rfl, rfl, rfl⟩
     | some b =>
       obtain ⟨_, _, run⟩ := bound run
       obtain ⟨_, _, run⟩ := bound run
-      cases same run; exact ⟨_, rfl, rfl, rfl, rfl⟩
-  obtain ⟨record, rfl, rfl, rfl, rfl⟩ := ends
+      cases same run; exact ⟨_, rfl, rfl, rfl, rfl, rfl⟩
+  obtain ⟨record, rfl, rfl, rfl, rfl, rfl⟩ := ends
   refine ⟨rfl, fun eq => (by cases eq), fun res eq => ?_⟩
   cases eq
   exact ⟨rfl, selective_settled_flow settle⟩
@@ -233,8 +185,9 @@ theorem selective_rung {flowOf : Raw → Nat} {x y : Rust} {node : image.NodeDes
     cases o1 with
     | none => cases same expire
     | some w =>
+    obtain ⟨w, c⟩ := w
     obtain ⟨waited, was, expire⟩ := bound expire
-    obtain ⟨⟨r2, g1, q1, w1⟩, ran, expire⟩ := bound expire
+    obtain ⟨⟨r2, g1, q1, w1, c1⟩, ran, expire⟩ := bound expire
     cases r2 with
     | Err e => simp at expire
     | Ok outcome =>
@@ -246,10 +199,11 @@ theorem selective_rung {flowOf : Raw → Nat} {x y : Rust} {node : image.NodeDes
       simp only [Bool.false_eq_true, ite_false] at run
       obtain ⟨_, _, run⟩ := bound run
       cases same run
-      obtain ⟨rfl, rfl⟩ := stale rfl
-      rw [show ({ SourceTick.view s g1 x.packets with generator := g1, selective := put (some w1) } :
-          scalar.SourceView) = SourceTick.view s g1 x.packets from by rw [put_back found]; rfl]
-      exact L.idle (transitions := (back _).mechanism_transitions) real names ⟨q, w1, put, kind, found, due⟩
+      obtain ⟨rfl, rfl, rfl⟩ := stale rfl
+      obtain ⟨_, _, _, _, _, _, back_same, _⟩ := SelectiveProof.find_sender_spec found
+      rw [show ({ SourceTick.view s g1 x.packets with generator := g1, selective := put (some (w1, c1)) } :
+          scalar.SourceView) = SourceTick.view s g1 x.packets from by rw [back_same]; rfl]
+      exact L.idle (transitions := (back _).mechanism_transitions) real names ⟨q, (w1, c1), put, kind, found, due⟩
     | some res =>
       obtain ⟨quiet, kept⟩ := quiet res rfl
       obtain ⟨⟨r3, pfc⟩, seat, expire⟩ := bound expire
@@ -266,8 +220,8 @@ theorem selective_rung {flowOf : Raw → Nat} {x y : Rust} {node : image.NodeDes
       simp only [ite_true] at run
       obtain ⟨x2, publish, ask⟩ := bound run
       obtain ⟨transitions, rfl⟩ := published publish
-      exact L.does (new := ⟨g1, put (some w1), res.tick_ns, res.timer_ns⟩) real still owner names
-        ⟨q, w, put, kind, found, due, cls, ⟨res.timer_ns, res.tick_ns, none, none⟩, q1, w1, prio,
+      exact L.does (new := ⟨g1, put (some (w1, c1)), res.tick_ns, res.timer_ns⟩) real still owner names
+        ⟨q, (w, c), put, kind, found, due, cls, ⟨res.timer_ns, res.tick_ns, none, none⟩, q1, w1, c1, prio,
           by rw [← owner]; exact quiet, rfl, rfl, rfl⟩ prio was kept seat sent ask
   all_goals cases same expire
 

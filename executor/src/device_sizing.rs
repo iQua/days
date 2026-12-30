@@ -720,7 +720,7 @@ pub fn size_default_device_plan(
         });
     let words = PlanDimensions {
         control: CONTROL_WORDS,
-        params: if image.trim_config().is_some() || image.marks_at_departure() {
+        params: if image.trim_config().is_some() || image.marks_at_departure() || image.has_nscc() {
             44
         } else if image.has_sack() {
             42
@@ -1292,25 +1292,31 @@ pub(crate) const ROCE_SELECTIVE_TX_HEADER_WORDS: usize = 12;
 /// Words of the RoCE region at the tail of `tcp_state`: GBN receiver records plus selective
 /// receiver and sender records (`device_mechanism::append_roce_region`).
 pub(crate) fn roce_region_words(image: &SimulationImage) -> Result<usize, DeviceSizingError> {
-    let gbn = image
+    roce_region_words_filtered(image, |_| true, |_| true)
+}
+
+pub(crate) fn roce_region_words_filtered(
+    image: &SimulationImage,
+    owns_source: impl Fn(usize) -> bool,
+    owns_target: impl Fn(usize) -> bool,
+) -> Result<usize, DeviceSizingError> {
+    let count = image
         .host_states
         .iter()
-        .filter_map(|state| state.roce_receivers.as_deref())
-        .try_fold(0_usize, |total, receivers| {
-            total
-                .checked_add(checked_product(
-                    receivers.len(),
-                    ROCE_RECEIVER_WORDS,
-                    "RoCE region",
-                )?)
-                .ok_or_else(|| sizing_error("RoCE region overflows usize"))
-        })?;
+        .filter_map(|host| host.roce_receivers.as_deref())
+        .flatten()
+        .filter(|rx| owns_target(rx.flow.0 as usize))
+        .count();
+    let gbn = checked_product(count, ROCE_RECEIVER_WORDS, "RoCE region")?;
     image
         .host_states
         .iter()
         .filter_map(|state| state.roce_selective.as_deref())
         .try_fold(gbn, |mut total, sel| {
             for rx in sel.receivers.iter() {
+                if !owns_target(rx.flow.0 as usize) {
+                    continue;
+                }
                 let words = ROCE_SELECTIVE_RX_HEADER_WORDS
                     .checked_add(rx.received.len())
                     .ok_or_else(|| sizing_error("selective RoCE receiver overflows usize"))?;
@@ -1319,6 +1325,9 @@ pub(crate) fn roce_region_words(image: &SimulationImage) -> Result<usize, Device
                     .ok_or_else(|| sizing_error("RoCE region overflows usize"))?;
             }
             for tx in sel.senders.iter() {
+                if !owns_source(tx.flow.0 as usize) {
+                    continue;
+                }
                 let words = ROCE_SELECTIVE_TX_HEADER_WORDS
                     .checked_add(tx.acked.len())
                     .and_then(|w| w.checked_add(tx.pending_repairs.len()))
@@ -1327,8 +1336,32 @@ pub(crate) fn roce_region_words(image: &SimulationImage) -> Result<usize, Device
                     .checked_add(words)
                     .ok_or_else(|| sizing_error("RoCE region overflows usize"))?;
             }
+            if let Some(nscc) = sel.nscc() {
+                let rx = nscc
+                    .received
+                    .keys()
+                    .filter(|flow| owns_target(flow.0 as usize))
+                    .count();
+                total = total
+                    .checked_add(rx)
+                    .ok_or_else(|| sizing_error("NSCC receivers overflow usize"))?;
+                for tx in nscc
+                    .senders
+                    .values()
+                    .filter(|tx| owns_source(tx.flow.0 as usize))
+                {
+                    total = total
+                        .checked_add(nscc_sender_words(tx))
+                        .ok_or_else(|| sizing_error("NSCC senders overflow usize"))?;
+                }
+            }
             Ok(total)
         })
+}
+
+/// Nine configuration words, sixteen state words and the two bounded resend rings.
+pub(crate) fn nscc_sender_words(tx: &crate::nscc::NsccSender) -> usize {
+    9 + 16 + 2 * tx.resent.len()
 }
 
 /// Words of one stage row in the stage region (`device_stage`).

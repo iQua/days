@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use super::{CompileError, ExactDecimal, exact_decimal_literal, q16_decimal_literal};
 
-/// `[<parent>.plb]`, for example `[flow.traffic.swift.plb]`. Its presence turns PLB on for the
+/// `[<parent>.swift.plb]`, for example `[flow.traffic.swift.plb]`. Its presence turns PLB on for the
 /// flow. The keys are those of Falcon 1.2.0, Table 19, without their prefix.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -16,7 +16,7 @@ pub(super) struct SourcePlb {
     attempt_threshold: Option<u64>,
 }
 
-/// The parameters of the table `[<parent>.plb]`. Fractions are rounded to Q16.16.
+/// The parameters of the table `[<parent>.swift.plb]`. Fractions are rounded to Q16.16.
 pub(super) fn parse_plb_config(
     plb: &SourcePlb,
     parent: &str,
@@ -27,7 +27,7 @@ pub(super) fn parse_plb_config(
         let Some(value) = value else {
             return Ok(default);
         };
-        let label = format!("`{parent}.plb.{key}`");
+        let label = format!("`{parent}.swift.plb.{key}`");
         let literal = exact_decimal_literal(scenario_text, value, &label)?;
         let q16 = q16_decimal_literal(literal, u64::from(most), &label)?;
         // A positive value below half of 2^-16 is rounded to zero, and zero is refused.
@@ -60,7 +60,7 @@ pub(super) fn parse_plb_config(
             Ok(rounds @ 1..) => rounds,
             _ => {
                 return Err(CompileError::Invalid(format!(
-                    "`{parent}.plb.attempt_threshold` must be in 1..={}, got {attempts}",
+                    "`{parent}.swift.plb.attempt_threshold` must be in 1..={}, got {attempts}",
                     u32::MAX
                 )));
             }
@@ -86,7 +86,7 @@ mod tests {
 
     fn parse(table: &str) -> Result<PlbConfig, CompileError> {
         let plb: SourcePlb = toml::from_str(table)?;
-        parse_plb_config(&plb, "flow.traffic.swift", table)
+        parse_plb_config(&plb, "flow.traffic", table)
     }
 
     #[test]

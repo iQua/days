@@ -30,15 +30,15 @@ theorem selective_data_once {sent : Sent}
   cases k with
   | switch => exact one.elim
   | host =>
-  obtain ⟨p, h, sel, i, r, q, count, busy, arrival, answer, ready, total, next, sourced, wake, out, j, ms, c, _, came, kind, has,
-    chosen, nodes, port, arrive, respond, carries, slot, rfl, starts, rfl, rfl⟩ := one
-  obtain ⟨p', h', sel', i', r', q', count', busy', arrival', answer', ready', total', next', sourced', wake', out', j',
-    ms', c', _, came', kind', has', chosen', nodes', port', arrive', respond', carries', slot', rfl, starts', rfl, rfl⟩ := two
+  obtain ⟨p, h, b, b1, back, r, q, count, busy, arrival, answer, ready, total, next, sourced, wake, out, j, ms, c, _, came, kind, look,
+    nodes, port, arrive, respond, carries, slot, rfl, starts, rfl, rfl⟩ := one
+  obtain ⟨p', h', b', b1', back', r', q', count', busy', arrival', answer', ready', total', next', sourced', wake', out', j',
+    ms', c', _, came', kind', look', nodes', port', arrive', respond', carries', slot', rfl, starts', rfl, rfl⟩ := two
   obtain rfl := came.once came'
   obtain rfl : h = h' := by simpa using kind.symm.trans kind'
-  obtain rfl := Option.some.inj (has.symm.trans has')
-  obtain rfl : i = i' := by simpa using chosen.1.symm.trans chosen'.1
-  obtain rfl := Option.some.inj (chosen.2.symm.trans chosen'.2)
+  have eq := look.symm.trans look'
+  simp only [ok.injEq, Prod.mk.injEq, Option.some.injEq] at eq
+  obtain ⟨⟨rfl, rfl⟩, rfl⟩ := eq
   obtain rfl : count = count' := UScalar.eq_of_val_eq (nodes.trans nodes'.symm)
   obtain rfl := busy_once port port'
   have same := arrive.symm.trans arrive'
@@ -46,7 +46,7 @@ theorem selective_data_once {sent : Sent}
   obtain ⟨rfl, rfl⟩ := same
   have same := respond.symm.trans respond'
   simp only [ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq, and_true] at same
-  obtain ⟨⟨rfl, rfl⟩, rfl, rfl, rfl, rfl⟩ := same
+  obtain ⟨⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl⟩ := same
   obtain rfl := returned_once carries carries'
   obtain rfl := Option.some.inj (slot.symm.trans slot')
   obtain ⟨rfl, rfl⟩ := starts.once starts'
@@ -57,19 +57,20 @@ theorem selective_data_once {sent : Sent}
 theorem selective_data_spec {node : event.NodeId} {count received next sourced received' next' sourced' : U64} {a : Raw}
     {packet : RustTime.image.PacketDescriptor} {header : RustTime.image.RoceDataHeader}
     {receiver r' : roce_selective.RoceSelectiveReceiverState} {arrival : scalar.selective.SelectiveArrival}
-    {answer : Option scalar.selective.SelectiveFeedback} {ready idle pending pending' : Bool}
+    {counted counted' : Option U64} {answer : Option scalar.selective.SelectiveFeedback} {ready idle pending pending' : Bool}
     {c : SelectiveSpec.Config} (mtu : c.sender.mtuBytes = receiver.mtu_bytes.val)
     (total : c.sender.totalBytes = receiver.total_bytes.val) (window : c.reorderPackets = receiver.reorder_packets.val)
     (valid : SelectiveProof.ReceiverInv receiver) (data : packet.kind = .RoceData header)
     (arrive : scalar.selective.arrive receiver packet header = ok (.Ok arrival, r'))
-    (respond : scalar.selective.answer node count a.key packet header r' arrival received next sourced idle pending false =
-      ok (.Ok (answer, ready, none), received', next', sourced', pending')) :
+    (respond : scalar.selective.answer node count a.key packet header r' arrival counted received next sourced idle pending false =
+      ok (.Ok (answer, ready, none), counted', received', next', sourced', pending')) :
     ∃ res, SelectiveSpec.onData c.sender.mtuBytes c.sender.totalBytes c.reorderPackets (SelectiveProof.receiverState receiver) ⟨header.psn.val, packet.size_bytes.val, packet.ecn_marked⟩ = some res ∧
       SelectiveProof.ReceiverInv r' ∧ SelectiveProof.receiverState r' = res.state ∧
       SelectiveProof.receiverAction arrival.outcome.action = res.action ∧
       match answer, res.reply with
       | none, none => True
-      | some f, some ack => SelectiveProof.ackMatches res.state.expectedOrd f.header ack
+      | some f, some ack => ∃ h, Packed a.key packet header r' arrival counted counted' h f.kind ∧
+          SelectiveProof.ackMatches res.state.expectedOrd h ack
       | _, _ => False := by
   unfold scalar.selective.arrive at arrive
   obtain ⟨_, _, arrive⟩ := bound arrive
@@ -98,21 +99,13 @@ theorem selective_data_spec {node : event.NodeId} {count received next sourced r
     obtain rfl := Option.some.inj eq
     obtain ⟨inv, _, state, action, _, reply⟩ := spec
     refine ⟨res, here, inv, state, action, ?_⟩
-    have shape : answer.map (·.header) = outcome.reply := by
-      refine (?_ : Holds _ fun v => ∀ ans ready record, v.1 = .Ok (ans, ready, record) → ans.map (·.header) = outcome.reply) _
-        respond _ _ _ rfl
-      unfold scalar.selective.answer
-      follow
-      all_goals intro ans ready record eq
-      all_goals cases eq
-      all_goals simp_all
-    cases answer with
-    | none =>
-      rw [show outcome.reply = none from shape.symm] at reply
-      cases found : res.reply <;> rw [found] at reply <;> exact reply
-    | some f =>
-      rw [show outcome.reply = some f.header from shape.symm] at reply
-      cases found : res.reply <;> rw [found] at reply <;> exact reply
+    have shape := (answer_packed respond).2
+    cases answer <;> cases said : outcome.reply <;> cases found : res.reply <;>
+      rw [said] at shape <;> rw [said, found] at reply <;> first
+      | exact shape.elim
+      | exact reply.elim
+      | trivial
+      | exact ⟨_, shape, reply⟩
   · exact spec.elim
 
 end DispatchProof.HostArm

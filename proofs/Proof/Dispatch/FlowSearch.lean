@@ -61,8 +61,7 @@ theorem record_found {sel : Option roce_selective.HostSelectiveRoceState} {flow 
   cases sel with
   | none => cases same run
   | some state =>
-    unfold scalar.selective.find_sender at run
-    dsimp only at run
+    simp only [scalar.selective.find_sender, SelectiveProof.deref_refines, bind_ok] at run
     obtain ⟨o, search, run⟩ := bound run
     cases o with
     | none => cases same run

@@ -16,7 +16,7 @@ theorem Launched.counters {net : image.SimulationImage} {node : event.NodeId} {n
     ∃ s', t'.stages[p]? = some (some s') ∧ s'.dependencies = s.dependencies := by
   induction all generalizing s with
   | done => exact ⟨s, at', rfl⟩
-  | @more t _ _ _ p₁ _ s₁ _ _ _ stage _ _ ih =>
+  | @more t _ _ _ p₁ _ s₁ _ _ _ _ stage _ _ _ ih =>
     by_cases eq : p₁ = p
     · subst eq
       cases Option.some.inj (Option.some.inj (stage.symm.trans at'))

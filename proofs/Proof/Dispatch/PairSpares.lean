@@ -83,10 +83,13 @@ theorem swift_kept {q q1 : image.SwiftGenerator} (counted : Counted sel g) (kind
 /-- `anyQp` says that the host has no selective record of a Go-back-N pair. -/
 theorem plain.absent {flow : event.FlowId} (alone : plain sel flow) :
     ∃ back, scalar.selective.find_sender_mut sel flow = ok (none, back) := by
-  unfold scalar.selective.find_sender_mut
+  apply mut_found (found := none)
   cases sel with
-  | none => exact ⟨_, rfl⟩
-  | some state => dsimp only; rw [alone state rfl, bind_ok]; exact ⟨_, rfl⟩
+  | none => rfl
+  | some state =>
+    have search := alone state rfl
+    unfold roce_selective.HostSelectiveRoceState.senders at search
+    simp only [scalar.selective.find_sender, SelectiveProof.deref_refines, bind_ok, search]
 
 variable {net : image.SimulationImage} {flow : event.FlowId} {position : Usize} {a : Raw} {new : Renewal}
 
@@ -180,15 +183,7 @@ theorem any_spares (step : anyQp net flow sel position g a (some new)) (own : g.
 
 /-- A search that finds no record changes none. -/
 theorem unchanged {back} (absent : scalar.selective.find_sender_mut sel flow = ok (none, back)) : back none = sel := by
-  unfold scalar.selective.find_sender_mut at absent
-  cases sel with
-  | none => cases same absent; rfl
-  | some state =>
-    dsimp only at absent
-    obtain ⟨o, _, absent⟩ := bound absent
-    cases o with
-    | none => cases same absent; rfl
-    | some p => obtain ⟨_, _, absent⟩ := bound absent; cases same absent
+  exact absent_unchanged absent
 
 /-- **What a tick keeps**, for each of the four transports. -/
 theorem tick_spares (step : tickQp net flow sel position g a (some new)) (own : g.flow = flow)
@@ -234,38 +229,14 @@ theorem tick_spares (step : tickQp net flow sel position g a (some new)) (own : 
       exact roce_kept (r1 := { r with controller := ctrl, pacer_armed := armed }) counted kind found
         ⟨rfl, id, rfl, rfl, (Edges.roce_tally counted kind found).whole⟩ rfl kind1 S rfl id nofun
     | some s =>
-      obtain ⟨⟨res, g2, r2, rows2⟩, ran, run⟩ := bound run
+      obtain ⟨s, c⟩ := s
+      obtain ⟨⟨res, g2, r2, c2, rows2⟩, ran, run⟩ := bound run
       dsimp only [uncurry] at run
       have e := same run
       simp only [Prod.mk.injEq] at e
       obtain ⟨rfl, rfl, rfl, _⟩ := e
-      unfold scalar.host.pair.selective_tick at ran
-      obtain ⟨before, _, ran⟩ := bound ran
-      obtain ⟨⟨se, b⟩, freed, ran⟩ := bound ran
-      dsimp only [uncurry] at ran
-      obtain ⟨b1, _, ran⟩ := bound ran
-      obtain ⟨⟨s1, frozen⟩, choose, ran⟩ := bound ran
-      dsimp only [uncurry] at ran
-      obtain ⟨⟨o, ctrl⟩, _, ran⟩ := bound ran
-      dsimp only [uncurry] at ran
-      obtain ⟨⟨res, g3, r3⟩, settle, ran⟩ := bound ran
-      cases res with
-      | Err e => simp [uncurry] at ran
-      | Ok t =>
-      simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at ran
-      obtain rfl : s = s1 := by
-        split at choose <;> (cases same choose; rfl)
-      obtain ⟨rfl, rfl⟩ : t = tick ∧ g3 = g2 := by
-        cases before with
-        | none => cases same ran; exact ⟨rfl, rfl⟩
-        | some _ =>
-          obtain ⟨_, _, ran⟩ := bound ran
-          obtain ⟨_, _, ran⟩ := bound ran
-          cases same ran; exact ⟨rfl, rfl⟩
-      cases same freed
-      obtain ⟨armed, rfl, kind1, S⟩ := selective_settles settle
-      exact selective_kept (r1 := { r with controller := ctrl, pacer_armed := armed }) counted kind found
-        ⟨rfl, rfl, rfl, rfl, le_refl _, id, id⟩ rfl kind1 S rfl nofun
+      obtain ⟨control, kin, kind1, S⟩ := selective_tick_rows ran
+      exact selective_kept counted kind found (congrArg Option.isSome control) kin rfl kind1 S rfl nofun
   case Swift q =>
     obtain ⟨o, _, run⟩ := bound run
     cases o with

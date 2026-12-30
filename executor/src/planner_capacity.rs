@@ -986,43 +986,9 @@ impl PlannerCapacityContext {
         } else {
             0
         };
-        let roce = image
-            .host_states
-            .iter()
-            .filter_map(|host| host.roce_receivers.as_deref())
-            .flatten()
-            .filter(|receiver| owns_target(receiver.flow.0 as usize))
-            .count();
-        let mut roce_words = roce
-            .checked_mul(crate::device_sizing::ROCE_RECEIVER_WORDS)
-            .ok_or("TCP state plane overflows usize")?;
-        for sel in image
-            .host_states
-            .iter()
-            .filter_map(|host| host.roce_selective.as_deref())
-        {
-            for rx in sel.receivers.iter() {
-                if owns_target(rx.flow.0 as usize) {
-                    let words = crate::device_sizing::ROCE_SELECTIVE_RX_HEADER_WORDS
-                        .checked_add(rx.received.len())
-                        .ok_or("TCP state plane overflows usize")?;
-                    roce_words = roce_words
-                        .checked_add(words)
-                        .ok_or("TCP state plane overflows usize")?;
-                }
-            }
-            for tx in sel.senders.iter() {
-                if owns_source(tx.flow.0 as usize) {
-                    let words = crate::device_sizing::ROCE_SELECTIVE_TX_HEADER_WORDS
-                        .checked_add(tx.acked.len())
-                        .and_then(|n| n.checked_add(tx.pending_repairs.len()))
-                        .ok_or("TCP state plane overflows usize")?;
-                    roce_words = roce_words
-                        .checked_add(words)
-                        .ok_or("TCP state plane overflows usize")?;
-                }
-            }
-        }
+        let roce_words =
+            crate::device_sizing::roce_region_words_filtered(image, &owns_source, &owns_target)
+                .map_err(|e| e.to_string())?;
         let swift =
             crate::device_sizing::swift_region_words_filtered(image, &owns_source, &owns_target)
                 .map_err(|e| e.to_string())?;

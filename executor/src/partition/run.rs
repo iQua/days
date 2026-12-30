@@ -447,6 +447,8 @@ pub fn run_partitioned(
             }
             #[cfg(feature = "cuda")]
             PartitionKind::Cuda { config: cuda } => {
+                // The direct shortcut is still a request through the partitioned API.
+                crate::cuda::validate_partitioned_nscc(image)?;
                 if config.round_records {
                     // The direct device graph reports totals only. Drive the same device
                     // one round at a time, with all LPs owned here and no peer frames.
@@ -585,6 +587,7 @@ fn run_with_exchange(
                 None => {
                     crate::validate(image, crate::Backend::Cuda)
                         .map_err(|error| crate::cuda::CudaError::Validation(error.to_string()))?;
+                    crate::cuda::validate_partitioned_nscc(image)?;
                     // Round recording also uses the partitioned module at k = 1.
                     // Only the direct CUDA module has a credit specialization.
                     if crate::device_pfc::image_has_credit(image) {

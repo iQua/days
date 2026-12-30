@@ -21,6 +21,8 @@ pub(crate) const MECHANISM_HPCC: u64 = 2048;
 
 /// A switch can shorten selective data and put it in the high FIFO.
 pub(crate) const MECHANISM_TRIM: u64 = 4096;
+/// Sender-based congestion control on a selective RoCE pair.
+pub(crate) const MECHANISM_NSCC: u64 = 8192;
 /// Swift data and its feedback carry a Protective Load Balancing label.
 pub(crate) const MECHANISM_PLB: u64 = 16384;
 /// A TCP flow has selective acknowledgments.
@@ -30,13 +32,14 @@ pub(crate) const MECHANISM_MARK_AT_DEPARTURE: u64 = 65536;
 
 /// The mechanisms that need a build of their own, with the macro that compiles each of them in.
 /// Every other mechanism is in all builds but the plain one.
-pub(crate) const MODULE_MACROS: [(u64, &str); 9] = [
+pub(crate) const MODULE_MACROS: [(u64, &str); 10] = [
     (MECHANISM_CREDIT, "DAYS_CREDIT"),
     (MECHANISM_ROCE_SELECTIVE, "DAYS_SELECTIVE"),
     (MECHANISM_SPRAY, "DAYS_SPRAY"),
     (MECHANISM_SWIFT, "DAYS_SWIFT"),
     (MECHANISM_HPCC, "DAYS_HPCC"),
     (MECHANISM_TRIM, "DAYS_TRIM"),
+    (MECHANISM_NSCC, "DAYS_NSCC"),
     (MECHANISM_MARK_AT_DEPARTURE, "DAYS_MARK_AT_DEPARTURE"),
     (MECHANISM_PLB, "DAYS_PLB"),
     (MECHANISM_TCP_SACK, "DAYS_SACK"),
@@ -82,7 +85,7 @@ pub(crate) const KERNEL_MODULES: [(u64, &str); 17] = [
         "days_cuda_kernels_hpcc_credit",
     ),
     (
-        SPRAY | MECHANISM_TRIM | MECHANISM_MARK_AT_DEPARTURE | MECHANISM_SWIFT,
+        SPRAY | MECHANISM_TRIM | MECHANISM_MARK_AT_DEPARTURE | MECHANISM_SWIFT | MECHANISM_NSCC,
         "days_cuda_kernels_trim",
     ),
     (
@@ -120,13 +123,14 @@ pub(crate) fn kernel_module(flags: u64) -> Option<usize> {
             return None;
         }
         wanted |= MECHANISM_MARK_AT_DEPARTURE;
-    } else if wanted & (MECHANISM_TRIM | MECHANISM_MARK_AT_DEPARTURE) != 0 {
+    } else if wanted & (MECHANISM_TRIM | MECHANISM_MARK_AT_DEPARTURE | MECHANISM_NSCC) != 0 {
         if wanted & MECHANISM_ROCE_SELECTIVE == 0
-            || (wanted & MECHANISM_SWIFT != 0 && wanted & (MECHANISM_TRIM | MECHANISM_SPRAY) != 0)
+            || (wanted & MECHANISM_SWIFT != 0
+                && wanted & (MECHANISM_TRIM | MECHANISM_SPRAY | MECHANISM_NSCC) != 0)
         {
             return None;
         }
-        wanted |= MECHANISM_TRIM | MECHANISM_MARK_AT_DEPARTURE | MECHANISM_SPRAY | MECHANISM_SWIFT;
+        wanted |= KERNEL_MODULES[14].0;
     }
     if wanted & MECHANISM_SPRAY != 0 {
         wanted |= MECHANISM_ROCE_SELECTIVE;

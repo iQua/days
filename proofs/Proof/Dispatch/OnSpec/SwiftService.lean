@@ -97,9 +97,11 @@ theorem SwiftSends.timestamped (row : SwiftSends r a seq input res) : Timestampe
   obtain ⟨write, stamps, i, _, _, _, _, _, _, _, departs, _⟩ := row
   obtain ⟨s, _, _, _, leaves, state, _⟩ := departs
   obtain ⟨time, packet, here, _⟩ := leaves.packet
-  refine ⟨time, packet, write a.key.time_ns packet, ?_, stamps _ _⟩
+  let d := nsccWrite (selectiveOn r.net) a.key.time_ns packet
+  refine ⟨time, d, write a.key.time_ns d, ?_, stamps _ _⟩
   rw [state]
-  change (input.privateState.waiting[i]?.toList).map (·.map fun s => (s.1, write a.key.time_ns s.2)) = _
+  change (r.port.sends .host input.privateState.waiting[i]?.toList a).map
+    (·.map fun s => (s.1, write a.key.time_ns s.2)) = _
   rw [here]; rfl
 
 theorem SwiftTurns.timestamped (row : SwiftTurns r a seq input res) : Timestamped a res := by

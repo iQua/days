@@ -130,44 +130,8 @@ theorem Twin.stamp {node e f} (T : Twin n A o g l) (st : A.stamped p.val) (own :
         · cases List.mem_singleton.mp h
           exact .inr (.inr fun gone => nomatch ((congrFun y' p.val).trans (ite_eq_left rfl)).symm.trans gone)
         · cases h
-  have inv := S.store; have inv' := S'.store
-  obtain ⟨ps, kept, rfl⟩ := S.alone
-  obtain ⟨ps', kept', rfl⟩ := S'.alone
-  change specOf storeView ps = _ at x'
-  change specOf storeView ps' = _ at y'
-  have cuts : ∀ q, SwitchArm.saved ps q = SwitchArm.saved g.packets q := congrFun S.lengths
-  have R := T.restore' inv inv' (fun q H M => ?_) (fun q => (congrFun S'.lengths q).trans (T.bare q)) (fun q z h => ?_) (fun q mem idle => ?_) (fun q h => ?_) fun q h => ?_
-  · exact ⟨{ R with books }, _, _, (congrFun x' _).trans (ite_eq_left rfl), (congrFun y' _).trans (ite_eq_left rfl), congrArg (stamped now) alike⟩
-  · rw [x', y', cuts]
-    by_cases h : q = p.val
-    · subst h
-      simp only [ite_true]
-      rw [hereG, hereL] at H M
-      refine ⟨⟨fun _ h => ?_, fun w => ?_⟩, ⟨M.count, fun a x₀ was => ?_, fun a => absurd a own, fun a => absurd a own, fun a y₀ was idle => ?_, fun a gone x h => ?_, fun a x₀ was live y h => ?_, fun a => absurd a own, fun a => M.length a, fun a y₀ was idle x y h h' => ?_⟩⟩
-      · cases h
-        obtain ⟨_, h, C⟩ := H.copy _ rfl; cases h
-        exact ⟨_, rfl, fun busy => stamped_uncut ▸ stamped_near (C.sends busy), C.fewer, fun zero => ⟨congrArg (stamped now) alike, (C.exact zero).2⟩⟩
-      · obtain ⟨_, _, h, i, idle, time⟩ := H.waits w; cases h; cases i
-        exact ⟨_, _, rfl, rfl, idle, time⟩
-      · rcases M.other a x₀ was with no | ⟨_, h, _, t, r⟩
-        · exact .inl no
-        · cases h; exact .inr ⟨_, rfl, fun no => absurd st no, t, r⟩
-      · obtain ⟨_, h, _⟩ := M.stays a y₀ was idle; exact ⟨_, rfl, fun no => absurd st no⟩
-      · cases h; exact ⟨_, rfl, congrArg (stamped now) alike.symm⟩
-      · obtain ⟨y₀, was', _, zero⟩ := M.was a x₀ was live _ rfl
-        cases h; exact ⟨y₀, was', fun no => absurd st no, zero⟩
-      · cases h; cases h'; exact congrArg (stamped now) alike.symm
-    · simp only [h, ite_false]; exact ⟨H, M⟩
-  · rw [y'] at h; dsimp only at h; split at h
-    · subst q; cases h; exact .inl ⟨f, hereL, stamped_sprays⟩
-    · exact .inl ⟨z, h, rfl⟩
-  · obtain ⟨y, h, zero⟩ := idle
-    rw [y']; refine .inr ?_
-    by_cases e : q = p.val
-    · subst e; cases hereL.symm.trans h; exact ⟨_, ite_eq_left rfl, zero⟩
-    · exact ⟨y, (ite_eq_right e).trans h, zero⟩
-  · rw [x'] at h; dsimp only at h; split at h <;> first | exact h | cases h
-  · rw [y'] at h; dsimp only at h; split at h <;> first | exact h | cases h
+  exact T.write_header (write := stamped now) (p := p) stamped_near stamped_uncut stamped_sprays st own hereG hereL alike
+    ⟨S.alone, S.store, S.lengths, x'⟩ ⟨S'.alone, S'.store, S'.lengths, y'⟩ books
 
 /-- A packet without a departure time stays as it is. The worker of a host without Swift does not call the stamp. -/
 theorem Twin.unstamped {node e} (T : Twin n A o g l) (here : packets g p.val = some e) (off : dated e.descriptor.kind = false)
@@ -194,38 +158,13 @@ theorem Twin.unstamped {node e} (T : Twin n A o g l) (here : packets g p.val = s
     (fun q h => eq ▸ h) fun q h => h
   exact ⟨{ R with books }, eq⟩
 
-/-- The call may write the header of a packet of `s`. -/
-theorem Twin.may_stamp (T : Twin n A o g l) (s : Nat → Prop) (sub : ∀ p, A.stamped p → s p) : Twin n { A with stamped := s } o g l :=
-  { T with
-    steered := { T.steered with }
-    moved := fun p =>
-      have M := T.moved p
-      { M with
-        other := fun a x₀ was => (M.other a x₀ was).imp_right fun ⟨x, h, d, r⟩ => ⟨x, h, fun no => d (no ∘ sub p), r⟩
-        stays := fun a y₀ was idle => have ⟨y, h, d⟩ := M.stays a y₀ was idle; ⟨y, h, fun no => d (no ∘ sub p)⟩
-        was := fun a x₀ was live y h => have ⟨y₀, w, d, zero⟩ := M.was a x₀ was live y h; ⟨y₀, w, fun no => d (no ∘ sub p), zero⟩ } }
-
 /-! ## The handler -/
 
 variable {S : Bool} {parent : event.Event} {c c' : alloc.vec.Vec event.Event} {g' l' : State}
 
-/-- The host of the worker's state has packet `q` in service. -/
-def Serving (y : State) (q : Nat) : Prop := ∃ p, Serves y.hosts (some p) ∧ q = p.val
-
-/-- The call owns no packet, and it may write the departure time into the packet that the host has in service after it. -/
-def Owned.sends (y : State) : Owned := { has := fun _ => False, stamped := Serving y }
-
 /-- What the dispatcher of a run with Swift does when the transmitter of a host is due. -/
 def Started (S : Bool) (x : State) (n : Node) (parent : event.Event) (y : State) (c : alloc.vec.Vec event.Event) : Prop :=
   ∃ x₁, HostArm.step false S x n parent (alloc.vec.Vec.new _) = ok (.Ok (), x₁, c) ∧ scalar.host.TransitionState.stamp_swift_service x₁ n parent.key.time_ns = ok (.Ok (), y)
-
-theorem whole_slot (whole : x.local_node = none) : scalar.TransitionState.local_state_slot x n = ok (.Ok (home n)) := by
-  simp only [scalar.TransitionState.local_state_slot, whole, scalar.state_slot, lift, bind_ok]
-theorem worker_slot (mine : x.local_node = some n) : scalar.TransitionState.local_state_slot x n = ok (.Ok 0#usize) := by
-  unfold scalar.TransitionState.local_state_slot; rw [mine, local_slot_self]
-
-theorem Serves.one {h : scalar.HostStore} {r r'} (S : Serves h r) (S' : Serves h r') : r = r' := by
-  obtain ⟨_, _, a, x⟩ := S; obtain ⟨_, _, b, y⟩ := S'; cases a.symm.trans b; exact x.symm.trans y
 
 theorem dated_stamped {d : Packet} : dated (stamped now d).kind = dated d.kind := by
   obtain ⟨_, _, _, _, kind⟩ := d; cases kind <;> first | rfl | (simp only [stamped, HostArm.departedAt]; first | rfl | (split <;> rfl))
@@ -250,14 +189,23 @@ theorem service_stamps {k : Usize} {r : Option event.PayloadId} (slot : scalar.T
   | none => cases same run; rfl
   | some p => exact run
 
-/-- The serial state of the host has the same packet in service. -/
-theorem Twin.serving {r} (T : Twin n A o g l) (S : Serves l.hosts r) : ∃ s, (HostArm.states g.hosts)[(home n).val]? = some s ∧ s.in_service = r := by
-  obtain ⟨t, i, seat, is⟩ := S
-  have there := T.hosts.mine _ seat
-  simp only [seats, Option.bind_eq_some_iff] at there
-  obtain ⟨s, at', there⟩ := there
-  obtain ⟨_, _, there⟩ := Option.map_eq_some_iff.mp there
-  exact ⟨s, at', (congrArg (fun x : Host => x.1.in_service) there).trans is⟩
+/-- Swift writes no field of an NSCC ACK. -/
+theorem AckLeaves.swift {now : U64} (ack : AckLeaves n x) (whole : x.local_node = none)
+    (store : StoreInv payloadOf x.packets)
+    (run : scalar.host.TransitionState.stamp_swift_service x n now = ok (.Ok (), y)) : AckLeaves n y := by
+  obtain ⟨s, p, e, at', is, here, kind⟩ := ack
+  have step := service_stamps (whole_slot whole) (r := some p)
+    (fun _ read => by cases at'.symm.trans (state_found read); exact is) run
+  have mark := stamp_left store step
+  obtain ⟨_, h, table, _⟩ := mark.entry
+  cases here.symm.trans h
+  refine ⟨s, p, e, ?_, is, ?_, kind⟩
+  · obtain ⟨_, _, rfl⟩ := mark.alone; exact at'
+  · have same : stamped now e.descriptor = e.descriptor := by
+      obtain ⟨⟨_, _, _, _, k⟩, _, _⟩ := e
+      cases k <;> first | rfl | cases kind
+    rw [same] at table
+    exact (congrFun table _).trans (ite_eq_left rfl)
 
 /-- Both states of the host have the same packet in service, also after the serial engine has handed over blocks of SACK (`x`). -/
 theorem Twin.service {r} (T : Twin n A o g l) (S : Serves l.hosts r) (R : Rowed g x) :
@@ -313,53 +261,40 @@ theorem Handing.stamp {before : alloc.vec.Vec event.Event} {z y y' : State} {nod
 /-- Both engines start the same packet. It waited at the host, or the host has built it, and both tables have it with the same header. -/
 theorem start_agree (P : Part n g l) (host : n.kind = .Host) (once : (waiting l).Nodup) (roots : Roots g.image n l.hosts) (ready : Ready n nothing (g, l))
     (dry : ∀ p, SwitchArm.saved g.packets p = 0#u32) (steered : S = true → DispatchProof.Completion.Steered g) {x₁ y₁ : State}
+    (flags : x₁.local_node = none → StoreInv payloadOf x₁.packets → SameFlag n g l x₁)
     (one : HostArm.step false S g n parent (alloc.vec.Vec.new _) = ok (.Ok (), x₁, c)) (two : HostArm.step false S l n parent (alloc.vec.Vec.new _) = ok (.Ok (), y₁, c')) :
-    c = c' ∧ ∃ z, Handing n parent (alloc.vec.Vec.new _) c z x₁ ∧ Twin n nothing (g, l) z y₁ ∧ ∃ r, Serves y₁.hosts r ∧ ∀ p, r = some p → (p.val ∈ waiting l ∨ packets g p.val = none ∧ packets l p.val = none) ∧
+    c = c' ∧ ∃ z, Handing n parent (alloc.vec.Vec.new _) c z x₁ ∧ Twin n (.sends y₁) (g, l) z y₁ ∧ ∃ r, Serves y₁.hosts r ∧ ∀ p, r = some p → (p.val ∈ waiting l ∨ packets g p.val = none ∧ packets l p.val = none) ∧
       ∃ x y, packets z p.val = some x ∧ packets y₁ p.val = some y ∧ x.descriptor = y.descriptor := by
   unfold HostArm.step at one two
   obtain ⟨⟨r, _, _, _⟩, one, eq⟩ := bound one; cases same eq
   obtain ⟨⟨r, _, _, _⟩, two, eq⟩ := bound two; cases same eq
-  obtain ⟨z, over, T, eq, -, r, serves, way⟩ := host_start_same (P.twin nothing fun _ h => h.elim) host (fun _ => id) dry once roots ⟨rfl, rfl⟩ ready steered .off one two
-  refine ⟨eq, z, over, T, r, serves, fun p is => ?_⟩
-  obtain ⟨here, from'⟩ := way p is
-  obtain ⟨y, h'⟩ := Option.ne_none_iff_exists'.mp here
-  obtain ⟨x, h, _⟩ := (T.held p.val).copy y h'
-  have M := T.moved p.val
-  refine ⟨from', x, y, h, h', ?_⟩
-  rcases from' with wait | ⟨new, _⟩
-  · obtain ⟨x₀, y₀, was', was, idle, _⟩ := (P.held p.val).waits wait
-    obtain ⟨_, e, C⟩ := (P.held p.val).copy y₀ was
-    cases was'.symm.trans e
-    obtain ⟨_, e, d, _⟩ := (M.other id x₀ was').resolve_left fun no => no.1.elim
-    cases h.symm.trans e
-    obtain ⟨_, e, d'⟩ := M.stays id y₀ was idle
-    cases h'.symm.trans e
-    exact (d id).trans ((C.exact idle).1.trans (d' id).symm)
-  · obtain ⟨_, e, d⟩ := M.comes id new x h
-    cases h'.symm.trans e; exact d.symm
+  exact ready_writes (Serving y₁) P host once dry roots ready steered flags (fun _ _ _ => id) one two
 
 /-- **A host starts to send a packet in a run with Swift**, and its worker writes the departure time as well. The packet that leaves waited
     at the host when the call began, or the host has built it. Both tables have it with the same header. -/
 theorem swift_start_same (P : Part n g l) (host : n.kind = .Host) (once : (waiting l).Nodup) (roots : Roots g.image n l.hosts) (ready : Ready n nothing (g, l))
     (dry : ∀ p, SwitchArm.saved g.packets p = 0#u32) (steered : S = true → DispatchProof.Completion.Steered g)
+    (flags : SameFlag n g l g')
     (serial : Started S g n parent g' c) (local' : Started S l n parent l' c') :
     c = c' ∧ ∃ z, Handing n parent (alloc.vec.Vec.new _) c z g' ∧ Twin n (.sends l') (g, l) z l' ∧ ∀ q, Serving l' q → (q ∈ waiting l ∨ packets g q = none ∧ packets l q = none) ∧
       ∃ x y, packets z q = some x ∧ packets l' q = some y ∧ y.descriptor = x.descriptor := by
   obtain ⟨x₁, one, more⟩ := serial
   obtain ⟨y₁, two, more'⟩ := local'
-  obtain ⟨rfl, z, over, T, r, serves, leaves⟩ := start_agree P host once roots ready dry steered one two
+  obtain ⟨rfl, z, over, T, r, serves, leaves⟩ := start_agree P host once roots ready dry steered
+    (fun whole store ack => flags (ack.swift whole store more)) one two
   have more := service_stamps (whole_slot (by rw [(over.handed T.whole).rowed.rest]; exact T.whole)) (T.service serves (over.handed T.whole).rowed).1 more
   have more' := service_stamps (worker_slot T.mine) (T.service serves (over.handed T.whole).rowed).2 more'
   cases r with
   | none =>
     dsimp only at more more'
     subst more more'
-    exact ⟨rfl, z, over, T.may_stamp _ fun _ h => h.elim, fun q ⟨p, S, _⟩ => nomatch serves.one S⟩
+    exact ⟨rfl, z, over, T, fun q ⟨p, S, _⟩ => nomatch serves.one S⟩
   | some p =>
     obtain ⟨from', x, y, hereG, hereL, alike⟩ := leaves p rfl
     obtain ⟨z', more, over⟩ := over.stamp T.whole T.store more
     have there : Serves l'.hosts (some p) := by obtain ⟨_, _, rfl⟩ := (stamp_left T.lstore more').alone; exact serves
-    obtain ⟨T, x, y, hereG, hereL, alike⟩ := (T.may_stamp (Serving l') fun _ h => h.elim).stamp ⟨p, there, rfl⟩ id hereG hereL alike more more'
+    have sub : ∀ q, Serving y₁ q → Serving l' q := by obtain ⟨_, _, rfl⟩ := (stamp_left T.lstore more').alone; exact fun _ => id
+    obtain ⟨T, x, y, hereG, hereL, alike⟩ := (T.may_stamp (Serving l') sub).stamp (p := p) ⟨p, there, rfl⟩ id hereG hereL alike more more'
     refine ⟨rfl, z', over, T, fun q ⟨p', S, eq⟩ => ?_⟩
     cases there.one S; subst eq
     exact ⟨from', x, y, hereG, hereL, alike.symm⟩
@@ -368,11 +303,13 @@ theorem swift_start_same (P : Part n g l) (host : n.kind = .Host) (once : (waiti
 theorem plain_start_same (P : Part n g l) (host : n.kind = .Host) (once : (waiting l).Nodup) (roots : Roots g.image n l.hosts) (ready : Ready n nothing (g, l))
     (dry : ∀ p, SwitchArm.saved g.packets p = 0#u32) (steered : S = true → DispatchProof.Completion.Steered g)
     (plain : ∀ s p, (HostArm.states g'.hosts)[(home n).val]? = some s → s.in_service = some p → ∀ x, packets g' p.val = some x → dated x.descriptor.kind = false)
+    (flags : SameFlag n g l g')
     (serial : Started S g n parent g' c) (local' : HostArm.step false S l n parent (alloc.vec.Vec.new _) = ok (.Ok (), l', c')) :
-    c = c' ∧ ∃ z, Handing n parent (alloc.vec.Vec.new _) c z g' ∧ Twin n nothing (g, l) z l' ∧ ∀ q, Serving l' q → (q ∈ waiting l ∨ packets g q = none ∧ packets l q = none) ∧
+    c = c' ∧ ∃ z, Handing n parent (alloc.vec.Vec.new _) c z g' ∧ Twin n (.sends l') (g, l) z l' ∧ ∀ q, Serving l' q → (q ∈ waiting l ∨ packets g q = none ∧ packets l q = none) ∧
       ∃ x y, packets z q = some x ∧ packets l' q = some y ∧ y.descriptor = x.descriptor := by
   obtain ⟨x₁, one, more⟩ := serial
-  obtain ⟨rfl, z, over, T, r, serves, leaves⟩ := start_agree P host once roots ready dry steered one local'
+  obtain ⟨rfl, z, over, T, r, serves, leaves⟩ := start_agree P host once roots ready dry steered
+    (fun whole store ack => flags (ack.swift whole store more)) one local'
   have more := service_stamps (whole_slot (by rw [(over.handed T.whole).rowed.rest]; exact T.whole)) (T.service serves (over.handed T.whole).rowed).1 more
   cases r with
   | none => dsimp only at more; subst more; exact ⟨rfl, z, over, T, fun q ⟨p, S, _⟩ => nomatch serves.one S⟩

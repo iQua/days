@@ -1,3 +1,4 @@
+import Proof.Dispatch.PairLookup
 import Proof.Dispatch.HostState
 
 /-! # The armed timers of a host
@@ -23,31 +24,6 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelP
 open Model Completion SwitchArm
 
 variable {sentBits : SentBits}
-
-open Classical in
-/-- The selective record of a flow: the one that the engine's own lookup finds. -/
-noncomputable def recordFor (selective : Option roce_selective.HostSelectiveRoceState) (flow : event.FlowId) :
-    Option roce_selective.RoceSelectiveSenderState :=
-  if found : ∃ s back, scalar.selective.find_sender_mut selective flow = ok (some s, back) then some found.choose else none
-
-theorem recordFor_some {selective : Option roce_selective.HostSelectiveRoceState} {flow : event.FlowId}
-    {s : roce_selective.RoceSelectiveSenderState} {back} (look : scalar.selective.find_sender_mut selective flow = ok (some s, back)) :
-    recordFor selective flow = some s := by
-  have found : ∃ s back, scalar.selective.find_sender_mut selective flow = ok (some s, back) := ⟨s, back, look⟩
-  obtain ⟨_, again⟩ := found.choose_spec
-  unfold recordFor
-  rw [dite_eq_left found]
-  have := same (look.symm.trans again)
-  simp only [Prod.mk.injEq, Option.some.injEq] at this
-  rw [← this.1]
-
-theorem recordFor_none {selective : Option roce_selective.HostSelectiveRoceState} {flow : event.FlowId} {back}
-    (look : scalar.selective.find_sender_mut selective flow = ok (none, back)) : recordFor selective flow = none := by
-  unfold recordFor
-  rw [dite_eq_right]
-  rintro ⟨s, back', again⟩
-  have := same (look.symm.trans again)
-  simp at this
 
 /-- The timer of a queue pair names its pacing token. -/
 def pinned (token : event.PayloadId) (deadline : U64) (on : Bool) : Option ArmedTimer :=
@@ -113,7 +89,7 @@ theorem armed_others {sel sel' : Option roce_selective.HostSelectiveRoceState}
       besides g.flow.val (armedIn sel' l) = besides g.flow.val (armedIn sel l) := by
     intro l
     induction l with
-    | nil => rfl
+    | nil => simp only [armedIn, List.filterMap_nil]
     | cons o l step =>
       by_cases eq : o.flow = g.flow
       · rw [← eq] at step ⊢

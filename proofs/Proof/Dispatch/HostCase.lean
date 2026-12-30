@@ -360,41 +360,27 @@ def senderSide (selective : Option roce_selective.HostSelectiveRoceState) :
     Option (Slice roce_selective.RoceSelectiveSenderState) × Option (List event.FlowId × List (event.FlowId × U64)) :=
   (selective.map (·.senders), recorded selective)
 
-/-- The lookup of a sender reads only the senders. -/
-theorem sought {selective selective' : Option roce_selective.HostSelectiveRoceState} {flow : event.FlowId} {o back}
-    (eq : senderSide selective' = senderSide selective)
-    (run : scalar.selective.find_sender_mut selective' flow = ok (o, back)) :
-    ∃ back', scalar.selective.find_sender_mut selective flow = ok (o, back') := by
-  have eq : selective'.map (·.senders) = selective.map (·.senders) := congrArg Prod.fst eq
-  cases selective with
-  | none => cases selective' with
-    | none => exact ⟨_, run⟩
-    | some new => cases eq
-  | some old => cases selective' with
-    | none => cases eq
-    | some new =>
-    have eq : new.senders = old.senders := Option.some.inj eq
-    unfold scalar.selective.find_sender_mut at run ⊢
-    dsimp only at run ⊢
-    rw [eq] at run
-    obtain ⟨p, found, run⟩ := bound run
-    rw [found, bind_ok]
-    cases p with
-    | none => cases same run; exact ⟨_, rfl⟩
-    | some position =>
-      obtain ⟨⟨r, put⟩, take, run⟩ := bound run
-      cases same run
-      simp only [bind_ok, take, uncurry]
-      exact ⟨_, rfl⟩
+/-- Only the recovery rows matter to the counts. The controller of a flow may change. -/
+theorem Counted.of_search {sel sel' : Option roce_selective.HostSelectiveRoceState} {g : image.FlowGeneratorState}
+    (look : scalar.selective.find_sender sel' g.flow = scalar.selective.find_sender sel g.flow)
+    (counted : Counted sel g) : Counted sel' g := by
+  unfold Counted at counted ⊢
+  cases kind : g.kind <;> rw [kind] at counted <;> try exact counted
+  refine ⟨fun back run => ?_, fun ⟨s, c⟩ back run => ?_⟩
+  · obtain ⟨back', run⟩ := mut_found (look.symm.trans (found_of_mut run))
+    exact counted.1 back' run
+  · obtain ⟨back', run⟩ := mut_found (look.symm.trans (found_of_mut run))
+    exact counted.2 (s, controlFor sel g.flow) back' run
 
 theorem Counted.heard {selective selective' : Option roce_selective.HostSelectiveRoceState}
     {g : image.FlowGeneratorState} (same : HostArm.senderSide selective' = HostArm.senderSide selective) (counted : Counted selective g) :
     Counted selective' g := by
-  unfold Counted at counted ⊢
-  cases kind : g.kind <;> rw [kind] at counted <;> try exact counted
-  refine ⟨fun back run => ?_, fun s back run => ?_⟩
-  · obtain ⟨back', run⟩ := sought same run; exact counted.1 back' run
-  · obtain ⟨back', run⟩ := sought same run; exact counted.2 s back' run
+  refine counted.of_search ?_
+  have eq : selective'.map (·.senders) = selective.map (·.senders) := congrArg Prod.fst same
+  cases selective <;> cases selective' <;> simp only [Option.map, Option.some.injEq, reduceCtorEq] at eq
+  · rfl
+  · unfold roce_selective.HostSelectiveRoceState.senders at eq
+    simp only [scalar.selective.find_sender, SelectiveProof.deref_refines, bind_ok, eq]
 
 /-- **What a call owes that writes no sender**: the receivers still expect packet
     boundaries, and they keep their flows and the sizes of their replies. The stage records

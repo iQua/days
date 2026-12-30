@@ -28,7 +28,7 @@ network and states that meet all premises. The arrival and the completions in it
 ECN ramp, and [ReadyCase.lean](ReadyCase.lean) starts a packet at a DRR port. Both are in `Full`, without PFC and credits.
 No call with WFQ, PFC or credits is evaluated, no switch cuts a packet or marks one at its departure, and no packet carries SACK blocks. [Round](../Round/ASSUMPTIONS.md) has whole runs.
 
-An arrival at a host covers TCP and DCTCP, RoCE with go-back-N and with selective repeat, pauses, credits, the end of a stage,
+An arrival at a host covers TCP and DCTCP, RoCE with go-back-N and with selective repeat (including NSCC), pauses, credits, the end of a stage,
 and packets without a transport. The proof covers the sender transition, new and repeated segments, the reply,
 the ledger of sent segments, timers, and the stages of a collective that the arrival completes or starts. HPCC is covered below.
 This handler treats a packet of Swift as one without a transport. In a run with Swift, another handler takes it (see below).
@@ -124,6 +124,15 @@ a whole run with HPCC.
   uses selective repeat (`flag`), and a host that does not has no state of it (`bare`). The serial proofs have both: `Still.flag` and
   `Still.records` in [Facts.lean](../Dispatch/Facts.lean). The flag of a worker speaks of its own host only. So for a host without selective repeat, the
   serial engine can run the selective variant of a handler, and the worker the plain one ([Selective.lean](Selective.lean)).
+- **The departure of an NSCC acknowledgment.** [HostSigns.lean](HostSigns.lean) moves the write past the event calculation. Neither the size nor the route depends on its time.
+  `Twin.nscc` in [NsccWrite.lean](NsccWrite.lean) gives the same header and observation at both copies, including an insertion in Full mode.
+  - `SameFlag` in [HostReady.lean](HostReady.lean) asks for the same two flags only if a packet in service after the call is an NSCC ACK.
+    The serial flag covers the image, the worker flag its own host. For a run, an ACK can leave only from its selective receiver.
+    The same premise applies in a run with Swift. Swift's second write leaves an NSCC header alone.
+  - `host_tx_ready_stamped` permits the write only on the packet in service, which the worker took from its queue or made in this call.
+    The two headers agree. At the other workers the argument is the same as `alone` for Swift below.
+  - `host_tx_ready_same` and `host_tx_ready_elsewhere` keep the conclusion that no header changed.
+    `NoWrite` holds if the packet is of any other kind, even in a mixed run, or both flags are off.
 - **What the worker does around a handler is not covered.** Some packets are pinned: the tokens of queue pairs, and the
   packets of the image that no pending event names, except a completion. Before an event with such a packet, the worker reads the
   packet, and puts it back after the handler. The theorems are about the handler alone. The theorem about rounds must show that the serial engine still has a packet that was put back.
@@ -176,6 +185,7 @@ a whole run with HPCC.
   - `off`, `plain`: the run has no sprayer, and the image no spraying. The validator refuses HPCC together with spraying.
   - `Hands`, in the result: a start gives a state `z` as above. For all other handlers `z` is the new state `k'`.
   - `alone`: the serial engine has no selective repeat. The validator refuses HPCC together with selective repeat and with Swift.
+    The host-start case of `Fits` also records that the worker flag is off, by `Part.selective` and the absence of selective rows in the image.
   - `Ahead W g k` contains that each table of telemetry is in the order of the packets, with one record for a packet. Each call keeps this, so it is needed only at the start of a run (`Ahead.start`).
     There the validator has checked each table with `live_int_is_sorted`. `Accepted.sorted` says so for the image, and `accepted_ahead` ([Ahead.lean](../Round/Ahead.lean)) for the state at the start.
   - `Unsent`: no record that the call may read is on its way. For an arrival this is the record of the packet that arrives, and for a start those of the packets that wait there.

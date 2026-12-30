@@ -25,8 +25,9 @@ structure Tables where
   stages : Records
   next : U64
   port : TcpBurst.Port
+  pairs : Option roce_selective.HostSelectiveRoceState
 
-def tablesOf (b : Board) : Tables := ⟨b.senders.val, b.stages.val, b.next, b.port⟩
+def tablesOf (b : Board) : Tables := ⟨b.senders.val, b.stages.val, b.next, b.port, b.pairs⟩
 
 /-- **A stage that must start**: its sender is blocked, it has not started, and all its inputs are there. -/
 def Eligible (t : Tables) (p : Nat) : Prop :=
@@ -47,7 +48,8 @@ inductive Launches (net : image.SimulationImage) (node : event.NodeId) (now : U6
   /-- A queue pair of RoCE or HPCC becomes the sender of its specification that starts at `now` (`PairStarts`). It gets its first tick at
       once, and the tick puts it at the card of the host. No stage starts a Swift pair. -/
   | pair {g' : image.FlowGeneratorState} {token : event.PayloadId} (starts : PairStarts sel now g g') (stands : PairStands sel g')
-      (flow : g'.flow = g.flow) (owned : scalar.card.token g = ok (some token)) :
+      (flow : g'.flow = g.flow) (owned : scalar.card.token g = ok (some token))
+      (tick : startTick g node now = ok (some ⟨node, .PacingTimer, token, now⟩, g')) :
       Launches net node now sel g s next port
         { sender := g', next := next, child := some (none, ⟨node, .PacingTimer, token, now⟩) } port
   /-- A TCP sender sends its first window and arms its timer (`BatchResult`, `install`). The segments join the queue, and an
@@ -122,9 +124,10 @@ theorem Launches.stands {net : image.SimulationImage} {node : event.NodeId} {now
 inductive Launched (net : image.SimulationImage) (node : event.NodeId) (now : U64) (sel : Option roce_selective.HostSelectiveRoceState) :
     Tables → List Begun → Tables → Prop
   | done {t} (none' : ∀ p, ¬Eligible t p) : Launched net node now sel t [] t
-  | more {t t' m ms p g s port} (first : StageSpec.First (Eligible t) (some p)) (sender : t.senders[p]? = some g)
+  | more {t t' m ms p g s port pairs} (first : StageSpec.First (Eligible t) (some p)) (sender : t.senders[p]? = some g)
       (stage : t.stages[p]? = some (some s)) (launch : Launches net node now sel g s t.next t.port m port)
-      (rest : Launched net node now sel ⟨t.senders.set p m.sender, t.stages.set p (some (started s)), m.next, port⟩ ms t') :
+      (update : StartsTable g node now t.pairs pairs)
+      (rest : Launched net node now sel ⟨t.senders.set p m.sender, t.stages.set p (some (started s)), m.next, port, pairs⟩ ms t') :
       Launched net node now sel t (m :: ms) t'
 
 theorem Launched.stands {net : image.SimulationImage} {node : event.NodeId} {now stop : U64} {sel : Option roce_selective.HostSelectiveRoceState}
@@ -132,7 +135,20 @@ theorem Launched.stands {net : image.SimulationImage} {node : event.NodeId} {now
     SendersStand stop sel t'.senders t'.stages := by
   induction all with
   | done => exact old
-  | more _ sender stage launch _ ih => exact ih (launch.stands old sender stage)
+  | more _ sender stage launch _ _ ih => exact ih (launch.stands old sender stage)
+
+/-- A stage can reset the controller of its own flow, preserving all recovery rows
+    and which flows have controllers. -/
+theorem Launched.recovery {net node now sel t t' ms} (all : Launched net node now sel t ms t') :
+    SameRecovery t.pairs t'.pairs ∧ ∀ f, (controlFor t'.pairs f).isSome = (controlFor t.pairs f).isSome := by
+  induction all with
+  | done => exact ⟨.refl _, fun _ => rfl⟩
+  | @more t t' m ms p g s port pairs _ _ _ _ update _ ih =>
+    obtain ⟨kept, others, mine⟩ := update.keeps
+    refine ⟨kept.trans ih.1, fun f => (ih.2 f).trans ?_⟩
+    by_cases own : f = g.flow
+    · subst f; exact mine
+    · exact congrArg Option.isSome (others f own)
 
 /-- A start leaves a stage started, and changes no counter. -/
 theorem Launched.fewer {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel : Option roce_selective.HostSelectiveRoceState}
@@ -140,7 +156,7 @@ theorem Launched.fewer {net : image.SimulationImage} {node : event.NodeId} {now 
     Within t'.stages ∧ ∀ i, Dormant t'.stages i → Dormant t.stages i := by
   induction all with
   | done => exact ⟨within, fun _ => id⟩
-  | @more t _ _ _ p _ s _ _ _ stage _ _ ih =>
+  | @more t _ _ _ p _ s _ _ _ _ stage _ _ _ ih =>
     have back : ∀ {q r}, (t.stages.set p (some (started s)))[q]? = some (some r) → q = p ∧ r = started s ∨ t.stages[q]? = some (some r) := by
       intro q r at'
       by_cases eq : p = q
@@ -218,12 +234,12 @@ theorem _root_.DispatchProof.HostArm.Starts.launches {net : image.SimulationImag
       | some child =>
         cases Option.some.inj run
         have pair : QueuePair g := by
-          unfold scalar.stage.start_roce at start
+          unfold startTick scalar.stage.start_roce at start
           unfold QueuePair
           cases kind : g.kind <;> simp [kind] at start ⊢
         obtain ⟨starts, stands, flow, _, owned, is⟩ := (fresh pair).starts start (by simp)
         cases Option.some.inj is
-        exact .pair starts stands flow owned
+        exact .pair starts stands flow owned start
   | @window q timer ready kind B made =>
     have T := ((TcpCounts.counted_tcp kind).mp (counted _ kind)).1
     cases B.plans with
@@ -277,8 +293,9 @@ theorem _root_.DispatchProof.HostArm.Opens.launches {joins : Slice event.FlowId}
     {stop : U64} (stands : SendersStand stop sel b.senders.val b.stages.val) (old : StageIndexed joins b.senders.val.length b.stages.val b.index) :
     ∃ (p : Nat) (g : image.FlowGeneratorState) (s : image.CollectiveStage), StageSpec.First (Eligible (tablesOf b)) (some p) ∧
       b.senders.val[p]? = some g ∧ b.stages.val[p]? = some (some s) ∧ Launches net node now sel g s b.next b.port m c.port ∧
-      tablesOf c = ⟨b.senders.val.set p m.sender, b.stages.val.set p (some (started s)), m.next, c.port⟩ := by
-  obtain ⟨position, place, stage, waiting, g, cause, ready, at', wait, refresh, take, first, at2, stages, start, senders, next⟩ := one
+      StartsTable g node now b.pairs c.pairs ∧
+      tablesOf c = ⟨b.senders.val.set p m.sender, b.stages.val.set p (some (started s)), m.next, c.port, c.pairs⟩ := by
+  obtain ⟨position, place, stage, waiting, g, cause, ready, at', wait, refresh, take, first, at2, stages, start, senders, next, update⟩ := one
   have flow : g.flow = cause.flow := by
     have := first_position_of first
     rw [refresh_table refresh] at this
@@ -291,7 +308,7 @@ theorem _root_.DispatchProof.HostArm.Opens.launches {joins : Slice event.FlowId}
     rw [stages, here, alloc.vec.Vec.set_val_eq, List.getElem?_set_self inside']; rfl
   rw [record] at start
   refine ⟨position.val, g, stage, found, here ▸ at2, at', start.launches flow (counted g (List.mem_of_getElem? at2))
-    fun pair => stands.fresh at2 pair (here ▸ ⟨stage, at', first_off found at'⟩), ?_⟩
+    fun pair => stands.fresh at2 pair (here ▸ ⟨stage, at', first_off found at'⟩), update, ?_⟩
   unfold tablesOf
   rw [senders, stages, next, alloc.vec.Vec.set_val_eq, alloc.vec.Vec.set_val_eq, here]
 
@@ -347,7 +364,7 @@ theorem _root_.DispatchProof.HostArm.Openings.launched {joins : Slice event.Flow
     exact .done found
   | more one _ ih =>
     obtain ⟨sound1, counted1, _⟩ := one.tabled sound counted
-    obtain ⟨p, g, s, first, sender, stage, launch, tables⟩ := one.launches sound counted stands old
+    obtain ⟨p, g, s, first, sender, stage, launch, update, tables⟩ := one.launches sound counted stands old
     have rest := ih sound1 counted1 (by
       have := launch.stands stands sender stage
       have eq := congrArg Tables.senders tables
@@ -355,7 +372,7 @@ theorem _root_.DispatchProof.HostArm.Openings.launched {joins : Slice event.Flow
       simp only [tablesOf] at eq eq'
       rw [eq, eq']; exact this) (one.indexed old)
     rw [tables] at rest
-    exact .more first sender stage launch rest
+    exact .more first sender stage launch update rest
 
 /-- **The shipped end of an event** starts what the specification starts. -/
 theorem _root_.DispatchProof.HostArm.Ensues.launching {joins : Slice event.FlowId} {net : image.SimulationImage} {node : event.NodeId} {now : U64}

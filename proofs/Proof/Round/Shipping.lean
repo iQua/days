@@ -36,6 +36,14 @@ def First (r : Setting HeapT M A Y) : Prop :=
 theorem first_of {t : Tables r.d r.image} {m : Machine r} (o : SwiftOpen m t) : First r := fun declared host next => by
   rw [o.mapped.course] at next ⊢; exact o.relayed.first o.steers declared host next
 
+/-- The return path of a selective reply begins at a host with a selective
+    table. For a saved ACK the validator checks the peer when reading the packet.
+    For a new one it checks the location of the receiver row. -/
+def AckEnds (im : image.SimulationImage) : Prop :=
+  ∀ flow, (Edges.SelectiveReply im flow ∨
+    ∃ q ∈ im.initial_packets.val, q.flow = flow ∧ HostArm.nsccAck true q.kind = true) →
+    ∃ f ∈ im.flows.val, f.id = flow ∧ ∃ n ∈ im.nodes.val, n.id = f.target ∧ selects im n = true
+
 /-- **The shipped serial engine on an accepted image**: its nine arms, and what they take from the validator. -/
 structure Shipped (r : Setting HeapT M A Y) (t : Tables r.d r.image) (SWIFT : Bool) : Prop where
   machine : Machine r
@@ -48,6 +56,7 @@ structure Shipped (r : Setting HeapT M A Y) (t : Tables r.d r.image) (SWIFT : Bo
     ∃ u, SwitchArm.content r.x₀ p = some u ∧ if SWIFT then HostArm.SwiftToken u.2.kind else HostArm.Token r.HPCC u.2.kind
   /-- In a run with Swift a host is the first LP of the packets that it sends. -/
   ends : SWIFT = true → First r
+  acknowledgments : AckEnds r.net
   /-- The number of a flow is its place. -/
   dense : ∀ (i : Nat) w, r.net.flows.val[i]? = some w → w.id.val = i
   /-- A run with HPCC has no Swift, no spraying and no selective repeat. The validator refuses the others. -/
@@ -138,8 +147,8 @@ theorem routed_start (passed : Passed im (HostArm.pathsOf (first HPCC SPRAY TRIM
   obtain rfl : q.flow = flow := UScalar.eq_of_val_eq named
   exact absurd (un.plain.symm.trans sprayed) nofun
 
-/-- **The parts of the run of the shipped driver**, for an accepted image: its arms, and its calls from the first state. The premises are those of
-    `whole_run`. -/
+/-- **The parts of the run of the shipped driver**, for an accepted image: its arms, and its calls from the first state. The receiver check `acks`
+    complements the premises of `whole_run`. -/
 theorem shipped_run (p : Admissible HPCC SPRAY SWIFT im)
     (start : Starts im mode x) {t : Tables d (first HPCC SPRAY TRIM c d sides im x log).setting.image}
     (o : Driven (first HPCC SPRAY TRIM c d sides im x log).setting t)
@@ -148,7 +157,7 @@ theorem shipped_run (p : Admissible HPCC SPRAY SWIFT im)
     (ledger : Wiring.Used t.channels (n.limit notes) (n.needed notes)) (walks : Wiring.Walks n notes im)
     (options : Optioned TRIM im) (short : 0 < headerSize im → Wiring.Shortened n notes im (headerSize im))
     (watching : Watching im t.channels.controls.owners) (channels : t.channels.channels = im.channels.deref)
-    (staging : Staging im t.channels.notifies.marked)
+    (staging : Staging im t.channels.notifies.marked) (acks : AckEnds im)
     {q last : Queue HeapT M} {y : Y} {final : State}
     (startup : Startup c (first HPCC SPRAY TRIM c d sides im x log).setting.image q)
     (calls : DispatchProof.Calls c d q x y (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final)
@@ -174,7 +183,7 @@ theorem shipped_run (p : Admissible HPCC SPRAY SWIFT im)
       fun p kind => by
         obtain ⟨u, is, token⟩ := arms.tokens p kind
         have away := arms.mapped.away p kind
-        exact ⟨token_spare init whole.sync kind (fun no => nomatch is.symm.trans no) away, away, u, is, token⟩, nofun, dense, fun on => ⟨rfl, p.alone on, p.apart on⟩, fun _ => .of o.tabled⟩
+        exact ⟨token_spare init whole.sync kind (fun no => nomatch is.symm.trans no) away, away, u, is, token⟩, nofun, acks, dense, fun on => ⟨rfl, p.alone on, p.apart on⟩, fun _ => .of o.tabled⟩
   | true =>
     obtain ⟨rfl, p⟩ := p
     have linking := p.toScreened.linking watching
@@ -192,6 +201,6 @@ theorem shipped_run (p : Admissible HPCC SPRAY SWIFT im)
       fun p kind => by
         obtain ⟨u, is, token⟩ := arms.tokens p kind
         have away := arms.mapped.away p kind
-        exact ⟨token_spare init whole.sync kind (fun no => nomatch is.symm.trans no) away, away, u, is, token⟩, fun _ => first_of arms, dense, nofun, fun _ => .of o.tabled⟩
+        exact ⟨token_spare init whole.sync kind (fun no => nomatch is.symm.trans no) away, away, u, is, token⟩, fun _ => first_of arms, acks, dense, nofun, fun _ => .of o.tabled⟩
 
 end RoundProof

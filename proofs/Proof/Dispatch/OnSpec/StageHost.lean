@@ -38,7 +38,7 @@ structure Hosted (net : image.SimulationImage) (b : Board) : Prop where
 
 /-- The tables of a host with the port `port`, before anything has counted. -/
 def boardOn (k : HostArm.Kept) (i : stage_index.HostStageSlot) (port : TcpBurst.Port) : Board :=
-  ⟨k.state.generators, k.state.stages, k.state.next_payload_seq, i.index, noCauses, port⟩
+  ⟨k.state.generators, k.state.stages, k.state.next_payload_seq, i.index, noCauses, port, k.state.roce_selective⟩
 
 /-- **Each host of a run is `Hosted`.** -/
 theorem OccursAt.hosted {net : image.SimulationImage} {slot : Nat} {k : HostArm.Kept} (now : OccursAt net slot k) (one : OneSender net)
@@ -170,19 +170,19 @@ theorem _root_.DispatchProof.HostArm.PairEnds.completes {ack : image.PacketDescr
     (found : stage_index.HostStageIndex.first_generator b.index ack.flow = ok (some position, b.index))
     (here : b.senders.val[position.val]? = some g) (own : g.flow = ack.flow) (ends : PairEnds net ack number origin bytes b c) :
     CountedAt net.stage_joins.deref (·.local) b.senders.val.length ack.flow .completed b.stages.val c.stages.val ∧ Hosted net c ∧
-      (c.causes.causes.val = [] → c.stages.val = b.stages.val) ∧ c.senders = b.senders ∧ c.next = b.next ∧ c.port = b.port := by
+      (c.causes.causes.val = [] → c.stages.val = b.stages.val) ∧ c.senders = b.senders ∧ c.next = b.next ∧ c.port = b.port ∧ c.pairs = b.pairs := by
   obtain ⟨o, first, ends⟩ := ends
   obtain rfl := (Prod.mk.inj (same (first.symm.trans found))).1
   simp only [Option.bind_some] at ends
   split at ends
   · rename_i none''
     subst ends
-    refine ⟨H.parentless fun q g' t there flow stage => ?_, H, fun _ => rfl, rfl, rfl, rfl⟩
+    refine ⟨H.parentless fun q g' t there flow stage => ?_, H, fun _ => rfl, rfl, rfl, rfl, rfl⟩
     rw [H.sound.sole there here (flow.trans own.symm)] at stage
     rw [stage] at none''; cases none''
   · obtain ⟨delay, stages, index, causes, _, run, rfl⟩ := ends
     obtain ⟨counts, H', quiet⟩ := H.completes none' within run
-    exact ⟨counts, H', quiet, rfl, rfl, rfl⟩
+    exact ⟨counts, H', quiet, rfl, rfl, rfl, rfl⟩
 
 /-- **The end of a flow whose own feedback may be its last** (`PairFollows`): nothing happens, or the end of the flow counts and the
     stages that are ready start. -/
@@ -198,10 +198,10 @@ theorem _root_.DispatchProof.HostArm.PairFollows.feeds {ack : image.PacketDescri
   | some t =>
   obtain ⟨number, origin, bytes⟩ := t
   obtain ⟨b1, ends, starts⟩ := does
-  obtain ⟨counts, H1, quiet, senders, next, port⟩ := ends.completes H none' within found here own
+  obtain ⟨counts, H1, quiet, senders, next, port, pairs⟩ := ends.completes H none' within found here own
   refine .inr ⟨by simp, b1.stages.val, counts, ?_⟩
   have := starts.launching H1.sound H1.counted (by rw [senders]; exact (stands.counted counts).1) H1.indexed (moved := b1.stages.val ≠ b.stages.val) fun empty moved => moved (quiet empty)
-  have same' : tablesOf b1 = { tablesOf b with stages := b1.stages.val } := by unfold tablesOf; rw [senders, next, port]
+  have same' : tablesOf b1 = { tablesOf b with stages := b1.stages.val } := by unfold tablesOf; rw [senders, next, port, pairs]
   rw [← same']; exact this
 
 /-- **The senders of the host stay in order** when stages count and start. No stage goes back to a state before its start. -/
@@ -214,6 +214,14 @@ theorem Feeds.stands {stop : U64} {side flow step} {t t' : Tables} (all : Feeds 
   · exact ⟨mid, counts.within within, fun i => (same' i).mp⟩
   · obtain ⟨within', less⟩ := starts.fewer (counts.within within)
     exact ⟨starts.stands mid, within', fun i d => (same' i).mp (less i d)⟩
+
+/-- Counting a completed step and starting eligible stages can reset a controller.
+    The sender and receiver rows and the set of controllers are unchanged. -/
+theorem Feeds.recovery {side flow step} {t t' : Tables} (all : Feeds net node now sel side flow step t ms t') :
+    SameRecovery t.pairs t'.pairs ∧ ∀ f, (controlFor t'.pairs f).isSome = (controlFor t.pairs f).isSome := by
+  obtain ⟨_, _, ⟨_, _, rfl⟩ | starts⟩ := all
+  · exact ⟨.refl _, fun _ => rfl⟩
+  · exact starts.recovery
 
 /-! ## The table of the senders
 

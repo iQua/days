@@ -266,17 +266,16 @@ theorem Shipped.agree_swift (E : Shipped r t true) (pinned : Pinned r pin) (pair
     have dry : ∀ p, SwitchArm.saved k.packets p = 0#u32 := fun p => (R.saves p).trans (Backed.dry T kind' p)
     have steered : r.SPRAY = true → DispatchProof.Completion.Steered k := fun _ plan rt => by
       rw [R.alike.image, R.alike.spray]; exact (still_of T.sync).choosing.steered plan rt
-    have serves' : ∀ {z : State} {h : image.HostState} {p : event.PayloadId}, (HostArm.states z.hosts)[(home n).val]? = some h → h.in_service = some p → serves z n p.val ≠ 0 :=
-      fun at' is => by unfold serves; rw [host]; dsimp only; rw [at']; simp [is]
     obtain ⟨eq, z, W, twin, leaves⟩ := swift_ready_same P host kind' once (E.roots T member R host P) (steering.wakes kind') dry steered (fun off _ _ at' is x stored => by
       obtain ⟨u, _, was, rfl⟩ := R'.rows _ _ at'
-      exact E.plain T member owner first pairs.ends host kind' (bare₀ off) (serves' was is) (R'.table ▸ stored)) serial local'
+      exact E.plain T member owner first pairs.ends host kind' (bare₀ off) (serving_at host was is) (R'.table ▸ stored))
+      (E.flags T member owner R R' P host kind') serial local'
     refine ⟨by rw [eq], z, eq ▸ E.handing T member owner R' kind' kids twin.whole W, _, twin, fun _ h => h, fun q => ⟨fun h => h.elim, fun ⟨h, _⟩ => ?_⟩, fun _ h => h.elim, fun _ h => h.elim, fun q stamped => ?_⟩
     · rcases h with h | h | ⟨h, _⟩ <;> cases branch.2.trans h
     · obtain ⟨from', x, w, here, there, same⟩ := leaves q stamped
       obtain ⟨p, serving, rfl⟩ := stamped
       obtain ⟨h, at', is⟩ := twin.serving serving
-      exact ⟨branch.2.symm, from'.imp .inl And.left, fun _ => ⟨rfl, serves' at' is⟩, fun x' w' here' there' => by cases here.symm.trans here'; cases there.symm.trans there'; exact same⟩
+      exact ⟨branch.2.symm, from'.imp .inl And.left, fun _ => ⟨.inl rfl, serving_at host at' is⟩, fun x' w' here' there' => by cases here.symm.trans here'; cases there.symm.trans there'; exact same⟩
   case HostRemoteArrival =>
     have kind' : s.parent.kind = .RemoteArrival := kind_injective branch.2.symm
     exact handled (swift_arrival_same P host kind' on (steering.plain kind') (fun _ => steering.hears kind') without chosen (idle (.inl kind'))

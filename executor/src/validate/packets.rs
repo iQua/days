@@ -21,8 +21,6 @@ use super::{
 enum Rule<E> {
     /// The token of a compute stage names its timer event. It is never enqueued or sent.
     ComputeToken,
-    /// No engine has the mechanism of the packet yet.
-    Unsupported,
     Empty,
     Flow,
     Mark,
@@ -57,11 +55,6 @@ pub(super) fn flow_at(flows: &[FlowDescriptor], id: FlowId) -> Option<&FlowDescr
     }
 }
 
-/// Packet kinds reserved for future mechanisms.
-fn unsupported(kind: PacketKind) -> bool {
-    matches!(kind, PacketKind::RoceNsccAck(_))
-}
-
 #[allow(clippy::too_many_arguments)]
 fn packet<E>(
     links: &[LinkDescriptor],
@@ -78,9 +71,6 @@ fn packet<E>(
             return Ok(());
         }
         return Err(Rule::ComputeToken);
-    }
-    if unsupported(packet.kind) {
-        return Err(Rule::Unsupported);
     }
     let token = packet.kind.is_timer_token();
     if packet.size_bytes == 0 && !token {
@@ -161,12 +151,6 @@ impl Refusal<ValidationError> {
         ValidationError::new(match self.rule {
             Rule::ComputeToken => {
                 format!("compute timer token {id:?} must be a zero-byte NotECT data token")
-            }
-            Rule::Unsupported => {
-                format!(
-                    "packet {id:?} of kind {} needs NSCC, which no engine supports yet",
-                    crate::packet_kind_name(kind)
-                )
             }
             Rule::Empty => {
                 format!("packet {id:?} has zero size, which cannot certify positive serialization")

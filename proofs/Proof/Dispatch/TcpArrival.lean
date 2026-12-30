@@ -140,7 +140,8 @@ theorem tcp_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bo
     cases is
     refine (does.hears net).sized_answer_fits sized run there does.taken.host stored (by rw [kind']; rfl) answer sameFlow
       (by rw [undated]; nofun) (base := (acknowledgment flow.dctcp e.descriptor header.sent_time_ns r' id).size_bytes) ?_ (does.answers.sized does.receives)
-      (by rw [unedged]; nofun)
+      (by have no : nsccAck true reply.kind = false := by cases does.answers <;> rfl
+          rw [no]; nofun) (by rw [unedged]; nofun)
     refine List.mem_append_left _ (List.mem_flatten.mpr ⟨_, .head _, List.mem_map.mpr ⟨r', ?_, ?_⟩⟩)
     · change r' ∈ (tcpRows s₁.tcp_receivers).val
       rw [does.rows]

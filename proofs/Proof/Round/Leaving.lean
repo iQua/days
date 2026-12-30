@@ -6,7 +6,7 @@ import Proof.Local.SwiftCall
 /-! # The packet that leaves a host has no other copy
 
 A host is the first LP of the packets that it sends, and the other copies of a waiting packet are at LPs before it. So nobody transmits a packet that leaves
-a host. In a run with Swift this packet gets its departure time, and no other worker may have a copy of it then. -/
+a host. Swift packets and NSCC acknowledgments get their departure time here, when no other worker can hold a copy. -/
 
 namespace RoundProof
 
@@ -89,6 +89,40 @@ theorem Shipped.alone (first : First r) (host : n.kind = .Host) (due : s.parent.
     rw [h, List.head?_cons] at start
     rw [h, Option.some.inj start, List.idxOf_cons_self] at less
     exact Nat.not_lt_zero _ less
+
+/-- **An NSCC acknowledgment leaves a host with a selective table.** The ordinary
+    packet identity makes this a return path. Its additional bit identifies
+    the table, even when the image also has other kinds of receivers. -/
+theorem Shipped.selective (host : n.kind = .Host) (due : s.parent.kind = .TxReady)
+    {q : Nat} (leaves : serves s.called n q ≠ 0) {e : StoreSpec.Entry image.PacketDescriptor}
+    (stored : SwitchArm.packets s.called q = some e) (ack : HostArm.nsccAck true e.descriptor.kind = true) :
+    selects r.net n = true := by
+  have start := E.leaving T member owner E.shared.first host due leaves
+  have during := during_of T.after
+  have kind : (SwitchArm.factsOf e.descriptor).kind = .feedback := by
+    change HostArm.kindOf e.descriptor.kind = _
+    cases eq : e.descriptor.kind <;> rw [eq] at ack <;> first | rfl | cases ack
+  have now : r.facts.identity s.called q = some (SwitchArm.factsOf e.descriptor) :=
+    SwitchArm.identity_whole stored (by change (SwitchArm.factsOf e.descriptor).kind ≠ _; rw [kind]; decide)
+  have known : r.values.identity q = some (SwitchArm.factsOf e.descriptor) :=
+    identified_iff.mpr ⟨during.known _ _ now, (during.fits _ _ now).imp And.left _root_.id⟩
+  obtain ⟨fd, mem, flow, d, inside, target, enabled⟩ := E.acknowledgments e.descriptor.flow (by
+    rcases during.fits _ _ now with ⟨_, ⟨p, mem, same⟩, _⟩ | fresh
+    · have whole := SwitchArm.original_eq_of_not_data (by rw [same, kind]; decide :
+          ((SwitchArm.factsOf p).original r.net).kind ≠ .data)
+      rw [whole] at same
+      exact .inr ⟨p, mem, congrArg SwitchArm.Facts.flow same, (congrArg SwitchArm.Facts.nscc same).trans ack⟩
+    · have reply := ((E.shared.remoteArrival.sized _).1 fresh).2.2
+      simp only [kind] at reply
+      exact .inl (reply.2.2.2 ack))
+  have is := E.shared.listed.packet known
+  have back : (r.image.packetIdentity q).kind = .feedback := by rw [is]; exact kind
+  have expected := Wiring.origin E.shared.mapped.tabled E.shared.mapped.decoded (p := q) (f := fd)
+    (by rwa [deref_val]) (by rw [is, flow]; rfl) (by rw [back]; rfl)
+  rw [← E.shared.mapped.course, start, ite_eq_right (by rw [back]; decide)] at expected
+  have own := (Option.some.inj expected).trans (congrArg UScalar.val target.symm)
+  have eq := List.inj_on_of_nodup_map E.machine.ids (E.declared T.sync member) (E.shared.declared d inside) own
+  exact descriptor_injective eq ▸ enabled
 
 /-- **A packet that leaves a host without Swift is not one of Swift.** `SwiftEnds` says that both ends of a flow of Swift have a state of Swift. -/
 theorem Shipped.plain (first : First r) (ended : HostArm.SwiftEnds r.net) (host : n.kind = .Host) (due : s.parent.kind = .TxReady) (without : Without n s.before)

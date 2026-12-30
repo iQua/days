@@ -75,6 +75,15 @@ theorem hpcc_cmp (a b : HpccTrafficKey) :
   refine ⟨?_, fun _ _ => trivial⟩
   repeat' split <;> simp_all only [Ordering.lt_then, Ordering.eq_then, Ordering.gt_then]
 
+theorem nscc_cmp (a b : nscc.NsccTrafficKey) :
+    Compares (nscc.NsccTrafficKey.Insts.CoreCmpOrd.cmp a b) (nsccWords a) (nsccWords b) := by
+  simp only [Compares, nscc.NsccTrafficKey.Insts.CoreCmpOrd.cmp, lift, bind_ok,
+    core.cmp.impls.OrdU64.cmp, core.cmp.impls.OrdU8.cmp, nsccWords, List.cons_append,
+    List.nil_append, List.compare_cons_cons, List.compare_nil_nil, Ordering.then_eq,
+    Ordering.then_assoc]
+  refine ⟨?_, fun _ _ => trivial⟩
+  repeat' split <;> simp_all only [Ordering.lt_then, Ordering.eq_then, Ordering.gt_then]
+
 private theorem recovery_cmp (a b : RoceRecoveryKey) :
     Compares (RoceRecoveryKey.Insts.CoreCmpOrd.cmp a b) (recoveryWords a) (recoveryWords b) := by
   cases a <;> cases b
@@ -109,6 +118,9 @@ private theorem control_cmp (a b : RoceControlKey) :
   case Hpcc.Hpcc a b =>
     simpa [Compares, RoceControlKey.Insts.CoreCmpOrd.cmp, controlWords,
       List.compare_cons_cons] using hpcc_cmp a b
+  case Nscc.Nscc a b =>
+    simpa [Compares, RoceControlKey.Insts.CoreCmpOrd.cmp, controlWords,
+      List.compare_cons_cons] using nscc_cmp a b
   all_goals
     simp [Compares, RoceControlKey.Insts.CoreCmpOrd.cmp, controlWords,
       RoceControlKey.read_discriminant, List.compare_cons_cons, Nat.compare_eq_ite_lt]
@@ -177,10 +189,19 @@ theorem hpcc_eq (a b : HpccTrafficKey) :
   apply Bool.eq_iff_iff.mpr
   simp [and_left_comm, and_comm]
 
+theorem nscc_eq (a b : nscc.NsccTrafficKey) :
+    nscc.NsccTrafficKey.Insts.CoreCmpPartialEqNsccTrafficKey.eq a b = ok (decide (a = b)) := by
+  cases a
+  cases b
+  simp only [nscc.NsccTrafficKey.Insts.CoreCmpPartialEqNsccTrafficKey.eq, equalField]
+  congr 1
+  apply Bool.eq_iff_iff.mpr
+  simp
+
 private theorem control_eq (a b : RoceControlKey) :
     RoceControlKey.Insts.CoreCmpPartialEqRoceControlKey.eq a b = ok (decide (a = b)) := by
   cases a <;> cases b <;> simp [RoceControlKey.Insts.CoreCmpPartialEqRoceControlKey.eq,
-    RoceControlKey.read_discriminant, dcqcn_eq, swift_eq, hpcc_eq, lift, core.cmp.impls.PartialEqU8.eq]
+    RoceControlKey.read_discriminant, dcqcn_eq, swift_eq, hpcc_eq, nscc_eq, lift, core.cmp.impls.PartialEqU8.eq]
 
 private theorem recovery_eq (a b : RoceRecoveryKey) :
     RoceRecoveryKey.Insts.CoreCmpPartialEqRoceRecoveryKey.eq a b = ok (decide (a = b)) := by
@@ -227,8 +248,14 @@ theorem hpcc_words (a b : HpccTrafficKey) :
   cases b
   simp [hpcc, HpccInputs.ordWords, UScalar.eq_equiv]
 
+theorem nscc_words (a b : nscc.NsccTrafficKey) : nsccWords a = nsccWords b ↔ a = b := by
+  cases a
+  cases b
+  simp [nsccWords, UScalar.eq_equiv]
+
 private theorem control_words (a b : RoceControlKey) : controlWords a = controlWords b ↔ a = b := by
-  cases a <;> cases b <;> simp [controlWords, dcqcn_words, swift_words, hpcc_words, UScalar.eq_equiv]
+  cases a <;> cases b <;> simp [controlWords, dcqcn_words, swift_words, hpcc_words, nscc_words,
+    UScalar.eq_equiv]
 
 private theorem recovery_words (a b : RoceRecoveryKey) :
     (recovery a).ordWords = (recovery b).ordWords ↔ a = b := by

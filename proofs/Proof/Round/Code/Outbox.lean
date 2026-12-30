@@ -2,7 +2,7 @@ import Proof.Round.Code.Images
 import Proof.Round.Straight
 import Proof.Dispatch.SwitchReady
 import Proof.Local.Carried
-import Proof.Local.SwitchReady
+import Proof.Local.SwitchHandover
 
 /-! # What a call puts into the outbox
 
@@ -145,7 +145,7 @@ theorem host_posts (T : Straight x.image) : Holds (scalar.host.TransitionState.h
          | have took := (Image.scalar.host.TransitionState.next_round _ _ _ _ x.image chose _ ‹scalar.host.TransitionState.next_round _ _ _ _ = ok _›).2
          | have took := (Image.scalar.host.pair.TransitionState.host_frame _ _ _ _ _ _ _ x.image chose _ ‹scalar.host.pair.TransitionState.host_frame _ _ _ _ _ _ _ = ok _›).2.1
        have one := (Image.scalar.host.TransitionState.host_service _ _ _ _ x.image took _ ‹scalar.host.TransitionState.host_service _ _ _ _ = ok _›).2
-       have two := (Image.scalar.TransitionState.start_transmission _ _ _ x.image one _ ‹scalar.TransitionState.start_transmission _ _ _ = ok _›).2
+       have two := (Image.scalar.host.TransitionState.start_host_transmission _ _ _ _ x.image one _ ‹scalar.host.TransitionState.start_host_transmission _ _ _ _ = ok _›).2
        exact host_sent T ‹_› ‹_› ‹_› ‹_› ‹_› one two ‹_› ‹_› done)
 
 theorem children_carry {slot : Usize} {plan : Option scalar.PfcFramePlan} {s : scalar.pfc.egress.Suffix} {v}
@@ -209,7 +209,8 @@ theorem credit_posts (T : Straight x.image) : Holds (scalar.switch.TransitionSta
        exact (launched aims _ ‹scalar.switch.TransitionState.launch _ _ _ _ _ _ _ _ = ok _› _ (Sizes.went ‹_›)).told (return_carry ‹_› done))
 
 theorem switch_posts {C : Bool} (T : Straight x.image) : Holds (scalar.switch.TransitionState.switch_tx_ready_with H false C x n a children (some out)) fun v => ∀ r, v.1 = .Ok r → Posts out v.2.2.2 (Escorted n v.2.2.1) := by
-  unfold scalar.switch.TransitionState.switch_tx_ready_with
+  rw [switches_as]
+  unfold switchOf closes
   simp only [kind_sort, bind_ok]
   refine Holds.bind fun _ _ => Holds.bind fun _ _ => ?_
   split

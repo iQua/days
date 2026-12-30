@@ -40,7 +40,7 @@ def noticeReplies (sent : Sent) : Replies (Role Kept)
         ok (.Ok (), lentSenders input.privateState.rest.state.generators, stages, index, causes) ∧
       Ensues input.privateState.rest.net a.target a.key.time_ns
         ⟨input.privateState.rest.state.generators, keptStages stages, input.privateState.rest.state.next_payload_seq, index, causes,
-          portIn input⟩ ms c ∧
+          portIn input, input.privateState.rest.state.roce_selective⟩ ms c ∧
       plan = startsPlan input.privateState.rest slot [] [] ms c ∧
       timer = none
 
@@ -73,7 +73,7 @@ structure Told (SPRAY : Bool) (x y : Rust) (node : image.NodeDescriptor) (a : Ra
     (.Segment 0#u64 packet.size_bytes packet.size_bytes) node.id noCauses =
       ok (.Ok (), lentSenders s.generators, stages, index, causes)
   follows : Ensues x.image node.id a.key.time_ns
-    ⟨s.generators, keptStages stages, s.next_payload_seq, index, causes, TcpBurst.portOf (TcpTimeout.sends s) x s⟩ ms c
+    ⟨s.generators, keptStages stages, s.next_payload_seq, index, causes, TcpBurst.portOf (TcpTimeout.sends s) x s, s.roce_selective⟩ ms c
   keeps : Keeps' s.roce_selective (boardOf x s i noCauses) c
   begins : AllBegin x.image node.id a.key.time_ns s.generators.val s.next_payload_seq ms c.next
   begets : ∀ p ∈ ms.filterMap Begun.packet, Begets s.generators.val s.stages.val p.kind p.flow
@@ -289,7 +289,7 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
     obtain ⟨p, atP⟩ := List.mem_iff_getElem?.mp inside
     obtain ⟨q, atQ⟩ := List.mem_iff_getElem?.mp inside'
     exact other (lone.still still host T.host atP atQ flow).1
-  · exact T.keeps.renewed (sentBits := sentBits) (port := (boardOf x s i noCauses).port) T.slot mark rfl rfl rfl (by simp only [receiversOf, Board.host, tcpRows_rescored]) (ids := T.issued) (agreed := T.agreed)
+  · exact T.keeps.renewed (sentBits := sentBits) (port := (boardOf x s i noCauses).port) T.slot mark rfl rfl T.follows.recovery (by simp only [receiversOf, Board.host, tcpRows_rescored]) (ids := T.issued) (agreed := T.agreed)
   · exact T.notes.segments still lone.single T.host
   · intro R N l records options
     have rests : N.rest = R.rest.after i c := after_starts mark T.keeps.fixed T.port (records rfl) (options (optionsOf_rescored _ _))

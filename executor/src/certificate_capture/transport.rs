@@ -214,6 +214,7 @@ impl TransportWitnesses {
                 let algorithm = match q.congestion_control {
                     RoceCongestionControl::Dcqcn => "dcqcn",
                     RoceCongestionControl::None => "none",
+                    RoceCongestionControl::Nscc => "nscc",
                 };
                 let p = &q.pacer;
                 writeln!(

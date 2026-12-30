@@ -42,6 +42,22 @@ theorem echo_call {q r₄ : RoceGenerator} {z s₄ : RoceSelectiveSenderState} {
     simp only [up, Bool.false_eq_true, ite_true, ite_false, bind_ok, uncurry_apply_pair] at run <;>
     cases CardProof.same run <;> simp
 
+/-- The same test in the answer to a NACK, which carries the controller apart from its sender. -/
+theorem echo_apart {q : RoceGenerator} {z s₄ : RoceSelectiveSenderState} {echo done fed : Bool}
+    (complete : is_complete q z = ok done)
+    (run : (if echo then do
+        let b1 ← is_complete q z
+        if b1 then ok (z, false) else do
+          let b2 ← if z.exhausted then ok false else
+            RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq q.congestion_control .Dcqcn
+          ok (z, b2)
+      else ok (z, false)) = ok (s₄, fed)) :
+    s₄ = z ∧ fed = (echo && !done && !z.exhausted && enabled q) := by
+  simp only [complete, uses_dcqcn, bind_ok] at run
+  cases echo <;> cases done <;> cases up : z.exhausted <;>
+    simp only [up, Bool.false_eq_true, ite_true, ite_false, bind_ok] at run <;>
+    cases CardProof.same run <;> simp
+
 /-- The first test of a reply: whether the sender is at its end. -/
 theorem halt_spec {frozen : Bool} (h : SenderInv g r s)
     (run : (do
@@ -92,18 +108,22 @@ structure Acks (node : NodeId) (parent : Event) (flow : FlowId) (hdr : RoceSelec
       then some (r'.snd_una, s'.first_send_time_ns.getD 0#u64, bytes) else none
 
 /-- **`selective::feedback_ack` is `onAck`**, with `control` for the rate, and the sender stands. The generator first counts one more
-reply (`note`). -/
+reply (`note`). The pair has no NSCC. -/
 theorem ack_spec {node : NodeId} {parent : Event} {packet : PacketDescriptor} {hdr : RoceSelectiveAckHeader} {priority : U8}
-    {stop : U64} {stage full : Bool} {out : scalar.selective.SelectiveFeedbackResult} (stands : Stands g r s)
-    (run : scalar.selective.feedback_ack g r s node parent packet hdr priority stop stage full = ok (.Ok out, g', r', s')) :
-    ∃ n, n.val = g.feedback.arrivals.val + 1 ∧ Stands g' r' s' ∧
+    {stop : U64} {stage full : Bool} {out : scalar.selective.SelectiveFeedbackResult}
+    {control : Option nscc.NsccSender} (stands : Stands g r s) (kind : packet.kind = .RoceSelectiveAck hdr)
+    (run : scalar.selective.feedback_ack g r s none node parent packet priority stop stage full =
+      ok (.Ok out, g', r', s', control)) :
+    control = none ∧ ∃ n, n.val = g.feedback.arrivals.val + 1 ∧ Stands g' r' s' ∧
       ∃ k, Acks node parent packet.flow hdr priority stage full stop (note g n) r s out g' r' s' k := by
   unfold scalar.selective.feedback_ack at run
   obtain ⟨⟨res, g₁⟩, counted, run⟩ := ran run
   simp only [uncurry_apply_pair] at run
   pass run as none_
   obtain ⟨n, rfl, count⟩ := note_spec counted
-  refine ⟨n, count, ?_⟩
+  suffices control = none ∧ Stands g' r' s' ∧
+      ∃ k, Acks node parent packet.flow hdr priority stage full stop (note g n) r s out g' r' s' k from
+    ⟨this.1, n, count, this.2⟩
   clear counted count
   have stands := stands.noted n
   generalize note g n = g at stands run
@@ -118,6 +138,7 @@ theorem ack_spec {node : NodeId} {parent : Event} {packet : PacketDescriptor} {h
   simp only [uncurry_apply_pair] at run
   obtain ⟨x', counting, run⟩ := ran run
   -- the acknowledgment
+  simp only [kind] at run
   obtain ⟨⟨res, r₁, s₁⟩, acked, run⟩ := ran run
   simp only [uncurry_apply_pair] at run
   cases res with
@@ -214,8 +235,8 @@ theorem ack_spec {node : NodeId} {parent : Event} {packet : PacketDescriptor} {h
   obtain ⟨rfl, rfl⟩ := step
   simp only [uncurry_apply_pair] at run
   -- the row of the controller
-  obtain ⟨⟨r₆, packet', line⟩, step, run⟩ := ran run
-  have step : r₆ = { r₂ with controller := d } ∧ packet' = packet ∧ line = controlRow parent.key node packet.flow full
+  obtain ⟨⟨r₆, line⟩, step, run⟩ := ran run
+  have step : r₆ = { r₂ with controller := d } ∧ line = controlRow parent.key node packet.flow full
       (cuts r s₀ s₄ hdr.ce_echo) (finishes r s₀ s₄) parent.key.time_ns r.controller d x₅ := by
     unfold controlRow
     simp only [scalar.dcqcn_record, bind_ok, DcqcnProof.applied_rate_change_refines] at step
@@ -226,13 +247,13 @@ theorem ack_spec {node : NodeId} {parent : Event} {packet : PacketDescriptor} {h
         by_cases some_ : 0 < (counts x₅).increaseFires + (counts x₅).decreaseCuts <;>
         simp only [cut, done, some_, ite_true, Bool.false_eq_true, ite_false, bind_ok, decide_true, decide_false] at step <;>
         cases CardProof.same step <;> simp [some_]
-  obtain ⟨rfl, rfl, rfl⟩ := step
+  obtain ⟨rfl, rfl⟩ := step
   simp only [uncurry_apply_pair] at run
   -- the next turn
-  obtain ⟨⟨res, g₂, r₇⟩, decided, run⟩ := ran run
+  obtain ⟨⟨res, g₂, r₇, k₂⟩, decided, run⟩ := ran run
   simp only [uncurry_apply_pair] at run
   pass run as found
-  obtain ⟨stands', here, after, reacts⟩ := reacted_spec stands inv cursor same rise acted decided
+  obtain ⟨-, stands', here, after, reacts⟩ := reacted_spec stands inv cursor same rise acted decided
   have mtu : r₇.pacer.mtu_bytes = r.pacer.mtu_bytes := by rw [reacts.moved.sender]
   have total : r₇.pacer.total_bytes = r.pacer.total_bytes := by rw [reacts.moved.sender]
   obtain ⟨bytes, sized, size⟩ := size_of_ord_refines r.pacer.mtu_bytes r.pacer.total_bytes u.trigger_ord
@@ -268,24 +289,24 @@ theorem ack_spec {node : NodeId} {parent : Event} {packet : PacketDescriptor} {h
       simp [before']
   obtain ⟨rfl, rfl, rfl, stage'⟩ := step
   -- the row of the sender
-  have result : out.timers = ⟨u.superseded_deadline_ns, u.armed_deadline_ns, found⟩ ∧ out.completed_stage = ended' ∧
-      out.dcqcn = controlRow parent.key node packet'.flow full (cuts r s₀ s₅ hdr.ce_echo) (finishes r s₀ s₅) parent.key.time_ns
+  have result : control = none ∧ out.timers = ⟨u.superseded_deadline_ns, u.armed_deadline_ns, found⟩ ∧ out.completed_stage = ended' ∧
+      out.dcqcn = controlRow parent.key node packet.flow full (cuts r s₀ s₅ hdr.ce_echo) (finishes r s₀ s₅) parent.key.time_ns
         r.controller d x₅ ∧ g' = g₃ ∧ r' = r₈ ∧ s' = s₅ ∧
-      Rowed full out.record fun x => Shows x parent.key node packet'.flow .Ack priority g r s₀ g₃ r₈ s₅ (some hdr) none
+      Rowed full out.record fun x => Shows x parent.key node packet.flow .Ack priority g r s₀ g₃ r₈ s₅ (some hdr) none
         (some hdr.ce_echo) none none := by
     cases full <;> simp only [Bool.false_eq_true, ite_true, ite_false] at seen
     · subst seen
       cases CardProof.same rest
-      exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
     · obtain ⟨v, rfl, view⟩ := seen
       obtain ⟨w, made, rest⟩ := ran rest
       obtain ⟨m, wrote, rest⟩ := ran rest
       cases CardProof.same rest
-      refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+      refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
       obtain ⟨x, rfl, shows⟩ := written_spec (row := m) stands' view (by rw [made, bind_ok]; exact wrote)
       exact ⟨x, rfl, shows⟩
-  obtain ⟨timers, stage'', line, rfl, rfl, rfl, row⟩ := result
-  refine ⟨stands', x₅, ⟨far ▸ Int.natCast_nonneg _, ?_, by rw [timers]; exact reacts, by rw [here]; exact line, row, bytes, size.trans (by rw [trig]; rfl), by rw [stage'', stage']⟩⟩
+  obtain ⟨gone, timers, stage'', line, rfl, rfl, rfl, row⟩ := result
+  refine ⟨gone, stands', x₅, ⟨far ▸ Int.natCast_nonneg _, ?_, by rw [timers]; exact reacts, by rw [here]; exact line, row, bytes, size.trans (by rw [trig]; rfl), by rw [stage'', stage']⟩⟩
   have same : conf r s₀ = conf { r with controller := c' } s₀ := by
     simp [conf, selectiveConfig, senderConfig, prior₀.config]
   have state := (congrArg (fun q => applyAck q parent.key.time_ns.val (ackOf r hdr) (selectiveSenderState g r s₀)) same).trans state

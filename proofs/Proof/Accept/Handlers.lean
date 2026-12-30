@@ -97,6 +97,10 @@ theorem alone_checked {used : Bool} (run : validate.hpcc.alone im = ok (.Ok used
     im.host_states.val.any (·.roce_selective.isSome) = false ∧ scalar.image_has_swift im = ok false := by
   unfold validate.hpcc.alone at run
   simp only [on, bind_ok, ↓reduceIte] at run
+  obtain ⟨nscc, _, run⟩ := bound run
+  cases nscc with
+  | true => simp at run
+  | false =>
   obtain ⟨selective, one, run⟩ := bound run
   cases selective with
   | true => simp at run

@@ -107,7 +107,8 @@ folds the physical flows back to messages is tested in Rust.
   that has sent nothing. With the release anchor, armed flag and tick
   written, H3's status function supplies the new status, and the first tick
   is at the release. [Pacing](Pacing.lean) proves the extracted host writes for
-  any RoCE generator. It preserves every other field and requests the
+  any RoCE generator without a controller of NSCC (`NsccProof.release_refines`
+  is about one with it). It preserves every other field and requests the
   reserved pacing token at the release time. With space for a child, the
   emitter theorem covers origin sequence overflow, a non-increasing key
   and a successful append, including the cursor on each branch.
